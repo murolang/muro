@@ -60,6 +60,131 @@ defmodule Muro.EmitFoldFastTest do
     end
   end
 
+  test "a stop whose binder is not the accumulator name still returns early" do
+    book = named_book()
+    src = emit!("named", book, ProbeNamedFast)
+    body = fun_src(src, "countNamed")
+    assert body =~ "== 1"
+    assert body =~ "muro__off >= muro__n"
+    [{ProbeNamedFast, _}] = Code.compile_string(src)
+
+    bins = ["", "a", "\n\n", :binary.copy(<<10>>, 2), :binary.copy(<<10>>, 500)]
+    assert_eval(ProbeNamedFast, :countNamed, book, "countNamed", bins)
+    assert call(ProbeNamedFast, :countNamed, [:binary.copy(<<10>>, 500)]) == 3
+
+    assert reductions(fn ->
+             call(ProbeNamedFast, :countNamed, [:binary.copy(<<10>>, 4_000)])
+           end) < 1_000
+  end
+
+  test "two hot octets compile in order and skip the rest" do
+    book = hot_book(2)
+    src = emit!("hot2", book, ProbeHot2Fast)
+    body = fun_src(src, "countHot")
+    assert body =~ ":binary.compile_pattern([<<10>>, <<58>>])"
+    [{ProbeHot2Fast, _}] = Code.compile_string(src)
+
+    bins = ["", "a", ":", "\n", "\r", "a:b\n", "::\n", :binary.copy("a", 64)]
+    assert_eval(ProbeHot2Fast, :countHot, book, "countHot", bins)
+    assert call(ProbeHot2Fast, :countHot, ["a:b\n"]) == 2
+
+    assert reductions(fn -> call(ProbeHot2Fast, :countHot, [:binary.copy("a", 4_000)]) end) <
+             1_000
+  end
+
+  test "three hot octets compile in order and skip the rest" do
+    book = hot_book(3)
+    src = emit!("hot3", book, ProbeHot3Fast)
+    body = fun_src(src, "countHot")
+    assert body =~ ":binary.compile_pattern([<<10>>, <<13>>, <<58>>])"
+    [{ProbeHot3Fast, _}] = Code.compile_string(src)
+
+    bins = ["", "\r", "\r\n", ":", "a:b\r\n", :binary.copy("a", 64)]
+    assert_eval(ProbeHot3Fast, :countHot, book, "countHot", bins)
+    assert call(ProbeHot3Fast, :countHot, ["a:b\r\n"]) == 3
+
+    assert reductions(fn -> call(ProbeHot3Fast, :countHot, [:binary.copy("a", 4_000)]) end) <
+             1_000
+  end
+
+  test "a hot step that reads the leftover slice binds it" do
+    book = rest_book()
+    src = emit!("rest", book, ProbeRestFast)
+    body = fun_src(src, "sumRest")
+    assert body =~ "muro__r = :binary.part"
+    [{ProbeRestFast, _}] = Code.compile_string(src)
+
+    bins = ["", "abc", "\n", "\nZ", "a\nb", "\n\n", "\nXY\nZ"]
+    assert_eval(ProbeRestFast, :sumRest, book, "sumRest", bins)
+    assert call(ProbeRestFast, :sumRest, ["\nXY\nZ"]) == 5
+  end
+
+  # `r__look` is not an Elixir function spelling, so the emitter prints
+  # `muro__` plus its encoding. That spelling contains `muro__r`. The
+  # leftover slice is unused, so the search must not bind it.
+  test "a rendered name that contains muro__r does not bind the leftover" do
+    book = decoy_book()
+    src = emit!("decoy", book, ProbeDecoyFast)
+    body = fun_src(src, "countDecoy")
+    assert body =~ "muro__r"
+    refute body =~ ":binary.part"
+    refute body =~ "muro__r ="
+    [{ProbeDecoyFast, _}] = Code.compile_string(src)
+
+    bins = ["", "a", "\n", "a\nb\n", :binary.copy("a", 64)]
+    assert_eval(ProbeDecoyFast, :countDecoy, book, "countDecoy", bins)
+    assert call(ProbeDecoyFast, :countDecoy, ["a\nb\n"]) == 2
+
+    assert reductions(fn -> call(ProbeDecoyFast, :countDecoy, [:binary.copy("a", 4_000)]) end) <
+             1_000
+  end
+
+  test "a two-octet line-feed scan is :binary.match and agrees with Eval" do
+    book = nn_book()
+    src = emit!("nn", book, ProbeNnFast)
+    body = fun_src(src, "nnFold")
+    assert body =~ ":binary.match"
+    assert body =~ "<<10, 10>>"
+    refute body =~ "recur.("
+    [{ProbeNnFast, _}] = Code.compile_string(src)
+
+    bins = [
+      "",
+      "\n",
+      "\n\n",
+      "a\n\nb",
+      "\n\n\n",
+      "ab",
+      :binary.copy("a", 80) <> "\n\n",
+      :binary.copy("\n", 5),
+      <<10, 0, 10, 10>>,
+      :binary.copy("a", 200)
+    ]
+
+    for bin <- bins do
+      assert call(ProbeNnFast, :nnFold, [bin]) == nn_oracle(bin)
+    end
+
+    assert_eval(ProbeNnFast, :nnFold, book, "nnFold", bins)
+
+    big = :binary.copy("a", 16_384)
+    assert call(ProbeNnFast, :nnFold, [big]) == nn_oracle(big)
+    assert reductions(fn -> call(ProbeNnFast, :nnFold, [big]) end) < 1_000
+  end
+
+  test "a stop test the printer cannot render still matches Eval" do
+    book = eqi_book()
+    src = emit!("eqi", book, ProbeEqiFast)
+    body = fun_src(src, "countEqi")
+    assert body =~ "muro__off >= muro__n"
+    refute body =~ "== 1"
+    [{ProbeEqiFast, _}] = Code.compile_string(src)
+
+    bins = ["", "a", "\n", "\n\n", :binary.copy(<<10>>, 2), :binary.copy(<<10>>, 500), "\n\n\n\n"]
+    assert_eval(ProbeEqiFast, :countEqi, book, "countEqi", bins)
+    assert call(ProbeEqiFast, :countEqi, [:binary.copy(<<10>>, 500)]) == 3
+  end
+
   # The probe module is compiled from emitted source at runtime.
   defp call(mod, fun, args), do: apply(mod, fun, args)
 
@@ -129,6 +254,85 @@ defmodule Muro.EmitFoldFastTest do
   end
 
   defp pack(st, ix), do: Bitwise.bor(st, Bitwise.bsl(ix, 3))
+
+  defp assert_eval(mod, fun, book, name, bins) do
+    looped = looped!(book)
+    {param, term} = loop_term!(looped, name)
+
+    for bin <- bins do
+      got = call(mod, fun, [bin])
+
+      case Muro.IR.Eval.eval(looped, term, %{param => {:bytes, bin}}, fuel: 80_000) do
+        {:ok, {:word, :u64, n}} ->
+          assert got == n, "#{name} on #{inspect(bin)}: elixir #{got}, eval #{n}"
+
+        other ->
+          flunk("eval #{name} on #{inspect(bin)}: #{inspect(other)}")
+      end
+    end
+  end
+
+  defp looped!(book) do
+    dir = Path.join(System.tmp_dir!(), "muro-fold-fast-ir-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "p.muro")
+    File.write!(path, book)
+    {:ok, loaded} = Muro.Load.file(path)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, image} = Muro.IR.elaborate(book)
+    shared = Muro.IR.Share.funs(image)
+    Muro.IR.Loop.funs(shared, book: book)
+  end
+
+  defp loop_term!(funs, name) do
+    fun = Enum.find(funs, &(&1.name == name)) || flunk("no fun #{name}")
+
+    case find_loop(fun.body) do
+      {param, loop} -> {param, loop}
+      nil -> flunk("no loop in #{name}: #{inspect(fun.body, limit: 20)}")
+    end
+  end
+
+  defp find_loop({:loop, _, _, _, _, _, {:var, param}, _, _} = loop), do: {param, loop}
+
+  defp find_loop(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.find_value(&find_loop/1)
+  end
+
+  defp find_loop(t) when is_list(t), do: Enum.find_value(t, &find_loop/1)
+  defp find_loop(_), do: nil
+
+  defp nn_oracle(bin) do
+    Enum.reduce(:binary.bin_to_list(bin), 0, fn b, a ->
+      st = Bitwise.band(a, 7)
+      ix = Bitwise.bsr(a, 3)
+
+      cond do
+        st == 2 -> a
+        b == 10 and st == 1 -> pack(2, ix + 1)
+        b == 10 -> pack(1, ix + 1)
+        true -> pack(0, ix + 1)
+      end
+    end)
+  end
+
+  defp word_ops do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64eq : run Π (x : U64) → Π (y : U64) → Bool :=
+      λ (x : U64) → λ (y : U64) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+    """
+  end
 
   defp crlf_book do
     """
@@ -283,5 +487,152 @@ defmodule Muro.EmitFoldFastTest do
           (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → gatedByte b a)
           s
     """
+  end
+
+  defp named_book do
+    word_ops() <>
+      """
+      def seeStop : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+        λ (+ b : U8) → λ (+ a : U64) →
+          match (u64eq a (toU64 3)) motive (λ _ → U64)
+            | true => a
+            | false =>
+                (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                  | true => addi a (toU64 1)
+                  | false => a)
+
+      def countNamed : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (n : U64) → seeStop b n)
+            s
+      """
+  end
+
+  defp hot_book(n) when n in [2, 3] do
+    extra =
+      if n == 3 do
+        """
+                  | false =>
+                      (match (u8eq b (toU8 13)) motive (λ _ → U64)
+                        | true => addi n (toU64 1)
+                        | false => n)
+        """
+      else
+        """
+                  | false => n
+        """
+      end
+
+    word_ops() <>
+      """
+      def see : run Π (+ b : U8) → Π (+ n : U64) → U64 :=
+        λ (+ b : U8) → λ (+ n : U64) →
+          match (u8eq b (toU8 10)) motive (λ _ → U64)
+            | true => addi n (toU64 1)
+            | false =>
+                (match (u8eq b (toU8 58)) motive (λ _ → U64)
+                  | true => addi n (toU64 1)
+      #{extra})
+
+      def countHot : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (n : U64) → see b n)
+            s
+      """
+  end
+
+  defp rest_book do
+    word_ops() <>
+      """
+      def addLen : run Π (n : U64) → Π (r : Slice) → U64 :=
+        λ (n : U64) → λ (r : Slice) → addi n (sliceLen r)
+
+      def seeRest : run Π (+ b : U8) → Π (+ r : Slice) → Π (+ n : U64) → U64 :=
+        λ (+ b : U8) → λ (+ r : Slice) → λ (+ n : U64) →
+          match (u8eq b (toU8 10)) motive (λ _ → U64)
+            | true => addLen n r
+            | false => n
+
+      def sumRest : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (r : Slice) → λ (n : U64) → seeRest b r n)
+            s
+      """
+  end
+
+  defp decoy_book do
+    word_ops() <>
+      """
+      def r__look : run Π (+ b : U8) → Π (+ n : U64) → U64 :=
+        λ (+ b : U8) → λ (+ n : U64) →
+          match (u8eq b (toU8 10)) motive (λ _ → U64)
+            | true => addi n (toU64 1)
+            | false => n
+
+      def countDecoy : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (n : U64) → r__look b n)
+            s
+      """
+  end
+
+  defp nn_book do
+    word_ops() <>
+      """
+      def packEnd : run Π (st : U64) → Π (i : U64) → U64 :=
+        λ (st : U64) → λ (i : U64) →
+          ori (andi st (toU64 7)) (muli i (toU64 8))
+
+      def endSt : run Π (a : U64) → U64 :=
+        λ (a : U64) → andi a (toU64 7)
+
+      def endIx : run Π (a : U64) → U64 :=
+        λ (a : U64) →
+          match (divi a (toU64 8)) motive (λ _ → U64)
+            | wsome q => q
+            | wnone => toU64 0
+
+      def nnByte : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+        λ (+ b : U8) → λ (+ a : U64) →
+          match (u64eq (endSt a) (toU64 2)) motive (λ _ → U64)
+            | true => a
+            | false =>
+                (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                  | true =>
+                      (match (u64eq (endSt a) (toU64 1)) motive (λ _ → U64)
+                        | true => packEnd (toU64 2) (addi (endIx a) (toU64 1))
+                        | false => packEnd (toU64 1) (addi (endIx a) (toU64 1)))
+                  | false => packEnd (toU64 0) (addi (endIx a) (toU64 1)))
+
+      def nnFold : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (packEnd (toU64 0) (toU64 0))
+            (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → nnByte b a)
+            s
+      """
+  end
+
+  defp eqi_book do
+    word_ops() <>
+      """
+      def seeEqi : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+        λ (+ b : U8) → λ (+ a : U64) →
+          match (eqi a (toU64 3)) motive (λ _ → U64)
+            | wtrue => a
+            | wfalse =>
+                (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                  | true => addi a (toU64 1)
+                  | false => a)
+
+      def countEqi : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → seeEqi b a)
+            s
+      """
   end
 end

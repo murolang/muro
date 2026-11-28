@@ -50,7 +50,7 @@ defmodule Muro.Emit.FoldFast do
          {:ok, z} <- ex(plan.z, param_env(plan.params, args), names),
          {:ok, body} <- ex(plan.body, env, names),
          {:ok, stop} <- stop_ex(plan.stop, plan.acc, names) do
-      hot_src(arg, plan.ks, z, body, stop)
+      hot_src(arg, plan.ks, z, body, stop, uses?(plan.body, plan.rest))
     else
       _ -> nil
     end
@@ -355,7 +355,9 @@ defmodule Muro.Emit.FoldFast do
 
   defp stop_ex(:none, _acc, _names), do: {:ok, nil}
 
-  defp stop_ex({v, test}, acc, names) when v == acc do
+  # `v` is the step parameter Share bound to the accumulator. It is not
+  # always the loop's own accumulator name.
+  defp stop_ex({v, test}, _acc, names) do
     ex(test, %{v => "muro__acc"}, names)
   end
 
@@ -427,15 +429,13 @@ defmodule Muro.Emit.FoldFast do
     end)
   end
 
-  defp rest_bind(body) do
-    if String.contains?(body, "muro__r") do
-      "muro__r = :binary.part(muro__bin, muro__pos + 1, muro__n - muro__pos - 1)\n              "
-    else
-      ""
-    end
+  defp rest_bind(true) do
+    "muro__r = :binary.part(muro__bin, muro__pos + 1, muro__n - muro__pos - 1)\n              "
   end
 
-  defp hot_src(arg, ks, z, body, stop) do
+  defp rest_bind(false), do: ""
+
+  defp hot_src(arg, ks, z, body, stop, bind_rest) do
     bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
 
     cond =
@@ -458,7 +458,7 @@ defmodule Muro.Emit.FoldFast do
               muro__acc
             {muro__pos, 1} ->
               muro__b = :binary.at(muro__bin, muro__pos)
-              #{rest_bind(body)}muro__acc2 = #{body}
+              #{rest_bind(bind_rest)}muro__acc2 = #{body}
               muro__go.(muro__go, muro__acc2, muro__pos + 1)
           end
         end
