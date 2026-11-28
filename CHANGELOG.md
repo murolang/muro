@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.53
+## 0.22.52
 
 The Elixir backend emits a byte fold as `:binary.match` when the same tests the C backend uses can prove it. A `U64` fold whose step is the border automaton of one octet string, with the matched length in the low three bits and the index above them, scans for that string. A hit packs the accept state with the end of the match. A miss runs the automaton on the unmatched suffix. A fold whose step returns the accumulator unchanged outside one, two, or three octets searches for those octets and runs the step only there. When the fold's stop test says the rest of the slice leaves the accumulator unchanged, the search returns. A fold that fails either test stays the closure that walks one octet at a time, including a string step gated on one index. The C image is unchanged.
 
@@ -21,7 +21,7 @@ An unsigned `U8`, `U32`, or `U64` operation lowers to `Bitwise.band` with the mo
 
 ### Package
 
-- Version 0.22.53.
+- Version 0.22.52.
 
 ## 0.22.51
 
