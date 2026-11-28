@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.52
+## 0.22.53
 
 `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book. The file is one package for the session machines, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` already plans. `--package NAME` sets the package clause. Absent, the name comes from the book stem. A refused step is an error value (`IllegalTransitionError`, `FamilyError`). The file does not panic, has no `init`, and imports only the standard library. One session, monitor, or dispatcher is not safe for concurrent use: the caller synchronizes, or gives each goroutine its own value. `may redeliver` is a comment. `Revert` is always emitted, and an unmarked family returns `ErrUnmarked`. A failure arm of `finish` or `leave` is emitted. Any other failure arm is `go: failure arm continues the protocol`. A jump from one session to another is `go: unsupported protocol`. Every package-level name is claimed before the file is written, and a second claim is `Name_2`. A jump whose arity is not the session's parameters sticks. More than 256 session state constants is `go: unsupported session (N)`, and more than 256 monitor state constants is `go: unsupported choreography (N)`.
 
@@ -17,6 +17,29 @@ The live checks were run with go1.27.4. Adding Go to the CI runners is a follow-
 ### Manual
 
 - Go, Emit, State machines, Sessions, Committed modules, The executable, For agents, AGENTS.md, llms.txt, and README: the Go file, the package clause, the error values, and what is not emitted.
+
+### Package
+
+- Version 0.22.53.
+
+## 0.22.52
+
+The Elixir backend emits a byte fold as `:binary.match` when the same tests the C backend uses can prove it. A `U64` fold whose step is the border automaton of one octet string, with the matched length in the low three bits and the index above them, scans for that string. A hit packs the accept state with the end of the match. A miss runs the automaton on the unmatched suffix. A fold whose step returns the accumulator unchanged outside one, two, or three octets searches for those octets and runs the step only there. When the fold's stop test says the rest of the slice leaves the accumulator unchanged, the search returns. A fold that fails either test stays the closure that walks one octet at a time, including a string step gated on one index. The C image is unchanged.
+
+On the muro-http request book, `crlfFold` of a 16 KiB body drops from 567,609 reductions to 11, and `scan` stops at the blank line (2,084 reductions, against 2,057 for a short GET). One `stepFact` of a keep-alive GET drops from 15,507 reductions and 90 µs to 7,044 and 46 µs. A POST with a 16 KiB body drops from 1,673,072 reductions and 8,735 µs to 17,976 and 92 µs, against 13,930 and 75 µs for an empty body. A GET with 30 extra headers drops from 184,403 reductions and 906 µs to 41,586 and 214 µs. Feeding a 6,642-byte header in 64-byte pieces drops from about 25.5M reductions and 130 ms to 2,473,100 and 15.5 ms. The piece-wise walk is still quadratic: the book does not store a scan cursor, so each chunk runs `scan` from the first byte.
+
+The stop test is printed against the step parameter that received the accumulator. That parameter is not always the loop's own accumulator name, and the search still returns when the two differ. The leftover slice is bound only when the step's body reads it.
+
+An unsigned `U8`, `U32`, or `U64` operation lowers to `Bitwise.band` with the modulus mask. That is the residue, including a negative input. `Bitwise.band` compiles to the `band` bif, so the operation is not a `Muro.Word` call. Addition, subtraction, and multiplication mask the result. A bitwise and masks the left input: that input is already in range, so bits above the width in the right input do not appear in the result. Or, exclusive or, and a comparison mask each input. Division and remainder mask both inputs and return `:none` when the divisor's residue is zero. `I64`, a checked add, sub, or mul, and a shift stay on `Muro.Word`, because a shift of a count past the width is zero there and a checked operation is an option. On the same request step, one accepted fact plus one bytes fact drops from 29,106 reductions and 134 µs to 8,414 and 74 µs for a 68-byte GET, from 54,554 and 247 µs to 15,729 and 126 µs for a 16 KiB POST, and from 566,695 and 2,227 µs to 157,737 and 1,052 µs for a 1,457-byte header block. Twelve requests, including a NUL, a CTL byte, a bad name, an empty name, a bare CR, a NUL in the target, HTAB, and an obs-text octet, return the same tuple.
+
+### Tests
+
+- `test/muro_emit_fold_fast_test.exs`: the `\r\n\r\n` automaton matches a byte-loop oracle, including overlaps, and a 16 KiB miss stays under 1,000 reductions. A count of line feeds skips to that octet. An absorbing count of line feeds stops. A string step gated on one index stays a byte loop. A stop whose binder is not the accumulator name still returns, and stays under 1,000 reductions on 4,000 line feeds. Two- and three-octet searches, a step that reads the leftover slice, a step whose Elixir name contains `muro__r` and does not read the leftover, a `\n\n` scan, and a stop test the printer cannot render all agree with `Muro.IR.Eval`.
+- `test/muro_word_test.exs`: an open `U8` add is `Bitwise.band`, and an open `I64` add stays `Muro.Word.add`. The word-edge values are unchanged.
+
+### Manual
+
+- Emit: an Elixir byte fold is `:binary.match` when it is a string scan or a search for one, two, or three octets, and the closure otherwise. An unsigned word operation is `Bitwise.band`. A bitwise and masks the left input. `I64`, a checked operation, and a shift stay on `Muro.Word`.
 
 ### Package
 
