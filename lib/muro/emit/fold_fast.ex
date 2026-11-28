@@ -6,8 +6,11 @@ defmodule Muro.Emit.FoldFast do
   indices 0, 1, 5 and 40 is one border automaton, and `Muro.IR.Eval`
   agrees on the samples below. It is a hot-byte skip when the step is
   the identity off one, two or three constants and the same interpreter
-  agrees. Either failure leaves the closure fold. The C emitter is not
-  changed here.
+  agrees. It is a class scan when the step counts while a stop bit is
+  clear and the byte is in one class, and sets that bit on the first
+  byte outside the class. `class_of/4` is that test. The C emitter
+  calls it and prints a 256-entry table. Any other fold stays the
+  closure.
   """
 
   alias Muro.IR
@@ -44,6 +47,13 @@ defmodule Muro.Emit.FoldFast do
     end
   end
 
+  def render({:class, plan}, args, _names) do
+    case arg_src(plan.params, plan.param, args) do
+      nil -> nil
+      arg -> class_src(arg, plan)
+    end
+  end
+
   def render({:hot, plan}, args, names) do
     with arg when arg != nil <- arg_src(plan.params, plan.param, args),
          {:ok, env} <- body_env(plan, args, names),
@@ -54,6 +64,20 @@ defmodule Muro.Emit.FoldFast do
     else
       _ -> nil
     end
+  end
+
+  @doc """
+  A class scan of `body`, or `:no`.
+
+  `funs` is the list `Muro.IR.Eval` takes. `{:ok, stop, complement}`
+  means a clear stop bit counts a byte in the class (`acc + 1`) and
+  the first byte in `complement` returns `Bitwise.bor(acc, stop)`.
+  Once `stop` is set, the step returns the accumulator. `stop` is a
+  power of two greater than 1, or `0` when every byte is in the class
+  and the fold from zero is the length. `complement` is sorted.
+  """
+  def class_of(funs, body, on, an) when is_list(funs) and is_binary(on) and is_binary(an) do
+    class_shape(funs, body, on, an)
   end
 
   def needle_acc(bin, bytes, delta, accept) when is_binary(bin) and is_list(bytes) do
@@ -76,16 +100,25 @@ defmodule Muro.Emit.FoldFast do
     looped = Muro.IR.Loop.funs(shared, book: book)
     by = Map.new(looped, &{&1.name, &1})
 
-    Enum.reduce(looped, %{}, fn fun, acc ->
-      if Map.get(fun, :generated, false) do
-        acc
-      else
-        case of_fun(by, looped, names, fun) do
-          nil -> acc
-          plan -> Map.put(acc, fun.name, plan)
+    {plans, _} =
+      Enum.reduce(looped, {%{}, 0}, fn fun, {acc, n} ->
+        if Map.get(fun, :generated, false) do
+          {acc, n}
+        else
+          case of_fun(by, looped, names, fun) do
+            nil ->
+              {acc, n}
+
+            {:class, plan} ->
+              {Map.put(acc, fun.name, {:class, %{plan | id: n}}), n + 1}
+
+            plan ->
+              {Map.put(acc, fun.name, plan), n}
+          end
         end
-      end
-    end)
+      end)
+
+    plans
   end
 
   defp of_fun(by, funs, names, %{body: {:loop, _, _, _, _, _, _, _, _} = loop} = fun) do
@@ -94,7 +127,8 @@ defmodule Muro.Emit.FoldFast do
 
     needle_try(by, funs, names, params, placeholders, loop) ||
       hot_try(by, funs, names, params, placeholders, loop, :keep) ||
-      hot_try(by, funs, names, params, placeholders, loop, :drop)
+      hot_try(by, funs, names, params, placeholders, loop, :drop) ||
+      class_try(funs, names, params, placeholders, loop)
   end
 
   defp of_fun(_, _, _, _), do: nil
@@ -139,6 +173,28 @@ defmodule Muro.Emit.FoldFast do
               rest: rn,
               acc: an
             }},
+         src when is_binary(src) <- render(plan, placeholders, names) do
+      plan
+    else
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp class_try(funs, names, params, placeholders, loop) do
+    {:loop, caps, {on, _, _}, {rn, _, _}, {an, :u64, _}, z, s, stop, body} = loop
+
+    with [] <- caps,
+         false <- uses?(body, rn),
+         :none <- stop,
+         {:var, param} <- s,
+         {:ok, {:word, :u64, 0}} <- Muro.IR.Eval.eval(funs, z, %{}, fuel: 8_000),
+         {:ok, stop_bit, complement} <- class_of(funs, body, on, an),
+         true <- class_ok?(funs, loop, stop_bit, complement),
+         plan =
+           {:class,
+            %{stop: stop_bit, complement: complement, param: param, params: params, id: 0}},
          src when is_binary(src) <- render(plan, placeholders, names) do
       plan
     else
@@ -467,6 +523,165 @@ defmodule Muro.Emit.FoldFast do
     end).(#{arg})
     """
     |> String.trim()
+  end
+
+  defp class_src(arg, %{complement: []}) do
+    "byte_size(#{arg})"
+  end
+
+  defp class_src(arg, %{stop: stop, id: id}) do
+    """
+    (fn muro__bin ->
+      case :binary.match(muro__bin, muro_cls_pat_#{id}()) do
+        :nomatch -> byte_size(muro__bin)
+        {muro__pos, _} -> Bitwise.bor(muro__pos, #{stop})
+      end
+    end).(#{arg})
+    """
+    |> String.trim()
+  end
+
+  defp class_ok?(funs, {:loop, _, _, _, _, _, {:var, param}, _, _} = loop, stop, complement) do
+    Enum.all?(class_samples(), fn bin ->
+      case Muro.IR.Eval.eval(funs, loop, %{param => {:bytes, bin}}, fuel: @fuel) do
+        {:ok, {:word, :u64, n}} -> n == class_sim(bin, stop, complement)
+        _ -> false
+      end
+    end)
+  end
+
+  defp class_ok?(_, _, _, _), do: false
+
+  defp class_sim(bin, _stop, []), do: byte_size(bin)
+
+  defp class_sim(bin, stop, complement) do
+    pat = :binary.compile_pattern(Enum.map(complement, &<<&1>>))
+
+    case :binary.match(bin, pat) do
+      :nomatch -> byte_size(bin)
+      {pos, _} -> Bitwise.bor(pos, stop)
+    end
+  end
+
+  defp class_samples do
+    [
+      "",
+      "a",
+      " ",
+      "\t",
+      "\n",
+      "\r",
+      <<0>>,
+      <<9>>,
+      <<127>>,
+      <<255>>,
+      :binary.copy(" ", 64),
+      :binary.copy("a", 64),
+      :binary.copy(" ", 40) <> "\n" <> :binary.copy(" ", 10),
+      "\n" <> :binary.copy("a", 20),
+      <<0, 32, 9, 10, 13, 65>>,
+      :binary.copy(<<32>>, 200) <> <<0>>,
+      :binary.copy(<<9>>, 100)
+    ]
+  end
+
+  # Fail fast on a handful of bytes, then classify all 256. A stop bit
+  # is one power of two above 1. Bases 0, 1, 2, 5, 7 and 40 have to
+  # agree, and an accumulator that already holds the stop bit stays
+  # put. A step that is not that shape, including one gated on an
+  # index, is `:no` before a plan is built.
+  @class_probe_bytes [0, 1, 9, 10, 13, 32, 48, 65, 97, 127, 255]
+  @class_bases [0, 1, 2, 5, 7, 40]
+
+  defp class_shape(funs, body, on, an) do
+    with {:ok, seen} <- probe_set(funs, body, on, an, @class_probe_bytes, 0),
+         {:ok, stop} <- stop_of(seen),
+         {:ok, complement} <- classify_bytes(funs, body, on, an, stop),
+         true <- class_bases?(funs, body, on, an, stop, complement),
+         true <- class_absorb?(funs, body, on, an, stop, complement) do
+      {:ok, stop, complement}
+    else
+      _ -> :no
+    end
+  end
+
+  defp probe_set(funs, body, on, an, bytes, acc) do
+    Enum.reduce_while(bytes, {:ok, MapSet.new()}, fn b, {:ok, set} ->
+      case probe_step(funs, body, on, an, b, acc) do
+        {:ok, n} -> {:cont, {:ok, MapSet.put(set, n)}}
+        :no -> {:halt, :no}
+      end
+    end)
+  end
+
+  defp stop_of(seen) do
+    case seen |> MapSet.to_list() |> Enum.sort() do
+      [1] -> {:ok, 0}
+      [stop] -> if power2?(stop), do: {:ok, stop}, else: :no
+      [1, stop] -> if power2?(stop), do: {:ok, stop}, else: :no
+      _ -> :no
+    end
+  end
+
+  defp power2?(n) when is_integer(n) and n > 1, do: Bitwise.band(n, n - 1) == 0
+  defp power2?(_), do: false
+
+  defp classify_bytes(funs, body, on, an, stop) do
+    Enum.reduce_while(0..255, {:ok, []}, fn b, {:ok, comp} ->
+      case probe_step(funs, body, on, an, b, 0) do
+        {:ok, 1} ->
+          {:cont, {:ok, comp}}
+
+        {:ok, ^stop} when stop > 1 ->
+          {:cont, {:ok, [b | comp]}}
+
+        _ ->
+          {:halt, :no}
+      end
+    end)
+    |> case do
+      {:ok, comp} -> {:ok, Enum.sort(comp)}
+      :no -> :no
+    end
+  end
+
+  defp class_bases?(funs, body, on, an, 0, []) do
+    Enum.all?(@class_bases, fn base ->
+      Enum.all?(@class_probe_bytes, fn b ->
+        probe_step(funs, body, on, an, b, base) == {:ok, base + 1}
+      end)
+    end)
+  end
+
+  defp class_bases?(funs, body, on, an, stop, complement) do
+    class_bytes =
+      0..255
+      |> Enum.reject(&(&1 in complement))
+      |> Enum.take(8)
+
+    comp_bytes =
+      complement |> Enum.take(8) |> Kernel.++(if 255 in complement, do: [255], else: [])
+
+    Enum.all?(@class_bases, fn base ->
+      Enum.all?(class_bytes, fn b ->
+        probe_step(funs, body, on, an, b, base) == {:ok, base + 1}
+      end) and
+        Enum.all?(comp_bytes, fn b ->
+          probe_step(funs, body, on, an, b, base) == {:ok, Bitwise.bor(base, stop)}
+        end)
+    end)
+  end
+
+  defp class_absorb?(_funs, _body, _on, _an, 0, []), do: true
+
+  defp class_absorb?(funs, body, on, an, stop, complement) do
+    samples = complement |> Enum.take(4) |> Kernel.++([0, 255]) |> Enum.uniq()
+
+    Enum.all?([stop, Bitwise.bor(40, stop)], fn acc ->
+      Enum.all?(samples, fn b ->
+        probe_step(funs, body, on, an, b, acc) == {:ok, acc}
+      end)
+    end)
   end
 
   defp ex({:var, x}, env, _names) do

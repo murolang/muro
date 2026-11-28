@@ -1488,6 +1488,7 @@ defmodule Muro.EmitCTest do
     refute source =~ "_mm_set1_epi8"
     refute source =~ "muro__find2"
     refute source =~ "muro__find3"
+    refute source =~ "[256]"
 
     slices = ["", "\n\n", "\n", "aaaaa\n\n", "xxxx\n\n", "\n\n\n\n\n\n\n", "aaaaa\naaaaa\n\n"]
     assert gated_oracle("\n\n") == 16
@@ -1516,6 +1517,93 @@ defmodule Muro.EmitCTest do
       """)
 
     expect = Enum.map_join(slices, " ", &(&1 |> gated_oracle() |> Integer.to_string())) <> "\n"
+    assert out == expect
+  end
+
+  test "a class scan is a 256-entry table and agrees with the book" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "class.muro"), """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (n : U64) → Bool :=
+      λ (n : U64) →
+        match (eqi n (toU64 0)) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def leadWS : run Π (+ b : U8) → Bool :=
+      λ (+ b : U8) → or (u8eq b (toU8 32)) (u8eq b (toU8 9))
+
+    def clsStop : run U64 :=
+      toU64 9223372036854775808
+
+    def leadStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc clsStop)) motive (λ _ → U64)
+          | true =>
+              (match (leadWS b) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc clsStop)
+          | false => acc
+
+    def wsFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → leadStep b acc)
+          s
+    """)
+
+    capture_io(fn ->
+      Mix.Tasks.Muro.Emit.run([Path.join(dir, "class.muro"), "--backend", "c"])
+    end)
+
+    source = File.read!(Path.join(dir, "class.c"))
+    assert source =~ "[256]"
+    assert source =~ "while ("
+    refute source =~ "muro__find2"
+
+    stop = 9_223_372_036_854_775_808
+
+    oracle = fn bin ->
+      case Enum.find_index(:binary.bin_to_list(bin), fn b -> b not in [9, 32] end) do
+        nil -> byte_size(bin)
+        i -> Bitwise.bor(i, stop)
+      end
+    end
+
+    slices = ["", " ", "\t", "a", "  a", "\n", "\t\t"]
+
+    out =
+      link_run!(dir, "class", """
+      #include "class.h"
+      #include <stdio.h>
+      #include <string.h>
+
+      static muro__slice sl(const char *s) {
+        return (muro__slice){(const uint8_t *)s, strlen(s)};
+      }
+
+      int main(void) {
+        printf("%llu %llu %llu %llu %llu %llu %llu\\n",
+          (unsigned long long)wsFold(sl("")),
+          (unsigned long long)wsFold(sl(" ")),
+          (unsigned long long)wsFold(sl("\\t")),
+          (unsigned long long)wsFold(sl("a")),
+          (unsigned long long)wsFold(sl("  a")),
+          (unsigned long long)wsFold(sl("\\n")),
+          (unsigned long long)wsFold(sl("\\t\\t")));
+        return 0;
+      }
+      """)
+
+    expect = Enum.map_join(slices, " ", &(&1 |> oracle.() |> Integer.to_string())) <> "\n"
     assert out == expect
   end
 

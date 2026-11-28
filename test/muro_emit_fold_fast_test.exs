@@ -185,6 +185,53 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeEqiFast, :countEqi, [:binary.copy(<<10>>, 500)]) == 3
   end
 
+  test "a class scan is one compiled pattern and agrees with Eval" do
+    book = class_book()
+    src = emit!("class", book, ProbeClassFast)
+    assert src =~ "@muro_cls_1 [<<0>>]"
+    assert src =~ "defp muro_cls_pat_0"
+    assert src =~ ":binary.compile_pattern(@muro_cls_0)"
+    body = fun_src(src, "wsFold")
+    assert body =~ ":binary.match(muro__bin, muro_cls_pat_0())"
+    assert body =~ "Bitwise.bor"
+    refute body =~ "recur.("
+    refute body =~ ":binary.compile_pattern"
+    [{ProbeClassFast, _}] = Code.compile_string(src)
+
+    bins = [
+      "",
+      " ",
+      "\t",
+      "a",
+      "  a",
+      "\n",
+      <<0>>,
+      <<9, 32, 65>>,
+      :binary.copy(" ", 40) <> "\n",
+      :binary.copy(<<32>>, 80) <> <<0>>,
+      :binary.copy("\t", 12),
+      <<255, 32>>,
+      " \t \t"
+    ]
+
+    assert_eval(ProbeClassFast, :wsFold, book, "wsFold", bins)
+    assert_eval(ProbeClassFast, :nulFold, book, "nulFold", bins)
+    assert call(ProbeClassFast, :wsFold, [:binary.copy(" ", 20)]) == 20
+    assert call(ProbeClassFast, :wsFold, ["a"]) == 9_223_372_036_854_775_808
+    assert call(ProbeClassFast, :nulFold, ["abc"]) == 3
+    assert call(ProbeClassFast, :nulFold, [<<0>>]) == 9_223_372_036_854_775_808
+
+    spaces = :binary.copy(" ", 16_384)
+    assert call(ProbeClassFast, :wsFold, [spaces]) == 16_384
+    # A 254-octet pattern is heavier than a one-octet needle, and still
+    # far under a closure walk of the same slice.
+    assert reductions(fn -> call(ProbeClassFast, :wsFold, [spaces]) end) < 4_000
+    assert reductions(fn -> call(ProbeClassFast, :wsFold, [spaces <> "\n"]) end) < 4_000
+
+    assert reductions(fn -> call(ProbeClassFast, :nulFold, [:binary.copy("a", 16_384)]) end) <
+             1_000
+  end
+
   # The probe module is compiled from emitted source at runtime.
   defp call(mod, fun, args), do: apply(mod, fun, args)
 
@@ -314,6 +361,60 @@ defmodule Muro.EmitFoldFastTest do
         true -> pack(0, ix + 1)
       end
     end)
+  end
+
+  defp class_book do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (n : U64) → Bool :=
+      λ (n : U64) →
+        match (eqi n (toU64 0)) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def leadWS : run Π (+ b : U8) → Bool :=
+      λ (+ b : U8) → or (u8eq b (toU8 32)) (u8eq b (toU8 9))
+
+    def clsStop : run U64 :=
+      toU64 9223372036854775808
+
+    def leadStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc clsStop)) motive (λ _ → U64)
+          | true =>
+              (match (leadWS b) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc clsStop)
+          | false => acc
+
+    def wsFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → leadStep b acc)
+          s
+
+    def nulStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc clsStop)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => ori acc clsStop
+                | false => addi acc (toU64 1))
+          | false => acc
+
+    def nulFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → nulStep b acc)
+          s
+    """
   end
 
   defp word_ops do

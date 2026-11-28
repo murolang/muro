@@ -964,12 +964,23 @@ defmodule Muro.Emit.C do
   # `inert_skip/5` jumps to the next byte that can change the
   # accumulator, when that set is one, two, or three constants.
   # `needle_loop/3` replaces a fold that is the border automaton of a
-  # fixed string. Anything else is the byte loop.
+  # fixed string. `class_loop/3` replaces a fold that counts bytes in
+  # one class and stops at the first byte outside it. Anything else
+  # is the byte loop.
   defp emit_ir0({:loop, _, _, _, _, _, _, _, _} = tm, env, st, expect) do
     case needle_loop(tm, env, st) do
-      {:ok, emitted} -> {:ok, emitted}
-      :no -> emit_byte_loop(tm, env, st, expect)
-      {:error, _} = err -> err
+      {:ok, emitted} ->
+        {:ok, emitted}
+
+      :no ->
+        case class_loop(tm, env, st) do
+          {:ok, emitted} -> {:ok, emitted}
+          :no -> emit_byte_loop(tm, env, st, expect)
+          {:error, _} = err -> err
+        end
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -3490,6 +3501,63 @@ defmodule Muro.Emit.C do
   end
 
   defp needle_loop(_, _, _), do: :no
+
+  # A fold of a `U64` that counts while one stop bit is clear and the
+  # octet is in a class, and sets that bit on the first octet outside
+  # the class. The table is 1 for a class octet. The loop stops at the
+  # first 0. A full slice returns its length. A hit returns that index
+  # with the stop bit set. The same test as `Muro.Emit.FoldFast.class_of/4`.
+  # An empty class and an empty complement both fall out of the loop.
+  defp class_loop({:loop, [], octet, rest, {an, :u64, _}, z, s, :none, body}, env, st) do
+    {on, _, _} = octet
+    {rn, _, _} = rest
+    funs = Map.values(st.funs)
+
+    with false <- uses?(body, rn),
+         {:ok, {:word, :u64, 0}} <- Muro.IR.Eval.eval(funs, z, %{}, fuel: 8_000),
+         {:ok, stop, complement} <- Muro.Emit.FoldFast.class_of(funs, body, on, an) do
+      cty = ctype(:u64, st.book, st.prefix)
+      sl = g("slice")
+
+      with {:ok, {pz, ez, _, st}} <- emit_ir(z, env, st, cty),
+           {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()) do
+        {accv, st} = news(st)
+        {cur, st} = news(st)
+        {idx, st} = news(st)
+        {tab, st} = news(st)
+
+        stmt =
+          squash([
+            pz,
+            ps,
+            class_table_c(tab, complement),
+            "#{cty}#{accv} = #{ez};",
+            "#{sl} #{cur} = #{es};",
+            "uint64_t #{idx} = 0;",
+            "while (#{idx} < #{cur}.n && #{tab}[#{cur}.p[#{idx}]]) #{idx}++;",
+            "if (#{idx} == #{cur}.n) #{accv} = #{idx};",
+            "else #{accv} = #{idx} | #{stop}ULL;"
+          ])
+
+        {:ok, {stmt, accv, :u64, st}}
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp class_loop(_, _, _), do: :no
+
+  defp class_table_c(name, complement) do
+    banned = MapSet.new(complement)
+
+    bytes =
+      Enum.map_join(0..255, ", ", fn b ->
+        if MapSet.member?(banned, b), do: "0", else: "1"
+      end)
+
+    "static const uint8_t #{name}[256] = {#{bytes}};"
+  end
 
   defp needle_table(z, body, on, an, st) do
     funs = Map.values(st.funs)

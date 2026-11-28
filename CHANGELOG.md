@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.54
+
+A byte fold that counts a run of octets in a fixed class, and stops at the first octet outside it, is no longer a closure call per octet. On Elixir it is `:binary.match` on the complement. The octet list is a module attribute. The compiled pattern is cached in `:persistent_term` on the first call, and later calls read that pattern. No complement means `byte_size`. A hit is the index of the first complement octet with the stop bit set, and a miss is the length. On C the same fold is a 256-entry table, 1 for an octet in the class and 0 for the complement. The loop stops at the first 0. The whole slice in class stores the length. A complement octet stores that index with the stop bit set.
+
+A string scan and a hot-octet search are tried first, so a class does not take either. A step gated on one index stays a byte loop, on Elixir and on C. The stop bit is a power of two above 1. An empty class and an empty complement are the two ends of that table, and both fall out of the loop.
+
+### Tests
+
+- `test/muro_emit_fold_fast_test.exs`: a class scan compiles the complement once, agrees with `Muro.IR.Eval`, and a 16 KiB run of the class stays under 4,000 reductions. A one-octet complement on 16 KiB stays under 1,000. The function body does not walk with `recur`.
+- `test/muro_emit_c_test.exs`: the same class is a 256-entry table and agrees with the book. A fold gated on `endIx == 5` stays a byte loop and is not a `[256]` table.
+
+### Manual
+
+- Emit: an Elixir class fold is `:binary.match` on the complement, cached in `:persistent_term`. The C image of that fold is a 256-entry table. A string scan and a hot-octet search still come first. A step gated on one index stays a byte loop.
+
+### Package
+
+- Version 0.22.54.
+
 ## 0.22.52
 
 The Elixir backend emits a byte fold as `:binary.match` when the same tests the C backend uses can prove it. A `U64` fold whose step is the border automaton of one octet string, with the matched length in the low three bits and the index above them, scans for that string. A hit packs the accept state with the end of the match. A miss runs the automaton on the unmatched suffix. A fold whose step returns the accumulator unchanged outside one, two, or three octets searches for those octets and runs the step only there. When the fold's stop test says the rest of the slice leaves the accumulator unchanged, the search returns. A fold that fails either test stays the closure that walks one octet at a time, including a string step gated on one index. The C image is unchanged.
