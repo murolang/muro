@@ -232,6 +232,117 @@ defmodule Muro.EmitFoldFastTest do
              1_000
   end
 
+  test "a class scan matches Eval on every octet, a long run, and random slices" do
+    book = class_book()
+    src = emit!("class-oracle", book, ProbeClassOracle)
+    [{ProbeClassOracle, _}] = Code.compile_string(src)
+    :rand.seed(:exsss, {330, 1, 1})
+
+    bins =
+      Enum.map(0..255, &<<&1>>) ++
+        [
+          :binary.copy(" ", 300) <> "x",
+          :binary.copy(<<255>>, 400),
+          :binary.copy(<<0>>, 3),
+          ""
+        ] ++
+        Enum.map(1..24, fn _ -> rand_bin(:rand.uniform(48) - 1) end)
+
+    assert_eval(ProbeClassOracle, :wsFold, book, "wsFold", bins)
+    assert_eval(ProbeClassOracle, :nulFold, book, "nulFold", bins)
+
+    funs = looped!(book)
+    {_param, loop} = loop_term!(funs, "wsFold")
+    assert {:ok, 9_223_372_036_854_775_808, comp} = Muro.Emit.FoldFast.class_lower(funs, loop)
+    assert 10 in comp
+    refute 32 in comp
+    refute 9 in comp
+  end
+
+  test "an empty class, an empty complement, and a small stop stay honest" do
+    book = spans_book()
+    src = emit!("spans", book, ProbeSpans)
+    [{ProbeSpans, _}] = Code.compile_string(src)
+    stop = 9_223_372_036_854_775_808
+    long = :binary.copy(<<255>>, 300)
+
+    empty = fun_src(src, "emptyFold")
+    assert empty =~ ":binary.match"
+    refute empty =~ "recur.("
+    assert call(ProbeSpans, :emptyFold, [""]) == 0
+    assert call(ProbeSpans, :emptyFold, ["a"]) == stop
+    assert call(ProbeSpans, :emptyFold, [<<0>>]) == stop
+
+    all = fun_src(src, "allFold")
+    assert all =~ "byte_size("
+    refute all =~ "recur.("
+    assert call(ProbeSpans, :allFold, [:binary.copy("a", 300)]) == 300
+    assert call(ProbeSpans, :allFold, [""]) == 0
+
+    plain = fun_src(src, "plainFold")
+    assert plain =~ "byte_size("
+    refute plain =~ "recur.("
+    assert call(ProbeSpans, :plainFold, [:binary.copy("a", 300)]) == 300
+    assert call(ProbeSpans, :plainFold, [""]) == 0
+
+    gap = fun_src(src, "gapFold")
+    assert gap =~ "recur.("
+    refute gap =~ "byte_size("
+    refute gap =~ ":binary.match"
+    assert call(ProbeSpans, :gapFold, [""]) == 0
+    assert call(ProbeSpans, :gapFold, ["ab"]) == 2
+    assert call(ProbeSpans, :gapFold, [long]) == 3
+
+    small = fun_src(src, "smallFold")
+    assert small =~ "recur.("
+    refute small =~ ":binary.match"
+    refute small =~ "byte_size("
+    assert call(ProbeSpans, :smallFold, [long]) == 256
+    assert call(ProbeSpans, :smallFold, [<<255, 255>>]) == 2
+    assert call(ProbeSpans, :smallFold, ["a"]) == 256
+
+    mid = fun_src(src, "midFold")
+    assert mid =~ "recur.("
+    refute mid =~ ":binary.match"
+    assert call(ProbeSpans, :midFold, [long]) == 300
+    assert call(ProbeSpans, :midFold, ["a"]) == 4_294_967_296
+
+    bins = ["", "a", <<255>>, <<255, 0>>, long, :binary.copy(" ", 40)]
+    assert_eval(ProbeSpans, :emptyFold, book, "emptyFold", bins)
+    assert_eval(ProbeSpans, :allFold, book, "allFold", bins)
+    assert_eval(ProbeSpans, :plainFold, book, "plainFold", bins)
+    assert_eval(ProbeSpans, :gapFold, book, "gapFold", ["", "a", "ab", "abc", "abcd", long])
+
+    assert_eval(ProbeSpans, :smallFold, book, "smallFold", [
+      <<255>>,
+      <<255, 255>>,
+      "a",
+      <<0>>,
+      long
+    ])
+
+    assert_eval(ProbeSpans, :midFold, book, "midFold", [<<255>>, "a", long])
+
+    funs = looped!(book)
+
+    for name <- ["smallFold", "midFold", "gapFold"] do
+      {_param, loop} = loop_term!(funs, name)
+      {:loop, _, {on, _, _}, _, {an, :u64, _}, _, _, _, body} = loop
+      assert Muro.Emit.FoldFast.class_of(funs, body, on, an) == :no
+      assert Muro.Emit.FoldFast.class_lower(funs, loop) == :no
+    end
+
+    {_param, empty_loop} = loop_term!(funs, "emptyFold")
+    assert {:ok, ^stop, complement} = Muro.Emit.FoldFast.class_lower(funs, empty_loop)
+    assert complement == Enum.to_list(0..255)
+
+    {_param, all_loop} = loop_term!(funs, "allFold")
+    assert {:ok, 0, []} = Muro.Emit.FoldFast.class_lower(funs, all_loop)
+
+    {_param, plain_loop} = loop_term!(funs, "plainFold")
+    assert {:ok, 0, []} = Muro.Emit.FoldFast.class_lower(funs, plain_loop)
+  end
+
   # The probe module is compiled from emitted source at runtime.
   defp call(mod, fun, args), do: apply(mod, fun, args)
 
@@ -361,6 +472,132 @@ defmodule Muro.EmitFoldFastTest do
         true -> pack(0, ix + 1)
       end
     end)
+  end
+
+  defp rand_bin(0), do: <<>>
+
+  defp rand_bin(n) do
+    IO.iodata_to_binary(for _ <- 1..n, do: <<:rand.uniform(256) - 1>>)
+  end
+
+  defp spans_book do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (n : U64) → Bool :=
+      λ (n : U64) →
+        match (eqi n (toU64 0)) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def bit63 : run U64 :=
+      toU64 9223372036854775808
+
+    def stop256 : run U64 :=
+      toU64 256
+
+    def stop32 : run U64 :=
+      toU64 4294967296
+
+    def emptyStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc bit63)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => ori acc bit63
+                | false => ori acc bit63)
+          | false => acc
+
+    def emptyFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → emptyStep b acc)
+          s
+
+    def allStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc bit63)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => addi acc (toU64 1))
+          | false => acc
+
+    def allFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → allStep b acc)
+          s
+
+    def smallStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc stop256)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 255)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc stop256)
+          | false => acc
+
+    def smallFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → smallStep b acc)
+          s
+
+    def midStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc stop32)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 255)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc stop32)
+          | false => acc
+
+    def midFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → midStep b acc)
+          s
+
+    def u64eq : run Π (x : U64) → Π (y : U64) → Bool :=
+      λ (x : U64) → λ (y : U64) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def plainStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u8eq b (toU8 0)) motive (λ _ → U64)
+          | true => addi acc (toU64 1)
+          | false => addi acc (toU64 1)
+
+    def plainFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → plainStep b acc)
+          s
+
+    def gapStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64eq acc (toU64 3)) motive (λ _ → U64)
+          | true => acc
+          | false =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => addi acc (toU64 1))
+
+    def gapFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → gapStep b acc)
+          s
+    """
   end
 
   defp class_book do

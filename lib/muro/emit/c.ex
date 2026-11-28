@@ -3506,16 +3506,14 @@ defmodule Muro.Emit.C do
   # octet is in a class, and sets that bit on the first octet outside
   # the class. The table is 1 for a class octet. The loop stops at the
   # first 0. A full slice returns its length. A hit returns that index
-  # with the stop bit set. The same test as `Muro.Emit.FoldFast.class_of/4`.
-  # An empty class and an empty complement both fall out of the loop.
-  defp class_loop({:loop, [], octet, rest, {an, :u64, _}, z, s, :none, body}, env, st) do
-    {on, _, _} = octet
-    {rn, _, _} = rest
+  # with the stop bit set. The same predicate as
+  # `Muro.Emit.FoldFast.class_lower/2`, including the Eval samples and
+  # a pure length whose early exit is bit 63. An empty class and an
+  # empty complement both fall out of the loop.
+  defp class_loop({:loop, [], _octet, _rest, {_an, :u64, _}, z, s, _stop, _body} = tm, env, st) do
     funs = Map.values(st.funs)
 
-    with false <- uses?(body, rn),
-         {:ok, {:word, :u64, 0}} <- Muro.IR.Eval.eval(funs, z, %{}, fuel: 8_000),
-         {:ok, stop, complement} <- Muro.Emit.FoldFast.class_of(funs, body, on, an) do
+    with {:ok, stop, complement} <- Muro.Emit.FoldFast.class_lower(funs, tm) do
       cty = ctype(:u64, st.book, st.prefix)
       sl = g("slice")
 

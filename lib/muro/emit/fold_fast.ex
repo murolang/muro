@@ -8,15 +8,24 @@ defmodule Muro.Emit.FoldFast do
   the identity off one, two or three constants and the same interpreter
   agrees. It is a class scan when the step counts while a stop bit is
   clear and the byte is in one class, and sets that bit on the first
-  byte outside the class. `class_of/4` is that test. The C emitter
-  calls it and prints a 256-entry table. Any other fold stays the
-  closure.
+  byte outside the class. `class_of/4` is the shape test. `class_lower/2`
+  is the predicate both backends use: that shape, then the same
+  `Muro.IR.Eval` samples. The C emitter prints a 256-entry table.
+  Any other fold stays the closure. The stop bit is bit 63, which a
+  count of a binary cannot reach. A smaller power of two stays the
+  closure. A fold that adds one for every octet is the length. That is
+  read off the step. An early exit on bit 63 does not change it. An
+  early exit on a smaller accumulator stays the closure.
   """
 
   alias Muro.IR
 
   @mask 0xFFFFFFFFFFFFFFFF
   @fuel 80_000
+  # Bit 63. A smaller power of two collides with the count: the byte
+  # loop absorbs once the accumulator reaches that bit, and the fast
+  # path still returns the length.
+  @class_stop 0x8000000000000000
 
   @doc """
   Plans for the runs of `book`, keyed by source name.
@@ -72,13 +81,36 @@ defmodule Muro.Emit.FoldFast do
   `funs` is the list `Muro.IR.Eval` takes. `{:ok, stop, complement}`
   means a clear stop bit counts a byte in the class (`acc + 1`) and
   the first byte in `complement` returns `Bitwise.bor(acc, stop)`.
-  Once `stop` is set, the step returns the accumulator. `stop` is a
-  power of two greater than 1, or `0` when every byte is in the class
-  and the fold from zero is the length. `complement` is sorted.
+  Once `stop` is set, the step returns the accumulator. `stop` is bit
+  63, or `0` when every byte is in the class and the fold from zero is
+  the length. A smaller power of two is `:no`. `complement` is sorted.
   """
   def class_of(funs, body, on, an) when is_list(funs) and is_binary(on) and is_binary(an) do
     class_shape(funs, body, on, an)
   end
+
+  @doc """
+  `{:ok, stop, complement}` when `loop` is a class scan both backends
+  may lower. The shape test and the `Muro.IR.Eval` samples both have
+  to agree. A pure length may also carry the early exit `Muro.IR.Share.stop/2`
+  finds when that exit is bit 63 of the accumulator. Any other exit,
+  and anything else, is `:no`.
+  """
+  def class_lower(funs, loop) when is_list(funs) do
+    with {:loop, [], {on, _, _}, {rn, _, _}, {an, :u64, _}, z, {:var, _}, stop, body} <- loop,
+         false <- uses?(body, rn),
+         exit when exit != :no <- class_exit(funs, an, stop),
+         {:ok, {:word, :u64, 0}} <- Muro.IR.Eval.eval(funs, z, %{}, fuel: 8_000),
+         {:ok, stop_bit, complement} <- class_of(funs, body, on, an),
+         true <- exit_ok?(exit, stop_bit, complement),
+         true <- class_ok?(funs, loop, stop_bit, complement) do
+      {:ok, stop_bit, complement}
+    else
+      _ -> :no
+    end
+  end
+
+  def class_lower(_, _), do: :no
 
   def needle_acc(bin, bytes, delta, accept) when is_binary(bin) and is_list(bytes) do
     len = length(bytes)
@@ -183,15 +215,8 @@ defmodule Muro.Emit.FoldFast do
   end
 
   defp class_try(funs, names, params, placeholders, loop) do
-    {:loop, caps, {on, _, _}, {rn, _, _}, {an, :u64, _}, z, s, stop, body} = loop
-
-    with [] <- caps,
-         false <- uses?(body, rn),
-         :none <- stop,
-         {:var, param} <- s,
-         {:ok, {:word, :u64, 0}} <- Muro.IR.Eval.eval(funs, z, %{}, fuel: 8_000),
-         {:ok, stop_bit, complement} <- class_of(funs, body, on, an),
-         true <- class_ok?(funs, loop, stop_bit, complement),
+    with {:ok, stop_bit, complement} <- class_lower(funs, loop),
+         {:loop, _, _, _, _, _, {:var, param}, _, _} <- loop,
          plan =
            {:class,
             %{stop: stop_bit, complement: complement, param: param, params: params, id: 0}},
@@ -550,8 +575,6 @@ defmodule Muro.Emit.FoldFast do
     end)
   end
 
-  defp class_ok?(_, _, _, _), do: false
-
   defp class_sim(bin, _stop, []), do: byte_size(bin)
 
   defp class_sim(bin, stop, complement) do
@@ -581,28 +604,63 @@ defmodule Muro.Emit.FoldFast do
       "\n" <> :binary.copy("a", 20),
       <<0, 32, 9, 10, 13, 65>>,
       :binary.copy(<<32>>, 200) <> <<0>>,
-      :binary.copy(<<9>>, 100)
+      :binary.copy(<<9>>, 100),
+      # Longer than 2^8. A stop of 256 absorbs in the byte loop and the
+      # fast path still returns the length, so these have to agree.
+      :binary.copy(<<255>>, 300),
+      :binary.copy(<<32>>, 300),
+      :binary.copy(<<32>>, 299) <> <<0>>
     ]
   end
 
-  # Fail fast on a handful of bytes, then classify all 256. A stop bit
-  # is one power of two above 1. Bases 0, 1, 2, 5, 7 and 40 have to
-  # agree, and an accumulator that already holds the stop bit stays
-  # put. A step that is not that shape, including one gated on an
-  # index, is `:no` before a plan is built.
+  # Classify all 256 octets. The stop bit is bit 63. Bases 0, 1, 2, 5,
+  # 7 and 40 have to agree on every octet, and an accumulator that
+  # already holds the stop bit stays put for every octet. A count with
+  # no stop bit has to be one more than the accumulator for every
+  # octet, which `pure_length?/4` reads off the step. A sample of
+  # bases is not that proof. A step that is not that shape, including
+  # one gated on an index, is `:no` before a plan is built.
   @class_probe_bytes [0, 1, 9, 10, 13, 32, 48, 65, 97, 127, 255]
   @class_bases [0, 1, 2, 5, 7, 40]
+  @sym_fuel 48
 
   defp class_shape(funs, body, on, an) do
     with {:ok, seen} <- probe_set(funs, body, on, an, @class_probe_bytes, 0),
          {:ok, stop} <- stop_of(seen),
          {:ok, complement} <- classify_bytes(funs, body, on, an, stop),
+         true <- stop != 0 or pure_length?(funs, body, on, an),
          true <- class_bases?(funs, body, on, an, stop, complement),
          true <- class_absorb?(funs, body, on, an, stop, complement) do
       {:ok, stop, complement}
     else
       _ -> :no
     end
+  end
+
+  # `:none` has no early exit. `:bit63` stops when bit 63 of the
+  # accumulator is set. Anything else is `:no`, including an exit on
+  # a smaller accumulator: the fast path would miss it.
+  defp class_exit(_funs, _an, :none), do: :none
+
+  defp class_exit(funs, an, {v, test}) when is_binary(v) and v == an and is_tuple(test) do
+    if bit63_exit?(funs, v, test), do: :bit63, else: :no
+  end
+
+  defp class_exit(_, _, _), do: :no
+
+  defp exit_ok?(:none, _stop, _complement), do: true
+  defp exit_ok?(:bit63, 0, []), do: true
+  defp exit_ok?(:bit63, stop, _complement), do: stop == @class_stop
+
+  defp bit63_exit?(funs, acc, test) do
+    sym(funs, test, %{acc => :acc_any}, @sym_fuel, []) == :bit63_set
+  end
+
+  # Bit 63 of the accumulator is clear, as it is for every length a
+  # binary can have. The step is a pure length when that assumption
+  # makes the body exactly `acc + 1` for every octet.
+  defp pure_length?(funs, body, on, an) do
+    sym(funs, body, %{on => :byte, an => :acc}, @sym_fuel, []) == {:add, :acc, 1}
   end
 
   defp probe_set(funs, body, on, an, bytes, acc) do
@@ -617,14 +675,11 @@ defmodule Muro.Emit.FoldFast do
   defp stop_of(seen) do
     case seen |> MapSet.to_list() |> Enum.sort() do
       [1] -> {:ok, 0}
-      [stop] -> if power2?(stop), do: {:ok, stop}, else: :no
-      [1, stop] -> if power2?(stop), do: {:ok, stop}, else: :no
+      [stop] -> if stop == @class_stop, do: {:ok, stop}, else: :no
+      [1, stop] -> if stop == @class_stop, do: {:ok, stop}, else: :no
       _ -> :no
     end
   end
-
-  defp power2?(n) when is_integer(n) and n > 1, do: Bitwise.band(n, n - 1) == 0
-  defp power2?(_), do: false
 
   defp classify_bytes(funs, body, on, an, stop) do
     Enum.reduce_while(0..255, {:ok, []}, fn b, {:ok, comp} ->
@@ -647,41 +702,238 @@ defmodule Muro.Emit.FoldFast do
 
   defp class_bases?(funs, body, on, an, 0, []) do
     Enum.all?(@class_bases, fn base ->
-      Enum.all?(@class_probe_bytes, fn b ->
+      Enum.all?(0..255, fn b ->
         probe_step(funs, body, on, an, b, base) == {:ok, base + 1}
       end)
     end)
   end
 
   defp class_bases?(funs, body, on, an, stop, complement) do
-    class_bytes =
-      0..255
-      |> Enum.reject(&(&1 in complement))
-      |> Enum.take(8)
-
-    comp_bytes =
-      complement |> Enum.take(8) |> Kernel.++(if 255 in complement, do: [255], else: [])
+    banned = MapSet.new(complement)
 
     Enum.all?(@class_bases, fn base ->
-      Enum.all?(class_bytes, fn b ->
-        probe_step(funs, body, on, an, b, base) == {:ok, base + 1}
-      end) and
-        Enum.all?(comp_bytes, fn b ->
-          probe_step(funs, body, on, an, b, base) == {:ok, Bitwise.bor(base, stop)}
-        end)
+      Enum.all?(0..255, fn b ->
+        expected =
+          if MapSet.member?(banned, b), do: Bitwise.bor(base, stop), else: base + 1
+
+        probe_step(funs, body, on, an, b, base) == {:ok, expected}
+      end)
     end)
   end
 
   defp class_absorb?(_funs, _body, _on, _an, 0, []), do: true
 
-  defp class_absorb?(funs, body, on, an, stop, complement) do
-    samples = complement |> Enum.take(4) |> Kernel.++([0, 255]) |> Enum.uniq()
+  defp class_absorb?(funs, body, on, an, stop, _complement) do
+    accs = [stop | Enum.map(@class_bases, &Bitwise.bor(&1, stop))]
 
-    Enum.all?([stop, Bitwise.bor(40, stop)], fn acc ->
-      Enum.all?(samples, fn b ->
+    Enum.all?(accs, fn acc ->
+      Enum.all?(0..255, fn b ->
         probe_step(funs, body, on, an, b, acc) == {:ok, acc}
       end)
     end)
+  end
+
+  # The accumulator is symbolic. `:acc` has bit 63 clear. `:acc_any`
+  # may have it set. `:byte` is an octet. A term this walk does not
+  # know is `:no`, so a length or an exit it cannot read stays the closure.
+  defp sym(_funs, _tm, _env, fuel, _stack) when fuel <= 0, do: :no
+
+  defp sym(funs, tm, env, fuel, stack) do
+    case tm do
+      {:var, x} ->
+        Map.get(env, x, :no)
+
+      {:wrd, _, {:lit, _, n}, []} when is_integer(n) and n >= 0 ->
+        {:k, n}
+
+      {:wrd, _, op, args} when op in [:and, :add, :eq, :or] and is_list(args) ->
+        sym_wrd(funs, op, args, env, fuel, stack)
+
+      {:con, _, ctor, []} when ctor in ["true", "false"] ->
+        {:bool, ctor == "true"}
+
+      {:call, f, args} when is_binary(f) and is_list(args) ->
+        sym_call(funs, f, args, env, fuel, stack)
+
+      {:inout, f, args} when is_binary(f) and is_list(args) ->
+        sym_call(funs, f, args, env, fuel, stack)
+
+      {:let, x, _, _, val, body} when is_binary(x) ->
+        case sym(funs, val, env, fuel - 1, stack) do
+          :no -> :no
+          v -> sym(funs, body, Map.put(env, x, v), fuel - 1, stack)
+        end
+
+      {:match, scrut, arms} when is_list(arms) ->
+        sym_match(funs, scrut, arms, env, fuel, stack)
+
+      {:match, scrut, _lay, arms} when is_list(arms) ->
+        sym_match(funs, scrut, arms, env, fuel, stack)
+
+      _ ->
+        :no
+    end
+  end
+
+  defp sym_wrd(funs, op, args, env, fuel, stack) do
+    vals = Enum.map(args, &sym(funs, &1, env, fuel - 1, stack))
+
+    if :no in vals do
+      :no
+    else
+      apply_wrd(op, vals)
+    end
+  end
+
+  defp apply_wrd(:and, [a, b]), do: apply_and(a, b)
+  defp apply_wrd(:or, [a, b]), do: apply_or(a, b)
+  defp apply_wrd(:add, [a, b]), do: apply_add(a, b)
+  defp apply_wrd(:eq, [a, b]), do: apply_eq(a, b)
+  defp apply_wrd(_, _), do: :no
+
+  defp apply_and({:k, a}, {:k, b}), do: {:k, Bitwise.band(a, b)}
+  defp apply_and(:acc, {:k, k}), do: and_clear(k)
+  defp apply_and({:k, k}, :acc), do: and_clear(k)
+  defp apply_and(:acc_any, {:k, k}) when k == @class_stop, do: {:and_bit, k}
+  defp apply_and({:k, k}, :acc_any) when k == @class_stop, do: {:and_bit, k}
+
+  defp apply_and(a, b) when a in [:acc, :acc_any, :unknown] or b in [:acc, :acc_any, :unknown],
+    do: :unknown
+
+  defp apply_and(_, _), do: :no
+
+  # Bit 63 is clear, so a mask that touches only that bit is zero.
+  defp and_clear(k) do
+    if Bitwise.band(k, @class_stop) == k, do: {:k, 0}, else: :unknown
+  end
+
+  defp apply_or({:k, a}, {:k, b}), do: {:k, Bitwise.bor(a, b)}
+  defp apply_or(_, _), do: :unknown
+
+  defp apply_add({:k, a}, {:k, b}), do: {:k, Bitwise.band(a + b, @mask)}
+  defp apply_add(:acc, {:k, n}) when is_integer(n) and n >= 0, do: {:add, :acc, n}
+  defp apply_add({:k, n}, :acc) when is_integer(n) and n >= 0, do: {:add, :acc, n}
+  defp apply_add(_, _), do: :unknown
+
+  defp apply_eq({:k, a}, {:k, b}), do: {:word_bool, a == b}
+  defp apply_eq(:byte, :byte), do: {:word_bool, true}
+  defp apply_eq(:byte, {:k, n}) when n in 0..255, do: {:byte_eq, n}
+  defp apply_eq({:k, n}, :byte) when n in 0..255, do: {:byte_eq, n}
+  defp apply_eq(:byte, {:k, n}) when is_integer(n) and n > 255, do: {:word_bool, false}
+  defp apply_eq({:k, n}, :byte) when is_integer(n) and n > 255, do: {:word_bool, false}
+  defp apply_eq({:and_bit, k}, {:k, 0}), do: {:word_bit_clear, k}
+  defp apply_eq({:k, 0}, {:and_bit, k}), do: {:word_bit_clear, k}
+
+  defp apply_eq(a, b) when a in [:acc, :acc_any, :unknown] or b in [:acc, :acc_any, :unknown],
+    do: :unknown
+
+  defp apply_eq(_, _), do: :no
+
+  defp sym_match(funs, scrut, arms, env, fuel, stack) do
+    case sym(funs, scrut, env, fuel - 1, stack) do
+      {:bool, true} -> sym_ctor(funs, arms, "true", env, fuel, stack)
+      {:bool, false} -> sym_ctor(funs, arms, "false", env, fuel, stack)
+      {:word_bool, true} -> sym_ctor(funs, arms, "wtrue", env, fuel, stack)
+      {:word_bool, false} -> sym_ctor(funs, arms, "wfalse", env, fuel, stack)
+      {:byte_eq, n} -> sym_byte_eq(funs, arms, n, env, fuel, stack)
+      {:bool_byte, _} -> sym_agree(funs, arms, env, fuel, stack)
+      {:bool_byte_not, _} -> sym_agree(funs, arms, env, fuel, stack)
+      :unknown -> sym_agree(funs, arms, env, fuel, stack)
+      {:word_bit_clear, k} -> sym_bit_word(funs, arms, k, env, fuel, stack)
+      {:bool_bit_clear, k} -> sym_bit_bool(funs, arms, k, env, fuel, stack)
+      _ -> :no
+    end
+  end
+
+  defp sym_byte_eq(funs, arms, n, env, fuel, stack) do
+    wt = sym_ctor(funs, arms, "wtrue", env, fuel, stack)
+    wf = sym_ctor(funs, arms, "wfalse", env, fuel, stack)
+
+    cond do
+      wt == {:bool, true} and wf == {:bool, false} -> {:bool_byte, n}
+      wt == {:bool, false} and wf == {:bool, true} -> {:bool_byte_not, n}
+      wt != :no and wt != :unknown and wt == wf -> wt
+      true -> sym_agree(funs, arms, env, fuel, stack)
+    end
+  end
+
+  defp sym_bit_word(funs, arms, k, env, fuel, stack) do
+    wt = sym_ctor(funs, arms, "wtrue", env, fuel, stack)
+    wf = sym_ctor(funs, arms, "wfalse", env, fuel, stack)
+
+    cond do
+      wt == {:bool, true} and wf == {:bool, false} -> {:bool_bit_clear, k}
+      wt == {:bool, false} and wf == {:bool, true} -> {:bool_bit_set, k}
+      wt == {:k, 0} and wf == {:k, 1} and k == @class_stop -> :bit63_set
+      wt == {:k, 1} and wf == {:k, 0} and k == @class_stop -> :bit63_clear
+      wt != :no and wt != :unknown and wt == wf -> wt
+      true -> :no
+    end
+  end
+
+  defp sym_bit_bool(funs, arms, k, env, fuel, stack) do
+    t = sym_ctor(funs, arms, "true", env, fuel, stack)
+    f = sym_ctor(funs, arms, "false", env, fuel, stack)
+
+    cond do
+      t == {:k, 0} and f == {:k, 1} and k == @class_stop -> :bit63_set
+      t == {:k, 1} and f == {:k, 0} and k == @class_stop -> :bit63_clear
+      t != :no and t != :unknown and t == f -> t
+      true -> :no
+    end
+  end
+
+  defp sym_ctor(funs, arms, ctor, env, fuel, stack) do
+    case Enum.find(arms, fn
+           {:arm, c, fields, _} -> c == ctor and fields == []
+           _ -> false
+         end) do
+      {:arm, _, [], body} -> sym(funs, body, env, fuel - 1, stack)
+      _ -> :no
+    end
+  end
+
+  defp sym_agree(funs, arms, env, fuel, stack) do
+    vals =
+      Enum.map(arms, fn
+        {:arm, _, [], body} -> sym(funs, body, env, fuel - 1, stack)
+        _ -> :no
+      end)
+
+    case vals do
+      [v, _ | _] = all when v != :no and v != :unknown ->
+        if Enum.all?(all, &(&1 == v)), do: v, else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp sym_call(funs, f, args, env, fuel, stack) do
+    if is_binary(f) and Enum.member?(stack, f) do
+      :no
+    else
+      sym_call_fun(funs, f, args, env, fuel, stack)
+    end
+  end
+
+  defp sym_call_fun(funs, f, args, env, fuel, stack) do
+    case Enum.find(funs, &(&1.name == f)) do
+      %{params: ps, body: body} when length(ps) == length(args) ->
+        bound =
+          Enum.zip_with(ps, args, fn param, arg ->
+            {IR.param_name(param), sym(funs, arg, env, fuel - 1, stack)}
+          end)
+
+        if Enum.any?(bound, fn {_, v} -> v == :no end) do
+          :no
+        else
+          sym(funs, body, Map.new(bound), fuel - 1, [f | stack])
+        end
+
+      _ ->
+        :no
+    end
   end
 
   defp ex({:var, x}, env, _names) do

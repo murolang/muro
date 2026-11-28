@@ -1607,6 +1607,122 @@ defmodule Muro.EmitCTest do
     assert out == expect
   end
 
+  test "C lowers a class only when the shared predicate does" do
+    dir = tmp_dir()
+    stop = 9_223_372_036_854_775_808
+    book = spans_c_book()
+    File.write!(Path.join(dir, "spans.muro"), book)
+
+    capture_io(fn ->
+      Mix.Tasks.Muro.Emit.run([Path.join(dir, "spans.muro"), "--backend", "c"])
+    end)
+
+    source = File.read!(Path.join(dir, "spans.c"))
+    assert c_fun(source, "emptyFold") =~ "[256]"
+    assert c_fun(source, "allFold") =~ "[256]"
+    assert c_fun(source, "plainFold") =~ "[256]"
+    refute c_fun(source, "smallFold") =~ "[256]"
+    refute c_fun(source, "midFold") =~ "[256]"
+    refute c_fun(source, "gapFold") =~ "[256]"
+
+    funs = spans_looped!(book)
+
+    for name <- ["smallFold", "midFold", "gapFold"] do
+      {_param, loop} = spans_loop!(funs, name)
+      assert Muro.Emit.FoldFast.class_lower(funs, loop) == :no
+    end
+
+    assert {:ok, ^stop, _} =
+             Muro.Emit.FoldFast.class_lower(funs, spans_loop!(funs, "emptyFold") |> elem(1))
+
+    assert {:ok, 0, []} =
+             Muro.Emit.FoldFast.class_lower(funs, spans_loop!(funs, "allFold") |> elem(1))
+
+    assert {:ok, 0, []} =
+             Muro.Emit.FoldFast.class_lower(funs, spans_loop!(funs, "plainFold") |> elem(1))
+
+    :rand.seed(:exsss, {330, 1, 8})
+    random = Enum.map(1..6, fn _ -> rand_bytes(:rand.uniform(24) - 1) end)
+    long = :binary.copy(" ", 300) <> "a"
+
+    out =
+      link_run!(dir, "spans", """
+      #include "spans.h"
+      #include <stdio.h>
+      #include <string.h>
+      #include <stdint.h>
+
+      static muro__slice raw(const uint8_t *p, size_t n) {
+        return (muro__slice){p, n};
+      }
+
+      int main(void) {
+        int i;
+        uint8_t b;
+        uint8_t longrun[301];
+        uint8_t ff[300];
+        memset(longrun, ' ', 300);
+        longrun[300] = 'a';
+        memset(ff, 0xff, 300);
+        for (i = 0; i < 256; i++) {
+          b = (uint8_t)i;
+          printf("%llu\\n", (unsigned long long)wsFold(raw(&b, 1)));
+        }
+        printf("L %llu\\n", (unsigned long long)wsFold(raw(longrun, 301)));
+        printf("E %llu %llu\\n",
+          (unsigned long long)emptyFold(raw((const uint8_t *)"a", 1)),
+          (unsigned long long)emptyFold(raw((const uint8_t *)"", 0)));
+        printf("A %llu %llu\\n",
+          (unsigned long long)allFold(raw((const uint8_t *)"abc", 3)),
+          (unsigned long long)allFold(raw(longrun, 300)));
+        printf("S %llu %llu\\n",
+          (unsigned long long)smallFold(raw(ff, 300)),
+          (unsigned long long)smallFold(raw((const uint8_t *)"a", 1)));
+        printf("M %llu %llu\\n",
+          (unsigned long long)midFold(raw(ff, 300)),
+          (unsigned long long)midFold(raw((const uint8_t *)"a", 1)));
+        printf("P %llu\\n", (unsigned long long)plainFold(raw((const uint8_t *)"abcd", 4)));
+        printf("G %llu\\n", (unsigned long long)gapFold(raw(ff, 300)));
+        #{Enum.map_join(Enum.with_index(random), "\n", fn {bin, i} ->
+        bytes = Enum.map_join(:binary.bin_to_list(bin), ", ", &Integer.to_string/1)
+        arr = if bin == "", do: "static const uint8_t r#{i}[1] = {0};", else: "static const uint8_t r#{i}[] = {#{bytes}};"
+        n = byte_size(bin)
+        "        #{arr}\n        printf(\"R #{n} %llu\\n\", (unsigned long long)wsFold(raw(r#{i}, #{n})));"
+      end)}
+        return 0;
+      }
+      """)
+
+    ws_pat =
+      :binary.compile_pattern(for b <- 0..255, b not in [9, 32], do: <<b>>)
+
+    ws = fn bin ->
+      case :binary.match(bin, ws_pat) do
+        :nomatch -> byte_size(bin)
+        {pos, _} -> Bitwise.bor(pos, stop)
+      end
+    end
+
+    lines = String.split(out, "\n", trim: true)
+    {bytes, rest} = Enum.split(lines, 256)
+
+    for b <- 0..255 do
+      assert Enum.at(bytes, b) == Integer.to_string(ws.(<<b>>))
+    end
+
+    assert rest ==
+             [
+               "L #{ws.(long)}",
+               "E #{stop} 0",
+               "A 3 300",
+               "S 256 256",
+               "M 300 4294967296",
+               "P 4",
+               "G 3"
+             ] ++
+               Enum.map(random, fn bin -> "R #{byte_size(bin)} #{ws.(bin)}" end)
+  end
+
   test "a closed numeral is the successor chain" do
     dir = tmp_dir()
     path = Path.join(dir, "two.muro")
@@ -1648,6 +1764,209 @@ defmodule Muro.EmitCTest do
     unused = Muro.Emit.Name.gen("unused")
     "{ .#{tagf} = #{tag}, .#{asf} = { .#{unused} = 0 } }"
   end
+
+  defp spans_c_book do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (n : U64) → Bool :=
+      λ (n : U64) →
+        match (eqi n (toU64 0)) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def bit63 : run U64 :=
+      toU64 9223372036854775808
+
+    def stop256 : run U64 :=
+      toU64 256
+
+    def stop32 : run U64 :=
+      toU64 4294967296
+
+    def leadWS : run Π (+ b : U8) → Bool :=
+      λ (+ b : U8) → or (u8eq b (toU8 32)) (u8eq b (toU8 9))
+
+    def leadStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc bit63)) motive (λ _ → U64)
+          | true =>
+              (match (leadWS b) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc bit63)
+          | false => acc
+
+    def wsFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → leadStep b acc)
+          s
+
+    def emptyStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc bit63)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => ori acc bit63
+                | false => ori acc bit63)
+          | false => acc
+
+    def emptyFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → emptyStep b acc)
+          s
+
+    def allStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc bit63)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => addi acc (toU64 1))
+          | false => acc
+
+    def allFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → allStep b acc)
+          s
+
+    def smallStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc stop256)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 255)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc stop256)
+          | false => acc
+
+    def smallFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → smallStep b acc)
+          s
+
+    def midStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64nil (andi acc stop32)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 255)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => ori acc stop32)
+          | false => acc
+
+    def midFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → midStep b acc)
+          s
+
+    def u64eq : run Π (x : U64) → Π (y : U64) → Bool :=
+      λ (x : U64) → λ (y : U64) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def plainStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u8eq b (toU8 0)) motive (λ _ → U64)
+          | true => addi acc (toU64 1)
+          | false => addi acc (toU64 1)
+
+    def plainFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → plainStep b acc)
+          s
+
+    def gapStep : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+      λ (b : U8) → λ (+ acc : U64) →
+        match (u64eq acc (toU64 3)) motive (λ _ → U64)
+          | true => acc
+          | false =>
+              (match (u8eq b (toU8 0)) motive (λ _ → U64)
+                | true => addi acc (toU64 1)
+                | false => addi acc (toU64 1))
+
+    def gapFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → gapStep b acc)
+          s
+    """
+  end
+
+  defp c_fun(source, name) do
+    case :binary.match(source, "#{name}(") do
+      {pos, _} ->
+        rest = binary_part(source, pos, byte_size(source) - pos)
+
+        case :binary.match(rest, "{") do
+          {brace, _} ->
+            take_braces(binary_part(rest, brace, byte_size(rest) - brace), 0, "")
+
+          :nomatch ->
+            flunk("no body for #{name}")
+        end
+
+      :nomatch ->
+        flunk("no function #{name}")
+    end
+  end
+
+  defp take_braces(<<"{", rest::binary>>, depth, acc),
+    do: take_braces(rest, depth + 1, acc <> "{")
+
+  defp take_braces(<<"}", _rest::binary>>, 1, acc), do: acc <> "}"
+
+  defp take_braces(<<"}", rest::binary>>, depth, acc),
+    do: take_braces(rest, depth - 1, acc <> "}")
+
+  defp take_braces(<<c, rest::binary>>, depth, acc),
+    do: take_braces(rest, depth, acc <> <<c>>)
+
+  defp take_braces(<<>>, _depth, acc), do: acc
+
+  defp rand_bytes(0), do: <<>>
+
+  defp rand_bytes(n) do
+    IO.iodata_to_binary(for _ <- 1..n, do: <<:rand.uniform(256) - 1>>)
+  end
+
+  defp spans_looped!(book) do
+    dir = Path.join(System.tmp_dir!(), "muro-c-span-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "p.muro")
+    File.write!(path, book)
+    {:ok, loaded} = Muro.Load.file(path)
+    erased = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, image} = Muro.IR.elaborate(erased)
+    shared = Muro.IR.Share.funs(image)
+    Muro.IR.Loop.funs(shared, book: erased)
+  end
+
+  defp spans_loop!(funs, name) do
+    fun = Enum.find(funs, &(&1.name == name)) || flunk("no #{name}")
+    loop = find_span_loop(fun.body) || flunk("no loop in #{name}")
+    {:loop, _, _, _, _, _, {:var, param}, _, _} = loop
+    {param, loop}
+  end
+
+  defp find_span_loop({:loop, _, _, _, _, _, {:var, _}, _, _} = loop), do: loop
+
+  defp find_span_loop(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.find_value(&find_span_loop/1)
+  end
+
+  defp find_span_loop(t) when is_list(t), do: Enum.find_value(t, &find_span_loop/1)
+  defp find_span_loop(_), do: nil
 
   defp cc!(dir, src, obj, extra \\ []) do
     {out, status} =

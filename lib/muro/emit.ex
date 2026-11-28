@@ -100,12 +100,16 @@ defmodule Muro.Emit do
   `spell` turns a source name into the backend's base spelling. The first
   definition to claim a spelling keeps it. A later one takes `base_2`,
   then `base_3`, and so on. `taken` is spellings already used by the
-  backend (a constructor function, the Nat helper).
+  backend (a constructor function, the Nat helper). `reserved?` marks a
+  spelling the backend writes itself, so the run takes the `_2` form.
   """
-  def def_names(book, spell, taken \\ MapSet.new()) when is_function(spell, 1) do
+  def def_names(book, spell, taken \\ MapSet.new(), reserved? \\ fn _ -> false end)
+      when is_function(spell, 1) and is_function(reserved?, 1) do
     {map, _} =
       Enum.reduce(run_defs(book), {%{}, taken}, fn %{name: name}, {map, used} ->
-        {emitted, used} = claim(spell.(name), used)
+        base = spell.(name)
+        used = if reserved?.(base), do: MapSet.put(used, base), else: used
+        {emitted, used} = claim(base, used)
         {Map.put(map, name, emitted), used}
       end)
 
@@ -185,7 +189,12 @@ defmodule Muro.Emit do
   Elixir, NIF, OTP, FSM, and ExUnit all read this map.
   """
   def elixir_names(book) when is_list(book) do
-    def_names(book, &elixir_base/1, Muro.Emit.Helpers.runs())
+    def_names(
+      book,
+      &elixir_base/1,
+      Muro.Emit.Helpers.runs(),
+      &Muro.Emit.Helpers.class_span?/1
+    )
   end
 
   @doc """
