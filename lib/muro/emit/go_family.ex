@@ -1,6 +1,8 @@
 defmodule Muro.Emit.Go.Family do
   @moduledoc false
 
+  alias Muro.Emit.Name
+
   @engine_path Path.join(__DIR__, "go_family_engine.go")
   @external_resource @engine_path
 
@@ -15,11 +17,45 @@ defmodule Muro.Emit.Go.Family do
   def engine, do: @engine_body
 
   @doc false
+  # Package-level names, including the members of a const or var group.
+  # A field of a struct is not one of those names.
   def engine_idents do
-    ~r/^(?:func|type|var)\s+([A-Za-z_][A-Za-z0-9_]*)/m
-    |> Regex.scan(@engine_body)
-    |> Enum.map(fn [_, name] -> name end)
-    |> MapSet.new()
+    {names, _} =
+      @engine_body
+      |> String.split("\n")
+      |> Enum.reduce({[], :code}, fn line, {names, mode} ->
+        cond do
+          name = line_ident(line, ~r/^(?:func|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) ->
+            {[name | names], :code}
+
+          Regex.match?(~r/^(?:const|var)\s+\(/, line) ->
+            {names, :group}
+
+          name = line_ident(line, ~r/^(?:const|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) ->
+            {[name | names], :code}
+
+          mode == :group and Regex.match?(~r/^\)/, line) ->
+            {names, :code}
+
+          name = group_member(line, mode) ->
+            {[name | names], :group}
+
+          true ->
+            {names, mode}
+        end
+      end)
+
+    MapSet.new(names)
+  end
+
+  defp group_member(line, :group), do: line_ident(line, ~r/^\t([A-Za-z_][A-Za-z0-9_]*)\b/)
+  defp group_member(_line, _mode), do: nil
+
+  defp line_ident(line, regex) do
+    case Regex.run(regex, line) do
+      [_, name] -> name
+      _ -> nil
+    end
   end
 
   @doc false
@@ -61,18 +97,61 @@ defmodule Muro.Emit.Go.Family do
   end
 
   @doc false
-  def render(image, go_name) do
-    prefix = unexport(go_name)
-    kind = Map.get(image, :kind_name, go_name <> "Kind")
-    rules = prefix <> "Rules"
-    names = prefix <> "Names"
+  def package_names(image, base, used) when is_binary(base) and is_struct(used, MapSet) do
+    {type, used} = Name.claim(base, used)
+    {kind, used} = Name.claim(type <> "Kind", used)
+    {new, used} = Name.claim("New" <> type, used)
+    prefix = unexport(type)
+    {rules, used} = Name.claim(prefix <> "Rules", used)
+    {name_fn, used} = Name.claim(prefix <> "Names", used)
+    {release, used} = Name.claim(prefix <> "Release", used)
+    {mut, used} = Name.claim(prefix <> "Mut", used)
+    {consts, invalid, used} = claim_kind_consts(image.ctors, kind, used)
+
+    {%{
+       type: type,
+       kind: kind,
+       new: new,
+       rules: rules,
+       names_fn: name_fn,
+       release: release,
+       mut: mut,
+       consts: consts,
+       invalid: invalid
+     }, used}
+  end
+
+  defp claim_kind_consts([], kind, used) do
+    {invalid, used} = Name.claim(kind <> "Invalid", used)
+    {%{}, invalid, used}
+  end
+
+  defp claim_kind_consts(ctors, kind, used) do
+    {pairs, used} =
+      Enum.map_reduce(ctors, used, fn ctor, used ->
+        {const, used} = Name.claim(kind <> Macro.camelize(ctor), used)
+        {{ctor, const}, used}
+      end)
+
+    {Map.new(pairs), nil, used}
+  end
+
+  @doc false
+  def render(image, claimed) when is_map(claimed) do
+    go_name = claimed.type
+    kind = claimed.kind
+    rules = claimed.rules
+    names = claimed.names_fn
+    new = claimed.new
+    release = claimed.release
+    mut = claimed.mut
     marked = if image.revert, do: "true", else: "false"
 
     src = """
     // #{go_name} is the keyed family #{image.name}.
     #{redeliver_comment(image.redeliver)}// Callers own the value. #{go_name} is not safe for concurrent use:
     // synchronize, or give each goroutine its own value.
-    // The zero value is not a dispatcher. Call New#{go_name}.
+    // The zero value is not a dispatcher. Call #{new}.
     // Finish does not step a session. Pass sessionDone from that session.
     type #{go_name} struct {
     \tst famState
@@ -82,18 +161,18 @@ defmodule Muro.Emit.Go.Family do
     type #{kind} uint8
 
     const (
-    #{kind_consts(image.ctors, kind)})
+    #{kind_consts(image, claimed)})
 
     // String returns the constructor name.
     func (k #{kind}) String() string {
     \tswitch k {
-    #{kind_strings(image.ctors, kind)}\tdefault:
+    #{kind_strings(image, claimed)}\tdefault:
     \t\treturn "kind"
     \t}
     }
 
-    // New#{go_name} returns a dispatcher with an empty floor.
-    func New#{go_name}() *#{go_name} {
+    // #{new} returns a dispatcher with an empty floor.
+    func #{new}() *#{go_name} {
     \treturn &#{go_name}{st: famState{ready: true, floor: -1}}
     }
 
@@ -125,15 +204,15 @@ defmodule Muro.Emit.Go.Family do
 
     // Resolved releases an open row. A family marked may revert keeps the row.
     func (s *#{go_name}) Resolved(id int) ([]Released, error) {
-    \treturn #{prefix}Release(s, id, true)
+    \treturn #{release}(s, id, true)
     }
 
     // Withdraw releases a held row and records the departure.
     func (s *#{go_name}) Withdraw(id int) ([]Released, error) {
-    \treturn #{prefix}Release(s, id, false)
+    \treturn #{release}(s, id, false)
     }
 
-    func #{prefix}Release(s *#{go_name}, id int, record bool) ([]Released, error) {
+    func #{release}(s *#{go_name}, id int, record bool) ([]Released, error) {
     \tif s == nil {
     \t\treturn nil, famErr(ErrBadState)
     \t}
@@ -172,21 +251,21 @@ defmodule Muro.Emit.Go.Family do
 
     // Skip records a creation index that will not arrive, unless it is live.
     func (s *#{go_name}) Skip(key string, index int) error {
-    \treturn #{prefix}Mut(s, func(st famState) (famState, *FamilyError) {
+    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
     \t\treturn muroFamSkip(st, key, index)
     \t})
     }
 
     // DropKey forgets one key that has no live row.
     func (s *#{go_name}) DropKey(key string) error {
-    \treturn #{prefix}Mut(s, func(st famState) (famState, *FamilyError) {
+    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
     \t\treturn muroFamDropKey(st, key)
     \t})
     }
 
     // SkipBelow raises the floor. Indexes at or below it have departed.
     func (s *#{go_name}) SkipBelow(index int) error {
-    \treturn #{prefix}Mut(s, func(st famState) (famState, *FamilyError) {
+    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
     \t\treturn muroFamSkipBelow(st, index)
     \t})
     }
@@ -194,19 +273,19 @@ defmodule Muro.Emit.Go.Family do
     // Revert puts a resolved row back to open when the family may revert.
     // An unmarked family returns ErrUnmarked.
     func (s *#{go_name}) Revert(id int) error {
-    \treturn #{prefix}Mut(s, func(st famState) (famState, *FamilyError) {
+    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
     \t\treturn muroFamRevert(st, id, #{rules}(), #{marked})
     \t})
     }
 
     // Rerun checks that the row is open and leaves it there.
     func (s *#{go_name}) Rerun(id int) error {
-    \treturn #{prefix}Mut(s, func(st famState) (famState, *FamilyError) {
+    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
     \t\treturn muroFamRerun(st, id)
     \t})
     }
 
-    func #{prefix}Mut(s *#{go_name}, op func(famState) (famState, *FamilyError)) error {
+    func #{mut}(s *#{go_name}, op func(famState) (famState, *FamilyError)) error {
     \tif s == nil {
     \t\treturn famErr(ErrBadState)
     \t}
@@ -308,28 +387,25 @@ defmodule Muro.Emit.Go.Family do
 
   defp redeliver_comment(false), do: ""
 
-  defp kind_consts([], kind) do
-    "\t// #{kind}Invalid is the zero kind.\n\t#{kind}Invalid #{kind} = iota\n"
+  defp kind_consts(%{ctors: []}, claimed) do
+    "\t// #{claimed.invalid} is the zero kind.\n\t#{claimed.invalid} #{claimed.kind} = iota\n"
   end
 
-  defp kind_consts(ctors, kind) do
-    [first | rest] = Enum.map(ctors, &kind_const(kind, &1))
+  defp kind_consts(%{ctors: ctors}, claimed) do
+    [first | rest] = ctors
+    first_name = Map.fetch!(claimed.consts, first)
 
-    "\t// #{first} is #{hd(ctors)}.\n\t#{first} #{kind} = iota\n" <>
-      Enum.map_join(Enum.zip(rest, tl(ctors)), "", fn {const, ctor} ->
+    "\t// #{first_name} is #{first}.\n\t#{first_name} #{claimed.kind} = iota\n" <>
+      Enum.map_join(rest, "", fn ctor ->
+        const = Map.fetch!(claimed.consts, ctor)
         "\t// #{const} is #{ctor}.\n\t#{const}\n"
       end)
   end
 
-  defp kind_strings(ctors, kind) do
-    ctors
-    |> Enum.map_join("", fn ctor ->
-      "\tcase #{kind_const(kind, ctor)}:\n\t\treturn #{gq(ctor)}\n"
+  defp kind_strings(%{ctors: ctors}, claimed) do
+    Enum.map_join(ctors, "", fn ctor ->
+      "\tcase #{Map.fetch!(claimed.consts, ctor)}:\n\t\treturn #{gq(ctor)}\n"
     end)
-  end
-
-  defp kind_const(kind, ctor) do
-    kind <> Macro.camelize(ctor)
   end
 
   defp rule_lines(rules) do

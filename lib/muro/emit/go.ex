@@ -52,6 +52,9 @@ defmodule Muro.Emit.Go do
   end
 
   @doc false
+  def surface_idents, do: @keywords ++ @predeclared
+
+  @doc false
   def check_package(nil), do: :ok
 
   def check_package(name) when is_binary(name) do
@@ -78,14 +81,16 @@ defmodule Muro.Emit.Go do
       fails: if(marked, do: Fsm.failure_table(book, plan), else: %{})
     }
 
-    used = MapSet.new(@reserved)
-
-    with {:ok, sessions, ctx, used} <- compile_sessions(plan, ctx, used),
-         {:ok, families, used} <- compile_families(plan, book, used),
-         {:ok, globals, ctx, used} <- compile_globals(plan, ctx, used),
-         {:ok, cfams, used} <- compile_cfams(plan, globals, used) do
-      {session_src, needs} = render_sessions(sessions, param_scope(used, families))
+    with {:ok, sessions, ctx} <- compile_sessions(plan, ctx),
+         {:ok, families} <- compile_families(plan, book),
+         {:ok, globals, ctx} <- compile_globals(plan, ctx),
+         {:ok, cfams} <- compile_cfams(plan, globals) do
       preambles = Map.new(plan.cfams, &{&1.plan, &1.preamble})
+
+      {sessions, families, globals, cfams, ctx, used} =
+        claim_file(sessions, families, globals, cfams, ctx, preambles)
+
+      {session_src, needs} = render_sessions(sessions, used)
       {global_src, gneeds} = render_globals(globals, preambles)
       {family_src, fneeds} = render_families(families)
       {cfam_src, cneeds} = render_cfams(cfams)
@@ -121,126 +126,188 @@ defmodule Muro.Emit.Go do
     end
   end
 
-  defp compile_sessions(plan, ctx, used) do
+  defp compile_sessions(plan, ctx) do
     pairs =
       Enum.map(plan.sessions, fn sess ->
         {sess, Map.fetch!(plan.opened, sess.name)}
       end)
 
-    Enum.reduce_while(pairs, {:ok, [], ctx, used}, fn {sess, entry}, {:ok, acc, ctx, used} ->
+    Enum.reduce_while(pairs, {:ok, [], ctx}, fn {sess, entry}, {:ok, acc, ctx} ->
       case Session.compile(sess, entry, ctx) do
         {:error, msg} ->
           {:halt, {:error, msg}}
 
         {:ok, image} ->
-          {go, used} = claim(camel(image.name), used)
-          {:cont, {:ok, acc ++ [{image, go}], %{ctx | match: image.match}, used}}
+          {:cont, {:ok, acc ++ [image], %{ctx | match: image.match}}}
       end
     end)
   end
 
-  defp compile_families(plan, book, used) do
-    Enum.reduce_while(plan.families, {:ok, [], used}, fn family, {:ok, acc, used} ->
+  defp compile_families(plan, book) do
+    Enum.reduce_while(plan.families, {:ok, []}, fn family, {:ok, acc} ->
       case Family.compile(family, book) do
         {:error, msg} ->
           {:halt, {:error, msg}}
 
         {:ok, image} ->
-          {go, used} = claim(camel(image.name), used)
-          {kind, used} = claim(go <> "Kind", used)
-          {:cont, {:ok, acc ++ [{image, go, kind}], used}}
+          {:cont, {:ok, acc ++ [image]}}
       end
     end)
   end
 
-  defp compile_globals(plan, ctx, used) do
-    Enum.reduce_while(plan.globals, {:ok, [], ctx, used}, fn global, {:ok, acc, ctx, used} ->
+  defp compile_globals(plan, ctx) do
+    Enum.reduce_while(plan.globals, {:ok, [], ctx}, fn global, {:ok, acc, ctx} ->
       case Choreo.compile(global, ctx.match, ctx.decls, ctx.reprs) do
         {:error, msg} ->
           {:halt, {:error, msg}}
 
         {:ok, image, match} ->
-          {go, used} = claim(camel(image.name), used)
-          {:cont, {:ok, acc ++ [{image, go}], %{ctx | match: match}, used}}
+          {:cont, {:ok, acc ++ [image], %{ctx | match: match}}}
       end
     end)
   end
 
-  defp compile_cfams(plan, globals, used) do
-    by_name = Map.new(globals, fn {image, go} -> {image.name, {image, go}} end)
+  defp compile_cfams(plan, globals) do
+    by_name = Map.new(globals, &{&1.name, &1})
 
-    Enum.reduce_while(plan.cfams, {:ok, [], used}, fn cfam, {:ok, acc, used} ->
+    Enum.reduce_while(plan.cfams, {:ok, []}, fn cfam, {:ok, acc} ->
       case Map.fetch(by_name, cfam.plan) do
         :error ->
           {:halt, {:error, "go: unsupported protocol"}}
 
-        {:ok, {image, monitor}} ->
-          {go, used} = claim(camel(cfam.name), used)
-          labels = Map.new(image.nodes, &{&1.id, &1.label})
-
-          row = %{
-            name: cfam.name,
-            plan: cfam.plan,
-            start: image.start,
-            labels: labels,
-            monitor: monitor,
-            go: go
-          }
-
-          {:cont, {:ok, acc ++ [row], used}}
+        {:ok, image} ->
+          row = %{name: cfam.name, plan: cfam.plan, start: image.start}
+          {:cont, {:ok, acc ++ [row]}}
       end
     end)
   end
 
+  # `used` is every package-level name, claimed in one pass before render.
+  # Sessions, then families, then monitors, then families of a choreography,
+  # then match functions. Parameters are claimed later, against that set
+  # and against earlier parameters. Keywords and predeclared identifiers
+  # are in the set, so `string` and `nil` become `string_2` and `nil_2`.
+  # The family engine's names are in the set only when a keyed family is.
+  defp claim_file(sessions, families, globals, cfams, ctx, preambles) do
+    used = seed(families != [])
+
+    {sessions, used} =
+      Enum.map_reduce(sessions, used, fn image, used ->
+        {names, used} = Session.package_names(image, camel(image.name), used)
+        {{image, names}, used}
+      end)
+
+    {families, used} =
+      Enum.map_reduce(families, used, fn image, used ->
+        {names, used} = Family.package_names(image, camel(image.name), used)
+        {{image, names}, used}
+      end)
+
+    {globals, used} =
+      Enum.map_reduce(globals, used, fn image, used ->
+        pre = Map.get(preambles, image.name)
+        {names, used} = Choreo.package_names(image, camel(image.name), pre != nil, used)
+        {{image, names}, used}
+      end)
+
+    monitors = Map.new(globals, fn {image, names} -> {image.name, names} end)
+
+    {cfams, used} =
+      Enum.map_reduce(cfams, used, fn row, used ->
+        {names, used} = Choreo.family_names(row, camel(row.name), used)
+        monitor = Map.fetch!(monitors, row.plan)
+        {Map.merge(row, %{names: names, monitor_names: monitor}), used}
+      end)
+
+    {used, renames} = claim_match(ctx.match, used)
+    ctx = %{ctx | match: Match.rename(ctx.match, renames)}
+    sessions = Enum.map(sessions, &rename_session(&1, renames))
+    globals = Enum.map(globals, &rename_choreo(&1, renames))
+    {sessions, families, globals, cfams, ctx, used}
+  end
+
+  defp seed(false) do
+    MapSet.new(@keywords ++ @predeclared ++ @reserved ++ @helpers)
+  end
+
+  defp seed(true), do: MapSet.union(seed(false), Family.engine_idents())
+
+  defp claim_match(match, used) do
+    Enum.reduce(match.order, {used, %{}}, fn key, {used, renames} ->
+      {name, _src} = match.fns[key]
+      {chosen, used} = Name.claim(name, used)
+      renames = if chosen == name, do: renames, else: Map.put(renames, name, chosen)
+      {used, renames}
+    end)
+  end
+
+  defp rename_session({image, names}, renames) when map_size(renames) == 0, do: {image, names}
+
+  defp rename_session({image, names}, renames) do
+    states = Enum.map(image.states, &rename_state(&1, renames))
+    {%{image | states: states}, names}
+  end
+
+  defp rename_state(st, renames) do
+    st
+    |> Map.update!(:match, &rename_match(&1, renames))
+    |> Map.update!(:fail, &rename_fail(&1, renames))
+  end
+
+  defp rename_match({name, rest}, renames) when is_binary(name) do
+    {Map.get(renames, name, name), rest}
+  end
+
+  defp rename_match(other, _renames), do: other
+
+  defp rename_fail(%{match: match} = fail, renames) when is_map(fail) do
+    %{fail | match: rename_match(match, renames)}
+  end
+
+  defp rename_fail(fail, _renames), do: fail
+
+  defp rename_choreo({image, names}, renames) when map_size(renames) == 0, do: {image, names}
+
+  defp rename_choreo({image, names}, renames) do
+    nodes =
+      Enum.map(image.nodes, fn node ->
+        if is_binary(node.match) do
+          %{node | match: Map.get(renames, node.match, node.match)}
+        else
+          node
+        end
+      end)
+
+    {%{image | nodes: nodes}, names}
+  end
+
   defp render_sessions(sessions, taken) do
-    Enum.reduce(sessions, {"", MapSet.new(), taken}, fn {image, go}, {src, needs, taken} ->
-      {piece, more, _match, taken} = Session.render(image, go, image, taken)
+    Enum.reduce(sessions, {"", MapSet.new(), taken}, fn {image, names}, {src, needs, taken} ->
+      {piece, more, _match, taken} = Session.render(image, names, taken)
       {src <> piece <> "\n", MapSet.union(needs, more), taken}
     end)
     |> then(fn {src, needs, _taken} -> {src, needs} end)
   end
 
-  # Constructor parameters are claimed against this set. `@reserved` is
-  # already in `used`. Keywords and predeclared identifiers are not:
-  # a parameter keeps the source spelling, so `string` and `nil` reach Go
-  # as themselves. The family engine's names are in the file only when a
-  # keyed family is.
-  defp param_scope(used, families) do
-    taken =
-      [@keywords, @predeclared, @helpers]
-      |> Enum.concat()
-      |> MapSet.new()
-      |> MapSet.union(used)
-
-    if families == [], do: taken, else: MapSet.union(taken, Family.engine_idents())
-  end
-
   defp render_globals(globals, preambles) do
-    Enum.reduce(globals, {"", MapSet.new()}, fn {image, go}, {src, needs} ->
-      pre =
-        if Map.has_key?(preambles, image.name), do: Map.fetch!(preambles, image.name), else: nil
-
-      {piece, more} = Choreo.render_monitor(image, go, pre)
+    Enum.reduce(globals, {"", MapSet.new()}, fn {image, names}, {src, needs} ->
+      {piece, more} = Choreo.render_monitor(image, names, Map.get(preambles, image.name))
       {src <> piece <> "\n", MapSet.union(needs, more)}
     end)
   end
 
   defp render_families(families) do
-    Enum.reduce(families, {"", MapSet.new()}, fn {image, go, kind}, {src, needs} ->
-      {piece, more} = Family.render(Map.put(image, :kind_name, kind), go)
+    Enum.reduce(families, {"", MapSet.new()}, fn {image, names}, {src, needs} ->
+      {piece, more} = Family.render(image, names)
       {src <> piece <> "\n", MapSet.union(needs, more)}
     end)
   end
 
   defp render_cfams(cfams) do
     Enum.reduce(cfams, {"", MapSet.new()}, fn row, {src, needs} ->
-      {piece, more} = Choreo.render_family(row, row.go, row.monitor)
+      {piece, more} = Choreo.render_family(row, row.names, row.monitor_names)
       {src <> piece <> "\n", MapSet.union(needs, more)}
     end)
-  end
-
-  defp claim(base, used) do
-    Name.claim(base, used)
   end
 
   defp maybe(needs, _flag, false), do: needs

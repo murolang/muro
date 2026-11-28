@@ -103,6 +103,7 @@ defmodule Muro.EmitGoTest do
     refute src =~ "jok-1"
     refute src =~ "j-1,"
     refute src =~ "Nat(j-1)"
+    assert src =~ "env = map[string]Value{}"
     assert src =~ "m.state = AgainStateStuck"
     assert src =~ "return nil"
 
@@ -179,6 +180,129 @@ defmodule Muro.EmitGoTest do
     assert errors =~ "must end with .go"
   end
 
+  test "send, dependent send, and bounded send take Send1, Send2, and Send3" do
+    src = render_text!("labels.muro", Muro.GoNameBooks.labels())
+
+    for n <- 1..3 do
+      assert Regex.scan(~r/^\tSStateSend#{n}$/m, src) |> length() == 1
+    end
+  end
+
+  test "a later session yields a state type the earlier session already claimed" do
+    src = render_text!("ping-state.muro", Muro.GoNameBooks.ping_state())
+    assert src =~ "type Ping struct"
+    assert src =~ "type PingState uint8"
+    assert src =~ "type PingState_2 struct"
+    assert src =~ "func NewPingState_2() PingState_2"
+    assert src =~ "type PingState_2State uint8"
+    refute src =~ "type PingState struct"
+  end
+
+  test "a session named new-slots keeps NewSlots and the family constructor moves" do
+    src = render_text!("new-slots.muro", Muro.GoNameBooks.new_slots())
+    assert src =~ "type NewSlots struct"
+    assert src =~ "func NewNewSlots() NewSlots"
+    assert src =~ "func NewSlots_2() *Slots"
+    refute src =~ ~r/^func NewSlots\(\) \*Slots/m
+  end
+
+  test "a session named slots-kind-init keeps that type and the kind constant moves" do
+    src = render_text!("kind-init.muro", Muro.GoNameBooks.kind_init())
+    assert src =~ "type SlotsKindInit struct"
+    assert src =~ ~r/^\tSlotsKindInit_2 SlotsKind = iota/m
+    refute src =~ ~r/^\tSlotsKindInit SlotsKind = iota/m
+    assert src =~ "func NewSlots() *Slots"
+  end
+
+  test "ten nested suc on the first jump actual do not reuse the second actual's temps" do
+    src = render_text!("deep.muro", Muro.GoNameBooks.deep())
+    [fun] = Regex.run(~r/func \(m \*Deep\) stepSend\(v Value\) error \{.*?\n\}/s, src)
+    temps = Regex.scan(~r/^\t+(t\d+)(?:, ok\d+)? :=/m, fun) |> Enum.map(fn [_, n] -> n end)
+    assert temps == Enum.uniq(temps)
+    assert Enum.count(temps, &(&1 == "t10")) == 1
+    assert "t13" in temps
+  end
+
+  test "a choreography family named box leaves the session parameter Box_2" do
+    src = render_text!("box.muro", Muro.GoNameBooks.box_param())
+    assert src =~ "func NewS(Box_2 int) (S, error)"
+    assert src =~ "type Box struct"
+    refute src =~ "func NewS(Box int"
+  end
+
+  test "a jump whose arity is not the parameter list sticks and keeps the cloned environment" do
+    mismatch = hand_session(["k"], {:sjump, "s", []})
+    assert mismatch =~ "m.state = SStateStuck"
+    assert mismatch =~ "return nil"
+    refute mismatch =~ "env = map[string]Value{"
+
+    quiet = hand_session(["k"], {:sjump, "s", [:nope]})
+    assert quiet =~ "m.state = SStateStuck"
+    assert quiet =~ "return nil"
+    assert quiet =~ "env = map[string]Value{"
+
+    matched = hand_session(["k"], {:sjump, "s", [{:var, "k"}]})
+    assert matched =~ "env = map[string]Value{"
+    assert matched =~ "\"k\": Nat(t"
+  end
+
+  test "the family engine's const and var names are claimed and struct fields are not" do
+    idents = Muro.Emit.Go.Family.engine_idents()
+    assert MapSet.member?(idents, "holdNever")
+    assert MapSet.member?(idents, "PhaseOpen")
+    assert MapSet.member?(idents, "ErrUnmarked")
+    assert MapSet.member?(idents, "muroFamFresh")
+    refute MapSet.member?(idents, "ID")
+    refute MapSet.member?(idents, "Key")
+  end
+
+  test "a continuing failure arm, a dual jump, and 256 constructors are refused" do
+    assert {:error, "go: failure arm continues the protocol"} =
+             render_text("fail.muro", Muro.GoNameBooks.continuing_fail())
+
+    assert {:error, "go: dual jump"} = render_text("dual-jump.muro", Muro.GoNameBooks.dual_jump())
+
+    assert {:error, "go: unsupported family"} =
+             render_text("wide.muro", Muro.GoNameBooks.wide_family())
+  end
+
+  test "a generated book collides every emitted package name and still has one of each" do
+    src = render_text!("stress.muro", Muro.GoNameBooks.stress())
+    names = Muro.GoNameBooks.package_idents(src)
+    assert names == Enum.uniq(names)
+
+    surface = MapSet.new(Go.surface_idents())
+    package = MapSet.new(names)
+
+    params = Muro.GoNameBooks.constructor_params(src)
+    assert params != []
+
+    Enum.each(params, fn param ->
+      refute MapSet.member?(package, param), "constructor parameter #{param} is a package name"
+      refute MapSet.member?(surface, param), "constructor parameter #{param} is a Go keyword"
+    end)
+
+    assert src =~ "_2 int"
+  end
+
+  defp hand_session(params, jump) do
+    alias Muro.Emit.Go.Match
+    alias Muro.Emit.Go.Session
+
+    ctx = %{decls: %{}, reprs: [], match: Match.empty(), marked: false, fails: %{}}
+
+    assert {:ok, image} =
+             Session.compile(
+               %{name: "s"},
+               %{params: params, proto: {:send, "s", :nat, jump}},
+               ctx
+             )
+
+    {names, used} = Session.package_names(image, "S", MapSet.new())
+    {src, _needs, _match, _taken} = Session.render(image, names, used)
+    src
+  end
+
   defp render!(path, opts \\ []) do
     assert {:ok, src} = render(path, opts)
     src
@@ -222,5 +346,244 @@ defmodule Muro.EmitGoTest do
     dir = Path.join(System.tmp_dir!(), "muro-go-unit-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     dir
+  end
+end
+
+defmodule Muro.GoNameBooks do
+  @moduledoc false
+
+  def labels do
+    """
+    session s := send Nat (send (n : Nat) (send (m : Nat) {m ≤ n} end))
+    """
+  end
+
+  def ping_state do
+    """
+    session ping := recv Nat end
+    session ping-state := recv Nat end
+    """
+  end
+
+  def new_slots do
+    File.read!("examples/keyed-slots.muro") <> "\nsession new-slots := recv Nat end\n"
+  end
+
+  def kind_init do
+    File.read!("examples/keyed-slots.muro") <> "\nsession slots-kind-init := recv Nat end\n"
+  end
+
+  def deep do
+    nested = Enum.reduce(1..10, "k", fn _, acc -> "suc (#{acc})" end)
+    "session deep (k : Nat) (m : Nat) := send Nat (deep (#{nested}) m)\n"
+  end
+
+  def box_param do
+    """
+    choreography plan
+      roles a, b
+      a -> b : go
+
+    family box : plan per key
+
+    session s (Box : Nat) := send Nat end
+    """
+  end
+
+  def continuing_fail do
+    """
+    session task-work := send Nat end
+    session server-wait := recv Nat end
+
+    conform task : task-work := put 0 done
+
+    conform server : server-wait :=
+      get (r : Nat) done
+      fail
+        put 0 done
+
+    meet slot : server with task may fail buffer 1
+    """
+  end
+
+  def dual_jump do
+    """
+    session loop := send Nat loop
+    session back := dual loop
+    """
+  end
+
+  def wide_family do
+    ctors = Enum.map_join(0..255, "\n", &"  c#{&1} : Key")
+    rules = Enum.map_join(0..255, "\n", &"  c#{&1} never held")
+
+    """
+    session task-work := send Nat end
+    session server-wait := recv Nat end
+
+    conform task : task-work := put 0 done
+
+    conform server : server-wait :=
+      get (r : Nat) done
+      fail
+        done
+
+    meet slot : server with task may fail buffer 1
+
+    data Key : Type where
+    #{ctors}
+
+    family wide : slot per key of Key
+    #{rules}
+    """
+  end
+
+  def seed do
+    """
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+      fail
+        done
+
+    meet slot : server with task may fail buffer 1
+
+    family slots : slot per key of Report
+      ok never held
+
+    choreography plan
+      roles release, front
+      release -> front : deploy
+      front -> release : deployed
+
+    family box : plan per key
+
+    #{String.trim(labels())}
+
+    #{String.trim(deep())}
+    """
+  end
+
+  def stress do
+    text = seed()
+    idents = text |> render_src() |> package_idents() |> Enum.uniq()
+    lexicon = MapSet.new(Enum.map(Muro.Words.lexicon(), &elem(&1, 0)))
+
+    taken =
+      text
+      |> declared()
+      |> MapSet.union(lexicon)
+      |> MapSet.union(MapSet.new(~w(Crash crash crowd)))
+
+    usable =
+      idents
+      |> Enum.filter(&(&1 =~ ~r/^[A-Za-z][A-Za-z0-9_]*$/))
+      |> Enum.reject(&MapSet.member?(taken, &1))
+
+    sessions = Enum.filter(usable, &(Muro.Emit.Go.camel(&1) == &1))
+    ctors = usable |> Enum.reject(&(&1 in sessions)) |> Enum.take(30)
+
+    session_lines = Enum.map_join(sessions, "\n", &"session #{&1} := recv Nat end")
+    params = Enum.map_join(usable, " ", &"(#{&1} : Nat)")
+    ctor_lines = Enum.map_join(ctors, "\n", &"  #{&1} : Crash")
+    rule_lines = Enum.map_join(ctors, "\n", &"  #{&1} never held")
+
+    """
+    #{text}
+    #{session_lines}
+
+    data Crash : Type where
+    #{ctor_lines}
+
+    family crash : slot per key of Crash
+    #{rule_lines}
+
+    session crowd #{params} := send Nat end
+    """
+  end
+
+  def package_idents(src) do
+    {names, _} =
+      src
+      |> String.split("\n")
+      |> Enum.reduce({[], :code}, fn line, {names, mode} ->
+        cond do
+          Regex.match?(~r/^func\s+\(/, line) ->
+            {names, :code}
+
+          name = line_ident(line, ~r/^func\s+([A-Za-z_][A-Za-z0-9_]*)\b/) ->
+            {[name | names], :code}
+
+          name = line_ident(line, ~r/^type\s+([A-Za-z_][A-Za-z0-9_]*)\b/) ->
+            {[name | names], :code}
+
+          Regex.match?(~r/^(?:const|var)\s+\(/, line) ->
+            {names, :group}
+
+          name = line_ident(line, ~r/^(?:const|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) ->
+            {[name | names], :code}
+
+          mode == :group and Regex.match?(~r/^\)/, line) ->
+            {names, :code}
+
+          name = group_member(line, mode) ->
+            {[name | names], :group}
+
+          true ->
+            {names, mode}
+        end
+      end)
+
+    Enum.reverse(names)
+  end
+
+  def constructor_params(src) do
+    Regex.scan(~r/^func New[A-Za-z0-9_]*\(([^)]*)\)/m, src)
+    |> Enum.flat_map(fn [_, args] ->
+      args
+      |> String.split(",")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map(fn arg -> arg |> String.split(~r/\s+/, parts: 2) |> hd() end)
+    end)
+  end
+
+  defp group_member(line, :group), do: line_ident(line, ~r/^\t([A-Za-z_][A-Za-z0-9_]*)\b/)
+  defp group_member(_line, _mode), do: nil
+
+  defp line_ident(line, regex) do
+    case Regex.run(regex, line) do
+      [_, name] -> name
+      _ -> nil
+    end
+  end
+
+  defp declared(text) do
+    decls =
+      Regex.scan(
+        ~r/^(?:data|session|conform|meet|family|choreography)\s+([A-Za-z_][A-Za-z0-9_-]*)/m,
+        text
+      )
+
+    ctors = Regex.scan(~r/^\s+([A-Za-z_][A-Za-z0-9_]*)\s*:/m, text)
+    MapSet.new(Enum.map(decls ++ ctors, fn [_, name] -> name end))
+  end
+
+  defp render_src(text) do
+    dir = Path.join(System.tmp_dir!(), "muro-go-names-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "seed.muro")
+    File.write!(path, text)
+    {:ok, book} = Muro.Load.file(path)
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, src} = Muro.Emit.Go.render(book, path, [])
+    src
   end
 end

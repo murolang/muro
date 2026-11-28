@@ -49,19 +49,55 @@ defmodule Muro.Emit.Go.Session do
   end
 
   @doc false
-  def render(image, go_name, mod, taken) when is_struct(taken, MapSet) do
+  def package_names(image, base, used) when is_binary(base) and is_struct(used, MapSet) do
+    {type, used} = Name.claim(base, used)
+    {state, used} = Name.claim(type <> "State", used)
+    {new, used} = Name.claim("New" <> type, used)
+    {invalid, used} = Name.claim(state <> "Invalid", used)
+
+    {pairs, used} =
+      Enum.map_reduce(image.states, used, fn st, used ->
+        {const, used} = Name.claim(state <> st.label, used)
+        {{st.id, const}, used}
+      end)
+
+    {done, used} = Name.claim(state <> "Done", used)
+    {stuck, used} = Name.claim(state <> "Stuck", used)
+
+    has_stop = image.start == :stop or Enum.any?(image.states, &stop?(&1))
+
+    {stop, used} =
+      if has_stop, do: Name.claim(state <> "Stop", used), else: {nil, used}
+
+    {%{
+       type: type,
+       state: state,
+       new: new,
+       invalid: invalid,
+       labels: Map.new(pairs),
+       done: done,
+       stuck: stuck,
+       stop: stop
+     }, used}
+  end
+
+  @doc false
+  def render(image, names, taken) when is_map(names) and is_struct(taken, MapSet) do
+    go = names.type
+    state = names.state
+    new = names.new
+    done = names.done
+    stop = names.stop
+    stuck = names.stuck
+    invalid = names.invalid
+    has_stop = stop != nil
     states = image.states
-    labels = Map.new(states, &{&1.id, &1.label})
-    done = go_name <> "StateDone"
-    stop = go_name <> "StateStop"
-    stuck = go_name <> "StateStuck"
-    invalid = go_name <> "StateInvalid"
-    has_stop = Enum.any?(states, &stop?(&1)) or image.start == :stop
 
     ctx = %{
-      go: go_name,
-      mod: mod,
-      labels: labels,
+      go: go,
+      state: state,
+      mod: image,
+      labels: names.labels,
       done: done,
       stop: stop,
       stuck: stuck,
@@ -75,35 +111,34 @@ defmodule Muro.Emit.Go.Session do
     ctx = %{ctx | needs: MapSet.union(ctx.needs, needs)}
     {methods, needs} = methods(image, ctx)
     ctx = %{ctx | needs: MapSet.union(ctx.needs, needs)}
-    taken = MapSet.union(taken, session_defined(image, go_name, ctx))
-    {ctor, taken} = constructor(image, go_name, start_state, taken)
+    {ctor, taken} = constructor(image, names, start_state, taken)
 
     src = """
-    // #{go_name} is one end of session #{image.name}.
+    // #{go} is one end of session #{image.name}.
     // The zero value is not started: Step and Down report an illegal transition.
-    // #{go_name} is not safe for concurrent use.
-    type #{go_name} struct {
-    \tstate #{go_name}State
+    // #{go} is not safe for concurrent use.
+    type #{go} struct {
+    \tstate #{state}
     \tready bool
     \tenv   map[string]Value
     }
 
-    // #{go_name}State is the resting position of #{go_name}.
-    type #{go_name}State uint8
+    // #{state} is the resting position of #{go}.
+    type #{state} uint8
 
     const (
-    \t// #{invalid} is the zero #{go_name}.
-    \t#{invalid} #{go_name}State = iota
-    #{const_lines(states, go_name)}#{done_line(done, states)}\t// #{stuck} is a protocol position with no step.
+    \t// #{invalid} is the zero #{go}.
+    \t#{invalid} #{state} = iota
+    #{const_lines(states, ctx)}#{done_line(done, states)}\t// #{stuck} is a protocol position with no step.
     \t#{stuck}
     #{if has_stop, do: "\t// #{stop} is the failure arm stop.\n\t#{stop}\n", else: ""})
 
     // String returns the state name.
-    func (s #{go_name}State) String() string {
+    func (s #{state}) String() string {
     \tswitch s {
     \tcase #{invalid}:
     \t\treturn "invalid"
-    #{string_lines(states, go_name)}\tcase #{done}:
+    #{string_lines(states, ctx)}\tcase #{done}:
     \t\treturn "done"
     \tcase #{stuck}:
     \t\treturn "stuck"
@@ -112,11 +147,11 @@ defmodule Muro.Emit.Go.Session do
     \t}
     }
 
-    // New#{go_name} starts #{go_name} at its first step.
+    // #{new} starts #{go} at its first step.
     #{ctor}
 
     // State returns the resting position. The zero value is invalid.
-    func (m *#{go_name}) State() #{go_name}State {
+    func (m *#{go}) State() #{state} {
     \tif m == nil || !m.ready {
     \t\treturn #{invalid}
     \t}
@@ -124,17 +159,17 @@ defmodule Muro.Emit.Go.Session do
     }
 
     // Done reports whether the session has reached end.
-    func (m *#{go_name}) Done() bool {
+    func (m *#{go}) Done() bool {
     \treturn m != nil && m.ready && m.state == #{done}
     }
 
     // Expected is the next event, "done", "stop", or "start".
-    func (m *#{go_name}) Expected() string {
+    func (m *#{go}) Expected() string {
     \tif m == nil || !m.ready {
     \t\treturn "start"
     \t}
     \tswitch m.state {
-    #{expect_lines(states, go_name)}\tcase #{done}:
+    #{expect_lines(states, ctx)}\tcase #{done}:
     \t\treturn "done"
     \tcase #{stuck}:
     \t\treturn "done"
@@ -144,9 +179,9 @@ defmodule Muro.Emit.Go.Session do
     }
 
     // Step takes one send or receive. A refused step leaves the value unchanged.
-    func (m *#{go_name}) Step(ev Event) error {
+    func (m *#{go}) Step(ev Event) error {
     \tif m == nil || !m.ready {
-    \t\treturn muroIllegal("#{go_name}", "#{invalid_string()}", "start", muroEvent(ev))
+    \t\treturn muroIllegal("#{go}", "#{invalid_string()}", "start", muroEvent(ev))
     \t}
     \tswitch ev := ev.(type) {
     \tcase Send:
@@ -154,7 +189,7 @@ defmodule Muro.Emit.Go.Session do
     \tcase Recv:
     \t\treturn m.stepRecv(ev.Value)
     \tdefault:
-    \t\treturn muroIllegal("#{go_name}", m.State().String(), m.Expected(), muroEvent(ev))
+    \t\treturn muroIllegal("#{go}", m.State().String(), m.Expected(), muroEvent(ev))
     \t}
     }
 
@@ -166,15 +201,15 @@ defmodule Muro.Emit.Go.Session do
 
   defp invalid_string, do: "invalid"
 
-  defp constructor(%{params: []}, go, start_state, taken) do
+  defp constructor(%{params: []}, %{new: new, type: go}, start_state, taken) do
     {"""
-     func New#{go}() #{go} {
+     func #{new}() #{go} {
      \treturn #{go}{state: #{start_state}, ready: true, env: map[string]Value{}}
      }
      """, taken}
   end
 
-  defp constructor(%{params: params, name: session}, go, start_state, taken) do
+  defp constructor(%{params: params, name: session}, %{new: new, type: go}, start_state, taken) do
     {spellings, taken} =
       Enum.map_reduce(params, taken, fn name, taken ->
         Name.claim(go_base(name), taken)
@@ -201,7 +236,7 @@ defmodule Muro.Emit.Go.Session do
       |> Enum.map_join(", ", fn {name, spelling} -> "#{Match.gq(name)}: Nat(#{spelling})" end)
 
     {"""
-     func New#{go}(#{args}) (#{go}, error) {
+     func #{new}(#{args}) (#{go}, error) {
      #{checks}\treturn #{go}{state: #{start_state}, ready: true, env: map[string]Value{#{binds}}}, nil
      }
      """, taken}
@@ -268,25 +303,25 @@ defmodule Muro.Emit.Go.Session do
   defp arm(st, ctx, word) do
     ind = 2
     event = "\"#{word} \"+v.String()"
-    {pre, needs} = guard(st, ctx, event, ind)
+    {pre, needs, next} = guard(st, ctx, event, ind, 0)
 
     case st.kind do
       kind when kind in [:choose, :branch] ->
-        {left, nl} = goto(st.left, ctx, nil, ind + 1, expect(st))
-        {right, nr} = goto(st.right, ctx, nil, ind + 1, expect(st))
+        {left, nl, _} = goto(st.left, ctx, nil, ind + 1, expect(st), next)
+        {right, nr, _} = goto(st.right, ctx, nil, ind + 1, expect(st), next)
 
         {pre <> pick_switch(st, ctx, event, left, right, ind),
          MapSet.union(needs, MapSet.union(nl, nr))}
 
       kind when kind in [:isend, :irecv] ->
-        {left, nl} = goto(st.left, ctx, st.binder, ind + 1, expect(st))
-        {right, nr} = goto(st.right, ctx, st.binder, ind + 1, expect(st))
+        {left, nl, _} = goto(st.left, ctx, st.binder, ind + 1, expect(st), next)
+        {right, nr, _} = goto(st.right, ctx, st.binder, ind + 1, expect(st), next)
 
         {pre <> bit_switch(st, ctx, event, left, right, ind),
          MapSet.union(needs, MapSet.union(nl, nr))}
 
       _ ->
-        {rest, nr} = after_value(st, ctx, ind, expect(st))
+        {rest, nr, _} = after_value(st, ctx, ind, expect(st), next)
         {pre <> rest, MapSet.union(needs, nr)}
     end
   end
@@ -313,7 +348,7 @@ defmodule Muro.Emit.Go.Session do
       line(ind, "}")
   end
 
-  defp guard(st, ctx, event, ind) do
+  defp guard(st, ctx, event, ind, next) do
     err = line(ind + 1, illegal(ctx, expect(st), event))
 
     {base, needs} =
@@ -334,37 +369,37 @@ defmodule Muro.Emit.Go.Session do
 
     case st.bound do
       nil ->
-        {base, needs}
+        {base, needs, next}
 
       ix ->
-        {lines, n, ok, more} = Match.ix(ix, "m.env")
+        {lines, n, ok, more, next} = Match.ix_at(ix, "m.env", next)
         checks = Enum.map_join(lines, "", &line(ind, &1))
 
         {base <> checks <> line(ind, "if !#{ok} || v.n > #{n} {") <> err <> line(ind, "}"),
-         MapSet.union(needs, more)}
+         MapSet.union(needs, more), next}
     end
   end
 
-  defp after_value(st, ctx, ind, expected) do
+  defp after_value(st, ctx, ind, expected, next) do
     case st.dest do
       {:case, scrut, arms, jumps} ->
         if scrut_name(scrut) != st.binder do
-          {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new()}
+          {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new(), next}
         else
-          case_goto(st.binder, ctx, arms, jumps, ind, expected)
+          case_goto(st.binder, ctx, arms, jumps, ind, expected, next)
         end
 
       dest ->
-        goto(dest, ctx, st.binder, ind, expected)
+        goto(dest, ctx, st.binder, ind, expected, next)
     end
   end
 
-  defp case_goto(binder, ctx, arms, jumps, ind, expected) do
-    {setup, jn} = env_setup(binder, jumps, ctx, ind)
+  defp case_goto(binder, ctx, arms, jumps, ind, expected, next) do
+    {setup, jn, next} = env_setup(binder, jumps, ctx, ind, next)
 
     {arms_src, needs} =
       Enum.reduce(arms, {"", jn}, fn {tag, dest}, {src, needs} ->
-        {g, n} = goto_have(dest, ctx, ind + 1)
+        {g, n, _} = goto_have(dest, ctx, ind + 1, next)
 
         {src <> line(ind, "case #{Match.gq(tag)}:") <> g, MapSet.union(needs, n)}
       end)
@@ -377,104 +412,117 @@ defmodule Muro.Emit.Go.Session do
         line(ind + 1, illegal(ctx, expected, "\"recv \"+v.String()")) <>
         line(ind, "}")
 
-    {src, needs}
+    {src, needs, next}
   end
 
-  defp goto({:case, scrut, arms, jumps}, ctx, binder, ind, expected) do
+  defp goto({:case, scrut, arms, jumps}, ctx, binder, ind, expected, next) do
     if scrut_name(scrut) != binder do
-      {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new()}
+      {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new(), next}
     else
-      case_goto(binder, ctx, arms, jumps, ind, expected)
+      case_goto(binder, ctx, arms, jumps, ind, expected, next)
     end
   end
 
-  defp goto({:at, id, jumps}, ctx, binder, ind, _expected),
-    do: commit(const_name(ctx, id), jumps, ctx, binder, ind)
+  defp goto({:at, id, jumps}, ctx, binder, ind, _expected, next),
+    do: commit(const_name(ctx, id), jumps, ctx, binder, ind, next)
 
-  defp goto({:done, jumps}, ctx, binder, ind, _expected),
-    do: commit(ctx.done, jumps, ctx, binder, ind)
+  defp goto({:done, jumps}, ctx, binder, ind, _expected, next),
+    do: commit(ctx.done, jumps, ctx, binder, ind, next)
 
-  defp goto({:stuck, jumps}, ctx, binder, ind, _expected),
-    do: commit(ctx.stuck, jumps, ctx, binder, ind)
+  defp goto({:stuck, jumps}, ctx, binder, ind, _expected, next),
+    do: commit(ctx.stuck, jumps, ctx, binder, ind, next)
 
-  defp goto(_other, ctx, _binder, ind, _expected), do: commit(ctx.stuck, [], ctx, nil, ind)
+  defp goto(_other, ctx, _binder, ind, _expected, next),
+    do: commit(ctx.stuck, [], ctx, nil, ind, next)
 
-  defp goto_have({:at, id, jumps}, ctx, ind),
-    do: commit_have(const_name(ctx, id), jumps, ctx, ind)
+  defp goto_have({:at, id, jumps}, ctx, ind, next),
+    do: commit_have(const_name(ctx, id), jumps, ctx, ind, next)
 
-  defp goto_have({:done, jumps}, ctx, ind), do: commit_have(ctx.done, jumps, ctx, ind)
-  defp goto_have({:stuck, jumps}, ctx, ind), do: commit_have(ctx.stuck, jumps, ctx, ind)
+  defp goto_have({:done, jumps}, ctx, ind, next), do: commit_have(ctx.done, jumps, ctx, ind, next)
 
-  defp goto_have({:case, _scrut, _arms, jumps}, ctx, ind),
-    do: commit_have(ctx.stuck, jumps, ctx, ind)
+  defp goto_have({:stuck, jumps}, ctx, ind, next),
+    do: commit_have(ctx.stuck, jumps, ctx, ind, next)
 
-  defp goto_have(_other, ctx, ind), do: commit_have(ctx.stuck, [], ctx, ind)
+  defp goto_have({:case, _scrut, _arms, jumps}, ctx, ind, next),
+    do: commit_have(ctx.stuck, jumps, ctx, ind, next)
 
-  defp commit(state, [], _ctx, nil, ind) do
-    {line(ind, "m.state = #{state}") <> line(ind, "return nil"), MapSet.new()}
+  defp goto_have(_other, ctx, ind, next), do: commit_have(ctx.stuck, [], ctx, ind, next)
+
+  defp commit(state, [], _ctx, nil, ind, next) do
+    {line(ind, "m.state = #{state}") <> line(ind, "return nil"), MapSet.new(), next}
   end
 
-  defp commit(state, jumps, ctx, binder, ind) do
-    {setup, needs} = env_setup(binder, jumps, ctx, ind)
+  defp commit(state, jumps, ctx, binder, ind, next) do
+    {setup, needs, next} = env_setup(binder, jumps, ctx, ind, next)
 
     {setup <>
        line(ind, "m.env = env") <> line(ind, "m.state = #{state}") <> line(ind, "return nil"),
-     needs}
+     needs, next}
   end
 
-  defp commit_have(state, jumps, ctx, ind) do
-    {js, needs} = jumps_code(jumps, ctx, ind)
+  defp commit_have(state, jumps, ctx, ind, next) do
+    {js, needs, next} = jumps_code(jumps, ctx, ind, next)
 
     {js <> line(ind, "m.env = env") <> line(ind, "m.state = #{state}") <> line(ind, "return nil"),
-     needs}
+     needs, next}
   end
 
-  defp env_setup(binder, jumps, ctx, ind) do
-    {js, needs} = jumps_code(jumps, ctx, ind)
+  defp env_setup(binder, jumps, ctx, ind, next) do
+    {js, needs, next} = jumps_code(jumps, ctx, ind, next)
     bind = if is_binary(binder), do: line(ind, "env[#{Match.gq(binder)}] = v"), else: ""
 
-    {line(ind, "env := muroClone(m.env)") <> bind <> js, MapSet.put(needs, :clone)}
+    {line(ind, "env := muroClone(m.env)") <> bind <> js, MapSet.put(needs, :clone), next}
   end
 
-  defp jumps_code([], _ctx, _ind), do: {"", MapSet.new()}
+  defp jumps_code([], _ctx, _ind, next), do: {"", MapSet.new(), next}
 
-  defp jumps_code(jumps, ctx, ind) do
-    Enum.reduce(jumps, {"", MapSet.new()}, fn args, {acc, needs} ->
-      {block, n} = jump_block(args, ctx, ind)
-      {acc <> block, MapSet.union(needs, n)}
+  defp jumps_code(jumps, ctx, ind, next) do
+    Enum.reduce(jumps, {"", MapSet.new(), next}, fn args, {acc, needs, next} ->
+      {block, n, next} = jump_block(args, ctx, ind, next)
+      {acc <> block, MapSet.union(needs, n), next}
     end)
   end
 
-  defp jump_block(args, ctx, ind) do
+  # A quiet jump whose actual is not a nat sticks. A jump whose arity is
+  # not the session's sticks the same way: the cloned environment, including
+  # a binder just stored, is kept and the state is stuck. `Enum.zip` would
+  # have dropped the extra actuals or the missing parameters.
+  defp jump_block(args, ctx, ind, next) do
     params = ctx.mod.params
 
-    {evals, needs} =
-      args
-      |> Enum.with_index()
-      |> Enum.reduce({[], MapSet.new()}, fn {arg, i}, {lines, needs} ->
-        {more, _n, _ok, nset} = Match.ix_lines(arg, "env", i, ind)
-        {lines ++ more, MapSet.union(needs, nset)}
-      end)
+    if length(args) != length(params) do
+      {stuck_assign(ctx, ind), MapSet.new(), next}
+    else
+      {evals, vars, oks, needs, next} =
+        Enum.reduce(args, {[], [], [], MapSet.new(), next}, fn arg,
+                                                               {lines, vars, oks, needs, next} ->
+          {more, var, ok, nset, next} = Match.ix_lines(arg, "env", next, ind)
+          {lines ++ more, vars ++ [var], oks ++ [ok], MapSet.union(needs, nset), next}
+        end)
 
-    n = length(args)
-    # `0..-1` is `[0, -1]`. A jump with no actuals must not emit `jok-1`.
-    indices = 0..(n - 1)//1
+      pairs =
+        params
+        |> Enum.zip(vars)
+        |> Enum.map_join(", ", fn {name, var} -> "#{Match.gq(name)}: Nat(#{var})" end)
 
-    pairs =
-      params
-      |> Enum.zip(indices)
-      |> Enum.map_join(", ", fn {name, i} -> "#{Match.gq(name)}: Nat(j#{i})" end)
+      checks =
+        Enum.map_join(oks, "", fn ok ->
+          line(ind, "if !#{ok} {") <>
+            line(ind + 1, "m.env = env") <>
+            line(ind + 1, "m.state = #{ctx.stuck}") <>
+            line(ind + 1, "return nil") <>
+            line(ind, "}")
+        end)
 
-    checks =
-      Enum.map_join(indices, "", fn i ->
-        line(ind, "if !jok#{i} {") <>
-          line(ind + 1, "m.env = env") <>
-          line(ind + 1, "m.state = #{ctx.stuck}") <>
-          line(ind + 1, "return nil") <>
-          line(ind, "}")
-      end)
+      {IO.iodata_to_binary(evals) <> checks <> line(ind, "env = map[string]Value{#{pairs}}"),
+       needs, next}
+    end
+  end
 
-    {IO.iodata_to_binary(evals) <> checks <> line(ind, "env = map[string]Value{#{pairs}}"), needs}
+  defp stuck_assign(ctx, ind) do
+    line(ind, "m.env = env") <>
+      line(ind, "m.state = #{ctx.stuck}") <>
+      line(ind, "return nil")
   end
 
   defp illegal(ctx, expected, event) do
@@ -543,9 +591,9 @@ defmodule Muro.Emit.Go.Session do
     {"#{check}\t\tm.state = #{to}\n\t\treturn nil\n", MapSet.new()}
   end
 
-  defp const_lines(states, go) do
+  defp const_lines(states, ctx) do
     Enum.map_join(states, "", fn st ->
-      name = go <> "State" <> st.label
+      name = const_name(ctx, st.id)
       "\t// #{name} is #{st.step}.\n\t#{name}\n"
     end)
   end
@@ -554,19 +602,19 @@ defmodule Muro.Emit.Go.Session do
     "\t// #{done} is the end of the session.\n\t#{done}\n"
   end
 
-  defp string_lines(states, go) do
+  defp string_lines(states, ctx) do
     Enum.map_join(states, "", fn st ->
-      "\tcase #{go}State#{st.label}:\n\t\treturn #{Match.gq(Macro.underscore(st.label))}\n"
+      "\tcase #{const_name(ctx, st.id)}:\n\t\treturn #{Match.gq(Macro.underscore(st.label))}\n"
     end)
   end
 
-  defp expect_lines(states, go) do
+  defp expect_lines(states, ctx) do
     Enum.map_join(states, "", fn st ->
-      "\tcase #{go}State#{st.label}:\n\t\treturn #{Match.gq(expect(st))}\n"
+      "\tcase #{const_name(ctx, st.id)}:\n\t\treturn #{Match.gq(expect(st))}\n"
     end)
   end
 
-  defp const_name(ctx, id), do: ctx.go <> "State" <> Map.fetch!(ctx.labels, id)
+  defp const_name(ctx, id), do: Map.fetch!(ctx.labels, id)
 
   defp expect(st) do
     case st.kind do
@@ -586,21 +634,6 @@ defmodule Muro.Emit.Go.Session do
 
   defp stop?(%{fail: %{to: :stop}}), do: true
   defp stop?(_), do: false
-
-  defp session_defined(image, go, ctx) do
-    consts =
-      [ctx.invalid, ctx.done, ctx.stuck] ++
-        if(ctx.has_stop, do: [ctx.stop], else: []) ++
-        Enum.map(image.states, &(go <> "State" <> &1.label))
-
-    match_names =
-      Enum.map(image.match.order, fn key ->
-        {name, _src} = image.match.fns[key]
-        name
-      end)
-
-    MapSet.new([go, go <> "State", "New" <> go | consts ++ match_names])
-  end
 
   defp go_base(name) do
     base =
@@ -895,8 +928,11 @@ defmodule Muro.Emit.Go.Session do
 
   defp alloc(kind, acc) do
     id = acc.next
-    n = Map.get(acc.counts, kind, 0) + 1
-    label = label_of(kind) <> Integer.to_string(n)
+    # send, dsend, and esend share the label Send. Counting by kind
+    # emitted SStateSend1 twice.
+    label = label_of(kind)
+    n = Map.get(acc.counts, label, 0) + 1
+    label = label <> Integer.to_string(n)
 
     recs =
       Map.new(acc.recs, fn
@@ -904,7 +940,7 @@ defmodule Muro.Emit.Go.Session do
         pair -> pair
       end)
 
-    {id, label, %{acc | next: id + 1, counts: Map.put(acc.counts, kind, n), recs: recs}}
+    {id, label, %{acc | next: id + 1, counts: Map.put(acc.counts, label_of(kind), n), recs: recs}}
   end
 
   defp label_of(:send), do: "Send"
@@ -996,6 +1032,31 @@ defmodule Muro.Emit.Go.Match do
     end)
   end
 
+  # `renames` maps a match function's first spelling to the claimed one.
+  # Bodies call earlier match functions by name, so the rewrite is the
+  # whole source, not only the `func` line. A longer name is replaced
+  # first: `muroMatch1` must not eat `muroMatch10`.
+  @doc false
+  def rename(acc, renames) when map_size(renames) == 0, do: acc
+
+  def rename(acc, renames) do
+    pairs = Enum.sort_by(renames, fn {old, _} -> -byte_size(old) end)
+
+    fns =
+      Map.new(acc.fns, fn {key, {name, src}} ->
+        name = Map.get(renames, name, name)
+
+        src =
+          Enum.reduce(pairs, src, fn {old, new}, src ->
+            String.replace(src, ~r/\b#{Regex.escape(old)}\b/, new)
+          end)
+
+        {key, {name, src}}
+      end)
+
+    %{acc | fns: fns}
+  end
+
   @doc false
   def describe(:nat), do: "nat"
   def describe(:bit), do: "bit"
@@ -1026,36 +1087,49 @@ defmodule Muro.Emit.Go.Match do
   end
 
   @doc false
-  def ix(ix, env) do
-    {expr, ok, lines, needs} = ix_go(ix, env, 0)
-    {lines, expr, ok, needs}
+  def ix(ix, env), do: ix_at(ix, env, 0)
+
+  # One counter for every temporary in the block. Ten nested `suc` on
+  # argument 0 used to reach argument 1's base, because each argument
+  # started at `i * 10`.
+  @doc false
+  def ix_at(ix, env, next) when is_integer(next) and next >= 0 do
+    {expr, ok, lines, needs, next} = ix_go(ix, env, next)
+    {lines, expr, ok, needs, next}
   end
 
   @doc false
-  def ix_lines(ix, env, i, indent) do
-    {expr, ok, lines, needs} = ix_go(ix, env, i * 10)
-    lines = lines ++ ["j#{i}, jok#{i} := #{expr}, #{ok}"]
+  def ix_lines(ix, env, next, indent) when is_integer(next) and next >= 0 do
+    {expr, ok, lines, needs, next} = ix_go(ix, env, next)
+    {j, next} = take(next)
+    lines = lines ++ ["t#{j}, ok#{j} := #{expr}, #{ok}"]
     pad = String.duplicate("\t", indent)
-    {Enum.map(lines, &(pad <> &1 <> "\n")), expr, ok, needs}
+    {Enum.map(lines, &(pad <> &1 <> "\n")), "t#{j}", "ok#{j}", needs, next}
   end
 
-  defp ix_go({:lit, n}, _env, _i) when is_integer(n) and n >= 0 do
-    {Integer.to_string(n), "true", [], MapSet.new()}
+  defp ix_go({:lit, n}, _env, next) when is_integer(n) and n >= 0 do
+    {Integer.to_string(n), "true", [], MapSet.new(), next}
   end
 
-  defp ix_go({:var, name}, env, i) when is_binary(name) or is_atom(name) do
-    {"n#{i}", "ok#{i}", ["n#{i}, ok#{i} := muroNat(#{env}, #{gq(source_name(name))})"],
-     MapSet.new([:nat])}
+  defp ix_go({:var, name}, env, next) when is_binary(name) or is_atom(name) do
+    {i, next} = take(next)
+
+    {"t#{i}", "ok#{i}", ["t#{i}, ok#{i} := muroNat(#{env}, #{gq(source_name(name))})"],
+     MapSet.new([:nat]), next}
   end
 
-  defp ix_go({:suc, inner}, env, i) do
-    {expr, ok, lines, needs} = ix_go(inner, env, i + 1)
-    {"s#{i}", "ok#{i}", lines ++ ["s#{i} := #{expr} + 1", "ok#{i} := #{ok}"], needs}
+  defp ix_go({:suc, inner}, env, next) do
+    {expr, ok, lines, needs, next} = ix_go(inner, env, next)
+    {i, next} = take(next)
+    {"t#{i}", "ok#{i}", lines ++ ["t#{i} := #{expr} + 1", "ok#{i} := #{ok}"], needs, next}
   end
 
-  defp ix_go(_, _env, i) do
-    {"0", "false", ["_ = #{i}"], MapSet.new()}
+  defp ix_go(_, _env, next) do
+    {i, next} = take(next)
+    {"0", "false", ["_ = #{i}"], MapSet.new(), next}
   end
+
+  defp take(next), do: {next, next + 1}
 
   defp reject(:nat, reprs) do
     if "Nat" in reprs, do: {:error, "go: repr payload"}, else: :ok
@@ -1158,7 +1232,7 @@ defmodule Muro.Emit.Go.Match do
 
   defp body({:vec, elem, ix}, decls, reprs, acc) do
     with {:ok, fe, acc} <- ensure(elem, decls, reprs, acc) do
-      {expr, ok, lines, _needs} = ix_go(ix, "env", 0)
+      {expr, ok, lines, _needs, _next} = ix_go(ix, "env", 0)
       setup = Enum.map_join(lines, "", fn line -> "\t" <> line <> "\n" end)
 
       {"""

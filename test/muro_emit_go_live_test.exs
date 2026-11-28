@@ -130,6 +130,25 @@ defmodule Muro.EmitGoLiveTest do
     go_run(nums_path, nums_only(nums))
   end
 
+  @tag timeout: 300_000
+  test "collision books and the stress book pass gofmt, go vet, and go test -c" do
+    [
+      {"labels.muro", Muro.GoNameBooks.labels()},
+      {"ping-state.muro", Muro.GoNameBooks.ping_state()},
+      {"new-slots.muro", Muro.GoNameBooks.new_slots()},
+      {"kind-init.muro", Muro.GoNameBooks.kind_init()},
+      {"deep.muro", Muro.GoNameBooks.deep()},
+      {"box.muro", Muro.GoNameBooks.box_param()},
+      {"stress.muro", Muro.GoNameBooks.stress()}
+    ]
+    |> Enum.each(fn {name, text} ->
+      dir = fresh!()
+      path = Path.join(dir, name)
+      File.write!(path, text)
+      go_compile(render!(path))
+    end)
+  end
+
   test "claimed parameters and a zero-argument jump pass go vet" do
     claimed =
       """
@@ -1163,6 +1182,35 @@ defmodule Muro.EmitGoLiveTest do
     path = Path.join(dir, name)
     File.write!(path, text)
     go_check(render!(path), test, false)
+  end
+
+  defp go_compile(src) do
+    File.mkdir_p!(@cache)
+    File.mkdir_p!(@gopath)
+    dir = fresh!()
+    book = Path.join(dir, "book.go")
+    File.write!(book, src)
+
+    File.write!(
+      Path.join(dir, "book_test.go"),
+      align_package(src, """
+      package placeholder
+
+      import "testing"
+
+      func TestCompile(t *testing.T) {}
+      """)
+    )
+
+    File.write!(Path.join(dir, "go.mod"), "module muro_test\n\n#{@go_mod}\n")
+    {listed, fmt_code} = go_cmd(["gofmt", "-l", book], cgo: false)
+    assert fmt_code == 0, listed
+    assert String.trim(listed) == "", listed
+    {vet, vet_code} = go_cmd(["go", "vet", "./..."], dir: dir, cgo: false)
+    assert vet_code == 0, vet
+    out = Path.join(dir, "book.test")
+    {compiled, compile_code} = go_cmd(["go", "test", "-c", "-o", out], dir: dir, cgo: false)
+    assert compile_code == 0, compiled
   end
 
   defp go_check(src, test, _force_race) do
