@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.55
+
+A keyed-family dispatcher has `snapshot/1`. `Muro.Family.Step.snapshot/2` is the same list and also takes the rules. The success value is the list of retained rows in creation order, not `{:ok, list}`. Each row is `%{id, key, kind, index, phase}`. A held row also has `waiting_on`, the map `waiting_on/2` returns. `phase` is `:open` or `:held`. On a family marked `may revert` it may also be `:resolved`, and a withdrawn id that has not been pruned is `:withdrawn`, with no `waiting_on`. That entry is stored as `{key, index, kind}`. A reader of `revert` still accepts `{key, index}`, and `snapshot/1` of that entry is `{:error, {:state, state}}`. An empty state is `[]`. A value that is not a state, a row the child cannot read, a resolved row on a family without the mark, two rows with one id, a withdrawn id that is also live, and a held row whose `waiting_on` is not `{:ok, map}` are `{:error, {:state, state}}`. The call does not raise. A dispatcher that had no `snapshot/1` gains that function. The other public heads stay.
+
+`mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid. Both texts end with one newline. A book with no family is a JSON object whose only key is `families` and whose value is an empty array, and a Mermaid text that is only that newline. A meeting family is one `flowchart LR`: a bare node for a constructor no edge touches, then one edge per named `while` and `until`, from the named constructor to the held constructor. `never`, `earlier`, and `any` are not edges. A family of a choreography is one `sequenceDiagram`. Several families are separated by a blank line, and each diagram starts with `%% family <name>`. A formula is judged while the text is written. One that holds records its state and transition counts. One that fails is in the JSON, with the checker's message and null counts. It is not an emit refusal. `mix muro.gen` writes either file. The kinds are `:family_json` and `:mermaid`. The targets end with `.json` and `.mmd`, may omit the module, and are not formatted. The comment mark is `// `.
+
+### Tests
+
+- `test/muro_family_snapshot_test.exs`: `snapshot/1` and `Muro.Family.Step.snapshot/2` agree on the rollout trace, including a withdrawn row stored as `{key, index, kind}`. A bad state is `{:error, {:state, state}}`. An unmarked dispatcher gains `snapshot/1` and does not gain `revert/2` or the resolved phase. The JSON and the Mermaid of that rollout are golden texts. An empty book, an isolated node, a quoted name, two families, a choreography sequence diagram, a formula that holds, and a formula that fails are covered. `mix muro.gen` writes both files, and `--check` reports drift.
+- `test/muro_family_revert_test.exs` and `test/muro_family_named_test.exs`: the drive loops compare the two snapshots.
+
+### Manual
+
+- State machines, Emit, Committed modules, For agents, AGENTS.md, and llms.txt: `snapshot/1`, the JSON object, and the Mermaid diagrams.
+
+### Package
+
+- Version 0.22.55.
+
 ## 0.22.53
 
 `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book. The file is one package for the session machines, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` already plans. `--package NAME` sets the package clause. Absent, the name comes from the book stem. A refused step is an error value (`IllegalTransitionError`, `FamilyError`). The file does not panic, has no `init`, and imports only the standard library. One session, monitor, or dispatcher is not safe for concurrent use: the caller synchronizes, or gives each goroutine its own value. `may redeliver` is a comment. `Revert` is always emitted, and an unmarked family returns `ErrUnmarked`. A failure arm of `finish` or `leave` is emitted. Any other failure arm is `go: failure arm continues the protocol`. A jump from one session to another is `go: unsupported protocol`. Every package-level name is claimed before the file is written, and a second claim is `Name_2`. A jump whose arity is not the session's parameters sticks. More than 256 session state constants is `go: unsupported session (N)`, and more than 256 monitor state constants is `go: unsupported choreography (N)`.

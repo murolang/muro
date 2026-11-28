@@ -107,9 +107,10 @@ defmodule Muro.Family.Step do
   ids sorted by creation index then id. A held row does not block, and
   a revert does not open or hold any other row. When no resolved row of
   that key and kind remains, the kind leaves `:kinds`. `withdraw` of a
-  held row still removes it. The id stays in `:withdrawn` until
-  `drop_key` of its key or `skip_below` covers its index, and `revert`
-  of it is `{:error, {:withdrawn, id}}`. After that prune it is
+  held row still removes it. The id stays in `:withdrawn` as
+  `{key, index, kind}` until `drop_key` of its key or `skip_below`
+  covers its index, and `revert` of it is `{:error, {:withdrawn, id}}`.
+  A reader still accepts `{key, index}`. After that prune it is
   `{:error, {:unknown, id}}`, the same as a resolved row `drop_key` or
   `skip_below` removed. `drop_key` still refuses an open or held row.
   Resolved rows of that key are removed with the departed record and
@@ -458,6 +459,35 @@ defmodule Muro.Family.Step do
   end
 
   def waiting_on(state, _id, _rules), do: {:error, {:state, state}}
+
+  @doc """
+  Every retained row, in creation order.
+
+  The list is the rows. Each one is `%{id, key, kind, index, phase}`.
+  A held row also has `waiting_on`, the map `waiting_on/3` returns.
+  `phase` is `:open` or `:held`. On a family marked `may revert` it
+  may also be `:resolved`, and a withdrawn id that `drop_key` or
+  `skip_below` has not pruned is `:withdrawn`, with no `waiting_on`.
+  The success value is that list. `{:error, {:state, state}}` when
+  `state` or `rules` is not a map, a row is not one this function can
+  read, a resolved row is present without the mark, two rows share an
+  id, a withdrawn entry has no kind, a withdrawn id is also live, or
+  `waiting_on/3` on a held row is not `{:ok, map}`. The call does not
+  raise. An empty state is `[]`.
+  """
+  def snapshot(state, rules) when is_map(state) and is_map(rules) do
+    with {:ok, _floor} <- take_floor(state),
+         rows when is_list(rows) <- Map.get(state, :rows),
+         :ok <- kinds_shape(state),
+         {:ok, live} <- snapshot_live(state, rows, rules),
+         {:ok, gone} <- snapshot_gone(state, live) do
+      Enum.sort_by(live ++ gone, & &1.id)
+    else
+      _ -> {:error, {:state, state}}
+    end
+  end
+
+  def snapshot(state, _rules), do: {:error, {:state, state}}
 
   @doc "Agda `touchTo`. `rerun` leaves an opened row as it is."
   def rerun(state, id), do: touch(state, id)
@@ -861,6 +891,7 @@ defmodule Muro.Family.Step do
   defp withdrawn?(state, id) do
     case Map.get(state, :withdrawn) do
       %{^id => {_key, index}} when is_integer(index) -> true
+      %{^id => {_key, index, kind}} when is_integer(index) and is_atom(kind) -> true
       _ -> false
     end
   end
@@ -883,10 +914,10 @@ defmodule Muro.Family.Step do
   defp note_withdrawn(state, row) do
     case Map.get(state, :withdrawn, %{}) do
       withdrawn when is_map(withdrawn) ->
-        Map.put(state, :withdrawn, Map.put(withdrawn, row.id, {row.key, row.index}))
+        Map.put(state, :withdrawn, Map.put(withdrawn, row.id, {row.key, row.index, row.kind}))
 
       _ ->
-        Map.put(state, :withdrawn, %{row.id => {row.key, row.index}})
+        Map.put(state, :withdrawn, %{row.id => {row.key, row.index, row.kind}})
     end
   end
 
@@ -1002,7 +1033,13 @@ defmodule Muro.Family.Step do
         {:ok, state}
 
       {:ok, withdrawn} when is_map(withdrawn) ->
-        kept = Map.reject(withdrawn, fn {_id, pair} -> match?({^key, _}, pair) end)
+        kept =
+          Map.reject(withdrawn, fn
+            {_id, {^key, _index}} -> true
+            {_id, {^key, _index, _kind}} -> true
+            _ -> false
+          end)
+
         {:ok, put_withdrawn(state, withdrawn, kept)}
 
       {:ok, _} ->
@@ -1036,6 +1073,7 @@ defmodule Muro.Family.Step do
         kept =
           Map.reject(withdrawn, fn
             {_id, {_key, ix}} when is_integer(ix) and ix <= floor -> true
+            {_id, {_key, ix, _kind}} when is_integer(ix) and ix <= floor -> true
             _ -> false
           end)
 
@@ -1337,6 +1375,97 @@ defmodule Muro.Family.Step do
     {:ok, {:named, spec}} = hold_of(rules, row.kind)
     spec
   end
+
+  defp snapshot_live(state, rows, rules) do
+    phases = if revert?(rules), do: [:open, :held, :resolved], else: [:open, :held]
+
+    case Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, acc} ->
+           case snapshot_one(state, row, rules, phases, acc) do
+             {:ok, acc} -> {:cont, {:ok, acc}}
+             :bad -> {:halt, :bad}
+           end
+         end) do
+      {:ok, acc} -> {:ok, acc}
+      :bad -> {:error, {:state, state}}
+    end
+  end
+
+  defp snapshot_one(state, row, rules, phases, acc) do
+    if snapshot_row?(row, phases) and not Enum.any?(acc, &(&1.id == row.id)) and
+         minted?(state, row.id) do
+      if row.phase == :held do
+        case waiting_on(state, row.id, rules) do
+          {:ok, why} when is_map(why) ->
+            {:ok, [Map.put(snapshot_map(row), :waiting_on, why) | acc]}
+
+          _ ->
+            :bad
+        end
+      else
+        {:ok, [snapshot_map(row) | acc]}
+      end
+    else
+      :bad
+    end
+  end
+
+  defp snapshot_map(row) do
+    %{id: row.id, key: row.key, kind: row.kind, index: row.index, phase: row.phase}
+  end
+
+  defp snapshot_row?(row, phases) do
+    case row do
+      %{key: _, index: index, id: id, kind: kind, phase: phase}
+      when is_integer(index) and index >= 0 and is_integer(id) and id >= 0 and is_atom(kind) and
+             is_atom(phase) ->
+        phase in phases
+
+      _ ->
+        false
+    end
+  end
+
+  defp minted?(state, id) do
+    case Map.get(state, :next) do
+      n when is_integer(n) and n >= 0 -> is_integer(id) and id >= 0 and id < n
+      _ -> false
+    end
+  end
+
+  defp snapshot_gone(state, live) do
+    case Map.fetch(state, :withdrawn) do
+      :error ->
+        {:ok, []}
+
+      {:ok, withdrawn} when is_map(withdrawn) ->
+        live_ids = MapSet.new(Enum.map(live, & &1.id))
+
+        case Enum.reduce_while(withdrawn, {:ok, []}, fn pair, {:ok, acc} ->
+               case snapshot_withdrawn(state, pair, live_ids, acc) do
+                 {:ok, acc} -> {:cont, {:ok, acc}}
+                 :bad -> {:halt, :bad}
+               end
+             end) do
+          {:ok, acc} -> {:ok, acc}
+          :bad -> {:error, {:state, state}}
+        end
+
+      {:ok, _} ->
+        {:error, {:state, state}}
+    end
+  end
+
+  defp snapshot_withdrawn(state, {id, {key, index, kind}}, live_ids, acc)
+       when is_integer(id) and is_integer(index) and index >= 0 and is_atom(kind) do
+    if minted?(state, id) and not MapSet.member?(live_ids, id) and
+         not Enum.any?(acc, &(&1.id == id)) do
+      {:ok, [%{id: id, key: key, kind: kind, index: index, phase: :withdrawn} | acc]}
+    else
+      :bad
+    end
+  end
+
+  defp snapshot_withdrawn(_state, _pair, _live_ids, _acc), do: :bad
 
   defp safe_find(rows, id) do
     Enum.find(rows, fn

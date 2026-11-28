@@ -40,7 +40,9 @@ defmodule Muro.Gen do
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
-  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`. A `:c` entry calls
+  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`. A `:family_json`
+  entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
+  entry emits with `Muro.Emit.FamilyOutline.mermaid/1`. A `:c` entry calls
   `Muro.Emit.C.prepare/2` and writes the `.c` target and the `.h`
   beside it. A `:rust` entry calls `Muro.Emit.Rust.render/2`. A
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
@@ -59,12 +61,13 @@ defmodule Muro.Gen do
   and plugins from `_build/<env>/lib/*/ebin`, the files Mix reads.
   `.ex` and `.exs` are formatted even when the formatter inputs do not list the file. The
   header is comments, so formatting does not rewrite it. `:c`,
-  `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, and `:mbi` are not formatted.
+  `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`,
+  `:family_json`, `:mermaid`, and `:mbi` are not formatted.
   The body hash is the emitter's text. There is no timestamp and no
   absolute path.
 
   The header comment is `#` for Elixir and pytest, `//` for C, Rust, Zig, JavaScript, Go,
-  a Rust test file, a C# test file,
+  a Rust test file, a C# test file, a family JSON file, a Mermaid file,
   the C header, and the declaration file, and `@` for Cortex-M assembly. The words of the two
   lines are the same.
 
@@ -394,6 +397,9 @@ defmodule Muro.Gen do
       :csharp_test ->
         render_csharp_test(root, entry, version, fuel, loaded, lines)
 
+      kind when kind in [:family_json, :mermaid] ->
+        render_text(root, entry, version, fuel, loaded, lines, "// ")
+
       _kind ->
         render_elixir(root, entry, version, fuel, loaded, lines)
     end
@@ -656,6 +662,22 @@ defmodule Muro.Gen do
                root: root,
                book: entry.book
              ) do
+          {:ok, source} -> {:ok, source, []}
+          {:error, message} -> {:error, message}
+        end
+
+      :family_json ->
+        book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+        case Muro.Emit.FamilyOutline.json(book) do
+          {:ok, source} -> {:ok, source, []}
+          {:error, message} -> {:error, message}
+        end
+
+      :mermaid ->
+        book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+        case Muro.Emit.FamilyOutline.mermaid(book) do
           {:ok, source} -> {:ok, source, []}
           {:error, message} -> {:error, message}
         end

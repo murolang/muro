@@ -324,6 +324,32 @@ defmodule Muro do
   end
 
   @doc """
+  The hold graph of each family in `path`, as JSON.
+
+  The text is the object `Muro.Emit.FamilyOutline.json/1` describes,
+  and it ends with one newline. Nothing is written next to the book.
+  A book that does not check returns `{:error, message}`.
+  """
+  def emit_family_json(path, opts \\ []) do
+    with {:ok, book} <- checked_book(path, opts) do
+      Emit.FamilyOutline.json(book)
+    end
+  end
+
+  @doc """
+  The hold graph of each family in `path`, as Mermaid.
+
+  The text is the diagrams `Muro.Emit.FamilyOutline.mermaid/1`
+  describes, and it ends with one newline. Nothing is written next
+  to the book. A book that does not check returns `{:error, message}`.
+  """
+  def emit_mermaid(path, opts \\ []) do
+    with {:ok, book} <- checked_book(path, opts) do
+      Emit.FamilyOutline.mermaid(book)
+    end
+  end
+
+  @doc """
   Write `<stem>_otp.ex` next to `path`. Each conforming process is a
   GenServer that talks to one peer pid. A `read` is that same
   process. The place stays on the reading. The BEAM runs that

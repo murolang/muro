@@ -621,6 +621,7 @@ defmodule Muro.FamilyRevertTest do
           assert Step.view(st2) == Step.view_disp(dst2)
           assert Map.get(st2, :kinds, %{}) == Map.get(dst2, :kinds, %{})
           assert Map.get(st2, :withdrawn, %{}) == Map.get(dst2, :withdrawn, %{})
+          assert Step.snapshot(st2, rules) == disp.snapshot(dst2)
 
           for id <- Enum.map(st2.rows, & &1.id) do
             assert Step.waiting_on(st2, id, rules) == disp.waiting_on(dst2, id)

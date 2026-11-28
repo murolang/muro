@@ -28,6 +28,8 @@ defmodule Muro.CLI.Emit do
           "pytest    one pytest module for the closed equations",
           "rust-test one Rust test file for the closed equations",
           "csharp-test one C# xUnit file for the closed equations",
+          "family-json the hold graph of each family, as JSON, on standard output",
+          "mermaid  one flowchart per keyed family, or one sequence diagram",
           "mbi       <stem>.mbi beside the book, exactly one graded run"
         ]
       },
@@ -107,6 +109,8 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend pytest", "Print a pytest module."},
             {"muro emit book.muro --backend rust-test", "Print a Rust test file."},
             {"muro emit book.muro --backend csharp-test", "Print a C# xUnit file."},
+            {"muro emit book.muro --backend family-json", "Print the hold graph as JSON."},
+            {"muro emit book.muro --backend mermaid", "Print the hold graph as Mermaid."},
             {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."}
           ],
           "\n\n"
@@ -349,6 +353,20 @@ defmodule Muro.CLI.Emit do
   defp dispatch(path, "fsm", nil, _nif) do
     case Muro.emit_fsm(path, Muro.Emit.fsm_module(path)) do
       {:ok, src} -> {:ok, src <> "\n", ""}
+      {:error, message} -> {:raise, "", message}
+    end
+  end
+
+  defp dispatch(path, "family-json", nil, _nif) do
+    case Muro.emit_family_json(path) do
+      {:ok, src} -> {:ok, src, ""}
+      {:error, message} -> {:raise, "", message}
+    end
+  end
+
+  defp dispatch(path, "mermaid", nil, _nif) do
+    case Muro.emit_mermaid(path) do
+      {:ok, src} -> {:ok, src, ""}
       {:error, message} -> {:raise, "", message}
     end
   end

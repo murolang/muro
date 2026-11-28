@@ -24,7 +24,8 @@ defmodule Muro.Manifest do
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
       `kind: :csharp_test`, `kind: :fsm`,
       `kind: :c`, `kind: :rust`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-      `kind: :js`, `kind: :go`, or `kind: :mbi`.
+      `kind: :js`, `kind: :go`, `kind: :mbi`, `kind: :family_json`,
+      or `kind: :mermaid`.
       For `:exunit`, an optional `impl:` alias is the implementation
       the suite tests by default. For `:pytest`, `impl:` is a Python
       module name. For `:rust_test`, `impl:` is a Rust path. For
@@ -51,9 +52,9 @@ defmodule Muro.Manifest do
 
   `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
   `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
-  or `:csharp_test`
+  `:csharp_test`, `:family_json`, or `:mermaid`
   entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
-  `.s`, `.mjs`, `.go`, `.ex`, `.mbi`, `.py`, or `.cs`. A `:rust` target and a `:rust_test` target
+  `.s`, `.mjs`, `.go`, `.ex`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. The kind tells them apart. A `:c` target also reserves the `.h`
   written beside it, and a `:js` target reserves the `.d.ts`. That path is checked as a target before
   generation: a directory is refused, and it is a duplicate when
@@ -728,7 +729,9 @@ defmodule Muro.Manifest do
              :exunit,
              :pytest,
              :rust_test,
-             :csharp_test
+             :csharp_test,
+             :family_json,
+             :mermaid
            ] ->
         {backend, errors}
 
@@ -736,7 +739,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, or csharp-test, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -925,7 +928,9 @@ defmodule Muro.Manifest do
              :asm,
              :js,
              :go,
-             :mbi
+             :mbi,
+             :family_json,
+             :mermaid
            ] ->
         {kind, []}
 
@@ -1132,7 +1137,9 @@ defmodule Muro.Manifest do
               :mbi,
               :pytest,
               :rust_test,
-              :csharp_test
+              :csharp_test,
+              :family_json,
+              :mermaid
             ],
        do: []
 
@@ -1160,6 +1167,11 @@ defmodule Muro.Manifest do
 
   defp extension_errors(:otp, rel, index), do: extension_errors(rel, ".ex", :otp, index)
   defp extension_errors(:mbi, rel, index), do: extension_errors(rel, ".mbi", :mbi, index)
+
+  defp extension_errors(:family_json, rel, index),
+    do: extension_errors(rel, ".json", :family_json, index)
+
+  defp extension_errors(:mermaid, rel, index), do: extension_errors(rel, ".mmd", :mermaid, index)
 
   defp extension_errors(_kind, _rel, _index), do: []
 
