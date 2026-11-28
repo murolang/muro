@@ -13,12 +13,21 @@ defmodule Muro.Emit.Go.Choreo do
         {:error, msg}
 
       {start, acc} ->
-        {:ok,
-         %{
-           name: name,
-           start: start,
-           nodes: ordered(acc)
-         }, acc.match}
+        nodes = ordered(acc)
+        # invalid, one constant per interaction, and done.
+        # uint8 holds iota 0 through 255.
+        count = length(nodes) + 2
+
+        if count > 256 do
+          {:error, "go: unsupported choreography (#{count})"}
+        else
+          {:ok,
+           %{
+             name: name,
+             start: start,
+             nodes: nodes
+           }, acc.match}
+        end
     end
   end
 

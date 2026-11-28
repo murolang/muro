@@ -29,18 +29,26 @@ defmodule Muro.Emit.Go.Session do
 
       {start, acc} ->
         acc = attach_fails(acc)
+        states = ordered(acc)
+        start = normalize(start)
+        # invalid, one constant per action, done, stuck, and stop when a
+        # failure arm leaves. uint8 holds iota 0 through 255.
+        count = state_count(states, start)
 
         cond do
           acc.error != nil ->
             {:error, acc.error}
+
+          count > 256 ->
+            {:error, "go: unsupported session (#{count})"}
 
           true ->
             {:ok,
              %{
                name: sess.name,
                params: Enum.map(entry.params, &Match.source_name/1),
-               start: normalize(start),
-               states: ordered(acc),
+               start: start,
+               states: states,
                match: acc.match,
                down: ctx.marked
              }}
@@ -634,6 +642,11 @@ defmodule Muro.Emit.Go.Session do
 
   defp stop?(%{fail: %{to: :stop}}), do: true
   defp stop?(_), do: false
+
+  defp state_count(states, start) do
+    has_stop = start == :stop or Enum.any?(states, &stop?/1)
+    length(states) + 3 + if(has_stop, do: 1, else: 0)
+  end
 
   defp go_base(name) do
     base =

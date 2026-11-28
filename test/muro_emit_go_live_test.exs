@@ -131,6 +131,20 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   @tag timeout: 300_000
+  test "the largest session and choreography state enums pass gofmt, go vet, and go test -c" do
+    [
+      {"sends.muro", Muro.GoNameBooks.send_chain(253)},
+      {"talk.muro", Muro.GoNameBooks.message_chain(254)}
+    ]
+    |> Enum.each(fn {name, text} ->
+      dir = fresh!()
+      path = Path.join(dir, name)
+      File.write!(path, text)
+      go_compile(render!(path))
+    end)
+  end
+
+  @tag timeout: 300_000
   test "collision books and the stress book pass gofmt, go vet, and go test -c" do
     [
       {"labels.muro", Muro.GoNameBooks.labels()},

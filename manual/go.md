@@ -42,6 +42,8 @@ A keyed family is a pointer from `NewSlots`. The methods are `Arrive`, `Resolved
 
 The kind is `type SlotsKind uint8` with one constant per constructor, in declaration order. The first constructor is iota 0. More than 255 constructors is `go: unsupported family`. Phases are `PhaseOpen`, `PhaseHeld`, and `PhaseResolved`.
 
+A session state and a monitor state are `uint8` as well. The session constants are invalid, one per action, done, stuck, and stop when a failure arm is `leave`. The monitor constants are invalid, one per interaction, and done. `uint8` holds iota 0 through 255. More than 256 constants is refused before a file is written, and the count in the error is that total. The largest send chain is 253 actions. 254 actions is `go: unsupported session (257)`. The largest message choreography is 254 interactions. 255 interactions is `go: unsupported choreography (257)`.
+
 ## Errors
 
 `IllegalTransitionError` has `Machine`, `State`, `Expected`, and `Event`. `Error()` describes the refusal. `Unwrap` returns `ErrIllegalTransition`, so `errors.Is` and `errors.As` both match. A nil receiver and a zero value are that same error.
@@ -169,6 +171,8 @@ The refusal is the whole file. Nothing is written.
 | `go: failure arm continues the protocol` | a `may fail` arm is neither `finish` nor `leave` |
 | `go: unsupported payload` | a payload outside the values above |
 | `go: unsupported family` | more than 255 constructors of the key |
+| `go: unsupported session (N)` | more than 256 session state constants |
+| `go: unsupported choreography (N)` | more than 256 monitor state constants |
 | `go: package name` | `--package` is not a legal package identifier |
 | the state machine's reason | a protocol the planner already refuses (`seen` of a talk, an unguarded `rec`, a bound that is not a numeral) |
 
