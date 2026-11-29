@@ -43,7 +43,8 @@
 -- `cutoffTwo`, `cutoffScript`, and `anyGap` are the names `Step` uses.
 --
 -- `NamedHold` at the end of this file is a separate argument. It does
--- not change the theorems above it.
+-- not change the theorems above it. `OnceEvery` after `NamedHold` is
+-- the `for every key` obligation. It does not change them either.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -4829,3 +4830,422 @@ module NamedHold where
 
     unguarded-breaks : ¬ VInv δ₀ broken
     unguarded-breaks (_ , emore _ (emore wok _)) = proj₂ (wok refl)
+
+------------------------------------------------------------------------
+-- Once, for every key.
+--
+-- One family-level step opens after the host closes the key set and
+-- every member has a fact that the named kind resolved. The fact is a
+-- bit on the member. An empty member list is vacuously done, so closing
+-- it opens the step. A new key is refused once the set is closed. A key
+-- that is already a member may still arrive. Dropping the last member
+-- who does not have the fact, while the step is still held, opens it.
+-- Dropping after the step has opened or resolved changes nothing.
+-- Revert clears a fact only while the step is held. There is no reopen.
+--
+-- `obligation` is the checker's built-in debt: opened or resolved
+-- implies the set is closed and every member has the fact. It does not
+-- put `forall` inside a temporal formula. `Muro.Temporal` is unchanged.
+------------------------------------------------------------------------
+
+module OnceEvery where
+
+  data Gate : Set where
+    gheld gopen gres : Gate
+
+  Member : Set
+  Member = ℕ × Bool
+
+  record St : Set where
+    field
+      closed  : Bool
+      members : List Member
+      phase   : Gate
+
+  open St
+
+  oempty : St
+  oempty = record { closed = false ; members = [] ; phase = gheld }
+
+  add-member : St → ℕ → St
+  add-member s k = record s { members = (k , false) ∷ members s }
+
+  data Reveal {A : Set} (x : A) : Set where
+    reveal : (y : A) → x ≡ y → Reveal x
+
+  uncover : ∀ {A : Set} (x : A) → Reveal x
+  uncover x = reveal x refl
+
+  elem : ℕ → List Member → Bool
+  elem k [] = false
+  elem k ((x , _) ∷ ms) with k ≟ x
+  ... | yes _ = true
+  ... | no  _ = elem k ms
+
+  all-done : List Member → Bool
+  all-done [] = true
+  all-done ((_ , b) ∷ ms) = b ∧ all-done ms
+
+  set-done : ℕ → Bool → List Member → List Member
+  set-done k b [] = []
+  set-done k b ((x , d) ∷ ms) with k ≟ x
+  ... | yes _ = (x , b) ∷ set-done k b ms
+  ... | no  _ = (x , d) ∷ set-done k b ms
+
+  oremove : ℕ → List Member → List Member
+  oremove k [] = []
+  oremove k ((x , d) ∷ ms) with k ≟ x
+  ... | yes _ = oremove k ms
+  ... | no  _ = (x , d) ∷ oremove k ms
+
+  data Every {A : Set} (P : A → Set) : List A → Set where
+    enone : Every P []
+    emore : ∀ {x xs} → P x → Every P xs → Every P (x ∷ xs)
+
+  Done : List Member → Set
+  Done ms = Every (λ p → proj₂ p ≡ true) ms
+
+  ≡T : ∀ {b} → b ≡ true → T b
+  ≡T refl = tt
+
+  T≡ : ∀ {b} → T b → b ≡ true
+  T≡ {true} _ = refl
+  T≡ {false} ()
+
+  not-T : ∀ {b} → b ≡ false → T b → ⊥
+  not-T refl ()
+
+  split : ∀ {a b} → T (a ∧ b) → T a × T b
+  split {true}  {true}  _ = tt , tt
+  split {true}  {false} ()
+  split {false} {true}  ()
+  split {false} {false} ()
+
+  all-sound : ∀ ms → T (all-done ms) → Done ms
+  all-sound [] _ = enone
+  all-sound ((_ , b) ∷ ms) t with split t
+  ... | bt , rest = emore (T≡ bt) (all-sound ms rest)
+
+  set-keeps : ∀ k {ms} → Done ms → Done (set-done k true ms)
+  set-keeps k {[]} enone = enone
+  set-keeps k {(x , d) ∷ ms} (emore p ps) with k ≟ x
+  ... | yes _ = emore refl (set-keeps k ps)
+  ... | no  _ = emore p (set-keeps k ps)
+
+  data Inv : St → Set where
+    inv-gheld : ∀ {s} → phase s ≡ gheld → Inv s
+    inv-live : ∀ {s} → (phase s ≡ gopen) ⊎ (phase s ≡ gres) →
+               closed s ≡ true → Done (members s) → Inv s
+
+  gheld≢gopen : gheld ≡ gopen → ⊥
+  gheld≢gopen ()
+
+  gheld≢gres : gheld ≡ gres → ⊥
+  gheld≢gres ()
+
+  gopen≢gres : gopen ≡ gres → ⊥
+  gopen≢gres ()
+
+  gtf : true ≡ false → ⊥
+  gtf ()
+
+  not-gheld : ∀ {p} → (p ≡ gopen) ⊎ (p ≡ gres) → p ≡ gheld → ⊥
+  not-gheld (inj₁ op) eq = gheld≢gopen (trans (sym eq) op)
+  not-gheld (inj₂ rs) eq = gheld≢gres (trans (sym eq) rs)
+
+  -- Open a held step when the set is closed and every member is done.
+  data OView (s : St) : Set where
+    o-stay : OView s
+    o-fire : phase s ≡ gheld → closed s ≡ true → T (all-done (members s)) → OView s
+
+  oview : ∀ s → OView s
+  oview s with uncover (phase s)
+  ... | reveal gopen _ = o-stay
+  ... | reveal gres  _ = o-stay
+  ... | reveal gheld eq with uncover (closed s)
+  ... | reveal false _ = o-stay
+  ... | reveal true cq with uncover (all-done (members s))
+  ... | reveal false _ = o-stay
+  ... | reveal true dq = o-fire eq cq (≡T dq)
+
+  open-ready : St → St
+  open-ready s with oview s
+  ... | o-stay = s
+  ... | o-fire _ _ _ = record s { phase = gopen }
+
+  open-inv : ∀ {s} → Inv s → Inv (open-ready s)
+  open-inv {s} inv with oview s
+  ... | o-stay = inv
+  ... | o-fire _ cl dn = inv-live (inj₁ refl) cl (all-sound (members s) dn)
+
+  data CView (s : St) : Set where
+    c-again : closed s ≡ true → CView s
+    c-now   : closed s ≡ false → CView s
+
+  cview : ∀ s → CView s
+  cview s with uncover (closed s)
+  ... | reveal true  eq = c-again eq
+  ... | reveal false eq = c-now eq
+
+  close : St → St
+  close s with cview s
+  ... | c-again _ = s
+  ... | c-now _ = open-ready (record s { closed = true })
+
+  shut-gheld : ∀ {s} → Inv s → closed s ≡ false → Inv (record s { closed = true })
+  shut-gheld (inv-live _ cl _) eq = ⊥-elim (gtf (trans (sym cl) eq))
+  shut-gheld (inv-gheld ph) _ = inv-gheld ph
+
+  close-inv : ∀ {s} → Inv s → Inv (close s)
+  close-inv {s} inv with cview s
+  ... | c-again _ = inv
+  ... | c-now eq = open-inv (shut-gheld inv eq)
+
+  data AView (s : St) (k : ℕ) : Set where
+    a-known  : T (elem k (members s)) → AView s k
+    a-closed : elem k (members s) ≡ false → closed s ≡ true → AView s k
+    a-fresh  : elem k (members s) ≡ false → closed s ≡ false → AView s k
+
+  aview : ∀ s k → AView s k
+  aview s k with uncover (elem k (members s))
+  ... | reveal true  eq = a-known (≡T eq)
+  ... | reveal false eq with uncover (closed s)
+  ... | reveal true  cq = a-closed eq cq
+  ... | reveal false cq = a-fresh eq cq
+
+  data Arrive : Set where
+    arrived : St → Arrive
+    refused : ℕ → Arrive
+
+  oarrive : St → ℕ → Arrive
+  oarrive s k with aview s k
+  ... | a-known _ = arrived s
+  ... | a-closed _ _ = refused k
+  ... | a-fresh _ _ = arrived (add-member s k)
+
+  fresh-inv : ∀ {s k} → Inv s → closed s ≡ false → Inv (add-member s k)
+  fresh-inv (inv-live _ cl _) eq = ⊥-elim (gtf (trans (sym cl) eq))
+  fresh-inv (inv-gheld ph) _ = inv-gheld ph
+
+  land : St → ℕ → St
+  land s k with aview s k
+  ... | a-known _ = s
+  ... | a-closed _ _ = s
+  ... | a-fresh _ _ = add-member s k
+
+  oarrive-inv : ∀ {s k} → Inv s → Inv (land s k)
+  oarrive-inv {s} {k} inv with aview s k
+  ... | a-known _ = inv
+  ... | a-closed _ _ = inv
+  ... | a-fresh _ eq = fresh-inv inv eq
+
+  arrive-refuses : ∀ {s k} → elem k (members s) ≡ false → closed s ≡ true →
+                   oarrive s k ≡ refused k
+  arrive-refuses {s} {k} el cl with aview s k
+  ... | a-known t = ⊥-elim (not-T el t)
+  ... | a-closed _ _ = refl
+  ... | a-fresh _ cf = ⊥-elim (gtf (trans (sym cl) cf))
+
+  arrive-known : ∀ {s k} → T (elem k (members s)) → oarrive s k ≡ arrived s
+  arrive-known {s} {k} t with aview s k
+  ... | a-known _ = refl
+  ... | a-closed el _ = ⊥-elim (not-T el t)
+  ... | a-fresh el _ = ⊥-elim (not-T el t)
+
+  data NView (s : St) (k : ℕ) : Set where
+    n-out : elem k (members s) ≡ false → NView s k
+    n-in  : T (elem k (members s)) → NView s k
+
+  nview : ∀ s k → NView s k
+  nview s k with uncover (elem k (members s))
+  ... | reveal false eq = n-out eq
+  ... | reveal true  eq = n-in (≡T eq)
+
+  note : St → ℕ → St
+  note s k with nview s k
+  ... | n-out _ = s
+  ... | n-in _ = open-ready (record s { members = set-done k true (members s) })
+
+  after-note : ∀ {s k} → Inv s →
+               Inv (record s { members = set-done k true (members s) })
+  after-note (inv-gheld ph) = inv-gheld ph
+  after-note (inv-live ph cl dn) = inv-live ph cl (set-keeps _ dn)
+
+  note-inv : ∀ {s k} → Inv s → Inv (note s k)
+  note-inv {s} {k} inv with nview s k
+  ... | n-out _ = inv
+  ... | n-in _ = open-inv (after-note inv)
+
+  data DView (s : St) : Set where
+    d-freeze : (phase s ≡ gopen) ⊎ (phase s ≡ gres) → DView s
+    d-open   : phase s ≡ gheld → DView s
+
+  dview : ∀ s → DView s
+  dview s with uncover (phase s)
+  ... | reveal gopen eq = d-freeze (inj₁ eq)
+  ... | reveal gres  eq = d-freeze (inj₂ eq)
+  ... | reveal gheld eq = d-open eq
+
+  drop : St → ℕ → St
+  drop s k with dview s
+  ... | d-freeze _ = s
+  ... | d-open _ = open-ready (record s { members = oremove k (members s) })
+
+  drop-gheld : ∀ {s k} → Inv s → phase s ≡ gheld →
+              Inv (record s { members = oremove k (members s) })
+  drop-gheld (inv-live ph _ _) eq = ⊥-elim (not-gheld ph eq)
+  drop-gheld (inv-gheld _) eq = inv-gheld eq
+
+  drop-inv : ∀ {s k} → Inv s → Inv (drop s k)
+  drop-inv {s} {k} inv with dview s
+  ... | d-freeze _ = inv
+  ... | d-open eq = open-inv (drop-gheld inv eq)
+
+  drop-frozen : ∀ {s k} → (phase s ≡ gopen) ⊎ (phase s ≡ gres) → drop s k ≡ s
+  drop-frozen {s} {k} ph with dview s
+  ... | d-freeze _ = refl
+  ... | d-open eq = ⊥-elim (not-gheld ph eq)
+
+  data Reply : Set where
+    changed : St → Reply
+    oblocked : Reply
+
+  data RView (s : St) : Set where
+    r-gheld : phase s ≡ gheld → RView s
+    r-lock : (phase s ≡ gopen) ⊎ (phase s ≡ gres) → RView s
+
+  rview : ∀ s → RView s
+  rview s with uncover (phase s)
+  ... | reveal gheld eq = r-gheld eq
+  ... | reveal gopen eq = r-lock (inj₁ eq)
+  ... | reveal gres  eq = r-lock (inj₂ eq)
+
+  revert : St → ℕ → Reply
+  revert s k with rview s
+  ... | r-gheld _ = changed (record s { members = set-done k false (members s) })
+  ... | r-lock _ = oblocked
+
+  revert-state : St → ℕ → St
+  revert-state s k with rview s
+  ... | r-gheld _ = record s { members = set-done k false (members s) }
+  ... | r-lock _ = s
+
+  revert-gheld : ∀ {s k} → Inv s → phase s ≡ gheld →
+                Inv (record s { members = set-done k false (members s) })
+  revert-gheld (inv-live ph _ _) eq = ⊥-elim (not-gheld ph eq)
+  revert-gheld (inv-gheld _) eq = inv-gheld eq
+
+  revert-inv : ∀ {s k} → Inv s → Inv (revert-state s k)
+  revert-inv {s} {k} inv with rview s
+  ... | r-lock _ = inv
+  ... | r-gheld eq = revert-gheld inv eq
+
+  revert-locked : ∀ {s k} → (phase s ≡ gopen) ⊎ (phase s ≡ gres) →
+                  revert s k ≡ oblocked
+  revert-locked {s} {k} ph with rview s
+  ... | r-lock _ = refl
+  ... | r-gheld eq = ⊥-elim (not-gheld ph eq)
+
+  data FView (s : St) : Set where
+    f-open : phase s ≡ gopen → FView s
+    f-held : phase s ≡ gheld → FView s
+    f-res  : phase s ≡ gres → FView s
+
+  fview : ∀ s → FView s
+  fview s with uncover (phase s)
+  ... | reveal gopen eq = f-open eq
+  ... | reveal gheld eq = f-held eq
+  ... | reveal gres  eq = f-res eq
+
+  finish : St → St
+  finish s with fview s
+  ... | f-open _ = record s { phase = gres }
+  ... | f-held _ = s
+  ... | f-res  _ = s
+
+  finish-live : ∀ {s} → Inv s → phase s ≡ gopen → Inv (record s { phase = gres })
+  finish-live (inv-gheld eq) op = ⊥-elim (gheld≢gopen (trans (sym eq) op))
+  finish-live (inv-live (inj₂ rs) _ _) op = ⊥-elim (gopen≢gres (trans (sym op) rs))
+  finish-live (inv-live (inj₁ _) cl dn) _ = inv-live (inj₂ refl) cl dn
+
+  finish-inv : ∀ {s} → Inv s → Inv (finish s)
+  finish-inv {s} inv with fview s
+  ... | f-held _ = inv
+  ... | f-res  _ = inv
+  ... | f-open eq = finish-live inv eq
+
+  -- Opened or resolved only when the key set is closed and every member
+  -- has the fact. An empty member list makes the second half vacuous.
+  obligation : ∀ {s} → Inv s → (phase s ≡ gopen) ⊎ (phase s ≡ gres) →
+               closed s ≡ true × Done (members s)
+  obligation (inv-live _ cl dn) _ = cl , dn
+  obligation (inv-gheld eq) (inj₁ op) = ⊥-elim (gheld≢gopen (trans (sym eq) op))
+  obligation (inv-gheld eq) (inj₂ rs) = ⊥-elim (gheld≢gres (trans (sym eq) rs))
+
+  oempty-inv : Inv oempty
+  oempty-inv = inv-gheld refl
+
+  no-reopen : ∀ {s} → Inv s → phase s ≡ gopen → close s ≡ s
+  no-reopen {s} inv op with cview s
+  ... | c-again _ = refl
+  ... | c-now eq = ⊥-elim (gtf (trans (sym (proj₁ (obligation inv (inj₁ op)))) eq))
+
+  -- Closing an empty set opens the step. A second close is the same state.
+  vacuous-phase : phase (close oempty) ≡ gopen
+  vacuous-phase = refl
+
+  vacuous-closed : closed (close oempty) ≡ true
+  vacuous-closed = refl
+
+  vacuous-members : members (close oempty) ≡ []
+  vacuous-members = refl
+
+  close-again : close (close oempty) ≡ close oempty
+  close-again = refl
+
+  one : St
+  one = add-member oempty zero
+
+  shut : St
+  shut = close one
+
+  -- A key that has arrived is still admitted after the close.
+  known-before : oarrive one zero ≡ arrived one
+  known-before = refl
+
+  known-after : oarrive shut zero ≡ arrived shut
+  known-after = refl
+
+  -- A key that has not arrived is refused.
+  refuse-new : oarrive shut (suc zero) ≡ refused (suc zero)
+  refuse-new = refl
+
+  -- The fact, once the set is closed, opens the step.
+  note-opens : phase (note shut zero) ≡ gopen
+  note-opens = refl
+
+  -- The last undrained member, dropped while the step is held, opens it.
+  drop-opens : phase (drop shut zero) ≡ gopen
+  drop-opens = refl
+
+  gopen-oempty : St
+  gopen-oempty = close oempty
+
+  drop-after-open : drop gopen-oempty zero ≡ gopen-oempty
+  drop-after-open = refl
+
+  revert-after-open : revert gopen-oempty zero ≡ oblocked
+  revert-after-open = refl
+
+  finished : St
+  finished = finish gopen-oempty
+
+  drop-after-gres : drop finished zero ≡ finished
+  drop-after-gres = refl
+
+  revert-after-gres : revert finished zero ≡ oblocked
+  revert-after-gres = refl
+
+  -- A member who already has the fact lets the close itself open the step.
+  ready-close : phase (close (note one zero)) ≡ gopen
+  ready-close = refl
