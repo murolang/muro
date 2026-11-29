@@ -18,11 +18,17 @@ defmodule Muro.Emit.Go.Pure do
   class. `Opt` is a struct (`Ok`, `Val`), so `none` is not nil. `Pair`
   is a struct. `Nat` is a non-negative `*big.Int` (`math/big`). A
   successor chain plus a recursive match would overflow the Go stack,
-  which is a panic. The other backends keep the chain.
+  which is a panic. The other backends keep the chain. Every `Nat`
+  that enters a run, including one nested in data, a pair, an `Opt`,
+  or a list element, is checked on entry. Nil or negative is
+  `RunError` with reason `nat`. The body then uses the value as given.
 
   A leftover `{:lam}`, `{:appv}`, or `{:fn}` is `go: lambda`. A stream
   is `go: stream`. `c:machine` is `go: machine`. A use of an erased
   binder is `go: erased`. Anything else this module does not lower is
+  `go: unsupported`. A data match whose scrutinee layout is `:opaque`
+  is `go: opaque`. The closure elaborator refuses a match on an
+  abstract carrier before this module sees it, so that book is
   `go: unsupported`. Each names the definition. Repr codecs are not
   emitted.
 
@@ -226,6 +232,8 @@ defmodule Muro.Emit.Go.Pure do
          atom_fun: atom_fun,
          fun_go: fun_go,
          helpers: helpers,
+         nat_helpers: %{},
+         nat_helper_text: "",
          locals: %{},
          local_used: MapSet.new(),
          erased: MapSet.new(),
@@ -430,6 +438,8 @@ defmodule Muro.Emit.Go.Pure do
   defp walk_needs(_, acc), do: acc
 
   defp emit(env) do
+    env = install_nat_helpers(env)
+
     case emit_funs(env, env.funs, []) do
       {:error, msg} ->
         {:error, msg}
@@ -441,6 +451,7 @@ defmodule Muro.Emit.Go.Pure do
             runtime_src(env),
             data_src(env),
             atom_src(env),
+            env.nat_helper_text,
             helpers_src(env),
             Enum.join(funs, "\n")
           ]
@@ -489,6 +500,7 @@ defmodule Muro.Emit.Go.Pure do
     // Run functions and data.
     // A data type is a sealed interface. A nil interface is RunError.
     // Nat is a non-negative *big.Int. Opt is a struct, so none is not nil.
+    // A Nat nested in data, a pair, or an Opt is checked on entry.
     // A run returns the value and an error.
     """
   end
@@ -570,8 +582,8 @@ defmodule Muro.Emit.Go.Pure do
   # An unused `_` is Go's blank identifier. A nat or a data value still
   # needs a name, because the guard reads it. A `_` the body uses is a
   # real name too: Go's blank identifier cannot be read.
-  defp param_go(_env, "_", lay, body) do
-    if free?("_", body) or guard_lay?(lay), do: "blank", else: "_"
+  defp param_go(env, "_", lay, body) do
+    if free?("_", body) or guard_lay?(env, lay), do: "blank", else: "_"
   end
 
   defp param_go(env, src, _lay, _body) do
@@ -588,10 +600,12 @@ defmodule Muro.Emit.Go.Pure do
     go
   end
 
-  defp guard_lay?(:nat), do: true
-  defp guard_lay?({:data, _}), do: true
-  defp guard_lay?({:data, _, _}), do: true
-  defp guard_lay?(_), do: false
+  defp guard_lay?(env, lay) do
+    case norm_lay(lay) do
+      {:data, _, _} -> true
+      _ -> contains_nat?(env, lay)
+    end
+  end
 
   defp put_param(env, src, go, lay) do
     {go, used} =
@@ -610,21 +624,27 @@ defmodule Muro.Emit.Go.Pure do
     {go, env}
   end
 
-  defp param_guard(env, go, :nat) do
-    env_big(env)
+  # One check at the boundary. A top-level Nat is copied so later
+  # arithmetic does not write the caller's pointer. A nested Nat is
+  # only read: `suc` allocates, and it does not touch a nil.
+  defp param_guard(_env, "_", _lay), do: []
 
-    [
-      {1, "if #{go} == nil || #{go}.Sign() < 0 {"},
-      {2,
-       "return #{env.zero}, &#{env.runtime.err}{Def: #{quote_go(env.go_fun)}, Reason: \"nat\"}"},
-      {1, "}"},
-      {1, "#{go} = new(big.Int).Set(#{go})"}
-    ]
+  defp param_guard(env, go, lay) do
+    tag =
+      case norm_lay(lay) do
+        {:data, _, _} -> tag_guard(env, go)
+        _ -> []
+      end
+
+    copy =
+      if norm_lay(lay) == :nat do
+        [{1, "#{go} = new(big.Int).Set(#{go})"}]
+      else
+        []
+      end
+
+    tag ++ nat_check_lines(env, go, lay, 1, :run) ++ copy
   end
-
-  defp param_guard(env, go, {:data, _, _}), do: tag_guard(env, go)
-  defp param_guard(env, go, {:data, _}), do: tag_guard(env, go)
-  defp param_guard(_env, _go, _lay), do: []
 
   defp tag_guard(env, go) do
     [
@@ -635,7 +655,232 @@ defmodule Muro.Emit.Go.Pure do
     ]
   end
 
-  defp env_big(env), do: env
+  defp norm_lay({:data, name}), do: {:data, name, []}
+  defp norm_lay({:data, name, args}) when is_list(args), do: {:data, name, args}
+  defp norm_lay(other), do: other
+
+  defp contains_nat?(env, lay), do: contains_nat?(env, lay, MapSet.new())
+
+  defp contains_nat?(env, lay, seen) do
+    case norm_lay(lay) do
+      :nat ->
+        true
+
+      {:pair, a, b} ->
+        contains_nat?(env, a, seen) or contains_nat?(env, b, seen)
+
+      {:opt, p} ->
+        contains_nat?(env, p, seen)
+
+      {:data, name, _args} = key ->
+        cond do
+          MapSet.member?(seen, key) ->
+            false
+
+          not Map.has_key?(env.data, name) ->
+            false
+
+          true ->
+            seen = MapSet.put(seen, key)
+            Enum.any?(field_lays(env, key), &contains_nat?(env, &1, seen))
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  # Instantiated field layouts of every constructor. A missing data
+  # name has none. Type-parameter fields are the arguments of this
+  # instantiation; a parameter with no argument stays opaque.
+  defp field_lays(env, {:data, name, args}) do
+    case Map.get(env.data, name) do
+      nil ->
+        []
+
+      d ->
+        Enum.flat_map(d.ctors, fn c ->
+          info = Map.fetch!(env.ctor, {name, c.name})
+          Enum.map(info.fields, &instantiate(env, name, args, &1.lay))
+        end)
+    end
+  end
+
+  defp instantiate(env, name, args, lay) do
+    params = Map.get(env.tparams, name, [])
+    n = length(params)
+    inst = args |> pad_opaque(n) |> Enum.take(n)
+    subst = Map.new(Enum.zip(params, inst), fn {%{go: go}, arg} -> {go, arg} end)
+    apply_inst(subst, lay)
+  end
+
+  defp apply_inst(subst, lay) do
+    case norm_lay(lay) do
+      {:tparam, go} ->
+        subst |> Map.get(go, {:tparam, go}) |> norm_lay()
+
+      {:pair, a, b} ->
+        {:pair, apply_inst(subst, a), apply_inst(subst, b)}
+
+      {:opt, p} ->
+        {:opt, apply_inst(subst, p)}
+
+      {:data, name, args} ->
+        {:data, name, Enum.map(args, &apply_inst(subst, &1))}
+
+      other ->
+        other
+    end
+  end
+
+  # Data instantiations that contain a Nat, parents before the fields
+  # that mention them. A pair and an Opt are inlined at the check, so
+  # they are not keys. The same key is recorded once.
+  defp collect_keys(env, lay, acc) do
+    lay = norm_lay(lay)
+
+    if contains_nat?(env, lay) do
+      case lay do
+        {:pair, a, b} ->
+          collect_keys(env, b, collect_keys(env, a, acc))
+
+        {:opt, p} ->
+          collect_keys(env, p, acc)
+
+        {:data, _, _} = key ->
+          if key in acc do
+            acc
+          else
+            Enum.reduce(field_lays(env, key), acc ++ [key], &collect_keys(env, &1, &2))
+          end
+
+        _ ->
+          acc
+      end
+    else
+      acc
+    end
+  end
+
+  defp install_nat_helpers(env) do
+    keys =
+      env.funs
+      |> Enum.flat_map(fn fun ->
+        Enum.reduce(fun.params, [], fn p, acc ->
+          collect_keys(env, IR.param_lay(p), acc)
+        end)
+      end)
+      |> Enum.uniq()
+
+    {map, used} =
+      Enum.reduce(keys, {%{}, env.used}, fn lay, {map, used} ->
+        {name, used} = Name.claim("muroNat" <> nat_suffix(env, lay), used)
+        {Map.put(map, lay, name), used}
+      end)
+
+    env = %{env | nat_helpers: map, used: used}
+    text = Enum.map_join(keys, "\n", &nat_helper_src(env, &1))
+    %{env | nat_helper_text: text}
+  end
+
+  defp nat_suffix(env, lay) do
+    env |> go_type(lay) |> String.replace(~r/[^A-Za-z0-9]/, "")
+  end
+
+  defp nat_check_lines(env, expr, lay, ind, mode) do
+    lay = norm_lay(lay)
+
+    if contains_nat?(env, lay) do
+      case lay do
+        :nat ->
+          [
+            {ind, "if #{expr} == nil || #{expr}.Sign() < 0 {"},
+            {ind + 1, nat_fail(env, mode)},
+            {ind, "}"}
+          ]
+
+        {:pair, a, b} ->
+          nat_check_lines(env, "#{expr}.Fst", a, ind, mode) ++
+            nat_check_lines(env, "#{expr}.Snd", b, ind, mode)
+
+        {:opt, p} ->
+          inner = nat_check_lines(env, "#{expr}.Val", p, ind + 1, mode)
+
+          if inner == [] do
+            []
+          else
+            [{ind, "if #{expr}.Ok {"}] ++ inner ++ [{ind, "}"}]
+          end
+
+        {:data, _, _} = key ->
+          helper = Map.fetch!(env.nat_helpers, key)
+
+          [
+            {ind, "if !#{helper}(#{expr}) {"},
+            {ind + 1, nat_fail(env, mode)},
+            {ind, "}"}
+          ]
+
+        _ ->
+          []
+      end
+    else
+      []
+    end
+  end
+
+  defp nat_fail(_env, :bool), do: "return false"
+
+  defp nat_fail(env, :run) do
+    "return #{env.zero}, &#{env.runtime.err}{Def: #{quote_go(env.go_fun)}, Reason: \"nat\"}"
+  end
+
+  # True means every Nat inside the value is a non-nil, non-negative
+  # integer. A nil interface has no Nat, so it is true; the run's own
+  # tag guard already refused a nil parameter. `none` does not read Val.
+  defp nat_helper_src(env, {:data, name, args} = lay) do
+    fun = Map.fetch!(env.nat_helpers, lay)
+    go = go_type(env, lay)
+    d = Map.fetch!(env.data, name)
+    subst = inst_subst(env, name, args)
+
+    cases =
+      Enum.flat_map(d.ctors, fn c ->
+        info = Map.fetch!(env.ctor, {name, c.name})
+
+        fields =
+          Enum.flat_map(info.fields, fn f ->
+            nat_check_lines(env, "x.#{f.go}", instantiate(env, name, args, f.lay), 2, :bool)
+          end)
+
+        [{1, "case #{info.struct}#{type_arg_text(env, name, subst)}:"}] ++
+          fields ++ [{2, "return true"}]
+      end)
+
+    uses_x = Enum.any?(cases, fn {_ind, text} -> String.contains?(text, "x.") end)
+    switch = if uses_x, do: "switch x := v.(type) {", else: "switch v.(type) {"
+
+    lines =
+      [{1, switch}] ++
+        cases ++
+        [{1, "default:"}, {2, "return true"}, {1, "}"}]
+
+    body = Enum.map_join(lines, "\n", fn {ind, text} -> String.duplicate("\t", ind) <> text end)
+
+    """
+    // #{fun} reports whether every Nat inside a #{go} is present and non-negative.
+    func #{fun}(v #{go}) bool {
+    #{body}
+    }
+    """
+  end
+
+  defp inst_subst(env, name, args) do
+    params = Map.get(env.tparams, name, [])
+    n = length(params)
+    inst = args |> pad_opaque(n) |> Enum.take(n)
+    Map.new(Enum.zip(params, inst), fn {%{src: src}, arg} -> {src, arg} end)
+  end
 
   defp emit_term(env, tm, expect, ind) do
     case tm do
@@ -1593,12 +1838,9 @@ defmodule Muro.Emit.Go.Pure do
     if part.result == :halt do
       {:ok, env, part}
     else
-      {:ok, env, %{lines: part.lines, result: expr_on(part.result, expr), lay: lay}}
+      {:ok, env, %{lines: part.lines, result: expr, lay: lay}}
     end
   end
-
-  defp expr_on(result, expr), do: String.replace(expr, part_placeholder(), result)
-  defp part_placeholder, do: "\u0000"
 
   defp as_name(env, %{result: result, lines: lines, lay: lay}, ind) do
     if ident?(result) do

@@ -11,6 +11,9 @@ defmodule Muro.EmitGoPureTest do
     assert half =~ "math/big"
     assert half =~ "var ErrRun = errors.New(\"muro: run\")"
     assert half =~ "type RunError struct"
+    assert half =~ "if n == nil || n.Sign() < 0 {"
+    assert half =~ "n = new(big.Int).Set(n)"
+    refute half =~ "func muroNat"
     refute half =~ "panic("
     refute half =~ "fmt."
     refute half =~ "func init("
@@ -25,6 +28,7 @@ defmodule Muro.EmitGoPureTest do
     assert tree =~ "func Leaf() Tree"
     assert tree =~ "func Node(p0 Tree, p1 Tree) Tree"
     assert tree =~ "func Size(t Tree) (MuroNat, error)"
+    refute tree =~ "func muroNat"
     refute tree =~ "panic("
 
     either = render!("examples/either_run.muro")
@@ -32,6 +36,10 @@ defmodule Muro.EmitGoPureTest do
     assert either =~ "func Left[A any, B any](p0 A) Either[A, B]"
     assert either =~ "func Right[A any, B any](p0 B) Either[A, B]"
     assert either =~ "func FromLeft(e Either[MuroNat, MuroUnit]) (MuroNat, error)"
+    assert either =~ "func muroNatEitherMuroNatMuroUnit("
+    assert either =~ "if !muroNatEitherMuroNatMuroUnit(e) {"
+    assert either =~ "case EitherLeft[MuroNat, MuroUnit]:"
+    assert either =~ "if x.F0 == nil || x.F0.Sign() < 0 {"
     assert either =~ "type MuroUnit struct{}"
 
     pair = render!("examples/pair.muro")
@@ -39,6 +47,8 @@ defmodule Muro.EmitGoPureTest do
     assert pair =~ "Fst A"
     assert pair =~ "Snd B"
     assert pair =~ "func AddPair(p MuroPair[MuroNat, MuroNat]) (MuroNat, error)"
+    assert pair =~ "if p.Fst == nil || p.Fst.Sign() < 0 {"
+    assert pair =~ "if p.Snd == nil || p.Snd.Sign() < 0 {"
     assert pair =~ "func Swap(p MuroPair[MuroNat, MuroNat]) (MuroPair[MuroNat, MuroNat], error)"
     assert pair =~ "func Three() (MuroNat, error)"
 
@@ -58,6 +68,8 @@ defmodule Muro.EmitGoPureTest do
     assert words =~ "func UnusedCtor() Status"
     assert words =~ "type RecRec struct"
     assert words =~ "func Rec_2(p0 MuroNat, p1 MuroNat) Rec"
+    assert words =~ "func muroNatRec("
+    assert words =~ "if !muroNatRec(r) {"
     refute words =~ "panic("
 
     unboxed = render!("examples/unboxed.muro")
@@ -259,6 +271,9 @@ defmodule Muro.EmitGoPureTest do
              """)
   end
 
+  # `go: opaque` is the emitter's refusal when a data match scrutinee
+  # layout is `:opaque`. The closure elaborator refuses a match on an
+  # abstract carrier before that, so this book is `go: unsupported`.
   test "an abstract match is refused by name and a data match on it is not emitted" do
     assert {:error, msg} =
              render_book("abs.muro", [
@@ -273,6 +288,71 @@ defmodule Muro.EmitGoPureTest do
              ])
 
     assert msg == "go: unsupported in bad"
+  end
+
+  test "a nested nat is checked on entry and suc stays an allocation" do
+    src = render_text!("nested.muro", nested_book())
+    assert src =~ "func Hold(p0 MuroNat) Wrap"
+    assert src =~ "func End() Chain"
+    assert src =~ "func Link(p0 MuroNat, p1 Chain) Chain"
+    assert src =~ "func Bump(b Wrap) (MuroNat, error)"
+    assert src =~ "func SumPair(p MuroPair[MuroNat, MuroNat]) (MuroNat, error)"
+    assert src =~ "func FromSome(o MuroOpt[MuroNat]) (MuroNat, error)"
+    assert src =~ "func Second(xs Chain) (MuroNat, error)"
+    assert src =~ "func muroNatWrap(v Wrap) bool"
+    assert src =~ "func muroNatChain(v Chain) bool"
+    assert src =~ "if !muroNatWrap(b) {"
+    assert src =~ "if !muroNatChain(xs) {"
+    assert src =~ "Def: \"Bump\""
+    assert src =~ "Reason: \"nat\""
+    refute src =~ "Def: \"muroNat"
+    assert src =~ "if x.F0 == nil || x.F0.Sign() < 0 {"
+    assert src =~ "if !muroNatChain(x.F1) {"
+    assert src =~ "if p.Fst == nil || p.Fst.Sign() < 0 {"
+    assert src =~ "if p.Snd == nil || p.Snd.Sign() < 0 {"
+    assert src =~ "if o.Ok {"
+    assert src =~ "if o.Val == nil || o.Val.Sign() < 0 {"
+    assert src =~ "new(big.Int).Add("
+    refute src =~ "panic("
+    assert src =~ "A Nat nested in data, a pair, or an Opt is checked on entry."
+
+    {ok_at, _} = :binary.match(src, "if o.Ok {")
+    {val_at, _} = :binary.match(src, "o.Val == nil")
+    assert ok_at < val_at
+  end
+
+  defp nested_book do
+    """
+    data Wrap : Type where
+      hold : Nat → Wrap
+
+    data Chain : Type where
+      end : Chain
+      link : Nat → Chain → Chain
+
+    def bump : run Π (b : Wrap) → Nat :=
+      λ (b : Wrap) →
+        match b motive (λ _ → Nat)
+          | hold n => suc n
+
+    def sumPair : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in suc a
+
+    def fromSome : run Π (o : Opt Nat) → Nat :=
+      λ (o : Opt Nat) →
+        match o motive (λ _ → Nat)
+          | wsome n => suc n
+          | wnone => 0
+
+    def second : run Π (xs : Chain) → Nat :=
+      λ (xs : Chain) →
+        match xs motive (λ _ → Nat)
+          | end => 0
+          | link _ ys =>
+              (match ys motive (λ _ → Nat)
+                | end => 0
+                | link n _ => suc n)
+    """
   end
 
   defp render!(path), do: render_text_ok(path)

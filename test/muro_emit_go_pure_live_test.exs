@@ -252,6 +252,99 @@ defmodule Muro.EmitGoPureLiveTest do
     )
   end
 
+  test "a nil or negative nat nested in data, a pair, an opt, or a list is RunError" do
+    agree_text(
+      "nested.muro",
+      nested_book(),
+      [
+        {"Bump(Hold(big.NewInt(3)))", "bump", [{:con, "Wrap", "hold", [{:nat, 3}]}]},
+        {"SumPair(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(2), Snd: big.NewInt(9)})", "sumPair",
+         [{:pair, {:nat, 2}, {:nat, 9}}]},
+        {"FromSome(MuroOpt[MuroNat]{Ok: true, Val: big.NewInt(4)})", "fromSome",
+         [{:some, {:nat, 4}}]},
+        {"FromSome(MuroOpt[MuroNat]{})", "fromSome", [:none]},
+        {"Second(End())", "second", [{:con, "Chain", "end", []}]},
+        {"Second(Link(big.NewInt(1), End()))", "second",
+         [{:con, "Chain", "link", [{:nat, 1}, {:con, "Chain", "end", []}]}]},
+        {"Second(Link(big.NewInt(1), Link(big.NewInt(4), End())))", "second",
+         [
+           {:con, "Chain", "link",
+            [{:nat, 1}, {:con, "Chain", "link", [{:nat, 4}, {:con, "Chain", "end", []}]}]}
+         ]}
+      ],
+      """
+      natErr := func(err error) {
+      \tif err == nil || !errors.Is(err, ErrRun) {
+      \t\tt.Fatalf("want run error, got %v", err)
+      \t}
+      \tre, ok := err.(*RunError)
+      \tif !ok || re.Reason != "nat" {
+      \t\tt.Fatalf("reason %v", err)
+      \t}
+      }
+      _, err := Bump(nil)
+      if err == nil || !errors.Is(err, ErrRun) {
+      \tt.Fatalf("nil wrap: %v", err)
+      }
+      if re, ok := err.(*RunError); !ok || re.Reason != "tag" {
+      \tt.Fatalf("nil wrap reason: %v", err)
+      }
+      _, err = Bump(Hold(nil))
+      natErr(err)
+      _, err = Bump(Hold(big.NewInt(-1)))
+      natErr(err)
+      _, err = SumPair(MuroPair[MuroNat, MuroNat]{Fst: nil, Snd: big.NewInt(1)})
+      natErr(err)
+      _, err = SumPair(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(1), Snd: big.NewInt(-1)})
+      natErr(err)
+      _, err = FromSome(MuroOpt[MuroNat]{Ok: true, Val: nil})
+      natErr(err)
+      _, err = FromSome(MuroOpt[MuroNat]{Ok: true, Val: big.NewInt(-1)})
+      natErr(err)
+      _, err = Second(Link(nil, End()))
+      natErr(err)
+      _, err = Second(Link(big.NewInt(1), Link(nil, End())))
+      natErr(err)
+      _, err = Second(Link(big.NewInt(1), Link(big.NewInt(-1), End())))
+      natErr(err)
+      """
+    )
+  end
+
+  defp nested_book do
+    """
+    data Wrap : Type where
+      hold : Nat → Wrap
+
+    data Chain : Type where
+      end : Chain
+      link : Nat → Chain → Chain
+
+    def bump : run Π (b : Wrap) → Nat :=
+      λ (b : Wrap) →
+        match b motive (λ _ → Nat)
+          | hold n => suc n
+
+    def sumPair : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in suc a
+
+    def fromSome : run Π (o : Opt Nat) → Nat :=
+      λ (o : Opt Nat) →
+        match o motive (λ _ → Nat)
+          | wsome n => suc n
+          | wnone => 0
+
+    def second : run Π (xs : Chain) → Nat :=
+      λ (xs : Chain) →
+        match xs motive (λ _ → Nat)
+          | end => 0
+          | link _ ys =>
+              (match ys motive (λ _ → Nat)
+                | end => 0
+                | link n _ => suc n)
+    """
+  end
+
   defp muro_name("NOf"), do: "nOf"
   defp muro_name("MarksOf"), do: "marksOf"
   defp muro_name("ViewOf"), do: "viewOf"
