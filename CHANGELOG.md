@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.59
+
+An exported run also exports `<name>__js` when its arguments and result are host values. The wrapper takes arrays, booleans, strings, and `number | bigint`, and calls the image export `<name>`. A `repr` is that boundary. Declared `Bool`, `List`, `String`, `Nat`, and a `Name` of `nobits`, `bit0`, and `bit1` are wrapped when the book has no `repr` for that type. The image export is unchanged. A bad value throws `TypeError`. A signature that cannot be named, a session stepper, and an erased parameter are omitted.
+
+### Tests
+
+- `test/muro_emit_js_native_test.exs`: Node calls `<name>__js` with arrays, booleans, strings, and numbers, checks round-trips and `TypeError` on a bad value, and checks that the wrapper agrees with the image export. A strict TypeScript project type-checks those calls with no cast. The Node and `tsc` assertions skip when the tool is missing and `CI` is unset, and fail when `CI` is set and it is missing.
+- `test/muro_repr_test.exs`: a `repr` inserts its codec between the run image and the host section. That host section stays the same text when no exported run uses the represented type.
+- `test/fixtures/native-main/`: `bytes`, `fnv_slice`, and `half_ok` gain the host section. `ping` is unchanged.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.59. The JavaScript image moves for each book that gains a wrapper.
+
+### Manual
+
+- Emit, For agents, and the JavaScript backend page: `<name>__js`.
+- The executable `muro gen --check` option names the `.d.ts` and the `.d.mts` beside the `.h`.
+
+### Package
+
+- Version 0.22.59.
+
 ## 0.22.58
 
 `--backend go` writes the book's run functions and data declarations in the same Go file as the session machines, the choreography monitors, and the keyed-family dispatchers. A book of runs, with or without a session, is that one file. `Nat` is an arbitrary-precision integer. A data declaration is a sealed interface. Each run returns the value and an error. A `Nat` nested in a data field, a pair, or an `Opt` is checked when the run is called. The file imports only the standard library and does not panic. Repr codecs are not in this file.

@@ -39,3 +39,11 @@ export function muro__data(tag: string, ...fields: unknown[]): { readonly tag: s
 export function muro__uncons<A>(s: Stream<A>): readonly [A, Stream<A>];
 
 export function muro__canon(value: unknown): string;
+
+// JavaScript values.
+// name__js is the host value boundary.
+// Nat is number | bigint. A number is an integer from 0 through Number.MAX_SAFE_INTEGER. A larger Nat is a bigint.
+// The image export above keeps the run image.
+
+export function plus__js(n: number | bigint, m: number | bigint): number | bigint;
+export function half__js(n: number | bigint): number | bigint;

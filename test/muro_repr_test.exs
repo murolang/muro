@@ -968,8 +968,22 @@ defmodule Muro.ReprTest do
     refute js_without =~ "muro_repr_"
     refute dts_without =~ "decode_"
     refute dts_without =~ "ReprDecode"
-    assert String.starts_with?(js_with, js_without)
-    assert String.starts_with?(dts_with, dts_without)
+
+    # The codec sits between the run image and the host section. This book
+    # does not export a run of Bool, so that host section is the same text.
+    marker = "\n\n// JavaScript values."
+    assert [js_image, js_host] = String.split(js_without, marker, parts: 2)
+    assert String.starts_with?(js_with, js_image)
+    js_rest = String.replace_prefix(js_with, js_image, "")
+    assert String.ends_with?(js_rest, marker <> js_host)
+    refute js_host =~ "decode_"
+    refute js_host =~ "muro_repr_"
+
+    assert [dts_image, dts_host] = String.split(dts_without, marker, parts: 2)
+    assert String.starts_with?(dts_with, dts_image)
+    dts_rest = String.replace_prefix(dts_with, dts_image, "")
+    assert String.ends_with?(dts_rest, marker <> dts_host)
+
     assert js_with =~ "export function decode_bool("
     assert js_with =~ "export function encode_bool("
     assert dts_with =~ "export function decode_bool("

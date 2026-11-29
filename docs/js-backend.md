@@ -79,7 +79,7 @@ The declaration file types `String` as `{ readonly string: string }` and `Atom` 
 
 The host boundary is the exported function. `I64` parameters and results use `BigInt.asIntN(64)` on the way out and `BigInt.asUintN(64)` on the way in, so `-1n` and the residue `2^64−1` are the same word. `U8`, `U32`, and `U64` use `BigInt.asUintN` in both directions. An exported `Opt` or pair of those words is converted the same way, and the call result is bound once. Internal functions, workers, and stream steps see the residue.
 
-Both declaration files export the runs the module exports, plus `muro__data`, `muro__uncons`, and `muro__canon`. A book with a `repr` also exports the codecs, `ReprDecode<T>`, and `ReprEncode`. Parameter names are the same spellings as the module. A function parameter whose layout is an arrow is a curried TypeScript arrow. Data is a union of `{tag, fields}`. A data type with a parameter of sort Type is generic, in the order written. `List (A : Type)` is `List<A>`. A field `A` is `A`, a field `List A` is `List<A>`, a field `List (List A)` is `List<List<A>>`, and a field `List Nat` is `List<Nat>`. An index is not a parameter: `Vec A n` is `Vec<A>`, and `Fin` stays a plain alias. A type the declaration cannot name stays `unknown`.
+Both declaration files export the runs the module exports, plus `muro__data`, `muro__uncons`, and `muro__canon`. They also export `<name>__js` for each run under JavaScript values. A book with a `repr` also exports the codecs, `ReprDecode<T>`, and `ReprEncode`. Parameter names are the same spellings as the module. A function parameter whose layout is an arrow is a curried TypeScript arrow. Data is a union of `{tag, fields}`. A data type with a parameter of sort Type is generic, in the order written. `List (A : Type)` is `List<A>`. A field `A` is `A`, a field `List A` is `List<A>`, a field `List (List A)` is `List<List<A>>`, and a field `List Nat` is `List<Nat>`. An index is not a parameter: `Vec A n` is `Vec<A>`, and `Fin` stays a plain alias. A type the declaration cannot name stays `unknown`.
 
 `Stream` carries its element. The seed and the environment stay `unknown`, because the seed is not the element. The step returns `[A, unknown]`. `muro__uncons<A>` takes `Stream<A>` and returns `[A, Stream<A>]`. An erased type parameter of an exported run is a generic of that function, and the module does not take it. `length` is `length<A>(xs: List<A>)` in the declaration and `length(xs)` in the module. `Bool` stays the tagged union of `true` and `false`. The file documents `I64` as the signed bigint the host sees. Internal runs and steps are omitted. Type names that TypeScript reserves (`string`, `String`, `Nat`, a keyword) gain the same `_k` suffix as a colliding value spelling, including a type parameter. The kernel string keeps the name `String`.
 
@@ -149,7 +149,7 @@ An `async` wrapper that loops on `expected` and waits for the host is not emitte
 
 ## Host representations
 
-A `repr` emits `decode_<type>` and `encode_<type>` after the runs and the session steppers. The names are the snake case the Elixir module uses: `decode_entry`, `encode_entry`. A book with no `repr` emits no codec, and the module text is the text it emitted before. The declaration file types each codec.
+A `repr` emits `decode_<type>` and `encode_<type>` after the runs and the session steppers. The names are the snake case the Elixir module uses: `decode_entry`, `encode_entry`. A book with no `repr` emits no codec. The declaration file types each codec. A run may still export `<name>__js`, as [JavaScript values](#javascript-values) describes.
 
 Decode takes the host value and an optional name table. One argument starts from an empty table. Encode takes the value and the table. There is no one-argument encode. A missing or malformed table is `{ error }`. Decode and encode do not throw on host input. `muro_repr_table_new` and `muro_repr_table_names` throw when the caller builds a table wrong.
 
@@ -175,6 +175,37 @@ An integer above `1_000_000`, and a negative integer, fail on decode. `1` and `1
 A session stepper does not use these codecs. Its payload stays the run image. A session whose payload type has a `repr` is still omitted. The runs of that book are written, and so are `decode_*` and `encode_*`.
 
 The declaration file exports `ReprPath`, `ReprReason`, `ReprTable`, `ReprDecode<T>`, and `ReprEncode`. `decode_<type>` returns `ReprDecode` of the run-image type. `encode_<type>` takes that type and a `ReprTable` and returns `ReprEncode`.
+
+## JavaScript values
+
+An exported run whose arguments and result this backend can name also exports `<name>__js`. The image export stays `<name>`. `<name>__js` calls `<name>`. The host passes ordinary JavaScript values and gets them back. The run image, the cons spine, and the `bit0` / `bit1` tree stay on `<name>`.
+
+| Muro | `<name>__js` |
+| --- | --- |
+| `Nat` | `number \| bigint`. A number is an integer from 0 through `Number.MAX_SAFE_INTEGER`. A larger `Nat` is a bigint. Zero is `0` or `0n`. A negative value is refused. A number that is not an integer in that range is refused, and the host passes that magnitude as a bigint. The image export still takes a bigint, so a host that calls `<name>` passes `4n`. |
+| declared `Bool` | a JavaScript boolean. The type is named `Bool`, has no parameters, and its constructors are nullary `true` and `false`. The image stays `{tag, fields}`. |
+| `List` | an array, in order. The element is converted by the same rules. A type parameter is returned as the host passed it. `length` is `length__js<A>(xs: readonly A[]): number \| bigint`. |
+| `String` | a JavaScript string of well-formed Unicode. The image stays `{ string }`. |
+| `Name` | a JavaScript string, when the type is named `Name`, has no parameters or indices, and its constructors are nullary `nobits`, unary `bit0`, and unary `bit1`. The bits are the UTF-8 bytes of the string, eight bits to a byte. The most significant bit of the first byte is the outermost constructor. `bit1` is 1 and `bit0` is 0. `nobits` ends the spine. The empty string is `nobits`. A tree whose length is not a multiple of eight, or whose bytes are not UTF-8, is refused. |
+| `Unit` | `null` |
+| atom | a string of the source name |
+| `U8` `U32` `U64` `I64` | a bigint. The wrapper calls the image export, so `BigInt.asUintN` or `BigInt.asIntN` runs once, on that export. |
+| word `Opt` | `{k: "none"}` or `{k: "some", v}`, and `v` is converted |
+| word bool | a JavaScript boolean |
+| pair | a two-element array |
+| `Bytes` `Slice` | a `Uint8Array` |
+
+A `repr` on a type is the boundary for that type, including a field and a list element. The wrapper calls `decode_<type>` and `encode_<type>`. One name table is created inside the wrapper and threaded from the first argument through the result. The host does not pass the table. `repr Nat := integer` uses that codec, so an integer above `1_000_000` fails on the way in. The builtin `Nat` row above has no such cap. `Key` is a string where a `repr` says so: a literal such as `"*"` and an interned string. A `Key` with no `repr` is left unwrapped.
+
+`else` is typed as the inner shape. The codec still applies the fallback when the inner shape does not match. An open map (`map open { … }`) is omitted. A `map_of` whose keys are strings, string literals, or a union of those is `{ readonly [key: string]: … }`, which is the object `encode_<type>` returns for string keys. A `map_of` whose keys are not strings is omitted. A `repr` wire that refers to itself with no host shape in between is omitted. An atom constant is omitted, because that wire value is `muro_repr_atom`.
+
+Both declaration files spell these wrappers with the host shapes. `Nat` is `number | bigint` on `<name>__js`. A caller passes a number or a bigint with no cast. The result is that same union, so a binding of the result uses `number | bigint`. The image declaration stays `Nat`, and its comment still says that a host of the image passes `4n`.
+
+A bad value throws `TypeError`. The message is `<name>__js: <reason>`. `reason` is `not_integer`, `negative_integer`, `not_boolean`, `not_list`, `not_string`, `not_tuple`, `not_null`, `not_bytes`, `bad_name`, `nat_too_large`, `bad_value`, or the `reason.k` returned by the codec. The TypeScript return type stays the host value.
+
+The wrapper is omitted when a parameter or the result is a function, a stream, a data type this backend cannot name, or an erased value. A session stepper is omitted. `Maybe` is omitted unless a `repr` covers that type. The image export of the run remains. A generated step is omitted. When `<name>__js` is already the name of another binding in the module, that one wrapper is omitted. When a helper in this section would reuse a name the module already bound, the section is omitted.
+
+The section is appended after the image, the steppers, and the codecs. A book that gains no wrapper is byte-identical to the module this backend wrote for the image alone.
 
 ## Open questions
 

@@ -419,3 +419,239 @@ export function sum2() {
   const muro__ret = sum2__r();
   return BigInt.asUintN(64, muro__ret);
 }
+
+// JavaScript values.
+// A name__js function takes and returns host values and calls the image export of that name.
+// Nat is a number when it is an integer in 0..Number.MAX_SAFE_INTEGER, and a bigint when it is larger.
+// A number that is not an integer in that range is refused. A negative value is refused.
+// A bad shape throws TypeError.
+// The image exports above this line are unchanged.
+
+function muro__js_unwrap(name, step) {
+  if (step && typeof step === "object" && Object.hasOwn(step, "ok")) return step.ok;
+  const reason = step && step.error && step.error.reason;
+  const k = reason && reason.k;
+  throw new TypeError(name + ": " + (typeof k === "string" ? k : "bad_value"));
+}
+
+function muro__js_opt_out(value, table, elem) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: { reason: { k: "bad_value" } } };
+  }
+  if (value.k === "none") return { ok: { value: { k: "none" }, table: table } };
+  if (value.k === "some") {
+    const step = elem(value.v, table);
+    if (!step || typeof step !== "object" || !Object.hasOwn(step, "ok")) return step;
+    return { ok: { value: { k: "some", v: step.ok.value }, table: step.ok.table } };
+  }
+  return { error: { reason: { k: "bad_value" } } };
+}
+
+function muro__js_bytes(value, table) {
+  if (typeof Uint8Array !== "function" || !(value instanceof Uint8Array)) {
+    return { error: { reason: { k: "not_bytes" } } };
+  }
+  return { ok: { value: value, table: table } };
+}
+
+function muro__js_word(value, table) {
+  if (typeof value !== "bigint") return { error: { reason: { k: "not_integer" } } };
+  return { ok: { value: value, table: table } };
+}
+
+function muro__js_wbool(value, table) {
+  if (typeof value !== "boolean") return { error: { reason: { k: "not_boolean" } } };
+  return { ok: { value: value, table: table } };
+}
+
+export function hello__js() {
+  const muro__js_ret = hello();
+  const muro__js_out = muro__js_unwrap("hello__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function ff__js() {
+  const muro__js_ret = ff();
+  const muro__js_out = muro__js_unwrap("ff__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function nul__js() {
+  const muro__js_ret = nul();
+  const muro__js_out = muro__js_unwrap("nul__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function nl__js() {
+  const muro__js_ret = nl();
+  const muro__js_out = muro__js_unwrap("nl__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function cr__js() {
+  const muro__js_ret = cr();
+  const muro__js_out = muro__js_unwrap("cr__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function tab__js() {
+  const muro__js_ret = tab();
+  const muro__js_out = muro__js_unwrap("tab__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function quoted__js() {
+  const muro__js_ret = quoted();
+  const muro__js_out = muro__js_unwrap("quoted__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function slash__js() {
+  const muro__js_ret = slash();
+  const muro__js_out = muro__js_unwrap("slash__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function accent__js() {
+  const muro__js_ret = accent();
+  const muro__js_out = muro__js_unwrap("accent__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function empty__js() {
+  const muro__js_ret = empty();
+  const muro__js_out = muro__js_unwrap("empty__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function parts__js() {
+  const muro__js_ret = parts();
+  const muro__js_out = muro__js_unwrap("parts__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function from_str__js() {
+  const muro__js_ret = from_str();
+  const muro__js_out = muro__js_unwrap("from_str__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function from_parts__js() {
+  const muro__js_ret = from_parts();
+  const muro__js_out = muro__js_unwrap("from_parts__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function n_hello__js() {
+  const muro__js_ret = n_hello();
+  const muro__js_out = muro__js_unwrap("n_hello__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function n_accent__js() {
+  const muro__js_ret = n_accent();
+  const muro__js_out = muro__js_unwrap("n_accent__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function n_ff__js() {
+  const muro__js_ret = n_ff();
+  const muro__js_out = muro__js_unwrap("n_ff__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function n_cat__js() {
+  const muro__js_ret = n_cat();
+  const muro__js_out = muro__js_unwrap("n_cat__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function n_slice__js() {
+  const muro__js_ret = n_slice();
+  const muro__js_out = muro__js_unwrap("n_slice__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function yes__js() {
+  const muro__js_ret = yes();
+  const muro__js_out = muro__js_unwrap("yes__js", muro__js_wbool(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function no__js() {
+  const muro__js_ret = no();
+  const muro__js_out = muro__js_unwrap("no__js", muro__js_wbool(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function yes_slice__js() {
+  const muro__js_ret = yes_slice();
+  const muro__js_out = muro__js_unwrap("yes_slice__js", muro__js_wbool(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function mid__js() {
+  const muro__js_ret = mid();
+  const muro__js_out = muro__js_unwrap("mid__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function past__js() {
+  const muro__js_ret = past();
+  const muro__js_out = muro__js_unwrap("past__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function over__js() {
+  const muro__js_ret = over();
+  const muro__js_out = muro__js_unwrap("over__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function at0__js() {
+  const muro__js_ret = at0();
+  const muro__js_out = muro__js_unwrap("at0__js", muro__js_opt_out(muro__js_ret, null, muro__js_word));
+  return muro__js_out.value;
+}
+
+export function at1__js() {
+  const muro__js_ret = at1();
+  const muro__js_out = muro__js_unwrap("at1__js", muro__js_opt_out(muro__js_ret, null, muro__js_word));
+  return muro__js_out.value;
+}
+
+export function miss__js() {
+  const muro__js_ret = miss();
+  const muro__js_out = muro__js_unwrap("miss__js", muro__js_opt_out(muro__js_ret, null, muro__js_word));
+  return muro__js_out.value;
+}
+
+export function method__js() {
+  const muro__js_ret = method();
+  const muro__js_out = muro__js_unwrap("method__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function whole__js() {
+  const muro__js_ret = whole();
+  const muro__js_out = muro__js_unwrap("whole__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function path__js() {
+  const muro__js_ret = path();
+  const muro__js_out = muro__js_unwrap("path__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function no_path__js() {
+  const muro__js_ret = no_path();
+  const muro__js_out = muro__js_unwrap("no_path__js", muro__js_bytes(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function sum2__js() {
+  const muro__js_ret = sum2();
+  const muro__js_out = muro__js_unwrap("sum2__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
