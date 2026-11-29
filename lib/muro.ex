@@ -230,9 +230,10 @@ defmodule Muro do
   Write `<name>.go` next to `path`.
 
   The file is one package: each session, each choreography monitor,
-  and each keyed family. `package:` is the package clause. Absent,
-  the name comes from the book stem. The file imports only the
-  standard library. `go test` runs it. The proof stops at the image.
+  each keyed family, and each run function. `package:` is the package
+  clause. Absent, the name comes from the book stem. The file imports
+  only the standard library. `go test` runs it. The proof stops at the
+  image.
   """
   def emit_go(path, opts \\ []) do
     stem = Path.basename(path, ".muro")

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.57
+
+`--backend go` writes the book's run functions and data declarations in the same Go file as the session machines, the choreography monitors, and the keyed-family dispatchers. A book of runs, with or without a session, is that one file. `Nat` is an arbitrary-precision integer. A data declaration is a sealed interface. Each run returns the value and an error. The file imports only the standard library and does not panic. Repr codecs are not in this file.
+
+### Tests
+
+- `test/muro_emit_go_pure_test.exs`: the layouts and a book that is both a session and a run.
+- `test/muro_emit_go_pure_live_test.exs`: the emitted functions on the same inputs as the interpreter, `gofmt -l`, `go vet`, and `go test -race` when `go` is present. The file skips with `go is not available` when `go version` does not exit 0.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.57.
+
+### Manual
+
+- Go, Emit, Sessions, The executable, For agents, AGENTS.md, llms.txt, and README: the run functions and the data declarations.
+
+### Package
+
+- Version 0.22.57.
+
 ## 0.22.56
 
 `Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.

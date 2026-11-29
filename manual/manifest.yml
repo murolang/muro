@@ -137,7 +137,7 @@ pages:
   - file: go.md
     slug: go
     title: Go
-    summary: Sessions, choreography monitors, and keyed-family dispatchers as one Go file. Runs, data declarations, and repr codecs are not emitted.
+    summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. Repr codecs are not emitted.
   - file: mutate.md
     slug: mutate
     title: Mutation
