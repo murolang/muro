@@ -377,7 +377,9 @@ defmodule Muro.Family.Step do
 
   The floor stays. When `:kinds` is a map, that key's facts are deleted
   with the departed record. A state with no `:kinds` field does not grow
-  one. After this call a new `until` row of the key waits again.
+  one. After this call a new `until` row of the key waits again. Once a
+  `for every key` step is open or resolved, the call is `{:ok, state}`
+  and does not read the rows.
   """
   def drop_key(state, key) when is_map(state) do
     if once_frozen?(state) do
