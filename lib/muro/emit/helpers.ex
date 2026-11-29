@@ -23,7 +23,25 @@ defmodule Muro.Emit.Helpers.Scan do
       |> captures(source)
       |> Enum.reject(&MapSet.member?(@deny, &1))
 
-    MapSet.new(defs ++ callbacks ++ loads ++ attrs)
+    numbered = numbered_helpers(source)
+
+    MapSet.new(defs ++ callbacks ++ loads ++ attrs ++ numbered)
+  end
+
+  # `defp muro_cls_pat_#{id}` stops the name regex at `#`, which
+  # reserves the prefix and not the helper the emitter writes.
+  # The first generated name is the prefix plus `0`. Later numbers
+  # are the same family; `Muro.Emit.Helpers.class_span?/1` claims them.
+  defp numbered_helpers(source) do
+    defs =
+      Regex.scan(
+        ~r/^[ \t]*def(?:p|macro|macrop)?[ \t]+(?:unquote\([ \t]*:)?([A-Za-z_][A-Za-z0-9_]*)#\{/m,
+        source
+      )
+
+    attrs = Regex.scan(~r/^[ \t]*@([A-Za-z_][A-Za-z0-9_]*)#\{/m, source)
+
+    Enum.map(defs ++ attrs, fn [_, prefix] -> prefix <> "0" end)
   end
 
   @doc false
@@ -129,4 +147,10 @@ defmodule Muro.Emit.Helpers do
   def nif, do: @sets.nif
   def node, do: @sets.node
   def runs, do: @sets.runs
+
+  # `muro_cls_pat_0` and `muro_cls_12`: helpers `class_attr_block/1`
+  # writes for a class scan. A run of that spelling takes the `_2` form.
+  def class_span?(name) when is_binary(name) do
+    String.match?(name, ~r/\Amuro_cls(?:_pat)?_[0-9]+\z/)
+  end
 end

@@ -125,6 +125,31 @@ defmodule Muro.EmitReserveTest do
     assert mods != []
   end
 
+  test "numbered class helpers are claimed in full" do
+    assert "muro_cls_pat_0" in Helpers.runs()
+    assert "muro_cls_0" in Helpers.runs()
+    assert Muro.Emit.Helpers.class_span?("muro_cls_pat_1")
+    assert Muro.Emit.Helpers.class_span?("muro_cls_12")
+    refute Muro.Emit.Helpers.class_span?("muro_cls_pat_")
+    refute Muro.Emit.Helpers.class_span?("muro_cls_pat_0_2")
+
+    {:ok, parsed} =
+      Parser.parse("""
+      def muro_cls_pat_0 : run Nat := 0
+      def muro_cls_pat_1 : run Nat := 0
+      def muro_cls_0 : run Nat := 0
+      def muro_cls_12 : run Nat := 0
+      def kept : run Nat := 0
+      """)
+
+    mapping = Emit.elixir_names(parsed)
+    assert mapping["muro_cls_pat_0"] == "muro_cls_pat_0_2"
+    assert mapping["muro_cls_pat_1"] == "muro_cls_pat_1_2"
+    assert mapping["muro_cls_0"] == "muro_cls_0_2"
+    assert mapping["muro_cls_12"] == "muro_cls_12_2"
+    assert mapping["kept"] == "kept"
+  end
+
   test "a run named node keeps that name, and the node template keeps node/0" do
     {:ok, parsed} = Parser.parse("def node : run Nat := 0\n")
     assert Emit.elixir_names(parsed)["node"] == "node"
