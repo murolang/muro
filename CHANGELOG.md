@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.57
+
+`mix muro.emit path.muro --backend js` writes `<stem>.d.mts` beside `<stem>.mjs` and still writes `<stem>.d.ts`. Both declaration files carry the same text. `.d.mts` is the file TypeScript attaches to `import { f } from "./<stem>.mjs"` under `moduleResolution` `bundler`, `node16`, and `nodenext`. `.d.ts` is the file an extensionless import reads. `Muro.emit_js/1` returns `{:ok, [mjs, dts, dmts]}`. `mix muro.gen` writes both files for a JavaScript target and reserves both paths. `mix muro.gen --check` compares the module and both declaration files, and fails when either file is missing, hand-edited, or out of date with the book.
+
+### Tests
+
+- `test/muro_emit_js_test.exs`: a strict TypeScript project type-checks `import { f } from "./x.mjs"` with no cast under `bundler`, `node16`, and `nodenext` when `x.d.mts` is present, and refuses that import when only `x.d.ts` is present. An extensionless `import type { F } from "./x"` type-checks under `bundler` from `x.d.ts` alone. The assertion skips when `node` or `tsc` is missing and `CI` is unset, and fails when `CI` is set and either is missing.
+- `test/muro_gen_native_test.exs`: `--check` covers the module and both declaration files.
+- `test/fixtures/native-main/`: each JavaScript fixture has a `.d.mts` with the same declarations as the `.d.ts`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.57.
+
+### Manual
+
+- Emit, Committed modules, The executable, For agents, AGENTS.md, and the JavaScript backend page: both declaration files.
+
+### Package
+
+- Version 0.22.57.
+
 ## 0.22.56
 
 `Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.
