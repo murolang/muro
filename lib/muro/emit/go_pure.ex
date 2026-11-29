@@ -1661,7 +1661,6 @@ defmodule Muro.Emit.Go.Pure do
   defp mark(env, :pair), do: %{env | needs: MapSet.put(env.needs, :pair)}
   defp mark(env, :opt), do: %{env | needs: MapSet.put(env.needs, :opt)}
   defp mark(env, :utf8), do: %{env | needs: MapSet.put(env.needs, :utf8)}
-  defp mark(env, _), do: env
 
   defp mark_word(env, _k), do: env
 
