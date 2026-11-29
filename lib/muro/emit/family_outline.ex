@@ -1,0 +1,362 @@
+defmodule Muro.Emit.FamilyOutline do
+  @moduledoc """
+  The hold graph of a checked book, as JSON and as Mermaid.
+
+  `json/1` is one object. `families` is the families in book order.
+  A meeting family names its kind and that kind's constructors, in
+  declaration order, and one rule per constructor. A rule is `never`,
+  `earlier`, `any`, or `named`. `while` and `until` are the kinds that
+  rule names, each once, while then until. A choreography family has
+  `range` `"choreography"`, `kind` null, and empty `constructors` and
+  `rules`. `subject` is the meeting or the choreography. `marks` is
+  `redeliver` and `revert`. `contracts` are the entries declared on
+  that family, in book order, spelled the way `Muro.Contract.spell/1`
+  spells them. `temporals` are the formulas whose meeting is that
+  family, in book order. A formula that holds has `result` `"holds"`,
+  `detail` null, and the state and transition counts. A formula that
+  does not has `result` `"fails"`, `detail` the checker's message, and
+  null counts. `depends_on` is the contract the formula relies on, or
+  null. This function does not type-check the book. A checked emit
+  (`Muro.emit_family_json/1`, `mix muro.emit --backend family-json`)
+  refuses a formula that fails.
+
+  `mermaid/1` is one diagram per family. A meeting family is
+  `flowchart LR`: a bare node for a constructor no edge touches, in
+  constructor order, then one edge per named `while` and `until`, in
+  the order the rule was written. The edge runs from the named
+  constructor to the held constructor. The label is `while` or
+  `until`. `never`, `earlier`, and `any` are not edges. A choreography
+  family is a `sequenceDiagram`: participants in role order, then each
+  message, and a choice as `Note over role: chooses label` followed by
+  that branch. A colon, a semicolon, a hash, a carriage return, or a
+  newline in a label is a Mermaid entity code (`#58;`, `#59;`, `#35;`,
+  `#13;`, `#10;`). One family is the diagram alone. Several families are
+  separated by a blank line, and each diagram starts with
+  `%% family <name>`. A name that is not a Mermaid identifier is a JSON
+  string.
+
+  Both texts end with one newline. A book with no family is a JSON
+  object whose only key is `families` and whose value is an empty
+  array, pretty-printed with two spaces, and a Mermaid text that is
+  only that newline.
+  """
+
+  @doc "The hold graph as pretty JSON. `{:ok, text}` or `{:error, message}`."
+  def json(book) when is_list(book) do
+    fams = families(book)
+
+    case Enum.reduce_while(fams, [], fn family, acc ->
+           case family_json(book, family) do
+             {:ok, obj} -> {:cont, [obj | acc]}
+             {:error, _} = err -> {:halt, err}
+           end
+         end) do
+      {:error, _} = err ->
+        err
+
+      objs ->
+        {:ok, encode({:obj, [{"families", Enum.reverse(objs)}]}) |> finish()}
+    end
+  end
+
+  @doc "The hold graph as Mermaid. `{:ok, text}` or `{:error, message}`."
+  def mermaid(book) when is_list(book) do
+    fams = families(book)
+    label? = length(fams) > 1
+
+    case Enum.reduce_while(fams, [], fn family, acc ->
+           case diagram(book, family, label?) do
+             {:ok, text} -> {:cont, [text | acc]}
+             {:error, _} = err -> {:halt, err}
+           end
+         end) do
+      {:error, _} = err -> err
+      parts -> {:ok, parts |> Enum.reverse() |> Enum.join("\n\n") |> finish()}
+    end
+  end
+
+  defp families(book), do: Enum.filter(book, &match?(%{kind: :family}, &1))
+
+  defp family_json(book, %{key: nil, meeting: subject} = family) do
+    {:ok, family_obj(book, family, "choreography", subject, nil, [], [])}
+  end
+
+  defp family_json(book, %{meeting: subject, key: key, rules: rules} = family) do
+    case constructors(book, key) do
+      {:ok, ctors} ->
+        {:ok,
+         family_obj(book, family, "meeting", subject, key, ctors, Enum.map(rules, &rule_json/1))}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp family_obj(book, family, range, subject, kind, ctors, rules) do
+    {:obj,
+     [
+       {"name", family.name},
+       {"range", range},
+       {"subject", subject},
+       {"kind", kind},
+       {"constructors", ctors},
+       {"rules", rules},
+       {"marks",
+        {:obj,
+         [
+           {"redeliver", Map.get(family, :redeliver, false) == true},
+           {"revert", Map.get(family, :revert, false) == true}
+         ]}},
+       {"contracts", contracts(book, family.name)},
+       {"temporals", temporals(book, family)}
+     ]}
+  end
+
+  defp constructors(book, key) do
+    case Enum.find(book, &match?(%{kind: :data, name: ^key}, &1)) do
+      %{ctors: ctors} when is_list(ctors) -> {:ok, Enum.map(ctors, & &1.name)}
+      _ -> {:error, "family kind #{key} is not a data declaration"}
+    end
+  end
+
+  defp rule_json(%{ctor: ctor, hold: hold}) when hold in [:never, :earlier, :any] do
+    rule_obj(ctor, Atom.to_string(hold), [], [])
+  end
+
+  defp rule_json(%{ctor: ctor, hold: {:named, %{while: while, until: until}}}) do
+    rule_obj(ctor, "named", while, until)
+  end
+
+  defp rule_obj(ctor, hold, while, until) do
+    {:obj,
+     [
+       {"constructor", ctor},
+       {"hold", hold},
+       {"while", while},
+       {"until", until}
+     ]}
+  end
+
+  defp contracts(book, name) do
+    book
+    |> Enum.filter(&match?(%{kind: :contract, family: ^name}, &1))
+    |> Enum.map(fn %{entry: entry, skip: skip} ->
+      {:obj, [{"entry", Muro.Contract.spell(entry)}, {"skip", skip == true}]}
+    end)
+  end
+
+  defp temporals(book, family) do
+    name = family.name
+
+    book
+    |> Enum.filter(&match?(%{kind: :temporal, meeting: ^name}, &1))
+    |> Enum.map(&temporal_json(book, family, &1))
+  end
+
+  defp temporal_json(book, family, %{name: name, formula: formula} = decl) do
+    depends =
+      case Map.get(decl, :relies) do
+        nil -> nil
+        entry -> Muro.Contract.spell(entry)
+      end
+
+    fields =
+      case Muro.Family.judge_formula(book, family, formula) do
+        {:ok, states, transitions} when is_integer(states) and is_integer(transitions) ->
+          [
+            {"result", "holds"},
+            {"detail", nil},
+            {"states", states},
+            {"transitions", transitions}
+          ]
+
+        {:error, message} ->
+          [
+            {"result", "fails"},
+            {"detail", to_string(message)},
+            {"states", nil},
+            {"transitions", nil}
+          ]
+
+        other ->
+          [
+            {"result", "fails"},
+            {"detail", inspect(other)},
+            {"states", nil},
+            {"transitions", nil}
+          ]
+      end
+
+    {:obj, [{"name", name} | fields] ++ [{"depends_on", depends}]}
+  end
+
+  defp diagram(book, %{key: nil, name: name, meeting: subject}, label?) do
+    case choreography(book, subject) do
+      {:ok, choreo} -> {:ok, label(name, label?, sequence(choreo))}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp diagram(book, %{key: key, name: name} = family, label?) do
+    case constructors(book, key) do
+      {:ok, ctors} -> {:ok, label(name, label?, flowchart(family, ctors))}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp choreography(book, name) do
+    case Enum.find(book, &match?(%{kind: :choreography, name: ^name}, &1)) do
+      nil -> {:error, "family range #{name} is not a choreography"}
+      choreo -> {:ok, choreo}
+    end
+  end
+
+  defp label(_name, false, body), do: body
+  defp label(name, true, body), do: "%% family #{name}\n" <> body
+
+  defp flowchart(family, ctors) do
+    edges = edges(family)
+    touched = MapSet.new(Enum.flat_map(edges, fn {from, _mode, to} -> [from, to] end))
+
+    nodes =
+      ctors
+      |> Enum.reject(&MapSet.member?(touched, &1))
+      |> Enum.map(&("  " <> quote_id(&1)))
+
+    lines =
+      Enum.map(edges, fn {from, mode, to} ->
+        "  #{quote_id(from)} -- #{mode} --> #{quote_id(to)}"
+      end)
+
+    Enum.join(["flowchart LR" | nodes ++ lines], "\n")
+  end
+
+  defp edges(%{rules: rules}) do
+    Enum.flat_map(rules, fn
+      %{ctor: ctor, hold: {:named, %{while: while, until: until}}} = rule ->
+        spans =
+          case Map.get(rule, :at) do
+            at when is_list(at) -> at
+            _ -> Enum.map(while, &{:while, &1, nil}) ++ Enum.map(until, &{:until, &1, nil})
+          end
+
+        spans
+        |> Enum.reduce({[], MapSet.new()}, fn {mode, dep, _loc}, {acc, seen} ->
+          key = {mode, dep}
+
+          if MapSet.member?(seen, key) do
+            {acc, seen}
+          else
+            {acc ++ [{dep, mode_label(mode), ctor}], MapSet.put(seen, key)}
+          end
+        end)
+        |> elem(0)
+
+      _ ->
+        []
+    end)
+  end
+
+  defp mode_label(:while), do: "while"
+  defp mode_label(:until), do: "until"
+
+  defp sequence(%{roles: roles, body: body}) do
+    participants = Enum.map(roles, &("  participant " <> quote_id(&1)))
+    Enum.join(["sequenceDiagram" | participants ++ walk(body)], "\n")
+  end
+
+  defp walk(:end), do: []
+
+  defp walk({:comm, from, to, label, _ty, cont}) do
+    ["  #{quote_id(from)}->>#{quote_id(to)}: #{sequence_label(label)}" | walk(cont)]
+  end
+
+  defp walk({:choice, role, branches}) do
+    Enum.flat_map(branches, fn {label, g} ->
+      ["  Note over #{quote_id(role)}: chooses #{sequence_label(label)}" | walk(g)]
+    end)
+  end
+
+  # One pass, so an entity written for `#` is not scanned again.
+  defp sequence_label(label) when is_binary(label) do
+    label
+    |> String.to_charlist()
+    |> Enum.map_join(fn
+      ?# -> "#35;"
+      ?: -> "#58;"
+      ?; -> "#59;"
+      ?\r -> "#13;"
+      ?\n -> "#10;"
+      c -> <<c::utf8>>
+    end)
+  end
+
+  defp quote_id(name) do
+    if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name), do: name, else: json_string(name)
+  end
+
+  defp finish(text) do
+    if String.ends_with?(text, "\n"), do: text, else: text <> "\n"
+  end
+
+  defp encode({:obj, []}, _indent), do: "{}"
+
+  defp encode({:obj, pairs}, indent) do
+    inner = indent + 2
+    pad = String.duplicate(" ", inner)
+
+    body =
+      Enum.map_join(pairs, ",\n", fn {key, value} ->
+        pad <> json_string(key) <> ": " <> encode(value, inner)
+      end)
+
+    "{\n" <> body <> "\n" <> String.duplicate(" ", indent) <> "}"
+  end
+
+  defp encode([], _indent), do: "[]"
+
+  defp encode(list, indent) when is_list(list) do
+    inner = indent + 2
+    pad = String.duplicate(" ", inner)
+    body = Enum.map_join(list, ",\n", fn item -> pad <> encode(item, inner) end)
+    "[\n" <> body <> "\n" <> String.duplicate(" ", indent) <> "]"
+  end
+
+  defp encode(nil, _indent), do: "null"
+  defp encode(true, _indent), do: "true"
+  defp encode(false, _indent), do: "false"
+  defp encode(n, _indent) when is_integer(n), do: Integer.to_string(n)
+  defp encode(text, _indent) when is_binary(text), do: json_string(text)
+
+  defp encode(value), do: encode(value, 0)
+
+  defp json_string(text) when is_binary(text) do
+    body =
+      text
+      |> String.to_charlist()
+      |> Enum.map_join(fn
+        ?" ->
+          "\\\""
+
+        ?\\ ->
+          "\\\\"
+
+        ?\n ->
+          "\\n"
+
+        ?\r ->
+          "\\r"
+
+        ?\t ->
+          "\\t"
+
+        c when c < 0x20 ->
+          "\\u" <> String.downcase(String.pad_leading(Integer.to_string(c, 16), 4, "0"))
+
+        c ->
+          <<c::utf8>>
+      end)
+
+    "\"" <> body <> "\""
+  end
+end

@@ -3814,7 +3814,8 @@ defmodule Muro.Emit.Fsm do
         "def arrive(state, key, kind, index)",
         "def resolved(state, id)",
         "def withdraw(state, id)",
-        "def waiting_on(state, id)"
+        "def waiting_on(state, id)",
+        "def snapshot(state)"
       ] ++
         revert ++
         [
@@ -4203,7 +4204,8 @@ defmodule Muro.Emit.Fsm do
       reads that one row and does not walk the key. `check_trace` replays
       arrivals, resolutions, withdrawals, skips, drops, `skip_below`,
       reruns, and the session steps of an open instance. A rerun clears
-      that id's session, so the next step starts again.#{family_extra_doc(family)}
+      that id's session, so the next step starts again. `snapshot/1`
+      lists every retained row in creation order.#{family_extra_doc(family)}
       \"\"\"
 
       def new, do: %{n: 0, by: %{}, id: %{}, departed: %{}, floor: -1}
@@ -4241,7 +4243,7 @@ defmodule Muro.Emit.Fsm do
 
       def withdraw(state, id) do
         with {:ok, st} <- read(state),
-             {:ok, key, index, rows} <- held_only(st, id),
+             {:ok, key, index, _kind, rows} <- held_only(st, id),
              {:ok, released, rows} <- take_released(Map.delete(rows, index), key, st),
              {:ok, departed} <- remember_map(st, key, index) do
           by = if rows == %{}, do: Map.delete(st.by, key), else: Map.put(st.by, key, rows)
@@ -4253,6 +4255,7 @@ defmodule Muro.Emit.Fsm do
       end
 
       #{waiting_src(family)}
+      #{snapshot_src(family)}
       def skip(state, key, index) do
         with {:ok, st} <- read(state),
              :ok <- index_ok(index),
@@ -4378,7 +4381,7 @@ defmodule Muro.Emit.Fsm do
             case Map.fetch(st.by, key) do
               {:ok, rows} when is_map(rows) ->
                 case Map.fetch(rows, index) do
-                  {:ok, {^id, _kind, :held}} -> {:ok, key, index, rows}
+                  {:ok, {^id, kind, :held}} when is_atom(kind) -> {:ok, key, index, kind, rows}
                   {:ok, {^id, _kind, :open}} -> {:error, {:opened, id}}
                   _ -> {:error, {:state, st}}
                 end
@@ -4828,6 +4831,10 @@ defmodule Muro.Emit.Fsm do
     until = until_family?(family)
 
     src
+    |> replace_once(
+      "{:ok, key, index, _kind, rows} <- held_only(st, id),",
+      "{:ok, key, index, kind, rows} <- held_only(st, id),"
+    )
     |> replace_once(resolved_old(until), resolved_new(until))
     |> replace_once(withdraw_tail(), withdraw_tail_new())
     |> replace_once(drop_old(until), drop_new())
@@ -4918,7 +4925,7 @@ defmodule Muro.Emit.Fsm do
     Enum.join(
       [
         "      by = if rows == %{}, do: Map.delete(st.by, key), else: Map.put(st.by, key, rows)",
-        "      case note_withdrawn(%{st | by: by, id: Map.delete(st.id, id), departed: departed}, id, key, index) do",
+        "      case note_withdrawn(%{st | by: by, id: Map.delete(st.id, id), departed: departed}, id, key, index, kind) do",
         "        {:ok, next} -> {:ok, released, next}",
         "        {:error, reason} -> {:error, reason}",
         "      end"
@@ -5354,6 +5361,7 @@ defmodule Muro.Emit.Fsm do
         "  defp withdrawn_id?(st, id) do",
         "    case Map.get(st, :withdrawn) do",
         "      %{^id => {_key, index}} when is_integer(index) -> true",
+        "      %{^id => {_key, index, kind}} when is_integer(index) and is_atom(kind) -> true",
         "      _ -> false",
         "    end",
         "  end"
@@ -5521,7 +5529,12 @@ defmodule Muro.Emit.Fsm do
         "        {:ok, st}",
         "",
         "      {:ok, withdrawn} when is_map(withdrawn) ->",
-        "        kept = Map.reject(withdrawn, fn {_id, pair} -> match?({^key, _}, pair) end)",
+        "        kept =",
+        "          Map.reject(withdrawn, fn",
+        "            {_id, {^key, _index}} -> true",
+        "            {_id, {^key, _index, _kind}} -> true",
+        "            _ -> false",
+        "          end)",
         "",
         "        if map_size(kept) == map_size(withdrawn) do",
         "          {:ok, st}",
@@ -5534,10 +5547,10 @@ defmodule Muro.Emit.Fsm do
         "    end",
         "  end",
         "",
-        "  defp note_withdrawn(st, id, key, index) do",
+        "  defp note_withdrawn(st, id, key, index, kind) do",
         "    case Map.get(st, :withdrawn, %{}) do",
         "      withdrawn when is_map(withdrawn) ->",
-        "        {:ok, Map.put(st, :withdrawn, Map.put(withdrawn, id, {key, index}))}",
+        "        {:ok, Map.put(st, :withdrawn, Map.put(withdrawn, id, {key, index, kind}))}",
         "",
         "      _ ->",
         "        {:error, {:state, st}}",
@@ -5600,6 +5613,7 @@ defmodule Muro.Emit.Fsm do
         "        kept =",
         "          Map.reject(withdrawn, fn",
         "            {_id, {_key, ix}} when is_integer(ix) and ix <= floor -> true",
+        "            {_id, {_key, ix, _kind}} when is_integer(ix) and ix <= floor -> true",
         "            _ -> false",
         "          end)",
         "",
@@ -6822,6 +6836,139 @@ defmodule Muro.Emit.Fsm do
         )
     else
       ""
+    end
+  end
+
+  # Joined lines. A heredoc here would be scanned as a host helper.
+  # The phase list is written for this family, so `may revert` does not
+  # rewrite it: an unmarked child must not contain the resolved phase.
+  defp snapshot_src(family) do
+    phases =
+      if Map.get(family, :revert, false) do
+        "[:open, :held, :resolved]"
+      else
+        "[:open, :held]"
+      end
+
+    Enum.join(
+      [
+        "def snapshot(state) do",
+        "  case read(state) do",
+        "    {:ok, st} ->",
+        "      case snap(st) do",
+        "        {:ok, rows} -> Enum.sort_by(rows, & &1.id)",
+        "        :bad -> {:error, {:state, st}}",
+        "      end",
+        "",
+        "    {:error, reason} ->",
+        "      {:error, reason}",
+        "  end",
+        "end",
+        "",
+        "defp snap(st) do",
+        "  with {:ok, live} <- snap_live(st),",
+        "       {:ok, gone} <- snap_gone(st, live) do",
+        "    {:ok, live ++ gone}",
+        "  else",
+        "    _ -> :bad",
+        "  end",
+        "end",
+        "",
+        "defp snap_live(st) do",
+        "  Enum.reduce_while(st.by, {:ok, []}, fn",
+        "    {key, rows}, {:ok, acc} when is_map(rows) ->",
+        "      case snap_key(st, key, rows, acc) do",
+        "        {:ok, acc} -> {:cont, {:ok, acc}}",
+        "        :bad -> {:halt, :bad}",
+        "      end",
+        "",
+        "    _, {:ok, _} ->",
+        "      {:halt, :bad}",
+        "  end)",
+        "end",
+        "",
+        "defp snap_key(st, key, rows, acc) do",
+        "  phases = #{phases}",
+        "",
+        "  Enum.reduce_while(rows, {:ok, acc}, fn",
+        "    {index, {id, kind, phase}}, {:ok, acc} ->",
+        "      cond do",
+        "        not (is_integer(index) and index >= 0 and is_integer(id) and id >= 0 and id < st.n and",
+        "               is_atom(kind) and phase in phases) ->",
+        "          {:halt, :bad}",
+        "",
+        "        Enum.any?(acc, &(&1.id == id)) ->",
+        "          {:halt, :bad}",
+        "",
+        "        phase == :held ->",
+        snapshot_held(family),
+        "",
+        "        true ->",
+        "          row = %{id: id, key: key, kind: kind, index: index, phase: phase}",
+        "          {:cont, {:ok, [row | acc]}}",
+        "      end",
+        "",
+        "    _, {:ok, _} ->",
+        "      {:halt, :bad}",
+        "  end)",
+        "end",
+        "",
+        "defp snap_gone(st, live) do",
+        "  case Map.fetch(st, :withdrawn) do",
+        "    :error ->",
+        "      {:ok, []}",
+        "",
+        "    {:ok, withdrawn} when is_map(withdrawn) ->",
+        "      live_ids = MapSet.new(Enum.map(live, & &1.id))",
+        "",
+        "      Enum.reduce_while(withdrawn, {:ok, []}, fn",
+        "        {id, {key, index, kind}}, {:ok, acc}",
+        "        when is_integer(id) and id >= 0 and id < st.n and is_integer(index) and index >= 0 and",
+        "               is_atom(kind) ->",
+        "          cond do",
+        "            MapSet.member?(live_ids, id) or Enum.any?(acc, &(&1.id == id)) ->",
+        "              {:halt, :bad}",
+        "",
+        "            true ->",
+        "              row = %{id: id, key: key, kind: kind, index: index, phase: :withdrawn}",
+        "              {:cont, {:ok, [row | acc]}}",
+        "          end",
+        "",
+        "        _, {:ok, _} ->",
+        "          {:halt, :bad}",
+        "      end)",
+        "",
+        "    _ ->",
+        "      :bad",
+        "  end",
+        "end"
+      ],
+      "\n"
+    ) <> "\n"
+  end
+
+  # A family of only `never held` cannot explain a held row. Calling
+  # `explain/2` there makes the success clause unreachable, and the
+  # compiler warns. A held row of that family is a bad state.
+  defp snapshot_held(family) do
+    holds = hold_list(family)
+
+    if :earlier in holds or :any in holds or named_family?(family) do
+      Enum.join(
+        [
+          "          case explain(st, id) do",
+          "            {:ok, why} when is_map(why) ->",
+          "              row = %{id: id, key: key, kind: kind, index: index, phase: phase, waiting_on: why}",
+          "              {:cont, {:ok, [row | acc]}}",
+          "",
+          "            _ ->",
+          "              {:halt, :bad}",
+          "          end"
+        ],
+        "\n"
+      )
+    else
+      "          {:halt, :bad}"
     end
   end
 

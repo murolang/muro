@@ -300,6 +300,12 @@ defmodule Muro.EmitGoLiveTest do
       while_book(),
       family_test(parse!(while_book(), "while.muro"), while_script())
     )
+
+    go_run_text(
+      "snapshot.muro",
+      snapshot_book(),
+      family_test(parse!(snapshot_book(), "snapshot.muro"), snapshot_script())
+    )
   end
 
   test "a seeded trace matches Family.Step" do
@@ -457,6 +463,38 @@ defmodule Muro.EmitGoLiveTest do
     """
   end
 
+  defp snapshot_script do
+    [
+      {:arrive, "b", "registry", 0},
+      {:arrive, "b", "worker", 1},
+      {:withdraw, 1},
+      {:below, 1},
+      {:arrive, "a", "registry", 2},
+      {:arrive, "a", "worker", 3},
+      {:withdraw, 3},
+      {:resolve, 2},
+      {:drop, "a"}
+    ]
+  end
+
+  defp snapshot_book do
+    """
+    data Step : Type where
+      registry : Step
+      worker : Step
+    data Report : Type where
+      ok : Report
+    session task-work := send Report end
+    session server-wait := recv Report end
+    conform task : task-work := put ok done
+    conform server : server-wait := get (r : Report) done
+    meet slot : server with task buffer 1
+    family rollout : slot per key of Step may revert
+      registry never held
+      worker held until registry resolved
+    """
+  end
+
   defp while_book do
     """
     data Step : Type where
@@ -513,6 +551,18 @@ defmodule Muro.EmitGoLiveTest do
         s := New#{go}()
         var zero *#{go}
         if _, _, err := zero.Arrive("k", #{go}Kind#{Macro.camelize(hd(ctors))}, 0); !errors.Is(err, ErrBadState) {
+            t.Fatal(err)
+        }
+        if _, err := zero.Snapshot(); !errors.Is(err, ErrBadState) {
+            t.Fatal(err)
+        }
+        empty, err := s.Snapshot()
+        if err != nil || empty == nil || len(empty) != 0 {
+            t.Fatalf("empty snapshot %v %v", empty, err)
+        }
+        bad := New#{go}()
+        bad.st.ready = false
+        if _, err := bad.Snapshot(); !errors.Is(err, ErrBadState) {
             t.Fatal(err)
         }
     #{body}
@@ -599,7 +649,8 @@ defmodule Muro.EmitGoLiveTest do
       outcome: outcome,
       view: Step.view(st2),
       floor: Map.get(st2, :floor, -1),
-      departed: departed_snap(st2, op)
+      departed: departed_snap(st2, op),
+      snapshot: Step.snapshot(st2, rules)
     }
 
     {snap, st2}
@@ -697,13 +748,26 @@ defmodule Muro.EmitGoLiveTest do
   defp go_step(
          go,
          ctors,
-         %{op: op, outcome: outcome, view: view, floor: floor, departed: deps},
+         %{op: op, outcome: outcome, view: view, floor: floor, departed: deps, snapshot: shot},
          i
        ) do
     call = go_call(go, ctors, op)
     check = go_outcome(outcome, i)
     view_check = go_view(view, floor, deps, i)
-    body = Enum.join([call, String.trim(check), String.trim(view_check), go_sinks(op)], "\n")
+    shot_check = go_snapshot(shot, i)
+
+    body =
+      Enum.join(
+        [
+          call,
+          String.trim(check),
+          String.trim(view_check),
+          String.trim(shot_check),
+          go_sinks(op)
+        ],
+        "\n"
+      )
+
     "{\n" <> indent_go(body) <> "\n}"
   end
 
@@ -849,6 +913,60 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   defp id_check(id), do: "if feID(err) != #{id} { t.Fatal(err) }"
+
+  defp go_snapshot(rows, i) when is_list(rows) do
+    checks =
+      rows
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {row, j} ->
+        wait = wait_check(Map.get(row, :waiting_on), j)
+
+        "if shot[#{j}].ID != #{row.id} || shot[#{j}].Key != #{gq(row.key)} || shot[#{j}].Kind != #{gq(atom_name(row.kind))} || shot[#{j}].Index != #{row.index} || shot[#{j}].Phase != #{gq(Atom.to_string(row.phase))} || #{wait} { t.Fatalf(\"#{i} snapshot #{j} %v\", shot[#{j}]) }"
+      end)
+
+    """
+    shot, serr := s.Snapshot()
+    if serr != nil || shot == nil || len(shot) != #{length(rows)} {
+    	t.Fatalf("#{i} snapshot %v %v", shot, serr)
+    }
+    #{checks}
+    """
+  end
+
+  defp go_snapshot({:error, _reason}, i) do
+    """
+    if _, serr := s.Snapshot(); !errors.Is(serr, ErrBadState) {
+    	t.Fatalf("#{i} snapshot %v", serr)
+    }
+    """
+  end
+
+  defp wait_check(nil, j), do: "shot[#{j}].WaitingOn != nil"
+
+  defp wait_check(%{kinds: kinds, ids: ids}, j) do
+    kind_cmp =
+      kinds
+      |> Enum.with_index()
+      |> Enum.map_join(" || ", fn {kind, n} ->
+        "shot[#{j}].WaitingOn.Kinds[#{n}] != #{gq(atom_name(kind))}"
+      end)
+
+    id_cmp =
+      ids
+      |> Enum.with_index()
+      |> Enum.map_join(" || ", fn {id, n} ->
+        "shot[#{j}].WaitingOn.IDs[#{n}] != #{id}"
+      end)
+
+    parts =
+      [
+        "shot[#{j}].WaitingOn == nil",
+        "len(shot[#{j}].WaitingOn.Kinds) != #{length(kinds)}",
+        "len(shot[#{j}].WaitingOn.IDs) != #{length(ids)}"
+      ] ++ Enum.reject([kind_cmp, id_cmp], &(&1 == ""))
+
+    Enum.join(parts, " || ")
+  end
 
   defp go_view(rows, floor, deps, i) do
     row_checks =

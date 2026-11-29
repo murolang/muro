@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.55
+
+A keyed-family dispatcher has `snapshot/1`. `Muro.Family.Step.snapshot/2` is the same list and also takes the rules. The success value is the list of retained rows in creation order, not `{:ok, list}`. Each row is `%{id, key, kind, index, phase}`. A held row also has `waiting_on`, the map `waiting_on/2` returns. `phase` is `:open` or `:held`. On a family marked `may revert` it may also be `:resolved`, and a withdrawn id that has not been pruned is `:withdrawn`, with no `waiting_on`. That entry is stored as `{key, index, kind}`. A reader of `revert` still accepts `{key, index}`, and `snapshot/1` of that entry is `{:error, {:state, state}}`. An empty state is `[]`. A value that is not a state, a row the child cannot read, a resolved row on a family without the mark, two rows with one id, a withdrawn id that is also live, and a held row whose `waiting_on` is not `{:ok, map}` are `{:error, {:state, state}}`. The call does not raise. This is a deviation from #328, which asked that a dispatcher with no `snapshot/1` change only by that function: `may revert` widens a withdrawn entry to `{key, index, kind}`. An unmarked dispatcher only gains `snapshot/1`. The other public heads stay.
+
+`mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid. Both texts end with one newline. A book with no family is a JSON object whose only key is `families` and whose value is an empty array, and a Mermaid text that is only that newline. A meeting family is one `flowchart LR`: a bare node for a constructor no edge touches, then one edge per named `while` and `until`, from the named constructor to the held constructor. `never`, `earlier`, and `any` are not edges. A family of a choreography is one `sequenceDiagram`. A colon, a semicolon, a hash, a carriage return, or a newline in a message or choice label is a Mermaid entity code. A name that is not a Mermaid identifier is a JSON string. Several families are separated by a blank line, and each diagram starts with `%% family <name>`. A formula that holds records its state and transition counts. A formula that fails check is an emit refusal: the command prints nothing. `Muro.Emit.FamilyOutline.json/1` does not type-check, and on a parsed book it still records that formula, with the checker's message and null counts. `mix muro.gen` writes either file. The kinds are `:family_json` and `:mermaid`. The targets end with `.json` and `.mmd`, may omit the module, and are not formatted. The JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the outline before that object is inserted. The Mermaid comment mark is `%% `. The Go family dispatcher has `Snapshot`. It returns the same rows and phases as `snapshot/1`, as `[]SnapshotRow`.
+
+### Tests
+
+- `test/muro_family_snapshot_test.exs`: `snapshot/1` and `Muro.Family.Step.snapshot/2` agree on the rollout trace, including a withdrawn row stored as `{key, index, kind}`. After `drop_key` or `skip_below` prunes a withdrawn id, the snapshot no longer lists it. A bad state is `{:error, {:state, state}}`. An unmarked dispatcher gains `snapshot/1` and does not gain `revert/2` or the resolved phase. The JSON and the Mermaid of that rollout are golden texts. An empty book, an isolated node, a quoted name, a quoted Mermaid id that is a JSON string, two families, a choreography sequence diagram, a sequence label written with Mermaid entity codes, and a formula that holds are covered. A failing formula is refused by checked family-json emit and recorded by the encoder. `mix muro.gen` writes valid JSON (`Jason.decode!`) and a Mermaid file whose comment mark is `%% `, and `--check` reports drift.
+- `test/muro_emit_go_live_test.exs`: `Snapshot` matches `Muro.Family.Step.snapshot/2`, including a withdrawn row and a row pruned by `DropKey` or `SkipBelow`.
+- `test/muro_family_revert_test.exs` and `test/muro_family_named_test.exs`: the drive loops compare the two snapshots.
+
+### Manual
+
+- State machines, Emit, Committed modules, For agents, AGENTS.md, and llms.txt: `snapshot/1`, the JSON object, and the Mermaid diagrams.
+
+### Package
+
+- Version 0.22.55.
+
 ## 0.22.54
 
 A byte fold that counts a run of octets in a fixed class, and stops at the first octet outside it, is no longer a closure call per octet. On Elixir it is `:binary.match` on the complement. The octet list is a module attribute. The compiled pattern is cached in `:persistent_term` on the first call, and later calls read that pattern. No complement means `byte_size`. A hit is the index of the first complement octet with the stop bit set, and a miss is the length. On C the same fold is a 256-entry table, 1 for an octet in the class and 0 for the complement. The loop stops at the first 0. The whole slice in class stores the length. A complement octet stores that index with the stop bit set.

@@ -25,7 +25,7 @@ defmodule Muro.Toml do
   `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust zig asm otp js go mbi fsm exunit pytest rust-test csharp-test)
+  @backends ~w(elixir c rust zig asm otp js go mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """
@@ -1175,6 +1175,7 @@ defmodule Muro.Toml do
 
   defp backend_atom("rust-test"), do: {:ok, :rust_test}
   defp backend_atom("csharp-test"), do: {:ok, :csharp_test}
+  defp backend_atom("family-json"), do: {:ok, :family_json}
   defp backend_atom(value) when value in @backends, do: {:ok, String.to_atom(value)}
   defp backend_atom(_value), do: :error
 

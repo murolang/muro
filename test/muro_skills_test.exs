@@ -292,7 +292,11 @@ defmodule Muro.SkillsTest do
       end
 
     # rust_test and csharp_test are the kinds whose atoms contain an underscore.
-    assert hyphenated == [{"rust-test", :rust_test}, {"csharp-test", :csharp_test}]
+    assert hyphenated == [
+             {"rust-test", :rust_test},
+             {"csharp-test", :csharp_test},
+             {"family-json", :family_json}
+           ]
 
     for {flag, atom} <- hyphenated do
       toml_dir = tmp()

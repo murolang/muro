@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, or exactly one graded run as an .mbi image"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, or exactly one graded run as an .mbi image"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -20,6 +20,8 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend pytest
       mix muro.emit path.muro --backend rust-test
       mix muro.emit path.muro --backend csharp-test
+      mix muro.emit path.muro --backend family-json
+      mix muro.emit path.muro --backend mermaid
       mix muro.emit path.muro --backend mbi
       mix muro.emit path.muro --node a
 
@@ -108,7 +110,19 @@ defmodule Mix.Tasks.Muro.Emit do
   meeting has `finish`. When one family uses that end, the outcome is
   the same. When two families share it, the call names `finish` on the
   family child. The host keeps the transport. Nothing is written next
-  to the book.
+  to the book. The child also has `waiting_on/2` and `snapshot/1`.
+  `snapshot/1` lists every retained row in creation order.
+
+  `--backend family-json` prints the hold graph of each family as JSON
+  on standard output. Nothing is written next to the book. The text
+  ends with one newline. The shape is the one the State machines page
+  and the Emit page describe. A book with no family prints an object
+  whose only key is `families` and whose value is an empty array.
+
+  `--backend mermaid` prints that same graph as Mermaid on standard
+  output. A keyed family is one `flowchart`. A family of a
+  choreography is one `sequenceDiagram`. Nothing is written next to
+  the book.
 
   `--backend mbi` writes `<stem>.mbi` next to the file and prints that
   path only when exactly one exported run erases. The binder grades
