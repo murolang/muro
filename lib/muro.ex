@@ -270,7 +270,10 @@ defmodule Muro do
   TypeScript attaches to an import of the `.mjs`. `.d.ts` is the file
   an extensionless import reads. Runs are functions.
   A session endpoint is a synchronous stepper. A `repr` emits
-  `decode_<type>` and `encode_<type>` beside the runs. `node` runs the module.
+  `decode_<type>` and `encode_<type>` beside the runs. An exported run
+  also emits `<name>__js` when its arguments and result are host values.
+  That function takes and returns JavaScript values and calls `<name>`.
+  `node` runs the module.
   The proof stops at the run image.
   """
   def emit_js(path, opts \\ []) do
