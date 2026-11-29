@@ -29,6 +29,7 @@ defmodule Muro.NativeIdentityTest do
       assert {:ok, js, dts} = Muro.Emit.JS.render(book, stem, path: path)
       assert File.read!(Path.join(dir, stem <> ".mjs")) == js
       assert File.read!(Path.join(dir, stem <> ".d.ts")) == dts
+      assert File.read!(Path.join(dir, stem <> ".d.mts")) == dts
 
       case Muro.Emit.Asm.render(book, stem) do
         {:ok, s} ->

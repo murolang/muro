@@ -28,7 +28,7 @@ defmodule Mix.Tasks.Muro.Gen do
   `:zig`, `:asm`, `:otp`, `:js`, `:go`, `:mbi`,
   `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, or `:mermaid` entry may omit the module
   (`{book, target, [kind: :c]}`). `:c` also writes the `.h`
-  beside the `.c`. `:js` also writes the `.d.ts` beside the `.mjs`.
+  beside the `.c`. `:js` also writes the `.d.ts` and the `.d.mts` beside the `.mjs`.
   An `:otp` target ends with `.ex` and is formatted the same way as
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
   without a gen header. Formatting is left alone for `:c`, `:rust`,
@@ -58,7 +58,7 @@ defmodule Mix.Tasks.Muro.Gen do
   `mix muro.gen` type-checks each book once, with that fuel, then
   emits every target of that book from that copy. A C target's `.c`
   and `.h` come from the same copy, and so do a JavaScript target's
-  `.mjs` and `.d.ts`. If any book fails, it prints each failure and
+  `.mjs`, `.d.ts`, and `.d.mts`. If any book fails, it prints each failure and
   writes nothing. A book that checks, and that the backend then
   refuses, is reported as refused by that backend, and nothing is
   written. When every book is emitted, it formats an Elixir, ExUnit,

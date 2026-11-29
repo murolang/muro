@@ -291,7 +291,7 @@ defmodule Muro.BytesTest do
     dir = tmp("js")
     File.cp!("examples/bytes.muro", Path.join(dir, "bytes.muro"))
     File.cp!("examples/bytes-uncons.muro", Path.join(dir, "bytes-uncons.muro"))
-    assert {:ok, [mjs, dts]} = Muro.emit_js(Path.join(dir, "bytes.muro"))
+    assert {:ok, [mjs, dts, _dmts]} = Muro.emit_js(Path.join(dir, "bytes.muro"))
     assert {:ok, _} = Muro.emit_js(Path.join(dir, "bytes-uncons.muro"))
     source = File.read!(mjs)
     types = File.read!(dts)

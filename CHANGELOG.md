@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.57
+## 0.22.58
 
 `--backend go` writes the book's run functions and data declarations in the same Go file as the session machines, the choreography monitors, and the keyed-family dispatchers. A book of runs, with or without a session, is that one file. `Nat` is an arbitrary-precision integer. A data declaration is a sealed interface. Each run returns the value and an error. The file imports only the standard library and does not panic. Repr codecs are not in this file.
 
@@ -8,11 +8,30 @@
 
 - `test/muro_emit_go_pure_test.exs`: the layouts and a book that is both a session and a run.
 - `test/muro_emit_go_pure_live_test.exs`: the emitted functions on the same inputs as the interpreter, `gofmt -l`, `go vet`, and `go test -race` when `go` is present. The file skips with `go is not available` when `go version` does not exit 0.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.57.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.58.
 
 ### Manual
 
 - Go, Emit, Sessions, The executable, For agents, AGENTS.md, llms.txt, and README: the run functions and the data declarations.
+
+### Package
+
+- Version 0.22.58.
+
+## 0.22.57
+
+`mix muro.emit path.muro --backend js` writes `<stem>.d.mts` beside `<stem>.mjs` and still writes `<stem>.d.ts`. Both declaration files carry the same text. `.d.mts` is the file TypeScript attaches to `import { f } from "./<stem>.mjs"` under `moduleResolution` `bundler`, `node16`, and `nodenext`. `.d.ts` is the file an extensionless import reads. `Muro.emit_js/1` returns `{:ok, [mjs, dts, dmts]}`. `mix muro.gen` writes both files for a JavaScript target and reserves both paths. `mix muro.gen --check` compares the module and both declaration files, and fails when either file is missing, hand-edited, or out of date with the book.
+
+### Tests
+
+- `test/muro_emit_js_test.exs`: a strict TypeScript project type-checks `import { f } from "./x.mjs"` with no cast under `bundler`, `node16`, and `nodenext` when `x.d.mts` is present, and refuses that import when only `x.d.ts` is present. An extensionless `import type { F } from "./x"` type-checks under `bundler` from `x.d.ts` alone. The assertion skips when `node` or `tsc` is missing and `CI` is unset, and fails when `CI` is set and either is missing.
+- `test/muro_gen_native_test.exs`: `--check` covers the module and both declaration files.
+- `test/fixtures/native-main/`: each JavaScript fixture has a `.d.mts` with the same declarations as the `.d.ts`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.57.
+
+### Manual
+
+- Emit, Committed modules, The executable, For agents, AGENTS.md, and the JavaScript backend page: both declaration files.
 
 ### Package
 

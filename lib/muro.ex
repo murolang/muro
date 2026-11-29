@@ -266,7 +266,10 @@ defmodule Muro do
   end
 
   @doc """
-  Write `<name>.mjs` and `<name>.d.ts` next to `path`. Runs are functions.
+  Write `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts` next to `path`.
+  The two declaration files carry the same text. `.d.mts` is the file
+  TypeScript attaches to an import of the `.mjs`. `.d.ts` is the file
+  an extensionless import reads. Runs are functions.
   A session endpoint is a synchronous stepper. A `repr` emits
   `decode_<type>` and `encode_<type>` beside the runs. `node` runs the module.
   The proof stops at the run image.
@@ -280,9 +283,11 @@ defmodule Muro do
          {:ok, source, types} <- Emit.JS.render(book, stem, render_opts) do
       mjs = Path.join(dir, stem <> ".mjs")
       dts = Path.join(dir, stem <> ".d.ts")
+      dmts = Path.join(dir, stem <> ".d.mts")
       File.write!(mjs, source)
       File.write!(dts, types)
-      {:ok, [mjs, dts]}
+      File.write!(dmts, types)
+      {:ok, [mjs, dts, dmts]}
     end
   end
 

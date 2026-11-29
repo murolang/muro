@@ -40,8 +40,8 @@ defmodule Muro.Gen do
 
   Each book is loaded and type-checked once. Every target of that
   book is emitted from that copy, including the `.c` and the `.h` of
-  one C target, and the `.mjs` and the `.d.ts` of one JavaScript
-  target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
+  one C target, and the `.mjs`, the `.d.ts`, and the `.d.mts` of one
+  JavaScript target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
   An `:exunit` entry emits with `Muro.Emit.ExUnitSuite.render/4`.
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
@@ -53,7 +53,7 @@ defmodule Muro.Gen do
   beside it. A `:rust` entry calls `Muro.Emit.Rust.render/2`. A
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
   `Muro.Emit.Asm.render/2`. A `:js` entry calls `Muro.Emit.JS.render/3`
-  and writes the `.mjs` target and the `.d.ts` beside it. A `:go`
+  and writes the `.mjs` target, the `.d.ts`, and the `.d.mts` beside it. A `:go`
   entry calls `Muro.Emit.Go.render/3` and writes a `.go` target. An `:otp`
   entry calls `Muro.Emit.Otp.render/2` and writes a `.ex` target,
   formatted like an Elixir module. An `:mbi` entry calls
@@ -74,7 +74,7 @@ defmodule Muro.Gen do
 
   The header comment is `#` for Elixir and pytest, `//` for C, Rust, Zig, JavaScript, Go,
   a Rust test file, a C# test file,
-  the C header, and the declaration file, `%%` for a Mermaid file, and `@` for Cortex-M assembly.
+  the C header, and the declaration files, `%%` for a Mermaid file, and `@` for Cortex-M assembly.
   A family JSON file has no comment header. The words of the comment
   lines are the same.
 
@@ -645,7 +645,12 @@ defmodule Muro.Gen do
   defp native_parts(entry, :js, book, stem, root) do
     case Muro.Emit.JS.render(book, stem, path: entry.book, book: entry.book, root: root) do
       {:ok, source, types} ->
-        {:ok, [{entry.target, source}, {dts_rel(entry.target), types}]}
+        {:ok,
+         [
+           {entry.target, source},
+           {dts_rel(entry.target), types},
+           {dmts_rel(entry.target), types}
+         ]}
 
       {:error, _} = err ->
         err
@@ -657,6 +662,7 @@ defmodule Muro.Gen do
 
   defp header_rel(target), do: Path.rootname(target) <> ".h"
   defp dts_rel(target), do: Path.rootname(target) <> ".d.ts"
+  defp dmts_rel(target), do: Path.rootname(target) <> ".d.mts"
 
   defp emit_loaded(root, entry, fuel, loaded) do
     path = Muro.Manifest.book_path(root, entry)
@@ -944,7 +950,7 @@ defmodule Muro.Gen do
   defp output_rels(entry) do
     case Map.get(entry, :kind, :elixir) do
       :c -> [entry.target, header_rel(entry.target)]
-      :js -> [entry.target, dts_rel(entry.target)]
+      :js -> [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
       _kind -> [entry.target]
     end
   end

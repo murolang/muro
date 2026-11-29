@@ -3,8 +3,11 @@ defmodule Muro.Emit.JS do
   Emit a closed run book to JavaScript. Specs and evidence are omitted.
   Run bodies are the closure image from `Muro.IR` (`closures: true`).
 
-  The text is an ES module. `node` runs the `.mjs`. A `.d.ts` beside it
-  names the host types. A self-tail call is a loop. Any other named
+  The text is an ES module. `node` runs the `.mjs`. A `.d.ts` and a
+  `.d.mts` beside it name the host types. Both files carry the same
+  declarations. `.d.mts` is what TypeScript attaches to an import of
+  the `.mjs`. `.d.ts` is what an extensionless import reads.
+  A self-tail call is a loop. Any other named
   recursion, including mutual recursion, is a trampoline, so a deep
   `Nat` does not grow the JavaScript stack. At the host boundary an
   `I64` is a signed bigint and an unsigned word is an unsigned bigint.
