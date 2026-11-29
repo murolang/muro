@@ -64,7 +64,8 @@ defmodule Mix.Tasks.Muro.Gen do
   written. When every book is emitted, it formats an Elixir, ExUnit,
   FSM, or OTP target with the project's `.formatter.exs` when that
   file exists, adds the header except on an `:mbi` image, writes a
-  family JSON file with `generated_by`, and writes
+  family JSON file with `generated_by`, writes a Mermaid file with
+  `%% ` comments, and writes
   the target, creating directories. One line per
   target says `written` or `unchanged`. A package-using target then
   prints each `conforms to` line indented by two spaces. An ExUnit

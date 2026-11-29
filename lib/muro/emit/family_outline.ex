@@ -319,19 +319,19 @@ defmodule Muro.Emit.FamilyOutline do
       |> String.to_charlist()
       |> Enum.map_join(fn
         ?" ->
-          ~s(\")
+          "\\\""
 
         ?\\ ->
-          ~s(\\)
+          "\\\\"
 
         ?\n ->
-          ~s(\n)
+          "\\n"
 
         ?\r ->
-          ~s(\r)
+          "\\r"
 
         ?\t ->
-          ~s(\t)
+          "\\t"
 
         c when c < 0x20 ->
           "\\u" <> String.downcase(String.pad_leading(Integer.to_string(c, 16), 4, "0"))

@@ -119,6 +119,76 @@ defmodule Muro.FamilySnapshotTest do
     drained -- until --> cleanup
   """
 
+  @holds_json """
+  {
+    "families": [
+      {
+        "name": "slots",
+        "range": "meeting",
+        "subject": "deploy",
+        "kind": "Step",
+        "constructors": [
+          "early",
+          "wide"
+        ],
+        "rules": [
+          {
+            "constructor": "early",
+            "hold": "earlier",
+            "while": [],
+            "until": []
+          },
+          {
+            "constructor": "wide",
+            "hold": "any",
+            "while": [],
+            "until": []
+          }
+        ],
+        "marks": {
+          "redeliver": true,
+          "revert": false
+        },
+        "contracts": [],
+        "temporals": []
+      }
+    ]
+  }
+  """
+
+  # Those characters are not identifiers, so this golden is the outline of a built book.
+  # ~S keeps the two-character JSON escapes as written.
+  @escape_raw "say \"hi\"\\\n\t" <> <<1>>
+  @escape_json ~S"""
+  {
+    "families": [
+      {
+        "name": "say \"hi\"\\\n\t\u0001",
+        "range": "meeting",
+        "subject": "deploy",
+        "kind": "Kind",
+        "constructors": [
+          "say \"hi\"\\\n\t\u0001"
+        ],
+        "rules": [
+          {
+            "constructor": "say \"hi\"\\\n\t\u0001",
+            "hold": "never",
+            "while": [],
+            "until": []
+          }
+        ],
+        "marks": {
+          "redeliver": false,
+          "revert": false
+        },
+        "contracts": [],
+        "temporals": []
+      }
+    ]
+  }
+  """
+
   test "snapshot lists the rollout rows, and the two readers agree" do
     {disp, _parent, emitted} = compile!(@rollout, Rollout)
     assert emitted =~ "def snapshot(state)"
@@ -501,6 +571,66 @@ defmodule Muro.FamilySnapshotTest do
     end
   end
 
+  test "checked mermaid emit refuses a failing temporal" do
+    failing =
+      kinds(~w(registry)) <>
+        @meet <>
+        """
+        family tiny : deploy per key of Step
+          registry never held
+        temporal stuck : tiny := forall (k : key). always (some_resolved k registry)
+        """
+
+    path = write_book(failing)
+    assert {:error, message} = Muro.emit_mermaid(path)
+    assert message =~ "stuck:"
+    refute message =~ "sequenceDiagram"
+
+    assert_raise Mix.Error, ~r/stuck:/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "mermaid"])
+    end
+  end
+
+  test "family-json records earlier, any, and may redeliver" do
+    src =
+      kinds(~w(early wide)) <>
+        @meet <>
+        """
+        family slots : deploy per key of Step may redeliver
+          early held while earlier unresolved
+          wide held while any unresolved
+        """
+
+    assert {:ok, json} = Muro.emit_family_json(write_book(src))
+    assert json == @holds_json
+    decoded = Jason.decode!(json)
+    assert decoded["families"] |> hd() |> get_in(["marks", "redeliver"]) == true
+    assert decoded["families"] |> hd() |> get_in(["marks", "revert"]) == false
+  end
+
+  test "json strings escape quotes, backslashes, newlines, tabs, and controls" do
+    raw = @escape_raw
+
+    book = [
+      %{kind: :data, name: "Kind", ctors: [%{name: raw}]},
+      %{
+        kind: :family,
+        name: raw,
+        meeting: "deploy",
+        key: "Kind",
+        rules: [%{ctor: raw, hold: :never}]
+      }
+    ]
+
+    assert {:ok, text} = Muro.Emit.FamilyOutline.json(book)
+    assert text == @escape_json
+    decoded = Jason.decode!(text)
+    family = hd(decoded["families"])
+    assert family["name"] == raw
+    assert hd(family["constructors"]) == raw
+    assert hd(family["rules"])["constructor"] == raw
+  end
+
   test "gen writes the JSON and the Mermaid file and --check reports drift" do
     dir = tmp_dir()
     write_src(dir, "priv/muro/rollout.muro", @rollout)
@@ -548,6 +678,18 @@ defmodule Muro.FamilySnapshotTest do
     message = check_error(dir)
     assert message =~ "doc/rollout.json: differs from what priv/muro/rollout.muro emits"
     assert File.read!(target) == drifted
+
+    File.write!(target, json)
+    mmd_path = Path.join(dir, "doc/rollout.mmd")
+    drifted_mmd = String.replace(mmd, "flowchart", "flowgraph", global: false)
+    File.write!(mmd_path, drifted_mmd)
+    mmd_message = check_error(dir)
+
+    assert mmd_message =~
+             "doc/rollout.mmd: hand-edited target; priv/muro/rollout.muro is unchanged and the body no longer matches its recorded sha256"
+
+    assert File.read!(mmd_path) == drifted_mmd
+    assert File.read!(target) == json
   end
 
   defp drive(disp, trace) do
