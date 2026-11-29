@@ -1553,9 +1553,13 @@ defmodule Muro.Parser do
   defp parse_family_rule_ctor(s) do
     case ident(s) do
       {:ok, ctor, rest} ->
+        ctor_loc = here(s)
         rest = skip(rest)
 
         cond do
+          word_kw?(rest, "once") ->
+            parse_once_rule(ctor, ctor_loc, rest)
+
           word_kw?(rest, "never") ->
             rest = rest |> after_kw("never") |> skip()
 
@@ -1578,6 +1582,47 @@ defmodule Muro.Parser do
       {:error, _} = err ->
         err
     end
+  end
+
+  # `<name> once, held until <kind> resolved for every key`. The comma
+  # is required. The name is not a constructor of the kind.
+  defp parse_once_rule(ctor, ctor_loc, s) do
+    rest = skip(after_kw(s, "once"))
+
+    if not comma?(rest) do
+      {:error, err(rest, hold_rule())}
+    else
+      rest = rest |> after_kw(",") |> skip()
+
+      with :ok <- expect_kw(rest, "held"),
+           rest = rest |> after_kw("held") |> skip(),
+           :ok <- expect_kw(rest, "until"),
+           kind_at = rest |> after_kw("until") |> skip(),
+           {:ok, kind, rest} <- ident(kind_at) do
+        kind_loc = here(kind_at)
+        rest = skip(rest)
+
+        with :ok <- expect_kw(rest, "resolved"),
+             rest = rest |> after_kw("resolved") |> skip(),
+             :ok <- expect_kw(rest, "for"),
+             rest = rest |> after_kw("for") |> skip(),
+             :ok <- expect_kw(rest, "every"),
+             rest = rest |> after_kw("every") |> skip(),
+             :ok <- expect_kw(rest, "key") do
+          {:ok,
+           %{
+             ctor: ctor,
+             hold: {:once, %{until: kind}},
+             at: [{:until, kind, kind_loc}],
+             loc: ctor_loc
+           }, after_kw(rest, "key")}
+        end
+      end
+    end
+  end
+
+  defp expect_kw(s, word) do
+    if word_kw?(s, word), do: :ok, else: {:error, err(s, hold_rule())}
   end
 
   # `while earlier` and `while any` stay the old complete rules. A comma
@@ -1703,7 +1748,7 @@ defmodule Muro.Parser do
   defp comma?(s), do: has_prefix?(skip(s), ",")
 
   defp hold_rule do
-    "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, or held until <kind> resolved"
+    "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, or <name> once, held until <kind> resolved for every key"
   end
 
   defp parse_formula(s) do
@@ -1909,12 +1954,17 @@ defmodule Muro.Parser do
         parse_family_atom(s)
 
       # `opened done` stays a role atom. `opened k signal` is an instance.
+      # `opened publish` is the family-level step.
       word_kw?(s, "opened") or word_kw?(s, "held") or word_kw?(s, "resolved") ->
         if role_verb?(skip(after_atom_word(s))) do
           parse_role_atom(s)
         else
           parse_family_atom(s)
         end
+
+      # `member k` is a key of the closed set. It is not `arrived`.
+      word_kw?(s, "member") ->
+        parse_member(s)
 
       # `done k (a -> b : label)` is an interaction of a choreography
       # family. `done done` stays the role atom.
@@ -2009,8 +2059,10 @@ defmodule Muro.Parser do
       word_kw?(s, "has")
   end
 
-  # Two names: the key, then the constructor. One name is refused here,
-  # so a role atom (`opened done`) never reaches this clause.
+  # Two names: the key, then the constructor. `opened` and `resolved`
+  # with one name are the family-level step. `held`, `some_resolved`,
+  # and `earlier_resolved` still need both. A role atom (`opened done`)
+  # never reaches this clause.
   defp parse_family_atom(s) do
     word =
       cond do
@@ -2028,12 +2080,28 @@ defmodule Muro.Parser do
         rest = skip(rest)
 
         case ident(rest) do
-          {:ok, kind, rest} -> {:ok, {family_atom(word), key, kind}, rest}
-          _ -> {:error, err(rest, "expected a key and a kind")}
+          {:ok, kind, rest} ->
+            {:ok, {family_atom(word), key, kind}, rest}
+
+          _ ->
+            if word in ["opened", "resolved"] do
+              {:ok, {keyless_atom(word), key}, rest}
+            else
+              {:error, err(rest, "expected a key and a kind")}
+            end
         end
 
       _ ->
         {:error, err(rest, "expected a key and a kind")}
+    end
+  end
+
+  defp parse_member(s) do
+    rest = s |> after_kw("member") |> skip()
+
+    case ident(rest) do
+      {:ok, key, rest} -> {:ok, {:member, key}, rest}
+      _ -> {:error, err(rest, "expected a key")}
     end
   end
 
@@ -2042,6 +2110,9 @@ defmodule Muro.Parser do
   defp family_atom("opened"), do: :opened
   defp family_atom("held"), do: :held
   defp family_atom("resolved"), do: :resolved
+
+  defp keyless_atom("opened"), do: :opened_once
+  defp keyless_atom("resolved"), do: :resolved_once
 
   defp parse_role_atom(s) do
     with {:ok, role, rest} <- ident(s) do

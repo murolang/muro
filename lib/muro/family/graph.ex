@@ -144,6 +144,7 @@ defmodule Muro.Family.Graph do
       start: Tuple.duplicate(:absent, length(instances))
     }
 
+    g = attach_once(g, family)
     {states, parents, transitions, edges} = reachable(g)
 
     if emptied?(g, edges) do
@@ -252,6 +253,9 @@ defmodule Muro.Family.Graph do
        when atom in [:opened, :held, :resolved, :earlier_resolved, :some_resolved],
        do: [{atom, kind}]
 
+  defp formula_atoms({:member, _key}), do: []
+  defp formula_atoms({:opened_once, _name}), do: []
+  defp formula_atoms({:resolved_once, _name}), do: []
   defp formula_atoms(_other), do: []
 
   @doc """
@@ -453,7 +457,7 @@ defmodule Muro.Family.Graph do
 
       {:ok, _} ->
         {:error,
-         "a family formula names opened, held, resolved, earlier_resolved, or some_resolved"}
+         "a family formula names opened, held, resolved, earlier_resolved, some_resolved, or member"}
     end
   end
 
@@ -502,6 +506,9 @@ defmodule Muro.Family.Graph do
     {atom, if(name == var, do: key, else: name), kind}
   end
 
+  defp subst({:member, name}, var, key), do: {:member, if(name == var, do: key, else: name)}
+  defp subst({:opened_once, name}, _var, _key), do: {:opened_once, name}
+  defp subst({:resolved_once, name}, _var, _key), do: {:resolved_once, name}
   defp subst(other, _var, _key), do: other
 
   defp holds(_g, _state, true), do: true
@@ -510,6 +517,32 @@ defmodule Muro.Family.Graph do
   defp holds(g, state, {:and, p, q}), do: holds(g, state, p) and holds(g, state, q)
   defp holds(g, state, {:or, p, q}), do: holds(g, state, p) or holds(g, state, q)
   defp holds(g, state, {:imp, p, q}), do: not holds(g, state, p) or holds(g, state, q)
+
+  defp holds(g, state, {:member, key}) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] ->
+        member?(g, state, key)
+
+      _ ->
+        Enum.any?(g.instances, fn inst ->
+          inst.key == key and phase(state, inst.id) != :absent
+        end)
+    end
+  end
+
+  defp holds(g, state, {:opened_once, name}) do
+    case once_named(g, name) do
+      nil -> false
+      step -> once_phase(g, state, step) == :open
+    end
+  end
+
+  defp holds(g, state, {:resolved_once, name}) do
+    case once_named(g, name) do
+      nil -> false
+      step -> once_phase(g, state, step) == :resolved
+    end
+  end
 
   defp holds(g, state, {:opened, key, kind}) do
     Enum.any?(g.instances, fn inst ->
@@ -645,13 +678,29 @@ defmodule Muro.Family.Graph do
   # A missing mode, or `false`, is today's list. The revert step is a
   # second clause so an unmarked search does not build it.
   defp real_steps(%{revert: mode} = g, state) when mode in [:mirror, :free] do
-    Enum.flat_map(g.instances, fn inst ->
-      instance_steps(g, state, inst) ++ revert_edge(g, state, inst, mode)
-    end)
+    steps =
+      Enum.flat_map(g.instances, fn inst ->
+        instance_steps(g, state, inst) ++ revert_edge(g, state, inst, mode)
+      end)
+
+    with_once_steps(g, state, steps)
   end
 
   defp real_steps(g, state) do
-    Enum.flat_map(g.instances, &instance_steps(g, state, &1))
+    steps = Enum.flat_map(g.instances, &instance_steps(g, state, &1))
+    with_once_steps(g, state, steps)
+  end
+
+  # A family with no once step returns the same list. Appending here
+  # would be a new list, and a pinned edge comparison would fail.
+  defp with_once_steps(g, state, steps) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] ->
+        steps ++ close_edges(g, state) ++ drop_edges(g, state) ++ resolve_once_edges(g, state)
+
+      _ ->
+        steps
+    end
   end
 
   # Resolved, including a give-up, returns to a fresh run. The mirror
@@ -673,7 +722,8 @@ defmodule Muro.Family.Graph do
   defp revert_ok?(_g, _state, _inst, :free), do: true
 
   defp revert_ok?(g, state, inst, :mirror) do
-    not Enum.any?(g.instances, &mirror_blocks?(g, state, inst, &1))
+    not Enum.any?(g.instances, &mirror_blocks?(g, state, inst, &1)) and
+      not once_locks?(g, state, inst.kind)
   end
 
   defp mirror_blocks?(g, state, target, other) do
@@ -729,7 +779,8 @@ defmodule Muro.Family.Graph do
   # refuses an arrival that would skip a smaller index still absent.
   defp arrival_ok?(g, state, inst) do
     (not Map.get(g, :in_order, false) or not late?(g, state, inst)) and
-      (not Map.get(g, :dense, false) or not gap?(g, state, inst))
+      (not Map.get(g, :dense, false) or not gap?(g, state, inst)) and
+      not closed_out?(g, state, inst)
   end
 
   defp late?(g, state, inst) do
@@ -745,6 +796,8 @@ defmodule Muro.Family.Graph do
   end
 
   defp arrival(g, state, inst) do
+    state = note_member(g, state, inst.key)
+
     if opens?(g, state, inst) do
       {{:open, inst.id}, put_phase(state, inst.id, {:run, g.init, 0, mask(g, state, inst.id)})}
     else
@@ -786,11 +839,7 @@ defmodule Muro.Family.Graph do
             other.key == inst.key and other.kind == kind and unresolved?(phase(state, other.id))
           end)
         end) and
-          Enum.all?(until, fn kind ->
-            Enum.any?(g.instances, fn other ->
-              other.key == inst.key and other.kind == kind and resolved?(phase(state, other.id))
-            end)
-          end)
+          Enum.all?(until, fn kind -> until_kind_met?(g, state, inst.key, kind) end)
     end
   end
 
@@ -805,11 +854,7 @@ defmodule Muro.Family.Graph do
           not known_at_open?(state, inst.id, other.id)
       end)
     end) and
-      Enum.all?(until, fn kind ->
-        Enum.any?(g.instances, fn other ->
-          other.key == inst.key and other.kind == kind and resolved?(phase(state, other.id))
-        end)
-      end)
+      Enum.all?(until, fn kind -> until_kind_met?(g, state, inst.key, kind) end)
   end
 
   @doc false
@@ -826,9 +871,15 @@ defmodule Muro.Family.Graph do
   # Resolved, gave up, and a row already withdrawn are
   # `{:error, {:resolved, id}}`. This step is not taken by `reachable/1`.
   @doc false
-  def withdraw(_g, state, id) when is_integer(id) do
+  def withdraw(g, state, id) when is_integer(id) and is_map(g) do
+    n =
+      case g do
+        %{instances: instances} when is_list(instances) -> length(instances)
+        _ -> tuple_size(state)
+      end
+
     cond do
-      id < 0 or id >= tuple_size(state) ->
+      id < 0 or id >= n ->
         {:error, {:unknown, id}}
 
       true ->
@@ -874,7 +925,8 @@ defmodule Muro.Family.Graph do
 
   defp resolve_step(g, state, inst, conf) do
     if server_done?(g, conf) do
-      [{{:resolve, inst.id}, put_phase(state, inst.id, :resolved)}]
+      dest = put_phase(state, inst.id, :resolved)
+      [{{:resolve, inst.id}, seal(g, dest)}]
     else
       []
     end
@@ -1108,6 +1160,220 @@ defmodule Muro.Family.Graph do
   defp pp({:or, p, q}), do: "#{pp(p)} or #{pp(q)}"
   defp pp({:imp, p, q}), do: "(#{pp(p)}) implies (#{pp(q)})"
   defp pp({atom, key, kind}), do: "#{atom} #{key} #{kind}"
+  defp pp({:member, key}), do: "member #{key}"
+  defp pp({:opened_once, name}), do: "opened #{name}"
+  defp pp({:resolved_once, name}), do: "resolved #{name}"
   defp pp(true), do: "true"
   defp pp(false), do: "false"
+
+  @doc false
+  # Held, or closed with every member key `some_resolved` on the named
+  # kind. An empty member set makes the second side true. A family with
+  # no once step has nothing to discharge.
+  def obligation_ok?(%{g: g, states: states}) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] ->
+        Enum.all?(states, fn state ->
+          Enum.all?(list, fn step ->
+            phase = once_phase(g, state, step)
+
+            phase == :held or
+              (phase in [:open, :resolved] and closed?(g, state) and members_done?(g, state, step))
+          end)
+        end)
+
+      _ ->
+        true
+    end
+  end
+
+  defp attach_once(g, %{rules: rules}) do
+    steps =
+      for %{ctor: name, hold: {:once, %{until: until}}} <- rules do
+        %{name: name, until: until}
+      end
+
+    case steps do
+      [] ->
+        g
+
+      _ ->
+        base = length(g.instances)
+
+        indexed =
+          Enum.with_index(steps, fn step, i ->
+            Map.put(step, :slot, base + 2 + i)
+          end)
+
+        start =
+          Enum.reduce(indexed, append_slot(append_slot(g.start, false), 0), fn _step, acc ->
+            append_slot(acc, :held)
+          end)
+
+        g |> Map.put(:start, start) |> Map.put(:once, indexed)
+    end
+  end
+
+  defp attach_once(g, _family), do: g
+
+  defp once_named(g, name) do
+    Enum.find(Map.get(g, :once, []), &(&1.name == name))
+  end
+
+  defp once_base(g), do: length(g.instances)
+
+  defp closed?(g, state), do: elem(state, once_base(g)) == true
+
+  defp members_word(g, state), do: elem(state, once_base(g) + 1)
+
+  defp once_phase(_g, state, step), do: elem(state, step.slot)
+
+  defp append_slot(tuple, elem), do: Tuple.insert_at(tuple, tuple_size(tuple), elem)
+
+  defp put_once(_g, state, step, phase), do: put_elem(state, step.slot, phase)
+
+  defp put_closed(g, state, flag), do: put_elem(state, once_base(g), flag)
+
+  defp key_bit(g, key) do
+    case Enum.find_index(g.keys, &(&1 == key)) do
+      nil -> nil
+      i -> Bitwise.bsl(1, i)
+    end
+  end
+
+  defp member?(g, state, key) do
+    case key_bit(g, key) do
+      nil -> false
+      bit -> Bitwise.band(members_word(g, state), bit) != 0
+    end
+  end
+
+  defp set_member(g, state, key) do
+    case key_bit(g, key) do
+      nil -> state
+      bit -> put_elem(state, once_base(g) + 1, Bitwise.bor(members_word(g, state), bit))
+    end
+  end
+
+  defp clear_member(g, state, key) do
+    case key_bit(g, key) do
+      nil ->
+        state
+
+      bit ->
+        put_elem(
+          state,
+          once_base(g) + 1,
+          Bitwise.band(members_word(g, state), Bitwise.bnot(bit))
+        )
+    end
+  end
+
+  defp note_member(g, state, key) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] -> set_member(g, state, key)
+      _ -> state
+    end
+  end
+
+  defp closed_out?(g, state, inst) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] ->
+        closed?(g, state) and not member?(g, state, inst.key)
+
+      _ ->
+        false
+    end
+  end
+
+  defp once_locks?(g, state, kind) do
+    Enum.any?(Map.get(g, :once, []), fn step ->
+      step.until == kind and once_phase(g, state, step) in [:open, :resolved]
+    end)
+  end
+
+  defp until_kind_met?(g, state, key, kind) do
+    case once_named(g, kind) do
+      nil ->
+        Enum.any?(g.instances, fn other ->
+          other.key == key and other.kind == kind and resolved?(phase(state, other.id))
+        end)
+
+      step ->
+        once_phase(g, state, step) == :resolved
+    end
+  end
+
+  defp members_done?(g, state, step) do
+    Enum.all?(g.keys, fn key ->
+      not member?(g, state, key) or key_resolved?(g, state, key, step.until)
+    end)
+  end
+
+  defp key_resolved?(g, state, key, kind) do
+    Enum.any?(g.instances, fn inst ->
+      inst.key == key and inst.kind == kind and resolved?(phase(state, inst.id))
+    end)
+  end
+
+  defp seal(g, state) do
+    case Map.get(g, :once) do
+      list when is_list(list) and list != [] ->
+        if closed?(g, state) and Enum.all?(list, &members_done?(g, state, &1)) do
+          Enum.reduce(list, state, fn step, st ->
+            if once_phase(g, st, step) == :held, do: put_once(g, st, step, :open), else: st
+          end)
+        else
+          state
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  defp close_edges(g, state) do
+    if closed?(g, state) do
+      []
+    else
+      [{{:close_keys}, seal(g, put_closed(g, state, true))}]
+    end
+  end
+
+  defp drop_edges(g, state) do
+    if once_frozen?(g, state) do
+      []
+    else
+      g.keys
+      |> Enum.filter(&member?(g, state, &1))
+      |> Enum.filter(&idle_key?(g, state, &1))
+      |> Enum.map(fn key ->
+        dest = clear_member(g, state, key)
+        dest = if closed?(g, dest), do: seal(g, dest), else: dest
+        {{:drop_key, key}, dest}
+      end)
+    end
+  end
+
+  defp once_frozen?(g, state) do
+    Enum.any?(Map.get(g, :once, []), fn step ->
+      once_phase(g, state, step) in [:open, :resolved]
+    end)
+  end
+
+  defp idle_key?(g, state, key) do
+    Enum.all?(g.instances, fn inst ->
+      inst.key != key or not unresolved?(phase(state, inst.id))
+    end)
+  end
+
+  defp resolve_once_edges(g, state) do
+    Enum.flat_map(Map.get(g, :once, []), fn step ->
+      if once_phase(g, state, step) == :open do
+        [{{:resolve_once, step.name}, put_once(g, state, step, :resolved)}]
+      else
+        []
+      end
+    end)
+  end
 end

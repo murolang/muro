@@ -27,6 +27,7 @@ defmodule Muro.IRDiffTest do
     examples/cshrl/lib/synth.muro examples/cycle_empty.muro
     examples/fill/add1.muro examples/may-fail-hold.muro
     examples/may-fail-missing.muro test/fixtures/choreo_untold.muro
+    test/fixtures/once_not_every_key.muro
   )
 
   # Books with no run either image elaborates: sessions, families,
@@ -34,7 +35,8 @@ defmodule Muro.IRDiffTest do
   @no_runs ~w(
     examples/async-meetings.muro examples/cshrl/std/bool.muro
     examples/even_dec.muro examples/keyed-commands.muro
-    examples/keyed-release.muro examples/keyed-rollback.muro
+    examples/keyed-publish.muro examples/keyed-release.muro
+    examples/keyed-rollback.muro
     examples/keyed-slots.muro
     examples/may-fail-control.muro
     examples/may-fail-free.muro examples/may-fail-send.muro

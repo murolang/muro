@@ -94,7 +94,7 @@ defmodule Muro.Family do
 
   def judge_formula(book, %{key: key} = family, formula, :ok, prep) when is_list(book) do
     with {:ok, data} <- closed_kind(book, key),
-         :ok <- walk_formula(book, data, %{}, formula) do
+         :ok <- walk_formula(book, data, once_names(family), %{}, formula) do
       decide(book, family, formula, prep)
     end
   end
@@ -140,17 +140,69 @@ defmodule Muro.Family do
   def needs_graph?(book, %{key: nil}, formulas) when is_list(book) and is_list(formulas),
     do: false
 
-  def needs_graph?(book, %{key: key}, formulas) when is_list(book) and is_list(formulas) do
+  def needs_graph?(book, %{key: key} = family, formulas)
+      when is_list(book) and is_list(formulas) do
     case closed_kind(book, key) do
       {:ok, data} ->
+        once = once_names(family)
+
         Enum.any?(formulas, fn formula ->
-          formula?(formula) and walk_formula(book, data, %{}, formula) == :ok
+          formula?(formula) and walk_formula(book, data, once, %{}, formula) == :ok
         end)
 
       _ ->
         false
     end
   end
+
+  @doc false
+  # The built-in obligation of each `for every key` step. A family
+  # without one is `:ok` and prints only `line/1`. The extra lines are
+  # the step and the vacuous empty set. They are printed even when the
+  # script never closes an empty set.
+  def discharge(_book, %{key: nil}), do: :ok
+
+  def discharge(book, family) do
+    case once_lines(family) do
+      [] ->
+        :ok
+
+      lines ->
+        case Muro.Family.Graph.prepare(book, family) do
+          {:ok, search} ->
+            if Muro.Family.Graph.obligation_ok?(search) do
+              {:notes, lines}
+            else
+              {:error, "a once step opens before every member key has resolved"}
+            end
+
+          {:error, msg} ->
+            {:error, msg}
+        end
+    end
+  end
+
+  @doc false
+  def once_lines(%{rules: rules}) when is_list(rules) do
+    Enum.flat_map(rules, fn
+      %{ctor: name, hold: {:once, %{until: kind}}} ->
+        [
+          "#{name}: once, held until #{kind} resolved for every key",
+          "#{name}: an empty closed set opens it"
+        ]
+
+      _ ->
+        []
+    end)
+  end
+
+  def once_lines(_family), do: []
+
+  defp once_names(%{rules: rules}) when is_list(rules) do
+    MapSet.new(for %{hold: {:once, _}, ctor: name} <- rules, do: name)
+  end
+
+  defp once_names(_family), do: MapSet.new()
 
   defp meeting_ok(name, :absent), do: {:error, "unknown meeting #{name}"}
   defp meeting_ok(name, :unchecked), do: {:error, "skipped because #{name} does not check"}
@@ -207,26 +259,51 @@ defmodule Muro.Family do
   defp nullary_after?(_, 0), do: true
   defp nullary_after?(_, _), do: false
 
-  @atom_msg "a family formula names opened, held, resolved, earlier_resolved, or some_resolved"
+  @atom_msg "a family formula names opened, held, resolved, earlier_resolved, some_resolved, or member"
 
   defp rules_ok(%{name: type_name, ctors: ctors} = data, rules) do
+    {once, per_key} = Enum.split_with(rules, &match?(%{hold: {:once, _}}, &1))
+
+    with :ok <- once_ok(data, once) do
+      names = MapSet.new(ctors, & &1.name)
+
+      case rule_walk(per_key, type_name, names, MapSet.new()) do
+        {:error, _} = err ->
+          err
+
+        {:ok, seen} ->
+          case unknown_kind(data, rules) do
+            {:error, _, _} = err ->
+              err
+
+            nil ->
+              case Enum.find(ctors, fn ctor -> not MapSet.member?(seen, ctor.name) end) do
+                nil -> hold_cycles(data, rules)
+                %{name: missing} -> {:error, "no rule for #{missing}"}
+              end
+          end
+      end
+    end
+  end
+
+  defp once_ok(%{name: type_name, ctors: ctors}, once) do
     names = MapSet.new(ctors, & &1.name)
 
-    case rule_walk(rules, type_name, names, MapSet.new()) do
-      {:error, _} = err ->
-        err
+    Enum.reduce_while(once, MapSet.new(), fn %{ctor: ctor} = rule, seen ->
+      cond do
+        MapSet.member?(names, ctor) ->
+          {:halt, {:error, Map.get(rule, :loc), "#{ctor} is a constructor of #{type_name}"}}
 
-      {:ok, seen} ->
-        case unknown_kind(data, rules) do
-          {:error, _, _} = err ->
-            err
+        MapSet.member?(seen, ctor) ->
+          {:halt, {:error, "duplicate rule for #{ctor}"}}
 
-          nil ->
-            case Enum.find(ctors, fn ctor -> not MapSet.member?(seen, ctor.name) end) do
-              nil -> hold_cycles(data, rules)
-              %{name: missing} -> {:error, "no rule for #{missing}"}
-            end
-        end
+        true ->
+          {:cont, MapSet.put(seen, ctor)}
+      end
+    end)
+    |> case do
+      %MapSet{} -> :ok
+      other -> other
     end
   end
 
@@ -234,13 +311,27 @@ defmodule Muro.Family do
   # uses the declaration location, from `family_report`.
   defp unknown_kind(%{name: type_name, ctors: ctors}, rules) do
     names = MapSet.new(ctors, & &1.name)
+    once_names = MapSet.new(for %{hold: {:once, _}, ctor: name} <- rules, do: name)
 
     Enum.find_value(rules, fn rule ->
-      Enum.find_value(Map.get(rule, :at, []), fn {_mode, name, loc} ->
-        if MapSet.member?(names, name) do
-          nil
-        else
-          {:error, loc, "#{name} is not a constructor of #{type_name}"}
+      once_rule? = match?(%{hold: {:once, _}}, rule)
+
+      Enum.find_value(Map.get(rule, :at, []), fn {mode, name, loc} ->
+        cond do
+          MapSet.member?(names, name) ->
+            nil
+
+          not once_rule? and mode == :until and MapSet.member?(once_names, name) ->
+            nil
+
+          MapSet.member?(once_names, name) and once_rule? ->
+            {:error, loc, "#{name} is a once step"}
+
+          MapSet.member?(once_names, name) ->
+            {:error, loc, "#{name} is a once step; while names a constructor"}
+
+          true ->
+            {:error, loc, "#{name} is not a constructor of #{type_name}"}
         end
       end)
     end)
@@ -249,7 +340,8 @@ defmodule Muro.Family do
   # Both `while` and `until` are edges. One cycle is enough. It is
   # rotated so the earliest constructor is first, then closed.
   defp hold_cycles(%{ctors: ctors}, rules) do
-    order = Enum.map(ctors, & &1.name)
+    once_names = for %{hold: {:once, _}, ctor: name} <- rules, do: name
+    order = Enum.map(ctors, & &1.name) ++ once_names
     index = Map.new(Enum.with_index(order))
     edges = Map.new(rules, &{&1.ctor, dep_edges(&1)})
 
@@ -261,6 +353,16 @@ defmodule Muro.Family do
         {shown, loc} = canon_cycle(nodes, edges, index)
         {:error, loc, "hold cycle " <> Enum.join(shown, ", ")}
     end
+  end
+
+  defp dep_edges(%{hold: {:once, %{until: kind}}} = rule) do
+    loc =
+      Enum.find_value(Map.get(rule, :at, []), fn
+        {:until, ^kind, loc} -> loc
+        _ -> nil
+      end)
+
+    [{kind, loc}]
   end
 
   defp dep_edges(%{hold: {:named, %{while: while, until: until}}} = rule) do
@@ -370,47 +472,75 @@ defmodule Muro.Family do
   defp ty_open({:rec, _}), do: "a record"
   defp ty_open(other), do: inspect(other)
 
-  defp walk_formula(book, data, env, {:forall, x, ty, formula}) do
+  defp walk_formula(book, data, once, env, {:forall, x, ty, formula}) do
     with {:ok, sort} <- bind(book, ty) do
-      walk_formula(book, data, Map.put(env, x, sort), formula)
+      walk_formula(book, data, once, Map.put(env, x, sort), formula)
     end
   end
 
-  defp walk_formula(book, data, env, {:always, prop}), do: walk_prop(book, data, env, prop)
-  defp walk_formula(book, data, env, {:eventually, prop}), do: walk_prop(book, data, env, prop)
+  defp walk_formula(book, data, once, env, {:always, prop}),
+    do: walk_prop(book, data, once, env, prop)
 
-  defp walk_formula(book, data, env, {:leads_to, p, q}) do
-    with :ok <- walk_prop(book, data, env, p), do: walk_prop(book, data, env, q)
+  defp walk_formula(book, data, once, env, {:eventually, prop}),
+    do: walk_prop(book, data, once, env, prop)
+
+  defp walk_formula(book, data, once, env, {:leads_to, p, q}) do
+    with :ok <- walk_prop(book, data, once, env, p), do: walk_prop(book, data, once, env, q)
   end
 
-  defp walk_formula(_book, _data, _env, _other) do
+  defp walk_formula(_book, _data, _once, _env, _other) do
     {:error, @atom_msg}
   end
 
-  defp walk_prop(_book, _data, _env, true), do: :ok
-  defp walk_prop(_book, _data, _env, false), do: :ok
+  defp walk_prop(_book, _data, _once, _env, true), do: :ok
+  defp walk_prop(_book, _data, _once, _env, false), do: :ok
 
-  defp walk_prop(book, data, env, {:not, p}), do: walk_prop(book, data, env, p)
+  defp walk_prop(book, data, once, env, {:not, p}), do: walk_prop(book, data, once, env, p)
 
-  defp walk_prop(book, data, env, {:and, p, q}) do
-    with :ok <- walk_prop(book, data, env, p), do: walk_prop(book, data, env, q)
+  defp walk_prop(book, data, once, env, {:and, p, q}) do
+    with :ok <- walk_prop(book, data, once, env, p), do: walk_prop(book, data, once, env, q)
   end
 
-  defp walk_prop(book, data, env, {:or, p, q}) do
-    with :ok <- walk_prop(book, data, env, p), do: walk_prop(book, data, env, q)
+  defp walk_prop(book, data, once, env, {:or, p, q}) do
+    with :ok <- walk_prop(book, data, once, env, p), do: walk_prop(book, data, once, env, q)
   end
 
-  defp walk_prop(book, data, env, {:imp, p, q}) do
-    with :ok <- walk_prop(book, data, env, p), do: walk_prop(book, data, env, q)
+  defp walk_prop(book, data, once, env, {:imp, p, q}) do
+    with :ok <- walk_prop(book, data, once, env, p), do: walk_prop(book, data, once, env, q)
   end
 
-  defp walk_prop(book, data, env, {atom, key, kind})
+  defp walk_prop(book, data, _once, env, {atom, key, kind})
        when atom in [:opened, :held, :resolved, :earlier_resolved, :some_resolved] do
     with :ok <- expect_key(book, env, atom, key), do: expect_ctor(data, kind)
   end
 
-  defp walk_prop(_book, _data, _env, _other) do
+  defp walk_prop(book, _data, _once, env, {:member, key}) do
+    expect_key(book, env, :member, key)
+  end
+
+  defp walk_prop(_book, data, once, _env, {:opened_once, name}) do
+    expect_once(data, once, "opened", name)
+  end
+
+  defp walk_prop(_book, data, once, _env, {:resolved_once, name}) do
+    expect_once(data, once, "resolved", name)
+  end
+
+  defp walk_prop(_book, _data, _once, _env, _other) do
     {:error, @atom_msg}
+  end
+
+  defp expect_once(%{name: type_name, ctors: ctors}, once, word, name) do
+    cond do
+      MapSet.member?(once, name) ->
+        :ok
+
+      Enum.any?(ctors, &(&1.name == name)) ->
+        {:error, "#{word} #{name} names a constructor of #{type_name}; it needs a key"}
+
+      true ->
+        {:error, "#{name} is not a once step"}
+    end
   end
 
   defp expect_key(book, env, atom, key) do

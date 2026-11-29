@@ -1,0 +1,29 @@
+-- publish is an ordinary constructor, not a step that waits for every
+-- key. The same acceptance formula is refused: opened publish names a
+-- constructor and needs a key.
+
+data Step : Type where
+  drained : Step
+  cleanup : Step
+  publish : Step
+
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+
+meet deploy : server with task buffer 1
+
+family rollout : deploy per key of Step may revert
+  drained never held
+  cleanup never held
+  publish never held
+
+temporal publish-after-drain : rollout :=
+  forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))
