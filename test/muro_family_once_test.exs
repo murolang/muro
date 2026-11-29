@@ -15,6 +15,12 @@ defmodule Muro.FamilyOnceTest do
 
   @once [%{name: :publish, until: :drained}]
 
+  @plain %{
+    :drained => :never,
+    :cleanup => {:named, %{while: [], until: [:publish]}},
+    :publish => {:once, %{until: :drained}}
+  }
+
   setup_all do
     parent = Module.concat(["OncePub#{System.unique_integer([:positive])}"])
     assert {:ok, src} = Muro.emit_fsm("examples/keyed-publish.muro", parent)
@@ -209,6 +215,87 @@ defmodule Muro.FamilyOnceTest do
     assert waiting(disp, st, dst, 0) == {:error, {:resolved, 0}}
   end
 
+  test "a family without may revert still opens the step" do
+    dir = System.tmp_dir!() |> Path.join("muro-once-plain-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "plain.muro")
+
+    File.write!(path, """
+    data Step : Type where
+      drained : Step
+      cleanup : Step
+
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+
+    meet deploy : server with task buffer 1
+
+    family rollout : deploy per key of Step
+      drained never held
+      cleanup held until publish resolved
+      publish once, held until drained resolved for every key
+
+    temporal publish-after-drain : rollout :=
+      forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))
+    """)
+
+    assert Muro.check_file(path) == :ok
+
+    assert "publish: an empty closed set opens it" in Check.temporal_lines()
+
+    assert Enum.any?(
+             Check.temporal_lines(),
+             &(&1 =~ "temporal publish-after-drain: holds in")
+           )
+
+    parent = Module.concat(["OncePlain#{System.unique_integer([:positive])}"])
+    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
+    assert unexpected_warnings(diags) == []
+    disp = Module.concat(parent, Rollout)
+    assert disp in Enum.map(mods, &elem(&1, 0))
+    refute function_exported?(disp, :revert, 2)
+
+    rules = @plain
+    {st, dst} = boot(disp, rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}], rules)
+    assert once_phase(st, dst) == :open
+    arrive_error(disp, st, dst, "a", :drained, 0, {:closed, "a"}, rules)
+
+    {st, dst} = boot(disp, rules)
+    {st, dst} = arrive(disp, st, dst, "a", :drained, 0, :open, 1, rules)
+    drop_error(disp, st, dst, "a", {:live, "a"}, rules)
+    {st, dst} = resolve(disp, st, dst, 1, [], rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}], rules)
+    {st, dst} = arrive(disp, st, dst, "a", :cleanup, 1, :held, 2, rules)
+    {st, _dst} = drop_ok(disp, st, dst, rules)
+    assert Enum.any?(Step.snapshot(st, rules), &(&1.kind == :cleanup and &1.phase == :held))
+
+    {st, dst} = boot(disp, rules)
+    {st, dst} = arrive(disp, st, dst, "a", :cleanup, 0, :held, 1, rules)
+    {st, dst} = withdraw(disp, st, dst, 1, [], rules)
+    {st, dst} = close_ok(disp, st, dst, rules)
+    assert once_phase(st, dst) == :held
+    {st, dst} = drop_open(disp, st, dst, [{0, :once, :publish}], rules)
+    assert once_phase(st, dst) == :open
+
+    {st, dst} = boot(disp, rules)
+    {st, dst} = arrive(disp, st, dst, "a", :drained, 0, :open, 1, rules)
+    {st, dst} = resolve(disp, st, dst, 1, [], rules)
+    {st, dst} = drop_ok(disp, st, dst, rules)
+    refute Map.has_key?(st.members, "a")
+    {_st, _dst} = arrive(disp, st, dst, "a", :drained, 0, :open, 2, rules)
+  end
+
   test "a family without the step has no close_keys" do
     assert Step.close_keys(:nope, %{drained: :never}) == {:error, {:unmarked, :once}}
     assert Step.close_keys(Step.empty(), %{}) == {:error, {:unmarked, :once}}
@@ -217,22 +304,22 @@ defmodule Muro.FamilyOnceTest do
     assert Step.close_keys(bad, @rules) == {:error, {:state, bad}}
   end
 
-  defp boot(disp) do
+  defp boot(disp, rules \\ @rules) do
     st = Step.boot(@once)
     dst = disp.new()
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp agree(disp, st, dst) do
-    snap = Step.snapshot(st, @rules)
+  defp agree(disp, st, dst, rules \\ @rules) do
+    snap = Step.snapshot(st, rules)
     assert snap == disp.snapshot(dst)
     assert st.closed == dst.closed
     assert st.members == dst.members
     assert Map.get(st, :kinds, %{}) == Map.get(dst, :kinds, %{})
 
     for row <- snap do
-      assert Step.waiting_on(st, row.id, @rules) == disp.waiting_on(dst, row.id)
+      assert Step.waiting_on(st, row.id, rules) == disp.waiting_on(dst, row.id)
     end
   end
 
@@ -242,84 +329,93 @@ defmodule Muro.FamilyOnceTest do
     phase
   end
 
-  defp waiting(disp, st, dst, id) do
-    answer = Step.waiting_on(st, id, @rules)
+  defp waiting(disp, st, dst, id, rules \\ @rules) do
+    answer = Step.waiting_on(st, id, rules)
     assert answer == disp.waiting_on(dst, id)
     answer
   end
 
-  defp arrive(disp, st, dst, key, kind, index, phase, id) do
-    assert {:ok, ^phase, ^id, st} = Step.arrive(st, key, kind, index, @rules)
+  defp arrive(disp, st, dst, key, kind, index, phase, id, rules \\ @rules) do
+    assert {:ok, ^phase, ^id, st} = Step.arrive(st, key, kind, index, rules)
     assert {^phase, ^id, dst} = disp.arrive(dst, key, kind, index)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp arrive_error(disp, st, dst, key, kind, index, reason) do
-    assert {:error, ^reason} = Step.arrive(st, key, kind, index, @rules)
+  defp arrive_error(disp, st, dst, key, kind, index, reason, rules \\ @rules) do
+    assert {:error, ^reason} = Step.arrive(st, key, kind, index, rules)
     assert {:error, ^reason} = disp.arrive(dst, key, kind, index)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
   end
 
-  defp resolve(disp, st, dst, id, released) do
-    assert {:ok, ^released, st} = Step.resolve(st, id, @rules)
+  defp resolve(disp, st, dst, id, released, rules \\ @rules) do
+    assert {:ok, ^released, st} = Step.resolve(st, id, rules)
     assert {:ok, ^released, dst} = disp.resolved(dst, id)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp withdraw(disp, st, dst, id, released) do
-    assert {:ok, ^released, st} = Step.withdraw(st, id, @rules)
+  defp withdraw(disp, st, dst, id, released, rules \\ @rules) do
+    assert {:ok, ^released, st} = Step.withdraw(st, id, rules)
     assert {:ok, ^released, dst} = disp.withdraw(dst, id)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp close_ok(disp, st, dst) do
-    assert {:ok, st} = Step.close_keys(st, @rules)
+  defp close_ok(disp, st, dst, rules \\ @rules) do
+    assert {:ok, st} = Step.close_keys(st, rules)
     assert {:ok, dst} = disp.close_keys(dst)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp close_open(disp, st, dst, released) do
-    assert {:ok, ^released, st} = Step.close_keys(st, @rules)
+  defp close_open(disp, st, dst, released, rules \\ @rules) do
+    assert {:ok, ^released, st} = Step.close_keys(st, rules)
     assert {:ok, ^released, dst} = disp.close_keys(dst)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp drop_ok(disp, st, dst) do
+  defp drop_ok(disp, st, dst, rules \\ @rules) do
     assert {:ok, st} = Step.drop_key(st, "a")
     assert {:ok, dst} = disp.drop_key(dst, "a")
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp drop_open(disp, st, dst, released) do
+  defp drop_open(disp, st, dst, released, rules \\ @rules) do
     assert {:ok, ^released, st} = Step.drop_key(st, "a")
     assert {:ok, ^released, dst} = disp.drop_key(dst, "a")
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp drop_error(disp, st, dst, key, reason) do
+  defp drop_error(disp, st, dst, key, reason, rules \\ @rules) do
     assert {:error, ^reason} = Step.drop_key(st, key)
     assert {:error, ^reason} = disp.drop_key(dst, key)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
   end
 
-  defp revert_ok(disp, st, dst, id) do
-    assert {:ok, st} = Step.revert(st, id, @rules)
+  defp revert_ok(disp, st, dst, id, rules \\ @rules) do
+    assert {:ok, st} = Step.revert(st, id, rules)
     assert {:ok, dst} = disp.revert(dst, id)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
     {st, dst}
   end
 
-  defp revert_error(disp, st, dst, id, reason) do
-    assert {:error, ^reason} = Step.revert(st, id, @rules)
+  defp revert_error(disp, st, dst, id, reason, rules \\ @rules) do
+    assert {:error, ^reason} = Step.revert(st, id, rules)
     assert {:error, ^reason} = disp.revert(dst, id)
-    agree(disp, st, dst)
+    agree(disp, st, dst, rules)
+  end
+
+  defp unexpected_warnings(diags) do
+    diags
+    |> Enum.filter(&(match?(%{severity: :warning}, &1) or match?({:warning, _}, &1)))
+    |> Enum.reject(fn diag ->
+      text = warning_text(diag)
+      text =~ "landed/" or text =~ "stepped/"
+    end)
   end
 
   defp warning_text(%{message: message}), do: to_string(message)

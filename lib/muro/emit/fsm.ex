@@ -4862,14 +4862,7 @@ defmodule Muro.Emit.Fsm do
       "  def resolved(state, id) do\n    with {:ok, st} <- read(state),\n",
       "  def resolved(state, id) do\n    with {:ok, st} <- read(state) do\n      if once_id?(st, id), do: resolve_once(st, id), else: resolve_row(state, id)\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end\n\n  defp resolve_row(state, id) do\n    with {:ok, st} <- read(state),\n"
     )
-    |> replace_once(
-      "{:ok, next} -> {:ok, released, next}",
-      "{:ok, next} ->\n          case open_ready(next) do\n            {:ok, more, next} -> {:ok, released ++ more, next}\n            {:ok, next} -> {:ok, released, next}\n          end"
-    )
-    |> replace_once(
-      "{:ok, released, rows} <- take_released(rows, key, st) do\n      next = %{st | by: Map.put(st.by, key, rows)}\n      {:ok, released, next}",
-      "{:ok, released, rows} <- take_released(rows, key, st) do\n      next = %{st | by: Map.put(st.by, key, rows)}\n\n      case open_ready(next) do\n        {:ok, more, next} -> {:ok, released ++ more, next}\n        {:ok, next} -> {:ok, released, next}\n      end"
-    )
+    |> open_release(family)
     |> replace_once(
       "    {:ok, st} -> explain(st, id)\n",
       "    {:ok, st} -> if once_id?(st, id), do: waiting_once(st, id), else: explain(st, id)\n"
@@ -4877,15 +4870,6 @@ defmodule Muro.Emit.Fsm do
     |> replace_once(
       "defp snap(st) do\n  with {:ok, live} <- snap_live(st),\n       {:ok, gone} <- snap_gone(st, live) do\n    {:ok, live ++ gone}\n",
       "defp snap(st) do\n  with {:ok, live} <- snap_live(st),\n       {:ok, gone} <- snap_gone(st, live),\n       {:ok, once_rows} <- snap_once(st) do\n    {:ok, once_rows ++ live ++ gone}\n"
-    )
-    |> replace_once(
-      "            [] ->\n              rows = Map.put(rows, index, {id, kind, :open})\n              st = %{st | by: Map.put(st.by, key, rows)}\n              {:ok, forget_kind(st, key, kind)}\n\n            ids ->\n              {:error, {:held_by, ids}}",
-      "            ids when is_list(ids) ->\n              ids = once_lock_ids(st, kind) ++ ids\n\n              if ids == [] do\n                rows = Map.put(rows, index, {id, kind, :open})\n                st = %{st | by: Map.put(st.by, key, rows)}\n                {:ok, forget_kind(st, key, kind)}\n              else\n                {:error, {:held_by, ids}}\n              end"
-    )
-    |> replace_once(
-      "  def drop_key(state, key) do\n    with {:ok, st} <- read(state),\n         {:ok, rows} <- rows_of(st, key),\n         :ok <- idle(rows, key, st),\n         {:ok, next} <- forget_key(st, key, rows) do\n      {:ok, next}\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end",
-      once_close_fun() <>
-        "  def drop_key(state, key) do\n    with {:ok, st} <- read(state) do\n      if once_frozen?(st) do\n        {:ok, st}\n      else\n        with {:ok, rows} <- rows_of(st, key),\n             :ok <- idle(rows, key, st),\n             {:ok, next} <- forget_key(st, key, rows) do\n          open_ready(%{next | members: Map.delete(next.members, key)})\n        else\n          {:error, reason} -> {:error, reason}\n        end\n      end\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end"
     )
     |> replace_once(
       "if Enum.all?(kinds, &Map.has_key?(facts, &1)), do: :clear, else: :blocked",
@@ -4911,7 +4895,100 @@ defmodule Muro.Emit.Fsm do
       "`waiting_on` names what still blocks a held id.",
       "`waiting_on` names what still blocks a held id. `close_keys/1` closes the key set. A new key after that is `{:error, {:closed, key}}`. A key that already arrived may still arrive. An empty set opens the once step. There is no reopen."
     )
-    |> insert_before_module_end(once_runtime())
+    |> insert_before_module_end(once_runtime(family))
+  end
+
+  # `may revert` rewrites resolve, withdraw, and drop_key before this
+  # runs. A family without the mark still has to open the step when the
+  # last member resolves or is dropped, so those two texts are separate.
+  defp open_release(src, family) do
+    if Map.get(family, :revert, false) do
+      src
+      |> replace_once(
+        "{:ok, next} -> {:ok, released, next}",
+        "{:ok, next} ->\n          case open_ready(next) do\n            {:ok, more, next} -> {:ok, released ++ more, next}\n            {:ok, next} -> {:ok, released, next}\n          end"
+      )
+      |> replace_once(
+        "{:ok, released, rows} <- take_released(rows, key, st) do\n      next = %{st | by: Map.put(st.by, key, rows)}\n      {:ok, released, next}",
+        "{:ok, released, rows} <- take_released(rows, key, st) do\n      next = %{st | by: Map.put(st.by, key, rows)}\n\n      case open_ready(next) do\n        {:ok, more, next} -> {:ok, released ++ more, next}\n        {:ok, next} -> {:ok, released, next}\n      end"
+      )
+      |> replace_once(
+        "            [] ->\n              rows = Map.put(rows, index, {id, kind, :open})\n              st = %{st | by: Map.put(st.by, key, rows)}\n              {:ok, forget_kind(st, key, kind)}\n\n            ids ->\n              {:error, {:held_by, ids}}",
+        "            ids when is_list(ids) ->\n              ids = once_lock_ids(st, kind) ++ ids\n\n              if ids == [] do\n                rows = Map.put(rows, index, {id, kind, :open})\n                st = %{st | by: Map.put(st.by, key, rows)}\n                {:ok, forget_kind(st, key, kind)}\n              else\n                {:error, {:held_by, ids}}\n              end"
+      )
+      |> replace_once(
+        "  def drop_key(state, key) do\n    with {:ok, st} <- read(state),\n         {:ok, rows} <- rows_of(st, key),\n         :ok <- idle(rows, key, st),\n         {:ok, next} <- forget_key(st, key, rows) do\n      {:ok, next}\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end",
+        once_close_fun() <>
+          "  def drop_key(state, key) do\n    with {:ok, st} <- read(state) do\n      if once_frozen?(st) do\n        {:ok, st}\n      else\n        with {:ok, rows} <- rows_of(st, key),\n             :ok <- idle(rows, key, st),\n             {:ok, next} <- forget_key(st, key, rows) do\n          open_ready(%{next | members: Map.delete(next.members, key)})\n        else\n          {:error, reason} -> {:error, reason}\n        end\n      end\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end"
+      )
+    else
+      src
+      |> replace_once(
+        "      next = %{mark_kind(st, key, kind) | by: by, id: Map.delete(st.id, id), departed: departed}\n      {:ok, released, next}",
+        "      next = %{mark_kind(st, key, kind) | by: by, id: Map.delete(st.id, id), departed: departed}\n" <>
+          plain_open_ready()
+      )
+      |> replace_once(
+        "      next = %{st | by: by, id: Map.delete(st.id, id), departed: departed}\n      {:ok, released, next}",
+        "      next = %{st | by: by, id: Map.delete(st.id, id), departed: departed}\n" <>
+          plain_open_ready()
+      )
+      |> replace_once(plain_drop_old(), once_close_fun() <> plain_drop_new())
+    end
+  end
+
+  defp plain_open_ready do
+    Enum.join(
+      [
+        "      case open_ready(next) do",
+        "        {:ok, more, next} -> {:ok, released ++ more, next}",
+        "        {:ok, next} -> {:ok, released, next}",
+        "      end"
+      ],
+      "\n"
+    )
+  end
+
+  defp plain_drop_old do
+    Enum.join(
+      [
+        "  def drop_key(state, key) do",
+        "    with {:ok, st} <- read(state),",
+        "         {:ok, rows} <- rows_of(st, key),",
+        "         :ok <- idle(rows, key) do",
+        "      {:ok, %{st | departed: Map.delete(st.departed, key), kinds: Map.delete(st.kinds, key)}}",
+        "    else",
+        "      {:error, reason} -> {:error, reason}",
+        "    end",
+        "  end"
+      ],
+      "\n"
+    )
+  end
+
+  defp plain_drop_new do
+    Enum.join(
+      [
+        "  def drop_key(state, key) do",
+        "    with {:ok, st} <- read(state) do",
+        "      if once_frozen?(st) do",
+        "        {:ok, st}",
+        "      else",
+        "        with {:ok, rows} <- rows_of(st, key),",
+        "             :ok <- idle(rows, key) do",
+        "          next = %{st | departed: Map.delete(st.departed, key), kinds: Map.delete(st.kinds, key), members: Map.delete(st.members, key)}",
+        "          open_ready(next)",
+        "        else",
+        "          {:error, reason} -> {:error, reason}",
+        "        end",
+        "      end",
+        "    else",
+        "      {:error, reason} -> {:error, reason}",
+        "    end",
+        "  end"
+      ],
+      "\n"
+    )
   end
 
   defp once_boot(family) do
@@ -4951,7 +5028,27 @@ defmodule Muro.Emit.Fsm do
     )
   end
 
-  defp once_runtime do
+  defp once_runtime(family) do
+    # `once_lock_ids` is the revert guard. A family without the mark
+    # has no `revert`, so emitting the helper would be an unused function.
+    lock =
+      if Map.get(family, :revert, false) do
+        [
+          "defp once_lock_ids(st, kind) do",
+          "  st.once",
+          "  |> Enum.filter(fn",
+          "    {_id, {_name, ^kind, phase}} -> phase in [:open, :resolved]",
+          "    _ -> false",
+          "  end)",
+          "  |> Enum.map(fn {id, _} -> id end)",
+          "  |> Enum.sort()",
+          "end",
+          ""
+        ]
+      else
+        []
+      end
+
     Enum.join(
       [
         "defp admit(%{members: members} = st, key) when is_map(members) do",
@@ -4977,145 +5074,138 @@ defmodule Muro.Emit.Fsm do
         "    _ -> false",
         "  end)",
         "end",
-        "",
-        "defp once_lock_ids(st, kind) do",
-        "  st.once",
-        "  |> Enum.filter(fn",
-        "    {_id, {_name, ^kind, phase}} -> phase in [:open, :resolved]",
-        "    _ -> false",
-        "  end)",
-        "  |> Enum.map(fn {id, _} -> id end)",
-        "  |> Enum.sort()",
-        "end",
-        "",
-        "defp open_ready(%{closed: false} = st), do: {:ok, st}",
-        "",
-        "defp open_ready(%{once: once, closed: true} = st) when is_map(once) do",
-        "  ready =",
-        "    once",
-        "    |> Enum.filter(fn",
-        "      {_id, {_name, until, :held}} -> members_ready?(st, until)",
-        "      _ -> false",
-        "    end)",
-        "    |> Enum.sort_by(fn {id, _} -> id end)",
-        "",
-        "  case ready do",
-        "    [] ->",
-        "      {:ok, st}",
-        "",
-        "    _ ->",
-        "      once =",
-        "        Enum.reduce(ready, st.once, fn {id, {name, until, :held}}, acc ->",
-        "          Map.put(acc, id, {name, until, :open})",
-        "        end)",
-        "",
-        "      released = Enum.map(ready, fn {id, {name, _until, _phase}} -> {id, :once, name} end)",
-        "      {:ok, released, %{st | once: once}}",
-        "  end",
-        "end",
-        "",
-        "defp members_ready?(st, kind) do",
-        "  Enum.all?(st.members, fn {key, _} -> member_done?(st, key, kind) end)",
-        "end",
-        "",
-        "defp member_done?(st, key, kind) do",
-        "  case kinds_entry(st, key) do",
-        "    facts when is_map(facts) -> Map.has_key?(facts, kind) or resolved_kept?(st, key, kind)",
-        "    _ -> false",
-        "  end",
-        "end",
-        "",
-        "defp resolved_kept?(st, key, kind) do",
-        "  case Map.get(st.by, key) do",
-        "    rows when is_map(rows) ->",
-        "      Enum.any?(rows, fn",
-        "        {_ix, {_id, ^kind, :resolved}} -> true",
-        "        _ -> false",
-        "      end)",
-        "",
-        "    _ ->",
-        "      false",
-        "  end",
-        "end",
-        "",
-        "defp resolve_once(st, id) do",
-        "  case Map.get(st.once, id) do",
-        "    {_name, _until, :held} ->",
-        "      {:error, {:held, id}}",
-        "",
-        "    {_name, _until, :resolved} ->",
-        "      {:error, {:resolved, id}}",
-        "",
-        "    {name, until, :open} ->",
-        "      st = %{st | once: Map.put(st.once, id, {name, until, :resolved})}",
-        "      release_ready(st)",
-        "",
-        "    _ ->",
-        "      {:error, {:state, st}}",
-        "  end",
-        "end",
-        "",
-        "defp release_ready(st) do",
-        "  Enum.reduce_while(Enum.sort(Map.keys(st.by)), {:ok, [], st}, fn key, {:ok, acc, st} ->",
-        "    case take_released(Map.fetch!(st.by, key), key, st) do",
-        "      {:ok, released, rows} ->",
-        "        {:cont, {:ok, acc ++ released, %{st | by: Map.put(st.by, key, rows)}}}",
-        "",
-        "      {:error, reason} ->",
-        "        {:halt, {:error, reason}}",
-        "    end",
-        "  end)",
-        "end",
-        "",
-        "defp waiting_once(st, id) do",
-        "  case Map.get(st.once, id) do",
-        "    {_name, _until, :open} ->",
-        "      {:error, {:opened, id}}",
-        "",
-        "    {_name, _until, :resolved} ->",
-        "      {:error, {:resolved, id}}",
-        "",
-        "    {_name, until, :held} ->",
-        "      keys =",
-        "        st.members",
-        "        |> Enum.reject(fn {key, _} -> member_done?(st, key, until) end)",
-        "        |> Enum.map(fn {key, _} -> key end)",
-        "        |> Enum.sort()",
-        "",
-        "      {:ok, %{closed: st.closed, keys: keys}}",
-        "",
-        "    _ ->",
-        "      {:error, {:state, st}}",
-        "  end",
-        "end",
-        "",
-        "defp snap_once(st) do",
-        "  Enum.reduce_while(Enum.sort(Map.keys(st.once)), {:ok, []}, fn id, {:ok, acc} ->",
-        "    case Map.get(st.once, id) do",
-        "      {name, _until, phase}",
-        "      when is_atom(name) and is_integer(id) and id >= 0 and id < st.n and",
-        "             phase in [:held, :open, :resolved] ->",
-        "        row = %{id: id, key: :once, kind: name, index: 0, phase: phase}",
-        "",
-        "        if phase == :held do",
-        "          case waiting_once(st, id) do",
-        "            {:ok, why} when is_map(why) -> {:cont, {:ok, [Map.put(row, :waiting_on, why) | acc]}}",
-        "            _ -> {:halt, :bad}",
-        "          end",
-        "        else",
-        "          {:cont, {:ok, [row | acc]}}",
-        "        end",
-        "",
-        "      _ ->",
-        "        {:halt, :bad}",
-        "    end",
-        "  end)",
-        "  |> case do",
-        "    {:ok, acc} -> {:ok, Enum.reverse(acc)}",
-        "    other -> other",
-        "  end",
-        "end"
-      ],
+        ""
+      ] ++
+        lock ++
+        [
+          "defp open_ready(%{closed: false} = st), do: {:ok, st}",
+          "",
+          "defp open_ready(%{once: once, closed: true} = st) when is_map(once) do",
+          "  ready =",
+          "    once",
+          "    |> Enum.filter(fn",
+          "      {_id, {_name, until, :held}} -> members_ready?(st, until)",
+          "      _ -> false",
+          "    end)",
+          "    |> Enum.sort_by(fn {id, _} -> id end)",
+          "",
+          "  case ready do",
+          "    [] ->",
+          "      {:ok, st}",
+          "",
+          "    _ ->",
+          "      once =",
+          "        Enum.reduce(ready, st.once, fn {id, {name, until, :held}}, acc ->",
+          "          Map.put(acc, id, {name, until, :open})",
+          "        end)",
+          "",
+          "      released = Enum.map(ready, fn {id, {name, _until, _phase}} -> {id, :once, name} end)",
+          "      {:ok, released, %{st | once: once}}",
+          "  end",
+          "end",
+          "",
+          "defp members_ready?(st, kind) do",
+          "  Enum.all?(st.members, fn {key, _} -> member_done?(st, key, kind) end)",
+          "end",
+          "",
+          "defp member_done?(st, key, kind) do",
+          "  case kinds_entry(st, key) do",
+          "    facts when is_map(facts) -> Map.has_key?(facts, kind) or resolved_kept?(st, key, kind)",
+          "    _ -> false",
+          "  end",
+          "end",
+          "",
+          "defp resolved_kept?(st, key, kind) do",
+          "  case Map.get(st.by, key) do",
+          "    rows when is_map(rows) ->",
+          "      Enum.any?(rows, fn",
+          "        {_ix, {_id, ^kind, :resolved}} -> true",
+          "        _ -> false",
+          "      end)",
+          "",
+          "    _ ->",
+          "      false",
+          "  end",
+          "end",
+          "",
+          "defp resolve_once(st, id) do",
+          "  case Map.get(st.once, id) do",
+          "    {_name, _until, :held} ->",
+          "      {:error, {:held, id}}",
+          "",
+          "    {_name, _until, :resolved} ->",
+          "      {:error, {:resolved, id}}",
+          "",
+          "    {name, until, :open} ->",
+          "      st = %{st | once: Map.put(st.once, id, {name, until, :resolved})}",
+          "      release_ready(st)",
+          "",
+          "    _ ->",
+          "      {:error, {:state, st}}",
+          "  end",
+          "end",
+          "",
+          "defp release_ready(st) do",
+          "  Enum.reduce_while(Enum.sort(Map.keys(st.by)), {:ok, [], st}, fn key, {:ok, acc, st} ->",
+          "    case take_released(Map.fetch!(st.by, key), key, st) do",
+          "      {:ok, released, rows} ->",
+          "        {:cont, {:ok, acc ++ released, %{st | by: Map.put(st.by, key, rows)}}}",
+          "",
+          "      {:error, reason} ->",
+          "        {:halt, {:error, reason}}",
+          "    end",
+          "  end)",
+          "end",
+          "",
+          "defp waiting_once(st, id) do",
+          "  case Map.get(st.once, id) do",
+          "    {_name, _until, :open} ->",
+          "      {:error, {:opened, id}}",
+          "",
+          "    {_name, _until, :resolved} ->",
+          "      {:error, {:resolved, id}}",
+          "",
+          "    {_name, until, :held} ->",
+          "      keys =",
+          "        st.members",
+          "        |> Enum.reject(fn {key, _} -> member_done?(st, key, until) end)",
+          "        |> Enum.map(fn {key, _} -> key end)",
+          "        |> Enum.sort()",
+          "",
+          "      {:ok, %{closed: st.closed, keys: keys}}",
+          "",
+          "    _ ->",
+          "      {:error, {:state, st}}",
+          "  end",
+          "end",
+          "",
+          "defp snap_once(st) do",
+          "  Enum.reduce_while(Enum.sort(Map.keys(st.once)), {:ok, []}, fn id, {:ok, acc} ->",
+          "    case Map.get(st.once, id) do",
+          "      {name, _until, phase}",
+          "      when is_atom(name) and is_integer(id) and id >= 0 and id < st.n and",
+          "             phase in [:held, :open, :resolved] ->",
+          "        row = %{id: id, key: :once, kind: name, index: 0, phase: phase}",
+          "",
+          "        if phase == :held do",
+          "          case waiting_once(st, id) do",
+          "            {:ok, why} when is_map(why) -> {:cont, {:ok, [Map.put(row, :waiting_on, why) | acc]}}",
+          "            _ -> {:halt, :bad}",
+          "          end",
+          "        else",
+          "          {:cont, {:ok, [row | acc]}}",
+          "        end",
+          "",
+          "      _ ->",
+          "        {:halt, :bad}",
+          "    end",
+          "  end)",
+          "  |> case do",
+          "    {:ok, acc} -> {:ok, Enum.reverse(acc)}",
+          "    other -> other",
+          "  end",
+          "end"
+        ],
       "\n"
     )
   end
