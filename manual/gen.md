@@ -274,7 +274,7 @@ mix muro.gen --check
 mix muro.deps.get
 ```
 
-`muro init` looks at the working directory and writes one manifest, pinned to the running version, plus one commented example entry. It does not write `AGENTS.md` or the skill files. It prints a note that points at `muro skills add`. `--backend` stores that backend on the manifest. The value is elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid.
+`muro init` looks at the working directory and writes one manifest, pinned to the running version, plus one commented example entry. It does not write `AGENTS.md` or the skill files. It prints a note that points at `muro skills add`. `--backend` stores that backend on the manifest. The value is elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, or csharp-test. `family-json` and `mermaid` are views of a book. A manifest entry sets `kind: :family_json` or `kind: :mermaid`, and `mix muro.emit` prints them with `--backend family-json` or `--backend mermaid`.
 
 One `muro gen` invocation type-checks each book once, then emits every target of that book from that copy, including both files of a C target. If one book fails, it writes nothing. A target that already matches is left untouched. `--skip-check` does not type-check; the caller has already checked. `--check --skip-check` still compares bytes. The default type-checks. `muro gen --check` fails when a committed module and its book disagree.
 
