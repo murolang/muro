@@ -223,7 +223,7 @@ defmodule Muro.WordMatchTest do
   test "JavaScript matches WBool and Opt, and a Slice arm shares the buffer" do
     dir = tmp("js")
     File.cp!("examples/word_match.muro", Path.join(dir, "word_match.muro"))
-    assert {:ok, [mjs, _dts]} = Muro.emit_js(Path.join(dir, "word_match.muro"))
+    assert {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(Path.join(dir, "word_match.muro"))
     source = File.read!(mjs)
     assert source =~ "muro__scrut.k === \"some\""
     assert source =~ "s.subarray"

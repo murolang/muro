@@ -181,7 +181,7 @@ defmodule Muro.UnboxedTest do
   test "JavaScript folds an unboxed product and the view shares the buffer" do
     dir = tmp("js")
     File.cp!("examples/unboxed.muro", Path.join(dir, "unboxed.muro"))
-    assert {:ok, [mjs, _dts]} = Muro.emit_js(Path.join(dir, "unboxed.muro"))
+    assert {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(Path.join(dir, "unboxed.muro"))
     source = File.read!(mjs)
     assert source =~ "muro__btil"
     File.write!(Path.join(dir, "check.mjs"), js_main())
@@ -321,7 +321,7 @@ defmodule Muro.UnboxedTest do
     end
 
     if @node do
-      assert {:ok, [_mjs, _dts]} = Muro.emit_js(path)
+      assert {:ok, [_mjs, _dts, _dmts]} = Muro.emit_js(path)
       File.write!(Path.join(dir, "check.mjs"), opt_cell_js())
       {out, status} = System.cmd(@node, ["check.mjs"], cd: dir, stderr_to_stdout: true)
       assert status == 0, out

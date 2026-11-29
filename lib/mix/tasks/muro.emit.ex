@@ -78,8 +78,9 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.
 
-  `--backend js` writes `<name>.mjs` and `<name>.d.ts` next to the file
-  and prints those paths. `node` runs the module. A lambda is a
+  `--backend js` writes `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`
+  next to the file and prints those paths. The two declaration files
+  carry the same text. `node` runs the module. A lambda is a
   JavaScript closure. A self-tail call is a loop, and other named
   recursion is trampolined. At the host boundary `I64` is a signed
   bigint. The proof stops at the run image.

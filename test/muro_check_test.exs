@@ -2912,7 +2912,7 @@ defmodule Muro.CheckTest do
       File.mkdir_p!(dir)
       File.cp_r!("examples/cshrl", Path.join(dir, "cshrl"))
       js_path = Path.join(dir, "cshrl/envs/synth_bit.muro")
-      assert {:ok, [mjs, _dts]} = Muro.emit_js(js_path)
+      assert {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(js_path)
       src_js = File.read!(mjs)
       refute src_js =~ "sufficient-cegis"
       refute src_js =~ "sufficient_cegis"
