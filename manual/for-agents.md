@@ -92,6 +92,8 @@ lib/muro/fail.ex        a party of a two-party meeting may stop; a receive from 
 lib/muro/talk.ex        one description of an exchange, mirror of seen
 lib/muro/choreo.ex      a global type projected to each role pair, mirror of project; `prefix/3` is the legal prefix in the written order, mirror of accept; `check_decl/2` also refuses a message between shared roles after a per-key step
 lib/muro/choreo_family.ex a family of a choreography (`family f : plan per key`): one instance per key, the shared preamble once; `forall (k : key)` with `done k (a -> b : label)` and `done k (p chooses label)`, decided exactly on one key and the preamble; not an Agda proof
+lib/muro/family.ex      a keyed family (`family f : meet per key of Kind`); `Muro.Family.view/3` is the hold graph, an edge from the held constructor to each named kind; `trace_picture/3` spells a recorded run
+lib/muro/family/step.ex `Muro.Family.Step.picture/3` folds a trace into one row per key (absent, held, open, resolved, or withdrawn); `replay/3`, `snapshot/2`, and `waiting_on/3` are the same relation
 lib/muro/place.ex       place / scheme / move, mirror of decide
 lib/muro/prelude.ex     book behind every checked file
 lib/muro/prelude.muro   pred, plus, inj-suc, plus_suc, sym, cong

@@ -202,6 +202,14 @@ defmodule MuroVisor.FamilyViewTest do
     {:ok, _view, html} = live(conn, "/?view=synth&trace=#{URI.encode_www_form(@front)}")
     assert text_of(html, "#synth-trace-error") == "the trace is not a JSON object"
     refute html =~ "id=\"family-graph\""
+
+    report = Path.expand("fixtures/synth_rounds.json", __DIR__)
+
+    {:ok, _view, html} =
+      live(conn, "/?family=rollout&trace=#{URI.encode_www_form(report)}")
+
+    assert text_of(html, "#family-trace-error") == "the trace is not a JSON array"
+    assert html =~ "id=\"family-graph\""
   end
 
   test "a family of a choreography is the checker line" do

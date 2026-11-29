@@ -101,10 +101,12 @@ defmodule Muro.Family do
 
   One node per constructor of the key kind, in the order the data
   declaration writes them. An edge runs from the constructor a rule
-  holds to each kind that rule names. `while` and `until` are different
-  edge kinds. `never held`, `held while earlier unresolved`, and
-  `held while any unresolved` are marks on the node. The view does not
-  build the reachable-state graph and does not check the book.
+  holds to each kind that rule names. `--backend mermaid` draws that
+  same hold from the named kind to the held constructor. `while` and
+  `until` are different edge kinds. `never held`,
+  `held while earlier unresolved`, and `held while any unresolved`
+  are marks on the node. The view does not build the reachable-state
+  graph and does not check the book.
 
   `lines` are the success lines `Muro.Check.temporal_lines/0` recorded
   for this book. A temporal whose meeting is this family is included,
