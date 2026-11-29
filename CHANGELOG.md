@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.56
+
+`Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.
+
+`Muro.Family.Step.picture/3` folds a trace with `replay/3`, one event at a time, and classifies each kind as absent, held, open, resolved, or withdrawn. A held kind carries `waiting_on/3`. A refusal is the zero-based index of the event and the rows from before it. An event that is not a family step is refused and is not applied. `Muro.Family.trace_picture/3` casts a constructor name from the book onto the atom `Muro.Family.Step` uses and spells the rows back as the names in the book. A kind that is not a rule stays the string the trace wrote. `muro_visor` 0.4.0 draws this graph at `?family=` and lays a recorded run over it at `?trace=`. That package requires muro `~> 0.22.56` because of these functions.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: nodes, edge kinds, marks, source lines, contracts, temporal lines, a choreography family, an unknown family, the five row statuses, `waiting_on`, a refused step, and `trace_picture/3`.
+- `examples/keyed-release-front.json`: `front`, `schema`, and `worker` arrive for `site`, and `front` resolves. `worker` stays held and waiting on `schema`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.56.
+
+### Manual
+
+- Visual explorer, Sessions, Examples, the index, and llms.txt: the family view, the trace file, and the rows.
+
+### Package
+
+- Version 0.22.56.
+
 ## 0.22.55
 
 A keyed-family dispatcher has `snapshot/1`. `Muro.Family.Step.snapshot/2` is the same list and also takes the rules. The success value is the list of retained rows in creation order, not `{:ok, list}`. Each row is `%{id, key, kind, index, phase}`. A held row also has `waiting_on`, the map `waiting_on/2` returns. `phase` is `:open` or `:held`. On a family marked `may revert` it may also be `:resolved`, and a withdrawn id that has not been pruned is `:withdrawn`, with no `waiting_on`. That entry is stored as `{key, index, kind}`. A reader of `revert` still accepts `{key, index}`, and `snapshot/1` of that entry is `{:error, {:state, state}}`. An empty state is `[]`. A value that is not a state, a row the child cannot read, a resolved row on a family without the mark, two rows with one id, a withdrawn id that is also live, and a held row whose `waiting_on` is not `{:ok, map}` are `{:error, {:state, state}}`. The call does not raise. This is a deviation from #328, which asked that a dispatcher with no `snapshot/1` change only by that function: `may revert` widens a withdrawn entry to `{key, index, kind}`. An unmarked dispatcher only gains `snapshot/1`. The other public heads stay.

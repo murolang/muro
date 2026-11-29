@@ -67,6 +67,256 @@ defmodule Muro.Family do
   end
 
   @doc """
+  The atom `Muro.Family.Step` uses for a constructor written in the book.
+
+  The spelling is `Muro.Emit.elixir_atom_name/1`. `trace_picture/3`
+  looks that atom up among this family's rules. A kind the trace names
+  that is not one of those rules stays the string the file wrote, and
+  `Step` refuses it with `{:kind, name}`.
+  """
+  def ctor_atom(name) when is_binary(name) do
+    String.to_atom(Muro.Emit.elixir_atom_name(name))
+  end
+
+  @doc """
+  The rule map `Muro.Family.Step` replays.
+
+  Each constructor is `ctor_atom/1`. A named `while` or `until` is that
+  same atom. `may revert` is `{{:mark, :revert}, true}`. `may redeliver`
+  is not an entry: it widens the reachable graph, and a single replay
+  does not take that edge.
+  """
+  def step_rules(%{rules: rules} = family) when is_list(rules) do
+    map = Map.new(rules, &{ctor_atom(&1.ctor), step_hold(&1.hold)})
+
+    if Map.get(family, :revert) do
+      Map.put(map, {:mark, :revert}, true)
+    else
+      map
+    end
+  end
+
+  @doc """
+  The hold graph of one family.
+
+  One node per constructor of the key kind, in the order the data
+  declaration writes them. An edge runs from the constructor a rule
+  holds to each kind that rule names. `--backend mermaid` draws that
+  same hold from the named kind to the held constructor. `while` and
+  `until` are different edge kinds. `never held`,
+  `held while earlier unresolved`, and `held while any unresolved`
+  are marks on the node. The view does not build the reachable-state
+  graph and does not check the book.
+
+  `lines` are the success lines `Muro.Check.temporal_lines/0` recorded
+  for this book. A temporal whose meeting is this family is included,
+  with the holds line and, when the checker printed one, the
+  `depends on contract` line. A line is matched by the declaration's
+  own name, so `front` does not take `front-before-worker`.
+
+  `{:error, :unknown}` when no family has that name.
+  `{:error, :choreography}` when the family has no kind.
+  `{:error, :kind}` when the named data type is not in the book.
+  """
+  def view(book, name, lines \\ []) when is_list(book) and is_binary(name) and is_list(lines) do
+    with {:ok, family} <- take_family(book, name),
+         {:ok, data} <- take_kind(book, family) do
+      {:ok, assemble(book, family, data, lines)}
+    end
+  end
+
+  @doc """
+  `Muro.Family.Step.picture/3` for one family in a book.
+
+  Kind names in `events` may be the atoms `check_trace` writes or the
+  constructor names the book writes. The rows come back with those
+  constructor names. `waiting_on` kinds are spelled the same way.
+  `{:error, :unknown}`, `{:error, :choreography}`, and `{:error, :kind}`
+  are the refusals `view/3` uses. A refusal from the replay is
+  `%{step: i, reason: reason, rows: rows}` with the rows spelled.
+  """
+  def trace_picture(book, name, events)
+      when is_list(book) and is_binary(name) and is_list(events) do
+    with {:ok, family} <- take_family(book, name),
+         {:ok, data} <- take_kind(book, family) do
+      rules = step_rules(family)
+      cast = Enum.map(events, &cast_event(&1, rules))
+      kinds = Enum.map(data.ctors, &ctor_atom(&1.name))
+      spell = Map.new(data.ctors, &{ctor_atom(&1.name), &1.name})
+
+      case Muro.Family.Step.picture(rules, kinds, cast) do
+        {:ok, rows} -> {:ok, spell_rows(rows, spell)}
+        {:error, %{rows: rows} = err} -> {:error, %{err | rows: spell_rows(rows, spell)}}
+        other -> other
+      end
+    end
+  end
+
+  defp step_hold(:never), do: :never
+  defp step_hold(:earlier), do: :earlier
+  defp step_hold(:any), do: :any
+
+  defp step_hold({:named, %{while: while, until: until}}) do
+    {:named, %{while: Enum.map(while, &ctor_atom/1), until: Enum.map(until, &ctor_atom/1)}}
+  end
+
+  defp take_family(book, name) do
+    case Enum.find(book, &match?(%{kind: :family, name: ^name}, &1)) do
+      nil -> {:error, :unknown}
+      %{key: nil} -> {:error, :choreography}
+      family -> {:ok, family}
+    end
+  end
+
+  defp take_kind(book, %{key: key}) do
+    case Enum.find(book, &match?(%{kind: :data, name: ^key}, &1)) do
+      nil -> {:error, :kind}
+      data -> {:ok, data}
+    end
+  end
+
+  defp assemble(book, family, data, lines) do
+    by_ctor = Map.new(family.rules, &{&1.ctor, &1})
+
+    nodes =
+      Enum.map(data.ctors, fn ctor ->
+        rule = Map.get(by_ctor, ctor.name)
+
+        %{
+          ctor: ctor.name,
+          mark: mark_of(rule),
+          loc: rule && Map.get(rule, :loc)
+        }
+      end)
+
+    %{
+      name: family.name,
+      meeting: family.meeting,
+      key: family.key,
+      redeliver: Map.get(family, :redeliver, false) == true,
+      revert: Map.get(family, :revert, false) == true,
+      line: line(family),
+      loc: Map.get(family, :loc),
+      file: Map.get(family, :file),
+      nodes: nodes,
+      edges: Enum.flat_map(family.rules, &rule_edges/1),
+      contracts: contract_rows(book, family.name),
+      temporals: temporal_rows(book, family.name, lines)
+    }
+  end
+
+  defp mark_of(nil), do: nil
+  defp mark_of(%{hold: hold}) when hold in [:never, :earlier, :any], do: hold
+  defp mark_of(%{hold: {:named, _}}), do: "named"
+  defp mark_of(_rule), do: nil
+
+  defp rule_edges(%{hold: {:named, %{while: while, until: until}}} = rule) do
+    case Map.get(rule, :at) do
+      at when is_list(at) and at != [] -> edges_from_at(rule, at)
+      _ -> named_edges(rule, while, :while) ++ named_edges(rule, until, :until)
+    end
+  end
+
+  defp rule_edges(_rule), do: []
+
+  defp edges_from_at(rule, at) do
+    {edges, _seen} =
+      Enum.reduce(at, {[], MapSet.new()}, fn {mode, name, loc}, {edges, seen} ->
+        key = {mode, name}
+
+        if MapSet.member?(seen, key) do
+          {edges, seen}
+        else
+          edge = %{from: rule.ctor, to: name, kind: mode, loc: loc}
+          {[edge | edges], MapSet.put(seen, key)}
+        end
+      end)
+
+    Enum.reverse(edges)
+  end
+
+  defp named_edges(rule, names, mode) do
+    Enum.map(names, fn name ->
+      %{from: rule.ctor, to: name, kind: mode, loc: Map.get(rule, :loc)}
+    end)
+  end
+
+  defp contract_rows(book, name) do
+    for %{kind: :contract, family: ^name} = entry <- book do
+      %{
+        entry: entry.entry,
+        spell: Muro.Contract.spell(entry.entry),
+        skip: Map.get(entry, :skip, false) == true,
+        loc: Map.get(entry, :loc)
+      }
+    end
+  end
+
+  defp temporal_rows(book, name, lines) do
+    for %{kind: :temporal, meeting: ^name} = decl <- book do
+      {holds, relies} = formula_lines(decl.name, lines)
+      %{name: decl.name, loc: Map.get(decl, :loc), line: holds, relies: relies}
+    end
+  end
+
+  defp formula_lines(name, lines) do
+    holds = Enum.find(lines, &String.starts_with?(&1, "temporal #{name}:"))
+    relies = Enum.find(lines, &String.starts_with?(&1, "#{name}: depends on contract"))
+    {holds, relies}
+  end
+
+  defp cast_event({:arrive, key, kind, index}, rules) do
+    {:arrive, key, cast_kind(rules, kind), index}
+  end
+
+  defp cast_event(other, _rules), do: other
+
+  defp cast_kind(_rules, kind) when is_atom(kind), do: kind
+
+  defp cast_kind(rules, kind) when is_binary(kind) do
+    spelled = Muro.Emit.elixir_atom_name(kind)
+
+    Enum.find_value(rules, kind, fn
+      {atom, _hold} when is_atom(atom) ->
+        if Atom.to_string(atom) == spelled, do: atom
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp cast_kind(_rules, kind), do: kind
+
+  defp spell_rows(rows, spell) do
+    Enum.map(rows, fn row ->
+      %{row | kinds: Enum.map(row.kinds, &spell_kind(&1, spell))}
+    end)
+  end
+
+  defp spell_kind(cell, spell) do
+    cell
+    |> Map.update!(:name, &spell_name(&1, spell))
+    |> Map.update!(:waiting, &spell_waiting(&1, spell))
+  end
+
+  defp spell_waiting(nil, _spell), do: nil
+
+  defp spell_waiting(list, spell) when is_list(list) do
+    Enum.map(list, fn
+      %{kinds: kinds} = item ->
+        %{item | kinds: Enum.map(kinds, &spell_name(&1, spell))}
+
+      other ->
+        other
+    end)
+  end
+
+  defp spell_waiting(other, _spell), do: other
+
+  defp spell_name(kind, spell) when is_atom(kind), do: Map.get(spell, kind, Atom.to_string(kind))
+  defp spell_name(kind, _spell), do: kind
+
+  @doc """
   `{:ok, states, transitions}` when `always`, `eventually`, or
   `leads_to` holds on the family graph. `{:error, "skipped because
   <family> does not check"}` when `status` is the family's refusal: the

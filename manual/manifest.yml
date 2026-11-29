@@ -153,7 +153,7 @@ pages:
   - file: explorer.md
     slug: explorer
     title: Visual explorer
-    summary: muro_visor draws a checked book. The compiler does not start it.
+    summary: muro_visor draws a checked book, including a family's hold rules and a recorded run. The compiler does not start it.
   - file: mbi.md
     slug: mbi
     title: MBI images

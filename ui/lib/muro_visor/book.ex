@@ -7,7 +7,11 @@ defmodule MuroVisor.Book do
   Load one book with `Muro.Load.file/1` and remember it.
 
   The stamp is fixed here. A later backend switch reads this book and
-  does not load it again.
+  does not load it again. `Muro.Load.file/1` checks the book in this
+  process, so the family and temporal lines are still in
+  `Muro.Check.temporal_lines/0`. They are stored with the book. The
+  LiveView that draws the page is another process, and it reads this
+  copy.
   """
   def open(path) when is_binary(path) do
     path = Path.expand(path)
@@ -18,16 +22,19 @@ defmodule MuroVisor.Book do
 
       true ->
         case Muro.Load.file(path) do
-          {:ok, book} -> remember(book, path)
+          {:ok, book} -> remember(book, path, Muro.Check.temporal_lines())
           {:error, msg} -> remember_error(msg)
         end
     end
   end
 
   @doc false
-  def remember(book, path) when is_list(book) and is_binary(path) do
+  def remember(book, path, lines \\ [])
+      when is_list(book) and is_binary(path) and is_list(lines) do
     stamp = System.unique_integer([:positive])
-    :persistent_term.put(@key, %{book: book, path: path, stamp: stamp})
+
+    :persistent_term.put(@key, %{book: book, path: path, stamp: stamp, lines: lines})
+
     {:ok, stamp}
   end
 

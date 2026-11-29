@@ -693,6 +693,164 @@ defmodule Muro.Family.Step do
     end)
   end
 
+  @doc """
+  Fold one recorded run into one row per key.
+
+  `kinds` is the constructor order of the row. Each kind is `absent`,
+  `held`, `open`, `resolved`, or `withdrawn`. A held kind carries
+  `waiting_on/3` for each live held id, sorted by id: `%{id, kinds, ids}`,
+  or `%{id, error}` when that call refuses. `waiting` is `nil` on every
+  other status.
+
+  A live held row wins over an open row of the same kind. A live
+  resolved row, a kind fact, or an arrival whose index has left and was
+  not withdrawn is `resolved`. A kind fact is one resolved instance, so
+  it wins over a later withdrawn sibling. An id this fold saw withdrawn
+  is `withdrawn`. `drop` forgets that key's arrivals and withdrawals,
+  and the row stays, every kind `absent`.
+
+  The fold is `replay/3` on one event at a time. It logs each arrival
+  and each withdrawal, because a family without `may revert` drops the
+  kind when the index leaves, and records a withdrawal only when the
+  mark is set. `{:error, %{step: i, reason: reason, rows: rows}}` stops
+  at the event `replay/3` refused. `i` is that event's index in `trace`.
+  `rows` is the picture before the event. An event that is not a family
+  step (`arrive`, `resolved`, `withdraw`, `revert`, `rerun`, `meet`,
+  `skip`, `drop`, `skip_below`) is `%{reason: {:step, event}}` and is
+  not applied. This is the family relation. It does not call a
+  generated dispatcher, and a session step `{party, id, action}` is
+  `{:step, event}`.
+  """
+  def picture(rules, kinds, trace) when is_map(rules) and is_list(kinds) and is_list(trace) do
+    fold_picture(trace, rules, kinds, empty(), blank_picture(), 0)
+  end
+
+  defp blank_picture, do: %{order: [], born: %{}, withdrawn: MapSet.new()}
+
+  defp fold_picture([], rules, kinds, state, mem, _i) do
+    {:ok, classify(state, rules, kinds, mem)}
+  end
+
+  defp fold_picture([act | rest], rules, kinds, state, mem, i) do
+    if picture_step?(act) do
+      case replay(rules, [act], state) do
+        {:ok, next} ->
+          fold_picture(rest, rules, kinds, next, note_picture(mem, act, state, next), i + 1)
+
+        {:error, {_at, reason}} ->
+          {:error, %{step: i, reason: reason, rows: classify(state, rules, kinds, mem)}}
+      end
+    else
+      {:error, %{step: i, reason: {:step, act}, rows: classify(state, rules, kinds, mem)}}
+    end
+  end
+
+  defp picture_step?({:arrive, _, _, _}), do: true
+  defp picture_step?({:resolved, _}), do: true
+  defp picture_step?({:withdraw, _}), do: true
+  defp picture_step?({:revert, _}), do: true
+  defp picture_step?({:rerun, _}), do: true
+  defp picture_step?({:meet, _}), do: true
+  defp picture_step?({:skip, _, _}), do: true
+  defp picture_step?({:drop, _}), do: true
+  defp picture_step?({:skip_below, _}), do: true
+  defp picture_step?(_other), do: false
+
+  defp note_picture(mem, {:arrive, key, kind, index}, before, next) do
+    id = before.next
+
+    born =
+      case Enum.find(live_rows(next), &(&1.id == id and &1.key == key and &1.kind == kind)) do
+        nil -> mem.born
+        _row -> Map.put(mem.born, id, %{key: key, kind: kind, index: index})
+      end
+
+    touch_key(%{mem | born: born}, key)
+  end
+
+  defp note_picture(mem, {:withdraw, id}, _before, _next) do
+    %{mem | withdrawn: MapSet.put(mem.withdrawn, id)}
+  end
+
+  defp note_picture(mem, {:drop, key}, _before, _next) do
+    withdrawn =
+      MapSet.filter(mem.withdrawn, fn id ->
+        not match?(%{key: ^key}, Map.get(mem.born, id))
+      end)
+
+    born = Map.reject(mem.born, fn {_id, row} -> row.key == key end)
+    touch_key(%{mem | born: born, withdrawn: withdrawn}, key)
+  end
+
+  defp note_picture(mem, {:skip, key, _index}, _before, _next), do: touch_key(mem, key)
+  defp note_picture(mem, _act, _before, _next), do: mem
+
+  defp touch_key(mem, key) do
+    if key in mem.order, do: mem, else: %{mem | order: mem.order ++ [key]}
+  end
+
+  defp classify(state, rules, kinds, mem) do
+    Enum.map(mem.order, fn key ->
+      %{key: key, kinds: Enum.map(kinds, &kind_cell(state, rules, key, &1, mem))}
+    end)
+  end
+
+  defp kind_cell(state, rules, key, kind, mem) do
+    rows = Enum.filter(live_rows(state), &(&1.key == key and &1.kind == kind))
+
+    cond do
+      Enum.any?(rows, &(&1.phase == :held)) ->
+        %{name: kind, status: :held, waiting: waiting_cells(state, rules, rows)}
+
+      Enum.any?(rows, &(&1.phase == :open)) ->
+        %{name: kind, status: :open, waiting: nil}
+
+      resolved_kind?(rows, state, key, kind, mem) ->
+        %{name: kind, status: :resolved, waiting: nil}
+
+      withdrawn_kind?(key, kind, mem) ->
+        %{name: kind, status: :withdrawn, waiting: nil}
+
+      true ->
+        %{name: kind, status: :absent, waiting: nil}
+    end
+  end
+
+  defp resolved_kind?(rows, state, key, kind, mem) do
+    Enum.any?(rows, &(&1.phase == :resolved)) or Map.has_key?(kind_facts(state, key), kind) or
+      left_arrival?(state, key, kind, mem)
+  end
+
+  defp left_arrival?(state, key, kind, mem) do
+    Enum.any?(mem.born, fn {id, born} ->
+      born.key == key and born.kind == kind and not MapSet.member?(mem.withdrawn, id) and
+        not live_id?(state, id)
+    end)
+  end
+
+  defp withdrawn_kind?(key, kind, mem) do
+    Enum.any?(mem.born, fn {id, born} ->
+      born.key == key and born.kind == kind and MapSet.member?(mem.withdrawn, id)
+    end)
+  end
+
+  defp live_id?(state, id), do: Enum.any?(live_rows(state), &(&1.id == id))
+
+  defp live_rows(%{rows: rows}) when is_list(rows), do: rows
+  defp live_rows(_state), do: []
+
+  defp waiting_cells(state, rules, rows) do
+    rows
+    |> Enum.filter(&(&1.phase == :held))
+    |> Enum.map(fn row ->
+      case waiting_on(state, row.id, rules) do
+        {:ok, %{kinds: kinds, ids: ids}} -> %{id: row.id, kinds: kinds, ids: ids}
+        {:error, reason} -> %{id: row.id, error: reason}
+      end
+    end)
+    |> Enum.sort_by(& &1.id)
+  end
+
   defp family_act(state, {:arrive, key, kind, index}, rules) do
     case arrive(state, key, kind, index, rules) do
       {:ok, _phase, _id, state} -> {:ok, state}

@@ -1550,9 +1550,12 @@ defmodule Muro.Parser do
     end
   end
 
+  # `loc` is the constructor token. The explorer opens the rule from it.
+  # A named kind keeps its own token in `at`.
   defp parse_family_rule_ctor(s) do
     case ident(s) do
       {:ok, ctor, rest} ->
+        loc = here(s)
         rest = skip(rest)
 
         cond do
@@ -1560,14 +1563,14 @@ defmodule Muro.Parser do
             rest = rest |> after_kw("never") |> skip()
 
             if word_kw?(rest, "held") do
-              {:ok, %{ctor: ctor, hold: :never}, after_kw(rest, "held")}
+              {:ok, %{ctor: ctor, hold: :never, loc: loc}, after_kw(rest, "held")}
             else
               {:error, err(rest, hold_rule())}
             end
 
           word_kw?(rest, "held") ->
             case hold_body(skip(after_kw(rest, "held"))) do
-              {:ok, fields, rest} -> {:ok, Map.merge(%{ctor: ctor}, fields), rest}
+              {:ok, fields, rest} -> {:ok, Map.merge(%{ctor: ctor, loc: loc}, fields), rest}
               {:error, _} = err -> err
             end
 

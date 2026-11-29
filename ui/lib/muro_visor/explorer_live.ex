@@ -21,6 +21,8 @@ defmodule MuroVisor.ExplorerLive do
           )
           |> assign(:env, MuroVisor.EnvGraph.build(open.book))
           |> assign(:catalog, MuroVisor.Meetings.catalog(open.book, graph, open.path))
+          |> assign(:lines, Map.get(open, :lines, []))
+          |> assign(:families, MuroVisor.FamilyView.catalog(open.book))
           |> assign(:backend, :otp)
           |> assign(:outline, MuroVisor.Outline.render(open.book, open.path, :otp))
           |> assign(:detail, MuroVisor.Detail.empty())
@@ -38,6 +40,8 @@ defmodule MuroVisor.ExplorerLive do
             picture: empty |> MuroVisor.Draw.layout() |> MuroVisor.Grades.paint([]),
             env: MuroVisor.EnvGraph.build(nil),
             catalog: MuroVisor.Meetings.catalog(nil, empty),
+            lines: [],
+            families: [],
             backend: :otp,
             outline: "",
             detail: MuroVisor.Detail.empty(),
@@ -55,7 +59,12 @@ defmodule MuroVisor.ExplorerLive do
        round: 1,
        trace: nil,
        trace_error: nil,
-       trace_path: nil
+       trace_path: nil,
+       family_name: nil,
+       family_view: nil,
+       family_missing: false,
+       family_choreography: false,
+       family_line: nil
      )}
   end
 
@@ -71,19 +80,40 @@ defmodule MuroVisor.ExplorerLive do
     {screen, missing} =
       if screen == :meet and is_nil(focus), do: {:picker, true}, else: {screen, false}
 
-    {trace, trace_error, trace_path} = load_trace(params["trace"])
+    {trace, trace_error, trace_path} = load_trace(screen, params["trace"])
 
-    {:noreply,
-     assign(socket,
-       screen: screen,
-       focus: focus,
-       missing: missing,
-       grades_on: screen == :all and params["grades"] == "on",
-       round: parse_round(params["round"]),
-       trace: trace,
-       trace_error: trace_error,
-       trace_path: trace_path
-     )}
+    {family_view, family_missing, family_choreography, family_line} =
+      family_screen(screen, name, socket.assigns)
+
+    entered_family =
+      screen == :family and
+        (socket.assigns.screen != :family or socket.assigns.family_name != name)
+
+    socket =
+      assign(socket,
+        screen: screen,
+        focus: focus,
+        missing: missing,
+        grades_on: screen == :all and params["grades"] == "on",
+        round: parse_round(params["round"]),
+        trace: trace,
+        trace_error: trace_error,
+        trace_path: trace_path,
+        family_name: if(screen == :family, do: name),
+        family_view: family_view,
+        family_missing: family_missing,
+        family_choreography: family_choreography,
+        family_line: family_line
+      )
+
+    socket =
+      if entered_family do
+        assign(socket, detail: MuroVisor.Detail.empty(), selected: nil)
+      else
+        socket
+      end
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -100,7 +130,13 @@ defmodule MuroVisor.ExplorerLive do
 
   def handle_event("select", %{"id" => id} = params, socket) do
     if activate?(params) do
-      detail = MuroVisor.Detail.lookup(socket.assigns.graph, socket.assigns.book, id)
+      detail =
+        if socket.assigns.screen == :family do
+          MuroVisor.FamilyView.detail(socket.assigns.book, socket.assigns.family_view, id)
+        else
+          MuroVisor.Detail.lookup(socket.assigns.graph, socket.assigns.book, id)
+        end
+
       {:noreply, assign(socket, detail: detail, selected: id)}
     else
       {:noreply, socket}
@@ -142,6 +178,7 @@ defmodule MuroVisor.ExplorerLive do
       <div :if={@screen == :all} class="graph-pane">
         <nav class="views">
           <.link id="view-meetings" patch="/">Meetings</.link>
+          <MuroVisor.Nav.families families={@families} />
           <.link id="view-all" class="current" patch={all_href(@grades_on)}>All definitions</.link>
           <.link id="view-synth" patch="/?view=synth">Synthesis</.link>
         </nav>
@@ -351,14 +388,30 @@ defmodule MuroVisor.ExplorerLive do
       <MuroVisor.SynthView.panel
         :if={@screen == :synth}
         env={@env}
+        families={@families}
         trace={@trace}
         trace_error={@trace_error}
         trace_path={@trace_path}
         round={@round}
       />
+      <MuroVisor.FamilyView.panel
+        :if={@screen == :family}
+        book={@book}
+        families={@families}
+        name={@family_name}
+        view={@family_view}
+        missing={@family_missing}
+        choreography={@family_choreography}
+        line={@family_line}
+        events={@trace}
+        trace_error={@trace_error}
+        trace_path={@trace_path}
+        selected={@selected}
+      />
       <div :if={@screen in [:picker, :meet]} class="graph-pane meeting-pane">
         <nav class="views">
           <.link id="view-meetings" class="current" patch="/">Meetings</.link>
+          <MuroVisor.Nav.families families={@families} />
           <.link id="view-all" patch="/?view=all">All definitions</.link>
           <.link id="view-synth" patch="/?view=synth">Synthesis</.link>
         </nav>
@@ -401,6 +454,18 @@ defmodule MuroVisor.ExplorerLive do
                 <span class="evidence">{MuroVisor.Code.inline(meet.evidence)}</span>
               </.link>
             </div>
+          </section>
+          <section :if={@families != []} id="family-picker">
+            <h2>Families</h2>
+            <.link
+              :for={fam <- @families}
+              id={"family-#{fam.dom}"}
+              patch={fam.href}
+              data-family={fam.name}
+            >
+              <span class="name">{fam.name}</span>
+              <span class="line">{fam.line}</span>
+            </.link>
           </section>
         </div>
       </div>
@@ -487,10 +552,30 @@ defmodule MuroVisor.ExplorerLive do
   defp backend("zig"), do: :zig
   defp backend(_other), do: nil
 
+  defp screen(%{"family" => name}) when is_binary(name) and name != "", do: {:family, name}
   defp screen(%{"meet" => name}) when is_binary(name) and name != "", do: {:meet, name}
   defp screen(%{"view" => "synth"}), do: {:synth, nil}
   defp screen(%{"view" => "all"}), do: {:all, nil}
   defp screen(_params), do: {:picker, nil}
+
+  defp family_screen(:family, name, assigns) do
+    case Enum.find(assigns.families, &(&1.name == name)) do
+      nil ->
+        {nil, true, false, nil}
+
+      %{choreography: true, line: line} ->
+        {nil, false, true, line}
+
+      fam ->
+        case Muro.Family.view(assigns.book, name, assigns.lines) do
+          {:ok, view} -> {view, false, false, view.line}
+          {:error, :choreography} -> {nil, false, true, fam.line}
+          _other -> {nil, false, false, fam.line}
+        end
+    end
+  end
+
+  defp family_screen(_screen, _name, _assigns), do: {nil, false, false, nil}
 
   defp all_href(true), do: "/?view=all&grades=on"
   defp all_href(false), do: "/?view=all"
@@ -522,16 +607,20 @@ defmodule MuroVisor.ExplorerLive do
 
   defp binder_label(%{qty: qty}), do: qty
 
-  defp load_trace(path) when is_binary(path) and path != "" do
+  defp load_trace(screen, path)
+       when screen in [:family, :synth] and is_binary(path) and path != "" do
     expanded = Path.expand(path)
 
-    case MuroVisor.SynthTrace.load(expanded) do
+    loader =
+      if screen == :family, do: &MuroVisor.FamilyTrace.load/1, else: &MuroVisor.SynthTrace.load/1
+
+    case loader.(expanded) do
       {:ok, trace} -> {trace, nil, expanded}
       {:error, msg} -> {nil, msg, expanded}
     end
   end
 
-  defp load_trace(_path), do: {nil, nil, nil}
+  defp load_trace(_screen, _path), do: {nil, nil, nil}
 
   defp parse_round(text) when is_binary(text) do
     case Integer.parse(text) do
