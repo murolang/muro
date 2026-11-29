@@ -2,7 +2,7 @@
 title: Visual explorer
 slug: explorer
 order: 24
-summary: muro_visor draws a checked book. The compiler does not start it.
+summary: muro_visor draws a checked book, including a family's hold rules and a recorded run. The compiler does not start it.
 ---
 
 # Visual explorer
@@ -12,7 +12,7 @@ summary: muro_visor draws a checked book. The compiler does not start it.
 `muro ui path.muro` prints how to install it. It does not start the explorer. Add muro_visor to a Mix project, fetch its dependencies, and open the book with the Mix task:
 
 ```
-{:muro_visor, "~> 0.3.1"}
+{:muro_visor, "~> 0.4.0"}
 mix deps.get
 mix muro.ui path.muro
 ```
@@ -29,10 +29,29 @@ All definitions, at `?view=all`, is the whole book: one node for each spec, evid
 
 `?view=all&grades=on` lays the checker's grades over that graph. A definition whose recorded quantities are erased is faded. A definition that still computes stays at full opacity. A binder with no grade is left as it was, and it is not treated as erased. The legend names runtime and erased, and names `%1` or reuse when a binder carries that quantity. The quantities are the ones `Muro.Grade` stored on the checked book. Turning the overlay off returns to `?view=all`.
 
-Synthesis, at `?view=synth`, draws the state graph of an environment. The states are the constructors of `State`. An edge is a step the book writes from one of those constructors to another. Opening the view does not run a search. A report from `mix muro.synth --json`, saved and opened with `?trace=`, shows the version-space sizes, the surviving predicate, and whether the run was certified. The carriers named in `cex` are lit on the last round. A state is ranked when that report is certified, and unsettled otherwise. A report may also carry `rounds` and `states` beside the keys the command already prints. `rounds` is a list of `{round, versions, cex}`, and each round's `cex` is the states that were counterexamples on that round. `states` is a list of `{name, status, certificate}`, and `status` is `ranked` or `unsettled`. When those keys are absent the view uses the keys the command already prints. A later search can add the two keys without renaming the others. This version does not record a counterexample on each round inside the search.
+Synthesis, at `?view=synth`, draws the state graph of an environment. The states are the constructors of `State`. An edge is a step the book writes from one of those constructors to another. Opening the view does not run a search. A report from `mix muro.synth --json`, saved and opened with `?trace=` on that view, shows the version-space sizes, the surviving predicate, and whether the run was certified. The carriers named in `cex` are lit on the last round. A state is ranked when that report is certified, and unsettled otherwise. A report may also carry `rounds` and `states` beside the keys the command already prints. `rounds` is a list of `{round, versions, cex}`, and each round's `cex` is the states that were counterexamples on that round. `states` is a list of `{name, status, certificate}`, and `status` is `ranked` or `unsettled`. When those keys are absent the view uses the keys the command already prints. A later search can add the two keys without renaming the others. This version does not record a counterexample on each round inside the search. `?trace=` on `?view=synth` is that report. `?trace=` on `?family=` is the event list below. One is not read as the other.
+
+A family is listed beside the meetings and in the same navigation. Choosing one patches `?family=` onto the URL, so `http://127.0.0.1:4017/?family=rollout` opens that family. The drawing is the hold rules. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names. `held until` is a solid stroke. `held while` is a dashed stroke. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node, and they are not edges. The page shows `may redeliver` and `may revert` when the family carries those marks, the contracts on the family, and each `temporal` whose meeting is the family. A temporal is the line the checker printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A temporal that fails is the check error, and the book does not open. The view does not draw the reachable-state graph. Selecting a node or an edge shows that rule's source, the same way a definition does.
+
+`?trace=<file>` on that page replays a recorded run. The file is a JSON array. Each event is a list, or an object with `"op"` and the same fields. `examples/keyed-release-front.json` is one:
+
+```json
+[
+  ["arrive", "site", "front", 0],
+  ["arrive", "site", "schema", 1],
+  ["arrive", "site", "worker", 2],
+  ["resolved", 0]
+]
+```
+
+`key` and `kind` are strings. `kind` is the constructor name in the book, and it is not empty. `index` and `id` are integers. A negative integer is kept, and `Muro.Family.Step` refuses it. A float is not an event. The other events are `["withdraw", id]`, `["revert", id]`, `["rerun", id]`, `["meet", id]`, `["skip", key, index]`, `["drop", key]`, and `["skip_below", index]`. An object is `{"op": "arrive", "key": "site", "kind": "front", "index": 0}` or `{"op": "resolved", "id": 0}`. The path is expanded from the working directory of `mix muro.ui`, the same way a synthesis report is.
+
+The replay is one row per key the file touched, in the order the file first touched it. Each kind of that key is absent, held, open, resolved, or withdrawn. A held kind names what it is waiting on: the kinds that still hold it, and the live ids of an arrived `until` kind. A held row of a kind is shown ahead of an open row of that same kind. A kind that has resolved at least once stays resolved when a later sibling of that kind is withdrawn. `drop` forgets that key, and every kind on the row is absent. On `examples/keyed-release.muro` the file above leaves `front` resolved, `schema` open, `worker` held and waiting on `schema`, and `cleanup` absent. A trace the step refuses shows the refusal and the zero-based step it stopped at, with the rows from before that step. The fold is `Muro.Family.Step`. The explorer does not step a dispatcher a host owns, and it does not call the generated `check_trace`.
+
+A family of a choreography is listed and shows the checker line, `family <name>: <choreography> per key`. This version draws the hold graph of a family of a meeting.
 
 Selecting a node, an edge, or a configuration shows the source file, line, and column, and the definition's source at those line numbers, with that place marked. Specs, duals, the outline, and the labels on the sequence and the definition graph are coloured by the muro lexer. A selection can be made with a click or with the keyboard. Selecting an edge also shows the refusal the checker returns when that step is moved one place earlier: the process, the protocol, and the reason. A use that is not a step says there is no refusal.
 
 The outline is split into names, signatures, layouts, and clauses, and each section can be collapsed. A backend switch redraws that outline for the same book, including while a meeting is open: the OTP GenServer (its mailbox, and the `handle_call` and `handle_info` clauses), the pure state machine, or the C, Rust, or Zig signature and closed layout, including each data type's constructor tags and fields. The switch reads the outline that emitter already builds. It does not check the book again, and it does not write code.
 
-The explorer does not emit, and it does not change the wall.
+The explorer does not emit, and it does not change the wall. A recorded run is a pure fold of the file. The page has no control that arrives, resolves, or withdraws.

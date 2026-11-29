@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+Requires muro `~> 0.22.55`. The hold graph and the recorded run are `Muro.Family.view/3` and `Muro.Family.Step.picture/3`. Those functions are new in that release.
+
+A family is listed beside the meetings. `?family=` draws its hold rules: one node per constructor of the key kind, a solid edge for each named `held until`, and a dashed edge for each named `held while`. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The page shows `may redeliver` and `may revert`, the contracts, and each temporal with the line the checker printed. It does not draw the reachable-state graph. Selecting a node or an edge shows that rule's source.
+
+`?trace=` on that page reads a JSON array of family events (`arrive`, `resolved`, `withdraw`, `revert`, `rerun`, `meet`, `skip`, `drop`, `skip_below`), as a list or as an object with `"op"`. The replay is one row per key. Each kind is absent, held, open, resolved, or withdrawn, and a held kind names what it is waiting on. A refused trace shows the refusal and the step it stopped at. The fold is `Muro.Family.Step`. The page does not step a dispatcher a host owns. `?trace=` on `?view=synth` is still a synthesis report, and the two files are not read as each other. A family of a choreography shows the checker line. This version draws the hold graph of a family of a meeting.
+
+Install it by adding `{:muro_visor, "~> 0.4.0"}` to a Mix project. A published package depends on `muro ~> 0.22.55`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+
 ## 0.3.2
 
 Requires muro `~> 0.22.0`. Emitted Elixir in that release carries a `Nat` as an integer; the explorer draws books and does not read emitted values, so nothing on the page changes.

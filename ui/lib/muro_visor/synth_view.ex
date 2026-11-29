@@ -12,6 +12,7 @@ defmodule MuroVisor.SynthView do
   @cols 4
 
   attr :env, :map, required: true
+  attr :families, :list, default: []
   attr :trace, :map, default: nil
   attr :trace_error, :string, default: nil
   attr :trace_path, :string, default: nil
@@ -38,6 +39,7 @@ defmodule MuroVisor.SynthView do
     <div class="graph-pane synth-pane">
       <nav class="views">
         <.link id="view-meetings" patch="/">Meetings</.link>
+        <MuroVisor.Nav.families families={@families} />
         <.link id="view-all" patch="/?view=all">All definitions</.link>
         <.link
           id="view-synth"

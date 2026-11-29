@@ -557,7 +557,7 @@ temporal front-before-worker : rollout :=
   forall (k : key). always ((opened k worker) implies (some_resolved k front))
 ```
 
-The book also states the same implication for `schema`, and `always ((opened k cleanup) implies (some_resolved k worker))`. `mix muro.check` prints `family rollout: slot per key of Step`, then each formula holding in 8906 reachable states, 26423 transitions. `front` and `schema` are open together in that graph. See [Temporal](temporal.md#a-keyed-family).
+The book also states the same implication for `schema`, and `always ((opened k cleanup) implies (some_resolved k worker))`. `mix muro.check` prints `family rollout: slot per key of Step`, then each formula holding in 8906 reachable states, 26423 transitions. `front` and `schema` are open together in that graph. `examples/keyed-release-front.json` is a recorded run of that family: `front`, `schema`, and `worker` arrive for the key `site`, and `front` resolves. The explorer opens it with `?family=rollout&trace=examples/keyed-release-front.json`. `worker` is held and waiting on `schema`. See [Temporal](temporal.md#a-keyed-family) and [Visual explorer](explorer.md).
 
 ## keyed-rollback.muro
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.55
+
+`Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.
+
+`Muro.Family.Step.picture/3` folds a trace with `replay/3`, one event at a time, and classifies each kind as absent, held, open, resolved, or withdrawn. A held kind carries `waiting_on/3`. A refusal is the zero-based index of the event and the rows from before it. An event that is not a family step is refused and is not applied. `Muro.Family.trace_picture/3` casts a constructor name from the book onto the atom `Muro.Family.Step` uses and spells the rows back as the names in the book. A kind that is not a rule stays the string the trace wrote. `muro_visor` 0.4.0 draws this graph at `?family=` and lays a recorded run over it at `?trace=`. That package requires muro `~> 0.22.55` because of these functions.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: nodes, edge kinds, marks, source lines, contracts, temporal lines, a choreography family, an unknown family, the five row statuses, `waiting_on`, a refused step, and `trace_picture/3`.
+- `examples/keyed-release-front.json`: `front`, `schema`, and `worker` arrive for `site`, and `front` resolves. `worker` stays held and waiting on `schema`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.55.
+
+### Manual
+
+- Visual explorer, Sessions, Examples, the index, and llms.txt: the family view, the trace file, and the rows.
+
+### Package
+
+- Version 0.22.55.
+
 ## 0.22.54
 
 A byte fold that counts a run of octets in a fixed class, and stops at the first octet outside it, is no longer a closure call per octet. On Elixir it is `:binary.match` on the complement. The octet list is a module attribute. The compiled pattern is cached in `:persistent_term` on the first call, and later calls read that pattern. No complement means `byte_size`. A hit is the index of the first complement octet with the stop bit set, and a miss is the length. On C the same fold is a 256-entry table, 1 for an octet in the class and 0 for the complement. The loop stops at the first 0. The whole slice in class stores the length. A complement octet stores that index with the stop bit set.
