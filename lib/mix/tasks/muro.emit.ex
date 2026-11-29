@@ -87,10 +87,11 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend go` writes `<name>.go` next to the file and prints that
   path. The file is one package for the sessions, the choreography
-  monitors, and the keyed families. `--package` sets the package
-  clause. Absent, the name comes from the book stem. A book with no
-  session and no choreography is refused. The file imports only the
-  standard library. `go test` runs it. The proof stops at the image.
+  monitors, the keyed families, and the run functions. `--package`
+  sets the package clause. Absent, the name comes from the book stem.
+  A book with no session, no choreography, and no run is refused.
+  The file imports only the standard library. `go test` runs it.
+  The proof stops at the image.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run.

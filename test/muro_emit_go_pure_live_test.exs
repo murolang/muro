@@ -1,0 +1,628 @@
+defmodule Muro.EmitGoPureLiveTest do
+  use ExUnit.Case, async: false
+
+  @moduletag timeout: 300_000
+
+  # Resolved when this file is compiled. Skipped when `go` is not on
+  # PATH, including in CI. Adding Go to a runner is a workflow change.
+  @go System.find_executable("go")
+
+  @go_line (case @go do
+              exe when is_binary(exe) ->
+                try do
+                  task =
+                    Task.async(fn -> System.cmd(exe, ["version"], stderr_to_stdout: true) end)
+
+                  case Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill) do
+                    {:ok, {out, 0}} ->
+                      if String.contains?(out, "go version"), do: out, else: ""
+
+                    _ ->
+                      ""
+                  end
+                rescue
+                  _ -> ""
+                end
+
+              _ ->
+                ""
+            end)
+
+  @have_go @go_line != ""
+  @go_skip if(@have_go, do: false, else: "go is not available")
+  @have_race System.find_executable("gcc") != nil or System.find_executable("cc") != nil
+
+  @go_mod (case Regex.run(~r/go(\d+\.\d+)/, @go_line) do
+             [_, ver] -> "go #{ver}"
+             _ -> "go 1.22"
+           end)
+
+  @cache Path.join(System.tmp_dir!(), "muro-go-live-cache")
+  @gopath Path.join(System.tmp_dir!(), "muro-go-live-gopath")
+
+  @moduletag skip: @go_skip
+
+  test "half, tree, either, pair, and an internal run agree with the evaluator" do
+    agree(
+      "examples/half_ok.muro",
+      [
+        {"Half(big.NewInt(0))", "half", [{:nat, 0}]},
+        {"Half(big.NewInt(1))", "half", [{:nat, 1}]},
+        {"Half(big.NewInt(4))", "half", [{:nat, 4}]},
+        {"Plus(big.NewInt(2), big.NewInt(3))", "plus", [{:nat, 2}, {:nat, 3}]}
+      ],
+      """
+      if _, err := Half(nil); err == nil || !errors.Is(err, ErrRun) {
+      \tt.Fatalf("nil nat: %v", err)
+      }
+      if _, err := Half(big.NewInt(-1)); err == nil || !errors.Is(err, ErrRun) {
+      \tt.Fatalf("negative: %v", err)
+      }
+      """
+    )
+
+    leaf = {:con, "Tree", "leaf", []}
+    node = {:con, "Tree", "node", [leaf, {:con, "Tree", "node", [leaf, leaf]}]}
+
+    agree(
+      "examples/tree.muro",
+      [
+        {"Size(Node(Leaf(), Node(Leaf(), Leaf())))", "size", [node]},
+        {"func() (MuroNat, error) { t2, err := T2(); if err != nil { return nil, err }; return Size(t2) }()",
+         "size", [node]}
+      ],
+      """
+      if _, err := Size(nil); err == nil || !errors.Is(err, ErrRun) {
+      \tt.Fatalf("nil tree: %v", err)
+      }
+      """
+    )
+
+    agree("examples/either_run.muro", [
+      {"FromLeft(Left[MuroNat, MuroUnit](big.NewInt(3)))", "fromLeft",
+       [{:con, "Either", "left", [{:nat, 3}]}]},
+      {"FromLeft(Right[MuroNat, MuroUnit](MuroUnit{}))", "fromLeft",
+       [{:con, "Either", "right", [:tt]}]}
+    ])
+
+    agree("examples/pair.muro", [
+      {"AddPair(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(1), Snd: big.NewInt(2)})", "addPair",
+       [{:pair, {:nat, 1}, {:nat, 2}}]},
+      {"Swap(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(1), Snd: big.NewInt(2)})", "swap",
+       [{:pair, {:nat, 1}, {:nat, 2}}]},
+      {"Three()", "three", []}
+    ])
+
+    agree("examples/internal_ok.muro", [
+      {"Inc(big.NewInt(4))", "inc", [{:nat, 4}]}
+    ])
+  end
+
+  test "words, bytes, strings, and slice folds agree with the evaluator" do
+    agree("examples/word_match.muro", [
+      {"Pick(true)", "pick", [true]},
+      {"Pick(false)", "pick", [false]},
+      {"Unwrap(MuroOpt[uint64]{Ok: true, Val: 9})", "unwrap", [{:some, {:word, :u64, 9}}]},
+      {"Unwrap(MuroOpt[uint64]{})", "unwrap", [:none]},
+      {"EqByte(1, 1)", "eqByte", [{:word, :u8, 1}, {:word, :u8, 1}]},
+      {"EqByte(1, 2)", "eqByte", [{:word, :u8, 1}, {:word, :u8, 2}]},
+      {"HeadByte(nil)", "headByte", [{:bytes, ""}]},
+      {"HeadByte([]byte{'a', 'b'})", "headByte", [{:bytes, "ab"}]},
+      {"EqBytes([]byte{'a'}, []byte{'a'})", "eqBytes", [{:bytes, "a"}, {:bytes, "a"}]},
+      {"EqView([]byte{'a'})", "eqView", [{:bytes, "a"}]},
+      {"EqView([]byte{'b'})", "eqView", [{:bytes, "b"}]},
+      {"DropCR([]byte{'a', 'b'}, Empty())", "dropCR",
+       [{:bytes, "ab"}, {:con, "Flag", "empty", []}]},
+      {"DropCR([]byte{'a', 'b'}, Kept())", "dropCR",
+       [{:bytes, "ab"}, {:con, "Flag", "kept", []}]},
+      {"OneField(Rec_2(big.NewInt(3), big.NewInt(4)))", "oneField",
+       [{:con, "Rec", "rec", [{:nat, 3}, {:nat, 4}]}]},
+      {"Ignore(big.NewInt(4))", "ignore", [{:nat, 4}]},
+      {"SeeOk(Ok())", "seeOk", [{:con, "Status", "ok", []}]}
+    ])
+
+    agree("examples/word_kind.muro", [
+      {"NestedOne()", "nestedOne", []},
+      {"Mask()", "mask", []},
+      {"Masked(255)", "masked", [{:word, :u64, 255}]},
+      {"Nested([]byte{'a', 'b'}, []byte{})", "nested", [{:bytes, "ab"}, {:bytes, ""}]}
+    ])
+
+    agree("examples/bytes.muro", [
+      {"Hello()", "hello", []},
+      {"Ff()", "ff", []},
+      {"Nul()", "nul", []},
+      {"Parts()", "parts", []},
+      {"FromStr()", "from_str", []},
+      {"NHello()", "n_hello", []},
+      {"NAccent()", "n_accent", []},
+      {"Yes()", "yes", []},
+      {"No()", "no", []},
+      {"Mid()", "mid", []},
+      {"Past()", "past", []},
+      {"Over()", "over", []},
+      {"At0()", "at0", []},
+      {"At1()", "at1", []},
+      {"Miss()", "miss", []},
+      {"Method()", "method", []},
+      {"Whole()", "whole", []},
+      {"Path()", "path", []},
+      {"NoPath()", "no_path", []},
+      {"Sum2()", "sum2", []}
+    ])
+
+    agree("examples/string.muro", [
+      {"Hello()", "hello", []},
+      {"Wave()", "wave", []},
+      {"Accent()", "accent", []},
+      {"Empty()", "empty", []},
+      {"EmptyN()", "empty_n", []},
+      {"Parts()", "parts", []},
+      {"Nl()", "nl", []},
+      {"Quoted()", "quoted", []},
+      {"Slash()", "slash", []},
+      {"Nul()", "nul", []},
+      {"N()", "n", []},
+      {"Two()", "two", []},
+      {"WaveN()", "wave_n", []},
+      {"NulN()", "nul_n", []},
+      {"Yes()", "yes", []},
+      {"No()", "no", []},
+      {"Id(\"ab\")", "id", [{:str, "ab"}]},
+      {"Twice(\"ab\")", "twice", [{:str, "ab"}]},
+      {"Tag()", "tag", []}
+    ])
+
+    agree("examples/bytes-uncons.muro", [
+      {"One()", "one", []}
+    ])
+
+    scan = fn bin, go, muro ->
+      bytes = go_bytes(bin)
+
+      {"func() (#{go}, error) { st, err := Scan(#{bytes}); if err != nil { return #{zero_go(go)}, err }; return #{muro}(st) }()",
+       muro_name(muro), [eval_scan(bin)]}
+    end
+
+    agree("examples/unboxed.muro", [
+      scan.("abcd", "uint64", "NOf"),
+      scan.("abcd", "uint64", "MarksOf"),
+      scan.("abcd", "[]byte", "ViewOf"),
+      scan.("ab\ncd", "uint64", "NOf"),
+      scan.("ab\ncd", "uint64", "MarksOf"),
+      scan.("ab\ncd", "[]byte", "ViewOf"),
+      {"Bump(3)", "bump", [{:word, :u64, 3}]}
+    ])
+  end
+
+  test "FNV, a large nat, and checked I64 agree with the evaluator" do
+    agree("examples/fnv.muro", [
+      {"Bit(big.NewInt(0))", "bit", [{:nat, 0}]},
+      {"Bit(big.NewInt(31))", "bit", [{:nat, 31}]},
+      {"Bit(big.NewInt(32))", "bit", [{:nat, 32}]},
+      {"HashEmpty()", "hashEmpty", []},
+      {"HashA()", "hashA", []}
+    ])
+
+    agree("examples/fnv_slice.muro", [
+      {"HashEmpty()", "hashEmpty", []},
+      {"HashA()", "hashA", []},
+      {"Hash([]byte{'a', 'b'})", "hash", [{:bytes, "ab"}]}
+    ])
+
+    agree_text("wide.muro", wide_book(), [
+      {"Big()", "big", []},
+      {"Add(3, 4)", "add", [{:word, :i64, 3}, {:word, :i64, 4}]},
+      {"Sub(0, 1)", "sub", [{:word, :i64, 0}, {:word, :i64, 1}]},
+      {"Quot(6, 2)", "quot", [{:word, :i64, 6}, {:word, :i64, 2}]},
+      {"Quot(1, 0)", "quot", [{:word, :i64, 1}, {:word, :i64, 0}]},
+      {"Quot(mustI64(t, Minw), mustI64(t, Neg1))", "quot",
+       [eval_call_text("minw"), eval_call_text("neg1")]},
+      {"Sh(1, big.NewInt(3))", "sh", [{:word, :u32, 1}, {:nat, 3}]},
+      {"Sh(1, big.NewInt(32))", "sh", [{:word, :u32, 1}, {:nat, 32}]},
+      {"Shr(8, big.NewInt(1))", "shr", [{:word, :i64, 8}, {:nat, 1}]},
+      {"Shr(mustI64(t, Neg1), big.NewInt(80))", "shr", [eval_call_text("neg1"), {:nat, 80}]},
+      {"Sat()", "sat", []},
+      {"Fit(200, 100)", "fit", [{:word, :u8, 200}, {:word, :u8, 100}]},
+      {"Fit(2, 3)", "fit", [{:word, :u8, 2}, {:word, :u8, 3}]}
+    ])
+  end
+
+  test "a session and a run compile as one package" do
+    agree_text(
+      "both.muro",
+      """
+      session ping := recv Nat end
+
+      def half : run Π (n : Nat) → Nat :=
+        λ (n : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => 0
+            | suc n1 =>
+              match n1 motive (λ _ → Nat)
+                | 0 => 0
+                | suc p => suc(half p)
+      """,
+      [
+        {"Half(big.NewInt(4))", "half", [{:nat, 4}]}
+      ],
+      """
+      _ = NewPing()
+      """
+    )
+  end
+
+  test "a nil or negative nat nested in data, a pair, an opt, or a list is RunError" do
+    agree_text(
+      "nested.muro",
+      nested_book(),
+      [
+        {"Bump(Hold(big.NewInt(3)))", "bump", [{:con, "Wrap", "hold", [{:nat, 3}]}]},
+        {"SumPair(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(2), Snd: big.NewInt(9)})", "sumPair",
+         [{:pair, {:nat, 2}, {:nat, 9}}]},
+        {"FromSome(MuroOpt[MuroNat]{Ok: true, Val: big.NewInt(4)})", "fromSome",
+         [{:some, {:nat, 4}}]},
+        {"FromSome(MuroOpt[MuroNat]{})", "fromSome", [:none]},
+        {"Second(End())", "second", [{:con, "Chain", "end", []}]},
+        {"Second(Link(big.NewInt(1), End()))", "second",
+         [{:con, "Chain", "link", [{:nat, 1}, {:con, "Chain", "end", []}]}]},
+        {"Second(Link(big.NewInt(1), Link(big.NewInt(4), End())))", "second",
+         [
+           {:con, "Chain", "link",
+            [{:nat, 1}, {:con, "Chain", "link", [{:nat, 4}, {:con, "Chain", "end", []}]}]}
+         ]}
+      ],
+      """
+      natErr := func(err error) {
+      \tif err == nil || !errors.Is(err, ErrRun) {
+      \t\tt.Fatalf("want run error, got %v", err)
+      \t}
+      \tre, ok := err.(*RunError)
+      \tif !ok || re.Reason != "nat" {
+      \t\tt.Fatalf("reason %v", err)
+      \t}
+      }
+      _, err := Bump(nil)
+      if err == nil || !errors.Is(err, ErrRun) {
+      \tt.Fatalf("nil wrap: %v", err)
+      }
+      if re, ok := err.(*RunError); !ok || re.Reason != "tag" {
+      \tt.Fatalf("nil wrap reason: %v", err)
+      }
+      _, err = Bump(Hold(nil))
+      natErr(err)
+      _, err = Bump(Hold(big.NewInt(-1)))
+      natErr(err)
+      _, err = SumPair(MuroPair[MuroNat, MuroNat]{Fst: nil, Snd: big.NewInt(1)})
+      natErr(err)
+      _, err = SumPair(MuroPair[MuroNat, MuroNat]{Fst: big.NewInt(1), Snd: big.NewInt(-1)})
+      natErr(err)
+      _, err = FromSome(MuroOpt[MuroNat]{Ok: true, Val: nil})
+      natErr(err)
+      _, err = FromSome(MuroOpt[MuroNat]{Ok: true, Val: big.NewInt(-1)})
+      natErr(err)
+      _, err = Second(Link(nil, End()))
+      natErr(err)
+      _, err = Second(Link(big.NewInt(1), Link(nil, End())))
+      natErr(err)
+      _, err = Second(Link(big.NewInt(1), Link(big.NewInt(-1), End())))
+      natErr(err)
+      """
+    )
+  end
+
+  defp nested_book do
+    """
+    data Wrap : Type where
+      hold : Nat → Wrap
+
+    data Chain : Type where
+      end : Chain
+      link : Nat → Chain → Chain
+
+    def bump : run Π (b : Wrap) → Nat :=
+      λ (b : Wrap) →
+        match b motive (λ _ → Nat)
+          | hold n => suc n
+
+    def sumPair : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in suc a
+
+    def fromSome : run Π (o : Opt Nat) → Nat :=
+      λ (o : Opt Nat) →
+        match o motive (λ _ → Nat)
+          | wsome n => suc n
+          | wnone => 0
+
+    def second : run Π (xs : Chain) → Nat :=
+      λ (xs : Chain) →
+        match xs motive (λ _ → Nat)
+          | end => 0
+          | link _ ys =>
+              (match ys motive (λ _ → Nat)
+                | end => 0
+                | link n _ => suc n)
+    """
+  end
+
+  defp muro_name("NOf"), do: "nOf"
+  defp muro_name("MarksOf"), do: "marksOf"
+  defp muro_name("ViewOf"), do: "viewOf"
+
+  defp zero_go("uint64"), do: "0"
+  defp zero_go("[]byte"), do: "nil"
+
+  defp eval_scan(bin) do
+    # Placeholder replaced once the book is open. The unboxed cases call
+    # this only as a marker; agree/3 evaluates "scan" itself when the
+    # argument is this tuple.
+    {:scan, bin}
+  end
+
+  defp eval_call_text(name), do: {:call, name}
+
+  defp wide_book do
+    """
+    def big : run Nat := 9223372036854775808
+
+    def add : run Π (x : I64) → Π (y : I64) → I64 :=
+      λ (x : I64) → λ (y : I64) → addi x y
+
+    def sub : run Π (x : I64) → Π (y : I64) → I64 :=
+      λ (x : I64) → λ (y : I64) → subi x y
+
+    def quot : run Π (x : I64) → Π (y : I64) → Opt I64 :=
+      λ (x : I64) → λ (y : I64) → divi x y
+
+    def sh : run Π (x : U32) → Π (k : Nat) → U32 :=
+      λ (x : U32) → λ (k : Nat) → shli x k
+
+    def shr : run Π (x : I64) → Π (k : Nat) → I64 :=
+      λ (x : I64) → λ (k : Nat) → shri x k
+
+    def sat : run U8 := shli (toU8 1) 8
+
+    def fit : run Π (x : U8) → Π (y : U8) → Opt U8 :=
+      λ (x : U8) → λ (y : U8) → mulc x y
+
+    def minw : run I64 := toI64 9223372036854775808
+
+    def neg1 : run I64 := subi (toI64 0) (toI64 1)
+    """
+  end
+
+  defp agree(path, rows, extra \\ "") do
+    {src, funs} = open_path!(path)
+    go_check(src, rows_test(funs, rows, extra))
+  end
+
+  defp agree_text(name, text, rows, extra \\ "") do
+    {src, funs} = open_text!(name, text)
+    go_check(src, rows_test(funs, rows, extra))
+  end
+
+  defp rows_test(funs, rows, extra) do
+    body =
+      Enum.map_join(rows, "\n", fn {call, name, args} ->
+        value = eval!(funs, name, resolve(funs, args))
+        block(call, value)
+      end)
+
+    test_src(body <> "\n" <> extra)
+  end
+
+  defp resolve(funs, args) do
+    Enum.map(args, fn
+      {:scan, bin} -> eval!(funs, "scan", [{:bytes, bin}])
+      {:call, name} -> eval!(funs, name, [])
+      other -> other
+    end)
+  end
+
+  defp eval!(funs, name, args) do
+    case Muro.IR.Eval.call(funs, name, args) do
+      {:ok, value} -> value
+      {:error, reason} -> flunk("eval #{name} #{inspect(args)}: #{inspect(reason)}")
+    end
+  end
+
+  defp block(call, value) do
+    """
+    t.Run(#{inspect(call)}, func(t *testing.T) {
+    \tgot, err := #{call}
+    \tif err != nil {
+    \t\tt.Fatal(err)
+    \t}
+    \t#{cmp("got", value)}
+    })
+    """
+  end
+
+  defp cmp(got, {:nat, n}) when is_integer(n) and n >= 0 do
+    """
+    if #{got} == nil || #{got}.Cmp(mustNat(t, "#{n}")) != 0 {
+    \tt.Fatalf("%s", #{got})
+    }
+    """
+  end
+
+  defp cmp(got, true), do: "if #{got} != true { t.Fatalf(\"%v\", #{got}) }"
+  defp cmp(got, false), do: "if #{got} != false { t.Fatalf(\"%v\", #{got}) }"
+  defp cmp(got, :tt), do: "_ = #{got}"
+
+  defp cmp(got, {:word, :u8, n}), do: "if #{got} != uint8(#{n}) { t.Fatalf(\"%v\", #{got}) }"
+  defp cmp(got, {:word, :u32, n}), do: "if #{got} != uint32(#{n}) { t.Fatalf(\"%v\", #{got}) }"
+  defp cmp(got, {:word, :u64, n}), do: "if #{got} != uint64(#{n}) { t.Fatalf(\"%v\", #{got}) }"
+
+  defp cmp(got, {:word, :i64, n}) when is_integer(n) and n >= 0 do
+    "if uint64(#{got}) != uint64(#{n}) { t.Fatalf(\"%v\", #{got}) }"
+  end
+
+  defp cmp(got, {:str, bin}) when is_binary(bin) do
+    "if #{got} != #{Muro.Emit.Go.Session.string_lit(bin)} { t.Fatalf(\"%q\", #{got}) }"
+  end
+
+  defp cmp(got, {:bytes, bin}) when is_binary(bin) do
+    "if !bytes.Equal(#{got}, #{go_bytes(bin)}) { t.Fatalf(\"%v\", #{got}) }"
+  end
+
+  defp cmp(got, {:some, v}) do
+    """
+    if !#{got}.Ok { t.Fatal("none") }
+    #{cmp(got <> ".Val", v)}
+    """
+  end
+
+  defp cmp(got, :none), do: "if #{got}.Ok { t.Fatalf(\"some %v\", #{got}.Val) }"
+
+  defp cmp(got, {:pair, a, b}) do
+    cmp(got <> ".Fst", a) <> "\n" <> cmp(got <> ".Snd", b)
+  end
+
+  defp cmp(got, {:con, "Atom", name, []}) do
+    struct = "Atom" <> Muro.Emit.Go.camel(name)
+    "if _, ok := #{got}.(#{struct}); !ok { t.Fatalf(\"%T\", #{got}) }"
+  end
+
+  defp cmp(got, {:con, "Cell", "cell", [{:word, :u64, n}]}) do
+    """
+    cell, ok := #{got}.(CellCell)
+    if !ok || cell.N != uint64(#{n}) {
+    \tt.Fatalf("%T %v", #{got}, #{got})
+    }
+    """
+  end
+
+  defp cmp(got, {:con, "Maybe", "just", [inner]}) do
+    """
+    just, ok := #{got}.(MaybeJust[MuroPair[uint8, []byte]])
+    if !ok {
+    \tt.Fatalf("%T", #{got})
+    }
+    #{cmp("just.F0", inner)}
+    """
+  end
+
+  defp cmp(got, other), do: "t.Fatalf(\"uncompared #{inspect(other)} from %v\", #{got})"
+
+  defp go_bytes(bin) do
+    bytes = for <<b <- bin>>, do: Integer.to_string(b)
+    "[]byte{#{Enum.join(bytes, ", ")}}"
+  end
+
+  defp test_src(body) do
+    """
+    package placeholder
+
+    import (
+    \t"bytes"
+    \t"errors"
+    \t"math/big"
+    \t"testing"
+    )
+
+    func mustNat(t *testing.T, dec string) *big.Int {
+    \tn, ok := new(big.Int).SetString(dec, 10)
+    \tif !ok || n.Sign() < 0 {
+    \t\tt.Fatalf("nat %s", dec)
+    \t}
+    \treturn n
+    }
+
+    func mustI64(t *testing.T, f func() (int64, error)) int64 {
+    \tt.Helper()
+    \tv, err := f()
+    \tif err != nil {
+    \t\tt.Fatal(err)
+    \t}
+    \treturn v
+    }
+
+    func TestPure(t *testing.T) {
+    \t_ = bytes.Equal
+    \t_ = errors.New
+    \t_ = big.NewInt(0)
+    #{body}
+    }
+    """
+  end
+
+  defp open_path!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    open_book!(book, path)
+  end
+
+  defp open_text!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    open_path!(path)
+  end
+
+  defp open_book!(book, path) do
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, src} = Muro.Emit.Go.render(book, path, [])
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    {src, funs}
+  end
+
+  defp go_check(src, test) do
+    File.mkdir_p!(@cache)
+    File.mkdir_p!(@gopath)
+    dir = fresh!()
+    book = Path.join(dir, "book.go")
+    File.write!(book, src)
+    test = align_package(src, test)
+    test_path = Path.join(dir, "book_test.go")
+    File.write!(test_path, test)
+    File.write!(Path.join(dir, "go.mod"), "module muro_test\n\n#{@go_mod}\n")
+    assert {_, 0} = go_cmd(["gofmt", "-w", test_path])
+    {listed, 0} = go_cmd(["gofmt", "-l", book])
+
+    if String.trim(listed) != "" do
+      {diff, _} = go_cmd(["gofmt", "-d", book])
+      flunk(diff)
+    end
+
+    {vet, vet_code} = go_cmd(["go", "vet", "./..."], dir)
+    assert vet_code == 0, vet
+
+    if @have_race do
+      {out, code} = go_cmd(["go", "test", "-race", "-count=1", "./..."], dir)
+      assert code == 0, out
+    else
+      {out, code} = go_cmd(["go", "test", "-count=1", "./..."], dir)
+      assert code == 0, out
+    end
+  end
+
+  defp align_package(src, test) do
+    [_, pkg] = Regex.run(~r/^package ([A-Za-z0-9_]+)/m, src)
+    Regex.replace(~r/^package [A-Za-z0-9_]+/m, test, "package #{pkg}", global: false)
+  end
+
+  defp go_cmd([bin | args], dir \\ nil) do
+    env =
+      System.get_env()
+      |> Map.merge(%{
+        "GOFLAGS" => "-mod=mod",
+        "GOPROXY" => "off",
+        "GOTOOLCHAIN" => "local",
+        "GOCACHE" => @cache,
+        "GOPATH" => @gopath,
+        "GO111MODULE" => "on",
+        "CGO_ENABLED" => "1"
+      })
+      |> Enum.to_list()
+
+    opts = [env: env, stderr_to_stdout: true]
+    opts = if dir, do: Keyword.put(opts, :cd, dir), else: opts
+    System.cmd(bin, args, opts)
+  end
+
+  defp fresh! do
+    dir = Path.join(System.tmp_dir!(), "muro-go-pure-live-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+end

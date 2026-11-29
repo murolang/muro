@@ -2,14 +2,14 @@
 title: Go
 slug: go
 order: 31
-summary: Sessions, choreography monitors, and keyed-family dispatchers as one Go file. Runs, data declarations, and repr codecs are not emitted.
+summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. Repr codecs are not emitted.
 ---
 
 # Go
 
-In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, and one per-key monitor per family of a choreography. Those are the machines `--backend fsm` prints. The Go file renders the same checked plan. It does not emit `run`. A book with neither a session nor a choreography is refused with `<file> has no session to emit`.
+In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, one per-key monitor per family of a choreography, and the book's run functions and data declarations. The machines are the ones `--backend fsm` prints. The runs are the closed `run` image. A book with no session, no choreography, and no `run` is refused with `<file> has no session to emit`. A book of runs is the file on its own.
 
-The file imports only the standard library (`errors`, `fmt`, and `sort` when a family or a per-key monitor needs it). It has no `init` function and no mutable package state. A refused step returns an error. It does not panic. The first line matches `^// Code generated .* DO NOT EDIT\.$`, so `go` tools treat the file as generated.
+The file imports only the standard library. A session file imports `errors` and `fmt`, and `sort` when a family or a per-key monitor needs it. A run of `Nat` also imports `math/big`. A string length also imports `unicode/utf8`. It has no `init` function and no mutable package state. A refused step returns an error. A run returns the value and an error. It does not panic. The first line matches `^// Code generated .* DO NOT EDIT\.$`, so `go` tools treat the file as generated.
 
 ```
 mix muro.emit examples/ping.muro --backend go
@@ -22,7 +22,7 @@ mix muro.emit examples/ping.muro --backend go --package host
 
 `--package NAME` is valid only with this backend. `NAME` matches `^[a-z][a-z0-9_]*$` and is not a Go keyword or a predeclared identifier. Anything else is `go: package name`. Absent, the package is the book stem: lowercased, a character outside `[a-z0-9_]` replaced by `_`, repeats collapsed, and a leading digit or an empty stem prefixed with `p_`. A keyword or a predeclared name gains `_k`. `keyed-slots.muro` is `package keyed_slots`. `any.muro` is `package any_k`.
 
-Every package-level name the file will emit is claimed in one pass before the text is written, and the file is rendered from those spellings. A second claim of the same spelling is `Name_2`. The claim order is sessions, keyed families, choreography monitors, a family of a choreography, then the match functions. Within one of those, the type is claimed, and every other package-level spelling is derived from that claimed type. `Step` and `String` are methods.
+Every package-level name the file will emit is claimed in one pass before the text is written, and the file is rendered from those spellings. A second claim of the same spelling is `Name_2`. The claim order is sessions, keyed families, choreography monitors, a family of a choreography, then the match functions, then the run image: data types, constructor structs, constructor functions, the runs, and an atom constructor after the runs. Within one of those, the type is claimed, and every other package-level spelling is derived from that claimed type. `Step` and `String` are methods. An exported run is CamelCase. `run internal` is that spelling with an unexported `muro` prefix, so `step` is `muroStep`. `Nat`, `Unit`, `Pair`, and `Opt` in a run are `MuroNat`, `MuroUnit`, `MuroPair`, and `MuroOpt`, and the session constructors `Nat` and `Unit` stay. A run named `error`, `string`, or `unit` beside a session is `Error_2`, `String_2`, or `Unit_2`.
 
 An exported type is the source name in CamelCase, split on characters that are not letters or digits. An empty name is `X`. A name that starts with a digit is prefixed with `X`. Go keywords, predeclared identifiers, and the names this file defines (`Send`, `Recv`, `Value`, `String`, `Error`, the error types, the family phases, and the helpers) are in that set, so a session named `Send` is `Send_2` and the event type stays `Send`. A session `ping` followed by `ping-state` keeps the type `Ping` and the state type `PingState`. The later session is the type `PingState_2`, the constructor `NewPingState_2`, and the state type `PingState_2State`. A session `new-slots` in a book with the family `slots` is the type `NewSlots` and the constructor `NewNewSlots`. The family constructor is `NewSlots_2`. A constructor parameter is claimed against that set, then against earlier parameters. A character outside letters, digits, and `_` becomes `_`, so `Nat` is `Nat_2`, `string` and `nil` are `string_2` and `nil_2`, and `a-b` followed by `a_b` is `a_b` then `a_b_2`.
 
@@ -55,7 +55,7 @@ A session state and a monitor state are `uint8` as well. The session constants a
 `examples/ping.muro` begins:
 
 ```
-// Code generated by muro 0.22.58. DO NOT EDIT.
+// Code generated by muro 0.22.59. DO NOT EDIT.
 
 // Package ping is a session, choreography, and keyed-family image.
 // Callers own each value. One session, monitor, or dispatcher is not
@@ -163,7 +163,7 @@ The refusal is the whole file. Nothing is written.
 
 | Reason | When |
 | --- | --- |
-| `<file> has no session to emit` | the book declares no session and no choreography |
+| `<file> has no session to emit` | the book declares no session, no choreography, and no `run` |
 | `go: repr payload` | a session payload type has a `repr` |
 | `go: run case` | a `case` calls a `run` |
 | `go: unsupported protocol` | a session jumps to a different session |
@@ -174,16 +174,79 @@ The refusal is the whole file. Nothing is written.
 | `go: unsupported session (N)` | more than 256 session state constants |
 | `go: unsupported choreography (N)` | more than 256 monitor state constants |
 | `go: package name` | `--package` is not a legal package identifier |
+| `go: lambda in <def>` | a run still has a function as a value |
+| `go: stream in <def>` | a run is a stream, or consumes one |
+| `go: machine in <def>` | a run uses `F32`, a tensor, `addt`, or `packI` |
+| `go: erased in <def>` | a run reads an erased binder |
+| `go: opaque in <def>` | a match needs a layout the image did not record |
+| `go: unsupported in <def>` | a run the image does not lower, including a data type named `Atom` when the book also builds an atom |
 | the state machine's reason | a protocol the planner already refuses (`seen` of a talk, an unguarded `rec`, a bound that is not a numeral) |
 
 A meeting marked `may fail` is emitted when every failure arm is `finish` or `leave`. This backend does not answer `c:mayfail`.
 
-## Phase 2 is not this file
+## Pure functions and data
 
-Pure functions, data declarations, and `repr` codecs are not emitted. `Muro.IR` elaborates closed runs. It does not present data declarations or `repr` codecs as a lowering a backend can consume from `elaborate/1` alone. A Go image of `run` would be a second emitter, checked by running that image against the interpreter. This release does not add it. A book that is only `run` terms is refused with `<file> has no session to emit`.
+A `run` is a function. Spec and evidence are omitted. `run internal` is unexported. A book that also has a session puts the runs after the machines, in one file. A book that is only runs is that file alone. A data declaration with no `run` is still `<file> has no session to emit`.
+
+`Nat` is `type MuroNat = *big.Int`. The integer is non-negative and arbitrary precision, from `math/big`. A nil pointer or a negative integer is `RunError` with reason `nat`, and the argument is copied before arithmetic, so the function does not write the caller's pointer. A `Nat` nested in a data field, a pair, or an `Opt` is checked at that same boundary. Nil or negative is `RunError` with reason `nat`. `Unit` is `MuroUnit`, an empty struct. `Pair` is `MuroPair[A, B]` with `Fst` and `Snd`. `Opt` is `MuroOpt[T]` with `Ok` and `Val`. The zero `Opt` is none. It is not a pointer, so none is not nil.
+
+A data declaration is a sealed interface. The marker method is unexported, so a value from another package cannot implement it. Each constructor is a struct. Unnamed fields are `F0`, `F1`, in order. A named field keeps that name, exported. The constructor function returns the interface. A nil interface is `RunError` with reason `tag`. The interface is the same for an enumeration, an unboxed value, and a boxed declaration: a tag beside a bag of fields would admit a value no constructor built. A recursive field is the interface.
+
+`examples/tree.muro` begins:
+
+```
+// Tree is data Tree, a sealed interface (boxed value).
+type Tree interface {
+	isTree()
+}
+
+// TreeLeaf is the leaf constructor of Tree.
+type TreeLeaf struct{}
+
+func (TreeLeaf) isTree() {}
+
+// Leaf builds the leaf constructor of Tree.
+func Leaf() Tree {
+	return TreeLeaf{}
+}
+
+// TreeNode is the node constructor of Tree.
+type TreeNode struct {
+	F0 Tree
+	F1 Tree
+}
+
+func (TreeNode) isTree() {}
+
+// Node builds the node constructor of Tree.
+func Node(p0 Tree, p1 Tree) Tree {
+	return TreeNode{F0: p0, F1: p1}
+}
+```
+
+`Size` is `func Size(t Tree) (MuroNat, error)`. `nil` is `RunError`.
+
+A type parameter of a data declaration is a Go type parameter. `Either[A, B]` and `Maybe[A]` are that. A `Type` parameter of a run is `any`, so `Π (A : Type) → Π (x : A) → A` is `func Id(A any, x any) (any, error)`. An index that is a `Nat` is not a Go type parameter.
+
+`U8`, `U32`, `U64`, and `I64` are `uint8`, `uint32`, `uint64`, and `int64`. `WBool` is `bool`. Wrapping add, sub, and mul use the bit pattern. Checked add, sub, mul, div, and rem return `MuroOpt`. Division by zero is none, and so is the quotient or the remainder of the `I64` minimum and −1. `/` or `%` is not evaluated. A shift whose amount is nil, negative, or at least the width returns the saturated value and is not a host shift. `toNat` of a word is the unsigned residue, including `I64` −1.
+
+`String` is a Go `string`. A zero octet is allowed. `strLen` is the number of Unicode scalars. `Slice` and `Bytes` are `[]byte`. A sub-slice past the end is nil. A byte past the end is none. The prefix before a byte is that prefix, or the whole slice when the byte is absent. The suffix after a byte is that suffix, or nil when the byte is absent. Concatenation copies. A combined length that does not fit in an `int` is nil. A fold walks a copy of the slice, so a capture of the original buffer keeps its header. An empty match returns `RunError` with reason `empty`.
+
+Every run returns `(T, error)`. `RunError` has `Def` and `Reason`. `Unwrap` returns `ErrRun`, so `errors.Is(err, ErrRun)` holds. `Def` is the Go function name.
+
+```
+n := big.NewInt(4)
+h, err := Half(n)
+```
+
+`Half` is `examples/half_ok.muro`. `h` is 2. `Half(nil)` and `Half` of a negative integer are `ErrRun`, and they do not panic.
+
+An atom the book builds is a sealed interface `Atom`, one empty struct per atom, when the book has no data declaration of that name. A data declaration named `Atom` together with an atom is `go: unsupported in Atom`.
+
+`repr` codecs are not in this file. A session payload with a `repr` is still `go: repr payload`.
 
 ## Checks
 
-The unit tests read the text and need no `go` binary. The live tests compile the file. They replay the same traces the Elixir machines accept and refuse: illegal transitions that do not move, payload sessions, a parameterized constructor, a choreography monitor, a per-key monitor, every family rule above, and a seeded walk of forty steps. `gofmt -l` must print nothing. `go vet` must accept the package. `go test` runs the traces. When `gcc` or `cc` is on `PATH`, `go test -race` runs them again. When `go version` does not exit 0, or does not finish, the live tests skip with `go is not available`. The race half is skipped on its own when no C compiler is present, and `go test` still runs.
+The unit tests read the text and need no `go` binary. The live tests compile the file. They replay the same traces the Elixir machines accept and refuse: illegal transitions that do not move, payload sessions, a parameterized constructor, a choreography monitor, a per-key monitor, every family rule above, and a seeded walk of forty steps. The run tests call the emitted functions on the same inputs the interpreter accepts, including `Nat` past the `int64` range, words, strings, and slices. `gofmt -l` must print nothing. `go vet` must accept the package. `go test` runs the traces. When `gcc` or `cc` is on `PATH`, `go test -race` runs them again. When `go version` does not exit 0, or does not finish, the live tests skip with `go is not available`. The race half is skipped on its own when no C compiler is present, and `go test` still runs.
 
 Those live tests are not on the CI runners yet. Adding Go there is a follow-up, and it needs a workflow change. A runner without `go` skips the live tests and runs the rest.

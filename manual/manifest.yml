@@ -65,7 +65,7 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, and the keyed-family dispatchers. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. Spec and evidence are omitted from a run.
+    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. Spec and evidence are omitted from a run.
   - file: exunit.md
     slug: exunit
     title: Closed equations as tests
@@ -137,7 +137,7 @@ pages:
   - file: go.md
     slug: go
     title: Go
-    summary: Sessions, choreography monitors, and keyed-family dispatchers as one Go file. Runs, data declarations, and repr codecs are not emitted.
+    summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. Repr codecs are not emitted.
   - file: mutate.md
     slug: mutate
     title: Mutation
