@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.54
+
+A byte fold that counts a run of octets in a fixed class, and stops at the first octet outside it, is no longer a closure call per octet. On Elixir it is `:binary.match` on the complement. The octet list is a module attribute. The compiled pattern is cached in `:persistent_term` on the first call, and later calls read that pattern. No complement means `byte_size`. A hit is the index of the first complement octet with the stop bit set, and a miss is the length. On C the same fold is a 256-entry table, 1 for an octet in the class and 0 for the complement. The loop stops at the first 0. The whole slice in class stores the length. A complement octet stores that index with the stop bit set.
+
+On Elixir a string scan and a hot-octet search are tried first, so a class does not take either. On C the string scan is tried first, then the class scan, then the byte loop, and the hot-octet search is part of that byte loop. A step gated on one index stays a byte loop, on Elixir and on C. The stop bit is bit 63. A smaller power of two stays the closure, because the count can reach it and the fast path would return the length. A fold that adds one for every octet is the length, read off the step, including when the fold's early exit is bit 63. An early exit on a smaller accumulator stays the closure. Recognition probes all 256 octets at each base, probes all 256 again once the stop bit is set, and both backends lower a fold only when the same `Muro.IR.Eval` samples agree. An empty class and an empty complement are the two ends of that table, and both fall out of the loop.
+
+### Tests
+
+- `test/muro_emit_fold_fast_test.exs`: a class scan compiles the complement once, agrees with `Muro.IR.Eval`, and a 16 KiB run of the class stays under 4,000 reductions. A one-octet complement on 16 KiB stays under 1,000. The function body does not walk with `recur`. Every octet 0..255, a run longer than 256 with the complement octet at the end, an empty class, and an empty complement agree with the interpreter. A pure length whose early exit is bit 63 is `byte_size`. A fold that stops at accumulator 3 stays the closure. A stop of 256 or of 2^32 stays the closure.
+- `test/muro_emit_c_test.exs`: the same class is a 256-entry table and agrees with the book. A fold gated on `endIx == 5` stays a byte loop and is not a `[256]` table. The C image lowers a class only when `class_lower/2` does, including the empty ends, and a stop of 256 or of 2^32 stays a byte loop.
+
+### Manual
+
+- Emit: an Elixir class fold is `:binary.match` on the complement, cached in `:persistent_term`. The C image of that fold is a 256-entry table. On Elixir a string scan and a hot-octet search still come first. On C the string scan comes first, then the class scan, then the byte loop. The stop bit is bit 63. A step gated on one index stays a byte loop.
+
+### Package
+
+- Version 0.22.54.
+
 ## 0.22.53
 
 `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book. The file is one package for the session machines, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` already plans. `--package NAME` sets the package clause. Absent, the name comes from the book stem. A refused step is an error value (`IllegalTransitionError`, `FamilyError`). The file does not panic, has no `init`, and imports only the standard library. One session, monitor, or dispatcher is not safe for concurrent use: the caller synchronizes, or gives each goroutine its own value. `may redeliver` is a comment. `Revert` is always emitted, and an unmarked family returns `ErrUnmarked`. A failure arm of `finish` or `leave` is emitted. Any other failure arm is `go: failure arm continues the protocol`. A jump from one session to another is `go: unsupported protocol`. Every package-level name is claimed before the file is written, and a second claim is `Name_2`. A jump whose arity is not the session's parameters sticks. More than 256 session state constants is `go: unsupported session (N)`, and more than 256 monitor state constants is `go: unsupported choreography (N)`.
