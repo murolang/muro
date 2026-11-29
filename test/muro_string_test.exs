@@ -191,7 +191,7 @@ defmodule Muro.StringTest do
     path = Path.join(dir, "string.muro")
     File.cp!("examples/string.muro", path)
 
-    assert {:ok, [mjs, dts]} = Muro.emit_js(path)
+    assert {:ok, [mjs, dts, _dmts]} = Muro.emit_js(path)
     source = File.read!(mjs)
     types = File.read!(dts)
 

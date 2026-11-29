@@ -84,7 +84,7 @@ mix muro.emit path.muro --backend c --prefix TEXT  # <name>.h and <name>.c; a Na
 mix muro.emit path.muro --backend rust      # <name>.rs
 mix muro.emit path.muro --backend zig       # <name>.zig
 mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat run
-mix muro.emit path.muro --backend js        # <name>.mjs and <name>.d.ts; node runs the module
+mix muro.emit path.muro --backend js        # <name>.mjs, <name>.d.ts, and <name>.d.mts; node runs the module
 mix muro.emit path.muro --backend go        # <stem>.go: sessions, choreography monitors, and keyed-family dispatchers
 mix muro.emit path.muro --backend fsm       # one state machine per session, one dispatcher per keyed family, including `snapshot/1` and `waiting_on/2`, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout
 mix muro.emit path.muro --backend family-json # the hold graph of each family, as JSON, on stdout
@@ -100,7 +100,7 @@ mix muro.emit path.muro --backend mbi       # <stem>.mbi, exactly one graded run
 {:ok, %{source: src}} = Muro.emit_csharp_test("examples/your_file.muro")
 {:ok, files} = Muro.emit_zig("examples/your_file.muro")       # .zig
 {:ok, files} = Muro.emit_asm("examples/your_file.muro")       # .s
-{:ok, files} = Muro.emit_js("examples/your_file.muro")        # .mjs and .d.ts
+{:ok, files} = Muro.emit_js("examples/your_file.muro")        # .mjs, .d.ts, and .d.mts
 {:ok, files} = Muro.emit_go("examples/your_file.muro")        # <stem>.go
 {:ok, files} = Muro.emit_mbi("examples/your_file.muro")       # <stem>.mbi for muro-beam
 {:ok, src} = Muro.emit_family_json("examples/your_file.muro") # hold graph as JSON
@@ -115,7 +115,7 @@ The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `
 
 ## Committed modules
 
-`mix muro.gen` writes a module from a manifest (`muro.exs`, a `:muro` key in `mix.exs`, or `muro.toml`) into the path the manifest names. One invocation type-checks each book once and emits every target of that book from that copy, including a C target's `.c` and `.h`. The module name is the manifest's alias, passed to `Muro.emit_file/3`. C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, pytest, Rust test, C# test, family JSON, and Mermaid entries name a target and no module. A family JSON target ends with `.json`. A Mermaid target ends with `.mmd`. A pytest target ends with `.py`. A Rust test target ends with `.rs`. A C# test target ends with `.cs`. An OTP target ends with `.ex`. An MBI target ends with `.mbi`. A Go target ends with `.go`. A JavaScript entry also writes the `.d.ts` beside the `.mjs`. The file starts with a header that names the book, the Muro version, the book sha256, and the body sha256, except an `.mbi` image, which is written without that header, and a family JSON file, which is valid JSON and carries that provenance in a top-level `generated_by` object. A Mermaid file uses `%% ` comments. Do not edit a generated file by hand. The `.muro` file is the source. Run `mix muro.gen` after changing it. `mix muro.gen --check` fails when the committed file and the book disagree. `--skip-check` does not type-check; `--check --skip-check` still compares bytes. The default type-checks. `muro:` must equal the running version. `mix muro.init` creates the manifest and prints a note that points at `muro skills add`. It does not write `AGENTS.md` or the skill files. See [Committed modules](manual/gen.md).
+`mix muro.gen` writes a module from a manifest (`muro.exs`, a `:muro` key in `mix.exs`, or `muro.toml`) into the path the manifest names. One invocation type-checks each book once and emits every target of that book from that copy, including a C target's `.c` and `.h`. The module name is the manifest's alias, passed to `Muro.emit_file/3`. C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, pytest, Rust test, C# test, family JSON, and Mermaid entries name a target and no module. A family JSON target ends with `.json`. A Mermaid target ends with `.mmd`. A pytest target ends with `.py`. A Rust test target ends with `.rs`. A C# test target ends with `.cs`. An OTP target ends with `.ex`. An MBI target ends with `.mbi`. A Go target ends with `.go`. A JavaScript entry also writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. The file starts with a header that names the book, the Muro version, the book sha256, and the body sha256, except an `.mbi` image, which is written without that header, and a family JSON file, which is valid JSON and carries that provenance in a top-level `generated_by` object. A Mermaid file uses `%% ` comments. Do not edit a generated file by hand. The `.muro` file is the source. Run `mix muro.gen` after changing it. `mix muro.gen --check` fails when the committed file and the book disagree. `--skip-check` does not type-check; `--check --skip-check` still compares bytes. The default type-checks. `muro:` must equal the running version. `mix muro.init` creates the manifest and prints a note that points at `muro skills add`. It does not write `AGENTS.md` or the skill files. See [Committed modules](manual/gen.md).
 
 ## Pitfalls seen in practice
 

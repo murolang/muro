@@ -56,7 +56,8 @@ defmodule Muro.Manifest do
   entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
   `.s`, `.mjs`, `.go`, `.ex`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. The kind tells them apart. A `:c` target also reserves the `.h`
-  written beside it, and a `:js` target reserves the `.d.ts`. That path is checked as a target before
+  written beside it, and a `:js` target reserves the `.d.ts` and the `.d.mts`.
+  Each path is checked as a target before
   generation: a directory is refused, and it is a duplicate when
   another entry names it. `backend` on a TOML manifest is the default kind
   for entries that omit one. `muro.exs` still defaults a missing
@@ -1196,11 +1197,17 @@ defmodule Muro.Manifest do
     {seen, errors}
   end
 
-  # The `.d.ts` beside a `:js` target is an output, reserved the same way.
+  # The `.d.ts` and the `.d.mts` beside a `:js` target are outputs,
+  # reserved the same way. `.d.mts` is the file TypeScript attaches to
+  # an import of the `.mjs`. `.d.ts` is the file an extensionless import reads.
   defp reserve_header(%{kind: :js, target: rel}, index, root, seen) do
-    header = Path.rootname(rel) <> ".d.ts"
-    {_header, errors, seen} = validate_target(header, index, root, seen)
-    {seen, errors}
+    rootname = Path.rootname(rel)
+
+    Enum.reduce([rootname <> ".d.ts", rootname <> ".d.mts"], {seen, []}, fn header,
+                                                                            {seen, errors} ->
+      {_header, more, seen} = validate_target(header, index, root, seen)
+      {seen, errors ++ more}
+    end)
   end
 
   defp reserve_header(_entry, _index, _root, seen), do: {seen, []}
