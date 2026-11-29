@@ -225,9 +225,9 @@ That writes `examples/meet_otp.ex`. The module is `MeetOtp`. `meet wire : pong w
 
 `--backend family-json` prints the hold graph of each family as JSON on standard output. Nothing is written next to the book. The text ends with one newline. Spec and evidence are omitted the same way as the other backends: the book is checked first, and a book that does not check prints nothing.
 
-One object, key `families`, in book order. A meeting family has `range` `"meeting"`, `subject` the meeting, `kind` the data name, and `constructors` in declaration order. Each rule is one object: `constructor`, `hold` (`"never"`, `"earlier"`, `"any"`, or `"named"`), and `while` and `until`. A `never`, `earlier`, or `any` rule has empty lists. A named rule lists the kinds once, while then until. A family of a choreography has `range` `"choreography"`, `subject` the choreography, `kind` null, and empty `constructors` and `rules`. `marks` is `redeliver` and `revert`. `contracts` are the entries declared on that family, in book order: `entry` is the spelling (`"in order"`, `"dense"`, `"idempotent init"`) and `skip` is a boolean. `temporals` are the formulas whose meeting is that family name. Each one has `name`, `result` (`"holds"` or `"fails"`), `detail` (null when it holds, the checker's message when it does not), `states`, `transitions`, and `depends_on` (the contract it relies on, or null). A formula that fails is in the JSON. It is not an emit refusal. A book with no family is an object whose only key is `families` and whose value is an empty array.
+One object, key `families`, in book order. A meeting family has `range` `"meeting"`, `subject` the meeting, `kind` the data name, and `constructors` in declaration order. Each rule is one object: `constructor`, `hold` (`"never"`, `"earlier"`, `"any"`, or `"named"`), and `while` and `until`. A `never`, `earlier`, or `any` rule has empty lists. A named rule lists the kinds once, while then until. A family of a choreography has `range` `"choreography"`, `subject` the choreography, `kind` null, and empty `constructors` and `rules`. `marks` is `redeliver` and `revert`. `contracts` are the entries declared on that family, in book order: `entry` is the spelling (`"in order"`, `"dense"`, `"idempotent init"`) and `skip` is a boolean. `temporals` are the formulas whose meeting is that family name. Each one has `name`, `result` (`"holds"` or `"fails"`), `detail` (null when it holds, the checker's message when it does not), `states`, `transitions`, and `depends_on` (the contract it relies on, or null). A formula that fails check is an emit refusal: this backend prints nothing. `Muro.Emit.FamilyOutline.json/1` does not type-check. Called on a parsed book, it still records that formula, with `result` `"fails"`, the checker's message, and null counts. A book with no family is an object whose only key is `families` and whose value is an empty array.
 
-`mix muro.gen` writes the file when an entry sets `kind: :family_json`. The target ends with `.json` and may omit the module. The body after the `//` header is this JSON. The file is not formatted.
+`mix muro.gen` writes the file when an entry sets `kind: :family_json`. The target ends with `.json` and may omit the module. The file is valid JSON. A top-level `generated_by` object names the Muro version, the book, the book sha256, the body sha256 of the outline, and the do-not-edit note. The body hash is the outline `json/1` returns, before `generated_by` is inserted. The file is not formatted.
 
 ## Mermaid
 
@@ -245,7 +245,7 @@ flowchart LR
   drained -- until --> cleanup
 ```
 
-`mix muro.gen` writes the file when an entry sets `kind: :mermaid`. The target ends with `.mmd` and may omit the module. The body after the `//` header is this text. The file is not formatted.
+`mix muro.gen` writes the file when an entry sets `kind: :mermaid`. The target ends with `.mmd` and may omit the module. The body after the `%% ` header is this text. The file is not formatted.
 
 ## Node
 

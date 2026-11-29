@@ -32,6 +32,9 @@ defmodule Muro.MixProject do
       {:nx, "~> 0.9", optional: true},
       {:makeup, "~> 1.2", optional: true},
       {:elixir_make, "~> 0.10", optional: true, runtime: false},
+      # The family JSON gen test calls Jason.decode!/1. :burrito stays in
+      # :only because Req already pulls Jason in that env.
+      {:jason, "~> 1.4", only: [:test, :burrito], runtime: false},
       {:burrito, "1.5.0", only: :burrito, runtime: false}
     ]
   end

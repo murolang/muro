@@ -35,8 +35,10 @@ defmodule Mix.Tasks.Muro.Gen do
   `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
   target ends with `.py`. A Rust test target ends with `.rs`. A C# test
   target ends with `.cs`. A Go target ends with `.go`. A family JSON
-  target ends with `.json`. A Mermaid target ends with `.mmd`. The
-  body after the header is the JSON or the diagram.
+  target ends with `.json` and is valid JSON. Provenance is a top-level
+  `generated_by` object, and the body hash is the outline before that
+  object is inserted. A Mermaid target ends with `.mmd`. The body after
+  the `%% ` header is the diagram.
   `imports:` is
   a boolean, default `false`, and is valid for `:exunit`, `:pytest`,
   `:rust_test`, and `:csharp_test`. `imports: true` also collects the closed equations
@@ -61,7 +63,8 @@ defmodule Mix.Tasks.Muro.Gen do
   refuses, is reported as refused by that backend, and nothing is
   written. When every book is emitted, it formats an Elixir, ExUnit,
   FSM, or OTP target with the project's `.formatter.exs` when that
-  file exists, adds the header except on an `:mbi` image, and writes
+  file exists, adds the header except on an `:mbi` image, writes a
+  family JSON file with `generated_by`, and writes
   the target, creating directories. One line per
   target says `written` or `unchanged`. A package-using target then
   prints each `conforms to` line indented by two spaces. An ExUnit

@@ -473,7 +473,7 @@ Docs: [State machines](https://muro-lang.dev/docs/fsm#an-external-contract), [Pa
 
 ## External contracts
 
-A keyed family that checks is a child state machine with `new/0`, `arrive/4`, `resolved/2`, `withdraw/2`, `skip/3`, `drop_key/2`, `skip_below/2`, `finish`, and `check_trace/1`. A rule is `never held`, `held while earlier unresolved`, `held while any unresolved`, `held while <kind> unresolved`, or `held until <kind> resolved`. `some_resolved k kind` is one resolved instance of that kind. `waiting_on/2` names what still blocks a held id. A family may be marked `may redeliver`, `may revert`, or both. With `may revert` the child also has `revert/2`.
+A keyed family that checks is a child state machine with `new/0`, `arrive/4`, `resolved/2`, `withdraw/2`, `skip/3`, `drop_key/2`, `skip_below/2`, `finish`, and `check_trace/1`. A rule is `never held`, `held while earlier unresolved`, `held while any unresolved`, `held while <kind> unresolved`, or `held until <kind> resolved`. `some_resolved k kind` is one resolved instance of that kind. `waiting_on/2` names what still blocks a held id. `snapshot/1` lists every retained row in creation order. A family may be marked `may redeliver`, `may revert`, or both. With `may revert` the child also has `revert/2`.
 
 External contracts are declared in the book:
 

@@ -16,7 +16,9 @@ defmodule Muro.Emit.FamilyOutline do
   `detail` null, and the state and transition counts. A formula that
   does not has `result` `"fails"`, `detail` the checker's message, and
   null counts. `depends_on` is the contract the formula relies on, or
-  null.
+  null. This function does not type-check the book. A checked emit
+  (`Muro.emit_family_json/1`, `mix muro.emit --backend family-json`)
+  refuses a formula that fails.
 
   `mermaid/1` is one diagram per family. A meeting family is
   `flowchart LR`: a bare node for a constructor no edge touches, in
