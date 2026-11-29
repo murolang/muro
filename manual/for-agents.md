@@ -109,7 +109,8 @@ lib/muro/emit/pytest.ex closed equations → one pytest module (`--backend pytes
 lib/muro/emit/rust_test.ex closed equations → one Rust test file (`--backend rust-test`, `kind: :rust_test`)
 lib/muro/emit/csharp_test.ex closed equations → one C# xUnit file (`--backend csharp-test`, `kind: :csharp_test`)
 lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked peer is monitored and a `:DOWN` that is not a halt takes the failure arm; a book with no mark emits the previous module (`--backend otp`)
-lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, and the keyed-family dispatchers; the plan is the one `fsm.ex` checks; a refused step is an error; the file does not emit `run` (`--backend go`, `kind: :go`)
+lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions; the plan is the one `fsm.ex` checks; a refused step is an error (`--backend go`, `kind: :go`)
+lib/muro/emit/go_pure.ex the run functions and data declarations in that file; a data type is a sealed interface; `Nat` is an arbitrary-precision integer
 lib/muro/emit/go_session.ex  one session as a Go struct, `New`, `Step`, `Expected`, and `Down` when the book marks a party
 lib/muro/emit/go_choreo.ex   one choreography monitor, and one per-key monitor for a family of a choreography
 lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`
@@ -171,7 +172,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.57`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.58`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -184,7 +185,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.22.57.ez
+mix archive.install muro-0.22.58.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -199,7 +200,7 @@ mix archive.install github murolang/muro
 
 A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Use `mix muro.check` and `mix muro.emit`.
 
-`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, and the keyed-family dispatchers. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
+`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
 
 `--backend zig` writes `<name>.zig` next to the file. `zig` translates it. The proof stops at the run image.
 
@@ -278,7 +279,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.22.57
+Muro v0.22.58
 All terms check. Evidence never becomes a run.
 ```
 
@@ -420,7 +421,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
 - `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations.
-- `go` — `<stem>.go`, one package for the session machines, the choreography monitors, and the keyed-family dispatchers. It does not emit `run`. `--package NAME` sets the package clause and is valid only with this backend. Callers synchronize, or give each goroutine its own value.
+- `go` — `<stem>.go`, one package for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause and is valid only with this backend. A session, a monitor, or a dispatcher is not safe for concurrent use: callers synchronize, or give each goroutine its own value. A run returns the value and an error.
 - `mbi` — `<stem>.mbi` for muro-beam, exactly one graded run. A run it calls is a closed definition. Writing the file is not acceptance; muro-beam checks the image again. `--backend beam` is refused; use `mbi`. The file is not Erlang BEAM bytecode.
 - `fsm` — one state machine per session, one dispatcher per keyed family, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout. The transport stays with the host.
 - `exunit` — one ExUnit module for the book's closed equations, on stdout.
