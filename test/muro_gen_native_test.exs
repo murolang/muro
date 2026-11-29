@@ -141,7 +141,7 @@ defmodule Muro.GenNativeTest do
     end
   end
 
-  test "a muro.toml javascript target writes the module and the declaration file" do
+  test "a muro.toml javascript target writes the module and both declaration files" do
     dir = tmp()
     version = Mix.Tasks.Muro.version()
     File.mkdir_p!(Path.join(dir, "muro"))
