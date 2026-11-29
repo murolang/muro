@@ -7,6 +7,7 @@ An exported run also exports `<name>__js` when its arguments and result are host
 ### Tests
 
 - `test/muro_emit_js_native_test.exs`: Node calls `<name>__js` with arrays, booleans, strings, and numbers, checks round-trips and `TypeError` on a bad value, and checks that the wrapper agrees with the image export. A strict TypeScript project type-checks those calls with no cast. The Node and `tsc` assertions skip when the tool is missing and `CI` is unset, and fail when `CI` is set and it is missing.
+- `test/muro_repr_test.exs`: a `repr` inserts its codec between the run image and the host section. That host section stays the same text when no exported run uses the represented type.
 - `test/fixtures/native-main/`: `bytes`, `fnv_slice`, and `half_ok` gain the host section. `ping` is unchanged.
 - `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.58. The JavaScript image moves for each book that gains a wrapper.
 
