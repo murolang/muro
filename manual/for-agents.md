@@ -419,7 +419,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
-- `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations.
+- `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations. An exported run also exports `<name>__js` when its arguments and result are host values. That function takes and returns JavaScript values and calls `<name>`.
 - `go` — `<stem>.go`, one package for the session machines, the choreography monitors, and the keyed-family dispatchers. It does not emit `run`. `--package NAME` sets the package clause and is valid only with this backend. Callers synchronize, or give each goroutine its own value.
 - `mbi` — `<stem>.mbi` for muro-beam, exactly one graded run. A run it calls is a closed definition. Writing the file is not acceptance; muro-beam checks the image again. `--backend beam` is refused; use `mbi`. The file is not Erlang BEAM bytecode.
 - `fsm` — one state machine per session, one dispatcher per keyed family, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout. The transport stays with the host.
