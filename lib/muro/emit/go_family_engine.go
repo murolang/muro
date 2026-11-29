@@ -70,6 +70,23 @@ type Row struct {
 	Phase Phase
 }
 
+// SnapshotWait is what still blocks a held row.
+type SnapshotWait struct {
+	Kinds []string
+	IDs   []int
+}
+
+// SnapshotRow is one retained row. Snapshot sorts by ascending id.
+// Phase is open, held, resolved, or withdrawn. WaitingOn is set only while held.
+type SnapshotRow struct {
+	ID        int
+	Key       string
+	Kind      string
+	Index     int
+	Phase     string
+	WaitingOn *SnapshotWait
+}
+
 // ErrFamily is the parent of every dispatcher sentinel.
 var ErrFamily = errors.New("muro: family")
 
@@ -198,6 +215,7 @@ type famDep struct {
 type famLeft struct {
 	key   string
 	index int
+	kind  uint8
 }
 
 type famState struct {
@@ -613,7 +631,7 @@ func muroFamNoteDeparted(st famState, key string, index int) famState {
 
 func muroFamNoteWithdrawn(st famState, row famRow) famState {
 	out := muroFamCopyWithdrawn(st.withdrawn)
-	out[row.id] = famLeft{key: row.key, index: row.index}
+	out[row.id] = famLeft{key: row.key, index: row.index, kind: row.kind}
 	st.withdrawn = out
 	return st
 }
@@ -839,6 +857,76 @@ func muroFamWaiting(st famState, id int, rules []holdRule, names []string) ([]st
 		return labels, ids, nil
 	default:
 		return nil, nil, famErr(ErrBadState)
+	}
+}
+
+func muroFamSnapshot(st famState, rules []holdRule, names []string, marked bool) ([]SnapshotRow, *FamilyError) {
+	seen := map[int]struct{}{}
+	out := []SnapshotRow{}
+	for _, row := range st.rows {
+		phase, ok := muroFamSnapshotPhase(row.phase, marked)
+		if !ok || row.index < 0 || row.id < 0 || row.id >= st.next || int(row.kind) >= len(names) {
+			return nil, famErr(ErrBadState)
+		}
+		if _, dup := seen[row.id]; dup {
+			return nil, famErr(ErrBadState)
+		}
+		seen[row.id] = struct{}{}
+		item := SnapshotRow{
+			ID:    row.id,
+			Key:   row.key,
+			Kind:  names[row.kind],
+			Index: row.index,
+			Phase: phase,
+		}
+		if row.phase == PhaseHeld {
+			kinds, ids, ferr := muroFamWaiting(st, row.id, rules, names)
+			if ferr != nil {
+				return nil, famErr(ErrBadState)
+			}
+			if kinds == nil {
+				kinds = []string{}
+			}
+			if ids == nil {
+				ids = []int{}
+			}
+			item.WaitingOn = &SnapshotWait{Kinds: kinds, IDs: ids}
+		}
+		out = append(out, item)
+	}
+	for id, left := range st.withdrawn {
+		if id < 0 || id >= st.next || left.index < 0 || int(left.kind) >= len(names) {
+			return nil, famErr(ErrBadState)
+		}
+		if _, dup := seen[id]; dup {
+			return nil, famErr(ErrBadState)
+		}
+		seen[id] = struct{}{}
+		out = append(out, SnapshotRow{
+			ID:    id,
+			Key:   left.key,
+			Kind:  names[left.kind],
+			Index: left.index,
+			Phase: "withdrawn",
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func muroFamSnapshotPhase(phase Phase, marked bool) (string, bool) {
+	switch phase {
+	case PhaseOpen:
+		return "open", true
+	case PhaseHeld:
+		return "held", true
+	case PhaseResolved:
+		if marked {
+			return "resolved", true
+		}
+		return "", false
+	default:
+		return "", false
 	}
 }
 

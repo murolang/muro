@@ -201,6 +201,19 @@ defmodule Muro.InitBinTest do
     end
   end
 
+  test "muro init --backend family-json returns unknown backend" do
+    for name <- ["family-json", "mermaid"] do
+      dir = tmp()
+      {stdout, stderr, code} = cli_io(dir, ["init", "--backend", name])
+      assert code == 1
+      assert stdout == ""
+      assert stderr =~ "unknown backend: #{name}\n"
+      refute File.exists?(Path.join(dir, "muro.toml"))
+      refute File.exists?(Path.join(dir, "muro.exs"))
+      refute File.dir?(Path.join(dir, "muro"))
+    end
+  end
+
   test "init diffs an existing manifest instead of writing a second one" do
     version = Mix.Tasks.Muro.version()
 
@@ -287,6 +300,26 @@ defmodule Muro.InitBinTest do
   defp cli_status(dir, args) do
     {_out, code} = run(dir, args)
     code
+  end
+
+  defp cli_io(dir, args) do
+    parent = self()
+
+    stdout =
+      File.cd!(dir, fn ->
+        ExUnit.CaptureIO.capture_io(fn ->
+          stderr =
+            ExUnit.CaptureIO.capture_io(:stderr, fn ->
+              send(parent, {:code, Muro.CLI.main(args)})
+            end)
+
+          send(parent, {:stderr, stderr})
+        end)
+      end)
+
+    assert_received {:code, code}
+    assert_received {:stderr, stderr}
+    {stdout, stderr, code}
   end
 
   defp run(dir, args) do

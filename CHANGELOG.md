@@ -1,20 +1,40 @@
 # Changelog
 
-## 0.22.55
+## 0.22.56
 
 `Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.
 
-`Muro.Family.Step.picture/3` folds a trace with `replay/3`, one event at a time, and classifies each kind as absent, held, open, resolved, or withdrawn. A held kind carries `waiting_on/3`. A refusal is the zero-based index of the event and the rows from before it. An event that is not a family step is refused and is not applied. `Muro.Family.trace_picture/3` casts a constructor name from the book onto the atom `Muro.Family.Step` uses and spells the rows back as the names in the book. A kind that is not a rule stays the string the trace wrote. `muro_visor` 0.4.0 draws this graph at `?family=` and lays a recorded run over it at `?trace=`. That package requires muro `~> 0.22.55` because of these functions.
+`Muro.Family.Step.picture/3` folds a trace with `replay/3`, one event at a time, and classifies each kind as absent, held, open, resolved, or withdrawn. A held kind carries `waiting_on/3`. A refusal is the zero-based index of the event and the rows from before it. An event that is not a family step is refused and is not applied. `Muro.Family.trace_picture/3` casts a constructor name from the book onto the atom `Muro.Family.Step` uses and spells the rows back as the names in the book. A kind that is not a rule stays the string the trace wrote. `muro_visor` 0.4.0 draws this graph at `?family=` and lays a recorded run over it at `?trace=`. That package requires muro `~> 0.22.56` because of these functions.
 
 ### Tests
 
 - `test/muro_family_view_test.exs`: nodes, edge kinds, marks, source lines, contracts, temporal lines, a choreography family, an unknown family, the five row statuses, `waiting_on`, a refused step, and `trace_picture/3`.
 - `examples/keyed-release-front.json`: `front`, `schema`, and `worker` arrive for `site`, and `front` resolves. `worker` stays held and waiting on `schema`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.55.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.56.
 
 ### Manual
 
 - Visual explorer, Sessions, Examples, the index, and llms.txt: the family view, the trace file, and the rows.
+
+### Package
+
+- Version 0.22.56.
+
+## 0.22.55
+
+A keyed-family dispatcher has `snapshot/1`. `Muro.Family.Step.snapshot/2` is the same list and also takes the rules. The success value is the list of retained rows in creation order, not `{:ok, list}`. Each row is `%{id, key, kind, index, phase}`. A held row also has `waiting_on`, the map `waiting_on/2` returns. `phase` is `:open` or `:held`. On a family marked `may revert` it may also be `:resolved`, and a withdrawn id that has not been pruned is `:withdrawn`, with no `waiting_on`. That entry is stored as `{key, index, kind}`. A reader of `revert` still accepts `{key, index}`, and `snapshot/1` of that entry is `{:error, {:state, state}}`. An empty state is `[]`. A value that is not a state, a row the child cannot read, a resolved row on a family without the mark, two rows with one id, a withdrawn id that is also live, and a held row whose `waiting_on` is not `{:ok, map}` are `{:error, {:state, state}}`. The call does not raise. This is a deviation from #328, which asked that a dispatcher with no `snapshot/1` change only by that function: `may revert` widens a withdrawn entry to `{key, index, kind}`. An unmarked dispatcher only gains `snapshot/1`. The other public heads stay.
+
+`mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid. Both texts end with one newline. A book with no family is a JSON object whose only key is `families` and whose value is an empty array, and a Mermaid text that is only that newline. A meeting family is one `flowchart LR`: a bare node for a constructor no edge touches, then one edge per named `while` and `until`, from the named constructor to the held constructor. `never`, `earlier`, and `any` are not edges. A family of a choreography is one `sequenceDiagram`. A colon, a semicolon, a hash, a carriage return, or a newline in a message or choice label is a Mermaid entity code. A name that is not a Mermaid identifier is a JSON string. Several families are separated by a blank line, and each diagram starts with `%% family <name>`. A formula that holds records its state and transition counts. A formula that fails check is an emit refusal: the command prints nothing. `Muro.Emit.FamilyOutline.json/1` does not type-check, and on a parsed book it still records that formula, with the checker's message and null counts. `mix muro.gen` writes either file. The kinds are `:family_json` and `:mermaid`. The targets end with `.json` and `.mmd`, may omit the module, and are not formatted. The JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the outline before that object is inserted. The Mermaid comment mark is `%% `. The Go family dispatcher has `Snapshot`. It returns the same rows and phases as `snapshot/1`, as `[]SnapshotRow`.
+
+### Tests
+
+- `test/muro_family_snapshot_test.exs`: `snapshot/1` and `Muro.Family.Step.snapshot/2` agree on the rollout trace, including a withdrawn row stored as `{key, index, kind}`. After `drop_key` or `skip_below` prunes a withdrawn id, the snapshot no longer lists it. A bad state is `{:error, {:state, state}}`. An unmarked dispatcher gains `snapshot/1` and does not gain `revert/2` or the resolved phase. The JSON and the Mermaid of that rollout are golden texts. An empty book, an isolated node, a quoted name, a quoted Mermaid id that is a JSON string, two families, a choreography sequence diagram, a sequence label written with Mermaid entity codes, and a formula that holds are covered. A failing formula is refused by checked family-json emit and recorded by the encoder. `mix muro.gen` writes valid JSON (`Jason.decode!`) and a Mermaid file whose comment mark is `%% `, and `--check` reports drift.
+- `test/muro_emit_go_live_test.exs`: `Snapshot` matches `Muro.Family.Step.snapshot/2`, including a withdrawn row and a row pruned by `DropKey` or `SkipBelow`.
+- `test/muro_family_revert_test.exs` and `test/muro_family_named_test.exs`: the drive loops compare the two snapshots.
+
+### Manual
+
+- State machines, Emit, Committed modules, For agents, AGENTS.md, and llms.txt: `snapshot/1`, the JSON object, and the Mermaid diagrams.
 
 ### Package
 

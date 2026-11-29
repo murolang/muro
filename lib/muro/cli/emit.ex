@@ -28,6 +28,8 @@ defmodule Muro.CLI.Emit do
           "pytest    one pytest module for the closed equations",
           "rust-test one Rust test file for the closed equations",
           "csharp-test one C# xUnit file for the closed equations",
+          "family-json the hold graph of each family, as JSON, on standard output",
+          "mermaid  one flowchart per keyed family, or one sequence diagram",
           "mbi       <stem>.mbi beside the book, exactly one graded run"
         ]
       },
@@ -77,7 +79,7 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs and <stem>.d.ts beside the book and prints both paths. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, and the keyed families. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs and <stem>.d.ts beside the book and prints both paths. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, and the keyed families. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output. mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
       """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -107,6 +109,8 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend pytest", "Print a pytest module."},
             {"muro emit book.muro --backend rust-test", "Print a Rust test file."},
             {"muro emit book.muro --backend csharp-test", "Print a C# xUnit file."},
+            {"muro emit book.muro --backend family-json", "Print the hold graph as JSON."},
+            {"muro emit book.muro --backend mermaid", "Print the hold graph as Mermaid."},
             {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."}
           ],
           "\n\n"
@@ -349,6 +353,20 @@ defmodule Muro.CLI.Emit do
   defp dispatch(path, "fsm", nil, _nif) do
     case Muro.emit_fsm(path, Muro.Emit.fsm_module(path)) do
       {:ok, src} -> {:ok, src <> "\n", ""}
+      {:error, message} -> {:raise, "", message}
+    end
+  end
+
+  defp dispatch(path, "family-json", nil, _nif) do
+    case Muro.emit_family_json(path) do
+      {:ok, src} -> {:ok, src, ""}
+      {:error, message} -> {:raise, "", message}
+    end
+  end
+
+  defp dispatch(path, "mermaid", nil, _nif) do
+    case Muro.emit_mermaid(path) do
+      {:ok, src} -> {:ok, src, ""}
       {:error, message} -> {:raise, "", message}
     end
   end

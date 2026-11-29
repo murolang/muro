@@ -249,6 +249,23 @@ defmodule Muro.Emit.Go.Family do
     \treturn kinds, ids, nil
     }
 
+    // Snapshot lists every retained row in creation order.
+    // A held row sets WaitingOn. An empty dispatcher returns a non-nil empty slice.
+    // On error the dispatcher is unchanged.
+    func (s *#{go_name}) Snapshot() ([]SnapshotRow, error) {
+    \tif s == nil {
+    \t\treturn nil, famErr(ErrBadState)
+    \t}
+    \tif err := muroFamReady(s.st); err != nil {
+    \t\treturn nil, err
+    \t}
+    \trows, ferr := muroFamSnapshot(s.st, #{rules}(), #{names}(), #{marked})
+    \tif ferr != nil {
+    \t\treturn nil, ferr
+    \t}
+    \treturn rows, nil
+    }
+
     // Skip records a creation index that will not arrive, unless it is live.
     func (s *#{go_name}) Skip(key string, index int) error {
     \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {

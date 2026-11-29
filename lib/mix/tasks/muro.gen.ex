@@ -20,20 +20,25 @@ defmodule Mix.Tasks.Muro.Gen do
   set `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
   `kind: :csharp_test`, `kind: :fsm`,
   `kind: :c`, `kind: :rust`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-  `kind: :js`, `kind: :go`, or `kind: :mbi`.
+  `kind: :js`, `kind: :go`, `kind: :mbi`, `kind: :family_json`, or
+  `kind: :mermaid`.
   For `:exunit`, `impl: An.Adapter` and `imports: true`. For `:pytest`,
   `impl:` is a Python module name. For `:rust_test`, `impl:` is a Rust
   path. For `:csharp_test`, `impl:` is a C# type name. A `:c`, `:rust`,
   `:zig`, `:asm`, `:otp`, `:js`, `:go`, `:mbi`,
-  `:pytest`, `:rust_test`, or `:csharp_test` entry may omit the module
+  `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, or `:mermaid` entry may omit the module
   (`{book, target, [kind: :c]}`). `:c` also writes the `.h`
   beside the `.c`. `:js` also writes the `.d.ts` beside the `.mjs`.
   An `:otp` target ends with `.ex` and is formatted the same way as
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
   without a gen header. Formatting is left alone for `:c`, `:rust`,
-  `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, and `:mbi`. A pytest
+  `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
   target ends with `.py`. A Rust test target ends with `.rs`. A C# test
-  target ends with `.cs`. A Go target ends with `.go`.
+  target ends with `.cs`. A Go target ends with `.go`. A family JSON
+  target ends with `.json` and is valid JSON. Provenance is a top-level
+  `generated_by` object, and the body hash is the outline before that
+  object is inserted. A Mermaid target ends with `.mmd`. The body after
+  the `%% ` header is the diagram.
   `imports:` is
   a boolean, default `false`, and is valid for `:exunit`, `:pytest`,
   `:rust_test`, and `:csharp_test`. `imports: true` also collects the closed equations
@@ -58,7 +63,9 @@ defmodule Mix.Tasks.Muro.Gen do
   refuses, is reported as refused by that backend, and nothing is
   written. When every book is emitted, it formats an Elixir, ExUnit,
   FSM, or OTP target with the project's `.formatter.exs` when that
-  file exists, adds the header except on an `:mbi` image, and writes
+  file exists, adds the header except on an `:mbi` image, writes a
+  family JSON file with `generated_by`, writes a Mermaid file with
+  `%% ` comments, and writes
   the target, creating directories. One line per
   target says `written` or `unchanged`. A package-using target then
   prints each `conforms to` line indented by two spaces. An ExUnit
