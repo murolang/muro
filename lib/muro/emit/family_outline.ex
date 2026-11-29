@@ -28,9 +28,12 @@ defmodule Muro.Emit.FamilyOutline do
   `until`. `never`, `earlier`, and `any` are not edges. A choreography
   family is a `sequenceDiagram`: participants in role order, then each
   message, and a choice as `Note over role: chooses label` followed by
-  that branch. One family is the diagram alone. Several families are
+  that branch. A colon, a semicolon, a hash, a carriage return, or a
+  newline in a label is a Mermaid entity code (`#58;`, `#59;`, `#35;`,
+  `#13;`, `#10;`). One family is the diagram alone. Several families are
   separated by a blank line, and each diagram starts with
-  `%% family <name>`. A name that is not a Mermaid identifier is quoted.
+  `%% family <name>`. A name that is not a Mermaid identifier is a JSON
+  string.
 
   Both texts end with one newline. A book with no family is a JSON
   object whose only key is `families` and whose value is an empty
@@ -265,12 +268,26 @@ defmodule Muro.Emit.FamilyOutline do
   defp walk(:end), do: []
 
   defp walk({:comm, from, to, label, _ty, cont}) do
-    ["  #{quote_id(from)}->>#{quote_id(to)}: #{label}" | walk(cont)]
+    ["  #{quote_id(from)}->>#{quote_id(to)}: #{sequence_label(label)}" | walk(cont)]
   end
 
   defp walk({:choice, role, branches}) do
     Enum.flat_map(branches, fn {label, g} ->
-      ["  Note over #{quote_id(role)}: chooses #{label}" | walk(g)]
+      ["  Note over #{quote_id(role)}: chooses #{sequence_label(label)}" | walk(g)]
+    end)
+  end
+
+  # One pass, so an entity written for `#` is not scanned again.
+  defp sequence_label(label) when is_binary(label) do
+    label
+    |> String.to_charlist()
+    |> Enum.map_join(fn
+      ?# -> "#35;"
+      ?: -> "#58;"
+      ?; -> "#59;"
+      ?\r -> "#13;"
+      ?\n -> "#10;"
+      c -> <<c::utf8>>
     end)
   end
 

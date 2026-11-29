@@ -510,6 +510,73 @@ defmodule Muro.FamilySnapshotTest do
            """
   end
 
+  test "a quoted mermaid id is a json string on one line" do
+    raw = @escape_raw
+    quoted = ~S("say \"hi\"\\\n\t\u0001")
+    assert Jason.decode!(quoted) == raw
+
+    book = [
+      %{kind: :data, name: "Kind", ctors: [%{name: raw}, %{name: "front"}]},
+      %{
+        kind: :family,
+        name: "rollout",
+        meeting: "deploy",
+        key: "Kind",
+        rules: [%{ctor: "front", hold: {:named, %{while: [], until: [raw]}}}]
+      }
+    ]
+
+    assert {:ok, text} = Muro.Emit.FamilyOutline.mermaid(book)
+
+    assert text == """
+           flowchart LR
+             #{quoted} -- until --> front
+           """
+
+    plan = [
+      %{
+        kind: :choreography,
+        name: "plan",
+        roles: [raw, "front"],
+        body: {:comm, raw, "front", "deploy", nil, :end}
+      },
+      %{kind: :family, name: "rollout", key: nil, meeting: "plan"}
+    ]
+
+    assert {:ok, seq} = Muro.Emit.FamilyOutline.mermaid(plan)
+
+    assert seq == """
+           sequenceDiagram
+             participant #{quoted}
+             participant front
+             #{quoted}->>front: deploy
+           """
+  end
+
+  test "a sequence label uses mermaid entity codes" do
+    label = "a:b;c\r\n#58;"
+
+    book = [
+      %{
+        kind: :choreography,
+        name: "plan",
+        roles: ["release", "front"],
+        body: {:choice, "release", [{label, {:comm, "release", "front", label, nil, :end}}]}
+      },
+      %{kind: :family, name: "rollout", key: nil, meeting: "plan"}
+    ]
+
+    assert {:ok, text} = Muro.Emit.FamilyOutline.mermaid(book)
+
+    assert text == """
+           sequenceDiagram
+             participant release
+             participant front
+             Note over release: chooses a#58;b#59;c#13;#10;#35;58#59;
+             release->>front: a#58;b#59;c#13;#10;#35;58#59;
+           """
+  end
+
   test "a temporal that holds is in the family JSON" do
     src =
       kinds(~w(registry)) <>
