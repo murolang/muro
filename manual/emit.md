@@ -52,6 +52,8 @@ mix muro.emit path.muro --backend exunit
 mix muro.emit path.muro --backend pytest
 mix muro.emit path.muro --backend rust-test
 mix muro.emit path.muro --backend csharp-test
+mix muro.emit path.muro --backend family-json
+mix muro.emit path.muro --backend mermaid
 mix muro.emit path.muro --backend mbi
 mix muro.emit path.muro --node a
 ```

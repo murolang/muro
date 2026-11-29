@@ -2,7 +2,7 @@
 title: The executable
 slug: binary
 order: 16
-summary: The self-contained muro binary, muro.toml, gen for C, Rust, Zig, JavaScript, Go, assembly, OTP, and MBI, init, and muro skills add.
+summary: The self-contained muro binary, muro.toml, gen for C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, Family JSON, and Mermaid, init, and muro skills add.
 ---
 
 # The executable
@@ -49,7 +49,7 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 
 ```
 muro check path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -195,4 +195,4 @@ The index block is delimited by `<!-- muro:begin -->` and `<!-- muro:end -->`. A
 
 The wording comes from marked sections of the manual at build time, so the executable carries it. [For agents](for-agents.md), [Committed modules](gen.md), and [Synthesis](synth.md) are part of the Hex package, so compiling the package, or an archive built from it, reads the same source. The index is filled from the project: the running version, the commands (including `muro synth`, `muro fill`, `muro mutate`, `muro deps.get`, and `muro check --fuel`), and the nearest bundled example. The skills themselves are self-contained. They link to https://muro-lang.dev/docs rather than to `manual/` paths that a user project does not have. Three small example books (`half_ok.muro`, `nats.muro`, `meet.muro`) are written under `.agents/skills/muro-book/examples/`.
 
-The index is under 8 KiB. It states the two jobs and the wall, lists every emit backend (`elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`), points at the six skills (`muro-book`, `muro-check`, `muro-emit`, `muro-gen`, `muro-synth`, `muro-contracts`), and records that the synthesized PredProg is itself the certified term, not the Finder's ranking. Skill bodies are distilled from the manual; they do not dump the emit or limits pages.
+The index is under 8 KiB. It states the two jobs and the wall, lists every emit backend (`elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-json`, `mermaid`), points at the six skills (`muro-book`, `muro-check`, `muro-emit`, `muro-gen`, `muro-synth`, `muro-contracts`), and records that the synthesized PredProg is itself the certified term, not the Finder's ranking. Skill bodies are distilled from the manual; they do not dump the emit or limits pages.
