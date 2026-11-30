@@ -288,7 +288,21 @@ defmodule Muro.TemporalTest do
   end
 
   test "refusals name the offending formula" do
-    assert {:error, msg} = Parser.parse("temporal t : wire := always (always true)\n")
+    nested = """
+    session echo := rec X. send Nat (recv Nat X)
+    session echo-back := rec Y. recv Nat (send Nat Y)
+    conform echo-a : echo := rec X. put 0 (get (m : Nat) X)
+    conform echo-b : echo-back := rec Y. get (n : Nat) (put n Y)
+    meet echo-wire : echo-a with echo-b buffer 1
+    temporal t : echo-wire := always (always true)
+    """
+
+    assert {:ok, _} = Parser.parse(nested)
+    assert {:error, msg} = check(nested)
+    assert msg =~ "t:"
+    assert msg =~ "nested temporal operator"
+
+    assert {:error, msg} = Parser.parse("temporal t : wire := always (eventually true)\n")
     assert msg =~ "nested temporal operator"
 
     assert {:error, msg} = Parser.parse("temporal t : wire := under fair always true\n")

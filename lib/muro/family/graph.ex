@@ -38,9 +38,11 @@ defmodule Muro.Family.Graph do
   blocks the earlier one, and the earlier row does not block the later
   one. Giving up counts as resolved for that guard and for
   `some_resolved`. A held instance does not block the revert, and the
-  revert does not change any other phase. `prepare/3` takes `revert: :free` to drop the guard.
-  That option is not a mark. The default follows the mark. An unmarked
-  family has no revert step.
+  revert does not change any other phase. A rule marked `never reverted`
+  has no revert edge: the kind stays resolved. `prepare/3` takes
+  `revert: :free` to drop the guard. That option is not a mark, and it
+  does not add the edge a `never reverted` kind does not have. The
+  default follows the mark. An unmarked family has no revert step.
 
   `in order` omits an arrival whose key already has a strictly later
   creation index present. `dense` omits an arrival while a strictly
@@ -87,14 +89,15 @@ defmodule Muro.Family.Graph do
          {:ok, %{g: mg}} <- Muro.Temporal.prepare(book, meet.name, :ok) do
       instances = Keyword.get(opts, :instances) || instances(book, family)
       rules = Map.new(family.rules, &{&1.ctor, &1.hold})
+      one_way = one_way_set(family)
       narrow = Muro.Contract.narrowing(book, family.name)
       mode = revert_mode(family, opts)
 
       with :ok <- script_gate(instances, narrow) do
         remember(
-          {mg, instances, rules, family.name, Map.get(family, :redeliver, false), mode,
+          {mg, instances, rules, one_way, family.name, Map.get(family, :redeliver, false), mode,
            narrow.in_order, narrow.dense},
-          fn -> compose(family, mg, instances, rules, narrow, mode) end
+          fn -> compose(family, mg, instances, rules, one_way, narrow, mode) end
         )
       end
     end
@@ -124,7 +127,13 @@ defmodule Muro.Family.Graph do
     end
   end
 
-  defp compose(family, mg, instances, rules, narrow, mode) do
+  defp one_way_set(%{rules: rules}) when is_list(rules) do
+    MapSet.new(for %{ctor: ctor, one_way: true} <- rules, do: ctor)
+  end
+
+  defp one_way_set(_family), do: MapSet.new()
+
+  defp compose(family, mg, instances, rules, one_way, narrow, mode) do
     {server, task} = roles(mg)
 
     g = %{
@@ -139,6 +148,7 @@ defmodule Muro.Family.Graph do
       init: Meet.init(mg),
       redeliver: Map.get(family, :redeliver, false),
       revert: mode,
+      one_way: one_way,
       in_order: narrow.in_order,
       dense: narrow.dense,
       start: Tuple.duplicate(:absent, length(instances))
@@ -496,6 +506,7 @@ defmodule Muro.Family.Graph do
     end)
   end
 
+  defp subst({:always, p}, var, key), do: {:always, subst(p, var, key)}
   defp subst({:not, p}, var, key), do: {:not, subst(p, var, key)}
   defp subst({:and, p, q}, var, key), do: {:and, subst(p, var, key), subst(q, var, key)}
   defp subst({:or, p, q}, var, key), do: {:or, subst(p, var, key), subst(q, var, key)}
@@ -511,8 +522,10 @@ defmodule Muro.Family.Graph do
   defp subst({:resolved_once, name}, _var, _key), do: {:resolved_once, name}
   defp subst(other, _var, _key), do: other
 
+  defp holds(g, state, {:always, prop}), do: always_from?(g, state, prop, MapSet.new())
   defp holds(_g, _state, true), do: true
   defp holds(_g, _state, false), do: false
+
   defp holds(g, state, {:not, p}), do: not holds(g, state, p)
   defp holds(g, state, {:and, p, q}), do: holds(g, state, p) and holds(g, state, q)
   defp holds(g, state, {:or, p, q}), do: holds(g, state, p) or holds(g, state, q)
@@ -592,6 +605,20 @@ defmodule Muro.Family.Graph do
       inst.key != key or inst.kind != kind or not counts?(state, inst, runners) or
         resolved?(phase(state, inst.id))
     end)
+  end
+
+  # `always P` at a state is P on every state reachable from here,
+  # including this one. A cycle is the seen set. `:stay` and
+  # `:redeliver` name the same state.
+  defp always_from?(g, state, prop, seen) do
+    if MapSet.member?(seen, state) do
+      true
+    else
+      holds(g, state, prop) and
+        Enum.all?(edges(g, state), fn {_tag, dest} ->
+          always_from?(g, dest, prop, MapSet.put(seen, state))
+        end)
+    end
   end
 
   defp runners(g, state, key) do
@@ -709,13 +736,20 @@ defmodule Muro.Family.Graph do
   defp revert_edge(g, state, inst, mode) do
     phase = phase(state, inst.id)
 
-    if resolved?(phase) and revert_ok?(g, state, inst, mode) do
+    if resolved?(phase) and not one_way_kind?(g, inst.kind) and revert_ok?(g, state, inst, mode) do
       [
         {{:revert, inst.id},
          put_phase(state, inst.id, {:run, g.init, 0, mask(g, state, inst.id)})}
       ]
     else
       []
+    end
+  end
+
+  defp one_way_kind?(g, kind) do
+    case Map.get(g, :one_way) do
+      %MapSet{} = set -> MapSet.member?(set, kind)
+      _ -> false
     end
   end
 
@@ -1019,7 +1053,71 @@ defmodule Muro.Family.Graph do
   end
 
   defp safety_msg(g, prop, steps, state) do
-    live_or_safe(g, {:always, prop}, steps, state)
+    case break_path(g, state, prop) do
+      nil ->
+        live_or_safe(g, {:always, prop}, steps, state)
+
+      more ->
+        live_or_safe(g, {:always, prop}, steps ++ more, walk_steps(state, more))
+    end
+  end
+
+  defp walk_steps(state, []), do: state
+
+  defp walk_steps(state, [{_tag, src, dest} | rest]) when src == state do
+    walk_steps(dest, rest)
+  end
+
+  # The nested `always` fails along a later path. The message names
+  # those steps, so a revert of a kind that is not one-way is visible.
+  defp break_path(g, state, {:imp, p, {:always, q}}) do
+    if holds(g, state, p) and not holds(g, state, {:always, q}) do
+      witness(g, state, q)
+    else
+      nil
+    end
+  end
+
+  defp break_path(g, state, {:and, p, q}) do
+    break_path(g, state, p) || break_path(g, state, q)
+  end
+
+  defp break_path(g, state, {:or, p, q}) do
+    cond do
+      path = break_path(g, state, p) -> path
+      path = break_path(g, state, q) -> path
+      true -> nil
+    end
+  end
+
+  defp break_path(g, state, {:not, p}) do
+    if holds(g, state, p), do: nil, else: break_path(g, state, p)
+  end
+
+  defp break_path(_g, _state, _prop), do: nil
+
+  defp witness(g, start, prop) do
+    walk_witness(g, prop, [{[], start}], MapSet.new())
+  end
+
+  defp walk_witness(_g, _prop, [], _seen), do: nil
+
+  defp walk_witness(g, prop, [{path, state} | rest], seen) do
+    cond do
+      MapSet.member?(seen, state) ->
+        walk_witness(g, prop, rest, seen)
+
+      path != [] and not holds(g, state, prop) ->
+        path
+
+      true ->
+        next =
+          for {tag, dest} <- edges(g, state),
+              dest != state,
+              do: {path ++ [{tag, state, dest}], dest}
+
+        walk_witness(g, prop, rest ++ next, MapSet.put(seen, state))
+    end
   end
 
   # The prefix is the path to the cycle. An empty stem is not copied
@@ -1157,6 +1255,7 @@ defmodule Muro.Family.Graph do
   defp phase_name({:run, _, 0, _}), do: "running"
   defp phase_name({:run, _, _, _}), do: "retrying"
 
+  defp pp({:always, p}), do: "always (#{pp(p)})"
   defp pp({:not, p}), do: "not #{pp(p)}"
   defp pp({:and, p, q}), do: "#{pp(p)} and #{pp(q)}"
   defp pp({:or, p, q}), do: "#{pp(p)} or #{pp(q)}"

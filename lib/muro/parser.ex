@@ -1565,16 +1565,24 @@ defmodule Muro.Parser do
           word_kw?(rest, "never") ->
             rest = rest |> after_kw("never") |> skip()
 
-            if word_kw?(rest, "held") do
-              {:ok, %{ctor: ctor, hold: :never, loc: loc}, after_kw(rest, "held")}
-            else
-              {:error, err(rest, hold_rule())}
+            cond do
+              word_kw?(rest, "held") ->
+                attach_one_way(%{ctor: ctor, hold: :never, loc: loc}, after_kw(rest, "held"))
+
+              word_kw?(rest, "reverted") ->
+                {:error, err(rest, "never reverted follows a hold rule")}
+
+              true ->
+                {:error, err(rest, hold_rule())}
             end
 
           word_kw?(rest, "held") ->
             case hold_body(skip(after_kw(rest, "held"))) do
-              {:ok, fields, rest} -> {:ok, Map.merge(%{ctor: ctor, loc: loc}, fields), rest}
-              {:error, _} = err -> err
+              {:ok, fields, rest} ->
+                attach_one_way(Map.merge(%{ctor: ctor, loc: loc}, fields), rest)
+
+              {:error, _} = err ->
+                err
             end
 
           true ->
@@ -1611,13 +1619,19 @@ defmodule Muro.Parser do
              :ok <- expect_kw(rest, "every"),
              rest = rest |> after_kw("every") |> skip(),
              :ok <- expect_kw(rest, "key") do
-          {:ok,
-           %{
-             ctor: ctor,
-             hold: {:once, %{until: kind}},
-             at: [{:until, kind, kind_loc}],
-             loc: loc
-           }, after_kw(rest, "key")}
+          rest = after_kw(rest, "key")
+
+          if one_way_trailer?(rest) do
+            {:error, err(trailer_at(rest), "never reverted marks a constructor")}
+          else
+            {:ok,
+             %{
+               ctor: ctor,
+               hold: {:once, %{until: kind}},
+               at: [{:until, kind, kind_loc}],
+               loc: loc
+             }, rest}
+          end
         end
       end
     end
@@ -1659,7 +1673,9 @@ defmodule Muro.Parser do
     if word_kw?(rest, "unresolved") do
       rest = rest |> after_kw("unresolved") |> skip()
 
-      if comma?(rest) do
+      # A comma continues only as the one-way trailer. `attach_one_way`
+      # reads it. Any other comma is still not a named-kind list.
+      if comma?(rest) and not one_way_trailer?(rest) do
         {:error, err(rest, hold_rule())}
       else
         {:ok, %{hold: hold}, rest}
@@ -1709,28 +1725,75 @@ defmodule Muro.Parser do
   defp more_spans(s, mode, acc) do
     s = skip(s)
 
-    if word_kw?(s, "held") do
-      rest = s |> after_kw("held") |> skip()
+    cond do
+      never_reverted?(s) ->
+        close_one_way(finish_named(acc), s)
 
-      cond do
-        word_kw?(rest, "while") ->
-          rest = rest |> after_kw("while") |> skip()
+      word_kw?(s, "held") ->
+        rest = s |> after_kw("held") |> skip()
 
-          if word_kw?(rest, "earlier") or word_kw?(rest, "any") do
+        cond do
+          word_kw?(rest, "while") ->
+            rest = rest |> after_kw("while") |> skip()
+
+            if word_kw?(rest, "earlier") or word_kw?(rest, "any") do
+              {:error, err(rest, hold_rule())}
+            else
+              named_span(rest, :while, acc)
+            end
+
+          word_kw?(rest, "until") ->
+            named_span(skip(after_kw(rest, "until")), :until, acc)
+
+          true ->
             {:error, err(rest, hold_rule())}
-          else
-            named_span(rest, :while, acc)
-          end
+        end
 
-        word_kw?(rest, "until") ->
-          named_span(skip(after_kw(rest, "until")), :until, acc)
-
-        true ->
-          {:error, err(rest, hold_rule())}
-      end
-    else
-      named_span(s, mode, acc)
+      true ->
+        named_span(s, mode, acc)
     end
+  end
+
+  # `, never reverted` is a mark on the constructor, after the hold.
+  # `never` is already reserved in a rule, so this is not a kind named
+  # `never`. The mark ends the rule.
+  defp attach_one_way(rule, s) do
+    if one_way_trailer?(s) do
+      close_one_way(rule, trailer_at(s))
+    else
+      {:ok, rule, s}
+    end
+  end
+
+  defp close_one_way(rule, s) do
+    rest = s |> after_never_reverted() |> skip()
+
+    cond do
+      one_way_trailer?(rest) ->
+        {:error, err(trailer_at(rest), "duplicate rule mark never reverted")}
+
+      comma?(rest) ->
+        {:error, err(skip(rest), "never reverted ends the rule")}
+
+      true ->
+        {:ok, Map.merge(rule, %{one_way: true, one_way_loc: here(s)}), rest}
+    end
+  end
+
+  defp one_way_trailer?(s) do
+    s = skip(s)
+    comma?(s) and never_reverted?(skip(after_kw(s, ",")))
+  end
+
+  defp trailer_at(s), do: skip(s) |> after_kw(",") |> skip()
+
+  defp never_reverted?(s) do
+    s = skip(s)
+    word_kw?(s, "never") and word_kw?(skip(after_kw(s, "never")), "reverted")
+  end
+
+  defp after_never_reverted(s) do
+    s |> skip() |> after_kw("never") |> skip() |> after_kw("reverted")
   end
 
   defp finish_named(acc) do
@@ -1941,6 +2004,13 @@ defmodule Muro.Parser do
       word_kw?(s, "inbox") ->
         parse_inbox(s)
 
+      # A family formula may nest `always` inside a proposition.
+      # `eventually`, `leads_to`, and `forall` stay nested operators.
+      # A meeting formula still refuses the nested `always` when it is
+      # checked. The top-level `always` is the formula, not this atom.
+      word_kw?(s, "always") ->
+        parse_nested_always(s)
+
       nested_temporal?(s) ->
         {:error, err(s, "nested temporal operator")}
 
@@ -1978,6 +2048,13 @@ defmodule Muro.Parser do
 
       true ->
         {:error, err(s, "expected a state proposition")}
+    end
+  end
+
+  defp parse_nested_always(s) do
+    with {:ok, rest} <- kw(s, "always"),
+         {:ok, p, rest} <- parse_prop(skip(rest)) do
+      {:ok, {:always, p}, rest}
     end
   end
 

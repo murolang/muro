@@ -35,12 +35,14 @@ defmodule Muro.Family do
     Muro.ChoreoFamily.check(book, family)
   end
 
-  def check(book, %{meeting: meeting, key: key, rules: rules}, status) when is_list(book) do
+  def check(book, %{meeting: meeting, key: key, rules: rules} = family, status)
+      when is_list(book) do
     with :ok <- Muro.ChoreoFamily.not_choreography(book, meeting),
          :ok <- meeting_ok(meeting, status),
          :ok <- buffered(book, meeting),
-         {:ok, data} <- closed_kind(book, key) do
-      rules_ok(data, rules)
+         {:ok, data} <- closed_kind(book, key),
+         :ok <- rules_ok(data, rules) do
+      one_way_mark(family, rules)
     end
   end
 
@@ -93,10 +95,19 @@ defmodule Muro.Family do
       |> Enum.reject(&match?(%{hold: {:once, _}}, &1))
       |> Map.new(&{ctor_atom(&1.ctor), step_hold(&1.hold)})
 
-    if Map.get(family, :revert) do
-      Map.put(map, {:mark, :revert}, true)
-    else
+    map =
+      if Map.get(family, :revert) do
+        Map.put(map, {:mark, :revert}, true)
+      else
+        map
+      end
+
+    one_way = for %{ctor: ctor, one_way: true} <- rules, do: ctor_atom(ctor)
+
+    if one_way == [] do
       map
+    else
+      Map.put(map, {:mark, :one_way}, MapSet.new(one_way))
     end
   end
 
@@ -189,6 +200,7 @@ defmodule Muro.Family do
         %{
           ctor: ctor.name,
           mark: mark_of(rule),
+          one_way: is_map(rule) and Map.get(rule, :one_way) == true,
           loc: rule && Map.get(rule, :loc)
         }
       end)
@@ -694,6 +706,23 @@ defmodule Muro.Family do
     end)
   end
 
+  # Every kind of an unmarked family is already one-way. The trailer is
+  # an exception on a family marked `may revert`, so it is refused there.
+  defp one_way_mark(family, rules) do
+    case Enum.find(rules, &(&1[:one_way] == true)) do
+      nil ->
+        :ok
+
+      rule ->
+        if Map.get(family, :revert) == true do
+          :ok
+        else
+          {:error, Map.get(rule, :one_way_loc) || Map.get(rule, :loc),
+           "never reverted needs may revert: every kind is already one-way"}
+        end
+    end
+  end
+
   defp rule_walk([], _type_name, _names, seen), do: {:ok, seen}
 
   defp rule_walk([%{ctor: ctor} | rest], type_name, names, seen) do
@@ -762,6 +791,9 @@ defmodule Muro.Family do
   defp walk_prop(book, data, once, env, {:imp, p, q}) do
     with :ok <- walk_prop(book, data, once, env, p), do: walk_prop(book, data, once, env, q)
   end
+
+  defp walk_prop(book, data, once, env, {:always, p}),
+    do: walk_prop(book, data, once, env, p)
 
   defp walk_prop(book, data, _once, env, {atom, key, kind})
        when atom in [:opened, :held, :resolved, :earlier_resolved, :some_resolved] do

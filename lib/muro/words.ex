@@ -32,8 +32,9 @@ defmodule Muro.Words do
   # and `member`. The parser reserves them only in those forms. `until`
   # is a keyword only in `held until <kind> resolved`. `once`, `for`,
   # and `every` are keywords only in `<name> once, held until <kind>
-  # resolved for every key`.
-  @family ~w(per key of never held while earlier unresolved any until earlier_resolved opened resolved some_resolved once for every member)
+  # resolved for every key`. `reverted` is a keyword only in the rule
+  # trailer `, never reverted`.
+  @family ~w(per key of never held while earlier unresolved any until earlier_resolved opened resolved some_resolved once for every member reverted)
   @repr ~w(else boolean integer nil interned string list optional nullable tuple map_of map open)
   # Keywords only inside `prefix name :`. `start` is the position and
   # `pick` selects an arm. Classified here so the highlighter and the
