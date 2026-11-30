@@ -59,8 +59,8 @@ defmodule Muro.FamilyViewTest do
     assert Enum.map(view.nodes, & &1.mark) == [:never, :earlier, :any, "named"]
 
     assert Enum.map(view.edges, &{&1.from, &1.kind, &1.to}) == [
-             {"cleanup", :until, "front"},
-             {"cleanup", :while, "schema"}
+             {"front", :until, "cleanup"},
+             {"schema", :while, "cleanup"}
            ]
 
     for node <- view.nodes do
@@ -104,13 +104,13 @@ defmodule Muro.FamilyViewTest do
            ]
 
     assert Enum.map(view.edges, &{&1.from, &1.kind, &1.to}) == [
-             {"worker", :until, "front"},
-             {"worker", :until, "schema"},
-             {"cleanup", :until, "worker"}
+             {"front", :until, "worker"},
+             {"schema", :until, "worker"},
+             {"worker", :until, "cleanup"}
            ]
 
     worker = Enum.find(view.nodes, &(&1.ctor == "worker"))
-    front = Enum.find(view.edges, &(&1.to == "front"))
+    front = Enum.find(view.edges, &(&1.from == "front"))
     assert source_at(src, worker.loc) =~ "worker held"
     assert source_at(src, front.loc) =~ "front"
 
@@ -261,6 +261,27 @@ defmodule Muro.FamilyViewTest do
 
     assert {:error, %{step: 0, reason: {:kind, "nope"}}} =
              Family.trace_picture(book, "rollout", [{:arrive, "site", "nope", 0}])
+  end
+
+  test "trace_run matches the per-key rows, and picture refuses close_keys" do
+    book = parse!(File.read!(@release))
+
+    events = [
+      {:arrive, "site", "front", 0},
+      {:arrive, "site", "schema", 1},
+      {:arrive, "site", "worker", 2},
+      {:resolved, 0}
+    ]
+
+    assert {:ok, rows} = Family.trace_picture(book, "rollout", events)
+    assert {:ok, %{rows: ^rows, once: [], live: live}} = Family.trace_run(book, "rollout", events)
+    assert Enum.any?(live, &(&1.kind == "worker" and &1.phase == :held))
+
+    assert {:error, %{step: 0, reason: {:step, {:close_keys}}, rows: []}} =
+             Family.trace_picture(book, "rollout", [{:close_keys}])
+
+    assert {:error, %{reason: {:step, {:close_keys}}}} =
+             Step.picture(@dag, @kinds, [{:close_keys}])
   end
 
   test "may revert keeps a resolved row, and withdraw is still withdrawn" do

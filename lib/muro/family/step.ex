@@ -818,28 +818,71 @@ defmodule Muro.Family.Step do
   `{:step, event}`.
   """
   def picture(rules, kinds, trace) when is_map(rules) and is_list(kinds) and is_list(trace) do
-    fold_picture(trace, rules, kinds, empty(), blank_picture(), 0)
+    case fold_picture(trace, rules, kinds, empty(), blank_picture(), 0, false) do
+      {:ok, rows, _state} -> {:ok, rows}
+      {:error, err, _state} -> {:error, err}
+    end
+  end
+
+  @doc """
+  `picture/3` from a starting state, including `{:close_keys}`.
+
+  `state` is `empty/0` or `boot/1`. The rows are the classification
+  `picture/3` returns. `once` is the `snapshot/2` rows whose key is
+  `:once`, and `live` is that snapshot. A refusal keeps `rows`, `once`,
+  and `live` from the state before the event. `picture/3` still refuses
+  `{:close_keys}` as `{:step, event}`.
+  """
+  def draw(rules, kinds, trace, state)
+      when is_map(rules) and is_list(kinds) and is_list(trace) and is_map(state) do
+    case fold_picture(trace, rules, kinds, state, blank_picture(), 0, true) do
+      {:ok, rows, final} -> {:ok, drawn(rows, final, rules)}
+      {:error, err, final} -> {:error, Map.merge(err, drawn(err.rows, final, rules))}
+    end
+  end
+
+  defp drawn(rows, state, rules) do
+    live = live_snap(state, rules)
+    %{rows: rows, live: live, once: Enum.filter(live, &match?(%{key: :once}, &1))}
+  end
+
+  defp live_snap(state, rules) do
+    case snapshot(state, rules) do
+      rows when is_list(rows) -> rows
+      _ -> []
+    end
   end
 
   defp blank_picture, do: %{order: [], born: %{}, withdrawn: MapSet.new()}
 
-  defp fold_picture([], rules, kinds, state, mem, _i) do
-    {:ok, classify(state, rules, kinds, mem)}
+  defp fold_picture([], rules, kinds, state, mem, _i, _close?) do
+    {:ok, classify(state, rules, kinds, mem), state}
   end
 
-  defp fold_picture([act | rest], rules, kinds, state, mem, i) do
-    if picture_step?(act) do
+  defp fold_picture([act | rest], rules, kinds, state, mem, i, close?) do
+    if picture_step?(act, close?) do
       case replay(rules, [act], state) do
         {:ok, next} ->
-          fold_picture(rest, rules, kinds, next, note_picture(mem, act, state, next), i + 1)
+          fold_picture(
+            rest,
+            rules,
+            kinds,
+            next,
+            note_picture(mem, act, state, next),
+            i + 1,
+            close?
+          )
 
         {:error, {_at, reason}} ->
-          {:error, %{step: i, reason: reason, rows: classify(state, rules, kinds, mem)}}
+          {:error, %{step: i, reason: reason, rows: classify(state, rules, kinds, mem)}, state}
       end
     else
-      {:error, %{step: i, reason: {:step, act}, rows: classify(state, rules, kinds, mem)}}
+      {:error, %{step: i, reason: {:step, act}, rows: classify(state, rules, kinds, mem)}, state}
     end
   end
+
+  defp picture_step?(act, true), do: act == {:close_keys} or picture_step?(act)
+  defp picture_step?(act, false), do: picture_step?(act)
 
   defp picture_step?({:arrive, _, _, _}), do: true
   defp picture_step?({:resolved, _}), do: true

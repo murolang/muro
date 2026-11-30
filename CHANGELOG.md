@@ -1,19 +1,39 @@
 # Changelog
 
-## 0.22.61
+## 0.22.62
 
-A constructor and a family's once step may carry one line of documentation. `doc "…"` follows the constructor's type. On a once step it follows `once` and precedes the comma. The string is one line, with no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any spelling of `\u{…}`. Any other scalar a core string accepts is kept, including tab and `\u{0}`. A second `doc`, one of those breaks, or `#{` is a located error. `doc` is a keyword only as `doc "` in those two places. `def doc : run Nat := 0` is a definition, a constructor may be named `doc`, and `packed : Box doc` applies `Box` to the variable `doc`. A constructor type that applies `doc` to a string is written `(doc "…")`. The string is erased. The checker line and every code backend are the same bytes with the docs and without them. The four equation backends stamp the book's sha256, so that stamp is the file bytes. The family JSON outline keeps the string as a last `"doc"` field on the rule, and only when one was written. `constructors` stays a list of names. Mermaid draws `id["name<br/>doc"]` for a constructor and `id(["name<br/>doc"])` for a once step. A book with no docs prints the JSON and the diagram it printed before. `examples/keyed-publish.muro` documents `drained`, `cleanup`, and `publish`. muro_visor 0.5.0 shows a constructor doc as the node tooltip.
+A constructor and a family's once step may carry one line of documentation. `doc "…"` follows the constructor's type. On a once step it follows `once` and precedes the comma. The string is one line, with no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any spelling of `\u{…}`. Any other scalar a core string accepts is kept, including tab and `\u{0}`. A second `doc`, one of those breaks, or `#{` is a located error. `doc` is a keyword only as `doc "` in those two places. `def doc : run Nat := 0` is a definition, a constructor may be named `doc`, and `packed : Box doc` applies `Box` to the variable `doc`. A constructor type that applies `doc` to a string is written `(doc "…")`. The string is erased. The checker line and every code backend are the same bytes with the docs and without them. The four equation backends stamp the book's sha256, so that stamp is the file bytes. The family JSON outline keeps the string as a last `"doc"` field on the rule, and only when one was written. `constructors` stays a list of names. Mermaid draws `id["name<br/>doc"]` for a constructor and `id(["name<br/>doc"])` for a once step. A book with no docs prints the JSON and the diagram it printed before. `examples/keyed-publish.muro` documents `drained`, `cleanup`, and `publish`. muro_visor 0.5.1 shows a constructor doc as the node tooltip and as the grid column heading, and a once-step doc on the band.
 
 ### Tests
 
 - `test/muro_doc_test.exs`: a doc on a constructor and on a once step parses, and the kernel terms match the same book without the docs. A second `doc`, a raw newline, a `\n` escape, `\u{a}`, `\u{0a}`, `\u{000A}`, `\u{d}`, raw and escaped U+0085, U+2028, and U+2029, and `#{` are located errors. Tab and `\u{0}` are kept. `def doc`, `packed : Box doc`, and `(doc "…")` stay identifiers. The family JSON of a book with no docs is the text it was, and a doc adds `"doc"` on that rule. Mermaid with no docs is the text it was, and a doc is the labeled node, with the reserved characters escaped. Emitted code on every backend matches the same book without the docs. The comparison replaces the source sha256 stamp on the four equation backends. `examples/keyed-publish.muro` checks the same lines, and its outline carries the three strings.
-- `test/muro_family_once_test.exs`: the example's JSON rules and Mermaid diagram carry those strings.
-- `ui/test/family_view_test.exs`: the constructor doc is the node tooltip and does not change the node width. A constructor with no doc has no tooltip.
+- `test/muro_family_once_test.exs`: the example's JSON rules and Mermaid diagram carry those strings, and the family view nodes carry them.
+- `ui/test/family_view_test.exs`: the constructor doc is the node tooltip and the grid column heading, and it does not change the node width. A constructor with no doc has no tooltip and no extra heading text. The once band shows the step's doc. The text is escaped.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.62.
+
+### Manual
+
+- Grammar, State machines, Temporal, Emit, Examples, Visual explorer, For agents, AGENTS.md, and llms.txt: the form, the erasure, the `"doc"` field, the Mermaid label, and the grid heading.
+
+### Package
+
+- Version 0.22.62.
+
+## 0.22.61
+
+`Muro.Family.view/3` draws an edge from the named kind to the constructor the rule holds, the same direction as `--backend mermaid`. A `for every key` step is a node on that graph. Its `until` is an edge from the named kind to the step. An `until` that names the step is an edge from the step to the constructor it holds.
+
+`Muro.Family.trace_run/3` is a recorded run, including `close_keys` and that step. The per-key rows are the classification `trace_picture/3` returns. The step is the `snapshot/2` row whose key is `:once`: held, open, or resolved, and `waiting_on` when it is held. `muro_visor` 0.5.0 draws this run on the hold graph.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: the hold edges run from the named kind to the held constructor, and they are the Mermaid edges. `trace_run/3` matches `trace_picture/3` on a family with no once step. `picture/3` still refuses `close_keys`.
+- `test/muro_family_once_test.exs`: the hold graph includes `publish` and both `until` edges. `trace_run/3` holds the step with `closed: false` before `close_keys`, opens it when every key has drained, and resolves it on `resolved`.
 - `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
 
 ### Manual
 
-- Grammar, State machines, Temporal, Emit, Examples, Visual explorer, For agents, AGENTS.md, and llms.txt: the form, the erasure, the `"doc"` field, and the Mermaid label.
+- Visual explorer and For agents: one edge direction, the once step on the graph, and the recorded run.
 
 ### Package
 
