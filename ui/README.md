@@ -1,18 +1,18 @@
 # muro_visor
 
-A read-only visual explorer for one checked muro book. Version 0.5.0. It is its own Hex package and it depends on `muro ~> 0.22.61`, because the family view calls `Muro.Family.view/3` and `Muro.Family.trace_run/3`.
+A read-only visual explorer for one checked muro book. Version 0.5.1. It is its own Hex package and it depends on `muro ~> 0.22.62`, because the family view calls `Muro.Family.view/3` and `Muro.Family.trace_run/3`. A constructor doc is the column heading and the node tooltip. A once-step doc is on the band.
 
 The compiler does not start this application, and the muro release binaries do not depend on Phoenix. `muro ui path.muro` prints these install steps and links to [the explorer page](https://muro-lang.dev/docs/explorer).
 
 Add the package to a Mix project, then open a book:
 
 ```
-{:muro_visor, "~> 0.5.0"}
+{:muro_visor, "~> 0.5.1"}
 mix deps.get
 mix muro.ui path.muro
 ```
 
-A published package depends on `muro ~> 0.22.61`. This checkout, and CI, build against the repository instead. From this checkout:
+A published package depends on `muro ~> 0.22.62`. This checkout, and CI, build against the repository instead. From this checkout:
 
 ```
 cd ui

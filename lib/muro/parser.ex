@@ -11,6 +11,9 @@ defmodule Muro.Parser do
   @span_key {__MODULE__, :span_on}
   @span_stack {__MODULE__, :span_stack}
   @span_bad {__MODULE__, :span_bad}
+  # Set only while a constructor type is parsed, so `doc "` ends that
+  # type and is not an argument. It is cleared before the doc is read.
+  @ctor_doc_key {__MODULE__, :ctor_doc}
 
   def parse(src) when is_binary(src) do
     Process.put(@src_key, src)
@@ -1587,39 +1590,73 @@ defmodule Muro.Parser do
   end
 
   # `<name> once, held until <kind> resolved for every key`. The comma
-  # is required. The name is not a constructor of the kind.
+  # is required. The name is not a constructor of the kind. `doc "…"`
+  # sits between `once` and that comma. The string is erased.
   defp parse_once_rule(ctor, loc, s) do
     rest = skip(after_kw(s, "once"))
 
-    if not comma?(rest) do
-      {:error, err(rest, hold_rule())}
-    else
-      rest = rest |> after_kw(",") |> skip()
+    with {:ok, doc, rest} <- parse_once_doc(rest) do
+      if not comma?(rest) do
+        {:error, err(rest, hold_rule())}
+      else
+        rest = rest |> after_kw(",") |> skip()
 
-      with :ok <- expect_kw(rest, "held"),
-           rest = rest |> after_kw("held") |> skip(),
-           :ok <- expect_kw(rest, "until"),
-           kind_at = rest |> after_kw("until") |> skip(),
-           {:ok, kind, rest} <- ident(kind_at) do
-        kind_loc = here(kind_at)
-        rest = skip(rest)
+        with :ok <- expect_kw(rest, "held"),
+             rest = rest |> after_kw("held") |> skip(),
+             :ok <- expect_kw(rest, "until"),
+             kind_at = rest |> after_kw("until") |> skip(),
+             {:ok, kind, rest} <- ident(kind_at) do
+          kind_loc = here(kind_at)
+          rest = skip(rest)
 
-        with :ok <- expect_kw(rest, "resolved"),
-             rest = rest |> after_kw("resolved") |> skip(),
-             :ok <- expect_kw(rest, "for"),
-             rest = rest |> after_kw("for") |> skip(),
-             :ok <- expect_kw(rest, "every"),
-             rest = rest |> after_kw("every") |> skip(),
-             :ok <- expect_kw(rest, "key") do
-          {:ok,
-           %{
-             ctor: ctor,
-             hold: {:once, %{until: kind}},
-             at: [{:until, kind, kind_loc}],
-             loc: loc
-           }, after_kw(rest, "key")}
+          with :ok <- expect_kw(rest, "resolved"),
+               rest = rest |> after_kw("resolved") |> skip(),
+               :ok <- expect_kw(rest, "for"),
+               rest = rest |> after_kw("for") |> skip(),
+               :ok <- expect_kw(rest, "every"),
+               rest = rest |> after_kw("every") |> skip(),
+               :ok <- expect_kw(rest, "key") do
+            rule = %{
+              ctor: ctor,
+              hold: {:once, %{until: kind}},
+              at: [{:until, kind, kind_loc}],
+              loc: loc
+            }
+
+            {:ok, put_surface_doc(rule, doc), after_kw(rest, "key")}
+          end
         end
       end
+    end
+  end
+
+  # `once doc "` is the doc. `once doc` with no string is refused here.
+  # `once,` has no doc. A second `doc "` is refused at that word.
+  defp parse_once_doc(s) do
+    s = skip(s)
+
+    cond do
+      doc_lit?(s) ->
+        with {:ok, text, rest} <- take_doc(s) do
+          rest = skip(rest)
+
+          cond do
+            doc_lit?(rest) ->
+              {:error, err(rest, "a once step has one doc")}
+
+            word_kw?(rest, "doc") ->
+              {:error, err(rest, "expected a string")}
+
+            true ->
+              {:ok, text, rest}
+          end
+        end
+
+      word_kw?(s, "doc") ->
+        {:error, err(s, "expected a string")}
+
+      true ->
+        {:ok, nil, s}
     end
   end
 
@@ -4690,17 +4727,11 @@ defmodule Muro.Parser do
       true ->
         with {:ok, cname, rest} <- ident(s),
              {:ok, rest} <- tok(skip(rest), ":"),
-             {:ok, ty, bounds, rest} <- parse_ctor_type(skip(rest)) do
+             {:ok, ty, bounds, rest} <- parse_ctor_type(skip(rest)),
+             {:ok, doc, rest} <- parse_ctor_doc(rest) do
           ctor = %{name: cname, type: ty}
-
-          ctor =
-            if bounds == %{} do
-              ctor
-            else
-              Map.put(ctor, :bounds, bounds)
-            end
-
-          parse_ctors(rest, [ctor | acc])
+          ctor = if bounds == %{}, do: ctor, else: Map.put(ctor, :bounds, bounds)
+          parse_ctors(rest, [put_surface_doc(ctor, doc) | acc])
         end
     end
   end
@@ -4708,7 +4739,116 @@ defmodule Muro.Parser do
   # A constructor telescope. `(slot : Nat) {slot ≤ 3}` is a nat field
   # whose split is `0` … `3`. The bound is not part of the core type.
   # The right side is a numeral, and the left side is that field.
-  defp parse_ctor_type(s), do: parse_ctor_pis(skip(s), %{})
+  defp parse_ctor_type(s) do
+    Process.put(@ctor_doc_key, true)
+
+    try do
+      parse_ctor_pis(skip(s), %{})
+    after
+      Process.delete(@ctor_doc_key)
+    end
+  end
+
+  # `doc "` after the type. A second one is refused at that word. A
+  # constructor named `doc` on the next line is not a second doc.
+  defp parse_ctor_doc(s) do
+    s = skip(s)
+
+    if doc_lit?(s) do
+      with {:ok, text, rest} <- take_doc(s) do
+        rest = skip(rest)
+
+        if doc_lit?(rest) do
+          {:error, err(rest, "a constructor has one doc")}
+        else
+          {:ok, text, rest}
+        end
+      end
+    else
+      {:ok, nil, s}
+    end
+  end
+
+  defp put_surface_doc(row, text) when is_binary(text), do: Map.put(row, :doc, text)
+  defp put_surface_doc(row, _), do: row
+
+  # The whole word `doc` followed by a string. `document` is not one,
+  # and neither is `doc` with no quote.
+  defp doc_lit?(s) do
+    s = skip(s)
+    word_kw?(s, "doc") and has_prefix?(skip(after_kw(s, "doc")), "\"")
+  end
+
+  defp ctor_doc_boundary?(s) do
+    Process.get(@ctor_doc_key) == true and doc_lit?(s)
+  end
+
+  defp take_doc(s) do
+    at = s |> skip() |> after_kw("doc") |> skip()
+    "\"" <> body = at
+
+    case read_doc_string(body, []) do
+      {:ok, bin, rest} -> {:ok, bin, rest}
+      {:error, msg, here} -> {:error, err(here, msg)}
+    end
+  end
+
+  # A doc is one line. `#{` is refused. A line break is LF, CR, NEL
+  # (U+0085), U+2028, or U+2029, raw or as any spelling of `\u{…}`.
+  # `\n` is that break, not a character. Every other core escape is
+  # kept, including tab and `\u{0}`: a core string keeps those scalars,
+  # and this reader uses that set. A core string is not this reader.
+  defp read_doc_string("\"" <> rest, acc), do: {:ok, finish_string(acc), rest}
+  defp read_doc_string("\n" <> _ = s, _acc), do: {:error, "a doc is one line", s}
+  defp read_doc_string("\r" <> _ = s, _acc), do: {:error, "a doc is one line", s}
+  defp read_doc_string("", _acc), do: {:error, "unclosed string", ""}
+
+  defp read_doc_string(<<?#, ?{, _::binary>> = s, _acc),
+    do: {:error, "a doc has no interpolation", s}
+
+  defp read_doc_string("\\" <> _ = s, acc), do: read_doc_escape(s, acc)
+
+  defp read_doc_string(<<c::utf8, rest::binary>> = s, acc) do
+    if doc_line_break?(c) do
+      {:error, "a doc is one line", s}
+    else
+      read_doc_string(rest, [c | acc])
+    end
+  end
+
+  defp read_doc_string(s, _acc), do: {:error, "bad string", s}
+
+  defp read_doc_escape("\\\\" <> rest, acc), do: read_doc_string(rest, [?\\ | acc])
+  defp read_doc_escape("\\\"" <> rest, acc), do: read_doc_string(rest, [?" | acc])
+  defp read_doc_escape("\\n" <> _ = s, _acc), do: {:error, "a doc is one line", s}
+  defp read_doc_escape("\\u{" <> rest = s, acc), do: read_doc_scalar(rest, acc, s)
+  defp read_doc_escape(s, _acc), do: {:error, "bad escape", s}
+
+  defp read_doc_scalar(s, acc, start) do
+    case take_hex(s, 0, 0) do
+      {:ok, n, k, rest} when k > 0 -> close_doc_scalar(rest, n, acc, start)
+      _ -> {:error, "bad unicode scalar", s}
+    end
+  end
+
+  defp close_doc_scalar("}" <> rest, n, acc, start) do
+    cond do
+      doc_line_break?(n) -> {:error, "a doc is one line", start}
+      scalar?(n) -> read_doc_string(rest, [n | acc])
+      true -> {:error, "bad unicode scalar", rest}
+    end
+  end
+
+  defp close_doc_scalar(<<c, _::binary>> = s, _n, _acc, _start)
+       when c in ?0..?9 or c in ?a..?f or c in ?A..?F,
+       do: {:error, "bad unicode scalar", s}
+
+  defp close_doc_scalar(s, _n, _acc, _start), do: {:error, "unclosed unicode escape", s}
+
+  # Unicode newline characters (Standard, chapter 5.8). The check is the
+  # decoded code point, so `\u{a}` and `\u{000A}` are the same refusal.
+  defp doc_line_break?(n) when n in [0x0A, 0x0D, 0x85, 0x2028, 0x2029], do: true
+  defp doc_line_break?(_), do: false
 
   defp parse_ctor_pis(s, bounds) do
     s = skip(s)
@@ -5122,7 +5262,7 @@ defmodule Muro.Parser do
         end
 
       starts_atom?(s0) and min_bp <= 20 and not ctor_decl_start?(s, s0) and
-          not session_line?(s, s0) ->
+        not session_line?(s, s0) and not ctor_doc_boundary?(s0) ->
         with {:ok, arg, rest} <- parse_atom(s0) do
           push_span(start_loc, 2)
           parse_infix(rest, {:app, left, arg}, min_bp, start_loc)

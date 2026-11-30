@@ -83,13 +83,16 @@ defmodule MuroVisor.FamilyView do
               phx-value-id={step.dom}
             >
               {once_text(step)}
+              <span :if={is_binary(step.doc)} class="band-doc">{step.doc}</span>
             </div>
           </div>
           <table id="family-grid">
             <thead>
               <tr>
                 <th>key</th>
-                <th :for={col <- @columns}>{col}</th>
+                <th :for={col <- @columns}>
+                  {col.name}<span :if={is_binary(col.doc)} class="col-doc">{col.doc}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -223,12 +226,14 @@ defmodule MuroVisor.FamilyView do
               data-mark={mark_text(node.mark)}
               data-node={node.node}
               data-lit={node.lit && "true"}
+              data-doc={node.doc}
               tabindex="0"
               role="button"
               phx-click="select"
               phx-keydown="select"
               phx-value-id={node.id}
             >
+              <title :if={is_binary(node.doc)}>{node.doc}</title>
               <rect class="node" x={node.x} y={node.y} width={node.w} height={node.h} rx={node.rx} />
               <text
                 class="node-label muro-code"
@@ -293,6 +298,7 @@ defmodule MuroVisor.FamilyView do
           mark: node.mark,
           node: if(once?, do: "once"),
           loc: Map.get(node, :loc),
+          doc: Map.get(node, :doc),
           phrase: text,
           id: node_id(node.ctor),
           x: column_x(rank, widths),
@@ -393,7 +399,9 @@ defmodule MuroVisor.FamilyView do
   defp layout_of(_view), do: nil
 
   defp columns_of(%{nodes: nodes}) do
-    for node <- nodes, node.node != "once", do: node.ctor
+    for node <- nodes, node.node != "once" do
+      %{name: node.ctor, doc: if(is_binary(node.doc), do: node.doc)}
+    end
   end
 
   defp columns_of(_picture), do: []
@@ -476,6 +484,7 @@ defmodule MuroVisor.FamilyView do
     sets = drop_selected(light_sets(selected, replay, picture), selected)
     rows = Enum.map(rows, &light_row(&1, sets))
     once = Enum.map(once, &light_band(&1, sets))
+    once = Enum.map(once, &put_band_doc(&1, picture))
     replay = %{replay | rows: rows, once: once, lines: sentences(rows)}
     {replay, stamp(picture, sets)}
   end
@@ -493,6 +502,17 @@ defmodule MuroVisor.FamilyView do
 
     %{picture | nodes: nodes}
   end
+
+  defp put_band_doc(step, %{nodes: nodes}) do
+    doc =
+      Enum.find_value(nodes, fn node ->
+        if node.node == "once" and node.ctor == step.kind and is_binary(node.doc), do: node.doc
+      end)
+
+    if is_binary(doc), do: Map.put(step, :doc, doc), else: step
+  end
+
+  defp put_band_doc(step, _), do: step
 
   defp present_once(row) do
     why = if is_map(Map.get(row, :waiting_on)), do: row.waiting_on, else: %{}

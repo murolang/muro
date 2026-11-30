@@ -140,6 +140,10 @@ defmodule Muro.Family do
   `{:error, :unknown}` when no family has that name.
   `{:error, :choreography}` when the family has no kind.
   `{:error, :kind}` when the named data type is not in the book.
+
+  A constructor written with `doc "…"` has that string as `:doc`. A
+  constructor without one has no `:doc` key. A `for every key` step
+  is a node, and its doc is `:doc` when the step carries one.
   """
   def view(book, name, lines \\ []) when is_list(book) and is_binary(name) and is_list(lines) do
     with {:ok, family} <- take_family(book, name),
@@ -182,9 +186,11 @@ defmodule Muro.Family do
   The per-key rows are the classification `trace_picture/3` returns.
   The step is the `snapshot/2` row whose key is `:once`: held, open, or
   resolved, and `waiting_on` when it is held. `live` is that snapshot.
-  Kind names are the constructor names in the book. A family with no
-  such step starts from `empty/0`, and `once` is `[]`. `picture/3`
-  still refuses `close_keys`. The refusals of `view/3` are the same.
+  Kind names are the constructor names in the book. A `for every key`
+  step is the name the book wrote, including one `elixir_atom_name/1`
+  rewrites. A family with no such step starts from `empty/0`, and
+  `once` is `[]`. `picture/3` still refuses `close_keys`. The refusals
+  of `view/3` are the same.
   A refusal from the replay keeps `rows`, `once`, and `live` from the
   state before the event.
   """
@@ -195,7 +201,7 @@ defmodule Muro.Family do
       rules = run_rules(family)
       cast = Enum.map(events, &cast_event(&1, rules))
       kinds = Enum.map(data.ctors, &ctor_atom(&1.name))
-      spell = Map.new(data.ctors, &{ctor_atom(&1.name), &1.name})
+      spell = spell_of(data, family)
 
       case Muro.Family.Step.draw(rules, kinds, cast, boot_state(family)) do
         {:ok, drawn} ->
@@ -240,11 +246,13 @@ defmodule Muro.Family do
       Enum.map(data.ctors, fn ctor ->
         rule = Map.get(by_ctor, ctor.name)
 
-        %{
+        node = %{
           ctor: ctor.name,
           mark: mark_of(rule),
           loc: rule && Map.get(rule, :loc)
         }
+
+        put_doc(node, Map.get(ctor, :doc))
       end) ++ once_nodes(family)
 
     %{
@@ -311,9 +319,13 @@ defmodule Muro.Family do
 
   defp once_nodes(%{rules: rules}) do
     for %{ctor: name, hold: {:once, _}} = rule <- rules do
-      %{ctor: name, mark: :once, node: "once", loc: Map.get(rule, :loc)}
+      node = %{ctor: name, mark: :once, node: "once", loc: Map.get(rule, :loc)}
+      put_doc(node, Map.get(rule, :doc))
     end
   end
+
+  defp put_doc(node, text) when is_binary(text), do: Map.put(node, :doc, text)
+  defp put_doc(node, _), do: node
 
   defp boot_state(family) do
     case once_boot(family) do
@@ -326,6 +338,17 @@ defmodule Muro.Family do
     for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
       %{name: ctor_atom(name), until: ctor_atom(kind)}
     end
+  end
+
+  # `put_new` keeps a constructor when `elixir_atom_name/1` folds a
+  # once name onto that constructor's atom.
+  defp spell_of(%{ctors: ctors}, %{rules: rules}) do
+    spell = Map.new(ctors, &{ctor_atom(&1.name), &1.name})
+
+    Enum.reduce(rules, spell, fn
+      %{hold: {:once, _}, ctor: name}, acc -> Map.put_new(acc, ctor_atom(name), name)
+      _, acc -> acc
+    end)
   end
 
   defp spell_pack(%{rows: rows} = pack, spell) do
