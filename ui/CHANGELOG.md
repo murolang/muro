@@ -1,10 +1,18 @@
 # Changelog
 
-## 0.4.1
+## 0.5.1
 
 A constructor marked `, never reverted` draws with a dashed stroke. A named hold reads `never reverted`. `never held`, `held while earlier unresolved`, and `held while any unresolved` append `, never reverted` to that phrase. The node carries `data-one-way="true"`. A constructor without the mark is drawn as before.
 
-Install it by adding `{:muro_visor, "~> 0.4.1"}` to a Mix project. A published package depends on `muro ~> 0.22.56`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+Requires muro `~> 0.22.61`. The dashed stroke appears when the checked book records `one_way`, which is muro 0.22.62.
+
+Install it by adding `{:muro_visor, "~> 0.5.1"}` to a Mix project. A published package depends on `muro ~> 0.22.61`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+
+## 0.5.0
+
+Requires muro `~> 0.22.61`. With `?trace=`, the family page leads with the run. The grid has one column per constructor and one row per key. Each cell is coloured by phase. An open cell is marked. A held cell names the kinds it waits for, without the row id, and selecting it lights those cells in the grid and on the graph. One line per key says what is open and what is waiting. A `for every key` step is a stadium on the graph and a band across the keys: held, open, or resolved, whether the set is closed, and the keys it still waits for. `close_keys` is an event. The temporals are one line, `N temporals hold`. A control steps through the event list, and the grid is the state after that event. A refused event is marked on the cell where it happened. The edges run from the named kind to the held constructor, left to right, the same direction as the Mermaid diagram. The graph pane is the size of the drawing. The Outline pane is closed on a family page. Without `?trace=` the page is the rule.
+
+Install it by adding `{:muro_visor, "~> 0.5.0"}` to a Mix project. A published package depends on `muro ~> 0.22.61`. A checkout builds against the repository. It does not emit code and it does not change the wall.
 
 ## 0.4.0
 

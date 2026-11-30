@@ -92,8 +92,8 @@ lib/muro/fail.ex        a party of a two-party meeting may stop; a receive from 
 lib/muro/talk.ex        one description of an exchange, mirror of seen
 lib/muro/choreo.ex      a global type projected to each role pair, mirror of project; `prefix/3` is the legal prefix in the written order, mirror of accept; `check_decl/2` also refuses a message between shared roles after a per-key step
 lib/muro/choreo_family.ex a family of a choreography (`family f : plan per key`): one instance per key, the shared preamble once; `forall (k : key)` with `done k (a -> b : label)` and `done k (p chooses label)`, decided exactly on one key and the preamble; not an Agda proof
-lib/muro/family.ex      a keyed family (`family f : meet per key of Kind`); `Muro.Family.view/3` is the hold graph, an edge from the held constructor to each named kind; `trace_picture/3` spells a recorded run
-lib/muro/family/step.ex `Muro.Family.Step.picture/3` folds a trace into one row per key (absent, held, open, resolved, or withdrawn); `replay/3`, `snapshot/2`, and `waiting_on/3` are the same relation
+lib/muro/family.ex      a keyed family (`family f : meet per key of Kind`); `Muro.Family.view/3` is the hold graph, an edge from the named kind to the held constructor, the same direction as the Mermaid diagram; a `for every key` step is a node; `trace_run/3` is the recorded run, including `close_keys` and that step; `trace_picture/3` spells the per-key rows
+lib/muro/family/step.ex `Muro.Family.Step.picture/3` folds a trace into one row per key (absent, held, open, resolved, or withdrawn); `draw/4` is that fold from `boot/1`, including `close_keys`, and the `snapshot/2` rows; `replay/3`, `snapshot/2`, and `waiting_on/3` are the same relation
 lib/muro/place.ex       place / scheme / move, mirror of decide
 lib/muro/prelude.ex     book behind every checked file
 lib/muro/prelude.muro   pred, plus, inj-suc, plus_suc, sym, cong
@@ -174,7 +174,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.61`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.62`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -187,7 +187,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.22.61.ez
+mix archive.install muro-0.22.62.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -281,7 +281,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.22.61
+Muro v0.22.62
 All terms check. Evidence never becomes a run.
 ```
 

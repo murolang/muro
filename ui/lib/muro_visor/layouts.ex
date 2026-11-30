@@ -85,6 +85,32 @@ defmodule MuroVisor.Layouts do
           .graph-pane { min-width: 0; }
           .zoom { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
           .graph-scroll { container-type: size; overflow: auto; height: calc(100vh - 140px); border: 1px solid #e7e5e4; background: #fff; }
+          .family-graph-scroll { overflow: visible; height: auto; border: 1px solid #e7e5e4; background: #fff; display: inline-block; max-width: 100%; }
+          #family-run { margin: 8px 0 12px; }
+          #trace-once { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }
+          #trace-once > div { font: inherit; border: 1px solid #d6d3d1; border-radius: 999px; padding: 8px 14px; text-align: left; cursor: pointer; }
+          #family-grid { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; }
+          #family-grid th, #family-grid td { border: 1px solid #e7e5e4; padding: 6px 8px; text-align: left; vertical-align: top; }
+          #family-grid td { min-width: 7.5em; cursor: pointer; }
+          #family-grid td.phase-absent { background: #f5f5f4; }
+          #family-grid td.phase-held { background: #ffedd5; }
+          #family-grid td.phase-open { background: #dcfce7; box-shadow: inset 0 0 0 2px #15803d; }
+          #family-grid td.phase-resolved { background: #e0e7ff; }
+          #family-grid td.phase-withdrawn { background: #fee2e2; }
+          #family-grid td.lit, #trace-once > div.lit { background: #fef3c7; box-shadow: inset 0 0 0 2px #b45309; }
+          #family-grid td.refused, #trace-once > div.refused { box-shadow: inset 0 0 0 2px #b91c1c; }
+          #family-grid td.selected, #trace-once > div.selected { outline: 2px solid #1e3a8a; }
+          #trace-once > div.phase-held { background: #ffedd5; }
+          #trace-once > div.phase-open { background: #dcfce7; box-shadow: inset 0 0 0 2px #15803d; }
+          #trace-once > div.phase-resolved { background: #e0e7ff; }
+          #trace-lines, #trace-position { margin: 4px 0; }
+          #trace-position { display: flex; gap: 10px; align-items: center; }
+          #trace-events { list-style: none; padding: 0; margin: 8px 0; font: 12px/1.45 ui-monospace, monospace; }
+          #trace-events li.current { font-weight: 600; }
+          #trace-events li.refused { color: #b91c1c; }
+          #family-temporals { margin: 8px 0 12px; }
+          svg .edge-label { font: 11px ui-sans-serif, sans-serif; fill: #44403c; }
+          svg g.lit > rect.node { fill: #fef3c7; stroke: #b45309; stroke-width: 2.5px; }
           #edge-legend { display: flex; gap: 14px; align-items: center; list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; }
           #edge-legend li { display: flex; align-items: center; gap: 6px; }
           #edge-legend svg { display: block; }
@@ -221,6 +247,17 @@ defmodule MuroVisor.Layouts do
           html.theme-dark body { color: #e7e5e4; background: #1c1917; }
           html.theme-dark header { border-bottom-color: #44403c; }
           html.theme-dark .graph-scroll { background: #292524; border-color: #44403c; }
+          html.theme-dark .family-graph-scroll { background: #292524; border-color: #44403c; }
+          html.theme-dark #family-grid th, html.theme-dark #family-grid td { border-color: #44403c; }
+          html.theme-dark #family-grid td.phase-absent { background: #292524; }
+          html.theme-dark #family-grid td.phase-held, html.theme-dark #trace-once > div.phase-held { background: #431407; }
+          html.theme-dark #family-grid td.phase-open, html.theme-dark #trace-once > div.phase-open { background: #14532d; }
+          html.theme-dark #family-grid td.phase-resolved, html.theme-dark #trace-once > div.phase-resolved { background: #1e1b4b; }
+          html.theme-dark #family-grid td.phase-withdrawn { background: #450a0a; }
+          html.theme-dark #family-grid td.lit, html.theme-dark #trace-once > div.lit { background: #451a03; }
+          html.theme-dark svg .edge-label { fill: #e7e5e4; }
+          html.theme-dark svg g.lit > rect.node { fill: #451a03; stroke: #fdba74; }
+          html.theme-dark #trace-events li.refused { color: #fca5a5; }
           html.theme-dark svg .node { fill: #292524; stroke: #a8a29e; }
           html.theme-dark svg .compound { fill: #44403c; }
           html.theme-dark svg rect.cluster-frame { fill: #1c1917; stroke: #57534e; }

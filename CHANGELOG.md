@@ -1,24 +1,44 @@
 # Changelog
 
-## 0.22.61
+## 0.22.62
 
 A constructor rule of a family marked `may revert` may end with `, never reverted`. The comma is required, and the words follow a finished hold: `worker held until front resolved, never reverted`, and `front never held, never reverted`. The trailer sits on the constructor rule because a fact about one constructor is already written there, a comma already continues a rule, and `never` is reserved in that position. The family mark stays `may revert`. A constructor with no trailer keeps the revert that mark already gives it, and a dispatcher with no such trailer is the text it was before.
 
-`revert` of a resolved row of a marked kind is `{:error, {:one_way, id}}`. That check runs before `{:error, {:held_by, ids}}`, including when a later row or an open `for every key` step would have held the kind. An open row is still `{:error, {:opened, id}}` and a held row is still `{:error, {:held, id}}`. The family graph has no revert edge for that kind. `Muro.Family.Graph.prepare/3` with `revert: :free` drops the mirror guard and still adds no edge for a marked kind. `always ((some_resolved k worker) implies (always (some_resolved k worker)))` holds on `examples/keyed-rollback.muro`, where `worker` carries the mark. The same formula on a family where that kind can revert fails on a path that reverts the worker. A nested `always` is a proposition of a family. A meeting still refuses a nested temporal operator. A family that is not `may revert` refuses the trailer: `never reverted needs may revert: every kind is already one-way`. The trailer on a `for every key` step is `never reverted marks a constructor`. A one-way constructor that such a step waits on is `{:error, {:one_way, id}}` while the step is held, and again after `close_keys` opens it.
+`revert` of a resolved row of a marked kind is `{:error, {:one_way, id}}`. That check runs before `{:error, {:held_by, ids}}`, including when a later row or an open `for every key` step would have held the kind. An open row is still `{:error, {:opened, id}}` and a held row is still `{:error, {:held, id}}`. The family graph has no revert edge for that kind. `Muro.Family.Graph.prepare/3` with `revert: :free` drops the mirror guard and still adds no edge for a marked kind. `always ((some_resolved k worker) implies (always (some_resolved k worker)))` holds on `examples/keyed-rollback.muro`, where `worker` carries the mark. The same formula on a family where that kind can revert fails on a path that reverts the worker. `P implies always Q` is the same proposition as `P implies (always Q)`. A meeting still refuses a nested temporal operator. A family that is not `may revert` refuses the trailer: `never reverted needs may revert: every kind is already one-way`. The trailer on a `for every key` step is `never reverted marks a constructor`. A one-way constructor that such a step waits on is `{:error, {:one_way, id}}` while the step is held, and again after `close_keys` opens it.
 
-The hold-graph JSON records `"one_way": true` on that rule only. A rule without the mark has no `one_way` field. The Mermaid diagram adds `classDef oneway stroke-dasharray: 4 3` and one `class <name> oneway` line per marked constructor, in book order. A diagram with no such rule has neither line. The explorer draws that node with a dashed stroke. The Go file of a family that has the mark returns `<Name>ErrOneWay` (`muro: one way`) before the hold check. A family with no such mark emits neither the sentinel nor the check. `examples/keyed-rollback.muro` holds its three formulas in 247 reachable states, 543 transitions. Asked with `revert: :free`, that book has 499 reachable states and 1313 transitions, and `front` still has a revert edge. `NamedHold.Revert.revertOw` in `agda/Muro/Family.agda` leaves a resolved row whose kind is in the one-way list. The empty list is `revert`.
+The hold-graph JSON records `"one_way": true` on that rule only. A rule without the mark has no `one_way` field. The Mermaid diagram adds `classDef oneway stroke-dasharray: 4 3` and one `class <name> oneway` line per marked constructor, in book order. A diagram with no such rule has neither line. `muro_visor` 0.5.1 draws that node with a dashed stroke. The Go file of a family that has the mark returns `<Name>ErrOneWay` (`muro: one way`) before the hold check. A family with no such mark emits neither the sentinel nor the check. `examples/keyed-rollback.muro` holds its three formulas in 247 reachable states, 543 transitions. Asked with `revert: :free`, that book has 499 reachable states and 1313 transitions, and `front` still has a revert edge. `NamedHold.Revert.revertOw` in `agda/Muro/Family.agda` leaves a resolved row whose kind is in the one-way list. The empty list is `revert`.
 
 ### Tests
 
 - `test/muro_family_one_way_test.exs`: `revert` of a resolved worker is `{:error, {:one_way, id}}` on `Muro.Family.Step` and on the emitted dispatcher, with no dependent present. `revert` of `front` still returns `{:ok, state}`, and a resolved worker still blocks that revert with `{:error, {:held_by, ids}}`. A later `cleanup` would have been `{:held_by, [2]}`; the marked worker is `{:one_way, id}` first. `worker-stays` holds in 247 reachable states, 543 transitions. The same formula on `test/fixtures/keyed-rollback-unmarked.muro` fails after `a worker 1 reverts`. The trailer without `may revert` is refused. The trailer on an once step is refused. A one-way `drained` that `publish` waits on is `{:one_way, id}` before the once lock, while the step is held and after `close_keys`. The JSON field and the Mermaid class appear only on the marked constructor. `examples/keyed-publish.muro` emits the same dispatcher bytes as `test/fixtures/fsm-unmarked/keyed-publish.fsm.ex.golden`. The Go `Revert` of a marked family checks the sentinel before `muroFamRevert`.
 - `test/muro_family_revert_test.exs`: the unmarked fixture keeps 247 reachable states, 557 transitions, and the free graph keeps 535 states and 1489 transitions.
-- `test/muro_temporal_test.exs`: `always (always true)` parses, and a meeting still refuses it as `nested temporal operator`.
+- `test/muro_temporal_test.exs`: `P implies always Q` is the same proposition as `P implies (always Q)`, and that family formula checks the same way. `always (always true)` parses, and a meeting still refuses it as `nested temporal operator`. `eventually`, `leads_to`, and `forall` after `implies` stay a parse error.
 - `ui/test/family_view_test.exs`: the marked constructor is a dashed node whose phrase is `never reverted`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.62.
 
 ### Manual
 
 - Grammar, Temporal, Limits, State machines, Emit, Examples, Explorer, Extending, For agents, Go, Sessions, AGENTS.md, and llms.txt: `, never reverted`, `{:one_way, id}`, the nested `always`, the hold-graph field, and the example counts.
+
+### Package
+
+- Version 0.22.62.
+
+## 0.22.61
+
+`Muro.Family.view/3` draws an edge from the named kind to the constructor the rule holds, the same direction as `--backend mermaid`. A `for every key` step is a node on that graph. Its `until` is an edge from the named kind to the step. An `until` that names the step is an edge from the step to the constructor it holds.
+
+`Muro.Family.trace_run/3` is a recorded run, including `close_keys` and that step. The per-key rows are the classification `trace_picture/3` returns. The step is the `snapshot/2` row whose key is `:once`: held, open, or resolved, and `waiting_on` when it is held. `muro_visor` 0.5.0 draws this run on the hold graph.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: the hold edges run from the named kind to the held constructor, and they are the Mermaid edges. `trace_run/3` matches `trace_picture/3` on a family with no once step. `picture/3` still refuses `close_keys`.
+- `test/muro_family_once_test.exs`: the hold graph includes `publish` and both `until` edges. `trace_run/3` holds the step with `closed: false` before `close_keys`, opens it when every key has drained, and resolves it on `resolved`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
+
+### Manual
+
+- Visual explorer and For agents: one edge direction, the once step on the graph, and the recorded run.
 
 ### Package
 

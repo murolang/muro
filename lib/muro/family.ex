@@ -112,16 +112,35 @@ defmodule Muro.Family do
   end
 
   @doc """
+  The rule map `trace_run/3` replays.
+
+  `step_rules/1`, plus one entry for each `for every key` step:
+  `{ctor_atom(name), {:once, %{until: ctor_atom(kind)}}}`.
+  """
+  def run_rules(%{rules: rules} = family) when is_list(rules) do
+    once =
+      Map.new(
+        for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
+          {ctor_atom(name), {:once, %{until: ctor_atom(kind)}}}
+        end
+      )
+
+    Map.merge(step_rules(family), once)
+  end
+
+  @doc """
   The hold graph of one family.
 
   One node per constructor of the key kind, in the order the data
-  declaration writes them. An edge runs from the constructor a rule
-  holds to each kind that rule names. `--backend mermaid` draws that
-  same hold from the named kind to the held constructor. `while` and
-  `until` are different edge kinds. `never held`,
-  `held while earlier unresolved`, and `held while any unresolved`
-  are marks on the node. The view does not build the reachable-state
-  graph and does not check the book.
+  declaration writes them, then one node per `for every key` step.
+  An edge runs from the named kind to the constructor the rule holds,
+  the same direction as `--backend mermaid`. `while` and `until` are
+  different edge kinds. The step's `until` is an edge from the named
+  kind to the step, and that edge carries `every: true`. An `until`
+  that names the step is an edge from the step to the constructor it
+  holds. `never held`, `held while earlier unresolved`, and
+  `held while any unresolved` are marks on the node. The view does
+  not build the reachable-state graph and does not check the book.
 
   `lines` are the success lines `Muro.Check.temporal_lines/0` recorded
   for this book. A temporal whose meeting is this family is included,
@@ -149,6 +168,7 @@ defmodule Muro.Family do
   `{:error, :unknown}`, `{:error, :choreography}`, and `{:error, :kind}`
   are the refusals `view/3` uses. A refusal from the replay is
   `%{step: i, reason: reason, rows: rows}` with the rows spelled.
+  `close_keys` is refused as `{:step, event}`. `trace_run/3` applies it.
   """
   def trace_picture(book, name, events)
       when is_list(book) and is_binary(name) and is_list(events) do
@@ -163,6 +183,40 @@ defmodule Muro.Family do
         {:ok, rows} -> {:ok, spell_rows(rows, spell)}
         {:error, %{rows: rows} = err} -> {:error, %{err | rows: spell_rows(rows, spell)}}
         other -> other
+      end
+    end
+  end
+
+  @doc """
+  A recorded run, including `close_keys` and a `for every key` step.
+
+  The per-key rows are the classification `trace_picture/3` returns.
+  The step is the `snapshot/2` row whose key is `:once`: held, open, or
+  resolved, and `waiting_on` when it is held. `live` is that snapshot.
+  Kind names are the constructor names in the book. A family with no
+  such step starts from `empty/0`, and `once` is `[]`. `picture/3`
+  still refuses `close_keys`. The refusals of `view/3` are the same.
+  A refusal from the replay keeps `rows`, `once`, and `live` from the
+  state before the event.
+  """
+  def trace_run(book, name, events)
+      when is_list(book) and is_binary(name) and is_list(events) do
+    with {:ok, family} <- take_family(book, name),
+         {:ok, data} <- take_kind(book, family) do
+      rules = run_rules(family)
+      cast = Enum.map(events, &cast_event(&1, rules))
+      kinds = Enum.map(data.ctors, &ctor_atom(&1.name))
+      spell = Map.new(data.ctors, &{ctor_atom(&1.name), &1.name})
+
+      case Muro.Family.Step.draw(rules, kinds, cast, boot_state(family)) do
+        {:ok, drawn} ->
+          {:ok, spell_pack(drawn, spell)}
+
+        {:error, %{rows: _} = err} ->
+          {:error, Map.merge(err, spell_pack(err, spell))}
+
+        other ->
+          other
       end
     end
   end
@@ -203,7 +257,7 @@ defmodule Muro.Family do
           one_way: is_map(rule) and Map.get(rule, :one_way) == true,
           loc: rule && Map.get(rule, :loc)
         }
-      end)
+      end) ++ once_nodes(family)
 
     %{
       name: family.name,
@@ -233,6 +287,16 @@ defmodule Muro.Family do
     end
   end
 
+  defp rule_edges(%{hold: {:once, %{until: kind}}} = rule) do
+    loc =
+      Enum.find_value(Map.get(rule, :at, []), fn
+        {:until, ^kind, loc} -> loc
+        _ -> nil
+      end) || Map.get(rule, :loc)
+
+    [%{from: kind, to: rule.ctor, kind: :until, loc: loc, every: true}]
+  end
+
   defp rule_edges(_rule), do: []
 
   defp edges_from_at(rule, at) do
@@ -243,7 +307,7 @@ defmodule Muro.Family do
         if MapSet.member?(seen, key) do
           {edges, seen}
         else
-          edge = %{from: rule.ctor, to: name, kind: mode, loc: loc}
+          edge = %{from: name, to: rule.ctor, kind: mode, loc: loc}
           {[edge | edges], MapSet.put(seen, key)}
         end
       end)
@@ -253,9 +317,52 @@ defmodule Muro.Family do
 
   defp named_edges(rule, names, mode) do
     Enum.map(names, fn name ->
-      %{from: rule.ctor, to: name, kind: mode, loc: Map.get(rule, :loc)}
+      %{from: name, to: rule.ctor, kind: mode, loc: Map.get(rule, :loc)}
     end)
   end
+
+  defp once_nodes(%{rules: rules}) do
+    for %{ctor: name, hold: {:once, _}} = rule <- rules do
+      %{ctor: name, mark: :once, node: "once", loc: Map.get(rule, :loc)}
+    end
+  end
+
+  defp boot_state(family) do
+    case once_boot(family) do
+      [] -> Muro.Family.Step.empty()
+      once -> Muro.Family.Step.boot(once)
+    end
+  end
+
+  defp once_boot(%{rules: rules}) do
+    for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
+      %{name: ctor_atom(name), until: ctor_atom(kind)}
+    end
+  end
+
+  defp spell_pack(%{rows: rows} = pack, spell) do
+    %{
+      rows: spell_rows(rows, spell),
+      live: Enum.map(Map.get(pack, :live, []), &spell_live(&1, spell)),
+      once: Enum.map(Map.get(pack, :once, []), &spell_live(&1, spell))
+    }
+  end
+
+  defp spell_live(%{kind: _} = row, spell) do
+    row = Map.update!(row, :kind, &spell_name(&1, spell))
+
+    if Map.has_key?(row, :waiting_on) do
+      Map.update!(row, :waiting_on, &spell_why(&1, spell))
+    else
+      row
+    end
+  end
+
+  defp spell_why(%{kinds: kinds} = why, spell) when is_list(kinds) do
+    %{why | kinds: Enum.map(kinds, &spell_name(&1, spell))}
+  end
+
+  defp spell_why(why, _spell), do: why
 
   defp contract_rows(book, name) do
     for %{kind: :contract, family: ^name} = entry <- book do
