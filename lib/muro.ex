@@ -230,9 +230,10 @@ defmodule Muro do
   Write `<name>.go` next to `path`.
 
   The file is one package: each session, each choreography monitor,
-  and each keyed family. `package:` is the package clause. Absent,
-  the name comes from the book stem. The file imports only the
-  standard library. `go test` runs it. The proof stops at the image.
+  each keyed family, and each run function. `package:` is the package
+  clause. Absent, the name comes from the book stem. The file imports
+  only the standard library. `go test` runs it. The proof stops at the
+  image.
   """
   def emit_go(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -265,9 +266,15 @@ defmodule Muro do
   end
 
   @doc """
-  Write `<name>.mjs` and `<name>.d.ts` next to `path`. Runs are functions.
+  Write `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts` next to `path`.
+  The two declaration files carry the same text. `.d.mts` is the file
+  TypeScript attaches to an import of the `.mjs`. `.d.ts` is the file
+  an extensionless import reads. Runs are functions.
   A session endpoint is a synchronous stepper. A `repr` emits
-  `decode_<type>` and `encode_<type>` beside the runs. `node` runs the module.
+  `decode_<type>` and `encode_<type>` beside the runs. An exported run
+  also emits `<name>__js` when its arguments and result are host values.
+  That function takes and returns JavaScript values and calls `<name>`.
+  `node` runs the module.
   The proof stops at the run image.
   """
   def emit_js(path, opts \\ []) do
@@ -279,9 +286,11 @@ defmodule Muro do
          {:ok, source, types} <- Emit.JS.render(book, stem, render_opts) do
       mjs = Path.join(dir, stem <> ".mjs")
       dts = Path.join(dir, stem <> ".d.ts")
+      dmts = Path.join(dir, stem <> ".d.mts")
       File.write!(mjs, source)
       File.write!(dts, types)
-      {:ok, [mjs, dts]}
+      File.write!(dmts, types)
+      {:ok, [mjs, dts, dmts]}
     end
   end
 

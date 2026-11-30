@@ -283,3 +283,50 @@ function half__w(n, muro__stack) {
 export function half(n) {
   return muro__bounce((muro__stack) => half__w(n, muro__stack));
 }
+
+// JavaScript values.
+// A name__js function takes and returns host values and calls the image export of that name.
+// Nat is a number when it is an integer in 0..Number.MAX_SAFE_INTEGER, and a bigint when it is larger.
+// A number that is not an integer in that range is refused. A negative value is refused.
+// A bad shape throws TypeError.
+// The image exports above this line are unchanged.
+
+function muro__js_unwrap(name, step) {
+  if (step && typeof step === "object" && Object.hasOwn(step, "ok")) return step.ok;
+  const reason = step && step.error && step.error.reason;
+  const k = reason && reason.k;
+  throw new TypeError(name + ": " + (typeof k === "string" ? k : "bad_value"));
+}
+
+function muro__js_nat_in(value, table) {
+  if (typeof value === "bigint") {
+    if (value < 0n) return { error: { reason: { k: "negative_integer" } } };
+    return { ok: { value: value, table: table } };
+  }
+  if (typeof value === "number" && Number.isInteger(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) {
+    if (value < 0) return { error: { reason: { k: "negative_integer" } } };
+    return { ok: { value: BigInt(value), table: table } };
+  }
+  return { error: { reason: { k: "not_integer" } } };
+}
+
+function muro__js_nat_out(value, table) {
+  if (typeof value !== "bigint" || value < 0n) return { error: { reason: { k: "bad_value" } } };
+  if (value <= BigInt(Number.MAX_SAFE_INTEGER)) return { ok: { value: Number(value), table: table } };
+  return { ok: { value: value, table: table } };
+}
+
+export function plus__js(n, m) {
+  const muro__js_0 = muro__js_unwrap("plus__js", muro__js_nat_in(n, null));
+  const muro__js_1 = muro__js_unwrap("plus__js", muro__js_nat_in(m, muro__js_0.table));
+  const muro__js_ret = plus(muro__js_0.value, muro__js_1.value);
+  const muro__js_out = muro__js_unwrap("plus__js", muro__js_nat_out(muro__js_ret, muro__js_1.table));
+  return muro__js_out.value;
+}
+
+export function half__js(n) {
+  const muro__js_0 = muro__js_unwrap("half__js", muro__js_nat_in(n, null));
+  const muro__js_ret = half(muro__js_0.value);
+  const muro__js_out = muro__js_unwrap("half__js", muro__js_nat_out(muro__js_ret, muro__js_0.table));
+  return muro__js_out.value;
+}

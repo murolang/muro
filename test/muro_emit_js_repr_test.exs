@@ -1135,7 +1135,8 @@ defmodule Muro.EmitJSReprTest do
   end
 
   defp emit_path!(dir, name) do
-    assert {:ok, [mjs, dts]} = Muro.emit_js(Path.join(dir, name <> ".muro"))
+    assert {:ok, [mjs, dts, dmts]} = Muro.emit_js(Path.join(dir, name <> ".muro"))
+    assert File.read!(dmts) == File.read!(dts)
     {File.read!(mjs), File.read!(dts)}
   end
 

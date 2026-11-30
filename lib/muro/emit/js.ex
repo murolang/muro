@@ -3,8 +3,11 @@ defmodule Muro.Emit.JS do
   Emit a closed run book to JavaScript. Specs and evidence are omitted.
   Run bodies are the closure image from `Muro.IR` (`closures: true`).
 
-  The text is an ES module. `node` runs the `.mjs`. A `.d.ts` beside it
-  names the host types. A self-tail call is a loop. Any other named
+  The text is an ES module. `node` runs the `.mjs`. A `.d.ts` and a
+  `.d.mts` beside it name the host types. Both files carry the same
+  declarations. `.d.mts` is what TypeScript attaches to an import of
+  the `.mjs`. `.d.ts` is what an extensionless import reads.
+  A self-tail call is a loop. Any other named
   recursion, including mutual recursion, is a trampoline, so a deep
   `Nat` does not grow the JavaScript stack. At the host boundary an
   `I64` is a signed bigint and an unsigned word is an unsigned bigint.
@@ -25,7 +28,12 @@ defmodule Muro.Emit.JS do
   `decode_<type>` and `encode_<type>` beside the runs. Decode returns
   `{ok: {value, table}}` or `{error: {path, reason}}` and does not throw.
   Encode takes the value and the name table. A book with no `repr` emits
-  no codec. A run that names a session is refused. Two source names
+  no codec. An exported run whose arguments and result this backend can
+  name also emits `<name>__js`. That function takes and returns host
+  values and calls the image export. A `repr` is the boundary for its
+  type. The image export stays `<name>`. A signature that cannot be
+  named, a session stepper, and an erased parameter are left out.
+  A run that names a session is refused. Two source names
   that spell one JavaScript identifier are refused before any file is written.
 
   This is not `Muro.Emit.Node`. That file is the BEAM `--node` backend.
@@ -39,6 +47,7 @@ defmodule Muro.Emit.JS do
   """
 
   alias Muro.Emit
+  alias Muro.Emit.JS.Native
   alias Muro.Emit.JS.Repr
   alias Muro.Emit.JS.Session
   alias Muro.Emit.Name
@@ -109,8 +118,9 @@ defmodule Muro.Emit.JS do
     opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
     case compile(book, opts) do
-      {:ok, compiled, types, session, codec} ->
-        {:ok, mjs(stem, compiled, session, codec), dts(compiled, types, book, session, codec)}
+      {:ok, compiled, types, session, codec, native} ->
+        {:ok, mjs(stem, compiled, session, codec, native),
+         dts(compiled, types, book, session, codec, native)}
 
       {:error, reason} ->
         {:error, reason}
@@ -123,12 +133,14 @@ defmodule Muro.Emit.JS do
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
     case compile(book, path: stem <> ".muro") do
-      {:ok, compiled, _types, session, codec} ->
+      {:ok, compiled, _types, session, codec, native} ->
         user = Enum.reject(compiled, &generated?/1)
         extra_names = if session, do: Map.values(session.idents), else: []
         extra_clauses = if session, do: session.clauses, else: []
         codec_names = if codec, do: codec.names, else: []
         codec_clauses = if codec, do: codec.clauses, else: []
+        native_names = if native, do: native.names, else: []
+        native_clauses = if native, do: native.clauses, else: []
 
         {:ok,
          %{
@@ -137,6 +149,7 @@ defmodule Muro.Emit.JS do
              |> Enum.flat_map(fn rec -> [rec.name | param_names(rec)] end)
              |> Enum.concat(extra_names)
              |> Enum.concat(codec_names)
+             |> Enum.concat(native_names)
              |> Enum.uniq(),
            elixir: Emit.elixir_names(book),
            signatures: Enum.map(user, &signature/1),
@@ -148,7 +161,8 @@ defmodule Muro.Emit.JS do
                  params: Enum.map(rec.fun.params, &Muro.IR.param_lay/1)
                }
              end),
-           clauses: Enum.map(compiled, & &1.head) ++ extra_clauses ++ codec_clauses
+           clauses:
+             Enum.map(compiled, & &1.head) ++ extra_clauses ++ codec_clauses ++ native_clauses
          }}
 
       {:error, reason} ->
@@ -224,10 +238,23 @@ defmodule Muro.Emit.JS do
 
       with {:ok, compiled} <- emit_all(ordered, st),
            {:ok, session} <- session_block(image, compiled, sess_var, idents),
-           {:ok, codec} <- repr_codec(book, compiled, session, types) do
-        {:ok, compiled, types, session, codec}
+           {:ok, codec} <- repr_codec(book, compiled, session, types),
+           {:ok, native} <- native_block(book, compiled, types, session, codec) do
+        {:ok, compiled, types, session, codec, native}
       end
     end
+  end
+
+  defp native_block(book, compiled, types, session, codec) do
+    taken =
+      compiled
+      |> Enum.map(& &1.name)
+      |> MapSet.new()
+      |> MapSet.union(MapSet.new(Map.values(helper_map())))
+      |> MapSet.union(MapSet.new(if session, do: Map.values(session.idents), else: []))
+      |> MapSet.union(MapSet.new(if codec, do: codec.names, else: []))
+
+    Native.render(book, compiled, types, taken)
   end
 
   defp repr_codec(book, compiled, session, types) do
@@ -2081,10 +2108,11 @@ defmodule Muro.Emit.JS do
     }
   end
 
-  defp mjs(stem, compiled, session, codec) do
+  defp mjs(stem, compiled, session, codec, native) do
     h = helper_map()
     session_src = if session, do: session.source, else: ""
     codec_src = if codec, do: codec.source, else: ""
+    native_src = if native, do: native.source, else: ""
 
     [
       "// generated by muro — do not edit",
@@ -2094,6 +2122,7 @@ defmodule Muro.Emit.JS do
       Enum.map_join(compiled, "\n\n", & &1.text),
       session_src,
       codec_src,
+      native_src,
       ""
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2354,12 +2383,13 @@ defmodule Muro.Emit.JS do
     """
   end
 
-  defp dts(compiled, types, book, session, codec) do
+  defp dts(compiled, types, book, session, codec, native) do
     h = helper_map()
     ctx = %{types: types, tyvars: %{}}
     funs = compiled |> Enum.map(&dts_fun(&1, ctx, book)) |> Enum.reject(&is_nil/1)
     session_dts = if session, do: session.dts, else: ""
     codec_dts = if codec, do: codec.dts, else: ""
+    native_dts = if native, do: native.dts, else: ""
 
     [
       "// generated by muro — do not edit",
@@ -2377,6 +2407,7 @@ defmodule Muro.Emit.JS do
       "export function #{h.canon}(value: unknown): string;",
       session_dts,
       codec_dts,
+      native_dts,
       ""
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2423,19 +2454,36 @@ defmodule Muro.Emit.JS do
 
   # The module drops an erased type parameter. The declaration keeps it,
   # so `length` is `length<A>(xs: List<A>)` and the JavaScript is `length(xs)`.
+  # `erased_value` is an erased parameter whose domain is a value. The image
+  # drops it. A host wrapper is omitted, because the host has nothing to pass.
   defp rich_sig(book, fun) do
     case find_run(book, fun.name) do
       nil ->
         nil
 
       d ->
-        {lays, ret, tparams} = rich_peel(book, [], [], d.type, d.body)
+        {lays, ret, tparams, erased} = rich_peel(book, [], [], false, d.type, d.body)
 
         if length(lays) == length(fun.params) do
-          %{params: lays, ret: ret, tparams: tparams}
+          %{params: lays, ret: ret, tparams: tparams, erased_value: erased}
         else
           nil
         end
+    end
+  end
+
+  @doc false
+  # Layouts of one exported run, with type parameters spelled the way the
+  # image declaration spells them. `nil` when the declaration and the image
+  # arity disagree.
+  def host_sig(book, fun, types) when is_list(book) and is_map(fun) and is_map(types) do
+    case rich_sig(book, fun) do
+      nil ->
+        nil
+
+      %{params: lays, ret: ret, tparams: tparams, erased_value: erased} ->
+        reserved = types |> Map.values() |> MapSet.new(& &1.spell)
+        %{lays: lays, ret: ret, generics: spell_params(tparams, reserved), erased: erased}
     end
   end
 
@@ -2446,27 +2494,43 @@ defmodule Muro.Emit.JS do
     end)
   end
 
-  defp rich_peel(book, tparams, acc, {:pi, q, a, x, b}, {:lam, q2, _, _, body}) do
+  defp rich_peel(book, tparams, acc, erased, {:pi, q, a, x, b}, {:lam, q2, _, _, body}) do
     if q == :erased or q2 == :erased do
-      rich_peel(book, remember_type(tparams, q, a, x), acc, b, body)
+      rich_peel(
+        book,
+        remember_type(tparams, q, a, x),
+        acc,
+        erased or value_erasure?(q, a) or value_erasure?(q2, a),
+        b,
+        body
+      )
     else
       lay = rough_lay(book, a, MapSet.new(tparams))
-      rich_peel(book, tparams, acc ++ [lay], b, body)
+      rich_peel(book, tparams, acc ++ [lay], erased, b, body)
     end
   end
 
-  defp rich_peel(book, tparams, acc, {:pi, :erased, a, x, b}, body) do
-    rich_peel(book, remember_type(tparams, :erased, a, x), acc, b, body)
+  defp rich_peel(book, tparams, acc, erased, {:pi, :erased, a, x, b}, body) do
+    rich_peel(
+      book,
+      remember_type(tparams, :erased, a, x),
+      acc,
+      erased or value_erasure?(:erased, a),
+      b,
+      body
+    )
   end
 
-  defp rich_peel(book, tparams, acc, {:pi, _q, a, _x, b}, body) do
+  defp rich_peel(book, tparams, acc, erased, {:pi, _q, a, _x, b}, body) do
     lay = rough_lay(book, a, MapSet.new(tparams))
-    rich_peel(book, tparams, acc ++ [lay], b, body)
+    rich_peel(book, tparams, acc ++ [lay], erased, b, body)
   end
 
-  defp rich_peel(book, tparams, acc, ty, _body) do
-    {acc, rough_lay(book, ty, MapSet.new(tparams)), tparams}
+  defp rich_peel(book, tparams, acc, erased, ty, _body) do
+    {acc, rough_lay(book, ty, MapSet.new(tparams)), tparams, erased}
   end
+
+  defp value_erasure?(q, domain), do: q == :erased and domain != :typ
 
   defp remember_type(tparams, :erased, :typ, name) when is_binary(name) do
     if name in tparams, do: tparams, else: tparams ++ [name]

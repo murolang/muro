@@ -303,3 +303,68 @@ export function hashA() {
   const muro__ret = hashA__r();
   return BigInt.asUintN(32, muro__ret);
 }
+
+// JavaScript values.
+// A name__js function takes and returns host values and calls the image export of that name.
+// Nat is a number when it is an integer in 0..Number.MAX_SAFE_INTEGER, and a bigint when it is larger.
+// A number that is not an integer in that range is refused. A negative value is refused.
+// A bad shape throws TypeError.
+// The image exports above this line are unchanged.
+
+function muro__js_unwrap(name, step) {
+  if (step && typeof step === "object" && Object.hasOwn(step, "ok")) return step.ok;
+  const reason = step && step.error && step.error.reason;
+  const k = reason && reason.k;
+  throw new TypeError(name + ": " + (typeof k === "string" ? k : "bad_value"));
+}
+
+function muro__js_bytes(value, table) {
+  if (typeof Uint8Array !== "function" || !(value instanceof Uint8Array)) {
+    return { error: { reason: { k: "not_bytes" } } };
+  }
+  return { ok: { value: value, table: table } };
+}
+
+function muro__js_word(value, table) {
+  if (typeof value !== "bigint") return { error: { reason: { k: "not_integer" } } };
+  return { ok: { value: value, table: table } };
+}
+
+export function offset__js() {
+  const muro__js_ret = offset();
+  const muro__js_out = muro__js_unwrap("offset__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function prime__js() {
+  const muro__js_ret = prime();
+  const muro__js_out = muro__js_unwrap("prime__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function mix__js(h, b) {
+  const muro__js_0 = muro__js_unwrap("mix__js", muro__js_word(h, null));
+  const muro__js_1 = muro__js_unwrap("mix__js", muro__js_word(b, muro__js_0.table));
+  const muro__js_ret = mix(muro__js_0.value, muro__js_1.value);
+  const muro__js_out = muro__js_unwrap("mix__js", muro__js_word(muro__js_ret, muro__js_1.table));
+  return muro__js_out.value;
+}
+
+export function hash__js(s) {
+  const muro__js_0 = muro__js_unwrap("hash__js", muro__js_bytes(s, null));
+  const muro__js_ret = hash(muro__js_0.value);
+  const muro__js_out = muro__js_unwrap("hash__js", muro__js_word(muro__js_ret, muro__js_0.table));
+  return muro__js_out.value;
+}
+
+export function hashEmpty__js() {
+  const muro__js_ret = hashEmpty();
+  const muro__js_out = muro__js_unwrap("hashEmpty__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}
+
+export function hashA__js() {
+  const muro__js_ret = hashA();
+  const muro__js_out = muro__js_unwrap("hashA__js", muro__js_word(muro__js_ret, null));
+  return muro__js_out.value;
+}

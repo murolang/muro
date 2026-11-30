@@ -1550,28 +1550,30 @@ defmodule Muro.Parser do
     end
   end
 
+  # `loc` is the constructor token. The explorer opens the rule from it.
+  # A named kind keeps its own token in `at`.
   defp parse_family_rule_ctor(s) do
     case ident(s) do
       {:ok, ctor, rest} ->
-        ctor_loc = here(s)
+        loc = here(s)
         rest = skip(rest)
 
         cond do
           word_kw?(rest, "once") ->
-            parse_once_rule(ctor, ctor_loc, rest)
+            parse_once_rule(ctor, loc, rest)
 
           word_kw?(rest, "never") ->
             rest = rest |> after_kw("never") |> skip()
 
             if word_kw?(rest, "held") do
-              {:ok, %{ctor: ctor, hold: :never}, after_kw(rest, "held")}
+              {:ok, %{ctor: ctor, hold: :never, loc: loc}, after_kw(rest, "held")}
             else
               {:error, err(rest, hold_rule())}
             end
 
           word_kw?(rest, "held") ->
             case hold_body(skip(after_kw(rest, "held"))) do
-              {:ok, fields, rest} -> {:ok, Map.merge(%{ctor: ctor}, fields), rest}
+              {:ok, fields, rest} -> {:ok, Map.merge(%{ctor: ctor, loc: loc}, fields), rest}
               {:error, _} = err -> err
             end
 
@@ -1586,7 +1588,7 @@ defmodule Muro.Parser do
 
   # `<name> once, held until <kind> resolved for every key`. The comma
   # is required. The name is not a constructor of the kind.
-  defp parse_once_rule(ctor, ctor_loc, s) do
+  defp parse_once_rule(ctor, loc, s) do
     rest = skip(after_kw(s, "once"))
 
     if not comma?(rest) do
@@ -1614,7 +1616,7 @@ defmodule Muro.Parser do
              ctor: ctor,
              hold: {:once, %{until: kind}},
              at: [{:until, kind, kind_loc}],
-             loc: ctor_loc
+             loc: loc
            }, after_kw(rest, "key")}
         end
       end

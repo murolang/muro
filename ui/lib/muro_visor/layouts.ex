@@ -106,6 +106,15 @@ defmodule MuroVisor.Layouts do
           svg .edge-step { stroke: #57534e; stroke-width: 1.5px; }
           svg .edge-dual { stroke: #1e3a8a; stroke-width: 1.5px; stroke-dasharray: 8 5; }
           svg .edge-def { stroke: #a8a29e; stroke-width: 1.25px; stroke-dasharray: 1 4; }
+          svg .edge-until { stroke: #1e3a8a; stroke-width: 1.75px; }
+          svg .edge-while { stroke: #c2410c; stroke-width: 1.75px; stroke-dasharray: 6 4; }
+          #family-legend { display: flex; gap: 16px; padding: 0; list-style: none; margin: 8px 0; }
+          #family-legend .swatch { display: inline-block; width: 28px; height: 0; border-top: 2px solid #1e3a8a; margin-right: 6px; vertical-align: middle; }
+          #family-legend .swatch.while { border-top-style: dashed; border-top-color: #c2410c; }
+          #family-picker { margin-top: 28px; }
+          #family-picker a { display: flex; gap: 16px; padding: 6px 0; }
+          #family-trace section { margin: 12px 0; }
+          #family-trace p { margin: 0; font: 13px/1.45 ui-monospace, monospace; }
           svg rect.cluster-frame { fill: #fafaf9; stroke: #d6d3d1; stroke-width: 1px; }
           svg text.cluster-title { font-weight: 600; fill: #44403c; }
           svg rect.count-badge { fill: #fff; stroke: #44403c; }
@@ -216,6 +225,10 @@ defmodule MuroVisor.Layouts do
           html.theme-dark svg rect.cluster-frame { fill: #1c1917; stroke: #57534e; }
           html.theme-dark svg text.cluster-title { fill: #d6d3d1; }
           html.theme-dark svg text { fill: #e7e5e4; }
+          html.theme-dark svg .edge-until { stroke: #93c5fd; }
+          html.theme-dark svg .edge-while { stroke: #fdba74; }
+          html.theme-dark #family-legend .swatch { border-top-color: #93c5fd; }
+          html.theme-dark #family-legend .swatch.while { border-top-color: #fdba74; }
           html.theme-dark svg rect.count-badge { fill: #292524; stroke: #a8a29e; }
           html.theme-dark svg text.count-badge { fill: #e7e5e4; }
           html.theme-dark .sequence text { fill: #e7e5e4; }

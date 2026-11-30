@@ -135,6 +135,33 @@ defmodule Muro.TomlTest do
     assert dup =~ "duplicate target src/a.h (modules entries 1 and 2)"
   end
 
+  test "a javascript target reserves both declaration files" do
+    dir = tmp()
+    version = Mix.Tasks.Muro.version()
+    write_book(dir, "muro/a.muro")
+    write_book(dir, "muro/b.muro")
+
+    for rel <- ["src/a.d.ts", "src/a.d.mts"] do
+      assert {:error, dup} =
+               load(dir, """
+               muro = "#{version}"
+
+               [[modules]]
+               book = "muro/a.muro"
+               target = "#{rel}"
+               backend = "elixir"
+               module = "A"
+
+               [[modules]]
+               book = "muro/b.muro"
+               target = "src/a.mjs"
+               backend = "js"
+               """)
+
+      assert dup =~ "duplicate target #{rel} (modules entries 1 and 2)"
+    end
+  end
+
   test "c_prefix is stored for a c entry and refused for another backend" do
     dir = tmp()
     write_book(dir, "muro/one.muro")

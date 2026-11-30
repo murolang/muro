@@ -66,21 +66,32 @@ defmodule Muro.EmitGoTest do
     assert {:error, "go: unsupported protocol"} = render("examples/session-calls.muro")
   end
 
-  test "a book with no session is the same refusal as the state machine" do
-    assert {:error, msg} = render("examples/half_ok.muro")
-    assert {:error, ^msg} = fsm("examples/half_ok.muro")
-    assert msg == "examples/half_ok.muro has no session to emit"
+  test "a book with no session and no run is the same refusal as the state machine" do
+    assert {:error, msg} = render_text("quiet.muro", "data Color : Type where\n  red : Color\n")
+    assert msg =~ "has no session to emit"
 
     src = render_text!("only.muro", "session ping := recv Nat end\n")
     assert src =~ "type Ping struct"
     assert src =~ "func NewPing() Ping"
     refute src =~ "has no session to emit"
+    refute src =~ "math/big"
 
     assert {:error, "go: repr payload"} =
              render_text("repr.muro", """
              repr Nat := integer
              session s := send Nat end
              """)
+  end
+
+  test "a book of runs emits those runs when it has no session" do
+    src = render!("examples/half_ok.muro")
+    assert src =~ "package half_ok\n"
+    assert src =~ "func Half("
+    assert src =~ "func Plus("
+    assert src =~ "math/big"
+    assert src =~ "type MuroNat = *big.Int"
+    refute src =~ "panic("
+    refute src =~ "fmt."
   end
 
   test "constructor parameters are claimed and a quiet jump does not emit a negative index" do
@@ -342,17 +353,6 @@ defmodule Muro.EmitGoTest do
   defp render!(path, opts \\ []) do
     assert {:ok, src} = render(path, opts)
     src
-  end
-
-  defp fsm(path) do
-    case Muro.Load.file(path) do
-      {:ok, book} ->
-        book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-        Muro.Emit.Fsm.prepare(book, path, [])
-
-      {:error, msg} ->
-        {:error, msg}
-    end
   end
 
   defp render(path, opts \\ []) do

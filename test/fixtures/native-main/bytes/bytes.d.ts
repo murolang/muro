@@ -69,3 +69,41 @@ export function muro__data(tag: string, ...fields: unknown[]): { readonly tag: s
 export function muro__uncons<A>(s: Stream<A>): readonly [A, Stream<A>];
 
 export function muro__canon(value: unknown): string;
+
+// JavaScript values.
+// name__js is the host value boundary.
+// Nat is number | bigint. A number is an integer from 0 through Number.MAX_SAFE_INTEGER. A larger Nat is a bigint.
+// The image export above keeps the run image.
+
+export function hello__js(): Uint8Array;
+export function ff__js(): Uint8Array;
+export function nul__js(): Uint8Array;
+export function nl__js(): Uint8Array;
+export function cr__js(): Uint8Array;
+export function tab__js(): Uint8Array;
+export function quoted__js(): Uint8Array;
+export function slash__js(): Uint8Array;
+export function accent__js(): Uint8Array;
+export function empty__js(): Uint8Array;
+export function parts__js(): Uint8Array;
+export function from_str__js(): Uint8Array;
+export function from_parts__js(): Uint8Array;
+export function n_hello__js(): bigint;
+export function n_accent__js(): bigint;
+export function n_ff__js(): bigint;
+export function n_cat__js(): bigint;
+export function n_slice__js(): bigint;
+export function yes__js(): boolean;
+export function no__js(): boolean;
+export function yes_slice__js(): boolean;
+export function mid__js(): Uint8Array;
+export function past__js(): Uint8Array;
+export function over__js(): Uint8Array;
+export function at0__js(): ({ readonly k: "none" }) | ({ readonly k: "some"; readonly v: bigint });
+export function at1__js(): ({ readonly k: "none" }) | ({ readonly k: "some"; readonly v: bigint });
+export function miss__js(): ({ readonly k: "none" }) | ({ readonly k: "some"; readonly v: bigint });
+export function method__js(): Uint8Array;
+export function whole__js(): Uint8Array;
+export function path__js(): Uint8Array;
+export function no_path__js(): Uint8Array;
+export function sum2__js(): bigint;

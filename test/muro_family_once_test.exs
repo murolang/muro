@@ -55,6 +55,13 @@ defmodule Muro.FamilyOnceTest do
            ]
   end
 
+  test "the family view draws the per-key rules and skips the once step" do
+    assert {:ok, book} = Parser.parse(File.read!("examples/keyed-publish.muro"))
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+    assert Enum.map(view.nodes, & &1.ctor) == ["drained", "cleanup"]
+    assert {:ok, []} = Muro.Family.trace_picture(book, "rollout", [])
+  end
+
   test "the same formula is refused when publish is not for every key" do
     assert {:error, msg} = Muro.check_file("test/fixtures/once_not_every_key.muro")
     assert msg =~ "opened publish names a constructor of Step; it needs a key"

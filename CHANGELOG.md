@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.56
+## 0.22.60
 
 A keyed family may name a step that is not a constructor. `publish once, held until drained resolved for every key` is that step. The comma is required, and the name after `until` is one constructor. The step's own name is not a constructor, and it is not a `while` target. Another rule may say `cleanup held until publish resolved`. That wait is met when the step has resolved. Opening it does not release the waiter. The host closes the key set with `close_keys/1`. Every family with such a step has that function. There is no `contract … closed keys`. A second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A key that is already a member may still arrive. An empty closed set opens the step, and the checker prints `<name>: an empty closed set opens it`. Dropping a key before the step has opened removes it. Dropping the last member that has not resolved the named kind, when that key has no live row, opens the step. Dropping a key after the step has opened or resolved changes nothing, including when that key still has a live row. There is no reopen. `revert` of the named kind is refused while the step is open or resolved, as `{:error, {:held_by, ids}}`, with the once id first. While the step is still held, that revert drops the fact. A family without the step returns `{:error, {:unmarked, :once}}` from `close_keys/1` and does not read the state.
 
@@ -8,11 +8,89 @@ The checker proves the step opens only when the set is closed and every member h
 
 ### Tests
 
-- `test/muro_family_once_test.exs`: `close_keys/1` on an empty set opens the step, and a second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A known key may still arrive. `drop_key` before the close removes the key. Dropping the last undrained member with no live row opens the step. `drop_key` after the step has opened is `{:ok, state}` while a live row remains. `revert` of the named kind while the step is open is `{:error, {:held_by, [0]}}`, and the same revert while the step is held puts the row back to `:open`. `waiting_on` of the held id is `%{closed: false, keys: [...]}`. Resolving the step opens the waiter and leaves the once id in the machine as `{:error, {:resolved, id}}`. A resolved per-key id is `{:error, {:unknown, id}}`. `Muro.Family.Step` and the emitted dispatcher agree. The example book discharges the obligation and the per-key formula. `test/fixtures/once_not_every_key.muro` is refused because `opened publish` names a constructor. The JSON rule has `"node": "once"`. The Mermaid diagram has the stadium node and both `until` edges. A family with no such step has neither. `close_keys` on that family is `{:error, {:unmarked, :once}}`. A hand-built graph that opens the step early fails `obligation_ok?/1`. The Go backend returns `go: unsupported family`. A family without `may revert` emits the same `close_keys`, and resolving the named kind then closing opens the step.
+- `test/muro_family_once_test.exs`: `close_keys/1` on an empty set opens the step, and a second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A known key may still arrive. `drop_key` before the close removes the key. Dropping the last undrained member with no live row opens the step. `drop_key` after the step has opened is `{:ok, state}` while a live row remains. `revert` of the named kind while the step is open is `{:error, {:held_by, [0]}}`, and the same revert while the step is held puts the row back to `:open`. `waiting_on` of the held id is `%{closed: false, keys: [...]}`. Resolving the step opens the waiter and leaves the once id in the machine as `{:error, {:resolved, id}}`. A resolved per-key id is `{:error, {:unknown, id}}`. `Muro.Family.Step` and the emitted dispatcher agree. The example book discharges the obligation and the per-key formula. `test/fixtures/once_not_every_key.muro` is refused because `opened publish` names a constructor. The JSON rule has `"node": "once"`. The Mermaid diagram has the stadium node and both `until` edges. A family with no such step has neither. `close_keys` on that family is `{:error, {:unmarked, :once}}`. A hand-built graph that opens the step early fails `obligation_ok?/1`. The Go backend returns `go: unsupported family`. A family without `may revert` emits the same `close_keys`, and resolving the named kind then closing opens the step. The family view draws the per-key constructors, and `trace_picture/3` replays those rows.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.60.
 
 ### Manual
 
 - Grammar, Temporal, Limits, Extending, State machines, Emit, Examples, For agents, Go, AGENTS.md, and llms.txt: the step, `close_keys/1`, the three atoms, the empty-set line, `waiting_on`, the hold-graph node, and the refusal to reopen.
+
+### Package
+
+- Version 0.22.60.
+
+## 0.22.59
+
+An exported run also exports `<name>__js` when its arguments and result are host values. The wrapper takes arrays, booleans, strings, and `number | bigint`, and calls the image export `<name>`. A `repr` is that boundary. Declared `Bool`, `List`, `String`, `Nat`, and a `Name` of `nobits`, `bit0`, and `bit1` are wrapped when the book has no `repr` for that type. The image export is unchanged. A bad value throws `TypeError`. A signature that cannot be named, a session stepper, and an erased parameter are omitted.
+
+### Tests
+
+- `test/muro_emit_js_native_test.exs`: Node calls `<name>__js` with arrays, booleans, strings, and numbers, checks round-trips and `TypeError` on a bad value, and checks that the wrapper agrees with the image export. A strict TypeScript project type-checks those calls with no cast. The Node and `tsc` assertions skip when the tool is missing and `CI` is unset, and fail when `CI` is set and it is missing.
+- `test/muro_repr_test.exs`: a `repr` inserts its codec between the run image and the host section. That host section stays the same text when no exported run uses the represented type.
+- `test/fixtures/native-main/`: `bytes`, `fnv_slice`, and `half_ok` gain the host section. `ping` is unchanged.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.59. The JavaScript image moves for each book that gains a wrapper.
+
+### Manual
+
+- Emit, For agents, and the JavaScript backend page: `<name>__js`.
+- The executable `muro gen --check` option names the `.d.ts` and the `.d.mts` beside the `.h`.
+
+### Package
+
+- Version 0.22.59.
+
+## 0.22.58
+
+`--backend go` writes the book's run functions and data declarations in the same Go file as the session machines, the choreography monitors, and the keyed-family dispatchers. A book of runs, with or without a session, is that one file. `Nat` is an arbitrary-precision integer. A data declaration is a sealed interface. Each run returns the value and an error. A `Nat` nested in a data field, a pair, or an `Opt` is checked when the run is called. The file imports only the standard library and does not panic. Repr codecs are not in this file.
+
+### Tests
+
+- `test/muro_emit_go_pure_test.exs`: the layouts and a book that is both a session and a run.
+- `test/muro_emit_go_pure_live_test.exs`: the emitted functions on the same inputs as the interpreter, `gofmt -l`, `go vet`, and `go test -race` when `go` is present. The file skips with `go is not available` when `go version` does not exit 0.
+- `test/fixtures/emit-examples.digest`: the Go images of the examples, including the run functions and data declarations.
+
+### Manual
+
+- Go, Emit, Sessions, The executable, For agents, AGENTS.md, llms.txt, and README: the run functions and the data declarations.
+
+### Package
+
+- Version 0.22.58.
+
+## 0.22.57
+
+`mix muro.emit path.muro --backend js` writes `<stem>.d.mts` beside `<stem>.mjs` and still writes `<stem>.d.ts`. Both declaration files carry the same text. `.d.mts` is the file TypeScript attaches to `import { f } from "./<stem>.mjs"` under `moduleResolution` `bundler`, `node16`, and `nodenext`. `.d.ts` is the file an extensionless import reads. `Muro.emit_js/1` returns `{:ok, [mjs, dts, dmts]}`. `mix muro.gen` writes both files for a JavaScript target and reserves both paths. `mix muro.gen --check` compares the module and both declaration files, and fails when either file is missing, hand-edited, or out of date with the book.
+
+### Tests
+
+- `test/muro_emit_js_test.exs`: a strict TypeScript project type-checks `import { f } from "./x.mjs"` with no cast under `bundler`, `node16`, and `nodenext` when `x.d.mts` is present, and refuses that import when only `x.d.ts` is present. An extensionless `import type { F } from "./x"` type-checks under `bundler` from `x.d.ts` alone. The assertion skips when `node` or `tsc` is missing and `CI` is unset, and fails when `CI` is set and either is missing.
+- `test/muro_gen_native_test.exs`: `--check` covers the module and both declaration files.
+- `test/fixtures/native-main/`: each JavaScript fixture has a `.d.mts` with the same declarations as the `.d.ts`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.57.
+
+### Manual
+
+- Emit, Committed modules, The executable, For agents, AGENTS.md, and the JavaScript backend page: both declaration files.
+
+### Package
+
+- Version 0.22.57.
+
+## 0.22.56
+
+`Muro.Family.view/3` is the hold graph of one family. One node is one constructor of the key kind, in the order the data declaration writes them. An edge runs from the constructor a rule holds to each kind that rule names, and `while` and `until` are different edge kinds. `never held`, `held while earlier unresolved`, and `held while any unresolved` are marks on the node. The view does not build the reachable-state graph and does not check the book. A temporal whose meeting is the family is included with the line `Muro.Check.temporal_lines/0` already printed, `temporal <name>: holds in N reachable states, M transitions`, and the `depends on contract` line when the checker printed one. A family rule records the constructor's source location, and a named edge records the token that names the kind.
+
+`Muro.Family.Step.picture/3` folds a trace with `replay/3`, one event at a time, and classifies each kind as absent, held, open, resolved, or withdrawn. A held kind carries `waiting_on/3`. A refusal is the zero-based index of the event and the rows from before it. An event that is not a family step is refused and is not applied. `Muro.Family.trace_picture/3` casts a constructor name from the book onto the atom `Muro.Family.Step` uses and spells the rows back as the names in the book. A kind that is not a rule stays the string the trace wrote. `muro_visor` 0.4.0 draws this graph at `?family=` and lays a recorded run over it at `?trace=`. That package requires muro `~> 0.22.56` because of these functions.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: nodes, edge kinds, marks, source lines, contracts, temporal lines, a choreography family, an unknown family, the five row statuses, `waiting_on`, a refused step, and `trace_picture/3`.
+- `examples/keyed-release-front.json`: `front`, `schema`, and `worker` arrive for `site`, and `front` resolves. `worker` stays held and waiting on `schema`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.56.
+
+### Manual
+
+- Visual explorer, Sessions, Examples, the index, and llms.txt: the family view, the trace file, and the rows.
 
 ### Package
 

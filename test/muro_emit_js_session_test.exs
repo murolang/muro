@@ -152,8 +152,8 @@ defmodule Muro.EmitJSSessionTest do
     write!(dir, "wire.muro", wire_src())
     user = write!(dir, "user.muro", user_src())
 
-    assert {:ok, [wire_mjs, _]} = Muro.emit_js(Path.join(dir, "wire.muro"))
-    assert {:ok, [user_mjs, _]} = Muro.emit_js(user)
+    assert {:ok, [wire_mjs, _, _]} = Muro.emit_js(Path.join(dir, "wire.muro"))
+    assert {:ok, [user_mjs, _, _]} = Muro.emit_js(user)
     wire = File.read!(wire_mjs)
     user_js = File.read!(user_mjs)
     assert wire =~ "export function flip("
@@ -1173,6 +1173,7 @@ defmodule Muro.EmitJSSessionTest do
     File.write!(Path.join(dir, "book.mjs"), source)
     File.write!(Path.join(dir, stem <> ".mjs"), source)
     File.write!(Path.join(dir, stem <> ".d.ts"), types)
+    File.write!(Path.join(dir, stem <> ".d.mts"), types)
     {source, types, dir}
   end
 
