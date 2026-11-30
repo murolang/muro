@@ -226,6 +226,7 @@ defmodule MuroVisor.FamilyView do
               data-mark={mark_text(node.mark)}
               data-node={node.node}
               data-lit={node.lit && "true"}
+              data-one-way={if(node.one_way, do: "true")}
               data-doc={node.doc}
               tabindex="0"
               role="button"
@@ -234,7 +235,14 @@ defmodule MuroVisor.FamilyView do
               phx-value-id={node.id}
             >
               <title :if={is_binary(node.doc)}>{node.doc}</title>
-              <rect class="node" x={node.x} y={node.y} width={node.w} height={node.h} rx={node.rx} />
+              <rect
+                class={["node", node.one_way && "one-way"]}
+                x={node.x}
+                y={node.y}
+                width={node.w}
+                height={node.h}
+                rx={node.rx}
+              />
               <text
                 class="node-label muro-code"
                 x={if(node.node == "once", do: node.x + div(node.w, 2), else: node.x + 8)}
@@ -290,12 +298,13 @@ defmodule MuroVisor.FamilyView do
         rank = Map.get(ranks, node.ctor, 0)
         y = Map.get(ys, rank, @top)
         once? = once_node?(node)
-        text = phrase(node.mark)
+        text = node_phrase(node)
         h = if once? or is_nil(text), do: 36, else: 54
 
         row = %{
           ctor: node.ctor,
           mark: node.mark,
+          one_way: Map.get(node, :one_way) == true,
           node: if(once?, do: "once"),
           loc: Map.get(node, :loc),
           doc: Map.get(node, :doc),
@@ -780,12 +789,23 @@ defmodule MuroVisor.FamilyView do
 
   defp loc_text(_file, loc), do: MuroVisor.Detail.show(loc)
 
-  defp once_node?(node), do: Map.get(node, :node) == "once" or node.mark == :once
+  defp node_phrase(node) do
+    phrase(Map.get(node, :mark), Map.get(node, :one_way) == true)
+  end
 
-  defp phrase(:never), do: "never held"
-  defp phrase(:earlier), do: "held while earlier unresolved"
-  defp phrase(:any), do: "held while any unresolved"
-  defp phrase(_mark), do: nil
+  defp phrase(mark, true) do
+    case phrase(mark, false) do
+      nil -> "never reverted"
+      text -> text <> ", never reverted"
+    end
+  end
+
+  defp phrase(:never, false), do: "never held"
+  defp phrase(:earlier, false), do: "held while earlier unresolved"
+  defp phrase(:any, false), do: "held while any unresolved"
+  defp phrase(_mark, false), do: nil
+
+  defp once_node?(node), do: Map.get(node, :node) == "once" or node.mark == :once
 
   defp mark_text(nil), do: nil
   defp mark_text(mark), do: to_string(mark)
@@ -849,7 +869,7 @@ defmodule MuroVisor.FamilyView do
     |> Enum.map(fn node ->
       label = text_px(node.ctor) + if(once_node?(node), do: 28, else: 0)
 
-      case phrase(node.mark) do
+      case node_phrase(node) do
         nil -> label
         text -> max(label, text_px(text))
       end

@@ -293,6 +293,12 @@ defmodule Muro.EmitGoLiveTest do
       family_test(book!("examples/keyed-rollback.muro"), rollback_script())
     )
 
+    go_run_text(
+      "oneway.muro",
+      one_way_book(),
+      family_test(parse!(one_way_book(), "oneway.muro"), one_way_script())
+    )
+
     go_run_text("any.muro", any_book(), family_test(parse!(any_book(), "any.muro"), any_script()))
 
     go_run_text(
@@ -411,6 +417,36 @@ defmodule Muro.EmitGoLiveTest do
       {:resolve, 0},
       {:arrive, "k", "cleanup", 3},
       {:withdraw, 0}
+    ]
+  end
+
+  defp one_way_book do
+    """
+    data Step : Type where
+      front : Step
+      worker : Step
+    data Report : Type where
+      ok : Report
+    session task-work := send Report end
+    session server-wait := recv Report end
+    conform task : task-work := put ok done
+    conform server : server-wait := get (r : Report) done
+    meet slot : server with task buffer 1
+    family rollout : slot per key of Step may revert
+      front never held
+      worker held until front resolved, never reverted
+    """
+  end
+
+  defp one_way_script do
+    [
+      {:arrive, "k", "front", 0},
+      {:resolve, 0},
+      {:revert, 0},
+      {:resolve, 0},
+      {:arrive, "k", "worker", 1},
+      {:resolve, 1},
+      {:revert, 1}
     ]
   end
 
@@ -534,6 +570,7 @@ defmodule Muro.EmitGoLiveTest do
   defp family_test(book, ops) do
     {name, ctors, rules} = rules_of(book)
     go = GoName.camel(name)
+    Process.put(:muro_go_one_way, unexport_go(go) <> "ErrOneWay")
     {steps, _st} = Enum.map_reduce(ops, Step.empty(), &fam_step(&1, &2, rules))
 
     body =
@@ -896,6 +933,10 @@ defmodule Muro.EmitGoLiveTest do
 
   defp go_reason({:unmarked, :revert}), do: {"ErrUnmarked", ""}
 
+  defp go_reason({:one_way, id}) do
+    {Process.get(:muro_go_one_way, "ErrBadState"), id_check(id)}
+  end
+
   defp go_reason({:kind, kind}),
     do: {"ErrKind", "if feKind(err) != #{gq(atom_name(kind))} { t.Fatal(err) }"}
 
@@ -907,6 +948,11 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   defp go_reason(other), do: {"ErrBadState", "t.Logf(\"reason #{inspect(other)}\")"}
+
+  defp unexport_go(camel) do
+    {first, rest} = String.split_at(camel, 1)
+    String.downcase(first) <> rest
+  end
 
   defp key_index(key, index) do
     "if feKey(err) != #{gq(key)} || feIndex(err) != #{index} { t.Fatal(err) }"
@@ -1011,6 +1057,14 @@ defmodule Muro.EmitGoLiveTest do
       end)
 
     rules = if fam.revert, do: Map.put(rules, {:mark, :revert}, true), else: rules
+
+    one_way =
+      for %{ctor: ctor, one_way: true} <- fam.rules || [],
+          do: String.to_atom(Muro.Emit.elixir_atom_name(ctor))
+
+    rules =
+      if one_way == [], do: rules, else: Map.put(rules, {:mark, :one_way}, MapSet.new(one_way))
+
     {fam.name, ctors, rules}
   end
 

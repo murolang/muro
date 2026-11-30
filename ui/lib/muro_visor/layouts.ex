@@ -127,6 +127,7 @@ defmodule MuroVisor.Layouts do
           #outline details { margin: 0; }
           #outline summary { cursor: pointer; }
           svg .node { fill: #fff; stroke: #44403c; }
+          svg rect.node.one-way { stroke-dasharray: 4 3; }
           svg .compound { fill: #f5f5f4; }
           svg .edge { stroke: #78716c; fill: none; }
           svg .edge-meet { stroke: #c2410c; stroke-width: 1.75px; }

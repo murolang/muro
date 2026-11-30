@@ -611,13 +611,14 @@ defmodule Muro.Family.Step do
   The rules map carries `{{:mark, :revert}, true}` when the family is
   marked. Without that entry the result is `{:error, {:unmarked, :revert}}`
   and the state is not read. With it, an open id is `{:error, {:opened, id}}`,
-  a held id is `{:error, {:held, id}}`, and a resolved id that a same-key
-  open or resolved row was held behind is `{:error, {:held_by, ids}}`.
-  Ids are sorted by creation index, then id. A withdrawn id that has not
-  been pruned is `{:error, {:withdrawn, id}}`. An id this step never
-  minted, or one `drop_key` or `skip_below` has pruned, is
-  `{:error, {:unknown, id}}`. A bad state is `{:error, {:state, state}}`.
-  The call does not raise.
+  a held id is `{:error, {:held, id}}`, and a resolved id of a kind in
+  `{{:mark, :one_way}, set}` is `{:error, {:one_way, id}}` before any
+  other resolved refusal. A resolved id that a same-key open or resolved
+  row was held behind is `{:error, {:held_by, ids}}`. Ids are sorted by
+  creation index, then id. A withdrawn id that has not been pruned is
+  `{:error, {:withdrawn, id}}`. An id this step never minted, or one
+  `drop_key` or `skip_below` has pruned, is `{:error, {:unknown, id}}`.
+  A bad state is `{:error, {:state, state}}`. The call does not raise.
 
   Success keeps `born` and `opened_at` and advances `tick`. No other
   row changes phase. The kind's fact is removed when no resolved row of
@@ -1145,6 +1146,13 @@ defmodule Muro.Family.Step do
 
   defp revert?(rules), do: Map.get(rules, {:mark, :revert}) == true
 
+  defp one_way?(rules, kind) do
+    case Map.get(rules, {:mark, :one_way}) do
+      %MapSet{} = set -> MapSet.member?(set, kind)
+      _ -> false
+    end
+  end
+
   defp revert_marked(state, id, rules) do
     with {:ok, _floor} <- take_floor(state),
          rows when is_list(rows) <- Map.get(state, :rows),
@@ -1160,18 +1168,22 @@ defmodule Muro.Family.Step do
           {:error, {:held, id}}
 
         %{phase: :resolved} = row ->
-          case blockers(rows, row, rules) do
-            :bad ->
-              {:error, {:state, state}}
+          if one_way?(rules, row.kind) do
+            {:error, {:one_way, id}}
+          else
+            case blockers(rows, row, rules) do
+              :bad ->
+                {:error, {:state, state}}
 
-            ids when is_list(ids) ->
-              locks = once_lock_ids(state, row.kind) ++ ids
+              ids when is_list(ids) ->
+                locks = once_lock_ids(state, row.kind) ++ ids
 
-              if locks == [] do
-                do_revert(state, row)
-              else
-                {:error, {:held_by, locks}}
-              end
+                if locks == [] do
+                  do_revert(state, row)
+                else
+                  {:error, {:held_by, locks}}
+                end
+            end
           end
 
         _ ->

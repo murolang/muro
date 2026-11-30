@@ -80,8 +80,10 @@ defmodule Muro.ChoreoFamily do
   and `transitions` its interactions, plus one self-loop at each end.
   `{:error, message}` when a binder or an atom is not, or the formula
   fails. An `always` failure is the breadth-first path to the state and
-  that state. An `eventually` or `leads_to` failure is the path to an
-  end, then `then forever: the key has finished: end`.
+  that state. A nested `always` is that test from the state where it
+  is read: the operand holds there and on every state reachable from
+  it. An `eventually` or `leads_to` failure is the path to an end,
+  then `then forever: the key has finished: end`.
   """
   def judge_formula(book, %{name: fam, meeting: name}, formula) when is_list(book) do
     chor = choreography(book, name)
@@ -145,6 +147,8 @@ defmodule Muro.ChoreoFamily do
   defp walk_prop(chor, key, {op, p, q}) when op in [:and, :or, :imp] do
     with :ok <- walk_prop(chor, key, p), do: walk_prop(chor, key, q)
   end
+
+  defp walk_prop(chor, key, {:always, p}), do: walk_prop(chor, key, p)
 
   defp walk_prop(chor, key, {:did, k, move}) do
     cond do
@@ -226,8 +230,8 @@ defmodule Muro.ChoreoFamily do
     end
   end
 
-  defp verdict(nodes, _by_id, {:always, p}) do
-    case Enum.find(nodes, &(not holds?(p, &1))) do
+  defp verdict(nodes, by_id, {:always, p}) do
+    case Enum.find(nodes, &(not holds?(p, &1, by_id))) do
       nil -> :ok
       node -> {:always, node}
     end
@@ -244,7 +248,7 @@ defmodule Muro.ChoreoFamily do
 
   defp verdict(nodes, by_id, {:leads_to, p, q}) do
     Enum.find_value(nodes, :ok, fn node ->
-      if holds?(p, node) do
+      if holds?(p, node, by_id) do
         case avoid(node, q, by_id) do
           nil -> nil
           leaf -> {:live, leaf}
@@ -257,19 +261,37 @@ defmodule Muro.ChoreoFamily do
   # `p` never holds, `node` included. nil when every path meets `p`.
   defp avoid(node, p, by_id) do
     cond do
-      holds?(p, node) -> nil
+      holds?(p, node, by_id) -> nil
       node.kids == [] -> node
       true -> Enum.find_value(node.kids, &avoid(Map.fetch!(by_id, &1), p, by_id))
     end
   end
 
-  defp holds?(true, _node), do: true
-  defp holds?(false, _node), do: false
-  defp holds?({:not, p}, node), do: not holds?(p, node)
-  defp holds?({:and, p, q}, node), do: holds?(p, node) and holds?(q, node)
-  defp holds?({:or, p, q}, node), do: holds?(p, node) or holds?(q, node)
-  defp holds?({:imp, p, q}, node), do: not holds?(p, node) or holds?(q, node)
-  defp holds?({:did, _k, move}, node), do: move in node.done
+  # A nested `always` is `Muro.Family.Graph`'s reading: the operand
+  # holds here and on every state reachable from here. The end's
+  # self-loop is only the transition count, so the finished state is
+  # this node.
+  defp holds?({:always, p}, node, by_id), do: always_from?(p, node, by_id, MapSet.new())
+  defp holds?(true, _node, _by_id), do: true
+  defp holds?(false, _node, _by_id), do: false
+  defp holds?({:not, p}, node, by_id), do: not holds?(p, node, by_id)
+  defp holds?({:and, p, q}, node, by_id), do: holds?(p, node, by_id) and holds?(q, node, by_id)
+  defp holds?({:or, p, q}, node, by_id), do: holds?(p, node, by_id) or holds?(q, node, by_id)
+  defp holds?({:imp, p, q}, node, by_id), do: not holds?(p, node, by_id) or holds?(q, node, by_id)
+  defp holds?({:did, _k, move}, node, _by_id), do: move in node.done
+
+  defp always_from?(p, node, by_id, seen) do
+    if MapSet.member?(seen, node.id) do
+      true
+    else
+      seen = MapSet.put(seen, node.id)
+
+      holds?(p, node, by_id) and
+        Enum.all?(node.kids, fn id ->
+          always_from?(p, Map.fetch!(by_id, id), by_id, seen)
+        end)
+    end
+  end
 
   defp safety_msg(fam, body, node) do
     case node.path do
@@ -294,6 +316,7 @@ defmodule Muro.ChoreoFamily do
   defp pp_form({:eventually, p}), do: "eventually (#{pp(p)})"
   defp pp_form({:leads_to, p, q}), do: "(#{pp(p)}) leads_to (#{pp(q)})"
 
+  defp pp({:always, p}), do: "always (#{pp(p)})"
   defp pp({:not, p}), do: "not #{pp(p)}"
   defp pp({:and, p, q}), do: "#{pp(p)} and #{pp(q)}"
   defp pp({:or, p, q}), do: "#{pp(p)} or #{pp(q)}"

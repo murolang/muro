@@ -561,17 +561,17 @@ The book also states the same implication for `schema`, and `always ((opened k c
 
 ## keyed-rollback.muro
 
-`front` opens when it arrives. `worker` stays held until a `front` of the same key has resolved. The family is marked `may revert`, so a resolved row stays until `revert`, `drop_key`, or `skip_below`, and `revert` puts it back to open. A worker that is open or resolved blocks a revert of `front`. A held worker does not.
+`front` opens when it arrives. `worker` stays held until a `front` of the same key has resolved. The family is marked `may revert`, so a resolved row stays until `revert`, `drop_key`, or `skip_below`, and `revert` puts it back to open. `worker` ends `, never reverted`, so `revert` of a resolved worker is `{:error, {:one_way, id}}` and that kind has no revert edge. A worker that is open or resolved blocks a revert of `front`. A held worker does not. `revert` of `front` still puts that row back to open.
 
 ```
 family rollout : slot per key of Step may revert
   front never held
-  worker held until front resolved
+  worker held until front resolved, never reverted
 temporal front-before-worker : rollout :=
   forall (k : key). always ((some_resolved k worker) implies (resolved k front))
 ```
 
-The book also states `always ((some_resolved k worker) implies (some_resolved k front))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then each formula holding in 247 reachable states, 557 transitions. See [Temporal](temporal.md#a-keyed-family).
+The book also states `always ((some_resolved k worker) implies (some_resolved k front))` and `always ((some_resolved k worker) implies (always (some_resolved k worker)))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then each formula holding in 247 reachable states, 543 transitions. See [Temporal](temporal.md#a-keyed-family).
 
 ## keyed-publish.muro
 

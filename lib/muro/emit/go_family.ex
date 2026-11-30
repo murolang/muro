@@ -83,11 +83,19 @@ defmodule Muro.Emit.Go.Family do
             err
 
           rules ->
+            one_way =
+              Enum.filter(ctors, fn ctor ->
+                Enum.any?(family.rules || [], fn rule ->
+                  rule.ctor == ctor and Map.get(rule, :one_way) == true
+                end)
+              end)
+
             {:ok,
              %{
                name: family.name,
                ctors: ctors,
                rules: rules,
+               one_way: one_way,
                revert: Map.get(family, :revert, false) == true,
                redeliver: Map.get(family, :redeliver, false) == true
              }}
@@ -111,6 +119,7 @@ defmodule Muro.Emit.Go.Family do
     {release, used} = Name.claim(prefix <> "Release", used)
     {mut, used} = Name.claim(prefix <> "Mut", used)
     {consts, invalid, used} = claim_kind_consts(image.ctors, kind, used)
+    {one_way_fn, one_way_err, used} = claim_one_way(image, prefix, used)
 
     {%{
        type: type,
@@ -121,9 +130,21 @@ defmodule Muro.Emit.Go.Family do
        release: release,
        mut: mut,
        consts: consts,
-       invalid: invalid
+       invalid: invalid,
+       one_way_fn: one_way_fn,
+       one_way_err: one_way_err
      }, used}
   end
+
+  # Claimed only when a constructor is marked, so an unmarked family's
+  # names stay the ones this function already returned.
+  defp claim_one_way(%{one_way: kinds}, prefix, used) when is_list(kinds) and kinds != [] do
+    {fun, used} = Name.claim(prefix <> "OneWay", used)
+    {err, used} = Name.claim(prefix <> "ErrOneWay", used)
+    {fun, err, used}
+  end
+
+  defp claim_one_way(_image, _prefix, used), do: {nil, nil, used}
 
   defp claim_kind_consts([], kind, used) do
     {invalid, used} = Name.claim(kind <> "Invalid", used)
@@ -291,13 +312,7 @@ defmodule Muro.Emit.Go.Family do
     \t})
     }
 
-    // Revert puts a resolved row back to open when the family may revert.
-    // An unmarked family returns ErrUnmarked.
-    func (s *#{go_name}) Revert(id int) error {
-    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
-    \t\treturn muroFamRevert(st, id, #{rules}(), #{marked})
-    \t})
-    }
+    #{revert_method(image, claimed, go_name, mut, rules, marked)}
 
     // Rerun checks that the row is open and leaves it there.
     func (s *#{go_name}) Rerun(id int) error {
@@ -407,6 +422,57 @@ defmodule Muro.Emit.Go.Family do
   end
 
   defp redeliver_comment(false), do: ""
+
+  # No one-way kind: the method text is the one an unmarked family
+  # already emitted. The guard runs before `muroFamRevert`, which is
+  # where a same-key hold becomes `ErrHeldBy`.
+  defp revert_method(image, claimed, go_name, mut, rules, marked) do
+    kinds = Map.get(image, :one_way) || []
+
+    lines =
+      if kinds == [] do
+        [
+          "// Revert puts a resolved row back to open when the family may revert.",
+          "// An unmarked family returns ErrUnmarked.",
+          "func (s *#{go_name}) Revert(id int) error {",
+          "\treturn #{mut}(s, func(st famState) (famState, *FamilyError) {",
+          "\t\treturn muroFamRevert(st, id, #{rules}(), #{marked})",
+          "\t})",
+          "}"
+        ]
+      else
+        fun = claimed.one_way_fn
+        err = claimed.one_way_err
+        cases = Enum.map_join(kinds, ", ", &Map.fetch!(claimed.consts, &1))
+
+        [
+          "// Revert puts a resolved row back to open when the family may revert.",
+          "// An unmarked family returns ErrUnmarked.",
+          "// A kind marked never reverted returns #{err} before the hold check.",
+          "func (s *#{go_name}) Revert(id int) error {",
+          "\treturn #{mut}(s, func(st famState) (famState, *FamilyError) {",
+          "\t\tif row, ok := muroFamFind(st.rows, id); ok && row.phase == PhaseResolved && #{fun}(row.kind) {",
+          "\t\t\treturn st, famErrID(#{err}, id)",
+          "\t\t}",
+          "\t\treturn muroFamRevert(st, id, #{rules}(), #{marked})",
+          "\t})",
+          "}",
+          "",
+          "var #{err} = muroSentinel(ErrFamily, \"muro: one way\")",
+          "",
+          "func #{fun}(kind uint8) bool {",
+          "\tswitch #{claimed.kind}(kind) {",
+          "\tcase #{cases}:",
+          "\t\treturn true",
+          "\tdefault:",
+          "\t\treturn false",
+          "\t}",
+          "}"
+        ]
+      end
+
+    Enum.join(lines, "\n")
+  end
 
   defp kind_consts(%{ctors: []}, claimed) do
     "\t// #{claimed.invalid} is the zero kind.\n\t#{claimed.invalid} #{claimed.kind} = iota\n"

@@ -288,7 +288,35 @@ defmodule Muro.TemporalTest do
   end
 
   test "refusals name the offending formula" do
-    assert {:error, msg} = Parser.parse("temporal t : wire := always (always true)\n")
+    nested = """
+    session echo := rec X. send Nat (recv Nat X)
+    session echo-back := rec Y. recv Nat (send Nat Y)
+    conform echo-a : echo := rec X. put 0 (get (m : Nat) X)
+    conform echo-b : echo-back := rec Y. get (n : Nat) (put n Y)
+    meet echo-wire : echo-a with echo-b buffer 1
+    temporal t : echo-wire := always (always true)
+    """
+
+    assert {:ok, _} = Parser.parse(nested)
+    assert {:error, msg} = check(nested)
+    assert msg =~ "t:"
+    assert msg =~ "nested temporal operator"
+
+    assert {:error, msg} = Parser.parse("temporal t : wire := always (eventually true)\n")
+    assert msg =~ "nested temporal operator"
+
+    implies_always = """
+    session echo := rec X. send Nat (recv Nat X)
+    session echo-back := rec Y. recv Nat (send Nat Y)
+    conform echo-a : echo := rec X. put 0 (get (m : Nat) X)
+    conform echo-b : echo-back := rec Y. get (n : Nat) (put n Y)
+    meet echo-wire : echo-a with echo-b buffer 1
+    temporal t : echo-wire := always (true implies always true)
+    """
+
+    assert {:ok, _} = Parser.parse(implies_always)
+    assert {:error, msg} = check(implies_always)
+    assert msg =~ "t:"
     assert msg =~ "nested temporal operator"
 
     assert {:error, msg} = Parser.parse("temporal t : wire := under fair always true\n")
@@ -578,6 +606,88 @@ defmodule Muro.TemporalTest do
       end)
 
     assert events == [meeting: "stuck"]
+  end
+
+  test "implies always is the same proposition as the parenthesised form" do
+    bare = "temporal t : wire := always (true implies always true)\n"
+    paren = "temporal t : wire := always (true implies (always true))\n"
+    assert formula_of(bare) == {:always, {:imp, true, {:always, true}}}
+    assert formula_of(bare) == formula_of(paren)
+
+    assert formula_of("temporal t : wire := always (true and always true)\n") ==
+             formula_of("temporal t : wire := always (true and (always true))\n")
+
+    assert formula_of("temporal t : wire := always (true or always false)\n") ==
+             formula_of("temporal t : wire := always (true or (always false))\n")
+
+    assert formula_of("temporal t : wire := always (true implies eventually false)\n") ==
+             {:leads_to, true, false}
+
+    for src <- [
+          "temporal t : wire := always (true implies leads_to true)\n",
+          "temporal t : wire := always (true implies forall (n : Nat). always true)\n",
+          "temporal t : wire := true implies eventually true\n",
+          "temporal t : wire := always (true and (true implies eventually true))\n",
+          "temporal t : wire := always (eventually true)\n"
+        ] do
+      assert {:error, msg} = Parser.parse(src)
+      assert msg =~ "nested temporal operator"
+    end
+
+    bare_fam = stay_book("always (some_resolved k worker)")
+    paren_fam = stay_book("(always (some_resolved k worker))")
+    assert formula_of(bare_fam) == formula_of(paren_fam)
+
+    assert check(bare_fam) == :ok
+    lines = Check.temporal_lines()
+    assert check(paren_fam) == :ok
+    assert Check.temporal_lines() == lines
+    assert ["family rollout: wire per key of Step may revert", line] = lines
+    assert line =~ ~r/^temporal worker-stays: holds in \d+ reachable states, \d+ transitions$/
+  end
+
+  test "always binds like not" do
+    tight_and = "temporal t : wire := always (always true and false)\n"
+    wide_and = "temporal t : wire := always (always (true and false))\n"
+    paren_and = "temporal t : wire := always ((always true) and false)\n"
+    assert formula_of(tight_and) == {:always, {:and, {:always, true}, false}}
+    assert formula_of(tight_and) == formula_of(paren_and)
+    assert formula_of(wide_and) == {:always, {:always, {:and, true, false}}}
+    refute formula_of(tight_and) == formula_of(wide_and)
+
+    tight_imp = "temporal t : wire := always (always true implies false)\n"
+    wide_imp = "temporal t : wire := always (always (true implies false))\n"
+    paren_imp = "temporal t : wire := always ((always true) implies false)\n"
+    assert formula_of(tight_imp) == {:always, {:imp, {:always, true}, false}}
+    assert formula_of(tight_imp) == formula_of(paren_imp)
+    assert formula_of(wide_imp) == {:always, {:always, {:imp, true, false}}}
+    refute formula_of(tight_imp) == formula_of(wide_imp)
+
+    assert formula_of("temporal t : wire := always (always not true)\n") ==
+             {:always, {:always, {:not, true}}}
+  end
+
+  defp stay_book(consequent) do
+    """
+    data Step : Type where
+      front : Step
+      worker : Step
+    session ping := send Nat end
+    session pong := recv Nat end
+    conform a : ping := put 0 done
+    conform b : pong := get (n : Nat) done
+    meet wire : a with b buffer 1
+    family rollout : wire per key of Step may revert
+      front never held
+      worker held until front resolved, never reverted
+    temporal worker-stays : rollout :=
+      forall (k : key). always ((some_resolved k worker) implies #{consequent})
+    """
+  end
+
+  defp formula_of(src) do
+    assert {:ok, book} = Parser.parse(src)
+    book |> Enum.find(&(&1.kind == :temporal)) |> Map.fetch!(:formula)
   end
 
   defp check(src, opts \\ []) do
