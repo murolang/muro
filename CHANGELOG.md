@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.22.65
+
+The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.65. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
+
+### Tests
+
+- `test/muro_doc_test.exs`: the shared paragraph is the same text in README.md, llms.txt, AGENTS.md, and `manual/index.md`. Those front pages, plus the version pins in For agents, the executable, Start, machine numbers, Go, pytest, Rust tests, and C# tests, name the `mix.exs` version. `manual/start.md` does not name 0.20.17. llms.txt links every manifest slug, including proofs. Every manifest entry has `section:`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
+
+### Manual
+
+- README, llms.txt, AGENTS.md, For agents, Start, the manual index, Proofs, Emit, Limits, and the manifest: the tour, the shared paragraph, the version pin, and the page groups.
+
+### Package
+
+- Version 0.22.65.
+
 ## 0.22.64
 
 The JavaScript backend emits a `move cross` and a `read cross` as host effects. The module exports `create` when the book has at least one cross. The host passes an object of those functions. `create` does not store the object: an ES module is one instance, and two callers pass two objects. The caller invokes `effects.cross_local_at_away()`. The wrapper calls `host.cross_local_at_away({ scheme, place, node })` and returns that value. `scheme` and `place` are the source names. `node` is the node the place declares, or `null` when the place is ambient. The name is the one `--node` gives that cross, so a second cross of `local` at `away` is `cross_local_at_away_2`. A run that already uses the name keeps it, and the effect takes the next spelling. A stay writes no call. A place, a scheme, a link, and an endpoint with no cross do not add `create`, so a book with no cross is the same bytes as that book with those declarations removed. `create` throws `Error("missing host effects")` when the argument is `null`, an array, or not an object, and `Error("missing host effect <name>")` for the first binding that is missing or not a function. The check runs before any call. The declaration files export `HostBoundary`, `HostEffects`, and `create`. The host function takes the boundary. The wrapper takes nothing. The reply is `unknown`, because a move carries no payload. The payload stays on the session. A `read cross` uses the scheme the endpoint names. A `read cross` whose endpoint is not in the book is `c:host in <name> (read): unknown endpoint <endpoint>`. A cross with no scheme or no place names that gap. `examples/place.muro` emits `kept` and one `cross_local_at_away`. `examples/located.muro` emits `kept`, the session steppers, and `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. `examples/session-calls.muro` and `examples/seated.muro` emit their runs and representable sessions and do not export `create`.

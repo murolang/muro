@@ -543,4 +543,104 @@ defmodule Muro.DocTest do
   defp norm(x) when is_map(x), do: Map.new(x, fn {k, v} -> {norm(k), norm(v)} end)
   defp norm(x) when is_tuple(x), do: x |> Tuple.to_list() |> Enum.map(&norm/1) |> List.to_tuple()
   defp norm(x), do: x
+
+  @what_is_start "<!-- muro:what-is:start -->"
+  @what_is_end "<!-- muro:what-is:end -->"
+  @what_is_paths ["README.md", "llms.txt", "AGENTS.md", "manual/index.md"]
+
+  test "the what-is paragraph is the same on the four front pages" do
+    copies = Enum.map(@what_is_paths, &what_is/1)
+    assert Enum.uniq(copies) == [hd(copies)]
+
+    assert hd(copies) =~
+             "Muro is a programming language for programs that come with proofs."
+
+    for path <- @what_is_paths do
+      text = File.read!(path)
+      assert length(String.split(text, @what_is_start)) == 2, path
+      assert length(String.split(text, @what_is_end)) == 2, path
+    end
+  end
+
+  test "front pages name the mix.exs version" do
+    version = mix_version()
+
+    for path <-
+          [
+            "README.md",
+            "llms.txt",
+            "AGENTS.md",
+            "manual/for-agents.md",
+            "manual/binary.md",
+            "manual/start.md",
+            "manual/machine.md",
+            "manual/rust-test.md",
+            "manual/csharp-test.md",
+            "manual/go.md",
+            "manual/pytest.md"
+          ] do
+      assert File.read!(path) =~ version, path
+    end
+
+    refute File.read!("manual/start.md") =~ "0.20.17"
+  end
+
+  test "llms.txt links every manual page" do
+    llms = File.read!("llms.txt")
+    manifest = File.read!("manual/manifest.yml")
+    slugs = Regex.scan(~r/slug: ([A-Za-z0-9-]+)/, manifest) |> Enum.map(fn [_, slug] -> slug end)
+
+    assert "proofs" in slugs
+    assert llms =~ "https://muro-lang.dev/docs)"
+    assert llms =~ "mix muro.synth"
+    assert File.exists?("manual/proofs.md")
+
+    for slug <- slugs, slug != "index" do
+      assert llms =~ "https://muro-lang.dev/docs/#{slug}", slug
+    end
+  end
+
+  test "every manifest page names a section" do
+    text = File.read!("manual/manifest.yml")
+    blocks = text |> String.split("\n  - file:") |> tl()
+    assert blocks != []
+
+    for block <- blocks do
+      assert block =~ ~r/section: /
+    end
+
+    sections =
+      Regex.scan(~r/section: (.+)/, text)
+      |> Enum.map(fn [_, name] -> String.trim(name) end)
+
+    assert Enum.uniq(sections) == [
+             "Start",
+             "Language",
+             "Protocols",
+             "Backends",
+             "Tools",
+             "How we know"
+           ]
+
+    assert length(sections) == length(Regex.scan(~r/slug: /, text))
+  end
+
+  defp what_is(path) do
+    text = File.read!(path)
+    [_, rest] = String.split(text, @what_is_start, parts: 2)
+    [body, _] = String.split(rest, @what_is_end, parts: 2)
+
+    body
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.map(&String.trim_leading(&1, "> "))
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(" ")
+    |> String.trim()
+  end
+
+  defp mix_version do
+    [_, version] = Regex.run(~r/version: "([^"]+)"/, File.read!("mix.exs"))
+    version
+  end
 end

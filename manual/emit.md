@@ -7,6 +7,23 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 
 # Emit
 
+| Flag | Output | Notes |
+| --- | --- | --- |
+| (default), `elixir` | Elixir module on stdout | a public `run` is `def`; `run internal` is `defp` |
+| `otp` | a GenServer per conforming process | runs the `may fail` arm when the peer dies |
+| `fsm` | machines, family dispatchers, choreography monitors, on stdout | `may fail` is `down` |
+| `c` | `<name>.h` and `<name>.c`; a `Nat` run is also a NIF | refuses `may fail` with `c:mayfail` |
+| `rust` | `<name>.rs` | same image as C, and the same refusals |
+| `zig` | `<name>.zig` | same image as C, and the same refusals |
+| `asm` | `<name>.s`, Cortex-M0, `Nat` runs | the `Nat` fragment; `c:mayfail` |
+| `js` | `<name>.mjs`, `<name>.d.ts`, `<name>.d.mts` | a cross is `create(host)`; `c:mayfail` |
+| `go` | `<stem>.go` | machines, monitors, dispatchers, and run functions; `may fail` only when every failure arm is `finish` or `leave` |
+| `mbi` | `<stem>.mbi` | exactly one graded run; sessions are omitted; writing the file is not acceptance |
+| `exunit`, `pytest`, `rust-test`, `csharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
+| `family-json` | hold graph as JSON | a written `doc` is kept |
+| `mermaid` | one flowchart per keyed family; one sequence diagram per choreography family | a written `doc` is the node label |
+| `--node NAME` | one call per cross, on that node | not a file of its own |
+
 In brief: emit keeps `run`. `run internal` is `defp`. Spec and evidence are omitted. A `temporal` declaration is evidence about one meeting, so the Zig backend omits it with the others. A family is spec. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, `--node`, the ExUnit backend, the pytest backend, and the Rust test backend omit it. `--backend fsm` emits one dispatcher for a family that checks, beside the session machines, one monitor for each choreography that checks, and one per-key dispatcher for each family of a choreography that checks. `--backend go` writes that same image as one Go file, and also the book's run functions and data declarations. Erased Π-arguments are dropped from the generated arity. A non-run fragment that somehow remains becomes `raise "erased term"`. `--backend c` writes C for closed `Nat`, data, and `run` streams, and each session as a pure step the host drives. An exported run of `Nat` arguments and a `Nat` result is also a NIF. `--backend rust` writes the same closed run as Rust. `--backend zig` writes that same closed run as Zig. `--backend js` writes that run as an ES module and a declaration file, a lambda is a closure, and a cross is `create(host)`. `--backend asm` writes a Cortex-M0 `Nat` run. `--backend otp` writes a GenServer for each process that conforms to a session. `--backend mbi` writes a `.mbi` image of exactly one exported run for muro-beam; writing the file is not acceptance. `--backend fsm` writes each session endpoint as a state machine, including each `seen` of a choreography, one monitor per choreography, that monitor per key for a family of a choreography, and leaves the transport with the host. `--node` writes one call for each cross, on the node the flag names.
 
 A meeting that marks a party `may fail` is checked. `--backend otp` monitors that party and runs the failure arm when the peer dies before it has halted. `--backend fsm` takes the same arm with `down`. C, Rust, Zig, JavaScript, assembly, `--node`, the ExUnit backend, the pytest backend, and the Rust test backend still refuse the book with `c:mayfail`. The declaration stays in the book.

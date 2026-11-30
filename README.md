@@ -1,110 +1,217 @@
-<a href="https://muro-lang.dev"><img src="assets/muro-logo.png" alt="Muro" width="180" align="left" hspace="28"></a>
+<p align="center">
+  <a href="https://muro-lang.dev"><img src="assets/muro-logo.png" alt="Muro" width="180"></a>
+</p>
 
-<h3>Prove real programs correct.<br>Then run them.</h3>
+<h1 align="center">Write the program and its proof in one file. Ship ordinary code.</h1>
 
-<br><br><br>
+<p align="center">
+  <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
+</p>
 
-<a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, and JavaScript.
 
-<br clear="left">
+Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
-An explicit affine dependent type theory. Elixir parses, checks, and emits `.muro`. Only run terms become running code. Users do not need Agda.
+[60-second tour](#60-second-tour) · [Install](#install) · [Docs](https://muro-lang.dev/docs) · [For agents](https://muro-lang.dev/docs/for-agents)
 
-Muro is built for agents to write. The agent carries the load of formal verification: every type, motive and proof step is written out and nothing is inferred, so `mix muro.check` either accepts what it wrote or names each definition that fails. Proofs are checked, then erased. Only `run` terms are emitted: as Elixir for the BEAM, as C with `mix muro.emit --backend c`, as Rust with `mix muro.emit --backend rust`, as Zig with `mix muro.emit --backend zig`, as JavaScript with `mix muro.emit --backend js`, as an .mbi image for muro-beam with `mix muro.emit --backend mbi`, or as Cortex-M assembly with `mix muro.emit --backend asm`, from the same source. `mix muro.emit --backend go` writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations as one Go file. `mix muro.emit --backend family-json` prints the hold graph of each family as JSON, and `--backend mermaid` prints it as Mermaid. The checker's soundness is proved in Agda for a fragment of the calculus (see [Limits](manual/limits.md)); it is not a proof about every program.
+<!-- muro:what-is:start -->
+Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
+<!-- muro:what-is:end -->
 
-The language book is [`manual/`](manual/index.md). That is what [muro-lang.dev](https://muro-lang.dev) will render. It is not ExDoc. Elixir API docs, when added, stay on `@moduledoc` / `mix docs`. Agda in `agda/Muro/` is a third layer: the rules of the calculus, not a certificate that a `.muro` file is correct.
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.22.65. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Why muro
+
+- **Proofs, not only samples.** A test checks inputs you thought of. A proof covers every input, checked at compile time and gone at run time.
+- **Protocols, not only functions.** Sessions for two processes, choreographies for several, `may fail` when a party may crash, and `leads_to` for "this state is always followed by that one."
+- **Built for agents.** Every step is written out. An error names the definition, the `line:col`, and the expected term.
+- **Keep your stack.** Elixir or a GenServer, C or a NIF, Rust, Zig, Go, or an ES module with TypeScript types. Book equations become ExUnit, pytest, Rust, or C# tests for code you already have.
+- **Fast where it matters.** [muro-http](https://github.com/doctorcorral/muro-http) serves a checked HTTP core from C. Numbers: [Built with muro](#built-with-muro).
+
+## 60-second tour
+
+The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
+
+```
+mise use -g github:murolang/muro@0.22.65
+```
+
+The transcript below was run with muro 0.22.64, the release before this one. The acceptance line is the same. The first line of `muro check` is the version that ran.
+
+```
+curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
+muro check half_ok.muro
+```
+
+```
+Muro v0.22.64
+All terms check. Evidence never becomes a run.
+```
+
+Three definitions, trimmed. `IsEven` is the spec, `half` is the program, `half_ok` is the proof that twice `half n` is `n` when `n` is even. The file also defines `plus` and `plus_suc`.
+
+```
+-- What "even" means. Not a program.
+def IsEven : spec Π (n : Nat) → Type := …
+
+-- The program. This is what will run.
+def half : run Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc n1 =>
+        match n1 motive (λ _ → Nat)
+          | 0 => 0
+          | suc p => suc(half p)
+
+-- Twice half n is n, when n is even.
+def half_ok : evidence Π (n : Nat) → Π (e : IsEven n) →
+                          {plus (half n) (half n) ≡ n : Nat} := …
+```
+
+Break `half`: in the last arm, change `suc(half p)` to `half p`. Check exits 1 and names the proof:
+
+```
+Muro v0.22.64
+half_ok.muro:37:1: half_ok body: cannot convert suc(plus (half n) suc(half n)) ≁ match match n motive (λ x → Nat) | 0 => 0 | suc n => …
+```
+
+Restore the file. Emit JavaScript and run it. Node on the machine that recorded this was v26.8.2.
+
+```
+muro emit half_ok.muro --backend js
+node -e 'import("./half_ok.mjs").then(m => console.log(m.half(8n)))'
+```
+
+```
+./half_ok.mjs
+./half_ok.d.ts
+./half_ok.d.mts
+4n
+```
+
+The proof is gone from the output. The program is what runs.
+
+## Protocols in 15 lines
+
+`examples/may-fail-free.muro` is a server and a task. The task may crash. The checker accepts that the server still finishes. Comments at the top of the file are omitted here.
+
+```
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+  fail
+    done
+
+meet free : server with task may fail buffer 1
+
+temporal freed : free := (server at first get) leads_to (server done)
+```
+
+```
+muro check may-fail-free.muro
+```
+
+```
+Muro v0.22.64
+temporal freed: holds in 5 reachable states, 6 transitions
+All terms check. Evidence never becomes a run.
+```
+
+Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.
+
+Several parties share one script in [`examples/two-phase-commit.muro`](examples/two-phase-commit.muro): a coordinator and two participants prepare, then commit or abort together.
+
+## What you get
+
+| Target | Flag | What it writes |
+| --- | --- | --- |
+| Elixir | (default) | module on stdout; public `run` is `def` |
+| OTP | `--backend otp` | a GenServer per session |
+| State machine | `--backend fsm` | machines, dispatchers, monitors, on stdout |
+| C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
+| Rust | `--backend rust` | `.rs` |
+| Zig | `--backend zig` | `.zig` |
+| Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs |
+| JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
+| Assembly | `--backend asm` | Cortex-M0 `.s`, `Nat` runs |
+| MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
+| ExUnit | `--backend exunit` | closed equations as ExUnit |
+| pytest | `--backend pytest` | the same equations as pytest |
+| Rust tests | `--backend rust-test` | the same equations as Rust tests |
+| C# tests | `--backend csharp-test` | the same equations as C# xUnit |
+| Family JSON | `--backend family-json` | hold graph as JSON |
+| Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
+
+`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, assembly, and the four test backends refuse that book with `c:mayfail`.
 
 ## Install
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.22.64. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+Three ways. Which copy of the compiler runs, and how words and host codecs are emitted, is in [Start](manual/start.md) and [The executable](manual/binary.md).
+
+**Binary** (no Elixir required):
+
+```
+mise use -g github:murolang/muro@0.22.65
+muro check path.muro
+```
+
+**Mix archive**, in any directory:
+
+```
+mix archive.install hex muro
+```
+
+Pinned: `mix archive.install hex muro 0.22.65`. From a checkout: `mix archive.build && mix archive.install muro-0.22.65.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+
+**Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.22.64"}
+    {:muro, "~> 0.22.65"}
   ]
 end
 ```
 
-`nx`, `makeup`, and `elixir_make` are optional. A project that depends on muro does not fetch them. Checking a book and emitting Elixir do not load them.
+## Built with muro
 
-The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` in any directory, with or without a `mix.exs`. Install it from Hex: `mix archive.install hex muro`. A pinned version uses `mix archive.install hex muro 0.22.64`. From a checkout: `mix archive.build && mix archive.install muro-0.22.64.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. See [Committed modules](manual/gen.md).
+- **[muro-http](https://github.com/doctorcorral/muro-http).** HTTP/1.1 core (classifier, connection, response bytes) as muro books, served from C. Hello-world in [`bench/perf3-2026-11-23.md`](https://github.com/doctorcorral/muro-http/blob/main/bench/perf3-2026-11-23.md): 4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors: 236,145 req/s, nginx 1.30.7 at 221,140, h2o 2.3.0-DEV at 243,011. About 7% ahead of nginx and about 3% behind h2o. CI runs ASan/UBSan and a libFuzzer smoke test.
+- **[muro_plug](https://github.com/doctorcorral/muro_plug).** Plug and Phoenix on Thousand Island: HTTP/1.1, TLS, WebSockets, permessage-deflate. The checked step book decides each HTTP/1.1 protocol fact. Not yet on Hex.
+- **[muro_visor](https://hex.pm/packages/muro_visor)** 0.5.2. Read-only explorer for a checked book. Source is `ui/` in this repository.
+- **[muro-beam](https://github.com/doctorcorral/muro-beam).** A virtual machine for `.mbi` images. Early design.
 
-A project without Elixir installs the self-contained executable: `mise use -g github:murolang/muro@0.22.64`. It carries its own Erlang runtime. `muro check`, `muro synth`, `muro fill`, `muro emit`, and `muro gen` are the same commands. `muro ui path.muro` prints how to install `muro_visor` and does not start the explorer. The manifest is `muro.toml`. See [The executable](manual/binary.md) and [Visual explorer](manual/explorer.md).
+## How we know the checker is right
 
-Inside a project that depends on muro, the project's copy runs after `app.start`. Inside any other project, or outside a project, the archive's copy runs and the host is neither compiled nor started. `mix muro --version` prints the copy that ran. A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. A book of `I64`, or of a checked operation or a shift, emits calls to `Muro.Word`. An unsigned `U8`, `U32`, or `U64` operation is `Bitwise.band`. Compiling a module that still calls `Muro.Word` needs the dependency above. See [Machine numbers](manual/machine.md).
+The checker is what you trust. Its rules are a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
 
-A clone is for changing the kernel. A `.muro` file is checked with `mix muro.check`. `mix muro.emit path.muro` prints the Elixir module. A `repr` declares the host shape of a data type, and that module then includes `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. See [Host representations](manual/repr.md).
+For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
----
+## Docs
 
-## One-shot (humans and agents)
+The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang.dev/docs) renders it. The list is [`manual/manifest.yml`](manual/manifest.yml).
+
+- **Start.** [Start](https://muro-lang.dev/docs/start) · [For agents](https://muro-lang.dev/docs/for-agents) · [Examples](https://muro-lang.dev/docs/examples)
+- **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](manual/reals.md)
+- **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
+- **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [Go](https://muro-lang.dev/docs/go) · [MBI](https://muro-lang.dev/docs/mbi)
+- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs)
+
+## Contributing
 
 Two jobs. Do not mix them.
 
 | You want to… | Do this |
 | --- | --- |
-| Add a Muro program | Write a `.muro` file against [`manual/grammar.md`](manual/grammar.md). Check with `mix muro.check path.muro`. Do not change Agda or the Elixir kernel. |
-| Change the type theory | Follow [`manual/extending.md`](manual/extending.md). Agda first, then the matching Elixir clause. Users still only run Mix. |
-
-Agents: read [`manual/for-agents.md`](manual/for-agents.md). Copy syntax from `examples/`, not from memory.
-
-Skeleton:
-
-```
--- comments start with --
-def plus : run Π (n : Nat) → Π (m : Nat) → Nat :=
-  λ (n : Nat) → λ (m : Nat) →
-    match n motive (λ _ → Nat)
-      | 0 => m
-      | suc np => suc(plus np m)
-```
-
-```
-mix muro.check examples/your_file.muro
-```
-
-A definition is in the book the moment `Parser.parse/1` returns it. The checker sees the whole book (forward references are allowed). Emit keeps `run`. A `repr` becomes `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Spec and evidence are omitted.
-
----
-
-## Library
-
-[`lib/muro/std/suc_bin.muro`](lib/muro/std/suc_bin.muro) is a binary successor, imported as `std:suc_bin.muro`. Inductive `Nat` stays the number type. Machine integers do not replace it. `sucBin` is a Mealy machine on `List Bit`, least significant bit first, and the carry is the state. `fromBits (sucBin (toBits n)) ≡ suc n`. The bits of 11 step to the bits of 12. There is no fixed width. [`lib/muro/std/word.muro`](lib/muro/std/word.muro) is the unsigned word-to-Nat lemmas, imported as `std:word.muro`. [`lib/muro/std/classical.muro`](lib/muro/std/classical.muro) is excluded middle at `Type`, imported as `std:classical.muro`. `LEM` is an axiom. `dne` is a proof. See [Library](manual/library.md).
-
----
-
-## Manual
-
-| Page | For |
-| --- | --- |
-| [Start](manual/start.md) | Install, first file, emit |
-| [MBI images](manual/mbi.md) | `muro emit --backend mbi` writes the .mbi image muro-beam loads |
-| [The executable](manual/binary.md) | Self-contained `muro`, `muro.toml`, init, `muro skills add` |
-| [Library](manual/library.md) | Ordinary library as `std:`. Bool, excluded middle, Le, List, Maybe, comparison, binary successor, unsigned word arithmetic |
-| [Reals](manual/reals.md) | Design for a computable Real in run and a classical CReal in evidence. The books are not written yet. |
-| [The wall](manual/wall.md) | spec / evidence / run |
-| [Terms](manual/language.md) | Π, λ, match, quantities |
-| [Sessions](manual/sessions.md) | The protocol two processes follow |
-| [Choreography](manual/choreography.md) | A global type projected to each pair of roles |
-| [State machines](manual/fsm.md) | A session endpoint the host steps itself, and a dispatcher for a keyed family |
-| [Pytest](manual/pytest.md) | Closed equations as a pytest module |
-| [Rust tests](manual/rust-test.md) | Closed equations as a Rust test file |
-| [C# tests](manual/csharp-test.md) | Closed equations as a C# xUnit file |
-| [Grammar](manual/grammar.md) | What the parser implements |
-| [Host representations](manual/repr.md) | `repr`, strict decode and encode |
-| [Examples](manual/examples.md) | Every file in `examples/` |
-| [CSHRL](manual/cshrl.md) | A library on params, its environments, their agents, and a predicate program |
-| [Synthesis](manual/synth.md) | `mix muro.synth` searches a version space on a checked environment |
-| [Fill](manual/fill.md) | `mix muro.fill` writes one definition body by search |
-| [For agents](manual/for-agents.md) | Operational contract |
-| [Limits](manual/limits.md) | What the language does not do |
-
-Index: [`manual/index.md`](manual/index.md). Machine-readable list: [`manual/manifest.yml`](manual/manifest.yml).
-
----
-
-## Build
+| Write a program | Add a `.muro` file. Check it with `mix muro.check`. Do not change the kernel. |
+| Change the type theory | Follow [Extending](manual/extending.md). Agda first, then the matching Elixir. |
 
 ```
 mise install
@@ -114,23 +221,13 @@ mix muro.check
 mix muro.check examples/half_ok.muro
 ```
 
-Agda 2.8+ and standard library 2.3 (optional unless you change the kernel):
+Kernel only, Agda 2.8+ and standard library 2.3:
 
 ```
 git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
 make agda
 ```
 
-`Muro.Lexer.tokenize/1` is the highlighter. It walks a fragment with the parser's lexical rules and returns `{kind, start, stop}` byte spans. A snippet that `Parser.parse/1` rejects still yields spans, and joining the slices gives the source back. `Muro.MakeupLexer` maps those spans onto Makeup tags (language `"muro"`, extension `.muro`) and is registered when the application starts. HTML and colors stay with the caller.
+`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order, each on its own process. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
 
-`Muro.Check.check_sig/2` returns `:ok` on the book, or every definition error in book order. Each definition is checked on its own process against the whole book; the per-definition answer is the one `checkSig-sound` is about. CI runs the Elixir job on every push and pull request. It runs `make agda` on every push to main, on a manual run, and on a pull request that changes `agda/`, the `Makefile`, or a file under `.github/workflows/`. On any other pull request the Agda check reports as skipped, which the required check accepts. `make agda` checks the whole Agda tree under `--safe`, including the theorem modules (`Muro.Judgement`, `Muro.Typing`, `Muro.Wall`, `Muro.Consistency`, `Muro.Frag`, `Muro.Tag`, `Muro.Check`, `Muro.Soundness`) and the examples: no postulates, no `TERMINATING`. Conversion in ⊢ is a congruent relation generated by a confluent parallel reduction, `Muro.Typing` proves substitution and preservation for the fragment, `Muro.Consistency` proves that no closed normal evidence term has type Empty, and `Empty-evid` itself waits on normalisation of closed evidence. `Muro.Soundness` proves that the executable checker is sound for ⊢ on the fragment: when `Muro.Check` accepts a definition over a signature whose constructor types are telescopes into their data type (`GoodSig`), ⊢ derives it with the same uses when the subject is that term and every premise meets its rule (one direction only, for every fuel). A declared-family unfold is a derivation of the instantiated pair. The checker is structurally recursive on the term; fuel bounds only reduction, and running out is reported as `out of fuel` (`mix muro.check --fuel N`), never as a verdict. The fragment is Π, λ, application, Nat, Unit, Empty, identity, `rewrite`, `def`, annotation, pairs, `data` (constructor applications and `match`, on indexed data types too: a branch is typed at its constructor's own indices; a constructor whose numeral index clashes with the scrutinee's is skipped), and ν (Stream, `Always`, `~`, and declared families). A stream unfold is a derivation of the λ; a declared-family unfold is a derivation of the pair instantiated at the seed, and `uncons` of that pair reads it. Productivity is the guard the checker enforces and ⊢ records without rechecking. Tensor and Atom remain outside ⊢. `Type` is one impredicative sort; kinds (`Π (x : A) → Type`) are well-formed but are not terms of type `Type`, in Agda and in Elixir alike.
-
-## Names
-
-| | |
-| --- | --- |
-| Language | Muro |
-| Theory | MuroTT |
-| Files | `.muro` |
-| Elixir | `Muro`, `Muro.Check`, `Muro.Emit`, `Muro.Parser` |
-| Agda | `Muro.*` |
+Agents follow [`manual/for-agents.md`](manual/for-agents.md). If this file and that page disagree, that page wins.
