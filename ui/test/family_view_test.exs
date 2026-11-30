@@ -82,6 +82,31 @@ defmodule MuroVisor.FamilyViewTest do
     assert loop.d =~ "C"
   end
 
+  test "a never reverted constructor is a dashed node" do
+    src = """
+    data Step : Type where
+      front : Step
+      worker : Step
+    family rollout : slot per key of Step may revert
+      front never held
+      worker held until front resolved, never reverted
+    """
+
+    assert {:ok, book} = Muro.Parser.parse(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+    picture = MuroVisor.FamilyView.layout(view.nodes, view.edges)
+    front = Enum.find(picture.nodes, &(&1.ctor == "front"))
+    worker = Enum.find(picture.nodes, &(&1.ctor == "worker"))
+    assert front.phrase == "never held"
+    assert front.one_way == false
+    assert front.h == 54
+    assert worker.phrase == "never reverted"
+    assert worker.one_way == true
+    assert worker.h == 54
+    assert File.read!(Path.expand("../lib/muro_visor/layouts.ex", __DIR__)) =~
+             "svg rect.node.one-way { stroke-dasharray: 4 3; }"
+  end
+
   test "the meetings page lists rollout, and the hold graph is four rules", %{conn: conn} do
     {:ok, _view, html} = live(conn, "/")
     assert text_of(html, "#family-rollout") =~ "rollout"

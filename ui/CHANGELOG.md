@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+A constructor marked `, never reverted` draws with a dashed stroke. A named hold reads `never reverted`. `never held`, `held while earlier unresolved`, and `held while any unresolved` append `, never reverted` to that phrase. The node carries `data-one-way="true"`. A constructor without the mark is drawn as before.
+
+Install it by adding `{:muro_visor, "~> 0.4.1"}` to a Mix project. A published package depends on `muro ~> 0.22.56`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+
 ## 0.4.0
 
 Requires muro `~> 0.22.56`. The hold graph and the recorded run are `Muro.Family.view/3` and `Muro.Family.Step.picture/3`. Those functions are new in that release.

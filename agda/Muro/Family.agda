@@ -4831,6 +4831,41 @@ module NamedHold where
     unguarded-breaks : ¬ VInv δ₀ broken
     unguarded-breaks (_ , emore _ (emore wok _)) = proj₂ (wok refl)
 
+    -- A kind listed in `ow` has no revert step. The empty list is
+    -- `revert`. A resolved row of such a kind stays where it is.
+    revertOw : List ℕ → Dep → VState → ℕ → VState
+    revertOw ow δ s ident with vfind ident (rows s)
+    ... | nothing = s
+    ... | just r with phase r
+    ... | vopen = s
+    ... | vheld = s
+    ... | vres with elem (kind r) ow
+    ... | true  = s
+    ... | false = revert δ s ident
+
+    ow-empty : ∀ δ s ident → revertOw [] δ s ident ≡ revert δ s ident
+    ow-empty δ s ident with vfind ident (rows s)
+    ... | nothing = refl
+    ... | just r with phase r
+    ... | vopen = refl
+    ... | vheld = refl
+    ... | vres with elem (kind r) []
+    ... | false = refl
+
+    refused : ∀ ow δ s r →
+              vfind (id r) (rows s) ≡ just r →
+              phase r ≡ vres →
+              elem (kind r) ow ≡ true →
+              revertOw ow δ s (id r) ≡ s
+    refused ow δ s r eqf eqp eqe = refused-body ow δ s r eqf eqp eqe
+      where
+        refused-body : ∀ ow δ s r →
+                       vfind (id r) (rows s) ≡ just r →
+                       phase r ≡ vres →
+                       elem (kind r) ow ≡ true →
+                       revertOw ow δ s (id r) ≡ s
+        refused-body ow δ s r refl refl refl = refl
+
 ------------------------------------------------------------------------
 -- Once, for every key.
 --

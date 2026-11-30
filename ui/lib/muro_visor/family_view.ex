@@ -115,13 +115,20 @@ defmodule MuroVisor.FamilyView do
               class={[@selected == node.id && "selected"]}
               data-ctor={node.ctor}
               data-mark={node.mark}
+              data-one-way={if(node.one_way, do: "true")}
               tabindex="0"
               role="button"
               phx-click="select"
               phx-keydown="select"
               phx-value-id={node.id}
             >
-              <rect class="node" x={node.x} y={node.y} width={node.w} height={node.h} />
+              <rect
+                class={["node", node.one_way && "one-way"]}
+                x={node.x}
+                y={node.y}
+                width={node.w}
+                height={node.h}
+              />
               <text class="node-label muro-code" x={node.x + 8} y={node.y + 22}>
                 {MuroVisor.Code.svg(node.ctor)}
               </text>
@@ -184,12 +191,13 @@ defmodule MuroVisor.FamilyView do
 
     {placed, bottom} =
       Enum.reduce(nodes, {[], @top}, fn node, {acc, y} ->
-        text = phrase(node.mark)
+        text = node_phrase(node)
         h = if text, do: 54, else: 36
 
         row = %{
           ctor: node.ctor,
           mark: node.mark,
+          one_way: Map.get(node, :one_way) == true,
           loc: Map.get(node, :loc),
           phrase: text,
           id: "family-node-" <> Muro.Emit.Name.encode(node.ctor),
@@ -296,10 +304,21 @@ defmodule MuroVisor.FamilyView do
 
   defp loc_text(_file, loc), do: MuroVisor.Detail.show(loc)
 
-  defp phrase(:never), do: "never held"
-  defp phrase(:earlier), do: "held while earlier unresolved"
-  defp phrase(:any), do: "held while any unresolved"
-  defp phrase(_mark), do: nil
+  defp node_phrase(node) do
+    phrase(Map.get(node, :mark), Map.get(node, :one_way) == true)
+  end
+
+  defp phrase(mark, true) do
+    case phrase(mark, false) do
+      nil -> "never reverted"
+      text -> text <> ", never reverted"
+    end
+  end
+
+  defp phrase(:never, false), do: "never held"
+  defp phrase(:earlier, false), do: "held while earlier unresolved"
+  defp phrase(:any, false), do: "held while any unresolved"
+  defp phrase(_mark, false), do: nil
 
   defp column_width([]), do: 72
 
@@ -308,7 +327,7 @@ defmodule MuroVisor.FamilyView do
     |> Enum.map(fn node ->
       label = text_px(node.ctor)
 
-      case phrase(node.mark) do
+      case node_phrase(node) do
         nil -> label
         text -> max(label, text_px(text))
       end
