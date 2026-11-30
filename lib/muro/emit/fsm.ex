@@ -5278,9 +5278,9 @@ defmodule Muro.Emit.Fsm do
     |> replace_once(held_open_row(), held_open_row_resolved())
     |> replace_if(lower_live_phase(), lower_live_phase_resolved())
     |> replace_once(walk_tail(), walk_tail_revert())
-    |> replace_once(skip_head(), revert_fun() <> skip_head())
+    |> replace_once(skip_head(), revert_fun(family) <> skip_head())
     |> replace_once(leaked_head(), revert_helpers(family) <> leaked_head())
-    |> replace_once(revert_doc_anchor(), revert_doc())
+    |> replace_once(revert_doc_anchor(), revert_doc(family))
   end
 
   defp resolved_old(true) do
@@ -5692,11 +5692,83 @@ defmodule Muro.Emit.Fsm do
 
   defp revert_doc_anchor, do: "so the next step starts again."
 
-  defp revert_doc do
-    "so the next step starts again. A family marked `may revert` keeps a resolved row until `drop_key` or `skip_below` prunes it. `revert` puts that row back to `:open` on the same id. The kind's fact is removed when no resolved row of that key and kind remains. A same-key open or resolved row that was held behind it refuses the call with `{:error, {:held_by, ids}}`. `check_trace` accepts `{:revert, id}` and drops that id's session."
+  # The sentence is part of the emitted module. A family with no
+  # `never reverted` rule keeps the text this function used to return.
+  defp revert_doc(family) do
+    base =
+      "so the next step starts again. A family marked `may revert` keeps a resolved row until `drop_key` or `skip_below` prunes it. `revert` puts that row back to `:open` on the same id. The kind's fact is removed when no resolved row of that key and kind remains. A same-key open or resolved row that was held behind it refuses the call with `{:error, {:held_by, ids}}`. `check_trace` accepts `{:revert, id}` and drops that id's session."
+
+    case one_way_atoms(family) do
+      [] ->
+        base
+
+      _atoms ->
+        base <>
+          " A kind marked `never reverted` is `{:error, {:one_way, id}}` before that check."
+    end
   end
 
-  defp revert_fun do
+  defp one_way_atoms(family) do
+    for %{ctor: ctor, one_way: true} <- family.rules do
+      String.to_atom(Emit.elixir_atom_name(ctor))
+    end
+  end
+
+  # No one-way kind: the function text is the one an unmarked `may revert`
+  # family already emitted. The guard is a wrapper around that same
+  # `case`, so the `for every key` rewrite still finds its needle.
+  defp revert_fun(family) do
+    case one_way_atoms(family) do
+      [] -> revert_fun_body()
+      atoms -> revert_fun_one_way(atoms)
+    end
+  end
+
+  defp revert_fun_one_way(atoms) do
+    list = Enum.map_join(atoms, ", ", &inspect/1)
+
+    Enum.join(
+      [
+        "  def revert(state, id) do",
+        "    with {:ok, st} <- read(state),",
+        "         {:ok, key, index, kind, phase, rows} <- revert_row(st, id) do",
+        "      case phase do",
+        "        :open ->",
+        "          {:error, {:opened, id}}",
+        "",
+        "        :held ->",
+        "          {:error, {:held, id}}",
+        "",
+        "        :resolved ->",
+        "          if kind in [#{list}] do",
+        "            {:error, {:one_way, id}}",
+        "          else",
+        "          case blocking(rows, index, id, kind) do",
+        "            :bad ->",
+        "              {:error, {:state, st}}",
+        "",
+        "            [] ->",
+        "              rows = Map.put(rows, index, {id, kind, :open})",
+        "              st = %{st | by: Map.put(st.by, key, rows)}",
+        "              {:ok, forget_kind(st, key, kind)}",
+        "",
+        "            ids ->",
+        "              {:error, {:held_by, ids}}",
+        "          end",
+        "          end",
+        "      end",
+        "    else",
+        "      {:error, reason} -> {:error, reason}",
+        "    end",
+        "  end",
+        "",
+        ""
+      ],
+      "\n"
+    )
+  end
+
+  defp revert_fun_body do
     Enum.join(
       [
         "  def revert(state, id) do",

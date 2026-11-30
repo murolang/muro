@@ -8,7 +8,9 @@ defmodule Muro.Emit.FamilyOutline do
   `earlier`, `any`, `named`, or `once`. `while` and `until` are the kinds that
   rule names, each once, while then until. An `once` rule has an empty
   `while`, one `until` kind, and `node` `"once"`. A family without that
-  step has no `node` field. A choreography family has
+  step has no `node` field. A constructor marked `never reverted` has
+  `"one_way": true` on that rule. A rule without the mark has no
+  `one_way` field. A choreography family has
   `range` `"choreography"`, `kind` null, and empty `constructors` and
   `rules`. `subject` is the meeting or the choreography. `marks` is
   `redeliver` and `revert`. `contracts` are the entries declared on
@@ -28,8 +30,11 @@ defmodule Muro.Emit.FamilyOutline do
   one edge per named `while` and `until`, in the order the rule was
   written. The edge runs from the named
   constructor to the held constructor. The label is `while` or
-  `until`. `never`, `earlier`, and `any` are not edges. A choreography
-  family is a `sequenceDiagram`: participants in role order, then each
+  `until`. `never`, `earlier`, and `any` are not edges. A constructor
+  marked `never reverted` is `class <kind> oneway`, and the diagram
+  defines that class with a dashed stroke. A family with no such rule
+  has neither line. A choreography family is a `sequenceDiagram`:
+  participants in role order, then each
   message, and a choice as `Note over role: chooses label` followed by
   that branch. A colon, a semicolon, a hash, a carriage return, or a
   newline in a label is a Mermaid entity code (`#58;`, `#59;`, `#35;`,
@@ -122,15 +127,17 @@ defmodule Muro.Emit.FamilyOutline do
     end
   end
 
-  defp rule_json(%{ctor: ctor, hold: hold}) when hold in [:never, :earlier, :any] do
+  defp rule_json(rule), do: one_way_field(rule_body(rule), rule)
+
+  defp rule_body(%{ctor: ctor, hold: hold}) when hold in [:never, :earlier, :any] do
     rule_obj(ctor, Atom.to_string(hold), [], [])
   end
 
-  defp rule_json(%{ctor: ctor, hold: {:named, %{while: while, until: until}}}) do
+  defp rule_body(%{ctor: ctor, hold: {:named, %{while: while, until: until}}}) do
     rule_obj(ctor, "named", while, until)
   end
 
-  defp rule_json(%{ctor: ctor, hold: {:once, %{until: until}}}) do
+  defp rule_body(%{ctor: ctor, hold: {:once, %{until: until}}}) do
     {:obj,
      [
        {"constructor", ctor},
@@ -140,6 +147,14 @@ defmodule Muro.Emit.FamilyOutline do
        {"node", "once"}
      ]}
   end
+
+  # Absent when the rule is not marked, so an unmarked graph stays the
+  # text it already was.
+  defp one_way_field({:obj, fields}, %{one_way: true}) do
+    {:obj, fields ++ [{"one_way", true}]}
+  end
+
+  defp one_way_field(obj, _rule), do: obj
 
   defp rule_obj(ctor, hold, while, until) do
     {:obj,
@@ -242,7 +257,27 @@ defmodule Muro.Emit.FamilyOutline do
         "  #{quote_id(from)} -- #{mode} --> #{quote_id(to)}"
       end)
 
-    Enum.join(["flowchart LR" | nodes ++ once_nodes(family) ++ lines], "\n")
+    body = Enum.join(["flowchart LR" | nodes ++ once_nodes(family) ++ lines], "\n")
+
+    case oneway_lines(family) do
+      [] -> body
+      extra -> Enum.join([body | extra], "\n")
+    end
+  end
+
+  # No line when no constructor is marked, so the diagram of every other
+  # family stays the text it already was.
+  defp oneway_lines(%{rules: rules}) do
+    marked = for %{ctor: ctor, one_way: true} <- rules, do: ctor
+
+    case marked do
+      [] ->
+        []
+
+      ctors ->
+        ["  classDef oneway stroke-dasharray: 4 3"] ++
+          Enum.map(ctors, fn ctor -> "  class #{quote_id(ctor)} oneway" end)
+    end
   end
 
   # A family with no `for every key` step contributes no line, so the
