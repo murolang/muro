@@ -103,6 +103,7 @@ defmodule MuroVisor.FamilyViewTest do
     assert worker.phrase == "never reverted"
     assert worker.one_way == true
     assert worker.h == 54
+
     assert File.read!(Path.expand("../lib/muro_visor/layouts.ex", __DIR__)) =~
              "svg rect.node.one-way { stroke-dasharray: 4 3; }"
   end
