@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.61
+
+`Muro.Family.view/3` draws an edge from the named kind to the constructor the rule holds, the same direction as `--backend mermaid`. A `for every key` step is a node on that graph. Its `until` is an edge from the named kind to the step. An `until` that names the step is an edge from the step to the constructor it holds.
+
+`Muro.Family.trace_run/3` is a recorded run, including `close_keys` and that step. The per-key rows are the classification `trace_picture/3` returns. The step is the `snapshot/2` row whose key is `:once`: held, open, or resolved, and `waiting_on` when it is held. `muro_visor` 0.5.0 draws this run on the hold graph.
+
+### Tests
+
+- `test/muro_family_view_test.exs`: the hold edges run from the named kind to the held constructor, and they are the Mermaid edges. `trace_run/3` matches `trace_picture/3` on a family with no once step. `picture/3` still refuses `close_keys`.
+- `test/muro_family_once_test.exs`: the hold graph includes `publish` and both `until` edges. `trace_run/3` holds the step with `closed: false` before `close_keys`, opens it when every key has drained, and resolves it on `resolved`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
+
+### Manual
+
+- Visual explorer and For agents: one edge direction, the once step on the graph, and the recorded run.
+
+### Package
+
+- Version 0.22.61.
+
 ## 0.22.60
 
 A keyed family may name a step that is not a constructor. `publish once, held until drained resolved for every key` is that step. The comma is required, and the name after `until` is one constructor. The step's own name is not a constructor, and it is not a `while` target. Another rule may say `cleanup held until publish resolved`. That wait is met when the step has resolved. Opening it does not release the waiter. The host closes the key set with `close_keys/1`. Every family with such a step has that function. There is no `contract … closed keys`. A second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A key that is already a member may still arrive. An empty closed set opens the step, and the checker prints `<name>: an empty closed set opens it`. Dropping a key before the step has opened removes it. Dropping the last member that has not resolved the named kind, when that key has no live row, opens the step. Dropping a key after the step has opened or resolved changes nothing, including when that key still has a live row. There is no reopen. `revert` of the named kind is refused while the step is open or resolved, as `{:error, {:held_by, ids}}`, with the once id first. While the step is still held, that revert drops the fact. A family without the step returns `{:error, {:unmarked, :once}}` from `close_keys/1` and does not read the state.

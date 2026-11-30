@@ -15,11 +15,13 @@ defmodule MuroVisor.FamilyTrace do
       ["skip", key, index]
       ["drop", key]
       ["skip_below", index]
+      ["close_keys"]
 
   An object carries the same fields and an `"op"`:
 
       {"op": "arrive", "key": "site", "kind": "front", "index": 0}
       {"op": "resolved", "id": 0}
+      {"op": "close_keys"}
 
   `key` and `kind` are strings. `kind` is the constructor name in the
   book, and it is not empty. `index` and `id` are integers. A negative
@@ -84,6 +86,7 @@ defmodule MuroVisor.FamilyTrace do
 
   defp one(["drop", key]) when is_binary(key), do: {:ok, {:drop, key}}
   defp one(["skip_below", index]) when is_integer(index), do: {:ok, {:skip_below, index}}
+  defp one(["close_keys"]), do: {:ok, {:close_keys}}
 
   defp one(%{"op" => "arrive", "key" => key, "kind" => kind, "index" => index})
        when is_binary(key) and is_integer(index),
@@ -103,6 +106,8 @@ defmodule MuroVisor.FamilyTrace do
 
   defp one(%{"op" => "skip_below", "index" => index}) when is_integer(index),
     do: {:ok, {:skip_below, index}}
+
+  defp one(%{"op" => "close_keys"}), do: {:ok, {:close_keys}}
 
   defp one(_other), do: :error
 

@@ -1,0 +1,9 @@
+[
+  ["arrive", "site-a", "drained", 0],
+  ["arrive", "site-a", "cleanup", 1],
+  ["arrive", "site-b", "drained", 0],
+  ["resolved", 1],
+  ["resolved", 3],
+  ["close_keys"],
+  ["resolved", 0]
+]

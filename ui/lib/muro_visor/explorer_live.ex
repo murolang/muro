@@ -60,6 +60,7 @@ defmodule MuroVisor.ExplorerLive do
        trace: nil,
        trace_error: nil,
        trace_path: nil,
+       trace_at: nil,
        family_name: nil,
        family_view: nil,
        family_missing: false,
@@ -99,6 +100,7 @@ defmodule MuroVisor.ExplorerLive do
         trace: trace,
         trace_error: trace_error,
         trace_path: trace_path,
+        trace_at: parse_at(params["at"]),
         family_name: if(screen == :family, do: name),
         family_view: family_view,
         family_missing: family_missing,
@@ -132,7 +134,13 @@ defmodule MuroVisor.ExplorerLive do
     if activate?(params) do
       detail =
         if socket.assigns.screen == :family do
-          MuroVisor.FamilyView.detail(socket.assigns.book, socket.assigns.family_view, id)
+          MuroVisor.FamilyView.detail(
+            socket.assigns.book,
+            socket.assigns.family_view,
+            id,
+            socket.assigns.trace,
+            socket.assigns.trace_at
+          )
         else
           MuroVisor.Detail.lookup(socket.assigns.graph, socket.assigns.book, id)
         end
@@ -404,6 +412,7 @@ defmodule MuroVisor.ExplorerLive do
         choreography={@family_choreography}
         line={@family_line}
         events={@trace}
+        at={@trace_at}
         trace_error={@trace_error}
         trace_path={@trace_path}
         selected={@selected}
@@ -495,7 +504,7 @@ defmodule MuroVisor.ExplorerLive do
         <pre :if={!is_map(@outline)} id="outline" class="muro-code">{MuroVisor.Code.html(@outline)}</pre>
         <section :if={is_map(@outline)} id="outline">
           <h2 id="outline-backend">{@backend}</h2>
-          <details id="outline-names" open>
+          <details id="outline-names" open={@screen != :family}>
             <summary>names</summary>
             <pre class="muro-code">{MuroVisor.Code.html("names: #{@outline.names}")}</pre>
           </details>
@@ -621,6 +630,15 @@ defmodule MuroVisor.ExplorerLive do
   end
 
   defp load_trace(_screen, _path), do: {nil, nil, nil}
+
+  defp parse_at(text) when is_binary(text) do
+    case Integer.parse(text) do
+      {n, ""} when n >= 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp parse_at(_text), do: nil
 
   defp parse_round(text) when is_binary(text) do
     case Integer.parse(text) do
