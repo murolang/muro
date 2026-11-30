@@ -26,6 +26,7 @@ defmodule Muro.FamilyOnceTest do
     assert {:ok, src} = Muro.emit_fsm("examples/keyed-publish.muro", parent)
     assert src =~ "def close_keys(state)"
     assert src =~ "closed: false"
+    assert src =~ "once_met?(st"
     assert src =~ "{:error, {:closed, key}}"
 
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
@@ -303,6 +304,215 @@ defmodule Muro.FamilyOnceTest do
     {_st, _dst} = arrive(disp, st, dst, "a", :drained, 0, :open, 2, rules)
   end
 
+  test "a once step with no named hold emits, and close_keys opens it" do
+    dir = System.tmp_dir!() |> Path.join("muro-once-never-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "never.muro")
+
+    File.write!(path, """
+    data Step : Type where
+      drained : Step
+
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+
+    meet deploy : server with task buffer 1
+
+    family rollout : deploy per key of Step
+      drained never held
+      publish once, held until drained resolved for every key
+    """)
+
+    assert Muro.check_file(path) == :ok
+    assert "publish: once, held until drained resolved for every key" in Check.temporal_lines()
+    assert "publish: an empty closed set opens it" in Check.temporal_lines()
+
+    parent = Module.concat(["OnceNever#{System.unique_integer([:positive])}"])
+    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    refute src =~ "once_met?"
+    assert src =~ "def close_keys(state)"
+    {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
+    assert unexpected_warnings(diags) == []
+    disp = Module.concat(parent, Rollout)
+    assert disp in Enum.map(mods, &elem(&1, 0))
+
+    rules = %{
+      :drained => :never,
+      :publish => {:once, %{until: :drained}}
+    }
+
+    assert :ok = disp.check_trace([{:close_keys}])
+
+    {st, dst} = boot(disp, rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}], rules)
+    assert once_phase(st, dst) == :open
+    arrive_error(disp, st, dst, "a", :drained, 0, {:closed, "a"}, rules)
+
+    {st, dst} = boot(disp, rules)
+    {st, dst} = arrive(disp, st, dst, "a", :drained, 0, :open, 1, rules)
+    {st, dst} = resolve(disp, st, dst, 1, [], rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}], rules)
+    assert once_phase(st, dst) == :open
+  end
+
+  test "give-up after the close opens the once step when every member is done" do
+    src = """
+    data Step : Type where
+      drained : Step
+
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+      fail
+        done
+
+    meet deploy : server with task may fail buffer 1
+
+    family rollout : deploy per key of Step
+      drained never held
+      publish once, held until drained resolved for every key
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    family = Enum.find(book, &(&1.kind == :family))
+    assert {:ok, search} = Graph.prepare(book, family)
+    g = search.g
+    assert Graph.obligation_ok?(search)
+
+    ups =
+      for {src_state, steps} <- search.edges,
+          {{:give_up, id}, dest} <- steps,
+          do: {src_state, id, dest}
+
+    assert ups != []
+
+    assert Enum.any?(ups, fn {src_state, _id, dest} ->
+             not closed_flag?(g, src_state) and once_at(g, src_state, "publish") == :held and
+               once_at(g, dest, "publish") == :held
+           end)
+
+    assert Enum.any?(ups, fn {src_state, _id, dest} ->
+             closed_flag?(g, src_state) and once_at(g, src_state, "publish") == :held and
+               once_at(g, dest, "publish") == :open
+           end)
+
+    assert Enum.any?(ups, fn {src_state, id, dest} ->
+             closed_flag?(g, src_state) and once_at(g, src_state, "publish") == :held and
+               once_at(g, dest, "publish") == :held and other_member_unresolved?(g, src_state, id)
+           end)
+  end
+
+  test "two once steps open independently when their own kinds are done" do
+    dir = System.tmp_dir!() |> Path.join("muro-once-pair-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "pair.muro")
+
+    src = """
+    data Step : Type where
+      left : Step
+      right : Step
+
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+
+    meet deploy : server with task buffer 1
+
+    family rollout : deploy per key of Step
+      left never held
+      right never held
+      publish once, held until left resolved for every key
+      announce once, held until right resolved for every key
+    """
+
+    File.write!(path, src)
+    assert Muro.check_file(path) == :ok
+    assert "publish: once, held until left resolved for every key" in Check.temporal_lines()
+    assert "announce: once, held until right resolved for every key" in Check.temporal_lines()
+    assert "publish: an empty closed set opens it" in Check.temporal_lines()
+    assert "announce: an empty closed set opens it" in Check.temporal_lines()
+
+    parent = Module.concat(["OncePair#{System.unique_integer([:positive])}"])
+    assert {:ok, emitted} = Muro.emit_fsm(path, parent)
+    {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(emitted) end)
+    assert unexpected_warnings(diags) == []
+    disp = Module.concat(parent, Rollout)
+    assert disp in Enum.map(mods, &elem(&1, 0))
+
+    rules = %{
+      :left => :never,
+      :right => :never,
+      :publish => {:once, %{until: :left}},
+      :announce => {:once, %{until: :right}}
+    }
+
+    once = [
+      %{name: :publish, until: :left},
+      %{name: :announce, until: :right}
+    ]
+
+    st = Step.boot(once)
+    dst = disp.new()
+    agree(disp, st, dst, rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}, {1, :once, :announce}], rules)
+    assert step_phases(st, dst) == %{0 => :open, 1 => :open}
+
+    st = Step.boot(once)
+    dst = disp.new()
+    {st, dst} = arrive(disp, st, dst, "a", :left, 0, :open, 2, rules)
+    {st, dst} = resolve(disp, st, dst, 2, [], rules)
+    {st, dst} = close_open(disp, st, dst, [{0, :once, :publish}], rules)
+    assert step_phases(st, dst) == %{0 => :open, 1 => :held}
+    {st, dst} = arrive(disp, st, dst, "a", :right, 1, :open, 3, rules)
+    {st, dst} = resolve(disp, st, dst, 3, [{1, :once, :announce}], rules)
+    assert step_phases(st, dst) == %{0 => :open, 1 => :open}
+
+    st = Step.boot(once)
+    dst = disp.new()
+    {st, dst} = arrive(disp, st, dst, "a", :right, 0, :open, 2, rules)
+    {st, dst} = resolve(disp, st, dst, 2, [], rules)
+    {st, dst} = close_open(disp, st, dst, [{1, :once, :announce}], rules)
+    assert step_phases(st, dst) == %{0 => :held, 1 => :open}
+
+    assert {:ok, book} = Parser.parse(src)
+    family = Enum.find(book, &(&1.kind == :family))
+    assert {:ok, search} = Graph.prepare(book, family)
+    g = search.g
+    assert Graph.obligation_ok?(search)
+
+    assert Enum.any?(search.states, fn state ->
+             once_at(g, state, "publish") == :open and once_at(g, state, "announce") == :held
+           end)
+
+    assert Enum.any?(search.states, fn state ->
+             once_at(g, state, "publish") == :held and once_at(g, state, "announce") == :open
+           end)
+  end
+
   test "a family without the step has no close_keys" do
     assert Step.close_keys(:nope, %{drained: :never}) == {:error, {:unmarked, :once}}
     assert Step.close_keys(Step.empty(), %{}) == {:error, {:unmarked, :once}}
@@ -334,6 +544,39 @@ defmodule Muro.FamilyOnceTest do
     assert %{0 => %{phase: phase}} = st.once
     assert %{0 => {:publish, :drained, ^phase}} = dst.once
     phase
+  end
+
+  defp step_phases(st, dst) do
+    got =
+      Map.new(st.once, fn {id, %{name: name, until: until, phase: phase}} ->
+        {id, {name, until, phase}}
+      end)
+
+    assert got == dst.once
+    Map.new(got, fn {id, {_name, _until, phase}} -> {id, phase} end)
+  end
+
+  defp once_at(g, state, name) do
+    step = Enum.find(g.once, &(&1.name == name))
+    elem(state, step.slot)
+  end
+
+  defp closed_flag?(g, state), do: elem(state, length(g.instances)) == true
+
+  defp other_member_unresolved?(g, state, id) do
+    inst = Enum.find(g.instances, &(&1.id == id))
+    word = elem(state, length(g.instances) + 1)
+
+    Enum.any?(g.instances, fn other ->
+      other.id != id and other.key != inst.key and other.kind == inst.kind and
+        member_bit?(g, word, other.key) and
+        Graph.phase(state, other.id) not in [:resolved, :gave_up]
+    end)
+  end
+
+  defp member_bit?(g, word, key) do
+    i = Enum.find_index(g.keys, &(&1 == key))
+    Bitwise.band(word, Bitwise.bsl(1, i)) != 0
   end
 
   defp waiting(disp, st, dst, id, rules \\ @rules) do

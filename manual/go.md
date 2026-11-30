@@ -170,7 +170,7 @@ The refusal is the whole file. Nothing is written.
 | `go: dual jump` | a jump the planner cannot place on one machine |
 | `go: failure arm continues the protocol` | a `may fail` arm is neither `finish` nor `leave` |
 | `go: unsupported payload` | a payload outside the values above |
-| `go: unsupported family` | more than 255 constructors of the key |
+| `go: unsupported family` | more than 255 constructors of the key, or a `for every key` step |
 | `go: unsupported session (N)` | more than 256 session state constants |
 | `go: unsupported choreography (N)` | more than 256 monitor state constants |
 | `go: package name` | `--package` is not a legal package identifier |

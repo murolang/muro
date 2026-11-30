@@ -904,9 +904,10 @@ defmodule Muro.Family.Graph do
 
   # A retry restarts the meeting while the task has stopped and the
   # server has not reached `done` or `stop`. One rerun, then give-up.
-  # Give-up is resolved for the atom and is not delivered. A server
-  # already at `stop` stays in this meeting: the instance is unresolved,
-  # and a later signal of its key stays held.
+  # Give-up is resolved for the atom and is not delivered. It seals
+  # the same way resolve does. A server already at `stop` stays in this
+  # meeting: the instance is unresolved, and a later signal of its key
+  # stays held.
   defp retry_step(g, state, inst, conf, attempt, known) do
     cond do
       not task_dead?(g, conf) ->
@@ -919,7 +920,8 @@ defmodule Muro.Family.Graph do
         [{{:retry, inst.id}, put_phase(state, inst.id, {:run, g.init, attempt + 1, known})}]
 
       true ->
-        [{{:give_up, inst.id}, put_phase(state, inst.id, :gave_up)}]
+        dest = put_phase(state, inst.id, :gave_up)
+        [{{:give_up, inst.id}, seal(g, dest)}]
     end
   end
 
@@ -1316,12 +1318,19 @@ defmodule Muro.Family.Graph do
     end)
   end
 
+  # Each held step opens on its own `until` once the set is closed.
+  # Member bits and instance phases stay put, so `members_done?` reads
+  # `state`. An empty member set is done. A classic family has no list.
   defp seal(g, state) do
     case Map.get(g, :once) do
       list when is_list(list) and list != [] ->
-        if closed?(g, state) and Enum.all?(list, &members_done?(g, state, &1)) do
+        if closed?(g, state) do
           Enum.reduce(list, state, fn step, st ->
-            if once_phase(g, st, step) == :held, do: put_once(g, st, step, :open), else: st
+            if once_phase(g, st, step) == :held and members_done?(g, state, step) do
+              put_once(g, st, step, :open)
+            else
+              st
+            end
           end)
         else
           state

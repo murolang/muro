@@ -4842,6 +4842,9 @@ defmodule Muro.Emit.Fsm do
   # and `may revert` have rewritten the child. The needles are that
   # text, before the module is formatted. A family without the step
   # never reaches here, so its dispatcher stays byte-identical.
+  # `until_status`, `until_ready?`, and `add_until` exist only in the
+  # named-hold helpers. A family of `never`, `earlier`, or `any` holds
+  # has none of them.
   defp apply_once(src, family) do
     {n, once_map} = once_boot(family)
 
@@ -4871,18 +4874,7 @@ defmodule Muro.Emit.Fsm do
       "defp snap(st) do\n  with {:ok, live} <- snap_live(st),\n       {:ok, gone} <- snap_gone(st, live) do\n    {:ok, live ++ gone}\n",
       "defp snap(st) do\n  with {:ok, live} <- snap_live(st),\n       {:ok, gone} <- snap_gone(st, live),\n       {:ok, once_rows} <- snap_once(st) do\n    {:ok, once_rows ++ live ++ gone}\n"
     )
-    |> replace_once(
-      "if Enum.all?(kinds, &Map.has_key?(facts, &1)), do: :clear, else: :blocked",
-      "if Enum.all?(kinds, &(once_met?(st, &1) or Map.has_key?(facts, &1))), do: :clear, else: :blocked"
-    )
-    |> replace_once(
-      "facts -> Enum.all?(kinds, &Map.has_key?(facts, &1))",
-      "facts -> Enum.all?(kinds, &(once_met?(st, &1) or Map.has_key?(facts, &1)))"
-    )
-    |> replace_once(
-      "if Map.has_key?(facts, kind) or kind in kinds do",
-      "if once_met?(st, kind) or Map.has_key?(facts, kind) or kind in kinds do"
-    )
+    |> rewrite_named_once(family)
     |> replace_once(
       "  defp walk(disp, seen, [{:drop, key} | rest], i) do\n    case drop_key(disp, key) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end",
       "  defp walk(disp, seen, [{:drop, key} | rest], i) do\n    case drop_key(disp, key) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:ok, _released, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end"
@@ -4896,6 +4888,29 @@ defmodule Muro.Emit.Fsm do
       "`waiting_on` names what still blocks a held id. `close_keys/1` closes the key set. A new key after that is `{:error, {:closed, key}}`. A key that already arrived may still arrive. An empty set opens the once step. There is no reopen."
     )
     |> insert_before_module_end(once_runtime(family))
+  end
+
+  # A named hold waits on a kind fact. An once step of that name counts
+  # once it has resolved. Those three helpers are absent when the family
+  # has no named hold, and `replace_once` would raise.
+  defp rewrite_named_once(src, family) do
+    if named_family?(family) do
+      src
+      |> replace_once(
+        "if Enum.all?(kinds, &Map.has_key?(facts, &1)), do: :clear, else: :blocked",
+        "if Enum.all?(kinds, &(once_met?(st, &1) or Map.has_key?(facts, &1))), do: :clear, else: :blocked"
+      )
+      |> replace_once(
+        "facts -> Enum.all?(kinds, &Map.has_key?(facts, &1))",
+        "facts -> Enum.all?(kinds, &(once_met?(st, &1) or Map.has_key?(facts, &1)))"
+      )
+      |> replace_once(
+        "if Map.has_key?(facts, kind) or kind in kinds do",
+        "if once_met?(st, kind) or Map.has_key?(facts, kind) or kind in kinds do"
+      )
+    else
+      src
+    end
   end
 
   # `may revert` rewrites resolve, withdraw, and drop_key before this
@@ -5029,8 +5044,25 @@ defmodule Muro.Emit.Fsm do
   end
 
   defp once_runtime(family) do
+    # `once_met?` is the named-hold wait. A family with no named hold
+    # never calls it, so emitting it would be an unused function.
     # `once_lock_ids` is the revert guard. A family without the mark
     # has no `revert`, so emitting the helper would be an unused function.
+    met =
+      if named_family?(family) do
+        [
+          "defp once_met?(st, name) do",
+          "  Enum.any?(st.once, fn",
+          "    {_id, {^name, _until, :resolved}} -> true",
+          "    _ -> false",
+          "  end)",
+          "end",
+          ""
+        ]
+      else
+        []
+      end
+
     lock =
       if Map.get(family, :revert, false) do
         [
@@ -5067,15 +5099,9 @@ defmodule Muro.Emit.Fsm do
         "    _ -> false",
         "  end)",
         "end",
-        "",
-        "defp once_met?(st, name) do",
-        "  Enum.any?(st.once, fn",
-        "    {_id, {^name, _until, :resolved}} -> true",
-        "    _ -> false",
-        "  end)",
-        "end",
         ""
       ] ++
+        met ++
         lock ++
         [
           "defp open_ready(%{closed: false} = st), do: {:ok, st}",
