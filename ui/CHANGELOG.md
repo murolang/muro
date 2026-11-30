@@ -4,9 +4,9 @@
 
 A constructor marked `, never reverted` draws with a dashed stroke. A named hold reads `never reverted`. `never held`, `held while earlier unresolved`, and `held while any unresolved` append `, never reverted` to that phrase. The node carries `data-one-way="true"`. A constructor without the mark is drawn as before.
 
-Requires muro `~> 0.22.61`. The dashed stroke appears when the checked book records `one_way`, which is muro 0.22.62.
+Requires muro `~> 0.22.62`. The dashed stroke is the `one_way` mark that release records.
 
-Install it by adding `{:muro_visor, "~> 0.5.1"}` to a Mix project. A published package depends on `muro ~> 0.22.61`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+Install it by adding `{:muro_visor, "~> 0.5.1"}` to a Mix project. A published package depends on `muro ~> 0.22.62`. A checkout builds against the repository. It does not emit code and it does not change the wall.
 
 ## 0.5.0
 
