@@ -3846,6 +3846,10 @@ defmodule Muro.Emit.Fsm do
 
   defp finish_src(_module, _parent, _key, nil), do: ""
 
+  # `muro_fsm_step/4` and `muro_fsm_down/3` return `{:ok, _}` or
+  # `{:error, _}`. `landed` and `stepped` match those two shapes. A
+  # further clause is unused, and `mix compile --warnings-as-errors`
+  # refuses it on Elixir 1.18 and 1.20.
   defp finish_src(module, parent, key, camels) do
     shown = inspect(key)
 
@@ -3924,7 +3928,6 @@ defmodule Muro.Emit.Fsm do
     end
 
     defp landed({:error, reason}), do: {:error, reason}
-    defp landed(other), do: {:error, {:session, other}}
     """
   end
 
@@ -4010,6 +4013,7 @@ defmodule Muro.Emit.Fsm do
   defp session_name({:sess, name, _args}) when is_binary(name), do: name
   defp session_name(_session), do: nil
 
+  # Same results as `finish_src`: no catch-all on `landed`.
   # `finish` on the family child names the family. `:resolve` is
   # `resolved`. `:rerun` reads that one open row and returns the same
   # state, so a held row of the key stays held. It does not call
@@ -4135,7 +4139,6 @@ defmodule Muro.Emit.Fsm do
     end
 
     defp landed(_key, {:error, reason}), do: {:error, reason}
-    defp landed(_key, other), do: {:error, {:session, other}}
     """
   end
 
@@ -4148,6 +4151,7 @@ defmodule Muro.Emit.Fsm do
     Enum.join(lines ++ ["defp party(_party), do: :error"], "\n")
   end
 
+  # Same results as `finish_src`: no catch-all on `stepped`.
   defp dispatcher(family, camel, parent, parties) do
     rules =
       family.rules
@@ -4763,7 +4767,6 @@ defmodule Muro.Emit.Fsm do
 
       defp stepped({:ok, next}), do: {:ok, next}
       defp stepped({:error, reason}), do: {:error, reason}
-      defp stepped(other), do: {:error, {:session, other}}
 
       defp at_done?({session, state}), do: #{parent}.muro_fsm_done?(session, state)
 
