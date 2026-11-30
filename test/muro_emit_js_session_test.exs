@@ -57,8 +57,13 @@ defmodule Muro.EmitJSSessionTest do
 
     assert seated_reason =~ "seen is not a state machine"
 
-    assert {:error, "c:host in home (place)"} =
+    assert {:ok, seated_src, seated_types} =
              Emit.JS.render(seated, "seated", path: "examples/seated.muro")
+
+    assert seated_src =~ "export function kept("
+    refute seated_src =~ "export function create"
+    refute seated_src =~ "export const "
+    refute seated_types =~ "SessionStepper"
 
     src = """
     def kept : run Nat := 0
@@ -92,12 +97,7 @@ defmodule Muro.EmitJSSessionTest do
     refute types =~ "bad: SessionStepper"
   end
 
-  test "a place is c:host and a repr payload is omitted" do
-    located = book!("examples/located.muro")
-
-    assert {:error, "c:host in home (place)"} =
-             Emit.JS.render(located, "located", path: "examples/located.muro")
-
+  test "a repr payload is omitted" do
     pair = book!("examples/pair.muro")
     assert {:ok, source, _types} = Emit.JS.render(pair, "pair", path: "examples/pair.muro")
     assert source =~ "export function"
@@ -397,11 +397,9 @@ defmodule Muro.EmitJSSessionTest do
   @tag skip: @node_skip
   test "session parameters and a run case agree with fsm" do
     path = "examples/session-calls.muro"
-
-    assert {:error, "c:host in home (place)"} =
-             Emit.JS.render(book!(path), "session-calls", path: path)
-
-    {_source, _types, dir} = emit_book!(without_host!(path), path)
+    {source, types, dir} = emit_book!(book!(path), path)
+    refute source =~ "export function create"
+    refute types =~ "HostEffects"
 
     script = """
     import { nums, stream, three } from "./session-calls.mjs";
@@ -474,16 +472,7 @@ defmodule Muro.EmitJSSessionTest do
 
   @tag skip: @node_skip
   test "fsm corpus traces agree with the javascript stepper" do
-    for path <- @corpus do
-      if path == "examples/session-calls.muro" do
-        assert {:error, "c:host in home (place)"} =
-                 Emit.JS.render(book!(path), stem(path), path: path)
-
-        differ_book!(without_host!(path), path)
-      else
-        differ!(path)
-      end
-    end
+    for path <- @corpus, do: differ!(path)
   end
 
   defp differ!(path), do: differ_book!(book!(path), path)
@@ -1199,24 +1188,6 @@ defmodule Muro.EmitJSSessionTest do
 
   defp book!(path) do
     assert {:ok, book} = Load.file(path)
-    Prelude.for_emit(book)
-  end
-
-  defp without_host!(path) do
-    src =
-      path
-      |> File.read!()
-      |> String.split("\n", trim: false)
-      |> Enum.map_join("\n", fn line ->
-        if Regex.match?(~r/^\s*(place|scheme|move|endpoint)\b/, line),
-          do: "-- " <> line,
-          else: line
-      end)
-
-    dir = tmp()
-    file = Path.join(dir, Path.basename(path))
-    File.write!(file, src)
-    assert {:ok, book} = Load.file(file)
     Prelude.for_emit(book)
   end
 

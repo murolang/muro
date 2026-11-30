@@ -68,8 +68,8 @@ mix muro.gen
 The task type-checks each book once, with the manifest's fuel, before it emits anything. Every target of that book is emitted from that copy. If any book fails, it prints each failure and writes nothing. The line ends with `muro.gen wrote nothing`. A book that does not check is named that way. A book that checks, and that the backend then refuses, names the backend:
 
 ```
-out/home.mjs: books/home.muro is refused by the js backend
-c:host in home (place)
+out/add.mjs: books/add.muro is refused by the js backend
+c:machine in addT (Tensor)
 muro.gen wrote nothing
 ```
 

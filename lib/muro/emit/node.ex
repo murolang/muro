@@ -114,6 +114,14 @@ defmodule Muro.Emit.Node do
     |> Kernel.<>("Node")
   end
 
+  # The base name of one cross, before `Name.claim/2` numbers a repeat.
+  # JavaScript host effects use this same base. A repeated pair is
+  # `cross_local_at_away_2` once the caller claims it.
+  @doc false
+  def cross_base(scheme, place) when is_binary(scheme) and is_binary(place) do
+    fun_name(scheme, place)
+  end
+
   # Both sides kept, neither containing `_at_`, and the join free of `__`:
   # `cross_local_at_away`. The readable join is ambiguous when `_at_` sits
   # inside a side (`local_at_away` at `x` versus `local` at `away_at_x`),

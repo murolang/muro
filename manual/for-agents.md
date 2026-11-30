@@ -174,7 +174,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.63`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.64`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -187,7 +187,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.22.63.ez
+mix archive.install muro-0.22.64.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -281,7 +281,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.22.63
+Muro v0.22.64
 All terms check. Evidence never becomes a run.
 ```
 
@@ -422,7 +422,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
-- `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations. An exported run also exports `<name>__js` when its arguments and result are host values. That function takes and returns JavaScript values and calls `<name>`.
+- `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations. An exported run also exports `<name>__js` when its arguments and result are host values. That function takes and returns JavaScript values and calls `<name>`. A `move cross` and a `read cross` export `create(host)`. The host passes an object of those functions. A stay writes no call. A book with no cross is unchanged.
 - `go` — `<stem>.go`, one package for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause and is valid only with this backend. A session, a monitor, or a dispatcher is not safe for concurrent use: callers synchronize, or give each goroutine its own value. A run returns the value and an error.
 - `mbi` — `<stem>.mbi` for muro-beam, exactly one graded run. A run it calls is a closed definition. Writing the file is not acceptance; muro-beam checks the image again. `--backend beam` is refused; use `mbi`. The file is not Erlang BEAM bytecode.
 - `fsm` — one state machine per session, one dispatcher per keyed family, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout. The transport stays with the host.

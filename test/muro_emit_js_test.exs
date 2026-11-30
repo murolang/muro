@@ -109,18 +109,13 @@ defmodule Muro.EmitJSTest do
     refute source =~ "export function step"
   end
 
-  test "a host placement is refused and nothing is written" do
+  test "a place, a scheme, or a stay is written, and a cross with no scheme is refused" do
     dir = tmp()
     File.cp!("examples/place.muro", Path.join(dir, "place.muro"))
-    path = Path.join(dir, "place.muro")
-
-    assert_raise Mix.Error, ~r/\Ac:host in home \(place\)\z/, fn ->
-      Mix.Tasks.Muro.Emit.run([path, "--backend", "js"])
-    end
-
-    refute File.exists?(Path.join(dir, "place.mjs"))
-    refute File.exists?(Path.join(dir, "place.d.ts"))
-    refute File.exists?(Path.join(dir, "place.d.mts"))
+    source = File.read!(emit_js!(dir, "place"))
+    assert source =~ "export function kept("
+    assert source =~ "export function create(host)"
+    refute source =~ "cross_local_at_home"
 
     assert {:ok, bare, bare_types} = Muro.Emit.JS.render([%{kind: :session}], "x")
     refute bare =~ "export const "
@@ -130,12 +125,19 @@ defmodule Muro.EmitJSTest do
       assert {:ok, _source, _types} = Muro.Emit.JS.render([%{kind: kind}], "x")
     end
 
-    for kind <- ~w(place scheme move)a do
-      home = "c:host in home (#{kind})"
-      bare = "c:host (#{kind})"
-      assert {:error, ^home} = Muro.Emit.JS.render([%{kind: kind, name: "home"}], "x")
-      assert {:error, ^bare} = Muro.Emit.JS.render([%{kind: kind}], "x")
+    for kind <- ~w(place scheme)a do
+      assert {:ok, home, _} = Muro.Emit.JS.render([%{kind: kind, name: "home"}], "x")
+      assert {:ok, unnamed, _} = Muro.Emit.JS.render([%{kind: kind}], "x")
+      refute home =~ "function create"
+      refute unnamed =~ "function create"
     end
+
+    stay = %{kind: :move, mark: :stay, scheme: "local", place: "home"}
+    assert {:ok, stayed, _} = Muro.Emit.JS.render([stay], "x")
+    refute stayed =~ "function create"
+
+    assert {:error, "c:host (move): unknown scheme"} =
+             Muro.Emit.JS.render([%{kind: :move, mark: :cross}], "x")
   end
 
   test "a type name yields to TypeScript" do

@@ -1,6 +1,6 @@
 # JavaScript backend
 
-v1 emits a checked book's `run` terms as one ES module and two declaration files. A session endpoint the machine can represent is a synchronous stepper in the same module. A session it cannot represent is omitted, and the runs are still written. A `repr` emits `decode_<type>` and `encode_<type>` beside those runs. Spec and evidence are omitted. The proof stops at the run image. The host translation is not the book.
+v1 emits a checked book's `run` terms as one ES module and two declaration files. A session endpoint the machine can represent is a synchronous stepper in the same module. A session it cannot represent is omitted, and the runs are still written. A `repr` emits `decode_<type>` and `encode_<type>` beside those runs. A `move cross` and a `read cross` are `create(host)`. A stay writes no call. Spec and evidence are omitted. The proof stops at the run image. The host translation is not the book.
 
 `mix muro.emit path.muro --backend js` writes `<stem>.mjs`, `<stem>.d.ts`, and `<stem>.d.mts` beside the book and prints those paths, one per line. `Muro.emit_js/1` returns `{:ok, [mjs, dts, dmts]}`. The two declaration files carry the same declarations. `<stem>.d.mts` is the file TypeScript attaches to `import { f } from "./<stem>.mjs"` under `moduleResolution` `bundler`, `node16`, and `nodenext`. `<stem>.d.ts` is the file an extensionless import reads (`import type { F } from "./<stem>"`). `node` runs the module. A `.mjs` file is an ES module without a `package.json`.
 
@@ -87,17 +87,57 @@ A source name folds `-` to `_`. `golden-silence` is `golden_silence`. A name tha
 
 Two source names that reach one identifier are refused before any file is written, and the error names both. `golden-silence` and `golden_silence` are one identifier. `a-b` and `a_b` are one identifier. A reserved-word rewrite collides the same way: `function` becomes `function_k`, so a book that also defines `function_k` is refused. C, Rust, and Zig keep the injective encoding, where `z` doubles, `_` is `zu`, and `-` is `zd`, so `a-b`, `a_b`, and `a_b_2` spell three ways (`azdb`, `azub`, `azubzu2`).
 
+## Host effects
+
+A `move cross` and a `read cross` are host effects. The module exports `create` when the book has at least one. The host passes an object of those functions. `create` does not store the object. An ES module is one instance, so a module-level binding would be shared by every importer. Two callers pass two objects.
+
+```js
+import { create, kept } from "./place.mjs";
+
+const fx = create({
+  cross_local_at_away(boundary) {
+    // boundary is { scheme: "local", place: "away", node: "a" }
+    return 7n;
+  }
+});
+
+fx.cross_local_at_away(); // 7n
+kept();                   // 0n
+```
+
+The wrapper takes no arguments. It calls `host.cross_local_at_away({ scheme, place, node })` and returns that value. `scheme` and `place` are the source names. `node` is the node the place declares, or `null` when the place is ambient. The name is the one `--node` uses. `examples/place.muro` has one cross, `cross_local_at_away`. `examples/located.muro` has three readings of `local` at `away`, so the names are `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. A stay writes no call. A place, a scheme, a link, and an endpoint with no cross do not add `create`. A book with no cross is the same bytes as that book with those declarations removed. A run has no seat, so `kept` stays `export function kept`. A run that already took `create` keeps that export, and the factory is `create_2`.
+
+`create` throws before any call. An argument that is `null`, an array, or not an object throws `Error("missing host effects")`. The first binding that is missing or not a function throws `Error("missing host effect <name>")`. Extra keys are ignored. There is no timeout. The reply is whatever the host function returns. The declaration file types it as `unknown`, because a move carries no payload. The payload stays on the session.
+
+```ts
+export type HostBoundary = {
+  readonly scheme: string;
+  readonly place: string;
+  readonly node: string | null;
+};
+export type HostEffects = {
+  readonly cross_local_at_away: (boundary: HostBoundary) => unknown;
+};
+export function create(host: HostEffects): {
+  readonly cross_local_at_away: () => unknown;
+};
+```
+
+The `.d.ts` and the `.d.mts` carry that same text. A `read cross` uses the scheme the endpoint names, not the reading's name. A `read cross` whose endpoint is not in the book is refused, and nothing is written: `c:host in pong (read): unknown endpoint ping-home`. A cross with no scheme is `c:host (move): unknown scheme`. A cross with no place is `c:host (move): unknown place`. A reading with no place is `c:host in <name> (read): unknown place`.
+
+`examples/session-calls.muro` declares places and endpoints and no cross, so it emits its session steppers and does not export `create`. `examples/seated.muro` links across places. A link writes no call. The session there is not a stepper, the runs are written, and there is no `create`.
+
 ## Unsupported
 
-A book that contains one of these is refused before any file is written. The message names the definition, and the construct when the refusal has one. The first matching declaration in the book wins. A host placement is refused before a session is planned. A run that names a session is refused before a session is planned.
+A book that contains one of these is refused before any file is written. The message names the definition, and the construct when the refusal has one. The first matching declaration in the book wins. A cross that cannot name its binding is refused before a session is planned. A run that names a session is refused before a session is planned.
 
-`c:host in home (place)` is the place `home`. `c:machine in addT (Tensor)` is `addT` in `examples/nx_add.muro`. `c:stream in bad (ν)` is a raw `ν`. `c:erased in use` and `c:unsupported in bad` name the definition and have no construct. A declaration with no name still names the construct: `c:host (place)`. `c:session in use (session)` is a run that names a session.
+`c:host in pong (read): unknown endpoint ping-home` is a reading whose endpoint is not in the book. `c:machine in addT (Tensor)` is `addT` in `examples/nx_add.muro`. `c:stream in bad (ν)` is a raw `ν`. `c:erased in use` and `c:unsupported in bad` name the definition and have no construct. A declaration with no name still names the construct: `c:host (move): unknown scheme`. `c:session in use (session)` is a run that names a session.
 
 - `c:machine`. `F32`, `Tensor`, `addt`, and `packI`, including `examples/nx_add.muro`. `addi` on a word is emitted.
 - `c:stream`. A raw `ν`, `Always`, or `~` inside a `run`. A `run` whose type is `Stream` is emitted. An `evidence` `Always` or `~` is omitted with the other evidence.
 - `c:erased`. A gone variable used as a value.
 - `c:session`. A run that names a session, a conformance, a meeting, an endpoint, a reading, a choreography, a talk, a seat, a link, or a relay. The book is refused and nothing is written. A session the machine cannot represent is omitted when no run names it, and the runs are written. `--backend fsm` still refuses that protocol. A conformance or a meeting on its own does not refuse the book: a representable endpoint is the stepper.
-- `c:host`. A place, a scheme, or a move. A book that also has sessions is refused the same way, and nothing is written. `--backend fsm` may still emit those sessions.
+- `c:host`. A `move cross` or a `read cross` that cannot name the binding. The message names the gap: `unknown scheme`, `unknown place`, or `unknown endpoint <name>`. A place, a scheme, a stay, and a link are written. A book with no cross is unchanged. `--backend fsm` may still emit the sessions in that book.
 - A session payload whose type has a `repr`, including a field of a payload data type and a `Nat` bound when `Nat` has a `repr`. That session is omitted when no run names it, and the runs are written. The stepper uses the run image. The `repr` declarations are still `decode_*` and `encode_*` in the same module. `--backend fsm` still accepts that book.
 
 OTP, `--node`, and fsm are not this backend. A lambda is a closure, and this backend emits it. A `repr` is a codec in this module.
@@ -108,7 +148,7 @@ OTP, `--node`, and fsm are not this backend. A lambda is a closure, and this bac
 
 ## Out of scope
 
-- the browser DOM. The module is plain ECMAScript and does not touch it. This backend is run under Node.
+- the browser DOM. The module does not read or write the DOM. A page may import the module and pass host functions to `create`. `test/muro_emit_js_host_test.exs` loads that module under Chromium headless (`--dump-dom` on a local file) and checks the text the page writes. When `chromium` is not installed, that test skips with `chromium is not installed; Node still runs the same module`. The Node run of the same module always runs, including in CI, where Node is installed and Chromium is not. This backend does not provide a DOM API.
 
 ## Differential testing
 
@@ -206,7 +246,3 @@ A bad value throws `TypeError`. The message is `<name>__js: <reason>`. `reason` 
 The wrapper is omitted when a parameter or the result is a function, a stream, a data type this backend cannot name, or an erased value. A session stepper is omitted. `Maybe` is omitted unless a `repr` covers that type. The image export of the run remains. A generated step is omitted. When `<name>__js` is already the name of another binding in the module, that one wrapper is omitted. When a helper in this section would reuse a name the module already bound, the section is omitted.
 
 The section is appended after the image, the steppers, and the codecs. A book that gains no wrapper is byte-identical to the module this backend wrote for the image alone.
-
-## Open questions
-
-- Browsers, beyond Node, once the module is loaded as an ES module.
