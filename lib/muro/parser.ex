@@ -1921,7 +1921,11 @@ defmodule Muro.Parser do
             stop? and word_kw?(after_imp, "eventually") ->
               {:stop, left, rest}
 
-            nested_temporal?(after_imp) ->
+            # `always` is a proposition atom, so `P implies always Q` is
+            # `P implies (always Q)`. `eventually`, `leads_to`, and
+            # `forall` stay nested operators. The stop above still turns
+            # `always (P implies eventually Q)` into `leads_to`.
+            nested_temporal?(after_imp) and not word_kw?(after_imp, "always") ->
               {:error, err(after_imp, "nested temporal operator")}
 
             true ->
