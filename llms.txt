@@ -13,7 +13,7 @@ Nothing is inferred: there are no implicits, unification, metavariables or tacti
 - [The wall](https://muro-lang.dev/docs/wall): spec, evidence, and run. Promotion is forbidden.
 - [Terms](https://muro-lang.dev/docs/language): Type, Π, λ, match, quantities, and the book.
 - [Sessions](https://muro-lang.dev/docs/sessions): A session is the protocol two processes follow.
-- [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar lib/muro/parser.ex implements. A constructor and a once step may carry one erased `doc`.
+- [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar lib/muro/parser.ex implements. A constructor and a once step may carry one erased `doc`. A line break in that string, raw or escaped, is refused.
 - [Identity](https://muro-lang.dev/docs/identity): Equations, refl, rewrite, and explicit motives.
 - [Data](https://muro-lang.dev/docs/data): Inductive types, positivity, Maybe, List, Tree.
 - [Indexed data](https://muro-lang.dev/docs/indexed): Fin, Vec, and lookup without a runtime bounds check.

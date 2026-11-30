@@ -4793,9 +4793,11 @@ defmodule Muro.Parser do
     end
   end
 
-  # A doc is one line. `#{` is refused. `\n` is a newline, not a
-  # character. The other core escapes are kept. A core string is not
-  # this reader.
+  # A doc is one line. `#{` is refused. A line break is LF, CR, NEL
+  # (U+0085), U+2028, or U+2029, raw or as any spelling of `\u{…}`.
+  # `\n` is that break, not a character. Every other core escape is
+  # kept, including tab and `\u{0}`: a core string keeps those scalars,
+  # and this reader uses that set. A core string is not this reader.
   defp read_doc_string("\"" <> rest, acc), do: {:ok, finish_string(acc), rest}
   defp read_doc_string("\n" <> _ = s, _acc), do: {:error, "a doc is one line", s}
   defp read_doc_string("\r" <> _ = s, _acc), do: {:error, "a doc is one line", s}
@@ -4806,37 +4808,47 @@ defmodule Muro.Parser do
 
   defp read_doc_string("\\" <> _ = s, acc), do: read_doc_escape(s, acc)
 
-  defp read_doc_string(<<c::utf8, rest::binary>>, acc),
-    do: read_doc_string(rest, [c | acc])
+  defp read_doc_string(<<c::utf8, rest::binary>> = s, acc) do
+    if doc_line_break?(c) do
+      {:error, "a doc is one line", s}
+    else
+      read_doc_string(rest, [c | acc])
+    end
+  end
 
   defp read_doc_string(s, _acc), do: {:error, "bad string", s}
 
   defp read_doc_escape("\\\\" <> rest, acc), do: read_doc_string(rest, [?\\ | acc])
   defp read_doc_escape("\\\"" <> rest, acc), do: read_doc_string(rest, [?" | acc])
   defp read_doc_escape("\\n" <> _ = s, _acc), do: {:error, "a doc is one line", s}
-  defp read_doc_escape("\\u{" <> rest, acc), do: read_doc_scalar(rest, acc)
+  defp read_doc_escape("\\u{" <> rest = s, acc), do: read_doc_scalar(rest, acc, s)
   defp read_doc_escape(s, _acc), do: {:error, "bad escape", s}
 
-  defp read_doc_scalar(s, acc) do
+  defp read_doc_scalar(s, acc, start) do
     case take_hex(s, 0, 0) do
-      {:ok, n, k, rest} when k > 0 -> close_doc_scalar(rest, n, acc)
+      {:ok, n, k, rest} when k > 0 -> close_doc_scalar(rest, n, acc, start)
       _ -> {:error, "bad unicode scalar", s}
     end
   end
 
-  defp close_doc_scalar("}" <> rest, n, acc) do
-    if scalar?(n) do
-      read_doc_string(rest, [n | acc])
-    else
-      {:error, "bad unicode scalar", rest}
+  defp close_doc_scalar("}" <> rest, n, acc, start) do
+    cond do
+      doc_line_break?(n) -> {:error, "a doc is one line", start}
+      scalar?(n) -> read_doc_string(rest, [n | acc])
+      true -> {:error, "bad unicode scalar", rest}
     end
   end
 
-  defp close_doc_scalar(<<c, _::binary>> = s, _n, _acc)
+  defp close_doc_scalar(<<c, _::binary>> = s, _n, _acc, _start)
        when c in ?0..?9 or c in ?a..?f or c in ?A..?F,
        do: {:error, "bad unicode scalar", s}
 
-  defp close_doc_scalar(s, _n, _acc), do: {:error, "unclosed unicode escape", s}
+  defp close_doc_scalar(s, _n, _acc, _start), do: {:error, "unclosed unicode escape", s}
+
+  # Unicode newline characters (Standard, chapter 5.8). The check is the
+  # decoded code point, so `\u{a}` and `\u{000A}` are the same refusal.
+  defp doc_line_break?(n) when n in [0x0A, 0x0D, 0x85, 0x2028, 0x2029], do: true
+  defp doc_line_break?(_), do: false
 
   defp parse_ctor_pis(s, bounds) do
     s = skip(s)

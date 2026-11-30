@@ -159,6 +159,37 @@ defmodule Muro.DocTest do
     assert String.starts_with?(msg, at(escaped, "\\n"))
     assert msg =~ "a doc is one line"
 
+    for spelling <- [
+          "\\u{a}",
+          "\\u{0a}",
+          "\\u{000A}",
+          "\\u{d}",
+          "\\u{85}",
+          "\\u{0085}",
+          "\\u{2028}",
+          "\\u{2029}"
+        ] do
+      src = "data Step : Type where\n  front : Step doc \"x" <> spelling <> "\"\n"
+      assert {:error, msg} = Parser.parse(src)
+      assert String.starts_with?(msg, at(src, spelling)), msg
+      assert msg =~ "a doc is one line"
+    end
+
+    for cp <- [0x85, 0x2028, 0x2029] do
+      raw = <<cp::utf8>>
+      src = "data Step : Type where\n  front : Step doc \"x" <> raw <> "y\"\n"
+      assert {:error, msg} = Parser.parse(src)
+      assert String.starts_with?(msg, at(src, raw)), msg
+      assert msg =~ "a doc is one line"
+    end
+
+    once_break =
+      "data Step : Type where\n  drained : Step\nfamily roll : slot per key of Step\n  drained never held\n  publish once doc \"x\\u{a}\", held until drained resolved for every key\n"
+
+    assert {:error, msg} = Parser.parse(once_break)
+    assert String.starts_with?(msg, at(once_break, "\\u{a}"))
+    assert msg =~ "a doc is one line"
+
     bare = """
     data Step : Type where
       drained : Step
@@ -179,9 +210,11 @@ defmodule Muro.DocTest do
                front : Step doc ""
                side : Step doc "say \"hi\""
                cafe : Step doc "caf\u{e9}"
+               tab : Step doc "a\u{9}b"
+               nul : Step doc "a\u{0}b"
              """)
 
-    assert Enum.map(step.ctors, & &1.doc) == ["", "say \"hi\"", "café"]
+    assert Enum.map(step.ctors, & &1.doc) == ["", "say \"hi\"", "café", "a\tb", "a\0b"]
   end
 
   test "a book with no doc has no doc key, and today's diagram is unchanged" do
