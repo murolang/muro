@@ -98,7 +98,7 @@ The checker sees the whole book, so a `conform` may name a session declared late
 
 ## Place
 
-A `place` is ambient or a node. A `scheme` is a place in spec: `fixed` names one place, and `any` is instantiated where it is read. A `move` is the evidence that reading the scheme at a place stays or crosses once. The run emitters omit all three. A run definition has no place. `--node` writes one call for each cross. See [Emit](emit.md#node).
+A `place` is ambient or a node. A `scheme` is a place in spec: `fixed` names one place, and `any` is instantiated where it is read. A `move` is the evidence that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit all three. JavaScript emits `create(host)` for each cross and writes no call for a stay. A run definition has no place. `--node` writes one call for each cross. See [Emit](emit.md#node) and [Emit](emit.md#javascript).
 
 ```
 place home := ambient
@@ -119,7 +119,7 @@ The checker sees the whole book, so a `move` may name a place or a scheme declar
 
 ## Endpoint
 
-An `endpoint` is a session at a scheme. The session's mark is the endpoint's mark. A `read` is the evidence that a process conforms to that session, and that reading the scheme at a place stays or crosses once. The run emitters omit both. A run definition has no seat. `--node` writes one call for each cross reading. The call reads the scheme the endpoint names. The payload stays on the session. A reading that stays writes no call. See [Emit](emit.md#node). `--backend otp` writes each reading as a GenServer with one peer. See [Emit](emit.md#otp).
+An `endpoint` is a session at a scheme. The session's mark is the endpoint's mark. A `read` is the evidence that a process conforms to that session, and that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit both. JavaScript emits `create(host)` for each cross reading and writes no call for a stay. A run definition has no seat. `--node` writes one call for each cross reading. The call reads the scheme the endpoint names. The payload stays on the session. A reading that stays writes no call. See [Emit](emit.md#node). `--backend otp` writes each reading as a GenServer with one peer. See [Emit](emit.md#otp).
 
 ```
 session ping := recv Nat (send Nat end)

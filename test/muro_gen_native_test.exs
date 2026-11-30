@@ -296,15 +296,15 @@ defmodule Muro.GenNativeTest do
     dir = tmp()
     version = Mix.Tasks.Muro.version()
     File.mkdir_p!(Path.join(dir, "books"))
-    File.cp!("examples/place.muro", Path.join(dir, "books/home.muro"))
+    File.cp!("examples/nx_add.muro", Path.join(dir, "books/add.muro"))
 
     File.write!(Path.join(dir, "muro.toml"), """
     muro = "#{version}"
     backend = "js"
 
     [[modules]]
-    book = "books/home.muro"
-    target = "out/home.mjs"
+    book = "books/add.muro"
+    target = "out/add.mjs"
     """)
 
     error =
@@ -312,13 +312,13 @@ defmodule Muro.GenNativeTest do
         assert_raise Mix.Error, fn -> Mix.Tasks.Muro.Gen.run([]) end
       end)
 
-    assert error.message =~ "out/home.mjs: books/home.muro is refused by the js backend"
-    assert error.message =~ "c:host in home (place)"
+    assert error.message =~ "out/add.mjs: books/add.muro is refused by the js backend"
+    assert error.message =~ "c:machine in addT (Tensor)"
     assert error.message =~ "muro.gen wrote nothing"
     refute error.message =~ "does not check"
-    refute File.regular?(Path.join(dir, "out/home.mjs"))
-    refute File.regular?(Path.join(dir, "out/home.d.ts"))
-    refute File.regular?(Path.join(dir, "out/home.d.mts"))
+    refute File.regular?(Path.join(dir, "out/add.mjs"))
+    refute File.regular?(Path.join(dir, "out/add.d.ts"))
+    refute File.regular?(Path.join(dir, "out/add.d.mts"))
   end
 
   test "a run that names a session does not check, and gen writes nothing" do

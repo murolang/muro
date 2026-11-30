@@ -15,13 +15,16 @@ defmodule Muro.Emit.JS do
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
-  refusal has a construct, the message names that too (`c:host in home
-  (place)`, `c:session in use (session)`). A lambda is a
+  refusal has a construct, the message names that too (`c:host in pong
+  (read): unknown endpoint ping-home`, `c:session in use (session)`).
+  A lambda is a
   closure, so `c:lambda` is not a refusal here. A string is
   `{ string: "…" }` and an atom stays a JavaScript string. A `Bytes`
   value and a `Slice` view are a `Uint8Array`. A view is a `subarray`.
-  A host
-  placement refuses the book. A session endpoint the machine can represent
+  A `move cross` and a `read cross` are host effects. The module
+  exports `create`. The host passes an object of those functions.
+  A stay is not a call. A book with no cross is unchanged. A session
+  endpoint the machine can represent
   is a synchronous stepper beside the runs. A session it cannot represent,
   and a session whose payload type has a `repr`, is omitted, and the runs
   are still written. The stepper uses the run image. A `repr` also emits
@@ -47,6 +50,7 @@ defmodule Muro.Emit.JS do
   """
 
   alias Muro.Emit
+  alias Muro.Emit.JS.Host
   alias Muro.Emit.JS.Native
   alias Muro.Emit.JS.Repr
   alias Muro.Emit.JS.Session
@@ -99,8 +103,6 @@ defmodule Muro.Emit.JS do
     bounce go hole ret stack
   )
 
-  @host_kinds ~w(place scheme move)a
-
   @session_kinds ~w(session conform meet endpoint read choreography talk seat link relay)a
 
   @unsigned_words [:u8, :u32, :u64]
@@ -118,9 +120,9 @@ defmodule Muro.Emit.JS do
     opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
     case compile(book, opts) do
-      {:ok, compiled, types, session, codec, native} ->
-        {:ok, mjs(stem, compiled, session, codec, native),
-         dts(compiled, types, book, session, codec, native)}
+      {:ok, compiled, types, session, codec, native, host} ->
+        {:ok, mjs(stem, compiled, session, codec, native, host),
+         dts(compiled, types, book, session, codec, native, host)}
 
       {:error, reason} ->
         {:error, reason}
@@ -133,7 +135,7 @@ defmodule Muro.Emit.JS do
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
     case compile(book, path: stem <> ".muro") do
-      {:ok, compiled, _types, session, codec, native} ->
+      {:ok, compiled, _types, session, codec, native, host} ->
         user = Enum.reject(compiled, &generated?/1)
         extra_names = if session, do: Map.values(session.idents), else: []
         extra_clauses = if session, do: session.clauses, else: []
@@ -141,6 +143,8 @@ defmodule Muro.Emit.JS do
         codec_clauses = if codec, do: codec.clauses, else: []
         native_names = if native, do: native.names, else: []
         native_clauses = if native, do: native.clauses, else: []
+        host_names = if host, do: [host.factory | Enum.map(host.effects, & &1.ident)], else: []
+        host_clauses = if host, do: ["export function #{host.factory}"], else: []
 
         {:ok,
          %{
@@ -150,6 +154,7 @@ defmodule Muro.Emit.JS do
              |> Enum.concat(extra_names)
              |> Enum.concat(codec_names)
              |> Enum.concat(native_names)
+             |> Enum.concat(host_names)
              |> Enum.uniq(),
            elixir: Emit.elixir_names(book),
            signatures: Enum.map(user, &signature/1),
@@ -162,7 +167,8 @@ defmodule Muro.Emit.JS do
                }
              end),
            clauses:
-             Enum.map(compiled, & &1.head) ++ extra_clauses ++ codec_clauses ++ native_clauses
+             Enum.map(compiled, & &1.head) ++
+               extra_clauses ++ codec_clauses ++ native_clauses ++ host_clauses
          }}
 
       {:error, reason} ->
@@ -177,7 +183,7 @@ defmodule Muro.Emit.JS do
     path = Keyword.get(opts, :path, "book.muro")
 
     with :ok <- Emit.refuse_may_fail(book),
-         :ok <- refuse_host(book),
+         {:ok, crosses} <- Host.crosses(book),
          :ok <- refuse_run_session(book),
          {:ok, image} <- Session.prepare(book, path, opts),
          :ok <- clash_book(book, image),
@@ -240,9 +246,20 @@ defmodule Muro.Emit.JS do
            {:ok, session} <- session_block(image, compiled, sess_var, idents),
            {:ok, codec} <- repr_codec(book, compiled, session, types),
            {:ok, native} <- native_block(book, compiled, types, session, codec) do
-        {:ok, compiled, types, session, codec, native}
+        host = Host.finish(crosses, host_taken(compiled, session, codec, native))
+        {:ok, compiled, types, session, codec, native, host}
       end
     end
+  end
+
+  defp host_taken(compiled, session, codec, native) do
+    compiled
+    |> Enum.map(& &1.name)
+    |> MapSet.new()
+    |> MapSet.union(MapSet.new(Map.values(helper_map())))
+    |> MapSet.union(MapSet.new(if session, do: Map.values(session.idents), else: []))
+    |> MapSet.union(MapSet.new(if codec, do: codec.names, else: []))
+    |> MapSet.union(MapSet.new(if native, do: native.names, else: []))
   end
 
   defp native_block(book, compiled, types, session, codec) do
@@ -293,17 +310,6 @@ defmodule Muro.Emit.JS do
       {:error, _} = err ->
         err
     end
-  end
-
-  defp refuse_host(book) do
-    Enum.find_value(book, :ok, fn entry ->
-      kind = Map.get(entry, :kind, :def)
-      name = Map.get(entry, :name)
-
-      if kind in @host_kinds do
-        {:error, refusal("c:host", name, Atom.to_string(kind))}
-      end
-    end)
   end
 
   # A run that names a session, a conformance, a meeting, or another
@@ -2108,11 +2114,12 @@ defmodule Muro.Emit.JS do
     }
   end
 
-  defp mjs(stem, compiled, session, codec, native) do
+  defp mjs(stem, compiled, session, codec, native, host) do
     h = helper_map()
     session_src = if session, do: session.source, else: ""
     codec_src = if codec, do: codec.source, else: ""
     native_src = if native, do: native.source, else: ""
+    host_src = if host, do: host.source, else: ""
 
     [
       "// generated by muro — do not edit",
@@ -2123,6 +2130,7 @@ defmodule Muro.Emit.JS do
       session_src,
       codec_src,
       native_src,
+      host_src,
       ""
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2383,13 +2391,14 @@ defmodule Muro.Emit.JS do
     """
   end
 
-  defp dts(compiled, types, book, session, codec, native) do
+  defp dts(compiled, types, book, session, codec, native, host) do
     h = helper_map()
     ctx = %{types: types, tyvars: %{}}
     funs = compiled |> Enum.map(&dts_fun(&1, ctx, book)) |> Enum.reject(&is_nil/1)
     session_dts = if session, do: session.dts, else: ""
     codec_dts = if codec, do: codec.dts, else: ""
     native_dts = if native, do: native.dts, else: ""
+    host_dts = if host, do: host.dts, else: ""
 
     [
       "// generated by muro — do not edit",
@@ -2408,6 +2417,7 @@ defmodule Muro.Emit.JS do
       session_dts,
       codec_dts,
       native_dts,
+      host_dts,
       ""
     ]
     |> Enum.reject(&(&1 == ""))

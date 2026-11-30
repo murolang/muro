@@ -590,7 +590,7 @@ temporal publish-after-drain : rollout :=
 
 ## place.muro
 
-A named place stays or crosses once. The place and the scheme are spec. The move is evidence. The Elixir, C, Rust, Zig, and assembly emitters omit all three. `--node` writes one call for each cross.
+A named place stays or crosses once. The place and the scheme are spec. The move is evidence. The Elixir, C, Rust, Zig, Go, and assembly emitters omit all three. JavaScript emits `kept` and `create`. The one cross is `cross_local_at_away`. A stay writes no call. `--node` writes one call for each cross.
 
 ```
 place home := ambient
@@ -611,7 +611,7 @@ move stay poly : away
 mix muro.emit examples/place.muro --node a
 ```
 
-That writes `place_node.ex`. The module is `PlaceNode`. The cross is `PlaceNode.cross_local_at_away/1`: a call to the process registered as `:local` on the node `:a`, with the message `{:muro_read, "local"}`. Each stay is absent from that file. `mix muro.emit examples/place.muro` emits `kept`.
+That writes `place_node.ex`. The module is `PlaceNode`. The cross is `PlaceNode.cross_local_at_away/1`: a call to the process registered as `:local` on the node `:a`, with the message `{:muro_read, "local"}`. Each stay is absent from that file. `mix muro.emit examples/place.muro` emits `kept`. `mix muro.emit examples/place.muro --backend js` emits `kept` and `create`.
 
 A `stay` on that cross, a `cross` on a stay, or a `cross` of `poly`, is refused. Those books live in `test/muro_place_test.exs`, so a program copies the form that checks.
 
@@ -619,7 +619,7 @@ See [Terms](language.md#place) and [Emit](emit.md#node).
 
 ## located.muro
 
-A session read at a place. The endpoint is spec. The reading is evidence. The Elixir, C, Rust, Zig, and assembly emitters omit both. A run definition has no seat.
+A session read at a place. The endpoint is spec. The reading is evidence. The Elixir, C, Rust, Zig, Go, and assembly emitters omit both. JavaScript emits `kept`, the session steppers, and `create` with `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. A stay writes no call. A run definition has no seat.
 
 ```
 endpoint ping-home := ping at local
@@ -628,7 +628,7 @@ read stay pong : ping-home at home := get Nat (put 1 done)
 read cross pong-away : ping-home at away := get Nat (put 1 done)
 ```
 
-`ping` is fixed at `home` through `local`. Reading it there stays. Reading it at `away` crosses once. `ping-poly` stays at `home` and at `away`. `pong-done` is `session %1` and finishes at `away`. `left-open` abandons an unmarked session, and that reading crosses once. `kept` is the run definition in the same file. `mix muro.emit examples/located.muro` emits `kept`.
+`ping` is fixed at `home` through `local`. Reading it there stays. Reading it at `away` crosses once. `ping-poly` stays at `home` and at `away`. `pong-done` is `session %1` and finishes at `away`. `left-open` abandons an unmarked session, and that reading crosses once. `kept` is the run definition in the same file. `mix muro.emit examples/located.muro` emits `kept`. `mix muro.emit examples/located.muro --backend js` also emits the steppers and the three crosses.
 
 `mix muro.emit examples/located.muro --node a` writes `located_node.ex`. `pong-away`, `pong-done`, and `left-open` are the three calls, and each one reads `local`. `pong`, `pong-poly`, and `pong-poly-away` stay, so they write no call. The payload stays on the session. See [Emit](emit.md#node).
 
