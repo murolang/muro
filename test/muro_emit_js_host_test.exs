@@ -261,6 +261,14 @@ defmodule Muro.EmitJSHostTest do
 
     assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, just) == "/usr/bin/chrome"
 
+    browser = fn
+      "chromium-browser" -> "/usr/bin/chromium-browser"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, browser) ==
+             "/usr/bin/chromium-browser"
+
     both = fn
       "chromium" -> "/usr/bin/chromium-from-path"
       "chrome" -> "/usr/bin/chrome"

@@ -8,12 +8,12 @@ The browser smoke test accepts `/usr/bin/chromium`, then `chromium`, `chromium-b
 
 ### Tests
 
-- `test/muro_emit_js_host_test.exs`: a book declares every host, stepper, and repr alias, plus a cross, a stepper, and a `repr`. Each book type is `*_k` and each image alias is one `export type`. Every `export type` in that file is reserved, a `_k` book type, or `Bool`. The probe returns `nil` when every candidate is missing. It returns a `PATH` chrome, and it returns the macOS `Google Chrome.app` or `Chromium.app` path when that file is the first one present. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
+- `test/muro_emit_js_host_test.exs`: a book declares every host, stepper, and repr alias, plus a cross, a stepper, and a `repr`. Each book type is `*_k` and each image alias is one `export type`. Every `export type` in that file is reserved, a `_k` book type, or `Bool`. The probe returns `nil` when every candidate is missing. It returns `chromium-browser` when that is the only name on `PATH`, and a `PATH` chrome. It returns the macOS `Google Chrome.app` or `Chromium.app` path when that file is the first one present. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
 - `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
 
 ### Manual
 
-- Emit, the JavaScript backend note, and llms.txt: every declaration alias is reserved, and the browser probe includes the macOS Chrome and Chromium bundles. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
+- Emit and llms.txt: every declaration alias is reserved. The JavaScript backend note says the same, and it also says the browser probe includes the macOS Chrome and Chromium bundles. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
 
 ### Package
 

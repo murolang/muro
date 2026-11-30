@@ -123,7 +123,7 @@ export function create(host: HostEffects): {
 };
 ```
 
-A book data type whose name is an alias this image exports is spelled with `_k`. The reserved names are scanned from the `export type` lines, so the host block, the stepper block, and the repr block cannot grow a second alias of the same name. The image alias stays. The book type takes `_k`.
+A book data type whose name is an alias this image exports is spelled with `_k`. Those aliases are the `export type` names of the run prelude, the host block, the stepper block, and the repr block. The emitter renames a book type that would collide with one of them, so each image alias is exported once.
 
 The `.d.ts` and the `.d.mts` carry that same text. A `read cross` uses the scheme the endpoint names, not the reading's name. A `read cross` whose endpoint is not in the book is refused, and nothing is written: `c:host in pong (read): unknown endpoint ping-home`. A cross with no scheme is `c:host (move): unknown scheme`. A cross with no place is `c:host (move): unknown place`. A reading with no place is `c:host in <name> (read): unknown place`.
 
