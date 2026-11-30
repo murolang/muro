@@ -2,18 +2,18 @@
 
 ## 0.22.65
 
-A book data type named `HostBoundary`, `HostEffects`, `SessionStepper`, or `ReprPath` is spelled with `_k`. Those names are the declaration aliases the JavaScript image already exports, the same way `string` and `Nat` are. The host alias stays `HostEffects`. The stepper alias stays `SessionStepper`. The path alias stays `ReprPath`.
+A book data type whose name is an alias the JavaScript declaration file exports is spelled with `_k`, the same way `string` and `Nat` are. The reserved set is scanned from the `export type` lines of the run prelude, the host block, the stepper block, and the repr block, so a new alias is reserved with them. The image alias stays. The book type is the `_k` spelling.
 
-The browser smoke test also accepts `google-chrome`, `google-chrome-stable`, and `chrome`, after `chromium` and `chromium-browser`. When none of those binaries is installed, the test still skips with `chromium is not installed; Node still runs the same module`. The Node run of the same module still runs.
+The browser smoke test accepts `/usr/bin/chromium`, then `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, and `chrome` on `PATH`, then the macOS bundles `Google Chrome.app` and `Chromium.app`. When none of those is installed, the test skips with `chromium/chrome is not installed; Node still runs the same module`. The Node run of the same module still runs.
 
 ### Tests
 
-- `test/muro_emit_js_host_test.exs`: a book that declares `data HostEffects`, `HostBoundary`, `SessionStepper`, and `ReprPath`, and also a cross, a stepper, and a `repr`, emits each book type as `*_k` and keeps one `export type` of the image alias. The probe returns `nil` when every candidate is missing, and it returns `google-chrome`, `google-chrome-stable`, or `chrome` when that is the first binary the finder reports. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
+- `test/muro_emit_js_host_test.exs`: a book declares every host, stepper, and repr alias, plus a cross, a stepper, and a `repr`. Each book type is `*_k` and each image alias is one `export type`. Every `export type` in that file is reserved, a `_k` book type, or `Bool`. The probe returns `nil` when every candidate is missing. It returns a `PATH` chrome, and it returns the macOS `Google Chrome.app` or `Chromium.app` path when that file is the first one present. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
 - `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
 
 ### Manual
 
-- Emit, the JavaScript backend note, For agents, and llms.txt: the reserved aliases, and the browser probe. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
+- Emit, the JavaScript backend note, and llms.txt: every declaration alias is reserved, and the browser probe includes the macOS Chrome and Chromium bundles. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
 
 ### Package
 

@@ -781,8 +781,10 @@ defmodule Muro.Emit.JS.Repr do
     String.trim(dts_types() <> "\n\n" <> sigs <> "\n" <> helpers)
   end
 
-  # ReprPath is reserved in Muro.Emit.JS. A book type of that name
-  # is spelled with `_k`.
+  @doc false
+  # Scanned from `dts_types/0`, so a new repr alias stays reserved.
+  def exported_type_names, do: Muro.Emit.Name.type_alias_names(dts_types())
+
   defp dts_types do
     """
     export type ReprPath = readonly (string | number | { readonly k: "key"; readonly key: unknown } | { readonly atom: string })[];
