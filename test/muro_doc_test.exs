@@ -625,6 +625,14 @@ defmodule Muro.DocTest do
     assert length(sections) == length(Regex.scan(~r/slug: /, text))
   end
 
+  test "public pages link muro_plug under murolang" do
+    for path <- ["README.md", "llms.txt"] do
+      text = File.read!(path)
+      assert text =~ "https://github.com/murolang/muro_plug", path
+      refute text =~ "doctorcorral/muro_plug", path
+    end
+  end
+
   defp what_is(path) do
     text = File.read!(path)
     [_, rest] = String.split(text, @what_is_start, parts: 2)

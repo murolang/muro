@@ -7,7 +7,7 @@ summary: Install the binary or the archive, check a file, emit JavaScript, and r
 
 # Start
 
-Install muro, check a file, break the program on purpose, emit JavaScript, and run it. The same steps are the tour in the repository README.
+Install muro, check a file, break the program on purpose, emit JavaScript, run it, and check `examples/may-fail-free.muro`. The same steps are the tour in the repository README.
 
 Current release: 0.22.66.
 
@@ -92,6 +92,43 @@ node -e 'import("./half_ok.mjs").then(m => console.log(m.half(8n)))'
 The proof is gone from the output. The program is what runs. Node on the machine that recorded this was v26.8.2.
 
 From a Mix checkout the same check is `mix muro.check examples/half_ok.muro`. With no path, `mix muro.check` checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`.
+
+## Protocols in 15 lines
+
+`examples/may-fail-free.muro` is a server and a task. The task may crash. The checker accepts that the server still finishes. Comments at the top of the file are omitted here.
+
+```
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+  fail
+    done
+
+meet free : server with task may fail buffer 1
+
+temporal freed : free := (server at first get) leads_to (server done)
+```
+
+```
+muro check may-fail-free.muro
+```
+
+```
+Muro v0.22.64
+temporal freed: holds in 5 reachable states, 6 transitions
+All terms check. Evidence never becomes a run.
+```
+
+Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.
+
+Several parties share one script in [`examples/two-phase-commit.muro`](../examples/two-phase-commit.muro): a coordinator and two participants prepare, then commit or abort together.
 
 ## What you write
 
