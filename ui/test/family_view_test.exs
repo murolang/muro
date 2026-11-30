@@ -5,6 +5,8 @@ defmodule MuroVisor.FamilyViewTest do
 
   @release Path.expand("../../examples/keyed-release.muro", __DIR__)
   @front Path.expand("../../examples/keyed-release-front.json", __DIR__)
+  @publish Path.expand("../../examples/keyed-publish.muro", __DIR__)
+  @publish_trace Path.expand("fixtures/keyed-publish-two.json", __DIR__)
 
   setup_all do
     assert {:ok, _stamp} = MuroVisor.Book.open(@release)
@@ -47,6 +49,9 @@ defmodule MuroVisor.FamilyViewTest do
               {:skip_below, -1}
             ]} = MuroVisor.FamilyTrace.decode(object)
 
+    assert {:ok, [{:close_keys}]} = MuroVisor.FamilyTrace.decode(~s([["close_keys"]]))
+    assert {:ok, [{:close_keys}]} = MuroVisor.FamilyTrace.decode(~s([{"op":"close_keys"}]))
+
     assert MuroVisor.FamilyTrace.decode("nope") == {:error, "the trace is not JSON"}
     assert MuroVisor.FamilyTrace.decode("{}") == {:error, "the trace is not a JSON array"}
     assert MuroVisor.FamilyTrace.decode("[1]") == {:error, "the trace is not a family event"}
@@ -86,6 +91,8 @@ defmodule MuroVisor.FamilyViewTest do
     {:ok, _view, html} = live(conn, "/")
     assert text_of(html, "#family-rollout") =~ "rollout"
     assert text_of(html, "#family-rollout") =~ "family rollout: slot per key of Step"
+    names = html |> parse() |> Floki.find("#outline-names") |> hd()
+    assert Floki.attribute(names, "open") != []
     assert html =~ "id=\"view-family-rollout\""
 
     {:ok, view, html} = live(conn, "/?family=rollout")
@@ -114,10 +121,23 @@ defmodule MuroVisor.FamilyViewTest do
       |> Enum.map(&{attr(&1, "data-from"), attr(&1, "data-kind"), attr(&1, "data-to")})
 
     assert edges == [
-             {"worker", "until", "front"},
-             {"worker", "until", "schema"},
-             {"cleanup", "until", "worker"}
+             {"front", "until", "worker"},
+             {"schema", "until", "worker"},
+             {"worker", "until", "cleanup"}
            ]
+
+    assert node_x(html, "front") == node_x(html, "schema")
+    assert node_x(html, "front") < node_x(html, "worker")
+    assert node_x(html, "worker") < node_x(html, "cleanup")
+    assert html =~ "class=\"family-graph-scroll\""
+    refute html =~ "class=\"graph-scroll\""
+    assert html =~ ".family-graph-scroll { overflow: visible; height: auto;"
+    assert graph_height(html) < 400
+
+    names = html |> parse() |> Floki.find("#outline-names") |> hd()
+    assert Floki.attribute(names, "open") == []
+    refute html =~ "id=\"family-run\""
+    refute html =~ "id=\"family-temporals\""
 
     assert html =~ "edge edge-until"
     refute html =~ "edge edge-while"
@@ -135,14 +155,14 @@ defmodule MuroVisor.FamilyViewTest do
     assert text_of(html, "#detail-source") =~ "worker held until"
     assert File.read!(@release) == before
 
-    front = html |> parse() |> Floki.find(~s(g[data-from="worker"][data-to="front"])) |> hd()
+    front = html |> parse() |> Floki.find(~s(g[data-from="front"][data-to="worker"])) |> hd()
     html = view |> element("#" <> attr(front, "id")) |> render_click()
-    assert text_of(html, "#detail-title") == "worker until front"
+    assert text_of(html, "#detail-title") == "front until worker"
     assert text_of(html, "#detail-source") =~ "front resolved"
   end
 
   test "a trace that resolves front only leaves worker held on schema", %{conn: conn} do
-    {:ok, _view, html} =
+    {:ok, view, html} =
       live(conn, "/?family=rollout&trace=#{URI.encode_www_form(@front)}")
 
     assert attr_at(html, "#trace-site-front", "data-status") == "resolved"
@@ -151,8 +171,32 @@ defmodule MuroVisor.FamilyViewTest do
     assert attr_at(html, "#trace-site-worker", "data-waiting") == "schema"
     assert attr_at(html, "#trace-site-cleanup", "data-status") == "absent"
     assert text_of(html, "#trace-site-worker") =~ "waiting on schema"
+    refute text_of(html, "#trace-site-worker") =~ "id "
     assert attr_at(html, "#trace-key-site", "data-key") == "site"
+    assert attr_at(html, "#trace-site-schema", "data-open") == "true"
+    refute attr_at(html, "#trace-site-worker", "data-open")
+    assert text_of(html, "#trace-line-site") == "site: schema is open; worker waits for schema"
+    assert text_of(html, "#family-temporals-summary") == "3 temporals hold"
+
+    assert text_of(html, "#temporal-" <> Muro.Emit.Name.encode("front-before-worker")) =~
+             "holds in"
+
     refute html =~ "id=\"trace-refusal\""
+
+    order =
+      html
+      |> parse()
+      |> Floki.find("#family-run, #family-temporals, #family-graph")
+      |> Enum.map(&attr(&1, "id"))
+
+    assert order == ["family-run", "family-temporals", "family-graph"]
+
+    html = view |> element("#trace-site-worker") |> render_click()
+    assert text_of(html, "#detail-refusal-kind") == "id 2"
+    assert attr_at(html, "#trace-site-schema", "data-lit") == "true"
+    assert attr_at(html, "#family-node-schema", "data-lit") == "true"
+    refute attr_at(html, "#trace-site-worker", "data-lit")
+    refute attr_at(html, "#family-node-front", "data-lit")
   end
 
   test "an unknown family and an unreadable trace are named", %{conn: conn} do
@@ -196,6 +240,11 @@ defmodule MuroVisor.FamilyViewTest do
     assert text_of(html, "#trace-refusal") =~ "{:held, 0}"
     assert attr_at(html, "#trace-site-worker", "data-status") == "held"
     assert text_of(html, "#trace-site-worker") =~ "waiting on front, schema"
+    refute text_of(html, "#trace-site-worker") =~ "id "
+    assert attr_at(html, "#trace-site-worker", "data-refused") =~ "{:held, 0}"
+    assert attr_at(html, "#trace-position", "data-at") == "1"
+    assert attr_at(html, "#trace-next", "data-disabled") == "true"
+    assert attr_at(html, "#trace-event-1", "class") == "refused"
   end
 
   test "a synthesis report is not read as a family trace, and the reverse", %{conn: conn} do
@@ -237,6 +286,155 @@ defmodule MuroVisor.FamilyViewTest do
     assert text_of(html, "#family-choreography-note") =~ "family of a meeting"
     refute html =~ "id=\"family-graph\""
     refute html =~ "id=\"family-trace\""
+  end
+
+  describe "keyed-publish" do
+    setup do
+      {:ok, previous} = MuroVisor.Book.current()
+
+      on_exit(fn ->
+        MuroVisor.Book.remember(previous.book, previous.path, previous.lines)
+      end)
+
+      assert {:ok, _stamp} = MuroVisor.Book.open(@publish)
+      :ok
+    end
+
+    test "publish is a stadium, and the edges run prerequisite to dependent", %{conn: conn} do
+      {:ok, _view, html} = live(conn, "/?family=rollout")
+
+      ctors =
+        html
+        |> parse()
+        |> Floki.find("#family-graph g[data-ctor]")
+        |> Enum.map(&attr(&1, "data-ctor"))
+
+      assert ctors == ["drained", "cleanup", "publish"]
+      assert attr_at(html, "#family-node-publish", "data-node") == "once"
+      assert attr_at(html, "#family-node-publish", "data-mark") == "once"
+      assert node_rx(html, "publish") > 0
+      assert node_rx(html, "drained") == 0
+      assert node_x(html, "drained") < node_x(html, "publish")
+      assert node_x(html, "publish") < node_x(html, "cleanup")
+
+      edges =
+        html
+        |> parse()
+        |> Floki.find("#family-graph g[data-from]")
+        |> Enum.map(&{attr(&1, "data-from"), attr(&1, "data-kind"), attr(&1, "data-to")})
+
+      assert edges == [
+               {"publish", "until", "cleanup"},
+               {"drained", "until", "publish"}
+             ]
+
+      assert attr_at(html, ~s(g[data-from="drained"][data-to="publish"]), "data-every") == "true"
+      assert text_of(html, ~s(g[data-from="drained"][data-to="publish"])) =~ "for every key"
+      refute attr_at(html, ~s(g[data-from="publish"][data-to="cleanup"]), "data-every")
+      refute html =~ "id=\"family-run\""
+
+      {:ok, book} = Muro.Parser.parse(File.read!(@publish))
+      assert {:ok, view} = Muro.Family.view(book, "rollout")
+      assert {:ok, text} = Muro.Emit.FamilyOutline.mermaid(book)
+
+      mermaid =
+        Regex.scan(~r/(\S+) -- \w+ --> (\S+)/, text)
+        |> Enum.map(fn [_, from, to] -> {from, to} end)
+
+      assert Enum.map(view.edges, &{&1.from, &1.to}) == mermaid
+      assert mermaid == [{"publish", "cleanup"}, {"drained", "publish"}]
+    end
+
+    test "a two-key trace shows the phases, the once band, and what can happen next", %{
+      conn: conn
+    } do
+      path = URI.encode_www_form(@publish_trace)
+      {:ok, view, html} = live(conn, "/?family=rollout&trace=#{path}&at=3")
+
+      assert text_of(html, "#trace-once-publish") =~ "publish held closed: false"
+      assert text_of(html, "#trace-once-publish") =~ "waiting for site-a, site-b"
+      assert attr_at(html, "#trace-once-publish", "data-phase") == "held"
+      assert attr_at(html, "#trace-once-publish", "data-closed") == "false"
+      assert attr_at(html, "#trace-once-publish", "data-keys") == "site-a,site-b"
+
+      a = Muro.Emit.Name.encode("site-a")
+      b = Muro.Emit.Name.encode("site-b")
+      assert attr_at(html, "#trace-#{a}-drained", "data-status") == "open"
+      assert attr_at(html, "#trace-#{a}-drained", "data-open") == "true"
+      assert attr_at(html, "#trace-#{a}-cleanup", "data-status") == "held"
+      assert text_of(html, "#trace-#{a}-cleanup") =~ "waiting on publish"
+      refute text_of(html, "#trace-#{a}-cleanup") =~ "id "
+      assert attr_at(html, "#trace-#{b}-drained", "data-open") == "true"
+
+      assert text_of(html, "#trace-line-#{a}") ==
+               "site-a: drained is open; cleanup waits for publish"
+
+      assert text_of(html, "#trace-line-#{b}") == "site-b: drained is open"
+      assert text_of(html, "#family-temporals-summary") == "1 temporal holds"
+      assert attr_at(html, "#trace-position", "data-at") == "3"
+
+      order =
+        html
+        |> parse()
+        |> Floki.find("#family-run, #family-temporals, #family-graph")
+        |> Enum.map(&attr(&1, "id"))
+
+      assert order == ["family-run", "family-temporals", "family-graph"]
+      assert graph_height(html) < 400
+
+      html = view |> element("#trace-once-publish") |> render_click()
+      assert attr_at(html, "#trace-#{a}-drained", "data-lit") == "true"
+      assert attr_at(html, "#trace-#{b}-drained", "data-lit") == "true"
+      assert attr_at(html, "#family-node-drained", "data-lit") == "true"
+      refute attr_at(html, "#trace-once-publish", "data-lit")
+      assert text_of(html, "#detail-refusal-kind") == "id 0"
+
+      html = view |> element("#trace-#{a}-cleanup") |> render_click()
+      assert attr_at(html, "#trace-once-publish", "data-lit") == "true"
+      assert attr_at(html, "#family-node-publish", "data-lit") == "true"
+      refute attr_at(html, "#trace-#{a}-cleanup", "data-lit")
+
+      {:ok, _view, html} = live(conn, "/?family=rollout&trace=#{path}&at=5")
+      assert attr_at(html, "#trace-once-publish", "data-phase") == "held"
+      assert attr_at(html, "#trace-once-publish", "data-closed") == "false"
+      assert attr_at(html, "#trace-once-publish", "data-keys") == ""
+
+      {:ok, _view, html} = live(conn, "/?family=rollout&trace=#{path}&at=6")
+      assert attr_at(html, "#trace-once-publish", "data-phase") == "open"
+      assert attr_at(html, "#trace-once-publish", "data-closed") == "true"
+      assert text_of(html, "#trace-once-publish") =~ "publish open closed: true"
+
+      {:ok, _view, html} = live(conn, "/?family=rollout&trace=#{path}&at=7")
+      assert attr_at(html, "#trace-once-publish", "data-phase") == "resolved"
+      assert attr_at(html, "#trace-#{a}-cleanup", "data-open") == "true"
+    end
+  end
+
+  defp node_x(html, name) do
+    html
+    |> parse()
+    |> Floki.find("#family-node-#{name} rect")
+    |> hd()
+    |> attr("x")
+    |> String.to_integer()
+  end
+
+  defp node_rx(html, name) do
+    html
+    |> parse()
+    |> Floki.find("#family-node-#{name} rect")
+    |> hd()
+    |> attr("rx")
+    |> String.to_integer()
+  end
+
+  defp graph_height(html) do
+    html
+    |> parse()
+    |> Floki.find("#family-graph")
+    |> hd()
+    |> attr("height")
+    |> String.to_integer()
   end
 
   defp attr_at(html, selector, name) do

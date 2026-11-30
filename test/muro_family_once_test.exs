@@ -56,11 +56,62 @@ defmodule Muro.FamilyOnceTest do
            ]
   end
 
-  test "the family view draws the per-key rules and skips the once step" do
+  test "the family view draws publish and both until edges" do
     assert {:ok, book} = Parser.parse(File.read!("examples/keyed-publish.muro"))
     assert {:ok, view} = Muro.Family.view(book, "rollout")
-    assert Enum.map(view.nodes, & &1.ctor) == ["drained", "cleanup"]
+
+    assert Enum.map(view.nodes, &{&1.ctor, &1.mark}) == [
+             {"drained", :never},
+             {"cleanup", "named"},
+             {"publish", :once}
+           ]
+
+    assert Enum.find(view.nodes, &(&1.ctor == "publish")).node == "once"
+
+    assert Enum.map(view.edges, &{&1.from, &1.kind, &1.to, Map.get(&1, :every)}) == [
+             {"publish", :until, "cleanup", nil},
+             {"drained", :until, "publish", true}
+           ]
+
+    assert {:ok, text} = FamilyOutline.mermaid(book)
+
+    mermaid =
+      Regex.scan(~r/(\S+) -- \w+ --> (\S+)/, text)
+      |> Enum.map(fn [_, from, to] -> {from, to} end)
+
+    assert Enum.map(view.edges, &{&1.from, &1.to}) == mermaid
+  end
+
+  test "trace_run holds publish until the set is closed, then opens it" do
+    assert {:ok, book} = Parser.parse(File.read!("examples/keyed-publish.muro"))
+
+    events = [
+      {:arrive, "site-a", "drained", 0},
+      {:arrive, "site-a", "cleanup", 1},
+      {:arrive, "site-b", "drained", 0},
+      {:resolved, 1},
+      {:resolved, 3},
+      {:close_keys},
+      {:resolved, 0}
+    ]
+
+    assert {:ok, mid} = Muro.Family.trace_run(book, "rollout", Enum.take(events, 3))
+    assert [%{phase: :held, waiting_on: %{closed: false, keys: ["site-a", "site-b"]}}] = mid.once
+
+    assert {:ok, drained} = Muro.Family.trace_run(book, "rollout", Enum.take(events, 5))
+    assert [%{phase: :held, waiting_on: %{closed: false, keys: []}}] = drained.once
+
+    assert {:ok, opened} = Muro.Family.trace_run(book, "rollout", Enum.take(events, 6))
+    assert [%{phase: :open} = step] = opened.once
+    refute Map.has_key?(step, :waiting_on)
+
+    assert {:ok, done} = Muro.Family.trace_run(book, "rollout", events)
+    assert [%{phase: :resolved}] = done.once
+
     assert {:ok, []} = Muro.Family.trace_picture(book, "rollout", [])
+
+    assert {:error, %{reason: {:step, {:close_keys}}}} =
+             Muro.Family.trace_picture(book, "rollout", [{:close_keys}])
   end
 
   test "the same formula is refused when publish is not for every key" do
