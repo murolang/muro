@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+A constructor that carries `doc "…"` shows that string as the node's tooltip. The tooltip appears when the node from `Muro.Family.view/3` has `:doc`, which muro 0.22.61 sets. A node without that field draws as before. The package still depends on muro `~> 0.22.56`.
+
+Install it by adding `{:muro_visor, "~> 0.5.0"}` to a Mix project. A published package depends on `muro ~> 0.22.56`. A checkout builds against the repository. It does not emit code and it does not change the wall.
+
 ## 0.4.0
 
 Requires muro `~> 0.22.56`. The hold graph and the recorded run are `Muro.Family.view/3` and `Muro.Family.Step.picture/3`. Those functions are new in that release.

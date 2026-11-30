@@ -212,6 +212,36 @@ defmodule MuroVisor.FamilyViewTest do
     assert html =~ "id=\"family-graph\""
   end
 
+  test "a constructor doc is the node tooltip and does not widen it" do
+    src = """
+    data Step : Type where
+      drained : Step doc "no run is still open"
+      cleanup : Step
+    family rollout : slot per key of Step
+      drained never held
+      cleanup never held
+    """
+
+    book = parse!(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+    picture = MuroVisor.FamilyView.layout(view.nodes, view.edges)
+    drained = Enum.find(picture.nodes, &(&1.ctor == "drained"))
+    cleanup = Enum.find(picture.nodes, &(&1.ctor == "cleanup"))
+    assert drained.doc == "no run is still open"
+    assert cleanup.doc == nil
+    assert drained.w == cleanup.w
+
+    html =
+      render_component(&MuroVisor.FamilyView.panel/1, %{
+        families: MuroVisor.FamilyView.catalog(book),
+        view: view
+      })
+
+    assert attr_at(html, "#family-node-drained", "data-doc") == "no run is still open"
+    assert html =~ "<title>no run is still open</title>"
+    assert attr_at(html, "#family-node-cleanup", "data-doc") == nil
+  end
+
   test "a family of a choreography is the checker line" do
     book = parse!("family rollout : plan per key\n")
     families = MuroVisor.FamilyView.catalog(book)

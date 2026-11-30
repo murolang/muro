@@ -115,12 +115,14 @@ defmodule MuroVisor.FamilyView do
               class={[@selected == node.id && "selected"]}
               data-ctor={node.ctor}
               data-mark={node.mark}
+              data-doc={node.doc}
               tabindex="0"
               role="button"
               phx-click="select"
               phx-keydown="select"
               phx-value-id={node.id}
             >
+              <title :if={is_binary(node.doc)}>{node.doc}</title>
               <rect class="node" x={node.x} y={node.y} width={node.w} height={node.h} />
               <text class="node-label muro-code" x={node.x + 8} y={node.y + 22}>
                 {MuroVisor.Code.svg(node.ctor)}
@@ -191,6 +193,7 @@ defmodule MuroVisor.FamilyView do
           ctor: node.ctor,
           mark: node.mark,
           loc: Map.get(node, :loc),
+          doc: Map.get(node, :doc),
           phrase: text,
           id: "family-node-" <> Muro.Emit.Name.encode(node.ctor),
           x: @left,
