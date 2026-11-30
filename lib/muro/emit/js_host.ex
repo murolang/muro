@@ -156,6 +156,14 @@ defmodule Muro.Emit.JS.Host do
     "{ scheme: #{js_str(eff.scheme)}, place: #{js_str(eff.place)}, node: #{node} }"
   end
 
+  @doc false
+  # Scanned from `dts/1`, so a rename of either alias stays reserved.
+  def exported_type_names do
+    %{factory: "create", effects: []}
+    |> dts()
+    |> Muro.Emit.Name.type_alias_names()
+  end
+
   defp dts(%{factory: factory, effects: effects}) do
     fields =
       Enum.map_join(effects, "\n", fn eff ->

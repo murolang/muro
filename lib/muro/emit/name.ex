@@ -57,6 +57,16 @@ defmodule Muro.Emit.Name do
   `azubzu2`), and none of those is a suffix of another.
   """
 
+  @doc false
+  # Names of `export type` aliases in one declaration block. `Opt<T>` is
+  # `Opt`. The JavaScript emitter reserves these so a book type cannot
+  # repeat an alias the image already exports.
+  def type_alias_names(src) when is_binary(src) do
+    ~r/^export type ([A-Za-z_][A-Za-z0-9_]*)/m
+    |> Regex.scan(src)
+    |> Enum.map(fn [_, name] -> name end)
+  end
+
   @marker "__"
 
   @doc """

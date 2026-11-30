@@ -424,6 +424,10 @@ defmodule Muro.Emit.JS.Session do
     "\"" <> body <> "\""
   end
 
+  @doc false
+  # Scanned from `stepper_types/0`, so a new stepper alias stays reserved.
+  def exported_type_names, do: Muro.Emit.Name.type_alias_names(stepper_types())
+
   defp stepper_types do
     ~S"""
     export type SessionStep =
