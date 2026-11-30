@@ -633,6 +633,14 @@ defmodule Muro.DocTest do
     end
   end
 
+  test "public pages link muro-http under murolang" do
+    for path <- ["README.md", "llms.txt"] do
+      text = File.read!(path)
+      assert text =~ "https://github.com/murolang/muro-http", path
+      refute text =~ "doctorcorral/muro-http", path
+    end
+  end
+
   defp what_is(path) do
     text = File.read!(path)
     [_, rest] = String.split(text, @what_is_start, parts: 2)

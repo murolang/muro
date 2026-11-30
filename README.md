@@ -26,7 +26,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 - **Protocols, not only functions.** Sessions for two processes, choreographies for several, `may fail` when a party may crash, and `leads_to` for "this state is always followed by that one."
 - **Built for agents.** Every step is written out. An error names the definition, the `line:col`, and the expected term.
 - **Keep your stack.** Elixir or a GenServer, C or a NIF, Rust, Zig, Go, or an ES module with TypeScript types. Book equations become ExUnit, pytest, Rust, or C# tests for code you already have.
-- **Fast where it matters.** [muro-http](https://github.com/doctorcorral/muro-http) serves a checked HTTP core from C. Numbers: [Built with muro](#built-with-muro).
+- **Fast where it matters.** [muro-http](https://github.com/murolang/muro-http) serves a checked HTTP core from C. Numbers: [Built with muro](#built-with-muro).
 
 ## 60-second tour
 
@@ -183,7 +183,7 @@ end
 
 ## Built with muro
 
-- **[muro-http](https://github.com/doctorcorral/muro-http).** HTTP/1.1 core (classifier, connection, response bytes) as muro books, served from C. Hello-world in [`bench/perf3-2026-11-23.md`](https://github.com/doctorcorral/muro-http/blob/main/bench/perf3-2026-11-23.md): 4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors: 236,145 req/s, nginx 1.30.7 at 221,140, h2o 2.3.0-DEV at 243,011. About 7% ahead of nginx and about 3% behind h2o. CI runs ASan/UBSan and a libFuzzer smoke test.
+- **[muro-http](https://github.com/murolang/muro-http).** HTTP/1.1 core (classifier, connection, response bytes) as muro books, served from C. Hello-world in [`bench/perf3-2026-11-23.md`](https://github.com/murolang/muro-http/blob/main/bench/perf3-2026-11-23.md): 4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors: 236,145 req/s, nginx 1.30.7 at 221,140, h2o 2.3.0-DEV at 243,011. About 7% ahead of nginx and about 3% behind h2o. CI runs ASan/UBSan and a libFuzzer smoke test.
 - **[muro_plug](https://github.com/murolang/muro_plug).** Plug and Phoenix on Thousand Island: HTTP/1.1, TLS, WebSockets, permessage-deflate. The checked step book decides each HTTP/1.1 protocol fact. Not yet on Hex.
 - **[muro_visor](https://hex.pm/packages/muro_visor)** 0.5.2. Read-only explorer for a checked book. Source is `ui/` in this repository.
 - **[muro-beam](https://github.com/doctorcorral/muro-beam).** A virtual machine for `.mbi` images. Early design.

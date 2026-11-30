@@ -92,7 +92,7 @@ Current release: 0.22.67.
 
 ## Built with muro
 
-- [muro-http](https://github.com/doctorcorral/muro-http): HTTP/1.1 core (classifier, connection, response bytes) as muro books served from C, at 236,145 req/s on the hello-world run in `bench/perf3-2026-11-23.md` (4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors), about 7% ahead of nginx 1.30.7 (221,140) and about 3% behind h2o 2.3.0-DEV (243,011), with ASan/UBSan and a libFuzzer smoke test in CI.
+- [muro-http](https://github.com/murolang/muro-http): HTTP/1.1 core (classifier, connection, response bytes) as muro books served from C, at 236,145 req/s on the hello-world run in `bench/perf3-2026-11-23.md` (4 workers, keep-alive GET, 128 connections, 6-byte `hello`, median of three 5-second runs, 0 errors), about 7% ahead of nginx 1.30.7 (221,140) and about 3% behind h2o 2.3.0-DEV (243,011), with ASan/UBSan and a libFuzzer smoke test in CI.
 - [muro_plug](https://github.com/murolang/muro_plug): A Plug and Phoenix adapter on Thousand Island, with HTTP/1.1, TLS, WebSockets, and permessage-deflate. The checked step book decides each HTTP/1.1 protocol fact. Not yet on Hex.
 - [muro_visor](https://hex.pm/packages/muro_visor): Read-only visual explorer for a checked book, version 0.5.2, source in `ui/` of murolang/muro.
 - [muro-beam](https://github.com/doctorcorral/muro-beam): A virtual machine for `.mbi` images. Early design.
