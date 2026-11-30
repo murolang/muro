@@ -622,6 +622,13 @@ defmodule Muro.Ast do
     end
   end
 
+  # A doc is outline text. The kernel book does not carry it.
+  defp drop_rule_docs(%{rules: rules} = d) when is_list(rules) do
+    %{d | rules: Enum.map(rules, &Map.delete(&1, :doc))}
+  end
+
+  defp drop_rule_docs(d), do: d
+
   defp book_to_db_entries(book, params_mode) do
     Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
       result =
@@ -641,6 +648,9 @@ defmodule Muro.Ast do
           Map.get(d, :kind) == :data ->
             data_to_db(d)
 
+          Map.get(d, :kind) == :family ->
+            {:ok, drop_rule_docs(d)}
+
           Map.get(d, :kind) in [
             :session,
             :conform,
@@ -651,7 +661,6 @@ defmodule Muro.Ast do
             :read,
             :meet,
             :temporal,
-            :family,
             :contract,
             :talk,
             :choreography,

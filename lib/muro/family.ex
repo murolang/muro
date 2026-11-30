@@ -121,6 +121,9 @@ defmodule Muro.Family do
   `{:error, :unknown}` when no family has that name.
   `{:error, :choreography}` when the family has no kind.
   `{:error, :kind}` when the named data type is not in the book.
+
+  A constructor written with `doc "…"` has that string as `:doc`. A
+  constructor without one has no `:doc` key. The once step is not a node.
   """
   def view(book, name, lines \\ []) when is_list(book) and is_binary(name) and is_list(lines) do
     with {:ok, family} <- take_family(book, name),
@@ -186,11 +189,16 @@ defmodule Muro.Family do
       Enum.map(data.ctors, fn ctor ->
         rule = Map.get(by_ctor, ctor.name)
 
-        %{
+        node = %{
           ctor: ctor.name,
           mark: mark_of(rule),
           loc: rule && Map.get(rule, :loc)
         }
+
+        case Map.get(ctor, :doc) do
+          text when is_binary(text) -> Map.put(node, :doc, text)
+          _ -> node
+        end
       end)
 
     %{

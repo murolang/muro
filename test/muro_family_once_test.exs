@@ -60,6 +60,10 @@ defmodule Muro.FamilyOnceTest do
     assert {:ok, book} = Parser.parse(File.read!("examples/keyed-publish.muro"))
     assert {:ok, view} = Muro.Family.view(book, "rollout")
     assert Enum.map(view.nodes, & &1.ctor) == ["drained", "cleanup"]
+
+    assert Enum.find(view.nodes, &(&1.ctor == "drained")).doc ==
+             "no run started before the release is still open"
+
     assert {:ok, []} = Muro.Family.trace_picture(book, "rollout", [])
   end
 
@@ -90,12 +94,19 @@ defmodule Muro.FamilyOnceTest do
     [family] = decoded["families"]
     assert family["constructors"] == ["drained", "cleanup"]
 
+    assert Enum.find(family["rules"], &(&1["constructor"] == "drained"))["doc"] ==
+             "no run started before the release is still open"
+
+    assert Enum.find(family["rules"], &(&1["constructor"] == "cleanup"))["doc"] ==
+             "the worker drops the old call"
+
     assert Enum.find(family["rules"], &(&1["hold"] == "once")) == %{
              "constructor" => "publish",
              "hold" => "once",
              "while" => [],
              "until" => ["drained"],
-             "node" => "once"
+             "node" => "once",
+             "doc" => "announce the release once every key has drained"
            }
 
     [temporal] = family["temporals"]
@@ -109,7 +120,9 @@ defmodule Muro.FamilyOnceTest do
     assert text ==
              """
              flowchart LR
-               publish(["publish"])
+               drained["drained<br/>no run started before the release is still open"]
+               cleanup["cleanup<br/>the worker drops the old call"]
+               publish(["publish<br/>announce the release once every key has drained"])
                publish -- until --> cleanup
                drained -- until --> publish
              """

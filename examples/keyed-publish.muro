@@ -6,8 +6,8 @@
 -- key is refused. There is no reopen.
 
 data Step : Type where
-  drained : Step
-  cleanup : Step
+  drained : Step  doc "no run started before the release is still open"
+  cleanup : Step  doc "the worker drops the old call"
 
 data Report : Type where
   ok : Report
@@ -25,7 +25,7 @@ meet deploy : server with task buffer 1
 family rollout : deploy per key of Step may revert
   drained never held
   cleanup held until publish resolved
-  publish once, held until drained resolved for every key
+  publish once doc "announce the release once every key has drained", held until drained resolved for every key
 
 temporal publish-after-drain : rollout :=
   forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))
