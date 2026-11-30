@@ -424,6 +424,8 @@ defmodule Muro.Emit.JS.Session do
     "\"" <> body <> "\""
   end
 
+  # SessionStepper is reserved in Muro.Emit.JS. A book type of that
+  # name is spelled with `_k`.
   defp stepper_types do
     ~S"""
     export type SessionStep =

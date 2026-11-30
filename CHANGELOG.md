@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.65
+
+A book data type named `HostBoundary`, `HostEffects`, `SessionStepper`, or `ReprPath` is spelled with `_k`. Those names are the declaration aliases the JavaScript image already exports, the same way `string` and `Nat` are. The host alias stays `HostEffects`. The stepper alias stays `SessionStepper`. The path alias stays `ReprPath`.
+
+The browser smoke test also accepts `google-chrome`, `google-chrome-stable`, and `chrome`, after `chromium` and `chromium-browser`. When none of those binaries is installed, the test still skips with `chromium is not installed; Node still runs the same module`. The Node run of the same module still runs.
+
+### Tests
+
+- `test/muro_emit_js_host_test.exs`: a book that declares `data HostEffects`, `HostBoundary`, `SessionStepper`, and `ReprPath`, and also a cross, a stepper, and a `repr`, emits each book type as `*_k` and keeps one `export type` of the image alias. The probe returns `nil` when every candidate is missing, and it returns `google-chrome`, `google-chrome-stable`, or `chrome` when that is the first binary the finder reports. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
+
+### Manual
+
+- Emit, the JavaScript backend note, For agents, and llms.txt: the reserved aliases, and the browser probe. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
+
+### Package
+
+- Version 0.22.65.
+
 ## 0.22.64
 
 The JavaScript backend emits a `move cross` and a `read cross` as host effects. The module exports `create` when the book has at least one cross. The host passes an object of those functions. `create` does not store the object: an ES module is one instance, and two callers pass two objects. The caller invokes `effects.cross_local_at_away()`. The wrapper calls `host.cross_local_at_away({ scheme, place, node })` and returns that value. `scheme` and `place` are the source names. `node` is the node the place declares, or `null` when the place is ambient. The name is the one `--node` gives that cross, so a second cross of `local` at `away` is `cross_local_at_away_2`. A run that already uses the name keeps it, and the effect takes the next spelling. A stay writes no call. A place, a scheme, a link, and an endpoint with no cross do not add `create`, so a book with no cross is the same bytes as that book with those declarations removed. `create` throws `Error("missing host effects")` when the argument is `null`, an array, or not an object, and `Error("missing host effect <name>")` for the first binding that is missing or not a function. The check runs before any call. The declaration files export `HostBoundary`, `HostEffects`, and `create`. The host function takes the boundary. The wrapper takes nothing. The reply is `unknown`, because a move carries no payload. The payload stays on the session. A `read cross` uses the scheme the endpoint names. A `read cross` whose endpoint is not in the book is `c:host in <name> (read): unknown endpoint <endpoint>`. A cross with no scheme or no place names that gap. `examples/place.muro` emits `kept` and one `cross_local_at_away`. `examples/located.muro` emits `kept`, the session steppers, and `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. `examples/session-calls.muro` and `examples/seated.muro` emit their runs and representable sessions and do not export `create`.

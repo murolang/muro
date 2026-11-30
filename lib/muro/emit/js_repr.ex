@@ -781,6 +781,8 @@ defmodule Muro.Emit.JS.Repr do
     String.trim(dts_types() <> "\n\n" <> sigs <> "\n" <> helpers)
   end
 
+  # ReprPath is reserved in Muro.Emit.JS. A book type of that name
+  # is spelled with `_k`.
   defp dts_types do
     """
     export type ReprPath = readonly (string | number | { readonly k: "key"; readonly key: unknown } | { readonly atom: string })[];

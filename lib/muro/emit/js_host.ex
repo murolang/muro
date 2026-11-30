@@ -167,6 +167,8 @@ defmodule Muro.Emit.JS.Host do
         "  readonly #{eff.ident}: () => unknown;"
       end)
 
+    # HostBoundary and HostEffects are reserved in Muro.Emit.JS. A book
+    # type of either name is spelled with `_k`.
     [
       "export type HostBoundary = {",
       "  readonly scheme: string;",

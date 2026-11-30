@@ -78,13 +78,16 @@ defmodule Muro.Emit.JS do
 
   @forbidden MapSet.union(@js_keywords, @host)
 
-  # TypeScript rejects these as type-alias names, and they are the aliases
-  # this file already exports. Matched against the encoding, like keywords.
+  # TypeScript rejects these as type-alias names. The rest are aliases this
+  # image already exports: the run types, and HostBoundary, HostEffects,
+  # SessionStepper, and ReprPath from the host, session, and repr blocks.
+  # A book type of the same name is spelled with `_k`.
   @ts_reserved ~w(
     string number boolean bigint symbol any unknown never object
     undefined null void this
     Nat Unit U8 U32 U64 I64 WordBool Opt Pair Stream Atom String
     Bytes Slice
+    HostBoundary HostEffects SessionStepper ReprPath
   ) |> MapSet.new()
 
   @type_forbidden MapSet.union(@forbidden, @ts_reserved)
