@@ -10,7 +10,9 @@ defmodule Muro.Emit.FamilyOutline do
   `while`, one `until` kind, and `node` `"once"`. A family without that
   step has no `node` field. A constructor marked `never reverted` has
   `"one_way": true` on that rule. A rule without the mark has no
-  `one_way` field. A choreography family has
+  `one_way` field. A rule whose constructor carries `doc "…"`, and an
+  `once` rule that carries one, has that string as a last `"doc"`
+  field. A rule without one has no `"doc"` key. A choreography family has
   `range` `"choreography"`, `kind` null, and empty `constructors` and
   `rules`. `subject` is the meeting or the choreography. `marks` is
   `redeliver` and `revert`. `contracts` are the entries declared on
@@ -28,7 +30,13 @@ defmodule Muro.Emit.FamilyOutline do
   `flowchart LR`: a bare node for a constructor no edge touches, in
   constructor order, a stadium node for each `for every key` step, then
   one edge per named `while` and `until`, in the order the rule was
-  written. The edge runs from the named
+  written. A constructor with `doc "…"` is `id["name<br/>doc"]`,
+  including one an edge touches, and that line is added in constructor
+  order before the stadium nodes. A step with a doc is
+  `id(["name<br/>doc"])`. A quote, a hash, a colon, a semicolon, an
+  ampersand, a bracket, a parenthesis, a carriage return, or a newline
+  in that text is a Mermaid entity code. The `<br/>` is not. With no
+  doc the diagram is the text it was. The edge runs from the named
   constructor to the held constructor. The label is `while` or
   `until`. `never`, `earlier`, and `any` are not edges. A constructor
   marked `never reverted` is `class <kind> oneway`, and the diagram
@@ -90,10 +98,20 @@ defmodule Muro.Emit.FamilyOutline do
   end
 
   defp family_json(book, %{meeting: subject, key: key, rules: rules} = family) do
-    case constructors(book, key) do
-      {:ok, ctors} ->
+    case constructor_rows(book, key) do
+      {:ok, rows} ->
+        docs = Map.new(rows, &{&1.name, Map.get(&1, :doc)})
+
         {:ok,
-         family_obj(book, family, "meeting", subject, key, ctors, Enum.map(rules, &rule_json/1))}
+         family_obj(
+           book,
+           family,
+           "meeting",
+           subject,
+           key,
+           Enum.map(rows, & &1.name),
+           Enum.map(rules, &rule_json(&1, docs))
+         )}
 
       {:error, _} = err ->
         err
@@ -120,51 +138,63 @@ defmodule Muro.Emit.FamilyOutline do
      ]}
   end
 
-  defp constructors(book, key) do
+  defp constructor_rows(book, key) do
     case Enum.find(book, &match?(%{kind: :data, name: ^key}, &1)) do
-      %{ctors: ctors} when is_list(ctors) -> {:ok, Enum.map(ctors, & &1.name)}
+      %{ctors: ctors} when is_list(ctors) -> {:ok, ctors}
       _ -> {:error, "family kind #{key} is not a data declaration"}
     end
   end
 
-  defp rule_json(rule), do: one_way_field(rule_body(rule), rule)
+  defp rule_json(rule, docs), do: rule_body(rule, docs)
 
-  defp rule_body(%{ctor: ctor, hold: hold}) when hold in [:never, :earlier, :any] do
-    rule_obj(ctor, Atom.to_string(hold), [], [])
+  defp rule_body(%{ctor: ctor, hold: hold} = rule, docs) when hold in [:never, :earlier, :any] do
+    rule_obj(ctor, Atom.to_string(hold), [], [], Map.get(docs, ctor), rule)
   end
 
-  defp rule_body(%{ctor: ctor, hold: {:named, %{while: while, until: until}}}) do
-    rule_obj(ctor, "named", while, until)
+  defp rule_body(%{ctor: ctor, hold: {:named, %{while: while, until: until}}} = rule, docs) do
+    rule_obj(ctor, "named", while, until, Map.get(docs, ctor), rule)
   end
 
-  defp rule_body(%{ctor: ctor, hold: {:once, %{until: until}}}) do
+  defp rule_body(%{ctor: ctor, hold: {:once, %{until: until}}} = rule, _docs) do
     {:obj,
-     [
-       {"constructor", ctor},
-       {"hold", "once"},
-       {"while", []},
-       {"until", [until]},
-       {"node", "once"}
-     ]}
+     put_doc(
+       one_way_fields(
+         [
+           {"constructor", ctor},
+           {"hold", "once"},
+           {"while", []},
+           {"until", [until]},
+           {"node", "once"}
+         ],
+         rule
+       ),
+       Map.get(rule, :doc)
+     )}
   end
 
   # Absent when the rule is not marked, so an unmarked graph stays the
-  # text it already was.
-  defp one_way_field({:obj, fields}, %{one_way: true}) do
-    {:obj, fields ++ [{"one_way", true}]}
-  end
+  # text it already was. The field sits before `"doc"`, which stays last.
+  defp one_way_fields(fields, %{one_way: true}), do: fields ++ [{"one_way", true}]
+  defp one_way_fields(fields, _rule), do: fields
 
-  defp one_way_field(obj, _rule), do: obj
-
-  defp rule_obj(ctor, hold, while, until) do
+  defp rule_obj(ctor, hold, while, until, doc, rule) do
     {:obj,
-     [
-       {"constructor", ctor},
-       {"hold", hold},
-       {"while", while},
-       {"until", until}
-     ]}
+     put_doc(
+       one_way_fields(
+         [
+           {"constructor", ctor},
+           {"hold", hold},
+           {"while", while},
+           {"until", until}
+         ],
+         rule
+       ),
+       doc
+     )}
   end
+
+  defp put_doc(fields, text) when is_binary(text), do: fields ++ [{"doc", text}]
+  defp put_doc(fields, _), do: fields
 
   defp contracts(book, name) do
     book
@@ -227,8 +257,8 @@ defmodule Muro.Emit.FamilyOutline do
   end
 
   defp diagram(book, %{key: key, name: name} = family, label?) do
-    case constructors(book, key) do
-      {:ok, ctors} -> {:ok, label(name, label?, flowchart(family, ctors))}
+    case constructor_rows(book, key) do
+      {:ok, rows} -> {:ok, label(name, label?, flowchart(family, rows))}
       {:error, _} = err -> err
     end
   end
@@ -243,14 +273,24 @@ defmodule Muro.Emit.FamilyOutline do
   defp label(_name, false, body), do: body
   defp label(name, true, body), do: "%% family #{name}\n" <> body
 
-  defp flowchart(family, ctors) do
+  defp flowchart(family, rows) do
     edges = edges(family)
     touched = MapSet.new(Enum.flat_map(edges, fn {from, _mode, to} -> [from, to] end))
 
+    # No doc: an untouched constructor is a bare id, in constructor
+    # order, and a touched one contributes no line. A doc replaces
+    # that bare id, or adds the line when an edge already names it.
     nodes =
-      ctors
-      |> Enum.reject(&MapSet.member?(touched, &1))
-      |> Enum.map(&("  " <> quote_id(&1)))
+      Enum.flat_map(rows, fn row ->
+        name = row.name
+        doc = Map.get(row, :doc)
+
+        cond do
+          is_binary(doc) -> [doc_node(name, doc, :rect)]
+          MapSet.member?(touched, name) -> []
+          true -> ["  " <> quote_id(name)]
+        end
+      end)
 
     lines =
       Enum.map(edges, fn {from, mode, to} ->
@@ -284,11 +324,50 @@ defmodule Muro.Emit.FamilyOutline do
   # diagram of every other family stays the text it already was.
   defp once_nodes(%{rules: rules}) do
     Enum.flat_map(rules, fn
-      %{ctor: name, hold: {:once, _}} ->
-        ["  #{quote_id(name)}([#{json_string(name)}])"]
+      %{ctor: name, hold: {:once, _}} = rule ->
+        [once_line(name, Map.get(rule, :doc))]
 
       _ ->
         []
+    end)
+  end
+
+  defp once_line(name, doc) when is_binary(doc) do
+    "  #{quote_id(name)}([#{doc_label(name, doc)}])"
+  end
+
+  defp once_line(name, _) do
+    "  #{quote_id(name)}([#{json_string(name)}])"
+  end
+
+  defp doc_node(name, doc, :rect) do
+    "  #{quote_id(name)}[#{doc_label(name, doc)}]"
+  end
+
+  # The break is written after each half is escaped, so `<br/>` stays.
+  defp doc_label(name, doc) do
+    "\"" <> escape_label(name) <> "<br/>" <> escape_label(doc) <> "\""
+  end
+
+  defp escape_label(text) when is_binary(text) do
+    text
+    |> String.to_charlist()
+    |> Enum.map_join(fn
+      ?" -> "#34;"
+      ?# -> "#35;"
+      ?: -> "#58;"
+      ?; -> "#59;"
+      ?& -> "#38;"
+      ?< -> "#60;"
+      ?> -> "#62;"
+      ?[ -> "#91;"
+      ?] -> "#93;"
+      ?( -> "#40;"
+      ?) -> "#41;"
+      ?\\ -> "\\\\"
+      ?\r -> "#13;"
+      ?\n -> "#10;"
+      c -> <<c::utf8>>
     end)
   end
 

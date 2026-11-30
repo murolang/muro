@@ -347,7 +347,7 @@ defmodule Muro.CliHelpTest do
     {out, err, code} = cli(["ui", "book.muro"])
     assert code == 0
     assert err == ""
-    assert out =~ "{:muro_visor, \"~> 0.5.1\"}"
+    assert out =~ "{:muro_visor, \"~> 0.5.2\"}"
     assert out =~ "mix deps.get"
     assert out =~ "mix muro.ui 'book.muro'"
     refute out =~ "mix muro.ui book.muro\n"

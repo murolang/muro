@@ -91,6 +91,7 @@ defmodule MuroVisor.Layouts do
           #trace-once > div { font: inherit; border: 1px solid #d6d3d1; border-radius: 999px; padding: 8px 14px; text-align: left; cursor: pointer; }
           #family-grid { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; }
           #family-grid th, #family-grid td { border: 1px solid #e7e5e4; padding: 6px 8px; text-align: left; vertical-align: top; }
+          #family-grid th .col-doc, #trace-once .band-doc { display: block; margin-top: 2px; font-weight: 400; font-size: 12px; }
           #family-grid td { min-width: 7.5em; cursor: pointer; }
           #family-grid td.phase-absent { background: #f5f5f4; }
           #family-grid td.phase-held { background: #ffedd5; }

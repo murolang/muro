@@ -287,6 +287,101 @@ defmodule MuroVisor.FamilyViewTest do
     assert html =~ "id=\"family-graph\""
   end
 
+  test "a constructor doc is the node tooltip and does not widen it" do
+    src = """
+    data Step : Type where
+      drained : Step doc "no run is still open"
+      cleanup : Step
+    family rollout : slot per key of Step
+      drained never held
+      cleanup never held
+    """
+
+    book = parse!(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+    picture = MuroVisor.FamilyView.layout(view.nodes, view.edges)
+    drained = Enum.find(picture.nodes, &(&1.ctor == "drained"))
+    cleanup = Enum.find(picture.nodes, &(&1.ctor == "cleanup"))
+    assert drained.doc == "no run is still open"
+    assert cleanup.doc == nil
+    assert drained.w == cleanup.w
+
+    html =
+      render_component(&MuroVisor.FamilyView.panel/1, %{
+        families: MuroVisor.FamilyView.catalog(book),
+        view: view
+      })
+
+    assert attr_at(html, "#family-node-drained", "data-doc") == "no run is still open"
+    assert html =~ "<title>no run is still open</title>"
+    assert attr_at(html, "#family-node-cleanup", "data-doc") == nil
+  end
+
+  test "a column heading shows the doc, and a heading without one is the name" do
+    src = ~S"""
+    data Step : Type where
+      drained : Step doc "a < b"
+      cleanup : Step
+    family rollout : slot per key of Step
+      drained never held
+      cleanup never held
+      publish once doc "say <hi>", held until drained resolved for every key
+    """
+
+    book = parse!(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+
+    html =
+      render_component(&MuroVisor.FamilyView.panel/1, %{
+        book: book,
+        families: MuroVisor.FamilyView.catalog(book),
+        view: view,
+        events: []
+      })
+
+    headers = html |> parse() |> Floki.find("#family-grid thead th")
+    cleanup = Enum.find(headers, &(Floki.text(&1) =~ "cleanup"))
+    assert String.trim(Floki.text(cleanup)) == "cleanup"
+    assert Floki.find(cleanup, ".col-doc") == []
+    assert html =~ "a &lt; b"
+    assert html =~ "say &lt;hi&gt;"
+    refute html =~ "say <hi>"
+
+    docs = html |> parse() |> Floki.find(".col-doc, .band-doc") |> Enum.map(&Floki.text/1)
+    assert docs == ["say <hi>", "a < b"]
+  end
+
+  test "a once band keeps a hyphenated name and an apostrophe, with the doc" do
+    src = ~S"""
+    data Step : Type where
+      drained : Step
+    family rollout : slot per key of Step
+      drained never held
+      roll-out once doc "the hyphen", held until drained resolved for every key
+      o'clock once doc "the mark", held until drained resolved for every key
+    """
+
+    book = parse!(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+
+    html =
+      render_component(&MuroVisor.FamilyView.panel/1, %{
+        book: book,
+        families: MuroVisor.FamilyView.catalog(book),
+        view: view,
+        events: []
+      })
+
+    for {name, doc} <- [{"roll-out", "the hyphen"}, {"o'clock", "the mark"}] do
+      id = "#trace-once-" <> Muro.Emit.Name.encode(name)
+      assert text_of(html, id) =~ name <> " held closed: false"
+      assert text_of(html, id <> " .band-doc") == doc
+    end
+
+    refute text_of(html, "#trace-once") =~ "roll_out"
+    refute text_of(html, "#trace-once") =~ "muro__"
+  end
+
   test "a family of a choreography is the checker line" do
     book = parse!("family rollout : plan per key\n")
     families = MuroVisor.FamilyView.catalog(book)
@@ -378,6 +473,19 @@ defmodule MuroVisor.FamilyViewTest do
       {:ok, view, html} = live(conn, "/?family=rollout&trace=#{path}&at=3")
 
       assert text_of(html, "#trace-once-publish") =~ "publish held closed: false"
+
+      assert text_of(html, "#trace-once-publish .band-doc") ==
+               "announce the release once every key has drained"
+
+      drained_heading =
+        html
+        |> parse()
+        |> Floki.find("#family-grid thead th")
+        |> Enum.find(&(Floki.text(&1) =~ "drained"))
+
+      assert Floki.find(drained_heading, ".col-doc") |> Floki.text() ==
+               "no run started before the release is still open"
+
       assert text_of(html, "#trace-once-publish") =~ "waiting for site-a, site-b"
       assert attr_at(html, "#trace-once-publish", "data-phase") == "held"
       assert attr_at(html, "#trace-once-publish", "data-closed") == "false"

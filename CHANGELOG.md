@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.22.62
+## 0.22.63
 
 A constructor rule of a family marked `may revert` may end with `, never reverted`. The comma is required, and the words follow a finished hold: `worker held until front resolved, never reverted`, and `front never held, never reverted`. The trailer sits on the constructor rule because a fact about one constructor is already written there, a comma already continues a rule, and `never` is reserved in that position. The family mark stays `may revert`. A constructor with no trailer keeps the revert that mark already gives it, and a dispatcher with no such trailer is the text it was before.
 
 `revert` of a resolved row of a marked kind is `{:error, {:one_way, id}}`. That check runs before `{:error, {:held_by, ids}}`, including when a later row or an open `for every key` step would have held the kind. An open row is still `{:error, {:opened, id}}` and a held row is still `{:error, {:held, id}}`. The family graph has no revert edge for that kind. `Muro.Family.Graph.prepare/3` with `revert: :free` drops the mirror guard and still adds no edge for a marked kind. `always ((some_resolved k worker) implies (always (some_resolved k worker)))` holds on `examples/keyed-rollback.muro`, where `worker` carries the mark. The same formula on a family where that kind can revert fails on a path that reverts the worker. `P implies always Q` is the same proposition as `P implies (always Q)`. A nested `always` binds like `not`: `always P and Q` is `(always P) and Q`, `always P implies Q` is `(always P) implies Q`, and `always (P and Q)` is the wide form. A family of a choreography reads that nested `always` from the state where it is read, on every state reachable from it, the same reading as on a keyed family. A meeting still refuses a nested temporal operator. A family that is not `may revert` refuses the trailer: `never reverted needs may revert: every kind is already one-way`. The trailer on a `for every key` step is `never reverted marks a constructor`. A one-way constructor that such a step waits on is `{:error, {:one_way, id}}` while the step is held, and again after `close_keys` opens it.
 
-The hold-graph JSON records `"one_way": true` on that rule only. A rule without the mark has no `one_way` field. The Mermaid diagram adds `classDef oneway stroke-dasharray: 4 3` and one `class <name> oneway` line per marked constructor, in book order. A diagram with no such rule has neither line. `muro_visor` 0.5.1 draws that node with a dashed stroke. The Go file of a family that has the mark returns `<Name>ErrOneWay` (`muro: one way`) before the hold check. A family with no such mark emits neither the sentinel nor the check. `examples/keyed-rollback.muro` holds its three formulas in 247 reachable states, 543 transitions. Asked with `revert: :free`, that book has 499 reachable states and 1313 transitions, and `front` still has a revert edge. `NamedHold.Revert.revertOw` in `agda/Muro/Family.agda` leaves a resolved row whose kind is in the one-way list. The empty list is `revert`.
+The hold-graph JSON records `"one_way": true` on that rule only. A rule without the mark has no `one_way` field. The Mermaid diagram adds `classDef oneway stroke-dasharray: 4 3` and one `class <name> oneway` line per marked constructor, in book order. A diagram with no such rule has neither line. `muro_visor` 0.5.2 draws that node with a dashed stroke. The Go file of a family that has the mark returns `<Name>ErrOneWay` (`muro: one way`) before the hold check. A family with no such mark emits neither the sentinel nor the check. `examples/keyed-rollback.muro` holds its three formulas in 247 reachable states, 543 transitions. Asked with `revert: :free`, that book has 499 reachable states and 1313 transitions, and `front` still has a revert edge. `NamedHold.Revert.revertOw` in `agda/Muro/Family.agda` leaves a resolved row whose kind is in the one-way list. The empty list is `revert`.
 
 ### Tests
 
@@ -15,11 +15,30 @@ The hold-graph JSON records `"one_way": true` on that rule only. A rule without 
 - `test/muro_temporal_test.exs`: `P implies always Q` is the same proposition as `P implies (always Q)`, and that family formula checks the same way. `always P and Q` is `(always P) and Q`, and `always (P and Q)` is the wide form. `always (always true)` parses, and a meeting still refuses it as `nested temporal operator`. `eventually`, `leads_to`, and `forall` after `implies` stay a parse error.
 - `test/muro_choreo_family_test.exs`: a nested `always` on a family of a choreography holds when a `done` atom stays true, and `eventually (always (not (done …)))` fails on the path to the end.
 - `ui/test/family_view_test.exs`: the marked constructor is a dashed node whose phrase is `never reverted`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.62.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.63.
 
 ### Manual
 
 - Grammar, Temporal, Limits, State machines, Emit, Examples, Explorer, Extending, For agents, Go, Sessions, AGENTS.md, and llms.txt: `, never reverted`, `{:one_way, id}`, the nested `always`, the hold-graph field, and the example counts.
+
+### Package
+
+- Version 0.22.63.
+
+## 0.22.62
+
+A constructor and a family's once step may carry one line of documentation. `doc "…"` follows the constructor's type. On a once step it follows `once` and precedes the comma. The string is one line, with no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any spelling of `\u{…}`. Any other scalar a core string accepts is kept, including tab and `\u{0}`. A second `doc`, one of those breaks, or `#{` is a located error. `doc` is a keyword only as `doc "` in those two places. `def doc : run Nat := 0` is a definition, a constructor may be named `doc`, and `packed : Box doc` applies `Box` to the variable `doc`. A constructor type that applies `doc` to a string is written `(doc "…")`. The string is erased. The checker line and every code backend are the same bytes with the docs and without them. The four equation backends stamp the book's sha256, so that stamp is the file bytes. The family JSON outline keeps the string as a last `"doc"` field on the rule, and only when one was written. `constructors` stays a list of names. Mermaid draws `id["name<br/>doc"]` for a constructor and `id(["name<br/>doc"])` for a once step. A book with no docs prints the JSON and the diagram it printed before. `examples/keyed-publish.muro` documents `drained`, `cleanup`, and `publish`. muro_visor 0.5.1 shows a constructor doc as the node tooltip and as the grid column heading, and a once-step doc on the band. The band spells that step as the book wrote it, including a hyphen or an apostrophe.
+
+### Tests
+
+- `test/muro_doc_test.exs`: a doc on a constructor and on a once step parses, and the kernel terms match the same book without the docs. A second `doc`, a raw newline, a raw CR, a `\n` escape, `\u{a}`, `\u{0a}`, `\u{000A}`, `\u{d}`, raw and escaped U+0085, U+2028, and U+2029, and `#{` are located errors. Tab and `\u{0}` are kept. `def doc`, `packed : Box doc`, and `(doc "…")` stay identifiers. The family JSON of a book with no docs is the text it was, and a doc adds `"doc"` on that rule. Mermaid with no docs is the text it was, and a doc is the labeled node, with the reserved characters escaped. Emitted code on every backend matches the same book without the docs. The comparison replaces the source sha256 stamp on the four equation backends. `examples/keyed-publish.muro` checks the same lines, and its outline carries the three strings.
+- `test/muro_family_once_test.exs`: the example's JSON rules and Mermaid diagram carry those strings, and the family view nodes carry them. `trace_run/3` spells `roll-out` and `o'clock` as the book wrote them.
+- `ui/test/family_view_test.exs`: the constructor doc is the node tooltip and the grid column heading, and it does not change the node width. A constructor with no doc has no tooltip and no extra heading text. The once band shows the step's doc, including a hyphenated name and an apostrophe. The text is escaped.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.62.
+
+### Manual
+
+- Grammar, State machines, Temporal, Emit, Examples, Visual explorer, For agents, AGENTS.md, and llms.txt: the form, the erasure, the `"doc"` field, the Mermaid label, and the grid heading.
 
 ### Package
 
