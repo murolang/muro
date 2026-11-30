@@ -553,9 +553,9 @@ defmodule Muro.EmitFsmTest do
     end
   end
 
-  # `mix compile --warnings-as-errors` is the host gate. On Elixir 1.18,
-  # `Code.with_diagnostics/1` does not report this unused clause.
-  # `elixirc --warnings-as-errors` still exits 0 on Elixir 1.20.4.
+  # `mix compile --warnings-as-errors` is the host gate. Compiling the
+  # string in this process with `Code.with_diagnostics/1` does not fail
+  # the way that gate does, so the test writes a temporary Mix project.
   @tag timeout: 600_000
   test "every example state machine compiles with --warnings-as-errors" do
     paths =
