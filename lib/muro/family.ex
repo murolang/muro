@@ -186,9 +186,11 @@ defmodule Muro.Family do
   The per-key rows are the classification `trace_picture/3` returns.
   The step is the `snapshot/2` row whose key is `:once`: held, open, or
   resolved, and `waiting_on` when it is held. `live` is that snapshot.
-  Kind names are the constructor names in the book. A family with no
-  such step starts from `empty/0`, and `once` is `[]`. `picture/3`
-  still refuses `close_keys`. The refusals of `view/3` are the same.
+  Kind names are the constructor names in the book. A `for every key`
+  step is the name the book wrote, including one `elixir_atom_name/1`
+  rewrites. A family with no such step starts from `empty/0`, and
+  `once` is `[]`. `picture/3` still refuses `close_keys`. The refusals
+  of `view/3` are the same.
   A refusal from the replay keeps `rows`, `once`, and `live` from the
   state before the event.
   """
@@ -199,7 +201,7 @@ defmodule Muro.Family do
       rules = run_rules(family)
       cast = Enum.map(events, &cast_event(&1, rules))
       kinds = Enum.map(data.ctors, &ctor_atom(&1.name))
-      spell = Map.new(data.ctors, &{ctor_atom(&1.name), &1.name})
+      spell = spell_of(data, family)
 
       case Muro.Family.Step.draw(rules, kinds, cast, boot_state(family)) do
         {:ok, drawn} ->
@@ -336,6 +338,17 @@ defmodule Muro.Family do
     for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
       %{name: ctor_atom(name), until: ctor_atom(kind)}
     end
+  end
+
+  # `put_new` keeps a constructor when `elixir_atom_name/1` folds a
+  # once name onto that constructor's atom.
+  defp spell_of(%{ctors: ctors}, %{rules: rules}) do
+    spell = Map.new(ctors, &{ctor_atom(&1.name), &1.name})
+
+    Enum.reduce(rules, spell, fn
+      %{hold: {:once, _}, ctor: name}, acc -> Map.put_new(acc, ctor_atom(name), name)
+      _, acc -> acc
+    end)
   end
 
   defp spell_pack(%{rows: rows} = pack, spell) do

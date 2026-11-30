@@ -325,6 +325,37 @@ defmodule MuroVisor.FamilyViewTest do
     assert docs == ["say <hi>", "a < b"]
   end
 
+  test "a once band keeps a hyphenated name and an apostrophe, with the doc" do
+    src = ~S"""
+    data Step : Type where
+      drained : Step
+    family rollout : slot per key of Step
+      drained never held
+      roll-out once doc "the hyphen", held until drained resolved for every key
+      o'clock once doc "the mark", held until drained resolved for every key
+    """
+
+    book = parse!(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+
+    html =
+      render_component(&MuroVisor.FamilyView.panel/1, %{
+        book: book,
+        families: MuroVisor.FamilyView.catalog(book),
+        view: view,
+        events: []
+      })
+
+    for {name, doc} <- [{"roll-out", "the hyphen"}, {"o'clock", "the mark"}] do
+      id = "#trace-once-" <> Muro.Emit.Name.encode(name)
+      assert text_of(html, id) =~ name <> " held closed: false"
+      assert text_of(html, id <> " .band-doc") == doc
+    end
+
+    refute text_of(html, "#trace-once") =~ "roll_out"
+    refute text_of(html, "#trace-once") =~ "muro__"
+  end
+
   test "a family of a choreography is the checker line" do
     book = parse!("family rollout : plan per key\n")
     families = MuroVisor.FamilyView.catalog(book)

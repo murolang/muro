@@ -123,6 +123,31 @@ defmodule Muro.FamilyOnceTest do
              Muro.Family.trace_picture(book, "rollout", [{:close_keys}])
   end
 
+  test "trace_run spells a once step whose atom is not the book name" do
+    src = """
+    data Step : Type where
+      drained : Step
+    family rollout : slot per key of Step
+      drained never held
+      roll-out once doc "the hyphen", held until drained resolved for every key
+      o'clock once doc "the mark", held until drained resolved for every key
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:ok, view} = Muro.Family.view(book, "rollout")
+    assert {:ok, %{once: steps}} = Muro.Family.trace_run(book, "rollout", [])
+
+    for {name, doc} <- [{"roll-out", "the hyphen"}, {"o'clock", "the mark"}] do
+      assert [%{kind: ^name}] = Enum.filter(steps, &(&1.kind == name))
+      node = Enum.find(view.nodes, &(&1.ctor == name))
+      assert node.node == "once"
+      assert node.doc == doc
+    end
+
+    refute Enum.any?(steps, &(&1.kind == "roll_out"))
+    refute Enum.any?(steps, &String.starts_with?(to_string(&1.kind), "muro__"))
+  end
+
   test "the same formula is refused when publish is not for every key" do
     assert {:error, msg} = Muro.check_file("test/fixtures/once_not_every_key.muro")
     assert msg =~ "opened publish names a constructor of Step; it needs a key"

@@ -70,6 +70,7 @@ contract-entry ::= "idempotent" "init"
 rule       ::= ident "never" "held"
              | ident "held" "while" "earlier" "unresolved"
              | ident "held" "while" "any" "unresolved"
+             | ident "once" doc? "," "held" "until" ident "resolved" "for" "every" "key"
 seat       ::= "seat" ident ":" party "at" ident "in" ident
 link       ::= "link" ident ":" ("stay" | "cross") ident "with" ident "in" ident
 proto      ::= "end" | "(" proto ")"

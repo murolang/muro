@@ -183,6 +183,11 @@ defmodule Muro.DocTest do
       assert msg =~ "a doc is one line"
     end
 
+    raw_cr = "data Step : Type where\n  front : Step doc \"x\ry\"\n"
+    assert {:error, msg} = Parser.parse(raw_cr)
+    assert String.starts_with?(msg, at(raw_cr, "\r")), msg
+    assert msg =~ "a doc is one line"
+
     once_break =
       "data Step : Type where\n  drained : Step\nfamily roll : slot per key of Step\n  drained never held\n  publish once doc \"x\\u{a}\", held until drained resolved for every key\n"
 
