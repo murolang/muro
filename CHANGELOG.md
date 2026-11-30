@@ -1,17 +1,31 @@
 # Changelog
 
-## 0.22.65
+## 0.22.66
 
-The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.65. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
+The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.66. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
 
 ### Tests
 
 - `test/muro_doc_test.exs`: the shared paragraph is the same text in README.md, llms.txt, AGENTS.md, and `manual/index.md`. Those front pages, plus the version pins in For agents, the executable, Start, machine numbers, Go, pytest, Rust tests, and C# tests, name the `mix.exs` version. `manual/start.md` does not name 0.20.17. llms.txt links every manifest slug, including proofs. Every manifest entry has `section:`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.66.
 
 ### Manual
 
 - README, llms.txt, AGENTS.md, For agents, Start, the manual index, Proofs, Emit, Limits, and the manifest: the tour, the shared paragraph, the version pin, and the page groups.
+
+### Package
+
+- Version 0.22.66.
+
+## 0.22.65
+
+`--backend fsm` no longer emits a private catch-all on `landed` or `stepped`. `muro_fsm_step` and `muro_fsm_down` return `{:ok, _}` or `{:error, _}`, so that clause was unused, and Elixir 1.18 and 1.20 report it under `--warnings-as-errors`. A file written by `--backend fsm`, or by a `kind: :fsm` entry, compiles with that gate. `finish` still returns the error those calls return. A send, a recv, and down are those calls. Any other step is `{:error, {:step, other}}`.
+
+### Tests
+
+- `test/muro_emit_fsm_test.exs`: every example that emits a state machine, including each family dispatcher, compiles with `--warnings-as-errors`.
+- `test/fixtures/fsm-unmarked/keyed-publish.fsm.ex.golden`: the unused clauses are gone.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
 
 ### Package
 

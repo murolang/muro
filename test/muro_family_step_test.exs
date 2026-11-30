@@ -1201,9 +1201,10 @@ defmodule Muro.Family.StepTest do
 
   defp apply_end(_parent, _session, _state, other), do: {:error, {:step, other}}
 
+  # `muro_fsm_step/4` and `muro_fsm_down/3` return `{:ok, _}` or
+  # `{:error, _}`. The same two clauses as the fsm emitter.
   defp stepped({:ok, next}), do: {:ok, next}
   defp stepped({:error, reason}), do: {:error, reason}
-  defp stepped(other), do: {:error, {:session, other}}
 
   defp sessions_of(seen, id) do
     for {{^id, _party}, sess} <- seen, do: sess
