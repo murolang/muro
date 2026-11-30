@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.22.61
+
+A constructor and a family's once step may carry one line of documentation. `doc "…"` follows the constructor's type. On a once step it follows `once` and precedes the comma. The string is one line, with no interpolation. A second `doc`, a newline, or `#{` is a located error. `doc` is a keyword only as `doc "` in those two places. `def doc : run Nat := 0` is a definition, a constructor may be named `doc`, and `packed : Box doc` applies `Box` to the variable `doc`. A constructor type that applies `doc` to a string is written `(doc "…")`. The string is erased. The checker line and every code backend are the same bytes with the docs and without them. The four equation backends stamp the book's sha256, so that stamp is the file bytes. The family JSON outline keeps the string as a last `"doc"` field on the rule, and only when one was written. `constructors` stays a list of names. Mermaid draws `id["name<br/>doc"]` for a constructor and `id(["name<br/>doc"])` for a once step. A book with no docs prints the JSON and the diagram it printed before. `examples/keyed-publish.muro` documents `drained`, `cleanup`, and `publish`. muro_visor 0.5.0 shows a constructor doc as the node tooltip.
+
+### Tests
+
+- `test/muro_doc_test.exs`: a doc on a constructor and on a once step parses, and the kernel terms match the same book without the docs. A second `doc`, a raw newline, a `\n` escape, and `#{` are located errors. `def doc`, `packed : Box doc`, and `(doc "…")` stay identifiers. The family JSON of a book with no docs is the text it was, and a doc adds `"doc"` on that rule. Mermaid with no docs is the text it was, and a doc is the labeled node, with the reserved characters escaped. Emitted code on every backend matches the same book without the docs. The comparison replaces the source sha256 stamp on the four equation backends. `examples/keyed-publish.muro` checks the same lines, and its outline carries the three strings.
+- `test/muro_family_once_test.exs`: the example's JSON rules and Mermaid diagram carry those strings.
+- `ui/test/family_view_test.exs`: the constructor doc is the node tooltip and does not change the node width. A constructor with no doc has no tooltip.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
+
+### Manual
+
+- Grammar, State machines, Temporal, Emit, Examples, Visual explorer, For agents, AGENTS.md, and llms.txt: the form, the erasure, the `"doc"` field, and the Mermaid label.
+
+### Package
+
+- Version 0.22.61.
+
 ## 0.22.60
 
 A keyed family may name a step that is not a constructor. `publish once, held until drained resolved for every key` is that step. The comma is required, and the name after `until` is one constructor. The step's own name is not a constructor, and it is not a `while` target. Another rule may say `cleanup held until publish resolved`. That wait is met when the step has resolved. Opening it does not release the waiter. The host closes the key set with `close_keys/1`. Every family with such a step has that function. There is no `contract … closed keys`. A second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A key that is already a member may still arrive. An empty closed set opens the step, and the checker prints `<name>: an empty closed set opens it`. Dropping a key before the step has opened removes it. Dropping the last member that has not resolved the named kind, when that key has no live row, opens the step. Dropping a key after the step has opened or resolved changes nothing, including when that key still has a live row. There is no reopen. `revert` of the named kind is refused while the step is open or resolved, as `{:error, {:held_by, ids}}`, with the once id first. While the step is still held, that revert drops the fact. A family without the step returns `{:error, {:unmarked, :once}}` from `close_keys/1` and does not read the state.

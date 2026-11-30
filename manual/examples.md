@@ -581,12 +581,12 @@ The book also states `always ((some_resolved k worker) implies (some_resolved k 
 family rollout : deploy per key of Step may revert
   drained never held
   cleanup held until publish resolved
-  publish once, held until drained resolved for every key
+  publish once doc "announce the release once every key has drained", held until drained resolved for every key
 temporal publish-after-drain : rollout :=
   forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))
 ```
 
-`mix muro.check` prints `family rollout: deploy per key of Step may revert`, then `publish: once, held until drained resolved for every key`, then `publish: an empty closed set opens it`, then the formula holding in 999 reachable states, 2711 transitions. An empty closed set opens `publish`. There is no reopen. The same formula where `publish` is a constructor is refused, because `opened publish` then needs a key. See [Temporal](temporal.md#a-keyed-family) and [State machines](fsm.md#a-keyed-family).
+`drained` carries `doc "no run started before the release is still open"`, and `cleanup` carries `doc "the worker drops the old call"`. `mix muro.check` prints `family rollout: deploy per key of Step may revert`, then `publish: once, held until drained resolved for every key`, then `publish: an empty closed set opens it`, then the formula holding in 999 reachable states, 2711 transitions. The outline keeps the three strings. An empty closed set opens `publish`. There is no reopen. The same formula where `publish` is a constructor is refused, because `opened publish` then needs a key. See [Temporal](temporal.md#a-keyed-family) and [State machines](fsm.md#a-keyed-family).
 
 ## place.muro
 
