@@ -9,7 +9,7 @@ defmodule Muro.FamilyOneWayTest do
 
   @example "examples/keyed-rollback.muro"
   @unmarked "test/fixtures/keyed-rollback-unmarked.muro"
-  @publish "test/fixtures/fsm-unmarked/keyed-publish.fsm.ex"
+  @publish "test/fixtures/fsm-unmarked/keyed-publish.fsm.ex.golden"
 
   @meet """
   data Report : Type where

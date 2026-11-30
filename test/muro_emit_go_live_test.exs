@@ -937,11 +937,6 @@ defmodule Muro.EmitGoLiveTest do
     {Process.get(:muro_go_one_way, "ErrBadState"), id_check(id)}
   end
 
-  defp unexport_go(camel) do
-    {first, rest} = String.split_at(camel, 1)
-    String.downcase(first) <> rest
-  end
-
   defp go_reason({:kind, kind}),
     do: {"ErrKind", "if feKind(err) != #{gq(atom_name(kind))} { t.Fatal(err) }"}
 
@@ -953,6 +948,11 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   defp go_reason(other), do: {"ErrBadState", "t.Logf(\"reason #{inspect(other)}\")"}
+
+  defp unexport_go(camel) do
+    {first, rest} = String.split_at(camel, 1)
+    String.downcase(first) <> rest
+  end
 
   defp key_index(key, index) do
     "if feKey(err) != #{gq(key)} || feIndex(err) != #{index} { t.Fatal(err) }"

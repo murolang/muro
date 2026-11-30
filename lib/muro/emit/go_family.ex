@@ -461,7 +461,7 @@ defmodule Muro.Emit.Go.Family do
           "var #{err} = muroSentinel(ErrFamily, \"muro: one way\")",
           "",
           "func #{fun}(kind uint8) bool {",
-          "\tswitch kind {",
+          "\tswitch #{claimed.kind}(kind) {",
           "\tcase #{cases}:",
           "\t\treturn true",
           "\tdefault:",

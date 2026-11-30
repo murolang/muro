@@ -41,7 +41,9 @@ defmodule Muro.IRDiffTest do
     examples/may-fail-control.muro
     examples/may-fail-free.muro examples/may-fail-send.muro
     examples/ping.muro examples/prefix.muro examples/temporal.muro
-    lib/muro/std/classical.muro test/fixtures/reason_match.muro
+    lib/muro/std/classical.muro
+    test/fixtures/keyed-rollback-unmarked.muro
+    test/fixtures/reason_match.muro
   )
 
   # Runs whose generated inputs never reach a value under normalize:
