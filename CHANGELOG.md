@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.22.61
+
+A constructor rule of a family marked `may revert` may end with `, never reverted`. The comma is required, and the words follow a finished hold: `worker held until front resolved, never reverted`, and `front never held, never reverted`. The trailer sits on the constructor rule because a fact about one constructor is already written there, a comma already continues a rule, and `never` is reserved in that position. The family mark stays `may revert`. A constructor with no trailer keeps the revert that mark already gives it, and a dispatcher with no such trailer is the text it was before.
+
+`revert` of a resolved row of a marked kind is `{:error, {:one_way, id}}`. That check runs before `{:error, {:held_by, ids}}`, including when a later row or an open `for every key` step would have held the kind. An open row is still `{:error, {:opened, id}}` and a held row is still `{:error, {:held, id}}`. The family graph has no revert edge for that kind. `Muro.Family.Graph.prepare/3` with `revert: :free` drops the mirror guard and still adds no edge for a marked kind. `always ((some_resolved k worker) implies (always (some_resolved k worker)))` holds on `examples/keyed-rollback.muro`, where `worker` carries the mark. The same formula on a family where that kind can revert fails on a path that reverts the worker. A nested `always` is a proposition of a family. A meeting still refuses a nested temporal operator. A family that is not `may revert` refuses the trailer: `never reverted needs may revert: every kind is already one-way`. The trailer on a `for every key` step is `never reverted marks a constructor`. A one-way constructor that such a step waits on is `{:error, {:one_way, id}}` while the step is held, and again after `close_keys` opens it.
+
+The hold-graph JSON records `"one_way": true` on that rule only. A rule without the mark has no `one_way` field. The Mermaid diagram adds `classDef oneway stroke-dasharray: 4 3` and one `class <name> oneway` line per marked constructor, in book order. A diagram with no such rule has neither line. The explorer draws that node with a dashed stroke. The Go file of a family that has the mark returns `<Name>ErrOneWay` (`muro: one way`) before the hold check. A family with no such mark emits neither the sentinel nor the check. `examples/keyed-rollback.muro` holds its three formulas in 247 reachable states, 543 transitions. Asked with `revert: :free`, that book has 499 reachable states and 1313 transitions, and `front` still has a revert edge. `NamedHold.Revert.revertOw` in `agda/Muro/Family.agda` leaves a resolved row whose kind is in the one-way list. The empty list is `revert`.
+
+### Tests
+
+- `test/muro_family_one_way_test.exs`: `revert` of a resolved worker is `{:error, {:one_way, id}}` on `Muro.Family.Step` and on the emitted dispatcher, with no dependent present. `revert` of `front` still returns `{:ok, state}`, and a resolved worker still blocks that revert with `{:error, {:held_by, ids}}`. A later `cleanup` would have been `{:held_by, [2]}`; the marked worker is `{:one_way, id}` first. `worker-stays` holds in 247 reachable states, 543 transitions. The same formula on `test/fixtures/keyed-rollback-unmarked.muro` fails after `a worker 1 reverts`. The trailer without `may revert` is refused. The trailer on an once step is refused. A one-way `drained` that `publish` waits on is `{:one_way, id}` before the once lock, while the step is held and after `close_keys`. The JSON field and the Mermaid class appear only on the marked constructor. `examples/keyed-publish.muro` emits the same dispatcher bytes as `test/fixtures/fsm-unmarked/keyed-publish.fsm.ex`. The Go `Revert` of a marked family checks the sentinel before `muroFamRevert`.
+- `test/muro_family_revert_test.exs`: the unmarked fixture keeps 247 reachable states, 557 transitions, and the free graph keeps 535 states and 1489 transitions.
+- `test/muro_temporal_test.exs`: `always (always true)` parses, and a meeting still refuses it as `nested temporal operator`.
+- `ui/test/family_view_test.exs`: the marked constructor is a dashed node whose phrase is `never reverted`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.61.
+
+### Manual
+
+- Grammar, Temporal, Limits, State machines, Emit, Examples, Explorer, Extending, For agents, Go, Sessions, AGENTS.md, and llms.txt: `, never reverted`, `{:one_way, id}`, the nested `always`, the hold-graph field, and the example counts.
+
+### Package
+
+- Version 0.22.61.
+
 ## 0.22.60
 
 A keyed family may name a step that is not a constructor. `publish once, held until drained resolved for every key` is that step. The comma is required, and the name after `until` is one constructor. The step's own name is not a constructor, and it is not a `while` target. Another rule may say `cleanup held until publish resolved`. That wait is met when the step has resolved. Opening it does not release the waiter. The host closes the key set with `close_keys/1`. Every family with such a step has that function. There is no `contract … closed keys`. A second close is the same state. A new key after the close is `{:error, {:closed, key}}`. A key that is already a member may still arrive. An empty closed set opens the step, and the checker prints `<name>: an empty closed set opens it`. Dropping a key before the step has opened removes it. Dropping the last member that has not resolved the named kind, when that key has no live row, opens the step. Dropping a key after the step has opened or resolved changes nothing, including when that key still has a live row. There is no reopen. `revert` of the named kind is refused while the step is open or resolved, as `{:error, {:held_by, ids}}`, with the once id first. While the step is still held, that revert drops the fact. A family without the step returns `{:error, {:unmarked, :once}}` from `close_keys/1` and does not read the state.
