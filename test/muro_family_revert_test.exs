@@ -6,7 +6,7 @@ defmodule Muro.FamilyRevertTest do
 
   @moduletag timeout: 180_000
 
-  @rollback "examples/keyed-rollback.muro"
+  @rollback "test/fixtures/keyed-rollback-unmarked.muro"
   @release "examples/keyed-release.muro"
 
   @meet """

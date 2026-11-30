@@ -1,9 +1,10 @@
 -- A release that can be undone. front opens when it arrives.
 -- worker stays held until a front of the same key has resolved.
 -- may revert keeps a resolved row, and puts it back to open.
+-- worker is never reverted: that kind has no revert step.
 -- A worker that is open or resolved blocks a revert of front.
 -- A held worker does not. The fact drops when the last resolved
--- row of that kind is reverted, so a later worker is held again.
+-- front is reverted, so a later worker is held again.
 
 data Step : Type where
   front : Step
@@ -24,7 +25,7 @@ meet slot : server with task buffer 1
 
 family rollout : slot per key of Step may revert
   front never held
-  worker held until front resolved
+  worker held until front resolved, never reverted
 
 -- `resolved k worker` is true when no worker of that key has arrived,
 -- so it cannot be the antecedent. `some_resolved` is the fact that a
@@ -35,3 +36,7 @@ temporal front-before-worker : rollout :=
 
 temporal some-front-before-worker : rollout :=
   forall (k : key). always ((some_resolved k worker) implies (some_resolved k front))
+
+-- The worker fact, once true, stays true. The kind has no revert edge.
+temporal worker-stays : rollout :=
+  forall (k : key). always ((some_resolved k worker) implies (always (some_resolved k worker)))
