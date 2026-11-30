@@ -27,6 +27,17 @@ defmodule Muro.EmitFsmTest do
   @pool [-1, 1.5, "x", [], %{}, {}, {:nope}, :nope]
   @cut 12
 
+  # Keyed families print "Dispatcher for family". A family of a
+  # choreography prints "one run of choreography".
+  @fsm_warn_families [
+    {"examples/keyed-commands.muro", "Dispatcher for family"},
+    {"examples/keyed-publish.muro", "Dispatcher for family"},
+    {"examples/keyed-release.muro", "Dispatcher for family"},
+    {"examples/keyed-rollback.muro", "Dispatcher for family"},
+    {"examples/keyed-slots.muro", "Dispatcher for family"},
+    {"examples/release-rollout.muro", "one run of choreography"}
+  ]
+
   setup do
     on_exit(fn ->
       for {mod, _} <- :code.all_loaded(),
@@ -542,6 +553,72 @@ defmodule Muro.EmitFsmTest do
     end
   end
 
+  # `mix compile --warnings-as-errors` is the host gate. Compiling the
+  # string in this process with `Code.with_diagnostics/1` does not fail
+  # the way that gate does, so the test writes a temporary Mix project.
+  @tag timeout: 600_000
+  test "every example state machine compiles with --warnings-as-errors" do
+    paths =
+      "examples/**/*.muro"
+      |> Path.wildcard()
+      |> Enum.sort()
+
+    {emitted, refused} =
+      Enum.reduce(paths, {[], []}, fn path, {ok, bad} ->
+        case Muro.emit_fsm(path, fsm_warn_module(path)) do
+          {:ok, src} -> {[{path, src} | ok], bad}
+          {:error, reason} -> {ok, [{path, reason} | bad]}
+        end
+      end)
+
+    emitted = Enum.reverse(emitted)
+
+    for {path, mark} <- @fsm_warn_families do
+      assert Enum.any?(emitted, fn {got, src} ->
+               got == path and src =~ mark
+             end),
+             "#{path} did not emit a family dispatcher: #{inspect(fsm_warn_reason(refused, path))}"
+    end
+
+    assert Enum.any?(emitted, fn {path, src} ->
+             path == "examples/meet.muro" and src =~ "defmodule "
+           end)
+
+    for {path, src} <- emitted do
+      refute src =~ "defp landed(other)", path
+      refute src =~ "defp landed(_key, other)", path
+      refute src =~ "defp stepped(other)", path
+    end
+
+    root =
+      System.tmp_dir!()
+      |> Path.join("muro_fsm_warn_#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf(root) end)
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), fsm_warn_mix())
+
+    for {path, src} <- emitted do
+      name =
+        path
+        |> Path.relative_to("examples")
+        |> String.replace("/", "__")
+        |> Path.rootname()
+
+      File.write!(Path.join(root, "lib/#{name}.ex"), src)
+    end
+
+    {output, status} =
+      System.cmd("mix", ["compile", "--warnings-as-errors"],
+        cd: root,
+        stderr_to_stdout: true,
+        env: [{"MIX_ENV", "dev"}]
+      )
+
+    assert status == 0, output
+    refute output =~ "warning:", output
+  end
+
   defp emit!(path) do
     parent = parent_mod()
     {:ok, src} = Muro.emit_fsm(path, parent)
@@ -567,6 +644,42 @@ defmodule Muro.EmitFsmTest do
   end
 
   defp parent_mod, do: Module.concat(["FsmT#{System.unique_integer([:positive])}"])
+
+  defp fsm_warn_module(path) do
+    segments =
+      path
+      |> Path.relative_to("examples")
+      |> Path.rootname()
+      |> String.split("/")
+      |> Enum.map(fn segment ->
+        segment
+        |> String.replace(~r/[^A-Za-z0-9]/, "_")
+        |> Macro.camelize()
+      end)
+
+    Module.concat(["FsmWarn" | segments])
+  end
+
+  defp fsm_warn_reason(refused, path) do
+    case List.keyfind(refused, path, 0) do
+      {_, reason} -> reason
+      nil -> "no result"
+    end
+  end
+
+  defp fsm_warn_mix do
+    """
+    defmodule FsmWarnProject.MixProject do
+      use Mix.Project
+
+      def project do
+        [app: :fsm_warn, version: "0.0.1", elixir: "~> 1.15"]
+      end
+
+      def application, do: []
+    end
+    """
+  end
 
   defp compile_fsm!(src) do
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)

@@ -31,15 +31,7 @@ defmodule Muro.FamilyOnceTest do
 
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
 
-    unexpected =
-      diags
-      |> Enum.filter(&(match?(%{severity: :warning}, &1) or match?({:warning, _}, &1)))
-      |> Enum.reject(fn diag ->
-        text = warning_text(diag)
-        text =~ "landed/" or text =~ "stepped/"
-      end)
-
-    assert unexpected == [], inspect(unexpected, limit: 20)
+    assert unexpected_warnings(diags) == []
     disp = Module.concat(parent, Rollout)
     assert disp in Enum.map(mods, &elem(&1, 0))
     %{disp: disp}
@@ -754,15 +746,6 @@ defmodule Muro.FamilyOnceTest do
   end
 
   defp unexpected_warnings(diags) do
-    diags
-    |> Enum.filter(&(match?(%{severity: :warning}, &1) or match?({:warning, _}, &1)))
-    |> Enum.reject(fn diag ->
-      text = warning_text(diag)
-      text =~ "landed/" or text =~ "stepped/"
-    end)
+    Enum.filter(diags, &(match?(%{severity: :warning}, &1) or match?({:warning, _}, &1)))
   end
-
-  defp warning_text(%{message: message}), do: to_string(message)
-  defp warning_text({:warning, message}), do: to_string(message)
-  defp warning_text(other), do: inspect(other)
 end

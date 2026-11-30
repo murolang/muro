@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.65
+## 0.22.66
 
 A book data type whose name is an alias the JavaScript declaration file exports is spelled with `_k`, the same way `string` and `Nat` are. The reserved set is scanned from the `export type` lines of the run prelude, the host block, the stepper block, and the repr block, so a new alias is reserved with them. The image alias stays. The book type is the `_k` spelling.
 
@@ -9,11 +9,25 @@ The browser smoke test accepts `/usr/bin/chromium`, then `chromium`, `chromium-b
 ### Tests
 
 - `test/muro_emit_js_host_test.exs`: a book declares every host, stepper, and repr alias, plus a cross, a stepper, and a `repr`. Each book type is `*_k` and each image alias is one `export type`. Every `export type` in that file is reserved, a `_k` book type, or `Bool`. The probe returns `nil` when every candidate is missing. It returns `chromium-browser` when that is the only name on `PATH`, and a `PATH` chrome. It returns the macOS `Google Chrome.app` or `Chromium.app` path when that file is the first one present. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.66.
 
 ### Manual
 
 - Emit and llms.txt: every declaration alias is reserved. The JavaScript backend note says the same, and it also says the browser probe includes the macOS Chrome and Chromium bundles. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
+
+### Package
+
+- Version 0.22.66.
+
+## 0.22.65
+
+`--backend fsm` no longer emits a private catch-all on `landed` or `stepped`. `muro_fsm_step` and `muro_fsm_down` return `{:ok, _}` or `{:error, _}`, so that clause was unused, and Elixir 1.18 and 1.20 report it under `--warnings-as-errors`. A file written by `--backend fsm`, or by a `kind: :fsm` entry, compiles with that gate. `finish` still returns the error those calls return. A send, a recv, and down are those calls. Any other step is `{:error, {:step, other}}`.
+
+### Tests
+
+- `test/muro_emit_fsm_test.exs`: every example that emits a state machine, including each family dispatcher, compiles with `--warnings-as-errors`.
+- `test/fixtures/fsm-unmarked/keyed-publish.fsm.ex.golden`: the unused clauses are gone.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.65.
 
 ### Package
 

@@ -1053,7 +1053,6 @@ defmodule :Golden do
     end
 
     defp landed({:error, reason}), do: {:error, reason}
-    defp landed(other), do: {:error, {:session, other}}
   end
 
   defmodule ServerWait do
@@ -1151,7 +1150,6 @@ defmodule :Golden do
     end
 
     defp landed({:error, reason}), do: {:error, reason}
-    defp landed(other), do: {:error, {:session, other}}
   end
 
   defmodule Rollout do
@@ -1751,7 +1749,6 @@ defmodule :Golden do
     end
 
     defp landed(_key, {:error, reason}), do: {:error, reason}
-    defp landed(_key, other), do: {:error, {:session, other}}
 
     def check_trace(trace) when is_list(trace), do: walk(new(), %{}, trace, 0)
     def check_trace(other), do: {:error, {:trace, other}}
@@ -2321,7 +2318,6 @@ defmodule :Golden do
 
     defp stepped({:ok, next}), do: {:ok, next}
     defp stepped({:error, reason}), do: {:error, reason}
-    defp stepped(other), do: {:error, {:session, other}}
 
     defp at_done?({session, state}), do: :Golden.muro_fsm_done?(session, state)
 
