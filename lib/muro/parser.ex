@@ -2055,9 +2055,14 @@ defmodule Muro.Parser do
     end
   end
 
+  # Same tightness as `not`: an atom, `not`, or a parenthesised
+  # proposition. `always P and Q` is `(always P) and Q`, and
+  # `always P implies Q` is `(always P) implies Q`.
+  # `always (P and Q)` is the wide form. The formula `always` above
+  # still takes a whole proposition.
   defp parse_nested_always(s) do
     with {:ok, rest} <- kw(s, "always"),
-         {:ok, p, rest} <- parse_prop(skip(rest)) do
+         {:ok, p, rest} <- parse_not_prop(skip(rest)) do
       {:ok, {:always, p}, rest}
     end
   end

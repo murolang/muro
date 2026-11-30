@@ -392,6 +392,45 @@ defmodule Muro.ChoreoFamilyTest do
                "undo-after: (done k (front -> release : deployed)) leads_to (done k (release -> worker : undo)) fails in rollout after #{keep}; then forever: the key has finished: end"
     end
 
+    test "a nested always is read from that state forward" do
+      stays =
+        @plain <>
+          """
+          temporal stays : rollout :=
+            forall (k : key). always ((done k (release -> front : deploy)) implies (always (done k (release -> front : deploy))))
+          """
+
+      assert check(stays) == :ok
+
+      assert "temporal stays: holds in 5 reachable states, 5 transitions" in Check.temporal_lines()
+
+      early =
+        @plain <>
+          """
+          temporal early : rollout :=
+            forall (k : key). eventually (always (not (done k (release -> front : deploy))))
+          """
+
+      assert {:error, msg} = check(early)
+
+      assert msg =~
+               "early: eventually (always (not done k (release -> front : deploy))) fails in rollout after " <>
+                 "release -> front : deploy, front -> release : deployed, release -> worker : deploy, " <>
+                 "worker -> release : deployed; then forever: the key has finished: end"
+
+      wide =
+        @plain <>
+          """
+          temporal wide : rollout :=
+            forall (k : key). always (always (opened k init))
+          """
+
+      assert {:error, msg} = check(wide)
+
+      assert msg =~
+               "wide: a formula over a choreography family names done <key> (<interaction>)"
+    end
+
     test "an always false fails at the start" do
       src = @plain <> "\ntemporal f : rollout :=\n  forall (k : key). always false\n"
       assert {:error, msg} = check(src)

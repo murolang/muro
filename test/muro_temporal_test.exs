@@ -646,6 +646,27 @@ defmodule Muro.TemporalTest do
     assert line =~ ~r/^temporal worker-stays: holds in \d+ reachable states, \d+ transitions$/
   end
 
+  test "always binds like not" do
+    tight_and = "temporal t : wire := always (always true and false)\n"
+    wide_and = "temporal t : wire := always (always (true and false))\n"
+    paren_and = "temporal t : wire := always ((always true) and false)\n"
+    assert formula_of(tight_and) == {:always, {:and, {:always, true}, false}}
+    assert formula_of(tight_and) == formula_of(paren_and)
+    assert formula_of(wide_and) == {:always, {:always, {:and, true, false}}}
+    refute formula_of(tight_and) == formula_of(wide_and)
+
+    tight_imp = "temporal t : wire := always (always true implies false)\n"
+    wide_imp = "temporal t : wire := always (always (true implies false))\n"
+    paren_imp = "temporal t : wire := always ((always true) implies false)\n"
+    assert formula_of(tight_imp) == {:always, {:imp, {:always, true}, false}}
+    assert formula_of(tight_imp) == formula_of(paren_imp)
+    assert formula_of(wide_imp) == {:always, {:always, {:imp, true, false}}}
+    refute formula_of(tight_imp) == formula_of(wide_imp)
+
+    assert formula_of("temporal t : wire := always (always not true)\n") ==
+             {:always, {:always, {:not, true}}}
+  end
+
   defp stay_book(consequent) do
     """
     data Step : Type where
