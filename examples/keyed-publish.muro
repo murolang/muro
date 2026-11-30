@@ -1,0 +1,31 @@
+-- A rollout that publishes once the key set is closed and every key
+-- has drained. publish is not a constructor. It opens when the host
+-- closes the set, including an empty set, and only then. cleanup on a
+-- key stays held until that one publish has resolved. A key is a member
+-- once it has arrived and has not been dropped. After the close, a new
+-- key is refused. There is no reopen.
+
+data Step : Type where
+  drained : Step
+  cleanup : Step
+
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+
+meet deploy : server with task buffer 1
+
+family rollout : deploy per key of Step may revert
+  drained never held
+  cleanup held until publish resolved
+  publish once, held until drained resolved for every key
+
+temporal publish-after-drain : rollout :=
+  forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))

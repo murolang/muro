@@ -2,8 +2,8 @@
 # The run backends omit it. `--backend fsm` and `--backend go` emit a
 # dispatcher. This digest still excludes the family books: one hash
 # covers every backend, and the other backends skip those files.
-# keyed-slots.muro, keyed-commands.muro, keyed-release.muro, and
-# keyed-rollback.muro are the family books. The C image of a session
+# keyed-slots.muro, keyed-commands.muro, keyed-release.muro,
+# keyed-rollback.muro, and keyed-publish.muro are the family books. The C image of a session
 # includes the step.
 #
 # What is compared
@@ -39,7 +39,8 @@ defmodule Muro.EmitExamples do
     "keyed-slots.muro",
     "keyed-commands.muro",
     "keyed-release.muro",
-    "keyed-rollback.muro"
+    "keyed-rollback.muro",
+    "keyed-publish.muro"
   ]
 
   def lines(root \\ "examples") do

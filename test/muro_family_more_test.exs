@@ -47,7 +47,7 @@ defmodule Muro.FamilyMoreTest do
     assert {:error, msg} = check(src)
 
     assert msg =~
-             "bad: a family formula names opened, held, resolved, earlier_resolved, or some_resolved"
+             "bad: a family formula names opened, held, resolved, earlier_resolved, some_resolved, or member"
 
     refute msg =~ "holds in"
 
@@ -80,7 +80,7 @@ defmodule Muro.FamilyMoreTest do
              """)
 
     assert msg =~
-             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, or held until <kind> resolved"
+             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, or <name> once, held until <kind> resolved for every key"
 
     assert {:error, msg} =
              Parser.parse("""

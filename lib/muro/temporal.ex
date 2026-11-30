@@ -756,6 +756,15 @@ defmodule Muro.Temporal do
   defp resolve_prop(_book, _g, {:some_resolved, _, _}),
     do: {:error, "some_resolved names an instance of a family"}
 
+  defp resolve_prop(_book, _g, {:opened_once, _}),
+    do: {:error, "opened names an instance of a family"}
+
+  defp resolve_prop(_book, _g, {:resolved_once, _}),
+    do: {:error, "resolved names an instance of a family"}
+
+  defp resolve_prop(_book, _g, {:member, _}),
+    do: {:error, "member names a key of a family"}
+
   defp resolve_prop(_book, _g, _other), do: {:error, "nested temporal operator"}
 
   defp role_side(_book, g, name) when name == g.name_l, do: {:ok, :l}

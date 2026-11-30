@@ -5,8 +5,10 @@ defmodule Muro.Emit.FamilyOutline do
   `json/1` is one object. `families` is the families in book order.
   A meeting family names its kind and that kind's constructors, in
   declaration order, and one rule per constructor. A rule is `never`,
-  `earlier`, `any`, or `named`. `while` and `until` are the kinds that
-  rule names, each once, while then until. A choreography family has
+  `earlier`, `any`, `named`, or `once`. `while` and `until` are the kinds that
+  rule names, each once, while then until. An `once` rule has an empty
+  `while`, one `until` kind, and `node` `"once"`. A family without that
+  step has no `node` field. A choreography family has
   `range` `"choreography"`, `kind` null, and empty `constructors` and
   `rules`. `subject` is the meeting or the choreography. `marks` is
   `redeliver` and `revert`. `contracts` are the entries declared on
@@ -22,8 +24,9 @@ defmodule Muro.Emit.FamilyOutline do
 
   `mermaid/1` is one diagram per family. A meeting family is
   `flowchart LR`: a bare node for a constructor no edge touches, in
-  constructor order, then one edge per named `while` and `until`, in
-  the order the rule was written. The edge runs from the named
+  constructor order, a stadium node for each `for every key` step, then
+  one edge per named `while` and `until`, in the order the rule was
+  written. The edge runs from the named
   constructor to the held constructor. The label is `while` or
   `until`. `never`, `earlier`, and `any` are not edges. A choreography
   family is a `sequenceDiagram`: participants in role order, then each
@@ -127,6 +130,17 @@ defmodule Muro.Emit.FamilyOutline do
     rule_obj(ctor, "named", while, until)
   end
 
+  defp rule_json(%{ctor: ctor, hold: {:once, %{until: until}}}) do
+    {:obj,
+     [
+       {"constructor", ctor},
+       {"hold", "once"},
+       {"while", []},
+       {"until", [until]},
+       {"node", "once"}
+     ]}
+  end
+
   defp rule_obj(ctor, hold, while, until) do
     {:obj,
      [
@@ -228,7 +242,19 @@ defmodule Muro.Emit.FamilyOutline do
         "  #{quote_id(from)} -- #{mode} --> #{quote_id(to)}"
       end)
 
-    Enum.join(["flowchart LR" | nodes ++ lines], "\n")
+    Enum.join(["flowchart LR" | nodes ++ once_nodes(family) ++ lines], "\n")
+  end
+
+  # A family with no `for every key` step contributes no line, so the
+  # diagram of every other family stays the text it already was.
+  defp once_nodes(%{rules: rules}) do
+    Enum.flat_map(rules, fn
+      %{ctor: name, hold: {:once, _}} ->
+        ["  #{quote_id(name)}([#{json_string(name)}])"]
+
+      _ ->
+        []
+    end)
   end
 
   defp edges(%{rules: rules}) do
@@ -251,6 +277,9 @@ defmodule Muro.Emit.FamilyOutline do
           end
         end)
         |> elem(0)
+
+      %{ctor: ctor, hold: {:once, %{until: until}}} ->
+        [{until, "until", ctor}]
 
       _ ->
         []

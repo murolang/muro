@@ -132,6 +132,31 @@ defmodule Muro.Family.Step do
   def empty, do: %{next: 0, tick: 0, rows: [], departed: %{}, floor: -1}
 
   @doc """
+  The step state of a family that has `for every key` steps.
+
+  `once` is those steps in source order, each `%{name: name, until: kind}`.
+  Their ids are `0`, `1`, … and `next` starts after them. The key set is
+  open. Closing an empty set opens every such step. There is no reopen.
+  """
+  def boot(once) when is_list(once) do
+    {map, n} =
+      Enum.reduce(once, {%{}, 0}, fn step, {acc, i} ->
+        {Map.put(acc, i, %{name: step.name, until: step.until, phase: :held}), i + 1}
+      end)
+
+    %{
+      next: n,
+      tick: 0,
+      rows: [],
+      departed: %{},
+      floor: -1,
+      closed: false,
+      members: %{},
+      once: map
+    }
+  end
+
+  @doc """
   `holdOf` read from a family's rules. An unknown kind is the
   dispatcher's `{:kind, kind}`.
   """
@@ -189,8 +214,14 @@ defmodule Muro.Family.Step do
   with no fact in that argument stays held.
   """
   def decide(rows, key, index, kind, rules, facts) when is_map(facts) do
+    decide(rows, key, index, kind, rules, facts, %{})
+  end
+
+  @doc false
+  def decide(rows, key, index, kind, rules, facts, state)
+      when is_map(facts) and is_map(state) do
     {:ok, hold} = hold_of(rules, kind)
-    assign(hold, rows, key, index, facts)
+    assign(hold, rows, key, index, facts, state)
   end
 
   @doc "Agda `onKey`."
@@ -219,27 +250,33 @@ defmodule Muro.Family.Step do
           {:error, {:departed, key, index}}
 
         true ->
-          phase = decide(state.rows, key, index, kind, rules, kind_facts(state, key))
-          id = state.next
+          case admit(state, key, rules) do
+            {:error, _} = err ->
+              err
 
-          row = %{
-            key: key,
-            index: index,
-            id: id,
-            born: state.tick,
-            opened_at: state.tick,
-            kind: kind,
-            phase: phase
-          }
+            {:ok, state} ->
+              phase = decide(state.rows, key, index, kind, rules, kind_facts(state, key), state)
+              id = state.next
 
-          state = %{
-            state
-            | next: id + 1,
-              tick: state.tick + 1,
-              rows: [row | state.rows]
-          }
+              row = %{
+                key: key,
+                index: index,
+                id: id,
+                born: state.tick,
+                opened_at: state.tick,
+                kind: kind,
+                phase: phase
+              }
 
-          {:ok, phase, id, state}
+              state = %{
+                state
+                | next: id + 1,
+                  tick: state.tick + 1,
+                  rows: [row | state.rows]
+              }
+
+              {:ok, phase, id, state}
+          end
       end
     end
   end
@@ -340,9 +377,21 @@ defmodule Muro.Family.Step do
 
   The floor stays. When `:kinds` is a map, that key's facts are deleted
   with the departed record. A state with no `:kinds` field does not grow
-  one. After this call a new `until` row of the key waits again.
+  one. After this call a new `until` row of the key waits again. Once a
+  `for every key` step is open or resolved, the call is `{:ok, state}`
+  and does not read the rows.
   """
   def drop_key(state, key) when is_map(state) do
+    if once_frozen?(state) do
+      {:ok, state}
+    else
+      drop_key_open(state, key)
+    end
+  end
+
+  def drop_key(state, _key), do: {:error, {:state, state}}
+
+  defp drop_key_open(state, key) do
     with {:ok, _floor} <- take_floor(state),
          rows when is_list(rows) <- Map.get(state, :rows) do
       if live_key?(rows, key) do
@@ -350,7 +399,12 @@ defmodule Muro.Family.Step do
       else
         with {:ok, state} <- clear_key(state, key),
              {:ok, state} <- drop_withdrawn_key(state, key) do
-          {:ok, drop_resolved_key(state, key)}
+          state = state |> drop_resolved_key(key) |> drop_member(key)
+
+          case open_ready(state) do
+            {:ok, more, state} -> {:ok, more, state}
+            {:ok, state} -> {:ok, state}
+          end
         end
       end
     else
@@ -359,7 +413,32 @@ defmodule Muro.Family.Step do
     end
   end
 
-  def drop_key(state, _key), do: {:error, {:state, state}}
+  @doc """
+  Close the key set of a family that has a `for every key` step.
+
+  A family without one is `{:error, {:unmarked, :once}}` and the state
+  is not read. A second close returns the same state. A new key after
+  this call is `{:error, {:closed, key}}` from `arrive/5`. A key that
+  is already a member may still arrive. When every member has resolved
+  the named kind, or the set is empty, each held once step opens and
+  the result is `{:ok, released, state}`. Otherwise it is `{:ok, state}`.
+  There is no reopen.
+  """
+  def close_keys(state, rules) do
+    cond do
+      not is_map(rules) or not once?(rules) ->
+        {:error, {:unmarked, :once}}
+
+      not is_map(state) or not once_state?(state) ->
+        {:error, {:state, state}}
+
+      state.closed ->
+        {:ok, state}
+
+      true ->
+        open_ready(%{state | closed: true})
+    end
+  end
 
   @doc """
   Agda `resolveTo` and `resolveMode`. An opened row leaves. `openAll`
@@ -369,22 +448,30 @@ defmodule Muro.Family.Step do
   """
   def resolve(state, id, rules) do
     with {:ok, _floor} <- take_floor(state) do
-      case find(state.rows, id) do
-        nil ->
-          {:error, {:unknown, id}}
-
-        %{phase: :held} ->
-          {:error, {:held, id}}
-
-        %{phase: :resolved} ->
-          {:error, {:resolved, id}}
-
-        %{phase: :open, key: key} ->
-          release(state, id, key, rules, true)
-
-        _ ->
-          {:error, {:state, state}}
+      if once_id?(state, id) do
+        resolve_once(state, id, rules)
+      else
+        resolve_row(state, id, rules)
       end
+    end
+  end
+
+  defp resolve_row(state, id, rules) do
+    case find(state.rows, id) do
+      nil ->
+        {:error, {:unknown, id}}
+
+      %{phase: :held} ->
+        {:error, {:held, id}}
+
+      %{phase: :resolved} ->
+        {:error, {:resolved, id}}
+
+      %{phase: :open, key: key} ->
+        release(state, id, key, rules, true)
+
+      _ ->
+        {:error, {:state, state}}
     end
   end
 
@@ -436,21 +523,10 @@ defmodule Muro.Family.Step do
   def waiting_on(state, id, rules) when is_map(state) and is_map(rules) do
     with {:ok, _floor} <- take_floor(state),
          rows when is_list(rows) <- Map.get(state, :rows) do
-      case safe_find(rows, id) do
-        nil ->
-          {:error, {:unknown, id}}
-
-        %{phase: :open} ->
-          {:error, {:opened, id}}
-
-        %{phase: :resolved} ->
-          {:error, {:unknown, id}}
-
-        %{phase: :held} = row ->
-          explain_held(state, rows, row, rules)
-
-        _ ->
-          {:error, {:state, state}}
+      if once_id?(state, id) do
+        waiting_once(state, id)
+      else
+        waiting_row(state, id, rules, rows)
       end
     else
       {:error, reason} -> {:error, reason}
@@ -459,6 +535,25 @@ defmodule Muro.Family.Step do
   end
 
   def waiting_on(state, _id, _rules), do: {:error, {:state, state}}
+
+  defp waiting_row(state, id, rules, rows) do
+    case safe_find(rows, id) do
+      nil ->
+        {:error, {:unknown, id}}
+
+      %{phase: :open} ->
+        {:error, {:opened, id}}
+
+      %{phase: :resolved} ->
+        {:error, {:unknown, id}}
+
+      %{phase: :held} = row ->
+        explain_held(state, rows, row, rules)
+
+      _ ->
+        {:error, {:state, state}}
+    end
+  end
 
   @doc """
   Every retained row, in creation order.
@@ -480,8 +575,9 @@ defmodule Muro.Family.Step do
          rows when is_list(rows) <- Map.get(state, :rows),
          :ok <- kinds_shape(state),
          {:ok, live} <- snapshot_live(state, rows, rules),
-         {:ok, gone} <- snapshot_gone(state, live) do
-      Enum.sort_by(live ++ gone, & &1.id)
+         {:ok, gone} <- snapshot_gone(state, live),
+         {:ok, once_rows} <- snapshot_once(state) do
+      Enum.sort_by(once_rows ++ live ++ gone, & &1.id)
     else
       _ -> {:error, {:state, state}}
     end
@@ -903,6 +999,15 @@ defmodule Muro.Family.Step do
   defp family_act(state, {:drop, key}, _rules) do
     case drop_key(state, key) do
       {:ok, state} -> {:ok, state}
+      {:ok, _released, state} -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp family_act(state, {:close_keys}, rules) do
+    case close_keys(state, rules) do
+      {:ok, state} -> {:ok, state}
+      {:ok, _released, state} -> {:ok, state}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -914,12 +1019,16 @@ defmodule Muro.Family.Step do
     end
   end
 
-  defp assign(:never, _rows, _key, _index, _facts), do: :open
-  defp assign(:earlier, rows, key, index, _facts), do: phase_of(blocked?(rows, key, index))
-  defp assign(:any, rows, key, index, _facts), do: phase_of(any_blocked?(rows, key, index))
+  defp assign(:never, _rows, _key, _index, _facts, _state), do: :open
 
-  defp assign({:named, spec}, rows, key, _index, facts) do
-    phase_of(named_blocked?(spec, rows, key, facts))
+  defp assign(:earlier, rows, key, index, _facts, _state),
+    do: phase_of(blocked?(rows, key, index))
+
+  defp assign(:any, rows, key, index, _facts, _state),
+    do: phase_of(any_blocked?(rows, key, index))
+
+  defp assign({:named, spec}, rows, key, _index, facts, state) do
+    phase_of(named_blocked?(spec, rows, key, facts, state))
   end
 
   defp phase_of(true), do: :held
@@ -974,7 +1083,7 @@ defmodule Muro.Family.Step do
 
     state = if record?, do: note_resolved(state, key, row.kind, rules), else: state
     facts = kind_facts(state, key)
-    {rows, released} = open_all(key, base, state.tick, rules, facts)
+    {rows, released} = open_all(key, base, state.tick, rules, facts, state)
     state = %{state | tick: state.tick + 1, rows: rows}
 
     state =
@@ -985,7 +1094,10 @@ defmodule Muro.Family.Step do
         state
       end
 
-    {:ok, released, state}
+    case open_ready(state) do
+      {:ok, more, state} -> {:ok, released ++ more, state}
+      {:ok, state} -> {:ok, released, state}
+    end
   end
 
   defp revert?(rules), do: Map.get(rules, {:mark, :revert}) == true
@@ -1009,11 +1121,14 @@ defmodule Muro.Family.Step do
             :bad ->
               {:error, {:state, state}}
 
-            [] ->
-              do_revert(state, row)
+            ids when is_list(ids) ->
+              locks = once_lock_ids(state, row.kind) ++ ids
 
-            ids ->
-              {:error, {:held_by, ids}}
+              if locks == [] do
+                do_revert(state, row)
+              else
+                {:error, {:held_by, locks}}
+              end
           end
 
         _ ->
@@ -1351,12 +1466,12 @@ defmodule Muro.Family.Step do
   # `anyClause` is an unblocked held `any` row, and only when no
   # `earlier` row opens and no smaller `any` row is free. The list
   # `blocked` reads is the list after the removal.
-  defp candidate?(key, all, row, rules, facts) do
+  defp candidate?(key, all, row, rules, facts, state) do
     row.key == key and row.phase == :held and
       cond do
         signal?(rules, row) -> not blocked?(all, row.key, row.index)
         any?(rules, row) -> not any_blocked?(all, row.key, row.index)
-        named?(rules, row) -> not named_blocked?(named_spec(rules, row), all, key, facts)
+        named?(rules, row) -> not named_blocked?(named_spec(rules, row), all, key, facts, state)
         true -> false
       end
   end
@@ -1376,8 +1491,10 @@ defmodule Muro.Family.Step do
   end
 
   # Agda `openAll` / `stamp`. Released tuples follow `{index, id}`.
-  defp open_all(key, all, tick, rules, facts) do
-    chosen = all |> Enum.filter(&candidate?(key, all, &1, rules, facts)) |> one_of_any(rules)
+  defp open_all(key, all, tick, rules, facts, state) do
+    chosen =
+      all |> Enum.filter(&candidate?(key, all, &1, rules, facts, state)) |> one_of_any(rules)
+
     chosen_ids = MapSet.new(chosen, & &1.id)
 
     rows =
@@ -1462,7 +1579,8 @@ defmodule Muro.Family.Step do
               named_spec(rules, row),
               state.rows,
               row.key,
-              kind_facts(state, row.key)
+              kind_facts(state, row.key),
+              state
             )
         end
     end)
@@ -1479,12 +1597,12 @@ defmodule Muro.Family.Step do
 
   defp until_ok?(state, opened, %{until: until}) do
     facts = kind_facts(state, opened.key)
-    Enum.all?(until, &Map.has_key?(facts, &1))
+    Enum.all?(until, &until_met?(state, facts, &1))
   end
 
-  defp named_blocked?(%{while: while, until: until}, rows, key, facts) do
+  defp named_blocked?(%{while: while, until: until}, rows, key, facts, state) do
     Enum.any?(while, &kind_live?(rows, key, &1)) or
-      Enum.any?(until, &(not Map.has_key?(facts, &1)))
+      Enum.any?(until, &(not until_met?(state, facts, &1)))
   end
 
   defp kind_live?(rows, key, kind) do
@@ -1523,6 +1641,7 @@ defmodule Muro.Family.Step do
   defp records_kind?(rules, kind) do
     Enum.any?(rules, fn
       {_ctor, {:named, %{until: until}}} -> kind in until
+      {_ctor, {:once, %{until: ^kind}}} -> true
       _ -> false
     end)
   end
@@ -1570,6 +1689,46 @@ defmodule Muro.Family.Step do
   defp snapshot_map(row) do
     %{id: row.id, key: row.key, kind: row.kind, index: row.index, phase: row.phase}
   end
+
+  # A family without `for every key` has no `:once` field. One that does
+  # keeps each step for the life of the machine, including after it resolves.
+  defp snapshot_once(state) do
+    case Map.get(state, :once) do
+      nil ->
+        {:ok, []}
+
+      once when is_map(once) ->
+        Enum.reduce_while(Enum.sort(Map.keys(once)), {:ok, []}, fn id, {:ok, acc} ->
+          case snapshot_once_row(state, id, Map.get(once, id)) do
+            {:ok, row} -> {:cont, {:ok, [row | acc]}}
+            :bad -> {:halt, :bad}
+          end
+        end)
+        |> case do
+          {:ok, acc} -> {:ok, acc}
+          :bad -> {:error, {:state, state}}
+        end
+
+      _ ->
+        {:error, {:state, state}}
+    end
+  end
+
+  defp snapshot_once_row(state, id, %{name: name, phase: phase})
+       when is_integer(id) and id >= 0 and is_atom(name) and phase in [:held, :open, :resolved] do
+    row = %{id: id, key: :once, kind: name, index: 0, phase: phase}
+
+    if phase == :held do
+      case waiting_once(state, id) do
+        {:ok, why} when is_map(why) -> {:ok, Map.put(row, :waiting_on, why)}
+        _ -> :bad
+      end
+    else
+      {:ok, row}
+    end
+  end
+
+  defp snapshot_once_row(_state, _id, _step), do: :bad
 
   defp snapshot_row?(row, phases) do
     case row do
@@ -1817,7 +1976,7 @@ defmodule Muro.Family.Step do
       {:ok, facts} ->
         {kinds, pairs} =
           Enum.reduce(until, {kinds, pairs}, fn kind, {kinds, pairs} ->
-            if Map.has_key?(facts, kind) or kind in kinds do
+            if until_met?(state, facts, kind) or kind in kinds do
               {kinds, pairs}
             else
               {kinds ++ [kind], pairs ++ live_pairs(rows, kind)}
@@ -1876,5 +2035,193 @@ defmodule Muro.Family.Step do
             earlier.born <= opened.opened_at
         end)
     end)
+  end
+
+  defp once?(rules) when is_map(rules) do
+    Enum.any?(rules, fn
+      {_k, {:once, _}} -> true
+      _ -> false
+    end)
+  end
+
+  defp once?(_rules), do: false
+
+  defp once_state?(%{once: once, closed: closed, members: members})
+       when is_map(once) and is_boolean(closed) and is_map(members),
+       do: true
+
+  defp once_state?(_state), do: false
+
+  defp once_frozen?(%{once: once}) when is_map(once) do
+    Enum.any?(once, fn
+      {_id, %{phase: phase}} -> phase in [:open, :resolved]
+      _ -> false
+    end)
+  end
+
+  defp once_frozen?(_state), do: false
+
+  defp once_id?(%{once: once}, id) when is_map(once), do: Map.has_key?(once, id)
+  defp once_id?(_state, _id), do: false
+
+  # A family with no once rule does not read the key set. A known member
+  # may arrive after the set is closed. A new key may not.
+  defp admit(state, key, rules) do
+    if not once?(rules) do
+      {:ok, state}
+    else
+      cond do
+        not once_state?(state) ->
+          {:error, {:state, state}}
+
+        Map.has_key?(state.members, key) ->
+          {:ok, state}
+
+        state.closed ->
+          {:error, {:closed, key}}
+
+        true ->
+          {:ok, %{state | members: Map.put(state.members, key, true)}}
+      end
+    end
+  end
+
+  defp drop_member(%{members: members} = state, key) when is_map(members) do
+    %{state | members: Map.delete(members, key)}
+  end
+
+  defp drop_member(state, _key), do: state
+
+  # Open every held once step whose member set is closed and done.
+  # A state with no once fields is returned as it is. There is no reopen.
+  defp open_ready(state) do
+    if not once_state?(state) do
+      {:ok, state}
+    else
+      ready =
+        state.once
+        |> Enum.filter(fn {_id, step} ->
+          match?(%{phase: :held}, step) and state.closed and members_ready?(state, step.until)
+        end)
+        |> Enum.sort_by(fn {id, _step} -> id end)
+
+      case ready do
+        [] ->
+          {:ok, state}
+
+        _ ->
+          once =
+            Enum.reduce(ready, state.once, fn {id, step}, acc ->
+              Map.put(acc, id, %{step | phase: :open})
+            end)
+
+          released = Enum.map(ready, fn {id, step} -> {id, :once, step.name} end)
+          {:ok, released, %{state | once: once, tick: state.tick + 1}}
+      end
+    end
+  end
+
+  defp members_ready?(state, kind) do
+    Enum.all?(state.members, fn {key, _} -> member_done?(state, key, kind) end)
+  end
+
+  defp member_done?(state, key, kind) do
+    Map.has_key?(kind_facts(state, key), kind) or
+      Enum.any?(state.rows, fn row ->
+        row.key == key and row.kind == kind and row.phase == :resolved
+      end)
+  end
+
+  defp resolve_once(state, id, rules) do
+    case Map.get(state.once, id) do
+      %{phase: :held} ->
+        {:error, {:held, id}}
+
+      %{phase: :resolved} ->
+        {:error, {:resolved, id}}
+
+      %{phase: :open} = step ->
+        once = Map.put(state.once, id, %{step | phase: :resolved})
+        release_ready_rows(%{state | once: once}, rules)
+
+      _ ->
+        {:error, {:state, state}}
+    end
+  end
+
+  # Rows held on the once step open in this same call. The once step
+  # itself is already resolved and is not in the released list.
+  defp release_ready_rows(state, rules) do
+    keys = state.rows |> Enum.map(& &1.key) |> Enum.uniq() |> Enum.sort()
+    tick = state.tick
+
+    {rows, released} =
+      Enum.reduce(keys, {state.rows, []}, fn key, {rows, acc} ->
+        view = %{state | rows: rows}
+        {rows, more} = open_all(key, rows, tick, rules, kind_facts(view, key), view)
+        {rows, acc ++ more}
+      end)
+
+    {:ok, released, %{state | rows: rows, tick: tick + 1}}
+  end
+
+  defp waiting_once(state, id) do
+    case Map.get(state.once, id) do
+      %{phase: :open} ->
+        {:error, {:opened, id}}
+
+      %{phase: :resolved} ->
+        {:error, {:resolved, id}}
+
+      %{phase: :held, until: kind} ->
+        keys =
+          state.members
+          |> Enum.reject(fn {key, _} -> member_done?(state, key, kind) end)
+          |> Enum.map(fn {key, _} -> key end)
+          |> Enum.sort()
+
+        {:ok, %{closed: state.closed, keys: keys}}
+
+      _ ->
+        {:error, {:state, state}}
+    end
+  end
+
+  defp once_by_name(state, name) do
+    case Map.get(state, :once) do
+      once when is_map(once) ->
+        Enum.find_value(once, fn {_id, step} ->
+          if match?(%{name: ^name}, step), do: step
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
+  # An until name that is an once step is met only when that step has
+  # resolved. Opening it is not enough. Any other name is a kind fact.
+  defp until_met?(state, facts, name) do
+    case once_by_name(state, name) do
+      %{phase: :resolved} -> true
+      %{} -> false
+      nil -> Map.has_key?(facts, name)
+    end
+  end
+
+  defp once_lock_ids(state, kind) do
+    case Map.get(state, :once) do
+      once when is_map(once) ->
+        once
+        |> Enum.filter(fn
+          {_id, %{until: ^kind, phase: phase}} -> phase in [:open, :resolved]
+          _ -> false
+        end)
+        |> Enum.map(fn {id, _step} -> id end)
+        |> Enum.sort()
+
+      _ ->
+        []
+    end
   end
 end

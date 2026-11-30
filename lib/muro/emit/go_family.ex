@@ -67,7 +67,7 @@ defmodule Muro.Emit.Go.Family do
     else
       ctors = Enum.map(data.ctors, & &1.name)
 
-      if length(ctors) > 255 do
+      if length(ctors) > 255 or once_family?(family) do
         {:error, "go: unsupported family"}
       else
         index = Map.new(Enum.with_index(ctors))
@@ -94,6 +94,10 @@ defmodule Muro.Emit.Go.Family do
         end
       end
     end
+  end
+
+  defp once_family?(family) do
+    Enum.any?(family.rules || [], &match?(%{hold: {:once, _}}, &1))
   end
 
   @doc false

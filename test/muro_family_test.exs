@@ -318,7 +318,7 @@ defmodule Muro.FamilyTest do
              """)
 
     assert msg =~
-             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, or held until <kind> resolved"
+             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, or <name> once, held until <kind> resolved for every key"
   end
 
   # `resolved k init` is every counting init, and there may be none.

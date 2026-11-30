@@ -4384,6 +4384,7 @@ defmodule Muro.Check do
 
     case result do
       :ok -> {:note, Muro.Family.line(d)}
+      {:notes, lines} when is_list(lines) -> {:notes, [Muro.Family.line(d) | lines]}
       {:error, msg} -> {:error, "#{loc}#{name}: #{msg}"}
       {:error, at, msg} -> {:error, "#{Print.loc_prefix(at)}#{name}: #{msg}"}
     end
@@ -5716,7 +5717,9 @@ defmodule Muro.Check do
 
   defp family_slots(book, fams, meetings) do
     Enum.map(fams, fn {d, i} ->
-      {i, family_report(d, Muro.Family.check(book, d, recorded_status(meetings, d.meeting)))}
+      result = Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+      result = if result == :ok, do: Muro.Family.discharge(book, d), else: result
+      {i, family_report(d, result)}
     end)
   end
 
