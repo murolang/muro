@@ -521,12 +521,22 @@ defmodule Muro.EmitJSHostBrowserTest do
 
   @moduletag timeout: 60_000
 
+  # Resolved when this file is compiled. CI has Node and does not install
+  # Chromium. A missing browser skips this module. The Node run of the
+  # same module is in Muro.EmitJSHostTest and still runs.
   @chromium (cond do
                File.regular?("/usr/bin/chromium") -> "/usr/bin/chromium"
                path = System.find_executable("chromium") -> path
                path = System.find_executable("chromium-browser") -> path
                true -> nil
              end)
+
+  @chromium_skip if(is_nil(@chromium),
+                   do: "chromium is not installed; Node still runs the same module",
+                   else: false
+                 )
+
+  @moduletag skip: @chromium_skip
 
   @smoke """
   session ping := recv Nat (send Nat end)
@@ -538,14 +548,6 @@ defmodule Muro.EmitJSHostBrowserTest do
 
   def kept : run Nat := 0
   """
-
-  setup do
-    if is_nil(@chromium) do
-      {:skip, "chromium is not installed; Node still runs the same module"}
-    else
-      :ok
-    end
-  end
 
   test "chromium loads the module and the page supplies the host effect" do
     dir = tmp()
@@ -585,27 +587,45 @@ defmodule Muro.EmitJSHostBrowserTest do
     File.mkdir_p!(profile)
 
     {out, status} =
-      System.cmd(
-        @chromium,
-        [
-          "--headless=new",
-          "--disable-gpu",
-          "--no-first-run",
-          "--no-default-browser-check",
-          "--disable-extensions",
-          "--disable-sync",
-          "--user-data-dir=#{profile}",
-          "--allow-file-access-from-files",
-          "--virtual-time-budget=8000",
-          "--dump-dom",
-          html
-        ],
-        stderr_to_stdout: true
-      )
+      chromium!([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-sync",
+        "--user-data-dir=#{profile}",
+        "--allow-file-access-from-files",
+        "--virtual-time-budget=8000",
+        "--dump-dom",
+        html
+      ])
 
     assert status == 0, out
     assert out =~ ~r/<pre id="out">\s*7 0 true\s*<\/pre>/
     refute out =~ ~r/<pre id="out">\s*(error|pending)/
+  end
+
+  # The module attribute is nil wherever Chromium was absent at compile
+  # time, and System.cmd/3 rejects nil. This lookup runs only when the
+  # skip tag did not fire.
+  defp chromium!(args) do
+    case browser() do
+      bin when is_binary(bin) ->
+        System.cmd(bin, args, stderr_to_stdout: true)
+
+      nil ->
+        flunk("chromium is not installed")
+    end
+  end
+
+  defp browser do
+    cond do
+      File.regular?("/usr/bin/chromium") -> "/usr/bin/chromium"
+      path = System.find_executable("chromium") -> path
+      path = System.find_executable("chromium-browser") -> path
+      true -> nil
+    end
   end
 
   defp tmp do
