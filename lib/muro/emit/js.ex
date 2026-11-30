@@ -78,16 +78,13 @@ defmodule Muro.Emit.JS do
 
   @forbidden MapSet.union(@js_keywords, @host)
 
-  # TypeScript rejects these as type-alias names, and they are the aliases
-  # this file already exports. Matched against the encoding, like keywords.
-  @ts_reserved ~w(
+  # TypeScript rejects these as type-alias names. The aliases this image
+  # exports are added in `type_forbidden/0`, scanned from the declaration
+  # blocks, so a new `export type` is reserved with them.
+  @ts_keywords ~w(
     string number boolean bigint symbol any unknown never object
     undefined null void this
-    Nat Unit U8 U32 U64 I64 WordBool Opt Pair Stream Atom String
-    Bytes Slice
   ) |> MapSet.new()
-
-  @type_forbidden MapSet.union(@forbidden, @ts_reserved)
 
   # `$` inside the class is a literal dollar. The trailing `$` is the end.
   @ident ~r/^[A-Za-z_$][A-Za-z0-9_$]*$/
@@ -2010,7 +2007,26 @@ defmodule Muro.Emit.JS do
   # codes are prefix-free, so the escape is injective. A fold or a
   # `_k` that lands on another source name is refused by `clash_book/1`.
   defp spell(name), do: spell_with(name, @forbidden)
-  defp type_spell(name), do: spell_with(name, @type_forbidden)
+  defp type_spell(name), do: spell_with(name, type_forbidden())
+
+  @doc false
+  # TypeScript's reserved names, the JavaScript keywords, and every
+  # `export type` alias the image can write. A book type of one of these
+  # names is spelled with `_k`.
+  def reserved_type_names, do: type_forbidden()
+
+  defp type_forbidden do
+    MapSet.union(@forbidden, MapSet.union(@ts_keywords, image_aliases()))
+  end
+
+  defp image_aliases do
+    MapSet.new(
+      Name.type_alias_names(dts_prelude()) ++
+        Host.exported_type_names() ++
+        Session.exported_type_names() ++
+        Repr.exported_type_names()
+    )
+  end
 
   defp spell_with(name, forbidden) do
     folded = String.replace(name, "-", "_")

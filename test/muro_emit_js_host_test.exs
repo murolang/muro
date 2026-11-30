@@ -166,6 +166,142 @@ defmodule Muro.EmitJSHostTest do
     refute source =~ "cross_local_read_at_away"
   end
 
+  test "a book type that reuses an image alias is renamed, and every export is reserved" do
+    image =
+      Muro.Emit.JS.Host.exported_type_names() ++
+        Muro.Emit.JS.Session.exported_type_names() ++
+        Muro.Emit.JS.Repr.exported_type_names()
+
+    assert image != []
+
+    for name <- ~w(
+          HostBoundary HostEffects
+          SessionStep SessionType SessionExpected SessionState SessionError
+          SessionInitError SessionTraceError SessionStepper
+          ReprPath ReprReason ReprTable ReprDecode ReprEncode
+        ) do
+      assert name in image, "the image no longer exports #{name}"
+    end
+
+    decls =
+      Enum.map_join(image, "\n\n", fn name ->
+        ctor = String.downcase(name)
+
+        """
+        data #{name} : Type where
+          #{ctor} : #{name}
+        """
+      end)
+
+    dir = tmp()
+
+    File.write!(Path.join(dir, "names.muro"), """
+    #{decls}
+    data Bool : Type where
+      true : Bool
+      false : Bool
+
+    repr Bool := boolean
+
+    session ping := recv Nat end
+
+    place home := ambient
+    place away := node a
+    scheme local := fixed home
+    move cross local : away
+
+    def kept : run Nat := 0
+    """)
+
+    assert {:ok, [_mjs, dts, dmts]} = Muro.emit_js(Path.join(dir, "names.muro"))
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    reserved = Muro.Emit.JS.reserved_type_names()
+
+    for name <- image do
+      assert MapSet.member?(reserved, name), name
+      assert types =~ "export type #{name}_k =", "missing #{name}_k"
+      assert Regex.scan(~r/export type #{name}\b/, types) |> length() == 1, name
+    end
+
+    for name <- Muro.Emit.Name.type_alias_names(types) do
+      assert MapSet.member?(reserved, name) or String.ends_with?(name, "_k") or name == "Bool",
+             "export type #{name} is neither reserved nor a book type"
+    end
+
+    assert types =~ "export const ping: SessionStepper;"
+    assert types =~ "kept(): Nat;"
+  end
+
+  test "the browser probe accepts chrome and skips when no browser is installed" do
+    none = fn _ -> nil end
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, none) == nil
+
+    chrome = fn
+      "google-chrome" -> "/usr/bin/google-chrome"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, chrome) ==
+             "/usr/bin/google-chrome"
+
+    stable = fn
+      "google-chrome-stable" -> "/opt/google/chrome"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, stable) ==
+             "/opt/google/chrome"
+
+    just = fn
+      "chrome" -> "/usr/bin/chrome"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, just) == "/usr/bin/chrome"
+
+    browser = fn
+      "chromium-browser" -> "/usr/bin/chromium-browser"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, browser) ==
+             "/usr/bin/chromium-browser"
+
+    both = fn
+      "chromium" -> "/usr/bin/chromium-from-path"
+      "chrome" -> "/usr/bin/chrome"
+      _ -> nil
+    end
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn _ -> false end, both) ==
+             "/usr/bin/chromium-from-path"
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn path -> path == "/usr/bin/chromium" end, both) ==
+             "/usr/bin/chromium"
+
+    chrome_app = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    chromium_app = "/Applications/Chromium.app/Contents/MacOS/Chromium"
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn path -> path == chrome_app end, none) ==
+             chrome_app
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn path -> path == chromium_app end, none) ==
+             chromium_app
+
+    assert Muro.EmitJSHostBrowserProbe.resolve(fn path -> path == chrome_app end, just) ==
+             "/usr/bin/chrome"
+
+    assert Muro.EmitJSHostBrowserProbe.names() ==
+             ~w(chromium chromium-browser google-chrome google-chrome-stable chrome)
+
+    assert Muro.EmitJSHostBrowserProbe.apps() == [chrome_app, chromium_app]
+
+    assert Muro.EmitJSHostBrowserProbe.skip_reason() ==
+             "chromium/chrome is not installed; Node still runs the same module"
+  end
+
   test "a cross that cannot name its binding is refused, and a bare place is not" do
     assert {:ok, place, _} = Muro.Emit.JS.render([%{kind: :place}], "x")
     assert {:ok, scheme, _} = Muro.Emit.JS.render([%{kind: :scheme}], "x")
@@ -516,23 +652,45 @@ defmodule Muro.EmitJSHostTest do
   end
 end
 
+defmodule Muro.EmitJSHostBrowserProbe do
+  @moduledoc false
+
+  @names ~w(chromium chromium-browser google-chrome google-chrome-stable chrome)
+
+  @apps [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium"
+  ]
+
+  @skip "chromium/chrome is not installed; Node still runs the same module"
+
+  def names, do: @names
+  def apps, do: @apps
+  def skip_reason, do: @skip
+
+  def resolve(regular? \\ &File.regular?/1, find \\ &System.find_executable/1)
+      when is_function(regular?, 1) and is_function(find, 1) do
+    cond do
+      regular?.("/usr/bin/chromium") -> "/usr/bin/chromium"
+      path = Enum.find_value(@names, find) -> path
+      path = Enum.find(@apps, regular?) -> path
+      true -> nil
+    end
+  end
+end
+
 defmodule Muro.EmitJSHostBrowserTest do
   use ExUnit.Case, async: false
 
   @moduletag timeout: 60_000
 
   # Resolved when this file is compiled. CI has Node and does not install
-  # Chromium. A missing browser skips this module. The Node run of the
+  # a browser. A missing browser skips this module. The Node run of the
   # same module is in Muro.EmitJSHostTest and still runs.
-  @chromium (cond do
-               File.regular?("/usr/bin/chromium") -> "/usr/bin/chromium"
-               path = System.find_executable("chromium") -> path
-               path = System.find_executable("chromium-browser") -> path
-               true -> nil
-             end)
+  @chromium Muro.EmitJSHostBrowserProbe.resolve()
 
   @chromium_skip if(is_nil(@chromium),
-                   do: "chromium is not installed; Node still runs the same module",
+                   do: Muro.EmitJSHostBrowserProbe.skip_reason(),
                    else: false
                  )
 
@@ -615,18 +773,11 @@ defmodule Muro.EmitJSHostBrowserTest do
         System.cmd(bin, args, stderr_to_stdout: true)
 
       nil ->
-        flunk("chromium is not installed")
+        flunk(Muro.EmitJSHostBrowserProbe.skip_reason())
     end
   end
 
-  defp browser do
-    cond do
-      File.regular?("/usr/bin/chromium") -> "/usr/bin/chromium"
-      path = System.find_executable("chromium") -> path
-      path = System.find_executable("chromium-browser") -> path
-      true -> nil
-    end
-  end
+  defp browser, do: Muro.EmitJSHostBrowserProbe.resolve()
 
   defp tmp do
     dir = Path.join(System.tmp_dir!(), "muro_js_browser_#{System.unique_integer([:positive])}")

@@ -1,17 +1,36 @@
 # Changelog
 
-## 0.22.66
+## 0.22.67
 
-The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.66. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
+The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.67. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
 
 ### Tests
 
 - `test/muro_doc_test.exs`: the shared paragraph is the same text in README.md, llms.txt, AGENTS.md, and `manual/index.md`. Those front pages, plus the version pins in For agents, the executable, Start, machine numbers, Go, pytest, Rust tests, and C# tests, name the `mix.exs` version. `manual/start.md` does not name 0.20.17. llms.txt links every manifest slug, including proofs. Every manifest entry has `section:`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.66.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.67.
 
 ### Manual
 
 - README, llms.txt, AGENTS.md, For agents, Start, the manual index, Proofs, Emit, Limits, and the manifest: the tour, the shared paragraph, the version pin, and the page groups.
+
+### Package
+
+- Version 0.22.67.
+
+## 0.22.66
+
+A book data type whose name is an alias the JavaScript declaration file exports is spelled with `_k`, the same way `string` and `Nat` are. The reserved set is scanned from the `export type` lines of the run prelude, the host block, the stepper block, and the repr block, so a new alias is reserved with them. The image alias stays. The book type is the `_k` spelling.
+
+The browser smoke test accepts `/usr/bin/chromium`, then `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, and `chrome` on `PATH`, then the macOS bundles `Google Chrome.app` and `Chromium.app`. When none of those is installed, the test skips with `chromium/chrome is not installed; Node still runs the same module`. The Node run of the same module still runs.
+
+### Tests
+
+- `test/muro_emit_js_host_test.exs`: a book declares every host, stepper, and repr alias, plus a cross, a stepper, and a `repr`. Each book type is `*_k` and each image alias is one `export type`. Every `export type` in that file is reserved, a `_k` book type, or `Bool`. The probe returns `nil` when every candidate is missing. It returns `chromium-browser` when that is the only name on `PATH`, and a `PATH` chrome. It returns the macOS `Google Chrome.app` or `Chromium.app` path when that file is the first one present. `/usr/bin/chromium` still wins, then `chromium` on `PATH`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.66.
+
+### Manual
+
+- Emit and llms.txt: every declaration alias is reserved. The JavaScript backend note says the same, and it also says the browser probe includes the macOS Chrome and Chromium bundles. For agents lists `js_host.ex`, `js_session.ex`, and `js_repr.ex`.
 
 ### Package
 

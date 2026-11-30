@@ -123,6 +123,8 @@ export function create(host: HostEffects): {
 };
 ```
 
+A book data type whose name is an alias this image exports is spelled with `_k`. Those aliases are the `export type` names of the run prelude, the host block, the stepper block, and the repr block. The emitter renames a book type that would collide with one of them, so each image alias is exported once.
+
 The `.d.ts` and the `.d.mts` carry that same text. A `read cross` uses the scheme the endpoint names, not the reading's name. A `read cross` whose endpoint is not in the book is refused, and nothing is written: `c:host in pong (read): unknown endpoint ping-home`. A cross with no scheme is `c:host (move): unknown scheme`. A cross with no place is `c:host (move): unknown place`. A reading with no place is `c:host in <name> (read): unknown place`.
 
 `examples/session-calls.muro` declares places and endpoints and no cross, so it emits its session steppers and does not export `create`. `examples/seated.muro` links across places. A link writes no call. The session there is not a stepper, the runs are written, and there is no `create`.
@@ -148,7 +150,7 @@ OTP, `--node`, and fsm are not this backend. A lambda is a closure, and this bac
 
 ## Out of scope
 
-- the browser DOM. The module does not read or write the DOM. A page may import the module and pass host functions to `create`. `test/muro_emit_js_host_test.exs` loads that module under Chromium headless (`--dump-dom` on a local file) and checks the text the page writes. When `chromium` is not installed, that test skips with `chromium is not installed; Node still runs the same module`. The Node run of the same module always runs, including in CI, where Node is installed and Chromium is not. This backend does not provide a DOM API.
+- the browser DOM. The module does not read or write the DOM. A page may import the module and pass host functions to `create`. `test/muro_emit_js_host_test.exs` loads that module under Chromium headless (`--dump-dom` on a local file) and checks the text the page writes. The probe accepts `/usr/bin/chromium`, then `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, and `chrome` on `PATH`, then `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and `/Applications/Chromium.app/Contents/MacOS/Chromium`. When none of those is installed, that test skips with `chromium/chrome is not installed; Node still runs the same module`. The Node run of the same module always runs, including in CI, where Node is installed and Chromium is not. This backend does not provide a DOM API.
 
 ## Differential testing
 
