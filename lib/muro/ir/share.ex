@@ -2302,6 +2302,11 @@ defmodule Muro.IR.Share do
       |> Enum.filter(fn {k, n} ->
         n >= 2 and MapSet.member?(strict, k) and ret_lay(k, ctx) != nil
       end)
+      # `counts` is a map. Past 32 keys its order follows key hashes, and
+      # a hash of an atom follows the atom table, which depends on how the
+      # VM booted (`+S`). Sorting puts equal sizes in term order, so the
+      # first of them does not depend on the VM.
+      |> Enum.sort()
       |> Enum.max_by(fn {k, _} -> size(k) end, fn -> nil end)
 
     case best do
