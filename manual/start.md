@@ -2,85 +2,149 @@
 title: Start
 slug: start
 order: 2
-summary: Install, write a .muro file, check it, emit Elixir.
+summary: Install the binary or the archive, check a file, emit JavaScript, and run it.
 ---
 
 # Start
 
-In brief: install the archive or clone the repo, write a `.muro` file against the [grammar](grammar.md), check it with Mix. Do not change Agda or the Elixir kernel unless you are changing the type theory.
+Install muro, check a file, break the program on purpose, emit JavaScript, run it, and check `examples/may-fail-free.muro`. The same steps are the tour in the repository README.
+
+Current release: 0.22.68.
 
 ## Install
 
-Elixir via [mise](https://mise.jdx.dev/).
+Three ways. Checking a book does not need `nx`, `makeup`, or `elixir_make`.
 
-The archive installs `mix muro`, `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` in any directory, with or without a `mix.exs`.
+**Binary.** A machine without Elixir. The binary carries its own Erlang runtime:
 
-Install it from Hex:
+```
+mise use -g github:murolang/muro@0.22.68
+muro check path.muro
+```
+
+If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` and install again. Commands, `muro.toml`, and `muro skills add` are in [The executable](binary.md).
+
+**Mix archive.** In any directory, with or without a `mix.exs`:
 
 ```
 mix archive.install hex muro
 ```
 
-Alternatively, build the archive from a checkout and install that file:
+A pinned version: `mix archive.install hex muro 0.22.68`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.22.68.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
-```
-git clone https://github.com/murolang/muro.git
-cd muro
-mise install
-mix deps.get
-mix archive.build
-mix archive.install muro-0.20.17.ez
-```
+The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
-From GitHub, Mix fetches the default branch and builds the archive:
+**Hex dependency**, inside a Mix project:
 
-```
-mix archive.install github murolang/muro
+```elixir
+def deps do
+  [
+    {:muro, "~> 0.22.68"}
+  ]
+end
 ```
 
-`mix archive.install` asks before it writes. `--force` skips the question.
+`mix muro --version` prints `Muro v` and the version of the copy that ran. Inside a project that depends on muro, that project's copy runs after `app.start`. Inside any other project, or outside a project, the archive's copy runs and the host is neither compiled nor started.
 
-A project that does not have Elixir installs the self-contained executable. It carries its own Erlang runtime:
+A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Use `mix muro.check` and `mix muro.emit`.
 
-```
-mise use -g github:murolang/muro@0.20.17
-muro --version
-muro check path.muro
-```
+A book of `U8`, `U32`, `U64`, or `I64` emits calls to `Muro.Word`. Compiling that module needs `{:muro, ...}` in the host project. The archive does not put `Muro.Word` on the host's path. See [Machine numbers](machine.md).
 
-If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. `mise settings set use_versions_host false` makes it ask GitHub directly.
+A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. See [Host representations](repr.md).
 
-The commands match the Mix tasks. `muro.toml` is the manifest. The page is [The executable](binary.md).
+## Check, break, emit
 
-Then, in any directory:
+The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
 
 ```
-mix muro --version
-mix muro.check path.muro
-mix muro.mutate path.muro
-mix muro.synth path.muro
-mix muro.emit path.muro
+curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
+muro check half_ok.muro
 ```
 
-`mix muro --version` prints `Muro v` and the version of the copy that ran. `mix muro` with no arguments prints that line and the muro tasks.
-
-Inside a project that depends on muro, the project's copy runs after `app.start`. Inside any other project, or outside a project, the archive's copy runs and the host is neither compiled nor started. The version line names the copy that ran.
-
-A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Check and emit with `mix muro.check` and `mix muro.emit`. A book of `U8`, `U32`, `U64`, or `I64` emits calls to `Muro.Word`. Compiling that module needs `{:muro, ...}` in the host project. See [Machine numbers](machine.md).
-
-`mix muro.emit path.muro` prints the Elixir module. Save it with `mix muro.emit path.muro > path.ex`.
-
-`mix muro.init` writes `muro.exs` and `priv/muro/`, and prints a note that points at `muro skills add`. `muro init` writes the manifest the directory calls for (`muro.exs` or `muro.toml`). `mix muro.gen` writes the modules that file names, under the paths it names, with the project's module names, including C, Rust, Zig, JavaScript, and Cortex-M assembly. `mix muro.gen --check` writes nothing and fails when a committed module and its book disagree. See [Committed modules](gen.md) and [The executable](binary.md). `mix muro.deps.get` fetches the packages in `muro_deps:` and writes `muro.lock`. See [Packages](packages.md).
-
-`--backend c` writes C from the archive. A NIF needs `elixir_make`, and the Mix task writes it when the working directory is that loaded Mix project. Outside that directory the Mix task writes the `.h` and the `.c` only, and so does the self-contained executable. Neither mentions `elixir_make`. Without `elixir_make`, the NIF stops and names the dependency to add:
-
 ```
-{:elixir_make, "~> 0.10", runtime: false}
+Muro v0.22.64
+All terms check. Evidence never becomes a run.
 ```
 
-Add that to the project deps, or run the task inside a project that depends on muro. `nx` and `makeup` are optional too. Checking a book and emitting Elixir do not load them. The Makeup lexer is registered when Makeup is loaded.
+`examples/half_ok.muro` in this repository is that file. `IsEven` is a spec. `half` is the program. `half_ok` is the proof that twice `half n` is `n` when `n` is even.
 
-To work on this repository:
+Break `half`. In the last arm, change `suc(half p)` to `half p`. Check again:
+
+```
+Muro v0.22.64
+half_ok.muro:37:1: half_ok body: cannot convert suc(plus (half n) suc(half n)) ≁ match match n motive (λ x → Nat) | 0 => 0 | suc n => …
+```
+
+The process exits 1. Restore the arm. Emit JavaScript and run `half(8)`:
+
+```
+muro emit half_ok.muro --backend js
+node -e 'import("./half_ok.mjs").then(m => console.log(m.half(8n)))'
+```
+
+```
+./half_ok.mjs
+./half_ok.d.ts
+./half_ok.d.mts
+4n
+```
+
+The proof is gone from the output. The program is what runs. Node on the machine that recorded this was v26.8.2.
+
+From a Mix checkout the same check is `mix muro.check examples/half_ok.muro`. With no path, `mix muro.check` checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`.
+
+## Protocols in 15 lines
+
+`examples/may-fail-free.muro` is a server and a task. The task may crash. The checker accepts that the server still finishes. Comments at the top of the file are omitted here.
+
+```
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+  fail
+    done
+
+meet free : server with task may fail buffer 1
+
+temporal freed : free := (server at first get) leads_to (server done)
+```
+
+```
+muro check may-fail-free.muro
+```
+
+```
+Muro v0.22.64
+temporal freed: holds in 5 reachable states, 6 transitions
+All terms check. Evidence never becomes a run.
+```
+
+Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.
+
+Several parties share one script in [`examples/two-phase-commit.muro`](../examples/two-phase-commit.muro): a coordinator and two participants prepare, then commit or abort together.
+
+## What you write
+
+Muro does not guess.
+
+1. Every definition has a tag: `run`, `run internal`, `spec`, or `evidence`. See [The wall](wall.md).
+2. Every binder is typed. There are no implicit arguments.
+3. Every `match` writes its motive.
+4. Recursion on `run`, `evidence`, or `spec` must pass a smaller variable from a `match`.
+5. A `?` is a hole. It always fails, and it prints `expected` and `context`. `mix muro.fill` can search a body for one hole. A `?` is not an axiom.
+
+Copy syntax from `examples/`, not from memory. The surface is [Grammar](grammar.md). ASCII aliases (`Pi` for `Π`, and the rest) are listed there.
+
+A refused term starts with `line:col`. Failing definitions are listed in book order. `out of fuel` means the checker stopped reducing. It is not acceptance. Raise the bound with `mix muro.check --fuel 20000 path.muro` and check again.
+
+## From a checkout
 
 ```
 git clone https://github.com/murolang/muro.git
@@ -91,98 +155,14 @@ mix test
 mix muro.check
 ```
 
-`mix muro.check` with no path checks the built-in book (`Muro.Example.book/0`), which must stay in sync with `examples/half_ok.muro`.
+`mix muro.init` writes `muro.exs` and `priv/muro/`, and prints a note that points at `muro skills add`. It does not write `AGENTS.md`. `mix muro.gen` writes the modules the manifest names. `mix muro.gen --check` fails when a committed file and its book disagree. `mix muro.deps.get` fetches `muro_deps/` and writes `muro.lock`. See [Committed modules](gen.md) and [Packages](packages.md).
 
-Agda is optional for writing programs. You need it only to rebuild the specification of the calculus:
+`--backend c` from the archive writes `<name>.h` and `<name>.c`. A NIF is written when the Mix task runs inside the loaded Mix project and the project depends on `elixir_make`:
 
-```
-git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
-make agda
-```
-
-## A first file
-
-Create `examples/plus.muro` (or any path). Comments start with `--`.
-
-```
--- comments start with --
-def plus : run Π (n : Nat) → Π (m : Nat) → Nat :=
-  λ (n : Nat) → λ (m : Nat) →
-    match n motive (λ _ → Nat)
-      | 0 => m
-      | suc np => suc(plus np m)
+```elixir
+{:elixir_make, "~> 0.10", runtime: false}
 ```
 
-Check it:
+Outside that project the task writes the two C files only, and so does the executable. See [Emit](emit.md).
 
-```
-mix muro.check examples/plus.muro
-```
-
-On success the shell prints the version that checked the book, then:
-
-```
-Muro v0.20.17
-All terms check. Evidence never becomes a run.
-```
-
-The version line is the copy that ran.
-
-You just wrote a `run` function. `plus` will emit as an ordinary Elixir `def`. `Nat` is Peano in the book: `0` and `suc`. In emitted Elixir it is a non-negative integer.
-
-## What has to be written
-
-Muro will not guess.
-
-1. Every definition has a mode tag: `run`, `run internal`, `spec`, or `evidence`. See [The wall](wall.md).
-2. Every binder is typed. There are no implicit arguments.
-3. Every `match` writes `motive (λ x → …)` in parentheses.
-4. `suc` on a term is `suc(t)` or `suc t`. `suc p` in a pattern is a binder, not an application.
-5. Recursion on `run`, `evidence`, or `spec` must go through `match` on one argument and pass a smaller variable from the match at that argument's position.
-6. `?` is an unsolved goal. It always fails, with the expected type and the binders in scope. Fill it before the book can check.
-
-A definition is in the book the moment `Parser.parse/1` returns it. The checker sees the whole book. Forward references are allowed.
-
-A refused term starts with `line:col`. Conversion is printed in surface syntax: `cannot convert Nat ≁ {n ≡ 0 : Nat}`.
-
-## Emit
-
-Checking is not running. To see Elixir:
-
-```
-iex -S mix
-```
-
-```
-{:ok, src} = Muro.emit_file("examples/plus.muro", Plus)
-IO.puts(src)
-```
-
-Only `run` (and `run internal`) appear. Specs and evidence are omitted. `run` becomes `def`; `run internal` becomes `defp`. Details in [Emit](emit.md).
-
-## Unicode and ASCII
-
-The surface accepts both. ASCII aliases are in parentheses in the [grammar](grammar.md).
-
-| Meaning | Unicode | ASCII |
-| --- | --- | --- |
-| Pi | `Π` | `Pi` |
-| Lambda | `λ` | `lam` |
-| Arrow | `→` | `->` |
-| Identity | `≡` | `==` |
-| Product | `×` | `*` |
-| Sum | `⊎` | write `Either A B` |
-| Stream former | `ν` | `nu` |
-| Bisimulation | `~` | `bisim` |
-| List nil / cons | | `[]` / `::` |
-
-Identifiers are ASCII: `[A-Za-z_][A-Za-z0-9_-]*`.
-
-## Two jobs
-
-| You want to… | Do this |
-| --- | --- |
-| Add a Muro program | Write a `.muro` file. Check with `mix muro.check path.muro`. Do not change Agda or the Elixir kernel. |
-| Change the type theory | Read [Extending the kernel](extending.md). Agda first. Then the matching Elixir clause. |
-
-Users still only run Mix. Next: [Marks](marks.md).
+Changing the type theory is a different job. Follow [Extending the kernel](extending.md).

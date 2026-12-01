@@ -9,152 +9,195 @@ pages:
   - file: index.md
     slug: index
     title: Manual
-    summary: What Muro is, how to read this book, and the three documentation layers.
+    summary: What Muro is, how to read this book, and the words on the front pages.
+    section: Start
   - file: start.md
     slug: start
     title: Start
-    summary: Install, write a .muro file, check it, emit Elixir.
-  - file: marks.md
-    slug: marks
-    title: Marks
-    summary: Π, λ, modes, data, atoms, and streams, one paragraph each.
-  - file: wall.md
-    slug: wall
-    title: The wall
-    summary: spec, evidence, and run. Promotion is forbidden.
-  - file: language.md
-    slug: language
-    title: Terms
-    summary: Type, Π, λ, match, quantities, and the book.
-  - file: sessions.md
-    slug: sessions
-    title: Sessions
-    summary: A session is the protocol two processes follow.
-  - file: temporal.md
-    slug: temporal
-    title: Temporal
-    summary: always, eventually, and leads_to on one buffered meeting, a family per key of a closed kind, and a family of a choreography.
-  - file: choreography.md
-    slug: choreography
-    title: Choreography
-    summary: A global type, projected to the binary session each pair of roles follows.
-  - file: identity.md
-    slug: identity
-    title: Identity
-    summary: Equations, refl, rewrite, and explicit motives.
-  - file: data.md
-    slug: data
-    title: Data
-    summary: Inductive types, positivity, Maybe, List, Tree.
-  - file: indexed.md
-    slug: indexed
-    title: Indexed data
-    summary: Fin, Vec, and lookup without a runtime bounds check.
-  - file: streams.md
-    slug: streams
-    title: Streams
-    summary: ν, unfold, Always, and bisimulation.
-  - file: either.md
-    slug: either
-    title: Either and Dec
-    summary: Disjoint union and decisions. LEM is an evidence axiom.
-  - file: machine.md
-    slug: machine
-    title: Machine numbers
-    summary: U8, U32, U64, and I64 are fixed-width residues. F32 and Tensor stay Nx. Nat stays Peano in the book.
-  - file: emit.md
-    slug: emit
-    title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
-  - file: exunit.md
-    slug: exunit
-    title: Closed equations as tests
-    summary: A book's closed equations become one ExUnit module. The tests call an implementation the host names. A skip is printed and recorded.
-  - file: pytest.md
-    slug: pytest
-    title: Pytest
-    summary: A book's closed equations become one pytest module. The tests call a Python module the host names. A skip is a marked test and is recorded.
-  - file: rust-test.md
-    slug: rust-test
-    title: Rust tests
-    summary: A book's closed equations become one Rust test file. The tests call the emitted Rust. A skip is an ignored test and is recorded.
-  - file: csharp-test.md
-    slug: csharp-test
-    title: C# tests
-    summary: A book's closed equations become one C# xUnit file. Each fact compares the two normal forms, or calls the file stem or a type named with --impl. A skip is a skipped fact and is recorded.
-  - file: gen.md
-    slug: gen
-    title: Committed modules
-    summary: A manifest names each book, module, and target. mix muro.gen writes the module. mix muro.gen --check fails when the file and the book disagree.
-  - file: binary.md
-    slug: binary
-    title: The executable
-    summary: The self-contained muro binary, muro.toml, gen for C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, Family JSON, and Mermaid, init, and muro skills add.
-  - file: repr.md
-    slug: repr
-    title: Host representations
-    summary: A repr states the host shape of a data type. Emit writes strict decode and encode, including interned names, maps keyed by data, and an opt-in fallback.
-  - file: packages.md
-    slug: packages
-    title: Packages
-    summary: Import a book from a git or Hex package at the version muro.lock records.
-  - file: library.md
-    slug: library
-    title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
-  - file: reals.md
-    slug: reals
-    title: Reals
-    summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. This is a design memo. The books are not written yet.
-  - file: grammar.md
-    slug: grammar
-    title: Grammar
-    summary: The surface grammar lib/muro/parser.ex implements.
-  - file: examples.md
-    slug: examples
-    title: Examples
-    summary: Every file in examples/ and what it is for.
-  - file: cshrl.md
-    slug: cshrl
-    title: CSHRL
-    summary: Coinductive symmetric homomorphisms for RL, as a library on params, with environments, their agents, and evidence for a predicate program.
+    summary: Install the binary or the archive, check a file, emit JavaScript, and run it.
+    section: Start
   - file: for-agents.md
     slug: for-agents
     title: For agents
     summary: Two jobs. Do not mix them. Commands and file map.
-  - file: extending.md
-    slug: extending
-    title: Extending the kernel
-    summary: How to change the type theory. Agda first, then Elixir.
-  - file: limits.md
-    slug: limits
-    title: Limits
-    summary: What the language does not do. Facts about the checker, not a roadmap.
+    section: Start
+  - file: marks.md
+    slug: marks
+    title: Marks
+    summary: Π, λ, modes, data, atoms, and streams, one paragraph each.
+    section: Language
+  - file: wall.md
+    slug: wall
+    title: The wall
+    summary: spec, evidence, and run. Promotion is forbidden.
+    section: Language
+  - file: language.md
+    slug: language
+    title: Terms
+    summary: Type, Π, λ, match, quantities, and the book.
+    section: Language
+  - file: identity.md
+    slug: identity
+    title: Identity
+    summary: Equations, refl, rewrite, and explicit motives.
+    section: Language
+  - file: data.md
+    slug: data
+    title: Data
+    summary: Inductive types, positivity, Maybe, List, Tree.
+    section: Language
+  - file: indexed.md
+    slug: indexed
+    title: Indexed data
+    summary: Fin, Vec, and lookup without a runtime bounds check.
+    section: Language
+  - file: streams.md
+    slug: streams
+    title: Streams
+    summary: ν, unfold, Always, and bisimulation.
+    section: Language
+  - file: either.md
+    slug: either
+    title: Either and Dec
+    summary: Disjoint union and decisions. LEM is an evidence axiom.
+    section: Language
+  - file: machine.md
+    slug: machine
+    title: Machine numbers
+    summary: U8, U32, U64, and I64 are fixed-width residues. F32 and Tensor stay Nx. Nat stays Peano in the book.
+    section: Language
+  - file: library.md
+    slug: library
+    title: Library
+    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+    section: Language
+  - file: reals.md
+    slug: reals
+    title: Reals
+    summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. This is a design memo. The books are not written yet.
+    section: Language
+  - file: grammar.md
+    slug: grammar
+    title: Grammar
+    summary: The surface grammar lib/muro/parser.ex implements.
+    section: Language
+  - file: examples.md
+    slug: examples
+    title: Examples
+    summary: Every file in examples/ and what it is for.
+    section: Language
+  - file: repr.md
+    slug: repr
+    title: Host representations
+    summary: A repr states the host shape of a data type. Emit writes strict decode and encode, including interned names, maps keyed by data, and an opt-in fallback.
+    section: Language
+  - file: sessions.md
+    slug: sessions
+    title: Sessions
+    summary: A session is the protocol two processes follow.
+    section: Protocols
+  - file: temporal.md
+    slug: temporal
+    title: Temporal
+    summary: always, eventually, and leads_to on one buffered meeting, a family per key of a closed kind, and a family of a choreography.
+    section: Protocols
+  - file: choreography.md
+    slug: choreography
+    title: Choreography
+    summary: A global type, projected to the binary session each pair of roles follows.
+    section: Protocols
   - file: fsm.md
     slug: fsm
     title: State machines
     summary: Each session endpoint is a pure state machine, a keyed family is one dispatcher, a choreography is one monitor, and a family of a choreography is that monitor per key. The transport stays with the host.
+    section: Protocols
+  - file: emit.md
+    slug: emit
+    title: Emit
+    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    section: Backends
   - file: go.md
     slug: go
     title: Go
     summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. Repr codecs are not emitted.
-  - file: mutate.md
-    slug: mutate
-    title: Mutation
-    summary: mix muro.mutate reports which evidence fails when a run definition changes.
-  - file: synth.md
-    slug: synth
-    title: Synthesis
-    summary: mix muro.synth searches a version space of predicate programs on a checked environment.
-  - file: fill.md
-    slug: fill
-    title: Fill
-    summary: mix muro.fill writes one definition body by search. The checker decides.
-  - file: explorer.md
-    slug: explorer
-    title: Visual explorer
-    summary: muro_visor draws a checked book, including a family's hold rules and a recorded run. The compiler does not start it.
+    section: Backends
   - file: mbi.md
     slug: mbi
     title: MBI images
     summary: muro emit --backend mbi writes exactly one exported run, with its binder grades, as a .mbi image. Definitions that run calls are in the image. Writing the file is not acceptance. muro-beam loads the image and checks it again.
+    section: Backends
+  - file: exunit.md
+    slug: exunit
+    title: Closed equations as tests
+    summary: A book's closed equations become one ExUnit module. The tests call an implementation the host names. A skip is printed and recorded.
+    section: Backends
+  - file: pytest.md
+    slug: pytest
+    title: Pytest
+    summary: A book's closed equations become one pytest module. The tests call a Python module the host names. A skip is a marked test and is recorded.
+    section: Backends
+  - file: rust-test.md
+    slug: rust-test
+    title: Rust tests
+    summary: A book's closed equations become one Rust test file. The tests call the emitted Rust. A skip is an ignored test and is recorded.
+    section: Backends
+  - file: csharp-test.md
+    slug: csharp-test
+    title: C# tests
+    summary: A book's closed equations become one C# xUnit file. Each fact compares the two normal forms, or calls the file stem or a type named with --impl. A skip is a skipped fact and is recorded.
+    section: Backends
+  - file: synth.md
+    slug: synth
+    title: Synthesis
+    summary: mix muro.synth searches a version space of predicate programs on a checked environment.
+    section: Tools
+  - file: fill.md
+    slug: fill
+    title: Fill
+    summary: mix muro.fill writes one definition body by search. The checker decides.
+    section: Tools
+  - file: mutate.md
+    slug: mutate
+    title: Mutation
+    summary: mix muro.mutate reports which evidence fails when a run definition changes.
+    section: Tools
+  - file: explorer.md
+    slug: explorer
+    title: Visual explorer
+    summary: muro_visor draws a checked book, including a family's hold rules and a recorded run. The compiler does not start it.
+    section: Tools
+  - file: gen.md
+    slug: gen
+    title: Committed modules
+    summary: A manifest names each book, module, and target. mix muro.gen writes the module. mix muro.gen --check fails when the file and the book disagree.
+    section: Tools
+  - file: binary.md
+    slug: binary
+    title: The executable
+    summary: The self-contained muro binary, muro.toml, gen for C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, Family JSON, and Mermaid, init, and muro skills add.
+    section: Tools
+  - file: packages.md
+    slug: packages
+    title: Packages
+    summary: Import a book from a git or Hex package at the version muro.lock records.
+    section: Tools
+  - file: cshrl.md
+    slug: cshrl
+    title: CSHRL
+    summary: Coinductive symmetric homomorphisms for RL, as a library on params, with environments, their agents, and evidence for a predicate program.
+    section: Tools
+  - file: proofs.md
+    slug: proofs
+    title: How we know the checker is right
+    summary: How we know the checker is right. Users never install Agda.
+    section: How we know
+  - file: limits.md
+    slug: limits
+    title: Limits
+    summary: What the language does not do. Facts about the checker, not a roadmap.
+    section: How we know
+  - file: extending.md
+    slug: extending
+    title: Extending the kernel
+    summary: How to change the type theory. Agda first, then Elixir.
+    section: How we know
