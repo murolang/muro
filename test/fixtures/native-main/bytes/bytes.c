@@ -207,34 +207,64 @@ muro__opt_u8 miss(void) {
 
 muro__slice method(void) {
   static const uint8_t muro__s_0[] = {71, 69, 84, 32, 47, 120};
-  return muro__slice_until((muro__slice){muro__s_0, sizeof muro__s_0}, (uint8_t)UINT64_C(32));
+  muro__slice muro__s_1 = (muro__slice){muro__s_0, sizeof muro__s_0};
+  uint8_t muro__s_2 = (uint8_t)UINT64_C(32);
+  size_t muro__s_3 = 0;
+  muro__slice muro__s_4;
+  while (muro__s_3 < muro__s_1.n && muro__s_1.p[muro__s_3] != muro__s_2) muro__s_3++;
+  if (muro__s_3 == muro__s_1.n) muro__s_4 = muro__s_1;
+  else muro__s_4 = (muro__slice){muro__s_1.p, muro__s_3};
+  return muro__s_4;
 }
 
 muro__slice whole(void) {
   static const uint8_t muro__s_0[] = {71, 69, 84};
-  return muro__slice_until((muro__slice){muro__s_0, sizeof muro__s_0}, (uint8_t)UINT64_C(32));
+  muro__slice muro__s_1 = (muro__slice){muro__s_0, sizeof muro__s_0};
+  uint8_t muro__s_2 = (uint8_t)UINT64_C(32);
+  size_t muro__s_3 = 0;
+  muro__slice muro__s_4;
+  while (muro__s_3 < muro__s_1.n && muro__s_1.p[muro__s_3] != muro__s_2) muro__s_3++;
+  if (muro__s_3 == muro__s_1.n) muro__s_4 = muro__s_1;
+  else muro__s_4 = (muro__slice){muro__s_1.p, muro__s_3};
+  return muro__s_4;
 }
 
 muro__slice path(void) {
   static const uint8_t muro__s_0[] = {71, 69, 84, 32, 47, 120};
-  return muro__slice_after((muro__slice){muro__s_0, sizeof muro__s_0}, (uint8_t)UINT64_C(32));
+  muro__slice muro__s_1 = (muro__slice){muro__s_0, sizeof muro__s_0};
+  uint8_t muro__s_2 = (uint8_t)UINT64_C(32);
+  size_t muro__s_3 = 0;
+  muro__slice muro__s_4;
+  if (muro__s_1.n == 0) {
+    muro__s_4 = muro__slice_empty();
+  } else {
+    while (muro__s_3 < muro__s_1.n && muro__s_1.p[muro__s_3] != muro__s_2) muro__s_3++;
+    if (muro__s_3 == muro__s_1.n) muro__s_4 = muro__slice_empty();
+    else muro__s_4 = (muro__slice){muro__s_1.p + muro__s_3 + 1, muro__s_1.n - muro__s_3 - 1};
+  }
+  return muro__s_4;
 }
 
 muro__slice nozupath(void) {
   static const uint8_t muro__s_0[] = {71, 69, 84};
-  return muro__slice_after((muro__slice){muro__s_0, sizeof muro__s_0}, (uint8_t)UINT64_C(32));
+  muro__slice muro__s_1 = (muro__slice){muro__s_0, sizeof muro__s_0};
+  uint8_t muro__s_2 = (uint8_t)UINT64_C(32);
+  size_t muro__s_3 = 0;
+  muro__slice muro__s_4;
+  if (muro__s_1.n == 0) {
+    muro__s_4 = muro__slice_empty();
+  } else {
+    while (muro__s_3 < muro__s_1.n && muro__s_1.p[muro__s_3] != muro__s_2) muro__s_3++;
+    if (muro__s_3 == muro__s_1.n) muro__s_4 = muro__slice_empty();
+    else muro__s_4 = (muro__slice){muro__s_1.p + muro__s_3 + 1, muro__s_1.n - muro__s_3 - 1};
+  }
+  return muro__s_4;
 }
 
 uint64_t sum2(void) {
-  static const uint8_t muro__s_0[] = {1, 2};
-  uint64_t muro__s_1 = (uint64_t)UINT64_C(0);
-  muro__slice muro__s_2 = (muro__slice){muro__s_0, sizeof muro__s_0};
-  while (muro__s_2.n > 0) {
-    uint8_t muro__s_3 = muro__s_2.p[0];
-    muro__slice muro__s_4 = (muro__slice){muro__s_2.p + 1, muro__s_2.n - 1};
-    (void)muro__s_4;
-    muro__s_1 = (uint64_t)((uint64_t)(muro__s_1) + (uint64_t)((uint64_t)(muro__s_3)));
-    muro__s_2 = muro__s_4;
-  }
-  return muro__s_1;
+  static const uint8_t muro__s_1[256] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255};
+  uint64_t muro__s_0 = (uint64_t)UINT64_C(0);
+  muro__s_0 = (uint64_t)((uint64_t)(muro__s_0) + (uint64_t)((uint64_t)muro__s_1[1]));
+  muro__s_0 = (uint64_t)((uint64_t)(muro__s_0) + (uint64_t)((uint64_t)muro__s_1[2]));
+  return muro__s_0;
 }
