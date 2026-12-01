@@ -5,14 +5,19 @@ defmodule Muro.IR.Share do
   Every run is pure and total, so a `{:call, f, args}` with the same
   arguments has the same value wherever both are in scope. Two steps:
 
-  1. Inline. A call to a run that folds (or calls one that does), whose
-     own body holds no fold, stream, or `uncons`, is replaced by that
-     body under fresh names, with one `let` per parameter, when the
-     expansion holds a call in the caller's names that the fully
-     inlined caller makes more than once. A `let` of a variable of the
-     same layout is substituted away. Arguments were already evaluated
-     once at the call, and they still are, so no work moves. Every run
-     is still emitted; only bodies change.
+  1. Inline. A call to a run that folds, scans a slice, or calls one
+     that does, whose own body holds no fold, stream, or `uncons`, is
+     replaced by that body under fresh names, with one `let` per
+     parameter, when the expansion holds a call in the caller's names
+     that the fully inlined caller makes more than once. A run whose
+     body only scans a slice stays a call: `sliceUntil`, `sliceAfter`,
+     and `sliceEq` are the scan, and copying them would turn the call
+     into primitives nothing here can share. A run that scans and also
+     calls a heavy run may be inlined, so that call can meet the
+     caller's. A `let` of a variable of the same layout is substituted
+     away. Arguments were already evaluated once at the call, and they
+     still are, so no work moves. Every run is still emitted; only
+     bodies change.
   2. Hoist. A call that every path through a term evaluates, and that
      appears there more than once, is bound once with `let` at the top
      of that term and each occurrence becomes the variable. A call that
@@ -36,11 +41,16 @@ defmodule Muro.IR.Share do
   whose inlining would pass what is left is shared as elaborated. A run
   that fits keeps its inlined body only when a hoist took place in it,
   or the body shrank, and its worst path does no more heavy work
-  (folds, streams, and `uncons`, followed through calls) than its
-  elaborated body shared without inlining; otherwise it keeps that one
-  and draws nothing. Inlined bodies do not depend on that order
-  either. A generated fold or stream step is never inlined into and
-  draws nothing on the budget; it is still shared.
+  (folds, streams, `uncons`, and slice scans, followed through calls)
+  than its elaborated body shared without inlining; otherwise it keeps
+  that one and draws nothing. A body inlined for a slice scan is kept
+  only when its worst path is lighter than the same run inlined for
+  folds, streams, and `uncons` alone, or the body is smaller at that
+  same cost. A heavier path keeps the fold image, so a slice scan does
+  not displace a fold. The kept image still grows by at most
+  `grow_max`. Inlined bodies do not depend on that
+  order either. A generated fold or stream step is never inlined into
+  and draws nothing on the budget; it is still shared.
 
   Size decides a copy that does not change the work. The size is the
   body after the calls inside it that this pass would inline, so a thin
@@ -50,20 +60,22 @@ defmodule Muro.IR.Share do
   A body bigger than `dup_max` nodes, exported or not, stays a call
   when copying it does not lower the caller's worst-path heavy work,
   and is inlined at every such site when the copy does. That work is
-  each fold, stream, and `uncons` on the body this pass emits, with
-  no floor: a walk of zero stays zero. An erased let makes a run
-  heavy for the small-inline set, and it adds nothing to this count,
-  so it cannot justify the copy. A repeated call that does not fold,
-  stream, or uncons does not by itself justify it either. Runs that
-  call one another are one component. Each is charged the folds of
+  each fold, stream, `uncons`, and slice scan on the body this pass
+  emits, with no floor: a walk of zero stays zero. A slice scan is
+  `sliceUntil`, `sliceAfter`, or `sliceEq`, one each, whatever the
+  slice holds. An erased let makes a run heavy for the small-inline
+  set, and it adds nothing to this count, so it cannot justify the
+  copy. A repeated call that does not fold, stream, uncons, or scan a
+  slice does not by itself justify it either. Runs that call one
+  another are one component. Each is charged the folds and scans of
   the whole component, the same number whichever of them is asked
   first, so the choice does not depend on the order the runs are
   listed. Copying one of them is not a saving while the copy still
-  calls another. A run that only shares a fold with itself is not
-  copied into its callers: the callee already hoists that fold, and
-  the call costs the same as the copy. The folds are the work this
-  measure can see; call overhead and the size of the body in the
-  instruction cache are not. The copy is
+  calls another. A run that only shares a fold or a scan with itself
+  is not copied into its callers: the callee already hoists that call,
+  and the call costs the same as the copy. The folds and slice scans
+  are the work this measure can see; call overhead and the size of the
+  body in the instruction cache are not. The copy is
   still bounded by `inline_max` and by `grow_max`. A comparison that
   only returns a constructor, at most `inline_small` nodes, is inlined
   at a match scrutinee when that match commutes onto the comparison.
@@ -119,15 +131,10 @@ defmodule Muro.IR.Share do
     funs = Enum.map(funs, &Muro.IR.normalize_fun/1)
 
     if Keyword.get(opts, :share, true) do
-      inline? = Keyword.get(opts, :inline, true)
       # A generated fold or stream step is never called by name, and its
       # name (`stepN`) may also be a source run's name.
       by_name = for f <- funs, not Map.get(f, :generated, false), into: %{}, do: {f.name, f}
       {scc_of, scc_members} = components(by_name)
-      counter = :counters.new(1, [])
-      hoists = :counters.new(1, [])
-      taken = taken_names(funs)
-      heavy = heavy_set(by_name)
       known = for f <- funs, known?(f.body), do: f
 
       grow =
@@ -135,67 +142,135 @@ defmodule Muro.IR.Share do
           2 * Enum.reduce(known, 0, &(&2 + size(&1.body)))
         end)
 
-      budget = :counters.new(1, [])
-      :counters.put(budget, 1, grow)
-
-      ctx = %{
-        hoists: hoists,
-        fresh: :ets.new(:share_fresh, [:set, :private]),
-        heavy: heavy,
-        max: Keyword.get(opts, :inline_max, @inline_max),
-        budget: budget,
-        reach: reach_map(by_name),
+      fixed = %{
         by_name: by_name,
-        counter: counter,
-        taken: taken,
-        memo: :ets.new(:share, [:set, :private]),
-        work: :ets.new(:share_work, [:set, :private]),
-        chosen: :ets.new(:share_chosen, [:set, :private]),
-        costs: :ets.new(:share_cost, [:set, :private]),
-        scc_lock: :ets.new(:share_scc, [:set, :private]),
         scc_of: scc_of,
         scc_members: scc_members,
-        did_save: :ets.new(:share_save, [:bag, :private]),
-        gens: :counters.new(1, []),
-        save_gen: 0,
-        save: false,
-        save_block: MapSet.new(),
+        taken: taken_names(funs),
+        reach: reach_map(by_name),
+        max: Keyword.get(opts, :inline_max, @inline_max),
         cost: Keyword.get(opts, :cost, true),
         spec: Keyword.get(opts, :spec, true),
         dup_max: Keyword.get(opts, :dup_max, @dup_max),
-        small: Keyword.get(opts, :inline_small, @inline_small)
+        small: Keyword.get(opts, :inline_small, @inline_small),
+        inline?: Keyword.get(opts, :inline, true)
       }
 
-      try do
-        out = optimize_all(funs, ctx, inline?)
+      fold_heavy = heavy_set(by_name, :fold)
+      full_heavy = heavy_set(by_name, :full)
+      folded = one_image(funs, fixed, fold_heavy, grow)
 
-        Enum.map(Enum.with_index(funs), fn {fun, i} ->
-          relax_fun(Map.get(out, i, fun))
-        end)
-      after
-        :ets.delete(ctx.memo)
-        :ets.delete(ctx.fresh)
-        :ets.delete(ctx.work)
-        :ets.delete(ctx.chosen)
-        :ets.delete(ctx.costs)
-        :ets.delete(ctx.scc_lock)
-        :ets.delete(ctx.did_save)
+      if MapSet.equal?(fold_heavy, full_heavy) do
+        folded
+      else
+        scanned = one_image(funs, fixed, full_heavy, grow)
+        prefer(funs, folded, scanned, by_name, full_heavy, grow)
       end
     else
       Enum.map(funs, &relax_fun/1)
     end
   end
 
+  # One inline-and-hoist image. `heavy` is the set that may be inlined.
+  defp one_image(funs, fixed, heavy, grow) do
+    budget = :counters.new(1, [])
+    :counters.put(budget, 1, grow)
+
+    ctx =
+      Map.merge(fixed, %{
+        hoists: :counters.new(1, []),
+        fresh: :ets.new(:share_fresh, [:set, :private]),
+        heavy: heavy,
+        budget: budget,
+        counter: :counters.new(1, []),
+        memo: :ets.new(:share, [:set, :private]),
+        work: :ets.new(:share_work, [:set, :private]),
+        chosen: :ets.new(:share_chosen, [:set, :private]),
+        costs: :ets.new(:share_cost, [:set, :private]),
+        scc_lock: :ets.new(:share_scc, [:set, :private]),
+        did_save: :ets.new(:share_save, [:bag, :private]),
+        gens: :counters.new(1, []),
+        save_gen: 0,
+        save: false,
+        save_block: MapSet.new()
+      })
+
+    try do
+      out = optimize_all(funs, ctx, fixed.inline?)
+
+      Enum.map(Enum.with_index(funs), fn {fun, i} ->
+        relax_fun(Map.get(out, i, fun))
+      end)
+    after
+      :ets.delete(ctx.memo)
+      :ets.delete(ctx.fresh)
+      :ets.delete(ctx.work)
+      :ets.delete(ctx.chosen)
+      :ets.delete(ctx.costs)
+      :ets.delete(ctx.scc_lock)
+      :ets.delete(ctx.did_save)
+    end
+  end
+
+  # Keep a slice-scan inline only when it lowers worst-path work, or
+  # the body is smaller at the same cost. The fold image wins a tie on
+  # size, and it wins the whole book when mixing the two would pass
+  # `grow_max`.
+  defp prefer(funs, folded, scanned, by_name, heavy, grow) do
+    tab = :ets.new(:share_work, [:set, :private])
+    ctx = %{by_name: by_name, heavy: heavy, work: tab}
+
+    try do
+      mixed =
+        Enum.zip(folded, scanned)
+        |> Enum.map(fn {fold, scan} -> prefer_fun(fold, scan, ctx) end)
+
+      cond do
+        image_growth(funs, mixed) <= grow -> mixed
+        image_work(scanned, ctx) < image_work(folded, ctx) -> scanned
+        true -> folded
+      end
+    after
+      :ets.delete(tab)
+    end
+  end
+
+  defp prefer_fun(fold, scan, ctx) do
+    cond do
+      fold.body == scan.body ->
+        scan
+
+      true ->
+        wf = work(fold.body, ctx)
+        wx = work(scan.body, ctx)
+
+        cond do
+          wx < wf -> scan
+          wx > wf -> fold
+          size(scan.body) < size(fold.body) -> scan
+          true -> fold
+        end
+    end
+  end
+
+  defp image_growth(before, later) do
+    Enum.zip(before, later)
+    |> Enum.reduce(0, fn {a, b}, n -> n + size(b.body) - size(a.body) end)
+  end
+
+  defp image_work(funs, ctx), do: Enum.reduce(funs, 0, fn f, n -> n + work(f.body, ctx) end)
+
   @doc """
   Worst-path heavy work of `t` under the non-generated runs in `funs`.
 
   This is the measure the keep rule uses (`work/2`): each fold,
-  stream, and `uncons`, followed through calls, with the `:busy -> 1`
-  cycle break and the `max(body, 1)` floor on a heavy run. Both sides
-  of that comparison use the floor, including a heavy run whose walk
-  has no fold, so the number stays the one the keep rule locks. A
-  large copy does not use it. That count has no floor, an erased let
-  adds nothing, and a mutual component is charged once.
+  stream, `uncons`, and slice scan, followed through calls, with the
+  `:busy -> 1` cycle break and the `max(body, 1)` floor on a heavy
+  run. Both sides of that comparison use the floor, including a heavy
+  run whose walk has no fold and no scan, so the number stays the one
+  the keep rule locks. A large copy does not use it. That count has
+  no floor, an erased let adds nothing, a slice scan adds one, and a
+  mutual component is charged once.
   """
   def path_work(funs, t) when is_list(funs) do
     funs = Enum.map(funs, &Muro.IR.normalize_fun/1)
@@ -204,7 +279,7 @@ defmodule Muro.IR.Share do
     tab = :ets.new(:share_work, [:set, :private])
 
     try do
-      work(t, %{by_name: by_name, heavy: heavy_set(by_name), work: tab})
+      work(t, %{by_name: by_name, heavy: heavy_set(by_name, :full), work: tab})
     after
       :ets.delete(tab)
     end
@@ -394,10 +469,12 @@ defmodule Muro.IR.Share do
   defp shared_body({:ok, out}, _input), do: out
   defp shared_body(:skip, input), do: input
 
-  # Heavy work on the worst path through `t`: each fold, stream, or
-  # `uncons` it evaluates, and each call of a run, counted through that
-  # run's elaborated body. A match takes its scrutinee and its costliest
-  # arm. A variable costs nothing, so a shared call is counted once.
+  # Heavy work on the worst path through `t`: each fold, stream,
+  # `uncons`, or slice scan it evaluates, and each call of a run,
+  # counted through that run's elaborated body. A match takes its
+  # scrutinee and its costliest arm. A variable costs nothing, so a
+  # shared call is counted once. A slice scan is one, whatever the
+  # slice holds: `sliceUntil`, `sliceAfter`, and `sliceEq`.
   defp work({:call, name, args}, ctx) do
     own =
       case Map.get(ctx.by_name, name) do
@@ -414,15 +491,7 @@ defmodule Muro.IR.Share do
   end
 
   defp work(t, ctx) do
-    own =
-      case t do
-        {:bfold, _, _, _, _} -> 1
-        {:stream, _, _, _} -> 1
-        {:uncons, _} -> 1
-        _ -> 0
-      end
-
-    own + Enum.reduce(children(t), 0, &(&2 + work(&1, ctx)))
+    node_work(t) + Enum.reduce(children(t), 0, &(&2 + work(&1, ctx)))
   end
 
   # The keep rule's cycle break and floor. Both sides of that comparison
@@ -449,8 +518,9 @@ defmodule Muro.IR.Share do
   end
 
   # `work/2` charged at the body this pass emits for the callee, without
-  # the keep rule's floor. A body that does not fold, stream, or uncons
-  # costs nothing here, erased let included.
+  # the keep rule's floor. A body that does not fold, stream, uncons, or
+  # scan a slice costs nothing here, erased let included. A slice scan
+  # still counts.
   defp work_at({:call, name, args}, ctx) do
     own =
       case Map.get(ctx.by_name, name) do
@@ -469,19 +539,27 @@ defmodule Muro.IR.Share do
   end
 
   defp work_at(t, ctx) do
-    own =
-      case t do
-        {:bfold, _, _, _, _} -> 1
-        {:stream, _, _, _} -> 1
-        {:uncons, _} -> 1
-        _ -> 0
-      end
-
-    own + Enum.reduce(children(t), 0, &(&2 + work_at(&1, ctx)))
+    node_work(t) + Enum.reduce(children(t), 0, &(&2 + work_at(&1, ctx)))
   end
 
-  # Folds, streams, and `uncons` on the body this pass emits. No floor:
-  # a walk of zero stays zero, so an erased let cannot buy a large copy.
+  # One fold, one stream step, one `uncons`, or one slice scan. The
+  # scan is the primitive, not the length of the slice.
+  defp node_work({:bfold, _, _, _, _}), do: 1
+  defp node_work({:stream, _, _, _}), do: 1
+  defp node_work({:uncons, _}), do: 1
+  defp node_work(t), do: if(slice_scan?(t), do: 1, else: 0)
+
+  # `sliceUntil`, `sliceAfter`, and `sliceEq` (`bytesEq` is the same
+  # image). Each walks the slice. A length, a subslice, and one octet
+  # do not.
+  defp slice_scan?({:btil, _, _}), do: true
+  defp slice_scan?({:baft, _, _}), do: true
+  defp slice_scan?({:beq, _, _}), do: true
+  defp slice_scan?(_), do: false
+
+  # Folds, streams, `uncons`, and slice scans on the body this pass
+  # emits. No floor: a walk of zero stays zero, so an erased let cannot
+  # buy a large copy. A slice scan can.
   # A self-call while that body is being measured is zero, which cuts
   # the cycle without charging a fold that is not there. Runs that call
   # one another are measured once, with those calls at zero, and every
@@ -637,9 +715,10 @@ defmodule Muro.IR.Share do
   end
 
   # A callee above `dup_max` is copied only when that copy lowers the
-  # worst-path count of folds, streams, and `uncons`. The call is
-  # charged after the callee's own pass, with no floor, so a fold the
-  # callee already hoists is not a saving and neither is an erased let.
+  # worst-path count of folds, streams, `uncons`, and slice scans. The
+  # call is charged after the callee's own pass, with no floor, so a
+  # fold or a scan the callee already hoists is not a saving and
+  # neither is an erased let.
   # Small callees take one pass.
   defp choose_inline(fun, lays, want, ctx) do
     if may_save?(fun.body, ctx, MapSet.new([fun.name])) do
@@ -917,9 +996,11 @@ defmodule Muro.IR.Share do
 
   defp inline(t, ctx, seen), do: map_children(t, &inline(&1, ctx, seen))
 
-  # A call worth inlining: a folding run, an argument that is not
-  # closed, plain layouts, and a fully inlined body without a fold of
-  # its own and at most `inline_max` nodes.
+  # A call worth inlining: a heavy run, an argument that is not closed,
+  # plain layouts, and a fully inlined body without a fold of its own,
+  # that is not itself only a slice scan, and at most `inline_max` nodes.
+  # A known byte literal is not enough to copy a bare scan: the call is
+  # the unit a hoist can share.
   defp inline_target(name, args, ctx, seen) do
     with %{} = callee <- Map.get(ctx.by_name, name),
          true <- MapSet.member?(ctx.heavy, name),
@@ -928,7 +1009,9 @@ defmodule Muro.IR.Share do
          false <- MapSet.member?(seen, name),
          true <- known?(callee.body),
          body = inlined_body(callee, ctx, seen),
-         true <- known?(body) and inlinable_body?(body) and size(body) <= ctx.max do
+         true <-
+           known?(body) and inlinable_body?(body) and not bare_scan?(body, ctx) and
+             size(body) <= ctx.max do
       {:ok, callee, body}
     else
       _ -> :no
@@ -946,13 +1029,17 @@ defmodule Muro.IR.Share do
     end)
   end
 
-  # Runs that fold, stream, or call one that does. Only these are
-  # inlined: a call to anything else has nothing worth sharing inside.
-  defp heavy_set(by_name) do
+  # Runs that fold, stream, uncons, scan a slice, or call one that does.
+  # Only these are inlined: a call to anything else has nothing worth
+  # sharing inside. A body that only scans stays a call (`bare_scan?/2`).
+  # `:fold` is a fold, a stream, or `uncons`. `:full` also counts a
+  # slice scan, so a caller of `sliceUntil` can be inlined. `prefer/6`
+  # keeps that copy only when the worst path gets lighter.
+  defp heavy_set(by_name, mode) do
     direct =
       for {n, f} <- by_name,
           known?(f.body),
-          not inlinable_body?(f.body),
+          direct_heavy?(f.body, mode),
           into: MapSet.new(),
           do: n
 
@@ -1089,7 +1176,9 @@ defmodule Muro.IR.Share do
   defp plain_lay?(_), do: true
 
   # An erased let keeps the run out of the small-inline set. It is not
-  # a fold, and the large-copy count does not charge it.
+  # a fold, and the large-copy count does not charge it. A slice scan
+  # does not: the call that only scans stays shareable (`bare_scan?/2`),
+  # and a run that scans and also calls a heavy run may still be copied.
   defp inlinable_body?(t) do
     not contains?(t, fn
       {:bfold, _, _, _, _} -> true
@@ -1099,6 +1188,23 @@ defmodule Muro.IR.Share do
       _ -> false
     end)
   end
+
+  defp direct_heavy?(t, :fold), do: not inlinable_body?(t)
+  defp direct_heavy?(t, :full), do: not inlinable_body?(t) or scans?(t)
+
+  defp scans?(t), do: contains?(t, &slice_scan?/1)
+
+  # A body that scans and does not call a heavy run is the scan. Copying
+  # it replaces the call with primitives, and a later hoist cannot see
+  # them. A body that also calls a heavy run keeps that call when the
+  # callee is itself a bare scan, so inlining this body can expose it.
+  defp bare_scan?(body, ctx), do: scans?(body) and not calls_heavy?(body, ctx.heavy)
+
+  defp calls_heavy?({:call, name, args}, heavy) do
+    MapSet.member?(heavy, name) or Enum.any?(args, &calls_heavy?(&1, heavy))
+  end
+
+  defp calls_heavy?(t, heavy), do: Enum.any?(children(t), &calls_heavy?(&1, heavy))
 
   # Fresh names for every binder of a callee body, parameters included.
   defp rename(body, params, ctx) do
@@ -1299,7 +1405,7 @@ defmodule Muro.IR.Share do
 
   defp shrink_here?(callee, args, facts, ctx, seen) do
     ctx.spec and expanded_size(callee, ctx, seen) <= ctx.dup_max and
-      light?(callee, args, ctx, seen) and
+      light?(callee, args, ctx, seen) and not bare_scan?(callee.body, ctx) and
       (map_size(facts) > 0 or Enum.any?(args, &known_arg?(&1, facts)))
   end
 

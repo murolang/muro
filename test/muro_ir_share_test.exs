@@ -374,8 +374,15 @@ defmodule Muro.IRShareTest do
   # Hand-built images for the edge cases. `count` folds, so it is heavy;
   # `wrap` and the others only call it.
   defp lit(n), do: {:wrd, :u64, {:lit, :u64, n}, []}
+  defp u8(n), do: {:wrd, :u8, {:lit, :u8, n}, []}
+  defp var(x), do: {:var, x}
   defp add(a, b), do: {:wrd, :u64, :addi, [a, b]}
   defp cnt(x), do: {:call, "count", [var: x]}
+  defp til(s, n), do: {:btil, s, u8(n)}
+  defp aft(s, n), do: {:baft, s, u8(n)}
+  defp eqb(a, b), do: {:beq, a, b}
+  defp srun(name, params, body), do: %{name: name, params: params, ret: :slice, body: body}
+  defp urun(name, params, body), do: %{name: name, params: params, ret: :u64, body: body}
 
   defp run(name, params, body), do: %{name: name, params: params, ret: :u64, body: body}
 
@@ -611,8 +618,8 @@ defmodule Muro.IRShareTest do
 
     assert Muro.IR.Share.path_work([two], {:call, "two", [var: "s"]}) == 2
 
-    # A run with no fold, stream, or uncons, and none in what it calls,
-    # is outside the heavy set: the call costs nothing.
+    # A run with no fold, stream, uncons, or slice scan, and none in
+    # what it calls, is outside the heavy set: the call costs nothing.
     light = run("light", [], add(lit(1), lit(2)))
     assert Muro.IR.Share.path_work([light], {:call, "light", []}) == 0
 
@@ -620,6 +627,261 @@ defmodule Muro.IRShareTest do
     # same max(body, 1) floor as work/2, even when the body walks to 0.
     erased = run("erased", [], {:let, "x", :erased, lit(0), lit(1)})
     assert Muro.IR.Share.path_work([erased], {:call, "erased", []}) == 1
+
+    # sliceUntil, sliceAfter, and sliceEq each count as one scan.
+    # A length does not. A call follows the callee's scans.
+    assert Muro.IR.Share.path_work([], til(var("s"), 10)) == 1
+    assert Muro.IR.Share.path_work([], aft(var("s"), 32)) == 1
+    assert Muro.IR.Share.path_work([], eqb(var("s"), {:byt, "GET"})) == 1
+    assert Muro.IR.Share.path_work([], til(til(var("s"), 10), 32)) == 2
+    assert Muro.IR.Share.path_work([], {:blen, var("s")}) == 0
+
+    scan = srun("scan", [{"s", :slice}], til(var("s"), 10))
+    assert Muro.IR.Share.path_work([scan], {:call, "scan", [var: "s"]}) == 1
+
+    view = srun("view", [{"s", :slice}], til({:call, "scan", [var: "s"]}, 32))
+    assert Muro.IR.Share.path_work([scan, view], {:call, "view", [var: "s"]}) == 2
+  end
+
+  # `scan` is only sliceUntil. `left` and `right` only call it. `both`
+  # calls each once, so the scan is not repeated until those two are
+  # inlined. `view` scans and also calls `scan`; calling it twice hoists
+  # `view`, and does not copy the outer scan. `inner` is that shape
+  # called once beside another call of `scan`, so it is inlined and the
+  # scan is shared. `pick` calls `scan` only on the yes arm.
+  test "a repeated slice scan is shared through its callers" do
+    scan = srun("scan", [{"s", :slice}], til(var("s"), 10))
+    left = urun("left", [{"s", :slice}], {:blen, {:call, "scan", [var: "s"]}})
+    right = urun("right", [{"s", :slice}], {:blen, {:call, "scan", [var: "s"]}})
+
+    both =
+      urun(
+        "both",
+        [{"s", :slice}],
+        add({:call, "left", [var: "s"]}, {:call, "right", [var: "s"]})
+      )
+
+    out = Muro.IR.Share.funs([scan, left, right, both])
+    assert calls(body(out, "both"), "left") == 0
+    assert calls(body(out, "both"), "right") == 0
+    assert calls(body(out, "both"), "scan") == 1
+    assert {:let, _, :slice, {:call, "scan", [var: "s"]}, _} = body(out, "both")
+    assert body(out, "scan") == til(var("s"), 10)
+
+    view = srun("view", [{"s", :slice}], til({:call, "scan", [var: "s"]}, 32))
+
+    twice =
+      srun(
+        "twice",
+        [{"s", :slice}],
+        {:bcat, {:call, "view", [var: "s"]}, {:call, "view", [var: "s"]}}
+      )
+
+    held = Muro.IR.Share.funs([scan, view, twice])
+    assert calls(body(held, "twice"), "view") == 1
+    assert calls(body(held, "twice"), "scan") == 0
+    assert {:let, _, :slice, {:call, "view", [var: "s"]}, _} = body(held, "twice")
+
+    inner = srun("inner", [{"s", :slice}], til({:call, "scan", [var: "s"]}, 32))
+    other = urun("other", [{"s", :slice}], {:blen, {:call, "scan", [var: "s"]}})
+
+    parent =
+      urun(
+        "parent",
+        [{"s", :slice}],
+        add({:blen, {:call, "inner", [var: "s"]}}, {:call, "other", [var: "s"]})
+      )
+
+    opened = Muro.IR.Share.funs([scan, inner, other, parent])
+    assert calls(body(opened, "parent"), "inner") == 0
+    assert calls(body(opened, "parent"), "other") == 0
+    assert calls(body(opened, "parent"), "scan") == 1
+
+    assert Muro.IR.Share.path_work(opened, body(opened, "parent")) <
+             Muro.IR.Share.path_work([scan, inner, other, parent], parent.body)
+  end
+
+  test "sliceAfter and sliceEq are shared the same way" do
+    aft = srun("aft", [{"s", :slice}], aft(var("s"), 32))
+    left = urun("left", [{"s", :slice}], {:blen, {:call, "aft", [var: "s"]}})
+    right = urun("right", [{"s", :slice}], {:blen, {:call, "aft", [var: "s"]}})
+
+    both =
+      urun(
+        "both",
+        [{"s", :slice}],
+        add({:call, "left", [var: "s"]}, {:call, "right", [var: "s"]})
+      )
+
+    out = Muro.IR.Share.funs([aft, left, right, both])
+    assert calls(body(out, "both"), "aft") == 1
+    assert calls(body(out, "both"), "left") == 0
+
+    eq = %{name: "eq", params: [{"s", :slice}], ret: :wbool, body: eqb(var("s"), {:byt, "GET"})}
+
+    arm = fn n ->
+      {:match, {:call, "eq", [var: "s"]},
+       [{:arm, "wtrue", [], lit(n)}, {:arm, "wfalse", [], lit(0)}]}
+    end
+
+    twice = urun("twice", [{"s", :slice}], add(arm.(1), arm.(2)))
+    eqd = Muro.IR.Share.funs([eq, twice])
+    assert calls(body(eqd, "twice"), "eq") == 1
+    assert {:let, _, :wbool, {:call, "eq", [var: "s"]}, _} = body(eqd, "twice")
+  end
+
+  test "a slice scan only one arm evaluates is not hoisted above the match" do
+    scan = srun("scan", [{"s", :slice}], til(var("s"), 10))
+
+    pick =
+      srun(
+        "pick",
+        [{"p", :pick}, {"s", :slice}],
+        {:match, var("p"),
+         [
+           {:arm, "yes", [], {:call, "scan", [var: "s"]}},
+           {:arm, "no", [], {:byt, ""}}
+         ]}
+      )
+
+    branchy =
+      srun(
+        "branchy",
+        [{"p", :pick}, {"s", :slice}],
+        {:bcat, {:call, "pick", [var: "p", var: "s"]}, {:call, "pick", [var: "p", var: "s"]}}
+      )
+
+    out = Muro.IR.Share.funs([scan, pick, branchy])
+    assert calls(body(out, "branchy"), "pick") == 1
+    assert calls(body(out, "branchy"), "scan") == 0
+
+    assert {:match, _,
+            [{:arm, "yes", [], {:call, "scan", [var: "s"]}}, {:arm, "no", [], {:byt, ""}}]} =
+             body(out, "pick")
+
+    direct =
+      srun(
+        "direct",
+        [{"p", :pick}, {"s", :slice}],
+        {:match, var("p"),
+         [
+           {:arm, "yes", [], {:bcat, {:call, "scan", [var: "s"]}, {:call, "scan", [var: "s"]}}},
+           {:arm, "no", [], {:byt, ""}}
+         ]}
+      )
+
+    one = Muro.IR.Share.funs([scan, direct])
+
+    assert {:match, _, [{:arm, "yes", [], yes}, {:arm, "no", [], {:byt, ""}}]} =
+             body(one, "direct")
+
+    assert {:let, _, :slice, {:call, "scan", [var: "s"]}, _} = yes
+    assert calls(yes, "scan") == 1
+  end
+
+  test "one call of a slice scan is not copied, and a large copy needs a saving" do
+    scan = srun("scan", [{"s", :slice}], til(var("s"), 10))
+    once = urun("once", [{"s", :slice}], {:blen, {:call, "scan", [var: "s"]}})
+    single = Muro.IR.Share.funs([scan, once])
+    assert calls(body(single, "once"), "scan") == 1
+    assert body(single, "scan") == til(var("s"), 10)
+
+    wide = pad({:blen, {:call, "scan", [var: "s"]}}, 90)
+    assert Muro.IR.Share.size(wide) > 160
+    fat = urun("fat", [{"s", :slice}], wide)
+
+    caller =
+      urun(
+        "f",
+        [{"s", :slice}],
+        add({:call, "fat", [var: "s"]}, {:blen, {:call, "scan", [var: "s"]}})
+      )
+
+    saved = Muro.IR.Share.funs([scan, fat, caller], grow_max: 100_000)
+    assert calls(body(saved, "f"), "fat") == 0
+    assert calls(body(saved, "f"), "scan") == 1
+
+    alone = urun("g", [{"s", :slice}], {:call, "fat", [var: "s"]})
+    kept = Muro.IR.Share.funs([scan, fat, alone], grow_max: 100_000)
+    assert calls(body(kept, "g"), "fat") == 1
+  end
+
+  test "the C emitter shares a slice scan through its callers and leaves a cold one" do
+    src = """
+    data Pick : Type where
+      yes : Pick
+      no : Pick
+
+    def scan : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → sliceUntil s (toU8 10)
+
+    def after : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → sliceAfter s (toU8 32)
+
+    def aftLen : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (after s)
+
+    def aftMore : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → addi (sliceLen (after s)) (toU64 1)
+
+    def aftBoth : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → addi (aftLen s) (aftMore s)
+
+    def same : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET"
+
+    def view : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → sliceUntil (scan s) (toU8 32)
+
+    def left : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (scan s)
+
+    def both : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → addi (left s) (sliceLen (view s))
+
+    def eqs : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi
+          (match (same s) motive (λ _ → U64) | wtrue => toU64 1 | wfalse => toU64 0)
+          (match (same s) motive (λ _ → U64) | wtrue => toU64 2 | wfalse => toU64 0)
+
+    def pick : run Π (+ p : Pick) → Π (+ s : Slice) → Slice :=
+      λ (+ p : Pick) → λ (+ s : Slice) →
+        match p motive (λ _ → Slice)
+          | yes => scan s
+          | no => b""
+
+    def branchy : run Π (+ p : Pick) → Π (+ s : Slice) → U64 :=
+      λ (+ p : Pick) → λ (+ s : Slice) → addi (sliceLen (pick p s)) (sliceLen (pick p s))
+    """
+
+    dir = Path.join(System.tmp_dir!(), "muro_share_scan_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "scan.muro")
+    File.write!(path, src)
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+    {:ok, {_h, c}} = Muro.Emit.C.render(book, "scan")
+    {:ok, {_h, plain}} = Muro.Emit.C.render(book, "scan", share: false)
+
+    assert length(Regex.scan(~r/\bscan\(/, c_fun(plain, "left"))) == 1
+    assert length(Regex.scan(~r/\bscan\(/, c_fun(plain, "view"))) == 1
+    assert c_fun(plain, "both") =~ ~r/\bleft\(/
+    assert c_fun(plain, "both") =~ ~r/\bview\(/
+    assert length(Regex.scan(~r/\bscan\(/, c_fun(c, "both"))) == 1
+    refute c_fun(c, "both") =~ ~r/\bleft\(/
+    refute c_fun(c, "both") =~ ~r/\bview\(/
+    assert length(Regex.scan(~r/\bafter\(/, c_fun(plain, "aftLen"))) == 1
+    assert length(Regex.scan(~r/\bafter\(/, c_fun(plain, "aftMore"))) == 1
+    assert length(Regex.scan(~r/\bafter\(/, c_fun(c, "aftBoth"))) == 1
+    refute c_fun(c, "aftBoth") =~ ~r/\baftLen\(/
+    refute c_fun(c, "aftBoth") =~ ~r/\baftMore\(/
+    assert length(Regex.scan(~r/\bsame\(/, c_fun(c, "eqs"))) == 1
+    assert length(Regex.scan(~r/\bsame\(/, c_fun(plain, "eqs"))) == 2
+    assert length(Regex.scan(~r/\bpick\(/, c_fun(c, "branchy"))) == 1
+    refute c_fun(c, "branchy") =~ ~r/\bscan\(/
+    assert c_fun(c, "pick") =~ ~r/\bscan\(/
   end
 
   test "a self-recursive heavy run breaks the cycle at :busy -> 1" do

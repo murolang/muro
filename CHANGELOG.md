@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.68
+
+C, Rust, and Zig compute a repeated call that walks a slice once. `sliceUntil`, `sliceAfter`, and `sliceEq` count as that walk, and so does a call of a run that reaches one. A call only one arm makes stays in that arm. A large run is copied into its caller only when the copy lowers that walk on the worst path. A copy that makes the worst path heavier than sharing folds, streams, and `uncons` alone is not kept.
+
+On the pinned HTTP step book, the heaviest path of `readFact` calls `methodView` 3 times and `targetView` 2 times. Before this change that path called each of them 4 times. With sharing off it calls them 10 and 5 times. `headerEnd` stays at 1 call on that path, down from 15 with sharing off. `endKnown` stays at 9, down from 18.
+
+### Tests
+
+- `test/muro_ir_share_test.exs`: a repeated `sliceUntil`, `sliceAfter`, or `sliceEq`, including through a callee, is one call. A scan only one arm evaluates stays in that arm. One call of a scan is not copied. A large copy is kept only when it lowers the walk.
+- `test/muro_ir_http_diff_test.exs`: on `test/http_step/step.muro`, `methodCode` calls `methodView` once, `lineOk` calls `targetView` once, and `headerEndAt` leaves `headerEnd` in the unknown-end arm. The heaviest path of `readFact` is the counts above, and the C image matches.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.68.
+
+### Manual
+
+- Emit: a repeated slice walk is shared, including through a callee. A copy that makes the worst path heavier is not kept.
+
+### Package
+
+- Version 0.22.68.
+
 ## 0.22.67
 
 The public pages open on what muro does. README.md, llms.txt, AGENTS.md, and the manual index share one paragraph, between `<!-- muro:what-is:start -->` and `<!-- muro:what-is:end -->`. The README is a tour: install, check `examples/half_ok.muro`, break `half`, emit JavaScript, and check `examples/may-fail-free.muro`. `manual/start.md` is that tour, and its version pin is 0.22.67. `manual/proofs.md` says what the Agda model proves and what it does not. `manual/manifest.yml` groups every page with `section:`. `manual/emit.md` opens with a backend table.
