@@ -7,7 +7,8 @@
 -- they are inside Tm. An index outside the declaration is refused. Nothing
 -- here builds an atom from a string.
 --
--- Elaboration is well-founded on `size`. It does not re-check the book.
+-- Elaboration is structural on a fuel of `size`. Every child is strictly
+-- smaller, so one less fuel is enough. It does not re-check the book.
 -- Affine and reuse are already discharged. Erased λ-arguments are dropped.
 -- Motives, rewrite, and annotation erase to the run body.
 ------------------------------------------------------------------------
@@ -19,14 +20,14 @@ module Muro.IR where
 open import Data.Bool.Base using (Bool; true; false; if_then_else_; _∨_)
 open import Data.Fin.Base using (toℕ)
 import Data.Fin.Base as F
+open import Data.Char.Base using (Char)
 open import Data.List.Base using (List; []; _∷_; _++_; length; map)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc; _+_; _≤_; _<_; _≡ᵇ_; s≤s; z≤n)
-open import Data.Nat.Induction using (<-rec)
 open import Data.Nat.Properties using (≤-refl; ≤-<-trans; <-≤-trans; <-trans; m≤m+n; m≤n+m)
-open import Data.Nat.Show using (show)
+open import Data.Nat.Show using (show; charsInBase)
 open import Data.Product.Base using (_×_; _,_; Σ; proj₁; proj₂)
-open import Data.String.Base using (String)
+open import Data.String.Base using (String; fromList)
 open import Data.String.Properties using (_==_)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
@@ -246,8 +247,12 @@ lookupIx []       _       = fail "c:unsupported"
 lookupIx (e ∷ _)  zero    = ok e
 lookupIx (_ ∷ es) (suc i) = lookupIx es i
 
+-- "b" and the decimal digits of the context length. `charsInBase 10`
+-- is that decimal rendering: on a concrete length it is the string
+-- `show` prints, and it is injective, so two context lengths are two
+-- names. Step ids still use `show`.
 fresh : ICtx → String
-fresh ctx = "b" <> show (length ctx)
+fresh ctx = fromList ('b' ∷ charsInBase 10 (length ctx))
 
 hard : ∀ {A : Set} → Result A → Result A
 hard (ok x)   = ok x
@@ -628,21 +633,17 @@ badHead _ = nothing
 -- Elaboration.
 ------------------------------------------------------------------------
 
-Elab : ℕ → Set
-Elab m = ∀ {ℓ} (t : Tm ℓ) → size t ≡ m → Sig → ℕ → ICtx → Result (E × ℕ)
+-- A recursive call at the predecessor fuel. Subterms are elaborated by
+-- this function; the size proofs on spines only keep the bound honest.
+Child : Set
+Child = ∀ {ℓ} → Tm ℓ → ICtx → ℕ → Result (E × ℕ)
 
-Rec : ℕ → Set
-Rec n = ∀ {m} → m < n → Elab m
-
-call : ∀ {n} → Rec n → Sig → ∀ {ℓ} (t : Tm ℓ) → size t < n → ICtx → ℕ → Result (E × ℕ)
-call ih σ t sp ctx k = ih sp t refl σ k ctx
-
-zipLive : ∀ {n} → Rec n → Sig → ∀ {ℓ} → Tm ℓ → List (SArg n) → ℕ → Result (List Term × List Fun × ℕ × Layout)
-zipLive ih σ (pi q _ B) (sarg t sp ctxa ∷ as) k with eqQty q erased
-... | true = zipLive ih σ B as k
-... | false with call ih σ t sp ctxa k
+zipLive : ∀ {n} → Child → Sig → ∀ {ℓ} → Tm ℓ → List (SArg n) → ℕ → Result (List Term × List Fun × ℕ × Layout)
+zipLive rec σ (pi q _ B) (sarg t _ ctxa ∷ as) k with eqQty q erased
+... | true = zipLive rec σ B as k
+... | false with rec t ctxa k
 ... | fail e = fail e
-... | ok (mkE tm _ ss , k1) with zipLive ih σ B as k1
+... | ok (mkE tm _ ss , k1) with zipLive rec σ B as k1
 ... | fail e = fail e
 ... | ok (ts , ss2 , k2 , lay) = ok (tm ∷ ts , ss ++ ss2 , k2 , lay)
 zipLive _ _ (pi _ _ _) [] _ = fail "c:lambda"
@@ -651,23 +652,23 @@ zipLive _ σ ty [] k with layoutOf σ ty
 ... | ok lay = ok ([] , [] , k , lay)
 zipLive _ _ _ (_ ∷ _) _ = fail "c:lambda"
 
-finishDef : ∀ {n} → Rec n → Sig → ℕ → List (SArg n) → ℕ → Result (E × ℕ)
-finishDef ih σ i args k with hard (lookupDef σ i)
+finishDef : ∀ {n} → Child → Sig → ℕ → List (SArg n) → ℕ → Result (E × ℕ)
+finishDef rec σ i args k with hard (lookupDef σ i)
 ... | fail e = fail e
 ... | ok d with eqMode (Def.dmode d) run
 ... | false = fail "c:unsupported"
-... | true with zipLive ih σ (Def.dtype d) args k
+... | true with zipLive rec σ (Def.dtype d) args k
 ... | fail e = fail e
 ... | ok (ts , ss , k' , lay) = ok (mkE (Call (Def.dname d) ts) lay ss , k')
 
-finishCtor : ∀ {n} → Rec n → Sig → ℕ → ℕ → List (SArg n) → ℕ → Result (E × ℕ)
-finishCtor ih σ di ci args k with hard (lookupData σ di)
+finishCtor : ∀ {n} → Child → Sig → ℕ → ℕ → List (SArg n) → ℕ → Result (E × ℕ)
+finishCtor rec σ di ci args k with hard (lookupData σ di)
 ... | fail e = fail e
 ... | ok d with hard (lookupCtor d ci)
 ... | fail e = fail e
 ... | ok c with dropTo (nparams d) (Ctor.ctype c)
 ... | fail e = fail e
-... | ok (_ , rest) with zipLive ih σ rest args k
+... | ok (_ , rest) with zipLive rec σ rest args k
 ... | fail e = fail e
 ... | ok (ts , ss , k' , _) =
   ok (mkE (Con (DataDecl.dname d) (Ctor.cname c) ts) (dataL (DataDecl.dname d)) ss , k')
@@ -676,184 +677,211 @@ finishCtor ih σ di ci args k with hard (lookupData σ di)
 -- A λ consumes one. Its body is elaborated in the extended context.
 -- Arguments that were already on the spine keep the context they carry,
 -- which is the context outside that λ.
-applyTo : ∀ {n} → Rec n → Sig → ∀ {ℓ} (t : Tm ℓ) → size t < n → List (SArg n) → ICtx → ℕ → Result (E × ℕ)
-applyTo ih σ t sp [] ctx k = call ih σ t sp ctx k
-applyTo ih σ (app f a) sp (s ∷ rest) ctx k =
-  applyTo ih σ f (<-trans (a<+ (size f) (size a)) sp)
+applyTo : ∀ {n} → Child → Sig → ∀ {ℓ} (t : Tm ℓ) → size t < n → List (SArg n) → ICtx → ℕ → Result (E × ℕ)
+applyTo rec σ t _ [] ctx k = rec t ctx k
+applyTo rec σ (app f a) sp (s ∷ rest) ctx k =
+  applyTo rec σ f (<-trans (a<+ (size f) (size a)) sp)
     (sarg a (<-trans (b<+ (size f) (size a)) sp) ctx ∷ s ∷ rest) ctx k
-applyTo ih σ (ann e A) sp (s ∷ rest) ctx k =
-  applyTo ih σ e (<-trans (a<+ (size e) (size A)) sp) (s ∷ rest) ctx k
-applyTo ih σ (rwt eq mot body) sp (s ∷ rest) ctx k =
-  applyTo ih σ body (<-trans (abc-c (size eq) (size mot) (size body)) sp) (s ∷ rest) ctx k
-applyTo ih σ (lam q A body) sp (sarg t pt ctxa ∷ rest) ctx k with eqQty q erased
+applyTo rec σ (ann e A) sp (s ∷ rest) ctx k =
+  applyTo rec σ e (<-trans (a<+ (size e) (size A)) sp) (s ∷ rest) ctx k
+applyTo rec σ (rwt eq mot body) sp (s ∷ rest) ctx k =
+  applyTo rec σ body (<-trans (abc-c (size eq) (size mot) (size body)) sp) (s ∷ rest) ctx k
+applyTo rec σ (lam q A body) sp (sarg t _ ctxa ∷ rest) ctx k with eqQty q erased
 ... | true =
-  applyTo ih σ body (under (size A) (size body) sp) rest (gone ∷ ctx) k
+  applyTo rec σ body (under (size A) (size body) sp) rest (gone ∷ ctx) k
 ... | false with layoutOf σ A
 ... | fail e = fail e
-... | ok lay with call ih σ t pt ctxa k
+... | ok lay with rec t ctxa k
 ... | fail e = fail e
 ... | ok (mkE atm _ ss , k1) with
-    applyTo ih σ body (under (size A) (size body) sp) rest (live (fresh ctx) lay ∷ ctx) k1
+    applyTo rec σ body (under (size A) (size body) sp) rest (live (fresh ctx) lay ∷ ctx) k1
 ... | fail e = fail e
 ... | ok (mkE btm blay ss2 , k2) =
   ok (mkE (Let (fresh ctx) lay (qtyGrade q) atm btm) blay (ss ++ ss2) , k2)
-applyTo ih σ (def i) _ (s ∷ rest) _ k = finishDef ih σ i (s ∷ rest) k
-applyTo ih σ (ctor di ci) _ (s ∷ rest) _ k = finishCtor ih σ di ci (s ∷ rest) k
+applyTo rec σ (def i) _ (s ∷ rest) _ k = finishDef rec σ i (s ∷ rest) k
+applyTo rec σ (ctor di ci) _ (s ∷ rest) _ k = finishCtor rec σ di ci (s ∷ rest) k
 applyTo _ _ t _ (_ ∷ _) _ _ with badHead t
 ... | just e = fail e
 ... | nothing = fail "c:lambda"
 
-elabPreps : ∀ {n} → Rec n → Sig → List (Prep n) → ℕ → Result (List Arm × List Fun × ℕ)
+elabPreps : ∀ {n} → Child → Sig → List (Prep n) → ℕ → Result (List Arm × List Fun × ℕ)
 elabPreps _ _ [] k = ok ([] , [] , k)
-elabPreps ih σ (mkPrep cname (opened ws body sp ctx) ∷ ps) k with call ih σ body sp ctx k
+elabPreps rec σ (mkPrep cname (opened ws body _ ctx) ∷ ps) k with rec body ctx k
 ... | fail e = fail e
-... | ok (mkE tm _ ss , k1) with elabPreps ih σ ps k1
+... | ok (mkE tm _ ss , k1) with elabPreps rec σ ps k1
 ... | fail e = fail e
 ... | ok (arms , ss2 , k2) =
   let (ns , tm') = wrapTerm ws tm
   in ok (arm cname ns tm' ∷ arms , ss ++ ss2 , k2)
 
-step : ∀ n → Rec n → Elab n
-step n ih t eq σ k ctx = go t eq
+-- One sub-result, then a successor. Used so a proof can rewrite the
+-- child without opening a with-abstraction.
+suR : Result (E × ℕ) → Result (E × ℕ)
+suR (fail e) = fail e
+suR (ok (mkE tm _ ss , k1)) = ok (mkE (Su tm) natL ss , k1)
+
+pairR : Result (E × ℕ) → Result (E × ℕ) → Result (E × ℕ)
+pairR (fail e) _ = fail e
+pairR (ok (mkE ta la sa , k1)) (fail e) = fail e
+pairR (ok (mkE ta la sa , k1)) (ok (mkE tb lb sb , k2)) =
+  ok (mkE (Pair ta tb) (pairL la lb) (sa ++ sb) , k2)
+
+-- The step counter the next child must start from. A failure does not
+-- continue, and the caller does not force the next child.
+kOf : Result (E × ℕ) → ℕ
+kOf (fail _) = zero
+kOf (ok (_ , k1)) = k1
+
+letpFinish : String → String → Term → List Fun → Result (E × ℕ) → Result (E × ℕ)
+letpFinish _ _ _ _ (fail e') = fail e'
+letpFinish xa xb etm ess (ok (mkE btm blay bss , k2)) =
+  ok (mkE (Letp xa xb etm btm) blay (ess ++ bss) , k2)
+
+streamFinish : ℕ → String → Layout → Qty → List Cap → Term → List Fun → Result (E × ℕ) → Result (E × ℕ)
+streamFinish _ _ _ _ _ _ _ (fail e) = fail e
+streamFinish id x dlay q caps stm sss (ok (mkE btm blay bss , k2)) =
+  let stepName = "step" <> show id
+      stepf = fn stepName false (capParams caps ++ seedParam q x dlay) blay btm
+  in ok (mkE (Stream stm (capTerms caps) stepName) (streamL dlay)
+           (sss ++ bss ++ (stepf ∷ [])) , k2)
+
+wordArgs : Child → ICtx → ∀ {ℓ} → List (Tm ℓ) → ℕ → Result (List Term × List Layout × List Fun × ℕ)
+wordArgs _ _ [] k0 = ok ([] , [] , [] , k0)
+wordArgs rec ctx (u ∷ us) k0 with rec u ctx k0
+... | fail e = fail e
+... | ok (mkE tm lay ss , k1) with wordArgs rec ctx us k1
+... | fail e = fail e
+... | ok (tms , lays , ss2 , k2) = ok (tm ∷ tms , lay ∷ lays , ss ++ ss2 , k2)
+
+wordFrom : WOp → Result (List Term × List Layout × List Fun × ℕ) → Result (E × ℕ)
+wordFrom _ (fail e) = fail e
+wordFrom op (ok (tms , lays , ss , k1)) with wordImage op tms lays
+... | fail e = fail e
+... | ok (tm , lay) = ok (mkE tm lay ss , k1)
+
+uconsR : Result (E × ℕ) → Result (E × ℕ)
+uconsR (fail e) = fail e
+uconsR (ok (mkE tm lay ss , k1)) = ok (mkE (Uncons tm) (unconsLay lay) ss , k1)
+
+-- `elab (suc n)` calls `elab n` on every child. `elaborate` starts at
+-- `size`, so the fuel is the old size measure. `c:fuel` is the zero
+-- case; a term's size is at least one, and every child is smaller.
+elab : ℕ → Sig → ℕ → ICtx → ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
+elab zero _ _ _ _ = fail "c:fuel"
+elab (suc n) σ k ctx t = go t
   where
-  go : ∀ {ℓ} (u : Tm ℓ) → size u ≡ n → Result (E × ℕ)
-  go (var i) refl with lookupIx ctx (toℕ i)
+  rec : Child
+  rec u ctx' k' = elab n σ k' ctx' u
+
+  go : ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
+  go (var i) with lookupIx ctx (toℕ i)
   ... | ok (live name lay) = ok (mkE (Var name) lay [] , k)
   ... | ok gone = fail "c:erased"
   ... | fail e = fail e
-  go typ refl = fail "c:unsupported"
-  go (pi _ _ _) refl = fail "c:unsupported"
-  go (lam _ _ _) refl = fail "c:lambda"
-  go (app f a) refl =
-    applyTo ih σ f (a<+ (size f) (size a))
+  go typ = fail "c:unsupported"
+  go (pi _ _ _) = fail "c:unsupported"
+  go (lam _ _ _) = fail "c:lambda"
+  go (app f a) =
+    applyTo rec σ f (a<+ (size f) (size a))
       (sarg a (b<+ (size f) (size a)) ctx ∷ []) ctx k
-  go nat refl = fail "c:unsupported"
-  go ze refl = ok (mkE Ze natL [] , k)
-  go (su u) refl with call ih σ u (s≤s ≤-refl) ctx k
-  ... | fail e = fail e
-  ... | ok (mkE tm _ ss , k1) = ok (mkE (Su tm) natL ss , k1)
-  go unit refl = fail "c:unsupported"
-  go one refl = ok (mkE Tt unitL [] , k)
-  go empty refl = fail "c:unsupported"
-  go (dty _) refl = fail "c:unsupported"
-  go (ctor di ci) refl = finishCtor ih σ di ci [] k
-  go (mData e mot ars bs) refl with call ih σ e (abc-a (size e) (size mot) (sumSize bs)) ctx k
-  ... | fail e' = fail e'
-  ... | ok (mkE etm elay ess , k1) with dataKey elay
-  ... | fail e' = fail e'
-  ... | ok dname with findData σ dname
-  ... | fail e' = fail e'
-  ... | ok d with length (DataDecl.ctors d) ≡ᵇ 0
-  ... | true = fail "c:unsupported"
-  ... | false with length (DataDecl.ctors d) ≡ᵇ length bs
-  ... | false = fail "c:unsupported"
-  ... | true with prepAll σ n (nparams d) (DataDecl.ctors d) bs (abc-c (size e) (size mot) (sumSize bs)) ctx
-  ... | fail e' = fail e'
-  ... | ok preps with elabPreps ih σ preps k1
-  ... | fail e' = fail e'
-  ... | ok (arms , ss , k2) with motiveLay σ mot elay
-  ... | fail e' = fail e'
-  ... | ok rlay = ok (mkE (Match etm arms) rlay (ess ++ ss) , k2)
-  -- The suc arm is already `Tm (suc n)`. Index 0 is the predecessor.
+  go nat = fail "c:unsupported"
+  go ze = ok (mkE Ze natL [] , k)
+  go (su u) = suR (rec u ctx k)
+  go unit = fail "c:unsupported"
+  go one = ok (mkE Tt unitL [] , k)
+  go empty = fail "c:unsupported"
+  go (dty _) = fail "c:unsupported"
+  go (ctor di ci) = finishCtor rec σ di ci ([] {A = SArg 1}) k
+  go (mData e mot _ bs) = mDataGo (rec e ctx k)
+    where
+    bound : ℕ
+    bound = suc (size e + size mot + sumSize bs)
+    mDataGo : Result (E × ℕ) → Result (E × ℕ)
+    mDataGo (fail e') = fail e'
+    mDataGo (ok (mkE etm elay ess , k1)) with dataKey elay
+    ... | fail e' = fail e'
+    ... | ok dname with findData σ dname
+    ... | fail e' = fail e'
+    ... | ok d with length (DataDecl.ctors d) ≡ᵇ 0
+    ... | true = fail "c:unsupported"
+    ... | false with length (DataDecl.ctors d) ≡ᵇ length bs
+    ... | false = fail "c:unsupported"
+    ... | true with prepAll σ bound (nparams d) (DataDecl.ctors d) bs (abc-c (size e) (size mot) (sumSize bs)) ctx
+    ... | fail e' = fail e'
+    ... | ok preps with elabPreps rec σ preps k1
+    ... | fail e' = fail e'
+    ... | ok (arms , ss , k2) with motiveLay σ mot elay
+    ... | fail e' = fail e'
+    ... | ok rlay = ok (mkE (Match etm arms) rlay (ess ++ ss) , k2)
+  -- The suc arm is already open one binder. Index 0 is the predecessor.
   -- A λ in that position is a value, and a value λ is c:lambda.
-  go (mNat e mot z s) refl with call ih σ e (abcd-a (size e) (size mot) (size z) (size s)) ctx k
-  ... | fail e' = fail e'
-  ... | ok (mkE etm elay ess , k1) with call ih σ z (abcd-c (size e) (size mot) (size z) (size s)) ctx k1
-  ... | fail e' = fail e'
-  ... | ok (mkE ztm _ zss , k2) with call ih σ s (abcd-d (size e) (size mot) (size z) (size s)) (live (fresh ctx) natL ∷ ctx) k2
-  ... | fail e' = fail e'
-  ... | ok (mkE stm _ sss , k3) with motiveLay σ mot elay
-  ... | fail e' = fail e'
-  ... | ok rlay =
-    ok (mkE (Match etm (arm "zero" [] ztm ∷ arm "suc" (fresh ctx ∷ []) stm ∷ [])) rlay
-          (ess ++ zss ++ sss) , k3)
-  go (mEmp e mot) refl with call ih σ e (a<+ (size e) (size mot)) ctx k
-  ... | fail e' = fail e'
-  ... | ok (mkE etm elay ess , k1) with motiveLay σ mot elay
-  ... | fail e' = fail e'
-  ... | ok rlay = ok (mkE (Let (fresh ctx) elay affineG etm Abort) rlay ess , k1)
-  go (mUnit e mot u) refl with call ih σ e (abc-a (size e) (size mot) (size u)) ctx k
-  ... | fail e' = fail e'
-  ... | ok (mkE etm _ ess , k1) with call ih σ u (abc-c (size e) (size mot) (size u)) ctx k1
-  ... | fail e' = fail e'
-  ... | ok (mkE utm ulay uss , k2) =
-    ok (mkE (Let (fresh ctx) unitL affineG etm utm) ulay (ess ++ uss) , k2)
-  go (idt _ _ _) refl = fail "c:unsupported"
-  go rfl refl = fail "c:unsupported"
-  go (rwt eq mot body) refl = call ih σ body (abc-c (size eq) (size mot) (size body)) ctx k
-  go (def i) refl = finishDef ih σ i [] k
-  go (ann e A) refl = call ih σ e (a<+ (size e) (size A)) ctx k
-  go (prod _ _) refl = fail "c:unsupported"
-  go (pair a b) refl with call ih σ a (a<+ (size a) (size b)) ctx k
-  ... | fail e = fail e
-  ... | ok (mkE ta la sa , k1) with call ih σ b (b<+ (size a) (size b)) ctx k1
-  ... | fail e = fail e
-  ... | ok (mkE tb lb sb , k2) = ok (mkE (Pair ta tb) (pairL la lb) (sa ++ sb) , k2)
-  go (letp e body) refl with call ih σ e (a<+ (size e) (size body)) ctx k
+  go (mNat e mot z s) = mNatGo (fresh ctx) (rec e ctx k)
+    where
+    mNatGo : String → Result (E × ℕ) → Result (E × ℕ)
+    mNatGo _ (fail e') = fail e'
+    mNatGo x (ok (mkE etm elay ess , k1)) with rec z ctx k1
+    ... | fail e' = fail e'
+    ... | ok (mkE ztm _ zss , k2) with rec s (live x natL ∷ ctx) k2
+    ... | fail e' = fail e'
+    ... | ok (mkE stm _ sss , k3) with motiveLay σ mot elay
+    ... | fail e' = fail e'
+    ... | ok rlay =
+      ok (mkE (Match etm (arm "zero" [] ztm ∷ arm "suc" (x ∷ []) stm ∷ [])) rlay
+            (ess ++ zss ++ sss) , k3)
+  go (mEmp e mot) = mEmpGo (rec e ctx k)
+    where
+    mEmpGo : Result (E × ℕ) → Result (E × ℕ)
+    mEmpGo (fail e') = fail e'
+    mEmpGo (ok (mkE etm elay ess , k1)) with motiveLay σ mot elay
+    ... | fail e' = fail e'
+    ... | ok rlay = ok (mkE (Let (fresh ctx) elay affineG etm Abort) rlay ess , k1)
+  go (mUnit e mot u) = mUnitGo (rec e ctx k)
+    where
+    mUnitGo : Result (E × ℕ) → Result (E × ℕ)
+    mUnitGo (fail e') = fail e'
+    mUnitGo (ok (mkE etm _ ess , k1)) with rec u ctx k1
+    ... | fail e' = fail e'
+    ... | ok (mkE utm ulay uss , k2) =
+      ok (mkE (Let (fresh ctx) unitL affineG etm utm) ulay (ess ++ uss) , k2)
+  go (idt _ _ _) = fail "c:unsupported"
+  go rfl = fail "c:unsupported"
+  go (rwt _ _ body) = rec body ctx k
+  go (def i) = finishDef rec σ i ([] {A = SArg 1}) k
+  go (ann e _) = rec e ctx k
+  go (prod _ _) = fail "c:unsupported"
+  go (pair a b) =
+    let r1 = rec a ctx k
+    in pairR r1 (rec b ctx (kOf r1))
+  go (letp e body) with rec e ctx k
   ... | fail e' = fail e'
   ... | ok (mkE etm elay ess , k1) =
     let (la , lb) = pairHalves elay
         xa = fresh ctx
         xb = fresh (live xa la ∷ ctx)
-    in bindBody xa xb la lb etm ess k1
-    where
-    bindBody : String → String → Layout → Layout → Term → List Fun → ℕ → Result (E × ℕ)
-    bindBody xa xb la lb etm ess k1 with
-      call ih σ body (b<+ (size e) (size body)) (live xb lb ∷ live xa la ∷ ctx) k1
-    ... | fail e' = fail e'
-    ... | ok (mkE btm blay bss , k2) =
-      ok (mkE (Letp xa xb etm btm) blay (ess ++ bss) , k2)
-  go (nu _) refl = fail "c:stream"
-  go (unf seed (lam q dom body)) refl with call ih σ seed (a<+ (size seed) (size (lam q dom body))) ctx k
+    in letpFinish xa xb etm ess (rec body (live xb lb ∷ live xa la ∷ ctx) k1)
+  go (nu _) = fail "c:stream"
+  go (unf seed (lam q dom body)) with rec seed ctx k
   ... | fail e = fail e
   ... | ok (mkE stm _ sss , k1) with layoutOf σ dom
   ... | fail e = fail e
   ... | ok dlay =
     let x = fresh ctx
         caps = capγ (uniq (outers (freeIdxs body))) ctx
-        psp = under (size dom) (size body) (b<+ (size seed) (size (lam q dom body)))
-    in closeStep k1 x dlay q caps stm sss body psp
-    where
-    closeStep : ℕ → String → Layout → Qty → List Cap → Term → List Fun → ∀ {ℓ} (body : Tm ℓ) → size body < n → Result (E × ℕ)
-    closeStep id x dlay q caps stm sss body psp with
-      call ih σ body psp (seedCtx q x dlay ctx) (suc id)
-    ... | fail e = fail e
-    ... | ok (mkE btm blay bss , k2) =
-      let stepName = "step" <> show id
-          stepf = fn stepName false (capParams caps ++ seedParam q x dlay) blay btm
-      in ok (mkE (Stream stm (capTerms caps) stepName) (streamL dlay)
-               (sss ++ bss ++ (stepf ∷ [])) , k2)
-  go (unf _ _) refl = fail "c:lambda"
-  go (ucons s) refl with call ih σ s (s≤s ≤-refl) ctx k
-  ... | fail e = fail e
-  ... | ok (mkE tm lay ss , k1) = ok (mkE (Uncons tm) (unconsLay lay) ss , k1)
-  go i64 refl = fail "c:unsupported"
-  go f32ty refl = fail "c:machine"
-  go (tensor _ _) refl = fail "c:machine"
-  go (addi _ _) refl = fail "c:machine"
-  go (muli _ _) refl = fail "c:machine"
-  go (addt _ _) refl = fail "c:machine"
-  go (toi64 _) refl = fail "c:machine"
-  go (packi _ _) refl = fail "c:machine"
-  go (word op ts) refl = fromArgs (elabArgs ts (s≤s ≤-refl) k)
-    where
-    elabArgs : ∀ {ℓ} (us : List (Tm ℓ)) → sumSize us < n → ℕ
-             → Result (List Term × List Layout × List Fun × ℕ)
-    elabArgs [] _ k0 = ok ([] , [] , [] , k0)
-    elabArgs (u ∷ us) sp k0 with call ih σ u (here< u us sp) ctx k0
-    ... | fail e = fail e
-    ... | ok (mkE tm lay ss , k1) with elabArgs us (rest< u us sp) k1
-    ... | fail e = fail e
-    ... | ok (tms , lays , ss2 , k2) =
-      ok (tm ∷ tms , lay ∷ lays , ss ++ ss2 , k2)
-    fromArgs : Result (List Term × List Layout × List Fun × ℕ) → Result (E × ℕ)
-    fromArgs (fail e) = fail e
-    fromArgs (ok (tms , lays , ss , k1)) with wordImage op tms lays
-    ... | fail e = fail e
-    ... | ok (tm , lay) = ok (mkE tm lay ss , k1)
+    in streamFinish k1 x dlay q caps stm sss (rec body (seedCtx q x dlay ctx) (suc k1))
+  go (unf _ _) = fail "c:lambda"
+  go (ucons s) = uconsR (rec s ctx k)
+  go i64 = fail "c:unsupported"
+  go f32ty = fail "c:machine"
+  go (tensor _ _) = fail "c:machine"
+  go (addi _ _) = fail "c:machine"
+  go (muli _ _) = fail "c:machine"
+  go (addt _ _) = fail "c:machine"
+  go (toi64 _) = fail "c:machine"
+  go (packi _ _) = fail "c:machine"
+  go (word op ts) = wordFrom op (wordArgs rec ctx ts k)
 
 elaborate : Sig → ℕ → ICtx → ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
-elaborate σ k ctx t = <-rec Elab step (size t) t refl σ k ctx
+elaborate σ k ctx t = elab (size t) σ k ctx t
 
 ------------------------------------------------------------------------
 -- A run definition. Supplied names are the live parameters, in order.
@@ -887,18 +915,22 @@ elabFun σ k exp name names ty body with peel σ [] names [] ty body
 ... | fail e = fail e
 ... | ok (mkE tm _ ss , k') = ok (fn name exp ps ret tm , ss , k')
 
+-- The traversal list, not the signature. A non-run entry is skipped.
+-- `def` indices keep naming `Sig.defs`, so dropping a non-run entry
+-- from the signature itself would renumber them. `elabRuns` is this
+-- function at fuel 0 on `Sig.defs`.
+elabRunList : Sig → ℕ → List Def → Result (List Fun)
+elabRunList _ _ [] = ok []
+elabRunList σ k (d ∷ ds) with eqMode (Def.dmode d) run
+... | false = elabRunList σ k ds
+... | true with elabFun σ k true (Def.dname d) [] (Def.dtype d) (Def.dbody d)
+... | fail e = fail e
+... | ok (f , ss , k') with elabRunList σ k' ds
+... | fail e = fail e
+... | ok fs = ok (f ∷ (ss ++ fs))
+
 elabRuns : Sig → Result (List Fun)
-elabRuns σ = go 0 (Sig.defs σ)
-  where
-  go : ℕ → List Def → Result (List Fun)
-  go _ [] = ok []
-  go k (d ∷ ds) with eqMode (Def.dmode d) run
-  ... | false = go k ds
-  ... | true with elabFun σ k true (Def.dname d) [] (Def.dtype d) (Def.dbody d)
-  ... | fail e = fail e
-  ... | ok (f , ss , k') with go k' ds
-  ... | fail e = fail e
-  ... | ok fs = ok (f ∷ (ss ++ fs))
+elabRuns σ = elabRunList σ 0 (Sig.defs σ)
 
 termOf : Result (E × ℕ) → Result Term
 termOf (ok (mkE tm _ _ , _)) = ok tm
