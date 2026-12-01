@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.22.69
+
+On C, a run that updates a by-value struct in place also updates it in place through a run it calls, when that run takes the struct and returns it. A fold of a short literal slice whose step is a pure function of one octet is a 256-entry table. `sliceUntil` and `sliceAfter` of a short literal, or of a slice whose length is a small constant, are a short scan. A longer slice still uses `memchr`.
+
+### Tests
+
+- `test/muro_emit_c_fast_test.exs`: a helper called from an in-place update is updated in place. A fold of a short literal is a table. A short `sliceUntil` or `sliceAfter` is a scan.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.69.
+
+### Manual
+
+- Emit: an in-place update follows a run that takes the struct and returns it. A short literal fold is a table. A short slice scan stays a scan.
+
+### Package
+
+- Version 0.22.69.
+
 ## 0.22.68
 
 C, Rust, and Zig compute a repeated call that walks a slice once. `sliceUntil`, `sliceAfter`, and `sliceEq` count as that walk, and so does a call of a run that reaches one. A call only one arm makes stays in that arm. A large run is copied into its caller only when the copy lowers that walk on the worst path. A copy that makes the worst path heavier than sharing folds, streams, and `uncons` alone is not kept.
