@@ -7,7 +7,9 @@ summary: Two jobs. Do not mix them. Commands and file map.
 
 # For agents
 
-In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must.
+Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. A spec never becomes evidence. Evidence never becomes a run.
+
+In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must. If [`AGENTS.md`](../AGENTS.md) and this page disagree, this page wins.
 
 ## Job A — write a Muro program
 
@@ -177,7 +179,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.66`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.22.67`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -190,7 +192,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.22.66.ez
+mix archive.install muro-0.22.67.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -284,7 +286,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.22.66
+Muro v0.22.67
 All terms check. Evidence never becomes a run.
 ```
 
