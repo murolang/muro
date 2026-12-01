@@ -29,6 +29,7 @@ Some checks are decided in Elixir and sit outside the theorems above.
 - **A party marked `may fail`.** Temporal checks for that meeting are decided in Elixir. The Agda temporal modules stay the meeting that does not mark a party. See [Temporal](temporal.md) and [Limits](limits.md).
 - **Tensors and atoms.** Tensor and Atom remain outside the judgment the theorems talk about.
 - **The rest of the pipeline.** Closures, streams, `uncons`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend sit outside `toIR-preserves`. The table marks each one.
+- **Fold fusion.** `Muro.IR.Loop` may turn adjacent folds of one slice, or a fold whose start is another fold of that slice, into one loop. `Muro.IR.Eval` and the compiled C are the check. There is no Agda theorem for that rewrite.
 
 Sessions, the projection of a choreography, and temporal checks for a meeting that does not mark a party have their own modules under `agda/Muro/`. Limits names each one and what it does not claim. An example file that checks is not, by itself, a proof that the model is complete.
 
@@ -41,7 +42,7 @@ Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`.
 | Checker: `Muro.Soundness`, `Muro.Wall`, `Muro.Consistency` | Proved in Agda. One direction. `Empty-evid` is not proved. Termination of accepted recursion is not a theorem. Tensors, atoms, and a party marked `may fail` sit outside. |
 | Meetings and temporal properties | Proved in Agda for the fragment [Limits](limits.md) names. A party marked `may fail` is decided in Elixir. |
 | `Muro.IR` elaboration (`elaborate`, `elabRuns`) and erasure | Proved in Agda for the Slice 1 fragment (`elabRuns-skips`, `erased-arg-irr`, `toIR-preserves`). Outside that fragment the same elaborator is tested. |
-| IR passes `Share`, `Loop`, `ANF`, `Rep` | Differential-tested. |
+| IR passes `Share`, `Loop`, `ANF`, `Rep` | Differential-tested. Fold fusion in `Loop` is `Muro.IR.Eval` against the compiled C, not an Agda theorem. |
 | Compiled backends that consume `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, `go` | Differential-tested. Emit tests, not Agda. |
 | Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
 
