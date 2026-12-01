@@ -21,6 +21,7 @@ A Rust `muro__slice` is a buffer, an offset, and a length. The buffer is a `&'st
 
 ### Package
 
+- `muro_visor` depends on `{:muro, "~> 0.23.0"}`.
 - Version 0.23.0.
 
 ## 0.22.72
