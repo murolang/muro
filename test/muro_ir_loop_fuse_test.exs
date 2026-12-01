@@ -16,6 +16,9 @@ defmodule Muro.IRLoopFuseTest do
   unboxed data Two : Type where
     two : Π (+ a : U64) → Π (+ b : U64) → Two
 
+  unboxed data Three : Type where
+    three : Π (+ a : U64) → Π (+ b : U64) → Π (+ c : U64) → Three
+
   unboxed data Pair : Type where
     pair : Π (+ a : St) → Π (+ b : St) → Pair
 
@@ -46,6 +49,10 @@ defmodule Muro.IRLoopFuseTest do
   def sumTwo : run Π (p : Two) → U64 :=
     λ (p : Two) → match p motive (λ _ → U64) | two a b => addi a b
 
+  def sumThree : run Π (p : Three) → U64 :=
+    λ (p : Three) →
+      match p motive (λ _ → U64) | three a b c => addi (addi a b) c
+
   def sumSt : run Π (p : St) → U64 :=
     λ (p : St) → match p motive (λ _ → U64) | st n m => addi n m
 
@@ -70,6 +77,16 @@ defmodule Muro.IRLoopFuseTest do
           (λ (_b : U8) → λ (_r : Slice) → λ (k : U64) → addi k (toU64 1)) s)
         (sliceFold U64 (toU64 0)
           (λ (b : U8) → λ (_r : Slice) → λ (m : U64) → addi m (asU64 b)) s))
+
+  def allThree : run Π (+ s : Slice) → U64 :=
+    λ (+ s : Slice) →
+      sumThree (three
+        (sliceFold U64 (toU64 0)
+          (λ (_b : U8) → λ (_r : Slice) → λ (k : U64) → addi k (toU64 1)) s)
+        (sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (m : U64) → addi m (asU64 b)) s)
+        (sliceFold U64 (toU64 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (x : U64) → xori x (asU64 b)) s))
 
   def nestOk : run Π (+ s : Slice) → U64 :=
     λ (+ s : Slice) →
@@ -186,7 +203,7 @@ defmodule Muro.IRLoopFuseTest do
         (λ (b : U8) → λ (_r : Slice) → λ (k : U64) → addi k (asU64 b)) s
   """
 
-  @fused ["both", "nestOk", "carry", "carryCall"]
+  @fused ["both", "nestOk", "carry", "carryCall", "allThree"]
   @separate [
     "split",
     "summed",
@@ -218,6 +235,34 @@ defmodule Muro.IRLoopFuseTest do
   defp fun(funs, name), do: Enum.find(funs, &(&1.name == name))
   defp body(funs, name), do: fun(funs, name).body
 
+  defp with_abort(funs, name, kind) do
+    [_, step] = bfold_steps(fun(funs, name).body)
+
+    Enum.map(funs, fn
+      %{name: ^step} = fun ->
+        body =
+          case kind do
+            :dead ->
+              {:match, {:wrd, :u8, false, []},
+               [{:arm, "wtrue", [], :abort}, {:arm, "wfalse", [], fun.body}]}
+
+            :live ->
+              {:let, "_abort", :unit, :affine, :abort, fun.body}
+          end
+
+        %{fun | body: body}
+
+      fun ->
+        fun
+    end)
+  end
+
+  defp bfold_steps(t), do: bfold_steps(t, [])
+  defp bfold_steps({:bfold, step, caps, z, s}, acc), do: bfold_steps([caps, z, s], acc ++ [step])
+  defp bfold_steps(t, acc) when is_tuple(t), do: bfold_steps(Tuple.to_list(t), acc)
+  defp bfold_steps(t, acc) when is_list(t), do: Enum.reduce(t, acc, &bfold_steps/2)
+  defp bfold_steps(_, acc), do: acc
+
   defp assert_loops(funs, name, n) do
     got = Loop.loops(body(funs, name))
 
@@ -230,8 +275,45 @@ defmodule Muro.IRLoopFuseTest do
     fused: fused
   } do
     for name <- @fused do
-      assert_loops(separate, name, 2)
+      assert_loops(separate, name, if(name == "allThree", do: 3, else: 2))
       assert_loops(fused, name, 1)
+    end
+  end
+
+  test "three adjacent scalar folds of one slice are one walk", %{
+    separate: separate,
+    fused: fused
+  } do
+    assert_loops(separate, "allThree", 3)
+    assert_loops(fused, "allThree", 1)
+  end
+
+  test "a fold that contains :abort is not joined, and Eval agrees with the separate folds", %{
+    plain: plain,
+    emit: emit
+  } do
+    # A dead `wtrue` arm holding `:abort`, as Share would leave it, and a
+    # live `:abort` at the start of the second fold's step (the form
+    # `matchEmpty` elaborates to).
+    for kind <- [:dead, :live] do
+      funs = with_abort(plain, "both", kind)
+      separate = Loop.funs(funs, book: emit, fuse: false)
+      fused = Loop.funs(funs, book: emit)
+      assert_loops(separate, "both", 2)
+      assert_loops(fused, "both", 2)
+
+      for input <- @inputs do
+        want = Eval.call(funs, "both", [{:bytes, input}])
+
+        if kind == :dead or input == "" do
+          assert {:ok, _} = want
+        else
+          assert want == {:error, :abort}
+        end
+
+        assert Eval.call(separate, "both", [{:bytes, input}]) == want
+        assert Eval.call(fused, "both", [{:bytes, input}]) == want
+      end
     end
   end
 

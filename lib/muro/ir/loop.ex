@@ -67,7 +67,9 @@ defmodule Muro.IR.Loop do
   become one loop. The value is the one the separate loops had. A
   fold that stops early is not part of any of them: stopping would
   skip a walk the other fold still does, and running on would keep
-  work the stopped fold skipped.
+  work the stopped fold skipped. A body, start, or opened step that
+  contains `:abort` is also left unjoined: the separate folds would
+  not take the other step after an abort.
 
     * Several folds of one slice, each a word, `Nat`, a slice, or
       another scalar, and each a field of one constructor, are one
@@ -398,6 +400,13 @@ defmodule Muro.IR.Loop do
   defp fuse_stop({v, test}, by_name), do: {v, fuse_tm(test, by_name)}
   defp fuse_stop(other, _by_name), do: other
 
+  # Syntactic, like `stream?/1`: any `:abort` in a participating term,
+  # including a dead arm, declines a join.
+  defp abort?(:abort), do: true
+  defp abort?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&abort?/1)
+  defp abort?(t) when is_list(t), do: Enum.any?(t, &abort?/1)
+  defp abort?(_), do: false
+
   # -- adjacent scalar folds ----------------------------------------------
 
   defp try_join({:con, data, ctor, args})
@@ -406,7 +415,8 @@ defmodule Muro.IR.Loop do
          slices <- Enum.map(args, fn {:loop, _, _, _, _, _, s, _, _} -> s end),
          true <- match?([_ | _], slices) and Enum.all?(slices, &(&1 == hd(slices))),
          true <- loops(hd(slices)) == 0,
-         true <- Enum.all?(args, &caps_clean?/1) do
+         true <- Enum.all?(args, &caps_clean?/1),
+         true <- Enum.all?(args, &(not abort?(&1))) do
       {:ok, join_loops(data, ctor, args)}
     else
       _ -> :no
@@ -465,6 +475,7 @@ defmodule Muro.IR.Loop do
     with true <- s1 == s2 and loops(s1) == 0,
          true <- caps_clean?({:loop, caps1, o1, r1, a1, z0, s1, :none, b1}),
          true <- caps_clean?({:loop, caps2, o2, r2, a2, z0, s2, :none, b2}),
+         true <- not (abort?(z0) or abort?(s1) or abort?(caps1) or abort?(caps2)),
          {:ok, u1} <- field_step(b1, a1, d, by_name),
          {:ok, u2} <- field_step(b2, a2, d, by_name),
          true <- u1.ctor == u2.ctor and length(u1.fields) == length(u2.fields),
@@ -479,6 +490,7 @@ defmodule Muro.IR.Loop do
 
   defp field_step(body, {an, {:data, d}, _}, d, by_name) do
     with {:ok, opened} <- open_step(body, an, by_name),
+         true <- not abort?(opened),
          {:ok, ctor, fields, args} <- con_arm(opened, an, d),
          true <- length(fields) == length(args),
          true <- Enum.all?(args, &(loops(&1) == 0)),
@@ -597,7 +609,8 @@ defmodule Muro.IR.Loop do
          {:loop, caps, {on, :u8, _}, {rn, :slice, _}, {an, {:data, d}, ag}, {:con, d, ctor, zs},
           s, :none, body} = outer
        ) do
-    with {:ok, fields, args} <- con_arm(body, an, d, ctor),
+    with true <- not abort?(outer),
+         {:ok, fields, args} <- con_arm(body, an, d, ctor),
          true <- length(fields) == length(args) and length(fields) == length(zs),
          {:ok, i, inner} <- sole_loop(args),
          true <- other_args_plain?(args, i),
