@@ -60,6 +60,37 @@ defmodule Muro.IR.Loop do
   them, spending one unit of fuel per octet, as the step call did.
   `Muro.Emit.C` runs this pass after `Muro.IR.Share`. Rust, Zig, and
   the other back ends do not read it.
+
+  ## One walk
+
+  After lowering, and before in-place calls are marked, three shapes
+  become one loop. The value is the one the separate loops had. A
+  fold that stops early is not part of any of them: stopping would
+  skip a walk the other fold still does, and running on would keep
+  work the stopped fold skipped.
+
+    * Several folds of one slice, each a word, `Nat`, a slice, or
+      another scalar, and each a field of one constructor, are one
+      loop whose accumulator is that constructor. A fold of a
+      different slice stays where it is. A fold whose accumulator is
+      a data value stays where it is, so an in-place update is still
+      marked on that loop.
+    * A fold of a struct whose start is a fold of that same struct
+      and that same slice is one loop when each step writes different
+      fields and neither step reads a field the other writes. The
+      start value is the inner fold's start. A step that is one call
+      with the accumulator passed once is read the same way, one
+      level. Anything else, including a step that stops, stays two
+      loops.
+    * A struct fold whose body rebuilds the constructor and writes
+      one field as a fold of the same slice, starting from that
+      field's own start and not reading the outer byte, the outer
+      accumulator, or the field it replaces, is one loop. The other
+      fields are the ordinary step. A nested fold of the remaining
+      suffix stays nested.
+
+  `fuse: false` leaves the loops separate. There is no Agda theorem
+  for this rewrite: `Muro.IR.Eval` and the compiled C are the check.
   """
 
   alias Muro.IR
@@ -71,7 +102,8 @@ defmodule Muro.IR.Loop do
   Lower every byte fold of `funs` to a loop.
 
   `opts` may set `book:`, the named book. Without it no call is marked
-  `:inout`, because a by-value struct cannot be recognised.
+  `:inout`, because a by-value struct cannot be recognised. `fuse:
+  false` lowers and marks in-place calls without joining loops.
   """
   def funs(funs, opts \\ []) when is_list(funs) and is_list(opts) do
     funs = Enum.map(funs, &IR.normalize_fun/1)
@@ -84,7 +116,16 @@ defmodule Muro.IR.Loop do
     ctx = %{steps: steps, runs: runs}
 
     lowered = Enum.map(funs, fn f -> %{f | body: lower(f.body, ctx)} end)
-    lowered |> mark_inout(book) |> drop_dead_steps()
+
+    fused =
+      if Keyword.get(opts, :fuse, true) do
+        by_name = Map.new(lowered, &{&1.name, &1})
+        Enum.map(lowered, fn f -> %{f | body: fuse_tm(f.body, by_name)} end)
+      else
+        lowered
+      end
+
+    fused |> mark_inout(book) |> drop_dead_steps()
   end
 
   @doc "Whether `t` holds a byte fold that `funs/2` did not lower."
@@ -307,4 +348,646 @@ defmodule Muro.IR.Loop do
   defp fold_names(t, acc) when is_tuple(t), do: fold_names(Tuple.to_list(t), acc)
   defp fold_names(t, acc) when is_list(t), do: Enum.reduce(t, acc, &fold_names/2)
   defp fold_names(_, acc), do: acc
+
+  # -- fusion -------------------------------------------------------------
+  #
+  # Children first, then one attempt at the node. The result is not
+  # walked again. Call opening reads the lowered, unfused callees.
+
+  @scalar [:u8, :u32, :u64, :i64, :nat, :unit, :wbool, :string, :slice, :atom]
+
+  defp fuse_tm(t, by_name) do
+    t = fuse_children(t, by_name)
+
+    case fuse_here(t, by_name) do
+      {:ok, u} -> u
+      :no -> t
+    end
+  end
+
+  defp fuse_here(t, by_name) do
+    case try_carried(t, by_name) do
+      {:ok, u} ->
+        {:ok, u}
+
+      :no ->
+        case try_nested(t) do
+          {:ok, u} -> {:ok, u}
+          :no -> try_join(t)
+        end
+    end
+  end
+
+  defp fuse_children({:loop, caps, o, r, a, z, s, stop, body}, by_name) do
+    caps = Enum.map(caps, fn {n, lay, g, tm} -> {n, lay, g, fuse_tm(tm, by_name)} end)
+
+    {:loop, caps, o, r, a, fuse_tm(z, by_name), fuse_tm(s, by_name), fuse_stop(stop, by_name),
+     fuse_tm(body, by_name)}
+  end
+
+  defp fuse_children({:arm, c, ns, tm}, by_name), do: {:arm, c, ns, fuse_tm(tm, by_name)}
+
+  defp fuse_children(t, by_name) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&fuse_tm(&1, by_name)) |> List.to_tuple()
+  end
+
+  defp fuse_children(t, by_name) when is_list(t), do: Enum.map(t, &fuse_tm(&1, by_name))
+  defp fuse_children(t, _by_name), do: t
+
+  defp fuse_stop(:none, _by_name), do: :none
+  defp fuse_stop({v, test}, by_name), do: {v, fuse_tm(test, by_name)}
+  defp fuse_stop(other, _by_name), do: other
+
+  # -- adjacent scalar folds ----------------------------------------------
+
+  defp try_join({:con, data, ctor, args})
+       when is_binary(data) and is_list(args) and length(args) >= 2 do
+    with true <- Enum.all?(args, &join_loop?/1),
+         slices <- Enum.map(args, fn {:loop, _, _, _, _, _, s, _, _} -> s end),
+         true <- match?([_ | _], slices) and Enum.all?(slices, &(&1 == hd(slices))),
+         true <- loops(hd(slices)) == 0,
+         true <- Enum.all?(args, &caps_clean?/1) do
+      {:ok, join_loops(data, ctor, args)}
+    else
+      _ -> :no
+    end
+  end
+
+  defp try_join(_), do: :no
+
+  defp join_loop?({:loop, caps, {_, :u8, _}, {_, :slice, _}, {_, lay, _}, _z, _s, :none, _b})
+       when is_list(caps),
+       do: lay in @scalar
+
+  defp join_loop?(_), do: false
+
+  defp join_loops(data, ctor, loops) do
+    used = MapSet.new(all_names(loops))
+    {on, used} = take(used, "b")
+    {rn, used} = take(used, "rest")
+    {an, used} = take(used, "acc")
+    n = length(loops)
+    {fields, used} = take_n(used, n, "f")
+    cap_lists = Enum.map(loops, fn {:loop, caps, _, _, _, _, _, _, _} -> caps end)
+    {caps, maps} = merge_caps(cap_lists, used)
+
+    args =
+      loops
+      |> Enum.zip(maps)
+      |> Enum.zip(fields)
+      |> Enum.map(fn {{loop, map}, field} ->
+        {:loop, _, {bn, _, _}, {qn, _, _}, {pn, _, _}, _, _, _, body} = loop
+
+        subst(
+          body,
+          Map.merge(map, %{pn => {:var, field}, bn => {:var, on}, qn => {:var, rn}})
+        )
+      end)
+
+    zs = Enum.map(loops, fn {:loop, _, _, _, _, z, _, _, _} -> z end)
+    grade = if Enum.any?(loops, &reuse_acc?/1), do: :reuse, else: :affine
+
+    {:loop, caps, {on, :u8, :reuse}, {rn, :slice, :reuse}, {an, {:data, data}, grade},
+     {:con, data, ctor, zs}, hd(Enum.map(loops, fn {:loop, _, _, _, _, _, s, _, _} -> s end)),
+     :none, {:match, {:var, an}, [{:arm, ctor, fields, {:con, data, ctor, args}}]}}
+  end
+
+  defp reuse_acc?({:loop, _, _, _, {_, _, :reuse}, _, _, _, _}), do: true
+  defp reuse_acc?(_), do: false
+
+  # -- a fold whose start is a fold ---------------------------------------
+
+  defp try_carried(
+         {:loop, caps2, o2, r2, {_, {:data, d}, _} = a2,
+          {:loop, caps1, o1, r1, {_, {:data, d}, _} = a1, z0, s1, :none, b1}, s2, :none, b2},
+         by_name
+       ) do
+    with true <- s1 == s2 and loops(s1) == 0,
+         true <- caps_clean?({:loop, caps1, o1, r1, a1, z0, s1, :none, b1}),
+         true <- caps_clean?({:loop, caps2, o2, r2, a2, z0, s2, :none, b2}),
+         {:ok, u1} <- field_step(b1, a1, d, by_name),
+         {:ok, u2} <- field_step(b2, a2, d, by_name),
+         true <- u1.ctor == u2.ctor and length(u1.fields) == length(u2.fields),
+         true <- disjoint_steps?(u1, u2) do
+      {:ok, carried_loop(caps1, o1, r1, a1, b1, u1, caps2, o2, r2, a2, b2, u2, z0, s2, d)}
+    else
+      _ -> :no
+    end
+  end
+
+  defp try_carried(_, _), do: :no
+
+  defp field_step(body, {an, {:data, d}, _}, d, by_name) do
+    with {:ok, opened} <- open_step(body, an, by_name),
+         {:ok, ctor, fields, args} <- con_arm(opened, an, d),
+         true <- length(fields) == length(args),
+         true <- Enum.all?(args, &(loops(&1) == 0)),
+         true <- Enum.all?(args, &(not MapSet.member?(free_names(&1), an))) do
+      upd =
+        args
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {arg, i} ->
+          if arg == {:var, Enum.at(fields, i)}, do: [], else: [i]
+        end)
+        |> MapSet.new()
+
+      reads =
+        Map.new(upd, fn i ->
+          {i, field_reads(Enum.at(args, i), fields)}
+        end)
+
+      {:ok, %{ctor: ctor, fields: fields, args: args, upd: upd, reads: reads}}
+    else
+      _ -> :no
+    end
+  end
+
+  defp field_step(_, _, _, _), do: :no
+
+  # One call, every argument a variable, the accumulator passed once.
+  # The callee is a run. Its body has to be the field match itself.
+  defp open_step({:call, f, args}, acc, by_name) when is_list(args) do
+    with %{} = fun <- Map.get(by_name, f),
+         false <- Map.get(fun, :generated, false),
+         true <- length(fun.params) == length(args),
+         true <- Enum.all?(args, &match?({:var, _}, &1)),
+         [{_, _}] <- Enum.filter(Enum.with_index(args), fn {a, _} -> a == {:var, acc} end) do
+      map =
+        fun.params
+        |> Enum.zip(args)
+        |> Map.new(fn {{n, _, _}, arg} -> {n, arg} end)
+
+      case subst(fun.body, map) do
+        {:match, {:var, ^acc}, [_]} = m -> {:ok, m}
+        {:match, {:var, ^acc}, lay, [_]} = m when not is_list(lay) -> {:ok, m}
+        _ -> :no
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp open_step({:match, {:var, acc}, [_]} = m, acc, _by_name), do: {:ok, m}
+
+  defp open_step({:match, {:var, acc}, lay, [_]} = m, acc, _by_name) when not is_list(lay),
+    do: {:ok, m}
+
+  defp open_step(_, _, _), do: :no
+
+  defp disjoint_steps?(u, v) do
+    MapSet.disjoint?(u.upd, v.upd) and cross_ok?(u, v) and cross_ok?(v, u)
+  end
+
+  defp cross_ok?(u, v) do
+    Enum.all?(u.upd, fn i -> MapSet.disjoint?(Map.fetch!(u.reads, i), v.upd) end)
+  end
+
+  defp field_reads(arg, fields) do
+    free = free_names(arg)
+
+    fields
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {name, i} -> if MapSet.member?(free, name), do: [i], else: [] end)
+    |> MapSet.new()
+  end
+
+  defp carried_loop(caps1, o1, r1, a1, _b1, u1, caps2, o2, r2, a2, _b2, u2, z0, s, d) do
+    used = MapSet.new(all_names([caps1, o1, r1, a1, u1, caps2, o2, r2, a2, u2, z0, s]))
+    {on, used} = take(used, "b")
+    {rn, used} = take(used, "rest")
+    {an, used} = take(used, "acc")
+    {fields, used} = take_n(used, length(u1.fields), "f")
+    {caps, [map1, map2]} = merge_caps([caps1, caps2], used)
+    args1 = rename_step(u1, a1, o1, r1, map1, on, rn, fields)
+    args2 = rename_step(u2, a2, o2, r2, map2, on, rn, fields)
+
+    args =
+      Enum.with_index(fields, fn field, i ->
+        cond do
+          MapSet.member?(u1.upd, i) -> Enum.at(args1, i)
+          MapSet.member?(u2.upd, i) -> Enum.at(args2, i)
+          true -> {:var, field}
+        end
+      end)
+
+    {_, _, g1} = a1
+    {_, _, g2} = a2
+    grade = if :reuse in [g1, g2], do: :reuse, else: :affine
+
+    {:loop, caps, {on, :u8, :reuse}, {rn, :slice, :reuse}, {an, {:data, d}, grade}, z0, s, :none,
+     {:match, {:var, an}, [{:arm, u1.ctor, fields, {:con, d, u1.ctor, args}}]}}
+  end
+
+  # Field names shadow the octet, the rest, and the captures inside the
+  # arm, so a shared name is the field.
+  defp rename_step(u, {pn, _, _}, {bn, _, _}, {qn, _, _}, cap_map, on, rn, fields) do
+    field_map = Map.new(Enum.zip(u.fields, fields), fn {old, new} -> {old, {:var, new}} end)
+
+    map =
+      cap_map
+      |> Map.merge(%{bn => {:var, on}, qn => {:var, rn}, pn => {:var, pn}})
+      |> Map.merge(field_map)
+
+    Enum.map(u.args, &subst(&1, map))
+  end
+
+  # -- a nested fold of the same slice ------------------------------------
+
+  defp try_nested(
+         {:loop, caps, {on, :u8, _}, {rn, :slice, _}, {an, {:data, d}, ag}, {:con, d, ctor, zs},
+          s, :none, body} = outer
+       ) do
+    with {:ok, fields, args} <- con_arm(body, an, d, ctor),
+         true <- length(fields) == length(args) and length(fields) == length(zs),
+         {:ok, i, inner} <- sole_loop(args),
+         true <- other_args_plain?(args, i),
+         {:loop, icaps, {ion, :u8, _}, {irn, :slice, _}, {ian, _, _}, iz, is, :none, ibody} <-
+           inner,
+         true <- loops(ibody) == 0 and loops(s) == 0 and loops(is) == 0,
+         true <- Enum.all?(icaps, fn {_, _, _, tm} -> loops(tm) == 0 end),
+         binders <- [on, rn, an | Enum.map(caps, &elem(&1, 0))],
+         shadow <- MapSet.new(fields ++ [on, rn, an]),
+         true <- resolve_cap(is, caps) == s,
+         true <- resolve_cap(iz, caps) == Enum.at(zs, i),
+         true <- MapSet.disjoint?(free_names(is), shadow),
+         true <- MapSet.disjoint?(free_names(iz), shadow),
+         true <-
+           MapSet.disjoint?(free_names(ibody, loop_bound(inner)), MapSet.new(binders ++ fields)),
+         true <-
+           Enum.all?(
+             icaps,
+             &MapSet.disjoint?(free_names(elem(&1, 3)), MapSet.new(binders ++ fields))
+           ),
+         field <- Enum.at(fields, i),
+         true <- not binds?(ibody, field),
+         true <- other_fields_ok?(args, i, field, an, fields) do
+      {:ok,
+       nested_loop(
+         outer,
+         fields,
+         args,
+         i,
+         inner,
+         ibody,
+         ian,
+         ion,
+         irn,
+         icaps,
+         field,
+         ag,
+         an,
+         d,
+         ctor,
+         s
+       )}
+    else
+      _ -> :no
+    end
+  end
+
+  defp try_nested(_), do: :no
+
+  defp sole_loop(args) do
+    case Enum.filter(Enum.with_index(args), fn {a, _} ->
+           match?({:loop, _, _, _, _, _, _, _, _}, a)
+         end) do
+      [{loop, i}] -> {:ok, i, loop}
+      _ -> :no
+    end
+  end
+
+  defp other_args_plain?(args, i) do
+    args
+    |> Enum.with_index()
+    |> Enum.all?(fn {arg, j} -> j == i or loops(arg) == 0 end)
+  end
+
+  defp other_fields_ok?(args, i, field, acc, fields) do
+    bound = MapSet.new(fields)
+
+    args
+    |> Enum.with_index()
+    |> Enum.all?(fn {arg, j} ->
+      j == i or
+        (not MapSet.member?(free_names(arg), field) and
+           not MapSet.member?(free_names(arg, bound), acc))
+    end)
+  end
+
+  defp nested_loop(
+         outer,
+         fields,
+         args,
+         i,
+         _inner,
+         ibody,
+         ian,
+         ion,
+         irn,
+         icaps,
+         field,
+         ag,
+         an,
+         d,
+         ctor,
+         s
+       ) do
+    {:loop, caps, {on, :u8, _}, {rn, :slice, _}, _, z, _, _, _} = outer
+    used = MapSet.new(all_names(outer))
+    {fo, used} = take(used, on)
+    {fr, used} = take(used, rn)
+    avoid = MapSet.new([fo, fr, an | fields] ++ Enum.map(caps, &elem(&1, 0)))
+    {icaps2, imap, _used} = rename_caps(icaps, used, avoid)
+    omap = Map.drop(%{on => {:var, fo}, rn => {:var, fr}}, fields)
+
+    imap =
+      imap
+      |> Map.put(ian, {:var, field})
+      |> Map.put(ion, {:var, fo})
+      |> Map.put(irn, {:var, fr})
+
+    new_args =
+      Enum.with_index(args, fn arg, j ->
+        if j == i, do: subst(ibody, imap), else: subst(arg, omap)
+      end)
+
+    {:loop, caps ++ icaps2, {fo, :u8, :reuse}, {fr, :slice, :reuse}, {an, {:data, d}, ag}, z, s,
+     :none, {:match, {:var, an}, [{:arm, ctor, fields, {:con, d, ctor, new_args}}]}}
+  end
+
+  # A capture is bound for the body and holds a term from outside the
+  # loop. One step: the name means that term, in the outer scope.
+  defp resolve_cap({:var, n}, caps) do
+    case Enum.find(caps, fn {cn, _, _, _} -> cn == n end) do
+      {_, _, _, tm} -> tm
+      nil -> {:var, n}
+    end
+  end
+
+  defp resolve_cap(t, _caps), do: t
+
+  defp con_arm(
+         {:match, {:var, acc}, [{:arm, ctor, fields, {:con, data, ctor, args}}]},
+         acc,
+         data,
+         ctor
+       )
+       when is_list(fields) and is_list(args),
+       do: {:ok, fields, args}
+
+  defp con_arm(
+         {:match, {:var, acc}, lay, [{:arm, ctor, fields, {:con, data, ctor, args}}]},
+         acc,
+         data,
+         ctor
+       )
+       when not is_list(lay) and is_list(fields) and is_list(args),
+       do: {:ok, fields, args}
+
+  defp con_arm(_, _, _, _), do: :no
+
+  defp con_arm({:match, {:var, acc}, [{:arm, ctor, fields, {:con, data, ctor, args}}]}, acc, data)
+       when is_list(fields) and is_list(args),
+       do: {:ok, ctor, fields, args}
+
+  defp con_arm(
+         {:match, {:var, acc}, lay, [{:arm, ctor, fields, {:con, data, ctor, args}}]},
+         acc,
+         data
+       )
+       when not is_list(lay) and is_list(fields) and is_list(args),
+       do: {:ok, ctor, fields, args}
+
+  defp con_arm(_, _, _), do: :no
+
+  # -- names --------------------------------------------------------------
+
+  defp caps_clean?({:loop, caps, _, _, _, _, _, _, _}) do
+    Enum.all?(caps, fn {_, _, _, tm} -> loops(tm) == 0 end)
+  end
+
+  defp merge_caps(cap_lists, used) do
+    {rev, maps, _} =
+      Enum.reduce(cap_lists, {[], [], used}, fn caps, {acc, maps, used} ->
+        {acc, map, used} =
+          Enum.reduce(caps, {acc, %{}, used}, fn {n, lay, g, tm}, {acc, map, used} ->
+            # Same term, already bound: one capture. The name in this
+            # body may differ from the name that was kept.
+            case Enum.find(acc, fn {_n2, lay2, g2, tm2} ->
+                   lay2 == lay and g2 == g and tm2 == tm
+                 end) do
+              {n2, _, _, _} ->
+                map = if n2 == n, do: map, else: Map.put(map, n, {:var, n2})
+                {acc, map, used}
+
+              nil ->
+                clash = MapSet.member?(used, n) or Enum.any?(acc, &match?({^n, _, _, _}, &1))
+                {n3, used} = if clash, do: take(used, n), else: {n, MapSet.put(used, n)}
+                map = if n3 == n, do: map, else: Map.put(map, n, {:var, n3})
+                {[{n3, lay, g, tm} | acc], map, used}
+            end
+          end)
+
+        {acc, [map | maps], used}
+      end)
+
+    {Enum.reverse(rev), Enum.reverse(maps)}
+  end
+
+  defp rename_caps(caps, used, avoid) do
+    {rev, map, used} =
+      Enum.reduce(caps, {[], %{}, used}, fn {n, lay, g, tm}, {acc, map, used} ->
+        clash =
+          MapSet.member?(avoid, n) or MapSet.member?(used, n) or
+            Enum.any?(acc, &match?({^n, _, _, _}, &1))
+
+        {n2, used} = if clash, do: take(used, n), else: {n, MapSet.put(used, n)}
+        map = if n2 == n, do: map, else: Map.put(map, n, {:var, n2})
+        {[{n2, lay, g, tm} | acc], map, used}
+      end)
+
+    {Enum.reverse(rev), map, used}
+  end
+
+  defp take_n(used, n, base) do
+    Enum.reduce(0..(n - 1)//1, {[], used}, fn i, {names, used} ->
+      {name, used} = take(used, base <> Integer.to_string(i))
+      {names ++ [name], used}
+    end)
+  end
+
+  defp take(used, base) do
+    name = fresh_name(used, base)
+    {name, MapSet.put(used, name)}
+  end
+
+  defp fresh_name(used, base) do
+    if MapSet.member?(used, base), do: fresh_name(used, base, 0), else: base
+  end
+
+  defp fresh_name(used, base, i) do
+    n = base <> "__" <> Integer.to_string(i)
+    if MapSet.member?(used, n), do: fresh_name(used, base, i + 1), else: n
+  end
+
+  defp all_names(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.flat_map(&all_names/1)
+  defp all_names(t) when is_list(t), do: Enum.flat_map(t, &all_names/1)
+  defp all_names(t) when is_binary(t), do: [t]
+  defp all_names(_), do: []
+
+  defp loop_bound({:loop, caps, o, r, a, _, _, _, _}) do
+    [elem(o, 0), elem(r, 0), elem(a, 0) | Enum.map(caps, &elem(&1, 0))]
+    |> MapSet.new()
+  end
+
+  defp subst(t, map) when map == %{}, do: t
+  defp subst({:var, x}, map), do: Map.get(map, x, {:var, x})
+
+  defp subst({:let, x, lay, g, v, b}, map) do
+    {:let, x, lay, g, subst(v, map), subst(b, Map.delete(map, x))}
+  end
+
+  defp subst({:letp, a, b, e, body}, map) do
+    {:letp, a, b, subst(e, map), subst(body, Map.drop(map, [a, b]))}
+  end
+
+  defp subst({:lam, n, a, x, t}, map) do
+    {:lam, n, subst(a, map), x, subst(t, Map.delete(map, x))}
+  end
+
+  defp subst({:pi, q, a, x, b}, map) do
+    {:pi, q, subst(a, map), x, subst(b, Map.delete(map, x))}
+  end
+
+  defp subst({:match, s, arms}, map) when is_list(arms) do
+    {:match, subst(s, map), Enum.map(arms, &subst_arm(&1, map))}
+  end
+
+  defp subst({:match, s, lay, arms}, map) when is_list(arms) and not is_list(lay) do
+    {:match, subst(s, map), subst(lay, map), Enum.map(arms, &subst_arm(&1, map))}
+  end
+
+  defp subst({:arm, c, ns, tm}, map), do: {:arm, c, ns, subst(tm, Map.drop(map, ns))}
+
+  defp subst({:loop, caps, o, r, a, z, s, stop, body}, map) do
+    caps = Enum.map(caps, fn {n, lay, g, tm} -> {n, lay, g, subst(tm, map)} end)
+    bound = [elem(o, 0), elem(r, 0), elem(a, 0) | Enum.map(caps, &elem(&1, 0))]
+
+    {:loop, caps, o, r, a, subst(z, map), subst(s, map), subst_stop(stop, map),
+     subst(body, Map.drop(map, bound))}
+  end
+
+  defp subst(t, map) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst(&1, map)) |> List.to_tuple()
+  end
+
+  defp subst(t, map) when is_list(t), do: Enum.map(t, &subst(&1, map))
+  defp subst(t, _map), do: t
+
+  defp subst_arm({:arm, c, ns, tm}, map), do: {:arm, c, ns, subst(tm, Map.drop(map, ns))}
+
+  defp subst_stop(:none, _map), do: :none
+  defp subst_stop({v, test}, map), do: {v, subst(test, Map.delete(map, v))}
+  defp subst_stop(other, _map), do: other
+
+  defp free_names(t, bound \\ MapSet.new())
+
+  defp free_names({:var, n}, bound) do
+    if MapSet.member?(bound, n), do: MapSet.new(), else: MapSet.new([n])
+  end
+
+  defp free_names({:let, x, _, _, v, b}, bound) do
+    MapSet.union(free_names(v, bound), free_names(b, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:letp, a, b, e, body}, bound) do
+    MapSet.union(free_names(e, bound), free_names(body, bound |> MapSet.put(a) |> MapSet.put(b)))
+  end
+
+  defp free_names({:lam, _, a, x, t}, bound) do
+    MapSet.union(free_names(a, bound), free_names(t, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:pi, _, a, x, b}, bound) do
+    MapSet.union(free_names(a, bound), free_names(b, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:match, s, arms}, bound) when is_list(arms) do
+    Enum.reduce(arms, free_names(s, bound), fn arm, acc ->
+      MapSet.union(acc, free_arm(arm, bound))
+    end)
+  end
+
+  defp free_names({:match, s, lay, arms}, bound) when is_list(arms) and not is_list(lay) do
+    Enum.reduce(arms, MapSet.union(free_names(s, bound), free_names(lay, bound)), fn arm, acc ->
+      MapSet.union(acc, free_arm(arm, bound))
+    end)
+  end
+
+  defp free_names({:arm, _, ns, tm}, bound) do
+    free_names(tm, Enum.reduce(ns, bound, &MapSet.put(&2, &1)))
+  end
+
+  defp free_names({:loop, caps, o, r, a, z, s, stop, body}, bound) do
+    inner =
+      [elem(o, 0), elem(r, 0), elem(a, 0) | Enum.map(caps, &elem(&1, 0))]
+      |> Enum.reduce(bound, &MapSet.put(&2, &1))
+
+    caps
+    |> Enum.reduce(MapSet.new(), fn {_, _, _, tm}, acc ->
+      MapSet.union(acc, free_names(tm, bound))
+    end)
+    |> MapSet.union(free_names(z, bound))
+    |> MapSet.union(free_names(s, bound))
+    |> MapSet.union(free_stop(stop, bound))
+    |> MapSet.union(free_names(body, inner))
+  end
+
+  defp free_names(t, bound) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce(MapSet.new(), fn c, acc -> MapSet.union(acc, free_names(c, bound)) end)
+  end
+
+  defp free_names(t, bound) when is_list(t) do
+    Enum.reduce(t, MapSet.new(), fn c, acc -> MapSet.union(acc, free_names(c, bound)) end)
+  end
+
+  defp free_names(_, _), do: MapSet.new()
+
+  defp free_arm({:arm, _, ns, tm}, bound) do
+    free_names(tm, Enum.reduce(ns, bound, &MapSet.put(&2, &1)))
+  end
+
+  defp free_stop(:none, _bound), do: MapSet.new()
+  defp free_stop({v, test}, bound), do: free_names(test, MapSet.put(bound, v))
+  defp free_stop(_, _), do: MapSet.new()
+
+  defp binds?({:let, x, _, _, v, b}, n), do: x == n or binds?(v, n) or binds?(b, n)
+  defp binds?({:letp, a, b, e, body}, n), do: a == n or b == n or binds?(e, n) or binds?(body, n)
+  defp binds?({:lam, _, a, x, t}, n), do: x == n or binds?(a, n) or binds?(t, n)
+  defp binds?({:pi, _, a, x, b}, n), do: x == n or binds?(a, n) or binds?(b, n)
+
+  defp binds?({:match, s, arms}, n) when is_list(arms) do
+    binds?(s, n) or Enum.any?(arms, &binds?(&1, n))
+  end
+
+  defp binds?({:match, s, lay, arms}, n) when is_list(arms) and not is_list(lay) do
+    binds?(s, n) or binds?(lay, n) or Enum.any?(arms, &binds?(&1, n))
+  end
+
+  defp binds?({:arm, _, ns, tm}, n), do: n in ns or binds?(tm, n)
+
+  defp binds?({:loop, caps, o, r, a, z, s, stop, body}, n) do
+    n in Enum.map(caps, &elem(&1, 0)) or elem(o, 0) == n or elem(r, 0) == n or elem(a, 0) == n or
+      Enum.any?(caps, fn {_, _, _, tm} -> binds?(tm, n) end) or binds?(z, n) or binds?(s, n) or
+      binds_stop?(stop, n) or binds?(body, n)
+  end
+
+  defp binds?(t, n) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&binds?(&1, n))
+  defp binds?(t, n) when is_list(t), do: Enum.any?(t, &binds?(&1, n))
+  defp binds?(_, _), do: false
+
+  defp binds_stop?({v, test}, n), do: v == n or binds?(test, n)
+  defp binds_stop?(_, _), do: false
 end

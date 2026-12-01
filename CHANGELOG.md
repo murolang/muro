@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.71
+
+Two folds of one slice run as one walk when each result is kept and neither fold reads the other. A fold that starts from an earlier fold of that same slice is the same walk when the two steps write different fields of one struct and neither step reads a field the other writes. A nested fold of that same slice, kept beside a running field it does not read, is one walk. A fold of a different slice, a fold that stops early, and a nested fold of the remaining suffix stay separate walks.
+
+### Tests
+
+- `test/muro_ir_loop_fuse_test.exs`: those walks become one, and Eval agrees with the separate walks. A different slice, a step that reads the other field, a fold that stops early, a nested fold of the remaining suffix, and two in-place updates of a struct stay separate. The compiled C matches Eval.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.71.
+
+### Manual
+
+- Emit: two folds of one slice, disjoint field updates, and a nested fold of that same slice are one walk. A different slice, an early stop, and a nested fold of the remaining suffix stay separate.
+- Proofs: the rewrite is checked by Eval and the compiled C. It is not an Agda theorem.
+
+### Package
+
+- Version 0.22.71.
+
 ## 0.22.69
 
 On C, a run that updates a by-value struct in place also updates it in place through a run it calls, when that run takes the struct and returns it. A fold of a short literal slice whose step is a pure function of one octet is a 256-entry table. `sliceUntil` and `sliceAfter` of a short literal, or of a slice whose length is a small constant, are a short scan. A longer slice still uses `memchr`.

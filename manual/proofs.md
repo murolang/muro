@@ -26,6 +26,7 @@ Some checks are decided in Elixir and sit outside the theorems above.
 - **Termination of accepted recursion.** The checker requires a recursive call to descend on a smaller argument. That decision is not an Agda theorem.
 - **A party marked `may fail`.** Temporal checks for that meeting are decided in Elixir. The Agda temporal modules stay the meeting that does not mark a party. See [Temporal](temporal.md) and [Limits](limits.md).
 - **Tensors and atoms.** Tensor and Atom remain outside the judgment the theorems talk about.
+- **Fold fusion.** `Muro.IR.Loop` may turn adjacent folds of one slice, or a fold whose start is another fold of that slice, into one loop. `Muro.IR.Eval` and the compiled C are the check. There is no Agda theorem for that rewrite.
 
 Sessions, the projection of a choreography, and temporal checks for a meeting that does not mark a party have their own modules under `agda/Muro/`. Limits names each one and what it does not claim. An example file that checks is not, by itself, a proof that the model is complete.
 
