@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.72
+
+C, Rust, and Zig emit the same bytes for the same book no matter how many BEAM schedulers the compiler runs with. A hoist that had several equal-size calls used to pick the first of them from a large map, and that map's order followed the atom table, which depends on `+S`. The hoist now breaks those ties in term order.
+
+### Tests
+
+- `test/muro_emit_sched_determinism_test.exs`: two compiler VMs intern 40 callee names in opposite orders, share one term that repeats each of those equal-size calls, and emit the same image.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.72.
+
+### Manual
+
+- Emit: a repeated call is bound once in an order that does not depend on the scheduler count.
+
+### Package
+
+- Version 0.22.72.
+
+
 ## 0.22.71
 
 Two folds of one slice run as one walk when each result is kept and neither fold reads the other. A fold that starts from an earlier fold of that same slice is the same walk when the two steps write different fields of one struct and neither step reads a field the other writes. A nested fold of that same slice, kept beside a running field it does not read, is one walk. A fold of a different slice, a fold that stops early, and a nested fold of the remaining suffix stay separate walks.

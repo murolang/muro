@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.22.71.
+Current release: 0.22.72.
 
 ## Use muro when
 
@@ -15,9 +15,9 @@ Current release: 0.22.71.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.22.71`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.22.71`. From a checkout: `mix archive.build && mix archive.install muro-0.22.71.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.22.71"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.22.72`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.22.72`. From a checkout: `mix archive.build && mix archive.install muro-0.22.72.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.22.72"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
