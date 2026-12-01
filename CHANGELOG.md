@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.22.69
+
+`Muro.IR.Soundness` is a `--safe` proof that elaboration preserves values on a closed fragment, and that `spec` and `evidence` are erased from the run list.
+
+The fragment is zero, successor, unit, pairs and `letp`, variables, a let (an application of a λ at `Nat`, erased or live), a word operation the step function runs, a `match` on `Nat` or `Unit` whose motive is the scrutinee, and a constructor with no fields. `toIR-preserves` says that when evaluation of such a term returns a value and elaboration returns an IR term, the IR evaluator returns that value. `elabRuns-skips` says a `spec` or `evidence` definition is dropped from the run list. `erased-arg-irr` says an erased argument does not change the elaborated term when the body is in the fragment.
+
+Outside that fragment the elaborator is the same program and is not a theorem. Closures, streams, `uncons`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend stay tested. The Trusted Computing Base table on the proofs page names each stage. Binder names in the Agda image are the decimal digits of the context length. On a concrete length that is the string the examples already check (`b0`, `b1`, `step0`).
+
+### Tests
+
+- `agda/Muro/IR/Soundness.agda` checks under `--safe`. The module has no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.69.
+
+### Manual
+
+- Proofs: the Trusted Computing Base table. Limits and Emit point at it.
+
+### Package
+
+- Version 0.22.69.
+
 ## 0.22.68
 
 C, Rust, and Zig compute a repeated call that walks a slice once. `sliceUntil`, `sliceAfter`, and `sliceEq` count as that walk, and so does a call of a run that reaches one. A call only one arm makes stays in that arm. A large run is copied into its caller only when the copy lowers that walk on the worst path. A copy that makes the worst path heavier than sharing folds, streams, and `uncons` alone is not kept.
