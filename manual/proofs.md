@@ -43,7 +43,7 @@ Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`.
 | `Muro.IR` elaboration (`elaborate`, `elabRuns`) and erasure | Proved in Agda for the Slice 1 fragment (`elabRuns-skips`, `erased-arg-irr`, `toIR-preserves`). Outside that fragment the same elaborator is tested. |
 | IR passes `Share`, `Loop`, `ANF`, `Rep` | Differential-tested. |
 | Compiled backends that consume `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, `go` | Differential-tested. Emit tests, not Agda. |
-| Emitters that walk the source AST: `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
+| Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
 
 Slice 1 leaves these for a later proof: closures and the `closures: true` image (`Lam`, `Appv`), streams, `Uncons`, loops, `bfold`, the four IR passes, session and protocol IR, backend correctness, linear endpoint consumption, and stability of a body hash. It does not extend the checker proof or the meeting proofs.
 

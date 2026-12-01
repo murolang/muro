@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.69
+## 0.22.70
 
 `Muro.IR.Soundness` is a `--safe` proof that elaboration preserves values on a closed fragment, and that `spec` and `evidence` are erased from the run list.
 
@@ -11,11 +11,28 @@ Outside that fragment the elaborator is the same program and is not a theorem. C
 ### Tests
 
 - `agda/Muro/IR/Soundness.agda` checks under `--safe`. The module has no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.70.
+
+### Manual
+
+- Proofs: the Trusted Computing Base table, including default `elixir` and `--node` among the AST emitters. Limits and Emit point at it.
+
+### Package
+
+- Version 0.22.70.
+
+## 0.22.69
+
+On C, a run that updates a by-value struct in place also updates it in place through a run it calls, when that run takes the struct and returns it. A fold of a short literal slice whose step is a pure function of one octet is a 256-entry table. `sliceUntil` and `sliceAfter` of a short literal, or of a slice whose length is a small constant, are a short scan. A longer slice still uses `memchr`.
+
+### Tests
+
+- `test/muro_emit_c_fast_test.exs`: a helper called from an in-place update is updated in place. A fold of a short literal is a table. A short `sliceUntil` or `sliceAfter` is a scan.
 - `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.69.
 
 ### Manual
 
-- Proofs: the Trusted Computing Base table. Limits and Emit point at it.
+- Emit: an in-place update follows a run that takes the struct and returns it. A short literal fold is a table. A short slice scan stays a scan.
 
 ### Package
 

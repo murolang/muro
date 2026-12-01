@@ -34,7 +34,9 @@ defmodule Muro.Emit.C do
   breaks. When the step's value is a run that updates a by-value
   struct accumulator, the loop calls that run's in-place twin
   `muro__io_N` on the accumulator's address instead of copying the
-  struct into the call and back. When every octet outside a set of one,
+  struct into the call and back. A run that twin calls in tail
+  position, which takes the same struct and returns it on every path,
+  is called the same way. When every octet outside a set of one,
   two, or three constant bytes returns that accumulator unchanged, the
   loop advances to the next such byte with `muro__find2` or
   `muro__find3` and runs the body only there. A fold of `U64` whose
@@ -46,6 +48,11 @@ defmodule Muro.Emit.C do
   when the run is `static`. An exported run keeps an ordinary
   definition, and calls in this file use a `static` copy.
   A step the emitter cannot read that way keeps the byte-by-byte loop.
+  A fold of a short literal slice whose step is a pure function of one
+  octet is a 256-entry table, one load per octet of the literal.
+  `sliceUntil` and `sliceAfter` of a short literal, or of a slice whose
+  length is a small constant, are a short scan. A longer slice finds
+  the octet with `memchr`.
   A match on an enum of two constructors is an `if` on the first tag
   and an `else if` on the second. Any other tag calls `abort`.
 
@@ -404,6 +411,8 @@ defmodule Muro.Emit.C do
   defp compile_funs(funs, book, nm, prefix \\ "") do
     runs = Emit.run_defs(book)
 
+    funs = propagate_io(funs, book)
+
     with {:ok, groups, step_map} <- Emit.partition_funs(funs, runs) do
       names = Emit.def_names(book, &(prefix <> spell(&1)), nm.taken)
       by_name = Map.new(groups, fn {fun, _} -> {fun.name, fun} end)
@@ -435,6 +444,293 @@ defmodule Muro.Emit.C do
     |> Enum.filter(fn {f, _i} -> Map.get(f, :inout) != nil end)
     |> Map.new(fn {f, i} -> {f.name, g("io", i)} end)
   end
+
+  # A twin's tail call that passes the updated struct to a run which
+  # takes that struct and returns it gets a twin of its own. The run
+  # Loop already marked is the seed. A callee is added only when every
+  # tail path returns that parameter or a constructor of its type, or
+  # calls a run this same rule accepts. A loop, a stream, or an
+  # in-place update of some other value stays by value. The first
+  # parameter a run is asked to update is the one it updates.
+  defp propagate_io(funs, book) when is_list(funs) do
+    by_name = Map.new(funs, &{&1.name, &1})
+
+    chosen =
+      Map.new(for f <- funs, p = Map.get(f, :inout), is_binary(p), do: {f.name, p})
+
+    chosen = prop_io(Map.to_list(chosen), chosen, by_name, book)
+
+    Enum.map(funs, fn f ->
+      case Map.get(chosen, f.name) do
+        p when is_binary(p) -> Map.put(f, :inout, p)
+        _ -> f
+      end
+    end)
+  end
+
+  defp prop_io([], chosen, _by_name, _book), do: chosen
+
+  defp prop_io([{name, param} | rest], chosen, by_name, book) do
+    fun = Map.fetch!(by_name, name)
+    cands = io_tail_cands(fun.body, MapSet.new([param]), [])
+
+    {rest, chosen} =
+      Enum.reduce(cands, {rest, chosen}, fn {fname, i}, {rest, chosen} ->
+        case Map.get(by_name, fname) do
+          nil ->
+            {rest, chosen}
+
+          callee ->
+            case io_consider(callee, i, fun.ret, chosen, by_name, book) do
+              {:add, p} -> {[{fname, p} | rest], Map.put(chosen, fname, p)}
+              _ -> {rest, chosen}
+            end
+        end
+      end)
+
+    prop_io(rest, chosen, by_name, book)
+  end
+
+  defp io_consider(callee, i, alay, chosen, by_name, book) do
+    param = param_at(callee, i)
+
+    cond do
+      not is_binary(param) ->
+        :skip
+
+      not Muro.IR.Loop.io_param?(callee, i, alay, book) ->
+        :skip
+
+      Map.get(chosen, callee.name) not in [nil, param] ->
+        :skip
+
+      Map.get(callee, :inout) == param ->
+        :have
+
+      io_body_ok?(callee, param, by_name, book, MapSet.new()) ->
+        {:add, param}
+
+      true ->
+        :skip
+    end
+  end
+
+  defp param_at(fun, i) do
+    case Enum.at(fun.params, i) do
+      nil -> nil
+      p -> IR.param_name(p)
+    end
+  end
+
+  defp io_body_ok?(fun, param, by_name, book, seen) do
+    cond do
+      MapSet.member?(seen, fun.name) ->
+        true
+
+      io_impure?(fun.body) ->
+        false
+
+      true ->
+        io_paths?(fun.body, MapSet.new([param]), fun.ret, %{
+          by_name: by_name,
+          book: book,
+          seen: MapSet.put(seen, fun.name)
+        })
+    end
+  end
+
+  defp io_impure?({:loop, _, _, _, _, _, _, _, _}), do: true
+  defp io_impure?({:bfold, _, _, _, _}), do: true
+  defp io_impure?({:stream, _, _, _}), do: true
+  defp io_impure?({:inout, _, _}), do: true
+  defp io_impure?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&io_impure?/1)
+  defp io_impure?(t) when is_list(t), do: Enum.any?(t, &io_impure?/1)
+  defp io_impure?(_), do: false
+
+  defp io_paths?({:var, n}, names, _ret, _ctx), do: MapSet.member?(names, n)
+  defp io_paths?({:con, d, _, _}, _names, {:data, d}, _ctx), do: true
+
+  defp io_paths?({:let, x, :erased, _, _, b}, names, ret, ctx),
+    do: io_paths?(b, MapSet.delete(names, x), ret, ctx)
+
+  defp io_paths?({:let, x, _, _, {:var, y}, b}, names, ret, ctx),
+    do: io_paths?(b, io_rebind(names, x, y), ret, ctx)
+
+  defp io_paths?({:let, x, _, _, _v, b}, names, ret, ctx),
+    do: io_paths?(b, MapSet.delete(names, x), ret, ctx)
+
+  defp io_paths?({:letp, a, b, _, body}, names, ret, ctx) do
+    names = names |> MapSet.delete(a) |> MapSet.delete(b)
+    io_paths?(body, names, ret, ctx)
+  end
+
+  defp io_paths?({:match, _, arms}, names, ret, ctx) when is_list(arms) and arms != [],
+    do: io_arm_paths?(arms, names, ret, ctx)
+
+  defp io_paths?({:match, _, _, arms}, names, ret, ctx) when is_list(arms) and arms != [],
+    do: io_arm_paths?(arms, names, ret, ctx)
+
+  defp io_paths?({:call, f, args}, names, ret, ctx) when is_binary(f) and is_list(args),
+    do: io_call_ok?(f, args, names, ret, ctx)
+
+  defp io_paths?({:inout, f, args}, names, ret, ctx),
+    do: io_paths?({:call, f, args}, names, ret, ctx)
+
+  defp io_paths?(_, _, _, _), do: false
+
+  defp io_arm_paths?(arms, names, ret, ctx) do
+    Enum.all?(arms, fn {:arm, _, ns, tm} ->
+      names = Enum.reduce(ns, names, &MapSet.delete(&2, &1))
+      io_paths?(tm, names, ret, ctx)
+    end)
+  end
+
+  defp io_call_ok?(fname, args, names, ret, ctx) do
+    with %{} = callee <- Map.get(ctx.by_name, fname),
+         {:ok, i} <- alias_slot(args, names),
+         true <- Muro.IR.Loop.io_param?(callee, i, ret, ctx.book),
+         p when is_binary(p) <- param_at(callee, i) do
+      cond do
+        Map.get(callee, :inout) == p -> true
+        Map.get(callee, :inout) != nil -> false
+        true -> io_body_ok?(callee, p, ctx.by_name, ctx.book, ctx.seen)
+      end
+    else
+      _ -> false
+    end
+  end
+
+  defp io_rebind(names, x, x), do: names
+
+  defp io_rebind(names, x, y) do
+    names = MapSet.delete(names, x)
+    if MapSet.member?(names, y), do: MapSet.put(names, x), else: names
+  end
+
+  defp io_tail_cands({:let, x, :erased, _, _, b}, names, acc),
+    do: io_tail_cands(b, MapSet.delete(names, x), acc)
+
+  defp io_tail_cands({:let, x, _, _, {:var, y}, b}, names, acc),
+    do: io_tail_cands(b, io_rebind(names, x, y), acc)
+
+  defp io_tail_cands({:let, x, _, _, _v, b}, names, acc),
+    do: io_tail_cands(b, MapSet.delete(names, x), acc)
+
+  defp io_tail_cands({:letp, a, b, _, body}, names, acc) do
+    names = names |> MapSet.delete(a) |> MapSet.delete(b)
+    io_tail_cands(body, names, acc)
+  end
+
+  defp io_tail_cands({:match, _, arms}, names, acc) when is_list(arms),
+    do: io_arm_cands(arms, names, acc)
+
+  defp io_tail_cands({:match, _, _, arms}, names, acc) when is_list(arms),
+    do: io_arm_cands(arms, names, acc)
+
+  defp io_tail_cands({:call, f, args}, names, acc) when is_binary(f) and is_list(args) do
+    case alias_slot(args, names) do
+      {:ok, i} -> [{f, i} | acc]
+      :error -> acc
+    end
+  end
+
+  defp io_tail_cands({:inout, f, args}, names, acc),
+    do: io_tail_cands({:call, f, args}, names, acc)
+
+  defp io_tail_cands(_, _names, acc), do: acc
+
+  defp io_arm_cands(arms, names, acc) do
+    Enum.reduce(arms, acc, fn {:arm, _, ns, tm}, acc ->
+      names = Enum.reduce(ns, names, &MapSet.delete(&2, &1))
+      io_tail_cands(tm, names, acc)
+    end)
+  end
+
+  defp alias_slot(args, names) do
+    hits =
+      args
+      |> Enum.with_index()
+      |> Enum.filter(fn
+        {{:var, n}, _} -> MapSet.member?(names, n)
+        _ -> false
+      end)
+
+    case hits do
+      [{_, i}] ->
+        others = List.delete_at(args, i)
+        if Enum.any?(others, &alias_mentioned?(&1, names)), do: :error, else: {:ok, i}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp alias_mentioned?({:var, n}, names), do: MapSet.member?(names, n)
+
+  defp alias_mentioned?(t, names) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&alias_mentioned?(&1, names))
+
+  defp alias_mentioned?(t, names) when is_list(t), do: Enum.any?(t, &alias_mentioned?(&1, names))
+  defp alias_mentioned?(_, _), do: false
+
+  defp alias_let(st, name, val) do
+    if is_binary(Map.get(st, :io_param)) do
+      alias =
+        if match?({:var, _}, val),
+          do: io_rebind(io_aliases(st), name, elem(val, 1)),
+          else: MapSet.delete(io_aliases(st), name)
+
+      %{st | io_alias: alias}
+    else
+      st
+    end
+  end
+
+  defp io_aliases(st) do
+    case Map.get(st, :io_param) do
+      p when is_binary(p) -> Map.get(st, :io_alias, MapSet.new([p]))
+      _ -> MapSet.new()
+    end
+  end
+
+  defp restore_alias(st, nil), do: Map.delete(st, :io_alias)
+  defp restore_alias(st, saved), do: Map.put(st, :io_alias, saved)
+
+  # The call writes through the pointer. Its value is that pointer's
+  # referent, so the twin's final store is the call itself.
+  defp emit_io_tail({:inout, name, args}, env, st, _expect) do
+    with {:ok, {pre, call, acc_c, st}} <- io_call(name, args, env, st) do
+      {:ok, {squash([pre, call <> ";"]), acc_c, call_lay(st, name), st}}
+    end
+  end
+
+  defp emit_io_tail({:call, name, args}, env, st, expect),
+    do: emit_io_tail({:inout, name, args}, env, st, expect)
+
+  defp io_tail_call?({:call, name, args}, st) when is_binary(name) and is_list(args) do
+    aliases = io_aliases(st)
+
+    with true <- MapSet.size(aliases) > 0,
+         %{inout: cin, params: params} <- Map.get(st.funs, name),
+         twin when is_binary(twin) <- Map.get(st.io, name),
+         {:ok, i} <- alias_slot(args, aliases),
+         true <- IR.param_name(Enum.at(params, i)) == cin do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp io_tail_call?({:inout, name, args}, st), do: io_tail_call?({:call, name, args}, st)
+  defp io_tail_call?(_, _), do: false
+
+  # `(*p)` is the twin's spelling of the parameter. Its address is `p`.
+  defp ref_of("(*" <> rest = c) do
+    bare = String.trim_trailing(rest, ")")
+    if bare <> ")" == rest, do: bare, else: "&" <> c
+  end
+
+  defp ref_of(c), do: "&" <> c
 
   defp with_io({:ok, sigs, texts, extras}, groups, book, names, by_name, step_map, nm, prefix, io)
        when map_size(io) > 0 do
@@ -562,9 +858,13 @@ defmodule Muro.Emit.C do
 
     # A match in tail position stores its arms' values through `p`
     # directly, and an arm whose value is `(*p)` stores nothing.
+    # A tail call that passes `p` to another in-place twin is that
+    # call, and its value is `(*p)` after the call.
     st =
       fun_state(names, book, by_name, step_map, nm, prefix, io, file_scope, scope)
       |> Map.put(:dest, "(*#{ptr})")
+      |> Map.put(:io_param, target)
+      |> Map.put(:io_alias, MapSet.new([target]))
 
     with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, ret) do
       expr = as_ret(expr, lay, fun.ret)
@@ -614,12 +914,19 @@ defmodule Muro.Emit.C do
         emit_ir0(tm, env, st, expect)
 
       d ->
-        if dest_form?(tm) do
-          emit_ir0(tm, env, st, expect)
-        else
-          with {:ok, {pre, ex, lay, st}} <- emit_ir0(tm, env, %{st | dest: nil}, expect) do
-            {:ok, {pre, ex, lay, %{st | dest: d}}}
-          end
+        cond do
+          dest_form?(tm) ->
+            emit_ir0(tm, env, st, expect)
+
+          io_tail_call?(tm, st) ->
+            with {:ok, {pre, ex, lay, st}} <- emit_io_tail(tm, env, %{st | dest: nil}, expect) do
+              {:ok, {pre, ex, lay, %{st | dest: d}}}
+            end
+
+          true ->
+            with {:ok, {pre, ex, lay, st}} <- emit_ir0(tm, env, %{st | dest: nil}, expect) do
+              {:ok, {pre, ex, lay, %{st | dest: d}}}
+            end
         end
     end
   end
@@ -714,15 +1021,17 @@ defmodule Muro.Emit.C do
   defp emit_ir0({:let, name, lay, _g, val, body}, env, st, expect) do
     ty = ctype(lay, st.book, st.prefix)
     d = Map.get(st, :dest)
+    saved_alias = Map.get(st, :io_alias)
 
     with {:ok, {pre, ex, _vlay, st}} <- emit_ir(val, env, Map.put(st, :dest, nil), ty) do
       {local, st} = news(Map.put(st, :dest, d))
+      st = alias_let(st, name, val)
 
       with {:ok, {pre2, ex2, blay, st}} <-
              emit_ir(body, [{name, local, lay} | env], st, expect) do
         void = if uses?(body, name), do: "", else: "(void)#{local};"
         stmt = squash([pre, "#{ty}#{local} = #{ex};", void, pre2])
-        {:ok, {stmt, ex2, blay, st}}
+        {:ok, {stmt, ex2, blay, restore_alias(st, saved_alias)}}
       end
     end
   end
@@ -903,16 +1212,24 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:btil, s, b}, env, st, _expect) do
-    with {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()),
-         {:ok, {pb, eb, _, st}} <- emit_ir(b, env, st, "uint8_t ") do
-      {:ok, {squash([ps, pb]), "#{g("slice_until")}(#{es}, #{eb})", :slice, st}}
+    if tiny_bound?(s) do
+      emit_open_scan(:until, s, b, env, st)
+    else
+      with {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()),
+           {:ok, {pb, eb, _, st}} <- emit_ir(b, env, st, "uint8_t ") do
+        {:ok, {squash([ps, pb]), "#{g("slice_until")}(#{es}, #{eb})", :slice, st}}
+      end
     end
   end
 
   defp emit_ir0({:baft, s, b}, env, st, _expect) do
-    with {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()),
-         {:ok, {pb, eb, _, st}} <- emit_ir(b, env, st, "uint8_t ") do
-      {:ok, {squash([ps, pb]), "#{g("slice_after")}(#{es}, #{eb})", :slice, st}}
+    if tiny_bound?(s) do
+      emit_open_scan(:after, s, b, env, st)
+    else
+      with {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()),
+           {:ok, {pb, eb, _, st}} <- emit_ir(b, env, st, "uint8_t ") do
+        {:ok, {squash([ps, pb]), "#{g("slice_after")}(#{es}, #{eb})", :slice, st}}
+      end
     end
   end
 
@@ -965,8 +1282,9 @@ defmodule Muro.Emit.C do
   # accumulator, when that set is one, two, or three constants.
   # `needle_loop/3` replaces a fold that is the border automaton of a
   # fixed string. `class_loop/3` replaces a fold that counts bytes in
-  # one class and stops at the first byte outside it. Anything else
-  # is the byte loop.
+  # one class and stops at the first byte outside it.
+  # `lit_table_loop/3` replaces a fold of a short literal slice whose
+  # step is a pure function of one octet. Anything else is the byte loop.
   defp emit_ir0({:loop, _, _, _, _, _, _, _, _} = tm, env, st, expect) do
     case needle_loop(tm, env, st) do
       {:ok, emitted} ->
@@ -974,9 +1292,18 @@ defmodule Muro.Emit.C do
 
       :no ->
         case class_loop(tm, env, st) do
-          {:ok, emitted} -> {:ok, emitted}
-          :no -> emit_byte_loop(tm, env, st, expect)
-          {:error, _} = err -> err
+          {:ok, emitted} ->
+            {:ok, emitted}
+
+          :no ->
+            case lit_table_loop(tm, env, st) do
+              {:ok, emitted} -> {:ok, emitted}
+              :no -> emit_byte_loop(tm, env, st, expect)
+              {:error, _} = err -> err
+            end
+
+          {:error, _} = err ->
+            err
         end
 
       {:error, _} = err ->
@@ -3557,6 +3884,528 @@ defmodule Muro.Emit.C do
     "static const uint8_t #{name}[256] = {#{bytes}};"
   end
 
+  # A fold of a short literal whose step is one total function of the
+  # octet: the same word operation on the accumulator at every octet,
+  # or a result that does not read the accumulator. The table is that
+  # function on all 256 octets. A step that branches on the
+  # accumulator, reads the rest of the slice, or is not that shape
+  # stays the byte loop. The interpreter has to agree at three
+  # accumulators before the table is emitted.
+  @lit_max 32
+  @scan_max 8
+
+  defp lit_table_loop({:loop, caps, octet, rest, {an, width, _}, z, s, :none, body}, env, st)
+       when width in [:u8, :u32, :u64] do
+    {on, _, _} = octet
+    {rn, _, _} = rest
+    funs = Map.values(st.funs)
+
+    with bin when is_binary(bin) <- lit_input(s),
+         true <- bin != "" and byte_size(bin) <= @lit_max,
+         false <- term_mentions?(body, rn),
+         false <- term_heavy?(body),
+         true <- term_nodes(body) <= 400,
+         {:ok, caps} <- eval_caps(caps, funs),
+         {:ok, op, table} <- octet_table(body, on, an, width, caps, funs) do
+      emit_lit_table(op, table, width, z, bin, env, st)
+    else
+      _ -> :no
+    end
+  end
+
+  defp lit_table_loop(_, _, _), do: :no
+
+  defp lit_input({:byt, bin}) when is_binary(bin), do: bin
+
+  defp lit_input({:bsub, s, off, len}) do
+    with bin when is_binary(bin) <- lit_input(s),
+         {:ok, o} <- const_len(off),
+         {:ok, n} <- const_len(len),
+         true <- o <= byte_size(bin) and n <= byte_size(bin) - o do
+      binary_part(bin, o, n)
+    else
+      _ -> :no
+    end
+  end
+
+  defp lit_input(_), do: :no
+
+  defp const_len({:wrd, k, {:lit, k, n}, []})
+       when k in [:u8, :u32, :u64] and is_integer(n) and n >= 0,
+       do: {:ok, n}
+
+  defp const_len(_), do: :error
+
+  defp eval_caps(caps, funs) do
+    Enum.reduce_while(caps, {:ok, []}, fn {n, _lay, _g, tm}, {:ok, acc} ->
+      case Muro.IR.Eval.eval(funs, tm, %{}, fuel: 8_000) do
+        {:ok, v} -> {:cont, {:ok, [{n, v} | acc]}}
+        _ -> {:halt, :no}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      other -> other
+    end
+  end
+
+  defp octet_table(body, on, an, width, caps, funs) do
+    cap_sym = Map.new(caps, fn {n, v} -> {n, {:c, v}} end)
+    by_name = Map.new(funs, &{&1.name, &1})
+
+    rows =
+      Enum.reduce_while(0..255, [], fn b, acc ->
+        env = cap_sym |> Map.put(on, {:c, {:word, :u8, b}}) |> Map.put(an, {:s, :acc})
+        ctx = %{funs: funs, by_name: by_name, width: width, depth: 6, budget: 2_000}
+
+        case sym_eval(body, env, ctx) do
+          {:ok, row} -> {:cont, [norm_row(row, width) | acc]}
+          :no -> {:halt, :no}
+        end
+      end)
+
+    case rows do
+      :no ->
+        :no
+
+      rev ->
+        case unify_rows(Enum.reverse(rev), width) do
+          :no ->
+            :no
+
+          {op, table} ->
+            if lit_agree?(funs, body, on, an, width, op, table, Map.new(caps)),
+              do: {:ok, op, table},
+              else: :no
+        end
+    end
+  end
+
+  defp lit_agree?(funs, body, on, an, width, op, table, caps) do
+    accs = [0, 1, Muro.Word.residue(width, -1)]
+
+    Enum.all?(accs, fn acc ->
+      Enum.all?(0..255, fn b ->
+        env = caps |> Map.put(on, {:word, :u8, b}) |> Map.put(an, {:word, width, acc})
+
+        case Muro.IR.Eval.eval(funs, body, env, fuel: 8_000) do
+          {:ok, {:word, ^width, got}} -> got == predict(op, width, acc, Enum.at(table, b))
+          _ -> false
+        end
+      end)
+    end)
+  end
+
+  defp predict(:replace, _w, _acc, t), do: t
+
+  defp predict(op, w, acc, t) do
+    case Muro.Word.step(op, [{:word, {:lit, w, acc}, []}, {:word, {:lit, w, t}, []}]) do
+      {:ok, {:word, {:lit, ^w, n}, []}} -> n
+      _ -> :mismatch
+    end
+  end
+
+  defp norm_row({:c, {:word, w, n}}, w) when is_integer(n), do: {:rep, Muro.Word.residue(w, n)}
+  defp norm_row({:s, :acc}, _w), do: :acc
+
+  defp norm_row({:s, {:lin, op, n}}, w) when op in [:add, :xor, :or, :and] and is_integer(n),
+    do: {:lin, op, Muro.Word.residue(w, n)}
+
+  defp norm_row(_, _), do: :no
+
+  defp unify_rows(rows, width) do
+    cond do
+      Enum.any?(rows, &(&1 == :no)) ->
+        :no
+
+      Enum.all?(rows, &match?({:rep, _}, &1)) ->
+        vals = Enum.map(rows, fn {:rep, n} -> n end)
+        if one_value?(vals), do: :no, else: {:replace, vals}
+
+      true ->
+        case lin_rows(rows, width) do
+          {:ok, op, vals} -> if one_value?(vals), do: :no, else: {op, vals}
+          :no -> :no
+        end
+    end
+  end
+
+  defp one_value?([v | rest]), do: Enum.all?(rest, &(&1 == v))
+  defp one_value?(_), do: true
+
+  defp lin_rows(rows, width) do
+    ops =
+      Enum.map(rows, fn
+        {:lin, op, _} -> op
+        :acc -> nil
+        _ -> :bad
+      end)
+
+    cond do
+      Enum.any?(ops, &(&1 == :bad)) ->
+        :no
+
+      true ->
+        case ops |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+          [op] ->
+            vals = Enum.map(rows, &row_delta(&1, op, width))
+            if Enum.any?(vals, &is_nil/1), do: :no, else: {:ok, op, vals}
+
+          _ ->
+            :no
+        end
+    end
+  end
+
+  defp row_delta(:acc, op, width), do: id_delta(op, width)
+  defp row_delta({:lin, op, n}, op, _width), do: n
+  defp row_delta(_, _, _), do: nil
+
+  defp id_delta(:and, w), do: Muro.Word.residue(w, -1)
+  defp id_delta(_, _), do: 0
+
+  defp emit_lit_table(op, table, width, z, bin, env, st) do
+    cty = ctype(width, st.book, st.prefix)
+
+    with {:ok, {pz, ez, _, st}} <- emit_ir(z, env, st, cty) do
+      {accv, st} = news(st)
+      {tab, st} = news(st)
+
+      stmt =
+        squash([
+          pz,
+          lit_table_c(tab, table),
+          "#{String.trim(cty)} #{accv} = #{ez};",
+          lit_steps(op, width, accv, tab, bin)
+        ])
+
+      {:ok, {stmt, accv, width, st}}
+    end
+  end
+
+  defp lit_table_c(name, table) do
+    {ty, show} =
+      if Enum.all?(table, &(&1 <= 255)) do
+        {"uint8_t", &Integer.to_string/1}
+      else
+        {"uint64_t", &"UINT64_C(#{&1})"}
+      end
+
+    "static const #{ty} #{name}[256] = {#{Enum.map_join(table, ", ", show)}};"
+  end
+
+  defp lit_steps(op, width, accv, tab, bin) do
+    bin
+    |> :binary.bin_to_list()
+    |> Enum.map_join("\n", fn b ->
+      cell = "#{tab}[#{b}]"
+
+      rhs =
+        if op == :replace do
+          "(#{cty(width)})#{cell}"
+        else
+          lit_rhs(op, width, accv, "(#{cty(width)})#{cell}")
+        end
+
+      "#{accv} = #{rhs};"
+    end)
+  end
+
+  defp lit_rhs(:add, width, accv, cell), do: wrap_bin(:add, width, accv, cell)
+
+  defp lit_rhs(op, width, accv, cell) when op in [:xor, :or, :and],
+    do: bit_bin(op, width, accv, cell)
+
+  defp sym_eval(_tm, _env, %{budget: b}) when b <= 0, do: :no
+
+  defp sym_eval(tm, env, ctx) do
+    ctx = %{ctx | budget: ctx.budget - 1}
+
+    if depends_sym?(tm, env) do
+      sym_open(tm, env, ctx)
+    else
+      case Muro.IR.Eval.eval(ctx.funs, tm, concrete_env(env), fuel: 4_000) do
+        {:ok, v} -> {:ok, {:c, v}}
+        _ -> :no
+      end
+    end
+  end
+
+  defp depends_sym?(tm, env) do
+    Enum.any?(env, fn
+      {n, {:s, _}} -> term_mentions?(tm, n)
+      _ -> false
+    end)
+  end
+
+  defp concrete_env(env) do
+    Map.new(env, fn
+      {n, {:c, v}} -> {n, v}
+      {n, v} -> {n, v}
+    end)
+  end
+
+  defp sym_open({:var, n}, env, _ctx) do
+    case Map.get(env, n) do
+      nil -> :no
+      v -> {:ok, v}
+    end
+  end
+
+  defp sym_open({:let, _x, :erased, _, _, b}, env, ctx), do: sym_eval(b, env, ctx)
+
+  defp sym_open({:let, x, _, _, v, b}, env, ctx) do
+    case sym_eval(v, env, ctx) do
+      {:ok, val} -> sym_eval(b, Map.put(env, x, val), ctx)
+      :no -> :no
+    end
+  end
+
+  defp sym_open({:match, s, arms}, env, ctx) when is_list(arms), do: sym_match(s, arms, env, ctx)
+
+  defp sym_open({:match, s, _k, arms}, env, ctx) when is_list(arms),
+    do: sym_match(s, arms, env, ctx)
+
+  defp sym_open({:wrd, _k, op, args}, env, ctx), do: sym_word(op, args, env, ctx)
+
+  defp sym_open({:call, f, args}, env, ctx) when is_binary(f), do: sym_call(f, args, env, ctx)
+  defp sym_open({:inout, f, args}, env, ctx), do: sym_open({:call, f, args}, env, ctx)
+  defp sym_open(_, _, _), do: :no
+
+  defp sym_match(scrut, arms, env, ctx) do
+    case sym_eval(scrut, env, ctx) do
+      {:ok, {:c, v}} ->
+        case sym_shape(v) do
+          {tag, fields} when is_list(fields) ->
+            case Enum.find(arms, fn {:arm, c, _, _} -> c == tag end) do
+              {:arm, _, names, body} when length(names) == length(fields) ->
+                bound = Map.new(Enum.zip(names, Enum.map(fields, &{:c, &1})))
+                sym_eval(body, Map.merge(env, bound), ctx)
+
+              _ ->
+                :no
+            end
+
+          _ ->
+            :no
+        end
+
+      _ ->
+        :no
+    end
+  end
+
+  defp sym_shape({:nat, 0}), do: {"zero", []}
+  defp sym_shape({:nat, n}) when is_integer(n) and n > 0, do: {"suc", [{:nat, n - 1}]}
+  defp sym_shape({:con, _, c, fs}) when is_list(fs), do: {c, fs}
+  defp sym_shape(true), do: {"wtrue", []}
+  defp sym_shape(false), do: {"wfalse", []}
+  defp sym_shape({:some, v}), do: {"wsome", [v]}
+  defp sym_shape(:none), do: {"wnone", []}
+  defp sym_shape(_), do: :no
+
+  defp sym_word(op, args, env, ctx) do
+    case sym_list(args, env, ctx) do
+      {:ok, vals} -> combine_word(op, vals, ctx)
+      :no -> :no
+    end
+  end
+
+  defp sym_list(args, env, ctx) do
+    Enum.reduce_while(args, {:ok, []}, fn a, {:ok, acc} ->
+      case sym_eval(a, env, ctx) do
+        {:ok, v} -> {:cont, {:ok, [v | acc]}}
+        :no -> {:halt, :no}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      :no -> :no
+    end
+  end
+
+  defp combine_word(op, vals, ctx) do
+    if Enum.all?(vals, &match?({:c, _}, &1)) do
+      case eval_word(op, vals) do
+        {:ok, v} -> {:ok, {:c, v}}
+        :no -> :no
+      end
+    else
+      combine_sym(op, vals, ctx.width)
+    end
+  end
+
+  defp combine_sym(:add, [{:s, f}, {:c, {:word, _, n}}], w), do: lin_add(f, n, w)
+  defp combine_sym(:add, [{:c, {:word, _, n}}, {:s, f}], w), do: lin_add(f, n, w)
+
+  defp combine_sym(:sub, [{:s, f}, {:c, {:word, _, n}}], w),
+    do: lin_add(f, Muro.Word.residue(w, -n), w)
+
+  defp combine_sym(op, [{:s, f}, {:c, {:word, _, n}}], w) when op in [:xor, :or, :and],
+    do: lin_bit(op, f, n, w)
+
+  defp combine_sym(op, [{:c, {:word, _, n}}, {:s, f}], w) when op in [:xor, :or, :and],
+    do: lin_bit(op, f, n, w)
+
+  defp combine_sym(_, _, _), do: :no
+
+  defp lin_add(form, n, width) do
+    n = Muro.Word.residue(width, n)
+
+    case form do
+      :acc -> {:ok, {:s, {:lin, :add, n}}}
+      {:lin, :add, m} -> {:ok, {:s, {:lin, :add, Muro.Word.residue(width, m + n)}}}
+      _ -> :no
+    end
+  end
+
+  defp lin_bit(op, form, n, width) do
+    n = Muro.Word.residue(width, n)
+
+    case form do
+      :acc ->
+        {:ok, {:s, {:lin, op, n}}}
+
+      {:lin, ^op, m} ->
+        {:ok, {:s, {:lin, op, bit_fold(op, m, n, width)}}}
+
+      _ ->
+        :no
+    end
+  end
+
+  defp bit_fold(:xor, m, n, w), do: Muro.Word.residue(w, Bitwise.bxor(m, n))
+  defp bit_fold(:or, m, n, w), do: Muro.Word.residue(w, Bitwise.bor(m, n))
+  defp bit_fold(:and, m, n, w), do: Muro.Word.residue(w, Bitwise.band(m, n))
+
+  defp sym_call(name, args, env, ctx) do
+    with %{} = fun <- Map.get(ctx.by_name, name),
+         true <- ctx.depth > 0,
+         {:ok, vals} <- sym_list(args, env, ctx),
+         true <- length(fun.params) == length(vals) do
+      env2 =
+        fun.params
+        |> Enum.zip(vals)
+        |> Map.new(fn {p, v} -> {IR.param_name(p), v} end)
+
+      if Enum.all?(vals, &match?({:c, _}, &1)) do
+        case Muro.IR.Eval.eval(ctx.funs, fun.body, concrete_env(env2), fuel: 4_000) do
+          {:ok, v} -> {:ok, {:c, v}}
+          _ -> :no
+        end
+      else
+        sym_eval(fun.body, env2, %{ctx | depth: ctx.depth - 1})
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp eval_word(op, vals) do
+    args =
+      Enum.map(vals, fn
+        {:c, {:word, k, n}} when is_integer(n) -> {:word, {:lit, k, n}, []}
+        {:c, {:nat, n}} when is_integer(n) and n >= 0 -> {:nat, n}
+        _ -> :bad
+      end)
+
+    if Enum.any?(args, &(&1 == :bad)) do
+      :no
+    else
+      case Muro.Word.step(op, args) do
+        {:ok, {:word, {:lit, k, n}, []}} -> {:ok, {:word, k, n}}
+        {:ok, {:word, true, []}} -> {:ok, true}
+        {:ok, {:word, false, []}} -> {:ok, false}
+        {:ok, {:word, :none, []}} -> {:ok, :none}
+        {:ok, {:word, :some, [{:word, {:lit, k, n}, []}]}} -> {:ok, {:some, {:word, k, n}}}
+        _ -> :no
+      end
+    end
+  end
+
+  defp term_mentions?({:var, n}, n), do: true
+
+  defp term_mentions?(t, n) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&term_mentions?(&1, n))
+
+  defp term_mentions?(t, n) when is_list(t), do: Enum.any?(t, &term_mentions?(&1, n))
+  defp term_mentions?(_, _), do: false
+
+  defp term_heavy?({:loop, _, _, _, _, _, _, _, _}), do: true
+  defp term_heavy?({:bfold, _, _, _, _}), do: true
+  defp term_heavy?({:stream, _, _, _}), do: true
+  defp term_heavy?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&term_heavy?/1)
+  defp term_heavy?(t) when is_list(t), do: Enum.any?(t, &term_heavy?/1)
+  defp term_heavy?(_), do: false
+
+  defp term_nodes(t) when is_tuple(t), do: 1 + term_nodes(Tuple.to_list(t))
+  defp term_nodes(t) when is_list(t), do: Enum.reduce(t, 0, fn x, a -> a + term_nodes(x) end)
+  defp term_nodes(_), do: 0
+
+  # `sliceUntil` and `sliceAfter` of a short literal, or of a sub-slice
+  # whose length is a small constant, compare the octets in place.
+  # Empty input, a missing octet, and an octet at either end match
+  # `muro__slice_until` and `muro__slice_after`. A longer slice still
+  # calls those, and they still call `memchr`.
+  defp tiny_bound?({:byt, bin}) when is_binary(bin), do: byte_size(bin) <= @scan_max
+
+  defp tiny_bound?({:bsub, _s, _off, len}) do
+    case const_len(len) do
+      {:ok, n} -> n <= @scan_max
+      _ -> false
+    end
+  end
+
+  defp tiny_bound?(_), do: false
+
+  defp emit_open_scan(kind, s, b, env, st) do
+    with {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()),
+         {:ok, {pb, eb, _, st}} <- emit_ir(b, env, st, "uint8_t ") do
+      {sv, st} = news(st)
+      {bv, st} = news(st)
+      {iv, st} = news(st)
+      {out, st} = news(st)
+
+      stmt =
+        squash([
+          ps,
+          pb,
+          "#{g("slice")} #{sv} = #{es};",
+          "uint8_t #{bv} = #{eb};",
+          "size_t #{iv} = 0;",
+          "#{g("slice")} #{out};",
+          open_scan(kind, sv, bv, iv, out)
+        ])
+
+      {:ok, {stmt, out, :slice, st}}
+    end
+  end
+
+  defp open_scan(:until, sv, bv, iv, out) do
+    sl = g("slice")
+
+    """
+    while (#{iv} < #{sv}.n && #{sv}.p[#{iv}] != #{bv}) #{iv}++;
+    if (#{iv} == #{sv}.n) #{out} = #{sv};
+    else #{out} = (#{sl}){#{sv}.p, #{iv}};
+    """
+  end
+
+  defp open_scan(:after, sv, bv, iv, out) do
+    sl = g("slice")
+    emp = g("slice_empty")
+
+    """
+    if (#{sv}.n == 0) {
+      #{out} = #{emp}();
+    } else {
+      while (#{iv} < #{sv}.n && #{sv}.p[#{iv}] != #{bv}) #{iv}++;
+      if (#{iv} == #{sv}.n) #{out} = #{emp}();
+      else #{out} = (#{sl}){#{sv}.p + #{iv} + 1, #{sv}.n - #{iv} - 1};
+    }
+    """
+  end
+
   defp needle_table(z, body, on, an, st) do
     funs = Map.values(st.funs)
 
@@ -4726,7 +5575,7 @@ defmodule Muro.Emit.C do
          {:var, x} <- Enum.at(args, i),
          {c, _lay} <- lookup(env, x),
          {:ok, {pres, exprs, st}} <- emit_args(args, live_ctypes(st, name), env, st) do
-      exprs = List.replace_at(exprs, i, "&#{c}")
+      exprs = List.replace_at(exprs, i, ref_of(c))
       {:ok, {squash(pres), "#{twin}(#{Enum.join(exprs, ", ")})", c, st}}
     else
       {:error, _} = err -> err
