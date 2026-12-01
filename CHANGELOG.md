@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.22.70
+
+`Muro.IR.Soundness` is a `--safe` proof that elaboration preserves values on a closed fragment, and that `spec` and `evidence` are erased from the run list.
+
+The fragment is zero, successor, unit, pairs and `letp`, variables, a let (an application of a λ at `Nat`, erased or live), a word operation the step function runs, a `match` on `Nat` or `Unit` whose motive is `var zero` (which `motiveLay` reads as the scrutinee's layout), and a constructor with no fields. `toIR-preserves` says that when evaluation of such a term returns a value and elaboration returns an IR term, the IR evaluator returns that value. `elabRuns-skips` says a `spec` or `evidence` definition is dropped from the run list. `erased-arg-irr` says an erased argument does not change the elaborated term when the body is in the fragment.
+
+Outside that fragment the elaborator is the same program and is not a theorem. Closures, streams, `uncons`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend stay tested. The Trusted Computing Base table on the proofs page names each stage. Binder names in the Agda image are the decimal digits of the context length. On a concrete length that is the string the examples already check (`b0`, `b1`, `step0`).
+
+### Tests
+
+- `agda/Muro/IR/Soundness.agda` checks under `--safe`. The module has no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.70.
+
+### Manual
+
+- Proofs: the Trusted Computing Base table, including default `elixir` and `--node` among the AST emitters. Limits and Emit point at it.
+
+### Package
+
+- Version 0.22.70.
+
 ## 0.22.69
 
 On C, a run that updates a by-value struct in place also updates it in place through a run it calls, when that run takes the struct and returns it. A fold of a short literal slice whose step is a pure function of one octet is a 256-entry table. `sliceUntil` and `sliceAfter` of a short literal, or of a slice whose length is a small constant, are a short scan. A longer slice still uses `memchr`.
