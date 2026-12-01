@@ -278,13 +278,10 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert RustTest.print_value({:word, :some, [{:word, {:lit, :u8, 5}, []}]}, []) ==
              {:ok, "::std::option::Option::Some(5u8)"}
 
-    assert RustTest.print_value({:slit, "hi"}, []) ==
-             {:ok,
-              "{ let muro__b: &'static [u8] = &[104, 105]; muro__str { p: muro__b.as_ptr(), n: muro__b.len() } }"}
-
-    assert RustTest.print_value({:blit, "ab"}, []) ==
-             {:ok,
-              "{ let muro__b: &'static [u8] = &[97, 98]; muro__slice { p: muro__b.as_ptr(), n: muro__b.len() } }"}
+    assert RustTest.print_value({:slit, "hi"}, []) == {:ok, ~S|muro__str_static("hi")|}
+    assert RustTest.print_value({:slit, "é\""}, []) == {:ok, ~S|muro__str_static("\u{E9}\u{22}")|}
+    assert RustTest.print_value({:blit, "ab"}, []) == {:ok, "muro__slice_static(&[97, 98])"}
+    assert RustTest.print_value({:blit, ""}, []) == {:ok, "muro__slice_static(&[])"}
 
     assert RustTest.print_value({:lam, :affine, :nat, "n", :ze}, []) == {:error, :function}
     assert RustTest.print_value({:unf, :ze, :ze}, []) == {:error, :stream}

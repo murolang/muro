@@ -257,9 +257,9 @@ defmodule Muro.StringTest do
     assert {:ok, _} = Muro.emit_zig(path)
 
     rust = File.read!(Path.join(dir, "string.rs"))
-    assert rust =~ "a.n.checked_add(b.n)"
+    assert rust =~ "a.len().checked_add(b.len())"
     assert rust =~ "::std::process::abort()"
-    refute rust =~ "let n = a.n + b.n"
+    refute rust =~ "unsafe"
 
     File.write!(Path.join(dir, "main.c"), string_c_main())
     assert gcc!(dir, "string.c", "string.o", ["-c"]) == :ok
@@ -537,8 +537,7 @@ defmodule Muro.StringTest do
     """
 
     fn bytes_of(s: muro__str) -> Vec<u8> {
-        if s.n == 0 { return Vec::new(); }
-        unsafe { ::std::slice::from_raw_parts(s.p, s.n).to_vec() }
+        s.as_bytes().to_vec()
     }
     fn main() {
         assert_eq!(bytes_of(hello()), b"hello");
@@ -551,11 +550,11 @@ defmodule Muro.StringTest do
         assert!(!no());
         assert_eq!(bytes_of(parts()), b"hello");
         let z = nul();
-        assert_eq!(z.n, 1);
-        assert_eq!(unsafe { *z.p }, 0);
-        let ab = muro__str { p: b"ab".as_ptr(), n: 2 };
+        assert_eq!(z.len(), 1);
+        assert_eq!(z.as_bytes()[0], 0);
+        let ab = muro__str_static("ab");
         assert_eq!(bytes_of(twice(ab)), b"abab");
-        assert_eq!(twice(accent()).n, 4);
+        assert_eq!(twice(accent()).len(), 4);
         assert_eq!(bytes_of(nl()), b"a\\nb");
         assert!(tag() == muro__Atom::hello);
         println!("OK");
@@ -567,12 +566,10 @@ defmodule Muro.StringTest do
     """
 
     fn bytes_of(s: muro__str) -> Vec<u8> {
-        if s.n == 0 { return Vec::new(); }
-        unsafe { ::std::slice::from_raw_parts(s.p, s.n).to_vec() }
+        s.as_bytes().to_vec()
     }
     fn slice_of(s: muro__slice) -> Vec<u8> {
-        if s.n == 0 { return Vec::new(); }
-        unsafe { ::std::slice::from_raw_parts(s.p, s.n).to_vec() }
+        s.as_bytes().to_vec()
     }
     fn main() {
         let raw: &[u8] = &[0x61, 0x00, 0x62];
@@ -582,18 +579,18 @@ defmodule Muro.StringTest do
         assert!(interiorzueq());
         assert!(!interiorzune());
         assert_eq!(slice_of(interiorzubytes()), raw);
-        assert_eq!(interiorzubytes().p, interior().p);
+        assert_eq!(interiorzubytes().as_bytes().as_ptr(), interior().as_bytes().as_ptr());
         assert_eq!(slice_of(accentzuoctets()), accent);
         assert_eq!(slice_of(openzuoctets()), &[0xC3, 0xA9, 0xC3, 0xA9]);
-        let s = muro__str { p: raw.as_ptr(), n: 3 };
-        let e = muro__str { p: accent.as_ptr(), n: 2 };
-        assert_eq!(slice_of(byteszuof(s)), raw);
+        let s = muro__str_of("a\\u{0}b");
+        let e = muro__str_of("\\u{e9}");
+        assert_eq!(slice_of(byteszuof(s.clone())), raw);
         assert_eq!(muro__to_u64(&lenzuof(e)), 1);
-        assert_eq!(muro__to_u64(&lenzuof(s)), 3);
-        assert!(eqzuof(s, s));
-        let other = muro__str { p: b"ab".as_ptr(), n: 2 };
-        assert!(!eqzuof(s, other));
-        assert_eq!(bytes_of(catzuof(s, s)), &[0x61, 0x00, 0x62, 0x61, 0x00, 0x62]);
+        assert_eq!(muro__to_u64(&lenzuof(s.clone())), 3);
+        assert!(eqzuof(s.clone(), s.clone()));
+        let other = muro__str_static("ab");
+        assert!(!eqzuof(s.clone(), other));
+        assert_eq!(bytes_of(catzuof(s.clone(), s)), &[0x61, 0x00, 0x62, 0x61, 0x00, 0x62]);
         assert_eq!(bytes_of(joined()), b"ab");
         assert_eq!(bytes_of(glued()), raw);
         assert_eq!(bytes_of(somezutext()), b"hi");

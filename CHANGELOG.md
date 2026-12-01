@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.23.0
+
+**Breaking:** `--backend rust` emits `muro__slice` and `muro__str` with no raw pointer and no `unsafe`. Regenerate every committed Rust module with `mix muro.gen`. Host code that built or read `{ p, n }` changes: build a view with `muro__slice_static`, `muro__slice_shared`, or `muro__slice_of`, and a string with `muro__str_static`, `muro__str_shared`, or `muro__str_of`; read them with `as_bytes()`, `as_str()`, and `len()`. An unboxed value with a `Slice` field is no longer `Copy`: clone it to use it twice. A 0.22.72 Rust image and a 0.23.0 Rust image are not a compatible pair. C and Zig are unchanged.
+
+A Rust `muro__slice` is a buffer, an offset, and a length. The buffer is a `&'static [u8]` or an `Arc<[u8]>`. A literal is a static array and allocates nothing. A sub-slice, `sliceUntil`, `sliceAfter`, `sliceUncons`, and the leftover a fold step receives are views of the same buffer, never a copy. `bytesCat` allocates one `Arc<[u8]>` that is freed when its last view drops; 0.22.72 leaked that `Vec`. A Rust `muro__str` is a `&'static str` or an `Arc<str>`, so it is always well-formed UTF-8. `strLen` counts `chars()`, `strCat` allocates one `Arc<str>` that is freed on drop, and `strBytes` is a view of the string's own buffer. A combined length that would wrap `usize` still aborts. Both types are `Clone`, `Send`, and `Sync`, and implement `PartialEq`, `Eq`, `Hash`, and `Debug` by their contents. `muro__str` also implements `Display`. A string literal is a Rust string literal. The emitted Rust file has no `unsafe` anywhere, and `rustc -F unsafe_code -D warnings` accepts it. `--backend rust-test` writes `muro__str_static("…")` and `muro__slice_static(&[…])` for a literal.
+
+### Tests
+
+- `test/muro_emit_rust_safe_slices_test.exs`: `bytes`, `string`, `unboxed`, `fnv_slice`, and `bytes-uncons` emit Rust with no `unsafe`, raw pointer, `from_raw_parts`, `mem::forget`, or `#[repr(C)]`, and compile under `-F unsafe_code -D warnings`. A host program runs `bytesCat`, `strCat`, sub-slices (including out of range and empty), UTF-8 `strLen`, `strBytes`, `sliceGet`, `sliceUntil`, `sliceAfter`, a fold, escaped literals, equality, `Debug`, and `Display`; checks that views share their buffer, that values are `Send + Sync + Hash + Eq` and cross a thread, that a shared buffer is released when the last view drops, and that 10000 concatenations leave the live heap where it started. The `rust-test` suite of a slice and string book passes under `-F unsafe_code`. An unboxed value with a `Slice` derives `Clone` only, and one of words stays `Copy`.
+- `test/muro_bytes_test.exs`, `test/muro_string_test.exs`, `test/muro_unboxed_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, `test/muro_word_match_test.exs`, `test/muro_ir_share_test.exs`: the host programs use the safe constructors and accessors, and clone a view they pass more than once. The unboxed fold still allocates nothing for a static buffer, and its view still points into that buffer.
+- `test/fixtures/native-main/bytes/bytes.rs` and `test/fixtures/native-main/fnv_slice/fnv_slice.rs`: the new Rust image.
+- `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.23.0.
+
+### Manual
+
+- Emit (Rust): the buffer, view, constructor, and drop rules of `muro__slice` and `muro__str`, and when an unboxed value is `Copy`.
+- Rust tests: a string literal is `muro__str_static`, and a bytes literal is `muro__slice_static`.
+- Language and Extending: the Rust string is a `str`.
+
+### Package
+
+- Version 0.23.0.
+
 ## 0.22.72
 
 C, Rust, and Zig emit the same bytes for the same book no matter how many BEAM schedulers the compiler runs with. A hoist that had several equal-size calls used to pick the first of them from a large map, and that map's order followed the atom table, which depends on `+S`. The hoist now breaks those ties in term order.

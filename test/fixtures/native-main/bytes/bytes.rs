@@ -272,39 +272,80 @@ pub struct muro__Stream {
     muro__field_step: ::std::rc::Rc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair>,
 }
 
-#[derive(::std::clone::Clone, ::std::marker::Copy, ::std::fmt::Debug)]
-#[repr(C)]
-pub struct muro__slice { pub p: *const u8, pub n: usize }
+#[derive(::std::clone::Clone)]
+enum muro__bytes_buf {
+    Static(&'static [u8]),
+    Shared(::std::sync::Arc<[u8]>),
+}
 
-impl ::std::cmp::PartialEq for muro__slice {
-    fn eq(&self, other: &Self) -> bool {
-        muro__slice_eq(*self, *other)
+#[derive(::std::clone::Clone)]
+pub struct muro__slice { buf: muro__bytes_buf, off: usize, n: usize }
+
+impl muro__slice {
+    pub fn as_bytes(&self) -> &[u8] {
+        let all: &[u8] = match &self.buf {
+            muro__bytes_buf::Static(b) => b,
+            muro__bytes_buf::Shared(b) => b,
+        };
+        &all[self.off..self.off + self.n]
+    }
+
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
     }
 }
 
-#[allow(non_upper_case_globals)]
-static muro__empty_bytes: u8 = 0;
-
-fn muro__slice_empty() -> muro__slice {
-    muro__slice { p: &muro__empty_bytes as *const u8, n: 0 }
+impl ::std::cmp::PartialEq for muro__slice {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
 }
 
-pub fn muro__slice_of(p: *const u8, n: usize) -> muro__slice {
-    if n == 0 || p.is_null() { muro__slice_empty() } else { muro__slice { p: p, n: n } }
+impl ::std::cmp::Eq for muro__slice {}
+
+impl ::std::hash::Hash for muro__slice {
+    fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+        ::std::hash::Hash::hash(self.as_bytes(), state)
+    }
+}
+
+impl ::std::fmt::Debug for muro__slice {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Debug::fmt(self.as_bytes(), f)
+    }
+}
+
+fn muro__slice_empty() -> muro__slice {
+    muro__slice_static(&[])
+}
+
+pub fn muro__slice_static(b: &'static [u8]) -> muro__slice {
+    muro__slice { buf: muro__bytes_buf::Static(b), off: 0, n: b.len() }
+}
+
+pub fn muro__slice_shared(b: ::std::sync::Arc<[u8]>) -> muro__slice {
+    let n = b.len();
+    muro__slice { buf: muro__bytes_buf::Shared(b), off: 0, n: n }
+}
+
+pub fn muro__slice_of(b: &[u8]) -> muro__slice {
+    if b.is_empty() { muro__slice_empty() } else { muro__slice_shared(::std::sync::Arc::from(b)) }
 }
 
 fn muro__slice_sub(s: muro__slice, off: u64, len: u64) -> muro__slice {
     if off > s.n as u64 || len > (s.n as u64) - off {
         muro__slice_empty()
     } else {
-        muro__slice { p: unsafe { s.p.add(off as usize) }, n: len as usize }
+        muro__slice { buf: s.buf, off: s.off + off as usize, n: len as usize }
     }
 }
 
 fn muro__slice_eq(a: muro__slice, b: muro__slice) -> bool {
-    if a.n != b.n { return false; }
-    if a.n == 0 { return true; }
-    unsafe { ::std::slice::from_raw_parts(a.p, a.n) == ::std::slice::from_raw_parts(b.p, b.n) }
+    a.as_bytes() == b.as_bytes()
 }
 
 fn muro__bytes_cat(a: muro__slice, b: muro__slice) -> muro__slice {
@@ -313,81 +354,89 @@ fn muro__bytes_cat(a: muro__slice, b: muro__slice) -> muro__slice {
         ::std::option::Option::None => ::std::process::abort(),
     };
     if n == 0 { return muro__slice_empty(); }
-    let mut buf = ::std::vec::Vec::<u8>::with_capacity(n);
-    if a.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(a.p, a.n) }); }
-    if b.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(b.p, b.n) }); }
-    let p = buf.as_ptr();
-    ::std::mem::forget(buf);
-    muro__slice { p: p, n: n }
+    let mut v = ::std::vec::Vec::<u8>::with_capacity(n);
+    v.extend_from_slice(a.as_bytes());
+    v.extend_from_slice(b.as_bytes());
+    muro__slice_shared(::std::sync::Arc::from(v))
 }
 
 fn muro__slice_get(s: muro__slice, i: u64) -> ::std::option::Option<u8> {
-    if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(unsafe { *s.p.add(i as usize) }) }
+    if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s.as_bytes()[i as usize]) }
 }
 
 fn muro__slice_until(s: muro__slice, b: u8) -> muro__slice {
-    let mut i = 0usize;
-    while i < s.n {
-        if unsafe { *s.p.add(i) } == b { return muro__slice { p: s.p, n: i }; }
-        i += 1;
+    match s.as_bytes().iter().position(|&c| c == b) {
+        ::std::option::Option::Some(i) => muro__slice { buf: s.buf, off: s.off, n: i },
+        ::std::option::Option::None => s,
     }
-    s
 }
 
 fn muro__slice_after(s: muro__slice, b: u8) -> muro__slice {
-    let mut i = 0usize;
-    while i < s.n {
-        if unsafe { *s.p.add(i) } == b {
-            return muro__slice { p: unsafe { s.p.add(i + 1) }, n: s.n - i - 1 };
-        }
-        i += 1;
+    match s.as_bytes().iter().position(|&c| c == b) {
+        ::std::option::Option::Some(i) => muro__slice { buf: s.buf, off: s.off + i + 1, n: s.n - i - 1 },
+        ::std::option::Option::None => muro__slice_empty(),
     }
-    muro__slice_empty()
+}
+
+fn muro__slice_uncons(s: &muro__slice) -> ::std::option::Option<(u8, muro__slice)> {
+    match s.as_bytes().first() {
+        ::std::option::Option::Some(&c) => {
+            ::std::option::Option::Some((c, muro__slice { buf: s.buf.clone(), off: s.off + 1, n: s.n - 1 }))
+        }
+        ::std::option::Option::None => ::std::option::Option::None,
+    }
+}
+
+fn muro__slice_pop(s: &mut muro__slice) -> ::std::option::Option<u8> {
+    let c = *s.as_bytes().first()?;
+    s.off += 1;
+    s.n -= 1;
+    ::std::option::Option::Some(c)
 }
 
 pub fn hello() -> muro__slice {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn ff() -> muro__slice {
     let muro__lit: &'static [u8] = &[255];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn nul() -> muro__slice {
     let muro__lit: &'static [u8] = &[0];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn nl() -> muro__slice {
     let muro__lit: &'static [u8] = &[10];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn cr() -> muro__slice {
     let muro__lit: &'static [u8] = &[13];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn tab() -> muro__slice {
     let muro__lit: &'static [u8] = &[9];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn quoted() -> muro__slice {
     let muro__lit: &'static [u8] = &[97, 34, 98];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn slash() -> muro__slice {
     let muro__lit: &'static [u8] = &[97, 92, 98];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn accent() -> muro__slice {
     let muro__lit: &'static [u8] = &[195, 169];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn empty() -> muro__slice {
@@ -397,123 +446,121 @@ pub fn empty() -> muro__slice {
 pub fn parts() -> muro__slice {
     let muro__lit: &'static [u8] = &[104, 101, 108];
     let muro__lit_1: &'static [u8] = &[108, 111];
-    muro__bytes_cat(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, muro__slice { p: muro__lit_1.as_ptr(), n: muro__lit_1.len() })
+    muro__bytes_cat(muro__slice_static(muro__lit), muro__slice_static(muro__lit_1))
 }
 
 pub fn fromzustr() -> muro__slice {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn fromzuparts() -> muro__slice {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }
+    muro__slice_static(muro__lit)
 }
 
 pub fn nzuhello() -> u64 {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    (muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }.n as u64)
+    (muro__slice_static(muro__lit).len() as u64)
 }
 
 pub fn nzuaccent() -> u64 {
     let muro__lit: &'static [u8] = &[195, 169];
-    (muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }.n as u64)
+    (muro__slice_static(muro__lit).len() as u64)
 }
 
 pub fn nzuff() -> u64 {
     let muro__lit: &'static [u8] = &[255];
-    (muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }.n as u64)
+    (muro__slice_static(muro__lit).len() as u64)
 }
 
 pub fn nzucat() -> u64 {
     let muro__lit: &'static [u8] = &[104, 101, 108];
     let muro__lit_1: &'static [u8] = &[108, 111];
-    (muro__bytes_cat(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, muro__slice { p: muro__lit_1.as_ptr(), n: muro__lit_1.len() }).n as u64)
+    (muro__bytes_cat(muro__slice_static(muro__lit), muro__slice_static(muro__lit_1)).len() as u64)
 }
 
 pub fn nzuslice() -> u64 {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    (muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }.n as u64)
+    (muro__slice_static(muro__lit).len() as u64)
 }
 
 pub fn yes() -> bool {
     let muro__lit: &'static [u8] = &[97, 98];
     let muro__lit_1: &'static [u8] = &[97, 98];
-    muro__slice_eq(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, muro__slice { p: muro__lit_1.as_ptr(), n: muro__lit_1.len() })
+    muro__slice_eq(muro__slice_static(muro__lit), muro__slice_static(muro__lit_1))
 }
 
 pub fn no() -> bool {
     let muro__lit: &'static [u8] = &[97, 98];
     let muro__lit_1: &'static [u8] = &[98, 97];
-    muro__slice_eq(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, muro__slice { p: muro__lit_1.as_ptr(), n: muro__lit_1.len() })
+    muro__slice_eq(muro__slice_static(muro__lit), muro__slice_static(muro__lit_1))
 }
 
 pub fn yeszuslice() -> bool {
     let muro__lit: &'static [u8] = &[97, 98];
     let muro__lit_1: &'static [u8] = &[97];
     let muro__lit_2: &'static [u8] = &[98];
-    muro__slice_eq(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, muro__bytes_cat(muro__slice { p: muro__lit_1.as_ptr(), n: muro__lit_1.len() }, muro__slice { p: muro__lit_2.as_ptr(), n: muro__lit_2.len() }))
+    muro__slice_eq(muro__slice_static(muro__lit), muro__bytes_cat(muro__slice_static(muro__lit_1), muro__slice_static(muro__lit_2)))
 }
 
 pub fn mid() -> muro__slice {
     let muro__lit: &'static [u8] = &[104, 101, 108, 108, 111];
-    muro__slice_sub(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 1u64, 3u64)
+    muro__slice_sub(muro__slice_static(muro__lit), 1u64, 3u64)
 }
 
 pub fn past() -> muro__slice {
     let muro__lit: &'static [u8] = &[97, 98];
-    muro__slice_sub(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 5u64, 1u64)
+    muro__slice_sub(muro__slice_static(muro__lit), 5u64, 1u64)
 }
 
 pub fn over() -> muro__slice {
     let muro__lit: &'static [u8] = &[97, 98];
-    muro__slice_sub(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 1u64, 9u64)
+    muro__slice_sub(muro__slice_static(muro__lit), 1u64, 9u64)
 }
 
 pub fn at0() -> ::std::option::Option<u8> {
     let muro__lit: &'static [u8] = &[97, 98];
-    muro__slice_get(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 0u64)
+    muro__slice_get(muro__slice_static(muro__lit), 0u64)
 }
 
 pub fn at1() -> ::std::option::Option<u8> {
     let muro__lit: &'static [u8] = &[97, 98];
-    muro__slice_get(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 1u64)
+    muro__slice_get(muro__slice_static(muro__lit), 1u64)
 }
 
 pub fn miss() -> ::std::option::Option<u8> {
     let muro__lit: &'static [u8] = &[97, 98];
-    muro__slice_get(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 2u64)
+    muro__slice_get(muro__slice_static(muro__lit), 2u64)
 }
 
 pub fn method() -> muro__slice {
     let muro__lit: &'static [u8] = &[71, 69, 84, 32, 47, 120];
-    muro__slice_until(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 32u8)
+    muro__slice_until(muro__slice_static(muro__lit), 32u8)
 }
 
 pub fn whole() -> muro__slice {
     let muro__lit: &'static [u8] = &[71, 69, 84];
-    muro__slice_until(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 32u8)
+    muro__slice_until(muro__slice_static(muro__lit), 32u8)
 }
 
 pub fn path() -> muro__slice {
     let muro__lit: &'static [u8] = &[71, 69, 84, 32, 47, 120];
-    muro__slice_after(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 32u8)
+    muro__slice_after(muro__slice_static(muro__lit), 32u8)
 }
 
 pub fn nozupath() -> muro__slice {
     let muro__lit: &'static [u8] = &[71, 69, 84];
-    muro__slice_after(muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() }, 32u8)
+    muro__slice_after(muro__slice_static(muro__lit), 32u8)
 }
 
 pub fn sum2() -> u64 {
     let muro__lit: &'static [u8] = &[1, 2];
     let mut muro__s = 0u64;
-    let mut muro__s_2 = muro__slice { p: muro__lit.as_ptr(), n: muro__lit.len() };
-    while muro__s_2.n > 0 {
-        let muro__s_3: u8 = unsafe { *muro__s_2.p };
-        let muro__s_4 = muro__slice { p: unsafe { muro__s_2.p.add(1) }, n: muro__s_2.n - 1 };
+    let mut muro__s_2 = muro__slice_static(muro__lit);
+    while let ::std::option::Option::Some(muro__s_3) = muro__slice_pop(&mut muro__s_2) {
+        let muro__s_4 = muro__s_2.clone();
         muro__s = muro__step_0(muro__s_3, muro__s_4, muro__s);
-        muro__s_2 = muro__s_4;
     }
     muro__s
 }

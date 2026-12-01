@@ -304,8 +304,8 @@ defmodule Muro.IRShareTest do
     fn main() {
         for s in ["abc", "", "hello, world"] {
             let b = s.as_bytes();
-            let sl = shared::muro__slice_of(b.as_ptr(), b.len());
-            println!("{} {}", shared::twice(sl), shared::viaWrap(sl));
+            let sl = shared::muro__slice_of(b);
+            println!("{} {}", shared::twice(sl.clone()), shared::viaWrap(sl));
         }
     }
     """)
@@ -1950,8 +1950,8 @@ defmodule Muro.IRShareTest do
       mod hend;
       fn main() {
           let b = [97u8, 98];
-          let s = hend::muro__slice_of(b.as_ptr(), b.len());
-          println!("{} {} {}", hend::known(s), hend::hot(2u64, s), hend::hot(0u64, s));
+          let s = hend::muro__slice_of(&b);
+          println!("{} {} {}", hend::known(s.clone()), hend::hot(2u64, s.clone()), hend::hot(0u64, s));
       }
       """)
 
