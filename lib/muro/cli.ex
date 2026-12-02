@@ -13,7 +13,7 @@ defmodule Muro.CLI do
     previous = unicode_on()
 
     try do
-      args |> dispatch() |> named() |> present()
+      args |> dispatch() |> named() |> present() |> notified()
     rescue
       error in Mix.Error ->
         IO.write(:stderr, ensure_nl(executable_names(error.message)))
@@ -250,6 +250,13 @@ defmodule Muro.CLI do
   defp hint(label), do: label <> "\n" <> @usage_line <> "\nrun muro --help"
 
   defp version_result, do: {:ok, "Muro v#{Mix.Tasks.Muro.version()}\n", ""}
+
+  # The update notice goes to stderr after the command has finished,
+  # and only in the executable. It never changes the status.
+  defp notified(status) do
+    Muro.UpdateCheck.notify()
+    status
+  end
 
   defp present({:ok, stdout, stderr}) do
     IO.write(stdout)

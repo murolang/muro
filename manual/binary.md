@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.23.1-macos-aarch64
-muro-0.23.1-macos-x86_64
-muro-0.23.1-linux-x86_64
-muro-0.23.1-linux-aarch64
+muro-0.23.2-macos-aarch64
+muro-0.23.2-macos-x86_64
+muro-0.23.2-linux-x86_64
+muro-0.23.2-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.23.1
+mise use -g github:murolang/muro@0.23.2
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.23.1
+mise use -g github:murolang/muro@0.23.2
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -44,6 +44,32 @@ muro --version
 ```
 
 prints `Muro v` and the version, the same line as `mix muro --version`.
+
+## Update notice
+
+The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
+
+```
+A new version of muro is available: 0.23.2 -> 0.24.0
+Update: mise use -g github:murolang/muro@0.24.0 (or download from https://github.com/murolang/muro/releases/tag/v0.24.0)
+Silence this notice: MURO_NO_UPDATE_CHECK=1
+```
+
+Standard output and the exit status are never changed, so `muro emit`, `muro check`, and a pipe read the same bytes with or without the notice.
+
+GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
+
+- the release is not a draft and not a prerelease;
+- its tag is a final SemVer version above the running one (`v0.24.0`, not `v0.24.0-rc.1`);
+- the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
+
+Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
+
+The check is silent when it cannot finish. No network, a DNS failure, a timeout (1 second to connect, 1.5 seconds for the request, 2.5 seconds in all), an HTTP answer other than 200 (a rate limit is a 403), a body that is not JSON, and a cache directory that cannot be written print nothing and do not change the exit status.
+
+The answer is cached for one hour in `$XDG_CACHE_HOME/muro/update-check`, or `~/.cache/muro/update-check` when `XDG_CACHE_HOME` is not set. While the cache is fresh, `muro` makes no request. A failed check is cached for the same hour, so a machine with no network waits at most once an hour. A new release can take up to an hour to show.
+
+Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off. For both, any value except empty, `0`, `false`, `no`, and `off` turns the check off. It runs only in the executable: `mix muro.*` tasks, tests, and a host application that depends on `muro` never check.
 
 ## Commands
 
@@ -92,7 +118,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.23.1"
+muro = "0.23.2"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 
