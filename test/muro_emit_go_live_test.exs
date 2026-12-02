@@ -314,6 +314,26 @@ defmodule Muro.EmitGoLiveTest do
     )
   end
 
+  @tag timeout: 600_000
+  test "a family with a once step agrees with Family.Step on scripted traces" do
+    for {file, text, script} <- once_scripts() do
+      go_run_text(file, text, family_test(parse!(text, file), script))
+    end
+
+    path = "examples/keyed-publish.muro"
+    go_run(path, family_test(book!(path), Muro.GoOnceBooks.held_script()))
+  end
+
+  @tag timeout: 900_000
+  test "a family with a once step agrees with Family.Step on seeded traces" do
+    for {file, text} <- Muro.GoOnceBooks.books(), seed <- 1..2 do
+      book = parse!(text, file)
+      {_name, ctors, _rules, once} = Muro.GoOnceBooks.rules_of(book)
+      ops = Muro.GoOnceBooks.fuzz(ctors, once, 45, {354, seed, String.length(file)})
+      go_run_text(file, text, family_test(book, ops))
+    end
+  end
+
   test "a seeded trace matches Family.Step" do
     book = book!("examples/keyed-slots.muro")
     {_name, ctors, _rules} = rules_of(book)
@@ -372,6 +392,21 @@ defmodule Muro.EmitGoLiveTest do
     """
 
     go_check(src, test, true)
+  end
+
+  defp once_scripts do
+    alias Muro.GoOnceBooks, as: B
+
+    [
+      {"unheld.muro", B.unheld(), B.unheld_script()},
+      {"unheld_one_way.muro", B.unheld_one_way(), B.one_way_script()},
+      {"unheld_plain.muro", B.unheld_plain(), B.unheld_script()},
+      {"held.muro", B.held(), B.held_script()},
+      {"held_revert.muro", B.held_revert(), B.held_script()},
+      {"held_drop.muro", B.held(), B.drop_opens_script()},
+      {"mixed.muro", B.mixed(), B.mixed_script()},
+      {"mixed_one_way.muro", B.mixed_one_way(), B.mixed_script()}
+    ]
   end
 
   defp slots_script do
@@ -568,10 +603,12 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   defp family_test(book, ops) do
-    {name, ctors, rules} = rules_of(book)
+    {name, ctors, rules, once} = Muro.GoOnceBooks.rules_of(book)
     go = GoName.camel(name)
     Process.put(:muro_go_one_way, unexport_go(go) <> "ErrOneWay")
-    {steps, _st} = Enum.map_reduce(ops, Step.empty(), &fam_step(&1, &2, rules))
+    Process.put(:muro_go_drop_rel, Muro.GoOnceBooks.held?(once))
+    init = if once == [], do: Step.empty(), else: Step.boot(once)
+    {steps, _st} = Enum.map_reduce(ops, init, &fam_step(&1, &2, rules))
 
     body =
       Enum.map_join(Enum.with_index(steps), "\n", fn {step, i} -> go_step(go, ctors, step, i) end)
@@ -594,7 +631,7 @@ defmodule Muro.EmitGoLiveTest do
             t.Fatal(err)
         }
         empty, err := s.Snapshot()
-        if err != nil || empty == nil || len(empty) != 0 {
+        if err != nil || empty == nil || len(empty) != #{length(once)} {
             t.Fatalf("empty snapshot %v %v", empty, err)
         }
         bad := New#{go}()
@@ -728,9 +765,28 @@ defmodule Muro.EmitGoLiveTest do
     end
   end
 
+  # A held once step answers with the key set. `WaitingOn` names its kind.
   defp fam_apply(st, rules, {:waiting, id}) do
     case Step.waiting_on(st, id, rules) do
       {:ok, %{kinds: kinds, ids: ids}} -> {st, {:wait, kinds, ids}}
+      {:ok, %{closed: _closed, keys: _keys}} -> {st, {:wait, [st.once[id].until], []}}
+      {:error, reason} -> {st, {:error, reason}}
+    end
+  end
+
+  defp fam_apply(st, rules, {:wait_once, id}) do
+    case Step.waiting_on(st, id, rules) do
+      {:ok, %{closed: closed, keys: keys}} -> {st, {:wait_once, closed, keys}}
+      {:error, reason} -> {st, {:error, reason}}
+    end
+  end
+
+  defp fam_apply(st, rules, {:resolve_once, id}), do: fam_apply(st, rules, {:resolve, id})
+
+  defp fam_apply(st, rules, {:close}) do
+    case Step.close_keys(st, rules) do
+      {:ok, st} -> {st, {:rel, []}}
+      {:ok, rel, st} -> {st, {:rel, rel}}
       {:error, reason} -> {st, {:error, reason}}
     end
   end
@@ -744,7 +800,8 @@ defmodule Muro.EmitGoLiveTest do
 
   defp fam_apply(st, _rules, {:drop, key}) do
     case Step.drop_key(st, key) do
-      {:ok, st} -> {st, :ok}
+      {:ok, st} -> {st, if(Process.get(:muro_go_drop_rel), do: {:rel, []}, else: :ok)}
+      {:ok, rel, st} -> {st, {:rel, rel}}
       {:error, reason} -> {st, {:error, reason}}
     end
   end
@@ -818,6 +875,14 @@ defmodule Muro.EmitGoLiveTest do
   defp go_sinks({:arrive, _, _, _}), do: "_ = phase\n_ = id\n_ = err"
   defp go_sinks({:resolve, _}), do: "_ = rel\n_ = err"
   defp go_sinks({:withdraw, _}), do: "_ = rel\n_ = err"
+  defp go_sinks({:resolve_once, _}), do: "_ = rel\n_ = err"
+  defp go_sinks({:close}), do: "_ = rel\n_ = err"
+  defp go_sinks({:wait_once, _}), do: "_ = closed\n_ = keys\n_ = err"
+
+  defp go_sinks({:drop, _}) do
+    if Process.get(:muro_go_drop_rel), do: "_ = rel\n_ = err", else: "_ = err"
+  end
+
   defp go_sinks({:waiting, _}), do: "_ = kinds\n_ = ids\n_ = err"
   defp go_sinks({:finish, _, _, _}), do: "_ = rel\n_ = err"
   defp go_sinks(_), do: "_ = err"
@@ -830,7 +895,18 @@ defmodule Muro.EmitGoLiveTest do
   defp go_call(_go, _ctors, {:withdraw, id}), do: "rel, err := s.Withdraw(#{id})"
   defp go_call(_go, _ctors, {:waiting, id}), do: "kinds, ids, err := s.WaitingOn(#{id})"
   defp go_call(_go, _ctors, {:skip, key, index}), do: "err := s.Skip(#{gq(key)}, #{index})"
-  defp go_call(_go, _ctors, {:drop, key}), do: "err := s.DropKey(#{gq(key)})"
+
+  defp go_call(_go, _ctors, {:drop, key}) do
+    if Process.get(:muro_go_drop_rel) do
+      "rel, err := s.DropKey(#{gq(key)})"
+    else
+      "err := s.DropKey(#{gq(key)})"
+    end
+  end
+
+  defp go_call(_go, _ctors, {:resolve_once, id}), do: "rel, err := s.ResolveOnce(#{id})"
+  defp go_call(_go, _ctors, {:close}), do: "rel, err := s.CloseKeys()"
+  defp go_call(_go, _ctors, {:wait_once, id}), do: "closed, keys, err := s.WaitingOnce(#{id})"
   defp go_call(_go, _ctors, {:below, index}), do: "err := s.SkipBelow(#{index})"
   defp go_call(_go, _ctors, {:revert, id}), do: "err := s.Revert(#{id})"
   defp go_call(_go, _ctors, {:rerun, id}), do: "err := s.Rerun(#{id})"
@@ -862,7 +938,7 @@ defmodule Muro.EmitGoLiveTest do
       rel
       |> Enum.with_index()
       |> Enum.map_join("\n", fn {{id, key, kind}, j} ->
-        "if rel[#{j}].ID != #{id} || rel[#{j}].Key != #{gq(key)} || rel[#{j}].Kind != #{gq(atom_name(kind))} { t.Fatalf(\"#{i} rel #{j} %v\", rel) }"
+        "if rel[#{j}].ID != #{id} || rel[#{j}].Key != #{gq(key)} || rel[#{j}].Kind != #{gq(atom_name(kind))} || rel[#{j}].Once != #{key == :once} { t.Fatalf(\"#{i} rel #{j} %v\", rel) }"
       end)
 
     """
@@ -880,6 +956,16 @@ defmodule Muro.EmitGoLiveTest do
     """
     if err != nil || len(kinds) != #{length(kinds)} || len(ids) != #{length(ids)} || #{kind_bad} || #{id_bad} {
         t.Fatalf("#{i} wait %v %v %v", err, kinds, ids)
+    }
+    """
+  end
+
+  defp go_outcome({:wait_once, closed, keys}, i) do
+    key_bad = list_bad(keys, "keys", &gq/1)
+
+    """
+    if err != nil || closed != #{closed} || len(keys) != #{length(keys)} || #{key_bad} {
+        t.Fatalf("#{i} wait once %v %v %v", err, closed, keys)
     }
     """
   end
@@ -928,6 +1014,9 @@ defmodule Muro.EmitGoLiveTest do
   defp go_reason({:withdrawn, id}), do: {"ErrWithdrawn", id_check(id)}
   defp go_reason({:live, key}), do: {"ErrLive", "if feKey(err) != #{gq(key)} { t.Fatal(err) }"}
 
+  defp go_reason({:closed, key}),
+    do: {"ErrClosed", "if feKey(err) != #{gq(key)} { t.Fatal(err) }"}
+
   defp go_reason({:index, index}),
     do: {"ErrIndex", "if feIndex(err) != #{index} { t.Fatal(err) }"}
 
@@ -967,7 +1056,7 @@ defmodule Muro.EmitGoLiveTest do
       |> Enum.map_join("\n", fn {row, j} ->
         wait = wait_check(Map.get(row, :waiting_on), j)
 
-        "if shot[#{j}].ID != #{row.id} || shot[#{j}].Key != #{gq(row.key)} || shot[#{j}].Kind != #{gq(atom_name(row.kind))} || shot[#{j}].Index != #{row.index} || shot[#{j}].Phase != #{gq(Atom.to_string(row.phase))} || #{wait} { t.Fatalf(\"#{i} snapshot #{j} %v\", shot[#{j}]) }"
+        "if shot[#{j}].ID != #{row.id} || shot[#{j}].Key != #{gq(row.key)} || shot[#{j}].Kind != #{gq(atom_name(row.kind))} || shot[#{j}].Index != #{row.index} || shot[#{j}].Phase != #{gq(Atom.to_string(row.phase))} || shot[#{j}].Once != #{row.key == :once} || #{wait} { t.Fatalf(\"#{i} snapshot #{j} %v\", shot[#{j}]) }"
       end)
 
     """
@@ -988,6 +1077,24 @@ defmodule Muro.EmitGoLiveTest do
   end
 
   defp wait_check(nil, j), do: "shot[#{j}].WaitingOn != nil"
+
+  defp wait_check(%{closed: closed, keys: keys}, j) do
+    key_cmp =
+      keys
+      |> Enum.with_index()
+      |> Enum.map_join(" || ", fn {key, n} -> "shot[#{j}].WaitingOn.Keys[#{n}] != #{gq(key)}" end)
+
+    parts =
+      [
+        "shot[#{j}].WaitingOn == nil",
+        "shot[#{j}].WaitingOn.Closed != #{closed}",
+        "len(shot[#{j}].WaitingOn.Kinds) != 0",
+        "len(shot[#{j}].WaitingOn.IDs) != 0",
+        "len(shot[#{j}].WaitingOn.Keys) != #{length(keys)}"
+      ] ++ Enum.reject([key_cmp], &(&1 == ""))
+
+    Enum.join(parts, " || ")
+  end
 
   defp wait_check(%{kinds: kinds, ids: ids}, j) do
     kind_cmp =

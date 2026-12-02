@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.24.4
+
+`--backend go` emits a keyed family that has a `for every key` step, or a once step with no hold. It was refused as `go: unsupported family`. The dispatcher makes the decisions `Muro.Family.Step` and `--backend fsm` make.
+
+Each once step has an id, the constant `<Family>Once<Step>`, and the first row follows them. `ResolveOnce(id)` resolves an open step and returns the rows that opened. `Resolved(id)` takes a step id too. A row held `until` a once step stays held, and `WaitingOn` names the step, until it resolves. A family with a held step also has `CloseKeys()`, `WaitingOnce(id)`, and a `DropKey` that returns the steps it opened. A new key after the close is `ErrClosed`. A family with no held step keeps `DropKey(key) error`. On a family marked `may revert`, `Revert` of a resolved step with no hold is `ErrHeldBy` while a row that waits for it is open or resolved, and `<Name>ErrOneWay` when it is marked `, never reverted`. `Snapshot` lists each step as a row with `Once` set, and `Released` carries `Once` for a step that opened.
+
+A family with no once step emits no new method, constant, or field of its dispatcher type. The shared engine adds `ErrClosed` and the `Once`, `Closed`, and `Keys` fields.
+
+### Tests
+
+- `test/muro_emit_go_live_test.exs`: scripted and seeded traces of an unheld step, a held step, two held steps, and the mixed rollout run through `go vet`, `gofmt`, and `go test -race`, and every outcome, release, snapshot, and wait agrees with `Muro.Family.Step`.
+- `test/muro_emit_go_family_once_test.exs`: the emitted surface of each shape, the names it claims, deterministic bytes, and the same traces through `Muro.Family.Step` and the `--backend fsm` dispatcher.
+- `test/muro_family_once_test.exs`: `Muro.emit_go("examples/keyed-publish.muro")` writes the once-step methods.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.4.
+
+### Manual
+
+- Go, Emit, Temporal, and For agents: a Go dispatcher has both kinds of once step.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.4"}`.
+- Version 0.24.4.
+
 ## 0.24.3
 
 A family's once step may have no hold: `released once`, with an optional `doc "…"`. It is one step for the family, open from the start, and it does not wait for `close_keys/1`. A per-key rule names it as it names a `for every key` step, `worker held until registry resolved, front resolved, released resolved`, and that wait is met once `released` has resolved. `opened released` and `resolved released` name it in a formula. `mix muro.check` prints `released: once, open from the start`, and the step owes no obligation. On the family graph it is one slot, not one instance per key. On a family marked `may revert` a resolved one reverts to open, and the revert is refused while an instance of any key that waits for it is open or resolved. `released once, never reverted` keeps it resolved.

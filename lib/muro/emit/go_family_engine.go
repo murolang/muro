@@ -54,11 +54,13 @@ func (o Outcome) String() string {
 	}
 }
 
-// Released is one row that moved from held to open.
+// Released is one row that moved from held to open. A once step has Once
+// set, Key "once", and the step name in Kind.
 type Released struct {
 	ID   int
 	Key  string
 	Kind string
+	Once bool
 }
 
 // Row is one dispatcher row. View returns rows sorted by key, index, then id.
@@ -70,14 +72,19 @@ type Row struct {
 	Phase Phase
 }
 
-// SnapshotWait is what still blocks a held row.
+// SnapshotWait is what still blocks a held row. A held once step sets
+// Closed and Keys, the member keys that have not yet resolved its kind, and
+// leaves Kinds and IDs empty.
 type SnapshotWait struct {
-	Kinds []string
-	IDs   []int
+	Kinds  []string
+	IDs    []int
+	Closed bool
+	Keys   []string
 }
 
 // SnapshotRow is one retained row. Snapshot sorts by ascending id.
 // Phase is open, held, resolved, or withdrawn. WaitingOn is set only while held.
+// A once step has Once set, Key "once", the step name in Kind, and Index 0.
 type SnapshotRow struct {
 	ID        int
 	Key       string
@@ -85,6 +92,7 @@ type SnapshotRow struct {
 	Index     int
 	Phase     string
 	WaitingOn *SnapshotWait
+	Once      bool
 }
 
 // ErrFamily is the parent of every dispatcher sentinel.
@@ -106,6 +114,7 @@ var (
 	ErrIndex      = muroSentinel(ErrFamily, "muro: index")
 	ErrUnmarked   = muroSentinel(ErrFamily, "muro: unmarked")
 	ErrUnfinished = muroSentinel(ErrFamily, "muro: unfinished")
+	ErrClosed     = muroSentinel(ErrFamily, "muro: closed")
 )
 
 type muroCode struct {
@@ -148,6 +157,8 @@ func (e *FamilyError) Error() string {
 		return fmt.Sprintf("muro: held by %v", e.IDs)
 	case errors.Is(e.Code, ErrLive):
 		return fmt.Sprintf("muro: live key %s", e.Key)
+	case errors.Is(e.Code, ErrClosed):
+		return fmt.Sprintf("muro: closed key %s", e.Key)
 	case e.ID >= 0:
 		return fmt.Sprintf("%s id %d", e.Code.Error(), e.ID)
 	default:
@@ -218,6 +229,15 @@ type famLeft struct {
 	kind  uint8
 }
 
+// famOnce is one step of the family, not of a key. until is the kind every
+// member key must resolve before a held step opens, or -1 for a step with
+// no hold. Step i has id i, and its name is names[len(rules)+i].
+type famOnce struct {
+	until int
+	phase Phase
+	never bool
+}
+
 type famState struct {
 	ready     bool
 	next      int
@@ -227,6 +247,9 @@ type famState struct {
 	departed  map[string]famDep
 	kinds     map[string]map[uint8]struct{}
 	withdrawn map[int]famLeft
+	once      []famOnce
+	closed    bool
+	members   map[string]struct{}
 }
 
 type famRel struct {
@@ -234,6 +257,7 @@ type famRel struct {
 	key   string
 	kind  uint8
 	index int
+	once  bool
 }
 
 func muroFamFresh(rows []famRow, key string, index int) bool {
@@ -310,21 +334,33 @@ func muroFamFacts(st famState, key string) map[uint8]struct{} {
 	return st.kinds[key]
 }
 
-func muroFamNamedBlocked(rule holdRule, rows []famRow, key string, facts map[uint8]struct{}) bool {
+// muroFamMet is true when an until name is met. A kind below len(rules) is a
+// fact of the key. A name at or above it is a once step, met only once that
+// step has resolved. Opening it is not enough.
+func muroFamMet(st famState, nk int, facts map[uint8]struct{}, name uint8) bool {
+	if int(name) >= nk {
+		i := int(name) - nk
+		return i < len(st.once) && st.once[i].phase == PhaseResolved
+	}
+	_, ok := facts[name]
+	return ok
+}
+
+func muroFamNamedBlocked(st famState, rules []holdRule, rule holdRule, rows []famRow, key string, facts map[uint8]struct{}) bool {
 	for _, kind := range rule.while {
 		if muroFamKindLive(rows, key, kind) {
 			return true
 		}
 	}
 	for _, kind := range rule.until {
-		if _, ok := facts[kind]; !ok {
+		if !muroFamMet(st, len(rules), facts, kind) {
 			return true
 		}
 	}
 	return false
 }
 
-func muroFamDecide(rows []famRow, key string, index int, kind uint8, rules []holdRule, facts map[uint8]struct{}) Phase {
+func muroFamDecide(st famState, rows []famRow, key string, index int, kind uint8, rules []holdRule, facts map[uint8]struct{}) Phase {
 	rule, _ := muroFamHold(rules, kind)
 	switch rule.mode {
 	case holdEarlier:
@@ -338,7 +374,7 @@ func muroFamDecide(rows []famRow, key string, index int, kind uint8, rules []hol
 		}
 		return PhaseOpen
 	case holdNamed:
-		if muroFamNamedBlocked(rule, rows, key, facts) {
+		if muroFamNamedBlocked(st, rules, rule, rows, key, facts) {
 			return PhaseHeld
 		}
 		return PhaseOpen
@@ -364,7 +400,11 @@ func muroFamArrive(st famState, key string, kind uint8, index int, rules []holdR
 	if muroFamGone(st, key, index) {
 		return st, 0, -1, famErrAt(ErrDeparted, key, index)
 	}
-	phase := muroFamDecide(st.rows, key, index, kind, rules, muroFamFacts(st, key))
+	st, ferr := muroFamAdmit(st, key)
+	if ferr != nil {
+		return st, 0, -1, ferr
+	}
+	phase := muroFamDecide(st, st.rows, key, index, kind, rules, muroFamFacts(st, key))
 	id := st.next
 	row := famRow{
 		key:      key,
@@ -429,7 +469,7 @@ func muroFamIsNamed(rules []holdRule, kind uint8) bool {
 	return ok && rule.mode == holdNamed
 }
 
-func muroFamCandidate(key string, rows []famRow, row famRow, rules []holdRule, facts map[uint8]struct{}) bool {
+func muroFamCandidate(st famState, key string, rows []famRow, row famRow, rules []holdRule, facts map[uint8]struct{}) bool {
 	if row.key != key || row.phase != PhaseHeld {
 		return false
 	}
@@ -440,7 +480,7 @@ func muroFamCandidate(key string, rows []famRow, row famRow, rules []holdRule, f
 		return !muroFamAnyBlocked(rows, row.key, row.index)
 	case muroFamIsNamed(rules, row.kind):
 		rule, _ := muroFamHold(rules, row.kind)
-		return !muroFamNamedBlocked(rule, rows, key, facts)
+		return !muroFamNamedBlocked(st, rules, rule, rows, key, facts)
 	default:
 		return false
 	}
@@ -474,10 +514,10 @@ func muroFamOneOfAny(cands []famRow, rules []holdRule) []famRow {
 	return rest
 }
 
-func muroFamOpenAll(key string, rows []famRow, tick int, rules []holdRule, facts map[uint8]struct{}) ([]famRow, []famRel) {
+func muroFamOpenAll(st famState, key string, rows []famRow, tick int, rules []holdRule, facts map[uint8]struct{}) ([]famRow, []famRel) {
 	var cands []famRow
 	for _, row := range rows {
-		if muroFamCandidate(key, rows, row, rules, facts) {
+		if muroFamCandidate(st, key, rows, row, rules, facts) {
 			cands = append(cands, row)
 		}
 	}
@@ -507,7 +547,7 @@ func muroFamOpenAll(key string, rows []famRow, tick int, rules []holdRule, facts
 	return out, rel
 }
 
-func muroFamRecords(rules []holdRule, kind uint8) bool {
+func muroFamRecords(st famState, rules []holdRule, kind uint8) bool {
 	for _, rule := range rules {
 		for _, until := range rule.until {
 			if until == kind {
@@ -515,11 +555,16 @@ func muroFamRecords(rules []holdRule, kind uint8) bool {
 			}
 		}
 	}
+	for _, step := range st.once {
+		if step.until == int(kind) {
+			return true
+		}
+	}
 	return false
 }
 
 func muroFamNoteResolved(st famState, key string, kind uint8, rules []holdRule) famState {
-	if !muroFamRecords(rules, kind) {
+	if !muroFamRecords(st, rules, kind) {
 		return st
 	}
 	kinds := muroFamCopyKinds(st.kinds)
@@ -653,7 +698,7 @@ func muroFamRelease(st famState, id int, rules []holdRule, record, revert bool) 
 	}
 	facts := muroFamFacts(st, row.key)
 	var rel []famRel
-	st.rows, rel = muroFamOpenAll(row.key, st.rows, st.tick, rules, facts)
+	st.rows, rel = muroFamOpenAll(st, row.key, st.rows, st.tick, rules, facts)
 	st.tick = st.tick + 1
 	if depart {
 		st = muroFamNoteDeparted(st, row.key, row.index)
@@ -661,10 +706,14 @@ func muroFamRelease(st famState, id int, rules []holdRule, record, revert bool) 
 			st = muroFamNoteWithdrawn(st, row)
 		}
 	}
-	return st, rel, nil
+	st, more := muroFamOpenReady(st, len(rules))
+	return st, append(rel, more...), nil
 }
 
 func muroFamResolve(st famState, id int, rules []holdRule, revert bool) (famState, []famRel, *FamilyError) {
+	if id >= 0 && id < len(st.once) {
+		return muroFamResolveOnce(st, id, rules)
+	}
 	row, ok := muroFamFind(st.rows, id)
 	if !ok {
 		return st, nil, famErrID(ErrUnknown, id)
@@ -789,7 +838,7 @@ func muroFamNamedHits(st famState, rows []famRow, row famRow, rule holdRule, rul
 			listed[kind] = struct{}{}
 		}
 		for _, kind := range rule.until {
-			if _, fact := facts[kind]; fact {
+			if muroFamMet(st, len(rules), facts, kind) {
 				continue
 			}
 			if _, already := listed[kind]; already {
@@ -819,6 +868,23 @@ func muroFamNamedHits(st famState, rows []famRow, row famRow, rule holdRule, rul
 }
 
 func muroFamWaiting(st famState, id int, rules []holdRule, names []string) ([]string, []int, *FamilyError) {
+	if id >= 0 && id < len(st.once) {
+		step := st.once[id]
+		switch step.phase {
+		case PhaseOpen:
+			return nil, nil, famErrID(ErrOpened, id)
+		case PhaseResolved:
+			return nil, nil, famErrID(ErrResolved, id)
+		case PhaseHeld:
+			label := ""
+			if step.until >= 0 && step.until < len(names) {
+				label = names[step.until]
+			}
+			return []string{label}, []int{}, nil
+		default:
+			return nil, nil, famErr(ErrBadState)
+		}
+	}
 	row, ok := muroFamFind(st.rows, id)
 	if !ok {
 		return nil, nil, famErrID(ErrUnknown, id)
@@ -863,6 +929,18 @@ func muroFamWaiting(st famState, id int, rules []holdRule, names []string) ([]st
 func muroFamSnapshot(st famState, rules []holdRule, names []string, marked bool) ([]SnapshotRow, *FamilyError) {
 	seen := map[int]struct{}{}
 	out := []SnapshotRow{}
+	for i, step := range st.once {
+		phase, ok := muroFamSnapshotPhase(step.phase, true)
+		if !ok || len(rules)+i >= len(names) {
+			return nil, famErr(ErrBadState)
+		}
+		seen[i] = struct{}{}
+		item := SnapshotRow{ID: i, Key: "once", Kind: names[len(rules)+i], Index: 0, Phase: phase, Once: true}
+		if step.phase == PhaseHeld {
+			item.WaitingOn = &SnapshotWait{Kinds: []string{}, IDs: []int{}, Closed: st.closed, Keys: muroFamOnceKeys(st, step.until)}
+		}
+		out = append(out, item)
+	}
 	for _, row := range st.rows {
 		phase, ok := muroFamSnapshotPhase(row.phase, marked)
 		if !ok || row.index < 0 || row.id < 0 || row.id >= st.next || int(row.kind) >= len(names) {
@@ -953,8 +1031,20 @@ func muroFamLiveKey(rows []famRow, key string) bool {
 }
 
 func muroFamDropKey(st famState, key string) (famState, *FamilyError) {
+	next, _, ferr := muroFamDropKeyOnce(st, key, 0)
+	return next, ferr
+}
+
+// muroFamDropKeyOnce is muroFamDropKey for a family with a held once step.
+// Dropping the last key that had not resolved the step's kind can open it.
+// A step that is open or resolved freezes the key set, and the call is then a
+// no-op that does not read the rows.
+func muroFamDropKeyOnce(st famState, key string, nk int) (famState, []famRel, *FamilyError) {
+	if muroFamFrozen(st) {
+		return st, nil, nil
+	}
 	if muroFamLiveKey(st.rows, key) {
-		return st, &FamilyError{Code: ErrLive, Key: key, Index: -1, ID: -1}
+		return st, nil, &FamilyError{Code: ErrLive, Key: key, Index: -1, ID: -1}
 	}
 	if st.departed != nil {
 		deps := muroFamCopyDeps(st.departed)
@@ -983,7 +1073,17 @@ func muroFamDropKey(st famState, key string) (famState, *FamilyError) {
 		}
 		st.withdrawn = out
 	}
-	return st, nil
+	if _, ok := st.members[key]; ok {
+		members := map[string]struct{}{}
+		for member := range st.members {
+			if member != key {
+				members[member] = struct{}{}
+			}
+		}
+		st.members = members
+	}
+	st, rel := muroFamOpenReady(st, nk)
+	return st, rel, nil
 }
 
 func muroFamDropFact(st famState, key string, kind uint8) famState {
@@ -1130,6 +1230,9 @@ func muroFamRevert(st famState, id int, rules []holdRule, marked bool) (famState
 	if !marked {
 		return st, famErr(ErrUnmarked)
 	}
+	if id >= 0 && id < len(st.once) && st.once[id].until < 0 {
+		return muroFamRevertOnce(st, id, rules)
+	}
 	row, ok := muroFamFind(st.rows, id)
 	if !ok {
 		if !muroFamLeft(st, id) {
@@ -1146,9 +1249,9 @@ func muroFamRevert(st famState, id int, rules []holdRule, marked bool) (famState
 	case PhaseHeld:
 		return st, famErrID(ErrHeld, id)
 	case PhaseResolved:
-		ids := muroFamBlockers(st.rows, row, rules)
-		if len(ids) > 0 {
-			return st, famErrIDs(ErrHeldBy, ids)
+		locks := append(muroFamOnceLocks(st, row.kind), muroFamBlockers(st.rows, row, rules)...)
+		if len(locks) > 0 {
+			return st, famErrIDs(ErrHeldBy, locks)
 		}
 		st.rows = muroFamSetPhase(st.rows, row.id, PhaseOpen)
 		st.tick = st.tick + 1
@@ -1228,7 +1331,7 @@ func muroFamReleased(rel []famRel, names []string) []Released {
 		if int(row.kind) < len(names) {
 			kind = names[row.kind]
 		}
-		out[i] = Released{ID: row.id, Key: row.key, Kind: kind}
+		out[i] = Released{ID: row.id, Key: row.key, Kind: kind, Once: row.once}
 	}
 	return out
 }
@@ -1238,4 +1341,210 @@ func muroFamReady(st famState) *FamilyError {
 		return famErr(ErrBadState)
 	}
 	return nil
+}
+
+// muroFamAdmit records a key as a member of a family that has a once step.
+// A known member may arrive after the key set is closed. A new key may not.
+func muroFamAdmit(st famState, key string) (famState, *FamilyError) {
+	if len(st.once) == 0 {
+		return st, nil
+	}
+	if _, ok := st.members[key]; ok {
+		return st, nil
+	}
+	if st.closed {
+		return st, &FamilyError{Code: ErrClosed, Key: key, Index: -1, ID: -1}
+	}
+	members := make(map[string]struct{}, len(st.members)+1)
+	for member := range st.members {
+		members[member] = struct{}{}
+	}
+	members[key] = struct{}{}
+	st.members = members
+	return st, nil
+}
+
+// muroFamFrozen is true once a once step with a hold is open or resolved.
+func muroFamFrozen(st famState) bool {
+	for _, step := range st.once {
+		if step.until >= 0 && (step.phase == PhaseOpen || step.phase == PhaseResolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func muroFamMemberDone(st famState, key string, kind int) bool {
+	if _, ok := st.kinds[key][uint8(kind)]; ok {
+		return true
+	}
+	for _, row := range st.rows {
+		if row.key == key && int(row.kind) == kind && row.phase == PhaseResolved {
+			return true
+		}
+	}
+	return false
+}
+
+// muroFamOnceKeys lists the member keys that have not resolved kind, sorted.
+func muroFamOnceKeys(st famState, kind int) []string {
+	keys := []string{}
+	for key := range st.members {
+		if !muroFamMemberDone(st, key, kind) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func muroFamSetOnce(once []famOnce, id int, phase Phase) []famOnce {
+	out := make([]famOnce, len(once))
+	copy(out, once)
+	out[id].phase = phase
+	return out
+}
+
+// muroFamOpenReady opens every held once step whose key set is closed and
+// whose kind every member has resolved. There is no reopen.
+func muroFamOpenReady(st famState, nk int) (famState, []famRel) {
+	if !st.closed {
+		return st, nil
+	}
+	var ready []int
+	for i, step := range st.once {
+		if step.phase == PhaseHeld && len(muroFamOnceKeys(st, step.until)) == 0 {
+			ready = append(ready, i)
+		}
+	}
+	if len(ready) == 0 {
+		return st, nil
+	}
+	once := make([]famOnce, len(st.once))
+	copy(once, st.once)
+	rel := make([]famRel, len(ready))
+	for n, i := range ready {
+		once[i].phase = PhaseOpen
+		rel[n] = famRel{id: i, key: "once", kind: uint8(nk + i), index: 0, once: true}
+	}
+	st.once = once
+	st.tick = st.tick + 1
+	return st, rel
+}
+
+func muroFamCloseKeys(st famState, nk int) (famState, []famRel, *FamilyError) {
+	if st.closed {
+		return st, nil, nil
+	}
+	st.closed = true
+	st, rel := muroFamOpenReady(st, nk)
+	return st, rel, nil
+}
+
+// muroFamResolveOnce resolves an open once step. Rows held on it open in
+// this same call, key by key in sorted order. The step is not in the list.
+func muroFamResolveOnce(st famState, id int, rules []holdRule) (famState, []famRel, *FamilyError) {
+	switch st.once[id].phase {
+	case PhaseHeld:
+		return st, nil, famErrID(ErrHeld, id)
+	case PhaseResolved:
+		return st, nil, famErrID(ErrResolved, id)
+	case PhaseOpen:
+		st.once = muroFamSetOnce(st.once, id, PhaseResolved)
+		seen := map[string]struct{}{}
+		var keys []string
+		for _, row := range st.rows {
+			if _, ok := seen[row.key]; !ok {
+				seen[row.key] = struct{}{}
+				keys = append(keys, row.key)
+			}
+		}
+		sort.Strings(keys)
+		rows := st.rows
+		var rel []famRel
+		for _, key := range keys {
+			var more []famRel
+			rows, more = muroFamOpenAll(st, key, rows, st.tick, rules, muroFamFacts(st, key))
+			rel = append(rel, more...)
+		}
+		st.rows = rows
+		st.tick = st.tick + 1
+		return st, rel, nil
+	default:
+		return st, nil, famErr(ErrBadState)
+	}
+}
+
+func muroFamWaitingOnce(st famState, id int) (bool, []string, *FamilyError) {
+	if id < 0 || id >= len(st.once) {
+		return false, nil, famErrID(ErrUnknown, id)
+	}
+	step := st.once[id]
+	switch step.phase {
+	case PhaseOpen:
+		return false, nil, famErrID(ErrOpened, id)
+	case PhaseResolved:
+		return false, nil, famErrID(ErrResolved, id)
+	case PhaseHeld:
+		return st.closed, muroFamOnceKeys(st, step.until), nil
+	default:
+		return false, nil, famErr(ErrBadState)
+	}
+}
+
+// muroFamOnceNever is true for a resolved once step with no hold that is
+// marked never reverted.
+func muroFamOnceNever(st famState, id int) bool {
+	if id < 0 || id >= len(st.once) {
+		return false
+	}
+	step := st.once[id]
+	return step.until < 0 && step.never && step.phase == PhaseResolved
+}
+
+// muroFamRevertOnce reopens a resolved once step with no hold. A row of any
+// key that waits until the step, and is open or resolved, refuses it.
+func muroFamRevertOnce(st famState, id int, rules []holdRule) (famState, *FamilyError) {
+	switch st.once[id].phase {
+	case PhaseOpen:
+		return st, famErrID(ErrOpened, id)
+	case PhaseResolved:
+		name := uint8(len(rules) + id)
+		var ids []int
+		for _, row := range st.rows {
+			if row.phase != PhaseOpen && row.phase != PhaseResolved {
+				continue
+			}
+			rule, ok := muroFamHold(rules, row.kind)
+			if !ok || rule.mode != holdNamed {
+				continue
+			}
+			for _, until := range rule.until {
+				if until == name {
+					ids = append(ids, row.id)
+					break
+				}
+			}
+		}
+		if len(ids) > 0 {
+			sort.Ints(ids)
+			return st, famErrIDs(ErrHeldBy, ids)
+		}
+		st.once = muroFamSetOnce(st.once, id, PhaseOpen)
+		st.tick = st.tick + 1
+		return st, nil
+	default:
+		return st, famErr(ErrBadState)
+	}
+}
+
+// muroFamOnceLocks lists the once steps held on kind that are open or resolved.
+func muroFamOnceLocks(st famState, kind uint8) []int {
+	ids := []int{}
+	for i, step := range st.once {
+		if step.until == int(kind) && (step.phase == PhaseOpen || step.phase == PhaseResolved) {
+			ids = append(ids, i)
+		}
+	}
+	return ids
 }

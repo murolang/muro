@@ -66,11 +66,23 @@ defmodule Muro.Emit.Go.Family do
       {:error, "go: unsupported family"}
     else
       ctors = Enum.map(data.ctors, & &1.name)
+      once = once_steps(family)
 
-      if length(ctors) > 255 or once_family?(family) do
+      if length(ctors) + length(once) > 255 or not once_ok?(once, ctors) do
         {:error, "go: unsupported family"}
       else
-        index = Map.new(Enum.with_index(ctors))
+        # A once step is named after the constructors. Its name wins over a
+        # constructor of the same name, as `Muro.Family.Step` reads it.
+        index =
+          ctors
+          |> Enum.with_index()
+          |> Map.new()
+          |> Map.merge(
+            once
+            |> Enum.with_index(length(ctors))
+            |> Map.new(fn {step, i} -> {step.name, i} end)
+          )
+
         by = Map.new(family.rules || [], &{&1.ctor, &1.hold})
 
         case Enum.reduce_while(ctors, [], fn ctor, acc ->
@@ -96,6 +108,7 @@ defmodule Muro.Emit.Go.Family do
                ctors: ctors,
                rules: rules,
                one_way: one_way,
+               once: Enum.map(once, &Map.put(&1, :until, until_index(&1.until, ctors))),
                revert: Map.get(family, :revert, false) == true,
                redeliver: Map.get(family, :redeliver, false) == true
              }}
@@ -104,9 +117,33 @@ defmodule Muro.Emit.Go.Family do
     end
   end
 
-  defp once_family?(family) do
-    Enum.any?(family.rules || [], &match?(%{hold: {:once, _}}, &1))
+  # The `for every key` steps in source order. `until` is the kind every
+  # member key must resolve, or nil for a step with no hold.
+  defp once_steps(family) do
+    for %{ctor: name, hold: {:once, %{until: until}}} = rule <- family.rules || [] do
+      %{name: name, until: until, one_way: Map.get(rule, :one_way) == true}
+    end
   end
+
+  defp once_ok?(once, ctors) do
+    names = Enum.map(once, & &1.name)
+
+    Enum.all?(once, fn step -> is_nil(step.until) or step.until in ctors end) and
+      length(Enum.uniq(names)) == length(names)
+  end
+
+  defp until_index(nil, _ctors), do: nil
+  defp until_index(kind, ctors), do: Enum.find_index(ctors, &(&1 == kind))
+
+  defp held_once?(image), do: Enum.any?(Map.get(image, :once, []), &(&1.until != nil))
+  defp once?(image), do: Map.get(image, :once, []) != []
+
+  defp once_one_way?(image),
+    do: Enum.any?(Map.get(image, :once, []), &(&1.until == nil and &1.one_way))
+
+  # Every constructor, then every once step. A once step's kind index is
+  # the number of constructors plus its position.
+  defp all_names(image), do: image.ctors ++ Enum.map(Map.get(image, :once, []), & &1.name)
 
   @doc false
   def package_names(image, base, used) when is_binary(base) and is_struct(used, MapSet) do
@@ -120,6 +157,7 @@ defmodule Muro.Emit.Go.Family do
     {mut, used} = Name.claim(prefix <> "Mut", used)
     {consts, invalid, used} = claim_kind_consts(image.ctors, kind, used)
     {one_way_fn, one_way_err, used} = claim_one_way(image, prefix, used)
+    {once_consts, used} = claim_once_consts(image, type, used)
 
     {%{
        type: type,
@@ -132,8 +170,18 @@ defmodule Muro.Emit.Go.Family do
        consts: consts,
        invalid: invalid,
        one_way_fn: one_way_fn,
-       one_way_err: one_way_err
+       one_way_err: one_way_err,
+       once_consts: once_consts
      }, used}
+  end
+
+  # One constant per once step, claimed after every other name so a family
+  # with no once step claims exactly the names it did before.
+  defp claim_once_consts(image, type, used) do
+    Enum.reduce(Map.get(image, :once, []), {%{}, used}, fn step, {acc, used} ->
+      {const, used} = Name.claim(type <> "Once" <> Macro.camelize(step.name), used)
+      {Map.put(acc, step.name, const), used}
+    end)
   end
 
   # Claimed only when a constructor is marked, so an unmarked family's
@@ -144,7 +192,16 @@ defmodule Muro.Emit.Go.Family do
     {fun, err, used}
   end
 
-  defp claim_one_way(_image, _prefix, used), do: {nil, nil, used}
+  # A once step with no hold marked never reverted has no kind to test,
+  # so it claims the sentinel and no function.
+  defp claim_one_way(image, prefix, used) do
+    if once_one_way?(image) do
+      {err, used} = Name.claim(prefix <> "ErrOneWay", used)
+      {nil, err, used}
+    else
+      {nil, nil, used}
+    end
+  end
 
   defp claim_kind_consts([], kind, used) do
     {invalid, used} = Name.claim(kind <> "Invalid", used)
@@ -188,7 +245,7 @@ defmodule Muro.Emit.Go.Family do
     const (
     #{kind_consts(image, claimed)})
 
-    // String returns the constructor name.
+    #{once_consts(image, claimed)}// String returns the constructor name.
     func (k #{kind}) String() string {
     \tswitch k {
     #{kind_strings(image, claimed)}\tdefault:
@@ -198,7 +255,7 @@ defmodule Muro.Emit.Go.Family do
 
     // #{new} returns a dispatcher with an empty floor.
     func #{new}() *#{go_name} {
-    \treturn &#{go_name}{st: famState{ready: true, floor: -1}}
+    \treturn &#{go_name}{st: famState{ready: true, floor: -1#{once_init(image)}}}
     }
 
     func #{rules}() []holdRule {
@@ -207,7 +264,7 @@ defmodule Muro.Emit.Go.Family do
     }
 
     func #{names}() []string {
-    \treturn []string{#{name_list(image.ctors)}}
+    \treturn []string{#{name_list(all_names(image))}}
     }
 
     // Arrive opens or holds one instance. On error the dispatcher is unchanged
@@ -298,12 +355,7 @@ defmodule Muro.Emit.Go.Family do
     \t})
     }
 
-    // DropKey forgets one key that has no live row.
-    func (s *#{go_name}) DropKey(key string) error {
-    \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
-    \t\treturn muroFamDropKey(st, key)
-    \t})
-    }
+    #{drop_key_method(image, go_name, mut, rules, names)}
 
     // SkipBelow raises the floor. Indexes at or below it have departed.
     func (s *#{go_name}) SkipBelow(index int) error {
@@ -312,7 +364,7 @@ defmodule Muro.Emit.Go.Family do
     \t})
     }
 
-    #{revert_method(image, claimed, go_name, mut, rules, marked)}
+    #{revert_method(image, claimed, go_name, mut, rules, marked)}#{once_methods(image, go_name, rules, names)}
 
     // Rerun checks that the row is open and leaves it there.
     func (s *#{go_name}) Rerun(id int) error {
@@ -423,14 +475,17 @@ defmodule Muro.Emit.Go.Family do
 
   defp redeliver_comment(false), do: ""
 
-  # No one-way kind: the method text is the one an unmarked family
-  # already emitted. The guard runs before `muroFamRevert`, which is
-  # where a same-key hold becomes `ErrHeldBy`.
+  # No one-way mark: the method text is the one an unmarked family
+  # already emitted. The guards run before `muroFamRevert`, which is
+  # where a same-key hold becomes `ErrHeldBy`. A once step with no hold
+  # marked never reverted is read from the dispatcher, as it has no kind.
   defp revert_method(image, claimed, go_name, mut, rules, marked) do
     kinds = Map.get(image, :one_way) || []
+    once_guard? = once_one_way?(image) and image.revert
+    err = claimed.one_way_err
 
-    lines =
-      if kinds == [] do
+    if kinds == [] and not once_guard? do
+      Enum.join(
         [
           "// Revert puts a resolved row back to open when the family may revert.",
           "// An unmarked family returns ErrUnmarked.",
@@ -439,39 +494,238 @@ defmodule Muro.Emit.Go.Family do
           "\t\treturn muroFamRevert(st, id, #{rules}(), #{marked})",
           "\t})",
           "}"
-        ]
-      else
-        fun = claimed.one_way_fn
-        err = claimed.one_way_err
-        cases = Enum.map_join(kinds, ", ", &Map.fetch!(claimed.consts, &1))
+        ],
+        "\n"
+      )
+    else
+      fun = claimed.one_way_fn
 
+      mark_doc =
+        cond do
+          kinds != [] and once_guard? ->
+            "// A kind or a once step marked never reverted returns #{err} before the hold check."
+
+          kinds != [] ->
+            "// A kind marked never reverted returns #{err} before the hold check."
+
+          true ->
+            "// A once step marked never reverted returns #{err} before the hold check."
+        end
+
+      kind_guard =
+        if kinds == [] do
+          []
+        else
+          [
+            "\t\tif row, ok := muroFamFind(st.rows, id); ok && row.phase == PhaseResolved && #{fun}(row.kind) {",
+            "\t\t\treturn st, famErrID(#{err}, id)",
+            "\t\t}"
+          ]
+        end
+
+      once_guard =
+        if once_guard? do
+          [
+            "\t\tif muroFamOnceNever(st, id) {",
+            "\t\t\treturn st, famErrID(#{err}, id)",
+            "\t\t}"
+          ]
+        else
+          []
+        end
+
+      lines =
         [
           "// Revert puts a resolved row back to open when the family may revert.",
           "// An unmarked family returns ErrUnmarked.",
-          "// A kind marked never reverted returns #{err} before the hold check.",
+          mark_doc,
           "func (s *#{go_name}) Revert(id int) error {",
-          "\treturn #{mut}(s, func(st famState) (famState, *FamilyError) {",
-          "\t\tif row, ok := muroFamFind(st.rows, id); ok && row.phase == PhaseResolved && #{fun}(row.kind) {",
-          "\t\t\treturn st, famErrID(#{err}, id)",
-          "\t\t}",
-          "\t\treturn muroFamRevert(st, id, #{rules}(), #{marked})",
-          "\t})",
-          "}",
-          "",
-          "var #{err} = muroSentinel(ErrFamily, \"muro: one way\")",
-          "",
-          "func #{fun}(kind uint8) bool {",
-          "\tswitch #{claimed.kind}(kind) {",
-          "\tcase #{cases}:",
-          "\t\treturn true",
-          "\tdefault:",
-          "\t\treturn false",
-          "\t}",
-          "}"
-        ]
-      end
+          "\treturn #{mut}(s, func(st famState) (famState, *FamilyError) {"
+        ] ++
+          kind_guard ++
+          once_guard ++
+          [
+            "\t\treturn muroFamRevert(st, id, #{rules}(), #{marked})",
+            "\t})",
+            "}",
+            "",
+            "var #{err} = muroSentinel(ErrFamily, \"muro: one way\")"
+          ] ++ one_way_fun(kinds, fun, claimed)
 
-    Enum.join(lines, "\n")
+      Enum.join(lines, "\n")
+    end
+  end
+
+  defp one_way_fun([], _fun, _claimed), do: []
+
+  defp one_way_fun(kinds, fun, claimed) do
+    cases = Enum.map_join(kinds, ", ", &Map.fetch!(claimed.consts, &1))
+
+    [
+      "",
+      "func #{fun}(kind uint8) bool {",
+      "\tswitch #{claimed.kind}(kind) {",
+      "\tcase #{cases}:",
+      "\t\treturn true",
+      "\tdefault:",
+      "\t\treturn false",
+      "\t}",
+      "}"
+    ]
+  end
+
+  # The state a dispatcher starts in. Once steps have the ids 0, 1, ... and
+  # the first row follows them. A step with no hold starts open.
+  defp once_init(image) do
+    case Map.get(image, :once, []) do
+      [] ->
+        ""
+
+      once ->
+        steps =
+          Enum.map_join(once, ", ", fn
+            %{until: nil, one_way: true} -> "{until: -1, phase: PhaseOpen, never: true}"
+            %{until: nil} -> "{until: -1, phase: PhaseOpen}"
+            %{until: until} -> "{until: #{until}, phase: PhaseHeld}"
+          end)
+
+        ", next: #{length(once)}, once: []famOnce{#{steps}}"
+    end
+  end
+
+  defp once_consts(image, claimed) do
+    case Map.get(image, :once, []) do
+      [] ->
+        ""
+
+      [first | rest] ->
+        first_const = Map.fetch!(claimed.once_consts, first.name)
+
+        "// The ids of the once steps, in declaration order. Rows start after them.\n" <>
+          "const (\n" <>
+          "\t// #{first_const} is the id of the once step #{first.name}.\n" <>
+          "\t#{first_const} = iota\n" <>
+          Enum.map_join(rest, "", fn step ->
+            const = Map.fetch!(claimed.once_consts, step.name)
+            "\t// #{const} is the id of the once step #{step.name}.\n\t#{const}\n"
+          end) <> ")\n\n"
+    end
+  end
+
+  defp drop_key_method(image, go_name, mut, rules, names) do
+    if held_once?(image) do
+      """
+      // DropKey forgets one key that has no live row. A key that has not
+      // resolved a held once step's kind keeps that step closed, so dropping it
+      // can open the step; DropKey returns the steps it opened. Once a held once
+      // step is open or resolved the key set is frozen, and DropKey does nothing.
+      func (s *#{go_name}) DropKey(key string) ([]Released, error) {
+      \tif s == nil {
+      \t\treturn nil, famErr(ErrBadState)
+      \t}
+      \tif err := muroFamReady(s.st); err != nil {
+      \t\treturn nil, err
+      \t}
+      \tnext, rel, ferr := muroFamDropKeyOnce(s.st, key, len(#{rules}()))
+      \tif ferr != nil {
+      \t\treturn nil, ferr
+      \t}
+      \ts.st = next
+      \treturn muroFamReleased(rel, #{names}()), nil
+      }\
+      """
+    else
+      """
+      // DropKey forgets one key that has no live row.
+      func (s *#{go_name}) DropKey(key string) error {
+      \treturn #{mut}(s, func(st famState) (famState, *FamilyError) {
+      \t\treturn muroFamDropKey(st, key)
+      \t})
+      }\
+      """
+    end
+  end
+
+  # Methods of a family that has a `for every key` step. `CloseKeys` and
+  # `WaitingOnce` exist only when some step has a hold. Both start with the
+  # separator that follows `Revert`.
+  defp once_methods(image, go_name, rules, names) do
+    if once?(image) do
+      "\n\n" <>
+        resolve_once_method(go_name, rules, names) <>
+        if(held_once?(image), do: "\n\n" <> held_once_methods(go_name, rules, names), else: "")
+    else
+      ""
+    end
+  end
+
+  defp resolve_once_method(go_name, rules, names) do
+    """
+    // ResolveOnce resolves an open once step by its id, which is one of the
+    // constants of the once steps. Resolved accepts that id too. A step that is
+    // not open is refused: ErrHeld while it waits, ErrResolved after. An id that
+    // is not a once step is ErrUnknown. Rows held on the step open in this call
+    // and are returned, key by key in sorted order. The step is not in the list.
+    func (s *#{go_name}) ResolveOnce(id int) ([]Released, error) {
+    \tif s == nil {
+    \t\treturn nil, famErr(ErrBadState)
+    \t}
+    \tif err := muroFamReady(s.st); err != nil {
+    \t\treturn nil, err
+    \t}
+    \tif id < 0 || id >= len(s.st.once) {
+    \t\treturn nil, famErrID(ErrUnknown, id)
+    \t}
+    \tnext, rel, ferr := muroFamResolveOnce(s.st, id, #{rules}())
+    \tif ferr != nil {
+    \t\treturn nil, ferr
+    \t}
+    \ts.st = next
+    \treturn muroFamReleased(rel, #{names}()), nil
+    }\
+    """
+  end
+
+  defp held_once_methods(go_name, rules, names) do
+    """
+    // CloseKeys closes the key set. A new key after that is ErrClosed. A key
+    // that already arrived may still arrive. A held once step opens when every
+    // member key has resolved its kind, so an empty set opens it at once.
+    // CloseKeys returns the steps it opened. A second call changes nothing.
+    // There is no reopen.
+    func (s *#{go_name}) CloseKeys() ([]Released, error) {
+    \tif s == nil {
+    \t\treturn nil, famErr(ErrBadState)
+    \t}
+    \tif err := muroFamReady(s.st); err != nil {
+    \t\treturn nil, err
+    \t}
+    \tnext, rel, ferr := muroFamCloseKeys(s.st, len(#{rules}()))
+    \tif ferr != nil {
+    \t\treturn nil, ferr
+    \t}
+    \ts.st = next
+    \treturn muroFamReleased(rel, #{names}()), nil
+    }
+
+    // WaitingOnce says what a held once step still waits for: whether the key
+    // set is closed, and the member keys, sorted, that have not resolved its
+    // kind. A step that is open is ErrOpened, and one that is resolved is
+    // ErrResolved. WaitingOn of the same id names the kind.
+    func (s *#{go_name}) WaitingOnce(id int) (bool, []string, error) {
+    \tif s == nil {
+    \t\treturn false, nil, famErr(ErrBadState)
+    \t}
+    \tif err := muroFamReady(s.st); err != nil {
+    \t\treturn false, nil, err
+    \t}
+    \tclosed, keys, ferr := muroFamWaitingOnce(s.st, id)
+    \tif ferr != nil {
+    \t\treturn false, nil, ferr
+    \t}
+    \treturn closed, keys, nil
+    }\
+    """
   end
 
   defp kind_consts(%{ctors: []}, claimed) do
