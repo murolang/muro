@@ -3,12 +3,15 @@ defmodule Muro.IR.Session.Check do
   Validates a `Muro.IR.Session` image and its machines.
 
   `check/1` walks every end and every dual template of the IR. Each has a
-  name and distinct string parameters. Every node of a protocol is a
-  labelled form with a string step. Every recursion variable is bound by
-  an enclosing `rec`. Every jump names an end or a dual of the IR and
-  carries an argument list. A jump whose arity is not the parameter list
-  is kept: the machine sticks there. Every case has at least one arm and
-  no tag twice.
+  name and distinct string parameters. A session entry that is not a map
+  is an error, not a raise. Every node of a protocol is a labelled form
+  with a string step. Every recursion variable is bound by an enclosing
+  `rec`. Every jump names an end or a dual of the IR and carries an
+  argument list. `check/1` does not compare the length of that list to
+  the target's parameters. `Muro.IR.Session` follows the jump either way.
+  A backend may stick when the counts differ: the Go stepper keeps the
+  cloned environment and moves to the stuck state. Every case has at
+  least one arm and no tag twice.
 
   `check_machine/1` walks one `Muro.IR.Session.Machine`. State ids are
   `0..n-1` in order, each once. Labels are distinct and count per label
@@ -17,9 +20,15 @@ defmodule Muro.IR.Session.Check do
   one continuation, a split state two. The entry transition exists and
   `start` is its resting position. Every transition reaches a state that
   exists, carries jumps that are `{params, args}` lists, and is not a
-  refusal. A case has arms with distinct tags. Every name a bound or a
-  case reads is a parameter, a binder, or a parameter a jump rebinds.
-  Every state is reachable from the entry.
+  refusal. `check_machine/1` also does not compare a jump's argument
+  count to its parameter list. A case has arms with distinct tags. Every
+  name a bound or a case reads is in scope on every path that reaches
+  it: the session's parameters at entry, each binder of a state already
+  taken, and the parameters a jump rebinds at its destination. A `:raw`
+  scrutinee `{:name, n}` is checked the same way as a string name. Incoming
+  scopes are the intersection of the paths that reach a state, so a
+  back-edge does not leak a later binder. Every state is reachable from
+  the entry.
 
   Both return `:ok` or `{:error, messages}`.
   """
@@ -30,20 +39,45 @@ defmodule Muro.IR.Session.Check do
   @binders ~w(dsend drecv esend erecv isend irecv)a
 
   @doc "Check the ends and dual templates of a session IR."
-  def check(%Session{sessions: sessions, duals: duals}) do
-    names = Enum.map(sessions, &Map.get(&1, :name))
-    dual_names = Map.keys(duals)
+  def check(%Session{sessions: sessions, duals: duals})
+      when is_list(sessions) and is_map(duals) do
+    {names, arity, malformed} =
+      Enum.reduce(sessions, {[], %{}, []}, fn
+        s, {names, arity, errs} when is_map(s) ->
+          name = Map.get(s, :name)
+
+          arity =
+            if is_binary(name),
+              do: Map.put(arity, {:sess, name}, length(List.wrap(Map.get(s, :params)))),
+              else: arity
+
+          {names ++ [name], arity, errs}
+
+        other, {names, arity, errs} ->
+          {names ++ [other], arity, errs ++ ["session #{inspect(other)} is not a session"]}
+      end)
 
     arity =
-      Map.new(sessions, fn s -> {{:sess, s.name}, length(List.wrap(s.params))} end)
-      |> Map.merge(for({n, {ps, _}} <- duals, into: %{}, do: {{:dual, n}, length(List.wrap(ps))}))
+      Enum.reduce(duals, arity, fn
+        {n, {ps, _proto}}, acc when is_binary(n) and is_list(ps) ->
+          Map.put(acc, {:dual, n}, length(ps))
+
+        _, acc ->
+          acc
+      end)
 
     ctx = %{arity: arity}
 
     errors =
-      dups(names, "duplicate session") ++
-        Enum.flat_map(sessions, &check_end(&1, ctx)) ++
-        Enum.flat_map(duals, fn {name, entry} -> check_dual(name, entry, dual_names, ctx) end)
+      malformed ++
+        dups(Enum.filter(names, &is_binary/1), "duplicate session") ++
+        Enum.flat_map(sessions, fn
+          s when is_map(s) -> check_end(s, ctx)
+          _ -> []
+        end) ++
+        Enum.flat_map(duals, fn {name, entry} ->
+          check_dual(name, entry, Map.keys(duals), ctx)
+        end)
 
     result(errors)
   end
@@ -145,14 +179,7 @@ defmodule Muro.IR.Session.Check do
     ids = Enum.map(m.states, &Map.get(&1, :id))
     by_id = Map.new(m.states, &{Map.get(&1, :id), &1})
 
-    names =
-      MapSet.new(
-        List.wrap(m.params) ++
-          for(st <- m.states, is_binary(Map.get(st, :binder)), do: st.binder) ++
-          jump_params(m)
-      )
-
-    ctx = %{by_id: by_id, names: names, where: where}
+    ctx = %{by_id: by_id, where: where}
 
     errors =
       params_errors(m.params, where) ++
@@ -160,7 +187,8 @@ defmodule Muro.IR.Session.Check do
         label_errors(m.states, where) ++
         start_errors(m, ctx) ++
         Enum.flat_map(m.states, &state_errors(&1, ctx)) ++
-        reach_errors(m, ctx)
+        reach_errors(m, ctx) ++
+        scope_errors(m, ctx)
 
     result(errors)
   end
@@ -230,7 +258,7 @@ defmodule Muro.IR.Session.Check do
 
     if kind in Session.kinds() do
       shape_errors(st, kind, where) ++
-        bound_errors(st, kind, where, ctx) ++ trans_errors(st, kind, ctx)
+        bound_errors(st, kind, where) ++ trans_errors(st, kind, ctx)
     else
       ["#{where}: kind #{inspect(kind)} is not an action"]
     end
@@ -263,7 +291,7 @@ defmodule Muro.IR.Session.Check do
     dir ++ binder ++ ty ++ step
   end
 
-  defp bound_errors(st, kind, where, ctx) do
+  defp bound_errors(st, kind, where) do
     case {kind in [:esend, :erecv], Map.get(st, :bound)} do
       {false, nil} ->
         []
@@ -274,10 +302,8 @@ defmodule Muro.IR.Session.Check do
       {true, nil} ->
         []
 
-      {true, bound} ->
-        for v <- ix_vars(bound, []), not MapSet.member?(ctx.names, v) do
-          "#{where}: bound reads unknown name #{v}"
-        end
+      {true, _bound} ->
+        []
     end
   end
 
@@ -314,16 +340,10 @@ defmodule Muro.IR.Session.Check do
   defp dest_errors({tag, jumps}, where, ctx) when tag in [:done, :stuck],
     do: jumps_errors(jumps, where, ctx)
 
-  defp dest_errors({:case, scrut, arms, jumps}, where, ctx) when is_list(arms) and arms != [] do
+  defp dest_errors({:case, _scrut, arms, jumps}, where, ctx) when is_list(arms) and arms != [] do
     tags = Enum.map(arms, fn {tag, _} -> tag end)
 
-    scrut_errs =
-      if is_binary(scrut) and not MapSet.member?(ctx.names, scrut),
-        do: ["#{ctx.where}: #{where} case reads unknown name #{scrut}"],
-        else: []
-
-    scrut_errs ++
-      dups(tags, "#{ctx.where}: #{where} case tag") ++
+    dups(tags, "#{ctx.where}: #{where} case tag") ++
       jumps_errors(jumps, where, ctx) ++
       Enum.flat_map(arms, fn {tag, d} -> dest_errors(d, "#{where} arm #{tag}", ctx) end)
   end
@@ -372,24 +392,136 @@ defmodule Muro.IR.Session.Check do
     end
   end
 
-  defp jump_params(%Machine{entry: entry, states: states}) do
-    dests = [entry | Enum.flat_map(states, &Session.transitions/1)]
-    Enum.flat_map(dests, &dest_params/1)
+  # Names in scope at each reachable state: the intersection of every
+  # incoming path, so a back-edge cannot leak a later binder forward.
+  defp scope_errors(%Machine{} = m, ctx) do
+    params = MapSet.new(List.wrap(m.params))
+    scopes = incoming_scopes(m, params, ctx.by_id)
+
+    bound =
+      for st <- m.states,
+          inc = Map.get(scopes, st.id),
+          is_map(inc),
+          err <- bound_name_errors(st, inc, ctx),
+          do: err
+
+    cases =
+      scrut_errors(m.entry, params, "entry", ctx) ++
+        for st <- m.states,
+            inc = Map.get(scopes, st.id),
+            is_map(inc),
+            dest <- Session.transitions(st),
+            err <- scrut_errors(dest, outgoing_scope(st, inc), "state #{st.id}", ctx),
+            do: err
+
+    bound ++ cases
   end
 
-  defp dest_params({:case, _s, arms, jumps}),
-    do: jumps_params(jumps) ++ Enum.flat_map(arms, fn {_, d} -> dest_params(d) end)
-
-  defp dest_params({_tag, _id, jumps}) when is_list(jumps), do: jumps_params(jumps)
-  defp dest_params({_tag, jumps}) when is_list(jumps), do: jumps_params(jumps)
-  defp dest_params(_), do: []
-
-  defp jumps_params(jumps) do
-    Enum.flat_map(jumps, fn
-      {params, _args} when is_list(params) -> Enum.map(params, &to_string/1)
-      _ -> []
-    end)
+  defp bound_name_errors(st, inc, ctx) do
+    if st.kind in [:esend, :erecv] and not is_nil(Map.get(st, :bound)) do
+      for v <- ix_vars(st.bound, []), not MapSet.member?(inc, v) do
+        "#{ctx.where}: state #{st.id}: bound reads unknown name #{v}"
+      end
+    else
+      []
+    end
   end
+
+  defp incoming_scopes(%Machine{entry: entry}, params, by_id) do
+    seed = dest_targets(entry, params)
+    propagate(seed, by_id, %{})
+  end
+
+  defp propagate([], _by_id, scopes), do: scopes
+
+  defp propagate([{id, inc} | rest], by_id, scopes) do
+    case Map.get(by_id, id) do
+      nil ->
+        propagate(rest, by_id, scopes)
+
+      st ->
+        case Map.get(scopes, id) do
+          nil ->
+            next = dests_of(st, inc)
+            propagate(next ++ rest, by_id, Map.put(scopes, id, inc))
+
+          old ->
+            inter = MapSet.intersection(old, inc)
+
+            if MapSet.equal?(inter, old) do
+              propagate(rest, by_id, scopes)
+            else
+              next = dests_of(st, inter)
+              propagate(next ++ rest, by_id, Map.put(scopes, id, inter))
+            end
+        end
+    end
+  end
+
+  defp dests_of(st, inc) do
+    out = outgoing_scope(st, inc)
+    Enum.flat_map(Session.transitions(st), &dest_targets(&1, out))
+  end
+
+  defp outgoing_scope(st, inc) do
+    case Map.get(st, :binder) do
+      b when is_binary(b) -> MapSet.put(inc, b)
+      _ -> inc
+    end
+  end
+
+  defp dest_targets({:at, id, jumps}, scope), do: [{id, apply_jumps(jumps, scope)}]
+
+  defp dest_targets({:case, _scrut, arms, jumps}, scope) when is_list(arms) do
+    next = apply_jumps(jumps, scope)
+    Enum.flat_map(arms, fn {_tag, dest} -> dest_targets(dest, next) end)
+  end
+
+  defp dest_targets(_other, _scope), do: []
+
+  defp apply_jumps(jumps, scope) when is_list(jumps) and jumps != [] do
+    case List.last(jumps) do
+      {params, _args} when is_list(params) -> MapSet.new(Enum.map(params, &to_string/1))
+      _ -> scope
+    end
+  end
+
+  defp apply_jumps(_jumps, scope), do: scope
+
+  defp scrut_errors({:case, scrut, arms, jumps}, scope, where, ctx) when is_list(arms) do
+    name_errs = scrut_name_errors(scrut, scope, where, ctx)
+    next = apply_jumps(jumps, scope)
+
+    arm_errs =
+      Enum.flat_map(arms, fn {tag, dest} ->
+        scrut_errors(dest, next, "#{where} arm #{tag}", ctx)
+      end)
+
+    name_errs ++ arm_errs
+  end
+
+  defp scrut_errors(_dest, _scope, _where, _ctx), do: []
+
+  defp scrut_name_errors(scrut, scope, where, ctx) do
+    case case_name(scrut) do
+      {:ok, name} ->
+        if MapSet.member?(scope, name) do
+          []
+        else
+          ["#{ctx.where}: #{where} case reads unknown name #{name}"]
+        end
+
+      :error ->
+        ["#{ctx.where}: #{where} case scrutinee #{inspect(scrut, limit: 4)} is not a name"]
+    end
+  end
+
+  # `:named` lowering spells the name as a string. `:raw` keeps the
+  # protocol scrutinee, which is `{:name, n}` for a written name.
+  defp case_name(name) when is_binary(name), do: {:ok, name}
+  defp case_name(name) when is_atom(name), do: {:ok, Atom.to_string(name)}
+  defp case_name({:name, n}) when is_binary(n) or is_atom(n), do: {:ok, to_string(n)}
+  defp case_name(_), do: :error
 
   defp ix_vars({:var, n}, acc), do: [to_string(n) | acc]
 

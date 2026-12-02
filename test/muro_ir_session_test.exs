@@ -285,6 +285,123 @@ defmodule Muro.IRSessionTest do
       refuses(put_state(m, 1, &%{&1 | dest: {:case, nil, [], []}}), "case with no arm")
     end
 
+    test "a bound cannot read a binder of a later state" do
+      st0 = %{
+        id: 0,
+        label: "Recv1",
+        kind: :erecv,
+        dir: :recv,
+        step: "s0",
+        ty: :nat,
+        binder: "k",
+        bound: {:var, "x"},
+        dest: {:at, 1, []},
+        left: nil,
+        right: nil
+      }
+
+      st1 = %{
+        id: 1,
+        label: "Recv2",
+        kind: :drecv,
+        dir: :recv,
+        step: "s1",
+        ty: :nat,
+        binder: "x",
+        bound: nil,
+        dest: {:done, []},
+        left: nil,
+        right: nil
+      }
+
+      m = %Machine{
+        name: "s",
+        params: [],
+        start: {:at, 0},
+        entry: {:at, 0, []},
+        states: [st0, st1]
+      }
+
+      refuses(m, "bound reads unknown name x")
+    end
+
+    test "a bound cannot read a binder of an unreachable state" do
+      st0 = %{
+        id: 0,
+        label: "Recv1",
+        kind: :erecv,
+        dir: :recv,
+        step: "s0",
+        ty: :nat,
+        binder: "k",
+        bound: {:var, "x"},
+        dest: {:done, []},
+        left: nil,
+        right: nil
+      }
+
+      st1 = %{
+        id: 1,
+        label: "Recv2",
+        kind: :drecv,
+        dir: :recv,
+        step: "s1",
+        ty: :nat,
+        binder: "x",
+        bound: nil,
+        dest: {:done, []},
+        left: nil,
+        right: nil
+      }
+
+      m = %Machine{
+        name: "s",
+        params: [],
+        start: {:at, 0},
+        entry: {:at, 0, []},
+        states: [st0, st1]
+      }
+
+      refuses(m, "bound reads unknown name x")
+      refuses(m, "state 1 is unreachable")
+    end
+
+    test "a raw case scrutinee {:name, name} is checked in scope" do
+      ghost = %Machine{
+        name: "s",
+        params: [],
+        start: :stuck,
+        entry: {:case, {:name, "ghost"}, [{"a", {:done, []}}], []},
+        states: []
+      }
+
+      refuses(ghost, "case reads unknown name ghost")
+
+      st0 = %{
+        id: 0,
+        label: "Recv1",
+        kind: :drecv,
+        dir: :recv,
+        step: "s0",
+        ty: :nat,
+        binder: "f",
+        bound: nil,
+        dest: {:case, {:name, "f"}, [{"a", {:done, []}}], []},
+        left: nil,
+        right: nil
+      }
+
+      ok = %Machine{
+        name: "s",
+        params: [],
+        start: {:at, 0},
+        entry: {:at, 0, []},
+        states: [st0]
+      }
+
+      assert Check.check_machine(ok) == :ok
+    end
+
     test "something that is not a machine" do
       assert {:error, ["not a session machine"]} = Check.check_machine(%{})
       assert :ok = Check.check_machine(%Machine{})
@@ -350,11 +467,27 @@ defmodule Muro.IRSessionTest do
       book_refuses(%{ir | duals: %{"ping" => :broken}}, "ill-formed template")
     end
 
+    test "a non-map session is refused, not raised" do
+      assert {:error, errors} = Check.check(%Session{sessions: [:nope], duals: %{}})
+      assert Enum.any?(errors, &(&1 =~ "is not a session")), inspect(errors)
+    end
+
     test "lowering reports a broken image as a session IR refusal", %{ir: ir} do
       image = Map.from_struct(ir) |> Map.put(:sessions, ir.sessions ++ [hd(ir.sessions)])
       assert {:error, "session IR: duplicate session" <> _} = Session.from_image(image)
     end
   end
+
+  @backend_book """
+  session ping := recv Nat (send Nat end)
+  session echo := rec X. recv (b : Bit) on (recv Nat (send Nat X)) end
+  session upto (n : Nat) := recv (k : Nat) {k ≤ n} (send Nat end)
+  data Frame : Type where
+    bytes : Frame
+    trailers : Frame
+    headers : Frame
+  session hear := recv (f : Frame) case f | bytes => hear | trailers => end | headers => end
+  """
 
   describe "backends read the IR" do
     test "the C and JavaScript template tables are the IR's" do
@@ -369,21 +502,66 @@ defmodule Muro.IRSessionTest do
       assert Session.end_steps(ir)["ping"] == hd(ir.sessions).end_step
     end
 
-    test "the Rust machine is the IR machine" do
-      src = @rec <> @ping
-      book = parse!(src)
+    test "Rust emitted steps, branches, bounds, back-edges, and refusals follow the machine" do
+      book = parse!(@backend_book)
       out = Muro.Emit.Rust.Session.render(book, "t")
-      assert out =~ "pub mod muro__sessions"
+      ir = ir!(@backend_book)
 
-      ir = ir!(src)
+      ping = Enum.find(ir.sessions, &(&1.name == "ping"))
+      assert {:ok, m} = Session.machine(ping, rust_opts(ir))
+      assert m.start == {:at, 0}
 
-      for sess <- ir.sessions do
-        assert {:ok, m} = Session.machine(sess, rust_opts(ir))
-        for st <- m.states, do: assert(out =~ st.label)
-      end
+      assert [%{label: "Recv1", dest: {:at, 1, []}}, %{label: "Send1", dest: {:done, []}}] =
+               m.states
+
+      assert out =~ "pub fn start() -> PingRecv1"
+      assert out =~ "pub fn recv(self, value: &u64) -> PingSend1"
+      assert out =~ "pub fn send(self, value: &u64) -> PingDone"
+
+      echo = Enum.find(ir.sessions, &(&1.name == "echo"))
+      assert {:ok, em} = Session.machine(echo, rust_opts(ir))
+      assert Session.back_edges(em) == [{2, 0}]
+
+      assert [
+               %{label: "RecvBit1", left: {:at, 1, []}, right: {:done, []}},
+               _,
+               %{dest: {:at, 0, []}}
+             ] =
+               em.states
+
+      assert out =~ "pub fn start() -> EchoRecvBit1"
+      assert out =~ "pub fn recv(self, bit: Bit) -> EchoRecvBit1Next"
+      assert out =~ "Bit::B0 =>"
+      assert out =~ "Bit::B1 =>"
+      assert out =~ "pub fn recv(self, value: &u64) -> EchoSend1"
+      assert out =~ "pub fn send(self, value: &u64) -> EchoRecvBit1"
+
+      upto = Enum.find(ir.sessions, &(&1.name == "upto"))
+      assert {:ok, um} = Session.machine(upto, rust_opts(ir))
+      assert [%{kind: :erecv, bound: bound, dest: {:at, 1, []}} | _] = um.states
+      assert bound == {:var, :n} or bound == {:var, "n"}
+      assert out =~ "pub fn start(n: u64) -> UptoRecv1"
+      assert out =~ "Refusal::Bound"
+
+      assert out =~
+               "pub fn recv(self, value: &u64) -> ::core::result::Result<UptoSend1, Refused<Self>>"
+
+      hear = Enum.find(ir.sessions, &(&1.name == "hear"))
+      assert {:ok, hm} = Session.machine(hear, rust_opts(ir))
+      assert [%{binder: "f", dest: {:case, "f", arms, []}}] = hm.states
+      assert Enum.map(arms, &elem(&1, 0)) == ["bytes", "trailers", "headers"]
+      assert out =~ "pub fn recv(self, value: &Frame) -> HearRecv1Next"
+      assert out =~ "Frame::Bytes =>"
+      assert out =~ "Frame::Trailers =>"
+      assert out =~ "Frame::Headers =>"
+
+      omitted =
+        Muro.Emit.Rust.Session.render(parse!(File.read!("examples/field-choice.muro")), "t")
+
+      assert omitted =~ "// session gate is not emitted: rust: run case"
     end
 
-    test "the Go states are the IR states with index-only jumps" do
+    test "Go emitted states, jumps, bounds, cases, and back-edges follow the machine" do
       alias Muro.Emit.Go.Match
 
       ctx = %{decls: %{}, reprs: [], match: Match.empty(), marked: false, fails: %{}}
@@ -396,6 +574,91 @@ defmodule Muro.IRSessionTest do
       assert [%{dest: {:at, 0, [{["n"], [{:var, "n"}]}]}}] = m.states
       assert [%{dest: {:at, 0, [[{:var, "n"}]]}, match: {_, _}, fail: nil}] = image.states
       assert image.start == {:state, 0}
+
+      book = parse!(@backend_book)
+      ir = ir!(@backend_book)
+
+      ctx = %{
+        decls: Muro.Session.payload_decls(book),
+        reprs: [],
+        match: Match.empty(),
+        marked: false,
+        fails: %{}
+      }
+
+      for sess <- ir.sessions do
+        entry = %{params: sess.params, proto: sess.proto}
+
+        case Muro.Emit.Go.Session.compile(%{name: sess.name}, entry, ctx) do
+          {:ok, img} ->
+            assert {:ok, machine} = Session.machine(sess, go_opts())
+            assert img.start == go_start(machine.start)
+            assert length(img.states) == length(machine.states)
+
+            for {st, gst} <- Enum.zip(machine.states, img.states) do
+              assert gst.id == st.id
+              assert gst.kind == st.kind
+              assert gst.binder == st.binder
+              assert gst.bound == st.bound
+              assert gst.dest == go_dest(st.dest)
+              assert gst.left == go_dest(st.left)
+              assert gst.right == go_dest(st.right)
+            end
+
+          {:error, msg} ->
+            lowered = Session.lower_machine(sess, go_opts())
+            assert lowered.start_error == msg or Enum.any?(lowered.errors, &(elem(&1, 1) == msg))
+        end
+      end
+
+      echo = Enum.find(ir.sessions, &(&1.name == "echo"))
+      assert {:ok, em} = Session.machine(echo, go_opts())
+      assert Session.back_edges(em) == [{2, 0}]
+      assert {:ok, eimg} = Muro.Emit.Go.Session.compile(%{name: "echo"}, echo, ctx)
+      assert List.last(eimg.states).dest == {:at, 0, []}
+
+      hear = Enum.find(ir.sessions, &(&1.name == "hear"))
+      assert {:ok, himg} = Muro.Emit.Go.Session.compile(%{name: "hear"}, hear, ctx)
+      assert {:case, {:name, :f}, arms, []} = hd(himg.states).dest
+      assert Enum.map(arms, &elem(&1, 0)) == ["bytes", "trailers", "headers"]
+    end
+
+    test "C and JavaScript emitted text follows the checked IR" do
+      book = parse!(@backend_book)
+      ir = ir!(@backend_book)
+      nm = %{ctors: %{}, structs: %{}, atoms: %{}, taken: MapSet.new()}
+
+      assert {:ok, header, source} =
+               Muro.Emit.C.Session.fragments(book, "t.muro", nm, [], stem: "t")
+
+      ctext = header <> source
+
+      for sess <- ir.sessions do
+        assert ctext =~ sess.name
+        assert {:ok, m} = Session.machine(sess, rust_opts(ir))
+
+        for st <- m.states do
+          assert ctext =~ st.step
+        end
+      end
+
+      assert {:ok, js, _dts} = Muro.Emit.JS.render(book, "t", path: "t.muro")
+
+      for sess <- ir.sessions do
+        n = length(sess.params)
+        word = if n == 1, do: "argument", else: "arguments"
+        assert js =~ "export const #{sess.name} ="
+        assert js =~ "session #{sess.name}: init requires #{n} nat #{word}"
+        assert js =~ sess.end_step
+
+        for st <- Session.machine(sess, rust_opts(ir)) |> then(fn {:ok, m} -> m.states end) do
+          assert js =~ st.step
+        end
+      end
+
+      assert js =~ "s(\"upto\")"
+      assert js =~ "a(\"erecv\")"
+      assert js =~ "a(\"irecv\")"
     end
 
     test "a book with no session has no IR" do
@@ -403,4 +666,17 @@ defmodule Muro.IRSessionTest do
       assert msg =~ "has no session to emit"
     end
   end
+
+  defp go_start({:at, id}), do: {:state, id}
+  defp go_start(:done), do: :done
+  defp go_start(:stuck), do: :stuck
+
+  defp go_dest(nil), do: nil
+  defp go_dest({:at, id, jumps}), do: {:at, id, Enum.map(jumps, &elem(&1, 1))}
+  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, Enum.map(jumps, &elem(&1, 1))}
+
+  defp go_dest({:case, scrut, arms, jumps}),
+    do:
+      {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end),
+       Enum.map(jumps, &elem(&1, 1))}
 end

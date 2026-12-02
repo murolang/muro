@@ -19,7 +19,10 @@ defmodule Muro.IR.Session do
     * `{:case, scrut, [{tag, transition}], jumps}`: a data case.
 
   A jump is `{params, args}`: the parameters the target rebinds and the
-  indices it binds them to. A recursion back-edge is an `{:at, id, _}`
+  indices it binds them to. Lowering follows the jump even when the
+  argument count is not the parameter list; `Muro.IR.Session.Check` does
+  not reject that, and a backend may stick there (the Go stepper keeps
+  the cloned environment). A recursion back-edge is an `{:at, id, _}`
   whose `id` is not above the state it leaves (`back_edges/1`).
 
   A session the machine cannot represent is refused with a reason:
