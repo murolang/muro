@@ -93,19 +93,28 @@ defmodule Muro.UnboxedTest do
     assert run!(dir, "kind") == "OK\n"
   end
 
-  test "a pair of unboxed data, and a stream of it, are c:unboxed" do
+  test "C and Zig refuse a pair or stream of unboxed data; Rust emits them" do
     dir = tmp("pair")
     path = Path.join(dir, "pair.muro")
     File.write!(path, pair_book())
     assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(path)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    source = File.read!(rs)
+    refute source =~ "unsafe"
+    refute source =~ "::std::rc::Rc"
+    assert source =~ "pub fn both(n: u64) -> muro__Pair"
+    assert rustc_lib!(dir, "pair") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(path)
 
     stream = Path.join(dir, "stream.muro")
     File.write!(stream, stream_book())
     assert Muro.check_file(stream) == :ok
     assert {:error, "c:unboxed"} = Muro.emit_c(stream, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(stream)
+    assert {:ok, [srs]} = Muro.emit_rust(stream)
+    ssrc = File.read!(srs)
+    refute ssrc =~ "unsafe"
+    refute ssrc =~ "::std::rc::Rc"
+    assert rustc_lib!(dir, "stream") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(stream)
   end
 
@@ -144,12 +153,12 @@ defmodule Muro.UnboxedTest do
     source = File.read!(rs)
 
     assert source =~
-             "#[derive(::std::clone::Clone, ::std::marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]"
+             "#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::fmt::Debug)]\npub enum Acc"
 
-    assert source =~ "pub enum Acc"
+    refute source =~ "unsafe"
     scan = rust_fn(source, "scan")
-    refute scan =~ "Rc::new"
-    assert source =~ "Rc::new(muro__node_Cell::cell"
+    refute scan =~ "Arc::new"
+    assert source =~ "Arc::new(muro__node_Cell::cell"
     assert rustc_lib!(dir, "unboxed") == :ok
 
     File.write!(
@@ -329,13 +338,19 @@ defmodule Muro.UnboxedTest do
     end
   end
 
-  test "C, Rust, and Zig refuse Opt of unboxed data" do
+  test "C and Zig refuse Opt of unboxed data; Rust emits Option by value" do
     dir = tmp("optw")
     path = Path.join(dir, "optw.muro")
     File.write!(path, opt_unboxed_run())
     assert Muro.check_file(path) == :ok
     assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(path)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    source = File.read!(rs)
+    refute source =~ "unsafe"
+    refute source =~ "::std::rc::Rc"
+    assert source =~ "pub fn o() -> ::std::option::Option<W>"
+    assert source =~ "::std::option::Option::<W>::None"
+    assert rustc_lib!(dir, "optw") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(path)
   end
 
@@ -358,8 +373,8 @@ defmodule Muro.UnboxedTest do
     rust = File.read!(rs)
     rgo = body(rust, "fn go(", "fn stop(")
     rstop = body(rust, "fn stop(", "pub fn code(")
-    refute rgo =~ "Rc::new"
-    refute rstop =~ "Rc::new"
+    refute rgo =~ "Arc::new"
+    refute rstop =~ "Arc::new"
     assert rustc_lib!(dir, "flag") == :ok
 
     if @zig do
@@ -684,22 +699,23 @@ defmodule Muro.UnboxedTest do
     fn main() {
         let plain = b"abcd";
         let nl = b"ab\\ncd";
-        let p = muro__slice { p: plain.as_ptr(), n: 4 };
-        let s = muro__slice { p: nl.as_ptr(), n: 5 };
+        let p = muro__slice_static(plain);
+        let s = muro__slice_static(nl);
         let before = HITS.load(Ordering::SeqCst);
         let a = scan(p);
         let b = scan(s);
         assert_eq!(HITS.load(Ordering::SeqCst), before);
-        assert_eq!(nOf(a), 4);
-        assert_eq!(marksOf(a), 0);
+        assert_eq!(nOf(a.clone()), 4);
+        assert_eq!(marksOf(a.clone()), 0);
         let v = viewOf(a);
-        assert_eq!(v.p, plain.as_ptr());
-        assert_eq!(v.n, 4);
-        assert_eq!(nOf(b), 5);
-        assert_eq!(marksOf(b), 1);
+        assert_eq!(v.as_bytes().as_ptr(), plain.as_ptr());
+        assert_eq!(v.len(), 4);
+        assert_eq!(nOf(b.clone()), 5);
+        assert_eq!(marksOf(b.clone()), 1);
         let w = viewOf(b);
-        assert_eq!(w.p, nl.as_ptr());
-        assert_eq!(w.n, 2);
+        assert_eq!(w.as_bytes().as_ptr(), nl.as_ptr());
+        assert_eq!(w.len(), 2);
+        assert_eq!(HITS.load(Ordering::SeqCst), before);
         let mid = HITS.load(Ordering::SeqCst);
         let c = bump(3);
         assert!(HITS.load(Ordering::SeqCst) > mid);

@@ -304,8 +304,8 @@ defmodule Muro.IRShareTest do
     fn main() {
         for s in ["abc", "", "hello, world"] {
             let b = s.as_bytes();
-            let sl = shared::muro__slice_of(b.as_ptr(), b.len());
-            println!("{} {}", shared::twice(sl), shared::viaWrap(sl));
+            let sl = shared::muro__slice_of(b);
+            println!("{} {}", shared::twice(sl.clone()), shared::viaWrap(sl));
         }
     }
     """)
@@ -1940,7 +1940,13 @@ defmodule Muro.IRShareTest do
     {:ok, book} = Muro.Load.file(path)
     book = Muro.Prelude.for_emit(book)
 
-    if rustc = @rustc do
+    rustc =
+      System.find_executable("rustc") ||
+        (fn path -> if File.regular?(path), do: path end).(
+          Path.join(System.user_home!(), ".cargo/bin/rustc")
+        )
+
+    if is_binary(rustc) do
       sub = Path.join(dir, "hend_rs")
       File.mkdir_p!(sub)
       {:ok, src} = Muro.Emit.Rust.render(book, "hend")
@@ -1950,8 +1956,8 @@ defmodule Muro.IRShareTest do
       mod hend;
       fn main() {
           let b = [97u8, 98];
-          let s = hend::muro__slice_of(b.as_ptr(), b.len());
-          println!("{} {} {}", hend::known(s), hend::hot(2u64, s), hend::hot(0u64, s));
+          let s = hend::muro__slice_of(&b);
+          println!("{} {} {}", hend::known(s.clone()), hend::hot(2u64, s.clone()), hend::hot(0u64, s));
       }
       """)
 
@@ -1965,7 +1971,9 @@ defmodule Muro.IRShareTest do
       assert {"1 3 2\n", 0} = System.cmd(Path.join(sub, "main_rs"), [])
     end
 
-    if zig = @zig do
+    zig = System.find_executable("zig")
+
+    if is_binary(zig) do
       sub = Path.join(dir, "hend_zig")
       File.mkdir_p!(sub)
       {:ok, src} = Muro.Emit.Zig.render(book, "hend")

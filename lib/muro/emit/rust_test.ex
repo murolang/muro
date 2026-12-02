@@ -310,13 +310,9 @@ defmodule Muro.Emit.RustTest do
   defp go(:one, _book, _gloss, prefix), do: {:ok, prefix <> Name.gen("Unit")}
 
   defp go({:pair, a, b}, book, gloss, prefix) do
-    if unboxed_value?(book, a) or unboxed_value?(book, b) do
-      {:error, {:text, "normal form is unboxed data in a pair"}}
-    else
-      with {:ok, x} <- go(peel(a), book, gloss, prefix),
-           {:ok, y} <- go(peel(b), book, gloss, prefix) do
-        {:ok, "#{prefix}#{Name.gen("pair")}(#{x}, #{y})"}
-      end
+    with {:ok, x} <- go(peel(a), book, gloss, prefix),
+         {:ok, y} <- go(peel(b), book, gloss, prefix) do
+      {:ok, "#{prefix}#{Name.gen("pair")}(#{x}, #{y})"}
     end
   end
 
@@ -337,13 +333,9 @@ defmodule Muro.Emit.RustTest do
   defp go({:word, :none, []}, _book, _gloss, _prefix), do: {:ok, "::std::option::Option::None"}
 
   defp go({:word, :some, [payload]}, book, gloss, prefix) do
-    if unboxed_value?(book, payload) do
-      {:error, {:text, "normal form is an unboxed Opt"}}
-    else
-      case go(peel(payload), book, gloss, prefix) do
-        {:ok, src} -> {:ok, "::std::option::Option::Some(#{src})"}
-        {:error, _} = err -> err
-      end
+    case go(peel(payload), book, gloss, prefix) do
+      {:ok, src} -> {:ok, "::std::option::Option::Some(#{src})"}
+      {:error, _} = err -> err
     end
   end
 
@@ -495,7 +487,7 @@ defmodule Muro.Emit.RustTest do
 
   defp text_literal(bin, prefix) do
     if String.valid?(bin) do
-      {:ok, rust_buf(bin, Name.gen("str"), prefix)}
+      {:ok, "#{prefix}#{Name.gen("str_static")}(#{Rust.str_literal(bin)})"}
     else
       {:error, {:text, "normal form is a string that is not valid UTF-8"}}
     end
@@ -508,12 +500,10 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  defp bytes_literal(bin, prefix), do: {:ok, rust_buf(bin, Name.gen("slice"), prefix)}
-
-  defp rust_buf(bin, ty, prefix) do
+  defp bytes_literal(bin, prefix) do
     bytes = bin |> :binary.bin_to_list() |> Enum.map_join(", ", &Integer.to_string/1)
 
-    "{ let muro__b: &'static [u8] = &[#{bytes}]; #{prefix}#{ty} { p: muro__b.as_ptr(), n: muro__b.len() } }"
+    {:ok, "#{prefix}#{Name.gen("slice_static")}(&[#{bytes}])"}
   end
 
   defp flatten_text({:slit, bin}) when is_binary(bin) do
@@ -540,21 +530,6 @@ defmodule Muro.Emit.RustTest do
   end
 
   defp flatten_bytes(_other), do: :error
-
-  defp unboxed_value?(book, term) do
-    {head, _args} = spine(peel(term), [])
-
-    case head do
-      {:def, name} ->
-        case ctor_owner(book, name) do
-          {:ok, data} -> Rust.unboxed?(book, data)
-          :error -> false
-        end
-
-      _other ->
-        false
-    end
-  end
 
   defp ctor_owner(book, name) do
     hits =

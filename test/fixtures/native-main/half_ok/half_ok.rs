@@ -4,7 +4,7 @@
 
 #[derive(::std::clone::Clone)]
 pub struct muro__Erased(
-    ::std::rc::Rc<dyn ::std::any::Any>,
+    ::std::sync::Arc<dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync>,
     fn(&(dyn ::std::any::Any), &(dyn ::std::any::Any)) -> bool,
     fn(&(dyn ::std::any::Any), &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result,
 );
@@ -59,21 +59,21 @@ fn muro__erased_fmt(muro__e: &muro__Erased, muro__f: &mut ::std::fmt::Formatter<
     (muro__e.2)(muro__e.0.as_ref(), muro__f)
 }
 
-pub fn muro__erase<T: ::std::cmp::PartialEq + ::std::fmt::Debug + 'static>(muro__x: T) -> muro__Erased {
-    muro__Erased(::std::rc::Rc::new(muro__x), muro__erased_eq::<T>, muro__erased_debug::<T>)
+pub fn muro__erase<T: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::marker::Send + ::std::marker::Sync + 'static>(muro__x: T) -> muro__Erased {
+    muro__Erased(::std::sync::Arc::new(muro__x), muro__erased_eq::<T>, muro__erased_debug::<T>)
 }
 
-pub fn muro__erase_opaque<T: 'static>(muro__x: T) -> muro__Erased {
-    muro__Erased(::std::rc::Rc::new(muro__x), muro__erased_id::<T>, muro__erased_hidden)
+pub fn muro__erase_opaque<T: ::std::marker::Send + ::std::marker::Sync + 'static>(muro__x: T) -> muro__Erased {
+    muro__Erased(::std::sync::Arc::new(muro__x), muro__erased_id::<T>, muro__erased_hidden)
 }
 
 fn muro__try_reveal<T: 'static + ::std::clone::Clone>(muro__e: &muro__Erased) -> ::std::option::Option<T> {
     muro__e.0.downcast_ref::<T>().cloned()
 }
 
-pub fn muro__reveal<T: 'static + ::std::clone::Clone>(muro__e: muro__Erased) -> T {
-    match ::std::rc::Rc::downcast::<T>(muro__e.0) {
-        ::std::result::Result::Ok(muro__rc) => match ::std::rc::Rc::try_unwrap(muro__rc) {
+pub fn muro__reveal<T: ::std::marker::Send + ::std::marker::Sync + 'static + ::std::clone::Clone>(muro__e: muro__Erased) -> T {
+    match ::std::sync::Arc::downcast::<T>(muro__e.0) {
+        ::std::result::Result::Ok(muro__rc) => match ::std::sync::Arc::try_unwrap(muro__rc) {
             ::std::result::Result::Ok(muro__v) => muro__v,
             ::std::result::Result::Err(muro__rc) => (*muro__rc).clone(),
         },
@@ -82,7 +82,7 @@ pub fn muro__reveal<T: 'static + ::std::clone::Clone>(muro__e: muro__Erased) -> 
 }
 
 #[derive(::std::clone::Clone)]
-pub struct muro__Nat(::std::rc::Rc<muro__NatNode>);
+pub struct muro__Nat(::std::sync::Arc<muro__NatNode>);
 #[derive(::std::clone::Clone)]
 enum muro__NatNode {
     muro__tag_zero,
@@ -90,11 +90,11 @@ enum muro__NatNode {
 }
 
 fn muro__zero() -> muro__Nat {
-    muro__Nat(::std::rc::Rc::new(muro__NatNode::muro__tag_zero))
+    muro__Nat(::std::sync::Arc::new(muro__NatNode::muro__tag_zero))
 }
 
 fn muro__suc(muro__n: muro__Nat) -> muro__Nat {
-    muro__Nat(::std::rc::Rc::new(muro__NatNode::muro__tag_suc(muro__n)))
+    muro__Nat(::std::sync::Arc::new(muro__NatNode::muro__tag_suc(muro__n)))
 }
 
 pub fn muro__from_u64(mut muro__k: ::std::primitive::u64) -> muro__Nat {
@@ -163,7 +163,7 @@ impl ::std::fmt::Debug for muro__Nat {
 
 impl ::std::ops::Drop for muro__Nat {
     fn drop(&mut self) {
-        if ::std::rc::Rc::strong_count(&self.0) != 1 {
+        if ::std::sync::Arc::strong_count(&self.0) != 1 {
             return;
         }
         if matches!(&*self.0, muro__NatNode::muro__tag_zero) {
@@ -172,10 +172,10 @@ impl ::std::ops::Drop for muro__Nat {
         let muro__s = muro__zero();
         let mut muro__n = ::std::mem::replace(&mut self.0, muro__s.0.clone());
         loop {
-            if ::std::rc::Rc::strong_count(&muro__n) != 1 {
+            if ::std::sync::Arc::strong_count(&muro__n) != 1 {
                 return;
             }
-            match ::std::rc::Rc::try_unwrap(muro__n) {
+            match ::std::sync::Arc::try_unwrap(muro__n) {
                 ::std::result::Result::Ok(muro__NatNode::muro__tag_zero) => return,
                 ::std::result::Result::Ok(muro__NatNode::muro__tag_suc(mut muro__p)) => {
                     muro__n = ::std::mem::replace(&mut muro__p.0, muro__s.0.clone());
@@ -238,7 +238,7 @@ fn muro__pair_fmt(
     muro__f.write_str(")")
 }
 
-pub fn muro__pair<A: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + 'static, B: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + 'static>(
+pub fn muro__pair<A: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + ::std::marker::Send + ::std::marker::Sync + 'static, B: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + ::std::marker::Send + ::std::marker::Sync + 'static>(
     muro__a: A,
     muro__b: B,
 ) -> muro__Pair {
@@ -269,7 +269,7 @@ impl ::std::fmt::Debug for muro__Pair {
 #[derive(::std::clone::Clone)]
 pub struct muro__Stream {
     muro__field_seed: muro__Erased,
-    muro__field_step: ::std::rc::Rc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair>,
+    muro__field_step: ::std::sync::Arc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair + ::std::marker::Send + ::std::marker::Sync>,
 }
 
 pub fn plus(n: muro__Nat, m: muro__Nat) -> muro__Nat {

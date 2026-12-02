@@ -46,7 +46,7 @@ defmodule Muro.Emit do
   @doc """
   `{:error, "c:unboxed"}` when a run or a data field carries `Opt` of
   unboxed data. The option struct is emitted before the data structs,
-  so C, Rust, and Zig refuse it. Elixir and JavaScript do not call this.
+  so C and Zig refuse it. Rust, Elixir, and JavaScript do not call this.
   The rule is `Muro.IR.Rep.refuse_unboxed_opt/2`.
   """
   def refuse_unboxed_opt(book, funs) when is_list(book) and is_list(funs),

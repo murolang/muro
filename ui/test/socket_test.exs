@@ -55,7 +55,7 @@ defmodule MuroVisor.SocketTest do
     {:ok, ws, binary} = Mint.WebSocket.encode(ws, {:text, payload})
     assert byte_size(binary) > 2
     at = div(byte_size(binary), 2)
-    <<left::binary-size(at), right::binary>> = binary
+    <<left::binary-size(^at), right::binary>> = binary
 
     assert {:more, ws} = decode_chunks(ws, [left])
     assert {:ok, "ok", _ws} = decode_chunks(ws, [right])

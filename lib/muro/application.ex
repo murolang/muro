@@ -67,10 +67,10 @@ defmodule Muro.Application do
   @doc false
   def register_makeup_lexer(loaded? \\ Code.ensure_loaded?(Makeup.Registry)) do
     if loaded? do
-      Makeup.Registry.register_lexer(Muro.MakeupLexer,
-        names: ["muro"],
-        extensions: ["muro"]
-      )
+      apply(Makeup.Registry, :register_lexer, [
+        Muro.MakeupLexer,
+        [names: ["muro"], extensions: ["muro"]]
+      ])
 
       :registered
     else

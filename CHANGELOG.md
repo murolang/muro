@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.73
+## 0.24.1
 
 `Muro.IR.Soundness` preserves values for constructor fields, a data match whose motive is `var zero`, and a `run` that calls a `run` in that fragment.
 
@@ -15,7 +15,7 @@ A motive other than `var zero`, closures, streams, `uncons`, `Abort`, loops, `bf
 ### Tests
 
 - `agda/Muro/IR/Soundness.agda`, `agda/Muro/IR/Soundness/Run.agda`, `agda/Muro/IR/Soundness/Match.agda`, and `agda/Muro/IR/Soundness/Preserve.agda` check under `--safe`. The modules have no postulate and no hole.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.73.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.1.
 
 ### Manual
 
@@ -23,7 +23,88 @@ A motive other than `var zero`, closures, streams, `uncons`, `Abort`, loops, `bf
 
 ### Package
 
-- Version 0.22.73.
+- Version 0.24.1.
+
+## 0.24.0
+
+**Breaking:** `--backend rust` holds boxed data, `Nat`, a pair, a stream, and an erased value in `Arc`, not `Rc`, so those types are `Send` and `Sync`. Regenerate every committed Rust module with `mix muro.gen`. Host code that named `::std::rc::Rc` on those types, or that called `muro__erase`, `muro__erase_opaque`, `muro__reveal`, or `muro__pair` with a type that is not `Send + Sync`, must update: the payload is `Arc`, a stream step is `Arc<dyn Fn(...) + Send + Sync>`, and those four functions require `Send + Sync`. An unboxed value may now sit in a pair, a stream, or an `Opt`; C and Zig still refuse those with `c:unboxed`. A 0.23.0 Rust image and a 0.24.0 Rust image are not a compatible pair. C and Zig are otherwise unchanged.
+
+Rust emits `Option` of an unboxed product as `Option` of the enum, and a pair of unboxed values as `muro__pair` of those values. `--backend rust-test` prints those constructor calls instead of skipping the equation.
+
+### Tests
+
+- `test/muro_emit_rust_arc_send_sync_test.exs`: the image uses `Arc`, not `Rc`, and has no `unsafe`. Unboxed `Option` and pairs compile under `-F unsafe_code -D warnings`. A host program checks `Send + Sync` for data types, slices, strings, options, pairs, streams, and closures, that `W` and `Option<W>` stay `Copy` while a view type is `Clone`, that values cross `std::thread::spawn`, and that a 1,000,000-deep `Nat` drops on another thread. The `rust-test` suite of that book passes three equations with no skips.
+- `test/muro_unboxed_test.exs`, `test/muro_word_match_test.exs`, `test/muro_emit_rust_test_suite_test.exs`: Rust emits a pair, a stream, and `Opt` of unboxed data; C and Zig still refuse those with `c:unboxed`. Word matches still allocate nothing. `wrapped-ok` and `pair-flag-ok` are tests, not skips.
+- `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.rs`: the new Rust image.
+- `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.24.0.
+- Optional Makeup and elixir_make calls go through `apply/3` after `Code.ensure_loaded?/1`, so a host that compiles `muro` without those deps is warning-free. CI runs `mix test --warnings-as-errors`, which treats warnings while loading the test files as errors.
+
+### Manual
+
+- Emit (Rust): `Arc`, `Send + Sync`, and unboxed `Option` and pairs.
+- Rust tests: an unboxed value in a pair or an `Opt` is a constructor call, not a skip.
+- Data and Machine: C and Zig still refuse those cases; neither word match builds an `Arc`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.0"}`.
+- Version 0.24.0.
+
+## 0.23.2
+
+Printing a temporal counterexample no longer crashes when the path closes the key set, drops a member key, or resolves a once step. `Muro.Family.Graph.step_name/4` names `{:close_keys}`, `{:drop_key, key}`, and `{:resolve_once, name}` in the same style as the other family steps, and an unknown tag prints rather than raising.
+
+### Tests
+
+- `test/muro_family_counterexample_test.exs`: the rollout formula in issue 357 prints `fails in rollout after ... the key set closes ...`, the control `some_resolved k first` holds, and every transition tag the family graph can emit has a dedicated step name.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.23.2.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.23.2"}`.
+- Version 0.23.2.
+
+## 0.23.1
+
+The `muro` executable prints a notice on standard error when a newer release is out: the two versions, the `mise use -g github:murolang/muro@X.Y.Z` command and the release page, and how to turn the notice off. It asks the GitHub latest-release endpoint after the command finishes, and it only speaks when the release is not a draft or prerelease, its tag is a final version above the running one, and the release already lists the finished asset for this OS and CPU. A release whose binaries are still uploading is not announced. Standard output and the exit status do not change. A failure of any kind (no network, a timeout, a 403, bad JSON, an unwritable cache) prints nothing. The answer is cached for one hour under `$XDG_CACHE_HOME/muro/update-check` (`~/.cache/muro/update-check`). `MURO_NO_UPDATE_CHECK=1` and `CI` turn the check off, and `mix muro.*` tasks and host applications never run it.
+
+### Tests
+
+- `test/muro_update_check_test.exs`: no test reaches github.com. A stubbed fetcher and a local `127.0.0.1` listener drive a newer release with this host's asset (notice on stderr, stdout empty), a missing, partial, or still-uploading asset, the same and older versions, SemVer order, drafts, prereleases, bad tags, errors, timeouts, 403, 404, 500, redirects, bad JSON, the one-hour cache (hit, expiry at 3600 seconds, a failed check cached, a damaged cache), an unwritable cache, `MURO_NO_UPDATE_CHECK`, `CI`, and running under Mix.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.23.1.
+
+### Manual
+
+- The executable: an Update notice section covers what is checked, when it speaks, the one-hour cache, and `MURO_NO_UPDATE_CHECK=1`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.23.1"}`.
+- Version 0.23.1.
+
+## 0.23.0
+
+**Breaking:** `--backend rust` emits `muro__slice` and `muro__str` with no raw pointer and no `unsafe`. Regenerate every committed Rust module with `mix muro.gen`. Host code that built or read `{ p, n }` changes: build a view with `muro__slice_static`, `muro__slice_shared`, or `muro__slice_of`, and a string with `muro__str_static`, `muro__str_shared`, or `muro__str_of`; read them with `as_bytes()`, `as_str()`, and `len()`. An unboxed value with a `Slice` field is no longer `Copy`: clone it to use it twice. A 0.22.72 Rust image and a 0.23.0 Rust image are not a compatible pair. C and Zig are unchanged.
+
+A Rust `muro__slice` is a buffer, an offset, and a length. The buffer is a `&'static [u8]` or an `Arc<[u8]>`. A literal is a static array and allocates nothing. A sub-slice, `sliceUntil`, `sliceAfter`, `sliceUncons`, and the leftover a fold step receives are views of the same buffer, never a copy. `bytesCat` allocates one `Arc<[u8]>` that is freed when its last view drops; 0.22.72 leaked that `Vec`. A Rust `muro__str` is a `&'static str` or an `Arc<str>`, so it is always well-formed UTF-8. `strLen` counts `chars()`, `strCat` allocates one `Arc<str>` that is freed on drop, and `strBytes` is a view of the string's own buffer. A combined length that would wrap `usize` still aborts. Both types are `Clone`, `Send`, and `Sync`, and implement `PartialEq`, `Eq`, `Hash`, and `Debug` by their contents. `muro__str` also implements `Display`. A string literal is a Rust string literal. The emitted Rust file has no `unsafe` anywhere, and `rustc -F unsafe_code -D warnings` accepts it. `--backend rust-test` writes `muro__str_static("…")` and `muro__slice_static(&[…])` for a literal.
+
+### Tests
+
+- `test/muro_emit_rust_safe_slices_test.exs`: `bytes`, `string`, `unboxed`, `fnv_slice`, and `bytes-uncons` emit Rust with no `unsafe`, raw pointer, `from_raw_parts`, `mem::forget`, or `#[repr(C)]`, and compile under `-F unsafe_code -D warnings`. A host program runs `bytesCat`, `strCat`, sub-slices (including out of range and empty), UTF-8 `strLen`, `strBytes`, `sliceGet`, `sliceUntil`, `sliceAfter`, a fold, escaped literals, equality, `Debug`, and `Display`; checks that views share their buffer, that values are `Send + Sync + Hash + Eq` and cross a thread, that a shared buffer is released when the last view drops, and that 10000 concatenations leave the live heap where it started. The `rust-test` suite of a slice and string book passes under `-F unsafe_code`. An unboxed value with a `Slice` derives `Clone` only, and one of words stays `Copy`.
+- `test/muro_bytes_test.exs`, `test/muro_string_test.exs`, `test/muro_unboxed_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, `test/muro_word_match_test.exs`, `test/muro_ir_share_test.exs`: the host programs use the safe constructors and accessors, and clone a view they pass more than once. The unboxed fold still allocates nothing for a static buffer, and its view still points into that buffer.
+- `test/fixtures/native-main/bytes/bytes.rs` and `test/fixtures/native-main/fnv_slice/fnv_slice.rs`: the new Rust image.
+- `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.23.0.
+
+### Manual
+
+- Emit (Rust): the buffer, view, constructor, and drop rules of `muro__slice` and `muro__str`, and when an unboxed value is `Copy`.
+- Rust tests: a string literal is `muro__str_static`, and a bytes literal is `muro__slice_static`.
+- Language and Extending: the Rust string is a `str`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.23.0"}`.
+- Version 0.23.0.
 
 ## 0.22.72
 

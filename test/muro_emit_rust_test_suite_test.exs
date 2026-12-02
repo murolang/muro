@@ -205,8 +205,6 @@ defmodule Muro.EmitRustTestSuiteTest do
     "nums-ok" => "result normal form is not comparable in Rust",
     "apply-eq" => "apply is applied to more arguments than its type lists",
     "big-ok" => "result normal form is a Nat that does not fit in u64",
-    "wrapped-ok" => "result normal form is an unboxed Opt",
-    "pair-flag-ok" => "result normal form is unboxed data in a pair",
     "t-eq" => "result normal form is a machine term"
   }
 
@@ -278,13 +276,10 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert RustTest.print_value({:word, :some, [{:word, {:lit, :u8, 5}, []}]}, []) ==
              {:ok, "::std::option::Option::Some(5u8)"}
 
-    assert RustTest.print_value({:slit, "hi"}, []) ==
-             {:ok,
-              "{ let muro__b: &'static [u8] = &[104, 105]; muro__str { p: muro__b.as_ptr(), n: muro__b.len() } }"}
-
-    assert RustTest.print_value({:blit, "ab"}, []) ==
-             {:ok,
-              "{ let muro__b: &'static [u8] = &[97, 98]; muro__slice { p: muro__b.as_ptr(), n: muro__b.len() } }"}
+    assert RustTest.print_value({:slit, "hi"}, []) == {:ok, ~S|muro__str_static("hi")|}
+    assert RustTest.print_value({:slit, "é\""}, []) == {:ok, ~S|muro__str_static("\u{E9}\u{22}")|}
+    assert RustTest.print_value({:blit, "ab"}, []) == {:ok, "muro__slice_static(&[97, 98])"}
+    assert RustTest.print_value({:blit, ""}, []) == {:ok, "muro__slice_static(&[])"}
 
     assert RustTest.print_value({:lam, :affine, :nat, "n", :ze}, []) == {:error, :function}
     assert RustTest.print_value({:unf, :ze, :ze}, []) == {:error, :stream}
@@ -350,8 +345,8 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert {:ok, %{source: source, skips: skips, tests: tests}} =
              Muro.emit_rust_test(path, root: dir, book: "round.muro")
 
-    assert tests == 4
-    assert length(skips) == 13
+    assert tests == 6
+    assert length(skips) == 11
     assert tests + length(skips) == test_count(source)
     assert Map.new(skips, &{&1.name, &1.reason}) == @skip_reasons
 
@@ -366,6 +361,11 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert source =~ "fn i64_eq()"
     assert source =~ "round::idI(0i64)"
     assert source =~ "fn keep_eq() {}"
+    assert source =~ "fn wrapped_ok()"
+    assert source =~ "::std::option::Option::Some(round::on())"
+    assert source =~ "fn pair_flag_ok()"
+    assert source =~ "round::muro__pair(round::on(), round::muro__from_u64(0))"
+    refute Enum.any?(skips, &(&1.name in ["wrapped-ok", "pair-flag-ok"]))
     refute source =~ "round::keep("
     refute source =~ "all-n"
     refute source =~ "zero-eq"
@@ -375,7 +375,7 @@ defmodule Muro.EmitRustTestSuiteTest do
 
     {stdout, stderr} = capture_emit([path, "--backend", "rust-test"])
     assert stdout =~ "fn round_ok()"
-    assert stderr =~ "4 tests, 13 skipped"
+    assert stderr =~ "6 tests, 11 skipped"
     assert stderr =~ "skipped big-ok ("
     assert stderr =~ "): result normal form is a Nat that does not fit in u64"
   end

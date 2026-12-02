@@ -4,12 +4,13 @@ defmodule Muro.MixProject do
   def project do
     [
       app: :muro,
-      version: "0.22.73",
+      version: "0.24.1",
       elixir: "~> 1.15",
       start_permanent: Mix.env() in [:prod, :burrito],
       deps: deps(),
       releases: releases(),
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_ignore_filters: ["test/emit_examples.exs"],
       description: "An explicit affine dependent type theory",
       source_url: "https://github.com/murolang/muro",
       homepage_url: "https://muro-lang.dev",

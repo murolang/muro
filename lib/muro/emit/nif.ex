@@ -42,14 +42,14 @@ defmodule Muro.Emit.Nif do
         File.write!(Path.join(dir, stem <> ".mk"), makefile(stem))
         File.write!(Path.join(dir, stem <> ".ex"), elixir(stem, entries))
 
-        ElixirMake.Compiler.make(
+        apply(ElixirMake.Compiler, :make, [
           Keyword.merge(Mix.Project.config(),
             make_cwd: dir,
             make_makefile: stem <> ".mk",
             make_targets: ["all"]
           ),
           []
-        )
+        ])
 
         [
           Path.join(dir, stem <> "_nif.h"),
