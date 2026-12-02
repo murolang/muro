@@ -212,7 +212,8 @@ defmodule Muro do
 
   @doc """
   Write `<name>.rs` next to `path` for its run definitions.
-  `rustc` translates that file. The proof stops at the run image.
+  A session in the book is also a typed step, in `pub mod muro__sessions`.
+  `rustc` translates that file. The proof stops at the image.
   """
   def emit_rust(path, opts \\ []) do
     stem = Path.basename(path, ".muro")

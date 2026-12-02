@@ -271,3 +271,728 @@ pub struct muro__Stream {
     muro__field_seed: muro__Erased,
     muro__field_step: ::std::sync::Arc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair + ::std::marker::Send + ::std::marker::Sync>,
 }
+
+/// Session machines of `ping`. Each resting position of an end is its own
+/// type. A step consumes the state and returns the next one, or hands the state
+/// back in `Refused` when the protocol does not allow the payload. Every state is
+/// `Send`, `Sync`, and `'static`. The host keeps the transport.
+pub mod muro__sessions {
+    /// A bit payload: `b0` or `b1`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Bit {
+        B0,
+        B1,
+    }
+
+    /// The arm of a `choose` or a `branch`: `pick0` or `pick1`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Pick {
+        Pick0,
+        Pick1,
+    }
+
+    /// Why a step was refused.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Refusal {
+        /// The payload misses a bound or a length its type states.
+        Payload,
+        /// The nat misses the evidence bound of this step.
+        Bound,
+        /// An index of the protocol did not evaluate: a name with no nat, or an overflow.
+        Index,
+        /// No arm of the protocol's `case` names this value.
+        Arm,
+    }
+
+    impl ::core::fmt::Display for Refusal {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.write_str(match self {
+                Refusal::Payload => "the payload does not fit the step",
+                Refusal::Bound => "the nat misses the bound of the step",
+                Refusal::Index => "an index of the protocol did not evaluate",
+                Refusal::Arm => "no arm of the protocol names the value",
+            })
+        }
+    }
+
+    /// A refused step. The state is unchanged and handed back.
+    #[must_use = "a refused step hands the unchanged state back"]
+    #[derive(Debug)]
+    pub struct Refused<S> {
+        state: S,
+        reason: Refusal,
+    }
+
+    impl<S> Refused<S> {
+        /// Why the step was refused.
+        pub fn reason(&self) -> Refusal {
+            self.reason
+        }
+
+        /// The state, unchanged.
+        pub fn state(&self) -> &S {
+            &self.state
+        }
+
+        /// The state, unchanged, to step again.
+        pub fn into_state(self) -> S {
+            self.state
+        }
+    }
+
+    impl<S> ::core::fmt::Display for Refused<S> {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            write!(f, "session step refused: {}", self.reason)
+        }
+    }
+
+    impl<S: ::core::fmt::Debug> ::std::error::Error for Refused<S> {}
+
+    /// The nats a protocol has bound so far: its parameters, and each nat it named.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    struct Env {
+    }
+
+    /// Session `ping`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum Ping {
+        Recv1(PingRecv1),
+        Send1(PingSend1),
+        Done(PingDone),
+    }
+
+    impl Ping {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                Ping::Recv1(_) => "recv",
+                Ping::Send1(_) => "send",
+                Ping::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, Ping::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<PingRecv1> for Ping {
+        fn from(state: PingRecv1) -> Self {
+            Ping::Recv1(state)
+        }
+    }
+
+    impl ::core::convert::From<PingSend1> for Ping {
+        fn from(state: PingSend1) -> Self {
+            Ping::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<PingDone> for Ping {
+        fn from(state: PingDone) -> Self {
+            Ping::Done(state)
+        }
+    }
+
+    impl Ping {
+        /// Start this end at its first step.
+        pub fn start() -> PingRecv1 {
+            let env = Env {};
+            PingRecv1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:5 session ping: first recv Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct PingRecv1 {
+        env: Env,
+    }
+
+    impl PingRecv1 {
+        /// Take the payload the host read from its transport.
+        pub fn recv(self, value: &u64) -> PingSend1 {
+            let env = self.env;
+            PingSend1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:5 session ping: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct PingSend1 {
+        env: Env,
+    }
+
+    impl PingSend1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> PingDone {
+            PingDone { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct PingDone {
+        _end: (),
+    }
+
+    impl PingDone {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<Ping>();
+        muro__send_sync::<PingRecv1>();
+        muro__send_sync::<PingSend1>();
+        muro__send_sync::<PingDone>();
+    };
+
+    /// Session `send-then-send`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum SendThenSend {
+        Send1(SendThenSendSend1),
+        Send2(SendThenSendSend2),
+        Done(SendThenSendDone),
+    }
+
+    impl SendThenSend {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                SendThenSend::Send1(_) => "send",
+                SendThenSend::Send2(_) => "send",
+                SendThenSend::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, SendThenSend::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<SendThenSendSend1> for SendThenSend {
+        fn from(state: SendThenSendSend1) -> Self {
+            SendThenSend::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<SendThenSendSend2> for SendThenSend {
+        fn from(state: SendThenSendSend2) -> Self {
+            SendThenSend::Send2(state)
+        }
+    }
+
+    impl ::core::convert::From<SendThenSendDone> for SendThenSend {
+        fn from(state: SendThenSendDone) -> Self {
+            SendThenSend::Done(state)
+        }
+    }
+
+    impl SendThenSend {
+        /// Start this end at its first step.
+        pub fn start() -> SendThenSendSend1 {
+            let env = Env {};
+            SendThenSendSend1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:9 session send-then-send: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct SendThenSendSend1 {
+        env: Env,
+    }
+
+    impl SendThenSendSend1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> SendThenSendSend2 {
+            let env = self.env;
+            SendThenSendSend2 { env }
+        }
+    }
+
+    /// `examples/ping.muro:9 session send-then-send: second send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct SendThenSendSend2 {
+        env: Env,
+    }
+
+    impl SendThenSendSend2 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> SendThenSendDone {
+            SendThenSendDone { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct SendThenSendDone {
+        _end: (),
+    }
+
+    impl SendThenSendDone {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<SendThenSend>();
+        muro__send_sync::<SendThenSendSend1>();
+        muro__send_sync::<SendThenSendSend2>();
+        muro__send_sync::<SendThenSendDone>();
+    };
+
+    /// Session `pick`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum Pick_2 {
+        Choose1(Pick_2Choose1),
+        Send1(Pick_2Send1),
+        Done(Pick_2Done),
+    }
+
+    impl Pick_2 {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                Pick_2::Choose1(_) => "choose",
+                Pick_2::Send1(_) => "send",
+                Pick_2::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, Pick_2::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<Pick_2Choose1> for Pick_2 {
+        fn from(state: Pick_2Choose1) -> Self {
+            Pick_2::Choose1(state)
+        }
+    }
+
+    impl ::core::convert::From<Pick_2Send1> for Pick_2 {
+        fn from(state: Pick_2Send1) -> Self {
+            Pick_2::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<Pick_2Done> for Pick_2 {
+        fn from(state: Pick_2Done) -> Self {
+            Pick_2::Done(state)
+        }
+    }
+
+    impl Pick_2 {
+        /// Start this end at its first step.
+        pub fn start() -> Pick_2Choose1 {
+            let env = Env {};
+            Pick_2Choose1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:15 session pick: first choose`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct Pick_2Choose1 {
+        env: Env,
+    }
+
+    impl Pick_2Choose1 {
+        /// Choose the first arm.
+        pub fn pick0(self) -> Pick_2Done {
+            Pick_2Done { _end: () }
+        }
+
+        /// Choose the second arm.
+        pub fn pick1(self) -> Pick_2Send1 {
+            let env = self.env;
+            Pick_2Send1 { env }
+        }
+
+        /// Choose an arm. The host writes the pick on its transport.
+        pub fn choose(self, pick: Pick) -> Pick_2Choose1Next {
+            match pick {
+                Pick::Pick0 => Pick_2Choose1Next::Pick0(self.pick0()),
+                Pick::Pick1 => Pick_2Choose1Next::Pick1(self.pick1()),
+            }
+        }
+    }
+
+    /// Where `Pick_2Choose1` steps to.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum Pick_2Choose1Next {
+        /// `pick0`
+        Pick0(Pick_2Done),
+        /// `pick1`
+        Pick1(Pick_2Send1),
+    }
+
+    impl ::core::convert::From<Pick_2Choose1Next> for Pick_2 {
+        fn from(next: Pick_2Choose1Next) -> Self {
+            match next {
+                Pick_2Choose1Next::Pick0(s) => ::core::convert::From::from(s),
+                Pick_2Choose1Next::Pick1(s) => ::core::convert::From::from(s),
+            }
+        }
+    }
+
+    /// `examples/ping.muro:15 session pick: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct Pick_2Send1 {
+        env: Env,
+    }
+
+    impl Pick_2Send1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> Pick_2Done {
+            Pick_2Done { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct Pick_2Done {
+        _end: (),
+    }
+
+    impl Pick_2Done {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<Pick_2>();
+        muro__send_sync::<Pick_2Choose1>();
+        muro__send_sync::<Pick_2Send1>();
+        muro__send_sync::<Pick_2Done>();
+        muro__send_sync::<Pick_2Choose1Next>();
+    };
+
+    /// Session `both-arms`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum BothArms {
+        Branch1(BothArmsBranch1),
+        Send1(BothArmsSend1),
+        Done(BothArmsDone),
+    }
+
+    impl BothArms {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                BothArms::Branch1(_) => "branch",
+                BothArms::Send1(_) => "send",
+                BothArms::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, BothArms::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<BothArmsBranch1> for BothArms {
+        fn from(state: BothArmsBranch1) -> Self {
+            BothArms::Branch1(state)
+        }
+    }
+
+    impl ::core::convert::From<BothArmsSend1> for BothArms {
+        fn from(state: BothArmsSend1) -> Self {
+            BothArms::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<BothArmsDone> for BothArms {
+        fn from(state: BothArmsDone) -> Self {
+            BothArms::Done(state)
+        }
+    }
+
+    impl BothArms {
+        /// Start this end at its first step.
+        pub fn start() -> BothArmsBranch1 {
+            let env = Env {};
+            BothArmsBranch1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:19 session both-arms: first branch`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct BothArmsBranch1 {
+        env: Env,
+    }
+
+    impl BothArmsBranch1 {
+        /// Take the arm the peer chose, as the host read it from its transport.
+        pub fn branch(self, pick: Pick) -> BothArmsBranch1Next {
+            let env = self.env;
+            match pick {
+                Pick::Pick0 => {
+                    BothArmsBranch1Next::Pick0(BothArmsDone { _end: () })
+                }
+                Pick::Pick1 => {
+                    BothArmsBranch1Next::Pick1(BothArmsSend1 { env })
+                }
+            }
+        }
+    }
+
+    /// Where `BothArmsBranch1` steps to.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum BothArmsBranch1Next {
+        /// `pick0`
+        Pick0(BothArmsDone),
+        /// `pick1`
+        Pick1(BothArmsSend1),
+    }
+
+    impl ::core::convert::From<BothArmsBranch1Next> for BothArms {
+        fn from(next: BothArmsBranch1Next) -> Self {
+            match next {
+                BothArmsBranch1Next::Pick0(s) => ::core::convert::From::from(s),
+                BothArmsBranch1Next::Pick1(s) => ::core::convert::From::from(s),
+            }
+        }
+    }
+
+    /// `examples/ping.muro:19 session both-arms: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct BothArmsSend1 {
+        env: Env,
+    }
+
+    impl BothArmsSend1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> BothArmsDone {
+            BothArmsDone { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct BothArmsDone {
+        _end: (),
+    }
+
+    impl BothArmsDone {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<BothArms>();
+        muro__send_sync::<BothArmsBranch1>();
+        muro__send_sync::<BothArmsSend1>();
+        muro__send_sync::<BothArmsDone>();
+        muro__send_sync::<BothArmsBranch1Next>();
+    };
+
+    /// Session `ping-done`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum PingDone_2 {
+        Recv1(PingDone_2Recv1),
+        Send1(PingDone_2Send1),
+        Done(PingDone_2Done),
+    }
+
+    impl PingDone_2 {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                PingDone_2::Recv1(_) => "recv",
+                PingDone_2::Send1(_) => "send",
+                PingDone_2::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, PingDone_2::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<PingDone_2Recv1> for PingDone_2 {
+        fn from(state: PingDone_2Recv1) -> Self {
+            PingDone_2::Recv1(state)
+        }
+    }
+
+    impl ::core::convert::From<PingDone_2Send1> for PingDone_2 {
+        fn from(state: PingDone_2Send1) -> Self {
+            PingDone_2::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<PingDone_2Done> for PingDone_2 {
+        fn from(state: PingDone_2Done) -> Self {
+            PingDone_2::Done(state)
+        }
+    }
+
+    impl PingDone_2 {
+        /// Start this end at its first step.
+        pub fn start() -> PingDone_2Recv1 {
+            let env = Env {};
+            PingDone_2Recv1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:23 session ping-done: first recv Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct PingDone_2Recv1 {
+        env: Env,
+    }
+
+    impl PingDone_2Recv1 {
+        /// Take the payload the host read from its transport.
+        pub fn recv(self, value: &u64) -> PingDone_2Send1 {
+            let env = self.env;
+            PingDone_2Send1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:23 session ping-done: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct PingDone_2Send1 {
+        env: Env,
+    }
+
+    impl PingDone_2Send1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> PingDone_2Done {
+            PingDone_2Done { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct PingDone_2Done {
+        _end: (),
+    }
+
+    impl PingDone_2Done {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<PingDone_2>();
+        muro__send_sync::<PingDone_2Recv1>();
+        muro__send_sync::<PingDone_2Send1>();
+        muro__send_sync::<PingDone_2Done>();
+    };
+
+    /// Session `open`: one end, at any of its resting positions. A host that keeps
+    /// the end in a field stores this enum and matches on it to take the next step.
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub enum Open {
+        Send1(OpenSend1),
+        Done(OpenDone),
+    }
+
+    impl Open {
+        /// The next event: `send`, `recv`, `choose`, `branch`, `done`, or `stuck`.
+        pub fn expected(&self) -> &'static str {
+            match self {
+                Open::Send1(_) => "send",
+                Open::Done(_) => "done",
+            }
+        }
+
+        /// Whether the session has reached `end`.
+        pub fn is_done(&self) -> bool {
+            ::core::matches!(self, Open::Done(_))
+        }
+    }
+
+    impl ::core::convert::From<OpenSend1> for Open {
+        fn from(state: OpenSend1) -> Self {
+            Open::Send1(state)
+        }
+    }
+
+    impl ::core::convert::From<OpenDone> for Open {
+        fn from(state: OpenDone) -> Self {
+            Open::Done(state)
+        }
+    }
+
+    impl Open {
+        /// Start this end at its first step.
+        pub fn start() -> OpenSend1 {
+            let env = Env {};
+            OpenSend1 { env }
+        }
+    }
+
+    /// `examples/ping.muro:27 session open: first send Nat`
+    #[must_use = "a session state is a step the protocol still owes"]
+    #[derive(Debug)]
+    pub struct OpenSend1 {
+        env: Env,
+    }
+
+    impl OpenSend1 {
+        /// Send the payload. The host writes it on its transport.
+        pub fn send(self, value: &u64) -> OpenDone {
+            OpenDone { _end: () }
+        }
+    }
+
+    /// The session reached `end`.
+    #[must_use = "a finished session is closed with finish()"]
+    #[derive(Debug)]
+    pub struct OpenDone {
+        _end: (),
+    }
+
+    impl OpenDone {
+        /// Close the finished session.
+        pub fn finish(self) {}
+    }
+
+    const _: fn() = || {
+        fn muro__send_sync<T: ::core::marker::Send + ::core::marker::Sync + 'static>() {}
+        muro__send_sync::<Open>();
+        muro__send_sync::<OpenSend1>();
+        muro__send_sync::<OpenDone>();
+    };
+
+}

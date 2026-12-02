@@ -73,7 +73,9 @@ defmodule Mix.Tasks.Muro.Emit do
   An exported `Nat` run is also a NIF.
 
   `--backend rust` writes `<name>.rs` next to the file and prints that
-  path. `rustc` translates it. The proof stops at the run image.
+  path. It emits `run` and `run internal`, and a session in the same
+  book is a typed step the host drives, in `pub mod muro__sessions`.
+  `rustc` translates it. The proof stops at the image.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.

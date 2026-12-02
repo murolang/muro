@@ -52,7 +52,7 @@ Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`.
 | `Muro.IR` elaboration (`elaborate`, `elabRuns`) and erasure | Proved in Agda for the fragment named above (`elabRuns-skips`, `finishDef-not-run`, `elab-def-not-run`, `erased-arg-irr`, `ctor-erased-irr`, `call-erased-irr`, `ctor-core-irr`, `toIR-preserves`, `toIR-runs`). Outside that fragment the same elaborator is tested. |
 | IR passes `Share`, `Loop`, `ANF`, `Rep` | Differential-tested. Fold fusion in `Loop` is `Muro.IR.Eval` against the compiled C, not an Agda theorem. |
 | Compiled backends that consume `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, `go` | Differential-tested. Emit tests, not Agda. |
-| Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
+| Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `rust_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
 
 Outside that fragment, and left for a later proof: a motive other than `var zero`, closures and the `closures: true` image (`Lam`, `Appv`), streams, `Uncons`, `Abort`, loops, `bfold`, the four IR passes, session and protocol IR, backend correctness, linear endpoint consumption, and stability of a body hash. The proof does not extend the checker proof or the meeting proofs.
 

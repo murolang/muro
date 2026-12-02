@@ -2,7 +2,7 @@
 title: Emit
 slug: emit
 order: 13
-summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
 ---
 
 # Emit
@@ -13,7 +13,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `otp` | a GenServer per conforming process | runs the `may fail` arm when the peer dies |
 | `fsm` | machines, family dispatchers, choreography monitors, on stdout | `may fail` is `down` |
 | `c` | `<name>.h` and `<name>.c`; a `Nat` run is also a NIF | refuses `may fail` with `c:mayfail` |
-| `rust` | `<name>.rs` | same image as C, except unboxed `Opt`, pairs, and stream seeds or captures |
+| `rust` | `<name>.rs` | the closed run, and each session as a typed step; same refusals as C except unboxed `Opt`, pairs, and stream seeds or captures |
 | `zig` | `<name>.zig` | same image as C, and the same refusals |
 | `asm` | `<name>.s`, Cortex-M0, `Nat` runs | the `Nat` fragment; `c:mayfail` |
 | `js` | `<name>.mjs`, `<name>.d.ts`, `<name>.d.mts` | a cross is `create(host)`; `c:mayfail` |
@@ -26,7 +26,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 
 Which of these is proved, and which is tested, is the Trusted Computing Base table in [How we know the checker is right](proofs.md). `c`, `rust`, `zig`, `asm`, `js`, and `go` read `Muro.IR`. The others walk the source AST.
 
-In brief: emit keeps `run`. `run internal` is `defp`. Spec and evidence are omitted. A `temporal` declaration is evidence about one meeting, so the Zig backend omits it with the others. A family is spec. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, `--node`, the ExUnit backend, the pytest backend, and the Rust test backend omit it. `--backend fsm` emits one dispatcher for a family that checks, beside the session machines, one monitor for each choreography that checks, and one per-key dispatcher for each family of a choreography that checks. `--backend go` writes that same image as one Go file, and also the book's run functions and data declarations. Erased Π-arguments are dropped from the generated arity. A non-run fragment that somehow remains becomes `raise "erased term"`. `--backend c` writes C for closed `Nat`, data, and `run` streams, and each session as a pure step the host drives. An exported run of `Nat` arguments and a `Nat` result is also a NIF. `--backend rust` writes the same closed run as Rust. `--backend zig` writes that same closed run as Zig. `--backend js` writes that run as an ES module and a declaration file, a lambda is a closure, and a cross is `create(host)`. `--backend asm` writes a Cortex-M0 `Nat` run. `--backend otp` writes a GenServer for each process that conforms to a session. `--backend mbi` writes a `.mbi` image of exactly one exported run for muro-beam; writing the file is not acceptance. `--backend fsm` writes each session endpoint as a state machine, including each `seen` of a choreography, one monitor per choreography, that monitor per key for a family of a choreography, and leaves the transport with the host. `--node` writes one call for each cross, on the node the flag names.
+In brief: emit keeps `run`. `run internal` is `defp`. Spec and evidence are omitted. A `temporal` declaration is evidence about one meeting, so the Zig backend omits it with the others. A family is spec. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, `--node`, the ExUnit backend, the pytest backend, and the Rust test backend omit it. `--backend fsm` emits one dispatcher for a family that checks, beside the session machines, one monitor for each choreography that checks, and one per-key dispatcher for each family of a choreography that checks. `--backend go` writes that same image as one Go file, and also the book's run functions and data declarations. Erased Π-arguments are dropped from the generated arity. A non-run fragment that somehow remains becomes `raise "erased term"`. `--backend c` writes C for closed `Nat`, data, and `run` streams, and each session as a pure step the host drives. An exported run of `Nat` arguments and a `Nat` result is also a NIF. `--backend rust` writes the same closed run as Rust, and each session as a typed step the host drives. `--backend zig` writes that same closed run as Zig. `--backend js` writes that run as an ES module and a declaration file, a lambda is a closure, and a cross is `create(host)`. `--backend asm` writes a Cortex-M0 `Nat` run. `--backend otp` writes a GenServer for each process that conforms to a session. `--backend mbi` writes a `.mbi` image of exactly one exported run for muro-beam; writing the file is not acceptance. `--backend fsm` writes each session endpoint as a state machine, including each `seen` of a choreography, one monitor per choreography, that monitor per key for a family of a choreography, and leaves the transport with the host. `--node` writes one call for each cross, on the node the flag names.
 
 A meeting that marks a party `may fail` is checked. `--backend otp` monitors that party and runs the failure arm when the peer dies before it has halted. `--backend fsm` takes the same arm with `down`. Elixir, C, Rust, Zig, JavaScript, assembly, `--node`, the ExUnit backend, the pytest backend, the Rust test backend, and the C# test backend still refuse the book with `c:mayfail`. The declaration stays in the book.
 
@@ -169,6 +169,22 @@ The image differs from the one 0.22.14 writes. Regenerate every committed Rust m
 A `match` on `WBool` is `true` and `false`. A `match` on `Opt` is `Some` and `None`, and an unused payload is `_`. `wsome` of ordinary data is `Some` of that value. A `match` whose result is `muro__slice` is that struct. Neither word match builds an `Arc`.
 
 `rustc` translates this text. `cc` translates the C. CompCert is the high-assurance C translator. Neither is the proof. The proof stops at the run image.
+
+A session in the same book is also written, in `pub mod muro__sessions`. Each resting position of an end is its own type. A step consumes the state and returns the next one, so a state that was already stepped cannot be stepped again. A step the protocol may refuse returns `Result`; the refusal hands the unchanged state back, with a reason: the payload misses a bound or a length, the nat misses the evidence bound, an index did not evaluate, or no arm of a `case` names the value. A finished session is closed with `finish()`. Every state is `Send`, `Sync`, and `'static`, so a live session can move to another thread mid-protocol. The module has no `unsafe` and no `Rc`, and `rustc -F unsafe_code -D warnings` accepts the file. The host keeps the transport. A `Nat` is `u64`. A `Bit` is `Bit`. A pick is `Pick`. A pair is a tuple, a record is a struct, a vector is `Vec`, and a data type is an enum. Recursive fields are held in `Arc`. A session the state machine cannot represent, or whose payload the module cannot name, is omitted with a comment that names the reason. The runs of the book are emitted either way. A book that marks a party `may fail` is still refused with `c:mayfail`. The page is [Sessions](sessions.md).
+
+```rust
+#[path = "meet.rs"]
+mod meet;
+use meet::muro__sessions::*;
+
+fn main() {
+    let s = Ping::start();
+    let s = s.recv(&7);
+    s.send(&8).finish();
+}
+```
+
+`Ping::start` is the first receive of `session ping`. The host reads `7` from its transport, then writes `8`. A host that keeps the end in a field stores the session enum and matches on it to take the next step.
 
 ## Zig
 

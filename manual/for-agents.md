@@ -124,6 +124,7 @@ lib/muro/emit/js_repr.ex a `repr` as `decode_*` and `encode_*` beside the runs
 lib/muro/emit/js_native.ex host wrappers beside that image; `<name>__js` takes and returns JavaScript values and calls the image export
 lib/muro/emit/fsm.ex    a session endpoint is a state machine; a marked book has `down/1` and `down/2` for a failure arm; a book with no mark emits no `down`; a keyed family that checks is a child with `new/0`, `arrive/4`, `resolved/2` (an open instance leaves), `withdraw/2` (a held instance leaves without opening and does not count as resolved), `skip/3`, `drop_key/2`, `skip_below/2` (one floor for every key: an arrival at or below it is the departed refusal), `finish` (`:resolve` or `:rerun`), and `check_trace/1` (arrivals, resolutions, withdrawals, skips, drops, `{:close_keys}`, `skip_below`, reruns, and, on a family marked `may revert`, `{:revert, id}`, and `{party, id, send|recv|down}`). A rule is `never held`, `held while earlier unresolved`, `held while any unresolved`, `held while <kind> unresolved`, or `held until <kind> resolved`. A finished constructor rule on a family marked `may revert` may end `, never reverted`. `revert` of a resolved row of that kind is `{:error, {:one_way, id}}` before the hold check, and the family graph has no revert edge for it. A step that is not a constructor is `<name> once, held until <kind> resolved for every key`, and that family has `close_keys/1`. `doc "…"` after a constructor's type, or after `once` and before the comma, is one line with no interpolation and is erased from this machine. LF, CR, U+0085, U+2028, and U+2029 are refused raw and as any `\u{…}` spelling. `opened <step>` and `resolved <step>` name it. `member k` is membership. A comma lists kinds, and repeating `held` mixes the two. `earlier_resolved k kind` names the earlier instances of that key and kind. `some_resolved k kind` is one resolved instance of that kind. `waiting_on/2` names what still blocks a held id; `snapshot/1` lists every retained row in creation order; each meeting end has `finish`, and `:rerun` when one family uses that end; two families on one end name `finish` on the family child; the transport stays with the host (`--backend fsm`). A family may be marked `may redeliver`, `may revert`, or both, after the kind and before the rules, in either order. With `may revert` the child also has `revert/2`: a resolved row stays until `revert`, `drop_key`, or `skip_below`, `revert` puts it back to `:open`, and `check_trace` accepts `{:revert, id}`. A family without the mark emits no `revert`. `contract name : idempotent init`, `contract name : in order`, and `contract name : dense`, and `skip` after an entry, are [State machines](fsm.md#an-external-contract). A choreography that checks is a monitor child with `init/0`, `step/4`, `step/5`, `choose/3`, `expected/1`, `done?/1`, and `check_trace/1,2`, stepped with global events in the written order; a `seen` of a choreography is a session child, and a `seen` of a talk is refused. A family of a choreography that checks is a child with `init/0`, `step_shared/4,5` and `choose_shared/3` for the shared preamble, `step/5,6` and `choose/4` per key (refused until the preamble is done), `expected_shared/1`, `shared_done?/1`, `expected/2`, `done?/2`, `keys/1`, and `check_trace/1,2` over `{:shared, event}` and `{:key, key, event}`.
 lib/muro/emit/c_session.ex a session endpoint is a pure step written as C; the actions are the ones the state machine takes, init takes `uint64_t`, and `down` is not emitted (`--backend c`)
+lib/muro/emit/rust_session.ex a session endpoint is a typed, consuming step in `pub mod muro__sessions`; a step the protocol may refuse returns `Result<Next, Refused<Self>>`, and `down` is not emitted (`--backend rust`)
 lib/muro/emit/node.ex   a cross, and a cross reading, is one call and one monitor (`--node`)
 lib/muro/emit/mbi.ex    exactly one exported run as an .mbi image (`--backend mbi`, `kind: :mbi`); a run it calls is a definition in the image; muro-beam loads it
 lib/muro/example.ex     same book as Agda
@@ -179,7 +180,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.24.1`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.24.2`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -192,7 +193,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.24.1.ez
+mix archive.install muro-0.24.2.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -286,7 +287,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.24.1
+Muro v0.24.2
 All terms check. Evidence never becomes a run.
 ```
 
@@ -423,7 +424,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 
 - `elixir` — Elixir module; the default. Module name from the file stem, or the name `Muro.emit_file/2` is given.
 - `c` — `<name>.h` and `<name>.c`. A `Nat` run may also be a NIF when the Mix task runs inside the loaded Mix project. `--prefix TEXT` prepends a C identifier (including the separator, as in `admit_`) to every run the host calls and to that book's session entry points. Other backends refuse `--prefix`.
-- `rust` — `<name>.rs`. The same image as C, translated by `rustc`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
+- `rust` — `<name>.rs`. The same image as C, translated by `rustc`, and each session as a typed, consuming step in `pub mod muro__sessions`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 - `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
