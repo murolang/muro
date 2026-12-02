@@ -582,6 +582,9 @@ def step : run internal Π (n : Nat) → Nat :=
 
 def step-ok : evidence {step 0 ≡ suc 0 : Nat} :=
   refl
+
+def bump : run Π (n : Nat) → Nat :=
+  λ (n : Nat) → step n
 EOF
 
   cat > muro.exs <<EOF
@@ -813,16 +816,12 @@ EOF
 
   cat > test/support/good_kit.ex <<'EOF'
 defmodule GoodKit do
-  @behaviour KitTest.Behaviour
-
   def decide(:k0), do: :yes
   def decide(:k1), do: :yes
 end
 EOF
   cat > test/support/bad_kit.ex <<'EOF'
 defmodule BadKit do
-  @behaviour KitTest.Behaviour
-
   def decide(:k0), do: :no
   def decide(:k1), do: :yes
 end

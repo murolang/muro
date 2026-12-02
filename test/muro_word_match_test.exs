@@ -179,14 +179,14 @@ defmodule Muro.WordMatchTest do
 
     for name <- ["pickWord", "eqByte", "headByte", "eqBytes", "eqView", "nested", "nested2"] do
       part = rust_fn(source, name)
-      refute part =~ "Rc::new", part
+      refute part =~ "Arc::new", part
       refute part =~ "muro__suc", part
       refute part =~ "muro__zero", part
     end
 
     drop = rust_fn(source, "dropCR")
     assert drop =~ "muro__slice_sub"
-    refute drop =~ "Rc::new"
+    refute drop =~ "Arc::new"
 
     assert rustc_lib!(dir, "word_match") == :ok
 

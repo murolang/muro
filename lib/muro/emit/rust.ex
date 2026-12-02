@@ -5,12 +5,14 @@ defmodule Muro.Emit.Rust do
 
   The text is what `rustc` translates. A refusal is the elaboration's:
   `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
-  `c:unboxed`, `c:unsupported`. A string is `muro__str`, a `str` that is
+  `c:unsupported`. A string is `muro__str`, a `str` that is
   `'static` or shared through `Arc<str>`. A byte view is `muro__slice`, a
   `'static` or `Arc<[u8]>` buffer with an offset and a length. Neither
   holds a raw pointer, and the runtime has no `unsafe`. An `unboxed data`
-  value is the enum. It is not wrapped in `Rc`. An `Opt` of that value is
-  `c:unboxed`. It is `Copy` unless a field holds a `muro__slice`.
+  value is the enum. It is not wrapped in `Arc`. An `Opt` of that value is
+  `Option` of the enum. A pair or a stream may hold it. Boxed data, `Nat`,
+  a pair, a stream, and an erased value are held in `Arc`, and they are
+  `Send` and `Sync`. It is `Copy` unless a field holds a `muro__slice`.
 
   Identifiers come from `Muro.Emit.Name`. A source name is spelled there.
   A helper, a step, a constructor argument, and a temporary are generated
@@ -119,8 +121,7 @@ defmodule Muro.Emit.Rust do
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
     case IR.elaborate(book) do
       {:ok, funs} ->
-        with :ok <- Emit.refuse_may_fail(book),
-             :ok <- Emit.refuse_unboxed_opt(book, funs) do
+        with :ok <- Emit.refuse_may_fail(book) do
           compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem)
         end
 
@@ -138,7 +139,6 @@ defmodule Muro.Emit.Rust do
     case IR.elaborate(book) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
-             :ok <- Emit.refuse_unboxed_opt(book, funs),
              {:ok, st0, groups} <- image(book, funs) do
           user = Enum.map(groups, fn {fun, _} -> fun end)
 
@@ -379,9 +379,6 @@ defmodule Muro.Emit.Rust do
     with {:ok, {al, ae, alay, st}} <- emit_tm(a, env, st),
          {:ok, {bl, be, blay, st}} <- emit_tm(b, env, st) do
       cond do
-        unboxed_lay?(st.book, alay) or unboxed_lay?(st.book, blay) ->
-          {:error, "c:unboxed"}
-
         comparable?(st.book, alay) and comparable?(st.book, blay) ->
           expr = "#{g("pair")}(#{coerce(ae, alay, alay, st)}, #{coerce(be, blay, blay, st)})"
           {:ok, {al ++ bl, expr, {:pair, alay, blay}, st}}
@@ -442,29 +439,25 @@ defmodule Muro.Emit.Rust do
       {:ok, step} ->
         with {:ok, {slines, sex, slay, st}} <- emit_tm(seed, env, st),
              {:ok, {clines, cexs, clays, st}} <- emit_caps(caps, env, st) do
-          if unboxed_lay?(st.book, slay) or Enum.any?(clays, &unboxed_lay?(st.book, &1)) do
-            {:error, "c:unboxed"}
-          else
-            {cap_lays, seed_lays} =
-              Enum.split(Enum.map(step.params, &elem(&1, 1)), length(caps))
+          {cap_lays, seed_lays} =
+            Enum.split(Enum.map(step.params, &elem(&1, 1)), length(caps))
 
-            {cap_locals, cap_binds, st} =
-              Enum.reduce(cexs, {[], [], st}, fn ex, {locs, binds, st} ->
-                {loc, st} = local(st, g("c"))
-                {locs ++ [loc], binds ++ ["let #{loc} = #{ex};"], st}
-              end)
+          {cap_locals, cap_binds, st} =
+            Enum.reduce(cexs, {[], [], st}, fn ex, {locs, binds, st} ->
+              {loc, st} = local(st, g("c"))
+              {locs ++ [loc], binds ++ ["let #{loc} = #{ex};"], st}
+            end)
 
-            call = step_call(step_name, cap_locals, clays, cap_lays, seed_lays, st)
-            expr = stream_expr(coerce(sex, slay, :opaque, st), call)
+          call = step_call(step_name, cap_locals, clays, cap_lays, seed_lays, st)
+          expr = stream_expr(coerce(sex, slay, :opaque, st), call)
 
-            lay =
-              case seed_lays do
-                [dlay] -> {:stream, dlay}
-                _ -> {:stream, slay}
-              end
+          lay =
+            case seed_lays do
+              [dlay] -> {:stream, dlay}
+              _ -> {:stream, slay}
+            end
 
-            {:ok, {slines ++ clines ++ cap_binds, expr, lay, st}}
-          end
+          {:ok, {slines ++ clines ++ cap_binds, expr, lay, st}}
         end
     end
   end
@@ -739,7 +732,7 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  # WBool is bool. The match does not build an Rc.
+  # WBool is bool. The match does not build an Arc.
   defp emit_match(:wbool, ex, [{:arm, "wtrue", [], t}, {:arm, "wfalse", [], f}], env, st) do
     with {:ok, tarm, tlay, st} <- arm_expr(t, env, st),
          {:ok, farm, flay, st} <- arm_expr(f, env, st) do
@@ -941,7 +934,7 @@ defmodule Muro.Emit.Rust do
   end
 
   defp stream_expr(seed_ex, call) do
-    "#{g("Stream")} { #{g("field_seed")}: #{seed_ex}, #{g("field_step")}: ::std::rc::Rc::new(move |#{g("seed")}: #{g("Erased")}| -> #{g("Pair")} { #{call} }) }"
+    "#{g("Stream")} { #{g("field_seed")}: #{seed_ex}, #{g("field_step")}: ::std::sync::Arc::new(move |#{g("seed")}: #{g("Erased")}| -> #{g("Pair")} { #{call} }) }"
   end
 
   defp bind_half(rn, slot, :opaque, _st), do: "let #{rn} = #{slot}.clone();"
@@ -1218,18 +1211,13 @@ defmodule Muro.Emit.Rust do
 
   defp unboxed_name?(_book, _name), do: false
 
-  defp unboxed_lay?(book, {:data, name}), do: unboxed_name?(book, name)
-  defp unboxed_lay?(_book, _lay), do: false
-
   defp comparable_lay?(_book, lay, _seen)
        when lay in [:nat, :unit, :u8, :u32, :u64, :i64, :wbool, :slice, :string, :never],
        do: true
 
   defp comparable_lay?(_book, {:data, "Atom"}, _seen), do: true
 
-  defp comparable_lay?(book, {:opt, pay}, seen) do
-    not unboxed_lay?(book, pay) and comparable_lay?(book, pay, seen)
-  end
+  defp comparable_lay?(book, {:opt, pay}, seen), do: comparable_lay?(book, pay, seen)
 
   # `muro__pair` names both halves, so a pair field is comparable exactly
   # when both halves are. `muro__pair_raw` still compares.
@@ -1466,7 +1454,7 @@ defmodule Muro.Emit.Rust do
             "#{node}::#{v}(#{inner})"
           end
 
-        "pub fn #{fn_name}(#{args}) -> #{type} {\n    #{type}(::std::rc::Rc::new(#{build}))\n}"
+        "pub fn #{fn_name}(#{args}) -> #{type} {\n    #{type}(::std::sync::Arc::new(#{build}))\n}"
       end)
 
     derives = boxed_derives(book, d.name)
@@ -1477,7 +1465,7 @@ defmodule Muro.Emit.Rust do
 
     """
     #{derives}
-    pub struct #{type}(::std::rc::Rc<#{node}>);
+    pub struct #{type}(::std::sync::Arc<#{node}>);
     #{derives}
     enum #{node} {
     #{variants_txt}#{hole}
@@ -1680,12 +1668,12 @@ defmodule Muro.Emit.Rust do
 
     enum_vars =
       Enum.map_join(scc, "\n", fn name ->
-        "    #{rust_type(types, name)}(::std::rc::Rc<#{node_of(types, name)}>),"
+        "    #{rust_type(types, name)}(::std::sync::Arc<#{node_of(types, name)}>),"
       end)
 
     holes =
       Enum.map_join(scc, "\n", fn name ->
-        "let #{hole_var(types, name)} = ::std::rc::Rc::new(#{node_of(types, name)}::#{sentinel_variant(book, name, variants)});"
+        "let #{hole_var(types, name)} = ::std::sync::Arc::new(#{node_of(types, name)}::#{sentinel_variant(book, name, variants)});"
       end)
 
     arms = Enum.map_join(scc, "\n", &drop_frame_arm(book, &1, scc, types, variants, frame))
@@ -1725,10 +1713,10 @@ defmodule Muro.Emit.Rust do
     """
     impl ::std::ops::Drop for #{type} {
         fn drop(&mut self) {
-            if ::std::rc::Rc::strong_count(&self.0) != 1 {
+            if ::std::sync::Arc::strong_count(&self.0) != 1 {
                 return;
             }
-            let hole = ::std::rc::Rc::new(#{node_of(types, name)}::#{sentinel_variant(book, name, variants)});
+            let hole = ::std::sync::Arc::new(#{node_of(types, name)}::#{sentinel_variant(book, name, variants)});
             let rc = ::std::mem::replace(&mut self.0, hole);
             #{fun}(#{frame}::#{type}(rc));
         }
@@ -1764,10 +1752,10 @@ defmodule Muro.Emit.Rust do
 
     """
     #{frame}::#{type}(n) => {
-        if ::std::rc::Rc::strong_count(&n) != 1 {
+        if ::std::sync::Arc::strong_count(&n) != 1 {
             continue;
         }
-        match ::std::rc::Rc::try_unwrap(n) {
+        match ::std::sync::Arc::try_unwrap(n) {
     #{inner}
         }
     }
@@ -1829,7 +1817,7 @@ defmodule Muro.Emit.Rust do
       rust = rust_type(types, name)
 
       """
-      if ::std::rc::Rc::strong_count(&#{var}.0) == 1 {
+      if ::std::sync::Arc::strong_count(&#{var}.0) == 1 {
           stack.push(#{frame}::#{rust}(::std::mem::replace(&mut #{var}.0, #{hole}.clone())));
       }
       """
@@ -1863,12 +1851,12 @@ defmodule Muro.Emit.Rust do
 
       """
       {
-          let #{bind}_slot: ::std::rc::Rc<dyn ::std::any::Any> = ::std::rc::Rc::new(());
+          let #{bind}_slot: ::std::sync::Arc<dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync> = ::std::sync::Arc::new(());
           let #{bind}_payload = ::std::mem::replace(&mut #{expr}.0, #{bind}_slot);
-          match ::std::rc::Rc::downcast::<#{rust}>(#{bind}_payload) {
+          match ::std::sync::Arc::downcast::<#{rust}>(#{bind}_payload) {
               ::std::result::Result::Ok(#{bind}_rc) => {
-                  if ::std::rc::Rc::strong_count(&#{bind}_rc) == 1 {
-                      match ::std::rc::Rc::try_unwrap(#{bind}_rc) {
+                  if ::std::sync::Arc::strong_count(&#{bind}_rc) == 1 {
+                      match ::std::sync::Arc::try_unwrap(#{bind}_rc) {
                           ::std::result::Result::Ok(#{owned}) => {
                               #{inner}
                           }
@@ -1912,7 +1900,7 @@ defmodule Muro.Emit.Rust do
     enum_vars =
       Enum.map_join(scc, "\n", fn name ->
         node = node_of(types, name)
-        "    #{rust_type(types, name)}(::std::rc::Rc<#{node}>, ::std::rc::Rc<#{node}>),"
+        "    #{rust_type(types, name)}(::std::sync::Arc<#{node}>, ::std::sync::Arc<#{node}>),"
       end)
 
     arms = Enum.map_join(scc, "\n", &eq_frame_arm(book, &1, scc, types, variants, frame))
@@ -2097,7 +2085,7 @@ defmodule Muro.Emit.Rust do
 
     enum_vars =
       Enum.map_join(scc, "\n", fn name ->
-        "    #{rust_type(types, name)}(::std::rc::Rc<#{node_of(types, name)}>),"
+        "    #{rust_type(types, name)}(::std::sync::Arc<#{node_of(types, name)}>),"
       end)
 
     arms =
@@ -2110,7 +2098,7 @@ defmodule Muro.Emit.Rust do
     leave =
       Enum.map_join(scc, "\n", fn name ->
         type = rust_type(types, name)
-        "    #{frame}::#{type}(n) => ::std::rc::Rc::as_ptr(n) as *const (),"
+        "    #{frame}::#{type}(n) => ::std::sync::Arc::as_ptr(n) as *const (),"
       end)
 
     impls = Enum.map_join(scc, "\n\n", &fmt_impl(&1, types, frame, fun))
@@ -2236,7 +2224,7 @@ defmodule Muro.Emit.Rust do
 
     """
     #{frame}::#{type}(n) => {
-        let p = ::std::rc::Rc::as_ptr(&n) as *const ();
+        let p = ::std::sync::Arc::as_ptr(&n) as *const ();
         if path.contains(&p) {
             #{keep}(out, &mut stopped, "...");
             continue;
@@ -2489,7 +2477,7 @@ defmodule Muro.Emit.Rust do
     """
     #[derive(::std::clone::Clone)]
     pub struct #{erased}(
-        ::std::rc::Rc<dyn ::std::any::Any>,
+        ::std::sync::Arc<dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync>,
         fn(&(dyn ::std::any::Any), &(dyn ::std::any::Any)) -> bool,
         fn(&(dyn ::std::any::Any), &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result,
     );
@@ -2544,21 +2532,21 @@ defmodule Muro.Emit.Rust do
         (#{e}.2)(#{e}.0.as_ref(), #{f})
     }
 
-    pub fn #{g("erase")}<T: ::std::cmp::PartialEq + ::std::fmt::Debug + 'static>(#{x}: T) -> #{erased} {
-        #{erased}(::std::rc::Rc::new(#{x}), #{g("erased_eq")}::<T>, #{g("erased_debug")}::<T>)
+    pub fn #{g("erase")}<T: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::marker::Send + ::std::marker::Sync + 'static>(#{x}: T) -> #{erased} {
+        #{erased}(::std::sync::Arc::new(#{x}), #{g("erased_eq")}::<T>, #{g("erased_debug")}::<T>)
     }
 
-    pub fn #{g("erase_opaque")}<T: 'static>(#{x}: T) -> #{erased} {
-        #{erased}(::std::rc::Rc::new(#{x}), #{g("erased_id")}::<T>, #{g("erased_hidden")})
+    pub fn #{g("erase_opaque")}<T: ::std::marker::Send + ::std::marker::Sync + 'static>(#{x}: T) -> #{erased} {
+        #{erased}(::std::sync::Arc::new(#{x}), #{g("erased_id")}::<T>, #{g("erased_hidden")})
     }
 
     fn #{g("try_reveal")}<T: 'static + ::std::clone::Clone>(#{e}: &#{erased}) -> ::std::option::Option<T> {
         #{e}.0.downcast_ref::<T>().cloned()
     }
 
-    pub fn #{g("reveal")}<T: 'static + ::std::clone::Clone>(#{e}: #{erased}) -> T {
-        match ::std::rc::Rc::downcast::<T>(#{e}.0) {
-            ::std::result::Result::Ok(#{rc}) => match ::std::rc::Rc::try_unwrap(#{rc}) {
+    pub fn #{g("reveal")}<T: ::std::marker::Send + ::std::marker::Sync + 'static + ::std::clone::Clone>(#{e}: #{erased}) -> T {
+        match ::std::sync::Arc::downcast::<T>(#{e}.0) {
+            ::std::result::Result::Ok(#{rc}) => match ::std::sync::Arc::try_unwrap(#{rc}) {
                 ::std::result::Result::Ok(#{v}) => #{v},
                 ::std::result::Result::Err(#{rc}) => (*#{rc}).clone(),
             },
@@ -2567,7 +2555,7 @@ defmodule Muro.Emit.Rust do
     }
 
     #[derive(::std::clone::Clone)]
-    pub struct #{nat}(::std::rc::Rc<#{node}>);
+    pub struct #{nat}(::std::sync::Arc<#{node}>);
     #[derive(::std::clone::Clone)]
     enum #{node} {
         #{zero},
@@ -2575,11 +2563,11 @@ defmodule Muro.Emit.Rust do
     }
 
     fn #{g("zero")}() -> #{nat} {
-        #{nat}(::std::rc::Rc::new(#{node}::#{zero}))
+        #{nat}(::std::sync::Arc::new(#{node}::#{zero}))
     }
 
     fn #{g("suc")}(#{n}: #{nat}) -> #{nat} {
-        #{nat}(::std::rc::Rc::new(#{node}::#{suc}(#{n})))
+        #{nat}(::std::sync::Arc::new(#{node}::#{suc}(#{n})))
     }
 
     pub fn #{g("from_u64")}(mut #{k}: ::std::primitive::u64) -> #{nat} {
@@ -2648,7 +2636,7 @@ defmodule Muro.Emit.Rust do
 
     impl ::std::ops::Drop for #{nat} {
         fn drop(&mut self) {
-            if ::std::rc::Rc::strong_count(&self.0) != 1 {
+            if ::std::sync::Arc::strong_count(&self.0) != 1 {
                 return;
             }
             if matches!(&*self.0, #{node}::#{zero}) {
@@ -2657,10 +2645,10 @@ defmodule Muro.Emit.Rust do
             let #{s} = #{g("zero")}();
             let mut #{n} = ::std::mem::replace(&mut self.0, #{s}.0.clone());
             loop {
-                if ::std::rc::Rc::strong_count(&#{n}) != 1 {
+                if ::std::sync::Arc::strong_count(&#{n}) != 1 {
                     return;
                 }
-                match ::std::rc::Rc::try_unwrap(#{n}) {
+                match ::std::sync::Arc::try_unwrap(#{n}) {
                     ::std::result::Result::Ok(#{node}::#{zero}) => return,
                     ::std::result::Result::Ok(#{node}::#{suc}(mut #{p})) => {
                         #{n} = ::std::mem::replace(&mut #{p}.0, #{s}.0.clone());
@@ -2723,7 +2711,7 @@ defmodule Muro.Emit.Rust do
         #{f}.write_str(")")
     }
 
-    pub fn #{g("pair")}<A: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + 'static, B: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + 'static>(
+    pub fn #{g("pair")}<A: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + ::std::marker::Send + ::std::marker::Sync + 'static, B: ::std::cmp::PartialEq + ::std::fmt::Debug + ::std::clone::Clone + ::std::marker::Send + ::std::marker::Sync + 'static>(
         #{g("a")}: A,
         #{g("b")}: B,
     ) -> #{pair} {
@@ -2754,7 +2742,7 @@ defmodule Muro.Emit.Rust do
     #[derive(::std::clone::Clone)]
     pub struct #{stream} {
         #{g("field_seed")}: #{erased},
-        #{g("field_step")}: ::std::rc::Rc<dyn ::std::ops::Fn(#{erased}) -> #{pair}>,
+        #{g("field_step")}: ::std::sync::Arc<dyn ::std::ops::Fn(#{erased}) -> #{pair} + ::std::marker::Send + ::std::marker::Sync>,
     }
     """
     |> String.trim()

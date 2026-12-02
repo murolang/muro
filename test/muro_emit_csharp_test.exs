@@ -839,13 +839,40 @@ defmodule Muro.EmitCSharpSuiteTest do
   end
 
   defp dotnet(args) do
-    System.cmd(@dotnet, args,
-      stderr_to_stdout: true,
-      env: [
-        {"DOTNET_CLI_TELEMETRY_OPTOUT", "1"},
-        {"DOTNET_NOLOGO", "1"},
-        {"DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1"}
-      ]
-    )
+    case find_dotnet() do
+      bin when is_binary(bin) ->
+        System.cmd(bin, args,
+          stderr_to_stdout: true,
+          env: [
+            {"DOTNET_CLI_TELEMETRY_OPTOUT", "1"},
+            {"DOTNET_NOLOGO", "1"},
+            {"DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1"}
+          ]
+        )
+
+      nil ->
+        flunk("dotnet is not available")
+    end
+  end
+
+  # Looked up at call time so Elixir 1.20 does not narrow a compile-time
+  # `@dotnet` nil or binary and warn in System.cmd/3 on either machine.
+  defp find_dotnet do
+    env = System.get_env("MURO_DOTNET")
+    home = Path.expand("~/.dotnet/dotnet")
+
+    cond do
+      is_binary(env) and env != "" and File.regular?(env) ->
+        env
+
+      is_binary(env) and env != "" ->
+        System.find_executable(env)
+
+      File.regular?(home) ->
+        home
+
+      true ->
+        System.find_executable("dotnet")
+    end
   end
 end

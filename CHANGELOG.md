@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.24.0
+
+**Breaking:** `--backend rust` holds boxed data, `Nat`, a pair, a stream, and an erased value in `Arc`, not `Rc`, so those types are `Send` and `Sync`. Regenerate every committed Rust module with `mix muro.gen`. Host code that named `::std::rc::Rc` on those types, or that called `muro__erase`, `muro__erase_opaque`, `muro__reveal`, or `muro__pair` with a type that is not `Send + Sync`, must update: the payload is `Arc`, a stream step is `Arc<dyn Fn(...) + Send + Sync>`, and those four functions require `Send + Sync`. An unboxed value may now sit in a pair, a stream, or an `Opt`; C and Zig still refuse those with `c:unboxed`. A 0.23.0 Rust image and a 0.24.0 Rust image are not a compatible pair. C and Zig are otherwise unchanged.
+
+Rust emits `Option` of an unboxed product as `Option` of the enum, and a pair of unboxed values as `muro__pair` of those values. `--backend rust-test` prints those constructor calls instead of skipping the equation.
+
+### Tests
+
+- `test/muro_emit_rust_arc_send_sync_test.exs`: the image uses `Arc`, not `Rc`, and has no `unsafe`. Unboxed `Option` and pairs compile under `-F unsafe_code -D warnings`. A host program checks `Send + Sync` for data types, slices, strings, options, pairs, streams, and closures, that `W` and `Option<W>` stay `Copy` while a view type is `Clone`, that values cross `std::thread::spawn`, and that a 1,000,000-deep `Nat` drops on another thread. The `rust-test` suite of that book passes three equations with no skips.
+- `test/muro_unboxed_test.exs`, `test/muro_word_match_test.exs`, `test/muro_emit_rust_test_suite_test.exs`: Rust emits a pair, a stream, and `Opt` of unboxed data; C and Zig still refuse those with `c:unboxed`. Word matches still allocate nothing. `wrapped-ok` and `pair-flag-ok` are tests, not skips.
+- `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.rs`: the new Rust image.
+- `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.24.0.
+- Optional Makeup and elixir_make calls go through `apply/3` after `Code.ensure_loaded?/1`, so a host that compiles `muro` without those deps is warning-free. CI runs `mix test --warnings-as-errors`, which treats warnings while loading the test files as errors.
+
+### Manual
+
+- Emit (Rust): `Arc`, `Send + Sync`, and unboxed `Option` and pairs.
+- Rust tests: an unboxed value in a pair or an `Opt` is a constructor call, not a skip.
+- Data and Machine: C and Zig still refuse those cases; neither word match builds an `Arc`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.0"}`.
+- Version 0.24.0.
+
 ## 0.23.2
 
 Printing a temporal counterexample no longer crashes when the path closes the key set, drops a member key, or resolves a once step. `Muro.Family.Graph.step_name/4` names `{:close_keys}`, `{:drop_key, key}`, and `{:resolve_once, name}` in the same style as the other family steps, and an unknown tag prints rather than raising.
@@ -13,7 +38,6 @@ Printing a temporal counterexample no longer crashes when the path closes the ke
 
 - `muro_visor` depends on `{:muro, "~> 0.23.2"}`.
 - Version 0.23.2.
-
 
 ## 0.23.1
 

@@ -93,19 +93,28 @@ defmodule Muro.UnboxedTest do
     assert run!(dir, "kind") == "OK\n"
   end
 
-  test "a pair of unboxed data, and a stream of it, are c:unboxed" do
+  test "C and Zig refuse a pair or stream of unboxed data; Rust emits them" do
     dir = tmp("pair")
     path = Path.join(dir, "pair.muro")
     File.write!(path, pair_book())
     assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(path)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    source = File.read!(rs)
+    refute source =~ "unsafe"
+    refute source =~ "::std::rc::Rc"
+    assert source =~ "pub fn both(n: u64) -> muro__Pair"
+    assert rustc_lib!(dir, "pair") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(path)
 
     stream = Path.join(dir, "stream.muro")
     File.write!(stream, stream_book())
     assert Muro.check_file(stream) == :ok
     assert {:error, "c:unboxed"} = Muro.emit_c(stream, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(stream)
+    assert {:ok, [srs]} = Muro.emit_rust(stream)
+    ssrc = File.read!(srs)
+    refute ssrc =~ "unsafe"
+    refute ssrc =~ "::std::rc::Rc"
+    assert rustc_lib!(dir, "stream") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(stream)
   end
 
@@ -148,8 +157,8 @@ defmodule Muro.UnboxedTest do
 
     refute source =~ "unsafe"
     scan = rust_fn(source, "scan")
-    refute scan =~ "Rc::new"
-    assert source =~ "Rc::new(muro__node_Cell::cell"
+    refute scan =~ "Arc::new"
+    assert source =~ "Arc::new(muro__node_Cell::cell"
     assert rustc_lib!(dir, "unboxed") == :ok
 
     File.write!(
@@ -329,13 +338,19 @@ defmodule Muro.UnboxedTest do
     end
   end
 
-  test "C, Rust, and Zig refuse Opt of unboxed data" do
+  test "C and Zig refuse Opt of unboxed data; Rust emits Option by value" do
     dir = tmp("optw")
     path = Path.join(dir, "optw.muro")
     File.write!(path, opt_unboxed_run())
     assert Muro.check_file(path) == :ok
     assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
-    assert {:error, "c:unboxed"} = Muro.emit_rust(path)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    source = File.read!(rs)
+    refute source =~ "unsafe"
+    refute source =~ "::std::rc::Rc"
+    assert source =~ "pub fn o() -> ::std::option::Option<W>"
+    assert source =~ "::std::option::Option::<W>::None"
+    assert rustc_lib!(dir, "optw") == :ok
     assert {:error, "c:unboxed"} = Muro.emit_zig(path)
   end
 
@@ -358,8 +373,8 @@ defmodule Muro.UnboxedTest do
     rust = File.read!(rs)
     rgo = body(rust, "fn go(", "fn stop(")
     rstop = body(rust, "fn stop(", "pub fn code(")
-    refute rgo =~ "Rc::new"
-    refute rstop =~ "Rc::new"
+    refute rgo =~ "Arc::new"
+    refute rstop =~ "Arc::new"
     assert rustc_lib!(dir, "flag") == :ok
 
     if @zig do

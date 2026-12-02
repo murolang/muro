@@ -557,9 +557,6 @@ defmodule Muro.EmitCSessionTest do
 
       [have | _] ->
         {:diff, {:init, 0, step, expected, at, done}, have}
-
-      [] ->
-        :count
     end
   end
 
@@ -570,9 +567,6 @@ defmodule Muro.EmitCSessionTest do
 
       [have | _] ->
         {:diff, {:step, status, step, expected, at, done}, have}
-
-      [] ->
-        :count
     end
   end
 
@@ -956,7 +950,7 @@ defmodule Muro.EmitCSessionTest do
   defp field!(bin) do
     {len_s, bin} = line!(bin)
     len = String.to_integer(len_s)
-    <<field::binary-size(len), "\n", rest::binary>> = bin
+    <<field::binary-size(^len), "\n", rest::binary>> = bin
     {field, rest}
   end
 
