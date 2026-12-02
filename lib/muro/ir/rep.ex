@@ -25,12 +25,13 @@ defmodule Muro.IR.Rep do
 
     * `value_lay?/2` — a pair half, a stream seed, or a stream capture
       of this layout is `c:unboxed`. The C emitter checks it where it
-      emits the pair or the stream. Rust and Zig still make their own
-      pair and stream checks.
+      emits the pair or the stream. Zig still makes its own pair and
+      stream checks. Rust emits those values.
     * `refuse_unboxed_opt/2` — any `Opt` of declared `unboxed data`,
       enum or not, in a run's layouts, body, or a data field, is
-      `c:unboxed`. C, Rust, and Zig all refuse through it
-      (`Muro.Emit.refuse_unboxed_opt/2` is this function).
+      `c:unboxed`. C and Zig refuse through it
+      (`Muro.Emit.refuse_unboxed_opt/2` is this function). Rust does
+      not call it.
     * `value_opt_payload?/2` — whether the C option typedef of a payload
       is a by-value struct. C reads it when it prints option typedefs;
       it refuses nothing.
@@ -228,7 +229,7 @@ defmodule Muro.IR.Rep do
   @doc """
   `{:error, "c:unboxed"}` when a run or a data field carries `Opt` of
   unboxed data. The option struct is emitted before the data structs,
-  so C, Rust, and Zig refuse it. Elixir and JavaScript do not call this.
+  so C and Zig refuse it. Rust, Elixir, and JavaScript do not call this.
   """
   def refuse_unboxed_opt(book, funs) when is_list(book) and is_list(funs) do
     if unboxed_opt_image?(book, funs), do: {:error, "c:unboxed"}, else: :ok

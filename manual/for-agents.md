@@ -423,7 +423,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 
 - `elixir` — Elixir module; the default. Module name from the file stem, or the name `Muro.emit_file/2` is given.
 - `c` — `<name>.h` and `<name>.c`. A `Nat` run may also be a NIF when the Mix task runs inside the loaded Mix project. `--prefix TEXT` prepends a C identifier (including the separator, as in `admit_`) to every run the host calls and to that book's session entry points. Other backends refuse `--prefix`.
-- `rust` — `<name>.rs`. The same image as C, translated by `rustc`. Refuses a term the C backend refuses.
+- `rust` — `<name>.rs`. The same image as C, translated by `rustc`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 - `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
@@ -467,7 +467,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 ## C, Rust, Zig, and assembly refusals
 
-The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. `F32`, `Tensor`, `addt`, and `packI` are refused as `c:machine`. Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Rust, Zig, and Cortex-M backends print that same image and refuse a term the C backend refuses.
+The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. `F32`, `Tensor`, `addt`, and `packI` are refused as `c:machine`. Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Zig and Cortex-M backends print that same image and refuse a term the C backend refuses. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
 A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. See [Host representations](https://muro-lang.dev/docs/repr).
 

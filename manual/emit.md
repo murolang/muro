@@ -13,7 +13,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `otp` | a GenServer per conforming process | runs the `may fail` arm when the peer dies |
 | `fsm` | machines, family dispatchers, choreography monitors, on stdout | `may fail` is `down` |
 | `c` | `<name>.h` and `<name>.c`; a `Nat` run is also a NIF | refuses `may fail` with `c:mayfail` |
-| `rust` | `<name>.rs` | same image as C, and the same refusals |
+| `rust` | `<name>.rs` | same image as C, except unboxed `Opt`, pairs, and stream seeds or captures |
 | `zig` | `<name>.zig` | same image as C, and the same refusals |
 | `asm` | `<name>.s`, Cortex-M0, `Nat` runs | the `Nat` fragment; `c:mayfail` |
 | `js` | `<name>.mjs`, `<name>.d.ts`, `<name>.d.mts` | a cross is `create(host)`; `c:mayfail` |
