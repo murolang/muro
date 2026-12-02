@@ -35,6 +35,9 @@ import Muro.Soundness
 import Muro.Productive
 import Muro.IR
 import Muro.IR.Soundness
+import Muro.IR.Soundness.Run
+import Muro.IR.Soundness.Match
+import Muro.IR.Soundness.Preserve
 import Muro.Session
 import Muro.Prefix
 import Muro.Rec

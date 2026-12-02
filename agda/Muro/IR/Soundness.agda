@@ -1,5 +1,5 @@
 ------------------------------------------------------------------------
--- Slice 1 of elaboration soundness for the closed-run image.
+-- Elaboration soundness for the closed-run image.
 --
 -- The fragment, in English. A `Core` term is built from:
 --   ze, su, one (unit), pair, letp,
@@ -17,7 +17,8 @@
 -- environment, and `sev` returns a value. This file does not replay ⊢
 -- and does not import `Muro.Soundness`.
 --
--- `ValRel` is propositional equality on one shared `Val`.
+-- `ValRel` is `vrEq` (one shared value) or `vrDrop` (erased constructor
+-- payloads forgotten). `Muro.IR.Soundness.Run` uses both.
 --
 -- `toIR-preserves` is the success direction. If `sev` returns v and
 -- elaboration returns the IR term ir, then `ev` returns v. An extra
@@ -36,26 +37,38 @@
 --   `zipLive-drop`, `zipLive-same`, `same-arm`.
 --   `erased-arg-irr` lifts the erased-application equation to
 --   `elaborate` when the body is `Core` (`coreFuel`).
+--   A live `SameLive` slot may carry two size proofs. `zipLive` does
+--   not read the proof.
 --
--- Calls. `ev` implements `Call`: arguments are evaluated, then one fuel
--- is spent, then the body runs in the parameter environment only.
--- Lookup is last-wins. `Fun` has no generated bit; this slice does not
--- evaluate streams or the step table, so a generated step is not a
--- call target here. `ev-call` is that one step. A source `def` is not
--- a subterm of `Core`, so `toIR-preserves` does not quantify over a
--- signature of calls. Nullary `ctor` does not insert a `Call`.
+-- Calls inside `Core`. `ev` implements `Call`: arguments are evaluated,
+-- then one fuel is spent, then the body runs in the parameter
+-- environment only. Lookup is last-wins. `ev-call` is that one step.
+-- A source `def` is not a subterm of `Core`. Nullary `ctor` does not
+-- insert a `Call`. `toIR-preserves` passes the empty program.
 --
--- Out of this slice, by constructor. Source: typ, pi (as a term, not a
--- telescope the elaborator walks), a lam that is not the function of a
--- Core let, nat, unit, empty, dty, mData, mEmp, idt, rfl, rwt, def,
+-- The larger fragment is `FTm` in `Muro.IR.Soundness.Run`.
+-- `Muro.IR.Soundness.Preserve` proves `toIR-runs` for it: constructor
+-- fields (live and erased), `mData` whose motive is `var zero` with
+-- one tower arm per constructor, and a `def` of a `run` whose body is
+-- in the fragment. `dropTo` drops leading parameters before the field
+-- telescope. Erased fields are omitted from the value. A `spec` or
+-- `evidence` definition does not elaborate to `Call`
+-- (`finishDef-not-run`). The pure fragment above stays
+-- `toIR-preserves`.
+--
+-- Out of both fragments, by constructor. Source: typ, pi (as a term,
+-- not a telescope the elaborator walks), a lam that is not the
+-- function of a let the pure fragment elaborates and not a tower arm
+-- of an `mData` match, nat, unit, empty, dty, mEmp, idt, rfl, rwt,
 -- ann, prod, nu, unf, ucons, i64, f32ty, tensor, addi, muli, addt,
--- toi64, packi. Word formers that are not computations: wty, wbool,
--- wopt, woptk, wlink (`stepW` returns nothing). IR: Uncons, Abort, and
--- Stream evaluate to nothing. There is no Lam or Appv in this image.
--- Not here, and not claimed: closures and the closures flag, loops,
--- bfold, Share, Loop, ANF, Rep, session and protocol IR, backend
--- correctness, linear endpoint consumption, body or sha256 stability,
--- the checker soundness proof, meetings, and temporal proofs.
+-- toi64, packi. Word formers that are not
+-- computations: wty, wbool, wopt, woptk, wlink (`stepW` returns
+-- nothing). IR: Uncons, Abort, and Stream evaluate to nothing. There
+-- is no Lam or Appv in this image. Not here, and not claimed: closures
+-- and the closures flag, loops, bfold, Share, Loop, ANF, Rep, session
+-- and protocol IR, backend correctness, linear endpoint consumption,
+-- body or sha256 stability, the checker soundness proof, meetings, and
+-- temporal proofs.
 --
 -- Binder names. `fresh` is `ixName` of the context length, the decimal
 -- digits from `charsInBase 10`. That rendering is injective, so two
@@ -210,32 +223,34 @@ zipLive-drop : ∀ {n ℓ} (rec : Child) (σ : Sig) (A : Tm ℓ) (B : Tm (suc �
   ≡ zipLive {n} rec σ B as k
 zipLive-drop _ _ _ _ _ _ _ _ _ = refl
 
--- Live slots are the same term. Erased slots may differ, including in
--- the size proof they carry.
+-- A live slot is the same term in the same context. Its size proof may
+-- differ: two outer spines that share that term still have different
+-- bounds. An erased slot may differ in the term, the proof, and the
+-- context.
 data SameLive {b : ℕ} : ∀ {ℓ} → Tm ℓ → List (SArg b) → List (SArg b) → Set where
   sl[] : ∀ {ℓ} {ty : Tm ℓ} → SameLive ty [] []
   slDrop : ∀ {ℓ} {A : Tm ℓ} {B : Tm (suc ℓ)} {t₁ t₂ : Tm ℓ} {sp₁ sp₂} {c₁ c₂}
              {as bs : List (SArg b)} →
            SameLive B as bs →
            SameLive (pi erased A B) (sarg t₁ sp₁ c₁ ∷ as) (sarg t₂ sp₂ c₂ ∷ bs)
-  slAff : ∀ {ℓ} {A : Tm ℓ} {B : Tm (suc ℓ)} {t : Tm ℓ} {sp} {c}
+  slAff : ∀ {ℓ} {A : Tm ℓ} {B : Tm (suc ℓ)} {t : Tm ℓ} {sp₁ sp₂} {c}
             {as bs : List (SArg b)} →
           SameLive B as bs →
-          SameLive (pi affine A B) (sarg t sp c ∷ as) (sarg t sp c ∷ bs)
-  slReuse : ∀ {ℓ} {A : Tm ℓ} {B : Tm (suc ℓ)} {t : Tm ℓ} {sp} {c}
+          SameLive (pi affine A B) (sarg t sp₁ c ∷ as) (sarg t sp₂ c ∷ bs)
+  slReuse : ∀ {ℓ} {A : Tm ℓ} {B : Tm (suc ℓ)} {t : Tm ℓ} {sp₁ sp₂} {c}
               {as bs : List (SArg b)} →
             SameLive B as bs →
-            SameLive (pi reuse A B) (sarg t sp c ∷ as) (sarg t sp c ∷ bs)
+            SameLive (pi reuse A B) (sarg t sp₁ c ∷ as) (sarg t sp₂ c ∷ bs)
 
 zipLive-same : ∀ {b ℓ} {ty : Tm ℓ} {as bs : List (SArg b)} (rec : Child) σ k →
   SameLive ty as bs →
   zipLive rec σ ty as k ≡ zipLive rec σ ty bs k
 zipLive-same rec σ k sl[] = refl
 zipLive-same rec σ k (slDrop p) = zipLive-same rec σ k p
-zipLive-same rec σ k (slAff {t = t} {sp = sp} {c = c} p) with rec t c k
+zipLive-same rec σ k (slAff {t = t} {c = c} p) with rec t c k
 ... | fail _ = refl
 ... | ok (mkE _ _ _ , k₁) rewrite zipLive-same rec σ k₁ p = refl
-zipLive-same rec σ k (slReuse {t = t} {sp = sp} {c = c} p) with rec t c k
+zipLive-same rec σ k (slReuse {t = t} {c = c} p) with rec t c k
 ... | fail _ = refl
 ... | ok (mkE _ _ _ , k₁) rewrite zipLive-same rec σ k₁ p = refl
 
@@ -343,8 +358,26 @@ data Val : Set where
   conV    : String → String → List Val → Val
   erasedV : Val
 
-ValRel : Val → Val → Set
-ValRel = _≡_
+-- `vrEq` is one shared value. `vrDrop` forgets erased constructor
+-- payloads: the preimage may still list `erasedV` where the elaborated
+-- `Con` does not. Both evaluators store only the live fields, so a
+-- preserved constructor value is `vrEq`. `vrDrop` is the correspondence
+-- for a payload-carrying preimage.
+data Drops : List Val → List Val → Set where
+  dr[]   : Drops [] []
+  drLive : (v : Val) (ps ls : List Val) → Drops ps ls → Drops (v ∷ ps) (v ∷ ls)
+  drGone : (ps ls : List Val) → Drops ps ls → Drops (erasedV ∷ ps) ls
+
+data ValRel : Val → Val → Set where
+  vrEq   : ∀ {v} → ValRel v v
+  vrDrop : (d c : String) (ps ls : List Val) → Drops ps ls →
+           ValRel (conV d c ps) (conV d c ls)
+
+valRel-refl : ∀ v → ValRel v v
+valRel-refl _ = vrEq
+
+≡→valRel : ∀ {v w} → v ≡ w → ValRel v w
+≡→valRel refl = vrEq
 
 Env : Set
 Env = List (String × Val)
@@ -1340,336 +1373,339 @@ image-wrd wnone [] (_ ∷ _) _ _ eq = ⊥-elim (fail≢ok eq)
 image-wrd wlink _ _ _ _ eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
--- Elaboration preserves values on the core fragment. The program is
--- empty: a core term does not call. Fuel on `ev` is not spent.
+-- Elaboration preserves values on the core fragment. `prog` is the
+-- program `ev` consults on `Call`. A core term does not call, so
+-- `toIR-preserves` passes `[]`. Fuel on `ev` is not spent.
 -- `toIR-preserves` is this theorem at `elaborate`, whose fuel is `size`.
 ------------------------------------------------------------------------
 
 mutual
   pres : ∀ {n} (σ : Sig) (vs : Vec Val n) (ctx : ICtx) (env : Env)
+         (prog : List Fun)
          (t : Core n) (fuel k efuel : ℕ) (v : Val) (ir : Term) →
     size ⌈ t ⌉ ≤ fuel →
     Rel vs ctx env →
     sev σ vs t ≡ just v →
     termOf (elab fuel σ k ctx ⌈ t ⌉) ≡ ok ir →
-    ev efuel [] env ir ≡ just v
-  pres σ vs ctx env t zero k efuel v ir le _ _ _ = ⊥-elim (no0 t le)
+    ev efuel prog env ir ≡ just v
+  pres σ vs ctx env prog t zero k efuel v ir le _ _ _ = ⊥-elim (no0 t le)
 
-  pres σ vs ctx env cZe (suc _) k efuel v ir _ _ eqv eqt
+  pres σ vs ctx env prog cZe (suc _) k efuel v ir _ _ eqv eqt
     rewrite sym (ok-inj eqt) | sym (just-inj eqv) = refl
-  pres σ vs ctx env cOne (suc _) k efuel v ir _ _ eqv eqt
+  pres σ vs ctx env prog cOne (suc _) k efuel v ir _ _ eqv eqt
     rewrite sym (ok-inj eqt) | sym (just-inj eqv) = refl
 
-  pres σ vs ctx env (cVar i) (suc _) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cVar i) (suc _) k efuel v ir _ rel eqv eqt
       with lookupIx ctx (toℕ i) in eqL
   ... | fail _ = ⊥-elim (fail≢ok eqt)
   ... | ok gone = ⊥-elim (fail≢ok eqt)
   ... | ok (live x lay) rewrite sym (ok-inj eqt) | sym (just-inj eqv) =
       rel-var rel i eqL
 
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       with sev σ vs t in eqS
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (natV n) with elab fuel σ k ctx ⌈ t ⌉ in eqE
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (natV n) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (natV n) | ok (mkE tm _ _ , _)
       rewrite sym (ok-inj eqt) | sym (just-inj eqv) =
-      ev-su efuel [] env tm n
-        (pres σ vs ctx env t fuel k efuel (natV n) tm (≤-pred le) rel eqS (tmOf eqE))
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+      ev-su efuel prog env tm n
+        (pres σ vs ctx env prog t fuel k efuel (natV n) tm (≤-pred le) rel eqS (tmOf eqE))
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just ttV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (wordV _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (boolV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (someV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just noneV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just (conV _ _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cSu t) (suc fuel) k efuel v ir le rel eqv eqt
       | just erasedV = ⊥-elim (nothing≢just eqv)
 
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       with sev σ vs a in eqA
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va with sev σ vs b in eqB
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | just vb with elab fuel σ k ctx ⌈ a ⌉ in eqEA
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | just vb | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | just vb | ok (mkE ta _ _ , k1)
       with elab fuel σ k1 ctx ⌈ b ⌉ in eqEB
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | just vb | ok (mkE ta _ _ , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cPair a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | just vb | ok (mkE ta _ _ , k1) | ok (mkE tb _ _ , _)
       rewrite sym (ok-inj eqt) | sym (just-inj eqv) =
-      ev-pair efuel [] env ta tb va vb
-        (pres σ vs ctx env a fuel k efuel va ta (sumL (≤-pred le)) rel eqA (tmOf eqEA))
-        (pres σ vs ctx env b fuel k1 efuel vb tb (sumR (≤-pred le)) rel eqB (tmOf eqEB))
+      ev-pair efuel prog env ta tb va vb
+        (pres σ vs ctx env prog a fuel k efuel va ta (sumL (≤-pred le)) rel eqA (tmOf eqEA))
+        (pres σ vs ctx env prog b fuel k1 efuel vb tb (sumR (≤-pred le)) rel eqB (tmOf eqEB))
 
-  pres σ vs ctx env (cLet erased a b) (suc fuel) k efuel v ir le rel eqv eqt =
-    pres σ (erasedV V.∷ vs) (gone ∷ ctx) env b fuel k efuel v ir
+  pres σ vs ctx env prog (cLet erased a b) (suc fuel) k efuel v ir le rel eqv eqt =
+    pres σ (erasedV V.∷ vs) (gone ∷ ctx) env prog b fuel k efuel v ir
       (let-body (≤-pred le)) (rGone rel) eqv eqt
 
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       with sev σ vs a in eqA
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va with elab fuel σ k ctx ⌈ a ⌉ in eqEA
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1)
       with elab fuel σ k1 (live (fresh ctx) natL ∷ ctx) ⌈ b ⌉ in eqEB
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet affine a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1) | ok (mkE btm _ _ , _)
       rewrite sym (ok-inj eqt) =
-      ev-let-nat efuel [] env (fresh ctx) affineG atm btm va v
-        (pres σ vs ctx env a fuel k efuel va atm (let-arg (≤-pred le)) rel eqA (tmOf eqEA))
+      ev-let-nat efuel prog env (fresh ctx) affineG atm btm va v
+        (pres σ vs ctx env prog a fuel k efuel va atm (let-arg (≤-pred le)) rel eqA (tmOf eqEA))
         (pres σ (va V.∷ vs) (live (fresh ctx) natL ∷ ctx) ((fresh ctx , va) ∷ env)
-           b fuel k1 efuel v btm (let-body (≤-pred le)) (rLive rel) eqv (tmOf eqEB))
+           prog b fuel k1 efuel v btm (let-body (≤-pred le)) (rLive rel) eqv (tmOf eqEB))
 
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       with sev σ vs a in eqA
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va with elab fuel σ k ctx ⌈ a ⌉ in eqEA
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1)
       with elab fuel σ k1 (live (fresh ctx) natL ∷ ctx) ⌈ b ⌉ in eqEB
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLet reuse a b) (suc fuel) k efuel v ir le rel eqv eqt
       | just va | ok (mkE atm _ _ , k1) | ok (mkE btm _ _ , _)
       rewrite sym (ok-inj eqt) =
-      ev-let-nat efuel [] env (fresh ctx) reuseG atm btm va v
-        (pres σ vs ctx env a fuel k efuel va atm (let-arg (≤-pred le)) rel eqA (tmOf eqEA))
+      ev-let-nat efuel prog env (fresh ctx) reuseG atm btm va v
+        (pres σ vs ctx env prog a fuel k efuel va atm (let-arg (≤-pred le)) rel eqA (tmOf eqEA))
         (pres σ (va V.∷ vs) (live (fresh ctx) natL ∷ ctx) ((fresh ctx , va) ∷ env)
-           b fuel k1 efuel v btm (let-body (≤-pred le)) (rLive rel) eqv (tmOf eqEB))
+           prog b fuel k1 efuel v btm (let-body (≤-pred le)) (rLive rel) eqv (tmOf eqEB))
 
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       with sev σ vs e in eqE
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (natV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just ttV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (wordV _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (boolV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (someV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just noneV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (conV _ _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just erasedV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV va vb) with elab fuel σ k ctx ⌈ e ⌉ in eqEA
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV va vb) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV va vb) | ok (mkE etm elay _ , k1)
       with elab fuel σ k1
              (live (fresh (live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx))
                    (proj₂ (pairHalves elay))
               ∷ live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx)
              ⌈ b ⌉ in eqEB
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV va vb) | ok (mkE etm elay _ , k1) | fail _ =
       ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cLetp e b) (suc fuel) k efuel v ir le rel eqv eqt
       | just (pairV va vb) | ok (mkE etm elay _ , k1) | ok (mkE btm _ _ , _)
       rewrite sym (ok-inj eqt) =
-      ev-letp efuel [] env (fresh ctx)
+      ev-letp efuel prog env (fresh ctx)
         (fresh (live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx))
         etm btm va vb v
-        (pres σ vs ctx env e fuel k efuel (pairV va vb) etm (sumL (≤-pred le)) rel eqE (tmOf eqEA))
+        (pres σ vs ctx env prog e fuel k efuel (pairV va vb) etm (sumL (≤-pred le)) rel eqE (tmOf eqEA))
         (pres σ (vb V.∷ va V.∷ vs)
            (live (fresh (live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx))
                  (proj₂ (pairHalves elay))
             ∷ live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx)
            ((fresh (live (fresh ctx) (proj₁ (pairHalves elay)) ∷ ctx) , vb)
              ∷ (fresh ctx , va) ∷ env)
-           b fuel k1 efuel v btm (sumR (≤-pred le))
+           prog b fuel k1 efuel v btm (sumR (≤-pred le))
            (rLive (rLive rel)) eqv (tmOf eqEB))
 
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       with elab fuel σ k ctx ⌈ e ⌉ in eqEe
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) with elab fuel σ k1 ctx ⌈ z ⌉ in eqEz
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2)
       with elab fuel σ k2 (live (fresh ctx) natL ∷ ctx) ⌈ s ⌉ in eqEs
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | fail _ =
       ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       rewrite sym (ok-inj eqt)
       with sev σ vs e in eqS
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (natV zero) =
-      ev-zero efuel [] env etm ztm stm (fresh ctx) v
-        (pres σ vs ctx env e fuel k efuel (natV 0) etm
+      ev-zero efuel prog env etm ztm stm (fresh ctx) v
+        (pres σ vs ctx env prog e fuel k efuel (natV 0) etm
            (e4 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ z ⌉} {d = size ⌈ s ⌉} (≤-pred le))
            rel eqS (tmOf eqEe))
-        (pres σ vs ctx env z fuel k1 efuel v ztm
+        (pres σ vs ctx env prog z fuel k1 efuel v ztm
            (z4 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ z ⌉} {d = size ⌈ s ⌉} (≤-pred le))
            rel eqv (tmOf eqEz))
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (natV (suc n)) =
-      ev-suc efuel [] env etm ztm stm (fresh ctx) n v
-        (pres σ vs ctx env e fuel k efuel (natV (suc n)) etm
+      ev-suc efuel prog env etm ztm stm (fresh ctx) n v
+        (pres σ vs ctx env prog e fuel k efuel (natV (suc n)) etm
            (e4 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ z ⌉} {d = size ⌈ s ⌉} (≤-pred le))
            rel eqS (tmOf eqEe))
         (pres σ (natV n V.∷ vs) (live (fresh ctx) natL ∷ ctx)
-           ((fresh ctx , natV n) ∷ env) s fuel k2 efuel v stm
+           ((fresh ctx , natV n) ∷ env) prog s fuel k2 efuel v stm
            (s4 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ z ⌉} {d = size ⌈ s ⌉} (≤-pred le))
            (rLive rel) eqv (tmOf eqEs))
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just ttV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (wordV _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (boolV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (someV _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just noneV = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (pairV _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just (conV _ _ _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cNatM e z s) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm elay _ , k1) | ok (mkE ztm _ _ , k2) | ok (mkE stm _ _ , _)
       | just erasedV = ⊥-elim (nothing≢just eqv)
 
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       with elab fuel σ k ctx ⌈ e ⌉ in eqEe
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm _ _ , k1) with elab fuel σ k1 ctx ⌈ u ⌉ in eqEu
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm _ _ , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm _ _ , k1) | ok (mkE utm _ _ , _)
       rewrite sym (ok-inj eqt) with sev σ vs e in eqS
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm _ _ , k1) | ok (mkE utm _ _ , _) | nothing =
       ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cUnitM e u) (suc fuel) k efuel v ir le rel eqv eqt
       | ok (mkE etm _ _ , k1) | ok (mkE utm _ _ , _) | just val =
-      ev-let-unit efuel [] env (fresh ctx) affineG etm utm val v
-        (pres σ vs ctx env e fuel k efuel val etm
+      ev-let-unit efuel prog env (fresh ctx) affineG etm utm val v
+        (pres σ vs ctx env prog e fuel k efuel val etm
            (a3 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ u ⌉} (≤-pred le)) rel eqS (tmOf eqEe))
-        (pres σ vs ctx ((fresh ctx , val) ∷ env) u fuel k1 efuel v utm
+        (pres σ vs ctx ((fresh ctx , val) ∷ env) prog u fuel k1 efuel v utm
            (c3 {a = size ⌈ e ⌉} {b = 1} {c = size ⌈ u ⌉} (≤-pred le))
            (rSkip (fresh-out ctx) rel) eqv (tmOf eqEu))
 
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       with finishCtor noChild σ di ci ([] {A = SArg 1}) 0 in eqF
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | fail _ = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Con d c []) _ _ , _)
       rewrite sym (ok-inj (trans (sym (tmOf eqF))
              (trans (sym (ctor-terms {n = 1}
                 (λ u c' k' → elab fuel σ k' c' u) noChild σ di ci k 0)) eqt)))
         | sym (just-inj eqv) = refl
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Con _ _ (_ ∷ _)) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Var _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Let _ _ _ _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Call _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Match _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE Ze _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Su _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE Tt _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Pair _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Letp _ _ _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Uncons _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE Abort _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Stream _ _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
+  pres σ vs ctx env prog (cCtor di ci) (suc fuel) k efuel v ir _ rel eqv eqt
       | ok (mkE (Wrd _ _ _) _ _ , _) = ⊥-elim (nothing≢just eqv)
 
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       with sevAll σ vs ts in eqS
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | nothing = ⊥-elim (nothing≢just eqv)
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws
       with wordArgs (λ u c' k' → elab fuel σ k' c' u) ctx (coresTm ts) k in eqW
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws | ok (tms , lays , ss , k1) with wordImage op tms lays in eqI
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws | ok (tms , lays , ss , k1) | fail _ = ⊥-elim (fail≢ok eqt)
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws | ok (tms , lays , ss , k1) | ok (tm , lay)
       with image-wrd op tms lays tm lay eqI
-  pres σ vs ctx env (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
+  pres σ vs ctx env prog (cWord op ts) (suc fuel) k efuel v ir le rel eqv eqt
       | just ws | ok (tms , lays , ss , k1) | ok (tm , lay) | w , eqtm
       rewrite eqtm | sym (ok-inj eqt) =
-      ev-wrd efuel [] env w op tms ws v
-        (presArgs σ vs ctx env ts fuel k efuel ws tms lays ss k1 (≤-pred le) rel eqS eqW)
+      ev-wrd efuel prog env w op tms ws v
+        (presArgs σ vs ctx env prog ts fuel k efuel ws tms lays ss k1 (≤-pred le) rel eqS eqW)
         eqv
 
   presArgs : ∀ {n} (σ : Sig) (vs : Vec Val n) (ctx : ICtx) (env : Env)
+             (prog : List Fun)
              (ts : List (Core n)) (fuel k efuel : ℕ) (ws : List Val)
              (tms : List Term) (lays : List Layout) (ss : List Fun) (k1 : ℕ) →
     sumSize (coresTm ts) ≤ fuel →
@@ -1677,33 +1713,33 @@ mutual
     sevAll σ vs ts ≡ just ws →
     wordArgs (λ u c k' → elab fuel σ k' c u) ctx (coresTm ts) k
       ≡ ok (tms , lays , ss , k1) →
-    evList efuel [] env tms ≡ just ws
-  presArgs σ vs ctx env [] fuel k efuel ws tms lays ss k1 _ rel eqS eqW
+    evList efuel prog env tms ≡ just ws
+  presArgs σ vs ctx env prog [] fuel k efuel ws tms lays ss k1 _ rel eqS eqW
     rewrite sym (,proj₁ (ok-inj eqW)) | sym (just-inj eqS) = refl
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       with sev σ vs t in eqT
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | nothing = ⊥-elim (nothing≢just eqS)
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v with sevAll σ vs ts in eqR
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | nothing = ⊥-elim (nothing≢just eqS)
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | just ws' with elab fuel σ k ctx ⌈ t ⌉ in eqE
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | just ws' | fail _ = ⊥-elim (fail≢ok eqW)
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | just ws' | ok (mkE tm _ _ , k')
       with wordArgs (λ u c k'' → elab fuel σ k'' c u) ctx (coresTm ts) k' in eqTail
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | just ws' | ok (mkE tm _ _ , k') | fail _ = ⊥-elim (fail≢ok eqW)
-  presArgs σ vs ctx env (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
+  presArgs σ vs ctx env prog (t ∷ ts) fuel k efuel ws tms lays ss k1 le rel eqS eqW
       | just v | just ws' | ok (mkE tm _ _ , k')
       | ok (tms' , lays' , ss' , k2)
       rewrite sym (,proj₁ (ok-inj eqW)) | sym (just-inj eqS) =
-      ev-list-cons efuel [] env tm tms' v ws'
-        (pres σ vs ctx env t fuel k efuel v tm (sumL le) rel eqT (tmOf eqE))
-        (presArgs σ vs ctx env ts fuel k' efuel ws' tms' lays' ss' k2
+      ev-list-cons efuel prog env tm tms' v ws'
+        (pres σ vs ctx env prog t fuel k efuel v tm (sumL le) rel eqT (tmOf eqE))
+        (presArgs σ vs ctx env prog ts fuel k' efuel ws' tms' lays' ss' k2
            (sumR le) rel eqR eqTail)
 
 toIR-preserves : ∀ {n} (σ : Sig) (vs : Vec Val n) (ctx : ICtx) (env : Env)
@@ -1713,7 +1749,7 @@ toIR-preserves : ∀ {n} (σ : Sig) (vs : Vec Val n) (ctx : ICtx) (env : Env)
   termOf (elaborate σ k ctx ⌈ t ⌉) ≡ ok ir →
   ev efuel [] env ir ≡ just v
 toIR-preserves σ vs ctx env t k efuel v ir rel eqv eqt =
-  pres σ vs ctx env t (size ⌈ t ⌉) k efuel v ir ≤-refl rel eqv eqt
+  pres σ vs ctx env [] t (size ⌈ t ⌉) k efuel v ir ≤-refl rel eqv eqt
 
 -- Closed terms are the empty environment.
 toIR-closed : ∀ (σ : Sig) (t : Core 0) (k efuel : ℕ) (v : Val) (ir : Term) →

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.2
+## 0.24.3
 
 A family's once step may have no hold: `released once`, with an optional `doc "…"`. It is one step for the family, open from the start, and it does not wait for `close_keys/1`. A per-key rule names it as it names a `for every key` step, `worker held until registry resolved, front resolved, released resolved`, and that wait is met once `released` has resolved. `opened released` and `resolved released` name it in a formula. `mix muro.check` prints `released: once, open from the start`, and the step owes no obligation. On the family graph it is one slot, not one instance per key. On a family marked `may revert` a resolved one reverts to open, and the revert is refused while an instance of any key that waits for it is open or resolved. `released once, never reverted` keeps it resolved.
 
@@ -8,15 +8,43 @@ The emitted dispatcher starts the step `:open` (`{:released, nil, :open}` in `on
 
 The family JSON outline gives the rule `"hold": "once"`, `"node": "once"`, and `"until": []`. Mermaid draws it as a stadium node with an edge to each rule that waits for it.
 
+A family whose once steps all have no hold does not attach a key set on the graph: there are no `closed` or `members` slots, and `member k` is the no-once reading.
+
 ### Tests
 
-- `test/muro_family_unheld_once_test.exs`: the book checks and `forall (k : key). always ((opened k worker) implies (resolved released))` holds; with `revert: :free` the same formula fails at `released reverts`; the step is one slot on the graph; a family whose only once step has no hold has no close or drop step; the JSON outline and Mermaid; `trace_run/3`; the dispatcher agrees with `Muro.Family.Step` on hold, `waiting_on`, resolve, and the revert guard; `never reverted`; a dispatcher with no `may revert` and no `until` compiles without warnings; and the refusals (no `may revert` for the trailer, a `while` or a held once step that names it, duplicate names, a constructor name, a missing comma before `held`).
+- `test/muro_family_unheld_once_test.exs`: the book checks and `forall (k : key). always ((opened k worker) implies (resolved released))` holds; with `revert: :free` the same formula fails at `released reverts`; the step is one slot on the graph; a family whose only once step has no hold has no close or drop step, no closed or members slots, and `member k` matches the no-once reading; the JSON outline and Mermaid; `trace_run/3`; the dispatcher agrees with `Muro.Family.Step` on hold, `waiting_on`, resolve, and the revert guard; `never reverted`; a dispatcher with no `may revert` and no `until` compiles without warnings; and the refusals (no `may revert` for the trailer, a `while` or a held once step that names it, duplicate names, a constructor name, a missing comma before `held`).
 - `test/muro_family_test.exs`, `test/muro_family_more_test.exs`: the rule list in the parse error names `<name> once`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.2.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.3.
 
 ### Manual
 
 - Temporal, State machines, Grammar, Emit, Go, Limits, and For agents: a once step with no hold.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.3"}`.
+- Version 0.24.3.
+
+## 0.24.2
+
+`Muro.IR.Soundness` preserves values for constructor fields, a data match whose motive is `var zero`, and a `run` that calls a `run` in that fragment.
+
+The pure fragment is unchanged. It is zero, successor, unit, pairs and `letp`, variables, a let at `Nat`, a word operation the step function runs, a `Nat` or `Unit` match whose motive is `var zero`, and a constructor with no fields. `toIR-preserves` is that statement.
+
+`toIR-runs` covers a constructor applied to live fields and erased fields, a `match` on declared data whose motive is `var zero` and whose arms are the towers the elaborator builds, and a `run` applied to live arguments and erased arguments whose body is again in the fragment. An erased field is omitted from the value and is bound by `Let x erasedL affineG Ze`. `dropTo` drops leading parameters before the field telescope. The callee body's elaboration is a hypothesis, and the fuel of the IR evaluator bounds the call depth. A call derivation has depth at least one. `finishDef-not-run` and `elab-def-not-run` say a `spec` or `evidence` definition does not elaborate to `Call`. `ctor-erased-irr` and `call-erased-irr` say an erased field or an erased argument does not change the elaborated term.
+
+The closed examples are `opt-pres` (an `Opt` with an erased field), `w-pres` (indexed data whose first field is erased), and `use-pres` (`use` calls `id` and drops an erased argument; the evaluator fuel is 2).
+
+A motive other than `var zero`, closures, streams, `uncons`, `Abort`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend stay outside the theorem. The Trusted Computing Base table on the proofs page names each stage.
+
+### Tests
+
+- `agda/Muro/IR/Soundness.agda`, `agda/Muro/IR/Soundness/Run.agda`, `agda/Muro/IR/Soundness/Match.agda`, and `agda/Muro/IR/Soundness/Preserve.agda` check under `--safe`. The modules have no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.2.
+
+### Manual
+
+- Proofs: the fragment, the theorems, and the Trusted Computing Base row for `elaborate` and `elabRuns`. The row keeps default `elixir` and `--node` among the AST emitters, and `rust_session` from 0.24.1.
 
 ### Package
 
