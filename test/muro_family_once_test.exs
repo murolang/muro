@@ -215,8 +215,14 @@ defmodule Muro.FamilyOnceTest do
     refute diagram =~ "(["
   end
 
-  test "go refuses a family that has a for every key step" do
-    assert Muro.emit_go("examples/keyed-publish.muro") == {:error, "go: unsupported family"}
+  test "go emits a family that has a for every key step" do
+    assert {:ok, [file]} = Muro.emit_go("examples/keyed-publish.muro")
+    src = File.read!(file)
+    File.rm!(file)
+    assert src =~ "func (s *Rollout) CloseKeys() ([]Released, error)"
+    assert src =~ "func (s *Rollout) ResolveOnce(id int) ([]Released, error)"
+    assert src =~ "func (s *Rollout) WaitingOnce(id int) (bool, []string, error)"
+    assert src =~ "func (s *Rollout) DropKey(key string) ([]Released, error)"
   end
 
   test "close, arrive, drop, and revert agree with Step", %{disp: disp} do

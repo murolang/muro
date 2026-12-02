@@ -115,7 +115,7 @@ lib/muro/emit/go.ex     one Go file for the session machines, the choreography m
 lib/muro/emit/go_pure.ex the run functions and data declarations in that file; a data type is a sealed interface; `Nat` is an arbitrary-precision integer
 lib/muro/emit/go_session.ex  one session as a Go struct, `New`, `Step`, `Expected`, and `Down` when the book marks a party
 lib/muro/emit/go_choreo.ex   one choreography monitor, and one per-key monitor for a family of a choreography
-lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`
+lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`, including `for every key` steps and once steps with no hold
 lib/muro/emit/family_outline.ex  the hold graph as JSON (`--backend family-json`, `kind: :family_json`) and as Mermaid (`--backend mermaid`, `kind: :mermaid`); a rule ends with `"doc"` when the constructor or the once step carries one, and Mermaid draws `id["name<br/>doc"]` or `id(["name<br/>doc"])`; no doc leaves both texts as they were
 lib/muro/emit/js.ex     a closed run book as an ES module, with a `.d.ts` and a `.d.mts` (`--backend js`); a session the machine can represent is a synchronous stepper beside the runs
 lib/muro/emit/js_host.ex a `move cross` and a `read cross` are `create(host)`; a stay is not a call
@@ -180,7 +180,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.24.3`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.24.4`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -193,7 +193,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.24.3.ez
+mix archive.install muro-0.24.4.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -287,7 +287,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.24.3
+Muro v0.24.4
 All terms check. Evidence never becomes a run.
 ```
 

@@ -40,7 +40,13 @@ A keyed family is a pointer from `NewSlots`. The methods are `Arrive`, `Resolved
 
 `Revert` is always emitted. On a family marked `may revert` it puts a resolved row back to open when no open or resolved row of the same key holds it. An unmarked family returns `ErrUnmarked` and does not read the row. A kind marked `, never reverted` returns `<Name>ErrOneWay` before that hold check. The sentinel's text is `muro: one way`, and it unwraps to `ErrFamily`. The row stays resolved. A family with no such kind emits neither the sentinel nor the check. `may redeliver` is a comment on the type. It is not a method. `contract` declarations are not checked in this file. The state machine's external-contract lines stay on `mix muro.check`.
 
-The kind is `type SlotsKind uint8` with one constant per constructor, in declaration order. The first constructor is iota 0. More than 255 constructors is `go: unsupported family`. A family with a `for every key` step, or a once step with no hold, is the same refusal. Phases of a live or retained row are `PhaseOpen`, `PhaseHeld`, and `PhaseResolved`. `Snapshot` spells `withdrawn` as a string. It is not one of those constants, and `View` does not return a withdrawn row.
+A family step that belongs to the family, not to a key, is a once step. `released once` has no hold: it is open from the start, and `worker held until released resolved` stays held, with `WaitingOn` naming `released`, until `ResolveOnce` resolves it. `publish once, held until worker resolved for every key` is held until the key set is closed and every member key has resolved `worker`. The ids of the steps are the constants `RolloutOnceReleased`, `RolloutOncePublish`, and so on, in declaration order, and rows are numbered after them. A once step is not a `RolloutKind`, so `Arrive` never takes one. The decisions are those of `Muro.Family.Step`. Arrival after both a departure and a close is `ErrDeparted` in `Muro.Family.Step` and in Go, and `:closed` in the `--backend fsm` dispatcher.
+
+`ResolveOnce(id)` resolves an open once step and returns the rows that opened because of it, key by key in sorted order; the step is not in that list. `Resolved(id)` takes a step id too. A step that is held is `ErrHeld`, one that is resolved is `ErrResolved`, and an id that is not a step is `ErrUnknown` from `ResolveOnce`. A family with a held step also has `CloseKeys`, `WaitingOnce`, and a `DropKey` that returns the steps it opened. `CloseKeys` closes the key set and returns the steps that opened, which is every held step when the set is empty or every member has resolved its kind. A second call changes nothing, and there is no reopen. After the close, `Arrive` of a key that never arrived is `ErrClosed`, and a key that already arrived may still arrive. A key is a member from its first arrival until `DropKey`. `DropKey` of the last key that had not resolved a step's kind opens the step. Once a held step is open or resolved the key set is frozen, and `DropKey` does nothing. `WaitingOnce(id)` returns whether the set is closed and the member keys, sorted, that have not resolved the kind; an open step is `ErrOpened` and a resolved one is `ErrResolved`. `WaitingOn(id)` of a held step returns the kind it waits on and no ids. A family with no held step keeps `DropKey(key) error` and has neither `CloseKeys` nor `WaitingOnce`. `Snapshot` lists each once step as a row with `Once` set, `Key` `"once"`, `Index` 0, and the step name as `Kind`; a held one has `WaitingOn.Closed` and `WaitingOn.Keys`. `Released` carries `Once` the same way.
+
+On a family marked `may revert`, `Revert` of a resolved once step with no hold returns `ErrOpened` while it is open, `ErrHeldBy` with the ids while a row of any key that waits for it is open or resolved, and `<Name>ErrOneWay` when it is marked `, never reverted`. Reverting a resolved row of the kind a held step waits on is `ErrHeldBy` while that step is open or resolved, with the step's id first. A held once step does not revert: its id is `ErrUnknown`.
+
+The kind is `type SlotsKind uint8` with one constant per constructor, in declaration order. The first constructor is iota 0. More than 255 constructors and once steps combined is `go: unsupported family`. Phases of a live or retained row are `PhaseOpen`, `PhaseHeld`, and `PhaseResolved`. `Snapshot` spells `withdrawn` as a string. It is not one of those constants, and `View` does not return a withdrawn row.
 
 A session state and a monitor state are `uint8` as well. The session constants are invalid, one per action, done, stuck, and stop when a failure arm is `leave`. The monitor constants are invalid, one per interaction, and done. `uint8` holds iota 0 through 255. More than 256 constants is refused before a file is written, and the count in the error is that total. The largest send chain is 253 actions. 254 actions is `go: unsupported session (257)`. The largest message choreography is 254 interactions. 255 interactions is `go: unsupported choreography (257)`.
 
@@ -48,14 +54,14 @@ A session state and a monitor state are `uint8` as well. The session constants a
 
 `IllegalTransitionError` has `Machine`, `State`, `Expected`, and `Event`. `Error()` describes the refusal. `Unwrap` returns `ErrIllegalTransition`, so `errors.Is` and `errors.As` both match. A nil receiver and a zero value are that same error.
 
-`FamilyError` has `Code`, `Key`, `Index`, `ID`, `Kind`, and `IDs`. `Unwrap` returns the sentinel, and that sentinel unwraps to `ErrFamily`. `errors.Is(err, ErrDuplicate)` and `errors.Is(err, ErrFamily)` both hold. The sentinels are `ErrDuplicate`, `ErrDeparted`, `ErrUnknown`, `ErrHeld`, `ErrOpened`, `ErrResolved`, `ErrWithdrawn`, `ErrHeldBy`, `ErrLive`, `ErrKind`, `ErrBadState`, `ErrIndex`, `ErrUnmarked`, and `ErrUnfinished`. A field that does not apply is the zero of that field, and an unused id is `-1`.
+`FamilyError` has `Code`, `Key`, `Index`, `ID`, `Kind`, and `IDs`. `Unwrap` returns the sentinel, and that sentinel unwraps to `ErrFamily`. `errors.Is(err, ErrDuplicate)` and `errors.Is(err, ErrFamily)` both hold. The sentinels are `ErrDuplicate`, `ErrDeparted`, `ErrUnknown`, `ErrHeld`, `ErrOpened`, `ErrResolved`, `ErrWithdrawn`, `ErrHeldBy`, `ErrLive`, `ErrKind`, `ErrBadState`, `ErrIndex`, `ErrUnmarked`, `ErrUnfinished`, and `ErrClosed`. A field that does not apply is the zero of that field, and an unused id is `-1`.
 
 ## An excerpt
 
 `examples/ping.muro` begins:
 
 ```
-// Code generated by muro 0.24.3. DO NOT EDIT.
+// Code generated by muro 0.24.4. DO NOT EDIT.
 
 // Package ping is a session, choreography, and keyed-family image.
 // Callers own each value. One session, monitor, or dispatcher is not
@@ -170,7 +176,7 @@ The refusal is the whole file. Nothing is written.
 | `go: dual jump` | a jump the planner cannot place on one machine |
 | `go: failure arm continues the protocol` | a `may fail` arm is neither `finish` nor `leave` |
 | `go: unsupported payload` | a payload outside the values above |
-| `go: unsupported family` | more than 255 constructors of the key, or a once step |
+| `go: unsupported family` | more than 255 constructors of the key and once steps together |
 | `go: unsupported session (N)` | more than 256 session state constants |
 | `go: unsupported choreography (N)` | more than 256 monitor state constants |
 | `go: package name` | `--package` is not a legal package identifier |
