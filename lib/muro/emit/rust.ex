@@ -5,9 +5,12 @@ defmodule Muro.Emit.Rust do
 
   The text is what `rustc` translates. A refusal is the elaboration's:
   `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
-  `c:unboxed`, `c:unsupported`. A string is `muro__str`, a `#[repr(C)]`
-  pointer and octet length. An `unboxed data` value is the enum.
-  It is not wrapped in `Rc`. An `Opt` of that value is `c:unboxed`.
+  `c:unboxed`, `c:unsupported`. A string is `muro__str`, a `str` that is
+  `'static` or shared through `Arc<str>`. A byte view is `muro__slice`, a
+  `'static` or `Arc<[u8]>` buffer with an offset and a length. Neither
+  holds a raw pointer, and the runtime has no `unsafe`. An `unboxed data`
+  value is the enum. It is not wrapped in `Rc`. An `Opt` of that value is
+  `c:unboxed`. It is `Copy` unless a field holds a `muro__slice`.
 
   Identifiers come from `Muro.Emit.Name`. A source name is spelled there.
   A helper, a step, a constructor argument, and a temporary are generated
@@ -493,7 +496,7 @@ defmodule Muro.Emit.Rust do
       {tmp, st} = local(st, g("lit"))
       bytes = bin |> :binary.bin_to_list() |> Enum.map_join(", ", &Integer.to_string/1)
       lines = ["let #{tmp}: &'static [u8] = &[#{bytes}];"]
-      expr = "#{g("slice")} { p: #{tmp}.as_ptr(), n: #{tmp}.len() }"
+      expr = "#{g("slice_static")}(#{tmp})"
       {:ok, {lines, expr, :slice, st}}
     end
   end
@@ -507,7 +510,7 @@ defmodule Muro.Emit.Rust do
 
   defp emit_tm({:blen, a}, env, st) do
     with {:ok, {ls, ex, _, st}} <- emit_tm(a, env, st) do
-      {:ok, {ls, "(#{ex}.n as u64)", :u64, st}}
+      {:ok, {ls, "(#{ex}.len() as u64)", :u64, st}}
     end
   end
 
@@ -564,17 +567,15 @@ defmodule Muro.Emit.Rust do
         {cur, st} = local(st, nil)
         {byte, st} = local(st, nil)
         {rest, st} = local(st, nil)
-        sl = g("slice")
         pair = g("pair")
         erase = g("erase")
 
         lines = lines ++ ["let #{cur} = #{ex};"]
 
         expr = """
-        if #{cur}.n == 0 { #{nothing}() } else {
-            let #{byte}: u8 = unsafe { *#{cur}.p };
-            let #{rest} = #{sl} { p: unsafe { #{cur}.p.add(1) }, n: #{cur}.n - 1 };
-            #{just}(#{erase}(#{pair}(#{byte}, #{rest})))
+        match #{g("slice_uncons")}(&#{cur}) {
+            ::std::option::Option::None => #{nothing}(),
+            ::std::option::Option::Some((#{byte}, #{rest})) => #{just}(#{erase}(#{pair}(#{byte}, #{rest}))),
         }
         """
 
@@ -595,16 +596,13 @@ defmodule Muro.Emit.Rust do
       {rest, st} = local(st, nil)
       fname = Map.fetch!(st.step_names, step)
       args = Enum.join(ces ++ [byte, rest, acc], ", ")
-      slice = g("slice")
 
       more = [
         "let mut #{acc} = #{ze};",
         "let mut #{cur} = #{se};",
-        "while #{cur}.n > 0 {",
-        "    let #{byte}: u8 = unsafe { *#{cur}.p };",
-        "    let #{rest} = #{slice} { p: unsafe { #{cur}.p.add(1) }, n: #{cur}.n - 1 };",
+        "while let ::std::option::Option::Some(#{byte}) = #{g("slice_pop")}(&mut #{cur}) {",
+        "    let #{rest} = #{cur}.clone();",
         "    #{acc} = #{fname}(#{args});",
-        "    #{cur} = #{rest};",
         "}"
       ]
 
@@ -613,14 +611,15 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:str, bin}, _env, st) when is_binary(bin) do
-    if bin == "" do
-      {:ok, {[], "#{g("str_empty")}()", :string, st}}
-    else
-      {tmp, st} = local(st, g("lit"))
-      bytes = bin |> :binary.bin_to_list() |> Enum.map_join(", ", &Integer.to_string/1)
-      lines = ["let #{tmp}: &'static [u8] = &[#{bytes}];"]
-      expr = "#{g("str")} { p: #{tmp}.as_ptr(), n: #{tmp}.len() }"
-      {:ok, {lines, expr, :string, st}}
+    cond do
+      bin == "" ->
+        {:ok, {[], "#{g("str_empty")}()", :string, st}}
+
+      String.valid?(bin) ->
+        {:ok, {[], "#{g("str_static")}(#{str_literal(bin)})", :string, st}}
+
+      true ->
+        {:error, "c:unsupported"}
     end
   end
 
@@ -1288,12 +1287,40 @@ defmodule Muro.Emit.Rust do
   end
 
   defp unboxed_derives(book, name) do
+    copy = if copy_data?(book, name, MapSet.new()), do: ", ::std::marker::Copy", else: ""
+
     if comparable?(book, {:data, name}) do
-      "#[derive(::std::clone::Clone, ::std::marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]"
+      "#[derive(::std::clone::Clone#{copy}, ::std::cmp::PartialEq, ::std::fmt::Debug)]"
     else
-      "#[derive(::std::clone::Clone, ::std::marker::Copy)]"
+      "#[derive(::std::clone::Clone#{copy})]"
     end
   end
+
+  # An unboxed value is `Copy` when no field, through nested unboxed data
+  # and `Opt`, is a `muro__slice`: the view owns a share of its buffer.
+  defp copy_data?(book, name, seen) do
+    if MapSet.member?(seen, name) do
+      true
+    else
+      seen = MapSet.put(seen, name)
+
+      case Enum.find(data_decls(book), &(&1.name == name)) do
+        nil ->
+          true
+
+        d ->
+          Enum.all?(d.ctors, fn c ->
+            Enum.all?(ctor_fields(book, c.name), &copy_lay?(book, &1, seen))
+          end)
+      end
+    end
+  end
+
+  defp copy_lay?(_book, :slice, _seen), do: false
+  defp copy_lay?(_book, :string, _seen), do: false
+  defp copy_lay?(book, {:opt, a}, seen), do: copy_lay?(book, a, seen)
+  defp copy_lay?(book, {:data, name}, seen), do: copy_data?(book, name, seen)
+  defp copy_lay?(_book, _lay, _seen), do: true
 
   defp lookup(env, name) do
     Enum.find_value(env, fn
@@ -2363,7 +2390,7 @@ defmodule Muro.Emit.Rust do
     |> String.trim()
   end
 
-  # By value. Copy is derived and Eq is not: a Slice field is a raw pointer.
+  # By value. `Copy` is derived unless a field holds a `muro__slice`.
   defp unboxed_data_item(d, book, types, variants, ctor_fns, file_scope) do
     type = Map.fetch!(types, d.name)
 
@@ -2774,8 +2801,10 @@ defmodule Muro.Emit.Rust do
 
   defp bytes_helpers do
     sl = g("slice")
-    empty = g("empty_bytes")
+    buf = g("bytes_buf")
     emp = g("slice_empty")
+    stat = g("slice_static")
+    shared = g("slice_shared")
     wrap = g("slice_of")
     sub = g("slice_sub")
     eq = g("slice_eq")
@@ -2783,41 +2812,84 @@ defmodule Muro.Emit.Rust do
     get = g("slice_get")
     til = g("slice_until")
     aft = g("slice_after")
+    unc = g("slice_uncons")
+    pop = g("slice_pop")
 
     """
-    #[derive(::std::clone::Clone, ::std::marker::Copy, ::std::fmt::Debug)]
-    #[repr(C)]
-    pub struct #{sl} { pub p: *const u8, pub n: usize }
+    #[derive(::std::clone::Clone)]
+    enum #{buf} {
+        Static(&'static [u8]),
+        Shared(::std::sync::Arc<[u8]>),
+    }
 
-    impl ::std::cmp::PartialEq for #{sl} {
-        fn eq(&self, other: &Self) -> bool {
-            #{eq}(*self, *other)
+    #[derive(::std::clone::Clone)]
+    pub struct #{sl} { buf: #{buf}, off: usize, n: usize }
+
+    impl #{sl} {
+        pub fn as_bytes(&self) -> &[u8] {
+            let all: &[u8] = match &self.buf {
+                #{buf}::Static(b) => b,
+                #{buf}::Shared(b) => b,
+            };
+            &all[self.off..self.off + self.n]
+        }
+
+        pub fn len(&self) -> usize {
+            self.n
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.n == 0
         }
     }
 
-    #[allow(non_upper_case_globals)]
-    static #{empty}: u8 = 0;
-
-    fn #{emp}() -> #{sl} {
-        #{sl} { p: &#{empty} as *const u8, n: 0 }
+    impl ::std::cmp::PartialEq for #{sl} {
+        fn eq(&self, other: &Self) -> bool {
+            self.as_bytes() == other.as_bytes()
+        }
     }
 
-    pub fn #{wrap}(p: *const u8, n: usize) -> #{sl} {
-        if n == 0 || p.is_null() { #{emp}() } else { #{sl} { p: p, n: n } }
+    impl ::std::cmp::Eq for #{sl} {}
+
+    impl ::std::hash::Hash for #{sl} {
+        fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+            ::std::hash::Hash::hash(self.as_bytes(), state)
+        }
+    }
+
+    impl ::std::fmt::Debug for #{sl} {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            ::std::fmt::Debug::fmt(self.as_bytes(), f)
+        }
+    }
+
+    fn #{emp}() -> #{sl} {
+        #{stat}(&[])
+    }
+
+    pub fn #{stat}(b: &'static [u8]) -> #{sl} {
+        #{sl} { buf: #{buf}::Static(b), off: 0, n: b.len() }
+    }
+
+    pub fn #{shared}(b: ::std::sync::Arc<[u8]>) -> #{sl} {
+        let n = b.len();
+        #{sl} { buf: #{buf}::Shared(b), off: 0, n: n }
+    }
+
+    pub fn #{wrap}(b: &[u8]) -> #{sl} {
+        if b.is_empty() { #{emp}() } else { #{shared}(::std::sync::Arc::from(b)) }
     }
 
     fn #{sub}(s: #{sl}, off: u64, len: u64) -> #{sl} {
         if off > s.n as u64 || len > (s.n as u64) - off {
             #{emp}()
         } else {
-            #{sl} { p: unsafe { s.p.add(off as usize) }, n: len as usize }
+            #{sl} { buf: s.buf, off: s.off + off as usize, n: len as usize }
         }
     }
 
     fn #{eq}(a: #{sl}, b: #{sl}) -> bool {
-        if a.n != b.n { return false; }
-        if a.n == 0 { return true; }
-        unsafe { ::std::slice::from_raw_parts(a.p, a.n) == ::std::slice::from_raw_parts(b.p, b.n) }
+        a.as_bytes() == b.as_bytes()
     }
 
     fn #{cat}(a: #{sl}, b: #{sl}) -> #{sl} {
@@ -2826,36 +2898,44 @@ defmodule Muro.Emit.Rust do
             ::std::option::Option::None => ::std::process::abort(),
         };
         if n == 0 { return #{emp}(); }
-        let mut buf = ::std::vec::Vec::<u8>::with_capacity(n);
-        if a.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(a.p, a.n) }); }
-        if b.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(b.p, b.n) }); }
-        let p = buf.as_ptr();
-        ::std::mem::forget(buf);
-        #{sl} { p: p, n: n }
+        let mut v = ::std::vec::Vec::<u8>::with_capacity(n);
+        v.extend_from_slice(a.as_bytes());
+        v.extend_from_slice(b.as_bytes());
+        #{shared}(::std::sync::Arc::from(v))
     }
 
     fn #{get}(s: #{sl}, i: u64) -> ::std::option::Option<u8> {
-        if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(unsafe { *s.p.add(i as usize) }) }
+        if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s.as_bytes()[i as usize]) }
     }
 
     fn #{til}(s: #{sl}, b: u8) -> #{sl} {
-        let mut i = 0usize;
-        while i < s.n {
-            if unsafe { *s.p.add(i) } == b { return #{sl} { p: s.p, n: i }; }
-            i += 1;
+        match s.as_bytes().iter().position(|&c| c == b) {
+            ::std::option::Option::Some(i) => #{sl} { buf: s.buf, off: s.off, n: i },
+            ::std::option::Option::None => s,
         }
-        s
     }
 
     fn #{aft}(s: #{sl}, b: u8) -> #{sl} {
-        let mut i = 0usize;
-        while i < s.n {
-            if unsafe { *s.p.add(i) } == b {
-                return #{sl} { p: unsafe { s.p.add(i + 1) }, n: s.n - i - 1 };
-            }
-            i += 1;
+        match s.as_bytes().iter().position(|&c| c == b) {
+            ::std::option::Option::Some(i) => #{sl} { buf: s.buf, off: s.off + i + 1, n: s.n - i - 1 },
+            ::std::option::Option::None => #{emp}(),
         }
-        #{emp}()
+    }
+
+    fn #{unc}(s: &#{sl}) -> ::std::option::Option<(u8, #{sl})> {
+        match s.as_bytes().first() {
+            ::std::option::Option::Some(&c) => {
+                ::std::option::Option::Some((c, #{sl} { buf: s.buf.clone(), off: s.off + 1, n: s.n - 1 }))
+            }
+            ::std::option::Option::None => ::std::option::Option::None,
+        }
+    }
+
+    fn #{pop}(s: &mut #{sl}) -> ::std::option::Option<u8> {
+        let c = *s.as_bytes().first()?;
+        s.off += 1;
+        s.n -= 1;
+        ::std::option::Option::Some(c)
     }
     """
     |> String.trim()
@@ -2894,67 +2974,108 @@ defmodule Muro.Emit.Rust do
 
   defp string_helpers(bytes?) do
     ty = g("str")
-    empty = g("empty_str")
+    buf = g("str_buf")
     emp = g("str_empty")
+    stat = g("str_static")
+    shared = g("str_shared")
+    wrap = g("str_of")
     eq = g("str_eq")
     cat = g("str_cat")
     len = g("str_len")
     bytes = if bytes?, do: rust_str_bytes(), else: ""
 
     """
-    #[derive(::std::clone::Clone, ::std::marker::Copy, ::std::fmt::Debug)]
-    #[repr(C)]
-    pub struct #{ty} { pub p: *const u8, pub n: usize }
+    #[derive(::std::clone::Clone)]
+    enum #{buf} {
+        Static(&'static str),
+        Shared(::std::sync::Arc<str>),
+    }
 
-    impl ::std::cmp::PartialEq for #{ty} {
-        fn eq(&self, other: &Self) -> bool {
-            #{eq}(*self, *other)
+    #[derive(::std::clone::Clone)]
+    pub struct #{ty} { buf: #{buf} }
+
+    impl #{ty} {
+        pub fn as_str(&self) -> &str {
+            match &self.buf {
+                #{buf}::Static(s) => s,
+                #{buf}::Shared(s) => s,
+            }
+        }
+
+        pub fn as_bytes(&self) -> &[u8] {
+            self.as_str().as_bytes()
+        }
+
+        pub fn len(&self) -> usize {
+            self.as_str().len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.as_str().is_empty()
         }
     }
 
-    #[allow(non_upper_case_globals)]
-    static #{empty}: u8 = 0;
+    impl ::std::cmp::PartialEq for #{ty} {
+        fn eq(&self, other: &Self) -> bool {
+            self.as_str() == other.as_str()
+        }
+    }
+
+    impl ::std::cmp::Eq for #{ty} {}
+
+    impl ::std::hash::Hash for #{ty} {
+        fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+            ::std::hash::Hash::hash(self.as_str(), state)
+        }
+    }
+
+    impl ::std::fmt::Debug for #{ty} {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            ::std::fmt::Debug::fmt(self.as_str(), f)
+        }
+    }
+
+    impl ::std::fmt::Display for #{ty} {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            f.write_str(self.as_str())
+        }
+    }
 
     fn #{emp}() -> #{ty} {
-        #{ty} { p: &#{empty} as *const u8, n: 0 }
+        #{stat}("")
+    }
+
+    pub fn #{stat}(s: &'static str) -> #{ty} {
+        #{ty} { buf: #{buf}::Static(s) }
+    }
+
+    pub fn #{shared}(s: ::std::sync::Arc<str>) -> #{ty} {
+        #{ty} { buf: #{buf}::Shared(s) }
+    }
+
+    pub fn #{wrap}(s: &str) -> #{ty} {
+        if s.is_empty() { #{emp}() } else { #{shared}(::std::sync::Arc::from(s)) }
     }
 
     fn #{eq}(a: #{ty}, b: #{ty}) -> bool {
-        if a.n != b.n { return false; }
-        if a.n == 0 { return true; }
-        unsafe { ::std::slice::from_raw_parts(a.p, a.n) == ::std::slice::from_raw_parts(b.p, b.n) }
+        a.as_str() == b.as_str()
     }
 
     fn #{cat}(a: #{ty}, b: #{ty}) -> #{ty} {
-        let n = match a.n.checked_add(b.n) {
+        let n = match a.len().checked_add(b.len()) {
             ::std::option::Option::Some(n) => n,
             ::std::option::Option::None => ::std::process::abort(),
         };
         if n == 0 { return #{emp}(); }
-        let mut buf = ::std::vec::Vec::<u8>::with_capacity(n);
-        if a.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(a.p, a.n) }); }
-        if b.n != 0 { buf.extend_from_slice(unsafe { ::std::slice::from_raw_parts(b.p, b.n) }); }
-        let p = buf.as_ptr();
-        ::std::mem::forget(buf);
-        #{ty} { p: p, n: n }
+        let mut s = ::std::string::String::with_capacity(n);
+        s.push_str(a.as_str());
+        s.push_str(b.as_str());
+        #{shared}(::std::sync::Arc::from(s))
     }
 
-    // Counts Unicode scalars by walking lead bytes. The buffer must be well-formed
-    // UTF-8. A string muro emits always is. A malformed host string may be miscounted.
+    // Counts Unicode scalars. A `#{ty}` holds a `str`, so it is well-formed UTF-8.
     fn #{len}(s: #{ty}) -> #{g("Nat")} {
-        let mut i = 0usize;
-        let mut k = 0u64;
-        while i < s.n {
-            let c = unsafe { *s.p.add(i) };
-            let mut w = 1usize;
-            if (c & 0xE0) == 0xC0 { w = 2; }
-            else if (c & 0xF0) == 0xE0 { w = 3; }
-            else if (c & 0xF8) == 0xF0 { w = 4; }
-            if w > s.n - i { w = s.n - i; }
-            i += w;
-            k += 1;
-        }
-        #{g("from_u64")}(k)
+        #{g("from_u64")}(s.as_str().chars().count() as u64)
     }
     #{bytes}
     """
@@ -2963,14 +3084,33 @@ defmodule Muro.Emit.Rust do
 
   defp rust_str_bytes do
     ty = g("str")
+    buf = g("str_buf")
     sl = g("slice")
 
     """
     fn #{g("str_bytes")}(s: #{ty}) -> #{sl} {
-        #{sl} { p: s.p, n: s.n }
+        match s.buf {
+            #{buf}::Static(t) => #{g("slice_static")}(t.as_bytes()),
+            #{buf}::Shared(t) => #{g("slice_shared")}(::std::sync::Arc::<[u8]>::from(t)),
+        }
     }
     """
     |> String.trim()
+  end
+
+  @doc false
+  # A Rust string literal for the UTF-8 octets `bin`. Printable ASCII
+  # other than `"` and `\\` is itself; every other scalar is `\\u{…}`.
+  def str_literal(bin) when is_binary(bin) do
+    body =
+      bin
+      |> String.to_charlist()
+      |> Enum.map_join(fn
+        c when c >= 0x20 and c < 0x7F and c not in [?", ?\\] -> <<c>>
+        c -> "\\u{" <> Integer.to_string(c, 16) <> "}"
+      end)
+
+    "\"" <> body <> "\""
   end
 
   defp nat_spine(0), do: :ze

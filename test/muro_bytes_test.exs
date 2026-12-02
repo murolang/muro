@@ -251,15 +251,17 @@ defmodule Muro.BytesTest do
     assert hash_of(cons) == hash_of(slice)
   end
 
-  test "Rust emits a pointer and a length" do
+  test "Rust emits a safe shared view" do
     dir = tmp("rust")
     File.cp!("examples/bytes.muro", Path.join(dir, "bytes.muro"))
     path = Path.join(dir, "bytes.muro")
 
     capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "rust"]) end)
     rust = File.read!(Path.join(dir, "bytes.rs"))
-    assert rust =~ "pub struct muro__slice { pub p: *const u8, pub n: usize }"
+    assert rust =~ "pub struct muro__slice { buf: muro__bytes_buf, off: usize, n: usize }"
     assert rust =~ "pub fn muro__slice_of"
+    refute rust =~ "unsafe"
+    refute rust =~ "mem::forget"
     assert rust =~ "with_capacity"
     assert rust =~ "a.n.checked_add(b.n)"
     assert rust =~ "::std::process::abort()"

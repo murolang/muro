@@ -144,9 +144,9 @@ defmodule Muro.UnboxedTest do
     source = File.read!(rs)
 
     assert source =~
-             "#[derive(::std::clone::Clone, ::std::marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]"
+             "#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::fmt::Debug)]\npub enum Acc"
 
-    assert source =~ "pub enum Acc"
+    refute source =~ "unsafe"
     scan = rust_fn(source, "scan")
     refute scan =~ "Rc::new"
     assert source =~ "Rc::new(muro__node_Cell::cell"
@@ -684,22 +684,23 @@ defmodule Muro.UnboxedTest do
     fn main() {
         let plain = b"abcd";
         let nl = b"ab\\ncd";
-        let p = muro__slice { p: plain.as_ptr(), n: 4 };
-        let s = muro__slice { p: nl.as_ptr(), n: 5 };
+        let p = muro__slice_static(plain);
+        let s = muro__slice_static(nl);
         let before = HITS.load(Ordering::SeqCst);
         let a = scan(p);
         let b = scan(s);
         assert_eq!(HITS.load(Ordering::SeqCst), before);
-        assert_eq!(nOf(a), 4);
-        assert_eq!(marksOf(a), 0);
+        assert_eq!(nOf(a.clone()), 4);
+        assert_eq!(marksOf(a.clone()), 0);
         let v = viewOf(a);
-        assert_eq!(v.p, plain.as_ptr());
-        assert_eq!(v.n, 4);
-        assert_eq!(nOf(b), 5);
-        assert_eq!(marksOf(b), 1);
+        assert_eq!(v.as_bytes().as_ptr(), plain.as_ptr());
+        assert_eq!(v.len(), 4);
+        assert_eq!(nOf(b.clone()), 5);
+        assert_eq!(marksOf(b.clone()), 1);
         let w = viewOf(b);
-        assert_eq!(w.p, nl.as_ptr());
-        assert_eq!(w.n, 2);
+        assert_eq!(w.as_bytes().as_ptr(), nl.as_ptr());
+        assert_eq!(w.len(), 2);
+        assert_eq!(HITS.load(Ordering::SeqCst), before);
         let mid = HITS.load(Ordering::SeqCst);
         let c = bump(3);
         assert!(HITS.load(Ordering::SeqCst) > mid);

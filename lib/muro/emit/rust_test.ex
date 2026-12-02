@@ -495,7 +495,7 @@ defmodule Muro.Emit.RustTest do
 
   defp text_literal(bin, prefix) do
     if String.valid?(bin) do
-      {:ok, rust_buf(bin, Name.gen("str"), prefix)}
+      {:ok, "#{prefix}#{Name.gen("str_static")}(#{Rust.str_literal(bin)})"}
     else
       {:error, {:text, "normal form is a string that is not valid UTF-8"}}
     end
@@ -508,12 +508,10 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  defp bytes_literal(bin, prefix), do: {:ok, rust_buf(bin, Name.gen("slice"), prefix)}
-
-  defp rust_buf(bin, ty, prefix) do
+  defp bytes_literal(bin, prefix) do
     bytes = bin |> :binary.bin_to_list() |> Enum.map_join(", ", &Integer.to_string/1)
 
-    "{ let muro__b: &'static [u8] = &[#{bytes}]; #{prefix}#{ty} { p: muro__b.as_ptr(), n: muro__b.len() } }"
+    {:ok, "#{prefix}#{Name.gen("slice_static")}(&[#{bytes}])"}
   end
 
   defp flatten_text({:slit, bin}) when is_binary(bin) do
