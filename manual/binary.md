@@ -45,6 +45,32 @@ muro --version
 
 prints `Muro v` and the version, the same line as `mix muro --version`.
 
+## Update notice
+
+The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
+
+```
+A new version of muro is available: 0.23.1 -> 0.24.0
+Update: mise use -g github:murolang/muro@0.24.0 (or download from https://github.com/murolang/muro/releases/tag/v0.24.0)
+Silence this notice: MURO_NO_UPDATE_CHECK=1
+```
+
+Standard output and the exit status are never changed, so `muro emit`, `muro check`, and a pipe read the same bytes with or without the notice.
+
+GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
+
+- the release is not a draft and not a prerelease;
+- its tag is a final SemVer version above the running one (`v0.24.0`, not `v0.24.0-rc.1`);
+- the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
+
+Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
+
+The check is silent when it cannot finish. No network, a DNS failure, a timeout (1 second to connect, 1.5 seconds for the request, 2.5 seconds in all), an HTTP answer other than 200 (a rate limit is a 403), a body that is not JSON, and a cache directory that cannot be written print nothing and do not change the exit status.
+
+The answer is cached for one hour in `$XDG_CACHE_HOME/muro/update-check`, or `~/.cache/muro/update-check` when `XDG_CACHE_HOME` is not set. While the cache is fresh, `muro` makes no request. A failed check is cached for the same hour, so a machine with no network waits at most once an hour. A new release can take up to an hour to show.
+
+Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off. For both, any value except empty, `0`, `false`, `no`, and `off` turns the check off. It runs only in the executable: `mix muro.*` tasks, tests, and a host application that depends on `muro` never check.
+
 ## Commands
 
 ```
