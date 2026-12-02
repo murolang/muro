@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.24.2
+
+`Muro.IR.Soundness` preserves values for constructor fields, a data match whose motive is `var zero`, and a `run` that calls a `run` in that fragment.
+
+The pure fragment is unchanged. It is zero, successor, unit, pairs and `letp`, variables, a let at `Nat`, a word operation the step function runs, a `Nat` or `Unit` match whose motive is `var zero`, and a constructor with no fields. `toIR-preserves` is that statement.
+
+`toIR-runs` covers a constructor applied to live fields and erased fields, a `match` on declared data whose motive is `var zero` and whose arms are the towers the elaborator builds, and a `run` applied to live arguments and erased arguments whose body is again in the fragment. An erased field is omitted from the value and is bound by `Let x erasedL affineG Ze`. `dropTo` drops leading parameters before the field telescope. The callee body's elaboration is a hypothesis, and the fuel of the IR evaluator bounds the call depth. A call derivation has depth at least one. `finishDef-not-run` and `elab-def-not-run` say a `spec` or `evidence` definition does not elaborate to `Call`. `ctor-erased-irr` and `call-erased-irr` say an erased field or an erased argument does not change the elaborated term.
+
+The closed examples are `opt-pres` (an `Opt` with an erased field), `w-pres` (indexed data whose first field is erased), and `use-pres` (`use` calls `id` and drops an erased argument; the evaluator fuel is 2).
+
+A motive other than `var zero`, closures, streams, `uncons`, `Abort`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend stay outside the theorem. The Trusted Computing Base table on the proofs page names each stage.
+
+### Tests
+
+- `agda/Muro/IR/Soundness.agda`, `agda/Muro/IR/Soundness/Run.agda`, `agda/Muro/IR/Soundness/Match.agda`, and `agda/Muro/IR/Soundness/Preserve.agda` check under `--safe`. The modules have no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.2.
+
+### Manual
+
+- Proofs: the fragment, the theorems, and the Trusted Computing Base row for `elaborate` and `elabRuns`. The row keeps default `elixir` and `--node` among the AST emitters, and `rust_session` from 0.24.1.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.2"}`.
+- Version 0.24.2.
+
 ## 0.24.1
 
 `--backend rust` writes each session end beside the runs, in `pub mod muro__sessions`. Each resting position is its own type. A step consumes `self` and returns the next state, so a state that was already stepped cannot be stepped again. States are not `Clone`. A step the protocol may refuse returns `Result<Next, Refused<Self>>`; the refusal hands the unchanged state back. A finished session is closed with `finish()`. Every state is `Send`, `Sync`, and `'static`, and is marked `#[must_use]`. A host that keeps the end in a field stores the session enum and matches on it to take the next step. The module has no `unsafe` and no `Rc`, and `rustc -F unsafe_code -D warnings` accepts the file. A session the state machine cannot represent, or whose payload the module cannot name, is omitted with a comment, and the runs of the book are emitted either way. A book that marks a party `may fail` is still refused with `c:mayfail`. The host keeps the transport.
