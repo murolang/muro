@@ -113,7 +113,15 @@ defmodule Muro.FamilyUnheldOnceTest do
              Enum.map(g.once, &Map.take(&1, [:name, :until]))
 
     refute Enum.any?(g.instances, &(&1.kind == "released"))
-    assert elem(g.start, Enum.find(g.once, &(&1.name == "released")).slot) == :open
+    n = length(g.instances)
+    released = Enum.find(g.once, &(&1.name == "released"))
+    publish = Enum.find(g.once, &(&1.name == "publish"))
+    assert released.slot == n + 2
+    assert publish.slot == n + 3
+    assert elem(g.start, n) == false
+    assert elem(g.start, n + 1) == 0
+    assert elem(g.start, released.slot) == :open
+    assert elem(g.start, publish.slot) == :held
     assert Graph.obligation_ok?(%{g: g, states: states})
   end
 
@@ -146,6 +154,74 @@ defmodule Muro.FamilyUnheldOnceTest do
     path = write_tmp("only.muro", src)
     assert Muro.check_file(path) == :ok
     assert "released: once, open from the start" in Check.temporal_lines()
+  end
+
+  test "an unheld-only family has no closed or members slots" do
+    src = """
+    data Step : Type where
+      worker : Step
+
+    #{@meet}
+    family rollout : deploy per key of Step
+      released once
+      worker held until released resolved
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    family = Enum.find(book, &match?(%{kind: :family}, &1))
+    assert {:ok, %{g: g, states: states}} = Graph.prepare(book, family)
+
+    n = length(g.instances)
+    released = Enum.find(g.once, &(&1.name == "released"))
+    assert released.until == nil
+    assert released.slot == n
+    assert tuple_size(g.start) == n + 1
+    assert elem(g.start, n) == :open
+    refute false in Tuple.to_list(g.start)
+    assert Enum.all?(states, &(tuple_size(&1) == n + 1))
+  end
+
+  test "member k on an unheld-only family is the no-once reading" do
+    src = """
+    data Step : Type where
+      worker : Step
+
+    #{@meet}
+    family rollout : deploy per key of Step may revert
+      released once
+      worker held until released resolved
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    family = Enum.find(book, &match?(%{kind: :family}, &1))
+    assert {:ok, %{g: g, states: states}} = Graph.prepare(book, family)
+
+    # Withdrawn, resolved, and reverted rows are still not absent, so
+    # `member k` stays true after those steps, just as it does on a
+    # family with no once step. The sticky-true bug was a key-set bit
+    # that survived after every instance of k went back to absent —
+    # which this graph never does — or, more plainly, a bit that was
+    # not the phase reading. Every reachable state uses that reading.
+    for state <- states, key <- g.keys do
+      present =
+        Enum.any?(g.instances, fn inst ->
+          inst.key == key and Graph.phase(state, inst.id) != :absent
+        end)
+
+      assert Graph.holds?(g, {:member, key}, state) == present
+    end
+
+    start = g.start
+    assert Enum.all?(g.keys, &(not Graph.holds?(g, {:member, &1}, start)))
+
+    arrived =
+      Enum.find(states, fn state ->
+        Enum.any?(g.instances, &(Graph.phase(state, &1.id) != :absent))
+      end)
+
+    assert arrived
+    key = Enum.find(g.instances, &(Graph.phase(arrived, &1.id) != :absent)).key
+    assert Graph.holds?(g, {:member, key}, arrived)
   end
 
   test "the JSON outline and the Mermaid diagram" do
