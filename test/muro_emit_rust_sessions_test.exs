@@ -518,6 +518,28 @@ defmodule Muro.EmitRustSessionsTest do
       assert out =~ "E0382"
     end
 
+    test "a session state is not Clone, so it cannot be stepped twice via clone" do
+      dir = tmp_dir()
+      write_book!(dir, "proto.muro", @book)
+
+      {out, status} =
+        host_status(dir, """
+        #[path = "proto.rs"]
+        mod proto;
+        use proto::muro__sessions::*;
+        fn main() {
+            let s = Ping::start();
+            let t = s.clone();
+            s.recv(&1).send(&1).finish();
+            t.recv(&1).send(&1).finish();
+        }
+        """)
+
+      assert status != 0
+      assert out =~ "E0599"
+      assert out =~ "clone"
+    end
+
     test "a step the protocol does not take at this position does not compile" do
       dir = tmp_dir()
       write_book!(dir, "proto.muro", @book)

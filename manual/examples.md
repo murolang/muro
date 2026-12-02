@@ -38,7 +38,7 @@ See [The wall](wall.md), [Terms](language.md), [Identity](identity.md).
 
 ## ping.muro
 
-An affine session. The protocol is spec. The process is evidence. Elixir, Rust, Zig, and assembly omit the session. C writes a step for the session. The actions are the ones the state machine takes, checked by a walk of at most 14 states and depth at most 6. `--backend otp` writes a GenServer for each process.
+An affine session. The protocol is spec. The process is evidence. Elixir, Zig, and assembly omit the session. C writes a step for the session. The actions are the ones the state machine takes, checked by a walk of at most 14 states and depth at most 6. Rust writes each end as a typed step in `pub mod muro__sessions`. `--backend otp` writes a GenServer for each process.
 
 ```
 session ping := recv Nat (send Nat end)
@@ -54,7 +54,7 @@ See [Terms](language.md#session) and [Emit](emit.md#otp).
 
 ## dual.muro
 
-The other end of a session. The protocol is spec. The process is evidence. Elixir, Rust, Zig, and assembly omit both. C writes a step for each end, checked by that same bounded walk.
+The other end of a session. The protocol is spec. The process is evidence. Elixir, Zig, and assembly omit both. C writes a step for each end, checked by that same bounded walk. Rust writes each end as a typed step in `pub mod muro__sessions`.
 
 ```
 session ping := recv Nat (send Nat end)
@@ -92,7 +92,7 @@ See [Terms](language.md#session).
 
 ## indexed.muro
 
-A received bit selects the next action. The arm is the index. Elixir, Rust, Zig, and assembly omit the session. C writes a step for the session, checked by that same bounded walk.
+A received bit selects the next action. The arm is the index. Elixir, Zig, and assembly omit the session. C writes a step for the session, checked by that same bounded walk. Rust writes each end as a typed step in `pub mod muro__sessions`.
 
 ```
 session route := recv (b : Bit) on (send Nat end) (recv Nat end)
@@ -114,7 +114,7 @@ See [Terms](language.md#session).
 
 ## recursive.muro
 
-A protocol may repeat. The variable sits under an action. Elixir, Rust, Zig, and assembly omit the session. C writes a step for the session, checked by that same bounded walk.
+A protocol may repeat. The variable sits under an action. Elixir, Zig, and assembly omit the session. C writes a step for the session, checked by that same bounded walk. Rust writes each end as a typed step in `pub mod muro__sessions`.
 
 ```
 session loop := rec X. recv Nat (send Nat X)
@@ -159,7 +159,7 @@ See [Terms](language.md#session).
 
 ## two-phase-commit.muro
 
-One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Rust, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. `--backend fsm` emits those sessions and one monitor for the choreography.
+One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. Rust writes those same `seen` ends as typed steps in `pub mod muro__sessions`. `--backend fsm` emits those sessions and one monitor for the choreography.
 
 ```
 choreography two-phase-commit

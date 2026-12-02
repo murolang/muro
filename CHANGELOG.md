@@ -6,7 +6,7 @@
 
 ### Tests
 
-- `test/muro_emit_rust_sessions_test.exs`: a session book writes `pub mod muro__sessions` with no `unsafe` and no `Rc`; a book with no session writes no module; a session the image cannot represent is omitted and named. A host drives every protocol form (send, recv, choice, offer, bit route, recursion, bounds, vectors, records, lists) under `-D warnings -F unsafe_code`, including a live session moved to another thread. `examples/recursive.muro` echoes over channels between two threads, and `examples/session-calls.muro` steps a named continuation with a parameter and its dual. Every session example compiles under those rustc flags. Dropping a next state is a compile error (`#[must_use]`); using a state already consumed is `E0382`; a step the protocol does not take at this position is `E0599`.
+- `test/muro_emit_rust_sessions_test.exs`: a session book writes `pub mod muro__sessions` with no `unsafe` and no `Rc`; a book with no session writes no module; a session the image cannot represent is omitted and named. A host drives every protocol form (send, recv, choice, offer, bit route, recursion, bounds, vectors, records, lists) under `-D warnings -F unsafe_code`, including a live session moved to another thread. `examples/recursive.muro` echoes over channels between two threads, and `examples/session-calls.muro` steps a named continuation with a parameter and its dual. Every session example compiles under those rustc flags. Dropping a next state is a compile error (`#[must_use]`); using a state already consumed is `E0382`; a step the protocol does not take at this position is `E0599`; cloning a session state is `E0599` (states are not `Clone`).
 - `test/fixtures/native-main/ping/ping.rs`: the session module beside the runs.
 - `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.24.1.
 
@@ -14,6 +14,7 @@
 
 - Sessions: `pub mod muro__sessions`, consuming steps, `Result`, `Send + Sync + 'static`.
 - Emit (Rust): each session as a typed step the host drives.
+- Examples, Language, For agents, and Proofs: Rust no longer omits ordinary sessions or choreography `seen` ends; `conform` is still omitted from the run emitters; `rust_session` is in the TCB list.
 
 ### Package
 
