@@ -2,7 +2,7 @@
 
 ## 0.24.4
 
-`--backend go` emits a keyed family that has a `for every key` step, or a once step with no hold. It was refused as `go: unsupported family`. The dispatcher makes the decisions `Muro.Family.Step` and `--backend fsm` make.
+`--backend go` emits a keyed family that has a `for every key` step, or a once step with no hold. It was refused as `go: unsupported family`. The dispatcher makes the decisions `Muro.Family.Step` makes. Arrival after both a departure and a close is `ErrDeparted` in `Muro.Family.Step` and in Go, and `:closed` in `--backend fsm`.
 
 Each once step has an id, the constant `<Family>Once<Step>`, and the first row follows them. `ResolveOnce(id)` resolves an open step and returns the rows that opened. `Resolved(id)` takes a step id too. A row held `until` a once step stays held, and `WaitingOn` names the step, until it resolves. A family with a held step also has `CloseKeys()`, `WaitingOnce(id)`, and a `DropKey` that returns the steps it opened. A new key after the close is `ErrClosed`. A family with no held step keeps `DropKey(key) error`. On a family marked `may revert`, `Revert` of a resolved step with no hold is `ErrHeldBy` while a row that waits for it is open or resolved, and `<Name>ErrOneWay` when it is marked `, never reverted`. `Snapshot` lists each step as a row with `Once` set, and `Released` carries `Once` for a step that opened.
 
