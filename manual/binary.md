@@ -65,11 +65,11 @@ GitHub's `latest` release can be ahead of its files: the Release workflow create
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
 
-The check is silent when it cannot finish. No network, a DNS failure, a timeout (1 second to connect, 1.5 seconds in all), an HTTP answer other than 200 (a rate limit is a 403), a body that is not JSON, and a cache directory that cannot be written print nothing and do not change the exit status.
+The check is silent when it cannot finish. No network, a DNS failure, a timeout (1 second to connect, 1.5 seconds for the request, 2.5 seconds in all), an HTTP answer other than 200 (a rate limit is a 403), a body that is not JSON, and a cache directory that cannot be written print nothing and do not change the exit status.
 
 The answer is cached for one hour in `$XDG_CACHE_HOME/muro/update-check`, or `~/.cache/muro/update-check` when `XDG_CACHE_HOME` is not set. While the cache is fresh, `muro` makes no request. A failed check is cached for the same hour, so a machine with no network waits at most once an hour. A new release can take up to an hour to show.
 
-Turn the check off with `MURO_NO_UPDATE_CHECK=1`. Any value except empty, `0`, `false`, `no`, and `off` turns it off. It is also off when `CI` is set to anything except empty, `0`, or `false`. It runs only in the executable: `mix muro.*` tasks, tests, and a host application that depends on `muro` never check.
+Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off. For both, any value except empty, `0`, `false`, `no`, and `off` turns the check off. It runs only in the executable: `mix muro.*` tasks, tests, and a host application that depends on `muro` never check.
 
 ## Commands
 

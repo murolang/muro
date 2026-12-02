@@ -26,10 +26,10 @@ defmodule Muro.UpdateCheck do
 
   The answer is cached for one hour in `$XDG_CACHE_HOME/muro/update-check`
   (`~/.cache/muro/update-check` when that is unset). A fresh cache makes
-  no request. `MURO_NO_UPDATE_CHECK` (any value except empty, `0`,
-  `false`, `no`, `off`) and `CI` (any value except empty, `0`, `false`)
-  turn the check off. It runs only in the executable, never under Mix
-  or in a host application that depends on muro.
+  no request. `MURO_NO_UPDATE_CHECK` and `CI` both turn the check off
+  for any value except empty, `0`, `false`, `no`, and `off`. It runs
+  only in the executable, never under Mix or in a host application
+  that depends on muro.
   """
 
   @url "https://api.github.com/repos/murolang/muro/releases/latest"

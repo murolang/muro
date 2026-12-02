@@ -385,8 +385,13 @@ defmodule Muro.UpdateCheckTest do
             {"MURO_NO_UPDATE_CHECK", ""},
             {"MURO_NO_UPDATE_CHECK", "0"},
             {"MURO_NO_UPDATE_CHECK", "false"},
+            {"MURO_NO_UPDATE_CHECK", "no"},
+            {"MURO_NO_UPDATE_CHECK", "off"},
             {"CI", ""},
-            {"CI", "false"}
+            {"CI", "0"},
+            {"CI", "false"},
+            {"CI", "no"},
+            {"CI", "off"}
           ] do
         File.rm_rf!(ctx.cache)
         env = fn n -> if n == name, do: value end
