@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.23.1
+
+The `muro` executable prints a notice on standard error when a newer release is out: the two versions, the `mise use -g github:murolang/muro@X.Y.Z` command and the release page, and how to turn the notice off. It asks the GitHub latest-release endpoint after the command finishes, and it only speaks when the release is not a draft or prerelease, its tag is a final version above the running one, and the release already lists the finished asset for this OS and CPU. A release whose binaries are still uploading is not announced. Standard output and the exit status do not change. A failure of any kind (no network, a timeout, a 403, bad JSON, an unwritable cache) prints nothing. The answer is cached for one hour under `$XDG_CACHE_HOME/muro/update-check` (`~/.cache/muro/update-check`). `MURO_NO_UPDATE_CHECK=1` and `CI` turn the check off, and `mix muro.*` tasks and host applications never run it.
+
+### Tests
+
+- `test/muro_update_check_test.exs`: no test reaches github.com. A stubbed fetcher and a local `127.0.0.1` listener drive a newer release with this host's asset (notice on stderr, stdout empty), a missing, partial, or still-uploading asset, the same and older versions, SemVer order, drafts, prereleases, bad tags, errors, timeouts, 403, 404, 500, redirects, bad JSON, the one-hour cache (hit, expiry at 3600 seconds, a failed check cached, a damaged cache), an unwritable cache, `MURO_NO_UPDATE_CHECK`, `CI`, and running under Mix.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.23.1.
+
+### Manual
+
+- The executable: an Update notice section covers what is checked, when it speaks, the one-hour cache, and `MURO_NO_UPDATE_CHECK=1`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.23.1"}`.
+- Version 0.23.1.
+
 ## 0.23.0
 
 **Breaking:** `--backend rust` emits `muro__slice` and `muro__str` with no raw pointer and no `unsafe`. Regenerate every committed Rust module with `mix muro.gen`. Host code that built or read `{ p, n }` changes: build a view with `muro__slice_static`, `muro__slice_shared`, or `muro__slice_of`, and a string with `muro__str_static`, `muro__str_shared`, or `muro__str_of`; read them with `as_bytes()`, `as_str()`, and `len()`. An unboxed value with a `Slice` field is no longer `Copy`: clone it to use it twice. A 0.22.72 Rust image and a 0.23.0 Rust image are not a compatible pair. C and Zig are unchanged.
