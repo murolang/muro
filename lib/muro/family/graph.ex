@@ -44,6 +44,13 @@ defmodule Muro.Family.Graph do
   does not add the edge a `never reverted` kind does not have. The
   default follows the mark. An unmarked family has no revert step.
 
+  A family with a `once` step adds three more tags. `{:close_keys}`
+  closes the key set and may open a once step whose members are done.
+  `{:drop_key, key}` removes an idle member before a once step has
+  opened. `{:resolve_once, name}` resolves an open once step. A
+  counterexample names those tags in the same style as the instance
+  steps.
+
   `in order` omits an arrival whose key already has a strictly later
   creation index present. `dense` omits an arrival while a strictly
   earlier creation index of that key is still absent. Either mark is
@@ -1160,18 +1167,24 @@ defmodule Muro.Family.Graph do
 
   defp step_label(g, {tag, src, dest}), do: step_name(g, src, dest, tag)
 
-  defp step_name(g, _src, _dest, {:open, id}), do: "#{who(g, id)} opens"
-  defp step_name(g, _src, _dest, {:hold, id}), do: "#{who(g, id)} held"
-  defp step_name(g, _src, _dest, {:resolve, id}), do: "#{who(g, id)} resolves"
-  defp step_name(g, _src, _dest, {:retry, id}), do: "#{who(g, id)} retries"
-  defp step_name(g, _src, _dest, {:give_up, id}), do: "#{who(g, id)} gives up"
-  defp step_name(g, _src, _dest, {:revert, id}), do: "#{who(g, id)} reverts"
-  defp step_name(_g, _src, _dest, :stay), do: "the family has finished"
-  defp step_name(_g, _src, _dest, :redeliver), do: "a message is redelivered"
+  @doc false
+  def step_name(g, _src, _dest, {:open, id}), do: "#{who(g, id)} opens"
+  def step_name(g, _src, _dest, {:hold, id}), do: "#{who(g, id)} held"
+  def step_name(g, _src, _dest, {:resolve, id}), do: "#{who(g, id)} resolves"
+  def step_name(g, _src, _dest, {:retry, id}), do: "#{who(g, id)} retries"
+  def step_name(g, _src, _dest, {:give_up, id}), do: "#{who(g, id)} gives up"
+  def step_name(g, _src, _dest, {:revert, id}), do: "#{who(g, id)} reverts"
+  def step_name(_g, _src, _dest, {:close_keys}), do: "the key set closes"
+  def step_name(_g, _src, _dest, {:drop_key, key}), do: "#{key} leaves the key set"
+  def step_name(_g, _src, _dest, {:resolve_once, name}), do: "#{name} resolves"
+  def step_name(_g, _src, _dest, :stay), do: "the family has finished"
+  def step_name(_g, _src, _dest, :redeliver), do: "a message is redelivered"
 
-  defp step_name(g, src, dest, {:meet, id, who}) do
+  def step_name(g, src, dest, {:meet, id, who}) do
     "#{who(g, id)} #{meet_name(g, who, run_conf(phase(src, id)), run_conf(phase(dest, id)))}"
   end
+
+  def step_name(_g, _src, _dest, tag), do: "the family steps (#{inspect(tag)})"
 
   defp meet_name(g, who, _src, _dest) when who in [:ldie, :rdie] do
     "#{side_name(g, side(who))} died"
