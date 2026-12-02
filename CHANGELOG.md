@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.4
+## 0.24.5
 
 The session backends read one checked session IR, `Muro.IR.Session`. `Muro.IR.Session.lower/3` takes the labelled image of the `fsm` backend and checks it with `Muro.IR.Session.Check.check/1`: every end and dual template has distinct string parameters, every node is a labelled form with a string step, every recursion variable is bound by an enclosing `rec`, every jump names an end or a dual of the IR, and every case has arms with distinct tags.
 
@@ -11,12 +11,36 @@ The Rust and Go session emitters build their states with this lowering instead o
 ### Tests
 
 - `test/muro_ir_session_test.exs`: every session example lowers to a checked IR equal to the labelled image, and every end's machine checks under the Rust and Go policies or is refused with a backend reason; a ping, a recursion back-edge, a bound, a dual jump, the payload hook, a run case, and step against node keys; `Check.check_machine/1` refuses a dangling target, a missing entry state, a start that is not the entry, duplicate or out-of-order ids, a duplicate or miscounted label, an unknown name in a bound, a bound that reads a later or unreachable state's binder, a bound or binder the kind does not have, a wrong direction or kind, the wrong number of continuations, a refused transition, an unreachable state, a malformed jump, a bad case, a `:raw` `{:name, n}` scrutinee that is not in scope, and a case scrutinee checked after a jump rebinds (accepted when the jump binds the name, refused when it rebinds it away); `Check.check/1` refuses a dangling recursion variable, a jump to an unknown end or dual, a duplicate end or parameter, a step that is not a string, a case with no arm or a tag twice, an ill-formed node, an ill-formed dual template, and a non-map session; the C, JavaScript, Rust, and Go emitters' states, transitions, case branches, bounds, recursion, jumps, and refusals agree with the machine.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.4.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.5.
 
 ### Manual
 
 - Proofs: the trusted computing base names `Muro.IR.Session`, `Muro.IR.Session.Check`, and the session emitters that consume them.
 - State machines: the C, Rust, and JavaScript session emitters read `Muro.IR.Session.lower/3`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.5"}`.
+- Version 0.24.5.
+
+## 0.24.4
+
+`--backend go` emits a keyed family that has a `for every key` step, or a once step with no hold. It was refused as `go: unsupported family`. The dispatcher makes the decisions `Muro.Family.Step` makes. Arrival after both a departure and a close is `ErrDeparted` in `Muro.Family.Step` and in Go, and `:closed` in `--backend fsm`.
+
+Each once step has an id, the constant `<Family>Once<Step>`, and the first row follows them. `ResolveOnce(id)` resolves an open step and returns the rows that opened. `Resolved(id)` takes a step id too. A row held `until` a once step stays held, and `WaitingOn` names the step, until it resolves. A family with a held step also has `CloseKeys()`, `WaitingOnce(id)`, and a `DropKey` that returns the steps it opened. A new key after the close is `ErrClosed`. A family with no held step keeps `DropKey(key) error`. On a family marked `may revert`, `Revert` of a resolved step with no hold is `ErrHeldBy` while a row that waits for it is open or resolved, and `<Name>ErrOneWay` when it is marked `, never reverted`. `Snapshot` lists each step as a row with `Once` set, and `Released` carries `Once` for a step that opened.
+
+A family with no once step emits no new method, constant, or field of its dispatcher type. The shared engine adds `ErrClosed` and the `Once`, `Closed`, and `Keys` fields.
+
+### Tests
+
+- `test/muro_emit_go_live_test.exs`: scripted and seeded traces of an unheld step, a held step, two held steps, and the mixed rollout run through `go vet`, `gofmt`, and `go test -race`, and every outcome, release, snapshot, and wait agrees with `Muro.Family.Step`.
+- `test/muro_emit_go_family_once_test.exs`: the emitted surface of each shape, the names it claims, deterministic bytes, and the same traces through `Muro.Family.Step` and the `--backend fsm` dispatcher.
+- `test/muro_family_once_test.exs`: `Muro.emit_go("examples/keyed-publish.muro")` writes the once-step methods.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.4.
+
+### Manual
+
+- Go, Emit, Temporal, and For agents: a Go dispatcher has both kinds of once step.
 
 ### Package
 
