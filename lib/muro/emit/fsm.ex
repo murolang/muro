@@ -4841,6 +4841,12 @@ defmodule Muro.Emit.Fsm do
     Enum.any?(family.rules, &match?(%{hold: {:once, _}}, &1))
   end
 
+  # A `for every key` step. A once step with no hold is open from the
+  # start: it has no `close_keys/1` and does not freeze `drop_key/2`.
+  defp held_once_family?(family) do
+    Enum.any?(family.rules, &match?(%{hold: {:once, %{until: until}}} when is_binary(until), &1))
+  end
+
   # Runs only when the family has a `for every key` step, after `until`
   # and `may revert` have rewritten the child. The needles are that
   # text, before the module is formatted. A family without the step
@@ -4882,15 +4888,74 @@ defmodule Muro.Emit.Fsm do
       "  defp walk(disp, seen, [{:drop, key} | rest], i) do\n    case drop_key(disp, key) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end",
       "  defp walk(disp, seen, [{:drop, key} | rest], i) do\n    case drop_key(disp, key) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:ok, _released, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end"
     )
-    |> replace_once(
-      "  defp walk(_disp, _seen, [other | _rest], i), do: {:error, {i, {:step, other}}}",
-      "  defp walk(disp, seen, [{:close_keys} | rest], i) do\n    case close_keys(disp) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:ok, _released, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end\n\n  defp walk(_disp, _seen, [other | _rest], i), do: {:error, {i, {:step, other}}}"
-    )
+    |> close_walk(family)
     |> replace_once(
       "`waiting_on` names what still blocks a held id.",
-      "`waiting_on` names what still blocks a held id. `close_keys/1` closes the key set. A new key after that is `{:error, {:closed, key}}`. A key that already arrived may still arrive. An empty set opens the once step. There is no reopen."
+      "`waiting_on` names what still blocks a held id." <> once_doc(family)
     )
+    |> revert_once_head(family)
     |> insert_before_module_end(once_runtime(family))
+  end
+
+  defp close_walk(src, family) do
+    if held_once_family?(family) do
+      replace_once(
+        src,
+        "  defp walk(_disp, _seen, [other | _rest], i), do: {:error, {i, {:step, other}}}",
+        "  defp walk(disp, seen, [{:close_keys} | rest], i) do\n    case close_keys(disp) do\n      {:ok, disp} -> walk(disp, seen, rest, i + 1)\n      {:ok, _released, disp} -> walk(disp, seen, rest, i + 1)\n      {:error, reason} -> {:error, {i, reason}}\n    end\n  end\n\n  defp walk(_disp, _seen, [other | _rest], i), do: {:error, {i, {:step, other}}}"
+      )
+    else
+      src
+    end
+  end
+
+  # The held text is the sentence this dispatcher always carried.
+  defp once_doc(family) do
+    held =
+      if held_once_family?(family),
+        do:
+          " `close_keys/1` closes the key set. A new key after that is `{:error, {:closed, key}}`. A key that already arrived may still arrive. An empty set opens the once step. There is no reopen.",
+        else: ""
+
+    unheld =
+      if unheld_once?(family),
+        do:
+          " A once step with no hold is open from the start and needs no `close_keys/1`. A row held until it opens when it resolves." <>
+            if(Map.get(family, :revert, false),
+              do:
+                " `revert` of that resolved step is `{:error, {:held_by, ids}}` while a row of any key that waits for it is open or resolved.",
+              else: ""
+            ),
+        else: ""
+
+    held <> unheld
+  end
+
+  # A once step with no hold is open from the start and does not
+  # freeze the key set. A family without one keeps the line it had.
+  defp frozen_line(family) do
+    if unheld_once?(family),
+      do: "    {_id, {_name, until, phase}} -> until != nil and phase in [:open, :resolved]",
+      else: "    {_id, {_name, _until, phase}} -> phase in [:open, :resolved]"
+  end
+
+  defp unheld_once?(family) do
+    Enum.any?(family.rules, &match?(%{hold: {:once, %{until: nil}}}, &1))
+  end
+
+  # A once step with no hold is not a row. On a `may revert` family,
+  # `revert` of its id is `revert_once/2`, and every other id is the
+  # row revert, which is the text a family without such a step keeps.
+  defp revert_once_head(src, family) do
+    if Map.get(family, :revert, false) and unheld_once?(family) do
+      replace_once(
+        src,
+        "  def revert(state, id) do\n    with {:ok, st} <- read(state),\n         {:ok, key, index, kind, phase, rows} <- revert_row(st, id) do",
+        "  def revert(state, id) do\n    with {:ok, st} <- read(state) do\n      if unheld_id?(st, id), do: revert_once(st, id), else: revert_keyed(state, id)\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end\n\n  defp revert_keyed(state, id) do\n    with {:ok, st} <- read(state),\n         {:ok, key, index, kind, phase, rows} <- revert_row(st, id) do"
+      )
+    else
+      src
+    end
   end
 
   # A named hold waits on a kind fact. An once step of that name counts
@@ -4936,7 +5001,7 @@ defmodule Muro.Emit.Fsm do
       )
       |> replace_once(
         "  def drop_key(state, key) do\n    with {:ok, st} <- read(state),\n         {:ok, rows} <- rows_of(st, key),\n         :ok <- idle(rows, key, st),\n         {:ok, next} <- forget_key(st, key, rows) do\n      {:ok, next}\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end",
-        once_close_fun() <>
+        once_close_fun(family) <>
           "  def drop_key(state, key) do\n    with {:ok, st} <- read(state) do\n      if once_frozen?(st) do\n        {:ok, st}\n      else\n        with {:ok, rows} <- rows_of(st, key),\n             :ok <- idle(rows, key, st),\n             {:ok, next} <- forget_key(st, key, rows) do\n          open_ready(%{next | members: Map.delete(next.members, key)})\n        else\n          {:error, reason} -> {:error, reason}\n        end\n      end\n    else\n      {:error, reason} -> {:error, reason}\n    end\n  end"
       )
     else
@@ -4951,7 +5016,7 @@ defmodule Muro.Emit.Fsm do
         "      next = %{st | by: by, id: Map.delete(st.id, id), departed: departed}\n" <>
           plain_open_ready()
       )
-      |> replace_once(plain_drop_old(), once_close_fun() <> plain_drop_new())
+      |> replace_once(plain_drop_old(), once_close_fun(family) <> plain_drop_new())
     end
   end
 
@@ -5013,20 +5078,25 @@ defmodule Muro.Emit.Fsm do
     steps =
       for %{ctor: name, hold: {:once, %{until: until}}} <- family.rules do
         {String.to_atom(Emit.elixir_atom_name(name)),
-         String.to_atom(Emit.elixir_atom_name(until))}
+         until && String.to_atom(Emit.elixir_atom_name(until))}
       end
 
     body =
       steps
       |> Enum.with_index()
       |> Enum.map_join(", ", fn {{name, until}, id} ->
-        "#{id} => {#{inspect(name)}, #{inspect(until)}, :held}"
+        phase = if is_nil(until), do: :open, else: :held
+        "#{id} => {#{inspect(name)}, #{inspect(until)}, #{inspect(phase)}}"
       end)
 
     {length(steps), "%{#{body}}"}
   end
 
-  defp once_close_fun do
+  defp once_close_fun(family) do
+    if held_once_family?(family), do: once_close_text(), else: ""
+  end
+
+  defp once_close_text do
     Enum.join(
       [
         "  def close_keys(state) do",
@@ -5098,7 +5168,7 @@ defmodule Muro.Emit.Fsm do
         "",
         "defp once_frozen?(st) do",
         "  Enum.any?(st.once, fn",
-        "    {_id, {_name, _until, phase}} -> phase in [:open, :resolved]",
+        frozen_line(family),
         "    _ -> false",
         "  end)",
         "end",
@@ -5106,57 +5176,9 @@ defmodule Muro.Emit.Fsm do
       ] ++
         met ++
         lock ++
+        held_runtime(family) ++
+        revert_once_runtime(family) ++
         [
-          "defp open_ready(%{closed: false} = st), do: {:ok, st}",
-          "",
-          "defp open_ready(%{once: once, closed: true} = st) when is_map(once) do",
-          "  ready =",
-          "    once",
-          "    |> Enum.filter(fn",
-          "      {_id, {_name, until, :held}} -> members_ready?(st, until)",
-          "      _ -> false",
-          "    end)",
-          "    |> Enum.sort_by(fn {id, _} -> id end)",
-          "",
-          "  case ready do",
-          "    [] ->",
-          "      {:ok, st}",
-          "",
-          "    _ ->",
-          "      once =",
-          "        Enum.reduce(ready, st.once, fn {id, {name, until, :held}}, acc ->",
-          "          Map.put(acc, id, {name, until, :open})",
-          "        end)",
-          "",
-          "      released = Enum.map(ready, fn {id, {name, _until, _phase}} -> {id, :once, name} end)",
-          "      {:ok, released, %{st | once: once}}",
-          "  end",
-          "end",
-          "",
-          "defp members_ready?(st, kind) do",
-          "  Enum.all?(st.members, fn {key, _} -> member_done?(st, key, kind) end)",
-          "end",
-          "",
-          "defp member_done?(st, key, kind) do",
-          "  case kinds_entry(st, key) do",
-          "    facts when is_map(facts) -> Map.has_key?(facts, kind) or resolved_kept?(st, key, kind)",
-          "    _ -> false",
-          "  end",
-          "end",
-          "",
-          "defp resolved_kept?(st, key, kind) do",
-          "  case Map.get(st.by, key) do",
-          "    rows when is_map(rows) ->",
-          "      Enum.any?(rows, fn",
-          "        {_ix, {_id, ^kind, :resolved}} -> true",
-          "        _ -> false",
-          "      end)",
-          "",
-          "    _ ->",
-          "      false",
-          "  end",
-          "end",
-          "",
           "defp resolve_once(st, id) do",
           "  case Map.get(st.once, id) do",
           "    {_name, _until, :held} ->",
@@ -5237,6 +5259,143 @@ defmodule Muro.Emit.Fsm do
         ],
       "\n"
     )
+  end
+
+  # The key-set machinery of a `for every key` step.
+  defp held_runtime(family) do
+    common = [
+      "defp open_ready(%{closed: false} = st), do: {:ok, st}",
+      "",
+      "defp open_ready(%{once: once, closed: true} = st) when is_map(once) do",
+      "  ready =",
+      "    once",
+      "    |> Enum.filter(fn",
+      "      {_id, {_name, until, :held}} -> members_ready?(st, until)",
+      "      _ -> false",
+      "    end)",
+      "    |> Enum.sort_by(fn {id, _} -> id end)",
+      "",
+      "  case ready do",
+      "    [] ->",
+      "      {:ok, st}",
+      "",
+      "    _ ->",
+      "      once =",
+      "        Enum.reduce(ready, st.once, fn {id, {name, until, :held}}, acc ->",
+      "          Map.put(acc, id, {name, until, :open})",
+      "        end)",
+      "",
+      "      released = Enum.map(ready, fn {id, {name, _until, _phase}} -> {id, :once, name} end)",
+      "      {:ok, released, %{st | once: once}}",
+      "  end",
+      "end",
+      "",
+      "defp members_ready?(st, kind) do",
+      "  Enum.all?(st.members, fn {key, _} -> member_done?(st, key, kind) end)",
+      "end",
+      ""
+    ]
+
+    # With no `for every key` step the set never closes, so no member is
+    # read. The stub keeps `open_ready` and `waiting_once` one text.
+    done =
+      if held_once_family?(family) do
+        [
+          "defp member_done?(st, key, kind) do",
+          "  case kinds_entry(st, key) do",
+          "    facts when is_map(facts) -> Map.has_key?(facts, kind) or resolved_kept?(st, key, kind)",
+          "    _ -> false",
+          "  end",
+          "end",
+          "",
+          "defp resolved_kept?(st, key, kind) do",
+          "  case Map.get(st.by, key) do",
+          "    rows when is_map(rows) ->",
+          "      Enum.any?(rows, fn",
+          "        {_ix, {_id, ^kind, :resolved}} -> true",
+          "        _ -> false",
+          "      end)",
+          "",
+          "    _ ->",
+          "      false",
+          "  end",
+          "end",
+          ""
+        ]
+      else
+        ["defp member_done?(_st, _key, _kind), do: false", ""]
+      end
+
+    common ++ done
+  end
+
+  # `revert` of a once step with no hold. A resolved one goes back to
+  # open while no row that waits `until` it is open or resolved.
+  defp revert_once_runtime(family) do
+    if Map.get(family, :revert, false) and unheld_once?(family) do
+      one_way =
+        for %{ctor: ctor, one_way: true, hold: {:once, _}} <- family.rules,
+            do: String.to_atom(Emit.elixir_atom_name(ctor))
+
+      waiters =
+        for %{ctor: name, hold: {:once, %{until: nil}}} <- family.rules do
+          atom = String.to_atom(Emit.elixir_atom_name(name))
+
+          kinds =
+            for %{ctor: ctor, hold: {:named, %{until: until}}} <- family.rules,
+                name in until,
+                do: String.to_atom(Emit.elixir_atom_name(ctor))
+
+          "defp once_waiting_kinds(#{inspect(atom)}), do: #{inspect(kinds)}"
+        end
+
+      guard =
+        if one_way == [],
+          do: [],
+          else: ["      name in #{inspect(one_way)} -> {:error, {:one_way, id}}", ""]
+
+      [
+        "defp unheld_id?(st, id), do: match?({_name, nil, _phase}, Map.get(st.once, id))",
+        "",
+        "defp revert_once(st, id) do",
+        "  case Map.get(st.once, id) do",
+        "    {_name, nil, :open} ->",
+        "      {:error, {:opened, id}}",
+        "",
+        "    {name, nil, :resolved} ->",
+        "      cond do"
+      ] ++
+        guard ++
+        [
+          "        true ->",
+          "          case once_waiters(st, name) do",
+          "            [] -> {:ok, %{st | once: Map.put(st.once, id, {name, nil, :open})}}",
+          "            ids -> {:error, {:held_by, ids}}",
+          "          end",
+          "      end",
+          "",
+          "    _ ->",
+          "      {:error, {:state, st}}",
+          "  end",
+          "end",
+          "",
+          "defp once_waiters(st, name) do",
+          "  kinds = once_waiting_kinds(name)",
+          "",
+          "  st.by",
+          "  |> Enum.flat_map(fn {_key, rows} ->",
+          "    Enum.flat_map(rows, fn",
+          "      {_ix, {id, kind, phase}} -> if kind in kinds and phase in [:open, :resolved], do: [id], else: []",
+          "      _ -> []",
+          "    end)",
+          "  end)",
+          "  |> Enum.sort()",
+          "end",
+          ""
+        ] ++ waiters ++ ["defp once_waiting_kinds(_name), do: []", ""]
+    else
+      []
+    end
   end
 
   defp insert_before_module_end(src, extra) do
@@ -7044,7 +7203,7 @@ defmodule Muro.Emit.Fsm do
   end
 
   defp once_clause(family) do
-    if once_family?(family), do: ["def close_keys(state)"], else: []
+    if held_once_family?(family), do: ["def close_keys(state)"], else: []
   end
 
   defp family_extra_doc(family) do
@@ -7299,7 +7458,7 @@ defmodule Muro.Emit.Fsm do
         family.rules
         |> Enum.flat_map(fn
           %{hold: {:named, %{until: until}}} -> until
-          %{hold: {:once, %{until: until}}} -> [until]
+          %{hold: {:once, %{until: until}}} when is_binary(until) -> [until]
           _ -> []
         end)
         |> Enum.uniq()
@@ -7310,42 +7469,64 @@ defmodule Muro.Emit.Fsm do
           "defp records?(#{inspect(atom)}), do: true"
         end)
 
+      # Only once steps with no hold: no kind is recorded, and a
+      # `records?` that is always false would be a dead branch.
+      mark =
+        if kinds == [] do
+          ["defp mark_kind(st, _key, _kind), do: st", ""]
+        else
+          [
+            "defp records?(_kind), do: false",
+            "",
+            "defp mark_kind(st, key, kind) do",
+            "  if records?(kind) do",
+            "    got = Map.get(st.kinds, key, %{})",
+            "    inner = if is_map(got), do: got, else: %{}",
+            "    %{st | kinds: Map.put(st.kinds, key, Map.put(inner, kind, true))}",
+            "  else",
+            "    st",
+            "  end",
+            "end",
+            ""
+          ]
+        end
+
       "\n" <>
         Enum.join(
           clauses ++
-            [
-              "defp records?(_kind), do: false",
-              "",
-              "defp mark_kind(st, key, kind) do",
-              "  if records?(kind) do",
-              "    got = Map.get(st.kinds, key, %{})",
-              "    inner = if is_map(got), do: got, else: %{}",
-              "    %{st | kinds: Map.put(st.kinds, key, Map.put(inner, kind, true))}",
-              "  else",
-              "    st",
-              "  end",
-              "end",
-              "",
-              "defp kinds_entry(st, key) do",
-              "  case Map.fetch(st, :kinds) do",
-              "    :error ->",
-              "      %{}",
-              "",
-              "    {:ok, kinds} when is_map(kinds) ->",
-              "      case Map.get(kinds, key, %{}) do",
-              "        got when is_map(got) -> got",
-              "        _ -> :bad",
-              "      end",
-              "",
-              "    _ ->",
-              "      :bad",
-              "  end",
-              "end"
-            ],
+            mark ++
+            entry_src(kinds, family),
           "\n"
         )
     else
       ""
+    end
+  end
+
+  # `kinds_entry` is read by a named hold and by a `for every key`
+  # step. A family whose only until is a once step with no hold, and
+  # that has no named rule, never reads it.
+  defp entry_src(kinds, family) do
+    if kinds == [] and not named_family?(family) do
+      []
+    else
+      [
+        "defp kinds_entry(st, key) do",
+        "  case Map.fetch(st, :kinds) do",
+        "    :error ->",
+        "      %{}",
+        "",
+        "    {:ok, kinds} when is_map(kinds) ->",
+        "      case Map.get(kinds, key, %{}) do",
+        "        got when is_map(got) -> got",
+        "        _ -> :bad",
+        "      end",
+        "",
+        "    _ ->",
+        "      :bad",
+        "  end",
+        "end"
+      ]
     end
   end
 

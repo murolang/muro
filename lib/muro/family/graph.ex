@@ -51,6 +51,15 @@ defmodule Muro.Family.Graph do
   counterexample names those tags in the same style as the instance
   steps.
 
+  A once step with no hold starts open. It adds `{:resolve_once, name}`
+  and nothing else: no closed flag is read for it, it does not freeze
+  `{:drop_key, key}`, and a family whose only once steps have no hold
+  has no `{:close_keys}` or `{:drop_key, key}` step. On a family marked
+  `may revert` a resolved one has `{:revert_once, name}` back to open,
+  unless it is marked `never reverted`. The mirror refuses that step
+  while an instance of any key whose rule waits `until` it is open or
+  resolved. `revert: :free` drops that guard.
+
   `in order` omits an arrival whose key already has a strictly later
   creation index present. `dense` omits an arrival while a strictly
   earlier creation index of that key is still absent. Either mark is
@@ -730,7 +739,9 @@ defmodule Muro.Family.Graph do
   defp with_once_steps(g, state, steps) do
     case Map.get(g, :once) do
       list when is_list(list) and list != [] ->
-        steps ++ close_edges(g, state) ++ drop_edges(g, state) ++ resolve_once_edges(g, state)
+        steps ++
+          held_once_edges(g, state) ++
+          resolve_once_edges(g, state) ++ revert_once_edges(g, state)
 
       _ ->
         steps
@@ -1177,6 +1188,7 @@ defmodule Muro.Family.Graph do
   def step_name(_g, _src, _dest, {:close_keys}), do: "the key set closes"
   def step_name(_g, _src, _dest, {:drop_key, key}), do: "#{key} leaves the key set"
   def step_name(_g, _src, _dest, {:resolve_once, name}), do: "#{name} resolves"
+  def step_name(_g, _src, _dest, {:revert_once, name}), do: "#{name} reverts"
   def step_name(_g, _src, _dest, :stay), do: "the family has finished"
   def step_name(_g, _src, _dest, :redeliver), do: "a message is redelivered"
 
@@ -1288,7 +1300,7 @@ defmodule Muro.Family.Graph do
     case Map.get(g, :once) do
       list when is_list(list) and list != [] ->
         Enum.all?(states, fn state ->
-          Enum.all?(list, fn step ->
+          Enum.all?(Enum.filter(list, &held_step?/1), fn step ->
             phase = once_phase(g, state, step)
 
             phase == :held or
@@ -1320,8 +1332,8 @@ defmodule Muro.Family.Graph do
           end)
 
         start =
-          Enum.reduce(indexed, append_slot(append_slot(g.start, false), 0), fn _step, acc ->
-            append_slot(acc, :held)
+          Enum.reduce(indexed, append_slot(append_slot(g.start, false), 0), fn step, acc ->
+            append_slot(acc, if(held_step?(step), do: :held, else: :open))
           end)
 
         g |> Map.put(:start, start) |> Map.put(:once, indexed)
@@ -1478,13 +1490,51 @@ defmodule Muro.Family.Graph do
 
   defp once_frozen?(g, state) do
     Enum.any?(Map.get(g, :once, []), fn step ->
-      once_phase(g, state, step) in [:open, :resolved]
+      held_step?(step) and once_phase(g, state, step) in [:open, :resolved]
     end)
   end
 
   defp idle_key?(g, state, key) do
     Enum.all?(g.instances, fn inst ->
       inst.key != key or not unresolved?(phase(state, inst.id))
+    end)
+  end
+
+  defp held_step?(%{until: until}), do: not is_nil(until)
+
+  # Closing and dropping keys exist only for a `for every key` step.
+  defp held_once_edges(g, state) do
+    if Enum.any?(g.once, &held_step?/1) do
+      close_edges(g, state) ++ drop_edges(g, state)
+    else
+      []
+    end
+  end
+
+  # A resolved step with no hold goes back to open on a `may revert`
+  # family. The mirror refuses it while an instance that waits `until`
+  # it is open or resolved.
+  defp revert_once_edges(%{revert: mode} = g, state) when mode in [:mirror, :free] do
+    Enum.flat_map(g.once, fn step ->
+      if not held_step?(step) and once_phase(g, state, step) == :resolved and
+           not one_way_kind?(g, step.name) and
+           (mode == :free or not once_waiter_live?(g, state, step.name)) do
+        [{{:revert_once, step.name}, put_once(g, state, step, :open)}]
+      else
+        []
+      end
+    end)
+  end
+
+  defp revert_once_edges(_g, _state), do: []
+
+  defp once_waiter_live?(g, state, name) do
+    Enum.any?(g.instances, fn inst ->
+      blocking_phase?(phase(state, inst.id)) and
+        case g.rules[inst.kind] do
+          {:named, %{until: until}} -> name in until
+          _ -> false
+        end
     end)
   end
 

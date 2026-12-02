@@ -80,7 +80,7 @@ defmodule Muro.FamilyMoreTest do
              """)
 
     assert msg =~
-             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, or <name> once, held until <kind> resolved for every key"
+             "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, <name> once, or <name> once, held until <kind> resolved for every key"
 
     assert {:error, msg} =
              Parser.parse("""
