@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.23.2
+
+Printing a temporal counterexample no longer crashes when the path closes the key set, drops a member key, or resolves a once step. `Muro.Family.Graph.step_name/4` names `{:close_keys}`, `{:drop_key, key}`, and `{:resolve_once, name}` in the same style as the other family steps, and an unknown tag prints rather than raising.
+
+### Tests
+
+- `test/muro_family_counterexample_test.exs`: the rollout formula in issue 357 prints `fails in rollout after ... the key set closes ...`, the control `some_resolved k first` holds, and every transition tag the family graph can emit has a dedicated step name.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.23.2.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.23.2"}`.
+- Version 0.23.2.
+
+
 ## 0.23.1
 
 The `muro` executable prints a notice on standard error when a newer release is out: the two versions, the `mise use -g github:murolang/muro@X.Y.Z` command and the release page, and how to turn the notice off. It asks the GitHub latest-release endpoint after the command finishes, and it only speaks when the release is not a draft or prerelease, its tag is a final version above the running one, and the release already lists the finished asset for this OS and CPU. A release whose binaries are still uploading is not announced. Standard output and the exit status do not change. A failure of any kind (no network, a timeout, a 403, bad JSON, an unwritable cache) prints nothing. The answer is cached for one hour under `$XDG_CACHE_HOME/muro/update-check` (`~/.cache/muro/update-check`). `MURO_NO_UPDATE_CHECK=1` and `CI` turn the check off, and `mix muro.*` tasks and host applications never run it.
