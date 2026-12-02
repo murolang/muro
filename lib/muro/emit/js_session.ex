@@ -1,7 +1,7 @@
 defmodule Muro.Emit.JS.Session do
   @moduledoc false
 
-  alias Muro.Emit.Fsm
+  alias Muro.IR.Session, as: IRSession
 
   @doc false
   # A session the state machine can represent stays in the image. One it
@@ -59,7 +59,7 @@ defmodule Muro.Emit.JS.Session do
   defp attempt(book, sessions, path, opts) do
     names = MapSet.new(sessions, & &1.name)
 
-    case Fsm.image(only_sessions(book, names), path, opts) do
+    case IRSession.lower(only_sessions(book, names), path, opts) do
       {:ok, image} ->
         blocked = MapSet.new(repr_blocked(image))
 
@@ -135,13 +135,9 @@ defmodule Muro.Emit.JS.Session do
 
   defp mentions_term?(_term, _name), do: false
 
-  defp templates_of(image) do
-    Map.new(image.sessions, fn sess -> {sess.name, {sess.params, sess.proto}} end)
-  end
+  defp templates_of(image), do: IRSession.protocols(image)
 
-  defp ends_of(image) do
-    Map.new(image.sessions, fn sess -> {sess.name, sess.end_step} end)
-  end
+  defp ends_of(image), do: IRSession.end_steps(image)
 
   defp runs_js(runs) do
     inner =

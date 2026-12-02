@@ -3,34 +3,48 @@ defmodule Muro.Emit.Go.Session do
 
   alias Muro.Emit.Go.Match
   alias Muro.Emit.Name
-
-  @action ~w(send recv dsend drecv esend erecv isend irecv choose branch)a
+  alias Muro.IR.Session, as: IRSession
 
   @doc false
+  # The states are `Muro.IR.Session.lower_machine/2` keyed by step, with
+  # only self jumps. A payload state's match function is ensured before
+  # the state is allocated, in the order the states are reached.
   def compile(sess, entry, ctx) do
-    acc = %{
-      next: 0,
-      states: %{},
-      by_step: %{},
-      recs: %{},
-      counts: %{},
-      root: entry.proto,
-      self: sess.name,
-      error: nil,
-      decls: ctx.decls,
-      reprs: ctx.reprs,
-      match: ctx.match,
-      fails: if(ctx.marked, do: ctx.fails, else: %{})
-    }
+    lowered =
+      IRSession.lower_machine(%{name: sess.name, params: entry.params, proto: entry.proto},
+        prefix: "go",
+        key: :step,
+        jumps: :self,
+        scrut: :raw,
+        propagate: true,
+        user: ctx.match,
+        on_payload: fn ty, match ->
+          case Match.ensure(ty, ctx.decls, ctx.reprs, match) do
+            {:ok, fname, match} -> {:ok, {fname, match}, match}
+            {:error, _} = err -> err
+          end
+        end
+      )
 
-    case land(entry.proto, acc, [], []) do
-      {{:error, msg}, _} ->
+    case lowered.start_error do
+      msg when is_binary(msg) ->
         {:error, msg}
 
-      {start, acc} ->
+      nil ->
+        m = lowered.machine
+
+        acc = %{
+          states: Map.new(m.states, &{&1.id, go_state(&1, m.notes, lowered.user)}),
+          error: last_error(lowered.errors),
+          decls: ctx.decls,
+          reprs: ctx.reprs,
+          match: lowered.user,
+          fails: if(ctx.marked, do: ctx.fails, else: %{})
+        }
+
         acc = attach_fails(acc)
         states = ordered(acc)
-        start = normalize(start)
+        start = normalize(m.start)
         # invalid, one constant per action, done, stuck, and stop when a
         # failure arm leaves. uint8 holds iota 0 through 255.
         count = state_count(states, start)
@@ -43,18 +57,55 @@ defmodule Muro.Emit.Go.Session do
             {:error, "go: unsupported session (#{count})"}
 
           true ->
-            {:ok,
-             %{
-               name: sess.name,
-               params: Enum.map(entry.params, &Match.source_name/1),
-               start: start,
-               states: states,
-               match: acc.match,
-               down: ctx.marked
-             }}
+            with {:ok, _} <- IRSession.checked(m) do
+              {:ok,
+               %{
+                 name: sess.name,
+                 params: Enum.map(entry.params, &Match.source_name/1),
+                 start: start,
+                 states: states,
+                 match: acc.match,
+                 down: ctx.marked
+               }}
+            end
         end
     end
   end
+
+  defp last_error([]), do: nil
+  defp last_error(errors), do: errors |> List.last() |> elem(1)
+
+  # A Go state reads a jump as the indices alone: the only target is the
+  # session itself.
+  defp go_state(st, notes, match) do
+    note =
+      case st.kind do
+        k when k in [:isend, :irecv] -> {"muroBits", match}
+        k when k in [:choose, :branch] -> {"muroPicks", match}
+        _ -> Map.fetch!(notes, st.id)
+      end
+
+    st
+    |> Map.delete(:dir)
+    |> Map.merge(%{
+      dest: go_dest(st.dest),
+      left: go_dest(st.left),
+      right: go_dest(st.right),
+      match: note,
+      fail: nil
+    })
+  end
+
+  defp go_dest(nil), do: nil
+  defp go_dest({:at, id, jumps}), do: {:at, id, go_jumps(jumps)}
+  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, go_jumps(jumps)}
+
+  defp go_dest({:case, scrut, arms, jumps}),
+    do: {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end), go_jumps(jumps)}
+
+  defp go_dest(other), do: other
+
+  defp go_jumps(jumps), do: Enum.map(jumps, fn {_params, args} -> args end)
 
   @doc false
   def package_names(image, base, used) when is_binary(base) and is_struct(used, MapSet) do
@@ -682,12 +733,9 @@ defmodule Muro.Emit.Go.Session do
     |> Enum.sort_by(& &1.id)
   end
 
-  defp normalize({:at, id, []}), do: {:state, id}
-  defp normalize({:done, _}), do: :done
-  defp normalize({:stuck, _}), do: :stuck
-  defp normalize({:case, _, _, _}), do: :stuck
-  defp normalize({:at, _id, _jumps}), do: :stuck
-  defp normalize(_), do: :stuck
+  defp normalize({:at, id}), do: {:state, id}
+  defp normalize(:done), do: :done
+  defp normalize(:stuck), do: :stuck
 
   defp attach_fails(acc) do
     Enum.reduce(acc.states, acc, fn {id, st}, acc ->
@@ -728,259 +776,6 @@ defmodule Muro.Emit.Go.Session do
   defp fail_to(:finish), do: {:ok, :done}
   defp fail_to(:leave), do: {:ok, :stop}
   defp fail_to(_), do: :error
-
-  defp land({:rec, name, body}, acc, seen, jumps) do
-    if {:rec, name} in seen do
-      {{:stuck, jumps}, acc}
-    else
-      acc =
-        if will_alloc?(body) do
-          %{acc | recs: Map.put(acc.recs, name, {:pending, acc.next})}
-        else
-          acc
-        end
-
-      land(body, acc, [{:rec, name} | seen], jumps)
-    end
-  end
-
-  defp land({:svar, name}, acc, seen, jumps) do
-    cond do
-      {:svar, name} in seen ->
-        {{:stuck, jumps}, acc}
-
-      true ->
-        case Map.get(acc.recs, name) do
-          {:pending, id} -> {{:at, id, jumps}, acc}
-          {:state, id} -> {{:at, id, jumps}, acc}
-          _ -> {{:stuck, jumps}, acc}
-        end
-    end
-  end
-
-  defp land({:sjump, {:dual, _}, _}, acc, _seen, _jumps) do
-    {{:error, "go: dual jump"}, %{acc | error: "go: dual jump"}}
-  end
-
-  defp land({:sjump, name, args} = node, acc, seen, jumps) when is_binary(name) do
-    cond do
-      node in seen ->
-        {{:stuck, jumps}, acc}
-
-      name == acc.self ->
-        land(acc.root, acc, [node | seen], jumps ++ [args])
-
-      true ->
-        {{:error, "go: unsupported protocol"}, %{acc | error: "go: unsupported protocol"}}
-    end
-  end
-
-  defp land({:end, _}, acc, _seen, jumps), do: {{:done, jumps}, acc}
-
-  defp land({:case, scrut, arms}, acc, _seen, jumps) do
-    cond do
-      run_scrut?(scrut) ->
-        {{:error, "go: run case"}, %{acc | error: "go: run case"}}
-
-      true ->
-        {compiled, acc} =
-          Enum.reduce(arms, {[], acc}, fn {tag, proto}, {got, acc} ->
-            {dest, acc} = land(proto, acc, [], [])
-            {got ++ [{to_string(tag), dest}], acc}
-          end)
-
-        {{:case, scrut, compiled, jumps}, acc}
-    end
-  end
-
-  defp land({:send, step, ty, cont}, acc, _seen, jumps) do
-    compile_payload(:send, step, ty, nil, nil, cont, acc, jumps)
-  end
-
-  defp land({:recv, step, ty, cont}, acc, _seen, jumps) do
-    compile_payload(:recv, step, ty, nil, nil, cont, acc, jumps)
-  end
-
-  defp land({:dsend, step, name, ty, cont}, acc, _seen, jumps) do
-    compile_payload(:dsend, step, ty, binder_name(name), nil, cont, acc, jumps)
-  end
-
-  defp land({:drecv, step, name, ty, cont}, acc, _seen, jumps) do
-    compile_payload(:drecv, step, ty, binder_name(name), nil, cont, acc, jumps)
-  end
-
-  defp land({:esend, step, name, bound, cont}, acc, _seen, jumps) do
-    compile_payload(:esend, step, :nat, binder_name(name), bound, cont, acc, jumps)
-  end
-
-  defp land({:erecv, step, name, bound, cont}, acc, _seen, jumps) do
-    compile_payload(:erecv, step, :nat, binder_name(name), bound, cont, acc, jumps)
-  end
-
-  defp land({:isend, step, name, left, right}, acc, _seen, jumps) do
-    compile_index(:isend, step, binder_name(name), left, right, acc, jumps)
-  end
-
-  defp land({:irecv, step, name, left, right}, acc, _seen, jumps) do
-    compile_index(:irecv, step, binder_name(name), left, right, acc, jumps)
-  end
-
-  defp land({:choose, step, left, right}, acc, _seen, jumps) do
-    compile_pick(:choose, step, left, right, acc, jumps)
-  end
-
-  defp land({:branch, step, left, right}, acc, _seen, jumps) do
-    compile_pick(:branch, step, left, right, acc, jumps)
-  end
-
-  defp land(_other, acc, _seen, _jumps) do
-    {{:error, "go: unsupported protocol"}, %{acc | error: "go: unsupported protocol"}}
-  end
-
-  defp compile_payload(kind, step, ty, binder, bound, cont, acc, jumps) do
-    case acc.by_step[step] do
-      id when is_integer(id) ->
-        {{:at, id, jumps}, acc}
-
-      nil ->
-        case Match.ensure(ty, acc.decls, acc.reprs, acc.match) do
-          {:error, msg} ->
-            {{:error, msg}, %{acc | error: msg}}
-
-          {:ok, fname, match} ->
-            {id, label, acc} = alloc(kind, acc)
-            acc = %{acc | by_step: Map.put(acc.by_step, step, id), match: match}
-            {dest, acc} = land(cont, acc, [], [])
-
-            case dest do
-              {:error, msg} ->
-                {{:error, msg}, %{acc | error: acc.error || msg}}
-
-              _ ->
-                state = %{
-                  id: id,
-                  label: label,
-                  kind: kind,
-                  step: step,
-                  ty: ty,
-                  binder: binder,
-                  bound: bound,
-                  dest: dest,
-                  left: nil,
-                  right: nil,
-                  match: {fname, match},
-                  fail: nil
-                }
-
-                acc = put_in(acc.states[id], state)
-                {{:at, id, jumps}, acc}
-            end
-        end
-    end
-  end
-
-  defp compile_index(kind, step, name, left, right, acc, jumps) do
-    case acc.by_step[step] do
-      id when is_integer(id) ->
-        {{:at, id, jumps}, acc}
-
-      nil ->
-        {id, label, acc} = alloc(kind, acc)
-        acc = %{acc | by_step: Map.put(acc.by_step, step, id)}
-        {ld, acc} = land(left, acc, [], [])
-        {rd, acc} = land(right, acc, [], [])
-
-        state = %{
-          id: id,
-          label: label,
-          kind: kind,
-          step: step,
-          ty: :bit,
-          binder: name,
-          bound: nil,
-          dest: nil,
-          left: ld,
-          right: rd,
-          match: {"muroBits", acc.match},
-          fail: nil
-        }
-
-        {{:at, id, jumps}, put_in(acc.states[id], state)}
-    end
-  end
-
-  defp compile_pick(kind, step, left, right, acc, jumps) do
-    case acc.by_step[step] do
-      id when is_integer(id) ->
-        {{:at, id, jumps}, acc}
-
-      nil ->
-        {id, label, acc} = alloc(kind, acc)
-        acc = %{acc | by_step: Map.put(acc.by_step, step, id)}
-        {ld, acc} = land(left, acc, [], [])
-        {rd, acc} = land(right, acc, [], [])
-
-        state = %{
-          id: id,
-          label: label,
-          kind: kind,
-          step: step,
-          ty: :pick,
-          binder: nil,
-          bound: nil,
-          dest: nil,
-          left: ld,
-          right: rd,
-          match: {"muroPicks", acc.match},
-          fail: nil
-        }
-
-        {{:at, id, jumps}, put_in(acc.states[id], state)}
-    end
-  end
-
-  defp alloc(kind, acc) do
-    id = acc.next
-    # send, dsend, and esend share the label Send. Counting by kind
-    # emitted SStateSend1 twice.
-    label = label_of(kind)
-    n = Map.get(acc.counts, label, 0) + 1
-    label = label <> Integer.to_string(n)
-
-    recs =
-      Map.new(acc.recs, fn
-        {name, {:pending, ^id}} -> {name, {:state, id}}
-        pair -> pair
-      end)
-
-    {id, label, %{acc | next: id + 1, counts: Map.put(acc.counts, label_of(kind), n), recs: recs}}
-  end
-
-  defp label_of(:send), do: "Send"
-  defp label_of(:recv), do: "Recv"
-  defp label_of(:dsend), do: "Send"
-  defp label_of(:drecv), do: "Recv"
-  defp label_of(:esend), do: "Send"
-  defp label_of(:erecv), do: "Recv"
-  defp label_of(:isend), do: "SendBit"
-  defp label_of(:irecv), do: "RecvBit"
-  defp label_of(:choose), do: "Choose"
-  defp label_of(:branch), do: "Branch"
-
-  defp will_alloc?({:rec, _, body}), do: will_alloc?(body)
-  defp will_alloc?({:svar, _}), do: false
-  defp will_alloc?({:sjump, _, _}), do: false
-  defp will_alloc?({:end, _}), do: false
-  defp will_alloc?({:case, _, _}), do: false
-
-  defp will_alloc?(node) when is_tuple(node) and tuple_size(node) >= 1,
-    do: elem(node, 0) in @action
-
-  defp will_alloc?(_), do: false
-
-  defp run_scrut?({:run, _, _, _}), do: true
-  defp run_scrut?({:run, _, _}), do: true
-  defp run_scrut?(_), do: false
 
   defp scrut_name({:name, n}) when is_binary(n) or is_atom(n), do: binder_name(n)
   defp scrut_name(_), do: nil

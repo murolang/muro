@@ -2,21 +2,22 @@ defmodule Muro.Emit.C.Session do
   @moduledoc """
   A session stepper for the C backend.
 
-  The states, events, and refusals are the ones `Muro.Emit.Fsm.image/3`
-  steps. The host passes a state and an event. The function returns the
+  The states, events, and refusals are the ones of the checked session
+  IR, `Muro.IR.Session.lower/3`. The host passes a state and an event. The function returns the
   next state and the action, or refuses an event the protocol does not
   allow. It does not loop the protocol and it does not speak on a socket.
   """
 
   alias Muro.Emit
-  alias Muro.Emit.{C, Fsm, Name}
+  alias Muro.Emit.{C, Name}
+  alias Muro.IR.Session, as: IRSession
 
   @cap 100_000
   @err "c:session\n"
 
   @doc false
   def positions(book, path \\ "prefix.muro") when is_list(book) and is_binary(path) do
-    case Fsm.image(book, path, []) do
+    case IRSession.lower(book, path, []) do
       {:ok, image} ->
         nm = %{ctors: %{}, structs: %{}, atoms: %{}, taken: MapSet.new()}
         st = plan(image, book, nm, [], [])
@@ -35,7 +36,7 @@ defmodule Muro.Emit.C.Session do
   @doc false
   def fragments(book, path, nm, sigs, opts \\ []) when is_list(book) and is_binary(path) do
     if Enum.any?(book, &(Map.get(&1, :kind) == :session)) do
-      case Fsm.image(book, path, []) do
+      case IRSession.lower(book, path, []) do
         {:error, reason} -> {:error, @err <> reason}
         {:ok, image} -> compile(image, book, nm, sigs, opts)
       end
@@ -393,38 +394,7 @@ defmodule Muro.Emit.C.Session do
     end)
   end
 
-  defp templates(image) do
-    sessions =
-      Map.new(image.sessions, fn sess ->
-        {{:sess, sess.name},
-         %{
-           params: sess.params,
-           proto: sess.proto,
-           end_step: sess.end_step,
-           file: sess.file,
-           line: sess.line,
-           name: sess.name
-         }}
-      end)
-
-    duals =
-      Map.new(image.duals, fn {name, {params, proto}} ->
-        base =
-          Map.get(sessions, {:sess, name}, %{file: "session", line: 0, name: name, end_step: ""})
-
-        {{:dual, name},
-         %{
-           params: params,
-           proto: proto,
-           end_step: base.end_step,
-           file: base.file,
-           line: base.line,
-           name: name
-         }}
-      end)
-
-    Map.merge(sessions, duals)
-  end
+  defp templates(image), do: IRSession.templates(image)
 
   defp data_map(book) do
     book
