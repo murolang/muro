@@ -402,6 +402,28 @@ defmodule Muro.IRSessionTest do
       assert Check.check_machine(ok) == :ok
     end
 
+    test "a case scrutinee is checked after a jump rebinds" do
+      ok = %Machine{
+        name: "s",
+        params: [],
+        start: :stuck,
+        entry: {:case, "n", [{"z", {:done, []}}], [{["n"], []}]},
+        states: []
+      }
+
+      assert Check.check_machine(ok) == :ok
+
+      lost = %Machine{
+        name: "s",
+        params: ["n"],
+        start: :stuck,
+        entry: {:case, "n", [{"z", {:done, []}}], [{["m"], []}]},
+        states: []
+      }
+
+      refuses(lost, "case reads unknown name n")
+    end
+
     test "something that is not a machine" do
       assert {:error, ["not a session machine"]} = Check.check_machine(%{})
       assert :ok = Check.check_machine(%Machine{})

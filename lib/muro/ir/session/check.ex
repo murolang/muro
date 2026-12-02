@@ -489,8 +489,10 @@ defmodule Muro.IR.Session.Check do
   defp apply_jumps(_jumps, scope), do: scope
 
   defp scrut_errors({:case, scrut, arms, jumps}, scope, where, ctx) when is_list(arms) do
-    name_errs = scrut_name_errors(scrut, scope, where, ctx)
+    # A jump that lands on a case-headed protocol rebinds first, then
+    # the scrutinee and the arms are read in that destination scope.
     next = apply_jumps(jumps, scope)
+    name_errs = scrut_name_errors(scrut, next, where, ctx)
 
     arm_errs =
       Enum.flat_map(arms, fn {tag, dest} ->
