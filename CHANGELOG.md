@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.23.1
+
+Printing a temporal counterexample no longer crashes when the path closes the key set, drops a member key, or resolves a once step. `Muro.Family.Graph.step_name/4` names `{:close_keys}`, `{:drop_key, key}`, and `{:resolve_once, name}` in the same style as the other family steps, and an unknown tag prints rather than raising.
+
+### Tests
+
+- `test/muro_family_counterexample_test.exs`: the rollout formula in issue 357 prints `fails in rollout after ... the key set closes ...`, the control `some_resolved k first` holds, and every transition tag the family graph can emit has a dedicated step name.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.23.1.
+
+### Package
+
+- Version 0.23.1.
+
+
 ## 0.23.0
 
 **Breaking:** `--backend rust` emits `muro__slice` and `muro__str` with no raw pointer and no `unsafe`. Regenerate every committed Rust module with `mix muro.gen`. Host code that built or read `{ p, n }` changes: build a view with `muro__slice_static`, `muro__slice_shared`, or `muro__slice_of`, and a string with `muro__str_static`, `muro__str_shared`, or `muro__str_of`; read them with `as_bytes()`, `as_str()`, and `len()`. An unboxed value with a `Slice` field is no longer `Copy`: clone it to use it twice. A 0.22.72 Rust image and a 0.23.0 Rust image are not a compatible pair. C and Zig are unchanged.
