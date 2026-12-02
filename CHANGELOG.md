@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.24.0
+
+**Breaking:** `--backend rust` holds boxed data, `Nat`, a pair, a stream, and an erased value in `Arc`, not `Rc`, so those types are `Send` and `Sync`. Regenerate every committed Rust module with `mix muro.gen`. Host code that named `::std::rc::Rc` on those types, or that called `muro__erase`, `muro__erase_opaque`, `muro__reveal`, or `muro__pair` with a type that is not `Send + Sync`, must update: the payload is `Arc`, a stream step is `Arc<dyn Fn(...) + Send + Sync>`, and those four functions require `Send + Sync`. An unboxed value may now sit in a pair, a stream, or an `Opt`; C and Zig still refuse those with `c:unboxed`. A 0.23.0 Rust image and a 0.24.0 Rust image are not a compatible pair. C and Zig are otherwise unchanged.
+
+Rust emits `Option` of an unboxed product as `Option` of the enum, and a pair of unboxed values as `muro__pair` of those values. `--backend rust-test` prints those constructor calls instead of skipping the equation.
+
+### Tests
+
+- `test/muro_emit_rust_arc_send_sync_test.exs`: the image uses `Arc`, not `Rc`, and has no `unsafe`. Unboxed `Option` and pairs compile under `-F unsafe_code -D warnings`. A host program checks `Send + Sync` for data types, slices, strings, options, pairs, streams, and closures, that `W` and `Option<W>` stay `Copy` while a view type is `Clone`, that values cross `std::thread::spawn`, and that a 1,000,000-deep `Nat` drops on another thread. The `rust-test` suite of that book passes three equations with no skips.
+- `test/muro_unboxed_test.exs`, `test/muro_word_match_test.exs`, `test/muro_emit_rust_test_suite_test.exs`: Rust emits a pair, a stream, and `Opt` of unboxed data; C and Zig still refuse those with `c:unboxed`. Word matches still allocate nothing. `wrapped-ok` and `pair-flag-ok` are tests, not skips.
+- `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.rs`: the new Rust image.
+- `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.24.0.
+
+### Manual
+
+- Emit (Rust): `Arc`, `Send + Sync`, and unboxed `Option` and pairs.
+- Rust tests: an unboxed value in a pair or an `Opt` is a constructor call, not a skip.
+- Data and Machine: C and Zig still refuse those cases; neither word match builds an `Arc`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.0"}`.
+- Version 0.24.0.
+
 ## 0.23.0
 
 **Breaking:** `--backend rust` emits `muro__slice` and `muro__str` with no raw pointer and no `unsafe`. Regenerate every committed Rust module with `mix muro.gen`. Host code that built or read `{ p, n }` changes: build a view with `muro__slice_static`, `muro__slice_shared`, or `muro__slice_of`, and a string with `muro__str_static`, `muro__str_shared`, or `muro__str_of`; read them with `as_bytes()`, `as_str()`, and `len()`. An unboxed value with a `Slice` field is no longer `Copy`: clone it to use it twice. A 0.22.72 Rust image and a 0.23.0 Rust image are not a compatible pair. C and Zig are unchanged.
