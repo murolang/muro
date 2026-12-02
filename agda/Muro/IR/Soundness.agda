@@ -64,8 +64,10 @@
 -- toi64, packi. Word formers that are not
 -- computations: wty, wbool, wopt, woptk, wlink (`stepW` returns
 -- nothing). IR: Uncons, Abort, and Stream evaluate to nothing. There
--- is no Lam or Appv in this image. Not here, and not claimed: closures
--- and the closures flag, loops, bfold, Share, Loop, ANF, Rep, session
+-- is no Lam or Appv in this image. The closures flag is a separate
+-- image, `Muro.IR.Closures`, and its λ fragment is proved in
+-- `Muro.IR.Soundness.Closures`. Not here, and not claimed: closures
+-- in this module, loops, bfold, Share, Loop, ANF, Rep, session
 -- and protocol IR, backend correctness, linear endpoint consumption,
 -- body or sha256 stability, the checker soundness proof, meetings, and
 -- temporal proofs.

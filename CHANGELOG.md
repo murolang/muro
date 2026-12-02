@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.24.6
+
+`Muro.IR.Closures` is the `closures: true` image of a λ: a live λ is `Lam`, a value application is `Appv`, and a live Π is a function layout. `Muro.IR.Soundness.Closures` proves `toIR-closures` for that fragment under `--safe`: if elaboration succeeds and source evaluation returns a value at fuel `f`, the closure evaluator returns a related value at the same fuel. `toIR-closures-nat` reads off the numeral. `toIR-closures-lay` says the elaborated layout is the layout of the type. An erased λ drops its argument and its domain (`elabC-erased-irr`, `lam-erased-irr`, `lDrop-sev-irr`, `lDrop-elab-irr`, `layC-erased-irr`). The closed examples are a let of a λ applied once (`ex-apply`, the image returns 2 at fuel 1), a higher-order compose through a variable whose first argument ignores an erased parameter (`ex-compose`, the image returns 5 at fuel 5; any other erased domain and argument give the same image), a refused machine term used only as that erased argument (`ex-f32-refused`), and a λ that captures a live value (`ex-capture`). A binder or a function value whose type starts with an erased Π is outside the theorem.
+
+The default image, `toIR-preserves`, and `toIR-runs` are unchanged.
+
+### Tests
+
+- `agda/Muro/IR/Closures.agda` and `agda/Muro/IR/Soundness/Closures.agda` check under `--safe`. The modules have no postulate and no hole.
+- `test/muro_ir_test.exs`: `closures: true` elaborates `apply` to a `Let` of a `Lam` with one `Appv` and evaluates it to 2, and evaluates `compose` to 5.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.6.
+
+### Manual
+
+- Proofs: `toIR-closures` and the erased-argument facts are in the proved list and the trusted computing base. A function value whose type starts with an erased Π remains outside.
+- Limits: the `Muro.IR.Soundness` bullet names the closure theorem and that exclusion.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.6"}`.
+- Version 0.24.6.
+
 ## 0.24.5
 
 The session backends read one checked session IR, `Muro.IR.Session`. `Muro.IR.Session.lower/3` takes the labelled image of the `fsm` backend and checks it with `Muro.IR.Session.Check.check/1`: every end and dual template has distinct string parameters, every node is a labelled form with a string step, every recursion variable is bound by an enclosing `rec`, every jump names an end or a dual of the IR, and every case has arms with distinct tags.
