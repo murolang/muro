@@ -28,6 +28,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Run.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Match.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Preserve.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Closures.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Closures.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Session.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Prefix.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Rec.agda

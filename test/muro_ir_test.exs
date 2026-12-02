@@ -251,6 +251,38 @@ defmodule Muro.IRTest do
     end
   end
 
+  test "closures: true elaborates a live λ as Lam and applies it with Appv" do
+    dir = Path.join(System.tmp_dir!(), "muro_ir_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "closures.muro")
+
+    File.write!(path, """
+    def apply : run Nat := (λ (f : Nat → Nat) → f (suc 0)) (λ (x : Nat) → suc x)
+
+    def compose : run Nat :=
+      (λ (x : Nat) →
+        (λ (k : Nat → Nat) →
+          (λ (c : Π (f : Nat → Nat) → Π (g : Nat → Nat) → Nat → Nat) →
+            c k (λ (z : Nat) → suc (suc z)) x)
+            (λ (f : Nat → Nat) → λ (g : Nat → Nat) → λ (y : Nat) → f (g y)))
+          ((λ (- e : Nat) → λ (z : Nat) → suc z) 0))
+      (suc (suc 0))
+    """)
+
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+    assert :ok = Muro.Check.check_sig(book)
+    assert {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+
+    assert fun_body(funs, "apply") ==
+             {:let, "f", {:fn, :nat, :nat}, :affine,
+              {:lam, "x", :nat, :affine, {:su, {:var, "x"}}}, {:appv, {:var, "f"}, {:su, :ze}}}
+
+    assert {:ok, {:nat, 2}} = Muro.IR.Eval.call(funs, "apply", [])
+    assert {:ok, {:nat, 5}} = Muro.IR.Eval.call(funs, "compose", [])
+  end
+
   defp fun_body(funs, name) do
     Enum.find(funs, &(&1.name == name)).body
   end
