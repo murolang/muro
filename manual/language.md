@@ -25,7 +25,7 @@ Definitions, data types, constructors, sessions, conformances, places, schemes, 
 
 ## Session
 
-A `session` is a protocol. A `conform` is a process that follows a named session. The protocol is spec. The derivation is evidence. The run emitters omit both. `--backend otp` writes the process as a GenServer. See [Emit](emit.md#otp).
+A `session` is a protocol. A `conform` is a process that follows a named session. The protocol is spec. The derivation is evidence. The run emitters omit `conform`. C, JavaScript, Go, and Rust emit the session as a machine the host drives. `--backend otp` writes the process as a GenServer. See [Emit](emit.md#otp).
 
 ```
 session ping := recv Nat (send Nat end)

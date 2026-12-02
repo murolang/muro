@@ -53,6 +53,22 @@ The meeting is evidence. It is not a run term. A run definition has no seat. The
 
 `mix muro.emit path.muro --backend c` writes a step for each end next to the runs. The generated name is `muro__sess_` followed by the source spelling of the session, then `_init`, `_step`, or `_step_word`. A hyphen in the source name is `zd` in that spelling. Init starts one end and takes each initial nat as `uint64_t`, so a negative cannot be supplied. `_step` takes the state, a direction, and the event. `_step_word` takes the state, a direction, a payload kind, and a `uint64_t`. A data word is that constructor's number in this book, one space across every data declaration, in book order. A nat word is the nat. A bit or a choice is 0 or 1. A unit ignores the word. A pair, a record, a vector, and a constructor with fields stay on `_step`. The header names the status, the direction (`MURO_SESS_SEND` is 1, `MURO_SESS_RECV` is 2), and the payload kind (`MURO_SESS_PICK` is 4, `MURO_SESS_DATA` is 8). Each constructor has a tag enum for its type, and the book has one flat word enum. `struct muro__nat` and `struct muro__unit` sit under one include guard, so two headers can share a translation unit. Two session headers with the same number of nat slots share the state struct. A different count is a compile error. Both steps return the next state and the action. An event the protocol does not allow is refused and the state stays. A key that is not this session, and a position that is not a step, are that same refusal. The host keeps the transport. The actions are the ones the state machine takes. A walk of at most 14 states and depth at most 6 checks that agreement, including events the protocol does not allow. `down` is not part of that step.
 
+`mix muro.emit path.muro --backend rust` writes each end next to the runs, in `pub mod muro__sessions`. Each resting position of an end is its own type. A step consumes the state and returns the next one, so a state that was already stepped cannot be stepped again. A step the protocol may refuse returns `Result`; the refusal hands the unchanged state back. A finished session is closed with `finish()`. Every state is `Send`, `Sync`, and `'static`. The module has no `unsafe` and no `Rc`. The host keeps the transport. A `Nat` is `u64`. A `Bit` is `Bit`. A pick is `Pick`. A pair is a tuple, a record is a struct, a vector is `Vec`, and a data type is an enum. Recursive fields are held in `Arc`. A session the state machine cannot represent, or whose payload the module cannot name, is omitted with a comment that names the reason, and the runs of the book are emitted either way. A book that marks a party `may fail` is still refused with `c:mayfail`. `examples/meet.muro` starts `ping` as:
+
+```rust
+#[path = "meet.rs"]
+mod meet;
+use meet::muro__sessions::*;
+
+fn main() {
+    let s = Ping::start();
+    let s = s.recv(&7);
+    s.send(&8).finish();
+}
+```
+
+The host reads `7` from its transport, then writes `8`. A host that keeps the end in a field stores the session enum and matches on it to take the next step. A live session can move to another thread mid-protocol.
+
 Places are where the parties sit. When the places are the same, the meeting stays. When the places differ, the meeting crosses once. The boundary is the seating. The payload stays on the session.
 
 ```mermaid
