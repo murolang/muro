@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.24.4
+
+The session backends read one checked session IR, `Muro.IR.Session`. `Muro.IR.Session.lower/3` takes the labelled image of the `fsm` backend and checks it with `Muro.IR.Session.Check.check/1`: every end and dual template has distinct string parameters, every node is a labelled form with a string step, every recursion variable is bound by an enclosing `rec`, every jump names an end or a dual of the IR, and every case has arms with distinct tags.
+
+`Muro.IR.Session.machine/2` lowers one end to a state machine and checks it with `Muro.IR.Session.Check.check_machine/1`. A state has an id, a label, a kind, a direction, a step, a payload type, a binder, a bound, and its transitions: a state with jumps, the end, a stuck recursion, or a data case. Ids are `0..n-1`, labels count per kind, the entry state and every target exist, a bound or a case reads only a parameter, a binder, or a parameter a jump rebinds, no transition is a refusal, and every state is reachable. `back_edges/1` lists the recursion back-edges. A session the machine cannot represent is refused with a reason: `:unsupported_protocol`, `:dual_jump`, `:run_case`, or `:payload`.
+
+The Rust and Go session emitters build their states with this lowering instead of each walking the protocol tree. Rust keys a state by its node and follows a jump to any end or dual; Go keys a state by its step, follows only a jump to the end itself, and ensures each payload's match function as the state is reached. The C and JavaScript session emitters read the checked IR, and the C stepper's template table is `Muro.IR.Session.templates/1`. The emitted text and every refusal are the same.
+
+### Tests
+
+- `test/muro_ir_session_test.exs`: every session example lowers to a checked IR equal to the labelled image, and every end's machine checks under the Rust and Go policies or is refused with a backend reason; a ping, a recursion back-edge, a bound, a dual jump, the payload hook, a run case, and step against node keys; `Check.check_machine/1` refuses a dangling target, a missing entry state, a start that is not the entry, duplicate or out-of-order ids, a duplicate or miscounted label, an unknown name in a bound, a bound or binder the kind does not have, a wrong direction or kind, the wrong number of continuations, a refused transition, an unreachable state, a malformed jump, and a bad case; `Check.check/1` refuses a dangling recursion variable, a jump to an unknown end or dual, a duplicate end or parameter, a step that is not a string, a case with no arm or a tag twice, an ill-formed node, and an ill-formed dual template; the C, JavaScript, Rust, and Go emitters read the IR.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.4.
+
+### Manual
+
+- Proofs: the trusted computing base names `Muro.IR.Session`, `Muro.IR.Session.Check`, and the session emitters that consume them.
+- State machines: the C, Rust, and JavaScript session emitters read `Muro.IR.Session.lower/3`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.4"}`.
+- Version 0.24.4.
+
 ## 0.24.3
 
 A family's once step may have no hold: `released once`, with an optional `doc "…"`. It is one step for the family, open from the start, and it does not wait for `close_keys/1`. A per-key rule names it as it names a `for every key` step, `worker held until registry resolved, front resolved, released resolved`, and that wait is met once `released` has resolved. `opened released` and `resolved released` name it in a formula. `mix muro.check` prints `released: once, open from the start`, and the step owes no obligation. On the family graph it is one slot, not one instance per key. On a family marked `may revert` a resolved one reverts to open, and the revert is refused while an instance of any key that waits for it is open or resolved. `released once, never reverted` keeps it resolved.

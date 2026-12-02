@@ -43,7 +43,7 @@ Sessions, the projection of a choreography, and temporal checks for a meeting th
 
 ## Trusted Computing Base
 
-Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`. `go_pure` is the Go path for run functions, inside `go`. Expression IR and the session machines are different layers. Nothing in this table is verified compilation.
+Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`. `go_pure` is the Go path for run functions, inside `go`. Expression IR and the session machines are different layers. The session layer is `Muro.IR.Session`: `fsm` labels the protocols, `Muro.IR.Session.lower/3` takes that image, and `Muro.IR.Session.machine/2` lowers one end to states. `Muro.IR.Session.Check` checks both. Nothing in this table is verified compilation.
 
 | Stage | Status |
 | --- | --- |
@@ -52,7 +52,9 @@ Six compiled backends read `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, and `go`.
 | `Muro.IR` elaboration (`elaborate`, `elabRuns`) and erasure | Proved in Agda for the fragment named above (`elabRuns-skips`, `finishDef-not-run`, `elab-def-not-run`, `erased-arg-irr`, `ctor-erased-irr`, `call-erased-irr`, `ctor-core-irr`, `toIR-preserves`, `toIR-runs`). Outside that fragment the same elaborator is tested. |
 | IR passes `Share`, `Loop`, `ANF`, `Rep` | Differential-tested. Fold fusion in `Loop` is `Muro.IR.Eval` against the compiled C, not an Agda theorem. |
 | Compiled backends that consume `Muro.IR`: `c`, `rust`, `zig`, `asm`, `js`, `go` | Differential-tested. Emit tests, not Agda. |
-| Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, and the skeletons `c_session`, `rust_session`, `go_session`, `js_session`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
+| Session IR `Muro.IR.Session` (labelled ends, dual templates, and the state machine of an end) | Built from the `fsm` labelling. `Muro.IR.Session.Check` checks every end and dual (string steps, no dangling recursion variable, every jump names an end or a dual, case arms with distinct tags) and every machine (dense state ids, labels per kind, the entry state exists, every target exists, the kind's direction, type, binder, and bound, bounds and case scrutinees read known names, no refused transition, every state reachable). Tested, and not an Agda theorem. |
+| Session emitters that consume `Muro.IR.Session`: `rust_session` and `go_session` (the machine, `machine/2` and `lower_machine/2`), `c_session` and `js_session` (the checked ends and templates) | Trusted. Tested against the emitted-examples digest, and not an Agda theorem. |
+| Emitters that walk the source AST: default `elixir`, `--node`, `otp`, `fsm`, `nif`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-outline`, `mbi`, `go_choreo`, `go_family` | Trusted. The AST is the source of the image. Tested, and not an Agda theorem. |
 
 Outside that fragment, and left for a later proof: a motive other than `var zero`, closures and the `closures: true` image (`Lam`, `Appv`), streams, `Uncons`, `Abort`, loops, `bfold`, the four IR passes, session and protocol IR, backend correctness, linear endpoint consumption, and stability of a body hash. The proof does not extend the checker proof or the meeting proofs.
 

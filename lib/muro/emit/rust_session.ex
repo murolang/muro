@@ -2,8 +2,8 @@ defmodule Muro.Emit.Rust.Session do
   @moduledoc """
   Session machines for the Rust backend.
 
-  The states are the ones `Muro.Emit.Fsm.image/3` lowers, the same image
-  the C, Go, and JavaScript steppers read. Each resting position of an
+  The states are the machine `Muro.IR.Session.machine/2` lowers from the
+  checked session IR, the same IR the C, Go, and JavaScript steppers read. Each resting position of an
   end is its own Rust type. A step consumes the state and returns the
   next one, so a state that was already stepped cannot be stepped again.
   A step the protocol may refuse returns `Result`; the refusal hands the
@@ -116,244 +116,29 @@ defmodule Muro.Emit.Rust.Session do
   defp one_line(s), do: s |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
 
   # ---------------------------------------------------------------------
-  # Lowering. One state per action step, reached by `rec`, a named
-  # continuation, or the session's own name. A jump carries the
-  # parameters it rebinds and the indices it binds them to.
+  # Lowering. `Muro.IR.Session.machine/2` gives one state per action
+  # node, reached by `rec`, a named continuation, or the session's own
+  # name. A jump carries the parameters it rebinds and the indices it
+  # binds them to.
   # ---------------------------------------------------------------------
 
-  @action ~w(send recv dsend drecv esend erecv isend irecv choose branch)a
-
   defp compile(sess, ctx) do
-    acc = %{
-      next: 0,
-      states: %{},
-      by_step: %{},
-      recs: %{},
-      counts: %{},
-      error: nil,
-      ctx: ctx
-    }
+    case Muro.IR.Session.machine(sess,
+           prefix: "rust",
+           templates: ctx.sessions,
+           duals: ctx.duals
+         ) do
+      {:ok, m} ->
+        {:ok, %{name: sess.name, params: m.params, start: start(m.start), states: m.states}}
 
-    {start, acc} = land(sess.proto, acc, [], [])
-
-    cond do
-      acc.error != nil ->
-        {:error, acc.error}
-
-      match?({:error, _}, start) ->
-        start
-
-      true ->
-        states = acc.states |> Map.values() |> Enum.sort_by(& &1.id)
-
-        {:ok,
-         %{
-           name: sess.name,
-           params: Enum.map(sess.params, &to_string/1),
-           start: normalize(start),
-           states: states
-         }}
+      {:error, _} = err ->
+        err
     end
   end
 
-  defp normalize({:at, id, []}), do: {:at, id, []}
-  defp normalize({:done, _}), do: {:done, []}
-  defp normalize(_), do: {:stuck, []}
-
-  defp fail(acc, msg), do: {{:error, msg}, %{acc | error: acc.error || msg}}
-
-  defp land({:rec, name, body}, acc, seen, jumps) do
-    if {:rec, name} in seen do
-      {{:stuck, jumps}, acc}
-    else
-      acc =
-        if will_alloc?(body),
-          do: %{acc | recs: Map.put(acc.recs, name, {:pending, acc.next})},
-          else: acc
-
-      land(body, acc, [{:rec, name} | seen], jumps)
-    end
-  end
-
-  defp land({:svar, name}, acc, seen, jumps) do
-    if {:svar, name} in seen do
-      {{:stuck, jumps}, acc}
-    else
-      case Map.get(acc.recs, name) do
-        {_, id} -> {{:at, id, jumps}, acc}
-        _ -> {{:stuck, jumps}, acc}
-      end
-    end
-  end
-
-  defp land({:sjump, target, args} = node, acc, seen, jumps) do
-    found =
-      case target do
-        {:dual, name} -> Map.fetch(acc.ctx.duals, to_string(name))
-        name when is_binary(name) or is_atom(name) -> Map.fetch(acc.ctx.sessions, to_string(name))
-        _ -> :error
-      end
-
-    cond do
-      node in seen ->
-        {{:stuck, jumps}, acc}
-
-      found == :error ->
-        fail(acc, "rust: unsupported protocol")
-
-      true ->
-        {:ok, {params, proto}} = found
-        params = Enum.map(params, &to_string/1)
-        saved = acc.recs
-        {dest, acc} = land(proto, %{acc | recs: %{}}, [node | seen], jumps ++ [{params, args}])
-        {dest, %{acc | recs: saved}}
-    end
-  end
-
-  defp land({:end, _}, acc, _seen, jumps), do: {{:done, jumps}, acc}
-
-  defp land({:case, scrut, arms}, acc, _seen, jumps) do
-    case scrut do
-      {:name, n} when is_binary(n) or is_atom(n) ->
-        {compiled, acc} =
-          Enum.reduce(arms, {[], acc}, fn {tag, proto}, {got, acc} ->
-            {dest, acc} = land(proto, acc, [], [])
-            {got ++ [{to_string(tag), dest}], acc}
-          end)
-
-        {{:case, to_string(n), compiled, jumps}, acc}
-
-      _ ->
-        fail(acc, "rust: run case")
-    end
-  end
-
-  defp land({:send, step, ty, cont}, acc, _s, jumps),
-    do: payload(:send, step, ty, nil, nil, cont, acc, jumps)
-
-  defp land({:recv, step, ty, cont}, acc, _s, jumps),
-    do: payload(:recv, step, ty, nil, nil, cont, acc, jumps)
-
-  defp land({:dsend, step, name, ty, cont}, acc, _s, jumps),
-    do: payload(:dsend, step, ty, str(name), nil, cont, acc, jumps)
-
-  defp land({:drecv, step, name, ty, cont}, acc, _s, jumps),
-    do: payload(:drecv, step, ty, str(name), nil, cont, acc, jumps)
-
-  defp land({:esend, step, name, bound, cont}, acc, _s, jumps),
-    do: payload(:esend, step, :nat, str(name), bound, cont, acc, jumps)
-
-  defp land({:erecv, step, name, bound, cont}, acc, _s, jumps),
-    do: payload(:erecv, step, :nat, str(name), bound, cont, acc, jumps)
-
-  defp land({:isend, step, name, l, r}, acc, _s, jumps),
-    do: split(:isend, step, str(name), l, r, acc, jumps)
-
-  defp land({:irecv, step, name, l, r}, acc, _s, jumps),
-    do: split(:irecv, step, str(name), l, r, acc, jumps)
-
-  defp land({:choose, step, l, r}, acc, _s, jumps),
-    do: split(:choose, step, nil, l, r, acc, jumps)
-
-  defp land({:branch, step, l, r}, acc, _s, jumps),
-    do: split(:branch, step, nil, l, r, acc, jumps)
-
-  defp land(_other, acc, _s, _jumps), do: fail(acc, "rust: unsupported protocol")
-
-  # A state is keyed by its node, not its step label. A template and its
-  # instance share the label, and the instance has its parameters
-  # substituted: `stream 0` and `stream n` are two states.
-  defp payload(kind, step, ty, binder, bound, cont, acc, jumps) do
-    key = {kind, step, ty, binder, bound, cont}
-
-    case acc.by_step[key] do
-      id when is_integer(id) ->
-        {{:at, id, jumps}, acc}
-
-      nil ->
-        {id, label, acc} = alloc(kind, acc)
-        acc = %{acc | by_step: Map.put(acc.by_step, key, id)}
-        {dest, acc} = land(cont, acc, [], [])
-
-        st = %{
-          id: id,
-          label: label,
-          kind: kind,
-          step: step,
-          ty: ty,
-          binder: binder,
-          bound: bound,
-          dest: dest,
-          left: nil,
-          right: nil
-        }
-
-        {{:at, id, jumps}, put_in(acc.states[id], st)}
-    end
-  end
-
-  defp split(kind, step, binder, left, right, acc, jumps) do
-    key = {kind, step, binder, left, right}
-
-    case acc.by_step[key] do
-      id when is_integer(id) ->
-        {{:at, id, jumps}, acc}
-
-      nil ->
-        {id, label, acc} = alloc(kind, acc)
-        acc = %{acc | by_step: Map.put(acc.by_step, key, id)}
-        {ld, acc} = land(left, acc, [], [])
-        {rd, acc} = land(right, acc, [], [])
-        ty = if kind in [:isend, :irecv], do: :bit, else: :pick
-
-        st = %{
-          id: id,
-          label: label,
-          kind: kind,
-          step: step,
-          ty: ty,
-          binder: binder,
-          bound: nil,
-          dest: nil,
-          left: ld,
-          right: rd
-        }
-
-        {{:at, id, jumps}, put_in(acc.states[id], st)}
-    end
-  end
-
-  defp alloc(kind, acc) do
-    id = acc.next
-    base = label_of(kind)
-    n = Map.get(acc.counts, base, 0) + 1
-
-    recs =
-      Map.new(acc.recs, fn
-        {name, {:pending, ^id}} -> {name, {:state, id}}
-        pair -> pair
-      end)
-
-    {id, base <> Integer.to_string(n),
-     %{acc | next: id + 1, counts: Map.put(acc.counts, base, n), recs: recs}}
-  end
-
-  defp label_of(k) when k in [:send, :dsend, :esend], do: "Send"
-  defp label_of(k) when k in [:recv, :drecv, :erecv], do: "Recv"
-  defp label_of(:isend), do: "SendBit"
-  defp label_of(:irecv), do: "RecvBit"
-  defp label_of(:choose), do: "Choose"
-  defp label_of(:branch), do: "Branch"
-
-  defp will_alloc?({:rec, _, body}), do: will_alloc?(body)
-
-  defp will_alloc?(node) when is_tuple(node) and tuple_size(node) >= 1,
-    do: elem(node, 0) in @action
-
-  defp will_alloc?(_), do: false
-
-  defp str(nil), do: nil
-  defp str(name), do: to_string(name)
+  defp start({:at, id}), do: {:at, id, []}
+  defp start(:done), do: {:done, []}
+  defp start(:stuck), do: {:stuck, []}
 
   # ---------------------------------------------------------------------
   # Payload types. A data type, a record, and every nat name the indices
