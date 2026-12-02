@@ -1,7 +1,12 @@
 defmodule Muro.Emit.Rust do
   @moduledoc """
   Emit a closed run book to Rust. Specs and evidence are omitted.
-  Run bodies are the image from `Muro.IR`.
+  Run bodies are the image from `Muro.IR`. A session in the book is
+  also a typed step, written by `Muro.Emit.Rust.Session` into
+  `pub mod muro__sessions`. Each resting position of an end is its own
+  type. A step consumes the state and returns the next one. A session
+  the state machine cannot represent is omitted, and the runs of the
+  book are emitted either way.
 
   The text is what `rustc` translates. A refusal is the elaboration's:
   `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
@@ -13,6 +18,7 @@ defmodule Muro.Emit.Rust do
   `Option` of the enum. A pair or a stream may hold it. Boxed data, `Nat`,
   a pair, a stream, and an erased value are held in `Arc`, and they are
   `Send` and `Sync`. It is `Copy` unless a field holds a `muro__slice`.
+  Session states are also `Send` and `Sync`.
 
   Identifiers come from `Muro.Emit.Name`. A source name is spelled there.
   A helper, a step, a constructor argument, and a temporary are generated
@@ -178,9 +184,9 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp compile(book, funs, _stem) do
+  defp compile(book, funs, stem) do
     with {:ok, st0, _groups} <- image(book, funs) do
-      compile_book(book, funs, st0)
+      compile_book(book, funs, st0, stem)
     end
   end
 
@@ -210,7 +216,7 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp compile_book(book, funs, st0) do
+  defp compile_book(book, funs, st0, stem) do
     types = st0.types
     variants = st0.variants
     ctor_fns = st0.ctor_fns
@@ -226,7 +232,8 @@ defmodule Muro.Emit.Rust do
         string_runtime(book, funs),
         atom_enum(atoms),
         data_items(book, types, variants, ctor_fns, file_scope),
-        Enum.join(fns, "\n\n")
+        Enum.join(fns, "\n\n"),
+        Muro.Emit.Rust.Session.render(book, stem)
       ]
 
       {:ok, join(parts)}
