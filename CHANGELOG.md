@@ -12,6 +12,7 @@ Rust emits `Option` of an unboxed product as `Option` of the enum, and a pair of
 - `test/muro_unboxed_test.exs`, `test/muro_word_match_test.exs`, `test/muro_emit_rust_test_suite_test.exs`: Rust emits a pair, a stream, and `Opt` of unboxed data; C and Zig still refuse those with `c:unboxed`. Word matches still allocate nothing. `wrapped-ok` and `pair-flag-ok` are tests, not skips.
 - `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.rs`: the new Rust image.
 - `test/fixtures/emit-examples.digest`: the new Rust images, and the Go image header carries 0.24.0.
+- Optional Makeup and elixir_make calls go through `apply/3` after `Code.ensure_loaded?/1`, so a host that compiles `muro` without those deps is warning-free. CI runs `mix test --warnings-as-errors`, which treats warnings while loading the test files as errors.
 
 ### Manual
 

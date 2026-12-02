@@ -10,6 +10,7 @@ defmodule Muro.MixProject do
       deps: deps(),
       releases: releases(),
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_ignore_filters: ["test/emit_examples.exs"],
       description: "An explicit affine dependent type theory",
       source_url: "https://github.com/murolang/muro",
       homepage_url: "https://muro-lang.dev",

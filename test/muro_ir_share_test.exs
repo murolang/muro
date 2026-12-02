@@ -1940,7 +1940,13 @@ defmodule Muro.IRShareTest do
     {:ok, book} = Muro.Load.file(path)
     book = Muro.Prelude.for_emit(book)
 
-    if rustc = @rustc do
+    rustc =
+      System.find_executable("rustc") ||
+        (fn path -> if File.regular?(path), do: path end).(
+          Path.join(System.user_home!(), ".cargo/bin/rustc")
+        )
+
+    if is_binary(rustc) do
       sub = Path.join(dir, "hend_rs")
       File.mkdir_p!(sub)
       {:ok, src} = Muro.Emit.Rust.render(book, "hend")
@@ -1965,7 +1971,9 @@ defmodule Muro.IRShareTest do
       assert {"1 3 2\n", 0} = System.cmd(Path.join(sub, "main_rs"), [])
     end
 
-    if zig = @zig do
+    zig = System.find_executable("zig")
+
+    if is_binary(zig) do
       sub = Path.join(dir, "hend_zig")
       File.mkdir_p!(sub)
       {:ok, src} = Muro.Emit.Zig.render(book, "hend")

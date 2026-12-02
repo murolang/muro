@@ -145,9 +145,9 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - run: mix test
+      - run: mix test --warnings-as-errors
       - name: Slow synthesis certificate
-        run: mix test --only slow
+        run: mix test --warnings-as-errors --only slow
       - run: mix muro.check
       - run: bash scripts/archive-smoke.sh
 
@@ -286,7 +286,7 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - run: mix test
+      - run: mix test --warnings-as-errors
 
       # The emit digest is raw bytes where the bytes agree, and a parsed
       # image, comments kept, for the state machine and the OTP image.
@@ -296,7 +296,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           mix deps.get
-          mix test test/muro_emit_examples_test.exs
+          mix test --warnings-as-errors test/muro_emit_examples_test.exs
 
   # A merge to main publishes the mix.exs version once the Elixir job on
   # that commit is green. The job is queued only after Elixir succeeds, so
