@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.22.73
+
+`Muro.IR.Soundness` preserves values for constructor fields, a data match whose motive is `var zero`, and a `run` that calls a `run` in that fragment.
+
+The pure fragment is unchanged. It is zero, successor, unit, pairs and `letp`, variables, a let at `Nat`, a word operation the step function runs, a `Nat` or `Unit` match whose motive is `var zero`, and a constructor with no fields. `toIR-preserves` is that statement.
+
+`toIR-runs` covers a constructor applied to live fields and erased fields, a `match` on declared data whose motive is `var zero` and whose arms are the towers the elaborator builds, and a `run` applied to live arguments and erased arguments whose body is again in the fragment. An erased field is omitted from the value and is bound by `Let x erasedL affineG Ze`. `dropTo` drops leading parameters before the field telescope. The callee body's elaboration is a hypothesis, and the fuel of the IR evaluator bounds the call depth. A call derivation has depth at least one. `finishDef-not-run` and `elab-def-not-run` say a `spec` or `evidence` definition does not elaborate to `Call`. `ctor-erased-irr` and `call-erased-irr` say an erased field or an erased argument does not change the elaborated term.
+
+The closed examples are `opt-pres` (an `Opt` with an erased field), `w-pres` (indexed data whose first field is erased), and `use-pres` (`use` calls `id` and drops an erased argument; the evaluator fuel is 2).
+
+A motive other than `var zero`, closures, streams, `uncons`, `Abort`, loops, `bfold`, the passes `Share`, `Loop`, `ANF`, and `Rep`, session IR, and every backend stay outside the theorem. The Trusted Computing Base table on the proofs page names each stage.
+
+### Tests
+
+- `agda/Muro/IR/Soundness.agda`, `agda/Muro/IR/Soundness/Run.agda`, `agda/Muro/IR/Soundness/Match.agda`, and `agda/Muro/IR/Soundness/Preserve.agda` check under `--safe`. The modules have no postulate and no hole.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.22.73.
+
+### Manual
+
+- Proofs: the fragment, the theorems, and the Trusted Computing Base row for `elaborate` and `elabRuns`. The row keeps default `elixir` and `--node` among the AST emitters.
+
+### Package
+
+- Version 0.22.73.
+
 ## 0.22.72
 
 C, Rust, and Zig emit the same bytes for the same book no matter how many BEAM schedulers the compiler runs with. A hoist that had several equal-size calls used to pick the first of them from a large map, and that map's order followed the atom table, which depends on `+S`. The hoist now breaks those ties in term order.
