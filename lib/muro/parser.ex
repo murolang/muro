@@ -1600,45 +1600,64 @@ defmodule Muro.Parser do
   # `<name> once, held until <kind> resolved for every key`. The comma
   # is required. The name is not a constructor of the kind. `doc "…"`
   # sits between `once` and that comma. The string is erased.
+  #
+  # `<name> once` with no hold is one step for the family, open from the
+  # start. Its `until` is `nil` and `at` is empty. It may end
+  # `, never reverted`. `held` with no comma is the held form missing it.
   defp parse_once_rule(ctor, loc, s) do
     rest = skip(after_kw(s, "once"))
 
     with {:ok, doc, rest} <- parse_once_doc(rest) do
-      if not comma?(rest) do
-        {:error, err(rest, hold_rule())}
-      else
-        rest = rest |> after_kw(",") |> skip()
+      cond do
+        one_way_trailer?(rest) ->
+          rule = %{ctor: ctor, hold: {:once, %{until: nil}}, at: [], loc: loc}
+          close_one_way(put_surface_doc(rule, doc), trailer_at(rest))
 
-        with :ok <- expect_kw(rest, "held"),
-             rest = rest |> after_kw("held") |> skip(),
-             :ok <- expect_kw(rest, "until"),
-             kind_at = rest |> after_kw("until") |> skip(),
-             {:ok, kind, rest} <- ident(kind_at) do
-          kind_loc = here(kind_at)
-          rest = skip(rest)
+        word_kw?(skip(rest), "held") ->
+          {:error, err(skip(rest), hold_rule())}
 
-          with :ok <- expect_kw(rest, "resolved"),
-               rest = rest |> after_kw("resolved") |> skip(),
-               :ok <- expect_kw(rest, "for"),
-               rest = rest |> after_kw("for") |> skip(),
-               :ok <- expect_kw(rest, "every"),
-               rest = rest |> after_kw("every") |> skip(),
-               :ok <- expect_kw(rest, "key") do
-            rest = after_kw(rest, "key")
+        not comma?(rest) ->
+          rule = %{ctor: ctor, hold: {:once, %{until: nil}}, at: [], loc: loc}
+          {:ok, put_surface_doc(rule, doc), rest}
 
-            if one_way_trailer?(rest) do
-              {:error, err(trailer_at(rest), "never reverted marks a constructor")}
-            else
-              rule = %{
-                ctor: ctor,
-                hold: {:once, %{until: kind}},
-                at: [{:until, kind, kind_loc}],
-                loc: loc
-              }
+        true ->
+          parse_held_once(ctor, loc, doc, rest)
+      end
+    end
+  end
 
-              {:ok, put_surface_doc(rule, doc), rest}
-            end
-          end
+  defp parse_held_once(ctor, loc, doc, rest) do
+    rest = rest |> after_kw(",") |> skip()
+
+    with :ok <- expect_kw(rest, "held"),
+         rest = rest |> after_kw("held") |> skip(),
+         :ok <- expect_kw(rest, "until"),
+         kind_at = rest |> after_kw("until") |> skip(),
+         {:ok, kind, rest} <- ident(kind_at) do
+      kind_loc = here(kind_at)
+      rest = skip(rest)
+
+      with :ok <- expect_kw(rest, "resolved"),
+           rest = rest |> after_kw("resolved") |> skip(),
+           :ok <- expect_kw(rest, "for"),
+           rest = rest |> after_kw("for") |> skip(),
+           :ok <- expect_kw(rest, "every"),
+           rest = rest |> after_kw("every") |> skip(),
+           :ok <- expect_kw(rest, "key") do
+        rest = after_kw(rest, "key")
+
+        if one_way_trailer?(rest) do
+          {:error,
+           err(trailer_at(rest), "never reverted marks a constructor or a once step with no hold")}
+        else
+          rule = %{
+            ctor: ctor,
+            hold: {:once, %{until: kind}},
+            at: [{:until, kind, kind_loc}],
+            loc: loc
+          }
+
+          {:ok, put_surface_doc(rule, doc), rest}
         end
       end
     end
@@ -1850,7 +1869,7 @@ defmodule Muro.Parser do
   defp comma?(s), do: has_prefix?(skip(s), ",")
 
   defp hold_rule do
-    "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, or <name> once, held until <kind> resolved for every key"
+    "expected never held, held while earlier unresolved, held while any unresolved, held while <kind> unresolved, held until <kind> resolved, <name> once, or <name> once, held until <kind> resolved for every key"
   end
 
   defp parse_formula(s) do

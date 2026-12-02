@@ -137,11 +137,14 @@ defmodule Muro.Family.Step do
   `once` is those steps in source order, each `%{name: name, until: kind}`.
   Their ids are `0`, `1`, … and `next` starts after them. The key set is
   open. Closing an empty set opens every such step. There is no reopen.
+  A step whose `until` is `nil` has no hold: it starts `:open`, does
+  not wait for `close_keys/2`, and does not freeze `drop_key/2`.
   """
   def boot(once) when is_list(once) do
     {map, n} =
       Enum.reduce(once, {%{}, 0}, fn step, {acc, i} ->
-        {Map.put(acc, i, %{name: step.name, until: step.until, phase: :held}), i + 1}
+        phase = if is_nil(step.until), do: :open, else: :held
+        {Map.put(acc, i, %{name: step.name, until: step.until, phase: phase}), i + 1}
       end)
 
     %{
@@ -417,7 +420,8 @@ defmodule Muro.Family.Step do
   Close the key set of a family that has a `for every key` step.
 
   A family without one is `{:error, {:unmarked, :once}}` and the state
-  is not read. A second close returns the same state. A new key after
+  is not read. A once step with no hold does not count: a family whose
+  only once steps have no hold has no key set to close. A second close returns the same state. A new key after
   this call is `{:error, {:closed, key}}` from `arrive/5`. A key that
   is already a member may still arrive. When every member has resolved
   the named kind, or the set is empty, each held once step opens and
@@ -426,7 +430,7 @@ defmodule Muro.Family.Step do
   """
   def close_keys(state, rules) do
     cond do
-      not is_map(rules) or not once?(rules) ->
+      not is_map(rules) or not held_once?(rules) ->
         {:error, {:unmarked, :once}}
 
       not is_map(state) or not once_state?(state) ->
@@ -624,6 +628,12 @@ defmodule Muro.Family.Step do
   row changes phase. The kind's fact is removed when no resolved row of
   that key and kind remains. `:kinds` is not added when the state has
   no such field.
+
+  The id of a once step with no hold follows the same order. An open
+  one is `{:error, {:opened, id}}`. A resolved one goes back to `:open`,
+  unless it is marked `never reverted` (`{:error, {:one_way, id}}`) or
+  a row of any key whose rule waits `until` that step is open or
+  resolved (`{:error, {:held_by, ids}}`, ids sorted).
   """
   def revert(_state, _id, rules) when not is_map(rules), do: {:error, {:unmarked, :revert}}
 
@@ -634,6 +644,9 @@ defmodule Muro.Family.Step do
 
       not is_map(state) ->
         {:error, {:state, state}}
+
+      match?(%{once: %{^id => %{until: nil}}}, state) ->
+        revert_once(state, id, rules)
 
       true ->
         revert_marked(state, id, rules)
@@ -2092,6 +2105,58 @@ defmodule Muro.Family.Step do
     end)
   end
 
+  defp held_once?(rules) when is_map(rules) do
+    Enum.any?(rules, fn
+      {_k, {:once, %{until: kind}}} -> not is_nil(kind)
+      _ -> false
+    end)
+  end
+
+  defp revert_once(state, id, rules) do
+    case Map.get(state.once, id) do
+      %{phase: :open} ->
+        {:error, {:opened, id}}
+
+      %{phase: :resolved, name: name} = step ->
+        cond do
+          one_way?(rules, name) ->
+            {:error, {:one_way, id}}
+
+          is_integer(state.tick) and is_list(state.rows) ->
+            case once_waiters(state.rows, name, rules) do
+              [] ->
+                once = Map.put(state.once, id, %{step | phase: :open})
+                {:ok, %{state | once: once, tick: state.tick + 1}}
+
+              ids ->
+                {:error, {:held_by, ids}}
+            end
+
+          true ->
+            {:error, {:state, state}}
+        end
+
+      _ ->
+        {:error, {:state, state}}
+    end
+  end
+
+  # Ids of open or resolved rows, of any key, whose rule waits `until`
+  # the once step `name`.
+  defp once_waiters(rows, name, rules) do
+    rows
+    |> Enum.filter(&(&1.phase in [:open, :resolved] and waits_on?(rules, &1.kind, name)))
+    |> Enum.map(& &1.id)
+    |> Enum.sort()
+  end
+
+  defp waits_on?(rules, kind, name) do
+    case Map.get(rules, kind) do
+      {:named, %{until: until}} when is_list(until) -> name in until
+      _ -> false
+    end
+  end
+
   defp once?(rules) when is_map(rules) do
     Enum.any?(rules, fn
       {_k, {:once, _}} -> true
@@ -2107,8 +2172,11 @@ defmodule Muro.Family.Step do
 
   defp once_state?(_state), do: false
 
+  # A once step with no hold is open from the start and does not freeze
+  # the key set.
   defp once_frozen?(%{once: once}) when is_map(once) do
     Enum.any?(once, fn
+      {_id, %{until: nil}} -> false
       {_id, %{phase: phase}} -> phase in [:open, :resolved]
       _ -> false
     end)

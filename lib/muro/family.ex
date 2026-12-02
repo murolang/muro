@@ -115,13 +115,14 @@ defmodule Muro.Family do
   The rule map `trace_run/3` replays.
 
   `step_rules/1`, plus one entry for each `for every key` step:
-  `{ctor_atom(name), {:once, %{until: ctor_atom(kind)}}}`.
+  `{ctor_atom(name), {:once, %{until: ctor_atom(kind)}}}`. A once step
+  with no hold is `{ctor_atom(name), {:once, %{until: nil}}}`.
   """
   def run_rules(%{rules: rules} = family) when is_list(rules) do
     once =
       Map.new(
         for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
-          {ctor_atom(name), {:once, %{until: ctor_atom(kind)}}}
+          {ctor_atom(name), {:once, %{until: kind && ctor_atom(kind)}}}
         end
       )
 
@@ -295,6 +296,8 @@ defmodule Muro.Family do
     end
   end
 
+  defp rule_edges(%{hold: {:once, %{until: nil}}}), do: []
+
   defp rule_edges(%{hold: {:once, %{until: kind}}} = rule) do
     loc =
       Enum.find_value(Map.get(rule, :at, []), fn
@@ -348,7 +351,7 @@ defmodule Muro.Family do
 
   defp once_boot(%{rules: rules}) do
     for %{hold: {:once, %{until: kind}}, ctor: name} <- rules do
-      %{name: ctor_atom(name), until: ctor_atom(kind)}
+      %{name: ctor_atom(name), until: kind && ctor_atom(kind)}
     end
   end
 
@@ -555,7 +558,8 @@ defmodule Muro.Family do
   # The built-in obligation of each `for every key` step. A family
   # without one is `:ok` and prints only `line/1`. The extra lines are
   # the step and the vacuous empty set. They are printed even when the
-  # script never closes an empty set.
+  # script never closes an empty set. A once step with no hold has no
+  # obligation and one line, `<name>: once, open from the start`.
   def discharge(_book, %{key: nil}), do: :ok
 
   def discharge(book, family) do
@@ -564,23 +568,34 @@ defmodule Muro.Family do
         :ok
 
       lines ->
-        case Muro.Family.Graph.prepare(book, family) do
-          {:ok, search} ->
-            if Muro.Family.Graph.obligation_ok?(search) do
-              {:notes, lines}
-            else
-              {:error, "a once step opens before every member key has resolved"}
-            end
+        if held_once?(family), do: held_discharge(book, family, lines), else: {:notes, lines}
+    end
+  end
 
-          {:error, msg} ->
-            {:error, msg}
+  defp held_once?(%{rules: rules}) do
+    Enum.any?(rules, &match?(%{hold: {:once, %{until: kind}}} when is_binary(kind), &1))
+  end
+
+  defp held_discharge(book, family, lines) do
+    case Muro.Family.Graph.prepare(book, family) do
+      {:ok, search} ->
+        if Muro.Family.Graph.obligation_ok?(search) do
+          {:notes, lines}
+        else
+          {:error, "a once step opens before every member key has resolved"}
         end
+
+      {:error, msg} ->
+        {:error, msg}
     end
   end
 
   @doc false
   def once_lines(%{rules: rules}) when is_list(rules) do
     Enum.flat_map(rules, fn
+      %{ctor: name, hold: {:once, %{until: nil}}} ->
+        ["#{name}: once, open from the start"]
+
       %{ctor: name, hold: {:once, %{until: kind}}} ->
         [
           "#{name}: once, held until #{kind} resolved for every key",
@@ -750,6 +765,8 @@ defmodule Muro.Family do
         {:error, loc, "hold cycle " <> Enum.join(shown, ", ")}
     end
   end
+
+  defp dep_edges(%{hold: {:once, %{until: nil}}}), do: []
 
   defp dep_edges(%{hold: {:once, %{until: kind}}} = rule) do
     loc =

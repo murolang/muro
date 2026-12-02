@@ -7,7 +7,8 @@ defmodule Muro.Emit.FamilyOutline do
   declaration order, and one rule per constructor. A rule is `never`,
   `earlier`, `any`, `named`, or `once`. `while` and `until` are the kinds that
   rule names, each once, while then until. An `once` rule has an empty
-  `while`, one `until` kind, and `node` `"once"`. A family without that
+  `while`, one `until` kind, and `node` `"once"`. A once step with no
+  hold has an empty `until` too. A family without that
   step has no `node` field. A constructor marked `never reverted` has
   `"one_way": true` on that rule. A rule without the mark has no
   `one_way` field. A rule whose constructor carries `doc "…"`, and an
@@ -163,7 +164,7 @@ defmodule Muro.Emit.FamilyOutline do
            {"constructor", ctor},
            {"hold", "once"},
            {"while", []},
-           {"until", [until]},
+           {"until", if(is_nil(until), do: [], else: [until])},
            {"node", "once"}
          ],
          rule
@@ -392,7 +393,7 @@ defmodule Muro.Emit.FamilyOutline do
         end)
         |> elem(0)
 
-      %{ctor: ctor, hold: {:once, %{until: until}}} ->
+      %{ctor: ctor, hold: {:once, %{until: until}}} when is_binary(until) ->
         [{until, "until", ctor}]
 
       _ ->
