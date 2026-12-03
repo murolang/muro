@@ -273,18 +273,18 @@ pub struct muro__Stream {
 }
 
 pub fn plus(n: muro__Nat, m: muro__Nat) -> muro__Nat {
-    match ((*((n.clone()).0)).clone()) {
-        muro__NatNode::muro__tag_zero => m.clone(),
-        muro__NatNode::muro__tag_suc(np) => muro__suc(plus(np.clone(), m.clone())),
+    match ((*((n).0)).clone()) {
+        muro__NatNode::muro__tag_zero => m,
+        muro__NatNode::muro__tag_suc(np) => muro__suc(plus(np, m)),
     }
 }
 
 pub fn half(n: muro__Nat) -> muro__Nat {
-    match ((*((n.clone()).0)).clone()) {
+    match ((*((n).0)).clone()) {
         muro__NatNode::muro__tag_zero => muro__zero(),
-        muro__NatNode::muro__tag_suc(n1) => match ((*((n1.clone()).0)).clone()) {
+        muro__NatNode::muro__tag_suc(n1) => match ((*((n1).0)).clone()) {
             muro__NatNode::muro__tag_zero => muro__zero(),
-            muro__NatNode::muro__tag_suc(p) => muro__suc(half(p.clone())),
+            muro__NatNode::muro__tag_suc(p) => muro__suc(half(p)),
         },
     }
 }

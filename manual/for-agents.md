@@ -182,7 +182,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.24.10`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.25.0`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -195,7 +195,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.24.10.ez
+mix archive.install muro-0.25.0.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -235,7 +235,7 @@ This project is pinned to Muro {{version}}. Commands for this project:
 
 Every binder is typed and every motive is written. Copy syntax from the bundled examples, not from memory. `out of fuel` is not acceptance; raise `--fuel` and check again. Generated files are not edited by hand.
 
-Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
+Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
 
 Success from `muro check` is a `Muro v…` line, then `All terms check. Evidence never becomes a run.`
 
@@ -255,7 +255,7 @@ Bundled examples: `.agents/skills/muro-book/examples/`. Nearest example: `.agent
 The skills live under `.agents/skills/`. This command does not write `.cursor/skills` or `.claude/skills`, so a project-local editor config is left alone. Copy or symlink the `muro-*` skill folders there if your editor only loads those paths.
 <!-- muro:end -->
 
-`muro.exs` at the project root, a `:muro` key in `mix.exs`, `muro.toml`, or `[package.metadata.muro]` in `Cargo.toml` names each book and the target path. Elixir, fsm, and exunit entries also name the module. A pytest entry names a `.py` target and may omit the module. A Rust test entry names a `.rs` target and may omit the module. A C# test entry names a `.cs` target and may omit the module. An `:otp` entry names a `.ex` target and may omit the module. An `:mbi` entry names a `.mbi` target and may omit the module. A Go entry names a `.go` target and may omit the module. A family JSON entry names a `.json` target and may omit the module. A Mermaid entry names a `.mmd` target and may omit the module. An entry may add `[kind: :exunit, impl: Adapter, imports: true]`, `[kind: :pytest, impl: "host.rounding"]`, `[kind: :rust_test, impl: "crate::rounding"]`, `[kind: :csharp_test, impl: "Host.Rounding"]`, or `[kind: :c]`, `[kind: :rust]`, `[kind: :zig]`, `[kind: :asm]`, `[kind: :js]`, `[kind: :go]`, `[kind: :otp]`, `[kind: :mbi]`, `[kind: :family_json]`, or `[kind: :mermaid]`. `imports:` is valid on an exunit entry, a pytest entry, a Rust test entry, and a C# test entry. `muro:` is the version the books are checked with. `muro gen` and `mix muro.gen --check` refuse to run when it differs from the running version. The message names both versions. One invocation type-checks each book once and emits every target of that book from that copy, including both files of a C target. `--skip-check` does not type-check; `--check --skip-check` still compares bytes. The default type-checks.
+`muro.exs` at the project root, a `:muro` key in `mix.exs`, `muro.toml`, or `[package.metadata.muro]` in `Cargo.toml` names each book and the target path. Elixir, fsm, and exunit entries also name the module. A pytest entry names a `.py` target and may omit the module. A Rust test entry names a `.rs` target and may omit the module. A C# test entry names a `.cs` target and may omit the module. An `:otp` entry names a `.ex` target and may omit the module. An `:mbi` entry names a `.mbi` target and may omit the module. A Go entry names a `.go` target and may omit the module. A family JSON entry names a `.json` target and may omit the module. A Mermaid entry names a `.mmd` target and may omit the module. An entry may add `[kind: :exunit, impl: Adapter, imports: true]`, `[kind: :pytest, impl: "host.rounding"]`, `[kind: :rust_test, impl: "crate::rounding"]`, `[kind: :csharp_test, impl: "Host.Rounding"]`, or `[kind: :c]`, `[kind: :rust]`, `[kind: :rust, runtime: "crate::muro_rt"]`, `[kind: :rust_runtime]`, `[kind: :zig]`, `[kind: :asm]`, `[kind: :js]`, `[kind: :go]`, `[kind: :otp]`, `[kind: :mbi]`, `[kind: :family_json]`, or `[kind: :mermaid]`. `imports:` is valid on an exunit entry, a pytest entry, a Rust test entry, and a C# test entry. `runtime:` is only valid for `kind: :rust`. `kind: :rust_runtime` writes the shared runtime module at a `.rs` target and may omit the module. In `muro.toml` that entry's `backend` is `rust-runtime`, and the key is `runtime`. `muro:` is the version the books are checked with. `muro gen` and `mix muro.gen --check` refuse to run when it differs from the running version. The message names both versions. One invocation type-checks each book once and emits every target of that book from that copy, including both files of a C target. `--skip-check` does not type-check; `--check --skip-check` still compares bytes. The default type-checks.
 
 `mix muro.init` creates `muro.exs` and `priv/muro/`. It prints a note that points at `muro skills add`. It does not write `AGENTS.md` or the skill files. `muro init --backend` stores that backend as the manifest's top-level `backend`. `muro init` writes the one manifest the directory calls for. If `muro.exs`, `muro.toml`, or `[package.metadata.muro]` is already present, it prints a diff of that file in its own format and leaves every file as it is. `mix muro.init --ci github` writes `.github/workflows/muro.yml`. The job installs the archive with `mix archive.install hex muro <version> --force`, with the version from the manifest, and runs `mix muro.gen --check`. `muro init --ci github` installs the executable and runs `muro gen --check`.
 
@@ -289,7 +289,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.24.10
+Muro v0.25.0
 All terms check. Evidence never becomes a run.
 ```
 
@@ -426,7 +426,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 
 - `elixir` — Elixir module; the default. Module name from the file stem, or the name `Muro.emit_file/2` is given.
 - `c` — `<name>.h` and `<name>.c`. A `Nat` run may also be a NIF when the Mix task runs inside the loaded Mix project. `--prefix TEXT` prepends a C identifier (including the separator, as in `admit_`) to every run the host calls and to that book's session entry points. Other backends refuse `--prefix`.
-- `rust` — `<name>.rs`. The same image as C, translated by `rustc`, each session as a typed, consuming step in `pub mod muro__sessions`, and each role of a choreography as a typed machine in `pub mod muro__choreographies`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
+- `rust` — `<name>.rs`. The same image as C, translated by `rustc`, each session as a typed, consuming step in `pub mod muro__sessions`, and each role of a choreography as a typed machine in `pub mod muro__choreographies`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`. `--runtime-module PATH` writes the book as `use PATH::*;` in place of its own copy of the runtime, so books emitted with the same path share `muro__slice` and the other runtime types. `--emit-runtime` also writes that module beside the book, named after the last segment of PATH. Without `--runtime-module`, the file is self-contained. Other backends refuse both flags.
 - `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
 - `asm` — `<name>.s`, Cortex-M0, Nat run.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
@@ -441,12 +441,14 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `family-json` — the hold graph of each family as JSON, on stdout. One object, key `families`. A rule marked `, never reverted` has `"one_way": true`. A rule ends with `"doc"` when the book wrote one.
 - `mermaid` — that graph as Mermaid, on stdout. One flowchart per keyed family, and one sequence diagram per family of a choreography. A marked constructor is `class <name> oneway`. A doc is `name<br/>doc` on the node.
 
-`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend.
+`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend. `--fuel N` is how far the checker reduces each definition before the book is emitted, as for `muro check --fuel`. Every backend takes it. `--runtime-module PATH` and `--emit-runtime` are valid only with `rust`.
 
 ```
 muro emit path.muro
 muro emit path.muro --backend c
 muro emit path.muro --backend rust
+muro emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
+muro emit path.muro --fuel 5000000
 muro emit path.muro --backend zig
 muro emit path.muro --backend asm
 muro emit path.muro --backend otp

@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.24.10-macos-aarch64
-muro-0.24.10-macos-x86_64
-muro-0.24.10-linux-x86_64
-muro-0.24.10-linux-aarch64
+muro-0.25.0-macos-aarch64
+muro-0.25.0-macos-x86_64
+muro-0.25.0-linux-x86_64
+muro-0.25.0-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.24.10
+mise use -g github:murolang/muro@0.25.0
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.24.10
+mise use -g github:murolang/muro@0.25.0
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.24.9 -> 0.24.10
-Update: mise use -g github:murolang/muro@0.24.10 (or download from https://github.com/murolang/muro/releases/tag/v0.24.10)
+A new version of muro is available: 0.24.10 -> 0.25.0
+Update: mise use -g github:murolang/muro@0.25.0 (or download from https://github.com/murolang/muro/releases/tag/v0.25.0)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.24.10`, not `v0.24.10-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.25.0`, not `v0.25.0-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -75,7 +75,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 
 ```
 muro check path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -118,7 +118,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.24.10"
+muro = "0.25.0"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 
@@ -131,11 +131,11 @@ git = "https://example.com/rounding.git"
 tag = "v1"
 ```
 
-`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
+`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
 
 `book` and `target` are required. Paths are relative to the project root. A book or a target outside the project is refused, a missing book is refused, and a duplicate target is refused. The errors name the entry index, as they do for `muro.exs`.
 
-`module` is an alias string (`"MyApp.Billing.Rounding"`). It is required for `elixir`, `fsm`, and `exunit`. A `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid` entry omits it. The `c` target ends with `.c`, and the header is written beside it with the same stem (`src/rounding.c` also reserves `src/rounding.h`). A `js` target ends with `.mjs`, and the declaration files are written beside it (`src/rounding.mjs` also reserves `src/rounding.d.ts` and `src/rounding.d.mts`). A `go` target ends with `.go`. A `family-json` target ends with `.json`. A `mermaid` target ends with `.mmd`. `--package` is a flag of `muro emit`, not a manifest key. The package clause is the book stem unless that command sets it. That path is checked as a target before generation, including when it is already a directory. The error names the entry index. The `rust` target ends with `.rs`. The `zig` target ends with `.zig`. The `asm` target ends with `.s`. An `otp` target ends with `.ex`. An `mbi` target ends with `.mbi`. The `pytest` target ends with `.py`. `impl` on that entry is a Python module name (`"host.rounding"`). A `rust-test` target ends with `.rs`, and `impl` on that entry is a Rust path (`"crate::rounding"`). A `csharp-test` target ends with `.cs`, and `impl` on that entry is a C# type name (`"Host.Rounding"`). `imports` is a boolean and is valid on `exunit`, `pytest`, `rust-test`, and `csharp-test`. A wrong suffix is `modules entry N: target for kind :rust must end with .rs`.
+`module` is an alias string (`"MyApp.Billing.Rounding"`). It is required for `elixir`, `fsm`, and `exunit`. A `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid` entry omits it. The `c` target ends with `.c`, and the header is written beside it with the same stem (`src/rounding.c` also reserves `src/rounding.h`). A `js` target ends with `.mjs`, and the declaration files are written beside it (`src/rounding.mjs` also reserves `src/rounding.d.ts` and `src/rounding.d.mts`). A `go` target ends with `.go`. A `family-json` target ends with `.json`. A `mermaid` target ends with `.mmd`. `--package` is a flag of `muro emit`, not a manifest key. The package clause is the book stem unless that command sets it. That path is checked as a target before generation, including when it is already a directory. The error names the entry index. The `rust` and `rust-runtime` targets end with `.rs`. A `rust` entry may set `runtime` to a Rust path such as `"crate::muro_rt"`; that book is `use PATH::*;` in place of its own copy of the runtime. A `rust-runtime` entry writes the shared module (`Muro.Emit.Rust.runtime_source/0`). The types, helpers, and fields in that module are `pub`, so a path such as `other_crate::muro_rt` is visible outside that crate. `rust-runtime` is a manifest kind for `muro gen`, not a `--backend` of `muro emit`. The `zig` target ends with `.zig`. The `asm` target ends with `.s`. An `otp` target ends with `.ex`. An `mbi` target ends with `.mbi`. The `pytest` target ends with `.py`. `impl` on that entry is a Python module name (`"host.rounding"`). A `rust-test` target ends with `.rs`, and `impl` on that entry is a Rust path (`"crate::rounding"`). A `csharp-test` target ends with `.cs`, and `impl` on that entry is a C# type name (`"Host.Rounding"`). `imports` is a boolean and is valid on `exunit`, `pytest`, `rust-test`, and `csharp-test`. A wrong suffix is `modules entry N: target for kind :rust must end with .rs`.
 
 `muro_deps` is the same set of packages as `muro_deps:` in `muro.exs`. Each name is a table:
 

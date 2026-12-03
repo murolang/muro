@@ -75,10 +75,10 @@ defmodule Muro.StdOrdTest do
   defp rust_fast!(dir, path) do
     assert {:ok, [rs]} = Muro.emit_rust(path)
     rust = File.read!(rs)
-    node = Muro.Emit.Name.gen("node_#{Muro.Emit.Rust.source_id("Ordering")}")
+    node = Muro.Emit.Rust.source_id("Ordering")
     eq = Muro.Emit.Rust.source_id("eq")
     refute rust =~ "#{Muro.Emit.Rust.source_id("lex-step")}(compare("
-    assert rust =~ "#{node}::#{eq} => compare(b.clone(), d.clone())"
+    assert rust =~ "#{node}::#{eq} => compare(b, d)"
 
     File.write!(Path.join(dir, "main.rs"), rust_main())
 

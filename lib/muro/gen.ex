@@ -50,7 +50,9 @@ defmodule Muro.Gen do
   entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
   entry emits with `Muro.Emit.FamilyOutline.mermaid/1`. A `:c` entry calls
   `Muro.Emit.C.prepare/2` and writes the `.c` target and the `.h`
-  beside it. A `:rust` entry calls `Muro.Emit.Rust.render/2`. A
+  beside it. A `:rust` entry calls `Muro.Emit.Rust.render/3`, with the
+  entry's `runtime:` path when it has one. A `:rust_runtime` entry writes
+  `Muro.Emit.Rust.runtime_source/0`. A
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
   `Muro.Emit.Asm.render/2`. A `:js` entry calls `Muro.Emit.JS.render/3`
   and writes the `.mjs` target, the `.d.ts`, and the `.d.mts` beside it. A `:go`
@@ -67,7 +69,7 @@ defmodule Muro.Gen do
   and plugins from `_build/<env>/lib/*/ebin`, the files Mix reads.
   `.ex` and `.exs` are formatted even when the formatter inputs do not list the file. The
   header is comments, so formatting does not rewrite it. `:c`,
-  `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`,
+  `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`,
   `:family_json`, `:mermaid`, and `:mbi` are not formatted.
   The body hash is the emitter's text. There is no timestamp and no
   absolute path.
@@ -389,7 +391,7 @@ defmodule Muro.Gen do
 
   defp render(root, entry, version, fuel, loaded, lines) do
     case Map.get(entry, :kind, :elixir) do
-      kind when kind in [:c, :rust, :zig, :asm, :js, :go] ->
+      kind when kind in [:c, :rust, :rust_runtime, :zig, :asm, :js, :go] ->
         render_native(root, entry, version, loaded, lines, kind)
 
       :mbi ->
@@ -615,10 +617,16 @@ defmodule Muro.Gen do
   end
 
   defp native_parts(entry, :rust, book, stem, _root) do
-    case Muro.Emit.Rust.render(book, stem) do
+    case Muro.Emit.Rust.render(book, stem, runtime: Map.get(entry, :runtime)) do
       {:ok, source} -> {:ok, [{entry.target, source}]}
       {:error, _} = err -> err
     end
+  end
+
+  # The runtime module is the same for every book. The entry's book is in
+  # the header, so the module goes stale with it like any other target.
+  defp native_parts(entry, :rust_runtime, _book, _stem, _root) do
+    {:ok, [{entry.target, Muro.Emit.Rust.runtime_source()}]}
   end
 
   defp native_parts(entry, :zig, book, stem, _root) do
