@@ -52,7 +52,9 @@ defmodule Muro.EmitFoldFastTest do
   test "a string step gated on one index stays a byte loop" do
     src = emit!("gated", gated_book(), ProbeGatedFast)
     refute src =~ ":binary.match"
-    assert fun_src(src, "gatedFold") =~ "<<b, rest::binary>>"
+    assert fun_src(src, "gatedFold") =~ "muro_fold_0("
+    assert src =~ ~r/defp muro_fold_0\(\w+, <<\w+, \w+::binary>>/
+    refute src =~ "recur.("
     [{ProbeGatedFast, _}] = Code.compile_string(src)
 
     for bin <- ["", "\n\n", "\n", "aaaaa\n\n", "xxxx\n\n", "\n\n\n\n\n\n\n", "aaaaa\naaaaa\n\n"] do
@@ -81,7 +83,8 @@ defmodule Muro.EmitFoldFastTest do
     book = hot_book(2)
     src = emit!("hot2", book, ProbeHot2Fast)
     body = fun_src(src, "countHot")
-    assert body =~ ":binary.compile_pattern([<<10>>, <<58>>])"
+    assert body =~ "muro_hot_pat_0()"
+    assert src =~ ":binary.compile_pattern([<<10>>, <<58>>])"
     [{ProbeHot2Fast, _}] = Code.compile_string(src)
 
     bins = ["", "a", ":", "\n", "\r", "a:b\n", "::\n", :binary.copy("a", 64)]
@@ -96,7 +99,8 @@ defmodule Muro.EmitFoldFastTest do
     book = hot_book(3)
     src = emit!("hot3", book, ProbeHot3Fast)
     body = fun_src(src, "countHot")
-    assert body =~ ":binary.compile_pattern([<<10>>, <<13>>, <<58>>])"
+    assert body =~ "muro_hot_pat_0()"
+    assert src =~ ":binary.compile_pattern([<<10>>, <<13>>, <<58>>])"
     [{ProbeHot3Fast, _}] = Code.compile_string(src)
 
     bins = ["", "\r", "\r\n", ":", "a:b\r\n", :binary.copy("a", 64)]
@@ -286,7 +290,8 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeSpans, :plainFold, [""]) == 0
 
     gap = fun_src(src, "gapFold")
-    assert gap =~ "recur.("
+    assert gap =~ "muro_fold_"
+    refute gap =~ "recur.("
     refute gap =~ "byte_size("
     refute gap =~ ":binary.match"
     assert call(ProbeSpans, :gapFold, [""]) == 0
@@ -294,7 +299,8 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeSpans, :gapFold, [long]) == 3
 
     small = fun_src(src, "smallFold")
-    assert small =~ "recur.("
+    assert small =~ "muro_fold_"
+    refute small =~ "recur.("
     refute small =~ ":binary.match"
     refute small =~ "byte_size("
     assert call(ProbeSpans, :smallFold, [long]) == 256
@@ -302,7 +308,8 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeSpans, :smallFold, ["a"]) == 256
 
     mid = fun_src(src, "midFold")
-    assert mid =~ "recur.("
+    assert mid =~ "muro_fold_"
+    refute mid =~ "recur.("
     refute mid =~ ":binary.match"
     assert call(ProbeSpans, :midFold, [long]) == 300
     assert call(ProbeSpans, :midFold, ["a"]) == 4_294_967_296

@@ -516,8 +516,10 @@ defmodule Muro.Emit.FoldFast do
 
   defp rest_bind(false), do: ""
 
+  # The pattern is compiled once per module (`Muro.Emit.hot_pattern/1`),
+  # not on every call.
   defp hot_src(arg, ks, z, body, stop, bind_rest) do
-    bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
+    pat = Muro.Emit.hot_pattern(ks)
 
     cond =
       if stop do
@@ -529,7 +531,7 @@ defmodule Muro.Emit.FoldFast do
     """
     (fn muro__bin ->
       muro__n = byte_size(muro__bin)
-      muro__pat = :binary.compile_pattern([#{bins}])
+      muro__pat = #{pat}
       muro__go = fn muro__go, muro__acc, muro__off ->
         if #{cond} do
           muro__acc
