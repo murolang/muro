@@ -24,6 +24,11 @@ defmodule Muro.IR do
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
   `{:appv, fun, arg}`, and `{:data, name, args}`. The default image does not.
+
+  On `closures: true` a function layout has no slot for an erased Π, so a
+  value is applied along its type as well as its layout. An argument at
+  an erased Π is dropped without being elaborated, and the rest of the
+  type sees that Π's binder as the argument.
   """
 
   alias Muro.{Ast, Grade, Load, Prelude}
@@ -127,7 +132,7 @@ defmodule Muro.IR do
       peel(st, [{:gone, name} | ctx], acc, b, body)
     else
       with {:ok, lay} <- layout_of(st, a) do
-        peel(st, [{:live, name, lay} | ctx], acc ++ [{name, lay, live_grade(q)}], b, body)
+        peel(st, [live(st, name, lay, a) | ctx], acc ++ [{name, lay, live_grade(q)}], b, body)
       end
     end
   end
@@ -139,7 +144,7 @@ defmodule Muro.IR do
       with {:ok, lay} <- layout_of(st, a) do
         peel(
           st,
-          [{:live, name, lay} | ctx],
+          [live(st, name, lay, a) | ctx],
           acc ++ [{name, lay, live_grade(q)}],
           b,
           {:app, body, {:var, name}}
@@ -179,7 +184,7 @@ defmodule Muro.IR do
         # so a zero is a Nat and not the erased-field placeholder.
         blay = bind_layout(lay, ae.lay)
 
-        with {:ok, be} <- apply(st, body, rest, [{:live, name, blay} | ctx], ae.k) do
+        with {:ok, be} <- apply(st, body, rest, [live(st, name, blay, dom) | ctx], ae.k) do
           {:ok,
            %{
              tm: {:let, name, blay, live_grade(q), ae.tm, be.tm},
@@ -202,7 +207,7 @@ defmodule Muro.IR do
     case bad_head(t) do
       nil ->
         with {:ok, e} <- elab_form(st, t, ctx, k),
-             {:ok, be} <- apply_value(st, e.tm, e.lay, args, e.k) do
+             {:ok, be} <- apply_value(st, e.tm, e.lay, nil, args, e.k) do
           {:ok, %{be | steps: e.steps ++ be.steps}}
         end
 
@@ -233,7 +238,7 @@ defmodule Muro.IR do
     case lookup(ctx, name) do
       :miss -> global(st, name, args, k)
       :gone -> {:error, "c:erased"}
-      {:live, lay} -> apply_value(st, {:var, name}, lay, args, k)
+      {:live, lay} -> apply_value(st, {:var, name}, lay, lookup_ty(ctx, name), args, k)
     end
   end
 
@@ -299,38 +304,42 @@ defmodule Muro.IR do
             ok(tm, lay, steps, k1)
           end
 
-        {:over, ts, steps, k1, lay, extra} ->
+        {:over, ts, steps, k1, lay, ty, extra} ->
           {tm, lay} = pack.(ts, lay)
 
-          with {:ok, be} <- apply_value(st, tm, lay, extra, k1) do
+          with {:ok, be} <- apply_value(st, tm, lay, ty, extra, k1) do
             {:ok, %{be | steps: steps ++ be.steps}}
           end
       end
     end
   end
 
-  defp consume(st, {:pi, q, _, _, b}, [{arg, actx} | rest], k) do
+  # `env` maps each consumed Π binder to its argument, so the type left
+  # over for extra arguments sees them (`apply_value/6`).
+  defp consume(st, ty, args, k), do: consume(st, ty, args, %{}, k)
+
+  defp consume(st, {:pi, q, _, x, b}, [{arg, actx} | rest], env, k) do
     if erased_qty?(q) do
-      consume(st, b, rest, k)
+      consume(st, b, rest, Map.put(env, x, arg), k)
     else
       with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, consumed} <- consume(st, b, rest, e.k) do
+           {:ok, consumed} <- consume(st, b, rest, Map.put(env, x, arg), e.k) do
         {:ok, push_arg(consumed, e.tm, e.steps)}
       end
     end
   end
 
-  defp consume(_st, {:pi, _, _, _, _} = ty, [], k), do: {:ok, {:partial, [], [], k, ty}}
+  defp consume(_st, {:pi, _, _, _, _} = ty, [], _env, k), do: {:ok, {:partial, [], [], k, ty}}
 
-  defp consume(st, ty, [], k) do
+  defp consume(st, ty, [], _env, k) do
     with {:ok, lay} <- layout_of(st, ty) do
       {:ok, {:done, [], [], k, lay}}
     end
   end
 
-  defp consume(st, ty, args, k) when args != [] do
+  defp consume(st, ty, args, env, k) when args != [] do
     with {:ok, lay} <- layout_of(st, ty) do
-      {:ok, {:over, [], [], k, lay, args}}
+      {:ok, {:over, [], [], k, lay, {ty, env}, args}}
     end
   end
 
@@ -340,8 +349,8 @@ defmodule Muro.IR do
   defp push_arg({:partial, ts, steps, k, rest}, tm, more),
     do: {:partial, [tm | ts], more ++ steps, k, rest}
 
-  defp push_arg({:over, ts, steps, k, lay, extra}, tm, more),
-    do: {:over, [tm | ts], more ++ steps, k, lay, extra}
+  defp push_arg({:over, ts, steps, k, lay, ty, extra}, tm, more),
+    do: {:over, [tm | ts], more ++ steps, k, lay, ty, extra}
 
   defp wrap_inner(st, ts, {:pi, q, a, name, b}, pack) do
     if erased_qty?(q) do
@@ -373,23 +382,60 @@ defmodule Muro.IR do
   defp occurs_name?(name, name), do: true
   defp occurs_name?(_name, _t), do: false
 
-  defp apply_value(_st, fun, lay, [], k), do: ok(fun, lay, [], k)
+  # `ty` is the type of `fun` and the arguments its Π binders took, or
+  # nil. An argument at an erased Π is dropped and never elaborated: the
+  # layout has no slot for it. Any other argument is `Appv` while the
+  # layout is `{:fn, _, _}` or `:opaque`. With no Π in view, the layout
+  # alone decides and the rest of the type is nil.
+  defp apply_value(_st, fun, lay, _ty, [], k), do: ok(fun, lay, [], k)
 
-  defp apply_value(st, fun, {:fn, _arg, ret}, [{arg, actx} | rest], k) do
+  defp apply_value(st, fun, lay, ty, [{arg, _} = a | rest], k) do
+    case pi_view(ty) do
+      {:pi, q, x, b, env} ->
+        next = {b, Map.put(env, x, arg)}
+
+        if erased_qty?(q),
+          do: apply_value(st, fun, lay, next, rest, k),
+          else: apply_live(st, fun, lay, next, a, rest, k)
+
+      :none ->
+        apply_live(st, fun, lay, nil, a, rest, k)
+    end
+  end
+
+  defp apply_live(st, fun, {:fn, _arg, ret}, ty, {arg, actx}, rest, k) do
     with {:ok, ae} <- elab(st, arg, actx, k),
-         {:ok, be} <- apply_value(st, {:appv, fun, ae.tm}, ret, rest, ae.k) do
+         {:ok, be} <- apply_value(st, {:appv, fun, ae.tm}, ret, ty, rest, ae.k) do
       {:ok, %{be | steps: ae.steps ++ be.steps}}
     end
   end
 
-  defp apply_value(st, fun, :opaque, [{arg, actx} | rest], k) do
+  defp apply_live(st, fun, :opaque, ty, {arg, actx}, rest, k) do
     with {:ok, ae} <- elab(st, arg, actx, k),
-         {:ok, be} <- apply_value(st, {:appv, fun, ae.tm}, :opaque, rest, ae.k) do
+         {:ok, be} <- apply_value(st, {:appv, fun, ae.tm}, :opaque, ty, rest, ae.k) do
       {:ok, %{be | steps: ae.steps ++ be.steps}}
     end
   end
 
-  defp apply_value(_st, _fun, _lay, _args, _k), do: {:error, "c:lambda"}
+  defp apply_live(_st, _fun, _lay, _ty, _a, _rest, _k), do: {:error, "c:lambda"}
+
+  # The head Π of a type under the arguments its earlier binders took.
+  # A binder variable is read as its argument, itself a type with no
+  # arguments. Any other head is not a Π here.
+  defp pi_view(nil), do: :none
+  defp pi_view({t, env}), do: pi_view(t, env)
+
+  defp pi_view({:pi, q, _a, x, b}, env), do: {:pi, q, x, b, env}
+  defp pi_view({:ann, e, _}, env), do: pi_view(e, env)
+
+  defp pi_view({:var, x}, env) do
+    case Map.fetch(env, x) do
+      {:ok, arg} -> pi_view(arg, %{})
+      :error -> :none
+    end
+  end
+
+  defp pi_view(_t, _env), do: :none
 
   # An unknown atom is refused before the arity check. A known atom with
   # an argument is an extra constructor argument.
@@ -569,7 +615,7 @@ defmodule Muro.IR do
       elab(st, body, [{:gone, name} | ctx], k)
     else
       with {:ok, lay} <- layout_of(st, dom),
-           {:ok, be} <- elab(st, body, [{:live, name, lay} | ctx], k) do
+           {:ok, be} <- elab(st, body, [live(st, name, lay, dom) | ctx], k) do
         ok({:lam, name, lay, live_grade(q), be.tm}, {:fn, lay, be.lay}, be.steps, be.k)
       end
     end
@@ -1310,15 +1356,28 @@ defmodule Muro.IR do
   end
 
   defp lookup([{:live, name, lay} | _], name), do: {:live, lay}
+  defp lookup([{:live, name, lay, _ty} | _], name), do: {:live, lay}
   defp lookup([{:gone, name} | _], name), do: :gone
   defp lookup([_ | rest], name), do: lookup(rest, name)
   defp lookup([], _name), do: :miss
+
+  # The type a live binder was bound at, as `{type, %{}}`, or nil.
+  defp lookup_ty([{:live, name, _lay, ty} | _], name), do: {ty, %{}}
+  defp lookup_ty([{:live, name, _lay} | _], name), do: nil
+  defp lookup_ty([{:gone, name} | _], name), do: nil
+  defp lookup_ty([_ | rest], name), do: lookup_ty(rest, name)
+  defp lookup_ty([], _name), do: nil
+
+  # A live binder of known type. Only `closures: true` reads the type.
+  defp live(%{closures: true}, name, lay, ty), do: {:live, name, lay, ty}
+  defp live(_st, name, lay, _ty), do: {:live, name, lay}
 
   defp fresh(ctx), do: fresh("b#{length(ctx)}", ctx)
 
   defp fresh(name, ctx) do
     if Enum.any?(ctx, fn
          {:live, ^name, _} -> true
+         {:live, ^name, _, _} -> true
          {:gone, ^name} -> true
          _ -> false
        end) do

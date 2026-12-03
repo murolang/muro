@@ -13,10 +13,10 @@
 --            `{:appv, fun, arg}`.
 --   `CVal`   `{:nat, n}`, `:tt`, and `{:clo, env, x, body}`.
 --
--- Elaboration mirrors `apply/5`, `apply_name/5`, `apply_value/5`,
--- `elab_form/4` (`:ze`, `{:su, _}`, `:one`, `{:lam, ...}`),
--- `bind_layout/2`, `bad_head/1`, and the `closures: true` clause of
--- `layout_of/2` for Π:
+-- Elaboration mirrors `apply/5`, `apply_name/5`, `apply_value/6`,
+-- `apply_live/7`, `pi_view/2`, `elab_form/4` (`:ze`, `{:su, _}`, `:one`,
+-- `{:lam, ...}`), `bind_layout/2`, `bad_head/1`, and the
+-- `closures: true` clause of `layout_of/2` for Π:
 --
 --   * A spine argument keeps the context it was written in.
 --   * A λ at the head of a spine consumes one argument. An erased λ
@@ -25,13 +25,25 @@
 --   * A λ with no argument is a value. An erased value λ is its body
 --     with the binder `cGone`. A live value λ is `Lam`, at layout
 --     `fnL dom body`.
---   * A live variable applied to arguments is `Appv` once per
---     argument, while the layout is `fnL` or `opaqueL`. Any other
---     layout is c:lambda. A `cGone` variable is c:erased.
+--   * A live binder keeps the type it was bound at (`CTy`). A live
+--     variable applied to arguments walks that type with them. An
+--     argument at an erased Π is dropped and never elaborated; the
+--     rest of the type sees that binder as the argument. Any other
+--     argument is `Appv`, while the layout is `fnL` or `opaqueL`, and
+--     c:lambda at any other layout. With no Π in view the layout alone
+--     decides. A `cGone` variable is c:erased.
 --   * Any other head with arguments is elaborated as a value and then
---     applied the same way. A machine or stream head is refused first.
+--     applied the same way, with no type. A machine or stream head is
+--     refused first.
 --   * A Π layout skips an erased Π and is `fnL` of the two halves
---     otherwise.
+--     otherwise, so a value whose type has an erased Π has no slot for
+--     its argument.
+--
+-- `piView` reads the head Π of a type under the arguments its earlier
+-- binders took. A binder variable is read as its argument, itself a
+-- type with no arguments (`piView₀`). Every other head, and a variable
+-- free in the binder's type, is no Π. Elixir keys those arguments by
+-- binder name; here they are a list, de Bruijn 0 first.
 --
 -- Binder names are `cfresh`: "b" and the decimal length of the
 -- context, as `Muro.IR.fresh`. Elixir keeps the source names; both
@@ -92,9 +104,23 @@ data CTerm : Set where
 -- Contexts. de Bruijn 0 is the head of the list.
 ------------------------------------------------------------------------
 
-data CEntry : Set where
-  cLive : String → CLay → CEntry
+data CEntry : Set
+data CArg : Set
+
+-- A type and the arguments its Π binders took, de Bruijn 0 first, or
+-- no type.
+data CTy : Set where
+  tyNone : CTy
+  tyC    : ∀ {k} → Tm k → List CArg → CTy
+
+-- A live entry keeps the type its binder was bound at.
+data CEntry where
+  cLive : String → CLay → CTy → CEntry
   cGone : CEntry
+
+-- A spine argument and the context it was written in.
+data CArg where
+  carg : ∀ {ℓ} → Tm ℓ → List CEntry → CArg
 
 CCtx : Set
 CCtx = List CEntry
@@ -142,24 +168,63 @@ bindLay lay     _ = lay
 CChild : Set
 CChild = ∀ {ℓ} → Tm ℓ → CCtx → Result (CTerm × CLay)
 
--- A spine argument and the context it was written in.
-data CArg : Set where
-  carg : ∀ {ℓ} → Tm ℓ → CCtx → CArg
+-- `pi_view/2`.
+data PiV : Set where
+  noPi : PiV
+  isPi : Qty → (CArg → CTy) → PiV
 
--- `apply_value/5`.
-applyValueC : CChild → CTerm → CLay → List CArg → Result (CTerm × CLay)
-applyValueC rec fun lay [] = ok (fun , lay)
-applyValueC rec fun (fnL _ ret) (carg a actx ∷ rest) =
-  rec a actx >>= λ ae → applyValueC rec (Appv fun (proj₁ ae)) ret rest
-applyValueC rec fun opaqueL (carg a actx ∷ rest) =
-  rec a actx >>= λ ae → applyValueC rec (Appv fun (proj₁ ae)) opaqueL rest
-applyValueC _ _ _ (_ ∷ _) = fail "c:lambda"
+piView₀ : ∀ {k} → Tm k → PiV
+piView₀ (pi q _ B) = isPi q (λ c → tyC B (c ∷ []))
+piView₀ (ann e _)  = piView₀ e
+piView₀ _          = noPi
+
+argView : Maybe CArg → PiV
+argView (just (carg a _)) = piView₀ a
+argView nothing           = noPi
+
+lookArg : List CArg → ℕ → Maybe CArg
+lookArg []       _       = nothing
+lookArg (c ∷ _)  zero    = just c
+lookArg (_ ∷ cs) (suc i) = lookArg cs i
+
+piView : ∀ {k} → Tm k → List CArg → PiV
+piView (pi q _ B) env = isPi q (λ c → tyC B (c ∷ env))
+piView (ann e _)  env = piView e env
+piView (var i)    env = argView (lookArg env (toℕ i))
+piView _          _   = noPi
+
+viewC : CTy → PiV
+viewC tyNone      = noPi
+viewC (tyC t env) = piView t env
+
+mutual
+  -- `apply_value/6`.
+  applyValueC : CChild → CTerm → CLay → CTy → List CArg → Result (CTerm × CLay)
+  applyValueC rec fun lay ty [] = ok (fun , lay)
+  applyValueC rec fun lay ty (c ∷ rest) = stepC rec fun lay (viewC ty) c rest
+
+  stepC : CChild → CTerm → CLay → PiV → CArg → List CArg → Result (CTerm × CLay)
+  stepC rec fun lay (isPi q k) c rest = piStep rec (eqQty q erased) fun lay (k c) c rest
+  stepC rec fun lay noPi       c rest = liveC rec fun lay tyNone c rest
+
+  -- An argument at an erased Π is dropped. It is not elaborated.
+  piStep : CChild → Bool → CTerm → CLay → CTy → CArg → List CArg → Result (CTerm × CLay)
+  piStep rec true  fun lay ty _ rest = applyValueC rec fun lay ty rest
+  piStep rec false fun lay ty c rest = liveC rec fun lay ty c rest
+
+  -- `apply_live/7`.
+  liveC : CChild → CTerm → CLay → CTy → CArg → List CArg → Result (CTerm × CLay)
+  liveC rec fun (fnL _ ret) ty (carg a actx) rest =
+    rec a actx >>= λ ae → applyValueC rec (Appv fun (proj₁ ae)) ret ty rest
+  liveC rec fun opaqueL ty (carg a actx) rest =
+    rec a actx >>= λ ae → applyValueC rec (Appv fun (proj₁ ae)) opaqueL ty rest
+  liveC _ _ _ _ _ _ = fail "c:lambda"
 
 -- `apply_name/5` on a de Bruijn variable. A miss is c:unsupported, the
 -- refusal `global/4` gives a name that is neither a definition nor a
 -- constructor.
 nameC : CChild → Result CEntry → List CArg → Result (CTerm × CLay)
-nameC rec (ok (cLive x lay)) args = applyValueC rec (Var x) lay args
+nameC rec (ok (cLive x lay ty)) args = applyValueC rec (Var x) lay ty args
 nameC _   (ok cGone) _ = fail "c:erased"
 nameC _   (fail e) _ = fail e
 
@@ -171,7 +236,7 @@ lamForm : CChild → Bool → ∀ {ℓ} → Qty → Tm ℓ → Tm (suc ℓ) → 
 lamForm rec true  q A b ctx = rec b (cGone ∷ ctx)
 lamForm rec false q A b ctx =
   layC A >>= λ lay →
-  rec b (cLive (cfresh ctx) lay ∷ ctx) >>= λ be →
+  rec b (cLive (cfresh ctx) lay (tyC A []) ∷ ctx) >>= λ be →
   ok (Lam (cfresh ctx) lay (qtyGrade q) (proj₁ be) , fnL lay (proj₂ be))
 
 -- `elab_form/4`, the forms of this fragment.
@@ -185,7 +250,7 @@ formC _ _ _ = fail "c:unsupported"
 
 headC : Maybe String → Result (CTerm × CLay) → CChild → List CArg → Result (CTerm × CLay)
 headC (just e) _ _ _ = fail e
-headC nothing r rec args = r >>= λ e → applyValueC rec (proj₁ e) (proj₂ e) args
+headC nothing r rec args = r >>= λ e → applyValueC rec (proj₁ e) (proj₂ e) tyNone args
 
 mutual
   -- `apply/5` under `closures: true`.
@@ -210,7 +275,7 @@ mutual
     layC A >>= λ lay →
     rec a actx >>= λ ae →
     letBody (cfresh ctx) (bindLay lay (proj₂ ae)) (qtyGrade q) (proj₁ ae)
-      (applyC rec b rest (cLive (cfresh ctx) (bindLay lay (proj₂ ae)) ∷ ctx))
+      (applyC rec b rest (cLive (cfresh ctx) (bindLay lay (proj₂ ae)) (tyC A []) ∷ ctx))
 
 mutual
   rc : ℕ → CChild
@@ -272,8 +337,10 @@ runC _ (fail _) = nothing
 
 ------------------------------------------------------------------------
 -- Erasure. The erased argument and the erased domain are not read, at
--- the head of a spine, under a value λ, and in a Π layout. Each is
--- `refl`: the elaborator never looks at them.
+-- the head of a spine, under a value λ, in a Π layout, and when a
+-- value is applied at an erased Π of its type. Each is `refl`: the
+-- elaborator never looks at them. At a value the argument is kept only
+-- as what the rest of the type sees for that binder.
 ------------------------------------------------------------------------
 
 applyC-erased-irr : ∀ (rec : CChild) {ℓ m₁ m₂} (A₁ A₂ : Tm ℓ) (b : Tm (suc ℓ))
@@ -312,3 +379,52 @@ lam-erased-irr (suc (suc _)) _ erased _ _ _ _ _ _ = refl
 layC-erased-irr : ∀ {n} (A₁ A₂ : Tm n) (B : Tm (suc n)) →
   layC (pi erased A₁ B) ≡ layC (pi erased A₂ B)
 layC-erased-irr _ _ _ = refl
+
+-- A value applied at an erased Π of its type: the argument is dropped
+-- without being elaborated, the domain is not read, and the rest of the
+-- type sees the argument.
+applyValueC-erased-step : ∀ (rec : CChild) fun lay {k} (D₁ D₂ : Tm k) (B : Tm (suc k))
+  (env : List CArg) (c : CArg) (rest : List CArg) →
+  applyValueC rec fun lay (tyC (pi erased D₁ B) env) (c ∷ rest)
+  ≡ applyValueC rec fun lay (tyC B (c ∷ env)) rest
+applyValueC-erased-step _ _ _ _ _ _ _ _ _ = refl
+
+-- The child elaborator is not consulted on that argument: any two
+-- children give the same step.
+applyValueC-erased-rec : ∀ (rec₁ rec₂ : CChild) fun lay {k} (D : Tm k) (B : Tm (suc k))
+  (env : List CArg) (c : CArg) →
+  applyValueC rec₁ fun lay (tyC (pi erased D B) env) (c ∷ [])
+  ≡ applyValueC rec₂ fun lay (tyC (pi erased D B) env) (c ∷ [])
+applyValueC-erased-rec _ _ _ _ _ _ _ _ = refl
+
+------------------------------------------------------------------------
+-- A polymorphic identity at an erased-Π type. The trailing argument is
+-- at the erased Π `A` was instantiated with, so it is dropped:
+--
+--   (λ (id : Π (- A : Type) → A → A) →
+--      id (Π (- _ : Nat) → Nat) (λ (- n : Nat) → 3) 9)
+--   (λ (- A : Type) → λ (x : A) → x)
+------------------------------------------------------------------------
+
+private
+  n3 : ∀ {n} → Tm n
+  n3 = su (su (su ze))
+
+  n9 : ∀ {n} → Tm n
+  n9 = su (su (su (su (su (su (su (su (su ze))))))))
+
+ex-poly : Tm 0
+ex-poly =
+  app (lam affine (pi erased typ (pi affine (var F.zero) (var (F.suc F.zero))))
+         (app (app (app (var F.zero) (pi erased nat nat)) (lam erased nat n3)) n9))
+      (lam erased typ (lam affine (var F.zero) (var F.zero)))
+
+ex-poly-img : elaborateC [] ex-poly
+  ≡ ok ( Let "b0" (fnL opaqueL opaqueL) affineG
+           (Lam "b1" opaqueL affineG (Var "b1"))
+           (Appv (Var "b0") (Su (Su (Su Ze))))
+       , opaqueL)
+ex-poly-img = refl
+
+ex-poly-run : runC 1 (elaborateC [] ex-poly) ≡ just (natC 3)
+ex-poly-run = refl

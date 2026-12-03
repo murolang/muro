@@ -283,6 +283,119 @@ defmodule Muro.IRTest do
     assert {:ok, {:nat, 5}} = Muro.IR.Eval.call(funs, "compose", [])
   end
 
+  test "closures: true drops an argument at an erased Π of a binder's type" do
+    funs =
+      closure_funs("""
+      def lead : run Nat :=
+        (λ (f : Π (- A : Type) → Nat → Nat) → f F32 (suc (suc 0)))
+          (λ (- A : Type) → λ (x : Nat) → suc x)
+
+      def only : run Nat :=
+        (λ (f : Π (- _ : Nat) → Nat) → f 7)
+          (λ (- n : Nat) → suc (suc 0))
+
+      def both : run Nat :=
+        (λ (f : Π (- A : Type) → Π (- B : Type) → Nat) → f Nat F32)
+          (λ (- A : Type) → λ (- B : Type) → suc 0)
+
+      def mid : run Nat :=
+        (λ (f : Π (x : Nat) → Π (- A : Type) → Nat → Nat) → f 1 F32 2)
+          (λ (x : Nat) → λ (- A : Type) → λ (y : Nat) → suc y)
+      """)
+
+    # The erased argument is neither an `Appv` nor elaborated: `F32` and
+    # `Nat` are refused on their own.
+    assert fun_body(funs, "lead") ==
+             {:let, "f", {:fn, :nat, :nat}, :affine,
+              {:lam, "x", :nat, :affine, {:su, {:var, "x"}}},
+              {:appv, {:var, "f"}, {:su, {:su, :ze}}}}
+
+    # Every Π is erased: the layout is `:nat` and nothing is applied.
+    assert fun_body(funs, "only") ==
+             {:let, "f", :nat, :affine, {:su, {:su, :ze}}, {:var, "f"}}
+
+    assert fun_body(funs, "both") == {:let, "f", :nat, :affine, {:su, :ze}, {:var, "f"}}
+
+    assert fun_body(funs, "mid") ==
+             {:let, "f", {:fn, :nat, {:fn, :nat, :nat}}, :affine,
+              {:lam, "x", :nat, :affine, {:lam, "y", :nat, :affine, {:su, {:var, "y"}}}},
+              {:appv, {:appv, {:var, "f"}, {:nat, 1}}, {:nat, 2}}}
+
+    assert {:ok, {:nat, 3}} = Muro.IR.Eval.call(funs, "lead", [])
+    assert {:ok, {:nat, 2}} = Muro.IR.Eval.call(funs, "only", [])
+    assert {:ok, {:nat, 1}} = Muro.IR.Eval.call(funs, "both", [])
+    assert {:ok, {:nat, 3}} = Muro.IR.Eval.call(funs, "mid", [])
+  end
+
+  test "closures: true applies erased-Π functions passed, returned, and instantiated" do
+    funs =
+      closure_funs("""
+      def higher : run Nat :=
+        (λ (k : Π (- A : Type) → Nat → Nat) →
+          (λ (h : Π (g : Π (- A : Type) → Nat → Nat) → Nat) → h k)
+            (λ (g : Π (- A : Type) → Nat → Nat) → g F32 (suc (suc 0))))
+          (λ (- A : Type) → λ (z : Nat) → suc z)
+
+      def poly : run Nat :=
+        (λ (id : Π (- A : Type) → A → A) →
+          id (Π (- _ : Nat) → Nat) (λ (- n : Nat) → suc (suc (suc 0))) 9)
+          (λ (- A : Type) → λ (x : A) → x)
+
+      def pid : run Π (- A : Type) → A → A := λ (- A : Type) → λ (x : A) → x
+
+      def over : run Nat := pid (Π (- _ : Nat) → Nat) (λ (- n : Nat) → suc 0) 5
+
+      def usef : run Π (f : Π (- A : Type) → Nat → Nat) → Nat :=
+        λ (f : Π (- A : Type) → Nat → Nat) → f F32 4
+
+      def param : run Nat := usef (λ (- A : Type) → λ (z : Nat) → suc z)
+      """)
+
+    # `A` is instantiated at an erased Π, so the trailing `9` is dropped.
+    assert fun_body(funs, "poly") ==
+             {:let, "id", {:fn, :opaque, :opaque}, :affine,
+              {:lam, "x", :opaque, :affine, {:var, "x"}},
+              {:appv, {:var, "id"}, {:su, {:su, {:su, :ze}}}}}
+
+    assert fun_body(funs, "over") == {:call, "pid", [{:su, :ze}]}
+    assert fun_body(funs, "usef") == {:appv, {:var, "f"}, {:nat, 4}}
+
+    assert {:ok, {:nat, 3}} = Muro.IR.Eval.call(funs, "higher", [])
+    assert {:ok, {:nat, 3}} = Muro.IR.Eval.call(funs, "poly", [])
+    assert {:ok, {:nat, 1}} = Muro.IR.Eval.call(funs, "over", [])
+    assert {:ok, {:nat, 5}} = Muro.IR.Eval.call(funs, "param", [])
+  end
+
+  test "an erased-Π application leaves the default image unchanged" do
+    path =
+      write_muro("""
+      def lead : run Nat :=
+        (λ (f : Π (- A : Type) → Nat → Nat) → f F32 (suc (suc 0)))
+          (λ (- A : Type) → λ (x : Nat) → suc x)
+      """)
+
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+    assert {:error, "c:lambda"} = Muro.IR.elaborate(book)
+  end
+
+  defp closure_funs(src) do
+    {:ok, book} = Muro.Load.file(write_muro(src))
+    book = Muro.Prelude.for_emit(book)
+    assert :ok = Muro.Check.check_sig(book)
+    assert {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    funs
+  end
+
+  defp write_muro(src) do
+    dir = Path.join(System.tmp_dir!(), "muro_ir_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "erased_pi.muro")
+    File.write!(path, src)
+    path
+  end
+
   defp fun_body(funs, name) do
     Enum.find(funs, &(&1.name == name)).body
   end

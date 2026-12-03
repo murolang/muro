@@ -1,8 +1,8 @@
 <p align="center">
-  <a href="https://muro-lang.dev"><img src="assets/muro-logo.png" alt="Muro" width="180"></a>
+  <a href="https://muro-lang.dev"><img src="https://raw.githubusercontent.com/murolang/muro/main/assets/muro-logo.png" alt="Muro" width="180"></a>
 </p>
 
-<h1 align="center">Write the program and its proof in one file. Ship ordinary code.</h1>
+<h1 align="center">Formally verified code. Zero runtime overhead.</h1>
 
 <p align="center">
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.24.8. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.24.9. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.24.8
+mise use -g github:murolang/muro@0.24.9
 ```
 
 The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
@@ -159,7 +159,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.24.8
+mise use -g github:murolang/muro@0.24.9
 muro check path.muro
 ```
 
@@ -169,14 +169,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.24.8`. From a checkout: `mix archive.build && mix archive.install muro-0.24.8.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.24.9`. From a checkout: `mix archive.build && mix archive.install muro-0.24.9.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.24.8"}
+    {:muro, "~> 0.24.9"}
   ]
 end
 ```
