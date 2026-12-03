@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.25.2
+
+The checker looks up a definition, a data type, or a constructor in a
+map built once for the book, instead of scanning the book on every
+unfold. The first declaration in book order is the one that is found,
+as before. A closed byte fold of 32 octets or more is remembered for
+the rest of that check, under the exact fuel, unfold mode, fold, and
+slice that produced it, so a second lemma that reduces the same fold
+does not walk the slice again. An out-of-fuel result is stored under
+the fuel that ran out, and is never returned for another fuel. The
+table is dropped when the check returns, raises, or exits. Reduction,
+conversion, and fuel accounting are unchanged.
+
+On the muro-http 0.2.0 books (`mix muro.check --fuel 5000000`), the
+thirteen-book sequence goes from 152.1 s to 21.1 s. Two paired rounds
+of the heavier books: `http/request` 3.22 s to 1.53 s, `http/conn`
+7.45 s to 2.68 s, `http/step` 126.2 s to 6.93 s, `http2/hpack` 2.18 s
+to 2.28 s (unchanged within noise).
+
+### Tests
+
+- `test/muro_check_index_memo_test.exs`: `lookup_def`, `lookup_data`,
+  and `lookup_ctor` agree with a linear scan on shadowed names, a
+  changed book rebuilds the index, and a `repr` is not a term; a
+  memoized fold agrees with an unmemoized one at high and low fuel, in
+  both orders, and `:run` versus `:all` stay distinct; the memo table
+  is gone after a normal return and after a thrown exit.
+- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.2.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.2"}`.
+- Version 0.25.2.
+
 ## 0.25.1
 
 The family and meeting model checkers do the same search, and they return the same verdicts, state counts, transition counts, and counterexample traces. They spend less time hashing and walking large state tables.
