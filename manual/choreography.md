@@ -69,6 +69,22 @@ A pair that never interacts projects to `end`.
 
 The projection is a session in the existing vocabulary, so `--backend fsm` emits it as a session child with `init`, `send`, `recv`, `expected`, `done?`, and `check_trace`, and the C and JavaScript session images step it the same way. A `seen` of a talk is still `seen is not a state machine`. See [State machines](fsm.md#a-choreography).
 
+## Rust
+
+`--backend rust` also writes each role as one typed machine in `pub mod muro__choreographies`, beside `muro__sessions`. The projection of a pair is still the session `seen` names. This is the projection of a role onto all of its peers at once, in the written order: a message is a `send` of its sender and a `recv` of its receiver, a choice is a `choose` of its chooser and a `branch` of every other role, and a role that takes no part in a message skips it. Each resting position is its own type, a step consumes the state and returns the next one, and Rust rejects a step out of order, a state used twice, and a `match` that skips an arm. The names, the `PEER` and `LABEL` of a message, the arm methods of the chooser, and the `Refused` hand-back are in [Emit](emit.md#rust).
+
+```rust
+let s = TwoPhaseCommitCoordinator::start(); // Send1: prepare to alice
+let s = s.send();                           // Send2: prepare to bob
+let s = s.send().recv().recv();             // the two votes, then Choose1
+match s.choose(TwoPhaseCommitChoice1::Abort) {
+    TwoPhaseCommitCoordinatorChoose1Next::Abort(s) => { /* abort to alice, then bob */ }
+    TwoPhaseCommitCoordinatorChoose1Next::Commit(s) => { /* commit to alice, then bob */ }
+}
+```
+
+The module has no transport and does not check that roles agree. The host sends each message to the role the step names, and tells every other role the arm the chooser took. A step that the role does not take at this position does not compile. Every state is `Send`, `Sync`, and `'static`, and no state is `Clone`. The module has no `unsafe`.
+
 ## two-phase commit
 
 The coordinator asks alice and bob to prepare, collects a vote from each, and then chooses commit or abort. Both arms send one message to alice and one to bob.

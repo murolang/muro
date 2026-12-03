@@ -113,7 +113,8 @@ defmodule Muro.Emit.Rust.Session do
     "// session #{one_line(name)} is not emitted: #{one_line(why)}"
   end
 
-  defp one_line(s), do: s |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
+  @doc false
+  def one_line(s), do: s |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
 
   # ---------------------------------------------------------------------
   # Lowering. `Muro.IR.Session.machine/2` gives one state per action
@@ -164,7 +165,7 @@ defmodule Muro.Emit.Rust.Session do
       |> Enum.filter(&(&1.kind in [:send, :recv, :dsend, :drecv]))
       |> Enum.map(& &1.ty)
 
-    with {:ok, reg} <- reduce_ok(tys, reg, &walk_ty(&1, ctx, &2)),
+    with {:ok, reg} <- register_payloads(tys, ctx, reg),
          :ok <- check_cases(m, ctx) do
       {:ok, %{reg | vars: MapSet.union(reg.vars, vars)}}
     end
@@ -447,21 +448,38 @@ defmodule Muro.Emit.Rust.Session do
     if base =~ ~r/^[0-9]/, do: "N" <> base, else: base
   end
 
+  @doc false
+  # The names the module reserves before any payload type is claimed.
+  def reserved, do: @reserved
+
+  @doc false
+  # Register the payload types `tys` read: each data type and record once.
+  def register_payloads(tys, ctx, reg), do: reduce_ok(tys, reg, &walk_ty(&1, ctx, &2))
+
+  @doc false
+  # The payload half of `t`: the names of data types, records,
+  # constructors, and nat fields, their live parameters, and which data
+  # types reach which. Returns `{t, used}`.
+  def type_env(reg, ctx) do
+    {names, used} = type_names(reg, ctx)
+
+    t = %{
+      ctx: ctx,
+      names: names,
+      params: used_params(ctx, reg.data),
+      reach: reach(ctx, reg.data)
+    }
+
+    {t, used}
+  end
+
+  @doc false
+  # The check functions `check_expr/6` registered, in order.
+  def check_src(checks),
+    do: Enum.map_join(checks.order, "\n", fn {_, f} -> Map.fetch!(checks.src, f) end)
+
   defp names(machines, reg, ctx) do
-    used = @reserved
-
-    {data, used} =
-      Enum.map_reduce(reg.data, used, fn name, used ->
-        {rn, used} = Name.claim(camel(name), used)
-        {{name, rn}, used}
-      end)
-
-    {records, used} =
-      Enum.map_reduce(reg.records, used, fn {:rec, fields} = key, used ->
-        base = "Record" <> Enum.map_join(fields, "", fn {n, _} -> camel(to_string(n)) end)
-        {rn, used} = Name.claim(base, used)
-        {{key, rn}, used}
-      end)
+    {base, used} = type_names(reg, ctx)
 
     {sessions, _used} =
       Enum.map_reduce(machines, used, fn m, used ->
@@ -497,6 +515,25 @@ defmodule Muro.Emit.Rust.Session do
           }}, used}
       end)
 
+    Map.put(base, :sessions, Map.new(sessions))
+  end
+
+  defp type_names(reg, ctx) do
+    used = @reserved
+
+    {data, used} =
+      Enum.map_reduce(reg.data, used, fn name, used ->
+        {rn, used} = Name.claim(camel(name), used)
+        {{name, rn}, used}
+      end)
+
+    {records, used} =
+      Enum.map_reduce(reg.records, used, fn {:rec, fields} = key, used ->
+        base = "Record" <> Enum.map_join(fields, "", fn {n, _} -> camel(to_string(n)) end)
+        {rn, used} = Name.claim(base, used)
+        {{key, rn}, used}
+      end)
+
     variants =
       Map.new(reg.data, fn name ->
         decl = Map.fetch!(ctx.decls, name)
@@ -515,13 +552,12 @@ defmodule Muro.Emit.Rust.Session do
       |> Enum.sort()
       |> Map.new(fn v -> {v, Rust.source_id(v)} end)
 
-    %{
-      data: Map.new(data),
-      records: Map.new(records),
-      sessions: Map.new(sessions),
-      variants: variants,
-      fields: fields
-    }
+    {%{
+       data: Map.new(data),
+       records: Map.new(records),
+       variants: variants,
+       fields: fields
+     }, used}
   end
 
   defp branches?(%{kind: k}) when k in [:isend, :irecv, :choose, :branch], do: true
@@ -624,14 +660,15 @@ defmodule Muro.Emit.Rust.Session do
   end
 
   # The Rust type of a closed payload type.
-  defp rty(:nat, _t), do: "u64"
-  defp rty({:bnat, _}, _t), do: "u64"
-  defp rty(:bit, _t), do: "Bit"
-  defp rty(:unit, _t), do: "()"
-  defp rty({:pair, a, b}, t), do: "(#{rty(a, t)}, #{rty(b, t)})"
-  defp rty({:vec, e, _}, t), do: "::std::vec::Vec<#{rty(e, t)}>"
-  defp rty({:rec, _} = ty, t), do: Map.fetch!(t.names.records, rec_key(ty))
-  defp rty({:dat, name, args}, t), do: dat_ty(name, Enum.map(args, &rty(&1, t)), t)
+  @doc false
+  def rty(:nat, _t), do: "u64"
+  def rty({:bnat, _}, _t), do: "u64"
+  def rty(:bit, _t), do: "Bit"
+  def rty(:unit, _t), do: "()"
+  def rty({:pair, a, b}, t), do: "(#{rty(a, t)}, #{rty(b, t)})"
+  def rty({:vec, e, _}, t), do: "::std::vec::Vec<#{rty(e, t)}>"
+  def rty({:rec, _} = ty, t), do: Map.fetch!(t.names.records, rec_key(ty))
+  def rty({:dat, name, args}, t), do: dat_ty(name, Enum.map(args, &rty(&1, t)), t)
 
   defp dat_ty(name, args, t) do
     live = Map.fetch!(t.params, name)
@@ -711,7 +748,8 @@ defmodule Muro.Emit.Rust.Session do
 
   # `v` is an expression of type `&T`. `envref` is an expression of type
   # `&Env`. Returns `{expr | nil, checks}`; nil is "always".
-  defp check_expr(ty, v, envref, t, checks, depth) do
+  @doc false
+  def check_expr(ty, v, envref, t, checks, depth) do
     if needs_check?(ty, t) do
       check_expr1(ty, v, envref, t, checks, depth)
     else
@@ -836,7 +874,7 @@ defmodule Muro.Emit.Rust.Session do
     {sessions, checks} =
       Enum.map_reduce(machines, checks0, fn m, checks -> session_src(m, t, checks) end)
 
-    check_src = Enum.map_join(checks.order, "\n", fn {_, f} -> Map.fetch!(checks.src, f) end)
+    check_src = check_src(checks)
 
     parts =
       [
@@ -864,7 +902,8 @@ defmodule Muro.Emit.Rust.Session do
     |> String.trim_trailing()
   end
 
-  defp indent(text) do
+  @doc false
+  def indent(text) do
     text
     |> String.split("\n")
     |> Enum.map_join("\n", fn
@@ -874,7 +913,8 @@ defmodule Muro.Emit.Rust.Session do
     |> Kernel.<>("\n")
   end
 
-  defp runtime do
+  @doc false
+  def runtime do
     ~S"""
     /// A bit payload: `b0` or `b1`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -949,7 +989,8 @@ defmodule Muro.Emit.Rust.Session do
     """
   end
 
-  defp env_src(names) do
+  @doc false
+  def env_src(names) do
     fields =
       names.fields
       |> Enum.sort_by(fn {src, _} -> src end)
@@ -965,7 +1006,8 @@ defmodule Muro.Emit.Rust.Session do
     """
   end
 
-  defp data_src(reg, t) do
+  @doc false
+  def data_src(reg, t) do
     Enum.map_join(reg.data, "\n", fn name ->
       decl = Map.fetch!(t.ctx.decls, name)
       tyname = Map.fetch!(t.names.data, name)
@@ -994,7 +1036,8 @@ defmodule Muro.Emit.Rust.Session do
     end)
   end
 
-  defp record_src(reg, t) do
+  @doc false
+  def record_src(reg, t) do
     Enum.map_join(reg.records, "\n", fn {:rec, fields} = key ->
       tyname = Map.fetch!(t.names.records, key)
 
@@ -1147,7 +1190,8 @@ defmodule Muro.Emit.Rust.Session do
   # A `let env` no later line reads is dropped. Reading stops at a line
   # that rebinds `env` at the same depth without reading it, or at the end
   # of the enclosing block.
-  defp prune_env(lines) do
+  @doc false
+  def prune_env(lines) do
     kept =
       lines
       |> Enum.with_index()
@@ -1179,11 +1223,13 @@ defmodule Muro.Emit.Rust.Session do
     end)
   end
 
-  defp wrap(expr, true), do: "Ok(#{expr})"
-  defp wrap(expr, false), do: expr
+  @doc false
+  def wrap(expr, true), do: "Ok(#{expr})"
+  def wrap(expr, false), do: expr
 
-  defp ret_ty(ty, true), do: "::core::result::Result<#{ty}, Refused<Self>>"
-  defp ret_ty(ty, false), do: ty
+  @doc false
+  def ret_ty(ty, true), do: "::core::result::Result<#{ty}, Refused<Self>>"
+  def ret_ty(ty, false), do: ty
 
   defp state_src(st, t, checks) do
     ty = Map.fetch!(t.s.states, st.id)
@@ -1223,7 +1269,8 @@ defmodule Muro.Emit.Rust.Session do
     {if(next == "", do: src, else: src <> "\n" <> next), checks}
   end
 
-  defp lines_src(lines, ind),
+  @doc false
+  def lines_src(lines, ind),
     do: Enum.map_join(lines, "", &(String.duplicate("    ", ind) <> &1 <> "\n"))
 
   defp payload_methods(st, t, checks) do

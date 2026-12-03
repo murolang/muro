@@ -30,7 +30,20 @@ defmodule Muro.IR.Session.Check do
   back-edge does not leak a later binder. Every state is reachable from
   the entry.
 
-  Both return `:ok` or `{:error, messages}`.
+  A state of a choreography participant also carries `peer` and
+  `labels`. A plain state has neither. A `send` or `recv` names its peer
+  role and one message label. A `choose` has peer `:all` and a `branch`
+  names the chooser. Both have two labels or more, and a split with more
+  than two continues on its right to a split of the same kind and peer
+  that offers the remaining labels. No other kind has a peer.
+
+  `check_choreography/1` checks the participants of a choreography:
+  distinct string roles, one participant per role in that order, a
+  choice with two or more distinct labels, and each participant's
+  protocol, where every node may be wrapped in
+  `{:peer, %{peer: peer, labels: labels}, node}`.
+
+  All three return `:ok` or `{:error, messages}`.
   """
 
   alias Muro.IR.Session
@@ -118,6 +131,13 @@ defmodule Muro.IR.Session.Check do
 
   defp proto({:end, step}, _recs, where, _ctx), do: step_errors(step, where)
 
+  defp proto({:peer, meta, node}, recs, where, ctx) when is_map(meta) do
+    kind = if is_tuple(node) and tuple_size(node) >= 1, do: elem(node, 0)
+
+    meta_errors(kind, Map.get(meta, :peer), Map.get(meta, :labels), where) ++
+      proto(node, recs, where, ctx)
+  end
+
   defp proto({tag, step, _ty, cont}, recs, where, ctx) when tag in [:send, :recv],
     do: step_errors(step, where) ++ proto(cont, recs, where, ctx)
 
@@ -172,6 +192,89 @@ defmodule Muro.IR.Session.Check do
 
   defp binder_errors(nil, tag, where), do: ["#{where}: #{tag} has no binder"]
   defp binder_errors(_name, _tag, _where), do: []
+
+  @doc "Check the participants of one choreography (`Muro.IR.Session.choreography/3`)."
+  def check_choreography(%{name: name, roles: roles, participants: parts, choices: choices})
+      when is_list(roles) and is_list(parts) and is_list(choices) do
+    where = "choreography #{inspect(name)}"
+
+    roles_errs =
+      if Enum.all?(roles, &is_binary/1),
+        do: dups(roles, "#{where}: duplicate role"),
+        else: ["#{where}: a role is not a string"]
+
+    names = Enum.map(parts, &(is_map(&1) && Map.get(&1, :name)))
+
+    part_errs =
+      if names == roles,
+        do: [],
+        else: ["#{where}: participants are not the roles in order"]
+
+    choice_errs =
+      Enum.flat_map(choices, fn
+        %{step: step, chooser: p, labels: labels} when is_list(labels) ->
+          cw = "#{where}: choice #{inspect(step)}"
+
+          step_errors(step, cw) ++
+            if(p in roles, do: [], else: ["#{cw}: chooser is not a role"]) ++
+            if(length(labels) >= 2 and Enum.all?(labels, &is_binary/1),
+              do: dups(labels, "#{cw}: duplicate label"),
+              else: ["#{cw}: needs two string labels or more"]
+            )
+
+        other ->
+          ["#{where}: ill-formed choice #{inspect(other, limit: 4)}"]
+      end)
+
+    proto_errs =
+      Enum.flat_map(parts, fn
+        %{name: role, params: [], proto: proto} ->
+          proto(proto, [], "#{where} participant #{inspect(role)}", %{arity: %{}})
+
+        other ->
+          ["#{where}: ill-formed participant #{inspect(other, limit: 4)}"]
+      end)
+
+    result(roles_errs ++ part_errs ++ choice_errs ++ proto_errs)
+  end
+
+  def check_choreography(_other), do: {:error, ["not a choreography"]}
+
+  # A peer and labels on one node: a message names a role and one label,
+  # a choice offers two or more.
+  defp meta_errors(kind, peer, labels, where) do
+    shape =
+      cond do
+        not (is_list(labels) and labels != [] and Enum.all?(labels, &is_binary/1)) ->
+          ["#{where}: labels are not a list of strings"]
+
+        kind in [:send, :recv] and length(labels) != 1 ->
+          ["#{where}: a message has one label"]
+
+        kind in [:choose, :branch] and length(labels) < 2 ->
+          ["#{where}: a choice has two labels or more"]
+
+        true ->
+          []
+      end
+
+    peer_errs =
+      case {kind, peer} do
+        {k, p} when k in [:send, :recv, :branch] and is_binary(p) ->
+          []
+
+        {:choose, :all} ->
+          []
+
+        {k, _} when k in [:send, :recv, :choose, :branch] ->
+          ["#{where}: #{k} has peer #{inspect(peer)}"]
+
+        {k, _} ->
+          ["#{where}: #{inspect(k)} takes no peer"]
+      end
+
+    shape ++ peer_errs
+  end
 
   @doc "Check one lowered machine."
   def check_machine(%Machine{} = m) do
@@ -258,7 +361,8 @@ defmodule Muro.IR.Session.Check do
 
     if kind in Session.kinds() do
       shape_errors(st, kind, where) ++
-        bound_errors(st, kind, where) ++ trans_errors(st, kind, ctx)
+        bound_errors(st, kind, where) ++
+        trans_errors(st, kind, ctx) ++ peer_state_errors(st, kind, where, ctx)
     else
       ["#{where}: kind #{inspect(kind)} is not an action"]
     end
@@ -290,6 +394,42 @@ defmodule Muro.IR.Session.Check do
     step = if is_binary(Map.get(st, :step)), do: [], else: ["#{where}: step is not a string"]
     dir ++ binder ++ ty ++ step
   end
+
+  defp peer_state_errors(st, kind, where, ctx) do
+    case {Map.get(st, :peer), Map.get(st, :labels)} do
+      {nil, nil} ->
+        []
+
+      {peer, labels} ->
+        case meta_errors(kind, peer, labels, where) do
+          [] -> nested_errors(st, kind, peer, labels, where, ctx)
+          errs -> errs
+        end
+    end
+  end
+
+  # A choice of more than two arms: the right side is the split that
+  # offers the rest.
+  defp nested_errors(st, kind, peer, [_ | rest], where, ctx)
+       when kind in [:choose, :branch] and length(rest) >= 2 do
+    case Map.get(st, :right) do
+      {:at, id, []} ->
+        case Map.get(ctx.by_id, id) do
+          %{kind: ^kind} = inner ->
+            if Map.get(inner, :peer) == peer and Map.get(inner, :labels) == rest,
+              do: [],
+              else: ["#{where}: the nested choice does not offer #{Enum.join(rest, ", ")}"]
+
+          _ ->
+            ["#{where}: the right side of a choice of #{length(rest) + 1} is not a #{kind}"]
+        end
+
+      _ ->
+        ["#{where}: the right side of a choice of #{length(rest) + 1} is not a #{kind}"]
+    end
+  end
+
+  defp nested_errors(_st, _kind, _peer, _labels, _where, _ctx), do: []
 
   defp bound_errors(st, kind, where) do
     case {kind in [:esend, :erecv], Map.get(st, :bound)} do
