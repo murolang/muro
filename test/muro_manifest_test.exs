@@ -29,7 +29,8 @@ defmodule Muro.ManifestTest do
                kind: :elixir,
                impl: nil,
                imports: false,
-               c_prefix: nil
+               c_prefix: nil,
+               runtime: nil
              }
            ]
   end
@@ -204,7 +205,8 @@ defmodule Muro.ManifestTest do
                kind: :elixir,
                impl: nil,
                imports: false,
-               c_prefix: nil
+               c_prefix: nil,
+               runtime: nil
              },
              %{
                book: "priv/muro/round.muro",
@@ -213,7 +215,8 @@ defmodule Muro.ManifestTest do
                kind: :exunit,
                impl: MyApp.Rounding,
                imports: false,
-               c_prefix: nil
+               c_prefix: nil,
+               runtime: nil
              }
            ]
   end
@@ -334,7 +337,8 @@ defmodule Muro.ManifestTest do
                kind: :c,
                impl: nil,
                imports: false,
-               c_prefix: "admit_"
+               c_prefix: "admit_",
+               runtime: nil
              }
            ]
   end
@@ -362,7 +366,8 @@ defmodule Muro.ManifestTest do
                kind: :exunit,
                impl: nil,
                imports: true,
-               c_prefix: nil
+               c_prefix: nil,
+               runtime: nil
              }
            ]
   end
@@ -508,7 +513,8 @@ defmodule Muro.ManifestTest do
                kind: :fsm,
                impl: nil,
                imports: false,
-               c_prefix: nil
+               c_prefix: nil,
+               runtime: nil
              }
            ]
 

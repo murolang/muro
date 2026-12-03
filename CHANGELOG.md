@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.11
+## 0.25.1
 
 The family and meeting model checkers do the same search, and they return the same verdicts, state counts, transition counts, and counterexample traces. They spend less time hashing and walking large state tables.
 
@@ -19,9 +19,33 @@ On `examples/keyed-slots.muro` (171,649 states, 729,184 transitions), best of fi
 
 ### Package
 
-- `muro_visor` depends on `{:muro, "~> 0.24.11"}`.
-- Version 0.24.11.
+- `muro_visor` depends on `{:muro, "~> 0.25.1"}`.
+- Version 0.25.1.
 
+## 0.25.0
+
+**Breaking:** In `--backend rust`, a data type whose constructors are all nullary is a plain `Copy` enum. It was previously an `Arc` wrapper. Pattern matches, `Clone` calls, and type layouts in existing emitted Rust need to be regenerated. The Elixir, C, Zig, JavaScript, Go, and other backends are unchanged.
+
+A binder the run reads at most once on every path is moved rather than cloned, so a unique `Arc` stays unique. `muro__bytes_cat` grows that accumulator in place when the buffer is uniquely held at offset 0, otherwise it copies. Huffman decode scales linearly with the input.
+
+`--backend rust --runtime-module PATH` writes the book as `use PATH::*;` in place of its own copy of the runtime. Books written with the same PATH share `muro__slice`, `muro__Nat`, `muro__Erased`, `muro__Pair`, `muro__Stream`, and `muro__str`. `--emit-runtime` also writes that module beside the book, named after the last segment of PATH. Without `--runtime-module`, the file is self-contained. `muro emit` and `mix muro.emit` take `--fuel N`, the same fuel the checker uses. A manifest `kind: :rust` entry may set `runtime:`, and `kind: :rust_runtime` / `backend = "rust-runtime"` writes the shared module.
+
+### Tests
+
+- `test/muro_emit_rust_shared_runtime_test.exs`: a nullary enum is `Copy`; `muro__bytes_cat` does not mutate a shared slice; books emitted with one runtime module share `muro__slice`.
+- `test/muro_emit_rust_test.exs`, `test/muro_std_ord_test.exs`, and `test/fixtures/native-main`: the Rust image of a moved binder and of a nullary enum.
+- `test/fixtures/emit-examples.digest`: the Rust image of the examples, and the Go image header carries 0.25.0.
+
+### Manual
+
+- Emit: nullary data in `--backend rust` is a `Copy` enum, `muro__bytes_cat` may grow in place, and `--runtime-module`, `--emit-runtime`, and `--fuel` are documented. The shared runtime buffer includes `Grown(Arc<Vec<u8>>)`.
+- Committed modules and the executable: `kind: :rust_runtime` / `backend = "rust-runtime"`, and `runtime:` on `kind: :rust`. The shared runtime module's types, helpers, and fields are `pub`, so a path such as `other_crate::muro_rt` is visible across crates.
+- For agents: the emit skill and the agent index name `--fuel`, `--runtime-module`, and `--emit-runtime`, and the committed-modules kinds include `:rust_runtime` and `runtime:` on `:rust`. `AGENTS.md` names those flags, `runtime:` / `emit_runtime:` / `fuel:` on `Muro.emit_rust/2`, Copy nullary enums, and `:rust_runtime`. Emit documents binder-move of a single-use `Bytes` binding and that shared-runtime items are `pub`. The last segment of a runtime path is not `crate`, `self`, `super`, or `Self`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.0"}`.
+- Version 0.25.0.
 
 ## 0.24.10
 

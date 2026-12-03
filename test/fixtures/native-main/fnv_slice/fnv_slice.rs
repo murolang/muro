@@ -272,10 +272,14 @@ pub struct muro__Stream {
     muro__field_step: ::std::sync::Arc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair + ::std::marker::Send + ::std::marker::Sync>,
 }
 
+// `Grown` is the buffer `muro__bytes_cat` writes. A view that holds the only
+// share of it, from its start, grows it in place. Every other view
+// copies, so a buffer another view reads is never written.
 #[derive(::std::clone::Clone)]
 enum muro__bytes_buf {
     Static(&'static [u8]),
     Shared(::std::sync::Arc<[u8]>),
+    Grown(::std::sync::Arc<::std::vec::Vec<u8>>),
 }
 
 #[derive(::std::clone::Clone)]
@@ -286,6 +290,7 @@ impl muro__slice {
         let all: &[u8] = match &self.buf {
             muro__bytes_buf::Static(b) => b,
             muro__bytes_buf::Shared(b) => b,
+            muro__bytes_buf::Grown(b) => b.as_slice(),
         };
         &all[self.off..self.off + self.n]
     }
@@ -354,10 +359,28 @@ fn muro__bytes_cat(a: muro__slice, b: muro__slice) -> muro__slice {
         ::std::option::Option::None => ::std::process::abort(),
     };
     if n == 0 { return muro__slice_empty(); }
+    if b.n == 0 { return a; }
+    let muro__slice { buf, off, n: an } = a;
+    if let muro__bytes_buf::Grown(mut g) = buf {
+        if off == 0 {
+            // `b` cannot view this buffer here: it would hold a share.
+            if let ::std::option::Option::Some(v) = ::std::sync::Arc::get_mut(&mut g) {
+                v.truncate(an);
+                v.extend_from_slice(b.as_bytes());
+                return muro__slice { buf: muro__bytes_buf::Grown(g), off: 0, n: n };
+            }
+        }
+        return muro__bytes_fresh(&g[off..off + an], b.as_bytes(), n);
+    }
+    let a = muro__slice { buf: buf, off: off, n: an };
+    muro__bytes_fresh(a.as_bytes(), b.as_bytes(), n)
+}
+
+fn muro__bytes_fresh(a: &[u8], b: &[u8], n: usize) -> muro__slice {
     let mut v = ::std::vec::Vec::<u8>::with_capacity(n);
-    v.extend_from_slice(a.as_bytes());
-    v.extend_from_slice(b.as_bytes());
-    muro__slice_shared(::std::sync::Arc::from(v))
+    v.extend_from_slice(a);
+    v.extend_from_slice(b);
+    muro__slice { buf: muro__bytes_buf::Grown(::std::sync::Arc::new(v)), off: 0, n: n }
 }
 
 fn muro__slice_get(s: muro__slice, i: u64) -> ::std::option::Option<u8> {
@@ -403,12 +426,12 @@ pub fn prime() -> u32 {
 }
 
 pub fn mix(h: u32, b: u8) -> u32 {
-    (h.clone() ^ ((b.clone() as u64) as u32)).wrapping_mul(prime())
+    (h ^ ((b as u64) as u32)).wrapping_mul(prime())
 }
 
 pub fn hash(s: muro__slice) -> u32 {
     let mut muro__s = offset();
-    let mut muro__s_1 = s.clone();
+    let mut muro__s_1 = s;
     while let ::std::option::Option::Some(muro__s_2) = muro__slice_pop(&mut muro__s_1) {
         let muro__s_3 = muro__s_1.clone();
         muro__s = muro__step_0(muro__s_2, muro__s_3, muro__s);
@@ -417,7 +440,7 @@ pub fn hash(s: muro__slice) -> u32 {
 }
 
 fn muro__step_0(b: u8, rest: muro__slice, h: u32) -> u32 {
-    mix(h.clone(), b.clone())
+    mix(h, b)
 }
 
 pub fn hashEmpty() -> u32 {

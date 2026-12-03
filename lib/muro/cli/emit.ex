@@ -65,6 +65,29 @@ defmodule Muro.CLI.Emit do
           "With --backend c, prepend TEXT to every run the host calls and to that book's session entry points. TEXT is a C identifier, and it includes the separator, as in admit_. Other backends refuse the flag. Absent, the C names are unchanged."
       },
       %{
+        name: :fuel,
+        type: :integer,
+        value: "N",
+        default: "the checker default",
+        doc:
+          "How far the checker reduces, for each definition, before the book is emitted. N is a positive integer. A book that runs out of fuel is refused. Raise N and emit again. Every backend accepts it."
+      },
+      %{
+        name: :runtime_module,
+        type: :string,
+        value: "PATH",
+        default: "none",
+        doc:
+          "With --backend rust, a Rust path such as crate::muro_rt. The book is written as use PATH::*; and does not carry its own copy of the runtime, so books emitted with the same PATH share muro__slice, muro__Nat, and the other runtime types, and a value passes between them without a copy. Each segment is an identifier, r# plus an identifier, or a path keyword, and the last segment is not crate, self, super, or Self. Other backends refuse the flag. Absent, the file is self-contained."
+      },
+      %{
+        name: :emit_runtime,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend rust and --runtime-module, also write the runtime module beside the book, named after the last segment of PATH (crate::muro_rt is muro_rt.rs). The types, helpers, and fields are pub, so PATH may name a module in another crate. It is an error without --runtime-module."
+      },
+      %{
         name: :package,
         type: :string,
         value: "NAME",
@@ -85,7 +108,8 @@ defmodule Muro.CLI.Emit do
         "USAGE",
         Muro.CLI.Text.pre([
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
-          "    [--prefix TEXT] [--impl MODULE] [--package NAME]"
+          "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N]",
+          "    [--runtime-module PATH] [--emit-runtime]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -101,6 +125,9 @@ defmodule Muro.CLI.Emit do
           [
             {"muro emit book.muro", "Print the Elixir module."},
             {"muro emit book.muro --backend rust", "Write book.rs beside the book."},
+            {"muro emit book.muro --backend rust --fuel 5000000", "Raise the checker's fuel."},
+            {"muro emit book.muro --backend rust --runtime-module crate::rt",
+             "Write book.rs as use crate::rt::*; add --emit-runtime to write rt.rs."},
             {"muro emit book.muro --backend zig", "Write book.zig beside the book."},
             {"muro emit book.muro --backend js", "Write book.mjs, book.d.ts, and book.d.mts."},
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
@@ -148,15 +175,37 @@ defmodule Muro.CLI.Emit do
         prefix = Keyword.get(parsed, :prefix)
         impl = Keyword.get(parsed, :impl)
         package = Keyword.get(parsed, :package)
+        runtime = Keyword.get(parsed, :runtime_module)
+        emit_runtime? = Keyword.get(parsed, :emit_runtime, false)
+        fuel = Keyword.get(parsed, :fuel)
 
-        case paths do
-          [path] -> emit(path, backend, node, imports?, nif, prefix, impl, package)
-          _other -> {:raise, "", "expected one path"}
+        cond do
+          fuel != nil and fuel <= 0 ->
+            {:raise, "", "--fuel must be a positive integer"}
+
+          (runtime != nil or emit_runtime?) and backend != "rust" ->
+            {:raise, "", "--runtime-module and --emit-runtime are only valid with --backend rust"}
+
+          emit_runtime? and runtime in [nil, ""] ->
+            {:raise, "", "--emit-runtime needs --runtime-module"}
+
+          runtime != nil and not Muro.Emit.Rust.runtime_path?(runtime) ->
+            {:raise, "", Muro.Emit.Rust.runtime_path_msg(runtime)}
+
+          true ->
+            fo =
+              if(fuel, do: [fuel: fuel], else: []) ++
+                if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: [])
+
+            case paths do
+              [path] -> emit(path, backend, node, imports?, nif, prefix, impl, package, fo)
+              _other -> {:raise, "", "expected one path"}
+            end
         end
     end
   end
 
-  defp emit(path, backend, node, imports?, nif, prefix, impl, package) do
+  defp emit(path, backend, node, imports?, nif, prefix, impl, package, fo) do
     cond do
       backend == "beam" ->
         {:raise, "",
@@ -177,35 +226,35 @@ defmodule Muro.CLI.Emit do
         {:raise, "", "--package is only valid with --backend go"}
 
       backend == "exunit" and is_nil(node) ->
-        emit_exunit(path, imports?)
+        emit_exunit(path, imports?, fo)
 
       backend == "pytest" and is_nil(node) ->
-        emit_pytest(path, imports?, impl)
+        emit_pytest(path, imports?, impl, fo)
 
       backend == "rust-test" and is_nil(node) ->
-        emit_rust_test(path, imports?, impl)
+        emit_rust_test(path, imports?, impl, fo)
 
       backend == "csharp-test" and is_nil(node) ->
-        emit_csharp_test(path, imports?, impl)
+        emit_csharp_test(path, imports?, impl, fo)
 
       backend == "c" and is_nil(node) ->
-        emit_c(path, nif, prefix)
+        emit_c(path, nif, prefix, fo)
 
       backend == "go" and is_nil(node) ->
-        emit_go(path, package)
+        emit_go(path, package, fo)
 
       true ->
-        dispatch(path, backend, node, nif)
+        dispatch(path, backend, node, nif, fo)
     end
   end
 
-  defp emit_go(path, package) do
-    opts = if package in [nil, ""], do: [], else: [package: package]
+  defp emit_go(path, package, fo) do
+    opts = if package in [nil, ""], do: fo, else: [package: package] ++ fo
     files(Muro.emit_go(path, opts))
   end
 
-  defp emit_exunit(path, imports?) do
-    opts = if imports?, do: [imports: true], else: []
+  defp emit_exunit(path, imports?, fo) do
+    opts = fo ++ if(imports?, do: [imports: true], else: [])
 
     case Muro.emit_exunit(path, Muro.Emit.exunit_module(path), opts) do
       {:ok, %{source: src, skips: skips, tests: n}} ->
@@ -221,13 +270,13 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp emit_pytest(path, imports?, impl) do
+  defp emit_pytest(path, imports?, impl, fo) do
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.Pytest.module_name?(impl) ->
         {:raise, "", "--impl must be a Python module name, got: #{inspect(impl)}"}
 
       true ->
-        opts = if imports?, do: [imports: true], else: []
+        opts = fo ++ if(imports?, do: [imports: true], else: [])
         opts = if is_binary(impl) and impl != "", do: Keyword.put(opts, :impl, impl), else: opts
 
         case Muro.emit_pytest(path, opts) do
@@ -245,13 +294,13 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp emit_rust_test(path, imports?, impl) do
+  defp emit_rust_test(path, imports?, impl, fo) do
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.RustTest.module_path?(impl) ->
         {:raise, "", "--impl must be a Rust path, got: #{inspect(impl)}"}
 
       true ->
-        opts = if imports?, do: [imports: true], else: []
+        opts = fo ++ if(imports?, do: [imports: true], else: [])
         opts = if is_binary(impl) and impl != "", do: Keyword.put(opts, :impl, impl), else: opts
 
         case Muro.emit_rust_test(path, opts) do
@@ -269,13 +318,13 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp emit_csharp_test(path, imports?, impl) do
+  defp emit_csharp_test(path, imports?, impl, fo) do
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.CSharpTest.type_name?(impl) ->
         {:raise, "", "--impl must be a C# type name, got: #{inspect(impl)}"}
 
       true ->
-        opts = if imports?, do: [imports: true], else: []
+        opts = fo ++ if(imports?, do: [imports: true], else: [])
         opts = if is_binary(impl) and impl != "", do: Keyword.put(opts, :impl, impl), else: opts
 
         case Muro.emit_csharp_test(path, opts) do
@@ -293,10 +342,10 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp dispatch(path, "elixir", node, _nif) when is_binary(node) do
+  defp dispatch(path, "elixir", node, _nif, fo) when is_binary(node) do
     case node_atom(node) do
       {:ok, atom} ->
-        case Muro.emit_node(path, atom) do
+        case Muro.emit_node(path, atom, fo) do
           {:ok, files} -> {:ok, Muro.CLI.join_lines(files), ""}
           {:error, message} -> {:raise, "", message}
         end
@@ -306,42 +355,42 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp dispatch(_path, _backend, node, _nif) when not is_nil(node) do
+  defp dispatch(_path, _backend, node, _nif, _fo) when not is_nil(node) do
     {:raise, "", "--node writes the placement calls"}
   end
 
-  defp dispatch(path, "elixir", nil, _nif) do
-    case Muro.emit_file(path, Muro.Emit.elixir_module(path)) do
+  defp dispatch(path, "elixir", nil, _nif, fo) do
+    case Muro.emit_file(path, Muro.Emit.elixir_module(path), fo) do
       {:ok, src} -> {:ok, src <> "\n", ""}
       {:error, message} -> {:raise, "", message}
     end
   end
 
-  defp dispatch(path, "rust", nil, _nif) do
-    files(Muro.emit_rust(path))
+  defp dispatch(path, "rust", nil, _nif, fo) do
+    files(Muro.emit_rust(path, fo))
   end
 
-  defp dispatch(path, "zig", nil, _nif) do
-    files(Muro.emit_zig(path))
+  defp dispatch(path, "zig", nil, _nif, fo) do
+    files(Muro.emit_zig(path, fo))
   end
 
-  defp dispatch(path, "js", nil, _nif) do
-    files(Muro.emit_js(path))
+  defp dispatch(path, "js", nil, _nif, fo) do
+    files(Muro.emit_js(path, fo))
   end
 
-  defp dispatch(path, "asm", nil, _nif) do
-    files(Muro.emit_asm(path))
+  defp dispatch(path, "asm", nil, _nif, fo) do
+    files(Muro.emit_asm(path, fo))
   end
 
-  defp dispatch(path, "otp", nil, _nif) do
-    files(Muro.emit_otp(path))
+  defp dispatch(path, "otp", nil, _nif, fo) do
+    files(Muro.emit_otp(path, fo))
   end
 
   # The image is written only when exactly one exported run erases.
   # Exit 0 prints that path. A refusal writes nothing and leaves a file
   # already beside the book byte for byte, so stdout stays empty.
-  defp dispatch(path, "mbi", nil, _nif) do
-    case Muro.emit_mbi(path) do
+  defp dispatch(path, "mbi", nil, _nif, fo) do
+    case Muro.emit_mbi(path, fo) do
       {:ok, paths} ->
         {:ok, Muro.CLI.join_lines(paths), ""}
 
@@ -350,33 +399,33 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp dispatch(path, "fsm", nil, _nif) do
-    case Muro.emit_fsm(path, Muro.Emit.fsm_module(path)) do
+  defp dispatch(path, "fsm", nil, _nif, fo) do
+    case Muro.emit_fsm(path, Muro.Emit.fsm_module(path), fo) do
       {:ok, src} -> {:ok, src <> "\n", ""}
       {:error, message} -> {:raise, "", message}
     end
   end
 
-  defp dispatch(path, "family-json", nil, _nif) do
-    case Muro.emit_family_json(path) do
+  defp dispatch(path, "family-json", nil, _nif, fo) do
+    case Muro.emit_family_json(path, fo) do
       {:ok, src} -> {:ok, src, ""}
       {:error, message} -> {:raise, "", message}
     end
   end
 
-  defp dispatch(path, "mermaid", nil, _nif) do
-    case Muro.emit_mermaid(path) do
+  defp dispatch(path, "mermaid", nil, _nif, fo) do
+    case Muro.emit_mermaid(path, fo) do
       {:ok, src} -> {:ok, src, ""}
       {:error, message} -> {:raise, "", message}
     end
   end
 
-  defp dispatch(_path, other, nil, _nif) do
+  defp dispatch(_path, other, nil, _nif, _fo) do
     {:raise, "", "unknown backend: #{other}"}
   end
 
-  defp emit_c(path, nif, prefix) do
-    opts = [nif: nif?(nif)]
+  defp emit_c(path, nif, prefix, fo) do
+    opts = [nif: nif?(nif)] ++ fo
     opts = if prefix in [nil, ""], do: opts, else: Keyword.put(opts, :c_prefix, prefix)
 
     case Muro.emit_c(path, opts) do

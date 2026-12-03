@@ -750,7 +750,7 @@ defmodule Muro.EmitRustTestSuiteTest do
                     let diff = deep::baaaaaaaaaaaaaaaaaaaaaa();
                     let mut s = deep::stop();
                     let mut n = 0u64;
-                    while n < 24 {
+                    while n < 28 {
                         let mark = if n == 0 && last_diff { diff.clone() } else { same.clone() };
                         s = deep::link(mark, s);
                         n += 1;
@@ -820,8 +820,8 @@ defmodule Muro.EmitRustTestSuiteTest do
         assert!(amsg.contains("mutual cap"), "{amsg}");
         assert!(amsg.contains("A(16385:"), "{amsg}");
         assert!(amsg.contains("A(16383:"), "{amsg}");
-        assert!(t0.starts_with("Spine(25:"), "{t0}");
-        assert!(t1.starts_with("Spine(25:"), "{t1}");
+        assert!(t0.starts_with("Spine(29:"), "{t0}");
+        assert!(t1.starts_with("Spine(29:"), "{t1}");
         let body0 = t0.split_once(": ").unwrap().1.strip_suffix(')').unwrap();
         let body1 = t1.split_once(": ").unwrap().1.strip_suffix(')').unwrap();
         assert!(body0.ends_with("..."), "{body0}");
@@ -1061,7 +1061,7 @@ defmodule Muro.EmitRustTestSuiteTest do
       Path.join(dir, "rounding.rs"),
       String.replace(
         impl,
-        "pub fn round(n: muro__Nat) -> muro__Nat {\n    n.clone()\n}",
+        "pub fn round(n: muro__Nat) -> muro__Nat {\n    n\n}",
         "pub fn round(n: muro__Nat) -> muro__Nat {\n    muro__from_u64(0)\n}",
         global: false
       )
