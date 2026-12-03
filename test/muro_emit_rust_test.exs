@@ -726,8 +726,8 @@ defmodule Muro.EmitRustTest do
     assert source =~ "pub struct Box("
     assert source =~ "fn mk(muro__a_0: muro__Nat) -> Box"
     assert source =~ "pub fn wrap(Box_2: muro__Nat) -> muro__Nat"
-    assert source =~ "let Box_0 = n.clone();"
-    assert source =~ "muro__node_Box::mk(Box_0) => Box_0.clone()"
+    assert source =~ "let Box_0 = n;"
+    assert source =~ "muro__node_Box::mk(Box_0) => Box_0"
     refute source =~ "pub fn wrap(Box:"
 
     out =
@@ -773,8 +773,8 @@ defmodule Muro.EmitRustTest do
 
     source = File.read!(emit_rust!(dir, "prim"))
     assert source =~ "pub struct u64_k("
-    assert source =~ "pub struct Clone_k("
-    assert source =~ "pub struct Fn_k("
+    assert source =~ "pub enum Clone_k {"
+    assert source =~ "pub enum Fn_k {"
     assert source =~ "::std::primitive::u64"
     assert source =~ "dyn ::std::ops::Fn("
     assert source =~ "#[derive(::std::clone::Clone)]"

@@ -477,10 +477,9 @@ defmodule Muro.WordMatchTest do
         assert_eq!(quiet(|| nested2(None)), 0);
         let before = HITS.load(Ordering::SeqCst);
         let flag = kept();
-        assert!(HITS.load(Ordering::SeqCst) > before);
-        let mid = HITS.load(Ordering::SeqCst);
+        assert_eq!(HITS.load(Ordering::SeqCst), before);
         let dropped = dropCR(s.clone(), flag);
-        assert_eq!(HITS.load(Ordering::SeqCst), mid);
+        assert_eq!(HITS.load(Ordering::SeqCst), before);
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped.as_bytes().as_ptr(), s.as_bytes()[1..].as_ptr());
         assert_eq!(dropped.as_bytes()[0], b'b');
