@@ -78,7 +78,7 @@ defmodule Muro.CLI.Emit do
         value: "PATH",
         default: "none",
         doc:
-          "With --backend rust, a Rust path such as crate::muro_rt. The book is written as use PATH::*; and does not carry its own copy of the runtime, so books emitted with the same PATH share muro__slice, muro__Nat, and the other runtime types, and a value passes between them without a copy. Each segment is an identifier, r# plus an identifier, or a path keyword, and the last segment is not crate, self, or super. Other backends refuse the flag. Absent, the file is self-contained."
+          "With --backend rust, a Rust path such as crate::muro_rt. The book is written as use PATH::*; and does not carry its own copy of the runtime, so books emitted with the same PATH share muro__slice, muro__Nat, and the other runtime types, and a value passes between them without a copy. Each segment is an identifier, r# plus an identifier, or a path keyword, and the last segment is not crate, self, super, or Self. Other backends refuse the flag. Absent, the file is self-contained."
       },
       %{
         name: :emit_runtime,

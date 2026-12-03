@@ -42,8 +42,8 @@ defmodule Muro.Manifest do
       so books that name the same path share `muro__slice` and the other
       runtime types. Omitted, the file is self-contained. In
       `muro.toml` the entry's `backend` is `rust-runtime`, and the key is
-      `runtime`. The last segment of the path is not `crate`, `self`, or
-      `super`.
+      `runtime`. The last segment of the path is not `crate`, `self`,
+      `super`, or `Self`.
       `c_prefix:` is only valid for `kind: :c`. It is a C identifier,
       including the separator (`admit_`), prepended to every run and
       to that book's session entry points. Omitted, those names stay

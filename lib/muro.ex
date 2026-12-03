@@ -222,7 +222,9 @@ defmodule Muro do
   Books written that way share `muro__slice` and the other runtime types.
   `emit_runtime: true` also writes that module beside the book, named
   after the last segment of the path (`muro_rt.rs`). It needs `runtime:`.
-  Absent, the file is self-contained.
+  Absent, the file is self-contained. `fuel: N` is how far the checker
+  reduces each definition before the book is emitted, as for
+  `muro check --fuel`.
   """
   def emit_rust(path, opts \\ []) do
     stem = Path.basename(path, ".muro")

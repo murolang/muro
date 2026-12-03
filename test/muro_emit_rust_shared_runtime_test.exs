@@ -355,6 +355,7 @@ defmodule Muro.EmitRustSharedRuntimeTest do
       assert Muro.Emit.Rust.runtime_path?("crate::muro_rt")
       assert Muro.Emit.Rust.runtime_path?("crate::rt::muro_rt")
       refute Muro.Emit.Rust.runtime_path?("crate::super")
+      refute Muro.Emit.Rust.runtime_path?("crate::Self")
       refute Muro.Emit.Rust.runtime_path?("")
     end
 
@@ -595,7 +596,7 @@ defmodule Muro.EmitRustSharedRuntimeTest do
 
       assert msg =~ "--emit-runtime needs --runtime-module"
 
-      for bad <- ["crate", "crate::self", "a-b", "crate::", ""] do
+      for bad <- ["crate", "crate::self", "crate::Self", "a-b", "crate::", ""] do
         assert {:raise, "", msg} =
                  Muro.CLI.Emit.run([
                    "--backend",
