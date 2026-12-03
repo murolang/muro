@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.24.10
+
+The Elixir emitter writes less work per word operation and per byte. The emitted module computes the same values; a run that raised still raises the same exception.
+
+**Masks.** An unsigned word operation masks its operand to the width (`Bitwise.band(x, 2^64 - 1)` for U64). On a 64-bit BEAM `2^64 - 1` is not a small integer, so every such mask was a bignum operation. `Muro.Emit` now keeps a range for each term it emits: a literal, an `of` or `cast` of a numeral, the length of a slice, the payload of `sliceGet` or `arrayGet` (0 to 255), a sum, difference, or product whose bounds stay inside the width, a join of the arms of a match, the result of a fold, and the result of another run. The mask is dropped where the range is inside `[0, 2^w - 1]`. A parameter has no range, because the host can pass any integer, a negative one included, so its mask stays. A sum or product that can pass the width, a difference that can go below zero, `noti`, and a shift keep their wrap-around: shifts still go through `Muro.Word`, so an amount at or past the width is 0. A U64 mask that stays is `muro_u64/1`, an inlined helper that returns a small non-negative integer as it is and applies the same `Bitwise.band` to anything else.
+
+**Inlining.** A small run that another run calls, whose body is at most 240 characters and that is in no call cycle, is listed in `@compile {:inline, ...}`, so the word helpers (`same/2`, `isNil/1`) are seen through at each call site. A run that nobody calls is left alone.
+
+**Byte folds.** A fold whose step is three λs, or a run applied to variables and literals, is emitted as `muro_fold_N/2+`, a module function that matches `<<b, rest::binary>>` and calls itself. It allocates no closure per byte. The variables the step reads are passed as arguments. A term that is not a binary raises `CaseClauseError` with that term, as the closure did. Any other step stays the closure, and the string scans, hot-byte skips, and class scans of `Muro.Emit.FoldFast` are unchanged.
+
+**Patterns.** A hot-byte skip compiled its `:binary.compile_pattern` on every call. It reads `muro_hot_pat_N/0` now, which compiles the pattern once into `:persistent_term`, as `muro_cls_pat_N/0` does for a class scan. `Muro.Emit.Helpers.class_span?/1` reserves `muro_hot_pat_N` and `muro_fold_N`, so a run of that spelling takes the `_2` form.
+
+Emitted from the `muro-http` 0.2.0 books (`mix muro.emit`, formatted):
+
+| Book | `2^64 - 1` masks | `compile_pattern` on a call path | closure-per-byte folds | lines |
+| --- | ---: | ---: | ---: | ---: |
+| `step` | 794 → 5 | 2 → 0 | 13 → 0 | 6897 → 5958 |
+| `h2` | 146 → 1 | 0 → 0 | 1 → 0 | 1486 → 1430 |
+| `hpack` | 2435 → 1 | 0 → 0 | 5 → 0 | 8737 → 7431 |
+| `h2sem` | 112 → 2 | 0 → 0 | 4 → 0 | 1459 → 1458 |
+| `conn` | 500 → 5 | 2 → 0 | 12 → 0 | 4809 → 4592 |
+| `request` | 392 → 5 | 2 → 0 | 12 → 0 | 4150 → 3910 |
+
+Running each closed equation of the same books 2000 times (best of 5): `h2` 3.32× faster, `h2sem` 3.49×, `hpack` 2.64×, `request` 1.77×, `conn` 1.76×. The old and new modules were also called with the same random arguments, including `2^59`, `2^64 - 1`, `2^64`, and negative integers: 487,200 calls over every exported function of the six modules returned the same value or raised the same exception, with no difference.
+
+### Tests
+
+- `test/muro_emit_elixir_perf_test.exs`: a literal, a `sliceGet` payload, a slice length, and an in-range sum are emitted with no mask; a parameter, `0 - 1`, `2^64 - 1 + 1`, a product past the width, `noti`, and shifts of 63, 64, and 200 keep their wrap-around, and agree with `Muro.Word` on a grid of edge values including negatives and `2^64`; a fold is a `muro_fold_N` helper with no `recur`, passes a free variable through, and raises `CaseClauseError` with the offending term for an integer, atom, list, tuple, float, or non-byte-aligned bitstring; a hot scan reads `muro_hot_pat_0/0` and the module has one `:binary.compile_pattern`; the helper names are reserved and a run called `muro_fold_0` is emitted as `muro_fold_0_2`; a small run is inlined and a recursive one is not.
+- `test/fixtures/emit-examples.digest`: the Elixir images that carry the new masks, helpers, and folds, and the Go image header carrying 0.24.10.
+- `test/fixtures/native-main/{bytes,fnv_slice}/*.ex.golden`: the same Elixir image of those two examples.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.10"}`.
+- Version 0.24.10.
+
 ## 0.24.9
 
 On the `closures: true` path, a value is applied along its type as well as its layout. A function layout has no slot for an erased Π, so a binder whose type is `Π (- A : Type) → Nat → Nat` has layout `{:fn, :nat, :nat}`, and one whose type is `Π (- _ : Nat) → Nat` has layout `:nat`. `apply_value` used to turn every spine argument into an `Appv`, so applying such a binder to its erased argument failed at run time (`{:type, :fn, {:nat, 0}}`) or elaborated the erased argument (`c:unsupported` for `F32` or `Nat`). A live binder now keeps the type it was bound at. `apply_value/6` walks that type with the arguments: an argument at an erased Π is dropped and never elaborated, the rest of the type sees that binder as the argument, and any other argument is an `Appv` at a function or opaque layout. A definition applied to more arguments than its Πs passes the rest of its type the same way, so a polymorphic result instantiated at an erased-Π type drops its erased argument too. With no Π in view the layout alone decides, as before. The default image is unchanged.

@@ -148,9 +148,10 @@ defmodule Muro.Emit.Helpers do
   def node, do: @sets.node
   def runs, do: @sets.runs
 
-  # `muro_cls_pat_0` and `muro_cls_12`: helpers `class_attr_block/1`
-  # writes for a class scan. A run of that spelling takes the `_2` form.
+  # `muro_cls_pat_0`, `muro_cls_12`, `muro_hot_pat_0`, and `muro_fold_3`:
+  # helpers `class_attr_block/1` and the module extras of `Muro.Emit`
+  # write. A run of that spelling takes the `_2` form.
   def class_span?(name) when is_binary(name) do
-    String.match?(name, ~r/\Amuro_cls(?:_pat)?_[0-9]+\z/)
+    String.match?(name, ~r/\Amuro_(?:cls(?:_pat)?|hot_pat|fold)_[0-9]+\z/)
   end
 end

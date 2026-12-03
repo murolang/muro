@@ -98,7 +98,7 @@ defmodule Bytes do
   end
   
   def at0 do
-    (fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).("ab", Bitwise.band((0), 18446744073709551615))
+    (fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).("ab", 0)
   end
   
   def at1 do
@@ -126,7 +126,21 @@ defmodule Bytes do
   end
   
   def sum2 do
-    (fn f, z, s -> recur = fn recur, acc, cur -> case cur do <<>> -> acc; <<b, rest::binary>> -> recur.(recur, f.(b).(rest).(acc), rest) end end; recur.(recur, z, s) end).(fn x0 -> fn _ -> fn x2 -> Bitwise.band(((x2) + (Bitwise.band((x0), 18446744073709551615))), 18446744073709551615) end end end, Bitwise.band((0), 18446744073709551615), <<1, 2>>)
+    muro_fold_0(0, <<1, 2>>)
   end
+
+  @compile {:inline, muro_u64: 1}
+  defp muro_u64(muro__x)
+       when is_integer(muro__x) and muro__x >= 0 and muro__x <= 576_460_752_303_423_487,
+       do: muro__x
+  
+  defp muro_u64(muro__x), do: Bitwise.band(muro__x, 18_446_744_073_709_551_615)
+  
+  defp muro_fold_0(x2, <<x0, muro__rest::binary>>) do
+    muro_fold_0(muro_u64((x2) + (x0)), muro__rest)
+  end
+  
+  defp muro_fold_0(muro__acc, <<>>), do: muro__acc
+  defp muro_fold_0(_, muro__cur), do: raise(CaseClauseError, term: muro__cur)
 
 end
