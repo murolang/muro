@@ -231,13 +231,13 @@ defmodule Muro.FamilyOneWayTest do
   end
 
   defp worker_revert?(search) do
-    Enum.any?(search.edges, fn {_src, steps} ->
+    Enum.any?(Graph.edge_table(search), fn {_src, steps} ->
       Enum.any?(steps, &match?({{:revert, 1}, _}, &1))
     end)
   end
 
   defp front_revert?(search) do
-    Enum.any?(search.edges, fn {_src, steps} ->
+    Enum.any?(Graph.edge_table(search), fn {_src, steps} ->
       Enum.any?(steps, &match?({{:revert, 0}, _}, &1))
     end)
   end

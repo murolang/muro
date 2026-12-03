@@ -178,7 +178,7 @@ defmodule Muro.Family.Graph do
     g = %{g | confs: Map.new(confs, &{&1, conf_facts(g, &1)})}
     found = reachable(g)
 
-    if emptied?(g, found.edges) do
+    if narrowing?(g) and g.instances != [] and not found.moved do
       {:error, empty_msg(g)}
     else
       ix = Ints.build(found.adj)
@@ -190,7 +190,6 @@ defmodule Muro.Family.Graph do
          states: found.states,
          parents: found.parents,
          transitions: found.transitions,
-         edges: found.edges,
          index: found.index,
          ix: ix
        }}
@@ -389,7 +388,7 @@ defmodule Muro.Family.Graph do
 
     case Enum.find(states, fn state -> not holds(g, state, prop) end) do
       nil -> nil
-      state -> {:no, safety_msg(g, prop, trace(parents, state), state)}
+      state -> {:no, safety_msg(g, prop, trace(g, parents, state), state)}
     end
   end
 
@@ -427,7 +426,7 @@ defmodule Muro.Family.Graph do
 
           state ->
             {stem, loop} = lasso(search, index, alive, state)
-            {:no, live_msg(g, {:leads_to, p, q}, trace(parents, state), stem, loop)}
+            {:no, live_msg(g, {:leads_to, p, q}, trace(g, parents, state), stem, loop)}
         end
 
       premise_removed?(search, p) ->
@@ -506,10 +505,27 @@ defmodule Muro.Family.Graph do
     {index, Ints.build(adj)}
   end
 
-  defp edge_table(%{edges: edges}) when is_map(edges), do: edges
+  @doc """
+  The successor table of a search: each reachable state to its
+  `edges/2`, in edge order. `prepare/3` does not keep this table, since
+  `edges/2` rebuilds any row of it from the state. A search assembled by
+  hand with its own `:edges` map returns that map.
+  """
+  def edge_table(%{edges: edges}) when is_map(edges), do: edges
 
-  defp edge_table(%{g: g, states: states}) do
+  def edge_table(%{g: g, states: states}) do
     Map.new(states, fn state -> {state, edges(g, state)} end)
+  end
+
+  # The rows a lasso can read: it starts on a state in the region and
+  # follows only edges into it, so the table is built for those states.
+  defp region_table(%{edges: edges}, _index, _alive) when is_map(edges), do: edges
+
+  defp region_table(%{g: g, states: states}, index, alive) do
+    for state <- states,
+        Ints.alive?(alive, id_of(index, state)),
+        into: %{},
+        do: {state, edges(g, state)}
   end
 
   # `{stem, loop}` are steps `{tag, src, dest}`. The first edge that
@@ -523,7 +539,23 @@ defmodule Muro.Family.Graph do
       end
     end
 
-    Temporal.lasso_in(edge_table(search), in_z?, state)
+    Temporal.lasso_in(region_table(search, index, alive), in_z?, state)
+  end
+
+  @shape_msg "a family formula names opened, held, resolved, earlier_resolved, some_resolved, or member"
+
+  @doc false
+  # The refusals `decide/2` makes before it reads a state: a `forall`
+  # whose type is not `key`, and a body that is not `always`,
+  # `eventually`, or `leads_to`. `:ok` otherwise. No graph is read.
+  def shape(formula) do
+    case peel(formula, []) do
+      {:error, _} = err -> err
+      {:ok, {_binders, {:always, _}}} -> :ok
+      {:ok, {_binders, {:eventually, _}}} -> :ok
+      {:ok, {_binders, {:leads_to, _, _}}} -> :ok
+      {:ok, _} -> {:error, @shape_msg}
+    end
   end
 
   defp formulas(g, formula) do
@@ -541,8 +573,7 @@ defmodule Muro.Family.Graph do
         instantiate_to(p, q, binders, g.keys)
 
       {:ok, _} ->
-        {:error,
-         "a family formula names opened, held, resolved, earlier_resolved, some_resolved, or member"}
+        {:error, @shape_msg}
     end
   end
 
@@ -783,36 +814,42 @@ defmodule Muro.Family.Graph do
   #
   # Breadth first. A state is numbered when it is first reached, and
   # the queue is first in, first out, so a state is expanded in the order
-  # of its number. `seen` maps a state to `{number, state}`: the state it
-  # holds is the one every edge into it names, so an edge keeps a pointer
-  # to the state and not a copy the step just built. `adj` lists the
-  # numbers of each state's destinations in edge order, the table the
-  # liveness passes read.
+  # of its number. `seen` maps a state to `{number, state}`, and the
+  # state in `states` is that same term. `adj` lists the numbers of each
+  # state's destinations in edge order, the table the liveness passes
+  # read. Neither the labelled edges nor a parent's step is kept: both
+  # are `edges/2` of a state, rebuilt only for a counterexample.
   defp reachable(g) do
     start = g.start
-    drain(g, [start], [], %{start => {0, start}}, 1, [], [], [], [], 0)
+    drain(g, [start], [], %{start => {0, start}}, 1, 0, [-1], [], [], 0, false)
   end
 
-  defp drain(_g, [], [], seen, _next, parents, acc, edge_acc, adj_acc, trans) do
+  # `cur` is the number of the state being expanded. `parent` lists the
+  # number of each state's parent, newest first. `moved` is whether any
+  # step is not `:stay` or `:redeliver`, which `emptied?/2` reads from
+  # the whole table: the table itself is not kept.
+  defp drain(_g, [], [], seen, _next, _cur, parent, acc, adj_acc, trans, moved) do
+    states = :lists.reverse(acc)
+
     %{
-      states: :lists.reverse(acc),
-      parents: Map.new(parents),
+      states: states,
+      parents:
+        {:ids, :erlang.list_to_tuple(:lists.reverse(parent)), :erlang.list_to_tuple(states)},
       transitions: trans,
-      edges: Map.new(edge_acc),
+      moved: moved,
       index: seen,
       adj: :erlang.list_to_tuple(:lists.reverse(adj_acc))
     }
   end
 
-  defp drain(g, [], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
-    drain(g, :lists.reverse(back), [], seen, next, parents, acc, edge_acc, adj_acc, trans)
+  defp drain(g, [], back, seen, next, cur, parent, acc, adj_acc, trans, moved) do
+    drain(g, :lists.reverse(back), [], seen, next, cur, parent, acc, adj_acc, trans, moved)
   end
 
-  defp drain(g, [state | front], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
+  defp drain(g, [state | front], back, seen, next, cur, parent, acc, adj_acc, trans, moved) do
     steps = edges(g, state)
 
-    {kept, ids, back, seen, next, parents} =
-      settle(steps, state, [], [], back, seen, next, parents)
+    {ids, back, seen, next, parent} = settle(steps, cur, [], back, seen, next, parent)
 
     drain(
       g,
@@ -820,33 +857,38 @@ defmodule Muro.Family.Graph do
       back,
       seen,
       next,
-      parents,
+      cur + 1,
+      parent,
       [state | acc],
-      [{state, kept} | edge_acc],
       [ids | adj_acc],
-      trans + length(steps)
+      trans + length(steps),
+      moved or moves?(steps)
     )
   end
 
-  defp settle([], _state, kept, ids, back, seen, next, parents) do
-    {:lists.reverse(kept), :lists.reverse(ids), back, seen, next, parents}
+  defp moves?([]), do: false
+  defp moves?([{:stay, _} | rest]), do: moves?(rest)
+  defp moves?([{:redeliver, _} | rest]), do: moves?(rest)
+  defp moves?(_steps), do: true
+
+  defp settle([], _cur, ids, back, seen, next, parent) do
+    {:lists.reverse(ids), back, seen, next, parent}
   end
 
-  defp settle([{tag, dest} | rest], state, kept, ids, back, seen, next, parents) do
+  defp settle([{_tag, dest} | rest], cur, ids, back, seen, next, parent) do
     case seen do
-      %{^dest => {id, canon}} ->
-        settle(rest, state, [{tag, canon} | kept], [id | ids], back, seen, next, parents)
+      %{^dest => {id, _canon}} ->
+        settle(rest, cur, [id | ids], back, seen, next, parent)
 
       _ ->
         settle(
           rest,
-          state,
-          [{tag, dest} | kept],
+          cur,
           [next | ids],
           [dest | back],
           Map.put(seen, dest, {next, dest}),
           next + 1,
-          [{dest, {tag, state}} | parents]
+          [cur | parent]
         )
     end
   end
@@ -1232,12 +1274,38 @@ defmodule Muro.Family.Graph do
     end
   end
 
-  defp trace(parents, state), do: trace(parents, state, [])
+  # A search `prepare/3` builds keeps `{:ids, parent, by_id}`: the
+  # number of each state's breadth-first parent (`-1` at the start) and
+  # the states by number. The step label is not stored. It is the tag of
+  # the parent's first edge into the state, which is the edge that found
+  # it, since the parent's edges were settled in that order and the
+  # state was unseen before it. A map of state to `{tag, parent}` is
+  # the shape a hand-built search uses.
+  defp trace(g, {:ids, parent, by_id}, state) do
+    id_trace(g, parent, by_id, id_of(g.index, state), state, [])
+  end
 
-  defp trace(parents, state, acc) do
+  defp trace(_g, parents, state) when is_map(parents), do: map_trace(parents, state, [])
+
+  defp id_trace(g, parent, by_id, id, state, acc) do
+    case elem(parent, id) do
+      -1 ->
+        acc
+
+      pid ->
+        from = elem(by_id, pid)
+        tag = first_tag(edges(g, from), state)
+        id_trace(g, parent, by_id, pid, from, [{tag, from, state} | acc])
+    end
+  end
+
+  defp first_tag([{tag, dest} | _rest], state) when dest == state, do: tag
+  defp first_tag([_ | rest], state), do: first_tag(rest, state)
+
+  defp map_trace(parents, state, acc) do
     case Map.get(parents, state) do
       nil -> acc
-      {tag, parent} -> trace(parents, parent, [{tag, parent, state} | acc])
+      {tag, parent} -> map_trace(parents, parent, [{tag, parent, state} | acc])
     end
   end
 

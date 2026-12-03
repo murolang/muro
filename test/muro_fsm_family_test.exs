@@ -1342,7 +1342,7 @@ defmodule Muro.FsmFamilyTest do
   end
 
   defp steps_of(search, state) do
-    case Map.fetch(search.edges, state) do
+    case Map.fetch(Map.get(search, :edges, %{}), state) do
       {:ok, steps} -> steps
       :error -> Graph.edges(search.g, state)
     end

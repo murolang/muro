@@ -27,6 +27,21 @@ defmodule Muro.Emit.FamilyOutline do
   (`Muro.emit_family_json/1`, `mix muro.emit --backend family-json`)
   refuses a formula that fails.
 
+  The formulas of one family are judged on one search: the family is
+  checked once, `Muro.Family.Graph.prepare/2` runs once when a formula
+  needs the graph, and each formula reads that search, as `muro check`
+  does. The search is dropped before the next family is read. The
+  verdicts and counts are the ones `muro check` prints.
+
+  `json/2` takes options. `judge: false` judges no formula and builds
+  no graph: every `temporals` entry has `result` `"not judged"`,
+  `detail` null, and null counts, and every other field is the text
+  `json/1` writes. `verdicts:` is a map from a temporal declaration's
+  name to the `{:ok, states, transitions}` a check of this same book
+  already returned (`Muro.Check.family_verdicts/0`). A formula in that
+  map is written from it and not judged again. A family whose formulas
+  are all in it builds no graph.
+
   `mermaid/1` is one diagram per family. A meeting family is
   `flowchart LR`: a bare node for a constructor no edge touches, in
   constructor order, a stadium node for each `for every key` step, then
@@ -58,12 +73,18 @@ defmodule Muro.Emit.FamilyOutline do
   only that newline.
   """
 
-  @doc "The hold graph as pretty JSON. `{:ok, text}` or `{:error, message}`."
-  def json(book) when is_list(book) do
+  @doc """
+  The hold graph as pretty JSON. `{:ok, text}` or `{:error, message}`.
+
+  `opts` is `judge:` (default `true`) and `verdicts:` (default `%{}`),
+  as the module documentation describes. Any other option is ignored.
+  """
+  def json(book, opts \\ []) when is_list(book) and is_list(opts) do
     fams = families(book)
+    judge = judge_mode(opts)
 
     case Enum.reduce_while(fams, [], fn family, acc ->
-           case family_json(book, family) do
+           case family_json(book, family, judge) do
              {:ok, obj} -> {:cont, [obj | acc]}
              {:error, _} = err -> {:halt, err}
            end
@@ -94,11 +115,22 @@ defmodule Muro.Emit.FamilyOutline do
 
   defp families(book), do: Enum.filter(book, &match?(%{kind: :family}, &1))
 
-  defp family_json(book, %{key: nil, meeting: subject} = family) do
-    {:ok, family_obj(book, family, "choreography", subject, nil, [], [])}
+  defp judge_mode(opts) do
+    if Keyword.get(opts, :judge, true) == false do
+      :unjudged
+    else
+      case Keyword.get(opts, :verdicts, %{}) do
+        verdicts when is_map(verdicts) -> {:judge, verdicts}
+        _ -> {:judge, %{}}
+      end
+    end
   end
 
-  defp family_json(book, %{meeting: subject, key: key, rules: rules} = family) do
+  defp family_json(book, %{key: nil, meeting: subject} = family, judge) do
+    {:ok, family_obj(book, family, "choreography", subject, nil, [], [], judge)}
+  end
+
+  defp family_json(book, %{meeting: subject, key: key, rules: rules} = family, judge) do
     case constructor_rows(book, key) do
       {:ok, rows} ->
         docs = Map.new(rows, &{&1.name, Map.get(&1, :doc)})
@@ -111,7 +143,8 @@ defmodule Muro.Emit.FamilyOutline do
            subject,
            key,
            Enum.map(rows, & &1.name),
-           Enum.map(rules, &rule_json(&1, docs))
+           Enum.map(rules, &rule_json(&1, docs)),
+           judge
          )}
 
       {:error, _} = err ->
@@ -119,7 +152,7 @@ defmodule Muro.Emit.FamilyOutline do
     end
   end
 
-  defp family_obj(book, family, range, subject, kind, ctors, rules) do
+  defp family_obj(book, family, range, subject, kind, ctors, rules, judge) do
     {:obj,
      [
        {"name", family.name},
@@ -135,7 +168,7 @@ defmodule Muro.Emit.FamilyOutline do
            {"revert", Map.get(family, :revert, false) == true}
          ]}},
        {"contracts", contracts(book, family.name)},
-       {"temporals", temporals(book, family)}
+       {"temporals", temporals(book, family, judge)}
      ]}
   end
 
@@ -205,15 +238,59 @@ defmodule Muro.Emit.FamilyOutline do
     end)
   end
 
-  defp temporals(book, family) do
+  defp temporals(book, family, judge) do
     name = family.name
+    decls = Enum.filter(book, &match?(%{kind: :temporal, meeting: ^name}, &1))
 
-    book
-    |> Enum.filter(&match?(%{kind: :temporal, meeting: ^name}, &1))
-    |> Enum.map(&temporal_json(book, family, &1))
+    decls
+    |> Enum.zip(verdicts(book, family, decls, judge))
+    |> Enum.map(fn {decl, verdict} -> temporal_json(decl, verdict) end)
   end
 
-  defp temporal_json(book, family, %{name: name, formula: formula} = decl) do
+  # One verdict per declaration, in book order. A formula a check
+  # already judged is read from `known`. The rest share one family check
+  # and at most one search, which is dropped when this family is written.
+  defp verdicts(_book, _family, decls, :unjudged), do: Enum.map(decls, fn _ -> :not_judged end)
+
+  defp verdicts(book, family, decls, {:judge, known}) do
+    left = Enum.reject(decls, &known?(known, &1))
+
+    judge =
+      case left do
+        [] ->
+          fn _formula -> nil end
+
+        _ ->
+          status = Muro.Family.check_decl(book, family, nil)
+          prep = prep(book, family, status, Enum.map(left, & &1.formula))
+          &Muro.Family.judge_formula(book, family, &1, status, prep)
+      end
+
+    verdicts =
+      Enum.map(decls, fn decl ->
+        if known?(known, decl), do: Map.fetch!(known, decl.name), else: judge.(decl.formula)
+      end)
+
+    if left != [], do: :erlang.garbage_collect()
+    verdicts
+  end
+
+  defp known?(known, %{name: name}), do: match?({:ok, _, _}, Map.get(known, name))
+
+  # The search `muro check` builds for a family: once, and only when a
+  # well-formed formula needs the graph. `:skip` lets each formula refuse
+  # on its own, as `Muro.Family.judge_formula/4` does.
+  defp prep(book, family, :ok, formulas) do
+    if Muro.Family.needs_graph?(book, family, formulas) do
+      Muro.Family.Graph.prepare(book, family)
+    else
+      :skip
+    end
+  end
+
+  defp prep(_book, _family, _status, _formulas), do: :skip
+
+  defp temporal_json(%{name: name} = decl, verdict) do
     depends =
       case Map.get(decl, :relies) do
         nil -> nil
@@ -221,7 +298,15 @@ defmodule Muro.Emit.FamilyOutline do
       end
 
     fields =
-      case Muro.Family.judge_formula(book, family, formula) do
+      case verdict do
+        :not_judged ->
+          [
+            {"result", "not judged"},
+            {"detail", nil},
+            {"states", nil},
+            {"transitions", nil}
+          ]
+
         {:ok, states, transitions} when is_integer(states) and is_integer(transitions) ->
           [
             {"result", "holds"},

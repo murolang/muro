@@ -235,7 +235,7 @@ This project is pinned to Muro {{version}}. Commands for this project:
 
 Every binder is typed and every motive is written. Copy syntax from the bundled examples, not from memory. `out of fuel` is not acceptance; raise `--fuel` and check again. Generated files are not edited by hand.
 
-Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
+Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`, `--no-judge`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
 
 Success from `muro check` is a `Muro v…` line, then `All terms check. Evidence never becomes a run.`
 
@@ -438,10 +438,10 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `pytest` — one pytest module for those same equations, on stdout.
 - `rust-test` — one Rust test file for those same equations, on stdout.
 - `csharp-test` — one C# xUnit file for those same equations, on stdout. With no `--impl`, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem.
-- `family-json` — the hold graph of each family as JSON, on stdout. One object, key `families`. A rule marked `, never reverted` has `"one_way": true`. A rule ends with `"doc"` when the book wrote one.
+- `family-json` — the hold graph of each family as JSON, on stdout. One object, key `families`. A rule marked `, never reverted` has `"one_way": true`. A rule ends with `"doc"` when the book wrote one. Each formula of a family is judged on that family's one search. `--no-judge` builds no family graph and writes each formula as `"result": "not judged"` with null counts.
 - `mermaid` — that graph as Mermaid, on stdout. One flowchart per keyed family, and one sequence diagram per family of a choreography. A marked constructor is `class <name> oneway`. A doc is `name<br/>doc` on the node.
 
-`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend. `--fuel N` is how far the checker reduces each definition before the book is emitted, as for `muro check --fuel`. Every backend takes it. `--runtime-module PATH` and `--emit-runtime` are valid only with `rust`.
+`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend. `--fuel N` is how far the checker reduces each definition before the book is emitted, as for `muro check --fuel`. Every backend takes it. `--runtime-module PATH` and `--emit-runtime` are valid only with `rust`. `--no-judge` is valid only with `family-json` and `mermaid`: the book is checked without searching any family graph, and no formula over a family is decided.
 
 ```
 muro emit path.muro
@@ -463,6 +463,7 @@ muro emit path.muro --backend pytest
 muro emit path.muro --backend rust-test
 muro emit path.muro --backend csharp-test
 muro emit path.muro --backend family-json
+muro emit path.muro --backend family-json --no-judge
 muro emit path.muro --backend mermaid
 muro emit path.muro --backend c --prefix TEXT
 mix muro.emit path.muro --backend fsm

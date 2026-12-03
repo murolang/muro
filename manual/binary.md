@@ -75,7 +75,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 
 ```
 muro check path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]

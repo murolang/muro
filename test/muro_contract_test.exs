@@ -763,7 +763,7 @@ defmodule Muro.ContractTest do
              start: [{:stay, :start}]
            })
 
-    refute Graph.emptied?(ordered.g, ordered.edges)
+    refute Graph.emptied?(ordered.g, Graph.edge_table(ordered))
   end
 
   test "a narrowing that removes every run of a premise is refused" do

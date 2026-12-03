@@ -368,11 +368,26 @@ defmodule Muro do
 
   The text is the object `Muro.Emit.FamilyOutline.json/1` describes,
   and it ends with one newline. Nothing is written next to the book.
-  A book that does not check returns `{:error, message}`.
+  A book that does not check returns `{:error, message}`. Each formula
+  is written with the verdict and counts that check printed, so the
+  family graph is not searched a second time.
+
+  `judge: false` judges no formula over a family. The book is checked
+  without searching any family graph: a formula over a family is walked
+  and not decided, and a `for every key` step's obligation is not
+  searched. Every `temporals` entry is `"not judged"` with null counts.
+  The rest of the check, and the rest of the text, are unchanged. Run
+  `muro check` for the verdicts.
   """
   def emit_family_json(path, opts \\ []) do
-    with {:ok, book} <- checked_book(path, opts) do
-      Emit.FamilyOutline.json(book)
+    {judge, opts} = judge_opt(opts)
+
+    with {:ok, book} <- checked_book(path, opts ++ judge) do
+      if judge == [] do
+        Emit.FamilyOutline.json(book, verdicts: Muro.Check.family_verdicts())
+      else
+        Emit.FamilyOutline.json(book, judge: false)
+      end
     end
   end
 
@@ -382,10 +397,24 @@ defmodule Muro do
   The text is the diagrams `Muro.Emit.FamilyOutline.mermaid/1`
   describes, and it ends with one newline. Nothing is written next
   to the book. A book that does not check returns `{:error, message}`.
+  `judge: false` checks the book without searching any family graph,
+  as `emit_family_json/2` does. The diagrams carry no verdict, so the
+  text is the same.
   """
   def emit_mermaid(path, opts \\ []) do
-    with {:ok, book} <- checked_book(path, opts) do
+    {judge, opts} = judge_opt(opts)
+
+    with {:ok, book} <- checked_book(path, opts ++ judge) do
       Emit.FamilyOutline.mermaid(book)
+    end
+  end
+
+  # `judge: false` reaches `Muro.Check.check_sig/2` through the load.
+  # Any other value is the default, which judges every formula.
+  defp judge_opt(opts) do
+    case Keyword.pop(opts, :judge, true) do
+      {false, rest} -> {[judge: false], rest}
+      {_, rest} -> {[], rest}
     end
   end
 

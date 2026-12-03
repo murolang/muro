@@ -586,7 +586,7 @@ defmodule Muro.FamilyRevertTest do
 
   defp bad_front_edges(search, shape \\ :count) do
     pairs =
-      for {src, steps} <- search.edges,
+      for {src, steps} <- Graph.edge_table(search),
           {{:revert, 0}, dest} <- steps,
           Graph.phase(src, 0) == :resolved and Graph.phase(src, 1) == :resolved,
           do: {src, dest}

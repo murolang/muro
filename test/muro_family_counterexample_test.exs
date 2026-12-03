@@ -154,7 +154,7 @@ defmodule Muro.FamilyCounterexampleTest do
       assert {:ok, search} = prepare(src)
       g = search.g
 
-      Enum.reduce(search.edges, acc, fn {src_state, steps}, acc ->
+      Enum.reduce(Graph.edge_table(search), acc, fn {src_state, steps}, acc ->
         Enum.reduce(steps, acc, fn {tag, dest}, {shapes, samples} ->
           {MapSet.put(shapes, tag_shape(tag)), [{g, src_state, dest, tag} | samples]}
         end)

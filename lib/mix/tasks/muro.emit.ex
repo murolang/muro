@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend rust-test
       mix muro.emit path.muro --backend csharp-test
       mix muro.emit path.muro --backend family-json
+      mix muro.emit path.muro --backend family-json --no-judge
       mix muro.emit path.muro --backend mermaid
       mix muro.emit path.muro --backend mbi
       mix muro.emit path.muro --node a
@@ -140,6 +141,16 @@ defmodule Mix.Tasks.Muro.Emit do
   ends with one newline. The shape is the one the State machines page
   and the Emit page describe. A book with no family prints an object
   whose only key is `families` and whose value is an empty array.
+  Each formula over a family has the verdict and counts `muro check`
+  prints, read from that check: the family graph is built once.
+
+  `--no-judge` with `--backend family-json` or `--backend mermaid`
+  checks the book without searching any family graph. A formula over
+  a family is walked and not decided, and a `for every key` step's
+  obligation is not searched. family-json writes each `temporals`
+  entry with `result` `"not judged"` and null `detail`, `states`, and
+  `transitions`. mermaid prints the same diagrams. Other backends
+  refuse the flag.
 
   `--backend mermaid` prints that same graph as Mermaid on standard
   output. A keyed family is one `flowchart`. A family of a
