@@ -186,6 +186,29 @@ fn main() {
 
 `Ping::start` is the first receive of `session ping`. The host reads `7` from its transport, then writes `8`. A host that keeps the end in a field stores the session enum and matches on it to take the next step.
 
+A choreography in the same book is written as one typed machine for each role, in `pub mod muro__choreographies`. The module follows `muro__sessions`: each resting position of a role is its own type, a step consumes the state and returns the next one, a state is `#[must_use]`, not `Clone`, `Send`, `Sync`, and `'static`, and the module has no `unsafe`. A role follows the whole choreography in the order it is written, with every peer at once. A message from `a` to `b` is a `send` of `a` and a `recv` of `b`. A choice by `p` is a `choose` of `p` and a `branch` of every other role. Roles that took no part in an arm of a choice still branch on it, as the plain-merge projection requires. A choreography is the roles it names, so the names are flat: for choreography `shop`, `ShopRole` lists the roles, `ShopChoice1`, `ShopChoice2`, and so on, are the choices in written order, and role `buyer` is the enum `ShopBuyer` with one struct for each resting position (`ShopBuyerSend1`, `ShopBuyerRecv1`, `ShopBuyerChoose1`, `ShopBuyerBranch1`) and `ShopBuyerDone`. `pub mod shop` re-exports them short: `shop::Role`, `shop::Choice1`, and `shop::buyer::Send1`.
+
+A send or a receive names its peer and label in `PEER` and `LABEL`. A payload is a Rust value written as in `muro__sessions`, and a payload that misses a bound or a length its type states returns `Result` with `Refused`, the unchanged state handed back. A `Unit` payload takes no argument. The chooser has one method for each arm (`buyer.buy()`) and `choose(ShopChoice1)`, which returns `ShopBuyerChoose1Next`, an enum of the next states. Every other role takes the arm the host read from its transport in `branch(ShopChoice1)`. A choice of three or more arms is one state with one method for each arm. An arm label that is a Rust keyword, or repeats a method name, is claimed with a numeric suffix (`match_2`). `ShopRole::name`, `ShopChoice1::label`, and `ShopChoice1::from_label` map the written names to the host's transport. A role enum `ShopBuyer` holds any resting position for a host that keeps the role in a field, and has `expected`, `peer`, `label`, and `is_done`. The host keeps the transport and carries each message to the role the step names.
+
+A choreography has no recursion, so a role is a finite machine. A choreography that the module cannot name a payload for is omitted with a comment that gives the reason, and the runs and sessions of the book are emitted either way. A book with no choreography has no `muro__choreographies`, and its text is the one it was.
+
+```rust
+#[path = "two_phase_commit.rs"]
+mod book;
+use book::muro__choreographies::*;
+
+fn main() {
+    let s = TwoPhaseCommitAlice::start().recv();
+    let s = s.send();
+    match s.branch(TwoPhaseCommitChoice1::Commit) {
+        TwoPhaseCommitAliceBranch1Next::Commit(s) => s.recv().finish(),
+        TwoPhaseCommitAliceBranch1Next::Abort(s) => s.recv().finish(),
+    }
+}
+```
+
+See [Choreography](choreography.md#rust).
+
 ## Zig
 
 `--backend zig` writes `<name>.zig` next to the file and prints that path. It prints the same closed run as the C backend. `run internal` is a private function. `Nat` and user data are tagged unions. A fieldless constructor is one static value. `match` on `Nat` and on declared data is `switch`. `match` on `WBool` tests the `u8` against 0. `match` on `Opt` is `if (o) |v|`, and an unused payload is `|_`. `wsome` of ordinary data is that optional. A `match` whose result is `muro__slice` is that struct. Neither word match allocates. A stream is a seed, an environment, and a step. A lambda applied on the spot is a local. `half(4)` is `2` and `plus(2, 3)` is `5`, the same integers the Nat NIF returns. A term the C backend refuses is refused here, with the same reason, including an unboxed value in a pair, a stream, or an `Opt` (`c:unboxed`). An unboxed product is the union, passed by value. Its constructor returns the value and does not call `create`. `Bytes` and `Slice` are `muro__slice`, an `extern struct` of `[*]const u8` and `usize`, passed by value. The layout is the C layout. A literal is a function-local struct whose bytes have static storage. A sub-slice is pointer arithmetic. Concatenation allocates once through `muro__allocator` and can return an error. The other octet operations do not. A string is `muro__str`, that same `extern struct` with its own type. `n` counts UTF-8 octets. `strLen` counts scalars by walking lead bytes and assumes well-formed UTF-8: a string muro emits always is, and a malformed host string may be miscounted. `strCat` allocates once through `muro__allocator`. `strBytes` is that pointer and length as a `muro__slice`.

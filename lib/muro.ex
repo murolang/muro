@@ -212,7 +212,9 @@ defmodule Muro do
 
   @doc """
   Write `<name>.rs` next to `path` for its run definitions.
-  A session in the book is also a typed step, in `pub mod muro__sessions`.
+  A session in the book is also a typed step, in `pub mod muro__sessions`,
+  and each role of a choreography is a typed machine, in
+  `pub mod muro__choreographies`.
   `rustc` translates that file. The proof stops at the image.
   """
   def emit_rust(path, opts \\ []) do

@@ -6,7 +6,13 @@ defmodule Muro.Emit.Rust do
   `pub mod muro__sessions`. Each resting position of an end is its own
   type. A step consumes the state and returns the next one. A session
   the state machine cannot represent is omitted, and the runs of the
-  book are emitted either way.
+  book are emitted either way. A choreography in the book is also one
+  typed machine for each role, written by `Muro.Emit.Rust.Choreo` into
+  `pub mod muro__choreographies`. A role follows the whole choreography
+  with every peer. A message is a `send` of its sender and a `recv` of
+  its receiver, and a choice is a `choose` of its chooser and a `branch`
+  of every other role. The states have the invariants of the session
+  states.
 
   The text is what `rustc` translates. A refusal is the elaboration's:
   `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
@@ -233,7 +239,8 @@ defmodule Muro.Emit.Rust do
         atom_enum(atoms),
         data_items(book, types, variants, ctor_fns, file_scope),
         Enum.join(fns, "\n\n"),
-        Muro.Emit.Rust.Session.render(book, stem)
+        Muro.Emit.Rust.Session.render(book, stem),
+        Muro.Emit.Rust.Choreo.render(book, stem)
       ]
 
       {:ok, join(parts)}

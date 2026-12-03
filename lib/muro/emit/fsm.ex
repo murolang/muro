@@ -911,11 +911,14 @@ defmodule Muro.Emit.Fsm do
   defp action_kind("branch" <> _), do: :branch
   defp action_kind(_), do: :other
 
-  defp ordinal(1), do: "first"
-  defp ordinal(2), do: "second"
-  defp ordinal(3), do: "third"
+  @doc false
+  # The ordinal a step of a choreography is numbered with. `Muro.IR.Session`
+  # numbers a participant's steps the same way.
+  def ordinal(1), do: "first"
+  def ordinal(2), do: "second"
+  def ordinal(3), do: "third"
 
-  defp ordinal(n) when is_integer(n) and n > 3 do
+  def ordinal(n) when is_integer(n) and n > 3 do
     "#{n}#{ordinal_suffix(n)}"
   end
 

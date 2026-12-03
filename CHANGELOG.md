@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.24.7
+
+`--backend rust` writes each role of a `choreography` as a typed state machine, in `pub mod muro__choreographies` beside `muro__sessions`.
+
+A role follows the whole choreography with every peer, in the written order. A message from `a` to `b` is a `send` of `a` and a `recv` of `b`. A choice by `p` is a `choose` of `p` and a `branch` of every other role, and more than two arms are one state with one method for each arm. Each resting position is its own `#[must_use]` type that is `Send`, `Sync`, `'static`, and not `Clone`. A step takes `self` and returns the next state, or `Result` with `Refused` and the unchanged state when the payload misses a bound or a length. The chooser has one method for each arm and `choose(arm)`, which returns an enum of the next states. The other roles take the arm in `branch(arm)`. A send or a receive names its peer and label in `PEER` and `LABEL`. For choreography `shop` the names are `ShopRole`, `ShopChoice1`, `ShopBuyer`, `ShopBuyerSend1`, `ShopBuyerChoose1Next`, and `ShopBuyerDone`. `pub mod shop` re-exports them short (`shop::buyer::Send1`). The module has no `unsafe`, and `rustc -D warnings -F unsafe_code` accepts the file. A choreography whose payload the module cannot name is omitted with a comment. A book with no choreography writes the text it wrote.
+
+`Muro.IR.Session` lowers a choreography participant. `choreographies/2` and `choreography/3` check a declaration with `Muro.Choreo.check_decl/2` and project each role onto every peer at once. A state carries `peer` and `labels`, which are `nil` on the state of a plain session. `Muro.IR.Session.Check.check_choreography/1` checks the participants, and `check_machine/1` checks the peer and labels of a state. A plain session lowers as it did.
+
+### Tests
+
+- `test/muro_emit_rust_choreo_test.exs`: the source of the module; `examples/two-phase-commit.muro` on three threads over channels, on the commit and the abort path; a three-role book with a `Maybe`, a pair, a record, and a three-way choice driven in lockstep; a bounded payload refused with the state handed back; keyword role and arm names; every choreography example as a library under `rustc -D warnings -F unsafe_code`; a binary host that uses none of the module; and the programs `rustc` rejects (a step out of order `E0599`, a state used twice `E0382`, `clone` `E0599`, a skipped arm `E0004`, a state built from outside `E0451`, a dropped state, a wrong payload `E0308`).
+- `test/muro_ir_session_choreo_test.exs`: the participants of two-phase commit and a three-arm choice, a role that never speaks, each participant seen from one peer equal to `Muro.Choreo.project`, the refusals of `check_choreography/1` and of the peer and labels of a state, and a plain session with no peer.
+- `test/fixtures/emit-examples.digest`: the Rust image of each choreography example and the version header.
+
+### Manual
+
+- Emit, Choreography, and Examples: the choreography machines of the Rust backend.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.7"}`.
+- Version 0.24.7.
+
 ## 0.24.6
 
 `Muro.IR.Closures` is the `closures: true` image of a λ: a live λ is `Lam`, a value application is `Appv`, and a live Π is a function layout. `Muro.IR.Soundness.Closures` proves `toIR-closures` for that fragment under `--safe`: if elaboration succeeds and source evaluation returns a value at fuel `f`, the closure evaluator returns a related value at the same fuel. `toIR-closures-nat` reads off the numeral. `toIR-closures-lay` says the elaborated layout is the layout of the type. An erased λ drops its argument and its domain (`elabC-erased-irr`, `lam-erased-irr`, `lDrop-sev-irr`, `lDrop-elab-irr`, `layC-erased-irr`). The closed examples are a let of a λ applied once (`ex-apply`, the image returns 2 at fuel 1), a higher-order compose through a variable whose first argument ignores an erased parameter (`ex-compose`, the image returns 5 at fuel 5; any other erased domain and argument give the same image), a refused machine term used only as that erased argument (`ex-f32-refused`), and a λ that captures a live value (`ex-capture`). A binder or a function value whose type starts with an erased Π is outside the theorem.
