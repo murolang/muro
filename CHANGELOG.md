@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.24.8
+
+On the `closures: true` path, a value is applied along its type as well as its layout. A function layout has no slot for an erased Π, so a binder whose type is `Π (- A : Type) → Nat → Nat` has layout `{:fn, :nat, :nat}`, and one whose type is `Π (- _ : Nat) → Nat` has layout `:nat`. `apply_value` used to turn every spine argument into an `Appv`, so applying such a binder to its erased argument failed at run time (`{:type, :fn, {:nat, 0}}`) or elaborated the erased argument (`c:unsupported` for `F32` or `Nat`). A live binder now keeps the type it was bound at. `apply_value/6` walks that type with the arguments: an argument at an erased Π is dropped and never elaborated, the rest of the type sees that binder as the argument, and any other argument is an `Appv` at a function or opaque layout. A definition applied to more arguments than its Πs passes the rest of its type the same way, so a polymorphic result instantiated at an erased-Π type drops its erased argument too. With no Π in view the layout alone decides, as before. The default image is unchanged.
+
+`Muro.IR.Closures` mirrors this: a live context entry carries its type (`CTy`), `piView` reads the head Π under the arguments taken so far, and `applyValueC` drops an argument at an erased Π (`applyValueC-erased-step`, `applyValueC-erased-rec`). `Muro.IR.Soundness.Closures` lifts the erased-Π exclusion: its types now include erased Πs (`tEra`), its terms an erased λ (`lELam`) and an erased application of any term of erased-Π type (`lEApp`), and `toIR-closures-open`, `toIR-closures`, `toIR-closures-nat`, and `toIR-closures-lay` hold for binders and values whose types start with, end with, or interleave erased Πs. `applyValueC-erased-irr` and `elabC-var-erased-irr` say the erased argument, its context, and the domain do not change the image. The closed examples are `ex-lead` (a binder of type `Π (- A : Type) → Nat → Nat` applied to `F32` and 2; `ex-lead-erased-irr` gives the same image for any other erased argument), `ex-only` (a binder whose type has only an erased Π, applied with no `Appv`), `ex-mid` (live, erased, and live Πs), `ex-higher` (a higher-order function whose parameter has an erased-Π type), and `ex-poly` (a polymorphic identity instantiated at an erased-Π type).
+
+### Tests
+
+- `agda/Muro/IR/Closures.agda` and `agda/Muro/IR/Soundness/Closures.agda` check under `--safe`. The modules have no postulate and no hole.
+- `test/muro_ir_test.exs`: under `closures: true`, a binder whose type starts with an erased Π, has only erased Πs, has two erased Πs, or interleaves live and erased Πs is applied with one `Appv` per live argument and evaluates; the erased arguments `F32` and `Nat` are not elaborated. A higher-order function with an erased-Π parameter, a polymorphic identity instantiated at an erased-Π type, a definition applied past its Πs, and a definition parameter of erased-Π type evaluate. The default image of the same book is still `c:lambda`.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.8.
+
+### Manual
+
+- Proofs: `toIR-closures` covers erased Πs in a binder's type. The erased-argument facts list `applyC-erased-irr`, `elabC-erased-irr`, `elabC-erased-spine-irr`, `lam-erased-irr`, `layC-erased-irr`, `applyValueC-erased-step`, `applyValueC-erased-rec`, `applyValueC-erased-irr`, `elabC-var-erased-irr`, `lDrop-sev-irr`, and `lDrop-elab-irr`.
+- Limits: the erased-Π exclusion is gone. A type variable instantiated at an erased Π is checked by example.
+- README: the logo loads from its absolute GitHub URL, so it renders on the Hex package page as well. The headline is "Formally verified code. Zero runtime overhead."
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.8"}`.
+- Version 0.24.8.
+
 ## 0.24.7
 
 `--backend rust` writes each role of a `choreography` as a typed state machine, in `pub mod muro__choreographies` beside `muro__sessions`.

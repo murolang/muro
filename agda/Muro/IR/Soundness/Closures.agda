@@ -2,50 +2,61 @@
 -- Elaboration soundness for the closure image (`closures: true`).
 --
 -- The fragment. `L Γ A` is a typed term over a context of live binder
--- types and erased binders. Its types are Nat, Unit, and live arrows
--- (`tArr`, a Π whose quantity is affine or reuse). It is built from
+-- types and erased binders. Its types are Nat, Unit, live arrows
+-- (`tArr`, a Π whose quantity is affine or reuse), and erased Πs
+-- (`tEra D B`, the type `Π (- _ : D) → B` for any closed domain D). It
+-- is built from
 --   ze, su, one, var,
 --   lam (`lLam`, a live λ),
---   app (`lApp`, any function term applied to an argument), and
+--   app (`lApp`, any function term applied to an argument),
+--   an erased λ (`lELam`, the source term `lam erased D b`),
+--   an erased application (`lEApp g a`, any term `g` of an erased-Π
+--   type applied to `a`; `a` is any source term), and
 --   an erased λ applied to its argument (`lDrop D a b`, the source term
 --   `app (lam erased D b) a`; D and a are any source terms).
 -- `⌈_⌉` embeds it into `Tm`. An application whose head is a λ is the
 -- let path of the elaborator, a variable head is the `Appv` path, and a
--- λ with no argument is a `Lam` value. Spines of any length are covered.
+-- λ with no argument is a `Lam` value. Spines of any length are covered,
+-- with live and erased arguments in any order, and a binder of any of
+-- these types, including one whose type starts with or contains erased
+-- Πs, is applied along its type.
 --
 -- Source evaluation `sev` is call by value with fuel. A λ is a closure
 -- over the source environment. An application evaluates the function,
 -- then the argument, then spends one unit of fuel and runs the body.
--- An erased application does not evaluate its argument.
+-- An erased binder has no run value: an erased λ is its body, and an
+-- erased application is its function. Neither reads the erased
+-- argument or spends fuel.
 --
 -- `V A v w` relates a source value to an image value at type A: equal
--- numerals at Nat, `ttS`/`ttC` at Unit, and at `tArr q A B` every
--- related argument pair applies, at every fuel at which the source
--- application succeeds, to a related result at the same fuel.
--- `RelC env ρ` says each live source binder is `V`-related to the image
--- value its `cfresh` name looks up to in `env`. Other names in `env`
--- are unconstrained.
+-- numerals at Nat, `ttS`/`ttC` at Unit, at `tArr q A B` every related
+-- argument pair applies, at every fuel at which the source application
+-- succeeds, to a related result at the same fuel, and at `tEra D B` the
+-- relation at B. `RelC env ρ` says each live source binder is
+-- `V`-related to the image value its `cfresh` name looks up to in
+-- `env`. Other names in `env` are unconstrained.
 --
 -- `toIR-closures-open`: if `elaborateC` maps `t` to `tm` in the context
 -- `cxOf Γ`, `RelC env ρ`, and `sev f ρ t ≡ just v`, then
 -- `evC f env tm ≡ just w` with `V A v w`. The image needs no more fuel
 -- than the source: a λ applied directly is a `Let` and spends nothing.
 -- `toIR-closures` is the closed case. `toIR-closures-nat` reads off the
--- numeral at Nat.
+-- numeral at Nat. `toIR-closures-lay`: the layout returned is the
+-- layout of the type.
 --
 -- Erased arguments. `lDrop-sev-irr` and `lDrop-elab-irr` say the source
--- value and the image of an erased application do not depend on the
--- erased domain or argument. `Muro.IR.Closures` proves the same of the
--- elaborator at the head of any spine (`applyC-erased-irr`,
+-- value and the image of an erased application of a λ do not depend on
+-- the erased domain or argument. `applyValueC-erased-irr` says the same
+-- of a value applied at an erased Π whose codomain is a fragment type,
+-- and `elabC-var-erased-irr` of a variable of erased-Π type applied to
+-- its erased argument and one more argument. `Muro.IR.Closures` proves
+-- the elaborator side at the head of any spine (`applyC-erased-irr`,
 -- `elabC-erased-irr`, `elabC-erased-spine-irr`), inside a value λ
--- (`lam-erased-irr`), and in a Π layout (`layC-erased-irr`).
+-- (`lam-erased-irr`), in a Π layout (`layC-erased-irr`), and at a value
+-- (`applyValueC-erased-step`, `applyValueC-erased-rec`).
 --
--- Not in the fragment: a binder or a value whose type has an erased Π.
--- `layout_of` drops an erased Π from a function layout, and
--- `apply_value` still turns every spine argument into an `Appv`, so a
--- value of that type applied to its erased argument is outside this
--- theorem. Pairs, matches, words, definitions, constructors, streams,
--- and the IR passes are outside too.
+-- Not in the fragment: pairs, matches, words, definitions,
+-- constructors, streams, type variables, and the IR passes.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -74,6 +85,7 @@ open import Relation.Nullary.Decidable.Core using (yes; no)
 
 open import Muro.Base
 open import Muro.Syntax
+open import Muro.Subst using (closed)
 open import Muro.IR using (IRGrade; affineG; reuseG; qtyGrade; size)
 open import Muro.IR.Closures
 
@@ -130,22 +142,26 @@ lq lReuse = reuse
 data Ty : Set where
   tNat tUnit : Ty
   tArr : LQ → Ty → Ty → Ty
+  tEra : Tm 0 → Ty → Ty
 
 ⌊_⌋ : Ty → ∀ {n} → Tm n
 ⌊ tNat ⌋ = nat
 ⌊ tUnit ⌋ = unit
 ⌊ tArr q A B ⌋ = pi (lq q) ⌊ A ⌋ ⌊ B ⌋
+⌊ tEra D B ⌋ = pi erased (closed D) ⌊ B ⌋
 
 layT : Ty → CLay
 layT tNat = natL
 layT tUnit = unitL
 layT (tArr _ A B) = fnL (layT A) (layT B)
+layT (tEra _ B) = layT B
 
 layC-ty : ∀ A {n} → layC (⌊ A ⌋ {n}) ≡ ok (layT A)
 layC-ty tNat = refl
 layC-ty tUnit = refl
 layC-ty (tArr lAff A B) {n} rewrite layC-ty A {n} | layC-ty B {suc n} = refl
 layC-ty (tArr lReuse A B) {n} rewrite layC-ty A {n} | layC-ty B {suc n} = refl
+layC-ty (tEra D B) {n} = layC-ty B {suc n}
 
 layC-inv : ∀ A {n} {l} → layC (⌊ A ⌋ {n}) ≡ ok l → l ≡ layT A
 layC-inv A {n} eq = ok-inj (trans (sym eq) (layC-ty A {n}))
@@ -155,6 +171,7 @@ bindLay-ty : ∀ A l → bindLay (layT A) l ≡ layT A
 bindLay-ty tNat _ = refl
 bindLay-ty tUnit _ = refl
 bindLay-ty (tArr _ _ _) _ = refl
+bindLay-ty (tEra _ B) l = bindLay-ty B l
 
 infixl 5 _▹_
 
@@ -186,6 +203,8 @@ data L : Cx → Ty → Set where
   lLam  : ∀ {Γ A B} (q : LQ) → L (Γ ▹ A) B → L Γ (tArr q A B)
   lApp  : ∀ {Γ q A B} → L Γ (tArr q A B) → L Γ A → L Γ B
   lDrop : ∀ {Γ B} (D a : Tm (len Γ)) → L (drp Γ) B → L Γ B
+  lELam : ∀ {Γ D B} → L (drp Γ) B → L Γ (tEra D B)
+  lEApp : ∀ {Γ D B} → L Γ (tEra D B) → Tm (len Γ) → L Γ B
 
 ⌈_⌉ : ∀ {Γ A} → L Γ A → Tm (len Γ)
 ⌈ lZe ⌉ = ze
@@ -195,6 +214,8 @@ data L : Cx → Ty → Set where
 ⌈ lLam {A = A} q b ⌉ = lam (lq q) ⌊ A ⌋ ⌈ b ⌉
 ⌈ lApp f a ⌉ = app ⌈ f ⌉ ⌈ a ⌉
 ⌈ lDrop D a b ⌉ = app (lam erased D ⌈ b ⌉) a
+⌈ lELam {D = D} b ⌉ = lam erased (closed D) ⌈ b ⌉
+⌈ lEApp g a ⌉ = app ⌈ g ⌉ a
 
 ------------------------------------------------------------------------
 -- Source values and source evaluation.
@@ -240,6 +261,8 @@ mutual
   sev f ρ (lLam q b) = just (cloS ρ q b)
   sev f ρ (lApp g a) = sappM f (sev f ρ g) (sev f ρ a)
   sev f ρ (lDrop _ _ b) = sev f (s∘ ρ) b
+  sev f ρ (lELam b) = sev f (s∘ ρ) b
+  sev f ρ (lEApp g _) = sev f ρ g
 
   sappM : ℕ → Maybe SVal → Maybe SVal → Maybe SVal
   sappM f (just g) (just a) = sapp f g a
@@ -259,6 +282,8 @@ mutual
   sev-mono f ρ (lVar i) eq = eq
   sev-mono f ρ (lLam q b) eq = eq
   sev-mono f ρ (lDrop _ _ b) eq = sev-mono f (s∘ ρ) b eq
+  sev-mono f ρ (lELam b) eq = sev-mono f (s∘ ρ) b eq
+  sev-mono f ρ (lEApp g _) eq = sev-mono f ρ g eq
   sev-mono f ρ (lSu t) eq with sev f ρ t in e
   ... | just (natS n) rewrite sev-mono f ρ t e = eq
   ... | just ttS = ⊥-elim (nj eq)
@@ -298,10 +323,11 @@ V tUnit _ _ = ⊥
 V (tArr _ A B) g h =
   ∀ a c → V A a c → ∀ f v → sapp f g a ≡ just v →
   Σ CVal (λ w → appvC f (just h) (just c) ≡ just w × V B v w)
+V (tEra _ B) g h = V B g h
 
 cxOf : Cx → CCtx
 cxOf ∅ = []
-cxOf (Γ ▹ A) = cLive (cfresh (cxOf Γ)) (layT A) ∷ cxOf Γ
+cxOf (Γ ▹ A) = cLive (cfresh (cxOf Γ)) (layT A) (tyC (⌊ A ⌋ {len Γ}) []) ∷ cxOf Γ
 cxOf (drp Γ) = cGone ∷ cxOf Γ
 
 len-cx : ∀ Γ → length (cxOf Γ) ≡ len Γ
@@ -317,8 +343,14 @@ ixNm {Γ ▹ _} here = cfresh (cxOf Γ)
 ixNm (there i) = ixNm i
 ixNm (skip i) = ixNm i
 
+-- The scope a binder's type was written at.
+ixK : ∀ {Γ A} → Ix Γ A → ℕ
+ixK {Γ ▹ _} here = len Γ
+ixK (there i) = ixK i
+ixK (skip i) = ixK i
+
 ix-look : ∀ {Γ A} (i : Ix Γ A) →
-  clookup (cxOf Γ) (toℕ (ixFin i)) ≡ ok (cLive (ixNm i) (layT A))
+  clookup (cxOf Γ) (toℕ (ixFin i)) ≡ ok (cLive (ixNm i) (layT A) (tyC (⌊ A ⌋ {ixK i}) []))
 ix-look here = refl
 ix-look (there i) = ix-look i
 ix-look (skip i) = ix-look i
@@ -359,35 +391,44 @@ rel-fresh {env} {ρ = ρ} Γ c le rel =
 data Pkg (A : Ty) : Set where
   pkg : ∀ {Δ} → SEnv Δ → L Δ A → Pkg A
 
-infixr 5 _sp∷_
+infixr 5 _sp∷_ _e∷_
 
 data Sp : Ty → Ty → Set where
   sp[]  : ∀ {T} → Sp T T
   _sp∷_ : ∀ {q A B R} → Pkg A → Sp B R → Sp (tArr q A B) R
+  -- An erased argument is any source term and the context it was
+  -- written in. Neither side evaluates it.
+  _e∷_  : ∀ {D B R} → CArg → Sp B R → Sp (tEra D B) R
 
 argsOf : ∀ {T R} → Sp T R → List CArg
 argsOf sp[] = []
 argsOf (pkg {Δ} _ a sp∷ ps) = carg ⌈ a ⌉ (cxOf Δ) ∷ argsOf ps
+argsOf (c e∷ ps) = c ∷ argsOf ps
 
 foldS : ℕ → ∀ {T R} → SVal → Sp T R → Maybe SVal
 foldS f g sp[] = just g
 foldS f g (pkg ρ a sp∷ ps) =
   bindS (sev f ρ a) (λ av → bindS (sapp f g av) (λ g′ → foldS f g′ ps))
+foldS f g (_ e∷ ps) = foldS f g ps
 
 data SpOK (env : CEnv) (b : ℕ) : ∀ {T R} → Sp T R → Set where
   ok[] : ∀ {T} → SpOK env b (sp[] {T})
   ok∷  : ∀ {q A B R Δ} {ρ : SEnv Δ} {a : L Δ A} {ps : Sp B R} →
          RelC env ρ → len Δ ≤ b → SpOK env b ps →
          SpOK env b (_sp∷_ {q = q} (pkg ρ a) ps)
+  okE  : ∀ {D B R} {c : CArg} {ps : Sp B R} →
+         SpOK env b ps → SpOK env b (_e∷_ {D = D} c ps)
 
 spok-up : ∀ {env b b′ T R} {sp : Sp T R} → b ≤ b′ → SpOK env b sp → SpOK env b′ sp
 spok-up le ok[] = ok[]
 spok-up le (ok∷ rel l o) = ok∷ rel (≤-trans l le) (spok-up le o)
+spok-up le (okE o) = okE (spok-up le o)
 
 spok-fresh : ∀ {env T R} {sp : Sp T R} Γ c → SpOK env (len Γ) sp →
   SpOK ((cfresh (cxOf Γ) , c) ∷ env) (len Γ) sp
 spok-fresh Γ c ok[] = ok[]
 spok-fresh Γ c (ok∷ rel l o) = ok∷ (rel-fresh Γ c l rel) l (spok-fresh Γ c o)
+spok-fresh Γ c (okE o) = okE (spok-fresh Γ c o)
 
 -- An application pushes its argument onto the spine.
 app-src : ∀ f (mg ma : Maybe SVal) (k : SVal → Maybe SVal) →
@@ -407,6 +448,19 @@ su-inv nothing ()
 nil-src : ∀ (m : Maybe SVal) {v} → m ≡ just v → bindS m (λ g → just g) ≡ just v
 nil-src (just _) eq = eq
 nil-src nothing ()
+
+nil-inv : ∀ (m : Maybe SVal) {v} → bindS m (λ g → just g) ≡ just v → m ≡ just v
+nil-inv (just _) eq = eq
+nil-inv nothing ()
+
+-- A live arrow selects the live branch: the argument is elaborated and
+-- applied with one `Appv`, and the rest of the type sees it.
+live-step : ∀ (rec : CChild) q A B fun {k} (as : List CArg) {ℓ} (a : Tm ℓ) actx rest →
+  applyValueC rec fun (layT (tArr q A B)) (tyC (⌊ tArr q A B ⌋ {k}) as) (carg a actx ∷ rest)
+  ≡ (rec a actx >>= λ ae →
+       applyValueC rec (Appv fun (proj₁ ae)) (layT B) (tyC (⌊ B ⌋ {suc k}) (carg a actx ∷ as)) rest)
+live-step rec lAff A B fun as a actx rest = refl
+live-step rec lReuse A B fun as a actx rest = refl
 
 -- A live λ quantity selects the live branch.
 lamForm-live : ∀ (rec : CChild) q {ℓ} (A : Tm ℓ) b ctx →
@@ -470,7 +524,7 @@ mutual
   spine n {Γ} (lVar i) ρ env rel sp okp f v tm lay eqE eqS
     with rel-var rel i
   ... | c , look , vr =
-    valSpine n env sp okp f (slook ρ i) c (Var (ixNm i)) v tm lay look vr eqS
+    valSpine n env sp okp f (slook ρ i) c (Var (ixNm i)) v tm lay {ixK i} [] look vr eqS
       (trans (cong (λ r → nameC (rc n) r (argsOf sp)) (sym (ix-look i))) eqE)
 
   spine n {Γ} (lApp g a) ρ env rel sp okp f v tm lay eqE eqS =
@@ -479,6 +533,18 @@ mutual
 
   spine n {Γ} (lDrop D a b) ρ env rel sp okp f v tm lay eqE eqS =
     spine n b (s∘ ρ) env (rGone rel) sp (spok-up (n≤1+n _) okp) f v tm lay eqE eqS
+
+  -- An erased λ is its body under an erased binder, with or without its
+  -- argument.
+  spine n {Γ} (lELam b) ρ env rel sp[] ok[] f v tm lay eqE eqS =
+    thm n b (s∘ ρ) env (rGone rel) f v tm lay eqE (nil-inv (sev f (s∘ ρ) b) eqS)
+
+  spine n {Γ} (lELam b) ρ env rel (carg _ _ e∷ ps) (okE okps) f v tm lay eqE eqS =
+    spine n b (s∘ ρ) env (rGone rel) ps (spok-up (n≤1+n _) okps) f v tm lay eqE eqS
+
+  -- An erased application pushes its argument onto the spine unread.
+  spine n {Γ} (lEApp g a) ρ env rel sp okp f v tm lay eqE eqS =
+    spine n g ρ env rel (carg a (cxOf Γ) e∷ sp) (okE okp) f v tm lay eqE eqS
 
   spine n {Γ} (lLam {A = A} q b) ρ env rel sp[] ok[] f v tm lay eqE refl
     with bindR-inv (layC (⌊ A ⌋ {len Γ})) _
@@ -498,7 +564,7 @@ mutual
     with bindR-inv
            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cxOf (Γ ▹ A))) _
            (subst (λ l′ → letBody (cfresh (cxOf Γ)) l′ (qtyGrade (lq q)) atm
-                            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cLive (cfresh (cxOf Γ)) l′ ∷ cxOf Γ))
+                            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cLive (cfresh (cxOf Γ)) l′ (tyC (⌊ A ⌋ {len Γ}) []) ∷ cxOf Γ))
                           ≡ ok (tm , lay))
                   (bindLay-ty A al) e2)
   ... | (btm , bl) , eqB , refl
@@ -525,20 +591,27 @@ mutual
     w , trans (cong (letC (suc f) env (cfresh (cxOf Γ)) btm) evA) evB , vw
 
   valSpine : ∀ n env {T R} (sp : Sp T R) {b} → SpOK env b sp →
-    ∀ f g h fun v tm lay →
+    ∀ f g h fun v tm lay {k} (as : List CArg) →
     evC f env fun ≡ just h → V T g h → foldS f g sp ≡ just v →
-    applyValueC (rc n) fun (layT T) (argsOf sp) ≡ ok (tm , lay) →
+    applyValueC (rc n) fun (layT T) (tyC (⌊ T ⌋ {k}) as) (argsOf sp) ≡ ok (tm , lay) →
     Out R f env tm v
-  valSpine n env sp[] ok[] f g h fun v tm lay evF vgh refl refl = h , evF , vgh
-  valSpine n env (pkg {Δ} ρp a sp∷ ps) (ok∷ relp _ okps) f g h fun v tm lay evF vgh eqS eqE
-    with bindR-inv (rc n ⌈ a ⌉ (cxOf Δ)) _ eqE | bindS-inv (sev f ρp a) _ eqS
+  valSpine n env sp[] ok[] f g h fun v tm lay as evF vgh refl refl = h , evF , vgh
+  valSpine n env (_sp∷_ {q = q} {A = A} {B = B} (pkg {Δ} ρp a) ps) (ok∷ relp _ okps)
+      f g h fun v tm lay {k} as evF vgh eqS eqE
+    with bindR-inv (rc n ⌈ a ⌉ (cxOf Δ)) _
+           (trans (sym (live-step (rc n) q A B fun {k} as ⌈ a ⌉ (cxOf Δ) (argsOf ps))) eqE)
+       | bindS-inv (sev f ρp a) _ eqS
   ... | (atm , al) , eqA , e1 | av , eqSa , e2
     with bindS-inv (sapp f g av) _ e2 | thm n a ρp env relp f av atm al eqA eqSa
   ... | g′ , eqApp , eqRest | c , evA , vac
     with vgh av c vac f g′ eqApp
   ... | w′ , evApp , vB =
-    valSpine n env ps okps f g′ w′ (Appv fun atm) v tm lay
+    valSpine n env ps okps f g′ w′ (Appv fun atm) v tm lay {suc k} (carg ⌈ a ⌉ (cxOf Δ) ∷ as)
       (trans (cong₂ (appvC f) evF evA) evApp) vB eqRest e1
+  -- At an erased Π the argument is dropped: no `Appv`, no fuel, and the
+  -- same function value.
+  valSpine n env (c e∷ ps) (okE okps) f g h fun v tm lay {k} as evF vgh eqS eqE =
+    valSpine n env ps okps f g h fun v tm lay {suc k} (c ∷ as) evF vgh eqS eqE
 
 ------------------------------------------------------------------------
 -- The theorems.
@@ -576,6 +649,52 @@ lDrop-elab-irr : ∀ n ctx {Γ B} (D₁ D₂ a₁ a₂ : Tm (len Γ)) (b : L (dr
 lDrop-elab-irr zero _ _ _ _ _ _ = refl
 lDrop-elab-irr (suc _) _ _ _ _ _ _ = refl
 
+-- A value applied along a fragment type never reads the arguments its
+-- type has taken: they are only consulted at a binder variable, and a
+-- fragment type has none.
+mutual
+  env-irr : ∀ (rec : CChild) T {k} (as₁ as₂ : List CArg) fun lay args →
+    applyValueC rec fun lay (tyC (⌊ T ⌋ {k}) as₁) args
+    ≡ applyValueC rec fun lay (tyC (⌊ T ⌋ {k}) as₂) args
+  env-irr rec T as₁ as₂ fun lay [] = refl
+  env-irr rec tNat as₁ as₂ fun lay (c ∷ rest) = refl
+  env-irr rec tUnit as₁ as₂ fun lay (c ∷ rest) = refl
+  env-irr rec (tArr lAff A B) as₁ as₂ fun lay (c ∷ rest) = live-irr rec B as₁ as₂ fun lay c rest
+  env-irr rec (tArr lReuse A B) as₁ as₂ fun lay (c ∷ rest) = live-irr rec B as₁ as₂ fun lay c rest
+  env-irr rec (tEra D B) as₁ as₂ fun lay (c ∷ rest) = env-irr rec B (c ∷ as₁) (c ∷ as₂) fun lay rest
+
+  live-irr : ∀ (rec : CChild) B {k} (as₁ as₂ : List CArg) fun lay c rest →
+    liveC rec fun lay (tyC (⌊ B ⌋ {suc k}) (c ∷ as₁)) c rest
+    ≡ liveC rec fun lay (tyC (⌊ B ⌋ {suc k}) (c ∷ as₂)) c rest
+  live-irr rec B as₁ as₂ fun (fnL _ ret) (carg a actx) rest with rec a actx
+  ... | ok ae = env-irr rec B (carg a actx ∷ as₁) (carg a actx ∷ as₂) (Appv fun (proj₁ ae)) ret rest
+  ... | fail _ = refl
+  live-irr rec B as₁ as₂ fun opaqueL (carg a actx) rest with rec a actx
+  ... | ok ae = env-irr rec B (carg a actx ∷ as₁) (carg a actx ∷ as₂) (Appv fun (proj₁ ae)) opaqueL rest
+  ... | fail _ = refl
+  live-irr rec B as₁ as₂ fun natL c rest = refl
+  live-irr rec B as₁ as₂ fun unitL c rest = refl
+
+-- A value at an erased Π: the erased argument, its context, and the
+-- domain do not change the image.
+applyValueC-erased-irr : ∀ (rec : CChild) fun lay {k} (D₁ D₂ : Tm k) B (as : List CArg)
+  (c₁ c₂ : CArg) rest →
+  applyValueC rec fun lay (tyC (pi erased D₁ (⌊ B ⌋ {suc k})) as) (c₁ ∷ rest)
+  ≡ applyValueC rec fun lay (tyC (pi erased D₂ (⌊ B ⌋ {suc k})) as) (c₂ ∷ rest)
+applyValueC-erased-irr rec fun lay D₁ D₂ B as c₁ c₂ rest =
+  env-irr rec B (c₁ ∷ as) (c₂ ∷ as) fun lay rest
+
+-- A variable of erased-Π type, applied to its erased argument and one
+-- more: the erased argument is not read.
+elabC-var-erased-irr : ∀ m {Γ D B} (i : Ix Γ (tEra D B)) (a₁ a₂ x : Tm (len Γ)) →
+  elabC (suc m) (cxOf Γ) (app (app ⌈ lVar i ⌉ a₁) x)
+  ≡ elabC (suc m) (cxOf Γ) (app (app ⌈ lVar i ⌉ a₂) x)
+elabC-var-erased-irr m {Γ} {D} {B} i a₁ a₂ x =
+  trans (cong (λ r → nameC (rc m) r (carg a₁ (cxOf Γ) ∷ carg x (cxOf Γ) ∷ [])) (ix-look i))
+    (trans (applyValueC-erased-irr (rc m) (Var (ixNm i)) (layT B) {ixK i} (closed D) (closed D) B []
+              (carg a₁ (cxOf Γ)) (carg a₂ (cxOf Γ)) (carg x (cxOf Γ) ∷ []))
+           (sym (cong (λ r → nameC (rc m) r (carg a₂ (cxOf Γ) ∷ carg x (cxOf Γ) ∷ [])) (ix-look i))))
+
 ------------------------------------------------------------------------
 -- Layouts. The layout the elaborator returns for a fragment term is
 -- the layout of its type: `fnL` for every arrow, with no source
@@ -602,11 +721,14 @@ mutual
     with bindR-inv (rc n ⌈ u ⌉ (cxOf Γ)) _ eqE
   ... | _ , _ , refl = refl
   laySpine n (lVar i) sp tm lay eqE =
-    layValue n sp (Var (ixNm i)) tm lay
+    layValue n sp (Var (ixNm i)) tm lay {ixK i} []
       (trans (cong (λ r → nameC (rc n) r (argsOf sp)) (sym (ix-look i))) eqE)
   laySpine n {Γ} (lApp g a) sp tm lay eqE =
     laySpine n g (pkg (dflt Γ) a sp∷ sp) tm lay eqE
   laySpine n (lDrop D a b) sp tm lay eqE = laySpine n b sp tm lay eqE
+  laySpine n (lELam b) sp[] tm lay eqE = layThm n b tm lay eqE
+  laySpine n (lELam b) (carg _ _ e∷ ps) tm lay eqE = laySpine n b ps tm lay eqE
+  laySpine n {Γ} (lEApp g a) sp tm lay eqE = laySpine n g (carg a (cxOf Γ) e∷ sp) tm lay eqE
   laySpine n {Γ} (lLam {A = A} q b) sp[] tm lay eqE
     with bindR-inv (layC (⌊ A ⌋ {len Γ})) _
            (trans (sym (lamForm-live (rc n) q ⌊ A ⌋ ⌈ b ⌉ (cxOf Γ))) eqE)
@@ -622,17 +744,21 @@ mutual
     with bindR-inv
            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cxOf (Γ ▹ A))) _
            (subst (λ l′ → letBody (cfresh (cxOf Γ)) l′ (qtyGrade (lq q)) atm
-                            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cLive (cfresh (cxOf Γ)) l′ ∷ cxOf Γ))
+                            (applyC (rc n) ⌈ b ⌉ (argsOf ps) (cLive (cfresh (cxOf Γ)) l′ (tyC (⌊ A ⌋ {len Γ}) []) ∷ cxOf Γ))
                           ≡ ok (tm , lay))
                   (bindLay-ty A al) e2)
   ... | (btm , bl) , eqB , refl = laySpine n b ps btm bl eqB
 
-  layValue : ∀ n {T R} (sp : Sp T R) fun tm lay →
-    applyValueC (rc n) fun (layT T) (argsOf sp) ≡ ok (tm , lay) → lay ≡ layT R
-  layValue n sp[] fun tm lay refl = refl
-  layValue n (pkg {Δ} _ a sp∷ ps) fun tm lay eqE
-    with bindR-inv (rc n ⌈ a ⌉ (cxOf Δ)) _ eqE
-  ... | (atm , _) , _ , e1 = layValue n ps (Appv fun atm) tm lay e1
+  layValue : ∀ n {T R} (sp : Sp T R) fun tm lay {k} (as : List CArg) →
+    applyValueC (rc n) fun (layT T) (tyC (⌊ T ⌋ {k}) as) (argsOf sp) ≡ ok (tm , lay) →
+    lay ≡ layT R
+  layValue n sp[] fun tm lay as refl = refl
+  layValue n (_sp∷_ {q = q} {A = A} {B = B} (pkg {Δ} _ a) ps) fun tm lay {k} as eqE
+    with bindR-inv (rc n ⌈ a ⌉ (cxOf Δ)) _
+           (trans (sym (live-step (rc n) q A B fun {k} as ⌈ a ⌉ (cxOf Δ) (argsOf ps))) eqE)
+  ... | (atm , _) , _ , e1 =
+    layValue n ps (Appv fun atm) tm lay {suc k} (carg ⌈ a ⌉ (cxOf Δ) ∷ as) e1
+  layValue n (c e∷ ps) fun tm lay {k} as eqE = layValue n ps fun tm lay {suc k} (c ∷ as) eqE
 
 toIR-closures-lay : ∀ {Γ A} (t : L Γ A) tm lay →
   elaborateC (cxOf Γ) ⌈ t ⌉ ≡ ok (tm , lay) → lay ≡ layT A
@@ -742,3 +868,108 @@ ex-capture-img = refl
 ex-capture-run : runC 0 (elaborateC [] ⌈ ex-capture ⌉)
   ≡ just (cloC (("b0" , natC 2) ∷ []) "b1" (Var "b0"))
 ex-capture-run = refl
+
+------------------------------------------------------------------------
+-- Erased Πs in a binder's type.
+------------------------------------------------------------------------
+
+private
+  n7 : ∀ {n} → Tm n
+  n7 = su (su (su (su (su (su (su ze))))))
+
+eNatNat : Ty
+eNatNat = tEra typ natNat
+
+-- let f : Π (- A : Type) → Nat → Nat = λ (- A : Type) → λ (x : Nat) → suc x
+-- in f e 2
+--
+-- `f` is a binder whose type starts with an erased Π. Its layout is
+-- `fnL natL natL`; `e` is dropped and `2` is the one `Appv`.
+ex-lead-with : Tm 1 → L ∅ tNat
+ex-lead-with e =
+  lApp (lLam {A = eNatNat} lAff (lApp (lEApp (lVar here) e) (lSu (lSu lZe))))
+       (lELam (lLam lAff (lSu (lVar here))))
+
+-- `e` is `F32`, a machine type the elaborator refuses on its own.
+ex-lead : L ∅ tNat
+ex-lead = ex-lead-with f32ty
+
+ex-lead-img : elaborateC [] ⌈ ex-lead ⌉
+  ≡ ok ( Let "b0" (fnL natL natL) affineG
+           (Lam "b1" natL affineG (Su (Var "b1")))
+           (Appv (Var "b0") (Su (Su Ze)))
+       , natL)
+ex-lead-img = refl
+
+ex-lead-src : sev 2 s∅ ex-lead ≡ just (natS 3)
+ex-lead-src = refl
+
+ex-lead-run : runC 1 (elaborateC [] ⌈ ex-lead ⌉) ≡ just (natC 3)
+ex-lead-run = refl
+
+ex-lead-thm : ∀ tm lay → elaborateC [] ⌈ ex-lead ⌉ ≡ ok (tm , lay) →
+  evC 2 [] tm ≡ just (natC 3)
+ex-lead-thm tm lay eq = toIR-closures-nat ex-lead 2 3 tm lay eq refl
+
+ex-lead-erased-irr : elaborateC [] ⌈ ex-lead ⌉ ≡ elaborateC [] ⌈ ex-lead-with nat ⌉
+ex-lead-erased-irr = refl
+
+-- (λ (f : Π (- _ : Nat) → Nat) → f 7) (λ (- n : Nat) → 2)
+--
+-- Every Π of `f` is erased, so its layout is `natL` and applying it is
+-- the variable itself.
+ex-only : L ∅ tNat
+ex-only = lApp (lLam {A = tEra nat tNat} lAff (lEApp (lVar here) n7)) (lELam (lSu (lSu lZe)))
+
+ex-only-img : elaborateC [] ⌈ ex-only ⌉
+  ≡ ok (Let "b0" natL affineG (Su (Su Ze)) (Var "b0") , natL)
+ex-only-img = refl
+
+ex-only-run : runC 0 (elaborateC [] ⌈ ex-only ⌉) ≡ just (natC 2)
+ex-only-run = refl
+
+ex-only-thm : ∀ tm lay → elaborateC [] ⌈ ex-only ⌉ ≡ ok (tm , lay) →
+  evC 1 [] tm ≡ just (natC 2)
+ex-only-thm tm lay eq = toIR-closures-nat ex-only 1 2 tm lay eq refl
+
+-- (λ (f : Π (x : Nat) → Π (- A : Type) → Nat → Nat) → f 1 F32 2)
+--   (λ (x : Nat) → λ (- A : Type) → λ (y : Nat) → suc y)
+--
+-- A live, an erased, and a live Π: two `Appv`s.
+midTy : Ty
+midTy = tArr lAff tNat eNatNat
+
+ex-mid : L ∅ tNat
+ex-mid =
+  lApp (lLam {A = midTy} lAff
+         (lApp (lEApp (lApp (lVar here) (lSu lZe)) f32ty) (lSu (lSu lZe))))
+       (lLam lAff (lELam (lLam lAff (lSu (lVar here)))))
+
+ex-mid-run : runC 2 (elaborateC [] ⌈ ex-mid ⌉) ≡ just (natC 3)
+ex-mid-run = refl
+
+ex-mid-thm : ∀ tm lay → elaborateC [] ⌈ ex-mid ⌉ ≡ ok (tm , lay) →
+  evC 3 [] tm ≡ just (natC 3)
+ex-mid-thm tm lay eq = toIR-closures-nat ex-mid 3 3 tm lay eq refl
+
+-- let k : Π (- A : Type) → Nat → Nat = λ (- A : Type) → λ (z : Nat) → suc z in
+-- (λ (h : (Π (- A : Type) → Nat → Nat) → Nat) → h k)
+--   (λ (g : Π (- A : Type) → Nat → Nat) → g F32 2)
+--
+-- A higher-order function whose parameter has an erased-Π type.
+hTy : Ty
+hTy = tArr lAff eNatNat tNat
+
+ex-higher : L ∅ tNat
+ex-higher =
+  lApp (lLam {A = eNatNat} lAff
+         (lApp (lLam {A = hTy} lAff (lApp (lVar here) (lVar (there here))))
+               (lLam lAff (lApp (lEApp (lVar here) f32ty) (lSu (lSu lZe))))))
+       (lELam (lLam lAff (lSu (lVar here))))
+
+ex-higher-run : runC 2 (elaborateC [] ⌈ ex-higher ⌉) ≡ just (natC 3)
+ex-higher-run = refl
+
+ex-higher-thm : ∀ tm lay → elaborateC [] ⌈ ex-higher ⌉ ≡ ok (tm , lay) →
+  evC 4 [] tm ≡ just (natC 3)
+ex-higher-thm tm lay eq = toIR-closures-nat ex-higher 4 3 tm lay eq refl
