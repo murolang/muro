@@ -10,8 +10,10 @@ defmodule Muro.Emit do
   A byte fold `Muro.Emit.FoldFast` can prove is a string scan, or a
   search for one, two or three bytes, is emitted as `:binary.match`.
   When that fold's stop test says later bytes leave the accumulator
-  unchanged, the search returns there. Any other fold stays the
-  closure that walks one byte at a time.
+  unchanged, the search returns there. A fold whose step is three
+  λs, or a run applied to variables and literals (`fold_step/2`), is
+  emitted as `muro_fold_N`, a tail-recursive helper that walks one
+  byte at a time. Any other fold stays the closure.
 
   A `repr` is emitted as `decode_<type>/1`, `decode_<type>/2`, and
   `encode_<type>/2` by `Muro.Repr`, from the same analysis the checker
