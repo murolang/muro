@@ -25,7 +25,7 @@ defmodule Muro.Toml do
   `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust zig asm otp js go mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
+  @backends ~w(elixir c rust rust-runtime zig asm otp js go mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """
@@ -934,10 +934,12 @@ defmodule Muro.Toml do
          {:ok, kind} <- field_kind(table, index, path, default),
          {:ok, module} <- field_module(table, index, path),
          {:ok, c_prefix} <- field_c_prefix(table, index, path),
+         {:ok, runtime} <- field_runtime(table, index, path),
          {:ok, impl} <- field_impl(table, index, path, kind),
          {:ok, imports} <- field_imports(table, index, path) do
       opts = [kind: kind]
       opts = if c_prefix == nil, do: opts, else: Keyword.put(opts, :c_prefix, c_prefix)
+      opts = if runtime == nil, do: opts, else: Keyword.put(opts, :runtime, runtime)
       opts = if impl == nil, do: opts, else: Keyword.put(opts, :impl, impl)
       opts = if imports == nil, do: opts, else: Keyword.put(opts, :imports, imports)
 
@@ -953,7 +955,8 @@ defmodule Muro.Toml do
   end
 
   defp module_keys(table, index, path) do
-    case Map.keys(table) -- ["book", "target", "backend", "module", "c_prefix", "impl", "imports"] do
+    case Map.keys(table) --
+           ["book", "target", "backend", "module", "c_prefix", "runtime", "impl", "imports"] do
       [] ->
         :ok
 
@@ -995,6 +998,19 @@ defmodule Muro.Toml do
 
       node ->
         {:error, "#{path}:#{node_line(node)}: modules entry #{index}: backend must be a string"}
+    end
+  end
+
+  defp field_runtime(table, index, path) do
+    case Map.get(table, "runtime") do
+      nil ->
+        {:ok, nil}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: modules entry #{index}: runtime must be a string"}
     end
   end
 
@@ -1173,6 +1189,7 @@ defmodule Muro.Toml do
   defp node_line({:aot, _, line}), do: line
   defp node_line(_other), do: 1
 
+  defp backend_atom("rust-runtime"), do: {:ok, :rust_runtime}
   defp backend_atom("rust-test"), do: {:ok, :rust_test}
   defp backend_atom("csharp-test"), do: {:ok, :csharp_test}
   defp backend_atom("family-json"), do: {:ok, :family_json}

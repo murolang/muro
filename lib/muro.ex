@@ -216,17 +216,43 @@ defmodule Muro do
   and each role of a choreography is a typed machine, in
   `pub mod muro__choreographies`.
   `rustc` translates that file. The proof stops at the image.
+
+  `runtime: "crate::muro_rt"` writes a book that is `use crate::muro_rt::*;`
+  in place of its own copy of the runtime (`Muro.Emit.Rust.runtime_source/0`).
+  Books written that way share `muro__slice` and the other runtime types.
+  `emit_runtime: true` also writes that module beside the book, named
+  after the last segment of the path (`muro_rt.rs`). It needs `runtime:`.
+  Absent, the file is self-contained.
   """
   def emit_rust(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
+    runtime = Keyword.get(opts, :runtime)
+    emit_runtime? = Keyword.get(opts, :emit_runtime, false)
 
-    with {:ok, book} <- checked_book(path, opts),
-         {:ok, source} <- Emit.Rust.render(book, stem) do
+    with :ok <- rust_runtime_opts(runtime, emit_runtime?),
+         {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Rust.render(book, stem, runtime: runtime) do
       rs = Path.join(dir, stem <> ".rs")
       File.write!(rs, source)
-      {:ok, [rs]}
+
+      if emit_runtime? do
+        rt = Path.join(dir, Emit.Rust.runtime_file(runtime))
+        File.write!(rt, Emit.Rust.runtime_source())
+        {:ok, [rs, rt]}
+      else
+        {:ok, [rs]}
+      end
     end
+  end
+
+  defp rust_runtime_opts(nil, true),
+    do: {:error, "--emit-runtime needs --runtime-module, the path the books use"}
+
+  defp rust_runtime_opts(nil, _emit?), do: :ok
+
+  defp rust_runtime_opts(path, _emit?) do
+    if Emit.Rust.runtime_path?(path), do: :ok, else: {:error, Emit.Rust.runtime_path_msg(path)}
   end
 
   @doc """

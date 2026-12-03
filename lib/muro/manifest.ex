@@ -23,7 +23,7 @@ defmodule Muro.Manifest do
       `opts` is a keyword list: `kind: :elixir` (the default),
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
       `kind: :csharp_test`, `kind: :fsm`,
-      `kind: :c`, `kind: :rust`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
+      `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
       `kind: :js`, `kind: :go`, `kind: :mbi`, `kind: :family_json`,
       or `kind: :mermaid`.
       For `:exunit`, an optional `impl:` alias is the implementation
@@ -34,6 +34,16 @@ defmodule Muro.Manifest do
       `imports: true` collects closed equations from the files that
       book imports directly. The default is `false`. `imports:` on an
       `:elixir` entry is an error.
+      `kind: :rust_runtime` writes the Rust runtime as one module
+      (`Muro.Emit.Rust.runtime_source/0`). The book is read for the gen
+      header only. `runtime:` is only valid for `kind: :rust`. It is a
+      Rust path such as `"crate::muro_rt"`, and that book is then
+      `use crate::muro_rt::*;` in place of its own copy of the runtime,
+      so books that name the same path share `muro__slice` and the other
+      runtime types. Omitted, the file is self-contained. In
+      `muro.toml` the entry's `backend` is `rust-runtime`, and the key is
+      `runtime`. The last segment of the path is not `crate`, `self`, or
+      `super`.
       `c_prefix:` is only valid for `kind: :c`. It is a C identifier,
       including the separator (`admit_`), prepended to every run and
       to that book's session entry points. Omitted, those names stay
@@ -51,7 +61,7 @@ defmodule Muro.Manifest do
   `MURO_IMPL_FOO_BAR`.
 
   `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
-  `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
+  `:c`, `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:go`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
   `:csharp_test`, `:family_json`, or `:mermaid`
   entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
   `.s`, `.mjs`, `.go`, `.ex`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
@@ -79,7 +89,7 @@ defmodule Muro.Manifest do
   defstruct [:version, :fuel, :modules, :deps, :source, backend: nil]
 
   @keys [:backend, :fuel, :modules, :muro, :muro_deps]
-  @entry_opts [:kind, :impl, :imports, :c_prefix]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -720,6 +730,7 @@ defmodule Muro.Manifest do
              :elixir,
              :c,
              :rust,
+             :rust_runtime,
              :zig,
              :asm,
              :otp,
@@ -740,7 +751,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, rust-runtime, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -847,6 +858,7 @@ defmodule Muro.Manifest do
     {impl, impl_errors} = take_impl(opts, kind, kind_errors == [], index)
     {imports, import_errors} = take_imports(opts, kind, kind_errors == [], index)
     {c_prefix, c_prefix_errors} = take_c_prefix(opts, kind, kind_errors == [], index)
+    {runtime, runtime_errors} = take_runtime(opts, kind, kind_errors == [], index)
 
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
@@ -860,7 +872,8 @@ defmodule Muro.Manifest do
         module_errors ++
         target_errors ++
         opt_errors ++
-        kind_errors ++ impl_errors ++ import_errors ++ c_prefix_errors ++ ext_errors
+        kind_errors ++
+        impl_errors ++ import_errors ++ c_prefix_errors ++ runtime_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
@@ -871,7 +884,8 @@ defmodule Muro.Manifest do
           kind: kind,
           impl: impl,
           imports: imports,
-          c_prefix: c_prefix
+          c_prefix: c_prefix,
+          runtime: runtime
         }
       end
 
@@ -925,6 +939,7 @@ defmodule Muro.Manifest do
              :otp,
              :c,
              :rust,
+             :rust_runtime,
              :zig,
              :asm,
              :js,
@@ -1014,6 +1029,32 @@ defmodule Muro.Manifest do
           []
           |> c_prefix_kind_error(kind, kind_ok?, index)
           |> c_prefix_text_error(value, index)
+
+        if errors == [], do: {value, []}, else: {nil, errors}
+    end
+  end
+
+  # The shared runtime module a `:rust` book is `use`d from. The path is
+  # the Rust path of a module the `:rust_runtime` entry writes.
+  defp take_runtime(opts, kind, kind_ok?, index) do
+    case Keyword.fetch(opts, :runtime) do
+      :error ->
+        {nil, []}
+
+      {:ok, value} ->
+        errors =
+          cond do
+            kind_ok? and kind != :rust ->
+              ["modules entry #{index}: runtime: is only valid for kind: :rust"]
+
+            not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
+              [
+                "modules entry #{index}: runtime: must be a Rust path such as crate::muro_rt, got: #{inspect(value)}"
+              ]
+
+            true ->
+              []
+          end
 
         if errors == [], do: {value, []}, else: {nil, errors}
     end
@@ -1130,6 +1171,7 @@ defmodule Muro.Manifest do
        when kind in [
               :c,
               :rust,
+              :rust_runtime,
               :zig,
               :asm,
               :js,
@@ -1154,6 +1196,10 @@ defmodule Muro.Manifest do
 
   defp extension_errors(:c, rel, index), do: extension_errors(rel, ".c", :c, index)
   defp extension_errors(:rust, rel, index), do: extension_errors(rel, ".rs", :rust, index)
+
+  defp extension_errors(:rust_runtime, rel, index),
+    do: extension_errors(rel, ".rs", :rust_runtime, index)
+
   defp extension_errors(:zig, rel, index), do: extension_errors(rel, ".zig", :zig, index)
   defp extension_errors(:asm, rel, index), do: extension_errors(rel, ".s", :asm, index)
   defp extension_errors(:js, rel, index), do: extension_errors(rel, ".mjs", :js, index)

@@ -24,6 +24,8 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend mermaid
       mix muro.emit path.muro --backend mbi
       mix muro.emit path.muro --node a
+      mix muro.emit path.muro --fuel 5000000
+      mix muro.emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
 
   The default backend is Elixir, the same text as `Muro.emit_file/3`.
   The module name is the file stem (`half_ok.muro` becomes `HalfOk`).
@@ -60,6 +62,22 @@ defmodule Mix.Tasks.Muro.Emit do
   are listed on standard error, then a line `N tests, M skipped`.
   Standard output is only the test file. `--node` with this backend is
   refused.
+
+  `--fuel N` is how far the checker reduces each definition before the
+  book is emitted, as for `muro check --fuel`. N is a positive integer.
+  A book that runs out of fuel is refused and nothing is written. Every
+  backend takes it. A book that a manifest checks with `fuel:` is emitted
+  by hand with the same `--fuel`.
+
+  `--backend rust --runtime-module PATH` writes the book as `use PATH::*;`
+  in place of its own copy of the runtime. PATH is a Rust path such as
+  `crate::muro_rt`. Books written with the same PATH share one
+  `muro__slice`, `muro__Nat`, `muro__Erased`, `muro__Pair`, `muro__Stream`,
+  and `muro__str`, so a slice passes from one book to the next with no
+  copy. `--emit-runtime` also writes that module beside the book, named
+  after the last segment of PATH (`crate::muro_rt` is `muro_rt.rs`); it is
+  the same text for every book. Without `--runtime-module`, the file is
+  self-contained, as before. Another backend refuses both flags.
 
   A file with `param`s is refused by every backend except `exunit`,
   `pytest`, `rust-test`, and `csharp-test`. Those four check the params
