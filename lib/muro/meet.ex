@@ -97,12 +97,12 @@ defmodule Muro.Meet do
         %{states: [], transitions: []}
 
       g ->
-        %{states: g.states, transitions: g.transitions}
+        %{states: Enum.reverse(g.states), transitions: Enum.reverse(g.transitions)}
     end
   end
 
   defp diverged(a, b) do
-    path = Process.get(@path_key, [])
+    path = Enum.reverse(Process.get(@path_key, []))
     where = if path == [], do: "", else: " after " <> Enum.join(path, ", ")
 
     msg =
@@ -122,7 +122,7 @@ defmodule Muro.Meet do
 
   defp took(labels, proto_step, downs \\ {0, 0}) do
     labels = List.wrap(labels)
-    Process.put(@path_key, Process.get(@path_key, []) ++ labels)
+    Process.put(@path_key, :lists.reverse(labels) ++ Process.get(@path_key, []))
     Process.put(@proto_key, advance_proto(Process.get(@proto_key), proto_step))
     record_step(labels, downs)
   end
@@ -194,7 +194,7 @@ defmodule Muro.Meet do
                 g
                 | next: id + 1,
                   index: Map.put(g.index, key, id),
-                  states: g.states ++ [st]
+                  states: [st | g.states]
               }
 
               {g, id}
@@ -210,7 +210,7 @@ defmodule Muro.Meet do
 
             pend ->
               trans = %{from: pend.from, to: id, label: pend.label, loc: pend.loc, side: :both}
-              %{g | transitions: g.transitions ++ [trans]}
+              %{g | transitions: [trans | g.transitions]}
           end
 
         Process.put(@graph_key, g)

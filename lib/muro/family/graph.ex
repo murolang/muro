@@ -73,6 +73,7 @@ defmodule Muro.Family.Graph do
 
   alias Muro.Temporal
   alias Muro.Temporal.Graph, as: Meet
+  alias Muro.Temporal.Ints
 
   # One rerun after the first attempt. The next death gives up.
   # With the fixed script in `instances/2`, this bound is the model.
@@ -102,7 +103,7 @@ defmodule Muro.Family.Graph do
     Muro.Explore.note(:family, family.name)
 
     with {:ok, meet} <- fetch_meet(book, family.meeting),
-         {:ok, %{g: mg}} <- Muro.Temporal.prepare(book, meet.name, :ok) do
+         {:ok, %{g: mg, cs: confs}} <- Muro.Temporal.prepare(book, meet.name, :ok) do
       instances = Keyword.get(opts, :instances) || instances(book, family)
       rules = Map.new(family.rules, &{&1.ctor, &1.hold})
       one_way = one_way_set(family)
@@ -113,7 +114,7 @@ defmodule Muro.Family.Graph do
         remember(
           {mg, instances, rules, one_way, family.name, Map.get(family, :redeliver, false), mode,
            narrow.in_order, narrow.dense},
-          fn -> compose(family, mg, instances, rules, one_way, narrow, mode) end
+          fn -> compose(family, mg, confs, instances, rules, one_way, narrow, mode) end
         )
       end
     end
@@ -149,14 +150,17 @@ defmodule Muro.Family.Graph do
 
   defp one_way_set(_family), do: MapSet.new()
 
-  defp compose(family, mg, instances, rules, one_way, narrow, mode) do
+  defp compose(family, mg, confs, instances, rules, one_way, narrow, mode) do
     {server, task} = roles(mg)
 
     g = %{
       family: family.name,
       meet: mg,
+      confs: nil,
       instances: instances,
       by_id: Map.new(instances, &{&1.id, &1}),
+      by_key: Enum.group_by(instances, & &1.key),
+      by_key_kind: Enum.group_by(instances, &{&1.key, &1.kind}),
       rules: rules,
       keys: instances |> Enum.map(& &1.key) |> Enum.uniq(),
       server: server,
@@ -171,12 +175,25 @@ defmodule Muro.Family.Graph do
     }
 
     g = attach_once(g, family)
-    {states, parents, transitions, edges} = reachable(g)
+    g = %{g | confs: Map.new(confs, &{&1, conf_facts(g, &1)})}
+    found = reachable(g)
 
-    if emptied?(g, edges) do
+    if emptied?(g, found.edges) do
       {:error, empty_msg(g)}
     else
-      {:ok, %{g: g, states: states, parents: parents, transitions: transitions, edges: edges}}
+      ix = Ints.build(found.adj)
+      g = Map.merge(g, %{index: found.index, ix: ix})
+
+      {:ok,
+       %{
+         g: g,
+         states: found.states,
+         parents: found.parents,
+         transitions: found.transitions,
+         edges: found.edges,
+         index: found.index,
+         ix: ix
+       }}
     end
   end
 
@@ -296,21 +313,23 @@ defmodule Muro.Family.Graph do
   not add a state or a transition.
   """
   def decide(%{g: g, states: states, transitions: m} = search, formula) do
-    case formulas(g, formula) do
-      {:error, msg} ->
-        {:error, msg}
+    with_always_memo(fn ->
+      case formulas(g, formula) do
+        {:error, msg} ->
+          {:error, msg}
 
-      props ->
-        case Enum.find_value(props, &verdict(search, &1)) do
-          nil -> {:ok, length(states), m}
-          {:no, msg} -> {:error, msg}
-        end
-    end
+        props ->
+          case Enum.find_value(props, &verdict(search, &1)) do
+            nil -> {:ok, length(states), m}
+            {:no, msg} -> {:error, msg}
+          end
+      end
+    end)
   end
 
   @doc false
   def holds?(g, prop, state) do
-    holds(g, state, prop)
+    with_always_memo(fn -> holds(g, state, prop) end)
   end
 
   @doc false
@@ -351,15 +370,15 @@ defmodule Muro.Family.Graph do
   # still running means this instance opened beside it. One that arrives
   # later was not known, and a kind that is never held may open then.
   defp any_clear?(g, state, inst) do
-    Enum.all?(g.instances, fn other ->
-      other.id == inst.id or other.key != inst.key or
+    Enum.all?(of_key(g, inst.key), fn other ->
+      other.id == inst.id or
         not (running?(phase(state, other.id)) and known_at_open?(state, inst.id, other.id))
     end)
   end
 
   defp earlier_clear?(g, state, inst, mask) do
-    Enum.all?(g.instances, fn other ->
-      other.key != inst.key or other.index >= inst.index or
+    Enum.all?(of_key(g, inst.key), fn other ->
+      other.index >= inst.index or
         not unresolved?(phase(state, other.id)) or
         Bitwise.band(mask, bit(other.id)) == 0
     end)
@@ -375,17 +394,17 @@ defmodule Muro.Family.Graph do
   end
 
   # Same prune and lasso as a meeting. A family edge is `{tag, dest}` and
-  # the tag is not always an atom, so the destination is unwrapped here.
-  # A two-instance state can be a pair whose first cell is an atom.
-  # `Temporal.prune/2` would read that pair as an edge, so this calls
-  # `prune_dests/2`.
+  # the tag is not always an atom. A two-instance state can be a pair
+  # whose first cell is an atom, so the search keeps its own integer
+  # table of destinations and `Temporal.prune/2` is not asked to read an
+  # edge. State `i` is the `i`-th state of `states`, and the start is 0.
   defp verdict(%{g: g, states: states} = search, {:eventually, prop}) do
-    region = Enum.filter(states, fn state -> not holds(g, state, prop) end)
-    z = prune(search, region)
-    zset = MapSet.new(z)
+    {index, ix} = indexed(search)
+    region = ids_where(states, fn state -> not holds(g, state, prop) end)
+    alive = Ints.prune(ix, region)
 
-    if MapSet.member?(zset, g.start) do
-      {stem, loop} = lasso(search, z, g.start)
+    if Ints.alive?(alive, id_of(index, g.start)) do
+      {stem, loop} = lasso(search, index, alive, g.start)
       {:no, live_msg(g, {:eventually, prop}, [], stem, loop)}
     else
       nil
@@ -395,16 +414,19 @@ defmodule Muro.Family.Graph do
   defp verdict(%{g: g, states: states, parents: parents} = search, {:leads_to, p, q}) do
     cond do
       Enum.any?(states, &holds(g, &1, p)) ->
-        region = Enum.filter(states, fn state -> not holds(g, state, q) end)
-        z = prune(search, region)
-        zset = MapSet.new(z)
+        {index, ix} = indexed(search)
+        region = ids_where(states, fn state -> not holds(g, state, q) end)
+        alive = Ints.prune(ix, region)
 
-        case Enum.find(states, fn state -> holds(g, state, p) and MapSet.member?(zset, state) end) do
+        found =
+          first_state(states, 0, fn id, state -> Ints.alive?(alive, id) and holds(g, state, p) end)
+
+        case found do
           nil ->
             nil
 
           state ->
-            {stem, loop} = lasso(search, z, state)
+            {stem, loop} = lasso(search, index, alive, state)
             {:no, live_msg(g, {:leads_to, p, q}, trace(parents, state), stem, loop)}
         end
 
@@ -424,8 +446,12 @@ defmodule Muro.Family.Graph do
   end
 
   defp wide_premise?(%{g: g}, p) do
-    wide = %{g | in_order: false, dense: false}
-    {states, _parents, _transitions, _edges} = reachable(wide)
+    # The narrowed graph's `ix`/`index` describe its own edges. A
+    # nested `always` would otherwise take that table and miss a
+    # wide-only path. Drop them so `always_from?` walks the unmarked
+    # successor relation.
+    wide = g |> Map.drop([:ix, :index]) |> Map.merge(%{in_order: false, dense: false})
+    %{states: states} = reachable(wide)
     Enum.any?(states, &holds(wide, &1, p))
   end
 
@@ -435,36 +461,69 @@ defmodule Muro.Family.Graph do
   defp premise_msg(%{in_order: true}), do: "in order removes every run the premise needs"
   defp premise_msg(%{dense: true}), do: "dense removes every run the premise needs"
 
-  defp prune(%{edges: edges}, region) when is_map(edges) do
-    Temporal.prune_dests(region, destinations(region, edges))
+  # The numbers of the states for which `keep?` holds, in state order.
+  defp ids_where(states, keep?), do: ids_where(states, 0, keep?, [])
+  defp ids_where([], _id, _keep?, acc), do: :lists.reverse(acc)
+
+  defp ids_where([state | rest], id, keep?, acc) do
+    ids_where(rest, id + 1, keep?, if(keep?.(state), do: [id | acc], else: acc))
   end
 
-  defp prune(%{g: g, states: states}, region) do
-    succ = Map.new(states, fn state -> {state, edges(g, state)} end)
-    Temporal.prune_dests(region, destinations(region, succ))
+  # The first state, in state order, for which `found?` holds.
+  defp first_state([], _id, _found?), do: nil
+
+  defp first_state([state | rest], id, found?) do
+    if found?.(id, state), do: state, else: first_state(rest, id + 1, found?)
   end
 
-  defp destinations(region, succ) do
-    Map.new(region, fn node ->
-      outs =
-        succ
-        |> Map.get(node, [])
-        |> Enum.map(fn {_tag, dest} -> dest end)
+  defp id_of(index, state) do
+    {id, _canon} = Map.fetch!(index, state)
+    id
+  end
 
-      {node, outs}
-    end)
+  # The state-to-number map and the integer table `compose/7` builds. A
+  # search assembled by hand has neither, so they are made from `states`
+  # and the successor table here.
+  defp indexed(%{index: index, ix: ix}), do: {index, ix}
+
+  defp indexed(%{states: states} = search) do
+    index =
+      states
+      |> Enum.with_index()
+      |> Map.new(fn {state, id} -> {state, {id, state}} end)
+
+    table = edge_table(search)
+
+    adj =
+      states
+      |> Enum.map(fn state ->
+        for {_tag, dest} <- Map.fetch!(table, state),
+            match?(%{^dest => _}, index),
+            do: id_of(index, dest)
+      end)
+      |> :erlang.list_to_tuple()
+
+    {index, Ints.build(adj)}
+  end
+
+  defp edge_table(%{edges: edges}) when is_map(edges), do: edges
+
+  defp edge_table(%{g: g, states: states}) do
+    Map.new(states, fn state -> {state, edges(g, state)} end)
   end
 
   # `{stem, loop}` are steps `{tag, src, dest}`. The first edge that
   # stays in the region is the one the meeting checker would take.
   # `leads_to` puts the breadth-first parent trace in front of that pair.
-  defp lasso(%{edges: edges}, z, state) when is_map(edges) do
-    Temporal.lasso_edges(edges, z, state)
-  end
+  defp lasso(search, index, alive, state) do
+    in_z? = fn dest ->
+      case index do
+        %{^dest => {id, _canon}} -> Ints.alive?(alive, id)
+        _ -> false
+      end
+    end
 
-  defp lasso(%{g: g}, z, state) do
-    edges = Map.new(z, fn node -> {node, edges(g, node)} end)
-    Temporal.lasso_edges(edges, z, state)
+    Temporal.lasso_in(edge_table(search), in_z?, state)
   end
 
   defp formulas(g, formula) do
@@ -538,7 +597,7 @@ defmodule Muro.Family.Graph do
   defp subst({:resolved_once, name}, _var, _key), do: {:resolved_once, name}
   defp subst(other, _var, _key), do: other
 
-  defp holds(g, state, {:always, prop}), do: always_from?(g, state, prop, MapSet.new())
+  defp holds(g, state, {:always, prop}), do: always_from?(g, state, prop)
   defp holds(_g, _state, true), do: true
   defp holds(_g, _state, false), do: false
 
@@ -551,9 +610,7 @@ defmodule Muro.Family.Graph do
     if key_set?(g) do
       member?(g, state, key)
     else
-      Enum.any?(g.instances, fn inst ->
-        inst.key == key and phase(state, inst.id) != :absent
-      end)
+      Enum.any?(of_key(g, key), fn inst -> phase(state, inst.id) != :absent end)
     end
   end
 
@@ -572,15 +629,11 @@ defmodule Muro.Family.Graph do
   end
 
   defp holds(g, state, {:opened, key, kind}) do
-    Enum.any?(g.instances, fn inst ->
-      inst.key == key and inst.kind == kind and running?(phase(state, inst.id))
-    end)
+    Enum.any?(of_kind(g, key, kind), fn inst -> running?(phase(state, inst.id)) end)
   end
 
   defp holds(g, state, {:held, key, kind}) do
-    Enum.any?(g.instances, fn inst ->
-      inst.key == key and inst.kind == kind and phase(state, inst.id) == :held
-    end)
+    Enum.any?(of_kind(g, key, kind), fn inst -> phase(state, inst.id) == :held end)
   end
 
   # Every earlier instance of this key and constructor, relative to each
@@ -590,9 +643,8 @@ defmodule Muro.Family.Graph do
   # When nothing of that key and constructor is running, the atom holds.
   # Giving up counts. A withdrawn instance does not.
   defp holds(g, state, {:earlier_resolved, key, kind}) do
-    Enum.all?(g.instances, fn inst ->
-      inst.key != key or inst.kind != kind or not running?(phase(state, inst.id)) or
-        earlier_of?(g, state, inst)
+    Enum.all?(of_kind(g, key, kind), fn inst ->
+      not running?(phase(state, inst.id)) or earlier_of?(g, state, inst)
     end)
   end
 
@@ -601,9 +653,7 @@ defmodule Muro.Family.Graph do
   # withdrawn instance does not. This atom is not a reason to double
   # the script.
   defp holds(g, state, {:some_resolved, key, kind}) do
-    Enum.any?(g.instances, fn inst ->
-      inst.key == key and inst.kind == kind and resolved?(phase(state, inst.id))
-    end)
+    Enum.any?(of_kind(g, key, kind), fn inst -> resolved?(phase(state, inst.id)) end)
   end
 
   # A known instance counts, unless some other running instance of the
@@ -615,30 +665,97 @@ defmodule Muro.Family.Graph do
   defp holds(g, state, {:resolved, key, kind}) do
     runners = runners(g, state, key)
 
-    Enum.all?(g.instances, fn inst ->
-      inst.key != key or inst.kind != kind or not counts?(state, inst, runners) or
-        resolved?(phase(state, inst.id))
+    Enum.all?(of_kind(g, key, kind), fn inst ->
+      not counts?(state, inst, runners) or resolved?(phase(state, inst.id))
     end)
   end
 
   # `always P` at a state is P on every state reachable from here,
-  # including this one. A cycle is the seen set. `:stay` and
-  # `:redeliver` name the same state.
-  defp always_from?(g, state, prop, seen) do
-    if MapSet.member?(seen, state) do
-      true
-    else
-      holds(g, state, prop) and
-        Enum.all?(edges(g, state), fn {_tag, dest} ->
-          always_from?(g, dest, prop, MapSet.put(seen, state))
-        end)
+  # including this one. That is exact: P fails from `s` just when a
+  # failing state is reachable from `s`, including `s` itself. The
+  # failing states and the states that reach them are computed once
+  # for each proposition, on the integer table `compose` already
+  # built. `:stay` and `:redeliver` name the same state and do not
+  # change the reach. A graph assembled by hand, with no table, walks
+  # from `s` with a global seen set, so a state is expanded once.
+  defp always_from?(%{ix: ix, index: index} = g, state, prop) do
+    case index do
+      %{^state => {id, _canon}} -> not Ints.alive?(always_bad(g, ix, prop), id)
+      _ -> always_walk(g, [state], prop, MapSet.new())
     end
   end
 
+  defp always_from?(g, state, prop), do: always_walk(g, [state], prop, MapSet.new())
+
+  defp always_bad(g, ix, prop) do
+    key = {__MODULE__, :always_bad, ix, prop}
+
+    case Process.get(key) do
+      nil ->
+        fails =
+          Enum.reduce(g.index, [], fn {state, {id, _canon}}, acc ->
+            if holds(g, state, prop), do: acc, else: [id | acc]
+          end)
+
+        mark = Ints.reaches(ix, fails)
+        Process.put(key, mark)
+
+        bag = {__MODULE__, :always_bad_keys}
+        Process.put(bag, [key | Process.get(bag, [])])
+        mark
+
+      mark ->
+        mark
+    end
+  end
+
+  # `always_bad/3` memoises one atomics mark per proposition. Clear it
+  # when the check that owns `g` returns, so a long-lived ExUnit or
+  # BEAM process does not keep those refs.
+  defp with_always_memo(fun) do
+    depth = Process.get({__MODULE__, :always_bad_depth}, 0)
+    Process.put({__MODULE__, :always_bad_depth}, depth + 1)
+
+    try do
+      fun.()
+    after
+      if depth == 0 do
+        clear_always_memo()
+        Process.delete({__MODULE__, :always_bad_depth})
+      else
+        Process.put({__MODULE__, :always_bad_depth}, depth)
+      end
+    end
+  end
+
+  defp clear_always_memo do
+    bag = {__MODULE__, :always_bad_keys}
+    Enum.each(Process.get(bag, []), &Process.delete/1)
+    Process.delete(bag)
+  end
+
+  defp always_walk(_g, [], _prop, _seen), do: true
+
+  defp always_walk(g, [state | rest], prop, seen) do
+    if MapSet.member?(seen, state) do
+      always_walk(g, rest, prop, seen)
+    else
+      holds(g, state, prop) and
+        always_walk(g, dests(edges(g, state), rest), prop, MapSet.put(seen, state))
+    end
+  end
+
+  defp dests([], acc), do: acc
+  defp dests([{_tag, dest} | rest], acc), do: dests(rest, [dest | acc])
+
+  defp of_key(%{by_key: tab}, key), do: Map.get(tab, key, [])
+  defp of_key(g, key), do: Enum.filter(g.instances, &(&1.key == key))
+
+  defp of_kind(%{by_key_kind: tab}, key, kind), do: Map.get(tab, {key, kind}, [])
+  defp of_kind(g, key, kind), do: Enum.filter(g.instances, &(&1.key == key and &1.kind == kind))
+
   defp runners(g, state, key) do
-    Enum.filter(g.instances, fn inst ->
-      inst.key == key and running?(phase(state, inst.id))
-    end)
+    Enum.filter(of_key(g, key), fn inst -> running?(phase(state, inst.id)) end)
   end
 
   defp counts?(state, inst, runners) do
@@ -654,9 +771,8 @@ defmodule Muro.Family.Graph do
   # The opening instance is not earlier than itself. An earlier instance
   # counts when it was known at that opening.
   defp earlier_of?(g, state, inst) do
-    Enum.all?(g.instances, fn other ->
-      other.key != inst.key or other.kind != inst.kind or other.id == inst.id or
-        other.index >= inst.index or
+    Enum.all?(of_kind(g, inst.key, inst.kind), fn other ->
+      other.id == inst.id or other.index >= inst.index or
         not known_at_open?(state, inst.id, other.id) or
         resolved?(phase(state, other.id))
     end)
@@ -664,40 +780,75 @@ defmodule Muro.Family.Graph do
 
   # `@bound` is one retry. `instances/2` is the fixed script. The
   # length of this search is a model hypothesis, not data-independence.
+  #
+  # Breadth first. A state is numbered when it is first reached, and
+  # the queue is first in, first out, so a state is expanded in the order
+  # of its number. `seen` maps a state to `{number, state}`: the state it
+  # holds is the one every edge into it names, so an edge keeps a pointer
+  # to the state and not a copy the step just built. `adj` lists the
+  # numbers of each state's destinations in edge order, the table the
+  # liveness passes read.
   defp reachable(g) do
-    drain(g, [g.start], [], MapSet.new([g.start]), %{}, [], 0, [])
+    start = g.start
+    drain(g, [start], [], %{start => {0, start}}, 1, [], [], [], [], 0)
   end
 
-  defp drain(_g, [], [], _seen, parents, acc, trans, edge_acc) do
-    {Enum.reverse(acc), parents, trans, Map.new(edge_acc)}
+  defp drain(_g, [], [], seen, _next, parents, acc, edge_acc, adj_acc, trans) do
+    %{
+      states: :lists.reverse(acc),
+      parents: Map.new(parents),
+      transitions: trans,
+      edges: Map.new(edge_acc),
+      index: seen,
+      adj: :erlang.list_to_tuple(:lists.reverse(adj_acc))
+    }
   end
 
-  defp drain(g, [], back, seen, parents, acc, trans, edge_acc) do
-    drain(g, :lists.reverse(back), [], seen, parents, acc, trans, edge_acc)
+  defp drain(g, [], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
+    drain(g, :lists.reverse(back), [], seen, next, parents, acc, edge_acc, adj_acc, trans)
   end
 
-  defp drain(g, [state | front], back, seen, parents, acc, trans, edge_acc) do
+  defp drain(g, [state | front], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
     steps = edges(g, state)
 
-    {back, seen, parents} =
-      Enum.reduce(steps, {back, seen, parents}, fn {tag, dest}, {back, seen, parents} ->
-        if tag == :stay or MapSet.member?(seen, dest) do
-          {back, seen, parents}
-        else
-          {[dest | back], MapSet.put(seen, dest), Map.put(parents, dest, {tag, state})}
-        end
-      end)
+    {kept, ids, back, seen, next, parents} =
+      settle(steps, state, [], [], back, seen, next, parents)
 
     drain(
       g,
       front,
       back,
       seen,
+      next,
       parents,
       [state | acc],
-      trans + length(steps),
-      [{state, steps} | edge_acc]
+      [{state, kept} | edge_acc],
+      [ids | adj_acc],
+      trans + length(steps)
     )
+  end
+
+  defp settle([], _state, kept, ids, back, seen, next, parents) do
+    {:lists.reverse(kept), :lists.reverse(ids), back, seen, next, parents}
+  end
+
+  defp settle([{tag, dest} | rest], state, kept, ids, back, seen, next, parents) do
+    case seen do
+      %{^dest => {id, canon}} ->
+        settle(rest, state, [{tag, canon} | kept], [id | ids], back, seen, next, parents)
+
+      _ ->
+        settle(
+          rest,
+          state,
+          [{tag, dest} | kept],
+          [next | ids],
+          [dest | back],
+          Map.put(seen, dest, {next, dest}),
+          next + 1,
+          [{dest, {tag, state}} | parents]
+        )
+    end
   end
 
   @doc false
@@ -772,7 +923,7 @@ defmodule Muro.Family.Graph do
   defp revert_ok?(_g, _state, _inst, :free), do: true
 
   defp revert_ok?(g, state, inst, :mirror) do
-    not Enum.any?(g.instances, &mirror_blocks?(g, state, inst, &1)) and
+    not Enum.any?(of_key(g, inst.key), &mirror_blocks?(g, state, inst, &1)) and
       not once_locks?(g, state, inst.kind)
   end
 
@@ -834,14 +985,14 @@ defmodule Muro.Family.Graph do
   end
 
   defp late?(g, state, inst) do
-    Enum.any?(g.instances, fn other ->
-      other.key == inst.key and other.index > inst.index and phase(state, other.id) != :absent
+    Enum.any?(of_key(g, inst.key), fn other ->
+      other.index > inst.index and phase(state, other.id) != :absent
     end)
   end
 
   defp gap?(g, state, inst) do
-    Enum.any?(g.instances, fn other ->
-      other.key == inst.key and other.index < inst.index and phase(state, other.id) == :absent
+    Enum.any?(of_key(g, inst.key), fn other ->
+      other.index < inst.index and phase(state, other.id) == :absent
     end)
   end
 
@@ -867,14 +1018,13 @@ defmodule Muro.Family.Graph do
         true
 
       :earlier ->
-        Enum.all?(g.instances, fn other ->
-          other.key != inst.key or other.index >= inst.index or
-            not unresolved?(phase(state, other.id))
+        Enum.all?(of_key(g, inst.key), fn other ->
+          other.index >= inst.index or not unresolved?(phase(state, other.id))
         end)
 
       :any ->
-        Enum.all?(g.instances, fn other ->
-          other.id == inst.id or other.key != inst.key or not running?(phase(state, other.id))
+        Enum.all?(of_key(g, inst.key), fn other ->
+          other.id == inst.id or not running?(phase(state, other.id))
         end)
 
       # `while` is the arrived rows of those kinds. A kind that has not
@@ -885,8 +1035,8 @@ defmodule Muro.Family.Graph do
       # another of that kind is open.
       {:named, %{while: while, until: until}} ->
         Enum.all?(while, fn kind ->
-          not Enum.any?(g.instances, fn other ->
-            other.key == inst.key and other.kind == kind and unresolved?(phase(state, other.id))
+          not Enum.any?(of_kind(g, inst.key, kind), fn other ->
+            unresolved?(phase(state, other.id))
           end)
         end) and
           Enum.all?(until, fn kind -> until_kind_met?(g, state, inst.key, kind) end)
@@ -898,9 +1048,8 @@ defmodule Muro.Family.Graph do
   # resolved phase is not removed.
   defp named_clear?(g, state, inst, %{while: while, until: until}) do
     Enum.all?(while, fn kind ->
-      Enum.all?(g.instances, fn other ->
-        other.key != inst.key or other.kind != kind or
-          not unresolved?(phase(state, other.id)) or
+      Enum.all?(of_kind(g, inst.key, kind), fn other ->
+        not unresolved?(phase(state, other.id)) or
           not known_at_open?(state, inst.id, other.id)
       end)
     end) and
@@ -947,7 +1096,7 @@ defmodule Muro.Family.Graph do
   def withdraw(_g, _state, id), do: {:error, {:unknown, id}}
 
   defp meet_steps(g, state, inst, conf, attempt, known) do
-    Enum.map(Meet.steps_of(g.meet, conf), fn {who, dest} ->
+    Enum.map(facts(g, conf).steps, fn {who, dest} ->
       {{:meet, inst.id, who}, put_phase(state, inst.id, {:run, dest, attempt, known})}
     end)
   end
@@ -959,11 +1108,13 @@ defmodule Muro.Family.Graph do
   # meeting: the instance is unresolved, and a later signal of its key
   # stays held.
   defp retry_step(g, state, inst, conf, attempt, known) do
+    facts = facts(g, conf)
+
     cond do
-      not task_dead?(g, conf) ->
+      not facts.task_dead? ->
         []
 
-      server_terminal?(g, conf) ->
+      facts.server_terminal? ->
         []
 
       attempt < @bound ->
@@ -976,12 +1127,34 @@ defmodule Muro.Family.Graph do
   end
 
   defp resolve_step(g, state, inst, conf) do
-    if server_done?(g, conf) do
+    if facts(g, conf).server_done? do
       dest = put_phase(state, inst.id, :resolved)
       [{{:resolve, inst.id}, seal(g, dest)}]
     else
       []
     end
+  end
+
+  # What the steps read of a meeting configuration. It depends on the
+  # configuration alone, and a meeting has few of them, so `compose/8`
+  # works it out once for each configuration the meeting reaches. A
+  # configuration outside that table is worked out on the spot.
+  defp facts(%{confs: %{} = confs} = g, conf) do
+    case confs do
+      %{^conf => facts} -> facts
+      _ -> conf_facts(g, conf)
+    end
+  end
+
+  defp facts(g, conf), do: conf_facts(g, conf)
+
+  defp conf_facts(g, conf) do
+    %{
+      steps: Meet.steps_of(g.meet, conf),
+      task_dead?: task_dead?(g, conf),
+      server_terminal?: server_terminal?(g, conf),
+      server_done?: server_done?(g, conf)
+    }
   end
 
   defp unresolved?({:run, _, _, _}), do: true
@@ -1425,9 +1598,7 @@ defmodule Muro.Family.Graph do
   defp until_kind_met?(g, state, key, kind) do
     case once_named(g, kind) do
       nil ->
-        Enum.any?(g.instances, fn other ->
-          other.key == key and other.kind == kind and resolved?(phase(state, other.id))
-        end)
+        Enum.any?(of_kind(g, key, kind), fn other -> resolved?(phase(state, other.id)) end)
 
       step ->
         once_phase(g, state, step) == :resolved
@@ -1441,9 +1612,7 @@ defmodule Muro.Family.Graph do
   end
 
   defp key_resolved?(g, state, key, kind) do
-    Enum.any?(g.instances, fn inst ->
-      inst.key == key and inst.kind == kind and resolved?(phase(state, inst.id))
-    end)
+    Enum.any?(of_kind(g, key, kind), fn inst -> resolved?(phase(state, inst.id)) end)
   end
 
   # Each held step opens on its own `until` once the set is closed.
@@ -1493,9 +1662,7 @@ defmodule Muro.Family.Graph do
   end
 
   defp idle_key?(g, state, key) do
-    Enum.all?(g.instances, fn inst ->
-      inst.key != key or not unresolved?(phase(state, inst.id))
-    end)
+    Enum.all?(of_key(g, key), fn inst -> not unresolved?(phase(state, inst.id)) end)
   end
 
   defp held_step?(%{until: until}), do: not is_nil(until)

@@ -20,7 +20,7 @@ defmodule Muro.Temporal do
   in `Z`. A finished configuration stutters, so it is not removed.
   """
 
-  alias Muro.Temporal.{Compile, Elab, Graph}
+  alias Muro.Temporal.{Compile, Elab, Graph, Ints}
 
   @run_msg "temporal formulas do not mention run definitions"
 
@@ -122,7 +122,8 @@ defmodule Muro.Temporal do
   end
 
   @doc """
-  Transcribes `Live.prune`. `Z` is `prune/2` of the region's edges.
+  Transcribes `Live.prune`. `Z` is `prune/2` of the region's edges,
+  which `check/5` already holds from `prepare/3`.
   """
   def worklist(g, region) when is_list(region) do
     succ = Map.new(region, fn conf -> {conf, Graph.edges(g, conf)} end)
@@ -162,68 +163,48 @@ defmodule Muro.Temporal do
   successors to `prune_dests/2` after unwrapping `{tag, dest}` yourself.
   """
   def prune(nodes, succ) when is_list(nodes) and is_map(succ) do
-    plain =
-      Map.new(succ, fn {node, outs} ->
-        {node, Enum.map(outs, &dest/1)}
-      end)
-
-    prune_dests(nodes, plain)
+    prune_with(nodes, succ, &dest/1)
   end
 
   # Successors are already destinations. A pair whose first cell is an
   # atom stays a node. `prune/2` unwraps an atom-tagged edge before this.
   @doc false
   def prune_dests(nodes, succ) when is_list(nodes) and is_map(succ) do
-    member = MapSet.new(nodes)
+    prune_with(nodes, succ, & &1)
+  end
 
-    {degree, preds} =
-      Enum.reduce(nodes, {%{}, %{}}, fn node, {degree, preds} ->
-        outs =
-          succ
-          |> Map.get(node, [])
-          |> Enum.filter(&MapSet.member?(member, &1))
-
-        degree = Map.put(degree, node, length(outs))
-
-        preds =
-          Enum.reduce(outs, preds, fn target, preds ->
-            Map.update(preds, target, [node], &[node | &1])
-          end)
-
-        {degree, preds}
+  # Nodes are numbered in first-seen order, each successor list is cut to
+  # the numbered nodes, and `Muro.Temporal.Ints` runs the pass. A node
+  # listed twice keeps both places in the answer.
+  defp prune_with(nodes, succ, unwrap) do
+    {index, order} =
+      Enum.reduce(nodes, {%{}, []}, fn node, {index, order} ->
+        case index do
+          %{^node => _} -> {index, order}
+          _ -> {Map.put(index, node, map_size(index)), [node | order]}
+        end
       end)
 
-    queue = Enum.filter(nodes, &(Map.get(degree, &1, 0) == 0))
-    alive = drop_zeros(queue, [], degree, preds, member)
-    Enum.filter(nodes, &MapSet.member?(alive, &1))
-  end
+    adj =
+      order
+      |> :lists.reverse()
+      |> Enum.map(fn node ->
+        succ
+        |> Map.get(node, [])
+        |> Enum.flat_map(fn out ->
+          out = unwrap.(out)
 
-  defp drop_zeros([], [], _degree, _preds, alive), do: alive
-
-  defp drop_zeros([], back, degree, preds, alive) do
-    drop_zeros(:lists.reverse(back), [], degree, preds, alive)
-  end
-
-  defp drop_zeros([node | rest], back, degree, preds, alive) do
-    if MapSet.member?(alive, node) do
-      alive = MapSet.delete(alive, node)
-
-      {degree, back} =
-        Enum.reduce(Map.get(preds, node, []), {degree, back}, fn pred, {degree, back} ->
-          if MapSet.member?(alive, pred) do
-            left = Map.get(degree, pred, 0) - 1
-            degree = Map.put(degree, pred, left)
-            back = if left == 0, do: [pred | back], else: back
-            {degree, back}
-          else
-            {degree, back}
+          case index do
+            %{^out => id} -> [id]
+            _ -> []
           end
         end)
+      end)
+      |> :erlang.list_to_tuple()
 
-      drop_zeros(rest, back, degree, preds, alive)
-    else
-      drop_zeros(rest, back, degree, preds, alive)
-    end
+    ix = Ints.build(adj)
+    alive = Ints.prune(ix, Enum.to_list(0..(map_size(index) - 1)//1))
+    Enum.filter(nodes, fn node -> Ints.alive?(alive, Map.fetch!(index, node)) end)
   end
 
   defp dest({who, dest}) when is_atom(who), do: dest
@@ -243,7 +224,16 @@ defmodule Muro.Temporal do
   # successor that stays in `z` is the one the meeting checker takes.
   @doc false
   def lasso_edges(edges, z, conf) when is_list(z) and is_map(edges) do
-    walk(edges, MapSet.new(z), conf, MapSet.new(), conf, [])
+    zset = MapSet.new(z)
+    lasso_in(edges, &MapSet.member?(zset, &1), conf)
+  end
+
+  # The same walk with the region given as a test on a destination, so a
+  # caller that already holds the region as an array does not rebuild it
+  # as a set.
+  @doc false
+  def lasso_in(edges, in_z?, conf) when is_map(edges) and is_function(in_z?, 1) do
+    walk(edges, in_z?, conf, MapSet.new(), conf, [])
   end
 
   @doc """
@@ -408,13 +398,13 @@ defmodule Muro.Temporal do
   defp meeting_name(%{meeting: name}), do: name
   defp meeting_name(_g), do: nil
 
-  defp walk(edges, zset, conf, seen, origin, steps) do
+  defp walk(edges, in_z?, conf, seen, origin, steps) do
     if MapSet.member?(seen, conf) do
       cut(conf, origin, :lists.reverse(steps))
     else
-      case first_out(edges, zset, conf) do
+      case first_out(edges, in_z?, conf) do
         {who, dest} ->
-          walk(edges, zset, dest, MapSet.put(seen, conf), origin, [{who, conf, dest} | steps])
+          walk(edges, in_z?, dest, MapSet.put(seen, conf), origin, [{who, conf, dest} | steps])
 
         nil ->
           {[], []}
@@ -422,9 +412,9 @@ defmodule Muro.Temporal do
     end
   end
 
-  defp first_out(edges, zset, conf) do
+  defp first_out(edges, in_z?, conf) do
     Enum.find(Map.get(edges, conf, []), fn
-      {_tag, dest} -> MapSet.member?(zset, dest)
+      {_tag, dest} -> in_z?.(dest)
       _ -> false
     end)
   end
