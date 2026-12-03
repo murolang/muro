@@ -14,8 +14,9 @@ On `examples/keyed-slots.muro` (171,649 states, 729,184 transitions), best of fi
 
 ### Tests
 
-- `test/muro_temporal_prune_test.exs`: `Ints.prune` and `worklist/3` agree with the rescanning worklist and with `worklist/2`.
+- `test/muro_temporal_prune_test.exs`: `Ints.prune` and `worklist/2` agree with the rescanning worklist.
 - `test/muro_family_graph_test.exs`: nested `always` agrees with reachability of a failing state; `keyed-commands` and `keyed-slots` keep their verdicts and counts.
+- A narrowed `leads_to` whose premise nests `always` walks the unmarked graph, not the narrowed integer table. The `always_bad` memo is cleared when the check returns.
 
 ### Package
 

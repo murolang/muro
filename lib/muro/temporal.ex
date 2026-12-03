@@ -122,27 +122,11 @@ defmodule Muro.Temporal do
   end
 
   @doc """
-  Transcribes `Live.prune`. `Z` is `prune/2` of the region's edges.
-
-  `worklist/3` takes the successor table the caller already built, as
-  `prepare/3` and `Muro.Family.Graph` do, and reads each region
-  configuration from it. A configuration that table does not hold is
-  read from `Graph.edges/2`, so both arities return the same set.
+  Transcribes `Live.prune`. `Z` is `prune/2` of the region's edges,
+  which `check/5` already holds from `prepare/3`.
   """
   def worklist(g, region) when is_list(region) do
     succ = Map.new(region, fn conf -> {conf, Graph.edges(g, conf)} end)
-    prune(region, succ)
-  end
-
-  def worklist(g, region, edges) when is_list(region) and is_map(edges) do
-    succ =
-      Map.new(region, fn conf ->
-        case edges do
-          %{^conf => steps} -> {conf, steps}
-          _ -> {conf, Graph.edges(g, conf)}
-        end
-      end)
-
     prune(region, succ)
   end
 

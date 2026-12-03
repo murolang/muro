@@ -313,21 +313,23 @@ defmodule Muro.Family.Graph do
   not add a state or a transition.
   """
   def decide(%{g: g, states: states, transitions: m} = search, formula) do
-    case formulas(g, formula) do
-      {:error, msg} ->
-        {:error, msg}
+    with_always_memo(fn ->
+      case formulas(g, formula) do
+        {:error, msg} ->
+          {:error, msg}
 
-      props ->
-        case Enum.find_value(props, &verdict(search, &1)) do
-          nil -> {:ok, length(states), m}
-          {:no, msg} -> {:error, msg}
-        end
-    end
+        props ->
+          case Enum.find_value(props, &verdict(search, &1)) do
+            nil -> {:ok, length(states), m}
+            {:no, msg} -> {:error, msg}
+          end
+      end
+    end)
   end
 
   @doc false
   def holds?(g, prop, state) do
-    holds(g, state, prop)
+    with_always_memo(fn -> holds(g, state, prop) end)
   end
 
   @doc false
@@ -444,7 +446,11 @@ defmodule Muro.Family.Graph do
   end
 
   defp wide_premise?(%{g: g}, p) do
-    wide = %{g | in_order: false, dense: false}
+    # The narrowed graph's `ix`/`index` describe its own edges. A
+    # nested `always` would otherwise take that table and miss a
+    # wide-only path. Drop them so `always_from?` walks the unmarked
+    # successor relation.
+    wide = g |> Map.drop([:ix, :index]) |> Map.merge(%{in_order: false, dense: false})
     %{states: states} = reachable(wide)
     Enum.any?(states, &holds(wide, &1, p))
   end
@@ -693,11 +699,39 @@ defmodule Muro.Family.Graph do
 
         mark = Ints.reaches(ix, fails)
         Process.put(key, mark)
+
+        bag = {__MODULE__, :always_bad_keys}
+        Process.put(bag, [key | Process.get(bag, [])])
         mark
 
       mark ->
         mark
     end
+  end
+
+  # `always_bad/3` memoises one atomics mark per proposition. Clear it
+  # when the check that owns `g` returns, so a long-lived ExUnit or
+  # BEAM process does not keep those refs.
+  defp with_always_memo(fun) do
+    depth = Process.get({__MODULE__, :always_bad_depth}, 0)
+    Process.put({__MODULE__, :always_bad_depth}, depth + 1)
+
+    try do
+      fun.()
+    after
+      if depth == 0 do
+        clear_always_memo()
+        Process.delete({__MODULE__, :always_bad_depth})
+      else
+        Process.put({__MODULE__, :always_bad_depth}, depth)
+      end
+    end
+  end
+
+  defp clear_always_memo do
+    bag = {__MODULE__, :always_bad_keys}
+    Enum.each(Process.get(bag, []), &Process.delete/1)
+    Process.delete(bag)
   end
 
   defp always_walk(_g, [], _prop, _seen), do: true
@@ -756,10 +790,10 @@ defmodule Muro.Family.Graph do
   # liveness passes read.
   defp reachable(g) do
     start = g.start
-    drain(g, [start], [], %{start => {0, start}}, 1, 0, [], [], [], [], 0)
+    drain(g, [start], [], %{start => {0, start}}, 1, [], [], [], [], 0)
   end
 
-  defp drain(_g, [], [], seen, _next, _cur, parents, acc, edge_acc, adj_acc, trans) do
+  defp drain(_g, [], [], seen, _next, parents, acc, edge_acc, adj_acc, trans) do
     %{
       states: :lists.reverse(acc),
       parents: Map.new(parents),
@@ -770,11 +804,11 @@ defmodule Muro.Family.Graph do
     }
   end
 
-  defp drain(g, [], back, seen, next, cur, parents, acc, edge_acc, adj_acc, trans) do
-    drain(g, :lists.reverse(back), [], seen, next, cur, parents, acc, edge_acc, adj_acc, trans)
+  defp drain(g, [], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
+    drain(g, :lists.reverse(back), [], seen, next, parents, acc, edge_acc, adj_acc, trans)
   end
 
-  defp drain(g, [state | front], back, seen, next, cur, parents, acc, edge_acc, adj_acc, trans) do
+  defp drain(g, [state | front], back, seen, next, parents, acc, edge_acc, adj_acc, trans) do
     steps = edges(g, state)
 
     {kept, ids, back, seen, next, parents} =
@@ -786,7 +820,6 @@ defmodule Muro.Family.Graph do
       back,
       seen,
       next,
-      cur + 1,
       parents,
       [state | acc],
       [{state, kept} | edge_acc],

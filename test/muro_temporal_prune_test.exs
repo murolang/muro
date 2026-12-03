@@ -144,7 +144,7 @@ defmodule Muro.TemporalPruneTest do
     for region <- [cs, Enum.drop(cs, 1), Enum.take(cs, 1), Enum.take_every(cs, 2)] do
       assert Temporal.prune(region, edges) == reference(region, edges)
       assert Temporal.worklist(g, region) == reference(region, edges)
-      assert Temporal.worklist(g, region, edges) == Temporal.worklist(g, region)
+      assert Temporal.worklist(g, region) == Temporal.prune(region, edges)
     end
   end
 
@@ -174,15 +174,14 @@ defmodule Muro.TemporalPruneTest do
     assert ints_prune([0, 1, 2, 3], %{0 => [1, 2], 1 => [3], 2 => [3], 3 => [3]}) == [0, 1, 2, 3]
   end
 
-  test "worklist/3 reuses the prepared edges and agrees with worklist/2" do
+  test "worklist/2 agrees with prune/2 on the prepared meeting" do
     book = book_file!("examples/temporal.muro")
 
     for name <- ["inflight", "echo-wire"] do
       assert {:ok, %{g: g, cs: cs, edges: edges}} = Temporal.prepare(book, name, :ok)
 
       for region <- [cs, Enum.drop(cs, 1), Enum.take_every(cs, 2)] do
-        z = Temporal.worklist(g, region, edges)
-        assert z == Temporal.worklist(g, region)
+        z = Temporal.worklist(g, region)
         assert z == Temporal.prune(region, edges)
         assert z == reference(region, edges)
       end
