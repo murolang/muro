@@ -800,6 +800,45 @@ defmodule Muro.ContractTest do
     assert check(slots() <> "contract slots : dense\n" <> quiet) == :ok
   end
 
+  test "a narrowed leads_to walks always in a premise on the unmarked graph" do
+    # Both-open (init after signal) exists only on the unmarked graph.
+    # `not (opened k signal)` holds at the start, not at that wide-only
+    # state, so the nested `always` has to see the wide-only path from a
+    # state the narrowed graph also contains. The narrowed `ix` would
+    # miss it and treat the premise as vacuous.
+    formula = """
+    temporal early : slots := forall (k : key). ((not (opened k signal)) and (not (always (not ((opened k init) and (opened k signal)))))) leads_to true
+    """
+
+    parsed =
+      {:forall, "k", {:dat, "key", []},
+       {:leads_to,
+        {:and, {:not, {:opened, "k", "signal"}},
+         {:not, {:always, {:not, {:and, {:opened, "k", "init"}, {:opened, "k", "signal"}}}}}},
+        true}}
+
+    assert check(slots() <> formula) == :ok
+    {:ok, wide} = prepare(slots())
+    assert {:ok, _, _} = Graph.decide(wide, parsed)
+    refute always_memo_keys()
+
+    for {contract, text} <- [
+          {"contract slots : in order\n", "in order removes every run the premise needs"},
+          {"contract slots : dense\n", "dense removes every run the premise needs"},
+          {"contract slots : in order\ncontract slots : dense\n",
+           "in order and dense remove every run the premise needs"}
+        ] do
+      assert {:error, msg} = check(slots() <> contract <> formula)
+      assert msg =~ "early:"
+      assert msg =~ text
+
+      {:ok, search} = prepare(slots() <> contract)
+      assert {:error, decided} = Graph.decide(search, parsed)
+      assert decided == text
+      refute always_memo_keys()
+    end
+  end
+
   test "the family's script is refused when it creates an index late or a gap" do
     late = [
       %{id: 0, key: "a", kind: "init", index: 1},
@@ -1168,6 +1207,15 @@ defmodule Muro.ContractTest do
   defp check(src) do
     assert {:ok, book} = Parser.parse(src)
     Check.check_sig(book)
+  end
+
+  defp always_memo_keys do
+    Enum.any?(Process.get_keys(), fn
+      {Muro.Family.Graph, :always_bad, _, _} -> true
+      {Muro.Family.Graph, :always_bad_keys} -> true
+      {Muro.Family.Graph, :always_bad_depth} -> true
+      _ -> false
+    end)
   end
 
   defp prepare(src) do

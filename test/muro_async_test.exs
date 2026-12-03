@@ -135,6 +135,17 @@ defmodule Muro.AsyncTest do
     refute msg =~ "put 1"
   end
 
+  test "the published graph lists states and transitions in first-seen order" do
+    cross = {:put, :nat, {:nat, 1}, {:get, :nat, :n, :done}}
+    graph = Async.graph(cross, cross, [], 1)
+    ids = Enum.map(graph.states, & &1.id)
+    assert ids == Enum.to_list(0..(length(graph.states) - 1)//1)
+    assert graph.states != []
+    assert graph.transitions != []
+    assert hd(graph.transitions).from == 0
+    assert Enum.all?(graph.transitions, fn t -> t.from in ids and t.to in ids end)
+  end
+
   test "two sends in each direction deadlock at buffer 1" do
     dbl = {:put, :nat, {:nat, 0}, {:put, :nat, {:nat, 1}, {:get, :nat, :n, :done}}}
 

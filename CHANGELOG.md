@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.1
+## 0.25.2
 
 The checker looks up a definition, a data type, or a constructor in a
 map built once for the book, instead of scanning the book on every
@@ -27,7 +27,30 @@ to 2.28 s (unchanged within noise).
   memoized fold agrees with an unmemoized one at high and low fuel, in
   both orders, and `:run` versus `:all` stay distinct; the memo table
   is gone after a normal return and after a thrown exit.
-- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.1.
+- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.2.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.2"}`.
+- Version 0.25.2.
+
+## 0.25.1
+
+The family and meeting model checkers do the same search, and they return the same verdicts, state counts, transition counts, and counterexample traces. They spend less time hashing and walking large state tables.
+
+**Family graph.** Each reachable family state is numbered when it is first found. The successor table stores those numbers, and every edge keeps a pointer to the first copy of its destination instead of a freshly built phase tuple. Meeting facts that depend only on a configuration (the meeting steps, whether the task is dead, whether the server is terminal or done) are computed once. Instances are indexed by key and by key-and-kind, so a hold or an open guard does not scan the whole script. `always P` is the backward reach of the states where `P` fails, on that integer table: a state is expanded once, not once per path.
+
+**Liveness.** `Muro.Temporal.prune/2` and `prune_dests/2` number the region and run the same zero-degree queue on an integer adjacency table with reverse edges (`Muro.Temporal.Ints`). `worklist/3` and `lasso_in/3` reuse a successor table the caller already built. The set that remains is the same greatest fixed point.
+
+**Meetings.** `Muro.Async` and `Muro.Meet` record states, transitions, and the counterexample path by prepending, and reverse once when the graph or the message is published.
+
+On `examples/keyed-slots.muro` (171,649 states, 729,184 transitions), best of five runs on the same machine: `prepare` 1,487 ms to 1,230 ms, `no-overtake` 135 ms to 105 ms, `no-starve` 159 ms to 68 ms. On `examples/keyed-release.muro` (8,906 states, 26,423 transitions): `prepare` 65 ms to 41 ms, and each of the three `leads_to` checks 3.7 ms to 2.1–2.2 ms.
+
+### Tests
+
+- `test/muro_temporal_prune_test.exs`: `Ints.prune` and `worklist/2` agree with the rescanning worklist.
+- `test/muro_family_graph_test.exs`: nested `always` agrees with reachability of a failing state; `keyed-commands` and `keyed-slots` keep their verdicts and counts.
+- A narrowed `leads_to` whose premise nests `always` walks the unmarked graph, not the narrowed integer table. The `always_bad` memo is cleared when the check returns.
 
 ### Package
 

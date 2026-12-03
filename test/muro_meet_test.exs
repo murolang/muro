@@ -23,6 +23,18 @@ defmodule Muro.MeetTest do
     assert Meet.meets(:stop, :stop) == :ok
   end
 
+  test "the published graph lists states and transitions in first-seen order" do
+    pong = {:get, :nat, :_, {:put, :nat, {:nat, 1}, :done}}
+    peer = {:put, :nat, {:nat, 0}, {:get, :nat, :_, :done}}
+    {:ok, graph} = Meet.graph(pong, peer)
+    ids = Enum.map(graph.states, & &1.id)
+    assert ids == Enum.to_list(0..(length(graph.states) - 1)//1)
+    assert graph.states != []
+    assert graph.transitions != []
+    assert hd(graph.transitions).from == 0
+    assert Enum.all?(graph.transitions, fn t -> t.from in ids and t.to in ids end)
+  end
+
   test "a type they do not share has no derivation" do
     assert {:error, msg} = Meet.meets({:get, :bit, :_, :done}, {:put, :nat, {:nat, 0}, :done})
     assert msg == "diverged: left: get Bit; right: put 0"
