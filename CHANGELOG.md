@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.24.8
+## 0.24.9
 
 On the `closures: true` path, a value is applied along its type as well as its layout. A function layout has no slot for an erased Π, so a binder whose type is `Π (- A : Type) → Nat → Nat` has layout `{:fn, :nat, :nat}`, and one whose type is `Π (- _ : Nat) → Nat` has layout `:nat`. `apply_value` used to turn every spine argument into an `Appv`, so applying such a binder to its erased argument failed at run time (`{:type, :fn, {:nat, 0}}`) or elaborated the erased argument (`c:unsupported` for `F32` or `Nat`). A live binder now keeps the type it was bound at. `apply_value/6` walks that type with the arguments: an argument at an erased Π is dropped and never elaborated, the rest of the type sees that binder as the argument, and any other argument is an `Appv` at a function or opaque layout. A definition applied to more arguments than its Πs passes the rest of its type the same way, so a polymorphic result instantiated at an erased-Π type drops its erased argument too. With no Π in view the layout alone decides, as before. The default image is unchanged.
 
@@ -10,13 +10,42 @@ On the `closures: true` path, a value is applied along its type as well as its l
 
 - `agda/Muro/IR/Closures.agda` and `agda/Muro/IR/Soundness/Closures.agda` check under `--safe`. The modules have no postulate and no hole.
 - `test/muro_ir_test.exs`: under `closures: true`, a binder whose type starts with an erased Π, has only erased Πs, has two erased Πs, or interleaves live and erased Πs is applied with one `Appv` per live argument and evaluates; the erased arguments `F32` and `Nat` are not elaborated. A higher-order function with an erased-Π parameter, a polymorphic identity instantiated at an erased-Π type, a definition applied past its Πs, and a definition parameter of erased-Π type evaluate. The default image of the same book is still `c:lambda`.
-- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.8.
+- `test/fixtures/emit-examples.digest`: the Go image header carries 0.24.9.
 
 ### Manual
 
 - Proofs: `toIR-closures` covers erased Πs in a binder's type. The erased-argument facts list `applyC-erased-irr`, `elabC-erased-irr`, `elabC-erased-spine-irr`, `lam-erased-irr`, `layC-erased-irr`, `applyValueC-erased-step`, `applyValueC-erased-rec`, `applyValueC-erased-irr`, `elabC-var-erased-irr`, `lDrop-sev-irr`, and `lDrop-elab-irr`.
 - Limits: the erased-Π exclusion is gone. A type variable instantiated at an erased Π is checked by example.
 - README: the logo loads from its absolute GitHub URL, so it renders on the Hex package page as well. The headline is "Formally verified code. Zero runtime overhead."
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.24.9"}`.
+- Version 0.24.9.
+
+## 0.24.8
+
+`agda/Muro/IR/Session.agda` models the session machines of `Muro.IR.Session` on the finite fragment (end, send, recv, choose, branch), under `--safe`. The modules are `Muro.IR.Session.Machine`, `Muro.IR.Session.Choreo`, and `Muro.IR.Session.Examples`, and `Muro.agda` imports them.
+
+A state takes the next id, then its continuation is lowered, the left arm before the right one, as `machine/2` allocates them. `img-machine` says the table is the image of the protocol it lowers. `session-sound` and `session-complete` say the machine of a session runs exactly the legal prefixes `Leg` of `Muro.Prefix` of its protocol: no move is dropped, reordered, or added. `proto-sound` and `proto-complete` say it for a `Proto` of the fragment.
+
+`local g r` is the participant `choreography/3` builds for role `r`: a send to a peer and a receive from a peer for each message of `r`, a split to `all` for its own choice and from the chooser for every other choice, nested to the right with the labels of the arms. `restrict-agrees` says that restricting the participant to any peer `s` other than `r` is `projectBin g r s` of `Muro.Choreo`, and that one is refused exactly when the other is. `machine-restrict` reads the same restriction off the machine's table, and `machine-project` reads it as `project g r s`. `choreo-run` says that every legal prefix `GLeg es g` of `Muro.ChoreoPrefix` is a labelled run of every role's machine on that role's view of `es`: a send or a receive names its peer, label, and payload type, and an arm is taken by its label through the nested splits. The closed examples are a two-party session, the release `plan` on its three roles, two-phase commit on the abort path, a three-arm choice, and a choreography that does not project.
+
+The step and label text, recursion, jumps to templates and duals, dependent and indexed payloads, data cases, the payload hook, node-key sharing, and `Muro.IR.Session.Check` stay outside the theorem. The Elixir lowering is unchanged.
+
+### Proofs
+
+- `agda/Muro/IR/Session.agda`, `agda/Muro/IR/Session/Machine.agda`, `agda/Muro/IR/Session/Choreo.agda`, and `agda/Muro/IR/Session/Examples.agda` check under `--safe`. The modules have no postulate, no hole, and no `TERMINATING` pragma. `make agda` checks `agda/Muro/IR/Session.agda`.
+
+### Manual
+
+- How we know the checker is right: the session IR model and its row in the trusted computing base.
+- Limits: what the session IR model proves and what it does not.
+- For agents: `agda/Muro/IR/Session.agda`.
+
+### Tests
+
+- `test/fixtures/emit-examples.digest`: the version header.
 
 ### Package
 
