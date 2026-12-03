@@ -572,7 +572,7 @@ defmodule Muro.FamilyRevertTest do
     assert Enum.any?(bad_front_edges(free, :pairs), fn {src, dest} ->
              Graph.phase(src, 0) == :resolved and Graph.phase(src, 1) == :resolved and
                Graph.phase(dest, 1) == :resolved and
-               path_tags(free.parents, src) ++ [{:revert, 0}] == wanted
+               Enum.map(Graph.path(free, src), &elem(&1, 0)) ++ [{:revert, 0}] == wanted
            end)
 
     release = File.read!(@release)
@@ -586,19 +586,12 @@ defmodule Muro.FamilyRevertTest do
 
   defp bad_front_edges(search, shape \\ :count) do
     pairs =
-      for {src, steps} <- search.edges,
+      for {src, steps} <- Graph.edge_table(search),
           {{:revert, 0}, dest} <- steps,
           Graph.phase(src, 0) == :resolved and Graph.phase(src, 1) == :resolved,
           do: {src, dest}
 
     if shape == :count, do: length(pairs), else: pairs
-  end
-
-  defp path_tags(parents, state, acc \\ []) do
-    case Map.get(parents, state) do
-      nil -> acc
-      {tag, parent} -> path_tags(parents, parent, [tag | acc])
-    end
   end
 
   defp open_front do

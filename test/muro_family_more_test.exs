@@ -124,7 +124,7 @@ defmodule Muro.FamilyMoreTest do
     g = search.g
     assert {:ok, _states, _transitions} = Graph.decide(search, one_formula(:earlier_resolved))
 
-    refute Enum.any?(search.edges, fn {_state, steps} ->
+    refute Enum.any?(Graph.edge_table(search), fn {_state, steps} ->
              Enum.any?(steps, fn {tag, _} -> match?({:withdraw, _}, tag) end)
            end)
 
@@ -692,7 +692,7 @@ defmodule Muro.FamilyMoreTest do
   end
 
   defp graph_steps(search, state) do
-    case Map.fetch(search.edges, state) do
+    case Map.fetch(Map.get(search, :edges, %{}), state) do
       {:ok, steps} -> steps
       :error -> Graph.edges(search.g, state)
     end

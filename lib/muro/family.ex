@@ -506,6 +506,34 @@ defmodule Muro.Family do
     {:error, "skipped because #{name} does not check"}
   end
 
+  @doc """
+  The checks `judge_formula/5` runs before it searches, and no search.
+
+  `:ok` when `status` is `:ok` and every binder and atom of `formula`
+  is one a family formula takes, so `judge_formula/5` would go on to
+  decide it. The refusals are the messages `judge_formula/5` returns
+  for the same formula. `muro emit --backend family-json --no-judge`
+  reads this: the formula is not decided, and no graph is built.
+  """
+  def formula_ok(book, %{key: nil} = family, formula, :ok) when is_list(book) do
+    Muro.ChoreoFamily.formula_ok(book, family, formula)
+  end
+
+  def formula_ok(book, %{key: key} = family, formula, :ok) when is_list(book) do
+    with {:ok, data} <- closed_kind(book, key),
+         :ok <- walk_formula(book, data, once_names(family), %{}, formula) do
+      Muro.Family.Graph.shape(formula)
+    end
+  end
+
+  def formula_ok(_book, %{name: name}, _formula, {:error, _}) do
+    {:error, "skipped because #{name} does not check"}
+  end
+
+  def formula_ok(_book, %{name: name}, _formula, {:error, _, _}) do
+    {:error, "skipped because #{name} does not check"}
+  end
+
   defp decide(book, family, formula, :auto) do
     case Muro.Family.Graph.prepare(book, family) do
       {:ok, search} -> Muro.Family.Graph.decide(search, formula)
@@ -560,15 +588,25 @@ defmodule Muro.Family do
   # the step and the vacuous empty set. They are printed even when the
   # script never closes an empty set. A once step with no hold has no
   # obligation and one line, `<name>: once, open from the start`.
-  def discharge(_book, %{key: nil}), do: :ok
+  #
+  # `prep` is the search `Muro.Check` already built for this family's
+  # formulas, `{:ok, search}`, so the obligation reads that graph and
+  # does not build it again. `:auto` builds it here. `:unjudged` is
+  # `muro emit --backend family-json --no-judge`: the lines are kept and
+  # the obligation is not searched.
+  def discharge(book, family, prep \\ :auto)
 
-  def discharge(book, family) do
+  def discharge(_book, %{key: nil}, _prep), do: :ok
+
+  def discharge(book, family, prep) do
     case once_lines(family) do
       [] ->
         :ok
 
       lines ->
-        if held_once?(family), do: held_discharge(book, family, lines), else: {:notes, lines}
+        if held_once?(family),
+          do: held_discharge(book, family, lines, prep),
+          else: {:notes, lines}
     end
   end
 
@@ -576,17 +614,23 @@ defmodule Muro.Family do
     Enum.any?(rules, &match?(%{hold: {:once, %{until: kind}}} when is_binary(kind), &1))
   end
 
-  defp held_discharge(book, family, lines) do
-    case Muro.Family.Graph.prepare(book, family) do
-      {:ok, search} ->
-        if Muro.Family.Graph.obligation_ok?(search) do
-          {:notes, lines}
-        else
-          {:error, "a once step opens before every member key has resolved"}
-        end
+  defp held_discharge(_book, _family, lines, :unjudged), do: {:notes, lines}
 
-      {:error, msg} ->
-        {:error, msg}
+  defp held_discharge(_book, _family, lines, {:ok, search}), do: obligation(search, lines)
+  defp held_discharge(_book, _family, _lines, {:error, msg}), do: {:error, msg}
+
+  defp held_discharge(book, family, lines, _prep) do
+    case Muro.Family.Graph.prepare(book, family) do
+      {:ok, search} -> obligation(search, lines)
+      {:error, msg} -> {:error, msg}
+    end
+  end
+
+  defp obligation(search, lines) do
+    if Muro.Family.Graph.obligation_ok?(search) do
+      {:notes, lines}
+    else
+      {:error, "a once step opens before every member key has resolved"}
     end
   end
 

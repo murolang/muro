@@ -488,7 +488,7 @@ defmodule Muro.FamilyOnceTest do
     assert Graph.obligation_ok?(search)
 
     ups =
-      for {src_state, steps} <- search.edges,
+      for {src_state, steps} <- Graph.edge_table(search),
           {{:give_up, id}, dest} <- steps,
           do: {src_state, id, dest}
 

@@ -4564,6 +4564,11 @@ defmodule Muro.Check do
             {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
         end
 
+      # `judge: false`: the formula was walked and not decided, so the
+      # check prints no count for it.
+      :not_judged ->
+        :ok
+
       {:error, msg} ->
         {:error, "#{loc}#{name}: #{msg}"}
     end
@@ -5589,6 +5594,7 @@ defmodule Muro.Check do
   @temporal_key {__MODULE__, :temporal_lines}
   @choreo_key {__MODULE__, :choreo_lines}
   @axiom_key {__MODULE__, :axiom_lines}
+  @verdict_key {__MODULE__, :family_verdicts}
 
   # A public table, deleted in `after` even when `fun` raises or exits.
   # The calling process, and any process it starts that is given `tid`,
@@ -5667,6 +5673,18 @@ defmodule Muro.Check do
   def temporal_lines, do: Process.get(@temporal_key, [])
 
   @doc """
+  The verdict of each temporal declaration over a keyed or choreography
+  family in the book just checked, by declaration name:
+  `{:ok, states, transitions}`, the triple `Muro.Family.judge_formula/5`
+  returned. Every one holds, since a formula that fails refuses the
+  book. Empty when that check was refused, when the book has no such
+  formula, and when the check ran with `judge: false`.
+  `Muro.emit_family_json/2` reads it so the hold graph JSON does not
+  search the family again.
+  """
+  def family_verdicts, do: Process.get(@verdict_key, %{})
+
+  @doc """
   Projection lines of the choreographies in the book just checked, in
   book order. Empty when that check was refused, or when the book has
   no choreography.
@@ -5714,6 +5732,7 @@ defmodule Muro.Check do
     Process.delete(@temporal_key)
     Process.delete(@choreo_key)
     Process.delete(@axiom_key)
+    Process.delete(@verdict_key)
     fuel = Keyword.get(opts, :fuel, @fuel)
     # `params: :open` keeps unsupplied params as assumptions. The default
     # refuses them. Only `Muro.Load` passes `:open`, and only when the
@@ -5758,7 +5777,7 @@ defmodule Muro.Check do
 
       meetings = recorded_meetings(defs, def_slots)
       temp_slots = temporal_slots(book, temps, meetings)
-      fam_slots = family_slots(book, fams, meetings)
+      {fam_slots, verdicts} = family_slots(book, fams, temps, meetings, judge?(opts))
 
       outcomes =
         (def_slots ++ temp_slots ++ fam_slots)
@@ -5795,6 +5814,7 @@ defmodule Muro.Check do
           if notes != [], do: Process.put(@temporal_key, notes)
           if choreos != [], do: Process.put(@choreo_key, choreos)
           if axiom_lines != [], do: Process.put(@axiom_key, axiom_lines)
+          if verdicts != %{}, do: Process.put(@verdict_key, verdicts)
           :ok
 
         msgs ->
@@ -5816,8 +5836,7 @@ defmodule Muro.Check do
   defp temporal_slots(_book, [], _meetings), do: []
 
   defp temporal_slots(book, temps, meetings) do
-    {over_family, over_meet} =
-      Enum.split_with(temps, fn {%{meeting: meeting}, _i} -> find_family(book, meeting) end)
+    over_meet = Enum.reject(temps, fn {%{meeting: meeting}, _i} -> find_family(book, meeting) end)
 
     prepared =
       over_meet
@@ -5844,36 +5863,7 @@ defmodule Muro.Check do
         {i, outcome}
       end)
 
-    family_preps =
-      over_family
-      |> Enum.map(fn {%{meeting: name}, _i} -> find_family(book, name) end)
-      |> Enum.uniq_by(& &1.name)
-      |> Map.new(fn family ->
-        status = Muro.Family.check(book, family, recorded_status(meetings, family.meeting))
-        {family.name, {status, family_prep(book, family, status, over_family)}}
-      end)
-
-    family_slots =
-      Enum.map(over_family, fn {d, i} ->
-        family = find_family(book, d.meeting)
-        {status, prep} = Map.fetch!(family_preps, family.name)
-
-        outcome =
-          case relies_status(book, d) do
-            :ok ->
-              temporal_report(
-                d,
-                Muro.Family.judge_formula(book, family, d.formula, status, prep)
-              )
-
-            {:error, msg} ->
-              temporal_report(d, {:error, msg})
-          end
-
-        {i, outcome}
-      end)
-
-    meet_slots ++ family_slots
+    meet_slots
   end
 
   # One search for every well-formed formula on this family. The
@@ -5895,15 +5885,71 @@ defmodule Muro.Check do
 
   defp family_prep(_book, _family, _status, _decls), do: :skip
 
-  defp family_slots(_book, [], _meetings), do: []
+  # One family at a time: its check, one search for every well-formed
+  # formula on it, each formula, then the `for every key` obligation on
+  # that same search. The search is dropped before the next family, so
+  # a book holds one family graph at a time. `judge?` false is
+  # `muro emit --backend family-json --no-judge`: a formula is walked
+  # and not decided, and the obligation is not searched.
+  defp family_slots(book, fams, temps, meetings, judge?) do
+    by_family =
+      temps
+      |> Enum.flat_map(fn {%{meeting: name}, _i} = slot ->
+        case find_family(book, name) do
+          nil -> []
+          family -> [{family.name, slot}]
+        end
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
-  defp family_slots(book, fams, meetings) do
-    Enum.map(fams, fn {d, i} ->
-      result = Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
-      result = if result == :ok, do: Muro.Family.discharge(book, d), else: result
-      {i, family_report(d, result)}
+    {slots, verdicts, _done} =
+      Enum.reduce(fams, {[], %{}, MapSet.new()}, fn {d, i}, {slots, verdicts, done} ->
+        status = Muro.Family.check(book, d, recorded_status(meetings, d.meeting))
+
+        # A second declaration of one name reads the formulas once.
+        decls =
+          if MapSet.member?(done, d.name) or find_family(book, d.name) != d,
+            do: [],
+            else: Map.get(by_family, d.name, [])
+
+        prep = if judge?, do: family_prep(book, d, status, decls), else: :unjudged
+        {formula_slots, found} = formula_slots(book, d, status, prep, decls)
+        result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
+        slot = {i, family_report(d, result)}
+        if match?({:ok, _}, prep), do: :erlang.garbage_collect()
+
+        {[slot | Enum.reverse(formula_slots, slots)], Map.merge(verdicts, found),
+         MapSet.put(done, d.name)}
+      end)
+
+    {Enum.reverse(slots), verdicts}
+  end
+
+  defp formula_slots(book, family, status, prep, decls) do
+    Enum.map_reduce(decls, %{}, fn {d, i}, found ->
+      verdict =
+        case relies_status(book, d) do
+          :ok -> judge(book, family, d.formula, status, prep)
+          {:error, msg} -> {:error, msg}
+        end
+
+      found = if match?({:ok, _, _}, verdict), do: Map.put(found, d.name, verdict), else: found
+      {{i, temporal_report(d, verdict)}, found}
     end)
   end
+
+  defp judge(book, family, formula, status, :unjudged) do
+    case Muro.Family.formula_ok(book, family, formula, status) do
+      :ok -> :not_judged
+      {:error, _} = err -> err
+    end
+  end
+
+  defp judge(book, family, formula, status, prep) do
+    Muro.Family.judge_formula(book, family, formula, status, prep)
+  end
+
+  defp judge?(opts), do: Keyword.get(opts, :judge, true) != false
 
   defp recorded_status(meetings, name) do
     case Map.get(meetings, name, :absent) do

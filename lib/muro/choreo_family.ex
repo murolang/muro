@@ -95,6 +95,17 @@ defmodule Muro.ChoreoFamily do
     end
   end
 
+  @doc false
+  # `judge_formula/3` up to the decision: the binder and the atoms are
+  # checked, and the choreography graph is not built.
+  def formula_ok(book, %{meeting: name}, formula) when is_list(book) do
+    chor = choreography(book, name)
+
+    with {:ok, key, body} <- peel(formula, nil) do
+      walk_formula(chor, key, body)
+    end
+  end
+
   defp choreography(book, name) do
     Enum.find(book, &match?(%{kind: :choreography, name: ^name}, &1))
   end

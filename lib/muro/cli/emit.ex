@@ -88,6 +88,13 @@ defmodule Muro.CLI.Emit do
           "With --backend rust and --runtime-module, also write the runtime module beside the book, named after the last segment of PATH (crate::muro_rt is muro_rt.rs). The types, helpers, and fields are pub, so PATH may name a module in another crate. It is an error without --runtime-module."
       },
       %{
+        name: :no_judge,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend family-json or --backend mermaid, check the book without searching any family graph. A temporal formula over a family is walked and not decided, and a for every key step's obligation is not searched. family-json writes each temporals entry with result \"not judged\" and null states and transitions, and every other field as it would. mermaid prints the same text. Run muro check for the verdicts. Other backends refuse the flag."
+      },
+      %{
         name: :package,
         type: :string,
         value: "NAME",
@@ -102,14 +109,14 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output. mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
           "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N]",
-          "    [--runtime-module PATH] [--emit-runtime]"
+          "    [--runtime-module PATH] [--emit-runtime] [--no-judge]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -137,6 +144,8 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend rust-test", "Print a Rust test file."},
             {"muro emit book.muro --backend csharp-test", "Print a C# xUnit file."},
             {"muro emit book.muro --backend family-json", "Print the hold graph as JSON."},
+            {"muro emit book.muro --backend family-json --no-judge",
+             "Print the hold graph as JSON without searching the family graph."},
             {"muro emit book.muro --backend mermaid", "Print the hold graph as Mermaid."},
             {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."}
           ],
@@ -178,6 +187,7 @@ defmodule Muro.CLI.Emit do
         runtime = Keyword.get(parsed, :runtime_module)
         emit_runtime? = Keyword.get(parsed, :emit_runtime, false)
         fuel = Keyword.get(parsed, :fuel)
+        no_judge? = Keyword.get(parsed, :no_judge, false)
 
         cond do
           fuel != nil and fuel <= 0 ->
@@ -185,6 +195,10 @@ defmodule Muro.CLI.Emit do
 
           (runtime != nil or emit_runtime?) and backend != "rust" ->
             {:raise, "", "--runtime-module and --emit-runtime are only valid with --backend rust"}
+
+          no_judge? and backend not in ["family-json", "mermaid"] ->
+            {:raise, "",
+             "--no-judge is only valid with --backend family-json or --backend mermaid"}
 
           emit_runtime? and runtime in [nil, ""] ->
             {:raise, "", "--emit-runtime needs --runtime-module"}
@@ -195,7 +209,8 @@ defmodule Muro.CLI.Emit do
           true ->
             fo =
               if(fuel, do: [fuel: fuel], else: []) ++
-                if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: [])
+                if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
+                if(no_judge?, do: [judge: false], else: [])
 
             case paths do
               [path] -> emit(path, backend, node, imports?, nif, prefix, impl, package, fo)

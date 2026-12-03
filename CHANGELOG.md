@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.25.3
+
+`muro emit --backend family-json` judges a family's temporal formulas
+on one search, as `muro check` does: the family is checked once and
+`Muro.Family.Graph.prepare/2` runs once for every formula that needs
+the graph, instead of once per formula. The checked emit writes the
+verdicts and counts the book's own check printed
+(`Muro.Check.family_verdicts/0`), so it builds no graph after that
+check. `Muro.Emit.FamilyOutline.json/2` shares the search the same
+way for a book that was not checked, and drops each family's search
+before the next family. `muro check` builds a keyed family's graph
+once for its formulas and its `for every key` obligation together,
+where it used to build it twice, and holds one family graph at a time.
+The verdicts, the counts, and the counterexample text are unchanged.
+
+`--no-judge`, with `--backend family-json` or `--backend mermaid`,
+checks the book without searching any family graph. A temporal formula
+over a family is walked, so an unknown atom or a `forall` that is not
+over `key` is still refused, and it is not decided; a `for every key`
+step's obligation is not searched. family-json writes each `temporals`
+entry with `"result": "not judged"` and null `detail`, `states`, and
+`transitions`, and every other field as the judged emit does. mermaid
+prints the same diagrams. Other backends refuse the flag. In Elixir
+the option is `judge: false` on `Muro.emit_family_json/2`,
+`Muro.emit_mermaid/2`, `Muro.Emit.FamilyOutline.json/2`, and
+`Muro.Check.check_sig/2`.
+
+A family search no longer keeps the labelled successor table or a map
+of breadth-first parents. It keeps the parent number of each state and
+the states by number. A parent step and a counterexample's edges are
+rebuilt from `Muro.Family.Graph.edges/2` when a formula fails, and a
+lasso builds rows only for the states of its region.
+`Muro.Family.Graph.edge_table/1` and `Muro.Family.Graph.path/2` read
+the table and the breadth-first path of a search.
+
+### Tests
+
+- `test/muro_family_shared_search_test.exs`: one search per family for
+  the formulas and the obligation, in `muro check`, in
+  `FamilyOutline.json/1`, and in the checked emit, with the counts
+  `muro check` prints; reused verdicts give the same text with no
+  search, and partly known verdicts search once; a failing formula, an
+  unknown atom, and a family that does not check; `judge: false` and
+  `--no-judge` for family-json and mermaid, the refusal on every other
+  backend, and the help text; the compact search's parent numbers, its
+  paths, and its safety and liveness counterexamples agree with the
+  parent map and the stored table they replace.
+- The family tests that read `search.edges` read
+  `Muro.Family.Graph.edge_table/1`, and the revert test reads
+  `Muro.Family.Graph.path/2`.
+- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.3.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.3"}`.
+- Version 0.25.3.
+
 ## 0.25.2
 
 The checker looks up a definition, a data type, or a constructor in a
@@ -1164,7 +1221,7 @@ A type that also has a fieldful constructor is unchanged: a fieldless constructo
 
 A pair, a stream seed, or an environment may store an all-nullary value by packing the tag in a pointer word. An `Opt` of all-nullary data stores the tag in `val` by value. An `Opt` of an unboxed struct is still `c:unboxed`. Hosts that took a pointer to an all-nullary type (`Bool *`, or any other fieldless enum) and read `b->muro__field_tag`, or used `if (b)` / `!b` as a presence test, need to compare the value to the enumerator. Tag 0 is a real constructor, not a null pointer. The checked term is unchanged. `enum_scalar?` looks only at the constructor telescope, so mutually referenced boxed types cannot loop. A session field whose slot is already the enum type is loaded without packing through `uintptr_t`.
 
-On muro-http's book server (omarzo, 4 workers, epoll, keep-alive), a GET falls from 20,688 to 14,952 instructions per request (~171k req/s from ~159k). A split-header GET falls from 22,554 to 18,906, and a late-body POST from 26,439 to 18,812. `stepB` is smaller (924 B from 1,098 B) but still a call from `scan` at `-O2`.
+On muro-http's book server (4 workers, epoll, keep-alive), a GET falls from 20,688 to 14,952 instructions per request (~171k req/s from ~159k). A split-header GET falls from 22,554 to 18,906, and a late-body POST from 26,439 to 18,812. `stepB` is smaller (924 B from 1,098 B) but still a call from `scan` at `-O2`.
 
 ### Manual
 

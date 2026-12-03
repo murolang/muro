@@ -138,7 +138,8 @@ defmodule Muro.FamilyUnheldOnceTest do
 
     assert {:ok, book} = Parser.parse(src)
     family = Enum.find(book, &match?(%{kind: :family}, &1))
-    assert {:ok, %{edges: edges}} = Graph.prepare(book, family)
+    assert {:ok, search} = Graph.prepare(book, family)
+    edges = Graph.edge_table(search)
 
     tags =
       edges
@@ -338,7 +339,8 @@ defmodule Muro.FamilyUnheldOnceTest do
     assert {:ok, book} = Parser.parse(src)
     family = Enum.find(book, &match?(%{kind: :family}, &1))
     assert %{one_way: true, doc: "published"} = Enum.find(family.rules, &(&1.ctor == "released"))
-    assert {:ok, %{edges: edges}} = Graph.prepare(book, family)
+    assert {:ok, search} = Graph.prepare(book, family)
+    edges = Graph.edge_table(search)
     tags = edges |> Map.values() |> List.flatten() |> Enum.map(&elem(&1, 0))
     refute Enum.any?(tags, &match?({:revert_once, _}, &1))
 
