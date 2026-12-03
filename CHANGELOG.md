@@ -18,6 +18,7 @@ A binder the run reads at most once on every path is moved rather than cloned, s
 
 - Emit: nullary data in `--backend rust` is a `Copy` enum, `muro__bytes_cat` may grow in place, and `--runtime-module`, `--emit-runtime`, and `--fuel` are documented. The shared runtime buffer includes `Grown(Arc<Vec<u8>>)`.
 - Committed modules and the executable: `kind: :rust_runtime` / `backend = "rust-runtime"`, and `runtime:` on `kind: :rust`. The shared runtime module's types, helpers, and fields are `pub`, so a path such as `other_crate::muro_rt` is visible across crates.
+- For agents: the emit skill and the agent index name `--fuel`, `--runtime-module`, and `--emit-runtime`, and the committed-modules kinds include `:rust_runtime` and `runtime:` on `:rust`.
 
 ### Package
 
