@@ -295,6 +295,104 @@ defmodule Muro.Family.GraphTest do
     refute msg =~ "not yet decided"
   end
 
+  test "nested always is reachability of a failing state" do
+    {:ok, search} = prepare(File.read!("examples/keyed-commands.muro"))
+    g = search.g
+
+    props = [
+      true,
+      false,
+      {:opened, "a", "command"},
+      {:held, "a", "command"},
+      {:resolved, "a", "command"},
+      {:not, {:opened, "a", "command"}},
+      {:imp, {:opened, "a", "command"}, {:resolved, "a", "command"}}
+    ]
+
+    for prop <- props do
+      failing =
+        MapSet.new(for state <- search.states, not Graph.holds?(g, prop, state), do: state)
+
+      for state <- search.states do
+        expected = Enum.all?(reach_from(g, state), &(&1 not in failing))
+        assert Graph.holds?(g, {:always, prop}, state) == expected
+      end
+    end
+
+    # A state with two successors, and a later join, is decided once: the
+    # walk does not depend on the path that arrived there.
+    diamond =
+      Enum.find(search.states, fn state ->
+        dests = for {_tag, dest} <- Graph.edges(g, state), dest != state, do: dest
+        length(Enum.uniq(dests)) >= 2
+      end)
+
+    assert diamond
+    assert Graph.holds?(g, {:always, true}, diamond)
+    refute Graph.holds?(g, {:always, false}, diamond)
+  end
+
+  test "family verdicts keep their counts and the same counterexamples" do
+    {:ok, search} = prepare(File.read!("examples/keyed-commands.muro"))
+    assert Graph.decide(search, {:always, true}) == {:ok, 370, 835}
+    assert Graph.decide(search, {:eventually, true}) == {:ok, 370, 835}
+    assert {:error, always_false} = Graph.decide(search, {:always, false})
+
+    assert always_false ==
+             "always (false) fails in commands: a command 0: absent; a command 1: absent; b command 0: absent"
+
+    assert {:error, ev} = Graph.decide(search, {:eventually, false})
+    assert ev =~ "eventually (false) fails in commands"
+    assert ev =~ "then forever: the family has finished"
+
+    earlier = {
+      :forall,
+      "k",
+      {:dat, "key", []},
+      {:always, {:imp, {:opened, "k", "command"}, {:earlier_resolved, "k", "command"}}}
+    }
+
+    assert Graph.decide(search, earlier) == {:ok, 370, 835}
+    assert {:error, live} = Graph.decide(search, {:leads_to, true, false})
+    assert live =~ "(true) leads_to (false) fails in commands"
+    assert live =~ "then forever"
+
+    {:ok, slots} = prepare(File.read!("examples/keyed-slots.muro"))
+
+    formula = {
+      :forall,
+      "k",
+      {:dat, "key", []},
+      {:always, {:imp, {:opened, "k", "signal"}, {:resolved, "k", "init"}}}
+    }
+
+    assert Graph.decide(slots, formula) == {:ok, 171_649, 729_184}
+
+    starve_slots = {
+      :forall,
+      "k",
+      {:dat, "key", []},
+      {:leads_to, {:held, "k", "signal"}, {:opened, "k", "signal"}}
+    }
+
+    assert Graph.decide(slots, starve_slots) == {:ok, 171_649, 729_184}
+  end
+
+  defp reach_from(g, start) do
+    reach_from(g, [start], MapSet.new())
+  end
+
+  defp reach_from(_g, [], seen), do: MapSet.to_list(seen)
+
+  defp reach_from(g, [state | rest], seen) do
+    if MapSet.member?(seen, state) do
+      reach_from(g, rest, seen)
+    else
+      dests = for {_tag, dest} <- Graph.edges(g, state), do: dest
+      reach_from(g, dests ++ rest, MapSet.put(seen, state))
+    end
+  end
+
   defp prepare(src) do
     {:ok, book} = Parser.parse(src)
     family = Enum.find(book, &(&1.kind == :family))

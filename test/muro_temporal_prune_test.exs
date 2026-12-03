@@ -144,6 +144,48 @@ defmodule Muro.TemporalPruneTest do
     for region <- [cs, Enum.drop(cs, 1), Enum.take(cs, 1), Enum.take_every(cs, 2)] do
       assert Temporal.prune(region, edges) == reference(region, edges)
       assert Temporal.worklist(g, region) == reference(region, edges)
+      assert Temporal.worklist(g, region, edges) == Temporal.worklist(g, region)
+    end
+  end
+
+  test "Ints.prune agrees with prune/2 on random and shaped graphs" do
+    Enum.each(1..40, fn seed ->
+      :rand.seed(:exsss, {seed, 7, 11})
+      n = :rand.uniform(30)
+      nodes = Enum.to_list(0..(n - 1))
+
+      succ =
+        Map.new(nodes, fn i ->
+          k = :rand.uniform(4) - 1
+          outs = if k == 0, do: [], else: Enum.map(1..k, fn _ -> :rand.uniform(n) - 1 end)
+          {i, outs}
+        end)
+
+      assert ints_prune(nodes, succ) == reference(nodes, succ)
+      assert ints_prune(nodes, succ) == Temporal.prune(nodes, succ)
+
+      region = Enum.filter(nodes, fn _ -> :rand.uniform(3) > 1 end)
+      assert ints_prune(region, succ) == reference(region, succ)
+    end)
+
+    assert ints_prune([0, 1, 2], %{0 => [1], 1 => [2], 2 => []}) == []
+    assert ints_prune([0, 1], %{0 => [1], 1 => [0]}) == [0, 1]
+    assert ints_prune([0, 1], %{0 => [{:fin, 0}], 1 => [{:lside, 0}]}) == [0, 1]
+    assert ints_prune([0, 1, 2, 3], %{0 => [1, 2], 1 => [3], 2 => [3], 3 => [3]}) == [0, 1, 2, 3]
+  end
+
+  test "worklist/3 reuses the prepared edges and agrees with worklist/2" do
+    book = book_file!("examples/temporal.muro")
+
+    for name <- ["inflight", "echo-wire"] do
+      assert {:ok, %{g: g, cs: cs, edges: edges}} = Temporal.prepare(book, name, :ok)
+
+      for region <- [cs, Enum.drop(cs, 1), Enum.take_every(cs, 2)] do
+        z = Temporal.worklist(g, region, edges)
+        assert z == Temporal.worklist(g, region)
+        assert z == Temporal.prune(region, edges)
+        assert z == reference(region, edges)
+      end
     end
   end
 
@@ -174,6 +216,42 @@ defmodule Muro.TemporalPruneTest do
     |> Map.get(node, [])
     |> Enum.map(&dest/1)
     |> Enum.all?(fn target -> target not in region end)
+  end
+
+  # The same numbering `prune/2` uses: first-seen nodes, destinations
+  # cut to that set, then `Muro.Temporal.Ints.prune/2`.
+  defp ints_prune([], _succ), do: []
+
+  defp ints_prune(nodes, succ) do
+    {index, order} =
+      Enum.reduce(nodes, {%{}, []}, fn node, {index, order} ->
+        case index do
+          %{^node => _} -> {index, order}
+          _ -> {Map.put(index, node, map_size(index)), [node | order]}
+        end
+      end)
+
+    adj =
+      order
+      |> :lists.reverse()
+      |> Enum.map(fn node ->
+        succ
+        |> Map.get(node, [])
+        |> Enum.flat_map(fn out ->
+          out = dest(out)
+
+          case index do
+            %{^out => id} -> [id]
+            _ -> []
+          end
+        end)
+      end)
+      |> :erlang.list_to_tuple()
+
+    ix = Temporal.Ints.build(adj)
+    ids = Enum.to_list(0..(map_size(index) - 1)//1)
+    alive = Temporal.Ints.prune(ix, ids)
+    Enum.filter(nodes, fn node -> Temporal.Ints.alive?(alive, Map.fetch!(index, node)) end)
   end
 
   defp dest({:lside, dest}), do: dest

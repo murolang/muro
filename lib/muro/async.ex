@@ -122,7 +122,7 @@ defmodule Muro.Async do
     }
   end
 
-  defp publish(g), do: %{states: g.states, transitions: g.transitions}
+  defp publish(g), do: %{states: Enum.reverse(g.states), transitions: Enum.reverse(g.transitions)}
 
   # `seen` is the path, so a cycle stops. `expanded` is the whole search:
   # a state reached by another schedule is not expanded again, and its
@@ -163,7 +163,7 @@ defmodule Muro.Async do
     {g, dest} = ensure_state(g, conf)
     g = add_trans(g, here, dest, label, meta)
 
-    case explore(conf, seen, trace ++ [label], g) do
+    case explore(conf, seen, [label | trace], g) do
       {:ok, g} -> walk(rest, seen, trace, g, here)
       {{:error, _}, _} = err -> err
     end
@@ -189,7 +189,7 @@ defmodule Muro.Async do
           g
           | next: id + 1,
             index: Map.put(g.index, key, id),
-            states: g.states ++ [st]
+            states: [st | g.states]
         }
 
         {g, id}
@@ -219,7 +219,7 @@ defmodule Muro.Async do
     if MapSet.member?(g.seen_trans, key) do
       g
     else
-      %{g | transitions: g.transitions ++ [trans], seen_trans: MapSet.put(g.seen_trans, key)}
+      %{g | transitions: [trans | g.transitions], seen_trans: MapSet.put(g.seen_trans, key)}
     end
   end
 
@@ -623,7 +623,7 @@ defmodule Muro.Async do
   end
 
   defp prose(kind, conf, trace, extra) do
-    where = if trace == [], do: "", else: " after " <> Enum.join(trace, ", ")
+    where = if trace == [], do: "", else: " after " <> Enum.join(Enum.reverse(trace), ", ")
 
     msg =
       "#{kind}#{where}: #{conf.left}: #{step_of(conf, :left)}; #{conf.right}: #{step_of(conf, :right)}; l2r: #{show_q(conf.l2r)}; r2l: #{show_q(conf.r2l)}"
