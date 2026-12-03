@@ -85,7 +85,7 @@ defmodule Muro.CLI.Emit do
         type: :boolean,
         default: "false",
         doc:
-          "With --backend rust and --runtime-module, also write the runtime module beside the book, named after the last segment of PATH (crate::muro_rt is muro_rt.rs). Every book of one crate needs the same module. It is an error without --runtime-module."
+          "With --backend rust and --runtime-module, also write the runtime module beside the book, named after the last segment of PATH (crate::muro_rt is muro_rt.rs). The types, helpers, and fields are pub, so PATH may name a module in another crate. It is an error without --runtime-module."
       },
       %{
         name: :package,

@@ -261,7 +261,9 @@ defmodule Muro.EmitRustSharedRuntimeTest do
       assert runtime =~ "pub struct muro__Nat("
       assert runtime =~ "pub struct muro__Erased("
       assert runtime =~ "pub struct muro__str {"
-      assert runtime =~ "pub(crate) buf: muro__bytes_buf"
+      assert runtime =~ "pub buf: muro__bytes_buf"
+      assert runtime =~ "pub enum muro__bytes_buf"
+      refute runtime =~ "pub(crate)"
       refute runtime =~ "unsafe"
       assert runtime == Muro.Emit.Rust.runtime_source()
     end
@@ -273,6 +275,71 @@ defmodule Muro.EmitRustSharedRuntimeTest do
       assert source =~ "pub struct muro__slice {"
       assert source =~ "pub struct muro__Nat("
       refute source =~ "use crate::"
+    end
+
+    @tag skip: @rustc_skip
+    test "the runtime types and helpers are pub, so another crate can use them" do
+      dir = tmp_dir()
+
+      File.write!(
+        Path.join(dir, "rt.rs"),
+        "#![forbid(unsafe_code)]\n" <> Muro.Emit.Rust.runtime_source()
+      )
+
+      File.write!(Path.join(dir, "app.rs"), """
+      #![forbid(unsafe_code)]
+      #![allow(dead_code, unused_variables, non_snake_case, non_camel_case_types, unused_parens)]
+      pub fn take(s: muro_rt::muro__slice) -> usize {
+          s.n
+      }
+      pub fn cat(a: muro_rt::muro__slice, b: muro_rt::muro__slice) -> muro_rt::muro__slice {
+          muro_rt::muro__bytes_cat(a, b)
+      }
+      """)
+
+      {out, status} =
+        System.cmd(
+          @rustc,
+          [
+            "--edition",
+            "2021",
+            "-D",
+            "warnings",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "muro_rt",
+            "rt.rs"
+          ],
+          cd: dir,
+          stderr_to_stdout: true,
+          env: [{"RUSTFLAGS", ""}]
+        )
+
+      assert status == 0, out
+
+      {out, status} =
+        System.cmd(
+          @rustc,
+          [
+            "--edition",
+            "2021",
+            "-D",
+            "warnings",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "app",
+            "--extern",
+            "muro_rt=libmuro_rt.rlib",
+            "app.rs"
+          ],
+          cd: dir,
+          stderr_to_stdout: true,
+          env: [{"RUSTFLAGS", ""}]
+        )
+
+      assert status == 0, out
     end
 
     test "the option is validated" do
