@@ -1274,6 +1274,13 @@ defmodule Muro.Family.Graph do
     end
   end
 
+  @doc """
+  The breadth-first path from the start to `state` in a search, as
+  `{tag, from, to}` steps. It is the path a safety counterexample
+  prints. The start is `[]`.
+  """
+  def path(%{g: g, parents: parents}, state), do: trace(g, parents, state)
+
   # A search `prepare/3` builds keeps `{:ids, parent, by_id}`: the
   # number of each state's breadth-first parent (`-1` at the start) and
   # the states by number. The step label is not stored. It is the tag of

@@ -30,7 +30,7 @@ defmodule Muro.FamilySharedSearchTest do
 
   family rollout : deploy per key of Step may revert
     drained never held
-    cleanup held until publish resolved
+    cleanup held until publish resolved, never reverted
     publish once, held until drained resolved for every key
 
   family slots : deploy per key of Slot
@@ -49,10 +49,10 @@ defmodule Muro.FamilySharedSearchTest do
     forall (k : key). always ((some_resolved k second) implies (some_resolved k first))
   """
 
-  # `cleanup` waits for `publish`, not for `drained`, so this fails.
+  # `drained` is never held, so it opens before `publish` resolves.
   @failing """
-    temporal cleanup-after-drain : rollout :=
-      forall (k : key). always ((opened k cleanup) implies (some_resolved k drained))
+    temporal drained-after-publish : rollout :=
+      forall (k : key). always ((opened k drained) implies (resolved publish))
   """
 
   @unknown_atom """
@@ -191,14 +191,14 @@ defmodule Muro.FamilySharedSearchTest do
       assert names == ["rollout", "slots"]
 
       by_name = Map.new(temporals(json), fn {_f, e} -> {e["name"], e} end)
-      failed = by_name["cleanup-after-drain"]
+      failed = by_name["drained-after-publish"]
       assert failed["result"] == "fails"
       assert failed["states"] == nil and failed["transitions"] == nil
       assert {:error, msg} = Check.check_sig(book)
-      assert msg =~ "cleanup-after-drain: "
+      assert msg =~ "drained-after-publish: "
       assert msg =~ failed["detail"]
 
-      assert Enum.all?(Map.delete(by_name, "cleanup-after-drain"), fn {_n, e} ->
+      assert Enum.all?(Map.delete(by_name, "drained-after-publish"), fn {_n, e} ->
                e["result"] == "holds"
              end)
 
@@ -309,7 +309,7 @@ defmodule Muro.FamilySharedSearchTest do
       failing = write_book(@two_families <> @failing)
       assert {:error, _} = Muro.emit_family_json(failing)
       assert {:ok, text} = Muro.emit_family_json(failing, judge: false)
-      assert text =~ "\"name\": \"cleanup-after-drain\",\n"
+      assert text =~ "\"name\": \"drained-after-publish\",\n"
       assert {:ok, _} = Muro.emit_mermaid(failing, judge: false)
     end
   end
@@ -446,6 +446,12 @@ defmodule Muro.FamilySharedSearchTest do
         {:forall, "k", {:dat, "key", []},
          {:always, {:imp, {:opened, "k", "second"}, {:some_resolved, "k", "first"}}}}
       ]
+
+      for state <- search.states do
+        assert Graph.path(search, state) == Graph.path(old, state)
+      end
+
+      assert Graph.path(search, search.g.start) == []
 
       results = Enum.map(formulas, &Graph.decide(search, &1))
       assert Enum.map(formulas, &Graph.decide(old, &1)) == results
