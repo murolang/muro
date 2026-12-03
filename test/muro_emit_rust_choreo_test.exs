@@ -369,9 +369,20 @@ defmodule Muro.EmitRustChoreoTest do
     end
 
     test "a book with no choreography writes no choreography module, and the session text is the same" do
-      source = render!("session ping := recv Nat (send Nat end)\n")
+      text = "session ping := recv Nat (send Nat end)\n"
+      dir = tmp_dir()
+      path = Path.join(dir, "proto.muro")
+      File.write!(path, text)
+      assert {:ok, [rs]} = Muro.emit_rust(path)
+      source = File.read!(rs)
       refute source =~ "muro__choreographies"
       assert source =~ "pub mod muro__sessions {"
+
+      {:ok, book} = Muro.Load.file(path)
+      book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+      sessions = Muro.Emit.Rust.Session.render(book, "proto")
+      assert sessions != ""
+      assert source =~ sessions
     end
 
     test "a choreography beside a session keeps both modules" do
@@ -483,16 +494,20 @@ defmodule Muro.EmitRustChoreoTest do
         host_status(dir, """
         #[path = "proto.rs"]
         mod proto;
-        use proto::muro__choreographies::shop::seller::Seller;
+        use proto::muro__choreographies::shop::seller::{Branch1Next, Seller};
+        use proto::muro__choreographies::shop::Choice1;
+        use proto::muro__choreographies::Maybe;
         fn main() {
-            Seller::start().recv(&1).send(&proto::muro__choreographies::Maybe::Nothing).branch(
-                proto::muro__choreographies::shop::Choice1::Leave,
-            );
+            match Seller::start().recv(&1).send(&Maybe::Nothing).branch(Choice1::Leave) {
+                Branch1Next::Leave(s) => s.recv().finish(),
+                Branch1Next::Buy(s) => s.recv().finish(),
+                Branch1Next::Haggle(s) => s.recv(&0).finish(),
+            }
         }
         """)
 
-      assert status != 0
-      assert out =~ "must be used"
+      assert status == 0, out
+      refute out =~ "warning"
     end
 
     test "a step the role does not take at this position does not compile" do
