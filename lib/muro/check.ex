@@ -30,7 +30,13 @@ defmodule Muro.Check do
   A stuck term is `{:ok, term}`.
   """
   def reduce(book, term, fuel \\ @fuel) when is_list(book) and is_integer(fuel) do
-    whnf(fuel, book, term, :all)
+    reduce(book, term, fuel, :all)
+  end
+
+  @doc false
+  def reduce(book, term, fuel, unfold)
+      when is_list(book) and is_integer(fuel) and unfold in [:all, :run] do
+    whnf(fuel, book, term, unfold)
   end
 
   @doc """
@@ -63,8 +69,52 @@ defmodule Muro.Check do
 
   # -- lookup ----------------------------------------------------------------
 
-  defp lookup_def(book, name) do
-    case Enum.find(book, &(Map.get(&1, :kind, :def) != :data and Map.get(&1, :name) == name)) do
+  # The three lookups read an index of the book, built once per book.
+  # Each index keeps the first entry in book order, which is the entry
+  # `Enum.find` over the list returned, so a name declared twice
+  # resolves as before. The index is kept for the process that is
+  # checking and is rebuilt when the book it was built from is not the
+  # book asked about (compared structurally, so a stale index is never
+  # read).
+  @index_key {__MODULE__, :book_index}
+
+  defp book_index(book) do
+    case Process.get(@index_key) do
+      {:for, ^book, index} ->
+        index
+
+      _ ->
+        index = build_index(book)
+        Process.put(@index_key, {:for, book, index})
+        index
+    end
+  end
+
+  defp build_index(book) do
+    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}}, fn d, %{defs: defs} = acc ->
+      name = Map.get(d, :name)
+
+      if Map.get(d, :kind, :def) == :data do
+        %{acc | ctors: index_ctors(acc.ctors, d), datas: Map.put_new(acc.datas, name, d)}
+      else
+        %{acc | defs: Map.put_new(defs, name, d)}
+      end
+    end)
+  end
+
+  # `lookup_ctor` takes the first data type, in book order, that has a
+  # constructor of that name, and the first constructor of that name in it.
+  defp index_ctors(ctors, %{kind: :data, name: dname, ctors: cs} = d) do
+    cs
+    |> Enum.with_index()
+    |> Enum.reduce(ctors, fn {c, i}, acc -> Map.put_new(acc, c.name, {d, dname, i, c}) end)
+  end
+
+  defp index_ctors(ctors, _d), do: ctors
+
+  @doc false
+  def lookup_def(book, name) do
+    case Map.get(book_index(book).defs, name) do
       nil ->
         {:error, "unknown definition #{name}"}
 
@@ -123,25 +173,17 @@ defmodule Muro.Check do
     end
   end
 
-  defp lookup_data(book, name) do
-    case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
+  @doc false
+  def lookup_data(book, name) do
+    case Map.get(book_index(book).datas, name) do
       nil -> {:error, "unknown data type #{name}"}
       d -> {:ok, d}
     end
   end
 
-  defp lookup_ctor(book, name) do
-    Enum.find_value(book, fn
-      %{kind: :data, name: dname, ctors: cs} = d ->
-        case Enum.find_index(cs, &(&1.name == name)) do
-          nil -> nil
-          i -> {d, dname, i, Enum.at(cs, i)}
-        end
-
-      _ ->
-        nil
-    end)
-    |> case do
+  @doc false
+  def lookup_ctor(book, name) do
+    case Map.get(book_index(book).ctors, name) do
       nil -> {:error, "unknown constructor #{name}"}
       found -> {:ok, found}
     end
@@ -778,7 +820,7 @@ defmodule Muro.Check do
     with {:ok, z1} <- whnf(k - 1, book, z, unfold),
          {:ok, z1} <- whnf_acc(k - 1, book, z1, unfold, 0, plan),
          {:ok, s1} <- whnf(k - 1, book, s, unfold) do
-      fold_go(k - 1, book, tag, ty, z1, f, s1, unfold, plan)
+      fold_memo(k - 1, book, tag, ty, z1, f, s1, unfold, plan)
     end
   end
 
@@ -989,6 +1031,115 @@ defmodule Muro.Check do
 
   defp byte_opt({:some, b}), do: {:word, :some, [u8_lit(b)]}
   defp byte_opt(:none), do: {:word, :none, []}
+
+  # A fold over a long closed byte slice is the same computation each time
+  # the same fold, at the same fuel, is reached: `fold_go` is a function of
+  # exactly the arguments below (`plan` is read off `f` and the book), and
+  # it reads nothing else. While a book is being checked, its result is
+  # kept under the whole argument tuple, so a second lemma that folds the
+  # same slice from the same state at the same fuel takes the first one's
+  # result. The key is the arguments themselves, not a digest of them. The
+  # fuel is in the key. An out-of-fuel result is a result like any other
+  # and is kept under the fuel that produced it, so no other fuel reads it.
+  # Short slices are not kept: the lookup would cost more than the walk.
+  @memo_key {__MODULE__, :fold_memo}
+  @memo_min 32
+
+  defp fold_memo(k, book, tag, ty, z, f, {:blit, bin} = s, unfold, plan)
+       when byte_size(bin) >= @memo_min do
+    case Process.get(@memo_key) do
+      {:for, ^book, tab} ->
+        memo_run(tab, {k, tag, ty, z, f, s, unfold}, fn ->
+          fold_go(k, book, tag, ty, z, f, s, unfold, plan)
+        end)
+
+      _ ->
+        fold_go(k, book, tag, ty, z, f, s, unfold, plan)
+    end
+  end
+
+  defp fold_memo(k, book, tag, ty, z, f, s, unfold, plan),
+    do: fold_go(k, book, tag, ty, z, f, s, unfold, plan)
+
+  # One process computes a key; a process that wants the same key while it
+  # is being computed waits for it. Waits follow strictly smaller fuel (a
+  # fold only reaches folds at less fuel than its own), so they cannot
+  # form a cycle. A computation that ends in an exception leaves no entry,
+  # and an owner that is gone is not waited for. If this process already
+  # owns the key, it computes without waiting: a self-reentry is the same
+  # recursion `fold_go` would have done without a table. If the table has
+  # already been deleted (the parent of `check_sig` is unwinding), the
+  # fold is computed and is not stored.
+  defp memo_run(tab, key, compute) do
+    case ets_lookup(tab, key) do
+      :gone ->
+        compute.()
+
+      [{_, {:done, result}}] ->
+        result
+
+      [{_, {:pending, pid}} = entry] ->
+        cond do
+          pid == self() ->
+            compute.()
+
+          Process.alive?(pid) ->
+            Process.sleep(1)
+            memo_run(tab, key, compute)
+
+          true ->
+            ets_delete_object(tab, entry)
+            memo_run(tab, key, compute)
+        end
+
+      [] ->
+        case ets_insert_new(tab, {key, {:pending, self()}}) do
+          :gone -> compute.()
+          true -> memo_compute(tab, key, compute)
+          false -> memo_run(tab, key, compute)
+        end
+    end
+  end
+
+  defp memo_compute(tab, key, compute) do
+    result = compute.()
+    ets_insert(tab, {key, {:done, result}})
+    result
+  catch
+    kind, reason ->
+      ets_delete(tab, key)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp ets_lookup(tab, key) do
+    :ets.lookup(tab, key)
+  rescue
+    ArgumentError -> :gone
+  end
+
+  defp ets_insert_new(tab, entry) do
+    :ets.insert_new(tab, entry)
+  rescue
+    ArgumentError -> :gone
+  end
+
+  defp ets_insert(tab, entry) do
+    :ets.insert(tab, entry)
+  rescue
+    ArgumentError -> true
+  end
+
+  defp ets_delete(tab, key) do
+    :ets.delete(tab, key)
+  rescue
+    ArgumentError -> true
+  end
+
+  defp ets_delete_object(tab, entry) do
+    :ets.delete_object(tab, entry)
+  rescue
+    ArgumentError -> true
+  end
 
   defp fold_go(_k, _book, _tag, _ty, z, _f, {:blit, <<>>}, _unfold, _plan), do: {:ok, z}
 
@@ -5439,6 +5590,30 @@ defmodule Muro.Check do
   @choreo_key {__MODULE__, :choreo_lines}
   @axiom_key {__MODULE__, :axiom_lines}
 
+  # A public table, deleted in `after` even when `fun` raises or exits.
+  # The calling process, and any process it starts that is given `tid`,
+  # may read and write fold results for `book`. Tests use this to pin
+  # fuel and unfold in the key and to check that the table does not leak.
+  @doc false
+  def with_fold_memo(book, fun) when is_list(book) and is_function(fun, 1) do
+    # The atom is a debug name only: without `named_table`, each call
+    # gets its own tid, and two concurrent checks do not collide.
+    memo = :ets.new(:muro_fold_memo, [:set, :public, read_concurrency: true])
+    prev = Process.put(@memo_key, {:for, book, memo})
+
+    try do
+      fun.(memo)
+    after
+      :ets.delete(memo)
+
+      if prev == nil do
+        Process.delete(@memo_key)
+      else
+        Process.put(@memo_key, prev)
+      end
+    end
+  end
+
   @doc false
   def begin_meeting_graphs, do: Process.put(@graphs_key, %{})
 
@@ -5559,19 +5734,26 @@ defmodule Muro.Check do
       # definition and would otherwise rebuild the call graph.
       comps = scc_map(book)
 
+      # The fold results of this book, shared by the tasks and dropped
+      # with the table when the definitions are done, including when a
+      # task exits. The table is unnamed (`named_table` is not set), so
+      # two `check_sig` calls in the same VM do not clash.
       def_slots =
-        defs
-        |> Task.async_stream(
-          fn {d, i} ->
-            Process.put(@comp_key, {:for, book, comps})
-            {i, check_def(book, d, fuel)}
-          end,
-          ordered: true,
-          timeout: :infinity
-        )
-        |> Enum.map(fn
-          {:ok, slot} -> slot
-          {:exit, reason} -> exit(reason)
+        with_fold_memo(book, fn memo ->
+          defs
+          |> Task.async_stream(
+            fn {d, i} ->
+              Process.put(@comp_key, {:for, book, comps})
+              Process.put(@memo_key, {:for, book, memo})
+              {i, check_def(book, d, fuel)}
+            end,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Enum.map(fn
+            {:ok, slot} -> slot
+            {:exit, reason} -> exit(reason)
+          end)
         end)
 
       meetings = recorded_meetings(defs, def_slots)
