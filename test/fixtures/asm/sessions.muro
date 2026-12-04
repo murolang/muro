@@ -1,0 +1,95 @@
+-- Sessions the Cortex-M stepper takes: Nat, Bit, Unit, and all-nullary
+-- data payloads, choices, recursion, jumps to other sessions and duals,
+-- and a case on the value just exchanged or on a run of it.
+
+data Frame : Type where
+  bytes : Frame
+  trailers : Frame
+  headers : Frame
+
+data Ctl : Type where
+  rst : Ctl
+
+data Goaway : Type where
+  goaway : Goaway
+
+data Body : Type where
+  chunk : Body
+
+data Bool : Type where
+  true : Bool
+  false : Bool
+
+def late : run Π (+ f : Frame) → Bool :=
+  λ (+ f : Frame) →
+    match f motive (λ _ → Bool)
+      | bytes => true
+      | trailers => true
+      | headers => false
+
+session server :=
+  recv (f : Frame) (case f
+    | bytes => send Ctl end
+    | trailers => send Ctl end
+    | headers => recv Body end)
+
+session client := dual server
+
+session gate :=
+  recv (f : Frame) (case (late f)
+    | true => send Ctl end
+    | false => send Goaway end)
+
+session gate-back := dual gate
+
+session loop :=
+  rec X. recv (f : Frame) (case f
+    | bytes => X
+    | trailers => end
+    | headers => end)
+
+session loop-back := dual loop
+
+session spin :=
+  recv (f : Frame) (case f
+    | bytes => spin
+    | trailers => end
+    | headers => end)
+
+session ack := send Bit end
+
+session srv :=
+  recv (f : Frame) (case f
+    | bytes => ack
+    | trailers => end
+    | headers => end)
+
+session srv-back := dual srv
+
+session relay :=
+  recv (g : Frame) (send (f : Frame) (case f
+    | bytes => end
+    | trailers => end
+    | headers => end))
+
+-- A case on a Bit just received.
+session bit-case :=
+  recv (b : Bit) (case b
+    | b0 => send Nat end
+    | b1 => recv Unit end)
+
+session bit-case-back := dual bit-case
+
+-- A session outside the stepper's fragment is omitted; the rest stay.
+session pair := send (Nat × Nat) end
+
+-- A Bit picks the branch.
+session flip :=
+  recv (b : Bit) on (choose (send Nat end) (send Unit end)) end
+
+session flip-back := dual flip
+
+session menu :=
+  rec X. branch end (choose (send Nat X) (recv Bool X))
+
+session menu-back := dual menu

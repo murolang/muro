@@ -5,95 +5,686 @@
 .cpu cortex-m0
 .thumb
 
+@ session ping: one state word
 .text
 .align 2
-.global muro_suc
-.type muro_suc, %function
+.global muro_sess_ping_init
+.type muro_sess_ping_init, %function
 .thumb_func
-muro_suc:
-  ldr r1, =arena_at
-  ldr r2, [r1]
-  cmp r2, #0
-  bne .Lsuc_ready
-  ldr r2, =arena
-  str r2, [r1]
-.Lsuc_ready:
-  ldr r3, =arena_end
-  subs r3, r3, r2
-  cmp r3, #8
-  blo muro_trap
-  movs r3, #1
-  str r3, [r2]
-  str r0, [r2, #4]
-  movs r0, r2
-  adds r2, #8
-  str r2, [r1]
+muro_sess_ping_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
   bx lr
-  .ltorg
+.size muro_sess_ping_init, .-muro_sess_ping_init
 
+.text
 .align 2
-.global muro_from_u64
-.type muro_from_u64, %function
+.global muro_sess_ping_step
+.type muro_sess_ping_step, %function
 .thumb_func
-muro_from_u64:
-  push {r4, lr}
+muro_sess_ping_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
   movs r4, r0
-  ldr r0, =muro_zero_obj
-.Lfrom:
-  cmp r4, #0
-  beq .Lfrom_done
-  bl muro_suc
-  subs r4, #1
-  b .Lfrom
-.Lfrom_done:
-  pop {r4, pc}
-  .ltorg
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms0_kbit
+  cmp r2, #4
+  beq .Lms0_kbit
+  cmp r2, #1
+  beq .Lms0_kok
+  cmp r2, #3
+  beq .Lms0_kok
+  cmp r2, #8
+  beq .Lms0_kok
+  bl .Lms0_bad
+.Lms0_kbit:
+  cmp r6, #1
+  bls .Lms0_kok
+  bl .Lms0_bad
+.Lms0_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms0_n0
+  bl .Lms0_s0
+.Lms0_n0:
+  movs r7, #2
+  cmp r5, r7
+  bne .Lms0_n1
+  bl .Lms0_s1
+.Lms0_n1:
+  bl .Lms0_unexp
+.Lms0_s0:
+  cmp r1, #2
+  beq .Lms0_s0_d
+  bl .Lms0_unexp
+.Lms0_s0_d:
+  cmp r2, #1
+  beq .Lms0_s0_k
+  bl .Lms0_unexp
+.Lms0_s0_k:
+  movs r7, #2
+  str r7, [r4]
+  bl .Lms0_ok
+.Lms0_s1:
+  cmp r1, #1
+  beq .Lms0_s1_d
+  bl .Lms0_unexp
+.Lms0_s1_d:
+  cmp r2, #1
+  beq .Lms0_s1_k
+  bl .Lms0_unexp
+.Lms0_s1_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms0_ok
+.Lms0_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms0_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms0_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_ping_step, .-muro_sess_ping_step
 
+.text
 .align 2
-.global muro_to_u64
-.type muro_to_u64, %function
+.global muro_sess_ping_expect
+.type muro_sess_ping_expect, %function
 .thumb_func
-muro_to_u64:
-  movs r1, #0
-.Lto:
-  ldr r2, [r0]
-  cmp r2, #0
-  beq .Lto_done
-  ldr r0, [r0, #4]
-  adds r1, #1
-  b .Lto
-.Lto_done:
-  movs r0, r1
+muro_sess_ping_expect:
+  ldr r1, [r0]
+  movs r2, #2
+  cmp r1, r2
+  bhi .Lms0_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_ping_table
+  ldr r0, [r2, r1]
   bx lr
-
-.align 2
-.global muro_reset
-.type muro_reset, %function
-.thumb_func
-muro_reset:
-  ldr r0, =arena
-  ldr r1, =arena_at
-  str r0, [r1]
+.Lms0_none:
+  movs r0, #0
   bx lr
   .ltorg
-
-.align 2
-.type muro_trap, %function
-.thumb_func
-muro_trap:
-  bkpt #0
-  b muro_trap
-
+.size muro_sess_ping_expect, .-muro_sess_ping_expect
 .section .rodata
 .align 2
-muro_zero_obj:
+muro_sess_ping_table:
   .word 0
-  .word 0
+  .word 258
+  .word 257
 
-.section .bss
+@ session send-then-send: one state word
+.text
 .align 2
-arena_at:
-  .space 4
-arena:
-  .space 8192
-arena_end:
+.global muro_sess_send_then_send_init
+.type muro_sess_send_then_send_init, %function
+.thumb_func
+muro_sess_send_then_send_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
+  bx lr
+.size muro_sess_send_then_send_init, .-muro_sess_send_then_send_init
+
+.text
+.align 2
+.global muro_sess_send_then_send_step
+.type muro_sess_send_then_send_step, %function
+.thumb_func
+muro_sess_send_then_send_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
+  movs r4, r0
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms1_kbit
+  cmp r2, #4
+  beq .Lms1_kbit
+  cmp r2, #1
+  beq .Lms1_kok
+  cmp r2, #3
+  beq .Lms1_kok
+  cmp r2, #8
+  beq .Lms1_kok
+  bl .Lms1_bad
+.Lms1_kbit:
+  cmp r6, #1
+  bls .Lms1_kok
+  bl .Lms1_bad
+.Lms1_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms1_n0
+  bl .Lms1_s0
+.Lms1_n0:
+  movs r7, #2
+  cmp r5, r7
+  bne .Lms1_n1
+  bl .Lms1_s1
+.Lms1_n1:
+  bl .Lms1_unexp
+.Lms1_s0:
+  cmp r1, #1
+  beq .Lms1_s0_d
+  bl .Lms1_unexp
+.Lms1_s0_d:
+  cmp r2, #1
+  beq .Lms1_s0_k
+  bl .Lms1_unexp
+.Lms1_s0_k:
+  movs r7, #2
+  str r7, [r4]
+  bl .Lms1_ok
+.Lms1_s1:
+  cmp r1, #1
+  beq .Lms1_s1_d
+  bl .Lms1_unexp
+.Lms1_s1_d:
+  cmp r2, #1
+  beq .Lms1_s1_k
+  bl .Lms1_unexp
+.Lms1_s1_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms1_ok
+.Lms1_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms1_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms1_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_send_then_send_step, .-muro_sess_send_then_send_step
+
+.text
+.align 2
+.global muro_sess_send_then_send_expect
+.type muro_sess_send_then_send_expect, %function
+.thumb_func
+muro_sess_send_then_send_expect:
+  ldr r1, [r0]
+  movs r2, #2
+  cmp r1, r2
+  bhi .Lms1_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_send_then_send_table
+  ldr r0, [r2, r1]
+  bx lr
+.Lms1_none:
+  movs r0, #0
+  bx lr
+  .ltorg
+.size muro_sess_send_then_send_expect, .-muro_sess_send_then_send_expect
+.section .rodata
+.align 2
+muro_sess_send_then_send_table:
+  .word 0
+  .word 257
+  .word 257
+
+@ session pick: one state word
+.text
+.align 2
+.global muro_sess_pick_init
+.type muro_sess_pick_init, %function
+.thumb_func
+muro_sess_pick_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
+  bx lr
+.size muro_sess_pick_init, .-muro_sess_pick_init
+
+.text
+.align 2
+.global muro_sess_pick_step
+.type muro_sess_pick_step, %function
+.thumb_func
+muro_sess_pick_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
+  movs r4, r0
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms2_kbit
+  cmp r2, #4
+  beq .Lms2_kbit
+  cmp r2, #1
+  beq .Lms2_kok
+  cmp r2, #3
+  beq .Lms2_kok
+  cmp r2, #8
+  beq .Lms2_kok
+  bl .Lms2_bad
+.Lms2_kbit:
+  cmp r6, #1
+  bls .Lms2_kok
+  bl .Lms2_bad
+.Lms2_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms2_n0
+  bl .Lms2_s0
+.Lms2_n0:
+  movs r7, #2
+  cmp r5, r7
+  bne .Lms2_n1
+  bl .Lms2_s1
+.Lms2_n1:
+  bl .Lms2_unexp
+.Lms2_s0:
+  cmp r1, #1
+  beq .Lms2_s0_d
+  bl .Lms2_unexp
+.Lms2_s0_d:
+  cmp r2, #4
+  beq .Lms2_s0_k
+  bl .Lms2_unexp
+.Lms2_s0_k:
+  cmp r6, #0
+  bne .Lms2_s0_right
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms2_ok
+.Lms2_s0_right:
+  movs r7, #2
+  str r7, [r4]
+  bl .Lms2_ok
+.Lms2_s1:
+  cmp r1, #1
+  beq .Lms2_s1_d
+  bl .Lms2_unexp
+.Lms2_s1_d:
+  cmp r2, #1
+  beq .Lms2_s1_k
+  bl .Lms2_unexp
+.Lms2_s1_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms2_ok
+.Lms2_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms2_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms2_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_pick_step, .-muro_sess_pick_step
+
+.text
+.align 2
+.global muro_sess_pick_expect
+.type muro_sess_pick_expect, %function
+.thumb_func
+muro_sess_pick_expect:
+  ldr r1, [r0]
+  movs r2, #2
+  cmp r1, r2
+  bhi .Lms2_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_pick_table
+  ldr r0, [r2, r1]
+  bx lr
+.Lms2_none:
+  movs r0, #0
+  bx lr
+  .ltorg
+.size muro_sess_pick_expect, .-muro_sess_pick_expect
+.section .rodata
+.align 2
+muro_sess_pick_table:
+  .word 0
+  .word 132097
+  .word 257
+
+@ session both-arms: one state word
+.text
+.align 2
+.global muro_sess_both_arms_init
+.type muro_sess_both_arms_init, %function
+.thumb_func
+muro_sess_both_arms_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
+  bx lr
+.size muro_sess_both_arms_init, .-muro_sess_both_arms_init
+
+.text
+.align 2
+.global muro_sess_both_arms_step
+.type muro_sess_both_arms_step, %function
+.thumb_func
+muro_sess_both_arms_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
+  movs r4, r0
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms3_kbit
+  cmp r2, #4
+  beq .Lms3_kbit
+  cmp r2, #1
+  beq .Lms3_kok
+  cmp r2, #3
+  beq .Lms3_kok
+  cmp r2, #8
+  beq .Lms3_kok
+  bl .Lms3_bad
+.Lms3_kbit:
+  cmp r6, #1
+  bls .Lms3_kok
+  bl .Lms3_bad
+.Lms3_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms3_n0
+  bl .Lms3_s0
+.Lms3_n0:
+  movs r7, #2
+  cmp r5, r7
+  bne .Lms3_n1
+  bl .Lms3_s1
+.Lms3_n1:
+  bl .Lms3_unexp
+.Lms3_s0:
+  cmp r1, #2
+  beq .Lms3_s0_d
+  bl .Lms3_unexp
+.Lms3_s0_d:
+  cmp r2, #4
+  beq .Lms3_s0_k
+  bl .Lms3_unexp
+.Lms3_s0_k:
+  cmp r6, #0
+  bne .Lms3_s0_right
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms3_ok
+.Lms3_s0_right:
+  movs r7, #2
+  str r7, [r4]
+  bl .Lms3_ok
+.Lms3_s1:
+  cmp r1, #1
+  beq .Lms3_s1_d
+  bl .Lms3_unexp
+.Lms3_s1_d:
+  cmp r2, #1
+  beq .Lms3_s1_k
+  bl .Lms3_unexp
+.Lms3_s1_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms3_ok
+.Lms3_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms3_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms3_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_both_arms_step, .-muro_sess_both_arms_step
+
+.text
+.align 2
+.global muro_sess_both_arms_expect
+.type muro_sess_both_arms_expect, %function
+.thumb_func
+muro_sess_both_arms_expect:
+  ldr r1, [r0]
+  movs r2, #2
+  cmp r1, r2
+  bhi .Lms3_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_both_arms_table
+  ldr r0, [r2, r1]
+  bx lr
+.Lms3_none:
+  movs r0, #0
+  bx lr
+  .ltorg
+.size muro_sess_both_arms_expect, .-muro_sess_both_arms_expect
+.section .rodata
+.align 2
+muro_sess_both_arms_table:
+  .word 0
+  .word 132098
+  .word 257
+
+@ session ping-done: one state word
+.text
+.align 2
+.global muro_sess_ping_done_init
+.type muro_sess_ping_done_init, %function
+.thumb_func
+muro_sess_ping_done_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
+  bx lr
+.size muro_sess_ping_done_init, .-muro_sess_ping_done_init
+
+.text
+.align 2
+.global muro_sess_ping_done_step
+.type muro_sess_ping_done_step, %function
+.thumb_func
+muro_sess_ping_done_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
+  movs r4, r0
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms4_kbit
+  cmp r2, #4
+  beq .Lms4_kbit
+  cmp r2, #1
+  beq .Lms4_kok
+  cmp r2, #3
+  beq .Lms4_kok
+  cmp r2, #8
+  beq .Lms4_kok
+  bl .Lms4_bad
+.Lms4_kbit:
+  cmp r6, #1
+  bls .Lms4_kok
+  bl .Lms4_bad
+.Lms4_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms4_n0
+  bl .Lms4_s0
+.Lms4_n0:
+  movs r7, #2
+  cmp r5, r7
+  bne .Lms4_n1
+  bl .Lms4_s1
+.Lms4_n1:
+  bl .Lms4_unexp
+.Lms4_s0:
+  cmp r1, #2
+  beq .Lms4_s0_d
+  bl .Lms4_unexp
+.Lms4_s0_d:
+  cmp r2, #1
+  beq .Lms4_s0_k
+  bl .Lms4_unexp
+.Lms4_s0_k:
+  movs r7, #2
+  str r7, [r4]
+  bl .Lms4_ok
+.Lms4_s1:
+  cmp r1, #1
+  beq .Lms4_s1_d
+  bl .Lms4_unexp
+.Lms4_s1_d:
+  cmp r2, #1
+  beq .Lms4_s1_k
+  bl .Lms4_unexp
+.Lms4_s1_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms4_ok
+.Lms4_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms4_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms4_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_ping_done_step, .-muro_sess_ping_done_step
+
+.text
+.align 2
+.global muro_sess_ping_done_expect
+.type muro_sess_ping_done_expect, %function
+.thumb_func
+muro_sess_ping_done_expect:
+  ldr r1, [r0]
+  movs r2, #2
+  cmp r1, r2
+  bhi .Lms4_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_ping_done_table
+  ldr r0, [r2, r1]
+  bx lr
+.Lms4_none:
+  movs r0, #0
+  bx lr
+  .ltorg
+.size muro_sess_ping_done_expect, .-muro_sess_ping_done_expect
+.section .rodata
+.align 2
+muro_sess_ping_done_table:
+  .word 0
+  .word 258
+  .word 257
+
+@ session open: one state word
+.text
+.align 2
+.global muro_sess_open_init
+.type muro_sess_open_init, %function
+.thumb_func
+muro_sess_open_init:
+  movs r1, #1
+  str r1, [r0]
+  movs r0, #0
+  bx lr
+.size muro_sess_open_init, .-muro_sess_open_init
+
+.text
+.align 2
+.global muro_sess_open_step
+.type muro_sess_open_step, %function
+.thumb_func
+muro_sess_open_step:
+  push {r4, r5, r6, r7, lr}
+  sub sp, #4
+  movs r4, r0
+  movs r6, r3
+  cmp r2, #2
+  beq .Lms5_kbit
+  cmp r2, #4
+  beq .Lms5_kbit
+  cmp r2, #1
+  beq .Lms5_kok
+  cmp r2, #3
+  beq .Lms5_kok
+  cmp r2, #8
+  beq .Lms5_kok
+  bl .Lms5_bad
+.Lms5_kbit:
+  cmp r6, #1
+  bls .Lms5_kok
+  bl .Lms5_bad
+.Lms5_kok:
+  ldr r5, [r4]
+  movs r7, #1
+  cmp r5, r7
+  bne .Lms5_n0
+  bl .Lms5_s0
+.Lms5_n0:
+  bl .Lms5_unexp
+.Lms5_s0:
+  cmp r1, #1
+  beq .Lms5_s0_d
+  bl .Lms5_unexp
+.Lms5_s0_d:
+  cmp r2, #1
+  beq .Lms5_s0_k
+  bl .Lms5_unexp
+.Lms5_s0_k:
+  movs r7, #0
+  str r7, [r4]
+  bl .Lms5_ok
+.Lms5_ok:
+  movs r0, #0
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms5_unexp:
+  movs r0, #1
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.Lms5_bad:
+  movs r0, #2
+  add sp, #4
+  pop {r4, r5, r6, r7, pc}
+.size muro_sess_open_step, .-muro_sess_open_step
+
+.text
+.align 2
+.global muro_sess_open_expect
+.type muro_sess_open_expect, %function
+.thumb_func
+muro_sess_open_expect:
+  ldr r1, [r0]
+  movs r2, #1
+  cmp r1, r2
+  bhi .Lms5_none
+  lsls r1, r1, #2
+  ldr r2, =muro_sess_open_table
+  ldr r0, [r2, r1]
+  bx lr
+.Lms5_none:
+  movs r0, #0
+  bx lr
+  .ltorg
+.size muro_sess_open_expect, .-muro_sess_open_expect
+.section .rodata
+.align 2
+muro_sess_open_table:
+  .word 0
+  .word 257

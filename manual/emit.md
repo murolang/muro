@@ -288,6 +288,28 @@ A slice or an `Opt` result is those two registers by this ABI's own rule (as the
 
 `sliceFold` is a counted loop over the host buffer: load a byte, advance `p`/`n`, apply the step, and allocate nothing.
 
+### Sessions
+
+Each `session` of the book is a step function in the same file, after the runs, in either image. It is zero-heap in both: it does not touch the arena, call libc, or use semihosting. A book with sessions and no run is the protocol image, so its file carries no arena and no Nat runtime. The states are the checked machine of `Muro.IR.Session.machine/2`, the lowering the Rust stepper and the choreography monitors read. A session `s` is three global labels. The `s` in a label is the session name with every character outside `[A-Za-z0-9_]` written `_`. A label a run already takes, or another session's label, gains `_2`, `_3`, and so on after `muro_sess_s`.
+
+```c
+uint32_t muro_sess_s_init(uint32_t *st);
+uint32_t muro_sess_s_step(uint32_t *st, uint32_t dir, uint32_t kind, uint32_t word);
+uint32_t muro_sess_s_expect(const uint32_t *st);
+```
+
+The host owns the state: one word, 0 when the session is done and otherwise the state id plus one. `init` writes the start and returns 0. `step` takes one event and returns a status. A refusal leaves the state word as it was. `expect` returns what the state takes next, `dir | kind << 8 | count << 16`, or 0 when the session is done. There is no protocol loop: the host keeps the transport and calls `step` for each message it sends or receives.
+
+The numbers are the C stepper's (`--backend c`): `dir` is 1 for send and 2 for recv. `kind` is 1 Nat, 2 Bit, 3 Unit, 4 Pick (a `choose` or `branch`), and 8 Data. The status is 0 ok, 1 unexpected, and 2 bad. A Bit and a Pick word is 0 for the left continuation and 1 for the right, and `count` is 2. A Nat and a Unit word is not read, and `count` is 0. The checks run in this order: a kind that is none of those, or a Bit or Pick word above 1, is bad; a done session, a direction, or a kind the state does not take is unexpected; a data word that is not a constructor of the state's type is bad.
+
+A data word is the constructor's index in its own type, in declaration order, and `count` is the number of constructors. That is the tag a run of this image takes and returns, so a host passes what `parseHead` or `upgradeCheck` returned straight to `step`. It is also the value of the C enum of that type. It is not the book-wide number `muro__sess_<name>_step_word` takes on `--backend c`, where every constructor of the book has its own number so that the word alone names the type. This stepper knows the type from the state, so the per-type tag is checked against that type's constructor count.
+
+A `case` follows the value just exchanged; the session checker requires it. The step compares the word it was given, or the result of a run of that word. That run is a label of the protocol image that takes the data type and returns all-nullary data, and the step calls it as AAPCS does. A jump to another session or a dual is followed when it rebinds no parameter.
+
+A session outside this fragment is omitted, as the Rust and JavaScript steppers omit one, and the runs and the other sessions are still written. The file carries `@ session s is not emitted: reason`. That covers a session with parameters, a jump that rebinds one, an evidence (bounded Nat) action, a payload that is not Nat, Bit, Unit, or all-nullary data (a pair, a record, a vector, data with fields, `unboxed data`), an unguarded recursion, a run case on a run this image cannot call (any run case in the Nat image), and a protocol the machine cannot represent. Each emitted session starts with `@ session s: one state word`.
+
+The tests check each emitted session of the session example books against the `--backend fsm` machine on seeded traces that include refused events. A C program compiled for Cortex-M0 calls the labels on QEMU and prints each status and `expect`. They also run a WebSocket server on QEMU. Its C host frames the HTTP request, computes `Sec-WebSocket-Accept`, and unmasks payloads. The generated code decides the handshake (`upgradeCheck`), each frame header (`parseHead`), and what the server owes next (the `ws-server` session). The transcript covers a text echo, a Ping and Pong, an unsolicited Pong, a binary echo, a Close, a refused frame after the Close, an unmasked frame that fails the connection with 1002, and a handshake refused with 426. Every run result in it is checked against `Muro.IR.Eval`.
+
 ### Refusals
 
 A string is refused before a file is written (`c:string`), as with C. `may fail` is refused (`c:mayfail`). Anything that would allocate or leave both fragments is `asm:scope`: `bytesCat`, a stream, an unapplied lambda, a tensor / `c:machine`, boxed data with a live field, an `Opt` of a multi-word payload, a recursive unboxed product, and a mixed protocol-and-boxed-Nat run (`toNat`, or `toU64` of an open `Nat`). A closed numeral in `toU8` / `toU64` is a literal and does not touch the arena. `asm:scope` leaves the image well formed.

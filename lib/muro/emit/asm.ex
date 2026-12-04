@@ -8,14 +8,17 @@ defmodule Muro.Emit.Asm do
   closed numeral is the successor chain for `suc`. A book whose live
   layouts are words, all-nullary data, `Opt` of a one-word payload, slices,
   and unboxed products is
-  the zero-heap protocol image in `Muro.Emit.AsmProto`. A refusal is
+  the zero-heap protocol image in `Muro.Emit.AsmProto`. Each session
+  the stepper fragment covers is a zero-heap step function after the
+  runs (`Muro.Emit.AsmSession`); a session outside it is omitted with a
+  comment, and never refuses the book. A refusal is
   the elaboration's, `c:string` when the image carries a string, or
   `asm:scope` when the image is outside both fragments. `asm:scope`
   leaves the image well formed.
   """
 
   alias Muro.{Emit, IR}
-  alias Muro.Emit.AsmProto
+  alias Muro.Emit.{AsmProto, AsmSession}
 
   @runtime ~w(
     muro_zero_obj muro_suc muro_reset muro_from_u64 muro_to_u64 muro_trap
@@ -47,9 +50,13 @@ defmodule Muro.Emit.Asm do
       :ok ->
         case IR.elaborate(book) do
           {:ok, funs} ->
+            # A book of sessions and no run is the zero-heap image, not
+            # the Nat arena.
+            sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
+
             cond do
               string_image?(funs) -> {:error, "c:string"}
-              scope_ok?(funs) -> compile(book, funs, stem)
+              scope_ok?(funs) and not sessions_only? -> compile(book, funs, stem)
               true -> compile_proto(book, funs, stem)
             end
 
@@ -63,7 +70,8 @@ defmodule Muro.Emit.Asm do
     names = names_of(book, funs)
 
     with {:ok, texts} <- emit_funs(funs, names) do
-      parts = [header(stem), runtime() | texts]
+      sess = sessions(book, funs, names, stem, false)
+      parts = [header(stem), runtime() | texts] ++ sess
       {:ok, Enum.join(parts, "\n\n") <> "\n"}
     end
   end
@@ -74,7 +82,29 @@ defmodule Muro.Emit.Asm do
     names = names_of(book, funs)
 
     with {:ok, texts} <- AsmProto.compile(book, funs, names) do
-      {:ok, Enum.join([header(stem) | texts], "\n\n") <> "\n"}
+      sess = sessions(book, funs, names, stem, true)
+      {:ok, Enum.join([header(stem) | texts] ++ sess, "\n\n") <> "\n"}
+    end
+  end
+
+  # The session steppers of the book, after the runs. A label is claimed
+  # against every run label and the runtime.
+  defp sessions(book, funs, names, stem, proto?) do
+    used = MapSet.new(@runtime ++ Map.values(names))
+    AsmSession.compile(book, stem <> ".muro", funs, names, used, proto?)
+  end
+
+  @doc """
+  The sessions `render/2` emits for `book`, `[%{name, base, machine}]`,
+  and the ones it omits, `[{name, reason}]`, as `{:ok, {kept, omitted}}`.
+  """
+  def session_layout(book, stem) when is_list(book) and is_binary(stem) do
+    with {:ok, funs} <- IR.elaborate(book) do
+      names = names_of(book, funs)
+      sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
+      proto? = not (scope_ok?(funs) and not sessions_only?)
+      used = MapSet.new(@runtime ++ Map.values(names))
+      {:ok, AsmSession.layout(book, stem <> ".muro", funs, names, used, proto?)}
     end
   end
 
