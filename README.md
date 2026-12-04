@@ -139,9 +139,9 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
 | Zig | `--backend zig` | `.zig` |
-| Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs |
+| Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
-| Assembly | `--backend asm` | Cortex-M0 `.s`, `Nat` runs |
+| Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
 | pytest | `--backend pytest` | the same equations as pytest |
