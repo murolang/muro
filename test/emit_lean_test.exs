@@ -1,0 +1,181 @@
+defmodule Muro.EmitLeanTest do
+  use ExUnit.Case, async: false
+
+  @moduletag timeout: 600_000
+
+  # Resolved when this file is compiled. The Lean runs are skipped when
+  # `lean` is not on PATH, including in CI. The text checks always run.
+  @lean System.find_executable("lean")
+  @lean_skip if(@lean, do: false, else: "lean is not available")
+
+  @utf8 Path.expand("fixtures/lean/utf8.muro", __DIR__)
+
+  alias Muro.Emit.Lean
+
+  defp render!(path, opts \\ []) do
+    {:ok, book} = Muro.Load.file(path)
+    {:ok, src} = Lean.render(book, path, opts)
+    src
+  end
+
+  defp funs!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    funs
+  end
+
+  defp lean!(src) do
+    dir = Path.join(System.tmp_dir!(), "muro-lean-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    file = Path.join(dir, "Book.lean")
+    File.write!(file, src)
+    {out, code} = System.cmd(@lean, [file], stderr_to_stdout: true)
+    File.rm_rf!(dir)
+    {out, code}
+  end
+
+  # A `#guard` per row: the Lean call equals the evaluator's value.
+  defp guards(path, rows) do
+    funs = funs!(path)
+
+    Enum.map_join(rows, "\n", fn {call, name, args} ->
+      {:ok, value} = Muro.IR.Eval.call(funs, name, args)
+      "#guard (#{call}) == (#{lit(value)})"
+    end)
+  end
+
+  defp lit({:nat, n}), do: Integer.to_string(n)
+  defp lit(true), do: "true"
+  defp lit(false), do: "false"
+  defp lit(:tt), do: "()"
+  defp lit({:word, k, n}), do: Lean.Pure.word_lit(k, n)
+  defp lit(:none), do: "none"
+  defp lit({:some, v}), do: "some (#{lit(v)})"
+  defp lit({:str, s}), do: Lean.Name.string_lit(s)
+  defp lit({:bytes, b}), do: "muroBytes [#{Enum.join(:binary.bin_to_list(b), ", ")}]"
+  defp lit({:pair, a, b}), do: "(#{lit(a)}, #{lit(b)})"
+
+  defp lit({:con, d, c, fields}),
+    do: Enum.join(["#{d}.#{c}" | Enum.map(fields, &"(#{lit(&1)})")], " ")
+
+  defp with_guards(src, guards) do
+    [_, close] = Regex.run(~r/\n(end [A-Za-z.]+\n)\z/, src)
+    String.replace_suffix(src, close, guards <> "\n\n" <> close)
+  end
+
+  test "data, runs, and evidence theorems have a fixed shape" do
+    src = render!("examples/tree.muro")
+    assert src == render!("examples/tree.muro")
+    assert src =~ "namespace Tree\n"
+    assert src =~ "inductive Tree : Type where\n  | leaf : Tree\n  | node : Tree → Tree → Tree\n"
+    assert src =~ "deriving Repr, BEq, DecidableEq, Inhabited"
+    assert src =~ "def size (t : Tree) : Nat :="
+
+    assert src =~
+             "theorem «size-t2» : size (Tree.node Tree.leaf (Tree.node Tree.leaf Tree.leaf)) = 2 := rfl"
+
+    assert String.ends_with?(src, "end Tree\n")
+    refute src =~ ~r/\b(sorry|partial|unsafe)\b/
+  end
+
+  test "--namespace sets the namespace and a bad one is refused" do
+    assert render!("examples/tree.muro", namespace: "My.Book") =~ "namespace My.Book\n"
+    {:ok, book} = Muro.Load.file("examples/tree.muro")
+
+    assert {:error, "lean: namespace" <> _} =
+             Lean.render(book, "examples/tree.muro", namespace: "a-b")
+
+    assert {:error, "lean: namespace" <> _} =
+             Lean.render(book, "examples/tree.muro", namespace: "def")
+  end
+
+  test "names that are not Lean identifiers keep their spelling" do
+    assert Lean.Name.ident("size-t2") == "«size-t2»"
+    assert Lean.Name.ident("match") == "«match»"
+    assert Lean.Name.ident("x'") == "x'"
+  end
+
+  test "a session and a stream are refused by name" do
+    {:ok, book} = Muro.Load.file("examples/keyed-release.muro")
+    assert {:error, "lean: session" <> _} = Lean.render(book, "examples/keyed-release.muro")
+    {:ok, book} = Muro.Load.file("examples/zeros.muro")
+    assert {:error, "lean: stream in zeros"} = Lean.render(book, "examples/zeros.muro")
+  end
+
+  test "the CLI writes <stem>.lean and refuses --namespace elsewhere" do
+    dir = Path.join(System.tmp_dir!(), "muro-lean-cli-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "tree.muro")
+    File.cp!("examples/tree.muro", path)
+    assert {:ok, out, _} = Muro.CLI.Emit.run([path, "--backend", "lean", "--namespace", "T"])
+    assert out =~ "tree.lean"
+    assert File.read!(Path.join(dir, "tree.lean")) =~ "namespace T\n"
+
+    assert {:raise, _, "--namespace is only valid with --backend lean"} =
+             Muro.CLI.Emit.run([path, "--namespace", "T"])
+
+    File.rm_rf!(dir)
+  end
+
+  describe "lean" do
+    @describetag skip: @lean_skip
+
+    test "examples type-check and agree with the evaluator" do
+      leaf = {:con, "Tree", "leaf", []}
+      node = {:con, "Tree", "node", [leaf, {:con, "Tree", "node", [leaf, leaf]}]}
+
+      cases = [
+        {"examples/tree.muro",
+         [
+           {"size (Tree.node Tree.leaf (Tree.node Tree.leaf (Tree.node Tree.leaf Tree.leaf)))",
+            "size", [{:con, "Tree", "node", [leaf, node]}]},
+           {"plus 2 3", "plus", [{:nat, 2}, {:nat, 3}]}
+         ]},
+        {"examples/half_ok.muro",
+         [
+           {"half 0", "half", [{:nat, 0}]},
+           {"half 7", "half", [{:nat, 7}]},
+           {"half 10", "half", [{:nat, 10}]}
+         ]},
+        {"examples/either_run.muro",
+         [
+           {"fromLeft (Either.left 3)", "fromLeft", [{:con, "Either", "left", [{:nat, 3}]}]},
+           {"fromLeft (Either.right ())", "fromLeft", [{:con, "Either", "right", [:tt]}]}
+         ]},
+        {"examples/pair.muro",
+         [
+           {"addPair (1, 2)", "addPair", [{:pair, {:nat, 1}, {:nat, 2}}]},
+           {"swap (1, 2)", "swap", [{:pair, {:nat, 1}, {:nat, 2}}]}
+         ]},
+        {"examples/fnv_slice.muro",
+         [{"hash (muroBytes [104, 105])", "hash", [{:bytes, "hi"}]}, {"hashA", "hashA", []}]},
+        {"examples/word_match.muro",
+         [
+           {"unwrap (some 9)", "unwrap", [{:some, {:word, :u64, 9}}]},
+           {"unwrap none", "unwrap", [:none]},
+           {"headByte (muroBytes [97, 98])", "headByte", [{:bytes, "ab"}]},
+           {"headByte (muroBytes [])", "headByte", [{:bytes, ""}]},
+           {"eqBytes (muroBytes [97]) (muroBytes [98])", "eqBytes",
+            [{:bytes, "a"}, {:bytes, "b"}]}
+         ]}
+      ]
+
+      for {path, rows} <- cases do
+        src = with_guards(render!(path), guards(path, rows))
+        assert {"", 0} == lean!(src), path
+      end
+    end
+
+    test "every word operation agrees with Muro.Word" do
+      path = "examples/word_kind.muro"
+      assert {"", 0} == lean!(render!(path)), path
+    end
+
+    test "a muro-http book type-checks with its evidence" do
+      src = render!(@utf8)
+      assert src =~ "theorem "
+      assert {"", 0} == lean!(src)
+    end
+  end
+end

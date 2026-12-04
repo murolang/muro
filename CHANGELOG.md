@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.25.4
+
+`muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that
+needs Lean 4 core only, with no Mathlib. A `data` type is an
+`inductive` (its `Type` parameters stay, a value index and an erased
+field are dropped), deriving `Repr`, `BEq`, `DecidableEq`, and
+`Inhabited` where Lean can. A run is a total `def` from the closure
+image of `Muro.IR`; types and runs that refer to each other are one
+`mutual` block. Words are `UInt8`, `UInt32`, `UInt64`, and `Int64` with
+`Muro.Word`'s wrapping, checked, shift, and division rules; `Bytes` and
+`Slice` are `ByteArray`. Each closed `evidence` equation the test
+backends collect is a `theorem … := rfl`, which the Lean kernel checks
+when the file is elaborated. The file has no `sorry`, `partial`, or
+`unsafe`. `--namespace NAME` sets the namespace; absent, it is the stem
+in UpperCamel. A session, choreography, keyed family, stream, or
+polymorphic run (`lean: opaque in f`) is refused. `Muro.emit_lean/2` is
+the library call.
+
 ## 0.25.3
 
 `muro emit --backend family-json` judges a family's temporal formulas

@@ -11,6 +11,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend c
       mix muro.emit path.muro --backend rust
       mix muro.emit path.muro --backend zig
+      mix muro.emit path.muro --backend lean
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
@@ -95,6 +96,12 @@ defmodule Mix.Tasks.Muro.Emit do
   path. It emits `run` and `run internal`, and a session in the same
   book is a typed step the host drives, in `pub mod muro__sessions`.
   `rustc` translates it. The proof stops at the image.
+
+  `--backend lean` writes `<name>.lean` next to the file and prints that
+  path: Lean 4 core only, `data` as `inductive` types, runs as total
+  `def`s, and each closed `evidence` equation as a `theorem … := rfl`
+  that Lean's kernel checks. `--namespace` sets the namespace. A
+  session, choreography, keyed family, or stream is refused.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.
