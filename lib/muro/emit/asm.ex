@@ -1,21 +1,26 @@
 defmodule Muro.Emit.Asm do
   @moduledoc """
-  Emit a closed Nat run as Cortex-M0 Thumb. Specs and evidence are omitted.
+  Emit a closed run as Cortex-M0 Thumb. Specs and evidence are omitted.
   Run bodies are the image from `Muro.IR`.
 
-  The text is what the assembler translates. A closed numeral is the
-  successor chain this file already emits for `suc`. A refusal is the
-  elaboration's, `c:string` when the image carries a string, or `asm:scope`
-  when the image is outside this Nat fragment. `asm:scope` leaves the image
-  well formed.
+  The text is what the assembler translates. A book that stays in the
+  Nat fragment is the boxed Peano arena this file already emits: a
+  closed numeral is the successor chain for `suc`. A book whose live
+  layouts are words, all-nullary data, `Opt` of a one-word payload, slices,
+  and unboxed products is
+  the zero-heap protocol image in `Muro.Emit.AsmProto`. A refusal is
+  the elaboration's, `c:string` when the image carries a string, or
+  `asm:scope` when the image is outside both fragments. `asm:scope`
+  leaves the image well formed.
   """
 
   alias Muro.{Emit, IR}
+  alias Muro.Emit.AsmProto
 
   @runtime ~w(
     muro_zero_obj muro_suc muro_reset muro_from_u64 muro_to_u64 muro_trap
     arena arena_at arena_end main Reset_Handler
-  )
+  ) ++ AsmProto.helpers()
 
   @reserved MapSet.new(
               @runtime ++
@@ -45,7 +50,7 @@ defmodule Muro.Emit.Asm do
             cond do
               string_image?(funs) -> {:error, "c:string"}
               scope_ok?(funs) -> compile(book, funs, stem)
-              true -> {:error, "asm:scope"}
+              true -> compile_proto(book, funs, stem)
             end
 
           {:error, reason} ->
@@ -60,6 +65,16 @@ defmodule Muro.Emit.Asm do
     with {:ok, texts} <- emit_funs(funs, names) do
       parts = [header(stem), runtime() | texts]
       {:ok, Enum.join(parts, "\n\n") <> "\n"}
+    end
+  end
+
+  # A run outside the Nat fragment is the zero-heap protocol image or
+  # asm:scope. That image has no arena and no Nat runtime.
+  defp compile_proto(book, funs, stem) do
+    names = names_of(book, funs)
+
+    with {:ok, texts} <- AsmProto.compile(book, funs, names) do
+      {:ok, Enum.join([header(stem) | texts], "\n\n") <> "\n"}
     end
   end
 

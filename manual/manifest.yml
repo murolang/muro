@@ -114,7 +114,7 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
     section: Backends
   - file: go.md
     slug: go

@@ -1,0 +1,60 @@
+unboxed data Acc : Type where
+  acc : Π (+ n : U64) → Π (+ marks : U64) → Π (+ view : Slice) → Acc
+
+def scan : run Π (+ s : Slice) → Acc :=
+  λ (+ s : Slice) →
+    sliceFold Acc
+      (acc (toU64 0) (toU64 0) s)
+      (λ (b : U8) → λ (_rest : Slice) → λ (st : Acc) →
+        match st motive (λ _ → Acc)
+          | acc n marks view =>
+              (match (eqi b (toU8 10)) motive (λ _ → Acc)
+                | wtrue => acc (addi n (toU64 1)) (addi marks (toU64 1)) (sliceUntil s (toU8 10))
+                | wfalse => acc (addi n (toU64 1)) marks view))
+      s
+
+def bsum : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) → sliceFold U64 (toU64 0) (λ (b : U8) → λ (rest : Slice) → λ (n : U64) → addi (muli n (toU64 31)) (asU64 b)) s
+
+def bcount : run Π (+ s : Slice) → Π (+ c : U8) → U64 :=
+  λ (+ s : Slice) → λ (+ c : U8) →
+    sliceFold U64 (toU64 0) (λ (b : U8) → λ (rest : Slice) → λ (n : U64) →
+      match (eqi b c) motive (λ _ → U64)
+        | wtrue => addi n (sliceLen rest)
+        | wfalse => n) s
+
+def mix : run Π (+ a : U8) → Π (+ b : U64) → Π (+ c : U8) → Π (+ d : U64) → Π (+ e : Slice) → Π (+ f : U8) → U64 :=
+  λ (+ a : U8) → λ (+ b : U64) → λ (+ c : U8) → λ (+ d : U64) → λ (+ e : Slice) → λ (+ f : U8) →
+    xori (subi (muli b d) (asU64 (addi a c))) (addi (sliceLen e) (shli (asU64 f) 40))
+
+def ops8 : run Π (+ x : U8) → Π (+ y : U8) → U8 :=
+  λ (+ x : U8) → λ (+ y : U8) → xori (noti (subi (muli x y) (shri x 3))) (shli y 5)
+
+def ops32 : run Π (+ x : U32) → Π (+ y : U32) → U32 :=
+  λ (+ x : U32) → λ (+ y : U32) → addi (muli x y) (xori (noti x) (shri y 7))
+
+def lt64 : run Π (+ x : U64) → Π (+ y : U64) → U8 :=
+  λ (+ x : U64) → λ (+ y : U64) →
+    addi (match (lti x y) motive (λ _ → U8) | wtrue => toU8 1 | wfalse => toU8 0)
+         (match (lei x y) motive (λ _ → U8) | wtrue => toU8 2 | wfalse => toU8 0)
+
+def sh64 : run Π (+ x : U64) → U64 :=
+  λ (+ x : U64) → xori (shli x 3) (xori (shri x 35) (xori (shli x 32) (shri x 1)))
+
+def views : run Π (+ s : Slice) → Π (+ o : U64) → Π (+ n : U64) → U64 :=
+  λ (+ s : Slice) → λ (+ o : U64) → λ (+ n : U64) →
+    addi (sliceLen (slice s o n))
+      (addi (muli (sliceLen (sliceUntil s (toU8 58))) (toU64 256))
+        (addi (muli (sliceLen (sliceAfter s (toU8 58))) (toU64 65536))
+          (match (sliceEq (slice s o n) b"ab") motive (λ _ → U64)
+             | wtrue => toU64 16777216
+             | wfalse => toU64 0)))
+
+def getAt : run Π (+ s : Slice) → Π (+ i : U64) → U64 :=
+  λ (+ s : Slice) → λ (+ i : U64) →
+    match (sliceGet s i) motive (λ _ → U64)
+      | wsome b => addi (asU64 b) (toU64 1000)
+      | wnone => toU64 7
+
+def lit : run Π (+ s : Slice) → WBool :=
+  λ (+ s : Slice) → sliceEq s b"GET "
