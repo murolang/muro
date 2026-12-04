@@ -8,8 +8,11 @@ A jump into another session, or into the dual of one, is emitted when
 a jump to the same session is refused, and the actuals rebind the
 target's parameters. A `case` on a run of one argument converts the
 value, calls the run, and follows the constructor of the result.
-A book that declares `data` and no session is the sealed types and
-their constructors.
+A book that declares `data` and no session, choreography, or family
+is the sealed types and their constructors. A stream whose step is a
+function as a value is refused with `go: lambda in <def>`, not
+`go: stream in <def>`. That is `examples/cshrl/std/stream.muro` and
+`examples/cshrl/envs/optimal.muro`.
 
 A book Go already emitted stays byte-identical. The wider lowering
 runs only after the previous one refuses.

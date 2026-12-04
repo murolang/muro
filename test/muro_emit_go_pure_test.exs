@@ -299,6 +299,28 @@ defmodule Muro.EmitGoPureTest do
     refute third =~ "panic("
   end
 
+  test "a stream cap is bound to a fresh local before the closure" do
+    src =
+      render_text!("caps.muro", """
+      nu Stream (A : Type) : Type where
+        uncons : Stream A → A × Stream A
+
+      def bump : run Π (n : Nat) → Stream Nat :=
+        λ (n : Nat) → unfold 0 (λ (+ k : Nat) → (plus n k, suc k))
+      """)
+
+    # The cap `n` is snapshotted into a claimed local (`c`, or `c_2`
+    # if `c` is taken). The closure calls the step with that local,
+    # not the binder, so a later write of `n` does not change it.
+    assert [_, name] = Regex.run(~r/^\t([A-Za-z_][A-Za-z0-9_]*) := n$/m, src)
+    assert name != "n"
+    assert src =~ "func Bump(n MuroNat)"
+    assert src =~ ~r/#{name} := n/
+    assert src =~ ~r/muroStep\d+\(#{name}, /
+    refute src =~ ~r/muroStep\d+\(n,/
+    refute src =~ "panic("
+  end
+
   # `go: opaque` is the emitter's refusal when a data match scrutinee
   # layout is `:opaque`. The closure elaborator refuses a match on an
   # abstract carrier before that, so this book is `go: unsupported`.

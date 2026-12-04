@@ -1312,9 +1312,10 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   # The step is an ordinary generated run. The closure calls it and
-  # returns its error. Caps are the locals the closure mentions, so a
-  # later write of those locals is a different variable: the names are
-  # claimed before the literal. A Nat seed is checked by the step.
+  # returns its error. Each cap is bound to a fresh local before the
+  # closure is built, so the closure holds the value at construction
+  # and a later write of the binder does not change it. A Nat seed is
+  # checked by the step.
   defp emit_stream(env, seed, caps, step_name, expect, ind) do
     case Map.get(env.fun_by, step_name) do
       %{ret: {:pair, _, _}} = step ->
@@ -1363,11 +1364,11 @@ defmodule Muro.Emit.Go.Pure do
 
     {tmp, env} = fresh(env, "s")
     {seed_src, env, seed_lines} = as_name(env, spart, ind)
+    {env, cap_lines, cparts} = snapshot_caps(env, cparts, ind)
     go = Map.fetch!(env.fun_go, step_name)
     sty = go_type(env, {:stream, elem})
     pty = stream_pair_type(env, elem)
     {param, inner, env} = stream_closure(env, go, cparts, seed_lay, pty, ind + 2)
-    cap_lines = Enum.flat_map(cparts, & &1.lines)
 
     lines =
       seed_lines ++
@@ -1379,6 +1380,18 @@ defmodule Muro.Emit.Go.Pure do
         ] ++ inner ++ [{ind + 1, "},"}, {ind, "}"}]
 
     {:ok, env, %{lines: lines, result: tmp, lay: {:stream, elem}}}
+  end
+
+  # A `{:var, _}` cap would otherwise close over the binder by
+  # reference, unlike the C environment snapshot and the Rust
+  # let-before-move. Every cap is copied into a claimed local here,
+  # before the closure text mentions it.
+  defp snapshot_caps(env, cparts, ind) do
+    Enum.reduce(cparts, {env, [], []}, fn part, {env, lines, snaps} ->
+      {name, env} = fresh(env, "c")
+      snap = %{part | lines: [], result: name}
+      {env, lines ++ part.lines ++ [{ind, "#{name} := #{part.result}"}], snaps ++ [snap]}
+    end)
   end
 
   defp stream_closure(env, go, cparts, seed_lay, pty, ind) do
