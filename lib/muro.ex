@@ -347,7 +347,7 @@ defmodule Muro do
   end
 
   @doc """
-  Write `<name>.s` next to `path` for a closed Nat run.
+  Write `<name>.s` next to `path` for a closed Nat run or a zero-heap protocol run.
   The assembler translates that file. The proof stops at the run image.
   """
   def emit_asm(path, opts \\ []) do

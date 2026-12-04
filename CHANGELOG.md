@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.25.7
+
+`--backend asm` emits a zero-heap protocol fragment beside the existing
+Nat fragment. A book whose live layouts are words (`U8`, `U32`, `U64`,
+`WBool`), all-nullary data, `Opt` of a one-word payload, byte slices,
+and single-constructor `unboxed data` of those is GNU Thumb for
+Cortex-M0, with no arena, no libc, and no semihosting. `U64` is a
+true 64-bit AAPCS value (two registers or two stack slots). A slice
+is `(p, n)` and is returned in `r0`/`r1`, and an `Opt` is `(tag, value)`
+in `r0`/`r1`. An empty literal and an out-of-range view point at one
+`.rodata` byte; an in-range empty view is `{p + off, 0}`, so a host
+tests `n == 0`. `sliceFold` is a counted loop over the host buffer.
+Each field of an unboxed product is a whole word, a `U64` field is at
+an even word, and padding is zero. A product of one one-word field is
+passed and returned in `r0`, as AAPCS does for a composite of 4 bytes
+or less. A larger product is returned through a hidden AAPCS result
+pointer, and arguments past `r0`–`r3` go on the stack. A book that
+stays in the Nat fragment is unchanged: the boxed Peano arena,
+`muro_suc`, and the existing QEMU tests remain. A mixed
+protocol-and-Nat run, `bytesCat`, a string, a stream, an unapplied
+lambda, and a tensor stay refused (`asm:scope`, `c:string`,
+`c:lambda`, `c:machine`, `c:mayfail`).
+
+The first acceptance books are the WebSocket UTF-8 DFA and frame
+header parser from murolang/muro-http (`utf8Step`, `utf8Feed`,
+`utf8Check`, `utf8Split`, `parseHead`, `kindOf`). High-throughput
+server use stays on `--backend c` and `--backend rust`.
+
+### Tests
+
+- `test/muro_emit_asm_test.exs`: the existing Nat cases still pass;
+  new cases emit the vendored muro-http books and a words-and-structs
+  fixture, assemble with `arm-none-eabi-as -mcpu=cortex-m0 -mthumb`
+  without assembler warnings, link with the no-libc script, and run
+  under `qemu-system-arm -M microbit` against `Muro.IR.Eval`, including
+  7-bit, 16-bit, and 64-bit frame lengths, a length above 2^32, a
+  frame past 1020 bytes, 64-bit shifts by 0, 1, 31, 32, 33, 63, 64,
+  and 100, and `U64` comparisons at 2^63. The harness lays out structs
+  by its own reading of AAPCS (padding words, even-word `U64`), and
+  checks a one-word product in `r0`, a two-field `U8` product, a mixed
+  `U8`/`U64` product, a `U8`/`U64`/`U8` product passed by value, `Opt`
+  and slice results end to end, and the `c:string` and `c:mayfail`
+  refusals. The protocol image has no arena and no undefined symbols.
+- `test/fixtures/emit-examples.digest`: the examples that now sit in
+  the protocol fragment, and the Go image header carrying 0.25.7.
+- `test/fixtures/native-main/fnv_slice/fnv_slice.s`: the protocol
+  image of that example, now in the native-identity goldens.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.7"}`.
+- Version 0.25.7.
+
 ## 0.25.6
 
 `muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that

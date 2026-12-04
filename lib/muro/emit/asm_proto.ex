@@ -1,0 +1,1221 @@
+defmodule Muro.Emit.AsmProto do
+  @moduledoc """
+  The zero-heap protocol image of `Muro.Emit.Asm`: Cortex-M0 Thumb for a
+  closed run whose layouts are words, all-nullary data, `Opt` of a
+  one-word payload, byte slices, and single-constructor `unboxed data`
+  of those. Nothing here allocates, calls libc, or uses semihosting.
+
+  Layouts, in words:
+
+    * `U8`, `U32`, `WBool`, and an all-nullary data tag are one word.
+      `U8` is zero-extended. A tag is the constructor's index in book
+      order.
+    * `U64` is two words, low then high. A parameter is 8-byte aligned
+      (an even register, or an 8-byte-aligned stack slot) and the
+      result is `r0`/`r1`, as AAPCS passes `uint64_t`.
+    * `Slice` is `(p, n)`, the C image's `muro__slice`. `p` is never
+      null. An empty literal, an out-of-range view, and a missed
+      `sliceAfter` point at the one-byte `muro_empty_bytes`. An in-range
+      empty view is `{p + off, 0}`, so a host keys off `n == 0`, not the
+      pointer. A slice result is `r0`/`r1`.
+    * `Opt` of a one-word payload is `(tag, value)`: `wnone` is tag 0,
+      `wsome` is tag 1. A result is `r0`/`r1`.
+    * A single-constructor `unboxed data` is its live fields in order,
+      each at least one word (a field is a word, not a packed byte), a
+      `U64` field at an even word, and its size rounded up to 8 bytes
+      when it holds a `U64`. Padding words are zero. It is passed by
+      value as AAPCS passes a composite (registers, then the stack,
+      split when it starts in registers). A composite of 4 bytes or
+      less, which here is a struct of one one-word field, is passed and
+      returned in `r0`. A larger one is returned through a hidden
+      result pointer in `r0`, which is also the result. A slice and an
+      `Opt` result are the two-register convention above, not a
+      composite return.
+
+  Every live value is a word slot in the frame. Outgoing stack
+  arguments sit at the bottom of the frame. A jump inside a function is
+  `bl` (the prologue saved `lr`), so an arm may be any distance away. A
+  constant is built with `movs`/`lsls`/`adds` and an address is an
+  inline literal, so a long function never outruns a literal pool.
+
+  Anything else is `asm:scope`, thrown here and returned by `compile/3`.
+  """
+
+  import Bitwise
+
+  alias Muro.IR.Rep
+
+  @helpers ~w(muro_umul64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
+
+  @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
+  def helpers, do: @helpers
+
+  @doc """
+  The text blocks of the protocol image of `funs`, or
+  `{:error, "asm:scope"}`. `names` maps each run to its label.
+  """
+  def compile(book, funs, names) do
+    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}}
+    ctx = %{ctx | sigs: Map.new(funs, &{&1.name, sig(&1, ctx)})}
+    st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+
+    {texts, st} = Enum.map_reduce(funs, st, &emit_fun/2)
+    {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
+  catch
+    :scope -> {:error, "asm:scope"}
+  end
+
+  # -- layouts ------------------------------------------------------------
+
+  # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :mem is a
+  # frame region.
+  defp shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
+  defp shape(:u64, _ctx), do: {2, 8, :r2}
+  defp shape(:slice, _ctx), do: {2, 4, :r2}
+  defp shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
+
+  defp shape({:opt, p}, ctx) do
+    case shape(p, ctx) do
+      {1, _, :r1} -> {2, 4, :r2}
+      _ -> throw(:scope)
+    end
+  end
+
+  defp shape({:data, name}, ctx) do
+    case Map.get(ctx.reps, name) do
+      {:enum, ctors} when length(ctors) <= 256 ->
+        {1, 4, :r1}
+
+      {:value, [{_ctor, _fields}]} ->
+        case struct_of(name, ctx) do
+          # A composite of 4 bytes or less is one register, in and out,
+          # as AAPCS passes and returns it.
+          {_fields, 1, 4} -> {1, 4, :r1}
+          {_fields, words, align} -> {words, align, :mem}
+        end
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp shape(_lay, _ctx), do: throw(:scope)
+
+  defp words(lay, ctx), do: elem(shape(lay, ctx), 0)
+  defp class(lay, ctx), do: elem(shape(lay, ctx), 2)
+
+  # The live fields of a single-constructor unboxed type, each with its
+  # word offset, and the total words and alignment.
+  defp struct_of(name, ctx) do
+    {:value, [{_ctor, fields}]} = Map.fetch!(ctx.reps, name)
+
+    {placed, {words, align}} =
+      Enum.map_reduce(fields, {0, 4}, fn
+        {fname, lay, :live}, {off, al} ->
+          if lay == {:data, name}, do: throw(:scope)
+          {w, a, _} = shape(lay, ctx)
+          off = if a == 8, do: round_up(off, 2), else: off
+          {{fname, lay, off}, {off + w, max(al, a)}}
+
+        {_fname, _lay, :erased}, _acc ->
+          throw(:scope)
+      end)
+
+    words = if align == 8, do: round_up(words, 2), else: words
+    {placed, words, align}
+  end
+
+  defp ctor_index(ctx, data, ctor) do
+    case Map.get(ctx.reps, data) do
+      {:enum, ctors} ->
+        case Enum.find_index(ctors, &(&1 == ctor)) do
+          nil -> throw(:scope)
+          i -> i
+        end
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  # -- signatures and AAPCS ----------------------------------------------
+
+  defp sig(fun, ctx) do
+    params = Enum.map(fun.params, fn p -> {elem(p, 0), Muro.IR.param_lay(p)} end)
+    ret = fun.ret
+    hidden = class(ret, ctx) == :mem
+    {locs, stack} = aapcs(Enum.map(params, &elem(&1, 1)), if(hidden, do: 1, else: 0), ctx)
+    %{params: params, ret: ret, hidden: hidden, locs: locs, stack: stack}
+  end
+
+  # Stage C of the AAPCS base standard: an 8-byte-aligned argument
+  # starts at an even register; an argument that fits goes in
+  # registers; one that starts in registers before any stack argument
+  # is split; the rest go on the stack, 8-byte aligned when needed.
+  defp aapcs(lays, ncrn0, ctx) do
+    {locs, {_ncrn, nsaa}} =
+      Enum.map_reduce(lays, {ncrn0, 0}, fn lay, {ncrn, nsaa} ->
+        {w, a, _} = shape(lay, ctx)
+        ncrn = if a == 8 and ncrn < 4, do: round_up(ncrn, 2), else: ncrn
+
+        cond do
+          w <= 4 - ncrn ->
+            {for(i <- 0..(w - 1), do: {:reg, ncrn + i}), {ncrn + w, nsaa}}
+
+          ncrn < 4 and nsaa == 0 ->
+            rn = 4 - ncrn
+            regs = for i <- 0..(rn - 1), do: {:reg, ncrn + i}
+            stack = for i <- 0..(w - rn - 1), do: {:stack, 4 * i}
+            {regs ++ stack, {4, 4 * (w - rn)}}
+
+          true ->
+            nsaa = if a == 8, do: round_up(nsaa, 8), else: nsaa
+            {for(i <- 0..(w - 1), do: {:stack, nsaa + 4 * i}), {4, nsaa + 4 * w}}
+        end
+      end)
+
+    {locs, round_up(nsaa, 8)}
+  end
+
+  defp sig!(st, f) do
+    case Map.fetch(st.ctx.sigs, f) do
+      {:ok, sig} -> sig
+      :error -> throw(:scope)
+    end
+  end
+
+  # -- functions ----------------------------------------------------------
+
+  defp emit_fun(fun, st) do
+    sig = sig!(st, fun.name)
+    st = %{st | env: %{}, n: 0, hi: 0, out: out_area(fun.body, st)}
+    {rp, st} = if sig.hidden, do: alloc(st, 1), else: {nil, st}
+
+    {pslots, st} =
+      Enum.map_reduce(sig.params, st, fn {name, lay}, st ->
+        {slot, st} = alloc(st, words(lay, st.ctx))
+        {{name, slot, lay}, st}
+      end)
+
+    st = %{st | env: Map.new(pslots, fn {name, slot, lay} -> {name, {slot, lay}} end)}
+
+    {body, st} =
+      if sig.hidden do
+        w = words(sig.ret, st.ctx)
+        {res, st} = alloc(st, w)
+        {lines, st} = emit_into(fun.body, sig.ret, res, st)
+        {lines ++ copy_out(st, rp, res, w), st}
+      else
+        emit(fun.body, st)
+      end
+
+    frame = frame_bytes(st)
+
+    saves =
+      if(rp, do: str("r0", off(st, rp)), else: []) ++
+        Enum.flat_map(Enum.zip(pslots, sig.locs), fn {{_name, slot, _lay}, locs} ->
+          locs
+          |> Enum.with_index()
+          |> Enum.flat_map(fn
+            {{:reg, r}, i} -> str("r#{r}", off(st, slot + i))
+            {{:stack, _}, _i} -> []
+          end)
+        end) ++
+        Enum.flat_map(Enum.zip(pslots, sig.locs), fn {{_name, slot, _lay}, locs} ->
+          locs
+          |> Enum.with_index()
+          |> Enum.flat_map(fn
+            {{:stack, s}, i} -> ldr("r4", frame + 20 + s) ++ str("r4", off(st, slot + i))
+            {{:reg, _}, _i} -> []
+          end)
+        end)
+
+    name = Map.fetch!(st.ctx.names, fun.name)
+    glob = if fun.export, do: [".global #{name}"], else: []
+
+    text =
+      ([".text", ".align 2"] ++
+         glob ++
+         [
+           ".type #{name}, %function",
+           ".thumb_func",
+           "#{name}:",
+           "  push {r4, r5, r6, r7, lr}"
+         ] ++
+         sp_adjust("sub", frame) ++
+         saves ++
+         body ++
+         sp_adjust("add", frame) ++
+         ["  pop {r4, r5, r6, r7, pc}", ".size #{name}, .-#{name}"])
+      |> Enum.join("\n")
+
+    {text, st}
+  end
+
+  defp copy_out(st, rp, res, w) do
+    copies =
+      0..(w - 1)
+      |> Enum.chunk_every(32)
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {chunk, ci} ->
+        bump = if ci > 0, do: ["  adds r1, #128"], else: []
+
+        bump ++
+          Enum.flat_map(chunk, fn i ->
+            ldr("r0", off(st, res + i)) ++ ["  str r0, [r1, ##{4 * (i - 32 * ci)}]"]
+          end)
+      end)
+
+    ldr("r1", off(st, rp)) ++ copies ++ ldr("r0", off(st, rp))
+  end
+
+  # The outgoing stack-argument area: the widest stack part of any call
+  # in the body.
+  defp out_area(body, st) do
+    body
+    |> callees([])
+    |> Enum.map(fn f -> sig!(st, f).stack end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp callees({:call, f, args}, acc), do: callees(args, [f | acc])
+  defp callees({:bfold, step, caps, z, s}, acc), do: callees([caps, z, s], [step | acc])
+  defp callees(t, acc) when is_tuple(t), do: callees(Tuple.to_list(t), acc)
+  defp callees(l, acc) when is_list(l), do: Enum.reduce(l, acc, &callees/2)
+  defp callees(_, acc), do: acc
+
+  # push of five registers is 20 bytes, so the frame is 4 (mod 8) and a
+  # `bl` sees an 8-byte-aligned sp.
+  defp frame_bytes(st) do
+    raw = st.out + 4 * st.hi
+    if rem(raw, 8) == 4, do: raw, else: raw + 4
+  end
+
+  # `sub sp, #imm` and `add sp, #imm` take at most 508. A wider frame
+  # is several of them.
+  defp sp_adjust(op, bytes) do
+    full = div(bytes, 508)
+    part = rem(bytes, 508)
+
+    List.duplicate("  #{op} sp, #508", full) ++
+      if(part > 0, do: ["  #{op} sp, ##{part}"], else: [])
+  end
+
+  # -- frame access ------------------------------------------------------
+
+  defp alloc(st, w) do
+    base = st.n
+    n = base + w
+    {base, %{st | n: n, hi: max(st.hi, n)}}
+  end
+
+  defp off(st, slot), do: st.out + 4 * slot
+
+  # `ldr`/`str [sp, #imm]` reach 1020. Past that the address is built
+  # in r7, which never holds a value.
+  defp ldr(r, off) when off <= 1020, do: ["  ldr #{r}, [sp, ##{off}]"]
+  defp ldr(r, off), do: far(off) ++ ["  ldr #{r}, [r7]"]
+  defp str(r, off) when off <= 1020, do: ["  str #{r}, [sp, ##{off}]"]
+  defp str(r, off), do: far(off) ++ ["  str #{r}, [r7]"]
+  defp far(off), do: load32("r7", off) ++ ["  add r7, sp, r7"]
+
+  defp addr(r, off) when off <= 1020, do: ["  add #{r}, sp, ##{off}"]
+  defp addr(r, off), do: load32(r, off) ++ ["  add #{r}, sp, #{r}"]
+
+  defp load_regs(st, slot, w), do: Enum.flat_map(0..(w - 1), &ldr("r#{&1}", off(st, slot + &1)))
+  defp store_regs(st, slot, w), do: Enum.flat_map(0..(w - 1), &str("r#{&1}", off(st, slot + &1)))
+
+  defp load32(r, n) when n >= 0 and n <= 255, do: ["  movs #{r}, ##{n}"]
+
+  defp load32(r, n) when n > 255 and n < 4_294_967_296 do
+    [first | rest] =
+      [n >>> 24 &&& 255, n >>> 16 &&& 255, n >>> 8 &&& 255, n &&& 255]
+      |> Enum.drop_while(&(&1 == 0))
+
+    ["  movs #{r}, ##{first}"] ++
+      Enum.flat_map(rest, fn b ->
+        ["  lsls #{r}, #{r}, #8"] ++ if(b > 0, do: ["  adds #{r}, ##{b}"], else: [])
+      end)
+  end
+
+  defp load_addr(r, label, st) do
+    {lw, st} = fresh(st)
+    {lj, st} = fresh(st)
+    {["  ldr #{r}, #{lw}", "  b #{lj}", "  .align 2", "#{lw}:", "  .word #{label}", "#{lj}:"], st}
+  end
+
+  defp fresh(st), do: {".L#{st.l}", %{st | l: st.l + 1}}
+
+  defp need(st, helper), do: %{st | used: MapSet.put(st.used, helper)}
+
+  defp lookup!(st, x) do
+    case Map.fetch(st.env, x) do
+      {:ok, v} -> v
+      :error -> throw(:scope)
+    end
+  end
+
+  defp bind(st, x, slot, lay), do: %{st | env: Map.put(st.env, x, {slot, lay})}
+
+  # -- terms --------------------------------------------------------------
+
+  # A one- or two-word value into r0 (and r1). Slots used inside are
+  # free again afterwards.
+  defp emit(tm, st) do
+    {n, env} = {st.n, st.env}
+    {lines, st} = emit0(tm, st)
+    {lines, %{st | n: n, env: env}}
+  end
+
+  # A struct value into the frame region at `base`.
+  defp emit_into(tm, lay, base, st) do
+    {n, env} = {st.n, st.env}
+    {lines, st} = into0(tm, lay, base, st)
+    {lines, %{st | n: n, env: env}}
+  end
+
+  # A value in fresh slots (a variable is its own slots). The slots stay
+  # reserved until the caller's scope ends.
+  defp to_slots({:var, x}, st) do
+    {slot, lay} = lookup!(st, x)
+    {[], slot, lay, st}
+  end
+
+  defp to_slots(tm, st) do
+    lay = lay_of(tm, st)
+    {w, _a, cls} = shape(lay, st.ctx)
+
+    case cls do
+      :mem ->
+        {base, st} = alloc(st, w)
+        {lines, st} = emit_into(tm, lay, base, st)
+        {lines, base, lay, st}
+
+      _ ->
+        {lines, st} = emit(tm, st)
+        {base, st} = alloc(st, w)
+        {lines ++ store_regs(st, base, w), base, lay, st}
+    end
+  end
+
+  defp emit0({:var, x}, st) do
+    {slot, lay} = lookup!(st, x)
+
+    case shape(lay, st.ctx) do
+      {w, _, cls} when cls in [:r1, :r2] -> {load_regs(st, slot, w), st}
+      _ -> throw(:scope)
+    end
+  end
+
+  defp emit0({:wrd, _k, true, []}, st), do: {["  movs r0, #1"], st}
+  defp emit0({:wrd, _k, false, []}, st), do: {["  movs r0, #0"], st}
+
+  defp emit0({:wrd, _k, {:lit, k, n}, []}, st) when k in [:u8, :u32], do: {load32("r0", n), st}
+
+  defp emit0({:wrd, _k, {:lit, :u64, n}, []}, st) do
+    {load32("r0", n &&& 0xFFFFFFFF) ++ load32("r1", n >>> 32), st}
+  end
+
+  defp emit0({:wrd, k, op, [a, b]}, st)
+       when k in [:u8, :u32, :u64] and
+              op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
+    w = if k == :u64, do: 2, else: 1
+    {la, sa, _lay, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+    move = if w == 2, do: ["  movs r2, r0", "  movs r3, r1"], else: ["  movs r2, r0"]
+    {lop, st} = word_op(k, op, st)
+    {la ++ lb ++ move ++ load_regs(st, sa, w) ++ lop, st}
+  end
+
+  defp emit0({:wrd, k, :not, [a]}, st) when k in [:u8, :u32, :u64] do
+    {la, st} = emit(a, st)
+
+    lop =
+      case k do
+        :u8 -> ["  mvns r0, r0", "  uxtb r0, r0"]
+        :u32 -> ["  mvns r0, r0"]
+        :u64 -> ["  mvns r0, r0", "  mvns r1, r1"]
+      end
+
+    {la ++ lop, st}
+  end
+
+  defp emit0({:wrd, k, {:cast, k}, [a]}, st) when k in [:u8, :u32, :u64] do
+    src = lay_of(a, st)
+    {la, st} = emit(a, st)
+
+    lop =
+      case {src, k} do
+        {s, :u8} when s in [:u8] -> []
+        {s, :u8} when s in [:u32, :u64] -> ["  uxtb r0, r0"]
+        {s, :u32} when s in [:u8, :u32, :u64] -> []
+        {s, :u64} when s in [:u8, :u32] -> ["  movs r1, #0"]
+        {:u64, :u64} -> []
+        _ -> throw(:scope)
+      end
+
+    {la ++ lop, st}
+  end
+
+  # toU8 / toU64 of a Nat: only a closed numeral, which never touches
+  # the Peano arena. An open Nat is the boxed image.
+  defp emit0({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
+    case Muro.Word.nat_closed(t) do
+      {:ok, n} -> emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
+      :error -> throw(:scope)
+    end
+  end
+
+  defp emit0({:wrd, k, op, [a, amt]}, st) when k in [:u8, :u32, :u64] and op in [:shl, :shr] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, s} ->
+        {la, st} = emit(a, st)
+        {la ++ shift(k, op, s), st}
+
+      :error ->
+        throw(:scope)
+    end
+  end
+
+  defp emit0({:wrd, _k, :some, [t]}, st) do
+    case class(lay_of(t, st), st.ctx) do
+      :r1 ->
+        {lt, st} = emit(t, st)
+        {lt ++ ["  movs r1, r0", "  movs r0, #1"], st}
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp emit0({:wrd, _k, :none, []}, st), do: {["  movs r0, #0", "  movs r1, #0"], st}
+
+  defp emit0({:con, data, ctor, []}, st) do
+    {load32("r0", ctor_index(st.ctx, data, ctor)), st}
+  end
+
+  # A struct of one one-word field is that word.
+  defp emit0({:con, data, _ctor, [arg]}, st) do
+    case shape({:data, data}, st.ctx) do
+      {1, 4, :r1} -> emit(arg, st)
+      _ -> throw(:scope)
+    end
+  end
+
+  defp emit0({:call, f, args}, st) do
+    sig = sig!(st, f)
+    if sig.hidden, do: throw(:scope)
+    call(f, args, nil, st)
+  end
+
+  defp emit0({:let, x, lay, _g, val, body}, st) do
+    {lv, slot, _l, st} = to_slots(val, st)
+    _ = shape(lay, st.ctx)
+    {lb, st} = emit(body, bind(st, x, slot, lay))
+    {lv ++ lb, st}
+  end
+
+  defp emit0({:match, s, arms}, st), do: match(s, arms, :reg, st)
+
+  defp emit0({:byt, ""}, st) do
+    {la, st} = load_addr("r0", "muro_empty_bytes", need(st, "muro_empty_bytes"))
+    {la ++ ["  movs r1, #0"], st}
+  end
+
+  defp emit0({:byt, bin}, st) when is_binary(bin) do
+    {lab, st} = fresh(st)
+    st = %{st | rod: [{lab, bin} | st.rod]}
+    {la, st} = load_addr("r0", lab, st)
+    {la ++ load32("r1", byte_size(bin)), st}
+  end
+
+  defp emit0({:blen, s}, st) do
+    {ls, st} = emit(s, st)
+    {ls ++ ["  movs r0, r1", "  movs r1, #0"], st}
+  end
+
+  defp emit0({:bget, s, i}, st) do
+    {ls, ss, _lay, st} = to_slots(s, st)
+    {li, st} = emit(i, st)
+    {lnone, st} = fresh(st)
+    {ldone, st} = fresh(st)
+
+    lines =
+      ls ++
+        li ++
+        ldr("r2", off(st, ss)) ++
+        ldr("r3", off(st, ss + 1)) ++
+        [
+          "  cmp r1, #0",
+          "  bne #{lnone}",
+          "  cmp r0, r3",
+          "  bhs #{lnone}",
+          "  ldrb r1, [r2, r0]",
+          "  movs r0, #1",
+          "  b #{ldone}",
+          "#{lnone}:",
+          "  movs r0, #0",
+          "  movs r1, #0",
+          "#{ldone}:"
+        ]
+
+    {lines, st}
+  end
+
+  defp emit0({:bsub, s, o, n}, st) do
+    {ls, ss, _, st} = to_slots(s, st)
+    {lo, so, _, st} = to_slots(o, st)
+    {ln, st} = emit(n, st)
+    {lempty, st} = fresh(st)
+    {ldone, st} = fresh(st)
+    {le, st} = load_addr("r0", "muro_empty_bytes", need(st, "muro_empty_bytes"))
+
+    lines =
+      ls ++
+        lo ++
+        ln ++
+        ldr("r2", off(st, so)) ++
+        ldr("r3", off(st, so + 1)) ++
+        [
+          "  orrs r3, r1",
+          "  cmp r3, #0",
+          "  bne #{lempty}"
+        ] ++
+        ldr("r3", off(st, ss + 1)) ++
+        [
+          "  cmp r2, r3",
+          "  bhi #{lempty}",
+          "  subs r3, r3, r2",
+          "  cmp r0, r3",
+          "  bhi #{lempty}"
+        ] ++
+        ldr("r3", off(st, ss)) ++
+        [
+          "  adds r3, r3, r2",
+          "  movs r1, r0",
+          "  movs r0, r3",
+          "  b #{ldone}",
+          "#{lempty}:"
+        ] ++ le ++ ["  movs r1, #0", "#{ldone}:"]
+
+    {lines, st}
+  end
+
+  defp emit0({:beq, a, b}, st) do
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+
+    {la ++
+       lb ++
+       ["  movs r2, r0", "  movs r3, r1"] ++
+       load_regs(st, sa, 2) ++ ["  bl muro_slice_eq"], need(st, "muro_slice_eq")}
+  end
+
+  defp emit0({tag, s, b}, st) when tag in [:btil, :baft] do
+    helper = if tag == :btil, do: "muro_slice_until", else: "muro_slice_after"
+    st = if tag == :baft, do: need(st, "muro_empty_bytes"), else: st
+    {ls, ss, _, st} = to_slots(s, st)
+    {lb, st} = emit(b, st)
+
+    {ls ++ lb ++ ["  movs r2, r0"] ++ load_regs(st, ss, 2) ++ ["  bl #{helper}"],
+     need(st, helper)}
+  end
+
+  # sliceFold: a counted loop over the host buffer. Each octet is
+  # loaded, (p, n) advances, and the step runs on the captures, the
+  # octet, the rest, and the accumulator. Nothing is allocated.
+  defp emit0({:bfold, step, caps, z, s}, st) do
+    lay = sig!(st, step).ret
+    {aw, _, cls} = shape(lay, st.ctx)
+    if cls == :mem, do: throw(:scope)
+    {acc, st} = alloc(st, aw)
+    {lines, st} = fold(step, caps, z, s, acc, st)
+    {lines ++ load_regs(st, acc, aw), st}
+  end
+
+  defp emit0(_tm, _st), do: throw(:scope)
+
+  # The accumulator lives at `acc`. A struct step writes it in place:
+  # the callee has copied its by-value arguments before it writes.
+  defp fold(step, caps, z, s, acc, st) do
+    sig = sig!(st, step)
+    lay = sig.ret
+    {aw, _, cls} = shape(lay, st.ctx)
+
+    {lcaps, cslots, st} =
+      Enum.reduce(caps, {[], [], st}, fn c, {ls, cs, st} ->
+        {lc, sc, _, st} = to_slots(cap_term(c), st)
+        {ls ++ lc, cs ++ [sc], st}
+      end)
+
+    {lz, st} =
+      if cls == :mem do
+        emit_into(z, lay, acc, st)
+      else
+        {lz, st} = emit(z, st)
+        {lz ++ store_regs(st, acc, aw), st}
+      end
+
+    {ls, st} = emit(s, st)
+    {cur, st} = alloc(st, 2)
+    {bslot, st} = alloc(st, 1)
+    {lloop, st} = fresh(st)
+    {lbody, st} = fresh(st)
+    {ldone, st} = fresh(st)
+    dest = if cls == :mem, do: acc, else: nil
+    {lcall, st} = call_slots(step, cslots ++ [bslot, cur, acc], dest, st)
+    keep = if cls == :mem, do: [], else: store_regs(st, acc, aw)
+
+    lines =
+      lcaps ++
+        lz ++
+        ls ++
+        store_regs(st, cur, 2) ++
+        ["#{lloop}:"] ++
+        ldr("r1", off(st, cur + 1)) ++
+        ["  cmp r1, #0", "  bne #{lbody}", "  bl #{ldone}", "#{lbody}:"] ++
+        ldr("r0", off(st, cur)) ++
+        ["  ldrb r2, [r0]", "  adds r0, #1", "  subs r1, #1"] ++
+        store_regs(st, cur, 2) ++
+        str("r2", off(st, bslot)) ++
+        lcall ++
+        keep ++
+        ["  bl #{lloop}", "#{ldone}:"]
+
+    {lines, st}
+  end
+
+  defp cap_term({_name, tm}), do: tm
+  defp cap_term(tm), do: tm
+
+  # A struct into the region at base.
+  defp into0({:var, x}, _lay, base, st) do
+    {slot, lay} = lookup!(st, x)
+    w = words(lay, st.ctx)
+
+    lines =
+      Enum.flat_map(0..(w - 1), fn i ->
+        ldr("r0", off(st, slot + i)) ++ str("r0", off(st, base + i))
+      end)
+
+    {lines, st}
+  end
+
+  defp into0({:con, data, _ctor, args}, {:data, data}, base, st) do
+    {fields, _w, _a} = struct_of(data, st.ctx)
+    if length(fields) != length(args), do: throw(:scope)
+
+    {_f, words, _a} = struct_of(data, st.ctx)
+
+    covered =
+      Enum.flat_map(fields, fn {_f, flay, foff} ->
+        Enum.to_list(foff..(foff + words(flay, st.ctx) - 1))
+      end)
+
+    pad =
+      case for(i <- 0..(words - 1), i not in covered, do: i) do
+        [] -> []
+        ws -> ["  movs r0, #0"] ++ Enum.flat_map(ws, &str("r0", off(st, base + &1)))
+      end
+
+    {lines, st} = into_fields(fields, args, base, st)
+    {lines ++ pad, st}
+  end
+
+  defp into0({:call, f, args}, _lay, base, st) do
+    unless sig!(st, f).hidden, do: throw(:scope)
+    call(f, args, base, st)
+  end
+
+  defp into0({:let, x, lay, _g, val, body}, rlay, base, st) do
+    {lv, slot, _l, st} = to_slots(val, st)
+    {lb, st} = emit_into(body, rlay, base, bind(st, x, slot, lay))
+    {lv ++ lb, st}
+  end
+
+  defp into0({:match, s, arms}, lay, base, st), do: match(s, arms, {:into, lay, base}, st)
+
+  defp into0({:bfold, step, caps, z, s}, _lay, base, st) do
+    if class(sig!(st, step).ret, st.ctx) != :mem, do: throw(:scope)
+    fold(step, caps, z, s, base, st)
+  end
+
+  defp into0(_tm, _lay, _base, _st), do: throw(:scope)
+
+  defp into_fields(fields, args, base, st) do
+    Enum.zip(fields, args)
+    |> Enum.reduce({[], st}, fn {{_f, flay, foff}, arg}, {acc, st} ->
+      {fw, _, fcls} = shape(flay, st.ctx)
+
+      if fcls == :mem do
+        {lines, st} = emit_into(arg, flay, base + foff, st)
+        {acc ++ lines, st}
+      else
+        {lines, st} = emit(arg, st)
+        {acc ++ lines ++ store_regs(st, base + foff, fw), st}
+      end
+    end)
+  end
+
+  # -- calls --------------------------------------------------------------
+
+  defp call(f, args, dest, st) do
+    sig = sig!(st, f)
+    if length(args) != length(sig.params), do: throw(:scope)
+
+    {largs, slots, st} =
+      Enum.reduce(args, {[], [], st}, fn a, {ls, ss, st} ->
+        {la, sa, _, st} = to_slots(a, st)
+        {ls ++ la, ss ++ [sa], st}
+      end)
+
+    {lcall, st} = call_slots(f, slots, dest, st)
+    {largs ++ lcall, st}
+  end
+
+  defp call_slots(f, slots, dest, st) do
+    sig = sig!(st, f)
+    fname = Map.fetch!(st.ctx.names, f)
+    pairs = Enum.zip(sig.locs, slots)
+
+    stack =
+      Enum.flat_map(pairs, fn {locs, slot} ->
+        locs
+        |> Enum.with_index()
+        |> Enum.flat_map(fn
+          {{:stack, s}, i} -> ldr("r0", off(st, slot + i)) ++ str("r0", s)
+          _ -> []
+        end)
+      end)
+
+    regs =
+      Enum.flat_map(pairs, fn {locs, slot} ->
+        locs
+        |> Enum.with_index()
+        |> Enum.flat_map(fn
+          {{:reg, r}, i} -> ldr("r#{r}", off(st, slot + i))
+          _ -> []
+        end)
+      end)
+
+    hidden = if sig.hidden, do: addr("r0", off(st, dest)), else: []
+    {stack ++ regs ++ hidden ++ ["  bl #{fname}"], st}
+  end
+
+  # -- match --------------------------------------------------------------
+
+  defp arm_body(tm, :reg, st), do: emit(tm, st)
+  defp arm_body(tm, {:into, lay, base}, st), do: emit_into(tm, lay, base, st)
+
+  defp match(s, arms, mode, st) do
+    case lay_of(s, st) do
+      :wbool ->
+        {ls, st} = emit(s, st)
+        idx = fn {:arm, c, [], _} -> Map.get(%{"wfalse" => 0, "wtrue" => 1}, c) end
+        dispatch(ls, arms, idx, mode, st)
+
+      {:opt, _} = olay ->
+        {ls, st} = emit(s, st)
+        payload = opt_payload(olay)
+
+        {bind_lines, st} =
+          case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
+            {:arm, "wsome", [b], _} ->
+              {slot, st} = alloc(st, 1)
+              {str("r1", off(st, slot)), bind(st, b, slot, payload)}
+
+            nil ->
+              {[], st}
+          end
+
+        idx = fn {:arm, c, _bs, _} -> Map.get(%{"wnone" => 0, "wsome" => 1}, c) end
+        dispatch(ls ++ bind_lines, arms, idx, mode, st)
+
+      {:data, name} ->
+        case Map.get(st.ctx.reps, name) do
+          {:enum, _} ->
+            {ls, st} = emit(s, st)
+            idx = fn {:arm, c, [], _} -> ctor_index(st.ctx, name, c) end
+            dispatch(ls, arms, idx, mode, st)
+
+          {:value, [{ctor, _}]} ->
+            {fields, _w, _a} = struct_of(name, st.ctx)
+
+            case arms do
+              [{:arm, ^ctor, bs, body}] when length(bs) == length(fields) ->
+                {ls, base, _, st} = to_slots(s, st)
+
+                st =
+                  Enum.zip(bs, fields)
+                  |> Enum.reduce(st, fn {b, {_f, flay, foff}}, st ->
+                    bind(st, b, base + foff, flay)
+                  end)
+
+                {lb, st} = arm_body(body, mode, st)
+                {ls ++ lb, st}
+
+              _ ->
+                throw(:scope)
+            end
+
+          _ ->
+            throw(:scope)
+        end
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp opt_payload({:opt, :opaque}), do: :u8
+  defp opt_payload({:opt, p}), do: p
+
+  # The scrutinee is in r0. Each arm but the last is a compare and a
+  # long jump. The last arm falls through.
+  defp dispatch(pre, arms, idx, mode, st) do
+    Enum.each(arms, fn arm -> if idx.(arm) == nil, do: throw(:scope) end)
+    {join, st} = fresh(st)
+    {init, [last]} = Enum.split(arms, -1)
+
+    {tests, labelled, st} =
+      Enum.reduce(init, {[], [], st}, fn arm, {ts, lb, st} ->
+        {lab, st} = fresh(st)
+        {skip, st} = fresh(st)
+        i = idx.(arm)
+        t = ["  cmp r0, ##{i}", "  bne #{skip}", "  bl #{lab}", "#{skip}:"]
+        {ts ++ t, lb ++ [{lab, arm}], st}
+      end)
+
+    {:arm, _, _, lbody} = last
+    {llast, st} = arm_body(lbody, mode, st)
+
+    {rest, st} =
+      Enum.reduce(labelled, {[], st}, fn {lab, {:arm, _, _, body}}, {acc, st} ->
+        {lines, st} = arm_body(body, mode, st)
+        {acc ++ ["#{lab}:"] ++ lines ++ ["  bl #{join}"], st}
+      end)
+
+    {pre ++ tests ++ llast ++ ["  bl #{join}"] ++ rest ++ ["#{join}:"], st}
+  end
+
+  # -- word operations ----------------------------------------------------
+
+  # a in r0 (r1), b in r2 (r3).
+  defp word_op(k, op, st) do
+    w = if k == :u64, do: 2, else: 1
+    narrow = if k == :u8, do: ["  uxtb r0, r0"], else: []
+
+    case {op, w} do
+      {:add, 1} ->
+        {["  adds r0, r0, r2"] ++ narrow, st}
+
+      {:add, 2} ->
+        {["  adds r0, r0, r2", "  adcs r1, r1, r3"], st}
+
+      {:sub, 1} ->
+        {["  subs r0, r0, r2"] ++ narrow, st}
+
+      {:sub, 2} ->
+        {["  subs r0, r0, r2", "  sbcs r1, r1, r3"], st}
+
+      {:mul, 1} ->
+        {["  muls r0, r2, r0"] ++ narrow, st}
+
+      {:mul, 2} ->
+        {["  bl muro_umul64"], need(st, "muro_umul64")}
+
+      {:and, 1} ->
+        {["  ands r0, r2"], st}
+
+      {:and, 2} ->
+        {["  ands r0, r2", "  ands r1, r3"], st}
+
+      {:or, 1} ->
+        {["  orrs r0, r2"], st}
+
+      {:or, 2} ->
+        {["  orrs r0, r2", "  orrs r1, r3"], st}
+
+      {:xor, 1} ->
+        {["  eors r0, r2"], st}
+
+      {:xor, 2} ->
+        {["  eors r0, r2", "  eors r1, r3"], st}
+
+      {:eq, 1} ->
+        {["  subs r0, r0, r2"] ++ is_zero(), st}
+
+      {:eq, 2} ->
+        {["  eors r0, r2", "  eors r1, r3", "  orrs r0, r1"] ++ is_zero(), st}
+
+      # C is set when there is no borrow: a >= b.
+      {:lt, 1} ->
+        {["  cmp r0, r2"] ++ carry() ++ ["  movs r1, #1", "  eors r0, r1"], st}
+
+      {:lt, 2} ->
+        {["  subs r0, r0, r2", "  sbcs r1, r1, r3"] ++
+           carry() ++ ["  movs r1, #1", "  eors r0, r1"], st}
+
+      {:le, 1} ->
+        {["  cmp r2, r0"] ++ carry(), st}
+
+      {:le, 2} ->
+        {["  subs r2, r2, r0", "  sbcs r3, r3, r1"] ++ carry(), st}
+    end
+  end
+
+  # r0 := 1 when r0 is 0. `negs` leaves C set exactly then.
+  defp is_zero, do: ["  negs r1, r0"] ++ carry()
+  defp carry, do: ["  movs r0, #0", "  adcs r0, r0"]
+
+  defp shift(k, op, s) do
+    case {k, op} do
+      {:u64, _} ->
+        shift64(op, s)
+
+      {_, _} ->
+        bits = if k == :u8, do: 8, else: 32
+        narrow = if k == :u8 and op == :shl, do: ["  uxtb r0, r0"], else: []
+
+        cond do
+          s == 0 -> []
+          s >= bits -> ["  movs r0, #0"]
+          op == :shl -> ["  lsls r0, r0, ##{s}"] ++ narrow
+          true -> ["  lsrs r0, r0, ##{s}"]
+        end
+    end
+  end
+
+  defp shift64(_op, 0), do: []
+  defp shift64(_op, s) when s >= 64, do: ["  movs r0, #0", "  movs r1, #0"]
+
+  defp shift64(:shl, s) when s < 32,
+    do: [
+      "  lsls r1, r1, ##{s}",
+      "  lsrs r2, r0, ##{32 - s}",
+      "  orrs r1, r2",
+      "  lsls r0, r0, ##{s}"
+    ]
+
+  defp shift64(:shl, 32), do: ["  movs r1, r0", "  movs r0, #0"]
+  defp shift64(:shl, s), do: ["  lsls r1, r0, ##{s - 32}", "  movs r0, #0"]
+
+  defp shift64(:shr, s) when s < 32,
+    do: [
+      "  lsrs r0, r0, ##{s}",
+      "  lsls r2, r1, ##{32 - s}",
+      "  orrs r0, r2",
+      "  lsrs r1, r1, ##{s}"
+    ]
+
+  defp shift64(:shr, 32), do: ["  movs r0, r1", "  movs r1, #0"]
+  defp shift64(:shr, s), do: ["  lsrs r0, r1, ##{s - 32}", "  movs r1, #0"]
+
+  # -- layouts of terms ---------------------------------------------------
+
+  defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
+  defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
+  defp lay_of({:wrd, _, {:lit, k, _}, []}, _st), do: k
+  defp lay_of({:wrd, _, {:cast, k}, _}, _st), do: k
+  defp lay_of({:wrd, _, {:of, k}, _}, _st), do: k
+  defp lay_of({:wrd, k, :some, _}, _st), do: {:opt, k}
+  defp lay_of({:wrd, _, :none, _}, _st), do: {:opt, :opaque}
+
+  defp lay_of({:wrd, k, op, _}, _st)
+       when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+       do: k
+
+  defp lay_of({:con, d, _c, _}, _st), do: {:data, d}
+  defp lay_of({:call, f, _}, st), do: sig!(st, f).ret
+  defp lay_of({:bfold, step, _, _, _}, st), do: sig!(st, step).ret
+  defp lay_of({:let, x, l, _g, _v, b}, st), do: lay_of(b, bind(st, x, -1, l))
+  defp lay_of({:blen, _}, _st), do: :u64
+  defp lay_of({:bget, _, _}, _st), do: {:opt, :u8}
+  defp lay_of({:beq, _, _}, _st), do: :wbool
+  defp lay_of({t, _}, _st) when t in [:byt], do: :slice
+  defp lay_of({t, _, _}, _st) when t in [:btil, :baft], do: :slice
+  defp lay_of({:bsub, _, _, _}, _st), do: :slice
+
+  defp lay_of({:match, s, arms}, st) do
+    slay = lay_of(s, st)
+
+    Enum.find_value(arms, {:opt, :opaque}, fn {:arm, c, bs, body} ->
+      case lay_of(body, bind_arm(st, slay, c, bs)) do
+        {:opt, :opaque} -> nil
+        l -> l
+      end
+    end)
+  end
+
+  defp lay_of(_tm, _st), do: throw(:scope)
+
+  defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, -1, opt_payload(olay))
+
+  defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do
+    {fields, _, _} = struct_of(name, st.ctx)
+
+    Enum.zip(bs, fields)
+    |> Enum.reduce(st, fn {b, {_f, flay, _}}, st -> bind(st, b, -1, flay) end)
+  end
+
+  defp bind_arm(st, _lay, _c, _bs), do: st
+
+  defp round_up(n, m), do: div(n + m - 1, m) * m
+
+  # -- runtime ------------------------------------------------------------
+
+  defp helper_texts(used) do
+    order = ~w(muro_umul64 muro_slice_eq muro_slice_until muro_slice_after)
+    for h <- order, MapSet.member?(used, h), do: String.trim(helper(h))
+  end
+
+  defp rodata_text(st) do
+    lits =
+      st.rod
+      |> Enum.reverse()
+      |> Enum.map(fn {lab, bin} ->
+        bytes = bin |> :binary.bin_to_list() |> Enum.join(", ")
+        "#{lab}:\n  .byte #{bytes}"
+      end)
+
+    empty =
+      if MapSet.member?(st.used, "muro_empty_bytes"),
+        do: ["muro_empty_bytes:\n  .byte 0"],
+        else: []
+
+    case lits ++ empty do
+      [] -> []
+      parts -> [Enum.join([".section .rodata", ".align 2" | parts], "\n")]
+    end
+  end
+
+  # r0:r1 * r2:r3 mod 2^64 into r0:r1. The low words' full product is
+  # four 16x16 partial products; the cross terms only reach the high word.
+  defp helper("muro_umul64") do
+    """
+    .text
+    .align 2
+    .type muro_umul64, %function
+    .thumb_func
+    muro_umul64:
+      push {r4, r5, r6, r7, lr}
+      muls r1, r2, r1
+      muls r3, r0, r3
+      adds r1, r1, r3
+      uxth r4, r0
+      lsrs r5, r0, #16
+      uxth r6, r2
+      lsrs r7, r2, #16
+      movs r0, r4
+      muls r0, r6, r0
+      muls r4, r7, r4
+      muls r6, r5, r6
+      muls r5, r7, r5
+      movs r2, #0
+      adds r4, r4, r6
+      adcs r2, r2
+      lsls r2, r2, #16
+      adds r5, r5, r2
+      lsls r6, r4, #16
+      lsrs r4, r4, #16
+      adds r0, r0, r6
+      adcs r5, r4
+      adds r1, r1, r5
+      pop {r4, r5, r6, r7, pc}
+    .size muro_umul64, .-muro_umul64
+    """
+  end
+
+  # (r0, r1) == (r2, r3) into r0.
+  defp helper("muro_slice_eq") do
+    """
+    .text
+    .align 2
+    .type muro_slice_eq, %function
+    .thumb_func
+    muro_slice_eq:
+      cmp r1, r3
+      bne .Lseq_no
+      push {r4, r5}
+      movs r3, #0
+    .Lseq_loop:
+      cmp r3, r1
+      bhs .Lseq_yes
+      ldrb r4, [r0, r3]
+      ldrb r5, [r2, r3]
+      adds r3, #1
+      cmp r4, r5
+      beq .Lseq_loop
+      pop {r4, r5}
+    .Lseq_no:
+      movs r0, #0
+      bx lr
+    .Lseq_yes:
+      pop {r4, r5}
+      movs r0, #1
+      bx lr
+    .size muro_slice_eq, .-muro_slice_eq
+    """
+  end
+
+  # (r0, r1) up to the first octet r2, or the whole slice.
+  defp helper("muro_slice_until") do
+    """
+    .text
+    .align 2
+    .type muro_slice_until, %function
+    .thumb_func
+    muro_slice_until:
+      push {r4}
+      movs r3, #0
+    .Lsu_loop:
+      cmp r3, r1
+      bhs .Lsu_done
+      ldrb r4, [r0, r3]
+      cmp r4, r2
+      beq .Lsu_hit
+      adds r3, #1
+      b .Lsu_loop
+    .Lsu_hit:
+      movs r1, r3
+    .Lsu_done:
+      pop {r4}
+      bx lr
+    .size muro_slice_until, .-muro_slice_until
+    """
+  end
+
+  # (r0, r1) after the first octet r2, or the empty slice.
+  defp helper("muro_slice_after") do
+    """
+    .text
+    .align 2
+    .type muro_slice_after, %function
+    .thumb_func
+    muro_slice_after:
+      push {r4}
+      movs r3, #0
+    .Lsa_loop:
+      cmp r3, r1
+      bhs .Lsa_none
+      ldrb r4, [r0, r3]
+      cmp r4, r2
+      beq .Lsa_hit
+      adds r3, #1
+      b .Lsa_loop
+    .Lsa_hit:
+      adds r3, #1
+      adds r0, r0, r3
+      subs r1, r1, r3
+      pop {r4}
+      bx lr
+    .Lsa_none:
+      ldr r0, =muro_empty_bytes
+      movs r1, #0
+      pop {r4}
+      bx lr
+      .ltorg
+    .size muro_slice_after, .-muro_slice_after
+    """
+  end
+end
