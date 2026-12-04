@@ -152,13 +152,11 @@ defmodule Muro.EmitAsmSessionTest do
     assert_zero_heap(dir, "clash", src)
   end
 
-  test "a Nat-image case on a run is omitted as not a protocol-image run" do
+  test "the run-case guard keeps a protocol-image run and omits it outside that image" do
     dir = tmp_dir()
-    path = Path.join(dir, "nat_case.muro")
+    path = Path.join(dir, "run_case.muro")
 
     File.write!(path, """
-    def two : run Nat := 2
-
     data Frame : Type where
       bytes : Frame
       headers : Frame
@@ -185,13 +183,15 @@ defmodule Muro.EmitAsmSessionTest do
     names = Map.new(funs, fn f -> {f.name, String.replace(f.name, "-", "_")} end)
     used = MapSet.new(Map.values(names))
 
-    # `two` is a Nat run and `late` is not, so `render/2` is `asm:scope`.
-    # The Nat-image session path (`proto?: false`) still compiles, and a
-    # case on `late` is omitted: that run is not a protocol-image run.
-    assert {:error, "asm:scope"} = Muro.Emit.Asm.render(book, "nat_case")
+    # A Nat-image render can never reach a run-case scrutinee: a book
+    # with a non-Nat run is the protocol image or `asm:scope`. So this
+    # checks the guard directly, on both settings of `proto?`.
+    kept = AsmSession.compile(book, path, funs, names, used, true) |> Enum.join("\n")
+    assert kept =~ "@ session s: one state word"
+    assert kept =~ ".global muro_sess_s_step\n"
+    assert kept =~ "bl late\n"
 
-    reason =
-      "run late is not a protocol-image run from that data word to all-nullary data"
+    reason = "run late is not a protocol-image run from that data word to all-nullary data"
 
     assert AsmSession.compile(book, path, funs, names, used, false) == [
              "@ session s is not emitted: " <> reason

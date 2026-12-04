@@ -11,8 +11,8 @@ defmodule Muro.Emit.Go.Session do
   # is lowered again from the template table, keyed by node. A case on one
   # run is lowered again with that scrutinee kept. A payload refusal is not
   # retried, and neither is a run of several fields.
-  def compile(sess, entry, ctx, world \\ nil) do
-    lowered = resolve(sess, entry, ctx, world)
+  def compile(sess, entry, ctx, world \\ nil, opts \\ []) do
+    lowered = resolve(sess, entry, ctx, world, opts)
 
     case lowered.start_error do
       msg when is_binary(msg) ->
@@ -60,12 +60,12 @@ defmodule Muro.Emit.Go.Session do
     end
   end
 
-  defp resolve(sess, entry, ctx, world) do
+  defp resolve(sess, entry, ctx, world, opts) do
     first = lower(sess, entry, ctx, world, :self, :step, :raw)
-    widen(first, sess, entry, ctx, world, :raw, :self)
+    widen(first, sess, entry, ctx, world, :raw, :self, opts)
   end
 
-  defp widen(lowered, sess, entry, ctx, world, scrut, jumps) do
+  defp widen(lowered, sess, entry, ctx, world, scrut, jumps, opts) do
     reasons = reason_set(lowered)
 
     cond do
@@ -74,12 +74,13 @@ defmodule Muro.Emit.Go.Session do
 
       jump_reason?(reasons) and jumps == :self and match?(%{templates: _, duals: _}, world) ->
         next = lower(sess, entry, ctx, world, :templates, :node, scrut)
-        widen(next, sess, entry, ctx, world, scrut, :templates)
+        widen(next, sess, entry, ctx, world, scrut, :templates, opts)
 
-      MapSet.member?(reasons, :run_case) and scrut == :raw ->
+      MapSet.member?(reasons, :run_case) and scrut == :raw and
+          Keyword.get(opts, :run_case, true) ->
         key = if jumps == :templates, do: :node, else: :step
         next = lower(sess, entry, ctx, world, jumps, key, :run)
-        widen(next, sess, entry, ctx, world, :run, jumps)
+        widen(next, sess, entry, ctx, world, :run, jumps, opts)
 
       true ->
         lowered
