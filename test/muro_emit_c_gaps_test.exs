@@ -254,14 +254,14 @@ defmodule Muro.EmitCGapsTest do
         if (p.status != MURO_SESS_UNEXPECTED) return 24;
       }
       if (neg() != (int64_t)-1) return 6;
-      if (below((int64_t)-1)->muro__field_tag != 1) return 7;
-      if (below((int64_t)0)->muro__field_tag != 0) return 8;
-      if (below((int64_t)1)->muro__field_tag != 0) return 9;
-      if (n()->muro__field_tag != 0) return 10;
-      if (seen()->muro__field_tag != 0) return 11;
-      if (other()->muro__field_tag != 1) return 12;
-      if (a_hook()->muro__field_tag != 0) return 13;
-      if (b_hook()->muro__field_tag != 1) return 14;
+      if (below((int64_t)-1) != 1) return 7;
+      if (below((int64_t)0) != 0) return 8;
+      if (below((int64_t)1) != 0) return 9;
+      if (n() != 0) return 10;
+      if (seen() != 0) return 11;
+      if (other() != 1) return 12;
+      if (a_hook() != 0) return 13;
+      if (b_hook() != 1) return 14;
       printf("ok\\n");
       return 0;
     }

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.11
+## 0.26.3
 
 The Elixir emitter lowers `sliceUntil`, `sliceAfter`, `slice`, and
 `sliceGet` / `bytesGet` to inlined module helpers (`muro_btil/2`,
@@ -31,12 +31,169 @@ little more (about 100 ns on a 4 KB miss).
   of that example.
 - `test/fixtures/emit-examples.digest`: the Elixir images of `bytes`,
   `request-line`, `unboxed`, and `word_match`, and the Go image header
-  carrying 0.25.11.
+  carrying 0.26.3.
 
 ### Package
 
-- `muro_visor` depends on `{:muro, "~> 0.25.11"}`.
-- Version 0.25.11.
+- `muro_visor` depends on `{:muro, "~> 0.26.3"}`.
+- Version 0.26.3.
+
+## 0.26.2
+
+`muro emit --backend lean` writes a session as a finite state machine, a choreography as a monitor, and a family of a choreography as one copy of that monitor per key. A keyed family is a dispatcher: `arrive`, `resolved`, `withdraw`, `waiting_on`, `skip`, `drop_key`, `revert`, and `close_keys` return `Except`, with the same decisions as the family step. Session, monitor, and family names, including `rfl`, `not`, and `min`, are claimed against the reserved identifier set derived from the Lean sources under `lib/muro/emit/lean*`. A small finite machine has a `decide` theorem for its transitions and for its accepting state. A larger finite machine has one `rfl` example per accepted step. A keyed family has no `decide` theorem over keys. A temporal declaration in that file is a comment. A stream is still refused. The file still needs Lean 4 core only, and a closed evidence equation is still a theorem the kernel checks by `rfl`. The reserved-identifier scan treats a type arrow (`→`) as the end of a binder list, so `| some_2 : Nat → Wrap` does not bind `Nat` or `Wrap`. A dotted path (`Tree.node`, `PlanRole.a`) is not a binder. A destructuring `let` and a `def`, `structure`, or `namespace` whose name is interpolated still bind their parameters and fields, so those names stay out of the reserved set.
+
+### Tests
+
+- `test/fixtures/emit-examples.digest`: the Lean image of the examples, and the Go image header carrying 0.26.2.
+- Session, monitor, and family names `rfl`, `not`, and `min` are claimed. Tests scan every book this backend emits, including sessions, monitors, and families.
+- The reserved-identifier scan is checked against an independent harvest of binders in the emitter Lean sources.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.2"}`.
+- Version 0.26.2.
+
+## 0.26.1
+
+The Lean backend reserves every unqualified identifier the emitted
+image relies on, not only Lean core names and the runtime helper
+names. The reserved set is derived from the runtime helpers and the
+Lean sources and string literals under `lib/muro/emit/lean*` (`rfl`,
+`min`, `linter`). A new file there rebuilds the set on the next
+compile. A constructor named `some` or `true`, or a run named `rfl`
+or `min`, is renamed (`some_2`, `rfl_2`) at every use site. Two
+inductives may still share a short name (`Tree.leaf` and `Bush.leaf`).
+Collision-free books emit the same Lean text as 0.25.6. Tests scan
+every book this backend emits, so a bare name the image uses and does
+not reserve will fail the suite.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.1"}`.
+- Version 0.26.1.
+
+## 0.26.0
+
+**Breaking.** Emitted C, Rust, and Zig represent `Nat` as an unsigned
+64-bit integer. Callers must regenerate and change `Nat`-typed
+arguments and results from the Peano struct or enum (`zero()`,
+`suc()`, `NatNode`) to plain integers. Overflow past 2^64−1 traps.
+
+C `muro__nat`, Rust `muro__Nat`, and Zig `muro__Nat` are `uint64_t` or
+`u64`. `zero` is 0. `suc` is a checked add of one. A numeral is that
+literal. A numeral above 18446744073709551615 is refused at emit
+(`nat: numeral does not fit in u64`, the same text for all three).
+`match` on zero and suc tests the integer and binds the predecessor. Word conversions are casts with
+the same residues as `Muro.Word` and `Muro.IR.Eval`. The library runs
+`pred`, `plus`, `max`, `min`, `minus`, and `compare` are one host
+operation when the declaration is the library one. `plus` uses the
+same checked add. `pred` and `minus` saturate at zero. A redefined or
+mutant body stays the emitted recursion.
+
+Overflow calls `muro__NAT_TRAP` in C, which is `abort` unless the build
+defines it, after `__builtin_add_overflow`; panics
+with `muro Nat overflow` in Rust after `checked_add`, and calls
+`@panic("muro Nat overflow")` in Zig after `@addWithOverflow`,
+including a ReleaseFast build. There is no bignum. A Peano value of n
+is n heap nodes, so the previous representation could not hold a `Nat`
+of 2^64 or more. A checked `u64` replaces that out-of-memory failure
+with a deterministic trap, allocates nothing for the integer, and
+makes the six library operations constant time.
+
+The C session stepper stores the integer and no longer refuses a nat
+above 100000. A protocol bound such as `nat_at_most` is still checked.
+The JavaScript session image still refuses a nat above 100000. The
+assembly backend still builds a Peano chain in its arena. Elixir still
+uses an unbounded integer. Go still uses `*big.Int`.
+
+A pair field, a stream seed, an environment capture, a polymorphic
+constructor field, and a function parameter or result whose written
+type is a bare type parameter are `muro__slot` (`uint64_t`) in C. A
+`Nat` or a word is the bits. A pointer, a string, or an enum is packed
+through `uintptr_t`. A spec alias of `Nat` is `muro__nat`. Zig parameters,
+returns, data fields, `Opt`, and environment captures are the integer.
+A Zig pair slot and a stream seed stay `*const anyopaque` and hold one
+heap `u64`. Rust keeps a `Nat` inside `muro__Erased` as the integer.
+`Debug` prints that integer.
+
+A Nat NIF passes the integer in and returns it. An argument that does
+not fit in 64 bits is still a bad argument. A `Nat` overflow inside the
+run does not abort the VM: the NIF build defines `muro__NAT_TRAP` as
+`muro__nif_trap`, which `longjmp`s to the entry that holds the lock. The
+entry discards the call's block, releases the lock, and returns `badarg`,
+so the caller sees `ArgumentError`, as the previous Peano NIF did for a
+result that did not fit. Standalone C still aborts. `muro__str_len`
+counts in a checked `muro__nat` too.
+
+Migration:
+
+- `plus 18446744073709551615 1` is `18446744073709551616` in Elixir. It
+  traps in C, Rust, and Zig, and is `ArgumentError` from a NIF. Do not
+  depend on either result.
+- A NIF caller that rescued `ArgumentError` for a `Nat` that did not
+  fit still sees one. A caller that did not expect one for an overflow
+  now gets one instead of a dead VM.
+- Native `Nat` removes allocation, not recursion depth. A run other than
+  the six library operations that recurses once per unit of its
+  argument, tail calls included, can exhaust the stack on a very large
+  argument and crash the process, in a NIF as in any other C. The
+  emitter does not lower that recursion to a loop. Build such a run from
+  `pred`, `plus`, `max`, `min`, `minus`, and `compare`, which are
+  constant time, or bound the argument.
+
+### Tests
+
+- `test/muro_emit_nat_host_test.exs`: large nats (`1000000` and a value
+  near 2^63), library operations, word round-trips, and a boxed nat
+  agree with the Elixir image on C, Rust, and Zig. `suc` and `plus` of
+  2^64−1 trap (C abort, Rust panic, Zig panic under ReleaseFast)
+  instead of wrapping. A numeral above 2^64−1 is refused at emit.
+- The overflow trap in a NIF is `ArgumentError`: `suc` of 2^64−1,
+  `plus` of 2^64−1 and 1, 2^63 and 2^63, and 2^64−1 and 2^64−1. The
+  lock and the block are released, so later calls from one process and
+  from many at once still compute, and the VM stays up. 2^63 and
+  2^63−1 sum to 2^64−1.
+- A sum of 2^63 and 2^63, with neither argument at the maximum, and a
+  sum of two maxima trap in C, Rust, and Zig. Library operations at
+  2^64−1 and 2^63 are checked on all three.
+- The C session wire test carries 2^63 and 2^64−1.
+- The C session tests accept a nat past the old cap.
+- Rust tests emit a nat between 100001 and 2^64−1 and skip only a nat
+  that does not fit in `u64`.
+- `manual/emit.md` describes the representation, the trap, and why
+  this is not a bignum.
+- Version 0.26.0.
+
+## 0.25.8
+
+The Go backend emits a stream as `MuroStream[T]`. `Uncons` applies the
+step once and returns the element paired with the advanced stream.
+A jump into another session, or into the dual of one, is emitted when
+a jump to the same session is refused, and the actuals rebind the
+target's parameters. A `case` on a run of one argument converts the
+value, calls the run, and follows the constructor of the result.
+A book that declares `data` and no session, choreography, or family
+is the sealed types and their constructors. A stream whose step is a
+function as a value is refused with `go: lambda in <def>`, not
+`go: stream in <def>`. That is `examples/cshrl/std/stream.muro` and
+`examples/cshrl/envs/optimal.muro`.
+
+A book Go already emitted stays byte-identical. The wider lowering
+runs only after the previous one refuses.
+
+### Tests
+
+- Stream heads agree with `Muro.IR.Eval`, including a `Nat` past
+  `int64`.
+- A jump into another session or its dual, and a `case` on a run,
+  agree with the Elixir machines.
+- Frame, utf-8, and request runs from the muro-http books agree with
+  `Muro.IR.Eval`.
+- The live tests are not on CI. A runner without Go skips them.
+
+### Package
+
+- Version 0.25.8.
 
 ## 0.25.7
 

@@ -282,10 +282,11 @@ defmodule Muro do
 
   @doc """
   Write `<name>.lean` next to `path`: one Lean 4 file that needs Lean 4
-  core only. `data` types are `inductive`s, runs are total `def`s, and a
-  closed `evidence` equation is a `theorem … := rfl` the Lean kernel
-  checks. `opts` may set `namespace:`; absent, it is the file stem in
-  UpperCamel. A session, choreography, or keyed family is refused.
+  core only. `data` types are `inductive`s, runs are total `def`s, a
+  session or a choreography monitor is a total `step` returning `Except`,
+  and a keyed family is a dispatcher. A closed `evidence` equation is a
+  `theorem … := rfl` the Lean kernel checks. `opts` may set `namespace:`;
+  absent, it is the file stem in UpperCamel. A stream is refused.
   """
   def emit_lean(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -294,7 +295,7 @@ defmodule Muro do
     with :ok <- Emit.Lean.check_namespace(Keyword.get(opts, :namespace)),
          {:ok, book} <- checked_book(path, opts),
          {:ok, source} <-
-           Emit.Lean.render(book, path, Keyword.take(opts, [:namespace, :fuel])) do
+           Emit.Lean.render(book, path, Keyword.take(opts, [:namespace, :fuel, :root])) do
       file = Path.join(dir, stem <> ".lean")
       File.write!(file, source)
       {:ok, [file]}

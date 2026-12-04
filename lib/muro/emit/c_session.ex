@@ -6,13 +6,16 @@ defmodule Muro.Emit.C.Session do
   IR, `Muro.IR.Session.lower/3`. The host passes a state and an event. The function returns the
   next state and the action, or refuses an event the protocol does not
   allow. It does not loop the protocol and it does not speak on a socket.
+
+  A `Nat` payload is `muro__nat`, the same unsigned 64-bit integer the
+  run image uses. The stepper stores that integer. It does not build a
+  Peano chain and it does not cap the value.
   """
 
   alias Muro.Emit
   alias Muro.Emit.{C, Name}
   alias Muro.IR.Session, as: IRSession
 
-  @cap 100_000
   @err "c:session\n"
 
   @doc false
@@ -369,7 +372,6 @@ defmodule Muro.Emit.C.Session do
       ixs: %{},
       ix_ord: [],
       srcs: MapSet.new(),
-      nat_of: false,
       putu: false,
       positions: %{},
       error: nil
@@ -804,7 +806,7 @@ defmodule Muro.Emit.C.Session do
   defp param_ty(%{params: [{ty, _}]}), do: String.trim(ty)
   defp param_ty(_), do: nil
 
-  defp arg_ok?(:nat, "muro__nat *", _st), do: true
+  defp arg_ok?(:nat, param, _st), do: param == Name.gen("nat")
 
   defp arg_ok?({:dat, name, _}, param, st) when is_binary(param) do
     spell = C.data_struct(name, st.prefix)
@@ -935,25 +937,14 @@ defmodule Muro.Emit.C.Session do
 
     case Map.fetch(st.builds, key) do
       {:ok, id} ->
-        {id, flag_nat(st, ty)}
+        {id, st}
 
       :error ->
         id = length(st.build_ord)
         st = %{st | builds: Map.put(st.builds, key, id), build_ord: st.build_ord ++ [{key, ty}]}
-        {id, flag_nat(st, ty)}
+        {id, st}
     end
   end
-
-  defp flag_nat(st, ty) do
-    if has_nat?(ty), do: %{st | nat_of: true}, else: st
-  end
-
-  defp has_nat?(:nat), do: true
-  defp has_nat?({:pair, a, b}), do: has_nat?(a) or has_nat?(b)
-  defp has_nat?({:vec, e, _}), do: has_nat?(e)
-  defp has_nat?({:rec, fs}) when is_list(fs), do: Enum.any?(fs, fn {_, t} -> has_nat?(t) end)
-  defp has_nat?({:dat, _, args}), do: Enum.any?(args, &has_nat?/1)
-  defp has_nat?(_), do: false
 
   defp build_key(ty), do: ty
 
@@ -1154,7 +1145,6 @@ defmodule Muro.Emit.C.Session do
       |> expand_checks()
       |> note_srcs()
       |> expand_builds()
-      |> flag_builds()
 
     source_emit(st)
   end
@@ -1195,26 +1185,6 @@ defmodule Muro.Emit.C.Session do
         one[1] = 0;
         muro__sess_puts(buf, n, i, one);
       }
-    }
-    """
-    |> String.trim()
-  end
-
-  defp nat_of_src do
-    nat = Name.gen("nat")
-    zero = Name.gen("zero")
-    suc = Name.gen("suc")
-
-    """
-    static #{nat} *muro__sess_nat_of(uint64_t n) {
-      #{nat} *p;
-      if (n > #{@cap}ull) return 0;
-      p = #{zero}();
-      while (n > 0) {
-        p = #{suc}(p);
-        n--;
-      }
-      return p;
     }
     """
     |> String.trim()
@@ -1572,7 +1542,6 @@ defmodule Muro.Emit.C.Session do
       "#include <string.h>",
       puts_src(),
       if(st.putu, do: putu_src(), else: ""),
-      if(st.nat_of, do: nat_of_src(), else: ""),
       ix_src(st),
       src_src(st),
       check_src(st),
@@ -1641,51 +1610,6 @@ defmodule Muro.Emit.C.Session do
 
   defp add_builds(st, _ty, _seen), do: st
 
-  defp flag_builds(st) do
-    needs =
-      Enum.any?(st.build_ord, fn {_key, ty} ->
-        build_needs_nat?(ty, st, MapSet.new())
-      end)
-
-    if needs, do: %{st | nat_of: true}, else: st
-  end
-
-  defp build_needs_nat?(:nat, _st, _seen), do: true
-
-  defp build_needs_nat?({:dat, name, args} = ty, st, seen) do
-    cond do
-      MapSet.member?(seen, ty) ->
-        false
-
-      true ->
-        seen = MapSet.put(seen, ty)
-
-        case Map.get(st.decls, name) do
-          %{ctors: ctors} ->
-            Enum.any?(ctors, fn {_c, fields} ->
-              Enum.any?(fields, fn field ->
-                build_needs_nat?(inst_field(field, name, args), st, seen)
-              end)
-            end)
-
-          _ ->
-            false
-        end
-    end
-  end
-
-  defp build_needs_nat?({:pair, a, b}, st, seen) do
-    build_needs_nat?(a, st, seen) or build_needs_nat?(b, st, seen)
-  end
-
-  defp build_needs_nat?({:vec, elem, _}, st, seen), do: build_needs_nat?(elem, st, seen)
-
-  defp build_needs_nat?({:rec, fields}, st, seen) when is_list(fields) do
-    Enum.any?(fields, fn {_n, ty} -> build_needs_nat?(ty, st, seen) end)
-  end
-
-  defp build_needs_nat?(_, _, _), do: false
-
   defp drop_macro do
     """
     #ifndef muro__DROP
@@ -1735,17 +1659,10 @@ defmodule Muro.Emit.C.Session do
 
   defp free_body(:nat, id, _st) do
     nat = Name.gen("nat")
-    tag = Name.gen("field_tag")
-    suc = Name.gen("field_suc")
 
     """
-    static void muro__sess_free_#{id}(#{nat} *p) {
-      #{nat} *next;
-      while (p) {
-        next = p->#{tag} ? p->#{suc} : 0;
-        muro__DROP(p);
-        p = next;
-      }
+    static void muro__sess_free_#{id}(#{nat} p) {
+      (void)p;
     }
     """
     |> String.trim()
@@ -1847,7 +1764,7 @@ defmodule Muro.Emit.C.Session do
     end
   end
 
-  defp build_ptr(:nat, _st), do: Name.gen("nat") <> " *"
+  defp build_ptr(:nat, _st), do: Name.gen("nat") <> " "
   defp build_ptr(:unit, _st), do: Name.gen("unit") <> " *"
 
   defp build_ptr({:dat, name, _}, st) do
@@ -1862,39 +1779,65 @@ defmodule Muro.Emit.C.Session do
 
   defp build_ptr(_, _st), do: "void *"
 
-  # A polymorphic field is `void *`. An enum scalar packed in that word
-  # goes through `uintptr_t` both ways. A field whose slot is already
-  # the enum type is stored and loaded as that type, with no pack.
+  # A constructor field written as a type parameter is `muro__slot`, the
+  # same type `C.field_ctype/3` gives the constructor. The built value is
+  # the instantiated payload: an enum or a pointer is packed through
+  # `uintptr_t`, and a `Nat` is the integer, so a 32-bit host keeps all
+  # 64 bits. A field whose C type is already the payload type is stored
+  # and loaded as that type.
   defp enum_pay?({:dat, name, _}, st), do: C.enum_type?(st.book, name)
   defp enum_pay?(_, _), do: false
+
+  defp pointer_pay?(ty, st) do
+    String.ends_with?(String.trim(build_ptr(ty, st)), "*")
+  end
 
   defp pay_store(ex, ty, ctype, st) do
     want = String.trim(ctype)
 
-    if enum_pay?(ty, st) and want == "void *" do
-      "(void *)(uintptr_t)(#{ex})"
-    else
-      "(#{want})#{ex}"
+    cond do
+      want == Name.gen("slot") -> slot_pay(ex, ty, st)
+      enum_pay?(ty, st) and want == "void *" -> "(void *)(uintptr_t)(#{ex})"
+      true -> "(#{want})#{ex}"
+    end
+  end
+
+  defp slot_pay(ex, ty, st) do
+    slot = Name.gen("slot")
+
+    cond do
+      enum_pay?(ty, st) -> "(#{slot})(uintptr_t)(#{ex})"
+      pointer_pay?(ty, st) -> "#{Name.gen("slot_ptr")}(#{ex})"
+      true -> "(#{slot})(#{ex})"
     end
   end
 
   defp pay_load(ex, ty, ctype, st) do
     want = String.trim(ctype)
+    dest = String.trim(build_ptr(ty, st))
 
-    if enum_pay?(ty, st) and want == "void *" do
-      "(#{String.trim(build_ptr(ty, st))})(uintptr_t)(#{ex})"
-    else
-      ex
+    cond do
+      want == Name.gen("slot") and enum_pay?(ty, st) ->
+        "(#{dest})(uintptr_t)(#{ex})"
+
+      want == Name.gen("slot") and pointer_pay?(ty, st) ->
+        "(#{dest})#{Name.gen("slot_void")}(#{ex})"
+
+      want == Name.gen("slot") ->
+        "(#{dest})(#{ex})"
+
+      enum_pay?(ty, st) and want == "void *" ->
+        "(#{dest})(uintptr_t)(#{ex})"
+
+      true ->
+        ex
     end
   end
 
   defp build_body(:nat, _st) do
     """
-    #{Name.gen("nat")} *p;
     if (!v || v->tag != MURO_SESS_NAT || !out) return 2;
-    p = muro__sess_nat_of(v->nat);
-    if (!p) return 1;
-    *out = p;
+    *out = v->nat;
     return 0;
     """
     |> String.trim()
@@ -2020,28 +1963,12 @@ defmodule Muro.Emit.C.Session do
     |> telescope([])
     |> Enum.flat_map(fn
       {:erased, _, _} -> []
-      {_, dom, _} -> [pay_ctype(dom, st)]
+      {_, dom, _} -> [C.field_ctype(dom, st.book, st.prefix)]
     end)
   end
 
   defp telescope({:pi, q, a, _x, b}, acc), do: telescope(b, [{q, a, nil} | acc])
   defp telescope(_ty, acc), do: Enum.reverse(acc)
-
-  defp pay_ctype(:nat, _st), do: Name.gen("nat") <> " *"
-  defp pay_ctype(:unit, _st), do: Name.gen("unit") <> " *"
-  defp pay_ctype({:var, name}, st), do: ptr_or_void(name, st)
-  defp pay_ctype({:def, name}, st), do: ptr_or_void(name, st)
-  defp pay_ctype({:app, f, _a}, st), do: pay_ctype(f, st)
-  defp pay_ctype({:data, name}, st), do: ptr_or_void(name, st)
-  defp pay_ctype(_, _st), do: "void *"
-
-  defp ptr_or_void(name, st) do
-    if Enum.any?(st.book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
-      build_ptr({:dat, name, []}, st)
-    else
-      "void *"
-    end
-  end
 
   defp label_src(st) do
     [end_of_src(st), label_fn(st), done_fn(st), exp_fn(st), fill_fn()]
@@ -2203,14 +2130,12 @@ defmodule Muro.Emit.C.Session do
       muro__sess_res out;
       muro__sess_res *res = &out;
       int fail = 0;
-      int cap = 0;
       memset(res, 0, sizeof *res);
       res->status = MURO_SESS_OK;
       res->state.key = #{key};
     #{indent(binds, 2)}
     #{indent(prog_c(prog, st), 2)}
       (void)fail;
-      (void)cap;
       if (res->state.stuck || res->state.at == 0) {
         res->state.stuck = 1;
         res->state.at = 0;
@@ -2322,7 +2247,6 @@ defmodule Muro.Emit.C.Session do
     #{indent(refuse_node(node), 2)}
     } else {
       int fail = 0;
-      int cap = 0;
     #{indent(bind_slot(node.slot), 2)}
     #{indent(prog_c(node.prog, st), 2)}
     #{indent(conclude(node), 2)}
@@ -2347,7 +2271,6 @@ defmodule Muro.Emit.C.Session do
     #{indent(refuse_node(node), 4)}
       } else {
         int fail = 0;
-        int cap = 0;
     #{indent(bind_slot(node.slot), 4)}
     #{indent(prog_c(node.prog, st), 4)}
     #{indent(conclude(node), 4)}
@@ -2369,7 +2292,6 @@ defmodule Muro.Emit.C.Session do
     #{indent(refuse_node(node), 4)}
       } else {
         int fail = 0;
-        int cap = 0;
         if (arm == 0) {
     #{indent(prog_c(node.left, st), 6)}
         } else {
@@ -2401,13 +2323,7 @@ defmodule Muro.Emit.C.Session do
     step = c_str(node.step)
 
     """
-    if (cap) {
-      res->state = *saved;
-      res->status = MURO_SESS_UNEXPECTED;
-      res->step = #{step};
-      muro__sess_lit(res->expected, sizeof res->expected, "nat_at_most #{@cap}");
-      res->done = muro__sess_is_done(saved->key, saved->at, saved->stuck);
-    } else if (fail) {
+    if (fail) {
       muro__sess_exp_at(#{node.id}, saved, res->expected, sizeof res->expected);
       res->state = *saved;
       res->status = MURO_SESS_UNEXPECTED;
@@ -2612,9 +2528,7 @@ defmodule Muro.Emit.C.Session do
     {
       #{info.arg} built = 0;
       int rc = muro__sess_build_#{info.build}(value, &res->state, &built);
-      if (rc == 1) {
-        cap = 1;
-      } else if (rc != 0#{miss}) {
+      if (rc != 0#{miss}) {
         muro__sess_free_#{info.build}(built);
         fail = 1;
       } else {

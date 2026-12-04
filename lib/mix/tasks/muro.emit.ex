@@ -99,9 +99,10 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend lean` writes `<name>.lean` next to the file and prints that
   path: Lean 4 core only, `data` as `inductive` types, runs as total
-  `def`s, and each closed `evidence` equation as a `theorem … := rfl`
-  that Lean's kernel checks. `--namespace` sets the namespace. A
-  session, choreography, keyed family, or stream is refused.
+  `def`s, a session as a state machine, a choreography as a monitor, a
+  keyed family as a dispatcher, and each closed `evidence` equation as
+  a `theorem … := rfl` that Lean's kernel checks. A step returns
+  `Except`. `--namespace` sets the namespace. A stream is refused.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.

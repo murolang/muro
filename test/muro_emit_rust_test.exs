@@ -382,10 +382,8 @@ defmodule Muro.EmitRustTest do
         dir,
         """
         fn main() {
-            let two = alias_nat::muro__to_u64(&alias_nat::muro__reveal(alias_nat::two()));
-            let n = alias_nat::muro__to_u64(&alias_nat::muro__reveal(alias_nat::inc(
-                alias_nat::muro__erase(alias_nat::muro__from_u64(4)),
-            )));
+            let two = alias_nat::muro__to_u64(&alias_nat::two());
+            let n = alias_nat::muro__to_u64(&alias_nat::inc(alias_nat::muro__from_u64(4)));
             println!("{two} {n}");
         }
         """,
@@ -502,7 +500,7 @@ defmodule Muro.EmitRustTest do
         dir,
         """
         fn main() {
-            let n = alias_match::muro__to_u64(&alias_match::muro__reveal(alias_match::one()));
+            let n = alias_match::muro__to_u64(&alias_match::one());
             println!("{n}");
         }
         """,
@@ -886,13 +884,13 @@ defmodule Muro.EmitRustTest do
             let c = pairs::muro__pair(pairs::muro__from_u64(1), pairs::muro__from_u64(3));
             assert!(a != c);
             let shown = format!("{a:?} {c:?}");
-            assert_eq!(format!("{a:?}"), "muro__Pair(muro__Nat(1), muro__Nat(2))");
+            assert_eq!(format!("{a:?}"), "muro__Pair(1, 2)");
             assert!(shown.contains("muro__Pair("), "{shown}");
-            assert!(shown.contains("muro__Nat(1)"), "{shown}");
-            assert!(shown.contains("muro__Nat(2)"), "{shown}");
-            assert!(shown.contains("muro__Nat(3)"), "{shown}");
+            assert!(shown.contains("muro__Pair(1, 2)"), "{shown}");
+            assert!(shown.contains("muro__Pair(1, 3)"), "{shown}");
+            assert!(shown.contains(", 3)"), "{shown}");
             assert!(format!("{a:?}") != format!("{c:?}"));
-            assert_eq!(format!("{:?}", pairs::wrap()), "muro__Pair(muro__Nat(0), ..)");
+            assert_eq!(format!("{:?}", pairs::wrap()), "muro__Pair(0, ..)");
             let r = pairs::muro__pair_raw(pairs::muro__erase(()), pairs::muro__erase(()));
             let s = pairs::muro__pair_raw(pairs::muro__erase(()), pairs::muro__erase(()));
             assert!(r == r.clone());
@@ -908,7 +906,7 @@ defmodule Muro.EmitRustTest do
                 pairs::muro__erase(pairs::muro__from_u64(3)),
                 pairs::muro__erase_opaque(()),
             );
-            assert_eq!(format!("{mixed:?}"), "muro__Pair(muro__Nat(3), ..)");
+            assert_eq!(format!("{mixed:?}"), "muro__Pair(3, ..)");
             println!("ok");
         }
         """,
@@ -918,11 +916,12 @@ defmodule Muro.EmitRustTest do
     assert out == "ok\n"
   end
 
-  test "a closed numeral is the successor chain" do
+  test "a closed numeral is a host integer" do
     dir = tmp_dir()
     File.write!(Path.join(dir, "two.muro"), "def two : run Nat := 2\n")
     source = File.read!(emit_rust!(dir, "two"))
-    assert source =~ "muro__suc(muro__suc(muro__zero()))"
+    assert source =~ "2u64"
+    refute source =~ "muro__suc(muro__suc"
   end
 
   defp emit_rust!(dir, name) do

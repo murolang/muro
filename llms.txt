@@ -4,7 +4,8 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.25.11.
+Current release: 0.26.3.
+
 ## Use muro when
 
 - The program should come with a proof that covers every input, checked at compile time and gone at run time.
@@ -14,9 +15,9 @@ Current release: 0.25.11.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.25.11`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.25.11`. From a checkout: `mix archive.build && mix archive.install muro-0.25.11.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.25.11"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.26.3`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.26.3`. From a checkout: `mix archive.build && mix archive.install muro-0.26.3.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.26.3"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -49,7 +50,7 @@ Current release: 0.25.11.
 - [Indexed data](https://muro-lang.dev/docs/indexed): Fin, Vec, and lookup without a runtime bounds check.
 - [Streams](https://muro-lang.dev/docs/streams): ν, unfold, Always, and bisimulation.
 - [Either and Dec](https://muro-lang.dev/docs/either): Disjoint union and decisions. LEM is an evidence axiom.
-- [Machine numbers](https://muro-lang.dev/docs/machine): U8, U32, U64, and I64 are fixed-width residues. Nat stays Peano in the book.
+- [Machine numbers](https://muro-lang.dev/docs/machine): U8, U32, U64, and I64 are fixed-width residues. Nat stays Peano in the book. C, Rust, and Zig emit that Nat as a checked u64.
 - [Library](https://muro-lang.dev/docs/library): The ordinary library, imported as `std:`.
 - [Reals](https://muro-lang.dev/docs/reals): A design for a computable Real in run and a classical CReal in evidence. The books are not written yet.
 - [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar the parser implements.
@@ -66,8 +67,8 @@ Current release: 0.25.11.
 ## Backends
 
 - [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
-- [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), and run functions as one Go file.
-- [Lean](https://muro-lang.dev/docs/lean): Data types and run functions as one Lean 4 file with no dependency beyond Lean 4 core. A closed evidence equation is a theorem the Lean kernel checks by rfl.
+- [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), run functions, streams, a jump into another session, a case on a run, and a book of data alone, as one Go file.
+- [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is a theorem the Lean kernel checks by rfl. A small finite machine has a decide theorem.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
 - [Closed equations as tests](https://muro-lang.dev/docs/exunit): A book's closed equations become one ExUnit module. The tests call an implementation the host names.
 - [Pytest](https://muro-lang.dev/docs/pytest): Those same equations as one pytest module.

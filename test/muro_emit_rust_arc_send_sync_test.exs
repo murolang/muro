@@ -144,7 +144,7 @@ defmodule Muro.EmitRustArcSendSyncTest do
 
       let big = muro__from_u64(1_000_000);
       let big2 = big.clone();
-      thread::spawn(move || drop(big2)).join().unwrap();
+      assert_eq!(thread::spawn(move || muro__to_u64(&big2)).join().unwrap(), 1_000_000);
       assert_eq!(thread::spawn(move || muro__to_u64(&big)).join().unwrap(), 1_000_000);
 
       let st = ticks();

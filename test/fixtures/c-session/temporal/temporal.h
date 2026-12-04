@@ -7,8 +7,8 @@
 #endif
 #ifndef MURO__PRELUDE
 #define MURO__PRELUDE
-typedef struct muro__nat muro__nat;
-struct muro__nat { uint8_t muro__field_tag; muro__nat *muro__field_suc; }; /* 0 = zero, 1 = suc */
+typedef uint64_t muro__nat;
+typedef uint64_t muro__slot;
 typedef struct muro__unit muro__unit;
 struct muro__unit { uint8_t muro__field_tag; };
 #endif
