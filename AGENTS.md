@@ -60,7 +60,7 @@ mix muro.emit path.muro --backend fsm           # one state machine per session,
 mix muro.emit path.muro --backend family-json   # the hold graph as JSON; a written doc is "doc" on the rule
 mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
-mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, and the run functions; --package sets the clause
+mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run; --package sets the clause
 mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted
 mix muro.emit path.muro --backend exunit --imports  # also that book's direct imports
@@ -99,7 +99,7 @@ mix muro.emit path.muro --fuel 5000000
 mix muro.emit path.muro --backend zig       # <name>.zig
 mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat or the zero-heap protocol fragment
 mix muro.emit path.muro --backend js        # <name>.mjs, <name>.d.ts, and <name>.d.mts; node runs the module. A cross is create(host)
-mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dispatchers, and run functions
+mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run
 mix muro.emit path.muro --backend fsm       # one state machine per session, one dispatcher per keyed family, including `snapshot/1` and `waiting_on/2`, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout
 mix muro.emit path.muro --backend family-json # the hold graph as JSON; a written doc is "doc" on the rule
 mix muro.emit path.muro --backend family-json --no-judge # no family graph searched; each formula is "not judged"
