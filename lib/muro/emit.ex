@@ -730,12 +730,24 @@ defmodule Muro.Emit do
   defp byte_size_of(s), do: "byte_size(#{s})"
   defp bytes_eq(a, b), do: "(#{a}) == (#{b})"
 
+  # Inside `emit_module/2` a bytes primitive is a call to a module
+  # helper (`bytes_source/1`): one-byte searches scan the head of the
+  # binary by pattern matching, and slices are `binary_part/3`. Outside
+  # it the primitive stays the closure applied in place.
   defp bytes_sub(s, off, len) do
-    "(fn s, off, len -> n = byte_size(s); if off < 0 or len < 0 or off > n or len > n - off, do: <<>>, else: :binary.part(s, off, len) end).(#{s}, #{off}, #{len})"
+    if note_bytes(:bsub) do
+      "muro_bsub(#{s}, #{off}, #{len})"
+    else
+      "(fn s, off, len -> n = byte_size(s); if off < 0 or len < 0 or off > n or len > n - off, do: <<>>, else: :binary.part(s, off, len) end).(#{s}, #{off}, #{len})"
+    end
   end
 
   defp bytes_get(s, i) do
-    "(fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).(#{s}, #{i})"
+    if note_bytes(:bget) do
+      "muro_bget(#{s}, #{i})"
+    else
+      "(fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).(#{s}, #{i})"
+    end
   end
 
   defp bytes_uncons(s) do
@@ -743,11 +755,19 @@ defmodule Muro.Emit do
   end
 
   defp bytes_until(s, b) do
-    "(fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> s; {pos, _} -> :binary.part(s, 0, pos) end end).(#{s}, #{b})"
+    if note_bytes(:btil) do
+      "muro_btil(#{s}, #{b})"
+    else
+      "(fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> s; {pos, _} -> :binary.part(s, 0, pos) end end).(#{s}, #{b})"
+    end
   end
 
   defp bytes_after(s, b) do
-    "(fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> <<>>; {pos, 1} -> :binary.part(s, pos + 1, byte_size(s) - pos - 1) end end).(#{s}, #{b})"
+    if note_bytes(:baft) do
+      "muro_baft(#{s}, #{b})"
+    else
+      "(fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> <<>>; {pos, 1} -> :binary.part(s, pos + 1, byte_size(s) - pos - 1) end end).(#{s}, #{b})"
+    end
   end
 
   defp bytes_fold(f, z, s) do
@@ -2003,7 +2023,14 @@ defmodule Muro.Emit do
   # collected while the runs are emitted and written after them.
 
   defp reset_extras do
-    Process.put({Muro.Emit, :extras}, %{u64: false, folds: [], pats: %{}, n: 0})
+    Process.put({Muro.Emit, :extras}, %{
+      u64: false,
+      bytes: MapSet.new(),
+      folds: [],
+      pats: %{},
+      n: 0
+    })
+
     Process.delete({Muro.Emit, :def_range})
   end
 
@@ -2023,6 +2050,19 @@ defmodule Muro.Emit do
 
       ex ->
         Process.put({Muro.Emit, :extras}, %{ex | u64: true})
+        true
+    end
+  end
+
+  # True when a module registry is open, so the bytes helper `kind` will
+  # be written.
+  defp note_bytes(kind) do
+    case Process.get({Muro.Emit, :extras}) do
+      nil ->
+        false
+
+      ex ->
+        Process.put({Muro.Emit, :extras}, %{ex | bytes: MapSet.put(ex.bytes, kind)})
         true
     end
   end
@@ -2054,7 +2094,7 @@ defmodule Muro.Emit do
       nil ->
         ""
 
-      %{u64: u64, folds: folds, pats: pats} ->
+      %{u64: u64, bytes: bytes, folds: folds, pats: pats} ->
         u64_src =
           if u64 do
             [
@@ -2092,10 +2132,88 @@ defmodule Muro.Emit do
             """
           end)
 
-        (u64_src ++ Enum.reverse(folds) ++ pat_src)
+        (u64_src ++ bytes_source(bytes) ++ Enum.reverse(folds) ++ pat_src)
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.join("\n\n")
     end
+  end
+
+  # The bytes helpers the runs called, in a fixed order. They keep the
+  # closures' results: a one-byte search matches `b` modulo 256, as
+  # `<<b>>` does. The first 16 bytes are scanned by pattern matching,
+  # which beats a `:binary.match/2` call for a near hit; a longer search
+  # goes on with `:binary.match/2` from there.
+  defp bytes_source(bytes) do
+    pos =
+      if MapSet.member?(bytes, :btil) or MapSet.member?(bytes, :baft) do
+        [
+          """
+          defp muro_bpos(<<muro__c, muro__r::binary>>, muro__b, muro__i) when muro__i < 16 do
+            if muro__c == muro__b,
+              do: muro__i,
+              else: muro_bpos(muro__r, muro__b, muro__i + 1)
+          end
+
+          defp muro_bpos(<<>>, _muro__b, _muro__i), do: :nomatch
+
+          defp muro_bpos(muro__r, muro__b, muro__i) do
+            case :binary.match(muro__r, <<muro__b>>) do
+              :nomatch -> :nomatch
+              {muro__p, _} -> muro__i + muro__p
+            end
+          end
+          """
+        ]
+      else
+        []
+      end
+
+    helpers =
+      [
+        btil: """
+        @compile {:inline, muro_btil: 2}
+        defp muro_btil(muro__s, muro__b) do
+          case muro_bpos(muro__s, Bitwise.band(muro__b, 255), 0) do
+            :nomatch -> muro__s
+            muro__p -> binary_part(muro__s, 0, muro__p)
+          end
+        end
+        """,
+        baft: """
+        @compile {:inline, muro_baft: 2}
+        defp muro_baft(muro__s, muro__b) do
+          case muro_bpos(muro__s, Bitwise.band(muro__b, 255), 0) do
+            :nomatch -> <<>>
+            muro__p -> binary_part(muro__s, muro__p + 1, byte_size(muro__s) - muro__p - 1)
+          end
+        end
+        """,
+        bsub: """
+        @compile {:inline, muro_bsub: 3}
+        defp muro_bsub(muro__s, muro__o, muro__l) do
+          muro__n = byte_size(muro__s)
+
+          if muro__o < 0 or muro__l < 0 or muro__o > muro__n or muro__l > muro__n - muro__o,
+            do: <<>>,
+            else: binary_part(muro__s, muro__o, muro__l)
+        end
+        """,
+        bget: """
+        @compile {:inline, muro_bget: 2}
+        defp muro_bget(muro__s, muro__i) do
+          if muro__i >= 0 and muro__i < byte_size(muro__s) do
+            <<muro__x>> = binary_part(muro__s, muro__i, 1)
+            {:some, muro__x}
+          else
+            :none
+          end
+        end
+        """
+      ]
+      |> Enum.filter(fn {k, _} -> MapSet.member?(bytes, k) end)
+      |> Enum.map(&elem(&1, 1))
+
+    pos ++ helpers
   end
 
   # ---- byte folds -------------------------------------------------------
