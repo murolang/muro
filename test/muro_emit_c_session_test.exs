@@ -185,9 +185,14 @@ defmodule Muro.EmitCSessionTest do
     state = mod.init()
     {bin, _dir} = compile_path!(path)
 
-    # The stepper stores the integer. 100_001 and a value near 2^63 both
-    # advance, the same as the Elixir machine.
-    for n <- [100_001, 9_223_372_036_854_775_807] do
+    # The stepper stores the integer. 100_001, a value near 2^63, 2^63
+    # itself, and 2^64 - 1 all advance, the same as the Elixir machine.
+    for n <- [
+          100_001,
+          9_223_372_036_854_775_807,
+          9_223_372_036_854_775_808,
+          18_446_744_073_709_551_615
+        ] do
       wire = {:wire, :data, "box", [{:wire, :nat, n}]}
       assert {:ok, done} = mod.recv(state, {:box, n})
       assert mod.done?(done)

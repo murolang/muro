@@ -86,9 +86,9 @@ defmodule Muro.Emit.NatPrim do
 
   @doc """
   The emit-time refusal for a numeral above `u64_max/0`. C, Rust, and
-  Zig share this text.
+  Zig share this text, so it names no backend.
   """
-  def numeral_error, do: "c:nat: numeral does not fit in u64"
+  def numeral_error, do: "nat: numeral does not fit in u64"
 
   @doc """
   `{:ok, op}` when `decl` is a library `Nat` run the C, Rust, and Zig

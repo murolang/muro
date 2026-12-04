@@ -4,8 +4,9 @@ defmodule Muro.Emit.C do
   Run bodies are the image from `Muro.IR`.
 
   `Nat` is `muro__nat`, a `uint64_t`. `zero` is 0 and `suc` adds one,
-  aborting when the value is already 2^64−1. A numeral that does not
-  fit is refused (`c:nat`). `match` on `Nat` tests zero and otherwise
+  trapping when the value is already 2^64−1. The trap is `muro__NAT_TRAP`,
+  `abort` unless the build defines it (the NIF build does). A numeral that
+  does not fit is refused. `match` on `Nat` tests zero and otherwise
   binds the predecessor. A data type whose constructors all have no
   live fields is an enum of those tags, passed by value, and `match` is
   a `switch` on the tag. User data with a fieldful constructor is a tag
@@ -806,7 +807,7 @@ defmodule Muro.Emit.C do
 
     """
       #{g("nat")} #{r};
-      if (__builtin_add_overflow(#{x}, #{y}, &#{r})) abort();
+      if (__builtin_add_overflow(#{x}, #{y}, &#{r})) #{g("NAT_TRAP")}();
       return #{r};
     """
     |> String.trim_trailing()
@@ -3425,13 +3426,18 @@ defmodule Muro.Emit.C do
     suc = g("suc")
     ptr = g("slot_ptr")
     void = g("slot_void")
+    trap = g("NAT_TRAP")
 
     """
+    #ifndef #{trap}
+    #define #{trap}() abort()
+    #endif
+
     __attribute__((unused)) static #{nat} #{zero}(void) { return 0; }
 
     __attribute__((unused)) static #{nat} #{suc}(#{nat} #{n}) {
       #{nat} #{r};
-      if (__builtin_add_overflow(#{n}, (#{nat})1, &#{r})) abort();
+      if (__builtin_add_overflow(#{n}, (#{nat})1, &#{r})) #{trap}();
       return #{r};
     }
 
@@ -3562,7 +3568,7 @@ defmodule Muro.Emit.C do
        UTF-8. A string muro emits always is. A malformed host string may be miscounted. */
     __attribute__((unused)) static #{nat} #{len}(#{ty} s) {
       size_t i = 0;
-      size_t k = 0;
+      #{nat} k = 0;
       size_t w;
       uint8_t c;
       while (i < s.n) {
@@ -3573,9 +3579,10 @@ defmodule Muro.Emit.C do
         else if ((c & 0xF8) == 0xF0) w = 4;
         if (w > s.n - i) w = s.n - i;
         i += w;
+        if (k == UINT64_MAX) #{g("NAT_TRAP")}();
         k++;
       }
-      return (#{nat})k;
+      return k;
     }
 
     __attribute__((unused)) static #{ty} *#{box}(#{ty} s) {

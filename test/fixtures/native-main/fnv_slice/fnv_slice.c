@@ -51,11 +51,15 @@ __attribute__((unused)) static muro__slice muro__slice_after(muro__slice s, uint
   i = (size_t)(q - s.p);
   return (muro__slice){s.p + i + 1, s.n - i - 1};
 }
+#ifndef muro__NAT_TRAP
+#define muro__NAT_TRAP() abort()
+#endif
+
 __attribute__((unused)) static muro__nat muro__zero(void) { return 0; }
 
 __attribute__((unused)) static muro__nat muro__suc(muro__nat muro__n) {
   muro__nat muro__p;
-  if (__builtin_add_overflow(muro__n, (muro__nat)1, &muro__p)) abort();
+  if (__builtin_add_overflow(muro__n, (muro__nat)1, &muro__p)) muro__NAT_TRAP();
   return muro__p;
 }
 

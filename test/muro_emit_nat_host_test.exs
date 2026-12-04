@@ -1,6 +1,8 @@
 defmodule Muro.EmitNatHostTest do
   use ExUnit.Case, async: false
 
+  import Bitwise
+
   # Closed runs. The same integers are what Elixir returns and what the
   # C, Rust, and Zig images print. `pairv` is pred(1000000) + (2^63 - 1).
   @closed %{
@@ -23,6 +25,13 @@ defmodule Muro.EmitNatHostTest do
     "tou" => 1_000_000,
     "wrapped" => 1_000_000,
     "pairv" => 9_223_372_036_855_775_806,
+    "twop63" => 9_223_372_036_854_775_808,
+    "maxsum" => 18_446_744_073_709_551_615,
+    "predtop" => 18_446_744_073_709_551_614,
+    "minustop" => 18_446_744_073_709_551_614,
+    "maxtop" => 18_446_744_073_709_551_615,
+    "mintop" => 5,
+    "cmptop" => 2,
     "boxed" => 1_000_001,
     "six" => 6
   }
@@ -71,6 +80,15 @@ defmodule Muro.EmitNatHostTest do
         | 0 => 0
         | suc k => suc (suc (dbl k))
   def six : run Nat := dbl 3
+  def addn : run Π (a : Nat) → Π (b : Nat) → Nat :=
+    λ (a : Nat) → λ (b : Nat) → plus a b
+  def twop63 : run Nat := addn 4611686018427387904 4611686018427387904
+  def maxsum : run Nat := addn 9223372036854775807 9223372036854775808
+  def predtop : run Nat := pred top
+  def minustop : run Nat := minus top 1
+  def maxtop : run Nat := max top 5
+  def mintop : run Nat := min top 5
+  def cmptop : run Nat := ctag top near
   def boom : run Π (w : U64) → Nat :=
     λ (w : U64) → suc (toNat w)
   def bump : run Π (n : Nat) → Nat :=
@@ -81,6 +99,7 @@ defmodule Muro.EmitNatHostTest do
 
   @top 18_446_744_073_709_551_615
 
+  @tag timeout: 300_000
   test "C, Rust, and Zig agree with Elixir on large nats, and overflow traps" do
     dir = tmp_dir()
     path = Path.join(dir, "nat.muro")
@@ -91,17 +110,34 @@ defmodule Muro.EmitNatHostTest do
     assert elixir.back == @top
     assert elixir.boom == @top + 1
     assert elixir.bump == @top + 1
+    assert elixir.halves == @top + 1
+    assert elixir.maxes == 2 * @top
 
     c_ok!(dir, path)
     rust_ok!(dir)
     zig_ok!(dir)
 
-    assert c_trap!(dir, "boom") != 0
-    assert c_trap!(dir, "bump") != 0
-    assert rust_trap!(dir, "boom") =~ "muro Nat overflow"
-    assert rust_trap!(dir, "bump") =~ "muro Nat overflow"
-    assert zig_trap!(dir, "boom") =~ "muro Nat overflow"
-    assert zig_trap!(dir, "bump") =~ "muro Nat overflow"
+    # `halves` is 2^63 + 2^63 and `maxes` is (2^64 - 1) + (2^64 - 1): a
+    # sum that overflows with neither argument at the maximum, and one
+    # that overflows with both.
+    c = c_probe!(dir)
+    rs = rust_probe!(dir)
+    zg = zig_probe!(dir)
+
+    for mode <- ["boom", "bump", "halves", "maxes"] do
+      {_out, status} = c.(mode)
+      assert status != 0, mode
+      {out, status} = rs.(mode)
+      assert status != 0 and out =~ "muro Nat overflow", mode
+      {out, status} = zg.(mode)
+      assert status != 0 and out =~ "muro Nat overflow", mode
+    end
+
+    # One below the overflow is a sum, not a trap.
+    for mode <- ["below", "split"], probe <- [c, rs, zg] do
+      assert {out, 0} = probe.(mode)
+      assert String.trim(out) == Integer.to_string(@top), mode
+    end
   end
 
   test "a numeral above 2^64 - 1 is refused by C, Rust, and Zig" do
@@ -142,7 +178,9 @@ defmodule Muro.EmitNatHostTest do
       closed: closed,
       back: call.(:back, [@top]),
       boom: call.(:boom, [@top]),
-      bump: call.(:bump, [@top])
+      bump: call.(:bump, [@top]),
+      halves: call.(:addn, [1 <<< 63, 1 <<< 63]),
+      maxes: call.(:addn, [@top, @top])
     }
   end
 
@@ -187,21 +225,94 @@ defmodule Muro.EmitNatHostTest do
     File.read!(c)
   end
 
-  defp c_trap!(dir, mode) do
-    File.write!(Path.join(dir, "trap.c"), """
+  # One binary per backend runs a mode named on its command line: four
+  # overflows, and two sums that stop one short of overflow.
+  defp c_probe!(dir) do
+    File.write!(Path.join(dir, "probe.c"), """
     #include "nat.h"
+    #include <inttypes.h>
     #include <stdint.h>
+    #include <stdio.h>
     #include <string.h>
-    int main(void) {
-      if (strcmp("#{mode}", "bump") == 0) (void)bump(UINT64_MAX);
-      else (void)boom(UINT64_MAX);
+    int main(int argc, char **argv) {
+      const char *m = argc > 1 ? argv[1] : "";
+      uint64_t half = UINT64_C(1) << 63;
+      if (strcmp(m, "bump") == 0) (void)bump(UINT64_MAX);
+      else if (strcmp(m, "boom") == 0) (void)boom(UINT64_MAX);
+      else if (strcmp(m, "halves") == 0) (void)addn(half, half);
+      else if (strcmp(m, "maxes") == 0) (void)addn(UINT64_MAX, UINT64_MAX);
+      else if (strcmp(m, "below") == 0) printf("%" PRIu64 "\\n", (uint64_t)addn(UINT64_MAX - 1, 1));
+      else if (strcmp(m, "split") == 0) printf("%" PRIu64 "\\n", (uint64_t)addn(half, half - 1));
       return 0;
     }
     """)
 
-    cc!(dir, ["-O2", "nat.c", "trap.c", "-o", "trap_bin"])
-    {_out, status} = System.cmd(Path.join(dir, "trap_bin"), [], stderr_to_stdout: true)
-    status
+    cc!(dir, ["-O2", "nat.c", "probe.c", "-o", "probe_c"])
+    fn mode -> System.cmd(Path.join(dir, "probe_c"), [mode], stderr_to_stdout: true) end
+  end
+
+  defp rust_probe!(dir) do
+    File.write!(Path.join(dir, "probe.rs"), """
+    #[path = "nat.rs"]
+    mod nat;
+
+    fn main() {
+        let mode = std::env::args().nth(1).unwrap_or_default();
+        let half: u64 = 1 << 63;
+        match mode.as_str() {
+            "bump" => { let _ = nat::bump(u64::MAX); }
+            "boom" => { let _ = nat::boom(u64::MAX); }
+            "halves" => { let _ = nat::addn(half, half); }
+            "maxes" => { let _ = nat::addn(u64::MAX, u64::MAX); }
+            "below" => println!("{}", nat::addn(u64::MAX - 1, 1)),
+            "split" => println!("{}", nat::addn(half, half - 1)),
+            _ => {}
+        }
+    }
+    """)
+
+    rustc!(dir, ["-O", "--edition", "2021", "-D", "warnings", "probe.rs", "-o", "probe_rs"])
+    fn mode -> System.cmd(Path.join(dir, "probe_rs"), [mode], stderr_to_stdout: true) end
+  end
+
+  defp zig_probe!(dir) do
+    File.write!(Path.join(dir, "probe.zig"), """
+    const std = @import("std");
+    const m = @import("nat.zig");
+
+    pub fn main() !void {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var args = std.process.args();
+        _ = args.next();
+        const mode = args.next() orelse "";
+        const max = std.math.maxInt(u64);
+        const half: u64 = @as(u64, 1) << 63;
+        if (std.mem.eql(u8, mode, "bump")) {
+            _ = try m.bump(a, max);
+        } else if (std.mem.eql(u8, mode, "boom")) {
+            _ = try m.boom(a, max);
+        } else if (std.mem.eql(u8, mode, "halves")) {
+            _ = try m.addn(a, half, half);
+        } else if (std.mem.eql(u8, mode, "maxes")) {
+            _ = try m.addn(a, max, max);
+        } else if (std.mem.eql(u8, mode, "below")) {
+            std.debug.print("{d}\\n", .{try m.addn(a, max - 1, 1)});
+        } else if (std.mem.eql(u8, mode, "split")) {
+            std.debug.print("{d}\\n", .{try m.addn(a, half, half - 1)});
+        }
+    }
+    """)
+
+    {compiled, status} =
+      System.cmd(zig!(), ["build-exe", "-O", "ReleaseFast", "probe.zig", "-femit-bin=probe_zig"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, compiled
+    fn mode -> System.cmd(Path.join(dir, "probe_zig"), [mode], stderr_to_stdout: true) end
   end
 
   defp rust_ok!(dir) do
@@ -236,22 +347,6 @@ defmodule Muro.EmitNatHostTest do
     assert status == 0, out
     assert out == "OK\n"
     File.read!(rs)
-  end
-
-  defp rust_trap!(dir, mode) do
-    File.write!(Path.join(dir, "trap.rs"), """
-    #[path = "nat.rs"]
-    mod nat;
-
-    fn main() {
-        let _ = nat::#{mode}(u64::MAX);
-    }
-    """)
-
-    rustc!(dir, ["-O", "--edition", "2021", "-D", "warnings", "trap.rs", "-o", "trap_rs"])
-    {out, status} = System.cmd(Path.join(dir, "trap_rs"), [], stderr_to_stdout: true)
-    assert status != 0
-    out
   end
 
   defp zig_ok!(dir) do
@@ -292,31 +387,6 @@ defmodule Muro.EmitNatHostTest do
     assert status == 0, out
     assert out =~ "All 1 tests passed."
     File.read!(zg)
-  end
-
-  defp zig_trap!(dir, mode) do
-    File.write!(Path.join(dir, "boom.zig"), """
-    const std = @import("std");
-    const m = @import("nat.zig");
-
-    pub fn main() !void {
-        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
-        _ = try m.#{mode}(a, std.math.maxInt(u64));
-    }
-    """)
-
-    {compiled, status} =
-      System.cmd(zig!(), ["build-exe", "-O", "ReleaseFast", "boom.zig", "-femit-bin=boom_bin"],
-        cd: dir,
-        stderr_to_stdout: true
-      )
-
-    assert status == 0, compiled
-    {out, status} = System.cmd(Path.join(dir, "boom_bin"), [], stderr_to_stdout: true)
-    assert status != 0
-    out
   end
 
   defp cc!(dir, args) do

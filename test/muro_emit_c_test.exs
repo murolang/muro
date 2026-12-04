@@ -79,6 +79,74 @@ defmodule Muro.EmitCTest do
     assert_raise ArgumentError, fn -> plus.(:no, 1) end
   end
 
+  test "a Nat overflow in a NIF is badarg, and the VM and the NIF stay usable" do
+    dir = tmp_dir()
+    path = Path.join(dir, "natov.muro")
+
+    File.write!(path, """
+    def bump : run Π (n : Nat) → Nat := λ (n : Nat) → suc n
+    def add : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → plus a b
+    """)
+
+    capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "c"]) end)
+    assert File.exists?(Path.join(dir, "priv/natov.so"))
+    nif = File.read!(Path.join(dir, "natov_nif.c"))
+    assert nif =~ "longjmp("
+    assert File.read!(Path.join(dir, "natov.mk")) =~ "-Dmuro__NAT_TRAP=muro__nif_trap"
+
+    on_exit(fn ->
+      :code.purge(Natov)
+      :code.delete(Natov)
+    end)
+
+    Code.compile_file(Path.join(dir, "natov.ex"))
+    bump = fn n -> apply(:"Elixir.Natov", :bump, [n]) end
+    add = fn a, b -> apply(:"Elixir.Natov", :add, [a, b]) end
+
+    max = 18_446_744_073_709_551_615
+    half = 9_223_372_036_854_775_808
+
+    # Each overflow is the same error as an argument that is not a Nat.
+    assert_raise ArgumentError, fn -> bump.(max) end
+    assert bump.(0) == 1
+    assert bump.(max - 1) == max
+
+    assert_raise ArgumentError, fn -> add.(max, 1) end
+    assert_raise ArgumentError, fn -> add.(1, max) end
+    assert_raise ArgumentError, fn -> add.(max, max) end
+    assert_raise ArgumentError, fn -> add.(half, half) end
+    assert_raise ArgumentError, fn -> add.(half - 1, half + 1) end
+    assert add.(half, half - 1) == max
+    assert add.(max, 0) == max
+    assert add.(half - 1, half - 1) == max - 1
+    assert_raise ArgumentError, fn -> add.(max + 1, 0) end
+
+    # The trap released the lock and the arena: calls after it, from this
+    # process and from many at once, still compute.
+    results =
+      1..64
+      |> Task.async_stream(
+        fn i ->
+          if rem(i, 2) == 0 do
+            try do
+              add.(max, i)
+            rescue
+              ArgumentError -> :badarg
+            end
+          else
+            add.(i, i)
+          end
+        end,
+        max_concurrency: 8
+      )
+      |> Enum.map(fn {:ok, v} -> v end)
+
+    assert results == for(i <- 1..64, do: if(rem(i, 2) == 0, do: :badarg, else: i + i))
+    assert add.(2, 3) == 5
+    assert is_pid(Process.whereis(:init)) and Process.alive?(Process.whereis(:init))
+  end
+
   test "a NIF exports the source name and calls the C symbol" do
     dir = tmp_dir()
 
