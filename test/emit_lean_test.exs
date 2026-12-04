@@ -105,25 +105,24 @@ defmodule Muro.EmitLeanTest do
     assert Lean.Name.ident("x'") == "x'"
   end
 
-  test "a session and a stream are refused by name" do
-    {:ok, book} = Muro.Load.file("examples/keyed-release.muro")
-    assert {:error, "lean: session" <> _} = Lean.render(book, "examples/keyed-release.muro")
+  test "a stream and an opaque run are refused by name" do
     {:ok, book} = Muro.Load.file("examples/zeros.muro")
     assert {:error, "lean: stream in zeros"} = Lean.render(book, "examples/zeros.muro")
-  end
-
-  test "a polymorphic run, a choreography, and a temporal declaration are refused" do
     {:ok, book} = Muro.Load.file("examples/maybe.muro")
     assert {:error, "lean: opaque in fromMaybe"} = Lean.render(book, "examples/maybe.muro")
+  end
 
-    {:ok, book} = Muro.Load.file("examples/release-rollout.muro")
-
-    assert {:error, "lean: session plan" <> _} =
-             Lean.render(book, "examples/release-rollout.muro")
-
+  test "a temporal declaration or a family with nothing to drive is refused" do
     {:ok, book} = Muro.Load.file("examples/tree.muro")
-    book = book ++ [%{kind: :temporal, name: "always-ok"}]
-    assert {:error, "lean: session always-ok" <> _} = Lean.render(book, "examples/tree.muro")
+    temporal = book ++ [%{kind: :temporal, name: "always-ok"}]
+
+    assert {:error, "lean: temporal always-ok is not emitted"} =
+             Lean.render(temporal, "examples/tree.muro")
+
+    family = book ++ [%{kind: :family, name: "box"}]
+
+    assert {:error, "lean: family box is not emitted"} =
+             Lean.render(family, "examples/tree.muro")
   end
 
   test "the CLI writes <stem>.lean and refuses --namespace elsewhere" do
