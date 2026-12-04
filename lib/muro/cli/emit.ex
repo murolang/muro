@@ -21,6 +21,7 @@ defmodule Muro.CLI.Emit do
           "zig     <stem>.zig beside the book",
           "js      <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book",
           "go      <stem>.go beside the book",
+          "lean    <stem>.lean beside the book, Lean 4 core only",
           "asm     <stem>.s, Thumb for Cortex-M0",
           "otp     <stem>_otp.ex, a GenServer per process",
           "fsm     one state machine per session, plus a family dispatcher",
@@ -95,6 +96,14 @@ defmodule Muro.CLI.Emit do
           "With --backend family-json or --backend mermaid, check the book without searching any family graph. A temporal formula over a family is walked and not decided, and a for every key step's obligation is not searched. family-json writes each temporals entry with result \"not judged\" and null states and transitions, and every other field as it would. mermaid prints the same text. Run muro check for the verdicts. Other backends refuse the flag."
       },
       %{
+        name: :namespace,
+        type: :string,
+        value: "NAME",
+        default: "the book stem",
+        doc:
+          "With --backend lean, the Lean namespace that holds every definition. NAME is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, it is the book stem in UpperCamel: keyed-release.muro is KeyedRelease."
+      },
+      %{
         name: :package,
         type: :string,
         value: "NAME",
@@ -109,14 +118,14 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, and each closed evidence equation as a theorem proved by rfl, which Lean's kernel checks. lean refuses a session, a choreography, a keyed family, and a stream. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
-          "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N]",
-          "    [--runtime-module PATH] [--emit-runtime] [--no-judge]"
+          "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME]",
+          "    [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -138,6 +147,7 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend zig", "Write book.zig beside the book."},
             {"muro emit book.muro --backend js", "Write book.mjs, book.d.ts, and book.d.mts."},
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
+            {"muro emit book.muro --backend lean", "Write book.lean beside the book."},
             {"muro emit book.muro --backend c", "Write book.h and book.c. No NIF."},
             {"muro emit book.muro --backend exunit", "Print an ExUnit module."},
             {"muro emit book.muro --backend pytest", "Print a pytest module."},
@@ -184,6 +194,7 @@ defmodule Muro.CLI.Emit do
         prefix = Keyword.get(parsed, :prefix)
         impl = Keyword.get(parsed, :impl)
         package = Keyword.get(parsed, :package)
+        namespace = Keyword.get(parsed, :namespace)
         runtime = Keyword.get(parsed, :runtime_module)
         emit_runtime? = Keyword.get(parsed, :emit_runtime, false)
         fuel = Keyword.get(parsed, :fuel)
@@ -206,9 +217,13 @@ defmodule Muro.CLI.Emit do
           runtime != nil and not Muro.Emit.Rust.runtime_path?(runtime) ->
             {:raise, "", Muro.Emit.Rust.runtime_path_msg(runtime)}
 
+          namespace not in [nil, ""] and backend != "lean" ->
+            {:raise, "", "--namespace is only valid with --backend lean"}
+
           true ->
             fo =
               if(fuel, do: [fuel: fuel], else: []) ++
+                if(namespace not in [nil, ""], do: [namespace: namespace], else: []) ++
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: [])
 
@@ -257,6 +272,9 @@ defmodule Muro.CLI.Emit do
 
       backend == "go" and is_nil(node) ->
         emit_go(path, package, fo)
+
+      backend == "lean" and is_nil(node) ->
+        files(Muro.emit_lean(path, fo))
 
       true ->
         dispatch(path, backend, node, nif, fo)
