@@ -165,8 +165,8 @@ defmodule Muro.Emit.Lean.Pure do
   end
 
   # One set is seeded with Lean core names, the runtime helpers, and
-  # every unqualified identifier the emitted runtime and theorem text
-  # relies on (`rfl`, `min`, `linter`), then types, then constructor
+  # every unqualified identifier the emitted image relies on (`rfl`,
+  # `min`, `linter`, `not`), then types, then constructor
   # short names as Lean sees them in the namespace, then runs. A second
   # inductive may reuse a constructor short name (`Tree.leaf` and
   # `Bush.leaf`); those names are still reserved so a run cannot take

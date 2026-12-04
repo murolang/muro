@@ -1,3 +1,63 @@
+defmodule Muro.Emit.Lean.Idents.Source do
+  @moduledoc false
+
+  # Lean text the emitter writes: `.lean` sources in this directory, and
+  # Lean string literals in the sibling `.ex` files (moduledocs skipped).
+  # Session, choreography, and family wrappers are included when present.
+
+  @leanish ~r/(:=|theorem|inductive|structure|namespace|set_option|deriving|example|by rfl|if not|\bdef |\bmatch |\bfun )/
+
+  def read(path) do
+    cond do
+      String.ends_with?(path, ".lean") -> File.read!(path)
+      String.ends_with?(path, ".ex") -> from_ex(File.read!(path))
+      true -> ""
+    end
+  end
+
+  defp from_ex(src) do
+    case Code.string_to_quoted(src, existing: :keep, columns: false) do
+      {:ok, ast} ->
+        ast =
+          Macro.prewalk(ast, fn
+            {:@, _, [{name, _, _}]} when name in [:moduledoc, :doc, :typedoc] ->
+              :ok
+
+            other ->
+              other
+          end)
+
+        {_, acc} = Macro.prewalk(ast, [], &take/2)
+        acc |> Enum.reverse() |> Enum.join("\n")
+
+      {:error, _} ->
+        ""
+    end
+  end
+
+  # Replace the node so child fragments are not collected again.
+  # A leftover `fun (` without its `=>` would swallow later patterns.
+  defp take({:<<>>, _, parts}, acc) do
+    text = flatten(parts)
+    if leanish?(text), do: {:ok, [text | acc]}, else: {:ok, acc}
+  end
+
+  defp take(bin, acc) when is_binary(bin) do
+    if leanish?(bin), do: {bin, [bin | acc]}, else: {bin, acc}
+  end
+
+  defp take(other, acc), do: {other, acc}
+
+  defp flatten(parts) do
+    Enum.map_join(parts, fn
+      bin when is_binary(bin) -> bin
+      _ -> " "
+    end)
+  end
+
+  defp leanish?(text), do: Regex.match?(@leanish, text)
+end
+
 defmodule Muro.Emit.Lean.Idents do
   @moduledoc false
 
@@ -6,30 +66,16 @@ defmodule Muro.Emit.Lean.Idents do
   # refers to, which the emitter must reserve or qualify.
 
   alias Muro.Emit.Lean.{Name, Runtime}
+  alias Muro.Emit.Lean.Idents.Source
 
-  # Fragments the emitter writes besides the runtime helpers and the
-  # book's own names. Binders here (`x`, `y`) are not reserved.
-  @fixed """
-  set_option linter.unusedVariables false
-  namespace Book
-  theorem t : 0 = 0 := rfl
-  end Book
-  def f (x : Nat) : Nat :=
-    panic! "muro: empty"
-  inductive T : Type where
-    | c : T
-    deriving Repr, BEq, DecidableEq, Inhabited
-  def g (x : Option Nat) (b : Bool) : Nat :=
-    match x with
-    | some y => Nat.succ y
-    | none => 0
-  def h (b : Bool) : Nat :=
-    match b with
-    | true => 1
-    | false => 0
-  mutual
-  end
-  """
+  @source_paths Enum.sort(
+                  Path.wildcard(Path.join(__DIR__, "lean*"))
+                  |> Enum.reject(&String.ends_with?(&1, "lean_idents.ex"))
+                )
+
+  for path <- @source_paths, do: @external_resource(path)
+
+  @fragments Enum.map_join(@source_paths, "\n", &Source.read/1)
 
   @ident ~r/\A(?:\p{L}|_)(?:\p{L}|\p{N}|_|')*/u
   @guillemet ~r/\A«[^»]*»/u
@@ -38,10 +84,8 @@ defmodule Muro.Emit.Lean.Idents do
   @top_kw ~w(def class inductive structure theorem namespace instance end deriving mutual)
 
   @doc false
-  def fixed, do: @fixed
-
-  @doc false
-  def emitter_source, do: Runtime.templates() <> "\n" <> @fixed
+  def emitter_source, do: Runtime.templates() <> "
+" <> @fragments
 
   @doc false
   # Bare identifiers that are not keywords, not bound in `text`, and not
@@ -143,6 +187,13 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp take_sym(<<":=", rest::binary>>), do: {{:sym, :assign}, rest}
   defp take_sym(<<"=>", rest::binary>>), do: {{:sym, :arrow}, rest}
+  # `||` must not become two `|` pattern bars.
+  defp take_sym(<<"||", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"&&", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"==", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"!=", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"<=", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<">=", rest::binary>>), do: {{:sym, :other}, rest}
   defp take_sym(<<":", rest::binary>>), do: {{:sym, :colon}, rest}
   defp take_sym(<<"(", rest::binary>>), do: {{:sym, :lpar}, rest}
   defp take_sym(<<")", rest::binary>>), do: {{:sym, :rpar}, rest}
@@ -319,6 +370,9 @@ defmodule Muro.Emit.Lean.Idents do
   defp skip_type([{:ident, _, false}, {:sym, :colon} | _] = rest), do: rest
   defp skip_type([]), do: []
   defp skip_type([_ | rest]), do: skip_type(rest)
+
+  defp take_let_binders([{:ident, "rec", false}, {:ident, name, false} | rest]),
+    do: {[name], rest}
 
   defp take_let_binders([{:ident, name, false} | rest]), do: {[name], rest}
   defp take_let_binders(rest), do: {[], rest}

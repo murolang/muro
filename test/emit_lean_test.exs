@@ -183,6 +183,15 @@ defmodule Muro.EmitLeanTest do
     assert MapSet.member?(Lean.Pure.reserved(), "rfl")
     assert MapSet.member?(Lean.Pure.reserved(), "min")
     assert MapSet.member?(Lean.Pure.reserved(), "linter")
+    assert MapSet.member?(Lean.Pure.reserved(), "not")
+  end
+
+  test "a run named rfl, not, or min is claimed" do
+    for name <- ~w(rfl not min) do
+      src = clash_run_src(name)
+      assert src =~ "def #{name}_2 : Nat :=", name
+      refute src =~ "def #{name} : Nat :=", name
+    end
   end
 
   test "a constructor named some, true, or muroBLen is claimed" do
@@ -292,6 +301,15 @@ defmodule Muro.EmitLeanTest do
     render!(path)
   end
 
+  defp clash_run_src(name) do
+    path =
+      write_book!("#{name}.muro", """
+      def #{name} : run Nat := 0
+      """)
+
+    render!(path)
+  end
+
   defp clash_repr_src do
     path =
       write_book!("repr.muro", """
@@ -360,6 +378,12 @@ defmodule Muro.EmitLeanTest do
 
     test "a run that clashes with muroBLen type-checks in Lean" do
       assert {"", 0} == lean!(clash_helper_src())
+    end
+
+    test "a run named rfl, not, or min type-checks in Lean" do
+      for name <- ~w(rfl not min) do
+        assert {"", 0} == lean!(clash_run_src(name)), name
+      end
     end
 
     test "a constructor named some, true, or muroBLen type-checks in Lean" do
