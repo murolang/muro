@@ -1,0 +1,725 @@
+defmodule Muro.EmitGoReprTest do
+  use ExUnit.Case, async: false
+
+  @moduletag timeout: 600_000
+
+  alias Muro.Emit
+  alias Muro.Emit.Go.Session
+
+  # The static checks need no `go` binary. The live checks compile the file
+  # and compare every outcome with the Elixir codec of the same book. They are
+  # skipped when `go` is not on PATH, including in CI.
+  @go System.find_executable("go")
+
+  @go_line (case @go do
+              exe when is_binary(exe) ->
+                try do
+                  task =
+                    Task.async(fn -> System.cmd(exe, ["version"], stderr_to_stdout: true) end)
+
+                  case Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill) do
+                    {:ok, {out, 0}} ->
+                      if String.contains?(out, "go version"), do: out, else: ""
+
+                    _ ->
+                      ""
+                  end
+                rescue
+                  _ -> ""
+                end
+
+              _ ->
+                ""
+            end)
+
+  @have_go @go_line != ""
+  @have_race System.find_executable("gcc") != nil or System.find_executable("cc") != nil
+
+  @go_mod (case Regex.run(~r/go(\d+\.\d+)/, @go_line) do
+             [_, ver] -> "go #{ver}"
+             _ -> "go 1.22"
+           end)
+
+  @cache Path.join(System.tmp_dir!(), "muro-go-live-cache")
+  @gopath Path.join(System.tmp_dir!(), "muro-go-live-gopath")
+
+  @shapes """
+  data Bool : Type where
+    true  : Bool
+    false : Bool
+
+  data Maybe (A : Type) : Type where
+    nothing : Maybe A
+    just    : A → Maybe A
+
+  data List (A : Type) : Type where
+    nil  : List A
+    cons : A → List A → List A
+
+  data Bin : Type where
+    bz : Bin
+    b1 : Bin → Bin
+    b2 : Bin → Bin
+
+  data Key : Type where
+    wild   : Key
+    named  : Nat → Key
+    bnamed : Bin → Key
+
+  data Pt : Type where
+    pt : Nat → Bool → Pt
+
+  data Cfg : Type where
+    cfg : Maybe Bool → Maybe Nat → List Nat → Cfg
+
+  data Bag : Type where
+    bag : List (Nat × Bool) → Bag
+
+  data Open : Type where
+    open : Maybe Bool → Nat → Open
+
+  data Pat : Type where
+    pat : Key → Bool → Pat
+
+  data Table : Type where
+    table : List Pat → Table
+
+  repr Bool := boolean
+  repr Pt := tuple { :pt, integer, Bool else false }
+  repr Key := wild => "*" | named => interned string | bnamed => tuple { :b, interned string }
+  repr Cfg := map { :a => optional nullable Bool, "n" => nullable (integer else 7), "l" => list integer }
+  repr Bag := map_of (integer else 0) => Bool
+  repr Open := map open { "read" => optional Bool, :id => integer }
+  repr Pat := map { "key" => Key, "on" => Bool }
+  repr Table := map_of Key => Bool
+  """
+
+  @both """
+  session ping := recv Nat end
+
+  data Bool : Type where
+    true  : Bool
+    false : Bool
+
+  data Maybe (A : Type) : Type where
+    nothing : Maybe A
+    just    : A → Maybe A
+
+  data Entry : Type where
+    entry : Nat → Maybe Bool → Entry
+
+  repr Bool := boolean
+
+  repr Entry := map { "id" => integer, "enabled" => optional Bool }
+
+  def bump : run Entry → Entry :=
+    λ (e : Entry) →
+      match e motive (λ _ → Entry)
+        | entry n b => entry (suc n) b
+  """
+
+  test "a book of data and repr, with no run and no session, is one Go file" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    assert src =~ "package shapes\n"
+    assert src =~ "func DecodeCfg(value any, table *ReprTable) (Cfg, *ReprTable, error)"
+    assert src =~ "func EncodeCfg(value Cfg, table *ReprTable) (any, error)"
+    assert src =~ "type ReprError struct"
+    assert src =~ "func (e *ReprError) Unwrap() error"
+    refute src =~ "panic("
+    refute src =~ "func init("
+    {again, _} = go_src!("shapes.muro", @shapes)
+    assert again == src
+  end
+
+  test "a book with no repr emits no codec" do
+    src = render!("examples/half_ok.muro")
+    refute src =~ "ReprError"
+    refute src =~ "encoding/json"
+  end
+
+  test "the repr examples emit, and a session payload with a repr is still refused" do
+    for path <- ["examples/repr.muro", "examples/repr_names.muro"] do
+      src = render!(path)
+      assert src =~ "func Decode"
+      assert src =~ "func Encode"
+    end
+
+    {:ok, book} =
+      Muro.Parser.parse("""
+      data Bool : Type where
+        true  : Bool
+        false : Bool
+
+      repr Bool := boolean
+
+      session s := send Bool end
+      """)
+
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:error, "go: repr payload"} = Emit.Go.render(book, "s.muro", [])
+  end
+
+  describe "against the Elixir codec" do
+    @describetag skip: if(@have_go, do: false, else: "go is not available")
+
+    test "examples/repr.muro: shapes, errors, and decode, run, encode" do
+      a = {"examples/repr.muro", File.read!("examples/repr.muro")}
+
+      cases =
+        [
+          dec("bool", "Bool", true),
+          dec("bool", "Bool", false),
+          dec("bool", "Bool", 1),
+          dec("bool", "Bool", nil),
+          dec("entry", "Entry", %{"id" => 3, "enabled" => true}),
+          dec("entry", "Entry", %{"id" => 3, "enabled" => false}),
+          dec("entry", "Entry", %{"id" => 3}),
+          dec("entry", "Entry", %{"id" => 3, "enabled" => 1}),
+          dec("entry", "Entry", %{"id" => 3, "enabled" => nil}),
+          dec("entry", "Entry", %{"id" => -1}),
+          dec("entry", "Entry", %{"id" => "x"}),
+          dec("entry", "Entry", %{"id" => 2.5}),
+          dec("entry", "Entry", %{"enabled" => true}),
+          dec("entry", "Entry", %{"id" => 1, "zzz" => 1, "aaa" => 2}),
+          dec("entry", "Entry", %{"id" => 123_456_789_012_345_678_901_234_567_890}),
+          dec("entry", "Entry", 5),
+          dec("entry", "Entry", nil),
+          dec("shape", "Shape", %{"kind" => "circle", "r" => 4}),
+          dec("shape", "Shape", %{"kind" => "square", "side" => 2}),
+          dec("shape", "Shape", nil),
+          dec("shape", "Shape", %{"kind" => "tri", "r" => 1}),
+          dec("shape", "Shape", %{"kind" => "circle", "r" => -4}),
+          dec("shape", "Shape", %{"kind" => "circle"}),
+          dec("shape", "Shape", 7),
+          dec("outcome", "Outcome", %{"status" => "on", "id" => 1}),
+          dec("outcome", "Outcome", %{"status" => "off", "id" => 1}),
+          dec("outcome", "Outcome", nil),
+          run("entry", "Entry", %{"id" => 3, "enabled" => true}, {"toggle", "Toggle"}, "entry"),
+          run("entry", "Entry", %{"id" => 3}, {"toggle", "Toggle"}, "entry"),
+          run(
+            "entry",
+            "Entry",
+            %{"id" => 3, "enabled" => true},
+            {"describe", "Describe"},
+            "outcome"
+          ),
+          run(
+            "entry",
+            "Entry",
+            %{"id" => 3, "enabled" => false},
+            {"describe", "Describe"},
+            "outcome"
+          ),
+          run("entry", "Entry", %{"id" => 3}, {"describe", "Describe"}, "outcome"),
+          run("shape", "Shape", %{"kind" => "circle", "r" => 9}, {"widen", "Widen"}, "shape")
+        ]
+
+      check(a, cases, "")
+    end
+
+    test "examples/repr_names.muro: interned names, preset tables, and map_of" do
+      a = {"examples/repr_names.muro", File.read!("examples/repr_names.muro")}
+
+      wire = %{
+        "*" => [%{"relation" => "*", "read" => true}],
+        "auth" => [%{"relation" => "token", "read" => false}]
+      }
+
+      cases =
+        [
+          dec("template", "Template", wire),
+          dec("template", "Template", wire, ["token", "auth"]),
+          dec("template", "Template", wire, ["zzz"]),
+          dec("template", "Template", %{}),
+          dec("template", "Template", %{"auth" => []}),
+          dec("template", "Template", %{"" => []}),
+          dec("template", "Template", %{"auth" => [%{"relation" => "x", "read" => 1}]}),
+          dec("template", "Template", %{"auth" => [%{"relation" => "x"}]}),
+          dec("template", "Template", %{"auth" => [%{"relation" => "x", "read" => nil}]}),
+          dec("template", "Template", %{"auth" => [%{"relation" => 5}]}),
+          dec("template", "Template", %{
+            "auth" => [%{"relation" => "x", "read" => true, "z" => 1}]
+          }),
+          dec("template", "Template", %{"auth" => :bad}),
+          dec("template", "Template", %{:a => []}),
+          dec("template", "Template", %{1 => [], "a" => []}),
+          dec("template", "Template", [1]),
+          run("template", "Template", wire, {"reads_off", "ReadsOff"}, "template"),
+          run("template", "Template", wire, {"reads_off", "ReadsOff"}, "template", [
+            "token",
+            "auth"
+          ])
+        ]
+
+      check(a, cases, "")
+    end
+
+    test "every shape: tuple, choice, newtype, optional, nullable, open maps, else, map_of" do
+      a = {"shapes.muro", @shapes}
+
+      cases =
+        [
+          dec("pt", "Pt", {:pt, 3, true}),
+          dec("pt", "Pt", {:pt, 3, 99}),
+          dec("pt", "Pt", {:pt, 3, nil}),
+          dec("pt", "Pt", {:nope, 3, true}),
+          dec("pt", "Pt", {:pt, 3}),
+          dec("pt", "Pt", {:pt, -3, true}),
+          dec("pt", "Pt", [:pt, 3, true]),
+          dec("key", "Key", "*"),
+          dec("key", "Key", "auth"),
+          dec("key", "Key", ""),
+          dec("key", "Key", {:b, "auth"}),
+          dec("key", "Key", {:b, 5}),
+          dec("key", "Key", {:b, "*"}),
+          dec("key", "Key", 5),
+          dec("key", "Key", "auth", ["x", "auth"]),
+          dec("key", "Key", {:b, "auth"}, ["a", "b", "c", "d", "e", "f", "g", "h", "auth"]),
+          dec("cfg", "Cfg", %{"n" => 1, "l" => [1, 2, 3]}),
+          dec("cfg", "Cfg", %{:a => true, "n" => nil, "l" => []}),
+          dec("cfg", "Cfg", %{:a => nil, "n" => "bad", "l" => [1]}),
+          dec("cfg", "Cfg", %{:a => 1, "n" => 1, "l" => []}),
+          dec("cfg", "Cfg", %{"n" => 1, "l" => [1, -2]}),
+          dec("cfg", "Cfg", %{"n" => 1, "l" => :improper}),
+          dec("cfg", "Cfg", %{"n" => 1}),
+          dec("cfg", "Cfg", %{"n" => 1, "l" => [], "x" => 1}),
+          dec("bag", "Bag", %{}),
+          dec("bag", "Bag", %{1 => true, 2 => false}),
+          dec("bag", "Bag", %{2 => false, 1 => true}),
+          dec("bag", "Bag", %{-1 => true, "x" => false}),
+          dec("bag", "Bag", %{1 => true, "x" => 5}),
+          dec("bag", "Bag", %{1 => true, 1.5 => false}),
+          dec("bag", "Bag", [1]),
+          dec("open", "Open", %{:id => 1}),
+          dec("open", "Open", %{:id => 1, "read" => true}),
+          dec("open", "Open", %{:id => 1, "read" => nil}),
+          dec("open", "Open", %{:id => 1, "other" => 1, :extra => 2}),
+          dec("open", "Open", %{:id => 1, :read => true}),
+          dec("open", "Open", %{:id => 1, "read" => true, :read => false}),
+          dec("open", "Open", %{"id" => 1}),
+          dec("open", "Open", %{"id" => 1, "read" => true}),
+          dec("open", "Open", %{}),
+          dec("pat", "Pat", %{"key" => "auth", "on" => true}),
+          dec("pat", "Pat", %{"key" => {:b, "auth"}, "on" => false}),
+          dec("pat", "Pat", %{"key" => "auth", "on" => 1}),
+          dec("pat", "Pat", %{"key" => "auth"}),
+          dec("table", "Table", %{"*" => true, "a" => false, "b" => true}),
+          dec("table", "Table", %{"a" => true}, ["a"]),
+          dec("table", "Table", %{"a" => true, "b" => 1}, ["a"]),
+          dec("table", "Table", %{"a" => true, 7 => true})
+        ]
+
+      check(a, cases, "")
+    end
+
+    test "a book with sessions, runs, data, and repr is one package" do
+      cases =
+        [
+          dec("entry", "Entry", %{"id" => 3, "enabled" => true}),
+          dec("entry", "Entry", %{"id" => 3}),
+          dec("entry", "Entry", %{"id" => "x"}),
+          run("entry", "Entry", %{"id" => 3, "enabled" => true}, {"bump", "Bump"}, "entry"),
+          run("entry", "Entry", %{"id" => 0}, {"bump", "Bump"}, "entry")
+        ]
+
+      check({"both.muro", @both}, cases, "_ = NewPing()\n")
+    end
+
+    test "encode refusals, table helpers, and a table that is never changed" do
+      extra = """
+      t.Run("encode refuses a missing name, a bad table, and a nil nat", func(t *testing.T) {
+      \ttab, err := NewReprTable("a")
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tif _, err := EncodeKey(Named(big.NewInt(1)), tab); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("missing name: %v", err)
+      \t}
+      \tif _, err := EncodeKey(Named(big.NewInt(0)), nil); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("nil table: %v", err)
+      \t}
+      \tif _, err := EncodeKey(Named(nil), tab); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("nil nat: %v", err)
+      \t}
+      \tif _, err := EncodeKey(nil, tab); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("nil value: %v", err)
+      \t}
+      \tif _, err := EncodeKey(Wild(), nil); err != nil {
+      \t\tt.Fatalf("wild needs no name: %v", err)
+      \t}
+      \t// "*" is reserved by the wild arm, so a table that holds it is refused.
+      \tstar, _ := NewReprTable("*")
+      \tif _, err := EncodeKey(Named(big.NewInt(0)), star); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("reserved name: %v", err)
+      \t}
+      })
+
+      t.Run("a string that is not UTF-8 is not a name", func(t *testing.T) {
+      	_, _, err := DecodeKey(string([]byte{255, 254}), nil)
+      	var re *ReprError
+      	if !errors.As(err, &re) || re.Reason != "not_string" {
+      		t.Fatalf("%v", err)
+      	}
+      })
+
+      t.Run("a table is never changed and a duplicate name is refused", func(t *testing.T) {
+      \ttab, err := NewReprTable("a", "b")
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tgot, next, err := DecodeKey("c", tab)
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tif tab.Len() != 2 || next.Len() != 3 {
+      \t\tt.Fatalf("lens %d %d", tab.Len(), next.Len())
+      \t}
+      \tif n, ok := got.(KeyNamed); !ok || n.F0.Cmp(big.NewInt(2)) != 0 {
+      \t\tt.Fatalf("%T %v", got, got)
+      \t}
+      \tif i, ok := next.Index("c"); !ok || i != 2 {
+      \t\tt.Fatalf("index %d %v", i, ok)
+      \t}
+      \tif name, ok := next.Name(2); !ok || name != "c" {
+      \t\tt.Fatalf("name %q %v", name, ok)
+      \t}
+      \tif _, ok := next.Name(3); ok {
+      \t\tt.Fatal("name 3")
+      \t}
+      \tif _, err := NewReprTable("a", "a"); err == nil || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("duplicate: %v", err)
+      \t}
+      \tvar nilTable *ReprTable
+      \tif nilTable.Len() != 0 || len(nilTable.Names()) != 0 {
+      \t\tt.Fatal("nil table")
+      \t}
+      \tvar nilErr *ReprError
+      \tif nilErr.Error() != "muro: repr" || nilErr.Unwrap() != nil {
+      \t\tt.Fatal("nil error")
+      \t}
+      })
+
+      t.Run("a refusal unwraps to ErrRepr and names the function", func(t *testing.T) {
+      \t_, _, err := DecodePt(ReprTuple{ReprAtom("pt"), "x", true}, nil)
+      \tvar re *ReprError
+      \tif !errors.As(err, &re) || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("%v", err)
+      \t}
+      \tif re.Fun != "DecodePt" || re.Reason != "not_integer" || len(re.Path) != 1 {
+      \t\tt.Fatalf("%+v", re)
+      \t}
+      \tif re.Error() == "" {
+      \t\tt.Fatal("empty message")
+      \t}
+      })
+      """
+
+      check({"shapes.muro", @shapes}, [dec("pt", "Pt", {:pt, 1, true})], extra)
+    end
+  end
+
+  # -- cases ------------------------------------------------------------------
+
+  defp dec(ex, go, wire, preset \\ nil), do: %{dec: ex, gdec: go, wire: wire, preset: preset}
+
+  defp run(ex, go, wire, {run_ex, run_go}, enc_ex, preset \\ nil) do
+    %{
+      dec: ex,
+      gdec: go,
+      wire: wire,
+      preset: preset,
+      run: {run_ex, run_go},
+      enc: enc_ex
+    }
+  end
+
+  defp check({name, text}, cases, extra) do
+    dir = fresh!()
+    path = Path.join(dir, Path.basename(name))
+    File.write!(path, text)
+    {:ok, book} = Muro.Load.file(path)
+    mod = Module.concat(__MODULE__, "Book#{System.unique_integer([:positive])}")
+    elixir = Emit.emit_module(mod, book)
+    compile!(elixir, mod)
+
+    rows =
+      Enum.map(cases, fn c ->
+        expected = expected(mod, c)
+        {c, expected}
+      end)
+
+    {src, _} = go_src_of(book, path)
+    go_check(src, test_src(rows, extra))
+  end
+
+  # The outcome of one case in the Elixir codec, as text both sides share.
+  defp expected(mod, c) do
+    table =
+      if c.preset,
+        do: apply(mod, :muro_repr_table_new, [c.preset]),
+        else: apply(mod, :muro_repr_table_new, [])
+
+    case apply(mod, :"decode_#{c.dec}", [c.wire, table]) do
+      {:ok, v, t} ->
+        {enc, v} =
+          case Map.get(c, :run) do
+            nil -> {c.dec, v}
+            {run, _} -> {c.enc, apply(mod, String.to_atom(run), [v])}
+          end
+
+        wire = apply(mod, :"encode_#{enc}", [v, t])
+        names = apply(mod, :muro_repr_table_names, [t])
+        "ok " <> show(wire) <> " " <> show(names)
+
+      {:error, {path, reason}} ->
+        "error " <> show(path) <> " " <> reason_text(reason)
+    end
+  end
+
+  defp reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
+
+  defp reason_text(reason) when is_tuple(reason) do
+    [name | args] = Tuple.to_list(reason)
+    Enum.join([Atom.to_string(name) | Enum.map(args, &show/1)], " ")
+  end
+
+  # The printing `muroReprShow` does in the emitted file.
+  defp show(nil), do: "nil"
+  defp show(true), do: "true"
+  defp show(false), do: "false"
+  defp show(a) when is_atom(a), do: ":" <> Atom.to_string(a)
+  defp show(n) when is_integer(n), do: Integer.to_string(n)
+  defp show(f) when is_float(f), do: Float.to_string(f)
+  defp show(s) when is_binary(s), do: inspect(s)
+
+  defp show(t) when is_tuple(t),
+    do: "{" <> Enum.map_join(Tuple.to_list(t), ", ", &show/1) <> "}"
+
+  defp show(l) when is_list(l), do: "[" <> Enum.map_join(l, ", ", &show/1) <> "]"
+
+  defp show(m) when is_map(m) do
+    body =
+      m
+      |> Enum.sort_by(fn {k, _} -> {k, is_float(k)} end)
+      |> Enum.map_join(", ", fn {k, v} -> show(k) <> " => " <> show(v) end)
+
+    "%{" <> body <> "}"
+  end
+
+  # -- Go side ---------------------------------------------------------------------
+
+  defp go_lit(nil), do: "nil"
+  defp go_lit(true), do: "true"
+  defp go_lit(false), do: "false"
+  defp go_lit(a) when is_atom(a), do: "ReprAtom(#{Session.string_lit(Atom.to_string(a))})"
+
+  defp go_lit(n) when is_integer(n) do
+    if abs(n) < 9_000_000_000_000_000_000,
+      do: "int64(#{n})",
+      else: "mustBig(\"#{n}\")"
+  end
+
+  defp go_lit(f) when is_float(f), do: "float64(#{Float.to_string(f)})"
+  defp go_lit(s) when is_binary(s), do: Session.string_lit(s)
+
+  defp go_lit(t) when is_tuple(t),
+    do: "ReprTuple{" <> Enum.map_join(Tuple.to_list(t), ", ", &go_lit/1) <> "}"
+
+  defp go_lit(l) when is_list(l), do: "[]any{" <> Enum.map_join(l, ", ", &go_lit/1) <> "}"
+
+  defp go_lit(m) when is_map(m) do
+    "map[any]any{" <>
+      Enum.map_join(m, ", ", fn {k, v} -> go_lit(k) <> ": " <> go_lit(v) end) <> "}"
+  end
+
+  defp test_src(rows, extra) do
+    body =
+      rows
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {{c, expected}, i} -> go_case(c, expected, i) end)
+
+    """
+    package placeholder
+
+    import (
+    \t"errors"
+    \t"math/big"
+    \t"strings"
+    \t"testing"
+    )
+
+    func mustBig(dec string) *big.Int {
+    \tn, ok := new(big.Int).SetString(dec, 10)
+    \tif !ok {
+    \t\tpanic("bad number " + dec)
+    \t}
+    \treturn n
+    }
+
+    func showOutcome(err error, tab *ReprTable, enc func() (any, error)) string {
+    \tif err != nil {
+    \t\tvar re *ReprError
+    \t\tif !errors.As(err, &re) || !errors.Is(err, ErrRepr) {
+    \t\t\treturn "not a repr error: " + err.Error()
+    \t\t}
+    \t\tparts := []string{re.Reason}
+    \t\tfor _, arg := range re.Args {
+    \t\t\tparts = append(parts, muroReprShow(arg))
+    \t\t}
+    \t\treturn "error " + muroReprShow(re.Path) + " " + strings.Join(parts, " ")
+    \t}
+    \twire, eerr := enc()
+    \tif eerr != nil {
+    \t\treturn "encode failed: " + eerr.Error()
+    \t}
+    \treturn "ok " + muroReprShow(wire) + " " + muroReprShow(tab.Names())
+    }
+
+    func TestRepr(t *testing.T) {
+    \t_ = big.NewInt(0)
+    \t_ = mustBig
+    #{body}
+    #{extra}
+    }
+    """
+  end
+
+  defp go_case(c, expected, i) do
+    preset =
+      case c.preset do
+        nil ->
+          "var tab#{i} *ReprTable"
+
+        names ->
+          args = Enum.map_join(names, ", ", &Session.string_lit/1)
+
+          "tab#{i}, perr#{i} := NewReprTable(#{args})\nif perr#{i} != nil {\n\tt.Fatal(perr#{i})\n}"
+      end
+
+    enc =
+      case Map.get(c, :run) do
+        nil ->
+          "return Encode#{c.gdec}(v#{i}, got#{i})"
+
+        {_, go_run} ->
+          gout = c.enc |> String.split("_") |> Enum.map_join(&String.capitalize/1)
+
+          "r, rerr := #{go_run}(v#{i})\n\t\tif rerr != nil {\n\t\t\treturn nil, rerr\n\t\t}\n\t\treturn Encode#{gout}(r, got#{i})"
+      end
+
+    """
+    t.Run(#{inspect("case #{i}")}, func(t *testing.T) {
+    \t#{preset}
+    \tv#{i}, got#{i}, err#{i} := Decode#{c.gdec}(#{go_lit(c.wire)}, tab#{i})
+    \tout := showOutcome(err#{i}, got#{i}, func() (any, error) {
+    \t\t#{enc}
+    \t})
+    \twant := #{Session.string_lit(expected)}
+    \tif out != want {
+    \t\tt.Fatalf("\\n got: %s\\nwant: %s", out, want)
+    \t}
+    })
+    """
+  end
+
+  # -- plumbing ---------------------------------------------------------------------
+
+  defp go_src!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    {:ok, book} = Muro.Load.file(path)
+    go_src_of(book, path)
+  end
+
+  defp go_src_of(book, path) do
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, src} = Emit.Go.render(book, path, [])
+    {src, book}
+  end
+
+  defp render!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    {src, _} = go_src_of(book, path)
+    src
+  end
+
+  defp compile!(source, mod) do
+    Code.compiler_options(ignore_module_conflict: true)
+
+    {compiled, diagnostics} =
+      Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+    warnings = for %{severity: :warning, message: message} <- diagnostics, do: message
+
+    if warnings != [],
+      do: flunk("generated #{inspect(mod)} warned:\n" <> Enum.join(warnings, "\n"))
+
+    assert [{^mod, _bin}] = compiled
+
+    on_exit(fn ->
+      :code.purge(mod)
+      :code.delete(mod)
+    end)
+  end
+
+  defp go_check(src, test) do
+    File.mkdir_p!(@cache)
+    File.mkdir_p!(@gopath)
+    dir = fresh!()
+    book = Path.join(dir, "book.go")
+    File.write!(book, src)
+    test = align_package(src, test)
+    test_path = Path.join(dir, "book_test.go")
+    File.write!(test_path, test)
+    File.write!(Path.join(dir, "go.mod"), "module muro_test\n\n#{@go_mod}\n")
+    assert {_, 0} = go_cmd(["gofmt", "-w", test_path])
+    {listed, 0} = go_cmd(["gofmt", "-l", book])
+
+    if String.trim(listed) != "" do
+      {diff, _} = go_cmd(["gofmt", "-d", book])
+      flunk(diff)
+    end
+
+    {vet, vet_code} = go_cmd(["go", "vet", "./..."], dir)
+    assert vet_code == 0, vet
+
+    args =
+      if @have_race,
+        do: ["go", "test", "-race", "-count=1", "./..."],
+        else: ["go", "test", "-count=1", "./..."]
+
+    {out, code} = go_cmd(args, dir)
+    assert code == 0, out
+  end
+
+  defp align_package(src, test) do
+    [_, pkg] = Regex.run(~r/^package ([A-Za-z0-9_]+)/m, src)
+    Regex.replace(~r/^package [A-Za-z0-9_]+/m, test, "package #{pkg}", global: false)
+  end
+
+  defp go_cmd([bin | args], dir \\ nil) do
+    env =
+      System.get_env()
+      |> Map.merge(%{
+        "GOFLAGS" => "-mod=mod",
+        "GOPROXY" => "off",
+        "GOTOOLCHAIN" => "local",
+        "GOCACHE" => @cache,
+        "GOPATH" => @gopath,
+        "GO111MODULE" => "on",
+        "CGO_ENABLED" => "1"
+      })
+      |> Enum.to_list()
+
+    opts = [env: env, stderr_to_stdout: true]
+    opts = if dir, do: Keyword.put(opts, :cd, dir), else: opts
+    System.cmd(bin, args, opts)
+  end
+
+  defp fresh! do
+    dir = Path.join(System.tmp_dir!(), "muro-go-repr-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+end

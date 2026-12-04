@@ -1,0 +1,923 @@
+package repr
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// ReprAtom is an atom on the wire. The atoms true, false, and nil are the
+// Go values true, false, and nil. ReprAtom("true"), ReprAtom("false"), and
+// ReprAtom("nil") read as those values.
+type ReprAtom string
+
+// ReprTuple is a tuple on the wire. A slice that is not a ReprTuple is a list.
+type ReprTuple []any
+
+// ReprKey is the path step of a map_of key that did not decode.
+type ReprKey struct {
+	Key any
+}
+
+// ErrRepr is the sentinel for a refused decode or encode.
+var ErrRepr = errors.New("muro: repr")
+
+// ReprError is a refused decode or encode. Unwrap returns ErrRepr.
+// Path is the position from the root: map keys as written, zero-based
+// list and tuple indices, and ReprKey for a map_of key. Reason and Args
+// are the reason the repr manual names, such as not_boolean and the value.
+type ReprError struct {
+	Fun    string
+	Path   []any
+	Reason string
+	Args   []any
+}
+
+// Error describes the refusal.
+func (e *ReprError) Error() string {
+	if e == nil {
+		return "muro: repr"
+	}
+	var b strings.Builder
+	b.WriteString("muro: repr ")
+	b.WriteString(e.Fun)
+	b.WriteString(" at ")
+	b.WriteString(muroReprShow(e.Path))
+	b.WriteString(": ")
+	b.WriteString(e.Reason)
+	for _, arg := range e.Args {
+		b.WriteString(" ")
+		b.WriteString(muroReprShow(arg))
+	}
+	return b.String()
+}
+
+// Unwrap returns ErrRepr.
+func (e *ReprError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return ErrRepr
+}
+
+// ReprTable is an interned-name table. Indices are dense from 0. A table
+// is not changed after it is built: decode returns a new table when it
+// interns a name. A nil table is the empty table.
+type ReprTable struct {
+	byName  map[string]int
+	byIndex []string
+}
+
+// NewReprTable builds a table whose index is the position of each name.
+// A repeated name is an error.
+func NewReprTable(names ...string) (*ReprTable, error) {
+	t := &ReprTable{byName: make(map[string]int, len(names)), byIndex: make([]string, 0, len(names))}
+	for i, name := range names {
+		if _, ok := t.byName[name]; ok {
+			return nil, &ReprError{Fun: "NewReprTable", Path: []any{}, Reason: "duplicate_name", Args: []any{name}}
+		}
+		t.byName[name] = i
+		t.byIndex = append(t.byIndex, name)
+	}
+	return t, nil
+}
+
+// Names returns the names in index order.
+func (t *ReprTable) Names() []string {
+	if t == nil {
+		return []string{}
+	}
+	out := make([]string, len(t.byIndex))
+	copy(out, t.byIndex)
+	return out
+}
+
+// Len returns the number of names.
+func (t *ReprTable) Len() int {
+	if t == nil {
+		return 0
+	}
+	return len(t.byIndex)
+}
+
+// Index returns the index of a name.
+func (t *ReprTable) Index(name string) (int, bool) {
+	if t == nil {
+		return 0, false
+	}
+	i, ok := t.byName[name]
+	return i, ok
+}
+
+// Name returns the name at an index.
+func (t *ReprTable) Name(i int) (string, bool) {
+	if t == nil || i < 0 || i >= len(t.byIndex) {
+		return "", false
+	}
+	return t.byIndex[i], true
+}
+
+// muroReprNatMax bounds the names one table may hold.
+const muroReprNatMax = 1000000
+
+// muroReprNames is the table one decode threads. It copies the starting
+// table before the first new name.
+type muroReprNames struct {
+	base *ReprTable
+	own  *ReprTable
+}
+
+func muroReprBegin(t *ReprTable) *muroReprNames {
+	return &muroReprNames{base: t}
+}
+
+func (s *muroReprNames) cur() *ReprTable {
+	if s.own != nil {
+		return s.own
+	}
+	return s.base
+}
+
+func (s *muroReprNames) size() int {
+	return s.cur().Len()
+}
+
+func (s *muroReprNames) add(name string) int {
+	if s.own == nil {
+		base := s.base
+		own := &ReprTable{byName: make(map[string]int, base.Len()+1), byIndex: make([]string, 0, base.Len()+1)}
+		if base != nil {
+			for k, v := range base.byName {
+				own.byName[k] = v
+			}
+			own.byIndex = append(own.byIndex, base.byIndex...)
+		}
+		s.own = own
+	}
+	i := len(s.own.byIndex)
+	s.own.byName[name] = i
+	s.own.byIndex = append(s.own.byIndex, name)
+	return i
+}
+
+// cut drops the names interned after the first n.
+func (s *muroReprNames) cut(n int) {
+	if s.own == nil {
+		return
+	}
+	for i := n; i < len(s.own.byIndex); i++ {
+		delete(s.own.byName, s.own.byIndex[i])
+	}
+	if n < len(s.own.byIndex) {
+		s.own.byIndex = s.own.byIndex[:n]
+	}
+}
+
+func (s *muroReprNames) done() *ReprTable {
+	if t := s.cur(); t != nil {
+		return t
+	}
+	return &ReprTable{byName: map[string]int{}, byIndex: []string{}}
+}
+
+func muroReprAt(path []any, step any) []any {
+	out := make([]any, len(path)+1)
+	copy(out, path)
+	out[len(path)] = step
+	return out
+}
+
+func muroReprFail(path []any, reason string, args ...any) *ReprError {
+	p := make([]any, len(path))
+	copy(p, path)
+	if args == nil {
+		args = []any{}
+	}
+	return &ReprError{Path: p, Reason: reason, Args: args}
+}
+
+func muroReprBad() *ReprError {
+	return &ReprError{Path: []any{}, Reason: "bad_value", Args: []any{}}
+}
+
+func muroReprNorm(v any) any {
+	if a, ok := v.(ReprAtom); ok {
+		switch a {
+		case "true":
+			return true
+		case "false":
+			return false
+		case "nil":
+			return nil
+		}
+	}
+	return v
+}
+
+func muroReprIsNil(v any) bool {
+	return muroReprNorm(v) == nil
+}
+
+// muroReprAtomName is the name of an atom, including true, false, and nil.
+func muroReprAtomName(v any) (string, bool) {
+	switch x := muroReprNorm(v).(type) {
+	case nil:
+		return "nil", true
+	case bool:
+		if x {
+			return "true", true
+		}
+		return "false", true
+	case ReprAtom:
+		return string(x), true
+	}
+	return "", false
+}
+
+// muroReprInt is the integer a wire value holds. A float is not an integer.
+func muroReprInt(v any) (*big.Int, bool) {
+	switch x := muroReprNorm(v).(type) {
+	case int:
+		return big.NewInt(int64(x)), true
+	case int8:
+		return big.NewInt(int64(x)), true
+	case int16:
+		return big.NewInt(int64(x)), true
+	case int32:
+		return big.NewInt(int64(x)), true
+	case int64:
+		return big.NewInt(x), true
+	case uint:
+		return new(big.Int).SetUint64(uint64(x)), true
+	case uint8:
+		return new(big.Int).SetUint64(uint64(x)), true
+	case uint16:
+		return new(big.Int).SetUint64(uint64(x)), true
+	case uint32:
+		return new(big.Int).SetUint64(uint64(x)), true
+	case uint64:
+		return new(big.Int).SetUint64(x), true
+	case *big.Int:
+		if x == nil {
+			return nil, false
+		}
+		return new(big.Int).Set(x), true
+	case json.Number:
+		return new(big.Int).SetString(string(x), 10)
+	}
+	return nil, false
+}
+
+// muroReprNum is a number for ordering: its value and whether it is a float.
+func muroReprNum(v any) (*big.Rat, bool, bool) {
+	if n, ok := muroReprInt(v); ok {
+		return new(big.Rat).SetInt(n), false, true
+	}
+	switch x := muroReprNorm(v).(type) {
+	case float32:
+		r := new(big.Rat).SetFloat64(float64(x))
+		return r, true, r != nil
+	case float64:
+		r := new(big.Rat).SetFloat64(x)
+		return r, true, r != nil
+	case json.Number:
+		r, ok := new(big.Rat).SetString(string(x))
+		return r, true, ok
+	}
+	return nil, false, false
+}
+
+func muroReprIsFloat(v any) bool {
+	_, f, ok := muroReprNum(v)
+	return ok && f
+}
+
+func muroReprIsInt(v any) bool {
+	_, ok := muroReprInt(v)
+	return ok
+}
+
+func muroReprIsBool(v any) bool {
+	_, ok := muroReprNorm(v).(bool)
+	return ok
+}
+
+func muroReprTuple(v any) (ReprTuple, bool) {
+	t, ok := muroReprNorm(v).(ReprTuple)
+	return t, ok
+}
+
+func muroReprTupleIs(v any, n int) bool {
+	t, ok := muroReprTuple(v)
+	return ok && len(t) == n
+}
+
+func muroReprTupleAt(v any, i int) any {
+	t, ok := muroReprTuple(v)
+	if !ok || i < 0 || i >= len(t) {
+		return nil
+	}
+	return t[i]
+}
+
+// muroReprList is the elements of a list. A ReprTuple and a []byte are not lists.
+func muroReprList(v any) ([]any, bool) {
+	switch x := muroReprNorm(v).(type) {
+	case nil, ReprTuple, []byte, string:
+		return nil, false
+	case []any:
+		return x, true
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil, false
+	}
+	out := make([]any, rv.Len())
+	for i := range out {
+		out[i] = rv.Index(i).Interface()
+	}
+	return out, true
+}
+
+func muroReprIsList(v any) bool {
+	_, ok := muroReprList(v)
+	return ok
+}
+
+// muroReprKV is one map entry. The key is normalized.
+type muroReprKV struct {
+	k any
+	v any
+}
+
+// muroReprEntries is the entries of a map, in term order of the keys.
+// Two keys that are the same term make the value not a map.
+func muroReprEntries(v any) ([]muroReprKV, bool) {
+	var out []muroReprKV
+	switch m := v.(type) {
+	case nil:
+		return nil, false
+	case map[string]any:
+		out = make([]muroReprKV, 0, len(m))
+		for k, x := range m {
+			out = append(out, muroReprKV{k: k, v: x})
+		}
+	case map[any]any:
+		out = make([]muroReprKV, 0, len(m))
+		for k, x := range m {
+			out = append(out, muroReprKV{k: muroReprNorm(k), v: x})
+		}
+	default:
+		rv := reflect.ValueOf(v)
+		if rv.Kind() != reflect.Map {
+			return nil, false
+		}
+		out = make([]muroReprKV, 0, rv.Len())
+		it := rv.MapRange()
+		for it.Next() {
+			out = append(out, muroReprKV{k: muroReprNorm(it.Key().Interface()), v: it.Value().Interface()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return muroReprOrder(out[i].k, out[j].k, true) < 0 })
+	for i := 1; i < len(out); i++ {
+		if muroReprOrder(out[i-1].k, out[i].k, true) == 0 {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+func muroReprIsMap(v any) bool {
+	_, ok := muroReprEntries(v)
+	return ok
+}
+
+func muroReprLookup(es []muroReprKV, key any) (any, bool) {
+	for _, kv := range es {
+		if muroReprSame(kv.k, key) {
+			return kv.v, true
+		}
+	}
+	return nil, false
+}
+
+func muroReprMapTag(v any, key any, lit any) bool {
+	es, ok := muroReprEntries(v)
+	if !ok {
+		return false
+	}
+	got, ok := muroReprLookup(es, key)
+	return ok && muroReprSame(got, lit)
+}
+
+func muroReprRank(v any) int {
+	switch v.(type) {
+	case nil, bool, ReprAtom:
+		return 1
+	case string:
+		return 5
+	case ReprTuple:
+		return 2
+	}
+	if _, _, ok := muroReprNum(v); ok {
+		return 0
+	}
+	if _, ok := muroReprList(v); ok {
+		return 4
+	}
+	if _, ok := muroReprEntries(v); ok {
+		return 3
+	}
+	return 6
+}
+
+func muroReprSign(c int) int {
+	if c < 0 {
+		return -1
+	}
+	if c > 0 {
+		return 1
+	}
+	return 0
+}
+
+// muroReprOrder is the term order. With exact, an integer sorts before the
+// float that is equal to it, as map keys do.
+func muroReprOrder(a, b any, exact bool) int {
+	a, b = muroReprNorm(a), muroReprNorm(b)
+	ra, rb := muroReprRank(a), muroReprRank(b)
+	if ra != rb {
+		return muroReprSign(ra - rb)
+	}
+	switch ra {
+	case 0:
+		x, xf, _ := muroReprNum(a)
+		y, yf, _ := muroReprNum(b)
+		if c := x.Cmp(y); c != 0 || !exact || xf == yf {
+			return c
+		}
+		if xf {
+			return 1
+		}
+		return -1
+	case 1:
+		x, _ := muroReprAtomName(a)
+		y, _ := muroReprAtomName(b)
+		return strings.Compare(x, y)
+	case 2:
+		x, _ := muroReprTuple(a)
+		y, _ := muroReprTuple(b)
+		if len(x) != len(y) {
+			return muroReprSign(len(x) - len(y))
+		}
+		return muroReprOrderSeq(x, y, exact)
+	case 3:
+		x, _ := muroReprEntries(a)
+		y, _ := muroReprEntries(b)
+		if len(x) != len(y) {
+			return muroReprSign(len(x) - len(y))
+		}
+		for i := range x {
+			if c := muroReprOrder(x[i].k, y[i].k, true); c != 0 {
+				return c
+			}
+		}
+		for i := range x {
+			if c := muroReprOrder(x[i].v, y[i].v, exact); c != 0 {
+				return c
+			}
+		}
+		return 0
+	case 4:
+		x, _ := muroReprList(a)
+		y, _ := muroReprList(b)
+		n := len(x)
+		if len(y) < n {
+			n = len(y)
+		}
+		if c := muroReprOrderSeq(x[:n], y[:n], exact); c != 0 {
+			return c
+		}
+		return muroReprSign(len(x) - len(y))
+	case 5:
+		return strings.Compare(a.(string), b.(string))
+	}
+	x := fmt.Sprintf("%T %#v", a, a)
+	y := fmt.Sprintf("%T %#v", b, b)
+	return strings.Compare(x, y)
+}
+
+func muroReprOrderSeq(x, y []any, exact bool) int {
+	for i := range x {
+		if c := muroReprOrder(x[i], y[i], exact); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+// muroReprSame is term equality: an integer is not the float equal to it.
+func muroReprSame(a, b any) bool {
+	if x, ok := a.(ReprKey); ok {
+		y, ok := b.(ReprKey)
+		return ok && muroReprSame(x.Key, y.Key)
+	}
+	if _, ok := b.(ReprKey); ok {
+		return false
+	}
+	return muroReprOrder(a, b, true) == 0
+}
+
+func muroReprSamePath(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !muroReprSame(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func muroReprLitEq(v any, lit any) bool {
+	return muroReprSame(v, lit)
+}
+
+// muroReprWireSort sorts map entries by key in term order, an integer
+// before an equal float.
+func muroReprWireSort(es []muroReprKV) {
+	sort.SliceStable(es, func(i, j int) bool {
+		if c := muroReprOrder(es[i].k, es[j].k, false); c != 0 {
+			return c < 0
+		}
+		return !muroReprIsFloat(es[i].k) && muroReprIsFloat(es[j].k)
+	})
+}
+
+func muroReprWireOrder(a, b any) (any, any) {
+	c := muroReprOrder(a, b, false)
+	if c < 0 || (c == 0 && (!muroReprIsFloat(a) || muroReprIsFloat(b))) {
+		return a, b
+	}
+	return b, a
+}
+
+func muroReprFallback(e *ReprError, path []any) bool {
+	return e.Reason != "ambiguous_key" && muroReprSamePath(e.Path, path)
+}
+
+func muroReprDecNat(value any, path []any) (*big.Int, *ReprError) {
+	value = muroReprNorm(value)
+	n, ok := muroReprInt(value)
+	if !ok {
+		return nil, muroReprFail(path, "not_integer", value)
+	}
+	if n.Sign() < 0 {
+		return nil, muroReprFail(path, "negative_integer", value)
+	}
+	return n, nil
+}
+
+func muroReprEncNat(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	if n.IsInt64() {
+		return n.Int64(), nil
+	}
+	return new(big.Int).Set(n), nil
+}
+
+func muroReprDecBool(value any, path []any) (bool, *ReprError) {
+	value = muroReprNorm(value)
+	b, ok := value.(bool)
+	if !ok {
+		return false, muroReprFail(path, "not_boolean", value)
+	}
+	return b, nil
+}
+
+func muroReprTag(es []muroReprKV, path []any, key any, lit any) *ReprError {
+	got, ok := muroReprLookup(es, key)
+	if !ok {
+		return muroReprFail(path, "missing_key", key)
+	}
+	if !muroReprSame(got, lit) {
+		return muroReprFail(muroReprAt(path, key), "expected", lit, muroReprNorm(got))
+	}
+	return nil
+}
+
+func muroReprNoExtra(es []muroReprKV, path []any, keys []any) *ReprError {
+	for _, kv := range es {
+		known := false
+		for _, k := range keys {
+			if muroReprSame(kv.k, k) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return muroReprFail(path, "unexpected_key", kv.k)
+		}
+	}
+	return nil
+}
+
+// muroReprAmbiguous refuses an open map whose undeclared key names a
+// declared key in the other host form, in declaration order.
+func muroReprAmbiguous(es []muroReprKV, path []any, keys []any) *ReprError {
+	declared := func(k any) bool {
+		for _, d := range keys {
+			if muroReprSame(d, k) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, key := range keys {
+		if s, ok := key.(string); ok {
+			for _, kv := range es {
+				if name, isAtom := muroReprAtomName(kv.k); isAtom && name == s && !declared(kv.k) {
+					return muroReprFail(path, "ambiguous_key", kv.k)
+				}
+			}
+			continue
+		}
+		name, _ := muroReprAtomName(key)
+		if _, ok := muroReprLookup(es, name); ok && !declared(name) {
+			return muroReprFail(path, "ambiguous_key", name)
+		}
+	}
+	return nil
+}
+
+func muroReprIsStr(v any, reserved []string) bool {
+	s, ok := muroReprNorm(v).(string)
+	if !ok {
+		return false
+	}
+	for _, r := range reserved {
+		if s == r {
+			return false
+		}
+	}
+	return true
+}
+
+func muroReprIntern(value any, path []any, st *muroReprNames, reserved []string) (int, *ReprError) {
+	value = muroReprNorm(value)
+	s, ok := value.(string)
+	if !ok || !utf8.ValidString(s) {
+		return 0, muroReprFail(path, "not_string", value)
+	}
+	for _, r := range reserved {
+		if s == r {
+			return 0, muroReprFail(path, "not_string", value)
+		}
+	}
+	if i, ok := st.cur().Index(s); ok {
+		return i, nil
+	}
+	if st.size() > muroReprNatMax {
+		return 0, muroReprFail(path, "too_many_names", muroReprNatMax)
+	}
+	return st.add(s), nil
+}
+
+func muroReprName(t *ReprTable, i *big.Int, reserved []string) (any, *ReprError) {
+	if i == nil || i.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	if !i.IsInt64() || i.Int64() >= int64(t.Len()) {
+		return nil, &ReprError{Path: []any{}, Reason: "no_name", Args: []any{new(big.Int).Set(i)}}
+	}
+	name := t.byIndex[i.Int64()]
+	for _, r := range reserved {
+		if name == r {
+			return nil, &ReprError{Path: []any{}, Reason: "reserved_name", Args: []any{name}}
+		}
+	}
+	return name, nil
+}
+
+// muroReprBinDigits is the bijective base-2 digits of i, least significant
+// first: true is the first unary constructor, false the second.
+func muroReprBinDigits(i int) []bool {
+	var ds []bool
+	for i > 0 {
+		if i%2 == 1 {
+			ds = append(ds, true)
+			i = (i - 1) / 2
+		} else {
+			ds = append(ds, false)
+			i = (i - 2) / 2
+		}
+	}
+	return ds
+}
+
+// muroReprBinFold is the index of digits collected outermost first.
+func muroReprBinFold(ds []bool) *big.Int {
+	acc := new(big.Int)
+	for j := len(ds) - 1; j >= 0; j-- {
+		acc.Lsh(acc, 1)
+		if ds[j] {
+			acc.Add(acc, big.NewInt(1))
+		} else {
+			acc.Add(acc, big.NewInt(2))
+		}
+	}
+	return acc
+}
+
+// muroReprBuildMap is the wire map of encoded entries. Keys that are all
+// strings are a map[string]any. A repeated key is an error, and so is a
+// key a Go map cannot hold.
+func muroReprBuildMap(kvs []muroReprKV) (any, *ReprError) {
+	seen := make(map[string]bool, len(kvs))
+	strs := true
+	for _, kv := range kvs {
+		id := muroReprShow(kv.k)
+		if seen[id] {
+			return nil, &ReprError{Path: []any{}, Reason: "duplicate_key", Args: []any{kv.k}}
+		}
+		seen[id] = true
+		if _, ok := kv.k.(string); !ok {
+			strs = false
+		}
+		if kv.k != nil && !reflect.TypeOf(kv.k).Comparable() {
+			return nil, &ReprError{Path: []any{}, Reason: "unhashable_key", Args: []any{kv.k}}
+		}
+	}
+	if strs {
+		m := make(map[string]any, len(kvs))
+		for _, kv := range kvs {
+			m[kv.k.(string)] = kv.v
+		}
+		return m, nil
+	}
+	m := make(map[any]any, len(kvs))
+	for _, kv := range kvs {
+		m[kv.k] = kv.v
+	}
+	return m, nil
+}
+
+// muroReprValueKey is one string per run value, for the map_of key check.
+func muroReprValueKey(v any) string {
+	var b strings.Builder
+	muroReprValueKeyTo(&b, reflect.ValueOf(v))
+	return b.String()
+}
+
+func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
+	for rv.IsValid() && rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			b.WriteString("~")
+			return
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		b.WriteString("~")
+		return
+	}
+	if rv.CanInterface() {
+		if n, ok := rv.Interface().(*big.Int); ok {
+			if n == nil {
+				b.WriteString("~")
+				return
+			}
+			b.WriteString("#")
+			b.WriteString(n.String())
+			return
+		}
+	}
+	switch rv.Kind() {
+	case reflect.Struct:
+		b.WriteString(rv.Type().String())
+		b.WriteString("(")
+		for i := 0; i < rv.NumField(); i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			muroReprValueKeyTo(b, rv.Field(i))
+		}
+		b.WriteString(")")
+	case reflect.Slice, reflect.Array:
+		b.WriteString("[")
+		for i := 0; i < rv.Len(); i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			muroReprValueKeyTo(b, rv.Index(i))
+		}
+		b.WriteString("]")
+	case reflect.String:
+		b.WriteString(strconv.Quote(rv.String()))
+	case reflect.Bool:
+		b.WriteString(strconv.FormatBool(rv.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		b.WriteString(strconv.FormatInt(rv.Int(), 10))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		b.WriteString(strconv.FormatUint(rv.Uint(), 10))
+	default:
+		b.WriteString(rv.Type().String())
+	}
+}
+
+// muroReprShow prints a wire value: atoms as :name, tuples in braces,
+// lists in brackets, and maps with keys in term order.
+func muroReprShow(v any) string {
+	var b strings.Builder
+	muroReprShowTo(&b, v)
+	return b.String()
+}
+
+func muroReprShowTo(b *strings.Builder, v any) {
+	if k, ok := v.(ReprKey); ok {
+		b.WriteString("{:key, ")
+		muroReprShowTo(b, k.Key)
+		b.WriteString("}")
+		return
+	}
+	v = muroReprNorm(v)
+	if name, ok := muroReprAtomName(v); ok {
+		if _, isAtom := v.(ReprAtom); isAtom {
+			b.WriteString(":")
+		}
+		b.WriteString(name)
+		return
+	}
+	if n, ok := muroReprInt(v); ok {
+		b.WriteString(n.String())
+		return
+	}
+	switch x := v.(type) {
+	case string:
+		b.WriteString(strconv.Quote(x))
+		return
+	case float32:
+		b.WriteString(strconv.FormatFloat(float64(x), 'g', -1, 32))
+		return
+	case float64:
+		b.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
+		return
+	case json.Number:
+		b.WriteString(string(x))
+		return
+	case []string:
+		b.WriteString("[")
+		for i, s := range x {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(strconv.Quote(s))
+		}
+		b.WriteString("]")
+		return
+	case ReprTuple:
+		b.WriteString("{")
+		for i, el := range x {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			muroReprShowTo(b, el)
+		}
+		b.WriteString("}")
+		return
+	}
+	if xs, ok := muroReprList(v); ok {
+		b.WriteString("[")
+		for i, el := range xs {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			muroReprShowTo(b, el)
+		}
+		b.WriteString("]")
+		return
+	}
+	if es, ok := muroReprEntries(v); ok {
+		b.WriteString("%{")
+		for i, kv := range es {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			muroReprShowTo(b, kv.k)
+			b.WriteString(" => ")
+			muroReprShowTo(b, kv.v)
+		}
+		b.WriteString("}")
+		return
+	}
+	fmt.Fprintf(b, "%T(%v)", v, v)
+}
