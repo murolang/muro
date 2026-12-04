@@ -212,7 +212,7 @@ defmodule Muro.EmitGoPureTest do
 
   test "refusals name the definition" do
     assert {:error, "go: lambda in map"} = render("examples/higher_order.muro")
-    assert {:error, "go: stream in natsFrom"} = render("examples/nats.muro")
+    assert {:error, "go: lambda in tabulate"} = render("examples/cshrl/std/stream.muro")
     assert {:error, "go: machine in addT"} = render("examples/nx_add.muro")
     assert {:error, "go: lambda in lookup"} = render("examples/vec.muro")
 
@@ -269,6 +269,34 @@ defmodule Muro.EmitGoPureTest do
              def bad : run Π (f : Π (x : Nat) → Nat) → Nat :=
                λ (f : Π (x : Nat) → Nat) → f 0
              """)
+  end
+
+  test "a stream is a lazy MuroStream and uncons is one step" do
+    zeros = render!("examples/zeros.muro")
+    assert zeros =~ "type MuroStream[T any] struct"
+    assert zeros =~ "func (s MuroStream[T]) Uncons() (MuroPair[T, MuroStream[T]], error)"
+    assert zeros =~ "func Zeros() (MuroStream[MuroNat], error)"
+    assert zeros =~ "func muroStep0(blank MuroNat) (MuroPair[MuroNat, MuroNat], error)"
+    assert zeros =~ "s.step == nil"
+    refute zeros =~ "panic("
+
+    nats = render!("examples/nats.muro")
+    assert nats =~ "func NatsFrom(n MuroNat) (MuroStream[MuroNat], error)"
+    assert nats =~ "if n == nil || n.Sign() < 0 {"
+    assert nats =~ "n = new(big.Int).Set(n)"
+    assert nats =~ "seed.(MuroNat)"
+    refute nats =~ "panic("
+
+    for path <- ~w(examples/always.muro examples/bisim.muro examples/dominance.muro) do
+      src = render!(path)
+      assert src =~ "type MuroStream[T any] struct"
+      refute src =~ "panic("
+    end
+
+    third = render_text!("third.muro", third_book())
+    assert third =~ ".Uncons()"
+    assert third =~ "func Third(n MuroNat) (MuroNat, error)"
+    refute third =~ "panic("
   end
 
   # `go: opaque` is the emitter's refusal when a data match scrutinee
@@ -352,6 +380,20 @@ defmodule Muro.EmitGoPureTest do
               (match ys motive (λ _ → Nat)
                 | end => 0
                 | link n _ => suc n)
+    """
+  end
+
+  defp third_book do
+    """
+    nu Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    def natsFrom : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) →
+        unfold n (λ (+ k : Nat) → (k, suc k))
+
+    def third : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → head (tail (tail (natsFrom n)))
     """
   end
 

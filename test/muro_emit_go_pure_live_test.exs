@@ -228,6 +228,45 @@ defmodule Muro.EmitGoPureLiveTest do
     ])
   end
 
+  test "streams agree with the evaluator" do
+    Enum.each(
+      ~w(examples/zeros.muro examples/nats.muro examples/always.muro examples/bisim.muro examples/dominance.muro),
+      fn path ->
+        {src, funs, outline} = open_outline!(path)
+        go_check(src, stream_test(funs, outline, ""))
+      end
+    )
+
+    text = """
+    nu Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    def natsFrom : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) →
+        unfold n (λ (+ k : Nat) → (k, suc k))
+
+    def bump : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) → unfold 0 (λ (+ k : Nat) → (plus n k, suc k))
+
+    def third : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → head (tail (tail (natsFrom n)))
+    """
+
+    {src, funs, outline} = open_outline_text!("caps.muro", text)
+
+    extra = """
+    got, err := Third(mustNat(t, "3"))
+    if err != nil {
+    \tt.Fatal(err)
+    }
+    if got == nil || got.Cmp(mustNat(t, "5")) != 0 {
+    \tt.Fatalf("third %s", got)
+    }
+    """
+
+    go_check(src, stream_test(funs, outline, extra))
+  end
+
   test "a session and a run compile as one package" do
     agree_text(
       "both.muro",
@@ -544,6 +583,114 @@ defmodule Muro.EmitGoPureLiveTest do
     \t_ = big.NewInt(0)
     #{body}
     }
+    """
+  end
+
+  defp open_outline!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    open_outline_book!(book, path)
+  end
+
+  defp open_outline_text!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    open_outline!(path)
+  end
+
+  defp open_outline_book!(book, path) do
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, src} = Muro.Emit.Go.render(book, path, [])
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    {:ok, outline} = Muro.Emit.Go.Pure.outline(book)
+    {src, funs, outline}
+  end
+
+  # First heads of each exported stream, including a seed past int64.
+  # The oracle is Muro.IR.Eval.take on the closure image.
+  defp stream_test(funs, outline, extra) do
+    rows =
+      for %{export: true, ret: {:stream, _}, go: go, name: name, params: params} <- outline do
+        stream_rows(funs, name, go, params)
+      end
+      |> List.flatten()
+
+    body = Enum.map_join(rows, "\n", &stream_block/1)
+
+    guards =
+      outline
+      |> Enum.filter(&(&1.export and &1.params == [:nat] and match?({:stream, _}, &1.ret)))
+      |> Enum.map_join("\n", fn %{go: go} ->
+        """
+        if _, err := #{go}(nil); err == nil || !errors.Is(err, ErrRun) {
+        \tt.Fatalf("nil nat %v", err)
+        }
+        if _, err := #{go}(big.NewInt(-1)); err == nil || !errors.Is(err, ErrRun) {
+        \tt.Fatalf("negative %v", err)
+        }
+        """
+      end)
+
+    nil_step = """
+    var bare MuroStream[MuroNat]
+    if _, err := bare.Uncons(); err == nil || !errors.Is(err, ErrRun) {
+    \tt.Fatalf("nil step %v", err)
+    }
+    """
+
+    test_src(nil_step <> "\n" <> guards <> "\n" <> body <> "\n" <> extra)
+  end
+
+  defp stream_rows(funs, name, go, []) do
+    [%{call: "#{go}()", heads: take!(funs, name, [], 10)}]
+  end
+
+  defp stream_rows(funs, name, go, [:nat]) do
+    rows = [
+      %{call: "#{go}(mustNat(t, \"0\"))", heads: take!(funs, name, [{:nat, 0}], 10)},
+      %{call: "#{go}(mustNat(t, \"3\"))", heads: take!(funs, name, [{:nat, 3}], 10)}
+    ]
+
+    # `natsFrom` is one successor per step, so a seed past int64 stays cheap
+    # for the evaluator. A stream that adds through `plus` is not.
+    if name == "natsFrom" do
+      big = 9_223_372_036_854_775_808
+
+      rows ++
+        [%{call: "#{go}(mustNat(t, \"#{big}\"))", heads: take!(funs, name, [{:nat, big}], 4)}]
+    else
+      rows
+    end
+  end
+
+  defp stream_rows(_funs, _name, _go, _params), do: []
+
+  defp take!(funs, name, args, n) do
+    {:ok, stream} = Muro.IR.Eval.call(funs, name, args)
+    {:ok, heads} = Muro.IR.Eval.take(funs, stream, n)
+    Enum.map(heads, fn {:nat, k} -> k end)
+  end
+
+  defp stream_block(%{call: call, heads: heads}) do
+    wants = Enum.map_join(heads, ", ", &"\"#{&1}\"")
+
+    """
+    t.Run(#{inspect(call)}, func(t *testing.T) {
+    \ts, err := #{call}
+    \tif err != nil {
+    \t\tt.Fatal(err)
+    \t}
+    \tfor _, want := range []string{#{wants}} {
+    \t\tp, err := s.Uncons()
+    \t\tif err != nil {
+    \t\t\tt.Fatal(err)
+    \t\t}
+    \t\tif p.Fst == nil || p.Fst.Cmp(mustNat(t, want)) != 0 {
+    \t\t\tt.Fatalf("%s", p.Fst)
+    \t\t}
+    \t\ts = p.Snd
+    \t}
+    })
     """
   end
 
