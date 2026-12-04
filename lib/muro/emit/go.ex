@@ -3,9 +3,12 @@ defmodule Muro.Emit.Go do
   Go image of a book.
 
   Sessions, choreography monitors, and keyed families come from
-  `Muro.Emit.Fsm`. Run functions and data types are `Muro.Emit.Go.Pure`:
-  the closure image of `Muro.IR`, a sealed interface per data type, and
-  `math/big` for `Nat`. A book with no run keeps the session text.
+  `Muro.Emit.Fsm`. Run functions, streams, and data types are
+  `Muro.Emit.Go.Pure`: the closure image of `Muro.IR`, a sealed
+  interface per data type, `MuroStream` for a stream, and `math/big`
+  for `Nat`. A book of data and nothing else is that file. A jump to
+  another session or a dual is lowered when a jump to this session
+  alone is refused. A case on one run argument calls that run.
   """
 
   alias Muro.Emit.Fsm

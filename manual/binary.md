@@ -105,7 +105,7 @@ The executable never compiles a host application and never starts one. That hold
 
 ## Go
 
-`muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
+`muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual. A `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
 
 ## muro.toml
 

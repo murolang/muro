@@ -10,6 +10,7 @@ defmodule Muro.Emit.Go.Pure do
   only the 3-tuple `match`, and a closure `match` would pass through
   `map_children`. `Muro.IR.Loop` is not run; a byte fold is a `for`.
 
+  A book that declares data and no session is this file alone.
   A data type is a sealed interface with an unexported marker method,
   the same shape as a session `Event`. A nil interface is `RunError`,
   not a panic. A tagged struct would admit a tag with fields no

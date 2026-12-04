@@ -61,6 +61,11 @@ defmodule Muro.IR.Session do
     * `:on_payload` and `:user` - a hook `fun(ty, user)` called before a
       payload state is allocated. It returns `{:ok, note, user}`, kept in
       `Machine.notes` under the state id, or `{:error, message}`.
+
+  The Go backend tries `:jumps` `:self` with `:scrut` `:raw` first, and
+  retries `:templates` or `:run` only when that attempt refuses
+  `:unsupported_protocol`, `:dual_jump`, or `:run_case`. A payload
+  refusal is kept.
   """
 
   alias Muro.IR.Session.{Check, Machine}
