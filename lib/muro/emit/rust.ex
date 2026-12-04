@@ -34,6 +34,15 @@ defmodule Muro.Emit.Rust do
   otherwise it copies. A `Copy` value is read as itself. Any other
   read clones.
 
+  A length, an index, an equality, and a narrowing under one of them
+  read a borrowed `&[u8]` or `&str`: a binder is read in place and a
+  literal is a byte string, so none of them takes a share of a buffer.
+  A `sliceFold` step borrows its `Slice` captures and the rest of the
+  input. A run that only reads a `Slice` or `String` parameter keeps
+  its by-value signature and lends the parameter to a private
+  `muro__ref_` function that takes it by reference; calls within the
+  book call that function.
+
   `render/3` takes `runtime: path` for a shared runtime module, a Rust
   path such as `crate::muro_rt` or `other_crate::muro_rt`. The book is
   `use path::*;` in place of its own copy of the runtime, so
@@ -274,6 +283,8 @@ defmodule Muro.Emit.Rust do
       steps = Enum.flat_map(groups, fn {_fun, ss} -> ss end)
       gloss = glossary(book)
       {step_names, taken} = name_steps(steps, gloss.taken)
+      borrows = borrow_sets(user_funs)
+      {ref_names, taken} = name_refs(user_funs, borrows, gloss.names, taken)
       file_scope = Name.open(taken)
 
       st0 = %{
@@ -283,7 +294,9 @@ defmodule Muro.Emit.Rust do
         funs: Map.new(user_funs, &{&1.name, &1}),
         steps: step_map,
         step_ids: MapSet.new(steps),
-        fold_steps: fold_only_steps(funs, MapSet.new(steps, & &1.name)),
+        fold_steps: fold_only_steps(funs),
+        borrows: borrows,
+        ref_names: ref_names,
         types: gloss.types,
         ctor_fns: gloss.ctor_fns,
         variants: gloss.variants,
@@ -328,7 +341,32 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_fun(fun, st0) do
-    {head, env, st, _params} = fun_open(fun, st0)
+    case ref_fun(fun, st0) do
+      nil ->
+        {head, env, st, _params} = fun_open(fun, st0)
+        emit_def(head, fun, env, st)
+
+      {ref, borrowed} ->
+        # The run's body reads its borrowed parameters through `ref`. The
+        # run itself keeps its by-value signature and lends them to `ref`.
+        {head, env, st, _params} = fun_open(fun, st0, borrowed: borrowed, name: ref, vis: "")
+        {whead, _env, _st, wparams} = fun_open(fun, st0)
+
+        args =
+          wparams
+          |> Enum.zip(borrowed)
+          |> Enum.map_join(", ", fn
+            {{_src, rn, _lay}, true} -> "&#{rn}"
+            {{_src, rn, _lay}, false} -> rn
+          end)
+
+        with {:ok, inner} <- emit_def(head, fun, env, st) do
+          {:ok, "#{whead} {\n    #{ref}(#{args})\n}\n\n#{inner}"}
+        end
+    end
+  end
+
+  defp emit_def(head, fun, env, st) do
     st = Map.put(st, :uses, use_counts(fun.body))
 
     with {:ok, {lines, expr, lay, _st}} <- emit_tm(fun.body, env, st) do
@@ -337,14 +375,27 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp fun_open(fun, st0) do
+  # A run with a borrowed parameter: the name of the function that takes
+  # it by reference, and which parameters it borrows.
+  defp ref_fun(fun, st) do
+    if MapSet.member?(st.step_ids, fun) do
+      nil
+    else
+      case Map.fetch(Map.get(st, :ref_names, %{}), fun.name) do
+        {:ok, ref} -> {ref, Map.fetch!(st.borrows, fun.name)}
+        :error -> nil
+      end
+    end
+  end
+
+  defp fun_open(fun, st0, opts \\ []) do
     {params, scope} =
       Enum.reduce(fun.params, {[], st0.file_scope}, fn {pname, lay, _g}, {acc, scope} ->
         {rn, scope} = Name.bind(spell(pname), scope)
         {acc ++ [{pname, rn, lay}], scope}
       end)
 
-    borrowed = borrowed_params(fun, st0)
+    borrowed = Keyword.get_lazy(opts, :borrowed, fn -> borrowed_params(fun, st0) end)
 
     refs =
       params
@@ -363,9 +414,9 @@ defmodule Muro.Emit.Rust do
         {{_src, rn, lay}, false} -> "#{rn}: #{rty(lay, st)}"
       end)
 
-    vis = if fun.export, do: "pub ", else: ""
+    vis = Keyword.get(opts, :vis, if(fun.export, do: "pub ", else: ""))
     ret = rty(fun.ret, st)
-    name = emitted_name(fun, st)
+    name = Keyword.get_lazy(opts, :name, fn -> emitted_name(fun, st) end)
     {"#{vis}fn #{name}(#{args}) -> #{ret}", env, st, params}
   end
 
@@ -392,30 +443,115 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  # The generated steps that only a `bfold` names. A step any other term
-  # names, such as a stream's, keeps by-value parameters.
-  defp fold_only_steps(funs, names) do
+  # The generated steps that only a `bfold` names. A step a stream also
+  # names keeps by-value parameters.
+  defp fold_only_steps(funs) do
     {fold, other} =
-      Enum.reduce(funs, {MapSet.new(), MapSet.new()}, fn fun, acc ->
-        step_refs(fun.body, names, acc)
-      end)
+      Enum.reduce(funs, {MapSet.new(), MapSet.new()}, fn fun, acc -> step_refs(fun.body, acc) end)
 
     MapSet.difference(fold, other)
   end
 
-  defp step_refs({:bfold, step, caps, z, s}, names, {fold, other}),
-    do: step_refs([caps, z, s], names, {MapSet.put(fold, step), other})
+  defp step_refs({:bfold, step, caps, z, s}, {fold, other}),
+    do: step_refs([caps, z, s], {MapSet.put(fold, step), other})
 
-  defp step_refs(t, names, acc) when is_tuple(t), do: step_refs(Tuple.to_list(t), names, acc)
+  defp step_refs({:stream, seed, caps, step}, {fold, other}),
+    do: step_refs([seed, caps], {fold, MapSet.put(other, step)})
 
-  defp step_refs(t, names, acc) when is_list(t),
-    do: Enum.reduce(t, acc, &step_refs(&1, names, &2))
+  defp step_refs(t, acc) when is_tuple(t), do: step_refs(Tuple.to_list(t), acc)
+  defp step_refs(t, acc) when is_list(t), do: Enum.reduce(t, acc, &step_refs/2)
+  defp step_refs(_t, acc), do: acc
 
-  defp step_refs(t, names, {fold, other}) when is_binary(t) do
-    if MapSet.member?(names, t), do: {fold, MapSet.put(other, t)}, else: {fold, other}
+  # For each run, which of its parameters it only reads. A `Slice` or
+  # `String` parameter is borrowed when every read of it is a length, an
+  # index, an equality, a narrowing under one of those, an `uncons`, or
+  # an argument another run borrows. This is the greatest such choice,
+  # so a run that passes a parameter on to itself keeps borrowing it.
+  # A read the emitter makes some other way clones the reference, so a
+  # borrowed parameter is never moved.
+  defp borrow_sets(funs) do
+    funs
+    |> Map.new(fn f ->
+      {f.name, Enum.map(f.params, &(Muro.IR.param_lay(&1) in [:slice, :string]))}
+    end)
+    |> fix_borrows(funs)
   end
 
-  defp step_refs(_t, _names, acc), do: acc
+  defp fix_borrows(b, funs) do
+    next =
+      Map.new(funs, fn f ->
+        owned = owned_reads(f.body, b, MapSet.new())
+
+        flags =
+          f.params
+          |> Enum.zip(Map.fetch!(b, f.name))
+          |> Enum.map(fn {{pname, _lay, _g}, ok} -> ok and not MapSet.member?(owned, pname) end)
+
+        {f.name, flags}
+      end)
+
+    if next == b, do: b, else: fix_borrows(next, funs)
+  end
+
+  # Names `tm` reads by value.
+  defp owned_reads({:var, n}, _b, acc), do: MapSet.put(acc, n)
+  defp owned_reads({op, a}, b, acc) when op in [:blen, :slen], do: view_reads(a, b, acc)
+
+  defp owned_reads({op, x, y}, b, acc) when op in [:beq, :seq],
+    do: view_reads(y, b, view_reads(x, b, acc))
+
+  defp owned_reads({:bget, s, i}, b, acc), do: owned_reads(i, b, view_reads(s, b, acc))
+  defp owned_reads({:bunc, {:var, _}}, _b, acc), do: acc
+
+  defp owned_reads({:call, f, args}, b, acc) when is_list(args) do
+    flags = Map.get(b, f, [])
+
+    args
+    |> Enum.with_index()
+    |> Enum.reduce(acc, fn {a, i}, acc ->
+      case {a, Enum.at(flags, i, false)} do
+        {{:var, _}, true} -> acc
+        _ -> owned_reads(a, b, acc)
+      end
+    end)
+  end
+
+  defp owned_reads(t, b, acc) when is_tuple(t), do: owned_reads(Tuple.to_list(t), b, acc)
+  defp owned_reads(t, b, acc) when is_list(t), do: Enum.reduce(t, acc, &owned_reads(&1, b, &2))
+  defp owned_reads(_t, _b, acc), do: acc
+
+  # Names a view of `tm` reads by value; see `bytes_view/3`.
+  defp view_reads({:var, _}, _b, acc), do: acc
+  defp view_reads({:byt, _}, _b, acc), do: acc
+  defp view_reads({:str, _}, _b, acc), do: acc
+  defp view_reads({:bsub, s, o, l}, b, acc), do: owned_reads([o, l], b, view_reads(s, b, acc))
+
+  defp view_reads({op, s, x}, b, acc) when op in [:btil, :baft],
+    do: owned_reads(x, b, view_reads(s, b, acc))
+
+  defp view_reads({:sbytes, s}, b, acc), do: view_reads(s, b, acc)
+  defp view_reads(t, b, acc), do: owned_reads(t, b, acc)
+
+  # A function name for each run that borrows a parameter: `muro__ref_`
+  # and the run's name, or `muro__ref` where that is not an identifier.
+  defp name_refs(funs, borrows, names, taken) do
+    Enum.reduce(funs, {%{}, taken}, fn fun, {map, used} ->
+      if Enum.any?(Map.fetch!(borrows, fun.name)) do
+        base = Map.fetch!(names, fun.name)
+
+        tag =
+          if String.match?(base, ~r/^[A-Za-z][A-Za-z0-9_]*$/) and not String.contains?(base, "__") and
+               not String.ends_with?(base, "_"),
+             do: "ref_" <> base,
+             else: "ref"
+
+        {rn, used} = claim(g(tag), used)
+        {Map.put(map, fun.name, rn), used}
+      else
+        {map, used}
+      end
+    end)
+  end
 
   defp emit_tm({:var, name}, env, st) do
     case lookup(env, name) do
@@ -444,20 +580,30 @@ defmodule Muro.Emit.Rust do
         {:error, "c:unsupported"}
 
       {:ok, fun} ->
-        with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
-          params = Enum.map(fun.params, &Muro.IR.param_lay/1)
+        params = Enum.map(fun.params, &Muro.IR.param_lay/1)
 
-          if length(params) != length(exprs) do
-            {:error, "c:unsupported"}
-          else
-            coerced =
-              Enum.map(Enum.zip([exprs, lays, params]), fn {ex, from, to} ->
-                coerce(ex, from, to, st)
-              end)
+        case Map.fetch(Map.get(st, :ref_names, %{}), name) do
+          {:ok, ref} when length(params) == length(args) ->
+            borrowed = Map.fetch!(st.borrows, name)
 
-            call = "#{Map.fetch!(st.names, name)}(#{Enum.join(coerced, ", ")})"
-            {:ok, {lines, call, fun.ret, st}}
-          end
+            with {:ok, {lines, exprs, st}} <- lend_args(args, params, borrowed, env, st) do
+              {:ok, {lines, "#{ref}(#{Enum.join(exprs, ", ")})", fun.ret, st}}
+            end
+
+          _ ->
+            with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
+              if length(params) != length(exprs) do
+                {:error, "c:unsupported"}
+              else
+                coerced =
+                  Enum.map(Enum.zip([exprs, lays, params]), fn {ex, from, to} ->
+                    coerce(ex, from, to, st)
+                  end)
+
+                call = "#{Map.fetch!(st.names, name)}(#{Enum.join(coerced, ", ")})"
+                {:ok, {lines, call, fun.ret, st}}
+              end
+            end
         end
     end
   end
@@ -984,6 +1130,50 @@ defmodule Muro.Emit.Rust do
 
   defp as_str(ex, :string, _st), do: ex
   defp as_str(ex, _lay, st), do: coerce(ex, :opaque, :string, st)
+
+  # The arguments of a call to a run that borrows some parameters. A
+  # binder of the parameter's layout is lent in place; any other term is
+  # built and lent for the rest of the statement.
+  defp lend_args(args, params, borrowed, env, st) do
+    [args, params, borrowed]
+    |> Enum.zip()
+    |> Enum.reduce_while({:ok, [], [], st}, fn {a, to, by_ref}, {:ok, lines, exprs, st} ->
+      case lend_arg(a, to, by_ref, env, st) do
+        {:ok, {ls, ex, st}} -> {:cont, {:ok, lines ++ ls, exprs ++ [ex], st}}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, lines, exprs, st} -> {:ok, {lines, exprs, st}}
+      err -> err
+    end
+  end
+
+  defp lend_arg({:var, name} = a, to, true, env, st) do
+    case lookup(env, name) do
+      {rn, ^to} ->
+        if MapSet.member?(Map.get(st, :refs, MapSet.new()), rn),
+          do: {:ok, {[], rn, st}},
+          else: {:ok, {[], "&#{rn}", st}}
+
+      _ ->
+        lend_built(a, to, env, st)
+    end
+  end
+
+  defp lend_arg(a, to, true, env, st), do: lend_built(a, to, env, st)
+
+  defp lend_arg(a, to, false, env, st) do
+    with {:ok, {ls, ex, from, st}} <- emit_tm(a, env, st) do
+      {:ok, {ls, coerce(ex, from, to, st), st}}
+    end
+  end
+
+  defp lend_built(a, to, env, st) do
+    with {:ok, {ls, ex, from, st}} <- emit_tm(a, env, st) do
+      {:ok, {ls, "&(#{coerce(ex, from, to, st)})", st}}
+    end
+  end
 
   defp emit_list(ts, env, st) do
     Enum.reduce_while(ts, {:ok, [], [], [], st}, fn t, {:ok, lines, exprs, lays, st} ->
