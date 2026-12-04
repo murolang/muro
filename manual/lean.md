@@ -19,6 +19,20 @@ Every definition sits in one `namespace`. Absent `--namespace`, it is the book s
 
 The file has no `sorry`, no `partial`, and no `unsafe`. The match of an empty type, which the book's proof makes unreachable, is `panic!`. That call needs an `Inhabited` instance of the result type: Lean will refuse the file if the type does not have one (for example a `data` type that does not derive `Inhabited`, or whose constructors do not give Lean enough to synthesize one). Spec and evidence proofs are not emitted.
 
+## Names
+
+Types, runs, evidence theorems, and constructor short names are claimed
+against one reserved set: Lean core names, the runtime helpers, and
+every unqualified identifier the emitted image itself writes (`rfl` in
+`:= rfl`, `min` in a shift, `linter` in the header). The set is derived
+by scanning the Lean sources and string literals under
+`lib/muro/emit/lean*`, so a later helper is reserved when the backend is
+recompiled. A colliding name is emitted as `base_2` (then `base_3`, …)
+at every use site: a constructor named `true` or `some` becomes
+`true_2` or `some_2` in the inductive, in patterns, in applications, and
+in theorems. Two inductives may still share a short name (`Tree.leaf`
+and `Bush.leaf`).
+
 ## What is refused
 
 A session is `lean: session <name> is not emitted`. A choreography, a keyed family, and a temporal declaration use the same shape with `choreography`, `family`, or `temporal` in place of `session`. Use `--backend go` or `--backend fsm` for those. A stream is `lean: stream in <run>`. A run whose parameter type is a type variable is `lean: opaque in <run>`.

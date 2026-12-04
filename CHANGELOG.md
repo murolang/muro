@@ -5,14 +5,14 @@
 The Lean backend reserves every unqualified identifier the emitted
 image relies on, not only Lean core names and the runtime helper
 names. The reserved set is derived from the runtime helpers and the
-Lean sources and string literals under `lib/muro/emit/lean*` (`rfl`
-in `:= rfl` and `by rfl`, `min`, `linter`, `not` in the choreography
-and family wrappers), so a future helper or wrapper cannot reopen the
-hole. A constructor named `some`, `true`, or a runtime helper is
-renamed (`some_2`) at every use site; a run named `rfl`, `not`, or
-`min` is claimed the same way. Two inductives may still share a short
-name (`Tree.leaf` and `Bush.leaf`). Collision-free books emit the same
-Lean text as 0.25.6.
+Lean sources and string literals under `lib/muro/emit/lean*` (`rfl`,
+`min`, `linter`). A new file there rebuilds the set on the next
+compile. A constructor named `some` or `true`, or a run named `rfl`
+or `min`, is renamed (`some_2`, `rfl_2`) at every use site. Two
+inductives may still share a short name (`Tree.leaf` and `Bush.leaf`).
+Collision-free books emit the same Lean text as 0.25.6. Tests scan
+every book this backend emits, so a bare name the image uses and does
+not reserve will fail the suite.
 
 ### Package
 
