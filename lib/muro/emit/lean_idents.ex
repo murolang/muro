@@ -164,6 +164,22 @@ defmodule Muro.Emit.Lean.Idents do
     tokens(rest, true, [{:dot, true} | acc])
   end
 
+  # Type and term arrows end a binder scan. These are not in the ASCII
+  # symbol set below, so they must be matched here: otherwise `→` is
+  # skipped as a codepoint and `| some_2 : Nat → Wrap` binds `Nat` and
+  # `Wrap`.
+  defp tokens(<<"→", rest::binary>>, _dot, acc) do
+    tokens(rest, false, [{:sym, :arrow} | acc])
+  end
+
+  defp tokens(<<"↦", rest::binary>>, _dot, acc) do
+    tokens(rest, false, [{:sym, :arrow} | acc])
+  end
+
+  defp tokens(<<"->", rest::binary>>, _dot, acc) do
+    tokens(rest, false, [{:sym, :arrow} | acc])
+  end
+
   defp tokens(<<"«", _::binary>> = text, dot, acc) do
     case Regex.run(@guillemet, text) do
       [tok] ->
@@ -192,7 +208,8 @@ defmodule Muro.Emit.Lean.Idents do
 
       true ->
         # Skip a whole codepoint. Stepping one byte would leave a
-        # broken UTF-8 tail after `→`, `⟨`, or a similar operator.
+        # broken UTF-8 tail after `⟨` or a similar operator. Arrows
+        # are tokenized above, not skipped here.
         case text do
           <<_::utf8, rest::binary>> -> tokens(rest, false, acc)
           <<_, rest::binary>> -> tokens(rest, false, acc)
@@ -208,6 +225,8 @@ defmodule Muro.Emit.Lean.Idents do
   defp utf8_letter?(text), do: Regex.match?(~r/\A\p{L}/u, text)
 
   defp take_sym(<<":=", rest::binary>>), do: {{:sym, :assign}, rest}
+  # Longest first: `::` is list cons, not a type annotation.
+  defp take_sym(<<"::", rest::binary>>), do: {{:sym, :cons}, rest}
   defp take_sym(<<"=>", rest::binary>>), do: {{:sym, :arrow}, rest}
   # Longest first: `|||` must not become `||` plus a pattern `|`.
   defp take_sym(<<"|||", rest::binary>>), do: {{:sym, :other}, rest}
@@ -354,17 +373,25 @@ defmodule Muro.Emit.Lean.Idents do
   defp take_type([_ | rest], kw, acc), do: take_type(rest, kw, acc)
 
   defp binders_in(tokens, stop) do
-    {names, rest} = idents_until_colon(tokens, stop, [])
-    {names, skip_after_type(rest, stop)}
+    {names, rest, at} = idents_until_colon(tokens, stop, [])
+
+    # A typed telescope (`(lab : PlanMsg)`) skips the type until `stop`.
+    # An untyped group (`(.msg PlanRole.release …)`) already stopped at
+    # `stop`; searching for another one would swallow the rest of the
+    # file, including later `theorem` names.
+    case at do
+      :colon -> {names, skip_after_type(rest, stop)}
+      _ -> {names, rest}
+    end
   end
 
-  defp idents_until_colon([{:sym, :colon} | rest], _stop, acc), do: {acc, rest}
-  defp idents_until_colon([{:sym, stop} | rest], stop, acc), do: {acc, rest}
+  defp idents_until_colon([{:sym, :colon} | rest], _stop, acc), do: {acc, rest, :colon}
+  defp idents_until_colon([{:sym, stop} | rest], stop, acc), do: {acc, rest, :stop}
 
   defp idents_until_colon([{:ident, name, false} | rest], stop, acc),
     do: idents_until_colon(rest, stop, [name | acc])
 
-  defp idents_until_colon([], _stop, acc), do: {acc, []}
+  defp idents_until_colon([], _stop, acc), do: {acc, [], :eof}
   defp idents_until_colon([_ | rest], stop, acc), do: idents_until_colon(rest, stop, acc)
 
   defp skip_after_type(tokens, stop), do: elem(skip_to(tokens, stop, 0), 1)
@@ -406,6 +433,9 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp take_fun_binders([{:sym, :arrow} | rest], acc), do: {acc, rest}
 
+  # A type annotation is not a binder (`fun x : Nat → …`).
+  defp take_fun_binders([{:sym, :colon} | rest], acc), do: {acc, rest}
+
   defp take_fun_binders([{:ident, kw, false} | _] = rest, acc) when kw in @top_kw,
     do: {acc, rest}
 
@@ -432,6 +462,21 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp take_pattern_binders([{:ident, kw, false} | _] = rest, acc) when kw in @top_kw,
     do: {acc, rest}
+
+  # Parenthesized telescopes (`| msg (fr to : PlanRole) (lab : PlanMsg)`).
+  # Binders sit before the colon; the type is skipped.
+  defp take_pattern_binders([{:sym, :lpar} | rest], acc) do
+    {names, rest} = binders_in(rest, :rpar)
+    take_pattern_binders(rest, names ++ acc)
+  end
+
+  defp take_pattern_binders([{:sym, :lcurly} | rest], acc) do
+    {names, rest} = binders_in(rest, :rcurly)
+    take_pattern_binders(rest, names ++ acc)
+  end
+
+  # A top-level type is not a binder (`| some_2 : Nat → Wrap`).
+  defp take_pattern_binders([{:sym, :colon} | rest], acc), do: {acc, rest}
 
   defp take_pattern_binders([{:ident, name, false} | rest], acc),
     do: take_pattern_binders(rest, [name | acc])

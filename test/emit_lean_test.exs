@@ -248,6 +248,33 @@ defmodule Muro.EmitLeanTest do
     refute "g" in Lean.Idents.bound(fwd)
   end
 
+  test "a type arrow does not bind the types it joins" do
+    for arrow <- ["→", "->", "↦"] do
+      src = "| some_2 : Nat #{arrow} Wrap"
+      refute "Nat" in Lean.Idents.bound(src), arrow
+      refute "Wrap" in Lean.Idents.bound(src), arrow
+    end
+
+    assert "x" in Lean.Idents.bound("fun x → Nat")
+    refute "Nat" in Lean.Idents.bound("fun x → Nat")
+    assert "n" in Lean.Idents.bound("| suc n => n")
+
+    # Binders in a typed telescope are still bound; the types are not.
+    tele = "| msg (fr to : PlanRole) (lab : PlanMsg)"
+
+    for name <- ~w(fr to lab) do
+      assert name in Lean.Idents.bound(tele), name
+    end
+
+    refute "PlanRole" in Lean.Idents.bound(tele)
+    refute "PlanMsg" in Lean.Idents.bound(tele)
+
+    # List cons is `::`, not a type `:`.
+    cons = "| _ :: rest => rest"
+    assert "rest" in Lean.Idents.bound(cons)
+    refute "Nat" in Lean.Idents.bound(cons)
+  end
+
   test "a constructor named some, true, or muroBLen is claimed" do
     src = ctor_reserved_src("Wrap", "some")
     assert src =~ "| some_2 :"

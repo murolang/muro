@@ -155,7 +155,7 @@ Overflow past 2^64−1 traps. It does not wrap. C calls `muro__NAT_TRAP`, which 
 
 A Peano value of n is n heap nodes. The previous C, Rust, and Zig representation therefore cannot hold a `Nat` of 2^64 or more: the address space runs out first. A checked `u64` is never less expressive than that representation. It replaces an out-of-memory failure, or a stack overflow on a long chain, with a deterministic trap. The integer allocates nothing, which is what a bare-metal image needs, and the six library operations are constant time.
 
-Elixir still uses an unbounded integer. Go still uses `*big.Int`. Assembly still builds a Peano chain in its arena. JavaScript still uses a bigint, and its session image still refuses a nat above 100000. The C session stepper stores the integer in its `uint64_t` slot and does not cap it. A protocol bound such as `nat_at_most` is still checked.
+Elixir still uses an unbounded integer. Lean emits `Nat` as Lean `Nat`. Go still uses `*big.Int`. Assembly still builds a Peano chain in its arena. JavaScript still uses a bigint, and its session image still refuses a nat above 100000. The C session stepper stores the integer in its `uint64_t` slot and does not cap it. A protocol bound such as `nat_at_most` is still checked.
 
 Callers regenerate. A `Nat` parameter or result is the integer, not `muro__nat *`, `*const muro__Nat`, or `NatNode`.
 
