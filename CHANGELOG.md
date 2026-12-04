@@ -7,7 +7,7 @@
 ### Tests
 
 - `test/fixtures/emit-examples.digest`: the Lean image of the examples, and the Go image header carrying 0.25.9.
-- Session, monitor, and family names `rfl`, `not`, and `min` are claimed, and the reserved-identifier scan covers those helpers.
+- Session, monitor, and family names `rfl`, `not`, and `min` are claimed. Tests scan every book this backend emits, including sessions, monitors, and families.
 
 ### Package
 

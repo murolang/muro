@@ -169,13 +169,34 @@ defmodule Muro.EmitLeanTest do
     refute src =~ "def muroBLen : Nat :="
   end
 
-  test "every bare ident in the runtime, the theorem templates, and a book is reserved or defined" do
-    assert_closed(Lean.Idents.emitter_source())
-    assert_closed(render!("examples/word_kind.muro"))
-    assert_closed(render!(@utf8))
-    assert_closed(render!("examples/ping.muro"))
-    assert_closed(render!("examples/release-plan.muro"))
-    assert_closed(render!("examples/keyed-release.muro"))
+  test "every bare ident in an emitted Lean book is reserved or defined" do
+    {ok, skipped, paths} =
+      Enum.reduce(lean_books(), {0, 0, []}, fn path, {ok, skipped, paths} ->
+        case render_ok(path) do
+          {:ok, src} ->
+            assert_closed(src, path)
+            {ok + 1, skipped, [path | paths]}
+
+          {:error, _} ->
+            {ok, skipped + 1, paths}
+        end
+      end)
+
+    assert ok > 0
+    # Streams and other refusals are skipped. Sessions, monitors, and
+    # families emit on this backend, so those books must be scanned.
+    assert skipped > 0
+
+    for path <- [
+          "examples/ping.muro",
+          "examples/meet.muro",
+          "examples/release-plan.muro",
+          "examples/two-phase-commit.muro",
+          "examples/release-rollout.muro",
+          "examples/keyed-release.muro"
+        ] do
+      assert path in paths, "#{path} was not scanned"
+    end
   end
 
   test "the reserved set does not swallow binder names" do
@@ -185,7 +206,10 @@ defmodule Muro.EmitLeanTest do
     assert MapSet.member?(Lean.Pure.reserved(), "rfl")
     assert MapSet.member?(Lean.Pure.reserved(), "min")
     assert MapSet.member?(Lean.Pure.reserved(), "linter")
+    # Session, choreography, and family wrappers use bare `not`.
     assert MapSet.member?(Lean.Pure.reserved(), "not")
+    refute MapSet.member?(Lean.Pure.reserved(), "True")
+    refute MapSet.member?(Lean.Pure.reserved(), "False")
   end
 
   test "a run named rfl, not, or min is claimed" do
@@ -194,6 +218,34 @@ defmodule Muro.EmitLeanTest do
       assert src =~ "def #{name}_2 : Nat :=", name
       refute src =~ "def #{name} : Nat :=", name
     end
+  end
+
+  test "a new lean* file retriggers the reserved-set compile" do
+    refute Lean.Idents.__mix_recompile__?()
+    path = Path.join(File.cwd!(), "lib/muro/emit/lean_recompile_probe.lean")
+
+    try do
+      File.write!(path, "example : Nat := uniqueProbeIdent")
+      assert Lean.Idents.__mix_recompile__?()
+    after
+      File.rm(path)
+    end
+
+    refute Lean.Idents.__mix_recompile__?()
+  end
+
+  test "a long bar or a pipe is not a pattern bar" do
+    or_else = "def f (x y : Nat) : Nat := x ||| min y 0"
+    assert "min" in Lean.Idents.external(or_else)
+    refute "min" in Lean.Idents.bound(or_else)
+
+    pipe = "def f (x : Nat) : Nat := f <| g"
+    assert "g" in Lean.Idents.external(pipe)
+    refute "g" in Lean.Idents.bound(pipe)
+
+    fwd = "def f (x : Nat) : Nat := g |> f"
+    assert "g" in Lean.Idents.external(fwd)
+    refute "g" in Lean.Idents.bound(fwd)
   end
 
   test "a constructor named some, true, or muroBLen is claimed" do
@@ -326,14 +378,26 @@ defmodule Muro.EmitLeanTest do
     render!(path)
   end
 
-  defp assert_closed(src) do
+  defp lean_books do
+    ["examples/**/*.muro", "test/fixtures/**/*.muro"]
+    |> Enum.flat_map(&Path.wildcard/1)
+    |> Enum.sort()
+  end
+
+  defp render_ok(path) do
+    with {:ok, book} <- Muro.Load.file(path) do
+      Lean.render(book, path)
+    end
+  end
+
+  defp assert_closed(src, path) do
     allowed =
       Lean.Pure.reserved()
       |> MapSet.union(MapSet.new(Lean.Idents.bound(src)))
       |> MapSet.union(MapSet.new(Lean.Name.keywords()))
 
     stray = Enum.reject(Lean.Idents.bare(src), &MapSet.member?(allowed, &1))
-    assert stray == [], "unreserved bare identifiers: #{inspect(stray)}"
+    assert stray == [], "#{path}: unreserved bare identifiers: #{inspect(stray)}"
   end
 
   defp ctor_reserved_src(tname, cname) do

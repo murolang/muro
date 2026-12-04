@@ -56,6 +56,22 @@ defmodule Muro.Emit.Lean.Idents.Source do
   end
 
   defp leanish?(text), do: Regex.match?(@leanish, text)
+
+  def paths do
+    __DIR__
+    |> Path.join("lean*")
+    |> Path.wildcard()
+    |> Enum.reject(&String.ends_with?(&1, "lean_idents.ex"))
+    |> Enum.sort()
+  end
+
+  def hash(paths) do
+    paths
+    |> Enum.map_join(<<?\n>>, fn path ->
+      path <> <<?\t>> <> Base.encode16(:crypto.hash(:sha256, File.read!(path)))
+    end)
+    |> then(&:crypto.hash(:sha256, &1))
+  end
 end
 
 defmodule Muro.Emit.Lean.Idents do
@@ -68,10 +84,8 @@ defmodule Muro.Emit.Lean.Idents do
   alias Muro.Emit.Lean.{Name, Runtime}
   alias Muro.Emit.Lean.Idents.Source
 
-  @source_paths Enum.sort(
-                  Path.wildcard(Path.join(__DIR__, "lean*"))
-                  |> Enum.reject(&String.ends_with?(&1, "lean_idents.ex"))
-                )
+  @source_paths Source.paths()
+  @sources_hash Source.hash(@source_paths)
 
   for path <- @source_paths, do: @external_resource(path)
 
@@ -84,8 +98,16 @@ defmodule Muro.Emit.Lean.Idents do
   @top_kw ~w(def class inductive structure theorem namespace instance end deriving mutual)
 
   @doc false
-  def emitter_source, do: Runtime.templates() <> "
-" <> @fragments
+  def emitter_source, do: Runtime.templates() <> <<?\n>> <> @fragments
+
+  @doc false
+  # Mix only watches this file and `@external_resource` paths that existed
+  # at the last compile. A new `lean*` file, or a change we hashed, must
+  # rebuild the reserved set.
+  def __mix_recompile__? do
+    paths = Source.paths()
+    paths != @source_paths or Source.hash(paths) != @sources_hash
+  end
 
   @doc false
   # Bare identifiers that are not keywords, not bound in `text`, and not
@@ -187,8 +209,13 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp take_sym(<<":=", rest::binary>>), do: {{:sym, :assign}, rest}
   defp take_sym(<<"=>", rest::binary>>), do: {{:sym, :arrow}, rest}
-  # `||` must not become two `|` pattern bars.
+  # Longest first: `|||` must not become `||` plus a pattern `|`.
+  defp take_sym(<<"|||", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"<|>", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"|>.", rest::binary>>), do: {{:sym, :other}, rest}
   defp take_sym(<<"||", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"|>", rest::binary>>), do: {{:sym, :other}, rest}
+  defp take_sym(<<"<|", rest::binary>>), do: {{:sym, :other}, rest}
   defp take_sym(<<"&&", rest::binary>>), do: {{:sym, :other}, rest}
   defp take_sym(<<"==", rest::binary>>), do: {{:sym, :other}, rest}
   defp take_sym(<<"!=", rest::binary>>), do: {{:sym, :other}, rest}

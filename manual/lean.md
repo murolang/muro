@@ -45,6 +45,21 @@ The phase is `opened`, `held`, or `resolved`. A snapshot spells the open phase a
 
 A temporal declaration in a book that has a session or a choreography is two comments: the declaration is not emitted, and the key set is unbounded, so the formula is not a `decide` theorem. The checker still decides the formula. This file does not decide it again.
 
+## Names
+
+Types, runs, evidence theorems, and constructor short names are claimed
+against one reserved set: Lean core names, the runtime helpers, and
+every unqualified identifier the emitted image itself writes (`rfl` in
+`:= rfl` and `by rfl`, `min` in a shift, `linter` in the header, and
+`not` in the choreography and family wrappers). The set is derived
+by scanning the Lean sources and string literals under
+`lib/muro/emit/lean*`, so a later helper is reserved when the backend is
+recompiled. A colliding name is emitted as `base_2` (then `base_3`, …)
+at every use site: a constructor named `true` or `some` becomes
+`true_2` or `some_2` in the inductive, in patterns, in applications, and
+in theorems. Two inductives may still share a short name (`Tree.leaf`
+and `Bush.leaf`).
+
 ## What is refused
 
 A stream is `lean: stream in <run>`. A run whose parameter type is a type variable is `lean: opaque in <run>`. A protocol the machine image does not represent is `lean: unsupported protocol`. A run `case` inside a session is `lean: run case`. A session whose next state carries an argument, or whose transition is not one state, is `lean: unsupported session <name>`. The step is the label, and that argument is a value the finite machine does not store. A session of more than 256 states is `lean: unsupported session (<count>)`. A choreography the monitor cannot represent is `lean: unsupported choreography <name>`, and one of more than 256 states is `lean: unsupported choreography (<count>)`. A family the dispatcher cannot represent is `lean: unsupported family`. A prepare error that is not one of those is printed as the checker printed it, including `seen is not a state machine`, `cannot call run`, `failure arm continues the protocol`, and `dual jump`.
