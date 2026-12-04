@@ -283,6 +283,7 @@ defmodule Muro.Emit.Rust do
         funs: Map.new(user_funs, &{&1.name, &1}),
         steps: step_map,
         step_ids: MapSet.new(steps),
+        fold_steps: fold_only_steps(funs, MapSet.new(steps, & &1.name)),
         types: gloss.types,
         ctor_fns: gloss.ctor_fns,
         variants: gloss.variants,
@@ -343,9 +344,25 @@ defmodule Muro.Emit.Rust do
         {acc ++ [{pname, rn, lay}], scope}
       end)
 
+    borrowed = borrowed_params(fun, st0)
+
+    refs =
+      params
+      |> Enum.zip(borrowed)
+      |> Enum.flat_map(fn {{_src, rn, _lay}, by_ref} -> if by_ref, do: [rn], else: [] end)
+      |> MapSet.new()
+
     env = Enum.reduce(params, [], fn {src, rn, lay}, env -> [{src, rn, lay} | env] end)
-    st = Map.merge(st0, %{n: 0, scope: scope})
-    args = Enum.map_join(params, ", ", fn {_src, rn, lay} -> "#{rn}: #{rty(lay, st)}" end)
+    st = Map.merge(st0, %{n: 0, scope: scope, refs: refs})
+
+    args =
+      params
+      |> Enum.zip(borrowed)
+      |> Enum.map_join(", ", fn
+        {{_src, rn, lay}, true} -> "#{rn}: &#{rty(lay, st)}"
+        {{_src, rn, lay}, false} -> "#{rn}: #{rty(lay, st)}"
+      end)
+
     vis = if fun.export, do: "pub ", else: ""
     ret = rty(fun.ret, st)
     name = emitted_name(fun, st)
@@ -356,6 +373,49 @@ defmodule Muro.Emit.Rust do
     map = if MapSet.member?(st.step_ids, fun), do: st.step_names, else: st.names
     Map.fetch!(map, fun.name)
   end
+
+  # Which parameters of `fun` are taken by reference. A step only a
+  # `sliceFold` calls runs once per byte: it borrows each `Slice` capture
+  # and the rest of the input, so the loop takes no share of a buffer on
+  # each pass. The accumulator, the last parameter, stays by value. Every
+  # other function takes its parameters by value.
+  defp borrowed_params(fun, st) do
+    n = length(fun.params)
+
+    if n >= 3 and MapSet.member?(st.step_ids, fun) and
+         MapSet.member?(Map.get(st, :fold_steps, MapSet.new()), fun.name) do
+      fun.params
+      |> Enum.with_index()
+      |> Enum.map(fn {p, i} -> i < n - 1 and Muro.IR.param_lay(p) == :slice end)
+    else
+      List.duplicate(false, n)
+    end
+  end
+
+  # The generated steps that only a `bfold` names. A step any other term
+  # names, such as a stream's, keeps by-value parameters.
+  defp fold_only_steps(funs, names) do
+    {fold, other} =
+      Enum.reduce(funs, {MapSet.new(), MapSet.new()}, fn fun, acc ->
+        step_refs(fun.body, names, acc)
+      end)
+
+    MapSet.difference(fold, other)
+  end
+
+  defp step_refs({:bfold, step, caps, z, s}, names, {fold, other}),
+    do: step_refs([caps, z, s], names, {MapSet.put(fold, step), other})
+
+  defp step_refs(t, names, acc) when is_tuple(t), do: step_refs(Tuple.to_list(t), names, acc)
+
+  defp step_refs(t, names, acc) when is_list(t),
+    do: Enum.reduce(t, acc, &step_refs(&1, names, &2))
+
+  defp step_refs(t, names, {fold, other}) when is_binary(t) do
+    if MapSet.member?(names, t), do: {fold, MapSet.put(other, t)}, else: {fold, other}
+  end
+
+  defp step_refs(_t, _names, acc), do: acc
 
   defp emit_tm({:var, name}, env, st) do
     case lookup(env, name) do
@@ -587,15 +647,15 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:blen, a}, env, st) do
-    with {:ok, {ls, ex, _, st}} <- emit_tm(a, env, st) do
-      {:ok, {ls, "(#{ex}.len() as u64)", :u64, st}}
+    with {:ok, {ls, va, st}} <- bytes_view(a, env, st) do
+      {:ok, {ls, "(#{va}.len() as u64)", :u64, st}}
     end
   end
 
   defp emit_tm({:beq, a, b}, env, st) do
-    with {:ok, {la, ea, _, st}} <- emit_tm(a, env, st),
-         {:ok, {lb, eb, _, st}} <- emit_tm(b, env, st) do
-      {:ok, {la ++ lb, "#{g("slice_eq")}(#{ea}, #{eb})", :wbool, st}}
+    with {:ok, {la, va, st}} <- bytes_view(a, env, st),
+         {:ok, {lb, vb, st}} <- bytes_view(b, env, st) do
+      {:ok, {la ++ lb, "#{g("slice_eq")}(#{va}, #{vb})", :wbool, st}}
     end
   end
 
@@ -608,9 +668,9 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:bget, s, i}, env, st) do
-    with {:ok, {ls, es, _, st}} <- emit_tm(s, env, st),
+    with {:ok, {ls, vs, st}} <- bytes_view(s, env, st),
          {:ok, {li, ei, _, st}} <- emit_tm(i, env, st) do
-      {:ok, {ls ++ li, "#{g("slice_get")}(#{es}, #{ei})", {:opt, :u8}, st}}
+      {:ok, {ls ++ li, "#{g("slice_get")}(#{vs}, #{ei})", {:opt, :u8}, st}}
     end
   end
 
@@ -641,17 +701,14 @@ defmodule Muro.Emit.Rust do
     if nothing == nil or just == nil do
       {:error, "c:unsupported"}
     else
-      with {:ok, {lines, ex, _, st}} <- emit_tm(s, env, st) do
-        {cur, st} = local(st, nil)
+      with {:ok, {lines, arg, st}} <- uncons_arg(s, env, st) do
         {byte, st} = local(st, nil)
         {rest, st} = local(st, nil)
         pair = g("pair")
         erase = g("erase")
 
-        lines = lines ++ ["let #{cur} = #{ex};"]
-
         expr = """
-        match #{g("slice_uncons")}(&#{cur}) {
+        match #{g("slice_uncons")}(#{arg}) {
             ::std::option::Option::None => #{nothing}(),
             ::std::option::Option::Some((#{byte}, #{rest})) => #{just}(#{erase}(#{pair}(#{byte}, #{rest}))),
         }
@@ -674,27 +731,57 @@ defmodule Muro.Emit.Rust do
       {rest, st} = local(st, nil)
       fname = Map.fetch!(st.step_names, step)
 
-      # A capture is read once, before the loop, and each step takes a
-      # clone of it: a read that moves would be spent after one pass.
+      borrowed =
+        case Map.fetch(st.steps, step) do
+          {:ok, fun} -> borrowed_params(fun, st)
+          :error -> []
+        end
+
+      borrowed =
+        if length(borrowed) == length(ces) + 3,
+          do: borrowed,
+          else: List.duplicate(false, length(ces) + 3)
+
+      # A capture is read once, before the loop. A step that borrows it
+      # takes a reference; otherwise each step takes a clone of it: a
+      # read that moves would be spent after one pass.
       {cap_binds, cap_args, st} =
-        [ces, clays]
+        [ces, clays, Enum.take(borrowed, length(ces))]
         |> Enum.zip()
-        |> Enum.reduce({[], [], st}, fn {ce, clay}, {binds, args, st} ->
+        |> Enum.reduce({[], [], st}, fn {ce, clay, by_ref}, {binds, args, st} ->
           {loc, st} = local(st, g("c"))
-          arg = if copy_value?(clay, st), do: loc, else: "#{loc}.clone()"
+
+          arg =
+            cond do
+              by_ref and clay == :slice -> "&#{loc}"
+              by_ref -> "&#{coerce("#{loc}.clone()", clay, :slice, st)}"
+              copy_value?(clay, st) -> loc
+              true -> "#{loc}.clone()"
+            end
+
           {binds ++ ["let #{loc} = #{ce};"], args ++ [arg], st}
         end)
 
-      args = Enum.join(cap_args ++ [byte, rest, acc], ", ")
+      # The rest of the input is the loop's own view after the pop. A
+      # step that borrows it reads it in place.
+      {rest_bind, rest_arg} =
+        if Enum.at(borrowed, length(ces) + 1),
+          do: {[], "&#{cur}"},
+          else: {["    let #{rest} = #{cur}.clone();"], rest}
 
-      more = [
-        "let mut #{acc} = #{ze};",
-        "let mut #{cur} = #{se};",
-        "while let ::std::option::Option::Some(#{byte}) = #{g("slice_pop")}(&mut #{cur}) {",
-        "    let #{rest} = #{cur}.clone();",
-        "    #{acc} = #{fname}(#{args});",
-        "}"
-      ]
+      args = Enum.join(cap_args ++ [byte, rest_arg, acc], ", ")
+
+      more =
+        [
+          "let mut #{acc} = #{ze};",
+          "let mut #{cur} = #{se};",
+          "while let ::std::option::Option::Some(#{byte}) = #{g("slice_pop")}(&mut #{cur}) {"
+        ] ++
+          rest_bind ++
+          [
+            "    #{acc} = #{fname}(#{args});",
+            "}"
+          ]
 
       {:ok, {cl ++ cap_binds ++ zl ++ sl ++ more, acc, zlay, st}}
     end
@@ -722,30 +809,141 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:slen, a}, env, st) do
-    with {:ok, {ls, ex, lay, st}} <- emit_tm(a, env, st) do
-      {:ok, {ls, "#{g("str_len")}(#{as_str(ex, lay, st)})", :nat, st}}
+    with {:ok, {ls, va, st}} <- str_view(a, env, st) do
+      {:ok, {ls, "#{g("str_len")}(#{va})", :nat, st}}
     end
   end
 
   defp emit_tm({:seq, a, b}, env, st) do
-    with {:ok, {la, ea, laya, st}} <- emit_tm(a, env, st),
-         {:ok, {lb, eb, layb, st}} <- emit_tm(b, env, st) do
-      expr = "#{g("str_eq")}(#{as_str(ea, laya, st)}, #{as_str(eb, layb, st)})"
-      {:ok, {la ++ lb, expr, :wbool, st}}
+    with {:ok, {la, va, st}} <- str_view(a, env, st),
+         {:ok, {lb, vb, st}} <- str_view(b, env, st) do
+      {:ok, {la ++ lb, "#{g("str_eq")}(#{va}, #{vb})", :wbool, st}}
     end
   end
 
   defp emit_tm(_other, _env, _st), do: {:error, "c:unsupported"}
 
+  # A read-only view of a `Slice` term, an expression of type `&[u8]`.
+  # A binder is borrowed in place, a literal is a byte string, and a
+  # sub-slice, `sliceUntil`, or `sliceAfter` of a view narrows the view.
+  # None of them takes a share of a buffer or allocates. Any other term
+  # is built as before and viewed for the rest of the statement.
+  defp bytes_view({:var, name} = tm, env, st) do
+    case lookup(env, name) do
+      {rn, :slice} -> {:ok, {[], "#{rn}.as_bytes()", st}}
+      _ -> owned_view(tm, env, st)
+    end
+  end
+
+  defp bytes_view({:byt, bin}, _env, st) when is_binary(bin),
+    do: {:ok, {[], bytes_literal(bin), st}}
+
+  defp bytes_view({:bsub, s, off, len}, env, st) do
+    with {:ok, {ls, vs, st}} <- bytes_view(s, env, st),
+         {:ok, {lo, eo, _, st}} <- emit_tm(off, env, st),
+         {:ok, {ln, en, _, st}} <- emit_tm(len, env, st) do
+      {:ok, {ls ++ lo ++ ln, "#{g("bytes_sub")}(#{vs}, #{eo}, #{en})", st}}
+    end
+  end
+
+  defp bytes_view({:btil, s, b}, env, st) do
+    with {:ok, {ls, vs, st}} <- bytes_view(s, env, st),
+         {:ok, {lb, eb, _, st}} <- emit_tm(b, env, st) do
+      {:ok, {ls ++ lb, "#{g("bytes_until")}(#{vs}, #{eb})", st}}
+    end
+  end
+
+  defp bytes_view({:baft, s, b}, env, st) do
+    with {:ok, {ls, vs, st}} <- bytes_view(s, env, st),
+         {:ok, {lb, eb, _, st}} <- emit_tm(b, env, st) do
+      {:ok, {ls ++ lb, "#{g("bytes_after")}(#{vs}, #{eb})", st}}
+    end
+  end
+
+  defp bytes_view({:sbytes, s}, env, st) do
+    with {:ok, {ls, vs, st}} <- str_view(s, env, st) do
+      {:ok, {ls, "#{vs}.as_bytes()", st}}
+    end
+  end
+
+  defp bytes_view(tm, env, st), do: owned_view(tm, env, st)
+
+  defp owned_view(tm, env, st) do
+    with {:ok, {ls, ex, _, st}} <- emit_tm(tm, env, st) do
+      {:ok, {ls, "(#{ex}).as_bytes()", st}}
+    end
+  end
+
+  # A read-only view of a `String` term, an expression of type `&str`.
+  defp str_view({:var, name} = tm, env, st) do
+    case lookup(env, name) do
+      {rn, :string} -> {:ok, {[], "#{rn}.as_str()", st}}
+      _ -> owned_str_view(tm, env, st)
+    end
+  end
+
+  defp str_view({:str, bin} = tm, env, st) when is_binary(bin) do
+    if String.valid?(bin),
+      do: {:ok, {[], str_literal(bin), st}},
+      else: owned_str_view(tm, env, st)
+  end
+
+  defp str_view(tm, env, st), do: owned_str_view(tm, env, st)
+
+  defp owned_str_view(tm, env, st) do
+    with {:ok, {ls, ex, lay, st}} <- emit_tm(tm, env, st) do
+      {:ok, {ls, "(#{as_str(ex, lay, st)}).as_str()", st}}
+    end
+  end
+
+  # The argument `muro__slice_uncons` borrows. A `Slice` binder is
+  # borrowed in place; any other term is bound to a local first.
+  defp uncons_arg({:var, name} = tm, env, st) do
+    case lookup(env, name) do
+      {rn, :slice} ->
+        if MapSet.member?(Map.get(st, :refs, MapSet.new()), rn),
+          do: {:ok, {[], rn, st}},
+          else: {:ok, {[], "&#{rn}", st}}
+
+      _ ->
+        bound_arg(tm, env, st)
+    end
+  end
+
+  defp uncons_arg(tm, env, st), do: bound_arg(tm, env, st)
+
+  defp bound_arg(tm, env, st) do
+    with {:ok, {lines, ex, _, st}} <- emit_tm(tm, env, st) do
+      {cur, st} = local(st, nil)
+      {:ok, {lines ++ ["let #{cur} = #{ex};"], "&#{cur}", st}}
+    end
+  end
+
+  @doc false
+  # A Rust byte string literal for `bin`. Printable ASCII other than `"`
+  # and `\\` is itself; every other octet is `\\xNN`.
+  def bytes_literal(bin) when is_binary(bin) do
+    body =
+      bin
+      |> :binary.bin_to_list()
+      |> Enum.map_join(fn
+        c when c >= 0x20 and c < 0x7F and c not in [?", ?\\] -> <<c>>
+        c -> "\\x" <> String.pad_leading(Integer.to_string(c, 16), 2, "0")
+      end)
+
+    "b\"" <> body <> "\""
+  end
+
   # A read of a binder. A `Copy` value is read as itself. A value the run
   # reads at most once on every path is moved, so a unique `Arc` stays
   # unique: `muro__bytes_cat` then grows its accumulator in place. Any
   # other read clones.
+  # A parameter taken by reference is cloned wherever a value is needed.
   defp read_var(name, rn, lay, st) do
-    if copy_value?(lay, st) or Map.get(Map.get(st, :uses, %{}), name, 2) <= 1 do
-      rn
-    else
-      "#{rn}.clone()"
+    cond do
+      MapSet.member?(Map.get(st, :refs, MapSet.new()), rn) -> "#{rn}.clone()"
+      copy_value?(lay, st) or Map.get(Map.get(st, :uses, %{}), name, 2) <= 1 -> rn
+      true -> "#{rn}.clone()"
     end
   end
 
@@ -3064,8 +3262,32 @@ defmodule Muro.Emit.Rust do
         }
     }
 
-    fn #{eq}(a: #{sl}, b: #{sl}) -> bool {
-        a.as_bytes() == b.as_bytes()
+    // Equality, indexing, and narrowing read a borrowed view, so they
+    // take no share of a buffer.
+    fn #{eq}(a: &[u8], b: &[u8]) -> bool {
+        a == b
+    }
+
+    fn #{g("bytes_sub")}(s: &[u8], off: u64, len: u64) -> &[u8] {
+        if off > s.len() as u64 || len > (s.len() as u64) - off {
+            &[]
+        } else {
+            &s[off as usize..(off + len) as usize]
+        }
+    }
+
+    fn #{g("bytes_until")}(s: &[u8], b: u8) -> &[u8] {
+        match s.iter().position(|&c| c == b) {
+            ::std::option::Option::Some(i) => &s[..i],
+            ::std::option::Option::None => s,
+        }
+    }
+
+    fn #{g("bytes_after")}(s: &[u8], b: u8) -> &[u8] {
+        match s.iter().position(|&c| c == b) {
+            ::std::option::Option::Some(i) => &s[i + 1..],
+            ::std::option::Option::None => &[],
+        }
     }
 
     fn #{cat}(a: #{sl}, b: #{sl}) -> #{sl} {
@@ -3098,8 +3320,8 @@ defmodule Muro.Emit.Rust do
         #{sl} { buf: #{buf}::Grown(::std::sync::Arc::new(v)), off: 0, n: n }
     }
 
-    fn #{get}(s: #{sl}, i: u64) -> ::std::option::Option<u8> {
-        if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s.as_bytes()[i as usize]) }
+    fn #{get}(s: &[u8], i: u64) -> ::std::option::Option<u8> {
+        if i >= s.len() as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s[i as usize]) }
     }
 
     fn #{til}(s: #{sl}, b: u8) -> #{sl} {
@@ -3251,8 +3473,8 @@ defmodule Muro.Emit.Rust do
         if s.is_empty() { #{emp}() } else { #{shared}(::std::sync::Arc::from(s)) }
     }
 
-    fn #{eq}(a: #{ty}, b: #{ty}) -> bool {
-        a.as_str() == b.as_str()
+    fn #{eq}(a: &str, b: &str) -> bool {
+        a == b
     }
 
     fn #{cat}(a: #{ty}, b: #{ty}) -> #{ty} {
@@ -3268,8 +3490,8 @@ defmodule Muro.Emit.Rust do
     }
 
     // Counts Unicode scalars. A `#{ty}` holds a `str`, so it is well-formed UTF-8.
-    fn #{len}(s: #{ty}) -> #{g("Nat")} {
-        #{g("from_u64")}(s.as_str().chars().count() as u64)
+    fn #{len}(s: &str) -> #{g("Nat")} {
+        #{g("from_u64")}(s.chars().count() as u64)
     }
     #{bytes}
     """
