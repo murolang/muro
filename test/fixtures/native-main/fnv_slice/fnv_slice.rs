@@ -349,8 +349,32 @@ fn muro__slice_sub(s: muro__slice, off: u64, len: u64) -> muro__slice {
     }
 }
 
-fn muro__slice_eq(a: muro__slice, b: muro__slice) -> bool {
-    a.as_bytes() == b.as_bytes()
+// Equality, indexing, and narrowing read a borrowed view, so they
+// take no share of a buffer.
+fn muro__slice_eq(a: &[u8], b: &[u8]) -> bool {
+    a == b
+}
+
+fn muro__bytes_sub(s: &[u8], off: u64, len: u64) -> &[u8] {
+    if off > s.len() as u64 || len > (s.len() as u64) - off {
+        &[]
+    } else {
+        &s[off as usize..(off + len) as usize]
+    }
+}
+
+fn muro__bytes_until(s: &[u8], b: u8) -> &[u8] {
+    match s.iter().position(|&c| c == b) {
+        ::std::option::Option::Some(i) => &s[..i],
+        ::std::option::Option::None => s,
+    }
+}
+
+fn muro__bytes_after(s: &[u8], b: u8) -> &[u8] {
+    match s.iter().position(|&c| c == b) {
+        ::std::option::Option::Some(i) => &s[i + 1..],
+        ::std::option::Option::None => &[],
+    }
 }
 
 fn muro__bytes_cat(a: muro__slice, b: muro__slice) -> muro__slice {
@@ -383,8 +407,8 @@ fn muro__bytes_fresh(a: &[u8], b: &[u8], n: usize) -> muro__slice {
     muro__slice { buf: muro__bytes_buf::Grown(::std::sync::Arc::new(v)), off: 0, n: n }
 }
 
-fn muro__slice_get(s: muro__slice, i: u64) -> ::std::option::Option<u8> {
-    if i >= s.n as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s.as_bytes()[i as usize]) }
+fn muro__slice_get(s: &[u8], i: u64) -> ::std::option::Option<u8> {
+    if i >= s.len() as u64 { ::std::option::Option::None } else { ::std::option::Option::Some(s[i as usize]) }
 }
 
 fn muro__slice_until(s: muro__slice, b: u8) -> muro__slice {
@@ -433,13 +457,12 @@ pub fn hash(s: muro__slice) -> u32 {
     let mut muro__s = offset();
     let mut muro__s_1 = s;
     while let ::std::option::Option::Some(muro__s_2) = muro__slice_pop(&mut muro__s_1) {
-        let muro__s_3 = muro__s_1.clone();
-        muro__s = muro__step_0(muro__s_2, muro__s_3, muro__s);
+        muro__s = muro__step_0(muro__s_2, &muro__s_1, muro__s);
     }
     muro__s
 }
 
-fn muro__step_0(b: u8, rest: muro__slice, h: u32) -> u32 {
+fn muro__step_0(b: u8, rest: &muro__slice, h: u32) -> u32 {
     mix(h, b)
 }
 
