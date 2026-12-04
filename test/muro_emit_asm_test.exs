@@ -210,6 +210,11 @@ defmodule Muro.EmitAsmTest do
   # b0acb6282866c5db0f0061451e68981547a8fbf8 (priv/muro/ws/).
   @ws "test/fixtures/muro-http/ws"
 
+  # Shift counts are closed numerals, so each count is its own run. 0 and
+  # 64 are the identity and the empty word; 100 is past the width.
+  @shifts [0, 1, 31, 32, 33, 63, 64, 100]
+  @edge64 [0, 1, 1 <<< 31, 1 <<< 32, (1 <<< 32) + 1, 1 <<< 63, (1 <<< 63) - 1, (1 <<< 64) - 1]
+
   # The Nat wrappers of frame.muro (and the evidence that names them)
   # are the boxed image. Phase 1 keeps them asm:scope.
   @nat_wrappers ~w(headKindAt headLen headSize codeOk)
@@ -431,7 +436,7 @@ defmodule Muro.EmitAsmTest do
 
     File.write!(
       Path.join(dir, "words.muro"),
-      File.read!("test/fixtures/asm_words.muro") <> big_book(64)
+      File.read!("test/fixtures/asm_words.muro") <> big_book(64) <> shift_book(@shifts)
     )
 
     source = File.read!(emit_asm!(dir, "words"))
@@ -459,6 +464,8 @@ defmodule Muro.EmitAsmTest do
         {"mix", [u8.(0), u64.(m), u8.(1), u64.(m), {:bytes, ""}, u8.(1)]},
         {"sh64", [u64.(0x8000_0001_F00D_0003)]},
         {"sh64", [u64.(m)]},
+        {"bsum", [{:bytes, ""}]},
+        {"bcount", [{:bytes, ""}, u8.(10)]},
         {"scanSum", [{:bytes, text}]},
         {"scanSum", [{:bytes, ""}]},
         {"bsum", [{:bytes, text}]},
@@ -480,9 +487,15 @@ defmodule Muro.EmitAsmTest do
           do: {"ops32", [u32.(x), u32.(y)]}
         ) ++
         for(
-          x <- [0, 1, 1 <<< 32, (1 <<< 32) + 1, m],
-          y <- [0, 1, 1 <<< 32, (1 <<< 32) + 1, m],
+          x <- @edge64,
+          y <- @edge64,
           do: {"lt64", [u64.(x), u64.(y)]}
+        ) ++
+        for(
+          n <- @shifts,
+          x <- @edge64 ++ [0x8000_0001_F00D_0003, 0x0123_4567_89AB_CDEF],
+          op <- ["shl", "shr"],
+          do: {"#{op}#{n}", [u64.(x)]}
         ) ++
         for s <- ["ab:cd", "abc", "", "xab:"],
             o <- [0, 1, 4, 5, 1 <<< 32],
@@ -510,6 +523,156 @@ defmodule Muro.EmitAsmTest do
     refute_scope(dir, "mixed")
     File.cp!("examples/unboxed.muro", Path.join(dir, "unboxed.muro"))
     refute_scope(dir, "unboxed")
+  end
+
+  test "a string and may fail are refused with their own reasons before a file is written" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "str.muro"), ~s(def greeting : run String := "hi"\n))
+
+    assert_raise Mix.Error, ~r/c:string/, fn ->
+      Mix.Tasks.Muro.Emit.run([Path.join(dir, "str.muro"), "--backend", "asm"])
+    end
+
+    refute File.exists?(Path.join(dir, "str.s"))
+    File.cp!("examples/may-fail-free.muro", Path.join(dir, "may-fail-free.muro"))
+
+    assert_raise Mix.Error, ~r/c:mayfail/, fn ->
+      Mix.Tasks.Muro.Emit.run([Path.join(dir, "may-fail-free.muro"), "--backend", "asm"])
+    end
+
+    refute File.exists?(Path.join(dir, "may-fail-free.s"))
+  end
+
+  @composites """
+  unboxed data Color : Type where
+    red : Color
+    green : Color
+    blue : Color
+
+  unboxed data One : Type where
+    one : Π (+ v : U8) → One
+
+  unboxed data OneC : Type where
+    onec : Π (+ c : Color) → OneC
+
+  unboxed data Two : Type where
+    two : Π (+ a : U8) → Π (+ b : U8) → Two
+
+  unboxed data Mixed : Type where
+    mixed : Π (+ a : U8) → Π (+ b : U64) → Π (+ c : U8) → Mixed
+
+  def mkOne : run Π (+ x : U8) → One :=
+    λ (+ x : U8) → one (addi x (toU8 1))
+
+  def unOne : run Π (+ o : One) → U8 :=
+    λ (+ o : One) → match o motive (λ _ → U8) | one v => addi v (toU8 2)
+
+  def mkOneC : run Π (+ x : U8) → OneC :=
+    λ (+ x : U8) →
+      match (lti x (toU8 100)) motive (λ _ → OneC)
+        | wtrue => onec red
+        | wfalse => onec blue
+
+  def unOneC : run Π (+ o : OneC) → U8 :=
+    λ (+ o : OneC) →
+      match o motive (λ _ → U8)
+        | onec c => (match c motive (λ _ → U8) | red => toU8 10 | green => toU8 20 | blue => toU8 30)
+
+  def mkTwo : run Π (+ x : U8) → Π (+ y : U8) → Two :=
+    λ (+ x : U8) → λ (+ y : U8) → two x y
+
+  def twoSwap : run Π (+ t : Two) → Two :=
+    λ (+ t : Two) → match t motive (λ _ → Two) | two a b => two b (addi a (toU8 1))
+
+  def mkMixed : run Π (+ x : U8) → Π (+ y : U64) → Mixed :=
+    λ (+ x : U8) → λ (+ y : U64) → mixed x (muli y (toU64 3)) (addi x (toU8 1))
+
+  def mixedSum : run Π (+ m : Mixed) → U64 :=
+    λ (+ m : Mixed) → match m motive (λ _ → U64) | mixed a b c => addi b (asU64 (addi a c))
+
+  def mixedRound : run Π (+ x : U8) → Π (+ y : U64) → U64 :=
+    λ (+ x : U8) → λ (+ y : U64) → mixedSum (mkMixed x y)
+
+  def mixedBack : run Π (+ m : Mixed) → Mixed :=
+    λ (+ m : Mixed) → match m motive (λ _ → Mixed) | mixed a b c => mixed c (addi b (toU64 1)) a
+
+  def optAt : run Π (+ s : Slice) → Π (+ i : U64) → Opt U8 :=
+    λ (+ s : Slice) → λ (+ i : U64) → sliceGet s i
+
+  def optOr : run Π (+ o : Opt U8) → Π (+ d : U8) → U8 :=
+    λ (+ o : Opt U8) → λ (+ d : U8) → match o motive (λ _ → U8) | wsome v => v | wnone => d
+
+  def optMk : run Π (+ x : U8) → Opt U8 :=
+    λ (+ x : U8) →
+      match (lti x (toU8 128)) motive (λ _ → Opt U8)
+        | wtrue => wsome x
+        | wfalse => wnone
+
+  def dropN : run Π (+ s : Slice) → Π (+ n : U64) → Slice :=
+    λ (+ s : Slice) → λ (+ n : U64) → slice s n (subi (sliceLen s) n)
+
+  def untilColon : run Π (+ s : Slice) → Slice :=
+    λ (+ s : Slice) → sliceUntil s (toU8 58)
+
+  def afterColon : run Π (+ s : Slice) → Slice :=
+    λ (+ s : Slice) → sliceAfter s (toU8 58)
+  """
+
+  test "small composites are one register, and padded, mixed, Opt, and slice results match the IR" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "comp.muro"), @composites)
+    source = File.read!(emit_asm!(dir, "comp"))
+    assert_zero_heap(dir, "comp", source)
+    {funs, reps} = image!(Path.join(dir, "comp.muro"))
+    u8 = &{:word, :u8, &1}
+    u64 = &{:word, :u64, &1}
+    cc = fn d, c, fs -> {:con, d, c, fs} end
+    m = (1 <<< 64) - 1
+
+    cases =
+      for(x <- [0, 5, 99, 100, 254, 255], do: {"mkOne", [u8.(x)]}) ++
+        for(x <- [0, 5, 255], do: {"unOne", [cc.("One", "one", [u8.(x)])]}) ++
+        for(x <- [0, 99, 100, 255], do: {"mkOneC", [u8.(x)]}) ++
+        for(
+          c <- ["red", "green", "blue"],
+          do: {"unOneC", [cc.("OneC", "onec", [con({"Color", c})])]}
+        ) ++
+        for(x <- [0, 255], y <- [0, 7, 255], do: {"mkTwo", [u8.(x), u8.(y)]}) ++
+        [
+          {"twoSwap", [cc.("Two", "two", [u8.(1), u8.(255)])]},
+          {"mkMixed", [u8.(200), u64.(0x1234_5678_9ABC_DEF0)]},
+          {"mkMixed", [u8.(0), u64.(m)]},
+          {"mixedSum", [cc.("Mixed", "mixed", [u8.(9), u64.(1 <<< 40), u8.(250)])]},
+          {"mixedRound", [u8.(255), u64.(m - 5)]},
+          {"mixedBack", [cc.("Mixed", "mixed", [u8.(1), u64.(m), u8.(2)])]}
+        ] ++
+        for(i <- [0, 2, 3, 1 <<< 32], do: {"optAt", [{:bytes, "xyz"}, u64.(i)]}) ++
+        [{"optAt", [{:bytes, ""}, u64.(0)]}] ++
+        for(
+          o <- [:none, {:some, u8.(0)}, {:some, u8.(255)}],
+          d <- [0, 77],
+          do: {"optOr", [o, u8.(d)]}
+        ) ++
+        for(x <- [0, 127, 128, 255], do: {"optMk", [u8.(x)]}) ++
+        for(s <- ["abc", ""], n <- [0, 1, 3, 4], do: {"dropN", [{:bytes, s}, u64.(n)]}) ++
+        for(
+          s <- ["ab:cd", ":", "abc", "", "a:"],
+          f <- ["untilColon", "afterColon"],
+          do: {f, [{:bytes, s}]}
+        )
+
+    assert_cases(dir, "comp", funs, reps, cases)
+  end
+
+  defp shift_book(counts) do
+    Enum.map_join(counts, "\n", fn n ->
+      """
+
+      def shl#{n} : run Π (+ x : U64) → U64 := λ (+ x : U64) → shli x #{n}
+
+      def shr#{n} : run Π (+ x : U64) → U64 := λ (+ x : U64) → shri x #{n}
+      """
+    end)
   end
 
   defp big_book(k) do
@@ -787,6 +950,23 @@ defmodule Muro.EmitAsmTest do
             "  bne 8b"
           ]
 
+        _ when ret == :slice ->
+          [
+            "  movs r4, r0",
+            "  movs r5, r1",
+            "  movs r0, r1",
+            "  bl put_hex32",
+            "5:",
+            "  cmp r5, #0",
+            "  beq 6f",
+            "  ldrb r0, [r4]",
+            "  bl put_hex32",
+            "  adds r4, #1",
+            "  subs r5, #1",
+            "  b 5b",
+            "6:"
+          ]
+
         _ when w == 2 ->
           ["  movs r4, r1", "  bl put_hex32", "  movs r0, r4", "  bl put_hex32"]
 
@@ -814,34 +994,58 @@ defmodule Muro.EmitAsmTest do
   defp encode({:word, _k, n}, _lay, _reps), do: [n]
   defp encode(true, _lay, _reps), do: [1]
   defp encode(false, _lay, _reps), do: [0]
+  defp encode(:none, _lay, _reps), do: [0, 0]
+  defp encode({:some, v}, {:opt, p}, reps), do: [1 | encode(v, p, reps)]
+  defp encode({:bytes, b}, :slice, _reps), do: [byte_size(b) | :binary.bin_to_list(b)]
 
   defp encode({:con, d, c, fields}, _lay, reps) do
     case Map.fetch!(reps, d) do
       {:enum, cs} ->
         [Enum.find_index(cs, &(&1 == c))]
 
-      {:value, [{^c, fs}]} ->
-        Enum.zip(fields, fs) |> Enum.flat_map(fn {v, {_, l, _}} -> encode(v, l, reps) end)
+      {:value, [{^c, _fs}]} ->
+        {placed, words, _align} = struct_layout(d, reps)
+        zero = List.duplicate(0, words)
+
+        Enum.zip(fields, placed)
+        |> Enum.reduce(zero, fn {v, {_name, lay, off}}, acc ->
+          ws = encode(v, lay, reps)
+          Enum.slice(acc, 0, off) ++ ws ++ Enum.slice(acc, (off + length(ws))..-1//1)
+        end)
     end
+  end
+
+  # AAPCS, read independently of asm_proto.ex: each live field takes
+  # whole words, a U64 starts at an even word, and a struct holding a
+  # U64 is a whole number of 8-byte units.
+  defp struct_layout(d, reps) do
+    {:value, [{_c, fs}]} = Map.fetch!(reps, d)
+
+    {placed, {words, align}} =
+      Enum.map_reduce(fs, {0, 4}, fn {name, lay, _}, {off, al} ->
+        {w, a, _} = shape(lay, reps)
+        off = if a == 8, do: off + rem(off, 2), else: off
+        {{name, lay, off}, {off + w, max(al, a)}}
+      end)
+
+    {placed, if(align == 8, do: words + rem(words, 2), else: words), align}
   end
 
   defp shape(lay, _reps) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
   defp shape(:u64, _reps), do: {2, 8, :r2}
   defp shape(:slice, _reps), do: {2, 4, :r2}
+  defp shape({:opt, _}, _reps), do: {2, 4, :r2}
 
   defp shape({:data, d}, reps) do
     case Map.fetch!(reps, d) do
       {:enum, _} ->
         {1, 4, :r1}
 
-      {:value, [{_, fs}]} ->
-        {w, a} =
-          Enum.reduce(fs, {0, 4}, fn {_, l, _}, {w, a} ->
-            {lw, la, _} = shape(l, reps)
-            {w + lw, max(a, la)}
-          end)
-
-        {w, a, :mem}
+      {:value, [{_, _fs}]} ->
+        case struct_layout(d, reps) do
+          {_, 1, 4} -> {1, 4, :r1}
+          {_, w, a} -> {w, a, :mem}
+        end
     end
   end
 

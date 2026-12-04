@@ -2,46 +2,50 @@
 
 ## 0.25.5
 
-`--backend asm` emits a zero-heap protocol fragment beside the existing
-Nat fragment. A book whose live layouts are words (`U8`, `U32`, `U64`,
-`WBool`), all-nullary data, `Opt` of a one-word payload, byte slices,
-and single-constructor `unboxed data` of those is GNU Thumb for
-Cortex-M0, with no arena, no libc, and no semihosting. `U64` is a
-true 64-bit AAPCS value (two registers or two stack slots). A slice
-is `(p, n)` and is returned in `r0`/`r1`. `sliceFold` is a counted
-loop over the host buffer. An unboxed product larger than four bytes
-is returned through a hidden AAPCS result pointer, and arguments past
-`r0`–`r3` go on the stack. A book that stays in the Nat fragment is
-unchanged: the boxed Peano arena, `muro_suc`, and the existing QEMU
-tests remain. A mixed protocol-and-Nat run, `bytesCat`, a string, a
-stream, an unapplied lambda, and a tensor stay refused (`asm:scope`,
-`c:string`, `c:lambda`, `c:machine`, `c:mayfail`).
+The Rust emitter reads a `Slice` or a `String` through a borrowed view
+when the use is a length, an index, an equality, or a narrowing under
+one of those. A binder is read in place and a byte or string literal
+is compared as `b"..."` or `"..."`, so those reads no longer take a
+share of a buffer or allocate a `muro__slice` for the literal.
+`muro__slice_eq` and `muro__slice_get` take `&[u8]`; `muro__str_eq`
+and `muro__str_len` take `&str`. `muro__bytes_sub`,
+`muro__bytes_until`, and `muro__bytes_after` narrow a borrowed view.
 
-The first acceptance books are the WebSocket UTF-8 DFA and frame
-header parser from murolang/muro-http (`utf8Step`, `utf8Feed`,
-`utf8Check`, `utf8Split`, `parseHead`, `kindOf`). High-throughput
-server use stays on `--backend c` and `--backend rust`.
+A `sliceFold` step borrows its `Slice` captures and the rest of the
+input, so the loop no longer clones them on every octet. The
+accumulator stays by value. A step a stream also names keeps
+by-value parameters.
+
+A run that only reads a `Slice` or `String` parameter keeps its
+by-value signature and lends the parameter to a private `muro__ref_`
+function that takes it by reference. Calls within the book call that
+function. A call from a host that takes the value by value is
+unchanged.
 
 ### Tests
 
-- `test/muro_emit_asm_test.exs`: the existing Nat cases still pass;
-  new cases emit the vendored muro-http books and a words-and-structs
-  fixture, assemble with `arm-none-eabi-as -mcpu=cortex-m0 -mthumb`
-  without assembler warnings, link with the no-libc script, and run
-  under `qemu-system-arm -M microbit` against `Muro.IR.Eval`, including
-  7-bit, 16-bit, and 64-bit frame lengths, a length above 2^32, and a
-  frame past 1020 bytes. The protocol image has no arena and no
-  undefined symbols.
-- `test/fixtures/emit-examples.digest`: the examples that now sit in
-  the protocol fragment, and the Go image header carrying 0.25.5.
-- `test/fixtures/native-main/fnv_slice/fnv_slice.s`: the protocol
-  image of that example, now in the native-identity goldens.
+- `test/muro_emit_rust_borrow_test.exs`: borrowed reads, literal
+  comparisons, fold steps, and lending keep the same results; a
+  shared buffer is not held after a read; those loops allocate
+  nothing; the emitted text has no per-byte `.clone()` or
+  `muro__slice_static` of a comparison literal; `rustc -D warnings
+  -F unsafe_code` builds the book; a second emit is identical.
+- The existing Rust emit tests.
+- The borrow tests also cover a `match` arm that returns a parameter,
+  mutually recursive runs that only read a `Slice`, a nested
+  `sliceFold`, a step a stream also names, and a parameter that
+  escapes through a pair.
+- `manual/emit.md` describes the borrowed views, the `muro__ref_`
+  helpers, and the 0.25.4 / 0.25.5 shared-runtime break.
+- `test/fixtures/native-main/{bytes,fnv_slice}/*.rs`: the Rust image
+  of those examples.
+- `test/fixtures/emit-examples.digest`: the Rust image of the
+  examples, and the Go image header carrying 0.25.5.
 
 ### Package
 
 - `muro_visor` depends on `{:muro, "~> 0.25.5"}`.
 - Version 0.25.5.
-
 
 ## 0.25.4
 

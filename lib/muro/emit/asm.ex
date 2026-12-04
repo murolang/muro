@@ -6,7 +6,8 @@ defmodule Muro.Emit.Asm do
   The text is what the assembler translates. A book that stays in the
   Nat fragment is the boxed Peano arena this file already emits: a
   closed numeral is the successor chain for `suc`. A book whose live
-  layouts are words, all-nullary data, slices, and unboxed products is
+  layouts are words, all-nullary data, `Opt` of a one-word payload, slices,
+  and unboxed products is
   the zero-heap protocol image in `Muro.Emit.AsmProto`. A refusal is
   the elaboration's, `c:string` when the image carries a string, or
   `asm:scope` when the image is outside both fragments. `asm:scope`

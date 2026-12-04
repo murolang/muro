@@ -14,15 +14,23 @@ defmodule Muro.Emit.AsmProto do
       (an even register, or an 8-byte-aligned stack slot) and the
       result is `r0`/`r1`, as AAPCS passes `uint64_t`.
     * `Slice` is `(p, n)`, the C image's `muro__slice`. `p` is never
-      null: an empty literal and an out-of-range view point at the
-      one-byte `muro_empty_bytes`. A slice result is `r0`/`r1`.
+      null. An empty literal, an out-of-range view, and a missed
+      `sliceAfter` point at the one-byte `muro_empty_bytes`. An in-range
+      empty view is `{p + off, 0}`, so a host keys off `n == 0`, not the
+      pointer. A slice result is `r0`/`r1`.
     * `Opt` of a one-word payload is `(tag, value)`: `wnone` is tag 0,
       `wsome` is tag 1. A result is `r0`/`r1`.
     * A single-constructor `unboxed data` is its live fields in order,
-      each at least one word, a `U64` field at an even word. It is
-      passed by value as AAPCS passes a composite (registers, then the
-      stack, split when it starts in registers). It is returned through
-      a hidden result pointer in `r0`, which is also the result.
+      each at least one word (a field is a word, not a packed byte), a
+      `U64` field at an even word, and its size rounded up to 8 bytes
+      when it holds a `U64`. Padding words are zero. It is passed by
+      value as AAPCS passes a composite (registers, then the stack,
+      split when it starts in registers). A composite of 4 bytes or
+      less, which here is a struct of one one-word field, is passed and
+      returned in `r0`. A larger one is returned through a hidden
+      result pointer in `r0`, which is also the result. A slice and an
+      `Opt` result are the two-register convention above, not a
+      composite return.
 
   Every live value is a word slot in the frame. Outgoing stack
   arguments sit at the bottom of the frame. A jump inside a function is
@@ -79,8 +87,12 @@ defmodule Muro.Emit.AsmProto do
         {1, 4, :r1}
 
       {:value, [{_ctor, _fields}]} ->
-        {_fields, words, align} = struct_of(name, ctx)
-        {words, align, :mem}
+        case struct_of(name, ctx) do
+          # A composite of 4 bytes or less is one register, in and out,
+          # as AAPCS passes and returns it.
+          {_fields, 1, 4} -> {1, 4, :r1}
+          {_fields, words, align} -> {words, align, :mem}
+        end
 
       _ ->
         throw(:scope)
@@ -482,6 +494,14 @@ defmodule Muro.Emit.AsmProto do
     {load32("r0", ctor_index(st.ctx, data, ctor)), st}
   end
 
+  # A struct of one one-word field is that word.
+  defp emit0({:con, data, _ctor, [arg]}, st) do
+    case shape({:data, data}, st.ctx) do
+      {1, 4, :r1} -> emit(arg, st)
+      _ -> throw(:scope)
+    end
+  end
+
   defp emit0({:call, f, args}, st) do
     sig = sig!(st, f)
     if sig.hidden, do: throw(:scope)
@@ -685,18 +705,21 @@ defmodule Muro.Emit.AsmProto do
     {fields, _w, _a} = struct_of(data, st.ctx)
     if length(fields) != length(args), do: throw(:scope)
 
-    Enum.zip(fields, args)
-    |> Enum.reduce({[], st}, fn {{_f, flay, foff}, arg}, {acc, st} ->
-      {fw, _, fcls} = shape(flay, st.ctx)
+    {_f, words, _a} = struct_of(data, st.ctx)
 
-      if fcls == :mem do
-        {lines, st} = emit_into(arg, flay, base + foff, st)
-        {acc ++ lines, st}
-      else
-        {lines, st} = emit(arg, st)
-        {acc ++ lines ++ store_regs(st, base + foff, fw), st}
+    covered =
+      Enum.flat_map(fields, fn {_f, flay, foff} ->
+        Enum.to_list(foff..(foff + words(flay, st.ctx) - 1))
+      end)
+
+    pad =
+      case for(i <- 0..(words - 1), i not in covered, do: i) do
+        [] -> []
+        ws -> ["  movs r0, #0"] ++ Enum.flat_map(ws, &str("r0", off(st, base + &1)))
       end
-    end)
+
+    {lines, st} = into_fields(fields, args, base, st)
+    {lines ++ pad, st}
   end
 
   defp into0({:call, f, args}, _lay, base, st) do
@@ -718,6 +741,21 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0(_tm, _lay, _base, _st), do: throw(:scope)
+
+  defp into_fields(fields, args, base, st) do
+    Enum.zip(fields, args)
+    |> Enum.reduce({[], st}, fn {{_f, flay, foff}, arg}, {acc, st} ->
+      {fw, _, fcls} = shape(flay, st.ctx)
+
+      if fcls == :mem do
+        {lines, st} = emit_into(arg, flay, base + foff, st)
+        {acc ++ lines, st}
+      else
+        {lines, st} = emit(arg, st)
+        {acc ++ lines ++ store_regs(st, base + foff, fw), st}
+      end
+    end)
+  end
 
   # -- calls --------------------------------------------------------------
 
