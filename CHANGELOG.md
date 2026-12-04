@@ -8,6 +8,7 @@
 
 - `test/fixtures/emit-examples.digest`: the Lean image of the examples, and the Go image header carrying 0.26.2.
 - Session, monitor, and family names `rfl`, `not`, and `min` are claimed. Tests scan every book this backend emits, including sessions, monitors, and families.
+- The reserved-identifier scan is checked against an independent harvest of binders in the emitter Lean sources.
 
 ### Package
 

@@ -220,12 +220,33 @@ defmodule Muro.EmitLeanTest do
       refute MapSet.member?(Lean.Pure.reserved(), name), name
     end
 
-    # Class-wide: a name the emitter itself binds, and that is not a
-    # Lean core or runtime name, must not be reserved.
+    # Class-wide: an independent harvest of binders in the emitter
+    # Lean sources must be a subset of `bound/1`, and those names must
+    # stay out of the reserved set. This is not `bound ∩ reserved`,
+    # which is empty by construction of `external/1`.
+    harvested = MapSet.new(Muro.EmitLeanTest.BinderHarvest.names(source))
+
+    # Harmless harvest false positives only. Each entry needs a comment
+    # saying why it is not a gap in `bound/1`. Empty while the harvest
+    # agrees with the collector.
+    allow = MapSet.new([])
+
+    missing =
+      harvested
+      |> Enum.reject(&MapSet.member?(allow, &1))
+      |> Enum.reject(&MapSet.member?(bound, &1))
+      |> Enum.sort()
+
+    assert missing == []
+
+    # Environment names (`id`, `none`, `muroToInt`, …) can be both a
+    # binder and reserved by construction. Anything else the harvest
+    # finds must not be reserved.
     env = MapSet.new(Lean.Name.core() ++ Lean.Runtime.names() ++ Lean.Name.keywords())
 
     leaked =
-      bound
+      harvested
+      |> Enum.reject(&MapSet.member?(allow, &1))
       |> Enum.reject(&MapSet.member?(env, &1))
       |> Enum.filter(&MapSet.member?(Lean.Pure.reserved(), &1))
       |> Enum.sort()
@@ -648,4 +669,332 @@ defmodule Muro.EmitLeanTest do
       assert {"", 0} == lean!(src)
     end
   end
+end
+
+defmodule Muro.EmitLeanTest.BinderHarvest do
+  @moduledoc false
+
+  # A second, deliberately simple binder harvest over Lean text. It does
+  # not call `Muro.Emit.Lean.Idents.bound/1` or share its collector, so a
+  # gap in that scan can still fail the reserved-set test.
+  @ident ~r/\A(?:\p{L}|_)(?:\p{L}|\p{N}|_|')*/u
+  @header ~w(def class inductive structure theorem instance)
+  @stop ~w(def class inductive structure theorem instance namespace end deriving mutual)
+  @keywords MapSet.new(
+              ~w(abbrev at attribute axiom break by calc catch class continue decreasing_by def
+                 deriving do else end example export extends finally for from fun have hiding if
+                 import in inductive infix infixl infixr instance let local macro match mutual
+                 namespace noncomputable nomatch nofun notation obtain opaque open partial prefix
+                 private protected rec return section set_option show structure suffices syntax
+                 termination_by then theorem try universe unless unsafe variable where with mut
+                 Type Prop Sort λ)
+            )
+
+  def names(text) when is_binary(text) do
+    text
+    |> tokenize()
+    |> harvest([])
+    |> Enum.reject(&MapSet.member?(@keywords, &1))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  # -- tokenize (independent of Lean.Idents) --------------------------------
+
+  defp tokenize(text), do: tokenize(text, false, [])
+  defp tokenize(<<>>, _dot, acc), do: Enum.reverse(acc)
+
+  defp tokenize(<<"--", rest::binary>>, _dot, acc), do: tokenize(drop_line(rest), false, acc)
+  defp tokenize(<<"/-", rest::binary>>, _dot, acc), do: tokenize(drop_block(rest, 1), false, acc)
+  defp tokenize(<<"\"", rest::binary>>, _dot, acc), do: tokenize(drop_string(rest), false, acc)
+
+  defp tokenize(<<".", rest::binary>>, _dot, acc),
+    do: tokenize(rest, true, [{:dot, true} | acc])
+
+  defp tokenize(<<"→", rest::binary>>, _, acc), do: tokenize(rest, false, [:arrow | acc])
+  defp tokenize(<<"↦", rest::binary>>, _, acc), do: tokenize(rest, false, [:arrow | acc])
+  defp tokenize(<<"->", rest::binary>>, _, acc), do: tokenize(rest, false, [:arrow | acc])
+  defp tokenize(<<"=>", rest::binary>>, _, acc), do: tokenize(rest, false, [:arrow | acc])
+  defp tokenize(<<"⟨", rest::binary>>, _, acc), do: tokenize(rest, false, [:langle | acc])
+  defp tokenize(<<"⟩", rest::binary>>, _, acc), do: tokenize(rest, false, [:rangle | acc])
+  defp tokenize(<<"←", rest::binary>>, _, acc), do: tokenize(rest, false, [:bind | acc])
+  defp tokenize(<<"∃", rest::binary>>, _, acc), do: tokenize(rest, false, [:exists | acc])
+  defp tokenize(<<"∀", rest::binary>>, _, acc), do: tokenize(rest, false, [:forall | acc])
+  defp tokenize(<<"λ", rest::binary>>, _, acc), do: tokenize(rest, false, [:lambda | acc])
+  defp tokenize(<<":=", rest::binary>>, _, acc), do: tokenize(rest, false, [:assign | acc])
+  defp tokenize(<<"::", rest::binary>>, _, acc), do: tokenize(rest, false, [:cons | acc])
+  defp tokenize(<<":", rest::binary>>, _, acc), do: tokenize(rest, false, [:colon | acc])
+  defp tokenize(<<"(", rest::binary>>, _, acc), do: tokenize(rest, false, [:lpar | acc])
+  defp tokenize(<<")", rest::binary>>, _, acc), do: tokenize(rest, false, [:rpar | acc])
+  defp tokenize(<<"{", rest::binary>>, _, acc), do: tokenize(rest, false, [:lcurly | acc])
+  defp tokenize(<<"}", rest::binary>>, _, acc), do: tokenize(rest, false, [:rcurly | acc])
+  defp tokenize(<<"[", rest::binary>>, _, acc), do: tokenize(rest, false, [:lsquare | acc])
+  defp tokenize(<<"]", rest::binary>>, _, acc), do: tokenize(rest, false, [:rsquare | acc])
+  defp tokenize(<<",", rest::binary>>, _, acc), do: tokenize(rest, false, [:comma | acc])
+  defp tokenize(<<";", rest::binary>>, _, acc), do: tokenize(rest, false, [:semi | acc])
+  defp tokenize(<<"|||", rest::binary>>, _, acc), do: tokenize(rest, false, [:other | acc])
+  defp tokenize(<<"<|>", rest::binary>>, _, acc), do: tokenize(rest, false, [:other | acc])
+  defp tokenize(<<"|>", rest::binary>>, _, acc), do: tokenize(rest, false, [:other | acc])
+  defp tokenize(<<"||", rest::binary>>, _, acc), do: tokenize(rest, false, [:other | acc])
+  defp tokenize(<<"<|", rest::binary>>, _, acc), do: tokenize(rest, false, [:other | acc])
+  defp tokenize(<<"|", rest::binary>>, _, acc), do: tokenize(rest, false, [:bar | acc])
+
+  defp tokenize(text, dot, acc) do
+    cond do
+      ident_start?(text) ->
+        case Regex.run(@ident, text) do
+          [tok] ->
+            rest = binary_part(text, byte_size(tok), byte_size(text) - byte_size(tok))
+            tokenize(rest, false, [{:ident, tok, dot} | acc])
+
+          _ ->
+            <<_::utf8, rest::binary>> = text
+            tokenize(rest, false, acc)
+        end
+
+      true ->
+        case text do
+          <<_::utf8, rest::binary>> -> tokenize(rest, false, acc)
+          <<>> -> Enum.reverse(acc)
+        end
+    end
+  end
+
+  defp ident_start?(<<>>), do: false
+  defp ident_start?(<<c, _::binary>>) when c in ?A..?Z or c in ?a..?z or c == ?_, do: true
+  defp ident_start?(<<c, _::binary>>) when c < 128, do: false
+  defp ident_start?(text), do: Regex.match?(~r/\A\p{L}/u, text)
+
+  defp drop_line(<<"\n", rest::binary>>), do: rest
+  defp drop_line(<<>>), do: <<>>
+  defp drop_line(<<_::utf8, rest::binary>>), do: drop_line(rest)
+
+  defp drop_block(<<>>, _), do: <<>>
+  defp drop_block(<<"/-", rest::binary>>, n), do: drop_block(rest, n + 1)
+  defp drop_block(<<"-/", rest::binary>>, 1), do: rest
+  defp drop_block(<<"-/", rest::binary>>, n), do: drop_block(rest, n - 1)
+  defp drop_block(<<_::utf8, rest::binary>>, n), do: drop_block(rest, n)
+
+  defp drop_string(<<>>), do: <<>>
+  defp drop_string(<<"\\\\", rest::binary>>), do: drop_string(rest)
+  defp drop_string(<<"\\\"", rest::binary>>), do: drop_string(rest)
+  defp drop_string(<<"\"", rest::binary>>), do: rest
+  defp drop_string(<<_::utf8, rest::binary>>), do: drop_string(rest)
+
+  # -- harvest --------------------------------------------------------------
+
+  defp harvest([], acc), do: acc
+
+  defp harvest([{:ident, "let", false} | rest], acc) do
+    {names, rest} = take_let(rest)
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([{:ident, "fun", false} | rest], acc) do
+    {names, rest} = take_until_arrow(rest, [])
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([:lambda | rest], acc) do
+    {names, rest} = take_until_arrow(rest, [])
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([:bar | rest], acc) do
+    {names, rest} = take_until_arrow(rest, [])
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([{:ident, kw, false} | rest], acc) when kw in @header do
+    {names, rest} = take_header(rest)
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([{:ident, "have", false} | rest], acc) do
+    {names, rest} = take_have(rest)
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([q | rest], acc) when q in [:exists, :forall] do
+    {names, rest} = take_quantifier(rest)
+    harvest(rest, names ++ acc)
+  end
+
+  defp harvest([{:ident, name, false}, :bind | rest], acc) do
+    harvest(rest, [name | acc])
+  end
+
+  defp harvest([_ | rest], acc), do: harvest(rest, acc)
+
+  defp take_let([{:ident, "rec", false} | rest]), do: take_let(rest)
+  defp take_let([{:ident, name, false} | rest]), do: {[name], rest}
+
+  defp take_let([open | rest]) when open in [:lpar, :lcurly, :langle] do
+    stop = close(open)
+    {names, rest} = binders_in(rest, stop, [])
+    {names, skip_to(rest, :assign)}
+  end
+
+  defp take_let(rest), do: {[], rest}
+
+  defp take_have([{:ident, name, false}, :assign | rest]), do: {[name], rest}
+  defp take_have([{:ident, name, false}, :colon | rest]), do: {[name], skip_to(rest, :assign)}
+  defp take_have(rest), do: {[], rest}
+
+  defp take_quantifier([open | rest]) when open in [:lpar, :lcurly] do
+    binders_in(rest, close(open), [])
+  end
+
+  defp take_quantifier(tokens), do: take_until_comma(tokens, [])
+
+  defp take_until_comma([:comma | rest], acc), do: {acc, rest}
+  defp take_until_comma([:colon | rest], acc), do: {acc, skip_to(rest, :comma)}
+
+  defp take_until_comma([{:ident, _, false}, :dot | rest], acc),
+    do: take_until_comma(skip_ident(rest), acc)
+
+  defp take_until_comma([{:ident, name, false} | rest], acc),
+    do: take_until_comma(rest, [name | acc])
+
+  defp take_until_comma([open | rest], acc) when open in [:lpar, :lcurly, :langle] do
+    {names, rest} = binders_in(rest, close(open), [])
+    take_until_comma(rest, names ++ acc)
+  end
+
+  defp take_until_comma([], acc), do: {acc, []}
+  defp take_until_comma([_ | rest], acc), do: take_until_comma(rest, acc)
+
+  defp take_header(rest) do
+    {name, rest} = header_name(rest)
+    {params, rest} = take_telescopes(rest, [])
+    {fields, rest} = maybe_fields(rest)
+    {List.wrap(name) ++ params ++ fields, rest}
+  end
+
+  defp header_name([{:ident, "where", false} | _] = rest), do: {nil, rest}
+
+  defp header_name([{:ident, name, false} | rest]) do
+    if name in @stop, do: {nil, [{:ident, name, false} | rest]}, else: {name, rest}
+  end
+
+  defp header_name(rest), do: {nil, rest}
+
+  defp take_telescopes([:assign | rest], acc), do: {acc, rest}
+  defp take_telescopes([{:ident, "where", false} | _] = rest, acc), do: {acc, rest}
+  defp take_telescopes([:bar | _] = rest, acc), do: {acc, rest}
+  defp take_telescopes([{:ident, kw, false} | _] = rest, acc) when kw in @stop, do: {acc, rest}
+  defp take_telescopes([:colon | rest], acc), do: {acc, skip_header_type(rest)}
+
+  # Implicit `[...]` parameters are typeclass arguments, not binders.
+  # Collecting them would treat `BEq` in `[BEq α]` as bound.
+  defp take_telescopes([:lsquare | rest], acc) do
+    {_skipped, rest} = skip_group(rest, :rsquare, 0)
+    take_telescopes(rest, acc)
+  end
+
+  defp take_telescopes([open | rest], acc) when open in [:lpar, :lcurly, :langle] do
+    {names, rest} = binders_in(rest, close(open), [])
+    take_telescopes(rest, names ++ acc)
+  end
+
+  defp take_telescopes([], acc), do: {acc, []}
+  defp take_telescopes([_ | rest], acc), do: take_telescopes(rest, acc)
+
+  defp skip_header_type([:assign | _] = rest), do: rest
+  defp skip_header_type([{:ident, "where", false} | _] = rest), do: rest
+  defp skip_header_type([:bar | _] = rest), do: rest
+  defp skip_header_type([{:ident, kw, false} | _] = rest) when kw in @stop, do: rest
+  defp skip_header_type([]), do: []
+  defp skip_header_type([_ | rest]), do: skip_header_type(rest)
+
+  defp maybe_fields([{:ident, "where", false} | rest]), do: take_fields(rest, [])
+  defp maybe_fields(rest), do: {[], rest}
+
+  defp take_fields([{:ident, kw, false} | _] = rest, acc) when kw in @stop, do: {acc, rest}
+
+  defp take_fields([{:ident, name, false}, :colon | rest], acc) do
+    take_fields(skip_field_type(rest), [name | acc])
+  end
+
+  defp take_fields([{:ident, name, false}, :assign | rest], acc) do
+    take_fields(rest, [name | acc])
+  end
+
+  defp take_fields([:bar | _] = rest, acc), do: {acc, rest}
+  defp take_fields([], acc), do: {acc, []}
+  defp take_fields([_ | rest], acc), do: take_fields(rest, acc)
+
+  # After `field :`, skip the type and a `:= default`, but do not treat
+  # `Bool := true` as a new `where` local.
+  defp skip_field_type([{:ident, kw, false} | _] = rest) when kw in @stop, do: rest
+  defp skip_field_type([{:ident, _, false}, :colon | _] = rest), do: rest
+  defp skip_field_type([:bar | _] = rest), do: rest
+  defp skip_field_type([]), do: []
+  defp skip_field_type([_ | rest]), do: skip_field_type(rest)
+
+  defp take_until_arrow([:arrow | rest], acc), do: {acc, rest}
+  defp take_until_arrow([:bar | _] = rest, acc), do: {acc, rest}
+  defp take_until_arrow([{:ident, kw, false} | _] = rest, acc) when kw in @stop, do: {acc, rest}
+  defp take_until_arrow([:colon | rest], acc), do: {acc, skip_to_arrow_or_stop(rest)}
+
+  defp take_until_arrow([{:ident, _, false}, :dot | rest], acc),
+    do: take_until_arrow(skip_ident(rest), acc)
+
+  defp take_until_arrow([{:ident, name, false} | rest], acc),
+    do: take_until_arrow(rest, [name | acc])
+
+  defp take_until_arrow([open | rest], acc) when open in [:lpar, :lcurly, :langle] do
+    {names, rest} = binders_in(rest, close(open), [])
+    take_until_arrow(rest, names ++ acc)
+  end
+
+  defp take_until_arrow([], acc), do: {acc, []}
+  defp take_until_arrow([_ | rest], acc), do: take_until_arrow(rest, acc)
+
+  defp skip_to_arrow_or_stop([:arrow | rest]), do: rest
+  defp skip_to_arrow_or_stop([:bar | _] = rest), do: rest
+  defp skip_to_arrow_or_stop([{:ident, kw, false} | _] = rest) when kw in @stop, do: rest
+  defp skip_to_arrow_or_stop([]), do: []
+  defp skip_to_arrow_or_stop([_ | rest]), do: skip_to_arrow_or_stop(rest)
+
+  defp binders_in([stop | rest], stop, acc), do: {acc, rest}
+  defp binders_in([:colon | rest], stop, acc), do: {acc, skip_to(rest, stop)}
+
+  defp binders_in([{:ident, _, false}, :dot | rest], stop, acc),
+    do: binders_in(skip_ident(rest), stop, acc)
+
+  defp binders_in([{:ident, name, false} | rest], stop, acc),
+    do: binders_in(rest, stop, [name | acc])
+
+  defp binders_in([open | rest], stop, acc) when open in [:lpar, :lcurly, :langle, :lsquare] do
+    {_inner, rest} = skip_group(rest, close(open), 0)
+    binders_in(rest, stop, acc)
+  end
+
+  defp binders_in([], _stop, acc), do: {acc, []}
+  defp binders_in([_ | rest], stop, acc), do: binders_in(rest, stop, acc)
+
+  defp skip_group([stop | rest], stop, 0), do: {[], rest}
+  defp skip_group([], _stop, _), do: {[], []}
+
+  defp skip_group([open | rest], stop, d) when open in [:lpar, :lcurly, :langle, :lsquare],
+    do: skip_group(rest, stop, d + 1)
+
+  defp skip_group([close | rest], stop, d)
+       when close in [:rpar, :rcurly, :rangle, :rsquare] and d > 0,
+       do: skip_group(rest, stop, d - 1)
+
+  defp skip_group([_ | rest], stop, d), do: skip_group(rest, stop, d)
+
+  defp skip_to([target | rest], target), do: rest
+  defp skip_to([], _), do: []
+  defp skip_to([_ | rest], target), do: skip_to(rest, target)
+
+  defp skip_ident([{:ident, _, _} | rest]), do: rest
+  defp skip_ident(rest), do: rest
+
+  defp close(:lpar), do: :rpar
+  defp close(:lcurly), do: :rcurly
+  defp close(:langle), do: :rangle
+  defp close(:lsquare), do: :rsquare
 end
