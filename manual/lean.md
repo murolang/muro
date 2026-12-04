@@ -17,7 +17,7 @@ Every definition sits in one `namespace`. Absent `--namespace`, it is the book s
 - `Nat` is `Nat`. `U8`, `U32`, `U64`, and `I64` are `UInt8`, `UInt32`, `UInt64`, and `Int64`, with the rules of `Muro.Word`: wrapping arithmetic, checked arithmetic as `Option`, total shifts, signed order for `I64`, and division and remainder that are `none` for a zero divisor and for the `I64` minimum by `-1`. `Bool` is `Bool`, `Opt` is `Option`, a pair is `×`, a string is `String`, and `Bytes` and `Slice` are `ByteArray`. A function value is a Lean function.
 - A closed `evidence` equation `{f a ≡ b : T}`, the same equations `--backend exunit` collects, is `theorem name : f a = b := rfl`. Lean's kernel reduces both sides when the file is elaborated, so the equation is checked a second time by a separate kernel. An equation the collector skips is a comment that names the reason.
 
-The file has no `sorry`, no `partial`, and no `unsafe`. The match of an empty type, which the book's proof makes unreachable, is `panic!`. Spec and evidence proofs are not emitted.
+The file has no `sorry`, no `partial`, and no `unsafe`. The match of an empty type, which the book's proof makes unreachable, is `panic!`. That call needs an `Inhabited` instance of the result type: Lean will refuse the file if the type does not have one (for example a `data` type that does not derive `Inhabited`, or whose constructors do not give Lean enough to synthesize one). Spec and evidence proofs are not emitted.
 
 ## What is refused
 

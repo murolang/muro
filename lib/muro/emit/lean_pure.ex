@@ -674,16 +674,23 @@ defmodule Muro.Emit.Lean.Pure do
     MapSet.new(raws ++ Name.core() ++ Muro.Emit.Lean.Runtime.names())
   end
 
-  defp unguillemet("«" <> rest), do: String.trim_trailing(rest, "»")
-  defp unguillemet(s), do: s
+  defp unguillemet(s), do: Name.raw(s)
 
   defp bind_local(locals, "_", _globals), do: {"_", locals}
 
   defp bind_local(locals, name, globals) do
-    raw = if MapSet.member?(globals, name), do: name <> "_l", else: name
-    {raw, _} = Name.claim(raw, globals)
+    used = MapSet.union(globals, local_raws(locals))
+    raw = if MapSet.member?(used, name), do: name <> "_l", else: name
+    {raw, _} = Name.claim(raw, used)
     lean = Name.ident(raw)
     {lean, Map.put(locals, name, lean)}
+  end
+
+  defp local_raws(locals) do
+    locals
+    |> Map.values()
+    |> Enum.map(&Name.raw/1)
+    |> MapSet.new()
   end
 
   defp refuse(kind), do: throw({:lean_refuse, kind})

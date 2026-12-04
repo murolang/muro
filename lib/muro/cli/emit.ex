@@ -147,6 +147,7 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend zig", "Write book.zig beside the book."},
             {"muro emit book.muro --backend js", "Write book.mjs, book.d.ts, and book.d.mts."},
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
+            {"muro emit book.muro --backend lean", "Write book.lean beside the book."},
             {"muro emit book.muro --backend c", "Write book.h and book.c. No NIF."},
             {"muro emit book.muro --backend exunit", "Print an ExUnit module."},
             {"muro emit book.muro --backend pytest", "Print a pytest module."},

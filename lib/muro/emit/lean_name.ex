@@ -89,6 +89,10 @@ defmodule Muro.Emit.Lean.Name do
   def namespace?(_), do: false
 
   @doc false
+  def raw("«" <> rest), do: String.trim_trailing(rest, "»")
+  def raw(s) when is_binary(s), do: s
+
+  @doc false
   # A Lean string literal. Printable text stays. A control character is
   # an escape. Lean source is UTF-8, so other scalars are written raw.
   def string_lit(bin) when is_binary(bin) do

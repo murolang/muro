@@ -419,7 +419,7 @@ Read every error. The checker reports each definition that fails, in book order,
 
 Emit only after a successful check. Spec and evidence are omitted. Erased arguments are dropped. Only `run` terms are emitted.
 
-Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
+Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Lean](https://muro-lang.dev/docs/lean), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
 
 ## Backends
 

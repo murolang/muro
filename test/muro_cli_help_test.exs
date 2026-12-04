@@ -525,11 +525,19 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, argv) do
+    # --backend lean refuses a session, so the documented lean example
+    # uses a book that is only a run.
+    text = if lean_backend?(argv), do: "def one : run Nat := 0\n", else: @book
+
     for path <- argv, String.ends_with?(path, ".muro") do
       dest = Path.join(dir, path)
       File.mkdir_p!(Path.dirname(dest))
-      File.write!(dest, @book)
+      File.write!(dest, text)
     end
+  end
+
+  defp lean_backend?(argv) do
+    match?({_, ["--backend", "lean" | _]}, Enum.split_while(argv, &(&1 != "--backend")))
   end
 
   defp write_gen_project(dir) do

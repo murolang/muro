@@ -12,6 +12,14 @@ defmodule Muro.EmitLeanTest do
 
   alias Muro.Emit.Lean
 
+  defp write_book!(name, text) do
+    dir = Path.join(System.tmp_dir!(), "muro-lean-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    path
+  end
+
   defp render!(path, opts \\ []) do
     {:ok, book} = Muro.Load.file(path)
     {:ok, src} = Lean.render(book, path, opts)
@@ -103,6 +111,20 @@ defmodule Muro.EmitLeanTest do
     assert {:error, "lean: stream in zeros"} = Lean.render(book, "examples/zeros.muro")
   end
 
+  test "a polymorphic run, a choreography, and a temporal declaration are refused" do
+    {:ok, book} = Muro.Load.file("examples/maybe.muro")
+    assert {:error, "lean: opaque in fromMaybe"} = Lean.render(book, "examples/maybe.muro")
+
+    {:ok, book} = Muro.Load.file("examples/release-rollout.muro")
+
+    assert {:error, "lean: session plan" <> _} =
+             Lean.render(book, "examples/release-rollout.muro")
+
+    {:ok, book} = Muro.Load.file("examples/tree.muro")
+    book = book ++ [%{kind: :temporal, name: "always-ok"}]
+    assert {:error, "lean: session always-ok" <> _} = Lean.render(book, "examples/tree.muro")
+  end
+
   test "the CLI writes <stem>.lean and refuses --namespace elsewhere" do
     dir = Path.join(System.tmp_dir!(), "muro-lean-cli-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -120,6 +142,41 @@ defmodule Muro.EmitLeanTest do
 
   describe "lean" do
     @describetag skip: @lean_skip
+
+    test "an evidence name that clashes with Repr is claimed and type-checks" do
+      path =
+        write_book!("repr.muro", """
+        data Box : Type where
+          wrap : Nat → Box
+
+        def wrap0 : run Box := wrap 0
+
+        def Repr : evidence {wrap0 ≡ wrap 0 : Box} := refl
+        """)
+
+      src = render!(path)
+      assert src =~ "theorem Repr_2 :"
+      refute src =~ "theorem Repr :"
+      assert {"", 0} == lean!(src)
+    end
+
+    test "a shadowed size binder and a size_l binder stay distinct and type-check" do
+      path =
+        write_book!("shadow.muro", """
+        def size : run Π (n : Nat) → Nat :=
+          λ (n : Nat) → n
+
+        def add : run Π (size : Nat) → Π (size_l : Nat) → Nat :=
+          λ (size : Nat) → λ (size_l : Nat) → plus size size_l
+
+        def add-ok : evidence {add 0 (suc 0) ≡ suc 0 : Nat} := refl
+        """)
+
+      src = render!(path)
+      assert src =~ "def add (size_l : Nat) (size_l_l : Nat) : Nat :="
+      refute src =~ "def add (size_l : Nat) (size_l : Nat)"
+      assert {"", 0} == lean!(src)
+    end
 
     test "examples type-check and agree with the evaluator" do
       leaf = {:con, "Tree", "leaf", []}

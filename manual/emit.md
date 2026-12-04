@@ -66,6 +66,8 @@ mix muro.emit path.muro --backend zig
 mix muro.emit path.muro --backend js
 mix muro.emit path.muro --backend go
 mix muro.emit path.muro --backend go --package host
+mix muro.emit path.muro --backend lean
+mix muro.emit path.muro --backend lean --namespace My.Book
 mix muro.emit path.muro --backend asm
 mix muro.emit path.muro --backend otp
 mix muro.emit path.muro --backend fsm
@@ -286,6 +288,10 @@ That writes `examples/meet_otp.ex`. The module is `MeetOtp`. `meet wire : pong w
 ## Go
 
 `--backend go` writes `<stem>.go` next to the file and prints that path. `--package NAME` sets the package clause. `NAME` matches `^[a-z][a-z0-9_]*$` and is not a Go keyword or a predeclared identifier. Anything else is `go: package name`. Other backends refuse the flag. Absent, the package is the book stem, lowercased, with a character outside `[a-z0-9_]` replaced by `_`. A keyword or a predeclared name gains `_k`. The file is the session machines, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` prints, and the book's run functions and data declarations. A book with no session, no choreography, and no run is refused with `<file> has no session to emit`. A refused step is an error value. A run returns the value and an error. The file does not panic, and one session, monitor, or dispatcher is not safe for concurrent use. The page is [Go](go.md). `mix muro.gen` writes the file when an entry sets `kind: :go`. The target ends with `.go` and names no module. A keyed family with a `for every key` step, or a once step with no hold, is a dispatcher like any other; its methods are in Go.
+
+## Lean
+
+`--backend lean` writes `<stem>.lean` next to the file and prints that path. `--namespace NAME` sets the Lean namespace that holds every definition. `NAME` is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, the namespace is the book stem in UpperCamel: `tree.muro` is `Tree`. The file needs Lean 4 core only: data types as `inductive`s, runs as total `def`s, and each closed evidence equation as a `theorem … := rfl` that Lean's kernel checks. The match of an empty type, which the book's proof makes unreachable, is `panic!`, and that needs an `Inhabited` result type. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
 
 ## Family JSON
 
