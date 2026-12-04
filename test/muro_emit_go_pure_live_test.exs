@@ -228,6 +228,134 @@ defmodule Muro.EmitGoPureLiveTest do
     ])
   end
 
+  test "streams agree with the evaluator" do
+    Enum.each(
+      ~w(examples/zeros.muro examples/nats.muro examples/always.muro examples/bisim.muro examples/dominance.muro),
+      fn path ->
+        {src, funs, outline} = open_outline!(path)
+        go_check(src, stream_test(funs, outline, ""))
+      end
+    )
+
+    text = """
+    nu Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    def natsFrom : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) →
+        unfold n (λ (+ k : Nat) → (k, suc k))
+
+    def bump : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) → unfold 0 (λ (+ k : Nat) → (plus n k, suc k))
+
+    def third : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → head (tail (tail (natsFrom n)))
+    """
+
+    {src, funs, outline} = open_outline_text!("caps.muro", text)
+
+    extra = """
+    got, err := Third(mustNat(t, "3"))
+    if err != nil {
+    \tt.Fatal(err)
+    }
+    if got == nil || got.Cmp(mustNat(t, "5")) != 0 {
+    \tt.Fatalf("third %s", got)
+    }
+    """
+
+    go_check(src, stream_test(funs, outline, extra))
+  end
+
+  @tag timeout: 300_000
+  test "websocket frames, utf-8, and request bytes agree with the evaluator" do
+    utf8 = [
+      slice_row("Utf8Check", "utf8Check", ""),
+      slice_row("Utf8Check", "utf8Check", "Hello-\x7f"),
+      slice_row("Utf8Check", "utf8Check", <<0xCE, 0xBA, 0xE1, 0xBD, 0xB9>>),
+      slice_row("Utf8Check", "utf8Check", <<0xF0, 0x9F, 0x98, 0x80>>),
+      slice_row("Utf8Check", "utf8Check", <<0xC0, 0xAF>>),
+      slice_row("Utf8Check", "utf8Check", <<0xED, 0xA0, 0x80>>),
+      slice_row("Utf8Check", "utf8Check", <<0xFF>>),
+      slice_row("Utf8Check", "utf8Check", "a" <> <<0x80>> <> "b"),
+      slice_row("Utf8Check", "utf8Check", <<0xC3>>),
+      slice_row("Utf8Check", "utf8Check", <<0xF4, 0x90, 0x80, 0x80>>),
+      {"Utf8Split(#{go_bytes(<<0xE2>>)}, #{go_bytes(<<0x82, 0xAC>>)})", "utf8Split",
+       [{:bytes, <<0xE2>>}, {:bytes, <<0x82, 0xAC>>}]},
+      {"Utf8Split(#{go_bytes(<<0xED>>)}, #{go_bytes(<<0xA0, 0x80>>)})", "utf8Split",
+       [{:bytes, <<0xED>>}, {:bytes, <<0xA0, 0x80>>}]}
+    ]
+
+    agree("test/fixtures/muro-http/ws/utf8.muro", utf8)
+
+    hello = <<0x81, 0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F>>
+    masked = <<0x81, 0x85, 0x37, 0xFA, 0x21, 0x3D, 0x7F, 0x9F, 0x4D, 0x51, 0x58>>
+    len64 = <<0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 0>>
+    ping125 = <<0x89, 0xFD, 0, 0, 0, 0>>
+    ping126 = <<0x89, 0xFE, 0, 0x7E, 0, 0, 0, 0>>
+    too_big = <<0x82, 0xFF, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0>>
+    close_frag = <<0x08, 0x80, 0, 0, 0, 0>>
+
+    frame =
+      [
+        {"headKind", hello, "roleClient"},
+        {"headOp", hello, "roleClient"},
+        {"headLen", hello, "roleClient"},
+        {"headSize", hello, "roleClient"},
+        {"headKind", masked, "roleServer"},
+        {"headKind", hello, "roleServer"},
+        {"headOp", <<0x89, 0x05, "Hello">>, "roleClient"},
+        {"headKind", ping125, "roleServer"},
+        {"headKind", ping126, "roleServer"},
+        {"headKind", close_frag, "roleServer"},
+        {"headLen", <<0x82, 0x7E, 0x01, 0x00>>, "roleClient"},
+        {"headLen", len64, "roleClient"},
+        {"headSize", len64, "roleClient"},
+        {"headKind", too_big, "roleServer"}
+      ]
+      |> Enum.map(fn {name, bin, role} ->
+        go = Muro.Emit.Go.camel(name)
+        role_go = Muro.Emit.Go.camel(role) <> "()"
+
+        {"#{go}(#{go_bytes(bin)}, #{role_go})", name, [{:bytes, bin}, {:con, "Role", role, []}]}
+      end)
+
+    agree("test/fixtures/muro-http/ws/frame.muro", frame)
+
+    # The same buffers as test/muro_ir_http_diff_test.exs.
+    requests = [
+      "",
+      "GET / HT",
+      "GET / HTTP/1.1\r\nHost: h\r\n",
+      "GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: t\r\n\r\n",
+      "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+      "GET / HTTP/1.0\r\n\r\n",
+      "HEAD / HTTP/1.1\r\nHost: h\r\n\r\n",
+      "TRACE / HTTP/1.1\r\nHost: h\r\n\r\n",
+      "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello",
+      "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 50\r\n\r\nshort",
+      "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n",
+      "POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+      "POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+      "GET / HTTP/1.1\r\nHost: h\r\n\r\nGET /2 HTTP/1.1\r\nHost: h\r\n\r\n",
+      "BREW / HTTP/1.1\r\n\r\n",
+      "\r\n\r\n",
+      "GET / HTTP/1.1\nHost: h\n\n"
+    ]
+
+    http =
+      for bin <- requests,
+          name <- ~w(statusOf methodCode contentLength headersOk) do
+        go = Muro.Emit.Go.camel(name)
+        {"#{go}(#{go_bytes(bin)})", name, [{:bytes, bin}]}
+      end
+
+    # request.muro already emitted on main. Two subtractions sit deep
+    # enough that gofmt would drop the spaces around `-`. The image stays
+    # as it was; the copy gofmt writes is what this comparison runs.
+    agree("test/http_step/request.muro", http, "", format: :apply)
+  end
+
   test "a session and a run compile as one package" do
     agree_text(
       "both.muro",
@@ -391,9 +519,9 @@ defmodule Muro.EmitGoPureLiveTest do
     """
   end
 
-  defp agree(path, rows, extra \\ "") do
+  defp agree(path, rows, extra \\ "", opts \\ []) do
     {src, funs} = open_path!(path)
-    go_check(src, rows_test(funs, rows, extra))
+    go_check(src, rows_test(funs, rows, extra), opts)
   end
 
   defp agree_text(name, text, rows, extra \\ "") do
@@ -493,6 +621,11 @@ defmodule Muro.EmitGoPureLiveTest do
     """
   end
 
+  defp cmp(got, {:con, dname, ctor, []}) do
+    struct = Muro.Emit.Go.camel(dname) <> Muro.Emit.Go.camel(ctor)
+    "if _, ok := #{got}.(#{struct}); !ok { t.Fatalf(\"%T want #{struct}\", #{got}) }"
+  end
+
   defp cmp(got, {:con, "Maybe", "just", [inner]}) do
     """
     just, ok := #{got}.(MaybeJust[MuroPair[uint8, []byte]])
@@ -504,6 +637,10 @@ defmodule Muro.EmitGoPureLiveTest do
   end
 
   defp cmp(got, other), do: "t.Fatalf(\"uncompared #{inspect(other)} from %v\", #{got})"
+
+  defp slice_row(go, muro, bin) do
+    {"#{go}(#{go_bytes(bin)})", muro, [{:bytes, bin}]}
+  end
 
   defp go_bytes(bin) do
     bytes = for <<b <- bin>>, do: Integer.to_string(b)
@@ -547,6 +684,114 @@ defmodule Muro.EmitGoPureLiveTest do
     """
   end
 
+  defp open_outline!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    open_outline_book!(book, path)
+  end
+
+  defp open_outline_text!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    open_outline!(path)
+  end
+
+  defp open_outline_book!(book, path) do
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, src} = Muro.Emit.Go.render(book, path, [])
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    {:ok, outline} = Muro.Emit.Go.Pure.outline(book)
+    {src, funs, outline}
+  end
+
+  # First heads of each exported stream, including a seed past int64.
+  # The oracle is Muro.IR.Eval.take on the closure image.
+  defp stream_test(funs, outline, extra) do
+    rows =
+      for %{export: true, ret: {:stream, _}, go: go, name: name, params: params} <- outline do
+        stream_rows(funs, name, go, params)
+      end
+      |> List.flatten()
+
+    body = Enum.map_join(rows, "\n", &stream_block/1)
+
+    guards =
+      outline
+      |> Enum.filter(&(&1.export and &1.params == [:nat] and match?({:stream, _}, &1.ret)))
+      |> Enum.map_join("\n", fn %{go: go} ->
+        """
+        if _, err := #{go}(nil); err == nil || !errors.Is(err, ErrRun) {
+        \tt.Fatalf("nil nat %v", err)
+        }
+        if _, err := #{go}(big.NewInt(-1)); err == nil || !errors.Is(err, ErrRun) {
+        \tt.Fatalf("negative %v", err)
+        }
+        """
+      end)
+
+    nil_step = """
+    var bare MuroStream[MuroNat]
+    if _, err := bare.Uncons(); err == nil || !errors.Is(err, ErrRun) {
+    \tt.Fatalf("nil step %v", err)
+    }
+    """
+
+    test_src(nil_step <> "\n" <> guards <> "\n" <> body <> "\n" <> extra)
+  end
+
+  defp stream_rows(funs, name, go, []) do
+    [%{call: "#{go}()", heads: take!(funs, name, [], 10)}]
+  end
+
+  defp stream_rows(funs, name, go, [:nat]) do
+    rows = [
+      %{call: "#{go}(mustNat(t, \"0\"))", heads: take!(funs, name, [{:nat, 0}], 10)},
+      %{call: "#{go}(mustNat(t, \"3\"))", heads: take!(funs, name, [{:nat, 3}], 10)}
+    ]
+
+    # `natsFrom` is one successor per step, so a seed past int64 stays cheap
+    # for the evaluator. A stream that adds through `plus` is not.
+    if name == "natsFrom" do
+      big = 9_223_372_036_854_775_808
+
+      rows ++
+        [%{call: "#{go}(mustNat(t, \"#{big}\"))", heads: take!(funs, name, [{:nat, big}], 4)}]
+    else
+      rows
+    end
+  end
+
+  defp stream_rows(_funs, _name, _go, _params), do: []
+
+  defp take!(funs, name, args, n) do
+    {:ok, stream} = Muro.IR.Eval.call(funs, name, args)
+    {:ok, heads} = Muro.IR.Eval.take(funs, stream, n)
+    Enum.map(heads, fn {:nat, k} -> k end)
+  end
+
+  defp stream_block(%{call: call, heads: heads}) do
+    wants = Enum.map_join(heads, ", ", &"\"#{&1}\"")
+
+    """
+    t.Run(#{inspect(call)}, func(t *testing.T) {
+    \ts, err := #{call}
+    \tif err != nil {
+    \t\tt.Fatal(err)
+    \t}
+    \tfor _, want := range []string{#{wants}} {
+    \t\tp, err := s.Uncons()
+    \t\tif err != nil {
+    \t\t\tt.Fatal(err)
+    \t\t}
+    \t\tif p.Fst == nil || p.Fst.Cmp(mustNat(t, want)) != 0 {
+    \t\t\tt.Fatalf("%s", p.Fst)
+    \t\t}
+    \t\ts = p.Snd
+    \t}
+    })
+    """
+  end
+
   defp open_path!(path) do
     {:ok, book} = Muro.Load.file(path)
     open_book!(book, path)
@@ -566,7 +811,7 @@ defmodule Muro.EmitGoPureLiveTest do
     {src, funs}
   end
 
-  defp go_check(src, test) do
+  defp go_check(src, test, opts \\ []) do
     File.mkdir_p!(@cache)
     File.mkdir_p!(@gopath)
     dir = fresh!()
@@ -577,6 +822,14 @@ defmodule Muro.EmitGoPureLiveTest do
     File.write!(test_path, test)
     File.write!(Path.join(dir, "go.mod"), "module muro_test\n\n#{@go_mod}\n")
     assert {_, 0} = go_cmd(["gofmt", "-w", test_path])
+
+    if Keyword.get(opts, :format) == :apply do
+      {diff, _} = go_cmd(["gofmt", "-d", book])
+      assert diff =~ "(uint64(len(s))-v_2)"
+      assert diff =~ "(v_13-mark)"
+      assert {_, 0} = go_cmd(["gofmt", "-w", book])
+    end
+
     {listed, 0} = go_cmd(["gofmt", "-l", book])
 
     if String.trim(listed) != "" do

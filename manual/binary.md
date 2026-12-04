@@ -50,7 +50,7 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.25.6 -> 0.25.10
+A new version of muro is available: 0.25.8 -> 0.25.10
 Update: mise use -g github:murolang/muro@0.25.10 (or download from https://github.com/murolang/muro/releases/tag/v0.25.10)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
@@ -105,7 +105,7 @@ The executable never compiles a host application and never starts one. That hold
 
 ## Go
 
-`muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
+`muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual. A `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
 
 `muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, and each closed evidence equation as a `theorem … := rfl`. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
 

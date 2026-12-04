@@ -10,6 +10,7 @@ defmodule Muro.Emit.Go.Pure do
   only the 3-tuple `match`, and a closure `match` would pass through
   `map_children`. `Muro.IR.Loop` is not run; a byte fold is a `for`.
 
+  A book that declares data and no session is this file alone.
   A data type is a sealed interface with an unexported marker method,
   the same shape as a session `Event`. A nil interface is `RunError`,
   not a panic. A tagged struct would admit a tag with fields no
@@ -24,11 +25,14 @@ defmodule Muro.Emit.Go.Pure do
   `RunError` with reason `nat`. The body then uses the value as given.
 
   A leftover `{:lam}`, `{:appv}`, or `{:fn}` is `go: lambda`. A stream
-  is `go: stream`. `c:machine` is `go: machine`. A use of an erased
-  binder is `go: erased`. Anything else this module does not lower is
-  `go: unsupported`. A data match whose scrutinee layout is `:opaque`
-  is `go: opaque`. The closure elaborator refuses a match on an
-  abstract carrier before this module sees it, so that book is
+  is `MuroStream[T]`: the current seed and a step closure. `Uncons`
+  applies the step once and returns the element paired with the
+  advanced stream. Seeds are values. A `ν` that is not a stream of
+  pairs is still `go: stream`. `c:machine` is `go: machine`. A use of
+  an erased binder is `go: erased`. Anything else this module does not
+  lower is `go: unsupported`. A data match whose scrutinee layout is
+  `:opaque` is `go: opaque`. The closure elaborator refuses a match on
+  an abstract carrier before this module sees it, so that book is
   `go: unsupported`. Each names the definition. Repr codecs are not
   emitted.
 
@@ -123,13 +127,273 @@ defmodule Muro.Emit.Go.Pure do
     end
   end
 
+  @doc false
+  def bind(book, used) when is_list(book) and is_struct(used, MapSet) do
+    prepare(book, used)
+  end
+
+  # One live argument, and a data result whose constructors name the arms.
+  @doc false
+  def run_call(env, fname) when is_map(env) and is_binary(fname) do
+    case Map.fetch(env.fun_by, fname) do
+      :error ->
+        {:error, "go: run case"}
+
+      {:ok, fun} ->
+        params = Enum.map(fun.params, &norm_wire(IR.param_lay(&1)))
+
+        case params do
+          [lay] ->
+            case tag_cases(env, fun.ret) do
+              [_ | _] = cases ->
+                {:ok, %{go: Map.fetch!(env.fun_go, fname), lay: lay, cases: cases}}
+
+              _ ->
+                {:error, "go: run case"}
+            end
+
+          _ ->
+            {:error, "go: run case"}
+        end
+    end
+  end
+
+  @doc false
+  def tag_cases(env, lay) do
+    case norm_lay(lay) do
+      {:data, name, args} ->
+        case Map.get(env.data, name) do
+          nil ->
+            :error
+
+          d ->
+            Enum.map(d.ctors, fn c ->
+              info = Map.fetch!(env.ctor, {name, c.name})
+              {c.name, struct_type(env, info, args)}
+            end)
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  # One converter per layout the run arguments need. Names are claimed
+  # after the pure image's names, so they do not rename a run.
+  @doc false
+  def wires(env, layouts) when is_map(env) and is_list(layouts) do
+    layouts = expand_wire(env, Enum.map(layouts, &norm_wire/1), [])
+
+    if Enum.any?(layouts, &(wire_problem(env, &1) != nil)) do
+      {:error, "go: run case"}
+    else
+      {pairs, _} =
+        Enum.map_reduce(layouts, env.used, fn lay, used ->
+          {name, used} = Name.claim("muroWire", used)
+          {{lay, name}, used}
+        end)
+
+      names = Map.new(pairs)
+
+      src = Enum.map_join(pairs, "\n", fn {lay, name} -> wire_fn(env, names, lay, name) end)
+
+      needs =
+        if Enum.any?(layouts, &(&1 == :nat)),
+          do: MapSet.new([:wire, :big]),
+          else: MapSet.new([:wire])
+
+      {:ok, src, names, needs}
+    end
+  end
+
+  defp norm_wire(lay) do
+    case norm_lay(lay) do
+      {:data, name, args} -> {:data, name, Enum.map(args, &norm_wire/1)}
+      {:pair, a, b} -> {:pair, norm_wire(a), norm_wire(b)}
+      {:opt, p} -> {:opt, norm_wire(p)}
+      other -> other
+    end
+  end
+
+  defp expand_wire(_env, [], acc), do: acc
+
+  defp expand_wire(env, [lay | rest], acc) do
+    lay = norm_wire(lay)
+
+    if lay in acc do
+      expand_wire(env, rest, acc)
+    else
+      nested =
+        case lay do
+          {:data, _, _} -> field_lays(env, lay)
+          {:pair, a, b} -> [a, b]
+          _ -> []
+        end
+
+      expand_wire(env, nested ++ rest, acc ++ [lay])
+    end
+  end
+
+  defp wire_problem(_env, :nat), do: nil
+  defp wire_problem(_env, :unit), do: nil
+  defp wire_problem(_env, {:pair, _, _}), do: nil
+
+  defp wire_problem(env, {:data, name, _}) do
+    if Map.has_key?(env.data, name), do: nil, else: :bad
+  end
+
+  defp wire_problem(_env, _), do: :bad
+
+  defp wire_fn(env, names, lay, name) do
+    ty = go_type(env, lay)
+    zero = zero_expr(env, lay)
+
+    """
+    func #{name}(v Value) (#{ty}, bool) {
+    #{wire_body(env, names, lay, ty, zero)}
+    }
+    """
+  end
+
+  defp wire_body(_env, _names, :nat, _ty, _zero) do
+    """
+    \tif v.k != valNat || v.n < 0 {
+    \t\treturn nil, false
+    \t}
+    \treturn big.NewInt(int64(v.n)), true
+    """
+  end
+
+  defp wire_body(_env, _names, :unit, ty, zero) do
+    """
+    \tif v.k != valUnit {
+    \t\treturn #{zero}, false
+    \t}
+    \treturn #{ty}{}, true
+    """
+  end
+
+  defp wire_body(_env, names, {:pair, a, b}, ty, zero) do
+    an = Map.fetch!(names, norm_wire(a))
+    bn = Map.fetch!(names, norm_wire(b))
+
+    """
+    \tif v.k != valPair || len(v.fields) != 2 {
+    \t\treturn #{zero}, false
+    \t}
+    \ta, aok := #{an}(v.fields[0])
+    \tb, bok := #{bn}(v.fields[1])
+    \tif !aok || !bok {
+    \t\treturn #{zero}, false
+    \t}
+    \treturn #{ty}{Fst: a, Snd: b}, true
+    """
+  end
+
+  defp wire_body(env, names, {:data, dname, args}, _ty, zero) do
+    d = Map.fetch!(env.data, dname)
+
+    arms =
+      Enum.map_join(d.ctors, "", fn c ->
+        info = Map.fetch!(env.ctor, {dname, c.name})
+        n = length(info.fields)
+        tag = Session.string_lit(c.name)
+        call = ctor_invoke(env, info, args, n)
+
+        inner =
+          if n == 0 do
+            "\t\treturn #{call}, true\n"
+          else
+            binds =
+              info.fields
+              |> Enum.with_index()
+              |> Enum.map_join("", fn {field, i} ->
+                flay = norm_wire(instantiate(env, dname, args, field.lay))
+                fname = Map.fetch!(names, flay)
+                "\t\tf#{i}, ok#{i} := #{fname}(v.fields[#{i}])\n"
+              end)
+
+            guard = Enum.map_join(0..(n - 1), " || ", &"!ok#{&1}")
+
+            """
+            #{binds}\t\tif #{guard} {
+            \t\t\treturn #{zero}, false
+            \t\t}
+            \t\treturn #{call}, true
+            """
+          end
+
+        """
+        \tif muroWire(v, #{tag}, #{n}) {
+        #{inner}\t}
+        """
+      end)
+
+    """
+    #{arms}\treturn #{zero}, false
+    """
+  end
+
+  defp ctor_invoke(env, info, args, nfields) do
+    params = Map.get(env.tparams, info.data, [])
+
+    spec =
+      if params == [] do
+        ""
+      else
+        n = length(params)
+
+        inst =
+          args
+          |> pad_opaque(n)
+          |> Enum.take(n)
+          |> Enum.map_join(", ", &go_type(env, &1))
+
+        "[#{inst}]"
+      end
+
+    inner =
+      if nfields == 0 do
+        ""
+      else
+        Enum.map_join(0..(nfields - 1), ", ", &"f#{&1}")
+      end
+
+    "#{info.fun}#{spec}(#{inner})"
+  end
+
+  defp struct_type(env, info, args) do
+    params = Map.get(env.tparams, info.data, [])
+
+    if params == [] do
+      info.struct
+    else
+      n = length(params)
+
+      inst =
+        args
+        |> pad_opaque(n)
+        |> Enum.take(n)
+        |> Enum.map_join(", ", &go_type(env, &1))
+
+      "#{info.struct}[#{inst}]"
+    end
+  end
+
   defp prepare(book, used) do
     case GoRepr.plans(book) do
       {:error, msg} ->
         {:error, msg}
 
       reprs ->
-        if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) do
+        # Data with no run is emitted only when the book has no session,
+        # choreography, or family. A session book that already emitted keeps
+        # its image: its data stays in the session values.
+        data_only? =
+          Enum.any?(book, &(Map.get(&1, :kind) == :data)) and
+            not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
+
+        if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
           case IR.elaborate(book, closures: true) do
             {:ok, funs} ->
               with :ok <- scan(funs),
@@ -170,7 +434,6 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp lay_problem({:fn, _, _}), do: :lambda
-  defp lay_problem({:stream, _}), do: :stream
 
   defp lay_problem(t) when is_tuple(t),
     do: t |> Tuple.to_list() |> Enum.find_value(&lay_problem/1)
@@ -181,9 +444,6 @@ defmodule Muro.Emit.Go.Pure do
   defp term_problem({:lam, _, _, _, _}), do: :lambda
   defp term_problem({:appv, _, _}), do: :lambda
   defp term_problem({:fn, _, _}), do: :lambda
-  defp term_problem({:stream, _}), do: :stream
-  defp term_problem({:stream, _, _, _}), do: :stream
-  defp term_problem({:uncons, _}), do: :stream
   defp term_problem({:loop, _, _, _, _, _, _, _, _}), do: :unsupported
 
   defp term_problem(t) when is_tuple(t),
@@ -266,6 +526,7 @@ defmodule Muro.Emit.Go.Pure do
       unit: "MuroUnit",
       pair: "MuroPair",
       opt: "MuroOpt",
+      stream: "MuroStream",
       err: "RunError",
       sentinel: "ErrRun"
     ]
@@ -446,10 +707,22 @@ defmodule Muro.Emit.Go.Pure do
   defp walk_needs(:tt, acc), do: MapSet.put(acc, :unit)
   defp walk_needs({:pair, a, b}, acc), do: walk_needs(b, walk_needs(a, MapSet.put(acc, :pair)))
   defp walk_needs({:opt, p}, acc), do: walk_needs(p, MapSet.put(acc, :opt))
+
+  defp walk_needs({:stream, a}, acc) when not is_list(a),
+    do: walk_needs(a, stream_needs(acc))
+
+  defp walk_needs({:stream, seed, caps, step}, acc) when is_list(caps) and is_binary(step) do
+    acc = stream_needs(walk_needs(seed, acc))
+    Enum.reduce(caps, acc, fn {_name, tm}, acc -> walk_needs(tm, acc) end)
+  end
+
+  defp walk_needs({:uncons, e}, acc), do: walk_needs(e, stream_needs(acc))
   defp walk_needs({:slen, _}, acc), do: acc |> MapSet.put(:nat) |> MapSet.put(:utf8)
   defp walk_needs(t, acc) when is_tuple(t), do: Enum.reduce(Tuple.to_list(t), acc, &walk_needs/2)
   defp walk_needs(t, acc) when is_list(t), do: Enum.reduce(t, acc, &walk_needs/2)
   defp walk_needs(_, acc), do: acc
+
+  defp stream_needs(acc), do: acc |> MapSet.put(:stream) |> MapSet.put(:pair)
 
   defp emit(env) do
     env = install_nat_helpers(env)
@@ -1027,8 +1300,181 @@ defmodule Muro.Emit.Go.Pure do
       {:bfold, step, caps, z, s} ->
         emit_bfold(env, step, caps, z, s, expect, ind)
 
+      {:stream, seed, caps, step_name} when is_list(caps) and is_binary(step_name) ->
+        emit_stream(env, seed, caps, step_name, expect, ind)
+
+      {:uncons, e} ->
+        emit_uncons(env, e, ind)
+
       _ ->
         {:error, refuse(env, :unsupported)}
+    end
+  end
+
+  # The step is an ordinary generated run. The closure calls it and
+  # returns its error. Each cap is bound to a fresh local before the
+  # closure is built, so the closure holds the value at construction
+  # and a later write of the binder does not change it. A Nat seed is
+  # checked by the step.
+  defp emit_stream(env, seed, caps, step_name, expect, ind) do
+    case Map.get(env.fun_by, step_name) do
+      %{ret: {:pair, _, _}} = step ->
+        cap_tms = Enum.map(caps, fn {_name, tm} -> tm end)
+        {cap_ps, seed_ps} = Enum.split(step.params, length(cap_tms))
+        cap_lays = Enum.map(cap_ps, &IR.param_lay/1)
+
+        seed_lay =
+          case seed_ps do
+            [p] -> IR.param_lay(p)
+            _ -> nil
+          end
+
+        with {:ok, env, spart} <- emit_term(env, seed, seed_lay, ind),
+             {:ok, env, cparts} <- emit_args(env, cap_tms, cap_lays, ind) do
+          if spart.result == :halt or halted?(cparts) do
+            {:ok, env, halt_part([spart | cparts])}
+          else
+            build_stream(env, step, step_name, spart, cparts, seed_lay, expect, ind)
+          end
+        end
+
+      _ ->
+        {:error, refuse(env, :unsupported)}
+    end
+  end
+
+  defp build_stream(env, step, step_name, spart, cparts, seed_lay, expect, ind) do
+    elem =
+      case expect do
+        {:stream, e} ->
+          e
+
+        _ ->
+          case step.ret do
+            {:pair, e, _} -> e
+            _ -> :opaque
+          end
+      end
+
+    env =
+      env
+      |> mark(:stream)
+      |> mark_lay(elem)
+      |> mark_lay(seed_lay)
+
+    {tmp, env} = fresh(env, "s")
+    {seed_src, env, seed_lines} = as_name(env, spart, ind)
+    {env, cap_lines, cparts} = snapshot_caps(env, cparts, ind)
+    go = Map.fetch!(env.fun_go, step_name)
+    sty = go_type(env, {:stream, elem})
+    pty = stream_pair_type(env, elem)
+    {param, inner, env} = stream_closure(env, go, cparts, seed_lay, pty, ind + 2)
+
+    lines =
+      seed_lines ++
+        cap_lines ++
+        [
+          {ind, "#{tmp} := #{sty}{"},
+          {ind + 1, "seed: #{seed_src},"},
+          {ind + 1, "step: func(#{param} any) (#{pty}, error) {"}
+        ] ++ inner ++ [{ind + 1, "},"}, {ind, "}"}]
+
+    {:ok, env, %{lines: lines, result: tmp, lay: {:stream, elem}}}
+  end
+
+  # A `{:var, _}` cap would otherwise close over the binder by
+  # reference, unlike the C environment snapshot and the Rust
+  # let-before-move. Every cap is copied into a claimed local here,
+  # before the closure text mentions it.
+  defp snapshot_caps(env, cparts, ind) do
+    Enum.reduce(cparts, {env, [], []}, fn part, {env, lines, snaps} ->
+      {name, env} = fresh(env, "c")
+      snap = %{part | lines: [], result: name}
+      {env, lines ++ part.lines ++ [{ind, "#{name} := #{part.result}"}], snaps ++ [snap]}
+    end)
+  end
+
+  defp stream_closure(env, go, cparts, seed_lay, pty, ind) do
+    {pair, env} = fresh(env, "stepPair")
+    {errn, env} = fresh(env, "stepErr")
+    {z, env} = fresh(env, "zero")
+    {param, seed_arg, prep, env} = seed_bind(env, go, seed_lay, pty, z, ind)
+    args = Enum.map_join(Enum.map(cparts, & &1.result) ++ seed_arg, ", ", & &1)
+
+    lines =
+      prep ++
+        [
+          {ind, "#{pair}, #{errn} := #{go}(#{args})"},
+          {ind, "if #{errn} != nil {"},
+          {ind + 1, "var #{z} #{pty}"},
+          {ind + 1, "return #{z}, #{errn}"},
+          {ind, "}"},
+          {ind, "return #{pty}{Fst: #{pair}.Fst, Snd: #{pair}.Snd}, nil"}
+        ]
+
+    {param, lines, env}
+  end
+
+  defp seed_bind(env, _go, nil, _pty, _z, _ind), do: {"_", [], [], env}
+
+  defp seed_bind(env, go, lay, pty, z, ind) do
+    {param, env} = fresh(env, "seed")
+    gty = go_type(env, lay)
+
+    if gty == "any" do
+      {param, [param], [], env}
+    else
+      {got, env} = fresh(env, "got")
+      {okn, env} = fresh(env, "ok")
+      reason = if(lay == :nat or contains_nat?(env, lay), do: "nat", else: "stream")
+
+      prep = [
+        {ind, "#{got}, #{okn} := #{param}.(#{gty})"},
+        {ind, "if !#{okn} {"},
+        {ind + 1, "var #{z} #{pty}"},
+        {ind + 1,
+         "return #{z}, &#{env.runtime.err}{Def: #{quote_go(go)}, Reason: #{quote_go(reason)}}"},
+        {ind, "}"}
+      ]
+
+      {param, [got], prep, env}
+    end
+  end
+
+  defp stream_pair_type(env, elem),
+    do: "#{env.runtime.pair}[#{go_type(env, elem)}, any]"
+
+  defp emit_uncons(env, e, ind) do
+    with {:ok, env, p} <- emit_term(env, e, nil, ind) do
+      case p do
+        %{result: :halt} ->
+          {:ok, env, p}
+
+        %{lay: {:stream, elem}} ->
+          {src, env, lines} = as_name(env, p, ind)
+          lay = {:pair, elem, {:stream, elem}}
+
+          env =
+            env
+            |> mark(:stream)
+            |> mark_lay(elem)
+
+          {tmp, env} = fresh(env, "u")
+          pty = go_type(env, lay)
+
+          more = [
+            {ind, "var #{tmp} #{pty}"},
+            {ind, "#{tmp}, err = #{src}.Uncons()"},
+            {ind, "if err != nil {"},
+            {ind + 1, "return #{env.zero}, err"},
+            {ind, "}"}
+          ]
+
+          {:ok, %{env | needs_err: true}, %{lines: lines ++ more, result: tmp, lay: lay}}
+
+        _ ->
+          {:error, refuse(env, :unsupported)}
+      end
     end
   end
 
@@ -1935,7 +2381,11 @@ defmodule Muro.Emit.Go.Pure do
   defp mark(env, :unit), do: %{env | needs: MapSet.put(env.needs, :unit)}
   defp mark(env, :pair), do: %{env | needs: MapSet.put(env.needs, :pair)}
   defp mark(env, :opt), do: %{env | needs: MapSet.put(env.needs, :opt)}
+  defp mark(env, :stream), do: %{env | needs: stream_needs(env.needs)}
   defp mark(env, :utf8), do: %{env | needs: MapSet.put(env.needs, :utf8)}
+
+  defp mark_lay(env, nil), do: env
+  defp mark_lay(env, lay), do: %{env | needs: walk_needs(lay, env.needs)}
 
   defp mark_word(env, _k), do: env
 
@@ -2014,6 +2464,10 @@ defmodule Muro.Emit.Go.Pure do
     do: "#{env.runtime.pair}[#{go_type(env, a)}, #{go_type(env, b)}]"
 
   defp go_type(env, {:opt, p}), do: "#{env.runtime.opt}[#{go_type(env, p)}]"
+
+  defp go_type(env, {:stream, lay}),
+    do: "#{env.runtime.stream}[#{go_type(env, lay)}]"
+
   defp go_type(env, {:data, "Atom"}), do: env.atom_type || "Atom"
   defp go_type(env, {:data, "Atom", _}), do: env.atom_type || "Atom"
   defp go_type(env, {:data, name}), do: go_type(env, {:data, name, []})
@@ -2054,6 +2508,9 @@ defmodule Muro.Emit.Go.Pure do
   defp zero_expr(env, {:pair, a, b}),
     do: "#{env.runtime.pair}[#{go_type(env, a)}, #{go_type(env, b)}]{}"
 
+  defp zero_expr(env, {:stream, lay}),
+    do: "#{env.runtime.stream}[#{go_type(env, lay)}]{}"
+
   defp zero_expr(_env, _), do: "nil"
 
   defp assignable?(_from, nil), do: true
@@ -2070,6 +2527,7 @@ defmodule Muro.Emit.Go.Pure do
   defp assignable?({:data, n, _}, {:data, n}), do: true
   defp assignable?({:opt, a}, {:opt, b}), do: assignable?(a, b)
   defp assignable?({:pair, a, b}, {:pair, c, d}), do: assignable?(a, c) and assignable?(b, d)
+  defp assignable?({:stream, a}, {:stream, b}), do: assignable?(a, b)
   defp assignable?(_, _), do: false
 
   defp go_args_same?(a, b) do
@@ -2091,6 +2549,21 @@ defmodule Muro.Emit.Go.Pure do
   defp lay_tm(env, {:call, name, _}), do: (Map.get(env.fun_by, name) || %{ret: :opaque}).ret
   defp lay_tm(_env, {:con, d, _, _}), do: {:data, d}
   defp lay_tm(env, {:pair, a, b}), do: {:pair, lay_tm(env, a), lay_tm(env, b)}
+
+  defp lay_tm(env, {:stream, _seed, caps, step}) when is_list(caps) and is_binary(step) do
+    case Map.get(env.fun_by, step) do
+      %{ret: {:pair, elem, _}} -> {:stream, elem}
+      _ -> {:stream, :opaque}
+    end
+  end
+
+  defp lay_tm(env, {:uncons, e}) do
+    case lay_tm(env, e) do
+      {:stream, elem} -> {:pair, elem, {:stream, elem}}
+      _ -> {:pair, :opaque, :opaque}
+    end
+  end
+
   defp lay_tm(env, {:let, n, lay, _, _, body}), do: lay_tm(put_local(env, n, n, lay), body)
 
   defp lay_tm(env, {:letp, a, b, e, body}) do
@@ -2193,6 +2666,12 @@ defmodule Muro.Emit.Go.Pure do
   defp subst_layout(env, {:prod, a, b}, subst),
     do: {:pair, subst_layout(env, a, subst), subst_layout(env, b, subst)}
 
+  defp subst_layout(env, {:stream, a}, subst),
+    do: {:stream, subst_layout(env, a, subst)}
+
+  defp subst_layout(env, {:nu, x, {:prod, a, {:var, x}}}, subst),
+    do: {:stream, subst_layout(env, a, subst)}
+
   defp subst_layout(env, {:var, n}, subst) do
     case Map.get(subst, n) do
       nil ->
@@ -2253,6 +2732,7 @@ defmodule Muro.Emit.Go.Pure do
       if(MapSet.member?(env.needs, :unit), do: unit_src(env), else: ""),
       if(MapSet.member?(env.needs, :pair), do: pair_src(env), else: ""),
       if(MapSet.member?(env.needs, :opt), do: opt_src(env), else: ""),
+      if(MapSet.member?(env.needs, :stream), do: stream_src(env), else: ""),
       err_src(env)
     ]
     |> Enum.reject(&(&1 == ""))
@@ -2289,6 +2769,32 @@ defmodule Muro.Emit.Go.Pure do
     type #{env.runtime.opt}[T any] struct {
     \tOk  bool
     \tVal T
+    }
+    """
+  end
+
+  defp stream_src(env) do
+    s = env.runtime.stream
+    p = env.runtime.pair
+    e = env.runtime.err
+
+    """
+    // #{s} is a lazy stream. The seed is a value. Uncons applies the step once.
+    type #{s}[T any] struct {
+    \tseed any
+    \tstep func(any) (#{p}[T, any], error)
+    }
+
+    // Uncons unfolds one element. A stream with no step is an error.
+    func (s #{s}[T]) Uncons() (#{p}[T, #{s}[T]], error) {
+    \tif s.step == nil {
+    \t\treturn #{p}[T, #{s}[T]]{}, &#{e}{Def: "uncons", Reason: "stream"}
+    \t}
+    \tp, err := s.step(s.seed)
+    \tif err != nil {
+    \t\treturn #{p}[T, #{s}[T]]{}, err
+    \t}
+    \treturn #{p}[T, #{s}[T]]{Fst: p.Fst, Snd: #{s}[T]{seed: p.Snd, step: s.step}}, nil
     }
     """
   end

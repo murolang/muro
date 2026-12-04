@@ -62,12 +62,35 @@ defmodule Muro.EmitGoTest do
     assert src =~ "type Send struct"
   end
 
-  test "a jump from one session to another is refused" do
-    assert {:error, "go: unsupported protocol"} = render("examples/session-calls.muro")
+  test "a jump from one session to another is a call of that session" do
+    src = render!("examples/session-calls.muro")
+    assert src =~ "type Req struct"
+    assert src =~ "type Ack struct"
+    assert src =~ "func NewStream(n int) (Stream, error)"
+    assert src =~ "func NewStream0() Stream0"
+    assert src =~ "func NewStreamBack() StreamBack"
+    assert src =~ "\"n\": Nat("
+    refute src =~ "panic("
   end
 
-  test "a book with no session and no run is the same refusal as the state machine" do
-    assert {:error, msg} = render_text("quiet.muro", "data Color : Type where\n  red : Color\n")
+  test "a case on a run calls that run and switches on its constructor" do
+    src = render!("examples/field-choice.muro")
+    assert src =~ "func Late("
+    assert src =~ "wireOK :="
+    assert src =~ "wireErr !="
+    assert src =~ "case BoolTrue:"
+    refute src =~ "panic("
+  end
+
+  test "a book with data and no session emits the types, and a spec alone is refused" do
+    src = render_text!("quiet.muro", "data Color : Type where\n  red : Color\n")
+    assert src =~ "package quiet\n"
+    assert src =~ "type Color interface"
+    assert src =~ "func Red() Color"
+    refute src =~ "panic("
+    refute src =~ "type Ping struct"
+
+    assert {:error, msg} = render_text("spec.muro", "def quiet : spec Nat := 0\n")
     assert msg =~ "has no session to emit"
 
     src = render_text!("only.muro", "session ping := recv Nat end\n")
@@ -81,6 +104,51 @@ defmodule Muro.EmitGoTest do
              repr Nat := integer
              session s := send Nat end
              """)
+  end
+
+  test "even_dec and bool emit sealed data and no run" do
+    either = render!("examples/even_dec.muro")
+    assert either =~ "package even_dec\n"
+    assert either =~ "type Either["
+    assert either =~ "func Left["
+    assert either =~ "func Right["
+    refute either =~ "func EvenDec"
+    refute either =~ "panic("
+
+    bool = render!("examples/cshrl/std/bool.muro")
+    assert bool =~ "package bool_k\n"
+    assert bool =~ "type Bool interface"
+    assert bool =~ "func True() Bool"
+    assert bool =~ "func False() Bool"
+    refute bool =~ "panic("
+  end
+
+  @http_books [
+    "test/fixtures/muro-http/ws/utf8.muro",
+    "test/fixtures/muro-http/ws/frame.muro",
+    "test/http_step/request.muro"
+  ]
+
+  test "positive muro-http books emit Go" do
+    found =
+      Enum.filter(@http_books, fn path ->
+        if File.exists?(path) do
+          src = render!(path)
+          assert src =~ "package "
+          refute src =~ "panic("
+          true
+        else
+          false
+        end
+      end)
+
+    assert found != []
+  end
+
+  test "a run of several fields and a lambda stay refused" do
+    assert {:error, msg} = render("examples/bounded-fields.muro")
+    assert msg =~ "cannot call run mix3"
+    assert {:error, "go: lambda in map"} = render("examples/higher_order.muro")
   end
 
   test "a book of runs emits those runs when it has no session" do
@@ -294,14 +362,63 @@ defmodule Muro.EmitGoTest do
              render_text("talk.muro", Muro.GoNameBooks.message_chain(300))
   end
 
-  test "a continuing failure arm, a dual jump, and 256 constructors are refused" do
+  test "a continuing failure arm and 256 constructors are refused" do
     assert {:error, "go: failure arm continues the protocol"} =
              render_text("fail.muro", Muro.GoNameBooks.continuing_fail())
 
-    assert {:error, "go: dual jump"} = render_text("dual-jump.muro", Muro.GoNameBooks.dual_jump())
-
     assert {:error, "go: unsupported family"} =
              render_text("wide.muro", Muro.GoNameBooks.wide_family())
+  end
+
+  test "a dual of a session in the book is that session, and a missing dual is refused" do
+    src = render_text!("dual-jump.muro", Muro.GoNameBooks.dual_jump())
+    assert src =~ "type Loop struct"
+    assert src =~ "type Back struct"
+    refute src =~ "panic("
+
+    assert {:error, "go: unsupported protocol"} = compile_dual(%{templates: %{}, duals: %{}})
+    assert {:error, "go: dual jump"} = compile_dual(nil)
+  end
+
+  test "a template jump with the wrong arity sticks" do
+    alias Muro.Emit.Go.Match
+    alias Muro.Emit.Go.Session
+
+    ctx = %{decls: %{}, reprs: [], match: Match.empty(), marked: false, fails: %{}}
+
+    world = %{
+      templates: %{"loop" => {["n"], {:end, "e"}}},
+      duals: %{}
+    }
+
+    assert {:ok, image} =
+             Session.compile(
+               %{name: "short"},
+               %{params: [], proto: {:send, "s", :nat, {:sjump, "loop", []}}},
+               ctx,
+               world
+             )
+
+    {names, used} = Session.package_names(image, "Short", MapSet.new())
+    {src, _needs, _match, _taken} = Session.render(image, names, used)
+    assert src =~ "m.state = ShortStateStuck"
+    refute src =~ "env = map[string]Value{"
+    refute src =~ "panic("
+
+    assert {:ok, quiet} =
+             Session.compile(
+               %{name: "short"},
+               %{params: [], proto: {:send, "s", :nat, {:sjump, "loop", [:nope]}}},
+               ctx,
+               world
+             )
+
+    {qnames, qused} = Session.package_names(quiet, "Short", MapSet.new())
+    {qsrc, _needs, _match, _taken} = Session.render(quiet, qnames, qused)
+    assert qsrc =~ "m.state = ShortStateStuck"
+    assert qsrc =~ "return nil"
+    assert qsrc =~ "\"n\": Nat("
+    refute qsrc =~ "panic("
   end
 
   test "a generated book collides every emitted package name and still has one of each" do
@@ -330,6 +447,20 @@ defmodule Muro.EmitGoTest do
     src
     |> String.split("\n")
     |> Enum.count(&(&1 =~ named or &1 =~ first))
+  end
+
+  defp compile_dual(world) do
+    alias Muro.Emit.Go.Match
+    alias Muro.Emit.Go.Session
+
+    ctx = %{decls: %{}, reprs: [], match: Match.empty(), marked: false, fails: %{}}
+
+    Session.compile(
+      %{name: "back"},
+      %{params: [], proto: {:sjump, {:dual, "loop"}, []}},
+      ctx,
+      world
+    )
   end
 
   defp hand_session(params, jump) do
