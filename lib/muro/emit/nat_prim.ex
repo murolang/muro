@@ -73,6 +73,182 @@ defmodule Muro.Emit.NatPrim do
 
   def body(_decl), do: :error
 
+  # The largest `Nat` a checked `u64` host can hold. A Peano node per
+  # unit cannot reach this on a machine whose addresses are 64 bits, so
+  # the C, Rust, and Zig backends trap at the next `suc` instead of
+  # allocating until they run out of memory.
+  @u64_max 18_446_744_073_709_551_615
+
+  @doc """
+  The largest natural that fits in an unsigned 64-bit host integer.
+  """
+  def u64_max, do: @u64_max
+
+  @doc """
+  The emit-time refusal for a numeral above `u64_max/0`. C, Rust, and
+  Zig share this text.
+  """
+  def numeral_error, do: "c:nat: numeral does not fit in u64"
+
+  @doc """
+  `{:ok, op}` when `decl` is a library `Nat` run the C, Rust, and Zig
+  backends may lower to a host integer operation. `op` is `:pred`,
+  `:plus`, `:max`, `:min`, `:minus`, or `:compare`. Any other decl,
+  including a mutant of a library body, is `:error` and keeps the
+  emitted recursion.
+
+  The pin is `body/1`. This only names the operation that pinned Elixir
+  source already is.
+  """
+  def op(decl) do
+    case body(decl) do
+      {:ok, _params, src} ->
+        case prim_op(src) do
+          nil -> :error
+          op -> {:ok, op}
+        end
+
+      :error ->
+        :error
+    end
+  end
+
+  @doc """
+  `op/1` for the declaration in `book` named `name`, or `:error`.
+  """
+  def op_of(name, book) when is_binary(name) and is_list(book) do
+    case Enum.find(book, fn d ->
+           Map.get(d, :name) == name and is_map_key(d, :type) and is_map_key(d, :body)
+         end) do
+      nil -> :error
+      decl -> op(decl)
+    end
+  end
+
+  @doc """
+  True when `name` is a `spec Type` alias whose body is `Nat`, followed
+  through further aliases. The elaborator leaves that alias `:opaque`.
+  C, Rust, and Zig lower it to the host integer.
+  """
+  def nat_alias?(book, name) when is_list(book) and is_binary(name) do
+    nat_type?(book, {:var, name}, MapSet.new())
+  end
+
+  @doc """
+  Replace an opaque parameter or result with `:nat` when the run's
+  written type is a `Nat` alias. Other layouts stay as the elaborator
+  recorded them. A generated step has no declaration and is unchanged.
+  """
+  def refine_funs(funs, book, opts \\ [])
+      when is_list(funs) and is_list(book) and is_list(opts) do
+    Enum.map(funs, &refine_fun(&1, book, Keyword.get(opts, :type_param, false)))
+  end
+
+  defp refine_fun(%{generated: true} = fun, _book, _slot?), do: fun
+
+  defp refine_fun(%{name: name, params: params, ret: ret} = fun, book, slot?)
+       when is_list(params) do
+    case decl_type(book, name) do
+      nil ->
+        fun
+
+      ty ->
+        {alays, aret} = sig_lays(book, ty, [], slot?)
+
+        if length(alays) == length(params) do
+          params =
+            params
+            |> Enum.zip(alays)
+            |> Enum.map(fn {{n, lay, g}, mark} -> {n, host_lay(lay, mark), g} end)
+
+          %{fun | params: params, ret: host_lay(ret, aret)}
+        else
+          fun
+        end
+    end
+  end
+
+  defp refine_fun(fun, _book, _slot?), do: fun
+
+  defp host_lay(_lay, :nat), do: :nat
+  defp host_lay(:opaque, :slot), do: :slot
+  defp host_lay(lay, _mark), do: lay
+
+  defp sig_lays(book, {:pi, q, a, _x, b}, acc, slot?) do
+    if Grade.kernel_qty(q) == :erased do
+      sig_lays(book, b, acc, slot?)
+    else
+      sig_lays(book, b, acc ++ [boundary_mark(book, a, slot?)], slot?)
+    end
+  end
+
+  defp sig_lays(book, ret, acc, slot?), do: {acc, boundary_mark(book, ret, slot?)}
+
+  defp boundary_mark(book, ty, slot?) do
+    cond do
+      nat_type?(book, ty, MapSet.new()) -> :nat
+      slot? and type_param?(book, ty) -> :slot
+      true -> :keep
+    end
+  end
+
+  # A data parameter (`A`), not a spec alias and not a data type.
+  # C stores that value in a `muro__slot`.
+  defp type_param?(book, {:ann, e, _}), do: type_param?(book, e)
+  defp type_param?(book, {:var, name}), do: type_param_name?(book, name)
+  defp type_param?(book, {:def, name}), do: type_param_name?(book, name)
+  defp type_param?(_book, _ty), do: false
+
+  defp type_param_name?(book, name) do
+    not Enum.any?(book, fn d ->
+      Map.get(d, :name) == name and
+        (Map.get(d, :kind) == :data or
+           (Map.get(d, :mode) == :spec and Map.get(d, :type) == :typ))
+    end)
+  end
+
+  defp decl_type(book, name) do
+    Enum.find_value(book, fn
+      %{name: ^name, type: ty} = d ->
+        if Map.get(d, :kind) in [:data, :repr, :prefix, :place, :scheme], do: nil, else: ty
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp nat_type?(_book, :nat, _seen), do: true
+  defp nat_type?(_book, {:var, "Nat"}, _seen), do: true
+  defp nat_type?(_book, {:def, "Nat"}, _seen), do: true
+  defp nat_type?(book, {:ann, e, _}, seen), do: nat_type?(book, e, seen)
+  defp nat_type?(book, {:var, name}, seen), do: nat_alias_body?(book, name, seen)
+  defp nat_type?(book, {:def, name}, seen), do: nat_alias_body?(book, name, seen)
+  defp nat_type?(_book, _ty, _seen), do: false
+
+  defp nat_alias_body?(book, name, seen) do
+    if MapSet.member?(seen, name) do
+      false
+    else
+      case Enum.find(book, fn d ->
+             Map.get(d, :name) == name and Map.get(d, :mode) == :spec and
+               Map.get(d, :type) == :typ and Map.get(d, :kind) != :data
+           end) do
+        %{body: body} -> nat_type?(book, body, MapSet.put(seen, name))
+        _ -> false
+      end
+    end
+  end
+
+  defp prim_op("Kernel.max(x0 - 1, 0)"), do: :pred
+  defp prim_op("x0 + x1"), do: :plus
+  defp prim_op("Kernel.max(x0, x1)"), do: :max
+  defp prim_op("Kernel.min(x0, x1)"), do: :min
+  defp prim_op("Kernel.max(x0 - x1, 0)"), do: :minus
+
+  defp prim_op("cond do\n  x0 < x1 -> :lt\n  x0 == x1 -> :eq\n  true -> :gt\nend"), do: :compare
+
+  defp prim_op(_), do: nil
+
   @doc """
   Lowercase hex SHA-256 of a canonical encoding of the de Bruijn
   `{type, body}`.

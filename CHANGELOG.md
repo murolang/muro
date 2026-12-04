@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.26.0
+
+**Breaking.** Emitted C, Rust, and Zig represent `Nat` as an unsigned
+64-bit integer. Callers must regenerate and change `Nat`-typed
+arguments and results from the Peano struct or enum (`zero()`,
+`suc()`, `NatNode`) to plain integers. Overflow past 2^64−1 traps.
+
+C `muro__nat`, Rust `muro__Nat`, and Zig `muro__Nat` are `uint64_t` or
+`u64`. `zero` is 0. `suc` is a checked add of one. A numeral is that
+literal. A numeral above 18446744073709551615 is refused at emit
+(`c:nat: numeral does not fit in u64`). `match` on zero and suc tests
+the integer and binds the predecessor. Word conversions are casts with
+the same residues as `Muro.Word` and `Muro.IR.Eval`. The library runs
+`pred`, `plus`, `max`, `min`, `minus`, and `compare` are one host
+operation when the declaration is the library one. `plus` uses the
+same checked add. `pred` and `minus` saturate at zero. A redefined or
+mutant body stays the emitted recursion.
+
+Overflow calls `abort` in C after `__builtin_add_overflow`, panics
+with `muro Nat overflow` in Rust after `checked_add`, and calls
+`@panic("muro Nat overflow")` in Zig after `@addWithOverflow`,
+including a ReleaseFast build. There is no bignum. A Peano value of n
+is n heap nodes, so the previous representation could not hold a `Nat`
+of 2^64 or more. A checked `u64` replaces that out-of-memory failure
+with a deterministic trap, allocates nothing for the integer, and
+makes each `Nat` operation constant time.
+
+The C session stepper stores the integer and no longer refuses a nat
+above 100000. A protocol bound such as `nat_at_most` is still checked.
+The JavaScript session image still refuses a nat above 100000. The
+assembly backend still builds a Peano chain in its arena. Elixir still
+uses an unbounded integer. Go still uses `*big.Int`.
+
+A pair field, a stream seed, an environment capture, a polymorphic
+constructor field, and a function parameter or result whose written
+type is a bare type parameter are `muro__slot` (`uint64_t`) in C. A
+`Nat` or a word is the bits. A pointer, a string, or an enum is packed
+through `uintptr_t`. A spec alias of `Nat` is `muro__nat`. Zig parameters,
+returns, data fields, `Opt`, and environment captures are the integer.
+A Zig pair slot and a stream seed stay `*const anyopaque` and hold one
+heap `u64`. Rust keeps a `Nat` inside `muro__Erased` as the integer.
+`Debug` prints that integer.
+
+A Nat NIF passes the integer in and returns it. An argument that does
+not fit in 64 bits is still a bad argument. A result past 2^64−1
+aborts.
+
+### Tests
+
+- `test/muro_emit_nat_host_test.exs`: large nats (`1000000` and a value
+  near 2^63), library operations, word round-trips, and a boxed nat
+  agree with the Elixir image on C, Rust, and Zig. `suc` and `plus` of
+  2^64−1 trap (C abort, Rust panic, Zig panic under ReleaseFast)
+  instead of wrapping. A numeral above 2^64−1 is refused at emit.
+- The C session tests accept a nat past the old cap.
+- Rust tests emit a nat between 100001 and 2^64−1 and skip only a nat
+  that does not fit in `u64`.
+- `manual/emit.md` describes the representation, the trap, and why
+  this is not a bignum.
+- Version 0.26.0.
+
 ## 0.25.5
 
 The Rust emitter reads a `Slice` or a `String` through a borrowed view

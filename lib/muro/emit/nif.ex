@@ -3,9 +3,11 @@ defmodule Muro.Emit.Nif do
   Build a NIF for the exported runs whose live arguments and result are `Nat`.
 
   The generated C is compiled with `muro__ALLOC` set to one block. The call
-  copies the result out as an integer and resets the block, so the next call
-  reuses it. `elixir_make` runs the makefile. A run that is not that shape
-  stays in the C file and is not an entry. `run internal` is not an entry.
+  passes each `Nat` as an integer and returns the integer. A result past
+  2^64−1 aborts, the same trap as `suc`. The call resets the block, so the
+  next call reuses it. `elixir_make` runs the makefile. A run that is not
+  that shape stays in the C file and is not an entry. `run internal` is
+  not an entry.
 
   The C symbol is internal. The Elixir function is `sig.elixir`, the name
   `Muro.Emit.elixir_names/1` claimed for every run before this filter.
@@ -14,7 +16,7 @@ defmodule Muro.Emit.Nif do
 
   alias Muro.Emit.Name
 
-  @nat Name.gen("nat") <> " *"
+  @nat Name.gen("nat")
 
   @doc """
   Write the NIF sources next to the generated C and build `priv/<stem>.so`.
@@ -93,11 +95,13 @@ defmodule Muro.Emit.Nif do
     end
   end
 
-  defp nat_export?(%{export: true, ret: @nat, params: params}) do
-    Enum.all?(params, fn {ty, _name} -> ty == @nat end)
+  defp nat_export?(%{export: true, ret: ret, params: params}) do
+    nat_type?(ret) and Enum.all?(params, fn {ty, _name} -> nat_type?(ty) end)
   end
 
   defp nat_export?(_), do: false
+
+  defp nat_type?(ty), do: String.trim(to_string(ty)) == @nat
 
   defp module_name(stem) do
     stem
@@ -223,11 +227,6 @@ defmodule Muro.Emit.Nif do
     argc = Name.gen("nif_argc")
     argv = Name.gen("nif_argv")
     out = Name.gen("out")
-    result = Name.gen("r")
-    ok = Name.gen("ok")
-    nat = Name.gen("nat")
-    of = Name.gen("nif_of")
-    read = Name.gen("nif_read")
     reset = Name.gen("nif_reset")
     lock = Name.gen("nif_lock")
 
@@ -251,7 +250,7 @@ defmodule Muro.Emit.Nif do
     args =
       sig.params
       |> Enum.with_index()
-      |> Enum.map_join(", ", fn {_, i} -> "#{of}(#{Name.gen("a", i)})" end)
+      |> Enum.map_join(", ", fn {_, i} -> Name.gen("a", i) end)
 
     body_binds = if binds == "", do: "", else: "  #{binds}\n"
 
@@ -260,11 +259,9 @@ defmodule Muro.Emit.Nif do
       (void)#{argc};
     #{decls}
     #{body_binds}  enif_mutex_lock(#{lock});
-      #{nat} *#{result} = #{sig.name}(#{args});
-      int #{ok} = #{read}(#{result}, &#{out});
+      #{out} = #{sig.name}(#{args});
       #{reset}();
       enif_mutex_unlock(#{lock});
-      if (!#{ok}) return enif_make_badarg(#{env});
       return enif_make_uint64(#{env}, #{out});
     }
     """
@@ -311,17 +308,9 @@ defmodule Muro.Emit.Nif do
     chunks = Name.gen("nif_chunks")
     alloc = Name.gen("nif_alloc")
     reset = Name.gen("nif_reset")
-    of = Name.gen("nif_of")
-    read = Name.gen("nif_read")
-    nat = Name.gen("nat")
-    tag = Name.gen("field_tag")
-    suc = Name.gen("field_suc")
     c = Name.gen("c")
     n = Name.gen("n")
-    s = Name.gen("s")
-    k = Name.gen("k")
     p = Name.gen("p")
-    out = Name.gen("out")
     align = Name.gen("nif_align")
     cap = Name.gen("nif_cap")
     nxt = Name.gen("nif_next")
@@ -368,34 +357,6 @@ defmodule Muro.Emit.Nif do
       }
       if (#{c}) #{c}->at = 0;
       #{chunks} = #{c};
-    }
-
-    static #{nat} *#{of}(ErlNifUInt64 #{k}) {
-      #{nat} *#{n} = #{alloc}(sizeof *#{n});
-      if (#{n} == 0) abort();
-      #{n}->#{tag} = 0;
-      #{n}->#{suc} = 0;
-      while (#{k} > 0) {
-        #{nat} *#{s} = #{alloc}(sizeof *#{s});
-        if (#{s} == 0) abort();
-        #{s}->#{tag} = 1;
-        #{s}->#{suc} = #{n};
-        #{n} = #{s};
-        #{k}--;
-      }
-      return #{n};
-    }
-
-    static int #{read}(const #{nat} *#{n}, ErlNifUInt64 *#{out}) {
-      ErlNifUInt64 #{k} = 0;
-      while (#{n} != 0 && #{n}->#{tag} == 1) {
-        if (#{k} == UINT64_MAX) return 0;
-        #{k}++;
-        #{n} = #{n}->#{suc};
-      }
-      if (#{n} == 0 || #{n}->#{tag} != 0) return 0;
-      *#{out} = #{k};
-      return 1;
     }
     """
     |> String.trim()

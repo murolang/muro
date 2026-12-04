@@ -1,11 +1,10 @@
 defmodule Muro.StdOrdTest do
   use ExUnit.Case, async: true
 
-  # A strict walk of two equal unary Nats of this size overflows the C
-  # stack. Elixir would tail-call it, so the Elixir check counts reductions.
-  # Rust drops a Nat recursively, and that drop overflows before the walk
-  # does, so the Rust nat stays under the drop limit. The emitted Rust
-  # match is what shows the second comparison sits in the eq arm.
+  # Large enough that a successor walk of both tails would show up in
+  # the bound. The second comparison sits in the eq arm, so an unequal
+  # head does not walk those tails. Elixir counts reductions. The C and
+  # Rust images compare the integers.
   @elixir_huge 200_000
   @c_huge 200_000
   @rust_huge 40_000
@@ -150,42 +149,13 @@ defmodule Muro.StdOrdTest do
   end
 
   defp c_main do
-    nat = Muro.Emit.Name.gen("nat")
-    tag = Muro.Emit.Name.gen("field_tag")
-    suc = Muro.Emit.Name.gen("field_suc")
     fun = Muro.Emit.C.source_id("lex-tag")
 
     """
     #include "lex_probe.h"
 
     #include <stdio.h>
-    #include <stdlib.h>
     #include <time.h>
-
-    static #{nat} *from_u32(unsigned n) {
-      #{nat} *p = malloc(sizeof *p);
-      if (p == 0) abort();
-      p->#{tag} = 0;
-      p->#{suc} = 0;
-      while (n > 0) {
-        #{nat} *s = malloc(sizeof *s);
-        if (s == 0) abort();
-        s->#{tag} = 1;
-        s->#{suc} = p;
-        p = s;
-        n--;
-      }
-      return p;
-    }
-
-    static unsigned to_u(#{nat} *n) {
-      unsigned k = 0;
-      while (n->#{tag} == 1) {
-        n = n->#{suc};
-        k++;
-      }
-      return k;
-    }
 
     static int expect(const char *name, unsigned got, unsigned want) {
       if (got != want) {
@@ -196,23 +166,17 @@ defmodule Muro.StdOrdTest do
     }
 
     int main(void) {
-      #{nat} *z = from_u32(0);
-      #{nat} *one = from_u32(1);
-      #{nat} *two = from_u32(2);
-      #{nat} *five = from_u32(5);
       int bad = 0;
-      bad |= expect("eq", to_u(#{fun}(z, z, z, z)), 1);
-      bad |= expect("gt-second", to_u(#{fun}(z, one, z, z)), 2);
-      bad |= expect("lt-second", to_u(#{fun}(z, z, z, one)), 0);
-      bad |= expect("first-gt", to_u(#{fun}(one, z, z, five)), 2);
-      bad |= expect("eq-then-lt", to_u(#{fun}(two, z, two, one)), 0);
-      bad |= expect("eq-eq", to_u(#{fun}(two, one, two, one)), 1);
+      bad |= expect("eq", #{fun}(0, 0, 0, 0), 1);
+      bad |= expect("gt-second", #{fun}(0, 1, 0, 0), 2);
+      bad |= expect("lt-second", #{fun}(0, 0, 0, 1), 0);
+      bad |= expect("first-gt", #{fun}(1, 0, 0, 5), 2);
+      bad |= expect("eq-then-lt", #{fun}(2, 0, 2, 1), 0);
+      bad |= expect("eq-eq", #{fun}(2, 1, 2, 1), 1);
 
-      #{nat} *h1 = from_u32(#{@c_huge});
-      #{nat} *h2 = from_u32(#{@c_huge});
       struct timespec a, b;
       clock_gettime(CLOCK_MONOTONIC, &a);
-      unsigned tag = to_u(#{fun}(z, h1, one, h2));
+      unsigned tag = #{fun}(0, #{@c_huge}, 1, #{@c_huge});
       clock_gettime(CLOCK_MONOTONIC, &b);
       double ms = (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
       bad |= expect("huge-lt", tag, 0);

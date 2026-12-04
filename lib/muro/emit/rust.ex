@@ -24,9 +24,12 @@ defmodule Muro.Emit.Rust do
   wrapped in `Arc`. An `unboxed data` value with fields is also the
   enum, still not wrapped in `Arc`, and it is `Copy` unless a field
   holds a `muro__slice`. An `Opt` of that value is `Option` of the
-  enum. A pair or a stream may hold it. Boxed data, `Nat`, a pair, a
-  stream, and an erased value are held in `Arc`, and they are `Send`
-  and `Sync`. Session states are also `Send` and `Sync`.
+  enum. A pair or a stream may hold it. `Nat` is `muro__Nat`, a `u64`.
+  `suc` and a library `plus` panic with `muro Nat overflow` when the
+  value is already 2^64−1. A numeral that does not fit is refused.
+  Boxed data, a pair, a stream, and an erased value are held in `Arc`,
+  and they are `Send` and `Sync`. A `Nat` stored in a pair is the
+  integer inside that `Arc`. Session states are also `Send` and `Sync`.
 
   A binder the run reads at most once on every path is moved, so a
   unique `Arc` stays unique. `muro__bytes_cat` then grows its
@@ -178,6 +181,8 @@ defmodule Muro.Emit.Rust do
   def outline(book, _stem) when is_list(book) do
     case IR.elaborate(book) do
       {:ok, funs} ->
+        funs = Muro.Emit.NatPrim.refine_funs(funs, book)
+
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, st0, groups} <- image(book, funs) do
           user = Enum.map(groups, fn {fun, _} -> fun end)
@@ -219,6 +224,8 @@ defmodule Muro.Emit.Rust do
   end
 
   defp compile(book, funs, stem, runtime) do
+    funs = Muro.Emit.NatPrim.refine_funs(funs, book)
+
     with {:ok, st0, _groups} <- image(book, funs) do
       compile_book(book, funs, st0, stem, runtime)
     end
@@ -341,6 +348,53 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_fun(fun, st0) do
+    case nat_op(fun, st0) do
+      {:ok, op} -> emit_nat_fun(op, fun, st0)
+      :error -> emit_fun_ir(fun, st0)
+    end
+  end
+
+  # A stream step keeps its step signature. A library `Nat` run is the
+  # host integer operation, with the run's own signature.
+  defp nat_op(fun, st) do
+    if MapSet.member?(st.step_ids, fun) or Map.get(fun, :fold) == true do
+      :error
+    else
+      Muro.Emit.NatPrim.op_of(fun.name, st.book)
+    end
+  end
+
+  defp emit_nat_fun(op, fun, st0) do
+    {head, _env, _st, params} = fun_open(fun, st0)
+    args = Enum.map(params, fn {_src, rn, _lay} -> rn end)
+    {:ok, "#{head} {\n#{nat_prim_rust(op, args, st0)}\n}"}
+  end
+
+  defp nat_prim_rust(:pred, [x], _st), do: "    if #{x} == 0 { 0 } else { #{x} - 1 }"
+
+  defp nat_prim_rust(:plus, [x, y], _st) do
+    r = g("n")
+
+    """
+        match #{x}.checked_add(#{y}) {
+            ::std::option::Option::Some(#{r}) => #{r},
+            ::std::option::Option::None => panic!("muro Nat overflow"),
+        }\
+    """
+  end
+
+  defp nat_prim_rust(:max, [x, y], _st), do: "    if #{x} > #{y} { #{x} } else { #{y} }"
+  defp nat_prim_rust(:min, [x, y], _st), do: "    if #{x} < #{y} { #{x} } else { #{y} }"
+  defp nat_prim_rust(:minus, [x, y], _st), do: "    if #{x} > #{y} { #{x} - #{y} } else { 0 }"
+
+  defp nat_prim_rust(:compare, [x, y], st) do
+    lt = Map.fetch!(st.ctor_fns, {"Ordering", "lt"})
+    eq = Map.fetch!(st.ctor_fns, {"Ordering", "eq"})
+    gt = Map.fetch!(st.ctor_fns, {"Ordering", "gt"})
+    "    if #{x} < #{y} { #{lt}() } else if #{x} == #{y} { #{eq}() } else { #{gt}() }"
+  end
+
+  defp emit_fun_ir(fun, st0) do
     case ref_fun(fun, st0) do
       nil ->
         {head, env, st, _params} = fun_open(fun, st0)
@@ -565,8 +619,12 @@ defmodule Muro.Emit.Rust do
   defp emit_tm(:tt, _env, st), do: {:ok, {[], g("Unit"), :unit, st}}
   defp emit_tm(:abort, _env, st), do: {:ok, {[], "::std::process::abort()", :never, st}}
 
-  defp emit_tm({:nat, n}, env, st) when is_integer(n) and n >= 0 do
-    emit_tm(nat_spine(n), env, st)
+  defp emit_tm({:nat, n}, _env, st) when is_integer(n) and n >= 0 do
+    if n > Muro.Emit.NatPrim.u64_max() do
+      {:error, Muro.Emit.NatPrim.numeral_error()}
+    else
+      {:ok, {[], "#{n}u64", :nat, st}}
+    end
   end
 
   defp emit_tm({:su, u}, env, st) do
@@ -1094,7 +1152,7 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp copy_value?(lay, _st) when lay in [:u8, :u32, :u64, :i64, :wbool, :unit], do: true
+  defp copy_value?(lay, _st) when lay in [:nat, :u8, :u32, :u64, :i64, :wbool, :unit], do: true
   defp copy_value?({:data, "Atom"}, _st), do: true
   defp copy_value?({:opt, pay}, st), do: copy_value?(pay, st)
 
@@ -1194,21 +1252,41 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_match(:nat, ex, [{:arm, "zero", [], z}, {:arm, "suc", [y], s}], env, st) do
-    {yname, st} = local(st, spell(y))
+    {scrut, bind, st} =
+      if rust_place?(ex) do
+        {ex, [], st}
+      else
+        {name, st} = local(st, g("n"))
+        {name, ["let #{name}: #{g("Nat")} = #{ex};"], st}
+      end
+
+    {senv, succ, st} =
+      if rust_used?(s, y) do
+        {yname, st} = local(st, spell(y))
+        {[{y, yname, :nat} | env], "let #{yname}: #{g("Nat")} = #{scrut} - 1;\n    ", st}
+      else
+        {env, "", st}
+      end
 
     with {:ok, zarm, zlay, st} <- arm_expr(z, env, st),
-         {:ok, sarm, slay, st} <- arm_expr(s, [{y, yname, :nat} | env], st) do
-      {expr, lay} =
-        finish_match(
-          owned_node(ex),
-          [
-            {"#{g("NatNode")}::#{g("tag_zero")}", zarm, zlay},
-            {"#{g("NatNode")}::#{g("tag_suc")}(#{yname})", sarm, slay}
-          ],
-          st
+         {:ok, sarm, slay, st} <- arm_expr(s, senv, st) do
+      target = join_lay([zlay, slay])
+      zarm = coerce(zarm, zlay, target, st)
+      sarm = coerce(sarm, slay, target, st)
+
+      else_arm = """
+      {
+          #{succ}#{sarm}
+      }\
+      """
+
+      expr =
+        nest(
+          bind,
+          "if #{scrut} == 0 #{rust_brace(zarm)} else #{else_arm}"
         )
 
-      {:ok, expr, lay, st}
+      {:ok, expr, target, st}
     end
   end
 
@@ -1330,6 +1408,12 @@ defmodule Muro.Emit.Rust do
   end
 
   defp rust_used?(_tm, _name, _bound), do: false
+
+  defp rust_place?(ex), do: String.match?(ex, ~r/^[A-Za-z_][A-Za-z0-9_]*$/)
+
+  defp rust_brace(expr) do
+    if String.starts_with?(String.trim_leading(expr), "{"), do: expr, else: "{ #{expr} }"
+  end
 
   # An alias is Erased. The arms still say Nat, Atom, or a data type,
   # the same way the C emitter's match_kind does. Reveal before the match.
@@ -1616,24 +1700,12 @@ defmodule Muro.Emit.Rust do
 
   defp r_shift(k, op, x, amt, st) do
     {sh, st} = local(st, g("s"))
-    {p, st} = local(st, g("p"))
     {out, st} = local(st, g("t"))
     w = r_width(k)
-    node = g("NatNode")
-    zero = g("tag_zero")
-    suc = g("tag_suc")
-    nxt = g("n")
 
     lines = [
-      "let mut #{sh}: u32 = 0;",
-      "let mut #{p} = #{amt}.clone();",
-      "while #{sh} + 1 < #{w} {",
-      "    match &*#{p}.0 {",
-      "        #{node}::#{zero} => break,",
-      "        #{node}::#{suc}(#{nxt}) => { #{sh} += 1; #{p} = #{nxt}.clone(); }",
-      "    }",
-      "}",
-      "let #{out}: #{rty(k, st)} = if matches!(&*#{p}.0, #{node}::#{suc}(_)) { #{r_shift_oob(k, op, x)} } else { #{r_shift_in(op, x, sh)} };"
+      "let #{sh}: u64 = #{amt};",
+      "let #{out}: #{rty(k, st)} = if #{sh} >= #{w} { #{r_shift_oob(k, op, x)} } else { #{r_shift_in(op, x, "(#{sh} as u32)")} };"
     ]
 
     {:ok, {lines, out, k, st}}
@@ -3019,9 +3091,6 @@ defmodule Muro.Emit.Rust do
   defp runtime(fv \\ "") do
     erased = g("Erased")
     nat = g("Nat")
-    node = g("NatNode")
-    zero = g("tag_zero")
-    suc = g("tag_suc")
     unit = g("Unit")
     pair = g("Pair")
     stream = g("Stream")
@@ -3029,13 +3098,7 @@ defmodule Muro.Emit.Rust do
     e = g("e")
     rc = g("rc")
     v = g("v")
-    n = g("n")
-    k = g("k")
-    p = g("p")
     a = g("a")
-    b = g("b")
-    q = g("q")
-    s = g("s")
     f = g("f")
 
     """
@@ -3118,109 +3181,25 @@ defmodule Muro.Emit.Rust do
         }
     }
 
-    #[derive(::std::clone::Clone)]
-    pub struct #{nat}(#{fv}::std::sync::Arc<#{node}>);
-    #[derive(::std::clone::Clone)]
-    enum #{node} {
-        #{zero},
-        #{suc}(#{nat}),
-    }
+    pub type #{nat} = ::std::primitive::u64;
 
     fn #{g("zero")}() -> #{nat} {
-        #{nat}(::std::sync::Arc::new(#{node}::#{zero}))
+        0
     }
 
-    fn #{g("suc")}(#{n}: #{nat}) -> #{nat} {
-        #{nat}(::std::sync::Arc::new(#{node}::#{suc}(#{n})))
-    }
-
-    pub fn #{g("from_u64")}(mut #{k}: ::std::primitive::u64) -> #{nat} {
-        let mut #{n} = #{g("zero")}();
-        while #{k} > 0 {
-            #{n} = #{g("suc")}(#{n});
-            #{k} -= 1;
-        }
-        #{n}
-    }
-
-    pub fn #{g("to_u64")}(#{n}: &#{nat}) -> ::std::primitive::u64 {
-        let mut #{k} = 0u64;
-        let mut #{n} = #{n}.clone();
-        loop {
-            match &*#{n}.0 {
-                #{node}::#{zero} => return #{k},
-                #{node}::#{suc}(#{p}) => {
-                    #{k} += 1;
-                    #{n} = #{p}.clone();
-                }
-            }
+    fn #{g("suc")}(#{g("n")}: #{nat}) -> #{nat} {
+        match #{g("n")}.checked_add(1) {
+            ::std::option::Option::Some(#{g("k")}) => #{g("k")},
+            ::std::option::Option::None => panic!("muro Nat overflow"),
         }
     }
 
-    // A derived `PartialEq`, `Debug`, or `Drop` walks one `suc` per call.
-    // `100000`, the largest `Nat` a Rust test builds, overflows that walk.
-    // `Debug` prints the count, which is what `assert_eq!` writes on failure.
-    impl ::std::cmp::PartialEq for #{nat} {
-        fn eq(&self, other: &Self) -> bool {
-            let mut #{a} = self.clone();
-            let mut #{b} = other.clone();
-            loop {
-                match (&*#{a}.0, &*#{b}.0) {
-                    (#{node}::#{zero}, #{node}::#{zero}) => return true,
-                    (#{node}::#{suc}(#{p}), #{node}::#{suc}(#{q})) => {
-                        #{a} = #{p}.clone();
-                        #{b} = #{q}.clone();
-                    }
-                    _ => return false,
-                }
-            }
-        }
+    pub fn #{g("from_u64")}(#{g("k")}: ::std::primitive::u64) -> #{nat} {
+        #{g("k")}
     }
 
-    impl ::std::fmt::Debug for #{nat} {
-        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-            let mut #{n} = self.clone();
-            let mut #{k}: ::std::primitive::u64 = 0;
-            loop {
-                match &*#{n}.0 {
-                    #{node}::#{zero} => {
-                        return ::std::write!(f, "#{nat}({})", #{k});
-                    }
-                    #{node}::#{suc}(#{p}) => {
-                        if #{k} == ::std::primitive::u64::MAX {
-                            return f.write_str("#{nat}(max)");
-                        }
-                        #{k} += 1;
-                        #{n} = #{p}.clone();
-                    }
-                }
-            }
-        }
-    }
-
-    impl ::std::ops::Drop for #{nat} {
-        fn drop(&mut self) {
-            if ::std::sync::Arc::strong_count(&self.0) != 1 {
-                return;
-            }
-            if matches!(&*self.0, #{node}::#{zero}) {
-                return;
-            }
-            let #{s} = #{g("zero")}();
-            let mut #{n} = ::std::mem::replace(&mut self.0, #{s}.0.clone());
-            loop {
-                if ::std::sync::Arc::strong_count(&#{n}) != 1 {
-                    return;
-                }
-                match ::std::sync::Arc::try_unwrap(#{n}) {
-                    ::std::result::Result::Ok(#{node}::#{zero}) => return,
-                    ::std::result::Result::Ok(#{node}::#{suc}(mut #{p})) => {
-                        #{n} = ::std::mem::replace(&mut #{p}.0, #{s}.0.clone());
-                    }
-                    ::std::result::Result::Err(_) => return,
-                }
-            }
-        }
+    pub fn #{g("to_u64")}(#{g("n")}: &#{nat}) -> ::std::primitive::u64 {
+        *#{g("n")}
     }
 
     #[derive(::std::clone::Clone, ::std::marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]
@@ -3682,7 +3661,10 @@ defmodule Muro.Emit.Rust do
 
     // Counts Unicode scalars. A `#{ty}` holds a `str`, so it is well-formed UTF-8.
     fn #{len}(s: &str) -> #{g("Nat")} {
-        #{g("from_u64")}(s.chars().count() as u64)
+        match ::std::primitive::u64::try_from(s.chars().count()) {
+            ::std::result::Result::Ok(#{g("k")}) => #{g("k")},
+            ::std::result::Result::Err(_) => panic!("muro Nat overflow"),
+        }
     }
     #{bytes}
     """
@@ -3719,7 +3701,4 @@ defmodule Muro.Emit.Rust do
 
     "\"" <> body <> "\""
   end
-
-  defp nat_spine(0), do: :ze
-  defp nat_spine(n) when is_integer(n) and n > 0, do: {:su, nat_spine(n - 1)}
 end

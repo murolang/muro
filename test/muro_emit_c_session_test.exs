@@ -3,7 +3,7 @@ defmodule Muro.EmitCSessionTest do
 
   @moduletag timeout: 180_000
 
-  @cap 100_000
+  @u64_max 18_446_744_073_709_551_615
   @max_states 14
   @max_depth 6
 
@@ -165,7 +165,7 @@ defmodule Muro.EmitCSessionTest do
     assert msg =~ "cannot call run both"
   end
 
-  test "a nat above the C run cap is refused there and the state stays" do
+  test "a nat past the old Peano cap reaches the C run" do
     text = """
     data Bool : Type where
       true : Bool
@@ -185,22 +185,14 @@ defmodule Muro.EmitCSessionTest do
     state = mod.init()
     {bin, _dir} = compile_path!(path)
 
-    over = {:wire, :data, "box", [{:wire, :nat, 100_001}]}
-
-    # The Elixir machine passes the integer to the run. A C run still takes
-    # a Peano Nat, so the C machine keeps its cap of 100_000.
-    assert {:ok, _} = mod.recv(state, {:box, 100_001})
-
-    capped =
-      {:step, [], :recv, sexpr(over), 1, state.s, show({:nat_at_most, @cap}), state.s, false}
-
-    {script, wants} = script("s", [], [capped])
-    compare!("s", "s", [], wants, run_c!(bin, script))
-
-    inside = {:wire, :data, "box", [{:wire, :nat, 3}]}
-    assert {:ok, done} = mod.recv(state, {:box, 3})
-    assert mod.done?(done)
-    replay!(bin, mod, "s", [], state, [{:recv, inside}])
+    # The stepper stores the integer. 100_001 and a value near 2^63 both
+    # advance, the same as the Elixir machine.
+    for n <- [100_001, 9_223_372_036_854_775_807] do
+      wire = {:wire, :data, "box", [{:wire, :nat, n}]}
+      assert {:ok, done} = mod.recv(state, {:box, n})
+      assert mod.done?(done)
+      replay!(bin, mod, "s", [], state, [{:recv, wire}])
+    end
   end
 
   test "evidence followed by a numeral case sticks, as the state machine does" do
@@ -610,7 +602,7 @@ defmodule Muro.EmitCSessionTest do
   defp samples(:unit, _, _), do: [{:wire, :unit, 0}]
 
   defp samples({:nat_at_most, n}, _, _) when is_integer(n) and n >= 0 do
-    over = if n < @cap, do: [n + 1], else: []
+    over = if n < @u64_max, do: [n + 1], else: []
     vals = Enum.uniq([0, min(n, 2), n | over])
     Enum.map(vals, &{:wire, :nat, &1})
   end
