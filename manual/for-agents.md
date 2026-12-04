@@ -111,6 +111,7 @@ lib/muro/emit/pytest.ex closed equations → one pytest module (`--backend pytes
 lib/muro/emit/rust_test.ex closed equations → one Rust test file (`--backend rust-test`, `kind: :rust_test`)
 lib/muro/emit/csharp_test.ex closed equations → one C# xUnit file (`--backend csharp-test`, `kind: :csharp_test`)
 lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked peer is monitored and a `:DOWN` that is not a halt takes the failure arm; a book with no mark emits the previous module (`--backend otp`)
+lib/muro/emit/lean.ex   one Lean 4 file for the data types and run functions; each closed evidence equation is a theorem checked by rfl; a session or stream is refused (`--backend lean`)
 lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions; the plan is the one `fsm.ex` checks; a refused step is an error (`--backend go`, `kind: :go`)
 lib/muro/emit/go_pure.ex the run functions and data declarations in that file; a data type is a sealed interface; `Nat` is an arbitrary-precision integer
 lib/muro/emit/go_repr.ex   a `repr` as `Decode<T>` and `Encode<T>` in that file; `go_repr_runtime.go` is the table, error, and wire helpers it embeds
@@ -211,7 +212,7 @@ mix archive.install github murolang/muro
 
 A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Use `mix muro.check` and `mix muro.emit`.
 
-`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
+`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend lean` writes `<stem>.lean` next to the file: Lean 4 core only, the data types, the run functions as total defs, and each closed evidence equation as a theorem the Lean kernel checks by `rfl`. `--namespace NAME` sets the namespace. The page is [Lean](lean.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
 
 `--backend zig` writes `<name>.zig` next to the file. `zig` translates it. The proof stops at the run image.
 
@@ -419,7 +420,7 @@ Read every error. The checker reports each definition that fails, in book order,
 
 Emit only after a successful check. Spec and evidence are omitted. Erased arguments are dropped. Only `run` terms are emitted.
 
-Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
+Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Lean](https://muro-lang.dev/docs/lean), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
 
 ## Backends
 
@@ -456,6 +457,8 @@ muro emit path.muro --backend otp
 muro emit path.muro --backend js
 muro emit path.muro --backend go
 muro emit path.muro --backend go --package NAME
+muro emit path.muro --backend lean
+muro emit path.muro --backend lean --namespace NAME
 muro emit path.muro --backend mbi
 muro emit path.muro --backend fsm
 muro emit path.muro --backend exunit
