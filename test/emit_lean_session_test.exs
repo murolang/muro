@@ -267,9 +267,29 @@ defmodule Muro.EmitLeanSessionTest do
       """)
 
     src = render!(path)
-    assert src =~ "def muroBLen"
-    assert src =~ "def muroBLen_2 : Nat := 0"
+    # The runtime helper keeps `muroBLen`. The constructor and the kind
+    # index are claimed against that reserved name.
+    assert src =~ "def muroBLen ("
+    assert src =~ "| muroBLen_2 :"
+    assert src =~ "def muroBLen_3 : Nat := 0"
+    refute src =~ "| muroBLen :"
     refute src =~ "def muroBLen : Nat :="
+  end
+
+  test "a session, monitor, or family named rfl, not, or min is claimed" do
+    for name <- ~w(rfl not min) do
+      src = render!(session_named(name))
+      refute_bare_def(src, name)
+      assert_closed_src(src)
+
+      src = render!(monitor_named(name))
+      refute_bare_def(src, name)
+      assert_closed_src(src)
+
+      src = render!(family_named(name))
+      refute_bare_def(src, name)
+      assert_closed_src(src)
+    end
   end
 
   test "books the machine image cannot represent are refused by name" do
@@ -467,7 +487,75 @@ defmodule Muro.EmitLeanSessionTest do
       assert {"", 0} == lean!(render!(step))
       assert {"", 0} == lean!(render!(arrive))
       assert {"", 0} == lean!(render!(helper))
+
+      for name <- ~w(rfl not min) do
+        assert {"", 0} == lean!(render!(session_named(name))), name
+        assert {"", 0} == lean!(render!(monitor_named(name))), name
+        assert {"", 0} == lean!(render!(family_named(name))), name
+      end
     end
+  end
+
+  defp session_named(name) do
+    write_book!("session-#{name}.muro", """
+    session #{name} := recv Nat end
+    """)
+  end
+
+  defp monitor_named(name) do
+    write_book!("monitor-#{name}.muro", """
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+
+    meet #{name} : server with task buffer 1
+    """)
+  end
+
+  defp family_named(name) do
+    write_book!("family-#{name}.muro", """
+    data Step : Type where
+      go : Step
+
+    data Report : Type where
+      ok : Report
+
+    session task-work := send Report end
+    session server-wait := recv Report end
+
+    conform task : task-work := put ok done
+
+    conform server : server-wait :=
+      get (r : Report) done
+
+    meet slot : server with task buffer 1
+
+    family #{name} : slot per key of Step
+      go never held
+    """)
+  end
+
+  defp refute_bare_def(src, name) do
+    refute src =~
+             ~r/^(def|inductive|theorem|abbreviation|structure|class|example) #{Regex.escape(name)}(\s|:)/m,
+           "reserved #{name} was emitted unqualified"
+  end
+
+  defp assert_closed_src(src) do
+    allowed =
+      Lean.Pure.reserved()
+      |> MapSet.union(MapSet.new(Lean.Idents.bound(src)))
+      |> MapSet.union(MapSet.new(Lean.Name.keywords()))
+
+    stray = Enum.reject(Lean.Idents.bare(src), &MapSet.member?(allowed, &1))
+    assert stray == [], "unreserved bare identifiers: #{inspect(stray)}"
   end
 
   defp session_file(path) do

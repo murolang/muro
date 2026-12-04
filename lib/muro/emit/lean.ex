@@ -186,7 +186,10 @@ defmodule Muro.Emit.Lean do
   defp seed_used(image) do
     MapSet.union(
       image.used,
-      MapSet.new(Name.keywords() ++ Name.core() ++ Name.inductive_aux() ++ Runtime.names())
+      MapSet.union(
+        Pure.reserved(),
+        MapSet.new(Name.keywords() ++ Name.inductive_aux())
+      )
     )
   end
 
