@@ -275,6 +275,32 @@ defmodule Muro.EmitLeanTest do
     refute "Nat" in Lean.Idents.bound(cons)
   end
 
+  test "a dotted path is not a binder" do
+    src = "| Tree.node l r => l"
+    assert "l" in Lean.Idents.bound(src)
+    assert "r" in Lean.Idents.bound(src)
+    refute "Tree" in Lean.Idents.bound(src)
+    refute "node" in Lean.Idents.bound(src)
+
+    src = "| s, (.msg Role.a Role.b Msg.m) => s"
+    assert "s" in Lean.Idents.bound(src)
+    refute "Role" in Lean.Idents.bound(src)
+    refute "Msg" in Lean.Idents.bound(src)
+
+    # A misspelled prefix is bare and not bound, so closedness reports it.
+    typo = "| Trea.node l r => l"
+    refute "Trea" in Lean.Idents.bound(typo)
+    assert "Trea" in Lean.Idents.bare(typo)
+
+    allowed =
+      Lean.Pure.reserved()
+      |> MapSet.union(MapSet.new(Lean.Idents.bound(typo)))
+      |> MapSet.union(MapSet.new(Lean.Name.keywords()))
+
+    stray = Enum.reject(Lean.Idents.bare(typo), &MapSet.member?(allowed, &1))
+    assert "Trea" in stray
+  end
+
   test "a constructor named some, true, or muroBLen is claimed" do
     src = ctor_reserved_src("Wrap", "some")
     assert src =~ "| some_2 :"

@@ -388,11 +388,22 @@ defmodule Muro.Emit.Lean.Idents do
   defp idents_until_colon([{:sym, :colon} | rest], _stop, acc), do: {acc, rest, :colon}
   defp idents_until_colon([{:sym, stop} | rest], stop, acc), do: {acc, rest, :stop}
 
+  # `Tree.node` or `PlanRole.a`: the prefix is not a binder.
+  defp idents_until_colon([{:ident, _, false}, {:dot, _} | _] = tokens, stop, acc) do
+    idents_until_colon(skip_path(tokens), stop, acc)
+  end
+
   defp idents_until_colon([{:ident, name, false} | rest], stop, acc),
     do: idents_until_colon(rest, stop, [name | acc])
 
   defp idents_until_colon([], _stop, acc), do: {acc, [], :eof}
   defp idents_until_colon([_ | rest], stop, acc), do: idents_until_colon(rest, stop, acc)
+
+  # Drop a dotted path `Tree.node` or `PlanRole.a.b`, including the
+  # prefix and every segment after a dot.
+  defp skip_path([{:ident, _, _}, {:dot, _} | rest]), do: skip_path(rest)
+  defp skip_path([{:ident, _, _} | rest]), do: rest
+  defp skip_path(rest), do: rest
 
   defp skip_after_type(tokens, stop), do: elem(skip_to(tokens, stop, 0), 1)
 
@@ -439,6 +450,10 @@ defmodule Muro.Emit.Lean.Idents do
   defp take_fun_binders([{:ident, kw, false} | _] = rest, acc) when kw in @top_kw,
     do: {acc, rest}
 
+  defp take_fun_binders([{:ident, _, false}, {:dot, _} | _] = tokens, acc) do
+    take_fun_binders(skip_path(tokens), acc)
+  end
+
   defp take_fun_binders([{:ident, name, false} | rest], acc) do
     take_fun_binders(rest, [name | acc])
   end
@@ -477,6 +492,11 @@ defmodule Muro.Emit.Lean.Idents do
 
   # A top-level type is not a binder (`| some_2 : Nat → Wrap`).
   defp take_pattern_binders([{:sym, :colon} | rest], acc), do: {acc, rest}
+
+  # `Tree.node l r`: skip the path, then bind `l` and `r`.
+  defp take_pattern_binders([{:ident, _, false}, {:dot, _} | _] = tokens, acc) do
+    take_pattern_binders(skip_path(tokens), acc)
+  end
 
   defp take_pattern_binders([{:ident, name, false} | rest], acc),
     do: take_pattern_binders(rest, [name | acc])
