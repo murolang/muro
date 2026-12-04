@@ -393,6 +393,14 @@ defmodule Muro.EmitGoReprTest do
       \tif nilTable.Len() != 0 || len(nilTable.Names()) != 0 {
       \t\tt.Fatal("nil table")
       \t}
+      \t// A nil table is returned unchanged when the value interns no name.
+      \t_, out, err := DecodeBool(true, nil)
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tif out != nil {
+      \t\tt.Fatalf("nil table became %v", out)
+      \t}
       \tvar nilErr *ReprError
       \tif nilErr.Error() != "muro: repr" || nilErr.Unwrap() != nil {
       \t\tt.Fatal("nil error")
@@ -415,6 +423,141 @@ defmodule Muro.EmitGoReprTest do
       """
 
       check({"shapes.muro", @shapes}, [dec("pt", "Pt", {:pt, 1, true})], extra)
+    end
+
+    test "encode of a map_of whose wire key is a tuple is unhashable_key" do
+      book = """
+      data Bool : Type where
+        true  : Bool
+        false : Bool
+
+      data List (A : Type) : Type where
+        nil  : List A
+        cons : A → List A → List A
+
+      data Cell : Type where
+        cell : Nat → Nat → Cell
+
+      data Grid : Type where
+        grid : List (Cell × Bool) → Grid
+
+      repr Bool := boolean
+      repr Cell := tuple { integer, integer }
+      repr Grid := map_of Cell => Bool
+      """
+
+      extra = """
+      t.Run("encode of a map_of with a tuple key is unhashable_key", func(t *testing.T) {
+      \tcell := Cell_2(big.NewInt(1), big.NewInt(2))
+      \tpair := MuroPair[Cell, Bool]{Fst: cell, Snd: True()}
+      \tg := Grid_2(Cons[MuroPair[Cell, Bool]](pair, Nil[MuroPair[Cell, Bool]]()))
+      \t_, err := EncodeGrid(g, nil)
+      \tvar re *ReprError
+      \tif !errors.As(err, &re) || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("%v", err)
+      \t}
+      \tif re.Reason != "unhashable_key" {
+      \t\tt.Fatalf("reason %q", re.Reason)
+      \t}
+      })
+      """
+
+      check({"grid.muro", book}, [], extra)
+    end
+
+    test "an else fallback that rolls back interned names returns the original table" do
+      book = """
+      data Item : Type where
+        item  : Nat → Nat → Item
+        empty : Item
+
+      data Box : Type where
+        box : Item → Box
+
+      repr Item := item => map { "name" => interned string, "n" => integer }
+                 | empty => nil
+
+      repr Box := map { "item" => Item else empty }
+      """
+
+      extra = """
+      t.Run("else rollback keeps the original table pointer", func(t *testing.T) {
+      \torig, err := NewReprTable("preset")
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \twire := map[any]any{"item": map[any]any{"name": "alice"}}
+      \tgot, tab, err := DecodeBox(wire, orig)
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tswitch x := got.(type) {
+      \tcase BoxBox:
+      \t\tif _, ok := x.F0.(ItemEmpty); !ok {
+      \t\t\tt.Fatalf("expected empty item, got %T", x.F0)
+      \t\t}
+      \tdefault:
+      \t\tt.Fatalf("expected box, got %T", got)
+      \t}
+      \tif tab != orig {
+      \t\tt.Fatalf("else rollback lost the original table: %p %p", orig, tab)
+      \t}
+      \tif tab.Len() != 1 {
+      \t\tt.Fatalf("len %d", tab.Len())
+      \t}
+      \t_, tab, err = DecodeBox(wire, nil)
+      \tif err != nil {
+      \t\tt.Fatal(err)
+      \t}
+      \tif tab != nil {
+      \t\tt.Fatalf("else rollback of a nil table: %v", tab)
+      \t}
+      })
+      """
+
+      check({"box.muro", book}, [], extra)
+    end
+
+    test "a cyclic wire value does not overflow Error" do
+      extra = """
+      t.Run("a cyclic map is a clean ReprError and Error does not overflow", func(t *testing.T) {
+      \tm := map[any]any{}
+      \tm["self"] = m
+      \t_, _, err := DecodeBool(m, nil)
+      \tif err == nil {
+      \t\tt.Fatal("expected error")
+      \t}
+      \tvar re *ReprError
+      \tif !errors.As(err, &re) || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("%v", err)
+      \t}
+      \tmsg := err.Error()
+      \tif msg == "" {
+      \t\tt.Fatal("empty message")
+      \t}
+      \tif re.Reason != "not_boolean" {
+      \t\tt.Fatalf("reason %q message %q", re.Reason, msg)
+      \t}
+      })
+
+      t.Run("a cyclic list is a clean ReprError and Error does not overflow", func(t *testing.T) {
+      \ts := []any{nil}
+      \ts[0] = s
+      \t_, _, err := DecodeBool(s, nil)
+      \tif err == nil {
+      \t\tt.Fatal("expected error")
+      \t}
+      \tvar re *ReprError
+      \tif !errors.As(err, &re) || !errors.Is(err, ErrRepr) {
+      \t\tt.Fatalf("%v", err)
+      \t}
+      \tif err.Error() == "" {
+      \t\tt.Fatal("empty message")
+      \t}
+      })
+      """
+
+      check({"shapes.muro", @shapes}, [], extra)
     end
   end
 

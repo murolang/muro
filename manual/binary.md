@@ -50,7 +50,7 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.25.4 -> 0.25.4
+A new version of muro is available: 0.25.3 -> 0.25.4
 Update: mise use -g github:murolang/muro@0.25.4 (or download from https://github.com/murolang/muro/releases/tag/v0.25.4)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```

@@ -129,12 +129,17 @@ const muroReprNatMax = 1000000
 // muroReprNames is the table one decode threads. It copies the starting
 // table before the first new name.
 type muroReprNames struct {
-	base *ReprTable
-	own  *ReprTable
+	base    *ReprTable
+	own     *ReprTable
+	baseLen int
 }
 
 func muroReprBegin(t *ReprTable) *muroReprNames {
-	return &muroReprNames{base: t}
+	n := 0
+	if t != nil {
+		n = len(t.byIndex)
+	}
+	return &muroReprNames{base: t, baseLen: n}
 }
 
 func (s *muroReprNames) cur() *ReprTable {
@@ -177,13 +182,13 @@ func (s *muroReprNames) cut(n int) {
 	if n < len(s.own.byIndex) {
 		s.own.byIndex = s.own.byIndex[:n]
 	}
+	if len(s.own.byIndex) == s.baseLen {
+		s.own = nil
+	}
 }
 
 func (s *muroReprNames) done() *ReprTable {
-	if t := s.cur(); t != nil {
-		return t
-	}
-	return &ReprTable{byName: map[string]int{}, byIndex: []string{}}
+	return s.cur()
 }
 
 func muroReprAt(path []any, step any) []any {
@@ -447,10 +452,53 @@ func muroReprSign(c int) int {
 	return 0
 }
 
+// muroReprPtr is the identity of a map, a slice, or a pointer, for cycle checks.
+func muroReprPtr(v any) (uintptr, bool) {
+	if v == nil {
+		return 0, false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map, reflect.Slice, reflect.Ptr:
+		if rv.IsNil() {
+			return 0, false
+		}
+		return rv.Pointer(), true
+	default:
+		return 0, false
+	}
+}
+
 // muroReprOrder is the term order. With exact, an integer sorts before the
 // float that is equal to it, as map keys do.
 func muroReprOrder(a, b any, exact bool) int {
+	return muroReprOrderSeen(a, b, exact, map[uintptr]bool{})
+}
+
+func muroReprOrderSeen(a, b any, exact bool, seen map[uintptr]bool) int {
 	a, b = muroReprNorm(a), muroReprNorm(b)
+	pa, oka := muroReprPtr(a)
+	pb, okb := muroReprPtr(b)
+	if (oka && seen[pa]) || (okb && seen[pb]) {
+		switch {
+		case oka && okb && pa == pb:
+			return 0
+		case oka && seen[pa] && !(okb && seen[pb]):
+			return -1
+		case okb && seen[pb] && !(oka && seen[pa]):
+			return 1
+		default:
+			return 0
+		}
+	}
+	if oka {
+		seen[pa] = true
+		defer delete(seen, pa)
+	}
+	if okb && pb != pa {
+		seen[pb] = true
+		defer delete(seen, pb)
+	}
 	ra, rb := muroReprRank(a), muroReprRank(b)
 	if ra != rb {
 		return muroReprSign(ra - rb)
@@ -476,7 +524,7 @@ func muroReprOrder(a, b any, exact bool) int {
 		if len(x) != len(y) {
 			return muroReprSign(len(x) - len(y))
 		}
-		return muroReprOrderSeq(x, y, exact)
+		return muroReprOrderSeq(x, y, exact, seen)
 	case 3:
 		x, _ := muroReprEntries(a)
 		y, _ := muroReprEntries(b)
@@ -484,12 +532,12 @@ func muroReprOrder(a, b any, exact bool) int {
 			return muroReprSign(len(x) - len(y))
 		}
 		for i := range x {
-			if c := muroReprOrder(x[i].k, y[i].k, true); c != 0 {
+			if c := muroReprOrderSeen(x[i].k, y[i].k, true, seen); c != 0 {
 				return c
 			}
 		}
 		for i := range x {
-			if c := muroReprOrder(x[i].v, y[i].v, exact); c != 0 {
+			if c := muroReprOrderSeen(x[i].v, y[i].v, exact, seen); c != 0 {
 				return c
 			}
 		}
@@ -501,21 +549,19 @@ func muroReprOrder(a, b any, exact bool) int {
 		if len(y) < n {
 			n = len(y)
 		}
-		if c := muroReprOrderSeq(x[:n], y[:n], exact); c != 0 {
+		if c := muroReprOrderSeq(x[:n], y[:n], exact, seen); c != 0 {
 			return c
 		}
 		return muroReprSign(len(x) - len(y))
 	case 5:
 		return strings.Compare(a.(string), b.(string))
 	}
-	x := fmt.Sprintf("%T %#v", a, a)
-	y := fmt.Sprintf("%T %#v", b, b)
-	return strings.Compare(x, y)
+	return strings.Compare(fmt.Sprintf("%T", a), fmt.Sprintf("%T", b))
 }
 
-func muroReprOrderSeq(x, y []any, exact bool) int {
+func muroReprOrderSeq(x, y []any, exact bool, seen map[uintptr]bool) int {
 	for i := range x {
-		if c := muroReprOrder(x[i], y[i], exact); c != 0 {
+		if c := muroReprOrderSeen(x[i], y[i], exact, seen); c != 0 {
 			return c
 		}
 	}
@@ -774,11 +820,11 @@ func muroReprBuildMap(kvs []muroReprKV) (any, *ReprError) {
 // muroReprValueKey is one string per run value, for the map_of key check.
 func muroReprValueKey(v any) string {
 	var b strings.Builder
-	muroReprValueKeyTo(&b, reflect.ValueOf(v))
+	muroReprValueKeyTo(&b, reflect.ValueOf(v), map[uintptr]bool{})
 	return b.String()
 }
 
-func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
+func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) {
 	for rv.IsValid() && rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			b.WriteString("~")
@@ -802,6 +848,18 @@ func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
 		}
 	}
 	switch rv.Kind() {
+	case reflect.Map, reflect.Slice, reflect.Ptr:
+		if !rv.IsNil() {
+			p := rv.Pointer()
+			if seen[p] {
+				b.WriteString("<cycle>")
+				return
+			}
+			seen[p] = true
+			defer delete(seen, p)
+		}
+	}
+	switch rv.Kind() {
 	case reflect.Struct:
 		b.WriteString(rv.Type().String())
 		b.WriteString("(")
@@ -809,7 +867,7 @@ func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			muroReprValueKeyTo(b, rv.Field(i))
+			muroReprValueKeyTo(b, rv.Field(i), seen)
 		}
 		b.WriteString(")")
 	case reflect.Slice, reflect.Array:
@@ -818,7 +876,7 @@ func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			muroReprValueKeyTo(b, rv.Index(i))
+			muroReprValueKeyTo(b, rv.Index(i), seen)
 		}
 		b.WriteString("]")
 	case reflect.String:
@@ -835,19 +893,27 @@ func muroReprValueKeyTo(b *strings.Builder, rv reflect.Value) {
 }
 
 // muroReprShow prints a wire value: atoms as :name, tuples in braces,
-// lists in brackets, and maps with keys in term order.
+// lists in brackets, and maps with keys in term order. A cycle is "<cycle>".
 func muroReprShow(v any) string {
 	var b strings.Builder
-	muroReprShowTo(&b, v)
+	muroReprShowTo(&b, v, map[uintptr]bool{})
 	return b.String()
 }
 
-func muroReprShowTo(b *strings.Builder, v any) {
+func muroReprShowTo(b *strings.Builder, v any, seen map[uintptr]bool) {
 	if k, ok := v.(ReprKey); ok {
 		b.WriteString("{:key, ")
-		muroReprShowTo(b, k.Key)
+		muroReprShowTo(b, k.Key, seen)
 		b.WriteString("}")
 		return
+	}
+	if p, ok := muroReprPtr(v); ok {
+		if seen[p] {
+			b.WriteString("<cycle>")
+			return
+		}
+		seen[p] = true
+		defer delete(seen, p)
 	}
 	v = muroReprNorm(v)
 	if name, ok := muroReprAtomName(v); ok {
@@ -890,7 +956,7 @@ func muroReprShowTo(b *strings.Builder, v any) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			muroReprShowTo(b, el)
+			muroReprShowTo(b, el, seen)
 		}
 		b.WriteString("}")
 		return
@@ -901,7 +967,7 @@ func muroReprShowTo(b *strings.Builder, v any) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			muroReprShowTo(b, el)
+			muroReprShowTo(b, el, seen)
 		}
 		b.WriteString("]")
 		return
@@ -912,12 +978,12 @@ func muroReprShowTo(b *strings.Builder, v any) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			muroReprShowTo(b, kv.k)
+			muroReprShowTo(b, kv.k, seen)
 			b.WriteString(" => ")
-			muroReprShowTo(b, kv.v)
+			muroReprShowTo(b, kv.v, seen)
 		}
 		b.WriteString("}")
 		return
 	}
-	fmt.Fprintf(b, "%T(%v)", v, v)
+	fmt.Fprintf(b, "%T", v)
 }

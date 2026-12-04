@@ -7,7 +7,7 @@ summary: Sessions, choreography monitors, keyed-family dispatchers, and run func
 
 # Go
 
-In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, one per-key monitor per family of a choreography, and the book's run functions and data declarations. The machines are the ones `--backend fsm` prints. The runs are the closed `run` image. A book with no session, no choreography, and no `run` is refused with `<file> has no session to emit`. A book of runs is the file on its own.
+In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, one per-key monitor per family of a choreography, and the book's run functions and data declarations. The machines are the ones `--backend fsm` prints. The runs are the closed `run` image. A book with no session, no choreography, no `run`, and no `repr` is refused with `<file> has no session to emit`. A book of runs, or of `data` and `repr`, is the file on its own.
 
 The file imports only the standard library. A session file imports `errors` and `fmt`, and `sort` when a family or a per-key monitor needs it. A run of `Nat` also imports `math/big`. A string length also imports `unicode/utf8`. It has no `init` function and no mutable package state. A refused step returns an error. A run returns the value and an error. It does not panic. The first line matches `^// Code generated .* DO NOT EDIT\.$`, so `go` tools treat the file as generated.
 
@@ -169,7 +169,7 @@ The refusal is the whole file. Nothing is written.
 
 | Reason | When |
 | --- | --- |
-| `<file> has no session to emit` | the book declares no session, no choreography, and no `run` |
+| `<file> has no session to emit` | the book declares no session, no choreography, no `run`, and no `repr` |
 | `go: repr payload` | a session payload type has a `repr` |
 | `go: run case` | a `case` calls a `run` |
 | `go: unsupported protocol` | a session jumps to a different session |
@@ -192,7 +192,7 @@ A meeting marked `may fail` is emitted when every failure arm is `finish` or `le
 
 ## Pure functions and data
 
-A `run` is a function. Spec and evidence are omitted. `run internal` is unexported. A book that also has a session puts the runs after the machines, in one file. A book that is only runs is that file alone. A data declaration with no `run` is still `<file> has no session to emit`.
+A `run` is a function. Spec and evidence are omitted. `run internal` is unexported. A book that also has a session puts the runs after the machines, in one file. A book that is only runs is that file alone. A data declaration with no `run` and no `repr` is still `<file> has no session to emit`.
 
 `Nat` is `type MuroNat = *big.Int`. The integer is non-negative and arbitrary precision, from `math/big`. A nil pointer or a negative integer is `RunError` with reason `nat`, and the argument is copied before arithmetic, so the function does not write the caller's pointer. A `Nat` nested in a data field, a pair, or an `Opt` is checked at that same boundary. Nil or negative is `RunError` with reason `nat`. `Unit` is `MuroUnit`, an empty struct. `Pair` is `MuroPair[A, B]` with `Fst` and `Snd`. `Opt` is `MuroOpt[T]` with `Ok` and `Val`. The zero `Opt` is none. It is not a pointer, so none is not nil.
 
@@ -253,11 +253,13 @@ An atom the book builds is a sealed interface `Atom`, one empty struct per atom,
 
 A `repr` is a pair of functions per type, written after the runs. `Decode<T>(value any, table *ReprTable) (T, *ReprTable, error)` reads a wire value and `Encode<T>(value T, table *ReprTable) (any, error)` writes one. `<T>` is the type name in CamelCase. A book of `data` and `repr` with no `run` and no session is a file on its own.
 
-The shapes, the strictness, the interned-name table, `else` fallbacks, and `map_of` are the ones [Host representations](repr.md) states, and decode returns the same path and reason as the Elixir codec. The wire is a Go value. `nil`, `bool`, and `string` are themselves. An integer is any Go integer, a `*big.Int`, or an integral `json.Number`. An atom is `ReprAtom("name")`, and `true`, `false`, and `nil` read as those Go values. A tuple is a `ReprTuple`. A list is any slice other than a `ReprTuple` or a `[]byte`. A map is any Go map. A Go map cannot hold a tuple or a list as a key, so a wire key that is one is not reachable from Go.
+The shapes, the strictness, the interned-name table, `else` fallbacks, and `map_of` are the ones [Host representations](repr.md) states, and decode returns the same path and reason as the Elixir codec. The wire is a Go value. `nil`, `bool`, and `string` are themselves. An integer is any Go integer, a `*big.Int`, or an integral `json.Number`. An atom is `ReprAtom("name")`, and `true`, `false`, and `nil` read as those Go values. A tuple is a `ReprTuple`. A list is any slice other than a `ReprTuple` or a `[]byte`. A map is any Go map.
 
-A refusal is a `*ReprError` with `Fun`, `Path`, `Reason`, and `Args`. `Path` is the map keys as written and the zero-based list and tuple indices, with `ReprKey{Key}` for a `map_of` key. `Reason` is the name the repr manual gives, such as `not_boolean`, `missing_key`, or `no_variant`. `Unwrap` returns `ErrRepr`, so `errors.Is` and `errors.As` both match. Encode refuses a value that is not a value of the type, a nil or negative `Nat`, an index the table does not have, a name a sibling constructor reserves, and a repeated map key. Neither function panics.
+A Go map cannot hold a tuple, a list, or a map as a key. On decode, a `map_of` whose wire keys are of those shapes cannot be supplied as a Go map, so those keys are not reachable from Go. On encode, a `map_of` whose encoded key is a tuple, a list, or a map is refused with reason `unhashable_key`. That reason is Go-specific: it is not one of the reasons [Host representations](repr.md) names, because Elixir can use those terms as map keys.
 
-`ReprTable` holds the interned names. `NewReprTable(names...)` takes distinct names, and the position is the index. `Names`, `Len`, `Index`, and `Name` read it. A nil table is the empty table. A table is never changed: decode returns the given table, or a copy with the names it interned, and a fallback drops the names the failed shape interned. A table holds at most 1,000,000 names. A name that is not valid UTF-8 is `not_string`.
+A refusal is a `*ReprError` with `Fun`, `Path`, `Reason`, and `Args`. `Path` is the map keys as written and the zero-based list and tuple indices, with `ReprKey{Key}` for a `map_of` key. `Reason` is the name the repr manual gives, such as `not_boolean`, `missing_key`, or `no_variant`, or the Go-specific `unhashable_key` when encode of a `map_of` would use a tuple, a list, or a map as a wire key. `Unwrap` returns `ErrRepr`, so `errors.Is` and `errors.As` both match. Encode refuses a value that is not a value of the type, a nil or negative `Nat`, an index the table does not have, a name a sibling constructor reserves, a repeated map key, and a non-comparable `map_of` wire key. Neither function panics. A cyclic wire value (a map or a slice that contains itself) is printed as `<cycle>`, so `Error` does not overflow the stack.
+
+`ReprTable` holds the interned names. `NewReprTable(names...)` takes distinct names, and the position is the index. `Names`, `Len`, `Index`, and `Name` read it. A nil table is the empty table. A table is never changed: decode returns the given table, or a copy with the names it interned, and a fallback drops the names the failed shape interned. When a fallback drops every name that decode interned, the returned table is the given table (the same pointer), including nil. A table holds at most 1,000,000 names. A name that is not valid UTF-8 is `not_string`.
 
 The file adds `encoding/json`, `fmt`, `math/big`, `reflect`, `sort`, `strconv`, `strings`, and `unicode/utf8` to its imports when the book has a `repr`. A book with no `repr` is unchanged. A session payload with a `repr` is still `go: repr payload`.
 
