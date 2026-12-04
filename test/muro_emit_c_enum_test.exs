@@ -195,7 +195,7 @@ defmodule Muro.EmitCEnumTest do
     assert header =~ "Bool fstB(void *p);"
     assert header =~ "#{wrap} *pick(Bool b);"
 
-    assert source =~ "(void *)(uintptr_t)(a)"
+    assert source =~ "(muro__slot)(uintptr_t)(a)"
     assert source =~ "(Bool)(uintptr_t)"
     assert source =~ "static #{wrap} #{bare_obj} ="
     assert source =~ "static #{wrap} *bare(void) { return &#{bare_obj}; }"
@@ -207,13 +207,8 @@ defmodule Muro.EmitCEnumTest do
     #include <stdlib.h>
     #include "pack.h"
 
-    static int nats(muro__nat *n) {
-      int k = 0;
-      while (n->muro__field_tag == 1) {
-        n = n->muro__field_suc;
-        k++;
-      }
-      return k;
+    static int nats(muro__nat n) {
+      return (int)n;
     }
 
     int main(void) {
@@ -324,9 +319,9 @@ defmodule Muro.EmitCEnumTest do
     true_tag = Muro.Emit.C.ctor_tag("Bool", "true")
     false_tag = Muro.Emit.C.ctor_tag("Bool", "false")
 
-    assert header =~ "void *muro__f_0;"
+    assert header =~ "muro__slot muro__f_0;"
     assert header =~ "Bool fromM(Maybe *m);"
-    assert source =~ "(void *)(uintptr_t)"
+    assert source =~ "(muro__slot)(uintptr_t)"
     assert source =~ "(Bool)(uintptr_t)"
 
     File.write!(Path.join(dir, "main.c"), """
@@ -381,10 +376,10 @@ defmodule Muro.EmitCEnumTest do
     assert header =~ "Bool hdB(muro__stream *s);"
     assert header =~ "muro__stream *keep(Bool b);"
     refute header =~ "Bool *"
-    assert source =~ "(void *)(uintptr_t)"
+    assert source =~ "(muro__slot)(uintptr_t)"
     assert source =~ "(Bool)(uintptr_t)"
     assert source =~ "muro__env_1"
-    assert source =~ "muro__ep_1->b = (void *)(uintptr_t)"
+    assert source =~ "muro__ep_1->b = (muro__slot)(uintptr_t)"
     refute source =~ "Bool *"
     refute source =~ "obj_Bool_"
     # Nat helpers still use muro__field_tag; the stream runs must not.

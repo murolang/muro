@@ -66,8 +66,8 @@ defmodule Muro.WordMatchTest do
     eq = body(source, "uint64_t eqBytes", "muro__slice eqView")
     view = body(source, "muro__slice eqView", "uint64_t nested")
     drop = body(source, "muro__slice dropCR", "muro__slice pickBytes")
-    bytes = body(source, "muro__slice pickBytes", "muro__nat *oneField")
-    one = body(source, "muro__nat *oneField", "muro__nat *ignore")
+    bytes = body(source, "muro__slice pickBytes", "muro__nat oneField")
+    one = body(source, "muro__nat oneField", "muro__nat ignore")
 
     for part <- [pick, eqb, head, eq, view, drop, bytes] do
       refute part =~ "muro__suc", part
@@ -419,8 +419,8 @@ defmodule Muro.WordMatchTest do
       if (pb.n != 1 || pb.p[0] != 'b') return fail("pickBytes");
       if (allocs != base) return fail("alloc");
       base = allocs;
-      (void)pick(0);
-      if (allocs == base) return fail("counter");
+      if (pick(1) != 0 || pick(0) != 1) return fail("pick nat");
+      if (allocs != base) return fail("counter");
       printf("OK\\n");
       return 0;
     }

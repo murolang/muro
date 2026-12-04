@@ -19,7 +19,7 @@ defmodule Muro.Emit.Go.Pure do
   class. `Opt` is a struct (`Ok`, `Val`), so `none` is not nil. `Pair`
   is a struct. `Nat` is a non-negative `*big.Int` (`math/big`). A
   successor chain plus a recursive match would overflow the Go stack,
-  which is a panic. The other backends keep the chain. Every `Nat`
+  which is a panic. C, Rust, and Zig use a checked `u64`. Only assembly still builds a Peano chain. Every `Nat`
   that enters a run, including one nested in data, a pair, an `Opt`,
   or a list element, is checked on entry. Nil or negative is
   `RunError` with reason `nat`. The body then uses the value as given.

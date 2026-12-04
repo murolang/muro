@@ -249,12 +249,11 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert RustTest.print_value({:nat, 2}, []) == {:ok, "muro__from_u64(2)"}
 
     assert RustTest.print_value({:nat, 18_446_744_073_709_551_615}, []) ==
-             {:error, {:text, "normal form is a Nat above 100000"}}
+             {:ok, "muro__from_u64(18446744073709551615)"}
 
     assert RustTest.print_value({:nat, 100_000}, []) == {:ok, "muro__from_u64(100000)"}
 
-    assert RustTest.print_value({:nat, 100_001}, []) ==
-             {:error, {:text, "normal form is a Nat above 100000"}}
+    assert RustTest.print_value({:nat, 100_001}, []) == {:ok, "muro__from_u64(100001)"}
 
     assert RustTest.print_value({:nat, 18_446_744_073_709_551_616}, []) ==
              {:error, {:text, "normal form is a Nat that does not fit in u64"}}
@@ -463,24 +462,24 @@ defmodule Muro.EmitRustTestSuiteTest do
     refute crate_baked =~ "fn crate_2()"
   end
 
-  test "a Nat above 100000 used as an argument is a skip" do
+  test "a Nat that does not fit in u64 used as an argument is a skip" do
     {dir, path} =
       book("wide.muro", """
       def round : run Π (n : Nat) → Nat :=
         λ (n : Nat) → n
-      def wide-arg : evidence {round 100001 ≡ 100001 : Nat} := refl
-      def fit : evidence {round 100000 ≡ 100000 : Nat} := refl
+      def wide-arg : evidence {round 18446744073709551616 ≡ 18446744073709551616 : Nat} := refl
+      def fit : evidence {round 100001 ≡ 100001 : Nat} := refl
       """)
 
     assert {:ok, %{source: source, tests: 1, skips: skips}} =
              Muro.emit_rust_test(path, root: dir, book: "wide.muro")
 
     assert [%{name: "wide-arg", reason: reason, line: line}] = skips
-    assert reason == "argument 1 normal form is a Nat above 100000"
+    assert reason == "argument 1 normal form is a Nat that does not fit in u64"
     assert source =~ "#[ignore = #{inspect("wide-arg (wide.muro:#{line}): #{reason}")}]"
     assert source =~ "fn fit()"
-    assert source =~ "muro__from_u64(100000)"
-    refute source =~ "100001"
+    assert source =~ "muro__from_u64(100001)"
+    refute source =~ "muro__from_u64(18446744073709551616)"
   end
 
   @tag skip: @rustc_skip
@@ -493,16 +492,16 @@ defmodule Muro.EmitRustTestSuiteTest do
       def fit : evidence {round 100000 ≡ 100000 : Nat} := refl
       """)
 
-    assert {:ok, %{source: source, tests: 1, skips: skips}} =
+    assert {:ok, %{source: source, tests: 2, skips: skips}} =
              Muro.emit_rust_test(path, root: dir, book: "wide.muro")
 
-    assert length(skips) == 1
+    assert skips == []
     assert source =~ "fn fit()"
+    assert source =~ "fn wide_arg()"
 
-    # `fit` is the emitted equality. This second test is the unequal
-    # pair, a failing `assert_eq!` that prints both counts, a shared
-    # clone, and `Drop`, on a stack too small for a recursive walk of
-    # 100000 successors.
+    # Both evidence rows run. This third test is the unequal pair and a
+    # failing `assert_eq!` that prints both integers. `u64` debug is the
+    # decimal, and equality does not walk a successor chain.
     extra = """
     #[test]
     fn cap_ne() {
@@ -522,11 +521,7 @@ defmodule Muro.EmitRustTestSuiteTest do
                 ::std::panic::set_hook(prev);
                 let c = a.clone();
                 assert!(a == c);
-                drop(c);
                 assert!(wide::muro__to_u64(&a) == 100000);
-                drop(a);
-                drop(b);
-                drop(d);
                 failed
             })
             .unwrap()
@@ -543,8 +538,9 @@ defmodule Muro.EmitRustTestSuiteTest do
             },
         };
         assert!(msg.contains("wide.muro:4 fit"), "{msg}");
-        assert!(msg.contains("muro__Nat(100000)"), "{msg}");
-        assert!(msg.contains("muro__Nat(99999)"), "{msg}");
+        assert!(msg.contains("100000"), "{msg}");
+        assert!(msg.contains("99999"), "{msg}");
+        assert!(!msg.contains("muro__Nat("), "{msg}");
     }
     """
 
@@ -553,18 +549,16 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert Path.basename(rs) == "wide.rs"
     image = File.read!(rs)
 
-    assert String.contains?(image, "impl ::std::cmp::PartialEq for muro__Nat")
-    assert String.contains?(image, "impl ::std::fmt::Debug for muro__Nat")
-    assert String.contains?(image, "impl ::std::ops::Drop for muro__Nat")
-    refute String.contains?(image, "impl ::std::fmt::Debug for muro__NatNode")
-
-    refute String.contains?(image, "fmt::Debug)]\npub struct muro__Nat")
-    refute String.contains?(image, "fmt::Debug)]\nenum muro__NatNode")
+    assert String.contains?(image, "pub type muro__Nat = ::std::primitive::u64;")
+    refute String.contains?(image, "impl ::std::cmp::PartialEq for muro__Nat")
+    refute String.contains?(image, "impl ::std::fmt::Debug for muro__Nat")
+    refute String.contains?(image, "impl ::std::ops::Drop for muro__Nat")
+    refute String.contains?(image, "muro__NatNode")
 
     {out, code} = rustc_test(dir, "wide_test.rs", ["--test-threads=1"])
     assert code == 0, out
-    assert out =~ "2 passed"
-    assert out =~ "1 ignored"
+    assert out =~ "3 passed"
+    assert out =~ "0 ignored"
     refute out =~ "stack overflow"
     refute out =~ "warning:", out
   end
@@ -691,14 +685,13 @@ defmodule Muro.EmitRustTestSuiteTest do
                 assert!(s0 != s1, "{s0} vs {s1}");
                 assert!(s0.contains("NatList(3:"), "{s0}");
                 assert!(s1.contains("NatList(3:"), "{s1}");
-                assert!(s0.contains("muro__Nat(0)"), "{s0}");
-                assert!(s1.contains("muro__Nat(1)"), "{s1}");
-                assert!(!s0.contains("muro__Nat(1)"), "{s0}");
+                assert!(s0.contains("cons(0"), "{s0}");
+                assert!(s1.contains("cons(1"), "{s1}");
+                assert!(!s0.contains("cons(1"), "{s0}");
                 assert!(!s0.ends_with("..."), "{s0}");
                 assert!(!s1.ends_with("..."), "{s1}");
                 drop(p0);
                 drop(p1);
-                drop(one);
                 let natlist = |n: u64| {
                     let mut xs = deep::nil();
                     let mut i = 0u64;
@@ -714,7 +707,7 @@ defmodule Muro.EmitRustTestSuiteTest do
                 drop(b);
                 let shown = ::std::format!("{:?}", a);
                 assert!(shown.starts_with("NatList(100001:"), "{shown}");
-                assert!(shown.contains("muro__Nat(0)"), "{shown}");
+                assert!(shown.contains("cons(0"), "{shown}");
                 assert!(shown.len() < 2048, "{}", shown.len());
                 assert!(shown.ends_with("...)"), "{shown}");
                 let c = natlist(99999);
@@ -724,7 +717,6 @@ defmodule Muro.EmitRustTestSuiteTest do
                 let nmsg = caught(|| assert_eq!(a, c, "natlist cap"));
                 drop(a);
                 drop(c);
-                drop(z);
 
                 let chain = |n: u64| {
                     let mut a = deep::a0();
@@ -996,6 +988,8 @@ defmodule Muro.EmitRustTestSuiteTest do
     def round-ok : evidence {round (suc 0) ≡ suc 0 : Nat} := refl
     def wide : run Nat := 100001
     def wide-ok : evidence {wide ≡ 100001 : Nat} := refl
+    def huge : run Nat := 18446744073709551616
+    def huge-ok : evidence {huge ≡ 18446744073709551616 : Nat} := refl
     """)
 
     File.write!(Path.join(dir, "muro.toml"), """
@@ -1014,18 +1008,21 @@ defmodule Muro.EmitRustTestSuiteTest do
       end)
 
     assert output =~ "written test/rounding_test.rs\n"
-    assert output =~ "skipped test/rounding_test.rs: wide-ok (priv/muro/round.muro:"
-    assert output =~ "normal form is a Nat above 100000"
+    assert output =~ "skipped test/rounding_test.rs: huge-ok (priv/muro/round.muro:"
+    assert output =~ "normal form is a Nat that does not fit in u64"
+    refute output =~ "wide-ok"
 
     suite = File.read!(Path.join(dir, "test/rounding_test.rs"))
     assert {:ok, header} = Muro.Gen.parse_header(suite)
     assert header.book == "priv/muro/round.muro"
     assert header.version == Mix.Tasks.Muro.version()
     assert header.body =~ "fn round_ok()"
+    assert header.body =~ "fn wide_ok()"
     assert header.body =~ "crate::rounding::round("
     assert header.body =~ "#[ignore = "
-    assert header.body =~ "normal form is a Nat above 100000"
-    refute suite =~ "muro__from_u64(100001)"
+    assert header.body =~ "normal form is a Nat that does not fit in u64"
+    assert suite =~ "muro__from_u64(100001)"
+    refute suite =~ "muro__from_u64(18446744073709551616)"
     refute suite =~ dir
 
     check =
