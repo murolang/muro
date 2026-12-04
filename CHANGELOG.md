@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.26.1
+
+The Lean backend reserves every unqualified identifier the emitted
+image relies on, not only Lean core names and the runtime helper
+names. The reserved set is derived from the runtime helpers and the
+Lean sources and string literals under `lib/muro/emit/lean*` (`rfl`,
+`min`, `linter`). A new file there rebuilds the set on the next
+compile. A constructor named `some` or `true`, or a run named `rfl`
+or `min`, is renamed (`some_2`, `rfl_2`) at every use site. Two
+inductives may still share a short name (`Tree.leaf` and `Bush.leaf`).
+Collision-free books emit the same Lean text as 0.25.6. Tests scan
+every book this backend emits, so a bare name the image uses and does
+not reserve will fail the suite.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.1"}`.
+- Version 0.26.1.
+
 ## 0.26.0
 
 **Breaking.** Emitted C, Rust, and Zig represent `Nat` as an unsigned

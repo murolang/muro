@@ -170,6 +170,116 @@ defmodule Muro.EmitLeanTest do
     refute src =~ "def muroBLen : Nat :="
   end
 
+  test "every bare ident in an emitted Lean book is reserved or defined" do
+    {ok, skipped} =
+      Enum.reduce(lean_books(), {0, 0}, fn path, {ok, skipped} ->
+        case render_ok(path) do
+          {:ok, src} ->
+            assert_closed(src, path)
+            {ok + 1, skipped}
+
+          {:error, _} ->
+            {ok, skipped + 1}
+        end
+      end)
+
+    assert ok > 0
+    # Sessions, families, streams, and other refusals are skipped.
+    assert skipped > 0
+  end
+
+  test "the reserved set does not swallow binder names" do
+    locals = ~w(n x y z w a b s o l c acc step rest xs off len i)
+    taken = Enum.filter(locals, &MapSet.member?(Lean.Pure.reserved(), &1))
+    assert taken == []
+    assert MapSet.member?(Lean.Pure.reserved(), "rfl")
+    assert MapSet.member?(Lean.Pure.reserved(), "min")
+    assert MapSet.member?(Lean.Pure.reserved(), "linter")
+    refute MapSet.member?(Lean.Pure.reserved(), "not")
+    refute MapSet.member?(Lean.Pure.reserved(), "True")
+    refute MapSet.member?(Lean.Pure.reserved(), "False")
+  end
+
+  test "a run named rfl or min is claimed" do
+    for name <- ~w(rfl min) do
+      src = clash_run_src(name)
+      assert src =~ "def #{name}_2 : Nat :=", name
+      refute src =~ "def #{name} : Nat :=", name
+    end
+  end
+
+  test "a run named not keeps its spelling" do
+    src = clash_run_src("not")
+    assert src =~ "def not : Nat :="
+    refute src =~ "def not_2 : Nat :="
+  end
+
+  test "a new lean* file retriggers the reserved-set compile" do
+    refute Lean.Idents.__mix_recompile__?()
+    path = Path.join(File.cwd!(), "lib/muro/emit/lean_recompile_probe.lean")
+
+    try do
+      File.write!(path, "example : Nat := uniqueProbeIdent")
+      assert Lean.Idents.__mix_recompile__?()
+    after
+      File.rm(path)
+    end
+
+    refute Lean.Idents.__mix_recompile__?()
+  end
+
+  test "a long bar or a pipe is not a pattern bar" do
+    or_else = "def f (x y : Nat) : Nat := x ||| min y 0"
+    assert "min" in Lean.Idents.external(or_else)
+    refute "min" in Lean.Idents.bound(or_else)
+
+    pipe = "def f (x : Nat) : Nat := f <| g"
+    assert "g" in Lean.Idents.external(pipe)
+    refute "g" in Lean.Idents.bound(pipe)
+
+    fwd = "def f (x : Nat) : Nat := g |> f"
+    assert "g" in Lean.Idents.external(fwd)
+    refute "g" in Lean.Idents.bound(fwd)
+  end
+
+  test "a constructor named some, true, or muroBLen is claimed" do
+    src = ctor_reserved_src("Wrap", "some")
+    assert src =~ "| some_2 :"
+    assert src =~ "Wrap.some_2"
+    refute src =~ "| some :"
+
+    src = ctor_reserved_src("Flag", "true")
+    assert src =~ "| true_2 :"
+    assert src =~ "Flag.true_2"
+    refute src =~ "| true :"
+
+    src = ctor_reserved_src("Box", "muroBLen")
+    assert src =~ "| muroBLen_2 :"
+    assert src =~ "Box.muroBLen_2"
+    refute src =~ "| muroBLen :"
+  end
+
+  test "two inductives may share a constructor short name" do
+    tree = %{name: "Tree", ctors: [%{name: "leaf"}, %{name: "node"}]}
+    bush = %{name: "Bush", ctors: [%{name: "leaf"}, %{name: "node"}]}
+    ctors = Lean.Pure.claimed_ctors([tree, bush])
+    assert Lean.Name.raw(ctors[{"Tree", "leaf"}]) == "leaf"
+    assert Lean.Name.raw(ctors[{"Bush", "leaf"}]) == "leaf"
+    assert Lean.Name.raw(ctors[{"Tree", "node"}]) == "node"
+    assert Lean.Name.raw(ctors[{"Bush", "node"}]) == "node"
+
+    wrap = %{name: "Wrap", ctors: [%{name: "some"}]}
+    other = %{name: "Other", ctors: [%{name: "some"}]}
+    ctors = Lean.Pure.claimed_ctors([wrap, other])
+    assert Lean.Name.raw(ctors[{"Wrap", "some"}]) == "some_2"
+    assert Lean.Name.raw(ctors[{"Other", "some"}]) == "some_2"
+  end
+
+  test "a family-only book is refused as lean: family" do
+    book = [%{kind: :family, name: "slots"}]
+    assert {:error, "lean: family slots" <> _} = Lean.render(book, "slots.muro")
+  end
+
   test "a shadowed size binder and a size_l binder stay distinct" do
     src = shadow_src()
     assert src =~ "def add (size_l : Nat) (size_l_l : Nat) : Nat :="
@@ -239,6 +349,15 @@ defmodule Muro.EmitLeanTest do
     render!(path)
   end
 
+  defp clash_run_src(name) do
+    path =
+      write_book!("#{name}.muro", """
+      def #{name} : run Nat := 0
+      """)
+
+    render!(path)
+  end
+
   defp clash_repr_src do
     path =
       write_book!("repr.muro", """
@@ -248,6 +367,40 @@ defmodule Muro.EmitLeanTest do
       def wrap0 : run Box := wrap 0
 
       def Repr : evidence {wrap0 ≡ wrap 0 : Box} := refl
+      """)
+
+    render!(path)
+  end
+
+  defp lean_books do
+    ["examples/**/*.muro", "test/fixtures/**/*.muro"]
+    |> Enum.flat_map(&Path.wildcard/1)
+    |> Enum.sort()
+  end
+
+  defp render_ok(path) do
+    with {:ok, book} <- Muro.Load.file(path) do
+      Lean.render(book, path)
+    end
+  end
+
+  defp assert_closed(src, path) do
+    allowed =
+      Lean.Pure.reserved()
+      |> MapSet.union(MapSet.new(Lean.Idents.bound(src)))
+      |> MapSet.union(MapSet.new(Lean.Name.keywords()))
+
+    stray = Enum.reject(Lean.Idents.bare(src), &MapSet.member?(allowed, &1))
+    assert stray == [], "#{path}: unreserved bare identifiers: #{inspect(stray)}"
+  end
+
+  defp ctor_reserved_src(tname, cname) do
+    path =
+      write_book!("ctor-#{cname}.muro", """
+      data #{tname} : Type where
+        #{cname} : Nat → #{tname}
+
+      def mk : run #{tname} := #{cname} 0
       """)
 
     render!(path)
@@ -285,6 +438,22 @@ defmodule Muro.EmitLeanTest do
 
     test "a run that clashes with muroBLen type-checks in Lean" do
       assert {"", 0} == lean!(clash_helper_src())
+    end
+
+    test "a run named rfl or min type-checks in Lean" do
+      for name <- ~w(rfl min) do
+        assert {"", 0} == lean!(clash_run_src(name)), name
+      end
+    end
+
+    test "a run named not type-checks in Lean under its own spelling" do
+      assert {"", 0} == lean!(clash_run_src("not"))
+    end
+
+    test "a constructor named some, true, or muroBLen type-checks in Lean" do
+      assert {"", 0} == lean!(ctor_reserved_src("Wrap", "some"))
+      assert {"", 0} == lean!(ctor_reserved_src("Flag", "true"))
+      assert {"", 0} == lean!(ctor_reserved_src("Box", "muroBLen"))
     end
 
     test "a shadowed size binder and a size_l binder type-check in Lean" do
