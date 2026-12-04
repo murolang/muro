@@ -21,4 +21,4 @@ The file has no `sorry`, no `partial`, and no `unsafe`. The match of an empty ty
 
 ## What is refused
 
-A session, a choreography, a keyed family, or a temporal declaration is `lean: session <name> is not emitted`. Use `--backend go` or `--backend fsm` for those. A stream is `lean: stream in <run>`. A run whose parameter type is a type variable is `lean: opaque in <run>`.
+A session is `lean: session <name> is not emitted`. A choreography, a keyed family, and a temporal declaration use the same shape with `choreography`, `family`, or `temporal` in place of `session`. Use `--backend go` or `--backend fsm` for those. A stream is `lean: stream in <run>`. A run whose parameter type is a type variable is `lean: opaque in <run>`.

@@ -15,8 +15,16 @@ backends collect is a `theorem … := rfl`, which the Lean kernel checks
 when the file is elaborated. The file has no `sorry`, `partial`, or
 `unsafe`. `--namespace NAME` sets the namespace; absent, it is the stem
 in UpperCamel. A session, choreography, keyed family, stream, or
-polymorphic run (`lean: opaque in f`) is refused. `Muro.emit_lean/2` is
-the library call.
+polymorphic run (`lean: opaque in f`) is refused. A refusal of a
+choreography, a keyed family, or a temporal declaration names that
+kind. A run whose name is a constructor, a Lean core name, or a
+runtime helper is claimed (`leaf_2`, `Repr_2`, `muroBLen_2`).
+`Muro.emit_lean/2` is the library call.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.6"}`.
+- Version 0.25.6.
 
 ## 0.25.5
 

@@ -9,8 +9,9 @@ defmodule Muro.Emit.Lean do
   kernel checks it again when the file is elaborated. An equation the
   collector skips is a comment naming the reason.
 
-  A session, choreography, or keyed family is refused
-  (`lean: session`), as is a stream (`lean: stream in f`).
+  A session, choreography, keyed family, or temporal declaration is
+  refused (`lean: session f`, `lean: choreography f`, `lean: family f`,
+  or `lean: temporal f`), as is a stream (`lean: stream in f`).
   """
 
   alias Muro.Emit.Equations
@@ -68,17 +69,29 @@ defmodule Muro.Emit.Lean do
     kinds = [:session, :conform, :meet, :family, :global, :choreography, :temporal]
 
     case Enum.find(book, &(Map.get(&1, :kind) in kinds)) do
-      nil -> :ok
-      d -> {:error, "lean: session #{Map.get(d, :name)} is not emitted; use --backend go or fsm"}
+      nil ->
+        :ok
+
+      d ->
+        label = refuse_kind(Map.get(d, :kind))
+        {:error, "lean: #{label} #{Map.get(d, :name)} is not emitted; use --backend go or fsm"}
     end
   end
+
+  defp refuse_kind(:choreography), do: "choreography"
+  defp refuse_kind(:temporal), do: "temporal"
+  defp refuse_kind(:family), do: "family"
+  defp refuse_kind(:global), do: "family"
+  defp refuse_kind(_), do: "session"
 
   defp repr_need(image) do
     if String.contains?(image.data, "ByteArray"), do: " instReprByteArrayMuro", else: ""
   end
 
   defp theorems(path, book, image, opts) do
-    taken = taken_names(image)
+    # Types, constructors, runs, Lean core names, and runtime helpers,
+    # already claimed into `image.used`.
+    taken = image.used
 
     with {:ok, %{items: items}} <-
            Equations.collect(path, book,
@@ -100,16 +113,6 @@ theorem #{Name.ident(raw)} : #{side(t.lhs)} = #{side(t.rhs)} := rfl\n", used}
 
       {:ok, Enum.join(rows, "\n")}
     end
-  end
-
-  # Run names, type names, constructors, runtime helpers, and Lean core
-  # names, as the raw identifiers `Name.claim/2` compares against.
-  defp taken_names(image) do
-    raws =
-      (Map.values(image.names) ++ Map.values(image.type_names) ++ Map.values(image.ctor_names))
-      |> Enum.map(&Name.raw/1)
-
-    MapSet.new(raws ++ Name.core() ++ Runtime.names())
   end
 
   defp side({:call, f, []}), do: f
