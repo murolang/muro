@@ -26,7 +26,7 @@ including a ReleaseFast build. There is no bignum. A Peano value of n
 is n heap nodes, so the previous representation could not hold a `Nat`
 of 2^64 or more. A checked `u64` replaces that out-of-memory failure
 with a deterministic trap, allocates nothing for the integer, and
-makes each `Nat` operation constant time.
+makes the six library operations constant time.
 
 The C session stepper stores the integer and no longer refuses a nat
 above 100000. A protocol bound such as `nat_at_most` is still checked.
