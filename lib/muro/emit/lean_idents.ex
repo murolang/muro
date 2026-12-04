@@ -180,6 +180,14 @@ defmodule Muro.Emit.Lean.Idents do
     tokens(rest, false, [{:sym, :arrow} | acc])
   end
 
+  defp tokens(<<"⟨", rest::binary>>, _dot, acc) do
+    tokens(rest, false, [{:sym, :langle} | acc])
+  end
+
+  defp tokens(<<"⟩", rest::binary>>, _dot, acc) do
+    tokens(rest, false, [{:sym, :rangle} | acc])
+  end
+
   defp tokens(<<"«", _::binary>> = text, dot, acc) do
     case Regex.run(@guillemet, text) do
       [tok] ->
@@ -272,21 +280,37 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp collect_bound([], acc), do: acc
 
+  # A name interpolated out of a template flattens to a space
+  # (`namespace  \nstructure …`). The next token is then the following
+  # declaration, not the namespace name.
   defp collect_bound([{:ident, "namespace", false} | rest], acc) do
     case rest do
-      [{:ident, name, false} | rest] -> collect_bound(rest, [name | acc])
-      _ -> collect_bound(rest, acc)
+      [{:ident, name, false} | rest] when name not in @top_kw ->
+        collect_bound(rest, [name | acc])
+
+      _ ->
+        collect_bound(rest, acc)
     end
   end
 
   defp collect_bound([{:ident, kw, false} | rest], acc) when kw in @header_kw do
+    # A name interpolated out of a Lean template flattens to a space
+    # (`def  (st : _)`, `structure  where`). Still collect parameters
+    # and fields, as for an anonymous `instance`. `where` after a
+    # missing name is the field section, not the declaration name.
     case rest do
+      [{:ident, "where", false} | _] = rest
+      when kw in ~w(class structure inductive) ->
+        {names, rest} = take_header(rest, kw, [])
+        collect_bound(rest, names ++ acc)
+
       [{:ident, name, false} | rest] ->
         {names, rest} = take_header(rest, kw, [])
         collect_bound(rest, [name | names ++ acc])
 
       _ ->
-        collect_bound(rest, acc)
+        {names, rest} = take_header(rest, kw, [])
+        collect_bound(rest, names ++ acc)
     end
   end
 
@@ -411,12 +435,12 @@ defmodule Muro.Emit.Lean.Idents do
   defp skip_to([{:sym, stop} | rest], stop, 0), do: {[], rest}
 
   defp skip_to([{:sym, open} | rest], stop, depth)
-       when open in [:lpar, :lcurly, :lsquare] do
+       when open in [:lpar, :lcurly, :lsquare, :langle] do
     skip_to(rest, stop, depth + 1)
   end
 
   defp skip_to([{:sym, close} | rest], stop, depth)
-       when close in [:rpar, :rcurly, :rsquare] and depth > 0 do
+       when close in [:rpar, :rcurly, :rsquare, :rangle] and depth > 0 do
     skip_to(rest, stop, depth - 1)
   end
 
@@ -436,11 +460,31 @@ defmodule Muro.Emit.Lean.Idents do
   defp skip_type([]), do: []
   defp skip_type([_ | rest]), do: skip_type(rest)
 
-  defp take_let_binders([{:ident, "rec", false}, {:ident, name, false} | rest]),
-    do: {[name], rest}
+  defp take_let_binders([{:ident, "rec", false} | rest]), do: take_let_binders(rest)
 
   defp take_let_binders([{:ident, name, false} | rest]), do: {[name], rest}
+
+  # Destructuring: `let (p2, rest) :=`, `let {x, y} :=`, `let ⟨x, y⟩ :=`.
+  defp take_let_binders([{:sym, :lpar} | rest]) do
+    {names, rest} = binders_in(rest, :rpar)
+    {names, skip_to_assign(rest)}
+  end
+
+  defp take_let_binders([{:sym, :lcurly} | rest]) do
+    {names, rest} = binders_in(rest, :rcurly)
+    {names, skip_to_assign(rest)}
+  end
+
+  defp take_let_binders([{:sym, :langle} | rest]) do
+    {names, rest} = binders_in(rest, :rangle)
+    {names, skip_to_assign(rest)}
+  end
+
   defp take_let_binders(rest), do: {[], rest}
+
+  defp skip_to_assign([{:sym, :assign} | rest]), do: rest
+  defp skip_to_assign([]), do: []
+  defp skip_to_assign([_ | rest]), do: skip_to_assign(rest)
 
   defp take_fun_binders([{:sym, :arrow} | rest], acc), do: {acc, rest}
 
@@ -468,6 +512,11 @@ defmodule Muro.Emit.Lean.Idents do
     take_fun_binders(rest, names ++ acc)
   end
 
+  defp take_fun_binders([{:sym, :langle} | rest], acc) do
+    {names, rest} = binders_in(rest, :rangle)
+    take_fun_binders(rest, names ++ acc)
+  end
+
   defp take_fun_binders([], acc), do: {acc, []}
   defp take_fun_binders([_ | rest], acc), do: take_fun_binders(rest, acc)
 
@@ -487,6 +536,11 @@ defmodule Muro.Emit.Lean.Idents do
 
   defp take_pattern_binders([{:sym, :lcurly} | rest], acc) do
     {names, rest} = binders_in(rest, :rcurly)
+    take_pattern_binders(rest, names ++ acc)
+  end
+
+  defp take_pattern_binders([{:sym, :langle} | rest], acc) do
+    {names, rest} = binders_in(rest, :rangle)
     take_pattern_binders(rest, names ++ acc)
   end
 

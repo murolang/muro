@@ -210,6 +210,82 @@ defmodule Muro.EmitLeanTest do
     assert MapSet.member?(Lean.Pure.reserved(), "not")
     refute MapSet.member?(Lean.Pure.reserved(), "True")
     refute MapSet.member?(Lean.Pure.reserved(), "False")
+
+    source = Lean.Idents.emitter_source()
+    bound = MapSet.new(Lean.Idents.bound(source))
+
+    # Binders that interpolation or destructuring used to miss.
+    for name <- ~w(p2 more kindIds sessionDone outcome shared _st _id) do
+      assert MapSet.member?(bound, name), name
+      refute MapSet.member?(Lean.Pure.reserved(), name), name
+    end
+
+    # Class-wide: a name the emitter itself binds, and that is not a
+    # Lean core or runtime name, must not be reserved.
+    env = MapSet.new(Lean.Name.core() ++ Lean.Runtime.names() ++ Lean.Name.keywords())
+
+    leaked =
+      bound
+      |> Enum.reject(&MapSet.member?(env, &1))
+      |> Enum.filter(&MapSet.member?(Lean.Pure.reserved(), &1))
+      |> Enum.sort()
+
+    assert leaked == []
+  end
+
+  test "a destructuring let and an anonymous def still bind" do
+    pair = "let (p2, rest) := muroFamFoldGo p gs"
+    assert "p2" in Lean.Idents.bound(pair)
+    assert "rest" in Lean.Idents.bound(pair)
+
+    more = "let (st1, more) := muroFamOpenReady st1 rules.length"
+    assert "st1" in Lean.Idents.bound(more)
+    assert "more" in Lean.Idents.bound(more)
+
+    ids = "let (kindIds, ids) := xs"
+    assert "kindIds" in Lean.Idents.bound(ids)
+    assert "ids" in Lean.Idents.bound(ids)
+
+    rec = "let rec put : List (String × State) → List (String × State)"
+    assert "put" in Lean.Idents.bound(rec)
+
+    angle = "let ⟨x, y⟩ := v"
+    assert "x" in Lean.Idents.bound(angle)
+    assert "y" in Lean.Idents.bound(angle)
+
+    anon_def =
+      "def  (_st : muroFamState) (_id : Int) : Except muroFamErr muroFamState :=\n  .error (.unmarked .revert)"
+
+    assert "_st" in Lean.Idents.bound(anon_def)
+    assert "_id" in Lean.Idents.bound(anon_def)
+
+    finish =
+      "def  (st : muroFamState) (id : Int) (sessionDone : Bool) (outcome : muroFamOutcome) : Except muroFamErr muroFamState := st"
+
+    assert "sessionDone" in Lean.Idents.bound(finish)
+    assert "outcome" in Lean.Idents.bound(finish)
+
+    struct = """
+    structure  where
+      shared : PlanState
+      keys : List (String × PlanState)
+    """
+
+    assert "shared" in Lean.Idents.bound(struct)
+    assert "keys" in Lean.Idents.bound(struct)
+
+    # An interpolated `namespace` name must not swallow the next
+    # `structure` as the namespace identifier.
+    ns_src = """
+    namespace  
+    structure  where
+      shared : PlanState
+      keys : List (String × PlanState)
+    """
+
+    assert "shared" in Lean.Idents.bound(ns_src)
+    assert "keys" in Lean.Idents.bound(ns_src)
+    refute "structure" in Lean.Idents.bound(ns_src)
   end
 
   test "a run named rfl, not, or min is claimed" do
