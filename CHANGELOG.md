@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.25.4
+
+`--backend go` writes the book's `repr` codecs. Each `repr` is a
+`Decode<T>(value any, table *ReprTable) (T, *ReprTable, error)` and an
+`Encode<T>(value T, table *ReprTable) (any, error)` beside the runs,
+from the same plan the Elixir and JavaScript codecs use. A refusal is a
+`*ReprError` with the path and the reason the Elixir codec returns, and
+it unwraps to `ErrRepr`. Names are interned in a `*ReprTable` that is
+never changed. A book of `data` and `repr` with no `run` and no session
+is now a Go file. A book with no `repr` emits the same text, and a
+session payload with a `repr` is still `go: repr payload`.
+
 ## 0.25.3
 
 `muro emit --backend family-json` judges a family's temporal formulas
