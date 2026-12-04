@@ -118,8 +118,7 @@ defmodule Muro.EmitGoLiveTest do
         {:send, 8}
       ])
 
-    # session-calls.muro jumps from one session to another. That book is
-    # refused. The parameter itself is a session with one nat argument.
+    # A parameter by itself, beside the cross-session book below.
     dir = fresh!()
     nums_path = Path.join(dir, "nums.muro")
     File.write!(nums_path, "session nums (k : Nat) := send Nat end\n")
@@ -128,6 +127,102 @@ defmodule Muro.EmitGoLiveTest do
 
     go_run("examples/meet.muro", session_test("meet", [box, sized, window]))
     go_run(nums_path, nums_only(nums))
+  end
+
+  @tag timeout: 300_000
+  test "a jump into another session or its dual agrees with the state machine" do
+    calls = fsm!("examples/session-calls.muro")
+
+    call_traces = [
+      session_trace(calls, "req", [{:send, 1}, {:send, :b0}]),
+      session_trace(calls, "req-back", [{:recv, 1}, {:recv, :b0}]),
+      session_trace(calls, "stream0", [{:send, 0}, {:send, 1}, {:send, 0}]),
+      session_trace(calls, "stream-back", [{:recv, 0}, {:recv, 1}, {:recv, 2}]),
+      session_trace(calls, "stream-back", [{:recv, 1}]),
+      param_trace(calls, "stream", [0], [{:send, 0}, {:send, 1}, {:send, 2}]),
+      param_trace(calls, "stream", [0], [{:send, 1}]),
+      session_trace(calls, "three", [{:send, [0, 0, 0]}]),
+      session_trace(calls, "one", [{:send, [0]}]),
+      param_trace(calls, "nums", [1], [{:send, 4}]),
+      session_trace(calls, "nums-back", [{:recv, 4}])
+    ]
+
+    go_run("examples/session-calls.muro", session_test("session_calls", call_traces))
+
+    async = fsm!("examples/async-meetings.muro")
+
+    async_traces = [
+      session_trace(async, "stream0", [{:send, 0}, {:send, 1}]),
+      session_trace(async, "stream-back", [{:recv, 0}, {:recv, 0}]),
+      param_trace(async, "stream", [1], [{:send, 0}, {:send, 1}]),
+      param_trace(async, "stream", [1], [{:send, 2}]),
+      session_trace(async, "out1", [{:send, [4]}, {:recv, [9]}]),
+      session_trace(async, "ping", [{:send, 1}, {:recv, 2}]),
+      session_trace(async, "echo", [{:send, 1}, {:recv, 2}, {:send, 3}, {:recv, 4}])
+    ]
+
+    go_run("examples/async-meetings.muro", session_test("async_meetings", async_traces))
+  end
+
+  @tag timeout: 300_000
+  test "a case on a run agrees with the state machine" do
+    fields = fsm!("examples/field-choice.muro")
+
+    field_traces = [
+      session_trace(fields, "gate", [{:recv, {:just, true}}, {:send, :rst}]),
+      session_trace(fields, "gate", [{:recv, {:just, false}}]),
+      session_trace(fields, "gate", [{:recv, :nothing}]),
+      session_trace(fields, "gate", [{:recv, 0}]),
+      session_trace(fields, "hdr-gate", [{:recv, {:hdr, :bytes}}, {:send, :rst}]),
+      session_trace(fields, "hdr-gate", [{:recv, {:hdr, :trailers}}]),
+      session_trace(fields, "hdr-gate", [{:recv, {:hdr, :headers}}]),
+      session_trace(fields, "wrap-gate", [{:recv, {:wrap, {:hdr, :bytes}}}, {:send, :rst}]),
+      session_trace(fields, "wrap-gate", [{:recv, {:wrap, {:hdr, :headers}}}]),
+      session_trace(fields, "loop", [
+        {:recv, {:just, true}},
+        {:send, :rst},
+        {:recv, {:just, true}},
+        {:send, :rst},
+        {:recv, :nothing}
+      ]),
+      session_trace(fields, "called", [{:recv, {:just, true}}, {:send, :rst}]),
+      session_trace(fields, "called", [{:recv, {:just, false}}]),
+      session_trace(fields, "sized3", [{:recv, {:just, true}}, {:send, [0, 0, 0]}]),
+      session_trace(fields, "sized3", [{:recv, :nothing}]),
+      param_trace(fields, "sized", [2], [{:recv, {:just, true}}, {:send, [0, 0]}]),
+      param_trace(fields, "sized", [2], [{:recv, {:just, true}}, {:send, [0]}]),
+      session_trace(fields, "counted", [{:recv, {:just, true}}, {:send, 0}]),
+      session_trace(fields, "counted", [{:recv, {:just, true}}, {:send, 1}]),
+      session_trace(fields, "counted", [{:recv, {:just, true}}, {:send, 2}]),
+      session_trace(fields, "once", [{:recv, {:just, true}}, {:send, :rst}]),
+      session_trace(fields, "once", [{:recv, :nothing}])
+    ]
+
+    go_run("examples/field-choice.muro", session_test("field_choice", field_traces))
+
+    values = fsm!("examples/value-protocols.muro")
+
+    value_traces = [
+      session_trace(values, "server", [{:recv, :bytes}, {:send, :rst}]),
+      session_trace(values, "server", [{:recv, :headers}, {:recv, :chunk}]),
+      session_trace(values, "client", [{:send, :bytes}, {:recv, :rst}]),
+      session_trace(values, "client", [{:send, :headers}, {:send, :chunk}]),
+      session_trace(values, "gate", [{:recv, :bytes}, {:send, :rst}]),
+      session_trace(values, "gate", [{:recv, :trailers}, {:send, :rst}]),
+      session_trace(values, "gate", [{:recv, :headers}, {:send, :goaway}]),
+      session_trace(values, "gate", [{:recv, 0}]),
+      session_trace(values, "loop", [{:recv, :bytes}, {:recv, :bytes}, {:recv, :trailers}]),
+      session_trace(values, "spin", [{:recv, :bytes}, {:recv, :bytes}, {:recv, :trailers}]),
+      session_trace(values, "spin-back", [{:send, :bytes}, {:send, :bytes}, {:send, :trailers}])
+    ]
+
+    go_run("examples/value-protocols.muro", session_test("value_protocols", value_traces))
+  end
+
+  test "a data-only book passes gofmt, go vet, and go test -c" do
+    for path <- ["examples/even_dec.muro", "examples/cshrl/std/bool.muro"] do
+      go_compile(render!(path))
+    end
   end
 
   @tag timeout: 300_000
@@ -1231,7 +1326,10 @@ defmodule Muro.EmitGoLiveTest do
   defp step_fsm(mod, st, {:recv, v}), do: mod.recv(st, v)
 
   defp session_test(_stem, traces) do
-    body = Enum.map_join(traces, "\n", &session_fn/1)
+    body =
+      traces
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {trace, i} -> session_fn(trace, i) end)
 
     """
     package ping
@@ -1245,12 +1343,52 @@ defmodule Muro.EmitGoLiveTest do
     """
   end
 
-  defp session_fn(%{go: go, first: first, lines: lines, params: []}) do
+  defp session_fn(%{go: go, first: first, lines: lines, params: params}, i) when params != [] do
+    args = Enum.map_join(params, ", ", &Integer.to_string/1)
+
+    neg =
+      if Enum.all?(params, &is_integer/1) do
+        bad = params |> List.replace_at(0, -1) |> Enum.map_join(", ", &Integer.to_string/1)
+
+        """
+        	if _, err := New#{go}(#{bad}); err == nil || !errors.Is(err, ErrArgument) {
+        		t.Fatal(err)
+        	}
+        """
+      else
+        ""
+      end
+
+    steps =
+      Enum.map_join(Enum.with_index(lines), "\n", fn {line, i} -> sess_line(go, line, i) end)
+
+    ill =
+      if Enum.any?(lines, &(not &1.ok)) do
+        "\tvar ill *IllegalTransitionError\n"
+      else
+        ""
+      end
+
+    """
+    func Test#{go}_#{i}(t *testing.T) {
+    #{neg}	m, err := New#{go}(#{args})
+    	if err != nil {
+    		t.Fatal(err)
+    	}
+    #{ill}	if m.Expected() != #{gq(first)} || m.Done() {
+    		t.Fatalf("start %s %v", m.Expected(), m.Done())
+    	}
+    #{steps}
+    }
+    """
+  end
+
+  defp session_fn(%{go: go, first: first, lines: lines, params: []}, i) do
     steps =
       Enum.map_join(Enum.with_index(lines), "\n", fn {line, i} -> sess_line(go, line, i) end)
 
     """
-    func Test#{go}(t *testing.T) {
+    func Test#{go}_#{i}(t *testing.T) {
     	var zero #{go}
     	var ill *IllegalTransitionError
     	if err := zero.Step(Recv{Value: Nat(0)}); err == nil || !errors.Is(err, ErrIllegalTransition) || !errors.As(err, &ill) || ill.Expected != "start" {
@@ -1406,6 +1544,8 @@ defmodule Muro.EmitGoLiveTest do
   defp go_val({:b1, fields}) when is_map(fields), do: "Pair(Bit1(), #{go_record(fields)})"
   defp go_val(fields) when is_map(fields), do: go_record(fields)
   defp go_val(list) when is_list(list), do: "Vec(#{Enum.map_join(list, ", ", &go_val/1)})"
+  defp go_val(tag) when is_atom(tag), do: "Con(#{gq(tag)})"
+  defp go_val({tag, inner}) when is_atom(tag), do: "Con(#{gq(tag)}, #{go_val(inner)})"
 
   defp go_record(fields) do
     names = fields |> Map.keys() |> Enum.sort()
