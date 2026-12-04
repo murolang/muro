@@ -6,25 +6,13 @@ defmodule Muro.Emit.Go.Session do
   alias Muro.IR.Session, as: IRSession
 
   @doc false
-  # The states are `Muro.IR.Session.lower_machine/2` keyed by step, with
-  # only self jumps. A payload state's match function is ensured before
-  # the state is allocated, in the order the states are reached.
-  def compile(sess, entry, ctx) do
-    lowered =
-      IRSession.lower_machine(%{name: sess.name, params: entry.params, proto: entry.proto},
-        prefix: "go",
-        key: :step,
-        jumps: :self,
-        scrut: :raw,
-        propagate: true,
-        user: ctx.match,
-        on_payload: fn ty, match ->
-          case Match.ensure(ty, ctx.decls, ctx.reprs, match) do
-            {:ok, fname, match} -> {:ok, {fname, match}, match}
-            {:error, _} = err -> err
-          end
-        end
-      )
+  # Self jumps, keyed by step, are tried first, so a session this backend
+  # already accepted keeps its states. A jump to another session or a dual
+  # is lowered again from the template table, keyed by node. A case on one
+  # run is lowered again with that scrutinee kept. A payload refusal is not
+  # retried, and neither is a run of several fields.
+  def compile(sess, entry, ctx, world \\ nil) do
+    lowered = resolve(sess, entry, ctx, world)
 
     case lowered.start_error do
       msg when is_binary(msg) ->
@@ -72,11 +60,71 @@ defmodule Muro.Emit.Go.Session do
     end
   end
 
+  defp resolve(sess, entry, ctx, world) do
+    first = lower(sess, entry, ctx, world, :self, :step, :raw)
+    widen(first, sess, entry, ctx, world, :raw, :self)
+  end
+
+  defp widen(lowered, sess, entry, ctx, world, scrut, jumps) do
+    reasons = reason_set(lowered)
+
+    cond do
+      MapSet.member?(reasons, :payload) ->
+        lowered
+
+      jump_reason?(reasons) and jumps == :self and match?(%{templates: _, duals: _}, world) ->
+        next = lower(sess, entry, ctx, world, :templates, :node, scrut)
+        widen(next, sess, entry, ctx, world, scrut, :templates)
+
+      MapSet.member?(reasons, :run_case) and scrut == :raw ->
+        key = if jumps == :templates, do: :node, else: :step
+        next = lower(sess, entry, ctx, world, jumps, key, :run)
+        widen(next, sess, entry, ctx, world, :run, jumps)
+
+      true ->
+        lowered
+    end
+  end
+
+  defp jump_reason?(reasons) do
+    MapSet.member?(reasons, :unsupported_protocol) or MapSet.member?(reasons, :dual_jump)
+  end
+
+  defp reason_set(lowered) do
+    lowered.errors |> Enum.map(&elem(&1, 0)) |> MapSet.new()
+  end
+
+  defp lower(sess, entry, ctx, world, jumps, key, scrut) do
+    {templates, duals} =
+      case world do
+        %{templates: templates, duals: duals} -> {templates, duals}
+        _ -> {%{}, %{}}
+      end
+
+    IRSession.lower_machine(%{name: sess.name, params: entry.params, proto: entry.proto},
+      prefix: "go",
+      key: key,
+      jumps: jumps,
+      scrut: scrut,
+      propagate: true,
+      templates: templates,
+      duals: duals,
+      user: ctx.match,
+      on_payload: fn ty, match ->
+        case Match.ensure(ty, ctx.decls, ctx.reprs, match) do
+          {:ok, fname, match} -> {:ok, {fname, match}, match}
+          {:error, _} = err -> err
+        end
+      end
+    )
+  end
+
   defp last_error([]), do: nil
   defp last_error(errors), do: errors |> List.last() |> elem(1)
 
-  # A Go state reads a jump as the indices alone: the only target is the
-  # session itself.
+  # A jump carries the target's parameter names and the indices it binds
+  # them to. A self jump's names are the session's, so the emitted env is
+  # unchanged for a session that did not need the template table.
   defp go_state(st, notes, match) do
     note =
       case st.kind do
@@ -105,7 +153,11 @@ defmodule Muro.Emit.Go.Session do
 
   defp go_dest(other), do: other
 
-  defp go_jumps(jumps), do: Enum.map(jumps, fn {_params, args} -> args end)
+  defp go_jumps(jumps) do
+    Enum.map(jumps, fn {params, args} ->
+      {Enum.map(params, &to_string/1), args}
+    end)
+  end
 
   @doc false
   def package_names(image, base, used) when is_binary(base) and is_struct(used, MapSet) do
@@ -141,7 +193,7 @@ defmodule Muro.Emit.Go.Session do
   end
 
   @doc false
-  def render(image, names, taken) when is_map(names) and is_struct(taken, MapSet) do
+  def render(image, names, taken, runs \\ nil) when is_map(names) and is_struct(taken, MapSet) do
     go = names.type
     state = names.state
     new = names.new
@@ -163,7 +215,8 @@ defmodule Muro.Emit.Go.Session do
       invalid: invalid,
       has_stop: has_stop,
       states: states,
-      needs: MapSet.new()
+      needs: MapSet.new(),
+      runs: runs
     }
 
     {start_state, _start_env, needs} = start_code(image, ctx)
@@ -441,6 +494,9 @@ defmodule Muro.Emit.Go.Session do
 
   defp after_value(st, ctx, ind, expected, next) do
     case st.dest do
+      {:case, {:run, fname, _} = scrut, arms, jumps} when is_binary(fname) ->
+        run_branch(st.binder, ctx, scrut, fname, arms, jumps, ind, expected, next)
+
       {:case, scrut, arms, jumps} ->
         if scrut_name(scrut) != st.binder do
           {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new(), next}
@@ -472,6 +528,11 @@ defmodule Muro.Emit.Go.Session do
         line(ind, "}")
 
     {src, needs, next}
+  end
+
+  defp goto({:case, {:run, fname, _} = scrut, arms, jumps}, ctx, binder, ind, expected, next)
+       when is_binary(fname) do
+    run_branch(binder, ctx, scrut, fname, arms, jumps, ind, expected, next)
   end
 
   defp goto({:case, scrut, arms, jumps}, ctx, binder, ind, expected, next) do
@@ -543,12 +604,10 @@ defmodule Muro.Emit.Go.Session do
   end
 
   # A quiet jump whose actual is not a nat sticks. A jump whose arity is
-  # not the session's sticks the same way: the cloned environment, including
+  # not the target's sticks the same way: the cloned environment, including
   # a binder just stored, is kept and the state is stuck. `Enum.zip` would
   # have dropped the extra actuals or the missing parameters.
-  defp jump_block(args, ctx, ind, next) do
-    params = ctx.mod.params
-
+  defp jump_block({params, args}, ctx, ind, next) do
     if length(args) != length(params) do
       {stuck_assign(ctx, ind), MapSet.new(), next}
     else
@@ -777,7 +836,66 @@ defmodule Muro.Emit.Go.Session do
   defp fail_to(:leave), do: {:ok, :stop}
   defp fail_to(_), do: :error
 
+  defp run_branch(binder, ctx, scrut, fname, arms, jumps, ind, expected, next) do
+    if scrut_name(scrut) != binder or not run_ready?(ctx, fname) do
+      {line(ind, illegal(ctx, expected, "\"recv \"+v.String()")), MapSet.new(), next}
+    else
+      case_goto_run(binder, ctx, fname, arms, jumps, ind, expected, next)
+    end
+  end
+
+  defp run_ready?(%{runs: %{funs: funs}}, fname) when is_map(funs),
+    do: Map.has_key?(funs, fname)
+
+  defp run_ready?(_, _), do: false
+
+  # The wire value stays in `v`. It is converted and passed to the run.
+  # The run's constructor selects the arm. A conversion failure or a run
+  # error returns before the state or the env is written.
+  defp case_goto_run(binder, ctx, fname, arms, jumps, ind, expected, next) do
+    spec = Map.fetch!(ctx.runs.funs, fname)
+    {setup, jn, next} = env_setup(binder, jumps, ctx, ind, next)
+    refuse = illegal(ctx, expected, "\"recv \"+v.String()")
+
+    {arms_src, needs} =
+      Enum.reduce(arms, {"", jn}, fn {tag, dest}, {src, needs} ->
+        {g, n, _} = goto_have(dest, ctx, ind + 1, next)
+
+        {src <> line(ind, "case #{Match.gq(tag)}:") <> g, MapSet.union(needs, n)}
+      end)
+
+    tags =
+      Enum.map_join(spec.cases, "", fn {tag, type} ->
+        line(ind, "case #{type}:") <> line(ind + 1, "wireTag = #{Match.gq(tag)}")
+      end)
+
+    src =
+      setup <>
+        line(ind, "wireArg, wireOK := #{spec.conv}(v)") <>
+        line(ind, "if !wireOK {") <>
+        line(ind + 1, refuse) <>
+        line(ind, "}") <>
+        line(ind, "wireRes, wireErr := #{spec.go}(wireArg)") <>
+        line(ind, "if wireErr != nil {") <>
+        line(ind + 1, "return wireErr") <>
+        line(ind, "}") <>
+        line(ind, "wireTag := \"\"") <>
+        line(ind, "switch wireRes.(type) {") <>
+        tags <>
+        line(ind, "default:") <>
+        line(ind + 1, refuse) <>
+        line(ind, "}") <>
+        line(ind, "switch wireTag {") <>
+        arms_src <>
+        line(ind, "default:") <>
+        line(ind + 1, refuse) <>
+        line(ind, "}")
+
+    {src, needs, next}
+  end
+
   defp scrut_name({:name, n}) when is_binary(n) or is_atom(n), do: binder_name(n)
+  defp scrut_name({:run, fname, n}) when is_binary(fname), do: binder_name(n)
   defp scrut_name(_), do: nil
 
   defp binder_name(nil), do: nil

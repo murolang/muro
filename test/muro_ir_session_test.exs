@@ -594,7 +594,10 @@ defmodule Muro.IRSessionTest do
 
       assert {:ok, m} = Session.machine(%{name: "s", params: ["n"], proto: proto}, go_opts())
       assert [%{dest: {:at, 0, [{["n"], [{:var, "n"}]}]}}] = m.states
-      assert [%{dest: {:at, 0, [[{:var, "n"}]]}, match: {_, _}, fail: nil}] = image.states
+
+      assert [%{dest: {:at, 0, [{["n"], [{:var, "n"}]}]}, match: {_, _}, fail: nil}] =
+               image.states
+
       assert image.start == {:state, 0}
 
       book = parse!(@backend_book)
@@ -694,11 +697,13 @@ defmodule Muro.IRSessionTest do
   defp go_start(:stuck), do: :stuck
 
   defp go_dest(nil), do: nil
-  defp go_dest({:at, id, jumps}), do: {:at, id, Enum.map(jumps, &elem(&1, 1))}
-  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, Enum.map(jumps, &elem(&1, 1))}
+  defp go_dest({:at, id, jumps}), do: {:at, id, go_jump_image(jumps)}
+  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, go_jump_image(jumps)}
 
   defp go_dest({:case, scrut, arms, jumps}),
-    do:
-      {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end),
-       Enum.map(jumps, &elem(&1, 1))}
+    do: {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end), go_jump_image(jumps)}
+
+  defp go_jump_image(jumps) do
+    Enum.map(jumps, fn {params, args} -> {Enum.map(params, &to_string/1), args} end)
+  end
 end

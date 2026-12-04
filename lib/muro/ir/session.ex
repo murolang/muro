@@ -54,7 +54,8 @@ defmodule Muro.IR.Session do
       jump to the end itself and refuses a dual jump,
     * `:scrut` - `:named` (default) refuses a case on anything but a name
       and spells the name as a string, `:raw` refuses only a case on a
-      run and keeps the scrutinee,
+      run and keeps the scrutinee, `:run` also keeps a single-argument
+      `{:run, fname, name}` and still refuses a run of several fields,
     * `:propagate` - when `true`, a payload state whose continuation is
       refused is refused too,
     * `:on_payload` and `:user` - a hook `fun(ty, user)` called before a
@@ -519,6 +520,12 @@ defmodule Muro.IR.Session do
 
   defp case_scrut({:name, n}, :named) when is_binary(n) or is_atom(n), do: {:ok, to_string(n)}
   defp case_scrut(_scrut, :named), do: :run
+  defp case_scrut({:run, _, _, earlier}, :run) when is_list(earlier), do: :run
+
+  defp case_scrut({:run, fname, name}, :run) when is_binary(fname),
+    do: {:ok, {:run, fname, name}}
+
+  defp case_scrut(scrut, :run), do: case_scrut(scrut, :raw)
   defp case_scrut({:run, _, _, _}, :raw), do: :run
   defp case_scrut({:run, _, _}, :raw), do: :run
   defp case_scrut(scrut, :raw), do: {:ok, scrut}

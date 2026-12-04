@@ -126,13 +126,273 @@ defmodule Muro.Emit.Go.Pure do
     end
   end
 
+  @doc false
+  def bind(book, used) when is_list(book) and is_struct(used, MapSet) do
+    prepare(book, used)
+  end
+
+  # One live argument, and a data result whose constructors name the arms.
+  @doc false
+  def run_call(env, fname) when is_map(env) and is_binary(fname) do
+    case Map.fetch(env.fun_by, fname) do
+      :error ->
+        {:error, "go: run case"}
+
+      {:ok, fun} ->
+        params = Enum.map(fun.params, &norm_wire(IR.param_lay(&1)))
+
+        case params do
+          [lay] ->
+            case tag_cases(env, fun.ret) do
+              [_ | _] = cases ->
+                {:ok, %{go: Map.fetch!(env.fun_go, fname), lay: lay, cases: cases}}
+
+              _ ->
+                {:error, "go: run case"}
+            end
+
+          _ ->
+            {:error, "go: run case"}
+        end
+    end
+  end
+
+  @doc false
+  def tag_cases(env, lay) do
+    case norm_lay(lay) do
+      {:data, name, args} ->
+        case Map.get(env.data, name) do
+          nil ->
+            :error
+
+          d ->
+            Enum.map(d.ctors, fn c ->
+              info = Map.fetch!(env.ctor, {name, c.name})
+              {c.name, struct_type(env, info, args)}
+            end)
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  # One converter per layout the run arguments need. Names are claimed
+  # after the pure image's names, so they do not rename a run.
+  @doc false
+  def wires(env, layouts) when is_map(env) and is_list(layouts) do
+    layouts = expand_wire(env, Enum.map(layouts, &norm_wire/1), [])
+
+    if Enum.any?(layouts, &(wire_problem(env, &1) != nil)) do
+      {:error, "go: run case"}
+    else
+      {pairs, _} =
+        Enum.map_reduce(layouts, env.used, fn lay, used ->
+          {name, used} = Name.claim("muroWire", used)
+          {{lay, name}, used}
+        end)
+
+      names = Map.new(pairs)
+
+      src = Enum.map_join(pairs, "\n", fn {lay, name} -> wire_fn(env, names, lay, name) end)
+
+      needs =
+        if Enum.any?(layouts, &(&1 == :nat)),
+          do: MapSet.new([:wire, :big]),
+          else: MapSet.new([:wire])
+
+      {:ok, src, names, needs}
+    end
+  end
+
+  defp norm_wire(lay) do
+    case norm_lay(lay) do
+      {:data, name, args} -> {:data, name, Enum.map(args, &norm_wire/1)}
+      {:pair, a, b} -> {:pair, norm_wire(a), norm_wire(b)}
+      {:opt, p} -> {:opt, norm_wire(p)}
+      other -> other
+    end
+  end
+
+  defp expand_wire(_env, [], acc), do: acc
+
+  defp expand_wire(env, [lay | rest], acc) do
+    lay = norm_wire(lay)
+
+    if lay in acc do
+      expand_wire(env, rest, acc)
+    else
+      nested =
+        case lay do
+          {:data, _, _} -> field_lays(env, lay)
+          {:pair, a, b} -> [a, b]
+          _ -> []
+        end
+
+      expand_wire(env, nested ++ rest, acc ++ [lay])
+    end
+  end
+
+  defp wire_problem(_env, :nat), do: nil
+  defp wire_problem(_env, :unit), do: nil
+  defp wire_problem(_env, {:pair, _, _}), do: nil
+
+  defp wire_problem(env, {:data, name, _}) do
+    if Map.has_key?(env.data, name), do: nil, else: :bad
+  end
+
+  defp wire_problem(_env, _), do: :bad
+
+  defp wire_fn(env, names, lay, name) do
+    ty = go_type(env, lay)
+    zero = zero_expr(env, lay)
+
+    """
+    func #{name}(v Value) (#{ty}, bool) {
+    #{wire_body(env, names, lay, ty, zero)}
+    }
+    """
+  end
+
+  defp wire_body(_env, _names, :nat, _ty, _zero) do
+    """
+    \tif v.k != valNat || v.n < 0 {
+    \t\treturn nil, false
+    \t}
+    \treturn big.NewInt(int64(v.n)), true
+    """
+  end
+
+  defp wire_body(_env, _names, :unit, ty, zero) do
+    """
+    \tif v.k != valUnit {
+    \t\treturn #{zero}, false
+    \t}
+    \treturn #{ty}{}, true
+    """
+  end
+
+  defp wire_body(_env, names, {:pair, a, b}, ty, zero) do
+    an = Map.fetch!(names, norm_wire(a))
+    bn = Map.fetch!(names, norm_wire(b))
+
+    """
+    \tif v.k != valPair || len(v.fields) != 2 {
+    \t\treturn #{zero}, false
+    \t}
+    \ta, aok := #{an}(v.fields[0])
+    \tb, bok := #{bn}(v.fields[1])
+    \tif !aok || !bok {
+    \t\treturn #{zero}, false
+    \t}
+    \treturn #{ty}{Fst: a, Snd: b}, true
+    """
+  end
+
+  defp wire_body(env, names, {:data, dname, args}, _ty, zero) do
+    d = Map.fetch!(env.data, dname)
+
+    arms =
+      Enum.map_join(d.ctors, "", fn c ->
+        info = Map.fetch!(env.ctor, {dname, c.name})
+        n = length(info.fields)
+        tag = Session.string_lit(c.name)
+        call = ctor_invoke(env, info, args, n)
+
+        inner =
+          if n == 0 do
+            "\t\treturn #{call}, true\n"
+          else
+            binds =
+              info.fields
+              |> Enum.with_index()
+              |> Enum.map_join("", fn {field, i} ->
+                flay = norm_wire(instantiate(env, dname, args, field.lay))
+                fname = Map.fetch!(names, flay)
+                "\t\tf#{i}, ok#{i} := #{fname}(v.fields[#{i}])\n"
+              end)
+
+            guard = Enum.map_join(0..(n - 1), " || ", &"!ok#{&1}")
+
+            """
+            #{binds}\t\tif #{guard} {
+            \t\t\treturn #{zero}, false
+            \t\t}
+            \t\treturn #{call}, true
+            """
+          end
+
+        """
+        \tif muroWire(v, #{tag}, #{n}) {
+        #{inner}\t}
+        """
+      end)
+
+    """
+    #{arms}\treturn #{zero}, false
+    """
+  end
+
+  defp ctor_invoke(env, info, args, nfields) do
+    params = Map.get(env.tparams, info.data, [])
+
+    spec =
+      if params == [] do
+        ""
+      else
+        n = length(params)
+
+        inst =
+          args
+          |> pad_opaque(n)
+          |> Enum.take(n)
+          |> Enum.map_join(", ", &go_type(env, &1))
+
+        "[#{inst}]"
+      end
+
+    inner =
+      if nfields == 0 do
+        ""
+      else
+        Enum.map_join(0..(nfields - 1), ", ", &"f#{&1}")
+      end
+
+    "#{info.fun}#{spec}(#{inner})"
+  end
+
+  defp struct_type(env, info, args) do
+    params = Map.get(env.tparams, info.data, [])
+
+    if params == [] do
+      info.struct
+    else
+      n = length(params)
+
+      inst =
+        args
+        |> pad_opaque(n)
+        |> Enum.take(n)
+        |> Enum.map_join(", ", &go_type(env, &1))
+
+      "#{info.struct}[#{inst}]"
+    end
+  end
+
   defp prepare(book, used) do
     case GoRepr.plans(book) do
       {:error, msg} ->
         {:error, msg}
 
       reprs ->
-        if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) do
+        # Data with no run is emitted only when the book has no session,
+        # choreography, or family. A session book that already emitted keeps
+        # its image: its data stays in the session values.
+        data_only? =
+          Enum.any?(book, &(Map.get(&1, :kind) == :data)) and
+            not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
+
+        if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
           case IR.elaborate(book, closures: true) do
             {:ok, funs} ->
               with :ok <- scan(funs),
