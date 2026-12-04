@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.25.10
+
+The Lean backend reserves every unqualified identifier the emitted
+image relies on, not only Lean core names and the runtime helper
+names. The reserved set is derived from the runtime and theorem
+templates (`rfl`, `min`, `linter`), so a future helper cannot reopen
+the hole. A constructor named `some`, `true`, or a runtime helper is
+renamed (`some_2`) at every use site; two inductives may still share
+a short name (`Tree.leaf` and `Bush.leaf`). Collision-free books emit
+the same Lean text as 0.25.6.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.10"}`.
+- Version 0.25.10.
+
 ## 0.25.6
 
 `muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that

@@ -22,7 +22,7 @@ defmodule Muro.Emit.Lean.Pure do
   # empty type, which the book's proof makes unreachable) is `panic!`,
   # which needs `Inhabited` of its type.
 
-  alias Muro.Emit.Lean.{Name, Runtime}
+  alias Muro.Emit.Lean.{Idents, Name, Runtime}
   alias Muro.IR
 
   @doc false
@@ -164,32 +164,52 @@ defmodule Muro.Emit.Lean.Pure do
     end)
   end
 
-  # One set is seeded with Lean core names and the runtime helpers, then
-  # types, then constructor short names as Lean sees them in the
-  # namespace, then runs. A second inductive may reuse a constructor
-  # short name (`Tree.leaf` and `Bush.leaf`); those names are still
-  # reserved so a run cannot take them.
-  defp reserved, do: MapSet.new(Name.core() ++ Runtime.names())
+  # One set is seeded with Lean core names, the runtime helpers, and
+  # every unqualified identifier the emitted runtime and theorem text
+  # relies on (`rfl`, `min`, `linter`), then types, then constructor
+  # short names as Lean sees them in the namespace, then runs. A second
+  # inductive may reuse a constructor short name (`Tree.leaf` and
+  # `Bush.leaf`); those names are still reserved so a run cannot take
+  # them. A constructor that collides with a reserved name is renamed
+  # at every use site (`some` becomes `some_2`).
+  @doc false
+  def reserved do
+    MapSet.new(Name.core() ++ Runtime.names() ++ Idents.external(Idents.emitter_source()))
+  end
+
+  @doc false
+  # Constructor short names as the emitter would claim them, for tests
+  # of reserved clashes and of two inductives sharing a short name.
+  def claimed_ctors(data_defs, atoms \\ []) do
+    used = reserved()
+    {_types, used} = claim_types(data_defs, atoms, used)
+    {ctors, _used} = claim_ctors(data_defs, atoms, used)
+    ctors
+  end
 
   defp claim_ctors(data_defs, atoms, used) do
-    {rows, used} =
-      Enum.map_reduce(data_defs, used, fn d, used ->
-        {pairs, _} =
-          Enum.map_reduce(d.ctors, MapSet.new(Name.inductive_aux()), fn c, tused ->
-            {raw, tused} = Name.claim(c.name, tused)
-            {{{d.name, c.name}, Name.ident(raw)}, tused}
-          end)
-
-        {pairs, remember_shorts(used, pairs)}
+    # Each inductive is claimed against reserved ∪ types ∪ inductive_aux
+    # and its own siblings, not against other inductives' shorts.
+    rows =
+      Enum.map(data_defs, fn d ->
+        claim_ctor_group(d.name, Enum.map(d.ctors, & &1.name), used)
       end)
 
-    {atom_rows, _} =
-      Enum.map_reduce(atoms, MapSet.new(Name.inductive_aux()), fn a, tused ->
-        {raw, tused} = Name.claim(a, tused)
-        {{{"Atom", a}, Name.ident(raw)}, tused}
+    atom_rows = claim_ctor_group("Atom", atoms, used)
+    all = List.flatten(rows) ++ atom_rows
+    {Map.new(all), remember_shorts(used, all)}
+  end
+
+  defp claim_ctor_group(tname, names, reserved) do
+    seed = MapSet.union(reserved, MapSet.new(Name.inductive_aux()))
+
+    {pairs, _} =
+      Enum.map_reduce(names, seed, fn name, tused ->
+        {raw, tused} = Name.claim(name, tused)
+        {{{tname, name}, Name.ident(raw)}, tused}
       end)
 
-    {Map.new(List.flatten(rows) ++ atom_rows), remember_shorts(used, atom_rows)}
+    pairs
   end
 
   defp remember_shorts(used, pairs) do

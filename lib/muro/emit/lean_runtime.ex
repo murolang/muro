@@ -194,6 +194,12 @@ defmodule Muro.Emit.Lean.Runtime do
   def names, do: @names
 
   @doc false
+  # Every helper source, for reserving the unqualified names they mention.
+  def templates do
+    Enum.map_join(@helpers, "\n", fn {_, _, src} -> src end)
+  end
+
+  @doc false
   # The helpers `text` mentions, closed under dependency, in table order.
   def source(text) when is_binary(text) do
     direct =
