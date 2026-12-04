@@ -198,7 +198,7 @@ defmodule Muro.EmitAsmSessionTest do
            ]
   end
 
-  test "a Bit arm other than b0 or b1 omits the session" do
+  test "bit_tag maps b0 and b1 and throws an omit for any other Bit arm" do
     assert AsmSession.bit_tag("b0") == 0
     assert AsmSession.bit_tag("b1") == 1
     assert catch_throw(AsmSession.bit_tag("b2")) == {:omit, "unknown arm b2"}
