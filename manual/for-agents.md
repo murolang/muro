@@ -114,6 +114,7 @@ lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked p
 lib/muro/emit/lean.ex   one Lean 4 file for the data types and run functions; each closed evidence equation is a theorem checked by rfl; a session or stream is refused (`--backend lean`)
 lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions; the plan is the one `fsm.ex` checks; a refused step is an error (`--backend go`, `kind: :go`)
 lib/muro/emit/go_pure.ex the run functions and data declarations in that file; a data type is a sealed interface; `Nat` is an arbitrary-precision integer
+lib/muro/emit/go_repr.ex   a `repr` as `Decode<T>` and `Encode<T>` in that file; `go_repr_runtime.go` is the table, error, and wire helpers it embeds
 lib/muro/emit/go_session.ex  one session as a Go struct, `New`, `Step`, `Expected`, and `Down` when the book marks a party
 lib/muro/emit/go_choreo.ex   one choreography monitor, and one per-key monitor for a family of a choreography
 lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`, including `for every key` steps and once steps with no hold
@@ -183,7 +184,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.25.4`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.25.6`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -196,7 +197,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.25.4.ez
+mix archive.install muro-0.25.6.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -290,7 +291,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.25.4
+Muro v0.25.6
 All terms check. Evidence never becomes a run.
 ```
 
@@ -478,7 +479,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. `F32`, `Tensor`, `addt`, and `packI` are refused as `c:machine`. Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Zig and Cortex-M backends print that same image and refuse a term the C backend refuses. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
-A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. See [Host representations](https://muro-lang.dev/docs/repr).
+A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). See [Host representations](https://muro-lang.dev/docs/repr).
 
 For committed modules, a manifest names each book and target, and `muro gen` writes them. See the gen skill and [Committed modules](https://muro-lang.dev/docs/gen).
 <!-- muro-skill:emit:end -->
