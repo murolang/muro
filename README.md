@@ -141,7 +141,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
-| Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run |
+| Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
 | pytest | `--backend pytest` | the same equations as pytest |

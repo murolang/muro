@@ -130,7 +130,7 @@ defmodule Muro.EmitAsmSessionTest do
     assert nat =~ ".global muro_sess_pong_step\n"
   end
 
-  test "a run case on a Nat-image run is omitted, and session labels never clash with runs" do
+  test "session labels never clash with a run of the same name" do
     dir = tmp_dir()
 
     File.write!(Path.join(dir, "clash.muro"), """
@@ -150,6 +150,52 @@ defmodule Muro.EmitAsmSessionTest do
     assert src =~ ".global muro_sess_s_2_init\n"
     assert src =~ ".global muro_sess_s_2_step\n"
     assert_zero_heap(dir, "clash", src)
+  end
+
+  test "a Nat-image case on a run is omitted as not a protocol-image run" do
+    dir = tmp_dir()
+    path = Path.join(dir, "nat_case.muro")
+
+    File.write!(path, """
+    def two : run Nat := 2
+
+    data Frame : Type where
+      bytes : Frame
+      headers : Frame
+
+    data Bool : Type where
+      true : Bool
+      false : Bool
+
+    def late : run Π (+ f : Frame) → Bool :=
+      λ (+ f : Frame) →
+        match f motive (λ _ → Bool)
+          | bytes => true
+          | headers => false
+
+    session s :=
+      recv (f : Frame) (case (late f)
+        | true => send Nat end
+        | false => end)
+    """)
+
+    {:ok, book} = Muro.Load.file(path, [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, funs} = Muro.IR.elaborate(book)
+    names = Map.new(funs, fn f -> {f.name, String.replace(f.name, "-", "_")} end)
+    used = MapSet.new(Map.values(names))
+
+    # `two` is a Nat run and `late` is not, so `render/2` is `asm:scope`.
+    # The Nat-image session path (`proto?: false`) still compiles, and a
+    # case on `late` is omitted: that run is not a protocol-image run.
+    assert {:error, "asm:scope"} = Muro.Emit.Asm.render(book, "nat_case")
+
+    reason =
+      "run late is not a protocol-image run from that data word to all-nullary data"
+
+    assert AsmSession.compile(book, path, funs, names, used, false) == [
+             "@ session s is not emitted: " <> reason
+           ]
   end
 
   test "the state is one word, the expect table is dir | kind << 8 | count << 16, and the labels are global" do
