@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.25.8
+
+The Go backend emits a stream as `MuroStream[T]`. `Uncons` applies the
+step once and returns the element paired with the advanced stream.
+A jump into another session, or into the dual of one, is emitted when
+a jump to the same session is refused, and the actuals rebind the
+target's parameters. A `case` on a run of one argument converts the
+value, calls the run, and follows the constructor of the result.
+A book that declares `data` and no session, choreography, or family
+is the sealed types and their constructors. A stream whose step is a
+function as a value is refused with `go: lambda in <def>`, not
+`go: stream in <def>`. That is `examples/cshrl/std/stream.muro` and
+`examples/cshrl/envs/optimal.muro`.
+
+A book Go already emitted stays byte-identical. The wider lowering
+runs only after the previous one refuses.
+
+### Tests
+
+- Stream heads agree with `Muro.IR.Eval`, including a `Nat` past
+  `int64`.
+- A jump into another session or its dual, and a `case` on a run,
+  agree with the Elixir machines.
+- Frame, utf-8, and request runs from the muro-http books agree with
+  `Muro.IR.Eval`.
+- The live tests are not on CI. A runner without Go skips them.
+
+### Package
+
+- Version 0.25.8.
+
 ## 0.25.7
 
 `--backend asm` emits a zero-heap protocol fragment beside the existing

@@ -3,9 +3,12 @@ defmodule Muro.Emit.Go do
   Go image of a book.
 
   Sessions, choreography monitors, and keyed families come from
-  `Muro.Emit.Fsm`. Run functions and data types are `Muro.Emit.Go.Pure`:
-  the closure image of `Muro.IR`, a sealed interface per data type, and
-  `math/big` for `Nat`. A book with no run keeps the session text.
+  `Muro.Emit.Fsm`. Run functions, streams, and data types are
+  `Muro.Emit.Go.Pure`: the closure image of `Muro.IR`, a sealed
+  interface per data type, `MuroStream` for a stream, and `math/big`
+  for `Nat`. A book of data and nothing else is that file. A jump to
+  another session or a dual is lowered when a jump to this session
+  alone is refused. A case on one run argument calls that run.
   """
 
   alias Muro.Emit.Fsm
@@ -20,7 +23,7 @@ defmodule Muro.Emit.Go do
   @predeclared ~w(any bool byte comparable complex64 complex128 error false float32 float64 int int8 int16 int32 int64 rune string true uint uint8 uint16 uint32 uint64 uintptr iota nil append cap clear close complex copy delete imag len make max min new panic print println real recover)
   @reserved ~w(IllegalTransitionError ErrIllegalTransition ArgumentError ErrArgument FamilyError ErrFamily ErrDuplicate ErrDeparted ErrUnknown ErrHeld ErrOpened ErrResolved ErrWithdrawn ErrHeldBy ErrLive ErrKind ErrBadState ErrIndex ErrUnmarked ErrUnfinished Value Event Send Recv Phase PhaseOpen PhaseHeld PhaseResolved Outcome OutcomeResolve OutcomeRerun Released Row Unit Nat Bit0 Bit1 Con Pair Record Vec Pick0 Pick1 String Error)
   # Package-level helpers the preludes define that are not in `@reserved`.
-  @helpers ~w(muroIllegal muroEvent muroClone muroNat muroDown muroSortRecord valKind valUnit valNat valBit0 valBit1 valCon valPair valRecord valVec valPick0 valPick1)
+  @helpers ~w(muroIllegal muroEvent muroClone muroNat muroDown muroSortRecord muroWire valKind valUnit valNat valBit0 valBit1 valCon valPair valRecord valVec valPick0 valPick1)
 
   @doc false
   def render(book, path, opts \\ []) when is_list(book) and is_binary(path) and is_list(opts) do
@@ -47,8 +50,14 @@ defmodule Muro.Emit.Go do
   defp no_session?(msg) when is_binary(msg), do: String.ends_with?(msg, "has no session to emit")
   defp no_session?(_), do: false
 
-  defp has_run?(book),
-    do: Enum.any?(book, &(Map.get(&1, :mode) == :run or Map.get(&1, :kind) == :repr))
+  # A data declaration is enough: the file is the sealed types and their
+  # constructors. A book with neither data nor a run nor a repr stays
+  # `<file> has no session to emit`.
+  defp has_run?(book) do
+    Enum.any?(book, fn item ->
+      Map.get(item, :mode) == :run or Map.get(item, :kind) in [:repr, :data]
+    end)
+  end
 
   @doc false
   def camel(source) when is_binary(source) do
@@ -116,61 +125,99 @@ defmodule Muro.Emit.Go do
       {sessions, families, globals, cfams, ctx, used} =
         claim_file(sessions, families, globals, cfams, ctx, preambles)
 
-      {session_src, needs} = render_sessions(sessions, used)
-      {global_src, gneeds} = render_globals(globals, preambles)
-      {family_src, fneeds} = render_families(families)
-      {cfam_src, cneeds} = render_cfams(cfams)
-
-      match_src = Match.source(ctx.match)
-
-      needs =
-        needs
-        |> MapSet.union(gneeds)
-        |> MapSet.union(fneeds)
-        |> MapSet.union(cneeds)
-        |> maybe(:argument, Enum.any?(sessions, fn {image, _} -> image.params != [] end))
-        |> maybe(:event, sessions != [])
-        |> maybe(:value, sessions != [] or globals != [] or cfams != [])
-        |> maybe(:illegal, sessions != [] or globals != [] or cfams != [])
-        |> maybe(:sort, families != [] or cfams != [])
-        |> maybe(:nat, String.contains?(match_src, "muroNat("))
-
-      case Pure.compile(book, used) do
+      case maybe_wires(book, sessions, used) do
         {:error, msg} ->
           {:error, msg}
 
-        pure ->
-          {needs, kind, extra} =
-            case pure do
-              :skip ->
-                {needs, :session, ""}
-
-              {:ok, src, pneeds} ->
-                needs =
-                  needs
-                  |> maybe(:big, :big in pneeds)
-                  |> maybe(:utf8, :utf8 in pneeds)
-                  |> MapSet.union(MapSet.filter(pneeds, &match?({:pkg, _}, &1)))
-
-                {needs, :mixed, src}
-            end
-
-          body =
-            [
-              prelude(needs),
-              match_src,
-              session_src,
-              global_src,
-              if(families == [], do: "", else: Family.engine()),
-              family_src,
-              cfam_src,
-              extra
-            ]
-            |> Enum.reject(&(&1 == ""))
-            |> Enum.join("\n")
-
-          {:ok, tighten(header(package, kind) <> "\n" <> imports(needs) <> "\n" <> body)}
+        {:ok, runs, wire_src, wire_needs} ->
+          assemble(
+            book,
+            package,
+            sessions,
+            families,
+            globals,
+            cfams,
+            ctx,
+            used,
+            preambles,
+            runs,
+            wire_src,
+            wire_needs
+          )
       end
+    end
+  end
+
+  defp assemble(
+         book,
+         package,
+         sessions,
+         families,
+         globals,
+         cfams,
+         ctx,
+         used,
+         preambles,
+         runs,
+         wire_src,
+         wire_needs
+       ) do
+    {session_src, needs} = render_sessions(sessions, used, runs)
+    {global_src, gneeds} = render_globals(globals, preambles)
+    {family_src, fneeds} = render_families(families)
+    {cfam_src, cneeds} = render_cfams(cfams)
+
+    match_src = Match.source(ctx.match)
+
+    needs =
+      needs
+      |> MapSet.union(gneeds)
+      |> MapSet.union(fneeds)
+      |> MapSet.union(cneeds)
+      |> MapSet.union(wire_needs)
+      |> maybe(:argument, Enum.any?(sessions, fn {image, _} -> image.params != [] end))
+      |> maybe(:event, sessions != [])
+      |> maybe(:value, sessions != [] or globals != [] or cfams != [])
+      |> maybe(:illegal, sessions != [] or globals != [] or cfams != [])
+      |> maybe(:sort, families != [] or cfams != [])
+      |> maybe(:nat, String.contains?(match_src, "muroNat("))
+
+    case Pure.compile(book, used) do
+      {:error, msg} ->
+        {:error, msg}
+
+      pure ->
+        {needs, kind, extra} =
+          case pure do
+            :skip ->
+              {needs, :session, ""}
+
+            {:ok, src, pneeds} ->
+              needs =
+                needs
+                |> maybe(:big, :big in pneeds)
+                |> maybe(:utf8, :utf8 in pneeds)
+                |> MapSet.union(MapSet.filter(pneeds, &match?({:pkg, _}, &1)))
+
+              {needs, :mixed, src}
+          end
+
+        body =
+          [
+            prelude(needs),
+            match_src,
+            session_src,
+            global_src,
+            if(families == [], do: "", else: Family.engine()),
+            family_src,
+            cfam_src,
+            wire_src,
+            extra
+          ]
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.join("\n")
+
+        {:ok, tighten(header(package, kind) <> "\n" <> imports(needs) <> "\n" <> body)}
     end
   end
 
@@ -190,13 +237,15 @@ defmodule Muro.Emit.Go do
   end
 
   defp compile_sessions(plan, ctx) do
+    world = session_world(plan)
+
     pairs =
       Enum.map(plan.sessions, fn sess ->
         {sess, Map.fetch!(plan.opened, sess.name)}
       end)
 
     Enum.reduce_while(pairs, {:ok, [], ctx}, fn {sess, entry}, {:ok, acc, ctx} ->
-      case Session.compile(sess, entry, ctx) do
+      case Session.compile(sess, entry, ctx, world) do
         {:error, msg} ->
           {:halt, {:error, msg}}
 
@@ -344,13 +393,113 @@ defmodule Muro.Emit.Go do
     {%{image | nodes: nodes}, names}
   end
 
-  defp render_sessions(sessions, taken) do
+  defp render_sessions(sessions, taken, runs) do
     Enum.reduce(sessions, {"", MapSet.new(), taken}, fn {image, names}, {src, needs, taken} ->
-      {piece, more, _match, taken} = Session.render(image, names, taken)
+      {piece, more, _match, taken} = Session.render(image, names, taken, runs)
       {src <> piece <> "\n", MapSet.union(needs, more), taken}
     end)
     |> then(fn {src, needs, _taken} -> {src, needs} end)
   end
+
+  # Templates and duals for the jump fallback. The checked image is
+  # preferred. The unchecked image still names every session and dual
+  # when the check refuses a protocol this backend lowers itself.
+  defp session_world(plan) do
+    image =
+      case Muro.IR.Session.lower(plan.book, plan.path) do
+        {:ok, ir} ->
+          ir
+
+        _ ->
+          case Fsm.image(plan.book, plan.path) do
+            {:ok, image} -> image
+            _ -> nil
+          end
+      end
+
+    case image do
+      %{sessions: sessions, duals: duals} ->
+        %{
+          templates: Map.new(sessions, &{&1.name, {&1.params, &1.proto}}),
+          duals: duals
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  defp maybe_wires(book, sessions, used) do
+    images = Enum.map(sessions, fn {image, _} -> image end)
+
+    if Enum.any?(images, &image_run_case?/1) do
+      case Pure.bind(book, used) do
+        {:ok, env} ->
+          build_wires(env, images)
+
+        :skip ->
+          {:error, "go: run case"}
+
+        {:error, msg} ->
+          {:error, msg}
+      end
+    else
+      {:ok, nil, "", MapSet.new()}
+    end
+  end
+
+  defp build_wires(env, images) do
+    fnames = images |> Enum.flat_map(&image_runs/1) |> Enum.uniq()
+
+    Enum.reduce_while(fnames, {:ok, %{}, []}, fn fname, {:ok, funs, lays} ->
+      case Pure.run_call(env, fname) do
+        {:ok, spec} ->
+          {:cont, {:ok, Map.put(funs, fname, spec), lays ++ [spec.lay]}}
+
+        {:error, _} = err ->
+          {:halt, err}
+      end
+    end)
+    |> case do
+      {:error, _} = err ->
+        err
+
+      {:ok, funs, lays} ->
+        case Pure.wires(env, lays) do
+          {:ok, src, conv, needs} ->
+            funs =
+              Map.new(funs, fn {fname, spec} ->
+                {fname, Map.put(spec, :conv, Map.fetch!(conv, spec.lay))}
+              end)
+
+            {:ok, %{funs: funs}, src, needs}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp image_run_case?(image) do
+    Enum.any?(image.states, fn st ->
+      dest_run?(st.dest) or dest_run?(st.left) or dest_run?(st.right)
+    end)
+  end
+
+  defp image_runs(image) do
+    Enum.flat_map(image.states, fn st ->
+      runs_of(st.dest) ++ runs_of(st.left) ++ runs_of(st.right)
+    end)
+  end
+
+  defp dest_run?(dest), do: runs_of(dest) != []
+
+  defp runs_of({:case, {:run, fname, _}, arms, _}) when is_binary(fname) do
+    [fname | Enum.flat_map(arms, fn {_, dest} -> runs_of(dest) end)]
+  end
+
+  defp runs_of({:case, _, arms, _}), do: Enum.flat_map(arms, fn {_, dest} -> runs_of(dest) end)
+  defp runs_of(_), do: []
 
   defp render_globals(globals, preambles) do
     Enum.reduce(globals, {"", MapSet.new()}, fn {image, names}, {src, needs} ->
@@ -459,7 +608,8 @@ defmodule Muro.Emit.Go do
       if(:event in needs, do: event_prelude(), else: ""),
       if(:clone in needs, do: clone_prelude(), else: ""),
       if(:nat in needs, do: nat_prelude(), else: ""),
-      if(:down in needs, do: down_prelude(), else: "")
+      if(:down in needs, do: down_prelude(), else: ""),
+      if(:wire in needs, do: wire_prelude(), else: "")
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
@@ -706,6 +856,15 @@ defmodule Muro.Emit.Go do
     \t\treturn 0, false
     \t}
     \treturn v.n, true
+    }
+    """
+  end
+
+  defp wire_prelude do
+    """
+    // muroWire reports whether v is the constructor tag with n fields.
+    func muroWire(v Value, tag string, n int) bool {
+    \treturn v.k == valCon && v.tag == tag && len(v.fields) == n
     }
     """
   end

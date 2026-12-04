@@ -25,7 +25,8 @@ defmodule Muro.IR.Session.Check do
   name a bound or a case reads is in scope on every path that reaches
   it: the session's parameters at entry, each binder of a state already
   taken, and the parameters a jump rebinds at its destination. A `:raw`
-  scrutinee `{:name, n}` is checked the same way as a string name. Incoming
+  scrutinee `{:name, n}` is checked the same way as a string name. A
+  `:run` scrutinee `{:run, fname, n}` is checked as the name `n`. Incoming
   scopes are the intersection of the paths that reach a state, so a
   back-edge does not leak a later binder. Every state is reachable from
   the entry.
@@ -660,9 +661,14 @@ defmodule Muro.IR.Session.Check do
 
   # `:named` lowering spells the name as a string. `:raw` keeps the
   # protocol scrutinee, which is `{:name, n}` for a written name.
+  # `:run` keeps a single-argument run; the name is the wire value it reads.
   defp case_name(name) when is_binary(name), do: {:ok, name}
   defp case_name(name) when is_atom(name), do: {:ok, Atom.to_string(name)}
   defp case_name({:name, n}) when is_binary(n) or is_atom(n), do: {:ok, to_string(n)}
+
+  defp case_name({:run, fname, n}) when is_binary(fname) and (is_binary(n) or is_atom(n)),
+    do: {:ok, to_string(n)}
+
   defp case_name(_), do: :error
 
   defp ix_vars({:var, n}, acc), do: [to_string(n) | acc]

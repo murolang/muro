@@ -2,12 +2,12 @@
 title: Go
 slug: go
 order: 31
-summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. A `repr` is a `Decode<T>` and `Encode<T>` pair.
+summary: Sessions, choreography monitors, keyed-family dispatchers, run functions, and streams as one Go file. A data declaration is a sealed interface. A `repr` is a `Decode<T>` and `Encode<T>` pair.
 ---
 
 # Go
 
-In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, one per-key monitor per family of a choreography, and the book's run functions and data declarations. The machines are the ones `--backend fsm` prints. The runs are the closed `run` image. A book with no session, no choreography, no `run`, and no `repr` is refused with `<file> has no session to emit`. A book of runs, or of `data` and `repr`, is the file on its own.
+In brief: `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. The file is one package. It contains the session machines, one monitor per choreography, one dispatcher per keyed family, one per-key monitor per family of a choreography, and the book's run functions and data declarations. The machines are the ones `--backend fsm` prints. The runs are the closed `run` image, including a stream. A book with no session, no choreography, no `run`, no `repr`, and no `data` is refused with `<file> has no session to emit`. A book of runs, of `data` alone (no session, choreography, or family), or of `data` and `repr`, is the file on its own.
 
 The file imports only the standard library. A session file imports `errors` and `fmt`, and `sort` when a family or a per-key monitor needs it. A run of `Nat` also imports `math/big`. A string length also imports `unicode/utf8`. It has no `init` function and no mutable package state. A refused step returns an error. A run returns the value and an error. It does not panic. The first line matches `^// Code generated .* DO NOT EDIT\.$`, so `go` tools treat the file as generated.
 
@@ -22,7 +22,7 @@ mix muro.emit examples/ping.muro --backend go --package host
 
 `--package NAME` is valid only with this backend. `NAME` matches `^[a-z][a-z0-9_]*$` and is not a Go keyword or a predeclared identifier. Anything else is `go: package name`. Absent, the package is the book stem: lowercased, a character outside `[a-z0-9_]` replaced by `_`, repeats collapsed, and a leading digit or an empty stem prefixed with `p_`. A keyword or a predeclared name gains `_k`. `keyed-slots.muro` is `package keyed_slots`. `any.muro` is `package any_k`.
 
-Every package-level name the file will emit is claimed in one pass before the text is written, and the file is rendered from those spellings. A second claim of the same spelling is `Name_2`. The claim order is sessions, keyed families, choreography monitors, a family of a choreography, then the match functions, then the run image: data types, constructor structs, constructor functions, the runs, and an atom constructor after the runs. Within one of those, the type is claimed, and every other package-level spelling is derived from that claimed type. `Step` and `String` are methods. An exported run is CamelCase. `run internal` is that spelling with an unexported `muro` prefix, so `step` is `muroStep`. `Nat`, `Unit`, `Pair`, and `Opt` in a run are `MuroNat`, `MuroUnit`, `MuroPair`, and `MuroOpt`, and the session constructors `Nat` and `Unit` stay. A run named `error`, `string`, or `unit` beside a session is `Error_2`, `String_2`, or `Unit_2`.
+Every package-level name the file will emit is claimed in one pass before the text is written, and the file is rendered from those spellings. A second claim of the same spelling is `Name_2`. The claim order is sessions, keyed families, choreography monitors, a family of a choreography, then the match functions, then the run image: data types, constructor structs, constructor functions, the runs, and an atom constructor after the runs. Within one of those, the type is claimed, and every other package-level spelling is derived from that claimed type. `Step` and `String` are methods. An exported run is CamelCase. `run internal` is that spelling with an unexported `muro` prefix, so `step` is `muroStep`. `Nat`, `Unit`, `Pair`, `Opt`, and a stream in a run are `MuroNat`, `MuroUnit`, `MuroPair`, `MuroOpt`, and `MuroStream`, and the session constructors `Nat` and `Unit` stay. A run named `error`, `string`, or `unit` beside a session is `Error_2`, `String_2`, or `Unit_2`.
 
 An exported type is the source name in CamelCase, split on characters that are not letters or digits. An empty name is `X`. A name that starts with a digit is prefixed with `X`. Go keywords, predeclared identifiers, and the names this file defines (`Send`, `Recv`, `Value`, `String`, `Error`, the error types, the family phases, and the helpers) are in that set, so a session named `Send` is `Send_2` and the event type stays `Send`. A session `ping` followed by `ping-state` keeps the type `Ping` and the state type `PingState`. The later session is the type `PingState_2`, the constructor `NewPingState_2`, and the state type `PingState_2State`. A session `new-slots` in a book with the family `slots` is the type `NewSlots` and the constructor `NewNewSlots`. The family constructor is `NewSlots_2`. A constructor parameter is claimed against that set, then against earlier parameters. A character outside letters, digits, and `_` becomes `_`, so `Nat` is `Nat_2`, `string` and `nil` are `string_2` and `nil_2`, and `a-b` followed by `a_b` is `a_b` then `a_b_2`.
 
@@ -30,7 +30,9 @@ An exported type is the source name in CamelCase, split on characters that are n
 
 A session is a struct. `NewPing` returns the value at its first step. A session with parameters returns `(T, error)`. A negative argument is `ArgumentError`, and `errors.Is` matches `ErrArgument`. The zero value is not started: `State` is invalid, `Expected` is `"start"`, and `Step` returns an error. `Step` is a method on the pointer. On error the value is unchanged. `Done` reports the end. `Expected` names the next event (`"recv nat"`, `"send nat"`, `"send pick"`, `"done"`).
 
-`Event` is an interface with an unexported method. Only `Send` and `Recv` implement it. Each carries a `Value`. Constructors are `Unit`, `Nat`, `Bit0`, `Bit1`, `Pick0`, `Pick1`, `Con`, `Pair`, `Record`, and `Vec`. `Record` sorts fields by name. A value that does not match the protocol is refused by `Step`, and the value stays where it was. A quiet jump is not that refusal: when an actual of a jump to this same session does not produce a nat, `Step` returns nil and the state is stuck. A jump whose number of actuals is not the number of parameters sticks the same way. A book that marks a party also has `Down`. The reason is `*Value`, and nil is an arm that binds no reason. A failure arm of `finish` is done. A failure arm of `leave` is stop. Any other failure arm is refused before a file is written: `go: failure arm continues the protocol`. A book that does not mark a party emits no `Down`.
+`Event` is an interface with an unexported method. Only `Send` and `Recv` implement it. Each carries a `Value`. Constructors are `Unit`, `Nat`, `Bit0`, `Bit1`, `Pick0`, `Pick1`, `Con`, `Pair`, `Record`, and `Vec`. `Record` sorts fields by name. A value that does not match the protocol is refused by `Step`, and the value stays where it was. A jump is lowered first as a jump to this same session. When that lowering reports `unsupported protocol` or `dual jump`, and the book names the other sessions, the session is lowered again. A jump may then enter another session in the book, or the dual of one, and the actuals rebind that target's parameters. A quiet jump returns nil and leaves the state stuck: an actual that does not produce a nat, or a number of actuals other than the target's parameter list. `Expected` on the stuck state is `"done"`, and `Done` is false.
+
+A `case` on the value just received switches on its constructor. A `case` on a run of one argument converts that value into the run's argument, calls the run, and switches on the constructor of the result. The converter is `muroWire`. A conversion that fails returns an illegal transition and leaves the value where it was. A run that returns an error returns that error and leaves the value where it was. A run of several fields is refused by the planner before a file is written. A book that marks a party also has `Down`. The reason is `*Value`, and nil is an arm that binds no reason. A failure arm of `finish` is done. A failure arm of `leave` is stop. Any other failure arm is refused before a file is written: `go: failure arm continues the protocol`. A book that does not mark a party emits no `Down`.
 
 A choreography with no per-key family is one monitor value. `NewPlan` returns it. `Step(from, to, label, v)` takes the next message. A message with no payload takes `Unit()`. `Choose(role, label)` takes the next choice. `Expected` is `"message from to label"` or `"choose role a|b"`.
 
@@ -61,7 +63,7 @@ A session state and a monitor state are `uint8` as well. The session constants a
 `examples/ping.muro` begins:
 
 ```
-// Code generated by muro 0.25.7. DO NOT EDIT.
+// Code generated by muro 0.25.8. DO NOT EDIT.
 
 // Package ping is a session, choreography, and keyed-family image.
 // Callers own each value. One session, monitor, or dispatcher is not
@@ -157,7 +159,7 @@ gofmt -l .
 go test ./...
 ```
 
-`gofmt -l` prints nothing: the emitter writes the canonical form (tabs, aligned const blocks) and does not call `gofmt`, so two runs of the same book are the same bytes. `go test -race` needs cgo and a C compiler. The race detector is how a host checks the rule below.
+The emitter writes tabs and aligned const blocks, and a space on each side of `+`, `-`, and `*`. It does not call `gofmt`, so two runs of the same book are the same bytes. `gofmt` drops those spaces when the operation sits inside more than one call. `test/http_step/request.muro` has two such subtractions. The image keeps the spaces, so a book that already emitted stays byte-identical. The live comparison of that book formats a copy before `go vet` and `go test`. Every other book those tests compile is empty under `gofmt -l`. `go test -race` needs cgo and a C compiler. The race detector is how a host checks the rule below.
 
 ## Concurrency
 
@@ -169,11 +171,11 @@ The refusal is the whole file. Nothing is written.
 
 | Reason | When |
 | --- | --- |
-| `<file> has no session to emit` | the book declares no session, no choreography, no `run`, and no `repr` |
+| `<file> has no session to emit` | the book declares no session, no choreography, no `run`, no `repr`, and no `data` |
 | `go: repr payload` | a session payload type has a `repr` |
-| `go: run case` | a `case` calls a `run` |
-| `go: unsupported protocol` | a session jumps to a different session |
-| `go: dual jump` | a jump the planner cannot place on one machine |
+| `go: run case` | a `case` calls a `run` that is not one argument returning `data` |
+| `go: unsupported protocol` | a jump names a session that is not in the book, or a choreography family has no monitor |
+| `go: dual jump` | a dual jump lowered without the book's other sessions |
 | `go: failure arm continues the protocol` | a `may fail` arm is neither `finish` nor `leave` |
 | `go: unsupported payload` | a payload outside the values above |
 | `go: unsupported family` | more than 255 constructors of the key and once steps together |
@@ -181,20 +183,22 @@ The refusal is the whole file. Nothing is written.
 | `go: unsupported choreography (N)` | more than 256 monitor state constants |
 | `go: package name` | `--package` is not a legal package identifier |
 | `go: lambda in <def>` | a run still has a function as a value |
-| `go: stream in <def>` | a run is a stream, or consumes one |
+| `go: stream in <def>` | a `ν` that is not a stream of pairs |
 | `go: machine in <def>` | a run uses `F32`, a tensor, `addt`, or `packI` |
 | `go: erased in <def>` | a run reads an erased binder |
 | `go: opaque in <def>` | a match needs a layout the image did not record |
 | `go: unsupported in <def>` | a run the image does not lower, including a data type named `Atom` when the book also builds an atom |
-| the state machine's reason | a protocol the planner already refuses (`seen` of a talk, an unguarded `rec`, a bound that is not a numeral) |
+| the state machine's reason | a protocol the planner already refuses (`seen` of a talk, a run of several fields, an unguarded `rec`, a bound that is not a numeral) |
 
 A meeting marked `may fail` is emitted when every failure arm is `finish` or `leave`. This backend does not answer `c:mayfail`.
 
 ## Pure functions and data
 
-A `run` is a function. Spec and evidence are omitted. `run internal` is unexported. A book that also has a session puts the runs after the machines, in one file. A book that is only runs is that file alone. A data declaration with no `run` and no `repr` is still `<file> has no session to emit`.
+A `run` is a function. Spec and evidence are omitted. `run internal` is unexported. A book that also has a session puts the runs after the machines, in one file. A book that is only runs is that file alone. A book that declares `data` and no session, no choreography, no family, no `run`, and no `repr` is the sealed types and their constructors. A keyed family with `data` and no `run` is the dispatcher; the data types stay in the session values and are not written as sealed interfaces. A book with none of those, and no `repr`, is `<file> has no session to emit`. A stream is not a data declaration.
 
-`Nat` is `type MuroNat = *big.Int`. The integer is non-negative and arbitrary precision, from `math/big`. A nil pointer or a negative integer is `RunError` with reason `nat`, and the argument is copied before arithmetic, so the function does not write the caller's pointer. A `Nat` nested in a data field, a pair, or an `Opt` is checked at that same boundary. Nil or negative is `RunError` with reason `nat`. `Unit` is `MuroUnit`, an empty struct. `Pair` is `MuroPair[A, B]` with `Fst` and `Snd`. `Opt` is `MuroOpt[T]` with `Ok` and `Val`. The zero `Opt` is none. It is not a pointer, so none is not nil.
+`Nat` is `type MuroNat = *big.Int`. The integer is non-negative and arbitrary precision, from `math/big`. A nil pointer or a negative integer is `RunError` with reason `nat`, and the argument is copied before arithmetic, so the function does not write the caller's pointer. A `Nat` nested in a data field, a pair, an `Opt`, or a stream seed is checked at that same boundary. Nil or negative is `RunError` with reason `nat`. `Unit` is `MuroUnit`, an empty struct. `Pair` is `MuroPair[A, B]` with `Fst` and `Snd`. `Opt` is `MuroOpt[T]` with `Ok` and `Val`. The zero `Opt` is none. It is not a pointer, so none is not nil.
+
+A stream is `MuroStream[T]`. `T` is the element. The value holds the current seed and a step closure. `Uncons` applies the step once and returns `MuroPair[T, MuroStream[T]]` together with an error. The seed is a value, so unfolding does not mutate an earlier stream. A nil step is `RunError` with reason `stream`. `head` and `tail` in the books are this one step. A stream whose step needs a function as a value is `go: lambda in <def>`. A `ν` that is not a stream of pairs is `go: stream in <def>`.
 
 A data declaration is a sealed interface. The marker method is unexported, so a value from another package cannot implement it. Each constructor is a struct. Unnamed fields are `F0`, `F1`, in order. A named field keeps that name, exported. The constructor function returns the interface. A nil interface is `RunError` with reason `tag`. The interface is the same for an enumeration, an unboxed value, and a boxed declaration: a tag beside a bag of fields would admit a value no constructor built. A recursive field is the interface.
 
@@ -265,6 +269,6 @@ The file adds `encoding/json`, `fmt`, `math/big`, `reflect`, `sort`, `strconv`, 
 
 ## Checks
 
-The unit tests read the text and need no `go` binary. The live tests compile the file, and `test/muro_emit_go_repr_test.exs` runs `Decode<T>` and `Encode<T>` on the inputs the Elixir codec of the same book takes and compares the printed outcome, error path and reason included. They replay the same traces the Elixir machines accept and refuse: illegal transitions that do not move, payload sessions, a parameterized constructor, a choreography monitor, a per-key monitor, every family rule above, and a seeded walk of forty steps. The run tests call the emitted functions on the same inputs the interpreter accepts, including `Nat` past the `int64` range, words, strings, and slices. `gofmt -l` must print nothing. `go vet` must accept the package. `go test` runs the traces. When `gcc` or `cc` is on `PATH`, `go test -race` runs them again. When `go version` does not exit 0, or does not finish, the live tests skip with `go is not available`. The race half is skipped on its own when no C compiler is present, and `go test` still runs.
+The unit tests read the text and need no `go` binary. The live tests compile the file, and `test/muro_emit_go_repr_test.exs` runs `Decode<T>` and `Encode<T>` on the inputs the Elixir codec of the same book takes and compares the printed outcome, error path and reason included. They replay the same traces the Elixir machines accept and refuse: illegal transitions that do not move, payload sessions, a parameterized constructor, a choreography monitor, a per-key monitor, every family rule above, and a seeded walk of forty steps. The run tests call the emitted functions on the same inputs the interpreter accepts, including `Nat` past the `int64` range, words, strings, and slices. Stream tests take the first elements of `zeros`, `nats` (including a seed past `int64`), `always`, `bisim`, and `dominance` and compare them with `Muro.IR.Eval`. Session tests replay a jump into another session or its dual, and a `case` on a run, against the Elixir machines. Frame, utf-8, and request runs from the muro-http books are compared with `Muro.IR.Eval` the same way. `gofmt -l` must print nothing, apart from the two subtractions in `test/http_step/request.muro` described above. `go vet` must accept the package. `go test` runs the traces. When `gcc` or `cc` is on `PATH`, `go test -race` runs them again. When `go version` does not exit 0, or does not finish, the live tests skip with `go is not available`. The race half is skipped on its own when no C compiler is present, and `go test` still runs.
 
 Those live tests are not on the CI runners yet. Adding Go there is a follow-up, and it needs a workflow change. A runner without `go` skips the live tests and runs the rest.

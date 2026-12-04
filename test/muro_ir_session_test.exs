@@ -138,6 +138,52 @@ defmodule Muro.IRSessionTest do
       assert lowered.errors == [{:dual_jump, "go: dual jump"}]
       assert lowered.start_error == "go: dual jump"
       assert {:error, "go: dual jump"} = Session.machine(sess, go_opts())
+
+      # The same session under the Go widen path (`jumps: :templates`,
+      # `key: :node`) is a checked machine, like the Rust lowering.
+      opts =
+        Keyword.merge(go_opts(),
+          jumps: :templates,
+          key: :node,
+          templates: %{"ping" => {[], ping}},
+          duals: %{"ping" => {[], dual}}
+        )
+
+      assert {:ok, widened} = Session.machine(sess, opts)
+      assert Check.check_machine(widened) == :ok
+
+      assert [
+               %{kind: :send, dest: {:at, 1, [{[], []}]}},
+               %{kind: :send, dest: {:done, []}}
+             ] = widened.states
+    end
+
+    test "Go templates follow a jump to another session" do
+      ping = {:recv, "r", :nat, {:end, "e"}}
+
+      sess = %{
+        name: "from",
+        params: [],
+        proto: {:send, "a", :nat, {:sjump, "ping", []}}
+      }
+
+      assert {:error, "go: unsupported protocol"} = Session.machine(sess, go_opts())
+
+      opts =
+        Keyword.merge(go_opts(),
+          jumps: :templates,
+          key: :node,
+          templates: %{"ping" => {[], ping}},
+          duals: %{}
+        )
+
+      assert {:ok, m} = Session.machine(sess, opts)
+      assert Check.check_machine(m) == :ok
+
+      assert [
+               %{kind: :send, dest: {:at, 1, [{[], []}]}},
+               %{kind: :recv, dest: {:done, []}}
+             ] = m.states
     end
 
     test "a payload hook runs before the state is allocated and can refuse" do
@@ -183,6 +229,35 @@ defmodule Muro.IRSessionTest do
       assert {:ok, m} = Session.machine(named, prefix: "rust")
       assert {:case, "n", [{"zero", {:done, []}}, {"suc", {:at, 0, []}}], []} = m.entry
       assert m.start == :stuck
+    end
+
+    test "Go :run keeps a single-argument run case and still refuses several fields" do
+      sess = %{
+        name: "gate",
+        params: [],
+        proto:
+          {:drecv, "r", "m", :nat,
+           {:case, {:run, "late", "m"}, [{"true", {:end, "e"}}, {"false", {:end, "e"}}]}}
+      }
+
+      assert {:error, "go: run case"} = Session.machine(sess, go_opts())
+
+      assert {:ok, m} = Session.machine(sess, Keyword.merge(go_opts(), scrut: :run))
+      assert Check.check_machine(m) == :ok
+      assert [%{kind: :drecv, dest: dest}] = m.states
+
+      assert {:case, {:run, "late", "m"}, [{"true", {:done, []}}, {"false", {:done, []}}], []} =
+               dest
+
+      many = %{
+        name: "gate",
+        params: [],
+        proto:
+          {:drecv, "r", "m", :nat, {:case, {:run, "late", "m", ["x"]}, [{"true", {:end, "e"}}]}}
+      }
+
+      assert {:error, "go: run case"} =
+               Session.machine(many, Keyword.merge(go_opts(), scrut: :run))
     end
 
     test "step keys share a state between two nodes with one label" do
@@ -594,7 +669,10 @@ defmodule Muro.IRSessionTest do
 
       assert {:ok, m} = Session.machine(%{name: "s", params: ["n"], proto: proto}, go_opts())
       assert [%{dest: {:at, 0, [{["n"], [{:var, "n"}]}]}}] = m.states
-      assert [%{dest: {:at, 0, [[{:var, "n"}]]}, match: {_, _}, fail: nil}] = image.states
+
+      assert [%{dest: {:at, 0, [{["n"], [{:var, "n"}]}]}, match: {_, _}, fail: nil}] =
+               image.states
+
       assert image.start == {:state, 0}
 
       book = parse!(@backend_book)
@@ -694,11 +772,13 @@ defmodule Muro.IRSessionTest do
   defp go_start(:stuck), do: :stuck
 
   defp go_dest(nil), do: nil
-  defp go_dest({:at, id, jumps}), do: {:at, id, Enum.map(jumps, &elem(&1, 1))}
-  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, Enum.map(jumps, &elem(&1, 1))}
+  defp go_dest({:at, id, jumps}), do: {:at, id, go_jump_image(jumps)}
+  defp go_dest({tag, jumps}) when tag in [:done, :stuck], do: {tag, go_jump_image(jumps)}
 
   defp go_dest({:case, scrut, arms, jumps}),
-    do:
-      {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end),
-       Enum.map(jumps, &elem(&1, 1))}
+    do: {:case, scrut, Enum.map(arms, fn {tag, d} -> {tag, go_dest(d)} end), go_jump_image(jumps)}
+
+  defp go_jump_image(jumps) do
+    Enum.map(jumps, fn {params, args} -> {Enum.map(params, &to_string/1), args} end)
+  end
 end
