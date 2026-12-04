@@ -18,6 +18,54 @@ in UpperCamel. A session, choreography, keyed family, stream, or
 polymorphic run (`lean: opaque in f`) is refused. `Muro.emit_lean/2` is
 the library call.
 
+## 0.25.5
+
+The Rust emitter reads a `Slice` or a `String` through a borrowed view
+when the use is a length, an index, an equality, or a narrowing under
+one of those. A binder is read in place and a byte or string literal
+is compared as `b"..."` or `"..."`, so those reads no longer take a
+share of a buffer or allocate a `muro__slice` for the literal.
+`muro__slice_eq` and `muro__slice_get` take `&[u8]`; `muro__str_eq`
+and `muro__str_len` take `&str`. `muro__bytes_sub`,
+`muro__bytes_until`, and `muro__bytes_after` narrow a borrowed view.
+
+A `sliceFold` step borrows its `Slice` captures and the rest of the
+input, so the loop no longer clones them on every octet. The
+accumulator stays by value. A step a stream also names keeps
+by-value parameters.
+
+A run that only reads a `Slice` or `String` parameter keeps its
+by-value signature and lends the parameter to a private `muro__ref_`
+function that takes it by reference. Calls within the book call that
+function. A call from a host that takes the value by value is
+unchanged.
+
+### Tests
+
+- `test/muro_emit_rust_borrow_test.exs`: borrowed reads, literal
+  comparisons, fold steps, and lending keep the same results; a
+  shared buffer is not held after a read; those loops allocate
+  nothing; the emitted text has no per-byte `.clone()` or
+  `muro__slice_static` of a comparison literal; `rustc -D warnings
+  -F unsafe_code` builds the book; a second emit is identical.
+- The existing Rust emit tests.
+- The borrow tests also cover a `match` arm that returns a parameter,
+  mutually recursive runs that only read a `Slice`, a nested
+  `sliceFold`, a step a stream also names, and a parameter that
+  escapes through a pair.
+- `manual/emit.md` describes the borrowed views, the `muro__ref_`
+  helpers, and the 0.25.4 / 0.25.5 shared-runtime break.
+- `test/fixtures/native-main/{bytes,fnv_slice}/*.rs`: the Rust image
+  of those examples.
+- `test/fixtures/emit-examples.digest`: the Rust image of the
+  examples, and the Go image header carrying 0.25.5.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.5"}`.
+- Version 0.25.5.
+
+
 ## 0.25.4
 
 `--backend go` writes the book's `repr` codecs. Each `repr` is a
