@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.8
+
+`muro emit --backend lean` writes a session as a finite state machine, a choreography as a monitor, and a family of a choreography as one copy of that monitor per key. A keyed family is a dispatcher: `arrive`, `resolve`, `withdraw`, `waiting_on`, `skip`, `drop_key`, `revert`, and `close_keys` return `Except`, with the same decisions as the family step. A small finite machine has a `decide` theorem for its transitions and for its accepting state. A larger finite machine has one `rfl` example per accepted step. A keyed family has no `decide` theorem over keys. A temporal declaration in that file is a comment. A stream is still refused. The file still needs Lean 4 core only, and a closed evidence equation is still a theorem the kernel checks by `rfl`.
+
+### Tests
+
+- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.8.
+
 ## 0.25.4
 
 `muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that

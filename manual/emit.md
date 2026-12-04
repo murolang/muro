@@ -2,7 +2,7 @@
 title: Emit
 slug: emit
 order: 13
-summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Lean writes the data types and run functions as one Lean 4 file, and each closed evidence equation as a theorem the kernel checks. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Lean writes the data types, the run functions, the session machines, the choreography monitors, and the keyed families as one Lean 4 file, and each closed evidence equation as a theorem the kernel checks. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
 ---
 
 # Emit
@@ -18,7 +18,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `asm` | `<name>.s`, Cortex-M0, `Nat` runs | the `Nat` fragment; `c:mayfail` |
 | `js` | `<name>.mjs`, `<name>.d.ts`, `<name>.d.mts` | a cross is `create(host)`; `c:mayfail` |
 | `go` | `<stem>.go` | machines, monitors, dispatchers, and run functions; `may fail` only when every failure arm is `finish` or `leave` |
-| `lean` | `<stem>.lean` | Lean 4 core only; data, total runs, and evidence theorems checked by `rfl`; `--namespace` sets the namespace; sessions and streams are refused |
+| `lean` | `<stem>.lean` | Lean 4 core only; data, total runs, session machines, choreography monitors, keyed families, and evidence theorems; `--namespace` sets the namespace; a stream is refused |
 | `mbi` | `<stem>.mbi` | exactly one graded run; sessions are omitted; writing the file is not acceptance |
 | `exunit`, `pytest`, `rust-test`, `csharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
 | `family-json` | hold graph as JSON | a written `doc` is kept |
@@ -292,7 +292,7 @@ That writes `examples/meet_otp.ex`. The module is `MeetOtp`. `meet wire : pong w
 
 ## Lean
 
-`--backend lean` writes `<stem>.lean` next to the file and prints that path. `--namespace NAME` sets the Lean namespace that holds every definition. `NAME` is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, the namespace is the book stem in UpperCamel: `tree.muro` is `Tree`. The file needs Lean 4 core only: data types as `inductive`s, runs as total `def`s, and each closed evidence equation as a `theorem … := rfl` that Lean's kernel checks. The match of an empty type, which the book's proof makes unreachable, is `panic!`, and that needs an `Inhabited` result type. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
+`--backend lean` writes `<stem>.lean` next to the file and prints that path. `--namespace NAME` sets the Lean namespace that holds every definition. `NAME` is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, the namespace is the book stem in UpperCamel: `tree.muro` is `Tree`. The file needs Lean 4 core only: data types as `inductive`s, runs as total `def`s, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl` that Lean's kernel checks. A step returns `Except`. A small finite machine has a `decide` theorem. The match of an empty type, which the book's proof makes unreachable, is `panic!`, and that needs an `Inhabited` result type. A stream is refused. The page is [Lean](lean.md).
 
 ## Family JSON
 
