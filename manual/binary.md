@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.26.1-macos-aarch64
-muro-0.26.1-macos-x86_64
-muro-0.26.1-linux-x86_64
-muro-0.26.1-linux-aarch64
+muro-0.26.2-macos-aarch64
+muro-0.26.2-macos-x86_64
+muro-0.26.2-linux-x86_64
+muro-0.26.2-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.26.1
+mise use -g github:murolang/muro@0.26.2
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.26.1
+mise use -g github:murolang/muro@0.26.2
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.26.0 -> 0.26.1
-Update: mise use -g github:murolang/muro@0.26.1 (or download from https://github.com/murolang/muro/releases/tag/v0.26.1)
+A new version of muro is available: 0.26.1 -> 0.26.2
+Update: mise use -g github:murolang/muro@0.26.2 (or download from https://github.com/murolang/muro/releases/tag/v0.26.2)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.26.1`, not `v0.26.1-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.26.2`, not `v0.26.2-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -107,7 +107,7 @@ The executable never compiles a host application and never starts one. That hold
 
 `muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual. A `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
 
-`muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, and each closed evidence equation as a `theorem … := rfl`. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
+`muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl`. A step returns `Except`. A stream is refused. The page is [Lean](lean.md).
 
 ## muro.toml
 
@@ -120,7 +120,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.26.1"
+muro = "0.26.2"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 

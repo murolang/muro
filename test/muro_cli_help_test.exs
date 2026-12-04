@@ -525,8 +525,7 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, argv) do
-    # --backend lean refuses a session, so the documented lean example
-    # uses a book that is only a run.
+    # The documented lean example is a book that is only a run.
     text = if lean_backend?(argv), do: "def one : run Nat := 0\n", else: @book
 
     for path <- argv, String.ends_with?(path, ".muro") do
