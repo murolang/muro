@@ -31,6 +31,12 @@ unchanged.
   `muro__slice_static` of a comparison literal; `rustc -D warnings
   -F unsafe_code` builds the book; a second emit is identical.
 - The existing Rust emit tests.
+- The borrow tests also cover a `match` arm that returns a parameter,
+  mutually recursive runs that only read a `Slice`, a nested
+  `sliceFold`, a step a stream also names, and a parameter that
+  escapes through a pair.
+- `manual/emit.md` describes the borrowed views, the `muro__ref_`
+  helpers, and the 0.25.3 / 0.25.4 shared-runtime break.
 - `test/fixtures/native-main/{bytes,fnv_slice}/*.rs`: the Rust image
   of those examples.
 - `test/fixtures/emit-examples.digest`: the Rust image of the

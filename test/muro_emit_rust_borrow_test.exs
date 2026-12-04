@@ -269,6 +269,11 @@ defmodule Muro.EmitRustBorrowTest do
 
     assert source =~ "match ((muro__ref_isGet(s)))"
     assert source =~ "muro__ref_isGet(&(muro__slice_until(s, 32u8)))"
+    assert source =~ "pub fn sIs(a: muro__str) -> bool {\n    muro__ref_sIs(&a)\n}"
+    assert source =~ "fn muro__ref_sIs(a: &muro__str) -> bool {"
+    assert source =~ "pub fn sLen(a: muro__str) -> muro__Nat {\n    muro__ref_sLen(&a)\n}"
+    assert source =~ "fn muro__ref_sLen(a: &muro__str) -> muro__Nat {"
+
     # A run that keeps a view of its parameter takes it by value and moves it.
     assert source =~
              "pub fn keep(s: muro__slice) -> muro__slice {\n    muro__slice_sub(s, 1u64, 2u64)\n}"
@@ -324,6 +329,196 @@ defmodule Muro.EmitRustBorrowTest do
     refute out =~ "warning:"
 
     File.write!(Path.join(dir, "main.rs"), @host)
+
+    {out, status} =
+      System.cmd(@rustc, ~w(--edition 2021 -D warnings main.rs -o main),
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {ran, code} = System.cmd(Path.join(dir, "main"), [], stderr_to_stdout: true)
+    assert code == 0, ran
+    assert ran == "OK\n"
+  end
+
+  @edge ~S"""
+  import "std:maybe.muro"
+
+  ν Stream (A : Type) : Type where
+    uncons : Stream A → A × Stream A
+
+  def pick : run Π (+ s : Slice) → Π (b : WBool) → Slice :=
+    λ (+ s : Slice) → λ (b : WBool) →
+      match b motive (λ _ → Slice)
+        | wtrue => s
+        | wfalse => b""
+
+  def pickStr : run Π (+ a : String) → Π (b : WBool) → String :=
+    λ (+ a : String) → λ (b : WBool) →
+      match b motive (λ _ → String)
+        | wtrue => a
+        | wfalse => ""
+
+  def ping : run Π (n : Nat) → Π (+ s : Slice) → WBool :=
+    λ (n : Nat) → λ (+ s : Slice) →
+      match n motive (λ _ → WBool)
+        | 0 => sliceEq s b""
+        | suc n' => pong n' s
+
+  def pong : run Π (n : Nat) → Π (+ s : Slice) → WBool :=
+    λ (n : Nat) → λ (+ s : Slice) →
+      match n motive (λ _ → WBool)
+        | 0 => sliceEq s b"x"
+        | suc n' => ping n' s
+
+  def nestSum : run Π (+ s : Slice) → U64 :=
+    λ (+ s : Slice) →
+      sliceFold U64 (toU64 0)
+        (λ (b : U8) → λ (rest : Slice) → λ (n : U64) →
+          addi n (addi (asU64 b)
+            (sliceFold U64 (toU64 0)
+              (λ (c : U8) → λ (r2 : Slice) → λ (m : U64) → addi m (asU64 c))
+              rest)))
+        s
+
+  def leftovers : run Π (+ s : Slice) → Stream Slice :=
+    λ (+ s : Slice) →
+      unfold s (λ (+ cur : Slice) → (cur, slice cur (toU64 1) (sliceLen cur)))
+
+  def asPair : run Π (+ s : Slice) → Slice × U64 :=
+    λ (+ s : Slice) → (s, sliceLen s)
+
+  def asStrPair : run Π (+ a : String) → String × Nat :=
+    λ (+ a : String) → (a, strLen a)
+  """
+
+  @edge_host ~S"""
+  #[path = "edge.rs"]
+  mod edge;
+
+  use edge::*;
+
+  fn of(b: &[u8]) -> muro__slice {
+      muro__slice_of(b)
+  }
+
+  fn main() {
+      let hi = of(b"hi");
+      assert_eq!(pick(hi.clone(), true).as_bytes(), b"hi");
+      assert!(pick(hi.clone(), false).is_empty());
+      assert_eq!(pickStr(muro__str_of("é"), true).as_str(), "é");
+      assert_eq!(pickStr(muro__str_of("é"), false).as_str(), "");
+
+      assert!(ping(muro__from_u64(0), muro__slice_static(b"")));
+      assert!(!ping(muro__from_u64(0), of(b"x")));
+      assert!(pong(muro__from_u64(0), of(b"x")));
+      assert!(!pong(muro__from_u64(0), muro__slice_static(b"")));
+      assert!(ping(muro__from_u64(1), of(b"x")));
+      assert!(pong(muro__from_u64(1), muro__slice_static(b"")));
+      assert!(!ping(muro__from_u64(2), of(b"x")));
+
+      assert_eq!(nestSum(of(&[1, 2, 3])), 14);
+      assert_eq!(nestSum(muro__slice_static(b"")), 0);
+      assert_eq!(nestSum(of(&[7])), 7);
+
+      let _ = leftovers(hi.clone());
+      let _ = asPair(hi);
+      let _ = asStrPair(muro__str_of("é"));
+      println!("OK");
+  }
+  """
+
+  defp emit_edge do
+    dir =
+      Path.join(System.tmp_dir!(), "muro_rust_borrow_edge_#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "edge.muro")
+    File.write!(path, @edge)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    {dir, File.read!(rs)}
+  end
+
+  test "a match arm that returns a parameter keeps it by value" do
+    {_dir, source} = emit_edge()
+
+    assert source =~
+             "pub fn pick(s: muro__slice, b: bool) -> muro__slice {\n    match ((b)) {\n        true => s,"
+
+    assert source =~
+             "pub fn pickStr(a: muro__str, b: bool) -> muro__str {\n    match ((b)) {\n        true => a,"
+
+    refute source =~ "muro__ref_pick"
+    refute source =~ "muro__ref_pickStr"
+  end
+
+  test "mutual recursion that only reads a Slice parameter lends it on both sides" do
+    {_dir, source} = emit_edge()
+
+    assert source =~
+             "pub fn ping(n: muro__Nat, s: muro__slice) -> bool {\n    muro__ref_ping(n, &s)\n}"
+
+    assert source =~ "fn muro__ref_ping(n: muro__Nat, s: &muro__slice) -> bool {"
+
+    assert source =~
+             "pub fn pong(n: muro__Nat, s: muro__slice) -> bool {\n    muro__ref_pong(n, &s)\n}"
+
+    assert source =~ "fn muro__ref_pong(n: muro__Nat, s: &muro__slice) -> bool {"
+    assert source =~ "muro__ref_pong(nzq, s)"
+    assert source =~ "muro__ref_ping(nzq, s)"
+  end
+
+  test "a nested sliceFold borrows the rest at every level" do
+    {_dir, source} = emit_edge()
+    assert source =~ "fn muro__step_0(b: u8, rest: &muro__slice, n: u64) -> u64"
+    assert source =~ "fn muro__step_1(c: u8, r2: &muro__slice, m: u64) -> u64"
+    assert source =~ "muro__s = muro__step_0(muro__s_2, &muro__s_1, muro__s);"
+    assert source =~ "muro__s = muro__step_1(muro__s_2, &muro__s_1, muro__s);"
+  end
+
+  test "a step named by a sliceFold and a stream stays by value" do
+    fold = %{name: "f", body: {:bfold, "step0", [], {:nat, 0}, {:var, "s"}}}
+    stream = %{name: "g", body: {:stream, {:var, "s"}, [], "step0"}}
+    assert MapSet.equal?(Muro.Emit.Rust.fold_only_steps([fold]), MapSet.new(["step0"]))
+    assert MapSet.equal?(Muro.Emit.Rust.fold_only_steps([fold, stream]), MapSet.new())
+
+    {_dir, source} = emit_edge()
+    # The book's own stream step, named only by unfold, stays by value.
+    assert source =~ "fn muro__step_2(cur: muro__slice) -> muro__Pair"
+    refute source =~ "fn muro__step_2(cur: &muro__slice)"
+  end
+
+  test "a parameter that escapes through a constructor or a pair stays by value" do
+    {_dir, source} = emit_edge()
+
+    assert source =~
+             "pub fn asPair(s: muro__slice) -> muro__Pair {\n    muro__pair(s.clone(), (s.as_bytes().len() as u64))\n}"
+
+    assert source =~
+             "pub fn asStrPair(a: muro__str) -> muro__Pair {\n    muro__pair(a.clone(), muro__str_len(a.as_str()))\n}"
+
+    refute source =~ "muro__ref_asPair"
+    refute source =~ "muro__ref_asStrPair"
+  end
+
+  @tag skip: @rustc_skip
+  test "rustc builds the edge cases, and the reads agree" do
+    {dir, _source} = emit_edge()
+
+    {out, status} =
+      System.cmd(
+        @rustc,
+        ~w(--edition 2021 --crate-type lib -D warnings -F unsafe_code edge.rs),
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    refute out =~ "warning:"
+
+    File.write!(Path.join(dir, "main.rs"), @edge_host)
 
     {out, status} =
       System.cmd(@rustc, ~w(--edition 2021 -D warnings main.rs -o main),

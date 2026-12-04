@@ -445,7 +445,8 @@ defmodule Muro.Emit.Rust do
 
   # The generated steps that only a `bfold` names. A step a stream also
   # names keeps by-value parameters.
-  defp fold_only_steps(funs) do
+  @doc false
+  def fold_only_steps(funs) do
     {fold, other} =
       Enum.reduce(funs, {MapSet.new(), MapSet.new()}, fn fun, acc -> step_refs(fun.body, acc) end)
 
