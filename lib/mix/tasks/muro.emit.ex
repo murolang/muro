@@ -115,8 +115,9 @@ defmodule Mix.Tasks.Muro.Emit do
   The proof stops at the image.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
-  path. The text is Thumb for Cortex-M0, for a closed `Nat` run.
-  The assembler translates it. The proof stops at the run image.
+  path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
+  zero-heap protocol run. The assembler translates it. The proof stops
+  at the run image.
 
   `--backend otp` writes `<stem>_otp.ex` next to the file and prints
   that path. Each conforming process is a GenServer, and so is each

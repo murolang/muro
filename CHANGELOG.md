@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.25.5
+
+`--backend asm` emits a zero-heap protocol fragment beside the existing
+Nat fragment. A book whose live layouts are words (`U8`, `U32`, `U64`,
+`WBool`), all-nullary data, `Opt` of a one-word payload, byte slices,
+and single-constructor `unboxed data` of those is GNU Thumb for
+Cortex-M0, with no arena, no libc, and no semihosting. `U64` is a
+true 64-bit AAPCS value (two registers or two stack slots). A slice
+is `(p, n)` and is returned in `r0`/`r1`. `sliceFold` is a counted
+loop over the host buffer. An unboxed product larger than four bytes
+is returned through a hidden AAPCS result pointer, and arguments past
+`r0`–`r3` go on the stack. A book that stays in the Nat fragment is
+unchanged: the boxed Peano arena, `muro_suc`, and the existing QEMU
+tests remain. A mixed protocol-and-Nat run, `bytesCat`, a string, a
+stream, an unapplied lambda, and a tensor stay refused (`asm:scope`,
+`c:string`, `c:lambda`, `c:machine`, `c:mayfail`).
+
+The first acceptance books are the WebSocket UTF-8 DFA and frame
+header parser from murolang/muro-http (`utf8Step`, `utf8Feed`,
+`utf8Check`, `utf8Split`, `parseHead`, `kindOf`). High-throughput
+server use stays on `--backend c` and `--backend rust`.
+
+### Tests
+
+- `test/muro_emit_asm_test.exs`: the existing Nat cases still pass;
+  new cases emit the vendored muro-http books and a words-and-structs
+  fixture, assemble with `arm-none-eabi-as -mcpu=cortex-m0 -mthumb`
+  without assembler warnings, link with the no-libc script, and run
+  under `qemu-system-arm -M microbit` against `Muro.IR.Eval`, including
+  7-bit, 16-bit, and 64-bit frame lengths, a length above 2^32, and a
+  frame past 1020 bytes. The protocol image has no arena and no
+  undefined symbols.
+- `test/fixtures/emit-examples.digest`: the examples that now sit in
+  the protocol fragment, and the Go image header carrying 0.25.5.
+- `test/fixtures/native-main/fnv_slice/fnv_slice.s`: the protocol
+  image of that example, now in the native-identity goldens.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.5"}`.
+- Version 0.25.5.
+
+
 ## 0.25.4
 
 `--backend go` writes the book's `repr` codecs. Each `repr` is a
