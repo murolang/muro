@@ -2,7 +2,7 @@
 title: Emit
 slug: emit
 order: 13
-summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions, including a stream. A book of data alone is the sealed types. A jump into another session, or into a dual, and a case on a run, are emitted. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run. OTP writes a conforming process. A session endpoint is a state machine. Go writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions, including a stream. A book of data alone is the sealed types. A jump into another session, or into a dual, and a case on a run, are emitted. Lean writes the data types and run functions as one Lean 4 file, and each closed evidence equation as a theorem the kernel checks. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
 ---
 
 # Emit
@@ -18,13 +18,14 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `asm` | `<name>.s`, Cortex-M0, `Nat` runs | the `Nat` fragment; `c:mayfail` |
 | `js` | `<name>.mjs`, `<name>.d.ts`, `<name>.d.mts` | a cross is `create(host)`; `c:mayfail` |
 | `go` | `<stem>.go` | machines, monitors, dispatchers, run functions including a stream, and a book of data alone; a jump into another session or a dual, and a case on a run; `may fail` only when every failure arm is `finish` or `leave` |
+| `lean` | `<stem>.lean` | Lean 4 core only; data, total runs, and evidence theorems checked by `rfl`; `--namespace` sets the namespace; sessions and streams are refused |
 | `mbi` | `<stem>.mbi` | exactly one graded run; sessions are omitted; writing the file is not acceptance |
 | `exunit`, `pytest`, `rust-test`, `csharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
 | `family-json` | hold graph as JSON | a written `doc` is kept |
 | `mermaid` | one flowchart per keyed family; one sequence diagram per choreography family | a written `doc` is the node label |
 | `--node NAME` | one call per cross, on that node | not a file of its own |
 
-Which of these is proved, and which is tested, is the Trusted Computing Base table in [How we know the checker is right](proofs.md). `c`, `rust`, `zig`, `asm`, `js`, and `go` read `Muro.IR`. The others walk the source AST.
+Which of these is proved, and which is tested, is the Trusted Computing Base table in [How we know the checker is right](proofs.md). `c`, `rust`, `zig`, `asm`, `js`, `go`, and `lean` read `Muro.IR`. The others walk the source AST.
 
 In brief: emit keeps `run`. `run internal` is `defp`. Spec and evidence are omitted. A `temporal` declaration is evidence about one meeting, so the Zig backend omits it with the others. A family is spec. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, `--node`, the ExUnit backend, the pytest backend, and the Rust test backend omit it. `--backend fsm` emits one dispatcher for a family that checks, beside the session machines, one monitor for each choreography that checks, and one per-key dispatcher for each family of a choreography that checks. `--backend go` writes that same image as one Go file, and also the book's run functions and data declarations, including a stream. A book of data alone is the sealed types. A jump into another session, or into a dual, is emitted when a jump to the same session is refused, and a `case` on a run of one argument is emitted. Erased Π-arguments are dropped from the generated arity. A non-run fragment that somehow remains becomes `raise "erased term"`. `--backend c` writes C for closed `Nat`, data, and `run` streams, and each session as a pure step the host drives. An exported run of `Nat` arguments and a `Nat` result is also a NIF. `--backend rust` writes the same closed run as Rust, each session as a typed step the host drives, and each role of a choreography as a typed machine. `--backend zig` writes that same closed run as Zig. `--backend js` writes that run as an ES module and a declaration file, a lambda is a closure, and a cross is `create(host)`. `--backend asm` writes a Cortex-M0 `Nat` run. `--backend otp` writes a GenServer for each process that conforms to a session. `--backend mbi` writes a `.mbi` image of exactly one exported run for muro-beam; writing the file is not acceptance. `--backend fsm` writes each session endpoint as a state machine, including each `seen` of a choreography, one monitor per choreography, that monitor per key for a family of a choreography, and leaves the transport with the host. `--node` writes one call for each cross, on the node the flag names.
 
@@ -66,6 +67,8 @@ mix muro.emit path.muro --backend zig
 mix muro.emit path.muro --backend js
 mix muro.emit path.muro --backend go
 mix muro.emit path.muro --backend go --package host
+mix muro.emit path.muro --backend lean
+mix muro.emit path.muro --backend lean --namespace My.Book
 mix muro.emit path.muro --backend asm
 mix muro.emit path.muro --backend otp
 mix muro.emit path.muro --backend fsm
@@ -286,6 +289,10 @@ That writes `examples/meet_otp.ex`. The module is `MeetOtp`. `meet wire : pong w
 ## Go
 
 `--backend go` writes `<stem>.go` next to the file and prints that path. `--package NAME` sets the package clause. `NAME` matches `^[a-z][a-z0-9_]*$` and is not a Go keyword or a predeclared identifier. Anything else is `go: package name`. Other backends refuse the flag. Absent, the package is the book stem, lowercased, with a character outside `[a-z0-9_]` replaced by `_`. A keyword or a predeclared name gains `_k`. The file is the session machines, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` prints, and the book's run functions and data declarations. A book with no session, no choreography, no run, no `repr`, and no data declaration is refused with `<file> has no session to emit`. A refused step is an error value. A run returns the value and an error. The file does not panic, and one session, monitor, or dispatcher is not safe for concurrent use. The page is [Go](go.md). `mix muro.gen` writes the file when an entry sets `kind: :go`. The target ends with `.go` and names no module. A keyed family with a `for every key` step, or a once step with no hold, is a dispatcher like any other; its methods are in Go.
+
+## Lean
+
+`--backend lean` writes `<stem>.lean` next to the file and prints that path. `--namespace NAME` sets the Lean namespace that holds every definition. `NAME` is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, the namespace is the book stem in UpperCamel: `tree.muro` is `Tree`. The file needs Lean 4 core only: data types as `inductive`s, runs as total `def`s, and each closed evidence equation as a `theorem … := rfl` that Lean's kernel checks. The match of an empty type, which the book's proof makes unreachable, is `panic!`, and that needs an `Inhabited` result type. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
 
 ## Family JSON
 

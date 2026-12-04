@@ -75,7 +75,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 
 ```
 muro check path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|lean|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -106,6 +106,8 @@ The executable never compiles a host application and never starts one. That hold
 ## Go
 
 `muro emit path.muro --backend go` writes `<stem>.go` next to the book and prints that path. `--package NAME` sets the package clause. Absent, the package is the book stem. The file is the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual. A `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. A `repr` is written as `Decode<T>` and `Encode<T>` in that file. `muro gen` with `kind: :go` writes that same file. The entry omits `module`. The target ends with `.go`. The page is [Go](go.md).
+
+`muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, and each closed evidence equation as a `theorem … := rfl`. A session, choreography, keyed family, or stream is refused. The page is [Lean](lean.md).
 
 ## muro.toml
 

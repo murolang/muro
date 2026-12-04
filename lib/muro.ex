@@ -281,6 +281,27 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.lean` next to `path`: one Lean 4 file that needs Lean 4
+  core only. `data` types are `inductive`s, runs are total `def`s, and a
+  closed `evidence` equation is a `theorem … := rfl` the Lean kernel
+  checks. `opts` may set `namespace:`; absent, it is the file stem in
+  UpperCamel. A session, choreography, or keyed family is refused.
+  """
+  def emit_lean(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with :ok <- Emit.Lean.check_namespace(Keyword.get(opts, :namespace)),
+         {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <-
+           Emit.Lean.render(book, path, Keyword.take(opts, [:namespace, :fuel])) do
+      file = Path.join(dir, stem <> ".lean")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.zig` next to `path` for its run definitions.
   `zig` translates that file. The proof stops at the run image.
   """

@@ -31,6 +31,32 @@ runs only after the previous one refuses.
 
 - Version 0.25.8.
 
+## 0.25.6
+
+`muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that
+needs Lean 4 core only, with no Mathlib. A `data` type is an
+`inductive` (its `Type` parameters stay, a value index and an erased
+field are dropped), deriving `Repr`, `BEq`, `DecidableEq`, and
+`Inhabited` where Lean can. A run is a total `def` from the closure
+image of `Muro.IR`; types and runs that refer to each other are one
+`mutual` block. Words are `UInt8`, `UInt32`, `UInt64`, and `Int64` with
+`Muro.Word`'s wrapping, checked, shift, and division rules; `Bytes` and
+`Slice` are `ByteArray`. Each closed `evidence` equation the test
+backends collect is a `theorem … := rfl`, which the Lean kernel checks
+when the file is elaborated. The file has no `sorry`, `partial`, or
+`unsafe`. `--namespace NAME` sets the namespace; absent, it is the stem
+in UpperCamel. A session, choreography, keyed family, stream, or
+polymorphic run (`lean: opaque in f`) is refused. A refusal of a
+choreography, a keyed family, or a temporal declaration names that
+kind. A run whose name is a constructor, a Lean core name, or a
+runtime helper is claimed (`leaf_2`, `Repr_2`, `muroBLen_2`).
+`Muro.emit_lean/2` is the library call.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.6"}`.
+- Version 0.25.6.
+
 ## 0.25.5
 
 The Rust emitter reads a `Slice` or a `String` through a borrowed view
@@ -77,6 +103,7 @@ unchanged.
 
 - `muro_visor` depends on `{:muro, "~> 0.25.5"}`.
 - Version 0.25.5.
+
 
 ## 0.25.4
 
