@@ -1,0 +1,1191 @@
+defmodule Muro.Emit.Go.Repr do
+  @moduledoc """
+  Go decode and encode for the `repr` declarations of a book.
+
+  The plan is `Muro.Repr.plans/2`, the same analysis the Elixir and
+  JavaScript codecs render. The value side is the Go image of
+  `Muro.Emit.Go.Pure`: a sealed interface per data type and `*big.Int`
+  for `Nat`. The wire side is a Go value: `nil`, `bool`, any Go integer,
+  `*big.Int`, or an integral `json.Number` for an integer, `string`,
+  `ReprAtom` for an atom, `ReprTuple` for a tuple, a slice for a list,
+  and a map for a map. Decode returns the value, the table, and an
+  error. Encode returns the wire value and an error. Neither panics.
+
+  Every `Decode<T>` and `Encode<T>` takes a `*ReprTable`. A nil table is
+  the empty table. A table is never changed: decode returns a new table
+  when it interns a name, and the fallback of `S else v` drops the names
+  the failed `S` interned, as the Elixir codec does.
+  """
+
+  alias Muro.Emit
+  alias Muro.Emit.Go
+  alias Muro.Emit.Go.Pure
+  alias Muro.Emit.Go.Session
+  alias Muro.Emit.Name
+  alias Muro.Repr
+
+  @runtime_path Path.join(__DIR__, "go_repr_runtime.go")
+  @external_resource @runtime_path
+
+  @runtime (
+             text = File.read!(@runtime_path)
+             [_, body] = String.split(text, "\n)\n", parts: 2)
+             String.trim_leading(body, "\n")
+           )
+
+  @pkgs ~w(encoding/json errors fmt math/big reflect sort strconv strings unicode/utf8)
+
+  @doc false
+  def runtime_idents do
+    @runtime
+    |> String.split("\n")
+    |> Enum.flat_map(fn line ->
+      case Regex.run(~r/^(?:func|type|var|const) ([A-Za-z_][A-Za-z0-9_]*)/, line) do
+        [_, name] -> [name]
+        _ -> []
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  @doc false
+  def packages, do: @pkgs
+
+  @doc """
+  The repr plans of `book`, or `:none`. `{:error, msg}` when a repr does
+  not check.
+  """
+  def plans(book) when is_list(book) do
+    if Enum.any?(book, &(Map.get(&1, :kind) == :repr)) do
+      case Repr.plans(book, Emit.elixir_names(book)) do
+        {:ok, []} -> :none
+        {:ok, plans} -> {:ok, plans}
+        {:error, msg} -> {:error, msg}
+      end
+    else
+      :none
+    end
+  end
+
+  @doc """
+  Claim every package-level name the codecs define, after the names the
+  runs and data already hold. Returns the claim map and `used`.
+  """
+  def claim(plans, data, used) do
+    {rename, used} =
+      Enum.reduce(runtime_idents(), {%{}, used}, fn name, {map, used} ->
+        {go, used} = Name.claim(name, used)
+        {Map.put(map, name, go), used}
+      end)
+
+    {funs, used} =
+      Enum.reduce(plans, {%{}, used}, fn {d, codec}, {map, used} ->
+        base = Go.camel(d.name)
+        {pub_dec, used} = Name.claim("Decode" <> base, used)
+        {pub_enc, used} = Name.claim("Encode" <> base, used)
+        {dec, used} = Name.claim("muroReprDec" <> base, used)
+        {enc, used} = Name.claim("muroReprEnc" <> base, used)
+        lay = if Map.has_key?(data, d.name), do: {:data, d.name, []}, else: :nat
+
+        row = %{
+          name: d.name,
+          codec: codec,
+          lay: lay,
+          pub_dec: pub_dec,
+          pub_enc: pub_enc,
+          dec: dec,
+          enc: enc
+        }
+
+        {Map.put(map, Repr.snake_ident(d.name), row), used}
+      end)
+
+    bin_types =
+      plans
+      |> Enum.flat_map(fn {d, codec} -> bins(codec, d, data) end)
+      |> Enum.uniq()
+
+    {bins, used} =
+      Enum.reduce(bin_types, {%{}, used}, fn name, {map, used} ->
+        base = Go.camel(name)
+        {build, used} = Name.claim("muroReprBin" <> base, used)
+        {index, used} = Name.claim("muroReprBinIndex" <> base, used)
+        {Map.put(map, name, %{build: build, index: index}), used}
+      end)
+
+    order = Enum.map(plans, fn {d, _} -> Repr.snake_ident(d.name) end)
+    {%{rename: rename, funs: funs, order: order, bins: bins, plans: plans}, used}
+  end
+
+  # The binary-numeral types an interned name targets, found by walking the
+  # codec against the subject's fields.
+  defp bins(codec, _d, data) do
+    codec
+    |> interned_kinds([])
+    |> Enum.flat_map(fn {:bin, z, _d1, _d2} ->
+      zname = Atom.to_string(z)
+
+      Enum.flat_map(data, fn {name, decl} ->
+        if Enum.any?(decl.ctors, &(&1.name == zname)), do: [name], else: []
+      end)
+    end)
+  end
+
+  defp interned_kinds({:interned, {:bin, _, _, _} = k, _}, acc), do: [k | acc]
+  defp interned_kinds(t, acc) when is_tuple(t), do: interned_kinds(Tuple.to_list(t), acc)
+  defp interned_kinds(t, acc) when is_list(t), do: Enum.reduce(t, acc, &interned_kinds/2)
+  defp interned_kinds(_, acc), do: acc
+
+  @doc """
+  The Go source of the codecs and the packages they import.
+  """
+  def render(env, claims) do
+    c = %{env: env, funs: claims.funs, bins: claims.bins, atom: "ReprAtom"}
+
+    funs =
+      Enum.map_join(claims.order, "\n", fn key ->
+        render_type(c, Map.fetch!(claims.funs, key))
+      end)
+
+    bins =
+      claims.bins
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {name, row} -> render_bin(c, name, row) end)
+
+    source =
+      [section_comment(), @runtime, funs, bins]
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> rename(claims.rename)
+
+    {source, @pkgs}
+  end
+
+  defp rename(source, map) do
+    Enum.reduce(map, source, fn
+      {same, same}, acc -> acc
+      {from, to}, acc -> Regex.replace(~r/\b#{Regex.escape(from)}\b/, acc, to)
+    end)
+  end
+
+  defp section_comment do
+    """
+    // Host representations.
+    // Decode<T> reads a wire value and Encode<T> writes one, as the book's repr
+    // says. A nil table is the empty table. Neither changes the table it is
+    // given, and neither panics. A refusal is a *ReprError.
+    """
+  end
+
+  # -- one type ---------------------------------------------------------------
+
+  defp render_type(c, row) do
+    ty = go_type(c, row.lay)
+    {dec_lines, _} = dec_body(c, row.codec, row.lay, 0)
+    enc_lines = enc_body(c, row.codec, row.lay)
+
+    """
+    // #{row.pub_dec} decodes a wire value as #{row.name}. The returned table is the
+    // given table with every name the value interned. A nil table is empty.
+    func #{row.pub_dec}(value any, table *ReprTable) (#{ty}, *ReprTable, error) {
+    \tst := muroReprBegin(table)
+    \tgot, err := #{row.dec}(value, nil, st)
+    \tif err != nil {
+    \t\terr.Fun = #{golit(row.pub_dec)}
+    \t\treturn nil, nil, err
+    \t}
+    \treturn got, st.done(), nil
+    }
+
+    // #{row.pub_enc} encodes #{row.name} as a wire value with the names in table.
+    func #{row.pub_enc}(value #{ty}, table *ReprTable) (any, error) {
+    \tgot, err := #{row.enc}(value, table)
+    \tif err != nil {
+    \t\terr.Fun = #{golit(row.pub_enc)}
+    \t\treturn nil, err
+    \t}
+    \treturn got, nil
+    }
+
+    func #{row.dec}(value any, path []any, st *muroReprNames) (#{ty}, *ReprError) {
+    \tvalue = muroReprNorm(value)
+    #{block(dec_lines, 1)}
+    }
+
+    func #{row.enc}(value #{ty}, tab *ReprTable) (any, *ReprError) {
+    #{block(enc_lines, 1)}
+    }
+    """
+  end
+
+  defp render_bin(c, name, row) do
+    {z, d1, d2} = bin_ctors(c, name)
+    lay = {:data, name, []}
+    ty = go_type(c, lay)
+    zl = ctor_lit(c, lay, z, [])
+    t1 = ctor_ty(c, lay, d1)
+    t2 = ctor_ty(c, lay, d2)
+    [f1] = field_names(c, lay, d1)
+    [f2] = field_names(c, lay, d2)
+
+    """
+    // #{row.build} is the #{name} term of a name index.
+    func #{row.build}(i int) #{ty} {
+    \tds := muroReprBinDigits(i)
+    \tvar out #{ty} = #{zl}
+    \tfor j := len(ds) - 1; j >= 0; j-- {
+    \t\tif ds[j] {
+    \t\t\tout = #{t1}{#{f1}: out}
+    \t\t} else {
+    \t\t\tout = #{t2}{#{f2}: out}
+    \t\t}
+    \t}
+    \treturn out
+    }
+
+    // #{row.index} is the name index of a #{name} term.
+    func #{row.index}(v #{ty}) (*big.Int, bool) {
+    \tvar ds []bool
+    \tfor {
+    \t\tswitch x := v.(type) {
+    \t\tcase #{ctor_ty(c, lay, z)}:
+    \t\t\treturn muroReprBinFold(ds), true
+    \t\tcase #{t1}:
+    \t\t\tds = append(ds, true)
+    \t\t\tv = x.#{f1}
+    \t\tcase #{t2}:
+    \t\t\tds = append(ds, false)
+    \t\t\tv = x.#{f2}
+    \t\tdefault:
+    \t\t\treturn nil, false
+    \t\t}
+    \t}
+    }
+    """
+  end
+
+  # The nullary and the two unary constructors, in declaration order.
+  defp bin_ctors(c, name) do
+    d = Map.fetch!(c.env.data, name)
+
+    {[z], unary} =
+      Enum.split_with(d.ctors, fn ctor ->
+        field_names(c, {:data, name, []}, String.to_atom(ctor.name)) == []
+      end)
+
+    [d1, d2] = unary
+    {String.to_atom(z.name), String.to_atom(d1.name), String.to_atom(d2.name)}
+  end
+
+  # -- decode: the body of one type --------------------------------------------
+
+  defp dec_body(c, {:const, lit, ctor}, lay, n) do
+    lines = [
+      "if !muroReprLitEq(value, #{lit_go(c, lit)}) {",
+      "\treturn nil, muroReprFail(path, \"expected\", #{lit_go(c, lit)}, value)",
+      "}",
+      "return #{ctor_lit(c, lay, ctor, [])}, nil"
+    ]
+
+    {lines, n}
+  end
+
+  defp dec_body(c, {tag, ctor, inner}, lay, n) when tag in [:wrap, :unwrap] do
+    [flay] = field_lays(c, lay, ctor)
+    {lines, v, n} = dec(c, inner, flay, "value", "path", n)
+    {lines ++ ["return #{ctor_lit(c, lay, ctor, [v])}, nil"], n}
+  end
+
+  defp dec_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n)
+
+  defp dec_body(c, {:map, open?, ctor, entries}, lay, n),
+    do: map_body(c, open?, ctor, entries, lay, n)
+
+  defp dec_body(c, {:choice, arms}, lay, n) do
+    {clauses, n} =
+      Enum.map_reduce(arms, n, fn arm, n ->
+        guard = class_guard(c, arm, MapSet.new())
+        {body, n} = arm_body(c, arm, lay, n)
+        {["case #{guard}:" | indent(body)], n}
+      end)
+
+    names = Enum.map_join(arms, ", ", fn arm -> lit_go(c, arm_ctor(arm)) end)
+
+    lines =
+      ["switch {"] ++
+        List.flatten(clauses) ++
+        [
+          "}",
+          "return nil, muroReprFail(path, \"no_variant\", []any{#{names}}, value)"
+        ]
+
+    {lines, n}
+  end
+
+  defp dec_body(c, codec, lay, n) do
+    {lines, v, n} = dec(c, codec, lay, "value", "path", n)
+    {lines ++ ["return #{v}, nil"], n}
+  end
+
+  defp arm_body(c, {:const, _lit, ctor}, lay, n),
+    do: {["return #{ctor_lit(c, lay, ctor, [])}, nil"], n}
+
+  defp arm_body(c, {:unwrap, ctor, inner}, lay, n),
+    do: dec_body(c, {:unwrap, ctor, inner}, lay, n)
+
+  defp arm_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n)
+
+  defp arm_body(c, {:map, open?, ctor, entries}, lay, n),
+    do: map_body(c, open?, ctor, entries, lay, n)
+
+  defp arm_ctor({:const, _, ctor}), do: ctor
+  defp arm_ctor({:unwrap, ctor, _}), do: ctor
+  defp arm_ctor({:tuple, ctor, _}), do: ctor
+  defp arm_ctor({:map, _, ctor, _}), do: ctor
+
+  defp tuple_body(c, ctor, comps, lay, n) do
+    size = length(comps)
+    tv = "tv#{n}"
+    ok = "ok#{n}"
+    n = n + 1
+    flays = field_lays(c, lay, ctor)
+
+    head = [
+      "#{tv}, #{ok} := muroReprTuple(value)",
+      "if !#{ok} {",
+      "\treturn nil, muroReprFail(path, \"not_tuple\", value)",
+      "}",
+      "if len(#{tv}) != #{size} {",
+      "\treturn nil, muroReprFail(path, \"wrong_tuple_size\", #{size}, value)",
+      "}"
+    ]
+
+    {lines, vars, _flays, n} =
+      comps
+      |> Enum.with_index()
+      |> Enum.reduce({[], [], flays, n}, fn
+        {{:tag, lit}, i}, {lines, vars, flays, n} ->
+          l = [
+            "if !muroReprLitEq(#{tv}[#{i}], #{lit_go(c, lit)}) {",
+            "\treturn nil, muroReprFail(muroReprAt(path, #{i}), \"expected\", #{lit_go(c, lit)}, muroReprNorm(#{tv}[#{i}]))",
+            "}"
+          ]
+
+          {lines ++ l, vars, flays, n}
+
+        {{:field, codec}, i}, {lines, vars, [flay | flays], n} ->
+          p = "p#{n}"
+          n = n + 1
+          {l, v, n} = dec(c, codec, flay, "#{tv}[#{i}]", p, n)
+          {lines ++ ["#{p} := muroReprAt(path, #{i})" | l], vars ++ [v], flays, n}
+      end)
+
+    {head ++ lines ++ ["return #{ctor_lit(c, lay, ctor, vars)}, nil"], n}
+  end
+
+  defp map_body(c, open?, ctor, entries, lay, n) do
+    es = "es#{n}"
+    ok = "ok#{n}"
+    n = n + 1
+    flays = field_lays(c, lay, ctor)
+    keys = Enum.map(entries, &entry_key/1)
+    key_list = "[]any{" <> Enum.map_join(keys, ", ", &lit_go(c, &1)) <> "}"
+
+    head = [
+      "#{es}, #{ok} := muroReprEntries(value)",
+      "if !#{ok} {",
+      "\treturn nil, muroReprFail(path, \"not_map\", value)",
+      "}"
+    ]
+
+    head =
+      if open? and keys != [] do
+        head ++
+          [
+            "if e := muroReprAmbiguous(#{es}, path, #{key_list}); e != nil {",
+            "\treturn nil, e",
+            "}"
+          ]
+      else
+        head
+      end
+
+    {lines, vars, _flays, n} =
+      Enum.reduce(entries, {[], [], flays, n}, fn
+        {:tag, key, lit}, {lines, vars, flays, n} ->
+          l = [
+            "if e := muroReprTag(#{es}, path, #{lit_go(c, key)}, #{lit_go(c, lit)}); e != nil {",
+            "\treturn nil, e",
+            "}"
+          ]
+
+          {lines ++ l, vars, flays, n}
+
+        {:field, key, codec}, {lines, vars, [flay | flays], n} ->
+          g = "g#{n}"
+          gok = "gok#{n}"
+          p = "p#{n}"
+          n = n + 1
+          {l, v, n} = dec(c, codec, flay, g, p, n)
+
+          pre = [
+            "#{g}, #{gok} := muroReprLookup(#{es}, #{lit_go(c, key)})",
+            "if !#{gok} {",
+            "\treturn nil, muroReprFail(path, \"missing_key\", #{lit_go(c, key)})",
+            "}",
+            "#{p} := muroReprAt(path, #{lit_go(c, key)})"
+          ]
+
+          {lines ++ pre ++ l, vars ++ [v], flays, n}
+
+        {:opt, key, nothing, just, codec, mode}, {lines, vars, [flay | flays], n} ->
+          {l, v, n} = opt_dec(c, es, key, nothing, just, codec, mode, flay, n)
+          {lines ++ l, vars ++ [v], flays, n}
+      end)
+
+    tail =
+      if open? do
+        []
+      else
+        [
+          "if e := muroReprNoExtra(#{es}, path, #{key_list}); e != nil {",
+          "\treturn nil, e",
+          "}"
+        ]
+      end
+
+    {head ++ lines ++ tail ++ ["return #{ctor_lit(c, lay, ctor, vars)}, nil"], n}
+  end
+
+  defp entry_key({:tag, key, _}), do: key
+  defp entry_key({:field, key, _}), do: key
+  defp entry_key({:opt, key, _, _, _, _}), do: key
+
+  # `mode` nil is `optional nullable S`: a present nil is the nullary
+  # constructor. `:drop` refuses a present nil. `:pass` hands it to the
+  # inner shape, whose fallback decides.
+  defp opt_dec(c, es, key, nothing, just, codec, mode, lay, n) do
+    v = "v#{n}"
+    g = "g#{n}"
+    gok = "gok#{n}"
+    p = "p#{n}"
+    n = n + 1
+    [ilay] = field_lays(c, lay, just)
+    {inner, iv, n} = dec(c, codec, ilay, g, p, n)
+    k = lit_go(c, key)
+
+    cond_line =
+      if mode == nil,
+        do: "if #{g}, #{gok} := muroReprLookup(#{es}, #{k}); #{gok} && !muroReprIsNil(#{g}) {",
+        else: "if #{g}, #{gok} := muroReprLookup(#{es}, #{k}); #{gok} {"
+
+    nil_check =
+      if mode == :drop do
+        [
+          "\tif muroReprIsNil(#{g}) {",
+          "\t\treturn nil, muroReprFail(#{p}, \"nil_not_allowed\", nil)",
+          "\t}"
+        ]
+      else
+        []
+      end
+
+    lines =
+      [
+        "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, nothing, [])}",
+        cond_line,
+        "\t#{p} := muroReprAt(path, #{k})"
+      ] ++
+        nil_check ++
+        indent(inner) ++
+        ["\t#{v} = #{ctor_lit(c, lay, just, [iv])}", "}"]
+
+    {lines, v, n}
+  end
+
+  # -- decode: one position ------------------------------------------------------
+
+  # Lines that decode `src` at `path` into a fresh variable of the Go type of
+  # `lay`. An error returns from the enclosing decoder.
+  defp dec(_c, {:nat}, _lay, src, path, n) do
+    v = "v#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{v}, #{e} := muroReprDecNat(#{src}, #{path})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], v, n + 1}
+  end
+
+  defp dec(c, {:bool}, lay, src, path, n) do
+    b = "b#{n}"
+    e = "e#{n}"
+    v = "v#{n}"
+
+    {[
+       "#{b}, #{e} := muroReprDecBool(#{src}, #{path})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}",
+       "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, false, [])}",
+       "if #{b} {",
+       "\t#{v} = #{ctor_lit(c, lay, true, [])}",
+       "}"
+     ], v, n + 1}
+  end
+
+  defp dec(c, {:call, fun}, _lay, src, path, n) do
+    row = Map.fetch!(c.funs, fun)
+    v = "v#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{v}, #{e} := #{row.dec}(#{src}, #{path}, st)",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], v, n + 1}
+  end
+
+  defp dec(c, {:list, nil_c, cons_c, el}, lay, src, path, n) do
+    xs = "xs#{n}"
+    ok = "ok#{n}"
+    items = "items#{n}"
+    i = "i#{n}"
+    x = "x#{n}"
+    j = "j#{n}"
+    v = "v#{n}"
+    n = n + 1
+    [elay, _] = field_lays(c, lay, cons_c)
+    p = "p#{n}"
+    n = n + 1
+    {inner, iv, n} = dec(c, el, elay, x, p, n)
+
+    lines =
+      [
+        "#{xs}, #{ok} := muroReprList(#{src})",
+        "if !#{ok} {",
+        "\treturn nil, muroReprFail(#{path}, \"not_list\", muroReprNorm(#{src}))",
+        "}",
+        "#{items} := make([]#{go_type(c, elay)}, 0, len(#{xs}))",
+        "for #{i}, #{x} := range #{xs} {",
+        "\t#{p} := muroReprAt(#{path}, #{i})"
+      ] ++
+        indent(inner) ++
+        [
+          "\t#{items} = append(#{items}, #{iv})",
+          "}"
+        ] ++ pack(c, lay, nil_c, cons_c, items, j, v)
+
+    {lines, v, n}
+  end
+
+  defp dec(c, {:nullable, nothing, just, inner}, lay, src, path, n) do
+    v = "v#{n}"
+    n = n + 1
+    [ilay] = field_lays(c, lay, just)
+    {lines, iv, n} = dec(c, inner, ilay, src, path, n)
+
+    {[
+       "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, nothing, [])}",
+       "if !muroReprIsNil(#{src}) {"
+     ] ++
+       indent(lines) ++
+       [
+         "\t#{v} = #{ctor_lit(c, lay, just, [iv])}",
+         "}"
+       ], v, n}
+  end
+
+  defp dec(c, {:interned, kind, reserved}, lay, src, path, n) do
+    i = "i#{n}"
+    e = "e#{n}"
+    v = "v#{n}"
+
+    term =
+      case kind do
+        :nat ->
+          "#{v} := big.NewInt(int64(#{i}))"
+
+        {:bin, _, _, _} ->
+          {:data, name, _} = lay
+          "#{v} := #{Map.fetch!(c.bins, name).build}(#{i})"
+      end
+
+    {[
+       "#{i}, #{e} := muroReprIntern(#{src}, #{path}, st, #{reserved_go(reserved)})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}",
+       term
+     ], v, n + 1}
+  end
+
+  defp dec(c, {:map_of, kc, vc, mode}, lay, src, path, n) do
+    es = "es#{n}"
+    ok = "ok#{n}"
+    items = "items#{n}"
+    seen = "seen#{n}"
+    kv = "kv#{n}"
+    j = "j#{n}"
+    v = "v#{n}"
+    pk = "pk#{n}"
+    pv = "pv#{n}"
+    id = "id#{n}"
+    prev = "prev#{n}"
+    dup = "dup#{n}"
+    n = n + 1
+    {nil_c, cons_c} = map_list(mode)
+    [elay, _] = field_lays(c, lay, cons_c)
+    {klay, vlay} = elem_halves(c, elay, mode)
+    {klines, kvar, n} = dec(c, kc, klay, "#{kv}.k", pk, n)
+    {vlines, vvar, n} = dec(c, vc, vlay, "#{kv}.v", pv, n)
+    elem = elem_lit(c, elay, mode, kvar, vvar)
+
+    lines =
+      [
+        "#{es}, #{ok} := muroReprEntries(#{src})",
+        "if !#{ok} {",
+        "\treturn nil, muroReprFail(#{path}, \"not_map\", muroReprNorm(#{src}))",
+        "}",
+        "muroReprWireSort(#{es})",
+        "#{items} := make([]#{go_type(c, elay)}, 0, len(#{es}))",
+        "#{seen} := make(map[string]any, len(#{es}))",
+        "for _, #{kv} := range #{es} {",
+        "\t#{pk} := muroReprAt(#{path}, ReprKey{Key: #{kv}.k})"
+      ] ++
+        indent(klines) ++
+        [
+          "\t#{id} := muroReprValueKey(#{kvar})",
+          "\tif #{prev}, #{dup} := #{seen}[#{id}]; #{dup} {",
+          "\t\ta, b := muroReprWireOrder(#{prev}, #{kv}.k)",
+          "\t\treturn nil, muroReprFail(#{path}, \"keys_collide\", a, b)",
+          "\t}",
+          "\t#{seen}[#{id}] = #{kv}.k",
+          "\t#{pv} := muroReprAt(#{path}, #{kv}.k)"
+        ] ++
+        indent(vlines) ++
+        [
+          "\t#{items} = append(#{items}, #{elem})",
+          "}"
+        ] ++ pack(c, lay, nil_c, cons_c, items, j, v)
+
+    {lines, v, n}
+  end
+
+  defp dec(c, {:else, inner, fb}, lay, src, path, n) do
+    v = "v#{n}"
+    e = "e#{n}"
+    cut = "c#{n}"
+    fbv = fallback_go(c, lay, fb)
+
+    case inner do
+      {:nat} ->
+        {[
+           "#{v}, #{e} := muroReprDecNat(#{src}, #{path})",
+           "if #{e} != nil {",
+           "\tif !muroReprFallback(#{e}, #{path}) {",
+           "\t\treturn nil, #{e}",
+           "\t}",
+           "\t#{v} = #{fbv}",
+           "}"
+         ], v, n + 1}
+
+      {:bool} ->
+        b = "b#{n}"
+
+        {[
+           "#{b}, #{e} := muroReprDecBool(#{src}, #{path})",
+           "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, false, [])}",
+           "if #{e} != nil {",
+           "\tif !muroReprFallback(#{e}, #{path}) {",
+           "\t\treturn nil, #{e}",
+           "\t}",
+           "\t#{v} = #{fbv}",
+           "} else if #{b} {",
+           "\t#{v} = #{ctor_lit(c, lay, true, [])}",
+           "}"
+         ], v, n + 1}
+
+      {:call, fun} ->
+        row = Map.fetch!(c.funs, fun)
+
+        {[
+           "#{cut} := st.size()",
+           "#{v}, #{e} := #{row.dec}(#{src}, #{path}, st)",
+           "if #{e} != nil {",
+           "\tif !muroReprFallback(#{e}, #{path}) {",
+           "\t\treturn nil, #{e}",
+           "\t}",
+           "\tst.cut(#{cut})",
+           "\t#{v} = #{fbv}",
+           "}"
+         ], v, n + 1}
+    end
+  end
+
+  defp dec(c, {:wrap, ctor, inner}, lay, src, path, n) do
+    [flay] = field_lays(c, lay, ctor)
+    {lines, iv, n} = dec(c, inner, flay, src, path, n)
+    v = "v#{n}"
+    {lines ++ ["var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, ctor, [iv])}"], v, n + 1}
+  end
+
+  defp pack(c, lay, nil_c, cons_c, items, j, v) do
+    [
+      "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, nil_c, [])}",
+      "for #{j} := len(#{items}) - 1; #{j} >= 0; #{j}-- {",
+      "\t#{v} = #{ctor_lit(c, lay, cons_c, ["#{items}[#{j}]", v])}",
+      "}"
+    ]
+  end
+
+  defp map_list({:pair, nil_c, cons_c}), do: {nil_c, cons_c}
+  defp map_list({:record, _ctor, nil_c, cons_c}), do: {nil_c, cons_c}
+
+  defp elem_halves(_c, {:pair, a, b}, {:pair, _, _}), do: {a, b}
+
+  defp elem_halves(c, elay, {:record, ctor, _, _}) do
+    [a, b] = field_lays(c, elay, ctor)
+    {a, b}
+  end
+
+  defp elem_lit(c, elay, {:pair, _, _}, k, v),
+    do: "#{go_type(c, elay)}{Fst: #{k}, Snd: #{v}}"
+
+  defp elem_lit(c, elay, {:record, ctor, _, _}, k, v), do: ctor_lit(c, elay, ctor, [k, v])
+
+  defp fallback_go(c, lay, {:atom, atom}), do: ctor_lit(c, lay, atom, [])
+
+  defp fallback_go(_c, _lay, {:num, n}) when is_integer(n) and n >= 0 do
+    if n <= 9_223_372_036_854_775_807 do
+      "big.NewInt(#{n})"
+    else
+      "func() *big.Int { n, _ := new(big.Int).SetString(\"#{n}\", 10); return n }()"
+    end
+  end
+
+  # -- choice guards ----------------------------------------------------------------
+
+  defp class_guard(c, codec, seen) do
+    case codec do
+      {:bool} ->
+        "muroReprIsBool(value)"
+
+      {:nat} ->
+        "muroReprIsInt(value)"
+
+      {:const, lit, _} ->
+        "muroReprLitEq(value, #{lit_go(c, lit)})"
+
+      {:interned, _, reserved} ->
+        "muroReprIsStr(value, #{reserved_go(reserved)})"
+
+      {:map_of, _, _, _} ->
+        "muroReprIsMap(value)"
+
+      {:else, inner, _} ->
+        class_guard(c, inner, seen)
+
+      {:call, fun} ->
+        if MapSet.member?(seen, fun) do
+          "true"
+        else
+          class_guard(c, Map.fetch!(c.funs, fun).codec, MapSet.put(seen, fun))
+        end
+
+      {:list, _, _, _} ->
+        "muroReprIsList(value)"
+
+      {:nullable, _, _, inner} ->
+        "(muroReprIsNil(value) || (#{class_guard(c, inner, seen)}))"
+
+      {:wrap, _, inner} ->
+        class_guard(c, inner, seen)
+
+      {:unwrap, _, inner} ->
+        class_guard(c, inner, seen)
+
+      {:tuple, _, comps} ->
+        comps
+        |> Enum.with_index()
+        |> Enum.reduce("muroReprTupleIs(value, #{length(comps)})", fn
+          {{:tag, lit}, i}, acc ->
+            acc <> " && muroReprLitEq(muroReprTupleAt(value, #{i}), #{lit_go(c, lit)})"
+
+          _, acc ->
+            acc
+        end)
+
+      {:map, _, _, entries} ->
+        Enum.reduce(entries, "muroReprIsMap(value)", fn
+          {:tag, key, lit}, acc ->
+            acc <> " && muroReprMapTag(value, #{lit_go(c, key)}, #{lit_go(c, lit)})"
+
+          _, acc ->
+            acc
+        end)
+
+      {:choice, arms} ->
+        Enum.map_join(arms, " || ", fn arm -> "(" <> class_guard(c, arm, seen) <> ")" end)
+    end
+  end
+
+  # -- encode -----------------------------------------------------------------------
+
+  defp enc_body(c, {:bool}, lay) do
+    [
+      "switch value.(type) {",
+      "case #{ctor_ty(c, lay, true)}:",
+      "\treturn true, nil",
+      "case #{ctor_ty(c, lay, false)}:",
+      "\treturn false, nil",
+      "}",
+      "return nil, muroReprBad()"
+    ]
+  end
+
+  defp enc_body(_c, {:nat}, :nat), do: ["return muroReprEncNat(value)"]
+
+  defp enc_body(c, {:choice, arms}, lay) do
+    clauses = Enum.map(arms, &enc_clause(c, &1, lay))
+    type_switch(clauses, "value") ++ ["return nil, muroReprBad()"]
+  end
+
+  defp enc_body(c, {tag, _, _} = codec, lay) when tag in [:const, :wrap, :unwrap, :tuple],
+    do: type_switch([enc_clause(c, codec, lay)], "value") ++ ["return nil, muroReprBad()"]
+
+  defp enc_body(c, {:map, _, _, _} = codec, lay),
+    do: type_switch([enc_clause(c, codec, lay)], "value") ++ ["return nil, muroReprBad()"]
+
+  defp enc_body(c, codec, lay) do
+    {lines, w, _n} = enc(c, codec, lay, "value", 0)
+    lines ++ ["return #{w}, nil"]
+  end
+
+  # A clause is `{type, uses_binding?, lines}`.
+  defp enc_clause(c, {:const, lit, ctor}, lay),
+    do: {ctor_ty(c, lay, ctor), false, ["return #{lit_go(c, lit)}, nil"]}
+
+  defp enc_clause(c, {tag, ctor, inner}, lay) when tag in [:wrap, :unwrap] do
+    [flay] = field_lays(c, lay, ctor)
+    [f] = field_names(c, lay, ctor)
+    {lines, w, _} = enc(c, inner, flay, "x.#{f}", 0)
+    {ctor_ty(c, lay, ctor), true, lines ++ ["return #{w}, nil"]}
+  end
+
+  defp enc_clause(c, {:tuple, ctor, comps}, lay) do
+    flays = field_lays(c, lay, ctor)
+    fnames = field_names(c, lay, ctor)
+
+    {lines, parts, _, _} =
+      Enum.reduce(comps, {[], [], Enum.zip(fnames, flays), 0}, fn
+        {:tag, lit}, {lines, parts, fs, n} ->
+          {lines, parts ++ [lit_go(c, lit)], fs, n}
+
+        {:field, codec}, {lines, parts, [{f, flay} | fs], n} ->
+          {l, w, n} = enc(c, codec, flay, "x.#{f}", n)
+          {lines ++ l, parts ++ [w], fs, n}
+      end)
+
+    uses = fnames != []
+    {ctor_ty(c, lay, ctor), uses, lines ++ ["return ReprTuple{#{Enum.join(parts, ", ")}}, nil"]}
+  end
+
+  defp enc_clause(c, {:map, _open, ctor, entries}, lay) do
+    flays = field_lays(c, lay, ctor)
+    fnames = field_names(c, lay, ctor)
+    keys = Enum.map(entries, &entry_key/1)
+    map_ty = if Enum.all?(keys, &is_binary/1), do: "map[string]any", else: "map[any]any"
+
+    {lines, base, opts, _, _} =
+      Enum.reduce(entries, {[], [], [], Enum.zip(fnames, flays), 0}, fn
+        {:tag, key, lit}, {lines, base, opts, fs, n} ->
+          {lines, base ++ ["#{lit_go(c, key)}: #{lit_go(c, lit)}"], opts, fs, n}
+
+        {:field, key, codec}, {lines, base, opts, [{f, flay} | fs], n} ->
+          {l, w, n} = enc(c, codec, flay, "x.#{f}", n)
+          {lines ++ l, base ++ ["#{lit_go(c, key)}: #{w}"], opts, fs, n}
+
+        {:opt, key, nothing, just, codec, _mode}, {lines, base, opts, [{f, flay} | fs], n} ->
+          o = "o#{n}"
+          n = n + 1
+          [ilay] = field_lays(c, flay, just)
+          {l, w, n} = enc(c, codec, ilay, "#{o}.#{hd(field_names(c, flay, just))}", n)
+
+          opt = [
+            "switch #{o} := x.#{f}.(type) {",
+            "case #{ctor_ty(c, flay, nothing)}:",
+            "case #{ctor_ty(c, flay, just)}:"
+          ]
+
+          opt =
+            opt ++
+              indent(l) ++
+              [
+                "\tm[#{lit_go(c, key)}] = #{w}",
+                "default:",
+                "\treturn nil, muroReprBad()",
+                "}"
+              ]
+
+          {lines, base, opts ++ opt, fs, n}
+      end)
+
+    uses = fnames != []
+
+    {ctor_ty(c, lay, ctor), uses,
+     lines ++ ["m := #{map_ty}{#{Enum.join(base, ", ")}}"] ++ opts ++ ["return m, nil"]}
+  end
+
+  defp type_switch(clauses, subject) do
+    bind = Enum.any?(clauses, fn {_, uses, _} -> uses end)
+    head = if bind, do: "switch x := #{subject}.(type) {", else: "switch #{subject}.(type) {"
+
+    [head] ++
+      Enum.flat_map(clauses, fn {ty, _uses, lines} -> ["case #{ty}:" | indent(lines)] end) ++
+      ["}"]
+  end
+
+  # Lines that encode `src` into a fresh `any` variable.
+  defp enc(_c, {:nat}, _lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+
+    {["#{w}, #{e} := muroReprEncNat(#{src})", "if #{e} != nil {", "\treturn nil, #{e}", "}"], w,
+     n + 1}
+  end
+
+  defp enc(c, {:bool}, lay, src, n) do
+    w = "w#{n}"
+
+    {[
+       "var #{w} any",
+       "switch #{src}.(type) {",
+       "case #{ctor_ty(c, lay, true)}:",
+       "\t#{w} = true",
+       "case #{ctor_ty(c, lay, false)}:",
+       "\t#{w} = false",
+       "default:",
+       "\treturn nil, muroReprBad()",
+       "}"
+     ], w, n + 1}
+  end
+
+  defp enc(c, {:call, fun}, _lay, src, n) do
+    row = Map.fetch!(c.funs, fun)
+    w = "w#{n}"
+    e = "e#{n}"
+
+    {["#{w}, #{e} := #{row.enc}(#{src}, tab)", "if #{e} != nil {", "\treturn nil, #{e}", "}"], w,
+     n + 1}
+  end
+
+  defp enc(c, {:else, inner, _}, lay, src, n), do: enc(c, inner, lay, src, n)
+
+  defp enc(c, {:list, nil_c, cons_c, el}, lay, src, n) do
+    w = "w#{n}"
+    node = "node#{n}"
+    done = "done#{n}"
+    x = "x#{n}"
+    n = n + 1
+    [elay, _] = field_lays(c, lay, cons_c)
+    [hf, tf] = field_names(c, lay, cons_c)
+    {inner, iw, n} = enc(c, el, elay, "#{x}.#{hf}", n)
+
+    lines =
+      [
+        "#{w} := []any{}",
+        "#{node} := #{src}",
+        "for #{done} := false; !#{done}; {",
+        "\tswitch #{x} := #{node}.(type) {",
+        "\tcase #{ctor_ty(c, lay, nil_c)}:",
+        "\t\t#{done} = true",
+        "\tcase #{ctor_ty(c, lay, cons_c)}:"
+      ] ++
+        indent(indent(inner)) ++
+        [
+          "\t\t#{w} = append(#{w}, #{iw})",
+          "\t\t#{node} = #{x}.#{tf}",
+          "\tdefault:",
+          "\t\treturn nil, muroReprBad()",
+          "\t}",
+          "}"
+        ]
+
+    {lines, w, n}
+  end
+
+  defp enc(c, {:nullable, nothing, just, inner}, lay, src, n) do
+    w = "w#{n}"
+    x = "x#{n}"
+    n = n + 1
+    [ilay] = field_lays(c, lay, just)
+    [f] = field_names(c, lay, just)
+    {lines, iw, n} = enc(c, inner, ilay, "#{x}.#{f}", n)
+
+    {[
+       "var #{w} any",
+       "switch #{x} := #{src}.(type) {",
+       "case #{ctor_ty(c, lay, nothing)}:",
+       "case #{ctor_ty(c, lay, just)}:"
+     ] ++
+       indent(lines) ++
+       [
+         "\t#{w} = #{iw}",
+         "default:",
+         "\treturn nil, muroReprBad()",
+         "}"
+       ], w, n}
+  end
+
+  defp enc(c, {:interned, kind, reserved}, lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+
+    case kind do
+      :nat ->
+        {[
+           "#{w}, #{e} := muroReprName(tab, #{src}, #{reserved_go(reserved)})",
+           "if #{e} != nil {",
+           "\treturn nil, #{e}",
+           "}"
+         ], w, n + 1}
+
+      {:bin, _, _, _} ->
+        {:data, name, _} = lay
+        ix = "ix#{n}"
+        ok = "ok#{n}"
+
+        {[
+           "#{ix}, #{ok} := #{Map.fetch!(c.bins, name).index}(#{src})",
+           "if !#{ok} {",
+           "\treturn nil, muroReprBad()",
+           "}",
+           "#{w}, #{e} := muroReprName(tab, #{ix}, #{reserved_go(reserved)})",
+           "if #{e} != nil {",
+           "\treturn nil, #{e}",
+           "}"
+         ], w, n + 1}
+    end
+  end
+
+  defp enc(c, {:map_of, kc, vc, mode}, lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+    kvs = "kvs#{n}"
+    node = "node#{n}"
+    done = "done#{n}"
+    x = "x#{n}"
+    r = "r#{n}"
+    rok = "rok#{n}"
+    n = n + 1
+    {nil_c, cons_c} = map_list(mode)
+    [elay, _] = field_lays(c, lay, cons_c)
+    [hf, tf] = field_names(c, lay, cons_c)
+    {klay, vlay} = elem_halves(c, elay, mode)
+
+    {split, ksrc, vsrc} =
+      case mode do
+        {:pair, _, _} ->
+          {[], "#{x}.#{hf}.Fst", "#{x}.#{hf}.Snd"}
+
+        {:record, ctor, _, _} ->
+          [kf, vf] = field_names(c, elay, ctor)
+
+          {[
+             "#{r}, #{rok} := #{x}.#{hf}.(#{ctor_ty(c, elay, ctor)})",
+             "if !#{rok} {",
+             "\treturn nil, muroReprBad()",
+             "}"
+           ], "#{r}.#{kf}", "#{r}.#{vf}"}
+      end
+
+    {klines, kw, n} = enc(c, kc, klay, ksrc, n)
+    {vlines, vw, n} = enc(c, vc, vlay, vsrc, n)
+
+    lines =
+      [
+        "#{kvs} := []muroReprKV{}",
+        "#{node} := #{src}",
+        "for #{done} := false; !#{done}; {",
+        "\tswitch #{x} := #{node}.(type) {",
+        "\tcase #{ctor_ty(c, lay, nil_c)}:",
+        "\t\t#{done} = true",
+        "\tcase #{ctor_ty(c, lay, cons_c)}:"
+      ] ++
+        indent(indent(split ++ klines ++ vlines)) ++
+        [
+          "\t\t#{kvs} = append(#{kvs}, muroReprKV{k: #{kw}, v: #{vw}})",
+          "\t\t#{node} = #{x}.#{tf}",
+          "\tdefault:",
+          "\t\treturn nil, muroReprBad()",
+          "\t}",
+          "}",
+          "#{w}, #{e} := muroReprBuildMap(#{kvs})",
+          "if #{e} != nil {",
+          "\treturn nil, #{e}",
+          "}"
+        ]
+
+    {lines, w, n}
+  end
+
+  # -- Go spelling -------------------------------------------------------------------
+
+  defp go_type(c, lay), do: Pure.type_of(c.env, lay)
+
+  defp ctor_info(c, {:data, name, _args}, ctor) do
+    Map.fetch!(c.env.ctor, {name, ctor_name(ctor)})
+  end
+
+  defp ctor_name(atom) when is_atom(atom), do: Atom.to_string(atom)
+  defp ctor_name(name) when is_binary(name), do: name
+
+  defp targs(c, {:data, name, _} = lay) do
+    full = go_type(c, lay)
+    base = Map.fetch!(c.env.type_go, name)
+    String.replace_prefix(full, base, "")
+  end
+
+  defp ctor_ty(c, lay, ctor), do: ctor_info(c, lay, ctor).struct <> targs(c, lay)
+
+  defp ctor_lit(c, lay, ctor, exprs) do
+    info = ctor_info(c, lay, ctor)
+
+    fields =
+      info.fields
+      |> Enum.zip(exprs)
+      |> Enum.map_join(", ", fn {f, e} -> "#{f.go}: #{e}" end)
+
+    "#{info.struct}#{targs(c, lay)}{#{fields}}"
+  end
+
+  defp field_lays(c, {:data, name, args} = lay, ctor) do
+    info = ctor_info(c, lay, ctor)
+    Enum.map(info.fields, &Pure.inst(c.env, name, args, &1.lay))
+  end
+
+  defp field_names(c, lay, ctor), do: Enum.map(ctor_info(c, lay, ctor).fields, & &1.go)
+
+  defp lit_go(_c, nil), do: "nil"
+  defp lit_go(_c, true), do: "true"
+  defp lit_go(_c, false), do: "false"
+  defp lit_go(c, atom) when is_atom(atom), do: "#{c.atom}(#{golit(Atom.to_string(atom))})"
+  defp lit_go(_c, bin) when is_binary(bin), do: golit(bin)
+  defp lit_go(_c, n) when is_integer(n), do: Integer.to_string(n)
+
+  defp reserved_go([]), do: "nil"
+  defp reserved_go(list), do: "[]string{" <> Enum.map_join(list, ", ", &golit/1) <> "}"
+
+  defp golit(s), do: Session.string_lit(s)
+
+  defp indent(lines), do: Enum.map(lines, &("\t" <> &1))
+
+  defp block(lines, depth) do
+    pad = String.duplicate("\t", depth)
+    Enum.map_join(lines, "\n", &(pad <> &1))
+  end
+end

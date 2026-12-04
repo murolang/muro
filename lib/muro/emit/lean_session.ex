@@ -8,14 +8,15 @@ defmodule Muro.Emit.Lean.Session do
   @bits [:isend, :irecv]
 
   @doc false
-  def render(image, used) when is_map(image) and is_struct(used, MapSet) do
+  def render(image, used, ctor_seed)
+      when is_map(image) and is_struct(used, MapSet) and is_struct(ctor_seed, MapSet) do
     case table(image) do
       {:error, _} = err ->
         err
 
       {:ok, info} ->
-        {names, used} = claim(image, info, used)
-        {:ok, source(image, info, names), outline(image, names), used}
+        {names, used, ctor_seed} = claim(image, info, used, ctor_seed)
+        {:ok, source(image, info, names), outline(image, names), used, ctor_seed}
     end
   end
 
@@ -136,7 +137,7 @@ defmodule Muro.Emit.Lean.Session do
     if(labels == [], do: [:idle], else: labels)
   end
 
-  defp claim(image, info, used) do
+  defp claim(image, info, used, ctor_seed) do
     {type_raw, used} = Name.claim(Name.camel(image.name), used)
     type = Name.ident(type_raw)
     lower = lower_first(type_raw)
@@ -149,7 +150,10 @@ defmodule Muro.Emit.Lean.Session do
     {done_spec, used} = Machine.claim(done <> "Exact", used)
     {step_spec, used} = Machine.claim(step <> "Spec", used)
 
-    ctor_used = Machine.ctor_used()
+    tops = [type_raw, state, label, err, new, done, step, done_spec, step_spec]
+    ctor_seed = Machine.remember(ctor_seed, tops)
+
+    ctor_used = Machine.ctor_set(ctor_seed)
     {invalid, ctor_used} = Machine.claim("invalid", ctor_used)
 
     {state_ctors, ctor_used} =
@@ -165,9 +169,9 @@ defmodule Muro.Emit.Lean.Session do
       if info.stop?, do: Machine.claim("stop", ctor_used), else: {nil, ctor_used}
 
     {label_ctors, _} =
-      Enum.reduce(info.labels, {%{}, Machine.ctor_used()}, fn key, {map, used} ->
-        {ctor, used} = Machine.claim(label_base(key), used)
-        {Map.put(map, key, ctor), used}
+      Enum.reduce(info.labels, {%{}, Machine.ctor_set(ctor_seed)}, fn key, {map, tused} ->
+        {ctor, tused} = Machine.claim(label_base(key), tused)
+        {Map.put(map, key, ctor), tused}
       end)
 
     names = %{
@@ -191,7 +195,15 @@ defmodule Muro.Emit.Lean.Session do
       labels: info.labels
     }
 
-    {names, used}
+    used =
+      Machine.remember(
+        used,
+        tops ++
+          [invalid, done_ctor, stuck, stop] ++
+          Map.values(state_ctors) ++ Map.values(label_ctors)
+      )
+
+    {names, used, ctor_seed}
   end
 
   defp label_base(:send), do: "send"

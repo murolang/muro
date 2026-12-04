@@ -47,7 +47,8 @@ defmodule Muro.Emit.Go do
   defp no_session?(msg) when is_binary(msg), do: String.ends_with?(msg, "has no session to emit")
   defp no_session?(_), do: false
 
-  defp has_run?(book), do: Enum.any?(book, &(Map.get(&1, :mode) == :run))
+  defp has_run?(book),
+    do: Enum.any?(book, &(Map.get(&1, :mode) == :run or Map.get(&1, :kind) == :repr))
 
   @doc false
   def camel(source) when is_binary(source) do
@@ -149,6 +150,7 @@ defmodule Muro.Emit.Go do
                   needs
                   |> maybe(:big, :big in pneeds)
                   |> maybe(:utf8, :utf8 in pneeds)
+                  |> MapSet.union(MapSet.filter(pneeds, &match?({:pkg, _}, &1)))
 
                 {needs, :mixed, src}
             end
@@ -420,6 +422,8 @@ defmodule Muro.Emit.Go do
       |> then(fn mods -> if(:sort in needs, do: mods ++ ["\"sort\""], else: mods) end)
       |> then(fn mods -> if(:big in needs, do: mods ++ ["\"math/big\""], else: mods) end)
       |> then(fn mods -> if(:utf8 in needs, do: mods ++ ["\"unicode/utf8\""], else: mods) end)
+      |> Kernel.++(pkg_mods(needs))
+      |> Enum.uniq()
       |> Enum.sort()
 
     import_block(mods)
@@ -430,6 +434,8 @@ defmodule Muro.Emit.Go do
       ["\"errors\""]
       |> then(fn mods -> if(:big in needs, do: mods ++ ["\"math/big\""], else: mods) end)
       |> then(fn mods -> if(:utf8 in needs, do: mods ++ ["\"unicode/utf8\""], else: mods) end)
+      |> Kernel.++(pkg_mods(needs))
+      |> Enum.uniq()
       |> Enum.sort()
 
     case mods do
@@ -437,6 +443,8 @@ defmodule Muro.Emit.Go do
       _ -> import_block(mods)
     end
   end
+
+  defp pkg_mods(needs), do: for({:pkg, p} <- needs, do: "\"" <> p <> "\"")
 
   defp import_block(mods) do
     lines = Enum.map_join(mods, "\n", &("\t" <> &1))

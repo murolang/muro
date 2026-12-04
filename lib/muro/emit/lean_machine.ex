@@ -70,4 +70,21 @@ defmodule Muro.Emit.Lean.Machine do
   def ctor_used do
     MapSet.new(Name.keywords() ++ Name.inductive_aux())
   end
+
+  @doc false
+  # Constructors of one inductive may reuse a short name another
+  # inductive already used (`Tree.leaf` and `Bush.leaf`). They still
+  # avoid a name already claimed at the top level (a run, a type, a
+  # helper, or a Lean core name).
+  def ctor_set(used) when is_struct(used, MapSet) do
+    MapSet.union(ctor_used(), used)
+  end
+
+  @doc false
+  def remember(used, idents) when is_list(idents) do
+    Enum.reduce(idents, used, fn
+      nil, acc -> acc
+      ident, acc -> MapSet.put(acc, Name.raw(ident))
+    end)
+  end
 end

@@ -151,20 +151,14 @@ defmodule Muro.Emit.Lean do
         pure ->
           image = pure_image(pure, reserved)
           seed = seed_used(image)
+          ctor_seed = ctor_seed(image)
 
-          case claim_all(sessions, families, globals, cfams, plan, seed) do
+          case claim_all(sessions, families, globals, cfams, plan, seed, ctor_seed) do
             {:error, _} = err ->
               err
 
             {:ok, parts, used} ->
-              extra =
-                used
-                |> MapSet.difference(seed)
-                |> MapSet.union(
-                  if(parts.families == [], do: MapSet.new(), else: LeanFamily.engine_names())
-                )
-
-              with {:ok, proved} <- theorems(path, unmark(book), image, opts, extra) do
+              with {:ok, proved} <- theorems(path, unmark(book), image, opts, used) do
                 temporals = temporal_comments(book)
 
                 outline = %{
@@ -194,6 +188,20 @@ defmodule Muro.Emit.Lean do
       image.used,
       MapSet.new(Name.keywords() ++ Name.core() ++ Name.inductive_aux() ++ Runtime.names())
     )
+  end
+
+  # Constructor short names of one inductive may be reused by another
+  # (`Tree.leaf` and `PingState.leaf`, or `Send1` on two sessions).
+  # The seed for those claims is the reserved and top-level names, with
+  # data constructor shorts removed so they can be reused too.
+  defp ctor_seed(image) do
+    shorts =
+      image.ctor_names
+      |> Map.values()
+      |> Enum.map(&Name.raw/1)
+      |> MapSet.new()
+
+    MapSet.difference(seed_used(image), shorts)
   end
 
   defp compile_sessions(plan, ctx) do
@@ -242,43 +250,52 @@ defmodule Muro.Emit.Lean do
   defp lean_err({:error, "go:" <> rest}), do: {:error, "lean:" <> rest}
   defp lean_err(other), do: other
 
-  defp claim_all(sessions, families, globals, cfams, plan, used) do
+  defp claim_all(sessions, families, globals, cfams, plan, used, ctor_seed) do
     preambles = Map.new(plan.cfams, &{&1.plan, &1.preamble})
 
-    with {:ok, sessions, used} <- render_each(sessions, used, &LeanSession.render/2),
-         {:ok, families, used} <- render_each(families, used, &LeanFamily.render/2),
-         {:ok, monitors, used} <- render_monitors(globals, preambles, used),
-         {:ok, cfams, used} <- render_cfams(cfams, monitors, used) do
+    with {:ok, sessions, used, ctor_seed} <-
+           render_each(sessions, used, ctor_seed, &LeanSession.render/3),
+         {:ok, families, used, ctor_seed} <-
+           render_each(families, used, ctor_seed, &LeanFamily.render/3),
+         {:ok, monitors, used, ctor_seed} <- render_monitors(globals, preambles, used, ctor_seed),
+         {:ok, cfams, used, _ctor_seed} <- render_cfams(cfams, monitors, used, ctor_seed) do
       {:ok, %{sessions: sessions, families: families, monitors: monitors, cfams: cfams}, used}
     end
   end
 
-  defp render_each(items, used, fun) do
-    Enum.reduce_while(items, {:ok, [], used}, fn item, {:ok, acc, used} ->
-      case fun.(item, used) do
-        {:ok, src, outline, used} -> {:cont, {:ok, acc ++ [{src, outline}], used}}
-        {:error, _} = err -> {:halt, err}
+  defp render_each(items, used, ctor_seed, fun) do
+    Enum.reduce_while(items, {:ok, [], used, ctor_seed}, fn item, {:ok, acc, used, ctor_seed} ->
+      case fun.(item, used, ctor_seed) do
+        {:ok, src, outline, used, ctor_seed} ->
+          {:cont, {:ok, acc ++ [{src, outline}], used, ctor_seed}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
   end
 
-  defp render_monitors(globals, preambles, used) do
-    Enum.reduce_while(globals, {:ok, [], used}, fn image, {:ok, acc, used} ->
-      case LeanChoreo.render(image, Map.get(preambles, image.name), used) do
-        {:ok, src, outline, used} -> {:cont, {:ok, acc ++ [{src, outline}], used}}
-        {:error, _} = err -> {:halt, err}
+  defp render_monitors(globals, preambles, used, ctor_seed) do
+    Enum.reduce_while(globals, {:ok, [], used, ctor_seed}, fn image,
+                                                              {:ok, acc, used, ctor_seed} ->
+      case LeanChoreo.render(image, Map.get(preambles, image.name), used, ctor_seed) do
+        {:ok, src, outline, used, ctor_seed} ->
+          {:cont, {:ok, acc ++ [{src, outline}], used, ctor_seed}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
   end
 
-  defp render_cfams(cfams, monitors, used) do
+  defp render_cfams(cfams, monitors, used, ctor_seed) do
     by_name = Map.new(monitors, fn {_src, outline} -> {outline.name, outline} end)
 
-    Enum.reduce_while(cfams, {:ok, [], used}, fn cfam, {:ok, acc, used} ->
-      {:ok, src, outline, used} =
-        LeanChoreo.render_family(cfam, Map.fetch!(by_name, cfam.plan), used)
+    Enum.reduce_while(cfams, {:ok, [], used, ctor_seed}, fn cfam, {:ok, acc, used, ctor_seed} ->
+      {:ok, src, outline, used, ctor_seed} =
+        LeanChoreo.render_family(cfam, Map.fetch!(by_name, cfam.plan), used, ctor_seed)
 
-      {:cont, {:ok, acc ++ [{src, outline}], used}}
+      {:cont, {:ok, acc ++ [{src, outline}], used, ctor_seed}}
     end)
   end
 
@@ -347,7 +364,10 @@ defmodule Muro.Emit.Lean do
   end
 
   defp theorems(path, book, image, opts, extra \\ MapSet.new()) do
-    taken = MapSet.union(taken_names(image), extra)
+    # Types, constructors, runs, Lean core names, and runtime helpers
+    # are already claimed into `image.used`. Session, monitor, and
+    # family names claimed after that are in `extra`.
+    taken = MapSet.union(image.used, extra)
 
     with {:ok, %{items: items}} <-
            Equations.collect(path, book,
@@ -369,16 +389,6 @@ theorem #{Name.ident(raw)} : #{side(t.lhs)} = #{side(t.rhs)} := rfl\n", used}
 
       {:ok, Enum.join(rows, "\n")}
     end
-  end
-
-  # Run names, type names, constructors, runtime helpers, and Lean core
-  # names, as the raw identifiers `Name.claim/2` compares against.
-  defp taken_names(image) do
-    raws =
-      (Map.values(image.names) ++ Map.values(image.type_names) ++ Map.values(image.ctor_names))
-      |> Enum.map(&Name.raw/1)
-
-    MapSet.new(raws ++ Name.core() ++ Runtime.names())
   end
 
   defp side({:call, f, []}), do: f

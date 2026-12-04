@@ -186,8 +186,86 @@ defmodule Muro.EmitLeanSessionTest do
       """)
 
     src = render!(path)
-    assert src =~ "def arrive : Nat := 0"
-    assert src =~ "def arrive_2 (st : muroFamState)"
+    # The data constructor already claimed `arrive`, so the kind index
+    # and the dispatcher take the next free names.
+    assert src =~ "| arrive : Step"
+    assert src =~ "def arrive_2 : Nat := 0"
+    assert src =~ "def arrive_3 (st : muroFamState)"
+    refute src =~ "def arrive : Nat :="
+  end
+
+  test "a session named nat is claimed against the Lean core name Nat" do
+    path =
+      write_book!("core-session.muro", """
+      session nat := recv Nat end
+      """)
+
+    src = render!(path)
+    # Name.camel already maps a core name to `NatBook`, so the type is
+    # not claimed as `Nat` / `Nat_2`.
+    assert src =~ "inductive NatBookState where"
+    assert src =~ "def natBookStep"
+    refute src =~ "inductive Nat_2State where"
+    refute src =~ "inductive NatState where"
+    refute src =~ "inductive Nat where"
+  end
+
+  test "a run named done and a session done constructor stay distinct" do
+    path =
+      write_book!("done-run.muro", """
+      def done : run Nat := 0
+
+      session ping := recv Nat end
+      """)
+
+    src = render!(path)
+    assert src =~ "def done : Nat :="
+    assert src =~ "| done_2"
+    refute src =~ "| done\n"
+  end
+
+  test "a constructor named pingStep claims the session step" do
+    path =
+      write_book!("ctor-step.muro", """
+      data T : Type where
+        pingStep : T
+
+      session ping := recv Nat end
+      """)
+
+    src = render!(path)
+    assert src =~ "pingStep : T"
+    assert src =~ "def pingStep_2"
+    refute src =~ "def pingStep ("
+  end
+
+  test "a family kind does not take a runtime helper name" do
+    path =
+      write_book!("helper-kind.muro", """
+      data Step : Type where
+        muroBLen : Step
+
+      data Report : Type where
+        ok : Report
+
+      session task-work := send Report end
+      session server-wait := recv Report end
+
+      conform task : task-work := put ok done
+
+      conform server : server-wait :=
+        get (r : Report) done
+
+      meet slot : server with task buffer 1
+
+      family box : slot per key of Step
+        muroBLen never held
+      """)
+
+    src = render!(path)
+    assert src =~ "def muroBLen"
+    assert src =~ "def muroBLen_2 : Nat := 0"
+    refute src =~ "def muroBLen : Nat :="
   end
 
   test "books the machine image cannot represent are refused by name" do
@@ -313,6 +391,78 @@ defmodule Muro.EmitLeanSessionTest do
 
       assert {"", 0} == lean!(render!(data))
       assert {"", 0} == lean!(render!(run))
+    end
+
+    test "a session, constructor, or family name collision elaborates" do
+      nat =
+        write_book!("core-session.muro", """
+        session nat := recv Nat end
+        """)
+
+      done =
+        write_book!("done-run.muro", """
+        def done : run Nat := 0
+
+        session ping := recv Nat end
+        """)
+
+      step =
+        write_book!("ctor-step.muro", """
+        data T : Type where
+          pingStep : T
+
+        session ping := recv Nat end
+        """)
+
+      arrive =
+        write_book!("arrive.muro", """
+        data Step : Type where
+          arrive : Step
+
+        data Report : Type where
+          ok : Report
+
+        session task-work := send Report end
+        session server-wait := recv Report end
+
+        conform task : task-work := put ok done
+
+        conform server : server-wait :=
+          get (r : Report) done
+
+        meet slot : server with task buffer 1
+
+        family box : slot per key of Step
+          arrive never held
+        """)
+
+      helper =
+        write_book!("helper-kind.muro", """
+        data Step : Type where
+          muroBLen : Step
+
+        data Report : Type where
+          ok : Report
+
+        session task-work := send Report end
+        session server-wait := recv Report end
+
+        conform task : task-work := put ok done
+
+        conform server : server-wait :=
+          get (r : Report) done
+
+        meet slot : server with task buffer 1
+
+        family box : slot per key of Step
+          muroBLen never held
+        """)
+
+      assert {"", 0} == lean!(render!(nat))
+      assert {"", 0} == lean!(render!(done))
+      assert {"", 0} == lean!(render!(step))
+      assert {"", 0} == lean!(render!(arrive))
+      assert {"", 0} == lean!(render!(helper))
     end
   end
 

@@ -22,7 +22,7 @@ defmodule Muro.Emit.Lean.Pure do
   # empty type, which the book's proof makes unreachable) is `panic!`,
   # which needs `Inhabited` of its type.
 
-  alias Muro.Emit.Lean.Name
+  alias Muro.Emit.Lean.{Name, Runtime}
   alias Muro.IR
 
   @doc false
@@ -70,8 +70,9 @@ defmodule Muro.Emit.Lean.Pure do
 
     with :ok <- check_atoms(atoms, data),
          :ok <- scan_funs(funs) do
+      used = MapSet.union(used, reserved())
       {type_lean, used} = claim_types(data_defs, atoms, used)
-      ctors = claim_ctors(data_defs, atoms)
+      {ctors, used} = claim_ctors(data_defs, atoms, used)
       {fun_lean, used} = claim_funs(funs, used)
 
       env = %{
@@ -163,25 +164,36 @@ defmodule Muro.Emit.Lean.Pure do
     end)
   end
 
-  defp claim_ctors(data_defs, atoms) do
-    rows =
-      Enum.flat_map(data_defs, fn d ->
+  # One set is seeded with Lean core names and the runtime helpers, then
+  # types, then constructor short names as Lean sees them in the
+  # namespace, then runs. A second inductive may reuse a constructor
+  # short name (`Tree.leaf` and `Bush.leaf`); those names are still
+  # reserved so a run cannot take them.
+  defp reserved, do: MapSet.new(Name.core() ++ Runtime.names())
+
+  defp claim_ctors(data_defs, atoms, used) do
+    {rows, used} =
+      Enum.map_reduce(data_defs, used, fn d, used ->
         {pairs, _} =
-          Enum.map_reduce(d.ctors, MapSet.new(Name.inductive_aux()), fn c, used ->
-            {raw, used} = Name.claim(c.name, used)
-            {{{d.name, c.name}, Name.ident(raw)}, used}
+          Enum.map_reduce(d.ctors, MapSet.new(Name.inductive_aux()), fn c, tused ->
+            {raw, tused} = Name.claim(c.name, tused)
+            {{{d.name, c.name}, Name.ident(raw)}, tused}
           end)
 
-        pairs
+        {pairs, remember_shorts(used, pairs)}
       end)
 
     {atom_rows, _} =
-      Enum.map_reduce(atoms, MapSet.new(Name.inductive_aux()), fn a, used ->
-        {raw, used} = Name.claim(a, used)
-        {{{"Atom", a}, Name.ident(raw)}, used}
+      Enum.map_reduce(atoms, MapSet.new(Name.inductive_aux()), fn a, tused ->
+        {raw, tused} = Name.claim(a, tused)
+        {{{"Atom", a}, Name.ident(raw)}, tused}
       end)
 
-    Map.new(rows ++ atom_rows)
+    {Map.new(List.flatten(rows) ++ atom_rows), remember_shorts(used, atom_rows)}
+  end
+
+  defp remember_shorts(used, pairs) do
+    Enum.reduce(pairs, used, fn {_key, ident}, acc -> MapSet.put(acc, Name.raw(ident)) end)
   end
 
   defp claim_funs(funs, used) do
@@ -666,15 +678,7 @@ defmodule Muro.Emit.Lean.Pure do
     end
   end
 
-  defp global_raw(env) do
-    raws =
-      (Map.values(env.fun_lean) ++ Map.values(env.type_lean))
-      |> Enum.map(&unguillemet/1)
-
-    MapSet.new(raws ++ Name.core() ++ Muro.Emit.Lean.Runtime.names())
-  end
-
-  defp unguillemet(s), do: Name.raw(s)
+  defp global_raw(env), do: env.used
 
   defp bind_local(locals, "_", _globals), do: {"_", locals}
 

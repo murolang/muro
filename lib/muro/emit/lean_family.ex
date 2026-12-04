@@ -24,11 +24,14 @@ defmodule Muro.Emit.Lean.Family do
   end
 
   @doc false
-  def render(image, used) when is_map(image) and is_struct(used, MapSet) do
+  def render(image, used, ctor_seed)
+      when is_map(image) and is_struct(used, MapSet) and is_struct(ctor_seed, MapSet) do
     {ns, used} = Machine.claim(Name.camel(image.name), used)
 
     inner =
-      MapSet.union(Machine.ctor_used(), MapSet.union(engine_names(), MapSet.new(Name.core())))
+      used
+      |> MapSet.union(engine_names())
+      |> MapSet.union(Machine.ctor_used())
 
     {kind_names, inner} = claim_kinds(image.ctors, inner)
     {once_names, inner} = claim_once(image, inner)
@@ -61,7 +64,7 @@ defmodule Muro.Emit.Lean.Family do
         if(held?, do: ["waiting_once"], else: []) ++
         ["newFloor", "newNext"]
 
-    {funs, _inner} =
+    {funs, inner} =
       Enum.reduce(bases, {%{}, inner}, fn base, {map, inner} ->
         {ident, inner} = Machine.claim(base, inner)
         {Map.put(map, base, ident), inner}
@@ -88,7 +91,13 @@ defmodule Muro.Emit.Lean.Family do
       fns: funs
     }
 
-    {:ok, source(image, ns, kind_names, once_names, funs), outline, used}
+    ctor_seed =
+      Machine.remember(
+        ctor_seed,
+        [ns] ++ Map.values(kind_names) ++ Map.values(once_names) ++ Map.values(funs)
+      )
+
+    {:ok, source(image, ns, kind_names, once_names, funs), outline, inner, ctor_seed}
   end
 
   defp claim_kinds(ctors, used) do

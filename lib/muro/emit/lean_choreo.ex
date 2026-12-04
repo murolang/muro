@@ -6,24 +6,28 @@ defmodule Muro.Emit.Lean.Choreo do
   @doc false
   # `preamble` is the step list of a family of this choreography, or nil
   # when no family uses the monitor.
-  def render(image, preamble, used) when is_map(image) and is_struct(used, MapSet) do
+  def render(image, preamble, used, ctor_seed)
+      when is_map(image) and is_struct(used, MapSet) and is_struct(ctor_seed, MapSet) do
     case table(image) do
       {:error, _} = err ->
         err
 
       {:ok, info} ->
-        {names, used} = claim(image, info, preamble != nil, used)
-        {:ok, source(image, info, names, preamble), outline(image, names, preamble), used}
+        {names, used, ctor_seed} = claim(image, info, preamble != nil, used, ctor_seed)
+
+        {:ok, source(image, info, names, preamble), outline(image, names, preamble), used,
+         ctor_seed}
     end
   end
 
   @doc false
-  def render_family(cfam, monitor, used) when is_map(cfam) and is_map(monitor) do
+  def render_family(cfam, monitor, used, ctor_seed)
+      when is_map(cfam) and is_map(monitor) and is_struct(ctor_seed, MapSet) do
     {ns, used} = Machine.claim(Name.camel(cfam.name), used)
-    inner = MapSet.union(Machine.ctor_used(), MapSet.new(Name.core()))
+    inner = MapSet.union(used, Machine.ctor_used())
     bases = ["State", "new", "stepShared", "step", "done", "sharedDone", "newShared"]
 
-    {funs, _} =
+    {funs, inner} =
       Enum.reduce(bases, {%{}, inner}, fn base, {map, inner} ->
         {ident, inner} = Machine.claim(base, inner)
         {Map.put(map, base, ident), inner}
@@ -37,7 +41,8 @@ defmodule Muro.Emit.Lean.Choreo do
       monitor: monitor.step
     }
 
-    {:ok, family_source(cfam, monitor, ns, funs), outline, used}
+    ctor_seed = Machine.remember(ctor_seed, [ns] ++ Map.values(funs))
+    {:ok, family_source(cfam, monitor, ns, funs), outline, inner, ctor_seed}
   end
 
   defp table(image) do
@@ -121,7 +126,7 @@ defmodule Muro.Emit.Lean.Choreo do
     |> Enum.uniq()
   end
 
-  defp claim(image, info, pre?, used) do
+  defp claim(image, info, pre?, used, ctor_seed) do
     {type_raw, used} = Name.claim(Name.camel(image.name), used)
     type = Name.ident(type_raw)
     lower = lower_first(type_raw)
@@ -138,7 +143,25 @@ defmodule Muro.Emit.Lean.Choreo do
     {done_spec, used} = Machine.claim(done <> "Exact", used)
     {step_spec, used} = Machine.claim(step <> "Spec", used)
 
-    ctor_used = Machine.ctor_used()
+    tops = [
+      type_raw,
+      state,
+      err,
+      ev,
+      role,
+      msg,
+      choice,
+      new,
+      done,
+      step,
+      pre,
+      done_spec,
+      step_spec
+    ]
+
+    ctor_seed = Machine.remember(ctor_seed, tops)
+
+    ctor_used = Machine.ctor_set(ctor_seed)
     {invalid, ctor_used} = Machine.claim("invalid", ctor_used)
 
     {nodes, ctor_used} =
@@ -149,9 +172,9 @@ defmodule Muro.Emit.Lean.Choreo do
 
     {done_ctor, _} = Machine.claim("done", ctor_used)
 
-    {role_ctors, _} = claim_list(info.roles, Machine.ctor_used())
-    {msg_ctors, _} = claim_list(info.msgs, Machine.ctor_used())
-    {choice_ctors, _} = claim_list(info.choices, Machine.ctor_used())
+    {role_ctors, _} = claim_list(info.roles, Machine.ctor_set(ctor_seed))
+    {msg_ctors, _} = claim_list(info.msgs, Machine.ctor_set(ctor_seed))
+    {choice_ctors, _} = claim_list(info.choices, Machine.ctor_set(ctor_seed))
 
     names = %{
       type: type,
@@ -180,7 +203,18 @@ defmodule Muro.Emit.Lean.Choreo do
       start: image.start
     }
 
-    {names, used}
+    used =
+      Machine.remember(
+        used,
+        tops ++
+          [invalid, done_ctor] ++
+          Map.values(nodes) ++
+          Map.values(role_ctors) ++
+          Map.values(msg_ctors) ++
+          Map.values(choice_ctors)
+      )
+
+    {names, used, ctor_seed}
   end
 
   defp claim_list(items, used) do

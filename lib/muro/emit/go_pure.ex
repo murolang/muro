@@ -38,6 +38,7 @@ defmodule Muro.Emit.Go.Pure do
   """
 
   alias Muro.Emit.Go
+  alias Muro.Emit.Go.Repr, as: GoRepr
   alias Muro.Emit.Go.Session
   alias Muro.Emit.Name
   alias Muro.IR
@@ -123,20 +124,26 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp prepare(book, used) do
-    if Enum.any?(book, &(Map.get(&1, :mode) == :run)) do
-      case IR.elaborate(book, closures: true) do
-        {:ok, funs} ->
-          with :ok <- scan(funs),
-               {:ok, env} <- build_env(book, funs, used),
-               :ok <- scan_data(env) do
-            {:ok, env}
-          end
+    case GoRepr.plans(book) do
+      {:error, msg} ->
+        {:error, msg}
 
-        {:error, reason} ->
-          {:error, elab_error(reason)}
-      end
-    else
-      :skip
+      reprs ->
+        if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) do
+          case IR.elaborate(book, closures: true) do
+            {:ok, funs} ->
+              with :ok <- scan(funs),
+                   {:ok, env} <- build_env(book, funs, used, reprs),
+                   :ok <- scan_data(env) do
+                {:ok, env}
+              end
+
+            {:error, reason} ->
+              {:error, elab_error(reason)}
+          end
+        else
+          :skip
+        end
     end
   end
 
@@ -192,7 +199,7 @@ defmodule Muro.Emit.Go.Pure do
   defp kind_label(:opaque), do: "opaque"
   defp kind_label(:unsupported), do: "unsupported"
 
-  defp build_env(book, funs, used) do
+  defp build_env(book, funs, used, reprs) do
     data =
       book
       |> Enum.filter(&(Map.get(&1, :kind) == :data))
@@ -213,6 +220,12 @@ defmodule Muro.Emit.Go.Pure do
       {atom_fun, used} = claim_atom_funs(atoms, atom_struct, used)
       {helpers, used} = claim_helpers(used)
 
+      {repr, used} =
+        case reprs do
+          {:ok, plans} -> GoRepr.claim(plans, data, used)
+          :none -> {nil, used}
+        end
+
       {:ok,
        %{
          book: book,
@@ -232,6 +245,7 @@ defmodule Muro.Emit.Go.Pure do
          atom_fun: atom_fun,
          fun_go: fun_go,
          helpers: helpers,
+         repr: repr,
          nat_helpers: %{},
          nat_helper_text: "",
          locals: %{},
@@ -445,6 +459,17 @@ defmodule Muro.Emit.Go.Pure do
         {:error, msg}
 
       {:ok, env, funs} ->
+        {repr_src, pkgs} =
+          case env.repr do
+            nil -> {"", []}
+            claims -> GoRepr.render(env, claims)
+          end
+
+        env =
+          if repr_src != "" and String.contains?(repr_src, env.runtime.nat),
+            do: %{env | needs: MapSet.put(env.needs, :nat)},
+            else: env
+
         src =
           [
             section_comment(),
@@ -453,7 +478,8 @@ defmodule Muro.Emit.Go.Pure do
             atom_src(env),
             env.nat_helper_text,
             helpers_src(env),
-            Enum.join(funs, "\n")
+            Enum.join(funs, "\n"),
+            repr_src
           ]
           |> Enum.reject(&(&1 == ""))
           |> Enum.join("\n")
@@ -462,10 +488,17 @@ defmodule Muro.Emit.Go.Pure do
           env.needs
           |> maybe_need(:big, MapSet.member?(env.needs, :nat) or big_helper?(env))
           |> maybe_need(:utf8, MapSet.member?(env.needs, :utf8))
+          |> MapSet.union(MapSet.new(pkgs, &{:pkg, &1}))
 
         {:ok, src, needs}
     end
   end
+
+  @doc false
+  def type_of(env, lay), do: go_type(env, lay)
+
+  @doc false
+  def inst(env, name, args, lay), do: norm_lay(instantiate(env, name, args, lay))
 
   defp maybe_need(needs, _flag, false), do: needs
   defp maybe_need(needs, flag, true), do: MapSet.put(needs, flag)

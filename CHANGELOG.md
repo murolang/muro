@@ -1,14 +1,19 @@
 # Changelog
 
-## 0.25.8
+## 0.25.9
 
 `muro emit --backend lean` writes a session as a finite state machine, a choreography as a monitor, and a family of a choreography as one copy of that monitor per key. A keyed family is a dispatcher: `arrive`, `resolve`, `withdraw`, `waiting_on`, `skip`, `drop_key`, `revert`, and `close_keys` return `Except`, with the same decisions as the family step. A small finite machine has a `decide` theorem for its transitions and for its accepting state. A larger finite machine has one `rfl` example per accepted step. A keyed family has no `decide` theorem over keys. A temporal declaration in that file is a comment. A stream is still refused. The file still needs Lean 4 core only, and a closed evidence equation is still a theorem the kernel checks by `rfl`.
 
 ### Tests
 
-- `test/fixtures/emit-examples.digest`: the Go image header carrying 0.25.8.
+- `test/fixtures/emit-examples.digest`: the Lean image of the examples, and the Go image header carrying 0.25.9.
 
-## 0.25.4
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.9"}`.
+- Version 0.25.9.
+
+## 0.25.6
 
 `muro emit --backend lean` writes `<stem>.lean`: one Lean 4 file that
 needs Lean 4 core only, with no Mathlib. A `data` type is an
@@ -23,8 +28,76 @@ backends collect is a `theorem … := rfl`, which the Lean kernel checks
 when the file is elaborated. The file has no `sorry`, `partial`, or
 `unsafe`. `--namespace NAME` sets the namespace; absent, it is the stem
 in UpperCamel. A session, choreography, keyed family, stream, or
-polymorphic run (`lean: opaque in f`) is refused. `Muro.emit_lean/2` is
-the library call.
+polymorphic run (`lean: opaque in f`) is refused. A refusal of a
+choreography, a keyed family, or a temporal declaration names that
+kind. A run whose name is a constructor, a Lean core name, or a
+runtime helper is claimed (`leaf_2`, `Repr_2`, `muroBLen_2`).
+`Muro.emit_lean/2` is the library call.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.6"}`.
+- Version 0.25.6.
+
+## 0.25.5
+
+The Rust emitter reads a `Slice` or a `String` through a borrowed view
+when the use is a length, an index, an equality, or a narrowing under
+one of those. A binder is read in place and a byte or string literal
+is compared as `b"..."` or `"..."`, so those reads no longer take a
+share of a buffer or allocate a `muro__slice` for the literal.
+`muro__slice_eq` and `muro__slice_get` take `&[u8]`; `muro__str_eq`
+and `muro__str_len` take `&str`. `muro__bytes_sub`,
+`muro__bytes_until`, and `muro__bytes_after` narrow a borrowed view.
+
+A `sliceFold` step borrows its `Slice` captures and the rest of the
+input, so the loop no longer clones them on every octet. The
+accumulator stays by value. A step a stream also names keeps
+by-value parameters.
+
+A run that only reads a `Slice` or `String` parameter keeps its
+by-value signature and lends the parameter to a private `muro__ref_`
+function that takes it by reference. Calls within the book call that
+function. A call from a host that takes the value by value is
+unchanged.
+
+### Tests
+
+- `test/muro_emit_rust_borrow_test.exs`: borrowed reads, literal
+  comparisons, fold steps, and lending keep the same results; a
+  shared buffer is not held after a read; those loops allocate
+  nothing; the emitted text has no per-byte `.clone()` or
+  `muro__slice_static` of a comparison literal; `rustc -D warnings
+  -F unsafe_code` builds the book; a second emit is identical.
+- The existing Rust emit tests.
+- The borrow tests also cover a `match` arm that returns a parameter,
+  mutually recursive runs that only read a `Slice`, a nested
+  `sliceFold`, a step a stream also names, and a parameter that
+  escapes through a pair.
+- `manual/emit.md` describes the borrowed views, the `muro__ref_`
+  helpers, and the 0.25.4 / 0.25.5 shared-runtime break.
+- `test/fixtures/native-main/{bytes,fnv_slice}/*.rs`: the Rust image
+  of those examples.
+- `test/fixtures/emit-examples.digest`: the Rust image of the
+  examples, and the Go image header carrying 0.25.5.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.25.5"}`.
+- Version 0.25.5.
+
+
+## 0.25.4
+
+`--backend go` writes the book's `repr` codecs. Each `repr` is a
+`Decode<T>(value any, table *ReprTable) (T, *ReprTable, error)` and an
+`Encode<T>(value T, table *ReprTable) (any, error)` beside the runs,
+from the same plan the Elixir and JavaScript codecs use. A refusal is a
+`*ReprError` with the path and the reason the Elixir codec returns, and
+it unwraps to `ErrRepr`. Names are interned in a `*ReprTable` that is
+never changed. A book of `data` and `repr` with no `run` and no session
+is now a Go file. A book with no `repr` emits the same text, and a
+session payload with a `repr` is still `go: repr payload`.
 
 ## 0.25.3
 
