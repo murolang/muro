@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.25.8
+
+The Go backend emits a stream as `MuroStream[T]`. `Uncons` applies the
+step once and returns the element paired with the advanced stream.
+A jump into another session, or into the dual of one, is emitted when
+a jump to the same session is refused, and the actuals rebind the
+target's parameters. A `case` on a run of one argument converts the
+value, calls the run, and follows the constructor of the result.
+A book that declares `data` and no session is the sealed types and
+their constructors.
+
+A book Go already emitted stays byte-identical. The wider lowering
+runs only after the previous one refuses.
+
+### Tests
+
+- Stream heads agree with `Muro.IR.Eval`, including a `Nat` past
+  `int64`.
+- A jump into another session or its dual, and a `case` on a run,
+  agree with the Elixir machines.
+- Frame, utf-8, and request runs from the muro-http books agree with
+  `Muro.IR.Eval`.
+- The live tests are not on CI. A runner without Go skips them.
+
+### Package
+
+- Version 0.25.8.
+
 ## 0.25.5
 
 The Rust emitter reads a `Slice` or a `String` through a borrowed view
