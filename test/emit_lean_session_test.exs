@@ -58,12 +58,16 @@ defmodule Muro.EmitLeanSessionTest do
     path
   end
 
+  # `System.cmd/3` needs a binary. `@lean` is `nil` when `lean` is not on
+  # PATH, so pass `"lean"` then. Those tests are skipped; without this
+  # Elixir 1.20 warns `System.cmd(nil, …)` and `--warnings-as-errors`
+  # aborts a green run, as CI does.
   defp lean!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-lean-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     file = Path.join(dir, "Book.lean")
     File.write!(file, src)
-    {out, code} = System.cmd(@lean, [file], stderr_to_stdout: true)
+    {out, code} = System.cmd(@lean || "lean", [file], stderr_to_stdout: true)
     File.rm_rf!(dir)
     {out, code}
   end
