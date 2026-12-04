@@ -23,6 +23,7 @@ defmodule Muro.Emit.Lean.Session do
   defp table(image) do
     Enum.reduce_while(image.states, {:ok, []}, fn st, {:ok, acc} ->
       case actions(st, image.down) do
+        {:error, msg} -> {:halt, {:error, msg}}
         :error -> {:halt, {:error, "lean: unsupported session #{image.name}"}}
         {:ok, acts} -> {:cont, {:ok, acc ++ [{st, acts}]}}
       end
@@ -55,6 +56,7 @@ defmodule Muro.Emit.Lean.Session do
   defp actions(st, marked?) do
     case protocol(st) do
       :error -> :error
+      {:error, _} = err -> err
       {:ok, acts} -> {:ok, maybe_down(acts, st, marked?)}
     end
   end
@@ -73,6 +75,13 @@ defmodule Muro.Emit.Lean.Session do
       _ -> :error
     end
   end
+
+  # The shared session compiler may keep a case on a run (`:scrut :run`)
+  # so a Go stepper can apply that run to the received binder. The Lean
+  # step has no payload argument, so those arm constructors would be
+  # emitted as if they were the action. Refuse the book by name.
+  defp protocol(%{dest: {:case, {:run, _, _}, _, _}}), do: {:error, "lean: run case"}
+  defp protocol(%{dest: {:case, {:run, _, _, _}, _, _}}), do: {:error, "lean: run case"}
 
   defp protocol(%{dest: {:case, _, arms, jumps}}) when jumps in [nil, []] and is_list(arms) do
     Enum.reduce_while(arms, [], fn

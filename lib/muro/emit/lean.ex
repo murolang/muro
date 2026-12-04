@@ -211,7 +211,9 @@ defmodule Muro.Emit.Lean do
     pairs = Enum.map(plan.sessions, fn sess -> {sess, Map.fetch!(plan.opened, sess.name)} end)
 
     Enum.reduce_while(pairs, {:ok, [], ctx}, fn {sess, entry}, {:ok, acc, ctx} ->
-      case GoSession.compile(sess, entry, ctx) do
+      # The Lean step has no payload, so a case on a run cannot be
+      # emitted faithfully. Do not retry that lowering.
+      case GoSession.compile(sess, entry, ctx, nil, run_case: false) do
         {:error, msg} -> {:halt, lean_err({:error, msg})}
         {:ok, image} -> {:cont, {:ok, acc ++ [image], %{ctx | match: image.match}}}
       end
