@@ -159,7 +159,7 @@ defmodule Muro.BytesTest do
     mod = Module.concat(Muro.BytesProbe, "M#{System.unique_integer([:positive])}")
     assert {:ok, src} = Muro.emit_file(Path.join(dir, "bytes.muro"), mod)
     assert src =~ "byte_size"
-    assert src =~ ":binary.part"
+    assert src =~ "binary_part"
     assert src =~ "<<255>>"
     refute src =~ "muro__ALLOC"
 

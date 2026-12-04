@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.26.3
+
+The Elixir emitter lowers `sliceUntil`, `sliceAfter`, `slice`, and
+`sliceGet` / `bytesGet` to inlined module helpers (`muro_btil/2`,
+`muro_baft/2`, `muro_bsub/3`, `muro_bget/2`) when those primitives
+appear inside `emit_module/2`. A one-byte search used to be a fresh
+`:binary.match(s, <<b>>)` in a closure applied at every call site,
+then a `:binary.part/3` or `:binary.at/2`. The helpers scan the first
+16 octets by pattern matching and continue with `:binary.match/2`
+past that. The needle is the byte modulo 256, as `<<b>>` was. A slice
+is `binary_part/3`. Outside `emit_module/2` the primitives stay the
+closures applied in place. `Muro.Emit.Helpers.Scan` reserves the new
+names, so a run of that spelling takes the `_2` form.
+
+The emitted module computes the same values. A search that hits in
+the first 16 octets, or misses on a short slice, is cheaper than a
+`:binary.match/2` call; a search that runs past 16 octets pays a
+little more (about 100 ns on a 4 KB miss).
+
+### Tests
+
+- `test/muro_emit_bytes_helpers_test.exs`: the module calls the
+  helpers; the helper names are reserved; the helpers agree with the
+  closures on random slices of length 0–40, 63–65, 200, and 4096, on
+  many byte values, and on offsets and lengths at and past the edges.
+- `test/muro_bytes_test.exs`: the Elixir image of `examples/bytes.muro`
+  contains `binary_part`.
+- `test/fixtures/native-main/bytes/bytes.ex.golden`: the Elixir image
+  of that example.
+- `test/fixtures/emit-examples.digest`: the Elixir images of `bytes`,
+  `request-line`, `unboxed`, and `word_match`, and the Go image header
+  carrying 0.26.3.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.3"}`.
+- Version 0.26.3.
+
 ## 0.26.2
 
 `muro emit --backend lean` writes a session as a finite state machine, a choreography as a monitor, and a family of a choreography as one copy of that monitor per key. A keyed family is a dispatcher: `arrive`, `resolved`, `withdraw`, `waiting_on`, `skip`, `drop_key`, `revert`, and `close_keys` return `Except`, with the same decisions as the family step. Session, monitor, and family names, including `rfl`, `not`, and `min`, are claimed against the reserved identifier set derived from the Lean sources under `lib/muro/emit/lean*`. A small finite machine has a `decide` theorem for its transitions and for its accepting state. A larger finite machine has one `rfl` example per accepted step. A keyed family has no `decide` theorem over keys. A temporal declaration in that file is a comment. A stream is still refused. The file still needs Lean 4 core only, and a closed evidence equation is still a theorem the kernel checks by `rfl`. The reserved-identifier scan treats a type arrow (`→`) as the end of a binder list, so `| some_2 : Nat → Wrap` does not bind `Nat` or `Wrap`. A dotted path (`Tree.node`, `PlanRole.a`) is not a binder. A destructuring `let` and a `def`, `structure`, or `namespace` whose name is interpolated still bind their parameters and fields, so those names stay out of the reserved set.
