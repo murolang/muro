@@ -7,8 +7,8 @@
 #endif
 #ifndef MURO__PRELUDE
 #define MURO__PRELUDE
-typedef struct muro__nat muro__nat;
-struct muro__nat { uint8_t muro__field_tag; muro__nat *muro__field_suc; }; /* 0 = zero, 1 = suc */
+typedef uint64_t muro__nat;
+typedef uint64_t muro__slot;
 typedef struct muro__unit muro__unit;
 struct muro__unit { uint8_t muro__field_tag; };
 #endif
@@ -20,10 +20,10 @@ typedef enum muro__word_sessionzdcalls {
   muro__word_sessionzdcalls_Bool_true_k = 0,
   muro__word_sessionzdcalls_Bool_false_k = 1
 } muro__word_sessionzdcalls;
-muro__nat *id(muro__nat *n);
-muro__nat *bump(muro__nat *n);
-muro__nat *zzero(void);
-muro__nat *kept(void);
+muro__nat id(muro__nat n);
+muro__nat bump(muro__nat n);
+muro__nat zzero(void);
+muro__nat kept(void);
 
 #include <stddef.h>
 #include <stdint.h>

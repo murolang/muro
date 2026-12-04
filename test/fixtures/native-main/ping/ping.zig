@@ -2,45 +2,34 @@
 
 const muro__std = @import("std");
 
-pub const muro__Nat = union(enum) {
-    muro__tag_zero,
-    muro__tag_suc: *const muro__Nat,
-};
+pub const muro__Nat = u64;
 
-const muro__val_Nat_zero: muro__Nat = .muro__tag_zero;
-
-pub fn muro__zero() *const muro__Nat {
-    return &muro__val_Nat_zero;
+pub fn muro__zero() muro__Nat {
+    return 0;
 }
 
-pub fn muro__suc(muro__allocator: muro__std.mem.Allocator, muro__n: *const muro__Nat) !*const muro__Nat {
-    const muro__p = try muro__allocator.create(muro__Nat);
-    muro__p.* = .{ .muro__tag_suc = muro__n };
-    return muro__p;
+pub fn muro__suc(muro__n: muro__Nat) muro__Nat {
+    const muro__s = @addWithOverflow(muro__n, 1);
+    if (muro__s[1] != 0) @panic("muro Nat overflow");
+    return muro__s[0];
 }
 
-pub fn muro__from_u64(muro__allocator: muro__std.mem.Allocator, muro__k: u64) !*const muro__Nat {
-    var muro__n = muro__zero();
-    var muro__i: u64 = muro__k;
-    while (muro__i > 0) {
-        muro__n = try muro__suc(muro__allocator, muro__n);
-        muro__i -= 1;
-    }
+pub fn muro__from_u64(muro__k: u64) muro__Nat {
+    return muro__k;
+}
+
+pub fn muro__to_u64(muro__n: muro__Nat) u64 {
     return muro__n;
 }
 
-pub fn muro__to_u64(muro__n: *const muro__Nat) u64 {
-    var muro__k: u64 = 0;
-    var muro__cur = muro__n;
-    while (true) {
-        switch (muro__cur.*) {
-            .muro__tag_zero => return muro__k,
-            .muro__tag_suc => |muro__p| {
-                muro__k += 1;
-                muro__cur = muro__p;
-            },
-        }
-    }
+pub fn muro__box_nat(muro__allocator: muro__std.mem.Allocator, muro__n: muro__Nat) !*const muro__Nat {
+    const muro__p = try muro__allocator.create(muro__Nat);
+    muro__p.* = muro__n;
+    return muro__p;
+}
+
+pub fn muro__unbox_nat(muro__p: *const anyopaque) muro__Nat {
+    return muro__reveal(muro__Nat, muro__p).*;
 }
 
 pub const muro__Unit = union(enum) { muro__tag_tt };

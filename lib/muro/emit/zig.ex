@@ -9,11 +9,16 @@ defmodule Muro.Emit.Zig do
   of a pointer and an octet length. An `Opt` of unboxed data is `c:unboxed`.
 
   Every run takes an allocator first and returns an error union. A caller
-  can pass a `muro__std.heap.ArenaAllocator` and reset it. `Nat` and user
-  data are tagged unions. A fieldless constructor is one static value. An
-  `unboxed data` value is the union itself: its constructor does not take
-  the allocator and does not call `create`. A stream is a seed, an
-  environment, and a step.
+  can pass a `muro__std.heap.ArenaAllocator` and reset it. `Nat` is
+  `muro__Nat`, a `u64`. `suc` and a library `plus` panic with
+  `muro Nat overflow` when the value is already 2^64−1. A numeral that
+  does not fit is refused. A parameter, a return, a data field, an
+  `Opt`, and an environment capture are that integer. A pair slot and a
+  stream seed box one `u64`, because those slots stay `*const anyopaque`.
+  User data are tagged unions. A fieldless constructor is one static
+  value. An `unboxed data` value is the union itself: its constructor
+  does not take the allocator and does not call `create`. A stream is a
+  seed, an environment, and a step.
 
   Identifiers come from `Muro.Emit.Name`. A source name is spelled there.
   A helper, a step, a constructor argument, and a temporary are generated
@@ -54,7 +59,7 @@ defmodule Muro.Emit.Zig do
   def generated_samples do
     tags = ~w(
       std Nat Unit Pair Stream Atom Step
-      zero suc tt from_u64 to_u64 erase reveal pair stream_new no_env
+      zero suc tt from_u64 to_u64 box_nat unbox_nat erase reveal pair stream_new no_env
       allocator env seed
       field_fst field_snd field_step field_seed field_env
       tag_zero tag_suc tag_tt
@@ -115,6 +120,8 @@ defmodule Muro.Emit.Zig do
   def outline(book, _stem) when is_list(book) do
     case IR.elaborate(book) do
       {:ok, funs} ->
+        funs = Muro.Emit.NatPrim.refine_funs(funs, book)
+
         with :ok <- Emit.refuse_may_fail(book),
              :ok <- Emit.refuse_unboxed_opt(book, funs),
              {:ok, st, groups, _scan, _flags, steps, _step_info} <- image(book, funs) do
@@ -165,6 +172,8 @@ defmodule Muro.Emit.Zig do
   end
 
   defp compile(book, funs, _stem) do
+    funs = Muro.Emit.NatPrim.refine_funs(funs, book)
+
     with {:ok, st, _groups, scan, flags, steps, step_info} <- image(book, funs),
          {:ok, fns} <- emit_funs(funs, st) do
       atoms = st.atoms
@@ -246,12 +255,14 @@ defmodule Muro.Emit.Zig do
     {head, env, st, params} = fold_open(fun, st0)
 
     with {:ok, {lines, ex, lay, eff, _st}} <- emit_tm(fun.body, env, st) do
+      expr = coerce(force(ex, eff), lay, fun.ret, st)
+
       discards =
         []
-        |> alloc_discard(fun.body, st, lines, ex)
+        |> alloc_discard(fun.body, st, lines, expr)
         |> param_discards(params, fun.body)
 
-      body = fn_body(discards ++ lines, coerce(force(ex, eff), lay, fun.ret, st))
+      body = fn_body(discards ++ lines, expr)
       {:ok, "#{head} {\n#{body}\n}"}
     end
   end
@@ -278,15 +289,57 @@ defmodule Muro.Emit.Zig do
   end
 
   defp emit_run(fun, st0) do
+    case Muro.Emit.NatPrim.op_of(fun.name, st0.book) do
+      {:ok, op} -> emit_nat_run(op, fun, st0)
+      :error -> emit_run_ir(fun, st0)
+    end
+  end
+
+  # Library `Nat` arithmetic is the host integer. The signature stays
+  # the run's signature, including the allocator, which the body does
+  # not use. `plus` panics on overflow. `pred` and `minus` saturate.
+  defp emit_nat_run(op, fun, st0) do
+    {head, _env, st, params} = run_open(fun, st0)
+    args = Enum.map(params, fn {_src, rn, _lay} -> rn end)
+    {lines, expr} = nat_prim_zig(op, args, st)
+    body = fn_body(["_ = #{al()};"] ++ lines, expr)
+    {:ok, "#{head} {\n#{body}\n}"}
+  end
+
+  defp nat_prim_zig(:pred, [x], _st), do: {[], "if (#{x} == 0) 0 else #{x} - 1"}
+
+  defp nat_prim_zig(:plus, [x, y], _st) do
+    r = g("n")
+
+    {[
+       "const #{r} = @addWithOverflow(#{x}, #{y});",
+       "if (#{r}[1] != 0) @panic(\"muro Nat overflow\");"
+     ], "#{r}[0]"}
+  end
+
+  defp nat_prim_zig(:max, [x, y], _st), do: {[], "if (#{x} > #{y}) #{x} else #{y}"}
+  defp nat_prim_zig(:min, [x, y], _st), do: {[], "if (#{x} < #{y}) #{x} else #{y}"}
+  defp nat_prim_zig(:minus, [x, y], _st), do: {[], "if (#{x} > #{y}) #{x} - #{y} else 0"}
+
+  defp nat_prim_zig(:compare, [x, y], st) do
+    lt = Map.fetch!(st.ctor_fns, {"Ordering", "lt"})
+    eq = Map.fetch!(st.ctor_fns, {"Ordering", "eq"})
+    gt = Map.fetch!(st.ctor_fns, {"Ordering", "gt"})
+    {[], "if (#{x} < #{y}) #{lt}() else if (#{x} == #{y}) #{eq}() else #{gt}()"}
+  end
+
+  defp emit_run_ir(fun, st0) do
     {head, env, st, params} = run_open(fun, st0)
 
     with {:ok, {lines, ex, lay, eff, _st}} <- emit_tm(fun.body, env, st) do
+      expr = coerce(force(ex, eff), lay, fun.ret, st)
+
       discards =
         []
-        |> alloc_discard(fun.body, st, lines, ex)
+        |> alloc_discard(fun.body, st, lines, expr)
         |> param_discards(params, fun.body)
 
-      body = fn_body(discards ++ lines, coerce(force(ex, eff), lay, fun.ret, st))
+      body = fn_body(discards ++ lines, expr)
       {:ok, "#{head} {\n#{body}\n}"}
     end
   end
@@ -398,6 +451,9 @@ defmodule Muro.Emit.Zig do
           lay == :string ->
             "const #{rn} = #{g("reveal")}(#{zty(:string, st)}, #{g("seed")}).*;"
 
+          lay == :nat ->
+            "const #{rn} = #{g("unbox_nat")}(#{g("seed")});"
+
           true ->
             "const #{rn} = #{g("reveal")}(#{zty(lay, st)}, #{g("seed")});"
         end
@@ -419,15 +475,18 @@ defmodule Muro.Emit.Zig do
   defp emit_tm(:tt, _env, st), do: {:ok, {[], "#{g("tt")}()", :unit, :pure, st}}
   defp emit_tm(:abort, _env, st), do: {:ok, {[], "#{stdn()}.posix.abort()", :never, :pure, st}}
 
-  defp emit_tm({:nat, n}, env, st) when is_integer(n) and n >= 0 do
-    emit_tm(nat_spine(n), env, st)
+  defp emit_tm({:nat, n}, _env, st) when is_integer(n) and n >= 0 do
+    if n > Muro.Emit.NatPrim.u64_max() do
+      {:error, Muro.Emit.NatPrim.numeral_error()}
+    else
+      {:ok, {[], "@as(#{g("Nat")}, #{n})", :nat, :pure, st}}
+    end
   end
 
   defp emit_tm({:su, u}, env, st) do
     with {:ok, {lines, ex, lay, eff, st}} <- emit_tm(u, env, st) do
-      {lines, ex, eff, st} = materialize(lines, ex, eff, st)
       arg = coerce(force(ex, eff), lay, :nat, st)
-      {:ok, {lines, "#{g("suc")}(#{al()}, #{arg})", :nat, :fail, st}}
+      {:ok, {lines, "#{g("suc")}(#{arg})", :nat, :pure, st}}
     end
   end
 
@@ -848,8 +907,8 @@ defmodule Muro.Emit.Zig do
 
   defp emit_tm({:slen, a}, env, st) do
     with {:ok, {ls, ex, lay, eff, st}} <- emit_tm(a, env, st) do
-      expr = "#{g("str_len")}(#{al()}, #{as_str(force(ex, eff), lay, st)})"
-      {:ok, {ls, expr, :nat, :fail, st}}
+      expr = "#{g("str_len")}(#{as_str(force(ex, eff), lay, st)})"
+      {:ok, {ls, expr, :nat, :pure, st}}
     end
   end
 
@@ -913,14 +972,20 @@ defmodule Muro.Emit.Zig do
   end
 
   defp emit_match(:nat, ex, [{:arm, "zero", [], z}, {:arm, "suc", [y], s}], env, st) do
-    with {:ok, zpat, zlines, zenv, st} <- {:ok, ".#{g("tag_zero")} => ", [], env, st},
-         {:ok, spat, slines, senv, st} <- suc_pattern(y, s, env, st),
-         {:ok, zarm, zlay, st} <- arm_text(z, zlines, zenv, st),
-         {:ok, sarm, slay, st} <- arm_text(s, slines, senv, st) do
-      {expr, lay, st} =
-        finish_match(ex, [{"#{zpat}", zarm, zlay}, {"#{spat}", sarm, slay}], st)
+    {pre, env1, st} =
+      if binder_used?(s, y, []) do
+        {rn, st} = local(st, spell(y))
+        {["const #{rn}: #{g("Nat")} = #{ex} - 1;"], [{y, rn, :nat} | env], st}
+      else
+        {[], env, st}
+      end
 
-      {:ok, expr, lay, st}
+    with {:ok, zarm, zlay, st} <- arm_text(z, [], env, st),
+         {:ok, sarm, slay, st} <- arm_text(s, pre, env1, st) do
+      target = join_lay([zlay, slay])
+      {ztext, st} = render_arm(elem(zarm, 0), elem(zarm, 1), elem(zarm, 2), zlay, target, st)
+      {stext, st} = render_arm(elem(sarm, 0), elem(sarm, 1), elem(sarm, 2), slay, target, st)
+      {:ok, "if ((#{ex}) == 0) #{ztext} else #{stext}", target, st}
     end
   end
 
@@ -1055,15 +1120,6 @@ defmodule Muro.Emit.Zig do
   defp shown_scrut(ex, _lay, :unknown, _st), do: ex
   defp shown_scrut(ex, lay, kind, st), do: coerce(ex, lay, scrut_lay(kind), st)
 
-  defp suc_pattern(y, body, env, st) do
-    if binder_used?(body, y, []) do
-      {rn, st} = local(st, spell(y))
-      {:ok, ".#{g("tag_suc")} => |#{rn}| ", [], [{y, rn, :nat} | env], st}
-    else
-      {:ok, ".#{g("tag_suc")} => |_| ", [], env, st}
-    end
-  end
-
   defp arm_pattern(variant, [], _binders, _body, env, st) do
     {".#{variant} => ", [], env, st}
   end
@@ -1180,6 +1236,8 @@ defmodule Muro.Emit.Zig do
   defp bind_half(slot, :string, st),
     do: "#{g("reveal")}(#{zty(:string, st)}, #{slot}).*"
 
+  defp bind_half(slot, :nat, _st), do: "#{g("unbox_nat")}(#{slot})"
+
   defp bind_half(slot, lay, st), do: "#{g("reveal")}(#{zty(lay, st)}, #{slot})"
 
   defp coerce(ex, :never, _to, _st), do: ex
@@ -1195,6 +1253,12 @@ defmodule Muro.Emit.Zig do
   defp coerce(ex, :opaque, :string, st) do
     "#{g("reveal")}(#{zty(:string, st)}, #{ex}).*"
   end
+
+  defp coerce(ex, :nat, :opaque, _st) do
+    "#{g("erase")}(try #{g("box_nat")}(#{al()}, #{ex}))"
+  end
+
+  defp coerce(ex, :opaque, :nat, _st), do: "#{g("unbox_nat")}(#{ex})"
 
   defp coerce(ex, from, to, st) do
     cond do
@@ -1247,7 +1311,7 @@ defmodule Muro.Emit.Zig do
 
   defp word_zig(k, :ton, [x], _lays, st) do
     bits = if k == :i64, do: "@as(u64, @bitCast(#{x}))", else: "@as(u64, #{x})"
-    {:ok, {[], "#{g("from_u64")}(#{al()}, #{bits})", :nat, :fail, st}}
+    {:ok, {[], "#{g("from_u64")}(#{bits})", :nat, :pure, st}}
   end
 
   defp word_zig(k, op, [x, y], _lays, st) when op in [:add, :sub, :mul] do
@@ -1353,24 +1417,12 @@ defmodule Muro.Emit.Zig do
 
   defp z_shift(k, op, x, amt, st) do
     {sh, st} = local(st, g("s"))
-    {p, st} = local(st, g("p"))
     {out, st} = local(st, g("t"))
-    {lab, st} = fresh_label(st)
     w = z_width(k)
-    zero = g("tag_zero")
-    suc = g("tag_suc")
-    nxt = g("n")
 
     lines = [
-      "var #{sh}: u32 = 0;",
-      "var #{p} = #{amt};",
-      "#{lab}: while (#{sh} + 1 < #{w}) {",
-      "    switch (#{p}.*) {",
-      "        .#{zero} => break :#{lab},",
-      "        .#{suc} => |#{nxt}| { #{sh} += 1; #{p} = #{nxt}; },",
-      "    }",
-      "}",
-      "const #{out}: #{zty(k, st)} = if (switch (#{p}.*) { .#{zero} => false, .#{suc} => true, }) #{z_shift_oob(k, op, x)} else #{z_shift_in(k, op, x, sh)};"
+      "const #{sh}: #{g("Nat")} = #{amt};",
+      "const #{out}: #{zty(k, st)} = if (#{sh} >= #{w}) #{z_shift_oob(k, op, x)} else #{z_shift_in(k, op, x, sh)};"
     ]
 
     {:ok, {lines, out, k, :pure, st}}
@@ -1418,7 +1470,7 @@ defmodule Muro.Emit.Zig do
   defp z_from_u64(:u64, bits), do: "(#{bits})"
   defp z_from_u64(:i64, bits), do: "@as(i64, @bitCast(#{bits}))"
 
-  defp pty(lay, st) when lay in [:u8, :u32, :u64, :i64, :wbool, :slice, :string],
+  defp pty(lay, st) when lay in [:nat, :u8, :u32, :u64, :i64, :wbool, :slice, :string],
     do: zty(lay, st)
 
   defp pty({:opt, _} = lay, st), do: zty(lay, st)
@@ -1666,8 +1718,8 @@ defmodule Muro.Emit.Zig do
       {:call, _, _} ->
         true
 
-      {:su, _} ->
-        true
+      {:su, u} ->
+        mentions_alloc?(u, st)
 
       {:pair, _, _} ->
         true
@@ -2131,55 +2183,40 @@ defmodule Muro.Emit.Zig do
 
   defp nat_runtime do
     nat = g("Nat")
-    zero = g("tag_zero")
-    suc = g("tag_suc")
-    val = g("val_Nat_zero")
     n = g("n")
-    p = g("p")
     k = g("k")
-    i = g("i")
-    cur = g("cur")
+    p = g("p")
+    ov = g("s")
 
     """
-    pub const #{nat} = union(enum) {
-        #{zero},
-        #{suc}: *const #{nat},
-    };
+    pub const #{nat} = u64;
 
-    const #{val}: #{nat} = .#{zero};
-
-    pub fn #{g("zero")}() *const #{nat} {
-        return &#{val};
+    pub fn #{g("zero")}() #{nat} {
+        return 0;
     }
 
-    pub fn #{g("suc")}(#{al()}: #{alloc_ty()}, #{n}: *const #{nat}) !*const #{nat} {
-        const #{p} = try #{al()}.create(#{nat});
-        #{p}.* = .{ .#{suc} = #{n} };
-        return #{p};
+    pub fn #{g("suc")}(#{n}: #{nat}) #{nat} {
+        const #{ov} = @addWithOverflow(#{n}, 1);
+        if (#{ov}[1] != 0) @panic("muro Nat overflow");
+        return #{ov}[0];
     }
 
-    pub fn #{g("from_u64")}(#{al()}: #{alloc_ty()}, #{k}: u64) !*const #{nat} {
-        var #{n} = #{g("zero")}();
-        var #{i}: u64 = #{k};
-        while (#{i} > 0) {
-            #{n} = try #{g("suc")}(#{al()}, #{n});
-            #{i} -= 1;
-        }
+    pub fn #{g("from_u64")}(#{k}: u64) #{nat} {
+        return #{k};
+    }
+
+    pub fn #{g("to_u64")}(#{n}: #{nat}) u64 {
         return #{n};
     }
 
-    pub fn #{g("to_u64")}(#{n}: *const #{nat}) u64 {
-        var #{k}: u64 = 0;
-        var #{cur} = #{n};
-        while (true) {
-            switch (#{cur}.*) {
-                .#{zero} => return #{k},
-                .#{suc} => |#{p}| {
-                    #{k} += 1;
-                    #{cur} = #{p};
-                },
-            }
-        }
+    pub fn #{g("box_nat")}(#{al()}: #{alloc_ty()}, #{n}: #{nat}) !*const #{nat} {
+        const #{p} = try #{al()}.create(#{nat});
+        #{p}.* = #{n};
+        return #{p};
+    }
+
+    pub fn #{g("unbox_nat")}(#{p}: *const anyopaque) #{nat} {
+        return #{g("reveal")}(#{nat}, #{p}).*;
     }
     """
     |> String.trim()
@@ -2494,7 +2531,7 @@ defmodule Muro.Emit.Zig do
 
     // Counts Unicode scalars by walking lead bytes. The buffer must be well-formed
     // UTF-8. A string muro emits always is. A malformed host string may be miscounted.
-    fn #{len}(#{al()}: #{alloc_ty()}, #{s}: #{ty}) !*const #{nat} {
+    fn #{len}(#{s}: #{ty}) #{nat} {
         var #{i}: usize = 0;
         var #{k}: u64 = 0;
         while (#{i} < #{s}.n) {
@@ -2509,9 +2546,11 @@ defmodule Muro.Emit.Zig do
             }
             if (#{w} > #{s}.n - #{i}) #{w} = #{s}.n - #{i};
             #{i} += #{w};
-            #{k} += 1;
+            const #{ov} = @addWithOverflow(#{k}, 1);
+            if (#{ov}[1] != 0) @panic("muro Nat overflow");
+            #{k} = #{ov}[0];
         }
-        return #{g("from_u64")}(#{al()}, #{k});
+        return #{k};
     }
 
     fn #{box}(#{al()}: #{alloc_ty()}, #{s}: #{ty}) !*#{ty} {
@@ -2536,7 +2575,4 @@ defmodule Muro.Emit.Zig do
     """
     |> String.trim()
   end
-
-  defp nat_spine(0), do: :ze
-  defp nat_spine(n) when is_integer(n) and n > 0, do: {:su, nat_spine(n - 1)}
 end

@@ -85,7 +85,7 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 | string literal | `muro__str_static` of a Rust string literal |
 | bytes literal | `muro__slice_static` of a static byte array |
 
-A `Nat` above `18446744073709551615` is a skip: `normal form is a Nat that does not fit in u64`. A `Nat` above `100000` that still fits is a skip: `normal form is a Nat above 100000`. The same sentences name the argument when that `Nat` is an argument (`argument 1 normal form is a Nat above 100000`). `muro__from_u64` builds one successor per unit. The image compares a `Nat` by walking that chain in a loop, frees the chain in a loop, and prints the count by that same walk, so `100000` compares, is freed, and a failing compare prints the failure line and the count. The test file spells that value as `muro__from_u64(100000)`. `100001` is the skip.
+A `Nat` above `18446744073709551615` is a skip: `normal form is a Nat that does not fit in u64`. The same sentence names the argument when that `Nat` is an argument (`argument 1 normal form is a Nat that does not fit in u64`). `muro__from_u64` is the integer. The image compares, frees, and prints a `Nat` with the primitive `u64` implementations, so `100001` is emitted and compared. The test file spells that value as `muro__from_u64(100001)`. A failing compare prints the integer.
 
 A word equation that ExUnit skips as a machine term is a test here when the normal form is a literal. `subi (toI64 0) (toI64 1)` prints `(18446744073709551615u64 as i64)`.
 
@@ -107,7 +107,7 @@ A Rust test entry may omit the module. The target ends with `.rs`. `impl:` is a 
 
 ```elixir
 [
-  muro: "0.25.8",
+  muro: "0.26.0",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.rs",
      [kind: :rust_test, impl: "crate::rounding"]}
