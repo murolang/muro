@@ -61,7 +61,7 @@ mix muro.emit path.muro --backend family-json   # the hold graph as JSON; a writ
 mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
 mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run; --package sets the clause
-mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
+mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, session machines, choreography monitors, keyed families, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted
 mix muro.emit path.muro --backend exunit --imports  # also that book's direct imports
 mix muro.emit path.muro --backend pytest       # pytest module on stdout; the same equations
