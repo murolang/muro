@@ -414,10 +414,8 @@ defmodule Muro.StringTest do
     static void *counting_alloc(size_t n) { allocs++; return malloc(n); }
     #define muro__ALLOC(n) counting_alloc(n)
     #include "string.c"
-    static int nat_to(muro__nat *n) {
-      int k = 0;
-      while (n && n->muro__field_tag == 1) { k++; n = n->muro__field_suc; }
-      return k;
+    static int nat_to(muro__nat n) {
+      return (int)n;
     }
     static int fail(const char *m) { fprintf(stderr, "%s\\n", m); return 1; }
     static int eqmem(muro__str s, const unsigned char *lit, size_t n) {
@@ -438,10 +436,10 @@ defmodule Muro.StringTest do
       if (allocs != base) return fail("eq alloc");
       base = allocs;
       if (nat_to(n()) != 1) return fail("accent len");
-      if (allocs != base + 2) return fail("accent nat");
+      if (allocs != base) return fail("accent nat");
       base = allocs;
       if (nat_to(two()) != 2) return fail("combining");
-      if (allocs != base + 3) return fail("combining nat");
+      if (allocs != base) return fail("combining nat");
       if (nat_to(wavezun()) != 1) return fail("wave");
       if (nat_to(nulzun()) != 1) return fail("nul len");
       if (nat_to(emptyzun()) != 0) return fail("empty len");
@@ -473,10 +471,8 @@ defmodule Muro.StringTest do
     static void *counting_alloc(size_t n) { allocs++; return malloc(n); }
     #define muro__ALLOC(n) counting_alloc(n)
     #include "native.c"
-    static int nat_to(muro__nat *n) {
-      int k = 0;
-      while (n && n->muro__field_tag == 1) { k++; n = n->muro__field_suc; }
-      return k;
+    static int nat_to(muro__nat n) {
+      return (int)n;
     }
     static int fail(const char *m) { fprintf(stderr, "%s\\n", m); return 1; }
     static int eqmem(muro__str s, const unsigned char *lit, size_t n) {
@@ -606,7 +602,7 @@ defmodule Muro.StringTest do
     """
     const std = @import("std");
     const s = @import("string.zig");
-    fn nat(n: *const s.muro__Nat) u64 { return s.muro__to_u64(n); }
+    fn nat(n: s.muro__Nat) u64 { return s.muro__to_u64(n); }
     test "string" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
@@ -643,7 +639,7 @@ defmodule Muro.StringTest do
     """
     const std = @import("std");
     const m = @import("native.zig");
-    fn nat(n: *const m.muro__Nat) u64 { return m.muro__to_u64(n); }
+    fn nat(n: m.muro__Nat) u64 { return m.muro__to_u64(n); }
     fn expect_str(s: m.muro__str, lit: []const u8) !void {
         try std.testing.expectEqual(lit.len, s.n);
         if (lit.len != 0) try std.testing.expectEqualSlices(u8, lit, s.p[0..s.n]);

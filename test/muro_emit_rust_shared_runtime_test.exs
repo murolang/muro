@@ -258,7 +258,7 @@ defmodule Muro.EmitRustSharedRuntimeTest do
       refute book =~ "pub struct muro__Nat"
       refute book =~ "unsafe"
       assert runtime =~ "pub struct muro__slice {"
-      assert runtime =~ "pub struct muro__Nat("
+      assert runtime =~ "pub type muro__Nat = ::std::primitive::u64;"
       assert runtime =~ "pub struct muro__Erased("
       assert runtime =~ "pub struct muro__str {"
       assert runtime =~ "pub buf: muro__bytes_buf"
@@ -273,7 +273,7 @@ defmodule Muro.EmitRustSharedRuntimeTest do
       assert {:ok, [rs]} = Muro.emit_rust(path)
       source = File.read!(rs)
       assert source =~ "pub struct muro__slice {"
-      assert source =~ "pub struct muro__Nat("
+      assert source =~ "pub type muro__Nat = ::std::primitive::u64;"
       refute source =~ "use crate::"
     end
 

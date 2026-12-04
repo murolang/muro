@@ -51,17 +51,25 @@ __attribute__((unused)) static muro__slice muro__slice_after(muro__slice s, uint
   i = (size_t)(q - s.p);
   return (muro__slice){s.p + i + 1, s.n - i - 1};
 }
-static muro__nat *muro__nat_new(uint8_t muro__field_tag, muro__nat *muro__n) {
-  muro__nat *muro__p = muro__ALLOC(sizeof *muro__p);
-  if (muro__p == 0) abort();
-  muro__p->muro__field_tag = muro__field_tag;
-  muro__p->muro__field_suc = muro__n;
+#ifndef muro__NAT_TRAP
+#define muro__NAT_TRAP() abort()
+#endif
+
+__attribute__((unused)) static muro__nat muro__zero(void) { return 0; }
+
+__attribute__((unused)) static muro__nat muro__suc(muro__nat muro__n) {
+  muro__nat muro__p;
+  if (__builtin_add_overflow(muro__n, (muro__nat)1, &muro__p)) muro__NAT_TRAP();
   return muro__p;
 }
 
-__attribute__((unused)) static muro__nat *muro__zero(void) { return muro__nat_new(0, 0); }
+__attribute__((unused)) static muro__slot muro__slot_ptr(const void *muro__p) {
+  return (muro__slot)(uintptr_t)muro__p;
+}
 
-__attribute__((unused)) static muro__nat *muro__suc(muro__nat *muro__n) { return muro__nat_new(1, muro__n); }
+__attribute__((unused)) static void *muro__slot_void(muro__slot muro__n) {
+  return (void *)(uintptr_t)muro__n;
+}
 static muro__unit muro__tt_obj = {0};
 
 __attribute__((unused)) static muro__unit *muro__tt(void) { return &muro__tt_obj; }
