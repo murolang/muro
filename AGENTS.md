@@ -61,6 +61,7 @@ mix muro.emit path.muro --backend family-json   # the hold graph as JSON; a writ
 mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
 mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, and the run functions; --package sets the clause
+mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted
 mix muro.emit path.muro --backend exunit --imports  # also that book's direct imports
 mix muro.emit path.muro --backend pytest       # pytest module on stdout; the same equations
@@ -117,6 +118,7 @@ mix muro.emit path.muro --backend mbi       # <stem>.mbi, exactly one graded run
 {:ok, files} = Muro.emit_asm("examples/your_file.muro")       # .s
 {:ok, files} = Muro.emit_js("examples/your_file.muro")        # .mjs, .d.ts, and .d.mts
 {:ok, files} = Muro.emit_go("examples/your_file.muro")        # <stem>.go
+{:ok, files} = Muro.emit_lean("examples/your_file.muro")      # <stem>.lean
 {:ok, files} = Muro.emit_mbi("examples/your_file.muro")       # <stem>.mbi for muro-beam
 {:ok, src} = Muro.emit_family_json("examples/your_file.muro") # hold graph as JSON
 {:ok, src} = Muro.emit_mermaid("examples/your_file.muro")     # hold graph as Mermaid
@@ -149,6 +151,6 @@ The first publish through this workflow needs the repository secret `HEX_API_KEY
 
 ## Manual
 
-[Start](manual/start.md) · [Marks](manual/marks.md) · [The wall](manual/wall.md) · [Terms](manual/language.md) · [Sessions](manual/sessions.md) · [Choreography](manual/choreography.md) · [Identity](manual/identity.md) · [Data](manual/data.md) · [Indexed data](manual/indexed.md) · [Streams](manual/streams.md) · [Either and Dec](manual/either.md) · [Machine numbers](manual/machine.md) · [Emit](manual/emit.md) · [MBI images](manual/mbi.md) · [State machines](manual/fsm.md) · [Go](manual/go.md) · [Mutation](manual/mutate.md) · [Synthesis](manual/synth.md) · [Fill](manual/fill.md) · [Closed equations as tests](manual/exunit.md) · [Pytest](manual/pytest.md) · [Rust tests](manual/rust-test.md) · [C# tests](manual/csharp-test.md) · [Committed modules](manual/gen.md) · [The executable](manual/binary.md) · [Host representations](manual/repr.md) · [Packages](manual/packages.md) · [Library](manual/library.md) · [Reals](manual/reals.md) · [Grammar](manual/grammar.md) · [Examples](manual/examples.md) · [CSHRL](manual/cshrl.md) · [For agents](manual/for-agents.md) · [Extending](manual/extending.md) · [How we know the checker is right](manual/proofs.md) · [Limits](manual/limits.md)
+[Start](manual/start.md) · [Marks](manual/marks.md) · [The wall](manual/wall.md) · [Terms](manual/language.md) · [Sessions](manual/sessions.md) · [Choreography](manual/choreography.md) · [Identity](manual/identity.md) · [Data](manual/data.md) · [Indexed data](manual/indexed.md) · [Streams](manual/streams.md) · [Either and Dec](manual/either.md) · [Machine numbers](manual/machine.md) · [Emit](manual/emit.md) · [MBI images](manual/mbi.md) · [State machines](manual/fsm.md) · [Go](manual/go.md) · [Lean](manual/lean.md) · [Mutation](manual/mutate.md) · [Synthesis](manual/synth.md) · [Fill](manual/fill.md) · [Closed equations as tests](manual/exunit.md) · [Pytest](manual/pytest.md) · [Rust tests](manual/rust-test.md) · [C# tests](manual/csharp-test.md) · [Committed modules](manual/gen.md) · [The executable](manual/binary.md) · [Host representations](manual/repr.md) · [Packages](manual/packages.md) · [Library](manual/library.md) · [Reals](manual/reals.md) · [Grammar](manual/grammar.md) · [Examples](manual/examples.md) · [CSHRL](manual/cshrl.md) · [For agents](manual/for-agents.md) · [Extending](manual/extending.md) · [How we know the checker is right](manual/proofs.md) · [Limits](manual/limits.md)
 
 Machine-readable index: [`manual/manifest.yml`](manual/manifest.yml). Canonical book: `examples/half_ok.muro`.

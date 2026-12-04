@@ -66,8 +66,9 @@ Current release: 0.25.7.
 
 ## Backends
 
-- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
+- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
 - [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), and run functions as one Go file.
+- [Lean](https://muro-lang.dev/docs/lean): Data types and run functions as one Lean 4 file with no dependency beyond Lean 4 core. A closed evidence equation is a theorem the Lean kernel checks by rfl.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
 - [Closed equations as tests](https://muro-lang.dev/docs/exunit): A book's closed equations become one ExUnit module. The tests call an implementation the host names.
 - [Pytest](https://muro-lang.dev/docs/pytest): Those same equations as one pytest module.
