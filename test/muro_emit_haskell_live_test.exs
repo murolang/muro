@@ -1,7 +1,7 @@
 defmodule Muro.EmitHaskellLiveTest do
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 300_000
+  @moduletag timeout: 600_000
 
   # Resolved when this file is compiled. Both values are read together
   # so a present ghc does not drop the environment check as unused.
@@ -297,7 +297,8 @@ defmodule Muro.EmitHaskellLiveTest do
     File.write!(Path.join(dir, "Abort.hs"), src)
     funs = open_funs!(path)
 
-    assert src =~ "let !_ = muro__force"
+    assert src =~ "let !_ = muro__deep"
+    refute src =~ "muro__force"
     assert src =~ "in Muro__Some"
 
     for {name, args} <- [
@@ -355,6 +356,353 @@ defmodule Muro.EmitHaskellLiveTest do
     {out, code} = System.cmd(Path.join(dir, "foo"), [], cd: dir, stderr_to_stdout: true)
     assert code == 0, out
     assert String.trim(out) == "2"
+  end
+
+  # Every example under examples/ is emitted or refused with a documented
+  # reason. Accepted modules typecheck together under ghc -Wall -Werror.
+  # The synthetic modules are the ones whose helpers and binders used to
+  # warn: one stream helper each, and user names that collided with the
+  # old fixed binders.
+  test "every accepted example typechecks under -Wall" do
+    dir = fresh!()
+    root = Path.expand("examples")
+
+    {accepted, refused, failed} =
+      root
+      |> Path.join("**/*.muro")
+      |> Path.wildcard()
+      |> Enum.sort()
+      |> Enum.reduce({[], [], []}, fn path, {ok, refused, failed} ->
+        rel = Path.relative_to(path, root)
+
+        case classify(path) do
+          {:compile, src, mod} -> {[{mod, rel, src} | ok], refused, failed}
+          {:refuse, msg} -> {ok, [{rel, msg} | refused], failed}
+          {:load, msg} -> {ok, [{rel, msg} | refused], failed}
+          {:bad, msg} -> {ok, refused, [{rel, msg} | failed]}
+        end
+      end)
+
+    assert failed == [], Enum.map_join(failed, "\n", fn {rel, msg} -> "#{rel}: #{msg}" end)
+
+    assert Enum.any?(refused, fn {rel, msg} ->
+             rel == "ping.muro" and msg =~ "haskell: session"
+           end)
+
+    assert Enum.any?(refused, fn {rel, msg} ->
+             rel == "bad_alias.muro" and is_binary(msg)
+           end)
+
+    assert Enum.any?(refused, fn {rel, msg} ->
+             rel == "nx_add.muro" and msg =~ "haskell: machine"
+           end)
+
+    assert Enum.any?(accepted, fn {_mod, rel, _src} -> rel == "half_ok.muro" end)
+
+    synthetics = [
+      {"WallLive", "wall_live.muro", stream_live_src()},
+      {"WallLazy", "wall_lazy.muro", stream_l_src()},
+      {"WallErased", "wall_erased.muro", stream_e_src()},
+      {"WallBoth", "wall_both.muro", stream_el_src()},
+      {"WallNames", "wall_names.muro", names_src()}
+    ]
+
+    extra =
+      Enum.map(synthetics, fn {mod, name, text} ->
+        path = write_muro!(dir, name, text)
+        src = render!(path)
+        {mod, name, src}
+      end)
+
+    compile_wall(dir, accepted ++ extra)
+  end
+
+  test "an unused stream does not run an aborting first head" do
+    dir = fresh!()
+    path = write_muro!(dir, "lazyhead.muro", lazy_head_src())
+    src = render!(path)
+    File.write!(Path.join(dir, "Lazyhead.hs"), src)
+    funs = open_funs!(path)
+
+    assert src =~ "muro__stream muro__g0 !muro__g1 = Muro__Stream muro__g2 muro__g3"
+    refute src =~ "muro__streamL"
+    refute src =~ "go seed"
+
+    {:ok, stream} = Muro.IR.Eval.call(funs, "bad", [:tt])
+    assert {:ok, {:nat, 0}} = Muro.IR.Eval.call(funs, "ignore", [stream])
+    assert {:error, :abort} = Muro.IR.Eval.call(funs, "useHead", [stream])
+
+    File.write!(Path.join(dir, "Main.hs"), lazy_main())
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "lazy", "Main.hs"])
+    bin = Path.join(dir, "lazy")
+
+    {out, code} = System.cmd(bin, ["ignore"], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert String.trim(out) == "0"
+
+    {out, code} = System.cmd("timeout", ["5", bin, "use"], cd: dir, stderr_to_stdout: true)
+    assert code == 1, out
+    assert out =~ "<<loop>>", out
+  end
+
+  test "a million-element list is deep-forced in constant stack" do
+    dir = fresh!()
+    path = write_muro!(dir, "spine.muro", spine_src())
+    emit!(dir, path, "Spine")
+    funs = open_funs!(path)
+    one = {:nat, 1}
+    empty = {:con, "List", "nil", []}
+    two = {:con, "List", "cons", [one, {:con, "List", "cons", [one, empty]}]}
+
+    assert {:nat, 1} == ev!(funs, "head0", [two])
+    assert {:nat, 0} == ev!(funs, "touch", [two])
+
+    File.write!(Path.join(dir, "Main.hs"), spine_main())
+    ghc!(dir, ["-Wall", "-Werror", "-O", "-rtsopts", "-o", "spine", "Main.hs"])
+
+    {out, code} =
+      System.cmd(Path.join(dir, "spine"), ["+RTS", "-K1m", "-M64m"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert code == 0, out
+    assert out == "1\n0\n1\n0\n"
+  end
+
+  defp classify(path) do
+    case Muro.Load.file(path) do
+      {:ok, book} ->
+        book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+        case Muro.Emit.Haskell.render(book, path, []) do
+          {:ok, src} ->
+            case Regex.run(~r/^module ([A-Za-z][A-Za-z0-9_']*)/m, src) do
+              [_, mod] -> {:compile, src, mod}
+              _ -> {:bad, "no module name"}
+            end
+
+          {:error, msg} when is_binary(msg) ->
+            if documented_refusal?(msg), do: {:refuse, msg}, else: {:bad, msg}
+
+          other ->
+            {:bad, inspect(other)}
+        end
+
+      {:error, msg} ->
+        {:load, msg}
+    end
+  end
+
+  defp documented_refusal?(msg) do
+    String.contains?(msg, "has no run to emit") or
+      String.contains?(msg, "c:mayfail") or
+      Regex.match?(
+        ~r/haskell: (session|choreography|family|temporal|conform|meet|host|erased|unsupported|opaque|machine)\b/,
+        msg
+      )
+  end
+
+  defp compile_wall(dir, items) do
+    groups =
+      items
+      |> Enum.group_by(fn {mod, _rel, _src} -> mod end)
+      |> Map.values()
+      |> Enum.map(&Enum.with_index/1)
+
+    batches =
+      groups
+      |> Enum.flat_map(fn indexed ->
+        Enum.map(indexed, fn {item, slot} -> {slot, item} end)
+      end)
+      |> Enum.group_by(fn {slot, _} -> slot end, fn {_, item} -> item end)
+      |> Map.values()
+
+    Enum.each(Enum.with_index(batches), fn {batch, i} ->
+      sub = Path.join(dir, "wall#{i}")
+      File.mkdir_p!(sub)
+
+      files =
+        Enum.map(batch, fn {mod, _rel, src} ->
+          name = mod <> ".hs"
+          File.write!(Path.join(sub, name), src)
+          name
+        end)
+
+      ghc!(sub, ["-Wall", "-Werror", "-O0", "-fno-code" | files])
+    end)
+  end
+
+  defp stream_nu do
+    """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+    """
+  end
+
+  defp stream_live_src do
+    stream_nu() <>
+      """
+      def natsFrom : run Π (n : Nat) → Stream Nat :=
+        λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
+      """
+  end
+
+  defp stream_l_src do
+    stream_nu() <>
+      """
+      def loop : run Π (s : Stream Nat) → Π (r : Stream Nat) → Stream (Stream Nat) :=
+        λ (s : Stream Nat) → λ (r : Stream Nat) →
+          unfold s (λ (t : Stream Nat) → (r, t))
+      """
+  end
+
+  defp stream_e_src do
+    stream_nu() <>
+      """
+      def zerosE : run Stream Nat :=
+        unfold 0 (λ (- _ : Nat) → (0, 0))
+      """
+  end
+
+  defp stream_el_src do
+    stream_nu() <>
+      """
+      def hold : run Π (s : Stream Nat) → Stream (Stream Nat) :=
+        λ (s : Stream Nat) →
+          unfold 0 (λ (- _ : Nat) → (s, 0))
+      """
+  end
+
+  defp names_src do
+    """
+    import "std:maybe.muro"
+
+    data List (A : Type) : Type where
+      nil : List A
+      cons : A → List A → List A
+
+    def h : run Nat := 0
+    def t : run Nat := suc 0
+    def b : run Nat := suc (suc 0)
+    def x0 : run Nat := suc (suc (suc 0))
+    def muro__b0 : run Nat := 4
+
+    def both : run Π (a : WBool) → Π (b : WBool) → WBool :=
+      λ (a : WBool) → λ (b : WBool) →
+        let (x, y) = (a, b) in
+          match x motive (λ _ → WBool)
+            | wtrue => y
+            | wfalse => wfalse
+
+    def either : run Π (a : WBool) → Π (b : WBool) → WBool :=
+      λ (a : WBool) → λ (b : WBool) →
+        let (x, y) = (a, b) in
+          match x motive (λ _ → WBool)
+            | wtrue => wtrue
+            | wfalse => y
+
+    def nest : run Π (a : WBool) → Π (b : WBool) → Π (c : WBool) → Nat :=
+      λ (a : WBool) → λ (b : WBool) → λ (c : WBool) →
+        match (both (either a b) c) motive (λ _ → Nat)
+          | wtrue => suc 0
+          | wfalse => 0
+
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    def nats : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
+
+    def skip : run Π (s : Stream Nat) → Nat :=
+      λ (s : Stream Nat) → let (u, v) = uncons s in h
+
+    def one : run Maybe (U8 × Slice) := sliceUncons b"ab"
+
+    def touchP : run Π (p : Nat × Opt Nat) → Nat :=
+      λ (p : Nat × Opt Nat) →
+        let (a, o) = p in
+          match o motive (λ _ → Nat)
+            | wsome n => a
+            | wnone => 0
+    """
+  end
+
+  defp lazy_head_src do
+    stream_nu() <>
+      """
+      def bad : run Π (v : Empty) → Stream Nat :=
+        λ (v : Empty) →
+          unfold 0 (λ (+ k : Nat) → (matchEmpty v motive (λ _ → Nat), suc k))
+
+      def ignore : run Π (_ : Stream Nat) → Nat :=
+        λ (_ : Stream Nat) → 0
+
+      def useHead : run Π (s : Stream Nat) → Nat :=
+        λ (s : Stream Nat) →
+          let (h, _) = uncons s in h
+      """
+  end
+
+  defp lazy_main do
+    """
+    module Main (main) where
+
+    import qualified Lazyhead
+    import System.Environment (getArgs)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      args <- getArgs
+      case args of
+        ["ignore"] -> print (Lazyhead.ignore (Lazyhead.bad Lazyhead.Muro__Empty))
+        ["use"] -> print (Lazyhead.useHead (Lazyhead.bad Lazyhead.Muro__Empty))
+        _ -> putStrLn "usage"
+    """
+  end
+
+  defp spine_src do
+    """
+    data List (A : Type) : Type where
+      nil : List A
+      cons : A → List A → List A
+
+    def touch : run Π (xs : List Nat) → Nat :=
+      λ (xs : List Nat) → 0
+
+    def head0 : run Π (xs : List Nat) → Nat :=
+      λ (xs : List Nat) →
+        match xs motive (λ _ → Nat)
+          | nil => 0
+          | cons n _ => n
+    """
+  end
+
+  defp spine_main do
+    """
+    module Main (main) where
+
+    import qualified Spine
+    import Numeric.Natural (Natural)
+    import Prelude
+
+    one :: Natural
+    one = 1
+
+    build :: Int -> Spine.List Natural
+    build n = go n Spine.List_Nil'
+      where
+        go 0 acc = acc
+        go k acc = go (k - 1) (Spine.List_Cons' one acc)
+
+    main :: IO ()
+    main = do
+      print (Spine.head0 (build 2))
+      print (Spine.touch (build 2))
+      print (Spine.head0 (build 1000000))
+      print (Spine.touch (build 1000000))
+    """
   end
 
   defp row(label, expr, value), do: {label, expr, show(value)}

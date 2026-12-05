@@ -18,14 +18,21 @@ defmodule Muro.EmitHaskellTest do
     refute half =~ "IsEven"
 
     assert half =~
-             "plus !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !m = muro__force muro__p2 in (n MuroP.+ m)))"
+             "plus !muro__g0 !muro__g1 = (let !n = muro__deep muro__g0 in (let !m = muro__deep muro__g1 in (n MuroP.+ m)))"
 
-    assert half =~ "half !muro__p1 ="
-    assert half =~ "class Muro__Force a where"
+    assert half =~ "half !muro__g0 ="
+    assert half =~ "class Muro__Rnf a where"
+    assert half =~ "muro__deep muro__g0 = muro__rnf muro__g0 `MuroP.seq` muro__g0"
+    refute half =~ "Muro__Force"
+    refute half =~ "muro__force"
     assert render!("examples/half_ok.muro") == half
 
     tree = render!("examples/tree.muro")
     assert tree =~ "data Tree\n  = Tree_Leaf'\n  | Tree_Node' !Tree !Tree"
+
+    assert tree =~
+             "muro__rnf (Tree_Node' muro__g0 muro__g1) = muro__rnf muro__g0 `MuroP.seq` muro__rnf muro__g1"
+
     assert tree =~ "deriving (MuroP.Eq, MuroP.Show)"
     assert tree =~ "sizze :: Tree -> MuroNat.Natural"
     assert tree =~ "t2 :: Tree"
@@ -36,7 +43,11 @@ defmodule Muro.EmitHaskellTest do
     refute nats =~ "data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)\n  deriving"
 
     assert nats =~
-             "natsFrom !muro__p1 = (let !n = muro__force muro__p1 in muro__stream murozustep0 n)"
+             "natsFrom !muro__g0 = (let !n = muro__deep muro__g0 in (let !muro__g1 = n in let !muro__g2 = muro__deep muro__g1 in muro__stream murozustep0 muro__g2))"
+
+    assert nats =~ "muro__stream muro__g0 !muro__g1 = Muro__Stream muro__g2 muro__g3"
+    refute nats =~ "go seed"
+    refute nats =~ "muro__streamL"
 
     vec = render!("examples/vec.muro")
     assert vec =~ "data Fin\n  = Fin_Fzzero' !MuroNat.Natural"
@@ -69,7 +80,7 @@ defmodule Muro.EmitHaskellTest do
     assert src =~ "data MuroP_2\n  = MuroP_2_C'"
 
     assert src =~
-             "plus !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !m_2 = muro__force muro__p2 in (n MuroP.+ m_2)))"
+             "plus !muro__g0 !muro__g1 = (let !n = muro__deep muro__g0 in (let !m_2 = muro__deep muro__g1 in (n MuroP.+ m_2)))"
 
     refute src =~ "\nmuro__abort ::"
   end
@@ -97,6 +108,20 @@ defmodule Muro.EmitHaskellTest do
       assert {:error, msg} = Muro.Emit.Haskell.render([decl], "demo.muro", [])
       assert msg == "demo.muro:2:1: haskell: #{kind} demo is not emitted"
     end
+
+    assert refuse_kind!("examples/keyed-publish.muro", :family) =~
+             "haskell: family rollout is not emitted"
+
+    assert refuse_kind!("examples/temporal.muro", :temporal) =~
+             "haskell: temporal echo-returns-zero is not emitted"
+
+    assert refuse_kind!("examples/meet.muro", :conform) =~
+             "haskell: conform pong is not emitted"
+
+    assert refuse_kind!("examples/meet.muro", :meet) =~ "haskell: meet wire is not emitted"
+
+    assert {:error, machine} = render("examples/nx_add.muro")
+    assert machine =~ "haskell: machine in "
   end
 
   test "a type parameter after a value parameter stays in the Haskell type" do
@@ -108,13 +133,14 @@ defmodule Muro.EmitHaskellTest do
 
   test "abort and opaque components are forced for pairs, options, and lists" do
     src = render_text!("abort.muro", abort_src())
-    assert src =~ "class Muro__Force a where"
+    assert src =~ "class Muro__Rnf a where"
     assert src =~ "data Muro__Empty = Muro__Empty"
     assert src =~ "muro__abort"
     assert src =~ "in Muro__Pair"
     assert src =~ "in Muro__Some"
     assert src =~ "List (Muro__Pair MuroP.String MuroNat.Natural)"
-    assert src =~ "let !_ = muro__force"
+    assert src =~ "let !_ = muro__deep"
+    refute src =~ "muro__force"
   end
 
   test "a book with no run and no data is refused" do
@@ -131,10 +157,91 @@ defmodule Muro.EmitHaskellTest do
     src = render_text!("strict.muro", strict_src())
 
     assert src =~
-             "loop !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !acc = muro__force muro__p2 in"
+             "loop !muro__g0 !muro__g1 = (let !n = muro__deep muro__g0 in (let !acc = muro__deep muro__g1 in"
 
-    assert src =~ "sumTo !muro__p1 ="
+    assert src =~ "sumTo !muro__g0 ="
     assert src =~ "MuroP.+"
+  end
+
+  test "generated binders sit outside every mangled source name" do
+    # `encode/1` writes no underscore. A value spelling then adds `_k`
+    # (keyword), `_c` (uppercase), or nothing. A claim adds `_` and a
+    # decimal. None of those steps writes `__`. `muro__gN` always does.
+    samples = [
+      "",
+      "h",
+      "t",
+      "b",
+      "x0",
+      "x",
+      "n",
+      "m",
+      "case",
+      "class",
+      "True",
+      "map",
+      "id",
+      "_",
+      "foo'",
+      "len-one",
+      "muro__b0",
+      "muro__g0",
+      "muro__g12",
+      "go",
+      "seed"
+    ]
+
+    for name <- samples do
+      enc = Muro.Emit.Name.encode(name)
+      refute String.contains?(enc, "_"), name
+      spell = value_spell(enc)
+      refute String.contains?(spell, "__"), spell
+      claim = spell <> "_2"
+      refute String.contains?(claim, "__"), claim
+      refute claim == "muro__g0"
+      refute spell == "muro__g0"
+    end
+
+    assert String.contains?("muro__g0", "__")
+  end
+
+  test "each stream helper is emitted only when that step shape is used" do
+    live = render_text!("stream_live.muro", stream_live_src())
+    assert live =~ "muro__stream ::"
+    refute live =~ "muro__streamL"
+    refute live =~ "muro__streamE"
+    refute live =~ "muro__streamEL"
+
+    lazy = render_text!("stream_l.muro", stream_l_src())
+    assert lazy =~ "muro__streamL ::"
+    refute lazy =~ "muro__stream ::"
+    refute lazy =~ "muro__streamE"
+    refute lazy =~ "muro__streamEL"
+
+    erased = render_text!("stream_e.muro", stream_e_src())
+    assert erased =~ "muro__streamE ::"
+    assert erased =~ "muro__streamE muro__g0 = Muro__Stream muro__g1 muro__g2"
+    refute erased =~ "muro__streamE !"
+    refute erased =~ "muro__stream ::"
+    refute erased =~ "muro__streamL"
+    refute erased =~ "muro__streamEL"
+
+    both = render_text!("stream_el.muro", stream_el_src())
+    assert both =~ "muro__streamEL ::"
+    refute both =~ "muro__stream ::"
+    refute both =~ "muro__streamL ::"
+    refute both =~ "muro__streamE ::"
+  end
+
+  test "a long list is reduced in place, with the spine in tail position" do
+    src = render_text!("spine.muro", spine_src())
+
+    assert src =~
+             "muro__rnf (List_Cons' muro__g0 muro__g1) = muro__rnf muro__g0 `MuroP.seq` muro__rnf muro__g1"
+
+    assert src =~ "touch !muro__g0 = (let !_ = muro__deep muro__g0 in 0)"
+    refute src =~ "muro__force"
+    refute src =~ " x0"
   end
 
   test "emit_haskell and the CLI write stem.hs" do
@@ -166,6 +273,85 @@ defmodule Muro.EmitHaskellTest do
       assert {:raise, _, msg} = Muro.CLI.Emit.run([path, "--backend", "haskell", flag, needle])
       assert msg =~ flag, msg
     end
+  end
+
+  defp refuse_kind!(path, kind) do
+    {:ok, book} = Muro.Load.file(path)
+    decl = Enum.find(book, &(Map.get(&1, :kind) == kind))
+    assert decl, "no #{kind} decl in #{path}"
+    assert {:error, msg} = Muro.Emit.Haskell.render([decl], path, [])
+    msg
+  end
+
+  defp value_spell(enc) do
+    cond do
+      enc == "" ->
+        "v_c"
+
+      enc in ["case", "class", "if", "then", "else", "do", "let", "in", "of", "module"] ->
+        enc <> "_k"
+
+      enc =~ ~r/^[a-z]/ ->
+        enc
+
+      enc =~ ~r/^[A-Z]/ ->
+        String.downcase(String.first(enc)) <> String.slice(enc, 1..-1//1) <> "_c"
+
+      true ->
+        "v" <> enc <> "_c"
+    end
+  end
+
+  defp stream_nu do
+    """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+    """
+  end
+
+  defp stream_live_src do
+    stream_nu() <>
+      """
+      def natsFrom : run Π (n : Nat) → Stream Nat :=
+        λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
+      """
+  end
+
+  defp stream_l_src do
+    stream_nu() <>
+      """
+      def loop : run Π (s : Stream Nat) → Π (r : Stream Nat) → Stream (Stream Nat) :=
+        λ (s : Stream Nat) → λ (r : Stream Nat) →
+          unfold s (λ (t : Stream Nat) → (r, t))
+      """
+  end
+
+  defp stream_e_src do
+    stream_nu() <>
+      """
+      def zerosE : run Stream Nat :=
+        unfold 0 (λ (- _ : Nat) → (0, 0))
+      """
+  end
+
+  defp stream_el_src do
+    stream_nu() <>
+      """
+      def hold : run Π (s : Stream Nat) → Stream (Stream Nat) :=
+        λ (s : Stream Nat) →
+          unfold 0 (λ (- _ : Nat) → (s, 0))
+      """
+  end
+
+  defp spine_src do
+    """
+    data List (A : Type) : Type where
+      nil : List A
+      cons : A → List A → List A
+
+    def touch : run Π (xs : List Nat) → Nat :=
+      λ (xs : List Nat) → 0
+    """
   end
 
   defp render(path) do

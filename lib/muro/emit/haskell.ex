@@ -15,13 +15,18 @@ defmodule Muro.Emit.Haskell do
   # when Eval would evaluate it. A stream stays lazy only when the layout
   # is positively a stream. An unknown or opaque layout is forced too:
   # at least to weak head normal form, and deeply when the Haskell type
-  # can take a `Muro__Force` instance without a constraint on a type
-  # parameter. A signature carries no `Muro__Force` constraint: `nothing`
+  # can take a `Muro__Rnf` instance without a constraint on a type
+  # parameter. A signature carries no `Muro__Rnf` constraint: `nothing`
   # does not determine the parameter, and a bang already enters the
-  # value. `Muro__Force` is the one deep force. Pair and option fields
-  # stay lazy so a stream can sit in them, and the class instance walks
-  # those fields. A string is forced down its spine, because a bang
-  # stops at the first cons.
+  # value. `Muro__Rnf` reduces a value to `()` in place. The last
+  # recursive field of a constructor is the tail call, so a long spine
+  # does not build stack. `muro__deep` is that reduction and then the
+  # original value. Pair and option fields stay lazy so a stream can sit
+  # in them, and the instance walks those fields. A stream field is not
+  # walked. A string is forced down its spine, because a bang stops at
+  # the first cons. A stream is built without running its first step.
+  # The seed and the captures are forced at construction. The step runs
+  # when the head or the tail is demanded.
   #
   # `NoGeneralizedNewtypeDeriving` is required: GHC2021 enables that
   # extension, and `Safe` rejects it.
@@ -95,6 +100,7 @@ defmodule Muro.Emit.Haskell do
   defp label(other), do: other
 
   defp build(book, data_defs, funs, path) do
+    init_state()
     data = Map.new(data_defs, &{&1.name, &1})
     atoms = Muro.Ast.atoms(book)
 
@@ -128,12 +134,14 @@ defmodule Muro.Emit.Haskell do
 
       with {:ok, fields} <- data_fields(env),
            env = Map.put(env, :fields, fields),
-           env = Map.put(env, :no_derive, no_derive(env)) do
-        data_src = data_source(env)
+           env = Map.put(env, :no_derive, no_derive(env)),
+           env = Map.put(env, :spine, spine_graph(env)) do
+        {data_src, inst_src} = data_source(env)
 
         case runs_source(env) do
           {:ok, fun_src, exported} ->
-            {:ok, %{data: data_src, funs: fun_src, exported: exported, env: env}}
+            {:ok,
+             %{data: data_src, instances: inst_src, funs: fun_src, exported: exported, env: env}}
 
           {:error, _} = err ->
             err
@@ -156,9 +164,59 @@ defmodule Muro.Emit.Haskell do
   defp reserved do
     MapSet.new(
       @qualifiers ++
-        ["muro__force", "Muro__Force", "Muro__Empty"] ++
+        [
+          "muro__rnf",
+          "muro__deep",
+          "Muro__Rnf",
+          "Muro__Empty",
+          "Muro__Pair",
+          "Muro__Opt",
+          "Muro__Stream",
+          "Muro__Bytes",
+          "Muro__BytesNil",
+          "Muro__BytesCons",
+          "Muro__Some",
+          "Muro__None"
+        ] ++
         helper_names() ++ MapSet.to_list(@keywords)
     )
+  end
+
+  # One process-local supply for every generated binder, and the set of
+  # runtime helpers the terms actually asked for. `lower/3` returns a
+  # string, so the supply is not threaded through the environment.
+  # `muro__gN` is outside the image of `value_base/1`: `encode/1` writes
+  # no underscore, and the keyword and uppercase spellings add `_k`,
+  # `_c`, or `_` plus a decimal, never `__`.
+  defp init_state, do: Process.put(:muro_hs_state, %{supply: 0, needs: MapSet.new()})
+
+  defp state, do: Process.get(:muro_hs_state) || %{supply: 0, needs: MapSet.new()}
+
+  defp put_state(st), do: Process.put(:muro_hs_state, st)
+
+  defp reset_supply do
+    st = state()
+    put_state(%{st | supply: 0})
+  end
+
+  defp fresh_binder do
+    st = state()
+    name = "muro__g#{st.supply}"
+    put_state(%{st | supply: st.supply + 1})
+    name
+  end
+
+  defp need(atom) when is_atom(atom) do
+    st = state()
+    put_state(%{st | needs: MapSet.put(st.needs, atom)})
+    atom
+  end
+
+  defp needs, do: state().needs
+
+  defp use_helper(atom) when is_atom(atom) do
+    need(atom)
+    Atom.to_string(atom)
   end
 
   defp claim_types(data_defs, atoms, used) do
@@ -477,23 +535,23 @@ defmodule Muro.Emit.Haskell do
   defp mentions_bad?(_, _), do: false
 
   defp data_source(env) do
-    atom =
+    rows =
       if env.atoms == [] do
-        ""
+        []
       else
         env = %{env | cur_tparams: Map.get(env.tparams, "Atom", %{})}
-        type_block(env, "Atom", env.atoms)
-      end
+        [type_block(env, "Atom", env.atoms)]
+      end ++
+        Enum.map(env.order, fn name ->
+          d = Map.fetch!(env.data, name)
+          env = %{env | cur_tparams: Map.fetch!(env.tparams, name)}
+          ctors = Enum.map(d.ctors, & &1.name)
+          type_block(env, name, ctors)
+        end)
 
-    blocks =
-      Enum.map(env.order, fn name ->
-        d = Map.fetch!(env.data, name)
-        env = %{env | cur_tparams: Map.fetch!(env.tparams, name)}
-        ctors = Enum.map(d.ctors, & &1.name)
-        type_block(env, name, ctors)
-      end)
-
-    Enum.join(Enum.reject([atom | blocks], &(&1 == "")), "\n")
+    data = rows |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+    inst = rows |> Enum.map(&elem(&1, 1)) |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+    {data, inst}
   end
 
   defp type_block(env, name, ctor_names) do
@@ -533,7 +591,7 @@ defmodule Muro.Emit.Haskell do
         "\n  deriving (MuroP.Eq, MuroP.Show)"
       end
 
-    "data #{tname}#{ptxt}#{ctors}#{deriving}\n" <> force_instance(env, name, ctor_names, ptxt)
+    {"data #{tname}#{ptxt}#{ctors}#{deriving}\n", force_instance(env, name, ctor_names, ptxt)}
   end
 
   defp field_ty(env, lay) do
@@ -541,9 +599,11 @@ defmodule Muro.Emit.Haskell do
     bang <> paren_ty(env, lay)
   end
 
-  # One `Muro__Force` instance per declared type. A stream field is not
-  # forced. A type parameter is constrained only when a forced field
-  # mentions it outside a stream or a function.
+  # One `Muro__Rnf` instance per declared type. A stream field is not
+  # walked. A type parameter is constrained only when a forced field
+  # mentions it outside a stream or a function. The last recursive field
+  # is the tail call. Every other non-codata field is `seq`'d first, in
+  # its original order, so an earlier field still aborts first.
   defp force_instance(env, name, ctor_names, ptxt) do
     tname = Map.fetch!(env.type_hs, name)
     pmap = env.cur_tparams
@@ -562,52 +622,137 @@ defmodule Muro.Emit.Haskell do
 
     ctx = constraint_text(needed)
     head_ty = if ptxt == "", do: tname, else: "(" <> tname <> ptxt <> ")"
-    head = "instance #{ctx}Muro__Force #{head_ty} where\n"
+    head = "instance #{ctx}Muro__Rnf #{head_ty} where\n"
 
     body =
       cond do
         ctor_names == [] ->
           # A bang on a type with no constructors is an inaccessible
           # pattern. `seq` still enters the value.
-          "  muro__force v = MuroP.seq v v"
+          "  muro__rnf muro__g0 = MuroP.seq muro__g0 ()"
 
         Enum.any?(lays, &(not codata_lay?(&1))) ->
           Enum.map_join(ctor_names, "\n", fn cname ->
-            force_equation(env, name, cname)
+            rnf_equation(env, name, cname)
           end)
 
         true ->
-          "  muro__force !v = v"
+          "  muro__rnf !_ = ()"
       end
 
     head <> body <> "\n"
   end
 
-  defp force_equation(env, name, cname) do
+  defp rnf_equation(env, name, cname) do
     c = Map.fetch!(env.ctors, {name, cname})
     lays = Map.get(env.fields, {name, cname}, [])
 
-    if lays == [] do
-      "  muro__force #{c} = #{c}"
-    else
-      vars = Enum.map(0..(length(lays) - 1), &"x#{&1}")
+    cond do
+      lays == [] ->
+        "  muro__rnf #{c} = ()"
 
-      outs =
-        lays
-        |> Enum.zip(vars)
-        |> Enum.map_join(" ", fn {lay, var} ->
-          if codata_lay?(lay), do: var, else: "(muro__force #{var})"
+      Enum.all?(lays, &codata_lay?/1) ->
+        wilds = Enum.map_join(lays, " ", fn _ -> "_" end)
+        "  muro__rnf !(#{c} #{wilds}) = ()"
+
+      true ->
+        {pats, calls} = rnf_fields(env, name, lays)
+        rhs = Enum.join(calls, " `MuroP.seq` ")
+        "  muro__rnf (#{c} #{Enum.join(pats, " ")}) = #{rhs}"
+    end
+  end
+
+  # Non-codata fields in source order, with the last spine-recursive
+  # field moved to the end so its `muro__rnf` is in tail position.
+  # Backtick `seq` is left-associative, so the last call is the tail call.
+  defp rnf_fields(env, type_name, lays) do
+    indexed = Enum.with_index(lays)
+
+    rec_last =
+      indexed
+      |> Enum.filter(fn {lay, _} ->
+        not codata_lay?(lay) and spine_rec?(env, type_name, lay)
+      end)
+      |> List.last()
+
+    rec_i = if rec_last, do: elem(rec_last, 1), else: nil
+
+    order =
+      indexed
+      |> Enum.reject(fn {lay, _} -> codata_lay?(lay) end)
+      |> then(fn fields ->
+        case rec_i do
+          nil ->
+            fields
+
+          i ->
+            {last, rest} = Enum.split_with(fields, fn {_, j} -> j == i end)
+            rest ++ last
+        end
+      end)
+
+    pats =
+      Enum.map(indexed, fn {lay, i} ->
+        if codata_lay?(lay), do: "_", else: "muro__g#{i}"
+      end)
+
+    calls = Enum.map(order, fn {_, i} -> "muro__rnf muro__g#{i}" end)
+    {pats, calls}
+  end
+
+  defp spine_graph(env) do
+    Map.new(env.order, fn name ->
+      d = Map.get(env.data, name) || %{ctors: []}
+
+      mentioned =
+        Enum.reduce(d.ctors, MapSet.new(), fn c, acc ->
+          Enum.reduce(Map.get(env.fields, {name, c.name}, []), acc, fn lay, acc ->
+            if codata_lay?(lay), do: acc, else: mention_data(lay, acc)
+          end)
         end)
 
-      "  muro__force (#{c} #{Enum.join(vars, " ")}) = #{c} #{outs}"
+      {name, mentioned}
+    end)
+  end
+
+  defp spine_rec?(env, type_name, lay) do
+    graph = Map.get(env, :spine, %{})
+
+    lay
+    |> mention_data(MapSet.new())
+    |> Enum.any?(fn n -> reaches?(graph, n, type_name, MapSet.new()) end)
+  end
+
+  defp mention_data({:stream, _}, acc), do: acc
+  defp mention_data({:fn, _, _}, acc), do: acc
+  defp mention_data({:data, n}, acc) when is_binary(n), do: MapSet.put(acc, n)
+
+  defp mention_data({:data, n, args}, acc) when is_binary(n) and is_list(args) do
+    Enum.reduce(args, MapSet.put(acc, n), &mention_data/2)
+  end
+
+  defp mention_data(t, acc) when is_tuple(t),
+    do: Enum.reduce(Tuple.to_list(t), acc, &mention_data/2)
+
+  defp mention_data(t, acc) when is_list(t), do: Enum.reduce(t, acc, &mention_data/2)
+  defp mention_data(_, acc), do: acc
+
+  defp reaches?(_graph, from, target, _seen) when from == target, do: true
+
+  defp reaches?(graph, from, target, seen) do
+    if MapSet.member?(seen, from) do
+      false
+    else
+      seen = MapSet.put(seen, from)
+      Enum.any?(Map.get(graph, from, []), fn n -> reaches?(graph, n, target, seen) end)
     end
   end
 
   defp constraint_text([]), do: ""
-  defp constraint_text([one]), do: "Muro__Force #{one} => "
+  defp constraint_text([one]), do: "Muro__Rnf #{one} => "
 
   defp constraint_text(many),
-    do: "(" <> Enum.map_join(many, ", ", &"Muro__Force #{&1}") <> ") => "
+    do: "(" <> Enum.map_join(many, ", ", &"Muro__Rnf #{&1}") <> ") => "
 
   # -- types -----------------------------------------------------------------
 
@@ -619,11 +764,32 @@ defmodule Muro.Emit.Haskell do
   defp hs_ty(_env, :i64), do: "MuroInt.Int64"
   defp hs_ty(_env, :wbool), do: "MuroP.Bool"
   defp hs_ty(_env, :string), do: "MuroP.String"
-  defp hs_ty(_env, :slice), do: "Muro__Bytes"
-  defp hs_ty(_env, :empty), do: "Muro__Empty"
-  defp hs_ty(env, {:opt, p}), do: "Muro__Opt " <> paren_ty(env, p)
-  defp hs_ty(env, {:pair, a, b}), do: "Muro__Pair " <> paren_ty(env, a) <> " " <> paren_ty(env, b)
-  defp hs_ty(env, {:stream, a}), do: "Muro__Stream " <> paren_ty(env, a)
+
+  defp hs_ty(_env, :slice) do
+    need(:bytes)
+    "Muro__Bytes"
+  end
+
+  defp hs_ty(_env, :empty) do
+    need(:empty)
+    "Muro__Empty"
+  end
+
+  defp hs_ty(env, {:opt, p}) do
+    need(:opt)
+    "Muro__Opt " <> paren_ty(env, p)
+  end
+
+  defp hs_ty(env, {:pair, a, b}) do
+    need(:pair)
+    "Muro__Pair " <> paren_ty(env, a) <> " " <> paren_ty(env, b)
+  end
+
+  defp hs_ty(env, {:stream, a}) do
+    need(:stream)
+    "Muro__Stream " <> paren_ty(env, a)
+  end
+
   defp hs_ty(env, {:fn, a, b}), do: paren_ty(env, a) <> " -> " <> hs_ty(env, b)
   defp hs_ty(env, {:tparam, x}), do: Map.fetch!(env.cur_tparams, x)
   defp hs_ty(env, {:data, name}), do: hs_ty(env, {:data, name, []})
@@ -704,12 +870,17 @@ defmodule Muro.Emit.Haskell do
 
   defp typeable_lay?(_env, _), do: false
 
-  # `muro__force` when the instance can be chosen with no extra
+  # `muro__deep` when the instance can be chosen with no extra
   # constraint. A type parameter is a bang: the class would demand
-  # `Muro__Force a`, and `isJust nothing` would then be ambiguous.
+  # `Muro__Rnf a`, and `isJust nothing` would then be ambiguous.
   # A bang still enters `muro__abort` and any other opaque value.
   defp force_pure(env, lay, name) do
-    if codata_lay?(lay) or not class_lay?(env, lay), do: name, else: "muro__force #{name}"
+    if codata_lay?(lay) or not class_lay?(env, lay) do
+      name
+    else
+      need(:muro__deep)
+      "muro__deep #{name}"
+    end
   end
 
   defp class_lay?(env, lay) do
@@ -717,8 +888,8 @@ defmodule Muro.Emit.Haskell do
   end
 
   # A parameter under a stream is not forced. A parameter under a
-  # function is not a constraint: `Muro__Force (a -> b)` has an empty
-  # context. Anywhere else, `muro__force` would need `Muro__Force a`.
+  # function is not a constraint: `Muro__Rnf (a -> b)` has an empty
+  # context. Anywhere else, `muro__deep` would need `Muro__Rnf a`.
   defp constraining_tparam?({:tparam, _}), do: true
   defp constraining_tparam?({:stream, _}), do: false
   defp constraining_tparam?({:fn, _, _}), do: false
@@ -753,10 +924,10 @@ defmodule Muro.Emit.Haskell do
   defp fun_src(env, fun) do
     globals = env.globals
     {param_lays, ret, tpnames} = fun_type(env, fun)
-    # Pattern temps are numbered for the whole function, including lambdas.
-    # `map_size` reused a name when an unused parameter did not grow `locals`
-    # before the next one (`!muro__p1 !muro__p1`).
-    reset_pats()
+    # One supply for the whole function, including lambdas. Resetting
+    # between the parameters and the body would reuse `muro__g0` and
+    # shadow the parameter (`-Wname-shadowing`).
+    reset_supply()
 
     {pats, locals, wraps} =
       Enum.reduce(Enum.with_index(fun.params), {[], %{}, []}, fn {p, i}, {pats, locals, wraps} ->
@@ -774,10 +945,6 @@ defmodule Muro.Emit.Haskell do
     env = %{env | locals: locals, erased: MapSet.new(), fun: fun.name, cur_tparams: tpmap, tmp: 0}
 
     try do
-      # One counter for the whole function. Nested `let !` binders must not
-      # reuse a name that is already in scope (`-Wname-shadowing`).
-      reset_tmps()
-
       body =
         case nat_body(env, fun, locals) do
           {:ok, src} -> src
@@ -791,7 +958,7 @@ defmodule Muro.Emit.Haskell do
 
       body = close_ret(ret, body)
       lname = Map.fetch!(env.fun_hs, fun_key(fun))
-      # No `Muro__Force` context. The class is applied only where
+      # No `Muro__Rnf` context. The class is applied only where
       # `class_lay?/2` is true, so the signature stays unambiguous.
       sig = hs_ty(env, arrow_ty(param_lays, ret))
       eq = if pats == [], do: lname, else: lname <> " " <> Enum.join(pats, " ")
@@ -807,12 +974,33 @@ defmodule Muro.Emit.Haskell do
   # `:opaque`. The source type still names `A`. Signatures and the
   # layouts of this function's own parameters use that type. A generated
   # step has no source type; its IR layouts are already instantiated.
+  # `Empty` is also stored as `:opaque`. A `matchEmpty` scrutinee is a
+  # `let` of that layout whose body is `:abort`, so that parameter is
+  # `Muro__Empty` rather than an unknown type.
   defp fun_type(env, fun) do
     case decl_type(env, fun) do
       {:ok, lays, ret, names} -> {lays, ret, names}
-      :error -> {Enum.map(fun.params, &IR.param_lay/1), fun.ret, ir_tparams(fun)}
+      :error -> {generated_lays(fun), fun.ret, ir_tparams(fun)}
     end
   end
+
+  defp generated_lays(fun) do
+    Enum.map(fun.params, fn p ->
+      lay = IR.param_lay(p)
+      name = IR.param_name(p)
+      if lay == :opaque and empty_scrutinee?(fun.body, name), do: :empty, else: lay
+    end)
+  end
+
+  defp empty_scrutinee?({:let, _, _, _, {:var, n}, :abort}, name) when n == name, do: true
+
+  defp empty_scrutinee?(tm, name) when is_tuple(tm),
+    do: tm |> Tuple.to_list() |> Enum.any?(&empty_scrutinee?(&1, name))
+
+  defp empty_scrutinee?(tm, name) when is_list(tm),
+    do: Enum.any?(tm, &empty_scrutinee?(&1, name))
+
+  defp empty_scrutinee?(_, _), do: false
 
   defp decl_type(env, fun) do
     if generated?(fun) do
@@ -886,7 +1074,7 @@ defmodule Muro.Emit.Haskell do
   end
 
   # A bang forces weak head normal form on entry, including a stream
-  # constructor. A non-codata binding is then `muro__force`d so pair
+  # constructor. A non-codata binding is then `muro__deep`'d so pair
   # fields, option payloads, and string spines match Eval. An unused
   # argument is still forced: Eval evaluates every argument.
   defp bind_param(locals, globals, name, lay, used?, _body) do
@@ -899,23 +1087,15 @@ defmodule Muro.Emit.Haskell do
         {"!" <> hs, hs, locals, []}
 
       not used? ->
-        tmp = fresh_pat()
+        tmp = fresh_binder()
         locals = Map.put(locals, tmp, %{hs: tmp, lay: lay})
         {"!" <> tmp, "_", locals, [{tmp, "_", lay}]}
 
       true ->
         {hs, locals} = claim_local(locals, globals, name, lay)
-        tmp = fresh_pat()
+        tmp = fresh_binder()
         {"!" <> tmp, hs, locals, [{tmp, hs, lay}]}
     end
-  end
-
-  defp reset_pats, do: Process.put(:muro_hs_pat, 1)
-
-  defp fresh_pat do
-    n = Process.get(:muro_hs_pat, 1)
-    Process.put(:muro_hs_pat, n + 1)
-    "muro__p#{n}"
   end
 
   defp claim_local(locals, globals, name, lay) do
@@ -932,7 +1112,11 @@ defmodule Muro.Emit.Haskell do
     "(let !#{hs} = #{force_pure(env, lay, tmp)} in #{body})"
   end
 
-  defp close_ret(:string, body), do: "(muro__force #{wrap(body)})"
+  defp close_ret(:string, body) do
+    need(:muro__deep)
+    "(muro__deep #{wrap(body)})"
+  end
+
   defp close_ret(_, body), do: body
 
   defp nat_body(env, fun, locals) do
@@ -1037,7 +1221,7 @@ defmodule Muro.Emit.Haskell do
         "()"
 
       :abort ->
-        "muro__abort"
+        use_helper(:muro__abort)
 
       {:var, name} ->
         cond do
@@ -1090,7 +1274,9 @@ defmodule Muro.Emit.Haskell do
         if String.valid?(bin), do: string_lit(bin), else: refuse("unsupported")
 
       {:scat, a, b} ->
-        "(muro__force (" <>
+        need(:muro__deep)
+
+        "(muro__deep (" <>
           arg(env, a, :string) <> " MuroP.++ " <> arg(env, b, :string) <> "))"
 
       {:slen, a} ->
@@ -1100,32 +1286,32 @@ defmodule Muro.Emit.Haskell do
         "(" <> arg(env, a, :string) <> " MuroP.== " <> arg(env, b, :string) <> ")"
 
       {:sbytes, a} ->
-        "muro__utf8 " <> arg(env, a, :string)
+        use_helper(:muro__utf8) <> " " <> arg(env, a, :string)
 
       {:byt, bin} when is_binary(bin) ->
         bytes_lit(bin)
 
       {:bcat, a, b} ->
-        "muro__bcat " <> arg(env, a, :slice) <> " " <> arg(env, b, :slice)
+        use_helper(:muro__bcat) <> " " <> arg(env, a, :slice) <> " " <> arg(env, b, :slice)
 
       {:blen, a} ->
-        "muro__blen " <> arg(env, a, :slice)
+        use_helper(:muro__blen) <> " " <> arg(env, a, :slice)
 
       {:beq, a, b} ->
         "(" <> arg(env, a, :slice) <> " MuroP.== " <> arg(env, b, :slice) <> ")"
 
       {:bsub, s, off, len} ->
-        "muro__bsub " <>
-          arg(env, s, :slice) <> " " <> arg(env, off, :u64) <> " " <> arg(env, len, :u64)
+        use_helper(:muro__bsub) <>
+          " " <> arg(env, s, :slice) <> " " <> arg(env, off, :u64) <> " " <> arg(env, len, :u64)
 
       {:bget, s, i} ->
-        "muro__bget " <> arg(env, s, :slice) <> " " <> arg(env, i, :u64)
+        use_helper(:muro__bget) <> " " <> arg(env, s, :slice) <> " " <> arg(env, i, :u64)
 
       {:btil, s, b} ->
-        "muro__btil " <> arg(env, s, :slice) <> " " <> arg(env, b, :u8)
+        use_helper(:muro__btil) <> " " <> arg(env, s, :slice) <> " " <> arg(env, b, :u8)
 
       {:baft, s, b} ->
-        "muro__baft " <> arg(env, s, :slice) <> " " <> arg(env, b, :u8)
+        use_helper(:muro__baft) <> " " <> arg(env, s, :slice) <> " " <> arg(env, b, :u8)
 
       {:bunc, s} ->
         lower_bunc(env, s)
@@ -1245,39 +1431,29 @@ defmodule Muro.Emit.Haskell do
   end
 
   defp hoist_one(env, lay, expr) do
-    src = tmp_name(fresh_tmp())
+    src = fresh_binder()
     forced = force_pure(env, lay, src)
 
     if forced == src do
       {src, "let !#{src} = #{wrap(expr)} in "}
     else
-      out = tmp_name(fresh_tmp())
+      out = fresh_binder()
       {out, "let !#{src} = #{wrap(expr)} in let !#{out} = #{forced} in "}
     end
   end
 
   # Force inside a strict parameter. The callee's bang enters it.
   defp bind_inside(env, lay, expr) do
-    src = tmp_name(fresh_tmp())
+    src = fresh_binder()
     forced = force_pure(env, lay, src)
     text = "(let !#{src} = #{wrap(expr)} in #{forced})"
     if atomic?(text), do: text, else: parens(text)
   end
 
-  defp reset_tmps, do: Process.put(:muro_hs_tmp, 0)
-
-  defp fresh_tmp do
-    n = Process.get(:muro_hs_tmp, 0)
-    Process.put(:muro_hs_tmp, n + 1)
-    n
-  end
-
-  defp tmp_name(n), do: "muro__t#{n}"
-
   defp bind_let(env, name, lay, val, body, expect) do
     used? = uses?(body, name)
     v = lower(env, val, lay)
-    tmp = tmp_name(fresh_tmp())
+    tmp = fresh_binder()
     forced = force_pure(env, lay, tmp)
 
     if not used? do
@@ -1326,14 +1502,14 @@ defmodule Muro.Emit.Haskell do
 
   # Pattern piece and a prefix that forces the component under the pair
   # `let`. A stream component stays a lazy variable. Every other component
-  # is banged and, when its type is known, passed to `muro__force`.
+  # is banged and, when its type is known, passed to `muro__deep`.
   defp opened_pat(env, lay, name, _tag) do
     cond do
       codata_lay?(lay) ->
         {wild(name), ""}
 
       true ->
-        tmp = tmp_name(fresh_tmp())
+        tmp = fresh_binder()
         bound = if name == "_", do: "_", else: name
         {"!" <> tmp, "let !#{bound} = #{force_pure(env, lay, tmp)} in "}
     end
@@ -1347,11 +1523,8 @@ defmodule Muro.Emit.Haskell do
       end
 
     used? = uses?(body, x)
-    {pat, hs, locals, wrap} = bind_param(env.locals, env.globals, x, lay, used?, body)
-
-    env2 = %{env | locals: if(hs == "_", do: locals, else: locals)}
-    # `bind_param` already stored a used name in `locals` when used.
-    env2 = %{env2 | locals: locals, erased: MapSet.delete(env.erased, x)}
+    {pat, _hs, locals, wrap} = bind_param(env.locals, env.globals, x, lay, used?, body)
+    env2 = %{env | locals: locals, erased: MapSet.delete(env.erased, x)}
     inner = lower(env2, body, ret)
 
     inner =
@@ -1362,6 +1535,11 @@ defmodule Muro.Emit.Haskell do
     "(\\ " <> pat <> " -> " <> inner <> ")"
   end
 
+  # Eval forces the captures and the seed when the stream is built, and
+  # does not run the step until `uncons`. The helper returns a
+  # `Muro__Stream` whose first step is a lazy binding. Captures are
+  # forced here, before that thunk is built. A banged helper argument
+  # would not force a partial application, so the force is a `let`.
   defp lower_stream(env, seed, caps, step) do
     key = Map.get(env.fun_hs, {:gen, step}) || Map.get(env.fun_hs, step) || refuse("unsupported")
     fun = Map.get(env.fun_by, {:gen, step}) || Map.get(env.fun_by, step) || refuse("unsupported")
@@ -1371,23 +1549,37 @@ defmodule Muro.Emit.Haskell do
 
     helper =
       cond do
-        erased? and lazy? -> "muro__streamEL"
-        erased? -> "muro__streamE"
-        lazy? -> "muro__streamL"
-        true -> "muro__stream"
+        erased? and lazy? -> :muro__streamEL
+        erased? -> :muro__streamE
+        lazy? -> :muro__streamL
+        true -> :muro__stream
       end
 
-    cap_txt =
-      Enum.map_join(caps, " ", fn {_n, t} -> arg(env, t, nil) end)
+    hname = use_helper(helper)
 
-    f = if cap_txt == "", do: key, else: parens(key <> " " <> cap_txt)
+    cap_parts =
+      Enum.map(caps, fn {_n, t} ->
+        lay = lay_of(env, t)
+        {lay, lower(env, t, lay)}
+      end)
 
     if erased? do
-      helper <> " " <> wrap(f)
+      hoist(env, cap_parts, fn names ->
+        hname <> " " <> wrap(apply_step(key, names))
+      end)
     else
-      helper <> " " <> wrap(f) <> " " <> arg(env, seed, seed_lay(fun))
+      slay = seed_lay(fun)
+      seed_expr = lower(env, seed, slay)
+
+      hoist(env, cap_parts ++ [{slay, seed_expr}], fn names ->
+        {cnames, [sname]} = Enum.split(names, length(cap_parts))
+        hname <> " " <> wrap(apply_step(key, cnames)) <> " " <> sname
+      end)
     end
   end
+
+  defp apply_step(key, []), do: key
+  defp apply_step(key, names), do: key <> " " <> Enum.join(names, " ")
 
   defp stream_elem(fun) do
     case fun.ret do
@@ -1410,10 +1602,13 @@ defmodule Muro.Emit.Haskell do
         _ -> :opaque
       end
 
-    hpat = if codata_lay?(elem), do: "h", else: "!h"
+    h = fresh_binder()
+    t = fresh_binder()
+    hpat = if codata_lay?(elem), do: h, else: "!" <> h
 
     "(case " <>
-      arg(env, s, {:stream, elem}) <> " of Muro__Stream " <> hpat <> " t -> Muro__Pair h t)"
+      arg(env, s, {:stream, elem}) <>
+      " of Muro__Stream " <> hpat <> " " <> t <> " -> Muro__Pair " <> h <> " " <> t <> ")"
   end
 
   defp lower_bunc(env, s) do
@@ -1421,8 +1616,10 @@ defmodule Muro.Emit.Haskell do
     just = Map.get(env.ctors, {"Maybe", "just"}) || refuse("unsupported")
     nothing = Map.get(env.ctors, {"Maybe", "nothing"}) || refuse("unsupported")
     sv = arg(env, s, :slice)
+    b = fresh_binder()
+    rest = fresh_binder()
 
-    "(case #{sv} of { Muro__BytesNil -> #{nothing}; Muro__BytesCons b muro__rest -> #{just} (Muro__Pair b muro__rest) })"
+    "(case #{sv} of { Muro__BytesNil -> #{nothing}; Muro__BytesCons #{b} #{rest} -> #{just} (Muro__Pair #{b} #{rest}) })"
     |> then(fn txt ->
       _ = tname
       txt
@@ -1436,7 +1633,9 @@ defmodule Muro.Emit.Haskell do
 
     cap_txt = Enum.map_join(caps, " ", fn {_n, t} -> arg(env, t, nil) end)
     f = if cap_txt == "", do: key, else: parens(key <> " " <> cap_txt)
-    "muro__bfold " <> wrap(f) <> " " <> arg(env, z, zlay) <> " " <> arg(env, s, :slice)
+
+    use_helper(:muro__bfold) <>
+      " " <> wrap(f) <> " " <> arg(env, z, zlay) <> " " <> arg(env, s, :slice)
   end
 
   defp lower_match(env, scrut, kind, arms, expect) do
@@ -1447,14 +1646,14 @@ defmodule Muro.Emit.Haskell do
       if atomic?(sv) do
         {env, sv, "("}
       else
-        src = tmp_name(fresh_tmp())
+        src = fresh_binder()
         forced = force_pure(env, slay, src)
         env = put_local(env, src, src, slay)
 
         if forced == src do
           {env, src, "(let !#{src} = #{wrap(sv)} in "}
         else
-          out = tmp_name(fresh_tmp())
+          out = fresh_binder()
 
           {put_local(env, out, out, slay), out,
            "(let !#{src} = #{wrap(sv)} in let !#{out} = #{forced} in "}
@@ -1591,7 +1790,7 @@ defmodule Muro.Emit.Haskell do
               end
 
             env = if hs == "_", do: env, else: %{env | locals: locals}
-            tmp = tmp_name(fresh_tmp())
+            tmp = fresh_binder()
             bound = if hs == "_", do: "_", else: hs
             prefix = "let !#{bound} = #{force_pure(env, lay, tmp)} in "
             {env, pats ++ ["!" <> tmp], pres ++ [prefix]}
@@ -1609,7 +1808,7 @@ defmodule Muro.Emit.Haskell do
   # `:opaque` is not a conflict: the term is emitted and typechecked.
   defp arm_expr(env, body, expect) do
     if branch_conflict?(lay_of(env, body), expect) do
-      "muro__abort"
+      use_helper(:muro__abort)
     else
       lower(env, body, expect)
     end
@@ -1769,11 +1968,11 @@ defmodule Muro.Emit.Haskell do
   defp kind_tag(:u64), do: "U64"
   defp kind_tag(:i64), do: "I64"
 
-  defp of_name(k), do: "muro__of" <> kind_tag(k)
-  defp ton_name(k), do: "muro__ton" <> kind_tag(k)
-  defp shl_name(k), do: "muro__shl" <> kind_tag(k)
-  defp shr_name(k), do: "muro__shr" <> kind_tag(k)
-  defp cname(op, k), do: "muro__" <> op <> kind_tag(k)
+  defp of_name(k), do: use_helper(:"muro__of#{kind_tag(k)}")
+  defp ton_name(k), do: use_helper(:"muro__ton#{kind_tag(k)}")
+  defp shl_name(k), do: use_helper(:"muro__shl#{kind_tag(k)}")
+  defp shr_name(k), do: use_helper(:"muro__shr#{kind_tag(k)}")
+  defp cname(op, k), do: use_helper(:"muro__#{op}#{kind_tag(k)}")
 
   defp ton_of(k) when k in [:u8, :u32, :u64, :i64], do: ton_name(k)
   defp ton_of(_), do: refuse("unsupported")
@@ -1798,19 +1997,29 @@ defmodule Muro.Emit.Haskell do
   defp none_expr(_env, _), do: "Muro__None"
 
   defp bool_op(env, :not, [a]) do
-    "(let !muro__b = #{arg(env, a, :wbool)} in MuroP.not muro__b)"
+    x = fresh_binder()
+    "(let !#{x} = #{arg(env, a, :wbool)} in MuroP.not #{x})"
   end
 
   defp bool_op(env, :and, [a, b]) do
-    "(let !muro__b0 = #{arg(env, a, :wbool)} in let !muro__b1 = #{arg(env, b, :wbool)} in if muro__b0 then muro__b1 else MuroP.False)"
+    x = fresh_binder()
+    y = fresh_binder()
+
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then #{y} else MuroP.False)"
   end
 
   defp bool_op(env, :or, [a, b]) do
-    "(let !muro__b0 = #{arg(env, a, :wbool)} in let !muro__b1 = #{arg(env, b, :wbool)} in if muro__b0 then MuroP.True else muro__b1)"
+    x = fresh_binder()
+    y = fresh_binder()
+
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then MuroP.True else #{y})"
   end
 
   defp bool_op(env, :xor, [a, b]) do
-    "(let !muro__b0 = #{arg(env, a, :wbool)} in let !muro__b1 = #{arg(env, b, :wbool)} in if muro__b0 then MuroP.not muro__b1 else muro__b1)"
+    x = fresh_binder()
+    y = fresh_binder()
+
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then MuroP.not #{y} else #{y})"
   end
 
   # -- layouts of terms ------------------------------------------------------
@@ -2071,7 +2280,10 @@ defmodule Muro.Emit.Haskell do
     "\"" <> body <> "\""
   end
 
-  defp bytes_lit(""), do: "Muro__BytesNil"
+  defp bytes_lit("") do
+    need(:bytes)
+    "Muro__BytesNil"
+  end
 
   defp bytes_lit(bin) do
     octets =
@@ -2079,19 +2291,21 @@ defmodule Muro.Emit.Haskell do
       |> :binary.bin_to_list()
       |> Enum.map_join(", ", &"(#{&1} :: MuroWord.Word8)")
 
-    "muro__pack [#{octets}]"
+    use_helper(:muro__pack) <> " [#{octets}]"
   end
 
   # -- file -------------------------------------------------------------------
 
   defp source(image, path) do
     env = image.env
-    body = image.data <> "\n" <> image.funs
-    helpers = helper_text(body)
-    runtime = runtime_text(body <> helpers)
-    chunk = runtime <> image.data <> "\n" <> helpers <> image.funs
+    {exports, closed} = export_list(env, image.exported)
+    runtime = runtime_text(closed)
+    helpers = helper_text(closed)
+    # Instances are dead code until something calls `muro__rnf`. That
+    # call is `muro__deep`, whose dependency pulls `:rnf` into `closed`.
+    instances = if has?(closed, :rnf), do: image.instances, else: ""
+    chunk = runtime <> image.data <> "\n" <> instances <> helpers <> image.funs
     imports = import_text(chunk)
-    exports = export_list(env, image.exported, image.funs)
     mod = module_name(path)
     version = muro_version()
 
@@ -2100,9 +2314,11 @@ defmodule Muro.Emit.Haskell do
     --
     -- Forcing matches evaluation. A value that is not a stream is forced
     -- where the evaluator would force it, including when its layout is
-    -- unknown. `Muro__Force` is that deep force. A stream stays lazy only
-    -- when the layout is positively a stream. Pair and option fields are
-    -- lazy so a stream can sit in them, and the class walks those fields.
+    -- unknown. `Muro__Rnf` reduces it in place, and `muro__deep` returns
+    -- that value. The last recursive field is a tail call. A stream stays
+    -- lazy only when the layout is positively a stream, and building a
+    -- stream does not run its first step. Pair and option fields are lazy
+    -- so a stream can sit in them, and the class walks those fields.
     --
     -- Affinity stays with the muro checker. This module does not use
     -- LinearTypes: a GHC linear argument is used exactly once, and muro's
@@ -2121,17 +2337,15 @@ defmodule Muro.Emit.Haskell do
     end
   end
 
-  defp export_list(env, exported_funs, fun_src) do
-    datas =
-      Enum.flat_map(env.order, fn name ->
+  defp export_list(env, exported_funs) do
+    data_exports =
+      Enum.map(env.order, fn name ->
         t = Map.fetch!(env.type_hs, name)
         d = Map.fetch!(env.data, name)
         cs = Enum.map(d.ctors, &Map.fetch!(env.ctors, {name, &1.name}))
-        [export_type(t, cs), type_block_mention(env, name)]
+        _ = type_block_mention(env, name)
+        export_type(t, cs)
       end)
-
-    {data_exports, data_text} =
-      Enum.unzip(Enum.chunk_every(datas, 2) |> Enum.map(&List.to_tuple/1))
 
     atom =
       if env.atoms == [] do
@@ -2142,25 +2356,32 @@ defmodule Muro.Emit.Haskell do
         [export_type(t, cs)]
       end
 
-    sigs = exported_sigs(fun_src, exported_funs)
-    blob = Enum.join(data_text ++ atom ++ [sigs], "\n")
+    closed = close_needs(needs())
 
     runtime =
-      ["Muro__Pair", "Muro__Opt", "Muro__Stream", "Muro__Bytes"]
-      |> Enum.filter(&String.contains?(blob, &1))
-      |> Enum.map(&export_runtime/1)
+      [
+        {:pair, "Muro__Pair(Muro__Pair)"},
+        {:opt, "Muro__Opt(Muro__Some, Muro__None)"},
+        {:stream, "Muro__Stream(Muro__Stream)"},
+        {:bytes, "Muro__Bytes(Muro__BytesNil, Muro__BytesCons)"}
+      ]
+      |> Enum.filter(fn {atom, _} -> MapSet.member?(closed, atom) end)
+      |> Enum.map(fn {_, row} -> row end)
 
     empty =
-      if String.contains?(fun_src, "Muro__Empty"),
+      if MapSet.member?(closed, :empty),
         do: ["Muro__Empty(Muro__Empty)"],
         else: []
 
     rows = atom ++ data_exports ++ runtime ++ empty ++ exported_funs
 
-    case rows do
-      [] -> " ()"
-      _ -> "\n  ( " <> Enum.join(rows, "\n  , ") <> "\n  )"
-    end
+    text =
+      case rows do
+        [] -> " ()"
+        _ -> "\n  ( " <> Enum.join(rows, "\n  , ") <> "\n  )"
+      end
+
+    {text, closed}
   end
 
   defp type_block_mention(env, name) do
@@ -2173,27 +2394,8 @@ defmodule Muro.Emit.Haskell do
     end)
   end
 
-  defp exported_sigs(fun_src, names) do
-    wanted = MapSet.new(names)
-
-    fun_src
-    |> String.split("\n")
-    |> Enum.filter(fn line ->
-      case String.split(line, " :: ", parts: 2) do
-        [name, _sig] -> MapSet.member?(wanted, name)
-        _ -> false
-      end
-    end)
-    |> Enum.join("\n")
-  end
-
   defp export_type(t, []), do: t
   defp export_type(t, cs), do: t <> "(" <> Enum.join(cs, ", ") <> ")"
-
-  defp export_runtime("Muro__Bytes"), do: "Muro__Bytes(Muro__BytesNil, Muro__BytesCons)"
-  defp export_runtime("Muro__Pair"), do: "Muro__Pair(Muro__Pair)"
-  defp export_runtime("Muro__Opt"), do: "Muro__Opt(Muro__Some, Muro__None)"
-  defp export_runtime("Muro__Stream"), do: "Muro__Stream(Muro__Stream)"
 
   defp import_text(chunk) do
     rows =
@@ -2219,186 +2421,195 @@ defmodule Muro.Emit.Haskell do
     Enum.join(rows, "\n") <> "\n"
   end
 
-  defp runtime_text(chunk) do
+  defp runtime_text(closed) do
     parts = []
-
-    parts =
-      if String.contains?(chunk, "muro__force") do
-        parts ++ [force_class(chunk)]
-      else
-        parts
-      end
-
-    parts =
-      if String.contains?(chunk, "Muro__Pair") do
-        parts ++
-          [
-            """
-            data Muro__Pair a b = Muro__Pair ~a ~b
-              deriving (MuroP.Eq, MuroP.Show)
-            #{pair_force(chunk)}
-            """
-          ]
-      else
-        parts
-      end
-
-    parts =
-      if String.contains?(chunk, "Muro__Opt") do
-        parts ++
-          [
-            """
-            data Muro__Opt a = Muro__None | Muro__Some ~a
-              deriving (MuroP.Eq, MuroP.Show)
-            #{opt_force(chunk)}
-            """
-          ]
-      else
-        parts
-      end
-
-    parts =
-      if String.contains?(chunk, "Muro__Stream") do
-        parts ++
-          [
-            """
-            data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)
-            #{stream_force(chunk)}
-            """
-          ]
-      else
-        parts
-      end
-
-    parts =
-      if String.contains?(chunk, "Muro__Bytes") do
-        parts ++
-          [
-            """
-            data Muro__Bytes = Muro__BytesNil | Muro__BytesCons !MuroWord.Word8 !Muro__Bytes
-              deriving (MuroP.Eq, MuroP.Show)
-            #{bytes_force(chunk)}
-            """
-          ]
-      else
-        parts
-      end
-
+    parts = if has?(closed, :rnf), do: parts ++ [rnf_class()], else: parts
+    parts = if has?(closed, :empty), do: parts ++ [empty_text(closed)], else: parts
+    parts = if has?(closed, :pair), do: parts ++ [pair_text(closed)], else: parts
+    parts = if has?(closed, :opt), do: parts ++ [opt_text(closed)], else: parts
+    parts = if has?(closed, :stream), do: parts ++ [stream_text(closed)], else: parts
+    parts = if has?(closed, :bytes), do: parts ++ [bytes_text(closed)], else: parts
     Enum.join(parts, "\n")
   end
 
-  # Ground instances and `Muro__Empty`. Container instances sit with the
-  # data they walk, after this class.
-  defp force_class(chunk) do
-    empty =
-      if String.contains?(chunk, "Muro__Empty") do
-        """
-        data Muro__Empty = Muro__Empty
+  defp has?(closed, atom), do: MapSet.member?(closed, atom)
 
-        instance Muro__Force Muro__Empty where
-          muro__force !v = v
+  # Ground instances. Container instances sit with the data they walk.
+  # A stream instance stops at the constructor: the head and the tail
+  # stay lazy. Bytes walks its strict spine in tail position.
+  defp rnf_class do
+    """
+    class Muro__Rnf a where
+      muro__rnf :: a -> ()
+
+    instance Muro__Rnf MuroNat.Natural where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf () where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf MuroP.Bool where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf MuroP.String where
+      muro__rnf muro__g0 = MuroP.seq (MuroP.length muro__g0) ()
+
+    instance Muro__Rnf MuroWord.Word8 where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf MuroWord.Word32 where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf MuroWord.Word64 where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf MuroInt.Int64 where
+      muro__rnf !_ = ()
+
+    instance Muro__Rnf (a -> b) where
+      muro__rnf !_ = ()
+    """
+  end
+
+  defp empty_text(closed) do
+    inst =
+      if has?(closed, :rnf) do
+        """
+
+        instance Muro__Rnf Muro__Empty where
+          muro__rnf !_ = ()
+        """
+      else
+        ""
+      end
+
+    "data Muro__Empty = Muro__Empty" <> inst <> "\n"
+  end
+
+  defp pair_text(closed) do
+    inst =
+      if has?(closed, :rnf) do
+        """
+        instance (Muro__Rnf a, Muro__Rnf b) => Muro__Rnf (Muro__Pair a b) where
+          muro__rnf (Muro__Pair muro__g0 muro__g1) =
+            muro__rnf muro__g0 `MuroP.seq` muro__rnf muro__g1
         """
       else
         ""
       end
 
     """
-    class Muro__Force a where
-      muro__force :: a -> a
-
-    instance Muro__Force MuroNat.Natural where
-      muro__force !x = x
-
-    instance Muro__Force () where
-      muro__force !x = x
-
-    instance Muro__Force MuroP.Bool where
-      muro__force !x = x
-
-    instance Muro__Force MuroP.String where
-      muro__force !s = MuroP.seq (MuroP.length s) s
-
-    instance Muro__Force MuroWord.Word8 where
-      muro__force !x = x
-
-    instance Muro__Force MuroWord.Word32 where
-      muro__force !x = x
-
-    instance Muro__Force MuroWord.Word64 where
-      muro__force !x = x
-
-    instance Muro__Force MuroInt.Int64 where
-      muro__force !x = x
-
-    instance Muro__Force (a -> b) where
-      muro__force !f = f
-    #{empty}
+    data Muro__Pair a b = Muro__Pair ~a ~b
+      deriving (MuroP.Eq, MuroP.Show)
+    #{inst}
     """
   end
 
-  defp pair_force(chunk) do
-    if String.contains?(chunk, "muro__force") do
-      """
-      instance (Muro__Force a, Muro__Force b) => Muro__Force (Muro__Pair a b) where
-        muro__force (Muro__Pair a b) = Muro__Pair (muro__force a) (muro__force b)
-      """
-    else
-      ""
-    end
-  end
-
-  defp opt_force(chunk) do
-    if String.contains?(chunk, "muro__force") do
-      """
-      instance Muro__Force a => Muro__Force (Muro__Opt a) where
-        muro__force Muro__None = Muro__None
-        muro__force (Muro__Some a) = Muro__Some (muro__force a)
-      """
-    else
-      ""
-    end
-  end
-
-  defp stream_force(chunk) do
-    if String.contains?(chunk, "muro__force") do
-      """
-      instance Muro__Force (Muro__Stream a) where
-        muro__force !s = s
-      """
-    else
-      ""
-    end
-  end
-
-  defp bytes_force(chunk) do
-    if String.contains?(chunk, "muro__force") do
-      """
-      instance Muro__Force Muro__Bytes where
-        muro__force !xs = xs
-      """
-    else
-      ""
-    end
-  end
-
-  defp helper_text(chunk), do: helper_text(helper_chunks(), chunk, "")
-
-  defp helper_text([], _chunk, acc), do: acc
-
-  defp helper_text([{mark, src} | rest], chunk, acc) do
-    # A helper is pulled in by the program or by a helper already chosen.
-    acc =
-      if String.contains?(chunk <> acc, mark) and not String.contains?(acc, mark <> " ::") do
-        acc <> src <> "\n"
+  defp opt_text(closed) do
+    inst =
+      if has?(closed, :rnf) do
+        """
+        instance Muro__Rnf a => Muro__Rnf (Muro__Opt a) where
+          muro__rnf Muro__None = ()
+          muro__rnf (Muro__Some muro__g0) = muro__rnf muro__g0
+        """
       else
-        acc
+        ""
       end
 
-    helper_text(rest, chunk, acc)
+    """
+    data Muro__Opt a = Muro__None | Muro__Some ~a
+      deriving (MuroP.Eq, MuroP.Show)
+    #{inst}
+    """
+  end
+
+  defp stream_text(closed) do
+    inst =
+      if has?(closed, :rnf) do
+        """
+        instance Muro__Rnf (Muro__Stream a) where
+          muro__rnf !_ = ()
+        """
+      else
+        ""
+      end
+
+    """
+    data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)
+    #{inst}
+    """
+  end
+
+  defp bytes_text(closed) do
+    inst =
+      if has?(closed, :rnf) do
+        """
+        instance Muro__Rnf Muro__Bytes where
+          muro__rnf Muro__BytesNil = ()
+          muro__rnf (Muro__BytesCons muro__g0 muro__g1) =
+            muro__rnf muro__g0 `MuroP.seq` muro__rnf muro__g1
+        """
+      else
+        ""
+      end
+
+    """
+    data Muro__Bytes = Muro__BytesNil | Muro__BytesCons !MuroWord.Word8 !Muro__Bytes
+      deriving (MuroP.Eq, MuroP.Show)
+    #{inst}
+    """
+  end
+
+  defp helper_text(closed) do
+    helper_chunks()
+    |> Enum.filter(fn {atom, _} -> has?(closed, atom) end)
+    |> Enum.map_join("\n", fn {_, src} -> String.trim_trailing(src) end)
+    |> case do
+      "" -> ""
+      text -> text <> "\n"
+    end
   end
 
   defp helper_names do
-    Enum.map(helper_chunks(), fn {mark, _} -> mark end)
+    Enum.map(helper_chunks(), fn {atom, _} -> Atom.to_string(atom) end) ++
+      ["muro__blengo", "muro__bdrop", "muro__btake", "muro__utf8go", "muro__utf8cp"]
+  end
+
+  defp close_needs(set) do
+    deps = helper_deps()
+
+    grown =
+      Enum.reduce(set, set, fn atom, acc ->
+        Enum.reduce(Map.get(deps, atom, []), acc, &MapSet.put(&2, &1))
+      end)
+
+    if MapSet.equal?(grown, set), do: set, else: close_needs(grown)
+  end
+
+  defp helper_deps do
+    base = %{
+      muro__deep: [:rnf],
+      muro__utf8: [:muro__deep, :bytes],
+      muro__stream: [:pair, :stream],
+      muro__streamL: [:pair, :stream],
+      muro__streamE: [:pair, :stream],
+      muro__streamEL: [:pair, :stream],
+      muro__pack: [:bytes],
+      muro__bcat: [:bytes],
+      muro__blen: [:bytes],
+      muro__bsub: [:bytes, :opt],
+      muro__bget: [:bytes, :opt],
+      muro__btil: [:bytes],
+      muro__baft: [:bytes],
+      muro__bfold: [:bytes]
+    }
+
+    Enum.reduce(["U8", "U32", "U64", "I64"], base, fn tag, acc ->
+      Enum.reduce(["cadd", "csub", "cmul", "div", "rem"], acc, fn op, acc ->
+        Map.put(acc, :"muro__#{op}#{tag}", [:opt])
+      end)
+    end)
   end
 
   defp helper_chunks do
@@ -2407,140 +2618,161 @@ defmodule Muro.Emit.Haskell do
 
   defp fixed do
     [
-      {"muro__abort",
+      {:muro__abort,
        """
        muro__abort :: a
        muro__abort = muro__abort
        """},
-      {"muro__stream",
+      {:muro__deep,
+       """
+       muro__deep :: Muro__Rnf a => a -> a
+       muro__deep muro__g0 = muro__rnf muro__g0 `MuroP.seq` muro__g0
+       """},
+      {:muro__stream,
        """
        muro__stream :: (s -> Muro__Pair a s) -> s -> Muro__Stream a
-       muro__stream step !seed = go seed
+       muro__stream muro__g0 !muro__g1 = Muro__Stream muro__g2 muro__g3
          where
-           go !s = let Muro__Pair h s' = step s in MuroP.seq h (Muro__Stream h (go s'))
+           Muro__Pair muro__g4 muro__g5 = muro__g0 muro__g1
+           muro__g2 = MuroP.seq muro__g4 muro__g4
+           muro__g3 = muro__g6 muro__g5
+           muro__g6 !muro__g7 =
+             let Muro__Pair muro__g8 muro__g9 = muro__g0 muro__g7
+                 muro__g10 = MuroP.seq muro__g8 muro__g8
+             in Muro__Stream muro__g10 (muro__g6 muro__g9)
        """},
-      {"muro__streamL",
+      {:muro__streamL,
        """
        muro__streamL :: (s -> Muro__Pair a s) -> s -> Muro__Stream a
-       muro__streamL step !seed = go seed
+       muro__streamL muro__g0 !muro__g1 = Muro__Stream muro__g2 muro__g3
          where
-           go !s = let Muro__Pair h s' = step s in Muro__Stream h (go s')
+           Muro__Pair muro__g2 muro__g4 = muro__g0 muro__g1
+           muro__g3 = muro__g5 muro__g4
+           muro__g5 !muro__g6 =
+             let Muro__Pair muro__g7 muro__g8 = muro__g0 muro__g6
+             in Muro__Stream muro__g7 (muro__g5 muro__g8)
        """},
-      {"muro__streamE",
+      {:muro__streamE,
        """
        muro__streamE :: Muro__Pair a s -> Muro__Stream a
-       muro__streamE p = go
+       muro__streamE muro__g0 = Muro__Stream muro__g1 muro__g2
          where
-           go = let Muro__Pair h _ = p in MuroP.seq h (Muro__Stream h go)
+           Muro__Pair muro__g3 _ = muro__g0
+           muro__g1 = MuroP.seq muro__g3 muro__g3
+           muro__g2 = Muro__Stream muro__g1 muro__g2
        """},
-      {"muro__streamEL",
+      {:muro__streamEL,
        """
        muro__streamEL :: Muro__Pair a s -> Muro__Stream a
-       muro__streamEL p = go
+       muro__streamEL muro__g0 = Muro__Stream muro__g1 muro__g2
          where
-           go = let Muro__Pair h _ = p in Muro__Stream h go
+           Muro__Pair muro__g1 _ = muro__g0
+           muro__g2 = Muro__Stream muro__g1 muro__g2
        """},
-      {"muro__pack",
+      {:muro__pack,
        """
        muro__pack :: [MuroWord.Word8] -> Muro__Bytes
        muro__pack [] = Muro__BytesNil
-       muro__pack (b : bs) = Muro__BytesCons b (muro__pack bs)
+       muro__pack (muro__g0 : muro__g1) = Muro__BytesCons muro__g0 (muro__pack muro__g1)
        """},
-      {"muro__bcat",
+      {:muro__bcat,
        """
        muro__bcat :: Muro__Bytes -> Muro__Bytes -> Muro__Bytes
-       muro__bcat Muro__BytesNil !ys = ys
-       muro__bcat (Muro__BytesCons b xs) !ys = Muro__BytesCons b (muro__bcat xs ys)
+       muro__bcat Muro__BytesNil !muro__g0 = muro__g0
+       muro__bcat (Muro__BytesCons muro__g0 muro__g1) !muro__g2 =
+         Muro__BytesCons muro__g0 (muro__bcat muro__g1 muro__g2)
        """},
-      {"muro__blen",
+      {:muro__blen,
        """
        muro__blen :: Muro__Bytes -> MuroWord.Word64
-       muro__blen xs = muro__blengo xs 0
+       muro__blen muro__g0 = muro__blengo muro__g0 0
 
        muro__blengo :: Muro__Bytes -> MuroWord.Word64 -> MuroWord.Word64
-       muro__blengo Muro__BytesNil !n = n
-       muro__blengo (Muro__BytesCons _ xs) !n = muro__blengo xs (n MuroP.+ 1)
+       muro__blengo Muro__BytesNil !muro__g0 = muro__g0
+       muro__blengo (Muro__BytesCons _ muro__g0) !muro__g1 =
+         muro__blengo muro__g0 (muro__g1 MuroP.+ 1)
        """},
-      {"muro__bsub",
+      {:muro__bsub,
        """
        muro__bsub :: Muro__Bytes -> MuroWord.Word64 -> MuroWord.Word64 -> Muro__Bytes
-       muro__bsub xs off len =
-         case muro__bdrop xs off of
+       muro__bsub muro__g0 muro__g1 muro__g2 =
+         case muro__bdrop muro__g0 muro__g1 of
            Muro__None -> Muro__BytesNil
-           Muro__Some ys ->
-             case muro__btake ys len of
+           Muro__Some muro__g3 ->
+             case muro__btake muro__g3 muro__g2 of
                Muro__None -> Muro__BytesNil
-               Muro__Some zs -> zs
+               Muro__Some muro__g4 -> muro__g4
 
        muro__bdrop :: Muro__Bytes -> MuroWord.Word64 -> Muro__Opt Muro__Bytes
-       muro__bdrop xs 0 = Muro__Some xs
+       muro__bdrop muro__g0 0 = Muro__Some muro__g0
        muro__bdrop Muro__BytesNil _ = Muro__None
-       muro__bdrop (Muro__BytesCons _ xs) n = muro__bdrop xs (n MuroP.- 1)
+       muro__bdrop (Muro__BytesCons _ muro__g0) muro__g1 = muro__bdrop muro__g0 (muro__g1 MuroP.- 1)
 
        muro__btake :: Muro__Bytes -> MuroWord.Word64 -> Muro__Opt Muro__Bytes
        muro__btake _ 0 = Muro__Some Muro__BytesNil
        muro__btake Muro__BytesNil _ = Muro__None
-       muro__btake (Muro__BytesCons b xs) n =
-         case muro__btake xs (n MuroP.- 1) of
+       muro__btake (Muro__BytesCons muro__g0 muro__g1) muro__g2 =
+         case muro__btake muro__g1 (muro__g2 MuroP.- 1) of
            Muro__None -> Muro__None
-           Muro__Some ys -> Muro__Some (Muro__BytesCons b ys)
+           Muro__Some muro__g3 -> Muro__Some (Muro__BytesCons muro__g0 muro__g3)
        """},
-      {"muro__bget",
+      {:muro__bget,
        """
        muro__bget :: Muro__Bytes -> MuroWord.Word64 -> Muro__Opt MuroWord.Word8
-       muro__bget (Muro__BytesCons b _) 0 = Muro__Some b
-       muro__bget (Muro__BytesCons _ xs) n = muro__bget xs (n MuroP.- 1)
+       muro__bget (Muro__BytesCons muro__g0 _) 0 = Muro__Some muro__g0
+       muro__bget (Muro__BytesCons _ muro__g0) muro__g1 = muro__bget muro__g0 (muro__g1 MuroP.- 1)
        muro__bget Muro__BytesNil _ = Muro__None
        """},
-      {"muro__btil",
+      {:muro__btil,
        """
        muro__btil :: Muro__Bytes -> MuroWord.Word8 -> Muro__Bytes
        muro__btil Muro__BytesNil _ = Muro__BytesNil
-       muro__btil (Muro__BytesCons b xs) c
-         | b MuroP.== c = Muro__BytesNil
-         | MuroP.otherwise = Muro__BytesCons b (muro__btil xs c)
+       muro__btil (Muro__BytesCons muro__g0 muro__g1) muro__g2
+         | muro__g0 MuroP.== muro__g2 = Muro__BytesNil
+         | MuroP.otherwise = Muro__BytesCons muro__g0 (muro__btil muro__g1 muro__g2)
        """},
-      {"muro__baft",
+      {:muro__baft,
        """
        muro__baft :: Muro__Bytes -> MuroWord.Word8 -> Muro__Bytes
        muro__baft Muro__BytesNil _ = Muro__BytesNil
-       muro__baft (Muro__BytesCons b xs) c
-         | b MuroP.== c = xs
-         | MuroP.otherwise = muro__baft xs c
+       muro__baft (Muro__BytesCons muro__g0 muro__g1) muro__g2
+         | muro__g0 MuroP.== muro__g2 = muro__g1
+         | MuroP.otherwise = muro__baft muro__g1 muro__g2
        """},
-      {"muro__bfold",
+      {:muro__bfold,
        """
        muro__bfold :: (MuroWord.Word8 -> Muro__Bytes -> a -> a) -> a -> Muro__Bytes -> a
-       muro__bfold _step !z Muro__BytesNil = z
-       muro__bfold step !z (Muro__BytesCons b rest) = muro__bfold step (step b rest z) rest
+       muro__bfold _ !muro__g0 Muro__BytesNil = muro__g0
+       muro__bfold muro__g0 !muro__g1 (Muro__BytesCons muro__g2 muro__g3) =
+         muro__bfold muro__g0 (muro__g0 muro__g2 muro__g3 muro__g1) muro__g3
        """},
-      {"muro__utf8",
+      {:muro__utf8,
        """
        muro__utf8 :: MuroP.String -> Muro__Bytes
-       muro__utf8 s = muro__utf8go (muro__force s)
+       muro__utf8 muro__g0 = muro__utf8go (muro__deep muro__g0)
 
        muro__utf8go :: MuroP.String -> Muro__Bytes
        muro__utf8go [] = Muro__BytesNil
-       muro__utf8go (c : cs) =
-         let !n = MuroP.fromEnum c
-             !rest = muro__utf8go cs
-         in muro__utf8cp n rest
+       muro__utf8go (muro__g0 : muro__g1) =
+         let !muro__g2 = MuroP.fromEnum muro__g0
+             !muro__g3 = muro__utf8go muro__g1
+         in muro__utf8cp muro__g2 muro__g3
 
        muro__utf8cp :: MuroP.Int -> Muro__Bytes -> Muro__Bytes
-       muro__utf8cp n rest
-         | n MuroP.< 128 = Muro__BytesCons (MuroP.fromIntegral n) rest
-         | n MuroP.< 2048 =
-             Muro__BytesCons (MuroP.fromIntegral (192 MuroP.+ MuroP.quot n 64))
-               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem n 64)) rest)
-         | n MuroP.< 65536 =
-             Muro__BytesCons (MuroP.fromIntegral (224 MuroP.+ MuroP.quot n 4096))
-               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot n 64) 64))
-                 (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem n 64)) rest))
+       muro__utf8cp muro__g0 muro__g1
+         | muro__g0 MuroP.< 128 = Muro__BytesCons (MuroP.fromIntegral muro__g0) muro__g1
+         | muro__g0 MuroP.< 2048 =
+             Muro__BytesCons (MuroP.fromIntegral (192 MuroP.+ MuroP.quot muro__g0 64))
+               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem muro__g0 64)) muro__g1)
+         | muro__g0 MuroP.< 65536 =
+             Muro__BytesCons (MuroP.fromIntegral (224 MuroP.+ MuroP.quot muro__g0 4096))
+               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot muro__g0 64) 64))
+                 (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem muro__g0 64)) muro__g1))
          | MuroP.otherwise =
-             Muro__BytesCons (MuroP.fromIntegral (240 MuroP.+ MuroP.quot n 262144))
-               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot n 4096) 64))
-                 (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot n 64) 64))
-                   (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem n 64)) rest)))
+             Muro__BytesCons (MuroP.fromIntegral (240 MuroP.+ MuroP.quot muro__g0 262144))
+               (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot muro__g0 4096) 64))
+                 (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem (MuroP.quot muro__g0 64) 64))
+                   (Muro__BytesCons (MuroP.fromIntegral (128 MuroP.+ MuroP.rem muro__g0 64)) muro__g1)))
        """}
     ]
   end
@@ -2555,15 +2787,15 @@ defmodule Muro.Emit.Haskell do
   defp word_chunks do
     Enum.flat_map(@widths, fn {_k, tag, ty, mod, bits, signed?} ->
       [
-        {"muro__of#{tag}", of_src(tag, ty, mod, signed?)},
-        {"muro__ton#{tag}", ton_src(tag, ty, signed?)},
-        {"muro__shl#{tag}", shl_src(tag, ty, bits)},
-        {"muro__shr#{tag}", shr_src(tag, ty, bits, signed?)},
-        {"muro__cadd#{tag}", checked_src("cadd", tag, ty, mod, signed?, "+")},
-        {"muro__csub#{tag}", checked_src("csub", tag, ty, mod, signed?, "-")},
-        {"muro__cmul#{tag}", checked_src("cmul", tag, ty, mod, signed?, "*")},
-        {"muro__div#{tag}", div_src(tag, ty, signed?)},
-        {"muro__rem#{tag}", rem_src(tag, ty, signed?)}
+        {:"muro__of#{tag}", of_src(tag, ty, mod, signed?)},
+        {:"muro__ton#{tag}", ton_src(tag, ty, signed?)},
+        {:"muro__shl#{tag}", shl_src(tag, ty, bits)},
+        {:"muro__shr#{tag}", shr_src(tag, ty, bits, signed?)},
+        {:"muro__cadd#{tag}", checked_src("cadd", tag, ty, mod, signed?, "+")},
+        {:"muro__csub#{tag}", checked_src("csub", tag, ty, mod, signed?, "-")},
+        {:"muro__cmul#{tag}", checked_src("cmul", tag, ty, mod, signed?, "*")},
+        {:"muro__div#{tag}", div_src(tag, ty, signed?)},
+        {:"muro__rem#{tag}", rem_src(tag, ty, signed?)}
       ]
     end)
   end
@@ -2571,76 +2803,74 @@ defmodule Muro.Emit.Haskell do
   defp of_src(tag, ty, _mod, true) do
     """
     muro__of#{tag} :: MuroNat.Natural -> #{ty}
-    muro__of#{tag} !n = MuroP.fromInteger (MuroP.toInteger (n `MuroP.rem` #{@u64}))
+    muro__of#{tag} !muro__g0 = MuroP.fromInteger (MuroP.toInteger (muro__g0 `MuroP.rem` #{@u64}))
     """
   end
 
   defp of_src(tag, ty, mod, false) do
     """
     muro__of#{tag} :: MuroNat.Natural -> #{ty}
-    muro__of#{tag} !n = MuroP.fromIntegral (n `MuroP.rem` #{mod})
+    muro__of#{tag} !muro__g0 = MuroP.fromIntegral (muro__g0 `MuroP.rem` #{mod})
     """
   end
 
   defp ton_src(tag, ty, true) do
     """
     muro__ton#{tag} :: #{ty} -> MuroNat.Natural
-    muro__ton#{tag} !x =
-      if x MuroP.< 0
-        then MuroP.fromInteger ((MuroP.toInteger x) MuroP.+ #{@u64})
-        else MuroP.fromIntegral x
+    muro__ton#{tag} !muro__g0 =
+      if muro__g0 MuroP.< 0
+        then MuroP.fromInteger ((MuroP.toInteger muro__g0) MuroP.+ #{@u64})
+        else MuroP.fromIntegral muro__g0
     """
   end
 
   defp ton_src(tag, ty, false) do
     """
     muro__ton#{tag} :: #{ty} -> MuroNat.Natural
-    muro__ton#{tag} !x = MuroP.fromIntegral x
+    muro__ton#{tag} !muro__g0 = MuroP.fromIntegral muro__g0
     """
   end
 
   defp shl_src(tag, ty, bits) do
     """
     muro__shl#{tag} :: #{ty} -> MuroNat.Natural -> #{ty}
-    muro__shl#{tag} !x !n =
-      if n MuroP.>= #{bits} then 0 else MuroBits.shiftL x (MuroP.fromIntegral n)
+    muro__shl#{tag} !muro__g0 !muro__g1 =
+      if muro__g1 MuroP.>= #{bits} then 0 else MuroBits.shiftL muro__g0 (MuroP.fromIntegral muro__g1)
     """
   end
 
   defp shr_src(tag, ty, bits, true) do
     """
     muro__shr#{tag} :: #{ty} -> MuroNat.Natural -> #{ty}
-    muro__shr#{tag} !x !n =
-      if n MuroP.>= #{bits}
-        then (if x MuroP.< 0 then -1 else 0)
-        else MuroBits.shiftR x (MuroP.fromIntegral n)
+    muro__shr#{tag} !muro__g0 !muro__g1 =
+      if muro__g1 MuroP.>= #{bits}
+        then (if muro__g0 MuroP.< 0 then -1 else 0)
+        else MuroBits.shiftR muro__g0 (MuroP.fromIntegral muro__g1)
     """
   end
 
   defp shr_src(tag, ty, bits, false) do
     """
     muro__shr#{tag} :: #{ty} -> MuroNat.Natural -> #{ty}
-    muro__shr#{tag} !x !n =
-      if n MuroP.>= #{bits} then 0 else MuroBits.shiftR x (MuroP.fromIntegral n)
+    muro__shr#{tag} !muro__g0 !muro__g1 =
+      if muro__g1 MuroP.>= #{bits} then 0 else MuroBits.shiftR muro__g0 (MuroP.fromIntegral muro__g1)
     """
   end
 
   defp checked_src(op, tag, ty, mod, false, sym) do
-    bound = if sym == "-", do: "y MuroP.<= x", else: "s MuroP.< #{mod}"
-
     body =
       if sym == "-" do
-        "if #{bound} then Muro__Some (x MuroP.- y) else Muro__None"
+        "if muro__g1 MuroP.<= muro__g0 then Muro__Some (muro__g0 MuroP.- muro__g1) else Muro__None"
       else
         """
-        let !s = ((MuroP.fromIntegral x) MuroP.#{sym} (MuroP.fromIntegral y)) :: MuroNat.Natural
-          in if #{bound} then Muro__Some (MuroP.fromIntegral s) else Muro__None
+        let !muro__g2 = ((MuroP.fromIntegral muro__g0) MuroP.#{sym} (MuroP.fromIntegral muro__g1)) :: MuroNat.Natural
+          in if muro__g2 MuroP.< #{mod} then Muro__Some (MuroP.fromIntegral muro__g2) else Muro__None
         """
       end
 
     """
     muro__#{op}#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__#{op}#{tag} !x !y =
+    muro__#{op}#{tag} !muro__g0 !muro__g1 =
       #{body}
     """
   end
@@ -2648,10 +2878,10 @@ defmodule Muro.Emit.Haskell do
   defp checked_src(op, tag, ty, _mod, true, sym) do
     """
     muro__#{op}#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__#{op}#{tag} !x !y =
-      let !s = ((MuroP.toInteger x) MuroP.#{sym} (MuroP.toInteger y)) :: MuroP.Integer
-      in if (s MuroP.>= #{@i64_min}) MuroP.&& (s MuroP.<= #{@i64_max})
-           then Muro__Some (MuroP.fromInteger s)
+    muro__#{op}#{tag} !muro__g0 !muro__g1 =
+      let !muro__g2 = ((MuroP.toInteger muro__g0) MuroP.#{sym} (MuroP.toInteger muro__g1)) :: MuroP.Integer
+      in if (muro__g2 MuroP.>= #{@i64_min}) MuroP.&& (muro__g2 MuroP.<= #{@i64_max})
+           then Muro__Some (MuroP.fromInteger muro__g2)
            else Muro__None
     """
   end
@@ -2659,36 +2889,36 @@ defmodule Muro.Emit.Haskell do
   defp div_src(tag, ty, false) do
     """
     muro__div#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__div#{tag} !x !y =
-      if y MuroP.== 0 then Muro__None else Muro__Some (MuroP.quot x y)
+    muro__div#{tag} !muro__g0 !muro__g1 =
+      if muro__g1 MuroP.== 0 then Muro__None else Muro__Some (MuroP.quot muro__g0 muro__g1)
     """
   end
 
   defp div_src(tag, ty, true) do
     """
     muro__div#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__div#{tag} !x !y
-      | y MuroP.== 0 = Muro__None
-      | (x MuroP.== (MuroP.fromInteger (#{@i64_min}) :: #{ty})) MuroP.&& (y MuroP.== (-1)) = Muro__None
-      | MuroP.otherwise = Muro__Some (MuroP.quot x y)
+    muro__div#{tag} !muro__g0 !muro__g1
+      | muro__g1 MuroP.== 0 = Muro__None
+      | (muro__g0 MuroP.== (MuroP.fromInteger (#{@i64_min}) :: #{ty})) MuroP.&& (muro__g1 MuroP.== (-1)) = Muro__None
+      | MuroP.otherwise = Muro__Some (MuroP.quot muro__g0 muro__g1)
     """
   end
 
   defp rem_src(tag, ty, false) do
     """
     muro__rem#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__rem#{tag} !x !y =
-      if y MuroP.== 0 then Muro__None else Muro__Some (MuroP.rem x y)
+    muro__rem#{tag} !muro__g0 !muro__g1 =
+      if muro__g1 MuroP.== 0 then Muro__None else Muro__Some (MuroP.rem muro__g0 muro__g1)
     """
   end
 
   defp rem_src(tag, ty, true) do
     """
     muro__rem#{tag} :: #{ty} -> #{ty} -> Muro__Opt #{ty}
-    muro__rem#{tag} !x !y
-      | y MuroP.== 0 = Muro__None
-      | (x MuroP.== (MuroP.fromInteger (#{@i64_min}) :: #{ty})) MuroP.&& (y MuroP.== (-1)) = Muro__None
-      | MuroP.otherwise = Muro__Some (MuroP.rem x y)
+    muro__rem#{tag} !muro__g0 !muro__g1
+      | muro__g1 MuroP.== 0 = Muro__None
+      | (muro__g0 MuroP.== (MuroP.fromInteger (#{@i64_min}) :: #{ty})) MuroP.&& (muro__g1 MuroP.== (-1)) = Muro__None
+      | MuroP.otherwise = Muro__Some (MuroP.rem muro__g0 muro__g1)
     """
   end
 end
