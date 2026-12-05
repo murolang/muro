@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.26.6
+
+Callers change nothing. This is additive.
+
+`examples/real_proj.muro` defines `EvReal`, an evidence Cauchy real: a
+sequence of non-negative dyadics, a modulus, and the Cauchy property,
+as a spec telescope whose codomain is an identity. A run that uses it
+is refused by the existing run-type check. `proj_ok` derives an absolute
+error bound from a checkable witness. The triangle step `real_proj.triBound`
+is proved in the book from natural-number lemmas. There is no axiom. No
+run reaches the proof. `hold` returns its `F32`,
+and the evidence is erased. `examples/real_proj_nx.muro` emits `Nx.add`
+for `addt` on `Tensor F32`.
+
+`agda/Muro/Reals.agda` is that projection for signed rationals, checked
+under `--safe`, with no postulate. A finite binary32 value is an exact
+dyadic. NaN and the infinities sit outside the relation. The witness
+adds a slack of `1/2^k`. The limit statement for a constant real also
+holds at error 0. `agda/Muro/ExampleReals.agda` checks the telescope
+and the refusal as de Bruijn terms. `Makefile` lists both modules on
+`agda-safe`, and `agda/Muro.agda` imports them.
+
+The bound is absolute error only. Rounding-error bounds, relative
+error, interval arithmetic, and a correctly-rounded projection are not
+provided. `F32` still has no scalar operation, so the residual is a
+parameter or `addt`. See `manual/reals.md` and `manual/limits.md`.
+
+### Files
+
+- `agda/Muro/Reals.agda`
+- `agda/Muro/ExampleReals.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `examples/real_proj.muro`
+- `examples/real_proj_nx.muro`
+- `test/muro_real_proj_test.exs`
+- `test/fixtures/emit-examples.digest`
+- `manual/reals.md`
+- `manual/machine.md`
+- `manual/limits.md`
+- `manual/examples.md`
+- `manual/library.md`
+- `manual/index.md`
+- `manual/manifest.yml`
+- `manual/for-agents.md`
+- `AGENTS.md`
+- `llms.txt`
+- `CHANGELOG.md`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.6"}`.
+- Version 0.26.6.
+
 ## 0.26.5
 
 `--backend asm` keeps a live value in a register on Cortex-M0. `r0`–`r3`

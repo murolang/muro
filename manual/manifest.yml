@@ -74,7 +74,7 @@ pages:
   - file: reals.md
     slug: reals
     title: Reals
-    summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. This is a design memo. The books are not written yet.
+    summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
     section: Language
   - file: grammar.md
     slug: grammar

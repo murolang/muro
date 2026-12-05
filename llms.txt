@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.26.5.
+Current release: 0.26.6.
 
 ## Use muro when
 
@@ -15,9 +15,9 @@ Current release: 0.26.5.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.26.5`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.26.5`. From a checkout: `mix archive.build && mix archive.install muro-0.26.5.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.26.5"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.26.6`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.26.6`. From a checkout: `mix archive.build && mix archive.install muro-0.26.6.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.26.6"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -52,7 +52,7 @@ Current release: 0.26.5.
 - [Either and Dec](https://muro-lang.dev/docs/either): Disjoint union and decisions. LEM is an evidence axiom.
 - [Machine numbers](https://muro-lang.dev/docs/machine): U8, U32, U64, and I64 are fixed-width residues. Nat stays Peano in the book. C, Rust, and Zig emit that Nat as a checked u64.
 - [Library](https://muro-lang.dev/docs/library): The ordinary library, imported as `std:`.
-- [Reals](https://muro-lang.dev/docs/reals): A design for a computable Real in run and a classical CReal in evidence. The books are not written yet.
+- [Reals](https://muro-lang.dev/docs/reals): A design for a computable Real in run and a classical CReal in evidence. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32. The library books are not written yet.
 - [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar the parser implements.
 - [Examples](https://muro-lang.dev/docs/examples): Every file in `examples/` and what it is for.
 - [Host representations](https://muro-lang.dev/docs/repr): A `repr` states the host shape of a data type. Emit writes strict decode and encode.

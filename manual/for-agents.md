@@ -185,7 +185,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.5`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.6`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -198,7 +198,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.26.5.ez
+mix archive.install muro-0.26.6.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -292,7 +292,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.26.5
+Muro v0.26.6
 All terms check. Evidence never becomes a run.
 ```
 
@@ -314,7 +314,7 @@ Elixir constraints when you are in Job B: ASCII identifiers only. Do not define 
 
 Type : Type, cubical, tactics, implicits, unification, metavariables (a `?` always fails; it does not unify; `mix muro.fill` replaces a `?` that is the whole body of one definition), extra quantities, `+` on Stream or Either, typing raw Elixir, emitting spec or evidence, an axiom whose tag is not evidence, a run that depends on an axiom.
 
-Full list: [Limits](limits.md).
+Full list: [Limits](limits.md). An evidence Cauchy real and an absolute projection onto F32 are `examples/real_proj.muro`. The real is erased. The statement is [Reals](reals.md#evidence-cauchy-real).
 
 ## Releasing
 

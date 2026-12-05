@@ -106,7 +106,7 @@ A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Pyt
 
 ```elixir
 [
-  muro: "0.26.5",
+  muro: "0.26.6",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.py",
      [kind: :pytest, impl: "host.rounding"]}

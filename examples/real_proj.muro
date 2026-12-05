@@ -1,0 +1,1288 @@
+-- real_proj.muro — an evidence Cauchy real and an absolute error on F32.
+-- EvReal is the sequence, the modulus, and the Cauchy property, packaged
+-- as a telescope whose codomain is an identity. That codomain is why a
+-- run cannot use it. The memo's computable Real and classical CReal are
+-- not defined here.
+-- Q is a non-negative dyadic. dyad n e is n / 2^e.
+-- Near is a witness: an index at or after mod k, and
+-- |seq n − qf| + 1/2^k ≤ eps. It is not the limit statement.
+-- AbsLe is that limit, in elimination form. There is no general Σ.
+-- triBound is the triangle step from the witness and the modulus to the
+-- limit. It is proved in the book from Nat lemmas. There is no axiom.
+-- Muro.Reals proves the same step for signed rationals. No run reaches
+-- the proof.
+-- F32 has no scalar operation, so the rational reading qf is a hypothesis.
+-- hold is the residual: the float, with the evidence erased.
+
+import "std:le.muro"
+
+data Q : Type where
+  dyad : Π (num : Nat) → Π (exp : Nat) → Q
+
+-- n · 2^k. Evidence, so a proof may apply it. The suc step is n·2^p + n·2^p.
+def sh : evidence Π (n : Nat) → Π (k : Nat) → Nat :=
+  λ (n : Nat) → λ (k : Nat) →
+    match k motive (λ _ → Nat)
+      | 0 => n
+      | suc p => plus (sh n p) (sh n p)
+
+-- Evidence, so the projection may apply it. The body is the constructor.
+def powHalf : evidence Π (k : Nat) → Q :=
+  λ (k : Nat) → dyad (suc 0) k
+
+def zeroQ : spec Q :=
+  dyad 0 0
+
+def addQ : spec Π (+ a : Q) → Π (+ b : Q) → Q :=
+  λ (+ a : Q) → λ (+ b : Q) →
+    match a motive (λ _ → Q)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Q)
+          | dyad n2 e2 => dyad (plus (sh n1 e2) (sh n2 e1)) (plus e1 e2)
+
+def absDiff : spec Π (+ a : Q) → Π (+ b : Q) → Q :=
+  λ (+ a : Q) → λ (+ b : Q) →
+    match a motive (λ _ → Q)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Q)
+          | dyad n2 e2 =>
+            dyad
+              (plus (minus (sh n1 e2) (sh n2 e1)) (minus (sh n2 e1) (sh n1 e2)))
+              (plus e1 e2)
+
+def LeQ : spec Π (a : Q) → Π (b : Q) → Type :=
+  λ (a : Q) → λ (b : Q) →
+    match a motive (λ _ → Type)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Type)
+          | dyad n2 e2 => Le (sh n1 e2) (sh n2 e1)
+
+-- 1/2 ≤ 1, so LeQ computes.
+def halfLeOne : evidence LeQ (powHalf (suc 0)) (powHalf 0) :=
+  tt
+
+def sh0 : evidence Π (k : Nat) → {sh 0 k ≡ 0 : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (x : Nat) → {sh 0 x ≡ 0 : Nat})
+      | 0 => refl
+      | suc p =>
+        rewrite sh0 p motive (λ z → {plus z z ≡ 0 : Nat}) in
+        refl
+
+-- 0 ≤ 1/2^j.
+def room : evidence Π (j : Nat) → LeQ zeroQ (powHalf j) :=
+  λ (j : Nat) →
+    rewrite sh0 j motive (λ z → Le z (suc 0)) in
+    tt
+
+def Cauchy : spec Π (seq : Π (+ n : Nat) → Q) → Π (mod : Π (+ k : Nat) → Nat) → Type :=
+  λ (seq : Π (+ n : Nat) → Q) → λ (mod : Π (+ k : Nat) → Nat) →
+    Π (k : Nat) → Π (u : Nat) → Π (v : Nat) →
+    Π (ku : Le (mod k) u) → Π (kv : Le (mod k) v) →
+    LeQ (absDiff (seq u) (seq v)) (powHalf k)
+
+def Mark : spec Type :=
+  {0 ≡ 0 : Nat}
+
+def EvReal : spec Type :=
+  Π (+ seq : Π (+ n : Nat) → Q) →
+  Π (+ mod : Π (+ k : Nat) → Nat) →
+  Π (- cau : Cauchy seq mod) →
+  Mark
+
+def asReal : evidence EvReal :=
+  λ (+ seq : Π (+ n : Nat) → Q) →
+  λ (+ mod : Π (+ k : Nat) → Nat) →
+  λ (- cau : Cauchy seq mod) →
+    refl
+
+-- The witness, in elimination form. A data parameter is a type, so this
+-- cannot be a data family indexed by the sequence. k is the precision
+-- and n is the index: mod k ≤ n, and |seq n − qf| + 1/2^k ≤ eps.
+def Near : spec Π (seq : Π (+ n : Nat) → Q) → Π (qf : Q) → Π (eps : Q) → Π (mod : Π (+ k : Nat) → Nat) → Type :=
+  λ (seq : Π (+ n : Nat) → Q) → λ (qf : Q) → λ (eps : Q) → λ (mod : Π (+ k : Nat) → Nat) →
+    Π (P : Type) →
+    (Π (+ k : Nat) → Π (+ n : Nat) →
+      Π (past : Le (mod k) n) →
+      Π (gap : LeQ (addQ (absDiff (seq n) qf) (powHalf k)) eps) →
+      P) →
+    P
+
+-- For every extra precision j, some index n0 is late enough that every
+-- later approximant lies within eps + 1/2^j of x. The exists is the
+-- elimination form: every consequence of such an n0 holds.
+def Later : spec Π (x : Q) → Π (seq : Π (+ n : Nat) → Q) → Π (eps : Q) → Π (j : Nat) → Π (n0 : Nat) → Type :=
+  λ (x : Q) → λ (seq : Π (+ n : Nat) → Q) → λ (eps : Q) → λ (j : Nat) → λ (n0 : Nat) →
+    Π (m : Nat) → Π (jm : Le n0 m) →
+    LeQ (absDiff (seq m) x) (addQ eps (powHalf j))
+
+def AbsLe : spec Π (- f : F32) → Π (x : Q) → Π (seq : Π (+ n : Nat) → Q) → Π (eps : Q) → Type :=
+  λ (- f : F32) → λ (x : Q) → λ (seq : Π (+ n : Nat) → Q) → λ (eps : Q) →
+    Π (+ j : Nat) → Π (P : Type) →
+    (Π (n0 : Nat) → Later x seq eps j n0 → P) →
+    P
+
+-- Nat arithmetic for the dyadic triangle. Each lemma is evidence.
+-- A call of one does not spend an affine variable.
+
+def eq-trans : evidence Π (- A : Type) → Π (- x : A) → Π (- y : A) → Π (- z : A) →
+                        Π (xy : {x ≡ y : A}) → Π (yz : {y ≡ z : A}) → {x ≡ z : A} :=
+  λ (- A : Type) → λ (- x : A) → λ (- y : A) → λ (- z : A) →
+  λ (xy : {x ≡ y : A}) → λ (yz : {y ≡ z : A}) →
+    rewrite xy motive (λ w → {w ≡ z : A}) in yz
+
+def plus-right-zero : evidence Π (n : Nat) → {plus n 0 ≡ n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → {plus i 0 ≡ i : Nat})
+      | 0 => refl
+      | suc n1 =>
+          rewrite (plus-right-zero n1) motive (λ z → {suc z ≡ suc n1 : Nat}) in
+          refl
+
+def plus-comm : evidence Π (n : Nat) → Π (m : Nat) → {plus n m ≡ plus m n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → Π (m : Nat) → {plus i m ≡ plus m i : Nat})
+      | 0 => λ (m : Nat) →
+          rewrite (plus-right-zero m) motive (λ z → {m ≡ z : Nat}) in
+          refl
+      | suc n1 => λ (m : Nat) →
+          rewrite (plus_suc m n1) motive (λ z → {suc (plus n1 m) ≡ z : Nat}) in
+          rewrite (plus-comm n1 m) motive (λ z → {suc z ≡ suc (plus m n1) : Nat}) in
+          refl
+
+def plus-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          {plus (plus a b) c ≡ plus a (plus b c) : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (c : Nat) →
+                            {plus (plus i b) c ≡ plus i (plus b c) : Nat})
+      | 0 => λ (b : Nat) → λ (c : Nat) → refl
+      | suc a1 => λ (b : Nat) → λ (c : Nat) →
+          rewrite (plus-assoc a1 b c)
+            motive (λ z → {suc z ≡ suc (plus a1 (plus b c)) : Nat})
+          in refl
+
+-- (w + y) + (z + x) = (w + x) + (y + z).
+def plus-cross : evidence Π (w : Nat) → Π (x : Nat) → Π (y : Nat) → Π (z : Nat) →
+                          {plus (plus w y) (plus z x) ≡ plus (plus w x) (plus y z) : Nat} :=
+  λ (w : Nat) → λ (x : Nat) → λ (y : Nat) → λ (z : Nat) →
+    eq-trans Nat
+      (plus (plus w y) (plus z x))
+      (plus w (plus y (plus z x)))
+      (plus (plus w x) (plus y z))
+      (plus-assoc w y (plus z x))
+      (eq-trans Nat
+        (plus w (plus y (plus z x)))
+        (plus w (plus (plus y z) x))
+        (plus (plus w x) (plus y z))
+        (cong Nat Nat (λ (t : Nat) → plus w t)
+           (plus y (plus z x))
+           (plus (plus y z) x)
+           (sym Nat (plus (plus y z) x) (plus y (plus z x)) (plus-assoc y z x)))
+        (eq-trans Nat
+          (plus w (plus (plus y z) x))
+          (plus w (plus x (plus y z)))
+          (plus (plus w x) (plus y z))
+          (cong Nat Nat (λ (t : Nat) → plus w t)
+             (plus (plus y z) x)
+             (plus x (plus y z))
+             (plus-comm (plus y z) x))
+          (sym Nat
+             (plus (plus w x) (plus y z))
+             (plus w (plus x (plus y z)))
+             (plus-assoc w x (plus y z)))))
+
+def le-step : evidence Π (n : Nat) → Le n (suc n) :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → Le i (suc i))
+      | 0 => tt
+      | suc m => le-step m
+
+def le-cast-l : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                         Π (e : {a ≡ b : Nat}) → Π (h : Le b c) → Le a c :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+  λ (e : {a ≡ b : Nat}) → λ (h : Le b c) →
+    rewrite e motive (λ z → Le z c) in h
+
+def le-cast-r : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                         Π (e : {b ≡ c : Nat}) → Π (h : Le a b) → Le a c :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+  λ (e : {b ≡ c : Nat}) → λ (h : Le a b) →
+    rewrite (sym Nat b c e) motive (λ z → Le a z) in h
+
+-- The right addend grows.
+def plus-mono-r : evidence Π (a : Nat) → Π (c : Nat) → Π (d : Nat) →
+                           Π (cd : Le c d) → Le (plus a c) (plus a d) :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (c : Nat) → Π (d : Nat) →
+                            Π (cd : Le c d) → Le (plus i c) (plus i d))
+      | 0 => λ (c : Nat) → λ (d : Nat) → λ (cd : Le c d) → cd
+      | suc a1 => λ (c : Nat) → λ (d : Nat) → λ (cd : Le c d) →
+          plus-mono-r a1 c d cd
+
+-- The left addend grows.
+def plus-mono-l : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                           Π (ab : Le a b) → Le (plus a c) (plus b c) :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (ab : Le a b) →
+    rewrite (plus-comm a c) motive (λ z → Le z (plus b c)) in
+    rewrite (plus-comm b c) motive (λ z → Le (plus c a) z) in
+    plus-mono-r c a b ab
+
+def plus-mono : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (d : Nat) →
+                         Π (ab : Le a b) → Π (cd : Le c d) →
+                         Le (plus a c) (plus b d) :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (d : Nat) →
+  λ (ab : Le a b) → λ (cd : Le c d) →
+    le-trans (plus a c) (plus b c) (plus b d)
+      (plus-mono-l a b c ab)
+      (plus-mono-r b c d cd)
+
+-- n ≤ n + m.
+def le-plus-l : evidence Π (n : Nat) → Π (m : Nat) → Le n (plus n m) :=
+  λ (n : Nat) → λ (m : Nat) →
+    match n motive (λ (i : Nat) → Le i (plus i m))
+      | 0 => tt
+      | suc n1 => le-plus-l n1 m
+
+def minus-zero-left : evidence Π (n : Nat) → {minus 0 n ≡ 0 : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → {minus 0 i ≡ 0 : Nat})
+      | 0 => refl
+      | suc _ => refl
+
+-- m ∸ n ≤ m.
+def minus-le : evidence Π (m : Nat) → Π (n : Nat) → Le (minus m n) m :=
+  λ (m : Nat) → λ (n : Nat) →
+    match n motive (λ (i : Nat) → Le (minus m i) m)
+      | 0 => le-refl m
+      | suc n1 =>
+          (match m motive (λ (j : Nat) → Le (minus j (suc n1)) j)
+            | 0 => tt
+            | suc m1 =>
+                le-trans (minus m1 n1) m1 (suc m1)
+                  (minus-le m1 n1)
+                  (le-step m1))
+
+-- m ≤ (m ∸ n) + n.
+def le-plus-monus : evidence Π (m : Nat) → Π (n : Nat) → Le m (plus (minus m n) n) :=
+  λ (m : Nat) → λ (n : Nat) →
+    match n motive (λ (i : Nat) → Le m (plus (minus m i) i))
+      | 0 =>
+          rewrite (plus-right-zero m) motive (λ z → Le m z) in
+          le-refl m
+      | suc n1 =>
+          (match m motive (λ (j : Nat) → Le j (plus (minus j (suc n1)) (suc n1)))
+            | 0 => tt
+            | suc m1 =>
+                rewrite (plus_suc (minus m1 n1) n1)
+                  motive (λ z → Le (suc m1) z)
+                in le-plus-monus m1 n1)
+
+-- a ∸ c ≤ (a ∸ b) + (b ∸ c).
+def monus-tri : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                         Le (minus a c) (plus (minus a b) (minus b c)) :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (c : Nat) →
+                            Le (minus i c) (plus (minus i b) (minus b c)))
+      | 0 => λ (b : Nat) → λ (c : Nat) →
+          rewrite (minus-zero-left c)
+            motive (λ z → Le z (plus (minus 0 b) (minus b c)))
+          in tt
+      | suc a1 => λ (b : Nat) → λ (c : Nat) →
+          (match c motive (λ (k : Nat) →
+                    Le (minus (suc a1) k) (plus (minus (suc a1) b) (minus b k)))
+            | 0 => le-plus-monus (suc a1) b
+            | suc c1 =>
+                (match b motive (λ (j : Nat) →
+                          Le (minus (suc a1) (suc c1))
+                             (plus (minus (suc a1) j) (minus j (suc c1))))
+                  | 0 =>
+                      rewrite (plus-right-zero (suc a1))
+                        motive (λ z → Le (minus a1 c1) z)
+                      in le-trans (minus a1 c1) a1 (suc a1)
+                           (minus-le a1 c1)
+                           (le-step a1)
+                  | suc b1 => monus-tri a1 b1 c1))
+
+-- |a − c| ≤ |a − b| + |b − c|, with |x − y| = (x ∸ y) + (y ∸ x).
+def nat-abs-tri : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) →
+                           Le (plus (minus a c) (minus c a))
+                              (plus (plus (minus a b) (minus b a))
+                                    (plus (minus b c) (minus c b))) :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ c : Nat) →
+    le-cast-r
+      (plus (minus a c) (minus c a))
+      (plus (plus (minus a b) (minus b c)) (plus (minus c b) (minus b a)))
+      (plus (plus (minus a b) (minus b a)) (plus (minus b c) (minus c b)))
+      (plus-cross (minus a b) (minus b a) (minus b c) (minus c b))
+      (plus-mono (minus a c) (plus (minus a b) (minus b c))
+                 (minus c a) (plus (minus c b) (minus b a))
+                 (monus-tri a b c)
+                 (monus-tri c b a))
+
+-- 2 · (x + y) = 2 · x + 2 · y.
+def dbl-plus : evidence Π (x : Nat) → Π (y : Nat) →
+                        {plus (plus x y) (plus x y) ≡ plus (plus x x) (plus y y) : Nat} :=
+  λ (x : Nat) → λ (y : Nat) →
+    sym Nat
+      (plus (plus x x) (plus y y))
+      (plus (plus x y) (plus x y))
+      (plus-cross x y x y)
+
+-- 2 · (x ∸ y) = 2 · x ∸ 2 · y.
+def dbl-monus : evidence Π (x : Nat) → Π (y : Nat) →
+                         {plus (minus x y) (minus x y) ≡ minus (plus x x) (plus y y) : Nat} :=
+  λ (x : Nat) → λ (y : Nat) →
+    match x motive (λ (i : Nat) →
+                            {plus (minus i y) (minus i y) ≡ minus (plus i i) (plus y y) : Nat})
+      | 0 =>
+          (match y motive (λ (j : Nat) →
+                    {plus (minus 0 j) (minus 0 j) ≡ minus (plus 0 0) (plus j j) : Nat})
+            | 0 => refl
+            | suc _ => refl)
+      | suc x1 =>
+          (match y motive (λ (j : Nat) →
+                    {plus (minus (suc x1) j) (minus (suc x1) j) ≡
+                     minus (plus (suc x1) (suc x1)) (plus j j) : Nat})
+            | 0 => refl
+            | suc y1 =>
+                rewrite (cong Nat Nat (λ (t : Nat) → minus t (plus y1 (suc y1)))
+                           (plus x1 (suc x1)) (suc (plus x1 x1)) (plus_suc x1 x1))
+                  motive (λ t → {plus (minus x1 y1) (minus x1 y1) ≡ t : Nat})
+                in
+                rewrite (cong Nat Nat (λ (t : Nat) → minus (suc (plus x1 x1)) t)
+                           (plus y1 (suc y1)) (suc (plus y1 y1)) (plus_suc y1 y1))
+                  motive (λ t → {plus (minus x1 y1) (minus x1 y1) ≡ t : Nat})
+                in dbl-monus x1 y1)
+
+-- sh (n + m) k = sh n k + sh m k.
+def sh-plus : evidence Π (a : Nat) → Π (b : Nat) → Π (k : Nat) →
+                       {sh (plus a b) k ≡ plus (sh a k) (sh b k) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (k : Nat) →
+    match k motive (λ (i : Nat) → {sh (plus a b) i ≡ plus (sh a i) (sh b i) : Nat})
+      | 0 => refl
+      | suc p =>
+          rewrite (sh-plus a b p)
+            motive (λ z → {plus z z ≡ plus (plus (sh a p) (sh a p)) (plus (sh b p) (sh b p)) : Nat})
+          in dbl-plus (sh a p) (sh b p)
+
+-- sh (n ∸ m) k = sh n k ∸ sh m k.
+def sh-monus : evidence Π (a : Nat) → Π (b : Nat) → Π (k : Nat) →
+                        {sh (minus a b) k ≡ minus (sh a k) (sh b k) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (k : Nat) →
+    match k motive (λ (i : Nat) → {sh (minus a b) i ≡ minus (sh a i) (sh b i) : Nat})
+      | 0 => refl
+      | suc p =>
+          rewrite (sh-monus a b p)
+            motive (λ z → {plus z z ≡ minus (plus (sh a p) (sh a p)) (plus (sh b p) (sh b p)) : Nat})
+          in dbl-monus (sh a p) (sh b p)
+
+-- (n · 2^a) · 2^b = n · 2^(a + b).
+def sh-sh : evidence Π (n : Nat) → Π (a : Nat) → Π (b : Nat) →
+                     {sh (sh n a) b ≡ sh n (plus a b) : Nat} :=
+  λ (n : Nat) → λ (a : Nat) → λ (b : Nat) →
+    match b motive (λ (i : Nat) → {sh (sh n a) i ≡ sh n (plus a i) : Nat})
+      | 0 =>
+          rewrite (plus-right-zero a) motive (λ z → {sh n a ≡ sh n z : Nat}) in
+          refl
+      | suc b1 =>
+          rewrite (plus_suc a b1)
+            motive (λ z → {plus (sh (sh n a) b1) (sh (sh n a) b1) ≡ sh n z : Nat})
+          in
+          rewrite (sh-sh n a b1)
+            motive (λ z → {plus z z ≡ sh n (suc (plus a b1)) : Nat})
+          in refl
+
+-- n ≤ m gives n · 2^k ≤ m · 2^k.
+def sh-mono : evidence Π (a : Nat) → Π (b : Nat) → Π (k : Nat) →
+                       Π (h : Le a b) → Le (sh a k) (sh b k) :=
+  λ (a : Nat) → λ (b : Nat) → λ (k : Nat) → λ (h : Le a b) →
+    match k motive (λ (i : Nat) → Le (sh a i) (sh b i))
+      | 0 => h
+      | suc p =>
+          le-trans (plus (sh a p) (sh a p))
+                   (plus (sh b p) (sh a p))
+                   (plus (sh b p) (sh b p))
+            (plus-mono-l (sh a p) (sh b p) (sh a p) (sh-mono a b p h))
+            (plus-mono-r (sh b p) (sh a p) (sh b p) (sh-mono a b p h))
+
+-- 2 · x ≤ 2 · y gives x ≤ y.
+def dbl-cancel : evidence Π (x : Nat) → Π (y : Nat) →
+                          Π (h : Le (plus x x) (plus y y)) → Le x y :=
+  λ (x : Nat) →
+    match x motive (λ (i : Nat) → Π (y : Nat) → Π (h : Le (plus i i) (plus y y)) → Le i y)
+      | 0 => λ (y : Nat) → λ (h : Le (plus 0 0) (plus y y)) → tt
+      | suc x1 => λ (y : Nat) →
+          (match y motive (λ (j : Nat) → Π (h : Le (plus (suc x1) (suc x1)) (plus j j)) → Le (suc x1) j)
+            | 0 => λ (h : Le (plus (suc x1) (suc x1)) (plus 0 0)) →
+                matchEmpty h motive (λ _ → Le (suc x1) 0)
+            | suc y1 => λ (h : Le (plus (suc x1) (suc x1)) (plus (suc y1) (suc y1))) →
+                dbl-cancel x1 y1
+                  (rewrite (sym Nat (plus y1 (suc y1)) (suc (plus y1 y1)) (plus_suc y1 y1))
+                    motive (λ z → Le (suc (plus x1 x1)) z)
+                  in
+                  rewrite (sym Nat (plus x1 (suc x1)) (suc (plus x1 x1)) (plus_suc x1 x1))
+                    motive (λ z → Le z (plus y1 (suc y1)))
+                  in h))
+
+-- n · 2^k ≤ m · 2^k gives n ≤ m.
+def sh-cancel : evidence Π (a : Nat) → Π (b : Nat) → Π (k : Nat) →
+                         Π (h : Le (sh a k) (sh b k)) → Le a b :=
+  λ (a : Nat) → λ (b : Nat) → λ (k : Nat) →
+    match k motive (λ (i : Nat) → Π (h : Le (sh a i) (sh b i)) → Le a b)
+      | 0 => λ (h : Le (sh a 0) (sh b 0)) → h
+      | suc p => λ (h : Le (sh a (suc p)) (sh b (suc p))) →
+          sh-cancel a b p (dbl-cancel (sh a p) (sh b p) h)
+
+-- sh n (a + b) = sh n (b + a).
+def sh-comm : evidence Π (n : Nat) → Π (a : Nat) → Π (b : Nat) →
+                       {sh n (plus a b) ≡ sh n (plus b a) : Nat} :=
+  λ (n : Nat) → λ (a : Nat) → λ (b : Nat) →
+    rewrite (plus-comm a b) motive (λ z → {sh n z ≡ sh n (plus b a) : Nat}) in
+    refl
+
+-- Open one shift on the left of ≤.
+def le-open-l : evidence Π (n : Nat) → Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                         Π (h : Le (sh (sh n a) b) c) → Le (sh n (plus a b)) c :=
+  λ (n : Nat) → λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+  λ (h : Le (sh (sh n a) b) c) →
+    le-cast-l (sh n (plus a b)) (sh (sh n a) b) c
+      (sym Nat (sh (sh n a) b) (sh n (plus a b)) (sh-sh n a b))
+      h
+
+-- Open one shift on the right of ≤.
+def le-open-r : evidence Π (c : Nat) → Π (n : Nat) → Π (a : Nat) → Π (b : Nat) →
+                         Π (h : Le c (sh (sh n a) b)) → Le c (sh n (plus a b)) :=
+  λ (c : Nat) → λ (n : Nat) → λ (a : Nat) → λ (b : Nat) →
+  λ (h : Le c (sh (sh n a) b)) →
+    le-cast-r c (sh (sh n a) b) (sh n (plus a b)) (sh-sh n a b) h
+
+-- Swap the exponent on the left of ≤.
+def le-comm-l : evidence Π (n : Nat) → Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                         Π (h : Le (sh n (plus a b)) c) → Le (sh n (plus b a)) c :=
+  λ (n : Nat) → λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+  λ (h : Le (sh n (plus a b)) c) →
+    le-cast-l (sh n (plus b a)) (sh n (plus a b)) c
+      (sym Nat (sh n (plus a b)) (sh n (plus b a)) (sh-comm n a b))
+      h
+
+-- Swap the exponent on the right of ≤.
+def le-comm-r : evidence Π (c : Nat) → Π (n : Nat) → Π (a : Nat) → Π (b : Nat) →
+                         Π (h : Le c (sh n (plus a b))) → Le c (sh n (plus b a)) :=
+  λ (c : Nat) → λ (n : Nat) → λ (a : Nat) → λ (b : Nat) →
+  λ (h : Le c (sh n (plus a b))) →
+    le-cast-r c (sh n (plus a b)) (sh n (plus b a)) (sh-comm n a b) h
+
+-- LeQ is transitive. Scale both comparisons by the missing exponent,
+-- commute, then cancel the shared factor 2^eb.
+def leq-trans : evidence Π (a : Q) → Π (b : Q) → Π (c : Q) →
+                         Π (ab : LeQ a b) → Π (bc : LeQ b c) → LeQ a c :=
+  λ (a : Q) →
+    match a motive (λ (x : Q) → Π (b : Q) → Π (c : Q) →
+                            Π (ab : LeQ x b) → Π (bc : LeQ b c) → LeQ x c)
+      | dyad na ea => λ (b : Q) →
+          (match b motive (λ (y : Q) → Π (c : Q) →
+                                  Π (ab : LeQ (dyad na ea) y) → Π (bc : LeQ y c) →
+                                  LeQ (dyad na ea) c)
+            | dyad nb eb => λ (c : Q) →
+                (match c motive (λ (z : Q) →
+                                  Π (ab : LeQ (dyad na ea) (dyad nb eb)) →
+                                  Π (bc : LeQ (dyad nb eb) z) →
+                                  LeQ (dyad na ea) z)
+                  | dyad nc ec => λ (ab : Le (sh na eb) (sh nb ea)) →
+                      λ (bc : Le (sh nb ec) (sh nc eb)) →
+                            sh-cancel (sh na ec) (sh nc ea) eb
+                              (le-cast-l (sh (sh na ec) eb) (sh na (plus ec eb)) (sh (sh nc ea) eb)
+                                (sh-sh na ec eb)
+                                (le-cast-r (sh na (plus ec eb)) (sh nc (plus ea eb)) (sh (sh nc ea) eb)
+                                  (sym Nat (sh (sh nc ea) eb) (sh nc (plus ea eb)) (sh-sh nc ea eb))
+                                  (le-trans (sh na (plus ec eb)) (sh nb (plus ea ec)) (sh nc (plus ea eb))
+                                    (le-comm-l na eb ec (sh nb (plus ea ec))
+                                      (le-open-l na eb ec (sh nb (plus ea ec))
+                                        (le-open-r (sh (sh na eb) ec) nb ea ec
+                                          (sh-mono (sh na eb) (sh nb ea) ec ab))))
+                                    (le-comm-r (sh nb (plus ea ec)) nc eb ea
+                                      (le-comm-l nb ec ea (sh nc (plus eb ea))
+                                        (le-open-l nb ec ea (sh nc (plus eb ea))
+                                          (le-open-r (sh (sh nb ec) ea) nc eb ea
+                                            (sh-mono (sh nb ec) (sh nc eb) ea bc))))))))))
+
+-- Numerator of |n1 / 2^e1 − n2 / 2^e2|.
+def absNum : evidence Π (n1 : Nat) → Π (e1 : Nat) → Π (n2 : Nat) → Π (e2 : Nat) → Nat :=
+  λ (n1 : Nat) → λ (e1 : Nat) → λ (n2 : Nat) → λ (e2 : Nat) →
+    plus (minus (sh n1 e2) (sh n2 e1)) (minus (sh n2 e1) (sh n1 e2))
+
+-- |n1 / 2^e1 − n2 / 2^e2| = |n2 / 2^e2 − n1 / 2^e1| on numerators.
+def absnum-swap : evidence Π (n1 : Nat) → Π (e1 : Nat) → Π (n2 : Nat) → Π (e2 : Nat) →
+                           {absNum n1 e1 n2 e2 ≡ absNum n2 e2 n1 e1 : Nat} :=
+  λ (n1 : Nat) → λ (e1 : Nat) → λ (n2 : Nat) → λ (e2 : Nat) →
+    plus-comm (minus (sh n1 e2) (sh n2 e1)) (minus (sh n2 e1) (sh n1 e2))
+
+-- Push one shift through both truncated differences.
+def pair-monus-sh : evidence Π (u : Nat) → Π (v : Nat) → Π (k : Nat) →
+                             {plus (sh (minus u v) k) (sh (minus v u) k) ≡
+                              plus (minus (sh u k) (sh v k)) (minus (sh v k) (sh u k)) : Nat} :=
+  λ (u : Nat) → λ (v : Nat) → λ (k : Nat) →
+    rewrite (sh-monus u v k)
+      motive (λ t → {plus t (sh (minus v u) k) ≡
+                     plus (minus (sh u k) (sh v k)) (minus (sh v k) (sh u k)) : Nat})
+    in
+    rewrite (sh-monus v u k)
+      motive (λ t → {plus (minus (sh u k) (sh v k)) t ≡
+                     plus (minus (sh u k) (sh v k)) (minus (sh v k) (sh u k)) : Nat})
+    in refl
+
+-- Open a shifted numerator: the 2^k moves into the exponent of each sh.
+def abs-open : evidence Π (n1 : Nat) → Π (e1 : Nat) → Π (n2 : Nat) → Π (e2 : Nat) → Π (k : Nat) →
+                        {absNum (sh n1 k) e1 (sh n2 k) e2 ≡
+                         plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                              (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat} :=
+  λ (n1 : Nat) → λ (e1 : Nat) → λ (n2 : Nat) → λ (e2 : Nat) → λ (k : Nat) →
+    rewrite (sh-sh n1 k e2)
+      motive (λ t → {plus (minus t (sh (sh n2 k) e1))
+                          (minus (sh (sh n2 k) e1) (sh (sh n1 k) e2)) ≡
+                     plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                          (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+    in
+    rewrite (sh-sh n2 k e1)
+      motive (λ t → {plus (minus (sh n1 (plus k e2)) t)
+                          (minus t (sh (sh n1 k) e2)) ≡
+                     plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                          (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+    in
+    rewrite (sh-sh n1 k e2)
+      motive (λ t → {plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                          (minus (sh n2 (plus k e1)) t) ≡
+                     plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                          (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+    in refl
+
+-- sh (|n1 / 2^e1 − n2 / 2^e2|) k = |(n1 · 2^k) / 2^e1 − (n2 · 2^k) / 2^e2|.
+def sh-abs : evidence Π (n1 : Nat) → Π (e1 : Nat) → Π (n2 : Nat) → Π (e2 : Nat) → Π (k : Nat) →
+                      {sh (absNum n1 e1 n2 e2) k ≡ absNum (sh n1 k) e1 (sh n2 k) e2 : Nat} :=
+  λ (n1 : Nat) → λ (e1 : Nat) → λ (n2 : Nat) → λ (e2 : Nat) → λ (k : Nat) →
+    eq-trans Nat
+      (sh (absNum n1 e1 n2 e2) k)
+      (plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+            (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))))
+      (absNum (sh n1 k) e1 (sh n2 k) e2)
+      (eq-trans Nat
+        (sh (absNum n1 e1 n2 e2) k)
+        (plus (minus (sh (sh n1 e2) k) (sh (sh n2 e1) k))
+              (minus (sh (sh n2 e1) k) (sh (sh n1 e2) k)))
+        (plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+              (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))))
+        (eq-trans Nat
+          (sh (absNum n1 e1 n2 e2) k)
+          (plus (sh (minus (sh n1 e2) (sh n2 e1)) k) (sh (minus (sh n2 e1) (sh n1 e2)) k))
+          (plus (minus (sh (sh n1 e2) k) (sh (sh n2 e1) k))
+                (minus (sh (sh n2 e1) k) (sh (sh n1 e2) k)))
+          (sh-plus (minus (sh n1 e2) (sh n2 e1)) (minus (sh n2 e1) (sh n1 e2)) k)
+          (pair-monus-sh (sh n1 e2) (sh n2 e1) k))
+        (eq-trans Nat
+          (plus (minus (sh (sh n1 e2) k) (sh (sh n2 e1) k))
+                (minus (sh (sh n2 e1) k) (sh (sh n1 e2) k)))
+          (plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))))
+          (plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))))
+          (rewrite (sh-sh n1 e2 k)
+             motive (λ t → {plus (minus t (sh (sh n2 e1) k))
+                                 (minus (sh (sh n2 e1) k) (sh (sh n1 e2) k)) ≡
+                            plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) : Nat})
+           in
+           rewrite (sh-sh n2 e1 k)
+             motive (λ t → {plus (minus (sh n1 (plus e2 k)) t)
+                                 (minus t (sh (sh n1 e2) k)) ≡
+                            plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) : Nat})
+           in
+           rewrite (sh-sh n2 e1 k)
+             motive (λ t → {plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh (sh n1 e2) k)) ≡
+                            plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) : Nat})
+           in
+           rewrite (sh-sh n1 e2 k)
+             motive (λ t → {plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) t) ≡
+                            plus (minus (sh n1 (plus e2 k)) (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) : Nat})
+           in refl)
+          (rewrite (sh-comm n1 e2 k)
+             motive (λ t → {plus (minus t (sh n2 (plus e1 k)))
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) ≡
+                            plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+           in
+           rewrite (sh-comm n2 e1 k)
+             motive (λ t → {plus (minus (sh n1 (plus k e2)) t)
+                                 (minus (sh n2 (plus e1 k)) (sh n1 (plus e2 k))) ≡
+                            plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+           in
+           rewrite (sh-comm n2 e1 k)
+             motive (λ t → {plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus t (sh n1 (plus e2 k))) ≡
+                            plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+           in
+           rewrite (sh-comm n1 e2 k)
+             motive (λ t → {plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus (sh n2 (plus k e1)) t) ≡
+                            plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+                                 (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))) : Nat})
+           in refl)))
+      (sym Nat
+         (absNum (sh n1 k) e1 (sh n2 k) e2)
+         (plus (minus (sh n1 (plus k e2)) (sh n2 (plus k e1)))
+               (minus (sh n2 (plus k e1)) (sh n1 (plus k e2))))
+         (abs-open n1 e1 n2 e2 k))
+
+-- ep + (er + eq) = eq + (er + ep).
+def plus-rot : evidence Π (ep : Nat) → Π (er : Nat) → Π (eq : Nat) →
+                        {plus ep (plus er eq) ≡ plus eq (plus er ep) : Nat} :=
+  λ (ep : Nat) → λ (er : Nat) → λ (eq : Nat) →
+    rewrite (sym Nat (plus (plus ep er) eq) (plus ep (plus er eq)) (plus-assoc ep er eq))
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → plus t eq)
+               (plus ep er) (plus er ep) (plus-comm ep er))
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (plus-assoc er ep eq)
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → plus er t)
+               (plus ep eq) (plus eq ep) (plus-comm ep eq))
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (sym Nat (plus (plus er eq) ep) (plus er (plus eq ep)) (plus-assoc er eq ep))
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → plus t ep)
+               (plus er eq) (plus eq er) (plus-comm er eq))
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in
+    rewrite (plus-assoc eq er ep)
+      motive (λ z → {z ≡ plus eq (plus er ep) : Nat})
+    in refl
+
+-- (eb + ea) + (ec + eb) = eb + ((ec + ea) + eb).
+def exp-rot : evidence Π (eb : Nat) → Π (ea : Nat) → Π (ec : Nat) →
+                       {plus (plus eb ea) (plus ec eb) ≡
+                        plus eb (plus (plus ec ea) eb) : Nat} :=
+  λ (eb : Nat) → λ (ea : Nat) → λ (ec : Nat) →
+    rewrite (plus-assoc eb ea (plus ec eb))
+      motive (λ z → {z ≡ plus eb (plus (plus ec ea) eb) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → plus eb t)
+               (plus ea (plus ec eb))
+               (plus (plus ea ec) eb)
+               (sym Nat (plus (plus ea ec) eb) (plus ea (plus ec eb)) (plus-assoc ea ec eb)))
+      motive (λ z → {z ≡ plus eb (plus (plus ec ea) eb) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → plus eb (plus t eb))
+               (plus ea ec) (plus ec ea) (plus-comm ea ec))
+      motive (λ z → {z ≡ plus eb (plus (plus ec ea) eb) : Nat})
+    in refl
+
+-- |C − A| after scaling by 2^eb, in the order nat-abs-tri uses.
+-- A = na · 2^(eb + ec), C = nc · 2^(ea + eb).
+def ca-eq : evidence Π (nc : Nat) → Π (ec : Nat) → Π (na : Nat) → Π (ea : Nat) → Π (eb : Nat) →
+                     {sh (absNum nc ec na ea) eb ≡
+                      plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+                           (minus (sh nc (plus ea eb)) (sh na (plus eb ec))) : Nat} :=
+  λ (nc : Nat) → λ (ec : Nat) → λ (na : Nat) → λ (ea : Nat) → λ (eb : Nat) →
+    rewrite (sh-abs nc ec na ea eb)
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (abs-open nc ec na ea eb)
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (sh-comm nc eb ea)
+      motive (λ t → {plus (minus t (sh na (plus eb ec)))
+                          (minus (sh na (plus eb ec)) t) ≡
+                     plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (plus-comm (minus (sh nc (plus ea eb)) (sh na (plus eb ec)))
+                       (minus (sh na (plus eb ec)) (sh nc (plus ea eb))))
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh na (plus eb ec))) : Nat})
+    in refl
+
+-- |A − B| after scaling by 2^ec. B = nb · 2^(ea + ec).
+def ba-eq : evidence Π (nb : Nat) → Π (eb : Nat) → Π (na : Nat) → Π (ea : Nat) → Π (ec : Nat) →
+                     {sh (absNum nb eb na ea) ec ≡
+                      plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                           (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat} :=
+  λ (nb : Nat) → λ (eb : Nat) → λ (na : Nat) → λ (ea : Nat) → λ (ec : Nat) →
+    rewrite (sh-abs nb eb na ea ec)
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                          (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (abs-open nb eb na ea ec)
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                          (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (sh-comm nb ec ea)
+      motive (λ t → {plus (minus t (sh na (plus ec eb)))
+                          (minus (sh na (plus ec eb)) t) ≡
+                     plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                          (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (sh-comm na ec eb)
+      motive (λ t → {plus (minus (sh nb (plus ea ec)) t)
+                          (minus t (sh nb (plus ea ec))) ≡
+                     plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                          (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat})
+    in
+    rewrite (plus-comm (minus (sh nb (plus ea ec)) (sh na (plus eb ec)))
+                       (minus (sh na (plus eb ec)) (sh nb (plus ea ec))))
+      motive (λ z → {z ≡
+                     plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                          (minus (sh nb (plus ea ec)) (sh na (plus eb ec))) : Nat})
+    in refl
+
+-- |B − C| after scaling by 2^ea.
+def cb-eq : evidence Π (nc : Nat) → Π (ec : Nat) → Π (nb : Nat) → Π (eb : Nat) → Π (ea : Nat) →
+                     {sh (absNum nc ec nb eb) ea ≡
+                      plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                           (minus (sh nc (plus ea eb)) (sh nb (plus ea ec))) : Nat} :=
+  λ (nc : Nat) → λ (ec : Nat) → λ (nb : Nat) → λ (eb : Nat) → λ (ea : Nat) →
+    rewrite (sh-abs nc ec nb eb ea)
+      motive (λ z → {z ≡
+                     plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh nb (plus ea ec))) : Nat})
+    in
+    rewrite (abs-open nc ec nb eb ea)
+      motive (λ z → {z ≡
+                     plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh nb (plus ea ec))) : Nat})
+    in
+    rewrite (plus-comm (minus (sh nc (plus ea eb)) (sh nb (plus ea ec)))
+                       (minus (sh nb (plus ea ec)) (sh nc (plus ea eb))))
+      motive (λ z → {z ≡
+                     plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                          (minus (sh nc (plus ea eb)) (sh nb (plus ea ec))) : Nat})
+    in refl
+
+-- |c − a| ≤ |b − a| + |c − b| on numerators scaled to one power of two.
+def tri-scaled : evidence Π (na : Nat) → Π (ea : Nat) → Π (nb : Nat) → Π (eb : Nat) →
+                          Π (nc : Nat) → Π (ec : Nat) →
+                          Le (sh (absNum nc ec na ea) eb)
+                             (plus (sh (absNum nb eb na ea) ec)
+                                   (sh (absNum nc ec nb eb) ea)) :=
+  λ (na : Nat) → λ (ea : Nat) → λ (nb : Nat) → λ (eb : Nat) →
+  λ (nc : Nat) → λ (ec : Nat) →
+    le-cast-r
+      (sh (absNum nc ec na ea) eb)
+      (plus (plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                  (minus (sh nb (plus ea ec)) (sh na (plus eb ec))))
+            (plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                  (minus (sh nc (plus ea eb)) (sh nb (plus ea ec)))))
+      (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea))
+      (rewrite (sym Nat
+                  (sh (absNum nb eb na ea) ec)
+                  (plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                        (minus (sh nb (plus ea ec)) (sh na (plus eb ec))))
+                  (ba-eq nb eb na ea ec))
+         motive (λ t → {plus t
+                            (plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                                  (minus (sh nc (plus ea eb)) (sh nb (plus ea ec)))) ≡
+                        plus (sh (absNum nb eb na ea) ec)
+                             (sh (absNum nc ec nb eb) ea) : Nat})
+       in
+       rewrite (sym Nat
+                  (sh (absNum nc ec nb eb) ea)
+                  (plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                        (minus (sh nc (plus ea eb)) (sh nb (plus ea ec))))
+                  (cb-eq nc ec nb eb ea))
+         motive (λ t → {plus (sh (absNum nb eb na ea) ec) t ≡
+                        plus (sh (absNum nb eb na ea) ec)
+                             (sh (absNum nc ec nb eb) ea) : Nat})
+       in refl)
+      (le-cast-l
+        (sh (absNum nc ec na ea) eb)
+        (plus (minus (sh na (plus eb ec)) (sh nc (plus ea eb)))
+              (minus (sh nc (plus ea eb)) (sh na (plus eb ec))))
+        (plus (plus (minus (sh na (plus eb ec)) (sh nb (plus ea ec)))
+                    (minus (sh nb (plus ea ec)) (sh na (plus eb ec))))
+              (plus (minus (sh nb (plus ea ec)) (sh nc (plus ea eb)))
+                    (minus (sh nc (plus ea eb)) (sh nb (plus ea ec)))))
+        (ca-eq nc ec na ea eb)
+        (nat-abs-tri (sh na (plus eb ec)) (sh nb (plus ea ec)) (sh nc (plus ea eb))))
+
+-- The right-hand numerator of |b − a| + |c − b|, shifted by 2^eb.
+def rnum-eq : evidence Π (nb : Nat) → Π (eb : Nat) → Π (na : Nat) → Π (ea : Nat) →
+                       Π (nc : Nat) → Π (ec : Nat) →
+                       {sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea)) eb ≡
+                        plus (sh (absNum nb eb na ea) (plus ec eb))
+                             (sh (absNum nc ec nb eb) (plus eb ea)) : Nat} :=
+  λ (nb : Nat) → λ (eb : Nat) → λ (na : Nat) → λ (ea : Nat) →
+  λ (nc : Nat) → λ (ec : Nat) →
+    rewrite (sh-plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea) eb)
+      motive (λ z → {z ≡
+                     plus (sh (absNum nb eb na ea) (plus ec eb))
+                          (sh (absNum nc ec nb eb) (plus eb ea)) : Nat})
+    in
+    rewrite (sh-sh (absNum nb eb na ea) ec eb)
+      motive (λ t → {plus t (sh (sh (absNum nc ec nb eb) ea) eb) ≡
+                     plus (sh (absNum nb eb na ea) (plus ec eb))
+                          (sh (absNum nc ec nb eb) (plus eb ea)) : Nat})
+    in
+    rewrite (sh-sh (absNum nc ec nb eb) ea eb)
+      motive (λ t → {plus (sh (absNum nb eb na ea) (plus ec eb)) t ≡
+                     plus (sh (absNum nb eb na ea) (plus ec eb))
+                          (sh (absNum nc ec nb eb) (plus eb ea)) : Nat})
+    in
+    rewrite (sh-comm (absNum nc ec nb eb) ea eb)
+      motive (λ t → {plus (sh (absNum nb eb na ea) (plus ec eb)) t ≡
+                     plus (sh (absNum nb eb na ea) (plus ec eb))
+                          (sh (absNum nc ec nb eb) (plus eb ea)) : Nat})
+    in refl
+
+-- Left side of the dyadic triangle, opened so both sides share one exponent.
+def scale-l : evidence Π (nc : Nat) → Π (ec : Nat) → Π (na : Nat) → Π (ea : Nat) → Π (eb : Nat) →
+                       {sh (absNum nc ec na ea) (plus (plus eb ea) (plus ec eb)) ≡
+                        sh (sh (absNum nc ec na ea) eb) (plus (plus ec ea) eb) : Nat} :=
+  λ (nc : Nat) → λ (ec : Nat) → λ (na : Nat) → λ (ea : Nat) → λ (eb : Nat) →
+    rewrite (cong Nat Nat (λ (t : Nat) → sh (absNum nc ec na ea) t)
+               (plus (plus eb ea) (plus ec eb))
+               (plus eb (plus (plus ec ea) eb))
+               (exp-rot eb ea ec))
+      motive (λ z → {z ≡ sh (sh (absNum nc ec na ea) eb) (plus (plus ec ea) eb) : Nat})
+    in
+    rewrite (sym Nat
+               (sh (sh (absNum nc ec na ea) eb) (plus (plus ec ea) eb))
+               (sh (absNum nc ec na ea) (plus eb (plus (plus ec ea) eb)))
+               (sh-sh (absNum nc ec na ea) eb (plus (plus ec ea) eb)))
+      motive (λ z → {z ≡ sh (sh (absNum nc ec na ea) eb) (plus (plus ec ea) eb) : Nat})
+    in refl
+
+-- Right side of the dyadic triangle, the same shared exponent.
+def scale-r : evidence Π (na : Nat) → Π (ea : Nat) → Π (nb : Nat) → Π (eb : Nat) →
+                       Π (nc : Nat) → Π (ec : Nat) →
+                       {sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea))
+                           (plus (plus ec ea) eb) ≡
+                        sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                                 (sh (absNum nc ec nb eb) (plus eb ea)))
+                           (plus ec ea) : Nat} :=
+  λ (na : Nat) → λ (ea : Nat) → λ (nb : Nat) → λ (eb : Nat) →
+  λ (nc : Nat) → λ (ec : Nat) →
+    rewrite (sh-comm (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea))
+               (plus ec ea) eb)
+      motive (λ z → {z ≡
+                     sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                              (sh (absNum nc ec nb eb) (plus eb ea)))
+                        (plus ec ea) : Nat})
+    in
+    rewrite (sym Nat
+               (sh (sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea)) eb)
+                   (plus ec ea))
+               (sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea))
+                   (plus eb (plus ec ea)))
+               (sh-sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea))
+                  eb (plus ec ea)))
+      motive (λ z → {z ≡
+                     sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                              (sh (absNum nc ec nb eb) (plus eb ea)))
+                        (plus ec ea) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → sh t (plus ec ea))
+               (sh (plus (sh (absNum nb eb na ea) ec) (sh (absNum nc ec nb eb) ea)) eb)
+               (plus (sh (absNum nb eb na ea) (plus ec eb))
+                     (sh (absNum nc ec nb eb) (plus eb ea)))
+               (rnum-eq nb eb na ea nc ec))
+      motive (λ z → {z ≡
+                     sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                              (sh (absNum nc ec nb eb) (plus eb ea)))
+                        (plus ec ea) : Nat})
+    in refl
+
+-- Same comparison, on reusable numerators and exponents.
+def q-tri-n : evidence Π (+ na : Nat) → Π (+ ea : Nat) → Π (+ nb : Nat) → Π (+ eb : Nat) →
+                       Π (+ nc : Nat) → Π (+ ec : Nat) →
+                       Le (sh (absNum nc ec na ea) (plus (plus eb ea) (plus ec eb)))
+                          (sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                                    (sh (absNum nc ec nb eb) (plus eb ea)))
+                              (plus ec ea)) :=
+  λ (+ na : Nat) → λ (+ ea : Nat) → λ (+ nb : Nat) → λ (+ eb : Nat) →
+  λ (+ nc : Nat) → λ (+ ec : Nat) →
+    le-cast-r
+      (sh (absNum nc ec na ea) (plus (plus eb ea) (plus ec eb)))
+      (sh (plus (sh (absNum nb eb na ea) ec)
+                (sh (absNum nc ec nb eb) ea))
+          (plus (plus ec ea) eb))
+      (sh (plus (sh (absNum nb eb na ea) (plus ec eb))
+                (sh (absNum nc ec nb eb) (plus eb ea)))
+          (plus ec ea))
+      (scale-r na ea nb eb nc ec)
+      (le-cast-l
+        (sh (absNum nc ec na ea) (plus (plus eb ea) (plus ec eb)))
+        (sh (sh (absNum nc ec na ea) eb) (plus (plus ec ea) eb))
+        (sh (plus (sh (absNum nb eb na ea) ec)
+                  (sh (absNum nc ec nb eb) ea))
+            (plus (plus ec ea) eb))
+        (scale-l nc ec na ea eb)
+        (sh-mono
+          (sh (absNum nc ec na ea) eb)
+          (plus (sh (absNum nb eb na ea) ec)
+                (sh (absNum nc ec nb eb) ea))
+          (plus (plus ec ea) eb)
+          (tri-scaled na ea nb eb nc ec)))
+
+-- |c − a| ≤ |b − a| + |c − b|.
+def q-tri : evidence Π (a : Q) → Π (b : Q) → Π (c : Q) →
+                     LeQ (absDiff c a) (addQ (absDiff b a) (absDiff c b)) :=
+  λ (a : Q) →
+    match a motive (λ x → Π (b : Q) → Π (c : Q) →
+                            LeQ (absDiff c x) (addQ (absDiff b x) (absDiff c b)))
+      | dyad na ea => λ (b : Q) →
+          match b motive (λ y → Π (c : Q) →
+                                 LeQ (absDiff c (dyad na ea))
+                                     (addQ (absDiff y (dyad na ea)) (absDiff c y)))
+            | dyad nb eb => λ (c : Q) →
+                match c motive (λ z →
+                          LeQ (absDiff z (dyad na ea))
+                              (addQ (absDiff (dyad nb eb) (dyad na ea))
+                                    (absDiff z (dyad nb eb))))
+                  | dyad nc ec => q-tri-n na ea nb eb nc ec
+
+-- sh (sh n er) (er + f) = sh (sh n f) (er + er).
+def p-align : evidence Π (+ n : Nat) → Π (+ er : Nat) → Π (+ f : Nat) →
+                       {sh (sh n er) (plus er f) ≡ sh (sh n f) (plus er er) : Nat} :=
+  λ (+ n : Nat) → λ (+ er : Nat) → λ (+ f : Nat) →
+    rewrite (sh-sh n er (plus er f))
+      motive (λ z → {z ≡ sh (sh n f) (plus er er) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → sh n t)
+               (plus er (plus er f))
+               (plus f (plus er er))
+               (plus-rot er er f))
+      motive (λ z → {z ≡ sh (sh n f) (plus er er) : Nat})
+    in
+    rewrite (sym Nat
+               (sh (sh n f) (plus er er))
+               (sh n (plus f (plus er er)))
+               (sh-sh n f (plus er er)))
+      motive (λ z → {z ≡ sh (sh n f) (plus er er) : Nat})
+    in refl
+
+-- The two copies of nr · 2^er agree after the crossed exponents.
+def nr-align : evidence Π (+ nr : Nat) → Π (+ ep : Nat) → Π (+ er : Nat) → Π (+ eq : Nat) →
+                        {sh (sh nr ep) (plus er eq) ≡ sh (sh nr eq) (plus er ep) : Nat} :=
+  λ (+ nr : Nat) → λ (+ ep : Nat) → λ (+ er : Nat) → λ (+ eq : Nat) →
+    rewrite (sh-sh nr ep (plus er eq))
+      motive (λ z → {z ≡ sh (sh nr eq) (plus er ep) : Nat})
+    in
+    rewrite (cong Nat Nat (λ (t : Nat) → sh nr t)
+               (plus ep (plus er eq))
+               (plus eq (plus er ep))
+               (plus-rot ep er eq))
+      motive (λ z → {z ≡ sh (sh nr eq) (plus er ep) : Nat})
+    in
+    rewrite (sym Nat
+               (sh (sh nr eq) (plus er ep))
+               (sh nr (plus eq (plus er ep)))
+               (sh-sh nr eq (plus er ep)))
+      motive (λ z → {z ≡ sh (sh nr eq) (plus er ep) : Nat})
+    in refl
+
+-- Scale np ≤ nq by 2^(er + er), then put the shift back on the left.
+def pq-align : evidence Π (+ np : Nat) → Π (+ nq : Nat) → Π (+ ep : Nat) →
+                        Π (+ er : Nat) → Π (+ eq : Nat) →
+                        Π (h : Le (sh np eq) (sh nq ep)) →
+                        Le (sh (sh np er) (plus er eq)) (sh (sh nq er) (plus er ep)) :=
+  λ (+ np : Nat) → λ (+ nq : Nat) → λ (+ ep : Nat) → λ (+ er : Nat) → λ (+ eq : Nat) →
+  λ (h : Le (sh np eq) (sh nq ep)) →
+    le-cast-l
+      (sh (sh np er) (plus er eq))
+      (sh (sh np eq) (plus er er))
+      (sh (sh nq er) (plus er ep))
+      (p-align np er eq)
+      (le-cast-r
+        (sh (sh np eq) (plus er er))
+        (sh (sh nq ep) (plus er er))
+        (sh (sh nq er) (plus er ep))
+        (sym Nat
+           (sh (sh nq er) (plus er ep))
+           (sh (sh nq ep) (plus er er))
+           (p-align nq er ep))
+        (sh-mono (sh np eq) (sh nq ep) (plus er er) h))
+
+-- (nr · 2^ep + np · 2^er) · 2^(er + eq) ≤ (nr · 2^eq + nq · 2^er) · 2^(er + ep)
+-- when np · 2^eq ≤ nq · 2^ep, after opening both shifts.
+def sum-scale : evidence Π (+ nr : Nat) → Π (+ np : Nat) → Π (+ nq : Nat) →
+                         Π (+ ep : Nat) → Π (+ er : Nat) → Π (+ eq : Nat) →
+                         Π (h : Le (sh np eq) (sh nq ep)) →
+                         Le (plus (sh (sh nr ep) (plus er eq)) (sh (sh np er) (plus er eq)))
+                            (plus (sh (sh nr eq) (plus er ep)) (sh (sh nq er) (plus er ep))) :=
+  λ (+ nr : Nat) → λ (+ np : Nat) → λ (+ nq : Nat) →
+  λ (+ ep : Nat) → λ (+ er : Nat) → λ (+ eq : Nat) →
+  λ (h : Le (sh np eq) (sh nq ep)) →
+    le-cast-r
+      (plus (sh (sh nr ep) (plus er eq)) (sh (sh np er) (plus er eq)))
+      (plus (sh (sh nr ep) (plus er eq)) (sh (sh nq er) (plus er ep)))
+      (plus (sh (sh nr eq) (plus er ep)) (sh (sh nq er) (plus er ep)))
+      (cong Nat Nat (λ (t : Nat) → plus t (sh (sh nq er) (plus er ep)))
+         (sh (sh nr ep) (plus er eq))
+         (sh (sh nr eq) (plus er ep))
+         (nr-align nr ep er eq))
+      (plus-mono-r
+         (sh (sh nr ep) (plus er eq))
+         (sh (sh np er) (plus er eq))
+         (sh (sh nq er) (plus er ep))
+         (pq-align np nq ep er eq h))
+
+-- Numerators of r + p and r + q, cross-multiplied. p ≤ q gives r + p ≤ r + q.
+def add-mono-num : evidence Π (+ nr : Nat) → Π (+ np : Nat) → Π (+ nq : Nat) →
+                            Π (+ ep : Nat) → Π (+ er : Nat) → Π (+ eq : Nat) →
+                            Π (h : Le (sh np eq) (sh nq ep)) →
+                            Le (sh (plus (sh nr ep) (sh np er)) (plus er eq))
+                               (sh (plus (sh nr eq) (sh nq er)) (plus er ep)) :=
+  λ (+ nr : Nat) → λ (+ np : Nat) → λ (+ nq : Nat) →
+  λ (+ ep : Nat) → λ (+ er : Nat) → λ (+ eq : Nat) →
+  λ (h : Le (sh np eq) (sh nq ep)) →
+    le-cast-l
+      (sh (plus (sh nr ep) (sh np er)) (plus er eq))
+      (plus (sh (sh nr ep) (plus er eq)) (sh (sh np er) (plus er eq)))
+      (sh (plus (sh nr eq) (sh nq er)) (plus er ep))
+      (sh-plus (sh nr ep) (sh np er) (plus er eq))
+      (le-cast-r
+        (plus (sh (sh nr ep) (plus er eq)) (sh (sh np er) (plus er eq)))
+        (plus (sh (sh nr eq) (plus er ep)) (sh (sh nq er) (plus er ep)))
+        (sh (plus (sh nr eq) (sh nq er)) (plus er ep))
+        (sym Nat
+           (sh (plus (sh nr eq) (sh nq er)) (plus er ep))
+           (plus (sh (sh nr eq) (plus er ep)) (sh (sh nq er) (plus er ep)))
+           (sh-plus (sh nr eq) (sh nq er) (plus er ep)))
+        (sum-scale nr np nq ep er eq h))
+
+-- p ≤ q gives r + p ≤ r + q.
+def leq-add-mono-r : evidence Π (p : Q) → Π (q : Q) → Π (r : Q) →
+                              Π (pq : LeQ p q) → LeQ (addQ r p) (addQ r q) :=
+  λ (p : Q) →
+    match p motive (λ x → Π (q : Q) → Π (r : Q) → Π (pq : LeQ x q) →
+                            LeQ (addQ r x) (addQ r q))
+      | dyad np ep => λ (q : Q) →
+          match q motive (λ y → Π (r : Q) → Π (pq : LeQ (dyad np ep) y) →
+                                 LeQ (addQ r (dyad np ep)) (addQ r y))
+            | dyad nq eq => λ (r : Q) →
+                match r motive (λ z → Π (pq : LeQ (dyad np ep) (dyad nq eq)) →
+                                      LeQ (addQ z (dyad np ep)) (addQ z (dyad nq eq)))
+                  | dyad nr er => λ (pq : Le (sh np eq) (sh nq ep)) →
+                      add-mono-num nr np nq ep er eq pq
+
+-- |b − c| ≤ s gives |c − b| ≤ s.
+def leq-abs-swap : evidence Π (b : Q) → Π (c : Q) → Π (s : Q) →
+                            Π (h : LeQ (absDiff b c) s) → LeQ (absDiff c b) s :=
+  λ (b : Q) →
+    match b motive (λ x → Π (c : Q) → Π (s : Q) → Π (h : LeQ (absDiff x c) s) →
+                            LeQ (absDiff c x) s)
+      | dyad nb eb => λ (c : Q) →
+          match c motive (λ y → Π (s : Q) → Π (h : LeQ (absDiff (dyad nb eb) y) s) →
+                                 LeQ (absDiff y (dyad nb eb)) s)
+            | dyad nc ec => λ (s : Q) →
+                match s motive (λ z → Π (h : LeQ (absDiff (dyad nb eb) (dyad nc ec)) z) →
+                                      LeQ (absDiff (dyad nc ec) (dyad nb eb)) z)
+                  | dyad ns es => λ (h : Le (sh (absNum nb eb nc ec) es) (sh ns (plus eb ec))) →
+                      le-cast-l
+                        (sh (absNum nc ec nb eb) es)
+                        (sh (absNum nb eb nc ec) es)
+                        (sh ns (plus ec eb))
+                        (sym Nat
+                           (sh (absNum nb eb nc ec) es)
+                           (sh (absNum nc ec nb eb) es)
+                           (cong Nat Nat (λ (t : Nat) → sh t es)
+                              (absNum nb eb nc ec)
+                              (absNum nc ec nb eb)
+                              (absnum-swap nb eb nc ec)))
+                        (le-cast-r
+                          (sh (absNum nb eb nc ec) es)
+                          (sh ns (plus eb ec))
+                          (sh ns (plus ec eb))
+                          (sh-comm ns eb ec)
+                          h)
+
+-- q ≤ q + r. The added numerator is a Nat, so the slack hypothesis is unused.
+def leq-plus-r : evidence Π (q : Q) → Π (r : Q) → LeQ q (addQ q r) :=
+  λ (q : Q) →
+    match q motive (λ x → Π (r : Q) → LeQ x (addQ x r))
+      | dyad nq eq => λ (r : Q) →
+          match r motive (λ y → LeQ (dyad nq eq) (addQ (dyad nq eq) y))
+            | dyad nr er =>
+                le-cast-l
+                  (sh nq (plus eq er))
+                  (sh (sh nq er) eq)
+                  (sh (plus (sh nq er) (sh nr eq)) eq)
+                  (sym Nat
+                     (sh (sh nq er) eq)
+                     (sh nq (plus eq er))
+                     (eq-trans Nat
+                        (sh (sh nq er) eq)
+                        (sh nq (plus er eq))
+                        (sh nq (plus eq er))
+                        (sh-sh nq er eq)
+                        (sh-comm nq er eq)))
+                  (le-cast-r
+                    (sh (sh nq er) eq)
+                    (plus (sh (sh nq er) eq) (sh (sh nr eq) eq))
+                    (sh (plus (sh nq er) (sh nr eq)) eq)
+                    (sym Nat
+                       (sh (plus (sh nq er) (sh nr eq)) eq)
+                       (plus (sh (sh nq er) eq) (sh (sh nr eq) eq))
+                       (sh-plus (sh nq er) (sh nr eq) eq))
+                    (le-plus-l (sh (sh nq er) eq) (sh (sh nr eq) eq)))
+
+-- The triangle at one common denominator. The numerators are reusable,
+-- because the cross product mentions each exponent twice.
+def tri-n : evidence
+    Π (+ na : Nat) → Π (+ ea : Nat) → Π (+ nb : Nat) → Π (+ eb : Nat) →
+    Π (+ nc : Nat) → Π (+ ec : Nat) → Π (+ ns : Nat) → Π (+ es : Nat) →
+    Π (+ ne : Nat) → Π (+ ee : Nat) → Π (+ nx : Nat) → Π (+ ex : Nat) →
+    Π (close : Le (sh (absNum nb eb nc ec) es) (sh ns (plus eb ec))) →
+    Π (gap : Le (sh (plus (sh (absNum nb eb na ea) es) (sh ns (plus eb ea))) ee)
+                (sh ne (plus (plus eb ea) es))) →
+    Le (sh (absNum nc ec na ea) (plus ee ex))
+       (sh (plus (sh ne ex) (sh nx ee)) (plus ec ea)) :=
+  λ (+ na : Nat) → λ (+ ea : Nat) → λ (+ nb : Nat) → λ (+ eb : Nat) →
+  λ (+ nc : Nat) → λ (+ ec : Nat) → λ (+ ns : Nat) → λ (+ es : Nat) →
+  λ (+ ne : Nat) → λ (+ ee : Nat) → λ (+ nx : Nat) → λ (+ ex : Nat) →
+  λ (close : Le (sh (absNum nb eb nc ec) es) (sh ns (plus eb ec))) →
+  λ (gap : Le (sh (plus (sh (absNum nb eb na ea) es) (sh ns (plus eb ea))) ee)
+              (sh ne (plus (plus eb ea) es))) →
+    leq-trans
+      (dyad (absNum nc ec na ea) (plus ec ea))
+      (dyad (plus (sh (absNum nb eb na ea) (plus ec eb))
+                  (sh (absNum nc ec nb eb) (plus eb ea)))
+            (plus (plus eb ea) (plus ec eb)))
+      (dyad (plus (sh ne ex) (sh nx ee)) (plus ee ex))
+      (q-tri (dyad na ea) (dyad nb eb) (dyad nc ec))
+      (leq-trans
+        (dyad (plus (sh (absNum nb eb na ea) (plus ec eb))
+                    (sh (absNum nc ec nb eb) (plus eb ea)))
+              (plus (plus eb ea) (plus ec eb)))
+        (dyad (plus (sh (absNum nb eb na ea) es) (sh ns (plus eb ea)))
+              (plus (plus eb ea) es))
+        (dyad (plus (sh ne ex) (sh nx ee)) (plus ee ex))
+        (leq-add-mono-r
+          (dyad (absNum nc ec nb eb) (plus ec eb))
+          (dyad ns es)
+          (dyad (absNum nb eb na ea) (plus eb ea))
+          (leq-abs-swap (dyad nb eb) (dyad nc ec) (dyad ns es) close))
+        (leq-trans
+          (dyad (plus (sh (absNum nb eb na ea) es) (sh ns (plus eb ea)))
+                (plus (plus eb ea) es))
+          (dyad ne ee)
+          (dyad (plus (sh ne ex) (sh nx ee)) (plus ee ex))
+          gap
+          (leq-plus-r (dyad ne ee) (dyad nx ex))))
+
+-- |c − a| ≤ eps + extra from |b − c| ≤ slack, |b − a| + slack ≤ eps,
+-- and 0 ≤ extra. extra's numerator is a Nat, so the last hypothesis is unused.
+def triBound : evidence
+    Π (a : Q) → Π (b : Q) → Π (c : Q) →
+    Π (slack : Q) → Π (eps : Q) → Π (extra : Q) →
+    Π (close : LeQ (absDiff b c) slack) →
+    Π (gap : LeQ (addQ (absDiff b a) slack) eps) →
+    Π (- wide : LeQ zeroQ extra) →
+    LeQ (absDiff c a) (addQ eps extra) :=
+  λ (a : Q) →
+    match a motive (λ x → Π (b : Q) → Π (c : Q) →
+                            Π (slack : Q) → Π (eps : Q) → Π (extra : Q) →
+                            Π (close : LeQ (absDiff b c) slack) →
+                            Π (gap : LeQ (addQ (absDiff b x) slack) eps) →
+                            Π (- wide : LeQ zeroQ extra) →
+                            LeQ (absDiff c x) (addQ eps extra))
+      | dyad na ea => λ (b : Q) →
+          match b motive (λ y → Π (c : Q) →
+                                 Π (slack : Q) → Π (eps : Q) → Π (extra : Q) →
+                                 Π (close : LeQ (absDiff y c) slack) →
+                                 Π (gap : LeQ (addQ (absDiff y (dyad na ea)) slack) eps) →
+                                 Π (- wide : LeQ zeroQ extra) →
+                                 LeQ (absDiff c (dyad na ea)) (addQ eps extra))
+            | dyad nb eb => λ (c : Q) →
+                match c motive (λ z →
+                          Π (slack : Q) → Π (eps : Q) → Π (extra : Q) →
+                          Π (close : LeQ (absDiff (dyad nb eb) z) slack) →
+                          Π (gap : LeQ (addQ (absDiff (dyad nb eb) (dyad na ea)) slack) eps) →
+                          Π (- wide : LeQ zeroQ extra) →
+                          LeQ (absDiff z (dyad na ea)) (addQ eps extra))
+                  | dyad nc ec => λ (slack : Q) →
+                      match slack motive (λ s →
+                                Π (eps : Q) → Π (extra : Q) →
+                                Π (close : LeQ (absDiff (dyad nb eb) (dyad nc ec)) s) →
+                                Π (gap : LeQ (addQ (absDiff (dyad nb eb) (dyad na ea)) s) eps) →
+                                Π (- wide : LeQ zeroQ extra) →
+                                LeQ (absDiff (dyad nc ec) (dyad na ea)) (addQ eps extra))
+                        | dyad ns es => λ (eps : Q) →
+                            match eps motive (λ e →
+                                      Π (extra : Q) →
+                                      Π (close : LeQ (absDiff (dyad nb eb) (dyad nc ec)) (dyad ns es)) →
+                                      Π (gap : LeQ (addQ (absDiff (dyad nb eb) (dyad na ea)) (dyad ns es)) e) →
+                                      Π (- wide : LeQ zeroQ extra) →
+                                      LeQ (absDiff (dyad nc ec) (dyad na ea)) (addQ e extra))
+                              | dyad ne ee => λ (extra : Q) →
+                                  match extra motive (λ w →
+                                            Π (close : LeQ (absDiff (dyad nb eb) (dyad nc ec)) (dyad ns es)) →
+                                            Π (gap : LeQ (addQ (absDiff (dyad nb eb) (dyad na ea)) (dyad ns es)) (dyad ne ee)) →
+                                            Π (- wide : LeQ zeroQ w) →
+                                            LeQ (absDiff (dyad nc ec) (dyad na ea)) (addQ (dyad ne ee) w))
+                                    | dyad nx ex =>
+                                        λ (close : LeQ (absDiff (dyad nb eb) (dyad nc ec)) (dyad ns es)) →
+                                        λ (gap : LeQ (addQ (absDiff (dyad nb eb) (dyad na ea)) (dyad ns es)) (dyad ne ee)) →
+                                        λ (- wide : LeQ zeroQ (dyad nx ex)) →
+                                          tri-n na ea nb eb nc ec ns es ne ee nx ex close gap
+
+def proj_ok : evidence
+    Π (+ seq : Π (+ n : Nat) → Q) →
+    Π (+ mod : Π (+ k : Nat) → Nat) →
+    Π (cau : Cauchy seq mod) →
+    Π (+ eps : Q) →
+    Π (- f : F32) →
+    Π (+ qf : Q) →
+    Π (+ w : Near seq qf eps mod) →
+    AbsLe f qf seq eps :=
+  λ (+ seq : Π (+ n : Nat) → Q) →
+  λ (+ mod : Π (+ k : Nat) → Nat) →
+  λ (cau : Cauchy seq mod) →
+  λ (+ eps : Q) →
+  λ (- f : F32) →
+  λ (+ qf : Q) →
+  λ (+ w : Near seq qf eps mod) →
+    λ (+ j : Nat) → λ (P : Type) →
+    λ (kont : Π (n0 : Nat) → Later qf seq eps j n0 → P) →
+      w P (λ (+ k : Nat) → λ (+ n : Nat) →
+        λ (past : Le (mod k) n) →
+        λ (gap : LeQ (addQ (absDiff (seq n) qf) (powHalf k)) eps) →
+          kont (mod k) (λ (m : Nat) → λ (jm : Le (mod k) m) →
+            triBound qf (seq n) (seq m) (powHalf k) eps (powHalf j)
+              (cau k n m past jm) gap (room j)))
+
+-- The residual. The real and the witness are erased. Only the float remains.
+def hold : run
+    Π (- r : EvReal) →
+    Π (- seq : Π (+ n : Nat) → Q) →
+    Π (- qf : Q) →
+    Π (- eps : Q) →
+    Π (- mod : Π (+ k : Nat) → Nat) →
+    Π (- p : Near seq qf eps mod) →
+    Π (f : F32) →
+    F32 :=
+  λ (- r : EvReal) →
+  λ (- seq : Π (+ n : Nat) → Q) →
+  λ (- qf : Q) →
+  λ (- eps : Q) →
+  λ (- mod : Π (+ k : Nat) → Nat) →
+  λ (- p : Near seq qf eps mod) →
+  λ (f : F32) →
+    f
