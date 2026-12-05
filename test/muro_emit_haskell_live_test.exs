@@ -1,0 +1,633 @@
+defmodule Muro.EmitHaskellLiveTest do
+  use ExUnit.Case, async: false
+
+  @moduletag timeout: 300_000
+
+  # Resolved when this file is compiled. Both values are read together
+  # so a present ghc does not drop the environment check as unused.
+  @ghc System.find_executable("ghc")
+  @require System.get_env("MURO_REQUIRE_GHC") == "1"
+  @ghc_mode (case {@ghc, @require} do
+               {nil, true} -> :fail
+               {nil, false} -> :skip
+               {_bin, _} -> :run
+             end)
+
+  if @ghc_mode == :skip do
+    @moduletag skip: "ghc is not available"
+  end
+
+  if @ghc_mode == :fail do
+    setup_all do
+      flunk("MURO_REQUIRE_GHC=1 but ghc was not found on PATH")
+    end
+  end
+
+  @qualifiers MapSet.new(~w(MuroP MuroNat MuroWord MuroInt MuroBits))
+  @controls %{
+    0 => "\\NUL",
+    1 => "\\SOH",
+    2 => "\\STX",
+    3 => "\\ETX",
+    4 => "\\EOT",
+    5 => "\\ENQ",
+    6 => "\\ACK",
+    7 => "\\a",
+    8 => "\\b",
+    9 => "\\t",
+    10 => "\\n",
+    11 => "\\v",
+    12 => "\\f",
+    13 => "\\r",
+    14 => "\\SO",
+    15 => "\\SI",
+    16 => "\\DLE",
+    17 => "\\DC1",
+    18 => "\\DC2",
+    19 => "\\DC3",
+    20 => "\\DC4",
+    21 => "\\NAK",
+    22 => "\\SYN",
+    23 => "\\ETB",
+    24 => "\\CAN",
+    25 => "\\EM",
+    26 => "\\SUB",
+    27 => "\\ESC",
+    28 => "\\FS",
+    29 => "\\GS",
+    30 => "\\RS",
+    31 => "\\US",
+    127 => "\\DEL"
+  }
+
+  test "compiled programs agree with the evaluator" do
+    dir = fresh!()
+    big = Bitwise.bsl(1, 80)
+
+    books = [
+      {"examples/half_ok.muro", "HalfOk"},
+      {"examples/tree.muro", "Tree"},
+      {"examples/either_run.muro", "EitherRun"},
+      {"examples/pair.muro", "Pair"},
+      {"examples/internal_ok.muro", "InternalOk"},
+      {"examples/nats.muro", "Nats"},
+      {"examples/zeros.muro", "Zeros"},
+      {"examples/higher_order.muro", "HigherOrder"},
+      {"examples/word_match.muro", "WordMatch"},
+      {"examples/bytes.muro", "Bytes"},
+      {"examples/string.muro", "String"},
+      {"examples/vec.muro", "Vec"},
+      {write_muro!(dir, "arith.muro", minus_src()), "Arith"},
+      {write_muro!(dir, "words.muro", words_src()), "Words"},
+      {write_muro!(dir, "mangle.muro", mangle_src()), "Mangle"}
+    ]
+
+    funs =
+      Map.new(books, fn {path, mod} ->
+        {mod, emit!(dir, path, mod)}
+      end)
+
+    half = funs["HalfOk"]
+    tree = funs["Tree"]
+    either = funs["EitherRun"]
+    pair = funs["Pair"]
+    internal = funs["InternalOk"]
+    nats = funs["Nats"]
+    zeros = funs["Zeros"]
+    higher = funs["HigherOrder"]
+    word = funs["WordMatch"]
+    bytes = funs["Bytes"]
+    string = funs["String"]
+    vec = funs["Vec"]
+    arith = funs["Arith"]
+    words = funs["Words"]
+    mangle = funs["Mangle"]
+
+    t2 = ev!(tree, "t2", [])
+    ones = ev!(vec, "ones1", [])
+    ab = {:bytes, "ab"}
+    list1 = {:con, "List", "cons", [{:nat, 0}, {:con, "List", "nil", []}]}
+    list7 = {:con, "List", "cons", [{:nat, 7}, {:con, "List", "nil", []}]}
+
+    rows = [
+      row("half0", "HalfOk.half 0", ev!(half, "half", [{:nat, 0}])),
+      row("half1", "HalfOk.half 1", ev!(half, "half", [{:nat, 1}])),
+      row("half4", "HalfOk.half 4", ev!(half, "half", [{:nat, 4}])),
+      row("half7", "HalfOk.half 7", ev!(half, "half", [{:nat, 7}])),
+      row("plus", "HalfOk.plus 2 3", ev!(half, "plus", [{:nat, 2}, {:nat, 3}])),
+      {"big", "HalfOk.plus #{big} 3", Integer.to_string(big + 3)},
+      row("t2", "Tree.t2", t2),
+      row("size", "Tree.sizze Tree.t2", ev!(tree, "size", [t2])),
+      row(
+        "left",
+        "EitherRun.fromLeft (EitherRun.Either_Left' 3)",
+        ev!(either, "fromLeft", [{:con, "Either", "left", [{:nat, 3}]}])
+      ),
+      row(
+        "right",
+        "EitherRun.fromLeft (EitherRun.Either_Right' ())",
+        ev!(either, "fromLeft", [{:con, "Either", "right", [:tt]}])
+      ),
+      row(
+        "addPair",
+        "Pair.addPair (Pair.Muro__Pair 1 2)",
+        ev!(pair, "addPair", [{:pair, {:nat, 1}, {:nat, 2}}])
+      ),
+      row(
+        "swap",
+        "Pair.swap (Pair.Muro__Pair 1 2)",
+        ev!(pair, "swap", [{:pair, {:nat, 1}, {:nat, 2}}])
+      ),
+      row("three", "Pair.three", ev!(pair, "three", [])),
+      row("inc", "InternalOk.inc 4", ev!(internal, "inc", [{:nat, 4}])),
+      stream_row("nats0", "takeNats 0 (Nats.natsFrom 3)", nats, "natsFrom", [{:nat, 3}], 0),
+      stream_row("nats5", "takeNats 5 (Nats.natsFrom 3)", nats, "natsFrom", [{:nat, 3}], 5),
+      stream_row("nats8", "takeNats 8 (Nats.natsFrom 0)", nats, "natsFrom", [{:nat, 0}], 8),
+      stream_row("zeros4", "takeZeros 4 Zeros.zzeros", zeros, "zeros", [], 4),
+      stream_row("hnats", "takeHo 5 HigherOrder.nats", higher, "nats", [], 5),
+      row("add2", "HigherOrder.add2", ev!(higher, "add2", [])),
+      row("lenone", "HigherOrder.lenzdone", ev!(higher, "len-one", [])),
+      row(
+        "fromNone",
+        "HigherOrder.fromMaybe (0 :: Natural) HigherOrder.Maybe_Nothing'",
+        ev!(higher, "fromMaybe", [{:nat, 0}, {:con, "Maybe", "nothing", []}])
+      ),
+      row(
+        "fromJust",
+        "HigherOrder.fromMaybe (0 :: Natural) (HigherOrder.Maybe_Just' 4)",
+        ev!(higher, "fromMaybe", [{:nat, 0}, {:con, "Maybe", "just", [{:nat, 4}]}])
+      ),
+      row(
+        "length",
+        "HigherOrder.length (HigherOrder.List_Cons' (0 :: Natural) HigherOrder.List_Nil')",
+        ev!(higher, "length", [list1])
+      ),
+      row(
+        "isJust",
+        "HigherOrder.isJust HigherOrder.Maybe_Nothing'",
+        ev!(higher, "isJust", [{:con, "Maybe", "nothing", []}])
+      ),
+      row("adder", "HigherOrder.adder 2 3", ev!(higher, "adder", [{:nat, 2}, {:nat, 3}])),
+      row(
+        "lookup",
+        "HigherOrder.lookup 0 (HigherOrder.List_Cons' (7 :: Natural) HigherOrder.List_Nil')",
+        ev!(higher, "lookup", [{:nat, 0}, list7])
+      ),
+      row("pickT", "WordMatch.pick True", ev!(word, "pick", [true])),
+      row("pickF", "WordMatch.pick False", ev!(word, "pick", [false])),
+      row(
+        "unwrap",
+        "WordMatch.unwrap (WordMatch.Muro__Some 9)",
+        ev!(word, "unwrap", [{:some, {:word, :u64, 9}}])
+      ),
+      row("unwrap0", "WordMatch.unwrap WordMatch.Muro__None", ev!(word, "unwrap", [:none])),
+      row(
+        "eqByte",
+        "WordMatch.eqByte 1 1",
+        ev!(word, "eqByte", [{:word, :u8, 1}, {:word, :u8, 1}])
+      ),
+      row(
+        "eqByte0",
+        "WordMatch.eqByte 1 2",
+        ev!(word, "eqByte", [{:word, :u8, 1}, {:word, :u8, 2}])
+      ),
+      row(
+        "nested",
+        "WordMatch.nested True (WordMatch.Muro__Some 4)",
+        ev!(word, "nested", [true, {:some, {:word, :u64, 4}}])
+      ),
+      row("helloB", "Bytes.hello", ev!(bytes, "hello", [])),
+      row("partsB", "Bytes.parts", ev!(bytes, "parts", [])),
+      row("nhello", "Bytes.nzuhello", ev!(bytes, "n_hello", [])),
+      row("past", "Bytes.past", ev!(bytes, "past", [])),
+      row("at0", "Bytes.at0", ev!(bytes, "at0", [])),
+      row("miss", "Bytes.miss", ev!(bytes, "miss", [])),
+      row("bytesYes", "Bytes.yes", ev!(bytes, "yes", [])),
+      row("accentB", "Bytes.accent", ev!(bytes, "accent", [])),
+      row("helloS", "MuroString.hello", ev!(string, "hello", [])),
+      row("partsS", "MuroString.parts", ev!(string, "parts", [])),
+      row("nl", "MuroString.nl", ev!(string, "nl", [])),
+      row("quoted", "MuroString.quoted", ev!(string, "quoted", [])),
+      row("slash", "MuroString.slash", ev!(string, "slash", [])),
+      row("nul", "MuroString.nul", ev!(string, "nul", [])),
+      row("accentS", "MuroString.accent", ev!(string, "accent", [])),
+      row("wave", "MuroString.wave", ev!(string, "wave", [])),
+      row("emptyS", "MuroString.empty", ev!(string, "empty", [])),
+      row("tag", "MuroString.tag", ev!(string, "tag", [])),
+      row("slen", "MuroString.n", ev!(string, "n", [])),
+      row("two", "MuroString.two", ev!(string, "two", [])),
+      row("strYes", "MuroString.yes", ev!(string, "yes", [])),
+      row("strNo", "MuroString.no", ev!(string, "no", [])),
+      row("sid", "MuroString.id \"ab\"", ev!(string, "id", [{:str, "ab"}])),
+      row("twice", "MuroString.twice \"ab\"", ev!(string, "twice", [{:str, "ab"}])),
+      row("ones1", "Vec.ones1", ones),
+      row("vhead", "Vec.vhead Vec.ones1", ev!(vec, "vhead", [ones])),
+      row(
+        "vlookup",
+        "Vec.lookup (Vec.Fin_Fzzero' 0) Vec.ones1",
+        ev!(vec, "lookup", [{:con, "Fin", "fzero", [{:nat, 0}]}, ones])
+      ),
+      row("sub", "Arith.minus 10 3", ev!(arith, "minus", [{:nat, 10}, {:nat, 3}])),
+      row("trunc", "Arith.minus 3 10", ev!(arith, "minus", [{:nat, 3}, {:nat, 10}])),
+      {"bigsub", "Arith.minus #{big} 5", Integer.to_string(big - 5)},
+      row("qdiv", "Words.qdiv", ev!(words, "qdiv", [])),
+      row("odiv", "Words.odiv", ev!(words, "odiv", [])),
+      row("minw", "Words.minw", ev!(words, "minw", [])),
+      row("neg1", "Words.neg1", ev!(words, "neg1", [])),
+      row("shu", "Words.shu", ev!(words, "shu", [])),
+      row("sh8", "Words.sh8", ev!(words, "sh8", [])),
+      row("wrap", "Words.wrap", ev!(words, "wrap", [])),
+      row("under", "Words.under", ev!(words, "under", [])),
+      row("headByte", "WordMatch.headByte #{bytes_expr("ab")}", ev!(word, "headByte", [ab])),
+      row("mcase", "Mangle.case_k", ev!(mangle, "case", [])),
+      row("mmap", "Mangle.map", ev!(mangle, "map", [])),
+      row("mfoo", "Mangle.foozq", ev!(mangle, "foo'", [])),
+      row("mtrue", "Mangle.true_c", ev!(mangle, "True", [])),
+      row("msize", "Mangle.sizze", ev!(mangle, "size", [])),
+      row("mtree", "Mangle.t", ev!(mangle, "t", [])),
+      row("mbush", "Mangle.b", ev!(mangle, "b", [])),
+      row("muroP", "Mangle.m", ev!(mangle, "m", [])),
+      row("mabort", "Mangle.murozuzuabort", ev!(mangle, "muro__abort", [])),
+      row("mplus", "Mangle.plus 2 3", ev!(mangle, "plus", [{:nat, 2}, {:nat, 3}]))
+    ]
+
+    File.write!(Path.join(dir, "Main.hs"), main_src(rows))
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "driver", "Main.hs"])
+    {out, code} = System.cmd(Path.join(dir, "driver"), [], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert_rows(out, rows)
+  end
+
+  test "a strict accumulator finishes inside a small stack and heap" do
+    dir = fresh!()
+    path = write_muro!(dir, "strict.muro", strict_src())
+    emit!(dir, path, "Strict")
+    n = 1_000_000
+
+    File.write!(Path.join(dir, "Main.hs"), """
+    module Main (main) where
+    import qualified Strict
+    main :: IO ()
+    main = do
+      print (Strict.sumTo 10)
+      print (Strict.sumTo #{n})
+    """)
+
+    ghc!(dir, ["-Wall", "-Werror", "-O", "-rtsopts", "-o", "strict", "Main.hs"])
+
+    {out, code} =
+      System.cmd(Path.join(dir, "strict"), ["+RTS", "-K1m", "-M64m"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert code == 0, out
+    assert out == "55\n#{div(n * (n + 1), 2)}\n"
+
+    assert {:nat, 55} == ev!(open_funs!(path), "sumTo", [{:nat, 10}])
+  end
+
+  defp row(label, expr, value), do: {label, expr, show(value)}
+
+  defp stream_row(label, expr, funs, name, args, n) do
+    stream = ev!(funs, name, args)
+
+    case Muro.IR.Eval.take(funs, stream, n) do
+      {:ok, heads} -> {label, expr, show_list(heads)}
+      {:error, reason} -> flunk("take #{name}: #{inspect(reason)}")
+    end
+  end
+
+  defp assert_rows(out, rows) do
+    got =
+      out
+      |> String.split("\n", trim: true)
+      |> Map.new(fn line ->
+        case String.split(line, "=", parts: 2) do
+          [k, v] -> {k, v}
+          _ -> flunk("bad driver line: #{line}\n#{out}")
+        end
+      end)
+
+    Enum.each(rows, fn {label, _expr, expected} ->
+      case Map.fetch(got, label) do
+        {:ok, ^expected} -> :ok
+        {:ok, other} -> flunk("#{label}\nexpected: #{expected}\ngot:      #{other}")
+        :error -> flunk("missing #{label} in:\n#{out}")
+      end
+    end)
+  end
+
+  defp main_src(rows) do
+    body =
+      Enum.map_join(rows, "\n", fn {label, expr, _} ->
+        "  putStrLn (\"#{label}=\" ++ show (#{expr}))"
+      end)
+
+    """
+    module Main (main) where
+
+    import qualified HalfOk
+    import qualified Tree
+    import qualified EitherRun
+    import qualified Pair
+    import qualified InternalOk
+    import qualified Nats
+    import qualified Zeros
+    import qualified HigherOrder
+    import qualified WordMatch
+    import qualified Bytes
+    import qualified String as MuroString
+    import qualified Vec
+    import qualified Arith
+    import qualified Words
+    import qualified Mangle
+    import Numeric.Natural (Natural)
+
+    takeNats :: Int -> Nats.Muro__Stream a -> [a]
+    takeNats n s
+      | n <= 0 = []
+      | otherwise = case s of
+          Nats.Muro__Stream h t -> h : takeNats (n - 1) t
+
+    takeZeros :: Int -> Zeros.Muro__Stream a -> [a]
+    takeZeros n s
+      | n <= 0 = []
+      | otherwise = case s of
+          Zeros.Muro__Stream h t -> h : takeZeros (n - 1) t
+
+    takeHo :: Int -> HigherOrder.Muro__Stream a -> [a]
+    takeHo n s
+      | n <= 0 = []
+      | otherwise = case s of
+          HigherOrder.Muro__Stream h t -> h : takeHo (n - 1) t
+
+    main :: IO ()
+    main = do
+    #{body}
+    """
+  end
+
+  defp emit!(dir, path, mod) do
+    src = render!(path)
+    File.write!(Path.join(dir, mod <> ".hs"), src)
+    open_funs!(path)
+  end
+
+  defp render!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    case Muro.Emit.Haskell.render(book, path, []) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk("emit #{path}: #{msg}")
+    end
+  end
+
+  defp open_funs!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    Enum.map(funs, &Muro.IR.normalize_fun/1)
+  end
+
+  defp ev!(funs, name, args) do
+    case Muro.IR.Eval.call(funs, name, args) do
+      {:ok, value} -> value
+      {:error, reason} -> flunk("eval #{name} #{inspect(args)}: #{inspect(reason)}")
+    end
+  end
+
+  defp ghc!(dir, args) do
+    {out, code} = System.cmd(@ghc, args, cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    out
+  end
+
+  defp write_muro!(dir, name, text) do
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    path
+  end
+
+  defp fresh! do
+    dir = Path.join(System.tmp_dir!(), "muro-hs-live-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+
+  defp bytes_expr(bin) do
+    bin
+    |> :binary.bin_to_list()
+    |> Enum.reverse()
+    |> Enum.reduce("WordMatch.Muro__BytesNil", fn b, acc ->
+      "(WordMatch.Muro__BytesCons #{b} #{acc})"
+    end)
+  end
+
+  defp show(v), do: showp(v, 0)
+
+  defp show_list(xs), do: "[" <> Enum.map_join(xs, ",", &show/1) <> "]"
+
+  defp showp({:nat, n}, d), do: num(n, d)
+  defp showp(true, _), do: "True"
+  defp showp(false, _), do: "False"
+  defp showp(:tt, _), do: "()"
+  defp showp(:none, _), do: "Muro__None"
+  defp showp({:word, :i64, n}, d), do: num(signed_i64(n), d)
+  defp showp({:word, _, n}, d), do: num(n, d)
+  defp showp({:str, bin}, _), do: show_string(bin)
+  defp showp({:some, v}, d), do: app_show("Muro__Some", [v], d)
+  defp showp({:pair, a, b}, d), do: app_show("Muro__Pair", [a, b], d)
+  defp showp({:bytes, bin}, d), do: paren(d > 10 and bin != "", bytes_text(bin))
+  defp showp({:con, data, ctor, fields}, d), do: app_show(ctor_name(data, ctor), fields, d)
+
+  defp showp(other, _) do
+    flunk("no Show for #{inspect(other)}")
+  end
+
+  defp app_show(name, [], _), do: name
+
+  defp app_show(name, fields, d) do
+    inner = name <> " " <> Enum.map_join(fields, " ", &showp(&1, 11))
+    paren(d > 10, inner)
+  end
+
+  defp bytes_text(""), do: "Muro__BytesNil"
+
+  defp bytes_text(bin) do
+    bin
+    |> :binary.bin_to_list()
+    |> Enum.reverse()
+    |> Enum.reduce("Muro__BytesNil", fn b, acc ->
+      "Muro__BytesCons #{b} " <> paren(acc != "Muro__BytesNil", acc)
+    end)
+  end
+
+  defp num(n, d) when is_integer(n) and n < 0 and d > 6, do: "(" <> Integer.to_string(n) <> ")"
+  defp num(n, _), do: Integer.to_string(n)
+
+  defp paren(true, s), do: "(" <> s <> ")"
+  defp paren(false, s), do: s
+
+  defp signed_i64(n) do
+    mod = 18_446_744_073_709_551_616
+    n = rem(n, mod)
+    n = if n < 0, do: n + mod, else: n
+    if n >= 9_223_372_036_854_775_808, do: n - mod, else: n
+  end
+
+  defp show_string(bin) do
+    chars = String.to_charlist(bin)
+
+    body =
+      chars
+      |> Enum.with_index()
+      |> Enum.map_join(fn {c, i} ->
+        lit = show_char(c)
+        nxt = Enum.at(chars, i + 1)
+
+        if c > 127 and is_integer(nxt) and nxt in ?0..?9 do
+          lit <> "\\&"
+        else
+          lit
+        end
+      end)
+
+    "\"" <> body <> "\""
+  end
+
+  defp show_char(?"), do: "\\\""
+  defp show_char(?\\), do: "\\\\"
+  defp show_char(c) when c >= 32 and c <= 126, do: <<c>>
+  defp show_char(c) when c > 127, do: "\\" <> Integer.to_string(c)
+  defp show_char(c), do: Map.fetch!(@controls, c)
+
+  defp ctor_name(data, ctor) do
+    type_name(data) <> "_" <> type_base(ctor)
+  end
+
+  defp type_name(name) do
+    base = type_base(name)
+    if MapSet.member?(@qualifiers, base), do: base <> "_2", else: base
+  end
+
+  defp type_base(name) do
+    enc = Muro.Emit.Name.encode(name)
+
+    cond do
+      enc =~ ~r/^[A-Z]/ -> enc
+      enc =~ ~r/^[a-z]/ -> upfirst(enc) <> "'"
+      true -> "N" <> enc
+    end
+  end
+
+  defp upfirst(s) do
+    {a, b} = String.split_at(s, 1)
+    String.upcase(a) <> b
+  end
+
+  defp minus_src do
+    """
+    def minus : run Π (m : Nat) → Π (n : Nat) → Nat :=
+      λ (m : Nat) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => m
+          | suc q =>
+              (match m motive (λ _ → Nat)
+                | 0 => 0
+                | suc p => minus p q)
+    """
+  end
+
+  defp words_src do
+    """
+    def qdiv : run Opt U64 := divi (toU64 1) (toU64 0)
+
+    def odiv : run Opt U64 := divi (toU64 7) (toU64 2)
+
+    def minw : run I64 := toI64 9223372036854775808
+
+    def neg1 : run I64 := subi (toI64 0) (toI64 1)
+
+    def shu : run U32 := shli (toU32 1) 32
+
+    def sh8 : run U8 := shli (toU8 1) 8
+
+    def wrap : run U8 := addi (toU8 255) (toU8 1)
+
+    def under : run U8 := subi (toU8 0) (toU8 1)
+    """
+  end
+
+  defp strict_src do
+    """
+    def plus : run Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => m
+          | suc n1 => suc (plus n1 m)
+
+    def loop : run Π (+ n : Nat) → Π (acc : Nat) → Nat :=
+      λ (+ n : Nat) → λ (acc : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => acc
+          | suc p => loop p (plus acc n)
+
+    def sumTo : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → loop n 0
+    """
+  end
+
+  defp mangle_src do
+    """
+    data Tree : Type where
+      leaf : Tree
+      node : Tree → Tree → Tree
+
+    data Bush : Type where
+      twig : Bush
+
+    data MuroP : Type where
+      c : MuroP
+
+    def plus : run Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => m
+          | suc n1 => suc (plus n1 m)
+
+    def case : run Nat := 0
+
+    def of : run Nat := 0
+
+    def let : run Nat := 0
+
+    def in : run Nat := 0
+
+    def module : run Nat := 0
+
+    def type : run Nat := 0
+
+    def class : run Nat := 0
+
+    def map : run Nat := suc 0
+
+    def foo' : run Nat := suc (suc 0)
+
+    def id : run Nat := 0
+
+    def True : run Nat := suc 0
+
+    def size : run Nat := 0
+
+    def t : run Tree := leaf
+
+    def b : run Bush := twig
+
+    def muro__abort : run Nat := 0
+
+    def m : run MuroP := c
+    """
+  end
+end
