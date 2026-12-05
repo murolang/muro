@@ -39,6 +39,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
     "https://muro-lang.dev/docs/emit",
+    "https://muro-lang.dev/docs/haskell",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -222,6 +223,7 @@ defmodule Muro.CliHelpTest do
           "asm",
           "js",
           "go",
+          "haskell",
           "otp",
           "fsm",
           "exunit",
@@ -525,8 +527,9 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, argv) do
-    # The documented lean example is a book that is only a run.
-    text = if lean_backend?(argv), do: "def one : run Nat := 0\n", else: @book
+    # The documented lean and haskell examples are a book that is only a run.
+    # The default book is a session, which both refuse.
+    text = if run_only_backend?(argv), do: "def one : run Nat := 0\n", else: @book
 
     for path <- argv, String.ends_with?(path, ".muro") do
       dest = Path.join(dir, path)
@@ -535,8 +538,11 @@ defmodule Muro.CliHelpTest do
     end
   end
 
-  defp lean_backend?(argv) do
-    match?({_, ["--backend", "lean" | _]}, Enum.split_while(argv, &(&1 != "--backend")))
+  defp run_only_backend?(argv) do
+    case Enum.split_while(argv, &(&1 != "--backend")) do
+      {_, ["--backend", backend | _]} -> backend in ["lean", "haskell"]
+      _ -> false
+    end
   end
 
   defp write_gen_project(dir) do
