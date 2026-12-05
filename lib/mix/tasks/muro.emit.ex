@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, or exactly one graded run as an .mbi image"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, or exactly one graded run as an .mbi image"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -12,6 +12,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend rust
       mix muro.emit path.muro --backend zig
       mix muro.emit path.muro --backend lean
+      mix muro.emit path.muro --backend haskell
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
@@ -103,6 +104,13 @@ defmodule Mix.Tasks.Muro.Emit do
   keyed family as a dispatcher, and each closed `evidence` equation as
   a `theorem … := rfl` that Lean's kernel checks. A step returns
   `Except`. `--namespace` sets the namespace. A stream is refused.
+
+  `--backend haskell` writes `<name>.hs` next to the file and prints that
+  path: one `Safe` module, `data` as strict algebraic types, runs as
+  strict functions, `Nat` as `Numeric.Natural.Natural`, and a guarded
+  stream as a lazy tail. A session, a choreography, a keyed family, a
+  temporal formula, a conformance, and a meeting are refused. Affinity
+  stays with the muro checker. The proof stops at the image.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.

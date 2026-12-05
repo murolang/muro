@@ -303,6 +303,26 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.hs` next to `path`: one Haskell module that needs only
+  `base`. `data` types are strict algebraic types, runs are strict
+  functions, `Nat` is `Numeric.Natural.Natural`, and a guarded stream
+  is a lazy tail. A session, a choreography, a keyed family, a temporal
+  formula, a conformance, and a meeting are refused. Affinity stays
+  with the muro checker.
+  """
+  def emit_haskell(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Haskell.render(book, path, []) do
+      file = Path.join(dir, stem <> ".hs")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.zig` next to `path` for its run definitions.
   `zig` translates that file. The proof stops at the run image.
   """
