@@ -104,31 +104,23 @@ arena_end:
 .type plus, %function
 .thumb_func
 plus:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #20
-  str r0, [sp, #0]
-  str r1, [sp, #4]
-  ldr r0, [sp, #0]
-  ldr r1, [r0]
-  cmp r1, #0
-  beq .L0
+  push {lr}
+  sub sp, #4
+  ldr r2, [r0]
+  cmp r2, #0
+  bne .Ln0_M0
+  bl .Ln0_0
+.Ln0_M0:
   ldr r0, [r0, #4]
-  str r0, [sp, #8]
-  ldr r0, [sp, #8]
-  str r0, [sp, #12]
-  ldr r0, [sp, #4]
-  str r0, [sp, #16]
-  ldr r0, [sp, #12]
-  ldr r1, [sp, #16]
   bl plus
   bl muro_suc
-  b .L1
-.L0:
-  ldr r0, [sp, #4]
-.L1:
-  add sp, #20
-  pop {r4, r5, r6, r7, pc}
-  .ltorg
+  bl .Ln0_1
+.Ln0_0:
+  movs r0, r1
+.Ln0_1:
+  add sp, #4
+  pop {pc}
+.size plus, .-plus
 
 .text
 .align 2
@@ -136,34 +128,33 @@ plus:
 .type half, %function
 .thumb_func
 half:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #20
-  str r0, [sp, #0]
-  ldr r0, [sp, #0]
+  push {lr}
+  sub sp, #4
   ldr r1, [r0]
   cmp r1, #0
-  beq .L2
+  bne .Ln1_M0
+  bl .Ln1_0
+.Ln1_M0:
   ldr r0, [r0, #4]
-  str r0, [sp, #4]
-  ldr r0, [sp, #4]
   ldr r1, [r0]
   cmp r1, #0
-  beq .L4
+  bne .Ln1_M1
+  bl .Ln1_2
+.Ln1_M1:
   ldr r0, [r0, #4]
-  str r0, [sp, #8]
-  ldr r0, [sp, #8]
-  str r0, [sp, #12]
-  ldr r0, [sp, #12]
   bl half
   bl muro_suc
-  b .L5
-.L4:
-  ldr r0, =muro_zero_obj
-.L5:
-  b .L3
-.L2:
-  ldr r0, =muro_zero_obj
-.L3:
-  add sp, #20
-  pop {r4, r5, r6, r7, pc}
+  bl .Ln1_3
+.Ln1_2:
+  ldr r1, =muro_zero_obj
+  movs r0, r1
+.Ln1_3:
+  bl .Ln1_1
+.Ln1_0:
+  ldr r1, =muro_zero_obj
+  movs r0, r1
+.Ln1_1:
+  add sp, #4
+  pop {pc}
   .ltorg
+.size half, .-half

@@ -18,7 +18,7 @@ defmodule Muro.Emit.Asm do
   """
 
   alias Muro.{Emit, IR}
-  alias Muro.Emit.{AsmProto, AsmSession}
+  alias Muro.Emit.{AsmNat, AsmProto, AsmSel, AsmSession}
 
   @runtime ~w(
     muro_zero_obj muro_suc muro_reset muro_from_u64 muro_to_u64 muro_trap
@@ -41,8 +41,13 @@ defmodule Muro.Emit.Asm do
 
   @doc """
   Render `book` as one Cortex-M0 assembly file.
+
+  `lowering: :alloc` keeps a live value in a register and spills what
+  does not fit. `lowering: :slots` stores every live value in the frame.
   """
-  def render(book, stem) when is_list(book) and is_binary(stem) do
+  def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    mode = Keyword.get(opts, :lowering, :alloc)
+
     case Emit.refuse_may_fail(book) do
       {:error, _} = err ->
         err
@@ -55,9 +60,14 @@ defmodule Muro.Emit.Asm do
             sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
 
             cond do
-              string_image?(funs) -> {:error, "c:string"}
-              scope_ok?(funs) and not sessions_only? -> compile(book, funs, stem)
-              true -> compile_proto(book, funs, stem)
+              string_image?(funs) ->
+                {:error, "c:string"}
+
+              scope_ok?(funs) and not sessions_only? ->
+                compile(book, funs, stem, mode)
+
+              true ->
+                compile_proto(book, funs, stem, mode)
             end
 
           {:error, reason} ->
@@ -66,25 +76,43 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  defp compile(book, funs, stem) do
+  defp compile(book, funs, stem, :slots) do
     names = names_of(book, funs)
 
     with {:ok, texts} <- emit_funs(funs, names) do
-      sess = sessions(book, funs, names, stem, false)
-      parts = [header(stem), runtime() | texts] ++ sess
-      {:ok, Enum.join(parts, "\n\n") <> "\n"}
+      finish(book, funs, names, stem, false, [header(stem), runtime() | texts])
+    end
+  end
+
+  defp compile(book, funs, stem, :alloc) do
+    names = names_of(book, funs)
+
+    with {:ok, texts} <- AsmNat.compile(funs, names) do
+      finish(book, funs, names, stem, false, [header(stem), runtime() | texts])
     end
   end
 
   # A run outside the Nat fragment is the zero-heap protocol image or
   # asm:scope. That image has no arena and no Nat runtime.
-  defp compile_proto(book, funs, stem) do
+  defp compile_proto(book, funs, stem, :slots) do
     names = names_of(book, funs)
 
     with {:ok, texts} <- AsmProto.compile(book, funs, names) do
-      sess = sessions(book, funs, names, stem, true)
-      {:ok, Enum.join([header(stem) | texts] ++ sess, "\n\n") <> "\n"}
+      finish(book, funs, names, stem, true, [header(stem) | texts])
     end
+  end
+
+  defp compile_proto(book, funs, stem, :alloc) do
+    names = names_of(book, funs)
+
+    with {:ok, texts} <- AsmSel.compile(book, funs, names) do
+      finish(book, funs, names, stem, true, [header(stem) | texts])
+    end
+  end
+
+  defp finish(book, funs, names, stem, proto?, parts) do
+    sess = sessions(book, funs, names, stem, proto?)
+    {:ok, Enum.join(parts ++ sess, "\n\n") <> "\n"}
   end
 
   # The session steppers of the book, after the runs. A label is claimed

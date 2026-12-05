@@ -50,6 +50,11 @@ defmodule Muro.Emit.AsmProto do
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
 
+  @doc false
+  def fragment(used, rod) when is_struct(used, MapSet) and is_list(rod) do
+    helper_texts(used) ++ rodata_text(%{used: used, rod: rod})
+  end
+
   @doc """
   The text blocks of the protocol image of `funs`, or
   `{:error, "asm:scope"}`. `names` maps each run to its label.
@@ -69,19 +74,19 @@ defmodule Muro.Emit.AsmProto do
 
   # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :mem is a
   # frame region.
-  defp shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
-  defp shape(:u64, _ctx), do: {2, 8, :r2}
-  defp shape(:slice, _ctx), do: {2, 4, :r2}
-  defp shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
+  def shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
+  def shape(:u64, _ctx), do: {2, 8, :r2}
+  def shape(:slice, _ctx), do: {2, 4, :r2}
+  def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
 
-  defp shape({:opt, p}, ctx) do
+  def shape({:opt, p}, ctx) do
     case shape(p, ctx) do
       {1, _, :r1} -> {2, 4, :r2}
       _ -> throw(:scope)
     end
   end
 
-  defp shape({:data, name}, ctx) do
+  def shape({:data, name}, ctx) do
     case Map.get(ctx.reps, name) do
       {:enum, ctors} when length(ctors) <= 256 ->
         {1, 4, :r1}
@@ -99,14 +104,14 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
-  defp shape(_lay, _ctx), do: throw(:scope)
+  def shape(_lay, _ctx), do: throw(:scope)
 
   defp words(lay, ctx), do: elem(shape(lay, ctx), 0)
   defp class(lay, ctx), do: elem(shape(lay, ctx), 2)
 
   # The live fields of a single-constructor unboxed type, each with its
   # word offset, and the total words and alignment.
-  defp struct_of(name, ctx) do
+  def struct_of(name, ctx) do
     {:value, [{_ctor, fields}]} = Map.fetch!(ctx.reps, name)
 
     {placed, {words, align}} =
@@ -125,7 +130,7 @@ defmodule Muro.Emit.AsmProto do
     {placed, words, align}
   end
 
-  defp ctor_index(ctx, data, ctor) do
+  def ctor_index(ctx, data, ctor) do
     case Map.get(ctx.reps, data) do
       {:enum, ctors} ->
         case Enum.find_index(ctors, &(&1 == ctor)) do
@@ -140,7 +145,7 @@ defmodule Muro.Emit.AsmProto do
 
   # -- signatures and AAPCS ----------------------------------------------
 
-  defp sig(fun, ctx) do
+  def sig(fun, ctx) do
     params = Enum.map(fun.params, fn p -> {elem(p, 0), Muro.IR.param_lay(p)} end)
     ret = fun.ret
     hidden = class(ret, ctx) == :mem

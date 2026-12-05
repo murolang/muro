@@ -1,0 +1,384 @@
+defmodule Muro.EmitAsmAllocTest do
+  use ExUnit.Case, async: false
+
+  import Bitwise
+
+  alias Muro.Emit.AsmAlloc
+
+  describe "liveness/1" do
+    test "a loop fixpoint keeps a value live on the back edge" do
+      ops = [
+        {:bind, :e, {:reg, 0}},
+        {:label, "L"},
+        {:op, [], [:e], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :al, "L"}
+      ]
+
+      {live_in, live_out} = AsmAlloc.liveness(ops)
+
+      # A single backward pass leaves the back-edge `br` with an empty
+      # live-in, because the loop header has not been updated yet.
+      assert MapSet.member?(live_in[1], :e)
+      assert MapSet.member?(live_in[2], :e)
+      assert MapSet.member?(live_in[3], :e)
+      assert MapSet.member?(live_out[0], :e)
+      assert MapSet.member?(live_out[3], :e)
+      refute MapSet.member?(live_in[0], :e)
+    end
+  end
+
+  describe "allocate/1" do
+    test "spills when more values are live than registers" do
+      binds = for v <- 0..12, do: {:bind, v, {:reg, rem(v, 4)}}
+
+      ops =
+        binds ++
+          [
+            {:op, [99], Enum.to_list(0..12), 0, fn [d], _, _ -> ["  movs r#{d}, #0"] end},
+            {:ret, [{99, 0}]}
+          ]
+
+      assign = AsmAlloc.allocate(ops)
+      regs = for {v, {:reg, r}} <- assign, v in 0..12, do: r
+      spills = for {v, {:spill, _}} <- assign, v in 0..12, do: v
+
+      assert length(regs) + length(spills) == 13
+      assert spills != []
+      assert Enum.all?(regs, &(&1 in [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12]))
+      refute 7 in regs
+    end
+
+    test "a value live across a call is in a callee-saved register" do
+      ops = [
+        {:bind, :x, {:reg, 0}},
+        {:call, "foo", [], []},
+        {:ret, [{:x, 0}]}
+      ]
+
+      assign = AsmAlloc.allocate(ops)
+      assert {:reg, r} = assign[:x]
+      assert r in [4, 5, 6, 8, 9, 10, 11]
+    end
+  end
+
+  describe "emergency slots around a fixed sequence" do
+    test "saves and pcopy share one allocation, and a live value survives a clobbering fx" do
+      # `keep` is live across an fx that clobbers every low register.
+      # `a` and `b` are swapped into r0/r1 (a cycle, broken in r7).
+      # A break slot is not reachable here: emit_fx copy destinations
+      # are argument or result registers, so a permutation is parked
+      # in r7, and an abs destination is always free to write. Overlap
+      # with a save is refused rather than silently miscompiled.
+      ops = [
+        {:bind, :keep, {:reg, 0}},
+        {:bind, :a, {:reg, 1}},
+        {:bind, :b, {:reg, 2}},
+        {:fx, [:c], [:a, :b], [1, 0], [0], [0, 1, 2, 3, 4, 5], ["  adds r0, r0, r1"]},
+        {:op, [:sum], [:keep, :c], 0,
+         fn [d], [k, c], _ ->
+           ["  adds r#{d}, r#{k}, r#{c}"]
+         end},
+        {:ret, [{:sum, 0}]}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops))
+      {saves, copies} = fx_save_and_copy_stores(body)
+      assert saves != [], body
+      save_offs = MapSet.new(Enum.map(saves, & &1.off))
+      copy_offs = MapSet.new(Enum.map(copies, & &1.off))
+      assert MapSet.disjoint?(save_offs, copy_offs), inspect({saves, copies})
+
+      # Every saved register is reloaded from the same slot after the fx.
+      Enum.each(saves, fn %{reg: r, off: off} ->
+        assert body =~ ~r/str r#{r}, \[sp, ##{off}\]/
+        assert body =~ ~r/ldr r#{r}, \[sp, ##{off}\]/
+      end)
+    end
+  end
+
+  describe "ARMv6-M register copies" do
+    test "low-to-low copies assemble as movs T1, not the unpredictable mov T2" do
+      dump =
+        assemble_dump!("""
+          .syntax unified
+          .arch armv6-m
+          .cpu cortex-m0
+          .thumb
+          .text
+          .thumb_func
+          t:
+            movs r0, r1
+            movs r7, r2
+            movs r3, r4
+            mov r8, r0
+            mov r0, r8
+            mov r12, r4
+            bx lr
+        """)
+
+      assert encoding(dump, "movs", "r0, r1") == 0x0008
+      assert encoding(dump, "movs", "r7, r2") == 0x0017
+      assert encoding(dump, "movs", "r3, r4") == 0x0023
+      assert encoding(dump, "mov", "r8, r0") == 0x4680
+      assert encoding(dump, "mov", "r0, r8") == 0x4640
+      assert encoding(dump, "mov", "ip, r4") == 0x46A4
+
+      # gas will also accept `mov r0, r1` and emit T2, which is
+      # unpredictable on Cortex-M0. The emitter must not do that.
+      bad =
+        assemble_dump!("""
+          .syntax unified
+          .arch armv6-m
+          .cpu cortex-m0
+          .thumb
+          .text
+          .thumb_func
+          t:
+            mov r0, r1
+            bx lr
+        """)
+
+      assert encoding(bad, "mov", "r0, r1") == 0x4608
+    end
+
+    test "the allocated image uses movs for low-to-low copies and keeps flags dead across them" do
+      ops = [
+        {:bind, :keep, {:reg, 0}},
+        {:bind, :a, {:reg, 1}},
+        {:bind, :b, {:reg, 2}},
+        {:fx, [:c], [:a, :b], [1, 0], [0], [0, 1, 2, 3, 4, 5], ["  adds r0, r0, r1"]},
+        {:op, [:sum], [:keep, :c], 0,
+         fn [d], [k, c], _ ->
+           ["  adds r#{d}, r#{k}, r#{c}"]
+         end},
+        {:ret, [{:sum, 0}]}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops))
+      refute_lo_lo_mov(body)
+      assert_flags_not_fed_by_reg_movs(body)
+
+      source = file_text("examples/half_ok.muro", "half_ok")
+      refute_lo_lo_mov(source)
+      assert_flags_not_fed_by_reg_movs(source)
+
+      dump = assemble_dump!(header() <> body)
+      assert_objdump_copy_encodings(dump)
+    end
+  end
+
+  defp spec(ops) do
+    %{
+      name: "t",
+      export: true,
+      prefix: ".Lt",
+      ops: ops,
+      mems: [],
+      out_bytes: 0
+    }
+  end
+
+  defp header do
+    """
+    .syntax unified
+    .arch armv6-m
+    .cpu cortex-m0
+    .thumb
+    """
+  end
+
+  defp file_text(path, stem) do
+    {:ok, book} = Muro.Load.file(path, [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, source} = Muro.Emit.Asm.render(book, stem, lowering: :alloc)
+    source
+  end
+
+  # Saves are the first `str rN, [sp, #off]` of each offset that has a
+  # later matching `ldr`. Copy stores are later `str` to other offsets
+  # in the emergency region, before those reloads.
+  defp fx_save_and_copy_stores(source) do
+    insts = inst_lines(source)
+
+    strs =
+      for {line, i} <- Enum.with_index(insts),
+          [_, r, off] <- [Regex.run(~r/^str r(\d+), \[sp, #(\d+)\]$/, line)] do
+        %{i: i, reg: String.to_integer(r), off: String.to_integer(off)}
+      end
+
+    ldrs =
+      for {line, i} <- Enum.with_index(insts),
+          [_, r, off] <- [Regex.run(~r/^ldr r(\d+), \[sp, #(\d+)\]$/, line)] do
+        %{i: i, reg: String.to_integer(r), off: String.to_integer(off)}
+      end
+
+    saves =
+      Enum.filter(strs, fn s ->
+        Enum.any?(ldrs, fn l -> l.off == s.off and l.reg == s.reg and l.i > s.i end)
+      end)
+
+    first_restore =
+      case saves do
+        [] ->
+          length(insts)
+
+        _ ->
+          saves
+          |> Enum.map(fn s ->
+            ldrs
+            |> Enum.filter(&(&1.off == s.off and &1.reg == s.reg and &1.i > s.i))
+            |> Enum.map(& &1.i)
+            |> Enum.min()
+          end)
+          |> Enum.min()
+      end
+
+    copies = Enum.filter(strs, fn s -> s.i < first_restore and s not in saves end)
+    {saves, copies}
+  end
+
+  defp refute_lo_lo_mov(source) do
+    Enum.each(inst_lines(source), fn line ->
+      case Regex.run(~r/^mov r(\d+), r(\d+)$/, line) do
+        [_, a, b] ->
+          a = String.to_integer(a)
+          b = String.to_integer(b)
+
+          assert a > 7 or b > 7,
+                 "unpredictable ARMv6-M mov T2 of two low registers: #{line}"
+
+        _ ->
+          :ok
+      end
+    end)
+  end
+
+  # Conditional branches that read N/Z must not see a register-form
+  # `movs` as the most recent flag setter. `movs Rd, Rs` writes N and Z.
+  defp assert_flags_not_fed_by_reg_movs(source) do
+    nz_set =
+      ~r/^(adds|subs|movs|ands|orrs|eors|lsls|lsrs|asrs|rors|muls|cmp|cmps|cmn|tst|negs|adcs|sbcs)\b/
+
+    nz_use = ~r/^b(eq|ne|mi|pl|vs|vc|hi|ls|hs|lo|cs|cc|ge|lt|gt|le)\b/
+    reg_movs? = ~r/^movs r[0-7], r[0-7]$/
+
+    insts = inst_lines(source)
+
+    {_, last} =
+      Enum.reduce(insts, {nil, nil}, fn line, {last, _} ->
+        last =
+          cond do
+            Regex.match?(reg_movs?, line) -> {:reg_movs, line}
+            Regex.match?(nz_set, line) -> {:other, line}
+            true -> last
+          end
+
+        if Regex.match?(nz_use, line) do
+          refute match?({:reg_movs, _}, last),
+                 "flags for #{line} came from register movs (#{inspect(last)})"
+        end
+
+        {last, last}
+      end)
+
+    _ = last
+    :ok
+  end
+
+  defp inst_lines(source) do
+    source
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(fn line ->
+      line == "" or String.starts_with?(line, ".") or String.starts_with?(line, "@") or
+        String.ends_with?(line, ":")
+    end)
+  end
+
+  defp assemble_dump!(text) do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "t.s"), text)
+
+    {out, status} =
+      System.cmd(
+        tool!("arm-none-eabi-as"),
+        ["-mcpu=cortex-m0", "-mthumb", "-o", "t.o", "t.s"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+
+    {dump, status} =
+      System.cmd(tool!("arm-none-eabi-objdump"), ["-d", "t.o"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, dump
+    dump
+  end
+
+  defp encoding(dump, op, args) do
+    matches =
+      for [_, hex, ^op, got] <-
+            Regex.scan(~r/^\s+[0-9a-f]+:\s+([0-9a-f]+)\s+(\S+)\s+(.*)$/m, dump),
+          String.trim(got) == args,
+          do: String.to_integer(hex, 16)
+
+    case matches do
+      [word] -> word
+      other -> flunk("expected one #{op} #{args}, got #{inspect(other)}\n#{dump}")
+    end
+  end
+
+  defp assert_objdump_copy_encodings(dump) do
+    Enum.each(Regex.scan(~r/^\s+[0-9a-f]+:\s+([0-9a-f]+)\s+(movs?)\s+(\S+), (\S+)$/m, dump), fn
+      [_, hex, "movs", da, sa] ->
+        word = String.to_integer(hex, 16)
+        a = parse_reg(da)
+        b = parse_reg(sa)
+        assert a <= 7 and b <= 7, dump
+        # T1 LSL #0: bits 15–6 are clear, Rd in 2–0, Rm in 5–3.
+        assert word == (b <<< 3 ||| a), "bad movs encoding #{hex} for #{da}, #{sa}"
+
+      [_, hex, "mov", da, sa] ->
+        word = String.to_integer(hex, 16)
+        a = parse_reg(da)
+        b = parse_reg(sa)
+        assert a > 7 or b > 7, "T2 mov of two low registers: #{hex}"
+        # T2: 01000110 D Rm Rd[2:0]
+        d_hi = a >>> 3
+        rd = a &&& 7
+        assert word == (0x4600 ||| d_hi <<< 7 ||| b <<< 3 ||| rd), "bad mov encoding #{hex}"
+
+      _ ->
+        :ok
+    end)
+  end
+
+  defp parse_reg("ip"), do: 12
+  defp parse_reg("sp"), do: 13
+  defp parse_reg("lr"), do: 14
+  defp parse_reg("pc"), do: 15
+  defp parse_reg("r" <> n), do: String.to_integer(n)
+
+  defp tmp_dir do
+    dir = Path.join(System.tmp_dir!(), "muro_asm_alloc_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+
+  defp tool!(name) do
+    path =
+      System.find_executable(name) ||
+        Enum.find_value(["/opt/homebrew/bin", "/usr/local/bin"], fn dir ->
+          candidate = Path.join(dir, name)
+          if File.regular?(candidate), do: candidate
+        end)
+
+    assert is_binary(path) and File.regular?(path), "#{name} not found"
+    path
+  end
+end
