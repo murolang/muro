@@ -313,7 +313,7 @@ Elixir constraints when you are in Job B: ASCII identifiers only. Do not define 
 
 Type : Type, cubical, tactics, implicits, unification, metavariables (a `?` always fails; it does not unify; `mix muro.fill` replaces a `?` that is the whole body of one definition), extra quantities, `+` on Stream or Either, typing raw Elixir, emitting spec or evidence, an axiom whose tag is not evidence, a run that depends on an axiom.
 
-Full list: [Limits](limits.md).
+Full list: [Limits](limits.md). An evidence Cauchy real and an absolute projection onto F32 are `examples/real_proj.muro`. The real is erased. The statement is [Reals](reals.md#evidence-cauchy-real).
 
 ## Releasing
 

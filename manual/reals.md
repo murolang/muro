@@ -2,12 +2,12 @@
 title: Reals
 slug: reals
 order: 16
-summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. This is a design memo. The books are not written yet.
+summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
 ---
 
 # Reals
 
-In brief: a computable `Real` may appear in a `run` and is emitted. A classical `CReal` lives only in `evidence` and `spec`. The map between them is evidence and is erased. This page is a design memo. `std:real-comp.muro` and `std:real-class.muro` are not in the library yet. Snippets below are proposed source, not checked books. A proposed `def` includes `:= ?`: it parses, and the checker refuses it as an unsolved hole until a later stage fills it. An axiom has no body.
+In brief: a computable `Real` may appear in a `run` and is emitted. A classical `CReal` lives only in `evidence` and `spec`. The map between them is evidence and is erased. This page is a design memo. `std:real-comp.muro` and `std:real-class.muro` are not in the library yet. Snippets in the computable layer, the classical layer, and the bridge are proposals. A proposed `def` includes `:= ?`: it parses, and the checker refuses it as an unsolved hole until a later stage fills it. An axiom has no body. The checked book is [Evidence Cauchy real](#evidence-cauchy-real).
 
 ## The hybrid
 
@@ -130,11 +130,33 @@ The direction of the cut is this way only. `add`, `mul`, `neg`, `compare`, and `
 
 The Agda tree is checked under `--safe`. `--safe` forbids postulates. Today's development does not postulate `LEM`: [Library](library.md#classicalmuro) records that Agda does not postulate it. Completeness and the `CReal` axioms cannot be added to that tree as postulates.
 
-The computable layer and the bridge statements (the types of `embed` and of agreement, not a construction of `embed` from completeness) get `--safe` mirrors. `CReal` lives outside that tree: either a module that is not part of `make agda-safe`, or a module parameterized over the axioms, so the body has no postulates. That is the same discipline as `LEM`.
+The computable layer and the bridge statements (the types of `embed` and of agreement, not a construction of `embed` from completeness) get `--safe` mirrors. `CReal` lives outside that tree: either a module that is not part of `make agda-safe`, or a module parameterized over the axioms, so the body has no postulates. That is the same discipline as `LEM`. `agda/Muro/Reals.agda` is on `make agda-safe`. It is the evidence sequence and the absolute projection, and it has no postulate.
+
+## Evidence Cauchy real
+
+`examples/real_proj.muro` is a checked book. `EvReal` is the sequence-plus-modulus representation of the computable `Real` above, and it lives in evidence. `seq` sends a `Nat` to a non-negative dyadic `Q`. `dyad n e` means `n / 2^e`. `mod k` is a point after which two approximations differ by at most `1/2^k`, the same convention as the computable layer. `Cauchy` states that inequality. `EvReal` is the spec telescope of a reusable `seq`, a reusable `mod`, an erased `Cauchy`, and the identity `{0 ≡ 0 : Nat}`.
+
+A run that uses an `EvReal` is refused by the run-type check already in the checker. After reduction the telescope ends in an identity, and an identity is not a run type. A used argument is `no promotion: variable has a spec type`. A run result is `no promotion: a run definition has a spec type`. A field of run data is refused at a use of that field, with the same variable message. A session payload `send EvReal` is `ill-formed payload`, because a payload is a declared data type. An evidence definition may inhabit `EvReal`. An erased argument of a run may mention it. A live parameter that the body never uses is accepted: the check of a function type looks at the codomain.
+
+`EvReal` carries no completeness axiom and no `LEM`. The classical `CReal`, its field axioms, and `embed` stay the proposals above. The computable `Real` as a `run` type stays that proposal too. This book defines no run-side real. The names `Real`, `CReal`, `Dyadic`, `EqReal`, and `embed` stay reserved for those books. `Q` is the dyadic of this example. `Near` here is the absolute-error witness in this file. The proposed `data Near` of `lt`, `gt`, and `close` stays the name of the later comparison.
+
+`F32` is opaque to the kernel. The book defines no `toRat`. The rational reading of a float is a hypothesis `qf : Q`, beside an erased `F32`.
+
+`Near seq qf eps mod` is a checkable witness. Some precision `k` and some index `n` satisfy `mod k ≤ n` and `|seq n - qf| + 1/2^k ≤ eps`. The comparison is `LeQ` on dyadics, so a concrete witness computes. `AbsLe` is the limit: for every extra precision `j`, some index is late enough that every later approximant `seq m` satisfies `|seq m - qf| ≤ eps + 1/2^j`. Both are elimination forms, the same shape as `IrrationalPower` above. A data parameter is a type, so a predicate family cannot index a `data` declaration. There is no `Prop` sort and no absolute-value notation. A binder named `ε` does not parse. The source name is `eps`.
+
+`proj_ok` takes the sequence, the modulus, the Cauchy hypothesis, `eps`, an erased `F32`, the hypothesis `qf`, and a `Near` witness, and it returns `AbsLe`. The body uses the witness, the modulus, and the evidence axiom `triBound`. `triBound` is the triangle step on three dyadics. A Cauchy gap, the witness gap, and a non-negative slack give the limit gap. `mix muro.check examples/real_proj.muro` prints `proj_ok: depends on real_proj.triBound`. `hold` does not reach the axiom.
+
+`agda/Muro/Reals.agda` proves that triangle for the standard library's signed rationals, under `--safe`, with no postulate. A finite binary32 value is a dyadic `m · 2^e` whose mantissa has absolute value below `2^24` and whose exponent runs from `-149` to `104`. That range covers subnormals and normals. Two such pairs can denote one rational. The value is `toRat`. The Agda `F32` is `nan`, an infinity of a sign, or a finite value. `approx` takes a finite value. `toReal` is the constant sequence at `toRat`, and its modulus is constantly `0`. `approx` is the same witness as `Near`. `proj-ok` derives the limit from that witness by the Cauchy property and the triangle inequality. The witness is monotone in the error. A constant real equal to `toRat f` meets the witness at `eps = 1/2^k` for every `k`. The slack `1/2^k` is part of the witness, so that witness is not stated at error `0`. The limit statement for that constant real holds at error `0`. The bound is absolute error.
+
+The residual is the float. `hold` erases `EvReal`, the sequence, `qf`, `eps`, the modulus, and the witness, and it returns the live `F32`. `examples/real_proj_nx.muro` imports the book. `addF` erases an `EvReal` and adds a reusable `Tensor F32` to itself with `addt`. Emit omits spec and evidence. The Elixir image of `hold` is a one-argument function of the float, and that image has no `Nx` call. The image of `addF` is `Nx.add`. The same modules also contain `max`, `min`, and `minus`, because the book imports `std:le.muro` and those three are runs. C, Rust, Zig, assembly, JavaScript, and Go refuse the `F32` runs as `c:machine`.
+
+`agda/Muro/ExampleReals.agda` checks the telescope, the erased residual, and the refusal of a run that uses `EvReal`, as de Bruijn terms under `--safe`. The dyadic inequality and `proj_ok` stay in the book and in `Muro.Reals`.
+
+Rounding-error bounds, relative error, interval arithmetic, and a correctly-rounded projection are outside this book. See [Limits](limits.md#reals-and-f32) and [Machine numbers](machine.md).
 
 ## Stages
 
-This page is Stage 0. No checker, emitter, or library book is added here.
+This page remains the design for the stages below. `std:real-comp.muro` and `std:real-class.muro` are not written. The example and the two Agda modules leave the checker, the emitters, and the library as they are.
 
 **Stage 1.** `std:real-class.muro` with the axioms, the irrational-power theorem (or IVT) as evidence, and a manual section that explains the cut. `mix muro.check` prints the depends-lines and refuses a `run` that reaches those axioms.
 

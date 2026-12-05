@@ -78,6 +78,8 @@ Elixir emits the residue as an integer. A word operation carries a width when ei
 
 `examples/nx_add.muro` keeps that tensor. Its `addI` is the wrapping `I64` word, so `addI` of 3 and 4 is 7. `doubled` is still `[2, 4]` after `Nx.to_flat_list/1`. A file that mentions `addt` or `packI` is refused by C, Rust, and Zig.
 
+An evidence Cauchy real may name an absolute error for a finite `F32`. The real, the witness, and the bound are erased. The residual is the `F32` parameter, or `addt` on a `Tensor F32`. See [Reals](reals.md#evidence-cauchy-real).
+
 There is no second index language. A tensor shape is an `I64`.
 
 ## What you cannot do

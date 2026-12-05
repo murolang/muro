@@ -805,6 +805,18 @@ The method and the path of one request line, as `Slice` views. `method` is the p
 
 See [Machine numbers](machine.md).
 
+## real_proj.muro
+
+`EvReal` is an evidence Cauchy real: a sequence of non-negative dyadics, a modulus, and the Cauchy property, written as a spec telescope. `proj_ok` derives an absolute error from a checkable witness. The residual `hold` returns its `F32`, and the evidence is erased. Checking the file prints `proj_ok: depends on real_proj.triBound`.
+
+See [Reals](reals.md#evidence-cauchy-real).
+
+## real_proj_nx.muro
+
+Imports `real_proj.muro`. `addF` adds a `Tensor F32` to itself with `addt`. The emitted call is `Nx.add`. The real argument is erased.
+
+See [Reals](reals.md#evidence-cauchy-real) and [Machine numbers](machine.md).
+
 ## using_prelude.muro
 
 Uses `sym`, `cong`, and `pred` from the prelude and defines none of them. `before` is `pred (suc (suc 0))`. There is no Agda twin: the prelude is an Elixir book, not a kernel rule. See [Terms](language.md#prelude).

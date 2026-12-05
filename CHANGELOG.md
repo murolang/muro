@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+Callers change nothing. This is additive. No version file moves.
+
+`examples/real_proj.muro` defines `EvReal`, an evidence Cauchy real: a
+sequence of non-negative dyadics, a modulus, and the Cauchy property,
+as a spec telescope whose codomain is an identity. A run that uses it
+is refused by the existing run-type check. `proj_ok` derives an absolute
+error bound from a checkable witness. The triangle step is the evidence
+axiom `real_proj.triBound`. No run reaches it. `hold` returns its `F32`,
+and the evidence is erased. `examples/real_proj_nx.muro` emits `Nx.add`
+for `addt` on `Tensor F32`.
+
+`agda/Muro/Reals.agda` is that projection for signed rationals, checked
+under `--safe`, with no postulate. A finite binary32 value is an exact
+dyadic. NaN and the infinities sit outside the relation. The witness
+adds a slack of `1/2^k`. The limit statement for a constant real also
+holds at error 0. `agda/Muro/ExampleReals.agda` checks the telescope
+and the refusal as de Bruijn terms. `Makefile` lists both modules on
+`agda-safe`, and `agda/Muro.agda` imports them.
+
+The bound is absolute error only. Rounding-error bounds, relative
+error, interval arithmetic, and a correctly-rounded projection are not
+provided. `F32` still has no scalar operation, so the residual is a
+parameter or `addt`. See `manual/reals.md` and `manual/limits.md`.
+
+### Files
+
+- `agda/Muro/Reals.agda`
+- `agda/Muro/ExampleReals.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `examples/real_proj.muro`
+- `examples/real_proj_nx.muro`
+- `test/muro_real_proj_test.exs`
+- `manual/reals.md`
+- `manual/machine.md`
+- `manual/limits.md`
+- `manual/examples.md`
+- `manual/library.md`
+- `manual/index.md`
+- `manual/manifest.yml`
+- `manual/for-agents.md`
+- `AGENTS.md`
+- `llms.txt`
+- `CHANGELOG.md`
+
 ## 0.26.3
 
 The Elixir emitter lowers `sliceUntil`, `sliceAfter`, `slice`, and
