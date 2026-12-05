@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.26.5
+
+`--backend asm` keeps a live value in a register on Cortex-M0. `r0`–`r3`
+carry arguments and results. A value is assigned one of `r0`–`r6`, then
+`r12`, then `r8`–`r11`. `r7` is only a scratch: it builds an address past
+1020 bytes and breaks a copy cycle. `r6` is reserved the same way when
+the frame is too far for one scratch. `r0`–`r3` and `r12` are
+caller-saved. `r4`–`r6` and `r8`–`r11` are callee-saved, so a value that
+is live across a call takes one of those, and a high register is moved
+with `mov`. A low-to-low copy is `movs`, the ARMv6-M encoding, at points
+where the flags are dead. A value that does not fit is spilled. A composite of four bytes or less is returned in `r0`, so a C
+caller on the chip can call the generated function. A larger composite
+is still returned through a hidden result pointer. Session step
+functions are the same bytes at the C boundary.
+
+The image that stored every live value in a stack slot is still
+produced (`Muro.Emit.Asm.render/3` with `lowering: :slots`). The two
+images agree on the asm fixtures, and both agree with `Muro.IR.Eval`.
+The new checks cover a spill under register pressure, a `Nat` kept
+across a call, a loop, a recursion on `suc`, and the WebSocket C host.
+
+The table is the whole assembled `.text`, and the instruction count of that image. A Nat image includes its runtime in both columns. `ping` is a session book.
+
+| book | stack slots | registers |
+| --- | --- | --- |
+| `half_ok` | 228 bytes, 98 instructions | 216 bytes, 86 instructions |
+| `internal_ok` | 156 bytes, 65 instructions | 144 bytes, 59 instructions |
+| `fnv_slice` | 238 bytes, 108 instructions | 182 bytes, 80 instructions |
+| `ping` | 1044 bytes, 418 instructions | 1044 bytes, 418 instructions |
+| `asm_words` | 1691 bytes, 801 instructions | 1815 bytes, 863 instructions |
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.5"}`.
+- Version 0.26.5.
+
 ## 0.26.4
 
 `--backend asm` emits each session as a zero-heap Cortex-M0 step

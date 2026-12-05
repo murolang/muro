@@ -1,0 +1,1210 @@
+defmodule Muro.Emit.AsmSel do
+  @moduledoc """
+  Register-allocated Cortex-M0 image for the zero-heap protocol fragment.
+
+  Layouts and the calling convention are `Muro.Emit.AsmProto`'s. A live
+  word is a virtual register; `Muro.Emit.AsmAlloc` places it in `r0`–`r6`,
+  `r12`, or `r8`–`r11`, and spills the rest. A composite that does not fit
+  in registers is a frame region. A jump inside a function is `bl`.
+  """
+
+  import Bitwise
+
+  alias Muro.Emit.{AsmAlloc, AsmProto}
+  alias Muro.IR.Rep
+
+  @doc """
+  The text blocks of the allocated protocol image, or
+  `{:error, "asm:scope"}`. `names` maps each run to its label.
+  """
+  def compile(book, funs, names) when is_list(book) and is_list(funs) and is_map(names) do
+    try do
+      ctx = %{reps: Rep.of_book(book), names: names}
+      ctx = Map.put(ctx, :sigs, Map.new(funs, &{&1.name, AsmProto.sig(&1, ctx)}))
+
+      {texts, used, rod} =
+        Enum.reduce(Enum.with_index(funs), {[], MapSet.new(), []}, fn {fun, i},
+                                                                      {acc, used, rod} ->
+          {text, used, rod} = compile_fun(fun, ctx, i, used, rod)
+          {acc ++ [text], used, rod}
+        end)
+
+      {:ok, texts ++ AsmProto.fragment(used, rod)}
+    catch
+      :scope -> {:error, "asm:scope"}
+    end
+  end
+
+  defp compile_fun(fun, ctx, i, used, rod) do
+    prefix = ".Lp#{i}_"
+    sig = sig!(%{ctx: ctx}, fun.name)
+    out = out_area(fun.body, ctx)
+
+    st = %{
+      ctx: ctx,
+      env: %{},
+      ops: [],
+      v: 0,
+      mems: [],
+      prefix: prefix,
+      nlab: 0,
+      elab: 0,
+      used: used,
+      rod: rod,
+      out: out
+    }
+
+    {rp, st} =
+      if sig.hidden do
+        {v, st} = fresh(st)
+        {v, push(st, {:bind, v, {:reg, 0}})}
+      else
+        {nil, st}
+      end
+
+    {bound, st} =
+      Enum.map_reduce(Enum.zip(sig.params, sig.locs), st, fn {{name, lay}, locs}, st ->
+        {vs, st} = bind_locs(locs, st)
+        {{name, lay, vs}, st}
+      end)
+
+    {env, st} =
+      Enum.reduce(bound, {%{}, st}, fn {name, lay, vs}, {env, st} ->
+        {w, align, cls} = shape(lay, st)
+
+        if length(vs) != w do
+          raise "asm sel: param #{name} is #{w} words, got #{length(vs)}"
+        end
+
+        if cls == :mem do
+          {id, st} = alloc_mem(st, w, align)
+          {Map.put(env, name, {{:mem, id, 0, w}, lay}), store_words(vs, id, 0, st)}
+        else
+          {Map.put(env, name, {{:sc, vs}, lay}), st}
+        end
+      end)
+
+    st = %{st | env: env}
+
+    st =
+      if sig.hidden do
+        {w, align, :mem} = shape(sig.ret, st)
+        {id, st} = alloc_mem(st, w, align)
+        dest = {:mem, id, 0, w}
+        st = into(fun.body, sig.ret, dest, st)
+        st = copy_out(rp, id, w, st)
+        push(st, {:ret, [{rp, 0}]})
+      else
+        {vs, st} = go_sc(fun.body, st)
+        w = words(sig.ret, st)
+        if length(vs) != w, do: raise("asm sel: result width #{length(vs)} != #{w}")
+        push(st, {:ret, Enum.with_index(vs)})
+      end
+
+    ops = Enum.reverse(st.ops)
+
+    spec = %{
+      name: Map.fetch!(ctx.names, fun.name),
+      export: fun.export,
+      prefix: prefix <> "M",
+      ops: ops,
+      mems: Enum.reverse(st.mems),
+      out_bytes: out
+    }
+
+    {:ok, text} = AsmAlloc.lower(spec)
+    {text, st.used, st.rod}
+  end
+
+  defp bind_locs(locs, st) do
+    Enum.map_reduce(locs, st, fn loc, st ->
+      {v, st} = fresh(st)
+
+      src =
+        case loc do
+          {:reg, n} -> {:reg, n}
+          {:stack, off} -> {:in, off}
+        end
+
+      {v, push(st, {:bind, v, src})}
+    end)
+  end
+
+  defp copy_out(rp, id, w, st) do
+    Enum.reduce(0..(w - 1), st, fn i, st ->
+      {rs, st} = fresh(st)
+      st = push(st, {:mldr, rs, id, i})
+      store_through(st, rs, rp, 4 * i)
+    end)
+  end
+
+  defp store_through(st, rs, rp, off) when off <= 124 do
+    push(
+      st,
+      {:op, [], [rs, rp], 0, fn [], [rd, rb], [] -> ["  str r#{rd}, [r#{rb}, ##{off}]"] end}
+    )
+  end
+
+  defp store_through(st, rs, rp, off) do
+    push(
+      st,
+      {:op, [], [rs, rp], 1,
+       fn [], [rd, rb], [t] ->
+         AsmAlloc.load32(t, off) ++ ["  adds r#{t}, r#{t}, r#{rb}", "  str r#{rd}, [r#{t}]"]
+       end}
+    )
+  end
+
+  # -- values -------------------------------------------------------------
+
+  # `{:sc, vregs}` or `{:mem, id, word_off, words}`.
+  defp go({:var, x}, st) do
+    {val, lay} = lookup!(st, x)
+
+    case class(lay, st) do
+      :mem ->
+        case val do
+          {:mem, _, _, _} = view -> {view, st}
+          other -> raise "asm sel: mem var #{x} is #{inspect(other)}"
+        end
+
+      _ ->
+        {vs, st} = go_sc({:var, x}, st)
+        {{:sc, vs}, st}
+    end
+  end
+
+  defp go(tm, st) do
+    lay = lay_of(tm, st)
+
+    case class(lay, st) do
+      :mem ->
+        {w, align, :mem} = shape(lay, st)
+        {id, st} = alloc_mem(st, w, align)
+        dest = {:mem, id, 0, w}
+        {dest, into(tm, lay, dest, st)}
+
+      _ ->
+        {vs, st} = go_sc(tm, st)
+        if length(vs) != words(lay, st), do: raise("asm sel: width of #{tag_of(tm)}")
+        {{:sc, vs}, st}
+    end
+  end
+
+  defp go_sc({:var, x}, st) do
+    {val, lay} = lookup!(st, x)
+    w = words(lay, st)
+
+    case val do
+      {:sc, vs} when length(vs) == w -> {vs, st}
+      {:mem, id, off, ^w} -> load_words(id, off, w, st)
+      other -> raise "asm sel: #{x} is #{inspect(other)}"
+    end
+  end
+
+  defp go_sc({:wrd, _, bool, []}, st) when bool in [true, false] do
+    {v, st} = imm(if(bool, do: 1, else: 0), st)
+    {[v], st}
+  end
+
+  defp go_sc({:wrd, _, {:lit, k, n}, []}, st) when k in [:u8, :u32] do
+    {v, st} = imm(n &&& 0xFFFFFFFF, st)
+    {[v], st}
+  end
+
+  defp go_sc({:wrd, _, {:lit, :u64, n}, []}, st) do
+    {lo, st} = imm(n &&& 0xFFFFFFFF, st)
+    {hi, st} = imm(n >>> 32 &&& 0xFFFFFFFF, st)
+    {[lo, hi], st}
+  end
+
+  defp go_sc({:wrd, :u64, :mul, [a, b]}, st) do
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    [a0, a1] = two(va, "umul a")
+    [b0, b1] = two(vb, "umul b")
+    {d0, st} = fresh(st)
+    {d1, st} = fresh(st)
+    st = need(st, "muro_umul64")
+
+    st =
+      push(
+        st,
+        {:call, "muro_umul64",
+         [{a0, {:reg, 0}}, {a1, {:reg, 1}}, {b0, {:reg, 2}}, {b1, {:reg, 3}}],
+         [{d0, {:reg, 0}}, {d1, {:reg, 1}}]}
+      )
+
+    {[d0, d1], st}
+  end
+
+  defp go_sc({:wrd, k, op, [a, b]}, st)
+       when k in [:u8, :u32, :u64] and
+              op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
+    w = if k == :u64, do: 2, else: 1
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    if length(va) != w or length(vb) != w, do: raise("asm sel: #{op} width")
+    {lines, outs} = word_lines(k, op)
+    {ds, st} = fresh_n(outs, st)
+    in_regs = if w == 2, do: [0, 1, 2, 3], else: [0, 2]
+    out_regs = Enum.to_list(0..(outs - 1))
+    {ds, fx(st, ds, va ++ vb, in_regs, out_regs, [0, 1, 2, 3], lines)}
+  end
+
+  defp go_sc({:wrd, k, :not, [a]}, st) when k in [:u8, :u32, :u64] do
+    {va, st} = go_sc(a, st)
+    w = if k == :u64, do: 2, else: 1
+    if length(va) != w, do: raise("asm sel: not width")
+
+    lines =
+      case k do
+        :u8 -> ["  mvns r0, r0", "  uxtb r0, r0"]
+        :u32 -> ["  mvns r0, r0"]
+        :u64 -> ["  mvns r0, r0", "  mvns r1, r1"]
+      end
+
+    regs = Enum.to_list(0..(w - 1))
+    {ds, st} = fresh_n(w, st)
+    {ds, fx(st, ds, va, regs, regs, regs, lines)}
+  end
+
+  defp go_sc({:wrd, k, {:cast, k}, [a]}, st) when k in [:u8, :u32, :u64] do
+    src = lay_of(a, st)
+    {va, st} = go_sc(a, st)
+    cast_sc(src, k, va, st)
+  end
+
+  defp go_sc({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
+    case Muro.Word.nat_closed(t) do
+      {:ok, n} -> go_sc({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
+      :error -> throw(:scope)
+    end
+  end
+
+  defp go_sc({:wrd, k, op, [a, amt]}, st) when k in [:u8, :u32, :u64] and op in [:shl, :shr] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, s} ->
+        {va, st} = go_sc(a, st)
+        shift_sc(k, op, s, va, st)
+
+      :error ->
+        throw(:scope)
+    end
+  end
+
+  defp go_sc({:wrd, _, :some, [t]}, st) do
+    case class(lay_of(t, st), st) do
+      :r1 ->
+        {[v], st} = one(t, st)
+        {tag, st} = imm(1, st)
+        {[tag, v], st}
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp go_sc({:wrd, _, :none, []}, st) do
+    {z0, st} = imm(0, st)
+    {z1, st} = imm(0, st)
+    {[z0, z1], st}
+  end
+
+  defp go_sc({:con, data, ctor, []}, st) do
+    {v, st} = imm(AsmProto.ctor_index(st.ctx, data, ctor), st)
+    {[v], st}
+  end
+
+  defp go_sc({:con, data, _ctor, [arg]}, st) do
+    case shape({:data, data}, st) do
+      {1, 4, :r1} -> one(arg, st)
+      _ -> throw(:scope)
+    end
+  end
+
+  defp go_sc({:call, f, args}, st) do
+    sig = sig!(st, f)
+    if sig.hidden, do: throw(:scope)
+    w = words(sig.ret, st)
+    {rets, st} = fresh_n(w, st)
+    {vals, st} = eval_args(args, st)
+    {rets, emit_call_vals(f, vals, nil, rets, st)}
+  end
+
+  defp go_sc({:let, x, lay, _g, val, body}, st) do
+    _ = shape(lay, st)
+    {v, st} = go(val, st)
+    check_val(v, lay, st)
+    env = st.env
+    {vs, st} = go_sc(body, bind(st, x, v, lay))
+    {vs, %{st | env: env}}
+  end
+
+  defp go_sc({:match, _, _} = tm, st) do
+    lay = lay_of(tm, st)
+    if class(lay, st) == :mem, do: throw(:scope)
+    match_sc(tm, lay, st)
+  end
+
+  defp go_sc({:byt, ""}, st) do
+    st = need(st, "muro_empty_bytes")
+    {p, st} = pool_reg(st, "muro_empty_bytes")
+    {n, st} = imm(0, st)
+    {[p, n], st}
+  end
+
+  defp go_sc({:byt, bin}, st) when is_binary(bin) do
+    {lab, st} = lab(st)
+    st = %{st | rod: [{lab, bin} | st.rod]}
+    {p, st} = pool_reg(st, lab)
+    {n, st} = imm(byte_size(bin), st)
+    {[p, n], st}
+  end
+
+  defp go_sc({:blen, s}, st) do
+    {vs, st} = go_sc(s, st)
+    [_p, n] = two(vs, "blen")
+    {lo, st} = fresh(st)
+    st = copy_to([lo], [n], st)
+    {hi, st} = imm(0, st)
+    {[lo, hi], st}
+  end
+
+  defp go_sc({:bget, s, i}, st) do
+    {vs, st} = go_sc(s, st)
+    {vi, st} = go_sc(i, st)
+    [p, n] = two(vs, "bget s")
+    [ilo, ihi] = two(vi, "bget i")
+    {d0, st} = fresh(st)
+    {d1, st} = fresh(st)
+    {[ln, ld], st} = elabs(st, 2)
+
+    lines = [
+      "  cmp r1, #0",
+      "  bne #{ln}",
+      "  cmp r0, r3",
+      "  bhs #{ln}",
+      "  ldrb r1, [r2, r0]",
+      "  movs r0, #1",
+      "  b #{ld}",
+      "#{ln}:",
+      "  movs r0, #0",
+      "  movs r1, #0",
+      "#{ld}:"
+    ]
+
+    st = fx(st, [d0, d1], [ilo, ihi, p, n], [0, 1, 2, 3], [0, 1], [0, 1, 2, 3], lines)
+    {[d0, d1], st}
+  end
+
+  defp go_sc({:bsub, s, o, n}, st) do
+    {vs, st} = go_sc(s, st)
+    {vo, st} = go_sc(o, st)
+    {vn, st} = go_sc(n, st)
+    [sp, sn] = two(vs, "bsub s")
+    [olo, ohi] = two(vo, "bsub o")
+    [nlo, nhi] = two(vn, "bsub n")
+    {d0, st} = fresh(st)
+    {d1, st} = fresh(st)
+    {[lempty, ldone, lw, lj], st} = elabs(st, 4)
+    st = need(st, "muro_empty_bytes")
+
+    lines =
+      [
+        "  orrs r3, r1",
+        "  cmp r3, #0",
+        "  bne #{lempty}",
+        "  cmp r2, r5",
+        "  bhi #{lempty}",
+        "  subs r3, r5, r2",
+        "  cmp r0, r3",
+        "  bhi #{lempty}",
+        "  adds r3, r4, r2",
+        "  movs r1, r0",
+        "  movs r0, r3",
+        "  b #{ldone}",
+        "#{lempty}:"
+      ] ++ pool_lines(0, "muro_empty_bytes", lw, lj) ++ ["  movs r1, #0", "#{ldone}:"]
+
+    st =
+      fx(
+        st,
+        [d0, d1],
+        [nlo, nhi, olo, ohi, sp, sn],
+        [0, 1, 2, 3, 4, 5],
+        [0, 1],
+        [0, 1, 2, 3, 4, 5],
+        lines
+      )
+
+    {[d0, d1], st}
+  end
+
+  defp go_sc({:beq, a, b}, st) do
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    [a0, a1] = two(va, "beq a")
+    [b0, b1] = two(vb, "beq b")
+    {d, st} = fresh(st)
+    st = need(st, "muro_slice_eq")
+
+    st =
+      push(
+        st,
+        {:call, "muro_slice_eq",
+         [{a0, {:reg, 0}}, {a1, {:reg, 1}}, {b0, {:reg, 2}}, {b1, {:reg, 3}}], [{d, {:reg, 0}}]}
+      )
+
+    {[d], st}
+  end
+
+  defp go_sc({tag, s, b}, st) when tag in [:btil, :baft] do
+    helper = if tag == :btil, do: "muro_slice_until", else: "muro_slice_after"
+    st = need(st, helper)
+    st = if tag == :baft, do: need(st, "muro_empty_bytes"), else: st
+    {vs, st} = go_sc(s, st)
+    {[byte], st} = one(b, st)
+    [p, n] = two(vs, "slice")
+    {dp, st} = fresh(st)
+    {dn, st} = fresh(st)
+
+    st =
+      push(
+        st,
+        {:call, helper, [{p, {:reg, 0}}, {n, {:reg, 1}}, {byte, {:reg, 2}}],
+         [{dp, {:reg, 0}}, {dn, {:reg, 1}}]}
+      )
+
+    {[dp, dn], st}
+  end
+
+  defp go_sc({:bfold, step, caps, z, s}, st) do
+    if class(sig!(st, step).ret, st) == :mem, do: throw(:scope)
+    fold(step, caps, z, s, nil, st)
+  end
+
+  defp go_sc({:bcat, _, _}, _st), do: throw(:scope)
+  defp go_sc({:bunc, _}, _st), do: throw(:scope)
+  defp go_sc({:sbytes, _}, _st), do: throw(:scope)
+  defp go_sc({:wrd, _, :ton, _}, _st), do: throw(:scope)
+  defp go_sc(tm, _st), do: raise("asm sel: unhandled #{inspect(tag_of(tm))}")
+
+  defp into(tm, lay, {:mem, _, _, w} = dest, st) do
+    if class(lay, st) != :mem, do: throw(:scope)
+    if words(lay, st) != w, do: raise("asm sel: into width")
+    env = st.env
+    %{into0(tm, lay, dest, st) | env: env}
+  end
+
+  defp into0({:var, x}, _lay, dest, st) do
+    {val, lay} = lookup!(st, x)
+
+    case val do
+      {:mem, _, _, _} = src ->
+        copy_mem(src, dest, st)
+
+      {:sc, vs} ->
+        if length(vs) != words(lay, st), do: raise("asm sel: into var")
+        {:mem, id, off, _} = dest
+        store_words(vs, id, off, st)
+    end
+  end
+
+  defp into0({:con, data, _ctor, args}, {:data, data}, dest, st) do
+    {fields, words, _} = AsmProto.struct_of(data, st.ctx)
+    if length(fields) != length(args), do: throw(:scope)
+    {st, covered} = into_fields(fields, args, dest, st)
+    pad(dest, words, covered, st)
+  end
+
+  defp into0({:call, f, args}, _lay, dest, st) do
+    unless sig!(st, f).hidden, do: throw(:scope)
+    {vals, st} = eval_args(args, st)
+    emit_call_vals(f, vals, dest, [], st)
+  end
+
+  defp into0({:let, x, lay, _g, val, body}, rlay, dest, st) do
+    _ = shape(lay, st)
+    {v, st} = go(val, st)
+    check_val(v, lay, st)
+    into(body, rlay, dest, bind(st, x, v, lay))
+  end
+
+  defp into0({:match, _, _} = tm, lay, dest, st), do: match_into(tm, lay, dest, st)
+
+  defp into0({:bfold, step, caps, z, s}, _lay, dest, st) do
+    if class(sig!(st, step).ret, st) != :mem, do: throw(:scope)
+    fold(step, caps, z, s, dest, st)
+  end
+
+  defp into0({:bcat, _, _}, _lay, _dest, _st), do: throw(:scope)
+  defp into0(tm, _lay, _dest, _st), do: raise("asm sel: unhandled into #{inspect(tag_of(tm))}")
+
+  defp into_fields(fields, args, {:mem, id, base, _}, st) do
+    Enum.zip(fields, args)
+    |> Enum.reduce({st, []}, fn {{_f, flay, foff}, arg}, {st, cov} ->
+      fw = words(flay, st)
+      cov = cov ++ Enum.to_list(foff..(foff + fw - 1))
+
+      st =
+        if class(flay, st) == :mem do
+          into(arg, flay, {:mem, id, base + foff, fw}, st)
+        else
+          {vs, st} = go_sc(arg, st)
+          if length(vs) != fw, do: raise("asm sel: field width")
+          store_words(vs, id, base + foff, st)
+        end
+
+      {st, cov}
+    end)
+  end
+
+  defp pad({:mem, id, base, _}, words, covered, st) do
+    missing = for i <- 0..(words - 1), i not in covered, do: i
+
+    case missing do
+      [] ->
+        st
+
+      _ ->
+        {z, st} = imm(0, st)
+        Enum.reduce(missing, st, fn i, st -> push(st, {:mstr, z, id, base + i}) end)
+    end
+  end
+
+  # -- calls and folds ----------------------------------------------------
+
+  defp eval_args(args, st), do: Enum.map_reduce(args, st, fn a, st -> go(a, st) end)
+
+  defp emit_call_vals(f, vals, dest, rets, st) do
+    sig = sig!(st, f)
+
+    fname =
+      case Map.fetch(st.ctx.names, f) do
+        {:ok, name} -> name
+        :error -> throw(:scope)
+      end
+
+    {flat, st} =
+      Enum.reduce(vals, {[], st}, fn val, {acc, st} ->
+        {vs, st} = flatten(val, st)
+        {acc ++ vs, st}
+      end)
+
+    locs = List.flatten(sig.locs)
+
+    if length(locs) != length(flat) do
+      raise "asm sel: #{f} passes #{length(flat)} words, signature has #{length(locs)}"
+    end
+
+    args =
+      Enum.map(Enum.zip(flat, locs), fn
+        {v, {:reg, n}} -> {v, {:reg, n}}
+        {v, {:stack, off}} -> {v, {:out, off}}
+      end)
+
+    {args, st} =
+      if sig.hidden do
+        {:mem, id, off, _} = dest
+        {vp, st} = fresh(st)
+        st = push(st, {:madr, vp, id, off})
+        {[{vp, {:reg, 0}} | args], st}
+      else
+        if dest != nil, do: raise("asm sel: scalar call has a destination")
+        {args, st}
+      end
+
+    ret_pairs = Enum.with_index(rets, fn v, i -> {v, {:reg, i}} end)
+    push(st, {:call, fname, args, ret_pairs})
+  end
+
+  defp flatten({:sc, vs}, st), do: {vs, st}
+  defp flatten({:mem, id, off, w}, st), do: load_words(id, off, w, st)
+
+  defp fold(step, caps, z, s, dest, st) do
+    sig = sig!(st, step)
+    lay = sig.ret
+    {aw, _, cls} = shape(lay, st)
+
+    {cap_vals, st} =
+      Enum.map_reduce(caps, st, fn c, st -> go(cap_term(c), st) end)
+
+    {acc, st} =
+      if cls == :mem do
+        {nil, into(z, lay, dest, st)}
+      else
+        {zvs, st} = go_sc(z, st)
+        if length(zvs) != aw, do: raise("asm sel: fold acc")
+        {acc, st} = fresh_n(aw, st)
+        {acc, copy_to(acc, zvs, st)}
+      end
+
+    {slice, st} = go_sc(s, st)
+    [sp, sn] = two(slice, "fold slice")
+    {[p, n], st} = copy_fresh([sp, sn], st)
+    {byte, st} = fresh(st)
+    {lloop, st} = lab(st)
+    {ldone, st} = lab(st)
+
+    st = push(st, {:label, lloop})
+    st = push(st, {:cbr, [n], :eq, ldone, fn [r] -> ["  cmp r#{r}, #0"] end})
+
+    st =
+      fx(st, [byte, p, n], [p, n], [0, 1], [2, 0, 1], [0, 1, 2], [
+        "  ldrb r2, [r0]",
+        "  adds r0, #1",
+        "  subs r1, #1"
+      ])
+
+    arg_vals =
+      cap_vals ++
+        [{:sc, [byte]}, {:sc, [p, n]}] ++ if(cls == :mem, do: [dest], else: [{:sc, acc}])
+
+    st =
+      if cls == :mem do
+        emit_call_vals(step, arg_vals, dest, [], st)
+      else
+        emit_call_vals(step, arg_vals, nil, acc, st)
+      end
+
+    st = push(st, {:br, :al, lloop})
+    st = push(st, {:label, ldone})
+    if cls == :mem, do: st, else: {acc, st}
+  end
+
+  defp cap_term({_name, tm}), do: tm
+  defp cap_term(tm), do: tm
+
+  # -- match --------------------------------------------------------------
+
+  defp match_sc({:match, s, arms}, lay, st) do
+    env = st.env
+    {vs, st} = match_on(s, arms, {:sc, lay}, st)
+    {vs, %{st | env: env}}
+  end
+
+  defp match_into({:match, s, arms}, lay, dest, st), do: match_on(s, arms, {:into, lay, dest}, st)
+
+  defp match_on(_s, [], _mode, _st), do: throw(:scope)
+
+  defp match_on(s, arms, mode, st) do
+    case lay_of(s, st) do
+      :wbool ->
+        {[tag], st} = one(s, st)
+        dispatch(tag, arms, &wbool_index/1, mode, st)
+
+      {:opt, _} = olay ->
+        {vs, st} = go_sc(s, st)
+        [tag, payload] = two(vs, "opt")
+        st = bind_wsome(st, arms, payload, opt_payload(olay))
+        dispatch(tag, arms, &opt_index/1, mode, st)
+
+      {:data, name} ->
+        case Map.get(st.ctx.reps, name) do
+          {:enum, _} ->
+            {[tag], st} = one(s, st)
+            dispatch(tag, arms, &enum_index(st.ctx, name, &1), mode, st)
+
+          {:value, [{ctor, _}]} ->
+            struct_match(s, arms, name, ctor, mode, st)
+
+          _ ->
+            throw(:scope)
+        end
+
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp struct_match(s, [{:arm, ctor, bs, body}], name, ctor, mode, st) do
+    {fields, _, _} = AsmProto.struct_of(name, st.ctx)
+    if length(bs) != length(fields), do: throw(:scope)
+    {val, st} = go(s, st)
+    st = bind_fields(st, val, bs, fields)
+    arm_body(body, mode, st)
+  end
+
+  defp struct_match(_s, _arms, _name, _ctor, _mode, _st), do: throw(:scope)
+
+  defp bind_fields(st, {:sc, [v]}, [b], [{_, flay, 0}]) do
+    bind(st, b, {:sc, [v]}, flay)
+  end
+
+  defp bind_fields(st, {:mem, id, base, _}, bs, fields) do
+    Enum.reduce(Enum.zip(bs, fields), st, fn {b, {_, flay, foff}}, st ->
+      bind(st, b, {:mem, id, base + foff, words(flay, st)}, flay)
+    end)
+  end
+
+  defp bind_fields(_st, val, _bs, _fields), do: raise("asm sel: fields #{inspect(val)}")
+
+  defp bind_wsome(st, arms, payload, play) do
+    case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
+      {:arm, "wsome", [b], _} -> bind(st, b, {:sc, [payload]}, play)
+      _ -> st
+    end
+  end
+
+  defp dispatch(tag, arms, idx, mode, st) do
+    {init, [last]} = Enum.split(arms, -1)
+
+    if init == [] do
+      arm_body(elem(last, 3), mode, st)
+    else
+      {ljoin, st} = lab(st)
+      phi = phi_of(mode, st)
+      {st, phi} = phi
+
+      {labelled, st} =
+        Enum.map_reduce(init, st, fn arm, st ->
+          i = idx.(arm)
+          {lab, st} = lab(st)
+          st = push(st, {:cbr, [tag], :eq, lab, fn [r] -> ["  cmp r#{r}, ##{i}"] end})
+          {{lab, arm}, st}
+        end)
+
+      st = arm_join(last, mode, phi, st)
+      st = push(st, {:br, :al, ljoin})
+
+      st =
+        Enum.reduce(labelled, st, fn {lab, arm}, st ->
+          st = push(st, {:label, lab})
+          st = arm_join(arm, mode, phi, st)
+          push(st, {:br, :al, ljoin})
+        end)
+
+      st = push(st, {:label, ljoin})
+      finish_dispatch(mode, phi, st)
+    end
+  end
+
+  defp phi_of({:sc, lay}, st) do
+    w = words(lay, st)
+    {phi, st} = fresh_n(w, st)
+    {st, phi}
+  end
+
+  defp phi_of({:into, _, _}, st), do: {st, nil}
+
+  defp arm_join({:arm, _, _, body}, mode, phi, st) do
+    case mode do
+      {:sc, _} ->
+        {vs, st} = go_sc(body, st)
+        copy_to(phi, vs, st)
+
+      {:into, lay, dest} ->
+        _ = phi
+        into(body, lay, dest, st)
+    end
+  end
+
+  defp arm_body(body, {:sc, _}, st), do: go_sc(body, st)
+  defp arm_body(body, {:into, lay, dest}, st), do: into(body, lay, dest, st)
+
+  defp finish_dispatch({:sc, _}, phi, st), do: {phi, st}
+  defp finish_dispatch({:into, _, _}, _phi, st), do: st
+
+  defp wbool_index({:arm, "wfalse", [], _}), do: 0
+  defp wbool_index({:arm, "wtrue", [], _}), do: 1
+  defp wbool_index(_), do: throw(:scope)
+
+  defp opt_index({:arm, "wnone", [], _}), do: 0
+  defp opt_index({:arm, "wsome", [_], _}), do: 1
+  defp opt_index(_), do: throw(:scope)
+
+  defp enum_index(ctx, data, {:arm, c, [], _}), do: AsmProto.ctor_index(ctx, data, c)
+  defp enum_index(_, _, _), do: throw(:scope)
+
+  defp opt_payload({:opt, :opaque}), do: :u8
+  defp opt_payload({:opt, p}), do: p
+
+  # -- casts and shifts ---------------------------------------------------
+
+  defp cast_sc(src, :u8, va, st) when src in [:u8] do
+    copy_fresh(one_list(va, "cast"), st)
+  end
+
+  defp cast_sc(src, :u8, va, st) when src in [:u32, :u64] do
+    [lo | _] = va
+    {d, st} = fresh(st)
+    {[d], fx(st, [d], [lo], [0], [0], [0], ["  uxtb r0, r0"])}
+  end
+
+  defp cast_sc(src, :u32, va, st) when src in [:u8, :u32] do
+    copy_fresh(one_list(va, "cast"), st)
+  end
+
+  defp cast_sc(:u64, :u32, [lo, _hi], st), do: copy_fresh([lo], st)
+
+  defp cast_sc(src, :u64, va, st) when src in [:u8, :u32] do
+    {[lo], st} = copy_fresh(one_list(va, "cast"), st)
+    {hi, st} = imm(0, st)
+    {[lo, hi], st}
+  end
+
+  defp cast_sc(:u64, :u64, va, st) do
+    copy_fresh(two(va, "cast"), st)
+  end
+
+  defp cast_sc(_src, _k, _va, _st), do: throw(:scope)
+
+  defp shift_sc(k, op, s, va, st) do
+    bits = if k == :u8, do: 8, else: if(k == :u32, do: 32, else: 64)
+    w = if k == :u64, do: 2, else: 1
+    if length(va) != w, do: raise("asm sel: shift width")
+
+    cond do
+      s == 0 -> copy_fresh(va, st)
+      s >= bits -> zeros(w, st)
+      k == :u64 -> shift64(op, s, va, st)
+      true -> shift_word(k, op, s, va, st)
+    end
+  end
+
+  defp shift_word(k, op, s, [v], st) do
+    narrow = if k == :u8 and op == :shl, do: ["  uxtb r0, r0"], else: []
+
+    lines =
+      if op == :shl do
+        ["  lsls r0, r0, ##{s}"] ++ narrow
+      else
+        ["  lsrs r0, r0, ##{s}"]
+      end
+
+    {d, st} = fresh(st)
+    {[d], fx(st, [d], [v], [0], [0], [0], lines)}
+  end
+
+  defp shift64(op, s, [lo, hi], st) do
+    lines =
+      case {op, s} do
+        {:shl, s} when s < 32 ->
+          [
+            "  lsls r1, r1, ##{s}",
+            "  lsrs r2, r0, ##{32 - s}",
+            "  orrs r1, r2",
+            "  lsls r0, r0, ##{s}"
+          ]
+
+        {:shl, 32} ->
+          ["  movs r1, r0", "  movs r0, #0"]
+
+        {:shl, s} ->
+          ["  lsls r1, r0, ##{s - 32}", "  movs r0, #0"]
+
+        {:shr, s} when s < 32 ->
+          [
+            "  lsrs r0, r0, ##{s}",
+            "  lsls r2, r1, ##{32 - s}",
+            "  orrs r0, r2",
+            "  lsrs r1, r1, ##{s}"
+          ]
+
+        {:shr, 32} ->
+          ["  movs r0, r1", "  movs r1, #0"]
+
+        {:shr, s} ->
+          ["  lsrs r0, r1, ##{s - 32}", "  movs r1, #0"]
+      end
+
+    clobber = if Enum.any?(lines, &String.contains?(&1, "r2")), do: [0, 1, 2], else: [0, 1]
+    {ds, st} = fresh_n(2, st)
+    {ds, fx(st, ds, [lo, hi], [0, 1], [0, 1], clobber, lines)}
+  end
+
+  defp word_lines(k, op) do
+    w = if k == :u64, do: 2, else: 1
+    narrow = if k == :u8, do: ["  uxtb r0, r0"], else: []
+
+    case {op, w} do
+      {:add, 1} ->
+        {["  adds r0, r0, r2"] ++ narrow, 1}
+
+      {:add, 2} ->
+        {["  adds r0, r0, r2", "  adcs r1, r1, r3"], 2}
+
+      {:sub, 1} ->
+        {["  subs r0, r0, r2"] ++ narrow, 1}
+
+      {:sub, 2} ->
+        {["  subs r0, r0, r2", "  sbcs r1, r1, r3"], 2}
+
+      {:mul, 1} ->
+        {["  muls r0, r2, r0"] ++ narrow, 1}
+
+      {:and, 1} ->
+        {["  ands r0, r2"], 1}
+
+      {:and, 2} ->
+        {["  ands r0, r2", "  ands r1, r3"], 2}
+
+      {:or, 1} ->
+        {["  orrs r0, r2"], 1}
+
+      {:or, 2} ->
+        {["  orrs r0, r2", "  orrs r1, r3"], 2}
+
+      {:xor, 1} ->
+        {["  eors r0, r2"], 1}
+
+      {:xor, 2} ->
+        {["  eors r0, r2", "  eors r1, r3"], 2}
+
+      {:eq, 1} ->
+        {["  subs r0, r0, r2"] ++ is_zero(), 1}
+
+      {:eq, 2} ->
+        {["  eors r0, r2", "  eors r1, r3", "  orrs r0, r1"] ++ is_zero(), 1}
+
+      {:lt, 1} ->
+        {["  cmp r0, r2"] ++ carry() ++ ["  movs r1, #1", "  eors r0, r1"], 1}
+
+      {:lt, 2} ->
+        {["  subs r0, r0, r2", "  sbcs r1, r1, r3"] ++
+           carry() ++ ["  movs r1, #1", "  eors r0, r1"], 1}
+
+      {:le, 1} ->
+        {["  cmp r2, r0"] ++ carry(), 1}
+
+      {:le, 2} ->
+        {["  subs r2, r2, r0", "  sbcs r3, r3, r1"] ++ carry(), 1}
+    end
+  end
+
+  defp is_zero, do: ["  negs r1, r0"] ++ carry()
+  defp carry, do: ["  movs r0, #0", "  adcs r0, r0"]
+
+  # -- frame memory -------------------------------------------------------
+
+  defp alloc_mem(st, words, align) do
+    id = length(st.mems)
+    mem = %{id: id, words: words, align: align}
+    {id, %{st | mems: [mem | st.mems]}}
+  end
+
+  defp load_words(id, off, w, st) do
+    Enum.reduce(0..(w - 1), {[], st}, fn i, {vs, st} ->
+      {v, st} = fresh(st)
+      {vs ++ [v], push(st, {:mldr, v, id, off + i})}
+    end)
+  end
+
+  defp store_words(vs, id, off, st) do
+    vs
+    |> Enum.with_index()
+    |> Enum.reduce(st, fn {v, i}, st -> push(st, {:mstr, v, id, off + i}) end)
+  end
+
+  defp copy_mem({:mem, id, off, w}, {:mem, id, off, w}, st), do: st
+
+  defp copy_mem({:mem, sid, soff, w}, {:mem, did, doff, w}, st) do
+    {vs, st} = load_words(sid, soff, w, st)
+    store_words(vs, did, doff, st)
+  end
+
+  defp copy_mem(src, dest, _st), do: raise("asm sel: copy #{inspect(src)} #{inspect(dest)}")
+
+  # -- layouts ------------------------------------------------------------
+
+  defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
+  defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
+  defp lay_of({:wrd, _, {:lit, k, _}, []}, _st), do: k
+  defp lay_of({:wrd, _, {:cast, k}, _}, _st), do: k
+  defp lay_of({:wrd, _, {:of, k}, _}, _st), do: k
+  defp lay_of({:wrd, k, :some, _}, _st), do: {:opt, k}
+  defp lay_of({:wrd, _, :none, _}, _st), do: {:opt, :opaque}
+  defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
+
+  defp lay_of({:wrd, k, op, _}, _st)
+       when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+       do: k
+
+  defp lay_of({:con, d, _c, _}, _st), do: {:data, d}
+  defp lay_of({:call, f, _}, st), do: sig!(st, f).ret
+  defp lay_of({:bfold, step, _, _, _}, st), do: sig!(st, step).ret
+  defp lay_of({:let, x, l, _g, _v, b}, st), do: lay_of(b, bind(st, x, {:sc, []}, l))
+  defp lay_of({:blen, _}, _st), do: :u64
+  defp lay_of({:bget, _, _}, _st), do: {:opt, :u8}
+  defp lay_of({:beq, _, _}, _st), do: :wbool
+  defp lay_of({:byt, _}, _st), do: :slice
+  defp lay_of({t, _, _}, _st) when t in [:btil, :baft], do: :slice
+  defp lay_of({:bsub, _, _, _}, _st), do: :slice
+
+  defp lay_of({:match, s, arms}, st) do
+    slay = lay_of(s, st)
+
+    Enum.find_value(arms, {:opt, :opaque}, fn {:arm, c, bs, body} ->
+      case lay_of(body, bind_arm(st, slay, c, bs)) do
+        {:opt, :opaque} -> nil
+        l -> l
+      end
+    end)
+  end
+
+  defp lay_of(_tm, _st), do: throw(:scope)
+
+  defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, {:sc, []}, opt_payload(olay))
+
+  defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do
+    {fields, _, _} = AsmProto.struct_of(name, st.ctx)
+
+    Enum.reduce(Enum.zip(bs, fields), st, fn {b, {_f, flay, _}}, st ->
+      bind(st, b, {:sc, []}, flay)
+    end)
+  end
+
+  defp bind_arm(st, _lay, _c, _bs), do: st
+
+  defp shape(lay, st), do: AsmProto.shape(lay, st.ctx)
+  defp words(lay, st), do: elem(shape(lay, st), 0)
+  defp class(lay, st), do: elem(shape(lay, st), 2)
+
+  defp sig!(st, f) do
+    case Map.fetch(st.ctx.sigs, f) do
+      {:ok, sig} -> sig
+      :error -> throw(:scope)
+    end
+  end
+
+  defp check_val({:sc, vs}, lay, st) do
+    if class(lay, st) == :mem, do: raise("asm sel: scalar value of a composite")
+    if length(vs) != words(lay, st), do: raise("asm sel: value width")
+  end
+
+  defp check_val({:mem, _, _, w}, lay, st) do
+    if class(lay, st) != :mem, do: raise("asm sel: composite value of a scalar")
+    if w != words(lay, st), do: raise("asm sel: value width")
+  end
+
+  defp out_area(body, ctx) do
+    body
+    |> callees([])
+    |> Enum.map(fn f ->
+      case Map.fetch(ctx.sigs, f) do
+        {:ok, sig} -> sig.stack
+        :error -> throw(:scope)
+      end
+    end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp callees({:call, f, args}, acc), do: callees(args, [f | acc])
+  defp callees({:bfold, step, caps, z, s}, acc), do: callees([caps, z, s], [step | acc])
+  defp callees(t, acc) when is_tuple(t), do: callees(Tuple.to_list(t), acc)
+  defp callees(l, acc) when is_list(l), do: Enum.reduce(l, acc, &callees/2)
+  defp callees(_, acc), do: acc
+
+  # -- small emitters -----------------------------------------------------
+
+  defp fx(st, defs, uses, in_regs, out_regs, clobber, lines) do
+    if length(defs) != length(out_regs) or length(uses) != length(in_regs) do
+      raise "asm sel: fixed sequence arity"
+    end
+
+    unless Enum.all?(in_regs, &(&1 in clobber)),
+      do: raise("asm sel: fixed input is not clobbered")
+
+    push(st, {:fx, defs, uses, in_regs, out_regs, clobber, lines})
+  end
+
+  defp imm(n, st) do
+    {v, st} = fresh(st)
+    {v, push(st, {:op, [v], [], 0, fn [rd], [], [] -> AsmAlloc.load32(rd, n &&& 0xFFFFFFFF) end})}
+  end
+
+  defp zeros(w, st) do
+    Enum.reduce(1..w, {[], st}, fn _, {vs, st} ->
+      {v, st} = imm(0, st)
+      {vs ++ [v], st}
+    end)
+  end
+
+  defp copy_to(dsts, srcs, st) do
+    if length(dsts) != length(srcs),
+      do: raise("asm sel: copy width #{length(dsts)} != #{length(srcs)}")
+
+    Enum.reduce(Enum.zip(dsts, srcs), st, fn {d, s}, st ->
+      push(
+        st,
+        {:op, [d], [s], 0,
+         fn [rd], [rs], [] ->
+           if rd == rs, do: [], else: [AsmAlloc.mov_rr(rd, rs)]
+         end}
+      )
+    end)
+  end
+
+  defp copy_fresh(vs, st) do
+    {ds, st} = fresh_n(length(vs), st)
+    {ds, copy_to(ds, vs, st)}
+  end
+
+  defp one(tm, st) do
+    {vs, st} = go_sc(tm, st)
+    if length(vs) != 1, do: raise("asm sel: expected one word")
+    {vs, st}
+  end
+
+  defp one_list(vs, what) do
+    if length(vs) != 1, do: raise("asm sel: #{what}")
+    vs
+  end
+
+  defp two(vs, what) do
+    case vs do
+      [_, _] -> vs
+      _ -> raise "asm sel: #{what} is #{length(vs)} words"
+    end
+  end
+
+  defp pool_reg(st, symbol) do
+    {v, st} = fresh(st)
+    {[lw, lj], st} = elabs(st, 2)
+    {v, push(st, {:op, [v], [], 0, fn [rd], [], [] -> pool_lines(rd, symbol, lw, lj) end})}
+  end
+
+  defp pool_lines(reg, symbol, lw, lj) do
+    [
+      "  ldr r#{reg}, #{lw}",
+      "  b #{lj}",
+      "  .align 2",
+      "#{lw}:",
+      "  .word #{symbol}",
+      "#{lj}:"
+    ]
+  end
+
+  defp fresh(st), do: {st.v, %{st | v: st.v + 1}}
+
+  defp fresh_n(0, st), do: {[], st}
+
+  defp fresh_n(n, st) when n > 0 do
+    Enum.reduce(1..n, {[], st}, fn _, {vs, st} ->
+      {v, st} = fresh(st)
+      {vs ++ [v], st}
+    end)
+  end
+
+  defp lab(st), do: {"#{st.prefix}#{st.nlab}", %{st | nlab: st.nlab + 1}}
+
+  defp elabs(st, k) do
+    labels = Enum.map(0..(k - 1), &"#{st.prefix}e#{st.elab + &1}")
+    {labels, %{st | elab: st.elab + k}}
+  end
+
+  defp push(st, op), do: %{st | ops: [op | st.ops]}
+  defp need(st, helper), do: %{st | used: MapSet.put(st.used, helper)}
+  defp bind(st, x, val, lay), do: %{st | env: Map.put(st.env, x, {val, lay})}
+
+  defp lookup!(st, x) do
+    case Map.fetch(st.env, x) do
+      {:ok, v} -> v
+      :error -> throw(:scope)
+    end
+  end
+
+  defp tag_of(tm) when is_tuple(tm), do: elem(tm, 0)
+  defp tag_of(tm), do: tm
+end

@@ -664,6 +664,210 @@ defmodule Muro.EmitAsmTest do
     assert_cases(dir, "comp", funs, reps, cases)
   end
 
+  # Sixteen live U32s do not fit in r0–r6, r12, and r8–r11. The sum is a
+  # leaf, so the epilogue is `bx lr`. The fold is a loop. `nest` is a
+  # separate Nat book: it recurses on `suc`. The same calls under the
+  # slot lowering print the same result.
+  test "a leaf under register pressure spills, and the slot image agrees" do
+    dir = tmp_dir()
+    names = Enum.map(?a..?p, &<<&1>>)
+
+    params = Enum.map_join(names, " → ", &"Π (+ #{&1} : U32)")
+    binders = Enum.map_join(names, " → ", &"λ (+ #{&1} : U32)")
+
+    body =
+      Enum.reduce(Enum.reverse(names), fn n, acc -> "addi #{n} (#{acc})" end)
+
+    File.write!(Path.join(dir, "press.muro"), """
+    def press : run #{params} → U32 :=
+      #{binders} → #{body}
+
+    def sum : run Π (+ s : Slice) → U32 :=
+      λ (+ s : Slice) →
+        sliceFold U32 (toU32 0) (λ (b : U8) → λ (_rest : Slice) → λ (a : U32) → addi a (asU32 b)) s
+    """)
+
+    alloc = lower!(dir, "press", :alloc)
+    press = function_text(alloc, "press")
+    assert press =~ "bx lr"
+    refute press =~ "\n  bl "
+    assert press =~ ~r/str r[0-7], \[sp/
+
+    sum = function_text(alloc, "sum")
+    assert sum =~ ~r/bl \.Lp/
+
+    File.write!(Path.join(dir, "nest.muro"), """
+    def nest : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => suc (nest k)
+    """)
+
+    nest_src = lower!(dir, "nest", :alloc)
+    nest = function_text(nest_src, "nest")
+    assert nest =~ "push {lr"
+    assert nest =~ "bl nest"
+
+    nest_main = """
+      push {r4, lr}
+      movs r0, #5
+      bl muro_from_u64
+      bl nest
+      bl muro_to_u64
+      bl print_one
+      pop {r4, pc}
+    """
+
+    assert nat_agree!(dir, "nest", nest_main) == "5\n"
+
+    u32 = &{:word, :u32, &1}
+    vals = Enum.with_index(names, 1) |> Enum.map(fn {_, i} -> u32.(i) end)
+
+    cases = [
+      {"press", vals},
+      {"sum", [{:bytes, ""}]},
+      {"sum", [{:bytes, "abc"}]},
+      {"sum", [{:bytes, "\x00\xff"}]}
+    ]
+
+    {funs, reps} = image!(Path.join(dir, "press.muro"))
+    got = assert_cases(dir, "press", funs, reps, cases)
+    lower!(dir, "press", :slots)
+    assert proto_out(dir, "press", funs, reps, cases) == got
+  end
+
+  test "a Nat used after a call is kept in a callee-saved register" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "live.muro"), """
+    def live : run Π (n : Nat) → Π (+ m : Nat) → Nat :=
+      λ (n : Nat) → λ (+ m : Nat) → plus m (suc (plus n m))
+    """)
+
+    source = lower!(dir, "live", :alloc)
+    assert function_text(source, "live") =~ "push {r4"
+
+    main = """
+      push {r4, lr}
+      movs r0, #2
+      bl muro_from_u64
+      movs r4, r0
+      movs r0, #3
+      bl muro_from_u64
+      movs r1, r0
+      movs r0, r4
+      bl live
+      bl muro_to_u64
+      bl print_one
+      pop {r4, pc}
+    """
+
+    assert nat_agree!(dir, "live", main) == "9\n"
+  end
+
+  test "the slot image and the allocated image agree on the asm fixtures" do
+    dir = tmp_dir()
+    File.cp!("examples/half_ok.muro", Path.join(dir, "half_ok.muro"))
+
+    half = """
+      push {r4, r5, r6, lr}
+      movs r0, #4
+      bl muro_from_u64
+      bl half
+      bl muro_to_u64
+      movs r4, r0
+      movs r0, #2
+      bl muro_from_u64
+      movs r5, r0
+      movs r0, #3
+      bl muro_from_u64
+      movs r1, r0
+      movs r0, r5
+      bl plus
+      bl muro_to_u64
+      movs r1, r0
+      movs r0, r4
+      bl print_pair
+      pop {r4, r5, r6, pc}
+    """
+
+    assert nat_agree!(dir, "half_ok", half) == "2 5\n"
+
+    File.cp!("examples/internal_ok.muro", Path.join(dir, "internal_ok.muro"))
+
+    inc = """
+      push {r4, lr}
+      movs r0, #4
+      bl muro_from_u64
+      bl inc
+      bl muro_to_u64
+      bl print_one
+      pop {r4, pc}
+    """
+
+    assert nat_agree!(dir, "internal_ok", inc) == "5\n"
+
+    File.cp!("examples/fnv_slice.muro", Path.join(dir, "fnv_slice.muro"))
+    {funs, reps} = image!(Path.join(dir, "fnv_slice.muro"))
+    u32 = &{:word, :u32, &1}
+    u8 = &{:word, :u8, &1}
+
+    fnv = [
+      {"hashEmpty", []},
+      {"hashA", []},
+      {"offset", []},
+      {"hash", [{:bytes, ""}]},
+      {"hash", [{:bytes, "a"}]},
+      {"hash", [{:bytes, "hello"}]},
+      {"mix", [u32.(2_166_136_261), u8.(97)]}
+    ]
+
+    assert agree_proto!(dir, "fnv_slice", funs, reps, fnv)
+
+    File.write!(
+      Path.join(dir, "words.muro"),
+      File.read!("test/fixtures/asm_words.muro") <>
+        """
+        def scanSum : run Π (+ s : Slice) → U64 :=
+          λ (+ s : Slice) →
+            match (scan s) motive (λ _ → U64)
+              | acc n marks view => addi (muli n (toU64 65536)) (addi (muli marks (toU64 256)) (sliceLen view))
+        """
+    )
+
+    {funs, reps} = image!(Path.join(dir, "words.muro"))
+    u64 = &{:word, :u64, &1}
+    text = "Host: a:b\nX: y\n\nbody"
+
+    words = [
+      {"mix",
+       [
+         u8.(200),
+         u64.(0xDEADBEEF_12345678),
+         u8.(100),
+         u64.(0x0123_4567_89AB_CDEF),
+         {:bytes, "abcdef"},
+         u8.(255)
+       ]},
+      {"bsum", [{:bytes, text}]},
+      {"bsum", [{:bytes, ""}]},
+      {"bcount", [{:bytes, text}, u8.(10)]},
+      {"scanSum", [{:bytes, text}]},
+      {"scanSum", [{:bytes, ""}]},
+      {"getAt", [{:bytes, "xyz"}, u64.(2)]},
+      {"getAt", [{:bytes, "xyz"}, u64.(3)]},
+      {"lit", [{:bytes, "GET "}]},
+      {"lit", [{:bytes, "PUT"}]},
+      {"ops8", [u8.(200), u8.(3)]},
+      {"ops32", [u32.(0x8000_0000), u32.(7)]},
+      {"views", [{:bytes, "ab:cd"}, u64.(1), u64.(2)]},
+      {"sh64", [u64.(0x8000_0001_F00D_0003)]}
+    ]
+
+    assert agree_proto!(dir, "words", funs, reps, words)
+  end
+
   defp shift_book(counts) do
     Enum.map_join(counts, "\n", fn n ->
       """
@@ -806,45 +1010,8 @@ defmodule Muro.EmitAsmTest do
   # second, independent reading of AAPCS. The result is printed as hex
   # words and compared with Muro.IR.Eval on the same image.
   defp assert_cases(dir, stem, funs, reps, cases) do
-    sigs =
-      Map.new(funs, &{&1.name, {Enum.map(&1.params, fn p -> Muro.IR.param_lay(p) end), &1.ret}})
-
-    {chunks, {_i, data}} =
-      Enum.map_reduce(cases, {0, []}, fn {f, args}, {i, data} ->
-        {lays, ret} = Map.fetch!(sigs, f)
-        {code, data} = case_asm(f, args, lays, ret, reps, i, data)
-        {code, {i + 1, data}}
-      end)
-
-    expected =
-      Enum.map_join(cases, "", fn {f, args} ->
-        {lays, ret} = Map.fetch!(sigs, f)
-
-        vals =
-          Enum.map(args, fn
-            {:ram, b} -> {:bytes, b}
-            v -> v
-          end)
-
-        v = ok!(Muro.IR.Eval.call(funs, f, vals))
-        _ = lays
-        Enum.map_join(encode(v, ret, reps), "", &hex32/1) <> "\n"
-      end)
-
-    # The calls run in groups so one main stays a short image.
-    out =
-      chunks
-      |> Enum.chunk_every(400)
-      |> Enum.map_join("", fn group ->
-        main =
-          "  push {r4, r5, r6, r7, lr}\n" <>
-            sp_adjust("sub", 1020) <>
-            Enum.join(group) <>
-            sp_adjust("add", 1020) <> "  pop {r4, r5, r6, r7, pc}\n"
-
-        run_proto!(dir, stem, main, Enum.join(Enum.reverse(data)))
-      end)
-
+    out = proto_out(dir, stem, funs, reps, cases)
+    expected = ir_text(funs, reps, cases)
     got = String.split(out, "\n")
     want = String.split(expected, "\n")
 
@@ -860,6 +1027,84 @@ defmodule Muro.EmitAsmTest do
 
     assert bad == "", bad
     assert out == expected
+    out
+  end
+
+  defp agree_proto!(dir, stem, funs, reps, cases) do
+    lower!(dir, stem, :alloc)
+    alloc = assert_cases(dir, stem, funs, reps, cases)
+    lower!(dir, stem, :slots)
+    assert proto_out(dir, stem, funs, reps, cases) == alloc
+  end
+
+  defp ir_text(funs, reps, cases) do
+    sigs = sigs(funs)
+
+    Enum.map_join(cases, "", fn {f, args} ->
+      {_lays, ret} = Map.fetch!(sigs, f)
+
+      vals =
+        Enum.map(args, fn
+          {:ram, b} -> {:bytes, b}
+          v -> v
+        end)
+
+      v = ok!(Muro.IR.Eval.call(funs, f, vals))
+      Enum.map_join(encode(v, ret, reps), "", &hex32/1) <> "\n"
+    end)
+  end
+
+  defp proto_out(dir, stem, funs, reps, cases) do
+    sigs = sigs(funs)
+
+    {chunks, {_i, data}} =
+      Enum.map_reduce(cases, {0, []}, fn {f, args}, {i, data} ->
+        {lays, ret} = Map.fetch!(sigs, f)
+        {code, data} = case_asm(f, args, lays, ret, reps, i, data)
+        {code, {i + 1, data}}
+      end)
+
+    # The calls run in groups so one main stays a short image.
+    chunks
+    |> Enum.chunk_every(400)
+    |> Enum.map_join("", fn group ->
+      main =
+        "  push {r4, r5, r6, r7, lr}\n" <>
+          sp_adjust("sub", 1020) <>
+          Enum.join(group) <>
+          sp_adjust("add", 1020) <> "  pop {r4, r5, r6, r7, pc}\n"
+
+      run_proto!(dir, stem, main, Enum.join(Enum.reverse(data)))
+    end)
+  end
+
+  defp sigs(funs) do
+    Map.new(funs, &{&1.name, {Enum.map(&1.params, fn p -> Muro.IR.param_lay(p) end), &1.ret}})
+  end
+
+  defp lower!(dir, stem, mode) do
+    path = Path.join(dir, "#{stem}.muro")
+    {:ok, book} = Muro.Load.file(path, [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, source} = Muro.Emit.Asm.render(book, stem, lowering: mode)
+    File.write!(Path.join(dir, "#{stem}.s"), source)
+    source
+  end
+
+  defp nat_agree!(dir, stem, main) do
+    lower!(dir, stem, :slots)
+    slots = run_asm!(dir, stem, main)
+    lower!(dir, stem, :alloc)
+    alloc = run_asm!(dir, stem, main)
+    assert slots == alloc
+    alloc
+  end
+
+  defp function_text(source, name) do
+    case Regex.run(~r/(?:^|\n)#{name}:\n(.*?)(?:\n\.size |\n(?:\.global |\.text)|\z)/s, source) do
+      [_, body] -> body
+      _ -> flunk("no function #{name}")
+    end
   end
 
   # 1020 + 20 is a multiple of 8. The result region starts at 512.
