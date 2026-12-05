@@ -11,8 +11,6 @@
 .type offset, %function
 .thumb_func
 offset:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #4
   movs r0, #129
   lsls r0, r0, #8
   adds r0, #28
@@ -20,8 +18,7 @@ offset:
   adds r0, #157
   lsls r0, r0, #8
   adds r0, #197
-  add sp, #4
-  pop {r4, r5, r6, r7, pc}
+  bx lr
 .size offset, .-offset
 
 .text
@@ -30,16 +27,13 @@ offset:
 .type prime, %function
 .thumb_func
 prime:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #4
   movs r0, #1
   lsls r0, r0, #8
   lsls r0, r0, #8
   adds r0, #1
   lsls r0, r0, #8
   adds r0, #147
-  add sp, #4
-  pop {r4, r5, r6, r7, pc}
+  bx lr
 .size prime, .-prime
 
 .text
@@ -48,21 +42,17 @@ prime:
 .type mix, %function
 .thumb_func
 mix:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #12
-  str r0, [sp, #0]
-  str r1, [sp, #4]
-  ldr r0, [sp, #4]
-  movs r2, r0
-  ldr r0, [sp, #0]
+  push {r4, lr}
+  sub sp, #32
+  movs r2, r1
   eors r0, r2
-  str r0, [sp, #8]
+  movs r4, r0
   bl prime
   movs r2, r0
-  ldr r0, [sp, #8]
+  movs r0, r4
   muls r0, r2, r0
-  add sp, #12
-  pop {r4, r5, r6, r7, pc}
+  add sp, #32
+  pop {r4, pc}
 .size mix, .-mix
 
 .text
@@ -71,40 +61,35 @@ mix:
 .type hash, %function
 .thumb_func
 hash:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #28
-  str r0, [sp, #0]
-  str r1, [sp, #4]
+  push {r4, r5, r6, lr}
+  sub sp, #32
+  movs r4, r0
+  movs r5, r1
   bl offset
-  str r0, [sp, #8]
-  ldr r0, [sp, #0]
-  ldr r1, [sp, #4]
-  str r0, [sp, #12]
-  str r1, [sp, #16]
-.L0:
-  ldr r1, [sp, #16]
-  cmp r1, #0
-  bne .L1
-  bl .L2
-.L1:
-  ldr r0, [sp, #12]
+  movs r6, r0
+.Lp3_0:
+  cmp r5, #0
+  bne .Lp3_M0
+  bl .Lp3_1
+.Lp3_M0:
+  movs r0, r4
+  movs r1, r5
   ldrb r2, [r0]
   adds r0, #1
   subs r1, #1
-  str r0, [sp, #12]
-  str r1, [sp, #16]
-  str r2, [sp, #20]
-  ldr r0, [sp, #20]
-  ldr r1, [sp, #12]
-  ldr r2, [sp, #16]
-  ldr r3, [sp, #8]
+  movs r4, r0
+  movs r0, r2
+  movs r5, r1
+  movs r1, r4
+  movs r2, r5
+  movs r3, r6
   bl step0
-  str r0, [sp, #8]
-  bl .L0
-.L2:
-  ldr r0, [sp, #8]
-  add sp, #28
-  pop {r4, r5, r6, r7, pc}
+  movs r6, r0
+  bl .Lp3_0
+.Lp3_1:
+  movs r0, r6
+  add sp, #32
+  pop {r4, r5, r6, pc}
 .size hash, .-hash
 
 .text
@@ -112,17 +97,13 @@ hash:
 .type step0, %function
 .thumb_func
 step0:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #20
-  str r0, [sp, #0]
-  str r1, [sp, #4]
-  str r2, [sp, #8]
-  str r3, [sp, #12]
-  ldr r0, [sp, #12]
-  ldr r1, [sp, #0]
+  push {r7, lr}
+  movs r1, r3
+  movs r7, r1
+  movs r1, r0
+  movs r0, r7
   bl mix
-  add sp, #20
-  pop {r4, r5, r6, r7, pc}
+  pop {r7, pc}
 .size step0, .-step0
 
 .text
@@ -131,22 +112,18 @@ step0:
 .type hashEmpty, %function
 .thumb_func
 hashEmpty:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #12
-  ldr r0, .L3
-  b .L4
+  push {lr}
+  sub sp, #4
+  ldr r0, .Lp5_e0
+  b .Lp5_e1
   .align 2
-.L3:
+.Lp5_e0:
   .word muro_empty_bytes
-.L4:
+.Lp5_e1:
   movs r1, #0
-  str r0, [sp, #0]
-  str r1, [sp, #4]
-  ldr r0, [sp, #0]
-  ldr r1, [sp, #4]
   bl hash
-  add sp, #12
-  pop {r4, r5, r6, r7, pc}
+  add sp, #4
+  pop {pc}
 .size hashEmpty, .-hashEmpty
 
 .text
@@ -155,27 +132,23 @@ hashEmpty:
 .type hashA, %function
 .thumb_func
 hashA:
-  push {r4, r5, r6, r7, lr}
-  sub sp, #12
-  ldr r0, .L6
-  b .L7
+  push {lr}
+  sub sp, #4
+  ldr r0, .Lp6_e0
+  b .Lp6_e1
   .align 2
-.L6:
-  .word .L5
-.L7:
+.Lp6_e0:
+  .word .Lp6_0
+.Lp6_e1:
   movs r1, #1
-  str r0, [sp, #0]
-  str r1, [sp, #4]
-  ldr r0, [sp, #0]
-  ldr r1, [sp, #4]
   bl hash
-  add sp, #12
-  pop {r4, r5, r6, r7, pc}
+  add sp, #4
+  pop {pc}
 .size hashA, .-hashA
 
 .section .rodata
 .align 2
-.L5:
+.Lp6_0:
   .byte 97
 muro_empty_bytes:
   .byte 0

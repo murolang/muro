@@ -1,0 +1,14 @@
+-- real_proj_nx.muro — the same evidence, with the residual an Nx add.
+-- The float is still a parameter. addt is the only F32 operation.
+
+import "real_proj.muro"
+
+def addF : run
+    Π (- r : EvReal) →
+    Π (- n : I64) →
+    Π (+ t : Tensor F32 n) →
+    Tensor F32 n :=
+  λ (- r : EvReal) →
+  λ (- n : I64) →
+  λ (+ t : Tensor F32 n) →
+    addt t t
