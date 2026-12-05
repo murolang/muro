@@ -9,10 +9,10 @@ truncated. A guarded stream is a lazy tail, so taking a finite prefix
 terminates. Erased arguments and type indices are omitted. Affinity
 stays with the checker: GHC linear types mean exactly once, and muro's
 affine grade means at most once. A session, a choreography, a keyed
-family, a temporal formula, a conformance, and a meeting are refused.
-The page is [Haskell](manual/haskell.md).
+family, a temporal formula, a conformance, a meeting, and an F32 or
+machine run are refused. The page is [Haskell](manual/haskell.md).
 
-A value that is not a stream is forced where evaluation forces it. An unknown layout is forced too, at least to weak head normal form, and deeply by the class `Muro__Force` when that instance needs no constraint on a type parameter. A signature carries no `Muro__Force` constraint. A stream stays lazy only when its layout is positively a stream. Pair and option fields stay lazy so a stream can sit in them, and the class walks those fields. A `Type` parameter that follows a value parameter stays in the Haskell type.
+A value that is not a stream is forced where evaluation forces it. An unknown layout is forced too, at least to weak head normal form, and deeply by `muro__deep` when `Muro__Rnf` needs no constraint on a type parameter. `muro__rnf` reduces the value in place. The last recursive field is a tail call, so a long spine does not build stack. A signature carries no `Muro__Rnf` constraint. A stream stays lazy only when its layout is positively a stream, and building a stream does not run its first step. Pair and option fields stay lazy so a stream can sit in them, and the class walks those fields. A stream field is not walked. A `Type` parameter that follows a value parameter stays in the Haskell type. An F32 or machine run is `haskell: machine in <name>`.
 
 ### Package
 

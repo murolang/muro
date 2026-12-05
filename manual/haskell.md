@@ -2,7 +2,7 @@
 title: Haskell
 slug: haskell
 order: 33
-summary: Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. A session is not emitted.
+summary: Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. A session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are not emitted.
 ---
 
 # Haskell
@@ -64,11 +64,11 @@ A lambda is a lambda. A closure captures the values it uses. Application is ordi
 
 ## Strictness and codata
 
-Forcing matches evaluation. Every value that is not a stream is forced where `Muro.IR.Eval` would force it, including when the layout is unknown. An unknown or opaque layout is forced at least to weak head normal form. When the Haskell type can carry an instance without a constraint on a type parameter, that same value is deep-forced by one class, `Muro__Force`. A type parameter is forced to weak head normal form: the class would need `Muro__Force a`, and a constructor such as `nothing` does not determine `a`. A signature carries no `Muro__Force` constraint. A stream stays lazy only when the layout is positively a stream. An unknown layout is forced.
+Forcing matches evaluation. Every value that is not a stream is forced where `Muro.IR.Eval` would force it, including when the layout is unknown. An unknown or opaque layout is forced at least to weak head normal form. When the Haskell type can carry an instance without a constraint on a type parameter, that same value is deep-forced by `muro__deep`. The class is `Muro__Rnf`. `muro__rnf` reduces a value to `()` in place, and `muro__deep` is that reduction followed by the original value. Each equation sequences the non-codata fields and recurses on the last recursive field in tail position, so forcing a long spine does not build stack. A type parameter is forced to weak head normal form: the class would need `Muro__Rnf a`, and a constructor such as `nothing` does not determine `a`. A signature carries no `Muro__Rnf` constraint. A stream stays lazy only when the layout is positively a stream. An unknown layout is forced. A stream field is not walked.
 
 Arguments and `let` bindings are banged, so a recursive accumulator does not build a chain of thunks. The result of a tail call is not wrapped. Data fields are strict under `StrictData`, except a stream field, which is marked lazy (`~`).
 
-A guarded stream is an ordinary lazy value. `Muro__Pair` and `Muro__Opt` mark their fields lazy too, so a stream can sit in them. Evaluation still forces both halves of a pair, and the payload of `Some`, when the value is built. Those forces are bindings outside the constructor, and `Muro__Force` walks the fields. Opening a pair or an option forces a non-stream component again. A string is forced down its spine, because a bang stops at the first cons. The same force is applied to a constructor argument, including a string field whose element type is a parameter. Observing `take n` terminates. A stream parameter is still banged, which forces one constructor, not the tail.
+A guarded stream is an ordinary lazy value. Building it forces the seed and the captures and does not run the first step. The step runs when the head or the tail is demanded. `Muro__Pair` and `Muro__Opt` mark their fields lazy too, so a stream can sit in them. Evaluation still forces both halves of a pair, and the payload of `Some`, when the value is built. Those forces are bindings outside the constructor, and `Muro__Rnf` walks the fields. Opening a pair or an option forces a non-stream component again. A string is forced down its spine, because a bang stops at the first cons. The same force is applied to a constructor argument, including a string field whose element type is a parameter. Observing `take n` terminates. A stream parameter is still banged, which forces one constructor, not the tail.
 
 Builtin `Empty` is `data Muro__Empty = Muro__Empty`. `matchEmpty` is the diverging binding `muro__abort`. GHC reports that black hole as `<<loop>>`.
 
@@ -92,4 +92,4 @@ A meeting that marks a party `may fail` is refused first, with `c:mayfail` and `
 
 A book that declares a session, a choreography, a keyed family, a temporal formula, a conformance, or a meeting is refused as a whole. The message names the file, the line, the column, the kind, and the name: `examples/ping.muro:5:1: haskell: session ping is not emitted`.
 
-A host or IO effect is `haskell: host in <run>`. A use of an erased binding is `haskell: erased in <run>`. A term this image cannot lower is `haskell: unsupported in <run>`, or `haskell: opaque in <run>` when a type variable was not recovered. The message is located when the declaration has a position. The file is not written.
+An F32 or machine run (`F32`, `Tensor`, `addt`, `packI`) is `haskell: machine in <name>`. A host or IO effect is `haskell: host in <run>`. A use of an erased binding is `haskell: erased in <run>`. A term this image cannot lower is `haskell: unsupported in <run>`, or `haskell: opaque in <run>` when a type variable was not recovered. The message is located when the declaration has a position. A book with no `run` and no `data` is `<file> has no run to emit`. The file is not written.

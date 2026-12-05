@@ -307,8 +307,8 @@ defmodule Muro do
   `base`. `data` types are strict algebraic types, runs are strict
   functions, `Nat` is `Numeric.Natural.Natural`, and a guarded stream
   is a lazy tail. A session, a choreography, a keyed family, a temporal
-  formula, a conformance, and a meeting are refused. Affinity stays
-  with the muro checker.
+  formula, a conformance, a meeting, and an F32 or machine run are
+  refused. Affinity stays with the muro checker.
   """
   def emit_haskell(path, opts \\ []) do
     stem = Path.basename(path, ".muro")

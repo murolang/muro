@@ -109,7 +109,8 @@ defmodule Mix.Tasks.Muro.Emit do
   path: one `Safe` module, `data` as strict algebraic types, runs as
   strict functions, `Nat` as `Numeric.Natural.Natural`, and a guarded
   stream as a lazy tail. A session, a choreography, a keyed family, a
-  temporal formula, a conformance, and a meeting are refused. Affinity
+  temporal formula, a conformance, a meeting, and an F32 or machine run
+  are refused. Affinity
   stays with the muro checker. The proof stops at the image.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that

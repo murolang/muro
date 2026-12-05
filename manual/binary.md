@@ -109,7 +109,7 @@ The executable never compiles a host application and never starts one. That hold
 
 `muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl`. A step returns `Except`. A stream is refused. The page is [Lean](lean.md).
 
-`muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session, a choreography, a keyed family, a temporal formula, a conformance, and a meeting are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
+`muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
 
 ## muro.toml
 
