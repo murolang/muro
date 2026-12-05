@@ -1,0 +1,199 @@
+-- gpu.muro: finite vectors, the GPU combinators, and the device session.
+-- The combinators are ordinary structural recursion. The evaluator is
+-- the reference. The WGSL backend recognises a call of one of them.
+-- Lengths are erased wherever a constructor does not need them at run
+-- time, so one index can be named in several erased arguments.
+-- ggather and gscan copy a U32. An abstract element is not copyable,
+-- so those two are stated at U32. gmap, gzip, ggen, and greduce use
+-- each element once and stay polymorphic.
+-- gscatter is absent. An injective index map does not write every slot.
+
+data Fin : Nat → Type where
+  fzero : Π (n : Nat) → Fin (suc n)
+  fsuc  : Π (n : Nat) → Fin n → Fin (suc n)
+
+data Vec (A : Type) : Nat → Type where
+  vnil  : Vec A 0
+  vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+data Monoid (A : Type) : Type where
+  monoid :
+    Π (+op : A → A → A) →
+    Π (e : A) →
+    Π (-assoc : Π (x : A) → Π (y : A) → Π (z : A) → {op (op x y) z ≡ op x (op y z) : A}) →
+    Π (-idl : Π (x : A) → {op e x ≡ x : A}) →
+    Π (-idr : Π (x : A) → {op x e ≡ x : A}) →
+    Monoid A
+
+def pred : run Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m => m
+
+def vhead : run Π (-A : Type) → Π (-m : Nat) → Π (ys : Vec A (suc m)) → A :=
+  λ (-A : Type) → λ (-m : Nat) → λ (ys : Vec A (suc m)) →
+    match ys motive (λ (k : Nat) → λ (_ : Vec A k) → A)
+      | vnil => 0
+      | vcons _ a _ => a
+
+def vtail : run Π (-A : Type) → Π (-m : Nat) → Π (ys : Vec A (suc m)) → Vec A m :=
+  λ (-A : Type) → λ (-m : Nat) → λ (ys : Vec A (suc m)) →
+    match ys motive (λ (k : Nat) → λ (_ : Vec A k) → Vec A (pred k))
+      | vnil => 0
+      | vcons _ _ as => as
+
+-- One use of an affine vector, opened into its head and its tail.
+def vsplit : run Π (-B : Type) → Π (-m : Nat) → Π (ys : Vec B (suc m)) → (B × Vec B m) :=
+  λ (-B : Type) → λ (-m : Nat) → λ (ys : Vec B (suc m)) →
+    match ys motive (λ (k : Nat) → λ (_ : Vec B k) → (B × Vec B (pred k)))
+      | vnil => 0
+      | vcons _ y ys2 => (y, ys2)
+
+def vlookup : run Π (-A : Type) → Π (-n : Nat) → Π (i : Fin n) → Π (xs : Vec A n) → A :=
+  λ (-A : Type) → λ (-n : Nat) → λ (i : Fin n) → λ (xs : Vec A n) →
+    (match i motive (λ (k : Nat) → λ (_ : Fin k) → Vec A k → A)
+      | fzero m => λ (ys : Vec A (suc m)) → vhead A m ys
+      | fsuc m j => λ (ys : Vec A (suc m)) → vlookup A m j (vtail A m ys)) xs
+
+-- The global id of a lane. The WGSL backend reads fin32 i as the dispatch id.
+def fin32 : run Π (-n : Nat) → Π (i : Fin n) → U32 :=
+  λ (-n : Nat) → λ (i : Fin n) →
+    match i motive (λ (k : Nat) → λ (_ : Fin k) → U32)
+      | fzero _ => toU32 0
+      | fsuc m j => addi (toU32 1) (fin32 m j)
+
+def gmap : run Π (-A : Type) → Π (-B : Type) → Π (-n : Nat) → Π (+f : A → B) → Π (xs : Vec A n) → Vec B n :=
+  λ (-A : Type) → λ (-B : Type) → λ (-n : Nat) → λ (+f : A → B) → λ (xs : Vec A n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec A k) → Vec B k)
+      | vnil => vnil
+      | vcons m x xs1 => vcons m (f x) (gmap A B m f xs1)
+
+def gzip : run Π (-A : Type) → Π (-B : Type) → Π (-C : Type) → Π (-n : Nat) → Π (xs : Vec A n) → Π (+f : A → B → C) → Π (ys : Vec B n) → Vec C n :=
+  λ (-A : Type) → λ (-B : Type) → λ (-C : Type) → λ (-n : Nat) → λ (xs : Vec A n) → λ (+f : A → B → C) → λ (ys : Vec B n) →
+    (match xs motive (λ (k : Nat) → λ (_ : Vec A k) → Vec B k → Vec C k)
+      | vnil => λ (_ : Vec B 0) → vnil
+      | vcons m x xs1 => λ (ys1 : Vec B (suc m)) →
+          let (y, ys2) = vsplit B m ys1 in
+          vcons m (f x y) (gzip A B C m xs1 f ys2)) ys
+
+def map-fsuc : run Π (+m : Nat) → Π (-k : Nat) → Π (js : Vec (Fin m) k) → Vec (Fin (suc m)) k :=
+  λ (+m : Nat) → λ (-k : Nat) → λ (js : Vec (Fin m) k) →
+    match js motive (λ (q : Nat) → λ (_ : Vec (Fin m) q) → Vec (Fin (suc m)) q)
+      | vnil => vnil
+      | vcons p j js1 => vcons p (fsuc m j) (map-fsuc m p js1)
+
+def fins : run Π (n : Nat) → Vec (Fin n) n :=
+  λ (n : Nat) →
+    match n motive (λ (k : Nat) → Vec (Fin k) k)
+      | 0 => vnil
+      | suc m => extend-fins m
+
+def extend-fins : run Π (+m : Nat) → Vec (Fin (suc m)) (suc m) :=
+  λ (+m : Nat) → vcons m (fzero m) (map-fsuc m m (fins m))
+
+def ggen : run Π (-A : Type) → Π (n : Nat) → Π (+f : Fin n → A) → Vec A n :=
+  λ (-A : Type) → λ (n : Nat) → λ (+f : Fin n → A) →
+    gmap (Fin n) A n f (fins n)
+
+def ggather : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec U32 m) → Π (+p : Fin n → Fin m) → Vec U32 n :=
+  λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec U32 m) → λ (+p : Fin n → Fin m) →
+    gmap (Fin n) U32 n (λ (i : Fin n) → vlookup U32 m (p i) xs) (fins n)
+
+def fold-monoid : run Π (-A : Type) → Π (-n : Nat) → Π (+op : A → A → A) → Π (e : A) → Π (xs : Vec A n) → A :=
+  λ (-A : Type) → λ (-n : Nat) → λ (+op : A → A → A) → λ (e : A) → λ (xs : Vec A n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec A k) → A)
+      | vnil => e
+      | vcons m x xs1 => op x (fold-monoid A m op e xs1)
+
+def greduce : run Π (-A : Type) → Π (-n : Nat) → Π (m : Monoid A) → Π (xs : Vec A n) → A :=
+  λ (-A : Type) → λ (-n : Nat) → λ (m : Monoid A) → λ (xs : Vec A n) →
+    match m motive (λ _ → A)
+      | monoid op e _ _ _ => fold-monoid A n op e xs
+
+def scan-go : run Π (-n : Nat) → Π (+op : U32 → U32 → U32) → Π (+acc : U32) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+op : U32 → U32 → U32) → λ (+acc : U32) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k)
+      | vnil => vnil
+      | vcons m x xs1 => scan-step m op acc x xs1
+
+-- The sum is bound once. vcons needs a checked expected type, so this
+-- helper is a definition rather than a bare constructor under a λ.
+def scan-emit : run Π (m : Nat) → Π (+op : U32 → U32 → U32) → Π (+s : U32) → Π (xs : Vec U32 m) → Vec U32 (suc m) :=
+  λ (m : Nat) → λ (+op : U32 → U32 → U32) → λ (+s : U32) → λ (xs : Vec U32 m) →
+    vcons m s (scan-go m op s xs)
+
+def scan-step : run Π (m : Nat) → Π (+op : U32 → U32 → U32) → Π (+acc : U32) → Π (+x : U32) → Π (xs : Vec U32 m) → Vec U32 (suc m) :=
+  λ (m : Nat) → λ (+op : U32 → U32 → U32) → λ (+acc : U32) → λ (+x : U32) → λ (xs : Vec U32 m) →
+    scan-emit m op (op acc x) xs
+
+def gscan : run Π (-n : Nat) → Π (m : Monoid U32) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (m : Monoid U32) → λ (xs : Vec U32 n) →
+    match m motive (λ _ → Vec U32 n)
+      | monoid op e _ _ _ => scan-go n op e xs
+
+def add-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {addi (addi x y) z ≡ addi x (addi y z) : U32} :=
+  λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
+
+def add-comm32 : evidence Π (x : U32) → Π (y : U32) → {addi x y ≡ addi y x : U32} :=
+  λ (x : U32) → λ (y : U32) → wlaw
+
+def add-idl32 : evidence Π (x : U32) → {addi (toU32 0) x ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def add-idr32 : evidence Π (x : U32) → {addi x (toU32 0) ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def mul-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {muli (muli x y) z ≡ muli x (muli y z) : U32} :=
+  λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
+
+def mul-idl32 : evidence Π (x : U32) → {muli (toU32 1) x ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def mul-idr32 : evidence Π (x : U32) → {muli x (toU32 1) ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def and-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {andi (andi x y) z ≡ andi x (andi y z) : U32} :=
+  λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
+
+def and-idl32 : evidence Π (x : U32) → {andi (toU32 4294967295) x ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def and-idr32 : evidence Π (x : U32) → {andi x (toU32 4294967295) ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def or-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {ori (ori x y) z ≡ ori x (ori y z) : U32} :=
+  λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
+
+def or-idl32 : evidence Π (x : U32) → {ori (toU32 0) x ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def or-idr32 : evidence Π (x : U32) → {ori x (toU32 0) ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def xor-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {xori (xori x y) z ≡ xori x (xori y z) : U32} :=
+  λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
+
+def xor-idl32 : evidence Π (x : U32) → {xori (toU32 0) x ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def xor-idr32 : evidence Π (x : U32) → {xori x (toU32 0) ≡ x : U32} :=
+  λ (x : U32) → wlaw
+
+def add32 : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → addi x y) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+def mul32 : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → muli x y) (toU32 1) mul-assoc32 mul-idl32 mul-idr32
+
+def and32 : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → andi x y) (toU32 4294967295) and-assoc32 and-idl32 and-idr32
+
+def or32 : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → ori x y) (toU32 0) or-assoc32 or-idl32 or-idr32
+
+def xor32 : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → xori x y) (toU32 0) xor-assoc32 xor-idl32 xor-idr32
+
+-- alloc, copy in, launch, wait, read back, free.
+session device := send Nat (send Nat (send Unit (recv Unit (recv Nat (send Unit end)))))

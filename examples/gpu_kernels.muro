@@ -1,0 +1,28 @@
+-- gpu_kernels.muro: U32 kernels the WGSL backend emits.
+-- saxpy is a zip, shift1 is a map, ident is a gather, sum32 is a
+-- reduce, and prefixes is a scan. iota is a generate. The monoid is add32.
+
+import "std:gpu.muro"
+
+def saxpy : run Π (+a : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → Vec U32 n :=
+  λ (+a : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    gzip U32 U32 U32 n xs (λ (x : U32) → λ (y : U32) → addi (muli a x) y) ys
+
+def shift1 : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → shri x 1) xs
+
+def ident : run Π (+n : Nat) → Π (+xs : Vec U32 n) → Vec U32 n :=
+  λ (+n : Nat) → λ (+xs : Vec U32 n) →
+    ggather n n xs (λ (i : Fin n) → i)
+
+def sum32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n add32 xs
+
+def prefixes : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gscan n add32 xs
+
+def iota : run Π (n : Nat) → Vec U32 n :=
+  λ (n : Nat) → ggen U32 n (λ (i : Fin n) → fin32 n i)
