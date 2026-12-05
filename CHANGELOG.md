@@ -35,6 +35,7 @@ parameter or `addt`. See `manual/reals.md` and `manual/limits.md`.
 - `examples/real_proj.muro`
 - `examples/real_proj_nx.muro`
 - `test/muro_real_proj_test.exs`
+- `test/fixtures/emit-examples.digest`
 - `manual/reals.md`
 - `manual/machine.md`
 - `manual/limits.md`
