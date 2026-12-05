@@ -16,8 +16,12 @@ defmodule Muro.EmitHaskellTest do
     refute half =~ "unsafeInterleaveIO"
     refute half =~ "Debug.Trace"
     refute half =~ "IsEven"
-    assert half =~ "plus !n !m = (n MuroP.+ m)"
-    assert half =~ "half !n ="
+
+    assert half =~
+             "plus !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !m = muro__force muro__p2 in (n MuroP.+ m)))"
+
+    assert half =~ "half !muro__p1 ="
+    assert half =~ "class Muro__Force a where"
     assert render!("examples/half_ok.muro") == half
 
     tree = render!("examples/tree.muro")
@@ -30,7 +34,9 @@ defmodule Muro.EmitHaskellTest do
     assert nats =~ "data Muro__Pair a b = Muro__Pair ~a ~b"
     assert nats =~ "data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)\n"
     refute nats =~ "data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)\n  deriving"
-    assert nats =~ "natsFrom !n ="
+
+    assert nats =~
+             "natsFrom !muro__p1 = (let !n = muro__force muro__p1 in muro__stream murozustep0 n)"
 
     vec = render!("examples/vec.muro")
     assert vec =~ "data Fin\n  = Fin_Fzzero' !MuroNat.Natural"
@@ -61,7 +67,10 @@ defmodule Muro.EmitHaskellTest do
     assert src =~ "data Tree\n  = Tree_Leaf'"
     assert src =~ "data Bush\n  = Bush_Twig'"
     assert src =~ "data MuroP_2\n  = MuroP_2_C'"
-    assert src =~ "plus !n !m_2 = (n MuroP.+ m_2)"
+
+    assert src =~
+             "plus !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !m_2 = muro__force muro__p2 in (n MuroP.+ m_2)))"
+
     refute src =~ "\nmuro__abort ::"
   end
 
@@ -82,6 +91,30 @@ defmodule Muro.EmitHaskellTest do
 
     assert {:error, marked} = render("examples/may-fail-send.muro")
     assert marked == "c:mayfail\nmay fail is checked and not emitted"
+
+    for kind <- [:family, :temporal, :conform, :meet] do
+      decl = %{kind: kind, name: "demo", file: "demo.muro", loc: {2, 1}}
+      assert {:error, msg} = Muro.Emit.Haskell.render([decl], "demo.muro", [])
+      assert msg == "demo.muro:2:1: haskell: #{kind} demo is not emitted"
+    end
+  end
+
+  test "a type parameter after a value parameter stays in the Haskell type" do
+    src = render_parsed!("foo.muro", foo_src())
+    assert src =~ "val :: Foo MuroNat.Natural"
+    assert src =~ "get :: (Foo MuroNat.Natural) -> MuroNat.Natural"
+    refute src =~ "val :: Foo\n"
+  end
+
+  test "abort and opaque components are forced for pairs, options, and lists" do
+    src = render_text!("abort.muro", abort_src())
+    assert src =~ "class Muro__Force a where"
+    assert src =~ "data Muro__Empty = Muro__Empty"
+    assert src =~ "muro__abort"
+    assert src =~ "in Muro__Pair"
+    assert src =~ "in Muro__Some"
+    assert src =~ "List (Muro__Pair MuroP.String MuroNat.Natural)"
+    assert src =~ "let !_ = muro__force"
   end
 
   test "a book with no run and no data is refused" do
@@ -96,8 +129,11 @@ defmodule Muro.EmitHaskellTest do
 
   test "the accumulator loop bangs its arguments" do
     src = render_text!("strict.muro", strict_src())
-    assert src =~ "loop !n !acc ="
-    assert src =~ "sumTo !n ="
+
+    assert src =~
+             "loop !muro__p1 !muro__p2 = (let !n = muro__force muro__p1 in (let !acc = muro__force muro__p2 in"
+
+    assert src =~ "sumTo !muro__p1 ="
     assert src =~ "MuroP.+"
   end
 
@@ -116,7 +152,7 @@ defmodule Muro.EmitHaskellTest do
     help = Muro.CLI.Emit.help()
     assert help =~ "muro emit book.muro --backend haskell"
     assert help =~ "https://muro-lang.dev/docs/emit"
-    assert help =~ "https://muro-lang.dev/docs/haskell" or help =~ "Safe module"
+    assert help =~ "https://muro-lang.dev/docs/haskell"
     assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--backend haskell"
 
     for {flag, needle} <- [
@@ -141,6 +177,19 @@ defmodule Muro.EmitHaskellTest do
   defp render!(path) do
     {:ok, src} = render(path)
     src
+  end
+
+  defp render_parsed!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    assert {:ok, book} = Muro.Parser.parse(text)
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    case Muro.Emit.Haskell.render(book, path, []) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk(msg)
+    end
   end
 
   defp render_text(name, text) do
@@ -223,6 +272,42 @@ defmodule Muro.EmitHaskellTest do
               (match m motive (λ _ → Nat)
                 | 0 => 0
                 | suc p => minus p q)
+    """
+  end
+
+  defp foo_src do
+    """
+    data Foo (n : Nat) (A : Type) : Type where
+      mk : A → Foo n A
+
+    def val : run Foo 0 Nat := mk (suc (suc 0))
+
+    def get : run Π (a : Foo 0 Nat) → Nat :=
+      λ (a : Foo 0 Nat) → match a motive (λ _ → Nat) | mk x => x
+    """
+  end
+
+  defp abort_src do
+    """
+    def boom : run Π (v : Empty) → Π (n : Nat) → Nat :=
+      λ (v : Empty) → λ (n : Nat) →
+        let (x, y) = (matchEmpty v motive (λ _ → Nat), n) in y
+
+    def pack : run Π (v : Empty) → Opt String :=
+      λ (v : Empty) → wsome (matchEmpty v motive (λ _ → String))
+
+    data List (A : Type) : Type where
+      nil : List A
+      cons : A → List A → List A
+
+    def build : run Π (v : Empty) → List (String × Nat) :=
+      λ (v : Empty) → cons ("hi", matchEmpty v motive (λ _ → Nat)) nil
+
+    def listBoom : run Π (v : Empty) → Nat :=
+      λ (v : Empty) →
+        match (build v) motive (λ _ → Nat)
+          | nil => 0
+          | cons _ _ => 0
     """
   end
 

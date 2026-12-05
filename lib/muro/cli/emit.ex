@@ -175,7 +175,10 @@ defmodule Muro.CLI.Emit do
       ),
       Muro.CLI.Text.section(
         "LEARN MORE",
-        Muro.CLI.Text.pre(["https://muro-lang.dev/docs/emit"])
+        Muro.CLI.Text.pre([
+          "https://muro-lang.dev/docs/emit",
+          "https://muro-lang.dev/docs/haskell"
+        ])
       )
     ])
   end

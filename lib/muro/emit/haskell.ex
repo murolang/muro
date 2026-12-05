@@ -11,6 +11,18 @@ defmodule Muro.Emit.Haskell do
   # stronger than muro's affine grade (at most once), so this module does
   # not enable that extension.
   #
+  # Forcing matches `Muro.IR.Eval`. Every non-codata value is evaluated
+  # when Eval would evaluate it. A stream stays lazy only when the layout
+  # is positively a stream. An unknown or opaque layout is forced too:
+  # at least to weak head normal form, and deeply when the Haskell type
+  # can take a `Muro__Force` instance without a constraint on a type
+  # parameter. A signature carries no `Muro__Force` constraint: `nothing`
+  # does not determine the parameter, and a bang already enters the
+  # value. `Muro__Force` is the one deep force. Pair and option fields
+  # stay lazy so a stream can sit in them, and the class instance walks
+  # those fields. A string is forced down its spine, because a bang
+  # stops at the first cons.
+  #
   # `NoGeneralizedNewtypeDeriving` is required: GHC2021 enables that
   # extension, and `Safe` rejects it.
 
@@ -142,7 +154,11 @@ defmodule Muro.Emit.Haskell do
   # -- names -----------------------------------------------------------------
 
   defp reserved do
-    MapSet.new(@qualifiers ++ helper_names() ++ MapSet.to_list(@keywords))
+    MapSet.new(
+      @qualifiers ++
+        ["muro__force", "Muro__Force", "Muro__Empty"] ++
+        helper_names() ++ MapSet.to_list(@keywords)
+    )
   end
 
   defp claim_types(data_defs, atoms, used) do
@@ -330,6 +346,7 @@ defmodule Muro.Emit.Haskell do
 
   defp ast_lay(_env, :nat, _), do: :nat
   defp ast_lay(_env, :unit, _), do: :unit
+  defp ast_lay(_env, :empty, _), do: :empty
   defp ast_lay(_env, :string, _), do: :string
   defp ast_lay(_env, :bytes, _), do: :slice
   defp ast_lay(_env, :slice, _), do: :slice
@@ -362,24 +379,16 @@ defmodule Muro.Emit.Haskell do
 
   defp ast_lay(env, {:def, n}, tp), do: ast_lay(env, {:var, n}, tp)
 
+  # The full application spine, including value indices. `hs_ty/2` keeps
+  # the `Type` parameters. Compacting here and indexing with the full
+  # telescope drops a `Type` parameter that sits after a value parameter:
+  # `Foo (n : Nat) (A : Type)` would be printed `Foo` instead of `Foo a`.
   defp ast_lay(env, {:app, _, _} = t, tp) do
     {head, args} = spine(t, [])
 
     case ast_lay(env, head, tp) do
-      {:data, name, []} ->
-        d = Map.get(env.data, name)
-        keep = if d, do: type_positions(d), else: []
-
-        {:data, name,
-         Enum.map(keep, fn i ->
-           case Enum.at(args, i) do
-             nil -> :opaque
-             a -> ast_lay(env, a, tp)
-           end
-         end)}
-
-      _ ->
-        :opaque
+      {:data, name, []} -> {:data, name, Enum.map(args, &ast_lay(env, &1, tp))}
+      _ -> :opaque
     end
   end
 
@@ -391,6 +400,7 @@ defmodule Muro.Emit.Haskell do
   defp lay_problem(t) when is_list(t), do: Enum.find_value(t, &lay_problem/1)
   defp lay_problem(:opaque), do: "opaque"
   defp lay_problem(:erased), do: "erased"
+  defp lay_problem(:empty), do: nil
   defp lay_problem({:fn, a, b}), do: lay_problem(a) || lay_problem(b)
   defp lay_problem({:pair, a, b}), do: lay_problem(a) || lay_problem(b)
   defp lay_problem({:stream, a}), do: lay_problem(a)
@@ -523,13 +533,81 @@ defmodule Muro.Emit.Haskell do
         "\n  deriving (MuroP.Eq, MuroP.Show)"
       end
 
-    "data #{tname}#{ptxt}#{ctors}#{deriving}\n"
+    "data #{tname}#{ptxt}#{ctors}#{deriving}\n" <> force_instance(env, name, ctor_names, ptxt)
   end
 
   defp field_ty(env, lay) do
     bang = if stream_lay?(lay), do: "~", else: "!"
     bang <> paren_ty(env, lay)
   end
+
+  # One `Muro__Force` instance per declared type. A stream field is not
+  # forced. A type parameter is constrained only when a forced field
+  # mentions it outside a stream or a function.
+  defp force_instance(env, name, ctor_names, ptxt) do
+    tname = Map.fetch!(env.type_hs, name)
+    pmap = env.cur_tparams
+
+    lays =
+      Enum.flat_map(ctor_names, fn cname ->
+        Map.get(env.fields, {name, cname}, [])
+      end)
+
+    needed =
+      lays
+      |> Enum.reject(&codata_lay?/1)
+      |> Enum.reduce(MapSet.new(), &force_vars/2)
+      |> Enum.filter(&Map.has_key?(pmap, &1))
+      |> Enum.map(&Map.fetch!(pmap, &1))
+
+    ctx = constraint_text(needed)
+    head_ty = if ptxt == "", do: tname, else: "(" <> tname <> ptxt <> ")"
+    head = "instance #{ctx}Muro__Force #{head_ty} where\n"
+
+    body =
+      cond do
+        ctor_names == [] ->
+          # A bang on a type with no constructors is an inaccessible
+          # pattern. `seq` still enters the value.
+          "  muro__force v = MuroP.seq v v"
+
+        Enum.any?(lays, &(not codata_lay?(&1))) ->
+          Enum.map_join(ctor_names, "\n", fn cname ->
+            force_equation(env, name, cname)
+          end)
+
+        true ->
+          "  muro__force !v = v"
+      end
+
+    head <> body <> "\n"
+  end
+
+  defp force_equation(env, name, cname) do
+    c = Map.fetch!(env.ctors, {name, cname})
+    lays = Map.get(env.fields, {name, cname}, [])
+
+    if lays == [] do
+      "  muro__force #{c} = #{c}"
+    else
+      vars = Enum.map(0..(length(lays) - 1), &"x#{&1}")
+
+      outs =
+        lays
+        |> Enum.zip(vars)
+        |> Enum.map_join(" ", fn {lay, var} ->
+          if codata_lay?(lay), do: var, else: "(muro__force #{var})"
+        end)
+
+      "  muro__force (#{c} #{Enum.join(vars, " ")}) = #{c} #{outs}"
+    end
+  end
+
+  defp constraint_text([]), do: ""
+  defp constraint_text([one]), do: "Muro__Force #{one} => "
+
+  defp constraint_text(many),
+    do: "(" <> Enum.map_join(many, ", ", &"Muro__Force #{&1}") <> ") => "
 
   # -- types -----------------------------------------------------------------
 
@@ -542,6 +620,7 @@ defmodule Muro.Emit.Haskell do
   defp hs_ty(_env, :wbool), do: "MuroP.Bool"
   defp hs_ty(_env, :string), do: "MuroP.String"
   defp hs_ty(_env, :slice), do: "Muro__Bytes"
+  defp hs_ty(_env, :empty), do: "Muro__Empty"
   defp hs_ty(env, {:opt, p}), do: "Muro__Opt " <> paren_ty(env, p)
   defp hs_ty(env, {:pair, a, b}), do: "Muro__Pair " <> paren_ty(env, a) <> " " <> paren_ty(env, b)
   defp hs_ty(env, {:stream, a}), do: "Muro__Stream " <> paren_ty(env, a)
@@ -575,12 +654,82 @@ defmodule Muro.Emit.Haskell do
   defp stream_lay?({:stream, _}), do: true
   defp stream_lay?(_), do: false
 
-  # A lazy pair or option field is forced only when it is not a stream
-  # and not an unknown layout. Forcing an unknown layout could step a stream.
-  defp force_field?({:stream, _}), do: false
-  defp force_field?(:opaque), do: false
-  defp force_field?(:string), do: :string
-  defp force_field?(_), do: true
+  # Positive codata only. Absence of a layout is not a stream.
+  defp codata_lay?({:stream, _}), do: true
+  defp codata_lay?(_), do: false
+
+  # Type parameters that a deep force of `lay` has to constrain.
+  # A stream is not forced. A function is forced to a value, not entered.
+  defp force_vars({:stream, _}, acc), do: acc
+  defp force_vars({:fn, _, _}, acc), do: acc
+  defp force_vars({:tparam, x}, acc), do: MapSet.put(acc, x)
+
+  defp force_vars(t, acc) when is_tuple(t),
+    do: Enum.reduce(Tuple.to_list(t), acc, &force_vars/2)
+
+  defp force_vars(t, acc) when is_list(t), do: Enum.reduce(t, acc, &force_vars/2)
+  defp force_vars(_, acc), do: acc
+
+  defp typeable_lay?(_env, :opaque), do: false
+  defp typeable_lay?(_env, :abort), do: false
+  defp typeable_lay?(_env, :erased), do: false
+  defp typeable_lay?(_env, nil), do: false
+  defp typeable_lay?(_env, {:tparam, _}), do: true
+  defp typeable_lay?(env, {:stream, a}), do: typeable_lay?(env, a)
+  defp typeable_lay?(env, {:fn, a, b}), do: typeable_lay?(env, a) and typeable_lay?(env, b)
+  defp typeable_lay?(env, {:pair, a, b}), do: typeable_lay?(env, a) and typeable_lay?(env, b)
+  defp typeable_lay?(env, {:opt, a}), do: typeable_lay?(env, a)
+  defp typeable_lay?(_env, {:data, _}), do: true
+
+  # Value indices are opaque and are not Haskell parameters. A `Type`
+  # parameter that is itself opaque has no instance to pick.
+  defp typeable_lay?(env, {:data, name, args}) when is_list(args) do
+    keep =
+      case Map.get(env.data, name) do
+        nil -> []
+        d -> type_positions(d)
+      end
+
+    Enum.all?(keep, fn i ->
+      case Enum.at(args, i) do
+        nil -> false
+        lay -> typeable_lay?(env, lay)
+      end
+    end)
+  end
+
+  defp typeable_lay?(_env, t)
+       when t in [:nat, :unit, :u8, :u32, :u64, :i64, :wbool, :string, :slice, :empty],
+       do: true
+
+  defp typeable_lay?(_env, _), do: false
+
+  # `muro__force` when the instance can be chosen with no extra
+  # constraint. A type parameter is a bang: the class would demand
+  # `Muro__Force a`, and `isJust nothing` would then be ambiguous.
+  # A bang still enters `muro__abort` and any other opaque value.
+  defp force_pure(env, lay, name) do
+    if codata_lay?(lay) or not class_lay?(env, lay), do: name, else: "muro__force #{name}"
+  end
+
+  defp class_lay?(env, lay) do
+    typeable_lay?(env, lay) and not constraining_tparam?(lay)
+  end
+
+  # A parameter under a stream is not forced. A parameter under a
+  # function is not a constraint: `Muro__Force (a -> b)` has an empty
+  # context. Anywhere else, `muro__force` would need `Muro__Force a`.
+  defp constraining_tparam?({:tparam, _}), do: true
+  defp constraining_tparam?({:stream, _}), do: false
+  defp constraining_tparam?({:fn, _, _}), do: false
+
+  defp constraining_tparam?(t) when is_tuple(t),
+    do: Enum.any?(Tuple.to_list(t), &constraining_tparam?/1)
+
+  defp constraining_tparam?(t) when is_list(t),
+    do: Enum.any?(t, &constraining_tparam?/1)
+
+  defp constraining_tparam?(_), do: false
 
   # -- runs ------------------------------------------------------------------
 
@@ -604,6 +753,10 @@ defmodule Muro.Emit.Haskell do
   defp fun_src(env, fun) do
     globals = env.globals
     {param_lays, ret, tpnames} = fun_type(env, fun)
+    # Pattern temps are numbered for the whole function, including lambdas.
+    # `map_size` reused a name when an unused parameter did not grow `locals`
+    # before the next one (`!muro__p1 !muro__p1`).
+    reset_pats()
 
     {pats, locals, wraps} =
       Enum.reduce(Enum.with_index(fun.params), {[], %{}, []}, fn {p, i}, {pats, locals, wraps} ->
@@ -621,6 +774,10 @@ defmodule Muro.Emit.Haskell do
     env = %{env | locals: locals, erased: MapSet.new(), fun: fun.name, cur_tparams: tpmap, tmp: 0}
 
     try do
+      # One counter for the whole function. Nested `let !` binders must not
+      # reuse a name that is already in scope (`-Wname-shadowing`).
+      reset_tmps()
+
       body =
         case nat_body(env, fun, locals) do
           {:ok, src} -> src
@@ -629,11 +786,13 @@ defmodule Muro.Emit.Haskell do
 
       body =
         Enum.reduce(Enum.reverse(wraps), body, fn {tmp, hs, lay}, acc ->
-          open_named(lay, hs, tmp, acc)
+          open_named(env, lay, hs, tmp, acc)
         end)
 
       body = close_ret(ret, body)
       lname = Map.fetch!(env.fun_hs, fun_key(fun))
+      # No `Muro__Force` context. The class is applied only where
+      # `class_lay?/2` is true, so the signature stays unambiguous.
       sig = hs_ty(env, arrow_ty(param_lays, ret))
       eq = if pats == [], do: lname, else: lname <> " " <> Enum.join(pats, " ")
       export? = not generated?(fun) and Map.get(fun, :export, true) != false
@@ -726,29 +885,36 @@ defmodule Muro.Emit.Haskell do
     |> then(fn {pairs, used} -> {Map.new(pairs), used} end)
   end
 
+  # A bang forces weak head normal form on entry, including a stream
+  # constructor. A non-codata binding is then `muro__force`d so pair
+  # fields, option payloads, and string spines match Eval. An unused
+  # argument is still forced: Eval evaluates every argument.
   defp bind_param(locals, globals, name, lay, used?, _body) do
     cond do
-      not used? and lay != :string ->
+      codata_lay?(lay) and not used? ->
         {"!_", "_", locals, []}
 
-      not used? and lay == :string ->
-        tmp = fresh_pat(locals)
-        {"!" <> tmp, "_", locals, [{tmp, "_", :string}]}
+      codata_lay?(lay) ->
+        {hs, locals} = claim_local(locals, globals, name, lay)
+        {"!" <> hs, hs, locals, []}
+
+      not used? ->
+        tmp = fresh_pat()
+        locals = Map.put(locals, tmp, %{hs: tmp, lay: lay})
+        {"!" <> tmp, "_", locals, [{tmp, "_", lay}]}
 
       true ->
         {hs, locals} = claim_local(locals, globals, name, lay)
-
-        if lay == :string do
-          tmp = fresh_pat(locals)
-          {"!" <> tmp, hs, locals, [{tmp, hs, :string}]}
-        else
-          {"!" <> hs, hs, locals, []}
-        end
+        tmp = fresh_pat()
+        {"!" <> tmp, hs, locals, [{tmp, hs, lay}]}
     end
   end
 
-  defp fresh_pat(locals) do
-    n = map_size(locals)
+  defp reset_pats, do: Process.put(:muro_hs_pat, 1)
+
+  defp fresh_pat do
+    n = Process.get(:muro_hs_pat, 1)
+    Process.put(:muro_hs_pat, n + 1)
     "muro__p#{n}"
   end
 
@@ -758,17 +924,15 @@ defmodule Muro.Emit.Haskell do
     {hs, Map.put(locals, name, %{hs: hs, lay: lay})}
   end
 
-  defp open_named(:string, "_", tmp, body) do
-    "(let !_ = muro__forceStr #{tmp} in #{body})"
+  defp open_named(env, lay, "_", tmp, body) do
+    "(let !_ = #{force_pure(env, lay, tmp)} in #{body})"
   end
 
-  defp open_named(:string, hs, tmp, body) do
-    "(let !#{hs} = muro__forceStr #{tmp} in #{body})"
+  defp open_named(env, lay, hs, tmp, body) do
+    "(let !#{hs} = #{force_pure(env, lay, tmp)} in #{body})"
   end
 
-  defp open_named(_lay, _hs, _tmp, body), do: body
-
-  defp close_ret(:string, body), do: "(muro__forceStr #{wrap(body)})"
+  defp close_ret(:string, body), do: "(muro__force #{wrap(body)})"
   defp close_ret(_, body), do: body
 
   defp nat_body(env, fun, locals) do
@@ -893,7 +1057,7 @@ defmodule Muro.Emit.Haskell do
 
       {:con, dname, cname, args} ->
         case Map.fetch(env.ctors, {dname, cname}) do
-          {:ok, c} -> app_lays(env, c, args, Map.get(env.fields, {dname, cname}, []))
+          {:ok, c} -> app_lays(env, c, args, field_lays(env, dname, cname, args))
           :error -> refuse("unsupported")
         end
 
@@ -904,7 +1068,10 @@ defmodule Muro.Emit.Haskell do
         lower(%{env | erased: MapSet.put(env.erased, name)}, body, expect)
 
       {:let, name, lay, _g, val, body} ->
-        lay_ok!(lay)
+        # `matchEmpty` is a let whose scrutinee layout is `Empty`. The
+        # closure image records that layout as `:opaque`, and the body
+        # is `:abort`. The value is not an unknown term.
+        if body != :abort, do: lay_ok!(lay), else: :ok
         bind_let(env, name, lay, val, body, expect)
 
       {:letp, a, b, e, body} ->
@@ -923,7 +1090,7 @@ defmodule Muro.Emit.Haskell do
         if String.valid?(bin), do: string_lit(bin), else: refuse("unsupported")
 
       {:scat, a, b} ->
-        "(muro__forceStr (" <>
+        "(muro__force (" <>
           arg(env, a, :string) <> " MuroP.++ " <> arg(env, b, :string) <> "))"
 
       {:slen, a} ->
@@ -1009,17 +1176,31 @@ defmodule Muro.Emit.Haskell do
 
   defp nat_lit(_), do: :error
 
-  defp app(env, head, args), do: app_lays(env, head, args, [])
+  # A call bangs its parameters, so the force can sit in the argument.
+  # A constructor cannot: a lazy field (`~`) does not enter its argument,
+  # and Eval has already forced that argument.
+  defp app(env, head, args), do: place_args(env, head, args, [], :inside)
 
-  defp app_lays(_env, head, [], _lays), do: head
+  defp app_lays(env, head, args, lays), do: place_args(env, head, args, lays, :outside)
 
-  defp app_lays(env, head, args, lays) do
-    bits =
-      args
-      |> Enum.with_index()
-      |> Enum.map_join(" ", fn {tm, i} -> arg(env, tm, Enum.at(lays, i)) end)
+  defp place_args(_env, head, [], _lays, _place), do: head
 
-    head <> " " <> bits
+  defp place_args(env, head, args, lays, place) do
+    parts =
+      Enum.map(Enum.with_index(args), fn {tm, i} ->
+        lay = Enum.at(lays, i)
+        known = lay || lay_of(env, tm)
+        {known, lower(env, tm, lay)}
+      end)
+
+    case place do
+      :outside ->
+        hoist(env, parts, fn names -> head <> " " <> Enum.join(names, " ") end)
+
+      :inside ->
+        bits = Enum.map(parts, fn {lay, expr} -> bind_inside(env, lay, expr) end)
+        head <> " " <> Enum.join(bits, " ")
+    end
   end
 
   defp arg(env, tm, expect) do
@@ -1043,48 +1224,66 @@ defmodule Muro.Emit.Haskell do
   defp pair_expr(env, a, b) do
     la = lay_of(env, a)
     lb = lay_of(env, b)
-    {env, ba} = bind_component(env, la, lower(env, a, la))
-    {env, bb} = bind_component(env, lb, lower(env, b, lb))
-    _ = env
-    "Muro__Pair #{ba} #{bb}"
+    ea = lower(env, a, la)
+    eb = lower(env, b, lb)
+    # Fields of `Muro__Pair` are lazy, so a bang inside an argument would
+    # wait until the field is read. Eval forces both halves as the pair
+    # is built. The bindings are outside the constructor.
+    hoist(env, [{la, ea}, {lb, eb}], fn [x, y] -> "Muro__Pair #{x} #{y}" end)
   end
 
-  defp bind_component(env, lay, expr) do
-    tmp = "muro__t#{env.tmp}"
-    env = %{env | tmp: env.tmp + 1}
+  # `let !` around an expression that will be stored in a lazy field or
+  # returned. The bang runs when the whole expression is demanded.
+  defp hoist(env, parts, build) do
+    {names, prefix} =
+      Enum.reduce(parts, {[], ""}, fn {lay, expr}, {names, prefix} ->
+        {name, pre} = hoist_one(env, lay, expr)
+        {names ++ [name], prefix <> pre}
+      end)
 
-    text =
-      case force_field?(lay) do
-        false ->
-          expr
-
-        :string ->
-          "(let !#{tmp} = #{wrap(expr)} in muro__forceStr #{tmp})"
-
-        true ->
-          "(let !#{tmp} = #{wrap(expr)} in #{tmp})"
-      end
-
-    name = if atomic?(text), do: text, else: parens(text)
-    {env, name}
+    "(" <> prefix <> build.(names) <> ")"
   end
+
+  defp hoist_one(env, lay, expr) do
+    src = tmp_name(fresh_tmp())
+    forced = force_pure(env, lay, src)
+
+    if forced == src do
+      {src, "let !#{src} = #{wrap(expr)} in "}
+    else
+      out = tmp_name(fresh_tmp())
+      {out, "let !#{src} = #{wrap(expr)} in let !#{out} = #{forced} in "}
+    end
+  end
+
+  # Force inside a strict parameter. The callee's bang enters it.
+  defp bind_inside(env, lay, expr) do
+    src = tmp_name(fresh_tmp())
+    forced = force_pure(env, lay, src)
+    text = "(let !#{src} = #{wrap(expr)} in #{forced})"
+    if atomic?(text), do: text, else: parens(text)
+  end
+
+  defp reset_tmps, do: Process.put(:muro_hs_tmp, 0)
+
+  defp fresh_tmp do
+    n = Process.get(:muro_hs_tmp, 0)
+    Process.put(:muro_hs_tmp, n + 1)
+    n
+  end
+
+  defp tmp_name(n), do: "muro__t#{n}"
 
   defp bind_let(env, name, lay, val, body, expect) do
     used? = uses?(body, name)
     v = lower(env, val, lay)
+    tmp = tmp_name(fresh_tmp())
+    forced = force_pure(env, lay, tmp)
 
-    if not used? and not stream_lay?(lay) do
-      tmp = "muro__t#{env.tmp}"
-      env = %{env | tmp: env.tmp + 1}
-      forced = force_expr(lay, tmp, v)
+    if not used? do
       "(let !#{tmp} = #{wrap(v)} in let !_ = #{forced} in #{lower(env, body, expect)})"
     else
-      {hs, locals} =
-        if used? do
-          claim_local(env.locals, env.globals, name, lay)
-        else
-          {"_", env.locals}
-        end
+      {hs, locals} = claim_local(env.locals, env.globals, name, lay)
 
       env2 = %{
         env
@@ -1092,22 +1291,10 @@ defmodule Muro.Emit.Haskell do
           erased: MapSet.delete(env.erased, name)
       }
 
-      tmp = "muro__t#{env.tmp}"
-      env2 = %{env2 | tmp: env.tmp + 1}
       inner = lower(env2, body, expect)
-
-      case lay do
-        :string ->
-          "(let !#{tmp} = #{wrap(v)} in let !#{hs} = muro__forceStr #{tmp} in #{inner})"
-
-        _ ->
-          "(let !#{hs} = #{wrap(v)} in #{inner})"
-      end
+      "(let !#{tmp} = #{wrap(v)} in let !#{hs} = #{forced} in #{inner})"
     end
   end
-
-  defp force_expr(:string, tmp, _v), do: "muro__forceStr #{tmp}"
-  defp force_expr(_lay, tmp, _v), do: tmp
 
   defp lower_letp(env, a, b, e, body, expect) do
     {la, lb} =
@@ -1128,33 +1315,29 @@ defmodule Muro.Emit.Haskell do
         erased: env.erased |> MapSet.delete(a) |> MapSet.delete(b)
     }
 
-    {pa, inner_a} = opened_pat(la, ha, "a")
-    {pb, inner_b} = opened_pat(lb, hb, "b")
+    {pa, inner_a} = opened_pat(env2, la, ha, "a")
+    {pb, inner_b} = opened_pat(env2, lb, hb, "b")
     inner = lower(env2, body, expect)
     "(let !(Muro__Pair #{pa} #{pb}) = #{ev} in #{inner_a}#{inner_b}#{inner})"
-  end
-
-  defp pat_bang(lay, name) do
-    case force_field?(lay) do
-      true -> "!" <> wild(name)
-      _ -> wild(name)
-    end
   end
 
   defp wild("_"), do: "_"
   defp wild(name), do: name
 
-  # Pattern piece and a prefix that deep-forces a string component.
-  # The prefix is closed by the caller only when it is empty; a string
-  # prefix is `let !name = muro__forceStr tmp in` with no extra paren,
-  # because it sits under the pair's `let`.
-  defp opened_pat(:string, "_", tag),
-    do: {"!muro__ru#{tag}", "let !_ = muro__forceStr muro__ru#{tag} in "}
+  # Pattern piece and a prefix that forces the component under the pair
+  # `let`. A stream component stays a lazy variable. Every other component
+  # is banged and, when its type is known, passed to `muro__force`.
+  defp opened_pat(env, lay, name, _tag) do
+    cond do
+      codata_lay?(lay) ->
+        {wild(name), ""}
 
-  defp opened_pat(:string, name, _tag),
-    do: {"!muro__r#{name}", "let !#{name} = muro__forceStr muro__r#{name} in "}
-
-  defp opened_pat(lay, name, _tag), do: {pat_bang(lay, name), ""}
+      true ->
+        tmp = tmp_name(fresh_tmp())
+        bound = if name == "_", do: "_", else: name
+        {"!" <> tmp, "let !#{bound} = #{force_pure(env, lay, tmp)} in "}
+    end
+  end
 
   defp lower_lam(env, x, lay, body, expect) do
     ret =
@@ -1172,7 +1355,9 @@ defmodule Muro.Emit.Haskell do
     inner = lower(env2, body, ret)
 
     inner =
-      Enum.reduce(wrap, inner, fn {tmp, hsn, wlay}, acc -> open_named(wlay, hsn, tmp, acc) end)
+      Enum.reduce(wrap, inner, fn {tmp, hsn, wlay}, acc ->
+        open_named(env2, wlay, hsn, tmp, acc)
+      end)
 
     "(\\ " <> pat <> " -> " <> inner <> ")"
   end
@@ -1225,7 +1410,7 @@ defmodule Muro.Emit.Haskell do
         _ -> :opaque
       end
 
-    hpat = if force_field?(elem) == true, do: "!h", else: "h"
+    hpat = if codata_lay?(elem), do: "h", else: "!h"
 
     "(case " <>
       arg(env, s, {:stream, elem}) <> " of Muro__Stream " <> hpat <> " t -> Muro__Pair h t)"
@@ -1257,10 +1442,24 @@ defmodule Muro.Emit.Haskell do
   defp lower_match(env, scrut, kind, arms, expect) do
     slay = kind_lay(env, kind, scrut)
     sv = lower(env, scrut, slay)
-    tmp = "muro__s#{env.tmp}"
-    env = %{env | tmp: env.tmp + 1}
-    scr = if atomic?(sv), do: sv, else: tmp
-    env = if scr == tmp, do: put_local(env, tmp, tmp, slay), else: env
+
+    {env, scr, opened} =
+      if atomic?(sv) do
+        {env, sv, "("}
+      else
+        src = tmp_name(fresh_tmp())
+        forced = force_pure(env, slay, src)
+        env = put_local(env, src, src, slay)
+
+        if forced == src do
+          {env, src, "(let !#{src} = #{wrap(sv)} in "}
+        else
+          out = tmp_name(fresh_tmp())
+
+          {put_local(env, out, out, slay), out,
+           "(let !#{src} = #{wrap(sv)} in let !#{out} = #{forced} in "}
+        end
+      end
 
     arms_txt =
       case kind do
@@ -1303,11 +1502,9 @@ defmodule Muro.Emit.Haskell do
           refuse("unsupported")
       end
 
-    opened = if scr == tmp, do: "(let !#{tmp} = #{wrap(sv)} in ", else: "("
-    closed = if scr == tmp, do: ")", else: ")"
     # Explicit braces. A nested case is an argument, and the layout rule
     # would close the outer case at the inner arms' column.
-    opened <> "case " <> scr <> " of { " <> arms_txt <> " }" <> closed
+    opened <> "case " <> scr <> " of { " <> arms_txt <> " }" <> ")"
   end
 
   defp kind_lay(_env, :nat, _s), do: :nat
@@ -1372,23 +1569,32 @@ defmodule Muro.Emit.Haskell do
   defp pad_binders(binders, n), do: binders ++ List.duplicate("_", n - length(binders))
 
   # `{pattern, body}`. Binders are `{source name, layout}` in field order.
-  # A string binder is forced with `muro__forceStr` under a fresh pattern name.
+  # A non-codata binder is forced, used or not. Eval already evaluated
+  # the constructor argument.
   defp ctor_arm(env, binds, {:arm, _, _, body}, expect) do
     {env, pats, pres} =
       Enum.reduce(binds, {env, [], []}, fn {src, lay}, {env, pats, pres} ->
-        if not uses?(body, src) do
-          pat = if force_field?(lay) == true, do: "!_", else: "_"
-          {env, pats ++ [pat], pres}
-        else
-          {hs, locals} = claim_local(env.locals, env.globals, src, lay)
-          env = %{env | locals: locals}
+        cond do
+          codata_lay?(lay) and not uses?(body, src) ->
+            {env, pats ++ ["_"], pres}
 
-          if lay == :string do
-            tmp = "muro__q#{map_size(locals)}"
-            {env, pats ++ ["!" <> tmp], pres ++ ["let !#{hs} = muro__forceStr #{tmp} in "]}
-          else
-            {env, pats ++ [pat_bang(lay, hs)], pres}
-          end
+          codata_lay?(lay) ->
+            {hs, locals} = claim_local(env.locals, env.globals, src, lay)
+            {%{env | locals: locals}, pats ++ [hs], pres}
+
+          true ->
+            {hs, locals} =
+              if uses?(body, src) do
+                claim_local(env.locals, env.globals, src, lay)
+              else
+                {"_", env.locals}
+              end
+
+            env = if hs == "_", do: env, else: %{env | locals: locals}
+            tmp = tmp_name(fresh_tmp())
+            bound = if hs == "_", do: "_", else: hs
+            prefix = "let !#{bound} = #{force_pure(env, lay, tmp)} in "
+            {env, pats ++ ["!" <> tmp], pres ++ [prefix]}
         end
       end)
 
@@ -1580,12 +1786,9 @@ defmodule Muro.Emit.Haskell do
       end
 
     bit = lower(env, arg, lay)
-
-    case force_field?(lay) do
-      false -> "Muro__Some " <> wrap(bit)
-      :string -> "(let !muro__t = #{wrap(bit)} in Muro__Some (muro__forceStr muro__t))"
-      true -> "(let !muro__t = #{wrap(bit)} in Muro__Some muro__t)"
-    end
+    # `Muro__Some` stores its payload lazily. Eval forces the payload
+    # before the option exists.
+    hoist(env, [{lay, bit}], fn [name] -> "Muro__Some " <> name end)
   end
 
   defp none_expr(env, {:opt, p}) when p != :opaque do
@@ -1616,7 +1819,7 @@ defmodule Muro.Emit.Haskell do
   defp lay_of(_env, {:nat, n}) when is_integer(n) and n >= 0, do: :nat
   defp lay_of(_env, {:su, _}), do: :nat
   defp lay_of(_env, :tt), do: :unit
-  defp lay_of(_env, :abort), do: :opaque
+  defp lay_of(_env, :abort), do: :abort
 
   defp lay_of(env, {:var, name}) do
     case Map.fetch(env.locals, name) do
@@ -1632,7 +1835,12 @@ defmodule Muro.Emit.Haskell do
     end
   end
 
-  defp lay_of(_env, {:con, dname, _, _}), do: {:data, dname}
+  defp lay_of(env, {:con, dname, cname, args}) do
+    fields = Map.get(env.fields, {dname, cname}, [])
+    subst = unify_fields(env, fields, args, %{})
+    {:data, dname, spine_of(env, dname, subst)}
+  end
+
   defp lay_of(env, {:pair, a, b}), do: {:pair, lay_of(env, a), lay_of(env, b)}
   defp lay_of(env, {:lam, _, lay, _, body}), do: {:fn, lay, lay_of(env, body)}
 
@@ -1647,6 +1855,19 @@ defmodule Muro.Emit.Haskell do
 
   defp lay_of(env, {:let, name, lay, _, _, body}),
     do: lay_of(put_local(env, name, name, lay), body)
+
+  defp lay_of(env, {:match, scrut, kind, arms}) when is_list(arms) do
+    arms
+    |> Enum.map(fn {:arm, _, binders, body} ->
+      env2 = Enum.reduce(binders, env, &put_local(&2, &1, &1, :opaque))
+      _ = {scrut, kind}
+      lay_of(env2, body)
+    end)
+    |> join_lays()
+  end
+
+  defp lay_of(env, {:match, scrut, arms}) when is_list(arms),
+    do: lay_of(env, {:match, scrut, :opaque, arms})
 
   defp lay_of(_env, {:wrd, k, op, _}), do: wrd_lay(k, op)
   defp lay_of(_env, {:str, _}), do: :string
@@ -1682,6 +1903,74 @@ defmodule Muro.Emit.Haskell do
 
   defp lay_of(_env, _), do: :opaque
 
+  defp join_lays(lays) do
+    known = Enum.reject(lays, &(&1 in [:abort, :opaque, nil]))
+
+    cond do
+      known == [] and Enum.any?(lays, &(&1 == :abort)) -> :abort
+      known == [] -> :opaque
+      Enum.all?(known, &(&1 == hd(known))) -> hd(known)
+      true -> :opaque
+    end
+  end
+
+  defp join_lay(a, a), do: a
+  defp join_lay(:opaque, b), do: b
+  defp join_lay(a, :opaque), do: a
+  defp join_lay(:abort, b), do: b
+  defp join_lay(a, :abort), do: a
+  defp join_lay(_, _), do: :opaque
+
+  # Rebuild the full parameter-and-index spine of a constructor application
+  # by unifying field layouts with the argument terms. A value parameter
+  # and a value index stay opaque. A missed `Type` parameter stays opaque
+  # and is still forced.
+  defp spine_of(env, dname, subst) do
+    case Map.get(env.data, dname) do
+      nil ->
+        []
+
+      d ->
+        params =
+          Enum.map(Map.get(d, :params, []), fn {_q, x, a} ->
+            if type_type?(a), do: Map.get(subst, x, :opaque), else: :opaque
+          end)
+
+        params ++ List.duplicate(:opaque, length(Map.get(d, :indices, [])))
+    end
+  end
+
+  defp unify_fields(env, fields, args, acc) do
+    fields
+    |> Enum.zip(args)
+    |> Enum.reduce(acc, fn {lay, term}, acc -> unify_term(env, lay, term, acc) end)
+  end
+
+  defp unify_term(env, {:tparam, x}, term, acc) do
+    got = lay_of(env, term)
+    Map.update(acc, x, got, &join_lay(&1, got))
+  end
+
+  defp unify_term(env, {:pair, a, b}, {:pair, c, d}, acc),
+    do: unify_term(env, b, d, unify_term(env, a, c, acc))
+
+  defp unify_term(env, {:opt, a}, {:wrd, _, :some, [t]}, acc),
+    do: unify_term(env, a, t, acc)
+
+  defp unify_term(env, {:data, n, params}, {:con, n2, cname, args}, acc) when n == n2 do
+    fields = Map.get(env.fields, {n, cname}, [])
+    acc = unify_fields(env, fields, args, acc)
+
+    params
+    |> Enum.zip(spine_of(env, n, acc))
+    |> Enum.reduce(acc, fn
+      {{:tparam, x}, lay}, acc -> Map.put_new(acc, x, lay)
+      _, acc -> acc
+    end)
+  end
+
+  defp unify_term(_env, _lay, _term, acc), do: acc
+
   defp wrd_lay(k, {:lit, _, _}), do: word_kind(k)
   defp wrd_lay(_k, {:of, wk}), do: word_kind(wk)
   defp wrd_lay(_k, :ton), do: :nat
@@ -1697,13 +1986,8 @@ defmodule Muro.Emit.Haskell do
   defp word_kind(k) when k in [:u8, :u32, :u64, :i64, :wbool], do: k
   defp word_kind(_), do: :opaque
 
-  # A stream head is lazy when the element is a stream or unknown.
-  # `stream_elem` refuses a non-pair. The unused binding above kept the
-  # first guess from shadowing this one; the second `lazy?` wins in Elixir
-  # only if we don't double-bind. `lower_stream` binds `lazy?` twice, and
-  # the second binding is a compile error. Fixed below by not doing that
-  # in the clause that remains. This function is the single definition.
-  defp lazy_head?(elem), do: force_field?(elem) != true
+  # A stream head stays lazy only when it is positively a stream.
+  defp lazy_head?(elem), do: codata_lay?(elem)
 
   # -- use --------------------------------------------------------------------
 
@@ -1732,6 +2016,15 @@ defmodule Muro.Emit.Haskell do
 
   defp uses?(t, name, bound) when is_list(t), do: Enum.any?(t, &uses?(&1, name, bound))
   defp uses?(_, _, _), do: false
+
+  # Field layouts of this constructor application. A type parameter is
+  # replaced by the layout unified from the argument, so a `String` element
+  # is forced as a string and an `abort` is entered by a bang.
+  defp field_lays(env, dname, cname, args) do
+    fields = Map.get(env.fields, {dname, cname}, [])
+    subst = unify_fields(env, fields, args, %{})
+    Enum.map(fields, &subst_lay(&1, subst))
+  end
 
   defp subst_lay({:tparam, x}, subst), do: Map.get(subst, x, {:tparam, x})
   defp subst_lay({:pair, a, b}, subst), do: {:pair, subst_lay(a, subst), subst_lay(b, subst)}
@@ -1805,10 +2098,11 @@ defmodule Muro.Emit.Haskell do
     """
     -- Code generated by muro #{version}. DO NOT EDIT.
     --
-    -- Arguments and data fields are strict. A stream's tail is lazy, and so
-    -- is a pair or option field, so a guarded stream is observed one step
-    -- at a time. A pair or option component that is not a stream is forced
-    -- when the pair or option is built and when it is opened.
+    -- Forcing matches evaluation. A value that is not a stream is forced
+    -- where the evaluator would force it, including when its layout is
+    -- unknown. `Muro__Force` is that deep force. A stream stays lazy only
+    -- when the layout is positively a stream. Pair and option fields are
+    -- lazy so a stream can sit in them, and the class walks those fields.
     --
     -- Affinity stays with the muro checker. This module does not use
     -- LinearTypes: a GHC linear argument is used exactly once, and muro's
@@ -1856,7 +2150,12 @@ defmodule Muro.Emit.Haskell do
       |> Enum.filter(&String.contains?(blob, &1))
       |> Enum.map(&export_runtime/1)
 
-    rows = atom ++ data_exports ++ runtime ++ exported_funs
+    empty =
+      if String.contains?(fun_src, "Muro__Empty"),
+        do: ["Muro__Empty(Muro__Empty)"],
+        else: []
+
+    rows = atom ++ data_exports ++ runtime ++ empty ++ exported_funs
 
     case rows do
       [] -> " ()"
@@ -1924,12 +2223,20 @@ defmodule Muro.Emit.Haskell do
     parts = []
 
     parts =
+      if String.contains?(chunk, "muro__force") do
+        parts ++ [force_class(chunk)]
+      else
+        parts
+      end
+
+    parts =
       if String.contains?(chunk, "Muro__Pair") do
         parts ++
           [
             """
             data Muro__Pair a b = Muro__Pair ~a ~b
               deriving (MuroP.Eq, MuroP.Show)
+            #{pair_force(chunk)}
             """
           ]
       else
@@ -1943,6 +2250,7 @@ defmodule Muro.Emit.Haskell do
             """
             data Muro__Opt a = Muro__None | Muro__Some ~a
               deriving (MuroP.Eq, MuroP.Show)
+            #{opt_force(chunk)}
             """
           ]
       else
@@ -1955,6 +2263,7 @@ defmodule Muro.Emit.Haskell do
           [
             """
             data Muro__Stream a = Muro__Stream ~a ~(Muro__Stream a)
+            #{stream_force(chunk)}
             """
           ]
       else
@@ -1968,6 +2277,7 @@ defmodule Muro.Emit.Haskell do
             """
             data Muro__Bytes = Muro__BytesNil | Muro__BytesCons !MuroWord.Word8 !Muro__Bytes
               deriving (MuroP.Eq, MuroP.Show)
+            #{bytes_force(chunk)}
             """
           ]
       else
@@ -1975,6 +2285,100 @@ defmodule Muro.Emit.Haskell do
       end
 
     Enum.join(parts, "\n")
+  end
+
+  # Ground instances and `Muro__Empty`. Container instances sit with the
+  # data they walk, after this class.
+  defp force_class(chunk) do
+    empty =
+      if String.contains?(chunk, "Muro__Empty") do
+        """
+        data Muro__Empty = Muro__Empty
+
+        instance Muro__Force Muro__Empty where
+          muro__force !v = v
+        """
+      else
+        ""
+      end
+
+    """
+    class Muro__Force a where
+      muro__force :: a -> a
+
+    instance Muro__Force MuroNat.Natural where
+      muro__force !x = x
+
+    instance Muro__Force () where
+      muro__force !x = x
+
+    instance Muro__Force MuroP.Bool where
+      muro__force !x = x
+
+    instance Muro__Force MuroP.String where
+      muro__force !s = MuroP.seq (MuroP.length s) s
+
+    instance Muro__Force MuroWord.Word8 where
+      muro__force !x = x
+
+    instance Muro__Force MuroWord.Word32 where
+      muro__force !x = x
+
+    instance Muro__Force MuroWord.Word64 where
+      muro__force !x = x
+
+    instance Muro__Force MuroInt.Int64 where
+      muro__force !x = x
+
+    instance Muro__Force (a -> b) where
+      muro__force !f = f
+    #{empty}
+    """
+  end
+
+  defp pair_force(chunk) do
+    if String.contains?(chunk, "muro__force") do
+      """
+      instance (Muro__Force a, Muro__Force b) => Muro__Force (Muro__Pair a b) where
+        muro__force (Muro__Pair a b) = Muro__Pair (muro__force a) (muro__force b)
+      """
+    else
+      ""
+    end
+  end
+
+  defp opt_force(chunk) do
+    if String.contains?(chunk, "muro__force") do
+      """
+      instance Muro__Force a => Muro__Force (Muro__Opt a) where
+        muro__force Muro__None = Muro__None
+        muro__force (Muro__Some a) = Muro__Some (muro__force a)
+      """
+    else
+      ""
+    end
+  end
+
+  defp stream_force(chunk) do
+    if String.contains?(chunk, "muro__force") do
+      """
+      instance Muro__Force (Muro__Stream a) where
+        muro__force !s = s
+      """
+    else
+      ""
+    end
+  end
+
+  defp bytes_force(chunk) do
+    if String.contains?(chunk, "muro__force") do
+      """
+      instance Muro__Force Muro__Bytes where
+        muro__force !xs = xs
+      """
+    else
+      ""
+    end
   end
 
   defp helper_text(chunk), do: helper_text(helper_chunks(), chunk, "")
@@ -2007,11 +2411,6 @@ defmodule Muro.Emit.Haskell do
        """
        muro__abort :: a
        muro__abort = muro__abort
-       """},
-      {"muro__forceStr",
-       """
-       muro__forceStr :: MuroP.String -> MuroP.String
-       muro__forceStr !s = MuroP.seq (MuroP.length s) s
        """},
       {"muro__stream",
        """
@@ -2118,7 +2517,7 @@ defmodule Muro.Emit.Haskell do
       {"muro__utf8",
        """
        muro__utf8 :: MuroP.String -> Muro__Bytes
-       muro__utf8 s = muro__utf8go (muro__forceStr s)
+       muro__utf8 s = muro__utf8go (muro__force s)
 
        muro__utf8go :: MuroP.String -> Muro__Bytes
        muro__utf8go [] = Muro__BytesNil

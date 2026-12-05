@@ -287,6 +287,76 @@ defmodule Muro.EmitHaskellLiveTest do
     assert {:nat, 55} == ev!(open_funs!(path), "sumTo", [{:nat, 10}])
   end
 
+  # Eval reports {:error, :abort}. The image binds `muro__abort` to itself,
+  # so GHC prints `<<loop>>` and exits 1. A value of builtin `Empty` is the
+  # token `Muro__Empty`; evaluation does not check types and is given `tt`.
+  test "an unused abort in a pair, an option, a list, or a match aborts like evaluation" do
+    dir = fresh!()
+    path = write_muro!(dir, "abort.muro", abort_src())
+    src = render!(path)
+    File.write!(Path.join(dir, "Abort.hs"), src)
+    funs = open_funs!(path)
+
+    assert src =~ "let !_ = muro__force"
+    assert src =~ "in Muro__Some"
+
+    for {name, args} <- [
+          {"boom", [:tt, {:nat, 4}]},
+          {"someBoom", [:tt]},
+          {"listBoom", [:tt]},
+          {"go", [:tt, {:nat, 0}]}
+        ] do
+      assert {:error, :abort} = Muro.IR.Eval.call(funs, name, args)
+    end
+
+    assert {:ok, {:nat, 1}} = Muro.IR.Eval.call(funs, "go", [:tt, {:nat, 1}])
+    assert {:ok, {:nat, 3}} = Muro.IR.Eval.call(funs, "readOne", [])
+
+    File.write!(Path.join(dir, "Main.hs"), abort_main())
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "abort", "Main.hs"])
+    bin = Path.join(dir, "abort")
+
+    for flag <- ["boom", "some", "list", "go0"] do
+      {out, code} = System.cmd("timeout", ["5", bin, flag], cd: dir, stderr_to_stdout: true)
+      assert code == 1, "#{flag}\n#{out}"
+      assert out =~ "<<loop>>", "#{flag}\n#{out}"
+    end
+
+    {out, code} = System.cmd(bin, ["go1"], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert String.trim(out) == "1"
+
+    {out, code} = System.cmd(bin, ["read"], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert String.trim(out) == "3"
+  end
+
+  # Parameters before `:` are types to the checker, so this telescope is
+  # elaborated from the parse. The emitter keeps the full spine and prints
+  # only the `Type` parameters.
+  test "a type parameter after a value parameter compiles and matches evaluation" do
+    dir = fresh!()
+    path = write_muro!(dir, "foo_ix.muro", foo_src())
+    {:ok, parsed} = Muro.Parser.parse(File.read!(path))
+    book = parsed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, src} = Muro.Emit.Haskell.render(book, path, [])
+    File.write!(Path.join(dir, "FooIx.hs"), src)
+    assert src =~ "val :: Foo MuroNat.Natural"
+    assert src =~ "get :: (Foo MuroNat.Natural) -> MuroNat.Natural"
+    refute src =~ "val :: Foo\n"
+
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    funs = Enum.map(funs, &Muro.IR.normalize_fun/1)
+    assert {:ok, val} = Muro.IR.Eval.call(funs, "val", [])
+    assert {:ok, {:nat, 2}} = Muro.IR.Eval.call(funs, "get", [val])
+
+    File.write!(Path.join(dir, "Main.hs"), foo_main())
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "foo", "Main.hs"])
+    {out, code} = System.cmd(Path.join(dir, "foo"), [], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert String.trim(out) == "2"
+  end
+
   defp row(label, expr, value), do: {label, expr, show(value)}
 
   defp stream_row(label, expr, funs, name, args, n) do
@@ -628,6 +698,93 @@ defmodule Muro.EmitHaskellLiveTest do
     def muro__abort : run Nat := 0
 
     def m : run MuroP := c
+    """
+  end
+
+  defp abort_src do
+    """
+    def boom : run Π (v : Empty) → Π (n : Nat) → Nat :=
+      λ (v : Empty) → λ (n : Nat) →
+        let (x, y) = (matchEmpty v motive (λ _ → Nat), n) in y
+
+    def pack : run Π (v : Empty) → Opt String :=
+      λ (v : Empty) → wsome (matchEmpty v motive (λ _ → String))
+
+    def someBoom : run Π (v : Empty) → Nat :=
+      λ (v : Empty) →
+        match (pack v) motive (λ _ → Nat)
+          | wsome _ => 1
+          | wnone => 0
+
+    data List (A : Type) : Type where
+      nil : List A
+      cons : A → List A → List A
+
+    def build : run Π (v : Empty) → List (String × Nat) :=
+      λ (v : Empty) → cons ("hi", matchEmpty v motive (λ _ → Nat)) nil
+
+    def listBoom : run Π (v : Empty) → Nat :=
+      λ (v : Empty) →
+        match (build v) motive (λ _ → Nat)
+          | nil => 0
+          | cons _ _ => 0
+
+    def go : run Π (v : Empty) → Π (+ n : Nat) → Nat :=
+      λ (v : Empty) → λ (+ n : Nat) →
+        let (x, y) = (match n motive (λ _ → Nat) | 0 => matchEmpty v motive (λ _ → Nat) | suc m => m, n) in y
+
+    def built : run List (String × Nat) := cons ("hi", 3) nil
+
+    def readOne : run Nat :=
+      match built motive (λ _ → Nat)
+        | nil => 0
+        | cons p _ => let (s, k) = p in k
+    """
+  end
+
+  defp abort_main do
+    """
+    module Main (main) where
+
+    import qualified Abort
+    import System.Environment (getArgs)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      args <- getArgs
+      case args of
+        ["boom"] -> print (Abort.boom Abort.Muro__Empty 4)
+        ["some"] -> print (Abort.someBoom Abort.Muro__Empty)
+        ["list"] -> print (Abort.listBoom Abort.Muro__Empty)
+        ["go0"] -> print (Abort.go Abort.Muro__Empty 0)
+        ["go1"] -> print (Abort.go Abort.Muro__Empty 1)
+        ["read"] -> print (Abort.readOne)
+        _ -> Prelude.putStrLn "usage"
+    """
+  end
+
+  defp foo_src do
+    """
+    data Foo (n : Nat) (A : Type) : Type where
+      mk : A → Foo n A
+
+    def val : run Foo 0 Nat := mk (suc (suc 0))
+
+    def get : run Π (a : Foo 0 Nat) → Nat :=
+      λ (a : Foo 0 Nat) → match a motive (λ _ → Nat) | mk x => x
+    """
+  end
+
+  defp foo_main do
+    """
+    module Main (main) where
+
+    import qualified FooIx
+    import Prelude
+
+    main :: IO ()
+    main = print (FooIx.get FooIx.val)
     """
   end
 end
