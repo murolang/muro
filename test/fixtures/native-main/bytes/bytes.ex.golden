@@ -86,43 +86,43 @@ defmodule Bytes do
   end
   
   def mid do
-    (fn s, off, len -> n = byte_size(s); if off < 0 or len < 0 or off > n or len > n - off, do: <<>>, else: :binary.part(s, off, len) end).("hello", 1, 3)
+    muro_bsub("hello", 1, 3)
   end
   
   def past do
-    (fn s, off, len -> n = byte_size(s); if off < 0 or len < 0 or off > n or len > n - off, do: <<>>, else: :binary.part(s, off, len) end).("ab", 5, 1)
+    muro_bsub("ab", 5, 1)
   end
   
   def over do
-    (fn s, off, len -> n = byte_size(s); if off < 0 or len < 0 or off > n or len > n - off, do: <<>>, else: :binary.part(s, off, len) end).("ab", 1, 9)
+    muro_bsub("ab", 1, 9)
   end
   
   def at0 do
-    (fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).("ab", 0)
+    muro_bget("ab", 0)
   end
   
   def at1 do
-    (fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).("ab", 1)
+    muro_bget("ab", 1)
   end
   
   def miss do
-    (fn s, i -> if i >= 0 and i < byte_size(s), do: {:some, :binary.at(s, i)}, else: :none end).("ab", 2)
+    muro_bget("ab", 2)
   end
   
   def method do
-    (fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> s; {pos, _} -> :binary.part(s, 0, pos) end end).("GET /x", 32)
+    muro_btil("GET /x", 32)
   end
   
   def whole do
-    (fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> s; {pos, _} -> :binary.part(s, 0, pos) end end).("GET", 32)
+    muro_btil("GET", 32)
   end
   
   def path do
-    (fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> <<>>; {pos, 1} -> :binary.part(s, pos + 1, byte_size(s) - pos - 1) end end).("GET /x", 32)
+    muro_baft("GET /x", 32)
   end
   
   def no_path do
-    (fn s, b -> case :binary.match(s, <<b>>) do :nomatch -> <<>>; {pos, 1} -> :binary.part(s, pos + 1, byte_size(s) - pos - 1) end end).("GET", 32)
+    muro_baft("GET", 32)
   end
   
   def sum2 do
@@ -135,6 +135,56 @@ defmodule Bytes do
        do: muro__x
   
   defp muro_u64(muro__x), do: Bitwise.band(muro__x, 18_446_744_073_709_551_615)
+  
+  defp muro_bpos(<<muro__c, muro__r::binary>>, muro__b, muro__i) when muro__i < 16 do
+    if muro__c == muro__b,
+      do: muro__i,
+      else: muro_bpos(muro__r, muro__b, muro__i + 1)
+  end
+  
+  defp muro_bpos(<<>>, _muro__b, _muro__i), do: :nomatch
+  
+  defp muro_bpos(muro__r, muro__b, muro__i) do
+    case :binary.match(muro__r, <<muro__b>>) do
+      :nomatch -> :nomatch
+      {muro__p, _} -> muro__i + muro__p
+    end
+  end
+  
+  @compile {:inline, muro_btil: 2}
+  defp muro_btil(muro__s, muro__b) do
+    case muro_bpos(muro__s, Bitwise.band(muro__b, 255), 0) do
+      :nomatch -> muro__s
+      muro__p -> binary_part(muro__s, 0, muro__p)
+    end
+  end
+  
+  @compile {:inline, muro_baft: 2}
+  defp muro_baft(muro__s, muro__b) do
+    case muro_bpos(muro__s, Bitwise.band(muro__b, 255), 0) do
+      :nomatch -> <<>>
+      muro__p -> binary_part(muro__s, muro__p + 1, byte_size(muro__s) - muro__p - 1)
+    end
+  end
+  
+  @compile {:inline, muro_bsub: 3}
+  defp muro_bsub(muro__s, muro__o, muro__l) do
+    muro__n = byte_size(muro__s)
+  
+    if muro__o < 0 or muro__l < 0 or muro__o > muro__n or muro__l > muro__n - muro__o,
+      do: <<>>,
+      else: binary_part(muro__s, muro__o, muro__l)
+  end
+  
+  @compile {:inline, muro_bget: 2}
+  defp muro_bget(muro__s, muro__i) do
+    if muro__i >= 0 and muro__i < byte_size(muro__s) do
+      <<muro__x>> = binary_part(muro__s, muro__i, 1)
+      {:some, muro__x}
+    else
+      :none
+    end
+  end
   
   defp muro_fold_0(x2, <<x0, muro__rest::binary>>) do
     muro_fold_0(muro_u64((x2) + (x0)), muro__rest)

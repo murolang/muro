@@ -267,10 +267,7 @@ defmodule Muro.Emit.AsmSession do
       Enum.map(arms, fn {tag, _d} ->
         case result do
           :bit ->
-            case tag do
-              "b0" -> 0
-              "b1" -> 1
-            end
+            bit_tag(tag)
 
           {:data, d} ->
             {:enum, ctors} = Map.fetch!(plan.ctx.reps, d)
@@ -280,6 +277,12 @@ defmodule Muro.Emit.AsmSession do
 
     tags
   end
+
+  @doc false
+  # A Bit arm is b0 or b1; any other tag omits the session.
+  def bit_tag("b0"), do: 0
+  def bit_tag("b1"), do: 1
+  def bit_tag(tag), do: throw({:omit, "unknown arm #{tag}"})
 
   # A run case calls a protocol-image run of one data word that returns
   # all-nullary data.

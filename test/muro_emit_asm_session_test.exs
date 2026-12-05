@@ -198,6 +198,12 @@ defmodule Muro.EmitAsmSessionTest do
            ]
   end
 
+  test "bit_tag maps b0 and b1 and throws an omit for any other Bit arm" do
+    assert AsmSession.bit_tag("b0") == 0
+    assert AsmSession.bit_tag("b1") == 1
+    assert catch_throw(AsmSession.bit_tag("b2")) == {:omit, "unknown arm b2"}
+  end
+
   test "the state is one word, the expect table is dir | kind << 8 | count << 16, and the labels are global" do
     dir = tmp_dir()
     File.cp!(Path.join(@fixtures, "sessions.muro"), Path.join(dir, "sessions.muro"))

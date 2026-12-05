@@ -1,8 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.26.5
 
-`--backend asm` keeps a live value in a register. `r0`–`r3` carry arguments and results. `r4`–`r7` are saved when the function uses them. A value that does not fit is spilled. A composite of four bytes or less is still returned in `r0`. A session step function is unchanged.
+`--backend asm` keeps a live value in a register on Cortex-M0. `r0`–`r3`
+carry arguments and results. `r4`–`r7` are saved when the function uses
+them. `r8`–`r12` are used through `mov` when a value is live across a
+call or the low registers are full. A value that does not fit is
+spilled. A composite of four bytes or less is returned in `r0`, so a C
+caller on the chip can call the generated function. A larger composite
+is still returned through a hidden result pointer. Session step
+functions are the same bytes at the C boundary.
+
+The image that stored every live value in a stack slot is still
+produced (`Muro.Emit.Asm.render/3` with `lowering: :slots`). The two
+images agree on the asm fixtures, and both agree with `Muro.IR.Eval`.
+The new checks cover a spill under register pressure, a `Nat` kept
+across a call, a loop, a recursion on `suc`, and the WebSocket C host.
 
 The table is the whole assembled `.text`, and the instruction count of that image. A Nat image includes its runtime in both columns. `ping` is a session book.
 
@@ -14,7 +27,12 @@ The table is the whole assembled `.text`, and the instruction count of that imag
 | `ping` | 1044 bytes, 418 instructions | 1044 bytes, 418 instructions |
 | `asm_words` | 1691 bytes, 801 instructions | 1815 bytes, 863 instructions |
 
-## 0.26.3
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.5"}`.
+- Version 0.26.5.
+
+## 0.26.4
 
 `--backend asm` emits each session as a zero-heap Cortex-M0 step
 function, after the runs, in the protocol image and in the Nat image
@@ -48,6 +66,44 @@ Close, a refused event after Close, a connection failed with 1002, and
 a handshake refused with 426. Run results are checked against
 `Muro.IR.Eval`. The upgrade book from muro-http is vendored under
 `test/fixtures/muro-http/ws/`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.4"}`.
+- Version 0.26.4.
+
+## 0.26.3
+
+The Elixir emitter lowers `sliceUntil`, `sliceAfter`, `slice`, and
+`sliceGet` / `bytesGet` to inlined module helpers (`muro_btil/2`,
+`muro_baft/2`, `muro_bsub/3`, `muro_bget/2`) when those primitives
+appear inside `emit_module/2`. A one-byte search used to be a fresh
+`:binary.match(s, <<b>>)` in a closure applied at every call site,
+then a `:binary.part/3` or `:binary.at/2`. The helpers scan the first
+16 octets by pattern matching and continue with `:binary.match/2`
+past that. The needle is the byte modulo 256, as `<<b>>` was. A slice
+is `binary_part/3`. Outside `emit_module/2` the primitives stay the
+closures applied in place. `Muro.Emit.Helpers.Scan` reserves the new
+names, so a run of that spelling takes the `_2` form.
+
+The emitted module computes the same values. A search that hits in
+the first 16 octets, or misses on a short slice, is cheaper than a
+`:binary.match/2` call; a search that runs past 16 octets pays a
+little more (about 100 ns on a 4 KB miss).
+
+### Tests
+
+- `test/muro_emit_bytes_helpers_test.exs`: the module calls the
+  helpers; the helper names are reserved; the helpers agree with the
+  closures on random slices of length 0–40, 63–65, 200, and 4096, on
+  many byte values, and on offsets and lengths at and past the edges.
+- `test/muro_bytes_test.exs`: the Elixir image of `examples/bytes.muro`
+  contains `binary_part`.
+- `test/fixtures/native-main/bytes/bytes.ex.golden`: the Elixir image
+  of that example.
+- `test/fixtures/emit-examples.digest`: the Elixir images of `bytes`,
+  `request-line`, `unboxed`, and `word_match`, and the Go image header
+  carrying 0.26.3.
 
 ### Package
 

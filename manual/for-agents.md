@@ -111,7 +111,7 @@ lib/muro/emit/pytest.ex closed equations → one pytest module (`--backend pytes
 lib/muro/emit/rust_test.ex closed equations → one Rust test file (`--backend rust-test`, `kind: :rust_test`)
 lib/muro/emit/csharp_test.ex closed equations → one C# xUnit file (`--backend csharp-test`, `kind: :csharp_test`)
 lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked peer is monitored and a `:DOWN` that is not a halt takes the failure arm; a book with no mark emits the previous module (`--backend otp`)
-lib/muro/emit/lean.ex   one Lean 4 file for the data types and run functions; each closed evidence equation is a theorem checked by rfl; a session or stream is refused (`--backend lean`)
+lib/muro/emit/lean.ex   one Lean 4 file for the data types, the run functions, the session machines, the choreography monitors, and the keyed families; each closed evidence equation is a theorem checked by rfl; a stream is refused (`--backend lean`)
 lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, and streams; a jump into another session or a dual, and a case on a run of one argument, are in that file; a book of data alone is the sealed types; the plan is the one `fsm.ex` checks; a refused step is an error (`--backend go`, `kind: :go`)
 lib/muro/emit/go_pure.ex the run functions, streams, and data declarations in that file; a data type is a sealed interface; a stream is `MuroStream`; `Nat` is an arbitrary-precision integer
 lib/muro/emit/go_repr.ex   a `repr` as `Decode<T>` and `Encode<T>` in that file; `go_repr_runtime.go` is the table, error, and wire helpers it embeds
@@ -185,7 +185,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.3`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.5`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -198,7 +198,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.26.3.ez
+mix archive.install muro-0.26.5.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -213,7 +213,7 @@ mix archive.install github murolang/muro
 
 A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Use `mix muro.check` and `mix muro.emit`.
 
-`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual, and a `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend lean` writes `<stem>.lean` next to the file: Lean 4 core only, the data types, the run functions as total defs, and each closed evidence equation as a theorem the Lean kernel checks by `rfl`. `--namespace NAME` sets the namespace. The page is [Lean](lean.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
+`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual, and a `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend lean` writes `<stem>.lean` next to the file: Lean 4 core only, the data types, the run functions as total defs, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a theorem the Lean kernel checks by `rfl`. `--namespace NAME` sets the namespace. A stream is refused. The page is [Lean](lean.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
 
 `--backend zig` writes `<name>.zig` next to the file. `zig` translates it. The proof stops at the run image.
 
@@ -292,7 +292,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.26.3
+Muro v0.26.5
 All terms check. Evidence never becomes a run.
 ```
 
