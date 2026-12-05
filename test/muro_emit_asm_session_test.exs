@@ -223,6 +223,33 @@ defmodule Muro.EmitAsmSessionTest do
     refute src =~ ".global muro_sess_server_table"
   end
 
+  test "session step text matches under both lowerings, and ping.s is unchanged" do
+    books = [
+      "examples/ping.muro",
+      Path.join(@fixtures, "sessions.muro"),
+      "examples/indexed.muro",
+      "examples/value-protocols.muro"
+    ]
+
+    for src <- books do
+      slots = rendered(src, :slots)
+      alloc = rendered(src, :alloc)
+      assert session_text(slots) == session_text(alloc), src
+    end
+
+    ping = rendered("examples/ping.muro", :alloc)
+    assert ping == rendered("examples/ping.muro", :slots)
+    assert ping == File.read!("test/fixtures/native-main/ping/ping.s")
+  end
+
+  defp rendered(path, mode) do
+    stem = Path.basename(path, ".muro")
+    {:ok, book} = Muro.Load.file(path, [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, source} = Muro.Emit.Asm.render(book, stem, lowering: mode)
+    source
+  end
+
   # -- the WebSocket server on QEMU -------------------------------------------
 
   @request_ok "GET /chat HTTP/1.1\r\nHost: server.example.com\r\nUpgrade: websocket\r\n" <>

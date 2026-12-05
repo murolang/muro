@@ -1,0 +1,1066 @@
+defmodule Muro.Emit.AsmAlloc do
+  @moduledoc """
+  Linear scan for Cortex-M0 Thumb.
+
+  A virtual register is assigned one of `r0`–`r6`, then `r12`, then
+  `r8`–`r11`. `r7` is only a scratch: it builds an address past 1020
+  bytes (`add r7, sp, r7`) and breaks a copy cycle. `r6` is reserved
+  the same way when the frame is too far for one scratch. `r0`–`r3`
+  and `r12` are caller-saved. `r4`–`r6` and `r8`–`r11` are
+  callee-saved, so a value that is live across a call takes one of
+  those, and a high register is moved with `mov`. Anything that still
+  does not fit is spilled.
+
+  The prologue pushes the low callee-saved registers it actually uses,
+  plus `lr` when the body calls or leaves a block with `bl`. A leaf
+  that does neither returns with `bx lr`.
+  """
+
+  import Bitwise
+
+  @scratch 7
+  @aux 6
+  @low_caller [0, 1, 2, 3]
+  @low_callee [4, 5, 6]
+  @high_caller [12]
+  @high_callee [8, 9, 10, 11]
+  @prefer_free @low_caller ++ @low_callee ++ @high_caller ++ @high_callee
+  @prefer_call @low_callee ++ @high_callee
+
+  @doc """
+  Lower one function to assembly text.
+
+  `spec` is `%{name, export, prefix, ops, mems, out_bytes}`. `mems`
+  is `%{id, words, align}`. `ops` are the instructions `liveness/1`
+  names. `prefix` makes local labels unique in the file.
+  """
+  def lower(spec) when is_map(spec) do
+    ops = spec.ops
+    {live_in, live_out} = liveness(ops)
+    {frame, body} = refine(spec, ops, live_in, live_out)
+    {:ok, fun_text(spec, frame, body)}
+  end
+
+  @doc "A register immediate, the `movs`/`lsls`/`adds` sequence."
+  def load32(r, 0), do: ["  movs r#{r}, #0"]
+  def load32(r, n) when n >= 1 and n <= 255, do: ["  movs r#{r}, ##{n}"]
+
+  def load32(r, n) when n > 255 and n < 4_294_967_296 do
+    [first | rest] =
+      [n >>> 24 &&& 255, n >>> 16 &&& 255, n >>> 8 &&& 255, n &&& 255]
+      |> Enum.drop_while(&(&1 == 0))
+
+    ["  movs r#{r}, ##{first}"] ++
+      Enum.flat_map(rest, fn b ->
+        ["  lsls r#{r}, r#{r}, #8"] ++ if(b > 0, do: ["  adds r#{r}, ##{b}"], else: [])
+      end)
+  end
+
+  # -- passes -------------------------------------------------------------
+
+  # A far frame needs `r6` as a second scratch, and any use of `r7`
+  # has to push it. Each pass is cheap; three is enough for the frame
+  # to stop growing.
+  # Re-emit when `r7` joins the push: that changes `push_bytes`, and
+  # incoming stack arguments are addressed from it. The body from the
+  # pass that built this push is the one that is kept.
+  defp refine(spec, ops, live_in, live_out) do
+    {scratch, _push_r7, done} =
+      Enum.reduce_while(1..4, {false, false, nil}, fn _, {scratch, push_r7, _} ->
+        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, push_r7)
+
+        {assign, frame, scratch, push_r7} =
+          if frame.far and not scratch do
+            {a, f} = lay(spec, ops, live_in, live_out, true, true)
+            {a, f, true, true}
+          else
+            {assign, frame, scratch, push_r7}
+          end
+
+        body = emit_ops(ops, assign, frame, live_in, live_out, spec.prefix)
+        want_r7 = push_r7 or frame.highs != [] or frame.scratch or uses_r7?(body)
+        pushed = push_of(frame, want_r7)
+
+        if pushed == frame.push do
+          {:halt, {scratch, push_r7, {frame, body}}}
+        else
+          {:cont, {scratch, true, nil}}
+        end
+      end)
+
+    case done do
+      {frame, body} ->
+        {frame, body}
+
+      nil ->
+        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, true)
+        {frame, emit_ops(ops, assign, frame, live_in, live_out, spec.prefix)}
+    end
+  end
+
+  defp lay(spec, ops, live_in, live_out, scratch, push_r7) do
+    reserved = if scratch, do: [@aux], else: []
+    assign = allocate(ops, live_in, live_out, reserved)
+    frame = frame(spec, ops, assign, scratch, push_r7)
+    {assign, frame}
+  end
+
+  defp uses_r7?(lines) do
+    Enum.any?(lines, &Regex.match?(~r/\br7\b/, &1))
+  end
+
+  defp push_of(frame, true) do
+    regs = Enum.reject(frame.push, &(&1 == @scratch))
+    lows = Enum.filter(regs, &is_integer/1)
+    rest = Enum.reject(regs, &is_integer/1)
+    Enum.sort(lows) ++ [@scratch | rest]
+  end
+
+  defp push_of(frame, false), do: frame.push
+
+  # -- liveness -----------------------------------------------------------
+
+  # `{:bind, v, {:reg, n} | {:in, bytes}}`
+  # `{:ret, [{v, reg}]}`
+  # `{:call, name, [{v, {:reg, n} | {:out, bytes}}], [{v, {:reg, n}}]}`
+  # `{:op, defs, uses, ntemp, fun}` fun.(def_regs, use_regs, temps) :: lines
+  # `{:fx, defs, uses, in_regs, out_regs, clobber, lines}` fixed regs
+  # `{:cbr, uses, cond, label, fun}` fun.(regs) is the compare
+  # `{:mldr, dst, mem, word}` `{:mstr, src, mem, word}` `{:madr, dst, mem, word}`
+  # `{:label, name}` `{:br, cond, name}` `{:comment, text}`
+  defp liveness(ops) do
+    n = length(ops)
+    indexed = Enum.with_index(ops)
+
+    labels =
+      indexed
+      |> Enum.flat_map(fn
+        {{:label, name}, i} -> [{name, i}]
+        _ -> []
+      end)
+      |> Map.new()
+
+    succs = Map.new(indexed, fn {op, i} -> {i, successors(op, i, n, labels)} end)
+    uses = Map.new(indexed, fn {op, i} -> {i, MapSet.new(uses_of(op))} end)
+    defs = Map.new(indexed, fn {op, i} -> {i, MapSet.new(defs_of(op))} end)
+    live = if n == 0, do: %{}, else: Map.new(0..(n - 1), &{&1, MapSet.new()})
+    live = fixpoint(n, succs, uses, defs, live, 0)
+
+    live_out =
+      Map.new(live, fn {i, _} ->
+        out =
+          Enum.reduce(Map.fetch!(succs, i), MapSet.new(), fn s, acc ->
+            MapSet.union(acc, Map.fetch!(live, s))
+          end)
+
+        {i, out}
+      end)
+
+    {live, live_out}
+  end
+
+  defp successors({:br, :al, name}, _i, _n, labels), do: [Map.fetch!(labels, name)]
+
+  defp successors({:br, _cond, name}, i, n, labels) do
+    [Map.fetch!(labels, name) | fall(i, n)]
+  end
+
+  defp successors({:cbr, _, _, name, _}, i, n, labels) do
+    [Map.fetch!(labels, name) | fall(i, n)]
+  end
+
+  defp successors({:ret, _}, _i, _n, _labels), do: []
+  defp successors(_op, i, n, _labels), do: fall(i, n)
+
+  defp fall(i, n), do: if(i + 1 < n, do: [i + 1], else: [])
+
+  defp uses_of({:bind, _, _}), do: []
+  defp uses_of({:ret, pairs}), do: Enum.map(pairs, &elem(&1, 0))
+  defp uses_of({:call, _, args, _}), do: Enum.map(args, &elem(&1, 0))
+  defp uses_of({:op, _, uses, _, _}), do: uses
+  defp uses_of({:fx, _, uses, _, _, _, _}), do: uses
+  defp uses_of({:cbr, uses, _, _, _}), do: uses
+  defp uses_of({:mstr, src, _, _}), do: [src]
+  defp uses_of(_), do: []
+
+  defp defs_of({:bind, v, _}), do: [v]
+  defp defs_of({:call, _, _, rets}), do: Enum.map(rets, &elem(&1, 0))
+  defp defs_of({:op, defs, _, _, _}), do: defs
+  defp defs_of({:fx, defs, _, _, _, _, _}), do: defs
+  defp defs_of({:mldr, dst, _, _}), do: [dst]
+  defp defs_of({:madr, dst, _, _}), do: [dst]
+  defp defs_of(_), do: []
+
+  defp fixpoint(n, succs, uses, defs, live, pass) when n > 0 do
+    {live, changed} =
+      Enum.reduce((n - 1)..0//-1, {live, false}, fn i, {live, changed} ->
+        out =
+          Enum.reduce(Map.fetch!(succs, i), MapSet.new(), fn s, acc ->
+            MapSet.union(acc, Map.fetch!(live, s))
+          end)
+
+        inn = MapSet.union(Map.fetch!(uses, i), MapSet.difference(out, Map.fetch!(defs, i)))
+
+        if Map.fetch!(live, i) == inn do
+          {live, changed}
+        else
+          {Map.put(live, i, inn), true}
+        end
+      end)
+
+    cond do
+      not changed -> live
+      pass > n + 2 -> raise "asm alloc liveness did not converge"
+      true -> fixpoint(n, succs, uses, defs, live, pass + 1)
+    end
+  end
+
+  defp fixpoint(_n, _succs, _uses, _defs, live, _pass), do: live
+
+  # -- allocation ---------------------------------------------------------
+
+  # The interval is the instructions where the value is live on entry.
+  # A definition does not overlap a source that dies there, so a
+  # successor chain stays in one register. A value still live after a
+  # call is marked and takes a callee-saved register.
+  defp allocate(ops, live_in, live_out, reserved) do
+    calls =
+      ops
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {{:call, _, _, _}, i} -> [i]
+        _ -> []
+      end)
+      |> MapSet.new()
+
+    ivs =
+      live_in
+      |> Enum.flat_map(fn {i, set} -> Enum.map(set, &{&1, i}) end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {v, is} ->
+        crosses =
+          Enum.any?(is, fn i ->
+            MapSet.member?(calls, i) and MapSet.member?(Map.fetch!(live_out, i), v)
+          end)
+
+        %{v: v, start: Enum.min(is), end: Enum.max(is), call: crosses}
+      end)
+      |> Enum.sort_by(&{&1.start, &1.end, &1.v})
+
+    ivs
+    |> Enum.reduce({%{}, []}, fn iv, {assign, active} ->
+      active = Enum.reject(active, fn a -> a.end < iv.start end)
+      pool = pool(iv.call, reserved)
+      used = MapSet.new(active, & &1.reg)
+
+      case Enum.find(pool, &(not MapSet.member?(used, &1))) do
+        nil -> spill_one(iv, active, assign, pool)
+        reg -> {Map.put(assign, iv.v, {:reg, reg}), [Map.put(iv, :reg, reg) | active]}
+      end
+    end)
+    |> elem(0)
+    |> spill_index()
+  end
+
+  defp pool(true, reserved), do: Enum.reject(@prefer_call, &(&1 in reserved))
+  defp pool(false, reserved), do: Enum.reject(@prefer_free, &(&1 in reserved))
+
+  defp spill_one(iv, active, assign, pool) do
+    victim =
+      active
+      |> Enum.filter(&(&1.reg in pool and &1.end > iv.end))
+      |> Enum.max_by(& &1.end, fn -> nil end)
+
+    if victim do
+      active = Enum.reject(active, &(&1.v == victim.v))
+      assign = assign |> Map.delete(victim.v) |> Map.put(iv.v, {:reg, victim.reg})
+      assign = Map.put(assign, victim.v, :spill)
+      {assign, [Map.put(iv, :reg, victim.reg) | active]}
+    else
+      {Map.put(assign, iv.v, :spill), active}
+    end
+  end
+
+  defp spill_index(assign) do
+    spilled = for({v, :spill} <- assign, do: v) |> Enum.sort()
+    at = spilled |> Enum.with_index() |> Map.new()
+
+    Map.new(assign, fn
+      {v, :spill} -> {v, {:spill, Map.fetch!(at, v)}}
+      other -> other
+    end)
+  end
+
+  # -- frame --------------------------------------------------------------
+
+  defp frame(spec, ops, assign, scratch, push_r7) do
+    spills = for {_, {:spill, s}} <- assign, do: s
+    spill_n = if spills == [], do: 0, else: Enum.max(spills) + 1
+    highs = for({_, {:reg, r}} <- assign, r > 7, do: r) |> Enum.uniq() |> Enum.sort()
+    # r4–r6 are callee-saved. An assigned r6 is saved like r4 and r5.
+    # A fixed sequence that writes one of them must save it too, even
+    # when the allocator never homes a value there. r6 is also the far
+    # scratch, and that path pushes it on its own.
+    clobbered = fx_clobber(ops)
+    low_saved = for({_, {:reg, r}} <- assign, r in @low_callee, do: r)
+    low_saved = low_saved ++ for(r <- clobbered, r in @low_callee, do: r)
+    low_saved = Enum.uniq(low_saved)
+    low_saved = if scratch, do: Enum.uniq([@aux | low_saved]), else: low_saved
+    ntemp = ops |> Enum.map(&ntemp_of/1) |> Enum.max(fn -> 0 end)
+    need_lr = need_lr?(ops)
+    push_r7 = push_r7 or highs != [] or scratch
+
+    # A fixed sequence may park every low register it clobbers.
+    emerg =
+      cond do
+        spill_n > 0 or highs != [] or ntemp > 0 or fx?(ops) -> 8
+        true -> 0
+      end
+
+    push = Enum.sort(low_saved) ++ if(push_r7, do: [@scratch], else: [])
+    push = if need_lr, do: push ++ [:lr], else: push
+    laid = layout(spec, spill_n, emerg, length(highs), length(push) * 4)
+    far = far?(laid, spec)
+
+    %{
+      laid
+      | highs: highs,
+        push: push,
+        scratch: scratch,
+        far: far,
+        need_lr: need_lr
+    }
+  end
+
+  defp ntemp_of({:op, _, _, n, _}), do: n
+  defp ntemp_of(_), do: 0
+
+  defp fx?(ops), do: Enum.any?(ops, &match?({:fx, _, _, _, _, _, _}, &1))
+
+  defp fx_clobber(ops) do
+    Enum.flat_map(ops, fn
+      {:fx, _, _, _, _, clobber, _} -> clobber
+      _ -> []
+    end)
+  end
+
+  defp need_lr?(ops) do
+    Enum.any?(ops, fn
+      {:call, _, _, _} ->
+        true
+
+      {:br, _, _} ->
+        true
+
+      {:cbr, _, _, _, _} ->
+        true
+
+      {:fx, _, _, _, _, _, lines} ->
+        Enum.any?(lines, &(String.contains?(&1, "\n  bl ") or match?("  bl " <> _, &1)))
+
+      _ ->
+        false
+    end)
+  end
+
+  defp layout(spec, spill_n, emerg, high_n, push_bytes) do
+    out = spec.out_bytes
+    spill_at = out
+    high_at = spill_at + 4 * spill_n
+    emerg_at = high_at + 4 * high_n
+    mem_at = align_up(emerg_at + 4 * emerg, 8)
+    {mem_off, mem_end} = place_mems(spec.mems, mem_at)
+    raw = mem_end
+    raw = if rem(push_bytes + raw, 8) == 0, do: raw, else: raw + 4
+
+    %{
+      out: out,
+      spill_at: spill_at,
+      high_at: high_at,
+      emerg_at: emerg_at,
+      emerg: emerg,
+      mem_off: mem_off,
+      bytes: raw,
+      push_bytes: push_bytes,
+      highs: [],
+      push: [],
+      scratch: false,
+      far: false,
+      need_lr: false
+    }
+  end
+
+  defp place_mems(mems, at) do
+    Enum.reduce(mems, {%{}, at}, fn mem, {map, at} ->
+      at = if mem.align == 8, do: align_up(at, 8), else: at
+      {Map.put(map, mem.id, at), at + 4 * mem.words}
+    end)
+  end
+
+  defp align_up(n, m), do: div(n + m - 1, m) * m
+
+  defp far?(frame, spec) do
+    offs =
+      [frame.spill_at, frame.high_at, frame.emerg_at, max(frame.bytes - 4, 0)] ++
+        Map.values(frame.mem_off) ++
+        for(n <- 0..max(spec.out_bytes - 4, 0)//4, do: n)
+
+    Enum.any?(offs, &(&1 > 1020))
+  end
+
+  # -- emission -----------------------------------------------------------
+
+  defp fun_text(spec, frame, body) do
+    push = frame.push
+    glob = if spec.export, do: [".global #{spec.name}"], else: []
+    pool = if Enum.any?(body, &String.contains?(&1, ", =")), do: ["  .ltorg"], else: []
+
+    ([".text", ".align 2"] ++
+       glob ++
+       [
+         ".type #{spec.name}, %function",
+         ".thumb_func",
+         "#{spec.name}:"
+       ] ++
+       prologue(push, frame) ++
+       body ++
+       epilogue(push, frame) ++
+       pool ++
+       [".size #{spec.name}, .-#{spec.name}"])
+    |> Enum.join("\n")
+  end
+
+  # A leaf that pushes nothing still owns its local frame. Skipping
+  # the subtraction stores spills and result words over the caller.
+  defp prologue([], frame), do: sp_adjust("sub", frame.bytes)
+
+  defp prologue(push, frame) do
+    ["  push {#{reg_list(push)}}"] ++ sp_adjust("sub", frame.bytes) ++ save_high(frame)
+  end
+
+  defp epilogue([], frame), do: sp_adjust("add", frame.bytes) ++ ["  bx lr"]
+
+  defp epilogue(push, frame) do
+    pop =
+      if :lr in push do
+        ["  pop {#{reg_list(pop_of(push))}}"]
+      else
+        ["  pop {#{reg_list(push)}}", "  bx lr"]
+      end
+
+    restore_high(frame) ++ sp_adjust("add", frame.bytes) ++ pop
+  end
+
+  defp pop_of(push),
+    do:
+      Enum.map(push, fn
+        :lr -> :pc
+        r -> r
+      end)
+
+  defp reg_list(regs) do
+    Enum.map_join(regs, ", ", fn
+      :lr -> "lr"
+      :pc -> "pc"
+      n -> "r#{n}"
+    end)
+  end
+
+  defp save_high(frame) do
+    frame.highs
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {r, i} -> store_high(r, frame.high_at + 4 * i, frame) end)
+  end
+
+  defp restore_high(frame) do
+    frame.highs
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {r, i} -> load_high(r, frame.high_at + 4 * i, frame) end)
+  end
+
+  defp store_high(r, off, frame) when off <= 1020 do
+    ["  mov r#{@scratch}, r#{r}"] ++ str_sp(@scratch, off, frame)
+  end
+
+  defp store_high(r, off, _frame) do
+    ["  mov r#{@aux}, r#{r}"] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+  end
+
+  defp load_high(r, off, frame) when off <= 1020 do
+    ldr_sp(@scratch, off, frame) ++ ["  mov r#{r}, r#{@scratch}"]
+  end
+
+  defp load_high(r, off, _frame) do
+    addr_r7(off) ++ ["  ldr r#{@aux}, [r#{@scratch}]", "  mov r#{r}, r#{@aux}"]
+  end
+
+  defp sp_adjust(_op, 0), do: []
+
+  defp sp_adjust(op, bytes) do
+    full = div(bytes, 508)
+    part = rem(bytes, 508)
+
+    List.duplicate("  #{op} sp, #508", full) ++
+      if(part > 0, do: ["  #{op} sp, ##{part}"], else: [])
+  end
+
+  defp emit_ops(ops, assign, frame, live_in, live_out, prefix) do
+    indexed = Enum.with_index(ops)
+
+    {lines, _} =
+      Enum.reduce(indexed, {[], %{emerg_used: 0, evicted: [], labels: 0, prefix: prefix}}, fn
+        {op, i}, {acc, st} ->
+          {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops)
+          {acc ++ more, st}
+      end)
+
+    lines
+  end
+
+  defp emit_op({:comment, text}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  @ #{text}"], st}
+  defp emit_op({:label, name}, _i, _as, _fr, _li, _lo, st, _ops), do: {["#{name}:"], st}
+  defp emit_op({:br, :al, name}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  bl #{name}"], st}
+
+  defp emit_op({:br, cond, name}, _i, _as, _fr, _li, _lo, st, _ops) do
+    {skip, st} = fresh(st)
+    {["  #{cond_op(invert(cond))} #{skip}", "  bl #{name}", "#{skip}:"], st}
+  end
+
+  defp emit_op({:bind, _, _}, i, assign, frame, _li, _lo, st, ops) do
+    if i > 0 and match?({:bind, _, _}, Enum.at(ops, i - 1)) do
+      {[], st}
+    else
+      binds = Enum.take_while(Enum.drop(ops, i), &match?({:bind, _, _}, &1))
+
+      pairs =
+        for {:bind, v, src} <- binds,
+            Map.has_key?(assign, v) do
+          {home(v, assign, frame), src_loc(src, frame)}
+        end
+
+      pcopy(pairs, frame, st)
+    end
+  end
+
+  defp emit_op({:ret, pairs}, _i, assign, frame, _li, _lo, st, _ops) do
+    pcopy(for({v, reg} <- pairs, do: {{:reg, reg}, home(v, assign, frame)}), frame, st)
+  end
+
+  defp emit_op({:call, name, args, rets}, _i, assign, frame, _li, _lo, st, _ops) do
+    {stack, regs} =
+      Enum.split_with(args, fn
+        {_, {:out, _}} -> true
+        _ -> false
+      end)
+
+    stack_lines =
+      Enum.flat_map(stack, fn {v, {:out, off}} ->
+        move({:abs, off}, home(v, assign, frame), frame)
+      end)
+
+    {reg_lines, st} =
+      pcopy(for({v, {:reg, r}} <- regs, do: {{:reg, r}, home(v, assign, frame)}), frame, st)
+
+    {ret_lines, st} =
+      pcopy(
+        for(
+          {v, {:reg, r}} <- rets,
+          Map.has_key?(assign, v),
+          do: {home(v, assign, frame), {:reg, r}}
+        ),
+        frame,
+        st
+      )
+
+    {stack_lines ++ reg_lines ++ ["  bl #{name}"] ++ ret_lines, st}
+  end
+
+  defp emit_op({:op, defs, uses, ntemp, fun}, i, assign, frame, live_in, live_out, st, _ops) do
+    live_defs = Enum.filter(defs, &Map.has_key?(assign, &1))
+
+    if defs != [] and live_defs == [] do
+      {[], st}
+    else
+      emit_generic(
+        live_defs,
+        uses,
+        ntemp,
+        fun,
+        assign,
+        frame,
+        Map.fetch!(live_in, i),
+        Map.fetch!(live_out, i),
+        st
+      )
+    end
+  end
+
+  defp emit_op(
+         {:fx, defs, uses, in_regs, out_regs, clobber, lines},
+         i,
+         assign,
+         frame,
+         live_in,
+         live_out,
+         st,
+         _
+       ) do
+    live_defs = Enum.filter(defs, &Map.has_key?(assign, &1))
+
+    if defs != [] and live_defs == [] do
+      {[], st}
+    else
+      emit_fx(
+        defs,
+        uses,
+        in_regs,
+        out_regs,
+        clobber,
+        lines,
+        assign,
+        frame,
+        Map.fetch!(live_in, i),
+        Map.fetch!(live_out, i),
+        st
+      )
+    end
+  end
+
+  defp emit_op({:cbr, uses, cond, name, fun}, i, assign, frame, live_in, live_out, st, _) do
+    emit_cbr(
+      uses,
+      cond,
+      name,
+      fun,
+      assign,
+      frame,
+      Map.fetch!(live_in, i),
+      Map.fetch!(live_out, i),
+      st
+    )
+  end
+
+  defp emit_op({:mldr, dst, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
+    if Map.has_key?(assign, dst) do
+      {move(home(dst, assign, frame), {:abs, mem_at(frame, id, word)}, frame), st}
+    else
+      {[], st}
+    end
+  end
+
+  defp emit_op({:mstr, src, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
+    {move({:abs, mem_at(frame, id, word)}, home(src, assign, frame), frame), st}
+  end
+
+  defp emit_op({:madr, dst, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
+    if Map.has_key?(assign, dst) do
+      {addr_into(home(dst, assign, frame), mem_at(frame, id, word), frame), st}
+    else
+      {[], st}
+    end
+  end
+
+  defp fresh(st), do: {"#{st.prefix}#{st.labels}", %{st | labels: st.labels + 1}}
+
+  defp home(v, assign, frame) do
+    case Map.fetch!(assign, v) do
+      {:reg, r} -> {:reg, r}
+      {:spill, s} -> {:abs, frame.spill_at + 4 * s}
+    end
+  end
+
+  defp src_loc({:reg, n}, _frame), do: {:reg, n}
+  defp src_loc({:in, off}, frame), do: {:abs, frame.bytes + frame.push_bytes + off}
+
+  defp mem_at(frame, id, word), do: Map.fetch!(frame.mem_off, id) + 4 * word
+
+  # -- generic op ---------------------------------------------------------
+
+  defp emit_generic(defs, uses, ntemp, fun, assign, frame, live_in, live_out, st) do
+    keep = MapSet.new(uses)
+
+    {use_regs, setup, taken, st} =
+      Enum.reduce(uses, {[], [], MapSet.new(), st}, fn v, {regs, setup, taken, st} ->
+        {reg, more, st} = materialize(v, assign, frame, taken, live_in, live_out, keep, st)
+        {regs ++ [reg], setup ++ more, MapSet.put(taken, reg), st}
+      end)
+
+    {def_regs, def_setup, def_copy, taken, st} =
+      Enum.reduce(defs, {[], [], [], taken, st}, fn v, {regs, setup, copy, taken, st} ->
+        case home(v, assign, frame) do
+          {:reg, r} when r <= 6 ->
+            {regs ++ [r], setup, copy, MapSet.put(taken, r), st}
+
+          loc ->
+            {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
+
+            {regs ++ [t], setup ++ more, copy ++ move(loc, {:reg, t}, frame),
+             MapSet.put(taken, t), st}
+        end
+      end)
+
+    {temps, temp_setup, st} =
+      if ntemp == 0 do
+        {[], [], st}
+      else
+        Enum.reduce(1..ntemp, {[], [], taken, st}, fn _, {regs, setup, taken, st} ->
+          {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
+          {regs ++ [t], setup ++ more, MapSet.put(taken, t), st}
+        end)
+        |> then(fn {regs, setup, _taken, st} -> {regs, setup, st} end)
+      end
+
+    lines = fun.(def_regs, use_regs, temps)
+
+    {setup ++ def_setup ++ temp_setup ++ lines ++ def_copy ++ restore_evict(st), clear_evict(st)}
+  end
+
+  defp materialize(v, assign, frame, taken, live_in, live_out, keep, st) do
+    case home(v, assign, frame) do
+      {:reg, r} when r <= 6 ->
+        if MapSet.member?(taken, r) do
+          {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
+          {t, more ++ ["  mov r#{t}, r#{r}"], st}
+        else
+          {r, [], st}
+        end
+
+      {:reg, r} ->
+        {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
+        {t, more ++ ["  mov r#{t}, r#{r}"], st}
+
+      {:abs, off} ->
+        {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
+        {t, more ++ ldr_sp(t, off, frame), st}
+    end
+  end
+
+  # A temporary may be r0–r3, or a callee-saved low register this
+  # function already pushes. r6 stays out of that pool on a far frame,
+  # where it is the second scratch.
+  defp temp_ok?(r, frame) do
+    cond do
+      r <= 3 -> true
+      frame.scratch and r == @aux -> false
+      r in frame.push -> true
+      true -> false
+    end
+  end
+
+  defp take_temp(taken, assign, frame, live_in, live_out, keep, st) do
+    free =
+      Enum.find(0..6, fn r ->
+        temp_ok?(r, frame) and not MapSet.member?(taken, r) and
+          not blocked?(r, assign, live_in, live_out, keep)
+      end)
+
+    case free do
+      nil ->
+        evict_one(taken, assign, frame, live_in, live_out, keep, st)
+
+      r ->
+        {r, [], st}
+    end
+  end
+
+  defp blocked?(r, assign, live_in, live_out, keep) do
+    Enum.any?(live_in, fn v ->
+      case Map.get(assign, v) do
+        {:reg, ^r} -> MapSet.member?(live_out, v) or MapSet.member?(keep, v)
+        _ -> false
+      end
+    end)
+  end
+
+  defp evict_one(taken, assign, frame, live_in, live_out, keep, st) do
+    r =
+      Enum.find(0..6, fn r ->
+        temp_ok?(r, frame) and not MapSet.member?(taken, r) and
+          blocked?(r, assign, live_in, live_out, keep)
+      end) ||
+        Enum.find(0..6, &(temp_ok?(&1, frame) and not MapSet.member?(taken, &1)))
+
+    case r do
+      nil ->
+        raise "asm alloc ran out of low registers"
+
+      r ->
+        n = st.emerg_used
+        if n >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
+        off = frame.emerg_at + 4 * n
+        st = %{st | emerg_used: n + 1, evicted: [{r, off} | st.evicted]}
+        {r, str_sp(r, off, frame), st}
+    end
+  end
+
+  defp restore_evict(st) do
+    Enum.flat_map(Enum.reverse(st.evicted), fn {r, off} ->
+      if off <= 1020 do
+        ["  ldr r#{r}, [sp, ##{off}]"]
+      else
+        addr_r7(off) ++ ["  ldr r#{r}, [r#{@scratch}]"]
+      end
+    end)
+  end
+
+  defp clear_evict(st), do: %{st | evicted: [], emerg_used: 0}
+
+  # -- fixed sequence and compare-branch ---------------------------------
+
+  defp emit_fx(
+         defs,
+         uses,
+         in_regs,
+         out_regs,
+         clobber,
+         lines,
+         assign,
+         frame,
+         live_in,
+         live_out,
+         st
+       ) do
+    clobber = MapSet.new(clobber)
+    defset = MapSet.new(defs)
+
+    {save_lines, saves} =
+      Enum.reduce(live_out, {[], []}, fn v, {ls, sv} ->
+        if MapSet.member?(defset, v) or not MapSet.member?(live_in, v) do
+          {ls, sv}
+        else
+          case Map.get(assign, v) do
+            {:reg, r} when r <= 6 ->
+              if MapSet.member?(clobber, r) do
+                if length(sv) >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
+                off = frame.emerg_at + 4 * length(sv)
+                {ls ++ str_sp(r, off, frame), [{r, off} | sv]}
+              else
+                {ls, sv}
+              end
+
+            _ ->
+              {ls, sv}
+          end
+        end
+      end)
+
+    {copy_in, st} =
+      pcopy(
+        for({v, r} <- Enum.zip(uses, in_regs), do: {{:reg, r}, home(v, assign, frame)}),
+        frame,
+        st
+      )
+
+    {copy_out, st} =
+      pcopy(
+        for(
+          {v, r} <- Enum.zip(defs, out_regs),
+          Map.has_key?(assign, v),
+          do: {home(v, assign, frame), {:reg, r}}
+        ),
+        frame,
+        st
+      )
+
+    restore = Enum.flat_map(Enum.reverse(saves), fn {r, off} -> ldr_sp(r, off, frame) end)
+    {save_lines ++ copy_in ++ lines ++ copy_out ++ restore, st}
+  end
+
+  defp emit_cbr(uses, cond, name, fun, assign, frame, live_in, live_out, st) do
+    keep = MapSet.new(uses)
+
+    {regs, setup, st} =
+      Enum.reduce(uses, {[], [], st}, fn v, {regs, setup, st} ->
+        {reg, more, st} =
+          materialize(v, assign, frame, MapSet.new(regs), live_in, live_out, keep, st)
+
+        {regs ++ [reg], setup ++ more, st}
+      end)
+
+    {skip, st} = fresh(st)
+    restore = restore_evict(st)
+    st = clear_evict(st)
+
+    lines =
+      setup ++
+        fun.(regs) ++
+        ["  #{cond_op(invert(cond))} #{skip}"] ++
+        restore ++
+        ["  bl #{name}", "#{skip}:"] ++
+        restore
+
+    {lines, st}
+  end
+
+  # -- copies -------------------------------------------------------------
+
+  defp pcopy(pairs, frame, st) do
+    pairs = Enum.reject(pairs, fn {dst, src} -> dst == src end)
+    pcopy_loop(pairs, frame, st, [], 0)
+  end
+
+  # A destination that is not also a source can be written now. A cycle
+  # is broken by parking one source in `r7`. That source has to be a
+  # destination of another pair: parking an outside source leaves the
+  # cycle intact and the next step rewrites the pair to `{r7, r7}`.
+  # Anything still stuck spills through an emergency slot.
+  defp pcopy_loop([], _frame, st, acc, _spins), do: {acc, st}
+
+  defp pcopy_loop(pairs, frame, st, acc, spins) do
+    pairs = Enum.reject(pairs, fn {dst, src} -> dst == src end)
+
+    cond do
+      pairs == [] ->
+        {acc, st}
+
+      spins > length(pairs) + 8 ->
+        raise "asm alloc copy did not finish"
+
+      true ->
+        src_regs = for {_, {:reg, r}} <- pairs, do: r
+
+        case Enum.find(pairs, fn {dst, _} -> not reg_in?(dst, src_regs) end) do
+          {dst, src} ->
+            pcopy_loop(
+              List.delete(pairs, {dst, src}),
+              frame,
+              st,
+              acc ++ move(dst, src, frame),
+              spins
+            )
+
+          nil ->
+            break_cycle(pairs, frame, st, acc, spins)
+        end
+    end
+  end
+
+  defp break_cycle(pairs, frame, st, acc, spins) do
+    cycle =
+      Enum.find(pairs, fn
+        {{:reg, _}, {:reg, s}} ->
+          s != @scratch and
+            Enum.any?(pairs, fn
+              {{:reg, d}, _} -> d == s
+              _ -> false
+            end)
+
+        _ ->
+          false
+      end)
+
+    case cycle do
+      {{:reg, _} = dst, {:reg, rs}} = pair ->
+        rest = List.delete(pairs, pair)
+        lines = ["  mov r#{@scratch}, r#{rs}"]
+        pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
+
+      _ ->
+        break_slot(pairs, frame, st, acc, spins)
+    end
+  end
+
+  defp break_slot([{dst, src} | rest], frame, st, acc, spins) do
+    n = st.emerg_used
+    if n >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
+    off = frame.emerg_at + 4 * n
+    st = %{st | emerg_used: n + 1}
+    lines = move({:abs, off}, src, frame)
+    pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1)
+  end
+
+  defp reg_in?({:reg, r}, src_regs), do: r in src_regs
+  defp reg_in?(_, _), do: false
+
+  defp move(dst, src, _frame) when dst == src, do: []
+
+  defp move({:reg, rd}, {:reg, rs}, _frame), do: ["  mov r#{rd}, r#{rs}"]
+
+  defp move({:reg, rd}, {:abs, off}, frame) when rd <= 7, do: ldr_sp(rd, off, frame)
+
+  defp move({:reg, rd}, {:abs, off}, frame) do
+    ldr_sp(@scratch, off, frame) ++ ["  mov r#{rd}, r#{@scratch}"]
+  end
+
+  defp move({:abs, off}, {:reg, rs}, frame) when rs <= 7, do: str_sp(rs, off, frame)
+
+  defp move({:abs, off}, {:reg, rs}, frame) do
+    ["  mov r#{@scratch}, r#{rs}"] ++ str_sp(@scratch, off, frame)
+  end
+
+  defp move({:abs, dst}, {:abs, src}, frame) do
+    cond do
+      dst <= 1020 and src <= 1020 ->
+        ldr_sp(@scratch, src, frame) ++ str_sp(@scratch, dst, frame)
+
+      frame.scratch ->
+        load_aux(src, frame) ++ addr_r7(dst) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+
+      true ->
+        raise "asm alloc far copy without a scratch register"
+    end
+  end
+
+  defp load_aux(off, _frame) when off <= 1020, do: ["  ldr r#{@aux}, [sp, ##{off}]"]
+
+  defp load_aux(off, _frame) do
+    addr_r7(off) ++ ["  ldr r#{@aux}, [r#{@scratch}]"]
+  end
+
+  # `r7` is a low register. The clause that builds an address in a
+  # high register calls this with `r7`, so `r7` has to be handled here.
+  # Leaving it to the high-register clause recurses forever.
+  defp addr_into({:reg, r}, off, _frame) when r <= 7 and off <= 1020 and rem(off, 4) == 0 do
+    ["  add r#{r}, sp, ##{off}"]
+  end
+
+  defp addr_into({:reg, r}, off, _frame) when r <= 7 do
+    load32(r, off) ++ ["  add r#{r}, sp, r#{r}"]
+  end
+
+  defp addr_into({:reg, r}, off, frame) do
+    addr_into({:reg, @scratch}, off, frame) ++ ["  mov r#{r}, r#{@scratch}"]
+  end
+
+  defp addr_into({:abs, dest}, off, frame) do
+    addr_into({:reg, @scratch}, off, frame) ++ str_sp(@scratch, dest, frame)
+  end
+
+  defp ldr_sp(r, off, _frame) when off <= 1020 and rem(off, 4) == 0,
+    do: ["  ldr r#{r}, [sp, ##{off}]"]
+
+  defp ldr_sp(r, off, _frame) do
+    addr_r7(off) ++ ["  ldr r#{r}, [r#{@scratch}]"]
+  end
+
+  defp str_sp(r, off, _frame) when off <= 1020 and rem(off, 4) == 0,
+    do: ["  str r#{r}, [sp, ##{off}]"]
+
+  defp str_sp(r, off, frame) when r == @scratch do
+    if frame.scratch do
+      ["  mov r#{@aux}, r#{@scratch}"] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+    else
+      raise "asm alloc far store of r7 without a scratch register"
+    end
+  end
+
+  defp str_sp(r, off, _frame) do
+    addr_r7(off) ++ ["  str r#{r}, [r#{@scratch}]"]
+  end
+
+  defp addr_r7(off), do: load32(@scratch, off) ++ ["  add r#{@scratch}, sp, r#{@scratch}"]
+
+  defp cond_op(:eq), do: "beq"
+  defp cond_op(:ne), do: "bne"
+  defp cond_op(:hs), do: "bhs"
+  defp cond_op(:lo), do: "blo"
+  defp cond_op(:hi), do: "bhi"
+  defp cond_op(:ls), do: "bls"
+
+  defp invert(:eq), do: :ne
+  defp invert(:ne), do: :eq
+  defp invert(:hs), do: :lo
+  defp invert(:lo), do: :hs
+  defp invert(:hi), do: :ls
+  defp invert(:ls), do: :hi
+end

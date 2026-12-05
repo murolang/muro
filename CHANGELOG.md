@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+`--backend asm` keeps a live value in a register. `r0`–`r3` carry arguments and results. `r4`–`r7` are saved when the function uses them. A value that does not fit is spilled. A composite of four bytes or less is still returned in `r0`. A session step function is unchanged.
+
+The table is the whole assembled `.text`, and the instruction count of that image. A Nat image includes its runtime in both columns. `ping` is a session book.
+
+| book | stack slots | registers |
+| --- | --- | --- |
+| `half_ok` | 228 bytes, 98 instructions | 216 bytes, 86 instructions |
+| `internal_ok` | 156 bytes, 65 instructions | 144 bytes, 59 instructions |
+| `fnv_slice` | 238 bytes, 108 instructions | 182 bytes, 80 instructions |
+| `ping` | 1044 bytes, 418 instructions | 1044 bytes, 418 instructions |
+| `asm_words` | 1691 bytes, 801 instructions | 1815 bytes, 863 instructions |
+
 ## 0.26.3
 
 `--backend asm` emits each session as a zero-heap Cortex-M0 step
