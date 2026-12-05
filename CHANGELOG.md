@@ -12,6 +12,8 @@ affine grade means at most once. A session, a choreography, a keyed
 family, a temporal formula, a conformance, and a meeting are refused.
 The page is [Haskell](manual/haskell.md).
 
+A value that is not a stream is forced where evaluation forces it. An unknown layout is forced too, at least to weak head normal form, and deeply by the class `Muro__Force` when that instance needs no constraint on a type parameter. A signature carries no `Muro__Force` constraint. A stream stays lazy only when its layout is positively a stream. Pair and option fields stay lazy so a stream can sit in them, and the class walks those fields. A `Type` parameter that follows a value parameter stays in the Haskell type.
+
 ### Package
 
 - `muro_visor` depends on `{:muro, "~> 0.26.7"}`.
