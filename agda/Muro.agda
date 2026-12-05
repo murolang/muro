@@ -16,6 +16,7 @@ open import Muro.Env public
 open import Muro.Check public
 import Muro.String
 import Muro.Bytes
+import Muro.Reals
 import Muro.WordElim
 import Muro.WordLink
 import Muro.SubstLemmas
