@@ -8,8 +8,9 @@ Callers change nothing. This is additive.
 sequence of non-negative dyadics, a modulus, and the Cauchy property,
 as a spec telescope whose codomain is an identity. A run that uses it
 is refused by the existing run-type check. `proj_ok` derives an absolute
-error bound from a checkable witness. The triangle step is the evidence
-axiom `real_proj.triBound`. No run reaches it. `hold` returns its `F32`,
+error bound from a checkable witness. The triangle step `real_proj.triBound`
+is proved in the book from natural-number lemmas. There is no axiom. No
+run reaches the proof. `hold` returns its `F32`,
 and the evidence is erased. `examples/real_proj_nx.muro` emits `Nx.add`
 for `addt` on `Tensor F32`.
 

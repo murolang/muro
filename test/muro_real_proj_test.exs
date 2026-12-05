@@ -4,9 +4,16 @@ defmodule Muro.RealProjTest do
   @book "examples/real_proj.muro"
   @nx "examples/real_proj_nx.muro"
 
-  test "real_proj.muro checks, and only the projection depends on the axiom" do
+  test "real_proj.muro checks, and nothing depends on an axiom" do
     assert Muro.check_file(@book) == :ok
-    assert Muro.Check.axiom_lines() == ["proj_ok: depends on real_proj.triBound"]
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, book} = Muro.Load.file(@book)
+    tri = Enum.find(book, &(&1[:name] == "triBound"))
+    assert tri.mode == :evidence
+    assert is_map_key(tri, :body)
+    refute tri[:kind] == :axiom
+    refute Enum.any?(book, &(&1[:kind] == :axiom))
   end
 
   test "the residual is the float, and the evidence is erased" do
@@ -22,7 +29,6 @@ defmodule Muro.RealProjTest do
 
   test "real_proj_nx.muro checks and emits Nx.add" do
     assert Muro.check_file(@nx) == :ok
-    # The entry file does not reach the axiom, so the dependency stays silent.
     assert Muro.Check.axiom_lines() == []
 
     assert {:ok, src} = Muro.emit_file(@nx, Muro.RealProjAdd)

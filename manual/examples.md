@@ -807,7 +807,7 @@ See [Machine numbers](machine.md).
 
 ## real_proj.muro
 
-`EvReal` is an evidence Cauchy real: a sequence of non-negative dyadics, a modulus, and the Cauchy property, written as a spec telescope. `proj_ok` derives an absolute error from a checkable witness. The residual `hold` returns its `F32`, and the evidence is erased. Checking the file prints `proj_ok: depends on real_proj.triBound`.
+`EvReal` is an evidence Cauchy real: a sequence of non-negative dyadics, a modulus, and the Cauchy property, written as a spec telescope. `proj_ok` derives an absolute error from a checkable witness. The residual `hold` returns its `F32`, and the evidence is erased. The triangle step `triBound` is proved in the book from natural-number lemmas. There is no axiom. Checking the file prints no axiom dependency.
 
 See [Reals](reals.md#evidence-cauchy-real).
 
