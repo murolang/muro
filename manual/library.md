@@ -2,22 +2,22 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: eight ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository.
+In brief: nine ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository.
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, gpu.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro
 ```
 
 `..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, and `word.muro` imports `le.muro`. A book reached by two imports, directly or through another book, joins once.
@@ -30,7 +30,7 @@ These books are not the prelude. The prelude stays `pred`, `plus`, `inj-suc`, `p
 
 Agda does not model `import` or file loading. What it checks is the book after the imports have been joined. See [Limits](limits.md).
 
-A `run` in this library is first-order. A function argument is outside the closed run image that C, Rust, and assembly emit, so the library has no `map`.
+A `run` in this library, other than `std:gpu.muro`, is first-order. A function argument is outside the closed run image that C, Rust, and assembly emit. `std:gpu.muro` is the exception: its combinators take a function, and the WGSL backend is what emits them.
 
 ## bool.muro
 
@@ -96,9 +96,19 @@ For `U8`, `U32`, and `U64`, and for `addc`, `subc`, and `mulc`, the book gives t
 
 A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295` and 1, `wsome` of `toU64 4294967296`. `boundary-u32` is that pair at `U32`, and it is `wnone`. `boundary-mul` is `mulc` of `toU64 4294967296` with itself, and it is `wnone`.
 
+`wlaw` is the evidence that wrapping `addi`, `muli`, `andi`, `ori`, and `xori` are associative, commutative, and unital at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. `std:gpu.muro` builds the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` from it.
+
 `coffee`, `tip`, and `tax` are `U64` amounts, 100, 25, and 10. `line` is the checked sum of coffee and tip, and `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the closed word 125. `bill` adds tax under the fit, and `bill-nat` cites `addc-val-u64` again.
 
 Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `import "std:word.muro"`. See [Machine numbers](machine.md).
+
+## gpu.muro
+
+`Fin n` and `Vec A n`. `fzero` and `fsuc` build a `Fin`. `vnil` and `vcons` build a `Vec`. `vlookup` reads a lane. `fin32` is that lane as a `U32`, which the WGSL backend reads as the dispatch id.
+
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy an element, and an abstract element is not copyable, so both are stated at `U32`. `gscatter` is not in the book: an injective write does not fill every slot. `Monoid A` carries an operation, an identity, and erased associativity and identity evidence. `add32`, `mul32`, `and32`, `or32`, and `xor32` are the `U32` monoids, each citing `wlaw`. The device session is `device`: send a length, send a length, send launch, receive the wait, receive the read, send free.
+
+Check on disk with `mix muro.check lib/muro/std/gpu.muro`. Import it with `import "std:gpu.muro"`. See [GPU](gpu.md).
 
 ## classical.muro
 

@@ -39,6 +39,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
     "https://muro-lang.dev/docs/emit",
+    "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -111,7 +112,19 @@ defmodule Muro.CliHelpTest do
       assert text =~ flag
     end
 
-    for backend <- ["elixir", "c", "rust", "zig", "asm", "js", "otp", "fsm", "exunit", "mbi"] do
+    for backend <- [
+          "elixir",
+          "c",
+          "rust",
+          "zig",
+          "asm",
+          "js",
+          "otp",
+          "fsm",
+          "exunit",
+          "mbi",
+          "wgsl"
+        ] do
       assert text =~ backend
     end
 
@@ -230,7 +243,8 @@ defmodule Muro.CliHelpTest do
           "csharp-test",
           "family-json",
           "mermaid",
-          "mbi"
+          "mbi",
+          "wgsl"
         ] do
       assert emit =~ backend
     end

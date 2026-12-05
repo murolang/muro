@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.26.8
+
+Callers change nothing. This is additive.
+
+`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves every accepted statement under `--safe`. The Elixir mirror is `lib/muro/word_law.ex`.
+
+`std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, and `gscan`, the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` built from `wlaw`, and the device session. `gscatter` is not in the book: an injective write does not fill every slot. `examples/gpu_kernels.muro` is a zip, a map, a gather, a reduce, a scan, and a generate.
+
+`--backend wgsl` emits a scalar `U32` body of those combinators as a WGSL compute kernel. A run outside the fragment is a comment that names the definition. It is not approximated. `--out DIR` writes `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`. The device protocol is `muro__sessions`, generated through `Muro.IR.Session` and the Rust session emitter, and bound to wgpu. There is no `unsafe`. Shifts at or past the width keep Muro's guarded result. `agda/Muro/Gpu.agda` proves the tree reduction (`reduce-fold`), the scan schedule (`scan-fold`), and the write maps (`identity-exactly-one`, `injective-at-most-one`, `image-exactly-one`). A non-commutative "last nonzero" monoid is not a `wlaw` goal. The generated crate's `last_nonzero_for_test` is a schedule probe for the tests, not a language kernel.
+
+`mix test --only gpu` runs the kernels on an adapter. It is excluded by default and skips when no adapter is found. naga validates every emitted kernel in the default test run. See `manual/gpu.md`.
+
+0.26.7 is not this release.
+
+### Files
+
+- `agda/Muro/WordLaw.agda`
+- `agda/Muro/Gpu.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `lib/muro/word_law.ex`
+- `lib/muro/std/gpu.muro`
+- `lib/muro/emit/wgsl.ex`
+- `lib/muro/emit/wgsl_host.ex`
+- `examples/gpu_kernels.muro`
+- `manual/gpu.md`
+- `manual/limits.md`
+- `manual/grammar.md`
+- `manual/library.md`
+- `manual/emit.md`
+- `manual/for-agents.md`
+- `CHANGELOG.md`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.8"}`.
+- Version 0.26.8.
+
 ## 0.26.6
 
 Callers change nothing. This is additive.
