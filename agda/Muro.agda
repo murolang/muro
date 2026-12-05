@@ -97,3 +97,4 @@ import Muro.ExampleFamily
 import Muro.ExampleList
 import Muro.ExampleVec
 import Muro.ExampleNx
+import Muro.ExampleReals

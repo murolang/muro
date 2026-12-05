@@ -19,7 +19,8 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # Productive is the observation theorem for an accepted unfold. It is --safe
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
 # real and the absolute projection onto a finite binary32 value. It is
-# --safe and is not imported by Check or Soundness. Family is the keyed-family
+# --safe and is not imported by Check or Soundness. ExampleReals is the checker
+# mirror of examples/real_proj.muro. It imports Check. Family is the keyed-family
 # hold rule. It is --safe and is not imported by Muro.agda.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
@@ -93,6 +94,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Productive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda
 
