@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.26.7
+
+`--backend haskell` writes one Safe Haskell module beside the book.
+`data` declarations are strict algebraic types. Runs are strict
+functions. `Nat` is `Numeric.Natural.Natural`, and subtraction is
+truncated. A guarded stream is a lazy tail, so taking a finite prefix
+terminates. Erased arguments and type indices are omitted. Affinity
+stays with the checker: GHC linear types mean exactly once, and muro's
+affine grade means at most once. A session, a choreography, a keyed
+family, a temporal formula, a conformance, and a meeting are refused.
+The page is [Haskell](manual/haskell.md).
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.7"}`.
+- Version 0.26.7.
+
 ## 0.26.4
 
 `--backend asm` emits each session as a zero-heap Cortex-M0 step
