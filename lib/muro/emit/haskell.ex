@@ -50,6 +50,22 @@ defmodule Muro.Emit.Haskell do
 
   @qualifiers ~w(MuroP MuroNat MuroWord MuroInt MuroBits)
 
+  @qual_alias %{
+    p: {:qual_murop, "MuroP"},
+    nat: {:qual_muronat, "MuroNat"},
+    word: {:qual_muroword, "MuroWord"},
+    int: {:qual_muroint, "MuroInt"},
+    bits: {:qual_murobits, "MuroBits"}
+  }
+
+  @qual_imports [
+    {:qual_murop, "import qualified Prelude as MuroP"},
+    {:qual_muronat, "import qualified Numeric.Natural as MuroNat"},
+    {:qual_muroword, "import qualified Data.Word as MuroWord"},
+    {:qual_muroint, "import qualified Data.Int as MuroInt"},
+    {:qual_murobits, "import qualified Data.Bits as MuroBits"}
+  ]
+
   @doc false
   def render(book, path, opts \\ [])
 
@@ -210,6 +226,12 @@ defmodule Muro.Emit.Haskell do
     st = state()
     put_state(%{st | needs: MapSet.put(st.needs, atom)})
     atom
+  end
+
+  defp q(key, name) do
+    {atom, alias} = Map.fetch!(@qual_alias, key)
+    need(atom)
+    alias <> "." <> name
   end
 
   defp needs, do: state().needs
@@ -588,7 +610,7 @@ defmodule Muro.Emit.Haskell do
       if MapSet.member?(env.no_derive, name) do
         ""
       else
-        "\n  deriving (MuroP.Eq, MuroP.Show)"
+        "\n  deriving (#{q(:p, "Eq")}, #{q(:p, "Show")})"
       end
 
     {"data #{tname}#{ptxt}#{ctors}#{deriving}\n", force_instance(env, name, ctor_names, ptxt)}
@@ -629,7 +651,7 @@ defmodule Muro.Emit.Haskell do
         ctor_names == [] ->
           # A bang on a type with no constructors is an inaccessible
           # pattern. `seq` still enters the value.
-          "  muro__rnf muro__g0 = MuroP.seq muro__g0 ()"
+          "  muro__rnf muro__g0 = #{q(:p, "seq")} muro__g0 ()"
 
         Enum.any?(lays, &(not codata_lay?(&1))) ->
           Enum.map_join(ctor_names, "\n", fn cname ->
@@ -657,7 +679,7 @@ defmodule Muro.Emit.Haskell do
 
       true ->
         {pats, calls} = rnf_fields(env, name, lays)
-        rhs = Enum.join(calls, " `MuroP.seq` ")
+        rhs = Enum.join(calls, " `#{q(:p, "seq")}` ")
         "  muro__rnf (#{c} #{Enum.join(pats, " ")}) = #{rhs}"
     end
   end
@@ -756,14 +778,14 @@ defmodule Muro.Emit.Haskell do
 
   # -- types -----------------------------------------------------------------
 
-  defp hs_ty(_env, :nat), do: "MuroNat.Natural"
+  defp hs_ty(_env, :nat), do: q(:nat, "Natural")
   defp hs_ty(_env, :unit), do: "()"
-  defp hs_ty(_env, :u8), do: "MuroWord.Word8"
-  defp hs_ty(_env, :u32), do: "MuroWord.Word32"
-  defp hs_ty(_env, :u64), do: "MuroWord.Word64"
-  defp hs_ty(_env, :i64), do: "MuroInt.Int64"
-  defp hs_ty(_env, :wbool), do: "MuroP.Bool"
-  defp hs_ty(_env, :string), do: "MuroP.String"
+  defp hs_ty(_env, :u8), do: q(:word, "Word8")
+  defp hs_ty(_env, :u32), do: q(:word, "Word32")
+  defp hs_ty(_env, :u64), do: q(:word, "Word64")
+  defp hs_ty(_env, :i64), do: q(:int, "Int64")
+  defp hs_ty(_env, :wbool), do: q(:p, "Bool")
+  defp hs_ty(_env, :string), do: q(:p, "String")
 
   defp hs_ty(_env, :slice) do
     need(:bytes)
@@ -1135,26 +1157,26 @@ defmodule Muro.Emit.Haskell do
 
     case {op, names} do
       {:pred, [x]} ->
-        "(case #{x} of 0 -> 0; _ -> (#{x} MuroP.- 1))"
+        "(case #{x} of 0 -> 0; _ -> (#{x} #{q(:p, "-")} 1))"
 
       {:plus, [x, y]} ->
-        "(#{x} MuroP.+ #{y})"
+        "(#{x} #{q(:p, "+")} #{y})"
 
       {:max, [x, y]} ->
-        "(if #{x} MuroP.>= #{y} then #{x} else #{y})"
+        "(if #{x} #{q(:p, ">=")} #{y} then #{x} else #{y})"
 
       {:min, [x, y]} ->
-        "(if #{x} MuroP.<= #{y} then #{x} else #{y})"
+        "(if #{x} #{q(:p, "<=")} #{y} then #{x} else #{y})"
 
       {:minus, [x, y]} ->
-        "(if #{x} MuroP.>= #{y} then (#{x} MuroP.- #{y}) else 0)"
+        "(if #{x} #{q(:p, ">=")} #{y} then (#{x} #{q(:p, "-")} #{y}) else 0)"
 
       {:compare, [x, y]} ->
         lt = Map.get(env.ctors, {"Ordering", "lt"}) || refuse("unsupported")
         eq = Map.get(env.ctors, {"Ordering", "eq"}) || refuse("unsupported")
         gt = Map.get(env.ctors, {"Ordering", "gt"}) || refuse("unsupported")
 
-        "(case () of _ | #{x} MuroP.< #{y} -> #{lt}; _ | #{x} MuroP.== #{y} -> #{eq}; _ -> #{gt})"
+        "(case () of _ | #{x} #{q(:p, "<")} #{y} -> #{lt}; _ | #{x} #{q(:p, "==")} #{y} -> #{eq}; _ -> #{gt})"
 
       _ ->
         refuse("unsupported")
@@ -1214,7 +1236,7 @@ defmodule Muro.Emit.Haskell do
       {:su, u} ->
         case nat_lit(u) do
           {:ok, n} -> Integer.to_string(n + 1)
-          :error -> parens(lower(env, u, :nat)) <> " MuroP.+ 1"
+          :error -> parens(lower(env, u, :nat)) <> " " <> q(:p, "+") <> " 1"
         end
 
       :tt ->
@@ -1277,13 +1299,16 @@ defmodule Muro.Emit.Haskell do
         need(:muro__deep)
 
         "(muro__deep (" <>
-          arg(env, a, :string) <> " MuroP.++ " <> arg(env, b, :string) <> "))"
+          arg(env, a, :string) <> " " <> q(:p, "++") <> " " <> arg(env, b, :string) <> "))"
 
       {:slen, a} ->
-        "(MuroP.fromIntegral (MuroP.length " <> arg(env, a, :string) <> ") :: MuroNat.Natural)"
+        "(" <>
+          q(:p, "fromIntegral") <>
+          " (" <>
+          q(:p, "length") <> " " <> arg(env, a, :string) <> ") :: " <> q(:nat, "Natural") <> ")"
 
       {:seq, a, b} ->
-        "(" <> arg(env, a, :string) <> " MuroP.== " <> arg(env, b, :string) <> ")"
+        "(" <> arg(env, a, :string) <> " " <> q(:p, "==") <> " " <> arg(env, b, :string) <> ")"
 
       {:sbytes, a} ->
         use_helper(:muro__utf8) <> " " <> arg(env, a, :string)
@@ -1298,7 +1323,7 @@ defmodule Muro.Emit.Haskell do
         use_helper(:muro__blen) <> " " <> arg(env, a, :slice)
 
       {:beq, a, b} ->
-        "(" <> arg(env, a, :slice) <> " MuroP.== " <> arg(env, b, :slice) <> ")"
+        "(" <> arg(env, a, :slice) <> " " <> q(:p, "==") <> " " <> arg(env, b, :slice) <> ")"
 
       {:bsub, s, off, len} ->
         use_helper(:muro__bsub) <>
@@ -1673,7 +1698,7 @@ defmodule Muro.Emit.Haskell do
           t = find_arm(arms, "wtrue") || refuse("unsupported")
           f = find_arm(arms, "wfalse") || refuse("unsupported")
 
-          "MuroP.True -> #{plain_arm(env, t, expect)}; MuroP.False -> #{plain_arm(env, f, expect)}"
+          "#{q(:p, "True")} -> #{plain_arm(env, t, expect)}; #{q(:p, "False")} -> #{plain_arm(env, f, expect)}"
 
         {:opt, pay} ->
           some = find_arm(arms, "wsome") || refuse("unsupported")
@@ -1727,7 +1752,7 @@ defmodule Muro.Emit.Haskell do
     if uses?(body, name) do
       {hs, locals} = claim_local(env.locals, env.globals, name, :nat)
       env = %{env | locals: locals}
-      "(let !#{hs} = (#{scr} MuroP.- 1) in #{arm_expr(env, body, expect)})"
+      "(let !#{hs} = (#{scr} #{q(:p, "-")} 1) in #{arm_expr(env, body, expect)})"
     else
       arm_expr(env, body, expect)
     end
@@ -1884,10 +1909,10 @@ defmodule Muro.Emit.Haskell do
         of_name(ck) <> " (" <> ton_of(src) <> " " <> a.(0, src) <> ")"
 
       true ->
-        "MuroP.True"
+        q(:p, "True")
 
       false ->
-        "MuroP.False"
+        q(:p, "False")
 
       :some ->
         some_expr(env, hd(args), expect)
@@ -1899,34 +1924,34 @@ defmodule Muro.Emit.Haskell do
         bool_op(env, op, args)
 
       :add ->
-        "(" <> a.(0, k) <> " MuroP.+ " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "+") <> " " <> a.(1, k) <> ")"
 
       :sub ->
-        "(" <> a.(0, k) <> " MuroP.- " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "-") <> " " <> a.(1, k) <> ")"
 
       :mul ->
-        "(" <> a.(0, k) <> " MuroP.* " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "*") <> " " <> a.(1, k) <> ")"
 
       :and ->
-        "(" <> a.(0, k) <> " MuroBits..&. " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:bits, ".&.") <> " " <> a.(1, k) <> ")"
 
       :or ->
-        "(" <> a.(0, k) <> " MuroBits..|. " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:bits, ".|.") <> " " <> a.(1, k) <> ")"
 
       :xor ->
-        "(MuroBits.xor " <> a.(0, k) <> " " <> a.(1, k) <> ")"
+        "(" <> q(:bits, "xor") <> " " <> a.(0, k) <> " " <> a.(1, k) <> ")"
 
       :not ->
-        "(MuroBits.complement " <> a.(0, k) <> ")"
+        "(" <> q(:bits, "complement") <> " " <> a.(0, k) <> ")"
 
       :eq ->
-        "(" <> a.(0, k) <> " MuroP.== " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "==") <> " " <> a.(1, k) <> ")"
 
       :lt ->
-        "(" <> a.(0, k) <> " MuroP.< " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "<") <> " " <> a.(1, k) <> ")"
 
       :le ->
-        "(" <> a.(0, k) <> " MuroP.<= " <> a.(1, k) <> ")"
+        "(" <> a.(0, k) <> " " <> q(:p, "<=") <> " " <> a.(1, k) <> ")"
 
       :shl ->
         shl_name(k) <> " " <> a.(0, k) <> " " <> a.(1, :nat)
@@ -1955,13 +1980,13 @@ defmodule Muro.Emit.Haskell do
   end
 
   defp word_lit(:i64, n) when n >= @half do
-    "(MuroP.fromInteger (#{n - @u64}) :: MuroInt.Int64)"
+    "(" <> q(:p, "fromInteger") <> " (#{n - @u64}) :: " <> q(:int, "Int64") <> ")"
   end
 
-  defp word_lit(:i64, n), do: "(#{n} :: MuroInt.Int64)"
-  defp word_lit(:u8, n), do: "(#{n} :: MuroWord.Word8)"
-  defp word_lit(:u32, n), do: "(#{n} :: MuroWord.Word32)"
-  defp word_lit(:u64, n), do: "(#{n} :: MuroWord.Word64)"
+  defp word_lit(:i64, n), do: "(#{n} :: " <> q(:int, "Int64") <> ")"
+  defp word_lit(:u8, n), do: "(#{n} :: " <> q(:word, "Word8") <> ")"
+  defp word_lit(:u32, n), do: "(#{n} :: " <> q(:word, "Word32") <> ")"
+  defp word_lit(:u64, n), do: "(#{n} :: " <> q(:word, "Word64") <> ")"
 
   defp kind_tag(:u8), do: "U8"
   defp kind_tag(:u32), do: "U32"
@@ -1998,28 +2023,28 @@ defmodule Muro.Emit.Haskell do
 
   defp bool_op(env, :not, [a]) do
     x = fresh_binder()
-    "(let !#{x} = #{arg(env, a, :wbool)} in MuroP.not #{x})"
+    "(let !#{x} = #{arg(env, a, :wbool)} in #{q(:p, "not")} #{x})"
   end
 
   defp bool_op(env, :and, [a, b]) do
     x = fresh_binder()
     y = fresh_binder()
 
-    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then #{y} else MuroP.False)"
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then #{y} else #{q(:p, "False")})"
   end
 
   defp bool_op(env, :or, [a, b]) do
     x = fresh_binder()
     y = fresh_binder()
 
-    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then MuroP.True else #{y})"
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then #{q(:p, "True")} else #{y})"
   end
 
   defp bool_op(env, :xor, [a, b]) do
     x = fresh_binder()
     y = fresh_binder()
 
-    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then MuroP.not #{y} else #{y})"
+    "(let !#{x} = #{arg(env, a, :wbool)} in let !#{y} = #{arg(env, b, :wbool)} in if #{x} then #{q(:p, "not")} #{y} else #{y})"
   end
 
   # -- layouts of terms ------------------------------------------------------
@@ -2289,7 +2314,7 @@ defmodule Muro.Emit.Haskell do
     octets =
       bin
       |> :binary.bin_to_list()
-      |> Enum.map_join(", ", &"(#{&1} :: MuroWord.Word8)")
+      |> Enum.map_join(", ", &"(#{&1} :: #{q(:word, "Word8")})")
 
     use_helper(:muro__pack) <> " [#{octets}]"
   end
@@ -2305,7 +2330,7 @@ defmodule Muro.Emit.Haskell do
     # call is `muro__deep`, whose dependency pulls `:rnf` into `closed`.
     instances = if has?(closed, :rnf), do: image.instances, else: ""
     chunk = runtime <> image.data <> "\n" <> instances <> helpers <> image.funs
-    imports = import_text(chunk)
+    imports = import_text(closed)
     mod = module_name(path)
     version = muro_version()
 
@@ -2397,28 +2422,16 @@ defmodule Muro.Emit.Haskell do
   defp export_type(t, []), do: t
   defp export_type(t, cs), do: t <> "(" <> Enum.join(cs, ", ") <> ")"
 
-  defp import_text(chunk) do
+  defp import_text(closed) do
     rows =
-      [
-        {"MuroP.", "import qualified Prelude as MuroP"},
-        {"MuroNat.", "import qualified Numeric.Natural as MuroNat"},
-        {"MuroWord.", "import qualified Data.Word as MuroWord"},
-        {"MuroInt.", "import qualified Data.Int as MuroInt"},
-        {"MuroBits.", "import qualified Data.Bits as MuroBits"}
-      ]
-      |> Enum.filter(fn {mark, _} -> String.contains?(chunk, mark) end)
+      @qual_imports
+      |> Enum.filter(fn {atom, _} -> MapSet.member?(closed, atom) end)
       |> Enum.map(fn {_, row} -> row end)
 
-    rows =
-      if String.contains?(chunk, "MuroP.Eq") or String.contains?(chunk, "MuroP.Show") do
-        if "import qualified Prelude as MuroP" in rows,
-          do: rows,
-          else: ["import qualified Prelude as MuroP" | rows]
-      else
-        rows
-      end
-
-    Enum.join(rows, "\n") <> "\n"
+    case rows do
+      [] -> ""
+      _ -> Enum.join(rows, "\n") <> "\n"
+    end
   end
 
   defp runtime_text(closed) do
@@ -2605,10 +2618,39 @@ defmodule Muro.Emit.Haskell do
       muro__bfold: [:bytes]
     }
 
-    Enum.reduce(["U8", "U32", "U64", "I64"], base, fn tag, acc ->
-      Enum.reduce(["cadd", "csub", "cmul", "div", "rem"], acc, fn op, acc ->
-        Map.put(acc, :"muro__#{op}#{tag}", [:opt])
+    structural =
+      Enum.reduce(["U8", "U32", "U64", "I64"], base, fn tag, acc ->
+        Enum.reduce(["cadd", "csub", "cmul", "div", "rem"], acc, fn op, acc ->
+          Map.put(acc, :"muro__#{op}#{tag}", [:opt])
+        end)
       end)
+
+    merge_qual_deps(structural)
+  end
+
+  # Qualifiers in helper and runtime templates are dependencies of
+  # those atoms. They are not recovered by searching the finished module.
+  defp merge_qual_deps(base) do
+    sources =
+      helper_chunks() ++
+        [
+          {:rnf, rnf_class()},
+          {:pair, pair_text(MapSet.new([:pair, :rnf]))},
+          {:opt, opt_text(MapSet.new([:opt, :rnf]))},
+          {:bytes, bytes_text(MapSet.new([:bytes, :rnf, :opt]))},
+          {:empty, empty_text(MapSet.new([:empty, :rnf]))},
+          {:stream, stream_text(MapSet.new([:stream, :rnf]))}
+        ]
+
+    Enum.reduce(sources, base, fn {atom, src}, acc ->
+      quals = quals_in(src)
+      Map.update(acc, atom, quals, fn deps -> Enum.uniq(deps ++ quals) end)
+    end)
+  end
+
+  defp quals_in(src) do
+    Enum.flat_map(@qual_alias, fn {_key, {atom, alias}} ->
+      if String.contains?(src, alias <> "."), do: [atom], else: []
     end)
   end
 

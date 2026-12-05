@@ -233,6 +233,16 @@ defmodule Muro.EmitHaskellTest do
     refute both =~ "muro__streamE ::"
   end
 
+  test "a string literal does not pull in a qualifier import" do
+    src = render_text!("marks.muro", marks_src())
+    assert src =~ "see MuroNat.Natural"
+    assert src =~ "import qualified Prelude as MuroP"
+    refute src =~ "import qualified Numeric.Natural"
+    refute src =~ "import qualified Data.Word"
+    refute src =~ "import qualified Data.Int"
+    refute src =~ "import qualified Data.Bits"
+  end
+
   test "a long list is reduced in place, with the spine in tail position" do
     src = render_text!("spine.muro", spine_src())
 
@@ -341,6 +351,15 @@ defmodule Muro.EmitHaskellTest do
         λ (s : Stream Nat) →
           unfold 0 (λ (- _ : Nat) → (s, 0))
       """
+  end
+
+  defp marks_src do
+    """
+    def go : run WBool :=
+      strEq
+        "see MuroNat.Natural MuroWord.Word8 MuroInt.Int64 MuroBits.shiftL MuroP.Eq MuroP.Show"
+        "x"
+    """
   end
 
   defp spine_src do

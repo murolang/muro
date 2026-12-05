@@ -417,6 +417,28 @@ defmodule Muro.EmitHaskellLiveTest do
     compile_wall(dir, accepted ++ extra)
   end
 
+  test "a string literal that mentions qualifiers compiles under -Wall" do
+    dir = fresh!()
+    path = write_muro!(dir, "marks.muro", marks_src())
+    src = render!(path)
+    File.write!(Path.join(dir, "Marks.hs"), src)
+    funs = open_funs!(path)
+
+    assert src =~ "see MuroNat.Natural"
+    assert src =~ "import qualified Prelude as MuroP"
+    refute src =~ "import qualified Numeric.Natural"
+    refute src =~ "import qualified Data.Word"
+    refute src =~ "import qualified Data.Int"
+    refute src =~ "import qualified Data.Bits"
+
+    File.write!(Path.join(dir, "Main.hs"), marks_main())
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "marks", "Main.hs"])
+    {out, code} = System.cmd(Path.join(dir, "marks"), [], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    assert String.trim(out) == "False"
+    assert ev!(funs, "go", []) == false
+  end
+
   test "an unused stream does not run an aborting first head" do
     dir = fresh!()
     path = write_muro!(dir, "lazyhead.muro", lazy_head_src())
@@ -1121,6 +1143,27 @@ defmodule Muro.EmitHaskellLiveTest do
 
     def get : run Π (a : Foo 0 Nat) → Nat :=
       λ (a : Foo 0 Nat) → match a motive (λ _ → Nat) | mk x => x
+    """
+  end
+
+  defp marks_src do
+    """
+    def go : run WBool :=
+      strEq
+        "see MuroNat.Natural MuroWord.Word8 MuroInt.Int64 MuroBits.shiftL MuroP.Eq MuroP.Show"
+        "x"
+    """
+  end
+
+  defp marks_main do
+    """
+    module Main (main) where
+
+    import qualified Marks
+    import Prelude
+
+    main :: IO ()
+    main = print Marks.go
     """
   end
 
