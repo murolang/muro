@@ -124,8 +124,11 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
-  zero-heap protocol run. The assembler translates it. The proof stops
-  at the run image.
+  zero-heap protocol run. Each session in the stepper fragment is a
+  zero-heap step function the host calls with a state word and an
+  event. A session outside that fragment is omitted with a comment
+  that names the reason, and the runs are still written. The assembler
+  translates it. The proof stops at the run image.
 
   `--backend otp` writes `<stem>_otp.ex` next to the file and prints
   that path. Each conforming process is a GenServer, and so is each
