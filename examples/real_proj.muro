@@ -1,0 +1,176 @@
+-- real_proj.muro — an evidence Cauchy real and an absolute error on F32.
+-- EvReal is the sequence, the modulus, and the Cauchy property, packaged
+-- as a telescope whose codomain is an identity. That codomain is why a
+-- run cannot use it. The memo's computable Real and classical CReal are
+-- not defined here.
+-- Q is a non-negative dyadic. dyad n e is n / 2^e.
+-- Near is a witness: an index at or after mod k, and
+-- |seq n − qf| + 1/2^k ≤ eps. It is not the limit statement.
+-- AbsLe is that limit, in elimination form. There is no general Σ.
+-- triBound is the triangle step from the witness and the modulus to the
+-- limit. Muro.Reals proves that step. This book states it, because the
+-- dyadic arithmetic does not fit a small term. No run reaches the axiom.
+-- F32 has no scalar operation, so the rational reading qf is a hypothesis.
+-- hold is the residual: the float, with the evidence erased.
+
+import "std:le.muro"
+
+data Q : Type where
+  dyad : Π (num : Nat) → Π (exp : Nat) → Q
+
+def dbl : spec Π (+ n : Nat) → Nat :=
+  λ (+ n : Nat) → plus n n
+
+def sh : spec Π (n : Nat) → Π (k : Nat) → Nat :=
+  λ (n : Nat) → λ (k : Nat) →
+    match k motive (λ _ → Nat)
+      | 0 => n
+      | suc p => dbl (sh n p)
+
+-- Evidence, so the projection may apply it. The body is the constructor.
+def powHalf : evidence Π (k : Nat) → Q :=
+  λ (k : Nat) → dyad (suc 0) k
+
+def zeroQ : spec Q :=
+  dyad 0 0
+
+def addQ : spec Π (+ a : Q) → Π (+ b : Q) → Q :=
+  λ (+ a : Q) → λ (+ b : Q) →
+    match a motive (λ _ → Q)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Q)
+          | dyad n2 e2 => dyad (plus (sh n1 e2) (sh n2 e1)) (plus e1 e2)
+
+def absDiff : spec Π (+ a : Q) → Π (+ b : Q) → Q :=
+  λ (+ a : Q) → λ (+ b : Q) →
+    match a motive (λ _ → Q)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Q)
+          | dyad n2 e2 =>
+            dyad
+              (plus (minus (sh n1 e2) (sh n2 e1)) (minus (sh n2 e1) (sh n1 e2)))
+              (plus e1 e2)
+
+def LeQ : spec Π (a : Q) → Π (b : Q) → Type :=
+  λ (a : Q) → λ (b : Q) →
+    match a motive (λ _ → Type)
+      | dyad n1 e1 =>
+        match b motive (λ _ → Type)
+          | dyad n2 e2 => Le (sh n1 e2) (sh n2 e1)
+
+-- 1/2 ≤ 1, so LeQ computes.
+def halfLeOne : evidence LeQ (powHalf (suc 0)) (powHalf 0) :=
+  tt
+
+def sh0 : evidence Π (k : Nat) → {sh 0 k ≡ 0 : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (x : Nat) → {sh 0 x ≡ 0 : Nat})
+      | 0 => refl
+      | suc p =>
+        rewrite sh0 p motive (λ z → {dbl z ≡ 0 : Nat}) in
+        refl
+
+-- 0 ≤ 1/2^j.
+def room : evidence Π (j : Nat) → LeQ zeroQ (powHalf j) :=
+  λ (j : Nat) →
+    rewrite sh0 j motive (λ z → Le z (suc 0)) in
+    tt
+
+def Cauchy : spec Π (seq : Π (+ n : Nat) → Q) → Π (mod : Π (+ k : Nat) → Nat) → Type :=
+  λ (seq : Π (+ n : Nat) → Q) → λ (mod : Π (+ k : Nat) → Nat) →
+    Π (k : Nat) → Π (u : Nat) → Π (v : Nat) →
+    Π (ku : Le (mod k) u) → Π (kv : Le (mod k) v) →
+    LeQ (absDiff (seq u) (seq v)) (powHalf k)
+
+def Mark : spec Type :=
+  {0 ≡ 0 : Nat}
+
+def EvReal : spec Type :=
+  Π (+ seq : Π (+ n : Nat) → Q) →
+  Π (+ mod : Π (+ k : Nat) → Nat) →
+  Π (- cau : Cauchy seq mod) →
+  Mark
+
+def asReal : evidence EvReal :=
+  λ (+ seq : Π (+ n : Nat) → Q) →
+  λ (+ mod : Π (+ k : Nat) → Nat) →
+  λ (- cau : Cauchy seq mod) →
+    refl
+
+-- The witness, in elimination form. A data parameter is a type, so this
+-- cannot be a data family indexed by the sequence. k is the precision
+-- and n is the index: mod k ≤ n, and |seq n − qf| + 1/2^k ≤ eps.
+def Near : spec Π (seq : Π (+ n : Nat) → Q) → Π (qf : Q) → Π (eps : Q) → Π (mod : Π (+ k : Nat) → Nat) → Type :=
+  λ (seq : Π (+ n : Nat) → Q) → λ (qf : Q) → λ (eps : Q) → λ (mod : Π (+ k : Nat) → Nat) →
+    Π (P : Type) →
+    (Π (+ k : Nat) → Π (+ n : Nat) →
+      Π (past : Le (mod k) n) →
+      Π (gap : LeQ (addQ (absDiff (seq n) qf) (powHalf k)) eps) →
+      P) →
+    P
+
+-- For every extra precision j, some index n0 is late enough that every
+-- later approximant lies within eps + 1/2^j of x. The exists is the
+-- elimination form: every consequence of such an n0 holds.
+def Later : spec Π (x : Q) → Π (seq : Π (+ n : Nat) → Q) → Π (eps : Q) → Π (j : Nat) → Π (n0 : Nat) → Type :=
+  λ (x : Q) → λ (seq : Π (+ n : Nat) → Q) → λ (eps : Q) → λ (j : Nat) → λ (n0 : Nat) →
+    Π (m : Nat) → Π (jm : Le n0 m) →
+    LeQ (absDiff (seq m) x) (addQ eps (powHalf j))
+
+def AbsLe : spec Π (- f : F32) → Π (x : Q) → Π (seq : Π (+ n : Nat) → Q) → Π (eps : Q) → Type :=
+  λ (- f : F32) → λ (x : Q) → λ (seq : Π (+ n : Nat) → Q) → λ (eps : Q) →
+    Π (+ j : Nat) → Π (P : Type) →
+    (Π (n0 : Nat) → Later x seq eps j n0 → P) →
+    P
+
+axiom triBound : evidence
+    Π (a : Q) → Π (b : Q) → Π (c : Q) →
+    Π (slack : Q) → Π (eps : Q) → Π (extra : Q) →
+    Π (- close : LeQ (absDiff b c) slack) →
+    Π (- gap : LeQ (addQ (absDiff b a) slack) eps) →
+    Π (- wide : LeQ zeroQ extra) →
+    LeQ (absDiff c a) (addQ eps extra)
+
+def proj_ok : evidence
+    Π (+ seq : Π (+ n : Nat) → Q) →
+    Π (+ mod : Π (+ k : Nat) → Nat) →
+    Π (- cau : Cauchy seq mod) →
+    Π (+ eps : Q) →
+    Π (- f : F32) →
+    Π (+ qf : Q) →
+    Π (+ w : Near seq qf eps mod) →
+    AbsLe f qf seq eps :=
+  λ (+ seq : Π (+ n : Nat) → Q) →
+  λ (+ mod : Π (+ k : Nat) → Nat) →
+  λ (- cau : Cauchy seq mod) →
+  λ (+ eps : Q) →
+  λ (- f : F32) →
+  λ (+ qf : Q) →
+  λ (+ w : Near seq qf eps mod) →
+    λ (+ j : Nat) → λ (P : Type) →
+    λ (kont : Π (n0 : Nat) → Later qf seq eps j n0 → P) →
+      w P (λ (+ k : Nat) → λ (+ n : Nat) →
+        λ (past : Le (mod k) n) →
+        λ (gap : LeQ (addQ (absDiff (seq n) qf) (powHalf k)) eps) →
+          kont (mod k) (λ (m : Nat) → λ (jm : Le (mod k) m) →
+            triBound qf (seq n) (seq m) (powHalf k) eps (powHalf j)
+              (cau k n m past jm) gap (room j)))
+
+-- The residual. The real and the witness are erased. Only the float remains.
+def hold : run
+    Π (- r : EvReal) →
+    Π (- seq : Π (+ n : Nat) → Q) →
+    Π (- qf : Q) →
+    Π (- eps : Q) →
+    Π (- mod : Π (+ k : Nat) → Nat) →
+    Π (- p : Near seq qf eps mod) →
+    Π (f : F32) →
+    F32 :=
+  λ (- r : EvReal) →
+  λ (- seq : Π (+ n : Nat) → Q) →
+  λ (- qf : Q) →
+  λ (- eps : Q) →
+  λ (- mod : Π (+ k : Nat) → Nat) →
+  λ (- p : Near seq qf eps mod) →
+  λ (f : F32) →
+    f
