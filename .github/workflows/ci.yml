@@ -66,14 +66,16 @@ jobs:
   elixir:
     name: Elixir
     runs-on: ${{ vars.CI_RUNNER }}
-    timeout-minutes: 20
+    # naga and the wgpu crate compile on the first run. The cargo cache
+    # keeps a later run inside the previous budget.
+    timeout-minutes: 40
     env:
       MIX_ENV: test
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the ARM assembler, QEMU, and python3-pytest
-        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest
+      - name: Install the ARM assembler, QEMU, python3-pytest, and lavapipe
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest mesa-vulkan-drivers
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -140,12 +142,36 @@ jobs:
           restore-keys: |
             mix-${{ runner.os }}-
 
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            test/support/naga_validate/target
+          key: cargo-naga-${{ runner.os }}-${{ hashFiles('test/support/naga_validate/Cargo.lock', 'test/support/naga_validate/Cargo.toml') }}
+          restore-keys: |
+            cargo-naga-${{ runner.os }}-
+
       - run: elixir --version
       - run: node --version
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
       - run: mix test --warnings-as-errors
+      - name: GPU kernels on the software Vulkan device
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/gpu-test.log"
+          status=0
+          mix test --warnings-as-errors --only gpu >"$log" 2>&1 || status=$?
+          cat "$log"
+          if grep -q "skipped: no adapter" "$log"; then
+            echo "no Vulkan adapter; mesa-vulkan-drivers did not expose one" >&2
+            exit 1
+          fi
+          exit "$status"
       - name: Slow synthesis certificate
         run: mix test --warnings-as-errors --only slow
       - run: mix muro.check

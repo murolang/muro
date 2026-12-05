@@ -14,7 +14,8 @@
 # (OTP 27.2) and Elixir 1.20.4 (OTP 28.1), and the Elixir job runs it
 # again on Elixir 1.20.4 (OTP 29), over every example
 # except the keyed family. The bytes match for `:elixir`, `:c`, `:rust`,
-# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:node`, `:mbi`, and `:exunit`. A change to the
+# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:wgsl`, `:node`, `:mbi`, and
+# `:exunit`. A change to the
 # header comment in `Muro.Emit.emit_module/2` changes `:elixir` and fails
 # the digest. `:node` and ExUnit `:source` are these raw bytes too.
 #
@@ -79,7 +80,8 @@ defmodule Muro.EmitExamples do
       otp: attempt(fn -> stem_render(&Muro.Emit.Otp.render/2, book, stem) end),
       node: attempt(fn -> node(book, stem) end),
       mbi: attempt(fn -> mbi(closed) end),
-      exunit: attempt(fn -> exunit(opened, path) end)
+      exunit: attempt(fn -> exunit(opened, path) end),
+      wgsl: attempt(fn -> wgsl(book, stem) end)
     }
   end
 
@@ -133,6 +135,9 @@ defmodule Muro.EmitExamples do
 
   defp mbi({:error, msg}), do: {:error, msg}
   defp mbi({:ok, book}), do: Muro.Emit.Mbi.render(Muro.Prelude.for_emit(book))
+
+  defp wgsl({:error, msg}, _stem), do: {:error, msg}
+  defp wgsl({:ok, book}, stem), do: Muro.Emit.Wgsl.render(book, stem)
 
   defp exunit({:error, msg}, _path), do: {:error, msg}
 

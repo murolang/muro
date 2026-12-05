@@ -1,0 +1,208 @@
+defmodule Muro.EmitWgslTest do
+  use ExUnit.Case, async: false
+
+  @kernels ~w(saxpy shift1 ident sum32 prefixes iota)
+
+  test "gpu_kernels.muro is the U32 fragment" do
+    assert {:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")
+
+    for name <- @kernels do
+      assert text =~ "// kernel #{name}\n", "missing kernel #{name}"
+      refute text =~ "// refused #{name}:", "refused #{name}"
+    end
+
+    assert text =~ "gid.x >= params.n"
+    assert text =~ "fn muro_shr_32"
+    assert text =~ "if (amount >= 32u) { return 0u; }"
+    assert text =~ "op(smem[lid.x], smem[lid.x + offset])"
+    assert text =~ "op(a[lid.x - offset], a[lid.x])"
+    assert text =~ "pub mod muro__sessions"
+    refute text =~ "unsafe"
+  end
+
+  test "a shift at the width is the guarded value, not a masked shift" do
+    text =
+      refuse("""
+      import "std:gpu.muro"
+      def wide : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+        λ (-n : Nat) → λ (xs : Vec U32 n) →
+          gmap U32 U32 n (λ (x : U32) → shri x 32) xs
+      """)
+
+    assert text =~ "// kernel wide\n"
+    assert text =~ "if (amount >= 32u) { return 0u; }"
+  end
+
+  test "the schedule test entry keeps left then right" do
+    op = "fn op(a: u32, b: u32) -> u32 { if (b == 0u) { return a; } return b; }\n"
+    sch = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
+    assert sch.reduce =~ "op(smem[lid.x], smem[lid.x + offset])"
+    assert sch.scan =~ "op(a[lid.x - offset], a[lid.x])"
+    refute sch.reduce =~ "op(smem[lid.x + offset], smem[lid.x])"
+  end
+
+  test "the generated crate names the argument-order probe" do
+    dir = tmp("crate")
+    assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    assert lib =~ "pub fn last_nonzero_for_test"
+    assert lib =~ "if (b == 0u) { return a; }"
+    assert lib =~ "fn read_before_wait"
+    assert lib =~ "fn double_free"
+    assert lib =~ "fn use_after_free"
+    assert Enum.any?(paths, &String.ends_with?(&1, "sum32.wgsl"))
+    assert Enum.any?(paths, &String.ends_with?(&1, "prefixes_add.wgsl"))
+  end
+
+  test "named refusals" do
+    assert refuse("def bad : run I64 := toI64 1\n") =~
+             "// refused bad: I64 is outside the U32 fragment"
+
+    assert refuse("def bad : run U64 := toU64 1\n") =~
+             "// refused bad: U64 is outside the U32 fragment"
+
+    assert refuse("""
+           def bad : run Π (x : F32) → F32 :=
+             λ (x : F32) → x
+           """) =~ "// refused bad: F32 is outside the U32 fragment"
+
+    assert refuse("def plain : run U32 := toU32 1\n") =~
+             "// refused plain: not a combinator kernel"
+
+    for {op, expr} <- [
+          {"divi",
+           "(match (divi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
+          {"remi",
+           "(match (remi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
+          {"toNat", "toU32 (toNat x)"}
+        ] do
+      text =
+        refuse("""
+        import "std:gpu.muro"
+        def bad : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+          λ (-n : Nat) → λ (xs : Vec U32 n) →
+            gmap U32 U32 n (λ (x : U32) → #{expr}) xs
+        """)
+
+      assert text =~ "// refused bad: #{op} is outside the U32 fragment", text
+    end
+
+    for op <- ["addc", "subc", "mulc"] do
+      text =
+        refuse("""
+        def bad : run Π (x : U32) → Π (y : U32) → Opt U32 :=
+          λ (x : U32) → λ (y : U32) → #{op} x y
+        """)
+
+      assert text =~ "// refused bad: #{op} is outside the U32 fragment", text
+    end
+
+    assert refuse("""
+           import "std:gpu.muro"
+           def nats : run Π (-n : Nat) → Π (xs : Vec Nat n) → Vec Nat n :=
+             λ (-n : Nat) → λ (xs : Vec Nat n) →
+               gmap Nat Nat n (λ (x : Nat) → suc x) xs
+           """) =~ "// refused nats: non-scalar body is outside the U32 fragment"
+
+    assert recurse_reason() == "recursion is outside the U32 fragment"
+
+    std = refuse_path("lib/muro/std/gpu.muro")
+    assert std =~ "// refused gmap: recursion is outside the U32 fragment"
+    assert std =~ "// refused add32: not a combinator kernel"
+
+    assert law_reason(:law) == "wlaw is outside the U32 fragment"
+    assert law_reason(:link) == "wlink is outside the U32 fragment"
+  end
+
+  test "--out is only valid with wgsl" do
+    assert {:raise, "", "--out is only valid with --backend wgsl"} =
+             Muro.CLI.Emit.run(["examples/vec.muro", "--backend", "rust", "--out", "out"])
+
+    assert {:ok, text, ""} =
+             Muro.CLI.Emit.run(["examples/gpu_kernels.muro", "--backend", "wgsl"])
+
+    assert text =~ "// kernel saxpy\n"
+  end
+
+  test "naga validates every emitted kernel" do
+    dir = tmp("kernels")
+    assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) >= 7
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  defp refuse(src) do
+    dir = tmp("book")
+    path = Path.join(dir, "b.muro")
+    File.write!(path, src)
+    refuse_path(path)
+  end
+
+  defp refuse_path(path) do
+    case Muro.emit_wgsl(path) do
+      {:ok, text} when is_binary(text) -> text
+      other -> flunk("emit failed: #{inspect(other)}")
+    end
+  end
+
+  defp law_reason(op) do
+    book = erased("examples/gpu_kernels.muro")
+    saxpy = Enum.find(book, &(&1.name == "saxpy"))
+    kernels = Muro.Emit.Wgsl.kernels([%{saxpy | body: {:word, op, []}}])
+    kernel = Enum.find(kernels, &(&1.name == "saxpy"))
+    kernel.reason
+  end
+
+  # `step` checks as the identity. The emitter then sees a body that calls
+  # `step`. The checker would refuse that body (`recursive call does not
+  # descend`), so this entry is the emitter's own recursion refusal.
+  defp recurse_reason do
+    src = """
+    import "std:gpu.muro"
+    def step : run Π (x : U32) → U32 :=
+      λ (x : U32) → x
+    def loop : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → step x) xs
+    """
+
+    path = Path.join(tmp("rec"), "rec.muro")
+    File.write!(path, src)
+    book = erased(path)
+
+    book =
+      Enum.map(book, fn
+        %{name: "step", body: {:lam, q, ty, name, {:var, name}}} = defn ->
+          %{defn | body: {:lam, q, ty, name, {:app, {:var, "step"}, {:var, name}}}}
+
+        other ->
+          other
+      end)
+
+    kernel = Enum.find(Muro.Emit.Wgsl.kernels(book), &(&1.name == "loop"))
+    kernel.reason
+  end
+
+  defp erased(path) do
+    {:ok, loaded} = Muro.Load.file(path)
+    loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+  end
+
+  defp tmp(tag) do
+    dir = Path.join(System.tmp_dir!(), "muro_wgsl_#{tag}_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+end
