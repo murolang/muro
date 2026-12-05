@@ -1,0 +1,91 @@
+-- The server end of one WebSocket connection (RFC 6455) as a session.
+--
+-- The host reads the socket. It frames the opening handshake and passes
+-- the field values to upgradeCheck (upgrade.muro), and it passes the
+-- octets of each client frame to parseHead (frame.muro). The session
+-- says what the server owes next: after the handshake, a 101 response or
+-- a refusal; after each complete client frame, an echo of a data frame,
+-- a Pong for a Ping, nothing for an unsolicited Pong, and a Close for a
+-- Close or a frame that fails the connection. After that Close the
+-- connection is over.
+--
+-- The test copies this file to ws_server.muro and writes ws_upgrade.muro
+-- and ws_frame.muro beside it: the two muro-http books without their Nat
+-- wrappers. The `.in` suffix keeps the corpus scans from reading it here,
+-- where its imports are missing.
+
+import "ws_upgrade.muro"
+import "ws_frame.muro"
+
+-- The handshake verdict, from the first rule a request breaks.
+data Verdict : Type where
+  vOpen : Verdict
+  vRefuse : Verdict
+
+def verdict : run Π (+ u : Upgrade) → Verdict :=
+  λ (+ u : Upgrade) →
+    match u motive (λ _ → Verdict)
+      | upOk => vOpen
+      | upMethod => vRefuse
+      | upVersion => vRefuse
+      | upUpgrade => vRefuse
+      | upConnection => vRefuse
+      | upHost => vRefuse
+      | upWsVersion => vRefuse
+      | upKey => vRefuse
+
+-- What a complete client frame is to the session.
+data Ev : Type where
+  evData : Ev
+  evPing : Ev
+  evPong : Ev
+  evClose : Ev
+  evFail : Ev
+
+def opEvent : run Π (+ op : Op) → Ev :=
+  λ (+ op : Op) →
+    match op motive (λ _ → Ev)
+      | opCont => evData
+      | opText => evData
+      | opBinary => evData
+      | opClose => evClose
+      | opPing => evPing
+      | opPong => evPong
+      | opReserved => evFail
+
+-- kMore is not an event: the host reads more octets first.
+def frameEvent : run Π (+ h : Head) → Ev :=
+  λ (+ h : Head) →
+    match (kindOf h) motive (λ _ → Ev)
+      | kOk => opEvent (headOpOf h)
+      | kMore => evFail
+      | kProtocol => evFail
+      | kTooBig => evFail
+
+-- What the server sends.
+data Hello : Type where
+  hello : Hello
+
+data Refusal : Type where
+  refusal : Refusal
+
+data Echo : Type where
+  echo : Echo
+
+data Pong : Type where
+  pong : Pong
+
+data Shut : Type where
+  shut : Shut
+
+session ws-server :=
+  recv (u : Upgrade) (case (verdict u)
+    | vOpen => send Hello (rec X. recv (e : Ev) (case e
+        | evData => send Echo X
+        | evPing => send Pong X
+        | evPong => X
+        | evClose => send Shut end
+        | evFail => send Shut end))
+    | vRefuse => send Refusal end)
+
+session ws-client := dual ws-server

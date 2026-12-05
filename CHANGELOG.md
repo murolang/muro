@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.26.6
 
-Callers change nothing. This is additive. No version file moves.
+Callers change nothing. This is additive.
 
 `examples/real_proj.muro` defines `EvReal`, an evidence Cauchy real: a
 sequence of non-negative dyadics, a modulus, and the Cauchy property,
@@ -47,6 +47,51 @@ parameter or `addt`. See `manual/reals.md` and `manual/limits.md`.
 - `AGENTS.md`
 - `llms.txt`
 - `CHANGELOG.md`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.6"}`.
+- Version 0.26.6.
+
+## 0.26.4
+
+`--backend asm` emits each session as a zero-heap Cortex-M0 step
+function, after the runs, in the protocol image and in the Nat image
+(#387). A session `s` is `muro_sess_s_init`, `muro_sess_s_step`, and
+`muro_sess_s_expect`. The host owns one state word, passes each event
+as a direction, a kind, and a word, and gets a status back. A refused
+event leaves the state word unchanged. The direction, kind, and status
+numbers are the C stepper's. A data word is the constructor's index in
+its own type, the tag the image's runs take and return; C's
+`step_word` numbers constructors across the book instead. A case on
+the value just exchanged, or on a protocol-image run of it, is a
+compare in the step. Payloads are Nat, Bit, Unit, and all-nullary
+data.
+
+A session outside that fragment (parameters, evidence actions, pairs,
+records, vectors, data with fields, unguarded recursion, a run case
+the image cannot call) is omitted with `@ session s is not emitted:
+reason` in the file, as the Rust and JavaScript steppers omit one. The
+runs and the other sessions are still emitted, so a book that emitted
+before still does. A book with sessions and no run is the zero-heap
+image, so its file no longer carries the Nat arena and `muro_suc`,
+`muro_from_u64`, `muro_to_u64`, and `muro_reset`, which nothing in it
+called; `examples/ping.muro` is the recorded image that changes.
+
+Tests run every emitted session of the session example books against
+the `--backend fsm` machine on seeded traces, refused events included,
+through a C driver on QEMU. A C host on QEMU runs a WebSocket server
+through the generated code: the RFC 6455 upgrade check, frame headers,
+and a `ws-server` session, with a text and binary echo, Ping and Pong,
+Close, a refused event after Close, a connection failed with 1002, and
+a handshake refused with 426. Run results are checked against
+`Muro.IR.Eval`. The upgrade book from muro-http is vendored under
+`test/fixtures/muro-http/ws/`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.4"}`.
+- Version 0.26.4.
 
 ## 0.26.3
 
