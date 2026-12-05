@@ -243,6 +243,15 @@ defmodule Muro.EmitHaskellTest do
     refute src =~ "import qualified Data.Bits"
   end
 
+  test "a dropped instance does not pull in a Prelude import" do
+    for {name, text} <- no_derive_cases() do
+      src = render_text!(name, text)
+      refute src =~ "import qualified Prelude as MuroP", src
+      refute src =~ "muro__deep ::", src
+      refute src =~ "instance Muro__Rnf ", src
+    end
+  end
+
   test "a long list is reduced in place, with the spine in tail position" do
     src = render_text!("spine.muro", spine_src())
 
@@ -351,6 +360,46 @@ defmodule Muro.EmitHaskellTest do
         λ (s : Stream Nat) →
           unfold 0 (λ (- _ : Nat) → (s, 0))
       """
+  end
+
+  defp no_derive_cases do
+    [
+      {"fn_one.muro",
+       """
+       data FnOne : Type where
+         mk : (Nat → Nat) → FnOne
+
+       def go : run Nat := 0
+       """},
+      {"fn_two.muro",
+       """
+       data FnTwo : Type where
+         mk : (Nat → Nat) → (Nat → Nat) → FnTwo
+
+       def go : run Nat := 0
+       """},
+      {"str_one.muro",
+       """
+       data StrOne : Type where
+         mk : Stream Nat → StrOne
+
+       def go : run Nat := 0
+       """},
+      {"str_nat.muro",
+       """
+       data StrNat : Type where
+         mk : Nat → Stream Nat → StrNat
+
+       def go : run Nat := 0
+       """},
+      {"str_two.muro",
+       """
+       data StrTwo : Type where
+         mk : Nat → Nat → Stream Nat → StrTwo
+
+       def go : run Nat := 0
+       """}
+    ]
   end
 
   defp marks_src do

@@ -152,12 +152,21 @@ defmodule Muro.Emit.Haskell do
            env = Map.put(env, :fields, fields),
            env = Map.put(env, :no_derive, no_derive(env)),
            env = Map.put(env, :spine, spine_graph(env)) do
-        {data_src, inst_src} = data_source(env)
+        {data_src, data_needs, inst_src, inst_needs} = data_source(env)
 
         case runs_source(env) do
-          {:ok, fun_src, exported} ->
+          {:ok, fun_src, exported, funs_needs} ->
             {:ok,
-             %{data: data_src, instances: inst_src, funs: fun_src, exported: exported, env: env}}
+             %{
+               data: data_src,
+               data_needs: data_needs,
+               instances: inst_src,
+               inst_needs: inst_needs,
+               funs: fun_src,
+               funs_needs: funs_needs,
+               exported: exported,
+               env: env
+             }}
 
           {:error, _} = err ->
             err
@@ -198,9 +207,10 @@ defmodule Muro.Emit.Haskell do
     )
   end
 
-  # One process-local supply for every generated binder, and the set of
-  # runtime helpers the terms actually asked for. `lower/3` returns a
-  # string, so the supply is not threaded through the environment.
+  # One process-local supply for every generated binder. Needs for a
+  # fragment are collected with that fragment's text and merged only
+  # when `source/2` emits it. `lower/3` returns a string, so the supply
+  # is not threaded through the environment.
   # `muro__gN` is outside the image of `value_base/1`: `encode/1` writes
   # no underscore, and the keyword and uppercase spellings add `_k`,
   # `_c`, or `_` plus a decimal, never `__`.
@@ -234,7 +244,20 @@ defmodule Muro.Emit.Haskell do
     alias <> "." <> name
   end
 
-  defp needs, do: state().needs
+  # Needs recorded while building a fragment are part of that fragment.
+  # The parent set is restored, and only `source/2` merges the fragments
+  # it actually emits.
+  defp collect_needs(fun) do
+    parent = state().needs
+    put_state(%{state() | needs: MapSet.new()})
+
+    try do
+      result = fun.()
+      {result, state().needs}
+    after
+      put_state(%{state() | needs: parent})
+    end
+  end
 
   defp use_helper(atom) when is_atom(atom) do
     need(atom)
@@ -572,8 +595,15 @@ defmodule Muro.Emit.Haskell do
         end)
 
     data = rows |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
-    inst = rows |> Enum.map(&elem(&1, 1)) |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
-    {data, inst}
+    inst = rows |> Enum.map(&elem(&1, 2)) |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+
+    data_needs =
+      Enum.reduce(rows, MapSet.new(), fn {_, n, _, _}, acc -> MapSet.union(acc, n) end)
+
+    inst_needs =
+      Enum.reduce(rows, MapSet.new(), fn {_, _, _, n}, acc -> MapSet.union(acc, n) end)
+
+    {data, data_needs, inst, inst_needs}
   end
 
   defp type_block(env, name, ctor_names) do
@@ -592,28 +622,36 @@ defmodule Muro.Emit.Haskell do
 
     env = %{env | cur_tparams: pmap}
 
-    ctors =
-      ctor_names
-      |> Enum.with_index()
-      |> Enum.map_join("\n", fn {cname, i} ->
-        lays = Map.get(env.fields, {name, cname}, [])
-        c = Map.fetch!(env.ctors, {name, cname})
-        fields = Enum.map_join(lays, " ", &field_ty(env, &1))
-        fields = if fields == "", do: "", else: " " <> fields
-        sep = if i == 0, do: "=", else: "|"
-        "  #{sep} #{c}#{fields}"
+    {decl, decl_needs} =
+      collect_needs(fn ->
+        ctors =
+          ctor_names
+          |> Enum.with_index()
+          |> Enum.map_join("\n", fn {cname, i} ->
+            lays = Map.get(env.fields, {name, cname}, [])
+            c = Map.fetch!(env.ctors, {name, cname})
+            fields = Enum.map_join(lays, " ", &field_ty(env, &1))
+            fields = if fields == "", do: "", else: " " <> fields
+            sep = if i == 0, do: "=", else: "|"
+            "  #{sep} #{c}#{fields}"
+          end)
+
+        ctors = if ctors == "", do: "", else: "\n" <> ctors
+
+        deriving =
+          if MapSet.member?(env.no_derive, name) do
+            ""
+          else
+            "\n  deriving (#{q(:p, "Eq")}, #{q(:p, "Show")})"
+          end
+
+        "data #{tname}#{ptxt}#{ctors}#{deriving}\n"
       end)
 
-    ctors = if ctors == "", do: "", else: "\n" <> ctors
+    {inst, inst_needs} =
+      collect_needs(fn -> force_instance(env, name, ctor_names, ptxt) end)
 
-    deriving =
-      if MapSet.member?(env.no_derive, name) do
-        ""
-      else
-        "\n  deriving (#{q(:p, "Eq")}, #{q(:p, "Show")})"
-      end
-
-    {"data #{tname}#{ptxt}#{ctors}#{deriving}\n", force_instance(env, name, ctor_names, ptxt)}
+    {decl, decl_needs, inst, inst_needs}
   end
 
   defp field_ty(env, lay) do
@@ -679,7 +717,13 @@ defmodule Muro.Emit.Haskell do
 
       true ->
         {pats, calls} = rnf_fields(env, name, lays)
-        rhs = Enum.join(calls, " `#{q(:p, "seq")}` ")
+
+        rhs =
+          case calls do
+            [one] -> one
+            many -> Enum.join(many, " `" <> q(:p, "seq") <> "` ")
+          end
+
         "  muro__rnf (#{c} #{Enum.join(pats, " ")}) = #{rhs}"
     end
   end
@@ -927,18 +971,22 @@ defmodule Muro.Emit.Haskell do
   # -- runs ------------------------------------------------------------------
 
   defp runs_source(env) do
-    Enum.reduce_while(env.funs, {:ok, [], []}, fn fun, {:ok, srcs, exp} ->
-      case fun_src(env, fun) do
-        {:ok, src, export?} ->
-          exp = if export?, do: exp ++ [Map.fetch!(env.fun_hs, fun_key(fun))], else: exp
-          {:cont, {:ok, srcs ++ [src], exp}}
+    {result, funs_needs} =
+      collect_needs(fn ->
+        Enum.reduce_while(env.funs, {:ok, [], []}, fn fun, {:ok, srcs, exp} ->
+          case fun_src(env, fun) do
+            {:ok, src, export?} ->
+              exp = if export?, do: exp ++ [Map.fetch!(env.fun_hs, fun_key(fun))], else: exp
+              {:cont, {:ok, srcs ++ [src], exp}}
 
-        {:error, _} = err ->
-          {:halt, err}
-      end
-    end)
-    |> case do
-      {:ok, srcs, exp} -> {:ok, Enum.join(srcs, "\n"), exp}
+            {:error, _} = err ->
+              {:halt, err}
+          end
+        end)
+      end)
+
+    case result do
+      {:ok, srcs, exp} -> {:ok, Enum.join(srcs, "\n"), exp, funs_needs}
       err -> err
     end
   end
@@ -2323,12 +2371,21 @@ defmodule Muro.Emit.Haskell do
 
   defp source(image, path) do
     env = image.env
-    {exports, closed} = export_list(env, image.exported)
-    runtime = runtime_text(closed)
-    helpers = helper_text(closed)
+    kept = MapSet.union(image.data_needs, image.funs_needs)
+    closed = close_needs(kept)
     # Instances are dead code until something calls `muro__rnf`. That
     # call is `muro__deep`, whose dependency pulls `:rnf` into `closed`.
-    instances = if has?(closed, :rnf), do: image.instances, else: ""
+    # Their needs count only when the fragment is kept.
+    {instances, closed} =
+      if has?(closed, :rnf) do
+        {image.instances, close_needs(MapSet.union(kept, image.inst_needs))}
+      else
+        {"", closed}
+      end
+
+    exports = export_list(env, image.exported, closed)
+    runtime = runtime_text(closed)
+    helpers = helper_text(closed)
     chunk = runtime <> image.data <> "\n" <> instances <> helpers <> image.funs
     imports = import_text(closed)
     mod = module_name(path)
@@ -2362,13 +2419,12 @@ defmodule Muro.Emit.Haskell do
     end
   end
 
-  defp export_list(env, exported_funs) do
+  defp export_list(env, exported_funs, closed) do
     data_exports =
       Enum.map(env.order, fn name ->
         t = Map.fetch!(env.type_hs, name)
         d = Map.fetch!(env.data, name)
         cs = Enum.map(d.ctors, &Map.fetch!(env.ctors, {name, &1.name}))
-        _ = type_block_mention(env, name)
         export_type(t, cs)
       end)
 
@@ -2380,8 +2436,6 @@ defmodule Muro.Emit.Haskell do
         cs = Enum.map(env.atoms, &Map.fetch!(env.ctors, {"Atom", &1}))
         [export_type(t, cs)]
       end
-
-    closed = close_needs(needs())
 
     runtime =
       [
@@ -2406,17 +2460,7 @@ defmodule Muro.Emit.Haskell do
         _ -> "\n  ( " <> Enum.join(rows, "\n  , ") <> "\n  )"
       end
 
-    {text, closed}
-  end
-
-  defp type_block_mention(env, name) do
-    d = Map.fetch!(env.data, name)
-    pmap = Map.get(env.tparams, name, %{})
-    env = %{env | cur_tparams: pmap}
-
-    Enum.map_join(d.ctors, " ", fn c ->
-      Enum.map_join(Map.get(env.fields, {name, c.name}, []), " ", &hs_ty(env, &1))
-    end)
+    text
   end
 
   defp export_type(t, []), do: t

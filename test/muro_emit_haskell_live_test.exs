@@ -439,6 +439,26 @@ defmodule Muro.EmitHaskellLiveTest do
     assert ev!(funs, "go", []) == false
   end
 
+  test "a dropped instance with no deriving compiles under -Wall" do
+    for {name, text} <- no_derive_cases() do
+      dir = fresh!()
+      path = write_muro!(dir, name, text)
+      src = render!(path)
+      mod = Path.basename(name, ".muro") |> Macro.camelize()
+      File.write!(Path.join(dir, mod <> ".hs"), src)
+
+      refute src =~ "import qualified Prelude as MuroP", src
+      refute src =~ "muro__deep ::", src
+      refute src =~ "instance Muro__Rnf ", src
+
+      File.write!(Path.join(dir, "Main.hs"), no_derive_main(mod))
+      ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "go", "Main.hs"])
+      {out, code} = System.cmd(Path.join(dir, "go"), [], cd: dir, stderr_to_stdout: true)
+      assert code == 0, "#{name}: " <> out
+      assert String.trim(out) == "0", "#{name}: " <> out
+    end
+  end
+
   test "an unused stream does not run an aborting first head" do
     dir = fresh!()
     path = write_muro!(dir, "lazyhead.muro", lazy_head_src())
@@ -1143,6 +1163,58 @@ defmodule Muro.EmitHaskellLiveTest do
 
     def get : run Π (a : Foo 0 Nat) → Nat :=
       λ (a : Foo 0 Nat) → match a motive (λ _ → Nat) | mk x => x
+    """
+  end
+
+  defp no_derive_cases do
+    [
+      {"fn_one.muro",
+       """
+       data FnOne : Type where
+         mk : (Nat → Nat) → FnOne
+
+       def go : run Nat := 0
+       """},
+      {"fn_two.muro",
+       """
+       data FnTwo : Type where
+         mk : (Nat → Nat) → (Nat → Nat) → FnTwo
+
+       def go : run Nat := 0
+       """},
+      {"str_one.muro",
+       """
+       data StrOne : Type where
+         mk : Stream Nat → StrOne
+
+       def go : run Nat := 0
+       """},
+      {"str_nat.muro",
+       """
+       data StrNat : Type where
+         mk : Nat → Stream Nat → StrNat
+
+       def go : run Nat := 0
+       """},
+      {"str_two.muro",
+       """
+       data StrTwo : Type where
+         mk : Nat → Nat → Stream Nat → StrTwo
+
+       def go : run Nat := 0
+       """}
+    ]
+  end
+
+  defp no_derive_main(mod) do
+    """
+    module Main (main) where
+
+    import qualified #{mod}
+    import Prelude
+
+    main :: IO ()
+    main = print #{mod}.go
     """
   end
 
