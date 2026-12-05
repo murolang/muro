@@ -44,12 +44,12 @@ prime:
 mix:
   push {r4, lr}
   sub sp, #32
-  mov r2, r1
+  movs r2, r1
   eors r0, r2
-  mov r4, r0
+  movs r4, r0
   bl prime
-  mov r2, r0
-  mov r0, r4
+  movs r2, r0
+  movs r0, r4
   muls r0, r2, r0
   add sp, #32
   pop {r4, pc}
@@ -63,31 +63,31 @@ mix:
 hash:
   push {r4, r5, r6, lr}
   sub sp, #32
-  mov r4, r0
-  mov r5, r1
+  movs r4, r0
+  movs r5, r1
   bl offset
-  mov r6, r0
+  movs r6, r0
 .Lp3_0:
   cmp r5, #0
   bne .Lp3_M0
   bl .Lp3_1
 .Lp3_M0:
-  mov r0, r4
-  mov r1, r5
+  movs r0, r4
+  movs r1, r5
   ldrb r2, [r0]
   adds r0, #1
   subs r1, #1
-  mov r4, r0
-  mov r0, r2
-  mov r5, r1
-  mov r1, r4
-  mov r2, r5
-  mov r3, r6
+  movs r4, r0
+  movs r0, r2
+  movs r5, r1
+  movs r1, r4
+  movs r2, r5
+  movs r3, r6
   bl step0
-  mov r6, r0
+  movs r6, r0
   bl .Lp3_0
 .Lp3_1:
-  mov r0, r6
+  movs r0, r6
   add sp, #32
   pop {r4, r5, r6, pc}
 .size hash, .-hash
@@ -98,10 +98,10 @@ hash:
 .thumb_func
 step0:
   push {r7, lr}
-  mov r1, r3
-  mov r7, r1
-  mov r1, r0
-  mov r0, r7
+  movs r1, r3
+  movs r7, r1
+  movs r1, r0
+  movs r0, r7
   bl mix
   pop {r7, pc}
 .size step0, .-step0

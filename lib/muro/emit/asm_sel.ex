@@ -1130,7 +1130,7 @@ defmodule Muro.Emit.AsmSel do
         st,
         {:op, [d], [s], 0,
          fn [rd], [rs], [] ->
-           if rd == rs, do: [], else: ["  mov r#{rd}, r#{rs}"]
+           if rd == rs, do: [], else: [AsmAlloc.mov_rr(rd, rs)]
          end}
       )
     end)

@@ -116,7 +116,7 @@ plus:
   bl muro_suc
   bl .Ln0_1
 .Ln0_0:
-  mov r0, r1
+  movs r0, r1
 .Ln0_1:
   add sp, #4
   pop {pc}
@@ -147,12 +147,12 @@ half:
   bl .Ln1_3
 .Ln1_2:
   ldr r1, =muro_zero_obj
-  mov r0, r1
+  movs r0, r1
 .Ln1_3:
   bl .Ln1_1
 .Ln1_0:
   ldr r1, =muro_zero_obj
-  mov r0, r1
+  movs r0, r1
 .Ln1_1:
   add sp, #4
   pop {pc}

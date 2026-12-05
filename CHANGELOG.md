@@ -3,10 +3,14 @@
 ## 0.26.5
 
 `--backend asm` keeps a live value in a register on Cortex-M0. `r0`–`r3`
-carry arguments and results. `r4`–`r7` are saved when the function uses
-them. `r8`–`r12` are used through `mov` when a value is live across a
-call or the low registers are full. A value that does not fit is
-spilled. A composite of four bytes or less is returned in `r0`, so a C
+carry arguments and results. A value is assigned one of `r0`–`r6`, then
+`r12`, then `r8`–`r11`. `r7` is only a scratch: it builds an address past
+1020 bytes and breaks a copy cycle. `r6` is reserved the same way when
+the frame is too far for one scratch. `r0`–`r3` and `r12` are
+caller-saved. `r4`–`r6` and `r8`–`r11` are callee-saved, so a value that
+is live across a call takes one of those, and a high register is moved
+with `mov`. A low-to-low copy is `movs`, the ARMv6-M encoding, at points
+where the flags are dead. A value that does not fit is spilled. A composite of four bytes or less is returned in `r0`, so a C
 caller on the chip can call the generated function. A larger composite
 is still returned through a hidden result pointer. Session step
 functions are the same bytes at the C boundary.

@@ -128,7 +128,8 @@ defmodule Muro.Emit.AsmAlloc do
   # `{:cbr, uses, cond, label, fun}` fun.(regs) is the compare
   # `{:mldr, dst, mem, word}` `{:mstr, src, mem, word}` `{:madr, dst, mem, word}`
   # `{:label, name}` `{:br, cond, name}` `{:comment, text}`
-  defp liveness(ops) do
+  @doc false
+  def liveness(ops) when is_list(ops) do
     n = length(ops)
     indexed = Enum.with_index(ops)
 
@@ -223,6 +224,12 @@ defmodule Muro.Emit.AsmAlloc do
   # A definition does not overlap a source that dies there, so a
   # successor chain stays in one register. A value still live after a
   # call is marked and takes a callee-saved register.
+  @doc false
+  def allocate(ops, reserved \\ []) when is_list(ops) do
+    {live_in, live_out} = liveness(ops)
+    allocate(ops, live_in, live_out, reserved)
+  end
+
   defp allocate(ops, live_in, live_out, reserved) do
     calls =
       ops
@@ -479,19 +486,19 @@ defmodule Muro.Emit.AsmAlloc do
   end
 
   defp store_high(r, off, frame) when off <= 1020 do
-    ["  mov r#{@scratch}, r#{r}"] ++ str_sp(@scratch, off, frame)
+    [mov_rr(@scratch, r)] ++ str_sp(@scratch, off, frame)
   end
 
   defp store_high(r, off, _frame) do
-    ["  mov r#{@aux}, r#{r}"] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+    [mov_rr(@aux, r)] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
   end
 
   defp load_high(r, off, frame) when off <= 1020 do
-    ldr_sp(@scratch, off, frame) ++ ["  mov r#{r}, r#{@scratch}"]
+    ldr_sp(@scratch, off, frame) ++ [mov_rr(r, @scratch)]
   end
 
   defp load_high(r, off, _frame) do
-    addr_r7(off) ++ ["  ldr r#{@aux}, [r#{@scratch}]", "  mov r#{r}, r#{@aux}"]
+    addr_r7(off) ++ ["  ldr r#{@aux}, [r#{@scratch}]", mov_rr(r, @aux)]
   end
 
   defp sp_adjust(_op, 0), do: []
@@ -538,12 +545,16 @@ defmodule Muro.Emit.AsmAlloc do
           {home(v, assign, frame), src_loc(src, frame)}
         end
 
-      pcopy(pairs, frame, st)
+      {lines, st} = pcopy(pairs, frame, st)
+      {lines, %{st | emerg_used: 0}}
     end
   end
 
   defp emit_op({:ret, pairs}, _i, assign, frame, _li, _lo, st, _ops) do
-    pcopy(for({v, reg} <- pairs, do: {{:reg, reg}, home(v, assign, frame)}), frame, st)
+    {lines, st} =
+      pcopy(for({v, reg} <- pairs, do: {{:reg, reg}, home(v, assign, frame)}), frame, st)
+
+    {lines, %{st | emerg_used: 0}}
   end
 
   defp emit_op({:call, name, args, rets}, _i, assign, frame, _li, _lo, st, _ops) do
@@ -572,7 +583,7 @@ defmodule Muro.Emit.AsmAlloc do
         st
       )
 
-    {stack_lines ++ reg_lines ++ ["  bl #{name}"] ++ ret_lines, st}
+    {stack_lines ++ reg_lines ++ ["  bl #{name}"] ++ ret_lines, %{st | emerg_used: 0}}
   end
 
   defp emit_op({:op, defs, uses, ntemp, fun}, i, assign, frame, live_in, live_out, st, _ops) do
@@ -720,14 +731,14 @@ defmodule Muro.Emit.AsmAlloc do
       {:reg, r} when r <= 6 ->
         if MapSet.member?(taken, r) do
           {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
-          {t, more ++ ["  mov r#{t}, r#{r}"], st}
+          {t, more ++ [mov_rr(t, r)], st}
         else
           {r, [], st}
         end
 
       {:reg, r} ->
         {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
-        {t, more ++ ["  mov r#{t}, r#{r}"], st}
+        {t, more ++ [mov_rr(t, r)], st}
 
       {:abs, off} ->
         {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
@@ -785,10 +796,8 @@ defmodule Muro.Emit.AsmAlloc do
         raise "asm alloc ran out of low registers"
 
       r ->
-        n = st.emerg_used
-        if n >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
-        off = frame.emerg_at + 4 * n
-        st = %{st | emerg_used: n + 1, evicted: [{r, off} | st.evicted]}
+        {off, st} = take_emerg(st, frame)
+        st = %{st | evicted: [{r, off} | st.evicted]}
         {r, str_sp(r, off, frame), st}
     end
   end
@@ -822,27 +831,31 @@ defmodule Muro.Emit.AsmAlloc do
        ) do
     clobber = MapSet.new(clobber)
     defset = MapSet.new(defs)
+    used0 = st.emerg_used
 
-    {save_lines, saves} =
-      Enum.reduce(live_out, {[], []}, fn v, {ls, sv} ->
+    # Saves and pcopy share one bump allocator so a break slot cannot
+    # land on a still-live save. copy_in slots are free before copy_out.
+    {save_lines, saves, st} =
+      Enum.reduce(live_out, {[], [], st}, fn v, {ls, sv, st} ->
         if MapSet.member?(defset, v) or not MapSet.member?(live_in, v) do
-          {ls, sv}
+          {ls, sv, st}
         else
           case Map.get(assign, v) do
             {:reg, r} when r <= 6 ->
               if MapSet.member?(clobber, r) do
-                if length(sv) >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
-                off = frame.emerg_at + 4 * length(sv)
-                {ls ++ str_sp(r, off, frame), [{r, off} | sv]}
+                {off, st} = take_emerg(st, frame)
+                {ls ++ str_sp(r, off, frame), [{r, off} | sv], st}
               else
-                {ls, sv}
+                {ls, sv, st}
               end
 
             _ ->
-              {ls, sv}
+              {ls, sv, st}
           end
         end
       end)
+
+    save_offs = MapSet.new(saves, &elem(&1, 1))
 
     {copy_in, st} =
       pcopy(
@@ -850,6 +863,8 @@ defmodule Muro.Emit.AsmAlloc do
         frame,
         st
       )
+
+    st = %{st | emerg_used: used0 + length(saves)}
 
     {copy_out, st} =
       pcopy(
@@ -862,8 +877,11 @@ defmodule Muro.Emit.AsmAlloc do
         st
       )
 
+    refuse_emerg_overlap!(copy_in, save_offs)
+    refuse_emerg_overlap!(copy_out, save_offs)
+
     restore = Enum.flat_map(Enum.reverse(saves), fn {r, off} -> ldr_sp(r, off, frame) end)
-    {save_lines ++ copy_in ++ lines ++ copy_out ++ restore, st}
+    {save_lines ++ copy_in ++ lines ++ copy_out ++ restore, %{st | emerg_used: used0}}
   end
 
   defp emit_cbr(uses, cond, name, fun, assign, frame, live_in, live_out, st) do
@@ -952,7 +970,7 @@ defmodule Muro.Emit.AsmAlloc do
     case cycle do
       {{:reg, _} = dst, {:reg, rs}} = pair ->
         rest = List.delete(pairs, pair)
-        lines = ["  mov r#{@scratch}, r#{rs}"]
+        lines = [mov_rr(@scratch, rs)]
         pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
 
       _ ->
@@ -961,10 +979,7 @@ defmodule Muro.Emit.AsmAlloc do
   end
 
   defp break_slot([{dst, src} | rest], frame, st, acc, spins) do
-    n = st.emerg_used
-    if n >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
-    off = frame.emerg_at + 4 * n
-    st = %{st | emerg_used: n + 1}
+    {off, st} = take_emerg(st, frame)
     lines = move({:abs, off}, src, frame)
     pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1)
   end
@@ -974,18 +989,18 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp move(dst, src, _frame) when dst == src, do: []
 
-  defp move({:reg, rd}, {:reg, rs}, _frame), do: ["  mov r#{rd}, r#{rs}"]
+  defp move({:reg, rd}, {:reg, rs}, _frame), do: [mov_rr(rd, rs)]
 
   defp move({:reg, rd}, {:abs, off}, frame) when rd <= 7, do: ldr_sp(rd, off, frame)
 
   defp move({:reg, rd}, {:abs, off}, frame) do
-    ldr_sp(@scratch, off, frame) ++ ["  mov r#{rd}, r#{@scratch}"]
+    ldr_sp(@scratch, off, frame) ++ [mov_rr(rd, @scratch)]
   end
 
   defp move({:abs, off}, {:reg, rs}, frame) when rs <= 7, do: str_sp(rs, off, frame)
 
   defp move({:abs, off}, {:reg, rs}, frame) do
-    ["  mov r#{@scratch}, r#{rs}"] ++ str_sp(@scratch, off, frame)
+    [mov_rr(@scratch, rs)] ++ str_sp(@scratch, off, frame)
   end
 
   defp move({:abs, dst}, {:abs, src}, frame) do
@@ -1019,7 +1034,7 @@ defmodule Muro.Emit.AsmAlloc do
   end
 
   defp addr_into({:reg, r}, off, frame) do
-    addr_into({:reg, @scratch}, off, frame) ++ ["  mov r#{r}, r#{@scratch}"]
+    addr_into({:reg, @scratch}, off, frame) ++ [mov_rr(r, @scratch)]
   end
 
   defp addr_into({:abs, dest}, off, frame) do
@@ -1038,7 +1053,7 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp str_sp(r, off, frame) when r == @scratch do
     if frame.scratch do
-      ["  mov r#{@aux}, r#{@scratch}"] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+      [mov_rr(@aux, @scratch)] ++ addr_r7(off) ++ ["  str r#{@aux}, [r#{@scratch}]"]
     else
       raise "asm alloc far store of r7 without a scratch register"
     end
@@ -1049,6 +1064,38 @@ defmodule Muro.Emit.AsmAlloc do
   end
 
   defp addr_r7(off), do: load32(@scratch, off) ++ ["  add r#{@scratch}, sp, r#{@scratch}"]
+
+  # ARMv6-M: `movs Rd, Rs` is encoding T1 (LSL #0) and is the only
+  # defined low-to-low register copy. `mov Rd, Rs` is T2, and T2 is
+  # unpredictable when both registers are r0–r7. T1 sets N and Z and
+  # leaves C and V unchanged, so it is only emitted where the flags
+  # are dead. T2 is used when at least one register is high.
+  @doc false
+  def mov_rr(rd, rs) when rd <= 7 and rs <= 7, do: "  movs r#{rd}, r#{rs}"
+  def mov_rr(rd, rs), do: "  mov r#{rd}, r#{rs}"
+
+  defp take_emerg(st, frame) do
+    n = st.emerg_used
+    if n >= frame.emerg, do: raise("asm alloc ran out of emergency slots")
+    {frame.emerg_at + 4 * n, %{st | emerg_used: n + 1}}
+  end
+
+  # Shared take_emerg already prevents overlap. This refuses a
+  # store into a still-live save, including a future pcopy path
+  # that bypasses the bump, rather than silently miscompiling.
+  defp refuse_emerg_overlap!(lines, save_offs) do
+    Enum.each(lines, fn line ->
+      case Regex.run(~r/str r\d+, \[sp, #(\d+)\]/, line) do
+        [_, off] ->
+          if String.to_integer(off) in save_offs do
+            raise "asm alloc emergency save overlapped a copy slot"
+          end
+
+        _ ->
+          :ok
+      end
+    end)
+  end
 
   defp cond_op(:eq), do: "beq"
   defp cond_op(:ne), do: "bne"

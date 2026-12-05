@@ -132,7 +132,7 @@ defmodule Muro.Emit.AsmNat do
     push(
       st,
       {:op, [dst], [src], 0,
-       fn [rd], [rs], [] -> if(rd == rs, do: [], else: ["  mov r#{rd}, r#{rs}"]) end}
+       fn [rd], [rs], [] -> if(rd == rs, do: [], else: [AsmAlloc.mov_rr(rd, rs)]) end}
     )
   end
 
