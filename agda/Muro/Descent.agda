@@ -34,11 +34,28 @@
 -- a mutual block, where an unchanged recOk argument may be passed to
 -- a strictly earlier index, is outside the theorem. A self-call
 -- cannot use that disjunct, because earlier (just i) i is false.
+-- checkRecGo⇒Descends is that certificate. Its recursion is the spine
+-- checkRecGo already walks: apps, then posOf, lookupList, and
+-- recPasses. The function is applied as checkRecGo rs t. σ is not an
+-- argument, and the lemma does not look a definition up.
 --
--- The Descends and At walks below describe subterms. This cut does
--- not derive them from checkRecGo, and it does not replay infer or
--- check. Fuel is operational around checkRec and is not part of
--- either statement. Fuel exhaustion is not a descent failure.
+-- The Descends and At walks describe subterms. Muro.DescentAccept
+-- builds them from an accepting check of a term in InWalk, by
+-- structural recursion on that witness, outside this module and
+-- outside Check's mutual infer/check block. InWalk is the fragment
+-- without data elimination, a ν, an unfold, or an uncons, and without
+-- a constructor head, so a constructor-application check is not this
+-- walk. Fuel is operational around whnf and conv and is not part of
+-- either walk. Fuel exhaustion is not a descent failure.
+-- single-terminates reads the At of one definition whose block is
+-- exactly [self]. The lookupDef equation is the one the caller
+-- already has. Outside an unfold guard, every maximal call in that
+-- derivation passes a smaller variable, and the derivation is
+-- accessible at a height computed by walking it. That height is not
+-- a constructor subterm of the call. This is not evaluation, not
+-- normalisation, and not Empty-evid. The earlier-index case is open.
+-- ⊢ is unchanged: the descent fact is the separate lemma
+-- accepted-single, not a premise of ⇒-def.
 --
 -- Extra inhabitants of the walks, named so the statement stays the
 -- checker's. d-pi is the infer walk of a Π and d-knd is the checkTy
@@ -68,7 +85,8 @@ open import Data.Fin.Base using (Fin) renaming (zero to fzero; suc to fsuc)
 open import Data.List.Base using (List; []; _∷_; _++_; length; drop)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base
-  using (ℕ; zero; suc; _≡ᵇ_; _<ᵇ_; _+_; _≤_; _<_; z≤n; s≤s)
+  using (ℕ; zero; suc; _≡ᵇ_; _<ᵇ_; _+_; _≤_; _<_; _⊔_; z≤n; s≤s)
+open import Data.Nat.Induction using (<-wellFounded; Acc)
 open import Data.Nat.Properties using (+-suc)
 open import Data.Vec.Base using (lookup)
 open import Data.Product.Base using (_×_; _,_; ∃; proj₁; proj₂)
@@ -800,3 +818,425 @@ no-loop σ i d lk bd (ps , d′ , lk′ , at) =
       at-loop = subst (λ b → At σ (Def.dmode d) (defRec σ i ps) b (Def.dtype d)) bd at-d
   in no-at-def σ (Def.dmode d) (defRec σ i ps) (Def.dtype d) i
        refl (component-self σ i (lookupDef-len σ i lk)) at-loop
+
+------------------------------------------------------------------------
+-- The non-mutual certificate, named for the test it follows.
+-- checkRecGo rs t. No σ, and no second lookup of a definition.
+-- The cases are the ones checkRecSpine-sound, defSpine, and
+-- recDescend-sound already make.
+------------------------------------------------------------------------
+
+checkRecGo⇒Descends : ∀ {n} (rs : RecSt n) (t : Tm n)
+  → NoEarlier rs
+  → checkRecGo rs t ≡ ok tt
+  → SmallHead rs (apps t)
+checkRecGo⇒Descends rs t ne eq = checkRecGo-small rs t ne eq
+
+-- The smaller-variable half of a SmallHead, as the boolean the
+-- checker computed.
+ix⇒small : ∀ {n} (rs : RecSt n) {a : Tm n}
+  → (∃ λ (x : Fin n) → a ≡ var x × lookup (RecSt.smaller rs) x ≡ true)
+  → isSmallerVar rs a ≡ true
+ix⇒small rs (_ , refl , eq) = eq
+
+small⇒Head : ∀ {n} (rs : RecSt n) sp → SmallHead rs sp → HeadOk rs sp
+small⇒Head rs _ (sm-out o) = hk-out o
+small⇒Head rs _ (sm-in b p l ix) = hk-in b p l (ps-small (ix⇒small rs ix))
+small⇒Head rs _ (sm-ndef nd) = hk-ndef nd
+
+small⇒Call : ∀ {n} m hd (rs : RecSt n) (t : Tm n)
+  → SmallHead rs (apps t)
+  → CallOk m hd rs t
+small⇒Call m hd rs t sh = co-go (small⇒Head rs (apps t) sh)
+
+-- Under a clear flag and off the head of a spine, checkRec is
+-- checkRecGo. The coinductive exemption is the other branch.
+checkRec-go : ∀ {n} m hd (rs : RecSt n) t
+  → hd ≡ false
+  → RecSt.coind rs ≡ false
+  → checkRec m hd rs t ≡ ok tt
+  → checkRecGo rs t ≡ ok tt
+checkRec-go m true rs t () _ _
+checkRec-go evid false rs t refl cf eq with RecSt.coind rs
+checkRec-go evid false rs t refl () eq | true
+checkRec-go evid false rs t refl refl eq | false = eq
+checkRec-go run false rs t refl _ eq = eq
+checkRec-go spec false rs t refl _ eq = eq
+
+-- A maximal call whose CallOk was built by checkRec, read under
+-- NoEarlier and a clear flag, is the smaller-variable certificate.
+app-small : ∀ {n} m hd (rs : RecSt n) t
+  → NoEarlier rs
+  → RecSt.coind rs ≡ false
+  → hd ≡ false
+  → CallOk m hd rs t
+  → SmallHead rs (apps t)
+app-small m _ rs t ne cf hdf (co-hd eq) =
+  ⊥-elim (true≢false (trans (sym eq) hdf))
+app-small m _ rs t ne cf hdf (co-coind _ cg) =
+  ⊥-elim (true≢false (trans (sym cg) cf))
+app-small m _ rs t ne cf hdf (co-go hk) = head-small rs (apps t) ne hk
+
+------------------------------------------------------------------------
+-- NoEarlier and the coinductive flag survive the binders a body
+-- opens. setGuard is the unfold exemption: it sets the flag, and a
+-- call under it is not this certificate.
+------------------------------------------------------------------------
+
+Clear : ∀ {n} → RecSt n → Set
+Clear rs = NoEarlier rs × (RecSt.coind rs ≡ false)
+
+-- lamRec and extRec copy self, block, and coind. Matching the record
+-- in the transport itself does not rewrite NoEarlier, whose motive
+-- mentions those fields only: the equalities are refl once the
+-- constructor is matched inside the projection lemma.
+-- The three fields are copied. A constructor match on the record does
+-- not rewrite NoEarlier, so the equality is stated on the variable and
+-- discharged by splitting on a refl that forces the constructor.
+lamRec-self : ∀ {n} (rs : RecSt n) → RecSt.self (lamRec rs) ≡ RecSt.self rs
+lamRec-self rs = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.self (lamRec r) ≡ RecSt.self rs
+    go (recst sl _ _ _ _ _ _) refl = refl
+
+lamRec-block : ∀ {n} (rs : RecSt n) → RecSt.block (lamRec rs) ≡ RecSt.block rs
+lamRec-block rs = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.block (lamRec r) ≡ RecSt.block rs
+    go (recst _ _ _ _ _ _ blk) refl = refl
+
+lamRec-coind : ∀ {n} (rs : RecSt n) → RecSt.coind (lamRec rs) ≡ RecSt.coind rs
+lamRec-coind rs = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.coind (lamRec r) ≡ RecSt.coind rs
+    go (recst _ _ _ _ _ g _) refl = refl
+
+extRec-self : ∀ {n} (rs : RecSt n) b c
+  → RecSt.self (extRec rs b c) ≡ RecSt.self rs
+extRec-self rs b c = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.self (extRec r b c) ≡ RecSt.self rs
+    go (recst sl _ _ _ _ _ _) refl = refl
+
+extRec-block : ∀ {n} (rs : RecSt n) b c
+  → RecSt.block (extRec rs b c) ≡ RecSt.block rs
+extRec-block rs b c = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.block (extRec r b c) ≡ RecSt.block rs
+    go (recst _ _ _ _ _ _ blk) refl = refl
+
+extRec-coind : ∀ {n} (rs : RecSt n) b c
+  → RecSt.coind (extRec rs b c) ≡ RecSt.coind rs
+extRec-coind rs b c = go rs refl
+  where
+    go : ∀ r → r ≡ rs → RecSt.coind (extRec r b c) ≡ RecSt.coind rs
+    go (recst _ _ _ _ _ g _) refl = refl
+
+clear-lam : ∀ {n} {rs : RecSt n} → Clear rs → Clear (lamRec rs)
+clear-lam {rs = rs} (ne , cf) =
+  (λ i bel →
+     subst (λ s → earlier s i ≡ false) (sym (lamRec-self rs))
+       (ne i (subst (λ blk → elemℕ i blk ≡ true) (lamRec-block rs) bel)))
+  , trans (lamRec-coind rs) cf
+
+clear-ext : ∀ {n} {rs : RecSt n} b c → Clear rs → Clear (extRec rs b c)
+clear-ext {rs = rs} b c (ne , cf) =
+  (λ i bel →
+     subst (λ s → earlier s i ≡ false) (sym (extRec-self rs b c))
+       (ne i (subst (λ blk → elemℕ i blk ≡ true) (extRec-block rs b c) bel)))
+  , trans (extRec-coind rs b c) cf
+
+clear-ext₂ : ∀ {n} {rs : RecSt n} b c b′ c′
+  → Clear rs → Clear (extRec (extRec rs b c) b′ c′)
+clear-ext₂ {rs = rs} b c b′ c′ cl =
+  clear-ext {rs = extRec rs b c} b′ c′ (clear-ext {rs = rs} b c cl)
+
+-- A real non-mutual state: defRec's block is the component, and the
+-- component is exactly [i]. The SCC that computes the component is
+-- not re-proved here; the equality is the caller's.
+single-no-earlier : ∀ σ i ps
+  → component σ i ≡ i ∷ []
+  → NoEarlier (defRec σ i ps)
+single-no-earlier σ i ps eq =
+  singleton-no-earlier (defRec σ i ps) i refl (trans (defRec-block σ i ps) eq)
+
+single-clear : ∀ σ i ps
+  → component σ i ≡ i ∷ []
+  → Clear (defRec σ i ps)
+single-clear σ i ps eq = single-no-earlier σ i ps eq , defRec-coind σ i ps
+
+------------------------------------------------------------------------
+-- Height of a derivation. Computed by walking it, so a nested call,
+-- which is a subderivation, is a strictly smaller number. The number
+-- is not a constructor subterm of the call term.
+------------------------------------------------------------------------
+
+≤-refl : ∀ n → n ≤ n
+≤-refl zero    = z≤n
+≤-refl (suc n) = s≤s (≤-refl n)
+
+m≤m⊔n : ∀ m n → m ≤ m ⊔ n
+m≤m⊔n zero    n       = z≤n
+m≤m⊔n (suc m) zero    = s≤s (≤-refl m)
+m≤m⊔n (suc m) (suc n) = s≤s (m≤m⊔n m n)
+
+n≤m⊔n : ∀ m n → n ≤ m ⊔ n
+n≤m⊔n zero    n       = ≤-refl n
+n≤m⊔n (suc m) zero    = z≤n
+n≤m⊔n (suc m) (suc n) = s≤s (n≤m⊔n m n)
+
+mutual
+  dh : ∀ {σ m hd n rs t} → Descends σ m hd {n} rs t → ℕ
+  ah : ∀ {σ m n rs e T} → At σ m {n} rs e T → ℕ
+  rh : ∀ {σ m n rs di sm np ci mot ty body args}
+     → Arm σ m {n} rs di sm np ci mot ty body args → ℕ
+  bh : ∀ {σ m n rs di sm np params idxs mot ci cs bs}
+     → Brs σ m {n} rs di sm np params idxs mot ci cs bs → ℕ
+  mh : ∀ {σ n rs di ixs params P} → Mot σ {n} rs di ixs params P → ℕ
+
+  dh d-var = 0
+  dh d-ze = 0
+  dh d-one = 0
+  dh (d-su a) = suc (ah a)
+  dh d-nat = 0
+  dh d-unit = 0
+  dh d-empty = 0
+  dh d-typ = 0
+  dh d-dty = 0
+  dh d-ctor = 0
+  dh (d-def _) = 0
+  dh (d-lam dA dt) = suc (dh dA ⊔ dh dt)
+  dh (d-app _ df da) = suc (dh df ⊔ ah da)
+  dh (d-pi dA dB) = suc (dh dA ⊔ ah dB)
+  dh (d-knd dA dB) = suc (dh dA ⊔ dh dB)
+  dh (d-idt dA da db) = suc (dh dA ⊔ ah da ⊔ ah db)
+  dh (d-rwt de dP dt) = suc (dh de ⊔ dh dP ⊔ ah dt)
+  dh (d-ann dA de) = suc (dh dA ⊔ ah de)
+  dh (d-prod dA dB) = suc (ah dA ⊔ ah dB)
+  dh (d-pair da db) = suc (dh da ⊔ dh db)
+  dh (d-letp de dt) = suc (dh de ⊔ dh dt)
+  dh (d-nu _ dF) = suc (ah dF)
+  dh (d-unf ds df) = suc (dh ds ⊔ dh df)
+  dh (d-ucons ds) = suc (dh ds)
+  dh (d-mNat de dP dz ds) = suc (ah de ⊔ dh dP ⊔ ah dz ⊔ ah ds)
+  dh (d-mEmp de dP) = suc (ah de ⊔ dh dP)
+  dh (d-mUnit de dP du) = suc (ah de ⊔ dh dP ⊔ ah du)
+  dh (d-mData _ de dM dB) = suc (dh de ⊔ mh dM ⊔ bh dB)
+
+  ah (at-else _ d) = suc (dh d)
+  ah (at-lam _ dA dt) = suc (dh dA ⊔ ah dt)
+  ah (at-lam-conv d) = suc (dh d)
+  ah at-rfl = 0
+  ah (at-pair _ da db) = suc (ah da ⊔ ah db)
+  ah (at-letp de dt) = suc (dh de ⊔ ah dt)
+  ah (at-unf-lam-inf _ ds dt) = suc (dh ds ⊔ ah dt)
+  ah (at-unf-lam-chk _ ds dt) = suc (ah ds ⊔ ah dt)
+  ah (at-unf _ _ ds df) = suc (dh ds ⊔ ah df)
+
+  rh (aw-end _ body) = suc (ah body)
+  rh (aw-pi dA arm) = suc (dh dA ⊔ rh arm)
+
+  bh brs-[] = 0
+  bh (brs-clash _ _ _ tail) = suc (bh tail)
+  bh (brs-live _ arm tail) = suc (rh arm ⊔ bh tail)
+
+  mh (mot-[] d) = suc (dh d)
+  mh (mot-∷ a) = suc (ah a)
+
+-- The function part and the argument of a call are strictly below
+-- the call. _⊔_ is the computed max; neither side is a subterm of
+-- the application, whose callee argument is a variable.
+app-fun-< : ∀ {σ m hd n rs f a q A}
+  → (ok : CallOk m hd {n} rs (app f a))
+  → (df : Descends σ m true rs f)
+  → (da : At σ (fieldMode q m) rs a A)
+  → dh df < dh (d-app ok df da)
+app-fun-< _ df da = s≤s (m≤m⊔n (dh df) (ah da))
+
+app-arg-< : ∀ {σ m hd n rs f a q A}
+  → (ok : CallOk m hd {n} rs (app f a))
+  → (df : Descends σ m true rs f)
+  → (da : At σ (fieldMode q m) rs a A)
+  → ah da < dh (d-app ok df da)
+app-arg-< _ df da = s≤s (n≤m⊔n (dh df) (ah da))
+
+------------------------------------------------------------------------
+-- Every maximal call in a derivation whose flag is clear passes a
+-- smaller variable. An unfold whose family flag is set is the
+-- coinductive exemption: the body is not walked here.
+------------------------------------------------------------------------
+
+-- hd true: the application is the head of a larger spine, and
+-- checkRec does not test it. hd false: the certificate.
+Cert : ∀ {n} → Bool → RecSt n → Tm n → Tm n → Set
+Cert true  _  _ _ = ⊤
+Cert false rs f a = SmallHead rs (apps (app f a))
+
+mutual
+  CallsD : ∀ {σ m hd n rs t} → Descends σ m hd {n} rs t → Set
+  CallsA : ∀ {σ m n rs e T} → At σ m {n} rs e T → Set
+  CallsR : ∀ {σ m n rs di sm np ci mot ty body args}
+         → Arm σ m {n} rs di sm np ci mot ty body args → Set
+  CallsB : ∀ {σ m n rs di sm np params idxs mot ci cs bs}
+         → Brs σ m {n} rs di sm np params idxs mot ci cs bs → Set
+  CallsM : ∀ {σ n rs di ixs params P} → Mot σ {n} rs di ixs params P → Set
+
+  CallsD {hd = hd} {rs = rs} (d-app {f = f} {a = a} _ df da) =
+    Cert hd rs f a × CallsD df × CallsA da
+  CallsD d-var = ⊤
+  CallsD d-ze = ⊤
+  CallsD d-one = ⊤
+  CallsD (d-su a) = CallsA a
+  CallsD d-nat = ⊤
+  CallsD d-unit = ⊤
+  CallsD d-empty = ⊤
+  CallsD d-typ = ⊤
+  CallsD d-dty = ⊤
+  CallsD d-ctor = ⊤
+  CallsD (d-def _) = ⊤
+  CallsD (d-lam dA dt) = CallsD dA × CallsD dt
+  CallsD (d-pi dA dB) = CallsD dA × CallsA dB
+  CallsD (d-knd dA dB) = CallsD dA × CallsD dB
+  CallsD (d-idt dA da db) = CallsD dA × CallsA da × CallsA db
+  CallsD (d-rwt de dP dt) = CallsD de × CallsD dP × CallsA dt
+  CallsD (d-ann dA de) = CallsD dA × CallsA de
+  CallsD (d-prod dA dB) = CallsA dA × CallsA dB
+  CallsD (d-pair da db) = CallsD da × CallsD db
+  CallsD (d-letp de dt) = CallsD de × CallsD dt
+  CallsD (d-nu _ dF) = CallsA dF
+  CallsD (d-unf ds df) = CallsD ds × CallsD df
+  CallsD (d-ucons ds) = CallsD ds
+  CallsD (d-mNat de dP dz ds) = CallsA de × CallsD dP × CallsA dz × CallsA ds
+  CallsD (d-mEmp de dP) = CallsA de × CallsD dP
+  CallsD (d-mUnit de dP du) = CallsA de × CallsD dP × CallsA du
+  CallsD (d-mData _ de dM dB) = CallsD de × CallsM dM × CallsB dB
+
+  CallsA (at-else _ d) = CallsD d
+  CallsA (at-lam _ dA dt) = CallsD dA × CallsA dt
+  CallsA (at-lam-conv d) = CallsD d
+  CallsA at-rfl = ⊤
+  CallsA (at-pair _ da db) = CallsA da × CallsA db
+  CallsA (at-letp de dt) = CallsD de × CallsA dt
+  CallsA (at-unf-lam-inf {fam = false} _ ds dt) = CallsD ds × CallsA dt
+  CallsA (at-unf-lam-inf {fam = true} _ ds _) = CallsD ds
+  CallsA (at-unf-lam-chk {fam = false} _ ds dt) = CallsA ds × CallsA dt
+  CallsA (at-unf-lam-chk {fam = true} _ ds _) = CallsA ds
+  CallsA (at-unf {fam = false} _ _ ds df) = CallsD ds × CallsA df
+  CallsA (at-unf {fam = true} _ _ ds _) = CallsD ds
+
+  CallsR (aw-end _ body) = CallsA body
+  CallsR (aw-pi dA arm) = CallsD dA × CallsR arm
+
+  CallsB brs-[] = ⊤
+  CallsB (brs-clash _ _ _ tail) = CallsB tail
+  CallsB (brs-live _ arm tail) = CallsR arm × CallsB tail
+
+  CallsM (mot-[] d) = CallsD d
+  CallsM (mot-∷ a) = CallsA a
+
+  callsD : ∀ {σ m hd n rs t} → Clear {n} rs → (δ : Descends σ m hd rs t) → CallsD δ
+  callsA : ∀ {σ m n rs e T} → Clear {n} rs → (δ : At σ m rs e T) → CallsA δ
+  callsR : ∀ {σ m n rs di sm np ci mot ty body args}
+         → Clear {n} rs → (δ : Arm σ m rs di sm np ci mot ty body args) → CallsR δ
+  callsB : ∀ {σ m n rs di sm np params idxs mot ci cs bs}
+         → Clear {n} rs
+         → (δ : Brs σ m rs di sm np params idxs mot ci cs bs) → CallsB δ
+  callsM : ∀ {σ n rs di ixs params P}
+         → Clear {n} rs → (δ : Mot σ rs di ixs params P) → CallsM δ
+
+  callsD {m = m} {hd = hd} {rs = rs} c (d-app {f = f} {a = a} cok df da) =
+    go hd cok , callsD c df , callsA c da
+    where
+    go : ∀ h → CallOk m h rs (app f a) → Cert h rs f a
+    go true  _   = tt
+    go false ok′ = app-small m false rs (app f a) (proj₁ c) (proj₂ c) refl ok′
+  callsD c d-var = tt
+  callsD c d-ze = tt
+  callsD c d-one = tt
+  callsD c (d-su a) = callsA c a
+  callsD c d-nat = tt
+  callsD c d-unit = tt
+  callsD c d-empty = tt
+  callsD c d-typ = tt
+  callsD c d-dty = tt
+  callsD c d-ctor = tt
+  callsD c (d-def _) = tt
+  -- rs of a transported Clear is not inferred: Clear unfolds to
+  -- projections, and the record meta for that state stays blocked.
+  callsD {rs = rs} c (d-lam dA dt) =
+    callsD c dA , callsD {rs = lamRec rs} (clear-lam {rs = rs} c) dt
+  callsD {rs = rs} c (d-pi dA dB) =
+    callsD c dA , callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dB
+  callsD {rs = rs} c (d-knd dA dB) =
+    callsD c dA , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dB
+  callsD c (d-idt dA da db) = callsD c dA , callsA c da , callsA c db
+  callsD {rs = rs} c (d-rwt de dP dt) =
+    callsD c de , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dP
+    , callsA c dt
+  callsD c (d-ann dA de) = callsD c dA , callsA c de
+  callsD c (d-prod dA dB) = callsA c dA , callsA c dB
+  callsD c (d-pair da db) = callsD c da , callsD c db
+  callsD {rs = rs} c (d-letp de dt) =
+    callsD c de , callsD {rs = extRec (extRec rs false false) false false}
+                         (clear-ext₂ {rs = rs} false false false false c) dt
+  callsD {rs = rs} c (d-nu _ dF) =
+    callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dF
+  callsD c (d-unf ds df) = callsD c ds , callsD c df
+  callsD c (d-ucons ds) = callsD c ds
+  callsD {rs = rs} c (d-mNat {e = e} de dP dz ds) =
+    callsA c de , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dP
+    , callsA c dz
+    , callsA {rs = extRec rs (scrutOk rs e) (scrutOk rs e)}
+             (clear-ext {rs = rs} (scrutOk rs e) (scrutOk rs e) c) ds
+  callsD {rs = rs} c (d-mEmp de dP) =
+    callsA c de , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dP
+  callsD {rs = rs} c (d-mUnit de dP du) =
+    callsA c de , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dP
+    , callsA c du
+  callsD c (d-mData _ de dM dB) = callsD c de , callsM c dM , callsB c dB
+
+  callsA c (at-else _ d) = callsD c d
+  callsA {rs = rs} c (at-lam _ dA dt) =
+    callsD c dA , callsA {rs = lamRec rs} (clear-lam {rs = rs} c) dt
+  callsA c (at-lam-conv d) = callsD c d
+  callsA c at-rfl = tt
+  callsA c (at-pair _ da db) = callsA c da , callsA c db
+  callsA {rs = rs} c (at-letp de dt) =
+    callsD c de , callsA {rs = extRec (extRec rs false false) false false}
+                         (clear-ext₂ {rs = rs} false false false false c) dt
+  callsA {rs = rs} c (at-unf-lam-inf {fam = false} _ ds dt) =
+    callsD c ds , callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dt
+  callsA c (at-unf-lam-inf {fam = true} _ ds _) = callsD c ds
+  callsA {rs = rs} c (at-unf-lam-chk {fam = false} _ ds dt) =
+    callsA c ds , callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dt
+  callsA c (at-unf-lam-chk {fam = true} _ ds _) = callsA c ds
+  callsA c (at-unf {fam = false} _ _ ds df) = callsD c ds , callsA c df
+  callsA c (at-unf {fam = true} _ _ ds _) = callsD c ds
+
+  callsR c (aw-end _ body) = callsA c body
+  callsR {rs = rs} {di = di} {sm = sm} c (aw-pi {A = A} dA arm) =
+    callsD c dA , callsR {rs = extRec rs (sm ∧ isDType di A) (sm ∧ isDType di A)}
+                         (clear-ext {rs = rs} (sm ∧ isDType di A) (sm ∧ isDType di A) c) arm
+
+  callsB c brs-[] = tt
+  callsB c (brs-clash _ _ _ tail) = callsB c tail
+  callsB c (brs-live _ arm tail) = callsR c arm , callsB c tail
+
+  callsM {rs = rs} c (mot-[] d) =
+    callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) d
+  callsM {rs = rs} c (mot-∷ a) =
+    callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) a
+
+-- One accepted definition, non-mutual. lk is the lookupDef equation
+-- the checker produced; this lemma does not look the definition up
+-- again. The component equality is the singleton block. The height
+-- is the computed one: <-wellFounded of a number, because that number
+-- is not a constructor subterm of the recursive call.
+single-terminates : ∀ σ i d ps
+  → (lk : lookupDef σ i ≡ ok d)
+  → component σ i ≡ i ∷ []
+  → (δ : At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d))
+  → DefDescends σ i × Acc _<_ (ah δ) × CallsA δ
+single-terminates σ i d ps lk blk δ =
+  (ps , d , lk , δ) , <-wellFounded (ah δ)
+  , callsA {rs = defRec σ i ps} (single-clear σ i ps blk) δ
