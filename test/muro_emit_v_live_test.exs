@@ -104,6 +104,137 @@ defmodule Muro.EmitVLiveTest do
     assert out =~ "muro Nat overflow"
   end
 
+  @kinds [
+    {"U8", :u8, 8, [0, 1, 2, 127, 128, 254, 255]},
+    {"U32", :u32, 32,
+     [0, 1, 2, 65_536, 2_147_483_647, 2_147_483_648, 4_294_967_294, 4_294_967_295]},
+    {"U64", :u64, 64,
+     [
+       0,
+       1,
+       2,
+       4_294_967_295,
+       4_294_967_296,
+       9_223_372_036_854_775_807,
+       9_223_372_036_854_775_808,
+       18_446_744_073_709_551_615
+     ]},
+    {"I64", :i64, 64,
+     [0, 1, -1, 2, -2, -8, 4_294_967_296, 9_223_372_036_854_775_807, -9_223_372_036_854_775_808]}
+  ]
+
+  @plain [add: "addi", sub: "subi", mul: "muli", and: "andi", or: "ori", xor: "xori"]
+  @opts [cadd: "addc", csub: "subc", cmul: "mulc", div: "divi", rem: "remi"]
+  @cmps [eq: "eqi", lt: "lti", le: "lei"]
+
+  test "every word operation agrees with the evaluator for each width" do
+    funs_text = Enum.map_join(@kinds, "\n", fn {tn, _k, _w, _vals} -> word_defs(tn) end)
+    dir = emit_text!("wordops.muro", funs_text)
+    funs = open_text!("wordops.muro", funs_text)
+
+    body =
+      for {_tn, k, w, vals} <- @kinds,
+          {op, shape} <- word_shapes(),
+          do: word_test(funs, k, w, vals, op, shape)
+
+    anchors = """
+    fn test_anchors() {
+    \tassert shri64(i64(-8), u64(1)) == i64(-4)
+    \tassert shri64(i64(-1), u64(63)) == i64(-1)
+    \tassert shri64(i64(-1), u64(64)) == i64(-1)
+    \tassert shri64(i64(5), u64(64)) == i64(0)
+    \tassert shlu8(u8(255), u64(8)) == u8(0)
+    \tassert addu8(u8(255), u8(1)) == u8(0)
+    \tassert subu64(u64(0), u64(1)) == u64(18446744073709551615)
+    \tassert addi64(i64(9223372036854775807), i64(1)) == i64(u64(9223372036854775808))
+    \tassert remi64(i64(u64(9223372036854775808)), i64(-1)).ok == false
+    }
+    """
+
+    File.write!(
+      Path.join(dir, "wordops_test.v"),
+      "module wordops\n" <> Enum.join(body ++ [anchors], "\n\n") <> "\n"
+    )
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+    vtest!(dir, ["-cc", "gcc", "-prod", "-check-overflow", "test", "."])
+  end
+
+  defp word_shapes do
+    binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
+    binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]
+  end
+
+  defp word_defs(tn) do
+    l = String.downcase(tn)
+    sig2 = "Π (a : #{tn}) → Π (b : #{tn}) →"
+    lam2 = "λ (a : #{tn}) → λ (b : #{tn}) →"
+
+    plain =
+      for {op, kw} <- @plain, do: "def #{op}#{l} : run #{sig2} #{tn} :=\n  #{lam2} #{kw} a b\n"
+
+    opts =
+      for {op, kw} <- @opts,
+          do: "def #{op}#{l} : run #{sig2} Opt #{tn} :=\n  #{lam2} #{kw} a b\n"
+
+    cmps =
+      for {op, kw} <- @cmps do
+        "def #{op}#{l} : run #{sig2} U64 :=\n  #{lam2}\n" <>
+          "    match (#{kw} a b) motive (λ _ → U64)\n" <>
+          "      | wtrue => toU64 1\n      | wfalse => toU64 0\n"
+      end
+
+    shifts =
+      for {op, kw} <- [shl: "shli", shr: "shri"] do
+        "def #{op}#{l} : run Π (a : #{tn}) → Π (n : Nat) → #{tn} :=\n" <>
+          "  λ (a : #{tn}) → λ (n : Nat) → #{kw} a n\n"
+      end
+
+    notd = "def not#{l} : run Π (a : #{tn}) → #{tn} :=\n  λ (a : #{tn}) → noti a\n"
+    Enum.join(plain ++ opts ++ cmps ++ shifts ++ [notd], "\n")
+  end
+
+  defp word_test(funs, k, w, vals, op, shape) do
+    amounts = Enum.uniq([0, 1, 2, w - 1, w, w + 1, 100])
+
+    arg_sets =
+      case shape do
+        :bin -> for a <- vals, b <- vals, do: [wv(k, a), wv(k, b)]
+        :un -> for a <- vals, do: [wv(k, a)]
+        :shift -> for a <- vals, n <- amounts, do: [wv(k, a), {:nat, n}]
+      end
+
+    name = "#{op}#{k}"
+
+    asserts =
+      Enum.map_join(arg_sets, "\n", fn args ->
+        call = "#{name}(#{Enum.map_join(args, ", ", &vlit/1)})"
+        expect_line(call, ev!(funs, name, args))
+      end)
+
+    "fn test_#{op}_#{k}() {\n#{asserts}\n}"
+  end
+
+  defp wv(k, n), do: {:word, k, Muro.Word.residue(k, n)}
+
+  defp vlit({:nat, n}), do: "u64(#{n})"
+  defp vlit({:word, :i64, n}), do: i64_lit(n)
+  defp vlit({:word, k, n}), do: "#{k}(#{n})"
+
+  defp i64_lit(n) do
+    v = signed_i64(n)
+    if v == @min_i, do: "i64(u64(9223372036854775808))", else: "i64(#{v})"
+  end
+
+  defp expect_line(call, :none), do: "\tassert #{call}.ok == false"
+
+  defp expect_line(call, {:some, {:word, k, n}}),
+    do: "\tassert #{call}.ok\n\tassert #{call}.val == #{vlit({:word, k, n})}"
+
+  defp expect_line(call, {:word, k, n}), do: "\tassert #{call} == #{vlit({:word, k, n})}"
+  defp expect_line(call, {:nat, n}), do: "\tassert #{call} == u64(#{n})"
+  defp expect_line(call, other), do: flunk("no V line for #{call}: #{inspect(other)}")
+
   defp write_asserts!(dir, mod, cases, funs) do
     body =
       Enum.map_join(cases, "\n", fn {call, name, args} ->

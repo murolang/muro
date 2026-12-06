@@ -42,8 +42,14 @@ defmodule Muro.Emit.V.Pure do
 
   defp params_ok(data) do
     case Enum.find(data, &(not type_params_only?(&1))) do
-      nil -> :ok
-      d -> {:error, "v: unsupported in #{d.name}"}
+      nil ->
+        case Enum.find(data, &(length(type_param_names(&1)) > length(@letters))) do
+          nil -> :ok
+          d -> {:error, "v: more than #{length(@letters)} type parameters in #{d.name}"}
+        end
+
+      d ->
+        {:error, "v: unsupported in #{d.name}"}
     end
   end
 
@@ -125,6 +131,9 @@ defmodule Muro.Emit.V.Pure do
       "muro__out",
       "muro__nat_add",
       "muro__nat_mul",
+      "muro__wadd",
+      "muro__wsub",
+      "muro__wmul",
       "muro__str_len"
       | MapSet.to_list(Muro.Emit.V.forbidden())
     ])
@@ -1291,7 +1300,7 @@ defmodule Muro.Emit.V.Pure do
         if info == nil do
           throw({:arm, refuse(st, "unsupported")})
         else
-          pat = pattern(st, dname, info.v, slay, kind)
+          {pat, st} = pattern(st, dname, info.v, slay, kind)
           st_arm = %{st | locals: saved}
 
           {binds, st_arm} =
@@ -1346,22 +1355,22 @@ defmodule Muro.Emit.V.Pure do
   defp map_size_ctors(map), do: map_size(map)
 
   defp pattern(st, dname, v, slay, :enum) do
-    _ = {st, dname, slay}
-    ".#{v}"
+    _ = {dname, slay}
+    {".#{v}", st}
   end
 
   defp pattern(st, dname, v, {:data, dname, args}, :sum) do
     params = Map.get(st.tparams, dname, [])
 
     if params != [] and length(params) == length(args) do
-      rendered = Enum.map_join(args, ", ", fn lay -> elem(typ(lay, st), 0) end)
-      "#{v}[#{rendered}]"
+      {rendered, st} = Enum.map_reduce(args, st, fn lay, st -> typ(lay, st) end)
+      {"#{v}[#{Enum.join(rendered, ", ")}]", st}
     else
-      v
+      {v, st}
     end
   end
 
-  defp pattern(_st, _dname, v, _slay, :sum), do: v
+  defp pattern(st, _dname, v, _slay, :sum), do: {v, st}
 
   defp arm_block(%{expr: :halt, lines: lines}, _mode, _ind), do: lines
 
@@ -1439,9 +1448,32 @@ defmodule Muro.Emit.V.Pure do
     {expr, :nat, [], st}
   end
 
+  # Wrapping arithmetic never relies on a host overflow: U8 and U32 widen
+  # to u64 (a sum or product cannot overflow there, and a difference adds
+  # the modulus first), and U64 and I64 go through helpers built from
+  # 32-bit halves. The result is the same under -prod and -check-overflow.
   defp wrd_expr(k, op, [a, b], st, _ind) when op in [:add, :sub, :mul] do
-    sym = %{add: "+", sub: "-", mul: "*"}
-    {"(#{a} #{sym[op]} #{b})", word_lay(k), [], st}
+    ty = word_ty(k)
+
+    cond do
+      k in [:u8, :u32] ->
+        m = if k == :u8, do: 256, else: 4_294_967_296
+
+        expr =
+          case op do
+            :add -> "#{ty}(u64(#{a}) + u64(#{b}))"
+            :mul -> "#{ty}(u64(#{a}) * u64(#{b}))"
+            :sub -> "#{ty}((u64(#{a}) + u64(#{m})) - u64(#{b}))"
+          end
+
+        {expr, word_lay(k), [], st}
+
+      k == :i64 ->
+        {"i64(muro__w#{op}(u64(#{a}), u64(#{b})))", :i64, [], need(st, {:wrap, op})}
+
+      true ->
+        {"muro__w#{op}(#{a}, #{b})", word_lay(k), [], need(st, {:wrap, op})}
+    end
   end
 
   defp wrd_expr(_k, op, [a, b], st, _ind) when op in [:eq, :lt, :le] do
@@ -1494,7 +1526,9 @@ defmodule Muro.Emit.V.Pure do
   defp checked_word(k, :cadd, a, b) when k in [:u8, :u32, :u64] do
     ty = word_ty(k)
 
-    "if #{a} + #{b} < #{a} { MuroOpt[#{ty}]{} } else { MuroOpt[#{ty}]{ok: true, val: #{a} + #{b}} }"
+    max = word_max(k)
+
+    "if #{b} > #{ty}(#{max}) - #{a} { MuroOpt[#{ty}]{} } else { MuroOpt[#{ty}]{ok: true, val: #{ty}(u64(#{a}) + u64(#{b}))} }"
   end
 
   defp checked_word(k, :csub, a, b) when k in [:u8, :u32, :u64] do
@@ -1824,6 +1858,8 @@ defmodule Muro.Emit.V.Pure do
     parts = if MapSet.member?(needs, :btil), do: parts ++ [btil_src()], else: parts
     parts = if MapSet.member?(needs, :baft), do: parts ++ [baft_src()], else: parts
 
+    parts = parts ++ wrap_srcs(needs)
+
     shifts =
       needs
       |> Enum.filter(fn
@@ -1839,14 +1875,54 @@ defmodule Muro.Emit.V.Pure do
   defp nat_add_src do
     """
     fn muro__nat_add(a u64, b u64) u64 {
-    \tres := a + b
-    \tif res < a {
+    \tif b > u64(18446744073709551615) - a {
     \t\tpanic('muro Nat overflow')
     \t}
-    \treturn res
+    \treturn a + b
     }
     """
     |> String.trim()
+  end
+
+  defp wrap_srcs(needs) do
+    ops = for op <- [:add, :sub, :mul], MapSet.member?(needs, {:wrap, op}), do: op
+
+    ops
+    |> Enum.map(fn
+      :add ->
+        """
+        fn muro__wadd(a u64, b u64) u64 {
+        \tlo := (a & u64(4294967295)) + (b & u64(4294967295))
+        \thi := (a >> 32) + (b >> 32) + (lo >> 32)
+        \treturn (hi << 32) | (lo & u64(4294967295))
+        }
+        """
+
+      :sub ->
+        """
+        fn muro__wsub(a u64, b u64) u64 {
+        \tlo := (a & u64(4294967295)) + (u64(4294967296) - (b & u64(4294967295)))
+        \thi := (a >> 32) + (u64(4294967295) - (b >> 32)) + (lo >> 32)
+        \treturn (hi << 32) | (lo & u64(4294967295))
+        }
+        """
+
+      :mul ->
+        """
+        fn muro__wmul(a u64, b u64) u64 {
+        \tal := a & u64(4294967295)
+        \tah := a >> 32
+        \tbl := b & u64(4294967295)
+        \tbh := b >> 32
+        \tcross := ((ah * bl) & u64(4294967295)) + ((al * bh) & u64(4294967295))
+        \tlow := al * bl
+        \tlo := (low & u64(4294967295))
+        \thi := (low >> 32) + (cross & u64(4294967295))
+        \treturn ((hi & u64(4294967295)) << 32) | lo
+        }
+        """
+    end)
+    |> Enum.map(&String.trim/1)
   end
 
   defp str_len_src do
@@ -1949,7 +2025,7 @@ defmodule Muro.Emit.V.Pure do
 
     body =
       if k == :i64 do
-        "return #{ty}(i64(u64(x) >> int(n)))"
+        "return x >> int(n)"
       else
         "return x >> int(n)"
       end
