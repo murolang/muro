@@ -9,6 +9,7 @@ The consistency proof now covers any signature, not only the empty one. No close
 ### Files
 
 - `agda/Muro/Pos.agda`, `agda/Muro/WfData.agda`, `agda/Muro/SigWf.agda`, `agda/Muro/Consistency.agda`.
+- `agda/Muro/Check.agda`: the data-declaration walk and the constructor parameter skip are top-level functions (`checkDatasGo`, `skipCtor`) so a proof can follow them. The checker decides the same things.
 - [How we know the checker is right](manual/proofs.md), [Limits](manual/limits.md), [Extending the kernel](manual/extending.md).
 
 ### Package
