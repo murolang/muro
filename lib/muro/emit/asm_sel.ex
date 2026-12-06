@@ -238,6 +238,36 @@ defmodule Muro.Emit.AsmSel do
     {[d0, d1], st}
   end
 
+  # Tag in the first result, value in the second. Two distinct zeros:
+  # one virtual register must not fill both high halves.
+  defp go_sc({:wrd, k, op, [a, b]}, st) when k in [:u8, :u32] and op in [:div, :rem] do
+    helper = AsmProto.div_helper(op)
+    {[a0], st} = one(a, st)
+    {[b0], st} = one(b, st)
+    {z1, st} = imm(0, st)
+    {z3, st} = imm(0, st)
+    {tag, st} = fresh(st)
+    {quot, st} = fresh(st)
+    st = need(st, helper)
+
+    st =
+      push(
+        st,
+        {:call, helper, [{a0, {:reg, 0}}, {z1, {:reg, 1}}, {b0, {:reg, 2}}, {z3, {:reg, 3}}],
+         [{tag, {:reg, 0}}, {quot, {:reg, 1}}]}
+      )
+
+    case k do
+      :u32 ->
+        {[tag, quot], st}
+
+      :u8 ->
+        {q2, st} = fresh(st)
+        st = fx(st, [q2], [quot], [0], [0], [0], ["  uxtb r0, r0"])
+        {[tag, q2], st}
+    end
+  end
+
   defp go_sc({:wrd, k, op, [a, b]}, st)
        when k in [:u8, :u32, :u64] and
               op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
@@ -328,14 +358,12 @@ defmodule Muro.Emit.AsmSel do
     if sig.hidden, do: throw(:scope)
     w = words(sig.ret, st)
     {rets, st} = fresh_n(w, st)
-    {vals, st} = eval_args(args, st)
+    {vals, st} = eval_params(args, sig.params, st)
     {rets, emit_call_vals(f, vals, nil, rets, st)}
   end
 
   defp go_sc({:let, x, lay, _g, val, body}, st) do
-    _ = shape(lay, st)
-    {v, st} = go(val, st)
-    check_val(v, lay, st)
+    {v, st} = bind_val(val, lay, st)
     env = st.env
     {vs, st} = go_sc(body, bind(st, x, v, lay))
     {vs, %{st | env: env}}
@@ -519,15 +547,50 @@ defmodule Muro.Emit.AsmSel do
   end
 
   defp into0({:call, f, args}, _lay, dest, st) do
-    unless sig!(st, f).hidden, do: throw(:scope)
-    {vals, st} = eval_args(args, st)
+    sig = sig!(st, f)
+    unless sig.hidden, do: throw(:scope)
+    {vals, st} = eval_params(args, sig.params, st)
     emit_call_vals(f, vals, dest, [], st)
   end
 
+  defp into0({:wrd, :u64, op, [a, b]}, {:opt, :u64}, {:mem, id, base, 4}, st)
+       when op in [:div, :rem] do
+    helper = AsmProto.div_helper(op)
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    [a0, a1] = two(va, "div a")
+    [b0, b1] = two(vb, "div b")
+    {tag, st} = fresh(st)
+    {lo, st} = fresh(st)
+    {hi, st} = fresh(st)
+    st = need(st, helper)
+
+    st =
+      push(
+        st,
+        {:call, helper, [{a0, {:reg, 0}}, {a1, {:reg, 1}}, {b0, {:reg, 2}}, {b1, {:reg, 3}}],
+         [{tag, {:reg, 0}}, {lo, {:reg, 1}}, {hi, {:reg, 2}}]}
+      )
+
+    {z, st} = imm(0, st)
+    store_words([tag, z, lo, hi], id, base, st)
+  end
+
+  defp into0({:wrd, _, :some, [t]}, {:opt, :u64}, {:mem, id, base, 4}, st) do
+    {vs, st} = go_sc(t, st)
+    [lo, hi] = two(vs, "some u64")
+    {tag, st} = imm(1, st)
+    {z, st} = imm(0, st)
+    store_words([tag, z, lo, hi], id, base, st)
+  end
+
+  defp into0({:wrd, _, :none, []}, {:opt, :u64}, {:mem, id, base, 4}, st) do
+    {zs, st} = zeros(4, st)
+    store_words(zs, id, base, st)
+  end
+
   defp into0({:let, x, lay, _g, val, body}, rlay, dest, st) do
-    _ = shape(lay, st)
-    {v, st} = go(val, st)
-    check_val(v, lay, st)
+    {v, st} = bind_val(val, lay, st)
     into(body, rlay, dest, bind(st, x, v, lay))
   end
 
@@ -575,7 +638,13 @@ defmodule Muro.Emit.AsmSel do
 
   # -- calls and folds ----------------------------------------------------
 
-  defp eval_args(args, st), do: Enum.map_reduce(args, st, fn a, st -> go(a, st) end)
+  defp eval_params(args, params, st) do
+    if length(args) != length(params), do: throw(:scope)
+
+    Enum.map_reduce(Enum.zip(args, params), st, fn {a, {_name, lay}}, st ->
+      bind_val(a, lay, st)
+    end)
+  end
 
   defp emit_call_vals(f, vals, dest, rets, st) do
     sig = sig!(st, f)
@@ -695,10 +764,22 @@ defmodule Muro.Emit.AsmSel do
         dispatch(tag, arms, &wbool_index/1, mode, st)
 
       {:opt, _} = olay ->
-        {vs, st} = go_sc(s, st)
-        [tag, payload] = two(vs, "opt")
-        st = bind_wsome(st, arms, payload, opt_payload(olay))
-        dispatch(tag, arms, &opt_index/1, mode, st)
+        case shape(olay, st) do
+          {2, _, :r2} ->
+            {vs, st} = go_sc(s, st)
+            [tag, payload] = two(vs, "opt")
+            st = bind_wsome(st, arms, {:sc, [payload]}, opt_payload(olay))
+            dispatch(tag, arms, &opt_index/1, mode, st)
+
+          {4, 8, :mem} ->
+            {val, st} = go(s, st)
+            {:mem, id, base, _} = val
+            {[tag], st} = load_words(id, base, 1, st)
+            play = opt_payload(olay)
+            poff = AsmProto.opt_payload_off(olay, st.ctx)
+            st = bind_wsome(st, arms, {:mem, id, base + poff, words(play, st)}, play)
+            dispatch(tag, arms, &opt_index/1, mode, st)
+        end
 
       {:data, name} ->
         case Map.get(st.ctx.reps, name) do
@@ -706,7 +787,7 @@ defmodule Muro.Emit.AsmSel do
             {[tag], st} = one(s, st)
             dispatch(tag, arms, &enum_index(st.ctx, name, &1), mode, st)
 
-          {:value, [{ctor, _}]} ->
+          {kind, [{ctor, _}]} when kind in [:value, :boxed] ->
             struct_match(s, arms, name, ctor, mode, st)
 
           _ ->
@@ -740,9 +821,9 @@ defmodule Muro.Emit.AsmSel do
 
   defp bind_fields(_st, val, _bs, _fields), do: raise("asm sel: fields #{inspect(val)}")
 
-  defp bind_wsome(st, arms, payload, play) do
+  defp bind_wsome(st, arms, val, play) do
     case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
-      {:arm, "wsome", [b], _} -> bind(st, b, {:sc, [payload]}, play)
+      {:arm, "wsome", [b], _} -> bind(st, b, val, play)
       _ -> st
     end
   end
@@ -1018,6 +1099,10 @@ defmodule Muro.Emit.AsmSel do
   defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
 
   defp lay_of({:wrd, k, op, _}, _st)
+       when k in [:u8, :u32, :u64] and op in [:div, :rem],
+       do: {:opt, k}
+
+  defp lay_of({:wrd, k, op, _}, _st)
        when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
        do: k
 
@@ -1076,6 +1161,21 @@ defmodule Muro.Emit.AsmSel do
   defp check_val({:mem, _, _, w}, lay, st) do
     if class(lay, st) != :mem, do: raise("asm sel: composite value of a scalar")
     if w != words(lay, st), do: raise("asm sel: value width")
+  end
+
+  # The annotation wins when it is a composite. `wnone` alone is the
+  # two-word opaque option, which is narrower than `Opt U64`.
+  defp bind_val(val, lay, st) do
+    if class(lay, st) == :mem do
+      {w, align, :mem} = shape(lay, st)
+      {id, st} = alloc_mem(st, w, align)
+      dest = {:mem, id, 0, w}
+      {dest, into(val, lay, dest, st)}
+    else
+      {v, st} = go(val, st)
+      check_val(v, lay, st)
+      {v, st}
+    end
   end
 
   defp out_area(body, ctx) do
