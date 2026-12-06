@@ -1509,10 +1509,27 @@ defmodule Muro.Emit.V.Pure do
     "if #{a} != #{ty}(0) && #{b} > #{ty}(#{max}) / #{a} { MuroOpt[#{ty}]{} } else { MuroOpt[#{ty}]{ok: true, val: #{a} * #{b}} }"
   end
 
-  defp checked_word(:i64, op, a, b) do
-    # Signed overflow keeps the none arm. The unsigned path is the common one.
-    sym = %{cadd: "+", csub: "-", cmul: "*"}
-    "if false { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} #{sym[op]} #{b}} }"
+  defp checked_word(:i64, :cadd, a, b) do
+    "if (#{b} > i64(0) && #{a} > i64(9223372036854775807) - #{b}) || (#{b} < i64(0) && #{a} < i64(u64(9223372036854775808)) - #{b}) { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} + #{b}} }"
+  end
+
+  defp checked_word(:i64, :csub, a, b) do
+    "if (#{b} < i64(0) && #{a} > i64(9223372036854775807) + #{b}) || (#{b} > i64(0) && #{a} < i64(u64(9223372036854775808)) + #{b}) { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} - #{b}} }"
+  end
+
+  defp checked_word(:i64, :cmul, a, b) do
+    zero = "if #{a} == i64(0) || #{b} == i64(0) { MuroOpt[i64]{ok: true, val: i64(0)} }"
+
+    min1 =
+      "else if (#{a} == i64(u64(9223372036854775808)) && #{b} == i64(-1)) || (#{b} == i64(u64(9223372036854775808)) && #{a} == i64(-1)) { MuroOpt[i64]{} }"
+
+    pos =
+      "else if #{a} > i64(0) { if #{b} > i64(0) { if #{a} > i64(9223372036854775807) / #{b} { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} * #{b}} } } else { if #{b} < i64(u64(9223372036854775808)) / #{a} { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} * #{b}} } } }"
+
+    neg =
+      "else if #{b} > i64(0) { if #{a} < i64(u64(9223372036854775808)) / #{b} { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} * #{b}} } } else { if #{a} < i64(9223372036854775807) / #{b} { MuroOpt[i64]{} } else { MuroOpt[i64]{ok: true, val: #{a} * #{b}} } }"
+
+    "#{zero} #{min1} #{pos} #{neg}"
   end
 
   defp word_max(:u8), do: 255
