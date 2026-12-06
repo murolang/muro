@@ -279,6 +279,98 @@ defmodule Muro.EmitAsmAllocTest do
       end
     end
 
+    test "a fixed sequence that does not write r7 keeps the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [:d], [:v], [0], [0], [0], ["  adds r0, r0, #1"]},
+          {:mstr, :d, 0, 301},
+          {:ret, [{:d, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed call of an audited helper keeps the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  bl muro_umul64"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      tail = insts(body) |> Enum.drop_while(&(&1 != "bl muro_umul64")) |> tl()
+      first_r7 = Enum.find(tail, &(&1 =~ "r7"))
+      assert first_r7 =~ ~r/^str r\d+, \[r7, #\d+\]$/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed line that writes r7 drops the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  movs r7, #0"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed call outside the audited helpers drops the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  bl muro_not_a_helper"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a far load of a high register uses r6 and keeps the r7 window" do
+      ops =
+        Enum.map(0..7, fn i -> {:mldr, :"v#{i}", 0, 256 + i} end) ++
+          Enum.map(0..7, fn i -> {:mstr, :"v#{i}", 0, 264 + i} end) ++
+          [{:ret, []}]
+
+      body = far_body(ops)
+      assert "mov r12, r6" in insts(body)
+      assert "mov r8, r6" in insts(body)
+      refute "movs r7, r6" in insts(body)
+      assert "mov r6, r12" in insts(body)
+      assert "mov r6, r8" in insts(body)
+      assert length(Regex.scan(~r/add r7, sp/, body)) == 1
+      assemble_dump!(header() <> body)
+    end
+
+    test "a near load of a high register still uses r7" do
+      ops =
+        Enum.map(0..7, fn i -> {:mldr, :"v#{i}", 0, i} end) ++
+          Enum.map(0..7, fn i -> {:mstr, :"v#{i}", 0, i} end) ++
+          [{:ret, []}]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "near",
+          export: true,
+          prefix: ".Ln",
+          ops: ops,
+          mems: [%{id: 0, words: 8, align: 4}],
+          out_bytes: 0
+        })
+
+      assert "mov r12, r7" in insts(body)
+      refute "mov r12, r6" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
     test "reads of r7, other destinations, and non-instructions do not" do
       for line <- [
             "  str r7, [sp, #4]",
@@ -301,6 +393,26 @@ defmodule Muro.EmitAsmAllocTest do
           ] do
         refute AsmAlloc.writes_r7?(line), line
       end
+    end
+  end
+
+  describe "runtime helpers preserve r7" do
+    test "every emitted helper saves r7 around a write and the allow-list matches" do
+      bodies = Muro.Emit.AsmProto.helper_bodies() ++ Muro.Emit.Asm.runtime_bodies()
+      names = MapSet.new(bodies, &elem(&1, 0))
+      assert names == AsmAlloc.r7_preserving_helpers()
+
+      for {name, text} <- bodies do
+        assert AsmAlloc.preserves_r7?(text), name
+      end
+
+      refute AsmAlloc.preserves_r7?("  movs r7, #1\n")
+
+      assert AsmAlloc.preserves_r7?(
+               "  push {r4, r7, lr}\n  lsrs r7, r0, #16\n  pop {r4, r7, pc}\n"
+             )
+
+      refute AsmAlloc.preserves_r7?("  push {r7}\n  movs r7, #1\n")
     end
   end
 

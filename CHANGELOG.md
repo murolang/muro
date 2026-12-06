@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.26.17
+
+Callers change nothing. This is additive.
+
+`--backend asm` keeps the r7 window across a fixed sequence that does not write r7. A `bl` keeps it when the callee is a helper the image emits. Each of those helpers either never writes r7, or pushes r7 and pops it before returning. Any other write, and any other `bl`, drops the window.
+
+On a far frame a load or store of r8-r12 uses r6, so the window stays. A near frame still stages that word in r7.
+
+A composite parameter stays where it arrived. A register word is saved. A stack word is loaded at the use. A composite result is written through the hidden pointer. A call copies one outgoing stack word at a time. A call whose result is the function result passes that pointer on.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the asm image that reads a composite from its incoming slots and writes a composite result through the hidden pointer, and the Go, Lean, and Haskell image headers carrying 0.26.17.
+- Version 0.26.17.
+
 ## 0.26.14
 
 Callers change nothing. This is additive.
