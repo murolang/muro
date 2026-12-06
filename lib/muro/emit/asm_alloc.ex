@@ -9,9 +9,13 @@ defmodule Muro.Emit.AsmAlloc do
   below 1020 is `ldr`/`str [sp, #imm]`. A farther slot reuses `r7`
   when it already holds `sp` plus the 128-byte window that contains
   the slot (`add r7, sp, #1020` covers 1024..1144 in one instruction).
-  `r7` is callee-saved, so a call leaves that base in place. A label
-  clears it, because the block can be reached from more than one
-  place. `r0`–`r3` and `r12` are caller-saved. `r4`–`r6` and `r8`–`r11`
+  `r7` is callee-saved, so a call leaves that base in place, and so
+  does a fixed sequence that does not write `r7`. A `bl` keeps it
+  when the callee is one of the audited helpers (`r7_preserving_helpers/0`).
+  A label clears it, because the block can be reached from more than
+  one place. On a far frame a load or store of `r8`–`r12` uses `r6`,
+  so the window in `r7` stays. `r0`–`r3` and `r12` are caller-saved.
+  `r4`–`r6` and `r8`–`r11`
   are callee-saved, so a value that is live across a call takes one of
   those, and a high register is moved with `mov`. Anything that still
   does not fit is spilled.
@@ -31,6 +35,28 @@ defmodule Muro.Emit.AsmAlloc do
   @high_callee [8, 9, 10, 11]
   @prefer_free @low_caller ++ @low_callee ++ @high_caller ++ @high_callee
   @prefer_call @low_callee ++ @high_callee
+
+  # Helpers a fixed sequence may call without dropping the r7 window.
+  # Each one either never writes r7, or pushes r7 and pops it before
+  # returning. `preserves_r7?/1` checks that on the text
+  # `AsmProto.helper_bodies/0` and `Asm.runtime_bodies/0` return, and
+  # the names there are this set.
+  #
+  #   muro_umul64 pushes {r4, r5, r6, r7, lr}, writes r7, pops it.
+  #   muro_udiv64 and muro_urem64 push the same set and branch to the
+  #   shared division loop, which writes r7 and pops it.
+  #   muro_slice_eq, muro_slice_until, and muro_slice_after do not write r7.
+  #   muro_suc, muro_from_u64, muro_to_u64, muro_reset, and muro_trap
+  #   do not write r7.
+  #
+  # muro_empty_bytes and muro_zero_obj are rodata, not functions.
+  # A generated run and a session stepper are reached by a call, which
+  # already keeps the base. A stepper that uses r7 pushes it.
+  @r7_preserving MapSet.new(~w(
+    muro_umul64 muro_udiv64 muro_urem64
+    muro_slice_eq muro_slice_until muro_slice_after
+    muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
+  ))
 
   @doc """
   Lower one function to assembly text.
@@ -132,6 +158,7 @@ defmodule Muro.Emit.AsmAlloc do
   # `{:fx, defs, uses, in_regs, out_regs, clobber, lines}` fixed regs
   # `{:cbr, uses, cond, label, fun}` fun.(regs) is the compare
   # `{:mldr, dst, mem, word}` `{:mstr, src, mem, word}` `{:madr, dst, mem, word}`
+  # `{:sout, src, byte_off}` stores one outgoing stack word at `sp + off`
   # `{:label, name}` `{:br, cond, name}` `{:comment, text}`
   @doc false
   def liveness(ops) when is_list(ops) do
@@ -187,6 +214,7 @@ defmodule Muro.Emit.AsmAlloc do
   defp uses_of({:fx, _, uses, _, _, _, _}), do: uses
   defp uses_of({:cbr, uses, _, _, _}), do: uses
   defp uses_of({:mstr, src, _, _}), do: [src]
+  defp uses_of({:sout, src, _}), do: [src]
   defp uses_of(_), do: []
 
   defp defs_of({:bind, v, _}), do: [v]
@@ -685,6 +713,10 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
+  defp emit_op({:sout, src, off}, _i, assign, frame, _li, _lo, st, _ops) do
+    move({:abs, off}, home(src, assign, frame), frame, st)
+  end
+
   defp fresh(st), do: {"#{st.prefix}#{st.labels}", %{st | labels: st.labels + 1}}
 
   defp home(v, assign, frame) do
@@ -888,8 +920,12 @@ defmodule Muro.Emit.AsmAlloc do
         st
       )
 
-    # The fixed lines may write r7. The copies after them start again.
-    st = %{st | emerg_used: used0 + length(saves), base: nil}
+    # Keep the window when every fixed line leaves r7 alone. A `bl` to
+    # an audited helper does: the helper preserves r7. Any other write,
+    # including a `bl` the audit does not cover, drops the base so the
+    # copies after the sequence rebuild it.
+    st = %{st | emerg_used: used0 + length(saves)}
+    st = if lines_keep_base?(lines), do: st, else: %{st | base: nil}
 
     {copy_out, st} =
       pcopy(
@@ -1034,9 +1070,14 @@ defmodule Muro.Emit.AsmAlloc do
     mem_ld(rd, off, frame, st)
   end
 
+  # A high register has no Thumb load. On a far frame r6 is reserved,
+  # so the word moves through r6 and the r7 window stays. A near frame
+  # still stages the word in r7.
   defp move({:reg, rd}, {:abs, off}, frame, st) do
-    {ls, st} = mem_ld(@scratch, off, frame, st)
-    {ls ++ [mov_rr(rd, @scratch)], %{st | base: nil}}
+    tmp = if frame.scratch, do: @aux, else: @scratch
+    {ls, st} = mem_ld(tmp, off, frame, st)
+    st = if tmp == @scratch, do: %{st | base: nil}, else: st
+    {ls ++ [mov_rr(rd, tmp)], st}
   end
 
   defp move({:abs, off}, {:reg, rs}, frame, st) when rs <= 7 do
@@ -1138,6 +1179,67 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp clobber_base(lines, st) do
     if Enum.any?(lines, &writes_r7?/1), do: %{st | base: nil}, else: st
+  end
+
+  @doc false
+  def r7_preserving_helpers, do: @r7_preserving
+
+  # A `bl` keeps the window only when its target is an audited helper.
+  # Every other line keeps it when it does not write r7. A label inside
+  # the sequence is one of those lines: no instruction on any path
+  # through the sequence writes r7, so the window is the same afterwards.
+  defp lines_keep_base?(lines) do
+    Enum.all?(lines, fn line ->
+      case bl_target(line) do
+        nil -> not writes_r7?(line)
+        name -> MapSet.member?(@r7_preserving, name)
+      end
+    end)
+  end
+
+  defp bl_target(line) do
+    case Regex.run(~r/^\s+bl\s+(\S+)/, line) do
+      [_, name] -> name
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # True when every write of r7 sits inside a push that saved r7 and a
+  # later pop that restores it, and the pushes and pops balance.
+  def preserves_r7?(text) when is_binary(text) do
+    {saved, ok} =
+      text
+      |> String.split("\n")
+      |> Enum.reduce_while({0, true}, fn line, {saved, true} ->
+        cond do
+          list_has_r7?(line, "push") ->
+            {:cont, {saved + 1, true}}
+
+          list_has_r7?(line, "pop") ->
+            if saved == 0, do: {:halt, {0, false}}, else: {:cont, {saved - 1, true}}
+
+          writes_r7?(line) and saved == 0 ->
+            {:halt, {0, false}}
+
+          true ->
+            {:cont, {saved, true}}
+        end
+      end)
+
+    ok and saved == 0
+  end
+
+  defp list_has_r7?(line, op) do
+    case Regex.run(~r/^\s+#{op}\s+\{([^}]*)\}/, line) do
+      [_, regs] ->
+        regs
+        |> String.split(",")
+        |> Enum.any?(&reg_range_has_r7?(String.trim(&1)))
+
+      _ ->
+        false
+    end
   end
 
   # Instructions with no destination register. Every other Thumb
