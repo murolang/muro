@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.8
+## 0.26.15
 
 Callers change nothing. This is additive.
 
@@ -35,8 +35,27 @@ Callers change nothing. This is additive.
 
 ### Package
 
-- `muro_visor` depends on `{:muro, "~> 0.26.8"}`.
-- Version 0.26.8.
+- `muro_visor` depends on `{:muro, "~> 0.26.15"}`.
+- Version 0.26.15.
+
+## 0.26.7
+
+`--backend haskell` writes one Safe Haskell module beside the book.
+`data` declarations are strict algebraic types. Runs are strict
+functions. `Nat` is `Numeric.Natural.Natural`, and subtraction is
+truncated. A guarded stream is a lazy tail, so taking a finite prefix
+terminates. Erased arguments and type indices are omitted. Affinity
+stays with the checker: GHC linear types mean exactly once, and muro's
+affine grade means at most once. A session, a choreography, a keyed
+family, a temporal formula, a conformance, a meeting, and an F32 or
+machine run are refused. The page is [Haskell](manual/haskell.md).
+
+A value that is not a stream is forced where evaluation forces it. An unknown layout is forced too, at least to weak head normal form, and deeply by `muro__deep` when `Muro__Rnf` needs no constraint on a type parameter. `muro__rnf` reduces the value in place. The last recursive field is a tail call, so a long spine does not build stack. A signature carries no `Muro__Rnf` constraint. A stream stays lazy only when its layout is positively a stream, and building a stream does not run its first step. Pair and option fields stay lazy so a stream can sit in them, and the class walks those fields. A stream field is not walked. A `Type` parameter that follows a value parameter stays in the Haskell type. Qualified imports are those the emitter recorded on fragments it actually emits, so a dropped instance or a string literal that mentions `MuroNat.` does not add an unused import. An F32 or machine run is `haskell: machine in <name>`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.7"}`.
+- Version 0.26.7.
 
 ## 0.26.6
 

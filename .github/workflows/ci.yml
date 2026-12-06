@@ -71,6 +71,7 @@ jobs:
     timeout-minutes: 40
     env:
       MIX_ENV: test
+      MURO_REQUIRE_GHC: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -157,6 +158,97 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
+
+      # Bindist hashes are the ones ghcup publishes for GHC 9.6.7.
+      # Ubuntu 21 and newer, and Debian 11 and newer, use the Ubuntu 22.04
+      # archive. Older glibc uses the Ubuntu 20.04 archive. A warm runner
+      # that already has this prefix skips the download.
+      - name: Select the GHC 9.6.7 bindist
+        id: ghcbindist
+        run: |
+          set -euo pipefail
+          os="$(uname -s)-$(uname -m)"
+          pick=ubuntu20
+          if [ -r /etc/os-release ]; then
+            . /etc/os-release
+            major="${VERSION_ID%%.*}"
+            case "${ID:-}" in
+              ubuntu)
+                if [ "${major:-0}" -ge 21 ]; then pick=ubuntu22; fi
+                ;;
+              debian)
+                if [ "${major:-0}" -ge 11 ]; then pick=ubuntu22; fi
+                ;;
+            esac
+          fi
+          case "$os" in
+            Linux-x86_64)
+              echo "id=${pick}" >> "$GITHUB_OUTPUT"
+              ;;
+            Linux-aarch64|Linux-arm64)
+              echo "id=deb10-arm" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "no GHC 9.6.7 build for ${os}" >&2
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.local/ghc-9.6.7
+          key: ghc-9.6.7-${{ runner.os }}-${{ runner.arch }}-${{ steps.ghcbindist.outputs.id }}
+
+      - name: Install GHC 9.6.7
+        env:
+          BINDIST: ${{ steps.ghcbindist.outputs.id }}
+        run: |
+          set -euo pipefail
+          dest="$HOME/.local/ghc-9.6.7"
+          if [ -x "$dest/bin/ghc" ]; then
+            ver="$("$dest/bin/ghc" --numeric-version 2>/dev/null || true)"
+            if [ "$ver" = "9.6.7" ]; then
+              echo "$dest/bin" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          fi
+          case "$BINDIST" in
+            ubuntu22)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-x86_64-ubuntu22_04-linux.tar.xz"
+              sum="a1fa8c17692b229e3cb46515750f621e52d8914be999b61b50cb0b244eb03e6a"
+              ;;
+            ubuntu20)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-x86_64-ubuntu20_04-linux.tar.xz"
+              sum="20af8bc7e0b6679bada5f8fddbdce6f4e299a46d164f8050d0c95d1eee3585ea"
+              ;;
+            deb10-arm)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-aarch64-deb10-linux.tar.xz"
+              sum="3cfa843687856de304a946dbe849a497c4fdad021f0275628b8ca7b55ccf8082"
+              ;;
+            *)
+              echo "no GHC 9.6.7 build for ${BINDIST}" >&2
+              exit 1
+              ;;
+          esac
+          rm -rf "$dest"
+          mkdir -p "$dest/src"
+          curl -fL --retry 5 --retry-delay 2 -o "$dest/src/ghc.tar.xz" "$url"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dest/src/ghc.tar.xz" | sha256sum -c -
+          else
+            echo "$sum  $dest/src/ghc.tar.xz" | shasum -a 256 -c -
+          fi
+          tar -xJf "$dest/src/ghc.tar.xz" -C "$dest/src"
+          rm -f "$dest/src/ghc.tar.xz"
+          srcdir="$(echo "$dest/src"/ghc-9.6.7*)"
+          (cd "$srcdir" && ./configure --prefix="$dest" && make install)
+          rm -rf "$dest/src"
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          "$dest/bin/ghc" --version
+
+      - name: GHC version
+        run: ghc --version
+
       - run: mix test --warnings-as-errors
       - name: GPU kernels on the software Vulkan device
         env:

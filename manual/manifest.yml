@@ -131,6 +131,11 @@ pages:
     title: Lean
     summary: Data types and run functions as one Lean 4 file with no dependency beyond Lean 4 core. A closed evidence equation is a theorem the Lean kernel checks by rfl.
     section: Backends
+  - file: haskell.md
+    slug: haskell
+    title: Haskell
+    summary: Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. A session is not emitted.
+    section: Backends
   - file: mbi.md
     slug: mbi
     title: MBI images

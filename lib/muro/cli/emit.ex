@@ -22,6 +22,7 @@ defmodule Muro.CLI.Emit do
           "js      <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book",
           "go      <stem>.go beside the book",
           "lean    <stem>.lean beside the book, Lean 4 core only",
+          "haskell <stem>.hs beside the book, one Safe module",
           "asm     <stem>.s, Thumb for Cortex-M0",
           "otp     <stem>_otp.ex, a GenServer per process",
           "fsm     one state machine per session, plus a family dispatcher",
@@ -127,7 +128,7 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as a theorem proved by rfl, which Lean's kernel checks, and a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32 compute kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as a theorem proved by rfl, which Lean's kernel checks, and a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. It refuses a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run. Affinity stays with the muro checker. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32 compute kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
       """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -158,6 +159,7 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend js", "Write book.mjs, book.d.ts, and book.d.mts."},
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
             {"muro emit book.muro --backend lean", "Write book.lean beside the book."},
+            {"muro emit book.muro --backend haskell", "Write book.hs beside the book."},
             {"muro emit book.muro --backend c", "Write book.h and book.c. No NIF."},
             {"muro emit book.muro --backend exunit", "Print an ExUnit module."},
             {"muro emit book.muro --backend pytest", "Print a pytest module."},
@@ -187,7 +189,8 @@ defmodule Muro.CLI.Emit do
         "LEARN MORE",
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/emit",
-          "https://muro-lang.dev/docs/gpu"
+          "https://muro-lang.dev/docs/gpu",
+          "https://muro-lang.dev/docs/haskell"
         ])
       )
     ])
@@ -297,6 +300,9 @@ defmodule Muro.CLI.Emit do
 
       backend == "lean" and is_nil(node) ->
         files(Muro.emit_lean(path, fo))
+
+      backend == "haskell" and is_nil(node) ->
+        files(Muro.emit_haskell(path, fo))
 
       backend == "wgsl" and is_nil(node) ->
         emit_wgsl(path, out, fo)

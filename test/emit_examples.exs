@@ -14,7 +14,7 @@
 # (OTP 27.2) and Elixir 1.20.4 (OTP 28.1), and the Elixir job runs it
 # again on Elixir 1.20.4 (OTP 29), over every example
 # except the keyed family. The bytes match for `:elixir`, `:c`, `:rust`,
-# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:wgsl`, `:node`, `:mbi`, and
+# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:haskell`, `:wgsl`, `:node`, `:mbi`, and
 # `:exunit`. A change to the
 # header comment in `Muro.Emit.emit_module/2` changes `:elixir` and fails
 # the digest. `:node` and ExUnit `:source` are these raw bytes too.
@@ -76,6 +76,7 @@ defmodule Muro.EmitExamples do
       js: attempt(fn -> js(book, stem, path) end),
       go: attempt(fn -> go(book, path) end),
       lean: attempt(fn -> lean(book, path) end),
+      haskell: attempt(fn -> haskell(book, path) end),
       fsm: attempt(fn -> fsm(book, path) end),
       otp: attempt(fn -> stem_render(&Muro.Emit.Otp.render/2, book, stem) end),
       node: attempt(fn -> node(book, stem) end),
@@ -123,6 +124,9 @@ defmodule Muro.EmitExamples do
 
   defp lean({:error, msg}, _path), do: {:error, msg}
   defp lean({:ok, book}, path), do: Muro.Emit.Lean.render(book, path, [])
+
+  defp haskell({:error, msg}, _path), do: {:error, msg}
+  defp haskell({:ok, book}, path), do: Muro.Emit.Haskell.render(book, path, [])
 
   defp fsm({:error, msg}, _path), do: {:error, msg}
 
