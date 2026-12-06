@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.26.11
+
+Callers change nothing. This is additive.
+
+`agda/Muro/Deriv.agda` is the Brzozowski derivative of a protocol by one
+move, on the finite fragment of `Muro.Prefix` (end, send, recv, choose,
+and branch), under `--safe`. `accept` is the derivative test. `δ-sound`
+and `δ-complete` say a move is legal exactly when its residual exists
+and the rest of the word is legal there. `legal⇔residual` says a list
+is a legal prefix if and only if `Is-just (δ* ms S)`, so `accept` is
+complete as well as sound. The derivative of the other end is the other
+end of the derivative. Each residual is a strictly smaller protocol.
+`residual-len` and `δ*-closed` say the reachable residuals of `S` are
+the list `residuals S`, of length at most `size S`. Recursion, a named
+continuation, a dependent payload, an evidence bound, an indexed bit,
+and a case have no derivative in this module.
+
+The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.11.
+- Version 0.26.11.
+
 ## 0.26.10
 
 `--backend v` writes one V module beside the book. Callers of the other
@@ -23,6 +47,7 @@ moves with this version. The other images are unchanged.
 
 - `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
 - Version 0.26.10.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.
