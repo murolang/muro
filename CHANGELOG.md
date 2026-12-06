@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.9
+
+Callers change nothing. This is additive.
+
+`--backend asm` lowers `divi` and `remi` of `U8`, `U32`, and `U64` in the zero-heap protocol image. A zero divisor is `wnone`. The helpers are `muro_udiv64` and `muro_urem64`, and each is emitted only when a run uses it. `Opt U64` is four words: a tag, a zero pad, and the `U64` on an even word, returned through the hidden result pointer. A non-recursive single-constructor boxed type whose fields are all live and have protocol layouts uses the same placement as `unboxed data`. A recursive product, a boxed type with more than one constructor, and a constructor with an erased field stay `asm:scope`. A generated fold step keeps the run-image name `stepN` unless a source run has that name, in which case the emitted label is `muro_fold_stepN`.
+
+### Package
+
+- Version 0.26.9.
+
 ## 0.26.7
 
 `--backend haskell` writes one Safe Haskell module beside the book.
