@@ -199,13 +199,15 @@ defmodule Muro.UnboxedTest do
     assert String.trim(out) == "OK"
   end
 
-  test "assembly refuses an unboxed product" do
+  test "assembly emits an unboxed product and a flat boxed field" do
     dir = tmp("asm")
     File.cp!("examples/unboxed.muro", Path.join(dir, "unboxed.muro"))
-
-    assert_raise Mix.Error, ~r/\Aasm:scope\z/, fn ->
-      Mix.Tasks.Muro.Emit.run([Path.join(dir, "unboxed.muro"), "--backend", "asm"])
-    end
+    assert {:ok, [path]} = Muro.emit_asm(Path.join(dir, "unboxed.muro"))
+    source = File.read!(path)
+    assert source =~ ".global scan"
+    assert source =~ ".global bump"
+    refute source =~ "muro_suc"
+    refute source =~ "arena"
   end
 
   test "Elixir evaluates a nested word operation and a nullary word name" do
