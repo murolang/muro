@@ -386,7 +386,7 @@ defmodule Muro.EmitHaskellLiveTest do
     assert failed == [], Enum.map_join(failed, "\n", fn {rel, msg} -> "#{rel}: #{msg}" end)
 
     assert Enum.any?(refused, fn {rel, msg} ->
-             rel == "ping.muro" and msg =~ "haskell: session"
+             rel == "ping.muro" and msg =~ "haskell: conform"
            end)
 
     assert Enum.any?(refused, fn {rel, msg} ->
@@ -414,7 +414,105 @@ defmodule Muro.EmitHaskellLiveTest do
         {mod, name, src}
       end)
 
-    compile_wall(dir, accepted ++ extra)
+    compile_wall(dir, accepted ++ extra, "wall")
+
+    linear =
+      Enum.map(accepted, fn {mod, rel, _src} ->
+        {mod, rel, render_linear!(Path.join(root, rel))}
+      end) ++
+        Enum.map(synthetics, fn {mod, name, _text} ->
+          {mod, name, render_linear!(Path.join(dir, name))}
+        end)
+
+    assert Enum.any?(linear, fn {_mod, rel, src} ->
+             rel == "grades.muro" and src =~ ", LinearTypes #-" and src =~ "%1 ->"
+           end)
+
+    assert Enum.any?(accepted, fn {_mod, rel, src} ->
+             rel == "half_ok.muro" and not (src =~ ", LinearTypes")
+           end)
+
+    assert Enum.any?(accepted, fn {_mod, rel, src} ->
+             rel == "linear.muro" and src =~ "data Muro__Chan"
+           end)
+
+    compile_wall(dir, linear, "lin")
+  end
+
+  test "a binary session, a choice, and a recursive session run and meet" do
+    assert meet_ok?(ping_book()) == :ok
+    assert meet_ok?(pick_book()) == :ok
+    assert meet_ok?(echo_book()) == :ok
+
+    ping = run_session!("Ping", ping_emit(), ping_main())
+    assert String.trim(ping) == "0\n1"
+
+    pick = run_session!("Pick", pick_emit(), pick_main())
+    assert String.trim(pick) == "7"
+
+    echo = run_session!("Echo", echo_emit(), echo_main())
+    assert String.trim(echo) == "4\n9"
+  end
+
+  test "a send out of order, a wrong payload, and a missing label do not compile" do
+    dir = fresh!()
+    write_hs!(dir, "Ping", render_text!("ping.muro", ping_emit()))
+    write_hs!(dir, "Pick", render_text!("pick.muro", pick_emit()))
+
+    order =
+      ghc_fail!(dir, ["-Wall", "-Werror", "-O0", "-c", "Ping.hs", "BadOrder.hs"], bad_order())
+
+    assert order =~ "Couldn't match"
+    assert order =~ "Muro__Send"
+    assert order =~ "Muro__Recv"
+
+    payload =
+      ghc_fail!(dir, ["-Wall", "-Werror", "-O0", "-c", "Ping.hs", "BadType.hs"], bad_type())
+
+    assert payload =~ "Couldn't match"
+    assert payload =~ "Bool"
+    assert payload =~ "Natural"
+
+    label =
+      ghc_fail!(dir, ["-Wall", "-Werror", "-O0", "-c", "Pick.hs", "BadLabel.hs"], bad_label())
+
+    assert label =~ "Couldn't match"
+    assert label =~ "pick0"
+    assert label =~ "nope"
+  end
+
+  test "a linear binder used twice is refused by muro and by GHC" do
+    dir = fresh!()
+    path = write_muro!(dir, "twice.muro", twice_src())
+    assert {:error, msg} = Muro.check_file(path)
+    assert msg =~ "used twice"
+
+    assert {:ok, book} = Muro.Parser.parse(twice_src())
+
+    src =
+      case Muro.Emit.Haskell.render(book, path, linear: true) do
+        {:ok, src} -> src
+        {:error, reason} -> flunk(reason)
+      end
+
+    assert src =~ "%1 ->"
+    err = ghc_fail!(dir, ["-Wall", "-Werror", "-O0", "-c", "Twice.hs"], src)
+    assert err =~ "Couldn't match type"
+    assert err =~ "Many"
+    assert err =~ "One"
+
+    dropped = write_muro!(dir, "drop.muro", drop_src())
+    assert {:error, drop_msg} = Muro.check_file(dropped)
+    assert drop_msg =~ "linear variable unused"
+
+    assert {:ok, raw} = Muro.Parser.parse(drop_src())
+    {:ok, fall} = Muro.Emit.Haskell.render(raw, dropped, linear: true)
+
+    assert fall =~
+             "-- muro__linear_fallback: n is Many because an unused linear binder is not a GHC use"
+
+    write_hs!(dir, "Drop", fall)
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-c", "Drop.hs"])
   end
 
   test "a string literal that mentions qualifiers compiles under -Wall" do
@@ -545,7 +643,23 @@ defmodule Muro.EmitHaskellLiveTest do
       )
   end
 
-  defp compile_wall(dir, items) do
+  defp render_linear!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+
+    case Muro.Emit.Haskell.render(book, path, linear: true) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk("linear emit #{path}: #{msg}")
+    end
+  end
+
+  defp render_text!(name, text) do
+    dir = fresh!()
+    path = write_muro!(dir, name, text)
+    render!(path)
+  end
+
+  defp compile_wall(dir, items, prefix) do
     groups =
       items
       |> Enum.group_by(fn {mod, _rel, _src} -> mod end)
@@ -561,7 +675,7 @@ defmodule Muro.EmitHaskellLiveTest do
       |> Map.values()
 
     Enum.each(Enum.with_index(batches), fn {batch, i} ->
-      sub = Path.join(dir, "wall#{i}")
+      sub = Path.join(dir, "#{prefix}#{i}")
       File.mkdir_p!(sub)
 
       files =
@@ -862,6 +976,197 @@ defmodule Muro.EmitHaskellLiveTest do
     {out, code} = System.cmd(@ghc, args, cd: dir, stderr_to_stdout: true)
     assert code == 0, out
     out
+  end
+
+  defp ghc_fail!(dir, args, source) do
+    file = List.last(args)
+    File.write!(Path.join(dir, file), source)
+    {out, code} = System.cmd(@ghc, args, cd: dir, stderr_to_stdout: true)
+    assert code != 0, out
+    out
+  end
+
+  defp write_hs!(dir, mod, src) do
+    File.write!(Path.join(dir, mod <> ".hs"), src)
+  end
+
+  defp run_session!(mod, text, main) do
+    dir = fresh!()
+    src = render_text!(String.downcase(mod) <> ".muro", text)
+    write_hs!(dir, mod, src)
+    File.write!(Path.join(dir, "Main.hs"), main)
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-o", "go", "Main.hs"])
+    {out, code} = System.cmd(Path.join(dir, "go"), [], cd: dir, stderr_to_stdout: true)
+    assert code == 0, out
+    out
+  end
+
+  defp meet_ok?(text) do
+    dir = fresh!()
+    path = write_muro!(dir, "meet.muro", text)
+    {:ok, book} = Muro.Load.file(path)
+    [left, right] = Enum.filter(book, &(Map.get(&1, :kind) == :conform))
+    Muro.Meet.meets(left.proc, right.proc, book)
+  end
+
+  defp ping_emit do
+    """
+    session ping := recv Nat (send Nat end)
+    session back := dual ping
+    """
+  end
+
+  defp ping_book do
+    ping_emit() <>
+      """
+      conform pong : ping := get (n : Nat) (put 1 done)
+      conform caller : back := put 0 (get (m : Nat) done)
+      """
+  end
+
+  defp pick_emit do
+    """
+    session pick := choose end (send Nat end)
+    session back := dual pick
+    """
+  end
+
+  defp pick_book do
+    pick_emit() <>
+      """
+      conform chosen : pick := pick1 (put 7 done)
+      conform offered : back := cover done (get (n : Nat) done)
+      """
+  end
+
+  defp echo_emit do
+    """
+    session echo := rec X. recv Nat (send Nat X)
+    session back := dual echo
+    """
+  end
+
+  defp echo_book do
+    echo_emit() <>
+      """
+      conform server : echo := rec X. get (n : Nat) (put n X)
+      conform client : back := rec Y. put 4 (get (m : Nat) Y)
+      """
+  end
+
+  defp ping_main do
+    """
+    module Main where
+    import qualified Prelude as P
+    import qualified Ping
+    main :: P.IO ()
+    main = do
+      (c, d) <- Ping.muro__open_ping
+      d1 <- Ping.muro__send d 0
+      (n, c1) <- Ping.muro__recv c
+      c2 <- Ping.muro__send c1 (n P.+ 1)
+      (m, d2) <- Ping.muro__recv d1
+      Ping.muro__end c2
+      Ping.muro__end d2
+      P.print n
+      P.print m
+    """
+  end
+
+  defp pick_main do
+    """
+    module Main where
+    import qualified Prelude as P
+    import qualified Pick
+    main :: P.IO ()
+    main = do
+      (c, d) <- Pick.muro__open_pick
+      c1 <- Pick.muro__pick1 c Pick.muro__lab1
+      br <- Pick.muro__offer d
+      case br of
+        Pick.Muro__Br1 d1 -> do
+          c2 <- Pick.muro__send c1 7
+          (n, d2) <- Pick.muro__recv d1
+          Pick.muro__end c2
+          Pick.muro__end d2
+          P.print n
+        Pick.Muro__Br0 d0 -> do
+          Pick.muro__end d0
+          P.putStrLn "wrong"
+    """
+  end
+
+  defp echo_main do
+    """
+    module Main where
+    import qualified Prelude as P
+    import qualified Echo
+    main :: P.IO ()
+    main = do
+      (c, d) <- Echo.muro__open_echo
+      d1 <- Echo.muro__send (Echo.muro__unfold d) 4
+      (n, c1) <- Echo.muro__recv (Echo.muro__unfold c)
+      c2 <- Echo.muro__send c1 n
+      (m, d2) <- Echo.muro__recv d1
+      d3 <- Echo.muro__send (Echo.muro__unfold d2) 9
+      (n2, c3) <- Echo.muro__recv (Echo.muro__unfold c2)
+      _ <- Echo.muro__send c3 n2
+      (m2, _) <- Echo.muro__recv d3
+      P.print m
+      P.print m2
+    """
+  end
+
+  defp bad_order do
+    """
+    module Main where
+    import qualified Ping
+    main :: IO ()
+    main = do
+      (c, _) <- Ping.muro__open_ping
+      _ <- Ping.muro__send c 0
+      return ()
+    """
+  end
+
+  defp bad_type do
+    """
+    module Main where
+    import qualified Ping
+    main :: IO ()
+    main = do
+      (_, d) <- Ping.muro__open_ping
+      _ <- Ping.muro__send d True
+      return ()
+    """
+  end
+
+  defp bad_label do
+    """
+    {-# LANGUAGE DataKinds #-}
+    module Main where
+    import qualified Data.Proxy as Proxy
+    import qualified Pick
+    main :: IO ()
+    main = do
+      (c, _) <- Pick.muro__open_pick
+      _ <- Pick.muro__pick0 c (Proxy.Proxy :: Proxy.Proxy "nope")
+      return ()
+    """
+  end
+
+  defp twice_src do
+    """
+    def twice : run Π (n : (1, 0) Nat) → Nat :=
+      λ (n : (1, 0) Nat) → plus n n
+    """
+  end
+
+  defp drop_src do
+    """
+    def drop : run Π (n : (1, 0) Nat) → Nat :=
+      λ (n : (1, 0) Nat) → 0
+    """
   end
 
   defp write_muro!(dir, name, text) do

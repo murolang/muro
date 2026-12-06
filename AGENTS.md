@@ -62,7 +62,7 @@ mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no f
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
 mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run; --package sets the clause
 mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, session machines, choreography monitors, keyed families, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
-mix muro.emit path.muro --backend haskell       # <stem>.hs: one Safe module, strict data and strict runs, Nat as Natural, a guarded stream as a lazy tail; a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
+mix muro.emit path.muro --backend haskell       # <stem>.hs: one Safe module, strict data and strict runs, Nat as Natural, a guarded stream as a lazy tail, a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted
 mix muro.emit path.muro --backend exunit --imports  # also that book's direct imports
 mix muro.emit path.muro --backend pytest       # pytest module on stdout; the same equations
@@ -101,7 +101,7 @@ mix muro.emit path.muro --backend zig       # <name>.zig
 mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat or the zero-heap protocol fragment, plus session steppers; a session outside the fragment is omitted
 mix muro.emit path.muro --backend js        # <name>.mjs, <name>.d.ts, and <name>.d.mts; node runs the module. A cross is create(host)
 mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run
-mix muro.emit path.muro --backend haskell   # <stem>.hs: one Safe module; strict runs; Nat as Natural; a lazy stream tail; a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
+mix muro.emit path.muro --backend haskell   # <stem>.hs: one Safe module; strict runs; Nat as Natural; a lazy stream tail; a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
 mix muro.emit path.muro --backend fsm       # one state machine per session, one dispatcher per keyed family, including `snapshot/1` and `waiting_on/2`, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout
 mix muro.emit path.muro --backend family-json # the hold graph as JSON; a written doc is "doc" on the rule
 mix muro.emit path.muro --backend family-json --no-judge # no family graph searched; each formula is "not judged"
