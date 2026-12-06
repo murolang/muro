@@ -238,8 +238,9 @@ jobs:
       - name: GHC version
         run: ghc --version
 
-      # The release archive is the V 0.5.2 compiler and its vlib. A warm
-      # runner that already has this prefix skips the download.
+      # The release archive is the V 0.5.2 compiler and its vlib, one archive
+      # for each CPU architecture. A warm runner that already has this
+      # prefix skips the download.
       - uses: actions/cache@v5
         with:
           path: ~/.local/v-0.5.2
@@ -258,13 +259,18 @@ jobs:
                 ;;
             esac
           fi
+          case "$(uname -m)" in
+            x86_64) archive=v_linux.zip ;;
+            aarch64|arm64) archive=v_linux_arm64.zip ;;
+            *) echo "no V 0.5.2 archive for $(uname -m)" >&2; exit 1 ;;
+          esac
           rm -rf "$dest"
           mkdir -p "$dest/src"
           curl -fL --retry 5 --retry-delay 2 \
-            -o "$dest/src/v_linux.zip" \
-            "https://github.com/vlang/v/releases/download/0.5.2/v_linux.zip"
-          unzip -q "$dest/src/v_linux.zip" -d "$dest/src"
-          rm -f "$dest/src/v_linux.zip"
+            -o "$dest/src/$archive" \
+            "https://github.com/vlang/v/releases/download/0.5.2/$archive"
+          unzip -q "$dest/src/$archive" -d "$dest/src"
+          rm -f "$dest/src/$archive"
           if [ -d "$dest/src/v" ]; then
             mv "$dest/src/v"/* "$dest/"
           else
