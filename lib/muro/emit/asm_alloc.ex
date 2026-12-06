@@ -36,9 +36,13 @@ defmodule Muro.Emit.AsmAlloc do
   @prefer_free @low_caller ++ @low_callee ++ @high_caller ++ @high_callee
   @prefer_call @low_callee ++ @high_callee
 
-  # Helpers a fixed sequence may call without dropping the r7 window.
-  # Each one either never writes r7, or pushes r7 and pops it before
-  # returning. `preserves_r7?/1` checks that on the text
+  # Helpers a `{:fx, ...}` sequence may `bl` without dropping the r7
+  # window. A `{:call, name, ...}` already keeps the window: r7 is
+  # callee-saved, and a generated callee that uses r7 pushes it. The
+  # allow-list is only for `bl` inside a fixed sequence, where the
+  # helper body may write r7. Each listed helper either never writes
+  # r7, or pushes r7 and pops it before returning.
+  # `preserves_r7?/1` checks that on the text
   # `AsmProto.helper_bodies/0` and `Asm.runtime_bodies/0` return, and
   # the names there are this set.
   #
@@ -1214,17 +1218,22 @@ defmodule Muro.Emit.AsmAlloc do
   def r7_preserving_helpers, do: @r7_preserving
 
   # A `bl` keeps the window only when its target is an audited helper.
-  # Every other line keeps it when it does not write r7. A label inside
-  # the sequence is one of those lines: no instruction on any path
-  # through the sequence writes r7, so the window is the same afterwards.
+  # A `blx` always drops it: the target is a register or a name this
+  # list does not cover. Every other line keeps it when it does not
+  # write r7. A label inside the sequence is one of those lines: no
+  # instruction on any path through the sequence writes r7, so the
+  # window is the same afterwards.
   defp lines_keep_base?(lines) do
     Enum.all?(lines, fn line ->
-      case bl_target(line) do
-        nil -> not writes_r7?(line)
-        name -> MapSet.member?(@r7_preserving, name)
+      cond do
+        blx?(line) -> false
+        (name = bl_target(line)) != nil -> MapSet.member?(@r7_preserving, name)
+        true -> not writes_r7?(line)
       end
     end)
   end
+
+  defp blx?(line), do: Regex.match?(~r/^\s+blx(\s|$)/, line)
 
   defp bl_target(line) do
     case Regex.run(~r/^\s+bl\s+(\S+)/, line) do

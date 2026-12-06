@@ -334,6 +334,19 @@ defmodule Muro.EmitAsmAllocTest do
       assemble_dump!(header() <> body)
     end
 
+    test "a fixed blx drops the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [0], ["  blx r0"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
     test "a far load of a high register uses r6 and keeps the r7 window" do
       ops =
         Enum.map(0..7, fn i -> {:mldr, :"v#{i}", 0, 256 + i} end) ++
