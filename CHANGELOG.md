@@ -23,6 +23,31 @@ The page is [Sessions](manual/sessions.md#a-legal-prefix).
 
 - `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.11.
 - Version 0.26.11.
+
+## 0.26.10
+
+`--backend v` writes one V module beside the book. Callers of the other
+backends change nothing. This is additive.
+
+Data is an enum, a struct, or a sum. Runs are functions. `Nat` is a
+checked `u64`: addition that wraps panics, and a numeral above
+`2^64 - 1` is refused. A slice shares its bytes. A run that builds
+bytes appends to a caller buffer. A session is a step function. A
+choreography, a keyed family, and a temporal formula are refused.
+Word arithmetic wraps without a host overflow, so the image gives the same
+answers under `-prod` and `-check-overflow`, and a right shift of an `I64`
+is arithmetic. A book with more than eight type parameters on one data type
+is refused. `--v-module` sets the module clause. `kind: :v` is a `muro gen` target
+ending in `.v`. The page is [V](manual/v.md).
+
+`test/fixtures/emit-examples.digest` records the version header, so it
+moves with this version. The other images are unchanged.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
+- Version 0.26.10.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.
