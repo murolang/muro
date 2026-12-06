@@ -882,9 +882,14 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
+  defp restore_evict(%{evicted: []} = st, _frame), do: {[], st}
+
   defp restore_evict(st, frame) do
     # A reload that is spliced onto two arms starts from an unknown
     # base. Rematerialize, then keep whatever the last slot left.
+    # An empty evict list must not drop a live r7 window: a later
+    # instruction, including a `{:call, ...}` that preserves r7, should
+    # still see it.
     Enum.reduce(Enum.reverse(st.evicted), {[], %{st | base: nil}}, fn {r, off}, {ls, st} ->
       {more, st} = mem_ld(r, off, frame, st)
       {ls ++ more, st}
