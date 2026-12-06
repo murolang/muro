@@ -13,6 +13,9 @@ choreography, a keyed family, and a temporal formula are refused.
 `--v-module` sets the module clause. `kind: :v` is a `muro gen` target
 ending in `.v`. The page is [V](manual/v.md).
 
+`test/fixtures/emit-examples.digest` records the version header, so it
+moves with this version. The other images are unchanged.
+
 ### Package
 
 - `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
