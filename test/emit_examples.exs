@@ -20,9 +20,12 @@
 # the digest. `:node` and ExUnit `:source` are these raw bytes too.
 #
 # Parsed form, `:fsm` and `:otp`. Elixir 1.18 breaks a line inside an
-# inspected tuple in the state machine that Elixir 1.20 on OTP 29 keeps
-# on one line. The OTP image is inspected terms (`Muro.Emit.Otp`). On
-# Elixir 1.20 those bytes differ between OTP 28 and OTP 29.
+# inspected tuple that Elixir 1.20 keeps on one line, and Elixir 1.18
+# stops `inspect` at 50 items while Elixir 1.20 stops at 200. Emitted
+# data goes through `Muro.Emit.Order`, which prints the whole term and
+# sorts maps, so those two versions hash the same image. The OTP image
+# is inspected terms (`Muro.Emit.Otp`). On Elixir 1.20 those bytes
+# differ between OTP 28 and OTP 29 before parsing.
 # `Code.string_to_quoted_with_comments/2` (`columns: false`) drops that
 # difference. Metadata is dropped, and map pairs are sorted by their
 # external key. The comment texts are kept, in
