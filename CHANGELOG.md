@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.26.10
+
+`--backend v` writes one V module beside the book. Callers of the other
+backends change nothing. This is additive.
+
+Data is an enum, a struct, or a sum. Runs are functions. `Nat` is a
+checked `u64`: addition that wraps panics, and a numeral above
+`2^64 - 1` is refused. A slice shares its bytes. A run that builds
+bytes appends to a caller buffer. A session is a step function. A
+choreography, a keyed family, and a temporal formula are refused.
+`--v-module` sets the module clause. `kind: :v` is a `muro gen` target
+ending in `.v`. The page is [V](manual/v.md).
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
+- Version 0.26.10.
+
 ## 0.26.7
 
 `--backend haskell` writes one Safe Haskell module beside the book.
