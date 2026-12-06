@@ -2,18 +2,18 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 monoids, and a device session. --backend wgsl emits that U32 fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. --backend wgsl emits that scalar fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, and `gscan`, the `U32` monoids, and the device session. `--backend wgsl` emits a scalar `U32` body of those combinators as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
 
 ## The library
 
-Import `std:gpu.muro`. `Fin n` and `Vec A n` are indexed data. `Monoid A` carries an operation, an identity, and erased associativity and left and right identity. `add32`, `mul32`, `and32`, `or32`, and `xor32` cite `wlaw` for those laws at `U32`. See [Library](library.md#gpumuro) and [Limits](limits.md).
+Import `std:gpu.muro`. `Fin n` and `Vec A n` are indexed data. `Monoid A` carries an operation, an identity, and erased associativity and left and right identity. `add32`, `mul32`, `and32`, `or32`, and `xor32` cite `wlaw` for those laws at `U32`. `add8`, `mul8`, `and8`, `or8`, and `xor8` cite the same laws at `U8`. See [Library](library.md#gpumuro) and [Limits](limits.md).
 
-`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy an element, so both are stated at `U32`. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those three name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
 
 The device session is `device`:
 
@@ -23,11 +23,11 @@ session device := send Nat (send Nat (send Unit (recv Unit (recv Nat (send Unit 
 
 That is alloc, copy in, launch, wait, read back, and free.
 
-`examples/gpu_kernels.muro` is a zip (`saxpy`), a map (`shift1`), a gather (`ident`), a reduce (`sum32`), a scan (`prefixes`), and a generate (`iota`). The monoid is `add32`.
+`examples/gpu_kernels.muro` is a zip (`saxpy`), a map (`shift1`), a gather (`ident`), a reduce (`sum32`), a scan (`prefixes`), and a generate (`iota`). The monoid is `add32`. The same file adds capture tests (`capMap`, `capLet`, `capGather`, `capReduce`, `capScan`, `capFree`, `capFreeAdd`), a `U8` map, reduce, and scan (`inc8`, `sum8`, `prefixes8`), `mul32` and `and32` (`prod32`, `mask32`), and shift helpers inlined into map, reduce, and scan (`mapShr`, `mapShl`, `mapShr8`, `sumShr`, `prefixesShr`, `sumShl`, `prefixesShl`). `capFree` inlines a helper whose body names `seven` while the caller scalar uses that spelling for a different value. `foldnz` and `scannz` are the sequential last-nonzero reference. They are not kernels.
 
 ## The fragment
 
-A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, or `gscan`, and whose scalar body stays in this fragment:
+A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, or `gscan8`, and whose scalar body stays in this fragment:
 
 - word literals, and `toU32` or `toU8` of a closed numeral
 - `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `shli`, `shri`, `eqi`, `lti`, `lei`
@@ -35,9 +35,9 @@ A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `
 - a call of a non-recursive definition in the same fragment
 - `fin32` of the index, read as the dispatch id
 
-`U32` is WGSL `u32`. Wrapping arithmetic is modulo 2^32 on both sides. `U8` is stored as `u32` and masked to eight bits. A shift at or past the width is the guarded value on Muro, which for these unsigned shifts is zero. WGSL masks the shift amount, so the kernel writes the Muro test: if the amount is at least the width, the result is zero.
+`U32` is WGSL `u32`. Wrapping arithmetic is modulo 2^32 on both sides. `U8` is stored as `u32` and masked with `& 255u` on every load and at every combine, including the workgroup tree, the padding lanes, each scan phase, and the carry across workgroups. The identity is an identity of that masked operation: `0` for `addi`, `ori`, and `xori`, `1` for `muli`, and `255` for `andi`. A shift at or past the width is the guarded value on Muro, which for these unsigned shifts is zero. WGSL masks the shift amount, so the kernel writes the Muro test: if the amount is at least the width, the result is zero. Inlining a helper computes that use from the expanded body, so a shift hidden in a definition still splices the helper into the map, the reduce, the scan tile, and `scan_add`. Each binder of the cloned helper gets a fresh name, and only the uses that binder owns are rewritten. A free name stays the definition it named where the helper was written, even when the caller binds the same spelling. The inline is refused when that free name is not a definition and the caller uses the spelling (`capture is outside the U32 fragment`).
 
-The kernel does not check data bounds. The only comparison against the length is the dispatch guard `gid.x >= params.n`. The workgroup size is 64.
+The kernel does not check data bounds. The length guard is `muro_ix >= params.n`. The linear index is `muro_g * 64 + lid.x`. `muro_g` is `group.y * 65535 + group.x`. A group id at or past the group count returns before that multiply, so the product does not wrap in `u32`. The workgroup size is 64. A dispatch wider than 65535 workgroups uses two dimensions. The host reconstructs the same linear group id. Reduce and scan keep their cross-workgroup order under that shape, because the group id is still the tile index.
 
 Anything else is refused by name, in a comment, and is not written as a shader:
 
@@ -46,6 +46,7 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 - `F32 is outside the U32 fragment`
 - `recursion is outside the U32 fragment`
 - `non-scalar body is outside the U32 fragment`
+- `capture is outside the U32 fragment`
 - `not a combinator kernel`
 - `divi`, `remi`, `addc`, `subc`, `mulc`, `toNat`, `wlink`, and `wlaw`, each named as outside the fragment
 
@@ -68,7 +69,7 @@ Scan is inclusive and left-associated. One workgroup is a Hillis-Steele scan. A 
 
 The result of an identity map, and of an injective map on its image, does not depend on thread order.
 
-`agda/Muro/WordLaw.agda` proves every statement `wlaw` accepts. The five `U32` monoids are built from those statements. A non-commutative operation such as "last nonzero" (`op a b` is `a` when `b` is zero and `b` otherwise, identity zero) is associative, and `eqi` does not reduce on open terms, so the checker cannot accept it as `wlaw` and the library does not declare it. The generated crate contains `last_nonzero_for_test`, a schedule probe used by the tests. It is not a language kernel. The tree writes `op(left, right)`. A swapped tree would return the first nonzero of `[1, 0, 5]` instead of `5`.
+`agda/Muro/WordLaw.agda` proves every statement `wlaw` accepts. The five `U32` monoids and the five `U8` monoids are built from those statements. The shader masks a `U8` combine so the residue stays in range. The schedule proof is the same tree. A non-commutative operation such as "last nonzero" (`op a b` is `a` when `b` is zero and `b` otherwise, identity zero) is associative, and `eqi` does not reduce on open terms, so the checker cannot accept it as `wlaw` and the library does not declare it. The generated crate contains `last_nonzero_for_test`, a schedule probe used by the tests. It is not a language kernel. The tree writes `op(left, right)`. A swapped tree would return the first nonzero of `[1, 0, 5]` instead of `5`.
 
 ## The host crate
 
@@ -78,7 +79,7 @@ mix muro.emit examples/gpu_kernels.muro --backend wgsl --out DIR
 
 That writes `DIR/kernels/<name>.wgsl` and, for a scan, `DIR/kernels/<name>_add.wgsl`, plus `DIR/Cargo.toml` and `DIR/src/lib.rs`. The shaders are embedded with `include_str!`. Each accepted kernel is a typed function. Refused runs are comments only.
 
-The device protocol is `pub mod muro__sessions`, generated by the same session emitter Rust uses (`Muro.IR.Session` and `Muro.Emit.Rust.Session`). The crate walks that machine. It does not copy the transition graph by hand. The wrapper binds the steps to wgpu: create the buffers, `queue.write_buffer`, one compute pass per dispatch, `device.poll` until the submission is done, a mapped read, and drop on free. There is no `unsafe`.
+The device protocol is `pub mod muro__sessions`, generated by the same session emitter Rust uses (`Muro.IR.Session` and `Muro.Emit.Rust.Session`). The crate walks that machine. It does not copy the transition graph by hand. The wrapper binds the steps to wgpu: create the buffers, `queue.write_buffer`, one compute pass per dispatch, `device.poll` until the submission is done, a mapped read, and drop on free. The pipeline layout lists every declared binding. A derived layout drops a buffer the inlined body does not read, and the bind group would then disagree with the host. `queue.submit`, `device.poll`, and the map callback return `Result`. A failure is `GpuError` to the caller. The wait polls in steps of 200 milliseconds and gives up after 30 seconds. It does not report success when the queue cannot be waited on, and it does not wait forever. There is no `unsafe`.
 
 The states are alloc, copy in, launch, wait, read, and free. `read` is not a method of the state after launch. `free` consumes the state after read, and that state has no second `free` and no `read`. Three doctests, `read_before_wait`, `double_free`, and `use_after_free`, are `compile_fail` and do not need a GPU.
 
@@ -92,10 +93,10 @@ The live test is excluded by default.
 mix test --warnings-as-errors --only gpu
 ```
 
-It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the reference and, where the evaluator finishes, with `Muro.IR.Eval`. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes.
+It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the Elixir reading. It also compares them with `Muro.IR.Eval`, except lengths 4096 and 100000, which are reading-only: the structural evaluator is not in tail position, and a stack crash is not fuel. An evaluator disagreement fails. An out-of-fuel result fails unless the pair is in `@fuel_allowlist`. That list starts empty. A pair on it must run out of fuel, and a pair that runs out of fuel must be on it. A timeout fails. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes.
 
 On success it prints three lines: `adapter:`, `device_type:`, and `backend:` (Vulkan, Metal, or another wgpu backend).
 
 CI installs `mesa-vulkan-drivers` and runs the same test with `WGPU_BACKEND=vulkan`, so the software Vulkan device is the adapter there. A log line `skipped: no adapter` fails that job. naga validation of every emitted kernel runs in the default `mix test`, with warnings as errors, and does not need an adapter.
 
-`last_nonzero_for_test` runs in that same live test. It is the argument-order probe, not a kernel from the book.
+`last_nonzero_for_test` and `last_nonzero_scan_for_test` run in that same live test, across sizes around one workgroup, its multiples, and more than one dispatch of the partials tree. They are the argument-order probe, not kernels from the book. The identity literal is baked into those shaders. A value that is not a `u32` literal is refused.

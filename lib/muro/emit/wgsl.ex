@@ -1,6 +1,6 @@
 defmodule Muro.Emit.Wgsl do
   @moduledoc """
-  WGSL compute kernels for the U32 fragment of `std:gpu`.
+  WGSL compute kernels for the scalar U32 and U8 fragment of `std:gpu`.
 
   A run whose body is `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, or
   `gscan` of a scalar `U32` or `U8` expression becomes one compute
@@ -11,10 +11,14 @@ defmodule Muro.Emit.Wgsl do
   Workgroup size is 64. Reduce and scan are the tree schedules proved
   in `Muro.Gpu`: `op(left, right)`, right-padding with the monoid
   identity, Hillis-Steele inside a tile, then an exclusive prefix of
-  the tile sums added on the left. The only comparison on element
-  traffic is `gid.x >= n`. A U8 load is masked with 255, and so is
-  every combine. A shift at or past the width yields the guarded
-  value, which WGSL's masked shift does not.
+  the tile sums added on the left. The linear index is
+  `muro_g * 64 + lid.x`, with `muro_g` rebuilt from a two-dimensional
+  dispatch. The length guard is `muro_ix >= n`. A sub-32-bit monoid
+  masks every combine. A shift at or past the width yields the guarded
+  value, which WGSL's masked shift does not. Inlining gives every
+  binder of a cloned callee a fresh name and rewrites only the uses
+  that binder owns. A free name stays the definition it named where
+  the helper was written.
 
   `emit_schedule_for_test/2` is the test entry for a non-commutative
   operator. It is not a language rule and not a kernel of any book.
@@ -24,8 +28,21 @@ defmodule Muro.Emit.Wgsl do
   alias Muro.Emit.WgslHost
 
   @wg 64
+  @max_groups 65_535
   @capture_reason "capture is outside the U32 fragment"
   @combinators ~w(gmap gzip ggen ggather greduce gscan gscan8)
+
+  # Binders of `Muro.Ast` named FOAS. The domain of a lambda or a pi is
+  # outside the binder. A new tuple tag in that type must be classified
+  # in `binder_classes/0` or the capture test fails.
+  @binder_tags ~w(lam pi letp nu mnat mdata mwbool mopt memp munit rwt matom)a
+
+  @open_tags ~w(
+    var nat su app idt def ann prod pair stream always bisim unf ucons
+    atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
+    aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
+    packi word hole
+  )a
 
   @doc """
   The shader text of every run, refused runs as comments, then the
@@ -78,12 +95,28 @@ defmodule Muro.Emit.Wgsl do
   # not extend the fragment.
   def emit_schedule_for_test(op_fn, identity)
       when is_binary(op_fn) and is_binary(identity) do
-    {tile, add} = scan_parts("schedule_test", op_fn, identity, :u32)
+    unless identity =~ ~r/^[0-9]+u$/ do
+      raise ArgumentError, "wgsl schedule identity must be a u32 literal such as 0u"
+    end
+
+    {tile, add} = scan_parts("schedule_test", op_fn, identity, :u32, %{shr: false, shl: false})
 
     %{
-      reduce: reduce_shader("schedule_test", op_fn, identity, :u32),
-      scan: tile <> "\n" <> add
+      reduce: reduce_shader("schedule_test", op_fn, identity, :u32, %{shr: false, shl: false}),
+      scan: tile <> "\n" <> add,
+      scan_tile: tile,
+      scan_add: add
     }
+  end
+
+  @doc false
+  # Tuple tags of `Muro.Ast` named, each `:binder` or `:open`.
+  # `:binder` is capture-avoiding. `:open` is walked as a tuple.
+  def binder_classes do
+    Map.merge(
+      Map.new(@binder_tags, &{&1, :binder}),
+      Map.new(@open_tags, &{&1, :open})
+    )
   end
 
   @doc false
@@ -92,6 +125,7 @@ defmodule Muro.Emit.Wgsl do
   end
 
   @doc false
+  # `{:ok, term, env}`, `:error`, or `{:error, reason}`. One clone.
   def inline_for_test(body, args, env) when is_list(args) and is_map(env) do
     beta(body, args, env)
   end
@@ -159,8 +193,7 @@ defmodule Muro.Emit.Wgsl do
   defp assemble(name, params, comb, args, defs) do
     with {:ok, spec} <- spec(comb, args, defs),
          {:ok, host} <- host_params(params, spec),
-         shifts = %{shr: uses_op?(spec, :shr), shl: uses_op?(spec, :shl)},
-         {:ok, wgsl, wgsl_add} <- shader(name, spec, host, shifts, defs) do
+         {:ok, wgsl, wgsl_add} <- shader(name, spec, host, defs) do
       {:ok,
        Map.merge(host, %{
          status: :ok,
@@ -240,7 +273,7 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp spec("ggather", [_n, _m, xs, p], defs) do
+  defp spec("ggather", [n, _m, xs, p], defs) do
     with {:ok, x} <- var_name(xs),
          {:ok, pname, body} <- one_lam(p),
          {:ok, ix} <- fin_expr(body, pname, defs, []) do
@@ -251,6 +284,7 @@ defmodule Muro.Emit.Wgsl do
          elem: :u32,
          inputs: [{x, :u32}],
          index: ix,
+         out_len: n,
          fun: :gather,
          monoid: nil
        }}
@@ -359,7 +393,14 @@ defmodule Muro.Emit.Wgsl do
         {:error, "not a combinator kernel"}
 
       true ->
-        dispatch = dispatch_of(spec, nats, inputs)
+        dispatch = dispatch_of(spec, nats, inputs, live)
+        # A nat the dispatch does not read is an index of a buffer length.
+        # The host takes the buffer, not that predecessor.
+        host_nats =
+          case dispatch do
+            {:nat, name} -> [name]
+            _ -> []
+          end
 
         if dispatch == :missing do
           {:error, "not a combinator kernel"}
@@ -371,8 +412,8 @@ defmodule Muro.Emit.Wgsl do
              elem: spec.elem,
              scalars: scalars,
              inputs: inputs,
-             extra_nats: nats,
-             sig: sig_of(live, lengths),
+             extra_nats: host_nats,
+             sig: sig_of(live, lengths, host_nats),
              identity: identity_of(spec),
              dispatch: dispatch
            }}
@@ -380,12 +421,12 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp sig_of(live, lengths) do
+  defp sig_of(live, lengths, host_nats) do
     Enum.flat_map(live, fn {_, ty, name} ->
       cond do
         match?({:ok, _}, as_kind(ty)) -> [{:word, name}]
         vec_elem(ty) -> [{:vec, name}]
-        ty == :nat and name in lengths -> []
+        ty == :nat and (name in lengths or name not in host_nats) -> []
         ty == :nat -> [{:nat, name}]
         true -> []
       end
@@ -413,12 +454,39 @@ defmodule Muro.Emit.Wgsl do
     end)
   end
 
-  defp dispatch_of(%{fun: :gather}, [n | _], _), do: {:nat, n}
-  defp dispatch_of(%{fun: :gather}, [], [{name, _} | _]), do: {:input, name}
-  defp dispatch_of(%{form: :element, inputs: []}, [n | _], _), do: {:nat, n}
-  defp dispatch_of(_spec, _nats, [{name, _} | _]), do: {:input, name}
-  defp dispatch_of(_, [n | _], _), do: {:nat, n}
-  defp dispatch_of(_, _, _), do: :missing
+  # Gather dispatches on the output length. When that length is the
+  # input buffer's length, including `suc k` on both sides, the count is
+  # the buffer. A bare nat that is not that length is not the count.
+  defp dispatch_of(%{fun: :gather, out_len: out}, nats, [{name, _} | _], params) do
+    in_len = param_vec_len(params, name)
+
+    cond do
+      in_len != nil and in_len == out ->
+        {:input, name}
+
+      match?({:var, _}, out) and elem(out, 1) in nats ->
+        {:nat, elem(out, 1)}
+
+      nats == [] ->
+        {:input, name}
+
+      true ->
+        :missing
+    end
+  end
+
+  defp dispatch_of(%{fun: :gather}, _nats, _inputs, _params), do: :missing
+  defp dispatch_of(%{form: :element, inputs: []}, [n | _], _, _), do: {:nat, n}
+  defp dispatch_of(_spec, _nats, [{name, _} | _], _), do: {:input, name}
+  defp dispatch_of(_, [n | _], _, _), do: {:nat, n}
+  defp dispatch_of(_, _, _, _), do: :missing
+
+  defp param_vec_len(params, name) do
+    Enum.find_value(params, fn
+      {_, ty, ^name} -> vec_len(ty)
+      _ -> nil
+    end)
+  end
 
   defp identity_of(%{monoid: {_op, n}}), do: n
   defp identity_of(_), do: nil
@@ -433,7 +501,9 @@ defmodule Muro.Emit.Wgsl do
   # Shaders.
   # ---------------------------------------------------------------------
 
-  defp shader(name, spec, host, shifts, defs) do
+  defp shader(name, spec, host, defs) do
+    shifts = shift_uses(spec, defs)
+
     case spec.form do
       :element ->
         case element_shader(name, spec, host, shifts, defs) do
@@ -443,14 +513,17 @@ defmodule Muro.Emit.Wgsl do
 
       :reduce ->
         case op_src(spec, host, defs) do
-          {:ok, src} -> {:ok, reduce_shader(name, src, ident_src(spec), spec.elem), nil}
-          {:error, _} = err -> err
+          {:ok, src} ->
+            {:ok, reduce_shader(name, src, ident_src(spec), spec.elem, shifts), nil}
+
+          {:error, _} = err ->
+            err
         end
 
       :scan ->
         case op_src(spec, host, defs) do
           {:ok, src} ->
-            {tile, add} = scan_parts(name, src, ident_src(spec), spec.elem)
+            {tile, add} = scan_parts(name, src, ident_src(spec), spec.elem, shifts)
             {:ok, tile, add}
 
           {:error, _} = err ->
@@ -502,25 +575,32 @@ defmodule Muro.Emit.Wgsl do
 
       {:ok,
        """
-       // #{name}: element kernel. Workgroup 64. Guard: gid.x >= n.
+       // #{name}: element kernel. Workgroup 64. Guard: muro_ix >= n.
        #{shift_helpers(shifts)}
+       #{groups_fn()}
        #{params_struct(fields)}
        @group(0) @binding(0) var<uniform> params: Params;
        #{input_decls(input_bs)}
        @group(0) @binding(#{out_at}) var<storage, read_write> out: array<u32>;
 
        @compute @workgroup_size(#{@wg})
-       fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-           if (gid.x >= params.n) { return; }
+       fn main(
+           @builtin(workgroup_id) group: vec3<u32>,
+           @builtin(local_invocation_id) lid: vec3<u32>,
+       ) {
+           let muro_g = group.y * #{@max_groups}u + group.x;
+           if (muro_g >= muro_groups(params.n)) { return; }
+           let muro_ix = muro_g * #{@wg}u + lid.x;
+           if (muro_ix >= params.n) { return; }
        #{binds}
-           out[gid.x] = #{expr};
+           out[muro_ix] = #{expr};
        }
        """}
     end
   end
 
   defp element_expr(%{fun: {:map, pname, body}, inputs: [{x, k}]}, env) do
-    src = load_u8("#{x}[gid.x]", k)
+    src = load_src(x, k)
     env = Map.put(env, pname, {:word, src, k})
 
     case compile(body, env) do
@@ -533,8 +613,8 @@ defmodule Muro.Emit.Wgsl do
   defp element_expr(%{fun: {:zip, px, py, body}, inputs: [{x, kx}, {y, ky}]}, env) do
     env =
       env
-      |> Map.put(px, {:word, load_u8("#{x}[gid.x]", kx), kx})
-      |> Map.put(py, {:word, load_u8("#{y}[gid.x]", ky), ky})
+      |> Map.put(px, {:word, load_src(x, kx), kx})
+      |> Map.put(py, {:word, load_src(y, ky), ky})
 
     case compile(body, env) do
       {:ok, expr, rk} when rk in [:u8, :u32] -> {:ok, mask(expr, rk), ""}
@@ -559,13 +639,16 @@ defmodule Muro.Emit.Wgsl do
 
   defp element_expr(_, _), do: {:error, "non-scalar body is outside the U32 fragment"}
 
-  defp reduce_shader(name, op_fn, ident, elem) do
-    load = load_u8("xs[gid.x]", elem)
+  defp reduce_shader(name, op_fn, ident, elem, shifts) do
+    load = load_src("xs", elem)
 
     """
     // #{name}: tree reduction. Workgroup 64.
     // Pad with the identity. Thread lid writes op(smem[lid], smem[lid + offset]).
     // Offsets are 1, 2, 4, ... and double by multiplication, not by a shift.
+    // A group past the length does not write partials.
+    #{shift_helpers(shifts)}
+    #{groups_fn()}
     #{op_fn}
     struct Params {
         n: u32,
@@ -581,12 +664,14 @@ defmodule Muro.Emit.Wgsl do
 
     @compute @workgroup_size(#{@wg})
     fn reduce_tile(
-        @builtin(global_invocation_id) gid: vec3<u32>,
         @builtin(local_invocation_id) lid: vec3<u32>,
         @builtin(workgroup_id) group: vec3<u32>,
     ) {
+        let muro_g = group.y * #{@max_groups}u + group.x;
+        if (muro_g >= muro_groups(params.n)) { return; }
+        let muro_ix = muro_g * #{@wg}u + lid.x;
         var mine: u32 = params.identity;
-        if (gid.x < params.n) {
+        if (muro_ix < params.n) {
             mine = #{load};
         }
         smem[lid.x] = mine;
@@ -601,25 +686,27 @@ defmodule Muro.Emit.Wgsl do
             offset = offset * 2u;
         }
         if (lid.x == 0u) {
-            partials[group.x] = smem[0];
+            partials[muro_g] = smem[0];
         }
     }
     """
     |> put_identity(ident)
   end
 
-  defp scan_parts(name, op_fn, ident, elem) do
-    {scan_tile(name, op_fn, ident, elem), scan_add(name, op_fn, ident)}
+  defp scan_parts(name, op_fn, ident, elem, shifts) do
+    {scan_tile(name, op_fn, ident, elem, shifts), scan_add(name, op_fn, ident, shifts)}
   end
 
-  defp scan_tile(name, op_fn, ident, elem) do
-    load = load_u8("xs[gid.x]", elem)
+  defp scan_tile(name, op_fn, ident, elem, shifts) do
+    load = load_src("xs", elem)
 
     """
     // #{name}: Hillis-Steele scan. Workgroup 64.
     // Each step writes op(earlier, here): the value offset lanes to the left,
     // then the lane's own value. Right padding is the identity.
     // Tile sums are lane 63. The add-back is op(prefix, element).
+    #{shift_helpers(shifts)}
+    #{groups_fn()}
     #{op_fn}
     struct Params {
         n: u32,
@@ -637,12 +724,14 @@ defmodule Muro.Emit.Wgsl do
 
     @compute @workgroup_size(#{@wg})
     fn scan_tile(
-        @builtin(global_invocation_id) gid: vec3<u32>,
         @builtin(local_invocation_id) lid: vec3<u32>,
         @builtin(workgroup_id) group: vec3<u32>,
     ) {
+        let muro_g = group.y * #{@max_groups}u + group.x;
+        if (muro_g >= muro_groups(params.n)) { return; }
+        let muro_ix = muro_g * #{@wg}u + lid.x;
         var mine: u32 = params.identity;
-        if (gid.x < params.n) {
+        if (muro_ix < params.n) {
             mine = #{load};
         }
         a[lid.x] = mine;
@@ -660,20 +749,22 @@ defmodule Muro.Emit.Wgsl do
             workgroupBarrier();
             offset = offset * 2u;
         }
-        if (gid.x < params.n) {
-            out[gid.x] = a[lid.x];
+        if (muro_ix < params.n) {
+            out[muro_ix] = a[lid.x];
         }
         if (lid.x == 0u) {
-            sums[group.x] = a[#{@wg - 1}];
+            sums[muro_g] = a[#{@wg - 1}];
         }
     }
     """
     |> put_identity(ident)
   end
 
-  defp scan_add(name, op_fn, ident) do
+  defp scan_add(name, op_fn, ident, shifts) do
     """
     // #{name}: add the exclusive tile prefix on the left. op(prefix, element).
+    #{shift_helpers(shifts)}
+    #{groups_fn()}
     #{op_fn}
     struct Params {
         n: u32,
@@ -687,26 +778,50 @@ defmodule Muro.Emit.Wgsl do
     @group(0) @binding(2) var<storage, read_write> vals: array<u32>;
 
     @compute @workgroup_size(#{@wg})
-    fn scan_add(@builtin(global_invocation_id) gid: vec3<u32>) {
-        if (gid.x >= params_add.n) { return; }
-        let tile: u32 = gid.x / #{@wg}u;
+    fn scan_add(
+        @builtin(workgroup_id) group: vec3<u32>,
+        @builtin(local_invocation_id) lid: vec3<u32>,
+    ) {
+        let muro_g = group.y * #{@max_groups}u + group.x;
+        if (muro_g >= muro_groups(params_add.n)) { return; }
+        let muro_ix = muro_g * #{@wg}u + lid.x;
+        if (muro_ix >= params_add.n) { return; }
+        let tile: u32 = muro_g;
         var pref: u32 = params_add.identity;
         if (tile != 0u) {
             pref = prefixes[tile - 1u];
         }
-        vals[gid.x] = op(pref, vals[gid.x]);
+        vals[muro_ix] = op(pref, vals[muro_ix]);
     }
     """
     |> put_identity(ident)
   end
 
-  # The schedule test passes an identity token. Book kernels bake the
-  # number into the host uniform, and the shader reads `params.identity`.
-  # `put_identity` is a no-op for book shaders: the uniform carries it.
-  # For the test entry the operator source already closes over nothing,
-  # and the identity stays a uniform too. The argument is accepted so
-  # the two call sites share a shape.
-  defp put_identity(src, _ident), do: src
+  # Book kernels and the schedule probe both splice the identity literal.
+  # The uniform field stays so the host layout does not move. A token that
+  # is not a u32 literal is refused: the probe must not ignore it.
+  defp put_identity(src, ident) when is_binary(ident) do
+    if ident =~ ~r/^[0-9]+u$/ do
+      src
+      |> String.replace("params.identity", ident)
+      |> String.replace("params_add.identity", ident)
+    else
+      raise ArgumentError, "wgsl schedule identity must be a u32 literal such as 0u"
+    end
+  end
+
+  defp groups_fn do
+    """
+    fn muro_groups(n: u32) -> u32 {
+        let q = n / #{@wg}u;
+        if (n - q * #{@wg}u == 0u) { return q; }
+        return q + 1u;
+    }
+    """
+  end
+
+  defp load_src(buf, :u8), do: "(#{buf}[muro_ix] & 255u)"
+  defp load_src(buf, _), do: "#{buf}[muro_ix]"
 
   defp params_struct(fields) do
     rows = Enum.map_join(fields, "\n", fn {n, _} -> "    #{n}: u32," end)
@@ -773,9 +888,6 @@ defmodule Muro.Emit.Wgsl do
     """
   end
 
-  defp load_u8(src, :u8), do: "(#{src} & 255u)"
-  defp load_u8(src, _), do: src
-
   defp mask(expr, :u8), do: "(#{expr} & 255u)"
   defp mask(expr, _), do: expr
 
@@ -788,7 +900,7 @@ defmodule Muro.Emit.Wgsl do
       {:var, name} ->
         case Map.get(env, name) do
           {:word, expr, k} -> {:ok, expr, k}
-          :index -> {:ok, "gid.x", :u32}
+          :index -> {:ok, "muro_ix", :u32}
           _ -> {:error, "non-scalar body is outside the U32 fragment"}
         end
 
@@ -948,7 +1060,7 @@ defmodule Muro.Emit.Wgsl do
   defp fin_expr(term, index, defs, seen) do
     case spine(term) do
       {^index, []} when is_binary(index) ->
-        {:ok, "gid.x"}
+        {:ok, "muro_ix"}
 
       {"fzero", _} ->
         {:ok, "0u"}
@@ -1815,13 +1927,63 @@ defmodule Muro.Emit.Wgsl do
 
   defp nat_lit(_), do: :error
 
-  defp uses_op?(spec, op), do: uses_op_term?(spec_term(spec), op)
+  defp shift_uses(spec, defs) do
+    term = spec |> spec_term() |> expand_term(defs)
+    %{shr: uses_op_term?(term, :shr), shl: uses_op_term?(term, :shl)}
+  end
 
   defp spec_term(%{fun: {:map, _, body}}), do: body
   defp spec_term(%{fun: {:zip, _, _, body}}), do: body
   defp spec_term(%{fun: {:gen, _, body}}), do: body
+  defp spec_term(%{fun: :gather, index: ix}), do: ix
   defp spec_term(%{monoid: {lam, _}}), do: lam
   defp spec_term(_), do: nil
+
+  # Inline every called helper so a shift hidden in a definition is visible.
+  # The same beta as the compiler. Recursion stops at the seen stack.
+  defp expand_term(nil, _defs), do: nil
+  defp expand_term(term, defs), do: expand_term(term, defs, [])
+
+  defp expand_term({:open, name}, defs, seen), do: expand_def(name, defs, seen)
+  defp expand_term({:def, name}, defs, seen), do: expand_def(name, defs, seen)
+
+  defp expand_term({:app, _, _} = app, defs, seen) do
+    case spine(app) do
+      {name, args} when is_binary(name) and is_map_key(defs, name) ->
+        if name in seen do
+          expand_children(app, defs, seen)
+        else
+          args = Enum.map(args, &expand_term(&1, defs, seen))
+
+          case beta(defs[name].body, args, beta_env(defs, seen)) do
+            {:ok, body, _} -> expand_term(body, defs, [name | seen])
+            _ -> expand_children(app, defs, seen)
+          end
+        end
+
+      _ ->
+        expand_children(app, defs, seen)
+    end
+  end
+
+  defp expand_term(t, defs, seen) when is_tuple(t), do: expand_children(t, defs, seen)
+  defp expand_term(t, defs, seen) when is_list(t), do: Enum.map(t, &expand_term(&1, defs, seen))
+  defp expand_term(t, _defs, _seen), do: t
+
+  defp expand_def(name, defs, seen) do
+    if is_map_key(defs, name) and name not in seen do
+      case beta(defs[name].body, [], beta_env(defs, seen)) do
+        {:ok, body, _} -> expand_term(body, defs, [name | seen])
+        _ -> {:open, name}
+      end
+    else
+      {:open, name}
+    end
+  end
+
+  defp expand_children(t, defs, seen) do
+    t |> Tuple.to_list() |> Enum.map(&expand_term(&1, defs, seen)) |> List.to_tuple()
+  end
 
   defp uses_op_term?({:word, op, _args}, op), do: true
 

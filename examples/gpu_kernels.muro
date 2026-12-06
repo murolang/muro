@@ -1,8 +1,15 @@
 -- gpu_kernels.muro: U32 and U8 kernels the WGSL backend emits.
--- capFree inlines a helper whose body names seven, while the caller
--- scalar is also named seven. sum8 and prefixes8 are the U8 tree.
 -- saxpy is a zip, shift1 is a map, ident is a gather, sum32 is a
 -- reduce, and prefixes is a scan. iota is a generate. The monoid is add32.
+-- capMap, capLet, and capGather inline a helper whose binder shares a
+-- name with a free argument. capReduce and capScan do that inside the
+-- monoid. capFree inlines a helper whose body names seven, while the
+-- caller scalar is also named seven. capFreeAdd passes that scalar
+-- into the helper as well. The helper's seven is 7. The scalar is 9.
+-- sum8 and prefixes8 are the U8 tree. mapShr, mapShl, sumShr,
+-- prefixesShr, sumShl, and prefixesShl inline a shift helper. prod32
+-- is mul32. mask32 is and32. foldnz and scannz are the sequential
+-- last-nonzero reference. They are not kernels.
 
 import "std:gpu.muro"
 
@@ -29,6 +36,53 @@ def prefixes : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
 def iota : run Π (n : Nat) → Vec U32 n :=
   λ (n : Nat) → ggen U32 n (λ (i : Fin n) → fin32 n i)
 
+-- pickA returns its first argument. The inner binder is named b, the
+-- same name as the scalar the caller passes for a.
+def pickA : run Π (a : U32) → Π (b : U32) → U32 :=
+  λ (a : U32) → λ (b : U32) → a
+
+def capMap : run Π (+b : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+b : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → pickA b x) xs
+
+-- The pair rebinds b. The body is the scalar, not the zero in the pair.
+def hold : run Π (a : U32) → U32 :=
+  λ (a : U32) →
+    let (b, c) = (toU32 0, toU32 0) in
+    a
+
+def capLet : run Π (+b : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+b : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → hold b) xs
+
+-- pickFin returns its first Fin. The inner binder is named b, the same
+-- name as the lane. The other argument is fzero, so a capture would
+-- read index 0. The length is suc k. k is not the host length: the
+-- vector carries suc k, and the emitter dispatches on that buffer.
+def pickFin : run Π (-m : Nat) → Π (a : Fin m) → Π (b : Fin m) → Fin m :=
+  λ (-m : Nat) → λ (a : Fin m) → λ (b : Fin m) → a
+
+def capGather : run Π (+k : Nat) → Π (+xs : Vec U32 (suc k)) → Vec U32 (suc k) :=
+  λ (+k : Nat) → λ (+xs : Vec U32 (suc k)) →
+    ggather (suc k) (suc k) xs (λ (b : Fin (suc k)) → pickFin (suc k) b (fzero k))
+
+-- idX rebinds x around the argument. Inlining it under the monoid
+-- parameter x must keep that parameter.
+def idX : run Π (a : U32) → U32 :=
+  λ (a : U32) →
+    let (x, c) = (toU32 0, toU32 0) in
+    a
+
+def addX : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) → addi (idX x) (idX y)) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+def capReduce : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n addX xs
+
+def capScan : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gscan n addX xs
 
 -- seven is the constant 7. look's body names that definition. The
 -- caller binds a different seven. The lane is 7, not the scalar and
@@ -62,3 +116,94 @@ def sum8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → U8 :=
 def prefixes8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → Vec U8 n :=
   λ (-n : Nat) → λ (xs : Vec U8 n) →
     gscan8 n add8 xs
+
+def prod32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n mul32 xs
+
+def mask32 : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n and32 xs
+
+def shr0 : run Π (x : U32) → U32 :=
+  λ (x : U32) → shri x 0
+
+def shl0 : run Π (x : U32) → U32 :=
+  λ (x : U32) → shli x 0
+
+def shr08 : run Π (x : U8) → U8 :=
+  λ (x : U8) → shri x 0
+
+def mapShr : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → shr0 x) xs
+
+def mapShl : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → shl0 x) xs
+
+def mapShr8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (xs : Vec U8 n) →
+    gmap U8 U8 n (λ (x : U8) → shr08 x) xs
+
+-- The match scrutinee is a closed shift, so the operation is addi.
+-- The inlined helper is still in the shader.
+def addShr : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) →
+    (match (eqi (shr0 (toU32 0)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => addi x y
+      | wfalse => addi x y)) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+def addShl : run Monoid U32 :=
+  monoid (λ (x : U32) → λ (y : U32) →
+    (match (eqi (shl0 (toU32 0)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => addi x y
+      | wfalse => addi x y)) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+def sumShr : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n addShr xs
+
+def prefixesShr : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gscan n addShr xs
+
+def sumShl : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    greduce U32 n addShl xs
+
+def prefixesShl : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gscan n addShl xs
+
+-- Sequential last nonzero. Right operand wins when it is not zero.
+-- The emitter refuses these: they are the reference, not a kernel.
+def stepnz : run Π (+x : U32) → Π (+y : U32) → U32 :=
+  λ (+x : U32) → λ (+y : U32) →
+    match (eqi y (toU32 0)) motive (λ _ → U32)
+      | wtrue => x
+      | wfalse => y
+
+def foldnz : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → U32)
+      | vnil => toU32 0
+      | vcons m x xs1 => stepnz x (foldnz m xs1)
+
+def scannz-go : run Π (-n : Nat) → Π (+acc : U32) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+acc : U32) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k)
+      | vnil => vnil
+      | vcons m x xs1 => scannz-step m acc x xs1
+
+def scannz-emit : run Π (m : Nat) → Π (+s : U32) → Π (xs : Vec U32 m) → Vec U32 (suc m) :=
+  λ (m : Nat) → λ (+s : U32) → λ (xs : Vec U32 m) →
+    vcons m s (scannz-go m s xs)
+
+def scannz-step : run Π (m : Nat) → Π (+acc : U32) → Π (+x : U32) → Π (xs : Vec U32 m) → Vec U32 (suc m) :=
+  λ (m : Nat) → λ (+acc : U32) → λ (+x : U32) → λ (xs : Vec U32 m) →
+    scannz-emit m (stepnz acc x) xs
+
+def scannz : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    scannz-go n (toU32 0) xs

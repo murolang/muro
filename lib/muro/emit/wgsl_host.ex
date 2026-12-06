@@ -28,6 +28,51 @@ defmodule Muro.Emit.WgslHost do
     try gen union
   )
 
+  # WebGPU `maxComputeWorkgroupsPerDimension`. The shader rebuilds the
+  # linear group as `group.y * MAX + group.x` and rejects `muro_g >= groups`
+  # before `muro_g * WORKGROUP`, which wraps in u32 at 2^32 groups.
+  @wg 64
+  @max_groups 65_535
+
+  @doc false
+  def workgroup_size, do: @wg
+
+  @doc false
+  def max_groups_per_dim, do: @max_groups
+
+  @doc false
+  def groups_of(n) when is_integer(n) and n >= 0 do
+    q = div(n, @wg)
+    if rem(n, @wg) == 0, do: q, else: q + 1
+  end
+
+  @doc false
+  def dispatch_shape(groups) when is_integer(groups) and groups >= 0 do
+    cond do
+      groups == 0 ->
+        {:ok, 0, 1}
+
+      groups <= @max_groups ->
+        {:ok, groups, 1}
+
+      true ->
+        y = div(groups, @max_groups) + if rem(groups, @max_groups) == 0, do: 0, else: 1
+        if y > @max_groups, do: :error, else: {:ok, @max_groups, y}
+    end
+  end
+
+  @doc false
+  def linear_group(gy, gx) when is_integer(gy) and gy >= 0 and is_integer(gx) and gx >= 0 do
+    gy * @max_groups + gx
+  end
+
+  @doc false
+  def linear_index(gy, gx, lid)
+      when is_integer(gy) and gy >= 0 and is_integer(gx) and gx >= 0 and is_integer(lid) and
+             lid >= 0 do
+    linear_group(gy, gx) * @wg + lid
+  end
+
   def cargo(stem) when is_binary(stem) do
     """
     [package]
@@ -64,10 +109,11 @@ defmodule Muro.Emit.WgslHost do
     refused = Enum.filter(ks, &(&1.status == :refused))
     accepted = Enum.filter(ks, &(&1.status == :ok))
     op = "fn op(a: u32, b: u32) -> u32 {\n    if (b == 0u) { return a; }\n    return b;\n}\n"
-    last = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u").reduce
+    last = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
 
     [
       docs(pkg),
+      allows(),
       refused_comments(refused),
       "#[allow(clippy::all, unused, non_snake_case)]\n" <> session,
       runtime(lay),
@@ -103,6 +149,10 @@ defmodule Muro.Emit.WgslHost do
     //! }
     //! ```
     """
+  end
+
+  defp allows do
+    "#![allow(non_snake_case)]\n"
   end
 
   defp refused_comments(ks) do
@@ -238,8 +288,88 @@ defmodule Muro.Emit.WgslHost do
         passes: Vec<Pass>,
     }
 
+    #[derive(Debug)]
+    pub enum GpuError {
+        Submit,
+        Poll,
+        Map,
+        Dispatch,
+    }
+
+    impl std::fmt::Display for GpuError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                GpuError::Submit => "submit failed",
+                GpuError::Poll => "poll failed",
+                GpuError::Map => "map failed",
+                GpuError::Dispatch => "dispatch exceeds the workgroup limit",
+            })
+        }
+    }
+
+    impl std::error::Error for GpuError {}
+
+    const WORKGROUP: u32 = #{@wg};
+    const MAX_GROUPS: u32 = #{@max_groups};
+    const POLL_STEP_MS: u64 = 200;
+    const POLL_BUDGET_MS: u64 = 30_000;
+
     fn div_ceil(n: u32) -> u32 {
-        n.div_ceil(64)
+        let q = n / WORKGROUP;
+        let r = n % WORKGROUP;
+        if r == 0 { q } else { q + 1 }
+    }
+
+    fn dispatch_shape(groups: u32) -> Result<(u32, u32), GpuError> {
+        if groups == 0 {
+            return Ok((0, 1));
+        }
+        if groups <= MAX_GROUPS {
+            return Ok((groups, 1));
+        }
+        let y = groups.div_ceil(MAX_GROUPS);
+        if y > MAX_GROUPS {
+            Err(GpuError::Dispatch)
+        } else {
+            Ok((MAX_GROUPS, y))
+        }
+    }
+
+    fn poll_step() -> std::time::Duration {
+        std::time::Duration::from_millis(POLL_STEP_MS)
+    }
+
+    fn poll_wait(
+        device: &wgpu::Device,
+        submission: Option<wgpu::SubmissionIndex>,
+    ) -> Result<(), GpuError> {
+        let step = poll_step();
+        let mut waited = 0u64;
+        loop {
+            let index = submission.clone();
+            match device.poll(wgpu::PollType::Wait {
+                submission_index: index,
+                timeout: Some(step),
+            }) {
+                Ok(status) if status.wait_finished() => return Ok(()),
+                Ok(_) => {
+                    std::thread::sleep(step);
+                    waited += POLL_STEP_MS;
+                    if waited >= POLL_BUDGET_MS {
+                        return Err(GpuError::Poll);
+                    }
+                }
+                Err(wgpu::PollError::Timeout) => {
+                    waited += POLL_STEP_MS;
+                    if waited >= POLL_BUDGET_MS {
+                        return Err(GpuError::Poll);
+                    }
+                }
+                Err(wgpu::PollError::WrongSubmissionIndex(_, _)) | Err(wgpu::PollError::CantWait) => {
+                    return Err(GpuError::Poll);
+                }
+            }
+        }
     }
 
     fn plan(job: &Job) -> (Vec<Pass>, Vec<u32>) {
@@ -362,19 +492,68 @@ defmodule Muro.Emit.WgslHost do
         })
     }
 
-    fn pipeline(device: &wgpu::Device, source: &str, entry: &str) -> wgpu::ComputePipeline {
+    // The derived layout keeps only buffers the entry point reads or writes.
+    // An inlined map that ignores its vector still declares that binding, and
+    // the host still binds it. An explicit layout lists every declared binding,
+    // including one the shader does not touch.
+    fn pipeline(
+        device: &wgpu::Device,
+        source: &str,
+        entry: &str,
+        kind: Kind,
+        slots: usize,
+    ) -> wgpu::ComputePipeline {
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..slots)
+            .map(|index| wgpu::BindGroupLayoutEntry {
+                binding: u32::try_from(index).expect("binding index"),
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: binding_ty(kind, index, slots),
+                count: None,
+            })
+            .collect();
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(entry),
+            entries: &entries,
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(entry),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(entry),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
-            layout: None,
+            layout: Some(&layout),
             module: &module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: None,
         })
+    }
+
+    fn binding_ty(kind: Kind, index: usize, slots: usize) -> wgpu::BindingType {
+        if index == 0 {
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            }
+        } else {
+            // Element kernels: every input is read, and the last slot is the output.
+            // Reduce and both scan shaders: binding 1 is read, and the rest are written.
+            let read_only = match kind {
+                Kind::Element => index + 1 != slots,
+                Kind::Reduce | Kind::Scan => index == 1,
+            };
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            }
+        }
     }
 
     impl Resources {
@@ -417,15 +596,15 @@ defmodule Muro.Emit.WgslHost do
                     })
                 })
                 .collect();
-            let entry = match job.kind {
-                Kind::Element => "main",
-                Kind::Reduce => "reduce_tile",
-                Kind::Scan => "scan_tile",
+            let (entry, slots) = match job.kind {
+                Kind::Element => ("main", 2 + job.inputs.len()),
+                Kind::Reduce => ("reduce_tile", 3),
+                Kind::Scan => ("scan_tile", 4),
             };
-            let pipe = pipeline(device, job.shader, entry);
+            let pipe = pipeline(device, job.shader, entry, job.kind, slots);
             let pipeline_add = job
                 .shader_add
-                .map(|src| pipeline(device, src, "scan_add"));
+                .map(|src| pipeline(device, src, "scan_add", Kind::Scan, 3));
             Self {
                 uniforms,
                 inputs,
@@ -457,7 +636,7 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn encode(gpu: &Gpu, res: &Resources) -> Option<wgpu::SubmissionIndex> {
+    fn encode(gpu: &Gpu, res: &Resources) -> Result<Option<wgpu::SubmissionIndex>, GpuError> {
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("muro"),
         });
@@ -492,15 +671,20 @@ defmodule Muro.Emit.WgslHost do
                 });
                 compute.set_pipeline(pipe);
                 compute.set_bind_group(0, &bg, &[]);
-                compute.dispatch_workgroups(pass.groups, 1, 1);
+                let (gx, gy) = dispatch_shape(pass.groups)?;
+                compute.dispatch_workgroups(gx, gy, 1);
             }
             kept.push(bg);
         }
         let bytes = u64::from(res_out_len(res)) * 4;
         encoder.copy_buffer_to_buffer(&res.output, 0, &res.staging, 0, bytes);
-        let index = gpu.queue.submit([encoder.finish()]);
+        let submitted = gpu.queue.submit([encoder.finish()]);
         drop(kept);
-        index
+        match submitted {
+            Some(index) => Ok(Some(index)),
+            None if gpu.backend == "BrowserWebGpu" => Ok(None),
+            None => Err(GpuError::Submit),
+        }
     }
 
     fn res_out_len(res: &Resources) -> u32 {
@@ -508,41 +692,75 @@ defmodule Muro.Emit.WgslHost do
         u32::try_from(bytes / 4).expect("staging length")
     }
 
-    fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Vec<u32> {
+    fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<Vec<u32>, GpuError> {
         let slice = staging.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |status| {
-            status.expect("map the staging buffer");
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |status| {
+            let _ = tx.send(status);
         });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .expect("poll the mapped buffer");
-        let view = slice.get_mapped_range().expect("mapped range");
+        let step = poll_step();
+        let mut waited = 0u64;
+        let status = loop {
+            match rx.try_recv() {
+                Ok(status) => break status,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(GpuError::Map),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    match device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(step),
+                    }) {
+                        Err(wgpu::PollError::Timeout) => {}
+                        Ok(_) => std::thread::sleep(step),
+                        Err(wgpu::PollError::WrongSubmissionIndex(_, _))
+                        | Err(wgpu::PollError::CantWait) => return Err(GpuError::Poll),
+                    }
+                    match rx.try_recv() {
+                        Ok(status) => break status,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(GpuError::Map),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            waited += POLL_STEP_MS;
+                            if waited >= POLL_BUDGET_MS {
+                                return Err(GpuError::Map);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        if status.is_err() {
+            return Err(GpuError::Map);
+        }
+        let view = match slice.get_mapped_range() {
+            Ok(view) => view,
+            Err(_) => {
+                staging.unmap();
+                return Err(GpuError::Map);
+            }
+        };
         let mut words = Vec::with_capacity(view.len() / 4);
         for chunk in view.chunks_exact(4) {
-            let bytes = [chunk[0], chunk[1], chunk[2], chunk[3]];
+            let mut bytes = [0u8; 4];
+            bytes.copy_from_slice(chunk);
             words.push(u32::from_le_bytes(bytes));
         }
         drop(view);
         staging.unmap();
-        words
+        Ok(words)
     }
 
-    fn run(gpu: &Gpu, job: Job) -> Vec<u32> {
+    fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
         let out_len = job.out_len;
         let count = u64::from(job.n);
         let ready = Ready::begin(gpu, job);
         let copied = ready.alloc(count);
         let armed = copied.copy_in(count);
-        let launched = armed.launch();
-        let waited = launched.wait();
-        let (after, words) = waited.read();
+        let launched = armed.launch()?;
+        let waited = launched.wait()?;
+        let (after, words) = waited.read()?;
         let done = after.free();
         done.finish();
         assert_eq!(words.len(), usize::try_from(out_len).expect("out_len"), "read length");
-        words
+        Ok(words)
     }
 
     /// Alloc. The session is at its first send.
@@ -601,11 +819,22 @@ defmodule Muro.Emit.WgslHost do
 
     impl<'a> Armed<'a> {
         /// Encode every pass, copy the output to the staging buffer, and submit.
-        pub fn launch(self) -> AfterLaunch<'a> {
+        pub fn launch(self) -> Result<AfterLaunch<'a>, GpuError> {
             let Armed { gpu, job, sess, resources } = self;
             let sess = sess.send(&());
-            let submission = encode(gpu, &resources);
-            AfterLaunch { gpu, job, sess, resources, submission }
+            match encode(gpu, &resources) {
+                Ok(submission) => Ok(AfterLaunch {
+                    gpu,
+                    job,
+                    sess,
+                    resources,
+                    submission,
+                }),
+                Err(err) => {
+                    drop((resources, sess, job));
+                    Err(err)
+                }
+            }
         }
     }
 
@@ -620,17 +849,29 @@ defmodule Muro.Emit.WgslHost do
     }
 
     impl<'a> AfterLaunch<'a> {
-        /// Poll until the submission finishes.
-        pub fn wait(self) -> AfterWait<'a> {
-            let AfterLaunch { gpu, job, sess, resources, submission } = self;
+        /// Poll until the submission finishes. A timeout or a backend that
+        /// cannot wait is an error. The loop does not wait forever.
+        pub fn wait(self) -> Result<AfterWait<'a>, GpuError> {
+            let AfterLaunch {
+                gpu,
+                job,
+                sess,
+                resources,
+                submission,
+            } = self;
             let sess = sess.recv(&());
-            gpu.device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: submission,
-                    timeout: None,
-                })
-                .expect("wait for the compute submission");
-            AfterWait { gpu, job, sess, resources }
+            match poll_wait(&gpu.device, submission) {
+                Ok(()) => Ok(AfterWait {
+                    gpu,
+                    job,
+                    sess,
+                    resources,
+                }),
+                Err(err) => {
+                    drop((resources, sess, job));
+                    Err(err)
+                }
+            }
         }
     }
 
@@ -645,12 +886,30 @@ defmodule Muro.Emit.WgslHost do
 
     impl<'a> AfterWait<'a> {
         /// Map the staging buffer and copy the words out.
-        pub fn read(self) -> (AfterRead<'a>, Vec<u32>) {
-            let AfterWait { gpu, job, sess, resources } = self;
+        pub fn read(self) -> Result<(AfterRead<'a>, Vec<u32>), GpuError> {
+            let AfterWait {
+                gpu,
+                job,
+                sess,
+                resources,
+            } = self;
             let count = u64::from(job.out_len);
             let sess = sess.recv(&count);
-            let words = map_read(&gpu.device, &resources.staging);
-            (AfterRead { gpu, job, sess, resources }, words)
+            match map_read(&gpu.device, &resources.staging) {
+                Ok(words) => Ok((
+                    AfterRead {
+                        gpu,
+                        job,
+                        sess,
+                        resources,
+                    },
+                    words,
+                )),
+                Err(err) => {
+                    drop((resources, sess, job));
+                    Err(err)
+                }
+            }
         }
     }
 
@@ -695,7 +954,7 @@ defmodule Muro.Emit.WgslHost do
 
   defp kernel(k) do
     args = Enum.map_join(k.sig, ", ", &sig_arg/1)
-    ret = if k.out == :scalar, do: "u32", else: "Vec<u32>"
+    ret = if k.out == :scalar, do: "Result<u32, GpuError>", else: "Result<Vec<u32>, GpuError>"
     name = rfn(k.name)
     n_src = n_expr(k)
     early = early_return(k)
@@ -712,7 +971,7 @@ defmodule Muro.Emit.WgslHost do
 
     finish =
       if k.out == :scalar do
-        "    run(gpu, job)[0]"
+        "    Ok(run(gpu, job)?[0])"
       else
         "    run(gpu, job)"
       end
@@ -750,14 +1009,14 @@ defmodule Muro.Emit.WgslHost do
   end
 
   defp early_return(%{out: :scalar, identity: ident, form: :reduce}) do
-    "    if n == 0 {\n        return #{ident};\n    }"
+    "    if n == 0 {\n        return Ok(#{ident});\n    }"
   end
 
   defp early_return(%{out: :vec}) do
-    "    if n == 0 {\n        return Vec::new();\n    }"
+    "    if n == 0 {\n        return Ok(Vec::new());\n    }"
   end
 
-  defp early_return(_), do: "    if n == 0 {\n        return Vec::new();\n    }"
+  defp early_return(_), do: "    if n == 0 {\n        return Ok(Vec::new());\n    }"
 
   defp out_len(%{form: :reduce}), do: "1"
   defp out_len(_), do: "n"
@@ -796,18 +1055,21 @@ defmodule Muro.Emit.WgslHost do
     end)
   end
 
-  defp last_nonzero(shader) do
+  defp last_nonzero(sch) do
     """
     // Test-only. `last nonzero` is associative and not commutative, and the
-    // checker has no evidence form for it. This entry exists so a test can
-    // run the reduce schedule with that operator. It is not a book kernel.
-    const LAST_NONZERO_FOR_TEST: &str = r##"#{shader}"##;
+    // checker has no evidence form for it. These entries exist so a test can
+    // run the reduce and scan schedules with that operator. They are not
+    // book kernels. The identity literal is baked into the shader.
+    const LAST_NONZERO_FOR_TEST: &str = r##"#{sch.reduce}"##;
+    const LAST_NONZERO_SCAN_FOR_TEST: &str = r##"#{sch.scan_tile}"##;
+    const LAST_NONZERO_SCAN_ADD_FOR_TEST: &str = r##"#{sch.scan_add}"##;
 
     /// Rightmost nonzero word, through the reduce schedule. Test entry only.
-    pub fn last_nonzero_for_test(gpu: &Gpu, xs: &[u32]) -> u32 {
+    pub fn last_nonzero_for_test(gpu: &Gpu, xs: &[u32]) -> Result<u32, GpuError> {
         let n = u32::try_from(xs.len()).expect("last_nonzero_for_test: length fits in u32");
         if n == 0 {
-            return 0;
+            return Ok(0);
         }
         let job = Job {
             kind: Kind::Reduce,
@@ -819,7 +1081,26 @@ defmodule Muro.Emit.WgslHost do
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
         };
-        run(gpu, job)[0]
+        Ok(run(gpu, job)?[0])
+    }
+
+    /// Inclusive scan of `last nonzero`. Test entry only.
+    pub fn last_nonzero_scan_for_test(gpu: &Gpu, xs: &[u32]) -> Result<Vec<u32>, GpuError> {
+        let n = u32::try_from(xs.len()).expect("last_nonzero_scan_for_test: length fits in u32");
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let job = Job {
+            kind: Kind::Scan,
+            shader: LAST_NONZERO_SCAN_FOR_TEST,
+            shader_add: Some(LAST_NONZERO_SCAN_ADD_FOR_TEST),
+            n,
+            out_len: n,
+            identity: 0,
+            scalars: Vec::new(),
+            inputs: vec![xs.to_vec()],
+        };
+        run(gpu, job)
     }
     """
   end

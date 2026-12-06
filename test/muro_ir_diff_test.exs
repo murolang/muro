@@ -57,6 +57,9 @@ defmodule Muro.IRDiffTest do
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
+    {"examples/gpu_kernels.muro", "addShl"},
+    {"examples/gpu_kernels.muro", "addShr"},
+    {"examples/gpu_kernels.muro", "addX"},
     {"examples/gpu_kernels.muro", "and32"},
     {"examples/gpu_kernels.muro", "and8"},
     {"examples/gpu_kernels.muro", "greduce"},

@@ -1,9 +1,16 @@
 defmodule Muro.EmitWgslTest do
   use ExUnit.Case, async: false
 
-  @kernels ~w(saxpy shift1 ident sum32 prefixes iota)
+  @kernels ~w(
+    saxpy shift1 ident sum32 prefixes iota
+    capMap capLet capGather capReduce capScan capFree capFreeAdd
+    inc8 sum8 prefixes8 prod32 mask32
+    mapShr mapShl mapShr8 sumShr prefixesShr sumShl prefixesShl
+  )
 
-  test "gpu_kernels.muro is the U32 fragment" do
+  @nz_sizes [0, 1, 3, 63, 64, 65, 127, 128, 129, 192, 255, 256, 257, 4096, 4097, 8192]
+
+  test "gpu_kernels.muro is the scalar fragment" do
     assert {:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")
 
     for name <- @kernels do
@@ -11,13 +18,17 @@ defmodule Muro.EmitWgslTest do
       refute text =~ "// refused #{name}:", "refused #{name}"
     end
 
-    assert text =~ "gid.x >= params.n"
+    assert text =~ "muro_ix >= params.n"
+    assert text =~ "if (muro_g >= muro_groups(params.n)) { return; }"
+    assert text =~ "let muro_ix = muro_g * 64u + lid.x;"
+    assert guard_before_multiply?(text)
     assert text =~ "fn muro_shr_32"
     assert text =~ "if (amount >= 32u) { return 0u; }"
     assert text =~ "op(smem[lid.x], smem[lid.x + offset])"
     assert text =~ "op(a[lid.x - offset], a[lid.x])"
     assert text =~ "pub mod muro__sessions"
     refute text =~ "unsafe"
+    refute text =~ "gid.x >= params.n"
   end
 
   test "a shift at the width is the guarded value, not a masked shift" do
@@ -33,12 +44,30 @@ defmodule Muro.EmitWgslTest do
     assert text =~ "if (amount >= 32u) { return 0u; }"
   end
 
-  test "the schedule test entry keeps left then right" do
+  test "the schedule test entry keeps left then right and uses the identity" do
     op = "fn op(a: u32, b: u32) -> u32 { if (b == 0u) { return a; } return b; }\n"
     sch = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
     assert sch.reduce =~ "op(smem[lid.x], smem[lid.x + offset])"
     assert sch.scan =~ "op(a[lid.x - offset], a[lid.x])"
+    assert sch.scan_tile =~ "op(a[lid.x - offset], a[lid.x])"
+    assert sch.scan_add =~ "op(pref, vals[muro_ix])"
     refute sch.reduce =~ "op(smem[lid.x + offset], smem[lid.x])"
+    assert sch.reduce =~ "var mine: u32 = 0u;"
+    assert sch.scan_add =~ "var pref: u32 = 0u;"
+
+    seven = Muro.Emit.Wgsl.emit_schedule_for_test(op, "7u")
+    assert seven.reduce =~ "var mine: u32 = 7u;"
+    assert seven.scan_tile =~ "var mine: u32 = 7u;"
+    assert seven.scan_add =~ "var pref: u32 = 7u;"
+    refute seven.reduce =~ "params.identity"
+
+    assert_raise ArgumentError, ~r/u32 literal/, fn ->
+      Muro.Emit.Wgsl.emit_schedule_for_test(op, "params.identity")
+    end
+
+    assert_raise ArgumentError, ~r/u32 literal/, fn ->
+      Muro.Emit.Wgsl.emit_schedule_for_test(op, "0")
+    end
   end
 
   test "the generated crate names the argument-order probe" do
@@ -46,12 +75,25 @@ defmodule Muro.EmitWgslTest do
     assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
     lib = File.read!(Path.join(dir, "src/lib.rs"))
     assert lib =~ "pub fn last_nonzero_for_test"
+    assert lib =~ "pub fn last_nonzero_scan_for_test"
     assert lib =~ "if (b == 0u) { return a; }"
     assert lib =~ "fn read_before_wait"
     assert lib =~ "fn double_free"
     assert lib =~ "fn use_after_free"
+    assert lib =~ "dispatch_workgroups(gx, gy, 1)"
+    assert lib =~ "create_bind_group_layout"
+    assert lib =~ "GpuError::Poll"
+    assert lib =~ "const WORKGROUP: u32 = 64;"
+    assert lib =~ "const MAX_GROUPS: u32 = 65535;"
+    assert lib =~ "Result<Vec<u32>, GpuError>"
+    refute lib =~ "timeout: None"
+    refute lib =~ ".expect(\"wait"
+    refute lib =~ ".expect(\"poll"
+    refute lib =~ ".expect(\"map the staging"
     assert Enum.any?(paths, &String.ends_with?(&1, "sum32.wgsl"))
     assert Enum.any?(paths, &String.ends_with?(&1, "prefixes_add.wgsl"))
+    assert Enum.any?(paths, &String.ends_with?(&1, "sum8.wgsl"))
+    assert Enum.any?(paths, &String.ends_with?(&1, "prefixes8_add.wgsl"))
   end
 
   test "named refusals" do
@@ -124,22 +166,101 @@ defmodule Muro.EmitWgslTest do
     assert text =~ "// kernel saxpy\n"
   end
 
-  test "a U8 combine is masked at the load and at op" do
-    assert {:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")
-    sum8 = kernel_src(text, "sum8")
-    assert sum8 =~ "(xs[gid.x] & 255u)"
-    assert sum8 =~ "return (((x + y) & 255u) & 255u);"
-    prefixes8 = kernel_src(text, "prefixes8")
-    assert prefixes8 =~ "(xs[gid.x] & 255u)"
-    assert prefixes8 =~ "return (((x + y) & 255u) & 255u);"
-    assert prefixes8 =~ "fn scan_add"
-    inc8 = kernel_src(text, "inc8")
-    assert inc8 =~ "(xs[gid.x] & 255u)"
+  test "naga validates every emitted kernel" do
+    dir = tmp("kernels")
+    assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) >= 7
 
-    funs = kernels_image()
-    assert ev(funs, "sum8", [vec8([200, 200])]) == [144]
-    assert ev(funs, "prefixes8", [vec8([200, 200])]) == [200, 144]
-    assert ev(funs, "inc8", [vec8([200, 255])]) == [201, 0]
+    for name <- @kernels do
+      assert Enum.any?(files, &String.ends_with?(&1, "/#{name}.wgsl")), "missing #{name}.wgsl"
+    end
+
+    op = "fn op(a: u32, b: u32) -> u32 { if (b == 0u) { return a; } return b; }\n"
+    sch = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
+
+    schedule =
+      for {name, src} <- [
+            {"nz_reduce", sch.reduce},
+            {"nz_scan", sch.scan_tile},
+            {"nz_add", sch.scan_add}
+          ] do
+        path = Path.join(dir, name <> ".wgsl")
+        File.write!(path, src)
+        path
+      end
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files ++ schedule],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "substitution renames a binder that is free in the substitute" do
+    free_b = {:var, "b"}
+
+    assert {:lam, _, _, renamed, {:var, "b"}} =
+             subst({:lam, :reuse, :nat, "b", {:var, "a"}}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:pi, _, _, renamed, {:var, "b"}} =
+             subst({:pi, :reuse, :nat, "b", {:var, "a"}}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:letp, _, renamed, "c", {:var, "b"}} =
+             subst({:letp, {:pair, {:nat, 0}, {:nat, 0}}, "b", "c", {:var, "a"}}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:nu, renamed, {:var, "b"}} = subst({:nu, "b", {:var, "a"}}, "a", free_b)
+    assert renamed != "b"
+
+    assert {:mnat, _, "q", {:var, "b"}, _, renamed, {:var, "b"}} =
+             subst({:mnat, :nat, "q", {:var, "a"}, :nat, "b", {:var, "a"}}, "a", free_b)
+
+    assert renamed != "b"
+
+    for tag <- [:mdata, :mwbool, :mopt] do
+      assert {^tag, _, "p", {:var, "b"}, [{"c", [renamed], {:var, "b"}}]} =
+               subst({tag, :nat, "p", {:var, "a"}, [{"c", ["b"], {:var, "a"}}]}, "a", free_b)
+
+      assert renamed != "b"
+    end
+
+    assert {:memp, _, renamed, {:var, "b"}} =
+             subst({:memp, :nat, "b", {:var, "a"}}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:munit, _, renamed, {:var, "b"}, :nat} =
+             subst({:munit, :nat, "b", {:var, "a"}, :nat}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:rwt, _, renamed, {:var, "b"}, :nat} =
+             subst({:rwt, :nat, "b", {:var, "a"}, :nat}, "a", free_b)
+
+    assert renamed != "b"
+
+    assert {:matom, _, renamed, {:var, "z"}, [{"c", {:var, "b"}}]} =
+             subst({:matom, :nat, "b", {:var, "z"}, [{"c", {:var, "a"}}]}, "a", free_b)
+
+    assert renamed != "b"
+
+    shadowed = {:lam, :reuse, :nat, "b", {:var, "b"}}
+    assert subst(shadowed, "b", {:var, "a"}) == shadowed
+
+    assert subst({:addi, {:var, "a"}, {:var, "c"}}, "a", free_b) ==
+             {:addi, {:var, "b"}, {:var, "c"}}
   end
 
   test "inlining freshens every cloned binder and keeps a free reference" do
@@ -158,6 +279,8 @@ defmodule Muro.EmitWgslTest do
     assert b2 != "b"
     assert b2 != b1
 
+    # The helper's seven and the argument's seven are different bindings.
+    # 7 is the definition. The argument keeps the caller's var.
     defs = %{"seven" => %{name: "seven", body: {:word, {:of, :u32}, [{:nat, 7}]}}}
     look = {:lam, :reuse, {:var, "U32"}, "a", {:pair, {:var, "a"}, {:var, "seven"}}}
 
@@ -182,82 +305,204 @@ defmodule Muro.EmitWgslTest do
                defs: %{},
                clone_counter: ctr
              })
+  end
 
+  test "every named tuple tag is a binder or an open form" do
+    {:ok, types} = Code.Typespec.fetch_types(Muro.Ast)
+
+    spec =
+      Enum.find_value(types, fn
+        {:type, {:named, body, _vars}} -> body
+        _ -> nil
+      end)
+
+    tags =
+      spec
+      |> type_tuple_tags()
+      |> Enum.reject(&(&1 in [:type, :ann_type, :remote_type, :user_type]))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    classes = Muro.Emit.Wgsl.binder_classes()
+    assert Enum.sort(Map.keys(classes)) == tags
+    assert Enum.all?(classes, fn {_tag, kind} -> kind in [:binder, :open] end)
+
+    binders =
+      classes
+      |> Enum.filter(fn {_tag, kind} -> kind == :binder end)
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.sort()
+
+    assert binders ==
+             Enum.sort([
+               :lam,
+               :pi,
+               :letp,
+               :nu,
+               :mnat,
+               :mdata,
+               :mwbool,
+               :mopt,
+               :memp,
+               :munit,
+               :rwt,
+               :matom
+             ])
+  end
+
+  test "inlined helpers keep the caller's scalar and splice shift helpers" do
     assert {:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")
+    cap = kernel_src(text, "capMap")
+    assert cap =~ "out[muro_ix] = params.s_b;"
+    refute cap =~ "xs[muro_ix]"
+
+    cap_let = kernel_src(text, "capLet")
+    assert cap_let =~ "out[muro_ix] = params.s_b;"
+    refute cap_let =~ "xs[muro_ix]"
+
+    gather = kernel_src(text, "capGather")
+    assert gather =~ "xs[muro_ix]"
+    refute gather =~ "xs[0u]"
+
+    reduce = kernel_src(text, "capReduce")
+    assert reduce =~ "fn op(x: u32, y: u32) -> u32 {\n    return (x + y);\n}"
+    refute reduce =~ "0u + y"
+    refute reduce =~ "x + 0u"
+
+    scan = kernel_src(text, "capScan")
+    assert scan =~ "fn op(x: u32, y: u32) -> u32 {\n    return (x + y);\n}"
+
+    # 7 is the helper's definition. 9 is the caller scalar. The elements
+    # are loaded only when the helper actually reads them.
     free = kernel_src(text, "capFree")
-    assert free =~ "out[gid.x] = 7u;"
+    assert free =~ "out[muro_ix] = 7u;"
     refute free =~ "params.s_seven"
-    refute free =~ "xs[gid.x]"
+    refute free =~ "xs[muro_ix]"
+
     free_add = kernel_src(text, "capFreeAdd")
-    assert free_add =~ "((xs[gid.x] + params.s_seven) + 7u)"
+    assert free_add =~ "((xs[muro_ix] + params.s_seven) + 7u)"
     refute free_add =~ "7u + 7u"
     refute free_add =~ "params.s_seven + params.s_seven"
 
+    for name <- ["mapShr", "sumShr", "prefixesShr"] do
+      src = kernel_src(text, name)
+      assert src =~ "fn muro_shr_32", "#{name} missing shr helper"
+      assert src =~ "fn muro_shr_8", "#{name} missing shr width"
+      assert src =~ "muro_shr_32(", "#{name} does not call shr"
+    end
+
+    shr_scan = kernel_src(text, "prefixesShr")
+    assert shr_scan =~ "fn scan_add"
+    assert shr_scan =~ "fn muro_shr_32"
+    assert shr_scan =~ "muro_shr_32("
+
+    for name <- ["mapShl", "sumShl", "prefixesShl"] do
+      src = kernel_src(text, name)
+      assert src =~ "fn muro_shl_32", "#{name} missing shl helper"
+      assert src =~ "fn muro_shl_8", "#{name} missing shl width"
+      assert src =~ "muro_shl_32(", "#{name} does not call shl"
+    end
+
+    assert kernel_src(text, "prefixesShl") =~ "fn scan_add"
+    assert kernel_src(text, "mapShr8") =~ "muro_shr_8("
+
+    sum8 = kernel_src(text, "sum8")
+    assert sum8 =~ "(xs[muro_ix] & 255u)"
+    assert sum8 =~ "return (((x + y) & 255u) & 255u);"
+
+    prefixes8 = kernel_src(text, "prefixes8")
+    assert prefixes8 =~ "return (((x + y) & 255u) & 255u);"
+    assert prefixes8 =~ "fn scan_add"
+
+    assert kernel_src(text, "prod32") =~ "return (x * y);"
+    assert kernel_src(text, "mask32") =~ "var mine: u32 = 4294967295u;"
+  end
+
+  test "capture, mask, shift, and last-nonzero agree with the evaluator" do
     funs = kernels_image()
+
+    assert ev(funs, "capMap", [u32(9), vec([1, 2, 3])]) == [9, 9, 9]
+    assert ev(funs, "capLet", [u32(9), vec([1, 2, 3])]) == [9, 9, 9]
     assert ev(funs, "capFree", [u32(9), vec([1, 2, 3])]) == [7, 7, 7]
     assert ev(funs, "capFreeAdd", [u32(9), vec([1, 2, 3])]) == [17, 18, 19]
+    assert ev(funs, "capGather", [{:nat, 2}, vec([10, 20, 30])]) == [10, 20, 30]
+    assert ev(funs, "capReduce", [vec([1, 2, 3])]) == [6]
+    assert ev(funs, "capScan", [vec([1, 2, 3])]) == [1, 3, 6]
+
+    assert ev(funs, "sum8", [vec8([200, 200])]) == [144]
+    assert ev(funs, "prefixes8", [vec8([200, 200])]) == [200, 144]
+    assert ev(funs, "inc8", [vec8([200, 255])]) == [201, 0]
+    assert ev(funs, "sum8", [vec8(List.duplicate(200, 80))]) == [128]
+
+    assert ev(funs, "prod32", [vec([2, 3, 4])]) == [24]
+    assert ev(funs, "mask32", [vec([7, 3])]) == [3]
+    assert ev(funs, "prod32", [vec([])]) == [1]
+    assert ev(funs, "mask32", [vec([])]) == [4_294_967_295]
+
+    assert ev(funs, "mapShr", [vec([1, 2, 4])]) == [1, 2, 4]
+    assert ev(funs, "mapShl", [vec([1, 2, 4])]) == [1, 2, 4]
+    assert ev(funs, "sumShr", [vec([1, 2, 3])]) == [6]
+    assert ev(funs, "prefixesShr", [vec([1, 2, 3])]) == [1, 3, 6]
+    assert ev(funs, "sumShl", [vec([1, 2, 3])]) == [6]
+    assert ev(funs, "prefixesShl", [vec([1, 2, 3])]) == [1, 3, 6]
+    assert ev(funs, "mapShr8", [vec8([1, 2])]) == [1, 2]
+
+    nz = [1, 0, 5, 0, 7]
+    assert ev(funs, "foldnz", [vec(nz)]) == [7]
+    assert ev(funs, "scannz", [vec(nz)]) == scan_nz(nz)
+    assert ev(funs, "foldnz", [vec([])]) == [0]
+    assert ev(funs, "scannz", [vec([])]) == []
   end
 
-  test "naga validates every emitted kernel" do
-    dir = tmp("kernels")
-    assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
-    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
-    assert length(files) >= 7
+  test "last nonzero reduce and scan match across workgroup sizes" do
+    funs = kernels_image()
 
-    root = Path.expand("test/support/naga_validate")
+    for n <- @nz_sizes do
+      xs = nz_series(n)
+      assert tree_reduce(xs) == foldr_nz(xs), "reduce schedule #{n}"
+      assert tree_scan(xs) == scan_nz(xs), "scan schedule #{n}"
+    end
 
-    {out, status} =
-      System.cmd(
-        "cargo",
-        ["run", "--quiet", "--release", "--locked", "--" | files],
-        cd: root,
-        stderr_to_stdout: true
-      )
-
-    assert status == 0, out
+    for n <- [0, 1, 3, 63, 64, 65] do
+      xs = nz_series(n)
+      assert ev(funs, "foldnz", [vec(xs)]) == [foldr_nz(xs)]
+      assert ev(funs, "scannz", [vec(xs)]) == scan_nz(xs)
+    end
   end
 
-  defp u32(n), do: {:word, :u32, n}
+  test "dispatch shape covers the workgroup limit" do
+    host = Muro.Emit.WgslHost
+    assert host.workgroup_size() == 64
+    assert host.max_groups_per_dim() == 65_535
+    assert host.groups_of(0) == 0
+    assert host.groups_of(1) == 1
+    assert host.groups_of(64) == 1
+    assert host.groups_of(65) == 2
+    assert host.groups_of(65_535 * 64) == 65_535
+    assert host.groups_of(65_535 * 64 + 1) == 65_536
+    assert host.groups_of(4_294_967_295) == 67_108_864
 
-  defp vec(words) do
-    Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
-      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u32, w}, tail]}
-    end)
-  end
+    assert host.dispatch_shape(0) == {:ok, 0, 1}
+    assert host.dispatch_shape(1) == {:ok, 1, 1}
+    assert host.dispatch_shape(65_535) == {:ok, 65_535, 1}
+    assert host.dispatch_shape(65_536) == {:ok, 65_535, 2}
+    assert host.dispatch_shape(65_535 * 256) == {:ok, 65_535, 256}
+    assert host.dispatch_shape(65_535 * 256 + 1) == {:ok, 65_535, 257}
+    assert host.dispatch_shape(67_108_864) == {:ok, 65_535, 1025}
+    assert host.dispatch_shape(4_294_967_295) == :error
 
-  defp kernel_src(text, name) do
-    marker = "// kernel #{name}\n"
-    [_, rest] = String.split(text, marker, parts: 2)
-    [src | _] = String.split(rest, "\n// kernel ", parts: 2)
-    src
-  end
+    assert host.linear_group(0, 7) == 7
+    assert host.linear_index(0, 7, 3) == 7 * 64 + 3
+    assert host.linear_group(1, 0) == 65_535
+    assert host.linear_group(1, 1) == 65_536
+    assert host.linear_group(1024, 1024) == 65_535 * 1024 + 1024
+    assert host.linear_index(1024, 1024, 0) == (65_535 * 1024 + 1024) * 64
 
-  defp kernels_image do
-    {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
-    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
-    funs
-  end
-
-  defp ev(funs, name, args) do
-    assert {:ok, value} = Muro.IR.Eval.call(funs, name, args, fuel: 2_000_000)
-    flatten(value)
-  end
-
-  defp vec8(words) do
-    Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
-      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u8, w}, tail]}
-    end)
-  end
-
-  defp vlen({:con, "Vec", "vnil", []}), do: 0
-  defp vlen({:con, "Vec", "vcons", [{:nat, n}, _, _]}), do: n + 1
-
-  defp flatten({:word, _, n}), do: [n]
-  defp flatten({:con, "Vec", "vnil", []}), do: []
-
-  defp flatten({:con, "Vec", "vcons", [_, {:word, _, w}, tail]}) do
-    [w | flatten(tail)]
+    # The first group past a full u32 of lanes wraps to 0 if multiplied
+    # before the guard. The guard compares the linear group first.
+    wrapped = Bitwise.band(67_108_864 * 64, 0xFFFFFFFF)
+    assert wrapped == 0
+    assert host.linear_group(1024, 1024) == 67_108_864
   end
 
   defp refuse(src) do
@@ -321,5 +566,167 @@ defmodule Muro.EmitWgslTest do
     dir = Path.join(System.tmp_dir!(), "muro_wgsl_#{tag}_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     dir
+  end
+
+  defp subst(term, name, arg), do: Muro.Emit.Wgsl.subst_for_test(term, name, arg)
+
+  defp type_tuple_tags({:type, _, :tuple, [{:atom, _, tag} | _]}), do: [tag]
+  defp type_tuple_tags({:type, _, :union, ts}), do: Enum.flat_map(ts, &type_tuple_tags/1)
+  defp type_tuple_tags({:ann_type, _, inner, _}), do: type_tuple_tags(inner)
+
+  defp type_tuple_tags({:type, _, _, ts}) when is_list(ts),
+    do: Enum.flat_map(ts, &type_tuple_tags/1)
+
+  defp type_tuple_tags(ts) when is_list(ts), do: Enum.flat_map(ts, &type_tuple_tags/1)
+  defp type_tuple_tags(_), do: []
+
+  defp guard_before_multiply?(text) do
+    mul = "let muro_ix = muro_g * 64u + lid.x;"
+
+    String.contains?(text, mul) and
+      text
+      |> String.split(mul)
+      |> Enum.drop(-1)
+      |> Enum.all?(fn prefix ->
+        trimmed = String.trim_trailing(prefix)
+
+        String.ends_with?(trimmed, "if (muro_g >= muro_groups(params.n)) { return; }") or
+          String.ends_with?(trimmed, "if (muro_g >= muro_groups(params_add.n)) { return; }")
+      end)
+  end
+
+  defp kernel_src(text, name) do
+    marker = "// kernel #{name}\n"
+    [_, rest] = String.split(text, marker, parts: 2)
+    [src | _] = String.split(rest, "\n// kernel ", parts: 2)
+    src
+  end
+
+  defp kernels_image do
+    {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    funs
+  end
+
+  defp ev(funs, name, args) do
+    assert {:ok, value} = Muro.IR.Eval.call(funs, name, args, fuel: 2_000_000)
+    flatten(value)
+  end
+
+  defp u32(n), do: {:word, :u32, n}
+
+  defp vec(words) do
+    Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
+      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u32, w}, tail]}
+    end)
+  end
+
+  defp vec8(words) do
+    Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
+      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u8, w}, tail]}
+    end)
+  end
+
+  defp vlen({:con, "Vec", "vnil", []}), do: 0
+  defp vlen({:con, "Vec", "vcons", [{:nat, n}, _, _]}), do: n + 1
+
+  defp flatten({:word, _, n}), do: [n]
+  defp flatten({:con, "Vec", "vnil", []}), do: []
+
+  defp flatten({:con, "Vec", "vcons", [_, {:word, _, w}, tail]}) do
+    [w | flatten(tail)]
+  end
+
+  defp nz_series(n) do
+    Enum.map(0..(n - 1)//1, fn i ->
+      cond do
+        i == 0 -> 0
+        rem(i, 5) == 0 -> i
+        rem(i, 2) == 0 -> 0
+        true -> rem(i, 97) + 1
+      end
+    end)
+  end
+
+  defp op_nz(_left, right) when right != 0, do: right
+  defp op_nz(left, _right), do: left
+
+  defp foldr_nz(xs), do: Enum.reduce(Enum.reverse(xs), 0, &op_nz/2)
+
+  defp scan_nz([]), do: []
+  defp scan_nz(xs), do: Enum.scan(xs, 0, fn x, acc -> op_nz(acc, x) end)
+
+  defp tree_reduce([]), do: 0
+
+  defp tree_reduce(xs) do
+    partials = xs |> chunk_pad() |> Enum.map(&reduce_tile/1)
+
+    if partials == [hd(partials)] and length(xs) <= 64,
+      do: hd(partials),
+      else: tree_reduce(partials)
+  end
+
+  defp reduce_tile(smem), do: smem |> reduce_offsets(1) |> hd()
+
+  defp reduce_offsets(smem, offset) when offset >= 64, do: smem
+
+  defp reduce_offsets(smem, offset) do
+    smem =
+      Enum.reduce(0..63, smem, fn lid, acc ->
+        if rem(lid, offset * 2) == 0 do
+          List.replace_at(acc, lid, op_nz(Enum.at(acc, lid), Enum.at(acc, lid + offset)))
+        else
+          acc
+        end
+      end)
+
+    reduce_offsets(smem, offset * 2)
+  end
+
+  defp tree_scan([]), do: []
+
+  defp tree_scan(xs) do
+    tiles = chunk_pad(xs)
+
+    {outs, sums} =
+      tiles
+      |> Enum.map(fn tile ->
+        scanned = hillis(tile, 1)
+        {scanned, List.last(scanned)}
+      end)
+      |> Enum.unzip()
+
+    prefixes =
+      if length(sums) > 1 do
+        [0 | Enum.drop(tree_scan(sums), -1)]
+      else
+        [0]
+      end
+
+    outs
+    |> Enum.zip(prefixes)
+    |> Enum.flat_map(fn {tile, pref} -> Enum.map(tile, &op_nz(pref, &1)) end)
+    |> Enum.take(length(xs))
+  end
+
+  defp hillis(a, offset) when offset >= 64, do: a
+
+  defp hillis(a, offset) do
+    b =
+      Enum.map(0..63, fn lid ->
+        if lid >= offset do
+          op_nz(Enum.at(a, lid - offset), Enum.at(a, lid))
+        else
+          Enum.at(a, lid)
+        end
+      end)
+
+    hillis(b, offset * 2)
+  end
+
+  defp chunk_pad(xs) do
+    extra = rem(64 - rem(length(xs), 64), 64)
+    xs |> Kernel.++(List.duplicate(0, extra)) |> Enum.chunk_every(64)
   end
 end
