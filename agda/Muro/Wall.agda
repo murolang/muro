@@ -43,12 +43,17 @@ allowedDef-spec-evid = refl
 --
 -- The wall as one theorem. specHead classifies every term former, by a
 -- total case analysis with no catch-all: true for the sort and for every
--- type former (Type, Π, Nat, Unit, Empty, identity, data types, ×, ν,
--- and the machine-number and tensor types), false for introductions,
+-- type former of the core (Type, Π, Nat, Unit, Empty, identity, data
+-- types, ×, ν), false for introductions,
 -- eliminators, variables and definitions, and transparent through
 -- application and annotation, so an applied type former such as
 -- `List Nat` is covered too. No run or evid derivation, inferred or
 -- checked, has a subject whose head is spec-only.
+--
+-- specHead is also true for the machine-number and tensor type formers
+-- (I64, F32, Tensor), so that the classification is total. Those formers
+-- have no rule in ⊢ at all, so the theorem says nothing about them; they
+-- are outside the fragment (Muro.Frag).
 --
 -- Adding a constructor to Tm forces a specHead clause. Adding a rule to
 -- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which

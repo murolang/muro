@@ -18,7 +18,9 @@ per-former lemmas are now instances of the class theorem.
 The README headline no longer says "Formally verified code". It says
 the code is proof-checked, and the README states what is proved: the
 checker and the language in Agda, elaboration into the IR for a closed
-fragment, and every emit backend tested, not proved.
+fragment, and no emit backend proved: the IR backends are
+differential-tested, and the source-walking emitters, including the
+default Elixir backend, are trusted and emit-tested.
 
 ### Files
 

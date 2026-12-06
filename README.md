@@ -195,7 +195,7 @@ The checker is what you trust. Its rules are a formal model, machine-checked in 
 
 For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
-What is proved is the checker and the language, not the compilers. Elaboration of a run into the shared IR is proved for a closed fragment. Every emit backend (Elixir, C, Rust, Zig, Go, JavaScript, Lean, Haskell, assembly) is differential-tested and emit-tested, not proved. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
+What is proved is the checker and the language, not the compilers. Elaboration of a run into the shared IR is proved for a closed fragment. No emit backend is proved. The backends that compile the IR (C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
 ## Docs
 
