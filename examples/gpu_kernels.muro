@@ -1,4 +1,5 @@
--- gpu_kernels.muro: U32 kernels the WGSL backend emits.
+-- gpu_kernels.muro: U32 and U8 kernels the WGSL backend emits.
+-- sum8 and prefixes8 are the U8 tree. inc8 is a U8 map.
 -- saxpy is a zip, shift1 is a map, ident is a gather, sum32 is a
 -- reduce, and prefixes is a scan. iota is a generate. The monoid is add32.
 
@@ -26,3 +27,15 @@ def prefixes : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
 
 def iota : run Π (n : Nat) → Vec U32 n :=
   λ (n : Nat) → ggen U32 n (λ (i : Fin n) → fin32 n i)
+
+def inc8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (xs : Vec U8 n) →
+    gmap U8 U8 n (λ (x : U8) → addi x (toU8 1)) xs
+
+def sum8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → U8 :=
+  λ (-n : Nat) → λ (xs : Vec U8 n) →
+    greduce U8 n add8 xs
+
+def prefixes8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (xs : Vec U8 n) →
+    gscan8 n add8 xs

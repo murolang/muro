@@ -56,20 +56,32 @@ defmodule Muro.IRDiffTest do
   # imports the same definitions, and the corpus checks both books.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
+    {"examples/gpu_kernels.muro", "add8"},
     {"examples/gpu_kernels.muro", "and32"},
+    {"examples/gpu_kernels.muro", "and8"},
     {"examples/gpu_kernels.muro", "greduce"},
     {"examples/gpu_kernels.muro", "gscan"},
+    {"examples/gpu_kernels.muro", "gscan8"},
     {"examples/gpu_kernels.muro", "mul32"},
+    {"examples/gpu_kernels.muro", "mul8"},
     {"examples/gpu_kernels.muro", "or32"},
+    {"examples/gpu_kernels.muro", "or8"},
     {"examples/gpu_kernels.muro", "xor32"},
+    {"examples/gpu_kernels.muro", "xor8"},
     {"examples/vec.muro", "lookup"},
     {"lib/muro/std/gpu.muro", "add32"},
+    {"lib/muro/std/gpu.muro", "add8"},
     {"lib/muro/std/gpu.muro", "and32"},
+    {"lib/muro/std/gpu.muro", "and8"},
     {"lib/muro/std/gpu.muro", "greduce"},
     {"lib/muro/std/gpu.muro", "gscan"},
+    {"lib/muro/std/gpu.muro", "gscan8"},
     {"lib/muro/std/gpu.muro", "mul32"},
+    {"lib/muro/std/gpu.muro", "mul8"},
     {"lib/muro/std/gpu.muro", "or32"},
-    {"lib/muro/std/gpu.muro", "xor32"}
+    {"lib/muro/std/gpu.muro", "or8"},
+    {"lib/muro/std/gpu.muro", "xor32"},
+    {"lib/muro/std/gpu.muro", "xor8"}
   ]
 
   @cases 4

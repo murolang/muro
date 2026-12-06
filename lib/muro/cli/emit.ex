@@ -33,7 +33,7 @@ defmodule Muro.CLI.Emit do
           "family-json the hold graph of each family, as JSON, on standard output",
           "mermaid  one flowchart per keyed family, or one sequence diagram",
           "mbi       <stem>.mbi beside the book, exactly one graded run",
-          "wgsl    U32 kernels and a wgpu crate in --out DIR"
+          "wgsl    U32 and U8 kernels and a wgpu crate in --out DIR"
         ]
       },
       %{

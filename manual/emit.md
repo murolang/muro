@@ -21,7 +21,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `lean` | `<stem>.lean` | Lean 4 core only; data, total runs, session machines, choreography monitors, keyed families, and evidence theorems; `--namespace` sets the namespace; a stream is refused |
 | `haskell` | `<stem>.hs` | one Safe module; strict data and strict runs; `Nat` is `Natural`; a guarded stream is a lazy tail; an unknown layout is forced; a session is a phantom channel the host drives; `--haskell-linear` emits `%1` for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused |
 | `mbi` | `<stem>.mbi` | exactly one graded run; sessions are omitted; writing the file is not acceptance |
-| `wgsl` | `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR` | the U32 combinator fragment; a run outside it is a comment that names the definition; `--out DIR` writes the files |
+| `wgsl` | `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR` | the U32 and U8 combinator fragment; a run outside it is a comment that names the definition; `--out DIR` writes the files |
 | `exunit`, `pytest`, `rust-test`, `csharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
 | `family-json` | hold graph as JSON | a written `doc` is kept |
 | `mermaid` | one flowchart per keyed family; one sequence diagram per choreography family | a written `doc` is the node label |
@@ -87,7 +87,7 @@ mix muro.emit path.muro --backend wgsl --out DIR
 mix muro.emit path.muro --node a
 ```
 
-`--backend wgsl` prints the U32 compute kernels and the Rust session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl` and a wgpu crate (`Cargo.toml`, `src/lib.rs`) and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. `--out` with any other backend is refused. See [GPU](gpu.md).
+`--backend wgsl` prints the U32 and U8 compute kernels and the Rust session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl` and a wgpu crate (`Cargo.toml`, `src/lib.rs`) and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. `--out` with any other backend is refused. See [GPU](gpu.md).
 
 `--backend mbi` writes `<stem>.mbi` beside the book only when the book has exactly one exported run and that body erases, and the binder grades stay. A run the entry calls, including a `run internal` and a prelude run, is a closed definition in the image. A run that calls none still writes format 1. Two definitions that call each other are refused. A refusal writes nothing. An image already at that path stays byte for byte, including when the book has no exported run (`mbi:entry`) and when it has more than one. The file is the image muro-beam loads. It is not Erlang BEAM bytecode. The other backends still replace a grade pair with the affine quantity. See [MBI images](mbi.md).
 

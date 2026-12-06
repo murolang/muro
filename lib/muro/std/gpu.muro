@@ -3,9 +3,9 @@
 -- the reference. The WGSL backend recognises a call of one of them.
 -- Lengths are erased wherever a constructor does not need them at run
 -- time, so one index can be named in several erased arguments.
--- ggather and gscan copy a U32. An abstract element is not copyable,
--- so those two are stated at U32. gmap, gzip, ggen, and greduce use
--- each element once and stay polymorphic.
+-- ggather and gscan copy a U32. gscan8 copies a U8. An abstract element
+-- is not copyable, so those three name the element. gmap, gzip, ggen,
+-- and greduce use each element once and stay polymorphic.
 -- gscatter is absent. An injective index map does not write every slot.
 
 data Fin : Nat → Type where
@@ -132,6 +132,26 @@ def gscan : run Π (-n : Nat) → Π (m : Monoid U32) → Π (xs : Vec U32 n) �
     match m motive (λ _ → Vec U32 n)
       | monoid op e _ _ _ => scan-go n op e xs
 
+-- U8 is copyable, the same way U32 is. The scan still names the sum once.
+def scan8-go : run Π (-n : Nat) → Π (+op : U8 → U8 → U8) → Π (+acc : U8) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (+op : U8 → U8 → U8) → λ (+acc : U8) → λ (xs : Vec U8 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U8 k) → Vec U8 k)
+      | vnil => vnil
+      | vcons m x xs1 => scan8-step m op acc x xs1
+
+def scan8-emit : run Π (m : Nat) → Π (+op : U8 → U8 → U8) → Π (+s : U8) → Π (xs : Vec U8 m) → Vec U8 (suc m) :=
+  λ (m : Nat) → λ (+op : U8 → U8 → U8) → λ (+s : U8) → λ (xs : Vec U8 m) →
+    vcons m s (scan8-go m op s xs)
+
+def scan8-step : run Π (m : Nat) → Π (+op : U8 → U8 → U8) → Π (+acc : U8) → Π (+x : U8) → Π (xs : Vec U8 m) → Vec U8 (suc m) :=
+  λ (m : Nat) → λ (+op : U8 → U8 → U8) → λ (+acc : U8) → λ (+x : U8) → λ (xs : Vec U8 m) →
+    scan8-emit m op (op acc x) xs
+
+def gscan8 : run Π (-n : Nat) → Π (m : Monoid U8) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (m : Monoid U8) → λ (xs : Vec U8 n) →
+    match m motive (λ _ → Vec U8 n)
+      | monoid op e _ _ _ => scan8-go n op e xs
+
 def add-assoc32 : evidence Π (x : U32) → Π (y : U32) → Π (z : U32) → {addi (addi x y) z ≡ addi x (addi y z) : U32} :=
   λ (x : U32) → λ (y : U32) → λ (z : U32) → wlaw
 
@@ -194,6 +214,66 @@ def or32 : run Monoid U32 :=
 
 def xor32 : run Monoid U32 :=
   monoid (λ (x : U32) → λ (y : U32) → xori x y) (toU32 0) xor-assoc32 xor-idl32 xor-idr32
+
+def add-assoc8 : evidence Π (x : U8) → Π (y : U8) → Π (z : U8) → {addi (addi x y) z ≡ addi x (addi y z) : U8} :=
+  λ (x : U8) → λ (y : U8) → λ (z : U8) → wlaw
+
+def add-idl8 : evidence Π (x : U8) → {addi (toU8 0) x ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def add-idr8 : evidence Π (x : U8) → {addi x (toU8 0) ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def mul-assoc8 : evidence Π (x : U8) → Π (y : U8) → Π (z : U8) → {muli (muli x y) z ≡ muli x (muli y z) : U8} :=
+  λ (x : U8) → λ (y : U8) → λ (z : U8) → wlaw
+
+def mul-idl8 : evidence Π (x : U8) → {muli (toU8 1) x ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def mul-idr8 : evidence Π (x : U8) → {muli x (toU8 1) ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def and-assoc8 : evidence Π (x : U8) → Π (y : U8) → Π (z : U8) → {andi (andi x y) z ≡ andi x (andi y z) : U8} :=
+  λ (x : U8) → λ (y : U8) → λ (z : U8) → wlaw
+
+def and-idl8 : evidence Π (x : U8) → {andi (toU8 255) x ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def and-idr8 : evidence Π (x : U8) → {andi x (toU8 255) ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def or-assoc8 : evidence Π (x : U8) → Π (y : U8) → Π (z : U8) → {ori (ori x y) z ≡ ori x (ori y z) : U8} :=
+  λ (x : U8) → λ (y : U8) → λ (z : U8) → wlaw
+
+def or-idl8 : evidence Π (x : U8) → {ori (toU8 0) x ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def or-idr8 : evidence Π (x : U8) → {ori x (toU8 0) ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def xor-assoc8 : evidence Π (x : U8) → Π (y : U8) → Π (z : U8) → {xori (xori x y) z ≡ xori x (xori y z) : U8} :=
+  λ (x : U8) → λ (y : U8) → λ (z : U8) → wlaw
+
+def xor-idl8 : evidence Π (x : U8) → {xori (toU8 0) x ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def xor-idr8 : evidence Π (x : U8) → {xori x (toU8 0) ≡ x : U8} :=
+  λ (x : U8) → wlaw
+
+def add8 : run Monoid U8 :=
+  monoid (λ (x : U8) → λ (y : U8) → addi x y) (toU8 0) add-assoc8 add-idl8 add-idr8
+
+def mul8 : run Monoid U8 :=
+  monoid (λ (x : U8) → λ (y : U8) → muli x y) (toU8 1) mul-assoc8 mul-idl8 mul-idr8
+
+def and8 : run Monoid U8 :=
+  monoid (λ (x : U8) → λ (y : U8) → andi x y) (toU8 255) and-assoc8 and-idl8 and-idr8
+
+def or8 : run Monoid U8 :=
+  monoid (λ (x : U8) → λ (y : U8) → ori x y) (toU8 0) or-assoc8 or-idl8 or-idr8
+
+def xor8 : run Monoid U8 :=
+  monoid (λ (x : U8) → λ (y : U8) → xori x y) (toU8 0) xor-assoc8 xor-idl8 xor-idr8
 
 -- alloc, copy in, launch, wait, read back, free.
 session device := send Nat (send Nat (send Unit (recv Unit (recv Nat (send Unit end)))))

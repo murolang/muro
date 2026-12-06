@@ -124,6 +124,24 @@ defmodule Muro.EmitWgslTest do
     assert text =~ "// kernel saxpy\n"
   end
 
+  test "a U8 combine is masked at the load and at op" do
+    assert {:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")
+    sum8 = kernel_src(text, "sum8")
+    assert sum8 =~ "(xs[gid.x] & 255u)"
+    assert sum8 =~ "return (((x + y) & 255u) & 255u);"
+    prefixes8 = kernel_src(text, "prefixes8")
+    assert prefixes8 =~ "(xs[gid.x] & 255u)"
+    assert prefixes8 =~ "return (((x + y) & 255u) & 255u);"
+    assert prefixes8 =~ "fn scan_add"
+    inc8 = kernel_src(text, "inc8")
+    assert inc8 =~ "(xs[gid.x] & 255u)"
+
+    funs = kernels_image()
+    assert ev(funs, "sum8", [vec8([200, 200])]) == [144]
+    assert ev(funs, "prefixes8", [vec8([200, 200])]) == [200, 144]
+    assert ev(funs, "inc8", [vec8([200, 255])]) == [201, 0]
+  end
+
   test "naga validates every emitted kernel" do
     dir = tmp("kernels")
     assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
@@ -141,6 +159,41 @@ defmodule Muro.EmitWgslTest do
       )
 
     assert status == 0, out
+  end
+
+  defp kernel_src(text, name) do
+    marker = "// kernel #{name}\n"
+    [_, rest] = String.split(text, marker, parts: 2)
+    [src | _] = String.split(rest, "\n// kernel ", parts: 2)
+    src
+  end
+
+  defp kernels_image do
+    {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    funs
+  end
+
+  defp ev(funs, name, args) do
+    assert {:ok, value} = Muro.IR.Eval.call(funs, name, args, fuel: 2_000_000)
+    flatten(value)
+  end
+
+  defp vec8(words) do
+    Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
+      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u8, w}, tail]}
+    end)
+  end
+
+  defp vlen({:con, "Vec", "vnil", []}), do: 0
+  defp vlen({:con, "Vec", "vcons", [{:nat, n}, _, _]}), do: n + 1
+
+  defp flatten({:word, _, n}), do: [n]
+  defp flatten({:con, "Vec", "vnil", []}), do: []
+
+  defp flatten({:con, "Vec", "vcons", [_, {:word, _, w}, tail]}) do
+    [w | flatten(tail)]
   end
 
   defp refuse(src) do

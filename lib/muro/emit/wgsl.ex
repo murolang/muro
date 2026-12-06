@@ -12,8 +12,9 @@ defmodule Muro.Emit.Wgsl do
   in `Muro.Gpu`: `op(left, right)`, right-padding with the monoid
   identity, Hillis-Steele inside a tile, then an exclusive prefix of
   the tile sums added on the left. The only comparison on element
-  traffic is `gid.x >= n`. A shift at or past the width yields the
-  guarded value, which WGSL's masked shift does not.
+  traffic is `gid.x >= n`. A U8 load is masked with 255, and so is
+  every combine. A shift at or past the width yields the guarded
+  value, which WGSL's masked shift does not.
 
   `emit_schedule_for_test/2` is the test entry for a non-commutative
   operator. It is not a language rule and not a kernel of any book.
@@ -23,7 +24,7 @@ defmodule Muro.Emit.Wgsl do
   alias Muro.Emit.WgslHost
 
   @wg 64
-  @combinators ~w(gmap gzip ggen ggather greduce gscan)
+  @combinators ~w(gmap gzip ggen ggather greduce gscan gscan8)
 
   @doc """
   The shader text of every run, refused runs as comments, then the
@@ -76,10 +77,10 @@ defmodule Muro.Emit.Wgsl do
   # not extend the fragment.
   def emit_schedule_for_test(op_fn, identity)
       when is_binary(op_fn) and is_binary(identity) do
-    {tile, add} = scan_parts("schedule_test", op_fn, identity)
+    {tile, add} = scan_parts("schedule_test", op_fn, identity, :u32)
 
     %{
-      reduce: reduce_shader("schedule_test", op_fn, identity),
+      reduce: reduce_shader("schedule_test", op_fn, identity, :u32),
       scan: tile <> "\n" <> add
     }
   end
@@ -268,15 +269,17 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp spec("gscan", [_n, monoid, xs], defs) do
+  defp spec(scan, [_n, monoid, xs], defs) when scan in ["gscan", "gscan8"] do
+    elem = if(scan == "gscan8", do: :u8, else: :u32)
+
     with {:ok, x} <- var_name(xs),
          {:ok, op, ident} <- monoid_of(monoid, defs) do
       {:ok,
        %{
          form: :scan,
          out: :vec,
-         elem: :u32,
-         inputs: [{x, :u32}],
+         elem: elem,
+         inputs: [{x, elem}],
          index: nil,
          fun: nil,
          monoid: {op, ident}
@@ -429,14 +432,14 @@ defmodule Muro.Emit.Wgsl do
 
       :reduce ->
         case op_src(spec, host, defs) do
-          {:ok, src} -> {:ok, reduce_shader(name, src, ident_src(spec)), nil}
+          {:ok, src} -> {:ok, reduce_shader(name, src, ident_src(spec), spec.elem), nil}
           {:error, _} = err -> err
         end
 
       :scan ->
         case op_src(spec, host, defs) do
           {:ok, src} ->
-            {tile, add} = scan_parts(name, src, ident_src(spec))
+            {tile, add} = scan_parts(name, src, ident_src(spec), spec.elem)
             {:ok, tile, add}
 
           {:error, _} = err ->
@@ -445,23 +448,23 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp op_src(%{monoid: {lam, _ident}}, host, defs) do
+  defp op_src(%{monoid: {lam, _ident}, elem: elem}, host, defs) do
     with {:ok, px, py, body} <- two_lam(lam) do
       env =
         host
         |> scalar_env(defs)
-        |> Map.put(px, {:word, px, :u32})
-        |> Map.put(py, {:word, py, :u32})
+        |> Map.put(px, {:word, wgsl_ident(px, "a"), elem})
+        |> Map.put(py, {:word, wgsl_ident(py, "b"), elem})
 
       case compile(body, env) do
-        {:ok, expr, :u32} ->
+        {:ok, expr, ^elem} ->
           px = wgsl_ident(px, "a")
           py = wgsl_ident(py, "b")
 
           {:ok,
            """
            fn op(#{px}: u32, #{py}: u32) -> u32 {
-               return #{expr};
+               return #{mask(expr, elem)};
            }
            """}
 
@@ -506,7 +509,7 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp element_expr(%{fun: {:map, pname, body}, inputs: [{x, k}]}, env) do
-    src = "#{x}[gid.x]"
+    src = load_u8("#{x}[gid.x]", k)
     env = Map.put(env, pname, {:word, src, k})
 
     case compile(body, env) do
@@ -518,7 +521,9 @@ defmodule Muro.Emit.Wgsl do
 
   defp element_expr(%{fun: {:zip, px, py, body}, inputs: [{x, kx}, {y, ky}]}, env) do
     env =
-      env |> Map.put(px, {:word, "#{x}[gid.x]", kx}) |> Map.put(py, {:word, "#{y}[gid.x]", ky})
+      env
+      |> Map.put(px, {:word, load_u8("#{x}[gid.x]", kx), kx})
+      |> Map.put(py, {:word, load_u8("#{y}[gid.x]", ky), ky})
 
     case compile(body, env) do
       {:ok, expr, rk} when rk in [:u8, :u32] -> {:ok, mask(expr, rk), ""}
@@ -543,7 +548,9 @@ defmodule Muro.Emit.Wgsl do
 
   defp element_expr(_, _), do: {:error, "non-scalar body is outside the U32 fragment"}
 
-  defp reduce_shader(name, op_fn, ident) do
+  defp reduce_shader(name, op_fn, ident, elem) do
+    load = load_u8("xs[gid.x]", elem)
+
     """
     // #{name}: tree reduction. Workgroup 64.
     // Pad with the identity. Thread lid writes op(smem[lid], smem[lid + offset]).
@@ -569,7 +576,7 @@ defmodule Muro.Emit.Wgsl do
     ) {
         var mine: u32 = params.identity;
         if (gid.x < params.n) {
-            mine = xs[gid.x];
+            mine = #{load};
         }
         smem[lid.x] = mine;
         workgroupBarrier();
@@ -590,11 +597,13 @@ defmodule Muro.Emit.Wgsl do
     |> put_identity(ident)
   end
 
-  defp scan_parts(name, op_fn, ident) do
-    {scan_tile(name, op_fn, ident), scan_add(name, op_fn, ident)}
+  defp scan_parts(name, op_fn, ident, elem) do
+    {scan_tile(name, op_fn, ident, elem), scan_add(name, op_fn, ident)}
   end
 
-  defp scan_tile(name, op_fn, ident) do
+  defp scan_tile(name, op_fn, ident, elem) do
+    load = load_u8("xs[gid.x]", elem)
+
     """
     // #{name}: Hillis-Steele scan. Workgroup 64.
     // Each step writes op(earlier, here): the value offset lanes to the left,
@@ -623,7 +632,7 @@ defmodule Muro.Emit.Wgsl do
     ) {
         var mine: u32 = params.identity;
         if (gid.x < params.n) {
-            mine = xs[gid.x];
+            mine = #{load};
         }
         a[lid.x] = mine;
         workgroupBarrier();
@@ -751,6 +760,9 @@ defmodule Muro.Emit.Wgsl do
     }
     """
   end
+
+  defp load_u8(src, :u8), do: "(#{src} & 255u)"
+  defp load_u8(src, _), do: src
 
   defp mask(expr, :u8), do: "(#{expr} & 255u)"
   defp mask(expr, _), do: expr

@@ -36,11 +36,11 @@ defmodule Mix.Tasks.Muro.Emit do
   The default backend is Elixir, the same text as `Muro.emit_file/3`.
   The module name is the file stem (`half_ok.muro` becomes `HalfOk`).
 
-  `--backend wgsl` prints the U32 compute kernels and the Rust session
-  image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl` and a wgpu
-  crate and prints those paths. A run outside the U32 fragment is a
-  comment that names the definition. It is not approximated. `--out`
-  with any other backend is refused.
+  `--backend wgsl` prints the U32 and U8 compute kernels and the Rust
+  session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
+  and a wgpu crate and prints those paths. A run outside that fragment
+  is a comment that names the definition. It is not approximated.
+  `--out` with any other backend is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is

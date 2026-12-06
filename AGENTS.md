@@ -107,7 +107,7 @@ mix muro.emit path.muro --backend family-json # the hold graph as JSON; a writte
 mix muro.emit path.muro --backend family-json --no-judge # no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid   # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
 mix muro.emit path.muro --backend mbi       # <stem>.mbi, exactly one graded run; a run it calls is a closed definition
-mix muro.emit path.muro --backend wgsl      # U32 kernels on stdout; --out DIR writes kernels and a wgpu crate
+mix muro.emit path.muro --backend wgsl      # U32 and U8 kernels on stdout; --out DIR writes kernels and a wgpu crate
 ```
 
 ```elixir
@@ -124,7 +124,7 @@ mix muro.emit path.muro --backend wgsl      # U32 kernels on stdout; --out DIR w
 {:ok, files} = Muro.emit_lean("examples/your_file.muro")      # <stem>.lean
 {:ok, files} = Muro.emit_haskell("examples/your_file.muro")   # <stem>.hs
 {:ok, files} = Muro.emit_mbi("examples/your_file.muro")       # <stem>.mbi for muro-beam
-{:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")     # U32 kernels and the session image
+{:ok, text} = Muro.emit_wgsl("examples/gpu_kernels.muro")     # U32 and U8 kernels and the session image
 {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: "out")  # kernels and a wgpu crate
 {:ok, src} = Muro.emit_family_json("examples/your_file.muro") # hold graph as JSON
 {:ok, src} = Muro.emit_mermaid("examples/your_file.muro")     # hold graph as Mermaid

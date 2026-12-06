@@ -111,7 +111,7 @@ The executable never compiles a host application and never starts one. That hold
 
 `muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
 
-`muro emit path.muro --backend wgsl` prints the U32 compute kernels and the Rust session image. With `--out DIR` it writes `DIR/kernels` and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. The page is [GPU](gpu.md).
+`muro emit path.muro --backend wgsl` prints the U32 and U8 compute kernels and the Rust session image. With `--out DIR` it writes `DIR/kernels` and a wgpu crate and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. The page is [GPU](gpu.md).
 
 ## muro.toml
 
