@@ -140,7 +140,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Rust | `--backend rust` | `.rs` |
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
-| Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail |
+| Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
