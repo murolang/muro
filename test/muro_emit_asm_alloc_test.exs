@@ -371,6 +371,41 @@ defmodule Muro.EmitAsmAllocTest do
       assemble_dump!(header() <> body)
     end
 
+    test "a far incoming stack argument reserves r6 when a high register is live" do
+      # Local slots stay near. The incoming word at 1024 is past 1020
+      # once the frame and the push are added. Nine other live values
+      # force a high register, so the load must stage through r6.
+      binds =
+        for(i <- 0..3, do: {:bind, :"r#{i}", {:reg, i}}) ++
+          for(i <- 0..4, do: {:bind, :"s#{i}", {:in, 4 * i}}) ++
+          [{:bind, :far, {:in, 1024}}]
+
+      uses = Enum.map(0..3, &:"r#{&1}") ++ Enum.map(0..4, &:"s#{&1}") ++ [:far]
+
+      # Store each value so they are all live at the binds. A single
+      # generic op would need one low temporary per use and would run
+      # out once r6 is reserved.
+      ops =
+        binds ++
+          Enum.with_index(uses, fn v, i -> {:mstr, v, 0, rem(i, 2)} end) ++
+          [{:ret, [{:far, 0}]}]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "in_far",
+          export: true,
+          prefix: ".Li",
+          ops: ops,
+          mems: [%{id: 0, words: 2, align: 4}],
+          out_bytes: 0
+        })
+
+      assert Enum.any?(insts(body), &(&1 =~ ~r/^push \{.*r6.*\}$/))
+      assert Enum.any?(insts(body), &(&1 =~ ~r/^mov r(8|9|10|11|12), r6$/))
+      refute "movs r7, r6" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
     test "reads of r7, other destinations, and non-instructions do not" do
       for line <- [
             "  str r7, [sp, #4]",

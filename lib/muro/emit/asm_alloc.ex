@@ -360,7 +360,7 @@ defmodule Muro.Emit.AsmAlloc do
     push = Enum.sort(low_saved) ++ if(push_r7, do: [@scratch], else: [])
     push = if need_lr, do: push ++ [:lr], else: push
     laid = layout(spec, spill_n, emerg, length(highs), length(push) * 4)
-    far = far?(laid, spec)
+    far = far?(laid, ops)
 
     %{
       laid
@@ -439,13 +439,37 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp align_up(n, m), do: div(n + m - 1, m) * m
 
-  defp far?(frame, spec) do
-    offs =
+  # True when any address the body can form is past the `ldr`/`str`
+  # [sp, #imm] range. Local slots are not enough: an incoming stack
+  # word is at `sp + frame.bytes + push_bytes + off`, and a `{:sout, _, off}`
+  # or a call `{:out, off}` is at `sp + off`. r6 is reserved whenever
+  # any of those exceeds 1020.
+  defp far?(frame, ops) do
+    Enum.any?(formed_offsets(frame, ops), &(&1 > 1020))
+  end
+
+  defp formed_offsets(frame, ops) do
+    local =
       [frame.spill_at, frame.high_at, frame.emerg_at, max(frame.bytes - 4, 0)] ++
         Map.values(frame.mem_off) ++
-        for(n <- 0..max(spec.out_bytes - 4, 0)//4, do: n)
+        for(n <- 0..max(frame.out - 4, 0)//4, do: n)
 
-    Enum.any?(offs, &(&1 > 1020))
+    body =
+      Enum.flat_map(ops, fn
+        {:bind, _, {:in, off}} ->
+          [frame.bytes + frame.push_bytes + off]
+
+        {:sout, _, off} ->
+          [off]
+
+        {:call, _, args, _} ->
+          for {_, {:out, off}} <- args, do: off
+
+        _ ->
+          []
+      end)
+
+    local ++ body
   end
 
   # -- emission -----------------------------------------------------------
