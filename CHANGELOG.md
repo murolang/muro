@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.26.13
+
+Callers change nothing. This is additive.
+
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+
+### Files
+
+- `agda/Muro/Pos.agda`, `agda/Muro/WfData.agda`, `agda/Muro/SigWf.agda`, `agda/Muro/Consistency.agda`.
+- [How we know the checker is right](manual/proofs.md), [Limits](manual/limits.md), [Extending the kernel](manual/extending.md).
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.13"}`.
+- Version 0.26.13.
+
 ## 0.26.7
 
 `--backend haskell` writes one Safe Haskell module beside the book.
