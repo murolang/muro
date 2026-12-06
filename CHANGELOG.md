@@ -24,6 +24,18 @@ The page is [Sessions](manual/sessions.md#a-legal-prefix).
 - `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.11.
 - Version 0.26.11.
 
+## 0.26.8
+
+Callers change nothing. This is additive.
+
+`--backend haskell` emits a session in the supported fragment as a phantom channel indexed by a promoted protocol. `muro__send`, `muro__recv`, `muro__pick0`, `muro__pick1`, and `muro__offer` change that index, so a send on a receive, a receive of the wrong payload, or a label that is not offered is a GHC type error. A recursive session is `Muro__Fix` plus a closed family that unfolds one step. The host drives two `IORef` queues. `Safe` stays on. `UndecidableInstances` is added only for one dual unfold of a recursive session. A choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run stay refused. A session outside that fragment is refused with a reason.
+
+`--haskell-linear` emits a `%1` arrow for a binder muro grades as linear. An affine binder and a graded binder stay ordinary arrows. GHC linear means exactly once. Muro affine means at most once. The muro checker remains the enforcement. The GHC mode is an independent cross-check. A linear force is a `case` on `muro__deepL`. On GHC 9.6, `seq` and a bang pattern are not linear uses. The default module does not enable `LinearTypes`.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.8"}`.
+- Version 0.26.8.
 
 ## 0.26.7
 
