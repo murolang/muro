@@ -8,7 +8,7 @@
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
 </p>
 
-muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, and Haskell.
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, Haskell, and V.
 
 Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
@@ -141,6 +141,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
+| V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
@@ -204,7 +205,7 @@ The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang
 - **Start.** [Start](https://muro-lang.dev/docs/start) · [For agents](https://muro-lang.dev/docs/for-agents) · [Examples](https://muro-lang.dev/docs/examples)
 - **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](https://muro-lang.dev/docs/reals)
 - **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
-- **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [MBI](https://muro-lang.dev/docs/mbi)
+- **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [MBI](https://muro-lang.dev/docs/mbi)
 - **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs)
 
 ## Contributing
