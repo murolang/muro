@@ -21,7 +21,10 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # real and the absolute projection onto a finite binary32 value. It is
 # --safe and is not imported by Check or Soundness. ExampleReals is the checker
 # mirror of examples/real_proj.muro. It imports Check. Family is the keyed-family
-# hold rule. It is --safe and is not imported by Muro.agda.
+# hold rule. It is --safe and is not imported by Muro.agda. Own is a fractional
+# buffer permission algebra on a footprint beside the closed-run image (Share,
+# Perm, Heap, Run, Example, Image). Image imports Muro.IR.Soundness. The other
+# five do not import the IR. None of them import Check, Judgement, or Muro.Soundness.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
 agda: agda-safe agda-all
@@ -29,6 +32,12 @@ agda: agda-safe agda-all
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Share.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Perm.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Heap.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Run.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Example.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Image.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Run.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Match.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Preserve.agda
