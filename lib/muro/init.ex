@@ -457,6 +457,7 @@ defmodule Muro.Init do
   defp example_paths(:asm), do: {"src/rounding.s", nil}
   defp example_paths(:js), do: {"src/rounding.mjs", nil}
   defp example_paths(:go), do: {"src/ping.go", nil}
+  defp example_paths(:v), do: {"src/rounding.v", nil}
   defp example_paths(:otp), do: {"lib/ping_otp.ex", nil}
   defp example_paths(:mbi), do: {"src/one.mbi", nil}
   defp example_paths(nil), do: {"src/rounding.rs", nil}
