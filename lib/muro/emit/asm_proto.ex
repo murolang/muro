@@ -2,8 +2,10 @@ defmodule Muro.Emit.AsmProto do
   @moduledoc """
   The zero-heap protocol image of `Muro.Emit.Asm`: Cortex-M0 Thumb for a
   closed run whose layouts are words, all-nullary data, `Opt` of a
-  one-word payload, byte slices, and single-constructor `unboxed data`
-  of those. Nothing here allocates, calls libc, or uses semihosting.
+  one-word payload or of `U64`, byte slices, single-constructor
+  `unboxed data` of those, and a non-recursive single-constructor
+  boxed type whose fields are all live and have those layouts.
+  Nothing here allocates, calls libc, or uses semihosting.
 
   Layouts, in words:
 
@@ -19,8 +21,14 @@ defmodule Muro.Emit.AsmProto do
       empty view is `{p + off, 0}`, so a host keys off `n == 0`, not the
       pointer. A slice result is `r0`/`r1`.
     * `Opt` of a one-word payload is `(tag, value)`: `wnone` is tag 0,
-      `wsome` is tag 1. A result is `r0`/`r1`.
-    * A single-constructor `unboxed data` is its live fields in order,
+      `wsome` is tag 1. A result is `r0`/`r1`. `Opt U64` is four
+      words: the tag, a zero pad, then the `U64` on an even word. It
+      is returned through the hidden result pointer, like a struct of
+      that size. `divi` and `remi` of `U8`, `U32`, and `U64` call
+      `muro_udiv64` or `muro_urem64`. A zero divisor is `wnone`.
+    * A single-constructor `unboxed data`, and a non-recursive
+      single-constructor boxed type with the same kind of fields, is
+      its live fields in order,
       each at least one word (a field is a word, not a packed byte), a
       `U64` field at an even word, and its size rounded up to 8 bytes
       when it holds a `U64`. Padding words are zero. It is passed by
@@ -45,7 +53,7 @@ defmodule Muro.Emit.AsmProto do
 
   alias Muro.IR.Rep
 
-  @helpers ~w(muro_umul64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
+  @helpers ~w(muro_umul64 muro_udiv64 muro_urem64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
 
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
@@ -82,6 +90,9 @@ defmodule Muro.Emit.AsmProto do
   def shape({:opt, p}, ctx) do
     case shape(p, ctx) do
       {1, _, :r1} -> {2, 4, :r2}
+      # U64 is the only two-word register payload. The pad keeps it
+      # on an even word, and the four words return through memory.
+      {2, 8, :r2} -> {4, 8, :mem}
       _ -> throw(:scope)
     end
   end
@@ -91,7 +102,7 @@ defmodule Muro.Emit.AsmProto do
       {:enum, ctors} when length(ctors) <= 256 ->
         {1, 4, :r1}
 
-      {:value, [{_ctor, _fields}]} ->
+      {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
           # A composite of 4 bytes or less is one register, in and out,
           # as AAPCS passes and returns it.
@@ -109,11 +120,22 @@ defmodule Muro.Emit.AsmProto do
   defp words(lay, ctx), do: elem(shape(lay, ctx), 0)
   defp class(lay, ctx), do: elem(shape(lay, ctx), 2)
 
-  # The live fields of a single-constructor unboxed type, each with its
-  # word offset, and the total words and alignment.
+  # The live fields of a single-constructor unboxed type, or of a
+  # non-recursive single-constructor boxed type with the same fields.
+  # Each field has its word offset. A cycle, a second constructor, or
+  # an erased field is `asm:scope`.
   def struct_of(name, ctx) do
-    {:value, [{_ctor, fields}]} = Map.fetch!(ctx.reps, name)
+    case Map.fetch!(ctx.reps, name) do
+      {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
+        if cyclic_struct?(name, ctx), do: throw(:scope)
+        place_struct(name, fields, ctx)
 
+      _ ->
+        throw(:scope)
+    end
+  end
+
+  defp place_struct(name, fields, ctx) do
     {placed, {words, align}} =
       Enum.map_reduce(fields, {0, 4}, fn
         {fname, lay, :live}, {off, al} ->
@@ -128,6 +150,46 @@ defmodule Muro.Emit.AsmProto do
 
     words = if align == 8, do: round_up(words, 2), else: words
     {placed, words, align}
+  end
+
+  # Walk data names and `Opt` payloads. Enums stop the walk. This does
+  # not call `shape`, so a cycle cannot recurse forever.
+  defp cyclic_struct?(name, ctx), do: cycle?(name, MapSet.new(), ctx)
+
+  defp cycle?(name, seen, ctx) do
+    if MapSet.member?(seen, name) do
+      true
+    else
+      case Map.get(ctx.reps, name) do
+        {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
+          seen = MapSet.put(seen, name)
+
+          Enum.any?(fields, fn
+            {_fname, lay, :live} -> lay_cycle?(lay, seen, ctx)
+            _ -> false
+          end)
+
+        _ ->
+          false
+      end
+    end
+  end
+
+  defp lay_cycle?({:data, name}, seen, ctx), do: cycle?(name, seen, ctx)
+  defp lay_cycle?({:opt, p}, seen, ctx), do: lay_cycle?(p, seen, ctx)
+  defp lay_cycle?(_lay, _seen, _ctx), do: false
+
+  @doc false
+  def div_helper(:div), do: "muro_udiv64"
+  def div_helper(:rem), do: "muro_urem64"
+
+  # Word offset of the payload in an `Opt`. `Opt U64` is tag, pad, value.
+  @doc false
+  def opt_payload_off(lay, ctx) do
+    case shape(lay, ctx) do
+      {4, 8, :mem} -> 2
+      _ -> 1
+    end
   end
 
   def ctor_index(ctx, data, ctor) do
@@ -421,6 +483,25 @@ defmodule Muro.Emit.AsmProto do
     {load32("r0", n &&& 0xFFFFFFFF) ++ load32("r1", n >>> 32), st}
   end
 
+  # Quotient or remainder in r0 (tag) and r1 (value). The helper takes
+  # a zero-extended 64-bit pair, so the high halves are zero.
+  defp emit0({:wrd, k, op, [a, b]}, st) when k in [:u8, :u32] and op in [:div, :rem] do
+    helper = div_helper(op)
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+    narrow = if k == :u8, do: ["  uxtb r1, r1"], else: []
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, #0"] ++
+        load_regs(st, sa, 1) ++
+        ["  movs r1, #0", "  bl #{helper}"] ++
+        narrow
+
+    {lines, need(st, helper)}
+  end
+
   defp emit0({:wrd, k, op, [a, b]}, st)
        when k in [:u8, :u32, :u64] and
               op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
@@ -514,8 +595,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:let, x, lay, _g, val, body}, st) do
-    {lv, slot, _l, st} = to_slots(val, st)
-    _ = shape(lay, st.ctx)
+    {lv, slot, st} = bind_let(val, lay, st)
     {lb, st} = emit(body, bind(st, x, slot, lay))
     {lv ++ lb, st}
   end
@@ -732,8 +812,50 @@ defmodule Muro.Emit.AsmProto do
     call(f, args, base, st)
   end
 
+  # `divi` and `remi` of `U64` are `Opt U64`: tag, a zero pad, then the
+  # 64-bit result. A zero divisor is tag 0.
+  defp into0({:wrd, :u64, op, [a, b]}, {:opt, :u64}, base, st) when op in [:div, :rem] do
+    helper = div_helper(op)
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, sb, _, st} = to_slots(b, st)
+
+    lines =
+      la ++
+        lb ++
+        ldr("r2", off(st, sb)) ++
+        ldr("r3", off(st, sb + 1)) ++
+        load_regs(st, sa, 2) ++
+        ["  bl #{helper}"] ++
+        str("r0", off(st, base)) ++
+        ["  movs r3, #0"] ++
+        str("r3", off(st, base + 1)) ++
+        str("r1", off(st, base + 2)) ++
+        str("r2", off(st, base + 3))
+
+    {lines, need(st, helper)}
+  end
+
+  defp into0({:wrd, _, :some, [t]}, {:opt, :u64}, base, st) do
+    {lt, st} = emit(t, st)
+
+    lines =
+      lt ++
+        ["  movs r2, #1", "  movs r3, #0"] ++
+        str("r2", off(st, base)) ++
+        str("r3", off(st, base + 1)) ++
+        str("r0", off(st, base + 2)) ++
+        str("r1", off(st, base + 3))
+
+    {lines, st}
+  end
+
+  defp into0({:wrd, _, :none, []}, {:opt, :u64}, base, st) do
+    lines = ["  movs r0, #0"] ++ Enum.flat_map(0..3, &str("r0", off(st, base + &1)))
+    {lines, st}
+  end
+
   defp into0({:let, x, lay, _g, val, body}, rlay, base, st) do
-    {lv, slot, _l, st} = to_slots(val, st)
+    {lv, slot, st} = bind_let(val, lay, st)
     {lb, st} = emit_into(body, rlay, base, bind(st, x, slot, lay))
     {lv ++ lb, st}
   end
@@ -746,6 +868,23 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0(_tm, _lay, _base, _st), do: throw(:scope)
+
+  # A `let` whose annotation is a composite uses that layout. `wnone`
+  # on its own is the two-word opaque option, which is narrower than
+  # `Opt U64`.
+  defp bind_let(val, lay, st) do
+    _ = shape(lay, st.ctx)
+
+    if class(lay, st.ctx) == :mem do
+      {w, _, _} = shape(lay, st.ctx)
+      {base, st} = alloc(st, w)
+      {lines, st} = emit_into(val, lay, base, st)
+      {lines, base, st}
+    else
+      {lines, slot, _, st} = to_slots(val, st)
+      {lines, slot, st}
+    end
+  end
 
   defp into_fields(fields, args, base, st) do
     Enum.zip(fields, args)
@@ -769,8 +908,9 @@ defmodule Muro.Emit.AsmProto do
     if length(args) != length(sig.params), do: throw(:scope)
 
     {largs, slots, st} =
-      Enum.reduce(args, {[], [], st}, fn a, {ls, ss, st} ->
-        {la, sa, _, st} = to_slots(a, st)
+      Enum.zip(args, sig.params)
+      |> Enum.reduce({[], [], st}, fn {a, {_name, lay}}, {ls, ss, st} ->
+        {la, sa, st} = bind_let(a, lay, st)
         {ls ++ la, ss ++ [sa], st}
       end)
 
@@ -820,21 +960,38 @@ defmodule Muro.Emit.AsmProto do
         dispatch(ls, arms, idx, mode, st)
 
       {:opt, _} = olay ->
-        {ls, st} = emit(s, st)
-        payload = opt_payload(olay)
-
-        {bind_lines, st} =
-          case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
-            {:arm, "wsome", [b], _} ->
-              {slot, st} = alloc(st, 1)
-              {str("r1", off(st, slot)), bind(st, b, slot, payload)}
-
-            nil ->
-              {[], st}
-          end
-
         idx = fn {:arm, c, _bs, _} -> Map.get(%{"wnone" => 0, "wsome" => 1}, c) end
-        dispatch(ls ++ bind_lines, arms, idx, mode, st)
+
+        case shape(olay, st.ctx) do
+          {2, _, :r2} ->
+            {ls, st} = emit(s, st)
+            payload = opt_payload(olay)
+
+            {bind_lines, st} =
+              case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
+                {:arm, "wsome", [b], _} ->
+                  {slot, st} = alloc(st, 1)
+                  {str("r1", off(st, slot)), bind(st, b, slot, payload)}
+
+                nil ->
+                  {[], st}
+              end
+
+            dispatch(ls ++ bind_lines, arms, idx, mode, st)
+
+          {4, 8, :mem} ->
+            {ls, base, _, st} = to_slots(s, st)
+            payload = opt_payload(olay)
+            poff = opt_payload_off(olay, st.ctx)
+
+            st =
+              case Enum.find(arms, &match?({:arm, "wsome", [_], _}, &1)) do
+                {:arm, "wsome", [b], _} -> bind(st, b, base + poff, payload)
+                nil -> st
+              end
+
+            dispatch(ls ++ ldr("r0", off(st, base)), arms, idx, mode, st)
+        end
 
       {:data, name} ->
         case Map.get(st.ctx.reps, name) do
@@ -843,7 +1000,7 @@ defmodule Muro.Emit.AsmProto do
             idx = fn {:arm, c, [], _} -> ctor_index(st.ctx, name, c) end
             dispatch(ls, arms, idx, mode, st)
 
-          {:value, [{ctor, _}]} ->
+          {kind, [{ctor, _}]} when kind in [:value, :boxed] ->
             {fields, _w, _a} = struct_of(name, st.ctx)
 
             case arms do
@@ -1027,6 +1184,10 @@ defmodule Muro.Emit.AsmProto do
   defp lay_of({:wrd, _, :none, _}, _st), do: {:opt, :opaque}
 
   defp lay_of({:wrd, k, op, _}, _st)
+       when k in [:u8, :u32, :u64] and op in [:div, :rem],
+       do: {:opt, k}
+
+  defp lay_of({:wrd, k, op, _}, _st)
        when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
        do: k
 
@@ -1070,8 +1231,16 @@ defmodule Muro.Emit.AsmProto do
   # -- runtime ------------------------------------------------------------
 
   defp helper_texts(used) do
-    order = ~w(muro_umul64 muro_slice_eq muro_slice_until muro_slice_after)
-    for h <- order, MapSet.member?(used, h), do: String.trim(helper(h))
+    head = ~w(muro_umul64 muro_udiv64 muro_urem64)
+    tail = ~w(muro_slice_eq muro_slice_until muro_slice_after)
+    take = fn names -> for h <- names, MapSet.member?(used, h), do: String.trim(helper(h)) end
+
+    div =
+      if MapSet.member?(used, "muro_udiv64") or MapSet.member?(used, "muro_urem64"),
+        do: [String.trim(div_body())],
+        else: []
+
+    take.(head) ++ div ++ take.(tail)
   end
 
   defp rodata_text(st) do
@@ -1128,6 +1297,40 @@ defmodule Muro.Emit.AsmProto do
       adds r1, r1, r5
       pop {r4, r5, r6, r7, pc}
     .size muro_umul64, .-muro_umul64
+    """
+  end
+
+  # (r0:r1) / (r2:r3) into r0 = tag, r1 = low, r2 = high. Tag 0 is a
+  # zero divisor. The shared loop is `.Ludiv_go`.
+  defp helper("muro_udiv64") do
+    """
+    .text
+    .align 2
+    .type muro_udiv64, %function
+    .thumb_func
+    muro_udiv64:
+      push {r4, r5, r6, r7, lr}
+      sub sp, #4
+      movs r4, #0
+      str r4, [sp, #0]
+      b .Ludiv_go
+    .size muro_udiv64, .-muro_udiv64
+    """
+  end
+
+  defp helper("muro_urem64") do
+    """
+    .text
+    .align 2
+    .type muro_urem64, %function
+    .thumb_func
+    muro_urem64:
+      push {r4, r5, r6, r7, lr}
+      sub sp, #4
+      movs r4, #1
+      str r4, [sp, #0]
+      b .Ludiv_go
+    .size muro_urem64, .-muro_urem64
     """
   end
 
@@ -1221,6 +1424,71 @@ defmodule Muro.Emit.AsmProto do
       bx lr
       .ltorg
     .size muro_slice_after, .-muro_slice_after
+    """
+  end
+
+  # Restoring division, 64 rounds. Before each shift the remainder is
+  # below 2^63, so the shift fits in two words. Mode 0 at [sp] returns
+  # the quotient. Mode 1 returns the remainder. lr is the counter.
+  defp div_body do
+    """
+    .text
+    .align 2
+    .Ludiv_go:
+      movs r4, r2
+      orrs r4, r3
+      beq .Ludiv_zero
+      movs r4, r0
+      movs r5, r1
+      movs r0, #0
+      movs r1, #0
+      movs r6, #0
+      movs r7, #0
+      push {r0}
+      movs r0, #64
+      mov lr, r0
+      pop {r0}
+    .Ludiv_loop:
+      lsls r4, r4, #1
+      adcs r5, r5
+      adcs r0, r0
+      adcs r1, r1
+      lsls r6, r6, #1
+      adcs r7, r7
+      push {r0, r1}
+      subs r0, r0, r2
+      sbcs r1, r1, r3
+      pop {r0, r1}
+      bcc .Ludiv_nosub
+      subs r0, r0, r2
+      sbcs r1, r1, r3
+      adds r6, #1
+    .Ludiv_nosub:
+      push {r0}
+      mov r0, lr
+      subs r0, #1
+      mov lr, r0
+      pop {r0}
+      bne .Ludiv_loop
+      ldr r3, [sp, #0]
+      cmp r3, #0
+      bne .Ludiv_rem
+      movs r0, #1
+      movs r1, r6
+      movs r2, r7
+      b .Ludiv_out
+    .Ludiv_rem:
+      movs r2, r1
+      movs r1, r0
+      movs r0, #1
+      b .Ludiv_out
+    .Ludiv_zero:
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+    .Ludiv_out:
+      add sp, #4
+      pop {r4, r5, r6, r7, pc}
     """
   end
 end

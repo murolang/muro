@@ -521,8 +521,40 @@ defmodule Muro.EmitAsmTest do
     """)
 
     refute_scope(dir, "mixed")
-    File.cp!("examples/unboxed.muro", Path.join(dir, "unboxed.muro"))
-    refute_scope(dir, "unboxed")
+
+    File.write!(Path.join(dir, "rec.muro"), """
+    data Rec : Type where
+      rec : Π (+ n : U64) → Π (+ r : Rec) → Rec
+
+    def recN : run Π (+ r : Rec) → U64 :=
+      λ (+ r : Rec) → match r motive (λ _ → U64) | rec n _ => n
+    """)
+
+    refute_scope(dir, "rec")
+
+    File.write!(Path.join(dir, "mutual.muro"), """
+    data BoxA : Type where
+      aa : Π (+ b : BoxB) → BoxA
+
+    data BoxB : Type where
+      bb : Π (+ a : BoxA) → BoxB
+
+    def fromA : run Π (+ a : BoxA) → U8 :=
+      λ (+ a : BoxA) → match a motive (λ _ → U8) | aa _ => toU8 1
+    """)
+
+    refute_scope(dir, "mutual")
+
+    File.write!(Path.join(dir, "choice.muro"), """
+    data Choice : Type where
+      no : Choice
+      yes : Π (+ n : U64) → Choice
+
+    def takeC : run Π (+ c : Choice) → U64 :=
+      λ (+ c : Choice) → match c motive (λ _ → U64) | no => toU64 0 | yes n => n
+    """)
+
+    refute_scope(dir, "choice")
   end
 
   test "a string and may fail are refused with their own reasons before a file is written" do
@@ -623,6 +655,8 @@ defmodule Muro.EmitAsmTest do
     File.write!(Path.join(dir, "comp.muro"), @composites)
     source = File.read!(emit_asm!(dir, "comp"))
     assert_zero_heap(dir, "comp", source)
+    refute source =~ "muro_udiv64"
+    refute source =~ "muro_urem64"
     {funs, reps} = image!(Path.join(dir, "comp.muro"))
     u8 = &{:word, :u8, &1}
     u64 = &{:word, :u64, &1}
@@ -662,6 +696,198 @@ defmodule Muro.EmitAsmTest do
         )
 
     assert_cases(dir, "comp", funs, reps, cases)
+  end
+
+  test "unsigned division, Opt U64, and flat boxed data agree with the IR" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "div.muro"), """
+    data Tag : Type where
+      tag : Π (+ b : U8) → Tag
+
+    data Pair : Type where
+      pair : Π (+ a : U8) → Π (+ b : U32) → Pair
+
+    data Wide : Type where
+      wide : Π (+ a : U8) → Π (+ n : U64) → Π (+ c : U8) → Wide
+
+    data Nest : Type where
+      nest : Π (+ p : Pair) → Π (+ n : U64) → Nest
+
+    def div64 : run Π (+ n : U64) → Π (+ d : U64) → Opt U64 :=
+      λ (+ n : U64) → λ (+ d : U64) → divi n d
+
+    def rem64 : run Π (+ n : U64) → Π (+ d : U64) → Opt U64 :=
+      λ (+ n : U64) → λ (+ d : U64) → remi n d
+
+    def qOr0 : run Π (+ n : U64) → Π (+ d : U64) → U64 :=
+      λ (+ n : U64) → λ (+ d : U64) →
+        match (divi n d) motive (λ _ → U64) | wsome q => q | wnone => toU64 0
+
+    def div32 : run Π (+ n : U32) → Π (+ d : U32) → Opt U32 :=
+      λ (+ n : U32) → λ (+ d : U32) → divi n d
+
+    def rem32 : run Π (+ n : U32) → Π (+ d : U32) → Opt U32 :=
+      λ (+ n : U32) → λ (+ d : U32) → remi n d
+
+    def div8 : run Π (+ n : U8) → Π (+ d : U8) → Opt U8 :=
+      λ (+ n : U8) → λ (+ d : U8) → divi n d
+
+    def rem8 : run Π (+ n : U8) → Π (+ d : U8) → Opt U8 :=
+      λ (+ n : U8) → λ (+ d : U8) → remi n d
+
+    def none64 : run Opt U64 := wnone
+
+    def some64 : run Π (+ n : U64) → Opt U64 :=
+      λ (+ n : U64) → wsome n
+
+    def take64 : run Π (+ o : Opt U64) → U64 :=
+      λ (+ o : Opt U64) → match o motive (λ _ → U64) | wsome n => n | wnone => toU64 0
+
+    def idOpt : run Π (+ o : Opt U64) → Opt U64 :=
+      λ (+ o : Opt U64) → o
+
+    def passedNone : run Opt U64 := idOpt wnone
+
+    def passedSome : run Π (+ n : U64) → Opt U64 :=
+      λ (+ n : U64) → idOpt (wsome n)
+
+    def split : run Π (+ a : U8) → Π (+ o : Opt U64) → U64 :=
+      λ (+ a : U8) → λ (+ o : Opt U64) →
+        match o motive (λ _ → U64) | wsome n => addi n (asU64 a) | wnone => asU64 a
+
+    def mkTag : run Π (+ b : U8) → Tag :=
+      λ (+ b : U8) → tag (addi b (toU8 1))
+
+    def unTag : run Π (+ t : Tag) → U8 :=
+      λ (+ t : Tag) → match t motive (λ _ → U8) | tag b => b
+
+    def mkPair : run Π (+ a : U8) → Π (+ b : U32) → Pair :=
+      λ (+ a : U8) → λ (+ b : U32) → pair a b
+
+    def pairSum : run Π (+ p : Pair) → U32 :=
+      λ (+ p : Pair) → match p motive (λ _ → U32) | pair a b => addi (asU32 a) b
+
+    def mkWide : run Π (+ a : U8) → Π (+ n : U64) → Π (+ c : U8) → Wide :=
+      λ (+ a : U8) → λ (+ n : U64) → λ (+ c : U8) → wide a n c
+
+    def wideSum : run Π (+ w : Wide) → U64 :=
+      λ (+ w : Wide) →
+        match w motive (λ _ → U64) | wide a n c => addi n (addi (asU64 a) (asU64 c))
+
+    def mkNest : run Π (+ a : U8) → Π (+ b : U32) → Π (+ n : U64) → Nest :=
+      λ (+ a : U8) → λ (+ b : U32) → λ (+ n : U64) → nest (pair a b) n
+
+    def nestN : run Π (+ x : Nest) → U64 :=
+      λ (+ x : Nest) → match x motive (λ _ → U64) | nest _ n => n
+    """)
+
+    only = Path.join(dir, "divonly.muro")
+
+    File.write!(only, """
+    def q : run Π (+ n : U64) → Π (+ d : U64) → Opt U64 :=
+      λ (+ n : U64) → λ (+ d : U64) → divi n d
+    """)
+
+    only_s = File.read!(emit_asm!(dir, "divonly"))
+    assert only_s =~ "muro_udiv64"
+    refute only_s =~ "muro_urem64"
+    assert_zero_heap(dir, "divonly", only_s)
+
+    File.write!(Path.join(dir, "remonly.muro"), """
+    def r : run Π (+ n : U64) → Π (+ d : U64) → Opt U64 :=
+      λ (+ n : U64) → λ (+ d : U64) → remi n d
+    """)
+
+    rem_s = File.read!(emit_asm!(dir, "remonly"))
+    assert rem_s =~ "muro_urem64"
+    refute rem_s =~ "muro_udiv64"
+
+    {funs, reps} = image!(Path.join(dir, "div.muro"))
+    u8 = &{:word, :u8, &1}
+    u32 = &{:word, :u32, &1}
+    u64 = &{:word, :u64, &1}
+    m = (1 <<< 64) - 1
+    ns = [0, 1, 7, 255, 1 <<< 31, 1 <<< 32, (1 <<< 32) + 3, 1 <<< 63, m]
+    ds = [0, 1, 2, 3, 8, 100, 1 <<< 32, 1 <<< 63, m]
+    n32 = [0, 1, 255, 256, 1 <<< 16, 0xFFFF_FFFF]
+    d32 = [0, 1, 2, 7, 256, 0xFFFF_FFFF]
+    n8 = [0, 1, 7, 16, 100, 255]
+    d8 = [0, 1, 3, 8, 255]
+
+    cases =
+      for(n <- ns, d <- ds, do: {"div64", [u64.(n), u64.(d)]}) ++
+        for(n <- ns, d <- ds, do: {"rem64", [u64.(n), u64.(d)]}) ++
+        for(n <- [0, 1, 1 <<< 32, m], d <- [0, 1, 8, 1 <<< 63], do: {"qOr0", [u64.(n), u64.(d)]}) ++
+        for(n <- n32, d <- d32, do: {"div32", [u32.(n), u32.(d)]}) ++
+        for(n <- n32, d <- d32, do: {"rem32", [u32.(n), u32.(d)]}) ++
+        for(n <- n8, d <- d8, do: {"div8", [u8.(n), u8.(d)]}) ++
+        for(n <- n8, d <- d8, do: {"rem8", [u8.(n), u8.(d)]}) ++
+        [
+          {"none64", []},
+          {"passedNone", []},
+          {"some64", [u64.(0)]},
+          {"some64", [u64.(m)]},
+          {"some64", [u64.(1 <<< 40)]},
+          {"passedSome", [u64.(7)]},
+          {"passedSome", [u64.(m)]},
+          {"take64", [:none]},
+          {"take64", [{:some, u64.(0)}]},
+          {"take64", [{:some, u64.(m)}]},
+          {"take64", [{:some, u64.(1 <<< 63)}]},
+          {"split", [u8.(3), :none]},
+          {"split", [u8.(9), {:some, u64.(100)}]},
+          {"split", [u8.(255), {:some, u64.(m - 10)}]},
+          {"mkTag", [u8.(0)]},
+          {"mkTag", [u8.(254)]},
+          {"unTag", [{:con, "Tag", "tag", [u8.(7)]}]},
+          {"mkPair", [u8.(1), u32.(2)]},
+          {"mkPair", [u8.(255), u32.(0xFFFF_FFFF)]},
+          {"pairSum", [{:con, "Pair", "pair", [u8.(4), u32.(10)]}]},
+          {"mkWide", [u8.(1), u64.(1 <<< 40), u8.(2)]},
+          {"mkWide", [u8.(255), u64.(m), u8.(0)]},
+          {"wideSum", [{:con, "Wide", "wide", [u8.(3), u64.(100), u8.(4)]}]},
+          {"mkNest", [u8.(8), u32.(9), u64.(1 <<< 33)]},
+          {"nestN",
+           [
+             {:con, "Nest", "nest", [{:con, "Pair", "pair", [u8.(1), u32.(2)]}, u64.(1 <<< 33)]}
+           ]}
+        ]
+
+    assert agree_proto!(dir, "div", funs, reps, cases)
+  end
+
+  test "a fold step named step0 stays distinct from a source run" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "fold.muro"), """
+    def len : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (_b : U8) → λ (_r : Slice) → λ (acc : U64) → addi acc (toU64 1))
+          s
+
+    def step0 : run U64 :=
+      toU64 7
+    """)
+
+    source = lower!(dir, "fold", :alloc)
+    assert source =~ "muro_fold_step0"
+    assert function_text(source, "step0") =~ "movs r0, #7"
+    refute function_text(source, "step0") =~ "muro_fold_step0"
+
+    {funs, reps} = image!(Path.join(dir, "fold.muro"))
+
+    cases = [
+      {"len", [{:bytes, ""}]},
+      {"len", [{:bytes, "a"}]},
+      {"len", [{:bytes, "abc"}]},
+      {"len", [{:bytes, "0123456789"}]},
+      {"step0", []}
+    ]
+
+    agree_proto!(dir, "fold", funs, reps, cases)
+    assert_zero_heap(dir, "fold", source)
   end
 
   # Sixteen live U32s do not fit in r0–r6, r12, and r8–r11. The sum is a
@@ -1239,8 +1465,21 @@ defmodule Muro.EmitAsmTest do
   defp encode({:word, _k, n}, _lay, _reps), do: [n]
   defp encode(true, _lay, _reps), do: [1]
   defp encode(false, _lay, _reps), do: [0]
-  defp encode(:none, _lay, _reps), do: [0, 0]
-  defp encode({:some, v}, {:opt, p}, reps), do: [1 | encode(v, p, reps)]
+
+  defp encode(:none, lay, reps) do
+    {w, _, _} = shape(lay, reps)
+    List.duplicate(0, w)
+  end
+
+  defp encode({:some, v}, {:opt, p} = lay, reps) do
+    payload = encode(v, p, reps)
+
+    case shape(lay, reps) do
+      {4, 8, :mem} -> [1, 0 | payload]
+      _ -> [1 | payload]
+    end
+  end
+
   defp encode({:bytes, b}, :slice, _reps), do: [byte_size(b) | :binary.bin_to_list(b)]
 
   defp encode({:con, d, c, fields}, _lay, reps) do
@@ -1248,7 +1487,7 @@ defmodule Muro.EmitAsmTest do
       {:enum, cs} ->
         [Enum.find_index(cs, &(&1 == c))]
 
-      {:value, [{^c, _fs}]} ->
+      {kind, [{^c, _fs}]} when kind in [:value, :boxed] ->
         {placed, words, _align} = struct_layout(d, reps)
         zero = List.duplicate(0, words)
 
@@ -1264,7 +1503,8 @@ defmodule Muro.EmitAsmTest do
   # whole words, a U64 starts at an even word, and a struct holding a
   # U64 is a whole number of 8-byte units.
   defp struct_layout(d, reps) do
-    {:value, [{_c, fs}]} = Map.fetch!(reps, d)
+    {kind, [{_c, fs}]} = Map.fetch!(reps, d)
+    if kind not in [:value, :boxed], do: flunk("#{d} is not a flat struct")
 
     {placed, {words, align}} =
       Enum.map_reduce(fs, {0, 4}, fn {name, lay, _}, {off, al} ->
@@ -1279,14 +1519,22 @@ defmodule Muro.EmitAsmTest do
   defp shape(lay, _reps) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
   defp shape(:u64, _reps), do: {2, 8, :r2}
   defp shape(:slice, _reps), do: {2, 4, :r2}
-  defp shape({:opt, _}, _reps), do: {2, 4, :r2}
+  defp shape({:opt, :opaque}, _reps), do: {2, 4, :r2}
+
+  defp shape({:opt, p}, reps) do
+    case shape(p, reps) do
+      {1, _, :r1} -> {2, 4, :r2}
+      {2, 8, :r2} -> {4, 8, :mem}
+      other -> flunk("opt of #{inspect(other)}")
+    end
+  end
 
   defp shape({:data, d}, reps) do
     case Map.fetch!(reps, d) do
       {:enum, _} ->
         {1, 4, :r1}
 
-      {:value, [{_, _fs}]} ->
+      {kind, [{_, _}]} when kind in [:value, :boxed] ->
         case struct_layout(d, reps) do
           {_, 1, 4} -> {1, 4, :r1}
           {_, w, a} -> {w, a, :mem}
