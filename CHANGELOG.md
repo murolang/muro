@@ -4,7 +4,7 @@
 
 Callers change nothing. This is additive.
 
-`--backend asm` addresses a frame slot past 1020 through r7, and it keeps that base while the slot stays in the same 128-byte window. A label clears the base. A call keeps it, because the prologue saves r7. A near slot stays one `ldr` or `str` from sp.
+`--backend asm` addresses a frame slot past 1020 through r7, and it keeps that base while the slot stays in the same 128-byte window. A label clears the base. A call keeps it, because the prologue saves r7. Any other instruction that writes r7 clears it: r7 as the destination, r7 in a `pop` or `ldm` list, or r7 as a written-back `ldm` or `stm` base. A near slot stays one `ldr` or `str` from sp.
 
 Each byte literal is its own COMDAT group, named from the bytes. Two functions, or two objects, that emit the same bytes keep one copy. `--gc-sections` drops a literal nothing calls.
 

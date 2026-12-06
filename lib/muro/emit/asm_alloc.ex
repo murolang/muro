@@ -1140,12 +1140,51 @@ defmodule Muro.Emit.AsmAlloc do
     if Enum.any?(lines, &writes_r7?/1), do: %{st | base: nil}, else: st
   end
 
-  defp writes_r7?(line) do
-    Regex.match?(
-      ~r/^\s+(movs|mov|adds|subs|lsls|lsrs|asrs|orrs|eors|ands|muls|negs|rsbs|adcs|sbcs|ldr|ldrb|ldrh|uxtb|uxth|rev|pop|add)\s+r7\b/,
-      line
-    )
+  # Instructions with no destination register. Every other Thumb
+  # instruction writes its first operand, so the check does not depend
+  # on knowing each mnemonic that can write r7.
+  @no_dest ~w(str strb strh push cmp cmn tst b bl bx blx bkpt nop svc dmb dsb isb cpsid cpsie)
+  @branches ~w(beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal)
+
+  @doc false
+  # True when the instruction on `line` can leave a new value in r7:
+  # r7 as the destination, r7 in a `pop`/`ldm` list, or r7 as a
+  # written-back `ldm`/`stm` base. Labels, directives, and comments
+  # write nothing.
+  def writes_r7?(line) do
+    case Regex.run(~r/^\s+([a-z][a-z0-9.]*)(?:\s+(.*))?$/, line) do
+      [_, op | rest] -> op_writes_r7?(op, operands(rest))
+      _ -> false
+    end
   end
+
+  defp operands([]), do: ""
+  defp operands([text]), do: text |> String.split("@", parts: 2) |> hd() |> String.trim()
+
+  defp op_writes_r7?(op, text) when op in ["pop", "ldm", "ldmia", "ldmfd"] do
+    in_list?(text) or writeback_r7?(text)
+  end
+
+  defp op_writes_r7?(op, text) when op in ["stm", "stmia", "stmea"], do: writeback_r7?(text)
+  defp op_writes_r7?(op, _text) when op in @no_dest or op in @branches, do: false
+  defp op_writes_r7?(_op, text), do: Regex.match?(~r/^r7\b/, text)
+
+  defp in_list?(text) do
+    case Regex.run(~r/\{([^}]*)\}/, text) do
+      [_, regs] -> regs |> String.split(",") |> Enum.any?(&reg_range_has_r7?(String.trim(&1)))
+      _ -> false
+    end
+  end
+
+  defp reg_range_has_r7?(item) do
+    case Regex.run(~r/^r(\d+)(?:\s*-\s*r(\d+))?$/, item) do
+      [_, a] -> a == "7"
+      [_, a, b] -> String.to_integer(a) <= 7 and 7 <= String.to_integer(b)
+      _ -> false
+    end
+  end
+
+  defp writeback_r7?(text), do: Regex.match?(~r/^r7\s*!/, text)
 
   # `r7` is a low register. The clause that builds an address in a
   # high register calls this with `r7`, so `r7` has to be handled here.
