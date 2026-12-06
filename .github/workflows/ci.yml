@@ -70,6 +70,7 @@ jobs:
     env:
       MIX_ENV: test
       MURO_REQUIRE_GHC: "1"
+      MURO_REQUIRE_V: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -236,6 +237,51 @@ jobs:
 
       - name: GHC version
         run: ghc --version
+
+      # The release archive is the V 0.5.2 compiler and its vlib, one archive
+      # for each CPU architecture. A warm runner that already has this
+      # prefix skips the download.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.local/v-0.5.2
+          key: v-0.5.2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install V 0.5.2
+        run: |
+          set -euo pipefail
+          dest="$HOME/.local/v-0.5.2"
+          if [ -x "$dest/v" ]; then
+            ver="$("$dest/v" version 2>/dev/null || true)"
+            case "$ver" in
+              *0.5.2*)
+                echo "$dest" >> "$GITHUB_PATH"
+                exit 0
+                ;;
+            esac
+          fi
+          case "$(uname -m)" in
+            x86_64) archive=v_linux.zip ;;
+            aarch64|arm64) archive=v_linux_arm64.zip ;;
+            *) echo "no V 0.5.2 archive for $(uname -m)" >&2; exit 1 ;;
+          esac
+          rm -rf "$dest"
+          mkdir -p "$dest/src"
+          curl -fL --retry 5 --retry-delay 2 \
+            -o "$dest/src/$archive" \
+            "https://github.com/vlang/v/releases/download/0.5.2/$archive"
+          unzip -q "$dest/src/$archive" -d "$dest/src"
+          rm -f "$dest/src/$archive"
+          if [ -d "$dest/src/v" ]; then
+            mv "$dest/src/v"/* "$dest/"
+          else
+            mv "$dest/src"/* "$dest/"
+          fi
+          rm -rf "$dest/src"
+          echo "$dest" >> "$GITHUB_PATH"
+          "$dest/v" version | grep -q '0.5.2'
+
+      - name: V version
+        run: v version
 
       - run: mix test --warnings-as-errors
       - name: Slow synthesis certificate
