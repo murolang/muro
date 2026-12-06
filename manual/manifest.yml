@@ -114,7 +114,7 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. V writes one module: data, runs, a checked Nat, and a session step function. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
     section: Backends
   - file: go.md
     slug: go
@@ -130,6 +130,11 @@ pages:
     slug: haskell
     title: Haskell
     summary: Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. A session is not emitted.
+    section: Backends
+  - file: v.md
+    slug: v
+    title: V
+    summary: Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
     section: Backends
   - file: mbi.md
     slug: mbi

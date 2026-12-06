@@ -6,7 +6,9 @@
 -- selects an arm. The empty list is a prefix of every protocol,
 -- including one this fragment does not step. A derivation is a
 -- legal prefix. `accept` decides this fragment, and `accept-sound`
--- says a list it accepts has a derivation.
+-- says a list it accepts has a derivation. `accept-complete` in
+-- `Muro.Deriv` says every legal prefix is accepted: `accept` is the
+-- derivative test (`accept-δ*`). Completeness is that theorem.
 --
 -- This is not a source syntax. None of these constructors is added
 -- to Tm. Recursion, a named continuation, a dependent payload, an
@@ -115,7 +117,8 @@ bad-ctor (go-recv () _)
 
 ------------------------------------------------------------------------
 -- Decision. A type the move does not carry, and every protocol
--- outside the five forms, is false. Completeness is not claimed.
+-- outside the five forms, is false. Completeness is
+-- `accept-complete` in `Muro.Deriv`.
 ------------------------------------------------------------------------
 
 mutual
