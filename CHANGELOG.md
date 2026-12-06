@@ -8,6 +8,7 @@ Callers change nothing. This is additive.
 
 ### Package
 
+- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.9.
 - Version 0.26.9.
 
 ## 0.26.7
