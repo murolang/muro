@@ -201,6 +201,11 @@ pages:
     title: How we know the checker is right
     summary: How we know the checker is right. Users never install Agda.
     section: How we know
+  - file: ownership.md
+    slug: ownership
+    title: Ownership
+    summary: A fractional buffer permission algebra beside the closed-run image. Many readers, or one writer. Not a theorem about emitted code.
+    section: How we know
   - file: limits.md
     slug: limits
     title: Limits

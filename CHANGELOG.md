@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.26.19
+
+Callers change nothing. This is additive.
+
+`agda/Muro/Own/` proves a fractional buffer permission algebra beside the closed-run image. A share is a natural of a fixed whole. Composition is addition, defined when the sum is at most the whole. The full share is the only one that may write or free, so a live reader does not coexist with a writer. Split and join move a complementary share between two maps and do not change their sum. Drop is its own relation: it keeps a live full share and cannot create a writer. A read/write program that is safe on the owned permissions stays safe in any defined extension, and the extra permissions are untouched. A pre-existing cell that a successful run changes was written or freed under the whole local share. A pure step's value is `ev`, and the footprint heap of that step is unchanged, for every closed-run term. Erasing the ghost steps does not change the run. The worked example rejects a write while a reader share is live and accepts the same write after the shares are joined. Grades, the checker, and the emitters are unchanged. There is no surface syntax. The proof is not a theorem about emitted code.
+
+### Package
+
+- `agda/Muro/Own/Share.agda`, `agda/Muro/Own/Perm.agda`, `agda/Muro/Own/Heap.agda`, `agda/Muro/Own/Run.agda`, `agda/Muro/Own/Example.agda`, `agda/Muro/Own/Image.agda`.
+- `manual/ownership.md`.
+- `test/fixtures/emit-examples.digest`: the image headers carrying 0.26.19.
+- Version 0.26.19.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.
