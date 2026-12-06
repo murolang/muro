@@ -5,7 +5,7 @@
 {-# OPTIONS --safe #-}
 module Muro.Wall where
 
-open import Data.Bool.Base using (true; false)
+open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥)
 open import Data.List.Base using (List)
 open import Data.Nat.Base using (ℕ)
@@ -15,6 +15,7 @@ open import Muro.Base
 open import Muro.Syntax
 open import Muro.Env
 open import Muro.Judgement
+open import Muro.Spine using (Spine; sp-[]; sp-snoc)
 
 ------------------------------------------------------------------------
 -- combine at spec forgets uses. It does not produce run uses.
@@ -39,45 +40,211 @@ allowedDef-spec-evid = refl
 ------------------------------------------------------------------------
 -- There is no rule
 --   promote : ⊢[ spec ] e ⇒ A ⊣ u → ⊢[ evid ] e ⇒ A ⊣ u
--- Spec-only formers are indexed by spec; a run/evid derivation of
--- those terms has no constructor (inversion is λ ()).
+--
+-- The wall as one theorem. specHead classifies every term former, by a
+-- total case analysis with no catch-all: true for the sort and for every
+-- type former (Type, Π, Nat, Unit, Empty, identity, data types, ×, ν,
+-- and the machine-number and tensor types), false for introductions,
+-- eliminators, variables and definitions, and transparent through
+-- application and annotation, so an applied type former such as
+-- `List Nat` is covered too. No run or evid derivation, inferred or
+-- checked, has a subject whose head is spec-only.
+--
+-- Adding a constructor to Tm forces a specHead clause. Adding a rule to
+-- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which
+-- holds only if the new rule keeps the wall.
 ------------------------------------------------------------------------
+
+specHead : ∀ {n} → Tm n → Bool
+specHead (var _)        = false
+specHead typ            = true
+specHead (pi _ _ _)     = true
+specHead (lam _ _ _)    = false
+specHead (app f _)      = specHead f
+specHead nat            = true
+specHead ze             = false
+specHead (su _)         = false
+specHead unit           = true
+specHead one            = false
+specHead empty          = true
+specHead (dty _)        = true
+specHead (ctor _ _)     = false
+specHead (mData _ _ _ _) = false
+specHead (mNat _ _ _ _) = false
+specHead (mEmp _ _)     = false
+specHead (mUnit _ _ _)  = false
+specHead (idt _ _ _)    = true
+specHead rfl            = false
+specHead (rwt _ _ _)    = false
+specHead (def _)        = false
+specHead (ann e _)      = specHead e
+specHead (prod _ _)     = true
+specHead (pair _ _)     = false
+specHead (letp _ _)     = false
+specHead (nu _)         = true
+specHead (unf _ _)      = false
+specHead (ucons _)      = false
+specHead i64            = true
+specHead f32ty          = true
+specHead (tensor _ _)   = true
+specHead (addi _ _)     = false
+specHead (muli _ _)     = false
+specHead (addt _ _)     = false
+specHead (toi64 _)      = false
+specHead (packi _ _)    = false
+specHead (word _ _)     = false
+
+-- A constructor spine is never spec-only.
+spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
+  Spine (ctor di ci) as e → specHead e ≡ false
+spine-ctor sp-[]       = refl
+spine-ctor (sp-snoc s) = spine-ctor s
+
+no-spec-head-⇒ : ∀ {σ n} {Γ : Ctx n} {m e A u} →
+  (m ≡ spec → ⊥) → specHead e ≡ true →
+  σ , Γ ⊢[ m ] e ⇒ A ⊣ u → ⊥
+no-spec-head-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u} →
+  (m ≡ spec → ⊥) → specHead e ≡ true →
+  σ , Γ ⊢[ m ] e ⇐ A ⊣ u → ⊥
+
+-- Every rule whose subject is a spec-only former is indexed by spec.
+no-spec-head-⇒ ns _ ⇒-var-spec = ns refl
+no-spec-head-⇒ ns _ ⇒-nat = ns refl
+no-spec-head-⇒ ns _ ⇒-unit = ns refl
+no-spec-head-⇒ ns _ ⇒-empty = ns refl
+no-spec-head-⇒ ns _ (⇒-pi _ _) = ns refl
+no-spec-head-⇒ ns _ (⇒-idt _ _ _) = ns refl
+no-spec-head-⇒ ns _ (⇒-dty _) = ns refl
+no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
+no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
+-- Application and annotation pass the head through.
+no-spec-head-⇒ ns h (⇒-app-aff D _ _ _) = no-spec-head-⇒ ns h D
+no-spec-head-⇒ ns h (⇒-app-era D _ _) = no-spec-head-⇒ ns h D
+no-spec-head-⇒ ns h (⇒-app-reuse D _ _ _ _) = no-spec-head-⇒ ns h D
+no-spec-head-⇒ ns h (⇒-app-copy D _ _ _ _) = no-spec-head-⇒ ns h D
+no-spec-head-⇒ ns h (⇒-ann _ D) = no-spec-head-⇐ ns h D
+-- Every other rule has a subject that is not spec-only.
+no-spec-head-⇒ _ () (⇒-var-run _)
+no-spec-head-⇒ _ () (⇒-var-evid _)
+no-spec-head-⇒ _ () ⇒-ze
+no-spec-head-⇒ _ () (⇒-su _)
+no-spec-head-⇒ _ () ⇒-one
+no-spec-head-⇒ _ () (⇒-lam _ _ _ _)
+no-spec-head-⇒ _ () (⇒-rwt _ _ _ _)
+no-spec-head-⇒ _ () (⇒-mNat _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-mEmp _ _)
+no-spec-head-⇒ _ () (⇒-mUnit _ _ _ _)
+no-spec-head-⇒ _ () (⇒-mData _ _ _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-def _ _)
+no-spec-head-⇒ _ () (⇒-pair _ _ _)
+no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-ucons _ _ _)
+
+no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
+no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
+no-spec-head-⇐ _ () (⇐-lam _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-refl _ _ _)
+no-spec-head-⇐ _ () (⇐-pair _ _ _ _)
+no-spec-head-⇐ _ () (⇐-letp _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-unf _ _ _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-unfR _ _ _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-unfA _ _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-unfRA _ _ _ _ _ _ _)
+
+-- The two modes the wall keeps out.
+no-run-spec-⇒ : ∀ {σ n} {Γ : Ctx n} {e A u} →
+  specHead e ≡ true → σ , Γ ⊢[ run ] e ⇒ A ⊣ u → ⊥
+no-run-spec-⇒ = no-spec-head-⇒ (λ ())
+
+no-run-spec-⇐ : ∀ {σ n} {Γ : Ctx n} {e A u} →
+  specHead e ≡ true → σ , Γ ⊢[ run ] e ⇐ A ⊣ u → ⊥
+no-run-spec-⇐ = no-spec-head-⇐ (λ ())
+
+no-evid-spec-⇒ : ∀ {σ n} {Γ : Ctx n} {e A u} →
+  specHead e ≡ true → σ , Γ ⊢[ evid ] e ⇒ A ⊣ u → ⊥
+no-evid-spec-⇒ = no-spec-head-⇒ (λ ())
+
+no-evid-spec-⇐ : ∀ {σ n} {Γ : Ctx n} {e A u} →
+  specHead e ≡ true → σ , Γ ⊢[ evid ] e ⇐ A ⊣ u → ⊥
+no-evid-spec-⇐ = no-spec-head-⇐ (λ ())
+
+------------------------------------------------------------------------
+-- Instances, one per former, for citation. Each is the class theorem.
+------------------------------------------------------------------------
+
+no-run-typ : ∀ {σ n} {Γ : Ctx n} {A u} →
+  σ , Γ ⊢[ run ] typ ⇒ A ⊣ u → ⊥
+no-run-typ = no-run-spec-⇒ refl
+
+no-evid-typ : ∀ {σ n} {Γ : Ctx n} {A u} →
+  σ , Γ ⊢[ evid ] typ ⇒ A ⊣ u → ⊥
+no-evid-typ = no-evid-spec-⇒ refl
 
 no-run-nat : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ run ] nat ⇒ A ⊣ u → ⊥
-no-run-nat ()
+no-run-nat = no-run-spec-⇒ refl
 
 no-evid-nat : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ evid ] nat ⇒ A ⊣ u → ⊥
-no-evid-nat ()
+no-evid-nat = no-evid-spec-⇒ refl
 
 no-run-unit : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ run ] unit ⇒ A ⊣ u → ⊥
-no-run-unit ()
+no-run-unit = no-run-spec-⇒ refl
 
 no-evid-unit : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ evid ] unit ⇒ A ⊣ u → ⊥
-no-evid-unit ()
+no-evid-unit = no-evid-spec-⇒ refl
 
 no-run-empty : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ run ] empty ⇒ A ⊣ u → ⊥
-no-run-empty ()
+no-run-empty = no-run-spec-⇒ refl
 
 no-evid-empty : ∀ {σ n} {Γ : Ctx n} {A u} →
   σ , Γ ⊢[ evid ] empty ⇒ A ⊣ u → ⊥
-no-evid-empty ()
+no-evid-empty = no-evid-spec-⇒ refl
 
 no-run-pi : ∀ {σ n} {Γ : Ctx n} {q A B T u} →
   σ , Γ ⊢[ run ] pi q A B ⇒ T ⊣ u → ⊥
-no-run-pi ()
+no-run-pi = no-run-spec-⇒ refl
 
 no-evid-pi : ∀ {σ n} {Γ : Ctx n} {q A B T u} →
   σ , Γ ⊢[ evid ] pi q A B ⇒ T ⊣ u → ⊥
-no-evid-pi ()
+no-evid-pi = no-evid-spec-⇒ refl
 
 no-run-idt : ∀ {σ n} {Γ : Ctx n} {A a b T u} →
   σ , Γ ⊢[ run ] idt A a b ⇒ T ⊣ u → ⊥
-no-run-idt ()
+no-run-idt = no-run-spec-⇒ refl
+
+no-evid-idt : ∀ {σ n} {Γ : Ctx n} {A a b T u} →
+  σ , Γ ⊢[ evid ] idt A a b ⇒ T ⊣ u → ⊥
+no-evid-idt = no-evid-spec-⇒ refl
+
+no-run-prod : ∀ {σ n} {Γ : Ctx n} {A B T u} →
+  σ , Γ ⊢[ run ] prod A B ⇒ T ⊣ u → ⊥
+no-run-prod = no-run-spec-⇒ refl
+
+no-evid-prod : ∀ {σ n} {Γ : Ctx n} {A B T u} →
+  σ , Γ ⊢[ evid ] prod A B ⇒ T ⊣ u → ⊥
+no-evid-prod = no-evid-spec-⇒ refl
+
+no-run-dty : ∀ {σ n} {Γ : Ctx n} {i T u} →
+  σ , Γ ⊢[ run ] dty i ⇒ T ⊣ u → ⊥
+no-run-dty = no-run-spec-⇒ refl
+
+no-evid-dty : ∀ {σ n} {Γ : Ctx n} {i T u} →
+  σ , Γ ⊢[ evid ] dty i ⇒ T ⊣ u → ⊥
+no-evid-dty = no-evid-spec-⇒ refl
+
+-- ν X. F (Stream A and declared stream families).
+no-run-nu : ∀ {σ n} {Γ : Ctx n} {F T u} →
+  σ , Γ ⊢[ run ] nu F ⇒ T ⊣ u → ⊥
+no-run-nu = no-run-spec-⇒ refl
+
+no-evid-nu : ∀ {σ n} {Γ : Ctx n} {F T u} →
+  σ , Γ ⊢[ evid ] nu F ⇒ T ⊣ u → ⊥
+no-evid-nu = no-evid-spec-⇒ refl
 
 -- Identity has one introduction, and it is not in run: run code never
 -- builds a proof, so none reaches emitted code.
@@ -85,26 +252,6 @@ no-run-rfl : ∀ {σ n} {Γ : Ctx n} {T u} →
   σ , Γ ⊢[ run ] rfl ⇐ T ⊣ u → ⊥
 no-run-rfl (⇐-conv () _)
 no-run-rfl (⇐-refl _ _ ())
-
-no-evid-idt : ∀ {σ n} {Γ : Ctx n} {A a b T u} →
-  σ , Γ ⊢[ evid ] idt A a b ⇒ T ⊣ u → ⊥
-no-evid-idt ()
-
-no-run-prod : ∀ {σ n} {Γ : Ctx n} {A B T u} →
-  σ , Γ ⊢[ run ] prod A B ⇒ T ⊣ u → ⊥
-no-run-prod ()
-
-no-evid-prod : ∀ {σ n} {Γ : Ctx n} {A B T u} →
-  σ , Γ ⊢[ evid ] prod A B ⇒ T ⊣ u → ⊥
-no-evid-prod ()
-
-no-run-dty : ∀ {σ n} {Γ : Ctx n} {i T u} →
-  σ , Γ ⊢[ run ] dty i ⇒ T ⊣ u → ⊥
-no-run-dty ()
-
-no-evid-dty : ∀ {σ n} {Γ : Ctx n} {i T u} →
-  σ , Γ ⊢[ evid ] dty i ⇒ T ⊣ u → ⊥
-no-evid-dty ()
 
 ------------------------------------------------------------------------
 -- A spec definition is not a run (or evid) term.
