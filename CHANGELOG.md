@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.18
+
+Callers change nothing. This is a fix.
+
+`--backend c` no longer unpacks a pattern-bound field of parametric data from its `muro__slot` twice. A `match` on `Box Tok` that bound a field and passed it to a constructor or a function wrote `(Tok *)muro__slot_void((Tok *)muro__slot_void(x))`, which does not compile. The same applied to a word instance, where the second cast was harmless but redundant. The variable read now reports the layout it was unpacked to, so the caller adapts it once. The Rust and Zig backends were not affected. `test/muro_emit_c_slot_test.exs` compiles and runs a book that passes pointer and word fields onward, with `-Wall -Wextra -Werror`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.18.
+- Version 0.26.18.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.

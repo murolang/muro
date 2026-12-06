@@ -1647,10 +1647,23 @@ defmodule Muro.Emit.C do
       enum_scalar_ctype?(want, st) and not Rep.enum_lay?(st.book, lay) ->
         enum_lay_of_ctype(want, st) || lay
 
+      # `adapt` already unpacked this slot to a pointer or a word. Report
+      # the unpacked layout so the caller does not unpack it again.
+      lay == :slot and String.ends_with?(want, "*") ->
+        :opaque
+
+      lay == :slot and want in ["uint8_t", "uint32_t", "uint64_t", "int64_t"] ->
+        slot_word_lay(want)
+
       true ->
         lay
     end
   end
+
+  defp slot_word_lay("uint8_t"), do: :u8
+  defp slot_word_lay("uint32_t"), do: :u32
+  defp slot_word_lay("uint64_t"), do: :u64
+  defp slot_word_lay("int64_t"), do: :i64
 
   defp enum_lay_of_ctype(ty, st) do
     Enum.find_value(data_defs(st.book), fn d ->
