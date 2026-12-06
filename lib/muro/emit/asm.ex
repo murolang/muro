@@ -6,9 +6,9 @@ defmodule Muro.Emit.Asm do
   The text is what the assembler translates. A book that stays in the
   Nat fragment is the boxed Peano arena this file already emits: a
   closed numeral is the successor chain for `suc`. A book whose live
-  layouts are words, all-nullary data, `Opt` of a one-word payload, slices,
-  and unboxed products is
-  the zero-heap protocol image in `Muro.Emit.AsmProto`. Each session
+  layouts are words, all-nullary data, `Opt` of a one-word payload or
+  of `U64`, slices, unboxed products, and flat single-constructor
+  boxed data is the zero-heap protocol image in `Muro.Emit.AsmProto`. Each session
   the stepper fragment covers is a zero-heap step function after the
   runs (`Muro.Emit.AsmSession`); a session outside it is omitted with a
   comment, and never refuses the book. A refusal is
@@ -55,6 +55,10 @@ defmodule Muro.Emit.Asm do
       :ok ->
         case IR.elaborate(book) do
           {:ok, funs} ->
+            # A generated fold is `stepN` in the run image. A source run
+            # may have that name. Rename the fold before either image
+            # builds its label map, and retarget only the fold reference.
+            funs = disambiguate_steps(funs)
             # A book of sessions and no run is the zero-heap image, not
             # the Nat arena.
             sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
@@ -364,6 +368,62 @@ defmodule Muro.Emit.Asm do
   end
 
   defp nat_tm?(_other), do: false
+
+  # `stepN` is the run image's name for a generated fold or stream step.
+  # A source run may be called the same thing. The fold takes
+  # `muro_fold_stepN` so the signature and the label stay the fold's.
+  # A call of the source run is left on that run.
+  defp disambiguate_steps(funs) do
+    user = MapSet.new(for fun <- funs, not generated_step?(fun), do: fun.name)
+
+    {rev, renames} =
+      Enum.reduce(funs, {[], %{}}, fn fun, {acc, renames} ->
+        if generated_step?(fun) and MapSet.member?(user, fun.name) do
+          fresh = fresh_step(fun.name, user, renames)
+          {[%{fun | name: fresh} | acc], Map.put(renames, fun.name, fresh)}
+        else
+          {[fun | acc], renames}
+        end
+      end)
+
+    funs = Enum.reverse(rev)
+    if renames == %{}, do: funs, else: Enum.map(funs, &rewrite_step_refs(&1, renames))
+  end
+
+  defp generated_step?(fun), do: Map.get(fun, :generated) == true
+
+  defp fresh_step(name, user, renames) do
+    base = "muro_fold_" <> name
+    taken = MapSet.union(user, MapSet.new(Map.values(renames)))
+    claim_step(base, 1, taken)
+  end
+
+  defp claim_step(base, 1, taken) do
+    if MapSet.member?(taken, base), do: claim_step(base, 2, taken), else: base
+  end
+
+  defp claim_step(base, n, taken) do
+    name = "#{base}_#{n}"
+    if MapSet.member?(taken, name), do: claim_step(base, n + 1, taken), else: name
+  end
+
+  defp rewrite_step_refs(fun, renames), do: %{fun | body: rewrite_tm(fun.body, renames)}
+
+  defp rewrite_tm({:bfold, step, caps, z, s}, renames) do
+    {:bfold, Map.get(renames, step, step), rewrite_tm(caps, renames), rewrite_tm(z, renames),
+     rewrite_tm(s, renames)}
+  end
+
+  defp rewrite_tm({:stream, seed, caps, step}, renames) when is_binary(step) do
+    {:stream, rewrite_tm(seed, renames), rewrite_tm(caps, renames), Map.get(renames, step, step)}
+  end
+
+  defp rewrite_tm(tm, renames) when is_tuple(tm) do
+    tm |> Tuple.to_list() |> Enum.map(&rewrite_tm(&1, renames)) |> List.to_tuple()
+  end
+
+  defp rewrite_tm(tm, renames) when is_list(tm), do: Enum.map(tm, &rewrite_tm(&1, renames))
+  defp rewrite_tm(tm, _renames), do: tm
 
   defp names_of(book, funs) do
     names = Emit.def_names(book, &asm_base/1, MapSet.new(@runtime))
