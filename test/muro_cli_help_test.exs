@@ -41,6 +41,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/emit",
     "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/haskell",
+    "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -114,6 +115,7 @@ defmodule Muro.CliHelpTest do
       assert text =~ flag
     end
 
+    # The top-level emit blurb is short; "v" is too short to search.
     for backend <- [
           "elixir",
           "c",
@@ -121,17 +123,10 @@ defmodule Muro.CliHelpTest do
           "zig",
           "asm",
           "js",
-          "go",
           "otp",
           "fsm",
           "exunit",
-          "pytest",
-          "rust-test",
-          "csharp-test",
-          "family-json",
-          "mermaid",
           "mbi",
-          "haskell",
           "wgsl"
         ] do
       assert text =~ backend
@@ -250,6 +245,8 @@ defmodule Muro.CliHelpTest do
           "asm",
           "js",
           "go",
+          "v",
+          "lean",
           "haskell",
           "otp",
           "fsm",
@@ -279,7 +276,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"

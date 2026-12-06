@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32 GPU kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32 GPU kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -14,6 +14,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend lean
       mix muro.emit path.muro --backend haskell
       mix muro.emit path.muro --backend haskell --haskell-linear
+      mix muro.emit path.muro --backend v
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
@@ -144,6 +145,15 @@ defmodule Mix.Tasks.Muro.Emit do
   sets the package clause. Absent, the name comes from the book stem.
   A book with no session, no choreography, and no run is refused.
   The file imports only the standard library. `go test` runs it.
+  The proof stops at the image.
+
+  `--backend v` writes `<name>.v` next to the file and prints that
+  path. The file is one V module. Data is an enum, a struct, or a sum.
+  Runs are functions. `Nat` is a checked `u64`. A slice shares its
+  bytes. A run that builds bytes appends to a caller `mut []u8`.
+  `--v-module` sets the module clause. Absent, the name comes from
+  the book stem. A session is a step function. A choreography, a
+  keyed family, and a temporal formula are refused. `v test` runs it.
   The proof stops at the image.
 
   `--backend asm` writes `<name>.s` next to the file and prints that

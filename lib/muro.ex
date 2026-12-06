@@ -353,6 +353,27 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.v` next to `path`: one V module. Data, runs, and a
+  session stepper are emitted. `Nat` is a checked `u64`. A slice shares
+  its bytes. A run that builds bytes appends to a caller `mut []u8`.
+  `opts` may set `module:`; absent, it is the file stem. A choreography,
+  a keyed family, or a temporal formula is refused.
+  """
+  def emit_v(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    module = Keyword.get(opts, :module)
+
+    with :ok <- Emit.V.check_module(module),
+         {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.V.render(book, path, module: module) do
+      file = Path.join(dir, stem <> ".v")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.zig` next to `path` for its run definitions.
   `zig` translates that file. The proof stops at the run image.
   """
