@@ -14,10 +14,12 @@
 
 module Muro.Own.Perm where
 
+open import Data.Bool.Base using (true; false)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Nat.Base using (ℕ; zero; suc; _≤_; _<_; z≤n; s≤s)
-open import Data.Nat.Properties using (_≟_; n>0⇒n≢0)
+open import Data.Nat.Base using (ℕ; zero; suc; _+_; _≤_; _<_; _≤ᵇ_; z≤n; s≤s)
+open import Data.Nat.Properties using
+  ( _≟_; n>0⇒n≢0; +-identityˡ; +-identityʳ; ≤⇒≤ᵇ )
 open import Data.Product.Base using (_×_; _,_; Σ)
 open import Data.List.Base using (List; []; _∷_; _++_; length)
 open import Relation.Binary.PropositionalEquality.Core
@@ -329,3 +331,117 @@ all≤-snoc {p = []}     _   _   (suc _) = z≤n
 all≤-snoc {p = _ ∷ ks} all v≤w zero    = all zero
 all≤-snoc {p = _ ∷ ks} all v≤w (suc a) =
   all≤-snoc {p = ks} (λ b → all (suc b)) v≤w a
+
+------------------------------------------------------------------------
+-- The list `⋆` returns when every address fits. A missing side is the
+-- unit, so the stored share is the one that is present, not `k + 0`.
+-- `zip⋆-set` is how a frame survives a write to one address: the frame
+-- share there is 0, and the updated local share is written into both
+-- representations.
+------------------------------------------------------------------------
+
+zip⋆ : Perm → Perm → Perm
+zip⋆ []       []       = []
+zip⋆ []       (m ∷ ms) = m ∷ zip⋆ [] ms
+zip⋆ (k ∷ ks) []       = k ∷ zip⋆ ks []
+zip⋆ (k ∷ ks) (m ∷ ms) = (k + m) ∷ zip⋆ ks ms
+
+zip⋆-unitʳ : ∀ p → zip⋆ p [] ≡ p
+zip⋆-unitʳ []       = refl
+zip⋆-unitʳ (_ ∷ ks) = cong (_ ∷_) (zip⋆-unitʳ ks)
+
+zip⋆-set : ∀ p f a k' → lookup f a ≡ 0 →
+  zip⋆ (set p a k') f ≡ set (zip⋆ p f) a k'
+zip⋆-set [] [] zero k' eq rewrite eq = refl
+zip⋆-set [] (m ∷ ms) zero k' eq rewrite eq | +-identityʳ k' = refl
+zip⋆-set (_ ∷ _) [] zero k' _ = refl
+zip⋆-set (_ ∷ _) (m ∷ _) zero k' eq rewrite eq | +-identityʳ k' = refl
+zip⋆-set [] [] (suc a) k' _ =
+  cong (0 ∷_) (zip⋆-unitʳ (set [] a k'))
+zip⋆-set [] (m ∷ ms) (suc a) k' eq rewrite +-identityˡ m =
+  cong (m ∷_) (zip⋆-set [] ms a k' eq)
+zip⋆-set (k ∷ ks) [] (suc a) k' eq =
+  cong (k ∷_) (zip⋆-set ks [] a k' eq)
+zip⋆-set (k ∷ ks) (m ∷ ms) (suc a) k' eq =
+  cong ((k + m) ∷_) (zip⋆-set ks ms a k' eq)
+
+-- A sum that fits is the composite `⋆` returns.
+·-≤ : ∀ {w k m} → k + m ≤ w → k ·[ w ] m ≡ just (k + m)
+·-≤ {w} {k} {m} le with (k + m) ≤ᵇ w in p
+... | true  = refl
+... | false = ⊥-elim (true≢false (trans (sym (T→≡ (≤⇒≤ᵇ le))) p))
+
+⋆-zip : ∀ {w} p f → (∀ a → lookup p a + lookup f a ≤ w) →
+  p ⋆[ w ] f ≡ just (zip⋆ p f)
+⋆-zip [] [] _ = refl
+⋆-zip [] (m ∷ ms) bound =
+  consM-cong
+    (·-unitˡ _ m (subst (_≤ _) (+-identityˡ m) (bound zero)))
+    (⋆-zip [] ms (λ a → bound (suc a)))
+⋆-zip (k ∷ ks) [] bound =
+  consM-cong
+    (·-unitʳ _ k (subst (_≤ _) (+-identityʳ k) (bound zero)))
+    (⋆-zip ks [] (λ a → bound (suc a)))
+⋆-zip {w} (k ∷ ks) (m ∷ ms) bound =
+  consM-cong (·-≤ {w = w} {k = k} {m = m} (bound zero))
+             (⋆-zip {w} ks ms (λ a → bound (suc a)))
+
+⋆-sum : ∀ {w p f pf} → p ⋆[ w ] f ≡ just pf →
+  ∀ a → lookup p a + lookup f a ≤ w
+⋆-sum {w = w} {p = p} {f = f} {pf = pf} eq a =
+  let e = lookup-⋆ {w = w} {p = p} {q = f} {r = pf} a eq
+  in subst (_≤ w)
+       (·-exact {w = w} {k = lookup p a} {m = lookup f a} {r = lookup pf a} e)
+       (·-bound {w = w} {k = lookup p a} {m = lookup f a} {r = lookup pf a} e)
+
+⋆-set-bound : ∀ {w p f a k'} →
+  (∀ b → lookup p b + lookup f b ≤ w) →
+  lookup f a ≡ 0 →
+  k' ≤ w →
+  ∀ b → lookup (set p a k') b + lookup f b ≤ w
+⋆-set-bound {p = p} {f = f} {a = a} {k' = k'} bound eq0 k'≤ b with a ≟ b
+... | yes refl =
+  subst (λ z → z + lookup f a ≤ _) (sym (lookup-set-eq p a k'))
+    (subst (λ z → k' + z ≤ _) (sym eq0)
+      (subst (_≤ _) (sym (+-identityʳ k')) k'≤))
+... | no neq =
+  subst (λ z → z + lookup f b ≤ _) (sym (lookup-set-neq p a b k' neq)) (bound b)
+
+-- Replacing the local share at one address commutes with composition
+-- when the frame holds nothing there. The new share must itself fit.
+⋆-set : ∀ {w p f pf a k'} →
+  p ⋆[ w ] f ≡ just pf →
+  lookup f a ≡ 0 →
+  k' ≤ w →
+  set p a k' ⋆[ w ] f ≡ just (set pf a k')
+⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = a} {k' = k'} eq eq0 k'≤ =
+  let summed = ⋆-sum {w = w} {p = p} {f = f} {pf = pf} eq
+      z1 = ⋆-zip {w} p f summed
+      z2 = ⋆-zip {w} (set p a k') f
+            (⋆-set-bound {w = w} {p = p} {f = f} {a = a} {k' = k'} summed eq0 k'≤)
+      pf≡ = just-inj (trans (sym eq) z1)
+  in trans z2
+       (cong just (trans (zip⋆-set p f a k' eq0)
+                         (cong (λ z → set z a k') (sym pf≡))))
+
+lookup-zip : ∀ p f a → lookup (zip⋆ p f) a ≡ lookup p a + lookup f a
+lookup-zip []       []       _       = refl
+lookup-zip []       (_ ∷ _)  zero    = sym (+-identityˡ _)
+lookup-zip []       (_ ∷ ms) (suc a) = lookup-zip [] ms a
+lookup-zip (_ ∷ _)  []       zero    = sym (+-identityʳ _)
+lookup-zip (_ ∷ ks) []       (suc a) = lookup-zip ks [] a
+lookup-zip (_ ∷ _)  (_ ∷ _)  zero    = refl
+lookup-zip (_ ∷ ks) (_ ∷ ms) (suc a) = lookup-zip ks ms a
+
+-- A suffix of shares, after a run of zero shares as long as `p`.
+-- Composition appends that suffix. Addresses inside `p` are unchanged.
+pad : ℕ → Perm → Perm
+pad zero    s = s
+pad (suc n) s = 0 ∷ pad n s
+
+⋆-pad : ∀ {w p s} → All≤ w p → All≤ w s →
+  p ⋆[ w ] pad (length p) s ≡ just (p ++ s)
+⋆-pad {w} {[]}    {s} _   s≤ = ⋆-unitˡ w s s≤
+⋆-pad {w} {k ∷ ks} {s} p≤ s≤ =
+  consM-cong (·-unitʳ w k (p≤ zero))
+             (⋆-pad {w} {ks} {s} (λ a → p≤ (suc a)) s≤)

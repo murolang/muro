@@ -32,7 +32,7 @@ open import Data.Nat.Base using (ℕ; zero; suc; _+_; _≤_; _<_; _≤ᵇ_; z≤
 open import Data.Nat.Properties using
   ( +-comm; +-assoc; +-identityʳ; +-cancelˡ-≤
   ; ≤-refl; ≤-trans; ≤ᵇ⇒≤; ≤⇒≤ᵇ
-  ; m≤m+n; <-irrefl; <-≤-trans; ≤-<-trans
+  ; m≤m+n; <-irrefl; <-≤-trans; ≤-<-trans; <⇒≤
   ; n≤0⇒n≡0; n>0⇒n≢0; n≮n
   )
 open import Data.Product.Base using (_×_; _,_; Σ; proj₁; proj₂)
@@ -235,6 +235,21 @@ drop1-no-writer : ∀ {w k q} → Drop1 w k q → q ≡ w → k ≡ w
 drop1-no-writer keep                 q≡w = q≡w
 drop1-no-writer (lose k<w q≤k)       refl =
   ⊥-elim (<-irrefl refl (≤-<-trans q≤k k<w))
+
+-- A drop never grows a share. A strict one was already below the whole.
+drop1-≤ : ∀ {w k q} → Drop1 w k q → q ≤ k
+drop1-≤ keep           = ≤-refl
+drop1-≤ (lose _ q≤k)   = q≤k
+
+drop1-strict-< : ∀ {w k q} → Drop1 w k q → k ≢ q → k < w
+drop1-strict-< keep         neq = ⊥-elim (neq refl)
+drop1-strict-< (lose k<w _) _   = k<w
+
+-- The source is at most the whole when the residual is. `keep` copies
+-- the residual bound. `lose` is already strict.
+drop1-src-≤ : ∀ {w k q} → Drop1 w k q → q ≤ w → k ≤ w
+drop1-src-≤ keep         q≤w = q≤w
+drop1-src-≤ (lose k<w _) _   = <⇒≤ k<w
 
 -- A strict loss is not composition. Composition only adds.
 drop-strict-not-comp : ∀ {w k q m} → q < k → ¬ (k ·[ w ] m ≡ just q)

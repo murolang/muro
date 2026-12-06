@@ -24,11 +24,12 @@ module Muro.Own.Heap where
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List.Base using (List; []; _∷_; _++_; length)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Nat.Base using (ℕ; zero; suc; _<_; s≤s; z≤n)
-open import Data.Nat.Properties using (<⇒≢)
+open import Data.Nat.Base using (ℕ; zero; suc; _<_; _≤_; s≤s; z≤n)
+open import Data.Nat.Properties using (<⇒≢; _<?_; ≮⇒≥; ≤∧≢⇒<)
 open import Data.Product.Base using (_×_; _,_; proj₁; proj₂)
 open import Relation.Binary.PropositionalEquality.Core
-  using (_≡_; _≢_; refl; sym; trans; cong)
+  using (_≡_; _≢_; refl; sym; trans; cong; subst)
+open import Relation.Nullary.Decidable.Core using (yes; no)
 open import Relation.Nullary.Negation.Core using (¬_)
 
 open import Muro.Own.Share using (nothing≢just; just-inj)
@@ -200,6 +201,24 @@ alloc-old buf h a a< = slot-snoc-old h (live buf) a a<
 
 alloc-new : ∀ buf h → slot (proj₁ (allocBuf buf h)) (proj₂ (allocBuf buf h)) ≡ live buf
 alloc-new buf h = slot-snoc-new h (live buf)
+
+-- Past the end every slot is vacant. Allocation leaves every address
+-- other than the fresh one alone, including those past the new end.
+slot-vacant : ∀ h a → length h ≤ a → slot h a ≡ vacant
+slot-vacant []      _       _        = refl
+slot-vacant (_ ∷ _) zero    ()
+slot-vacant (_ ∷ h) (suc a) (s≤s le) = slot-vacant h a le
+
+slot-alloc-neq : ∀ buf h a → a ≢ length h →
+  slot (proj₁ (allocBuf buf h)) a ≡ slot h a
+slot-alloc-neq buf h a neq with a <? length h
+... | yes a< = alloc-old buf h a a<
+... | no ¬< =
+  let len≤ = ≮⇒≥ ¬<
+      len< = ≤∧≢⇒< len≤ (λ eq → neq (sym eq))
+      ext≤ = subst (λ n → n ≤ a) (sym (alloc-longer buf h)) len<
+  in trans (slot-vacant (proj₁ (allocBuf buf h)) a ext≤)
+           (sym (slot-vacant h a len≤))
 
 vacant≢dead : ¬ (vacant ≡ dead)
 vacant≢dead ()

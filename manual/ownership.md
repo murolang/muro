@@ -50,34 +50,64 @@ Lifetimes and borrowing are not in the algebra.
 
 Addresses are not reused. Free replaces a live slot with `dead` and does not shorten the heap, so a later allocation cannot return an index that already exists, including an index that was freed (`alloc-fresh`, `no-reuse`). A stale share that names a dead slot does not name the buffer a later allocation creates, because that buffer has a new address. This is an assumption of the model. It is not a theorem about a C allocator, about reuse of physical pages, or about emitted code.
 
-A positive share is not itself a proof that the slot is live. Authorization is the relation `Auth`. A successful write or free observes liveness because the heap step returns `nothing` otherwise. Allocation appends the whole share at the end of the local map. That index is the new heap address when the permission list and the heap have the same length. `do-alc` also requires the complementary map to hold `0` at that index, so allocation does not overwrite a held share.
+A positive share is not itself a proof that the slot is live. Authorization is the relation `Auth`. A successful write or free observes liveness because the heap step returns `nothing` otherwise. Allocation names its address. `do-alc` requires both maps to hold `0` there, and the continuation is authorized at `set p a w`. The machine appends the buffer when that address is the old length. Any other address is `missing`, and the heap is the one the step was given.
+
+## The machine
+
+`exec` threads the whole `w`, the complementary map `held`, the local map `p`, and the heap. One step is `step`. A write or a free whose local share is not the whole (`writable?`, that is `0 < w` and `lookup p a ≡ w`) stops with `refused` and returns the heap it was given. A read of an empty local share, a split or a join whose shares do not match, a drop that is not `Drop`, and an allocation into a share that is already held stop the same way. `missing` is a heap failure: the cell is not live, the index is out of range, or the allocation address is not the old length. That stop also returns the heap it was given. Ghost steps (`spl`, `jn`, `drp`) are checked. They move maps and leave the heap as it was.
+
+`safe` says that every `Auth` derivation, on every starting heap, finishes at the maps the derivation names (`safe-done`) or stops with `missing` (`safe-miss`). The accepted class is read, write, alloc, free, split, join, and drop. An authorized program does not stop with `refused`.
+
+`unauth-write` is the stuck write. If `writeCell` would update a live in-range cell and the local share is not the whole, `step` is `halt refused` of the starting heap. `unauth-exec` is that fact for a one-step program: `exec` is `stop refused` of the same heap. `unauth-free` is the same shape for a free.
+
+`covered-safe` says that if a cell that already existed (`a < length h`) has a different slot in the heap `exec` returns, including a later `missing` stop, then `Auth` supplies a `Cause`: a chain of later steps ending at a write or a free of that address under the whole local share. Reads, writes of other addresses, allocation, split, join, and drop are the links of that chain.
 
 ## Frame
 
-`frame` says a read/write program authorized by `p`, with the same `p` and the same `held` at the end, stays authorized when `p` is replaced by any defined composite `p ⋆[ w ] f`. The extra permissions are not updated. `frame-slot` says a cell where `f` holds a positive share is unchanged. `held-slot` says the same of a positive complementary share. The larger heap in this theorem is extra composable permissions on the cells that are already there. A frame that only adds a longer suffix of slots is not proved.
+`frame` is the accepted class. From `Auth w held p acts held' p'` and a defined composite `p ⋆[ w ] f ≡ just pf`, under the side conditions `Disj w f held p acts`, there is a physically matching program `acts'` and an end map `pf'` with
 
-`rw-stable` is the step underneath: a read or a write leaves every cell that the local map does not fully own as it was.
+```
+p' ⋆[ w ] f ≡ just pf'
+```
 
-## What a run may touch
+and `Auth w held pf acts' held' pf'`. `SamePhys` is agreement of the physical actions. A framed drop may name a different residual, the composite of the dropped map with `f`. `held` is not extended by `f`.
 
-A program is a list of actions. `rd`, `wr`, `alc`, and `fre` are the physical steps. `spl`, `jn`, and `drp` are ghost steps. `exec` skips the ghost steps. It does not read permission tokens. An action list with no `Auth` derivation is rejected even when `exec` would still move the heap. Rejection is the missing derivation. It is not a runtime trap.
+`Disj` carries three premises, and each one is required by the algebra:
 
-`covered-safe` says that if `exec` succeeds and a cell that already existed (`a < length h`) changes, then `Auth` supplies a `Cause`: a chain of later steps ending at a write or a free of that address under the whole local share. Reads, writes of other addresses, allocation, split, join, and drop are the links of that chain.
+- A join at `a` needs `lookup f a ≡ 0`. The whole share does not compose with a positive frame share, so the framed action would be a different join.
+- An allocation at `a` needs `lookup f a ≡ 0`. A positive frame share there is a cell the program must not replace.
+- A strict drop at `a`, where the residual differs from the source, needs `lookup p a + lookup f a < w`. `Drop1` cannot lose part of a full share, so a frame that completes a partial share to the whole cannot be dropped.
 
-`Muro.Own.Image` is the only module here that imports `Muro.IR.Soundness`. It does not import `Muro.Check`, `Muro.Judgement`, or `Muro.Soundness`, and it does not reprove `toIR-preserves`. A step is either one footprint action or one pure term. `pure-step-heap` says that for every `Term`, a one-step pure program records `ev`'s result and leaves the footprint heap unchanged. `ev` returns `nothing` for `Uncons`, `Abort`, and `Stream`, and for a term that gets stuck. That `nothing` is the observation. It is not a footprint failure. `ze-value` and `ze-heap` are the same fact for `Ze`, whose value is `natV 0`.
+Reads, writes, and frees need no extra fact. A full local share already forces `lookup f a ≡ 0` (`owned-excludes`, including the case `w ≡ 0`, where the full share and the unit are the same number). Split needs no extra fact for the same reason. The empty frame is `disj-empty`, with no extra premise. A read/write program is `disj-only`, with no extra premise, and `frame-rw` recovers the corollary: the maps at the end are the maps at the start, for any composable `f`.
 
-`mixed-covered` lifts `covered-safe` through the footprint projection, so pure terms may be interleaved with the actions. `mixed-stable` is the read/write case: a cell the local map does not fully own stays as it was. The fragment is every `Term` constructor `ev` implements, plus the footprint commands, which are not IR terms. The passes `Share`, `Loop`, `ANF`, and `Rep`, the session IR, and the emitters are outside it.
+`frame-suffix` is the frame whose map is `pad (length p) s`, a zero prefix as long as `p` and then an arbitrary suffix `s` whose shares are at most `w`. The start map of the framed derivation is `p ++ s`. The end equation is the composite with that same padded map. It is `p' ++ s` when the program does not change the length of `p`. Allocation and `set` can change that length, so the general theorem states the composite. `frame-suffix-rw` is the read/write case, and there the end map is the append.
+
+`frame-outside` says an address the local map does not own is the frame's share in the composite. `frame-slot` says a cell where `f` holds a positive share is unchanged in the heap `exec` returns, for the same class and the same `Disj`, including a later `missing` stop. `held-slot` is the complementary fact for a read/write program: a positive share in `held`, when the two maps compose, leaves that cell unchanged. A join would move that share back into the local map, so the complementary fact stays on `OnlyRW`.
+
+`rw-stable` is the read/write step underneath `held-slot`: a cell the local map does not fully own stays as it was.
+
+## The image
+
+`Muro.Own.Image` is the only module here that imports `Muro.IR.Soundness`. It does not import `Muro.Check`, `Muro.Judgement`, or `Muro.Soundness`, and it does not reprove `toIR-preserves`. The heap is a sidecar beside the closed-run image. `Muro.IR` has no buffer, load, store, or free, so a footprint action is not a `Term`.
+
+A step is either one footprint action or one pure term. `execI` runs a footprint action with the same `step` as `exec`. A pure step records `ev` and leaves the maps and the heap unchanged. `pure-step-heap` is that equation for every `Term`. `ev` returns `nothing` for `Uncons`, `Abort`, and `Stream`, and for a term that gets stuck. That `nothing` is the observation. It is not a footprint failure. `ze-value` and `ze-heap` are the same fact for `Ze`, whose value is `natV 0`.
+
+`heaps` deletes pure steps and keeps every footprint action, ghost steps included. `heap-of-run` says the sidecar agrees with `exec` of that projection: the same stop reason, the same two permission maps, and the same heap. A pure `ev` step does not invent or discard a buffer. The observation lists are not part of that agreement. `mixed-covered` and `mixed-stable` transport `covered-safe` and `rw-stable` across `heap-of-run`. The passes `Share`, `Loop`, `ANF`, and `Rep`, the session IR, and the emitters are outside it. An IR theorem here is not a theorem about emitted C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell, or V.
 
 ## Erasure
 
-`erase` deletes `spl`, `jn`, and `drp`. `erase-exec` says `exec acts h ≡ exec (erase acts) h`. The heap and the observations do not change. `erase-writes` says a write in the erased list was already a write in the original list. Erasure does not add a write, and it does not turn a rejected program into an accepted one: `still-rejected` in `Muro.Own.Example` is the half-share write after erasure, and it still has no `Auth` derivation. `eraseI-exec` is the same equation for a mixed run. Pure terms stay. The residual machine does not re-check permissions.
+`erase` deletes `spl`, `jn`, and `drp`. `erase-writes` says a write in the erased list was already a write in the original list. `erase-id` is the identity on a program with no ghost step. `still-rejected` is the half-share write after erasure: it still has no `Auth` derivation.
 
-Erased permission tokens are ghost in that sense: `exec` never reads them, and deleting the ghost steps leaves the physical run. They are not ghost state. There is no ghost heap, and a dropped token is not a resource the algebra still tracks. The evidence a muro book erases is the same idea only by analogy. This development does not connect the two.
+Erasing a ghost step is not a heap equivalence. `exec` reads the shares those steps move. `erase-changes-heap` in `Muro.Own.Example` is the witness: splitting off a half and then writing is `stop refused` of the starting heap, and erasing that split leaves a write from the full share, which stores 7. There is no equation identifying those two runs. The dropped token is not a resource the algebra still tracks. The evidence a muro book erases is the same idea only by analogy. This development does not connect the two.
 
 ## The example
 
-`Muro.Own.Example` fixes the whole at 2 and uses address 0. `(1 ∷ []) ⋆[ 2 ] (1 ∷ [])` is `just (2 ∷ [])`. `(2 ∷ []) ⋆[ 2 ] (1 ∷ [])` is `nothing`. A write of 7 from the full local share is an `Auth` derivation. The same write from a half, and the program that splits the full share and then writes, have no derivation. The program that splits, joins the half back, and then writes is the accepted derivation again. `exec` of that program on a live cell stores 7 and records the write. Erasing the split and the join leaves that write, and `exec` agrees. Dropping the local half does not produce a writer. A full local share dropped to any `q` is still full at address 0.
+`Muro.Own.Example` fixes the whole at 2 and uses address 0. `(1 ∷ []) ⋆[ 2 ] (1 ∷ [])` is `just (2 ∷ [])`. `(2 ∷ []) ⋆[ 2 ] (1 ∷ [])` is `nothing`. A write of 7 from the full local share is an `Auth` derivation (`accepted`). The same write from a half has no derivation (`rejected`), and `exec` returns `stop refused` of the heap it was given (`half-write-refused`). `half-write-class` is that refusal from `unauth-exec`, using the fact that `writeCell` on the live cell would have stored 7. The program that splits the full share and then writes is refused the same way (`split-write-refused`). The program that splits, joins the half back, and then writes is the accepted derivation again, and `exec` stores 7 (`runs`).
+
+`drop-half-not-full` says that any drop of the local half leaves a share at address 0 that is not the whole, by `drop-no-writer`. `half-dropped-not-writable` is that fact for the concrete residual `0 ∷ []`. `dropped-write-refused` is `exec` of that drop followed by the write: `stop refused` of the starting heap. `full-survives` says a full local share dropped to any `q` is still full at address 0.
+
+`suffix-instance` frames the split-join-write program with a share of 1 at address 1, an address the program does not touch. The join and the split are at address 0, where that padded frame holds 0, so `Disj` holds. `outside-one` is `frame-outside` at address 1.
 
 ## What this does not prove
 
-There is no emitter bridge. An IR theorem on this footprint is not a theorem about emitted C, Rust, Zig, assembly, JavaScript, Go, Lean, or Haskell. There is no surface syntax, no inference, and no change to what `muro check` accepts. There is no concurrency, no Iris-style invariant, no later modality, and no concurrent weakest precondition. Lifetimes and borrowing stay out. The algebra is not a general PCM plugged into grades. A list-longer frame, a proof that a positive share means the slot is live, and reuse of an address after free are not proved. The freshness story above is the assumption that stands in for reuse.
+There is no emitter bridge. `heap-of-run` and `pure-step-heap` are theorems about the sidecar and `ev`. They are not theorems about emitted C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell, or V. There is no surface syntax, no inference, and no change to what `muro check` accepts. There is no concurrency, no Iris-style invariant, no later modality, and no concurrent weakest precondition. Lifetimes and borrowing stay out. The algebra is not a general PCM plugged into grades. A positive share is not a proof that the slot is live. Reuse of an address after free is not proved. The freshness story above is the assumption that stands in for reuse. The three `Disj` premises above are the frame restriction. A suffix frame whose address is a join, an allocation, or a strict drop that completes to the whole is outside `frame-suffix`.
