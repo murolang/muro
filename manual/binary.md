@@ -75,7 +75,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 
 ```
 muro check path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--haskell-linear]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -109,7 +109,7 @@ The executable never compiles a host application and never starts one. That hold
 
 `muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl`. A step returns `Except`. A stream is refused. The page is [Lean](lean.md).
 
-`muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
+`muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
 
 ## muro.toml
 
