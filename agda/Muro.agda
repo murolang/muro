@@ -49,6 +49,7 @@ import Muro.Session
 import Muro.Prefix
 import Muro.Rec
 import Muro.Dual
+import Muro.Deriv
 import Muro.Meet
 import Muro.Async
 import Muro.AsyncSync
