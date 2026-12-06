@@ -15,6 +15,54 @@ A `run internal` with no parameters whose body is a closed word, including `toU6
 - `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.14, and the asm images that put each byte literal in its own COMDAT group.
 - Version 0.26.14.
 
+## 0.26.11
+
+Callers change nothing. This is additive.
+
+`agda/Muro/Deriv.agda` is the Brzozowski derivative of a protocol by one
+move, on the finite fragment of `Muro.Prefix` (end, send, recv, choose,
+and branch), under `--safe`. `accept` is the derivative test. `δ-sound`
+and `δ-complete` say a move is legal exactly when its residual exists
+and the rest of the word is legal there. `legal⇔residual` says a list
+is a legal prefix if and only if `Is-just (δ* ms S)`, so `accept` is
+complete as well as sound. The derivative of the other end is the other
+end of the derivative. Each residual is a strictly smaller protocol.
+`residual-len` and `δ*-closed` say the reachable residuals of `S` are
+the list `residuals S`, of length at most `size S`. Recursion, a named
+continuation, a dependent payload, an evidence bound, an indexed bit,
+and a case have no derivative in this module.
+
+The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.11.
+- Version 0.26.11.
+
+## 0.26.10
+
+`--backend v` writes one V module beside the book. Callers of the other
+backends change nothing. This is additive.
+
+Data is an enum, a struct, or a sum. Runs are functions. `Nat` is a
+checked `u64`: addition that wraps panics, and a numeral above
+`2^64 - 1` is refused. A slice shares its bytes. A run that builds
+bytes appends to a caller buffer. A session is a step function. A
+choreography, a keyed family, and a temporal formula are refused.
+Word arithmetic wraps without a host overflow, so the image gives the same
+answers under `-prod` and `-check-overflow`, and a right shift of an `I64`
+is arithmetic. A book with more than eight type parameters on one data type
+is refused. `--v-module` sets the module clause. `kind: :v` is a `muro gen` target
+ending in `.v`. The page is [V](manual/v.md).
+
+`test/fixtures/emit-examples.digest` records the version header, so it
+moves with this version. The other images are unchanged.
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
+- Version 0.26.10.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.
