@@ -24,6 +24,7 @@ defmodule Muro.Emit.Wgsl do
   alias Muro.Emit.WgslHost
 
   @wg 64
+  @capture_reason "capture is outside the U32 fragment"
   @combinators ~w(gmap gzip ggen ggather greduce gscan gscan8)
 
   @doc """
@@ -83,6 +84,16 @@ defmodule Muro.Emit.Wgsl do
       reduce: reduce_shader("schedule_test", op_fn, identity, :u32),
       scan: tile <> "\n" <> add
     }
+  end
+
+  @doc false
+  def subst_for_test(term, name, arg) when is_binary(name) do
+    subst(term, name, arg)
+  end
+
+  @doc false
+  def inline_for_test(body, args, env) when is_list(args) and is_map(env) do
+    beta(body, args, env)
   end
 
   @doc false
@@ -736,6 +747,7 @@ defmodule Muro.Emit.Wgsl do
     end)
     |> Map.put(:defs, defs)
     |> Map.put(:stack, [])
+    |> Map.put(:clone_counter, :counters.new(1, [:atomics]))
   end
 
   defp shift_helpers(%{shr: shr, shl: shl}) do
@@ -779,6 +791,14 @@ defmodule Muro.Emit.Wgsl do
           :index -> {:ok, "gid.x", :u32}
           _ -> {:error, "non-scalar body is outside the U32 fragment"}
         end
+
+      # A free reference of an inlined helper. The caller env is not
+      # consulted: the same spelling there is a different binding.
+      {:open, name} ->
+        inline(name, [], env)
+
+      {:def, name} ->
+        inline(name, [], env)
 
       {:word, {:of, k}, [n]} when k in [:u8, :u32] ->
         case nat_lit(n) do
@@ -838,11 +858,6 @@ defmodule Muro.Emit.Wgsl do
           compile(body, env)
         end
 
-      {:let, n, _q, _ty, val, body} ->
-        with {:ok, ve, vk} <- compile(val, env) do
-          compile(body, Map.put(env, n, {:word, ve, vk}))
-        end
-
       {:app, _, _} = app ->
         compile_app(app, env)
 
@@ -882,8 +897,9 @@ defmodule Muro.Emit.Wgsl do
         {:error, "non-scalar body is outside the U32 fragment"}
 
       true ->
-        case beta(defs[name].body, args) do
-          {:ok, body} -> compile(body, Map.put(env, :stack, [name | stack]))
+        case beta(defs[name].body, args, env) do
+          {:ok, body, env} -> compile(body, Map.put(env, :stack, [name | stack]))
+          {:error, reason} -> {:error, reason}
           :error -> {:error, "non-scalar body is outside the U32 fragment"}
         end
     end
@@ -948,9 +964,9 @@ defmodule Muro.Emit.Wgsl do
 
       {name, args} when is_binary(name) ->
         if is_map_key(defs, name) and name not in seen do
-          case beta(defs[name].body, args) do
-            {:ok, body} -> fin_expr(body, index, defs, [name | seen])
-            :error -> :error
+          case beta(defs[name].body, args, beta_env(defs, seen)) do
+            {:ok, body, _} -> fin_expr(body, index, defs, [name | seen])
+            _ -> :error
           end
         else
           :error
@@ -979,8 +995,9 @@ defmodule Muro.Emit.Wgsl do
             {:error, "not a combinator kernel"}
 
           true ->
-            case beta(defs[name].body, args) do
-              {:ok, body2} -> root_form(body2, defs, [name | stack])
+            case beta(defs[name].body, args, beta_env(defs, stack)) do
+              {:ok, body2, _} -> root_form(body2, defs, [name | stack])
+              {:error, reason} -> {:error, reason}
               :error -> {:error, "not a combinator kernel"}
             end
         end
@@ -990,27 +1007,755 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp beta(body, []), do: {:ok, body}
+  # Clone the callee, then substitute. Every binder of this clone gets a
+  # fresh name that is not in the caller env, the arguments, or the
+  # callee. Only uses that binder owns are rewritten. A free name that
+  # is a definition becomes {:open, name} before the arguments are
+  # inserted, so a caller local with the same spelling stays a {:var}.
+  # A free name that is not a definition, and that the caller also uses,
+  # cannot be given a separate identity. That inline is refused.
+  defp beta(body, args, env) when is_list(args) and is_map(env) do
+    {clone, env} = next_clone(env)
+    taken = clone_taken(body, args, env)
 
-  defp beta({:lam, _, _, name, body}, [arg | rest]) do
-    beta(subst(body, name, arg), rest)
+    with {:ok, fresh} <- freshen(body, taken, clone),
+         {:ok, sealed} <- seal_free(fresh, args, env),
+         {:ok, out} <- subst_beta(sealed, args) do
+      {:ok, out, env}
+    end
   end
 
-  defp beta(_, _), do: :error
+  defp subst_beta(body, []), do: {:ok, body}
 
-  defp subst({:var, name}, name, arg), do: arg
-  defp subst({:var, name}, _name, _arg), do: {:var, name}
-  defp subst({:lam, q, ty, name, body}, name, _arg), do: {:lam, q, ty, name, body}
-
-  defp subst({:lam, q, ty, name, body}, bound, arg),
-    do: {:lam, q, ty, name, subst(body, bound, arg)}
-
-  defp subst(t, name, arg) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&subst(&1, name, arg)) |> List.to_tuple()
+  defp subst_beta({:lam, _, _, name, body}, [arg | rest]) do
+    subst_beta(subst(body, name, arg), rest)
   end
 
-  defp subst(t, name, arg) when is_list(t), do: Enum.map(t, &subst(&1, name, arg))
-  defp subst(t, _, _), do: t
+  defp subst_beta(_, _), do: :error
+
+  defp beta_env(defs, seen) do
+    %{defs: defs, stack: seen, clone_counter: :counters.new(1, [:atomics])}
+  end
+
+  defp next_clone(env) do
+    ctr = Map.get(env, :clone_counter) || :counters.new(1, [:atomics])
+    id = :counters.get(ctr, 1)
+    :counters.add(ctr, 1, 1)
+    {id, Map.put(env, :clone_counter, ctr)}
+  end
+
+  defp clone_taken(body, args, env) do
+    taken =
+      Enum.reduce(args, all_names(body), fn arg, acc ->
+        MapSet.union(acc, all_names(arg))
+      end)
+
+    taken =
+      Enum.reduce(env, taken, fn
+        {name, _}, acc when is_binary(name) -> MapSet.put(acc, name)
+        _, acc -> acc
+      end)
+
+    defs = Map.get(env, :defs, %{})
+    Enum.reduce(Map.keys(defs), taken, &MapSet.put(&2, &1))
+  end
+
+  defp freshen(term, taken, clone) do
+    case freshen1(term, taken, %{}, 0, clone) do
+      {:ok, term, _} -> {:ok, term}
+      other -> other
+    end
+  end
+
+  defp freshen1({:var, name}, _taken, scope, n, _clone) do
+    case Map.fetch(scope, name) do
+      {:ok, fresh} -> {:ok, {:var, fresh}, n}
+      :error -> {:ok, {:var, name}, n}
+    end
+  end
+
+  defp freshen1({:def, name}, _taken, _scope, n, _clone), do: {:ok, {:def, name}, n}
+  defp freshen1({:open, name}, _taken, _scope, n, _clone), do: {:ok, {:open, name}, n}
+
+  defp freshen1({:lam, q, ty, name, body}, taken, scope, n, clone) do
+    with {:ok, ty2, n} <- freshen1(ty, taken, scope, n, clone),
+         {:ok, fresh, n} <- alloc_name(taken, n, clone),
+         {:ok, body2, n} <- freshen1(body, taken, Map.put(scope, name, fresh), n, clone) do
+      {:ok, {:lam, q, ty2, fresh, body2}, n}
+    end
+  end
+
+  defp freshen1({:pi, q, ty, name, body}, taken, scope, n, clone) do
+    with {:ok, ty2, n} <- freshen1(ty, taken, scope, n, clone),
+         {:ok, fresh, n} <- alloc_name(taken, n, clone),
+         {:ok, body2, n} <- freshen1(body, taken, Map.put(scope, name, fresh), n, clone) do
+      {:ok, {:pi, q, ty2, fresh, body2}, n}
+    end
+  end
+
+  defp freshen1({:letp, e, a, b, body}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, a2, n} <- alloc_name(taken, n, clone),
+         {:ok, b2, n} <- alloc_name(taken, n, clone),
+         {:ok, body2, n} <-
+           freshen1(body, taken, scope |> Map.put(a, a2) |> Map.put(b, b2), n, clone) do
+      {:ok, {:letp, e2, a2, b2, body2}, n}
+    end
+  end
+
+  defp freshen1({:nu, name, body}, taken, scope, n, clone) do
+    with {:ok, fresh, n} <- alloc_name(taken, n, clone),
+         {:ok, body2, n} <- freshen1(body, taken, Map.put(scope, name, fresh), n, clone) do
+      {:ok, {:nu, fresh, body2}, n}
+    end
+  end
+
+  defp freshen1({:mnat, e, x, p, z, y, s}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, z2, n} <- freshen1(z, taken, scope, n, clone),
+         {:ok, y2, n} <- alloc_name(taken, n, clone),
+         {:ok, s2, n} <- freshen1(s, taken, Map.put(scope, y, y2), n, clone) do
+      {:ok, {:mnat, e2, x2, p2, z2, y2, s2}, n}
+    end
+  end
+
+  defp freshen1({tag, e, x, p, bs}, taken, scope, n, clone)
+       when tag in [:mdata, :mwbool, :mopt] do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, bs2, n} <- freshen_arms(bs, taken, scope, n, clone) do
+      {:ok, {tag, e2, x2, p2, bs2}, n}
+    end
+  end
+
+  defp freshen1({:memp, e, x, p}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone) do
+      {:ok, {:memp, e2, x2, p2}, n}
+    end
+  end
+
+  defp freshen1({:munit, e, x, p, u}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, u2, n} <- freshen1(u, taken, scope, n, clone) do
+      {:ok, {:munit, e2, x2, p2, u2}, n}
+    end
+  end
+
+  defp freshen1({:rwt, e, x, p, t}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, t2, n} <- freshen1(t, taken, scope, n, clone) do
+      {:ok, {:rwt, e2, x2, p2, t2}, n}
+    end
+  end
+
+  defp freshen1({:matom, e, x, p, bs}, taken, scope, n, clone) do
+    with {:ok, e2, n} <- freshen1(e, taken, scope, n, clone),
+         {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, p2, n} <- freshen1(p, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, bs2, n} <- freshen_matom(bs, taken, scope, n, clone) do
+      {:ok, {:matom, e2, x2, p2, bs2}, n}
+    end
+  end
+
+  defp freshen1(t, taken, scope, n, clone) when is_tuple(t) do
+    case freshen_list(Tuple.to_list(t), taken, scope, n, clone, []) do
+      {:ok, elems, n} -> {:ok, List.to_tuple(elems), n}
+      other -> other
+    end
+  end
+
+  defp freshen1(t, taken, scope, n, clone) when is_list(t) do
+    freshen_list(t, taken, scope, n, clone, [])
+  end
+
+  defp freshen1(t, _taken, _scope, n, _clone), do: {:ok, t, n}
+
+  defp freshen_list([], _taken, _scope, n, _clone, acc), do: {:ok, Enum.reverse(acc), n}
+
+  defp freshen_list([head | tail], taken, scope, n, clone, acc) do
+    case freshen1(head, taken, scope, n, clone) do
+      {:ok, head, n} -> freshen_list(tail, taken, scope, n, clone, [head | acc])
+      other -> other
+    end
+  end
+
+  defp freshen_arms([], _taken, _scope, n, _clone), do: {:ok, [], n}
+
+  defp freshen_arms([{ctor, binders, body} | rest], taken, scope, n, clone) do
+    with {:ok, binders2, arm_scope, n} <- bind_fresh(binders, taken, scope, n, clone),
+         {:ok, body2, n} <- freshen1(body, taken, arm_scope, n, clone),
+         {:ok, rest2, n} <- freshen_arms(rest, taken, scope, n, clone) do
+      {:ok, [{ctor, binders2, body2} | rest2], n}
+    end
+  end
+
+  defp freshen_arms(_bs, _taken, _scope, _n, _clone), do: {:error, @capture_reason}
+
+  defp freshen_matom([], _taken, _scope, n, _clone), do: {:ok, [], n}
+
+  defp freshen_matom([{ctor, body} | rest], taken, scope, n, clone) do
+    with {:ok, body, n} <- freshen1(body, taken, scope, n, clone),
+         {:ok, rest, n} <- freshen_matom(rest, taken, scope, n, clone) do
+      {:ok, [{ctor, body} | rest], n}
+    end
+  end
+
+  defp freshen_matom(_bs, _taken, _scope, _n, _clone), do: {:error, @capture_reason}
+
+  defp bind_fresh([], _taken, scope, n, _clone), do: {:ok, [], scope, n}
+
+  defp bind_fresh([name | rest], taken, scope, n, clone) when is_binary(name) do
+    with {:ok, fresh, n} <- alloc_name(taken, n, clone),
+         {:ok, rest, scope, n} <- bind_fresh(rest, taken, Map.put(scope, name, fresh), n, clone) do
+      {:ok, [fresh | rest], scope, n}
+    end
+  end
+
+  defp bind_fresh(_binders, _taken, _scope, _n, _clone), do: {:error, @capture_reason}
+
+  defp alloc_name(taken, n, clone, guard \\ 0)
+
+  defp alloc_name(_taken, _n, _clone, guard) when guard > 10_000, do: {:error, @capture_reason}
+
+  defp alloc_name(taken, n, clone, guard) do
+    cand = "v_#{clone}_#{n}"
+
+    if MapSet.member?(taken, cand) do
+      alloc_name(taken, n + 1, clone, guard + 1)
+    else
+      {:ok, cand, n + 1}
+    end
+  end
+
+  # Value-position free names. A name in function position is a call.
+  # A domain is a type. Neither is an identity the caller can shadow.
+  defp seal_free(term, args, env) do
+    defs = Map.get(env, :defs, %{})
+    locals = env_locals(env)
+
+    arg_free =
+      Enum.reduce(args, MapSet.new(), fn arg, acc ->
+        MapSet.union(acc, value_free(arg))
+      end)
+
+    clash =
+      Enum.find(value_free(term), fn name ->
+        not is_map_key(defs, name) and
+          (MapSet.member?(locals, name) or MapSet.member?(arg_free, name))
+      end)
+
+    if clash == nil do
+      {:ok, seal(term, defs)}
+    else
+      {:error, @capture_reason}
+    end
+  end
+
+  defp env_locals(env) do
+    Enum.reduce(env, MapSet.new(), fn
+      {name, {:word, _, _}}, acc when is_binary(name) -> MapSet.put(acc, name)
+      {name, :index}, acc when is_binary(name) -> MapSet.put(acc, name)
+      _, acc -> acc
+    end)
+  end
+
+  defp value_free(term), do: value_free(term, MapSet.new(), false)
+
+  defp value_free({:var, name}, bound, false) do
+    if MapSet.member?(bound, name), do: MapSet.new(), else: MapSet.new([name])
+  end
+
+  defp value_free({:var, _}, _bound, true), do: MapSet.new()
+  defp value_free({:def, _}, _bound, _head?), do: MapSet.new()
+  defp value_free({:open, _}, _bound, _head?), do: MapSet.new()
+
+  defp value_free({:app, f, a}, bound, _head?) do
+    MapSet.union(value_free(f, bound, true), value_free(a, bound, false))
+  end
+
+  defp value_free({:lam, _, _ty, name, body}, bound, _head?) do
+    value_free(body, MapSet.put(bound, name), false)
+  end
+
+  defp value_free({:pi, _, _, _, _}, _bound, _head?), do: MapSet.new()
+
+  defp value_free({:letp, e, a, b, body}, bound, _head?) do
+    inner = bound |> MapSet.put(a) |> MapSet.put(b)
+
+    MapSet.union(value_free(e, bound, false), value_free(body, inner, false))
+  end
+
+  defp value_free({:nu, name, body}, bound, _head?) do
+    value_free(body, MapSet.put(bound, name), false)
+  end
+
+  defp value_free({:ann, e, _ty}, bound, head?), do: value_free(e, bound, head?)
+
+  defp value_free({:mnat, e, x, p, z, y, s}, bound, _head?) do
+    [
+      value_free(e, bound, false),
+      value_free(p, MapSet.put(bound, x), false),
+      value_free(z, bound, false),
+      value_free(s, MapSet.put(bound, y), false)
+    ]
+    |> union_free()
+  end
+
+  defp value_free({tag, e, x, p, bs}, bound, _head?) when tag in [:mdata, :mwbool, :mopt] do
+    base =
+      MapSet.union(value_free(e, bound, false), value_free(p, MapSet.put(bound, x), false))
+
+    Enum.reduce(bs, base, fn {_ctor, binders, body}, acc ->
+      inner = bind_set(binders, bound)
+      MapSet.union(acc, value_free(body, inner, false))
+    end)
+  end
+
+  defp value_free({:memp, e, x, p}, bound, _head?) do
+    MapSet.union(value_free(e, bound, false), value_free(p, MapSet.put(bound, x), false))
+  end
+
+  defp value_free({:munit, e, x, p, u}, bound, _head?) do
+    [
+      value_free(e, bound, false),
+      value_free(p, MapSet.put(bound, x), false),
+      value_free(u, bound, false)
+    ]
+    |> union_free()
+  end
+
+  defp value_free({:rwt, e, x, p, t}, bound, _head?) do
+    [
+      value_free(e, bound, false),
+      value_free(p, MapSet.put(bound, x), false),
+      value_free(t, bound, false)
+    ]
+    |> union_free()
+  end
+
+  defp value_free({:matom, e, x, p, bs}, bound, _head?) do
+    base =
+      MapSet.union(value_free(e, bound, false), value_free(p, MapSet.put(bound, x), false))
+
+    Enum.reduce(bs, base, fn {_ctor, body}, acc ->
+      MapSet.union(acc, value_free(body, bound, false))
+    end)
+  end
+
+  defp value_free(t, bound, _head?) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce(MapSet.new(), &MapSet.union(value_free(&1, bound, false), &2))
+  end
+
+  defp value_free(t, bound, _head?) when is_list(t) do
+    Enum.reduce(t, MapSet.new(), &MapSet.union(value_free(&1, bound, false), &2))
+  end
+
+  defp value_free(_t, _bound, _head?), do: MapSet.new()
+
+  defp union_free(sets), do: Enum.reduce(sets, MapSet.new(), &MapSet.union/2)
+
+  defp bind_set(binders, bound) when is_list(binders) do
+    Enum.reduce(binders, bound, fn
+      name, acc when is_binary(name) -> MapSet.put(acc, name)
+      _, acc -> acc
+    end)
+  end
+
+  defp bind_set(_binders, bound), do: bound
+
+  defp seal(term, defs), do: seal(term, defs, false)
+
+  defp seal({:var, name}, _defs, true), do: {:var, name}
+
+  defp seal({:var, name}, defs, false) do
+    if is_map_key(defs, name), do: {:open, name}, else: {:var, name}
+  end
+
+  defp seal({:def, name}, _defs, true), do: {:def, name}
+  defp seal({:def, name}, _defs, false), do: {:open, name}
+  defp seal({:open, name}, _defs, _head?), do: {:open, name}
+
+  defp seal({:app, f, a}, defs, _head?) do
+    {:app, seal(f, defs, true), seal(a, defs, false)}
+  end
+
+  defp seal({:lam, q, ty, name, body}, defs, _head?) do
+    {:lam, q, ty, name, seal(body, defs, false)}
+  end
+
+  defp seal({:pi, q, ty, name, body}, _defs, _head?), do: {:pi, q, ty, name, body}
+
+  defp seal({:letp, e, a, b, body}, defs, _head?) do
+    {:letp, seal(e, defs, false), a, b, seal(body, defs, false)}
+  end
+
+  defp seal({:nu, name, body}, defs, _head?), do: {:nu, name, seal(body, defs, false)}
+  defp seal({:ann, e, ty}, defs, head?), do: {:ann, seal(e, defs, head?), ty}
+
+  defp seal({:mnat, e, x, p, z, y, s}, defs, _head?) do
+    {:mnat, seal(e, defs, false), x, seal(p, defs, false), seal(z, defs, false), y,
+     seal(s, defs, false)}
+  end
+
+  defp seal({tag, e, x, p, bs}, defs, _head?) when tag in [:mdata, :mwbool, :mopt] do
+    bs =
+      Enum.map(bs, fn {ctor, binders, body} ->
+        {ctor, binders, seal(body, defs, false)}
+      end)
+
+    {tag, seal(e, defs, false), x, seal(p, defs, false), bs}
+  end
+
+  defp seal({:memp, e, x, p}, defs, _head?) do
+    {:memp, seal(e, defs, false), x, seal(p, defs, false)}
+  end
+
+  defp seal({:munit, e, x, p, u}, defs, _head?) do
+    {:munit, seal(e, defs, false), x, seal(p, defs, false), seal(u, defs, false)}
+  end
+
+  defp seal({:rwt, e, x, p, t}, defs, _head?) do
+    {:rwt, seal(e, defs, false), x, seal(p, defs, false), seal(t, defs, false)}
+  end
+
+  defp seal({:matom, e, x, p, bs}, defs, _head?) do
+    bs = Enum.map(bs, fn {ctor, body} -> {ctor, seal(body, defs, false)} end)
+    {:matom, seal(e, defs, false), x, seal(p, defs, false), bs}
+  end
+
+  defp seal(t, defs, _head?) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&seal(&1, defs, false)) |> List.to_tuple()
+  end
+
+  defp seal(t, defs, _head?) when is_list(t), do: Enum.map(t, &seal(&1, defs, false))
+  defp seal(t, _defs, _head?), do: t
+
+  # Capture-avoiding substitution for every binder of the named FOAS.
+  # Beta freshens the clone first. This walk still renames a binder that
+  # is free in the substitute, and a binder that is the name being
+  # replaced still shadows the body. Domains and scrutinees stay outside
+  # their binders.
+  defp subst(term, name, arg) do
+    subst1(term, name, arg, free_names(arg))
+  end
+
+  defp subst1({:var, name}, name, arg, _free), do: arg
+  defp subst1({:var, other}, _name, _arg, _free), do: {:var, other}
+
+  defp subst1({:lam, q, ty, bname, body}, name, arg, free) do
+    ty2 = subst1(ty, name, arg, free)
+    {bname2, body2} = under([bname], body, name, arg, free)
+    {:lam, q, ty2, bname2, body2}
+  end
+
+  defp subst1({:pi, q, ty, bname, body}, name, arg, free) do
+    ty2 = subst1(ty, name, arg, free)
+    {bname2, body2} = under([bname], body, name, arg, free)
+    {:pi, q, ty2, bname2, body2}
+  end
+
+  defp subst1({:letp, e, a, b, body}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {[a2, b2], body2} = under_many([a, b], body, name, arg, free)
+    {:letp, e2, a2, b2, body2}
+  end
+
+  defp subst1({:nu, bname, body}, name, arg, free) do
+    {bname2, body2} = under([bname], body, name, arg, free)
+    {:nu, bname2, body2}
+  end
+
+  defp subst1({:mnat, e, x, p, z, y, s}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+    z2 = subst1(z, name, arg, free)
+    {y2, s2} = under([y], s, name, arg, free)
+    {:mnat, e2, x2, p2, z2, y2, s2}
+  end
+
+  defp subst1({:mdata, e, x, p, bs}, name, arg, free) do
+    bind_data(:mdata, e, x, p, bs, name, arg, free)
+  end
+
+  defp subst1({:mwbool, e, x, p, bs}, name, arg, free) do
+    bind_data(:mwbool, e, x, p, bs, name, arg, free)
+  end
+
+  defp subst1({:mopt, e, x, p, bs}, name, arg, free) do
+    bind_data(:mopt, e, x, p, bs, name, arg, free)
+  end
+
+  defp subst1({:memp, e, x, p}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+    {:memp, e2, x2, p2}
+  end
+
+  defp subst1({:munit, e, x, p, u}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+    {:munit, e2, x2, p2, subst1(u, name, arg, free)}
+  end
+
+  defp subst1({:rwt, e, x, p, t}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+    {:rwt, e2, x2, p2, subst1(t, name, arg, free)}
+  end
+
+  defp subst1({:matom, e, x, p, bs}, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+
+    bs2 =
+      Enum.map(bs, fn {ctor, body} ->
+        {ctor, subst1(body, name, arg, free)}
+      end)
+
+    {:matom, e2, x2, p2, bs2}
+  end
+
+  defp subst1(t, name, arg, free) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst1(&1, name, arg, free)) |> List.to_tuple()
+  end
+
+  defp subst1(t, name, arg, free) when is_list(t), do: Enum.map(t, &subst1(&1, name, arg, free))
+  defp subst1(t, _name, _arg, _free), do: t
+
+  defp bind_data(tag, e, x, p, bs, name, arg, free) do
+    e2 = subst1(e, name, arg, free)
+    {x2, p2} = under([x], p, name, arg, free)
+
+    bs2 =
+      Enum.map(bs, fn {ctor, binders, body} ->
+        {binders2, body2} = under_many(binders, body, name, arg, free)
+        {ctor, binders2, body2}
+      end)
+
+    {tag, e2, x2, p2, bs2}
+  end
+
+  defp under([bname], body, name, arg, free) do
+    {[bname2], body2} = under_many([bname], body, name, arg, free)
+    {bname2, body2}
+  end
+
+  defp under_many(binders, body, name, arg, free) do
+    if is_list(binders) and name in binders do
+      {binders, body}
+    else
+      {binders2, body2} = rename_clashing(binders, body, free, name, arg)
+      {binders2, subst1(body2, name, arg, free)}
+    end
+  end
+
+  defp rename_clashing(binders, body, free, name, arg) do
+    Enum.reduce(Enum.with_index(binders), {[], body}, fn {bname, i}, {acc, body} ->
+      if MapSet.member?(free, bname) do
+        fresh = fresh_name(bname, i, body, arg, name, free, acc)
+        {acc ++ [fresh], rename(body, bname, fresh)}
+      else
+        {acc ++ [bname], body}
+      end
+    end)
+  end
+
+  defp fresh_name(base, i, body, arg, name, free, taken) do
+    used =
+      free
+      |> MapSet.union(all_names(body))
+      |> MapSet.union(all_names(arg))
+      |> MapSet.put(name)
+      |> MapSet.union(MapSet.new(taken))
+
+    Stream.iterate(0, &(&1 + 1))
+    |> Enum.find_value(fn n ->
+      cand = base <> "__" <> Integer.to_string(i) <> "_" <> Integer.to_string(n)
+      if MapSet.member?(used, cand), do: nil, else: cand
+    end)
+  end
+
+  defp rename({:var, name}, name, fresh), do: {:var, fresh}
+  defp rename({:var, other}, _name, _fresh), do: {:var, other}
+
+  defp rename({:lam, q, ty, name, body}, name, fresh) do
+    {:lam, q, rename(ty, name, fresh), name, body}
+  end
+
+  defp rename({:lam, q, ty, bname, body}, name, fresh) do
+    {:lam, q, rename(ty, name, fresh), bname, rename(body, name, fresh)}
+  end
+
+  defp rename({:pi, q, ty, name, body}, name, fresh) do
+    {:pi, q, rename(ty, name, fresh), name, body}
+  end
+
+  defp rename({:pi, q, ty, bname, body}, name, fresh) do
+    {:pi, q, rename(ty, name, fresh), bname, rename(body, name, fresh)}
+  end
+
+  defp rename({:letp, e, a, b, body}, name, fresh) do
+    e2 = rename(e, name, fresh)
+
+    cond do
+      a == name or b == name -> {:letp, e2, a, b, body}
+      true -> {:letp, e2, a, b, rename(body, name, fresh)}
+    end
+  end
+
+  defp rename({:nu, name, body}, name, _fresh), do: {:nu, name, body}
+  defp rename({:nu, bname, body}, name, fresh), do: {:nu, bname, rename(body, name, fresh)}
+
+  defp rename({:mnat, e, x, p, z, y, s}, name, fresh) do
+    e2 = rename(e, name, fresh)
+    p2 = if(x == name, do: p, else: rename(p, name, fresh))
+    z2 = rename(z, name, fresh)
+    s2 = if(y == name, do: s, else: rename(s, name, fresh))
+    {:mnat, e2, x, p2, z2, y, s2}
+  end
+
+  defp rename({tag, e, x, p, bs}, name, fresh) when tag in [:mdata, :mwbool, :mopt] do
+    e2 = rename(e, name, fresh)
+    p2 = if(x == name, do: p, else: rename(p, name, fresh))
+
+    bs2 =
+      Enum.map(bs, fn {ctor, binders, body} ->
+        body2 =
+          if(is_list(binders) and name in binders, do: body, else: rename(body, name, fresh))
+
+        {ctor, binders, body2}
+      end)
+
+    {tag, e2, x, p2, bs2}
+  end
+
+  defp rename({:memp, e, x, p}, name, fresh) do
+    {:memp, rename(e, name, fresh), x, if(x == name, do: p, else: rename(p, name, fresh))}
+  end
+
+  defp rename({:munit, e, x, p, u}, name, fresh) do
+    {:munit, rename(e, name, fresh), x, if(x == name, do: p, else: rename(p, name, fresh)),
+     rename(u, name, fresh)}
+  end
+
+  defp rename({:rwt, e, x, p, t}, name, fresh) do
+    {:rwt, rename(e, name, fresh), x, if(x == name, do: p, else: rename(p, name, fresh)),
+     rename(t, name, fresh)}
+  end
+
+  defp rename({:matom, e, x, p, bs}, name, fresh) do
+    e2 = rename(e, name, fresh)
+    p2 = if(x == name, do: p, else: rename(p, name, fresh))
+    bs2 = Enum.map(bs, fn {ctor, body} -> {ctor, rename(body, name, fresh)} end)
+    {:matom, e2, x, p2, bs2}
+  end
+
+  defp rename(t, name, fresh) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&rename(&1, name, fresh)) |> List.to_tuple()
+  end
+
+  defp rename(t, name, fresh) when is_list(t), do: Enum.map(t, &rename(&1, name, fresh))
+  defp rename(t, _name, _fresh), do: t
+
+  defp free_names(term), do: free_names(term, MapSet.new())
+
+  defp free_names({:var, name}, bound) do
+    if MapSet.member?(bound, name), do: MapSet.new(), else: MapSet.new([name])
+  end
+
+  defp free_names({:lam, _, a, x, t}, bound) do
+    MapSet.union(free_names(a, bound), free_names(t, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:pi, _, a, x, b}, bound) do
+    MapSet.union(free_names(a, bound), free_names(b, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:letp, e, a, b, t}, bound) do
+    MapSet.union(
+      free_names(e, bound),
+      free_names(t, bound |> MapSet.put(a) |> MapSet.put(b))
+    )
+  end
+
+  defp free_names({:nu, x, t}, bound), do: free_names(t, MapSet.put(bound, x))
+
+  defp free_names({:mnat, e, x, p, z, y, s}, bound) do
+    [
+      free_names(e, bound),
+      free_names(p, MapSet.put(bound, x)),
+      free_names(z, bound),
+      free_names(s, MapSet.put(bound, y))
+    ]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names({:matom, e, x, p, bs}, bound) do
+    Enum.reduce(
+      bs,
+      MapSet.union(free_names(e, bound), free_names(p, MapSet.put(bound, x))),
+      fn {_c, body}, acc ->
+        MapSet.union(acc, free_names(body, bound))
+      end
+    )
+  end
+
+  defp free_names({tag, e, x, p, bs}, bound) when tag in [:mdata, :mwbool, :mopt] do
+    base = MapSet.union(free_names(e, bound), free_names(p, MapSet.put(bound, x)))
+
+    Enum.reduce(bs, base, fn {_c, binders, body}, acc ->
+      inner = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
+      MapSet.union(acc, free_names(body, inner))
+    end)
+  end
+
+  defp free_names({:memp, e, x, p}, bound) do
+    MapSet.union(free_names(e, bound), free_names(p, MapSet.put(bound, x)))
+  end
+
+  defp free_names({:munit, e, x, p, u}, bound) do
+    [free_names(e, bound), free_names(p, MapSet.put(bound, x)), free_names(u, bound)]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names({:rwt, e, x, p, t}, bound) do
+    [free_names(e, bound), free_names(p, MapSet.put(bound, x)), free_names(t, bound)]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names(t, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(MapSet.new(), &MapSet.union(free_names(&1, bound), &2))
+  end
+
+  defp free_names(t, bound) when is_list(t) do
+    Enum.reduce(t, MapSet.new(), &MapSet.union(free_names(&1, bound), &2))
+  end
+
+  defp free_names(_t, _bound), do: MapSet.new()
+
+  defp all_names(term) do
+    all_names(term, MapSet.new())
+  end
+
+  defp all_names(s, acc) when is_binary(s), do: MapSet.put(acc, s)
+
+  defp all_names(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &all_names/2)
+  end
+
+  defp all_names(t, acc) when is_list(t), do: Enum.reduce(t, acc, &all_names/2)
+  defp all_names(_t, acc), do: acc
 
   defp lams(term, acc \\ [])
   defp lams({:lam, q, ty, name, body}, acc), do: lams(body, [{q, ty, name} | acc])
@@ -1025,6 +1770,8 @@ defmodule Muro.Emit.Wgsl do
   defp spine(term, acc \\ [])
   defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
   defp spine({:var, name}, acc), do: {name, acc}
+  defp spine({:def, name}, acc), do: {name, acc}
+  defp spine({:open, name}, acc), do: {name, acc}
   defp spine(_, _), do: nil
 
   defp var_name({:var, name}), do: {:ok, name}

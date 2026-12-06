@@ -1,5 +1,6 @@
 -- gpu_kernels.muro: U32 and U8 kernels the WGSL backend emits.
--- sum8 and prefixes8 are the U8 tree. inc8 is a U8 map.
+-- capFree inlines a helper whose body names seven, while the caller
+-- scalar is also named seven. sum8 and prefixes8 are the U8 tree.
 -- saxpy is a zip, shift1 is a map, ident is a gather, sum32 is a
 -- reduce, and prefixes is a scan. iota is a generate. The monoid is add32.
 
@@ -27,6 +28,28 @@ def prefixes : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
 
 def iota : run Π (n : Nat) → Vec U32 n :=
   λ (n : Nat) → ggen U32 n (λ (i : Fin n) → fin32 n i)
+
+
+-- seven is the constant 7. look's body names that definition. The
+-- caller binds a different seven. The lane is 7, not the scalar and
+-- not the element.
+def seven : run U32 := toU32 7
+
+def look : run Π (a : U32) → U32 :=
+  λ (a : U32) → seven
+
+def capFree : run Π (+seven : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+seven : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → look x) xs
+
+-- lookAt names the definition. The argument names the caller scalar.
+-- A lane of the vector is that element, plus 9, plus 7.
+def lookAt : run Π (a : U32) → U32 :=
+  λ (a : U32) → addi a seven
+
+def capFreeAdd : run Π (+seven : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+seven : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    gmap U32 U32 n (λ (x : U32) → lookAt (addi x seven)) xs
 
 def inc8 : run Π (-n : Nat) → Π (xs : Vec U8 n) → Vec U8 n :=
   λ (-n : Nat) → λ (xs : Vec U8 n) →
