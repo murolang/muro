@@ -92,10 +92,10 @@ defmodule Muro.EmitHaskellTest do
 
   test "sessions, choreographies, and may-fail are refused" do
     assert {:error, ping} = render("examples/ping.muro")
-    assert ping =~ "examples/ping.muro:5:1: haskell: session ping is not emitted"
+    assert ping =~ "examples/ping.muro:7:1: haskell: conform pong is not emitted"
 
     assert {:error, indexed} = render("examples/indexed.muro")
-    assert indexed =~ "haskell: session route is not emitted"
+    assert indexed =~ "indexed.muro:8:1: haskell: conform server is not emitted"
 
     assert {:error, plan} = render("examples/two-phase-commit.muro")
     assert plan =~ "haskell: choreography two-phase-commit is not emitted"
@@ -122,6 +122,122 @@ defmodule Muro.EmitHaskellTest do
 
     assert {:error, machine} = render("examples/nx_add.muro")
     assert machine =~ "haskell: machine in "
+  end
+
+  test "a supported session is a phantom channel, and a dual is the dual index" do
+    src =
+      render_text!("ping.muro", """
+      session ping := recv Nat (send Nat end)
+      session back := dual ping
+      """)
+
+    assert src =~ "{-# LANGUAGE Safe,"
+    assert src =~ "DataKinds, TypeFamilies"
+    refute src =~ "UndecidableInstances"
+    refute src =~ "GADT"
+    refute src =~ "Muro__DualStep"
+    assert src =~ "data Muro__Chan (s :: Muro__S) = Muro__Chan"
+
+    assert src =~
+             "muro__send :: Muro__Pay a => Muro__Chan ('Muro__Send a k) -> a -> MuroP.IO (Muro__Chan k)"
+
+    assert src =~
+             "muro__recv :: Muro__Pay a => Muro__Chan ('Muro__Recv a k) -> MuroP.IO (a, Muro__Chan k)"
+
+    assert src =~
+             "type Muro__P_Ping' = 'Muro__Recv MuroNat.Natural ('Muro__Send MuroNat.Natural 'Muro__End)"
+
+    assert src =~ "type Muro__P_Back' = Muro__Dual Muro__P_Ping'"
+
+    assert src =~
+             "muro__open_ping :: MuroP.IO (Muro__Chan Muro__P_Ping', Muro__Chan (Muro__Dual Muro__P_Ping'))"
+
+    assert src =~ "muro__ends :: MuroP.IO (Muro__Chan s, Muro__Chan (Muro__Dual s))"
+  end
+
+  test "choice and offer are labelled branches, and recursion unfolds one step" do
+    pick =
+      render_text!("pick.muro", """
+      session pick := choose end (send Nat end)
+      session back := dual pick
+      """)
+
+    assert pick =~
+             "type Muro__P_Pick' = 'Muro__Choose \"pick0\" 'Muro__End \"pick1\" ('Muro__Send MuroNat.Natural 'Muro__End)"
+
+    assert pick =~ "type Muro__P_Back' = Muro__Dual Muro__P_Pick'"
+    assert pick =~ "muro__lab0 :: MuroPx.Proxy \"pick0\""
+    assert pick =~ "muro__lab1 :: MuroPx.Proxy \"pick1\""
+    assert pick =~ "muro__offer :: Muro__Chan ('Muro__Offer l a r b)"
+    refute pick =~ "UndecidableInstances"
+
+    echo =
+      render_text!("echo.muro", """
+      session echo := rec X. recv Nat (send Nat X)
+      session back := dual echo
+      """)
+
+    assert echo =~ "UndecidableInstances"
+    assert echo =~ "type Muro__P_Echo' = 'Muro__Fix \"muro__r0\""
+    assert echo =~ "type Muro__P_Back' = Muro__Dual Muro__P_Echo'"
+
+    assert echo =~
+             "Muro__Unfold \"muro__r0\" = 'Muro__Recv MuroNat.Natural ('Muro__Send MuroNat.Natural ('Muro__Fix \"muro__r0\"))"
+
+    assert echo =~ "Muro__DualStep (Muro__Unfold \"muro__r0\")"
+    assert echo =~ "muro__unfold :: Muro__Chan ('Muro__Fix n) -> Muro__Chan (Muro__Unfold n)"
+    refute echo =~ "Muro__Fix Muro__Fix"
+  end
+
+  test "a session outside the fragment is refused with a reason" do
+    assert {:error, param} =
+             render_text("nums.muro", "session nums (k : Nat) := send Nat end\n")
+
+    assert param =~ "haskell: session nums is not emitted: parameter"
+
+    assert {:error, dep} =
+             render_text("sized.muro", "session sized := recv (n : Nat) (send Nat end)\n")
+
+    assert dep =~ "haskell: session sized is not emitted: dependent"
+
+    assert {:error, bare} =
+             render_text(
+               "ghost.muro",
+               "def ghost : spec Π (n : Nat) → Type :=\n  λ (n : Nat) → Nat\n"
+             )
+
+    assert bare =~ "ghost.muro has no run to emit"
+  end
+
+  test "linear mode uses %1 only for an exact linear binder" do
+    grades = render_linear!("examples/grades.muro")
+    assert grades =~ ", LinearTypes #-}"
+    assert grades =~ "once :: MuroNat.Natural %1 -> MuroNat.Natural"
+    assert grades =~ "once muro__g0 = (case muro__deepL muro__g0 of n -> n)"
+    assert grades =~ "many :: MuroNat.Natural -> MuroNat.Natural"
+    refute grades =~ "many :: MuroNat.Natural %1 ->"
+
+    arrow = render_linear!("examples/arrow.muro")
+    assert arrow =~ "keep :: MuroNat.Natural %1 -> MuroNat.Natural"
+    assert arrow =~ "loose :: MuroNat.Natural -> MuroNat.Natural"
+    assert arrow =~ "plain :: MuroNat.Natural -> MuroNat.Natural"
+    refute arrow =~ "muro__linear_fallback"
+
+    plain = render!("examples/grades.muro")
+    refute plain =~ "%1 ->"
+    refute plain =~ ", LinearTypes"
+
+    dropped =
+      render_raw_linear!("drop.muro", """
+      def drop : run Π (n : (1, 0) Nat) → Nat :=
+        λ (n : (1, 0) Nat) → 0
+      """)
+
+    assert dropped =~
+             "-- muro__linear_fallback: n is Many because an unused linear binder is not a GHC use"
+
+    assert dropped =~ "drop :: MuroNat.Natural -> MuroNat.Natural"
+    refute dropped =~ "drop :: MuroNat.Natural %1 ->"
   end
 
   test "a type parameter after a value parameter stays in the Haskell type" do
@@ -277,9 +393,26 @@ defmodule Muro.EmitHaskellTest do
 
     help = Muro.CLI.Emit.help()
     assert help =~ "muro emit book.muro --backend haskell"
+    assert help =~ "--haskell-linear"
     assert help =~ "https://muro-lang.dev/docs/emit"
     assert help =~ "https://muro-lang.dev/docs/haskell"
+    assert Muro.CLI.usage_text() =~ "--haskell-linear"
     assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--backend haskell"
+    assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--haskell-linear"
+
+    assert {:raise, _, refused} =
+             Muro.CLI.Emit.run([path, "--backend", "rust", "--haskell-linear"])
+
+    assert refused =~ "--haskell-linear is only valid with --backend haskell"
+
+    graded = Path.join(dir, "grades.muro")
+    File.cp!("examples/grades.muro", graded)
+
+    assert {:ok, out, ""} =
+             Muro.CLI.Emit.run([graded, "--backend", "haskell", "--haskell-linear"])
+
+    assert String.trim(out) == Path.join(dir, "grades.hs")
+    assert File.read!(Path.join(dir, "grades.hs")) =~ "%1 ->"
 
     for {flag, needle} <- [
           {"--node", "a"},
@@ -431,6 +564,28 @@ defmodule Muro.EmitHaskellTest do
   defp render!(path) do
     {:ok, src} = render(path)
     src
+  end
+
+  defp render_linear!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+
+    case Muro.Emit.Haskell.render(book, path, linear: true) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk(msg)
+    end
+  end
+
+  defp render_raw_linear!(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    assert {:ok, book} = Muro.Parser.parse(text)
+
+    case Muro.Emit.Haskell.render(book, path, linear: true) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk(msg)
+    end
   end
 
   defp render_parsed!(name, text) do

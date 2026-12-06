@@ -13,6 +13,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend zig
       mix muro.emit path.muro --backend lean
       mix muro.emit path.muro --backend haskell
+      mix muro.emit path.muro --backend haskell --haskell-linear
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
@@ -116,10 +117,16 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend haskell` writes `<name>.hs` next to the file and prints that
   path: one `Safe` module, `data` as strict algebraic types, runs as
   strict functions, `Nat` as `Numeric.Natural.Natural`, and a guarded
-  stream as a lazy tail. A session, a choreography, a keyed family, a
-  temporal formula, a conformance, a meeting, and an F32 or machine run
-  are refused. Affinity
-  stays with the muro checker. The proof stops at the image.
+  stream as a lazy tail. A session in the supported fragment is a
+  phantom channel indexed by a promoted protocol. The host drives an
+  in-memory pair of endpoints. A recursive session unfolds one step.
+  `--haskell-linear` emits a `%1` arrow for a binder muro grades as
+  linear. An affine or graded binder stays an ordinary arrow. GHC
+  linear means exactly once. Muro affine means at most once. The muro
+  checker remains the enforcement. A choreography, a keyed family, a
+  temporal formula, a conformance, a meeting, an F32 or machine run,
+  and a session outside that fragment are refused. The proof stops at
+  the image.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
   path. `zig` translates it. The proof stops at the run image.

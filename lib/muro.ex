@@ -326,16 +326,26 @@ defmodule Muro do
   Write `<name>.hs` next to `path`: one Haskell module that needs only
   `base`. `data` types are strict algebraic types, runs are strict
   functions, `Nat` is `Numeric.Natural.Natural`, and a guarded stream
-  is a lazy tail. A session, a choreography, a keyed family, a temporal
-  formula, a conformance, a meeting, and an F32 or machine run are
-  refused. Affinity stays with the muro checker.
+  is a lazy tail. A session in the supported fragment is a phantom
+  channel indexed by a promoted protocol. The host drives two `IORef`
+  queues. A choreography, a keyed family, a temporal formula, a
+  conformance, a meeting, an F32 or machine run, and a session outside
+  that fragment are refused.
+
+  `linear: true` (`--haskell-linear`) emits a `%1` arrow for a binder
+  this checker grades as linear. An affine binder and a graded binder
+  stay ordinary arrows. The default does not enable `LinearTypes`.
+  The muro checker remains the enforcement. This mode is an independent
+  cross-check.
   """
   def emit_haskell(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
+    linear = Keyword.get(opts, :linear, false) == true
+    render_opts = if linear, do: [linear: true], else: []
 
-    with {:ok, book} <- checked_book(path, opts),
-         {:ok, source} <- Emit.Haskell.render(book, path, []) do
+    with {:ok, book} <- haskell_book(path, opts, linear),
+         {:ok, source} <- Emit.Haskell.render(book, path, render_opts) do
       file = Path.join(dir, stem <> ".hs")
       File.write!(file, source)
       {:ok, [file]}
@@ -589,4 +599,16 @@ defmodule Muro do
       {:ok, book |> Prelude.for_emit() |> Grade.erase_book()}
     end
   end
+
+  # Default emission erases grades before `render/3`, which erases again.
+  # Linear mode keeps the grades: `render/3` calls `for_emit` a second
+  # time and turns an exact 1 into `:linear`. Affine and graded binders
+  # stay `:affine`.
+  defp haskell_book(path, opts, true) do
+    with {:ok, book} <- Load.file(path, opts) do
+      {:ok, Prelude.for_emit(book)}
+    end
+  end
+
+  defp haskell_book(path, opts, false), do: checked_book(path, opts)
 end

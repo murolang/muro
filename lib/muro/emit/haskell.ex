@@ -8,8 +8,10 @@ defmodule Muro.Emit.Haskell do
   # A stream field is lazy (`~`), and so is a pair or option field, so a
   # guarded stream is an ordinary lazy value. Muro's checker already
   # guarantees affinity. GHC's `LinearTypes` means exactly once, which is
-  # stronger than muro's affine grade (at most once), so this module does
-  # not enable that extension.
+  # stronger than muro's affine grade (at most once). The default module
+  # does not enable that extension. `linear: true` (`--haskell-linear`)
+  # is a separate cross-check: a binder this checker grades as linear is
+  # a `%1` arrow, and every other binder stays an ordinary arrow.
   #
   # Forcing matches `Muro.IR.Eval`. Every non-codata value is evaluated
   # when Eval would evaluate it. A stream stays lazy only when the layout
@@ -39,7 +41,7 @@ defmodule Muro.Emit.Haskell do
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
 
-  @refuse_kinds [:session, :choreography, :family, :temporal, :conform, :meet]
+  @refuse_kinds [:choreography, :family, :temporal, :conform, :meet]
 
   @keywords MapSet.new(~w(
     case class data default deriving do else foreign if import in infix infixl infixr
@@ -70,38 +72,91 @@ defmodule Muro.Emit.Haskell do
   def render(book, path, opts \\ [])
 
   def render(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
-    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    linear = Keyword.get(opts, :linear, false) == true
+    book = Muro.Prelude.for_emit(book)
+    book = if linear, do: keep_linear(book), else: Muro.Grade.erase_book(book)
 
     with :ok <- Muro.Fail.refuse_emit(book),
-         :ok <- refuse_kinds(book),
-         {:ok, image} <- compile(book, path) do
+         {:ok, plan} <- gate(book),
+         {:ok, image} <- compile(book, path, plan, linear) do
       {:ok, source(image, path)}
     end
   end
 
   def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
 
-  defp refuse_kinds(book) do
+  # A supported session is emitted. An unsupported session is refused at
+  # that declaration, including when a conformance comes later. A book
+  # whose sessions are supported is still refused at the first
+  # choreography, family, temporal formula, conformance, or meeting.
+  defp gate(book) do
     case Enum.find(book, &(Map.get(&1, :kind) in @refuse_kinds)) do
-      nil -> :ok
-      decl -> {:error, located(decl, "haskell: #{decl.kind} #{decl.name} is not emitted")}
+      nil ->
+        plan_sessions(Enum.filter(book, &(Map.get(&1, :kind) == :session)))
+
+      decl ->
+        earlier =
+          book
+          |> Enum.take_while(&(Map.get(&1, :kind) not in @refuse_kinds))
+          |> Enum.filter(&(Map.get(&1, :kind) == :session))
+
+        case Muro.Emit.Haskell.Session.plan(earlier) do
+          {:ok, _} ->
+            {:error, located(decl, "haskell: #{decl.kind} #{decl.name} is not emitted")}
+
+          {:error, sdecl, reason} ->
+            {:error, session_error(sdecl, reason)}
+        end
     end
   end
 
-  defp compile(book, path) do
+  defp plan_sessions(decls) do
+    case Muro.Emit.Haskell.Session.plan(decls) do
+      {:ok, plan} -> {:ok, plan}
+      {:error, decl, reason} -> {:error, session_error(decl, reason)}
+    end
+  end
+
+  defp session_error(decl, reason) do
+    located(decl, "haskell: session #{decl.name} is not emitted: #{reason}")
+  end
+
+  # Exact 1 stays `:linear`. Every other grade pair becomes `:affine`,
+  # which is what `Grade.erase/1` does to a pair, including grade 0.
+  # An atom quantity is already a kernel grade and stays.
+  defp keep_linear({:grade, _, _} = q) do
+    if Muro.Grade.kernel_qty(q) == :linear, do: :linear, else: :affine
+  end
+
+  defp keep_linear(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&keep_linear/1) |> List.to_tuple()
+  end
+
+  defp keep_linear(t) when is_list(t), do: Enum.map(t, &keep_linear/1)
+
+  defp keep_linear(t) when is_map(t) do
+    Map.new(t, fn {k, v} -> {k, keep_linear(v)} end)
+  end
+
+  defp keep_linear(t), do: t
+
+  defp compile(book, path, plan, linear) do
     data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
     cond do
-      not has_run and data_defs == [] ->
+      not has_run and data_defs == [] and plan.decls == [] ->
         {:error, "#{path} has no run to emit"}
 
       true ->
         funs = if has_run, do: IR.elaborate(book, closures: true), else: {:ok, []}
 
         case funs do
-          {:ok, funs} -> build(book, data_defs, Enum.map(funs, &IR.normalize_fun/1), path)
-          {:error, reason} -> {:error, elab_error(reason)}
+          {:ok, funs} ->
+            build(book, data_defs, Enum.map(funs, &IR.normalize_fun/1), path, plan, linear)
+
+          {:error, reason} ->
+            {:error, elab_error(reason)}
         end
     end
   end
@@ -115,13 +170,15 @@ defmodule Muro.Emit.Haskell do
   defp label("c:" <> rest), do: rest
   defp label(other), do: other
 
-  defp build(book, data_defs, funs, path) do
+  defp build(book, data_defs, funs, path, plan, linear) do
     init_state()
     data = Map.new(data_defs, &{&1.name, &1})
     atoms = Muro.Ast.atoms(book)
 
     with :ok <- check_atoms(atoms, data) do
-      used = reserved()
+      used =
+        if(plan.decls == [], do: reserved(), else: MapSet.union(reserved(), session_reserved()))
+
       {type_hs, used} = claim_types(data_defs, atoms, used)
       {ctors, used} = claim_ctors(data_defs, atoms, type_hs, used)
       {fun_hs, used} = claim_funs(funs, used)
@@ -145,17 +202,30 @@ defmodule Muro.Emit.Haskell do
         erased: MapSet.new(),
         fun: nil,
         tmp: 0,
-        cur_tparams: %{}
+        cur_tparams: %{},
+        linear: linear
       }
 
       with {:ok, fields} <- data_fields(env),
            env = Map.put(env, :fields, fields),
            env = Map.put(env, :no_derive, no_derive(env)),
-           env = Map.put(env, :spine, spine_graph(env)) do
+           env = Map.put(env, :spine, spine_graph(env)),
+           {:ok, session, session_needs, pay, pay_needs} <- session_image(env, plan) do
         {data_src, data_needs, inst_src, inst_needs} = data_source(env)
 
         case runs_source(env) do
           {:ok, fun_src, exported, funs_needs} ->
+            {deep_ground, deep_user, deep_needs} =
+              deep_parts(
+                env,
+                linear,
+                funs_needs,
+                data_needs,
+                session_needs,
+                pay_needs,
+                inst_needs
+              )
+
             {:ok,
              %{
                data: data_src,
@@ -165,7 +235,15 @@ defmodule Muro.Emit.Haskell do
                funs: fun_src,
                funs_needs: funs_needs,
                exported: exported,
-               env: env
+               env: env,
+               linear: linear,
+               session: session,
+               session_needs: session_needs,
+               pay: pay,
+               pay_needs: pay_needs,
+               deep_ground: deep_ground,
+               deep_user: deep_user,
+               deep_needs: deep_needs
              }}
 
           {:error, _} = err ->
@@ -205,6 +283,452 @@ defmodule Muro.Emit.Haskell do
         ] ++
         helper_names() ++ MapSet.to_list(@keywords)
     )
+  end
+
+  # Claimed only when the module emits a session, so a book with no
+  # session keeps today's name supply.
+  defp session_reserved do
+    MapSet.new(~w(
+      MuroKind MuroSym MuroRef MuroPx
+      Muro__S Muro__End Muro__Send Muro__Recv Muro__Choose Muro__Offer Muro__Fix
+      Muro__Chan Muro__Msg Muro__MNat Muro__MBit Muro__MUnit Muro__MPair Muro__MCon
+      Muro__MLab Muro__MOpt Muro__MU8 Muro__MU32 Muro__MU64 Muro__MI64 Muro__MBool
+      Muro__MStr Muro__MBytes Muro__Bit Muro__B0 Muro__B1 Muro__Br Muro__Br0 Muro__Br1
+      Muro__Pay muro__box muro__unbox Muro__Dual Muro__DualSym Muro__Swap Muro__DualStep
+      Muro__Unfold muro__send muro__recv muro__pick0 muro__pick1 muro__offer muro__unfold
+      muro__end muro__ends muro__lab0 muro__lab1 muro__bit0 muro__bit1
+      Muro__Deep muro__deepL
+    ))
+  end
+
+  defp session_image(_env, %{decls: []}), do: {:ok, nil, MapSet.new(), "", MapSet.new()}
+
+  defp session_image(env, plan) do
+    try do
+      {sess, session_needs} =
+        collect_needs(fn ->
+          anchor_session()
+
+          case Muro.Emit.Haskell.Session.render(plan, &payload_hs(env, &1)) do
+            {:ok, src} -> src
+            {:error, decl, reason} -> throw({:session_refuse, decl, reason})
+          end
+        end)
+
+      {pay, pay_needs} = collect_needs(fn -> data_pay(env) end)
+      {:ok, sess, session_needs, pay, pay_needs}
+    catch
+      {:session_refuse, decl, reason} -> {:error, session_error(decl, reason)}
+    end
+  end
+
+  defp anchor_session do
+    q(:nat, "Natural")
+    q(:p, "IO")
+    q(:word, "Word8")
+    q(:int, "Int64")
+    need(:pair)
+    need(:opt)
+    need(:bytes)
+    need(:muro__abort)
+  end
+
+  # Session payloads are the protocol's types, not IR layouts.
+  # A user data type is payable when every field is, so the box
+  # instance can rebuild it. A stream, a function, a record, or a
+  # vector is not a payload.
+  defp payload_hs(_env, :nat), do: {:ok, q(:nat, "Natural")}
+  defp payload_hs(_env, :bit), do: {:ok, "Muro__Bit"}
+  defp payload_hs(_env, :unit), do: {:ok, "()"}
+
+  defp payload_hs(env, {:pair, a, b}) do
+    with {:ok, ta} <- payload_hs(env, a),
+         {:ok, tb} <- payload_hs(env, b) do
+      need(:pair)
+      {:ok, "Muro__Pair " <> pay_paren(ta) <> " " <> pay_paren(tb)}
+    end
+  end
+
+  defp payload_hs(env, {:dat, "Atom", args}) do
+    cond do
+      env.atoms == [] -> {:error, "unknown"}
+      args != [] -> {:error, "payload"}
+      true -> {:ok, Map.fetch!(env.type_hs, "Atom")}
+    end
+  end
+
+  defp payload_hs(env, {:dat, name, args}) do
+    cond do
+      not Map.has_key?(env.data, name) ->
+        {:error, "unknown"}
+
+      not payable_data?(env, name, MapSet.new()) ->
+        {:error, "payload"}
+
+      true ->
+        payload_dat(env, name, args)
+    end
+  end
+
+  defp payload_hs(_env, _), do: {:error, "payload"}
+
+  defp payload_dat(env, name, args) do
+    d = Map.fetch!(env.data, name)
+    params = Map.get(d, :params, [])
+
+    if length(args) != length(params) do
+      {:error, "payload"}
+    else
+      keep = MapSet.new(type_positions(d))
+
+      rendered =
+        args
+        |> Enum.with_index()
+        |> Enum.reduce_while({:ok, []}, fn {ty, i}, {:ok, acc} ->
+          case payload_hs(env, ty) do
+            {:ok, text} ->
+              acc = if MapSet.member?(keep, i), do: acc ++ [pay_paren(text)], else: acc
+              {:cont, {:ok, acc}}
+
+            {:error, _} = err ->
+              {:halt, err}
+          end
+        end)
+
+      case rendered do
+        {:ok, texts} ->
+          {:ok, Enum.join([Map.fetch!(env.type_hs, name) | texts], " ")}
+
+        err ->
+          err
+      end
+    end
+  end
+
+  defp pay_paren(s) do
+    if String.contains?(s, " ") or String.contains?(s, "->"), do: "(" <> s <> ")", else: s
+  end
+
+  defp payable_data?(env, name, seen) do
+    cond do
+      MapSet.member?(seen, name) ->
+        true
+
+      not Map.has_key?(env.data, name) ->
+        false
+
+      true ->
+        d = Map.fetch!(env.data, name)
+        seen = MapSet.put(seen, name)
+
+        Enum.all?(d.ctors, fn c ->
+          lays = Map.get(env.fields, {name, c.name}, [])
+          Enum.all?(lays, &payable_lay?(env, &1, seen))
+        end)
+    end
+  end
+
+  defp payable_lay?(_env, lay, _seen)
+       when lay in [:nat, :unit, :u8, :u32, :u64, :i64, :wbool, :string, :slice, :empty],
+       do: true
+
+  defp payable_lay?(env, {:pair, a, b}, seen),
+    do: payable_lay?(env, a, seen) and payable_lay?(env, b, seen)
+
+  defp payable_lay?(env, {:opt, a}, seen), do: payable_lay?(env, a, seen)
+  defp payable_lay?(_env, {:tparam, _}, _seen), do: true
+  defp payable_lay?(env, {:data, n}, seen) when is_binary(n), do: payable_data?(env, n, seen)
+
+  defp payable_lay?(env, {:data, n, args}, seen) when is_binary(n) and is_list(args) do
+    payable_data?(env, n, seen) and
+      Enum.all?(args, fn
+        :opaque -> true
+        a -> payable_lay?(env, a, seen)
+      end)
+  end
+
+  defp payable_lay?(_, _, _), do: false
+
+  defp data_pay(env) do
+    names =
+      if(env.atoms == [], do: [], else: ["Atom"]) ++
+        Enum.filter(env.order, &payable_data?(env, &1, MapSet.new()))
+
+    Enum.map_join(names, "", &pay_instance(env, &1))
+  end
+
+  defp pay_instance(env, name) do
+    tname = Map.fetch!(env.type_hs, name)
+    pmap = Map.get(env.tparams, name, %{})
+    d = Map.get(env.data, name) || %{params: [], ctors: []}
+    ordered = if name == "Atom", do: [], else: type_params(d)
+    ctor_names = if name == "Atom", do: env.atoms, else: Enum.map(d.ctors, & &1.name)
+    ptxt = param_text(pmap, ordered)
+    env = %{env | cur_tparams: pmap}
+    lays = Enum.flat_map(ctor_names, fn c -> Map.get(env.fields, {name, c}, []) end)
+
+    needed =
+      lays
+      |> Enum.reduce(MapSet.new(), &pay_vars/2)
+      |> Enum.filter(&Map.has_key?(pmap, &1))
+      |> Enum.map(&Map.fetch!(pmap, &1))
+
+    ctx = class_constraint("Muro__Pay", needed)
+    head_ty = if ptxt == "", do: tname, else: "(" <> tname <> ptxt <> ")"
+    need(:muro__abort)
+
+    body =
+      if ctor_names == [] do
+        """
+          muro__box muro__g0 = case muro__g0 of {}
+          muro__unbox _ = muro__abort
+        """
+      else
+        boxes = Enum.map_join(ctor_names, "\n", &pay_box(env, name, &1))
+        unboxes = Enum.map_join(ctor_names, "\n", &pay_unbox(env, name, &1))
+
+        """
+        #{boxes}
+        #{unboxes}
+          muro__unbox _ = muro__abort
+        """
+      end
+
+    "instance #{ctx}Muro__Pay #{head_ty} where\n" <> body
+  end
+
+  defp pay_box(env, name, cname) do
+    c = Map.fetch!(env.ctors, {name, cname})
+    lays = Map.get(env.fields, {name, cname}, [])
+
+    if lays == [] do
+      "  muro__box #{c} = Muro__MCon #{string_lit(c)} []"
+    else
+      pats = field_pats(lays)
+      boxed = Enum.map_join(0..(length(lays) - 1), ", ", &"muro__box muro__g#{&1}")
+      "  muro__box (#{c} #{pats}) = Muro__MCon #{string_lit(c)} [#{boxed}]"
+    end
+  end
+
+  defp pay_unbox(env, name, cname) do
+    c = Map.fetch!(env.ctors, {name, cname})
+    lays = Map.get(env.fields, {name, cname}, [])
+    lit = string_lit(c)
+
+    if lays == [] do
+      "  muro__unbox (Muro__MCon #{lit} []) = #{c}"
+    else
+      pats = Enum.map_join(0..(length(lays) - 1), ", ", &"muro__g#{&1}")
+      args = Enum.map_join(0..(length(lays) - 1), " ", &"(muro__unbox muro__g#{&1})")
+      "  muro__unbox (Muro__MCon #{lit} [#{pats}]) = #{c} #{args}"
+    end
+  end
+
+  defp pay_vars({:tparam, x}, acc), do: MapSet.put(acc, x)
+  defp pay_vars({:stream, _}, acc), do: acc
+  defp pay_vars({:fn, _, _}, acc), do: acc
+
+  defp pay_vars(t, acc) when is_tuple(t),
+    do: Enum.reduce(Tuple.to_list(t), acc, &pay_vars/2)
+
+  defp pay_vars(t, acc) when is_list(t), do: Enum.reduce(t, acc, &pay_vars/2)
+  defp pay_vars(_, acc), do: acc
+
+  defp field_pats(lays) do
+    Enum.map_join(0..(length(lays) - 1), " ", &"muro__g#{&1}")
+  end
+
+  defp param_text(_pmap, []), do: ""
+
+  defp param_text(pmap, ordered) do
+    " " <> Enum.map_join(ordered, " ", &Map.fetch!(pmap, &1))
+  end
+
+  defp class_constraint(_class, []), do: ""
+  defp class_constraint(class, [one]), do: "#{class} #{one} => "
+
+  defp class_constraint(class, many),
+    do: "(" <> Enum.map_join(many, ", ", &"#{class} #{&1}") <> ") => "
+
+  # `muro__deepL` is emitted only when a linear binder is forced.
+  # Ground instances for optional runtime types are emitted only when
+  # that type is already in the module.
+  defp deep_parts(env, linear, funs_needs, data_needs, session_needs, pay_needs, inst_needs) do
+    if linear and MapSet.member?(funs_needs, :muro__deepL) do
+      present =
+        [funs_needs, data_needs, session_needs, pay_needs, inst_needs]
+        |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+        |> close_needs()
+
+      {{ground, user}, needs} =
+        collect_needs(fn ->
+          {deep_ground(present), deep_user(env)}
+        end)
+
+      {ground, user, needs}
+    else
+      {"", "", MapSet.new()}
+    end
+  end
+
+  # A variable pattern is the linear use of a Prelude type. `(:)` is
+  # unrestricted, so matching a linear `String` on it is not a use
+  # (GHC 9.6, GHC-18872). The instance forces weak head normal form.
+  # `muro__deep` still walks a `String` spine for an ordinary arrow.
+  # A type declared in this module has linear fields when LinearTypes
+  # is on, so those instances rebuild the constructor and walk every
+  # field that is not a stream. Pair and option fields are lazy, so
+  # the walk is a `case` before the constructor, not a thunk in the field.
+  defp deep_ground(present) do
+    parts = [
+      deep_class(),
+      deep_whnf(q(:nat, "Natural")),
+      deep_unit(),
+      deep_whnf(q(:p, "Bool")),
+      deep_whnf(q(:p, "String")),
+      deep_whnf(q(:word, "Word8")),
+      deep_whnf(q(:word, "Word32")),
+      deep_whnf(q(:word, "Word64")),
+      deep_whnf(q(:int, "Int64")),
+      deep_fun()
+    ]
+
+    parts = if has?(present, :empty), do: parts ++ [deep_empty()], else: parts
+    parts = if has?(present, :pair), do: parts ++ [deep_pair()], else: parts
+    parts = if has?(present, :opt), do: parts ++ [deep_opt()], else: parts
+    parts = if has?(present, :stream), do: parts ++ [deep_stream()], else: parts
+    parts = if has?(present, :bytes), do: parts ++ [deep_bytes()], else: parts
+    Enum.join(parts, "")
+  end
+
+  defp deep_class do
+    """
+    class Muro__Deep a where
+      muro__deepL :: a %1 -> a
+    """
+  end
+
+  defp deep_whnf(head) do
+    """
+    instance Muro__Deep #{head} where
+      muro__deepL muro__g0 = case muro__g0 of muro__g1 -> muro__g1
+    """
+  end
+
+  defp deep_unit do
+    """
+    instance Muro__Deep () where
+      muro__deepL muro__g0 = case muro__g0 of () -> ()
+    """
+  end
+
+  defp deep_fun do
+    """
+    instance Muro__Deep (a -> b) where
+      muro__deepL muro__g0 = case muro__g0 of muro__g1 -> muro__g1
+    """
+  end
+
+  defp deep_empty do
+    """
+    instance Muro__Deep Muro__Empty where
+      muro__deepL muro__g0 = case muro__g0 of {}
+    """
+  end
+
+  defp deep_pair do
+    """
+    instance (Muro__Deep a, Muro__Deep b) => Muro__Deep (Muro__Pair a b) where
+      muro__deepL muro__g0 = case muro__g0 of
+        Muro__Pair muro__g1 muro__g2 ->
+          case muro__deepL muro__g1 of
+            muro__g3 -> case muro__deepL muro__g2 of
+              muro__g4 -> Muro__Pair muro__g3 muro__g4
+    """
+  end
+
+  defp deep_opt do
+    """
+    instance Muro__Deep a => Muro__Deep (Muro__Opt a) where
+      muro__deepL Muro__None = Muro__None
+      muro__deepL (Muro__Some muro__g0) =
+        case muro__deepL muro__g0 of muro__g1 -> Muro__Some muro__g1
+    """
+  end
+
+  defp deep_stream do
+    """
+    instance Muro__Deep (Muro__Stream a) where
+      muro__deepL muro__g0 = case muro__g0 of
+        Muro__Stream muro__g1 muro__g2 -> Muro__Stream muro__g1 muro__g2
+    """
+  end
+
+  defp deep_bytes do
+    """
+    instance Muro__Deep Muro__Bytes where
+      muro__deepL Muro__BytesNil = Muro__BytesNil
+      muro__deepL (Muro__BytesCons muro__g0 muro__g1) =
+        Muro__BytesCons (muro__deepL muro__g0) (muro__deepL muro__g1)
+    """
+  end
+
+  defp deep_user(env) do
+    names = if(env.atoms == [], do: [], else: ["Atom"]) ++ env.order
+    Enum.map_join(names, "", &deep_instance(env, &1))
+  end
+
+  defp deep_instance(env, name) do
+    tname = Map.fetch!(env.type_hs, name)
+    pmap = Map.get(env.tparams, name, %{})
+    d = Map.get(env.data, name) || %{params: [], ctors: []}
+    ordered = if name == "Atom", do: [], else: type_params(d)
+    ctor_names = if name == "Atom", do: env.atoms, else: Enum.map(d.ctors, & &1.name)
+    ptxt = param_text(pmap, ordered)
+
+    lays =
+      Enum.flat_map(ctor_names, fn c ->
+        Map.get(env.fields, {name, c}, [])
+      end)
+
+    needed =
+      lays
+      |> Enum.reject(&codata_lay?/1)
+      |> Enum.reduce(MapSet.new(), &force_vars/2)
+      |> Enum.filter(&Map.has_key?(pmap, &1))
+      |> Enum.map(&Map.fetch!(pmap, &1))
+
+    ctx = class_constraint("Muro__Deep", needed)
+    head_ty = if ptxt == "", do: tname, else: "(" <> tname <> ptxt <> ")"
+
+    body =
+      if ctor_names == [] do
+        "  muro__deepL muro__g0 = case muro__g0 of {}\n"
+      else
+        Enum.map_join(ctor_names, "\n", &deep_equation(env, name, &1)) <> "\n"
+      end
+
+    "instance #{ctx}Muro__Deep #{head_ty} where\n" <> body
+  end
+
+  defp deep_equation(env, name, cname) do
+    c = Map.fetch!(env.ctors, {name, cname})
+    lays = Map.get(env.fields, {name, cname}, [])
+
+    if lays == [] do
+      "  muro__deepL #{c} = #{c}"
+    else
+      pats = field_pats(lays)
+
+      args =
+        lays
+        |> Enum.with_index()
+        |> Enum.map_join(" ", fn {lay, i} ->
+          if codata_lay?(lay), do: "muro__g#{i}", else: "(muro__deepL muro__g#{i})"
+        end)
+
+      "  muro__deepL (#{c} #{pats}) = #{c} #{args}"
+    end
   end
 
   # One process-local supply for every generated binder. Needs for a
@@ -999,16 +1523,17 @@ defmodule Muro.Emit.Haskell do
     # shadow the parameter (`-Wname-shadowing`).
     reset_supply()
 
-    {pats, locals, wraps} =
-      Enum.reduce(Enum.with_index(fun.params), {[], %{}, []}, fn {p, i}, {pats, locals, wraps} ->
+    {pats, locals, wraps, falls} =
+      Enum.reduce(Enum.with_index(fun.params), {[], %{}, [], []}, fn {p, i},
+                                                                     {pats, locals, wraps, falls} ->
         name = IR.param_name(p)
         lay = Enum.at(param_lays, i, IR.param_lay(p))
         used? = uses?(fun.body, name)
 
-        {pat, _hs, locals, wrap} =
-          bind_param(locals, globals, name, lay, used?, fun.body)
+        {pat, _hs, locals, wrap, fall} =
+          bind_param(env, locals, globals, name, lay, IR.param_grade(p), used?)
 
-        {pats ++ [pat], locals, wraps ++ wrap}
+        {pats ++ [pat], locals, wraps ++ wrap, falls ++ fall}
       end)
 
     {tpmap, _} = claim_tvarmap(tpnames)
@@ -1022,18 +1547,31 @@ defmodule Muro.Emit.Haskell do
         end
 
       body =
-        Enum.reduce(Enum.reverse(wraps), body, fn {tmp, hs, lay}, acc ->
-          open_named(env, lay, hs, tmp, acc)
+        Enum.reduce(Enum.reverse(wraps), body, fn wrap, acc ->
+          open_wrap(env, wrap, acc)
         end)
 
       body = close_ret(ret, body)
       lname = Map.fetch!(env.fun_hs, fun_key(fun))
       # No `Muro__Rnf` context. The class is applied only where
       # `class_lay?/2` is true, so the signature stays unambiguous.
-      sig = hs_ty(env, arrow_ty(param_lays, ret))
+      sig =
+        if env.linear do
+          linear_sig(env, fun.params, param_lays, ret, falls)
+        else
+          hs_ty(env, arrow_ty(param_lays, ret))
+        end
+
+      note =
+        falls
+        |> Enum.map_join("\n", fn name ->
+          "-- muro__linear_fallback: #{name} is Many because an unused linear binder is not a GHC use"
+        end)
+
+      note = if note == "", do: "", else: note <> "\n"
       eq = if pats == [], do: lname, else: lname <> " " <> Enum.join(pats, " ")
       export? = not generated?(fun) and Map.get(fun, :export, true) != false
-      {:ok, "#{lname} :: #{sig}\n#{eq} = #{body}\n", export?}
+      {:ok, "#{note}#{lname} :: #{sig}\n#{eq} = #{body}\n", export?}
     catch
       {:haskell_refuse, kind} -> {:error, fun_error(env, fun, kind)}
     end
@@ -1122,6 +1660,25 @@ defmodule Muro.Emit.Haskell do
     Enum.reduce(Enum.reverse(lays), ret, fn lay, acc -> {:fn, lay, acc} end)
   end
 
+  # Right-associative, same parentheses as `hs_ty` of an arrow. A linear
+  # binder that fell back to Many uses an ordinary arrow.
+  defp linear_sig(env, params, lays, ret, falls) do
+    fallen = MapSet.new(falls)
+
+    Enum.zip(params, lays)
+    |> Enum.reverse()
+    |> Enum.reduce(hs_ty(env, ret), fn {param, lay}, acc ->
+      arrow =
+        if IR.param_grade(param) == :linear and IR.param_name(param) not in fallen do
+          " %1 -> "
+        else
+          " -> "
+        end
+
+      paren_ty(env, lay) <> arrow <> acc
+    end)
+  end
+
   defp ir_tparams(fun) do
     lays = [fun.ret | Enum.map(fun.params, &IR.param_lay/1)]
     Enum.reduce(lays, [], &collect_tparams/2)
@@ -1147,7 +1704,31 @@ defmodule Muro.Emit.Haskell do
   # constructor. A non-codata binding is then `muro__deep`'d so pair
   # fields, option payloads, and string spines match Eval. An unused
   # argument is still forced: Eval evaluates every argument.
-  defp bind_param(locals, globals, name, lay, used?, _body) do
+  defp bind_param(env, locals, globals, name, lay, grade, used?) do
+    if env.linear and grade == :linear do
+      bind_linear(locals, globals, name, lay, used?)
+    else
+      {pat, hs, locals, wrap} = bind_param_many(locals, globals, name, lay, used?)
+      {pat, hs, locals, wrap, []}
+    end
+  end
+
+  # A `%1` binder is not banged. `let !` and `seq` are not linear on GHC
+  # 9.6, and a wildcard does not count as a use, so an unused linear
+  # binder falls back to the ordinary bang. The use itself is a `case`
+  # on `muro__deepL` wrapped around the body.
+  defp bind_linear(locals, globals, name, lay, used?) do
+    if used? do
+      {hs, locals} = claim_local(locals, globals, name, lay)
+      tmp = fresh_binder()
+      {tmp, hs, locals, [{:lin, tmp, hs, lay}], []}
+    else
+      {pat, hs, locals, wrap} = bind_param_many(locals, globals, name, lay, false)
+      {pat, hs, locals, wrap, [name]}
+    end
+  end
+
+  defp bind_param_many(locals, globals, name, lay, used?) do
     cond do
       codata_lay?(lay) and not used? ->
         {"!_", "_", locals, []}
@@ -1172,6 +1753,22 @@ defmodule Muro.Emit.Haskell do
     used = MapSet.union(globals, MapSet.new(Enum.map(locals, fn {_k, %{hs: hs}} -> hs end)))
     {hs, _} = claim(value_base(name), used)
     {hs, Map.put(locals, name, %{hs: hs, lay: lay})}
+  end
+
+  defp open_wrap(env, {:lin, tmp, hs, lay}, body), do: open_linear(env, lay, hs, tmp, body)
+
+  defp open_wrap(env, {tmp, hs, lay}, body), do: open_named(env, lay, hs, tmp, body)
+
+  defp open_linear(env, lay, hs, tmp, body) do
+    scrut =
+      if codata_lay?(lay) or not class_lay?(env, lay) do
+        tmp
+      else
+        need(:muro__deepL)
+        "muro__deepL #{tmp}"
+      end
+
+    "(case #{scrut} of #{hs} -> #{body})"
   end
 
   defp open_named(env, lay, "_", tmp, body) do
@@ -1321,12 +1918,12 @@ defmodule Muro.Emit.Haskell do
       {:let, name, :erased, _g, _v, body} ->
         lower(%{env | erased: MapSet.put(env.erased, name)}, body, expect)
 
-      {:let, name, lay, _g, val, body} ->
+      {:let, name, lay, g, val, body} ->
         # `matchEmpty` is a let whose scrutinee layout is `Empty`. The
         # closure image records that layout as `:opaque`, and the body
         # is `:abort`. The value is not an unknown term.
         if body != :abort, do: lay_ok!(lay), else: :ok
-        bind_let(env, name, lay, val, body, expect)
+        bind_let(env, name, lay, g, val, body, expect)
 
       {:letp, a, b, e, body} ->
         lower_letp(env, a, b, e, body, expect)
@@ -1398,9 +1995,9 @@ defmodule Muro.Emit.Haskell do
       {:uncons, s} ->
         lower_uncons(env, s)
 
-      {:lam, x, lay, _g, body} ->
+      {:lam, x, lay, g, body} ->
         lay_ok!(lay)
-        lower_lam(env, x, lay, body, expect)
+        lower_lam(env, x, lay, g, body, expect)
 
       {:appv, f, a} ->
         arg(env, f, nil) <> " " <> arg(env, a, nil)
@@ -1523,7 +2120,47 @@ defmodule Muro.Emit.Haskell do
     if atomic?(text), do: text, else: parens(text)
   end
 
-  defp bind_let(env, name, lay, val, body, expect) do
+  defp bind_let(env, name, lay, grade, val, body, expect) do
+    if env.linear and grade == :linear do
+      bind_let_linear(env, name, lay, val, body, expect)
+    else
+      bind_let_many(env, name, lay, val, body, expect)
+    end
+  end
+
+  # GHC 9.6 has no linear `let`. A `case` on the right-hand side uses it
+  # once. When that side is unrestricted, the bound name is still Many:
+  # the cross-check is the `%1` parameter, not the let.
+  defp bind_let_linear(env, name, lay, val, body, expect) do
+    if uses?(body, name) do
+      v = lower(env, val, lay)
+      {hs, locals} = claim_local(env.locals, env.globals, name, lay)
+
+      env2 = %{
+        env
+        | locals: locals,
+          erased: MapSet.delete(env.erased, name)
+      }
+
+      inner = lower(env2, body, expect)
+
+      scrut =
+        if codata_lay?(lay) or not class_lay?(env, lay) do
+          wrap(v)
+        else
+          need(:muro__deepL)
+          "muro__deepL " <> wrap(v)
+        end
+
+      "(case #{scrut} of #{hs} -> #{inner})"
+    else
+      inner = bind_let_many(env, name, lay, val, body, expect)
+
+      "({- muro__linear_fallback: #{name} is Many because an unused linear binder is not a GHC use -} #{inner})"
+    end
+  end
+
+  defp bind_let_many(env, name, lay, val, body, expect) do
     used? = uses?(body, name)
     v = lower(env, val, lay)
     tmp = fresh_binder()
@@ -1588,7 +2225,7 @@ defmodule Muro.Emit.Haskell do
     end
   end
 
-  defp lower_lam(env, x, lay, body, expect) do
+  defp lower_lam(env, x, lay, grade, body, expect) do
     ret =
       case expect do
         {:fn, _, r} -> r
@@ -1596,16 +2233,40 @@ defmodule Muro.Emit.Haskell do
       end
 
     used? = uses?(body, x)
-    {pat, _hs, locals, wrap} = bind_param(env.locals, env.globals, x, lay, used?, body)
+
+    {pat, _hs, locals, wrap, falls} =
+      bind_param(env, env.locals, env.globals, x, lay, grade, used?)
+
     env2 = %{env | locals: locals, erased: MapSet.delete(env.erased, x)}
     inner = lower(env2, body, ret)
 
     inner =
-      Enum.reduce(wrap, inner, fn {tmp, hsn, wlay}, acc ->
-        open_named(env2, wlay, hsn, tmp, acc)
+      Enum.reduce(wrap, inner, fn w, acc ->
+        open_wrap(env2, w, acc)
       end)
 
-    "(\\ " <> pat <> " -> " <> inner <> ")"
+    src = "(\\ " <> pat <> " -> " <> inner <> ")"
+
+    src =
+      case falls do
+        [] ->
+          src
+
+        _ ->
+          "({- muro__linear_fallback: unused linear binder is not a GHC use -} " <> src <> ")"
+      end
+
+    if env.linear and grade == :linear and falls == [] do
+      case expect do
+        {:fn, _, r} ->
+          "(" <> src <> " :: " <> paren_ty(env, lay) <> " %1 -> " <> hs_ty(env, r) <> ")"
+
+        _ ->
+          src
+      end
+    else
+      src
+    end
   end
 
   # Eval forces the captures and the seed when the stream is built, and
@@ -2369,6 +3030,9 @@ defmodule Muro.Emit.Haskell do
 
   # -- file -------------------------------------------------------------------
 
+  defp source(%{linear: true} = image, path), do: source_ext(image, path)
+  defp source(%{session: %{}} = image, path), do: source_ext(image, path)
+
   defp source(image, path) do
     env = image.env
     kept = MapSet.union(image.data_needs, image.funs_needs)
@@ -2412,6 +3076,133 @@ defmodule Muro.Emit.Haskell do
     """
   end
 
+  # A session module adds DataKinds and TypeFamilies. UndecidableInstances
+  # is only the one-step dual unfold of a recursive session. LinearTypes
+  # is only the opt-in cross-check. Safe stays on.
+  defp source_ext(image, path) do
+    env = image.env
+    session = image.session
+
+    kept =
+      [image.data_needs, image.funs_needs, image.session_needs, image.pay_needs, image.deep_needs]
+      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+
+    closed0 = close_needs(kept)
+
+    {instances, closed} =
+      if has?(closed0, :rnf) do
+        {image.instances, close_needs(MapSet.union(closed0, image.inst_needs))}
+      else
+        {"", closed0}
+      end
+
+    extra =
+      if session, do: session.exports, else: []
+
+    exports = export_list(env, image.exported, closed, extra)
+    runtime = runtime_text(closed)
+    helpers = helper_text(closed)
+    session_pre = if session, do: session.pre, else: ""
+
+    chunk =
+      runtime <>
+        image.deep_ground <>
+        session_pre <>
+        image.data <>
+        "\n" <>
+        image.pay <>
+        instances <>
+        image.deep_user <>
+        helpers <>
+        image.funs
+
+    imports = import_text(closed)
+    imports = if session, do: imports <> session_import_text(), else: imports
+    mod = module_name(path)
+    version = muro_version()
+
+    """
+    -- Code generated by muro #{version}. DO NOT EDIT.
+    --
+    #{header_body(image.linear)}
+    #{language_line(image)}
+    module #{mod}#{exports} where
+    #{imports}
+    #{chunk}
+    """
+  end
+
+  defp header_body(true) do
+    """
+    -- Forcing matches evaluation. A value that is not a stream is forced
+    -- where the evaluator would force it, including when its layout is
+    -- unknown. `Muro__Rnf` reduces it in place, and `muro__deep` returns
+    -- that value. The last recursive field is a tail call. A stream stays
+    -- lazy only when the layout is positively a stream, and building a
+    -- stream does not run its first step. Pair and option fields are lazy
+    -- so a stream can sit in them, and the class walks those fields.
+    --
+    -- Affinity stays with the muro checker. `--haskell-linear` is a
+    -- separate cross-check: a binder graded linear is a `%1` arrow, and
+    -- an affine or graded binder stays an ordinary arrow. GHC linear
+    -- means exactly once. Muro affine means at most once. A linear force
+    -- is a `case` on `muro__deepL`, because `seq` and a bang pattern are
+    -- not linear uses on GHC 9.6. A linear `String` is forced to weak
+    -- head normal form: `(:)` is unrestricted, so a constructor match on
+    -- it is not a use of that string.
+    """
+    |> String.trim_trailing()
+  end
+
+  defp header_body(false) do
+    """
+    -- Forcing matches evaluation. A value that is not a stream is forced
+    -- where the evaluator would force it, including when its layout is
+    -- unknown. `Muro__Rnf` reduces it in place, and `muro__deep` returns
+    -- that value. The last recursive field is a tail call. A stream stays
+    -- lazy only when the layout is positively a stream, and building a
+    -- stream does not run its first step. Pair and option fields are lazy
+    -- so a stream can sit in them, and the class walks those fields.
+    --
+    -- Affinity stays with the muro checker. This module does not use
+    -- LinearTypes: a GHC linear argument is used exactly once, and muro's
+    -- affine grade means at most once.
+    """
+    |> String.trim_trailing()
+  end
+
+  defp language_line(image) do
+    exts = [
+      "Safe",
+      "NoImplicitPrelude",
+      "BangPatterns",
+      "StrictData",
+      "NoGeneralizedNewtypeDeriving"
+    ]
+
+    exts =
+      if image.session,
+        do: exts ++ ["DataKinds", "TypeFamilies"],
+        else: exts
+
+    exts =
+      if image.session && image.session.undecidable,
+        do: exts ++ ["UndecidableInstances"],
+        else: exts
+
+    exts = if image.linear, do: exts ++ ["LinearTypes"], else: exts
+    "{-# LANGUAGE #{Enum.join(exts, ", ")} #-}"
+  end
+
+  defp session_import_text do
+    """
+    import qualified Data.Kind as MuroKind
+    import qualified GHC.TypeLits as MuroSym
+    import qualified Data.IORef as MuroRef
+    import qualified Data.Proxy as MuroPx
+    """
+  end
+
   defp muro_version do
     case Application.spec(:muro, :vsn) do
       nil -> "0"
@@ -2419,7 +3210,7 @@ defmodule Muro.Emit.Haskell do
     end
   end
 
-  defp export_list(env, exported_funs, closed) do
+  defp export_list(env, exported_funs, closed, extra \\ []) do
     data_exports =
       Enum.map(env.order, fn name ->
         t = Map.fetch!(env.type_hs, name)
@@ -2452,7 +3243,7 @@ defmodule Muro.Emit.Haskell do
         do: ["Muro__Empty(Muro__Empty)"],
         else: []
 
-    rows = atom ++ data_exports ++ runtime ++ empty ++ exported_funs
+    rows = atom ++ data_exports ++ runtime ++ empty ++ extra ++ exported_funs
 
     text =
       case rows do

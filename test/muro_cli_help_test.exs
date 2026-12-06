@@ -108,7 +108,8 @@ defmodule Muro.CliHelpTest do
           "--max-mutants-per-def",
           "--max-survivors",
           "--help",
-          "--version"
+          "--version",
+          "--haskell-linear"
         ] do
       assert text =~ flag
     end
@@ -120,15 +121,23 @@ defmodule Muro.CliHelpTest do
           "zig",
           "asm",
           "js",
+          "go",
           "otp",
           "fsm",
           "exunit",
+          "pytest",
+          "rust-test",
+          "csharp-test",
+          "family-json",
+          "mermaid",
           "mbi",
           "haskell",
           "wgsl"
         ] do
       assert text =~ backend
     end
+
+    assert text =~ "--haskell-linear emits %1 for a linear binder."
 
     assert text =~ "muro.toml"
     assert text =~ "[package.metadata.muro]"
@@ -228,6 +237,10 @@ defmodule Muro.CliHelpTest do
     emit = Muro.CLI.Emit.help()
     assert emit =~ "Default: elixir."
     assert emit =~ "https://muro-lang.dev/docs/emit"
+    assert emit =~ "--haskell-linear"
+    assert emit =~ "--out DIR"
+    assert emit =~ "phantom channel"
+    assert emit =~ "wgpu"
 
     for backend <- [
           "elixir",
