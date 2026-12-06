@@ -39,6 +39,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
     "https://muro-lang.dev/docs/emit",
+    "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/haskell",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
@@ -68,7 +69,7 @@ defmodule Muro.CliHelpTest do
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..80
+    assert length(lines) in 50..81
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"
@@ -107,14 +108,36 @@ defmodule Muro.CliHelpTest do
           "--max-mutants-per-def",
           "--max-survivors",
           "--help",
-          "--version"
+          "--version",
+          "--haskell-linear"
         ] do
       assert text =~ flag
     end
 
-    for backend <- ["elixir", "c", "rust", "zig", "asm", "js", "otp", "fsm", "exunit", "mbi"] do
+    for backend <- [
+          "elixir",
+          "c",
+          "rust",
+          "zig",
+          "asm",
+          "js",
+          "go",
+          "otp",
+          "fsm",
+          "exunit",
+          "pytest",
+          "rust-test",
+          "csharp-test",
+          "family-json",
+          "mermaid",
+          "mbi",
+          "haskell",
+          "wgsl"
+        ] do
       assert text =~ backend
     end
+
+    assert text =~ "--haskell-linear emits %1 for a linear binder."
 
     assert text =~ "muro.toml"
     assert text =~ "[package.metadata.muro]"
@@ -214,6 +237,10 @@ defmodule Muro.CliHelpTest do
     emit = Muro.CLI.Emit.help()
     assert emit =~ "Default: elixir."
     assert emit =~ "https://muro-lang.dev/docs/emit"
+    assert emit =~ "--haskell-linear"
+    assert emit =~ "--out DIR"
+    assert emit =~ "phantom channel"
+    assert emit =~ "wgpu"
 
     for backend <- [
           "elixir",
@@ -232,7 +259,8 @@ defmodule Muro.CliHelpTest do
           "csharp-test",
           "family-json",
           "mermaid",
-          "mbi"
+          "mbi",
+          "wgsl"
         ] do
       assert emit =~ backend
     end

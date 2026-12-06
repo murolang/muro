@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, or exactly one graded run as an .mbi image"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, or Cortex-M assembly, a session as OTP, Go, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32 GPU kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -27,12 +27,20 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend family-json --no-judge
       mix muro.emit path.muro --backend mermaid
       mix muro.emit path.muro --backend mbi
+      mix muro.emit path.muro --backend wgsl
+      mix muro.emit path.muro --backend wgsl --out DIR
       mix muro.emit path.muro --node a
       mix muro.emit path.muro --fuel 5000000
       mix muro.emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
 
   The default backend is Elixir, the same text as `Muro.emit_file/3`.
   The module name is the file stem (`half_ok.muro` becomes `HalfOk`).
+
+  `--backend wgsl` prints the U32 compute kernels and the Rust session
+  image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl` and a wgpu
+  crate and prints those paths. A run outside the U32 fragment is a
+  comment that names the definition. It is not approximated. `--out`
+  with any other backend is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is

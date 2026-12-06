@@ -58,7 +58,7 @@ defmodule Muro.CLI do
           {"check [path.muro] [--fuel N]",
            "Type-check a book, or the built-in book when the path is omitted."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, go, otp, fsm, exunit, or mbi. --haskell-linear emits %1 for a linear binder."},
+           "Emit elixir, c, rust, zig, asm, otp, js, go, haskell, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, mermaid, or wgsl. --haskell-linear emits %1 for a linear binder."},
           {"gen [--check] [--skip-check]",
            "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",

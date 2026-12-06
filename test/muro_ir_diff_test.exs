@@ -46,10 +46,31 @@ defmodule Muro.IRDiffTest do
     test/fixtures/reason_match.muro
   )
 
-  # Runs whose generated inputs never reach a value under normalize:
+  # Runs whose generated inputs never reach a value under normalize.
   # `lookup` takes a `Fin n` and a `Vec A n`, and the generator does not
   # tie the two indices, so the reference is stuck on every input.
-  @untied [{"examples/vec.muro", "lookup"}]
+  # `Monoid A` stores an operation. A generated record is refused
+  # (`:pi_field`), and `add32` and the other monoid definitions normalise
+  # to a value that still contains that function. `greduce` and `gscan`
+  # take the record, so every input is skipped. `gpu_kernels.muro`
+  # imports the same definitions, and the corpus checks both books.
+  @untied [
+    {"examples/gpu_kernels.muro", "add32"},
+    {"examples/gpu_kernels.muro", "and32"},
+    {"examples/gpu_kernels.muro", "greduce"},
+    {"examples/gpu_kernels.muro", "gscan"},
+    {"examples/gpu_kernels.muro", "mul32"},
+    {"examples/gpu_kernels.muro", "or32"},
+    {"examples/gpu_kernels.muro", "xor32"},
+    {"examples/vec.muro", "lookup"},
+    {"lib/muro/std/gpu.muro", "add32"},
+    {"lib/muro/std/gpu.muro", "and32"},
+    {"lib/muro/std/gpu.muro", "greduce"},
+    {"lib/muro/std/gpu.muro", "gscan"},
+    {"lib/muro/std/gpu.muro", "mul32"},
+    {"lib/muro/std/gpu.muro", "or32"},
+    {"lib/muro/std/gpu.muro", "xor32"}
+  ]
 
   @cases 4
 

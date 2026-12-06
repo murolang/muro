@@ -4,7 +4,7 @@ defmodule Muro.Check do
   from `Muro.Check` (`⇒-var-run`, `⇐-refl`, …). There is no promotion.
   """
 
-  alias Muro.{Ast, Grade, Place, Print, Repr, Subst, Word, WordLink}
+  alias Muro.{Ast, Grade, Place, Print, Repr, Subst, Word, WordLaw, WordLink}
 
   # Default fuel. Fuel bounds reduction (whnf, conversion, isData, the
   # index-clash test); everything else is structural recursion on the
@@ -3785,6 +3785,10 @@ defmodule Muro.Check do
       {:link, _, _} ->
         {:error, "wlink requires an expected type"}
 
+      # wlaw is checked against the goal (⇐-wlaw). It has no inferred type.
+      {:law, _, _} ->
+        {:error, "wlaw requires an expected type"}
+
       {:none, _, _} ->
         {:error, "wnone requires an expected Opt type"}
     end
@@ -4113,6 +4117,20 @@ defmodule Muro.Check do
 
       {:word, :link, _} ->
         {:error, "wlink takes one proof"}
+
+      # ⇐-wlaw. Checked, not inferred. The goal is the statement.
+      {:word, :law, []} ->
+        if mode == :run do
+          {:error, "no promotion: wlaw in run mode"}
+        else
+          case WordLaw.accept(a) do
+            :ok -> {:ok, u0s(nctx(gamma))}
+            {:error, msg} -> {:error, msg}
+          end
+        end
+
+      {:word, :law, _} ->
+        {:error, "wlaw takes no arguments"}
 
       # ⇐-ctor / ⇐-conv
       _ ->
