@@ -857,6 +857,50 @@ defmodule Muro.EmitAsmTest do
     assert agree_proto!(dir, "div", funs, reps, cases)
   end
 
+  test "a byte literal shared by two functions is one COMDAT group" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "lits.muro"), """
+    def isGet : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+
+    def isGetToo : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+    """)
+
+    source = lower!(dir, "lits", :alloc)
+    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower) |> binary_part(0, 16)
+    lab = "muro_b_" <> digest
+
+    assert [_] = Regex.scan(~r/^\.section \.rodata\.muro_b_/m, source)
+    assert source =~ ~s(.section .rodata.#{lab},"aG",%progbits,#{lab},comdat)
+    assert [_] = Regex.scan(~r/^\.weak muro_b_/m, source)
+    assert [_] = Regex.scan(~r/^#{lab}:$/m, source)
+    assert function_text(source, "isGet") =~ lab
+    assert function_text(source, "isGetToo") =~ lab
+    assemble!(dir, "lits.s")
+  end
+
+  test "a folded run internal closed word is an immediate, not a call" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "lim.muro"), """
+    def lim : run internal U64 := toU64 4096
+
+    def withLim : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x lim
+    """)
+
+    source = lower!(dir, "lim", :alloc)
+    refute source =~ ~r/^lim:/m
+    text = function_text(source, "withLim")
+    refute text =~ ~r/\bbl\b/
+    refute text =~ "lim"
+    # 4096 is 16 << 8.
+    assert text =~ ~r/movs (r\d+), #16\n\s+lsls \1, \1, #8\n/
+    assemble!(dir, "lim.s")
+  end
+
   test "a fold step named step0 stays distinct from a source run" do
     dir = tmp_dir()
 
