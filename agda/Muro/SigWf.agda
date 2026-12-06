@@ -33,6 +33,8 @@ module Muro.SigWf where
 
 open import Data.Empty using (⊥)
 open import Data.Product.Base using (_×_; proj₁; proj₂)
+open import Data.Unit.Base using (tt)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_)
 
 open import Muro.Base
 open import Muro.Syntax
@@ -63,7 +65,7 @@ bodyChk okd = proj₂ (proj₂ okd)
 
 checkSig-wf : ∀ k σ (G : GoodSig σ) (eq : checkSig k σ ≡ ok tt)
   → (∀ i d (leq : lookupDef σ i ≡ ok d)
-       → Real (bodyChk (checkSig-sound k σ G eq i d leq)))
+       → Real {σ = σ} (bodyChk {d = d} (checkSig-sound k σ G eq i d leq)))
   → WfSig σ
 checkSig-wf k σ G eq real i d leq =
   real-forget (real i d leq)
@@ -75,7 +77,7 @@ accepted = checkDatas-sound
 
 accepted-wf : ∀ k σ (eq : checkSig k σ ≡ ok tt) (fs : FragSig σ)
   → (∀ i d (leq : lookupDef σ i ≡ ok d)
-       → Real (bodyChk (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
+       → Real {σ = σ} (bodyChk {d = d} (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
   → WfSig σ
 accepted-wf k σ eq fs real =
   checkSig-wf k σ (proj₁ (checkDatas-sound k σ eq fs)) eq real
@@ -93,7 +95,7 @@ accepted-progress = progress-⇐
 -- A step preserves closed evidence of Empty once every body is chk.
 accepted-pres : ∀ k σ (eq : checkSig k σ ≡ ok tt) (fs : FragSig σ)
   → (∀ i d (leq : lookupDef σ i ≡ ok d)
-       → Real (bodyChk (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
+       → Real {σ = σ} (bodyChk {d = d} (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
   → ∀ {e e′}
   → σ , ε ⊨[ evid ] e ∶ empty
   → σ ⊢[ evid ] e ⟶ e′
@@ -104,7 +106,7 @@ accepted-pres k σ eq fs real =
 -- No closed evidence of Empty, if closed evidence normalises.
 accepted-Empty-from : ∀ k σ (eq : checkSig k σ ≡ ok tt) (fs : FragSig σ)
   → (∀ i d (leq : lookupDef σ i ≡ ok d)
-       → Real (bodyChk (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
+       → Real {σ = σ} (bodyChk {d = d} (checkSig-sound k σ (proj₁ (checkDatas-sound k σ eq fs)) eq i d leq)))
   → Normalisingσ σ
   → ∀ {e u} → σ , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
 accepted-Empty-from k σ eq fs real =
