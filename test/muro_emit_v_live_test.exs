@@ -81,6 +81,55 @@ defmodule Muro.EmitVLiveTest do
     vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "a session steps as its protocol says and keyword names run" do
+    dir = emit_text!("ping.muro", "session ping := send Nat (recv Nat end)\n")
+
+    File.write!(Path.join(dir, "ping_test.v"), """
+    module ping
+    fn test_session() {
+    \tmut st := ping_init()
+    \tr0 := ping_step(st, .recv, .nat, 0)
+    \tassert r0.origin == .unexpected
+    \tassert r0.state == st
+    \tr1 := ping_step(st, .send, .unit, 0)
+    \tassert r1.origin == .payload
+    \tassert r1.state == st
+    \tr2 := ping_step(st, .send, .nat, 0)
+    \tassert r2.origin == .ok
+    \tassert r2.action == .recv
+    \tst = r2.state
+    \tr3 := ping_step(st, .recv, .nat, 0)
+    \tassert r3.origin == .ok
+    \tassert r3.action == .done
+    \tst = r3.state
+    \tr4 := ping_step(st, .send, .nat, 0)
+    \tassert r4.origin == .unexpected
+    \tassert r4.state == st
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+
+    text = """
+    def go : run Π (select : Nat) → Nat := λ (select : Nat) → select
+    def struct : run Π (lock : Nat) → Π (shared : Nat) → Nat :=
+      λ (lock : Nat) → λ (shared : Nat) → lock
+    def int : run Π (string : Nat) → Nat := λ (string : Nat) → suc string
+    """
+
+    kdir = emit_text!("kw.muro", text)
+    funs = open_text!("kw.muro", text)
+
+    cases = [
+      {"go_k(u64(7))", "go", [{:nat, 7}]},
+      {"struct_k(u64(3), u64(9))", "struct", [{:nat, 3}, {:nat, 9}]},
+      {"int_k(u64(41))", "int", [{:nat, 41}]}
+    ]
+
+    write_asserts!(kdir, "kw", cases, funs)
+    vtest!(kdir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   test "Nat overflow panics" do
     text = """
     def boom : run Π (n : Nat) → Nat :=

@@ -238,9 +238,10 @@ jobs:
       - name: GHC version
         run: ghc --version
 
-      # The release archive is the V 0.5.2 compiler and its vlib, one archive
-      # for each CPU architecture. A warm runner that already has this
-      # prefix skips the download.
+      # The release archive is the V 0.5.2 compiler and its vlib, one
+      # archive for each OS and CPU architecture. The SHA-256 values are
+      # those of the 0.5.2 release assets. A warm runner that already has
+      # this prefix skips the download.
       - uses: actions/cache@v5
         with:
           path: ~/.local/v-0.5.2
@@ -251,24 +252,45 @@ jobs:
           set -euo pipefail
           dest="$HOME/.local/v-0.5.2"
           if [ -x "$dest/v" ]; then
-            ver="$("$dest/v" version 2>/dev/null || true)"
-            case "$ver" in
-              *0.5.2*)
-                echo "$dest" >> "$GITHUB_PATH"
-                exit 0
-                ;;
-            esac
+            ver="$("$dest/v" version 2>/dev/null | awk '{print $2}' || true)"
+            if [ "$ver" = "0.5.2" ]; then
+              echo "$dest" >> "$GITHUB_PATH"
+              exit 0
+            fi
           fi
-          case "$(uname -m)" in
-            x86_64) archive=v_linux.zip ;;
-            aarch64|arm64) archive=v_linux_arm64.zip ;;
-            *) echo "no V 0.5.2 archive for $(uname -m)" >&2; exit 1 ;;
+          os="$(uname -s)-$(uname -m)"
+          case "$os" in
+            Linux-x86_64)
+              archive=v_linux.zip
+              sum="86caf9e70c3342d48ef19eb4f6c47b709f18c90ae86255520d5c29df6b482e23"
+              ;;
+            Linux-aarch64|Linux-arm64)
+              archive=v_linux_arm64.zip
+              sum="7e102f0ecc722bc59fea83ab1c99ae49c2f7be8f30abee9443220e452a439ed3"
+              ;;
+            Darwin-arm64)
+              archive=v_macos_arm64.zip
+              sum="e539a8dc3aeea47267f3cf00c25c4f0a364d8037fb13f5379d2a574a7abac8ee"
+              ;;
+            Darwin-x86_64)
+              archive=v_macos_x86_64.zip
+              sum="de19ef02874aec502f091b75e504e4836da38f627ddf7f7f9ecf6e8cf262f9d0"
+              ;;
+            *)
+              echo "no V 0.5.2 archive for ${os}" >&2
+              exit 1
+              ;;
           esac
           rm -rf "$dest"
           mkdir -p "$dest/src"
           curl -fL --retry 5 --retry-delay 2 \
             -o "$dest/src/$archive" \
             "https://github.com/vlang/v/releases/download/0.5.2/$archive"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dest/src/$archive" | sha256sum -c -
+          else
+            echo "$sum  $dest/src/$archive" | shasum -a 256 -c -
+          fi
           unzip -q "$dest/src/$archive" -d "$dest/src"
           rm -f "$dest/src/$archive"
           if [ -d "$dest/src/v" ]; then
@@ -278,7 +300,11 @@ jobs:
           fi
           rm -rf "$dest/src"
           echo "$dest" >> "$GITHUB_PATH"
-          "$dest/v" version | grep -q '0.5.2'
+          ver="$("$dest/v" version | awk '{print $2}')"
+          if [ "$ver" != "0.5.2" ]; then
+            echo "expected V 0.5.2, got ${ver}" >&2
+            exit 1
+          fi
 
       - name: V version
         run: v version

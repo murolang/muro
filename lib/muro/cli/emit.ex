@@ -119,7 +119,7 @@ defmodule Muro.CLI.Emit do
         value: "NAME",
         default: "the book stem",
         doc:
-          "With --backend v, the module clause. NAME matches ^[a-z][a-z0-9_]*$ and is not a V keyword. Other backends refuse the flag. Absent, the module is the book stem: lowercased, with a character outside that set replaced by an underscore."
+          "With --backend v, the module clause. NAME matches ^[a-z][a-z0-9_]*$ and is neither a V keyword nor a primitive type name. Other backends refuse the flag. Absent, the module is the book stem: lowercased, with a character outside that set replaced by an underscore."
       },
       %{
         name: :haskell_linear,

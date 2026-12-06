@@ -131,6 +131,73 @@ defmodule Muro.EmitVTest do
     assert msg =~ "has no run to emit"
   end
 
+  test "a temporal formula, a session jump, and a non-enum payload are refused" do
+    assert {:error, "v: temporal formula in echo-returns-zero"} =
+             render_path("examples/temporal.muro")
+
+    assert {:error, "v: session in stream"} =
+             render_text("stream.muro", """
+             session stream (n : Nat) := send (d : Nat) {d ≤ n} (stream (suc n))
+             """)
+
+    assert {:error, "v: session in out"} =
+             render_text("frame.muro", """
+             data Frame : Type where
+               mk : Nat → Frame
+             session out := send Frame (recv Nat end)
+             """)
+
+    assert {:ok, _} = render_text("echo.muro", "session echo := rec X. send Nat (recv Nat X)\n")
+  end
+
+  test "a conformance and a meeting beside a session are omitted from the image" do
+    src =
+      render_text!("pair.muro", """
+      session ping := recv Nat (send Nat end)
+      session back := dual ping
+      conform pong : ping := get (k : Nat) (put 1 done)
+      conform peer : back := put 1 (get (m : Nat) done)
+      meet wire : pong with peer
+      """)
+
+    assert src =~ "pub fn ping_init() Ping_state"
+    refute src =~ "pong"
+    refute src =~ "wire"
+  end
+
+  test "eight type parameters are accepted and nine are refused with a message" do
+    names = ~w(A B C D E F G H I)
+
+    book = fn n ->
+      ps = names |> Enum.take(n) |> Enum.map_join(" ", &"(#{&1} : Type)")
+      args = names |> Enum.take(n) |> Enum.join(" ")
+      fields = names |> Enum.take(n) |> Enum.map_join(" → ", & &1)
+      "data Big #{ps} : Type where\n  mk : #{fields} → Big #{args}\n"
+    end
+
+    assert {:ok, src} = render_text("big8.muro", book.(8))
+    assert src =~ "pub struct Big[T, U, V, W, S, R, Q, P]"
+
+    assert {:error, "v: more than 8 type parameters in Big"} =
+             render_text("big9.muro", book.(9))
+  end
+
+  test "names that are V keywords or primitives are escaped" do
+    src =
+      render_text!("kw.muro", """
+      def go : run Π (select : Nat) → Nat := λ (select : Nat) → select
+      def struct : run Π (lock : Nat) → Π (shared : Nat) → Nat :=
+        λ (lock : Nat) → λ (shared : Nat) → lock
+      def int : run Π (string : Nat) → Nat := λ (string : Nat) → suc string
+      def assert : run Π (in : Nat) → Nat := λ (in : Nat) → in
+      """)
+
+    assert src =~ "pub fn go_k(select_k u64) u64"
+    assert src =~ "pub fn struct_k(lock_k u64, _muro__u_1 u64) u64"
+    assert src =~ "pub fn int_k(string_k u64) u64"
+    assert src =~ "pub fn assert_k(in_k u64) u64"
+  end
+
   test "the CLI writes stem.v and refuses the other flags" do
     dir = fresh!()
     path = Path.join(dir, "half_ok.muro")
@@ -147,6 +214,7 @@ defmodule Muro.EmitVTest do
     assert help =~ "muro emit book.muro --backend v"
     assert help =~ "https://muro-lang.dev/docs/v"
     assert help =~ "--v-module"
+    assert help =~ "neither a V keyword nor a primitive type name"
     assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--backend v"
 
     for {flag, needle} <- [
