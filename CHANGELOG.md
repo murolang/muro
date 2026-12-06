@@ -6,13 +6,16 @@ Callers change nothing. This is additive.
 
 `agda/Muro/Deriv.agda` is the Brzozowski derivative of a protocol by one
 move, on the finite fragment of `Muro.Prefix` (end, send, recv, choose,
-and branch), under `--safe`. `accept` is the derivative test. A list of
-moves is a legal prefix exactly when every successive residual exists,
-so `accept` is complete as well as sound. The derivative of the other
-end is the other end of the derivative. Each residual is a strictly
-smaller protocol, so one protocol has finitely many derivatives.
-Recursion, a named continuation, a dependent payload, an evidence
-bound, an indexed bit, and a case have no derivative in this module.
+and branch), under `--safe`. `accept` is the derivative test. `δ-sound`
+and `δ-complete` say a move is legal exactly when its residual exists
+and the rest of the word is legal there. `legal⇔residual` says a list
+is a legal prefix if and only if `Is-just (δ* ms S)`, so `accept` is
+complete as well as sound. The derivative of the other end is the other
+end of the derivative. Each residual is a strictly smaller protocol.
+`residual-len` and `δ*-closed` say the reachable residuals of `S` are
+the list `residuals S`, of length at most `size S`. Recursion, a named
+continuation, a dependent payload, an evidence bound, an indexed bit,
+and a case have no derivative in this module.
 
 The page is [Sessions](manual/sessions.md#a-legal-prefix).
 
