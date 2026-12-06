@@ -94,6 +94,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Productive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda

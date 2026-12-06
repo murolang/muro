@@ -193,7 +193,7 @@ end
 
 The checker is what you trust. Its rules are a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
 
-For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. A non-mutual recursive call that `checkRecGo` accepts passes a smaller variable (`checkRecGo-small`). That certificate is not a proof that an accepted block terminates, and it does not cover a mutual block. Outside those theorems: termination of accepted recursion, the earlier-index case, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
 ## Docs
 
