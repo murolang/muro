@@ -165,6 +165,28 @@ defmodule Muro.EmitAsmAllocTest do
       dump = assemble_dump!(header() <> body)
       assert_objdump_copy_encodings(dump)
     end
+
+    test "a frame slot past 1020 reuses one r7 window" do
+      ops = [
+        {:mldr, :v, 0, 300},
+        {:mstr, :v, 0, 301},
+        {:mstr, :v, 0, 302},
+        {:ret, [{:v, 0}]}
+      ]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "far",
+          export: true,
+          prefix: ".Lf",
+          ops: ops,
+          mems: [%{id: 0, words: 400, align: 4}],
+          out_bytes: 0
+        })
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      assert length(Regex.scan(~r/\[r7, #/, body)) >= 2
+    end
   end
 
   defp spec(ops) do

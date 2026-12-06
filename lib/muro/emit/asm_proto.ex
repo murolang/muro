@@ -608,8 +608,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:byt, bin}, st) when is_binary(bin) do
-    {lab, st} = fresh(st)
-    st = %{st | rod: [{lab, bin} | st.rod]}
+    {lab, st} = rod_put(st, bin)
     {la, st} = load_addr("r0", lab, st)
     {la ++ load32("r1", byte_size(bin)), st}
   end
@@ -1249,17 +1248,51 @@ defmodule Muro.Emit.AsmProto do
       |> Enum.reverse()
       |> Enum.map(fn {lab, bin} ->
         bytes = bin |> :binary.bin_to_list() |> Enum.join(", ")
-        "#{lab}:\n  .byte #{bytes}"
+        rodata_piece(lab, "  .byte #{bytes}", byte_size(bin))
       end)
 
     empty =
       if MapSet.member?(st.used, "muro_empty_bytes"),
-        do: ["muro_empty_bytes:\n  .byte 0"],
+        do: [rodata_piece("muro_empty_bytes", "  .byte 0", 1)],
         else: []
 
-    case lits ++ empty do
-      [] -> []
-      parts -> [Enum.join([".section .rodata", ".align 2" | parts], "\n")]
+    lits ++ empty
+  end
+
+  # A group per literal. `--gc-sections` drops a group nobody calls,
+  # and two objects that emit the same bytes keep one copy.
+  defp rodata_piece(lab, body, size) do
+    Enum.join(
+      [
+        ".section .rodata.#{lab},\"aG\",%progbits,#{lab},comdat",
+        ".weak #{lab}",
+        ".align 2",
+        "#{lab}:",
+        body,
+        ".size #{lab}, #{size}"
+      ],
+      "\n"
+    )
+  end
+
+  defp rod_put(st, bin) do
+    case Enum.find(st.rod, fn {_lab, have} -> have == bin end) do
+      {lab, _} ->
+        {lab, st}
+
+      nil ->
+        digest =
+          :crypto.hash(:sha256, bin)
+          |> Base.encode16(case: :lower)
+          |> binary_part(0, 16)
+
+        lab = "muro_b_#{digest}"
+
+        if Enum.any?(st.rod, fn {have, _} -> have == lab end) do
+          raise "asm rodata label collision #{lab}"
+        else
+          {lab, %{st | rod: [{lab, bin} | st.rod]}}
+        end
     end
   end
 
