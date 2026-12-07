@@ -124,7 +124,7 @@ defmodule Muro.Emit.JS.Host do
     [
       "// A cross is one host effect. A stay is not a call.",
       "// The function binds the host for this call. The module does not keep it.",
-      "// The proof stops at the move.",
+      "// The call is trusted generated code, covered by emit tests. There is no verified compilation.",
       "export function #{factory}(host) {",
       "  if (host === null || typeof host !== \"object\" || Array.isArray(host)) {",
       "    throw new Error(\"missing host effects\");",

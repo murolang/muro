@@ -43,7 +43,7 @@ defmodule Muro.CLI do
     Muro.CLI.Text.page([
       "muro #{version}, an explicit affine dependent type theory\n\n" <>
         Muro.CLI.Text.prose("""
-        muro checks a book of definitions, then emits verified code to Elixir/OTP, C, Rust, Zig, or Cortex-M assembly from one source. A spec never becomes evidence, and evidence never becomes a run \u{2014} only run terms are emitted. The executable carries its own Erlang runtime and does not compile or start a host application.
+        muro checks a book of definitions, then emits run definitions to Elixir/OTP, C, Rust, Zig, or Cortex-M assembly from one source. There is no verified compilation. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. The executable carries its own Erlang runtime and does not compile or start a host application.
         """),
       Muro.CLI.Text.section(
         "USAGE",
