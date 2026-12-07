@@ -388,10 +388,10 @@ defmodule Muro.UnboxedTest do
       assert zsrc =~ ".stop =>"
 
       assert zsrc =~
-               "pub fn on(muro__allocator: muro__std.mem.Allocator) !u64 {\n    _ = muro__allocator;\n    return @as(u64, 1);\n}"
+               "pub fn on() u64 {\n    return @as(u64, 1);\n}"
 
       assert zsrc =~
-               "pub fn off(muro__allocator: muro__std.mem.Allocator) !u64 {\n    _ = muro__allocator;\n    return @as(u64, 2);\n}"
+               "pub fn off() u64 {\n    return @as(u64, 2);\n}"
 
       refute zsrc =~ "fn go("
       refute zsrc =~ "fn stop("
@@ -734,21 +734,20 @@ defmodule Muro.UnboxedTest do
     const std = @import("std");
     const u = @import("unboxed.zig");
     test "scan allocates nothing" {
-        const ally = std.testing.failing_allocator;
         const plain = "abcd";
         const nl = "ab\\ncd";
         const p: u.muro__slice = .{ .p = plain.ptr, .n = 4 };
         const s: u.muro__slice = .{ .p = nl.ptr, .n = 5 };
-        const a = try u.scan(ally, p);
-        try std.testing.expectEqual(@as(u64, 4), try u.nOf(ally, a));
-        try std.testing.expectEqual(@as(u64, 0), try u.marksOf(ally, a));
-        const v = try u.viewOf(ally, a);
+        const a = u.scan(p);
+        try std.testing.expectEqual(@as(u64, 4), u.nOf(a));
+        try std.testing.expectEqual(@as(u64, 0), u.marksOf(a));
+        const v = u.viewOf(a);
         try std.testing.expect(v.p == plain.ptr);
         try std.testing.expectEqual(@as(usize, 4), v.n);
-        const b = try u.scan(ally, s);
-        try std.testing.expectEqual(@as(u64, 5), try u.nOf(ally, b));
-        try std.testing.expectEqual(@as(u64, 1), try u.marksOf(ally, b));
-        const w = try u.viewOf(ally, b);
+        const b = u.scan(s);
+        try std.testing.expectEqual(@as(u64, 5), u.nOf(b));
+        try std.testing.expectEqual(@as(u64, 1), u.marksOf(b));
+        const w = u.viewOf(b);
         try std.testing.expect(w.p == nl.ptr);
         try std.testing.expectEqual(@as(usize, 2), w.n);
     }
@@ -936,9 +935,9 @@ defmodule Muro.UnboxedTest do
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const ally = arena.allocator();
-        try std.testing.expectEqual(@as(u64, 0), try c.take(ally, try c.miss(ally)));
-        try std.testing.expectEqual(@as(u64, 7), try c.take(ally, try c.hit(ally)));
-        try std.testing.expectEqual(@as(u64, 0), try c.fromMiss(ally));
+        try std.testing.expectEqual(@as(u64, 0), c.take(c.miss()));
+        try std.testing.expectEqual(@as(u64, 7), c.take(try c.hit(ally)));
+        try std.testing.expectEqual(@as(u64, 0), c.fromMiss());
         try std.testing.expectEqual(@as(u64, 7), try c.fromHit(ally));
     }
     """
@@ -1001,9 +1000,8 @@ defmodule Muro.UnboxedTest do
     const std = @import("std");
     const f = @import("flag.zig");
     test "both arms" {
-        const ally = std.testing.failing_allocator;
-        try std.testing.expectEqual(@as(u64, 1), try f.on(ally));
-        try std.testing.expectEqual(@as(u64, 2), try f.off(ally));
+        try std.testing.expectEqual(@as(u64, 1), f.on());
+        try std.testing.expectEqual(@as(u64, 2), f.off());
     }
     """
   end

@@ -378,6 +378,7 @@ defmodule Muro do
 
   @doc """
   Write `<name>.zig` next to `path` for its run definitions.
+  A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union.
   `zig` translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_zig(path, opts \\ []) do
