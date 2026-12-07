@@ -973,7 +973,7 @@ defmodule Muro.EmitHaskellLiveTest do
   end
 
   defp ghc!(dir, args) do
-    {out, code} = System.cmd(@ghc, args, cd: dir, stderr_to_stdout: true)
+    {out, code} = System.cmd(@ghc || "ghc", args, cd: dir, stderr_to_stdout: true)
     assert code == 0, out
     out
   end
@@ -981,7 +981,7 @@ defmodule Muro.EmitHaskellLiveTest do
   defp ghc_fail!(dir, args, source) do
     file = List.last(args)
     File.write!(Path.join(dir, file), source)
-    {out, code} = System.cmd(@ghc, args, cd: dir, stderr_to_stdout: true)
+    {out, code} = System.cmd(@ghc || "ghc", args, cd: dir, stderr_to_stdout: true)
     assert code != 0, out
     out
   end

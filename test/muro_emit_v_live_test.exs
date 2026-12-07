@@ -360,7 +360,7 @@ defmodule Muro.EmitVLiveTest do
   defp vtest!(dir, args), do: v!(dir, args)
 
   defp v!(dir, args) do
-    {out, code} = System.cmd(@v, args, cd: dir, stderr_to_stdout: true)
+    {out, code} = System.cmd(@v || "v", args, cd: dir, stderr_to_stdout: true)
     assert code == 0, out
     out
   end

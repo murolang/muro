@@ -34,7 +34,18 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # real and the absolute projection onto a finite binary32 value. It is
 # --safe and is not imported by Check or Soundness. ExampleReals is the checker
 # mirror of examples/real_proj.muro. It imports Check. Family is the keyed-family
-# hold rule. It is --safe and is not imported by Muro.agda.
+# hold rule. It is --safe and is not imported by Muro.agda. Own is a fractional
+# buffer permission algebra on a sidecar heap beside the closed-run image (Share,
+# Perm, Heap, Run, Example, Image). Authorized programs are never refused (safe). A write or a
+# free without the whole local share is refused and leaves that heap
+# unchanged (unauth-write, unauth-exec). The machine checks only the
+# local share. frame is the accepted class under Disj. For an
+# Auth derivation, exec and the erased machine exec0 agree on the heap and the
+# outcome (erase-agrees). erase-changes-heap is an unauthorized program: deleting
+# a split turns a refusal into a write. Image imports Muro.IR.Soundness and proves
+# the sidecar agrees with ev. The other five do not import the IR. None of them
+# import Check, Judgement, or Muro.Soundness. The IR has no store. This is not a
+# theorem about an emitter.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
 agda: agda-safe agda-all
@@ -42,6 +53,12 @@ agda: agda-safe agda-all
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Share.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Perm.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Heap.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Run.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Example.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Image.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Run.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Match.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Preserve.agda
@@ -104,10 +121,12 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Word.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordLink.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/WordLaw.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/NatPrim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/String.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Bytes.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Gpu.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda

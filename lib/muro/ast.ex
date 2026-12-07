@@ -183,6 +183,7 @@ defmodule Muro.Ast do
           | :some
           | :none
           | :link
+          | :law
 
   @type defn :: %{
           name: name,

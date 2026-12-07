@@ -20,8 +20,10 @@ import Muro.DescentAccept
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
+import Muro.Gpu
 import Muro.WordElim
 import Muro.WordLink
+import Muro.WordLaw
 import Muro.SubstLemmas
 import Muro.Spine
 import Muro.Reduction
@@ -42,6 +44,12 @@ import Muro.SigWf
 import Muro.Productive
 import Muro.IR
 import Muro.IR.Soundness
+import Muro.Own.Share
+import Muro.Own.Perm
+import Muro.Own.Heap
+import Muro.Own.Run
+import Muro.Own.Example
+import Muro.Own.Image
 import Muro.IR.Soundness.Run
 import Muro.IR.Soundness.Match
 import Muro.IR.Soundness.Preserve

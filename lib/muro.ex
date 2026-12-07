@@ -283,6 +283,26 @@ defmodule Muro do
   end
 
   @doc """
+  Emit the U32 and U8 fragment of `path` as WGSL compute kernels.
+
+  Without `out:`, returns `{:ok, text}`: each accepted kernel, a comment
+  for each refused run, and the Rust session image. With `out: dir`,
+  writes `dir/kernels/<name>.wgsl` and a wgpu crate at `dir`
+  (`Cargo.toml` and `src/lib.rs`) and returns `{:ok, paths}`.
+  A run outside the fragment is named in a comment and is not approximated.
+  """
+  def emit_wgsl(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+
+    with {:ok, book} <- checked_book(path, opts) do
+      case Keyword.get(opts, :out) do
+        nil -> Emit.Wgsl.render(book, stem)
+        dir when is_binary(dir) -> Emit.Wgsl.write(book, stem, dir)
+      end
+    end
+  end
+
+  @doc """
   Write `<name>.lean` next to `path`: one Lean 4 file that needs Lean 4
   core only. `data` types are `inductive`s, runs are total `def`s, a
   session or a choreography monitor is a total `step` returning `Except`,

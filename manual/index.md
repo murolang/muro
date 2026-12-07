@@ -19,7 +19,7 @@ People who want a program today: [Start](start.md), then [Marks](marks.md), [The
 
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
-A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`.
+A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`.
 
 To change the calculus, stop. That is [Extending the kernel](extending.md).
 
@@ -41,7 +41,7 @@ To change the calculus, stop. That is [Extending the kernel](extending.md).
 
 ## How we know the checker is right
 
-The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md).
+The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
 
 This manual is the language book. Elixir API docs, when published, are `@moduledoc` and `mix docs`, not this folder.
 

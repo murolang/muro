@@ -62,7 +62,7 @@
 -- of an `mData` match, nat, unit, empty, dty, mEmp, idt, rfl, rwt,
 -- ann, prod, nu, unf, ucons, i64, f32ty, tensor, addi, muli, addt,
 -- toi64, packi. Word formers that are not
--- computations: wty, wbool, wopt, woptk, wlink (`stepW` returns
+-- computations: wty, wbool, wopt, woptk, wlink, wlaw (`stepW` returns
 -- nothing). IR: Uncons, Abort, and Stream evaluate to nothing. There
 -- is no Lam or Appv in this image. The closures flag is a separate
 -- image, `Muro.IR.Closures`, and its λ fragment is proved in
@@ -413,7 +413,7 @@ elook-skip {x} {y} neq with x ≟ y
 ------------------------------------------------------------------------
 -- Word step. The arithmetic is `Muro.Word`. Comparisons are booleans.
 -- Checked operations, div, and rem are options. A type former returns
--- nothing: wty, wbool, wopt, woptk, wlink.
+-- nothing: wty, wbool, wopt, woptk, wlink, wlaw.
 ------------------------------------------------------------------------
 
 optWord : WKind → Maybe ℕ → Val
@@ -1373,6 +1373,7 @@ image-wrd wnone [] [] tm lay eq = wordLay ku8 , sym (,proj₁ (ok× eq))
 image-wrd wnone (_ ∷ _) _ _ _ eq = ⊥-elim (fail≢ok eq)
 image-wrd wnone [] (_ ∷ _) _ _ eq = ⊥-elim (fail≢ok eq)
 image-wrd wlink _ _ _ _ eq = ⊥-elim (fail≢ok eq)
+image-wrd wlaw _ _ _ _ eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- Elaboration preserves values on the core fragment. `prog` is the
