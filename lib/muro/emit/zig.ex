@@ -8,9 +8,22 @@ defmodule Muro.Emit.Zig do
   `c:unboxed`, `c:unsupported`. A string is `muro__str`, an `extern struct`
   of a pointer and an octet length. An `Opt` of unboxed data is `c:unboxed`.
 
-  Every run takes an allocator first and returns an error union. A caller
-  can pass a `muro__std.heap.ArenaAllocator` and reset it. `Nat` is
-  `muro__Nat`, a `u64`. `suc` and a library `plus` panic with
+  A function takes `muro__allocator` first only if it allocates,
+  directly or through a call; a function without it returns a plain
+  type; a function with it returns an error union. The set is the
+  least fixpoint of that relation. A recursive function that never
+  allocates stays allocator-free, and so does a pair of functions
+  that only call each other. Overflow is `@panic`. A caller can pass
+  a `muro__std.heap.ArenaAllocator` and reset it.
+
+  A stream step is called through the `muro__Step` function pointer.
+  `uncons` does not know which step it is, so every stream step takes
+  the allocator and returns `anyerror!*const Pair`, even when that
+  step's body does not allocate. A fold step is a direct call and
+  follows the same rule as a run. An unapplied lambda is refused
+  (`c:lambda`), so a lambda is not a function pointer.
+
+  `Nat` is `muro__Nat`, a `u64`. `suc` and a library `plus` panic with
   `muro Nat overflow` when the value is already 2^64−1. A numeral that
   does not fit is refused. A parameter, a return, a data field, an
   `Opt`, and an environment capture are that integer. A pair slot and a
@@ -138,7 +151,7 @@ defmodule Muro.Emit.Zig do
                 layout: fun.ret,
                 param_layouts: Enum.map(fun.params, &Muro.IR.param_lay/1),
                 params: Enum.map(params, fn {_src, rn, _lay} -> rn end),
-                ret: "!" <> pty(fun.ret, st1),
+                ret: ret_ty(st1, {:run, fun.name}, fun.ret),
                 export: fun.export,
                 head: head
               }
@@ -212,6 +225,7 @@ defmodule Muro.Emit.Zig do
       {step_info, taken} = step_infos(stream_steps, scan.steps, taken)
       {names, taken} = names_of(book, taken, spell)
       {step_names, globals} = name_steps(steps, taken, spell)
+      needs = allocator_needs(funs, book)
 
       st = %{
         book: book,
@@ -227,7 +241,8 @@ defmodule Muro.Emit.Zig do
         atom_vals: atom_vals,
         val_names: val_names,
         step_info: step_info,
-        globals: globals
+        globals: globals,
+        needs: needs
       }
 
       {:ok, st, groups, scan, flags, steps, step_info}
@@ -259,7 +274,7 @@ defmodule Muro.Emit.Zig do
 
       discards =
         []
-        |> alloc_discard(fun.body, st, lines, expr)
+        |> alloc_discard({:fold, fun.name}, st, lines, expr)
         |> param_discards(params, fun.body)
 
       body = fn_body(discards ++ lines, expr)
@@ -278,14 +293,14 @@ defmodule Muro.Emit.Zig do
 
     env = Enum.reduce(params, [], fn {src, rn, lay}, env -> [{src, rn, lay} | env] end)
     st = Map.merge(st0, %{n: 0, blk: 0, scope: scope})
+    key = {:fold, fun.name}
 
     args =
-      ["#{al()}: #{alloc_ty()}"] ++
+      alloc_args(st, key) ++
         Enum.map(params, fn {_src, rn, lay} -> "#{rn}: #{pty(lay, st)}" end)
 
-    ret = "!" <> pty(fun.ret, st)
     name = Map.fetch!(st.step_names, fun.name)
-    {"fn #{name}(#{Enum.join(args, ", ")}) #{ret}", env, st, params}
+    {"fn #{name}(#{Enum.join(args, ", ")}) #{ret_ty(st, key, fun.ret)}", env, st, params}
   end
 
   defp emit_run(fun, st0) do
@@ -295,14 +310,15 @@ defmodule Muro.Emit.Zig do
     end
   end
 
-  # Library `Nat` arithmetic is the host integer. The signature stays
-  # the run's signature, including the allocator, which the body does
-  # not use. `plus` panics on overflow. `pred` and `minus` saturate.
+  # Library `Nat` arithmetic is the host integer. The body does not
+  # allocate, so the signature has no allocator and the result is plain.
+  # `plus` panics on overflow. `pred` and `minus` saturate.
   defp emit_nat_run(op, fun, st0) do
     {head, _env, st, params} = run_open(fun, st0)
     args = Enum.map(params, fn {_src, rn, _lay} -> rn end)
     {lines, expr} = nat_prim_zig(op, args, st)
-    body = fn_body(["_ = #{al()};"] ++ lines, expr)
+    discards = alloc_discard([], {:run, fun.name}, st, lines, expr)
+    body = fn_body(discards ++ lines, expr)
     {:ok, "#{head} {\n#{body}\n}"}
   end
 
@@ -336,7 +352,7 @@ defmodule Muro.Emit.Zig do
 
       discards =
         []
-        |> alloc_discard(fun.body, st, lines, expr)
+        |> alloc_discard({:run, fun.name}, st, lines, expr)
         |> param_discards(params, fun.body)
 
       body = fn_body(discards ++ lines, expr)
@@ -345,6 +361,8 @@ defmodule Muro.Emit.Zig do
   end
 
   defp run_open(fun, st0) do
+    # Reserve the allocator spelling even when this function does not
+    # take it, so a later binder's suffix does not move.
     scope0 = st0.globals |> Name.open() |> Name.see(al())
 
     {params, scope} =
@@ -355,15 +373,15 @@ defmodule Muro.Emit.Zig do
 
     env = Enum.reduce(params, [], fn {src, rn, lay}, env -> [{src, rn, lay} | env] end)
     st = Map.merge(st0, %{n: 0, blk: 0, scope: scope})
+    key = {:run, fun.name}
 
     args =
-      ["#{al()}: #{alloc_ty()}"] ++
+      alloc_args(st, key) ++
         Enum.map(params, fn {_src, rn, lay} -> "#{rn}: #{pty(lay, st)}" end)
 
     vis = if fun.export, do: "pub ", else: ""
-    ret = "!" <> pty(fun.ret, st)
     name = Map.fetch!(st.names, fun.name)
-    {"#{vis}fn #{name}(#{Enum.join(args, ", ")}) #{ret}", env, st, params}
+    {"#{vis}fn #{name}(#{Enum.join(args, ", ")}) #{ret_ty(st, key, fun.ret)}", env, st, params}
   end
 
   defp step_head(fun, st) do
@@ -393,7 +411,7 @@ defmodule Muro.Emit.Zig do
       with {:ok, {lines, ex, lay, eff, st}} <- emit_tm(fun.body, env, st) do
         target = pair_target(lay)
         expr = coerce(force(ex, eff), lay, target, st)
-        discards = alloc_discard([], fun.body, st, lines, ex)
+        discards = alloc_discard([], {:step, fun.name}, st, pro ++ lines, expr)
         body = fn_body(discards ++ pro ++ lines, expr)
         {:ok, "#{step_head(fun, st)} {\n#{body}\n}"}
       end
@@ -507,8 +525,11 @@ defmodule Muro.Emit.Zig do
               |> Enum.zip()
               |> Enum.map(fn {ex, from, eff, to} -> coerce(force(ex, eff), from, to, st) end)
 
-            call = "#{Map.fetch!(st.names, name)}(#{Enum.join([al() | coerced], ", ")})"
-            {:ok, {lines, call, fun.ret, :fail, st}}
+            alloc? = takes?(st, {:run, name})
+            passed = if alloc?, do: [al() | coerced], else: coerced
+            call = "#{Map.fetch!(st.names, name)}(#{Enum.join(passed, ", ")})"
+            eff = if alloc?, do: :fail, else: :pure
+            {:ok, {lines, call, fun.ret, eff, st}}
           end
         end
     end
@@ -739,8 +760,11 @@ defmodule Muro.Emit.Zig do
         "const #{tmp} = struct { const data = [_]u8{#{bytes}}; };"
       ]
 
+      # `@as` keeps the value a `muro__slice` after it is bound. An untyped
+      # `.{ .p, .n }` becomes its own struct, and Zig will not pass that
+      # to a function that takes `muro__slice`.
       expr =
-        ".{ .p = @as([*]const u8, @ptrCast(&#{tmp}.data)), .n = #{tmp}.data.len }"
+        "@as(#{g("slice")}, .{ .p = @as([*]const u8, @ptrCast(&#{tmp}.data)), .n = #{tmp}.data.len })"
 
       {:ok, {lines, expr, :slice, :pure, st}}
     end
@@ -859,8 +883,11 @@ defmodule Muro.Emit.Zig do
       {rest, st} = local(st, nil)
       fname = Map.fetch!(st.step_names, step)
       cap_args = Enum.map(Enum.zip(ces, ceffs), fn {ex, eff} -> force(ex, eff) end)
-      args = Enum.join([al() | cap_args] ++ [byte, rest, acc], ", ")
+      alloc? = takes?(st, {:fold, step})
+      passed = if alloc?, do: [al() | cap_args], else: cap_args
+      args = Enum.join(passed ++ [byte, rest, acc], ", ")
       slice = g("slice")
+      assign = if alloc?, do: "try #{fname}(#{args})", else: "#{fname}(#{args})"
 
       more = [
         "var #{acc}: #{pty(zlay, st)} = #{force(ze, zeff)};",
@@ -868,7 +895,7 @@ defmodule Muro.Emit.Zig do
         "while (#{cur}.n > 0) {",
         "    const #{byte}: u8 = #{cur}.p[0];",
         "    const #{rest}: #{slice} = .{ .p = #{cur}.p + 1, .n = #{cur}.n - 1 };",
-        "    #{acc} = try #{fname}(#{args});",
+        "    #{acc} = #{assign};",
         "    #{cur} = #{rest};",
         "}"
       ]
@@ -1678,19 +1705,409 @@ defmodule Muro.Emit.Zig do
     {name, %{st | blk: st.blk + 1, scope: scope}}
   end
 
-  # ofNat and toNat name the allocator in the emitted text. Discarding a
-  # parameter that text also names is an error, so the scan sees the
-  # statements and the result expression, not only the source term.
-  defp alloc_discard(prefix, body, st, lines, expr) do
+  # A function that does not take the allocator has nothing to discard.
+  # One that does, and whose text never names it, discards the parameter.
+  # `_ = x` beside a use of `x` is legal, so the scan looks at the
+  # emitted statements and the coerced result, not the source term.
+  defp alloc_discard(prefix, key, st, lines, expr) do
     name = al()
 
     used =
-      mentions_alloc?(body, st) or
-        Enum.any?(lines, &String.contains?(&1, name)) or
-        String.contains?(expr, name)
+      takes?(st, key) and
+        (Enum.any?(lines, &String.contains?(&1, name)) or String.contains?(expr, name))
 
-    if used, do: prefix, else: prefix ++ ["_ = #{name};"]
+    if takes?(st, key) and not used, do: prefix ++ ["_ = #{name};"], else: prefix
   end
+
+  defp takes?(st, key), do: MapSet.member?(st.needs, key)
+
+  defp alloc_args(st, key) do
+    if takes?(st, key), do: ["#{al()}: #{alloc_ty()}"], else: []
+  end
+
+  defp ret_ty(st, key, lay) do
+    bang = if takes?(st, key), do: "!", else: ""
+    bang <> pty(lay, st)
+  end
+
+  # `needs(f)` is true when `f` allocates, when `f` is a stream step, or
+  # when `f` calls a function already in the set. Stream steps are
+  # forced: `uncons` calls them through `muro__Step`, and the callee is
+  # not known at the call. A fold step is a direct call and is not forced.
+  # A library Nat operation is not walked: the emitted body is the host
+  # integer, which does not allocate. That shortcut is only for a user
+  # run. A generated step can share a source name with a declaration.
+  defp allocator_needs(funs, book) do
+    by_key = Map.new(funs, &{fun_key(&1), &1})
+
+    infos =
+      Map.new(funs, fn fun ->
+        key = fun_key(fun)
+        {direct, calls} = scan_alloc(fun, key, by_key, book)
+        {key, %{direct: direct, calls: calls, forced: match?({:step, _}, key)}}
+      end)
+
+    close_needs(infos, MapSet.new())
+  end
+
+  defp fun_key(fun) do
+    cond do
+      Map.get(fun, :fold) == true -> {:fold, fun.name}
+      Map.get(fun, :generated) == true -> {:step, fun.name}
+      true -> {:run, fun.name}
+    end
+  end
+
+  defp scan_alloc(fun, {:run, name} = key, by_key, book) do
+    if match?({:ok, _}, Muro.Emit.NatPrim.op_of(name, book)) do
+      {false, MapSet.new()}
+    else
+      scan_alloc_body(fun, key, by_key, book)
+    end
+  end
+
+  defp scan_alloc(fun, key, by_key, book), do: scan_alloc_body(fun, key, by_key, book)
+
+  defp scan_alloc_body(fun, key, by_key, book) do
+    env =
+      Enum.reduce(fun.params, [], fn p, env ->
+        [{elem(p, 0), IR.param_lay(p)} | env]
+      end)
+
+    ctx = %{book: book, by_key: by_key}
+    {direct, calls, lay} = alloc_walk(fun.body, env, ctx)
+    target = if match?({:step, _}, key), do: pair_target(lay), else: fun.ret
+    {direct or boxes?(lay, target), calls}
+  end
+
+  defp close_needs(infos, acc) do
+    next =
+      Enum.reduce(infos, acc, fn {key, %{direct: direct, calls: calls, forced: forced}}, acc ->
+        if forced or direct or Enum.any?(calls, &MapSet.member?(acc, &1)) do
+          MapSet.put(acc, key)
+        else
+          acc
+        end
+      end)
+
+    if MapSet.equal?(next, acc), do: acc, else: close_needs(infos, next)
+  end
+
+  # Boxing `Nat` or `String` into `*const anyopaque` is `try muro__box_*`.
+  # That is the only coerce that allocates. Other coercions copy or reveal.
+  defp boxes?(from, :opaque) when from in [:nat, :string], do: true
+  defp boxes?(_from, _to), do: false
+
+  defp alloc_walk({:var, name}, env, _ctx) do
+    lay =
+      Enum.find_value(env, :opaque, fn
+        {^name, lay} -> lay
+        _ -> nil
+      end)
+
+    {false, MapSet.new(), lay}
+  end
+
+  defp alloc_walk(:ze, _env, _ctx), do: {false, MapSet.new(), :nat}
+  defp alloc_walk(:tt, _env, _ctx), do: {false, MapSet.new(), :unit}
+  defp alloc_walk(:abort, _env, _ctx), do: {false, MapSet.new(), :never}
+
+  defp alloc_walk({:nat, n}, _env, _ctx) when is_integer(n), do: {false, MapSet.new(), :nat}
+
+  # `suc` stays at `Nat`, so nothing is boxed here. Boxing into an
+  # opaque slot is decided where the target layout is known.
+  defp alloc_walk({:su, u}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(u, env, ctx)
+    {direct, calls, :nat}
+  end
+
+  defp alloc_walk({:call, name, args}, env, ctx) do
+    {direct, calls, lays} = walk_all(args, env, ctx)
+    key = {:run, name}
+    calls = MapSet.put(calls, key)
+
+    case Map.fetch(ctx.by_key, key) do
+      {:ok, fun} ->
+        params = Enum.map(fun.params, &IR.param_lay/1)
+
+        if length(params) == length(lays) do
+          boxed = Enum.any?(Enum.zip(lays, params), fn {from, to} -> boxes?(from, to) end)
+          {direct or boxed, calls, fun.ret}
+        else
+          {true, calls, fun.ret}
+        end
+
+      :error ->
+        {true, calls, :opaque}
+    end
+  end
+
+  defp alloc_walk({:con, "Atom", _name, []}, _env, _ctx) do
+    {false, MapSet.new(), {:data, "Atom"}}
+  end
+
+  defp alloc_walk({:con, dname, cname, args}, env, ctx) do
+    {direct, calls, lays} = walk_all(args, env, ctx)
+
+    case ctor_fields(ctx.book, dname, cname) do
+      {:ok, []} ->
+        {direct, calls, {:data, dname}}
+
+      {:ok, fields} when length(fields) == length(lays) ->
+        boxed = Enum.any?(Enum.zip(lays, fields), fn {from, to} -> boxes?(from, to) end)
+        creates = not unboxed_name?(ctx.book, dname)
+        {direct or boxed or creates, calls, {:data, dname}}
+
+      _ ->
+        {true, calls, {:data, dname}}
+    end
+  end
+
+  # The payload is erased. The emitter does not print it.
+  defp alloc_walk({:let, name, :erased, _g, _val, body}, env, ctx) do
+    alloc_walk(body, [{name, :opaque} | env], ctx)
+  end
+
+  defp alloc_walk({:let, _name, _lay, _g, val, :abort}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(val, env, ctx)
+    {direct, calls, :never}
+  end
+
+  defp alloc_walk({:let, name, lay, _g, val, body}, env, ctx) do
+    {vd, vc, vlay} = alloc_walk(val, env, ctx)
+    {bd, bc, blay} = alloc_walk(body, [{name, lay} | env], ctx)
+    {vd or bd or boxes?(vlay, lay), MapSet.union(vc, bc), blay}
+  end
+
+  defp alloc_walk({:pair, a, b}, env, ctx) do
+    {ad, ac, alay} = alloc_walk(a, env, ctx)
+    {bd, bc, blay} = alloc_walk(b, env, ctx)
+    {ad or bd or true, MapSet.union(ac, bc), {:pair, alay, blay}}
+  end
+
+  defp alloc_walk({:letp, a, b, e, body}, env, ctx) do
+    {ed, ec, elay} = alloc_walk(e, env, ctx)
+    {la, lb} = pair_halves(elay)
+    {bd, bc, blay} = alloc_walk(body, [{b, lb}, {a, la} | env], ctx)
+    {ed or bd, MapSet.union(ec, bc), blay}
+  end
+
+  defp alloc_walk({:uncons, e}, env, ctx) do
+    {direct, calls, lay} = alloc_walk(e, env, ctx)
+    {direct or true, calls, uncons_lay(lay)}
+  end
+
+  defp alloc_walk({:stream, seed, caps, step_name}, env, ctx) do
+    {sd, sc, slay} = alloc_walk(seed, env, ctx)
+    {cd, cc, _clays} = walk_all(Enum.map(caps, fn {_n, tm} -> tm end), env, ctx)
+    calls = MapSet.union(sc, cc)
+    # The step is not a call edge. `uncons` reaches it through a pointer,
+    # and every stream step is forced into the set on its own.
+    lay =
+      case Map.fetch(ctx.by_key, {:step, step_name}) do
+        {:ok, step} ->
+          case Enum.drop(step.params, length(caps)) do
+            [p | _] -> {:stream, IR.param_lay(p)}
+            [] -> {:stream, slay}
+          end
+
+        :error ->
+          {:stream, slay}
+      end
+
+    {true or sd or cd or boxes?(slay, :opaque), calls, lay}
+  end
+
+  defp alloc_walk({:match, scrut, arms}, env, ctx) do
+    {sd, sc, slay} = alloc_walk(scrut, env, ctx)
+    kind = match_kind(slay, arms, ctx.book)
+    {ad, ac, alays, miss?} = walk_arms(kind, arms, env, ctx)
+    target = join_lay(alays)
+    boxed = Enum.any?(alays, &boxes?(&1, target))
+    {sd or ad or boxed or miss?, MapSet.union(sc, ac), target}
+  end
+
+  defp alloc_walk({:wrd, k, op, args}, env, ctx) do
+    {direct, calls, _lays} = walk_all(args, env, ctx)
+    {direct, calls, word_lay(k, op)}
+  end
+
+  defp alloc_walk({:byt, bin}, _env, _ctx) when is_binary(bin),
+    do: {false, MapSet.new(), :slice}
+
+  defp alloc_walk({:bcat, a, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([a, b], env, ctx)
+    {direct or true, calls, :slice}
+  end
+
+  defp alloc_walk({:blen, a}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(a, env, ctx)
+    {direct, calls, :u64}
+  end
+
+  defp alloc_walk({:beq, a, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([a, b], env, ctx)
+    {direct, calls, :wbool}
+  end
+
+  defp alloc_walk({:bsub, s, off, len}, env, ctx) do
+    {direct, calls, _lay} = walk_all([s, off, len], env, ctx)
+    {direct, calls, :slice}
+  end
+
+  defp alloc_walk({:bget, s, i}, env, ctx) do
+    {direct, calls, _lay} = walk_all([s, i], env, ctx)
+    {direct, calls, {:opt, :u8}}
+  end
+
+  defp alloc_walk({:btil, s, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([s, b], env, ctx)
+    {direct, calls, :slice}
+  end
+
+  defp alloc_walk({:baft, s, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([s, b], env, ctx)
+    {direct, calls, :slice}
+  end
+
+  defp alloc_walk({:sbytes, s}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(s, env, ctx)
+    {direct, calls, :slice}
+  end
+
+  defp alloc_walk({:bunc, s}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(s, env, ctx)
+    {direct or true, calls, {:data, "Maybe"}}
+  end
+
+  defp alloc_walk({:bfold, step, caps, z, s}, env, ctx) do
+    {cd, cc, _} = walk_all(Enum.map(caps, fn {_n, tm} -> tm end), env, ctx)
+    {zd, zc, zlay} = alloc_walk(z, env, ctx)
+    {sd, sc, _slay} = alloc_walk(s, env, ctx)
+
+    calls =
+      cc
+      |> MapSet.union(zc)
+      |> MapSet.union(sc)
+      |> MapSet.put({:fold, step})
+
+    missing = not Map.has_key?(ctx.by_key, {:fold, step})
+    {cd or zd or sd or missing, calls, zlay}
+  end
+
+  defp alloc_walk({:str, bin}, _env, _ctx) when is_binary(bin),
+    do: {false, MapSet.new(), :string}
+
+  defp alloc_walk({:scat, a, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([a, b], env, ctx)
+    {direct or true, calls, :string}
+  end
+
+  defp alloc_walk({:slen, a}, env, ctx) do
+    {direct, calls, _lay} = alloc_walk(a, env, ctx)
+    {direct, calls, :nat}
+  end
+
+  defp alloc_walk({:seq, a, b}, env, ctx) do
+    {direct, calls, _lay} = walk_all([a, b], env, ctx)
+    {direct, calls, :wbool}
+  end
+
+  # A form the emitter refuses. Walk nested terms so a call inside one
+  # is still an edge. Do not treat the form itself as allocation: the
+  # emitter returns `c:unsupported` and writes no `try`.
+  defp alloc_walk(tm, env, ctx) when is_tuple(tm) do
+    {direct, calls, _lays} = walk_all(alloc_children(Tuple.to_list(tm)), env, ctx)
+    {direct, calls, :opaque}
+  end
+
+  defp alloc_walk(tms, env, ctx) when is_list(tms) do
+    {direct, calls, _lays} = walk_all(alloc_children(tms), env, ctx)
+    {direct, calls, :opaque}
+  end
+
+  defp alloc_walk(_tm, _env, _ctx), do: {false, MapSet.new(), :opaque}
+
+  defp alloc_children(items) do
+    Enum.filter(items, fn
+      t when is_tuple(t) or is_list(t) -> true
+      t when t in [:ze, :tt, :abort] -> true
+      _ -> false
+    end)
+  end
+
+  defp walk_all(tms, env, ctx) do
+    Enum.reduce(tms, {false, MapSet.new(), []}, fn tm, {direct, calls, lays} ->
+      {d, c, lay} = alloc_walk(tm, env, ctx)
+      {direct or d, MapSet.union(calls, c), lays ++ [lay]}
+    end)
+  end
+
+  defp walk_arms(:nat, [{:arm, "zero", [], z}, {:arm, "suc", [y], s}], env, ctx) do
+    {zd, zc, zlay} = alloc_walk(z, env, ctx)
+    {sd, sc, slay} = alloc_walk(s, [{y, :nat} | env], ctx)
+    {zd or sd, MapSet.union(zc, sc), [zlay, slay], false}
+  end
+
+  defp walk_arms(:wbool, [{:arm, "wtrue", [], t}, {:arm, "wfalse", [], f}], env, ctx) do
+    {td, tc, tlay} = alloc_walk(t, env, ctx)
+    {fd, fc, flay} = alloc_walk(f, env, ctx)
+    {td or fd, MapSet.union(tc, fc), [tlay, flay], false}
+  end
+
+  defp walk_arms({:opt, pay}, [{:arm, "wsome", [y], s}, {:arm, "wnone", [], n}], env, ctx) do
+    {sd, sc, slay} = alloc_walk(s, [{y, pay} | env], ctx)
+    {nd, nc, nlay} = alloc_walk(n, env, ctx)
+    {sd or nd, MapSet.union(sc, nc), [slay, nlay], false}
+  end
+
+  defp walk_arms(:atom, arms, env, ctx), do: walk_arm_bodies(arms, env, ctx, false)
+
+  defp walk_arms({:data, dname}, arms, env, ctx) do
+    Enum.reduce(arms, {false, MapSet.new(), [], false}, fn
+      {:arm, cname, binders, body}, {direct, calls, lays, miss} ->
+        case ctor_fields(ctx.book, dname, cname) do
+          {:ok, fields} when length(fields) == length(binders) ->
+            env1 =
+              Enum.reduce(Enum.zip(binders, fields), env, fn {b, lay}, env ->
+                [{b, lay} | env]
+              end)
+
+            {bd, bc, blay} = alloc_walk(body, env1, ctx)
+            {direct or bd, MapSet.union(calls, bc), lays ++ [blay], miss}
+
+          _ ->
+            env1 = Enum.reduce(binders, env, fn b, env -> [{b, :opaque} | env] end)
+            {bd, bc, blay} = alloc_walk(body, env1, ctx)
+            {true or bd, MapSet.union(calls, bc), lays ++ [blay], true}
+        end
+    end)
+  end
+
+  defp walk_arms(_kind, arms, env, ctx), do: walk_arm_bodies(arms, env, ctx, true)
+
+  defp walk_arm_bodies(arms, env, ctx, miss?) do
+    Enum.reduce(arms, {false, MapSet.new(), [], miss?}, fn
+      {:arm, _name, _binders, body}, {direct, calls, lays, miss} ->
+        {bd, bc, blay} = alloc_walk(body, env, ctx)
+        {direct or bd, MapSet.union(calls, bc), lays ++ [blay], miss}
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp word_lay(k, {:lit, k, _n}), do: k
+  defp word_lay(_k, op) when op in [true, false], do: :wbool
+  defp word_lay(_k, :none), do: {:opt, :opaque}
+  defp word_lay(k, {:of, k}), do: k
+  defp word_lay(_k, :ton), do: :nat
+  defp word_lay(k, op) when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr], do: k
+  defp word_lay(_k, op) when op in [:eq, :lt, :le], do: :wbool
+  defp word_lay(k, op) when op in [:cadd, :csub, :cmul, :div, :rem], do: {:opt, k}
+  defp word_lay(k, {:cast, k}), do: k
+  defp word_lay(k, :some), do: {:opt, k}
+  defp word_lay(_k, _op), do: :opaque
 
   defp param_discards(lines, params, body) do
     params
@@ -1712,62 +2129,6 @@ defmodule Muro.Emit.Zig do
   defp same_binder?({n, _, _}, name), do: n == name
   defp same_binder?({n, _}, name), do: n == name
   defp same_binder?(_, _), do: false
-
-  defp mentions_alloc?(tm, st) do
-    case tm do
-      {:call, _, _} ->
-        true
-
-      {:su, u} ->
-        mentions_alloc?(u, st)
-
-      {:pair, _, _} ->
-        true
-
-      {:uncons, _} ->
-        true
-
-      {:stream, _, _, _} ->
-        true
-
-      {:con, "Atom", _, _} ->
-        false
-
-      {:con, d, c, args} ->
-        nested = Enum.any?(args, &mentions_alloc?(&1, st))
-
-        case ctor_fields(st.book, d, c) do
-          {:ok, []} ->
-            nested
-
-          # An unboxed constructor returns the union. It does not create.
-          {:ok, _fields} ->
-            nested or not unboxed_name?(st.book, d)
-
-          :error ->
-            true
-        end
-
-      {:let, _, _, _, v, b} ->
-        mentions_alloc?(v, st) or mentions_alloc?(b, st)
-
-      {:letp, _, _, e, b} ->
-        mentions_alloc?(e, st) or mentions_alloc?(b, st)
-
-      {:match, s, arms} ->
-        mentions_alloc?(s, st) or
-          Enum.any?(arms, fn {:arm, _, _, body} -> mentions_alloc?(body, st) end)
-
-      t when is_tuple(t) ->
-        t |> Tuple.to_list() |> Enum.any?(&mentions_alloc?(&1, st))
-
-      t when is_list(t) ->
-        Enum.any?(t, &mentions_alloc?(&1, st))
-
-      _ ->
-        false
-    end
-  end
 
   defp uses?(tm, name), do: uses?(tm, name, MapSet.new())
 

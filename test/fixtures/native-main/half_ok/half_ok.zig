@@ -48,19 +48,18 @@ pub fn muro__reveal(comptime muro__T: type, muro__p: *const anyopaque) *const mu
     return @ptrCast(@alignCast(muro__p));
 }
 
-pub fn plus(muro__allocator: muro__std.mem.Allocator, n: muro__Nat, m: muro__Nat) !muro__Nat {
-    _ = muro__allocator;
+pub fn plus(n: muro__Nat, m: muro__Nat) muro__Nat {
     const muro__n = @addWithOverflow(n, m);
     if (muro__n[1] != 0) @panic("muro Nat overflow");
     return muro__n[0];
 }
 
-pub fn half(muro__allocator: muro__std.mem.Allocator, n: muro__Nat) !muro__Nat {
+pub fn half(n: muro__Nat) muro__Nat {
     return if ((n) == 0) muro__zero() else muro__blk_1: {
         const n1: muro__Nat = n - 1;
         break :muro__blk_1 (if ((n1) == 0) muro__zero() else muro__blk_0: {
             const p: muro__Nat = n1 - 1;
-            break :muro__blk_0 (muro__suc(try half(muro__allocator, p)));
+            break :muro__blk_0 (muro__suc(half(p)));
         });
     };
 }

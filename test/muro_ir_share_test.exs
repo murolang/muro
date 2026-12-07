@@ -336,12 +336,11 @@ defmodule Muro.IRShareTest do
     const std = @import("std");
     const shared = @import("shared.zig");
     pub fn main() !void {
-        const a = std.heap.page_allocator;
         const out = std.fs.File.stdout();
         for ([_][]const u8{ "abc", "", "hello, world" }) |s| {
             const sl = shared.muro__slice_of(s.ptr, s.len);
             var buf: [64]u8 = undefined;
-            const line = try std.fmt.bufPrint(&buf, "{d} {d}\\n", .{ try shared.twice(a, sl), try shared.viaWrap(a, sl) });
+            const line = try std.fmt.bufPrint(&buf, "{d} {d}\\n", .{ shared.twice(sl), shared.viaWrap(sl) });
             try out.writeAll(line);
         }
     }
@@ -1983,14 +1982,13 @@ defmodule Muro.IRShareTest do
       const std = @import("std");
       const hend = @import("hend.zig");
       pub fn main() !void {
-          const a = std.heap.page_allocator;
           const raw = [_]u8{97, 98};
           const b: []const u8 = &raw;
           const s = hend.muro__slice_of(b.ptr, b.len);
           const out = std.fs.File.stdout();
           var buf: [64]u8 = undefined;
           const line = try std.fmt.bufPrint(&buf, "{d} {d} {d}\\n", .{
-            try hend.known(a, s), try hend.hot(a, 2, s), try hend.hot(a, 0, s)
+            hend.known(s), hend.hot(2, s), hend.hot(0, s)
           });
           try out.writeAll(line);
       }
