@@ -21,6 +21,8 @@
 -- Recursion, a named continuation, a dependent payload, an evidence
 -- bound, an indexed bit, and a case have no derivative here: those
 -- protocols allow no move in this fragment, as in Muro.Prefix.
+-- A guarded `rec` is `Muro.DerivRec`. `δ-smaller` stays in this
+-- module: a jump back to `rec` is not a strictly smaller protocol.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}

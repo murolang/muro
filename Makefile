@@ -3,18 +3,20 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch
 
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncSync, AsyncRec, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe: no postulates,
-# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.Linear`,
+# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
 # A repeating protocol, and an infinite run of a buffered meeting, are
 # guarded coinductive definitions. The option is infective, so a module
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
+# `Muro.DerivRec` imports `Muro.Rec`: the derivative of a guarded
+# recursive protocol, whose residuals lie in the finite node table.
 # Check is structurally recursive on the term, with fuel only where it reduces.
 # Productive is the observation theorem for an accepted unfold. It is --safe
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
@@ -40,6 +42,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Rec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Dual.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Deriv.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda

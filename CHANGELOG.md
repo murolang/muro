@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.26.13
+
+Callers change nothing. This is additive.
+
+`agda/Muro/DerivRec.agda` is the Brzozowski derivative of a guarded
+recursive protocol, under `--safe`. The finite fragment in
+`Muro.Deriv` is unchanged, including `δ-smaller`. A successful
+elaboration compiles to a finite table of guarded heads. One move
+unfolds that head and lands on the continuation; a variable is an
+edge to the node of its binder. `δ-sound`, `δ-complete`, and
+`legal⇔residual` say a word is a legal prefix exactly when the
+residual node exists, including a word that goes around the loop.
+`closure` is the list of node indices. `δ*-closed` says every
+residual is a member, and `residual-len` says that list has the
+length of the table. A jump back to `rec` is not a strictly smaller
+protocol. An unguarded `rec` has no derivative. A dependent payload,
+an evidence bound, an indexed bit, and a case have no derivative
+here. The Elixir checker does not compute this derivative.
+
+The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+### Files
+
+- `agda/Muro/DerivRec.agda`
+- `agda/Muro/Deriv.agda`
+- `agda/Muro/Prefix.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `lib/muro/prefix.ex`
+- `manual/sessions.md`
+- `manual/proofs.md`
+- `manual/limits.md`
+- `manual/extending.md`
+- `manual/for-agents.md`
+- `README.md`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.13"}`.
+- Version 0.26.13.
+
 ## 0.26.12
 
 Callers change nothing. This is additive.

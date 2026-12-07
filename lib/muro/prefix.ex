@@ -2,7 +2,9 @@ defmodule Muro.Prefix do
   @moduledoc false
 
   # The Elixir mirror of `Leg` and `accept` in `agda/Muro/Prefix.agda`
-  # for `end`, `send`, `recv`, `choose`, and `branch`. Recursion, a
+  # for `end`, `send`, `recv`, `choose`, and `branch`. The Agda
+  # derivative of a guarded recursive protocol is `Muro.DerivRec`.
+  # This checker does not compute that derivative. Recursion, a
   # named continuation, a dependent payload, an evidence bound, an
   # indexed bit, a `case` on the constructor just exchanged, and the
   # numeric `at` of the C stepper are decided here. They are not that
