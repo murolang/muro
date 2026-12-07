@@ -7,7 +7,7 @@ summary: spec, evidence, and run. Promotion is forbidden.
 
 # The wall
 
-In brief: every definition is tagged `spec`, `evidence`, or `run`. The checker will not let a spec become evidence, or evidence become a run. Affinity is taxed the same on theorems as on programs. Emit keeps only `run`.
+In brief: every definition is tagged `spec`, `evidence`, or `run`. In the core fragment, no `run` or `evidence` derivation has a spec-only head (`no-spec-head-⇒`, `no-spec-head-⇐` in `Muro.Wall`): a spec does not become evidence, and evidence does not become a run. Affinity is taxed the same on evidence as on programs. Emit omits spec and evidence by construction. That omission is covered by emit tests. It is trusted, not the wall theorem, and it is not verified compilation.
 
 This is the language, not a style guide.
 
@@ -81,12 +81,12 @@ Local affine binders in an evidence λ still fail if you use them twice. Evidenc
 
 A type is not a proof. A proof is not a program.
 
-If a spec could become evidence, you could treat `IsEven` as if it were a theorem. If evidence could become run, you could compile `half_ok` and run the proof. Muro refuses both. Emit’s fallback for a non-run fragment is `raise "erased term"`.
+If a spec could become evidence, you could treat `IsEven` as if it were a theorem. If evidence could become run, you could compile `half_ok` and run the proof. The core fragment refuses both (`Muro.Wall`). The emitter also drops them. That drop is trusted and tested, not the wall theorem. Emit’s fallback for a non-run fragment is `raise "erased term"`.
 
-The slogan is operational:
+The judgement and the emitter are separate.
 
-- **Spec** is forgotten at emit.
-- **Evidence** is checked, then forgotten at emit.
-- **Run** is checked, then becomes Elixir.
+- In the core fragment, evidence never becomes a run (`no-spec-head-⇒`, `no-spec-head-⇐`).
+- Emit omits spec and evidence by construction and by tests. That step is trusted. It is not those theorems, and it is not verified compilation.
+- **Run** is checked, then becomes the host image. After the proved fragment, tests and trust take over.
 
 Next: [Terms](language.md).
