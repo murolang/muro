@@ -704,7 +704,7 @@ A book whose next moves come from a `run` states each offer as its own `prefix`,
 
 `examples/prefix.muro` is the worked book.
 
-A choreography has legal prefixes too. `prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` and `p chooses label`, from the start, in the order the global type is written. The page is [Choreography](choreography.md#a-legal-prefix), and `examples/release-plan.muro` is the worked book.
+A choreography has legal prefixes too. `prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` and `p chooses label`, from the start, in the order the global type is written. The page is [Choreography](choreography.md#a-legal-prefix), and `examples/release-plan.muro` is the worked book. That order is the prefix and the monitor. Deadlock freedom of the projected local types is a different theorem, `choreo-progress` in `agda/Muro/ChoreoLive.agda`. The page is [Choreography](choreography.md#what-is-not-in-this-declaration).
 
 ## Where a check fails
 
