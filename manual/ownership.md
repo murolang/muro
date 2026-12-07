@@ -32,7 +32,7 @@ A map is a list of shares. An address past the end holds `0`. `p ⋆[ w ] q` com
 
 `Writable w k` is `0 < w` and `k ≡ w`. `write-excl` says a writable share does not compose with a positive remainder. `reader-blocks` says a positive outstanding share blocks a write, whatever the local share is. `full-only-unit` says the whole composes with the unit and with nothing else. `full-excludes` lifts that to maps: if `p` holds `w` at an address and `p ⋆[ w ] q` is defined, then `q` holds `0` there. `not-full-if-rest` is the other direction.
 
-On a run, `write-full` and `free-full` say a write or a free is authorized only from the whole local share. `held-blocks-write` says a positive complementary share at that address, when the two maps compose, rules the write out.
+On a run, `write-full` and `free-full` say a write or a free is authorized only from the whole local share. `auth-comp` and `auth-end-comp` say `held ⋆[ w ] p` and `held' ⋆[ w ] p'` are defined for every `Auth` derivation. `reader-excludes-write` says a positive complementary share rules out a writable local share, and `reader-excludes-write-end` says the same at the end maps. `held-blocks-write` says that share rules out a write. A live reader does not coexist with a writer. `overlap-refuted` is the closed refutation of `Auth 2 (1 ∷ []) (2 ∷ []) (wr 0 0 7 ∷ []) (1 ∷ []) (2 ∷ [])`.
 
 ## Split, join, and drop
 
@@ -64,13 +64,13 @@ A positive share is not itself a proof that the slot is live. Authorization is t
 
 ## Frame
 
-`frame` is the accepted class. From `Auth w held p acts held' p'` and a defined composite `p ⋆[ w ] f ≡ just pf`, under the side conditions `Disj w f held p acts`, there is a physically matching program `acts'` and an end map `pf'` with
+`frame` is the accepted class. From `Auth w held p acts held' p'`, a defined composite `p ⋆[ w ] f ≡ just pf`, and a defined composite `held ⋆[ w ] pf ≡ just hpf`, under the side conditions `Disj w f held p acts`, there is a physically matching program `acts'` and an end map `pf'` with
 
 ```
 p' ⋆[ w ] f ≡ just pf'
 ```
 
-and `Auth w held pf acts' held' pf'`. `SamePhys` is agreement of the physical actions. A framed drop may name a different residual, the composite of the dropped map with `f`. `held` is not extended by `f`.
+and `Auth w held pf acts' held' pf'`. `SamePhys` is agreement of the physical actions. A framed drop may name a different residual, the composite of the dropped map with `f`. `held` is not extended by `f`. The complement must compose with the framed local map, because that result is an `Auth` derivation and `auth-comp` requires the composite. `p ⋆ f` alone does not give `held ⋆ pf`. `frame-comp-gap` is the closed pair: at whole 2, each half composes with the other half, and a half does not compose with the whole.
 
 `Disj` carries three premises, and each one is required by the algebra:
 
@@ -78,11 +78,11 @@ and `Auth w held pf acts' held' pf'`. `SamePhys` is agreement of the physical ac
 - An allocation at `a` needs `lookup f a ≡ 0`. A positive frame share there is a cell the program must not replace.
 - A strict drop at `a`, where the residual differs from the source, needs `lookup p a + lookup f a < w`. `Drop1` cannot lose part of a full share, so a frame that completes a partial share to the whole cannot be dropped.
 
-Reads, writes, and frees need no extra fact. A full local share already forces `lookup f a ≡ 0` (`owned-excludes`, including the case `w ≡ 0`, where the full share and the unit are the same number). Split needs no extra fact for the same reason. The empty frame is `disj-empty`, with no extra premise. A read/write program is `disj-only`, with no extra premise, and `frame-rw` recovers the corollary: the maps at the end are the maps at the start, for any composable `f`.
+Reads, writes, and frees need no extra `Disj` fact. A full local share already forces `lookup f a ≡ 0` (`owned-excludes`, including the case `w ≡ 0`, where the full share and the unit are the same number). Split needs no extra `Disj` fact for the same reason. The empty frame is `disj-empty`, with no extra premise. A read/write program is `disj-only`, with no extra `Disj` premise, and `frame-rw` recovers the corollary: the maps at the end are the maps at the start, for any `f` that composes with the local map and whose composite still composes with the complement.
 
-`frame-suffix` is the frame whose map is `pad (length p) s`, a zero prefix as long as `p` and then an arbitrary suffix `s` whose shares are at most `w`. The start map of the framed derivation is `p ++ s`. The end equation is the composite with that same padded map. It is `p' ++ s` when the program does not change the length of `p`. Allocation and `set` can change that length, so the general theorem states the composite. `frame-suffix-rw` is the read/write case, and there the end map is the append.
+`frame-suffix` is the frame whose map is `pad (length p) s`, a zero prefix as long as `p` and then an arbitrary suffix `s` whose shares are at most `w`. The start map of the framed derivation is `p ++ s`, and the complement must compose with that map. The end equation is the composite with that same padded map. It is `p' ++ s` when the program does not change the length of `p`. Allocation and `set` can change that length, so the general theorem states the composite. `frame-suffix-rw` is the read/write case, and there the end map is the append.
 
-`frame-outside` says an address the local map does not own is the frame's share in the composite. `frame-slot` says a cell where `f` holds a positive share is unchanged in the heap `exec` returns, for the same class and the same `Disj`, including a later `missing` stop. `held-slot` is the complementary fact for a read/write program: a positive share in `held`, when the two maps compose, leaves that cell unchanged. A join would move that share back into the local map, so the complementary fact stays on `OnlyRW`.
+`frame-outside` says an address the local map does not own is the frame's share in the composite. `frame-slot` says a cell where `f` holds a positive share is unchanged in the heap `exec` returns, for the same class and the same `Disj`, including a later `missing` stop. `held-slot` is the complementary fact for a read/write program: a positive share in `held` leaves that cell unchanged. Composition is an `Auth` invariant, so the fact does not take a separate composite. A join would move that share back into the local map, so the complementary fact stays on `OnlyRW`.
 
 `rw-stable` is the read/write step underneath `held-slot`: a cell the local map does not fully own stays as it was.
 
@@ -123,4 +123,4 @@ That deletion is not a heap equivalence for a program outside `Auth`. `erase-cha
 
 ## What this does not prove
 
-There is no emitter bridge. `heap-of-run`, `pure-step-heap`, and `erase-agrees` are theorems about the sidecar. They are not theorems about emitted C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell, or V. `Muro.IR` has no store. There is no surface syntax, no inference, and no change to what `muro check` accepts. There is no concurrency, no Iris-style invariant, no later modality, and no concurrent weakest precondition. Lifetimes and borrowing stay out. The algebra is not a general PCM plugged into grades. A positive share is not a proof that the slot is live. Reuse of an address after free is not proved. The freshness story above is the assumption that stands in for reuse. The three `Disj` premises above are the frame restriction. A suffix frame whose address is a join, an allocation, or a strict drop that completes to the whole is outside `frame-suffix`.
+There is no emitter bridge. `heap-of-run`, `pure-step-heap`, and `erase-agrees` are theorems about the sidecar. They are not theorems about emitted C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell, or V. `Muro.IR` has no store. There is no surface syntax, no inference, and no change to what `muro check` accepts. There is no concurrency, no Iris-style invariant, no later modality, and no concurrent weakest precondition. Lifetimes and borrowing stay out. The algebra is not a general PCM plugged into grades. A positive share is not a proof that the slot is live. Reuse of an address after free is not proved. The freshness story above is the assumption that stands in for reuse. The three `Disj` premises above, and the requirement that the complement compose with the framed local map, are the frame restriction. A suffix frame whose address is a join, an allocation, or a strict drop that completes to the whole is outside `frame-suffix`.

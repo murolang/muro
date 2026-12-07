@@ -84,8 +84,11 @@ all2 (suc _) = z≤n
 -- Write from the full share.
 ------------------------------------------------------------------------
 
+comp0 : Comp 2 held0 full
+comp0 = full , refl
+
 accepted : Auth 2 held0 full (wr 0 0 7 ∷ []) held0 full
-accepted = do-wr (s≤s z≤n) refl (done all0 all2)
+accepted = do-wr (s≤s z≤n) refl (done all0 all2 comp0)
 
 ------------------------------------------------------------------------
 -- After the split, the local map is a half and the reader is live.
@@ -174,6 +177,9 @@ suf≤ (suc _) = z≤n
 suffix-composite : full ⋆[ 2 ] pad 1 (1 ∷ []) ≡ just (2 ∷ 1 ∷ [])
 suffix-composite = refl
 
+suffix-held : held0 ⋆[ 2 ] (full ++ (1 ∷ [])) ≡ just (2 ∷ 1 ∷ [])
+suffix-held = refl
+
 outside-one :
   lookup (2 ∷ 1 ∷ []) 1 ≡ lookup (pad 1 (1 ∷ [])) 1
 outside-one =
@@ -186,7 +192,8 @@ suffix-instance :
     SamePhys (spl 0 1 1 ∷ jn 0 1 1 ∷ wr 0 0 7 ∷ []) acts' ×
     Auth 2 held0 (full ++ (1 ∷ [])) acts' held0 pf')
 suffix-instance =
-  frame-suffix rejoined suf≤ (disj-spl (disj-jn refl (disj-wr disj-[])))
+  frame-suffix rejoined suf≤ suffix-held
+    (disj-spl (disj-jn refl (disj-wr disj-[])))
 
 ------------------------------------------------------------------------
 -- Drop throws away the local half. The share that remains at address 0

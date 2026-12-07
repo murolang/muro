@@ -18,8 +18,11 @@
 -- `unauth-write` is the stuck case: a live in-range cell whose local
 -- share is not the whole is `halt refused` of the starting heap.
 --
--- `frame` extends an authorized program by any disjoint frame map `f`
--- with `p ⋆[ w ] f` defined. `Disj` records where that is possible.
+-- `frame` extends an authorized program by a disjoint frame map `f`
+-- with `p ⋆[ w ] f` defined and `held ⋆[ w ] pf` defined. The second
+-- equation is the `Auth` invariant of the framed maps. `p ⋆ f` alone
+-- does not give it. `Disj` records where a join, an allocation, or a
+-- strict drop needs an extra fact.
 -- A join or an allocation at `a` needs `lookup f a ≡ 0`: the framed
 -- action would not be the same join, the whole share does not compose
 -- with a positive frame share, and an allocation there would replace a
@@ -37,7 +40,8 @@
 -- as `p` followed by an arbitrary suffix. `frame-outside` says an
 -- address the local map does not own is held by the frame in the
 -- composite. `frame-rw` is the read/write corollary: the maps are
--- unchanged, and any composable `f` is allowed, with no extra premise.
+-- unchanged. `Disj` needs no extra premise on a read/write program.
+-- The complement must still compose with the framed local map.
 --
 -- `covered-safe` says a pre-existing cell whose slot changes along
 -- `exec` was written or freed under the whole local share.
@@ -63,8 +67,8 @@
 --
 -- The whole `w` is a parameter of every lemma, not of the module.
 -- When `w` is zero the full share and the unit are the same number.
--- `owned-excludes` covers that case. Exclusivity of a positive reader
--- still assumes `0 < w`.
+-- `owned-excludes` covers that case. A positive complementary share
+-- forces `0 < w`, because `Auth` keeps `held ⋆[ w ] p` defined.
 --
 -- This file does not import the IR. `Muro.Own.Image` places a pure
 -- `ev` step beside these actions.
@@ -96,6 +100,7 @@ open import Muro.Own.Share using
   ( _·[_]_
   ; ·-exact; ·-bound; ·-no-discard
   ; nothing≢just; just-inj
+  ; Writable; writable
   ; Drop1; keep; lose
   ; drop1-≤; drop1-strict-<; drop1-src-≤
   )
@@ -262,11 +267,24 @@ heap-cons _ (done _ _ _ _) = refl
 -- address: both maps hold 0 there, and the machine appends the buffer
 -- only when that address is the old length. The local map becomes
 -- `set p a w`, which is `p ++ (w ∷ [])` when `a` is `length p`.
+--
+-- `held ⋆[ w ] p` is defined at every `Auth` derivation. `done` stores
+-- that proof for the maps it names. A free stores `lookup held a ≡ 0`:
+-- the continuation holds 0 locally, so its composite does not force
+-- the complementary share beside the writer to be empty. A drop stores
+-- the composite of the map it shrinks: a smaller local share is easier
+-- to compose, so the continuation's composite does not force the
+-- source composite. `auth-comp` and `auth-end-comp` collect the
+-- invariant at the start maps and at the end maps.
 ------------------------------------------------------------------------
+
+Comp : ℕ → Perm → Perm → Set
+Comp w held p = Σ Perm (λ hp → held ⋆[ w ] p ≡ just hp)
 
 data Auth (w : ℕ) : Perm → Perm → List Act → Perm → Perm → Set where
   done : ∀ {held p} →
     All≤ w held → All≤ w p →
+    Comp w held p →
     Auth w held p [] held p
   do-rd : ∀ {held p acts held' p' a i} →
     0 < lookup p a →
@@ -285,6 +303,7 @@ data Auth (w : ℕ) : Perm → Perm → List Act → Perm → Perm → Set where
   do-fre : ∀ {held p acts held' p' a} →
     0 < w →
     lookup p a ≡ w →
+    lookup held a ≡ 0 →
     Auth w held (set p a 0) acts held' p' →
     Auth w held p (fre a ∷ acts) held' p'
   do-spl : ∀ {held p acts held' p' a k m} →
@@ -302,6 +321,7 @@ data Auth (w : ℕ) : Perm → Perm → List Act → Perm → Perm → Set where
     Auth w held p (jn a k m ∷ acts) held' p'
   do-drp : ∀ {held p acts held' p' r} →
     Drop w p r →
+    Comp w held p →
     Auth w held r acts held' p' →
     Auth w held p (drp r ∷ acts) held' p'
 
@@ -321,7 +341,7 @@ safe-cons safe-miss = safe-miss
 safe : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   ∀ h → Safe held' p' (exec w acts held p h)
-safe (done _ _) _ = safe-done
+safe (done _ _ _) _ = safe-done
 safe {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
   with 0 <? lookup p a
 ... | no ¬p = ⊥-elim (¬p pos)
@@ -341,7 +361,7 @@ safe {w = w} {held = held} {p = p}
 ... | yes _ with b ≟ length h
 ... | no _ = safe-miss
 ... | yes _ = safe-cons (safe later (proj₁ (allocBuf buf h)))
-safe {w = w} {p = p} (do-fre {a = a} w>0 full later) h
+safe {w = w} {p = p} (do-fre {a = a} w>0 full _ later) h
   with writable? w p a
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
 ... | yes _ with freeCell a h
@@ -357,7 +377,7 @@ safe {w = w} {held = held} {p = p}
   with join? w held p a k m
 ... | no ¬j = ⊥-elim (¬j (eqp , eqh , sum , w>0))
 ... | yes _ = safe later h
-safe {w = w} {p = p} (do-drp {r = r} d later) h
+safe {w = w} {p = p} (do-drp {r = r} d _ later) h
   with dropAll? w p r
 ... | no ¬d = ⊥-elim (¬d d)
 ... | yes _ = safe later h
@@ -429,16 +449,7 @@ write-full (do-wr _ full _) = full
 free-full : ∀ {w held p acts held' p' a} →
   Auth w held p (fre a ∷ acts) held' p' →
   lookup p a ≡ w
-free-full (do-fre _ full _) = full
-
-held-blocks-write : ∀ {w held p hp acts held' p' a i v} →
-  0 < w →
-  0 < lookup held a →
-  held ⋆[ w ] p ≡ just hp →
-  ¬ Auth w held p (wr a i v ∷ acts) held' p'
-held-blocks-write {w = w} {held = held} {p = p} {hp = hp} {a = a} w>0 held>0 eq (do-wr _ full _) =
-  not-full-if-rest {w = w} {p = p} {q = held} {r = hp} {a = a} w>0 held>0
-    (trans (sym (⋆-comm w held p)) eq) full
+free-full (do-fre _ full _ _) = full
 
 drop-preserves-write : ∀ {w held p r acts held' p' a i v} →
   Drop w p r →
@@ -464,10 +475,10 @@ drop-all≤ d r≤ a = drop1-src-≤ (d a) (r≤ a)
 auth-≤ : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   All≤ w held × All≤ w p
-auth-≤ (done h≤ p≤) = h≤ , p≤
+auth-≤ (done h≤ p≤ _) = h≤ , p≤
 auth-≤ (do-rd _ later) = auth-≤ later
 auth-≤ (do-wr _ _ later) = auth-≤ later
-auth-≤ {w = w} (do-fre {p = p} {a = a} _ full later) =
+auth-≤ {w = w} (do-fre {p = p} {a = a} _ full _ later) =
   let h≤ , s≤ = auth-≤ later
   in h≤ , lift-set {w = w} {p = p} {a = a} {v = 0} s≤
            (subst (_≤ w) (sym full) ≤-refl)
@@ -492,21 +503,406 @@ auth-≤ {w = w}
        (subst (_≤ w) (sym eqh) m≤w)
    , lift-set {w = w} {p = p} {a = a} {v = w} p≤
        (subst (_≤ w) (sym eqp) k≤w)
-auth-≤ {w = w} (do-drp {p = p} {r = r} d later) =
+auth-≤ {w = w} (do-drp {p = p} {r = r} d _ later) =
   let h≤ , r≤ = auth-≤ later
   in h≤ , drop-all≤ {w = w} {p = p} {r = r} d r≤
 
 auth-end-≤ : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   All≤ w held' × All≤ w p'
-auth-end-≤ (done h≤ p≤) = h≤ , p≤
+auth-end-≤ (done h≤ p≤ _) = h≤ , p≤
 auth-end-≤ (do-rd _ later) = auth-end-≤ later
 auth-end-≤ (do-wr _ _ later) = auth-end-≤ later
 auth-end-≤ (do-alc _ _ later) = auth-end-≤ later
-auth-end-≤ (do-fre _ _ later) = auth-end-≤ later
+auth-end-≤ (do-fre _ _ _ later) = auth-end-≤ later
 auth-end-≤ (do-spl _ _ _ later) = auth-end-≤ later
 auth-end-≤ (do-jn _ _ _ _ later) = auth-end-≤ later
-auth-end-≤ (do-drp _ later) = auth-end-≤ later
+auth-end-≤ (do-drp _ _ later) = auth-end-≤ later
+
+------------------------------------------------------------------------
+-- Composition. `done` stores it. Read and write keep the maps, so
+-- they keep the composite. Split and join preserve the sum at the
+-- address they touch. Allocation replaces an empty local share with
+-- the whole beside an empty complement. A free clears a whole local
+-- share whose complement is empty. A drop only shrinks the local map,
+-- so a composite with `held` stays defined.
+------------------------------------------------------------------------
+
+⋆-bounds : ∀ {w held p hp} →
+  held ⋆[ w ] p ≡ just hp →
+  ∀ a → lookup held a + lookup p a ≤ w
+⋆-bounds {w = w} {held = held} {p = p} {hp = hp} eq =
+  ⋆-sum {w = w} {p = held} {f = p} {pf = hp} eq
+
+from-bounds : ∀ {w held p} →
+  (∀ a → lookup held a + lookup p a ≤ w) →
+  Comp w held p
+from-bounds {w = w} {held = held} {p = p} b =
+  zip⋆ held p , ⋆-zip {w} held p b
+
+sum-≤w : ∀ {w n} → n ≡ w → n ≤ w
+sum-≤w {w = w} eq = subst (_≤ w) (sym eq) ≤-refl
+
+zero-≤w : ∀ {w n} → n ≡ 0 → n ≤ w
+zero-≤w {w = w} eq = subst (_≤ w) (sym eq) z≤n
+
+-- Split. Forward: the two updated maps. Backward: the maps split from.
+spl-fwd-at : ∀ {w held p hp a k m} →
+  held ⋆[ w ] p ≡ just hp →
+  k + m ≡ w →
+  ∀ b → lookup (set held a m) b + lookup (set p a k) b ≤ w
+spl-fwd-at {w = w} {held = held} {p = p} {hp = hp} {a = a} {k = k} {m = m}
+    eq sum b = atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) →
+       lookup (set held a m) b + lookup (set p a k) b ≤ w
+  atB (yes refl) =
+    sum-≤w
+      (trans (cong₂ _+_ (lookup-set-eq held a m) (lookup-set-eq p a k))
+             (trans (+-comm m k) sum))
+  atB (no neq) =
+    subst (_≤ w)
+      (sym (cong₂ _+_ (lookup-set-neq held a b m neq)
+                      (lookup-set-neq p a b k neq)))
+      (⋆-bounds {w = w} {held = held} {p = p} {hp = hp} eq b)
+
+spl-back-at : ∀ {w held p hp a k m} →
+  set held a m ⋆[ w ] set p a k ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ w →
+  ∀ b → lookup held b + lookup p b ≤ w
+spl-back-at {w = w} {held = held} {p = p} {hp = hp} {a = a} {k = k} {m = m}
+    eq eqh full b = atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) → lookup held b + lookup p b ≤ w
+  atB (yes refl) =
+    sum-≤w (trans (cong₂ _+_ eqh full) (+-identityˡ w))
+  atB (no neq) =
+    subst (_≤ w)
+      (cong₂ _+_ (lookup-set-neq held a b m neq)
+                 (lookup-set-neq p a b k neq))
+      (⋆-bounds {w = w} {held = set held a m} {p = set p a k} {hp = hp} eq b)
+
+comp-spl : ∀ {w held p hp a k m} →
+  held ⋆[ w ] p ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ w →
+  k + m ≡ w →
+  Comp w (set held a m) (set p a k)
+comp-spl {w = w} {held = held} {p = p} {a = a} {k = k} {m = m} eq _ _ sum =
+  from-bounds {w = w} {held = set held a m} {p = set p a k}
+    (spl-fwd-at {w = w} {held = held} {p = p} {a = a} {k = k} {m = m} eq sum)
+
+comp-spl-back : ∀ {w held p hp a k m} →
+  set held a m ⋆[ w ] set p a k ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ w →
+  k + m ≡ w →
+  Comp w held p
+comp-spl-back {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+    eq eqh full _ =
+  from-bounds {w = w} {held = held} {p = p}
+    (spl-back-at {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+       eq eqh full)
+
+-- Join. The updated maps hold 0 and the whole. The source sum is `k + m`.
+jn-fwd-at : ∀ {w held p hp a} →
+  held ⋆[ w ] p ≡ just hp →
+  ∀ b → lookup (set held a 0) b + lookup (set p a w) b ≤ w
+jn-fwd-at {w = w} {held = held} {p = p} {hp = hp} {a = a} eq b = atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) →
+       lookup (set held a 0) b + lookup (set p a w) b ≤ w
+  atB (yes refl) =
+    sum-≤w
+      (trans (cong₂ _+_ (lookup-set-eq held a 0) (lookup-set-eq p a w))
+             (+-identityˡ w))
+  atB (no neq) =
+    subst (_≤ w)
+      (sym (cong₂ _+_ (lookup-set-neq held a b 0 neq)
+                      (lookup-set-neq p a b w neq)))
+      (⋆-bounds {w = w} {held = held} {p = p} {hp = hp} eq b)
+
+jn-back-at : ∀ {w held p hp a k m} →
+  set held a 0 ⋆[ w ] set p a w ≡ just hp →
+  lookup held a ≡ m →
+  lookup p a ≡ k →
+  k + m ≡ w →
+  ∀ b → lookup held b + lookup p b ≤ w
+jn-back-at {w = w} {held = held} {p = p} {hp = hp} {a = a} {k = k} {m = m}
+    eq eqh eqp sum b = atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) → lookup held b + lookup p b ≤ w
+  atB (yes refl) =
+    sum-≤w (trans (cong₂ _+_ eqh eqp) (trans (+-comm m k) sum))
+  atB (no neq) =
+    subst (_≤ w)
+      (cong₂ _+_ (lookup-set-neq held a b 0 neq)
+                 (lookup-set-neq p a b w neq))
+      (⋆-bounds {w = w} {held = set held a 0} {p = set p a w} {hp = hp} eq b)
+
+comp-jn : ∀ {w held p hp a k m} →
+  held ⋆[ w ] p ≡ just hp →
+  lookup held a ≡ m →
+  lookup p a ≡ k →
+  k + m ≡ w →
+  Comp w (set held a 0) (set p a w)
+comp-jn {w = w} {held = held} {p = p} {a = a} eq _ _ _ =
+  from-bounds {w = w} {held = set held a 0} {p = set p a w}
+    (jn-fwd-at {w = w} {held = held} {p = p} {a = a} eq)
+
+comp-jn-back : ∀ {w held p hp a k m} →
+  set held a 0 ⋆[ w ] set p a w ≡ just hp →
+  lookup held a ≡ m →
+  lookup p a ≡ k →
+  k + m ≡ w →
+  Comp w held p
+comp-jn-back {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+    eq eqh eqp sum =
+  from-bounds {w = w} {held = held} {p = p}
+    (jn-back-at {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+       eq eqh eqp sum)
+
+-- Allocation. `set p a w` beside `lookup held a ≡ 0`. The old local
+-- share is 0, so the backward direction is the empty sum.
+alc-fwd-at : ∀ {w held p hp a} →
+  held ⋆[ w ] p ≡ just hp →
+  lookup held a ≡ 0 →
+  ∀ b → lookup held b + lookup (set p a w) b ≤ w
+alc-fwd-at {w = w} {held = held} {p = p} {hp = hp} {a = a} eq zh b = atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) → lookup held b + lookup (set p a w) b ≤ w
+  atB (yes refl) =
+    sum-≤w (trans (cong₂ _+_ zh (lookup-set-eq p a w)) (+-identityˡ w))
+  atB (no neq) =
+    subst (_≤ w)
+      (sym (cong (lookup held b +_) (lookup-set-neq p a b w neq)))
+      (⋆-bounds {w = w} {held = held} {p = p} {hp = hp} eq b)
+
+alc-back-at : ∀ {w held p hp a} →
+  held ⋆[ w ] set p a w ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ 0 →
+  ∀ b → lookup held b + lookup p b ≤ w
+alc-back-at {w = w} {held = held} {p = p} {hp = hp} {a = a} eq zh zp b =
+  atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) → lookup held b + lookup p b ≤ w
+  atB (yes refl) =
+    zero-≤w (trans (cong₂ _+_ zh zp) (+-identityˡ 0))
+  atB (no neq) =
+    subst (_≤ w)
+      (cong (lookup held b +_) (lookup-set-neq p a b w neq))
+      (⋆-bounds {w = w} {held = held} {p = set p a w} {hp = hp} eq b)
+
+comp-alc : ∀ {w held p hp a} →
+  held ⋆[ w ] p ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ 0 →
+  Comp w held (set p a w)
+comp-alc {w = w} {held = held} {p = p} {a = a} eq zh _ =
+  from-bounds {w = w} {held = held} {p = set p a w}
+    (alc-fwd-at {w = w} {held = held} {p = p} {a = a} eq zh)
+
+comp-alc-back : ∀ {w held p hp a} →
+  held ⋆[ w ] set p a w ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ 0 →
+  Comp w held p
+comp-alc-back {w = w} {held = held} {p = p} {a = a} eq zh zp =
+  from-bounds {w = w} {held = held} {p = p}
+    (alc-back-at {w = w} {held = held} {p = p} {a = a} eq zh zp)
+
+-- Free. The whole local share composes only with an empty complement.
+-- Forward clears that local share. Backward puts it back beside the
+-- empty complement the step recorded.
+comp-free : ∀ {w held p hp a} →
+  held ⋆[ w ] p ≡ just hp →
+  lookup p a ≡ w →
+  0 < w →
+  Comp w held (set p a 0)
+comp-free {w = w} {held = held} {p = p} {hp = hp} {a = a} eq full w>0 =
+  let hz = full-excludes {w = w} {p = p} {q = held} {r = hp} {a = a}
+             w>0 full (trans (sym (⋆-comm w held p)) eq)
+  in from-bounds {w = w} {held = held} {p = set p a 0} (alc-fwd-clear eq hz)
+  where
+  alc-fwd-clear : ∀ {hp' : Perm} →
+    held ⋆[ w ] p ≡ just hp' →
+    lookup held a ≡ 0 →
+    ∀ b → lookup held b + lookup (set p a 0) b ≤ w
+  alc-fwd-clear {hp' = hp'} eq' hz b = atB (a ≟ b)
+    where
+    atB : Dec (a ≡ b) → lookup held b + lookup (set p a 0) b ≤ w
+    atB (yes refl) =
+      zero-≤w (trans (cong₂ _+_ hz (lookup-set-eq p a 0)) (+-identityˡ 0))
+    atB (no neq) =
+      subst (_≤ w)
+        (sym (cong (lookup held b +_) (lookup-set-neq p a b 0 neq)))
+        (⋆-bounds {w = w} {held = held} {p = p} {hp = hp'} eq' b)
+
+free-back-at : ∀ {w held p hp a} →
+  held ⋆[ w ] set p a 0 ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ w →
+  ∀ b → lookup held b + lookup p b ≤ w
+free-back-at {w = w} {held = held} {p = p} {hp = hp} {a = a} eq hz full b =
+  atB (a ≟ b)
+  where
+  atB : Dec (a ≡ b) → lookup held b + lookup p b ≤ w
+  atB (yes refl) =
+    sum-≤w (trans (cong₂ _+_ hz full) (+-identityˡ w))
+  atB (no neq) =
+    subst (_≤ w)
+      (cong (lookup held b +_) (lookup-set-neq p a b 0 neq))
+      (⋆-bounds {w = w} {held = held} {p = set p a 0} {hp = hp} eq b)
+
+comp-free-back : ∀ {w held p hp a} →
+  held ⋆[ w ] set p a 0 ≡ just hp →
+  lookup held a ≡ 0 →
+  lookup p a ≡ w →
+  Comp w held p
+comp-free-back {w = w} {held = held} {p = p} {a = a} eq hz full =
+  from-bounds {w = w} {held = held} {p = p}
+    (free-back-at {w = w} {held = held} {p = p} {a = a} eq hz full)
+
+-- Drop shrinks the local map. The same `held` still composes.
+comp-drop : ∀ {w held p hp r} →
+  held ⋆[ w ] p ≡ just hp →
+  Drop w p r →
+  Comp w held r
+comp-drop {w = w} {held = held} {p = p} {hp = hp} {r = r} eq d =
+  from-bounds {w = w} {held = held} {p = r} (λ a →
+    ≤-trans (+-mono-≤ ≤-refl (drop1-≤ (d a)))
+            (⋆-bounds {w = w} {held = held} {p = p} {hp = hp} eq a))
+
+------------------------------------------------------------------------
+-- The invariant, at the start maps and at the end maps.
+------------------------------------------------------------------------
+
+auth-comp : ∀ {w held p acts held' p'} →
+  Auth w held p acts held' p' →
+  Comp w held p
+auth-comp (done _ _ c) = c
+auth-comp (do-rd _ later) = auth-comp later
+auth-comp (do-wr _ _ later) = auth-comp later
+auth-comp {w = w} {held = held} {p = p} (do-alc {a = a} zp zh later) =
+  let _ , eq = auth-comp later
+  in comp-alc-back {w = w} {held = held} {p = p} {a = a} eq zh zp
+auth-comp {w = w} {held = held} {p = p} (do-fre {a = a} _ full hz later) =
+  let _ , eq = auth-comp later
+  in comp-free-back {w = w} {held = held} {p = p} {a = a} eq hz full
+auth-comp {w = w} {held = held} {p = p}
+    (do-spl {a = a} {k = k} {m = m} full hz sum later) =
+  let _ , eq = auth-comp later
+  in comp-spl-back {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+       eq hz full sum
+auth-comp {w = w} {held = held} {p = p}
+    (do-jn {a = a} {k = k} {m = m} eqp eqh sum _ later) =
+  let _ , eq = auth-comp later
+  in comp-jn-back {w = w} {held = held} {p = p} {a = a} {k = k} {m = m}
+       eq eqh eqp sum
+auth-comp (do-drp _ c _) = c
+
+auth-end-comp : ∀ {w held p acts held' p'} →
+  Auth w held p acts held' p' →
+  Comp w held' p'
+auth-end-comp (done _ _ c) = c
+auth-end-comp (do-rd _ later) = auth-end-comp later
+auth-end-comp (do-wr _ _ later) = auth-end-comp later
+auth-end-comp (do-alc _ _ later) = auth-end-comp later
+auth-end-comp (do-fre _ _ _ later) = auth-end-comp later
+auth-end-comp (do-spl _ _ _ later) = auth-end-comp later
+auth-end-comp (do-jn _ _ _ _ later) = auth-end-comp later
+auth-end-comp (do-drp _ _ later) = auth-end-comp later
+
+-- A positive complementary share forces a positive whole, because the
+-- composite is at most that whole.
+share-pos-whole : ∀ {w held p hp a} →
+  held ⋆[ w ] p ≡ just hp →
+  0 < lookup held a →
+  0 < w
+share-pos-whole {w = w} {held = held} {p = p} {hp = hp} {a = a} eq held>0 =
+  let cell = lookup-⋆ {w = w} {p = held} {q = p} {r = hp} a eq
+  in <-≤-trans held>0
+       (≤-trans
+         (·-no-discard {w = w} {k = lookup held a} {m = lookup p a}
+            {r = lookup hp a} cell)
+         (·-bound {w = w} {k = lookup held a} {m = lookup p a}
+            {r = lookup hp a} cell))
+
+-- A live reader does not coexist with a writer. Composition is the
+-- `Auth` invariant, not a premise. The end maps carry the same fact.
+reader-excludes-write : ∀ {w held p acts held' p' a} →
+  Auth w held p acts held' p' →
+  0 < lookup held a →
+  ¬ Writable w (lookup p a)
+reader-excludes-write {w = w} {held = held} {p = p} {a = a} auth held>0
+    (writable _ full) =
+  let hp , eq = auth-comp auth
+  in not-full-if-rest {w = w} {p = p} {q = held} {r = hp} {a = a}
+       (share-pos-whole {w = w} {held = held} {p = p} {hp = hp} {a = a}
+          eq held>0)
+       held>0
+       (trans (sym (⋆-comm w held p)) eq)
+       full
+
+reader-excludes-write-end : ∀ {w held p acts held' p' a} →
+  Auth w held p acts held' p' →
+  0 < lookup held' a →
+  ¬ Writable w (lookup p' a)
+reader-excludes-write-end {w = w} {held' = held'} {p' = p'} {a = a} auth held>0
+    (writable _ full) =
+  let hp , eq = auth-end-comp auth
+  in not-full-if-rest {w = w} {p = p'} {q = held'} {r = hp} {a = a}
+       (share-pos-whole {w = w} {held = held'} {p = p'} {hp = hp} {a = a}
+          eq held>0)
+       held>0
+       (trans (sym (⋆-comm w held' p')) eq)
+       full
+
+held-blocks-write : ∀ {w held p acts held' p' a i v} →
+  0 < lookup held a →
+  ¬ Auth w held p (wr a i v ∷ acts) held' p'
+held-blocks-write {w = w} {held = held} {p = p} {a = a} held>0 auth =
+  let hp , eq = auth-comp auth
+  in reader-excludes-write auth held>0
+       (writable
+         (share-pos-whole {w = w} {held = held} {p = p} {hp = hp} {a = a}
+            eq held>0)
+         (write-full auth))
+
+-- Closed use. The two halves compose, and the reader is not a writer.
+halves-⋆ : (1 ∷ []) ⋆[ 2 ] (1 ∷ []) ≡ just (2 ∷ [])
+halves-⋆ = refl
+
+half≤ : All≤ 2 (1 ∷ [])
+half≤ zero    = s≤s z≤n
+half≤ (suc _) = z≤n
+
+halves-auth : Auth 2 (1 ∷ []) (1 ∷ []) [] (1 ∷ []) (1 ∷ [])
+halves-auth = done half≤ half≤ ((2 ∷ []) , halves-⋆)
+
+halves-not-writable : ¬ Writable 2 (lookup (1 ∷ []) 0)
+halves-not-writable = reader-excludes-write {a = 0} halves-auth (s≤s z≤n)
+
+halves-end-not-writable : ¬ Writable 2 (lookup (1 ∷ []) 0)
+halves-end-not-writable = reader-excludes-write-end {a = 0} halves-auth (s≤s z≤n)
+
+-- The reported counterexample. A complementary reader beside a local
+-- writer does not compose, so it is not an `Auth` derivation. The
+-- continuation may be any program: the write does not change the maps.
+overlap-⋆ : (1 ∷ []) ⋆[ 2 ] (2 ∷ []) ≡ nothing
+overlap-⋆ = refl
+
+overlap-no-auth : ∀ {acts held' p'} →
+  ¬ Auth 2 (1 ∷ []) (2 ∷ []) (wr 0 0 7 ∷ acts) held' p'
+overlap-no-auth (do-wr _ _ later) =
+  let _ , eq = auth-comp later
+  in nothing≢just (trans (sym overlap-⋆) eq)
+
+overlap-refuted :
+  ¬ Auth 2 (1 ∷ []) (2 ∷ []) (wr 0 0 7 ∷ []) (1 ∷ []) (2 ∷ [])
+overlap-refuted = held-blocks-write (s≤s z≤n)
 
 ------------------------------------------------------------------------
 -- Read/write programs. The maps do not change.
@@ -521,14 +917,14 @@ onlyrw-fixed : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   OnlyRW acts →
   held' ≡ held × p' ≡ p
-onlyrw-fixed (done _ _) orw-[] = refl , refl
+onlyrw-fixed (done _ _ _) orw-[] = refl , refl
 onlyrw-fixed (do-rd _ later) (orw-rd orw) = onlyrw-fixed later orw
 onlyrw-fixed (do-wr _ _ later) (orw-wr orw) = onlyrw-fixed later orw
 onlyrw-fixed (do-alc _ _ _) ()
-onlyrw-fixed (do-fre _ _ _) ()
+onlyrw-fixed (do-fre _ _ _ _) ()
 onlyrw-fixed (do-spl _ _ _ _) ()
 onlyrw-fixed (do-jn _ _ _ _ _) ()
-onlyrw-fixed (do-drp _ _) ()
+onlyrw-fixed (do-drp _ _ _) ()
 
 ------------------------------------------------------------------------
 -- Where a frame map `f` may be added. The three extra premises are
@@ -566,14 +962,14 @@ data Disj (w : ℕ) (f : Perm) : Perm → Perm → List Act → Set where
 disj-empty : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   Disj w [] held p acts
-disj-empty (done _ _) = disj-[]
+disj-empty (done _ _ _) = disj-[]
 disj-empty (do-rd _ later) = disj-rd (disj-empty later)
 disj-empty (do-wr _ _ later) = disj-wr (disj-empty later)
-disj-empty (do-fre _ _ later) = disj-fre (disj-empty later)
+disj-empty (do-fre _ _ _ later) = disj-fre (disj-empty later)
 disj-empty (do-spl _ _ _ later) = disj-spl (disj-empty later)
 disj-empty (do-jn _ _ _ _ later) = disj-jn refl (disj-empty later)
 disj-empty (do-alc _ _ later) = disj-alc refl (disj-empty later)
-disj-empty {w = w} (do-drp {p = p} d later) =
+disj-empty {w = w} (do-drp {p = p} d _ later) =
   disj-drp
     (λ a neq →
       subst (λ n → n < w) (sym (+-identityʳ (lookup p a)))
@@ -719,91 +1115,115 @@ drop-frame {w = w} {p = p} {f = f} {pf = pf} {r = r} eq d strict =
 ------------------------------------------------------------------------
 -- Frame. The end local map is the composite of the end map with the
 -- same `f`. Held is not extended. The action list agrees physically.
+-- `held ⋆ pf` is required because the result is an `Auth` derivation.
+-- Each step preserves it: read and write keep both maps, split and
+-- join and allocation and free update them by the forward lemmas, and
+-- a drop shrinks the framed local map under the same complement.
 ------------------------------------------------------------------------
 
-frame : ∀ {w held p f pf acts held' p'} →
+frame : ∀ {w held p f pf hpf acts held' p'} →
   Auth w held p acts held' p' →
   p ⋆[ w ] f ≡ just pf →
+  held ⋆[ w ] pf ≡ just hpf →
   Disj w f held p acts →
   Σ (List Act × Perm) (λ (acts' , pf') →
     p' ⋆[ w ] f ≡ just pf' ×
     SamePhys acts acts' ×
     Auth w held pf acts' held' pf')
-frame {w = w} {p = p} {f = f} {pf = pf} (done held≤ _) eq disj-[] =
+frame {w = w} {p = p} {f = f} {pf = pf} {hpf = hpf}
+      (done held≤ _ _) eq eqH disj-[] =
   ([] , pf) , eq , sp-[] ,
-  done held≤ (all≤-⋆ {w = w} {p = p} {q = f} {r = pf} eq)
+  done held≤ (all≤-⋆ {w = w} {p = p} {q = f} {r = pf} eq) (hpf , eqH)
 frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-rd {a = a} {i = i} pos later) eq (disj-rd d)
-  with frame later eq d
+      (do-rd {a = a} {i = i} pos later) eq eqH (disj-rd d)
+  with frame later eq eqH d
 ... | (acts' , pf') , eq' , sp , auth' =
   (rd a i ∷ acts' , pf') , eq' , sp-rd sp ,
   do-rd (share-pos {w = w} {p = p} {f = f} {pf = pf} {a = a} pos eq) auth'
 frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-wr {a = a} {i = i} {v = v} w>0 full later) eq (disj-wr d)
-  with frame later eq d
+      (do-wr {a = a} {i = i} {v = v} w>0 full later) eq eqH (disj-wr d)
+  with frame later eq eqH d
 ... | (acts' , pf') , eq' , sp , auth' =
   (wr a i v ∷ acts' , pf') , eq' , sp-wr sp ,
   do-wr w>0 (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq) auth'
-frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-fre {a = a} w>0 full later) eq (disj-fre d)
+frame {w = w} {held = held} {p = p} {f = f} {pf = pf}
+      (do-fre {a = a} w>0 full hz later) eq eqH (disj-fre d)
   with owned-excludes {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq
 ... | eq0
   with ⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = a} {k' = 0} eq eq0 z≤n
 ... | eqS
-  with frame later eqS d
+  with comp-free {w = w} {held = held} {p = pf} {a = a} eqH
+         (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq) w>0
+... | _ , eqH'
+  with frame later eqS eqH' d
 ... | (acts' , pf') , eq' , sp , auth' =
   (fre a ∷ acts' , pf') , eq' , sp-fre sp ,
-  do-fre w>0 (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq) auth'
-frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-spl {a = a} {k = k} {m = m} full eqh sum later) eq (disj-spl d)
+  do-fre w>0 (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq)
+         hz auth'
+frame {w = w} {held = held} {p = p} {f = f} {pf = pf}
+      (do-spl {a = a} {k = k} {m = m} full eqh sum later) eq eqH (disj-spl d)
   with owned-excludes {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq
 ... | eq0
   with ⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = a} {k' = k} eq eq0
          (subst (λ n → k ≤ n) sum (m≤m+n k m))
 ... | eqS
-  with frame later eqS d
+  with comp-spl {w = w} {held = held} {p = pf} {a = a} {k = k} {m = m}
+         eqH eqh
+         (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq) sum
+... | _ , eqH'
+  with frame later eqS eqH' d
 ... | (acts' , pf') , eq' , sp , auth' =
   (spl a k m ∷ acts' , pf') , eq' , sp-spl sp ,
   do-spl (frame-full {w = w} {p = p} {f = f} {pf = pf} {a = a} full eq)
          eqh sum auth'
-frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-jn {a = a} {k = k} {m = m} eqp eqh sum w>0 later) eq (disj-jn eq0 d)
+frame {w = w} {held = held} {p = p} {f = f} {pf = pf}
+      (do-jn {a = a} {k = k} {m = m} eqp eqh sum w>0 later) eq eqH (disj-jn eq0 d)
   with ⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = a} {k' = w} eq eq0 ≤-refl
 ... | eqS
-  with frame later eqS d
+  with comp-jn {w = w} {held = held} {p = pf} {a = a} {k = k} {m = m} eqH eqh
+         (trans (lookup-⋆-zero {w = w} {p = p} {f = f} {pf = pf} {a = a} eq0 eq) eqp)
+         sum
+... | _ , eqH'
+  with frame later eqS eqH' d
 ... | (acts' , pf') , eq' , sp , auth' =
   (jn a k m ∷ acts' , pf') , eq' , sp-jn sp ,
   do-jn (trans (lookup-⋆-zero {w = w} {p = p} {f = f} {pf = pf} {a = a} eq0 eq) eqp)
         eqh sum w>0 auth'
-frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-alc {a = a} {buf = buf} zp zh later) eq (disj-alc eq0 d)
+frame {w = w} {held = held} {p = p} {f = f} {pf = pf}
+      (do-alc {a = a} {buf = buf} zp zh later) eq eqH (disj-alc eq0 d)
   with ⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = a} {k' = w} eq eq0 ≤-refl
 ... | eqS
-  with frame later eqS d
+  with comp-alc {w = w} {held = held} {p = pf} {a = a} eqH zh
+         (trans (lookup-⋆-zero {w = w} {p = p} {f = f} {pf = pf} {a = a} eq0 eq) zp)
+... | _ , eqH'
+  with frame later eqS eqH' d
 ... | (acts' , pf') , eq' , sp , auth' =
   (alc a buf ∷ acts' , pf') , eq' , sp-alc sp ,
   do-alc (trans (lookup-⋆-zero {w = w} {p = p} {f = f} {pf = pf} {a = a} eq0 eq) zp)
          zh auth'
-frame {w = w} {p = p} {f = f} {pf = pf}
-      (do-drp {r = r} d later) eq (disj-drp strict cont)
+frame {w = w} {held = held} {p = p} {f = f} {pf = pf} {hpf = hpf}
+      (do-drp {r = r} d _ later) eq eqH (disj-drp strict cont)
   with drop-frame {w = w} {p = p} {f = f} {pf = pf} {r = r} eq d strict
 ... | rf , eqr , dropf
-  with frame later eqr cont
+  with comp-drop {w = w} {held = held} {p = pf} {r = rf} eqH dropf
+... | _ , eqH'
+  with frame later eqr eqH' cont
 ... | (acts' , pf') , eq' , sp , auth' =
   (drp rf ∷ acts' , pf') , eq' , sp-drp sp ,
-  do-drp dropf auth'
+  do-drp dropf (hpf , eqH) auth'
 
--- Read/write corollary. Any composable frame, including a suffix.
--- The maps at the end are the maps at the start.
-frame-rw : ∀ {w held p f pf acts} →
+-- Read/write corollary. The maps at the end are the maps at the start.
+-- The complement must compose with the framed local map.
+frame-rw : ∀ {w held p f pf hpf acts} →
   Auth w held p acts held p →
   OnlyRW acts →
   p ⋆[ w ] f ≡ just pf →
+  held ⋆[ w ] pf ≡ just hpf →
   Auth w held pf acts held pf
-frame-rw auth orw eq
+frame-rw auth orw eq eqH
   with onlyrw-fixed auth orw
 ... | refl , refl
-  with frame auth eq (disj-only orw)
+  with frame auth eq eqH (disj-only orw)
 ... | (acts' , pf') , eq' , sp , auth'
   rewrite same-only orw sp | just-inj (trans (sym eq) eq') = auth'
 
@@ -811,28 +1231,39 @@ frame-rw auth orw eq
 -- equation is the composite with that same padded map. It is `p' ++ s`
 -- when the program does not change the length of `p`. Allocation and
 -- `set` can change that length, so the theorem states the composite.
-frame-suffix : ∀ {w held p s acts held' p'} →
+-- The complement must compose with `p ++ s`.
+frame-suffix : ∀ {w held p s hps acts held' p'} →
   Auth w held p acts held' p' →
   All≤ w s →
+  held ⋆[ w ] (p ++ s) ≡ just hps →
   Disj w (pad (length p) s) held p acts →
   Σ (List Act × Perm) (λ (acts' , pf') →
     p' ⋆[ w ] pad (length p) s ≡ just pf' ×
     SamePhys acts acts' ×
     Auth w held (p ++ s) acts' held' pf')
-frame-suffix {w = w} {p = p} {s = s} auth s≤ d
+frame-suffix {w = w} {p = p} {s = s} auth s≤ eqH d
   with auth-≤ auth
-... | _ , p≤ = frame auth (⋆-pad {w = w} {p = p} {s = s} p≤ s≤) d
+... | _ , p≤ = frame auth (⋆-pad {w = w} {p = p} {s = s} p≤ s≤) eqH d
 
 -- The same suffix on a read/write program. The end map is the append.
-frame-suffix-rw : ∀ {w held p s acts} →
+frame-suffix-rw : ∀ {w held p s hps acts} →
   Auth w held p acts held p →
   OnlyRW acts →
   All≤ w s →
+  held ⋆[ w ] (p ++ s) ≡ just hps →
   Auth w held (p ++ s) acts held (p ++ s)
-frame-suffix-rw {w = w} {p = p} {s = s} auth orw s≤
+frame-suffix-rw {w = w} {p = p} {s = s} auth orw s≤ eqH
   with auth-≤ auth
 ... | _ , p≤ =
-  frame-rw auth orw (⋆-pad {w = w} {p = p} {s = s} p≤ s≤)
+  frame-rw auth orw (⋆-pad {w = w} {p = p} {s = s} p≤ s≤) eqH
+
+-- `held ⋆ p` and `p ⋆ f` do not give `held ⋆ pf`. At whole 2 each pair
+-- of halves composes, and the framed local share is the whole, which
+-- does not compose with the remaining half.
+frame-comp-gap :
+  ((1 ∷ []) ⋆[ 2 ] (1 ∷ []) ≡ just (2 ∷ [])) ×
+  ((1 ∷ []) ⋆[ 2 ] (2 ∷ []) ≡ nothing)
+frame-comp-gap = refl , refl
 
 ------------------------------------------------------------------------
 -- Cells a positive frame share names are not written, freed, or
@@ -867,7 +1298,7 @@ frame-slot : ∀ {w held p f pf acts held' p' h a} →
   Disj w f held p acts →
   0 < lookup f a →
   slot h a ≡ slot (heapOf (exec w acts held p h)) a
-frame-slot {a = a} (done _ _) _ disj-[] _ = refl
+frame-slot {a = a} (done _ _ _) _ disj-[] _ = refl
 frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
            (do-rd {acts = acts} {a = b} {i = i} pos later) eq (disj-rd d) fpos
   with 0 <? lookup p b
@@ -893,7 +1324,7 @@ frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
              weq)
            (frame-slot {held = held} {p = p} {h = h1} {a = a} later eq d fpos)
 frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
-           (do-fre {acts = acts} {a = b} w>0 full later) eq (disj-fre d) fpos
+           (do-fre {acts = acts} {a = b} w>0 full _ later) eq (disj-fre d) fpos
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
 ... | yes _
@@ -951,7 +1382,7 @@ frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
   frame-slot {held = set held b 0} {p = set p b w} {h = h} {a = a}
     later eqS d fpos
 frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
-           (do-drp {r = r} dr later) eq (disj-drp _ d) fpos
+           (do-drp {r = r} dr _ later) eq (disj-drp _ d) fpos
   with dropAll? w p r
 ... | no ¬d = ⊥-elim (¬d dr)
 ... | yes _ =
@@ -964,7 +1395,7 @@ rw-stable : ∀ {w held p acts h a} →
   OnlyRW acts →
   lookup p a ≢ w →
   slot h a ≡ slot (heapOf (exec w acts held p h)) a
-rw-stable (done _ _) orw-[] _ = refl
+rw-stable (done _ _ _) orw-[] _ = refl
 rw-stable {w = w} {held = held} {p = p} {h = h} {a = a}
           (do-rd {acts = acts} {a = b} {i = i} pos later) (orw-rd orw) neq
   with 0 <? lookup p b
@@ -988,31 +1419,27 @@ rw-stable {w = w} {held = held} {p = p} {h = h} {a = a}
              (λ eq → neq (subst (λ z → lookup p z ≡ w) eq full)) weq)
            (rw-stable {held = held} {p = p} {h = h1} {a = a} later orw neq)
 rw-stable (do-alc _ _ _) () _
-rw-stable (do-fre _ _ _) () _
+rw-stable (do-fre _ _ _ _) () _
 rw-stable (do-spl _ _ _ _) () _
 rw-stable (do-jn _ _ _ _ _) () _
-rw-stable (do-drp _ _) () _
+rw-stable (do-drp _ _ _) () _
 
 -- A positive complementary share, on a read/write program, rules out
--- the whole local share wherever the two maps compose. A join would
--- move that share back into the local map, after which a write is
--- authorized, so this is stated for `OnlyRW`.
-held-slot : ∀ {w held p hp acts h a} →
+-- the whole local share. Composition is the `Auth` invariant.
+-- A join would move that share back into the local map, after which
+-- a write is authorized, so this is stated for `OnlyRW`.
+held-slot : ∀ {w held p acts h a} →
   Auth w held p acts held p →
   OnlyRW acts →
-  held ⋆[ w ] p ≡ just hp →
   0 < lookup held a →
   slot h a ≡ slot (heapOf (exec w acts held p h)) a
-held-slot {w = w} {held = held} {p = p} {hp = hp} {a = a} auth orw eq held>0 =
-  let comp = lookup-⋆ {w = w} {p = held} {q = p} {r = hp} a eq
-      w>0 = <-≤-trans held>0
-              (≤-trans
-                (·-no-discard {w = w} {k = lookup held a} {m = lookup p a}
-                   {r = lookup hp a} comp)
-                (·-bound {w = w} {k = lookup held a} {m = lookup p a}
-                   {r = lookup hp a} comp))
+held-slot {w = w} {held = held} {p = p} {a = a} auth orw held>0 =
+  let hp , eq = auth-comp auth
   in rw-stable auth orw
-       (not-full-if-rest {w = w} {p = p} {q = held} {r = hp} {a = a} w>0 held>0
+       (not-full-if-rest {w = w} {p = p} {q = held} {r = hp} {a = a}
+         (share-pos-whole {w = w} {held = held} {p = p} {hp = hp} {a = a}
+            eq held>0)
+         held>0
          (trans (sym (⋆-comm w held p)) eq))
 
 ------------------------------------------------------------------------
@@ -1067,7 +1494,7 @@ covered-safe : ∀ {w held p acts held' p' h a} →
   a < length h →
   slot h a ≢ slot (heapOf (exec w acts held p h)) a →
   Cause w a held p acts
-covered-safe (done _ _) _ diff = ⊥-elim (diff refl)
+covered-safe (done _ _ _) _ diff = ⊥-elim (diff refl)
 covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
              (do-rd {acts = acts} {a = b} {i = i} pos later) a< diff
   with 0 <? lookup p b
@@ -1095,7 +1522,7 @@ covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
          {out = exec w acts held p h1}
          (write-other b a i v h h1 (λ z → neq (sym z)) weq) diff))
 covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
-             (do-fre {acts = acts} {a = b} w>0 full later) a< diff
+             (do-fre {acts = acts} {a = b} w>0 full _ later) a< diff
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
 ... | yes _ with freeCell b h in feq
@@ -1143,7 +1570,7 @@ covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
     (covered-safe {held = set held b 0} {p = set p b w} {h = h} {a = a}
        later a< diff)
 covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
-             (do-drp {r = r} d later) a< diff
+             (do-drp {r = r} d _ later) a< diff
   with dropAll? w p r
 ... | no ¬d = ⊥-elim (¬d d)
 ... | yes _ =
@@ -1217,7 +1644,7 @@ agree0-cons agree-done = agree-done
 erase-agrees : ∀ {w held p acts held' p'} →
   Auth w held p acts held' p' →
   ∀ h → Agree0 (exec w acts held p h) (exec0 acts h)
-erase-agrees (done _ _) _ = agree-done
+erase-agrees (done _ _ _) _ = agree-done
 erase-agrees {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
   with 0 <? lookup p a
 ... | no ¬p = ⊥-elim (¬p pos)
@@ -1237,7 +1664,7 @@ erase-agrees {w = w} {held = held} {p = p}
 ... | yes _ with b ≟ length h
 ... | no _  = agree-miss
 ... | yes _ = agree0-cons (erase-agrees later (proj₁ (allocBuf buf h)))
-erase-agrees {w = w} {p = p} (do-fre {a = a} w>0 full later) h
+erase-agrees {w = w} {p = p} (do-fre {a = a} w>0 full _ later) h
   with writable? w p a
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
 ... | yes _ with freeCell a h
@@ -1253,7 +1680,7 @@ erase-agrees {w = w} {held = held} {p = p}
   with join? w held p a k m
 ... | no ¬j = ⊥-elim (¬j (eqp , eqh , sum , w>0))
 ... | yes _ = erase-agrees later h
-erase-agrees {w = w} {p = p} (do-drp {r = r} d later) h
+erase-agrees {w = w} {p = p} (do-drp {r = r} d _ later) h
   with dropAll? w p r
 ... | no ¬d = ⊥-elim (¬d d)
 ... | yes _ = erase-agrees later h
