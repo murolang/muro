@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.15. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.16. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.26.15
+mise use -g github:murolang/muro@0.26.16
 ```
 
 The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
@@ -162,7 +162,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.26.15
+mise use -g github:murolang/muro@0.26.16
 muro check path.muro
 ```
 
@@ -172,14 +172,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.26.15`. From a checkout: `mix archive.build && mix archive.install muro-0.26.15.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.26.16`. From a checkout: `mix archive.build && mix archive.install muro-0.26.16.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.26.15"}
+    {:muro, "~> 0.26.16"}
   ]
 end
 ```
@@ -203,6 +203,8 @@ Structural descent, including mutual shared positions, is checked, not proved te
 
 Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
+A separate algebra, `agda/Muro/Own/`, proves fractional buffer permissions on a sidecar heap beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. The IR has no store. That proof is not a theorem about emitted code, and the checker is unchanged. See [Ownership](manual/ownership.md).
+
 ## Docs
 
 The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang.dev/docs) renders it. The list is [`manual/manifest.yml`](manual/manifest.yml).
@@ -211,7 +213,7 @@ The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang
 - **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](https://muro-lang.dev/docs/reals) · [GPU](https://muro-lang.dev/docs/gpu)
 - **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
 - **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [GPU](https://muro-lang.dev/docs/gpu) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [MBI](https://muro-lang.dev/docs/mbi)
-- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs)
+- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs) · [Ownership](https://muro-lang.dev/docs/ownership)
 
 ## Contributing
 
