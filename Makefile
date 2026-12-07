@@ -23,7 +23,9 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # `Muro.DerivAdeq` imports that table: a node denotes an infinite
 # protocol, and legality on the table is legality on that denotation
 # when every edge stays inside the table. A variable restores the
-# mu-frame of its binder. `compiled` is that bisimulation for every
+# mu-frame of its binder and drops frames the path pushed later.
+# The old jump kept the caller's environment. A process variable
+# restores the same frame. `compiled` is that bisimulation for every
 # successful closed elaboration of the derivative fragment. An inert
 # slot is not that unfolding.
 # Check is structurally recursive on the term, with fuel only where it reduces.

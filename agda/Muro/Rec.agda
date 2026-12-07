@@ -13,16 +13,23 @@
 --
 -- The protocol a `rec` denotes is coinductive. `unfold` reads one
 -- guarded action and ties the loop under that action, so the
--- definition is productive. A variable does not keep the frames
--- that the path pushed after its binder: `cont` restores the
--- mu-frame that binds the name, and continues with that frame's
--- body. `dual∞` swaps one action and dualises the continuations.
+-- definition is productive. A variable restores the mu-frame of its
+-- binder and drops frames the path pushed later. The old jump kept
+-- the caller's environment. That is not substitution of a
+-- `μ`-binder: under a shadowed name the next step unfolded as the
+-- inner body. One `rec` is one frame. `dual∞` swaps one action and
+-- dualises the continuations.
 -- `_~_` is the bisimulation. `dual∞` is an involution up to `_~_`,
 -- and unfolding the dual syntax is the dual of the unfolding.
 --
--- A process repeats with the same `rec`. `Conforms∞` and `Meets∞`
--- are bisimulations: one step, then the continuations. `Finishes`
--- is a finite walk. A jump back to `rec` has no derivation of
+-- A process repeats with the same `rec`. `pcont` restores the
+-- binder's frame the same way a protocol variable does. One `pc-mu`
+-- is one frame, and a jump drops frames the path pushed later.
+-- `shadow-proc` is that fact for a shadowed `Y`: after the inner
+-- put, `Z` is the outer cover and the left arm is the get.
+-- `Conforms∞` and `Meets∞` are bisimulations: one step, then the
+-- continuations. `Finishes` is a finite walk. A jump back to `rec`
+-- has no derivation of
 -- `Finishes`, so `%1` still refuses a loop. `run` is unchanged.
 -- None of these constructors is added to `Tm`.
 ------------------------------------------------------------------------
@@ -486,22 +493,33 @@ data PC where
   pc-var : String → PC
   pc-mu  : List String → PG → PC
 
+-- One `pc-mu` is one frame. Every name in the list shares the body.
+-- The stack is newest first. `InName` is the protocol frame's
+-- membership, reused here because a frame is a list of names.
 PEnv : Set
-PEnv = List (String × PG)
+PEnv = List (List String × PG)
 
 lookupP : String → PEnv → PG
 lookupP x [] = pg-done
-lookupP x ((y , g) ∷ ρ) with x ≟ y
+lookupP x ((xs , g) ∷ ρ) with in-names x xs
 ... | yes _ = g
 ... | no _ = lookupP x ρ
 
+-- Drop frames pushed after the binder. The binder's frame stays,
+-- so the body still sees its own names. A missing name restores
+-- the empty stack; `lookupP` has already chosen `pg-done`.
+restoreP : String → PEnv → PEnv
+restoreP x [] = []
+restoreP x (φ@(xs , g) ∷ ρ) with in-names x xs
+... | yes _ = φ ∷ ρ
+... | no _ = restoreP x ρ
+
 bindP : List String → PG → PEnv → PEnv
-bindP [] _ ρ = ρ
-bindP (x ∷ xs) g ρ = (x , g) ∷ bindP xs g ρ
+bindP xs g ρ = (xs , g) ∷ ρ
 
 pcont : PEnv → PC → PEnv × PG
 pcont ρ (pc-emb g) = ρ , g
-pcont ρ (pc-var x) = ρ , lookupP x ρ
+pcont ρ (pc-var x) = restoreP x ρ , lookupP x ρ
 pcont ρ (pc-mu xs g) = bindP xs g ρ , g
 
 unfoldP : PEnv → PG → ∞Proc
@@ -946,7 +964,7 @@ natPG : PG
 natPG = pg-get nat "n" (pc-emb (pg-put nat (var "n") (pc-var "X")))
 
 natPEnv : PEnv
-natPEnv = ("X" , natPG) ∷ []
+natPEnv = ("X" ∷ [] , natPG) ∷ []
 
 natP : ∞Proc
 natP = unfoldP natPEnv natPG
@@ -970,7 +988,7 @@ cliPG : PG
 cliPG = pg-put nat (lit one) (pc-emb (pg-get nat "m" (pc-var "Y")))
 
 cliPEnv : PEnv
-cliPEnv = ("Y" , cliPG) ∷ []
+cliPEnv = ("Y" ∷ [] , cliPG) ∷ []
 
 cliP : ∞Proc
 cliP = unfoldP cliPEnv cliPG
@@ -1018,7 +1036,7 @@ routePG = pg-iget "b"
   (pc-emb pg-done)
 
 routePEnv : PEnv
-routePEnv = ("X" , routePG) ∷ []
+routePEnv = ("X" ∷ [] , routePG) ∷ []
 
 routeP : ∞Proc
 routeP = unfoldP routePEnv routePG
@@ -1169,7 +1187,7 @@ flagPG : PG
 flagPG = pg-put boolTy (lit trueV) (pc-var "X")
 
 flagPEnv : PEnv
-flagPEnv = ("X" , flagPG) ∷ []
+flagPEnv = ("X" ∷ [] , flagPG) ∷ []
 
 flagP : ∞Proc
 flagP = unfoldP flagPEnv flagPG
@@ -1193,7 +1211,7 @@ downPG : PG
 downPG = pg-get boolTy "b" (pc-var "Y")
 
 downPEnv : PEnv
-downPEnv = ("Y" , downPG) ∷ []
+downPEnv = ("Y" ∷ [] , downPG) ∷ []
 
 downP : ∞Proc
 downP = unfoldP downPEnv downPG
@@ -1208,7 +1226,7 @@ missPG : PG
 missPG = pg-put boolTy (lit noneV) (pc-var "Z")
 
 missPEnv : PEnv
-missPEnv = ("Z" , missPG) ∷ []
+missPEnv = ("Z" ∷ [] , missPG) ∷ []
 
 missP : ∞Proc
 missP = unfoldP missPEnv missPG
@@ -1254,7 +1272,7 @@ loopPG : PG
 loopPG = pg-put maybeBool effCall (pc-var "X")
 
 loopPEnv : PEnv
-loopPEnv = ("X" , loopPG) ∷ []
+loopPEnv = ("X" ∷ [] , loopPG) ∷ []
 
 loopP : ∞Proc
 loopP = unfoldP loopPEnv loopPG
@@ -1278,7 +1296,7 @@ loopDownPG : PG
 loopDownPG = pg-get maybeBool "m" (pc-var "Y")
 
 loopDownPEnv : PEnv
-loopDownPEnv = ("Y" , loopDownPG) ∷ []
+loopDownPEnv = ("Y" ∷ [] , loopDownPG) ∷ []
 
 loopDown : ∞Proc
 loopDown = unfoldP loopDownPEnv loopDownPG
@@ -1328,3 +1346,81 @@ stream-meet-swap : ∀ {σ τ} → Meets∞ σ τ takes puts
 mstep (stream-meet-swap {σ} {τ}) =
   m-get-put (nat-eq σ τ) refl
     (stream-meet-swap {ext {nat} "d" (lit zero) σ} {τ})
+
+------------------------------------------------------------------------
+-- Process bisimulation. One observation, then the continuations.
+------------------------------------------------------------------------
+
+data _~PS_ : PStep ∞Proc → PStep ∞Proc → Set
+record _~P_ (p q : ∞Proc) : Set where
+  coinductive
+  field pobs : act p ~PS act q
+
+data _~PS_ where
+  ~pdone  : p-done ~PS p-done
+  ~pstop  : p-stop ~PS p-stop
+  ~pput   : ∀ {A v p q} → p ~P q → p-put A v p ~PS p-put A v q
+  ~pget   : ∀ {A x p q} → p ~P q → p-get A x p ~PS p-get A x q
+  ~ppick0 : ∀ {p q} → p ~P q → p-pick0 p ~PS p-pick0 q
+  ~ppick1 : ∀ {p q} → p ~P q → p-pick1 p ~PS p-pick1 q
+  ~pcover : ∀ {p q r s} → p ~P r → q ~P s → p-cover p q ~PS p-cover r s
+  ~piget  : ∀ {x p q r s} → p ~P r → q ~P s → p-iget x p q ~PS p-iget x r s
+
+open _~P_
+
+------------------------------------------------------------------------
+-- A shadowed process. Leading `rec Z. rec Y.` is one frame, so both
+-- names are the cover. The right arm rebinds `Y` to a put that jumps
+-- to `Z`. That jump restores the outer frame: the next left arm is
+-- the get, and the inner put is not the continuation.
+------------------------------------------------------------------------
+
+shadowPExp : PExp
+shadowPExp =
+  pmu "Z" (pmu "Y"
+    (pcover
+      (pget bit "b" (pvar "Y"))
+      (pmu "Y" (pput nat (lit one) (pvar "Z")))))
+
+shadowPG : PG
+shadowPG =
+  pg-cover
+    (pc-emb (pg-get bit "b" (pc-var "Y")))
+    (pc-mu ("Y" ∷ []) (pg-put nat (lit one) (pc-var "Z")))
+
+shadowPC : PC
+shadowPC = pc-mu ("Y" ∷ "Z" ∷ []) shadowPG
+
+shadow-elab : elabP [] shadowPExp ≡ good shadowPC
+shadow-elab = refl
+
+shadowPρ : PEnv
+shadowPρ = bindP ("Y" ∷ "Z" ∷ []) shadowPG []
+
+shadowInner : PG
+shadowInner = pg-put nat (lit one) (pc-var "Z")
+
+shadowPρ1 : PEnv
+shadowPρ1 = bindP ("Y" ∷ []) shadowInner shadowPρ
+
+-- The same loop, written with no path. The put continues as the cover.
+shadowLoop : ∞Proc
+shadowGet : ∞Proc
+shadowPut : ∞Proc
+act shadowLoop = p-cover shadowGet shadowPut
+act shadowGet = p-get bit "b" shadowLoop
+act shadowPut = p-put nat (lit one) shadowLoop
+
+mutual
+  shadow-proc : unfoldP shadowPρ shadowPG ~P shadowLoop
+  shadow-getp : unfoldP shadowPρ (pg-get bit "b" (pc-var "Y")) ~P shadowGet
+  shadow-putp : unfoldP shadowPρ1 shadowInner ~P shadowPut
+
+  pobs shadow-proc = ~pcover shadow-getp shadow-putp
+  pobs shadow-getp = ~pget shadow-proc
+  pobs shadow-putp = ~pput shadow-proc
+
+-- The closed elaboration is that loop. `pcont []` pushes the one frame.
+shadow-closed :
+  unfoldP (proj₁ (pcont [] shadowPC)) (proj₂ (pcont [] shadowPC)) ~P shadowLoop
+shadow-closed = shadow-proc

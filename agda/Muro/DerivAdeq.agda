@@ -37,6 +37,11 @@
 -- to `X` in `nest-node` drops the inner frame. The jump to `Z` in
 -- `shadow-node` restores the outer frame, which binds both `Y` and
 -- `Z` to the choice, so the next left arm is the receive.
+-- The same bug was the process jump. `pcont` in `Muro.Rec` kept
+-- the caller's environment. One `pc-mu` is one frame, and a jump
+-- drops frames the path pushed later. `shadow-proc` is the put
+-- that jumps to `Z` and continues as the outer cover, whose left
+-- arm is the get.
 --
 -- Nothing here is added to `Tm`. The Elixir checker does not compute
 -- this derivative.

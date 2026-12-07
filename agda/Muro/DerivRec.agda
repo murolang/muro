@@ -19,11 +19,14 @@
 -- The edge is the one elaboration recorded. What that edge denotes
 -- is `Muro.DerivAdeq`. A variable in `Muro.Rec` restores the
 -- mu-frame of its binder and drops frames the path pushed later.
--- `compiled` says every successful closed elaboration of the
--- derivative fragment denotes a node bisimilar to `unfold` of
--- `cont`. The six closed protocols are that theorem, including a
--- jump out of a fresh inner binding, two names on one node, and
--- the rebinding `shadowS`. An inert slot is not that unfolding.
+-- The old jump kept the caller's environment. That is not
+-- substitution of a mu-binder under a shadowed name. `compiled`
+-- says every successful closed elaboration of the derivative
+-- fragment denotes a node bisimilar to `unfold` of `cont`. The six
+-- closed protocols are that theorem, including a jump out of a
+-- fresh inner binding, two names on one node, and the rebinding
+-- `shadowS`. A process variable restores the same way (`pcont`,
+-- `shadow-proc`). An inert slot is not that unfolding.
 --
 -- Every index `δ*` returns is strictly below the length of the
 -- table (`δ*-in`), so it is a member of the finite list `closure`

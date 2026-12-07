@@ -2,7 +2,34 @@
 
 ## Unreleased
 
-Callers change nothing. This is additive.
+The formal unfolding of a shadowed `rec` is a bug fix. The old jump
+kept the current environment. That is not substitution of a
+mu-binder: under a shadowed name the next step unfolded as the inner
+body. One `rec` is one frame. A jump restores the binder's frame and
+drops frames the path pushed later. A process jump does the same.
+One `pc-mu` is one frame. `pcont` restores the binder's frame, and
+`shadow-proc` says the put that jumps to `Z` continues as the outer
+cover, whose left arm is the get.
+
+`muro check` of a prefix and of session conformance is unchanged.
+Those walks store the original syntax and re-walk the binders on a
+jump, so a sibling `rec` and a jump back to an outer `rec` already
+saw the outer binder. The session IR lander did change. It writes
+each `rec` into one `recs` map, and a choice or a `case` used to
+land the next arm on that same map. A `rec` in one arm of `choose`,
+`branch`, `isend`, `irecv`, or `case` rebound the name for the next
+arm. `rec Y. choose (rec Y. send Nat Y) (recv Bit Y)` sent the
+right-arm receive to the inner send. Each arm now starts from the
+bindings of that node, and the receive returns to the choice. Rust,
+Go, V, assembly, and a choreography role lower through
+`Muro.IR.Session.machine/2` and follow the restored binding. The C
+stepper already kept the outer binder: at that receive, `Y` is the
+choice. Callers of `muro check` are unaffected. A program whose
+emitted session machine took a stale sibling binding now takes the
+outer one.
+
+`lib/muro/prefix.ex` differs by a comment. The checker does not
+compute the Agda derivative.
 
 `agda/Muro/DerivRec.agda` is the Brzozowski derivative of a guarded
 recursive protocol, under `--safe`. The finite fragment in
@@ -39,7 +66,9 @@ the same bound and the in-range index. `embed` sends a finite
 `vacant`, and `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that
 embedding. `Muro.Rec` restores a variable to the mu-frame of its binder.
 One `rec` is one frame. A jump drops frames the path pushed
-later. `compiled` says every successful closed elaboration of
+later. The old jump kept the current environment. A process
+variable restores the same way (`pcont`, `shadow-proc`).
+`compiled` says every successful closed elaboration of
 the derivative fragment (end, send, recv, choose, branch, and
 guarded rec) is bisimilar to `unfold` of `cont`. `loop-node`,
 `end-node`, `ch-node`, `flat-node`, `nest-node`, and
@@ -62,7 +91,11 @@ the next number when this pull request is the next to merge.
 - `agda/Muro/Prefix.agda`
 - `agda/Muro.agda`
 - `Makefile`
-- `lib/muro/prefix.ex`
+- `lib/muro/prefix.ex` (a comment: the checker does not compute the Agda derivative)
+- `lib/muro/ir/session.ex`
+- `test/muro_ir_session_test.exs`
+- `test/muro_prefix_test.exs`
+- `test/muro_session_test.exs`
 - `manual/sessions.md`
 - `manual/proofs.md`
 - `manual/limits.md`

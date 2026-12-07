@@ -245,6 +245,40 @@ defmodule MuroPrefixTest do
     assert msg =~ "case (late b) is not a prefix step"
   end
 
+  test "a sibling rec and a shadowed jump keep the outer binder" do
+    assert check("""
+           session sib := rec Y. choose (rec Y. send Nat Y) (recv Bit Y)
+
+           prefix sib-left : sib :=
+             send pick b0
+             send 1
+
+           prefix sib-right : sib :=
+             send pick b1
+             recv b0
+
+           session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+
+           prefix shadow-back : shadow :=
+             send pick b1
+             send 0
+             send pick b0
+             recv b0
+           """) == :ok
+
+    assert {:error, msg} =
+             check("""
+             session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+
+             prefix bad : shadow :=
+               send pick b1
+               send 0
+               send 1
+             """)
+
+    assert msg =~ "expected send pick, wrote send 1"
+  end
+
   test "prefix is a declaration word and still a legal definition name" do
     assert check("""
            def prefix : run Nat := 0
