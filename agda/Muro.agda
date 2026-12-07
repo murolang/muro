@@ -15,6 +15,8 @@ open import Muro.Syntax public
 open import Muro.Subst public
 open import Muro.Env public
 open import Muro.Check public
+import Muro.Descent
+import Muro.DescentAccept
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
