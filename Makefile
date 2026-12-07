@@ -3,7 +3,7 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch
 
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
 # checkDatas), SigWf (WfSig when every body is chk), the
@@ -12,13 +12,17 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # AsyncSync, AsyncRec, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe: no postulates,
-# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.Linear`,
+# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
 # A repeating protocol, and an infinite run of a buffered meeting, are
 # guarded coinductive definitions. The option is infective, so a module
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
 # `Muro.DerivRec` imports `Muro.Rec`: the derivative of a guarded
 # recursive protocol, whose residuals lie in the finite node table.
+# `Muro.DerivAdeq` imports that table: a node denotes an infinite
+# protocol, and legality on the table is legality on that denotation
+# when every edge stays inside the table. Five compiled nodes are
+# bisimilar to `unfold`. `shadowS` is not, and neither is an inert slot.
 # Check is structurally recursive on the term, with fuel only where it reduces.
 # Productive is the observation theorem for an accepted unfold. It is --safe
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
@@ -45,6 +49,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Dual.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Deriv.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivRec.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivAdeq.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda

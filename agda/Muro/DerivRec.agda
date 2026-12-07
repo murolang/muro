@@ -16,9 +16,13 @@
 -- index is the index reserved for its binder before the body was
 -- compiled, so the jump is one unfolding of that guarded head.
 --
--- The edge is the one elaboration recorded. This module does not
--- prove that the table agrees with `cont`, or that it is bisimilar
--- to `unfold`, including after a jump out of an inner binding.
+-- The edge is the one elaboration recorded. What that edge denotes
+-- is `Muro.DerivAdeq`. On five compiled protocols the denotation is
+-- bisimilar to `unfold`, including a jump out of a fresh inner
+-- binding and two names on one node. `shadowS` rebinds a name, and
+-- there the table and `unfold` disagree. An inert slot is not that
+-- unfolding. There is no theorem that every successful closed
+-- elaboration denotes `unfold`.
 --
 -- Every index `δ*` returns is strictly below the length of the
 -- table (`δ*-in`), so it is a member of the finite list `closure`

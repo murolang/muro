@@ -12,14 +12,39 @@ reads that head and lands on the continuation; a variable is an
 edge to the node of its binder. `δ-sound`, `δ-complete`, and
 `legal⇔residual` say a word is a `Leg` prefix from a node of that
 table exactly when the residual node exists, including a word that
-goes around the loop. That `Leg` is the table relation. Agreement
-with the coinductive unfolding `unfold` is not proved. `closure` is
+goes around the loop. That `Leg` is the table relation. `closure` is
 the list of node indices. `δ*-closed` says every residual is a
 member, and `residual-len` says that list has the length of the
 table. A jump back to `rec` is not a strictly smaller protocol. An
 unguarded `rec` has no derivative. A dependent payload, an evidence
 bound, an indexed bit, and a case have no derivative here. The
 Elixir checker does not compute this derivative.
+
+`agda/Muro/DerivAdeq.agda` denotes a node of that table as a
+coinductive protocol (`denote`). The observation is the slot, and
+each continuation is the denotation of the stored index. An index
+the table does not have, and an inert slot, denote `vacant`
+(`s-end`). `inert-not-unfold` says that observation is not the
+unfolding of a dependent send or receive, an evidence bound, an
+indexed bit, or a case. `Leg∞` reads `observe`. When every edge
+stays inside the table (`AllB (length t) t`) and the index is in
+range, `leg⇔∞` says `Leg t ms i` if and only if `Leg∞ ms (denote t i)`.
+`leg→∞` does not need those hypotheses. Out of range, `Leg` rejects
+the empty word and `Leg∞` accepts it. `δ*-denote` says a successful
+`δ*` is the node `walk∞` reaches, and `residual-denote` is that
+node up to `_~_`. `accept-sound∞` says `accept` true is a `Leg∞`
+prefix of the denotation. `accept-complete∞` and `accept⇔∞` need
+the same bound and the in-range index. `embed` sends a finite
+`Proto` to an `∞Proto`. Forms this fragment does not step embed as
+`vacant`, and `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that
+embedding. `loop-node`, `end-node`, `ch-node`, `flat-node`, and
+`nest-node` are bisimilar to `unfold` of the elaborated protocol:
+a loop, a straight send and receive, a choice, two names on one
+node, and a jump out of a fresh inner binding. `shadow-disagree`
+is `shadowS`, which rebinds `Y`. After the inner send, `cont` keeps
+that environment, and the next left arm is a choice on the table
+and a send in `unfold`. There is no theorem that every successful
+closed elaboration denotes `unfold`.
 
 The page is [Sessions](manual/sessions.md#a-legal-prefix).
 
@@ -28,6 +53,7 @@ the next number when this pull request is the next to merge.
 
 ### Files
 
+- `agda/Muro/DerivAdeq.agda`
 - `agda/Muro/DerivRec.agda`
 - `agda/Muro/Deriv.agda`
 - `agda/Muro/Prefix.agda`
