@@ -139,15 +139,12 @@ defmodule Muro.WordTest do
     const m = @import("edges.zig");
 
     test "edges" {
-        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
         #{body}
-        try std.testing.expectEqual(@as(u8, 0), try m.incu8(a, 255));
-        try std.testing.expectEqual(@as(u8, 1), try m.incu8(a, 0));
-        try std.testing.expectEqual(@as(u64, 9223372036854775808), @as(u64, @bitCast(try m.inci64(a, 9223372036854775807))));
-        try std.testing.expect(try m.divu8(a, 1, 0) == null);
-        try std.testing.expectEqual(@as(u8, 2), (try m.divu8(a, 5, 2)).?);
+        try std.testing.expectEqual(@as(u8, 0), m.incu8(255));
+        try std.testing.expectEqual(@as(u8, 1), m.incu8(0));
+        try std.testing.expectEqual(@as(u64, 9223372036854775808), @as(u64, @bitCast(m.inci64(9223372036854775807))));
+        try std.testing.expect(m.divu8(1, 0) == null);
+        try std.testing.expectEqual(@as(u8, 2), (m.divu8(5, 2)).?);
     }
     """)
 
@@ -515,27 +512,27 @@ defmodule Muro.WordTest do
   defp opt_c(:i64), do: "muro__opt_i64"
 
   defp zig_expect(%{name: name, expect: {:bool, true}}) do
-    "try std.testing.expectEqual(@as(u8, 1), try m.#{name}(a));"
+    "try std.testing.expectEqual(@as(u8, 1), m.#{name}());"
   end
 
   defp zig_expect(%{name: name, expect: {:bool, false}}) do
-    "try std.testing.expectEqual(@as(u8, 0), try m.#{name}(a));"
+    "try std.testing.expectEqual(@as(u8, 0), m.#{name}());"
   end
 
   defp zig_expect(%{name: name, expect: {:opt, _, :none}}) do
-    "try std.testing.expect(try m.#{name}(a) == null);"
+    "try std.testing.expect(m.#{name}() == null);"
   end
 
   defp zig_expect(%{name: name, expect: {:opt, k, {:some, n}}}) do
-    "try std.testing.expectEqual(@as(#{zty(k)}, #{zlit(k, n)}), (try m.#{name}(a)).?);"
+    "try std.testing.expectEqual(@as(#{zty(k)}, #{zlit(k, n)}), (m.#{name}()).?);"
   end
 
   defp zig_expect(%{name: name, expect: {:i64, n}}) do
-    "try std.testing.expectEqual(@as(u64, #{residue(:i64, n)}), @as(u64, @bitCast(try m.#{name}(a))));"
+    "try std.testing.expectEqual(@as(u64, #{residue(:i64, n)}), @as(u64, @bitCast(m.#{name}())));"
   end
 
   defp zig_expect(%{name: name, expect: {k, n}}) do
-    "try std.testing.expectEqual(@as(#{zty(k)}, #{residue(k, n)}), try m.#{name}(a));"
+    "try std.testing.expectEqual(@as(#{zty(k)}, #{residue(k, n)}), m.#{name}());"
   end
 
   defp zty(:u8), do: "u8"
