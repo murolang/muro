@@ -13,14 +13,23 @@
 --
 -- The protocol a `rec` denotes is coinductive. `unfold` reads one
 -- guarded action and ties the loop under that action, so the
--- definition is productive. `dual∞` swaps one action and dualises
--- the continuations. `_~_` is the bisimulation. `dual∞` is an
--- involution up to `_~_`, and unfolding the dual syntax is the
--- dual of the unfolding.
+-- definition is productive. A variable restores the mu-frame of its
+-- binder and drops frames the path pushed later. The old jump kept
+-- the caller's environment. That is not substitution of a
+-- `μ`-binder: under a shadowed name the next step unfolded as the
+-- inner body. One `rec` is one frame. `dual∞` swaps one action and
+-- dualises the continuations.
+-- `_~_` is the bisimulation. `dual∞` is an involution up to `_~_`,
+-- and unfolding the dual syntax is the dual of the unfolding.
 --
--- A process repeats with the same `rec`. `Conforms∞` and `Meets∞`
--- are bisimulations: one step, then the continuations. `Finishes`
--- is a finite walk. A jump back to `rec` has no derivation of
+-- A process repeats with the same `rec`. `pcont` restores the
+-- binder's frame the same way a protocol variable does. One `pc-mu`
+-- is one frame, and a jump drops frames the path pushed later.
+-- `shadow-proc` is that fact for a shadowed `Y`: after the inner
+-- put, `Z` is the outer cover and the left arm is the get.
+-- `Conforms∞` and `Meets∞` are bisimulations: one step, then the
+-- continuations. `Finishes` is a finite walk. A jump back to `rec`
+-- has no derivation of
 -- `Finishes`, so `%1` still refuses a loop. `run` is unchanged.
 -- None of these constructors is added to `Tm`.
 ------------------------------------------------------------------------
@@ -39,7 +48,7 @@ open import Data.String.Base using (String)
 open import Data.String.Properties using (_≟_)
 open import Data.Unit.Base using (⊤)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans; cong; cong₂)
-open import Relation.Nullary.Decidable.Core using (yes; no)
+open import Relation.Nullary.Decidable.Core using (Dec; yes; no)
 
 open import Muro.Base using (Mode; spec; evid; run)
 open import Muro.Session using
@@ -376,22 +385,47 @@ record Arms∞ where
 open ∞Proto
 open Arms∞
 
+-- One `c-mu` is one frame. Every name in the list shares `body`.
+-- The stack is newest first.
 Env : Set
-Env = List (String × GExp)
+Env = List (List String × GExp)
+
+-- `InName` is membership in one frame's name list.
+data InName (x : String) : List String → Set where
+  in-here  : ∀ {y ys} → x ≡ y → InName x (y ∷ ys)
+  in-there : ∀ {y ys} → InName x ys → InName x (y ∷ ys)
+
+in-names : (x : String) (xs : List String) → Dec (InName x xs)
+in-names x [] = no λ ()
+in-names x (y ∷ ys) with x ≟ y
+... | yes p = yes (in-here p)
+... | no ¬p with in-names x ys
+... | yes q = yes (in-there q)
+... | no ¬q = no λ where
+  (in-here eq) → ¬p eq
+  (in-there q) → ¬q q
 
 lookupG : String → Env → GExp
 lookupG x [] = g-end
-lookupG x ((y , g) ∷ ρ) with x ≟ y
+lookupG x ((xs , g) ∷ ρ) with in-names x xs
 ... | yes _ = g
 ... | no _ = lookupG x ρ
 
+-- Drop frames pushed after the binder. The binder's frame stays,
+-- so the body still sees its own names. A missing name restores
+-- the empty stack; `lookupG` has already chosen `g-end`.
+restore : String → Env → Env
+restore x [] = []
+restore x (φ@(xs , g) ∷ ρ) with in-names x xs
+... | yes _ = φ ∷ ρ
+... | no _ = restore x ρ
+
 bindAll : List String → GExp → Env → Env
-bindAll [] _ ρ = ρ
-bindAll (x ∷ xs) g ρ = (x , g) ∷ bindAll xs g ρ
+bindAll xs g ρ = (xs , g) ∷ ρ
 
 cont : Env → CExp → Env × GExp
 cont ρ (c-emb g) = ρ , g
-cont ρ (c-var x) = ρ , lookupG x ρ
+cont ρ (c-var x) = restore x ρ , lookupG x ρ
 cont ρ (c-mu xs g) = bindAll xs g ρ , g
 
 mutual
@@ -417,7 +451,8 @@ mutual
   armsOf : Env → List (String × CExp) → Arms∞
   ahead (armsOf _ []) = a-nil
   ahead (armsOf ρ ((c , c-emb g) ∷ as)) = a-cons c (unfold ρ g) (armsOf ρ as)
-  ahead (armsOf ρ ((c , c-var x) ∷ as)) = a-cons c (unfold ρ (lookupG x ρ)) (armsOf ρ as)
+  ahead (armsOf ρ ((c , c-var x) ∷ as)) =
+    a-cons c (unfold (restore x ρ) (lookupG x ρ)) (armsOf ρ as)
   ahead (armsOf ρ ((c , c-mu xs g) ∷ as)) = a-cons c (unfold (bindAll xs g ρ) g) (armsOf ρ as)
 
 ------------------------------------------------------------------------
@@ -458,22 +493,33 @@ data PC where
   pc-var : String → PC
   pc-mu  : List String → PG → PC
 
+-- One `pc-mu` is one frame. Every name in the list shares the body.
+-- The stack is newest first. `InName` is the protocol frame's
+-- membership, reused here because a frame is a list of names.
 PEnv : Set
-PEnv = List (String × PG)
+PEnv = List (List String × PG)
 
 lookupP : String → PEnv → PG
 lookupP x [] = pg-done
-lookupP x ((y , g) ∷ ρ) with x ≟ y
+lookupP x ((xs , g) ∷ ρ) with in-names x xs
 ... | yes _ = g
 ... | no _ = lookupP x ρ
 
+-- Drop frames pushed after the binder. The binder's frame stays,
+-- so the body still sees its own names. A missing name restores
+-- the empty stack; `lookupP` has already chosen `pg-done`.
+restoreP : String → PEnv → PEnv
+restoreP x [] = []
+restoreP x (φ@(xs , g) ∷ ρ) with in-names x xs
+... | yes _ = φ ∷ ρ
+... | no _ = restoreP x ρ
+
 bindP : List String → PG → PEnv → PEnv
-bindP [] _ ρ = ρ
-bindP (x ∷ xs) g ρ = (x , g) ∷ bindP xs g ρ
+bindP xs g ρ = (xs , g) ∷ ρ
 
 pcont : PEnv → PC → PEnv × PG
 pcont ρ (pc-emb g) = ρ , g
-pcont ρ (pc-var x) = ρ , lookupP x ρ
+pcont ρ (pc-var x) = restoreP x ρ , lookupP x ρ
 pcont ρ (pc-mu xs g) = bindP xs g ρ , g
 
 unfoldP : PEnv → PG → ∞Proc
@@ -588,7 +634,7 @@ dualList ((c , e) ∷ as) = (c , dualC e) ∷ dualList as
 
 dualEnv : Env → Env
 dualEnv [] = []
-dualEnv ((x , g) ∷ ρ) = (x , dualG g) ∷ dualEnv ρ
+dualEnv ((xs , g) ∷ ρ) = (xs , dualG g) ∷ dualEnv ρ
 
 dual∞ : ∞Proto → ∞Proto
 dualArms∞ : Arms∞ → Arms∞
@@ -664,18 +710,24 @@ aobs (involA as) with ahead as
 
 lookup-dual : (x : String) (ρ : Env) → lookupG x (dualEnv ρ) ≡ dualG (lookupG x ρ)
 lookup-dual x [] = refl
-lookup-dual x ((y , g) ∷ ρ) with x ≟ y
+lookup-dual x ((xs , g) ∷ ρ) with in-names x xs
 ... | yes _ = refl
 ... | no _ = lookup-dual x ρ
 
--- The goal of `comm` has already reduced `cont` of a `c-mu`, so the
--- environment on that side is `bindAll` of the dual body. This
--- equation faces that way. `rewrite` then meets `comm` on the dual
--- environment.
+-- A variable's restored stack dualises frame by frame. Names are
+-- unchanged, so the frame that matches is the same one.
+restore-dual : (x : String) (ρ : Env) → restore x (dualEnv ρ) ≡ dualEnv (restore x ρ)
+restore-dual x [] = refl
+restore-dual x ((xs , g) ∷ ρ) with in-names x xs
+... | yes _ = refl
+... | no _ = restore-dual x ρ
+
+-- One `c-mu` is one frame, so dualising the body and dualising the
+-- stack commute by computation. `rewrite` still meets `comm` on the
+-- dual environment.
 bindAll-dual : (xs : List String) (g : GExp) (ρ : Env) →
   bindAll xs (dualG g) (dualEnv ρ) ≡ dualEnv (bindAll xs g ρ)
-bindAll-dual [] g ρ = refl
-bindAll-dual (x ∷ xs) g ρ = cong ((x , dualG g) ∷_) (bindAll-dual xs g ρ)
+bindAll-dual xs g ρ = refl
 
 -- Unfolding `dual` is dualising the unfolding.
 comm : (ρ : Env) (g : GExp) → dual∞ (unfold ρ g) ~ unfold (dualEnv ρ) (dualG g)
@@ -683,65 +735,65 @@ commA : (ρ : Env) (as : List (String × CExp)) →
   dualArms∞ (armsOf ρ as) ~A armsOf (dualEnv ρ) (dualList as)
 obs (comm ρ g-end) = ~end
 obs (comm ρ (g-send A (c-emb g))) = ~recv (comm ρ g)
-obs (comm ρ (g-send A (c-var v))) rewrite lookup-dual v ρ = ~recv (comm ρ (lookupG v ρ))
+obs (comm ρ (g-send A (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~recv (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-send A (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~recv (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-recv A (c-emb g))) = ~send (comm ρ g)
-obs (comm ρ (g-recv A (c-var v))) rewrite lookup-dual v ρ = ~send (comm ρ (lookupG v ρ))
+obs (comm ρ (g-recv A (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~send (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-recv A (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~send (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-dsend x A (c-emb g))) = ~drecv (comm ρ g)
-obs (comm ρ (g-dsend x A (c-var v))) rewrite lookup-dual v ρ = ~drecv (comm ρ (lookupG v ρ))
+obs (comm ρ (g-dsend x A (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~drecv (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-dsend x A (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~drecv (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-drecv x A (c-emb g))) = ~dsend (comm ρ g)
-obs (comm ρ (g-drecv x A (c-var v))) rewrite lookup-dual v ρ = ~dsend (comm ρ (lookupG v ρ))
+obs (comm ρ (g-drecv x A (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~dsend (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-drecv x A (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~dsend (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-esend x e (c-emb g))) = ~erecv (comm ρ g)
-obs (comm ρ (g-esend x e (c-var v))) rewrite lookup-dual v ρ = ~erecv (comm ρ (lookupG v ρ))
+obs (comm ρ (g-esend x e (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~erecv (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-esend x e (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~erecv (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-erecv x e (c-emb g))) = ~esend (comm ρ g)
-obs (comm ρ (g-erecv x e (c-var v))) rewrite lookup-dual v ρ = ~esend (comm ρ (lookupG v ρ))
+obs (comm ρ (g-erecv x e (c-var v))) rewrite lookup-dual v ρ | restore-dual v ρ = ~esend (comm (restore v ρ) (lookupG v ρ))
 obs (comm ρ (g-erecv x e (c-mu xs g))) rewrite bindAll-dual xs g ρ = ~esend (comm (bindAll xs g ρ) g)
 obs (comm ρ (g-isend x (c-emb g) (c-emb h))) = ~irecv (comm ρ g) (comm ρ h)
-obs (comm ρ (g-isend x (c-emb g) (c-var w))) rewrite lookup-dual w ρ = ~irecv (comm ρ g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-isend x (c-emb g) (c-var w))) rewrite lookup-dual w ρ | restore-dual w ρ = ~irecv (comm ρ g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-isend x (c-emb g) (c-mu ys h))) rewrite bindAll-dual ys h ρ = ~irecv (comm ρ g) (comm (bindAll ys h ρ) h)
-obs (comm ρ (g-isend x (c-var v) (c-emb h))) rewrite lookup-dual v ρ = ~irecv (comm ρ (lookupG v ρ)) (comm ρ h)
-obs (comm ρ (g-isend x (c-var v) (c-var w))) rewrite lookup-dual v ρ | lookup-dual w ρ = ~irecv (comm ρ (lookupG v ρ)) (comm ρ (lookupG w ρ))
-obs (comm ρ (g-isend x (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | bindAll-dual ys h ρ = ~irecv (comm ρ (lookupG v ρ)) (comm (bindAll ys h ρ) h)
+obs (comm ρ (g-isend x (c-var v) (c-emb h))) rewrite lookup-dual v ρ | restore-dual v ρ = ~irecv (comm (restore v ρ) (lookupG v ρ)) (comm ρ h)
+obs (comm ρ (g-isend x (c-var v) (c-var w))) rewrite lookup-dual v ρ | restore-dual v ρ | lookup-dual w ρ | restore-dual w ρ = ~irecv (comm (restore v ρ) (lookupG v ρ)) (comm (restore w ρ) (lookupG w ρ))
+obs (comm ρ (g-isend x (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | restore-dual v ρ | bindAll-dual ys h ρ = ~irecv (comm (restore v ρ) (lookupG v ρ)) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-isend x (c-mu xs g) (c-emb h))) rewrite bindAll-dual xs g ρ = ~irecv (comm (bindAll xs g ρ) g) (comm ρ h)
-obs (comm ρ (g-isend x (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ = ~irecv (comm (bindAll xs g ρ) g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-isend x (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ | restore-dual w ρ = ~irecv (comm (bindAll xs g ρ) g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-isend x (c-mu xs g) (c-mu ys h))) rewrite bindAll-dual xs g ρ | bindAll-dual ys h ρ = ~irecv (comm (bindAll xs g ρ) g) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-irecv x (c-emb g) (c-emb h))) = ~isend (comm ρ g) (comm ρ h)
-obs (comm ρ (g-irecv x (c-emb g) (c-var w))) rewrite lookup-dual w ρ = ~isend (comm ρ g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-irecv x (c-emb g) (c-var w))) rewrite lookup-dual w ρ | restore-dual w ρ = ~isend (comm ρ g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-irecv x (c-emb g) (c-mu ys h))) rewrite bindAll-dual ys h ρ = ~isend (comm ρ g) (comm (bindAll ys h ρ) h)
-obs (comm ρ (g-irecv x (c-var v) (c-emb h))) rewrite lookup-dual v ρ = ~isend (comm ρ (lookupG v ρ)) (comm ρ h)
-obs (comm ρ (g-irecv x (c-var v) (c-var w))) rewrite lookup-dual v ρ | lookup-dual w ρ = ~isend (comm ρ (lookupG v ρ)) (comm ρ (lookupG w ρ))
-obs (comm ρ (g-irecv x (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | bindAll-dual ys h ρ = ~isend (comm ρ (lookupG v ρ)) (comm (bindAll ys h ρ) h)
+obs (comm ρ (g-irecv x (c-var v) (c-emb h))) rewrite lookup-dual v ρ | restore-dual v ρ = ~isend (comm (restore v ρ) (lookupG v ρ)) (comm ρ h)
+obs (comm ρ (g-irecv x (c-var v) (c-var w))) rewrite lookup-dual v ρ | restore-dual v ρ | lookup-dual w ρ | restore-dual w ρ = ~isend (comm (restore v ρ) (lookupG v ρ)) (comm (restore w ρ) (lookupG w ρ))
+obs (comm ρ (g-irecv x (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | restore-dual v ρ | bindAll-dual ys h ρ = ~isend (comm (restore v ρ) (lookupG v ρ)) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-irecv x (c-mu xs g) (c-emb h))) rewrite bindAll-dual xs g ρ = ~isend (comm (bindAll xs g ρ) g) (comm ρ h)
-obs (comm ρ (g-irecv x (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ = ~isend (comm (bindAll xs g ρ) g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-irecv x (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ | restore-dual w ρ = ~isend (comm (bindAll xs g ρ) g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-irecv x (c-mu xs g) (c-mu ys h))) rewrite bindAll-dual xs g ρ | bindAll-dual ys h ρ = ~isend (comm (bindAll xs g ρ) g) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-choose (c-emb g) (c-emb h))) = ~branch (comm ρ g) (comm ρ h)
-obs (comm ρ (g-choose (c-emb g) (c-var w))) rewrite lookup-dual w ρ = ~branch (comm ρ g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-choose (c-emb g) (c-var w))) rewrite lookup-dual w ρ | restore-dual w ρ = ~branch (comm ρ g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-choose (c-emb g) (c-mu ys h))) rewrite bindAll-dual ys h ρ = ~branch (comm ρ g) (comm (bindAll ys h ρ) h)
-obs (comm ρ (g-choose (c-var v) (c-emb h))) rewrite lookup-dual v ρ = ~branch (comm ρ (lookupG v ρ)) (comm ρ h)
-obs (comm ρ (g-choose (c-var v) (c-var w))) rewrite lookup-dual v ρ | lookup-dual w ρ = ~branch (comm ρ (lookupG v ρ)) (comm ρ (lookupG w ρ))
-obs (comm ρ (g-choose (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | bindAll-dual ys h ρ = ~branch (comm ρ (lookupG v ρ)) (comm (bindAll ys h ρ) h)
+obs (comm ρ (g-choose (c-var v) (c-emb h))) rewrite lookup-dual v ρ | restore-dual v ρ = ~branch (comm (restore v ρ) (lookupG v ρ)) (comm ρ h)
+obs (comm ρ (g-choose (c-var v) (c-var w))) rewrite lookup-dual v ρ | restore-dual v ρ | lookup-dual w ρ | restore-dual w ρ = ~branch (comm (restore v ρ) (lookupG v ρ)) (comm (restore w ρ) (lookupG w ρ))
+obs (comm ρ (g-choose (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | restore-dual v ρ | bindAll-dual ys h ρ = ~branch (comm (restore v ρ) (lookupG v ρ)) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-choose (c-mu xs g) (c-emb h))) rewrite bindAll-dual xs g ρ = ~branch (comm (bindAll xs g ρ) g) (comm ρ h)
-obs (comm ρ (g-choose (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ = ~branch (comm (bindAll xs g ρ) g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-choose (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ | restore-dual w ρ = ~branch (comm (bindAll xs g ρ) g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-choose (c-mu xs g) (c-mu ys h))) rewrite bindAll-dual xs g ρ | bindAll-dual ys h ρ = ~branch (comm (bindAll xs g ρ) g) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-branch (c-emb g) (c-emb h))) = ~choose (comm ρ g) (comm ρ h)
-obs (comm ρ (g-branch (c-emb g) (c-var w))) rewrite lookup-dual w ρ = ~choose (comm ρ g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-branch (c-emb g) (c-var w))) rewrite lookup-dual w ρ | restore-dual w ρ = ~choose (comm ρ g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-branch (c-emb g) (c-mu ys h))) rewrite bindAll-dual ys h ρ = ~choose (comm ρ g) (comm (bindAll ys h ρ) h)
-obs (comm ρ (g-branch (c-var v) (c-emb h))) rewrite lookup-dual v ρ = ~choose (comm ρ (lookupG v ρ)) (comm ρ h)
-obs (comm ρ (g-branch (c-var v) (c-var w))) rewrite lookup-dual v ρ | lookup-dual w ρ = ~choose (comm ρ (lookupG v ρ)) (comm ρ (lookupG w ρ))
-obs (comm ρ (g-branch (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | bindAll-dual ys h ρ = ~choose (comm ρ (lookupG v ρ)) (comm (bindAll ys h ρ) h)
+obs (comm ρ (g-branch (c-var v) (c-emb h))) rewrite lookup-dual v ρ | restore-dual v ρ = ~choose (comm (restore v ρ) (lookupG v ρ)) (comm ρ h)
+obs (comm ρ (g-branch (c-var v) (c-var w))) rewrite lookup-dual v ρ | restore-dual v ρ | lookup-dual w ρ | restore-dual w ρ = ~choose (comm (restore v ρ) (lookupG v ρ)) (comm (restore w ρ) (lookupG w ρ))
+obs (comm ρ (g-branch (c-var v) (c-mu ys h))) rewrite lookup-dual v ρ | restore-dual v ρ | bindAll-dual ys h ρ = ~choose (comm (restore v ρ) (lookupG v ρ)) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-branch (c-mu xs g) (c-emb h))) rewrite bindAll-dual xs g ρ = ~choose (comm (bindAll xs g ρ) g) (comm ρ h)
-obs (comm ρ (g-branch (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ = ~choose (comm (bindAll xs g ρ) g) (comm ρ (lookupG w ρ))
+obs (comm ρ (g-branch (c-mu xs g) (c-var w))) rewrite bindAll-dual xs g ρ | lookup-dual w ρ | restore-dual w ρ = ~choose (comm (bindAll xs g ρ) g) (comm (restore w ρ) (lookupG w ρ))
 obs (comm ρ (g-branch (c-mu xs g) (c-mu ys h))) rewrite bindAll-dual xs g ρ | bindAll-dual ys h ρ = ~choose (comm (bindAll xs g ρ) g) (comm (bindAll ys h ρ) h)
 obs (comm ρ (g-case scrut as)) = ~case (commA ρ as)
 
 aobs (commA _ []) = ~anil
 aobs (commA ρ ((c , c-emb g) ∷ as)) = ~acons (comm ρ g) (commA ρ as)
-aobs (commA ρ ((c , c-var v) ∷ as)) rewrite lookup-dual v ρ =
-  ~acons (comm ρ (lookupG v ρ)) (commA ρ as)
+aobs (commA ρ ((c , c-var v) ∷ as)) rewrite lookup-dual v ρ | restore-dual v ρ =
+  ~acons (comm (restore v ρ) (lookupG v ρ)) (commA ρ as)
 aobs (commA ρ ((c , c-mu xs g) ∷ as)) rewrite bindAll-dual xs g ρ =
   ~acons (comm (bindAll xs g ρ) g) (commA ρ as)
 
@@ -903,7 +955,7 @@ natG : GExp
 natG = g-recv nat (c-emb (g-send nat (c-var "X")))
 
 natEnv : Env
-natEnv = ("X" , natG) ∷ []
+natEnv = ("X" ∷ [] , natG) ∷ []
 
 natS : ∞Proto
 natS = unfold natEnv natG
@@ -912,7 +964,7 @@ natPG : PG
 natPG = pg-get nat "n" (pc-emb (pg-put nat (var "n") (pc-var "X")))
 
 natPEnv : PEnv
-natPEnv = ("X" , natPG) ∷ []
+natPEnv = ("X" ∷ [] , natPG) ∷ []
 
 natP : ∞Proc
 natP = unfoldP natPEnv natPG
@@ -936,7 +988,7 @@ cliPG : PG
 cliPG = pg-put nat (lit one) (pc-emb (pg-get nat "m" (pc-var "Y")))
 
 cliPEnv : PEnv
-cliPEnv = ("Y" , cliPG) ∷ []
+cliPEnv = ("Y" ∷ [] , cliPG) ∷ []
 
 cliP : ∞Proc
 cliP = unfoldP cliPEnv cliPG
@@ -973,7 +1025,7 @@ routeG = g-irecv "b"
   (c-emb g-end)
 
 routeEnv : Env
-routeEnv = ("X" , routeG) ∷ []
+routeEnv = ("X" ∷ [] , routeG) ∷ []
 
 routeS : ∞Proto
 routeS = unfold routeEnv routeG
@@ -984,7 +1036,7 @@ routePG = pg-iget "b"
   (pc-emb pg-done)
 
 routePEnv : PEnv
-routePEnv = ("X" , routePG) ∷ []
+routePEnv = ("X" ∷ [] , routePG) ∷ []
 
 routeP : ∞Proc
 routeP = unfoldP routePEnv routePG
@@ -1126,7 +1178,7 @@ flagG : GExp
 flagG = g-send boolTy (c-var "X")
 
 flagEnv : Env
-flagEnv = ("X" , flagG) ∷ []
+flagEnv = ("X" ∷ [] , flagG) ∷ []
 
 flagS : ∞Proto
 flagS = unfold flagEnv flagG
@@ -1135,7 +1187,7 @@ flagPG : PG
 flagPG = pg-put boolTy (lit trueV) (pc-var "X")
 
 flagPEnv : PEnv
-flagPEnv = ("X" , flagPG) ∷ []
+flagPEnv = ("X" ∷ [] , flagPG) ∷ []
 
 flagP : ∞Proc
 flagP = unfoldP flagPEnv flagPG
@@ -1153,13 +1205,13 @@ downG : GExp
 downG = g-recv boolTy (c-var "Y")
 
 downEnv : Env
-downEnv = ("Y" , downG) ∷ []
+downEnv = ("Y" ∷ [] , downG) ∷ []
 
 downPG : PG
 downPG = pg-get boolTy "b" (pc-var "Y")
 
 downPEnv : PEnv
-downPEnv = ("Y" , downPG) ∷ []
+downPEnv = ("Y" ∷ [] , downPG) ∷ []
 
 downP : ∞Proc
 downP = unfoldP downPEnv downPG
@@ -1174,7 +1226,7 @@ missPG : PG
 missPG = pg-put boolTy (lit noneV) (pc-var "Z")
 
 missPEnv : PEnv
-missPEnv = ("Z" , missPG) ∷ []
+missPEnv = ("Z" ∷ [] , missPG) ∷ []
 
 missP : ∞Proc
 missP = unfoldP missPEnv missPG
@@ -1211,7 +1263,7 @@ loopG : GExp
 loopG = g-send maybeBool (c-var "X")
 
 loopEnv : Env
-loopEnv = ("X" , loopG) ∷ []
+loopEnv = ("X" ∷ [] , loopG) ∷ []
 
 loopS : ∞Proto
 loopS = unfold loopEnv loopG
@@ -1220,7 +1272,7 @@ loopPG : PG
 loopPG = pg-put maybeBool effCall (pc-var "X")
 
 loopPEnv : PEnv
-loopPEnv = ("X" , loopPG) ∷ []
+loopPEnv = ("X" ∷ [] , loopPG) ∷ []
 
 loopP : ∞Proc
 loopP = unfoldP loopPEnv loopPG
@@ -1238,13 +1290,13 @@ loopDownG : GExp
 loopDownG = g-recv maybeBool (c-var "Y")
 
 loopDownEnv : Env
-loopDownEnv = ("Y" , loopDownG) ∷ []
+loopDownEnv = ("Y" ∷ [] , loopDownG) ∷ []
 
 loopDownPG : PG
 loopDownPG = pg-get maybeBool "m" (pc-var "Y")
 
 loopDownPEnv : PEnv
-loopDownPEnv = ("Y" , loopDownPG) ∷ []
+loopDownPEnv = ("Y" ∷ [] , loopDownPG) ∷ []
 
 loopDown : ∞Proc
 loopDown = unfoldP loopDownPEnv loopDownPG
@@ -1294,3 +1346,81 @@ stream-meet-swap : ∀ {σ τ} → Meets∞ σ τ takes puts
 mstep (stream-meet-swap {σ} {τ}) =
   m-get-put (nat-eq σ τ) refl
     (stream-meet-swap {ext {nat} "d" (lit zero) σ} {τ})
+
+------------------------------------------------------------------------
+-- Process bisimulation. One observation, then the continuations.
+------------------------------------------------------------------------
+
+data _~PS_ : PStep ∞Proc → PStep ∞Proc → Set
+record _~P_ (p q : ∞Proc) : Set where
+  coinductive
+  field pobs : act p ~PS act q
+
+data _~PS_ where
+  ~pdone  : p-done ~PS p-done
+  ~pstop  : p-stop ~PS p-stop
+  ~pput   : ∀ {A v p q} → p ~P q → p-put A v p ~PS p-put A v q
+  ~pget   : ∀ {A x p q} → p ~P q → p-get A x p ~PS p-get A x q
+  ~ppick0 : ∀ {p q} → p ~P q → p-pick0 p ~PS p-pick0 q
+  ~ppick1 : ∀ {p q} → p ~P q → p-pick1 p ~PS p-pick1 q
+  ~pcover : ∀ {p q r s} → p ~P r → q ~P s → p-cover p q ~PS p-cover r s
+  ~piget  : ∀ {x p q r s} → p ~P r → q ~P s → p-iget x p q ~PS p-iget x r s
+
+open _~P_
+
+------------------------------------------------------------------------
+-- A shadowed process. Leading `rec Z. rec Y.` is one frame, so both
+-- names are the cover. The right arm rebinds `Y` to a put that jumps
+-- to `Z`. That jump restores the outer frame: the next left arm is
+-- the get, and the inner put is not the continuation.
+------------------------------------------------------------------------
+
+shadowPExp : PExp
+shadowPExp =
+  pmu "Z" (pmu "Y"
+    (pcover
+      (pget bit "b" (pvar "Y"))
+      (pmu "Y" (pput nat (lit one) (pvar "Z")))))
+
+shadowPG : PG
+shadowPG =
+  pg-cover
+    (pc-emb (pg-get bit "b" (pc-var "Y")))
+    (pc-mu ("Y" ∷ []) (pg-put nat (lit one) (pc-var "Z")))
+
+shadowPC : PC
+shadowPC = pc-mu ("Y" ∷ "Z" ∷ []) shadowPG
+
+shadow-elab : elabP [] shadowPExp ≡ good shadowPC
+shadow-elab = refl
+
+shadowPρ : PEnv
+shadowPρ = bindP ("Y" ∷ "Z" ∷ []) shadowPG []
+
+shadowInner : PG
+shadowInner = pg-put nat (lit one) (pc-var "Z")
+
+shadowPρ1 : PEnv
+shadowPρ1 = bindP ("Y" ∷ []) shadowInner shadowPρ
+
+-- The same loop, written with no path. The put continues as the cover.
+shadowLoop : ∞Proc
+shadowGet : ∞Proc
+shadowPut : ∞Proc
+act shadowLoop = p-cover shadowGet shadowPut
+act shadowGet = p-get bit "b" shadowLoop
+act shadowPut = p-put nat (lit one) shadowLoop
+
+mutual
+  shadow-proc : unfoldP shadowPρ shadowPG ~P shadowLoop
+  shadow-getp : unfoldP shadowPρ (pg-get bit "b" (pc-var "Y")) ~P shadowGet
+  shadow-putp : unfoldP shadowPρ1 shadowInner ~P shadowPut
+
+  pobs shadow-proc = ~pcover shadow-getp shadow-putp
+  pobs shadow-getp = ~pget shadow-proc
+  pobs shadow-putp = ~pput shadow-proc
+
+-- The closed elaboration is that loop. `pcont []` pushes the one frame.
+shadow-closed :
+  unfoldP (proj₁ (pcont [] shadowPC)) (proj₂ (pcont [] shadowPC)) ~P shadowLoop
+shadow-closed = shadow-proc

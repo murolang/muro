@@ -1326,6 +1326,45 @@ defmodule Muro.EmitZigTest do
     assert out =~ "All 1 tests passed."
   end
 
+  test "an allocating fold step takes the allocator and a pure fold step does not" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "folds.muro"), """
+    data Cell : Type where
+      cell : Π (n : U64) → Cell
+
+    def cellAll : run Π (s : Slice) → Cell :=
+      λ (s : Slice) →
+        sliceFold Cell
+          (cell (toU64 0))
+          (λ (b : U8) → λ (_rest : Slice) → λ (_acc : Cell) → cell (asU64 b))
+          s
+
+    def sumAll : run Π (s : Slice) → U64 :=
+      λ (s : Slice) →
+        sliceFold U64
+          (toU64 0)
+          (λ (b : U8) → λ (_rest : Slice) → λ (n : U64) → addi n (asU64 b))
+          s
+    """)
+
+    source = File.read!(emit_zig!(dir, "folds"))
+
+    assert source =~
+             "pub fn cellAll(muro__allocator: muro__std.mem.Allocator, s: muro__slice) !*const Cell"
+
+    assert source =~
+             "fn muro__step_0(muro__allocator: muro__std.mem.Allocator, b: u8, zurest: muro__slice, zuacc: *const Cell) !*const Cell"
+
+    assert source =~ "try muro__step_0(muro__allocator,"
+
+    assert source =~ "pub fn sumAll(s: muro__slice) u64"
+    assert source =~ "fn muro__step_1(b: u8, zurest: muro__slice, n: u64) u64"
+    refute source =~ "pub fn sumAll(muro__allocator"
+    refute source =~ "fn muro__step_1(muro__allocator"
+    refute source =~ "try muro__step_1("
+  end
+
   test "a closed numeral is a host integer" do
     dir = tmp_dir()
     File.write!(Path.join(dir, "two.muro"), "def two : run Nat := 2\n")

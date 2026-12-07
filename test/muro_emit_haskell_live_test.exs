@@ -973,7 +973,7 @@ defmodule Muro.EmitHaskellLiveTest do
   end
 
   defp ghc!(dir, args) do
-    {out, code} = System.cmd(@ghc || "ghc", args, cd: dir, stderr_to_stdout: true)
+    {out, code} = System.cmd(ghc_bin!(), args, cd: dir, stderr_to_stdout: true)
     assert code == 0, out
     out
   end
@@ -981,9 +981,19 @@ defmodule Muro.EmitHaskellLiveTest do
   defp ghc_fail!(dir, args, source) do
     file = List.last(args)
     File.write!(Path.join(dir, file), source)
-    {out, code} = System.cmd(@ghc || "ghc", args, cd: dir, stderr_to_stdout: true)
+    {out, code} = System.cmd(ghc_bin!(), args, cd: dir, stderr_to_stdout: true)
     assert code != 0, out
     out
+  end
+
+  # @ghc is nil when ghc is missing; System.cmd/3 does not accept nil.
+  # Tests in this file skip or flunk first, but the helpers must still
+  # pass a binary path to the typer.
+  defp ghc_bin! do
+    case @ghc do
+      bin when is_binary(bin) -> bin
+      _ -> raise "ghc was not found on PATH"
+    end
   end
 
   defp write_hs!(dir, mod, src) do

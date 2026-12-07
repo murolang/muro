@@ -1814,9 +1814,11 @@ defmodule Muro.Emit.Zig do
 
   defp alloc_walk({:nat, n}, _env, _ctx) when is_integer(n), do: {false, MapSet.new(), :nat}
 
+  # `suc` stays at `Nat`, so nothing is boxed here. Boxing into an
+  # opaque slot is decided where the target layout is known.
   defp alloc_walk({:su, u}, env, ctx) do
-    {direct, calls, lay} = alloc_walk(u, env, ctx)
-    {direct or boxes?(lay, :nat), calls, :nat}
+    {direct, calls, _lay} = alloc_walk(u, env, ctx)
+    {direct, calls, :nat}
   end
 
   defp alloc_walk({:call, name, args}, env, ctx) do

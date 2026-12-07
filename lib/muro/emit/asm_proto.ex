@@ -59,6 +59,23 @@ defmodule Muro.Emit.AsmProto do
   def helpers, do: @helpers
 
   @doc false
+  # One body per function helper. `muro_udiv64` and `muro_urem64` include
+  # the shared division loop, which is where that routine writes r7.
+  # `muro_empty_bytes` is rodata, not a function.
+  def helper_bodies do
+    Enum.flat_map(@helpers, fn
+      "muro_empty_bytes" ->
+        []
+
+      name when name in ["muro_udiv64", "muro_urem64"] ->
+        [{name, String.trim(helper(name)) <> "\n" <> String.trim(div_body())}]
+
+      name ->
+        [{name, String.trim(helper(name))}]
+    end)
+  end
+
+  @doc false
   def fragment(used, rod) when is_struct(used, MapSet) and is_list(rod) do
     helper_texts(used) ++ rodata_text(%{used: used, rod: rod})
   end

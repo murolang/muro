@@ -13,8 +13,10 @@
 -- This is not a source syntax. None of these constructors is added
 -- to Tm. Recursion, a named continuation, a dependent payload, an
 -- evidence bound, an indexed bit, a case, and the numeric position
--- the C stepper assigns are not this theorem. The Elixir checker
--- decides those. The generated C program is not proved.
+-- the C stepper assigns are not this theorem. A guarded `rec` is
+-- `Muro.DerivRec`. The Elixir checker decides a prefix, including
+-- one on a recursive session, and it does not compute that
+-- derivative. The generated C program is not proved.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
