@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.0
+
+**Breaking.** Callers of emitted Zig regenerate the file. Drop the `muro__allocator` argument, and the `try`, on each call of a function that does not take the allocator. Those are the functions that do not allocate, directly or through a call. A function that allocates, or that calls one that does, keeps `muro__allocator` first and keeps the error union.
+
+A function takes `muro__allocator` first only if it allocates, directly or through a call. The set is the least fixpoint of that relation over the call graph. A recursive function that never allocates stays allocator-free, and so does a pair of functions that only call each other. A function without the allocator returns a plain type. A function with it returns an error union. A call passes `muro__allocator` only when the callee takes it.
+
+A stream step is called through `muro__Step`. `uncons` does not know which step it calls, so every stream step takes the allocator and returns `anyerror!*const muro__Pair`. A fold step is a direct call and follows the same rule as a run. An unapplied lambda stays refused.
+
+Checked `Nat` arithmetic is unchanged. `suc` and a library `plus` still panic with `muro Nat overflow` after `@addWithOverflow`.
+
+### Manual
+
+- Emit: the Zig signature.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Zig images, and the Go, Lean, and Haskell headers carrying 0.27.0.
+- `muro_visor` depends on `{:muro, "~> 0.27.0"}`.
+- Version 0.27.0.
+
 ## 0.26.15
 
 Callers change nothing. This is additive.
