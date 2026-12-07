@@ -18,6 +18,9 @@ defmodule Muro.EmitWgslTest do
       refute text =~ "// refused #{name}:", "refused #{name}"
     end
 
+    assert text =~
+             "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
+
     assert text =~ "muro_ix >= params.n"
     assert text =~ "if (muro_g >= muro_groups(params.n)) { return; }"
     assert text =~ "let muro_ix = muro_g * 64u + lid.x;"
@@ -74,6 +77,15 @@ defmodule Muro.EmitWgslTest do
     dir = tmp("crate")
     assert {:ok, paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
     lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~
+             "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
+
+    shader = File.read!(Path.join(dir, "kernels/sum32.wgsl"))
+
+    assert shader =~
+             "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
+
     assert lib =~ "pub fn last_nonzero_for_test"
     assert lib =~ "pub fn last_nonzero_scan_for_test"
     assert lib =~ "if (b == 0u) { return a; }"

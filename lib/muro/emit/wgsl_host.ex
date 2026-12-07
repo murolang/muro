@@ -112,6 +112,7 @@ defmodule Muro.Emit.WgslHost do
     last = Muro.Emit.Wgsl.emit_schedule_for_test(op, "0u")
 
     [
+      Muro.Emit.Wgsl.trust_line(),
       docs(pkg),
       allows(),
       refused_comments(refused),

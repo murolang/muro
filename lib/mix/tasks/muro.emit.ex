@@ -41,6 +41,8 @@ defmodule Mix.Tasks.Muro.Emit do
   session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
   and a wgpu crate and prints those paths. A run outside that fragment
   is a comment that names the definition. It is not approximated.
+  The WGSL backend is trusted generated code, covered by emit tests.
+  There is no verified compilation.
   `--out` with any other backend is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed

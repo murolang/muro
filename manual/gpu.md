@@ -60,7 +60,7 @@ Scan is inclusive and left-associated. One workgroup is a Hillis-Steele scan. A 
 
 ## Soundness
 
-`agda/Muro/Gpu.agda` is checked under `--safe`. It models the schedules, not the WGSL text.
+`agda/Muro/Gpu.agda` is checked under `--safe`. It models the schedules, not the WGSL text. The emitted WGSL and the wgpu crate are trusted generated code, covered by emit tests. There is no verified compilation.
 
 - `reduce-fold` and `reduceSch` say the tree reduction equals `foldr` for any monoid, using associativity and the two identity laws.
 - `scan-fold`, `scanSch`, and `scan-length` say the scan schedule equals the sequential prefix fold, and that the result has the input's length.

@@ -7,6 +7,8 @@ defmodule Muro.Emit.Wgsl do
   shader. The host crate (`Muro.Emit.WgslHost`) binds that shader to
   the `device` session. Anything outside the fragment is a comment that
   names the definition and the reason. It is not approximated.
+  The emitted text is trusted generated code, covered by emit tests.
+  There is no verified compilation.
 
   Workgroup size is 64. Reduce and scan are the tree schedules proved
   in `Muro.Gpu`: `op(left, right)`, right-padding with the monoid
@@ -32,6 +34,8 @@ defmodule Muro.Emit.Wgsl do
   @capture_reason "capture is outside the U32 fragment"
   @combinators ~w(gmap gzip ggen ggather greduce gscan gscan8)
 
+  @trust "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
+
   # Binders of `Muro.Ast` named FOAS. The domain of a lambda or a pi is
   # outside the binder. A new tuple tag in that type must be classified
   # in `binder_classes/0` or the capture test fails.
@@ -50,8 +54,18 @@ defmodule Muro.Emit.Wgsl do
   """
   def render(book, stem) when is_list(book) and is_binary(stem) do
     body = book |> kernels() |> Enum.map_join("\n", &image/1)
-    {:ok, body <> "\n" <> Session.render(book, stem)}
+    text = body <> "\n" <> Session.render(book, stem)
+    {:ok, ensure_trust(text)}
   end
+
+  @doc false
+  def trust_line, do: @trust
+
+  defp ensure_trust(text) do
+    if String.contains?(text, @trust), do: text, else: @trust <> "\n" <> text
+  end
+
+  defp stamp(text), do: @trust <> "\n" <> text
 
   @doc """
   Write `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`.
@@ -573,29 +587,30 @@ defmodule Muro.Emit.Wgsl do
       input_bs = input_bindings(spec, 1)
       out_at = 1 + length(spec.inputs)
 
-      {:ok,
-       """
-       // #{name}: element kernel. Workgroup 64. Guard: muro_ix >= n.
-       #{shift_helpers(shifts)}
-       #{groups_fn()}
-       #{params_struct(fields)}
-       @group(0) @binding(0) var<uniform> params: Params;
-       #{input_decls(input_bs)}
-       @group(0) @binding(#{out_at}) var<storage, read_write> out: array<u32>;
+      src = """
+      // #{name}: element kernel. Workgroup 64. Guard: muro_ix >= n.
+      #{shift_helpers(shifts)}
+      #{groups_fn()}
+      #{params_struct(fields)}
+      @group(0) @binding(0) var<uniform> params: Params;
+      #{input_decls(input_bs)}
+      @group(0) @binding(#{out_at}) var<storage, read_write> out: array<u32>;
 
-       @compute @workgroup_size(#{@wg})
-       fn main(
-           @builtin(workgroup_id) group: vec3<u32>,
-           @builtin(local_invocation_id) lid: vec3<u32>,
-       ) {
-           let muro_g = group.y * #{@max_groups}u + group.x;
-           if (muro_g >= muro_groups(params.n)) { return; }
-           let muro_ix = muro_g * #{@wg}u + lid.x;
-           if (muro_ix >= params.n) { return; }
-       #{binds}
-           out[muro_ix] = #{expr};
-       }
-       """}
+      @compute @workgroup_size(#{@wg})
+      fn main(
+          @builtin(workgroup_id) group: vec3<u32>,
+          @builtin(local_invocation_id) lid: vec3<u32>,
+      ) {
+          let muro_g = group.y * #{@max_groups}u + group.x;
+          if (muro_g >= muro_groups(params.n)) { return; }
+          let muro_ix = muro_g * #{@wg}u + lid.x;
+          if (muro_ix >= params.n) { return; }
+      #{binds}
+          out[muro_ix] = #{expr};
+      }
+      """
+
+      {:ok, stamp(src)}
     end
   end
 
@@ -691,6 +706,7 @@ defmodule Muro.Emit.Wgsl do
     }
     """
     |> put_identity(ident)
+    |> stamp()
   end
 
   defp scan_parts(name, op_fn, ident, elem, shifts) do
@@ -758,6 +774,7 @@ defmodule Muro.Emit.Wgsl do
     }
     """
     |> put_identity(ident)
+    |> stamp()
   end
 
   defp scan_add(name, op_fn, ident, shifts) do
@@ -795,6 +812,7 @@ defmodule Muro.Emit.Wgsl do
     }
     """
     |> put_identity(ident)
+    |> stamp()
   end
 
   # Book kernels and the schedule probe both splice the identity literal.
