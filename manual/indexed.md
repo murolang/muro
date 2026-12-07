@@ -2,12 +2,12 @@
 title: Indexed data
 slug: indexed
 order: 9
-summary: Fin, Vec, motives that compute from the index, and lookup without a runtime bounds check.
+summary: Fin, Vec, and motives that compute from the index. A proof argument can be erased in the book. Host emit of Fin and Vec lookup is tested, not proved.
 ---
 
 # Indexed data
 
-In brief: a branch of `match` on an indexed type is typed at its own constructor's indices, not at the scrutinee's. What the branch knows about the scrutinee's indices it learns from the motive, which may compute from the index. A constructor whose indices are a numeral that cannot be the scrutinee's (`0` against `suc(m)`) is skipped. Motives bind the indices, then the scrutinee. If the types line up, `lookup` has no runtime bounds check.
+In brief: a branch of `match` on an indexed type is typed at its own constructor's indices, not at the scrutinee's. What the branch knows about the scrutinee's indices it learns from the motive, which may compute from the index. A constructor whose indices are a numeral that cannot be the scrutinee's (`0` against `suc(m)`) is skipped. Motives bind the indices, then the scrutinee. If the types line up, the book can erase the argument that puts the index in range. Host emit of that lookup is tested against the book. It is the same trust as the other backends, not verified compilation of a bounds-free function.
 
 ## Fin and Vec
 
@@ -90,6 +90,6 @@ Muro.Vecs.lookup({:fzero, 0}, Muro.Vecs.ones1())
 # 1
 ```
 
-`A` was erased, so the Elixir arity starts at `n`. `n` is the integer `0`. There is no bounds check in the emitted function: the index and the vector were already the same length in the type.
+`A` was erased, so the Elixir arity starts at `n`. `n` is the integer `0`. This emitted function has no bounds check, because the book already gave the index and the vector the same length and erased that argument. The emitted function is tested. It is not proved equal to the book.
 
 Next: [Streams](streams.md).

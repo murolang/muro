@@ -66,7 +66,10 @@ defmodule Muro.EmitOtpTest do
     assert src =~ "defmodule PingOtp do"
     assert src =~ "defmodule Pong do"
     assert src =~ "{:hear, :nat, :_, {:say, 1, :finish}}"
-    assert src =~ "The proof stops at the conformance derivation."
+
+    assert src =~
+             "The server is trusted generated code, covered by emit tests. There is no verified compilation."
+
     refute src =~ "def z"
     refute src =~ "muro_peer"
 
