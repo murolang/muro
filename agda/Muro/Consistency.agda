@@ -1,30 +1,48 @@
 ------------------------------------------------------------------------
 -- Closed evidence of Empty, on the ⊢ fragment, under --safe.
 --
+-- The lemmas are stated for an arbitrary signature. σ-empty is the
+-- case with no data and no definitions, and the names preservation,
+-- Normalising, and Empty-evid-from are that case. Nothing downstream
+-- has to change to keep using them.
+--
 -- Proved here, with conversion the relation ≈ of Muro.Convert:
 --
---   Empty-intro      an introduction form (ze, su, one, λ, refl) never
---                    checks against Empty, in any σ, Γ, and mode;
---   Empty-nf         no closed normal evidence term has type Empty
---                    (canonical evidence forms at Empty do not exist),
---                    for ⊢ and for the declarative ⊨ of Muro.Typing;
---                    σ-empty declares no data type, so constructor and
---                    dty spines are untyped here;
+--   Empty-intro      an introduction form (ze, su, one, λ, refl, pair)
+--                    never checks against Empty, in any σ, Γ, and mode;
+--   ctor-no-⇒        a constructor spine is not inferred, in any σ;
+--   ctor-no-⇐        a constructor spine does not check at a type of
+--                    rigid shape (Empty, Nat, Unit, Π, ...). Its type
+--                    converts to a dty spine (≈-Spine-shape);
+--   dty-no-⇒         a dty spine is not an evidence term, in any σ.
+--                    ⇒-dty and t-dty are spec. In spec a dty may be
+--                    typed, and this file does not claim otherwise;
+--   ne-untyped-⇒     a closed neutral evidence term is untyped. A def
+--                    head that is allowed to unfold is not neutral:
+--                    δ steps. A neutral def is one that may not unfold;
+--   Empty-nf         no closed normal evidence term has type Empty,
+--                    for ⊢ and for the declarative ⊨ of Muro.Typing.
+--                    A normal term has no unfolding def head;
 --   progress-⇐       a closed well-typed evidence term is normal or
---                    takes a ⟶ step;
---   preservation     a ⟶ step keeps closed evidence at Empty (⊨), a
---                    corollary of Muro.Typing.pres;
---   Empty-evid-from  normalisation of closed evidence gives: no closed
---                    evidence of Empty. The hypothesis is an argument
---                    of the lemma. No axiom is added.
+--                    takes a ⟶ step. A constructor checked at its data
+--                    type is normal. A match on data progresses because
+--                    a normal closed evidence term is not inferred at a
+--                    dty spine (no-dty-⇒), or the scrutinee steps;
+--   preservation-σ   a ⟶ step keeps closed evidence at Empty (⊨) for
+--                    any WfSig, a corollary of Muro.Typing.pres.
+--                    preservation is the σ-empty case;
+--   Empty-evid-fromσ normalisation of closed evidence (Normalisingσ)
+--                    gives: no closed evidence of Empty. The hypothesis
+--                    is an argument. Empty-evid-from is the σ-empty
+--                    case. No axiom is added.
 --
--- Not proved: Empty-evid itself. What is missing is exactly the
--- hypothesis of Empty-evid-from: normalisation of closed evidence
--- terms. Type is impredicative (Π (X : Type) → X : Type), so a
--- set-theoretic model in Agda is not available; the argument must be
--- syntactic (reducibility candidates), and for evid it can use that
--- evid is affine outside Data.
--- Do not cite Empty-evid as a theorem of this development.
+-- Not proved: Empty-evid itself. What is missing is exactly
+-- Normalisingσ: normalisation of closed evidence terms. Type is
+-- impredicative (Π (X : Type) → X : Type), so a set-theoretic model
+-- in Agda is not available. Do not cite Empty-evid as a theorem.
+-- GoodSig, WfData, and checker acceptance are Muro.WfData and
+-- Muro.SigWf. This file does not assume them: the lemmas hold for
+-- every signature.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -33,7 +51,7 @@ module Muro.Consistency where
 open import Data.Bool.Base using (true)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin)
-open import Data.List.Base using (List; []; _∷_)
+open import Data.List.Base using (List; []; _∷_; _++_)
 open import Data.Product.Base using (_×_; _,_; ∃; Σ)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
@@ -54,42 +72,47 @@ fail≢ok : ∀ {A : Set} {e} {d : A} → fail e ≡ ok d → ⊥
 fail≢ok ()
 
 ------------------------------------------------------------------------
--- σ-empty has no data types: no constructor or dty spine is typed.
+-- Constructor spines are not inferred. Checked at a rigid shape, they
+-- are impossible: ⇐-ctor converts the type to a dty spine. A dty spine
+-- is not evidence (the former is spec). In ⊨ the same shape clash is
+-- Spine-shape, because CtorApp's type is the dty spine.
 ------------------------------------------------------------------------
 
-ctor-no-⇒ : ∀ {n} {Γ : Ctx n} {m i j as e B u}
-  → Spine (ctor i j) as e → σ-empty , Γ ⊢[ m ] e ⇒ B ⊣ u → ⊥
+ctor-no-⇒ : ∀ {σ n} {Γ : Ctx n} {m i j as e B u}
+  → Spine (ctor i j) as e → σ , Γ ⊢[ m ] e ⇒ B ⊣ u → ⊥
 ctor-no-⇒ sp-[] ()
 ctor-no-⇒ (sp-snoc sp) (⇒-app-aff D _ _ _) = ctor-no-⇒ sp D
 ctor-no-⇒ (sp-snoc sp) (⇒-app-era D _ _) = ctor-no-⇒ sp D
 ctor-no-⇒ (sp-snoc sp) (⇒-app-reuse D _ _ _ _) = ctor-no-⇒ sp D
 ctor-no-⇒ (sp-snoc sp) (⇒-app-copy D _ _ _ _) = ctor-no-⇒ sp D
 
-ctor-no-⇐ : ∀ {n} {Γ : Ctx n} {m i j as e A u}
-  → Spine (ctor i j) as e → σ-empty , Γ ⊢[ m ] e ⇐ A ⊣ u → ⊥
-ctor-no-⇐ sp (⇐-conv D _) = ctor-no-⇒ sp D
-ctor-no-⇐ _ (⇐-ctor _ _ lk _ _ _ _ _ _) = fail≢ok lk
-ctor-no-⇐ () (⇐-lam _ _ _ _ _ _)
-ctor-no-⇐ () (⇐-refl _ _ _)
-ctor-no-⇐ () (⇐-pair _ _ _ _)
-ctor-no-⇐ () (⇐-letp _ _ _ _ _ _)
-ctor-no-⇐ () (⇐-unf _ _ _ _ _ _ _ _)
-ctor-no-⇐ () (⇐-unfR _ _ _ _ _ _ _ _)
-ctor-no-⇐ () (⇐-unfA _ _ _ _ _ _ _)
-ctor-no-⇐ () (⇐-unfRA _ _ _ _ _ _ _)
+ctor-no-⇐ : ∀ {σ n} {Γ : Ctx n} {m i j as e A u s}
+  → Spine (ctor i j) as e → HasShape A s → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → ⊥
+ctor-no-⇐ sp _ (⇐-conv D _) = ctor-no-⇒ sp D
+ctor-no-⇐ _ hs (⇐-ctor {di = di} {ps = ps} {idxs = idxs} _ cA _ _ _ _ _ _ _) =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ idxs)) hs (≈-sym cA)
+ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-refl _ _ _)
+ctor-no-⇐ () _ (⇐-pair _ _ _ _)
+ctor-no-⇐ () _ (⇐-letp _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unf _ _ _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unfR _ _ _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unfA _ _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unfRA _ _ _ _ _ _ _)
 
-dty-no-⇒ : ∀ {n} {Γ : Ctx n} {m i as e B u}
-  → Spine (dty i) as e → σ-empty , Γ ⊢[ m ] e ⇒ B ⊣ u → ⊥
-dty-no-⇒ sp-[] (⇒-dty lk) = fail≢ok lk
+dty-no-⇒ : ∀ {σ n} {Γ : Ctx n} {i as e B u}
+  → Spine (dty i) as e → σ , Γ ⊢[ evid ] e ⇒ B ⊣ u → ⊥
+dty-no-⇒ sp-[] ()
 dty-no-⇒ (sp-snoc sp) (⇒-app-aff D _ _ _) = dty-no-⇒ sp D
 dty-no-⇒ (sp-snoc sp) (⇒-app-era D _ _) = dty-no-⇒ sp D
 dty-no-⇒ (sp-snoc sp) (⇒-app-reuse D _ _ _ _) = dty-no-⇒ sp D
 dty-no-⇒ (sp-snoc sp) (⇒-app-copy D _ _ _ _) = dty-no-⇒ sp D
 
-dty-no-⇐ : ∀ {n} {Γ : Ctx n} {m i as e A u}
-  → Spine (dty i) as e → σ-empty , Γ ⊢[ m ] e ⇐ A ⊣ u → ⊥
+dty-no-⇐ : ∀ {σ n} {Γ : Ctx n} {i as e A u}
+  → Spine (dty i) as e → σ , Γ ⊢[ evid ] e ⇐ A ⊣ u → ⊥
 dty-no-⇐ sp (⇐-conv D _) = dty-no-⇒ sp D
-dty-no-⇐ _ (⇐-ctor _ _ lk _ _ _ _ _ _) = fail≢ok lk
+dty-no-⇐ sp (⇐-ctor sp′ _ _ _ _ _ _ _ _) with Spine-unique head-dty head-ctor sp sp′
+... | () , _
 dty-no-⇐ () (⇐-lam _ _ _ _ _ _)
 dty-no-⇐ () (⇐-refl _ _ _)
 dty-no-⇐ () (⇐-pair _ _ _ _)
@@ -99,16 +122,20 @@ dty-no-⇐ () (⇐-unfR _ _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfA _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfRA _ _ _ _ _ _ _)
 
-ctor-no⊨ : ∀ {n} {Γ : Ctx n} {m i j as e A}
-  → Spine (ctor i j) as e → σ-empty , Γ ⊨⁰[ m ] e ∶ A → ⊥
-ctor-no⊨ sp D with ctor-inv sp D
-... | ca lk _ _ _ _ _ = fail≢ok lk
+ctor-no⊨ : ∀ {σ n} {Γ : Ctx n} {m i j as e A s}
+  → Spine (ctor i j) as e → HasShape A s → σ , Γ ⊨⁰[ m ] e ∶ A → ⊥
+ctor-no⊨ sp hs D with ctor-inv sp D
+... | ca {i = i} {ps = ps} {idxs = idxs} _ _ _ _ _ _ =
+  Spine-shape dh-dty (Spine-appsFrom (dty i) (ps ++ idxs)) hs
 
-dty-no⊨ : ∀ {n} {Γ : Ctx n} {m i as e A}
-  → Spine (dty i) as e → σ-empty , Γ ⊨⁰[ m ] e ∶ A → ⊥
+dty-no⊨ : ∀ {σ n} {Γ : Ctx n} {i as e A}
+  → Spine (dty i) as e → σ , Γ ⊨⁰[ evid ] e ∶ A → ⊥
 dty-no⊨ sp (t-ctor sp′ _) with Spine-unique head-dty head-ctor sp sp′
 ... | () , _
-dty-no⊨ sp-[] (t-dty lk) = fail≢ok lk
+-- A bare dty is not an empty pattern: t-ctor's term is whatever the
+-- spine says, so Spine-unique is the clash. t-dty is spec. Every
+-- other evid introduction has a different head, and an application
+-- is the three clauses below.
 dty-no⊨ (sp-snoc sp) (t-app-aff (conv D _) _) = dty-no⊨ sp D
 dty-no⊨ (sp-snoc sp) (t-app-era (conv D _) _) = dty-no⊨ sp D
 dty-no⊨ (sp-snoc sp) (t-app-reuse (conv D _) _ _) = dty-no⊨ sp D
@@ -170,17 +197,19 @@ Empty-intro i-rfl (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-pair (⇐-ctor () _ _ _ _ _ _ _ _)
 
 ------------------------------------------------------------------------
--- Closed neutral terms are not evidence: there is no variable, no
--- definition in σ-empty, and no ⊢ rule for terms outside the fragment.
+-- Closed neutral terms are not evidence. There is no variable in the
+-- empty context. A def head that may unfold is not neutral (δ steps);
+-- a neutral def is one the mode does not unfold. There is no ⊢ rule
+-- for a foreign head in evidence mode.
 ------------------------------------------------------------------------
 
-ne-untyped-⇒ : ∀ {e B u} →
-  Ne σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇒ B ⊣ u → ⊥
-ne-untyped-⇐ : ∀ {e A u} →
-  Ne σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇐ A ⊣ u → ⊥
+ne-untyped-⇒ : ∀ {σ e B u} →
+  Ne σ evid e → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → ⊥
+ne-untyped-⇐ : ∀ {σ e A u} →
+  Ne σ evid e → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → ⊥
 
 ne-untyped-⇒ (ne-var {x = ()}) _
-ne-untyped-⇒ (ne-def _) (⇒-def lk _) = fail≢ok lk
+ne-untyped-⇒ (ne-def stuck) (⇒-def lk al) = stuck lk al
 ne-untyped-⇒ (ne-app ne) (⇒-app-aff D _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-app ne) (⇒-app-era D _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-app ne) (⇒-app-reuse D _ _ _ _) = ne-untyped-⇒ ne D
@@ -202,7 +231,7 @@ ne-untyped-⇒ (ne-foreign f-toi64) ()
 ne-untyped-⇒ (ne-foreign f-packi) ()
 
 ne-untyped-⇐ ne (⇐-conv D _) = ne-untyped-⇒ ne D
-ne-untyped-⇐ _ (⇐-ctor _ _ lk _ _ _ _ _ _) = fail≢ok lk
+ne-untyped-⇐ ne (⇐-ctor sp _ _ _ _ _ _ _ _) = ne-Spine ne sp
 ne-untyped-⇐ (ne-foreign ()) (⇐-lam _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-refl _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _)
@@ -321,11 +350,11 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
 -- No closed normal evidence of Empty.
 ------------------------------------------------------------------------
 
-Empty-nf : ∀ {e u} →
-  Nf σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
-Empty-nf _ (⇐-ctor _ _ lk _ _ _ _ _ _) = fail≢ok lk
+Empty-nf : ∀ {σ e u} →
+  Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
+Empty-nf _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ctor-no-⇐ sp h-empty D
 Empty-nf (nf-ne ne) D = ne-untyped-⇐ ne D
-Empty-nf (nf-ctor sp) D = ctor-no-⇐ sp D
+Empty-nf (nf-ctor sp) D = ctor-no-⇐ sp h-empty D
 Empty-nf (nf-dty sp) D = dty-no-⇐ sp D
 Empty-nf nf-typ (⇐-conv () _)
 Empty-nf nf-pi (⇐-conv () _)
@@ -357,22 +386,22 @@ Empty-nf nf-unf (⇐-unfRA _ cT st _ _ _ _) =
 -- Progress: a closed well-typed evidence term is normal or steps.
 ------------------------------------------------------------------------
 
-Step : Tm 0 → Set
-Step e = ∃ λ e′ → σ-empty ⊢[ evid ] e ⟶ e′
+Step : ∀ {σ} → Tm 0 → Set
+Step {σ} e = ∃ λ e′ → σ ⊢[ evid ] e ⟶ e′
 
-Prog : Tm 0 → Set
-Prog e = Nf σ-empty evid e ⊎ Step e
+Prog : ∀ {σ} → Tm 0 → Set
+Prog {σ} e = Nf σ evid e ⊎ Step {σ} e
 
 -- uncons of a closed evidence term. An inferred unfold has UShape, so
 -- the step is the stream wrap or the identity unfold. A neutral
 -- scrutinee stays neutral. Any other canonical form has a type whose
 -- shape is not a ν spine.
-ucons-canon : ∀ {s T T′ G fam u} →
-  Nf σ-empty evid s →
-  σ-empty , ε ⊢[ evid ] s ⇒ T ⊣ u →
-  σ-empty ⊢[ spec ] T ≈ T′ →
+ucons-canon : ∀ {σ s T T′ G fam u} →
+  Nf σ evid s →
+  σ , ε ⊢[ evid ] s ⇒ T ⊣ u →
+  σ ⊢[ spec ] T ≈ T′ →
   unfStepOf T T′ ≡ ok (G , fam) →
-  Prog (ucons s)
+  Prog {σ} (ucons s)
 ucons-canon (nf-ne ne) _ _ _ = inj₁ (nf-ne (ne-ucons ne))
 ucons-canon nf-ze ⇒-ze c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
 ucons-canon nf-su (⇒-su _) c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
@@ -399,9 +428,9 @@ data IsLam {n} : Tm n → Set where
 
 -- Canonical forms, for normal closed evidence at each type former.
 
-nf-fun : ∀ {f F q A B u} →
-  Nf σ-empty evid f → σ-empty , ε ⊢[ evid ] f ⇒ F ⊣ u →
-  σ-empty ⊢[ spec ] F ≈ pi q A B → IsLam f
+nf-fun : ∀ {σ f F q A B u} →
+  Nf σ evid f → σ , ε ⊢[ evid ] f ⇒ F ⊣ u →
+  σ ⊢[ spec ] F ≈ pi q A B → IsLam f
 nf-fun (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
 nf-fun (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
 nf-fun (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
@@ -426,12 +455,12 @@ nf-fun nf-nu ()
 nf-fun nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pi c
 ... | ()
 
-nf-nat-prog : ∀ {e P z s u} →
-  Nf σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇐ nat ⊣ u →
-  Prog (mNat e P z s)
-nf-nat-prog _ (⇐-ctor _ _ lk _ _ _ _ _ _) = ⊥-elim (fail≢ok lk)
+nf-nat-prog : ∀ {σ e P z s u} →
+  Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ nat ⊣ u →
+  Prog {σ} (mNat e P z s)
+nf-nat-prog _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-nat D)
 nf-nat-prog (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
-nf-nat-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp D)
+nf-nat-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-nat D)
 nf-nat-prog (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
 nf-nat-prog nf-ze _ = inj₂ (_ , ιz)
 nf-nat-prog nf-su _ = inj₂ (_ , ιs)
@@ -467,12 +496,12 @@ nf-nat-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-nat h-nu c
 nf-nat-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
   ⊥-elim (rigid-spine h-nat (λ ()) st cT)
 
-nf-unit-prog : ∀ {e P t u} →
-  Nf σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇐ unit ⊣ u →
-  Prog (mUnit e P t)
-nf-unit-prog _ (⇐-ctor _ _ lk _ _ _ _ _ _) = ⊥-elim (fail≢ok lk)
+nf-unit-prog : ∀ {σ e P t u} →
+  Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ unit ⊣ u →
+  Prog {σ} (mUnit e P t)
+nf-unit-prog _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-unit D)
 nf-unit-prog (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
-nf-unit-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp D)
+nf-unit-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-unit D)
 nf-unit-prog (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
 nf-unit-prog nf-one _ = inj₂ (_ , ιtt)
 nf-unit-prog nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-unit c
@@ -509,9 +538,9 @@ nf-unit-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-unit h-nu c
 nf-unit-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
   ⊥-elim (rigid-spine h-unit (λ ()) st cT)
 
-nf-eq-prog : ∀ {eq E A l r P t u} →
-  Nf σ-empty evid eq → σ-empty , ε ⊢[ evid ] eq ⇒ E ⊣ u →
-  σ-empty ⊢[ spec ] E ≈ idt A l r → Prog (rwt eq P t)
+nf-eq-prog : ∀ {σ eq E A l r P t u} →
+  Nf σ evid eq → σ , ε ⊢[ evid ] eq ⇒ E ⊣ u →
+  σ ⊢[ spec ] E ≈ idt A l r → Prog {σ} (rwt eq P t)
 nf-eq-prog (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
 nf-eq-prog (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
 nf-eq-prog (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
@@ -537,9 +566,9 @@ nf-eq-prog nf-nu ()
 nf-eq-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-idt c
 ... | ()
 
-nf-prod-prog : ∀ {e E A B t u} →
-  Nf σ-empty evid e → σ-empty , ε ⊢[ evid ] e ⇒ E ⊣ u →
-  σ-empty ⊢[ spec ] E ≈ prod A B → Prog (letp e t)
+nf-prod-prog : ∀ {σ e E A B t u} →
+  Nf σ evid e → σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
+  σ ⊢[ spec ] E ≈ prod A B → Prog {σ} (letp e t)
 nf-prod-prog (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
 nf-prod-prog (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
 nf-prod-prog (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
@@ -564,11 +593,44 @@ nf-prod-prog nf-nu ()
 nf-prod-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-prod c
 ... | ()
 
-progress-⇒ : ∀ {e B u} → σ-empty , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog e
-progress-⇐ : ∀ {e A u} → σ-empty , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog e
+-- A normal closed evidence term is not inferred at a dty spine.
+-- Introductions infer a shaped type, a constructor is not inferred,
+-- a dty spine is not evidence, and a closed neutral is untyped.
+no-dty-⇒ : ∀ {σ i as e E u} →
+  Nf σ evid e →
+  σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
+  σ ⊢[ spec ] E ≈ appsFrom (dty i) as →
+  ⊥
+no-dty-⇒ (nf-ne ne) D _ = ne-untyped-⇒ ne D
+no-dty-⇒ (nf-ctor sp) D _ = ctor-no-⇒ sp D
+no-dty-⇒ (nf-dty sp) D _ = dty-no-⇒ sp D
+no-dty-⇒ {i = i} {as = as} nf-ze ⇒-ze c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nat (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-su (⇒-su _) c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nat (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-one ⇒-one c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-unit (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-lam (⇒-lam _ _ _ _) c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-pi (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-pair (⇒-pair _ _ _) c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-prod (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-unf (⇒-unf _ _ _ _ _) c =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nu (≈-sym c)
+no-dty-⇒ nf-typ () _
+no-dty-⇒ nf-pi () _
+no-dty-⇒ nf-nat () _
+no-dty-⇒ nf-unit () _
+no-dty-⇒ nf-empty () _
+no-dty-⇒ nf-idt () _
+no-dty-⇒ nf-rfl () _
+no-dty-⇒ nf-prod () _
+no-dty-⇒ nf-nu ()
+
+progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
+progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
 
 progress-⇐ (⇐-conv D _) = progress-⇒ D
-progress-⇐ (⇐-ctor _ _ lk _ _ _ _ _ _) = ⊥-elim (fail≢ok lk)
+progress-⇐ (⇐-ctor sp _ _ _ _ _ _ _ _) = inj₁ (nf-ctor sp)
 progress-⇐ (⇐-lam _ _ _ _ _ _) = inj₁ nf-lam
 progress-⇐ (⇐-refl _ _ _) = inj₁ nf-rfl
 progress-⇐ (⇐-pair _ _ _ _) = inj₁ nf-pair
@@ -613,8 +675,10 @@ progress-⇒ (⇒-mEmp De _) with progress-⇐ De
 progress-⇒ (⇒-mUnit De _ _ _) with progress-⇐ De
 ... | inj₁ nf = nf-unit-prog nf De
 ... | inj₂ (_ , s) = inj₂ (_ , mUnit-e s)
-progress-⇒ (⇒-mData _ _ lk _ _ _ _ _ _) = ⊥-elim (fail≢ok lk)
-progress-⇒ (⇒-def lk _) = ⊥-elim (fail≢ok lk)
+progress-⇒ (⇒-mData {di = di} {ps = ps} {is = is} De c _ _ _ _ _ _ _) with progress-⇒ De
+... | inj₁ nf = ⊥-elim (no-dty-⇒ {i = di} {as = ps ++ is} nf De c)
+... | inj₂ (_ , s) = inj₂ (_ , mData-e s)
+progress-⇒ (⇒-def lk al) = inj₂ (_ , δ lk al)
 progress-⇒ (⇒-ann _ _) = inj₂ (_ , ann-e)
 progress-⇒ (⇒-pair _ _ _) = inj₁ nf-pair
 progress-⇒ (⇒-letp De c _ _ _ _ _) with progress-⇒ De
@@ -630,14 +694,14 @@ progress-⇒ (⇒-ucons D c st) with progress-⇒ D
 -- which is what preservation is proved for.
 ------------------------------------------------------------------------
 
-ne-untyped⊨ : ∀ {m e A} → Ne σ-empty evid e → σ-empty , ε ⊨[ m ] e ∶ A → ⊥
-ne-untyped⁰ : ∀ {m e A} → Ne σ-empty evid e → σ-empty , ε ⊨⁰[ m ] e ∶ A → ⊥
+ne-untyped⊨ : ∀ {σ e A} → Ne σ evid e → σ , ε ⊨[ evid ] e ∶ A → ⊥
+ne-untyped⁰ : ∀ {σ e A} → Ne σ evid e → σ , ε ⊨⁰[ evid ] e ∶ A → ⊥
 
 ne-untyped⊨ ne (conv D _) = ne-untyped⁰ ne D
 
 ne-untyped⁰ ne (t-ctor sp _) = ne-Spine ne sp
 ne-untyped⁰ ne-var (t-var {x = ()} _)
-ne-untyped⁰ (ne-def _) (t-def () _)
+ne-untyped⁰ (ne-def stuck) (t-def lk al) = stuck lk al
 ne-untyped⁰ (ne-app ne) (t-app-aff Df _) = ne-untyped⊨ ne Df
 ne-untyped⁰ (ne-app ne) (t-app-era Df _) = ne-untyped⊨ ne Df
 ne-untyped⁰ (ne-app ne) (t-app-reuse Df _ _) = ne-untyped⊨ ne Df
@@ -648,29 +712,24 @@ ne-untyped⁰ (ne-rwt ne) (t-rwt Deq _ _) = ne-untyped⊨ ne Deq
 ne-untyped⁰ (ne-mData ne) (t-mData De _ _ _ _ _ _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-letp ne) (t-letp De _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-ucons ne) (t-ucons Ds _ _) = ne-untyped⊨ ne Ds
-ne-untyped⁰ (ne-foreign ()) (t-nu _)
 ne-untyped⁰ (ne-foreign ()) (t-unf _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfG _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfR _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) t-ze
 ne-untyped⁰ (ne-foreign ()) (t-su _)
 ne-untyped⁰ (ne-foreign ()) t-one
-ne-untyped⁰ (ne-foreign ()) t-nat
-ne-untyped⁰ (ne-foreign ()) t-unit
-ne-untyped⁰ (ne-foreign ()) t-empty
-ne-untyped⁰ (ne-foreign ()) (t-pi _ _)
 ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _)
-ne-untyped⁰ (ne-foreign ()) (t-idt _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-rfl _)
 ne-untyped⁰ (ne-foreign ()) (t-ann _ _)
-ne-untyped⁰ (ne-foreign ()) (t-prod _ _)
 ne-untyped⁰ (ne-foreign ()) (t-pair _ _)
 
 -- t-ctor is the one rule whose subject is a variable: the term must
 -- then be a constructor spine.
-Empty-nf⊨ : ∀ {e} → Nf σ-empty evid e → σ-empty , ε ⊨[ evid ] e ∶ empty → ⊥
+Empty-nf⊨ : ∀ {σ e} → Nf σ evid e → σ , ε ⊨[ evid ] e ∶ empty → ⊥
 Empty-nf⊨ (nf-ne ne) D = ne-untyped⊨ ne D
-Empty-nf⊨ (nf-ctor sp) (conv D _) = ctor-no⊨ sp D
+Empty-nf⊨ (nf-ctor sp) (conv D c) with ctor-inv sp D
+... | ca {i = i} {ps = ps} {idxs = idxs} _ _ _ _ _ _ =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) (ps ++ idxs)) h-empty c
 Empty-nf⊨ (nf-dty sp) (conv D _) = dty-no⊨ sp D
 Empty-nf⊨ nf-typ (conv (t-ctor () _) _)
 Empty-nf⊨ nf-pi (conv (t-ctor () _) _)
@@ -707,26 +766,42 @@ Empty-nf⊨ nf-unf (conv (t-unfR _ _ st _ _) c) =
 Empty-nf⊨ nf-unf (conv (t-ctor () _) _)
 
 ------------------------------------------------------------------------
--- Preservation, specialised. A corollary of Muro.Typing.pres.
+-- Preservation. A corollary of Muro.Typing.pres. The step keeps the
+-- type for any signature whose definitions are typed (WfSig).
+-- preservation is the empty signature, where WfSig holds vacuously.
 ------------------------------------------------------------------------
+
+preservation-σ : ∀ {σ e e′} → WfSig σ →
+  σ , ε ⊨[ evid ] e ∶ empty →
+  σ ⊢[ evid ] e ⟶ e′ →
+  σ , ε ⊨[ evid ] e′ ∶ empty
+preservation-σ wf D s = pres wf D s
 
 preservation : ∀ {e e′} →
   σ-empty , ε ⊨[ evid ] e ∶ empty →
   σ-empty ⊢[ evid ] e ⟶ e′ →
   σ-empty , ε ⊨[ evid ] e′ ∶ empty
-preservation D s = pres WfSig-empty D s
+preservation = preservation-σ WfSig-empty
 
 ------------------------------------------------------------------------
 -- The remaining obligation, as a hypothesis. It is not an axiom.
+-- Normalisingσ is normalisation of closed evidence at Empty over an
+-- arbitrary signature. Normalising is that hypothesis for σ-empty.
 ------------------------------------------------------------------------
 
--- Normalisation: closed evidence at Empty reaches a normal form.
+Normalisingσ : Sig → Set
+Normalisingσ σ = ∀ {e u} →
+  σ , ε ⊢[ evid ] e ⇐ empty ⊣ u →
+  ∃ λ v → (σ ⊢[ evid ] e ⟶* v) × Nf σ evid v
+
 Normalising : Set
-Normalising = ∀ {e u} →
-  σ-empty , ε ⊢[ evid ] e ⇐ empty ⊣ u →
-  ∃ λ v → (σ-empty ⊢[ evid ] e ⟶* v) × Nf σ-empty evid v
+Normalising = Normalisingσ σ-empty
+
+Empty-evid-fromσ : ∀ {σ} → WfSig σ → Normalisingσ σ →
+  ∀ {e u} → σ , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
+Empty-evid-fromσ wf norm D with norm D
+... | v , r , nf = Empty-nf⊨ nf (pres* wf (forget-⇐ D) r)
 
 Empty-evid-from : Normalising →
   ∀ {e u} → σ-empty , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
-Empty-evid-from norm D with norm D
-... | v , r , nf = Empty-nf⊨ nf (pres* WfSig-empty (forget-⇐ D) r)
+Empty-evid-from = Empty-evid-fromσ WfSig-empty
