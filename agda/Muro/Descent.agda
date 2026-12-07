@@ -50,19 +50,19 @@
 -- either walk. Fuel exhaustion is not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
--- caller already has. The certificate is DefDescends, CallsA, and
--- CallBelowA. Outside an unfold guard, every maximal call in that
--- derivation passes a smaller variable (CallsA). Every application
--- calls its function subderivation and its argument subderivation,
--- and both are strictly smaller in height by app-fun-< and app-arg-<
--- (CallBelowA). calls-wf is a separate fact: the call relation on
--- every walk of a signature is well-founded, because that decrease
--- makes it a subrelation of the inverse image of _<_ along the
--- height. It does not use the lookup, the block, or acceptance, so
--- the certificate does not return it. CallBelowA uses it only to
--- name Acc at an application node of this derivation. The height is
--- not a constructor subterm of the call, and the certificate is not
--- accessibility of that number. This is not evaluation, not
+-- caller already has. The certificate is DefDescends and CallsA.
+-- DefDescends packages that lookup and the given At derivation.
+-- CallsA uses Clear from the [self] block: outside an unfold guard,
+-- every maximal call in that derivation passes a smaller variable.
+-- callBelowA and calls-wf are separate. callBelowA says every
+-- application calls its function subderivation and its argument
+-- subderivation, both strictly smaller in height by app-fun-< and
+-- app-arg-<. calls-wf says the call relation on every walk of a
+-- signature is well-founded, as a subrelation of the inverse image
+-- of _<_ along that height. Neither uses the lookup, the block, or
+-- acceptance, so the certificate returns neither. The height is not
+-- a constructor subterm of the call, and the certificate is not
+-- accessibility of a number. This is not evaluation, not
 -- normalisation, and not Empty-evid. The earlier-index case is open.
 -- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
@@ -96,7 +96,7 @@ open import Data.List.Base using (List; []; _∷_; _++_; length; drop)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base
   using (ℕ; zero; suc; _≡ᵇ_; _<ᵇ_; _+_; _≤_; _<_; _⊔_; z≤n; s≤s)
-open import Data.Nat.Induction using (<-wellFounded; Acc)
+open import Data.Nat.Induction using (<-wellFounded)
 open import Induction.WellFounded using (WellFounded)
 import Induction.WellFounded as WfInd
 import Relation.Binary.Construct.On as On
@@ -1301,9 +1301,11 @@ calls-wf σ =
     (calls-< {σ})
     (On.wellFounded (walk-h {σ}) <-wellFounded)
 
--- Every application inside a derivation is a call step, both children
--- are strictly below it, and the call node is accessible. The walk
--- reaches an application under a λ, a motive, or a branch.
+-- Every application inside a derivation is a call step, and both
+-- children are strictly below it in height (app-fun-< and app-arg-<).
+-- This holds for every derivation. It does not use a lookup, a block,
+-- or an accepting check, and it does not include Acc from calls-wf.
+-- The walk reaches an application under a λ, a motive, or a branch.
 mutual
   CallBelowD : ∀ {σ m hd n rs t} → Descends σ m hd {n} rs t → Set
   CallBelowA : ∀ {σ m n rs e T} → At σ m {n} rs e T → Set
@@ -1314,12 +1316,11 @@ mutual
   CallBelowM : ∀ {σ n rs di ixs params P}
              → Mot σ {n} rs di ixs params P → Set
 
-  CallBelowD {σ} (d-app cok df da) =
+  CallBelowD (d-app cok df da) =
       (wD df calls wD (d-app cok df da))
     × (wA da calls wD (d-app cok df da))
     × (dh df < dh (d-app cok df da))
     × (ah da < dh (d-app cok df da))
-    × Acc (_calls_ {σ}) (wD (d-app cok df da))
     × CallBelowD df
     × CallBelowA da
   CallBelowD d-var = ⊤
@@ -1381,11 +1382,10 @@ mutual
   callBelowM : ∀ {σ n rs di ixs params P}
              → (m : Mot σ {n} rs di ixs params P) → CallBelowM m
 
-  callBelowD {σ} (d-app cok df da) =
+  callBelowD (d-app cok df da) =
     let stepf = calls-fun cok df da
         stepa = calls-arg cok df da
-        node  = wD (d-app cok df da)
-    in stepf , stepa , calls-< stepf , calls-< stepa , calls-wf σ node
+    in stepf , stepa , calls-< stepf , calls-< stepa
      , callBelowD df , callBelowA da
   callBelowD d-var = tt
   callBelowD d-ze = tt
@@ -1438,15 +1438,14 @@ mutual
 
 -- Descent certificate for one definition whose block is exactly [self].
 -- lk is the lookupDef equation the checker produced; this lemma does
--- not look the definition up again. CallsA uses that block. CallBelowA
--- uses app-fun-< and app-arg-< on every application in the derivation.
--- calls-wf is not a conjunct: it does not use lk, the block, or δ.
+-- not look the definition up again. DefDescends packages lk and δ.
+-- CallsA uses Clear from that block (single-clear). callBelowA and
+-- calls-wf do not use lk, the block, or δ, so they are not conjuncts.
 single-descends : ∀ σ i d ps
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
   → (δ : At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d))
-  → DefDescends σ i × CallsA δ × CallBelowA δ
+  → DefDescends σ i × CallsA δ
 single-descends σ i d ps lk blk δ =
   (ps , d , lk , δ)
   , callsA {rs = defRec σ i ps} (single-clear σ i ps blk) δ
-  , callBelowA δ

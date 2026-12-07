@@ -25,13 +25,12 @@
 -- block is exactly [self] and whose signature is FragSig. ⊢ is not
 -- changed. Fuel is the checker's bound and is not part of Descends
 -- or At. A run that stops for lack of fuel does not satisfy the
--- equation. The certificate is DefDescends, CallsA, and CallBelowA
--- (the height decrease of every application, by app-fun-< and
--- app-arg-<). calls-wf is a separate fact about every walk of the
--- signature. The certificate does not return it. It is not
--- accessibility of a computed number. The callee argument is a
--- variable. This is not evaluation, not normalisation, and not
--- Empty-evid.
+-- equation. The certificate is DefDescends and CallsA. CallsA uses
+-- Clear from the [self] block: the callee argument is a smaller
+-- variable. callBelowA and calls-wf hold for every walk. They do not
+-- use the lookup, the block, or acceptance, and the certificate does
+-- not return them. This is not accessibility of a number. This is
+-- not evaluation, not normalisation, and not Empty-evid.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -758,9 +757,8 @@ mutual
 -- signature is FragSig. lk is the lookupDef equation the checker
 -- produced. The component equality is the caller's; it is not derived
 -- from the strongly connected component. The certificate is
--- single-descends: DefDescends, CallsA, and the strict height
--- decrease of every application in the walk (CallBelowA). calls-wf
--- is not part of it.
+-- single-descends: DefDescends and CallsA. FragSig is used to build
+-- the At walk. callBelowA and calls-wf are not part of it.
 accepted-single : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
@@ -768,7 +766,7 @@ accepted-single : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (iw : InWalk (Def.dbody d))
   → check k σ (defRec σ i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
   → Σ (At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d)) λ δ →
-      DefDescends σ i × CallsA δ × CallBelowA δ
+      DefDescends σ i × CallsA δ
 accepted-single k σ i d ps u lk blk fs iw eq =
   δ , single-descends σ i d ps lk blk δ
   where
