@@ -14,14 +14,18 @@
 # (OTP 27.2) and Elixir 1.20.4 (OTP 28.1), and the Elixir job runs it
 # again on Elixir 1.20.4 (OTP 29), over every example
 # except the keyed family. The bytes match for `:elixir`, `:c`, `:rust`,
-# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:haskell`, `:node`, `:mbi`, and `:exunit`. A change to the
+# `:zig`, `:asm`, `:js`, `:go`, `:lean`, `:haskell`, `:wgsl`, `:node`, `:mbi`, and
+# `:exunit`. A change to the
 # header comment in `Muro.Emit.emit_module/2` changes `:elixir` and fails
 # the digest. `:node` and ExUnit `:source` are these raw bytes too.
 #
 # Parsed form, `:fsm` and `:otp`. Elixir 1.18 breaks a line inside an
-# inspected tuple in the state machine that Elixir 1.20 on OTP 29 keeps
-# on one line. The OTP image is inspected terms (`Muro.Emit.Otp`). On
-# Elixir 1.20 those bytes differ between OTP 28 and OTP 29.
+# inspected tuple that Elixir 1.20 keeps on one line, and Elixir 1.18
+# stops `inspect` at 50 items while Elixir 1.20 stops at 200. Emitted
+# data goes through `Muro.Emit.Order`, which prints the whole term and
+# sorts maps, so those two versions hash the same image. The OTP image
+# is inspected terms (`Muro.Emit.Otp`). On Elixir 1.20 those bytes
+# differ between OTP 28 and OTP 29 before parsing.
 # `Code.string_to_quoted_with_comments/2` (`columns: false`) drops that
 # difference. Metadata is dropped, and map pairs are sorted by their
 # external key. The comment texts are kept, in
@@ -80,7 +84,8 @@ defmodule Muro.EmitExamples do
       otp: attempt(fn -> stem_render(&Muro.Emit.Otp.render/2, book, stem) end),
       node: attempt(fn -> node(book, stem) end),
       mbi: attempt(fn -> mbi(closed) end),
-      exunit: attempt(fn -> exunit(opened, path) end)
+      exunit: attempt(fn -> exunit(opened, path) end),
+      wgsl: attempt(fn -> wgsl(book, stem) end)
     }
   end
 
@@ -137,6 +142,9 @@ defmodule Muro.EmitExamples do
 
   defp mbi({:error, msg}), do: {:error, msg}
   defp mbi({:ok, book}), do: Muro.Emit.Mbi.render(Muro.Prelude.for_emit(book))
+
+  defp wgsl({:error, msg}, _stem), do: {:error, msg}
+  defp wgsl({:ok, book}, stem), do: Muro.Emit.Wgsl.render(book, stem)
 
   defp exunit({:error, msg}, _path), do: {:error, msg}
 

@@ -19,8 +19,10 @@ import Muro.DescentAccept
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
+import Muro.Gpu
 import Muro.WordElim
 import Muro.WordLink
+import Muro.WordLaw
 import Muro.SubstLemmas
 import Muro.Spine
 import Muro.Reduction

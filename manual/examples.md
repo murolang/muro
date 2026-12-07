@@ -817,6 +817,12 @@ Imports `real_proj.muro`. `addF` adds a `Tensor F32` to itself with `addt`. The 
 
 See [Reals](reals.md#evidence-cauchy-real) and [Machine numbers](machine.md).
 
+## gpu_kernels.muro
+
+Imports `std:gpu.muro`. `saxpy` is a `U32` zip, `shift1` is a map of `shri`, `ident` is a gather through the identity on `Fin`, `sum32` is a reduce on `add32`, `prefixes` is a scan on `add32`, and `iota` is `ggen` of `fin32`. `capMap`, `capLet`, `capGather`, `capReduce`, and `capScan` inline a helper whose binder shares a name with a free argument. `capFree` and `capFreeAdd` inline a helper whose body names a definition that the caller scalar also spells. `inc8`, `sum8`, and `prefixes8` are the `U8` map, reduce, and scan. `prod32` is `mul32`. `mask32` is `and32`. `mapShr`, `mapShl`, `mapShr8`, `sumShr`, `prefixesShr`, `sumShl`, and `prefixesShl` inline a shift. `foldnz` and `scannz` are the sequential reference and are not kernels. `mix muro.emit examples/gpu_kernels.muro --backend wgsl --out DIR` writes the kernels and a wgpu crate.
+
+See [GPU](gpu.md).
+
 ## using_prelude.muro
 
 Uses `sym`, `cong`, and `pred` from the prelude and defines none of them. `before` is `pred (suc (suc 0))`. There is no Agda twin: the prelude is an Elixir book, not a kernel rule. See [Terms](language.md#prelude).

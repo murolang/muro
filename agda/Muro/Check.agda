@@ -35,6 +35,7 @@ open import Muro.Syntax
 open import Muro.Subst
 open import Muro.Word using (wordStep; wordTy; optTy)
 open import Muro.WordLink using (decide; Link)
+import Muro.WordLaw as WordLaw
 open import Muro.Env public
 open import Muro.Tag using (tmTag)
 open import Muro.Spine using (unspine; ctorSpine; dtyArgs; defArgs)
@@ -1023,6 +1024,15 @@ data _,_⊢[_]_⇐_ σ Γ where
     → Link σ H G
     → σ , Γ ⊢[ m ] h ⇒ H
     → σ , Γ ⊢[ m ] word wlink (h ∷ []) ⇐ G
+
+  -- wlaw is evidence. The goal is one of the wrapping laws in
+  -- Muro.WordLaw (associativity, commutativity, and both identities
+  -- of addi, muli, andi, ori, and xori at U8, U32, U64, and I64).
+  -- No hypothesis. Not in run.
+  ⇐-wlaw : ∀ {m G}
+    → eqMode m run ≡ false
+    → WordLaw.decide G ≡ ok tt
+    → σ , Γ ⊢[ m ] word wlaw [] ⇐ G
 
   -- let (a, b) = e in t: the tensor eliminator. Both components are
   -- bound affine (a at var 1, b at var 0); the body is checked against
@@ -2703,6 +2713,7 @@ mutual
     go wsome _ (t ∷ []) = wsomeGo (una t optTy)
     go wsome _ _ = fail "wsome takes one word"
     go wlink _ _ = fail "wlink requires an expected type"
+    go wlaw _ _ = fail "wlaw requires an expected type"
     go wnone _ _ = fail "wnone requires an expected Opt type"
 
   -- ⇐-lam: against a Π after whnf; otherwise inferred and converted.
@@ -2806,6 +2817,13 @@ mutual
          decide σ H T >>= λ _ → ok u
   check′ k σ rs Γ m (word wlink _) _ =
     fail "wlink takes one proof"
+
+  -- ⇐-wlaw. Checked, not inferred. The goal is the statement.
+  check′ k σ rs Γ m (word wlaw []) T =
+    if eqMode m run then fail "no promotion: wlaw in run mode"
+    else WordLaw.decide T >>= λ _ → ok u0s
+  check′ k σ rs Γ m (word wlaw _) _ =
+    fail "wlaw takes no arguments"
 
   -- ⇐-ctor / ⇐-conv (default)
   check′ k σ rs Γ m e A = checkAgainst k σ rs Γ m e A (viewData k σ A) (ctorSpine e)
