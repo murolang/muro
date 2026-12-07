@@ -50,15 +50,19 @@
 -- either walk. Fuel exhaustion is not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
--- caller already has. Outside an unfold guard, every maximal call in
--- that derivation passes a smaller variable (CallsA). Every
--- application calls its function subderivation and its argument
--- subderivation, and both are strictly smaller in height by app-fun-<
--- and app-arg-<. The call relation is well-founded: that decrease
+-- caller already has. The certificate is DefDescends, CallsA, and
+-- CallBelowA. Outside an unfold guard, every maximal call in that
+-- derivation passes a smaller variable (CallsA). Every application
+-- calls its function subderivation and its argument subderivation,
+-- and both are strictly smaller in height by app-fun-< and app-arg-<
+-- (CallBelowA). calls-wf is a separate fact: the call relation on
+-- every walk of a signature is well-founded, because that decrease
 -- makes it a subrelation of the inverse image of _<_ along the
--- height, and <-wellFounded supplies the inverse image. The height
--- is not a constructor subterm of the call, and the certificate is
--- not accessibility of that number. This is not evaluation, not
+-- height. It does not use the lookup, the block, or acceptance, so
+-- the certificate does not return it. CallBelowA uses it only to
+-- name Acc at an application node of this derivation. The height is
+-- not a constructor subterm of the call, and the certificate is not
+-- accessibility of that number. This is not evaluation, not
 -- normalisation, and not Empty-evid. The earlier-index case is open.
 -- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
@@ -1255,14 +1259,16 @@ mutual
     callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) a
 
 ------------------------------------------------------------------------
--- The call relation of a derivation. An application calls its
--- function subderivation and its argument subderivation. walk-h is
--- the height of that node. calls-< is the decrease, and its two
+-- The call relation on walks of one signature. An application calls
+-- its function subderivation and its argument subderivation. walk-h
+-- is the height of that node. calls-< is the decrease, and its two
 -- clauses are app-fun-< and app-arg-<. calls-wf is well-foundedness
--- of the relation: calls-< makes it a subrelation of the inverse
--- image of _<_ along walk-h (Relation.Binary.Construct.On, the
--- inverse-image construction), and <-wellFounded supplies that
--- image. Accessibility of the height number alone is not this fact.
+-- of that relation for every walk of the signature. calls-< makes it
+-- a subrelation of the inverse image of _<_ along walk-h
+-- (Relation.Binary.Construct.On, the inverse-image construction), and
+-- <-wellFounded supplies that image. The lemma takes only σ. It does
+-- not use a lookup, a block, or an accepting check. Accessibility of
+-- the height number alone is not this fact.
 ------------------------------------------------------------------------
 
 data Walk (σ : Sig) : Set where
@@ -1434,14 +1440,13 @@ mutual
 -- lk is the lookupDef equation the checker produced; this lemma does
 -- not look the definition up again. CallsA uses that block. CallBelowA
 -- uses app-fun-< and app-arg-< on every application in the derivation.
--- calls-wf is well-foundedness of the call relation.
+-- calls-wf is not a conjunct: it does not use lk, the block, or δ.
 single-descends : ∀ σ i d ps
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
   → (δ : At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d))
-  → DefDescends σ i × CallsA δ × CallBelowA δ × WellFounded (_calls_ {σ})
+  → DefDescends σ i × CallsA δ × CallBelowA δ
 single-descends σ i d ps lk blk δ =
   (ps , d , lk , δ)
   , callsA {rs = defRec σ i ps} (single-clear σ i ps blk) δ
   , callBelowA δ
-  , calls-wf σ
