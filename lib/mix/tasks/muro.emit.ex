@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, or exactly one graded run as an .mbi image"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32 GPU kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -28,12 +28,22 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend family-json --no-judge
       mix muro.emit path.muro --backend mermaid
       mix muro.emit path.muro --backend mbi
+      mix muro.emit path.muro --backend wgsl
+      mix muro.emit path.muro --backend wgsl --out DIR
       mix muro.emit path.muro --node a
       mix muro.emit path.muro --fuel 5000000
       mix muro.emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
 
   The default backend is Elixir, the same text as `Muro.emit_file/3`.
   The module name is the file stem (`half_ok.muro` becomes `HalfOk`).
+
+  `--backend wgsl` prints the U32 and U8 compute kernels and the Rust
+  session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
+  and a wgpu crate and prints those paths. A run outside that fragment
+  is a comment that names the definition. It is not approximated.
+  The WGSL backend is trusted generated code, covered by emit tests.
+  There is no verified compilation.
+  `--out` with any other backend is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is
@@ -98,13 +108,14 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend rust` writes `<name>.rs` next to the file and prints that
   path. It emits `run` and `run internal`, and a session in the same
   book is a typed step the host drives, in `pub mod muro__sessions`.
-  `rustc` translates it. The proof stops at the image.
+  `rustc` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend lean` writes `<name>.lean` next to the file and prints that
   path: Lean 4 core only, `data` as `inductive` types, runs as total
   `def`s, a session as a state machine, a choreography as a monitor, a
   keyed family as a dispatcher, and each closed `evidence` equation as
-  a `theorem … := rfl` that Lean's kernel checks. A step returns
+  a `theorem … := rfl` that Lean's kernel checks. That check is the
+  host kernel, not a proof that Muro emit is correct. A step returns
   `Except`. `--namespace` sets the namespace. A stream is refused.
 
   `--backend haskell` writes `<name>.hs` next to the file and prints that
@@ -118,18 +129,18 @@ defmodule Mix.Tasks.Muro.Emit do
   linear means exactly once. Muro affine means at most once. The muro
   checker remains the enforcement. A choreography, a keyed family, a
   temporal formula, a conformance, a meeting, an F32 or machine run,
-  and a session outside that fragment are refused. The proof stops at
-  the image.
+  and a session outside that fragment are refused. There is no verified compilation. After the proved
+  fragment, tests and trust take over.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
-  path. `zig` translates it. The proof stops at the run image.
+  path. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend js` writes `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`
   next to the file and prints those paths. The two declaration files
   carry the same text. `node` runs the module. A lambda is a
   JavaScript closure. A self-tail call is a loop, and other named
   recursion is trampolined. At the host boundary `I64` is a signed
-  bigint. The proof stops at the run image.
+  bigint. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend go` writes `<name>.go` next to the file and prints that
   path. The file is one package for the sessions, the choreography
@@ -137,7 +148,7 @@ defmodule Mix.Tasks.Muro.Emit do
   sets the package clause. Absent, the name comes from the book stem.
   A book with no session, no choreography, and no run is refused.
   The file imports only the standard library. `go test` runs it.
-  The proof stops at the image.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend v` writes `<name>.v` next to the file and prints that
   path. The file is one V module. Data is an enum, a struct, or a sum.
@@ -146,7 +157,7 @@ defmodule Mix.Tasks.Muro.Emit do
   `--v-module` sets the module clause. Absent, the name comes from
   the book stem. A session is a step function. A choreography, a
   keyed family, and a temporal formula are refused. `v test` runs it.
-  The proof stops at the image.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
@@ -154,13 +165,13 @@ defmodule Mix.Tasks.Muro.Emit do
   zero-heap step function the host calls with a state word and an
   event. A session outside that fragment is omitted with a comment
   that names the reason, and the runs are still written. The assembler
-  translates it. The proof stops at the run image.
+  translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend otp` writes `<stem>_otp.ex` next to the file and prints
   that path. Each conforming process is a GenServer, and so is each
   reading. The server talks to one peer. The message carries the
   value. The place stays on the reading. The BEAM runs that server.
-  The proof stops at the conformance derivation.
+  The server is trusted generated code, covered by emit tests. There is no verified compilation.
 
   `--backend fsm` prints one module on standard output. The module
   name is the stem plus `Fsm` (`meet.muro` is `MeetFsm`). Each session
@@ -215,7 +226,7 @@ defmodule Mix.Tasks.Muro.Emit do
   is one call to the scheme, registered on that node, after a monitor
   of the same name. A `read cross` calls the scheme its endpoint
   names. A `stay` emits no call. The payload stays on the session.
-  The BEAM runs the call. The proof stops at the move.
+  The BEAM runs the call. The call is trusted generated code, covered by emit tests. There is no verified compilation.
 
   A NIF (`--backend c` on an exported `Nat` run) is built when the
   working directory is the loaded Mix project. It needs `elixir_make`.

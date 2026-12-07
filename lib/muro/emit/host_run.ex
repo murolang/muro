@@ -324,7 +324,7 @@ defmodule Muro.Emit.HostRun do
 
     clause = """
     tag when is_atom(tag) ->
-      case muro_source_ctor(#{inspect(names)}, Atom.to_string(tag)) do
+      case muro_source_ctor(#{Muro.Emit.Order.inspect(names)}, Atom.to_string(tag)) do
     #{indent(Enum.map_join(inners, "\n", &elem(&1, 0)), 4)}
         _ ->
           :error
@@ -356,7 +356,7 @@ defmodule Muro.Emit.HostRun do
 
     clause = """
     {tag, #{pats}} when is_atom(tag) ->
-      case muro_source_ctor(#{inspect(names)}, Atom.to_string(tag)) do
+      case muro_source_ctor(#{Muro.Emit.Order.inspect(names)}, Atom.to_string(tag)) do
     #{indent(Enum.join(texts, "\n"), 4)}
         _ ->
           :error

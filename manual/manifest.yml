@@ -49,7 +49,7 @@ pages:
   - file: indexed.md
     slug: indexed
     title: Indexed data
-    summary: Fin, Vec, and lookup without a runtime bounds check.
+    summary: Fin, Vec, and motives that compute from the index. A proof argument can be erased in the book. Host emit of Fin and Vec lookup is tested, not proved.
     section: Language
   - file: streams.md
     slug: streams
@@ -75,6 +75,11 @@ pages:
     slug: reals
     title: Reals
     summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
+    section: Language
+  - file: gpu.md
+    slug: gpu
+    title: GPU
+    summary: std:gpu.muro is Fin, Vec, the combinators, U32 monoids, and a device session. --backend wgsl emits that U32 fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
     section: Language
   - file: grammar.md
     slug: grammar
@@ -205,6 +210,11 @@ pages:
     slug: proofs
     title: How we know the checker is right
     summary: How we know the checker is right. Users never install Agda.
+    section: How we know
+  - file: ownership.md
+    slug: ownership
+    title: Ownership
+    summary: A fractional buffer permission algebra beside the closed-run image. Many readers, or one writer. Not a theorem about emitted code.
     section: How we know
   - file: limits.md
     slug: limits

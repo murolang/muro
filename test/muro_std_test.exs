@@ -55,7 +55,7 @@ defmodule Muro.StdTest do
     assert msg =~ "unknown standard library book \"nope.muro\""
 
     assert msg =~
-             "available books: bool.muro, classical.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro"
+             "available books: bool.muro, classical.muro, gpu.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro"
 
     assert msg =~ "missing.muro:1:1:"
 

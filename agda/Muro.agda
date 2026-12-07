@@ -5,7 +5,8 @@
 
 -- `Muro.Rec` and `Muro.Temporal` are coinductive. `--guardedness`
 -- is infective, and it is allowed under `--safe`. `Muro.Linear`
--- imports `Muro.Rec`. The temporal modules import `Muro.Temporal`.
+-- imports `Muro.Rec`. `Muro.DerivAdeq` imports `Muro.Rec` through
+-- `Muro.DerivRec`. The temporal modules import `Muro.Temporal`.
 {-# OPTIONS --safe --guardedness #-}
 module Muro where
 
@@ -14,11 +15,15 @@ open import Muro.Syntax public
 open import Muro.Subst public
 open import Muro.Env public
 open import Muro.Check public
+import Muro.Descent
+import Muro.DescentAccept
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
+import Muro.Gpu
 import Muro.WordElim
 import Muro.WordLink
+import Muro.WordLaw
 import Muro.SubstLemmas
 import Muro.Spine
 import Muro.Reduction
@@ -28,14 +33,23 @@ import Muro.Judgement
 import Muro.Typing
 import Muro.Wall
 import Muro.Consistency
+import Muro.Pos
+import Muro.WfData
 import Muro.Frag
 import Muro.Tag
 import Muro.Soundness.Conv
 import Muro.Soundness.Views
 import Muro.Soundness
+import Muro.SigWf
 import Muro.Productive
 import Muro.IR
 import Muro.IR.Soundness
+import Muro.Own.Share
+import Muro.Own.Perm
+import Muro.Own.Heap
+import Muro.Own.Run
+import Muro.Own.Example
+import Muro.Own.Image
 import Muro.IR.Soundness.Run
 import Muro.IR.Soundness.Match
 import Muro.IR.Soundness.Preserve
@@ -47,6 +61,8 @@ import Muro.Prefix
 import Muro.Rec
 import Muro.Dual
 import Muro.Deriv
+import Muro.DerivRec
+import Muro.DerivAdeq
 import Muro.Meet
 import Muro.Async
 import Muro.AsyncSync

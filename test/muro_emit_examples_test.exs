@@ -22,6 +22,16 @@ defmodule Muro.EmitExamplesTest do
     assert got == expected
   end
 
+  test "emitted inspect prints a whole term on Elixir 1.18 and 1.20" do
+    wide = Muro.Emit.Order.inspect(Enum.to_list(1..60))
+    refute wide =~ "..."
+    assert String.ends_with?(wide, "60]")
+
+    shown = Muro.Emit.Order.inspect(%{b: %{z: 1, a: 2}, a: 0})
+    assert shown == "%{a: 0, b: %{a: 2, z: 1}}"
+    assert Muro.Emit.Order.sort([:b, :a, :a]) == [:a, :a, :b]
+  end
+
   # `:elixir`, `:node`, and ExUnit `:source` are raw bytes, so a header
   # comment and a line break both move the digest. `:fsm` and `:otp` are
   # parsed: the line break is the same image, and the comment text is not.

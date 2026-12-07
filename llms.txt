@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.26.17.
+Current release: 0.26.18.
 
 ## Use muro when
 
@@ -15,9 +15,9 @@ Current release: 0.26.17.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.26.17`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.26.17`. From a checkout: `mix archive.build && mix archive.install muro-0.26.17.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.26.17"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.26.18`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.26.18`. From a checkout: `mix archive.build && mix archive.install muro-0.26.18.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.26.18"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -47,7 +47,7 @@ Current release: 0.26.17.
 - [Terms](https://muro-lang.dev/docs/language): Type, Π, λ, match, quantities, and the book.
 - [Identity](https://muro-lang.dev/docs/identity): Equations, refl, rewrite, and explicit motives.
 - [Data](https://muro-lang.dev/docs/data): Inductive types, positivity, Maybe, List, Tree.
-- [Indexed data](https://muro-lang.dev/docs/indexed): Fin, Vec, and lookup without a runtime bounds check.
+- [Indexed data](https://muro-lang.dev/docs/indexed): Fin, Vec, and motives that compute from the index. A proof argument can be erased in the book. Host emit of that lookup is tested, not proved equal to the book.
 - [Streams](https://muro-lang.dev/docs/streams): ν, unfold, Always, and bisimulation.
 - [Either and Dec](https://muro-lang.dev/docs/either): Disjoint union and decisions. LEM is an evidence axiom.
 - [Machine numbers](https://muro-lang.dev/docs/machine): U8, U32, U64, and I64 are fixed-width residues. Nat stays Peano in the book. C, Rust, and Zig emit that Nat as a checked u64.
@@ -66,9 +66,10 @@ Current release: 0.26.17.
 
 ## Backends
 
-- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
+- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, WGSL, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
+- [GPU](https://muro-lang.dev/docs/gpu): `std:gpu.muro` and `--backend wgsl`. The U32 fragment is WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment. `wlaw` supplies the U32 monoids.
 - [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), run functions, streams, a jump into another session, a case on a run, and a book of data alone, as one Go file.
-- [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is a theorem the Lean kernel checks by rfl. A small finite machine has a decide theorem.
+- [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is rfl, which the Lean kernel checks. That check is the host kernel, not a proof that Muro emit is correct. A small finite machine has a decide theorem of the same kind.
 - [Haskell](https://muro-lang.dev/docs/haskell): Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. Strict bindings elsewhere. Erased arguments are omitted. A session is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a linear binder. A choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused.
 - [V](https://muro-lang.dev/docs/v): Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
@@ -88,9 +89,10 @@ Current release: 0.26.17.
 - [Packages](https://muro-lang.dev/docs/packages): Import a book from a git or Hex package at the version `muro.lock` records.
 - [CSHRL](https://muro-lang.dev/docs/cshrl): Coinductive symmetric homomorphisms for RL, as a library on params.
 
-## How the checker is proved
+## What is proved
 
-- [How we know the checker is right](https://muro-lang.dev/docs/proofs): The rules are machine-checked in Agda for a core fragment. Users never install Agda. `muro check` is the whole interface.
+- [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness` says Agda Check implies `⊢`, one direction, for a `GoodSig`, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
+- [Ownership](https://muro-lang.dev/docs/ownership): A fractional buffer permission algebra beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. Not a theorem about emitted code.
 - [Limits](https://muro-lang.dev/docs/limits): What is proved, what is decided in Elixir, and what the language does not do.
 
 ## Built with muro

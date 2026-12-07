@@ -25,6 +25,11 @@ defmodule Muro.IR.Session do
   the cloned environment). A recursion back-edge is an `{:at, id, _}`
   whose `id` is not above the state it leaves (`back_edges/1`).
 
+  A `rec` binds its name for the body that allocates the next state.
+  Each arm of `choose`, `branch`, `isend`, `irecv`, and `case` starts
+  from the bindings at that node. A `rec` in one arm does not rebind
+  the next arm.
+
   A choreography participant is an end too. `choreographies/2` labels
   each choreography that checks (`Muro.Choreo.check_decl/2`) and
   projects it onto every role: the protocol that role follows with all
@@ -428,13 +433,17 @@ defmodule Muro.IR.Session do
   defp land({:case, scrut, arms}, acc, _seen, jumps) do
     case case_scrut(scrut, acc.policy.scrut) do
       {:ok, scrut} ->
+        # Each arm starts from the bindings at the case. A `rec` in
+        # one arm is not in scope in the next.
+        saved = acc.recs
+
         {compiled, acc} =
           Enum.reduce(arms, {[], acc}, fn {tag, proto}, {got, acc} ->
-            {dest, acc} = land(proto, acc, [], [])
+            {dest, acc} = land(proto, %{acc | recs: saved}, [], [])
             {got ++ [{to_string(tag), dest}], acc}
           end)
 
-        {{:case, scrut, compiled, jumps}, acc}
+        {{:case, scrut, compiled, jumps}, %{acc | recs: saved}}
 
       :run ->
         fail(acc, :run_case, "#{acc.policy.prefix}: run case")
@@ -581,8 +590,12 @@ defmodule Muro.IR.Session do
       nil ->
         {id, label, acc} = alloc(kind, acc)
         acc = %{acc | by_key: Map.put(acc.by_key, key, id)}
+        # Each arm starts from the bindings of this node. A `rec` in
+        # the left arm is not in scope on the right.
+        saved = acc.recs
         {ld, acc} = land(left, acc, [], [])
-        {rd, acc} = land(right, acc, [], [])
+        {rd, acc} = land(right, %{acc | recs: saved}, [], [])
+        acc = %{acc | recs: saved}
         ty = if kind in [:isend, :irecv], do: :bit, else: :pick
         st = state(id, label, kind, step, ty, binder, nil, nil, ld, rd, meta)
         {{:at, id, jumps}, put_in(acc.states[id], st)}
