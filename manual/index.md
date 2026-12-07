@@ -41,7 +41,7 @@ To change the calculus, stop. That is [Extending the kernel](extending.md).
 
 ## How we know the checker is right
 
-The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md).
+The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
 
 This manual is the language book. Elixir API docs, when published, are `@moduledoc` and `mix docs`, not this folder.
 

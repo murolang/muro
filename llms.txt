@@ -92,6 +92,7 @@ Current release: 0.27.0.
 ## What is proved
 
 - [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness` says Agda Check implies `⊢`, one direction, for a `GoodSig`, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
+- [Ownership](https://muro-lang.dev/docs/ownership): A fractional buffer permission algebra beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. Not a theorem about emitted code.
 - [Limits](https://muro-lang.dev/docs/limits): What is proved, what is decided in Elixir, and what the language does not do.
 
 ## Built with muro

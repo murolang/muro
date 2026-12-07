@@ -203,6 +203,8 @@ Structural descent, including mutual shared positions, is checked, not proved te
 
 Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
+A separate algebra, `agda/Muro/Own/`, proves fractional buffer permissions on a sidecar heap beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. The IR has no store. That proof is not a theorem about emitted code, and the checker is unchanged. See [Ownership](manual/ownership.md).
+
 ## Docs
 
 The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang.dev/docs) renders it. The list is [`manual/manifest.yml`](manual/manifest.yml).
@@ -211,7 +213,7 @@ The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang
 - **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](https://muro-lang.dev/docs/reals) · [GPU](https://muro-lang.dev/docs/gpu)
 - **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
 - **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [GPU](https://muro-lang.dev/docs/gpu) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [MBI](https://muro-lang.dev/docs/mbi)
-- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs)
+- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs) · [Ownership](https://muro-lang.dev/docs/ownership)
 
 ## Contributing
 
