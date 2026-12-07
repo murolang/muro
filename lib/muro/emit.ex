@@ -1,7 +1,9 @@
 defmodule Muro.Emit do
   @moduledoc """
   Emit run definitions to Elixir. Specs and evidence erase.
-  A spec never becomes evidence. Evidence never becomes a run.
+  In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`)
+  forbid a spec becoming evidence and evidence becoming a run. Emit's omission of
+  spec and evidence is by construction and tests, trusted rather than proved.
 
   A checked run Stream is emitted as `Stream.unfold/2`. The pair in an
   unfold body is `{head, next_seed}`. `uncons` is two replayable views

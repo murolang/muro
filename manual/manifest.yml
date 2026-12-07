@@ -49,7 +49,7 @@ pages:
   - file: indexed.md
     slug: indexed
     title: Indexed data
-    summary: Fin, Vec, and lookup without a runtime bounds check.
+    summary: Fin, Vec, and motives that compute from the index. A proof argument can be erased in the book. Host emit of Fin and Vec lookup is tested, not proved.
     section: Language
   - file: streams.md
     slug: streams
