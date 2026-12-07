@@ -264,6 +264,14 @@ defmodule MuroPrefixTest do
              send 0
              send pick b0
              recv b0
+
+           prefix shadow-after-left : shadow :=
+             send pick b1
+             send 0
+             send pick b0
+             recv b0
+             send pick b0
+             recv b1
            """) == :ok
 
     assert {:error, msg} =
@@ -273,6 +281,22 @@ defmodule MuroPrefixTest do
              prefix bad : shadow :=
                send pick b1
                send 0
+               send 1
+             """)
+
+    assert msg =~ "expected send pick, wrote send 1"
+
+    # After the jump back to Z and the left receive, Y is still the
+    # choose, not the inner send.
+    assert {:error, msg} =
+             check("""
+             session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+
+             prefix bad-after-left : shadow :=
+               send pick b1
+               send 0
+               send pick b0
+               recv b0
                send 1
              """)
 
