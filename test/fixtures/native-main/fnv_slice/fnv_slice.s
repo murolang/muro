@@ -138,7 +138,7 @@ hashA:
   b .Lp6_e1
   .align 2
 .Lp6_e0:
-  .word .Lp6_0
+  .word muro_b_ca978112ca1bbdca
 .Lp6_e1:
   movs r1, #1
   bl hash
@@ -146,9 +146,16 @@ hashA:
   pop {pc}
 .size hashA, .-hashA
 
-.section .rodata
+.section .rodata.muro_b_ca978112ca1bbdca,"aG",%progbits,muro_b_ca978112ca1bbdca,comdat
+.weak muro_b_ca978112ca1bbdca
 .align 2
-.Lp6_0:
+muro_b_ca978112ca1bbdca:
   .byte 97
+.size muro_b_ca978112ca1bbdca, 1
+
+.section .rodata.muro_empty_bytes,"aG",%progbits,muro_empty_bytes,comdat
+.weak muro_empty_bytes
+.align 2
 muro_empty_bytes:
   .byte 0
+.size muro_empty_bytes, 1

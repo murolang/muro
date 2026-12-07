@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.19
+## 0.26.14
 
 Callers change nothing. This is additive.
 
@@ -10,8 +10,78 @@ Callers change nothing. This is additive.
 
 - `agda/Muro/Own/Share.agda`, `agda/Muro/Own/Perm.agda`, `agda/Muro/Own/Heap.agda`, `agda/Muro/Own/Run.agda`, `agda/Muro/Own/Example.agda`, `agda/Muro/Own/Image.agda`.
 - `manual/ownership.md`.
-- `test/fixtures/emit-examples.digest`: the image headers carrying 0.26.19.
-- Version 0.26.19.
+- Version 0.26.14.
+
+## 0.26.14
+
+Callers change nothing. This is additive.
+
+`--backend asm` addresses a frame slot past 1020 through r7, and it keeps that base while the slot stays in the same 128-byte window. A label clears the base. A call keeps it, because the prologue saves r7. Any other instruction that writes r7 clears it: r7 as the destination, r7 in a `pop` or `ldm` list, or r7 as a written-back `ldm` or `stm` base. A near slot stays one `ldr` or `str` from sp.
+
+Each byte literal is its own COMDAT group, named from the bytes. Two functions, or two objects, that emit the same bytes keep one copy. `--gc-sections` drops a literal nothing calls.
+
+A `run internal` with no parameters whose body is a closed word, including `toU64` of a closed `Nat`, is substituted at each empty call. The definition is dropped when nothing still calls it. An exported run stays a call.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.14, and the asm images that put each byte literal in its own COMDAT group.
+- `muro_visor` depends on `{:muro, "~> 0.26.14"}`.
+- Version 0.26.14.
+
+## 0.26.13
+
+Callers change nothing. This is additive.
+
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+
+### Files
+
+- `agda/Muro/Pos.agda`, `agda/Muro/WfData.agda`, `agda/Muro/SigWf.agda`, `agda/Muro/Consistency.agda`.
+- `agda/Muro/Check.agda`: the data-declaration walk and the constructor parameter skip are top-level functions (`checkDatasGo`, `skipCtor`) so a proof can follow them. The checker decides the same things.
+- [How we know the checker is right](manual/proofs.md), [Limits](manual/limits.md), [Extending the kernel](manual/extending.md).
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.13"}`.
+- Version 0.26.13.
+
+## 0.26.12
+
+Callers change nothing. This is additive.
+
+The mode wall is one theorem. `Muro.Wall.no-spec-head-⇒` and
+`no-spec-head-⇐` say that no run or evidence derivation, inferred or
+checked, has a subject whose head is a spec-only former: `Type`, Π,
+`Nat`, `Unit`, `Empty`, an identity type, a data type, a product type,
+or ν, applied to arguments or annotated. `specHead` classifies every
+term former by a case with no default, so a new former must be placed
+in or out of the class, and a new typing rule must keep the theorem for
+the module to check. ν (`Stream`, `Always`, `~`, and declared families)
+had no lemma before; `no-run-nu` and `no-evid-nu` are new. The existing
+per-former lemmas are now instances of the class theorem.
+
+The README headline no longer says "Formally verified code". It says
+the code is proof-checked, and the README states what is proved: the
+checker and the language in Agda, elaboration into the IR for a closed
+fragment, and no emit backend proved: the IR backends are
+differential-tested, and the source-walking emitters, including the
+default Elixir backend, are trusted and emit-tested.
+
+### Files
+
+- `agda/Muro/Wall.agda`
+- `README.md`
+- `manual/wall.md`
+- `manual/limits.md`
+- `manual/proofs.md`
+- `manual/extending.md`
+- `manual/for-agents.md`
+- `test/fixtures/emit-examples.digest`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.12"}`.
+- Version 0.26.12.
 
 ## 0.26.11
 
