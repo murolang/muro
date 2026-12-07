@@ -3,7 +3,7 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch
 
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
@@ -39,6 +39,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Prefix.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Rec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Dual.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Deriv.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
