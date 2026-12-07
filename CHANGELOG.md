@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.13
+## Unreleased
 
 Callers change nothing. This is additive.
 
@@ -8,18 +8,23 @@ Callers change nothing. This is additive.
 recursive protocol, under `--safe`. The finite fragment in
 `Muro.Deriv` is unchanged, including `δ-smaller`. A successful
 elaboration compiles to a finite table of guarded heads. One move
-unfolds that head and lands on the continuation; a variable is an
+reads that head and lands on the continuation; a variable is an
 edge to the node of its binder. `δ-sound`, `δ-complete`, and
-`legal⇔residual` say a word is a legal prefix exactly when the
-residual node exists, including a word that goes around the loop.
-`closure` is the list of node indices. `δ*-closed` says every
-residual is a member, and `residual-len` says that list has the
-length of the table. A jump back to `rec` is not a strictly smaller
-protocol. An unguarded `rec` has no derivative. A dependent payload,
-an evidence bound, an indexed bit, and a case have no derivative
-here. The Elixir checker does not compute this derivative.
+`legal⇔residual` say a word is a `Leg` prefix from a node of that
+table exactly when the residual node exists, including a word that
+goes around the loop. That `Leg` is the table relation. Agreement
+with the coinductive unfolding `unfold` is not proved. `closure` is
+the list of node indices. `δ*-closed` says every residual is a
+member, and `residual-len` says that list has the length of the
+table. A jump back to `rec` is not a strictly smaller protocol. An
+unguarded `rec` has no derivative. A dependent payload, an evidence
+bound, an indexed bit, and a case have no derivative here. The
+Elixir checker does not compute this derivative.
 
 The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+The version string on this branch is the one on main. It is set to
+the next number when this pull request is the next to merge.
 
 ### Files
 
@@ -35,6 +40,34 @@ The page is [Sessions](manual/sessions.md#a-legal-prefix).
 - `manual/extending.md`
 - `manual/for-agents.md`
 - `README.md`
+
+## 0.26.14
+
+Callers change nothing. This is additive.
+
+`--backend asm` addresses a frame slot past 1020 through r7, and it keeps that base while the slot stays in the same 128-byte window. A label clears the base. A call keeps it, because the prologue saves r7. Any other instruction that writes r7 clears it: r7 as the destination, r7 in a `pop` or `ldm` list, or r7 as a written-back `ldm` or `stm` base. A near slot stays one `ldr` or `str` from sp.
+
+Each byte literal is its own COMDAT group, named from the bytes. Two functions, or two objects, that emit the same bytes keep one copy. `--gc-sections` drops a literal nothing calls.
+
+A `run internal` with no parameters whose body is a closed word, including `toU64` of a closed `Nat`, is substituted at each empty call. The definition is dropped when nothing still calls it. An exported run stays a call.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.14, and the asm images that put each byte literal in its own COMDAT group.
+- `muro_visor` depends on `{:muro, "~> 0.26.14"}`.
+- Version 0.26.14.
+
+## 0.26.13
+
+Callers change nothing. This is additive.
+
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+
+### Files
+
+- `agda/Muro/Pos.agda`, `agda/Muro/WfData.agda`, `agda/Muro/SigWf.agda`, `agda/Muro/Consistency.agda`.
+- `agda/Muro/Check.agda`: the data-declaration walk and the constructor parameter skip are top-level functions (`checkDatasGo`, `skipCtor`) so a proof can follow them. The checker decides the same things.
+- [How we know the checker is right](manual/proofs.md), [Limits](manual/limits.md), [Extending the kernel](manual/extending.md).
 
 ### Package
 

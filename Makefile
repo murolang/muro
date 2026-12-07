@@ -4,7 +4,9 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
 # Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
-# soundness proof Soundness (with Soundness.Conv, Soundness.Views), the
+# soundness proof Soundness (with Soundness.Conv, Soundness.Views),
+# Pos (the positivity reflection), WfData (GoodSig and WfData from
+# checkDatas), SigWf (WfSig when every body is chk), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncSync, AsyncRec, Temporal (Source, Bridge, Graph, Safety, Live,
@@ -98,9 +100,12 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Pos.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/WfData.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Productive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/SigWf.agda
 
 agda-soundness:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda

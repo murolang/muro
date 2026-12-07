@@ -383,8 +383,7 @@ defmodule Muro.Emit.AsmSel do
   end
 
   defp go_sc({:byt, bin}, st) when is_binary(bin) do
-    {lab, st} = lab(st)
-    st = %{st | rod: [{lab, bin} | st.rod]}
+    {lab, st} = rod_put(st, bin)
     {p, st} = pool_reg(st, lab)
     {n, st} = imm(byte_size(bin), st)
     {[p, n], st}
@@ -1288,6 +1287,34 @@ defmodule Muro.Emit.AsmSel do
   end
 
   defp lab(st), do: {"#{st.prefix}#{st.nlab}", %{st | nlab: st.nlab + 1}}
+
+  # One symbol per byte string, shared by every function and every
+  # object. The section is a COMDAT group so two images that emit the
+  # same literal keep a single copy, and an unreferenced literal drops.
+  defp rod_put(st, bin) do
+    case Enum.find(st.rod, fn {_lab, have} -> have == bin end) do
+      {lab, _} ->
+        {lab, st}
+
+      nil ->
+        lab = rod_sym(bin)
+
+        if Enum.any?(st.rod, fn {have, _} -> have == lab end) do
+          raise "asm rodata label collision #{lab}"
+        else
+          {lab, %{st | rod: [{lab, bin} | st.rod]}}
+        end
+    end
+  end
+
+  defp rod_sym(bin) do
+    digest =
+      :crypto.hash(:sha256, bin)
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 16)
+
+    "muro_b_#{digest}"
+  end
 
   defp elabs(st, k) do
     labels = Enum.map(0..(k - 1), &"#{st.prefix}e#{st.elab + &1}")

@@ -16,10 +16,9 @@
 -- index is the index reserved for its binder before the body was
 -- compiled, so the jump is one unfolding of that guarded head.
 --
--- The edge is the one elaboration recorded. It agrees with `cont`
--- on the first step from that lexical environment. It does not
--- keep an inner binding after a jump out of it, and this module
--- does not claim the table is bisimilar to `unfold` for every term.
+-- The edge is the one elaboration recorded. This module does not
+-- prove that the table agrees with `cont`, or that it is bisimilar
+-- to `unfold`, including after a jump out of an inner binding.
 --
 -- Every index `δ*` returns is strictly below the length of the
 -- table (`δ*-in`), so it is a member of the finite list `closure`

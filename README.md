@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.13. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.14. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.26.13
+mise use -g github:murolang/muro@0.26.14
 ```
 
 The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
@@ -161,7 +161,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.26.13
+mise use -g github:murolang/muro@0.26.14
 muro check path.muro
 ```
 
@@ -171,14 +171,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.26.13`. From a checkout: `mix archive.build && mix archive.install muro-0.26.13.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.26.14`. From a checkout: `mix archive.build && mix archive.install muro-0.26.14.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.26.13"}
+    {:muro, "~> 0.26.14"}
   ]
 end
 ```
@@ -194,7 +194,7 @@ end
 
 The checker is what you trust. Its rules are a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
 
-For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. A legal prefix of a finite session, and of a guarded recursive session, is a Brzozowski derivative in Agda (`Muro.Deriv`, `Muro.DerivRec`). The residual of a guarded `rec` is a node of a finite table. It is not a strictly smaller protocol. The Elixir prefix checker is not that theorem. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, and a spec or proof never becomes running code. No closed normal evidence term has type Empty, and closed evidence makes progress. Those two hold for every signature. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance also gives the constructor telescopes and the strict positivity the data rules use. The checker does not compare names, and it does not type-check a data declaration's index types. Normalisation of closed evidence is not proved. A legal prefix of a finite session is a Brzozowski derivative in Agda (`Muro.Deriv`). A guarded recursive session has that derivative on a finite table compiled from its guarded syntax (`Muro.DerivRec`): `Leg t ms i` if and only if the residual node exists, and every residual is an index of that table. That `Leg` is the table relation, not the coinductive unfolding. The residual of a guarded `rec` is not a strictly smaller protocol. The Elixir prefix checker is not that theorem. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
 What is proved is the checker and the language, not the compilers. Elaboration of a run into the shared IR is proved for a closed fragment. No emit backend is proved. The backends that compile the IR (C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
