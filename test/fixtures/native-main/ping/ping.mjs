@@ -2,7 +2,7 @@
 
 // ping
 
-// The proof stops at the run image.
+// There is no verified compilation. After the proved fragment, tests and trust take over.
 
 const muro__mod = { u8: 256n, u32: 4294967296n, u64: 18446744073709551616n, i64: 18446744073709551616n };
 const muro__bits = { u8: 8n, u32: 32n, u64: 64n, i64: 64n };

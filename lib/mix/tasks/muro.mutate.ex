@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Mutate do
   use Mix.Task
 
-  @shortdoc "Report which theorems constrain each run definition"
+  @shortdoc "Report which evidence constrains each run definition"
 
   @moduledoc """
   Mutate each `run` definition and report which evidence fails.
