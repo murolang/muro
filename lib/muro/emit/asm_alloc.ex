@@ -3,11 +3,20 @@ defmodule Muro.Emit.AsmAlloc do
   Linear scan for Cortex-M0 Thumb.
 
   A virtual register is assigned one of `r0`–`r6`, then `r12`, then
-  `r8`–`r11`. `r7` is only a scratch: it builds an address past 1020
-  bytes (`add r7, sp, r7`) and breaks a copy cycle. `r6` is reserved
-  the same way when the frame is too far for one scratch. `r0`–`r3`
-  and `r12` are caller-saved. `r4`–`r6` and `r8`–`r11` are
-  callee-saved, so a value that is live across a call takes one of
+  `r8`–`r11`. `r7` is only a scratch: it is the base for a frame slot
+  past 1020 bytes, and it breaks a copy cycle. `r6` is reserved the
+  same way when the frame is too far for one scratch. A slot at or
+  below 1020 is `ldr`/`str [sp, #imm]`. A farther slot reuses `r7`
+  when it already holds `sp` plus the 128-byte window that contains
+  the slot (`add r7, sp, #1020` covers 1024..1144 in one instruction).
+  `r7` is callee-saved, so a call leaves that base in place, and so
+  does a fixed sequence that does not write `r7`. A `bl` keeps it
+  when the callee is one of the audited helpers (`r7_preserving_helpers/0`).
+  A label clears it, because the block can be reached from more than
+  one place. On a far frame a load or store of `r8`–`r12` uses `r6`,
+  so the window in `r7` stays. `r0`–`r3` and `r12` are caller-saved.
+  `r4`–`r6` and `r8`–`r11`
+  are callee-saved, so a value that is live across a call takes one of
   those, and a high register is moved with `mov`. Anything that still
   does not fit is spilled.
 
@@ -26,6 +35,32 @@ defmodule Muro.Emit.AsmAlloc do
   @high_callee [8, 9, 10, 11]
   @prefer_free @low_caller ++ @low_callee ++ @high_caller ++ @high_callee
   @prefer_call @low_callee ++ @high_callee
+
+  # Helpers a `{:fx, ...}` sequence may `bl` without dropping the r7
+  # window. A `{:call, name, ...}` already keeps the window: r7 is
+  # callee-saved, and a generated callee that uses r7 pushes it. The
+  # allow-list is only for `bl` inside a fixed sequence, where the
+  # helper body may write r7. Each listed helper either never writes
+  # r7, or pushes r7 and pops it before returning.
+  # `preserves_r7?/1` checks that on the text
+  # `AsmProto.helper_bodies/0` and `Asm.runtime_bodies/0` return, and
+  # the names there are this set.
+  #
+  #   muro_umul64 pushes {r4, r5, r6, r7, lr}, writes r7, pops it.
+  #   muro_udiv64 and muro_urem64 push the same set and branch to the
+  #   shared division loop, which writes r7 and pops it.
+  #   muro_slice_eq, muro_slice_until, and muro_slice_after do not write r7.
+  #   muro_suc, muro_from_u64, muro_to_u64, muro_reset, and muro_trap
+  #   do not write r7.
+  #
+  # muro_empty_bytes and muro_zero_obj are rodata, not functions.
+  # A generated run and a session stepper are reached by a call, which
+  # already keeps the base. A stepper that uses r7 pushes it.
+  @r7_preserving MapSet.new(~w(
+    muro_umul64 muro_udiv64 muro_urem64
+    muro_slice_eq muro_slice_until muro_slice_after
+    muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
+  ))
 
   @doc """
   Lower one function to assembly text.
@@ -127,6 +162,7 @@ defmodule Muro.Emit.AsmAlloc do
   # `{:fx, defs, uses, in_regs, out_regs, clobber, lines}` fixed regs
   # `{:cbr, uses, cond, label, fun}` fun.(regs) is the compare
   # `{:mldr, dst, mem, word}` `{:mstr, src, mem, word}` `{:madr, dst, mem, word}`
+  # `{:sout, src, byte_off}` stores one outgoing stack word at `sp + off`
   # `{:label, name}` `{:br, cond, name}` `{:comment, text}`
   @doc false
   def liveness(ops) when is_list(ops) do
@@ -182,6 +218,7 @@ defmodule Muro.Emit.AsmAlloc do
   defp uses_of({:fx, _, uses, _, _, _, _}), do: uses
   defp uses_of({:cbr, uses, _, _, _}), do: uses
   defp uses_of({:mstr, src, _, _}), do: [src]
+  defp uses_of({:sout, src, _}), do: [src]
   defp uses_of(_), do: []
 
   defp defs_of({:bind, v, _}), do: [v]
@@ -327,7 +364,7 @@ defmodule Muro.Emit.AsmAlloc do
     push = Enum.sort(low_saved) ++ if(push_r7, do: [@scratch], else: [])
     push = if need_lr, do: push ++ [:lr], else: push
     laid = layout(spec, spill_n, emerg, length(highs), length(push) * 4)
-    far = far?(laid, spec)
+    far = far?(laid, ops)
 
     %{
       laid
@@ -406,13 +443,37 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp align_up(n, m), do: div(n + m - 1, m) * m
 
-  defp far?(frame, spec) do
-    offs =
+  # True when any address the body can form is past the `ldr`/`str`
+  # [sp, #imm] range. Local slots are not enough: an incoming stack
+  # word is at `sp + frame.bytes + push_bytes + off`, and a `{:sout, _, off}`
+  # or a call `{:out, off}` is at `sp + off`. r6 is reserved whenever
+  # any of those exceeds 1020.
+  defp far?(frame, ops) do
+    Enum.any?(formed_offsets(frame, ops), &(&1 > 1020))
+  end
+
+  defp formed_offsets(frame, ops) do
+    local =
       [frame.spill_at, frame.high_at, frame.emerg_at, max(frame.bytes - 4, 0)] ++
         Map.values(frame.mem_off) ++
-        for(n <- 0..max(spec.out_bytes - 4, 0)//4, do: n)
+        for(n <- 0..max(frame.out - 4, 0)//4, do: n)
 
-    Enum.any?(offs, &(&1 > 1020))
+    body =
+      Enum.flat_map(ops, fn
+        {:bind, _, {:in, off}} ->
+          [frame.bytes + frame.push_bytes + off]
+
+        {:sout, _, off} ->
+          [off]
+
+        {:call, _, args, _} ->
+          for {_, {:out, off}} <- args, do: off
+
+        _ ->
+          []
+      end)
+
+    local ++ body
   end
 
   # -- emission -----------------------------------------------------------
@@ -515,17 +576,24 @@ defmodule Muro.Emit.AsmAlloc do
     indexed = Enum.with_index(ops)
 
     {lines, _} =
-      Enum.reduce(indexed, {[], %{emerg_used: 0, evicted: [], labels: 0, prefix: prefix}}, fn
-        {op, i}, {acc, st} ->
-          {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops)
-          {acc ++ more, st}
-      end)
+      Enum.reduce(
+        indexed,
+        {[], %{emerg_used: 0, evicted: [], labels: 0, prefix: prefix, base: nil}},
+        fn
+          {op, i}, {acc, st} ->
+            {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops)
+            {acc ++ more, st}
+        end
+      )
 
     lines
   end
 
   defp emit_op({:comment, text}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  @ #{text}"], st}
-  defp emit_op({:label, name}, _i, _as, _fr, _li, _lo, st, _ops), do: {["#{name}:"], st}
+
+  defp emit_op({:label, name}, _i, _as, _fr, _li, _lo, st, _ops),
+    do: {["#{name}:"], %{st | base: nil}}
+
   defp emit_op({:br, :al, name}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  bl #{name}"], st}
 
   defp emit_op({:br, cond, name}, _i, _as, _fr, _li, _lo, st, _ops) do
@@ -564,9 +632,10 @@ defmodule Muro.Emit.AsmAlloc do
         _ -> false
       end)
 
-    stack_lines =
-      Enum.flat_map(stack, fn {v, {:out, off}} ->
-        move({:abs, off}, home(v, assign, frame), frame)
+    {stack_lines, st} =
+      Enum.reduce(stack, {[], st}, fn {v, {:out, off}}, {ls, st} ->
+        {more, st} = move({:abs, off}, home(v, assign, frame), frame, st)
+        {ls ++ more, st}
       end)
 
     {reg_lines, st} =
@@ -653,22 +722,27 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp emit_op({:mldr, dst, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
     if Map.has_key?(assign, dst) do
-      {move(home(dst, assign, frame), {:abs, mem_at(frame, id, word)}, frame), st}
+      move(home(dst, assign, frame), {:abs, mem_at(frame, id, word)}, frame, st)
     else
       {[], st}
     end
   end
 
   defp emit_op({:mstr, src, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
-    {move({:abs, mem_at(frame, id, word)}, home(src, assign, frame), frame), st}
+    move({:abs, mem_at(frame, id, word)}, home(src, assign, frame), frame, st)
   end
 
   defp emit_op({:madr, dst, id, word}, _i, assign, frame, _li, _lo, st, _ops) do
     if Map.has_key?(assign, dst) do
-      {addr_into(home(dst, assign, frame), mem_at(frame, id, word), frame), st}
+      lines = addr_into(home(dst, assign, frame), mem_at(frame, id, word), frame)
+      {lines, clobber_base(lines, st)}
     else
       {[], st}
     end
+  end
+
+  defp emit_op({:sout, src, off}, _i, assign, frame, _li, _lo, st, _ops) do
+    move({:abs, off}, home(src, assign, frame), frame, st)
   end
 
   defp fresh(st), do: {"#{st.prefix}#{st.labels}", %{st | labels: st.labels + 1}}
@@ -696,17 +770,16 @@ defmodule Muro.Emit.AsmAlloc do
         {regs ++ [reg], setup ++ more, MapSet.put(taken, reg), st}
       end)
 
-    {def_regs, def_setup, def_copy, taken, st} =
-      Enum.reduce(defs, {[], [], [], taken, st}, fn v, {regs, setup, copy, taken, st} ->
+    {def_regs, def_setup, def_homes, taken, st} =
+      Enum.reduce(defs, {[], [], [], taken, st}, fn v, {regs, setup, homes, taken, st} ->
         case home(v, assign, frame) do
           {:reg, r} when r <= 6 ->
-            {regs ++ [r], setup, copy, MapSet.put(taken, r), st}
+            {regs ++ [r], setup, homes, MapSet.put(taken, r), st}
 
           loc ->
             {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
 
-            {regs ++ [t], setup ++ more, copy ++ move(loc, {:reg, t}, frame),
-             MapSet.put(taken, t), st}
+            {regs ++ [t], setup ++ more, homes ++ [{loc, t}], MapSet.put(taken, t), st}
         end
       end)
 
@@ -722,8 +795,17 @@ defmodule Muro.Emit.AsmAlloc do
       end
 
     lines = fun.(def_regs, use_regs, temps)
+    st = clobber_base(lines, st)
 
-    {setup ++ def_setup ++ temp_setup ++ lines ++ def_copy ++ restore_evict(st), clear_evict(st)}
+    {def_copy, st} =
+      Enum.reduce(def_homes, {[], st}, fn {loc, t}, {acc, st} ->
+        {more, st} = move(loc, {:reg, t}, frame, st)
+        {acc ++ more, st}
+      end)
+
+    {restore, st} = restore_evict(st, frame)
+
+    {setup ++ def_setup ++ temp_setup ++ lines ++ def_copy ++ restore, clear_evict(st)}
   end
 
   defp materialize(v, assign, frame, taken, live_in, live_out, keep, st) do
@@ -742,7 +824,8 @@ defmodule Muro.Emit.AsmAlloc do
 
       {:abs, off} ->
         {t, more, st} = take_temp(taken, assign, frame, live_in, live_out, keep, st)
-        {t, more ++ ldr_sp(t, off, frame), st}
+        {ls, st} = mem_ld(t, off, frame, st)
+        {t, more ++ ls, st}
     end
   end
 
@@ -798,17 +881,22 @@ defmodule Muro.Emit.AsmAlloc do
       r ->
         {off, st} = take_emerg(st, frame)
         st = %{st | evicted: [{r, off} | st.evicted]}
-        {r, str_sp(r, off, frame), st}
+        {ls, st} = mem_st(r, off, frame, st)
+        {r, ls, st}
     end
   end
 
-  defp restore_evict(st) do
-    Enum.flat_map(Enum.reverse(st.evicted), fn {r, off} ->
-      if off <= 1020 do
-        ["  ldr r#{r}, [sp, ##{off}]"]
-      else
-        addr_r7(off) ++ ["  ldr r#{r}, [r#{@scratch}]"]
-      end
+  defp restore_evict(%{evicted: []} = st, _frame), do: {[], st}
+
+  defp restore_evict(st, frame) do
+    # A reload that is spliced onto two arms starts from an unknown
+    # base. Rematerialize, then keep whatever the last slot left.
+    # An empty evict list must not drop a live r7 window: a later
+    # instruction, including a `{:call, ...}` that preserves r7, should
+    # still see it.
+    Enum.reduce(Enum.reverse(st.evicted), {[], %{st | base: nil}}, fn {r, off}, {ls, st} ->
+      {more, st} = mem_ld(r, off, frame, st)
+      {ls ++ more, st}
     end)
   end
 
@@ -844,7 +932,8 @@ defmodule Muro.Emit.AsmAlloc do
             {:reg, r} when r <= 6 ->
               if MapSet.member?(clobber, r) do
                 {off, st} = take_emerg(st, frame)
-                {ls ++ str_sp(r, off, frame), [{r, off} | sv], st}
+                {more, st} = mem_st(r, off, frame, st)
+                {ls ++ more, [{r, off} | sv], st}
               else
                 {ls, sv, st}
               end
@@ -864,7 +953,12 @@ defmodule Muro.Emit.AsmAlloc do
         st
       )
 
+    # Keep the window when every fixed line leaves r7 alone. A `bl` to
+    # an audited helper does: the helper preserves r7. Any other write,
+    # including a `bl` the audit does not cover, drops the base so the
+    # copies after the sequence rebuild it.
     st = %{st | emerg_used: used0 + length(saves)}
+    st = if lines_keep_base?(lines), do: st, else: %{st | base: nil}
 
     {copy_out, st} =
       pcopy(
@@ -880,7 +974,12 @@ defmodule Muro.Emit.AsmAlloc do
     refuse_emerg_overlap!(copy_in, save_offs)
     refuse_emerg_overlap!(copy_out, save_offs)
 
-    restore = Enum.flat_map(Enum.reverse(saves), fn {r, off} -> ldr_sp(r, off, frame) end)
+    {restore, st} =
+      Enum.reduce(Enum.reverse(saves), {[], st}, fn {r, off}, {ls, st} ->
+        {more, st} = mem_ld(r, off, frame, st)
+        {ls ++ more, st}
+      end)
+
     {save_lines ++ copy_in ++ lines ++ copy_out ++ restore, %{st | emerg_used: used0}}
   end
 
@@ -896,7 +995,9 @@ defmodule Muro.Emit.AsmAlloc do
       end)
 
     {skip, st} = fresh(st)
-    restore = restore_evict(st)
+    # Both arms run this reload. It must not assume the base the
+    # straight path left in r7, and running it twice must agree.
+    {restore, st} = restore_evict(%{st | base: nil}, frame)
     st = clear_evict(st)
 
     lines =
@@ -939,11 +1040,13 @@ defmodule Muro.Emit.AsmAlloc do
 
         case Enum.find(pairs, fn {dst, _} -> not reg_in?(dst, src_regs) end) do
           {dst, src} ->
+            {more, st} = move(dst, src, frame, st)
+
             pcopy_loop(
               List.delete(pairs, {dst, src}),
               frame,
               st,
-              acc ++ move(dst, src, frame),
+              acc ++ more,
               spins
             )
 
@@ -971,6 +1074,7 @@ defmodule Muro.Emit.AsmAlloc do
       {{:reg, _} = dst, {:reg, rs}} = pair ->
         rest = List.delete(pairs, pair)
         lines = [mov_rr(@scratch, rs)]
+        st = %{st | base: nil}
         pcopy_loop([{dst, {:reg, @scratch}} | rest], frame, st, acc ++ lines, spins + 1)
 
       _ ->
@@ -980,47 +1084,247 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp break_slot([{dst, src} | rest], frame, st, acc, spins) do
     {off, st} = take_emerg(st, frame)
-    lines = move({:abs, off}, src, frame)
+    {lines, st} = move({:abs, off}, src, frame, st)
     pcopy_loop([{dst, {:abs, off}} | rest], frame, st, acc ++ lines, spins + 1)
   end
 
   defp reg_in?({:reg, r}, src_regs), do: r in src_regs
   defp reg_in?(_, _), do: false
 
-  defp move(dst, src, _frame) when dst == src, do: []
+  defp move(dst, src, _frame, st) when dst == src, do: {[], st}
 
-  defp move({:reg, rd}, {:reg, rs}, _frame), do: [mov_rr(rd, rs)]
-
-  defp move({:reg, rd}, {:abs, off}, frame) when rd <= 7, do: ldr_sp(rd, off, frame)
-
-  defp move({:reg, rd}, {:abs, off}, frame) do
-    ldr_sp(@scratch, off, frame) ++ [mov_rr(rd, @scratch)]
+  defp move({:reg, rd}, {:reg, rs}, _frame, st) do
+    line = mov_rr(rd, rs)
+    st = if rd == @scratch, do: %{st | base: nil}, else: st
+    {[line], st}
   end
 
-  defp move({:abs, off}, {:reg, rs}, frame) when rs <= 7, do: str_sp(rs, off, frame)
-
-  defp move({:abs, off}, {:reg, rs}, frame) do
-    [mov_rr(@scratch, rs)] ++ str_sp(@scratch, off, frame)
+  defp move({:reg, rd}, {:abs, off}, frame, st) when rd <= 7 do
+    mem_ld(rd, off, frame, st)
   end
 
-  defp move({:abs, dst}, {:abs, src}, frame) do
-    cond do
-      dst <= 1020 and src <= 1020 ->
-        ldr_sp(@scratch, src, frame) ++ str_sp(@scratch, dst, frame)
+  # A high register has no Thumb load. On a far frame r6 is reserved,
+  # so the word moves through r6 and the r7 window stays. A near frame
+  # still stages the word in r7.
+  defp move({:reg, rd}, {:abs, off}, frame, st) do
+    tmp = if frame.scratch, do: @aux, else: @scratch
+    {ls, st} = mem_ld(tmp, off, frame, st)
+    st = if tmp == @scratch, do: %{st | base: nil}, else: st
+    {ls ++ [mov_rr(rd, tmp)], st}
+  end
 
-      frame.scratch ->
-        load_aux(src, frame) ++ addr_r7(dst) ++ ["  str r#{@aux}, [r#{@scratch}]"]
+  defp move({:abs, off}, {:reg, rs}, frame, st) when rs <= 7 do
+    mem_st(rs, off, frame, st)
+  end
 
-      true ->
-        raise "asm alloc far copy without a scratch register"
+  defp move({:abs, off}, {:reg, rs}, frame, st) do
+    tmp = if frame.scratch, do: @aux, else: @scratch
+    line = mov_rr(tmp, rs)
+    st = if tmp == @scratch, do: %{st | base: nil}, else: st
+    {ls, st} = mem_st(tmp, off, frame, st)
+    {[line | ls], st}
+  end
+
+  defp move({:abs, dst}, {:abs, src}, frame, st) do
+    # On a far frame r6 is reserved, so a near copy can use it and
+    # leave the r7 window in place. A near frame still uses r7.
+    tmp = if frame.scratch, do: @aux, else: @scratch
+    {ls, st} = mem_ld(tmp, src, frame, st)
+    {ss, st} = mem_st(tmp, dst, frame, st)
+    {ls ++ ss, st}
+  end
+
+  # A word slot. Offsets past 1020 share an r7 base for one 128-byte
+  # window. `st.base` is that `sp` displacement, or nil.
+  defp mem_ld(r, off, _frame, st) when off <= 1020 and rem(off, 4) == 0 do
+    st = if r == @scratch, do: %{st | base: nil}, else: st
+    {["  ldr r#{r}, [sp, ##{off}]"], st}
+  end
+
+  defp mem_ld(r, off, frame, st) when r == @scratch do
+    if not frame.scratch, do: raise("asm alloc far load of r7 without a scratch register")
+    {ls, st, disp} = ensure_base(off, %{st | base: nil})
+    lines = ls ++ ["  ldr r#{@aux}, [r#{@scratch}, ##{disp}]", mov_rr(@scratch, @aux)]
+    {lines, %{st | base: nil}}
+  end
+
+  defp mem_ld(r, off, _frame, st) do
+    {ls, st, disp} = ensure_base(off, st)
+    {ls ++ ["  ldr r#{r}, [r#{@scratch}, ##{disp}]"], st}
+  end
+
+  defp mem_st(r, off, _frame, st) when off <= 1020 and rem(off, 4) == 0 do
+    st = if r == @scratch, do: %{st | base: nil}, else: st
+    {["  str r#{r}, [sp, ##{off}]"], st}
+  end
+
+  defp mem_st(r, off, frame, st) when r == @scratch do
+    if not frame.scratch, do: raise("asm alloc far store of r7 without a scratch register")
+    {ls, st, disp} = ensure_base(off, %{st | base: nil})
+    lines = [mov_rr(@aux, @scratch)] ++ ls ++ ["  str r#{@aux}, [r#{@scratch}, ##{disp}]"]
+    {lines, st}
+  end
+
+  defp mem_st(r, off, _frame, st) do
+    {ls, st, disp} = ensure_base(off, st)
+    {ls ++ ["  str r#{r}, [r#{@scratch}, ##{disp}]"], st}
+  end
+
+  defp ensure_base(off, _st) when rem(off, 4) != 0 do
+    raise "asm alloc unaligned frame offset #{off}"
+  end
+
+  defp ensure_base(off, st) do
+    {kind, at} = base_of(off)
+    disp = off - at
+
+    if disp < 0 or disp > 124 or rem(disp, 4) != 0 do
+      raise "asm alloc window #{at}+#{disp} for #{off}"
+    end
+
+    if st.base == at do
+      {[], st, disp}
+    else
+      lines =
+        case kind do
+          :add -> ["  add r#{@scratch}, sp, ##{at}"]
+          :mat -> load32(@scratch, at) ++ ["  add r#{@scratch}, sp, r#{@scratch}"]
+        end
+
+      {lines, %{st | base: at}, disp}
     end
   end
 
-  defp load_aux(off, _frame) when off <= 1020, do: ["  ldr r#{@aux}, [sp, ##{off}]"]
+  # 1024..1144 sit on `add r7, sp, #1020`. Farther slots use a
+  # 128-byte aligned window, which is exactly the Thumb immediate.
+  defp base_of(off) when off > 1020 and off <= 1144, do: {:add, 1020}
 
-  defp load_aux(off, _frame) do
-    addr_r7(off) ++ ["  ldr r#{@aux}, [r#{@scratch}]"]
+  defp base_of(off) do
+    at = off - rem(off, 128)
+
+    if off - at <= 124 do
+      {:mat, at}
+    else
+      at = off - 124
+      {:mat, at - rem(at, 4)}
+    end
   end
+
+  defp clobber_base(lines, st) do
+    if Enum.any?(lines, &writes_r7?/1), do: %{st | base: nil}, else: st
+  end
+
+  @doc false
+  def r7_preserving_helpers, do: @r7_preserving
+
+  # A `bl` keeps the window only when its target is an audited helper.
+  # A `blx` always drops it: the target is a register or a name this
+  # list does not cover. Every other line keeps it when it does not
+  # write r7. A label inside the sequence is one of those lines: no
+  # instruction on any path through the sequence writes r7, so the
+  # window is the same afterwards.
+  defp lines_keep_base?(lines) do
+    Enum.all?(lines, fn line ->
+      cond do
+        blx?(line) -> false
+        (name = bl_target(line)) != nil -> MapSet.member?(@r7_preserving, name)
+        true -> not writes_r7?(line)
+      end
+    end)
+  end
+
+  defp blx?(line), do: Regex.match?(~r/^\s+blx(\s|$)/, line)
+
+  defp bl_target(line) do
+    case Regex.run(~r/^\s+bl\s+(\S+)/, line) do
+      [_, name] -> name
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # True when every write of r7 sits inside a push that saved r7 and a
+  # later pop that restores it, and the pushes and pops balance.
+  def preserves_r7?(text) when is_binary(text) do
+    {saved, ok} =
+      text
+      |> String.split("\n")
+      |> Enum.reduce_while({0, true}, fn line, {saved, true} ->
+        cond do
+          list_has_r7?(line, "push") ->
+            {:cont, {saved + 1, true}}
+
+          list_has_r7?(line, "pop") ->
+            if saved == 0, do: {:halt, {0, false}}, else: {:cont, {saved - 1, true}}
+
+          writes_r7?(line) and saved == 0 ->
+            {:halt, {0, false}}
+
+          true ->
+            {:cont, {saved, true}}
+        end
+      end)
+
+    ok and saved == 0
+  end
+
+  defp list_has_r7?(line, op) do
+    case Regex.run(~r/^\s+#{op}\s+\{([^}]*)\}/, line) do
+      [_, regs] ->
+        regs
+        |> String.split(",")
+        |> Enum.any?(&reg_range_has_r7?(String.trim(&1)))
+
+      _ ->
+        false
+    end
+  end
+
+  # Instructions with no destination register. Every other Thumb
+  # instruction writes its first operand, so the check does not depend
+  # on knowing each mnemonic that can write r7.
+  @no_dest ~w(str strb strh push cmp cmn tst b bl bx blx bkpt nop svc dmb dsb isb cpsid cpsie)
+  @branches ~w(beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal)
+
+  @doc false
+  # True when the instruction on `line` can leave a new value in r7:
+  # r7 as the destination, r7 in a `pop`/`ldm` list, or r7 as a
+  # written-back `ldm`/`stm` base. Labels, directives, and comments
+  # write nothing.
+  def writes_r7?(line) do
+    case Regex.run(~r/^\s+([a-z][a-z0-9.]*)(?:\s+(.*))?$/, line) do
+      [_, op | rest] -> op_writes_r7?(op, operands(rest))
+      _ -> false
+    end
+  end
+
+  defp operands([]), do: ""
+  defp operands([text]), do: text |> String.split("@", parts: 2) |> hd() |> String.trim()
+
+  defp op_writes_r7?(op, text) when op in ["pop", "ldm", "ldmia", "ldmfd"] do
+    in_list?(text) or writeback_r7?(text)
+  end
+
+  defp op_writes_r7?(op, text) when op in ["stm", "stmia", "stmea"], do: writeback_r7?(text)
+  defp op_writes_r7?(op, _text) when op in @no_dest or op in @branches, do: false
+  defp op_writes_r7?(_op, text), do: Regex.match?(~r/^r7\b/, text)
+
+  defp in_list?(text) do
+    case Regex.run(~r/\{([^}]*)\}/, text) do
+      [_, regs] -> regs |> String.split(",") |> Enum.any?(&reg_range_has_r7?(String.trim(&1)))
+      _ -> false
+    end
+  end
+
+  defp reg_range_has_r7?(item) do
+    case Regex.run(~r/^r(\d+)(?:\s*-\s*r(\d+))?$/, item) do
+      [_, a] -> a == "7"
+      [_, a, b] -> String.to_integer(a) <= 7 and 7 <= String.to_integer(b)
+      _ -> false
+    end
+  end
+
+  defp writeback_r7?(text), do: Regex.match?(~r/^r7\s*!/, text)
 
   # `r7` is a low register. The clause that builds an address in a
   # high register calls this with `r7`, so `r7` has to be handled here.

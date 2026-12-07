@@ -39,7 +39,9 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
     "https://muro-lang.dev/docs/emit",
+    "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/haskell",
+    "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -63,12 +65,13 @@ defmodule Muro.CliHelpTest do
     assert Enum.all?(rest, &(&1 == first))
     assert first == Muro.CLI.usage_text()
     assert first =~ "muro #{version}, an explicit affine dependent type theory\n"
-    assert first =~ "\u{2014}"
+    refute first =~ "\u{2014}"
+    assert String.replace(first, ~r/\s+/, " ") =~ "There is no verified compilation."
     refute first =~ "\\x{"
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..80
+    assert length(lines) in 50..90
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"
@@ -107,14 +110,30 @@ defmodule Muro.CliHelpTest do
           "--max-mutants-per-def",
           "--max-survivors",
           "--help",
-          "--version"
+          "--version",
+          "--haskell-linear"
         ] do
       assert text =~ flag
     end
 
-    for backend <- ["elixir", "c", "rust", "zig", "asm", "js", "otp", "fsm", "exunit", "mbi"] do
+    # The top-level emit blurb is short; "v" is too short to search.
+    for backend <- [
+          "elixir",
+          "c",
+          "rust",
+          "zig",
+          "asm",
+          "js",
+          "otp",
+          "fsm",
+          "exunit",
+          "mbi",
+          "wgsl"
+        ] do
       assert text =~ backend
     end
+
+    assert text =~ "--haskell-linear emits %1 for a linear binder."
 
     assert text =~ "muro.toml"
     assert text =~ "[package.metadata.muro]"
@@ -164,7 +183,7 @@ defmodule Muro.CliHelpTest do
     end
   end
 
-  test "every help page stays within 80 columns and uses a real em dash only in the overview" do
+  test "every help page stays within 80 columns and has no em dash" do
     for text <- Muro.CLI.help_pages() do
       lines = text |> String.trim_trailing("\n") |> String.split("\n")
 
@@ -172,10 +191,17 @@ defmodule Muro.CliHelpTest do
         assert String.length(line) <= 80, "longer than 80: #{line}"
       end
 
+      refute text =~ "\u{2014}"
       refute text =~ "\\x{"
     end
 
-    assert Muro.CLI.usage_text() =~ "\u{2014}"
+    emit = Muro.CLI.Emit.help()
+    emit_plain = String.replace(emit, ~r/\s+/, " ")
+
+    assert emit_plain =~
+             "which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except."
+
+    refute emit_plain =~ "correct, and a session"
   end
 
   test "every URL in the help is on the known list" do
@@ -214,6 +240,10 @@ defmodule Muro.CliHelpTest do
     emit = Muro.CLI.Emit.help()
     assert emit =~ "Default: elixir."
     assert emit =~ "https://muro-lang.dev/docs/emit"
+    assert emit =~ "--haskell-linear"
+    assert emit =~ "--out DIR"
+    assert emit =~ "phantom channel"
+    assert emit =~ "wgpu"
 
     for backend <- [
           "elixir",
@@ -223,6 +253,8 @@ defmodule Muro.CliHelpTest do
           "asm",
           "js",
           "go",
+          "v",
+          "lean",
           "haskell",
           "otp",
           "fsm",
@@ -232,7 +264,8 @@ defmodule Muro.CliHelpTest do
           "csharp-test",
           "family-json",
           "mermaid",
-          "mbi"
+          "mbi",
+          "wgsl"
         ] do
       assert emit =~ backend
     end
@@ -251,7 +284,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"

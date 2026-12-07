@@ -23,6 +23,7 @@ defmodule Muro.CLI.Emit do
           "go      <stem>.go beside the book",
           "lean    <stem>.lean beside the book, Lean 4 core only",
           "haskell <stem>.hs beside the book, one Safe module",
+          "v       <stem>.v beside the book, one V module",
           "asm     <stem>.s, Thumb for Cortex-M0",
           "otp     <stem>_otp.ex, a GenServer per process",
           "fsm     one state machine per session, plus a family dispatcher",
@@ -32,8 +33,17 @@ defmodule Muro.CLI.Emit do
           "csharp-test one C# xUnit file for the closed equations",
           "family-json the hold graph of each family, as JSON, on standard output",
           "mermaid  one flowchart per keyed family, or one sequence diagram",
-          "mbi       <stem>.mbi beside the book, exactly one graded run"
+          "mbi       <stem>.mbi beside the book, exactly one graded run",
+          "wgsl    U32 and U8 kernels and a wgpu crate in --out DIR"
         ]
+      },
+      %{
+        name: :out,
+        type: :string,
+        value: "DIR",
+        default: "none",
+        doc:
+          "With --backend wgsl, write kernels/<name>.wgsl and a wgpu crate at DIR. Absent, wgsl prints the kernel text and the Rust session image and writes no directory. Other backends refuse the flag."
       },
       %{
         name: :node,
@@ -113,6 +123,14 @@ defmodule Muro.CLI.Emit do
           "With --backend go, the package clause. NAME matches ^[a-z][a-z0-9_]*$ and is not a Go keyword or a predeclared identifier. Other backends refuse the flag. Absent, the package is the book stem: lowercased, with a character outside that set replaced by an underscore."
       },
       %{
+        name: :v_module,
+        type: :string,
+        value: "NAME",
+        default: "the book stem",
+        doc:
+          "With --backend v, the module clause. NAME matches ^[a-z][a-z0-9_]*$ and is neither a V keyword nor a primitive type name. Other backends refuse the flag. Absent, the module is the book stem: lowercased, with a character outside that set replaced by an underscore."
+      },
+      %{
         name: :haskell_linear,
         type: :boolean,
         default: "false",
@@ -126,15 +144,15 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as a theorem proved by rfl, which Lean's kernel checks, and a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. Nothing here is a proof that the host translation is the book. The proof stops at the run image.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. In Zig, a function takes `muro__allocator` first only if it allocates, directly or through a call; a Zig function without it returns a plain type, and a Zig function with it returns an error union. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as rfl, which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. v writes <stem>.v beside the book and prints that path: one module, data as enums and structs, runs as functions, Nat as a checked u64, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. A slice shares its bytes. A run that builds bytes appends to a caller buffer. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32 and U8 compute kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. The WGSL backend is trusted generated code, covered by emit tests. Nothing here is a proof that the host translation is the book. There is no verified compilation. After the proved fragment, tests and trust take over.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
           "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME]",
-          "    [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge]",
-          "    [--haskell-linear]"
+          "    [--v-module NAME] [--fuel N] [--runtime-module PATH]",
+          "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -158,6 +176,7 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
             {"muro emit book.muro --backend lean", "Write book.lean beside the book."},
             {"muro emit book.muro --backend haskell", "Write book.hs beside the book."},
+            {"muro emit book.muro --backend v", "Write book.v beside the book."},
             {"muro emit book.muro --backend haskell --haskell-linear",
              "Write book.hs with a %1 arrow for each linear binder."},
             {"muro emit book.muro --backend c", "Write book.h and book.c. No NIF."},
@@ -169,7 +188,9 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend family-json --no-judge",
              "Print the hold graph as JSON without searching the family graph."},
             {"muro emit book.muro --backend mermaid", "Print the hold graph as Mermaid."},
-            {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."}
+            {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."},
+            {"muro emit book.muro --backend wgsl --out out",
+             "Write kernels and a wgpu crate under out."}
           ],
           "\n\n"
         )
@@ -187,7 +208,9 @@ defmodule Muro.CLI.Emit do
         "LEARN MORE",
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/emit",
-          "https://muro-lang.dev/docs/haskell"
+          "https://muro-lang.dev/docs/gpu",
+          "https://muro-lang.dev/docs/haskell",
+          "https://muro-lang.dev/docs/v"
         ])
       )
     ])
@@ -209,11 +232,13 @@ defmodule Muro.CLI.Emit do
         prefix = Keyword.get(parsed, :prefix)
         impl = Keyword.get(parsed, :impl)
         package = Keyword.get(parsed, :package)
+        v_module = Keyword.get(parsed, :v_module)
         namespace = Keyword.get(parsed, :namespace)
         runtime = Keyword.get(parsed, :runtime_module)
         emit_runtime? = Keyword.get(parsed, :emit_runtime, false)
         fuel = Keyword.get(parsed, :fuel)
         no_judge? = Keyword.get(parsed, :no_judge, false)
+        out = Keyword.get(parsed, :out)
         linear? = Keyword.get(parsed, :haskell_linear, false)
 
         cond do
@@ -239,23 +264,33 @@ defmodule Muro.CLI.Emit do
           namespace not in [nil, ""] and backend != "lean" ->
             {:raise, "", "--namespace is only valid with --backend lean"}
 
+          out not in [nil, ""] and backend != "wgsl" ->
+            {:raise, "", "--out is only valid with --backend wgsl"}
+
+          v_module not in [nil, ""] and backend != "v" ->
+            {:raise, "", "--v-module is only valid with --backend v"}
+
           true ->
             fo =
               if(fuel, do: [fuel: fuel], else: []) ++
                 if(namespace not in [nil, ""], do: [namespace: namespace], else: []) ++
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: []) ++
+                if(v_module not in [nil, ""], do: [module: v_module], else: []) ++
                 if(linear?, do: [linear: true], else: [])
 
             case paths do
-              [path] -> emit(path, backend, node, imports?, nif, prefix, impl, package, fo)
-              _other -> {:raise, "", "expected one path"}
+              [path] ->
+                emit(path, backend, node, imports?, nif, prefix, impl, package, out, fo)
+
+              _other ->
+                {:raise, "", "expected one path"}
             end
         end
     end
   end
 
-  defp emit(path, backend, node, imports?, nif, prefix, impl, package, fo) do
+  defp emit(path, backend, node, imports?, nif, prefix, impl, package, out, fo) do
     cond do
       backend == "beam" ->
         {:raise, "",
@@ -274,6 +309,9 @@ defmodule Muro.CLI.Emit do
 
       package not in [nil, ""] and backend != "go" ->
         {:raise, "", "--package is only valid with --backend go"}
+
+      backend == "v" and is_nil(node) ->
+        files(Muro.emit_v(path, fo))
 
       backend == "exunit" and is_nil(node) ->
         emit_exunit(path, imports?, fo)
@@ -299,8 +337,27 @@ defmodule Muro.CLI.Emit do
       backend == "haskell" and is_nil(node) ->
         files(Muro.emit_haskell(path, fo))
 
+      backend == "wgsl" and is_nil(node) ->
+        emit_wgsl(path, out, fo)
+
       true ->
         dispatch(path, backend, node, nif, fo)
+    end
+  end
+
+  defp emit_wgsl(path, out, fo) do
+    opts = if out in [nil, ""], do: fo, else: Keyword.put(fo, :out, out)
+
+    case Muro.emit_wgsl(path, opts) do
+      {:ok, text} when is_binary(text) ->
+        nl = if String.ends_with?(text, "\n"), do: "", else: "\n"
+        {:ok, text <> nl, ""}
+
+      {:ok, paths} when is_list(paths) ->
+        files({:ok, paths})
+
+      {:error, message} ->
+        {:raise, "", message}
     end
   end
 

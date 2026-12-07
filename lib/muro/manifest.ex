@@ -24,7 +24,7 @@ defmodule Muro.Manifest do
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
       `kind: :csharp_test`, `kind: :fsm`,
       `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-      `kind: :js`, `kind: :go`, `kind: :mbi`, `kind: :family_json`,
+      `kind: :js`, `kind: :go`, `kind: :v`, `kind: :mbi`, `kind: :family_json`,
       or `kind: :mermaid`.
       For `:exunit`, an optional `impl:` alias is the implementation
       the suite tests by default. For `:pytest`, `impl:` is a Python
@@ -61,10 +61,10 @@ defmodule Muro.Manifest do
   `MURO_IMPL_FOO_BAR`.
 
   `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
-  `:c`, `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:go`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
+  `:c`, `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
   `:csharp_test`, `:family_json`, or `:mermaid`
   entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
-  `.s`, `.mjs`, `.go`, `.ex`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
+  `.s`, `.mjs`, `.go`, `.v`, `.ex`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. The kind tells them apart. A `:c` target also reserves the `.h`
   written beside it, and a `:js` target reserves the `.d.ts` and the `.d.mts`.
   Each path is checked as a target before
@@ -736,6 +736,7 @@ defmodule Muro.Manifest do
              :otp,
              :js,
              :go,
+             :v,
              :mbi,
              :fsm,
              :exunit,
@@ -751,7 +752,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, rust-runtime, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, rust-runtime, zig, asm, otp, js, go, v, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -944,6 +945,7 @@ defmodule Muro.Manifest do
              :asm,
              :js,
              :go,
+             :v,
              :mbi,
              :family_json,
              :mermaid
@@ -1176,6 +1178,7 @@ defmodule Muro.Manifest do
               :asm,
               :js,
               :go,
+              :v,
               :otp,
               :mbi,
               :pytest,
@@ -1204,6 +1207,7 @@ defmodule Muro.Manifest do
   defp extension_errors(:asm, rel, index), do: extension_errors(rel, ".s", :asm, index)
   defp extension_errors(:js, rel, index), do: extension_errors(rel, ".mjs", :js, index)
   defp extension_errors(:go, rel, index), do: extension_errors(rel, ".go", :go, index)
+  defp extension_errors(:v, rel, index), do: extension_errors(rel, ".v", :v, index)
   defp extension_errors(:pytest, rel, index), do: extension_errors(rel, ".py", :pytest, index)
 
   defp extension_errors(:rust_test, rel, index),

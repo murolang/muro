@@ -442,7 +442,9 @@ defmodule Muro.EmitAsmTest do
     source = File.read!(emit_asm!(dir, "words"))
     assert_zero_heap(dir, "words", source)
     assert source =~ "muro_umul64"
-    assert source =~ "add r7, sp, r7"
+    # The 64-word struct is read from its incoming slots, so the frame
+    # that crosses 1020 uses the one-instruction window.
+    assert source =~ "add r7, sp, #1020" or source =~ "add r7, sp, r7"
     {funs, reps} = image!(Path.join(dir, "words.muro"))
     u64 = &{:word, :u64, &1}
     u8 = &{:word, :u8, &1}
@@ -504,6 +506,88 @@ defmodule Muro.EmitAsmTest do
         end
 
     assert_cases(dir, "words", funs, reps, cases)
+  end
+
+  # A 260-word unboxed value makes a local frame past 1020. `muli` and
+  # `divi` lower as `{:call, "muro_umul64", ...}` and `{:call,
+  # "muro_udiv64", ...}`. Sixteen live U32s fill r0-r6, r12, and
+  # r8-r11, so a far load of a high register goes through r6.
+  test "a generated far frame keeps the r7 window across a helper call and stages high registers in r6" do
+    dir = tmp_dir()
+    n = 260
+    names = Enum.map_join(0..(n - 1), " ", &"f#{&1}")
+    fields = Enum.map_join(0..(n - 1), " → ", &"Π (+ f#{&1} : U32)")
+    zeros = Enum.map_join(0..(n - 1), " ", fn _ -> "(toU32 0)" end)
+    press_params = Enum.map_join(0..15, " → ", &"Π (+ a#{&1} : U32)")
+    press_binders = Enum.map_join(0..15, " → ", &"λ (+ a#{&1} : U32)")
+
+    press_sum =
+      Enum.reduce(15..0//-1, "f259", fn i, acc ->
+        "addi a#{i} (#{acc})"
+      end)
+
+    File.write!(Path.join(dir, "farcall.muro"), """
+    unboxed data Far : Type where
+      far : #{fields} → Far
+
+    def mkFar : run Far :=
+      far #{zeros}
+
+    def farMul : run Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (+ a : U64) → λ (+ b : U64) →
+        match mkFar motive (λ _ → U64)
+          | far #{names} => addi (muli (addi a (asU64 f258)) b) (asU64 f259)
+
+    def farDiv : run Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (+ a : U64) → λ (+ b : U64) →
+        match mkFar motive (λ _ → U64)
+          | far #{names} =>
+            match (divi (addi a (asU64 f258)) b) motive (λ _ → U64)
+              | wsome q => addi q (asU64 f259)
+              | wnone => asU64 f259
+
+    def farPress : run #{press_params} → U32 :=
+      #{press_binders} →
+        match mkFar motive (λ _ → U32)
+          | far #{names} => #{press_sum}
+    """)
+
+    source = lower!(dir, "farcall", :alloc)
+    mul = function_text(source, "farMul")
+    div = function_text(source, "farDiv")
+    press = function_text(source, "farPress")
+
+    assert mul =~ "bl muro_umul64"
+    assert div =~ "bl muro_udiv64"
+
+    after_mul = mul |> String.split("bl muro_umul64", parts: 2) |> Enum.at(1)
+    assert after_mul, "farMul has no bl muro_umul64"
+    refute after_mul =~ ~r/add r7, sp/
+    assert after_mul =~ ~r/ldr r\d+, \[r7, #/
+
+    # farDiv matches on Opt, so a label after the call rematerializes
+    # the window. The call itself is still a generated `{:call,
+    # "muro_udiv64", ...}` in a far frame; agreement is checked below.
+    assert div =~ ~r/add r7, sp/
+
+    assert press =~ ~r/mov r(8|9|10|11|12), r6/
+    refute press =~ "movs r7, r6"
+
+    {funs, reps} = image!(Path.join(dir, "farcall.muro"))
+    u64 = &{:word, :u64, &1}
+    u32 = &{:word, :u32, &1}
+
+    cases =
+      [
+        {"farMul", [u64.(3), u64.(5)]},
+        {"farMul", [u64.(0x1_0000_0001), u64.(0x1_0000_0002)]},
+        {"farDiv", [u64.(100), u64.(4)]},
+        {"farDiv", [u64.(7), u64.(0)]},
+        {"farDiv", [u64.(0), u64.(1)]},
+        {"farPress", Enum.map(0..15, &u32.(&1 + 1))}
+      ]
+
+    agree_proto!(dir, "farcall", funs, reps, cases)
   end
 
   test "an allocating slice op, a boxed field, and a Nat wrapper stay asm:scope" do
@@ -855,6 +939,50 @@ defmodule Muro.EmitAsmTest do
         ]
 
     assert agree_proto!(dir, "div", funs, reps, cases)
+  end
+
+  test "a byte literal shared by two functions is one COMDAT group" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "lits.muro"), """
+    def isGet : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+
+    def isGetToo : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+    """)
+
+    source = lower!(dir, "lits", :alloc)
+    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower) |> binary_part(0, 16)
+    lab = "muro_b_" <> digest
+
+    assert [_] = Regex.scan(~r/^\.section \.rodata\.muro_b_/m, source)
+    assert source =~ ~s(.section .rodata.#{lab},"aG",%progbits,#{lab},comdat)
+    assert [_] = Regex.scan(~r/^\.weak muro_b_/m, source)
+    assert [_] = Regex.scan(~r/^#{lab}:$/m, source)
+    assert function_text(source, "isGet") =~ lab
+    assert function_text(source, "isGetToo") =~ lab
+    assemble!(dir, "lits.s")
+  end
+
+  test "a folded run internal closed word is an immediate, not a call" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "lim.muro"), """
+    def lim : run internal U64 := toU64 4096
+
+    def withLim : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x lim
+    """)
+
+    source = lower!(dir, "lim", :alloc)
+    refute source =~ ~r/^lim:/m
+    text = function_text(source, "withLim")
+    refute text =~ ~r/\bbl\b/
+    refute text =~ "lim"
+    # 4096 is 16 << 8.
+    assert text =~ ~r/movs (r\d+), #16\n\s+lsls \1, \1, #8\n/
+    assemble!(dir, "lim.s")
   end
 
   test "a fold step named step0 stays distinct from a source run" do

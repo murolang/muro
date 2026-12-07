@@ -165,7 +165,327 @@ defmodule Muro.EmitAsmAllocTest do
       dump = assemble_dump!(header() <> body)
       assert_objdump_copy_encodings(dump)
     end
+
+    test "a frame slot past 1020 reuses one r7 window" do
+      ops = [
+        {:mldr, :v, 0, 300},
+        {:mstr, :v, 0, 301},
+        {:mstr, :v, 0, 302},
+        {:ret, [{:v, 0}]}
+      ]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "far",
+          export: true,
+          prefix: ".Lf",
+          ops: ops,
+          mems: [%{id: 0, words: 400, align: 4}],
+          out_bytes: 0
+        })
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      assert length(Regex.scan(~r/\[r7, #/, body)) >= 2
+    end
+
+    test "the r7 base for 1024..1144 is one add from sp" do
+      body = far_body([{:mldr, :v, 0, 256}, {:mstr, :v, 0, 286}, {:ret, [{:v, 0}]}])
+
+      assert insts(body, "add r7") == ["add r7, sp, #1020"]
+      assert "ldr r0, [r7, #4]" in insts(body)
+      assert "str r0, [r7, #124]" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
+    test "a returning bl keeps the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:call, "g", [], []},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      after_call = insts(body) |> Enum.drop_while(&(&1 != "bl g")) |> tl()
+      first_r7 = Enum.find(after_call, &(&1 =~ "r7"))
+      assert first_r7 =~ ~r/^str r\d+, \[r7, #52\]$/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a label rematerializes the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:label, ".Lf_join"},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      [_, tail] = String.split(body, ".Lf_join:\n", parts: 2)
+      assert tail =~ ~r/add r7, sp, r7\n\s+str r\d+, \[r7, #52\]/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a window change rematerializes the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 286},
+          {:mstr, :v, 0, 288},
+          {:mstr, :v, 0, 286},
+          {:ret, [{:v, 0}]}
+        ])
+
+      # 1144 sits on sp+1020, 1152 on sp+1152, then back to sp+1020.
+      assert insts(body, "add r7") == [
+               "add r7, sp, #1020",
+               "add r7, sp, r7",
+               "add r7, sp, #1020"
+             ]
+
+      assert ["ldr r0, [r7, #124]", "str r0, [r7, #0]", "str r0, [r7, #124]"] ==
+               Enum.filter(insts(body), &(&1 =~ ~r/\[r7, #/))
+
+      assert ["movs r7, #4", "lsls r7, r7, #8", "adds r7, #128", "add r7, sp, r7"] ==
+               insts(body)
+               |> Enum.drop_while(&(&1 != "ldr r0, [r7, #124]"))
+               |> Enum.slice(1, 4)
+
+      assemble_dump!(header() <> body)
+    end
   end
+
+  describe "writes_r7?/1" do
+    test "any instruction with r7 as its destination or in a load list writes it" do
+      for line <- [
+            "  movs r7, #4",
+            "  mov r7, r8",
+            "  mvns r7, r1",
+            "  bics r7, r2",
+            "  rors r7, r1",
+            "  sxth r7, r0",
+            "  add r7, sp, #1020",
+            "  add r7, sp, r7",
+            "  ldr r7, [sp, #4]",
+            "  ldr r7, =muro_b_0",
+            "  pop {r4, r7}",
+            "  pop {r4-r7, pc}",
+            "  ldm r0!, {r6, r7}",
+            "  ldm r7!, {r0, r1}",
+            "  stm r7!, {r0}"
+          ] do
+        assert AsmAlloc.writes_r7?(line), line
+      end
+    end
+
+    test "a fixed sequence that does not write r7 keeps the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [:d], [:v], [0], [0], [0], ["  adds r0, r0, #1"]},
+          {:mstr, :d, 0, 301},
+          {:ret, [{:d, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed call of an audited helper keeps the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  bl muro_umul64"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      tail = insts(body) |> Enum.drop_while(&(&1 != "bl muro_umul64")) |> tl()
+      first_r7 = Enum.find(tail, &(&1 =~ "r7"))
+      assert first_r7 =~ ~r/^str r\d+, \[r7, #\d+\]$/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed line that writes r7 drops the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  movs r7, #0"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed call outside the audited helpers drops the far base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [], ["  bl muro_not_a_helper"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a fixed blx drops the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:fx, [], [], [], [], [0], ["  blx r0"]},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a far load of a high register uses r6 and keeps the r7 window" do
+      ops =
+        Enum.map(0..7, fn i -> {:mldr, :"v#{i}", 0, 256 + i} end) ++
+          Enum.map(0..7, fn i -> {:mstr, :"v#{i}", 0, 264 + i} end) ++
+          [{:ret, []}]
+
+      body = far_body(ops)
+      assert "mov r12, r6" in insts(body)
+      assert "mov r8, r6" in insts(body)
+      refute "movs r7, r6" in insts(body)
+      assert "mov r6, r12" in insts(body)
+      assert "mov r6, r8" in insts(body)
+      assert length(Regex.scan(~r/add r7, sp/, body)) == 1
+      assemble_dump!(header() <> body)
+    end
+
+    test "a near load of a high register still uses r7" do
+      ops =
+        Enum.map(0..7, fn i -> {:mldr, :"v#{i}", 0, i} end) ++
+          Enum.map(0..7, fn i -> {:mstr, :"v#{i}", 0, i} end) ++
+          [{:ret, []}]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "near",
+          export: true,
+          prefix: ".Ln",
+          ops: ops,
+          mems: [%{id: 0, words: 8, align: 4}],
+          out_bytes: 0
+        })
+
+      assert "mov r12, r7" in insts(body)
+      refute "mov r12, r6" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
+    test "a far incoming stack argument reserves r6 when a high register is live" do
+      # Local slots stay near. The incoming word at 1024 is past 1020
+      # once the frame and the push are added. Nine other live values
+      # force a high register, so the load must stage through r6.
+      binds =
+        for(i <- 0..3, do: {:bind, :"r#{i}", {:reg, i}}) ++
+          for(i <- 0..4, do: {:bind, :"s#{i}", {:in, 4 * i}}) ++
+          [{:bind, :far, {:in, 1024}}]
+
+      uses = Enum.map(0..3, &:"r#{&1}") ++ Enum.map(0..4, &:"s#{&1}") ++ [:far]
+
+      # Store each value so they are all live at the binds. A single
+      # generic op would need one low temporary per use and would run
+      # out once r6 is reserved.
+      ops =
+        binds ++
+          Enum.with_index(uses, fn v, i -> {:mstr, v, 0, rem(i, 2)} end) ++
+          [{:ret, [{:far, 0}]}]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "in_far",
+          export: true,
+          prefix: ".Li",
+          ops: ops,
+          mems: [%{id: 0, words: 2, align: 4}],
+          out_bytes: 0
+        })
+
+      assert Enum.any?(insts(body), &(&1 =~ ~r/^push \{.*r6.*\}$/))
+      assert Enum.any?(insts(body), &(&1 =~ ~r/^mov r(8|9|10|11|12), r6$/))
+      refute "movs r7, r6" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
+    test "reads of r7, other destinations, and non-instructions do not" do
+      for line <- [
+            "  str r7, [sp, #4]",
+            "  push {r4, r7, lr}",
+            "  cmp r7, #0",
+            "  tst r7, r1",
+            "  bl g",
+            "  beq .L7",
+            "  bx lr",
+            "  ldr r0, [r7, #4]",
+            "  movs r0, r7",
+            "  mov r8, r7",
+            "  bics r1, r7",
+            "  pop {r4, r5, pc}",
+            "  stm r0!, {r7}",
+            ".L7:",
+            "r7:",
+            "  @ r7 is free",
+            ".word r7"
+          ] do
+        refute AsmAlloc.writes_r7?(line), line
+      end
+    end
+  end
+
+  describe "runtime helpers preserve r7" do
+    test "every emitted helper saves r7 around a write and the allow-list matches" do
+      bodies = Muro.Emit.AsmProto.helper_bodies() ++ Muro.Emit.Asm.runtime_bodies()
+      names = MapSet.new(bodies, &elem(&1, 0))
+      assert names == AsmAlloc.r7_preserving_helpers()
+
+      for {name, text} <- bodies do
+        assert AsmAlloc.preserves_r7?(text), name
+      end
+
+      refute AsmAlloc.preserves_r7?("  movs r7, #1\n")
+
+      assert AsmAlloc.preserves_r7?(
+               "  push {r4, r7, lr}\n  lsrs r7, r0, #16\n  pop {r4, r7, pc}\n"
+             )
+
+      refute AsmAlloc.preserves_r7?("  push {r7}\n  movs r7, #1\n")
+    end
+  end
+
+  defp far_body(ops) do
+    {:ok, body} =
+      AsmAlloc.lower(%{
+        name: "far",
+        export: true,
+        prefix: ".Lf",
+        ops: ops,
+        mems: [%{id: 0, words: 400, align: 4}],
+        out_bytes: 0
+      })
+
+    body
+  end
+
+  defp insts(body) do
+    body
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "  "))
+    |> Enum.map(&String.trim/1)
+  end
+
+  defp insts(body, prefix), do: Enum.filter(insts(body), &String.starts_with?(&1, prefix))
 
   defp spec(ops) do
     %{

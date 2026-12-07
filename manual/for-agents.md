@@ -7,7 +7,7 @@ summary: Two jobs. Do not mix them. Commands and file map.
 
 # For agents
 
-Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. A spec never becomes evidence. Evidence never becomes a run.
+Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must. If [`AGENTS.md`](../AGENTS.md) and this page disagree, this page wins.
 
@@ -87,9 +87,9 @@ lib/muro/parser.ex      .muro → named FOAS
 lib/muro/ast.ex         named FOAS, to_db
 lib/muro/print.ex       surface syntax, locations, hole messages
 lib/muro/subst.ex       de Bruijn subst
-lib/muro/check.ex       Elixir mirror of ⊢
+lib/muro/check.ex       Elixir mirror of Agda Check (unproved; broader than ⊢)
 lib/muro/session.ex     session / conform, mirror of decide and finishes; `rec X. S` unfolds one action and a repeated head conforms
-lib/muro/prefix.ex      a list of directed moves is a legal prefix of a session from a position; the finite forms follow the Agda derivation; recursion, a named continuation, a dependent payload, an evidence bound, an indexed bit, a case, and the numeric position are this checker; on a choreography the moves are `a -> b : label` and `p chooses label` from the start in the written order (`Muro.Choreo.prefix/3`)
+lib/muro/prefix.ex      a list of directed moves is a legal prefix of a session from a position; the finite Prefix fragment follows the Agda derivation; there is no Deriv mirror in Elixir; recursion, a named continuation, a dependent payload, an evidence bound, an indexed bit, a case, and the numeric position are this checker; on a choreography the moves are `a -> b : label` and `p chooses label` from the start in the written order (`Muro.Choreo.prefix/3`)
 lib/muro/fail.ex        a party of a two-party meeting may stop; a receive from that party has a failure arm; OTP and fsm emit it; other backends are `c:mayfail`
 lib/muro/talk.ex        one description of an exchange, mirror of seen
 lib/muro/choreo.ex      a global type projected to each role pair, mirror of project; `prefix/3` is the legal prefix in the written order, mirror of accept; `check_decl/2` also refuses a message between shared roles after a per-key step
@@ -101,7 +101,7 @@ lib/muro/prelude.ex     book behind every checked file
 lib/muro/prelude.muro   pred, plus, inj-suc, plus_suc, sym, cong
 lib/muro/load.ex        import: a relative path, pkg:, and std:
 lib/muro/std.ex         the ordinary library, embedded at compile time
-lib/muro/std/*.muro     bool, classical, le, list, maybe, ord, suc_bin, word
+lib/muro/std/*.muro     bool, classical, le, list, maybe, ord, suc_bin, word, gpu
 lib/muro/axiom.ex       declared axioms; lines for definitions the entry file reaches; a run that reaches one is refused
 lib/muro/emit.ex        run → Elixir source
 lib/muro/repr.ex        a repr: check the host shape and emit decode/1, decode/2, and encode/2. Not a kernel term.
@@ -111,8 +111,11 @@ lib/muro/emit/pytest.ex closed equations → one pytest module (`--backend pytes
 lib/muro/emit/rust_test.ex closed equations → one Rust test file (`--backend rust-test`, `kind: :rust_test`)
 lib/muro/emit/csharp_test.ex closed equations → one C# xUnit file (`--backend csharp-test`, `kind: :csharp_test`)
 lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked peer is monitored and a `:DOWN` that is not a halt takes the failure arm; a book with no mark emits the previous module (`--backend otp`)
-lib/muro/emit/lean.ex   one Lean 4 file for the data types, the run functions, the session machines, the choreography monitors, and the keyed families; each closed evidence equation is a theorem checked by rfl; a stream is refused (`--backend lean`)
+lib/muro/emit/lean.ex   one Lean 4 file for the data types, the run functions, the session machines, the choreography monitors, and the keyed families; each closed evidence equation is a theorem checked by rfl in Lean's kernel, which is not a proof that Muro emit is correct; a stream is refused (`--backend lean`)
 lib/muro/emit/haskell.ex one Safe Haskell module for the data types, the run functions, and a session as a phantom channel; strict fields and strict bindings; `Nat` is `Natural`; a guarded stream is a lazy tail; `--haskell-linear` emits `%1` for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused (`--backend haskell`)
+lib/muro/emit/v.ex       one V module for the data, the runs, and a session step function; `Nat` is a checked `u64`; a slice shares its bytes; a choreography, a keyed family, and a temporal formula are refused (`--backend v`, `kind: :v`)
+lib/muro/emit/wgsl.ex   U32 and U8 combinator kernels as WGSL (`--backend wgsl`); a run outside the fragment is a comment that names the definition
+lib/muro/emit/wgsl_host.ex the wgpu crate for that fragment: typed entries, the device session from the Rust session emitter, buffers, submit, poll, and a mapped read
 lib/muro/emit/go.ex     one Go file for the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, and streams; a jump into another session or a dual, and a case on a run of one argument, are in that file; a book of data alone is the sealed types; the plan is the one `fsm.ex` checks; a refused step is an error (`--backend go`, `kind: :go`)
 lib/muro/emit/go_pure.ex the run functions, streams, and data declarations in that file; a data type is a sealed interface; a stream is `MuroStream`; `Nat` is an arbitrary-precision integer
 lib/muro/emit/go_repr.ex   a `repr` as `Decode<T>` and `Encode<T>` in that file; `go_repr_runtime.go` is the table, error, and wire helpers it embeds
@@ -149,14 +152,17 @@ agda/Muro/SubstLemmas.agda  renaming / substitution algebra
 agda/Muro/Env.agda      Sig, Ctx, uses, mode order (shared by Check and ⊢)
 agda/Muro/Check.agda    the decision procedure: structural on the term, fuel only where it reduces
 agda/Muro/Session.agda  affine session judgment; a payload is a nat, a bit, unit, a pair, a record, a vector whose length is a received nat, a nat at most a bound the sender owes evidence for, or a non-indexed declared data type; a received bit selects one of two arms; a name is a session declared earlier, opened on the declaration prefix with no fuel; a parameter is a nat; %1 must finish; decide searches, skel is the OTP actions
-agda/Muro/Prefix.agda   a legal prefix of end, send, recv, choose, and branch; a derivation is the prefix; the decision procedure accepts a list only when that list has a derivation; completeness is not claimed; recursion, a named continuation, and the numeric position are not this theorem; `--safe`; not a Tm
-agda/Muro/Rec.agda      equi-recursive `rec X. S` unfolded to a guarded coinductive protocol (`--safe --guardedness`); a guarded self-call of a parameterised session is the same coinduction (`stream`); `dual∞`, conformance, and meet are bisimulations; a declared data payload inside `rec` meets when `sent` holds; `Finishes` stays finite, so a jump is not `%1`. `agda/Muro.agda` imports it, so that file carries the same pragma
+agda/Muro/Prefix.agda   a legal prefix of the finite Prefix fragment end, send, recv, choose, and branch; a derivation is the prefix; `accept-sound` says the decision procedure accepts a list only when that list has a derivation; `accept-complete` in Muro.Deriv is completeness; recursion, a named continuation, and the numeric position are not this theorem; Elixir has no Deriv mirror; `--safe`; not a Tm
+agda/Muro/Deriv.agda    Brzozowski derivative of that finite Prefix fragment; Elixir has no Deriv mirror; `legal⇔residual` is `Leg ms S` iff `Is-just (δ* ms S)`; `δ-sound` and `δ-complete` are the two sides of one move; `accept-complete` is completeness of `accept`; `residual-len` bounds the reachable residuals by `size S`; `δ-smaller` stays on this fragment; `--safe`; not a Tm
+agda/Muro/DerivRec.agda Brzozowski derivative of a guarded `rec` on a finite table; a variable is an edge to its binder's node; `legal⇔residual` is `Leg t ms i` iff `Is-just (δ* t ms i)`; `δ*-closed` lands every residual in `closure`, the indices of the finite table; `δ-smaller` does not survive a jump back to `rec`; no Elixir agreement; no derivative for a dependent payload, an evidence bound, an indexed bit, or a case; `--safe --guardedness`; not a Tm
+agda/Muro/DerivAdeq.agda denotation of that table (`denote`); `leg⇔∞` is `Leg` iff `Leg∞` of the denotation when `AllB (length t) t` and the index is in range; `δ*-denote`, under `AllB (length t) t`, is a successful `δ*` as the node `walk∞` reaches; `accept⇔∞` needs `AllB (length t) t` and `i < length t` to transfer `accept`; `prefix⇔∞` is `Muro.Prefix.Leg` iff `Leg∞` of `embed`; `compiled` is every successful closed elaboration of the derivative fragment (end, send, recv, choose, branch, guarded rec) bisimilar to `unfold` of `cont`, because a variable restores its binder's mu-frame (the old jump kept the caller's environment; one `rec` is one frame); `loop-node`, `end-node`, `ch-node`, `flat-node`, `nest-node`, and `shadow-node` are that theorem; `inert-not-unfold` separates an inert slot from dependent, evidence, indexed, and case heads; `--safe --guardedness`; not a Tm
+agda/Muro/Rec.agda      equi-recursive `rec X. S` unfolded to a guarded coinductive protocol (`--safe --guardedness`); a variable restores the mu-frame of its binder and drops frames the path pushed later (the old jump kept the caller's environment); a process variable restores the same frame (`pcont`): one `pc-mu` is one frame, and `shadow-proc` is the put that jumps to `Z` and continues as the outer cover; a guarded self-call of a parameterised session is the same coinduction (`stream`); `dual∞`, conformance, and meet are bisimulations; a declared data payload inside `rec` meets when `sent` holds; `Finishes` stays finite, so a jump is not `%1`. `agda/Muro.agda` imports it, so that file carries the same pragma
 agda/Muro/Dual.agda     the other end of a session; send swaps with recv, a dependent receive swaps with a dependent send, an evidence send swaps with an evidence receive, an indexed bit keeps its index and each arm dualises, and the payload type stays; `session name := dual name` follows it
 agda/Muro/Meet.agda     two processes on one channel; a send meets a receive of the same payload type and the value inhabits it; a received nat instantiates a vector length; an evidence payload meets as a nat; a literal bit meets the arm of that bit; a variable meets a receive at its innermost binding; `meet name : left with right` follows it
 agda/Muro/Talk.agda     one description of an exchange; say names one payload and one continuation; `session name := seen party with party in talk` follows it
 agda/Muro/Choreo.agda   a global type; `g ↾ r / s ≡ b` is the binary session of one role with another; `project-sound`, `project-complete`, and `pairwise-dual`; `--safe`; not a Tm
 agda/Muro/ChoreoPrefix.agda a legal prefix of a global type in its written order; `accept` decides `GLeg`, `accept-sound` and `accept-complete`; `--safe`; not a Tm
-agda/Muro/IR/Session.agda  the session machine of one end and of one choreography role; `session-sound` and `session-complete` (its runs are the legal prefixes of its protocol), `restrict-agrees` and `machine-restrict` (restricted to one peer it is `projectBin`), `choreo-run` (every `GLeg` prefix runs on every role); finite fragment; `--safe`; not a Tm
+agda/Muro/IR/Session.agda  the session machine of one end and of one choreography role; `session-sound` and `session-complete` (its runs are the legal prefixes of its protocol), `restrict-agrees` and `machine-restrict` (restricted to one peer it is `projectBin`), `choreo-run` (every `GLeg` prefix runs on every role); finite Prefix fragment; Elixir has no Deriv mirror; `--safe`; not a Tm
 agda/Muro/Seated.agda   a party of a description sits at a place; `seat name : party at place in talk` follows it; the same place stays; two places cross once
 agda/Muro/Held.agda     a meeting at the parties' places; the same place stays; two places cross once; a `.muro` file does not write it
 agda/Muro/Arrow.agda    %1 on a Π binder must be used; both marks are the affine quantity
@@ -174,9 +180,9 @@ agda/Muro/Convert.agda  whnf strategy ⟶ and conversion ≈ for ⊢
 agda/Muro/Data.agda     IsData, InstParams, BrTy: what the data rules are stated with
 agda/Muro/Judgement.agda  inductive ⊢ with uses (core fragment, with data / match / ν)
 agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
-agda/Muro/Wall.agda     mode wall lemmas
-agda/Muro/Consistency.agda  Empty-nf, progress, preservation at Empty; Empty-evid is not proved
-agda/Muro/Soundness.agda  Check says yes → ⊢ derives it, on the fragment
+agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
+agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-⇐, preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
+agda/Muro/Soundness.agda  Agda Check says yes → ⊢ derives it, on the proved fragment, one direction, GoodSig, every fuel; the Elixir checker is an unproved mirror
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
 agda/Muro/Soundness/Views.agda  views, isData-sound, GoodSig, instParams / index clashes on a telescope
 test/muro_check_test.exs
@@ -186,7 +192,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.18`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.1`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -199,7 +205,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.26.18.ez
+mix archive.install muro-0.27.1.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -214,9 +220,9 @@ mix archive.install github murolang/muro
 
 A script run with `mix run --no-start` does not see the archive. Archives are on the code path only for Mix tasks. Use `mix muro.check` and `mix muro.emit`.
 
-`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual, and a `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend lean` writes `<stem>.lean` next to the file: Lean 4 core only, the data types, the run functions as total defs, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a theorem the Lean kernel checks by `rfl`. `--namespace NAME` sets the namespace. A stream is refused. The page is [Lean](lean.md). `mix muro.emit path.muro --backend haskell` writes `<stem>.hs` next to the file: one Safe module, strict data and strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. Erased arguments are omitted. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. The page is [Haskell](haskell.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
+`mix muro.emit path.muro` prints the Elixir module. `mix muro.emit path.muro > path.ex` saves it. `mix muro.emit path.muro --backend exunit` prints one ExUnit module for the book's closed equations, including a library whose `param`s are not supplied. `mix muro.emit path.muro --backend pytest` prints one pytest module for those same equations. `mix muro.emit path.muro --backend rust-test` prints one Rust test file for those same equations. `mix muro.emit path.muro --backend csharp-test` prints one C# xUnit file for those same equations. `--imports` with any of these four also collects the files the book imports directly. `mix muro.emit path.muro --backend go` writes `<stem>.go` next to the file: the session machines, the choreography monitors, the keyed-family dispatchers, the run functions, streams, and data declarations. A jump may enter another session or its dual, and a `case` on a run of one argument calls that run. A book of `data` alone is the sealed types. `--package NAME` sets the package clause. The page is [Go](go.md). `mix muro.emit path.muro --backend lean` writes `<stem>.lean` next to the file: Lean 4 core only, the data types, the run functions as total defs, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a theorem the Lean kernel checks by `rfl`. That check is the host kernel, not a proof that Muro emit is correct. `--namespace NAME` sets the namespace. A stream is refused. The page is [Lean](lean.md). `mix muro.emit path.muro --backend haskell` writes `<stem>.hs` next to the file: one Safe module, strict data and strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. Erased arguments are omitted. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. The page is [Haskell](haskell.md). `mix muro.emit path.muro --backend v` writes `<stem>.v` next to the file: one V module, data, runs, `Nat` as a checked `u64`, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. The page is [V](v.md). `mix muro.emit path.muro --backend family-json` prints the hold graph of each family as JSON. `mix muro.emit path.muro --backend mermaid` prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. The pages are [State machines](fsm.md), [Emit](emit.md), [Closed equations as tests](exunit.md), [Pytest](pytest.md), [Rust tests](rust-test.md), and [C# tests](csharp-test.md).
 
-`--backend zig` writes `<name>.zig` next to the file. `zig` translates it. The proof stops at the run image.
+`--backend zig` writes `<name>.zig` next to the file. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
 `--backend mbi` writes `<stem>.mbi` next to the file only when the book has exactly one exported run and that body erases, and the binder grades stay. Any refusal, including a book with no exported run and a book with more than one, writes nothing and leaves an image already at that path byte for byte. The file is the image muro-beam loads. It is not Erlang BEAM bytecode. A run the entry calls is a closed definition in the image. A name that is not a run, data, a pair, a word, or a stream is refused. Two definitions that call each other are refused. muro-beam checks the image again. Writing the file is not that check. The page is [MBI images](mbi.md).
 
@@ -231,7 +237,7 @@ A project commits the modules `muro gen` writes. The `.muro` file is the source.
 <!-- muro:begin -->
 Muro has two jobs: spec and evidence. `run` is what is emitted.
 
-The wall: a spec never becomes evidence. Evidence never becomes a run.
+The wall: in the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 This project is pinned to Muro {{version}}. Commands for this project:
 
@@ -239,7 +245,7 @@ This project is pinned to Muro {{version}}. Commands for this project:
 
 Every binder is typed and every motive is written. Copy syntax from the bundled examples, not from memory. `out of fuel` is not acceptance; raise `--fuel` and check again. Generated files are not edited by hand.
 
-Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`, `--no-judge`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
+Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`, `--no-judge`, `--out`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
 
 Success from `muro check` is a `Muro v…` line, then `All terms check. Evidence never becomes a run.`
 
@@ -293,7 +299,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.26.18
+Muro v0.27.1
 All terms check. Evidence never becomes a run.
 ```
 
@@ -328,7 +334,7 @@ The first publish through this workflow needs the repository secret `HEX_API_KEY
 <!-- muro-skill:book:begin -->
 # Writing a Muro book
 
-Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. A spec never becomes evidence. Evidence never becomes a run. Only `run` terms are emitted.
+Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
 
 Docs: [For agents](https://muro-lang.dev/docs/for-agents), [Grammar](https://muro-lang.dev/docs/grammar), [The wall](https://muro-lang.dev/docs/wall), [Terms](https://muro-lang.dev/docs/language), [Examples](https://muro-lang.dev/docs/examples).
 
@@ -422,7 +428,7 @@ Read every error. The checker reports each definition that fails, in book order,
 
 Emit only after a successful check. Spec and evidence are omitted. Erased arguments are dropped. Only `run` terms are emitted.
 
-Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Lean](https://muro-lang.dev/docs/lean), [Haskell](https://muro-lang.dev/docs/haskell), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
+Docs: [Emit](https://muro-lang.dev/docs/emit), [GPU](https://muro-lang.dev/docs/gpu), [MBI images](https://muro-lang.dev/docs/mbi), [State machines](https://muro-lang.dev/docs/fsm), [Go](https://muro-lang.dev/docs/go), [Lean](https://muro-lang.dev/docs/lean), [Haskell](https://muro-lang.dev/docs/haskell), [V](https://muro-lang.dev/docs/v), [Closed equations as tests](https://muro-lang.dev/docs/exunit), [Pytest](https://muro-lang.dev/docs/pytest), [Rust tests](https://muro-lang.dev/docs/rust-test), [C# tests](https://muro-lang.dev/docs/csharp-test), [Host representations](https://muro-lang.dev/docs/repr).
 
 ## Backends
 
@@ -431,13 +437,14 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `elixir` — Elixir module; the default. Module name from the file stem, or the name `Muro.emit_file/2` is given.
 - `c` — `<name>.h` and `<name>.c`. A `Nat` run may also be a NIF when the Mix task runs inside the loaded Mix project. `--prefix TEXT` prepends a C identifier (including the separator, as in `admit_`) to every run the host calls and to that book's session entry points. Other backends refuse `--prefix`.
 - `rust` — `<name>.rs`. The same image as C, translated by `rustc`, each session as a typed, consuming step in `pub mod muro__sessions`, and each role of a choreography as a typed machine in `pub mod muro__choreographies`. Refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`. `--runtime-module PATH` writes the book as `use PATH::*;` in place of its own copy of the runtime, so books emitted with the same path share `muro__slice` and the other runtime types. `--emit-runtime` also writes that module beside the book, named after the last segment of PATH. Without `--runtime-module`, the file is self-contained. Other backends refuse both flags.
-- `zig` — `<name>.zig`. The same image. A function that allocates takes `muro__allocator` first and returns an error union.
+- `zig` — `<name>.zig`. The same image. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. A stream step takes the allocator because `uncons` calls it through `muro__Step`.
 - `asm` — `<name>.s`, Cortex-M0, a Nat run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted with a comment.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
 - `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations. An exported run also exports `<name>__js` when its arguments and result are host values. That function takes and returns JavaScript values and calls `<name>`. A `move cross` and a `read cross` export `create(host)`. The host passes an object of those functions. A stay writes no call. A book with no cross is unchanged.
 - `go` — `<stem>.go`, one package for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause and is valid only with this backend. A session, a monitor, or a dispatcher is not safe for concurrent use: callers synchronize, or give each goroutine its own value. A run returns the value and an error.
 - `haskell`: `<stem>.hs`, one Safe module. Strict data and strict runs, `Nat` as `Natural`, a guarded stream as a lazy tail. Erased arguments and type indices are omitted. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits `%1` for a linear binder. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. Not a manifest kind.
 - `mbi` — `<stem>.mbi` for muro-beam, exactly one graded run. A run it calls is a closed definition. Writing the file is not acceptance; muro-beam checks the image again. `--backend beam` is refused; use `mbi`. The file is not Erlang BEAM bytecode.
+- `wgsl`: U32 and U8 compute kernels as WGSL. With `--out DIR` it writes `DIR/kernels` and a wgpu crate. A run outside the fragment is a comment that names the definition. It is not approximated. `--out` is valid only with this backend. The page is [GPU](https://muro-lang.dev/docs/gpu).
 - `fsm` — one state machine per session, one dispatcher per keyed family, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout. The transport stays with the host.
 - `exunit` — one ExUnit module for the book's closed equations, on stdout.
 - `pytest` — one pytest module for those same equations, on stdout.
@@ -446,7 +453,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [MBI images](https://muro-lang.de
 - `family-json` — the hold graph of each family as JSON, on stdout. One object, key `families`. A rule marked `, never reverted` has `"one_way": true`. A rule ends with `"doc"` when the book wrote one. Each formula of a family is judged on that family's one search. `--no-judge` builds no family graph and writes each formula as `"result": "not judged"` with null counts.
 - `mermaid` — that graph as Mermaid, on stdout. One flowchart per keyed family, and one sequence diagram per family of a choreography. A marked constructor is `class <name> oneway`. A doc is `name<br/>doc` on the node.
 
-`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend. `--fuel N` is how far the checker reduces each definition before the book is emitted, as for `muro check --fuel`. Every backend takes it. `--runtime-module PATH` and `--emit-runtime` are valid only with `rust`. `--no-judge` is valid only with `family-json` and `mermaid`: the book is checked without searching any family graph, and no formula over a family is decided.
+`--imports` also collects the closed equations of the files this book imports directly. It is valid only with `exunit`, `pytest`, `rust-test`, or `csharp-test`. `--impl` names the host module those tests call, and is valid only with `pytest`, `rust-test`, or `csharp-test`. `--node NAME` writes one call for each `cross`, registered on that node, and is valid only with the elixir backend. `--fuel N` is how far the checker reduces each definition before the book is emitted, as for `muro check --fuel`. Every backend takes it. `--runtime-module PATH` and `--emit-runtime` are valid only with `rust`. `--out DIR` is valid only with `wgsl`: it writes the kernels and a wgpu crate and prints those paths. `--no-judge` is valid only with `family-json` and `mermaid`: the book is checked without searching any family graph, and no formula over a family is decided.
 
 ```
 muro emit path.muro
@@ -464,7 +471,11 @@ muro emit path.muro --backend lean
 muro emit path.muro --backend lean --namespace NAME
 muro emit path.muro --backend haskell
 muro emit path.muro --backend haskell --haskell-linear
+muro emit path.muro --backend v
+muro emit path.muro --backend v --v-module NAME
 muro emit path.muro --backend mbi
+muro emit path.muro --backend wgsl
+muro emit path.muro --backend wgsl --out DIR
 muro emit path.muro --backend fsm
 muro emit path.muro --backend exunit
 muro emit path.muro --backend exunit --imports
@@ -482,7 +493,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 ## C, Rust, Zig, and assembly refusals
 
-The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. `F32`, `Tensor`, `addt`, and `packI` are refused as `c:machine`. Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data) and refuses the rest (`asm:scope`, `c:string`). It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
+The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. `F32`, `Tensor`, `addt`, and `packI` are refused as `c:machine`. Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data) and refuses the rest (`asm:scope`, `c:string`). It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
 A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). See [Host representations](https://muro-lang.dev/docs/repr).
 

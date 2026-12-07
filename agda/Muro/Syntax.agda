@@ -59,6 +59,7 @@ data WOp : Set where
   wsome : WOp
   wnone : WOp
   wlink : WOp                         -- evidence: unsigned word agrees with Nat
+  wlaw  : WOp                         -- evidence: wrapping word laws
 
 wk≡ᵇ : WKind → WKind → Bool
 wk≡ᵇ ku8  ku8  = true
@@ -98,6 +99,7 @@ wop≡ᵇ (woptk k)   (woptk k′)   = wk≡ᵇ k k′
 wop≡ᵇ wsome       wsome        = true
 wop≡ᵇ wnone       wnone        = true
 wop≡ᵇ wlink       wlink        = true
+wop≡ᵇ wlaw        wlaw         = true
 wop≡ᵇ _           _            = false
 
 showKind : WKind → String
@@ -137,6 +139,7 @@ showWOp (woptk k)  = "Opt " ++ showKind k
 showWOp wsome      = "wsome"
 showWOp wnone      = "wnone"
 showWOp wlink      = "wlink"
+showWOp wlaw       = "wlaw"
 
 ------------------------------------------------------------------------
 -- de Bruijn terms. Index n is the number of free variables.

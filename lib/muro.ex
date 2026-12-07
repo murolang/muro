@@ -1,9 +1,11 @@
 defmodule Muro do
   @moduledoc """
-  Muro — a spec never becomes evidence. Evidence never becomes a run.
-
-  An explicit affine dependent type theory: Elixir checks it, Agda specifies
+  Muro is an explicit affine dependent type theory: Elixir checks it, Agda specifies
   it, only run terms run.
+
+  In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`)
+  forbid a spec becoming evidence and evidence becoming a run. Emit's omission of
+  spec and evidence is by construction and tests, trusted rather than proved.
   """
 
   alias Muro.{Emit, Grade, Load, Prelude}
@@ -215,7 +217,7 @@ defmodule Muro do
   A session in the book is also a typed step, in `pub mod muro__sessions`,
   and each role of a choreography is a typed machine, in
   `pub mod muro__choreographies`.
-  `rustc` translates that file. The proof stops at the image.
+  `rustc` translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `runtime: "crate::muro_rt"` writes a book that is `use crate::muro_rt::*;`
   in place of its own copy of the runtime (`Muro.Emit.Rust.runtime_source/0`).
@@ -263,8 +265,8 @@ defmodule Muro do
   The file is one package: each session, each choreography monitor,
   each keyed family, and each run function. `package:` is the package
   clause. Absent, the name comes from the book stem. The file imports
-  only the standard library. `go test` runs it. The proof stops at the
-  image.
+  only the standard library. `go test` runs it. There is no verified compilation. After the proved
+  fragment, tests and trust take over.
   """
   def emit_go(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -281,11 +283,32 @@ defmodule Muro do
   end
 
   @doc """
+  Emit the U32 and U8 fragment of `path` as WGSL compute kernels.
+
+  Without `out:`, returns `{:ok, text}`: each accepted kernel, a comment
+  for each refused run, and the Rust session image. With `out: dir`,
+  writes `dir/kernels/<name>.wgsl` and a wgpu crate at `dir`
+  (`Cargo.toml` and `src/lib.rs`) and returns `{:ok, paths}`.
+  A run outside the fragment is named in a comment and is not approximated.
+  """
+  def emit_wgsl(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+
+    with {:ok, book} <- checked_book(path, opts) do
+      case Keyword.get(opts, :out) do
+        nil -> Emit.Wgsl.render(book, stem)
+        dir when is_binary(dir) -> Emit.Wgsl.write(book, stem, dir)
+      end
+    end
+  end
+
+  @doc """
   Write `<name>.lean` next to `path`: one Lean 4 file that needs Lean 4
   core only. `data` types are `inductive`s, runs are total `def`s, a
   session or a choreography monitor is a total `step` returning `Except`,
   and a keyed family is a dispatcher. A closed `evidence` equation is a
-  `theorem … := rfl` the Lean kernel checks. `opts` may set `namespace:`;
+  `theorem … := rfl` the Lean kernel checks. That check is the host
+  kernel, not a proof that Muro emit is correct. `opts` may set `namespace:`;
   absent, it is the file stem in UpperCamel. A stream is refused.
   """
   def emit_lean(path, opts \\ []) do
@@ -333,8 +356,30 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.v` next to `path`: one V module. Data, runs, and a
+  session stepper are emitted. `Nat` is a checked `u64`. A slice shares
+  its bytes. A run that builds bytes appends to a caller `mut []u8`.
+  `opts` may set `module:`; absent, it is the file stem. A choreography,
+  a keyed family, or a temporal formula is refused.
+  """
+  def emit_v(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    module = Keyword.get(opts, :module)
+
+    with :ok <- Emit.V.check_module(module),
+         {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.V.render(book, path, module: module) do
+      file = Path.join(dir, stem <> ".v")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.zig` next to `path` for its run definitions.
-  `zig` translates that file. The proof stops at the run image.
+  A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union.
+  `zig` translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_zig(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -358,7 +403,7 @@ defmodule Muro do
   also emits `<name>__js` when its arguments and result are host values.
   That function takes and returns JavaScript values and calls `<name>`.
   `node` runs the module.
-  The proof stops at the run image.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_js(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -379,7 +424,7 @@ defmodule Muro do
 
   @doc """
   Write `<name>.s` next to `path` for a closed Nat run or a zero-heap protocol run.
-  The assembler translates that file. The proof stops at the run image.
+  The assembler translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_asm(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -474,7 +519,7 @@ defmodule Muro do
   Write `<stem>_otp.ex` next to `path`. Each conforming process is a
   GenServer that talks to one peer pid. A `read` is that same
   process. The place stays on the reading. The BEAM runs that
-  server. The proof stops at the conformance derivation.
+  server. The server is trusted generated code, covered by emit tests. There is no verified compilation.
   """
   def emit_otp(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
@@ -495,7 +540,7 @@ defmodule Muro do
   the endpoint names. `name` is that scheme, registered on `node`.
   The monitor of that name is installed first. A `stay` emits no
   call. The payload stays on the session. The BEAM runs the call.
-  The proof stops at the move.
+  The call is trusted generated code, covered by emit tests. There is no verified compilation.
   """
   def emit_node(path, node, opts \\ []) when is_atom(node) do
     stem = Path.basename(path, ".muro")

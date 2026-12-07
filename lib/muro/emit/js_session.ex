@@ -369,7 +369,7 @@ defmodule Muro.Emit.JS.Session do
     pairs =
       map
       |> Enum.sort_by(fn {key, _} ->
-        inspect(key, limit: :infinity, printable_limit: :infinity)
+        Muro.Emit.Order.inspect(key)
       end)
 
     with {:ok, inner} <- enc_pairs(pairs) do

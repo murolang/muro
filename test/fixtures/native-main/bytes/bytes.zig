@@ -108,209 +108,180 @@ fn muro__slice_after(s: muro__slice, b: u8) muro__slice {
     return muro__slice_empty();
 }
 
-pub fn hello(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn hello() muro__slice {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn ff(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn ff() muro__slice {
     const muro__lit = struct { const data = [_]u8{255}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn nul(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn nul() muro__slice {
     const muro__lit = struct { const data = [_]u8{0}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn nl(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn nl() muro__slice {
     const muro__lit = struct { const data = [_]u8{10}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn cr(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn cr() muro__slice {
     const muro__lit = struct { const data = [_]u8{13}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn tab(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn tab() muro__slice {
     const muro__lit = struct { const data = [_]u8{9}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn quoted(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn quoted() muro__slice {
     const muro__lit = struct { const data = [_]u8{97, 34, 98}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn slash(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn slash() muro__slice {
     const muro__lit = struct { const data = [_]u8{97, 92, 98}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn accent(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn accent() muro__slice {
     const muro__lit = struct { const data = [_]u8{195, 169}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn empty(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn empty() muro__slice {
     return muro__slice_empty();
 }
 
 pub fn parts(muro__allocator: muro__std.mem.Allocator) !muro__slice {
     const muro__lit = struct { const data = [_]u8{104, 101, 108}; };
     const muro__lit_1 = struct { const data = [_]u8{108, 111}; };
-    return try muro__bytes_cat(muro__allocator, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len });
+    return try muro__bytes_cat(muro__allocator, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }));
 }
 
-pub fn fromzustr(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn fromzustr() muro__slice {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn fromzuparts(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn fromzuparts() muro__slice {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    return @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
 }
 
-pub fn nzuhello(muro__allocator: muro__std.mem.Allocator) !u64 {
-    _ = muro__allocator;
+pub fn nzuhello() u64 {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return @as(u64, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }.n);
+    return @as(u64, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }).n);
 }
 
-pub fn nzuaccent(muro__allocator: muro__std.mem.Allocator) !u64 {
-    _ = muro__allocator;
+pub fn nzuaccent() u64 {
     const muro__lit = struct { const data = [_]u8{195, 169}; };
-    return @as(u64, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }.n);
+    return @as(u64, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }).n);
 }
 
-pub fn nzuff(muro__allocator: muro__std.mem.Allocator) !u64 {
-    _ = muro__allocator;
+pub fn nzuff() u64 {
     const muro__lit = struct { const data = [_]u8{255}; };
-    return @as(u64, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }.n);
+    return @as(u64, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }).n);
 }
 
 pub fn nzucat(muro__allocator: muro__std.mem.Allocator) !u64 {
     const muro__lit = struct { const data = [_]u8{104, 101, 108}; };
     const muro__lit_1 = struct { const data = [_]u8{108, 111}; };
-    return @as(u64, try muro__bytes_cat(muro__allocator, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }).n);
+    return @as(u64, try muro__bytes_cat(muro__allocator, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len })).n);
 }
 
-pub fn nzuslice(muro__allocator: muro__std.mem.Allocator) !u64 {
-    _ = muro__allocator;
+pub fn nzuslice() u64 {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return @as(u64, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }.n);
+    return @as(u64, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }).n);
 }
 
-pub fn yes(muro__allocator: muro__std.mem.Allocator) !u8 {
-    _ = muro__allocator;
+pub fn yes() u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
     const muro__lit_1 = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_eq(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len });
+    return muro__slice_eq(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }));
 }
 
-pub fn no(muro__allocator: muro__std.mem.Allocator) !u8 {
-    _ = muro__allocator;
+pub fn no() u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
     const muro__lit_1 = struct { const data = [_]u8{98, 97}; };
-    return muro__slice_eq(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len });
+    return muro__slice_eq(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }));
 }
 
 pub fn yeszuslice(muro__allocator: muro__std.mem.Allocator) !u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
     const muro__lit_1 = struct { const data = [_]u8{97}; };
     const muro__lit_2 = struct { const data = [_]u8{98}; };
-    return muro__slice_eq(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, try muro__bytes_cat(muro__allocator, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_2.data)), .n = muro__lit_2.data.len }));
+    return muro__slice_eq(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), try muro__bytes_cat(muro__allocator, @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_1.data)), .n = muro__lit_1.data.len }), @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit_2.data)), .n = muro__lit_2.data.len })));
 }
 
-pub fn mid(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn mid() muro__slice {
     const muro__lit = struct { const data = [_]u8{104, 101, 108, 108, 111}; };
-    return muro__slice_sub(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 1), @as(u64, 3));
+    return muro__slice_sub(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 1), @as(u64, 3));
 }
 
-pub fn past(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn past() muro__slice {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_sub(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 5), @as(u64, 1));
+    return muro__slice_sub(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 5), @as(u64, 1));
 }
 
-pub fn over(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn over() muro__slice {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_sub(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 1), @as(u64, 9));
+    return muro__slice_sub(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 1), @as(u64, 9));
 }
 
-pub fn at0(muro__allocator: muro__std.mem.Allocator) !?u8 {
-    _ = muro__allocator;
+pub fn at0() ?u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_get(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 0));
+    return muro__slice_get(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 0));
 }
 
-pub fn at1(muro__allocator: muro__std.mem.Allocator) !?u8 {
-    _ = muro__allocator;
+pub fn at1() ?u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_get(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 1));
+    return muro__slice_get(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 1));
 }
 
-pub fn miss(muro__allocator: muro__std.mem.Allocator) !?u8 {
-    _ = muro__allocator;
+pub fn miss() ?u8 {
     const muro__lit = struct { const data = [_]u8{97, 98}; };
-    return muro__slice_get(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u64, 2));
+    return muro__slice_get(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u64, 2));
 }
 
-pub fn method(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn method() muro__slice {
     const muro__lit = struct { const data = [_]u8{71, 69, 84, 32, 47, 120}; };
-    return muro__slice_until(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u8, 32));
+    return muro__slice_until(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u8, 32));
 }
 
-pub fn whole(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn whole() muro__slice {
     const muro__lit = struct { const data = [_]u8{71, 69, 84}; };
-    return muro__slice_until(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u8, 32));
+    return muro__slice_until(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u8, 32));
 }
 
-pub fn path(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn path() muro__slice {
     const muro__lit = struct { const data = [_]u8{71, 69, 84, 32, 47, 120}; };
-    return muro__slice_after(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u8, 32));
+    return muro__slice_after(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u8, 32));
 }
 
-pub fn nozupath(muro__allocator: muro__std.mem.Allocator) !muro__slice {
-    _ = muro__allocator;
+pub fn nozupath() muro__slice {
     const muro__lit = struct { const data = [_]u8{71, 69, 84}; };
-    return muro__slice_after(.{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }, @as(u8, 32));
+    return muro__slice_after(@as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len }), @as(u8, 32));
 }
 
-pub fn sum2(muro__allocator: muro__std.mem.Allocator) !u64 {
+pub fn sum2() u64 {
     const muro__lit = struct { const data = [_]u8{1, 2}; };
     var muro__s: u64 = @as(u64, 0);
-    var muro__s_2: muro__slice = .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
+    var muro__s_2: muro__slice = @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
     while (muro__s_2.n > 0) {
         const muro__s_3: u8 = muro__s_2.p[0];
         const muro__s_4: muro__slice = .{ .p = muro__s_2.p + 1, .n = muro__s_2.n - 1 };
-        muro__s = try muro__step_0(muro__allocator, muro__s_3, muro__s_4, muro__s);
+        muro__s = muro__step_0(muro__s_3, muro__s_4, muro__s);
         muro__s_2 = muro__s_4;
     }
     return muro__s;
 }
 
-fn muro__step_0(muro__allocator: muro__std.mem.Allocator, b: u8, rest: muro__slice, n: u64) !u64 {
-    _ = muro__allocator;
+fn muro__step_0(b: u8, rest: muro__slice, n: u64) u64 {
     _ = rest;
     return (n) +% ((@as(u64, b)));
 }

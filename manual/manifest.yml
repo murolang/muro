@@ -49,7 +49,7 @@ pages:
   - file: indexed.md
     slug: indexed
     title: Indexed data
-    summary: Fin, Vec, and lookup without a runtime bounds check.
+    summary: Fin, Vec, and motives that compute from the index. A proof argument can be erased in the book. Host emit of Fin and Vec lookup is tested, not proved.
     section: Language
   - file: streams.md
     slug: streams
@@ -75,6 +75,11 @@ pages:
     slug: reals
     title: Reals
     summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
+    section: Language
+  - file: gpu.md
+    slug: gpu
+    title: GPU
+    summary: std:gpu.muro is Fin, Vec, the combinators, U32 monoids, and a device session. --backend wgsl emits that U32 fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
     section: Language
   - file: grammar.md
     slug: grammar
@@ -114,7 +119,7 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. V writes one module: data, runs, a checked Nat, and a session step function. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
     section: Backends
   - file: go.md
     slug: go
@@ -130,6 +135,11 @@ pages:
     slug: haskell
     title: Haskell
     summary: Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. A session is not emitted.
+    section: Backends
+  - file: v.md
+    slug: v
+    title: V
+    summary: Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
     section: Backends
   - file: mbi.md
     slug: mbi
@@ -200,6 +210,11 @@ pages:
     slug: proofs
     title: How we know the checker is right
     summary: How we know the checker is right. Users never install Agda.
+    section: How we know
+  - file: ownership.md
+    slug: ownership
+    title: Ownership
+    summary: A fractional buffer permission algebra beside the closed-run image. Many readers, or one writer. Not a theorem about emitted code.
     section: How we know
   - file: limits.md
     slug: limits

@@ -3,25 +3,49 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch
 
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
-# soundness proof Soundness (with Soundness.Conv, Soundness.Views), the
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# soundness proof Soundness (with Soundness.Conv, Soundness.Views),
+# Descent, DescentAccept (non-mutual descent of one accepted definition),
+# Pos (the positivity reflection), WfData (GoodSig and WfData from
+# checkDatas), SigWf (WfSig when every body is chk), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncSync, AsyncRec, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe: no postulates,
-# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.Linear`,
+# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
 # A repeating protocol, and an infinite run of a buffered meeting, are
 # guarded coinductive definitions. The option is infective, so a module
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
+# `Muro.DerivRec` imports `Muro.Rec`: the derivative of a guarded
+# recursive protocol, whose residuals lie in the finite node table.
+# `Muro.DerivAdeq` imports that table: a node denotes an infinite
+# protocol, and legality on the table is legality on that denotation
+# when every edge stays inside the table. A variable restores the
+# mu-frame of its binder and drops frames the path pushed later.
+# The old jump kept the caller's environment. A process variable
+# restores the same frame. `compiled` is that bisimulation for every
+# successful closed elaboration of the derivative fragment. An inert
+# slot is not that unfolding.
 # Check is structurally recursive on the term, with fuel only where it reduces.
 # Productive is the observation theorem for an accepted unfold. It is --safe
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
 # real and the absolute projection onto a finite binary32 value. It is
 # --safe and is not imported by Check or Soundness. ExampleReals is the checker
 # mirror of examples/real_proj.muro. It imports Check. Family is the keyed-family
-# hold rule. It is --safe and is not imported by Muro.agda.
+# hold rule. It is --safe and is not imported by Muro.agda. Own is a fractional
+# buffer permission algebra on a sidecar heap beside the closed-run image (Share,
+# Perm, Heap, Run, Example, Image). Authorized programs are never refused (safe). A write or a
+# free without the whole local share is refused and leaves that heap
+# unchanged (unauth-write, unauth-exec). The machine checks only the
+# local share. frame is the accepted class under Disj. For an
+# Auth derivation, exec and the erased machine exec0 agree on the heap and the
+# outcome (erase-agrees). erase-changes-heap is an unauthorized program: deleting
+# a split turns a refusal into a write. Image imports Muro.IR.Soundness and proves
+# the sidecar agrees with ev. The other five do not import the IR. None of them
+# import Check, Judgement, or Muro.Soundness. The IR has no store. This is not a
+# theorem about an emitter.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
 agda: agda-safe agda-all
@@ -29,6 +53,12 @@ agda: agda-safe agda-all
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Share.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Perm.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Heap.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Run.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Example.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Image.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Run.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Match.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness/Preserve.agda
@@ -39,6 +69,9 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Prefix.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Rec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Dual.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Deriv.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivRec.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivAdeq.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
@@ -88,15 +121,22 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Word.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordLink.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/WordLaw.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/NatPrim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/String.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Bytes.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Gpu.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Pos.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/WfData.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Productive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/SigWf.agda
 
 agda-soundness:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda

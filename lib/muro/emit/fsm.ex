@@ -3622,14 +3622,7 @@ defmodule Muro.Emit.Fsm do
   # Since OTP 26 a small map with atom keys iterates in atom-table order,
   # which depends on what the VM loaded first. Sorting the keys keeps the
   # emitted text the same in every VM.
-  defp lit(term) do
-    inspect(term,
-      limit: :infinity,
-      printable_limit: :infinity,
-      charlists: :as_lists,
-      custom_options: [sort_maps: true]
-    )
-  end
+  defp lit(term), do: Muro.Emit.Order.inspect(term)
 
   defp children(module, st) do
     parent = inspect(module)
@@ -5349,13 +5342,16 @@ defmodule Muro.Emit.Fsm do
                 name in until,
                 do: String.to_atom(Emit.elixir_atom_name(ctor))
 
-          "defp once_waiting_kinds(#{inspect(atom)}), do: #{inspect(kinds)}"
+          "defp once_waiting_kinds(#{inspect(atom)}), do: #{Muro.Emit.Order.inspect(kinds)}"
         end
 
       guard =
         if one_way == [],
           do: [],
-          else: ["      name in #{inspect(one_way)} -> {:error, {:one_way, id}}", ""]
+          else: [
+            "      name in #{Muro.Emit.Order.inspect(one_way)} -> {:error, {:one_way, id}}",
+            ""
+          ]
 
       [
         "defp unheld_id?(st, id), do: match?({_name, nil, _phase}, Map.get(st.once, id))",
@@ -7184,13 +7180,13 @@ defmodule Muro.Emit.Fsm do
 
   defp rule_clause(%{ctor: ctor, hold: hold}) do
     atom = String.to_atom(Emit.elixir_atom_name(ctor))
-    "defp rule(#{inspect(atom)}), do: #{inspect(hold)}"
+    "defp rule(#{inspect(atom)}), do: #{Muro.Emit.Order.inspect(hold)}"
   end
 
   defp emit_atoms(names) do
     names
     |> Enum.map(&String.to_atom(Emit.elixir_atom_name(&1)))
-    |> inspect()
+    |> Muro.Emit.Order.inspect()
   end
 
   defp named_family?(family) do

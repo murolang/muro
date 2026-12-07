@@ -754,6 +754,26 @@ defmodule Muro.SessionTest do
     assert Session.dual(Session.dual(loop.proto)) == loop.proto
   end
 
+  test "a shadowed process jump sees the outer rec" do
+    assert check("""
+           session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+           conform left : shadow := rec Z. rec Y. pick0 (get (b : Bit) Y)
+           conform right : shadow :=
+             rec Z. rec Y. pick1 (rec Y. put 0 (pick0 (get (b : Bit) Z)))
+           session sib := rec Y. choose (rec Y. send Nat Y) (recv Bit Y)
+           conform sib-left : sib := rec Y. pick0 (rec Y. put 1 Y)
+           conform sib-right : sib := rec Y. pick1 (get (b : Bit) Y)
+           """) == :ok
+
+    assert {:error, msg} =
+             check("""
+             session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+             conform bad : shadow := rec Z. rec Y. pick1 (rec Y. put 0 (put 1 Z))
+             """)
+
+    assert msg =~ "does not conform"
+  end
+
   test "a recursion variable guarded by a later action is one loop" do
     assert check("""
            session flat := rec X. rec Y. send Nat X

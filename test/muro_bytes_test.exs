@@ -527,28 +527,25 @@ defmodule Muro.BytesTest do
     const std = @import("std");
     const bytes = @import("bytes.zig");
     test "bytes" {
-      var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-      defer arena.deinit();
-      const ally = arena.allocator();
-      const hello = try bytes.hello(ally);
+      const hello = bytes.hello();
       try std.testing.expectEqual(@as(usize, 5), hello.n);
       try std.testing.expectEqual(@as(u8, 104), hello.p[0]);
-      const n = try bytes.nzuhello(ally);
+      const n = bytes.nzuhello();
       try std.testing.expectEqual(@as(u64, 5), n);
-      const ff = try bytes.ff(ally);
+      const ff = bytes.ff();
       try std.testing.expectEqual(@as(usize, 1), ff.n);
       try std.testing.expectEqual(@as(u8, 255), ff.p[0]);
-      const mid = try bytes.mid(ally);
+      const mid = bytes.mid();
       try std.testing.expectEqual(@as(usize, 3), mid.n);
       try std.testing.expectEqual(@as(u8, 101), mid.p[0]);
-      const past = try bytes.past(ally);
+      const past = bytes.past();
       try std.testing.expectEqual(@as(usize, 0), past.n);
-      const sum = try bytes.sum2(ally);
+      const sum = bytes.sum2();
       try std.testing.expectEqual(@as(u64, 3), sum);
-      const at = try bytes.at0(ally);
+      const at = bytes.at0();
       try std.testing.expect(at != null);
       try std.testing.expectEqual(@as(u8, 97), at.?);
-      const miss = try bytes.miss(ally);
+      const miss = bytes.miss();
       try std.testing.expect(miss == null);
     }
     """

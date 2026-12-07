@@ -108,43 +108,41 @@ fn muro__slice_after(s: muro__slice, b: u8) muro__slice {
     return muro__slice_empty();
 }
 
-pub fn offset(muro__allocator: muro__std.mem.Allocator) !u32 {
-    _ = muro__allocator;
+pub fn offset() u32 {
     return @as(u32, 2166136261);
 }
 
-pub fn prime(muro__allocator: muro__std.mem.Allocator) !u32 {
-    _ = muro__allocator;
+pub fn prime() u32 {
     return @as(u32, 16777619);
 }
 
-pub fn mix(muro__allocator: muro__std.mem.Allocator, h: u32, b: u8) !u32 {
-    return ((h) ^ (@as(u32, @truncate(@as(u64, b))))) *% (try prime(muro__allocator));
+pub fn mix(h: u32, b: u8) u32 {
+    return ((h) ^ (@as(u32, @truncate(@as(u64, b))))) *% (prime());
 }
 
-pub fn hash(muro__allocator: muro__std.mem.Allocator, s: muro__slice) !u32 {
-    var muro__s: u32 = try offset(muro__allocator);
+pub fn hash(s: muro__slice) u32 {
+    var muro__s: u32 = offset();
     var muro__s_1: muro__slice = s;
     while (muro__s_1.n > 0) {
         const muro__s_2: u8 = muro__s_1.p[0];
         const muro__s_3: muro__slice = .{ .p = muro__s_1.p + 1, .n = muro__s_1.n - 1 };
-        muro__s = try muro__step_0(muro__allocator, muro__s_2, muro__s_3, muro__s);
+        muro__s = muro__step_0(muro__s_2, muro__s_3, muro__s);
         muro__s_1 = muro__s_3;
     }
     return muro__s;
 }
 
-fn muro__step_0(muro__allocator: muro__std.mem.Allocator, b: u8, rest: muro__slice, h: u32) !u32 {
+fn muro__step_0(b: u8, rest: muro__slice, h: u32) u32 {
     _ = rest;
-    return try mix(muro__allocator, h, b);
+    return mix(h, b);
 }
 
-pub fn hashEmpty(muro__allocator: muro__std.mem.Allocator) !u32 {
-    return try hash(muro__allocator, muro__slice_empty());
+pub fn hashEmpty() u32 {
+    return hash(muro__slice_empty());
 }
 
-pub fn hashA(muro__allocator: muro__std.mem.Allocator) !u32 {
+pub fn hashA() u32 {
     const muro__lit = struct { const data = [_]u8{97}; };
-    const muro__s = .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len };
-    return try hash(muro__allocator, muro__s);
+    const muro__s = @as(muro__slice, .{ .p = @as([*]const u8, @ptrCast(&muro__lit.data)), .n = muro__lit.data.len });
+    return hash(muro__s);
 }

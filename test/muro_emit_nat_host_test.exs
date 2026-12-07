@@ -280,27 +280,24 @@ defmodule Muro.EmitNatHostTest do
     const std = @import("std");
     const m = @import("nat.zig");
 
-    pub fn main() !void {
-        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        defer arena.deinit();
-        const a = arena.allocator();
+    pub fn main() void {
         var args = std.process.args();
         _ = args.next();
         const mode = args.next() orelse "";
         const max = std.math.maxInt(u64);
         const half: u64 = @as(u64, 1) << 63;
         if (std.mem.eql(u8, mode, "bump")) {
-            _ = try m.bump(a, max);
+            _ = m.bump(max);
         } else if (std.mem.eql(u8, mode, "boom")) {
-            _ = try m.boom(a, max);
+            _ = m.boom(max);
         } else if (std.mem.eql(u8, mode, "halves")) {
-            _ = try m.addn(a, half, half);
+            _ = m.addn(half, half);
         } else if (std.mem.eql(u8, mode, "maxes")) {
-            _ = try m.addn(a, max, max);
+            _ = m.addn(max, max);
         } else if (std.mem.eql(u8, mode, "below")) {
-            std.debug.print("{d}\\n", .{try m.addn(a, max - 1, 1)});
+            std.debug.print("{d}\\n", .{m.addn(max - 1, 1)});
         } else if (std.mem.eql(u8, mode, "split")) {
-            std.debug.print("{d}\\n", .{try m.addn(a, half, half - 1)});
+            std.debug.print("{d}\\n", .{m.addn(half, half - 1)});
         }
     }
     """)
@@ -355,9 +352,11 @@ defmodule Muro.EmitNatHostTest do
     checks =
       Enum.map_join(@closed, "\n", fn {name, n} ->
         got =
-          if name in ["sh8", "shr7"],
-            do: "@as(u64, try m.#{name}(a))",
-            else: "try m.#{name}(a)"
+          cond do
+            name in ["sh8", "shr7"] -> "@as(u64, m.#{name}())"
+            name in ["boxed", "pairv"] -> "try m.#{name}(a)"
+            true -> "m.#{name}()"
+          end
 
         ~s|    try check("#{name}", #{got}, #{n});|
       end)
@@ -378,8 +377,8 @@ defmodule Muro.EmitNatHostTest do
         defer arena.deinit();
         const a = arena.allocator();
     #{checks}
-        try check("back", try m.back(a, std.math.maxInt(u64)), std.math.maxInt(u64));
-        try check("back0", try m.back(a, 0), 0);
+        try check("back", m.back(std.math.maxInt(u64)), std.math.maxInt(u64));
+        try check("back0", m.back(0), 0);
     }
     """)
 
