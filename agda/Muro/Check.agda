@@ -1984,24 +1984,26 @@ checkCtorRest k σ i np ni t = skipCtor k σ i np ni np t
 noDescent : String
 noDescent = "recursive call does not descend on a smaller argument"
 
+-- The leaf test, named so a proof can follow it. checkRecGo is this
+-- test on the maximal application spine. The decision is unchanged.
+recPasses : ∀ {n} → RecSt n → ℕ → Tm n → Bool
+recPasses rs i a = isSmallerVar rs a ∨ (isArgVar rs a ∧ earlier (RecSt.self rs) i)
+
+recDescend : ∀ {n} → RecSt n → ℕ → List (Tm n) → Result ⊤
+recDescend rs i args =
+  case posOf (RecSt.block rs) (RecSt.poss rs) i of λ where
+    nothing  → fail noDescent
+    (just p) → case lookupList args p of λ where
+      (ok a)   → if recPasses rs i a then ok tt else fail noDescent
+      (fail _) → fail noDescent
+
+checkRecSpine : ∀ {n} → RecSt n → Tm n × List (Tm n) → Result ⊤
+checkRecSpine rs (def i , args) =
+  if elemℕ i (RecSt.block rs) then recDescend rs i args else ok tt
+checkRecSpine _ _ = ok tt
+
 checkRecGo : ∀ {n} → RecSt n → Tm n → Result ⊤
-checkRecGo rs t = go rs (apps t)
-  where
-    passes : ∀ {n} → RecSt n → ℕ → Tm n → Bool
-    passes rs i a = isSmallerVar rs a ∨ (isArgVar rs a ∧ earlier (RecSt.self rs) i)
-
-    descend : ∀ {n} → RecSt n → ℕ → List (Tm n) → Result ⊤
-    descend rs i args =
-      case posOf (RecSt.block rs) (RecSt.poss rs) i of λ where
-        nothing  → fail noDescent
-        (just p) → case lookupList args p of λ where
-          (ok a)   → if passes rs i a then ok tt else fail noDescent
-          (fail _) → fail noDescent
-
-    go : ∀ {n} → RecSt n → Tm n × List (Tm n) → Result ⊤
-    go rs (def i , args) =
-      if elemℕ i (RecSt.block rs) then descend rs i args else ok tt
-    go _ _ = ok tt
+checkRecGo rs t = checkRecSpine rs (apps t)
 
 -- A maximal application spine headed by a member of the block: the
 -- argument at the callee's position must be a smaller variable, or the

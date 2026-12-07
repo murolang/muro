@@ -5,6 +5,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
 # Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, Meet, Talk, Choreo, ChoreoPrefix, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
+# Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
 # checkDatas), SigWf (WfSig when every body is chk), the
 # session IR model IR.Session (Machine, Choreo, Examples),
@@ -99,6 +100,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Gpu.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Pos.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WfData.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda
