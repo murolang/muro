@@ -44,7 +44,7 @@
 -- The complement must still compose with the framed local map.
 --
 -- `covered-safe` says a pre-existing cell whose slot changes along
--- `exec` was written or freed under the whole local share.
+-- an authorized `exec` was written or freed under the whole local share.
 --
 -- `exec0` is the erased machine. It does not read a share or a map,
 -- and it has no `refused` stop. `step0` performs `readCell`,
@@ -1444,8 +1444,8 @@ held-slot {w = w} {held = held} {p = p} {a = a} auth orw held>0 =
          (trans (sym (⋆-comm w held p)) eq))
 
 ------------------------------------------------------------------------
--- A pre-existing cell that changes was written or freed under the
--- whole local share.
+-- A pre-existing cell that an authorized run changes was written or
+-- freed under the whole local share.
 ------------------------------------------------------------------------
 
 data Cause (w a : ℕ) : Perm → Perm → List Act → Set where
