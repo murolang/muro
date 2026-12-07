@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.26.13
+
+Callers change nothing. This is additive.
+
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+
+### Files
+
+- `agda/Muro/Pos.agda`, `agda/Muro/WfData.agda`, `agda/Muro/SigWf.agda`, `agda/Muro/Consistency.agda`.
+- `agda/Muro/Check.agda`: the data-declaration walk and the constructor parameter skip are top-level functions (`checkDatasGo`, `skipCtor`) so a proof can follow them. The checker decides the same things.
+- [How we know the checker is right](manual/proofs.md), [Limits](manual/limits.md), [Extending the kernel](manual/extending.md).
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.13"}`.
+- Version 0.26.13.
+
+## 0.26.12
+
+Callers change nothing. This is additive.
+
+The mode wall is one theorem. `Muro.Wall.no-spec-head-⇒` and
+`no-spec-head-⇐` say that no run or evidence derivation, inferred or
+checked, has a subject whose head is a spec-only former: `Type`, Π,
+`Nat`, `Unit`, `Empty`, an identity type, a data type, a product type,
+or ν, applied to arguments or annotated. `specHead` classifies every
+term former by a case with no default, so a new former must be placed
+in or out of the class, and a new typing rule must keep the theorem for
+the module to check. ν (`Stream`, `Always`, `~`, and declared families)
+had no lemma before; `no-run-nu` and `no-evid-nu` are new. The existing
+per-former lemmas are now instances of the class theorem.
+
+The README headline no longer says "Formally verified code". It says
+the code is proof-checked, and the README states what is proved: the
+checker and the language in Agda, elaboration into the IR for a closed
+fragment, and no emit backend proved: the IR backends are
+differential-tested, and the source-walking emitters, including the
+default Elixir backend, are trusted and emit-tested.
+
+### Files
+
+- `agda/Muro/Wall.agda`
+- `README.md`
+- `manual/wall.md`
+- `manual/limits.md`
+- `manual/proofs.md`
+- `manual/extending.md`
+- `manual/for-agents.md`
+- `test/fixtures/emit-examples.digest`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.12"}`.
+- Version 0.26.12.
+
+## 0.26.11
+
+Callers change nothing. This is additive.
+
+`agda/Muro/Deriv.agda` is the Brzozowski derivative of a protocol by one
+move, on the finite fragment of `Muro.Prefix` (end, send, recv, choose,
+and branch), under `--safe`. `accept` is the derivative test. `δ-sound`
+and `δ-complete` say a move is legal exactly when its residual exists
+and the rest of the word is legal there. `legal⇔residual` says a list
+is a legal prefix if and only if `Is-just (δ* ms S)`, so `accept` is
+complete as well as sound. The derivative of the other end is the other
+end of the derivative. Each residual is a strictly smaller protocol.
+`residual-len` and `δ*-closed` say the reachable residuals of `S` are
+the list `residuals S`, of length at most `size S`. Recursion, a named
+continuation, a dependent payload, an evidence bound, an indexed bit,
+and a case have no derivative in this module.
+
+The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.26.11.
+- Version 0.26.11.
+
 ## 0.26.10
 
 `--backend v` writes one V module beside the book. Callers of the other
@@ -23,6 +102,7 @@ moves with this version. The other images are unchanged.
 
 - `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
 - Version 0.26.10.
+
 ## 0.26.9
 
 Callers change nothing. This is additive.

@@ -150,7 +150,8 @@ agda/Muro/SubstLemmas.agda  renaming / substitution algebra
 agda/Muro/Env.agda      Sig, Ctx, uses, mode order (shared by Check and ⊢)
 agda/Muro/Check.agda    the decision procedure: structural on the term, fuel only where it reduces
 agda/Muro/Session.agda  affine session judgment; a payload is a nat, a bit, unit, a pair, a record, a vector whose length is a received nat, a nat at most a bound the sender owes evidence for, or a non-indexed declared data type; a received bit selects one of two arms; a name is a session declared earlier, opened on the declaration prefix with no fuel; a parameter is a nat; %1 must finish; decide searches, skel is the OTP actions
-agda/Muro/Prefix.agda   a legal prefix of end, send, recv, choose, and branch; a derivation is the prefix; the decision procedure accepts a list only when that list has a derivation; completeness is not claimed; recursion, a named continuation, and the numeric position are not this theorem; `--safe`; not a Tm
+agda/Muro/Prefix.agda   a legal prefix of end, send, recv, choose, and branch; a derivation is the prefix; `accept-sound` says the decision procedure accepts a list only when that list has a derivation; `accept-complete` in Muro.Deriv is completeness; recursion, a named continuation, and the numeric position are not this theorem; `--safe`; not a Tm
+agda/Muro/Deriv.agda    Brzozowski derivative of that fragment; `legal⇔residual` is `Leg ms S` iff `Is-just (δ* ms S)`; `δ-sound` and `δ-complete` are the two sides of one move; `accept-complete` is completeness of `accept`; `residual-len` bounds the reachable residuals by `size S`; `--safe`; not a Tm
 agda/Muro/Rec.agda      equi-recursive `rec X. S` unfolded to a guarded coinductive protocol (`--safe --guardedness`); a guarded self-call of a parameterised session is the same coinduction (`stream`); `dual∞`, conformance, and meet are bisimulations; a declared data payload inside `rec` meets when `sent` holds; `Finishes` stays finite, so a jump is not `%1`. `agda/Muro.agda` imports it, so that file carries the same pragma
 agda/Muro/Dual.agda     the other end of a session; send swaps with recv, a dependent receive swaps with a dependent send, an evidence send swaps with an evidence receive, an indexed bit keeps its index and each arm dualises, and the payload type stays; `session name := dual name` follows it
 agda/Muro/Meet.agda     two processes on one channel; a send meets a receive of the same payload type and the value inhabits it; a received nat instantiates a vector length; an evidence payload meets as a nat; a literal bit meets the arm of that bit; a variable meets a receive at its innermost binding; `meet name : left with right` follows it
@@ -175,7 +176,7 @@ agda/Muro/Convert.agda  whnf strategy ⟶ and conversion ≈ for ⊢
 agda/Muro/Data.agda     IsData, InstParams, BrTy: what the data rules are stated with
 agda/Muro/Judgement.agda  inductive ⊢ with uses (core fragment, with data / match / ν)
 agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
-agda/Muro/Wall.agda     mode wall lemmas
+agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
 agda/Muro/Consistency.agda  Empty-nf, progress, preservation at Empty; Empty-evid is not proved
 agda/Muro/Soundness.agda  Check says yes → ⊢ derives it, on the fragment
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
@@ -187,7 +188,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.10`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.26.13`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -200,7 +201,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.26.10.ez
+mix archive.install muro-0.26.13.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -294,7 +295,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.26.10
+Muro v0.26.13
 All terms check. Evidence never becomes a run.
 ```
 

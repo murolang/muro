@@ -1959,14 +1959,17 @@ checkTelPos k σ i np ni t =
   guard "constructor target has the wrong number of arguments"
     (length (proj₂ (apps t)) ≡ᵇ (np + ni))
 
--- Skip nparams Π-binders, then check the remaining telescope.
+-- Skip c leading Π-binders, then run checkTelPos at the original
+-- parameter and index counts. Top-level so a proof can follow it.
+-- checkCtorRest is this at c = np.
+skipCtor : ∀ {n} → ℕ → Sig → ℕ → ℕ → ℕ → ℕ → Tm n → Result ⊤
+skipCtor k σ i np ni (suc c) (pi _ _ B) = skipCtor k σ i np ni c B
+skipCtor _ _ _ _ _ (suc _) _ =
+  fail "constructor type has too few parameter binders"
+skipCtor k σ i np ni zero u = checkTelPos k σ i np ni u
+
 checkCtorRest : ∀ {n} → ℕ → Sig → ℕ → ℕ → ℕ → Tm n → Result ⊤
-checkCtorRest k σ i np ni t = skip np t
-  where
-    skip : ∀ {n} → ℕ → Tm n → Result ⊤
-    skip (suc c) (pi _ _ B) = skip c B
-    skip (suc _) _          = fail "constructor type has too few parameter binders"
-    skip zero    u          = checkTelPos k σ i np ni u
+checkCtorRest k σ i np ni t = skipCtor k σ i np ni np t
 
 noDescent : String
 noDescent = "recursive call does not descend on a smaller argument"
@@ -3031,12 +3034,14 @@ checkData k σ di d =
   tag (DataDecl.dname d)
     (checkCtors k σ di (nparams d) (nidxs d) (DataDecl.ctors d))
 
+-- One data declaration, then the rest, at successive indices.
+-- Top-level so a proof can follow it. checkDatas starts at 0.
+checkDatasGo : ℕ → Sig → ℕ → List DataDecl → Result ⊤
+checkDatasGo _ _ _ []       = ok tt
+checkDatasGo k σ i (d ∷ ds) = checkData k σ i d >> checkDatasGo k σ (suc i) ds
+
 checkDatas : ℕ → Sig → Result ⊤
-checkDatas k σ = go 0 (Sig.datas σ)
-  where
-    go : ℕ → List DataDecl → Result ⊤
-    go _ []       = ok tt
-    go i (d ∷ ds) = checkData k σ i d >> go (suc i) ds
+checkDatas k σ = checkDatasGo k σ 0 (Sig.datas σ)
 
 -- Definitions a body names. The call graph is these mentions among
 -- run, evidence, and spec. Data declarations are not edges.

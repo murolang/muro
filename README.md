@@ -2,7 +2,7 @@
   <a href="https://muro-lang.dev"><img src="https://raw.githubusercontent.com/murolang/muro/main/assets/muro-logo.png" alt="Muro" width="180"></a>
 </p>
 
-<h1 align="center">Formally verified code. Zero runtime overhead.</h1>
+<h1 align="center">Proof-checked code. Zero runtime overhead.</h1>
 
 <p align="center">
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.10. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.26.13. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.26.10
+mise use -g github:murolang/muro@0.26.13
 ```
 
 The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
@@ -161,7 +161,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.26.10
+mise use -g github:murolang/muro@0.26.13
 muro check path.muro
 ```
 
@@ -171,14 +171,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.26.10`. From a checkout: `mix archive.build && mix archive.install muro-0.26.10.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.26.13`. From a checkout: `mix archive.build && mix archive.install muro-0.26.13.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.26.10"}
+    {:muro, "~> 0.26.13"}
   ]
 end
 ```
@@ -194,7 +194,9 @@ end
 
 The checker is what you trust. Its rules are a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
 
-For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, a spec or proof never becomes running code, and no closed normal evidence term has type Empty. Normalisation of every closed proof is not proved. A non-mutual recursive call that `checkRecGo` accepts passes a smaller variable (`checkRecGo-small`). For one definition whose block is exactly `[self]` and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`). Every maximal call in that walk passes a smaller variable, and the walk is accessible at a height computed from the derivation. That height is not a constructor subterm of the call. `InWalk` is not a `match` on declared data, a ν, or an unfold, and a mutual block is outside the theorem. This is not evaluation and not normalisation. Outside those theorems: the earlier-index case, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, and a spec or proof never becomes running code. No closed normal evidence term has type Empty, and closed evidence makes progress. Those two hold for every signature. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance also gives the constructor telescopes and the strict positivity the data rules use. The checker does not compare names, and it does not type-check a data declaration's index types. Normalisation of closed evidence is not proved. A non-mutual recursive call that `checkRecGo` accepts passes a smaller variable (`checkRecGo-small`). For one definition whose block is exactly `[self]` and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`). Every maximal call in that walk passes a smaller variable, and the walk is accessible at a height computed from the derivation. That height is not a constructor subterm of the call. `InWalk` is not a `match` on declared data, a ν, or an unfold, and a mutual block is outside the theorem. This is not evaluation and not normalisation. Outside those theorems: the earlier-index case, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+
+What is proved is the checker and the language, not the compilers. Elaboration of a run into the shared IR is proved for a closed fragment. No emit backend is proved. The backends that compile the IR (C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
 ## Docs
 
