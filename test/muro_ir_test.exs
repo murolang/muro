@@ -396,6 +396,29 @@ defmodule Muro.IRTest do
     path
   end
 
+  test "a run internal closed word folds into its callers" do
+    dir = Path.join(System.tmp_dir!(), "muro-fold-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "lim.muro")
+
+    File.write!(path, """
+    def lim : run internal U64 := toU64 4096
+    def mid : run internal U64 := lim
+    def pub : run U64 := toU64 7
+    def useLim : run U64 := mid
+    def usePub : run U64 := pub
+    """)
+
+    assert {:ok, book} = Muro.Load.file(path, [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, funs} = Muro.IR.elaborate(book)
+    refute Enum.any?(funs, &(&1.name in ["lim", "mid"]))
+    assert Enum.any?(funs, &(&1.name == "pub"))
+    assert fun_body(funs, "useLim") == {:wrd, :u64, {:lit, :u64, 4096}, []}
+    assert match?({:call, "pub", []}, fun_body(funs, "usePub"))
+    File.rm_rf!(dir)
+  end
+
   defp fun_body(funs, name) do
     Enum.find(funs, &(&1.name == name)).body
   end
