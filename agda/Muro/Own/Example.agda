@@ -137,6 +137,13 @@ runs : exec 2 (spl 0 1 1 ∷ jn 0 1 1 ∷ wr 0 0 7 ∷ []) held0 full buf
      ≡ done held0 full (live (7 ∷ []) ∷ []) (wrote 0 0 7 ∷ [])
 runs = refl
 
+-- The same derivation, on the same heap, agrees with the erased machine.
+erase-agrees-rejoined :
+  Agree0
+    (exec 2 (spl 0 1 1 ∷ jn 0 1 1 ∷ wr 0 0 7 ∷ []) held0 full buf)
+    (exec0 (spl 0 1 1 ∷ jn 0 1 1 ∷ wr 0 0 7 ∷ []) buf)
+erase-agrees-rejoined = erase-agrees rejoined buf
+
 ------------------------------------------------------------------------
 -- Erasing the split leaves a write that still starts from the full
 -- share, so the checked machine performs it. The heaps do not agree.
@@ -202,7 +209,7 @@ suffix-instance =
 ------------------------------------------------------------------------
 
 drop-half : Drop 2 half (0 ∷ [])
-drop-half zero    = lose (s≤s (s≤s z≤n)) z≤n
+drop-half zero    = lose (s≤s (s≤s z≤n)) (s≤s z≤n)
 drop-half (suc _) = keep
 
 drop-half-not-full : ∀ {q} → Drop 2 half q → lookup q 0 ≢ 2

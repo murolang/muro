@@ -14,9 +14,9 @@
 -- Nothing here turns a grade into a share, or a share into a grade.
 --
 -- Drop is the relation `Drop1`, not a consequence of composition.
--- `·-no-discard` says composition never shrinks a share, and
--- `drop-strict-not-comp` says a drop that loses shares is not
--- composition with anything.
+-- `keep` is the only reflexive case. `·-no-discard` says composition
+-- never shrinks a share, and `drop-strict-not-comp` says a drop that
+-- loses shares is not composition with anything.
 --
 -- Lifetimes and borrowing are not in this file. Neither is a heap.
 ------------------------------------------------------------------------
@@ -218,14 +218,15 @@ join-split {w = w} {k = k} {m = m} {r = r} eq r≡w =
   trans (sym (·-exact {w = w} {k = k} {m = m} {r = r} eq)) r≡w
 
 ------------------------------------------------------------------------
--- Drop. `keep` changes nothing. `lose` throws away part of a proper
--- reader share. It does not apply to the whole, and it cannot land
--- on the whole unless it started there (`keep` of the whole).
+-- Drop. `keep` changes nothing and is the only reflexive case.
+-- `lose` throws away a strictly smaller residual of a proper reader
+-- share. It does not apply to the whole, and it cannot land on the
+-- whole unless it started there (`keep` of the whole).
 ------------------------------------------------------------------------
 
 data Drop1 (w : ℕ) : ℕ → ℕ → Set where
   keep : ∀ {k} → Drop1 w k k
-  lose : ∀ {k q} → k < w → q ≤ k → Drop1 w k q
+  lose : ∀ {k q} → k < w → q < k → Drop1 w k q
 
 drop1-keeps-full : ∀ {w k q} → Drop1 w k q → k ≡ w → q ≡ w
 drop1-keeps-full keep               refl = refl
@@ -233,13 +234,13 @@ drop1-keeps-full (lose k<w _)       refl = ⊥-elim (<-irrefl refl k<w)
 
 drop1-no-writer : ∀ {w k q} → Drop1 w k q → q ≡ w → k ≡ w
 drop1-no-writer keep                 q≡w = q≡w
-drop1-no-writer (lose k<w q≤k)       refl =
-  ⊥-elim (<-irrefl refl (≤-<-trans q≤k k<w))
+drop1-no-writer (lose k<w q<k)       refl =
+  ⊥-elim (<-irrefl refl (≤-<-trans (<⇒≤ q<k) k<w))
 
 -- A drop never grows a share. A strict one was already below the whole.
 drop1-≤ : ∀ {w k q} → Drop1 w k q → q ≤ k
 drop1-≤ keep           = ≤-refl
-drop1-≤ (lose _ q≤k)   = q≤k
+drop1-≤ (lose _ q<k)   = <⇒≤ q<k
 
 drop1-strict-< : ∀ {w k q} → Drop1 w k q → k ≢ q → k < w
 drop1-strict-< keep         neq = ⊥-elim (neq refl)

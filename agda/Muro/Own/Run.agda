@@ -84,11 +84,11 @@ open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc; _+_; _≤_; _<_; z≤n; s≤s)
 open import Data.Nat.Properties using
   ( +-comm; +-identityʳ; +-identityˡ
-  ; _≟_; _<?_; _≤?_
-  ; ≤-refl; ≤-trans; <⇒≤; <-≤-trans
+  ; _≟_; _<?_
+  ; ≤-refl; ≤-trans; <⇒≤; <-≤-trans; <-irrefl
   ; n≤1+n; m≤m+n
   ; n≤0⇒n≡0; n>0⇒n≢0; ≮⇒≥
-  ; +-mono-≤
+  ; +-mono-≤; +-mono-<-≤
   )
 open import Data.Product.Base using (_×_; _,_; Σ; proj₁; proj₂)
 open import Relation.Binary.PropositionalEquality.Core
@@ -184,9 +184,9 @@ drop1? w k q with k ≟ q
 ... | yes refl = yes keep
 ... | no ¬eq with k <? w
 ... | no ¬< = no (λ { keep → ¬eq refl ; (lose k<w _) → ¬< k<w })
-... | yes k<w with q ≤? k
-... | yes q≤k = yes (lose k<w q≤k)
-... | no ¬≤ = no (λ { keep → ¬eq refl ; (lose _ q≤k) → ¬≤ q≤k })
+... | yes k<w with q <? k
+... | yes q<k = yes (lose k<w q<k)
+... | no ¬<q = no (λ { keep → ¬eq refl ; (lose _ q<k) → ¬<q q<k })
 
 -- Both lists are finite. Past the end of either, lookup is 0, so the
 -- decision is the pointwise `drop1?` up to the longer list.
@@ -1074,16 +1074,17 @@ share-pos {w} {p} {f} {pf} {a} pos eq =
     (·-no-discard {w = w} {k = lookup p a} {m = lookup f a} {r = lookup pf a}
       (lookup-⋆ {w = w} {p = p} {q = f} {r = pf} a eq))
 
--- A drop of `k` to `q`, beside a frame share `m`. Equal shares stay
--- equal. A strict loss stays strict, which needs `k + m < w`.
+-- A drop of `k` to `q`, beside a frame share `m`. `keep` stays `keep`.
+-- `lose` is a strictly smaller residual, so it stays strict, which
+-- needs `k + m < w`.
 frame-drop1 : ∀ {w k q m} →
   Drop1 w k q →
   (k ≢ q → k + m < w) →
   Drop1 w (k + m) (q + m)
 frame-drop1 keep _ = keep
-frame-drop1 {k = k} {q = q} {m = m} (lose _ q≤k) strict with k ≟ q
-... | yes refl = keep
-... | no ¬eq = lose (strict ¬eq) (+-mono-≤ q≤k ≤-refl)
+frame-drop1 {k = k} {q = q} {m = m} (lose _ q<k) strict =
+  lose (strict (λ eq → <-irrefl (sym eq) q<k))
+       (+-mono-<-≤ q<k ≤-refl)
 
 -- A residual is pointwise at most the map that was dropped, so it
 -- still composes with the frame.

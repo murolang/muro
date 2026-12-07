@@ -307,8 +307,9 @@ defined-perm? w (k ∷ ks) (m ∷ ms) =
   extend {w = w} {p = ks} {q = ms} (k ·[ w ] m) (defined-perm? w ks ms)
 
 ------------------------------------------------------------------------
--- Drop, pointwise. It keeps a live full share and cannot manufacture
--- one. It is not composition: a strict loss fails `drop-strict-not-comp`.
+-- Drop, pointwise. `keep` is the only reflexive case. It keeps a live
+-- full share and cannot manufacture one. It is not composition: a
+-- strict loss fails `drop-strict-not-comp`.
 ------------------------------------------------------------------------
 
 Drop : ℕ → Perm → Perm → Set
