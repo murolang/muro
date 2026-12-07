@@ -329,6 +329,35 @@ defmodule Muro.CheckTest do
     refute out =~ "refl"
   end
 
+  test "an erased constructor field is omitted from the host value" do
+    src = """
+    def pr : evidence {0 ≡ 0 : Nat} := refl
+
+    data Box : Type where
+      mk : Π (a : Nat) → Π (- e : {0 ≡ 0 : Nat}) → Π (b : Nat) → Box
+
+    def made : run Box := mk (suc 0) pr (suc (suc 0))
+
+    def first : run Nat :=
+      match made motive (λ _ → Nat)
+        | mk a _ _ => a
+
+    def second : run Nat :=
+      match made motive (λ _ → Nat)
+        | mk _ _ b => b
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+    out = Emit.emit_module(Muro.ErasedCtorField, book)
+    refute out =~ "pr"
+    refute out =~ "refl"
+    assert out =~ "{:mk, 1, 2}"
+    Code.eval_string(out)
+    assert call("ErasedCtorField", :first, []) == 1
+    assert call("ErasedCtorField", :second, []) == 2
+  end
+
   test "a run definition has a run type, used or not" do
     eq0 = "def Eq0 : spec Type := {0 ≡ 0 : Nat}\n"
 

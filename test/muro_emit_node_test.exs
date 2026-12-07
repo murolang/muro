@@ -31,7 +31,12 @@ defmodule Muro.EmitNodeTest do
     assert String.contains?(src, "dest = {:local, @node}")
     assert String.contains?(src, ":erlang.monitor(:process, dest)")
     assert String.contains?(src, "GenServer.call(dest, {:muro_read, \"local\"}, timeout)")
-    assert String.contains?(src, "The proof stops at the move.")
+
+    assert String.contains?(
+             src,
+             "The call is trusted generated code, covered by emit tests. There is no verified compilation."
+           )
+
     refute String.contains?(src, "def cross_local_at_home")
     refute String.contains?(src, "def cross_poly")
     refute String.contains?(src, "def kept")

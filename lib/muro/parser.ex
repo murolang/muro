@@ -5615,6 +5615,9 @@ defmodule Muro.Parser do
       word_kw?(s, "wlink") ->
         parse_word_unary(s, "wlink", :link)
 
+      word_kw?(s, "wlaw") ->
+        parse_word_leaf(s, "wlaw", :law)
+
       word_kw?(s, "F32") ->
         leaf(s, :f32ty, after_kw(s, "F32"))
 

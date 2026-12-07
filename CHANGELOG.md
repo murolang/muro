@@ -1,5 +1,177 @@
 # Changelog
 
+## 0.26.18
+
+Callers change nothing. This is additive.
+
+`--backend asm` keeps the r7 window across a fixed sequence that does not write r7. A `bl` keeps it when the callee is a helper the image emits. Each of those helpers either never writes r7, or pushes r7 and pops it before returning. Any other write, and any other `bl`, drops the window.
+
+On a far frame a load or store of r8-r12 uses r6, so the window stays. A near frame still stages that word in r7.
+
+A composite parameter stays where it arrived. A register word is saved. A stack word is loaded at the use. A composite result is written through the hidden pointer. A call copies one outgoing stack word at a time. A call whose result is the function result passes that pointer on.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the asm image that reads a composite from its incoming slots and writes a composite result through the hidden pointer, and the Go, Lean, and Haskell image headers carrying 0.26.18.
+- Version 0.26.18.
+
+## 0.26.17
+
+The formal unfolding of a shadowed `rec` is a bug fix. The old jump
+kept the current environment. That is not substitution of a
+mu-binder: under a shadowed name the next step unfolded as the inner
+body. One `rec` is one frame. A jump restores the binder's frame and
+drops frames the path pushed later. A process jump does the same.
+One `pc-mu` is one frame. `pcont` restores the binder's frame, and
+`shadow-proc` says the put that jumps to `Z` continues as the outer
+cover, whose left arm is the get.
+
+`muro check` of a prefix and of session conformance is unchanged.
+Those walks store the original syntax and re-walk the binders on a
+jump, so a sibling `rec` and a jump back to an outer `rec` already
+saw the outer binder. The session IR lander did change. It writes
+each `rec` into one `recs` map, and a choice or a `case` used to
+land the next arm on that same map. A `rec` in one arm of `choose`,
+`branch`, `isend`, `irecv`, or `case` rebound the name for the next
+arm. `rec Y. choose (rec Y. send Nat Y) (recv Bit Y)` sent the
+right-arm receive to the inner send. Each arm now starts from the
+bindings of that node, and the receive returns to the choice. Rust,
+Go, V, assembly, and a choreography role lower through
+`Muro.IR.Session.machine/2` and follow the restored binding. The C
+stepper already kept the outer binder: at that receive, `Y` is the
+choice. Callers of `muro check` are unaffected. A program whose
+emitted session machine took a stale sibling binding now takes the
+outer one.
+
+`lib/muro/prefix.ex` differs by a comment. The checker does not
+compute the Agda derivative.
+
+`agda/Muro/DerivRec.agda` is the Brzozowski derivative of a guarded
+recursive protocol, under `--safe --guardedness`. The finite fragment in
+`Muro.Deriv` is unchanged, including `δ-smaller`. A successful
+elaboration compiles to a finite table of guarded heads. One move
+reads that head and lands on the continuation; a variable is an
+edge to the node of its binder. `δ-sound`, `δ-complete`, and
+`legal⇔residual` say a word is a `Leg` prefix from a node of that
+table exactly when the residual node exists, including a word that
+goes around the loop. That `Leg` is the table relation. `closure` is
+the list of node indices. `δ*-closed` says every residual is a
+member, and `residual-len` says that list has the length of the
+table. A jump back to `rec` is not a strictly smaller protocol. An
+unguarded `rec` has no derivative. A dependent payload, an evidence
+bound, an indexed bit, and a case have no derivative here. The
+Elixir checker does not compute this derivative.
+
+`agda/Muro/DerivAdeq.agda` denotes a node of that table as a
+coinductive protocol (`denote`). The observation is the slot, and
+each continuation is the denotation of the stored index. An index
+the table does not have, and an inert slot, denote `vacant`
+(`s-end`). `inert-not-unfold` says that observation is not the
+unfolding of a dependent send or receive, an evidence bound, an
+indexed bit, or a case. `Leg∞` reads `observe`. When every edge
+stays inside the table (`AllB (length t) t`) and the index is in
+range, `leg⇔∞` says `Leg t ms i` if and only if `Leg∞ ms (denote t i)`.
+`leg→∞` does not need those hypotheses. Out of range, `Leg` rejects
+the empty word and `Leg∞` accepts it. `δ*-denote` and `residual-denote`
+need `AllB (length t) t`. Under that bound, `δ*-denote` says a
+successful `δ*` is the node `walk∞` reaches, and `residual-denote` is
+that node up to `_~_`. `accept-sound∞` says `accept` true is a `Leg∞`
+prefix of the denotation. `accept-complete∞` and `accept⇔∞` need
+the same bound and the in-range index. `embed` sends a finite
+`Proto` to an `∞Proto`. Forms this fragment does not step embed as
+`vacant`, and `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that
+embedding. `Muro.Rec` restores a variable to the mu-frame of its binder.
+One `rec` is one frame. A jump drops frames the path pushed
+later. The old jump kept the current environment. A process
+variable restores the same way (`pcont`, `shadow-proc`).
+`compiled` says every successful closed elaboration of
+the derivative fragment (end, send, recv, choose, branch, and
+guarded rec) is bisimilar to `unfold` of `cont`. `loop-node`,
+`end-node`, `ch-node`, `flat-node`, `nest-node`, and
+`shadow-node` are that theorem: a loop, a straight send and
+receive, a choice, two names on one node, a jump out of a fresh
+inner binding, and the rebinding `shadowS`. An inert slot is
+not that unfolding.
+
+The page is [Sessions](manual/sessions.md#a-legal-prefix).
+
+### Files
+
+- `agda/Muro/DerivAdeq.agda`
+- `agda/Muro/DerivRec.agda`
+- `agda/Muro/Rec.agda`
+- `agda/Muro/Deriv.agda`
+- `agda/Muro/Prefix.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `lib/muro/prefix.ex` (a comment: the checker does not compute the Agda derivative)
+- `lib/muro/ir/session.ex`
+- `test/muro_ir_session_test.exs`
+- `test/muro_prefix_test.exs`
+- `test/muro_session_test.exs`
+- `manual/sessions.md`
+- `manual/proofs.md`
+- `manual/limits.md`
+- `manual/extending.md`
+- `manual/for-agents.md`
+- `README.md`
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.17.
+- `muro_visor` depends on `{:muro, "~> 0.26.17"}`.
+- Version 0.26.17.
+
+## 0.26.16
+
+Callers change nothing. This is additive.
+
+`agda/Muro/Own/` proves a fractional buffer permission algebra on a sidecar heap beside the closed-run image. A share is a natural of a fixed whole. Composition is addition, defined when the sum is at most the whole. The full share is the only one that may write or free. `auth-comp` and `auth-end-comp` say the two maps of an `Auth` derivation compose, at the start and at the end. `reader-excludes-write` says a positive complementary share rules out a writable local share, and `held-blocks-write` says it rules out a write, so a live reader does not coexist with a writer. `overlap-refuted` is the closed program that puts a complementary reader beside a local writer. Split and join move a complementary share between two maps and do not change their sum. Drop is its own relation: `keep` is the only reflexive case, a drop keeps a live full share, and it cannot create a writer. Authorized programs are never refused (`safe`). A write or a free without the whole local share is refused and leaves the heap unchanged (`unauth-write`, `unauth-exec`). `frame` is that accepted class for a disjoint frame map (`Disj`) whose framed local map still composes with the complement (`held ⋆ pf`), including cells outside the footprint and a suffix of slots (`frame-suffix`). `p ⋆ f` alone does not give that composite (`frame-comp-gap`). A join or an allocation needs the frame share there to be empty, and a strict drop needs the framed share to stay below the whole. Those three premises are forced by the algebra. The end of a general suffix frame is the composite with the padded map. On a read/write program it is the append (`frame-suffix-rw`). A pre-existing cell that an authorized run changes was written or freed under the whole local share (`covered-safe`). The heap is a sidecar. `Muro.IR` has no store. `heap-of-run` says the sidecar after a mixed run agrees with `exec` of the footprint projection, and `pure-step-heap` says a pure `ev` step leaves the maps and the heap unchanged, for every closed-run term. For an authorized program, checked `exec` and the erased machine `exec0` agree on the heap and the outcome (`erase-agrees`). `erase-agrees-rejoined` is that agreement on the split-join-write derivation and the live heap. `exec0` performs the footprint steps, treats a ghost step as a heap no-op, does not consult shares, and does not return `refused`. `erase-changes-heap` is an unauthorized program: deleting a split in front of a write, started from the full share, turns a `refused` stop into a write that stores 7. That program has no `Auth` derivation. The worked example refuses a half-share write on the machine, refuses it again after the local half is dropped, and accepts the same write after the shares are joined. Grades, the checker, and the emitters are unchanged. There is no surface syntax. The proof is not a theorem about emitted code.
+
+### Package
+
+- `agda/Muro/Own/Share.agda`, `agda/Muro/Own/Perm.agda`, `agda/Muro/Own/Heap.agda`, `agda/Muro/Own/Run.agda`, `agda/Muro/Own/Example.agda`, `agda/Muro/Own/Image.agda`.
+- `manual/ownership.md`.
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.16.
+- `muro_visor` depends on `{:muro, "~> 0.26.16"}`.
+- Version 0.26.16.
+
+## 0.26.15
+
+Callers change nothing. This is additive.
+
+`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves every accepted statement under `--safe`. The Elixir mirror is `lib/muro/word_law.ex`.
+
+`std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, each built from `wlaw`, and the device session. `gscatter` is not in the book: an injective write does not fill every slot. `examples/gpu_kernels.muro` is a zip, a map, a gather, a reduce, a scan, and a generate, plus capture, `U8`, and shift kernels.
+
+`--backend wgsl` emits a scalar `U32` or `U8` body of those combinators as a WGSL compute kernel. A `U8` combine is masked at every step, including the workgroup tree, the padding lanes, the scan, and the carry across workgroups. Inlining gives each cloned binder a fresh name and keeps a helper's free name on the definition it meant, even when a caller local uses the same spelling. A shift helper is spliced from the expanded body. A run outside the fragment is a comment that names the definition. It is not approximated. `--out DIR` writes `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`. The device protocol is `muro__sessions`, generated through `Muro.IR.Session` and the Rust session emitter, and bound to wgpu. There is no `unsafe`. The pipeline layout lists every declared binding, so an unread input stays in the group. A dispatch wider than 65535 workgroups uses two dimensions and rebuilds the linear group id. `submit`, `poll`, and the map callback return an error to the caller. Shifts at or past the width keep Muro's guarded result. `agda/Muro/Gpu.agda` proves the tree reduction (`reduce-fold`), the scan schedule (`scan-fold`), and the write maps (`identity-exactly-one`, `injective-at-most-one`, `image-exactly-one`). The emitted WGSL is trusted generated code, covered by emit tests. There is no verified compilation. A non-commutative "last nonzero" monoid is not a `wlaw` goal. The generated crate's `last_nonzero_for_test` and `last_nonzero_scan_for_test` are schedule probes for the tests, not language kernels.
+
+`mix test --only gpu` runs the kernels on an adapter. It is excluded by default and skips when no adapter is found. An evaluator disagreement fails. Lengths the structural evaluator cannot finish are compared with the reading only. naga validates every emitted kernel in the default test run. See `manual/gpu.md`.
+
+### Files
+
+- `agda/Muro/WordLaw.agda`
+- `agda/Muro/Gpu.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `lib/muro/word_law.ex`
+- `lib/muro/std/gpu.muro`
+- `lib/muro/emit/wgsl.ex`
+- `lib/muro/emit/wgsl_host.ex`
+- `examples/gpu_kernels.muro`
+- `manual/gpu.md`
+- `manual/limits.md`
+- `manual/grammar.md`
+- `manual/library.md`
+- `manual/emit.md`
+- `manual/for-agents.md`
+- `CHANGELOG.md`
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.15, and the asm images that put each byte literal in its own COMDAT group.
+- `muro_visor` depends on `{:muro, "~> 0.26.15"}`.
+- Version 0.26.15.
 ## 0.26.14
 
 Callers change nothing. This is additive.
@@ -118,6 +290,7 @@ moves with this version. The other images are unchanged.
 
 - `muro_visor` depends on `{:muro, "~> 0.26.10"}`.
 - Version 0.26.10.
+
 
 ## 0.26.9
 

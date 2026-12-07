@@ -35,6 +35,7 @@ open import Muro.Syntax
 open import Muro.Subst
 open import Muro.Word using (wordStep; wordTy; optTy)
 open import Muro.WordLink using (decide; Link)
+import Muro.WordLaw as WordLaw
 open import Muro.Env public
 open import Muro.Tag using (tmTag)
 open import Muro.Spine using (unspine; ctorSpine; dtyArgs; defArgs)
@@ -1024,6 +1025,15 @@ data _,_⊢[_]_⇐_ σ Γ where
     → σ , Γ ⊢[ m ] h ⇒ H
     → σ , Γ ⊢[ m ] word wlink (h ∷ []) ⇐ G
 
+  -- wlaw is evidence. The goal is one of the wrapping laws in
+  -- Muro.WordLaw (associativity, commutativity, and both identities
+  -- of addi, muli, andi, ori, and xori at U8, U32, U64, and I64).
+  -- No hypothesis. Not in run.
+  ⇐-wlaw : ∀ {m G}
+    → eqMode m run ≡ false
+    → WordLaw.decide G ≡ ok tt
+    → σ , Γ ⊢[ m ] word wlaw [] ⇐ G
+
   -- let (a, b) = e in t: the tensor eliminator. Both components are
   -- bound affine (a at var 1, b at var 0); the body is checked against
   -- the expected type weakened past them. fst / snd are surface sugar:
@@ -1974,24 +1984,26 @@ checkCtorRest k σ i np ni t = skipCtor k σ i np ni np t
 noDescent : String
 noDescent = "recursive call does not descend on a smaller argument"
 
+-- The leaf test, named so a proof can follow it. checkRecGo is this
+-- test on the maximal application spine. The decision is unchanged.
+recPasses : ∀ {n} → RecSt n → ℕ → Tm n → Bool
+recPasses rs i a = isSmallerVar rs a ∨ (isArgVar rs a ∧ earlier (RecSt.self rs) i)
+
+recDescend : ∀ {n} → RecSt n → ℕ → List (Tm n) → Result ⊤
+recDescend rs i args =
+  case posOf (RecSt.block rs) (RecSt.poss rs) i of λ where
+    nothing  → fail noDescent
+    (just p) → case lookupList args p of λ where
+      (ok a)   → if recPasses rs i a then ok tt else fail noDescent
+      (fail _) → fail noDescent
+
+checkRecSpine : ∀ {n} → RecSt n → Tm n × List (Tm n) → Result ⊤
+checkRecSpine rs (def i , args) =
+  if elemℕ i (RecSt.block rs) then recDescend rs i args else ok tt
+checkRecSpine _ _ = ok tt
+
 checkRecGo : ∀ {n} → RecSt n → Tm n → Result ⊤
-checkRecGo rs t = go rs (apps t)
-  where
-    passes : ∀ {n} → RecSt n → ℕ → Tm n → Bool
-    passes rs i a = isSmallerVar rs a ∨ (isArgVar rs a ∧ earlier (RecSt.self rs) i)
-
-    descend : ∀ {n} → RecSt n → ℕ → List (Tm n) → Result ⊤
-    descend rs i args =
-      case posOf (RecSt.block rs) (RecSt.poss rs) i of λ where
-        nothing  → fail noDescent
-        (just p) → case lookupList args p of λ where
-          (ok a)   → if passes rs i a then ok tt else fail noDescent
-          (fail _) → fail noDescent
-
-    go : ∀ {n} → RecSt n → Tm n × List (Tm n) → Result ⊤
-    go rs (def i , args) =
-      if elemℕ i (RecSt.block rs) then descend rs i args else ok tt
-    go _ _ = ok tt
+checkRecGo rs t = checkRecSpine rs (apps t)
 
 -- A maximal application spine headed by a member of the block: the
 -- argument at the callee's position must be a smaller variable, or the
@@ -2701,6 +2713,7 @@ mutual
     go wsome _ (t ∷ []) = wsomeGo (una t optTy)
     go wsome _ _ = fail "wsome takes one word"
     go wlink _ _ = fail "wlink requires an expected type"
+    go wlaw _ _ = fail "wlaw requires an expected type"
     go wnone _ _ = fail "wnone requires an expected Opt type"
 
   -- ⇐-lam: against a Π after whnf; otherwise inferred and converted.
@@ -2804,6 +2817,13 @@ mutual
          decide σ H T >>= λ _ → ok u
   check′ k σ rs Γ m (word wlink _) _ =
     fail "wlink takes one proof"
+
+  -- ⇐-wlaw. Checked, not inferred. The goal is the statement.
+  check′ k σ rs Γ m (word wlaw []) T =
+    if eqMode m run then fail "no promotion: wlaw in run mode"
+    else WordLaw.decide T >>= λ _ → ok u0s
+  check′ k σ rs Γ m (word wlaw _) _ =
+    fail "wlaw takes no arguments"
 
   -- ⇐-ctor / ⇐-conv (default)
   check′ k σ rs Γ m e A = checkAgainst k σ rs Γ m e A (viewData k σ A) (ctorSpine e)

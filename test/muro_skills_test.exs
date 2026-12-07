@@ -17,7 +17,10 @@ defmodule Muro.SkillsTest do
     # The index is a short entry point, not a dump of the manual.
     assert byte_size(text) < 8_192
     assert text =~ "Muro has two jobs: spec and evidence. `run` is what is emitted."
-    assert text =~ "The wall: a spec never becomes evidence. Evidence never becomes a run."
+
+    assert text =~
+             "The wall: in the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved."
+
     assert text =~ "muro check\n"
     assert text =~ "muro emit path.muro\n"
     refute text =~ "muro emit path.muro --backend"

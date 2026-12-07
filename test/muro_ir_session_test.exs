@@ -1,7 +1,7 @@
 defmodule Muro.IRSessionTest do
   use ExUnit.Case, async: true
 
-  alias Muro.{Load, Prelude}
+  alias Muro.{Load, Parser, Prelude}
   alias Muro.IR.Session
   alias Muro.IR.Session.{Check, Machine}
 
@@ -33,6 +33,26 @@ defmodule Muro.IRSessionTest do
 
   defp go_opts, do: [prefix: "go", key: :step, jumps: :self, scrut: :raw, propagate: true]
 
+  defp v_opts(ir) do
+    [
+      prefix: "v",
+      jumps: :templates,
+      key: :node,
+      scrut: :named,
+      templates: Session.protocols(ir),
+      duals: ir.duals
+    ]
+  end
+
+  defp asm_opts(ir) do
+    [
+      prefix: "asm",
+      scrut: :run,
+      templates: Session.protocols(ir),
+      duals: ir.duals
+    ]
+  end
+
   defp machine!(src, name) do
     ir = ir!(src)
     sess = Enum.find(ir.sessions, &(&1.name == name))
@@ -44,6 +64,20 @@ defmodule Muro.IRSessionTest do
 
   @rec """
   session echo := rec X. recv (b : Bit) on (recv Nat (send Nat X)) end
+  """
+
+  @sib """
+  session sib := rec Y. choose (rec Y. send Nat Y) (recv Bit Y)
+  """
+
+  @shadow """
+  session shadow := rec Z. rec Y. choose (recv Bit Y) (rec Y. send Nat Z)
+  """
+
+  @arms """
+  session arms := rec Y. recv (b : Bit) (case b
+    | b0 => rec Y. send Nat Y
+    | b1 => recv Nat Y)
   """
 
   @bounded """
@@ -105,6 +139,66 @@ defmodule Muro.IRSessionTest do
       assert m.start == {:at, 0}
       assert {2, 0} in Session.back_edges(m)
       assert Enum.map(m.states, & &1.kind) == [:irecv, :recv, :send]
+    end
+
+    test "a rec in one arm does not rebind the other arm" do
+      # The left arm's `Y` is the inner send. The right arm's `Y` is
+      # the outer choice. Before the lander restored `recs` per arm,
+      # the recv jumped to the send.
+      m = machine!(@sib, "sib")
+      assert [choose, send, recv] = m.states
+      assert choose.kind == :choose
+      assert %{kind: :send, dest: {:at, send_id, []}} = send
+      assert send.id == send_id
+      assert %{kind: :recv, dest: {:at, choose_id, []}} = recv
+      assert choose.id == choose_id
+      assert {recv.id, choose.id} in Session.back_edges(m)
+      refute {recv.id, send.id} in Session.back_edges(m)
+
+      sh = machine!(@shadow, "shadow")
+      assert [ch, recv2, send2] = sh.states
+      assert ch.kind == :choose and recv2.kind == :recv and send2.kind == :send
+      assert recv2.dest == {:at, ch.id, []}
+      assert send2.dest == {:at, ch.id, []}
+
+      ir = ir!(@sib)
+      sess = Enum.find(ir.sessions, &(&1.name == "sib"))
+
+      for opts <- [rust_opts(ir), go_opts(), v_opts(ir), asm_opts(ir)] do
+        assert {:ok, lowered} = Session.machine(sess, opts)
+        recv = Enum.find(lowered.states, &(&1.kind == :recv))
+        choose = Enum.find(lowered.states, &(&1.kind == :choose))
+        assert recv.dest == {:at, choose.id, []}
+      end
+
+      {:ok, book} = Parser.parse(@sib)
+      {:ok, %{nodes: nodes}} = Muro.Emit.C.Session.positions(Prelude.for_emit(book), "t.muro")
+
+      recv_pos =
+        Enum.find(nodes, fn {_id, node} ->
+          node.session == "sib" and String.contains?(node.step, "recv Bit")
+        end)
+
+      assert {_id, %{recs: recs}} = recv_pos
+      assert match?({:choose, _, _, _}, recs[:Y])
+    end
+
+    test "a rec in one case arm does not rebind the next arm" do
+      # `recv (b : Bit)` is a dependent receive. The `b0` arm rebinds
+      # `Y` to the send. The `b1` arm's `Y` is that receive. Before
+      # each arm restored `recs`, the second receive jumped to the send.
+      m = machine!(@arms, "arms")
+      assert [outer, send, inner] = m.states
+      assert outer.kind == :drecv
+      assert %{kind: :send, dest: {:at, send_id, []}} = send
+      assert send.id == send_id
+      assert %{kind: :recv, dest: {:at, outer_id, []}} = inner
+      assert outer.id == outer_id
+
+      assert outer.dest ==
+               {:case, "b", [{"b0", {:at, send.id, []}}, {"b1", {:at, inner.id, []}}], []}
+
+      refute inner.dest == {:at, send.id, []}
     end
 
     test "a bound reads a parameter" do
