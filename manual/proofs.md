@@ -16,7 +16,7 @@ The fragment is Π, λ, application, Nat, Unit, Empty, identity, `rewrite`, `def
 Three results hold for that fragment. The modules are checked under `--safe`: no postulates, no `TERMINATING` pragmas.
 
 - **Soundness** (`agda/Muro/Soundness.agda`). When the checker accepts a definition, the rules derive it. One direction only. It holds at every fuel, for a signature whose constructor types are well-formed telescopes (`GoodSig`).
-- **The wall** (`agda/Muro/Wall.agda`). A spec or a proof cannot become running code. In the words of the emitters, those terms are erased: checked by the compiler, then left out of the emitted code.
+- **The wall** (`agda/Muro/Wall.agda`). A spec or a proof cannot become running code. In the words of the emitters, those terms are erased: checked by the compiler, then left out of the emitted code. One theorem covers every spec-only former, ν included (`no-spec-head-⇒`, `no-spec-head-⇐`).
 - **Consistency** (`agda/Muro/Consistency.agda`). No closed normal evidence term has type Empty. Closed evidence terms make progress, and a reduction step keeps the type of closed evidence. The full statement `Empty-evid` is not proved. Its open hypothesis is normalisation of closed evidence (`Empty-evid-from`). Do not cite `Empty-evid`.
 
 `Muro.IR.Soundness` proves elaboration and erasure for a closed fragment, under `--safe`. The modules are `Muro.IR.Soundness`, `Muro.IR.Soundness.Run`, `Muro.IR.Soundness.Match`, `Muro.IR.Soundness.Preserve`, `Muro.IR.Closures`, and `Muro.IR.Soundness.Closures`.
