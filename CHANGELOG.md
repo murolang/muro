@@ -32,7 +32,7 @@ outer one.
 compute the Agda derivative.
 
 `agda/Muro/DerivRec.agda` is the Brzozowski derivative of a guarded
-recursive protocol, under `--safe`. The finite fragment in
+recursive protocol, under `--safe --guardedness`. The finite fragment in
 `Muro.Deriv` is unchanged, including `δ-smaller`. A successful
 elaboration compiles to a finite table of guarded heads. One move
 reads that head and lands on the continuation; a variable is an
@@ -57,9 +57,10 @@ indexed bit, or a case. `Leg∞` reads `observe`. When every edge
 stays inside the table (`AllB (length t) t`) and the index is in
 range, `leg⇔∞` says `Leg t ms i` if and only if `Leg∞ ms (denote t i)`.
 `leg→∞` does not need those hypotheses. Out of range, `Leg` rejects
-the empty word and `Leg∞` accepts it. `δ*-denote` says a successful
-`δ*` is the node `walk∞` reaches, and `residual-denote` is that
-node up to `_~_`. `accept-sound∞` says `accept` true is a `Leg∞`
+the empty word and `Leg∞` accepts it. `δ*-denote` and `residual-denote`
+need `AllB (length t) t`. Under that bound, `δ*-denote` says a
+successful `δ*` is the node `walk∞` reaches, and `residual-denote` is
+that node up to `_~_`. `accept-sound∞` says `accept` true is a `Leg∞`
 prefix of the denotation. `accept-complete∞` and `accept⇔∞` need
 the same bound and the in-range index. `embed` sends a finite
 `Proto` to an `∞Proto`. Forms this fragment does not step embed as
