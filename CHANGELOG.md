@@ -13,6 +13,7 @@ A composite parameter stays where it arrived. A register word is saved. A stack 
 ### Package
 
 - `test/fixtures/emit-examples.digest`: the asm image that reads a composite from its incoming slots and writes a composite result through the hidden pointer, and the Go, Lean, and Haskell image headers carrying 0.26.18.
+- `muro_visor` depends on `{:muro, "~> 0.26.18"}`.
 - Version 0.26.18.
 
 ## 0.26.17
