@@ -57,6 +57,11 @@ defmodule Muro.IR do
   `strBytes` of a closed string is
   `{:byt, utf8}`. An open `strBytes` is `{:sbytes, s}`. Assembly still
   refuses a string (`c:string`).
+
+  A `run internal` with no parameters whose body is a closed word
+  literal is substituted at each empty call. `toU64` of a closed `Nat`
+  counts as that literal. The definition is dropped when nothing still
+  calls it. An exported run stays a call, so a host can still name it.
   """
   def elaborate(book, opts \\ []) when is_list(book) and is_list(opts) do
     st = %{
@@ -65,7 +70,10 @@ defmodule Muro.IR do
       closures: Keyword.get(opts, :closures, false)
     }
 
-    elab_runs(st, book, 0)
+    case elab_runs(st, book, 0) do
+      {:ok, funs} -> {:ok, fold_closed_words(funs)}
+      err -> err
+    end
   end
 
   @doc """
@@ -76,6 +84,84 @@ defmodule Muro.IR do
       elaborate(Prelude.for_emit(book))
     end
   end
+
+  # Eight rounds cover a chain of internal aliases. A round that
+  # changes nothing drops the literals nothing still calls.
+  defp fold_closed_words(funs), do: fold_closed_words(funs, 8)
+
+  defp fold_closed_words(funs, 0), do: drop_closed(funs)
+
+  defp fold_closed_words(funs, n) do
+    env = closed_env(funs)
+
+    funs2 =
+      if env == %{} do
+        funs
+      else
+        Enum.map(funs, fn f -> %{f | body: subst_closed(f.body, env)} end)
+      end
+
+    if funs2 == funs, do: drop_closed(funs), else: fold_closed_words(funs2, n - 1)
+  end
+
+  defp drop_closed(funs) do
+    env = closed_env(funs)
+
+    if env == %{} do
+      funs
+    else
+      used = called_names(funs)
+      Enum.reject(funs, fn f -> Map.has_key?(env, f.name) and f.name not in used end)
+    end
+  end
+
+  defp closed_env(funs) do
+    Enum.reduce(funs, %{}, fn f, acc ->
+      case closed_lit(f) do
+        nil -> acc
+        lit -> Map.put(acc, f.name, lit)
+      end
+    end)
+  end
+
+  defp closed_lit(%{export: false, params: [], body: {:wrd, k, {:lit, k, n}, []}})
+       when is_atom(k) and is_integer(n),
+       do: {:wrd, k, {:lit, k, n}, []}
+
+  defp closed_lit(%{export: false, params: [], body: {:wrd, k, {:of, k}, [t]}}) when is_atom(k) do
+    case Muro.Word.nat_closed(t) do
+      {:ok, n} -> {:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}
+      :error -> nil
+    end
+  end
+
+  defp closed_lit(_), do: nil
+
+  defp subst_closed({:call, name, []}, env) do
+    case Map.fetch(env, name) do
+      {:ok, body} -> body
+      :error -> {:call, name, []}
+    end
+  end
+
+  defp subst_closed(t, env) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst_closed(&1, env)) |> List.to_tuple()
+  end
+
+  defp subst_closed(t, env) when is_list(t), do: Enum.map(t, &subst_closed(&1, env))
+  defp subst_closed(t, _env), do: t
+
+  defp called_names(funs) do
+    Enum.reduce(funs, MapSet.new(), fn f, acc -> calls_in(f.body, acc) end)
+  end
+
+  defp calls_in({:call, name, args}, acc) do
+    Enum.reduce(args, MapSet.put(acc, name), &calls_in/2)
+  end
+
+  defp calls_in(t, acc) when is_tuple(t), do: Enum.reduce(Tuple.to_list(t), acc, &calls_in/2)
+  defp calls_in(t, acc) when is_list(t), do: Enum.reduce(t, acc, &calls_in/2)
+  defp calls_in(_, acc), do: acc
 
   defp elab_runs(_st, [], _k), do: {:ok, []}
 
