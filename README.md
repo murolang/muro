@@ -192,7 +192,7 @@ end
 
 ## How we know the checker is right
 
-The checker is what you trust. A proved fragment of its rules is a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
+What is proved is a fragment of Agda Check. The program you run is the Elixir checker, an unproved mirror of that procedure. You never install Agda. `muro check` is the whole interface.
 
 `Muro.Soundness` is about Agda Check (`agda/Muro/Check.agda`): acceptance implies `⊢`, one direction, for a `GoodSig`, at every fuel. Agda Check is the executable spec of the full language and is broader than `⊢`. The Elixir checker (`lib/muro/check.ex`, `muro check`) is an unproved mirror of Agda Check. It is maintained in parallel and tested against it (spot twins, and the Job B order in [Extending](manual/extending.md)). It is not proved equivalent, and it is not extracted. The Elixir checker is broader still. `Atom` is Elixir-only, absent from Agda Syntax and Check. `Tensor`, `I64`, and `F32` may appear in Agda terms or wall sketches. They have no `⊢` rules and sit outside `Frag` soundness.
 

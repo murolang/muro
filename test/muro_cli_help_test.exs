@@ -64,12 +64,13 @@ defmodule Muro.CliHelpTest do
     assert Enum.all?(rest, &(&1 == first))
     assert first == Muro.CLI.usage_text()
     assert first =~ "muro #{version}, an explicit affine dependent type theory\n"
-    assert first =~ "\u{2014}"
+    refute first =~ "\u{2014}"
+    assert String.replace(first, ~r/\s+/, " ") =~ "There is no verified compilation."
     refute first =~ "\\x{"
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..80
+    assert length(lines) in 50..90
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"
@@ -165,7 +166,7 @@ defmodule Muro.CliHelpTest do
     end
   end
 
-  test "every help page stays within 80 columns and uses a real em dash only in the overview" do
+  test "every help page stays within 80 columns and has no em dash" do
     for text <- Muro.CLI.help_pages() do
       lines = text |> String.trim_trailing("\n") |> String.split("\n")
 
@@ -173,10 +174,17 @@ defmodule Muro.CliHelpTest do
         assert String.length(line) <= 80, "longer than 80: #{line}"
       end
 
+      refute text =~ "\u{2014}"
       refute text =~ "\\x{"
     end
 
-    assert Muro.CLI.usage_text() =~ "\u{2014}"
+    emit = Muro.CLI.Emit.help()
+    emit_plain = String.replace(emit, ~r/\s+/, " ")
+
+    assert emit_plain =~
+             "which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except."
+
+    refute emit_plain =~ "correct, and a session"
   end
 
   test "every URL in the help is on the known list" do

@@ -1,9 +1,11 @@
 defmodule Muro do
   @moduledoc """
-  Muro — a spec never becomes evidence. Evidence never becomes a run.
-
-  An explicit affine dependent type theory: Elixir checks it, Agda specifies
+  Muro is an explicit affine dependent type theory: Elixir checks it, Agda specifies
   it, only run terms run.
+
+  In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`)
+  forbid a spec becoming evidence and evidence becoming a run. Emit's omission of
+  spec and evidence is by construction and tests, trusted rather than proved.
   """
 
   alias Muro.{Emit, Grade, Load, Prelude}
