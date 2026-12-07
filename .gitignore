@@ -14,5 +14,6 @@ _build
 .elixir-tools/
 .mise/
 fetch-log
-vendor/agda-stdlib/
+vendor/
+test/support/naga_validate/target/
 burrito_out/

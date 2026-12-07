@@ -853,21 +853,62 @@ defmodule Muro.Emit do
     end
   end
 
+  # An erased constructor field is not a host value. A proof is not a
+  # run, so emitting it looks the name up in the run map and raises.
+  # The pattern drops the same positions. The arm body stays at depth
+  # `d + ar`, and a live binder keeps `x#{d + i}` for its original
+  # index, so the value and the pattern still meet.
   defp emit_ctor(name, args, d, book, names) do
-    xs = Enum.map(args, &emit_db(&1, d, book, names))
-    atom = elixir_atom(name)
+    xs =
+      args
+      |> Enum.zip(ctor_field_qtys(book, name, length(args)))
+      |> Enum.reject(fn {_a, q} -> q == :erased end)
+      |> Enum.map(fn {a, _q} -> emit_db(a, d, book, names) end)
 
     case xs do
-      [] -> atom
-      _ -> "{#{atom}, #{Enum.join(xs, ", ")}}"
+      [] -> elixir_atom(name)
+      _ -> "{#{elixir_atom(name)}, #{Enum.join(xs, ", ")}}"
     end
   end
 
   defp emit_ctor_pat(name, 0, _d, _body, _book), do: elixir_atom(name)
 
   defp emit_ctor_pat(name, ar, d, body, book) do
-    vars = Enum.map(0..(ar - 1), fn i -> bound_name(body, ar - 1 - i, d + i, book) end)
-    "{#{elixir_atom(name)}, #{Enum.join(vars, ", ")}}"
+    vars =
+      0..(ar - 1)
+      |> Enum.zip(ctor_field_qtys(book, name, ar))
+      |> Enum.reject(fn {_i, q} -> q == :erased end)
+      |> Enum.map(fn {i, _q} -> bound_name(body, ar - 1 - i, d + i, book) end)
+
+    case vars do
+      [] -> elixir_atom(name)
+      _ -> "{#{elixir_atom(name)}, #{Enum.join(vars, ", ")}}"
+    end
+  end
+
+  # Quantities of one constructor's fields, padded so a missing or
+  # shorter telescope keeps every argument. A book with no erased
+  # constructor field stays byte-identical.
+  defp ctor_field_qtys(book, name, n) do
+    live = List.duplicate(:affine, n)
+
+    case ctor_decl(book, name) do
+      %{type: ty} ->
+        case Ast.to_db(ty) do
+          {:ok, db} -> Enum.take(qty_spine(db) ++ live, n)
+          _ -> live
+        end
+
+      _ ->
+        live
+    end
+  end
+
+  defp ctor_decl(book, name) do
+    Enum.find_value(book, fn
+      %{kind: :data, ctors: cs} -> Enum.find(cs, &(&1.name == name))
+      _ -> nil
+    end)
   end
 
   # A binder the emitted term never mentions is `_`, so eval does not warn.
@@ -981,7 +1022,10 @@ defmodule Muro.Emit do
     case h do
       {:def, n} ->
         if ctor_name?(book, n) do
-          Enum.any?(args, &emitted_occurs?(i, &1, book))
+          args
+          |> Enum.zip(ctor_field_qtys(book, n, length(args)))
+          |> Enum.reject(fn {_a, q} -> q == :erased end)
+          |> Enum.any?(fn {a, _q} -> emitted_occurs?(i, a, book) end)
         else
           args
           |> Enum.zip(arg_qtys(book, n, length(args)))

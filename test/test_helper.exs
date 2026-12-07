@@ -6,4 +6,5 @@ Application.put_env(:muro, :family_graph_cache, true)
 
 Code.require_file("support/family_lasso.exs", __DIR__)
 
-ExUnit.start(exclude: [:slow])
+# :gpu needs an adapter. `mix test --only gpu` includes it.
+ExUnit.start(exclude: [:slow, :gpu])

@@ -427,6 +427,7 @@ wsame (woptk k)  (woptk k′)   = cong woptk <$>ᵐ ksame k k′
 wsame wsome      wsome        = just refl
 wsame wnone      wnone        = just refl
 wsame wlink      wlink        = just refl
+wsame wlaw       wlaw         = just refl
 wsame _          _            = nothing
 
 mutual

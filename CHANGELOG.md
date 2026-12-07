@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.26.15
+
+Callers change nothing. This is additive.
+
+`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves every accepted statement under `--safe`. The Elixir mirror is `lib/muro/word_law.ex`.
+
+`std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, each built from `wlaw`, and the device session. `gscatter` is not in the book: an injective write does not fill every slot. `examples/gpu_kernels.muro` is a zip, a map, a gather, a reduce, a scan, and a generate, plus capture, `U8`, and shift kernels.
+
+`--backend wgsl` emits a scalar `U32` or `U8` body of those combinators as a WGSL compute kernel. A `U8` combine is masked at every step, including the workgroup tree, the padding lanes, the scan, and the carry across workgroups. Inlining gives each cloned binder a fresh name and keeps a helper's free name on the definition it meant, even when a caller local uses the same spelling. A shift helper is spliced from the expanded body. A run outside the fragment is a comment that names the definition. It is not approximated. `--out DIR` writes `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR`. The device protocol is `muro__sessions`, generated through `Muro.IR.Session` and the Rust session emitter, and bound to wgpu. There is no `unsafe`. The pipeline layout lists every declared binding, so an unread input stays in the group. A dispatch wider than 65535 workgroups uses two dimensions and rebuilds the linear group id. `submit`, `poll`, and the map callback return an error to the caller. Shifts at or past the width keep Muro's guarded result. `agda/Muro/Gpu.agda` proves the tree reduction (`reduce-fold`), the scan schedule (`scan-fold`), and the write maps (`identity-exactly-one`, `injective-at-most-one`, `image-exactly-one`). The emitted WGSL is trusted generated code, covered by emit tests. There is no verified compilation. A non-commutative "last nonzero" monoid is not a `wlaw` goal. The generated crate's `last_nonzero_for_test` and `last_nonzero_scan_for_test` are schedule probes for the tests, not language kernels.
+
+`mix test --only gpu` runs the kernels on an adapter. It is excluded by default and skips when no adapter is found. An evaluator disagreement fails. Lengths the structural evaluator cannot finish are compared with the reading only. naga validates every emitted kernel in the default test run. See `manual/gpu.md`.
+
+### Files
+
+- `agda/Muro/WordLaw.agda`
+- `agda/Muro/Gpu.agda`
+- `agda/Muro.agda`
+- `Makefile`
+- `lib/muro/word_law.ex`
+- `lib/muro/std/gpu.muro`
+- `lib/muro/emit/wgsl.ex`
+- `lib/muro/emit/wgsl_host.ex`
+- `examples/gpu_kernels.muro`
+- `manual/gpu.md`
+- `manual/limits.md`
+- `manual/grammar.md`
+- `manual/library.md`
+- `manual/emit.md`
+- `manual/for-agents.md`
+- `CHANGELOG.md`
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell image headers carrying 0.26.15, and the asm images that put each byte literal in its own COMDAT group.
+- `muro_visor` depends on `{:muro, "~> 0.26.15"}`.
+- Version 0.26.15.
+
 ## 0.26.14
 
 Callers change nothing. This is additive.

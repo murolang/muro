@@ -232,10 +232,9 @@ defmodule Muro.Emit.Otp do
   end
 
   # Map keys are sorted so the text does not depend on atom-table order.
-  defp skel_text(term, true),
-    do: inspect(term, limit: :infinity, custom_options: [sort_maps: true])
-
-  defp skel_text(term, false), do: inspect(term, custom_options: [sort_maps: true])
+  # The same options on both marks: a default inspect limit prints `...`
+  # on one Elixir version and the whole term on another.
+  defp skel_text(term, _marked), do: Muro.Emit.Order.inspect(term)
 
   # `#||fail` / `#||plain` regions are the may-fail image and the unmarked
   # image. A book with no mark keeps the plain text, byte for byte with
@@ -1669,7 +1668,7 @@ defmodule Muro.Emit.Otp do
     decls
     |> Map.to_list()
     |> Enum.sort()
-    |> inspect(limit: :infinity, charlists: :as_lists, custom_options: [sort_maps: true])
+    |> Muro.Emit.Order.inspect()
   end
 
   # Host atom → source constructor, and only when the two spellings differ.
@@ -1693,7 +1692,7 @@ defmodule Muro.Emit.Otp do
     |> Map.new()
     |> Map.to_list()
     |> Enum.sort()
-    |> inspect(limit: :infinity, charlists: :as_lists, custom_options: [sort_maps: true])
+    |> Muro.Emit.Order.inspect()
   end
 
   defp indent(code, n) do
