@@ -6,7 +6,9 @@ defmodule Muro.NativeIdentityTest do
   for stem <- @books do
     @stem stem
 
-    test "#{stem} emit matches the image from 0.21.0" do
+    # The C, Rust, Zig, Elixir, and JavaScript images are the recorded
+    # bytes. Assembly may group a byte literal into its own COMDAT.
+    test "#{stem} emit matches the recorded native image" do
       stem = @stem
       path = "examples/#{stem}.muro"
       dir = Path.join("test/fixtures/native-main", stem)
