@@ -26,14 +26,15 @@
 -- field of such a scrutinee whose domain is headed by that data type.
 -- A λ marks the recursive argument, not a smaller one.
 --
--- checkRecGo-small is the non-mutual cut of that leaf. NoEarlier
--- says no member of the block is strictly earlier than self, which
--- holds for a block that is exactly [self]. Under it, an accepted
--- in-block head carries a variable marked in RecSt.smaller. The
--- earlier-callee disjunct of recPasses is not a descent in this cut:
--- a mutual block, where an unchanged recOk argument may be passed to
--- a strictly earlier index, is outside the theorem. A self-call
--- cannot use that disjunct, because earlier (just i) i is false.
+-- checkRecGo-small is the non-mutual cut of that leaf. It needs
+-- NoEarlier: no member of the block is strictly earlier than self.
+-- earlier (just s) i is i <ᵇ s. A block equal to [self] has this.
+-- So does a block whose least index is self: every other member has
+-- a greater index (least-no-earlier). Under it, an accepted in-block
+-- head carries a variable marked in RecSt.smaller. The earlier-callee
+-- disjunct of recPasses is not a descent in this cut. A block member
+-- strictly below self is outside the theorem. A self-call cannot use
+-- that disjunct, because earlier (just i) i is false.
 -- checkRecGo⇒Descends is that certificate. Its recursion is the spine
 -- checkRecGo already walks: apps, then posOf, lookupList, and
 -- recPasses. The function is applied as checkRecGo rs t. σ is not an
@@ -47,14 +48,19 @@
 -- a constructor head, so a constructor-application check is not this
 -- walk. Fuel is operational around whnf and conv and is not part of
 -- either walk. Fuel exhaustion is not a descent failure.
--- single-terminates reads the At of one definition whose block is
--- exactly [self]. The lookupDef equation is the one the caller
--- already has. Outside an unfold guard, every maximal call in that
--- derivation passes a smaller variable, and the derivation is
--- accessible at a height computed by walking it. That height is not
--- a constructor subterm of the call. This is not evaluation, not
+-- single-descends is the descent certificate for one definition whose
+-- block is exactly [self]. The lookupDef equation is the one the
+-- caller already has. Outside an unfold guard, every maximal call in
+-- that derivation passes a smaller variable (CallsA). Every
+-- application calls its function subderivation and its argument
+-- subderivation, and both are strictly smaller in height by app-fun-<
+-- and app-arg-<. The call relation is well-founded: that decrease
+-- makes it a subrelation of the inverse image of _<_ along the
+-- height, and <-wellFounded supplies the inverse image. The height
+-- is not a constructor subterm of the call, and the certificate is
+-- not accessibility of that number. This is not evaluation, not
 -- normalisation, and not Empty-evid. The earlier-index case is open.
--- ⊢ is unchanged: the descent fact is the separate lemma
+-- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
 --
 -- Extra inhabitants of the walks, named so the statement stays the
@@ -87,6 +93,9 @@ open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base
   using (ℕ; zero; suc; _≡ᵇ_; _<ᵇ_; _+_; _≤_; _<_; _⊔_; z≤n; s≤s)
 open import Data.Nat.Induction using (<-wellFounded; Acc)
+open import Induction.WellFounded using (WellFounded)
+import Induction.WellFounded as WfInd
+import Relation.Binary.Construct.On as On
 open import Data.Nat.Properties using (+-suc)
 open import Data.Vec.Base using (lookup)
 open import Data.Product.Base using (_×_; _,_; ∃; proj₁; proj₂)
@@ -328,8 +337,9 @@ not-earlier-self : ∀ i → earlier (just i) i ≡ false
 not-earlier-self i = <ᵇ-irrefl i
 
 -- No callee in the block is strictly earlier than the definition
--- being checked. A block equal to [self] has this property. A mutual
--- block, whose component contains an earlier index, does not.
+-- being checked. earlier (just s) i is i <ᵇ s. A block equal to
+-- [self] has this. So does a block whose least index is self.
+-- A member strictly below self does not.
 NoEarlier : ∀ {n} → RecSt n → Set
 NoEarlier rs =
   ∀ i → elemℕ i (RecSt.block rs) ≡ true → earlier (RecSt.self rs) i ≡ false
@@ -347,6 +357,22 @@ singleton-no-earlier : ∀ {n} (rs : RecSt n) i
 singleton-no-earlier rs i seq blk j el rewrite seq | blk =
   subst (λ k → earlier (just i) k ≡ false) (sym (elem-one j i el))
     (not-earlier-self i)
+
+-- i <ᵇ s is false once s ≤ i.
+<ᵇ-≤ : ∀ i s → s ≤ i → (i <ᵇ s) ≡ false
+<ᵇ-≤ zero    zero    z≤n      = refl
+<ᵇ-≤ zero    (suc _) ()
+<ᵇ-≤ (suc _) zero    _        = refl
+<ᵇ-≤ (suc i) (suc s) (s≤s le) = <ᵇ-≤ i s le
+
+-- NoEarlier when self is the least index of the block. Every member
+-- is self or a greater index, so none is strictly earlier. A singleton
+-- block is the special case singleton-no-earlier.
+least-no-earlier : ∀ {n} (rs : RecSt n) s
+  → RecSt.self rs ≡ just s
+  → (∀ i → elemℕ i (RecSt.block rs) ≡ true → s ≤ i)
+  → NoEarlier rs
+least-no-earlier rs s seq le i el rewrite seq = <ᵇ-≤ i s (le i el)
 
 -- isSmallerVar is true only of a variable whose smaller bit is set.
 smaller-ix : ∀ {n} (rs : RecSt n) (a : Tm n)
@@ -966,9 +992,10 @@ single-clear : ∀ σ i ps
 single-clear σ i ps eq = single-no-earlier σ i ps eq , defRec-coind σ i ps
 
 ------------------------------------------------------------------------
--- Height of a derivation. Computed by walking it, so a nested call,
--- which is a subderivation, is a strictly smaller number. The number
--- is not a constructor subterm of the call term.
+-- Height of a derivation, computed by walking it. For an application
+-- the function and the argument sit strictly below that height
+-- (app-fun-<, app-arg-<). The number is not a constructor subterm of
+-- the call term.
 ------------------------------------------------------------------------
 
 ≤-refl : ∀ n → n ≤ n
@@ -1227,16 +1254,194 @@ mutual
   callsM {rs = rs} c (mot-∷ a) =
     callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) a
 
--- One accepted definition, non-mutual. lk is the lookupDef equation
--- the checker produced; this lemma does not look the definition up
--- again. The component equality is the singleton block. The height
--- is the computed one: <-wellFounded of a number, because that number
--- is not a constructor subterm of the recursive call.
-single-terminates : ∀ σ i d ps
+------------------------------------------------------------------------
+-- The call relation of a derivation. An application calls its
+-- function subderivation and its argument subderivation. walk-h is
+-- the height of that node. calls-< is the decrease, and its two
+-- clauses are app-fun-< and app-arg-<. calls-wf is well-foundedness
+-- of the relation: calls-< makes it a subrelation of the inverse
+-- image of _<_ along walk-h (Relation.Binary.Construct.On, the
+-- inverse-image construction), and <-wellFounded supplies that
+-- image. Accessibility of the height number alone is not this fact.
+------------------------------------------------------------------------
+
+data Walk (σ : Sig) : Set where
+  wD : ∀ {m hd n rs t} → Descends σ m hd {n} rs t → Walk σ
+  wA : ∀ {m n rs e T} → At σ m {n} rs e T → Walk σ
+
+walk-h : ∀ {σ} → Walk σ → ℕ
+walk-h (wD d) = dh d
+walk-h (wA a) = ah a
+
+data _calls_ {σ} : Walk σ → Walk σ → Set where
+  calls-fun : ∀ {m hd n rs f a q A}
+    → (ok : CallOk m hd {n} rs (app f a))
+    → (df : Descends σ m true rs f)
+    → (da : At σ (fieldMode q m) rs a A)
+    → wD df calls wD (d-app ok df da)
+  calls-arg : ∀ {m hd n rs f a q A}
+    → (ok : CallOk m hd {n} rs (app f a))
+    → (df : Descends σ m true rs f)
+    → (da : At σ (fieldMode q m) rs a A)
+    → wA da calls wD (d-app ok df da)
+
+calls-< : ∀ {σ} {x y : Walk σ} → x calls y → walk-h x < walk-h y
+calls-< (calls-fun cok df da) = app-fun-< cok df da
+calls-< (calls-arg cok df da) = app-arg-< cok df da
+
+calls-wf : ∀ σ → WellFounded (_calls_ {σ})
+calls-wf σ =
+  WfInd.Subrelation.wellFounded
+    (calls-< {σ})
+    (On.wellFounded (walk-h {σ}) <-wellFounded)
+
+-- Every application inside a derivation is a call step, both children
+-- are strictly below it, and the call node is accessible. The walk
+-- reaches an application under a λ, a motive, or a branch.
+mutual
+  CallBelowD : ∀ {σ m hd n rs t} → Descends σ m hd {n} rs t → Set
+  CallBelowA : ∀ {σ m n rs e T} → At σ m {n} rs e T → Set
+  CallBelowR : ∀ {σ m n rs di sm np ci mot ty body args}
+             → Arm σ m {n} rs di sm np ci mot ty body args → Set
+  CallBelowB : ∀ {σ m n rs di sm np params idxs mot ci cs bs}
+             → Brs σ m {n} rs di sm np params idxs mot ci cs bs → Set
+  CallBelowM : ∀ {σ n rs di ixs params P}
+             → Mot σ {n} rs di ixs params P → Set
+
+  CallBelowD {σ} (d-app cok df da) =
+      (wD df calls wD (d-app cok df da))
+    × (wA da calls wD (d-app cok df da))
+    × (dh df < dh (d-app cok df da))
+    × (ah da < dh (d-app cok df da))
+    × Acc (_calls_ {σ}) (wD (d-app cok df da))
+    × CallBelowD df
+    × CallBelowA da
+  CallBelowD d-var = ⊤
+  CallBelowD d-ze = ⊤
+  CallBelowD d-one = ⊤
+  CallBelowD (d-su a) = CallBelowA a
+  CallBelowD d-nat = ⊤
+  CallBelowD d-unit = ⊤
+  CallBelowD d-empty = ⊤
+  CallBelowD d-typ = ⊤
+  CallBelowD d-dty = ⊤
+  CallBelowD d-ctor = ⊤
+  CallBelowD (d-def _) = ⊤
+  CallBelowD (d-lam dA dt) = CallBelowD dA × CallBelowD dt
+  CallBelowD (d-pi dA dB) = CallBelowD dA × CallBelowA dB
+  CallBelowD (d-knd dA dB) = CallBelowD dA × CallBelowD dB
+  CallBelowD (d-idt dA da db) = CallBelowD dA × CallBelowA da × CallBelowA db
+  CallBelowD (d-rwt de dP dt) = CallBelowD de × CallBelowD dP × CallBelowA dt
+  CallBelowD (d-ann dA de) = CallBelowD dA × CallBelowA de
+  CallBelowD (d-prod dA dB) = CallBelowA dA × CallBelowA dB
+  CallBelowD (d-pair da db) = CallBelowD da × CallBelowD db
+  CallBelowD (d-letp de dt) = CallBelowD de × CallBelowD dt
+  CallBelowD (d-nu _ dF) = CallBelowA dF
+  CallBelowD (d-unf ds df) = CallBelowD ds × CallBelowD df
+  CallBelowD (d-ucons ds) = CallBelowD ds
+  CallBelowD (d-mNat de dP dz ds) =
+    CallBelowA de × CallBelowD dP × CallBelowA dz × CallBelowA ds
+  CallBelowD (d-mEmp de dP) = CallBelowA de × CallBelowD dP
+  CallBelowD (d-mUnit de dP du) = CallBelowA de × CallBelowD dP × CallBelowA du
+  CallBelowD (d-mData _ de dM dB) = CallBelowD de × CallBelowM dM × CallBelowB dB
+
+  CallBelowA (at-else _ d) = CallBelowD d
+  CallBelowA (at-lam _ dA dt) = CallBelowD dA × CallBelowA dt
+  CallBelowA (at-lam-conv d) = CallBelowD d
+  CallBelowA at-rfl = ⊤
+  CallBelowA (at-pair _ da db) = CallBelowA da × CallBelowA db
+  CallBelowA (at-letp de dt) = CallBelowD de × CallBelowA dt
+  CallBelowA (at-unf-lam-inf _ ds dt) = CallBelowD ds × CallBelowA dt
+  CallBelowA (at-unf-lam-chk _ ds dt) = CallBelowA ds × CallBelowA dt
+  CallBelowA (at-unf _ _ ds df) = CallBelowD ds × CallBelowA df
+
+  CallBelowR (aw-end _ body) = CallBelowA body
+  CallBelowR (aw-pi dA arm) = CallBelowD dA × CallBelowR arm
+
+  CallBelowB brs-[] = ⊤
+  CallBelowB (brs-clash _ _ _ tail) = CallBelowB tail
+  CallBelowB (brs-live _ arm tail) = CallBelowR arm × CallBelowB tail
+
+  CallBelowM (mot-[] d) = CallBelowD d
+  CallBelowM (mot-∷ a) = CallBelowA a
+
+mutual
+  callBelowD : ∀ {σ m hd n rs t} (d : Descends σ m hd {n} rs t) → CallBelowD d
+  callBelowA : ∀ {σ m n rs e T} (a : At σ m {n} rs e T) → CallBelowA a
+  callBelowR : ∀ {σ m n rs di sm np ci mot ty body args}
+             → (r : Arm σ m {n} rs di sm np ci mot ty body args) → CallBelowR r
+  callBelowB : ∀ {σ m n rs di sm np params idxs mot ci cs bs}
+             → (b : Brs σ m {n} rs di sm np params idxs mot ci cs bs) → CallBelowB b
+  callBelowM : ∀ {σ n rs di ixs params P}
+             → (m : Mot σ {n} rs di ixs params P) → CallBelowM m
+
+  callBelowD {σ} (d-app cok df da) =
+    let stepf = calls-fun cok df da
+        stepa = calls-arg cok df da
+        node  = wD (d-app cok df da)
+    in stepf , stepa , calls-< stepf , calls-< stepa , calls-wf σ node
+     , callBelowD df , callBelowA da
+  callBelowD d-var = tt
+  callBelowD d-ze = tt
+  callBelowD d-one = tt
+  callBelowD (d-su a) = callBelowA a
+  callBelowD d-nat = tt
+  callBelowD d-unit = tt
+  callBelowD d-empty = tt
+  callBelowD d-typ = tt
+  callBelowD d-dty = tt
+  callBelowD d-ctor = tt
+  callBelowD (d-def _) = tt
+  callBelowD (d-lam dA dt) = callBelowD dA , callBelowD dt
+  callBelowD (d-pi dA dB) = callBelowD dA , callBelowA dB
+  callBelowD (d-knd dA dB) = callBelowD dA , callBelowD dB
+  callBelowD (d-idt dA da db) = callBelowD dA , callBelowA da , callBelowA db
+  callBelowD (d-rwt de dP dt) = callBelowD de , callBelowD dP , callBelowA dt
+  callBelowD (d-ann dA de) = callBelowD dA , callBelowA de
+  callBelowD (d-prod dA dB) = callBelowA dA , callBelowA dB
+  callBelowD (d-pair da db) = callBelowD da , callBelowD db
+  callBelowD (d-letp de dt) = callBelowD de , callBelowD dt
+  callBelowD (d-nu _ dF) = callBelowA dF
+  callBelowD (d-unf ds df) = callBelowD ds , callBelowD df
+  callBelowD (d-ucons ds) = callBelowD ds
+  callBelowD (d-mNat de dP dz ds) =
+    callBelowA de , callBelowD dP , callBelowA dz , callBelowA ds
+  callBelowD (d-mEmp de dP) = callBelowA de , callBelowD dP
+  callBelowD (d-mUnit de dP du) = callBelowA de , callBelowD dP , callBelowA du
+  callBelowD (d-mData _ de dM dB) = callBelowD de , callBelowM dM , callBelowB dB
+
+  callBelowA (at-else _ d) = callBelowD d
+  callBelowA (at-lam _ dA dt) = callBelowD dA , callBelowA dt
+  callBelowA (at-lam-conv d) = callBelowD d
+  callBelowA at-rfl = tt
+  callBelowA (at-pair _ da db) = callBelowA da , callBelowA db
+  callBelowA (at-letp de dt) = callBelowD de , callBelowA dt
+  callBelowA (at-unf-lam-inf _ ds dt) = callBelowD ds , callBelowA dt
+  callBelowA (at-unf-lam-chk _ ds dt) = callBelowA ds , callBelowA dt
+  callBelowA (at-unf _ _ ds df) = callBelowD ds , callBelowA df
+
+  callBelowR (aw-end _ body) = callBelowA body
+  callBelowR (aw-pi dA arm) = callBelowD dA , callBelowR arm
+
+  callBelowB brs-[] = tt
+  callBelowB (brs-clash _ _ _ tail) = callBelowB tail
+  callBelowB (brs-live _ arm tail) = callBelowR arm , callBelowB tail
+
+  callBelowM (mot-[] d) = callBelowD d
+  callBelowM (mot-∷ a) = callBelowA a
+
+-- Descent certificate for one definition whose block is exactly [self].
+-- lk is the lookupDef equation the checker produced; this lemma does
+-- not look the definition up again. CallsA uses that block. CallBelowA
+-- uses app-fun-< and app-arg-< on every application in the derivation.
+-- calls-wf is well-foundedness of the call relation.
+single-descends : ∀ σ i d ps
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
   → (δ : At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d))
-  → DefDescends σ i × Acc _<_ (ah δ) × CallsA δ
-single-terminates σ i d ps lk blk δ =
-  (ps , d , lk , δ) , <-wellFounded (ah δ)
+  → DefDescends σ i × CallsA δ × CallBelowA δ × WellFounded (_calls_ {σ})
+single-descends σ i d ps lk blk δ =
+  (ps , d , lk , δ)
   , callsA {rs = defRec σ i ps} (single-clear σ i ps blk) δ
+  , callBelowA δ
+  , calls-wf σ

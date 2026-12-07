@@ -21,14 +21,15 @@
 -- pass σ to checkRecGo. checkRecGo rs t is applied positionally inside
 -- the certificate this module reuses.
 --
--- accepted-single is the termination statement for one definition
--- whose block is exactly [self]. ⊢ is not changed. Fuel is the
--- checker's bound and is not part of Descends or At. A run that stops
--- for lack of fuel does not satisfy the equation. The height in the
--- accessibility proof is computed by walking the derivation. It is
--- not a constructor subterm of the recursive call, whose callee
--- argument is a variable. This is not evaluation, not normalisation,
--- and not Empty-evid.
+-- accepted-single is the descent certificate for one definition whose
+-- block is exactly [self] and whose signature is FragSig. ⊢ is not
+-- changed. Fuel is the checker's bound and is not part of Descends
+-- or At. A run that stops for lack of fuel does not satisfy the
+-- equation. The certificate is DefDescends, CallsA, the height
+-- decrease of every application (app-fun-< and app-arg-<), and
+-- well-foundedness of the call relation. It is not accessibility of
+-- a computed number. The callee argument is a variable. This is not
+-- evaluation, not normalisation, and not Empty-evid.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -40,8 +41,8 @@ open import Data.Fin.Base using (Fin)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Product.Base using (_×_; _,_; proj₁; proj₂; ∃; Σ)
-open import Data.Nat.Base using (ℕ; zero; suc; _<_)
-open import Data.Nat.Induction using (Acc)
+open import Data.Nat.Base using (ℕ; suc)
+open import Induction.WellFounded using (WellFounded)
 open import Data.Unit.Base using (⊤; tt)
 import Data.Vec.Base as Vec
 open import Relation.Binary.PropositionalEquality.Core
@@ -752,12 +753,13 @@ mutual
     at-else p (proj₁ (fromInf k σ rs Γ m false fs FΓ iw Fe
                         (InfEq.ieq (inferEq k σ rs Γ m e T (asInfer k σ rs Γ m iw p eq)))))
 
--- One accepted definition whose block is exactly [self]. lk is the
--- lookupDef equation the checker produced. The component equality is
--- the caller's; it is not derived from the strongly connected
--- component. The accessibility is <-wellFounded of a height computed
--- from the derivation, because that number is not a constructor
--- subterm of the call.
+-- One accepted definition whose block is exactly [self] and whose
+-- signature is FragSig. lk is the lookupDef equation the checker
+-- produced. The component equality is the caller's; it is not derived
+-- from the strongly connected component. The certificate is
+-- single-descends: DefDescends, CallsA, the strict height decrease of
+-- every application in the walk, and well-foundedness of the call
+-- relation.
 accepted-single : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
@@ -765,9 +767,9 @@ accepted-single : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (iw : InWalk (Def.dbody d))
   → check k σ (defRec σ i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
   → Σ (At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d)) λ δ →
-      DefDescends σ i × Acc _<_ (ah δ) × CallsA δ
+      DefDescends σ i × CallsA δ × CallBelowA δ × WellFounded (_calls_ {σ})
 accepted-single k σ i d ps u lk blk fs iw eq =
-  δ , single-terminates σ i d ps lk blk δ
+  δ , single-descends σ i d ps lk blk δ
   where
   FT = proj₁ (FragSig.defs fs i d lk)
   δ  = fromAt k σ (defRec σ i ps) Vec.[] (Def.dmode d) fs nilCtx iw (inWalk-Frag iw) FT eq
