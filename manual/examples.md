@@ -380,7 +380,7 @@ prefix at-reply : conn at 5 :=
   send pick b0
 ```
 
-`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite forms `end`, `send`, `recv`, `choose`, and `branch` are proved. The recursion, the named continuation `ack`, the `case` on `Piece`, and state `5` are the Elixir checker. The C program is not proved.
+`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite Prefix fragment (`end`, `send`, `recv`, `choose`, and `branch`) is proved in Agda. The recursion, the named continuation `ack`, the `case` on `Piece`, and state `5` are the Elixir checker (`lib/muro/prefix.ex`). There is no `lib/muro/deriv.ex`. The C program is not proved.
 
 See [Sessions](sessions.md#a-legal-prefix).
 
@@ -733,7 +733,7 @@ Binary trees of structure (no payloads). `size` descends on both children.
 
 ## vec.muro
 
-`Fin n`, `Vec A n`, `lookup` without a runtime bounds check. `vhead` and `vtail` match a `Vec A suc(m)` with a motive that computes from the index (`Vec A (pred k)`), and `lookup` recurses on the tail. `lookup-ok` is `refl`.
+`Fin n`, `Vec A n`. In the book, `lookup` can erase the proof that the index is in range. Host emit of that lookup is tested, not proved equal to the book, and not verified compilation of a bounds-free function. `vhead` and `vtail` match a `Vec A suc(m)` with a motive that computes from the index (`Vec A (pred k)`), and `lookup` recurses on the tail. `lookup-ok` is `refl`.
 
 See [Data](data.md) and [Indexed data](indexed.md).
 

@@ -7,7 +7,7 @@ summary: mix muro.mutate reports which evidence fails when a run definition chan
 
 # Mutation
 
-`mix muro.mutate path.muro` changes each `run` definition in small, type-preserving ways and checks the book again. A killed mutant names the evidence that now fails. A survivor is a change every re-checked theorem still accepts. The page for the command is this one.
+`mix muro.mutate path.muro` changes each `run` definition in small, type-preserving ways and checks the book again. A killed mutant names the evidence that now fails. A survivor is a change every re-checked evidence definition still accepts. The report names evidence in the book. It does not name Agda metatheorems. The page for the command is this one.
 
 ```
 mix muro.mutate path.muro

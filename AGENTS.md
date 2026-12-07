@@ -12,7 +12,7 @@ The canonical contract is [`manual/for-agents.md`](manual/for-agents.md). If thi
 - `mix muro.check path.muro` exits 0, or exits 1 and names each failure at `line:col`, in book order.
 - `out of fuel` is not acceptance. Raise `--fuel` and check again.
 - Emit only after a check. `mix muro.emit path.muro --backend <name>` compiles `run` definitions. Spec and evidence stay out of that output.
-- A spec never becomes evidence. Evidence never becomes a run.
+- In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 ## Two jobs. Do not mix them.
 
@@ -61,7 +61,7 @@ mix muro.emit path.muro --backend family-json   # the hold graph as JSON; a writ
 mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
 mix muro.emit path.muro --backend go            # <stem>.go: those machines, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run; --package sets the clause
-mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, session machines, choreography monitors, keyed families, each closed evidence equation a theorem checked by rfl; --namespace sets the namespace
+mix muro.emit path.muro --backend lean          # <stem>.lean: Lean 4 core only, data and total runs, session machines, choreography monitors, keyed families, each closed evidence equation a theorem checked by rfl in Lean's kernel, which is not a proof that Muro emit is correct; --namespace sets the namespace
 mix muro.emit path.muro --backend haskell       # <stem>.hs: one Safe module, strict data and strict runs, Nat as Natural, a guarded stream as a lazy tail, a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
 mix muro.emit path.muro --backend v            # <stem>.v: one V module, data, runs, Nat as a checked u64, a session as a step function; a choreography, a keyed family, and a temporal formula are refused
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted

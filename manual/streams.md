@@ -131,6 +131,6 @@ def zeros-below : evidence Π (n : Nat) → Dom zeros (natsFrom n) :=
 
 (`examples/dominance.muro`.) A family is spec; its proofs are evidence, omitted at emit. Stream, `Always`, `~`, and a declared family are in ⊢ ([Limits](limits.md)). An unfold of the family is a derivation of the pair at the seed, and `uncons` of that pair reads it back.
 
-`accepted-productive` in `agda/Muro/Productive.agda`: if `checkSig` accepts the signature, every run or evidence definition is observable at every finite depth on its component. Each head is block-free, and the observation does not re-enter the block. A λ is observed at every block-free argument. Normalisation of a block-free head (`Empty-evid`) and termination of an accepted block by the descent check are not this theorem. The judgment ⊢ records the pair and does not recheck the guard.
+`accepted-productive` in `agda/Muro/Productive.agda`: if `checkSig` accepts the signature, every run or evidence definition is observable at every finite depth on its component. Each head is block-free, and the observation does not re-enter the block. A λ is observed at every block-free argument. That is finite-depth observation under `checkSig`. It is not head normalisation, and it is not a proof that accepted descent terminates. `⊢` does not track `RecSt`. `Empty-evid` is not proved. Do not cite `Empty-evid`. The judgment ⊢ records the pair and does not recheck the guard.
 
 Next: [Either and Dec](either.md).
