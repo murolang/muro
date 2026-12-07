@@ -176,7 +176,7 @@ agda/Muro/Convert.agda  whnf strategy ⟶ and conversion ≈ for ⊢
 agda/Muro/Data.agda     IsData, InstParams, BrTy: what the data rules are stated with
 agda/Muro/Judgement.agda  inductive ⊢ with uses (core fragment, with data / match / ν)
 agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
-agda/Muro/Wall.agda     mode wall lemmas
+agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
 agda/Muro/Consistency.agda  Empty-nf, progress, preservation at Empty; Empty-evid is not proved
 agda/Muro/Soundness.agda  Check says yes → ⊢ derives it, on the fragment
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound

@@ -2,7 +2,7 @@
   <a href="https://muro-lang.dev"><img src="https://raw.githubusercontent.com/murolang/muro/main/assets/muro-logo.png" alt="Muro" width="180"></a>
 </p>
 
-<h1 align="center">Formally verified code. Zero runtime overhead.</h1>
+<h1 align="center">Proof-checked code. Zero runtime overhead.</h1>
 
 <p align="center">
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
@@ -195,6 +195,8 @@ end
 The checker is what you trust. Its rules are a formal model, machine-checked in Agda (a proof assistant) under `agda/`. You never install Agda. `muro check` is the whole interface.
 
 For the core (functions, data, pairs, equality, streams), acceptance means the rules derive the definition, and a spec or proof never becomes running code. No closed normal evidence term has type Empty, and closed evidence makes progress. Those two hold for every signature. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance also gives the constructor telescopes and the strict positivity the data rules use. The checker does not compare names, and it does not type-check a data declaration's index types. Normalisation of closed evidence is not proved. Outside those theorems: termination of accepted recursion, temporal checks including `may fail`, tensors, and atoms. CI checks the Agda tree under `--safe`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+
+What is proved is the checker and the language, not the compilers. Elaboration of a run into the shared IR is proved for a closed fragment. No emit backend is proved. The backends that compile the IR (C, Rust, Zig, assembly, JavaScript, Go, Lean, Haskell) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
 ## Docs
 

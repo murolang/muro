@@ -17,6 +17,44 @@ The consistency proof now covers any signature, not only the empty one. No close
 - `muro_visor` depends on `{:muro, "~> 0.26.13"}`.
 - Version 0.26.13.
 
+## 0.26.12
+
+Callers change nothing. This is additive.
+
+The mode wall is one theorem. `Muro.Wall.no-spec-head-⇒` and
+`no-spec-head-⇐` say that no run or evidence derivation, inferred or
+checked, has a subject whose head is a spec-only former: `Type`, Π,
+`Nat`, `Unit`, `Empty`, an identity type, a data type, a product type,
+or ν, applied to arguments or annotated. `specHead` classifies every
+term former by a case with no default, so a new former must be placed
+in or out of the class, and a new typing rule must keep the theorem for
+the module to check. ν (`Stream`, `Always`, `~`, and declared families)
+had no lemma before; `no-run-nu` and `no-evid-nu` are new. The existing
+per-former lemmas are now instances of the class theorem.
+
+The README headline no longer says "Formally verified code". It says
+the code is proof-checked, and the README states what is proved: the
+checker and the language in Agda, elaboration into the IR for a closed
+fragment, and no emit backend proved: the IR backends are
+differential-tested, and the source-walking emitters, including the
+default Elixir backend, are trusted and emit-tested.
+
+### Files
+
+- `agda/Muro/Wall.agda`
+- `README.md`
+- `manual/wall.md`
+- `manual/limits.md`
+- `manual/proofs.md`
+- `manual/extending.md`
+- `manual/for-agents.md`
+- `test/fixtures/emit-examples.digest`
+
+### Package
+
+- `muro_visor` depends on `{:muro, "~> 0.26.12"}`.
+- Version 0.26.12.
+
 ## 0.26.11
 
 Callers change nothing. This is additive.
