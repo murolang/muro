@@ -26,9 +26,10 @@
 -- projection leaves every cell that is not fully owned untouched
 -- (`mixed-stable`).
 --
--- Deleting ghost footprint actions is not a heap equivalence. `step`
--- reads the shares those actions move. `Muro.Own.Example` is the
--- counterexample on the footprint machine.
+-- Deleting a ghost step and running the checked machine on what remains
+-- is not a heap equivalence. `erase-changes-heap` is that fact for an
+-- unauthorized program. An `Auth` derivation agrees with the erased
+-- machine `exec0` (`erase-agrees` in `Muro.Own.Run`).
 --
 -- This is the only ownership module that imports `Muro.IR.Soundness`.
 -- It does not import `Muro.Check`, `Muro.Judgement`, or `Muro.Soundness`.

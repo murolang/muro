@@ -24,10 +24,13 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # hold rule. It is --safe and is not imported by Muro.agda. Own is a fractional
 # buffer permission algebra on a sidecar heap beside the closed-run image (Share,
 # Perm, Heap, Run, Example, Image). exec refuses a step Auth does not allow and
-# leaves that heap unchanged. frame is the accepted class under Disj. Image
-# imports Muro.IR.Soundness and proves the sidecar agrees with ev. The other
-# five do not import the IR. None of them import Check, Judgement, or Muro.Soundness.
-# The IR has no store. This is not a theorem about an emitter.
+# leaves that heap unchanged. frame is the accepted class under Disj. For an
+# Auth derivation, exec and the erased machine exec0 agree on the heap and the
+# outcome (erase-agrees). erase-changes-heap is an unauthorized program: deleting
+# a split turns a refusal into a write. Image imports Muro.IR.Soundness and proves
+# the sidecar agrees with ev. The other five do not import the IR. None of them
+# import Check, Judgement, or Muro.Soundness. The IR has no store. This is not a
+# theorem about an emitter.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
 agda: agda-safe agda-all

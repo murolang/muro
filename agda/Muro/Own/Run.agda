@@ -42,11 +42,24 @@
 -- `covered-safe` says a pre-existing cell whose slot changes along
 -- `exec` was written or freed under the whole local share.
 --
+-- `exec0` is the erased machine. It does not read a share or a map,
+-- and it has no `refused` stop. `step0` performs `readCell`,
+-- `writeCell`, `allocBuf`, and `freeCell`. A ghost step (`spl`, `jn`,
+-- `drp`) is a heap no-op. A heap failure is still `missing` and
+-- returns the heap the step was given. `erase-agrees` says that every
+-- `Auth` derivation, on every starting heap, makes `exec` and `exec0`
+-- agree on the stop or the finish, the heap, and the observations.
+-- The maps stay on the checked result. The proof is the same reason
+-- as `safe`: the `refused` branch is empty, so the residual footprint
+-- step is the step `exec0` takes. The class is the whole of `Auth`.
+--
 -- `erase` still deletes ghost steps, and `erase-writes` says erasure
--- does not invent a write. Erasing them is not heap-equivalent: the
--- machine reads the shares those steps move. `Muro.Own.Example` is the
--- counterexample. `erase-id` is the identity on programs with no ghost
--- step.
+-- does not invent a write. `erase-id` is the identity on programs with
+-- no ghost step. Deleting those steps and running `exec` on what
+-- remains is not heap-equivalent. `erase-changes-heap` in
+-- `Muro.Own.Example` is an unauthorized program: the split has no
+-- `Auth` derivation, and removing it turns a `refused` stop into a
+-- write that stores 7. That pair is outside `erase-agrees`.
 --
 -- The whole `w` is a parameter of every lemma, not of the module.
 -- When `w` is zero the full share and the unit are the same number.
@@ -1138,8 +1151,119 @@ covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
     (covered-safe {held = held} {p = r} {h = h} {a = a} later a< diff)
 
 ------------------------------------------------------------------------
--- Erasure deletes ghost steps. It does not invent a write. It is not
--- a heap equivalence: `exec` reads the shares those steps move.
+-- The erased machine. No share, no complementary map, no whole, and
+-- no `refused`. Ghost steps do not touch the heap. A heap failure
+-- returns the heap the step was given, as `step` does for `missing`.
+------------------------------------------------------------------------
+
+data One0 : Set where
+  halt0 : Heap → One0
+  go0   : Heap → Maybe Obs → One0
+
+data Out0 : Set where
+  stop0 : Heap → Out0
+  done0 : Heap → List Obs → Out0
+
+step0 : Act → Heap → One0
+step0 (rd a i) h with readCell a i h
+... | nothing = halt0 h
+... | just v  = go0 h (just (saw v))
+step0 (wr a i v) h with writeCell a i v h
+... | nothing = halt0 h
+... | just h1 = go0 h1 (just (wrote a i v))
+step0 (alc a buf) h with a ≟ length h
+... | no _  = halt0 h
+... | yes _ = go0 (proj₁ (allocBuf buf h)) (just (allocated a))
+step0 (fre a) h with freeCell a h
+... | nothing = halt0 h
+... | just h1 = go0 h1 (just (freed a))
+step0 (spl _ _ _) h = go0 h nothing
+step0 (jn _ _ _)  h = go0 h nothing
+step0 (drp _)     h = go0 h nothing
+
+cons0 : Obs → Out0 → Out0
+cons0 _ (stop0 h)     = stop0 h
+cons0 o (done0 h os)  = done0 h (o ∷ os)
+
+exec0 : List Act → Heap → Out0
+exec0 []       h = done0 h []
+exec0 (x ∷ xs) h with step0 x h
+... | halt0 h'           = stop0 h'
+... | go0 h' nothing     = exec0 xs h'
+... | go0 h' (just o)    = cons0 o (exec0 xs h')
+
+------------------------------------------------------------------------
+-- Agreement of a checked run and an erased run. A heap failure is
+-- `missing` on the checked side and `stop0` of that same heap on the
+-- erased side. A finish is the same heap and the same observations.
+-- The permission maps are only on the checked result, so they are
+-- not part of the relation. A stop on either machine drops a prefix
+-- observation: `cons` and `cons0` both do, and `agree0-cons` keeps that.
+------------------------------------------------------------------------
+
+data Agree0 : Out → Out0 → Set where
+  agree-miss : ∀ {h} → Agree0 (stop missing h) (stop0 h)
+  agree-done : ∀ {held p h os} → Agree0 (done held p h os) (done0 h os)
+
+agree0-cons : ∀ {o out out0} →
+  Agree0 out out0 →
+  Agree0 (cons o out) (cons0 o out0)
+agree0-cons agree-miss = agree-miss
+agree0-cons agree-done = agree-done
+
+-- Structural recursion on `Auth`. Each `no` branch is the empty
+-- permission check from `safe`. The `yes` branch is the footprint
+-- step `step0` takes, on the same heap.
+erase-agrees : ∀ {w held p acts held' p'} →
+  Auth w held p acts held' p' →
+  ∀ h → Agree0 (exec w acts held p h) (exec0 acts h)
+erase-agrees (done _ _) _ = agree-done
+erase-agrees {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
+  with 0 <? lookup p a
+... | no ¬p = ⊥-elim (¬p pos)
+... | yes _ with readCell a i h
+... | nothing = agree-miss
+... | just _  = agree0-cons (erase-agrees later h)
+erase-agrees {w = w} {p = p} (do-wr {a = a} {i = i} {v = v} w>0 full later) h
+  with writable? w p a
+... | no ¬w = ⊥-elim (¬w (w>0 , full))
+... | yes _ with writeCell a i v h
+... | nothing = agree-miss
+... | just h1 = agree0-cons (erase-agrees later h1)
+erase-agrees {w = w} {held = held} {p = p}
+             (do-alc {a = b} {buf = buf} zp zh later) h
+  with fresh? held p b
+... | no ¬f = ⊥-elim (¬f (zp , zh))
+... | yes _ with b ≟ length h
+... | no _  = agree-miss
+... | yes _ = agree0-cons (erase-agrees later (proj₁ (allocBuf buf h)))
+erase-agrees {w = w} {p = p} (do-fre {a = a} w>0 full later) h
+  with writable? w p a
+... | no ¬w = ⊥-elim (¬w (w>0 , full))
+... | yes _ with freeCell a h
+... | nothing = agree-miss
+... | just h1 = agree0-cons (erase-agrees later h1)
+erase-agrees {w = w} {held = held} {p = p}
+             (do-spl {a = a} {k = k} {m = m} full eqh sum later) h
+  with split? w held p a k m
+... | no ¬s = ⊥-elim (¬s (full , eqh , sum))
+... | yes _ = erase-agrees later h
+erase-agrees {w = w} {held = held} {p = p}
+             (do-jn {a = a} {k = k} {m = m} eqp eqh sum w>0 later) h
+  with join? w held p a k m
+... | no ¬j = ⊥-elim (¬j (eqp , eqh , sum , w>0))
+... | yes _ = erase-agrees later h
+erase-agrees {w = w} {p = p} (do-drp {r = r} d later) h
+  with dropAll? w p r
+... | no ¬d = ⊥-elim (¬d d)
+... | yes _ = erase-agrees later h
+
+------------------------------------------------------------------------
+-- Erasure deletes ghost steps. It does not invent a write. Running
+-- the checked machine on the deleted program is not a heap
+-- equivalence: `exec` reads the shares those steps move. An `Auth`
+-- derivation is covered by `erase-agrees`: the ghost steps stay in
+-- the list and `exec0` treats them as heap no-ops.
 ------------------------------------------------------------------------
 
 erase : List Act → List Act

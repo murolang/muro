@@ -12,7 +12,10 @@
 --
 -- Erasing the split deletes the step that moved the half. `exec` of
 -- the remaining write, still started from the full share, stores 7.
--- The two heaps differ. Ghost steps are what the machine reads.
+-- The two heaps differ. This program has no `Auth` derivation, so it
+-- is outside `erase-agrees`. Ghost steps are what the checked machine
+-- reads. `exec0` would ignore the split, and that is a different
+-- machine.
 --
 -- Dropping the local half leaves a share at address 0 that is not the
 -- whole. A full local share dropped to any `q` is still full there.
@@ -133,7 +136,10 @@ runs = refl
 
 ------------------------------------------------------------------------
 -- Erasing the split leaves a write that still starts from the full
--- share, so the machine performs it. The heaps do not agree.
+-- share, so the checked machine performs it. The heaps do not agree.
+-- `split-then-write` says this program has no `Auth` derivation.
+-- `erase-agrees` does not apply to it. The ownership check is what
+-- stops the write.
 ------------------------------------------------------------------------
 
 erased-write : erase (spl 0 1 1 ∷ wr 0 0 7 ∷ []) ≡ wr 0 0 7 ∷ []
