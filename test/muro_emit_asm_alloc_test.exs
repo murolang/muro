@@ -165,7 +165,167 @@ defmodule Muro.EmitAsmAllocTest do
       dump = assemble_dump!(header() <> body)
       assert_objdump_copy_encodings(dump)
     end
+
+    test "a frame slot past 1020 reuses one r7 window" do
+      ops = [
+        {:mldr, :v, 0, 300},
+        {:mstr, :v, 0, 301},
+        {:mstr, :v, 0, 302},
+        {:ret, [{:v, 0}]}
+      ]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "far",
+          export: true,
+          prefix: ".Lf",
+          ops: ops,
+          mems: [%{id: 0, words: 400, align: 4}],
+          out_bytes: 0
+        })
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      assert length(Regex.scan(~r/\[r7, #/, body)) >= 2
+    end
+
+    test "the r7 base for 1024..1144 is one add from sp" do
+      body = far_body([{:mldr, :v, 0, 256}, {:mstr, :v, 0, 286}, {:ret, [{:v, 0}]}])
+
+      assert insts(body, "add r7") == ["add r7, sp, #1020"]
+      assert "ldr r0, [r7, #4]" in insts(body)
+      assert "str r0, [r7, #124]" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+
+    test "a returning bl keeps the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:call, "g", [], []},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 1
+      after_call = insts(body) |> Enum.drop_while(&(&1 != "bl g")) |> tl()
+      first_r7 = Enum.find(after_call, &(&1 =~ "r7"))
+      assert first_r7 =~ ~r/^str r\d+, \[r7, #52\]$/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a label rematerializes the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 300},
+          {:label, ".Lf_join"},
+          {:mstr, :v, 0, 301},
+          {:ret, [{:v, 0}]}
+        ])
+
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      [_, tail] = String.split(body, ".Lf_join:\n", parts: 2)
+      assert tail =~ ~r/add r7, sp, r7\n\s+str r\d+, \[r7, #52\]/
+      assemble_dump!(header() <> body)
+    end
+
+    test "a window change rematerializes the far r7 base" do
+      body =
+        far_body([
+          {:mldr, :v, 0, 286},
+          {:mstr, :v, 0, 288},
+          {:mstr, :v, 0, 286},
+          {:ret, [{:v, 0}]}
+        ])
+
+      # 1144 sits on sp+1020, 1152 on sp+1152, then back to sp+1020.
+      assert insts(body, "add r7") == [
+               "add r7, sp, #1020",
+               "add r7, sp, r7",
+               "add r7, sp, #1020"
+             ]
+
+      assert ["ldr r0, [r7, #124]", "str r0, [r7, #0]", "str r0, [r7, #124]"] ==
+               Enum.filter(insts(body), &(&1 =~ ~r/\[r7, #/))
+
+      assert ["movs r7, #4", "lsls r7, r7, #8", "adds r7, #128", "add r7, sp, r7"] ==
+               insts(body)
+               |> Enum.drop_while(&(&1 != "ldr r0, [r7, #124]"))
+               |> Enum.slice(1, 4)
+
+      assemble_dump!(header() <> body)
+    end
   end
+
+  describe "writes_r7?/1" do
+    test "any instruction with r7 as its destination or in a load list writes it" do
+      for line <- [
+            "  movs r7, #4",
+            "  mov r7, r8",
+            "  mvns r7, r1",
+            "  bics r7, r2",
+            "  rors r7, r1",
+            "  sxth r7, r0",
+            "  add r7, sp, #1020",
+            "  add r7, sp, r7",
+            "  ldr r7, [sp, #4]",
+            "  ldr r7, =muro_b_0",
+            "  pop {r4, r7}",
+            "  pop {r4-r7, pc}",
+            "  ldm r0!, {r6, r7}",
+            "  ldm r7!, {r0, r1}",
+            "  stm r7!, {r0}"
+          ] do
+        assert AsmAlloc.writes_r7?(line), line
+      end
+    end
+
+    test "reads of r7, other destinations, and non-instructions do not" do
+      for line <- [
+            "  str r7, [sp, #4]",
+            "  push {r4, r7, lr}",
+            "  cmp r7, #0",
+            "  tst r7, r1",
+            "  bl g",
+            "  beq .L7",
+            "  bx lr",
+            "  ldr r0, [r7, #4]",
+            "  movs r0, r7",
+            "  mov r8, r7",
+            "  bics r1, r7",
+            "  pop {r4, r5, pc}",
+            "  stm r0!, {r7}",
+            ".L7:",
+            "r7:",
+            "  @ r7 is free",
+            ".word r7"
+          ] do
+        refute AsmAlloc.writes_r7?(line), line
+      end
+    end
+  end
+
+  defp far_body(ops) do
+    {:ok, body} =
+      AsmAlloc.lower(%{
+        name: "far",
+        export: true,
+        prefix: ".Lf",
+        ops: ops,
+        mems: [%{id: 0, words: 400, align: 4}],
+        out_bytes: 0
+      })
+
+    body
+  end
+
+  defp insts(body) do
+    body
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "  "))
+    |> Enum.map(&String.trim/1)
+  end
+
+  defp insts(body, prefix), do: Enum.filter(insts(body), &String.starts_with?(&1, prefix))
 
   defp spec(ops) do
     %{
