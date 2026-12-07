@@ -21,8 +21,10 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # recursive protocol, whose residuals lie in the finite node table.
 # `Muro.DerivAdeq` imports that table: a node denotes an infinite
 # protocol, and legality on the table is legality on that denotation
-# when every edge stays inside the table. Five compiled nodes are
-# bisimilar to `unfold`. `shadowS` is not, and neither is an inert slot.
+# when every edge stays inside the table. A variable restores the
+# mu-frame of its binder. `compiled` is that bisimulation for every
+# successful closed elaboration of the derivative fragment. An inert
+# slot is not that unfolding.
 # Check is structurally recursive on the term, with fuel only where it reduces.
 # Productive is the observation theorem for an accepted unfold. It is --safe
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy

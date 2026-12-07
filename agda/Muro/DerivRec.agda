@@ -17,12 +17,13 @@
 -- compiled, so the jump is one unfolding of that guarded head.
 --
 -- The edge is the one elaboration recorded. What that edge denotes
--- is `Muro.DerivAdeq`. On five compiled protocols the denotation is
--- bisimilar to `unfold`, including a jump out of a fresh inner
--- binding and two names on one node. `shadowS` rebinds a name, and
--- there the table and `unfold` disagree. An inert slot is not that
--- unfolding. There is no theorem that every successful closed
--- elaboration denotes `unfold`.
+-- is `Muro.DerivAdeq`. A variable in `Muro.Rec` restores the
+-- mu-frame of its binder and drops frames the path pushed later.
+-- `compiled` says every successful closed elaboration of the
+-- derivative fragment denotes a node bisimilar to `unfold` of
+-- `cont`. The six closed protocols are that theorem, including a
+-- jump out of a fresh inner binding, two names on one node, and
+-- the rebinding `shadowS`. An inert slot is not that unfolding.
 --
 -- Every index `δ*` returns is strictly below the length of the
 -- table (`δ*-in`), so it is a member of the finite list `closure`
@@ -1357,7 +1358,8 @@ closed-load s c eq with
 -- `endS` unfolds one send and one receive and then stops. `rec X. X`
 -- is refused by elaboration, so it has no derivative. `shadowS` pins
 -- the lexical edge: after the inner send, `Z` returns to the outer
--- choice, and the inner `Y` is not the continuation.
+-- choice, and the inner `Y` is not the continuation. `compiled`
+-- says that node is `unfold`.
 ------------------------------------------------------------------------
 
 loopS : SExp

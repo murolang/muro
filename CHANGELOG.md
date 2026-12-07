@@ -37,14 +37,16 @@ prefix of the denotation. `accept-complete∞` and `accept⇔∞` need
 the same bound and the in-range index. `embed` sends a finite
 `Proto` to an `∞Proto`. Forms this fragment does not step embed as
 `vacant`, and `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that
-embedding. `loop-node`, `end-node`, `ch-node`, `flat-node`, and
-`nest-node` are bisimilar to `unfold` of the elaborated protocol:
-a loop, a straight send and receive, a choice, two names on one
-node, and a jump out of a fresh inner binding. `shadow-disagree`
-is `shadowS`, which rebinds `Y`. After the inner send, `cont` keeps
-that environment, and the next left arm is a choice on the table
-and a send in `unfold`. There is no theorem that every successful
-closed elaboration denotes `unfold`.
+embedding. `Muro.Rec` restores a variable to the mu-frame of its binder.
+One `rec` is one frame. A jump drops frames the path pushed
+later. `compiled` says every successful closed elaboration of
+the derivative fragment (end, send, recv, choose, branch, and
+guarded rec) is bisimilar to `unfold` of `cont`. `loop-node`,
+`end-node`, `ch-node`, `flat-node`, `nest-node`, and
+`shadow-node` are that theorem: a loop, a straight send and
+receive, a choice, two names on one node, a jump out of a fresh
+inner binding, and the rebinding `shadowS`. An inert slot is
+not that unfolding.
 
 The page is [Sessions](manual/sessions.md#a-legal-prefix).
 
@@ -55,6 +57,7 @@ the next number when this pull request is the next to merge.
 
 - `agda/Muro/DerivAdeq.agda`
 - `agda/Muro/DerivRec.agda`
+- `agda/Muro/Rec.agda`
 - `agda/Muro/Deriv.agda`
 - `agda/Muro/Prefix.agda`
 - `agda/Muro.agda`
