@@ -50,10 +50,11 @@ allowedDef-spec-evid = refl
 -- `List Nat` is covered too. No run or evid derivation, inferred or
 -- checked, has a subject whose head is spec-only.
 --
--- specHead is also true for the machine-number and tensor type formers
--- (I64, F32, Tensor), so that the classification is total. Those formers
--- have no rule in ⊢ at all, so the theorem says nothing about them; they
--- are outside the fragment (Muro.Frag).
+-- specHead is also true for I64, F32, and Tensor, so the classification
+-- is total. F32 has a spec rule (⇒-f32ty). An F32 operator is a run
+-- term: specHead of it is false. I64 and Tensor still have no rule in
+-- ⊢, and they stay outside the fragment. Nullary WBool has a spec rule
+-- and specHead false.
 --
 -- Adding a constructor to Tm forces a specHead clause. Adding a rule to
 -- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which
@@ -98,6 +99,7 @@ specHead (addt _ _)     = false
 specHead (toi64 _)      = false
 specHead (packi _ _)    = false
 specHead (word _ _)     = false
+specHead (f32 _ _)     = false
 
 -- A constructor spine is never spec-only.
 spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
@@ -122,6 +124,7 @@ no-spec-head-⇒ ns _ (⇒-idt _ _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-dty _) = ns refl
 no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
+no-spec-head-⇒ ns _ ⇒-f32ty = ns refl
 -- Application and annotation pass the head through.
 no-spec-head-⇒ ns h (⇒-app-aff D _ _ _) = no-spec-head-⇒ ns h D
 no-spec-head-⇒ ns h (⇒-app-era D _ _) = no-spec-head-⇒ ns h D
@@ -145,6 +148,8 @@ no-spec-head-⇒ _ () (⇒-pair _ _ _)
 no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-ucons _ _ _)
+no-spec-head-⇒ _ () ⇒-wboolty
+no-spec-head-⇒ _ () (⇒-f32 _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
@@ -337,6 +342,12 @@ spec-⇒-uses (⇒-letp _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-nu _ _ _ _) = refl
 spec-⇒-uses (⇒-unf _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-ucons D _ _) = spec-⇒-uses D
+spec-⇒-uses ⇒-f32ty = refl
+spec-⇒-uses ⇒-wboolty = refl
+spec-⇒-uses (⇒-f32 (f32-lit _)) = refl
+spec-⇒-uses (⇒-f32 (f32-un _ D)) = spec-⇐-uses D
+spec-⇒-uses (⇒-f32 (f32-bin _ _ _ eq)) = sym (ok-inj eq)
+spec-⇒-uses (⇒-f32 (f32-cmp _ _ _ eq)) = sym (ok-inj eq)
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
 spec-⇐-uses (⇐-lam _ _ _ _ D _) with spec-⇐-uses D
