@@ -7,8 +7,9 @@ defmodule Muro.Emit.AsmSel do
   `r12`, or `r8`–`r11`, and spills the rest. A composite parameter stays
   where it arrived: register words are saved, and a stack word is loaded
   at the use. A composite result is written through the hidden pointer.
-  A call copies one outgoing stack word at a time. A jump inside a
-  function is `bl`.
+  A call copies one outgoing stack word at a time. A jump inside the
+  function is a plain `b` while the whole function fits the narrow
+  branch range. Past that, the jump is a `bl`.
   """
 
   import Bitwise

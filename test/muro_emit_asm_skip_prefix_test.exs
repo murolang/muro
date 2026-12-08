@@ -3,7 +3,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
   import ExUnit.CaptureIO
 
-  @half_ok_sha "f7d367449a553fc00327a9a5319a6cbe1528c767e8adf47545fb09f353988324"
+  @half_ok_sha "5f68605bf2686a6a1928fc5ebab210e38608cf09c069d8c8448edb9cbeb26f23"
 
   @has """
   def has : run Π (n : U8) → U8 :=
@@ -31,7 +31,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     assert {:ok, plain} == skipped
     assert plain == nil_prefix
     assert err == ""
-    assert byte_size(plain) == 2077
+    assert byte_size(plain) == 2071
 
     assert :crypto.hash(:sha256, plain) |> Base.encode16(case: :lower) == @half_ok_sha
     refute plain =~ "@ skipped:"

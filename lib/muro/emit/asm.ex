@@ -350,7 +350,7 @@ defmodule Muro.Emit.Asm do
 
     head = [
       ".text",
-      ".align 2"
+      ".align 1"
     ]
 
     sig = [
@@ -573,7 +573,7 @@ defmodule Muro.Emit.Asm do
   defp runtime do
     """
     .text
-    .align 2
+    .align 1
     .global muro_suc
     .type muro_suc, %function
     .thumb_func
@@ -598,7 +598,7 @@ defmodule Muro.Emit.Asm do
       bx lr
       .ltorg
 
-    .align 2
+    .align 1
     .global muro_from_u64
     .type muro_from_u64, %function
     .thumb_func
@@ -616,7 +616,7 @@ defmodule Muro.Emit.Asm do
       pop {r4, pc}
       .ltorg
 
-    .align 2
+    .align 1
     .global muro_to_u64
     .type muro_to_u64, %function
     .thumb_func
@@ -633,7 +633,7 @@ defmodule Muro.Emit.Asm do
       movs r0, r1
       bx lr
 
-    .align 2
+    .align 1
     .global muro_reset
     .type muro_reset, %function
     .thumb_func
@@ -644,7 +644,7 @@ defmodule Muro.Emit.Asm do
       bx lr
       .ltorg
 
-    .align 2
+    .align 1
     .type muro_trap, %function
     .thumb_func
     muro_trap:

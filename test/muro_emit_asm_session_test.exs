@@ -692,7 +692,7 @@ defmodule Muro.EmitAsmSessionTest do
 
   defp emitted(source) do
     Regex.scan(
-      ~r/@ session (.+): one state word\n\.text\n\.align 2\n\.global (\S+)_init\n/,
+      ~r/@ session (.+): one state word\n\.text\n\.align 1\n\.global (\S+)_init\n/,
       source
     )
     |> Enum.map(fn [_, name, base] -> {name, base} end)

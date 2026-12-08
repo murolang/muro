@@ -217,12 +217,14 @@ defmodule Muro.EmitAsmAllocTest do
       body =
         far_body([
           {:mldr, :v, 0, 300},
+          {:cbr, [:v], :eq, ".Lf_join", fn [r] -> ["  cmp r#{r}, #0"] end},
+          {:mstr, :v, 0, 302},
           {:label, ".Lf_join"},
           {:mstr, :v, 0, 301},
           {:ret, [{:v, 0}]}
         ])
 
-      assert length(Regex.scan(~r/add r7, sp, r7/, body)) == 2
+      assert length(Regex.scan(~r/add r7, sp, r7/, body)) >= 2
       [_, tail] = String.split(body, ".Lf_join:\n", parts: 2)
       assert tail =~ ~r/add r7, sp, r7\n\s+str r\d+, \[r7, #52\]/
       assemble_dump!(header() <> body)

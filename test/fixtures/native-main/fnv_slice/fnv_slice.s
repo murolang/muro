@@ -6,7 +6,7 @@
 .thumb
 
 .text
-.align 2
+.align 1
 .global offset
 .type offset, %function
 .thumb_func
@@ -22,7 +22,7 @@ offset:
 .size offset, .-offset
 
 .text
-.align 2
+.align 1
 .global prime
 .type prime, %function
 .thumb_func
@@ -37,7 +37,7 @@ prime:
 .size prime, .-prime
 
 .text
-.align 2
+.align 1
 .global mix
 .type mix, %function
 .thumb_func
@@ -56,7 +56,7 @@ mix:
 .size mix, .-mix
 
 .text
-.align 2
+.align 1
 .global hash
 .type hash, %function
 .thumb_func
@@ -70,7 +70,7 @@ hash:
 .Lp3_0:
   cmp r5, #0
   bne .Lp3_M0
-  bl .Lp3_1
+  b .Lp3_1
 .Lp3_M0:
   movs r0, r4
   movs r1, r5
@@ -85,7 +85,7 @@ hash:
   movs r3, r6
   bl step0
   movs r6, r0
-  bl .Lp3_0
+  b .Lp3_0
 .Lp3_1:
   movs r0, r6
   add sp, #32
@@ -93,7 +93,7 @@ hash:
 .size hash, .-hash
 
 .text
-.align 2
+.align 1
 .type step0, %function
 .thumb_func
 step0:
@@ -107,7 +107,7 @@ step0:
 .size step0, .-step0
 
 .text
-.align 2
+.align 1
 .global hashEmpty
 .type hashEmpty, %function
 .thumb_func
@@ -127,7 +127,7 @@ hashEmpty:
 .size hashEmpty, .-hashEmpty
 
 .text
-.align 2
+.align 1
 .global hashA
 .type hashA, %function
 .thumb_func
