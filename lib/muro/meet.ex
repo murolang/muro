@@ -316,7 +316,10 @@ defmodule Muro.Meet do
     end
   end
 
-  # The failure arm is not how the two success continuations meet.
+  # Agda `Muro.Meet.Meetsρ`. A `put` and the matching `get` fire together,
+  # and so do `pick`/`cover`, a bit `put`/`iget`, and a value `put`/`mget`.
+  # `done` against `stop` is not a finish. `on_fail` is outside that model:
+  # the success continuation is what is matched.
   defp step({:on_fail, recv, _, _}, q, lp, rq, li, ri, penv, qenv, seen, fuel, book) do
     step(recv, q, lp, rq, li, ri, penv, qenv, seen, fuel, book)
   end

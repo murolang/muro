@@ -124,7 +124,10 @@ defmodule Muro.Async do
 
   defp publish(g), do: %{states: Enum.reverse(g.states), transitions: Enum.reverse(g.transitions)}
 
-  # `seen` is the path, so a cycle stops. `expanded` is the whole search:
+  # Agda `checkN`: every child of a `go` class, a fault stops the search.
+  # Finite processes shrink, so Agda bounds the walk by the process size.
+  # A source `rec` does not shrink; `seen` is that path, and a repeat is
+  # accepted. `expanded` is the whole search:
   # a state reached by another schedule is not expanded again, and its
   # outgoing transitions are not recorded twice. Each key is expanded at
   # most once.
@@ -157,6 +160,7 @@ defmodule Muro.Async do
 
   defp mark_expanded(g, key), do: %{g | expanded: MapSet.put(g.expanded, key)}
 
+  # Agda `checkC` on `isGo`: the children in order, and the first fault wins.
   defp walk([], _seen, _trace, g, _here), do: {:ok, g}
 
   defp walk([{conf, label, meta} | rest], seen, trace, g, here) do
@@ -228,8 +232,11 @@ defmodule Muro.Async do
      conf.le, conf.re}
   end
 
+  # Agda `Muro.Async.classify`: merge of the left reaction and the right.
   defp classify(conf), do: merge(react(conf, :left), react(conf, :right), conf)
 
+  # Agda `Muro.Async.merge`. A left fault wins, then a right fault, then both
+  # steps (left child first), then one step, then `idle`.
   defp merge({:bad, reason}, _right, _conf), do: {:bad, reason}
   defp merge(_left, {:bad, reason}, _conf), do: {:bad, reason}
 
@@ -240,6 +247,9 @@ defmodule Muro.Async do
   defp merge(:wait, {:go, c, lab, meta}, _conf), do: {:go, [{c, lab, meta}]}
   defp merge(:wait, :wait, conf), do: idle(conf)
 
+  # Agda `Muro.Async.idle` / `idleOn`. Both halted and both queues empty is
+  # final, `done` against `stop` included. Both halted with a message is an
+  # orphan. Otherwise the configuration is dead.
   defp idle(conf) do
     if halted?(conf.lp, conf.le) and halted?(conf.rp, conf.re) do
       if conf.l2r == [] and conf.r2l == [] do
@@ -260,6 +270,8 @@ defmodule Muro.Async do
     end
   end
 
+  # Agda `reactL` and `reactR` (`reactOnL` / `reactOnR`). One function, the
+  # side selects the process and the queue. `on_fail` is outside that model.
   defp react(conf, side) do
     {proc, env} = pull(conf, side)
 
