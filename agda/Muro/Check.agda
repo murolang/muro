@@ -34,6 +34,7 @@ open import Muro.Base
 open import Muro.Syntax
 open import Muro.Subst
 open import Muro.Word using (wordStep; wordTy; optTy)
+open import Muro.F32Bits using (finite32)
 open import Muro.WordLink using (decide; Link)
 import Muro.WordLaw as WordLaw
 open import Muro.Env public
@@ -196,6 +197,7 @@ mutual
   varUses′ x (toi64 t) n = varUses x t n
   varUses′ x (packi a b) n = varUses x b (varUses x a n)
   varUses′ x (word _ ts) n = varUsesList x ts n
+  varUses′ x (f32 _ ts) n = varUsesList x ts n
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n
@@ -560,6 +562,7 @@ mutual
   synEqD (toi64 t)      (toi64 t′)     = synEq t t′
   synEqD (packi x y)    (packi x′ y′)  = synEq x x′ ∧ synEq y y′
   synEqD (word op ts)   (word op′ ts′) = wop≡ᵇ op op′ ∧ synEqList ts ts′
+  synEqD (f32 op ts)    (f32 op′ ts′)  = fop≡ᵇ op op′ ∧ synEqList ts ts′
   synEqD _              _              = false
 
 -- Definitions whose unfolding is already in progress.
@@ -691,6 +694,10 @@ mutual
   convND k σ seen (packi x y)   (packi x′ y′) = convGo k σ seen x x′ >> convGo k σ seen y y′
   convND k σ seen (word op ts)  (word op′ ts′) =
     guard "word operator mismatch" (wop≡ᵇ op op′) >>
+    convArgs seen k σ ts ts′
+  -- Same operator, pointwise arguments. No equation moves an operator.
+  convND k σ seen (f32 op ts)   (f32 op′ ts′) =
+    guard "f32 operator mismatch" (fop≡ᵇ op op′) >>
     convArgs seen k σ ts ts′
   convND _ _ _    u             v             =
     fail ("cannot convert " ++ showTm u ++ " ≁ " ++ showTm v)
@@ -975,6 +982,42 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] t ⇐ wordTy k
     → σ , Γ ⊢[ m ] word wsome (t ∷ []) ⇒ optTy k
 
+  -- Uninterpreted F32. Judgement packs these into one ⇒-f32.
+  -- A literal is a finite bit pattern. Comparisons yield nullary WBool.
+  ⇒-flit : ∀ {m n}
+    → finite32 n ≡ true
+    → σ , Γ ⊢[ m ] f32 (flit n) [] ⇒ f32ty
+  ⇒-fneg : ∀ {m t}
+    → σ , Γ ⊢[ m ] t ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fneg (t ∷ []) ⇒ f32ty
+  ⇒-frsqrt : ∀ {m t}
+    → σ , Γ ⊢[ m ] t ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 frsqrt (t ∷ []) ⇒ f32ty
+  ⇒-fadd : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fadd (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-fsub : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fsub (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-fmul : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fmul (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-fdiv : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fdiv (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-fmin : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fmin (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-fmax : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fmax (x ∷ y ∷ []) ⇒ f32ty
+  ⇒-flt : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 flt (x ∷ y ∷ []) ⇒ word wbool []
+  ⇒-fle : ∀ {m x y}
+    → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
+    → σ , Γ ⊢[ m ] f32 fle (x ∷ y ∷ []) ⇒ word wbool []
+
 data _,_⊢[_]_⇐_ σ Γ where
   ⇐-conv : ∀ {m e A B}
     → σ , Γ ⊢[ m ] e ⇒ B
@@ -1188,6 +1231,7 @@ mutual
   hasSelf s (toi64 t)      = hasSelf s t
   hasSelf s (packi x y)    = hasSelf s x ∨ hasSelf s y
   hasSelf s (word _ ts)    = hasSelfList s ts
+  hasSelf s (f32 _ ts)     = hasSelfList s ts
   hasSelf s (lam _ A t)    = hasSelf s A ∨ hasSelf s t
   hasSelf s (pi _ A B)     = hasSelf s A ∨ hasSelf s B
   hasSelf s (prod A B)     = hasSelf s A ∨ hasSelf s B
@@ -1381,6 +1425,7 @@ mutual
   tail-go B (toi64 t) false nb eq = absent-only B (toi64 t) nb eq refl
   tail-go B (packi x y) false nb eq = absent-only B (packi x y) nb eq refl
   tail-go B (word op ts) false nb eq = absent-only B (word op ts) nb eq refl
+  tail-go B (f32 op ts) false nb eq = absent-only B (f32 op ts) nb eq refl
 
   -- Carry the view as an argument so unfCall reduces on it.
   unf-go : ∀ {n} (B : List ℕ) (s f : Tm n) (v : StepFun f)
@@ -1438,6 +1483,7 @@ mutual
   call-ok _ (toi64 _) eq = ⊥-elim (boom refl eq)
   call-ok _ (packi _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (word _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (f32 _ _) eq = ⊥-elim (boom refl eq)
 
 -- guardedTail B t ≡ true reflects GuardedTail B t.
 guardedTail-reflects : ∀ {n} (B : List ℕ) (t : Tm n) → guardedTail B t ≡ true → GuardedTail B t
@@ -1496,6 +1542,7 @@ mutual
   occℕ i (toi64 t)      = occℕ i t
   occℕ i (packi a b)    = occℕ i a ∨ occℕ i b
   occℕ i (word _ ts)    = occℕList i ts
+  occℕ i (f32 _ ts)     = occℕList i ts
   occℕ _ _              = false
 
   occℕList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -1672,6 +1719,7 @@ pairStep-ok _ (addt _ _) ()
 pairStep-ok _ (toi64 _) ()
 pairStep-ok _ (packi _ _) ()
 pairStep-ok _ (word _ _) ()
+pairStep-ok _ (f32 _ _) ()
 
 guardedStep-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedStep B t ≡ ok tt → StepGuard B t
 guardedStep-ok B (lam _ _ t) eq = sg-lam (pairStep-ok B t eq)
@@ -1714,6 +1762,7 @@ guardedStep-ok _ (addt _ _) ()
 guardedStep-ok _ (toi64 _) ()
 guardedStep-ok _ (packi _ _) ()
 guardedStep-ok _ (word _ _) ()
+guardedStep-ok _ (f32 _ _) ()
 
 unfold-from : ∀ {n} k σ (B : List ℕ) (f : Tm n)
   → (whnf k σ f >>= guardedStep B) ≡ ok tt → UnfoldGuard k σ B f
@@ -1760,6 +1809,7 @@ mutual
   occurs x (toi64 t)      = occurs x t
   occurs x (packi a b)    = occurs x a ∨ occurs x b
   occurs x (word _ ts)    = occursList x ts
+  occurs x (f32 _ ts)     = occursList x ts
   occurs _ _              = false
 
   occursList : ∀ {n} → Fin n → List (Tm n) → Bool
@@ -1819,6 +1869,7 @@ mutual
   occursD i (toi64 t)      = occursD i t
   occursD i (packi a b)    = occursD i a ∨ occursD i b
   occursD i (word _ ts)    = occursDList i ts
+  occursD i (f32 _ ts)     = occursDList i ts
   occursD _ _              = false
 
   occursDList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -1875,6 +1926,7 @@ mutual
   absentGo k σ i seen (toi64 t)      = absentD k σ i seen t
   absentGo k σ i seen (packi a b)    = absentD k σ i seen a ∧ absentD k σ i seen b
   absentGo k σ i seen (word _ ts)    = absentDList k σ i seen ts
+  absentGo k σ i seen (f32 _ ts)     = absentDList k σ i seen ts
   absentGo k σ i seen (mData e P ars bs) = absentD k σ i seen e ∧ absentD k σ i seen P ∧ absentDList k σ i seen bs
   absentGo k σ i seen (dty j)        = absentData k σ i seen j
   absentGo _ _ _ _ _                 = true
@@ -2607,6 +2659,10 @@ mutual
   -- ⇒-word. Types are spec-only. Operations are allowed in every mode.
   infer′ k σ rs Γ (word op ts) m _ = inferWord k σ rs Γ m op ts
 
+  -- ⇒-f32. Uninterpreted: the literal's bits pass finite32, and the
+  -- other operators only check their arguments. No clause reduces one.
+  infer′ k σ rs Γ (f32 op ts) m _ = inferF32 k σ rs Γ m op ts
+
   inferWord : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → WOp → List (Tm n) → Result (Tm n × UseVec n)
   inferWord {n} k σ rs Γ m op ts = go op m ts
     where
@@ -2715,6 +2771,42 @@ mutual
     go wlink _ _ = fail "wlink requires an expected type"
     go wlaw _ _ = fail "wlaw requires an expected type"
     go wnone _ _ = fail "wnone requires an expected Opt type"
+
+  -- ⇒-flit, ⇒-fneg, ⇒-frsqrt, ⇒-fadd, ⇒-fsub, ⇒-fmul, ⇒-fdiv,
+  -- ⇒-fmin, ⇒-fmax, ⇒-flt, ⇒-fle. Judgement packs these into ⇒-f32.
+  -- A literal is a name for a finite bit pattern. Comparisons infer
+  -- nullary WBool. Every other operator infers F32.
+  inferF32 : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → FOp → List (Tm n) → Result (Tm n × UseVec n)
+  inferF32 {n} k σ rs Γ m op ts = go op ts
+    where
+    unaF : List (Tm n) → Result (Tm n × UseVec n)
+    unaF (t ∷ []) =
+      check k σ rs Γ m t f32ty >>= λ u →
+      ok (f32ty , u)
+    unaF _ = fail "f32 operator takes one argument"
+
+    two : List (Tm n) → Tm n → Result (Tm n × UseVec n)
+    two (x ∷ y ∷ []) R =
+      check k σ rs Γ m x f32ty >>= λ ux →
+      check k σ rs Γ m y f32ty >>= λ uy →
+      combine m ux uy >>= λ uses →
+      ok (R , uses)
+    two _ _ = fail "f32 operator takes two arguments"
+
+    go : FOp → List (Tm n) → Result (Tm n × UseVec n)
+    go (flit b) [] =
+      if finite32 b then ok (f32ty , u0s) else fail "f32 literal is not finite"
+    go (flit _) _ = fail "f32 literal takes no arguments"
+    go fneg ts = unaF ts
+    go frsqrt ts = unaF ts
+    go fadd ts = two ts f32ty
+    go fsub ts = two ts f32ty
+    go fmul ts = two ts f32ty
+    go fdiv ts = two ts f32ty
+    go fmin ts = two ts f32ty
+    go fmax ts = two ts f32ty
+    go flt ts = two ts (word wbool [])
+    go fle ts = two ts (word wbool [])
 
   -- ⇐-lam: against a Π after whnf; otherwise inferred and converted.
   check′ k σ rs Γ m (lam q A t) T = checkLam k σ rs Γ m (lam q A t) T (viewPi k σ T)
@@ -2975,6 +3067,7 @@ mutual
   seedWalk k σ B Γ m (toi64 t)   = seedWalk k σ B Γ m t
   seedWalk k σ B Γ m (packi x y) = seedWalk k σ B Γ m x >> seedWalk k σ B Γ m y
   seedWalk k σ B Γ m (word _ ts) = seedWalkList k σ B Γ m ts
+  seedWalk k σ B Γ m (f32 _ ts)  = seedWalkList k σ B Γ m ts
   seedWalk _ _ _ _ _ _           = ok tt
 
   seedWalkList : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → List (Tm n) → Result ⊤
@@ -3094,6 +3187,7 @@ mutual
   mentions (toi64 t)      = mentions t
   mentions (packi a b)    = cats (mentions a) (mentions b)
   mentions (word _ ts)    = mentionsList ts
+  mentions (f32 _ ts)     = mentionsList ts
   mentions _              = []
 
   mentionsList : ∀ {n} → List (Tm n) → List ℕ
