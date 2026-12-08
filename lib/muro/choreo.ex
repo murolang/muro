@@ -14,8 +14,10 @@ defmodule Muro.Choreo do
   mirror of `local` in `agda/Muro/ChoreoLive.agda`. A choice is `sel` for
   the chooser and `bra` for every other role. `restrict/3` reads that
   local type back down to the binary session of one peer. It is the
-  mirror of `restrictL` there, and it agrees with `project/3`. A
-  plain-merge refusal names `role`, the role whose local type this is.
+  mirror of `restrictL` there, and it agrees with `project/3`. `restrict-agrees`
+  in Agda states that agreement against `projectBin`, and `project` is
+  `erase` of `projectBin`. A plain-merge refusal names `role`, the role
+  whose local type this is.
 
   `prefix/3` is the legal-prefix judgment of the global type in its
   written order, the Elixir mirror of `accept` in
