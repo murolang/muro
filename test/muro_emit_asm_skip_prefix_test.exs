@@ -308,6 +308,31 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     assert src =~ "\nmuro_empty_bytes:\n"
   end
 
+  test "a quoted string in a symbol operand is not renamed" do
+    src = """
+    has:
+      .word "has"
+      .word "has", has
+      .word "has\\"has", has
+      .long tab-.
+      ldr r0, ="has"
+      ldr r1, =has
+    tab:
+      bx lr
+    """
+
+    out = Muro.Emit.Asm.prefix_source(src, "p_")
+    lines = String.split(out, "\n")
+
+    assert "  .word \"has\"" in lines
+    assert "  .word \"has\", p_has" in lines
+    assert "  .word \"has\\\"has\", p_has" in lines
+    assert "  ldr r0, =\"has\"" in lines
+    assert "  ldr r1, =p_has" in lines
+    refute out =~ "\"p_has\""
+    assert src == Muro.Emit.Asm.prefix_source(src, nil)
+  end
+
   test "a symbol is renamed only where a symbol can stand" do
     src = """
     @ a comment that names has: and unified
@@ -367,7 +392,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
     lines = String.split(out, "\n")
     for line <- expect, do: assert(line in lines, "missing #{inspect(line)} in\n#{out}")
-    assert out == Muro.Emit.Asm.prefix_source(src, nil) |> then(fn _ -> out end)
+    assert src == Muro.Emit.Asm.prefix_source(src, nil)
   end
 
   test "a session layout base takes the prefix" do

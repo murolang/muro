@@ -1113,7 +1113,6 @@ defmodule Muro.Emit.Asm do
   defp prefixed_label(".L" <> rest, prefix), do: ".L" <> prefix <> rest
   defp prefixed_label(name, prefix), do: prefix <> name
 
-  @ident ~r/(?<![A-Za-z0-9_.$%])[A-Za-z_.$][A-Za-z0-9_.$]*/
   @branch ~r/^(b|bl|b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)|cbz|cbnz)(\.[nw])?$/
 
   defp prefix_line(line, renames) do
@@ -1273,10 +1272,16 @@ defmodule Muro.Emit.Asm do
 
   defp rename_name(name, renames), do: Map.get(renames, name, name)
 
+  @expr_token ~r/"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9_.$%])[A-Za-z_.$][A-Za-z0-9_.$]*/
+
   # Symbol terms inside an expression such as `name`, `.-name`, or
   # `name+4`. A quoted string and a `%word` are skipped.
+  # A quoted span, `"..."`, is left as written.
   defp rename_expr(expr, renames) do
-    Regex.replace(@ident, expr, fn tok -> rename_name(tok, renames) end)
+    Regex.replace(@expr_token, expr, fn
+      "\"" <> _ = quoted -> quoted
+      tok -> rename_name(tok, renames)
+    end)
   end
 
   # `.rodata.<symbol>` and `.text.<symbol>`: the symbol follows the second
