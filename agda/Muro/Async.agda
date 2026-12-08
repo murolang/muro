@@ -447,7 +447,7 @@ takeBit : Msg → TakeBit
 takeBit (lab _) = bbad
 takeBit (pay w ca) with ty≟ w bit
 ... | no′ _ = bbad
-... | yes′ refl with asBit ca
+... | yes′ _ with asBit ca
 ... | just b0 = bb0 ca
 ... | just b1 = bb1 ca
 ... | nothing = bbad
@@ -633,33 +633,35 @@ recvMgetR c A x ps eq with l2r c
   drop : rp c ≡ mget A x ps → size R ≤ sizeArms ps → size (lp c) + size R < measure c
   drop refl le = ltArmR (lp c) R ps le
 
+-- The same clauses `reactL` used to keep in a `where`. A proof matches
+-- the process and the step still reduces.
+reactOnL : (c : Conf) (P : Proc) → lp c ≡ P → Act c
+reactOnL c done _ = waits
+reactOnL c stop _ = waits
+reactOnL c (put _ v P) eq = sendPutL c v P eq
+reactOnL c (get A x P) eq = recvGetL c A x P eq
+reactOnL c (pick0 P) eq = sendLabL c false P (inj₁ eq)
+reactOnL c (pick1 P) eq = sendLabL c true P (inj₂ eq)
+reactOnL c (cover P Q) eq = recvCoverL c P Q eq
+reactOnL c (iget x P Q) eq = recvIgetL c x P Q eq
+reactOnL c (mget A x ps) eq = recvMgetL c A x ps eq
+
 reactL : (c : Conf) → Act c
-reactL c = onL (lp c) refl
-  where
-  onL : (P : Proc) → lp c ≡ P → Act c
-  onL done _ = waits
-  onL stop _ = waits
-  onL (put _ v P) eq = sendPutL c v P eq
-  onL (get A x P) eq = recvGetL c A x P eq
-  onL (pick0 P) eq = sendLabL c false P (inj₁ eq)
-  onL (pick1 P) eq = sendLabL c true P (inj₂ eq)
-  onL (cover P Q) eq = recvCoverL c P Q eq
-  onL (iget x P Q) eq = recvIgetL c x P Q eq
-  onL (mget A x ps) eq = recvMgetL c A x ps eq
+reactL c = reactOnL c (lp c) refl
+
+reactOnR : (c : Conf) (P : Proc) → rp c ≡ P → Act c
+reactOnR c done _ = waits
+reactOnR c stop _ = waits
+reactOnR c (put _ v P) eq = sendPutR c v P eq
+reactOnR c (get A x P) eq = recvGetR c A x P eq
+reactOnR c (pick0 P) eq = sendLabR c false P (inj₁ eq)
+reactOnR c (pick1 P) eq = sendLabR c true P (inj₂ eq)
+reactOnR c (cover P Q) eq = recvCoverR c P Q eq
+reactOnR c (iget x P Q) eq = recvIgetR c x P Q eq
+reactOnR c (mget A x ps) eq = recvMgetR c A x ps eq
 
 reactR : (c : Conf) → Act c
-reactR c = onR (rp c) refl
-  where
-  onR : (P : Proc) → rp c ≡ P → Act c
-  onR done _ = waits
-  onR stop _ = waits
-  onR (put _ v P) eq = sendPutR c v P eq
-  onR (get A x P) eq = recvGetR c A x P eq
-  onR (pick0 P) eq = sendLabR c false P (inj₁ eq)
-  onR (pick1 P) eq = sendLabR c true P (inj₂ eq)
-  onR (cover P Q) eq = recvCoverR c P Q eq
-  onR (iget x P Q) eq = recvIgetR c x P Q eq
-  onR (mget A x ps) eq = recvMgetR c A x ps eq
+reactR c = reactOnR c (rp c) refl
 
 ------------------------------------------------------------------------
 -- Classification. A reception on either side wins, the left one
@@ -700,16 +702,18 @@ data Class (c : Conf) : Set where
   isGo : (c0 : Conf) → measure c0 < measure c →
          List (Σ Conf (λ d → measure d < measure c)) → Class c
 
+-- The same eight clauses, lifted so a proof can case on the queues
+-- and the halted bits and obtain the class without a `where`.
+idleOn : (c : Conf) → Maybe (halt (lp c) ≡ true) → Maybe (halt (rp c) ≡ true) →
+         (lq rq : List Msg) → l2r c ≡ lq → r2l c ≡ rq → Class c
+idleOn c (just hp) (just hq) [] [] eqL eqR = isFinal eqL eqR hp hq
+idleOn c (just _) (just _) [] (_ ∷ _) _ _ = isOrphan
+idleOn c (just _) (just _) (_ ∷ _) _ _ _ = isOrphan
+idleOn c (just _) nothing _ _ _ _ = isDead
+idleOn c nothing _ _ _ _ _ = isDead
+
 idle : (c : Conf) → Class c
-idle c = on (halt? (lp c)) (halt? (rp c)) (l2r c) (r2l c) refl refl
-  where
-  on : Maybe (halt (lp c) ≡ true) → Maybe (halt (rp c) ≡ true) →
-       (lq rq : List Msg) → l2r c ≡ lq → r2l c ≡ rq → Class c
-  on (just hp) (just hq) [] [] eqL eqR = isFinal eqL eqR hp hq
-  on (just _) (just _) [] (_ ∷ _) _ _ = isOrphan
-  on (just _) (just _) (_ ∷ _) _ _ _ = isOrphan
-  on (just _) nothing _ _ _ _ = isDead
-  on nothing _ _ _ _ _ = isDead
+idle c = idleOn c (halt? (lp c)) (halt? (rp c)) (l2r c) (r2l c) refl refl
 
 merge : ∀ {c} → Act c → Act c → Class c
 merge {c} (bads m) _ = isRecv m sideL
@@ -779,44 +783,73 @@ boundNext a<b b≤ = ≤-pred (≤-trans a<b b≤)
 -- empty, which `notBoth` refuses.
 ------------------------------------------------------------------------
 
--- `deliver` matches the class as a value. The equality puts that
+-- `checkC` matches the class as a value. The equality puts that
 -- class back on `classify`, so the result is `Safe` of this
--- configuration. At zero a step is `notBoth`. The two clauses are
--- split on `n` so the bound `le` is `≤ nzero` or `≤ suc n`.
+-- configuration. At zero a step is `notBoth`. The clauses are split
+-- on `n` so the bound `le` is `≤ nzero` or `≤ suc n`. The child walk
+-- stays in the step clause, so a concrete meeting reduces by matching
+-- the class it computed. `checkN` is that function on `classify`.
 checkN : (n : ℕ) (c : Conf) → measure c ≤ n → Result c
-checkN nzero c le = deliver (classify c) refl
+checkC : (n : ℕ) (c : Conf) (le : measure c ≤ n) (cl : Class c) →
+         classify c ≡ cl → Result c
+
+-- The first child's result is an argument, so a proof can substitute
+-- `ok` for the call of `checkN`. An empty tail is acceptance of that
+-- child. One tail child is `onOne`. A longer tail is the same walk.
+nextGo : (n : ℕ) (c : Conf) (le : measure c ≤ nsuc n)
+         (c0 : Conf) (lt : measure c0 < measure c) (cs : List (Child c))
+         (eq : classify c ≡ isGo c0 lt cs) →
+         Result c0 → Result c
+onOne : {c : Conf} (c0 : Conf) (lt : measure c0 < measure c)
+        (d : Conf) (ltd : measure d < measure c)
+        (eq : classify c ≡ isGo c0 lt ((d , ltd) ∷ []))
+        (s0 : Safe c0) → Result d → Result c
+
+checkN n c le = checkC n c le (classify c) refl
+
+checkC nzero c le (isFinal a b d e) eq =
+  ok (subst (SafeAt c) (sym eq) (s-final a b d e))
+checkC nzero c le isOrphan _ = bad forphan
+checkC nzero c le isDead _ = bad fdead
+checkC nzero c le (isRecv m s) _ = bad (freception m s)
+checkC nzero c le (isGo _ lt _) _ = ⊥-elim (notBoth lt le)
+checkC (nsuc n′) c le (isFinal a b d e) eq =
+  ok (subst (SafeAt c) (sym eq) (s-final a b d e))
+checkC (nsuc n′) c le isOrphan _ = bad forphan
+checkC (nsuc n′) c le isDead _ = bad fdead
+checkC (nsuc n′) c le (isRecv m s) _ = bad (freception m s)
+checkC (nsuc n′) c le (isGo c0 lt cs) eq =
+  nextGo n′ c le c0 lt cs eq (checkN n′ c0 (boundNext lt le))
+
+nextGo n c le c0 lt cs eq (bad f) = bad f
+nextGo n c le c0 lt [] eq (ok s0) =
+  ok (subst (SafeAt c) (sym eq) (s-go c0 lt [] s0 anil))
+nextGo n c le c0 lt ((d , ltd) ∷ []) eq (ok s0) =
+  onOne c0 lt d ltd eq s0 (checkN n d (boundNext ltd le))
+nextGo n c le c0 lt cs eq (ok s0) = more s0
   where
-  deliver : (cl : Class c) → classify c ≡ cl → Result c
-  deliver (isFinal a b d e) eq = ok (subst (SafeAt c) (sym eq) (s-final a b d e))
-  deliver isOrphan _ = bad forphan
-  deliver isDead _ = bad fdead
-  deliver (isRecv m s) _ = bad (freception m s)
-  deliver (isGo _ lt _) _ = ⊥-elim (notBoth lt le)
-checkN (nsuc n′) c le = deliver (classify c) refl
-  where
-  deliver : (cl : Class c) → classify c ≡ cl → Result c
-  deliver (isFinal a b d e) eq = ok (subst (SafeAt c) (sym eq) (s-final a b d e))
-  deliver isOrphan _ = bad forphan
-  deliver isDead _ = bad fdead
-  deliver (isRecv m s) _ = bad (freception m s)
-  deliver (isGo c0 lt cs) eq = next (checkN n′ c0 (boundNext lt le))
+  more : Safe c0 → Result c
+  more s0 = sealed s0 (kids cs)
     where
-    next : Result c0 → Result c
-    next (bad f) = bad f
-    next (ok s0) = sealed s0 (kids cs)
+    kids : (ps : List (Child c)) → Fault ⊎ All (λ p → Safe (proj₁ p)) ps
+    kids [] = inj₂ anil
+    kids ((d′ , ltd′) ∷ ps) =
+      join (checkN n d′ (boundNext ltd′ le)) (kids ps)
       where
-      kids : (ps : List (Child c)) → Fault ⊎ All (λ p → Safe (proj₁ p)) ps
-      kids [] = inj₂ anil
-      kids ((d , ltd) ∷ ps) = cons (checkN n′ d (boundNext ltd le)) (kids ps)
-        where
-        cons : Result d → Fault ⊎ All (λ p → Safe (proj₁ p)) ps →
-               Fault ⊎ All (λ p → Safe (proj₁ p)) ((d , ltd) ∷ ps)
-        cons (bad f) _ = inj₁ f
-        cons (ok _) (inj₁ f) = inj₁ f
-        cons (ok s) (inj₂ ss) = inj₂ (acons s ss)
-      sealed : Safe c0 → Fault ⊎ All (λ p → Safe (proj₁ p)) cs → Result c
-      sealed _ (inj₁ f) = bad f
-      sealed s0 (inj₂ ss) = ok (subst (SafeAt c) (sym eq) (s-go c0 lt cs s0 ss))
+      join : Result d′ → Fault ⊎ All (λ q → Safe (proj₁ q)) ps →
+             Fault ⊎ All (λ q → Safe (proj₁ q)) ((d′ , ltd′) ∷ ps)
+      join (bad f) _ = inj₁ f
+      join (ok _) (inj₁ f) = inj₁ f
+      join (ok s) (inj₂ ss) = inj₂ (acons s ss)
+    sealed : Safe c0 → Fault ⊎ All (λ q → Safe (proj₁ q)) cs → Result c
+    sealed _ (inj₁ f) = bad f
+    sealed s0′ (inj₂ ss) =
+      ok (subst (SafeAt c) (sym eq) (s-go c0 lt cs s0′ ss))
+
+onOne {c} c0 lt d ltd eq s0 (bad f) = bad f
+onOne {c} c0 lt d ltd eq s0 (ok s) =
+  ok (subst (SafeAt c) (sym eq)
+        (s-go c0 lt ((d , ltd) ∷ []) s0 (acons s anil)))
 
 check : (c : Conf) → Result c
 check c = checkN (measure c) c ≤-refl

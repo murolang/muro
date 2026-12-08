@@ -10,7 +10,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # checkDatas), SigWf (WfSig when every body is chk), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
-# AsyncSync, AsyncRec, Temporal (Source, Bridge, Graph, Safety, Live,
+# AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe: no postulates,
 # no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
@@ -74,8 +74,10 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivAdeq.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRec.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRecStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Temporal.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Temporal/Source.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Temporal/Bridge.agda
