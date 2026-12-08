@@ -2,8 +2,12 @@
 -- Deadlock freedom for a finite choreography, with no crashes.
 --
 -- The execution model is synchronous rendezvous. `msg a b ℓ A` is one
--- send and one receive. `pick p ℓ` is the chooser selecting `ℓ` while
--- every other role takes that arm. There are no queues.
+-- send and one receive. A choice is a synchronous multicast step:
+-- `pick p ℓ` is the chooser selecting `ℓ`, and every other role of the
+-- choreography takes that arm in the same step. `Ready` requires every
+-- other role to be at its `bra p`. An asynchronous reading, where a
+-- role learns the choice only when it interacts, is not this model.
+-- There are no queues.
 --
 -- `g ─[ e ]→ᵍ g′` is the written-order step, plus a message firing
 -- under a prefix message that shares no role with it. A choice fires
@@ -20,7 +24,9 @@
 --
 -- `WellFormed` is the structural part of `Muro.Choreo.check/4`.
 -- `choreo-progress` says every reachable projected system is all end,
--- or it can step. The design note is `agda/Muro/ChoreoLive.md`.
+-- or it can step. That system is every role running its full local
+-- projection. It is not about processes that conform pairwise.
+-- The design note is `agda/Muro/ChoreoLive.md`.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -1076,6 +1082,11 @@ arm-witness (here {ℓ = ℓ}) (al∷ {ℓ = k} {g = g} {L = L} {as = as} {r = r
     (sym (place-of {g} {r} {L} (local-complete {g} {r} {L} d))) at
 arm-witness (there ¬k arm) (al∷ _ rest) = skip ¬k (arm-witness arm rest)
 
+-- `cut` ignores its role on `sel` and would cut any `sel`. `Ready p ℓ`
+-- puts only the chooser at `sel` and every other role at `bra p`, so a
+-- pick cuts only the chooser's `sel`. `cut-place` applies `cut q` to
+-- `place (choice q bs)`, and `choice-pack` says that place is `sel`
+-- only for the chooser `q`.
 cut : Role → String → Local → Local
 cut _ ℓ (sel as) = armL ℓ as
 cut p ℓ (bra q as) with role-eq p q
