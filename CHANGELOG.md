@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.1
+
+Callers change nothing. This is a fix.
+
+`--backend c` no longer unpacks a pattern-bound field of parametric data from its `muro__slot` twice. A `match` on `Box Tok` that bound a field and passed it to a constructor or a function wrote `(Tok *)muro__slot_void((Tok *)muro__slot_void(x))`, which does not compile. The same applied to a word instance, where the second cast was harmless but redundant. The variable read now reports the layout it was unpacked to, so the caller adapts it once. The Rust and Zig backends were not affected. `test/muro_emit_c_slot_test.exs` compiles and runs a book that passes pointer and word fields onward, with `-Wall -Wextra -Werror`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the C image of `examples/repr_names.muro`, which unpacks a pattern-bound slot once, and the Go, Lean, and Haskell headers carrying 0.27.1.
+- `muro_visor` depends on `{:muro, "~> 0.27.1"}`.
+- Version 0.27.1.
+
 ## 0.27.0
 
 **Breaking.** Callers of emitted Zig regenerate the file. Drop the `muro__allocator` argument, and the `try`, on each call of a function that does not take the allocator. Those are the functions that do not allocate, directly or through a call. A function that allocates, or that calls one that does, keeps `muro__allocator` first and keeps the error union.
