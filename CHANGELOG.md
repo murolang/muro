@@ -4,11 +4,12 @@
 
 Callers change nothing. This is additive.
 
-A finite meeting that marks a party `may fail` makes progress. `fail-nostuck` and `meet-fail-nostuck` in `Muro.AsyncFail` say that acceptance of the erased pair, together with `ArmsOk`, covers a run where a marked party stops. While both parties are alive, a reception fault is `fail-noreception`. After a drop, a head the receiver does not name is reachable (`drop-exposes`), and that configuration still steps. `rec` stays outside that fragment. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. The deadlock search is unchanged: it still walks the success continuation.
+A finite meeting that marks a party `may fail` makes progress. `fail-nostuck` in `Muro.AsyncFail` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `kind (check (init k (erase P) (erase Q))) ≡ is-yes`, and says every configuration reachable by the crash step `_⇝_` from the start is `FinalF` or takes a step. `FinalF` asks that both queues are empty and each party is stopped, where a dead party counts as stopped. `meet-fail-nostuck` is that statement for the rendezvous crash step `_↣_`, with `Sync.decide (erase P) (erase Q) ≡ Sync.yes` as its checker premise. `fail-noreception` takes the same three premises, `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and acceptance of the erased pair, together with `deadL d ≡ false` and `deadR d ≡ false` for the reachable configuration `d`, and says `classify` of the erasure of `d` is not a reception fault. `unrestricted-noreception-false` is a counterexample to the same statement without the two `dead ≡ false` premises: in one accepted meeting, a party stops and a drop leaves a head the receiver does not name, and that configuration still steps by another drop. `rec` stays outside that fragment. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. The deadlock search is unchanged: it still walks the success continuation.
 
 ### Manual
 
-- Proofs, limits, sessions, and temporal name `fail-nostuck`, `meet-fail-nostuck`, `fail-noreception`, and `drop-exposes`.
+- Proofs, limits, sessions, temporal, and fsm: crash-stop progress of finite meetings, with the premises of `fail-nostuck`, `meet-fail-nostuck`, and `fail-noreception`, and the counterexample `unrestricted-noreception-false`.
+- For agents and extending: `agda/Muro/AsyncFail.agda` in the Agda module lists.
 
 ### Package
 

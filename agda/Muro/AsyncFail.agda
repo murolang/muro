@@ -13,9 +13,11 @@
 -- `erase` drops the arms. That is the process the crash-free check
 -- sees. `fail-nostuck` says acceptance of the erased pair, together
 -- with `ArmsOk`, is enough: every reachable crash configuration is
--- final or has a step. `drop-exposes` is a reachable bad head after
--- a drop. `fail-noreception` is the crash-free prefix, both parties
--- still alive.
+-- final or has a step. `fail-noreception` says that, while both
+-- parties are alive, the erased configuration is not a reception
+-- fault. `unrestricted-noreception-false` is a counterexample to
+-- that claim once a party has stopped: a drop can leave a head the
+-- receiver does not name, and the configuration still steps.
 --
 -- The failure arm is not `fits`-checked, so a consumed `put` does
 -- not ask for `Sendable`. The reason name is not a field: it is not
@@ -536,7 +538,6 @@ mutual
   rearm-nat (ffork _ _ _ _ ∷ _) () nat-bare
   rearm-nat (fbare P′ ∷ _) refl nat-bare = P′ , fnat-bare , refl
   rearm-nat [] () (nat-named _)
-  rearm-nat (fbare _ ∷ _) () (nat-named _)
   rearm-nat (fprod _ _ ∷ _) () (nat-named _)
   rearm-nat (ffork _ _ _ _ ∷ _) () (nat-named _)
   rearm-nat (fnamed _ (_ ∷ _) _ ∷ _) () (nat-named _)
@@ -551,12 +552,8 @@ mutual
   rearm-hit (fprod _ _) () hit-bare
   rearm-hit (ffork _ _ _ _) () hit-bare
   rearm-hit (fbare P′) refl hit-bare = P′ , fhit-bare , refl
-  rearm-hit (fbare _) () (hit-named _ _ _)
-  rearm-hit (fprod _ _) () (hit-named _ _ _)
-  rearm-hit (ffork _ _ _ _) () (hit-named _ _ _)
   rearm-hit (fnamed _ _ p) refl (hit-named {e = e} eq sp en) =
     fsubstProc e p , fhit-named eq sp en , erase-fsubst e p
-  rearm-hit (fbare _) () (hit-fork _ _ _ _ _)
   rearm-hit (fnamed _ _ _) () (hit-fork _ _ _ _ _)
   rearm-hit (fprod _ _) () (hit-fork _ _ _ _ _)
   rearm-hit (ffork _ _ _ qs) refl (hit-fork {e = e} eq sp en at pk)
