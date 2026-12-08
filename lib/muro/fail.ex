@@ -29,6 +29,11 @@ defmodule Muro.Fail do
   @doc """
   Every receive in `left_proc` waits for the right party, and the other
   way around. `need` is that party's mark.
+
+  This is `ArmsOk` in `Muro.AsyncFail` on the finite fragment: a marked
+  peer means every receive has an arm, and an unmarked peer means none
+  does. `reason_ok` is a further check. `rec` and `call` are outside
+  that fragment.
   """
   def arms(book, meet, left_def, right_def) do
     flags = Map.get(meet, :may_fail, %{})

@@ -164,6 +164,7 @@ agda/Muro/AsyncRec.agda asynchronous meeting of two recursive processes on a fin
 agda/Muro/AsyncSync.agda  `meets-async` says every `Meetsρ` derivation is a `Safe` asynchronous configuration at bound 1 for every value environment; `--safe`
 agda/Muro/AsyncStep.agda the finite asynchronous step `_↦_`, defined without the checker; `explore-sound` (no premise) and `explore-complete` (takes `Safe c`) bridge the checker's search to it; `accept-nostuck`, `accept-final-empty`, and `refuse-stuck` take `kind (check (init k P Q))` being `is-yes` (or not); `--safe`
 agda/Muro/AsyncRecStep.agda the recursive asynchronous step `_↦ʳ_` over the compiled graph; `explore-soundʳ` (no premise) and `explore-completeʳ` (takes `localB (view g c) ≡ true`); `accept-nostuckʳ` and `accept-final-emptyʳ` take `verdict (decideR g) ≡ yes`; `converse-refused`, `converse-search`, and `converse-steps` are the cyclic grow example; `--safe`
+agda/Muro/AsyncFail.agda crash-stop of a finite two-party meeting, buffered (`_⇝_`) and rendezvous (`_↣_`); `fail-nostuck` and `meet-fail-nostuck` take `ArmsOk` of both processes and acceptance of the erased pair, and give final or a step from every reachable configuration; `fail-noreception` adds `deadL d ≡ false` and `deadR d ≡ false`; `unrestricted-noreception-false` is the counterexample without them; `--safe`
 agda/Muro/Talk.agda     one description of an exchange; say names one payload and one continuation; `session name := seen party with party in talk` follows it
 agda/Muro/Choreo.agda   a global type; `g ↾ r / s ≡ b` is the binary session of one role with another; `project-sound`, `project-complete`, and `pairwise-dual`; `--safe`; not a Tm
 agda/Muro/ChoreoPrefix.agda a legal prefix of a global type in its written order; `accept` decides `GLeg`, `accept-sound` and `accept-complete`; `--safe`; not a Tm
@@ -198,7 +199,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.3`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.4`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -211,7 +212,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.27.3.ez
+mix archive.install muro-0.27.4.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -305,7 +306,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.27.3
+Muro v0.27.4
 All terms check. Evidence never becomes a run.
 ```
 

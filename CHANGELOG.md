@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.27.4
+
+Callers change nothing. This is additive.
+
+A finite meeting that marks a party `may fail` makes progress. `fail-nostuck` in `Muro.AsyncFail` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `kind (check (init k (erase P) (erase Q))) ≡ is-yes`, and says every configuration reachable by the crash step `_⇝_` from `initF k mL₀ mR₀ P Q` is `FinalF` or takes a step. `FinalF` asks that both queues are empty and each party is stopped: a dead party counts as stopped, and a live party counts as stopped when it has halted. `meet-fail-nostuck` is that statement for the rendezvous crash step `_↣_`, with `∀ {m} → Sync.decide (erase P) (erase Q) ≡ Sync.yes m` as its checker premise. `fail-noreception` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, `kind (check (init k (erase P) (erase Q))) ≡ is-yes`, a configuration `d` reachable by `_⇝_` from `initF k mL₀ mR₀ P Q`, and `deadL d ≡ false` and `deadR d ≡ false`, and says `classify` of the erasure of `d` is not a reception fault. `unrestricted-noreception-false` is a counterexample to the same statement without the two `dead ≡ false` premises: in one accepted meeting, a party stops and a drop leaves a head the receiver does not name, and that configuration still steps by another drop. `rec` stays outside that fragment. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. The deadlock search is unchanged: it still walks the success continuation.
+
+### Manual
+
+- Proofs, limits, sessions, temporal, and fsm: crash-stop progress of finite meetings, with the premises of `fail-nostuck`, `meet-fail-nostuck`, and `fail-noreception`, and the counterexample `unrestricted-noreception-false`.
+- For agents and extending: `agda/Muro/AsyncFail.agda` in the Agda module lists.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.4.
+- `muro_visor` depends on `{:muro, "~> 0.27.4"}`.
+- Version 0.27.4.
+
 ## 0.27.3
 
 Callers change nothing. This is additive.

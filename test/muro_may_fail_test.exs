@@ -543,6 +543,45 @@ defmodule Muro.MayFailTest do
     end
   end
 
+  test "a crash with both queues occupied drops either way, at buffer 1 and buffer 2" do
+    for cap <- [1, 2] do
+      src = """
+      session ping := send Nat (recv Nat end)
+      session pong := send Nat (recv Nat end)
+      conform left : ping :=
+        put 0 (
+          get (n : Nat) done
+          fail done
+        )
+      conform right : pong :=
+        put 1 (
+          get (m : Nat) done
+          fail done
+        )
+      meet cross : left may fail with right may fail buffer #{cap}
+      """
+
+      assert check(src) == :ok
+      %{cs: cs, edges: edges} = prep!(src, "cross")
+
+      queued =
+        Enum.filter(cs, fn conf ->
+          l2r(conf) != [] and r2l(conf) != [] and
+            il(conf) != :dead and ir(conf) != :dead and
+            deaths(edges, conf, :ldie) != [] and
+            deaths(edges, conf, :rdie) != []
+        end)
+
+      assert queued != []
+
+      for conf <- queued, tag <- [:ldie, :rdie] do
+        [dead] = deaths(edges, conf, tag)
+        assert deaths(edges, dead, :ldrop) != []
+        assert deaths(edges, dead, :rdrop) != []
+      end
+    end
+  end
+
   test "a crash while the survivor is blocked consumes the waiting put" do
     src = """
     data Report : Type where
