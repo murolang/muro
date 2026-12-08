@@ -8,6 +8,11 @@ Callers change nothing. This is additive.
 
 `Muro.Choreo.local/2` and `Muro.Choreo.restrict/3` mirror that projection. `check/4` does not gain a refusal.
 
+### Manual
+
+- Choreography, proofs, limits, and sessions: deadlock freedom of finite choreographies, with a choice as a synchronous multicast step.
+- For agents and extending: `agda/Muro/ChoreoLive.agda` in the Agda module lists.
+
 ### Package
 
 - `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.3.
