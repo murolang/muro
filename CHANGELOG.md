@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.27.3
+
+Callers change nothing. This is additive.
+
+`choreo-progress` in `agda/Muro/ChoreoLive.agda` says that the projected system of a finite choreography is all `end`, or it can step. The model is synchronous rendezvous. A choice is a synchronous multicast step: the chooser selects the label and every other role of the choreography takes that arm in the same step. `Ready` requires every other role to be at its `bra p`. An asynchronous reading, where a role learns the choice only when it interacts, is not covered. The theorem is about the system in which every role runs its full local projection. It is not about processes that conform pairwise.
+
+`Muro.Choreo.local/2` and `Muro.Choreo.restrict/3` mirror that projection. `check/4` does not gain a refusal.
+
+### Manual
+
+- Choreography, proofs, limits, and sessions: deadlock freedom of finite choreographies, with a choice as a synchronous multicast step.
+- For agents and extending: `agda/Muro/ChoreoLive.agda` in the Agda module lists.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.3.
+- `muro_visor` depends on `{:muro, "~> 0.27.3"}`.
+- Version 0.27.3.
+
 ## 0.27.2
 
 Callers change nothing. This is additive.

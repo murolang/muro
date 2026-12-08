@@ -10,6 +10,15 @@ defmodule Muro.Choreo do
   A pair that is neither end of the choice has a session only when every
   branch projects to the same session. That is plain merge.
 
+  `local/2` is the local type of one role across every peer, the Elixir
+  mirror of `local` in `agda/Muro/ChoreoLive.agda`. A choice is `sel` for
+  the chooser and `bra` for every other role. `restrict/3` reads that
+  local type back down to the binary session of one peer. It is the
+  mirror of `restrictL` there, and it agrees with `project/3`. `restrict-agrees`
+  in Agda states that agreement against `projectBin`, and `project` is
+  `erase` of `projectBin`. A plain-merge refusal names `role`, the role
+  whose local type this is.
+
   `prefix/3` is the legal-prefix judgment of the global type in its
   written order, the Elixir mirror of `accept` in
   `agda/Muro/ChoreoPrefix.agda`.
@@ -54,6 +63,80 @@ defmodule Muro.Choreo do
             true -> merge(branches, protos, r)
           end
       end
+    end
+  end
+
+  @doc """
+  The local type of role `r` in the global type. Mirrors `local` in
+  `agda/Muro/ChoreoLive.agda`.
+
+  `{:send, peer, label, ty, cont}` and `{:recv, peer, label, ty, cont}`
+  are one action toward `peer`. `{:sel, arms}` is a choice this role
+  makes. `{:bra, peer, arms}` is a choice `peer` makes, which this role
+  branches on. `arms` is `[{label, local}]` in the written order.
+  `{:error, "self-interaction " <> role}` and
+  `{:error, "a choice has two branches"}` are the same refusals as
+  `project/3`. Plain merge is not decided here.
+  """
+  def local(:end, _r), do: {:ok, :end}
+
+  def local({:comm, a, b, label, ty, g}, r) do
+    cond do
+      a == b ->
+        {:error, "self-interaction #{a}"}
+
+      r == a ->
+        wrap_local({:send, b, label, ty}, local(g, r))
+
+      r == b ->
+        wrap_local({:recv, a, label, ty}, local(g, r))
+
+      true ->
+        local(g, r)
+    end
+  end
+
+  def local({:choice, p, branches}, r) do
+    if length(branches) < 2 do
+      {:error, "a choice has two branches"}
+    else
+      case local_arms(branches, r) do
+        {:error, _} = err -> err
+        {:ok, arms} -> if r == p, do: {:ok, {:sel, arms}}, else: {:ok, {:bra, p, arms}}
+      end
+    end
+  end
+
+  @doc """
+  The binary session of peer `s` inside the local type of `role`. Mirrors
+  `restrictL` in `agda/Muro/ChoreoLive.agda`. A `bra` whose peer is not
+  `s` is plain merge. The refusal names `role`, as `project/3` names the
+  role it projects.
+  """
+  def restrict(:end, _s, _role), do: {:ok, :end}
+
+  def restrict({:send, peer, _label, ty, k}, s, role) do
+    if peer == s, do: wrap({:send, ty}, restrict(k, s, role)), else: restrict(k, s, role)
+  end
+
+  def restrict({:recv, peer, _label, ty, k}, s, role) do
+    if peer == s, do: wrap({:recv, ty}, restrict(k, s, role)), else: restrict(k, s, role)
+  end
+
+  def restrict({:sel, arms}, s, role) do
+    case restrict_arms(arms, s, role) do
+      {:error, _} = err -> err
+      {:ok, protos} -> nest(:choose, protos)
+    end
+  end
+
+  def restrict({:bra, peer, arms}, s, role) do
+    case restrict_arms(arms, s, role) do
+      {:error, _} = err ->
+        err
+
+      {:ok, protos} ->
+        if peer == s, do: nest(:branch, protos), else: merge(arms, protos, role)
     end
   end
 
@@ -341,6 +424,32 @@ defmodule Muro.Choreo do
   defp wrap(_tag, {:error, _} = err), do: err
   defp wrap({:send, ty}, {:ok, cont}), do: {:ok, {:send, ty, cont}}
   defp wrap({:recv, ty}, {:ok, cont}), do: {:ok, {:recv, ty, cont}}
+
+  defp wrap_local(_tag, {:error, _} = err), do: err
+
+  defp wrap_local({:send, peer, label, ty}, {:ok, cont}),
+    do: {:ok, {:send, peer, label, ty, cont}}
+
+  defp wrap_local({:recv, peer, label, ty}, {:ok, cont}),
+    do: {:ok, {:recv, peer, label, ty, cont}}
+
+  defp local_arms([], _r), do: {:ok, []}
+
+  defp local_arms([{label, g} | rest], r) do
+    with {:ok, here} <- local(g, r),
+         {:ok, more} <- local_arms(rest, r) do
+      {:ok, [{label, here} | more]}
+    end
+  end
+
+  defp restrict_arms([], _s, _role), do: {:ok, []}
+
+  defp restrict_arms([{_label, loc} | rest], s, role) do
+    with {:ok, here} <- restrict(loc, s, role),
+         {:ok, more} <- restrict_arms(rest, s, role) do
+      {:ok, [here | more]}
+    end
+  end
 
   defp nest(_ctor, protos) when length(protos) < 2, do: {:error, "a choice has two branches"}
   defp nest(ctor, [b, c]), do: {:ok, {ctor, b, c}}
