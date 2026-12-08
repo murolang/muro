@@ -29,7 +29,8 @@
 module Muro.Meet where
 
 open import Data.Bool.Base using (Bool; true; false)
-open import Data.Empty using (⊥)
+open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Data.List.Base using (List; []; _∷_; _++_)
 open import Data.Nat.Base using (ℕ) renaming (zero to nzero; suc to nsuc)
 open import Data.Nat.Show using (show)
@@ -2056,3 +2057,571 @@ late-meet-swap-decides = refl
 
 late-channel : Channel lateServer lateClient lateCase
 late-channel = channel late-meet-swap late-server-ok late-client-ok
+
+------------------------------------------------------------------------
+-- A rendezvous step. One action on each side fires together.
+-- `done` against `done`, and `stop` against `stop`, are finished.
+-- `done` against `stop` is not. The relation does not mention
+-- `Meetsρ` or `decide`. `applyTy`, `ext`'s `bind` and `shadow`,
+-- `fits`, `evalExpr`, `natGo`, `armOf`, `rawOf`, `rawSpine`,
+-- `lenEnv`, and `substProc` are the language. `Sendable`, `Ext`,
+-- and `Selects` are the side conditions, with a bridge each way.
+------------------------------------------------------------------------
+
+nothing≢just : ∀ {A : Set} {x : A} → nothing ≡ just x → ⊥
+nothing≢just ()
+
+data Sendable : ∀ {A} → ValExpr A → Set where
+  send-lit  : ∀ {A} {v : Val A} → fits v ≡ true → Sendable (lit v)
+  send-var  : ∀ {A} {x : String} → Sendable (var {A} x)
+  send-call : ∀ {A f as v} →
+              evalExpr (call {A} f as) ≡ just v →
+              fits v ≡ true →
+              Sendable (call {A} f as)
+
+-- `sent v ≡ true` if and only if `Sendable v`.
+send-sound : ∀ {A} {v : ValExpr A} → sent v ≡ true → Sendable v
+send-sound {v = lit u} eq = send-lit eq
+send-sound {v = var _} _ = send-var
+send-sound {A = A} {v = call f as} eq with evalExpr (call {A} f as) in ev
+... | nothing = ⊥-elim (false≢true eq)
+... | just u = send-call ev eq
+
+send-complete : ∀ {A} {v : ValExpr A} → Sendable v → sent v ≡ true
+send-complete (send-lit eq) = eq
+send-complete send-var = refl
+send-complete (send-call ev fit) =
+  subst (λ m → sentOf m ≡ true) (sym ev) fit
+
+-- The length index after a payload. A nat binds its expression.
+-- Every other payload drops a binding of that name and adds none.
+-- `ext` is that function. The rule names the index `Ext` records.
+data Ext (x : String) : {A : Ty} → ValExpr A → Idx → Idx → Set where
+  ext-nat  : ∀ {v ρ} →
+             Ext x {nat} v ρ (bind x (natExp v) (shadow x ρ))
+  ext-bit  : ∀ {v ρ} → Ext x {bit} v ρ (shadow x ρ)
+  ext-unit : ∀ {v ρ} → Ext x {unit} v ρ (shadow x ρ)
+  ext-pair : ∀ {A B v ρ} → Ext x {pair A B} v ρ (shadow x ρ)
+  ext-rec  : ∀ {fs v ρ} → Ext x {rec fs} v ρ (shadow x ρ)
+  ext-vec  : ∀ {A e v ρ} → Ext x {vec A e} v ρ (shadow x ρ)
+  ext-dat  : ∀ {d as v ρ} → Ext x {dat d as} v ρ (shadow x ρ)
+
+ext-sound : ∀ {A} (x : String) (v : ValExpr A) (ρ : Idx) →
+            Ext x v ρ (ext x v ρ)
+ext-sound {nat} _ _ _ = ext-nat
+ext-sound {bit} _ _ _ = ext-bit
+ext-sound {unit} _ _ _ = ext-unit
+ext-sound {pair _ _} _ _ _ = ext-pair
+ext-sound {rec _} _ _ _ = ext-rec
+ext-sound {vec _ _} _ _ _ = ext-vec
+ext-sound {dat _ _} _ _ _ = ext-dat
+
+ext-complete : ∀ {A x} {v : ValExpr A} {ρ ρ′} →
+               Ext x v ρ ρ′ → ρ′ ≡ ext x v ρ
+ext-complete ext-nat = refl
+ext-complete ext-bit = refl
+ext-complete ext-unit = refl
+ext-complete ext-pair = refl
+ext-complete ext-rec = refl
+ext-complete ext-vec = refl
+ext-complete ext-dat = refl
+
+------------------------------------------------------------------------
+-- The arm a value selects. No size is recorded. `armOf` and `natGo`
+-- are named only in the bridge.
+------------------------------------------------------------------------
+
+data AtField (y : String) : List String → Spine → (A : Ty) → Val A → Set where
+  at-here  : ∀ {x xs A sp} {v : Val A} → x ≡ y →
+             AtField y (x ∷ xs) (scons A v sp) A v
+  at-there : ∀ {x xs A B v w sp} → ¬ (x ≡ y) →
+             AtField y xs sp B w →
+             AtField y (x ∷ xs) (scons A v sp) B w
+
+data NatPicks : Val nat → List PArm → ℕ → Proc → Set where
+  nat-bare  : ∀ {P ps i} → NatPicks zero (bare P ∷ ps) i P
+  nat-named : ∀ {c P ps i} → (c == show i) ≡ true →
+              NatPicks zero (named c [] P ∷ ps) i P
+  nat-suc   : ∀ {v q ps i R} → NatPicks v ps (nsuc i) R →
+              NatPicks (suc v) (q ∷ ps) i R
+
+data Picks : (A : Ty) → Val A → List PArm → Proc → Set
+data Hit : PArm → String → Spine → Proc → Set
+data CtorPicks : List Ctor → String → Spine → List PArm → Proc → Set
+data OpensRec : ∀ {fs} → List (String × String) → Row fs → FEnv → Set
+
+data Hit where
+  hit-bare  : ∀ {P c sp} → Hit (bare P) c sp P
+  hit-named : ∀ {k c xs p sp rs e} →
+              (k == c) ≡ true →
+              rawSpine sp ≡ just rs →
+              lenEnv xs rs ≡ just e →
+              Hit (named k xs p) c sp (substProc e p)
+  hit-fork  : ∀ {k c xs y qs sp rs e A v R} →
+              (k == c) ≡ true →
+              rawSpine sp ≡ just rs →
+              lenEnv xs rs ≡ just e →
+              AtField y xs sp A v →
+              Picks A v qs R →
+              Hit (fork k xs y qs) c sp (substProc e R)
+
+data CtorPicks where
+  cp-here  : ∀ {n fs cs c sp a ps R} →
+             (c == n) ≡ true → Hit a c sp R →
+             CtorPicks (ctor n fs ∷ cs) c sp (a ∷ ps) R
+  cp-there : ∀ {n fs cs c sp a ps R} →
+             (c == n) ≡ false → CtorPicks cs c sp ps R →
+             CtorPicks (ctor n fs ∷ cs) c sp (a ∷ ps) R
+
+data OpensRec where
+  op-nil  : OpensRec [] noRow []
+  op-cell : ∀ {n m b A fs v row bs e r} →
+            n ≡ m →
+            rawOf v ≡ just r →
+            OpensRec {fs} bs row e →
+            OpensRec ((n , b) ∷ bs) (cell {n = m} {A} {fs} v row)
+                     (e ++ ((b , r) ∷ []))
+
+data Picks where
+  picks-b0-bare  : ∀ {P q} → Picks bit b0 (bare P ∷ q ∷ []) P
+  picks-b0-named : ∀ {k P q} → Picks bit b0 (named k [] P ∷ q ∷ []) P
+  picks-b1-bare  : ∀ {a P} → Picks bit b1 (a ∷ bare P ∷ []) P
+  picks-b1-named : ∀ {a k P} → Picks bit b1 (a ∷ named k [] P ∷ []) P
+  picks-nat      : ∀ {v ps R} → NatPicks v ps nzero R → Picks nat v ps R
+  picks-dat      : ∀ {d as c sp ps R} →
+                   CtorPicks (ctorsOf d) c sp ps R →
+                   Picks (dat d as) (con c sp) ps R
+  picks-pair     : ∀ {A B x y a b ra rb e P} →
+                   rawOf a ≡ just ra → rawOf b ≡ just rb →
+                   lenEnv (x ∷ y ∷ []) (ra ∷ rb ∷ []) ≡ just e →
+                   Picks (pair A B) (tup a b) (prod (pPair x y) P ∷ [])
+                         (substProc e P)
+  picks-rec      : ∀ {fs bs row e P} →
+                   OpensRec {fs} bs row e →
+                   Picks (rec fs) (rec row) (prod (pRec bs) P ∷ [])
+                         (substProc e P)
+
+data Known : ∀ {A} → ValExpr A → Val A → Set where
+  kn-lit  : ∀ {A} {v : Val A} → Known (lit v) v
+  kn-call : ∀ {A f as v} → evalExpr (call {A} f as) ≡ just v →
+            Known (call f as) v
+
+data Selects : ∀ {A} → ValExpr A → List PArm → Proc → Set where
+  selects : ∀ {A v u ps R} → Known {A} v u → Picks A u ps R →
+            Selects v ps R
+
+nat-sound : (v : Val nat) (ps : List PArm) (i : ℕ) {R : Proc} →
+            natGo v ps i ≡ just R → NatPicks v ps i R
+nat-sound zero [] _ ()
+nat-sound zero (bare _ ∷ _) _ refl = nat-bare
+nat-sound zero (named c [] p ∷ ps) i eq with c == show i in nb
+... | true =
+  subst (λ z → NatPicks zero (named c [] p ∷ ps) i z) (just-inj eq) (nat-named nb)
+... | false = ⊥-elim (nothing≢just eq)
+nat-sound zero (named _ (_ ∷ _) _ ∷ _) _ ()
+nat-sound zero (prod _ _ ∷ _) _ ()
+nat-sound zero (fork _ _ _ _ ∷ _) _ ()
+nat-sound (suc _) [] _ ()
+nat-sound (suc v) (_ ∷ ps) i eq = nat-suc (nat-sound v ps (nsuc i) eq)
+
+nat-complete : ∀ {v ps i R} → NatPicks v ps i R → natGo v ps i ≡ just R
+nat-complete nat-bare = refl
+nat-complete (nat-named nb) rewrite nb = refl
+nat-complete (nat-suc pk) rewrite nat-complete pk = refl
+
+open-sound : ∀ {fs} (bs : List (String × String)) (row : Row fs) {e} →
+             openRec bs row ≡ just e → OpensRec bs row e
+open-sound [] noRow eq = subst (OpensRec [] noRow) (just-inj eq) op-nil
+open-sound [] (cell _ _) eq = ⊥-elim (nothing≢just eq)
+open-sound (_ ∷ _) noRow eq = ⊥-elim (nothing≢just eq)
+open-sound ((n , b) ∷ bs) (cell {n = m} v row) eq with n ≟ m
+... | no′ _ = ⊥-elim (nothing≢just eq)
+... | yes′ n≡m with rawOf v in rv
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just r with openRec bs row in oq
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just e0 =
+  subst (OpensRec ((n , b) ∷ bs) (cell {n = m} v row)) (just-inj eq)
+        (op-cell n≡m rv (open-sound bs row oq))
+
+-- `openRec` cases on the field name. The same decision is cased here.
+open-cell : ∀ {n m b A fs v row bs e r} →
+            n ≡ m →
+            rawOf v ≡ just r →
+            openRec bs row ≡ just e →
+            openRec ((n , b) ∷ bs) (cell {n = m} {A} {fs} v row) ≡
+              just (e ++ ((b , r) ∷ []))
+open-cell {n = n} {m = m} n≡m rv oq with n ≟ m
+... | no′ np = ⊥-elim (np n≡m)
+... | yes′ _ rewrite rv | oq = refl
+
+open-complete : ∀ {fs bs row e} → OpensRec {fs} bs row e → openRec bs row ≡ just e
+open-complete op-nil = refl
+open-complete (op-cell n≡m rv ih) = open-cell n≡m rv (open-complete ih)
+
+-- `lenEnv` conses the tail first, so the pair environment is `y` then `x`.
+env-pair : ∀ (x y : String) (ra rb : Raw) →
+           lenEnv (x ∷ y ∷ []) (ra ∷ rb ∷ []) ≡
+             just ((y , rb) ∷ (x , ra) ∷ [])
+env-pair _ _ _ _ = refl
+
+pair-env : ∀ {x y ra rb e} {P : Proc} →
+           lenEnv (x ∷ y ∷ []) (ra ∷ rb ∷ []) ≡ just e →
+           substProc ((y , rb) ∷ (x , ra) ∷ []) P ≡ substProc e P
+pair-env {x} {y} {ra} {rb} {P = P} eq =
+  cong (λ env → substProc env P)
+       (just-inj (trans (sym (env-pair x y ra rb)) eq))
+
+mutual
+  picks-complete : ∀ {A v ps R} → Picks A v ps R → armOf A v ps ≡ just R
+  ctor-complete : ∀ {cs c sp arms R} → CtorPicks cs c sp arms R →
+                  nthProc cs c sp arms ≡ just R
+  seek-complete : ∀ {y xs sp A v R} (e : FEnv) (qs : List PArm) →
+                  AtField y xs sp A v → Picks A v qs R →
+                  seek xs y e qs sp ≡ just (substProc e R)
+
+  picks-complete picks-b0-bare = refl
+  picks-complete picks-b0-named = refl
+  picks-complete picks-b1-bare = refl
+  picks-complete picks-b1-named = refl
+  picks-complete (picks-nat pk) = nat-complete pk
+  picks-complete (picks-dat h) = ctor-complete h
+  picks-complete (picks-pair {x = x} {y = y} {ra = ra} {rb = rb} ra≡ rb≡ len)
+    rewrite ra≡ | rb≡ =
+    cong just (pair-env {x = x} {y = y} {ra = ra} {rb = rb} len)
+  picks-complete (picks-rec op) rewrite open-complete op = refl
+
+  ctor-complete (cp-here nb (hit-bare)) rewrite nb = refl
+  ctor-complete (cp-here nb (hit-named kc rsp len))
+    rewrite nb | kc | rsp | len = refl
+  ctor-complete (cp-here nb (hit-fork {xs = xs} {y = y} {qs = qs} {sp = sp} {e = e}
+                                      kc rsp len at pk))
+    rewrite nb | kc | rsp | len | seek-complete e qs at pk = refl
+  ctor-complete (cp-there nb inner) rewrite nb | ctor-complete inner = refl
+
+  seek-complete {y = y} e qs (at-here {x = x} x≡y) pk with x ≟ y
+  ... | no′ np = ⊥-elim (np x≡y)
+  ... | yes′ _ rewrite picks-complete pk = refl
+  seek-complete {y = y} e qs (at-there {x = x} neq ih) pk with x ≟ y
+  ... | yes′ x≡y = ⊥-elim (neq x≡y)
+  ... | no′ _ = seek-complete e qs ih pk
+
+SeekPack : (y : String) (xs : List String) (sp : Spine) (e : FEnv)
+           (qs : List PArm) (R : Proc) → Set
+SeekPack y xs sp e qs R =
+  Σ Ty (λ A → Σ (Val A) (λ v → Σ Proc (λ R0 →
+    AtField y xs sp A v × Picks A v qs R0 × (substProc e R0 ≡ R))))
+
+mutual
+  picks-sound : ∀ {A : Ty} (v : Val A) (ps : List PArm) {R : Proc} →
+                armOf A v ps ≡ just R → Picks A v ps R
+  nth-sound : (c : String) (sp : Spine) (cs : List Ctor) (ps : List PArm)
+              {R : Proc} →
+              nthProc cs c sp ps ≡ just R → CtorPicks cs c sp ps R
+  seek-pack : (xs : List String) (y : String) (e : FEnv) (qs : List PArm)
+              (sp : Spine) {R : Proc} →
+              seek xs y e qs sp ≡ just R → SeekPack y xs sp e qs R
+  namedYes : (name : String) (sp : Spine) (n : String) (fs : List Fld)
+             (cs : List Ctor) (k : String) (xs : List String) (p : Proc)
+             (ps : List PArm) {R : Proc} →
+             (name == n) ≡ true →
+             openNamed k name xs p sp ≡ just R →
+             CtorPicks (ctor n fs ∷ cs) name sp (named k xs p ∷ ps) R
+  forkYes : (name : String) (sp : Spine) (n : String) (fs : List Fld)
+            (cs : List Ctor) (k : String) (xs : List String) (y : String)
+            (qs ps : List PArm) {R : Proc} →
+            (name == n) ≡ true →
+            openFork k name xs y qs sp ≡ just R →
+            CtorPicks (ctor n fs ∷ cs) name sp (fork k xs y qs ∷ ps) R
+
+  picks-sound {bit} b0 [] ()
+  picks-sound {bit} b0 (_ ∷ []) ()
+  picks-sound {bit} b0 (_ ∷ _ ∷ _ ∷ _) ()
+  picks-sound {bit} b0 (bare p ∷ q ∷ []) eq =
+    subst (λ z → Picks bit b0 (bare p ∷ q ∷ []) z) (just-inj eq) picks-b0-bare
+  picks-sound {bit} b0 (named k [] p ∷ q ∷ []) eq =
+    subst (λ z → Picks bit b0 (named k [] p ∷ q ∷ []) z) (just-inj eq)
+          picks-b0-named
+  picks-sound {bit} b0 (named _ (_ ∷ _) _ ∷ _ ∷ []) ()
+  picks-sound {bit} b0 (prod _ _ ∷ _ ∷ []) ()
+  picks-sound {bit} b0 (fork _ _ _ _ ∷ _ ∷ []) ()
+  picks-sound {bit} b1 [] ()
+  picks-sound {bit} b1 (_ ∷ []) ()
+  picks-sound {bit} b1 (_ ∷ _ ∷ _ ∷ _) ()
+  picks-sound {bit} b1 (a ∷ bare p ∷ []) eq =
+    subst (λ z → Picks bit b1 (a ∷ bare p ∷ []) z) (just-inj eq) picks-b1-bare
+  picks-sound {bit} b1 (a ∷ named k [] p ∷ []) eq =
+    subst (λ z → Picks bit b1 (a ∷ named k [] p ∷ []) z) (just-inj eq)
+          picks-b1-named
+  picks-sound {bit} b1 (_ ∷ named _ (_ ∷ _) _ ∷ []) ()
+  picks-sound {bit} b1 (_ ∷ prod _ _ ∷ []) ()
+  picks-sound {bit} b1 (_ ∷ fork _ _ _ _ ∷ []) ()
+  picks-sound {nat} v ps eq = picks-nat (nat-sound v ps nzero eq)
+  picks-sound {dat d _} (con c sp) ps eq =
+    picks-dat (nth-sound c sp (ctorsOf d) ps eq)
+  picks-sound {unit} _ _ ()
+  picks-sound {vec _ _} _ _ ()
+  picks-sound (tup _ _) (_ ∷ _ ∷ _) ()
+  picks-sound (tup _ _) [] ()
+  picks-sound {pair A B} (tup a b) (prod (pPair x y) p ∷ []) eq
+    with rawOf a in ra | rawOf b in rb
+  ... | nothing | _ = ⊥-elim (nothing≢just eq)
+  ... | just _ | nothing = ⊥-elim (nothing≢just eq)
+  ... | just r1 | just r2 =
+    subst (λ z → Picks (pair A B) (tup a b) (prod (pPair x y) p ∷ []) z)
+          (just-inj eq) (picks-pair ra rb (env-pair x y r1 r2))
+  picks-sound (tup _ _) (prod (pRec _) _ ∷ []) ()
+  picks-sound (tup _ _) (bare _ ∷ []) ()
+  picks-sound (tup _ _) (named _ _ _ ∷ []) ()
+  picks-sound (tup _ _) (fork _ _ _ _ ∷ []) ()
+  picks-sound (rec _) (_ ∷ _ ∷ _) ()
+  picks-sound (rec _) [] ()
+  picks-sound (rec row) (prod (pRec bs) p ∷ []) eq with openRec bs row in oq
+  ... | nothing = ⊥-elim (nothing≢just eq)
+  ... | just e =
+    subst (λ z → Picks _ (rec row) (prod (pRec bs) p ∷ []) z) (just-inj eq)
+          (picks-rec (open-sound bs row oq))
+  picks-sound (rec _) (prod (pPair _ _) _ ∷ []) ()
+  picks-sound (rec _) (bare _ ∷ []) ()
+  picks-sound (rec _) (named _ _ _ ∷ []) ()
+  picks-sound (rec _) (fork _ _ _ _ ∷ []) ()
+
+  nth-sound _ _ [] _ ()
+  nth-sound _ _ (_ ∷ _) [] ()
+  nth-sound c sp (ctor n fs ∷ cs) (bare p ∷ ps) eq with c == n in nb
+  ... | true =
+    subst (λ z → CtorPicks (ctor n fs ∷ cs) c sp (bare p ∷ ps) z)
+          (just-inj eq) (cp-here nb hit-bare)
+  ... | false = cp-there nb (nth-sound c sp cs ps eq)
+  nth-sound c sp (ctor n fs ∷ cs) (named k xs p ∷ ps) eq with c == n in nb
+  ... | true = namedYes c sp n fs cs k xs p ps nb eq
+  ... | false = cp-there nb (nth-sound c sp cs ps eq)
+  nth-sound c sp (ctor n fs ∷ cs) (prod _ _ ∷ ps) eq with c == n in nb
+  ... | true = ⊥-elim (nothing≢just eq)
+  ... | false = cp-there nb (nth-sound c sp cs ps eq)
+  nth-sound c sp (ctor n fs ∷ cs) (fork k xs y qs ∷ ps) eq with c == n in nb
+  ... | true = forkYes c sp n fs cs k xs y qs ps nb eq
+  ... | false = cp-there nb (nth-sound c sp cs ps eq)
+
+  namedYes name sp n fs cs k xs p ps nb eq
+    with k == name in kc | rawSpine sp in rsp
+  ... | false | _ = ⊥-elim (nothing≢just eq)
+  ... | true | nothing = ⊥-elim (nothing≢just eq)
+  ... | true | just rs with lenEnv xs rs in lq
+  ... | nothing = ⊥-elim (nothing≢just eq)
+  ... | just e =
+    subst (λ z → CtorPicks (ctor n fs ∷ cs) name sp (named k xs p ∷ ps) z)
+          (just-inj eq) (cp-here nb (hit-named kc rsp lq))
+
+  forkYes name sp n fs cs k xs y qs ps nb eq
+    with k == name in kc | rawSpine sp in rsp
+  ... | false | _ = ⊥-elim (nothing≢just eq)
+  ... | true | nothing = ⊥-elim (nothing≢just eq)
+  ... | true | just rs with lenEnv xs rs in lq
+  ... | nothing = ⊥-elim (nothing≢just eq)
+  ... | just e with seek xs y e qs sp in sq
+  ... | nothing = ⊥-elim (nothing≢just eq)
+  ... | just R1 with seek-pack xs y e qs sp sq
+  ... | _ , _ , R0 , at , pk , pr =
+    subst (λ z → CtorPicks (ctor n fs ∷ cs) name sp (fork k xs y qs ∷ ps) z)
+          (just-inj eq)
+          (cp-here nb
+            (subst (λ z → Hit (fork k xs y qs) name sp z) pr
+                   (hit-fork kc rsp lq at pk)))
+
+  seek-pack [] _ _ _ _ ()
+  seek-pack (_ ∷ _) _ _ _ snil ()
+  seek-pack (x ∷ xs) y e qs (scons B v sp) {R} eq with x ≟ y
+  ... | no′ neq = packTail neq (seek-pack xs y e qs sp eq)
+    where
+    packTail : ¬ (x ≡ y) → SeekPack y xs sp e qs R →
+               SeekPack y (x ∷ xs) (scons B v sp) e qs R
+    packTail neq (A , w , R0 , at , pk , pr) =
+      A , w , R0 , at-there neq at , pk , pr
+  ... | yes′ x≡y with armOf B v qs in aq
+  ... | nothing = ⊥-elim (nothing≢just eq)
+  ... | just R0 =
+    B , v , R0 , at-here x≡y , picks-sound v qs aq , just-inj eq
+
+known-sound : ∀ {A} {v : ValExpr A} {u} → ground v ≡ just u → Known v u
+known-sound {v = lit _} eq = subst (Known (lit _)) (just-inj eq) kn-lit
+known-sound {v = var _} eq = ⊥-elim (nothing≢just eq)
+known-sound {v = call _ _} eq = kn-call eq
+
+known-complete : ∀ {A v u} → Known {A} v u → ground v ≡ just u
+known-complete kn-lit = refl
+known-complete (kn-call ev) = ev
+
+selects-sound : ∀ {A} {v : ValExpr A} {ps R} →
+                armExpr v ps ≡ just R → Selects v ps R
+selects-sound {v = v} {ps = ps} eq with ground v in gq
+... | nothing = ⊥-elim (nothing≢just eq)
+... | just u = selects (known-sound gq) (picks-sound u ps eq)
+
+selects-complete : ∀ {A v ps R} → Selects {A} v ps R → armExpr v ps ≡ just R
+selects-complete (selects kn pk) rewrite known-complete kn = picks-complete pk
+
+------------------------------------------------------------------------
+-- Configurations and steps. A put and the matching receive fire
+-- together. A choice and the arm it takes fire together. A literal
+-- bit and `iget` fire together. A value and the arm `Selects`
+-- names fire together. `snoc` is not used: nothing is queued.
+------------------------------------------------------------------------
+
+data MConf : Set where
+  mc : Idx → Idx → Proc → Proc → MConf
+
+data _⇄_ : MConf → MConf → Set where
+  -- `applyTy` is the payload after instantiation. `Sendable` meets
+  -- `sent` by `send-sound` and `send-complete`. `Ext` meets `ext`
+  -- by `ext-sound` and `ext-complete`.
+  step-put-get : ∀ {σ τ τ′ A B v x P Q} →
+                 applyTy σ A ≡ applyTy τ B →
+                 Sendable v →
+                 Ext x v τ τ′ →
+                 mc σ τ (put A v P) (get B x Q) ⇄ mc σ τ′ P Q
+  step-get-put : ∀ {σ σ′ τ A B v x P Q} →
+                 applyTy σ A ≡ applyTy τ B →
+                 Sendable v →
+                 Ext x v σ σ′ →
+                 mc σ τ (get A x P) (put B v Q) ⇄ mc σ′ τ P Q
+
+  step-pick0-cover : ∀ {σ τ P Q R} →
+                     mc σ τ (pick0 P) (cover Q R) ⇄ mc σ τ P Q
+  step-pick1-cover : ∀ {σ τ P Q R} →
+                     mc σ τ (pick1 P) (cover Q R) ⇄ mc σ τ P R
+  step-cover-pick0 : ∀ {σ τ P Q R} →
+                     mc σ τ (cover P Q) (pick0 R) ⇄ mc σ τ P R
+  step-cover-pick1 : ∀ {σ τ P Q R} →
+                     mc σ τ (cover P Q) (pick1 R) ⇄ mc σ τ Q R
+
+  -- The literal selects the arm. A variable bit is not a step.
+  step-iget-b0 : ∀ {σ σ′ τ x P Q R} →
+                 Ext x (lit b0) σ σ′ →
+                 mc σ τ (iget x P Q) (put bit (lit b0) R) ⇄ mc σ′ τ P R
+  step-iget-b1 : ∀ {σ σ′ τ x P Q R} →
+                 Ext x (lit b1) σ σ′ →
+                 mc σ τ (iget x P Q) (put bit (lit b1) R) ⇄ mc σ′ τ Q R
+  step-b0-iget : ∀ {σ τ τ′ x P Q R} →
+                 Ext x (lit b0) τ τ′ →
+                 mc σ τ (put bit (lit b0) P) (iget x Q R) ⇄ mc σ τ′ P Q
+  step-b1-iget : ∀ {σ τ τ′ x P Q R} →
+                 Ext x (lit b1) τ τ′ →
+                 mc σ τ (put bit (lit b1) P) (iget x Q R) ⇄ mc σ τ′ P R
+
+  -- `Selects` meets `armExpr` by `selects-sound` and
+  -- `selects-complete`. `rawOf`, `rawSpine`, `lenEnv`, `natGo`,
+  -- and `substProc` are the field replacement inside `Selects`.
+  step-put-mget : ∀ {σ τ τ′ A B v x ps R P} →
+                  applyTy σ A ≡ applyTy τ B →
+                  Sendable v →
+                  Selects v ps R →
+                  Ext x v τ τ′ →
+                  mc σ τ (put A v P) (mget B x ps) ⇄ mc σ τ′ P R
+  step-mget-put : ∀ {σ σ′ τ A B v x ps R P} →
+                  applyTy σ A ≡ applyTy τ B →
+                  Sendable v →
+                  Selects v ps R →
+                  Ext x v σ σ′ →
+                  mc σ τ (mget A x ps) (put B v P) ⇄ mc σ′ τ R P
+
+data Finished : MConf → Set where
+  both-done : ∀ {σ τ} → Finished (mc σ τ done done)
+  both-stop : ∀ {σ τ} → Finished (mc σ τ stop stop)
+
+-- `done` against `stop` finishes an asynchronous buffer. It does
+-- not finish a rendezvous.
+halt-not-finished : ∀ {σ τ} → ¬ Finished (mc σ τ done stop)
+halt-not-finished ()
+
+data Reach⇄ : MConf → MConf → Set where
+  ρhere  : ∀ {c} → Reach⇄ c c
+  ρthere : ∀ {c e d} → c ⇄ e → Reach⇄ e d → Reach⇄ c d
+
+head : ∀ {σ τ P Q} → Meetsρ σ τ P Q →
+       Finished (mc σ τ P Q) ⊎ Σ MConf (λ e → mc σ τ P Q ⇄ e)
+head done-done = inj₁ both-done
+head stop-stop = inj₁ both-stop
+head (put-get {v = v} {x = x} eq fv _) =
+  inj₂ (_ , step-put-get eq (send-sound fv) (ext-sound x v _))
+head (get-put {v = v} {x = x} eq fv _) =
+  inj₂ (_ , step-get-put eq (send-sound fv) (ext-sound x v _))
+head (pick0-cover _) = inj₂ (_ , step-pick0-cover)
+head (pick1-cover _) = inj₂ (_ , step-pick1-cover)
+head (cover-pick0 _) = inj₂ (_ , step-cover-pick0)
+head (cover-pick1 _) = inj₂ (_ , step-cover-pick1)
+head (iget-b0 {x = x} _) = inj₂ (_ , step-iget-b0 (ext-sound x (lit b0) _))
+head (iget-b1 {x = x} _) = inj₂ (_ , step-iget-b1 (ext-sound x (lit b1) _))
+head (b0-iget {x = x} _) = inj₂ (_ , step-b0-iget (ext-sound x (lit b0) _))
+head (b1-iget {x = x} _) = inj₂ (_ , step-b1-iget (ext-sound x (lit b1) _))
+head (put-mget {v = v} {x = x} eq fv sel _) =
+  inj₂ (_ , step-put-mget eq (send-sound fv) (selects-sound sel) (ext-sound x v _))
+head (mget-put {v = v} {x = x} eq fv sel _) =
+  inj₂ (_ , step-mget-put eq (send-sound fv) (selects-sound sel) (ext-sound x v _))
+
+-- Any step out of a derivation lands on a derivation. The target
+-- index is the one `Ext` names, and `ext-complete` brings it back
+-- to the continuation the derivation already has.
+keeps : ∀ {σ τ P Q e} → Meetsρ σ τ P Q → mc σ τ P Q ⇄ e →
+        Σ Idx (λ σ′ → Σ Idx (λ τ′ → Σ Proc (λ P′ → Σ Proc (λ Q′ →
+          e ≡ mc σ′ τ′ P′ Q′ × Meetsρ σ′ τ′ P′ Q′))))
+keeps (put-get {v = v} {x = x} {P = P} {Q = Q} _ _ m)
+      (step-put-get {σ = σ} {τ′ = τ′} _ _ ex) =
+  σ , τ′ , P , Q , refl ,
+  subst (λ ρ → Meetsρ σ ρ P Q) (sym (ext-complete ex)) m
+keeps {σ = σ} {τ = τ} (get-put {v = v} {x = x} {P = P} {Q = Q} _ _ m)
+      (step-get-put _ _ ex)
+  rewrite ext-complete ex =
+  ext x v σ , τ , P , Q , refl , m
+keeps {σ = σ} {τ = τ} (pick0-cover {P = P} {Q = Q} m) step-pick0-cover =
+  σ , τ , P , Q , refl , m
+keeps {σ = σ} {τ = τ} (pick1-cover {P = P} {R = R} m) step-pick1-cover =
+  σ , τ , P , R , refl , m
+keeps {σ = σ} {τ = τ} (cover-pick0 {P = P} {R = R} m) step-cover-pick0 =
+  σ , τ , P , R , refl , m
+keeps {σ = σ} {τ = τ} (cover-pick1 {Q = Q} {R = R} m) step-cover-pick1 =
+  σ , τ , Q , R , refl , m
+keeps {σ = σ} {τ = τ} (iget-b0 {x = x} {P = P} {R = R} m) (step-iget-b0 ex)
+  rewrite ext-complete ex =
+  ext x (lit b0) σ , τ , P , R , refl , m
+keeps {σ = σ} {τ = τ} (iget-b1 {x = x} {Q = Q} {R = R} m) (step-iget-b1 ex)
+  rewrite ext-complete ex =
+  ext x (lit b1) σ , τ , Q , R , refl , m
+keeps {σ = σ} {τ = τ} (b0-iget {x = x} {P = P} {Q = Q} m) (step-b0-iget ex)
+  rewrite ext-complete ex =
+  σ , ext x (lit b0) τ , P , Q , refl , m
+keeps {σ = σ} {τ = τ} (b1-iget {x = x} {P = P} {R = R} m) (step-b1-iget ex)
+  rewrite ext-complete ex =
+  σ , ext x (lit b1) τ , P , R , refl , m
+keeps {τ = τ} (put-mget {v = v} {x = x} {R = R} {P = P} _ _ sel m)
+      (step-put-mget {σ = σ} {τ′ = τ′} {R = R′} _ _ sl ex) =
+  σ , τ′ , P , R′ , refl ,
+  subst (λ ρ → Meetsρ σ ρ P R′) (sym (ext-complete ex))
+    (subst (λ proc → Meetsρ σ (ext x v τ) P proc)
+           (just-inj (trans (sym sel) (selects-complete sl))) m)
+keeps {σ = σ} {τ = τ} (mget-put {v = v} {x = x} {R = R} {P = P} _ _ sel m)
+      (step-mget-put {R = R1} _ _ sl ex)
+  rewrite ext-complete ex =
+  ext x v σ , τ , R1 , P , refl ,
+  subst (λ proc → Meetsρ (ext x v σ) τ proc P)
+        (just-inj (trans (sym sel) (selects-complete sl))) m
+
+meet-progress : ∀ {σ τ P Q} → Meetsρ σ τ P Q →
+                ∀ {d} → Reach⇄ (mc σ τ P Q) d →
+                Finished d ⊎ Σ MConf (λ e → d ⇄ e)
+-- A `with` here would attach to the `rewrite` on `keeps`. The
+-- continuation is a smaller reachability derivation.
+meet-progress m ρhere = head m
+meet-progress m (ρthere st more) = go (keeps m st) more
+  where
+  go : ∀ {e d} →
+       Σ Idx (λ σ′ → Σ Idx (λ τ′ → Σ Proc (λ P′ → Σ Proc (λ Q′ →
+         e ≡ mc σ′ τ′ P′ Q′ × Meetsρ σ′ τ′ P′ Q′)))) →
+       Reach⇄ e d →
+       Finished d ⊎ Σ MConf (λ e′ → d ⇄ e′)
+  go (_ , _ , _ , _ , refl , m′) more′ = meet-progress m′ more′
+
+accept-nostuck⇄ : ∀ {P Q} {m : Meets P Q} → decide P Q ≡ yes m →
+                  ∀ {d} → Reach⇄ (mc none none P Q) d →
+                  Finished d ⊎ Σ MConf (λ e → d ⇄ e)
+accept-nostuck⇄ {m = m} _ = meet-progress m
