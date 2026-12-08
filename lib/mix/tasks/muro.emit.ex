@@ -133,7 +133,7 @@ defmodule Mix.Tasks.Muro.Emit do
   fragment, tests and trust take over.
 
   `--backend zig` writes `<name>.zig` next to the file and prints that
-  path. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+  path. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend js` writes `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`
   next to the file and prints those paths. The two declaration files

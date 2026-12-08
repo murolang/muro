@@ -479,6 +479,20 @@ defmodule Muro.Emit.Asm do
     |> String.trim()
   end
 
+  @doc false
+  # Each Nat runtime function the image emits, as `{name, text}`.
+  # `muro_zero_obj` is rodata and is not included.
+  def runtime_bodies do
+    text = runtime()
+
+    Regex.scan(~r/^\.thumb_func\n([A-Za-z0-9_]+):/m, text)
+    |> Enum.map(fn [_, name] ->
+      {:ok, re} = Regex.compile("(?s)#{name}:\\n(.*?)(?=\\n\\.thumb_func|\\n\\.section|\\z)")
+      [_, body] = Regex.run(re, text)
+      {name, "#{name}:\n#{body}"}
+    end)
+  end
+
   defp runtime do
     """
     .text

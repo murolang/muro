@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.27.1
+
+Callers change nothing. This is a fix.
+
+`--backend c` no longer unpacks a pattern-bound field of parametric data from its `muro__slot` twice. A `match` on `Box Tok` that bound a field and passed it to a constructor or a function wrote `(Tok *)muro__slot_void((Tok *)muro__slot_void(x))`, which does not compile. The same applied to a word instance, where the second cast was harmless but redundant. The variable read now reports the layout it was unpacked to, so the caller adapts it once. The Rust and Zig backends were not affected. `test/muro_emit_c_slot_test.exs` compiles and runs a book that passes pointer and word fields onward, with `-Wall -Wextra -Werror`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the C image of `examples/repr_names.muro`, which unpacks a pattern-bound slot once, and the Go, Lean, and Haskell headers carrying 0.27.1.
+- `muro_visor` depends on `{:muro, "~> 0.27.1"}`.
+- Version 0.27.1.
+
+## 0.27.0
+
+**Breaking.** Callers of emitted Zig regenerate the file. Drop the `muro__allocator` argument, and the `try`, on each call of a function that does not take the allocator. Those are the functions that do not allocate, directly or through a call. A function that allocates, or that calls one that does, keeps `muro__allocator` first and keeps the error union.
+
+A function takes `muro__allocator` first only if it allocates, directly or through a call. The set is the least fixpoint of that relation over the call graph. A recursive function that never allocates stays allocator-free, and so does a pair of functions that only call each other. A function without the allocator returns a plain type. A function with it returns an error union. A call passes `muro__allocator` only when the callee takes it.
+
+A stream step is called through `muro__Step`. `uncons` does not know which step it calls, so every stream step takes the allocator and returns `anyerror!*const muro__Pair`. A fold step is a direct call and follows the same rule as a run. An unapplied lambda stays refused.
+
+Checked `Nat` arithmetic is unchanged. `suc` and a library `plus` still panic with `muro Nat overflow` after `@addWithOverflow`.
+
+### Manual
+
+- Emit: the Zig signature.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Zig images, and the Go, Lean, and Haskell headers carrying 0.27.0.
+- `muro_visor` depends on `{:muro, "~> 0.27.0"}`.
+- Version 0.27.0.
+
+## 0.26.18
+
+Callers change nothing. This is additive.
+
+`--backend asm` keeps the r7 window across a fixed sequence that does not write r7. A `bl` keeps it when the callee is a helper the image emits. Each of those helpers either never writes r7, or pushes r7 and pops it before returning. Any other write, and any other `bl`, drops the window.
+
+On a far frame a load or store of r8-r12 uses r6, so the window stays. A near frame still stages that word in r7.
+
+A composite parameter stays where it arrived. A register word is saved. A stack word is loaded at the use. A composite result is written through the hidden pointer. A call copies one outgoing stack word at a time. A call whose result is the function result passes that pointer on.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the asm image that reads a composite from its incoming slots and writes a composite result through the hidden pointer, and the Go, Lean, and Haskell image headers carrying 0.26.18.
+- `muro_visor` depends on `{:muro, "~> 0.26.18"}`.
+- Version 0.26.18.
+
 ## 0.26.17
 
 The formal unfolding of a shadowed `rec` is a bug fix. The old jump
