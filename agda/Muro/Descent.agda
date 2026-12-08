@@ -293,6 +293,7 @@ defSpineGo rs (addt _ _) _ _ () _
 defSpineGo rs (toi64 _) _ _ () _
 defSpineGo rs (packi _ _) _ _ () _
 defSpineGo rs (word _ _) _ _ () _
+defSpineGo rs (f32 _ _) _ _ () _
 
 -- The non-def clause of checkRecSpine does not inspect the head, so
 -- the proof that the head is not a def is the equation from def?.
@@ -419,6 +420,7 @@ smaller-ix rs (addt _ _) ()
 smaller-ix rs (toi64 _) ()
 smaller-ix rs (packi _ _) ()
 smaller-ix rs (word _ _) ()
+smaller-ix rs (f32 _ _) ()
 
 -- An accepted leaf under NoEarlier. An in-block head stores the
 -- smaller variable. There is no constructor for the earlier disjunct.
