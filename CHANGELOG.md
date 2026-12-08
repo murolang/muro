@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.2
+
+Callers change nothing. This is additive.
+
+Acceptance of a two-party meeting is progress for a step relation defined beside the checker. `accept-nostuck`, `accept-final-empty`, and `refuse-stuck` are the finite asynchronous meeting. The recursive pair in `Muro.AsyncRecStep` is the same statement when `decideR` accepts. `check` still refuses a cyclic successor before that search, and the compiled graph of that pair can accept. `meet-progress` and `accept-nostuck⇄` are the rendezvous, in `Muro.Meet`. `done` with `stop` finishes asynchronously and sits outside rendezvous `Finished`. A party marked `may fail`, and a meeting of more than two roles, stay outside these theorems. The Elixir checker is unchanged.
+
+### Manual
+
+- Proofs, limits, sessions, and temporal: the three step relations and those progress theorems.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.2.
+- `muro_visor` depends on `{:muro, "~> 0.27.2"}`.
+- Version 0.27.2.
+
 ## 0.27.1
 
 Callers change nothing. This is a fix.
