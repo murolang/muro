@@ -138,7 +138,7 @@ hashA:
   b .Lp6_e1
   .align 2
 .Lp6_e0:
-  .word muro_b_ca978112ca1bbdca
+  .word muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb
 .Lp6_e1:
   movs r1, #1
   bl hash
@@ -146,12 +146,12 @@ hashA:
   pop {pc}
 .size hashA, .-hashA
 
-.section .rodata.muro_b_ca978112ca1bbdca,"aG",%progbits,muro_b_ca978112ca1bbdca,comdat
-.weak muro_b_ca978112ca1bbdca
+.section .rodata.muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb,"aG",%progbits,muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb,comdat
+.weak muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb
 .align 2
-muro_b_ca978112ca1bbdca:
+muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb:
   .byte 97
-.size muro_b_ca978112ca1bbdca, 1
+.size muro_b_ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb, 1
 
 .section .rodata.muro_empty_bytes,"aG",%progbits,muro_empty_bytes,comdat
 .weak muro_empty_bytes

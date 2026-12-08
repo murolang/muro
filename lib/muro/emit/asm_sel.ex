@@ -1482,7 +1482,6 @@ defmodule Muro.Emit.AsmSel do
     digest =
       :crypto.hash(:sha256, bin)
       |> Base.encode16(case: :lower)
-      |> binary_part(0, 16)
 
     "muro_b_#{digest}"
   end

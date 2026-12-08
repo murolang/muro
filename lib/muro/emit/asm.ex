@@ -53,8 +53,10 @@ defmodule Muro.Emit.Asm do
   does not fit. `lowering: :slots` stores every live value in the frame.
   `skip_unsupported: true` omits a run outside the fragment. `prefix`
   is prepended to every symbol this file defines, a local `.Lname`
-  becomes `.L<prefix>name`, and a byte literal `muro_b_<digest>` keeps
-  its shared name. The join is literal: pass `"ws_"` to get `ws_has`. Absent, the text is
+  becomes `.L<prefix>name`, and the weak COMDAT literals
+  `muro_b_<digest>` and `muro_empty_bytes` keep their shared names. A
+  symbol is renamed only where a symbol stands, never a mnemonic or
+  another directive operand. The join is literal: pass `"ws_"` to get `ws_has`. Absent, the text is
   the same bytes as `render/2`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
@@ -444,8 +446,12 @@ defmodule Muro.Emit.Asm do
   # A source run may be called the same thing. The fold takes
   # `muro_fold_stepN` so the signature and the label stay the fold's.
   # A call of the source run is left on that run.
-  defp disambiguate_steps(funs) do
-    user = MapSet.new(for fun <- funs, not generated_step?(fun), do: fun.name)
+  # `reserved` is the name of a run that did not elaborate and is skipped.
+  # No emitted label is that name, and no generated step takes it.
+  defp disambiguate_steps(funs, reserved \\ []) do
+    user =
+      MapSet.new(for fun <- funs, not generated_step?(fun), do: fun.name)
+      |> MapSet.union(MapSet.new(reserved))
 
     {rev, renames} =
       Enum.reduce(funs, {[], %{}}, fn fun, {acc, renames} ->
@@ -725,7 +731,7 @@ defmodule Muro.Emit.Asm do
 
       :ok ->
         {:ok, funs, elab_skipped} = IR.elaborate_partial(book)
-        funs = disambiguate_steps(funs)
+        funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
         skipped = Map.new(elab_skipped)
         names = probe_names(funs, elab_skipped)
         ctx = proto_ctx(book, funs, names)
@@ -1049,77 +1055,241 @@ defmodule Muro.Emit.Asm do
     Enum.map(rows, fn row -> %{row | base: prefix <> row.base} end)
   end
 
-  # `nil` returns the same binary. A set prefix renames every label this
-  # file defines, on lines that are not comments: `name` becomes
-  # `<prefix>name`, and a local `.Lname` becomes `.L<prefix>name` so it
-  # stays out of the symbol table. A byte literal `muro_b_<digest>` keeps
-  # its name: it is a weak COMDAT group named by its bytes, so two books
-  # that carry the same bytes share one copy and two different literals
-  # never share a name. A mnemonic, a directive, and a quoted string are
-  # never renamed. The file defines every symbol it mentions.
-  # `Reset_Handler` and the vector table are the host's, and this file
-  # does not name them.
+  # `nil` returns the same binary. A set prefix renames the symbols this
+  # file defines, and only in the places a symbol can stand:
+  #
+  #   * a label at the start of a line;
+  #   * the operands of `.global`, `.globl`, `.weak`, and `.local`;
+  #   * the first operand of `.type` and of `.size`, and the symbol terms
+  #     in the second operand of `.size` (`.-name`);
+  #   * the symbol terms of `.word` and `.long`;
+  #   * the section name `.<kind>.<symbol>` and the comdat group of
+  #     `.section`;
+  #   * the target of a branch (`b`, `bl`, `b<cond>`, `cbz`, `cbnz`);
+  #   * the symbol terms after `=` in an operand, and the label operand of
+  #     `ldr rN, name` and `adr rN, name`.
+  #
+  # Every other word is left as written: a mnemonic, a register, a
+  # directive and its operands (`.syntax unified`, `.cpu cortex-m0`,
+  # `%progbits`, `%function`, `comdat`), and a quoted string. So a run
+  # named after an assembler keyword keeps the directives intact.
+  #
+  # A local `.Lname` becomes `.L<prefix>name`, so it stays out of the
+  # symbol table. A symbol the file declares `.weak` is a shared
+  # COMDAT literal, `muro_b_<64 hex digits>` or `muro_empty_bytes`, and
+  # keeps its name so books that carry the same bytes share one copy.
+  # The file defines every symbol it mentions. `Reset_Handler` and the
+  # vector table are the host's, and this file does not name them.
+  @doc false
+  def prefix_source(source, prefix), do: apply_prefix(source, prefix)
+
   defp apply_prefix(source, nil), do: source
 
   defp apply_prefix(source, prefix) do
+    lines = String.split(source, "\n")
+    shared = shared_symbols(lines)
+
     renames =
-      source
+      lines
       |> defined_labels()
-      |> Enum.reject(&shared_literal?/1)
+      |> Enum.reject(&MapSet.member?(shared, &1))
       |> Map.new(&{&1, prefixed_label(&1, prefix)})
 
-    source
-    |> String.split("\n")
-    |> Enum.map_join("\n", fn line ->
-      if comment_line?(line), do: line, else: prefix_line(line, renames)
-    end)
+    Enum.map_join(lines, "\n", &prefix_line(&1, renames))
   end
 
-  defp shared_literal?(name), do: Regex.match?(~r/^muro_b_[0-9a-f]{16}$/, name)
+  # The symbols the file declares `.weak`.
+  defp shared_symbols(lines) do
+    lines
+    |> Enum.flat_map(fn line ->
+      case Regex.run(~r/^\s*\.weak\s+(.*)$/, line) do
+        [_, rest] -> split_operands(rest)
+        _ -> []
+      end
+    end)
+    |> MapSet.new()
+  end
 
   defp prefixed_label(".L" <> rest, prefix), do: ".L" <> prefix <> rest
   defp prefixed_label(name, prefix), do: prefix <> name
 
-  @token ~r/"(?:[^"\\]|\\.)*"|(?<!%)[A-Za-z_.$][A-Za-z0-9_.$]*/
+  @ident ~r/(?<![A-Za-z0-9_.$%])[A-Za-z_.$][A-Za-z0-9_.$]*/
+  @branch ~r/^(b|bl|b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)|cbz|cbnz)(\.[nw])?$/
 
-  # The first word of an instruction line is its mnemonic and is kept.
-  # A label line and a directive line are renamed token by token. A
-  # section name `.rodata.<symbol>` is one token, so its symbol part is
-  # renamed on its own. A `%type` word such as `%function` is kept.
   defp prefix_line(line, renames) do
-    trimmed = String.trim_leading(line)
-    lead = binary_part(line, 0, byte_size(line) - byte_size(trimmed))
+    {code, comment} = split_comment(line)
+    lead = leading_space(code)
+    body = String.trim(code)
 
-    {head, tail} =
-      cond do
-        trimmed == "" or String.starts_with?(trimmed, ".") or
-            Regex.match?(~r/^[A-Za-z_.$][A-Za-z0-9_.$]*:/, trimmed) ->
-          {"", trimmed}
+    trail =
+      binary_part(
+        code,
+        byte_size(lead) + byte_size(body),
+        byte_size(code) - byte_size(lead) - byte_size(body)
+      )
 
-        true ->
-          case Regex.run(~r/^(\S+)(.*)$/s, trimmed) do
-            [_, mnemonic, rest] -> {mnemonic, rest}
-            _ -> {"", trimmed}
-          end
+    renamed =
+      case Regex.run(~r/^([A-Za-z_.$][A-Za-z0-9_.$]*):(.*)$/s, body) do
+        [_, label, rest] ->
+          rename_name(label, renames) <> ":" <> prefix_stmt(String.trim(rest), renames)
+
+        _ ->
+          prefix_stmt(body, renames)
       end
 
-    lead <> head <> Regex.replace(@token, tail, &rename_token(&1, renames))
+    lead <> renamed <> trail <> comment
   end
 
-  defp rename_token("\"" <> _ = quoted, _renames), do: quoted
-
-  defp rename_token(".rodata." <> sym = token, renames) do
-    case Map.fetch(renames, sym) do
-      {:ok, new} -> ".rodata." <> new
-      :error -> Map.get(renames, token, token)
+  # `@` starts a comment, outside a quoted string.
+  defp split_comment(line) do
+    case Regex.run(~r/^((?:[^@"]|"(?:[^"\\]|\\.)*")*)(@.*)?$/s, line) do
+      [_, code] -> {code, ""}
+      [_, code, comment] -> {code, comment}
+      _ -> {line, ""}
     end
   end
 
-  defp rename_token(token, renames), do: Map.get(renames, token, token)
+  defp leading_space(text) do
+    [lead] = Regex.run(~r/^\s*/, text)
+    lead
+  end
 
-  defp defined_labels(source) do
-    source
-    |> String.split("\n")
+  defp prefix_stmt("", _renames), do: ""
+
+  defp prefix_stmt(stmt, renames) do
+    case Regex.run(~r/^(\S+)(\s*)(.*)$/s, stmt) do
+      [_, head, sep, args] -> head <> sep <> prefix_args(String.downcase(head), args, renames)
+      _ -> stmt
+    end
+  end
+
+  # The operand text of one statement, with its own spacing and commas.
+  defp prefix_args(low, args, renames) when low in ~w(.global .globl .weak .local) do
+    map_operands(args, fn op, _ -> rename_name(op, renames) end)
+  end
+
+  defp prefix_args(".type", args, renames) do
+    map_operands(args, fn op, i -> if i == 0, do: rename_name(op, renames), else: op end)
+  end
+
+  defp prefix_args(".size", args, renames) do
+    map_operands(args, fn
+      op, 0 -> rename_name(op, renames)
+      op, _ -> rename_expr(op, renames)
+    end)
+  end
+
+  defp prefix_args(low, args, renames) when low in ~w(.word .long .4byte .int) do
+    map_operands(args, fn op, _ -> rename_expr(op, renames) end)
+  end
+
+  # Operand 0 is the section name, `.<kind>.<symbol>`. With a flags,
+  # type, group, and `comdat` tail, operand 3 is the group symbol.
+  defp prefix_args(".section", args, renames) do
+    group? = length(split_operands(args)) >= 5
+
+    map_operands(args, fn
+      op, 0 -> rename_section(op, renames)
+      op, 3 when group? -> rename_name(op, renames)
+      op, _ -> op
+    end)
+  end
+
+  defp prefix_args(low, args, renames) do
+    cond do
+      Regex.match?(@branch, low) ->
+        last = length(split_operands(args)) - 1
+        map_operands(args, fn op, i -> if i == last, do: rename_expr(op, renames), else: op end)
+
+      String.starts_with?(low, ".") ->
+        args
+
+      true ->
+        map_operands(args, fn op, i -> instruction_operand(low, op, i, renames) end)
+    end
+  end
+
+  # `ldr rN, name` and `adr rN, name` name a label. Any operand that
+  # starts with `=` is a literal-pool expression. A register, a `#`
+  # immediate, a `[...]` address, and a `{...}` list are never symbols.
+  defp instruction_operand(low, op, i, renames) do
+    cond do
+      String.starts_with?(op, "=") -> "=" <> rename_expr(String.slice(op, 1..-1//1), renames)
+      i == 1 and low in ~w(ldr adr) and bare_symbol?(op) -> rename_expr(op, renames)
+      true -> op
+    end
+  end
+
+  defp bare_symbol?(op), do: Regex.match?(~r/^[A-Za-z_.$][A-Za-z0-9_.$+\-\s]*$/, op)
+
+  # Rebuild `args` with `fun.(operand, index)` applied to each top-level
+  # operand. The commas and the space around each operand are kept.
+  defp map_operands(args, fun) do
+    args
+    |> do_split([], "", 0, false)
+    |> Enum.with_index()
+    |> Enum.map_join(",", fn {raw, i} ->
+      core = String.trim(raw)
+
+      if core == "" do
+        raw
+      else
+        [lead] = Regex.run(~r/^\s*/, raw)
+        [trail] = Regex.run(~r/\s*$/, raw)
+        lead <> fun.(core, i) <> trail
+      end
+    end)
+  end
+
+  # Operands split at top-level commas, outside quotes, brackets and braces.
+  defp split_operands(args) do
+    args
+    |> String.trim()
+    |> do_split([], "", 0, false)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp do_split("", acc, cur, _depth, _q), do: Enum.reverse([cur | acc])
+
+  defp do_split("\\" <> <<c::utf8, rest::binary>>, acc, cur, d, true),
+    do: do_split(rest, acc, cur <> "\\" <> <<c::utf8>>, d, true)
+
+  defp do_split("\"" <> rest, acc, cur, d, q), do: do_split(rest, acc, cur <> "\"", d, not q)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, true),
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d, true)
+
+  defp do_split("," <> rest, acc, cur, 0, false), do: do_split(rest, [cur | acc], "", 0, false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false) when c in [?[, ?{, ?(],
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d + 1, false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false) when c in [?], ?}, ?)],
+    do: do_split(rest, acc, cur <> <<c::utf8>>, max(d - 1, 0), false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false),
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d, false)
+
+  defp rename_name(name, renames), do: Map.get(renames, name, name)
+
+  # Symbol terms inside an expression such as `name`, `.-name`, or
+  # `name+4`. A quoted string and a `%word` are skipped.
+  defp rename_expr(expr, renames) do
+    Regex.replace(@ident, expr, fn tok -> rename_name(tok, renames) end)
+  end
+
+  # `.rodata.<symbol>` and `.text.<symbol>`: the symbol follows the second
+  # dot. A name that is not of that form is kept.
+  defp rename_section(name, renames) do
+    case Regex.run(~r/^(\.[A-Za-z_]+\.)(.+)$/, name) do
+      [_, kind, sym] -> kind <> rename_name(sym, renames)
+      _ -> name
+    end
+  end
+
+  defp defined_labels(lines) do
+    lines
     |> Enum.flat_map(fn line ->
       case Regex.run(~r/^([A-Za-z_.$][A-Za-z0-9_.$]*):/, String.trim(line)) do
         [_, name] -> [name]
@@ -1128,6 +1298,4 @@ defmodule Muro.Emit.Asm do
     end)
     |> Enum.uniq()
   end
-
-  defp comment_line?(line), do: String.starts_with?(String.trim_leading(line), "@")
 end

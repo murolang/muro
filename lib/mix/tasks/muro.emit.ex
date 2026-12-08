@@ -175,9 +175,9 @@ defmodule Mix.Tasks.Muro.Emit do
   `asm: skipped <name>: <reason>`, in book order. Use it when a
   protocol book also has a Nat wrapper that only a closed test
   equation calls. The instructions of an emitted run are the ones a
-  strict emit writes for that run. A skipped definition still occupies
-  its label, so a later generated step keeps the name it would have
-  in the full book. An emitted run, a fold
+  strict emit writes for that run. Nothing is emitted for a skipped
+  run, not a label and not a symbol. Its name stays reserved for
+  generated-step numbering, so a generated step never takes it. An emitted run, a fold
   step, a stream step, or a session that calls a skipped run refuses the
   book and names the caller, the callee, and the reason. Nothing is
   written. A book whose every run is skipped is refused. Without the
@@ -187,9 +187,15 @@ defmodule Mix.Tasks.Muro.Emit do
   `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
   including the Nat runtime, protocol helpers, and session labels.
   TEXT is joined as written: `ws_` yields `ws_has`. A local label
-  `.Lname` becomes `.LTEXTname` and stays local. A byte literal
-  `muro_b_<digest>` keeps its name: it is a weak COMDAT group named by
-  its bytes, so books with the same bytes share one copy. It must match
+  `.Lname` becomes `.LTEXTname` and stays local. A symbol is renamed
+  only where a symbol stands (a label, a `.global` or `.type` or
+  `.size` operand, a `.word` term, a `.section` name or comdat group, a
+  branch target, an `=` term, the label of `ldr` or `adr`). A mnemonic,
+  a register, and any other directive operand, such as `unified`,
+  `cortex-m0`, `%progbits`, or `comdat`, are never renamed. The file's
+  weak COMDAT literals keep their names so books with the same bytes
+  share one copy: `muro_b_<64 hex digits of the SHA-256 of the bytes>`
+  and `muro_empty_bytes`. It must match
   `^[A-Za-z_][A-Za-z0-9_]*$`. The file defines every symbol it
   mentions, so a host symbol such as `Reset_Handler` is not imported;
   it stays in the host file. Two books with different prefixes can be

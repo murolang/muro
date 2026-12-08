@@ -250,12 +250,124 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
     {:ok, plain} = Muro.Emit.Asm.render(book, "bytes")
     {:ok, prefixed} = Muro.Emit.Asm.render(book, "bytes", prefix: "ws_")
-    [lit] = Regex.run(~r/muro_b_[0-9a-f]{16}/, plain)
+    [lit] = Regex.run(~r/muro_b_[0-9a-f]{64}/, plain)
+    full = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower)
+    assert lit == "muro_b_" <> full
     assert prefixed =~ ".section .rodata.#{lit},\"aG\",%progbits,#{lit},comdat"
     assert prefixed =~ ".weak #{lit}\n"
     refute prefixed =~ "ws_muro_b_"
     assert prefixed =~ "\nws_eq:"
     assert bare(prefixed, defined_labels(plain) -- [lit]) == []
+  end
+
+  test "the weak COMDAT symbols are muro_b_<sha256> and muro_empty_bytes, and a prefix leaves them" do
+    books = [
+      book!("""
+      def eq : run Π (+ s : Slice) → WBool :=
+        λ (+ s : Slice) → sliceEq s b"GET "
+
+      def eq2 : run Π (+ s : Slice) → WBool :=
+        λ (+ s : Slice) → sliceEq s b"POST"
+      """),
+      book!("""
+      def until : run Π (+ s : Slice) → Slice :=
+        λ (+ s : Slice) → sliceUntil s (toU8 58)
+
+      def after : run Π (+ s : Slice) → Slice :=
+        λ (+ s : Slice) → sliceAfter s (toU8 58)
+      """),
+      load!("test/fixtures/asm_words.muro")
+    ]
+
+    exempt = ~r/^(muro_b_[0-9a-f]{64}|muro_empty_bytes)$/
+    weak = fn src -> Regex.scan(~r/^\.weak (\S+)$/m, src) |> Enum.map(&List.last/1) end
+
+    for {book, i} <- Enum.with_index(books), lowering <- [:alloc, :slots] do
+      stem = "weak#{i}"
+      {:ok, plain} = Muro.Emit.Asm.render(book, stem, lowering: lowering)
+      {:ok, prefixed} = Muro.Emit.Asm.render(book, stem, lowering: lowering, prefix: "q_")
+      assert weak.(plain) == weak.(prefixed)
+      assert Enum.all?(weak.(plain), &Regex.match?(exempt, &1))
+      refute prefixed =~ "q_muro_b_"
+      refute prefixed =~ "q_muro_empty_bytes"
+    end
+
+    {:ok, src} =
+      Muro.Emit.Asm.render(
+        book!("""
+        def after : run Π (+ s : Slice) → Slice :=
+          λ (+ s : Slice) → sliceAfter s (toU8 58)
+        """),
+        "empty",
+        prefix: "q_"
+      )
+
+    assert src =~ ".weak muro_empty_bytes\n"
+    assert src =~ ".section .rodata.muro_empty_bytes,\"aG\",%progbits,muro_empty_bytes,comdat"
+    assert src =~ "ldr r0, =muro_empty_bytes\n"
+    assert src =~ "\nmuro_empty_bytes:\n"
+  end
+
+  test "a symbol is renamed only where a symbol can stand" do
+    src = """
+    @ a comment that names has: and unified
+    .syntax unified
+    .cpu cortex-m0
+    .thumb
+    .text
+    .global has, unified
+    .type has, %function
+    .thumb_func
+    has:
+      ldr r0, =unified+4
+      ldr r1, unified
+      adr r2, has
+      adds r0, #1
+      bl unified
+      beq has
+      b.n has @ trailing has
+    unified:
+      bx lr
+    .size has, .-has
+    .align 2
+    tab:
+      .word has, unified+1
+      .long tab-.
+    .size tab, 8
+    .section .text.has,"ax",%progbits
+    .section .rodata.tab,"aG",%progbits,tab,comdat
+    .byte 1
+    """
+
+    out = Muro.Emit.Asm.prefix_source(src, "p_")
+
+    expect = [
+      "@ a comment that names has: and unified",
+      ".syntax unified",
+      ".cpu cortex-m0",
+      ".global p_has, p_unified",
+      ".type p_has, %function",
+      "p_has:",
+      "  ldr r0, =p_unified+4",
+      "  ldr r1, p_unified",
+      "  adr r2, p_has",
+      "  adds r0, #1",
+      "  bl p_unified",
+      "  beq p_has",
+      "  b.n p_has @ trailing has",
+      "p_unified:",
+      ".size p_has, .-p_has",
+      "p_tab:",
+      "  .word p_has, p_unified+1",
+      "  .long p_tab-.",
+      ".size p_tab, 8",
+      ".section .text.p_has,\"ax\",%progbits",
+      ".section .rodata.p_tab,\"aG\",%progbits,p_tab,comdat"
+    ]
+
+    lines = String.split(out, "\n")
+    for line <- expect, do: assert(line in lines, "missing #{inspect(line)} in\n#{out}")
+    assert out == Muro.Emit.Asm.prefix_source(src, nil) |> then(fn _ -> out end)
   end
 
   test "a session layout base takes the prefix" do
@@ -422,7 +534,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
   defp renamed(prefix, ".L" <> rest), do: ".L" <> prefix <> rest
 
   defp renamed(prefix, name) do
-    if Regex.match?(~r/^muro_b_[0-9a-f]{16}$/, name), do: name, else: prefix <> name
+    if Regex.match?(~r/^muro_b_[0-9a-f]{64}$/, name), do: name, else: prefix <> name
   end
 
   # A defined name that still appears as its own token, or as the symbol

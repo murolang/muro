@@ -955,7 +955,7 @@ defmodule Muro.EmitAsmTest do
     """)
 
     source = lower!(dir, "lits", :alloc)
-    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower) |> binary_part(0, 16)
+    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower)
     lab = "muro_b_" <> digest
 
     assert [_] = Regex.scan(~r/^\.section \.rodata\.muro_b_/m, source)
@@ -1328,6 +1328,101 @@ defmodule Muro.EmitAsmTest do
     {out, status} = qemu!(dir)
     assert status == 0, out
     assert out == "00000004\n00000005\n"
+  end
+
+  test "runs named after assembler keywords keep their directives under a prefix and run" do
+    dir = tmp_dir()
+    names = ~w(unified comdat cortex thumb function object progbits word syntax)
+
+    runs =
+      names
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {n, i} ->
+        "def #{n} : run Π (n : U8) → U8 :=\n  λ (n : U8) → addi n (toU8 #{i})\n"
+      end)
+
+    File.write!(Path.join(dir, "kw.muro"), """
+    #{runs}
+    def lit : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+    """)
+
+    {path, stderr} = emit_asm_opts!(dir, "kw", ["--asm-prefix", "kw_"])
+    assert stderr == ""
+    File.cp!(Path.join(dir, "kw.muro"), Path.join(dir, "kwplain.muro"))
+    {plain_path, _} = emit_asm_opts!(dir, "kwplain", [])
+    prefixed = File.read!(path)
+    plain = File.read!(plain_path)
+
+    # Every directive line that carries no symbol is the same text.
+    fixed = ~r/^\s*(\.syntax|\.cpu|\.arch|\.thumb$|\.thumb_func|\.align|\.text$)/m
+    assert Regex.scan(fixed, plain) == Regex.scan(fixed, prefixed)
+
+    assert length(Regex.scan(~r/,%progbits,/, prefixed)) ==
+             length(Regex.scan(~r/,%progbits,/, plain))
+
+    assert prefixed =~ ".syntax unified\n"
+    assert prefixed =~ ".cpu cortex-m0\n"
+    assert prefixed =~ ~r/,comdat\n/
+    assert prefixed =~ ~r/\.type kw_unified, %function\n/
+    refute prefixed =~ ~r/(\.syntax|\.cpu|\.arch|,|%)\s*kw_/
+
+    for n <- ~w(unified comdat cortex function object progbits) do
+      assert prefixed =~ ".global kw_#{n}\n"
+    end
+
+    for n <- ~w(word syntax thumb) do
+      assert prefixed =~ ".global kw_muro_#{n}\n"
+    end
+
+    File.write!(Path.join(dir, "link.ld"), @linker)
+
+    File.write!(
+      Path.join(dir, "harness.s"),
+      proto_harness(
+        """
+          push {lr}
+          movs r0, #10
+          bl kw_unified
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_comdat
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_cortex
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_function
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_object
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_progbits
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_muro_word
+          bl put_hex32
+          bl put_nl
+          pop {pc}
+        """,
+        ""
+      )
+    )
+
+    assemble!(dir, "harness.s")
+    assemble!(dir, "kw.s")
+    link_objs!(dir, ["harness.o", "kw.o"])
+    assert nm!(dir, ["-u", "kw.o"]) == ""
+    {out, status} = qemu!(dir)
+    assert status == 0, out
+    assert out == "0000000b\n0000000c\n0000000d\n0000000f\n00000010\n00000011\n00000012\n"
   end
 
   test "a prefixed Nat book runs on QEMU" do
