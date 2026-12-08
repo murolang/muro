@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.5
+
+Callers change nothing. This is additive.
+
+`--backend asm` can emit part of a book. `--asm-skip-unsupported` writes each run that fits the Cortex-M fragment and skips the rest, with one comment in the assembly file and one line on standard error. An emitted run or session that calls a skipped run refuses the book, and nothing is written. A book whose every run is skipped is refused. Without the flag, one run outside the fragment still refuses the whole book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written, so two books that both define `has` can be assembled separately and linked. A local label `.Lname` becomes `.LTEXTname` and stays local. A byte literal `muro_b_<digest>` keeps its name, so books that carry the same bytes still share one weak COMDAT copy. The assembly file defines every symbol it mentions. The runs that are emitted are the same code a strict emit writes for them. Proofs are unchanged.
+
+### Manual
+
+- Emit: partial Cortex-M books and a symbol prefix.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.5.
+- `muro_visor` depends on `{:muro, "~> 0.27.5"}`.
+- Version 0.27.5.
+
 ## 0.27.4
 
 Callers change nothing. This is additive.

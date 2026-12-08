@@ -93,6 +93,27 @@ defmodule Muro.Emit.AsmProto do
     {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
   catch
     :scope -> {:error, "asm:scope"}
+    {:scope, _} -> {:error, "asm:scope"}
+  end
+
+  @doc false
+  # `:ok` when `fun` is in this image. `{:error, "asm:scope"}` when it is
+  # not. `{:ref, name}` when the signature fits and the body names `name`,
+  # which has no signature in `ctx`. That is a call the image would emit,
+  # not a reason to drop `fun`.
+  def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
+    if Map.has_key?(ctx.sigs, fun.name) do
+      try do
+        st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+        _ = emit_fun(fun, st)
+        :ok
+      catch
+        :scope -> {:error, "asm:scope"}
+        {:scope, {:call, name}} when is_binary(name) -> {:ref, name}
+      end
+    else
+      {:error, "asm:scope"}
+    end
   end
 
   # -- layouts ------------------------------------------------------------
@@ -264,7 +285,7 @@ defmodule Muro.Emit.AsmProto do
   defp sig!(st, f) do
     case Map.fetch(st.ctx.sigs, f) do
       {:ok, sig} -> sig
-      :error -> throw(:scope)
+      :error -> throw({:scope, {:call, f}})
     end
   end
 
