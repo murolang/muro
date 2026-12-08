@@ -166,6 +166,9 @@ data _⊢[_]_⇛_ σ m where
   ⇛-wred : ∀ {op ts ts′ r} → σ ⊢[ m ] ts ⇛L ts′
     → wordStep op ts′ ≡ just r
     → σ ⊢[ m ] word op ts ⇛ r
+  -- Argument congruence only. An F32 operator does not reduce.
+  ⇛-f32 : ∀ {op ts ts′} → σ ⊢[ m ] ts ⇛L ts′
+    → σ ⊢[ m ] f32 op ts ⇛ f32 op ts′
 
 data _⊢[_]_⇛L_ σ m where
   ⇛L-[] : σ ⊢[ m ] [] ⇛L []
@@ -215,6 +218,7 @@ mutual
   ⇛-refl (toi64 t) = ⇛-toi64 (⇛-refl t)
   ⇛-refl (packi x y) = ⇛-packi (⇛-refl x) (⇛-refl y)
   ⇛-refl (word op ts) = ⇛-word (⇛L-refl ts)
+  ⇛-refl (f32 op ts) = ⇛-f32 (⇛L-refl ts)
 
   ⇛L-refl : ∀ {σ m n} (ts : List (Tm n)) → σ ⊢[ m ] ts ⇛L ts
   ⇛L-refl [] = ⇛L-[]
@@ -277,6 +281,7 @@ mutual
   ⇛-mode h (⇛-toi64 t) = ⇛-toi64 (⇛-mode h t)
   ⇛-mode h (⇛-packi x y) = ⇛-packi (⇛-mode h x) (⇛-mode h y)
   ⇛-mode h (⇛-word ts) = ⇛-word (⇛L-mode h ts)
+  ⇛-mode h (⇛-f32 ts) = ⇛-f32 (⇛L-mode h ts)
   ⇛-mode h (⇛-wred ts eq) = ⇛-wred (⇛L-mode h ts) eq
 
   ⇛L-mode : ∀ {σ m m′ n} {ts us : List (Tm n)} → m ≤ᵐ m′
@@ -349,6 +354,7 @@ mutual
   ⇛-ren ρ (⇛-toi64 t) = ⇛-toi64 (⇛-ren ρ t)
   ⇛-ren ρ (⇛-packi x y) = ⇛-packi (⇛-ren ρ x) (⇛-ren ρ y)
   ⇛-ren ρ (⇛-word st) = ⇛-word (⇛L-ren ρ st)
+  ⇛-ren ρ (⇛-f32 st) = ⇛-f32 (⇛L-ren ρ st)
   ⇛-ren ρ (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-ren ρ st) (wordStep-ren ρ op ts′ eq)
 
@@ -430,6 +436,7 @@ mutual
   ⇛-sub h (⇛-toi64 t) = ⇛-toi64 (⇛-sub h t)
   ⇛-sub h (⇛-packi x y) = ⇛-packi (⇛-sub h x) (⇛-sub h y)
   ⇛-sub h (⇛-word st) = ⇛-word (⇛L-sub h st)
+  ⇛-sub h (⇛-f32 st) = ⇛-f32 (⇛L-sub h st)
   ⇛-sub {τ′ = τ′} h (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-sub h st) (wordStep-sub τ′ op ts′ eq)
 
@@ -561,6 +568,7 @@ mutual
   dev σ m (word op ts) with wordStep op (devL σ m ts)
   ... | just r  = r
   ... | nothing = word op (devL σ m ts)
+  dev σ m (f32 op ts) = f32 op (devL σ m ts)
 
   devL : ∀ {n} → Sig → Mode → List (Tm n) → List (Tm n)
   devL σ m [] = []
@@ -756,6 +764,7 @@ mutual
   tri {σ} {m} (⇛-word {op = op} {ts = ts} st) with wordStep op (devL σ m ts) in eq
   ... | just _  = ⇛-wred (triL st) eq
   ... | nothing = ⇛-word (triL st)
+  tri (⇛-f32 st) = ⇛-f32 (triL st)
   tri {σ} {m} (⇛-wred {op = op} {ts = ts} {ts′ = ts′} {r = r} st eq)
     with canonL-inv (wordStep-args-canon op ts′ eq) (triL st)
   ... | refl =
@@ -837,6 +846,7 @@ mutual
   ... | (toi64 _ , _) = ⇛-mData e* P* bs*
   ... | (packi _ _ , _) = ⇛-mData e* P* bs*
   ... | (word _ _ , _) = ⇛-mData e* P* bs*
+  ... | (f32 _ _ , _) = ⇛-mData e* P* bs*
 
   -- app: the development contracts the redex iff the function is a λ.
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
@@ -879,6 +889,7 @@ mutual
   tri-app {f = toi64 _} _ f* a* = ⇛-app f* a*
   tri-app {f = packi _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = word _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = f32 _ _} _ f* a* = ⇛-app f* a*
 
   -- mNat: the development contracts the redex iff the scrutinee is ze or su.
   tri-mNat : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {z z′ : Tm n} {s s′ : Tm (suc n)}
@@ -922,6 +933,7 @@ mutual
   tri-mNat {e = toi64 _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = packi _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = word _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = f32 _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
 
   -- mUnit: the development contracts the redex iff the scrutinee is one.
   tri-mUnit : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {u u′ : Tm n}
@@ -965,6 +977,7 @@ mutual
   tri-mUnit {e = toi64 _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = packi _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = word _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = f32 _ _} _ e* P* u* = ⇛-mUnit e* P* u*
 
   -- letp: the development contracts the redex iff the scrutinee is a pair.
   tri-letp : ∀ {σ m n} {e e′ : Tm n} {t t′ : Tm (suc (suc n))}
@@ -1007,6 +1020,7 @@ mutual
   tri-letp {e = toi64 _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = packi _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = word _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = f32 _ _} _ e* t* = ⇛-letp e* t*
 
   -- rwt: the development contracts the redex iff the equation is rfl.
   tri-rwt : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {t t′ : Tm n}
@@ -1050,6 +1064,7 @@ mutual
   tri-rwt {e = toi64 _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = packi _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = word _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = f32 _ _} _ e* P* t* = ⇛-rwt e* P* t*
 
   -- uncons contracts exactly when the scrutinee is one of the two
   -- syntactic redexes. A congruence reduct of a redex is still a redex,
@@ -1101,6 +1116,7 @@ mutual
   tri-ucons {e = toi64 _} _ e* = ⇛-ucons e*
   tri-ucons {e = packi _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = word _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = f32 _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (var _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ typ} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pi _ _ _)} _ e* = ⇛-ucons e*
@@ -1140,6 +1156,7 @@ mutual
   tri-ucons {e = unf _ (toi64 _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (packi _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (word _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (f32 _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (var (suc _)))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ typ)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pi _ _ _))} _ e* = ⇛-ucons e*
@@ -1176,6 +1193,7 @@ mutual
   tri-ucons {e = unf _ (lam _ _ (toi64 _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (packi _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (word _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (f32 _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (var _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf typ (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pi _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
@@ -1212,6 +1230,7 @@ mutual
   tri-ucons {e = unf (toi64 _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (packi _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (word _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (f32 _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
 
 ------------------------------------------------------------------------
 -- Diamond, and confluence of the reflexive-transitive closure.
