@@ -43,8 +43,11 @@ defmodule Muro.Emit.AsmProto do
       composite return.
 
   Every live value is a word slot in the frame. Outgoing stack
-  arguments sit at the bottom of the frame. A jump inside a function is
-  `bl` (the prologue saved `lr`), so an arm may be any distance away. A
+  arguments sit at the bottom of the frame. A jump to a block inside a
+  function is written as a `muro_join` marker, and
+  `AsmAlloc.resolve_joins/1` turns it into `b` when the function span is
+  within the narrow range (2000 bytes) and keeps it `bl` otherwise, so
+  an arm may be any distance away. A
   constant is built with `movs`/`lsls`/`adds` and an address is an
   inline literal, so a long function never outruns a literal pool.
 
@@ -1073,7 +1076,8 @@ defmodule Muro.Emit.AsmProto do
   defp opt_payload({:opt, p}), do: p
 
   # The scrutinee is in r0. Each arm but the last is a compare and a
-  # long jump. The last arm falls through.
+  # jump to that arm (a `muro_join` marker, resolved below). The last
+  # arm falls through.
   # A jump to a block of this function. The marker becomes `b`, or `bl`
   # when the function is too long for the narrow branch (see
   # `AsmAlloc.resolve_joins/1`). The block is left by another jump or by
