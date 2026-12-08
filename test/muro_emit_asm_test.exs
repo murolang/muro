@@ -1050,7 +1050,7 @@ defmodule Muro.EmitAsmTest do
     assert press =~ ~r/str r[0-7], \[sp/
 
     sum = function_text(alloc, "sum")
-    assert sum =~ ~r/bl \.Lp/
+    assert sum =~ ~r/(^|\s)b \.Lp/
 
     File.write!(Path.join(dir, "nest.muro"), """
     def nest : run Π (n : Nat) → Nat :=

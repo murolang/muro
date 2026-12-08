@@ -1,4 +1,6 @@
 defmodule Muro.Emit.AsmProto do
+  alias Muro.Emit.AsmAlloc
+
   @moduledoc """
   The zero-heap protocol image of `Muro.Emit.Asm`: Cortex-M0 Thumb for a
   closed run whose layouts are words, all-nullary data, `Opt` of a
@@ -339,7 +341,7 @@ defmodule Muro.Emit.AsmProto do
     glob = if fun.export, do: [".global #{name}"], else: []
 
     text =
-      ([".text", ".align 2"] ++
+      ([".text", ".align 1"] ++
          glob ++
          [
            ".type #{name}, %function",
@@ -352,6 +354,7 @@ defmodule Muro.Emit.AsmProto do
          body ++
          sp_adjust("add", frame) ++
          ["  pop {r4, r5, r6, r7, pc}", ".size #{name}, .-#{name}"])
+      |> AsmAlloc.resolve_joins()
       |> Enum.join("\n")
 
     {text, st}
@@ -795,14 +798,14 @@ defmodule Muro.Emit.AsmProto do
         store_regs(st, cur, 2) ++
         ["#{lloop}:"] ++
         ldr("r1", off(st, cur + 1)) ++
-        ["  cmp r1, #0", "  bne #{lbody}", "  bl #{ldone}", "#{lbody}:"] ++
+        ["  cmp r1, #0", "  bne #{lbody}", join_to(ldone), "#{lbody}:"] ++
         ldr("r0", off(st, cur)) ++
         ["  ldrb r2, [r0]", "  adds r0, #1", "  subs r1, #1"] ++
         store_regs(st, cur, 2) ++
         str("r2", off(st, bslot)) ++
         lcall ++
         keep ++
-        ["  bl #{lloop}", "#{ldone}:"]
+        [join_to(lloop), "#{ldone}:"]
 
     {lines, st}
   end
@@ -1071,6 +1074,13 @@ defmodule Muro.Emit.AsmProto do
 
   # The scrutinee is in r0. Each arm but the last is a compare and a
   # long jump. The last arm falls through.
+  # A jump to a block of this function. The marker becomes `b`, or `bl`
+  # when the function is too long for the narrow branch (see
+  # `AsmAlloc.resolve_joins/1`). The block is left by another jump or by
+  # the function epilogue (`pop {..., pc}`), never through the `lr` that
+  # a `bl` would set.
+  defp join_to(label), do: "  #{AsmAlloc.join_marker()} #{label}"
+
   defp dispatch(pre, arms, idx, mode, st) do
     Enum.each(arms, fn arm -> if idx.(arm) == nil, do: throw(:scope) end)
     {join, st} = fresh(st)
@@ -1081,7 +1091,7 @@ defmodule Muro.Emit.AsmProto do
         {lab, st} = fresh(st)
         {skip, st} = fresh(st)
         i = idx.(arm)
-        t = ["  cmp r0, ##{i}", "  bne #{skip}", "  bl #{lab}", "#{skip}:"]
+        t = ["  cmp r0, ##{i}", "  bne #{skip}", join_to(lab), "#{skip}:"]
         {ts ++ t, lb ++ [{lab, arm}], st}
       end)
 
@@ -1091,10 +1101,10 @@ defmodule Muro.Emit.AsmProto do
     {rest, st} =
       Enum.reduce(labelled, {[], st}, fn {lab, {:arm, _, _, body}}, {acc, st} ->
         {lines, st} = arm_body(body, mode, st)
-        {acc ++ ["#{lab}:"] ++ lines ++ ["  bl #{join}"], st}
+        {acc ++ ["#{lab}:"] ++ lines ++ [join_to(join)], st}
       end)
 
-    {pre ++ tests ++ llast ++ ["  bl #{join}"] ++ rest ++ ["#{join}:"], st}
+    {pre ++ tests ++ llast ++ [join_to(join)] ++ rest ++ ["#{join}:"], st}
   end
 
   # -- word operations ----------------------------------------------------
@@ -1277,7 +1287,7 @@ defmodule Muro.Emit.AsmProto do
         do: [String.trim(div_body())],
         else: []
 
-    take.(head) ++ div ++ take.(tail)
+    AsmAlloc.resolve_joins(take.(head) ++ div ++ take.(tail))
   end
 
   defp rodata_text(st) do
@@ -1338,7 +1348,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_umul64") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_umul64, %function
     .thumb_func
     muro_umul64:
@@ -1375,7 +1385,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_udiv64") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_udiv64, %function
     .thumb_func
     muro_udiv64:
@@ -1391,7 +1401,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_urem64") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_urem64, %function
     .thumb_func
     muro_urem64:
@@ -1408,7 +1418,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_slice_eq") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_slice_eq, %function
     .thumb_func
     muro_slice_eq:
@@ -1440,7 +1450,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_slice_until") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_slice_until, %function
     .thumb_func
     muro_slice_until:
@@ -1467,7 +1477,7 @@ defmodule Muro.Emit.AsmProto do
   defp helper("muro_slice_after") do
     """
     .text
-    .align 2
+    .align 1
     .type muro_slice_after, %function
     .thumb_func
     muro_slice_after:
@@ -1503,7 +1513,7 @@ defmodule Muro.Emit.AsmProto do
   defp div_body do
     """
     .text
-    .align 2
+    .align 1
     .Ludiv_go:
       movs r4, r2
       orrs r4, r3

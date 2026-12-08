@@ -6,7 +6,7 @@
 .thumb
 
 .text
-.align 2
+.align 1
 .global muro_suc
 .type muro_suc, %function
 .thumb_func
@@ -31,7 +31,7 @@ muro_suc:
   bx lr
   .ltorg
 
-.align 2
+.align 1
 .global muro_from_u64
 .type muro_from_u64, %function
 .thumb_func
@@ -49,7 +49,7 @@ muro_from_u64:
   pop {r4, pc}
   .ltorg
 
-.align 2
+.align 1
 .global muro_to_u64
 .type muro_to_u64, %function
 .thumb_func
@@ -66,7 +66,7 @@ muro_to_u64:
   movs r0, r1
   bx lr
 
-.align 2
+.align 1
 .global muro_reset
 .type muro_reset, %function
 .thumb_func
@@ -77,7 +77,7 @@ muro_reset:
   bx lr
   .ltorg
 
-.align 2
+.align 1
 .type muro_trap, %function
 .thumb_func
 muro_trap:
@@ -99,7 +99,7 @@ arena:
 arena_end:
 
 .text
-.align 2
+.align 1
 .global plus
 .type plus, %function
 .thumb_func
@@ -109,12 +109,12 @@ plus:
   ldr r2, [r0]
   cmp r2, #0
   bne .Ln0_M0
-  bl .Ln0_0
+  b .Ln0_0
 .Ln0_M0:
   ldr r0, [r0, #4]
   bl plus
   bl muro_suc
-  bl .Ln0_1
+  b .Ln0_1
 .Ln0_0:
   movs r0, r1
 .Ln0_1:
@@ -123,7 +123,7 @@ plus:
 .size plus, .-plus
 
 .text
-.align 2
+.align 1
 .global half
 .type half, %function
 .thumb_func
@@ -133,23 +133,23 @@ half:
   ldr r1, [r0]
   cmp r1, #0
   bne .Ln1_M0
-  bl .Ln1_0
+  b .Ln1_0
 .Ln1_M0:
   ldr r0, [r0, #4]
   ldr r1, [r0]
   cmp r1, #0
   bne .Ln1_M1
-  bl .Ln1_2
+  b .Ln1_2
 .Ln1_M1:
   ldr r0, [r0, #4]
   bl half
   bl muro_suc
-  bl .Ln1_3
+  b .Ln1_3
 .Ln1_2:
   ldr r1, =muro_zero_obj
   movs r0, r1
 .Ln1_3:
-  bl .Ln1_1
+  b .Ln1_1
 .Ln1_0:
   ldr r1, =muro_zero_obj
   movs r0, r1
