@@ -16,8 +16,8 @@
 -- no redex of their own. uncons of an unfold contracts when instantiating
 -- the λ-body at the seed is already a pair (the body is a pair, or it is
 -- the variable and the seed is a pair). That is the step uncons reads.
--- Tensor and the inert numeric formers have congruence rules and no
--- redexes. A word redex fires only when wordStep accepts the developed
+-- Tensor, F32, and the inert numeric formers have congruence rules and
+-- no redexes. A word redex fires only when wordStep accepts the developed
 -- arguments; the contractum is the canonical residue.
 ------------------------------------------------------------------------
 
@@ -1378,6 +1378,19 @@ one-⇛* (⇛*-step ⇛-one r) = one-⇛* r
 rfl-⇛* : ∀ {σ m n} {u : Tm n} → σ ⊢[ m ] rfl ⇛* u → u ≡ rfl
 rfl-⇛* ⇛*-refl = refl
 rfl-⇛* (⇛*-step ⇛-rfl r) = rfl-⇛* r
+
+-- f32ty does not step. The only rule is the reflexive congruence.
+f32ty-⇛* : ∀ {σ m n} {u : Tm n} → σ ⊢[ m ] f32ty ⇛* u → u ≡ f32ty
+f32ty-⇛* ⇛*-refl = refl
+f32ty-⇛* (⇛*-step ⇛-f32ty r) = f32ty-⇛* r
+
+-- Nullary WBool does not step. wordStep refuses it, so the compute
+-- rule does not apply, and the congruence stays on the same term.
+wbool-⇛* : ∀ {σ m n} {u : Tm n}
+  → σ ⊢[ m ] word wbool [] ⇛* u → u ≡ word wbool []
+wbool-⇛* ⇛*-refl = refl
+wbool-⇛* (⇛*-step (⇛-word ⇛L-[]) r) = wbool-⇛* r
+wbool-⇛* (⇛*-step (⇛-wred ⇛L-[] ()) _)
 
 ------------------------------------------------------------------------
 -- Spines with a data head along ⇛*: the head stays, the arguments

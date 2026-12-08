@@ -492,7 +492,7 @@ join→≈ tv uv = ≈-trans (⇛*→≈ tv) (≈-sym (⇛*→≈ uv))
 
 data Shape : Set where
   s-typ s-pi s-nat s-unit s-empty s-idt s-lam s-ze s-su s-one s-rfl : Shape
-  s-prod s-pair s-nu s-unf : Shape
+  s-prod s-pair s-nu s-unf s-f32ty s-wbool : Shape
 
 data HasShape {n} : Tm n → Shape → Set where
   h-typ   : HasShape typ s-typ
@@ -510,6 +510,8 @@ data HasShape {n} : Tm n → Shape → Set where
   h-pair  : ∀ {a b} → HasShape (pair a b) s-pair
   h-nu    : ∀ {F} → HasShape (nu F) s-nu
   h-unf   : ∀ {s f} → HasShape (unf s f) s-unf
+  h-f32ty : HasShape f32ty s-f32ty
+  h-wbool : HasShape (word wbool []) s-wbool
 
 shape-⇛* : ∀ {σ m n} {t u : Tm n} {s}
   → HasShape t s → σ ⊢[ m ] t ⇛* u → HasShape u s
@@ -536,6 +538,8 @@ shape-⇛* h-nu r with nu-⇛* r
 ... | _ , refl , _ = h-nu
 shape-⇛* h-unf r with unf-⇛* r
 ... | _ , _ , refl , _ , _ = h-unf
+shape-⇛* h-f32ty r rewrite f32ty-⇛* r = h-f32ty
+shape-⇛* h-wbool r rewrite wbool-⇛* r = h-wbool
 
 shape-unique : ∀ {n} {t : Tm n} {s s′} → HasShape t s → HasShape t s′ → s ≡ s′
 shape-unique h-typ h-typ = refl
@@ -553,6 +557,8 @@ shape-unique h-prod h-prod = refl
 shape-unique h-pair h-pair = refl
 shape-unique h-nu h-nu = refl
 shape-unique h-unf h-unf = refl
+shape-unique h-f32ty h-f32ty = refl
+shape-unique h-wbool h-wbool = refl
 
 ≈-shape : ∀ {σ m n} {t u : Tm n} {s s′}
   → HasShape t s → HasShape u s′ → σ ⊢[ m ] t ≈ u → s ≡ s′
