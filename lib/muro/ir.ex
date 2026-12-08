@@ -76,6 +76,23 @@ defmodule Muro.IR do
     end
   end
 
+  @doc false
+  # Like `elaborate/2`, but a run whose body will not elaborate is
+  # recorded and the walk continues. `k` does not advance on a failure,
+  # so a later step index matches a book that does not contain that run.
+  # `skipped` is `{name, reason}` in book order. The reason is the same
+  # text `elaborate/2` would return for that run alone.
+  def elaborate_partial(book, opts \\ []) when is_list(book) and is_list(opts) do
+    st = %{
+      book: book,
+      atoms: Ast.atoms(book),
+      closures: Keyword.get(opts, :closures, false)
+    }
+
+    {rev, skipped} = elab_partial(st, book, 0, [], [])
+    {:ok, fold_closed_words(Enum.reverse(rev)), Enum.reverse(skipped)}
+  end
+
   @doc """
   Check `path` and elaborate its run image.
   """
@@ -162,6 +179,31 @@ defmodule Muro.IR do
   defp calls_in(t, acc) when is_tuple(t), do: Enum.reduce(Tuple.to_list(t), acc, &calls_in/2)
   defp calls_in(t, acc) when is_list(t), do: Enum.reduce(t, acc, &calls_in/2)
   defp calls_in(_, acc), do: acc
+
+  defp elab_partial(_st, [], _k, funs, skipped), do: {funs, skipped}
+
+  defp elab_partial(st, [d | ds], k, funs, skipped) do
+    cond do
+      Map.get(d, :kind) == :data ->
+        elab_partial(st, ds, k, funs, skipped)
+
+      Map.get(d, :mode) != :run ->
+        elab_partial(st, ds, k, funs, skipped)
+
+      true ->
+        case elab_fun(st, d, k) do
+          {:ok, {fun, steps, k1}} ->
+            elab_partial(st, ds, k1, Enum.reverse(steps) ++ [fun | funs], skipped)
+
+          {:error, reason} ->
+            elab_partial(st, ds, k, funs, [{d.name, reason_text(reason)} | skipped])
+        end
+    end
+  end
+
+  defp reason_text({:named, reason, _name}) when is_binary(reason), do: reason
+  defp reason_text(reason) when is_binary(reason), do: reason
+  defp reason_text(other), do: inspect(other)
 
   defp elab_runs(_st, [], _k), do: {:ok, []}
 

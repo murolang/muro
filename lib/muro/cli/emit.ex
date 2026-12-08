@@ -136,6 +136,21 @@ defmodule Muro.CLI.Emit do
         default: "false",
         doc:
           "With --backend haskell, emit a %1 arrow for each binder muro grades as linear. An affine binder and a graded binder stay ordinary arrows. GHC linear means exactly once. Muro affine means at most once. The muro checker remains the enforcement. This flag is an independent cross-check. Other backends refuse it. Absent, the module does not enable LinearTypes."
+      },
+      %{
+        name: :asm_skip_unsupported,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend asm, emit the runs that fit the Cortex-M0 fragment and skip each run that does not. A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`, in book order. Use it when a protocol book also carries a Nat wrapper that only a closed test equation calls, and you are linking several books into one firmware image. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. An emitted run, a fold step, a stream step, or a session that calls a skipped run refuses the book. The message names the caller, the callee, and the reason, and nothing is written. A book whose every run is skipped is refused. Proofs are unchanged: spec and evidence are still omitted. Absent, one run outside the fragment refuses the whole book, as before. Other backends refuse the flag."
+      },
+      %{
+        name: :asm_prefix,
+        type: :string,
+        value: "TEXT",
+        default: "none",
+        doc:
+          "With --backend asm, prepend TEXT to every symbol this file defines, including the Nat runtime, the protocol helpers, and session labels. TEXT is joined as written, with no extra character: pass ws_ to get ws_has. It must match ^[A-Za-z_][A-Za-z0-9_]*$. A local label .Lname becomes .LTEXTname, so it stays out of the symbol table. A symbol is renamed only where a symbol stands: a label, a .global, .type, .size or .word operand, a .section name or comdat group, a branch target, a term after =, and the label of ldr or adr. A mnemonic, a register, and any other directive operand (unified, cortex-m0, %progbits, comdat) are never renamed, so a run may be named after one. The weak COMDAT literals keep their names so books with the same bytes share one copy: muro_b_<64 hex digits of the SHA-256 of the bytes>, and muro_empty_bytes. The file defines every symbol it mentions, so it imports nothing for the host to provide. Reset_Handler and the vector table stay in the host file under those names. Use a different TEXT for each book so two images can be assembled separately and linked, even when both define has, hasToken, or lower. Absent, the names are unchanged and the file is the same bytes as before. Other backends refuse the flag."
       }
     ]
   end
@@ -144,7 +159,7 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. In Zig, a function takes `muro__allocator` first only if it allocates, directly or through a call; a Zig function without it returns a plain type, and a Zig function with it returns an error union. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as rfl, which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. v writes <stem>.v beside the book and prints that path: one module, data as enums and structs, runs as functions, Nat as a checked u64, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. A slice shares its bytes. A run that builds bytes appends to a caller buffer. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32 and U8 compute kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. The WGSL backend is trusted generated code, covered by emit tests. Nothing here is a proof that the host translation is the book. There is no verified compilation. After the proved fragment, tests and trust take over.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. In Zig, a function takes `muro__allocator` first only if it allocates, directly or through a call; a Zig function without it returns a plain type, and a Zig function with it returns an error union. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as rfl, which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. v writes <stem>.v beside the book and prints that path: one module, data as enums and structs, runs as functions, Nat as a checked u64, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. A slice shares its bytes. A run that builds bytes appends to a caller buffer. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32 and U8 compute kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside the U32 fragment is a comment that names the definition. It is not approximated. The WGSL backend is trusted generated code, covered by emit tests. --asm-skip-unsupported, with --backend asm, writes the runs that fit the Cortex-M0 fragment and skips the rest: one comment in the file and one line on standard error per skipped run. An emitted run or session that calls a skipped run refuses the book and names both, and a book whose every run is skipped is refused. --asm-prefix TEXT prepends TEXT to every symbol that file defines (a local .Lname becomes .LTEXTname, and the weak COMDAT literals muro_b_<digest> and muro_empty_bytes keep their names), joined as written, so http_has and ws_has can be linked into one image. The assembly file imports no host symbol. Nothing here is a proof that the host translation is the book. There is no verified compilation. After the proved fragment, tests and trust take over.
       """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -152,7 +167,8 @@ defmodule Muro.CLI.Emit do
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
           "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME]",
           "    [--v-module NAME] [--fuel N] [--runtime-module PATH]",
-          "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]"
+          "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]",
+          "    [--asm-skip-unsupported] [--asm-prefix TEXT]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -190,7 +206,11 @@ defmodule Muro.CLI.Emit do
             {"muro emit book.muro --backend mermaid", "Print the hold graph as Mermaid."},
             {"muro emit book.muro --backend mbi", "Write book.mbi beside the book."},
             {"muro emit book.muro --backend wgsl --out out",
-             "Write kernels and a wgpu crate under out."}
+             "Write kernels and a wgpu crate under out."},
+            {"muro emit http.muro --backend asm --asm-prefix http_",
+             "Prefix every symbol so this book can be linked beside another."},
+            {"muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_",
+             "Skip a Nat wrapper, prefix the rest, and link ws_has beside http_has."}
           ],
           "\n\n"
         )
@@ -240,6 +260,8 @@ defmodule Muro.CLI.Emit do
         no_judge? = Keyword.get(parsed, :no_judge, false)
         out = Keyword.get(parsed, :out)
         linear? = Keyword.get(parsed, :haskell_linear, false)
+        asm_skip? = Keyword.get(parsed, :asm_skip_unsupported, false)
+        asm_prefix = Keyword.get(parsed, :asm_prefix)
 
         cond do
           fuel != nil and fuel <= 0 ->
@@ -254,6 +276,16 @@ defmodule Muro.CLI.Emit do
 
           linear? and backend != "haskell" ->
             {:raise, "", "--haskell-linear is only valid with --backend haskell"}
+
+          asm_skip? and backend != "asm" ->
+            {:raise, "", "--asm-skip-unsupported is only valid with --backend asm"}
+
+          asm_prefix != nil and backend != "asm" ->
+            {:raise, "", "--asm-prefix is only valid with --backend asm"}
+
+          asm_prefix != nil && Muro.Emit.Asm.prefix_error(asm_prefix) != :ok ->
+            {:error, message} = Muro.Emit.Asm.prefix_error(asm_prefix)
+            {:raise, "", message}
 
           emit_runtime? and runtime in [nil, ""] ->
             {:raise, "", "--emit-runtime needs --runtime-module"}
@@ -277,7 +309,9 @@ defmodule Muro.CLI.Emit do
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: []) ++
                 if(v_module not in [nil, ""], do: [module: v_module], else: []) ++
-                if(linear?, do: [linear: true], else: [])
+                if(linear?, do: [linear: true], else: []) ++
+                if(asm_skip?, do: [skip_unsupported: true], else: []) ++
+                if(is_binary(asm_prefix), do: [prefix: asm_prefix], else: [])
 
             case paths do
               [path] ->

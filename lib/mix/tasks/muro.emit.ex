@@ -18,6 +18,8 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
+      mix muro.emit http.muro --backend asm --asm-prefix http_
+      mix muro.emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
       mix muro.emit path.muro --backend otp
       mix muro.emit path.muro --backend fsm
       mix muro.emit path.muro --backend exunit
@@ -165,7 +167,42 @@ defmodule Mix.Tasks.Muro.Emit do
   zero-heap step function the host calls with a state word and an
   event. A session outside that fragment is omitted with a comment
   that names the reason, and the runs are still written. The assembler
-  translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+  translates it.
+
+  `--asm-skip-unsupported` emits the runs that fit that fragment and
+  skips each run that does not. A skipped run is a comment,
+  `@ skipped: <name>: <reason>`, and one line on standard error,
+  `asm: skipped <name>: <reason>`, in book order. Use it when a
+  protocol book also has a Nat wrapper that only a closed test
+  equation calls. The instructions of an emitted run are the ones a
+  strict emit writes for that run. Nothing is emitted for a skipped
+  run, not a label and not a symbol. Its name stays reserved for
+  generated-step numbering, so a generated step never takes it. An emitted run, a fold
+  step, a stream step, or a session that calls a skipped run refuses the
+  book and names the caller, the callee, and the reason. Nothing is
+  written. A book whose every run is skipped is refused. Without the
+  flag, one run outside the fragment still refuses the whole book.
+  Spec and evidence stay omitted. Proofs are unchanged.
+
+  `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
+  including the Nat runtime, protocol helpers, and session labels.
+  TEXT is joined as written: `ws_` yields `ws_has`. A local label
+  `.Lname` becomes `.LTEXTname` and stays local. A symbol is renamed
+  only where a symbol stands (a label, a `.global` or `.type` or
+  `.size` operand, a `.word` term, a `.section` name or comdat group, a
+  branch target, an `=` term, the label of `ldr` or `adr`). A mnemonic,
+  a register, and any other directive operand, such as `unified`,
+  `cortex-m0`, `%progbits`, or `comdat`, are never renamed. The file's
+  weak COMDAT literals keep their names so books with the same bytes
+  share one copy: `muro_b_<64 hex digits of the SHA-256 of the bytes>`
+  and `muro_empty_bytes`. It must match
+  `^[A-Za-z_][A-Za-z0-9_]*$`. The file defines every symbol it
+  mentions, so a host symbol such as `Reset_Handler` is not imported;
+  it stays in the host file. Two books with different prefixes can be
+  assembled separately and linked, even when both define `has`.
+  Without the option the file is the same bytes as before.
+
+  There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend otp` writes `<stem>_otp.ex` next to the file and prints
   that path. Each conforming process is a GenServer, and so is each

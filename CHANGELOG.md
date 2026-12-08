@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.27.5
+
+Callers change nothing. This is additive.
+
+`--backend asm` can emit part of a book. `--asm-skip-unsupported` writes each run that fits the Cortex-M fragment and skips the rest, with one comment in the assembly file and one line on standard error. An emitted run or session that calls a skipped run refuses the book, and nothing is written. A book whose every run is skipped is refused. Without the flag, one run outside the fragment still refuses the whole book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written, so two books that both define `has` can be assembled separately and linked. A local label `.Lname` becomes `.LTEXTname` and stays local. A symbol is renamed only where a symbol stands, so a run named `unified`, `comdat`, `cortex`, or `function` leaves `.syntax unified`, `.cpu cortex-m0`, `comdat`, and `%function` as they are. The weak COMDAT literals `muro_b_<digest>` and `muro_empty_bytes` keep their names, so books that carry the same bytes still share one copy. A skipped run emits nothing, and its name stays reserved so a generated step never takes it.
+
+A byte literal's label `muro_b_<digest>` now carries all 64 hex digits of the SHA-256 of its bytes, where it carried 16. Only that symbol name changes, in every asm emit with or without the new options. Behavior and instructions are the same. Two different literals can share a label only by a SHA-256 collision, and one book still stops if two of its literals get the same label. A host that names such a label (for example in a linker script) re-emits to get the new name. The assembly file defines every symbol it mentions. The runs that are emitted are the same code a strict emit writes for them. Proofs are unchanged.
+
+### Manual
+
+- Emit: partial Cortex-M books and a symbol prefix.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.5.
+- `muro_visor` depends on `{:muro, "~> 0.27.5"}`.
+- Version 0.27.5.
+
 ## 0.27.4
 
 Callers change nothing. This is additive.
