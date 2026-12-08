@@ -97,6 +97,7 @@ defmodule Muro.EmitCSlotTest do
 
     refute source =~ "muro__slot_void((Tok *)muro__slot_void"
     refute source =~ ~r/slot_void\(\([A-Za-z_]+ \*\)muro__slot_void/
+    refute source =~ "(uint32_t)((uint32_t)"
 
     File.write!(Path.join(dir, "slot.h"), header)
     File.write!(Path.join(dir, "slot.c"), source)

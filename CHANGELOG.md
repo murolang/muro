@@ -8,7 +8,7 @@ Callers change nothing. This is a fix.
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: the Go and Lean image headers carrying 0.27.1.
+- `test/fixtures/emit-examples.digest`: the C image of `examples/repr_names.muro`, which unpacks a pattern-bound slot once, and the Go, Lean, and Haskell headers carrying 0.27.1.
 - `muro_visor` depends on `{:muro, "~> 0.27.1"}`.
 - Version 0.27.1.
 
