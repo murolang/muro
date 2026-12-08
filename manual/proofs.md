@@ -45,6 +45,49 @@ Source evaluation on this fragment is big-step. It is not the parallel reduction
 
 `agda/Muro/Own/` is a fractional buffer permission algebra on a sidecar heap beside the closed-run image. Grades stay as they are. The algebra does not import `Muro.Grade`. A share is a natural `k` of a whole `w`. Composition is addition, defined when the sum is at most `w`. The full share is the only one that may write or free. `auth-comp` and `auth-end-comp` say the two maps of an `Auth` derivation compose, at the start and at the end. `reader-excludes-write` says a positive complementary share rules out a writable local share, and `held-blocks-write` says it rules out a write, so a live reader does not coexist with a writer. `overlap-refuted` is the closed program that puts a complementary reader beside a local writer. Split and join move the complementary share between two maps and do not change their sum. Drop is its own relation: `keep` is the only reflexive case, a drop keeps a live full share, and it cannot create a writer. Authorized programs are never refused (`safe`). A write or a free without the whole local share is refused and leaves the heap unchanged (`unauth-write`, `unauth-exec`). `frame` is the accepted class under `Disj`: a disjoint frame map whose framed local map still composes with the complement (`held ⋆ pf`), including cells outside the footprint and a suffix of slots (`frame-suffix`), except a join or an allocation where the frame holds a positive share, and except a strict drop that the frame completes to the whole. `p ⋆ f` alone does not give `held ⋆ pf` (`frame-comp-gap`). A cell an authorized run changes was written or freed under the whole local share (`covered-safe`). For every `Auth` derivation, checked `exec` and the erased machine `exec0` agree on the heap and the outcome (`erase-agrees`). `erase-agrees-rejoined` is that agreement on the split-join-write derivation and the live heap. `exec0` performs `readCell`, `writeCell`, `allocBuf`, and `freeCell`, treats `spl`, `jn`, and `drp` as heap no-ops, does not consult shares, and does not return `refused`. The proof is the same reason as `safe`: an authorized step never takes the `refused` branch, so the residual footprint step is the step `exec0` takes. `erase-changes-heap` is an unauthorized program, and it is not a counterexample to that agreement. Deleting a split in front of a write, started from the full share, turns a `refused` stop into a write that stores 7. That program has no `Auth` derivation. The heap is a sidecar. `Muro.IR` has no store. `heap-of-run` says the sidecar after a mixed run is `exec` of the footprint projection, and `pure-step-heap` says a pure `ev` step leaves the maps and the heap unchanged, for every `Term`. The closed example refuses a half-share write on the machine and accepts the same write after the shares are joined. The page is [Ownership](ownership.md). This is not a theorem about emitted code. There is no emitter bridge.
 
+## Independent step relations
+
+Acceptance of a two-party meeting is progress for a step relation defined beside the checker. `_↦_` is the finite asynchronous step (`agda/Muro/AsyncStep.agda`). `_↦ʳ_` is the recursive asynchronous step (`agda/Muro/AsyncRecStep.agda`). `_⇄_` is the rendezvous step (`agda/Muro/Meet.agda`). A helper is independent when it is defined in that module, when it is the language's own evaluation (`fits`, `evalExpr`, `applyTy`, `natExp`, `bind`, `shadow`, `rawOf`, `rawSpine`, `lenEnv`, `natGo`, `substProc`, `ground`, string equality), or when it is a record update, a cons, an append, a list read, or a list write, and a bridge lemma names the checker's function. The bridge is proved both ways. It is not a premise of the rule.
+
+### Finite asynchronous meeting
+
+| Rule | Helpers | Why independent |
+| --- | --- | --- |
+| `put-l`, `put-r` | `Sendable`, `Inst`, `Prepared`, `enqL` or `enqR`, `snoc`, `pay`, `car` | `Sendable`, `Inst`, and `Prepared` are defined locally. Bridges: `send-sound` and `send-complete` (`sent`); `inst-sound` and `inst-complete` (`applyTy`); `prepared-sound` and `prepared-complete` (`prepare`). `fits` and `evalExpr` sit inside `Sendable` as the language. `enqL` and `enqR` are the record update that stores `snoc` of one message. `pay` and `car` are constructors. `length` of the queue is the room premise. |
+| `pick0-l`, `pick1-l`, `pick0-r`, `pick1-r` | `afterLabL` or `afterLabR`, `snoc`, `lab` | `afterLabL` and `afterLabR` are `enqL` and `enqR` of the Boolean the choice wrote. `lab` is a constructor. `length` of the queue is the room premise. |
+| `get-l`, `get-r` | `Inst`, `Extends`, `deqL` or `deqR`, `bindV`, queue tail `rest` | `Inst` and `Extends` are defined locally. Bridges: `inst-sound` and `inst-complete` (`applyTy`); `extends-sound` and `extends-complete` (`extCar`). `deqL` and `deqR` store the tail and the index `Extends` names. `bindV` is the cons `(x , evar A ready) ∷ env`. |
+| `cover0-l`, `cover1-l`, `cover0-r`, `cover1-r` | `afterCovL` or `afterCovR`, queue tail `rest` | `afterCovL` and `afterCovR` replace the process and store the tail. The head is the label `lab false` or `lab true`. |
+| `iget0-l`, `iget1-l`, `iget0-r`, `iget1-r` | `BitOf`, `Extends`, `deqL` or `deqR`, `bindV`, queue tail `rest` | `BitOf` and `Extends` are defined locally. Bridges: `bit-sound` and `bit-complete` (`asBit`); `extends-sound` and `extends-complete` (`extCar`). `deqL`, `deqR`, and `bindV` are the same record update and cons as `get`. |
+| `mget-l`, `mget-r` | `Inst`, `Selects`, `Extends`, `deqL` or `deqR`, `bindV`, queue tail `rest` | `Selects` is defined locally from `Known` and `Picks`. Bridge: `selects-sound` and `selects-complete` (`armOfCar`). Inside `Picks`, `rawOf`, `rawSpine`, `lenEnv`, `natGo`, and `substProc` are the language. `Inst` and `Extends` are the bridges from `get`. |
+
+`takePay`, `mkPayL`, `mkPayR`, `afterPutL`, `afterPutR`, `afterGetL`, and `afterGetR` are not premises. `Final` asks that both queues are empty and `halt` of both processes is `true`.
+
+### Recursive asynchronous meeting
+
+| Rule | Helpers | Why independent |
+| --- | --- | --- |
+| `put-l`, `put-r` | `At`, `InAlpha`, `snoc`, `pay`, `length` | `At` and `InAlpha` are defined locally. Bridges: `at-sound` and `at-complete` (`lookB`); `in-sound` and `in-complete` (`findA`). `length q < cap` is the room premise. Bridge to `room`: `room-sound` and `room-complete`. `snoc` appends `pay` of the alphabet index. |
+| `echo-l`, `echo-r` | `At`, `nth`, `snoc`, `pay`, `length` | `At` is the same local relation. `nth env s ≡ just (suc k)` is the slot read. Bridge to `slotVal`: `slot-sound` and `slot-complete`. `snoc` and `length` are the same as `put`. |
+| `grow-l`, `grow-r` | `At`, `nth`, `AtA`, `InAlpha`, `snoc`, `pay`, `length` | `AtA` is defined locally. Bridge: `ata-sound` and `ata-complete` (`nthA`). The sent index is `InAlpha` of `aNat (suc m)`. The other helpers are the ones on `echo` and `put`. |
+| `pick0-l`, `pick1-l`, `pick0-r`, `pick1-r` | `At`, `snoc`, `lab`, `length` | `At` is local. `snoc` appends `lab false` or `lab true`. `length` is the room premise, bridged by `room-sound` and `room-complete`. |
+| `get-l`, `get-r` | `At`, `AtA`, `FitsTag`, `setNth`, queue tail `rest` | `FitsTag` is defined locally. Bridge: `fits-sound` and `fits-complete` (`fits`). `setNth` writes `suc k` at the slot. `rest` is the tail after `pay k`. |
+| `cover0-l`, `cover1-l`, `cover0-r`, `cover1-r` | `At`, queue tail `rest` | `At` is local. The head is `lab false` or `lab true`, and the continuation is the matching index. `rest` is the tail. |
+| `iget0-l`, `iget1-l`, `iget0-r`, `iget1-r` | `At`, `AtA`, `setNth`, queue tail `rest` | `AtA` of `aBit false` or `aBit true` selects the continuation. `setNth` and `rest` are the same as `get`. |
+| `mget-l`, `mget-r` | `At`, `AtA`, `FitsTag`, `ConOfA`, `ArmAt`, `setNth`, queue tail `rest` | `ConOfA` and `ArmAt` are defined locally. Bridges: `con-sound` and `con-complete` (`conOf`); `arm-sound` and `arm-complete` (`armTo`). `ArmAt` cases on string equality. `FitsTag`, `setNth`, and `rest` are the ones on `get`. |
+
+`Halted` is the local form of `isHalt`, bridged by `isHalt-sound` and `isHalt-complete`. It is the premise of `Finalʳ`, together with both queues empty.
+
+### Rendezvous
+
+| Rule | Helpers | Why independent |
+| --- | --- | --- |
+| `step-put-get`, `step-get-put` | `applyTy`, `Sendable`, `Ext` | `applyTy σ A ≡ applyTy τ B` is the language's instantiation. `Sendable` is defined locally. Bridge: `send-sound` and `send-complete` (`sent`). `fits` and `evalExpr` sit inside `Sendable`. `Ext` is defined locally. Bridge: `ext-sound` and `ext-complete` (`ext`). `natExp`, `bind`, and `shadow` are the index `Ext` records. |
+| `step-pick0-cover`, `step-pick1-cover`, `step-cover-pick0`, `step-cover-pick1` | none | The two process forms fire together. The continuation is the arm the label names. |
+| `step-iget-b0`, `step-iget-b1`, `step-b0-iget`, `step-b1-iget` | `Ext` of `lit b0` or `lit b1` | `Ext` is the same local relation as on `put` and `get`. A variable bit is not a premise. |
+| `step-put-mget`, `step-mget-put` | `applyTy`, `Sendable`, `Selects`, `Ext` | `Selects` is defined locally from `Known` and `Picks`. Bridge: `selects-sound` and `selects-complete` (`armExpr`). Inside `Picks`, `rawOf`, `rawSpine`, `lenEnv`, `natGo`, `substProc`, and string equality are the language. `ground` and `evalExpr` sit inside `Known`. `applyTy`, `Sendable`, and `Ext` are the ones on `put` and `get`. |
+
+`Finished` is `done` with `done`, and `stop` with `stop`. `halt-not-finished` says `done` with `stop` is not that form.
+
 ## What those theorems do not cover
 
 Some checks are decided in Elixir and sit outside the theorems above.
