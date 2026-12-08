@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.4
+
+Callers change nothing. This is additive.
+
+A finite meeting that marks a party `may fail` makes progress. `fail-nostuck` and `meet-fail-nostuck` in `Muro.AsyncFail` say that acceptance of the erased pair, together with `ArmsOk`, covers a run where a marked party stops. While both parties are alive, a reception fault is `fail-noreception`. After a drop, a head the receiver does not name is reachable (`drop-exposes`), and that configuration still steps. `rec` stays outside that fragment. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. The deadlock search is unchanged: it still walks the success continuation.
+
+### Manual
+
+- Proofs, limits, sessions, and temporal name `fail-nostuck`, `meet-fail-nostuck`, `fail-noreception`, and `drop-exposes`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.4.
+- `muro_visor` depends on `{:muro, "~> 0.27.4"}`.
+- Version 0.27.4.
+
 ## 0.27.2
 
 Callers change nothing. This is additive.
