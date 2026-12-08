@@ -319,7 +319,10 @@ defmodule Muro.Meet do
   # Agda `Muro.Meet.Meetsρ`. A `put` and the matching `get` fire together,
   # and so do `pick`/`cover`, a bit `put`/`iget`, and a value `put`/`mget`.
   # `done` against `stop` is not a finish. `on_fail` is outside that model:
-  # the success continuation is what is matched.
+  # the success continuation is what is matched. For a finite meeting,
+  # `meet-fail-nostuck` in `Muro.AsyncFail` says acceptance of the erased
+  # pair, together with `ArmsOk`, covers a run where a marked party stops.
+  # `rec` is outside that fragment.
   defp step({:on_fail, recv, _, _}, q, lp, rq, li, ri, penv, qenv, seen, fuel, book) do
     step(recv, q, lp, rq, li, ri, penv, qenv, seen, fuel, book)
   end

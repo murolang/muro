@@ -75,6 +75,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Meet.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncStep.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncFail.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRecStep.agda

@@ -288,6 +288,10 @@ defmodule Muro.Async do
     end
   end
 
+  # The success continuation is the crash-free step. For a finite
+  # meeting, `fail-nostuck` in `Muro.AsyncFail` says acceptance of the
+  # erased pair, together with `ArmsOk`, already covers a run where a
+  # marked party stops. `rec` is outside that fragment.
   defp act(conf, side, {:on_fail, recv, _, _}), do: act(conf, side, recv)
 
   defp act(conf, side, {:put, ty, val, cont}) do
