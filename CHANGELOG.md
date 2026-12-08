@@ -4,7 +4,7 @@
 
 Callers change nothing. This is additive.
 
-`--backend asm` writes a jump to a block inside the same function as `b` instead of `bl`. This covers the jumps to joins, loop exits, and dispatch arms of the allocator lowering, the slot lowering, and the session steppers. `bl` is 4 bytes and `b` is 2 bytes, so each such jump is 2 bytes smaller. `bl` writes `lr`, and `b` does not. A join is left by another jump or by the function epilogue, which returns through the `lr` saved by the prologue, so the `lr` that `bl` wrote was never used.
+`--backend asm` writes a jump to a block inside the same function as `b` instead of `bl`. This covers the jumps to joins, loop exits, and dispatch arms of the allocator lowering, the slot lowering, and the session steppers. `bl` is 4 bytes and `b` is 2 bytes, so each such jump is 2 bytes smaller. `bl` writes `lr`, and `b` does not. A join is left by another jump or by the function epilogue, which returns through the caller's `lr`, which the prologue saves when the body uses `bl`, so the `lr` that `bl` wrote was never used.
 
 The narrow `b` of Cortex-M0 reaches -2048..+2046 bytes. Before it writes a function, the emitter bounds the function's size from above. A function within 2000 bytes uses `b` for its jumps. A longer function keeps `bl` and keeps saving `lr`, so a far jump still assembles for Cortex-M0. Blocks that only jump on are skipped, a jump to the block that follows it is dropped, and a label that no jump names is dropped.
 
@@ -12,6 +12,7 @@ Functions in `.text` now start on a halfword boundary (`.align 1`) instead of a 
 
 ### Package
 
+- `test/fixtures/emit-examples.digest`: regenerated for the asm output and for the Go, Lean, and Haskell headers carrying 0.27.6.
 - `muro_visor` depends on `{:muro, "~> 0.27.6"}`.
 - Version 0.27.6.
 

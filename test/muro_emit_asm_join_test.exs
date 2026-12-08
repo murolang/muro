@@ -239,18 +239,39 @@ defmodule Muro.EmitAsmJoinTest do
       assert text(lines) == lines
     end
 
-    test "no marker survives" do
+    test "no marker inside a function survives" do
       out =
         text([
           ".thumb_func",
           "f:",
           "  #{@marker} .Lf_x",
           ".Lf_x:",
-          ".size f, .-f",
-          "  #{@marker} .Lg"
+          ".size f, .-f"
         ])
 
       refute Enum.any?(out, &String.contains?(&1, @marker))
+    end
+
+    test "a marker outside every function is left unchanged" do
+      lines = [
+        "  #{@marker} .Lbefore",
+        ".text",
+        ".thumb_func",
+        "f:",
+        "  #{@marker} .Lf_x",
+        ".Lf_x:",
+        "  bx lr",
+        ".size f, .-f",
+        "  #{@marker} .Lafter"
+      ]
+
+      out = text(lines)
+      assert "  #{@marker} .Lbefore" in out
+      assert "  #{@marker} .Lafter" in out
+      assert "  b .Lf_x" in out
+      assert {asm_out, status} = assemble(Enum.join(out, "\n"))
+      assert status != 0
+      assert asm_out =~ "bad instruction"
     end
 
     test "an unresolved marker is not a comment: the assembler rejects it" do

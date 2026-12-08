@@ -149,6 +149,9 @@ defmodule Muro.Emit.AsmAlloc do
   text is bounded by the narrow branch range, and `bl` otherwise (`bl`
   reaches 16 MiB on every Thumb target). A `bl` that a generator wrote
   itself, such as a call or a local subroutine call, is never changed.
+  A marker outside every function is left as it is, so the assembler
+  rejects it (`muro_join` is not an instruction) instead of a silent
+  `bl`.
   """
   def resolve_joins(lines) when is_list(lines) do
     lines
@@ -158,7 +161,6 @@ defmodule Muro.Emit.AsmAlloc do
       {:fun, chunk} -> resolve_chunk(chunk)
       {:other, chunk} -> chunk
     end)
-    |> Enum.map(&resolve_marker(&1, "bl"))
   end
 
   defp split_functions([], other, done) do

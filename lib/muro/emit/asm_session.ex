@@ -377,7 +377,10 @@ defmodule Muro.Emit.AsmSession do
 
   # r4 the state pointer, r5 the state word, r6 the event word, r7
   # scratch; r1 the direction and r2 the kind until a state is chosen. A
-  # jump is `bl` (lr was saved), so a state may be any distance away.
+  # jump to a block of this stepper is written as a `muro_join` marker.
+  # `AsmAlloc.resolve_joins/1` turns the marker into `b` when the
+  # stepper's text is bounded by the narrow branch range, and into `bl`
+  # otherwise, so a stepper too long for the narrow `b` keeps `bl`.
   defp step_text(plan, b) do
     name = b <> "_step"
     l = plan.l
