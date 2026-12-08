@@ -65,6 +65,7 @@ import Muro.DerivRec
 import Muro.DerivAdeq
 import Muro.Meet
 import Muro.Async
+import Muro.AsyncStep
 import Muro.AsyncSync
 import Muro.AsyncRec
 import Muro.Temporal
