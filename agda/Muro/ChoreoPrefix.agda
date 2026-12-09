@@ -27,10 +27,10 @@ open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Product using (Σ; _×_; _,_)
+open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_≟_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans)
 open import Relation.Nullary.Decidable.Core using (yes; no)
 open import Relation.Nullary.Negation.Core using (¬_)
 
@@ -46,23 +46,39 @@ data Ev : Set where
   msg  : Role → Role → String → Ty → Ev
   pick : Role → String → Ev
 
+msg-inj : ∀ {a b ℓ A c d k B} →
+  msg a b ℓ A ≡ msg c d k B →
+  (a ≡ c) × (b ≡ d) × (ℓ ≡ k) × (A ≡ B)
+msg-inj refl = refl , refl , refl , refl
+
+msg-cong : ∀ {a b ℓ A c d k B} →
+  a ≡ c → b ≡ d → ℓ ≡ k → A ≡ B →
+  msg a b ℓ A ≡ msg c d k B
+msg-cong refl refl refl refl = refl
+
+pick-inj : ∀ {p ℓ q k} → pick p ℓ ≡ pick q k → (p ≡ q) × (ℓ ≡ k)
+pick-inj refl = refl , refl
+
+pick-cong : ∀ {p ℓ q k} → p ≡ q → ℓ ≡ k → pick p ℓ ≡ pick q k
+pick-cong refl refl = refl
+
 ev-eq : (e f : Ev) → DecEq (e ≡ f)
-ev-eq (msg a b ℓ A) (msg c d k B) with role-eq a c
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with role-eq b d
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with ℓ ≟ k
-... | no ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes refl with ty≟ A B
-... | no ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes refl = yes′ refl
+ev-eq (msg a b ℓ A) (msg c d k B)
+  with role-eq a c | role-eq b d | ℓ ≟ k | ty≟ A B
+... | no′ ¬a | _ | _ | _ = no′ (λ eq → ¬a (proj₁ (msg-inj eq)))
+... | yes′ _ | no′ ¬b | _ | _ = no′ (λ eq → ¬b (proj₁ (proj₂ (msg-inj eq))))
+... | yes′ _ | yes′ _ | no ¬ℓ | _ =
+  no′ (λ eq → ¬ℓ (proj₁ (proj₂ (proj₂ (msg-inj eq)))))
+... | yes′ _ | yes′ _ | yes _ | no ¬A =
+  no′ (λ eq → ¬A (proj₂ (proj₂ (proj₂ (msg-inj eq)))))
+... | yes′ ac | yes′ bd | yes ℓk | yes AB =
+  yes′ (msg-cong ac bd ℓk AB)
 ev-eq (msg _ _ _ _) (pick _ _) = no′ (λ ())
 ev-eq (pick _ _) (msg _ _ _ _) = no′ (λ ())
-ev-eq (pick p ℓ) (pick q k) with role-eq p q
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with ℓ ≟ k
-... | no ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes refl = yes′ refl
+ev-eq (pick p ℓ) (pick q k) with role-eq p q | ℓ ≟ k
+... | no′ ¬p | _ = no′ (λ eq → ¬p (proj₁ (pick-inj eq)))
+... | yes′ _ | no ¬ℓ = no′ (λ eq → ¬ℓ (proj₂ (pick-inj eq)))
+... | yes′ pq | yes ℓk = yes′ (pick-cong pq ℓk)
 
 ------------------------------------------------------------------------
 -- One step in the written order.
@@ -195,12 +211,15 @@ front-first-accepts :
 front-first-accepts = refl
 
 -- The worker is not deployed while the front's reply is outstanding.
-worker-early : ¬ GLeg (msg rel front "deploy" unit ∷ msg rel worker "deploy" unit ∷ []) plan
-worker-early (gstep smsg (gstep () _))
-
 worker-early-refused :
   accept (msg rel front "deploy" unit ∷ msg rel worker "deploy" unit ∷ []) plan ≡ false
 worker-early-refused = refl
+
+worker-early : ¬ GLeg (msg rel front "deploy" unit ∷ msg rel worker "deploy" unit ∷ []) plan
+worker-early leg = mismatch (trans (sym (accept-complete leg)) worker-early-refused)
+  where
+  mismatch : true ≡ false → ⊥
+  mismatch ()
 
 -- Two interactions that share no role keep their written order too.
 apart : GType
