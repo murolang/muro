@@ -280,7 +280,7 @@ defmodule Muro.Emit.C do
   run. No source is written.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
-    case IR.elaborate(book) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         nm = name_map(book)
 
@@ -339,11 +339,27 @@ defmodule Muro.Emit.C do
   `grow_max:`, `cost:`, `spec:`, `dup_max:`, and `inline_small:`.
   """
   def prepare(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.F32Refuse.prepare(book, :c) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case prepare_book(book, stem, opts) do
+          {:ok, header, source, sigs} ->
+            {:ok, header, Muro.Emit.F32Refuse.banner(:c, notes) <> source, sigs}
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp prepare_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
     prefix = Keyword.get(opts, :c_prefix, "")
     path = Keyword.get(opts, :path, stem <> ".muro")
 
     with :ok <- validate_c_prefix(prefix),
-         {:ok, funs} <- IR.elaborate(book) do
+         {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
       nm = name_map(book, prefix)
 
       looped =
@@ -1458,6 +1474,9 @@ defmodule Muro.Emit.C do
       {:ok, {pre, "#{g("str_len")}(#{as_str(ex, lay)})", :nat, st}}
     end
   end
+
+  defp emit_ir0({:f32, op, _}, _env, _st, _expect),
+    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
 
   defp emit_ir0({:seq, a, b}, env, st, _expect) do
     with {:ok, {pa, ea, la, st}} <- emit_ir(a, env, st, str_ty()),

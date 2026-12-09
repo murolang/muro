@@ -22,8 +22,10 @@ defmodule Muro.IR do
   A word term is `{:wrd, layout, op, args}`.
   An F32 operator is `{:f32, op, args}`. A literal `op` is `{:flit, bits}`.
   Comparisons have layout `:wbool`. The other operators, and the type
-  `F32`, have layout `:f32`. The type former as a term is still
-  `c:machine`. Agda `layoutOf` refuses both.
+  `F32`, have layout `:f32`. The evaluator uses that layout. Emit passes
+  `refuse_f32: true`, and a parameter or a result of type `F32` is then
+  `c:machine`. The type former as a term is still `c:machine`. Agda
+  `layoutOf` refuses both.
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
@@ -71,7 +73,8 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
-      closures: Keyword.get(opts, :closures, false)
+      closures: Keyword.get(opts, :closures, false),
+      refuse_f32: Keyword.get(opts, :refuse_f32, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -1100,6 +1103,8 @@ defmodule Muro.IR do
   defp layout_of(_st, {:nu, _, _}), do: {:error, "c:stream"}
   defp layout_of(_st, {:nu, _}), do: {:error, "c:stream"}
   defp layout_of(_st, :i64), do: {:ok, :i64}
+  # Emit refuses a binder of type F32. The evaluator keeps the layout.
+  defp layout_of(%{refuse_f32: true}, :f32ty), do: {:error, "c:machine"}
   defp layout_of(_st, :f32ty), do: {:ok, :f32}
   defp layout_of(_st, {:word, {:ty, :u8}, []}), do: {:ok, :u8}
   defp layout_of(_st, {:word, {:ty, :u32}, []}), do: {:ok, :u32}

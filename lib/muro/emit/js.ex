@@ -114,15 +114,23 @@ defmodule Muro.Emit.JS do
   `:book` uses the file name. The default path is `stem` plus `.muro`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    opts = Keyword.put_new(opts, :path, stem <> ".muro")
+    case Muro.Emit.F32Refuse.prepare(book, :js) do
+      {:error, msg} ->
+        {:error, msg}
 
-    case compile(book, opts) do
-      {:ok, compiled, types, session, codec, native, host} ->
-        {:ok, mjs(stem, compiled, session, codec, native, host),
-         dts(compiled, types, book, session, codec, native, host)}
+      {:ok, book, notes} ->
+        opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
-      {:error, reason} ->
-        {:error, reason}
+        case compile(book, opts) do
+          {:ok, compiled, types, session, codec, native, host} ->
+            mjs = mjs(stem, compiled, session, codec, native, host)
+            banner = Muro.Emit.F32Refuse.banner(:js, notes)
+
+            {:ok, banner <> mjs, dts(compiled, types, book, session, codec, native, host)}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
   end
 
@@ -442,7 +450,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp elaborate_named(book) do
-    case IR.elaborate(book, closures: true) do
+    case IR.elaborate(book, closures: true, refuse_f32: true) do
       {:ok, funs} ->
         {:ok, funs}
 
@@ -484,6 +492,7 @@ defmodule Muro.Emit.JS do
   defp walk_form(term, form) when is_list(term), do: Enum.find_value(term, &find_form(&1, form))
   defp walk_form(_term, _form), do: nil
 
+  defp machine_form({:f32, op, _}), do: Muro.Emit.F32Refuse.op_name(op)
   defp machine_form(:f32ty), do: "F32"
   defp machine_form({:tensor, _, _}), do: "Tensor"
   defp machine_form({:packi, _, _}), do: "packI"
@@ -1705,6 +1714,9 @@ defmodule Muro.Emit.JS do
   defp emit_tm({:bunc, s}, st) do
     with {:ok, e} <- emit_tm(s, st), do: {:ok, "#{st.h.bunc}(#{e})"}
   end
+
+  defp emit_tm({:f32, op, _}, _st),
+    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
 
   defp emit_tm({:bfold, step, caps, z, s}, st) do
     with {:ok, ces} <- emit_caps(caps, st),

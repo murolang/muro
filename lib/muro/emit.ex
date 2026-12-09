@@ -321,9 +321,15 @@ defmodule Muro.Emit do
   end
 
   defp emit_def(%{name: name} = d, book, names, plans) do
-    case Muro.Emit.NatPrim.body(d) do
-      {:ok, params, src} -> host_def(d, Map.fetch!(names, name), params, src)
-      :error -> checked_def(d, book, names, plans)
+    case Muro.Emit.F32Refuse.note(d) do
+      {_name, op} ->
+        "# c:machine #{op} in #{name}"
+
+      nil ->
+        case Muro.Emit.NatPrim.body(d) do
+          {:ok, params, src} -> host_def(d, Map.fetch!(names, name), params, src)
+          :error -> checked_def(d, book, names, plans)
+        end
     end
   end
 
@@ -709,6 +715,10 @@ defmodule Muro.Emit do
           emit_db(s, d, book, names)
         )
     end
+  end
+
+  defp emit_db({:f32, op, _}, _, _, _) do
+    "raise " <> inspect("c:machine " <> Muro.Emit.F32Refuse.op_name(op))
   end
 
   defp emit_db(_, _, _book, _names), do: "raise \"erased term\""
@@ -1323,6 +1333,7 @@ defmodule Muro.Emit do
   defp value_kind(:i64, _book), do: :machine
   defp value_kind({:word, _, _}, _book), do: :machine
   defp value_kind(:f32ty, _book), do: :machine
+  defp value_kind({:f32, _, _}, _book), do: :machine
 
   defp value_kind({:app, _, _} = term, book) do
     {head, args} = spine(term, [])

@@ -140,6 +140,7 @@ defmodule Muro.Emit.Mbi do
   def erase({:always, _, _, _}, _env), do: {:error, "stream"}
   def erase(:i64, _env), do: {:error, "machine"}
   def erase(:f32ty, _env), do: {:error, "machine"}
+  def erase({:f32, op, _}, _env), do: {:error, "machine #{Muro.Emit.F32Refuse.op_name(op)}"}
   def erase({:tensor, _, _}, _env), do: {:error, "machine"}
   def erase({:addi, _, _}, _env), do: {:error, "machine"}
   def erase({:muli, _, _}, _env), do: {:error, "machine"}
@@ -228,21 +229,28 @@ defmodule Muro.Emit.Mbi do
   defp classify(book, %{name: name, body: body}) do
     case Ast.to_db(body) do
       {:ok, db} ->
-        case plan(book, db) do
-          {:ok, defs, gtm} ->
-            {:ok, name, defs, gtm}
-
-          # `{:def, name}` is a definition, a data type, or a constructor.
-          # Agda splits those three. A data type and a constructor are `data`.
-          {:error, "def"} ->
-            {:error, name, def_tag(book, db)}
-
-          {:error, reason} ->
-            {:error, name, reason}
+        case Muro.Emit.F32Refuse.operator(db) do
+          nil -> classify_db(book, name, db)
+          op -> {:error, name, "machine #{op}"}
         end
 
       {:error, _} ->
         {:error, name, "term"}
+    end
+  end
+
+  defp classify_db(book, name, db) do
+    case plan(book, db) do
+      {:ok, defs, gtm} ->
+        {:ok, name, defs, gtm}
+
+      # `{:def, name}` is a definition, a data type, or a constructor.
+      # Agda splits those three. A data type and a constructor are `data`.
+      {:error, "def"} ->
+        {:error, name, def_tag(book, db)}
+
+      {:error, reason} ->
+        {:error, name, reason}
     end
   end
 

@@ -46,6 +46,23 @@ defmodule Muro.Emit.Asm do
   does not fit. `lowering: :slots` stores every live value in the frame.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    {:ok, kept, notes} = Muro.Emit.F32Refuse.prepare(book, :asm)
+    banner = Muro.Emit.F32Refuse.banner(:asm, notes)
+
+    # A book that is only operators has nothing else to emit. Trying the
+    # image would report the lambda around the operator, or the runs an
+    # import brought in. The comment is the whole file.
+    if notes != [] and not Muro.Emit.F32Refuse.carry?(book) do
+      {:ok, banner}
+    else
+      case render_book(kept, stem, opts) do
+        {:ok, src} -> {:ok, banner <> src}
+        other -> other
+      end
+    end
+  end
+
+  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
     mode = Keyword.get(opts, :lowering, :alloc)
 
     case Emit.refuse_may_fail(book) do
@@ -53,7 +70,7 @@ defmodule Muro.Emit.Asm do
         err
 
       :ok ->
-        case IR.elaborate(book) do
+        case IR.elaborate(book, refuse_f32: true) do
           {:ok, funs} ->
             # A generated fold is `stepN` in the run image. A source run
             # may have that name. Rename the fold before either image
@@ -131,7 +148,7 @@ defmodule Muro.Emit.Asm do
   and the ones it omits, `[{name, reason}]`, as `{:ok, {kept, omitted}}`.
   """
   def session_layout(book, stem) when is_list(book) and is_binary(stem) do
-    with {:ok, funs} <- IR.elaborate(book) do
+    with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
       proto? = not (scope_ok?(funs) and not sessions_only?)

@@ -39,7 +39,7 @@ defmodule Muro.Emit.Lean.Pure do
       true ->
         funs =
           if has_run do
-            IR.elaborate(book, closures: true)
+            IR.elaborate(book, closures: true, refuse_f32: true)
           else
             {:ok, []}
           end
@@ -793,6 +793,9 @@ defmodule Muro.Emit.Lean.Pure do
 
       {:wrd, k, op, args} ->
         lower_wrd(env, k, op, args, ind)
+
+      {:f32, op, _} ->
+        refuse("f32 " <> Muro.Emit.F32Refuse.op_name(op))
 
       {:str, bin} when is_binary(bin) ->
         Name.string_lit(bin)

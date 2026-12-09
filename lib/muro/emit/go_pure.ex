@@ -394,7 +394,7 @@ defmodule Muro.Emit.Go.Pure do
             not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
 
         if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
-          case IR.elaborate(book, closures: true) do
+          case IR.elaborate(book, closures: true, refuse_f32: true) do
             {:ok, funs} ->
               with :ok <- scan(funs),
                    {:ok, env} <- build_env(book, funs, used, reprs),
@@ -1238,6 +1238,9 @@ defmodule Muro.Emit.Go.Pure do
 
       {:wrd, k, op, args} ->
         emit_wrd(env, k, op, args, expect, ind)
+
+      {:f32, op, _} ->
+        {:error, "go: machine in #{Muro.Emit.F32Refuse.op_name(op)}"}
 
       {:str, bin} when is_binary(bin) ->
         pure(env, go_string(bin), :string)

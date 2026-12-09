@@ -741,6 +741,7 @@ defmodule Muro.Emit.CSharpTest do
   defp typed({:tensor, _, _}, _book, _gloss), do: {:error, :machine}
   defp typed(:i64, _book, _gloss), do: {:error, :machine}
   defp typed(:f32ty, _book, _gloss), do: {:error, :machine}
+  defp typed({:f32, _, _}, _book, _gloss), do: {:error, :machine}
 
   defp typed({:def, name}, book, gloss), do: print_ctor(name, [], book, gloss)
 

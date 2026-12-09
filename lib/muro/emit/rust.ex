@@ -161,7 +161,20 @@ defmodule Muro.Emit.Rust do
   self-contained.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    case IR.elaborate(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case render_book(book, stem, opts) do
+          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:rust, notes) <> src}
+          other -> other
+        end
+    end
+  end
+
+  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
              {:ok, runtime} <- runtime_opt(opts) do
@@ -179,7 +192,7 @@ defmodule Muro.Emit.Rust do
   of that run's body. No source is written.
   """
   def outline(book, _stem) when is_list(book) do
-    case IR.elaborate(book) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
@@ -1018,6 +1031,9 @@ defmodule Muro.Emit.Rust do
       {:ok, {ls, "#{g("str_len")}(#{va})", :nat, st}}
     end
   end
+
+  defp emit_tm({:f32, op, _}, _env, _st),
+    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
 
   defp emit_tm({:seq, a, b}, env, st) do
     with {:ok, {la, va, st}} <- str_view(a, env, st),

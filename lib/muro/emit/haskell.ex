@@ -72,6 +72,21 @@ defmodule Muro.Emit.Haskell do
   def render(book, path, opts \\ [])
 
   def render(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
+    case Muro.Emit.F32Refuse.prepare(book, :haskell) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case render_image(book, path, opts) do
+          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:haskell, notes) <> src}
+          other -> other
+        end
+    end
+  end
+
+  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
+
+  defp render_image(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
     linear = Keyword.get(opts, :linear, false) == true
     book = Muro.Prelude.for_emit(book)
     book = if linear, do: keep_linear(book), else: Muro.Grade.erase_book(book)
@@ -82,8 +97,6 @@ defmodule Muro.Emit.Haskell do
       {:ok, source(image, path)}
     end
   end
-
-  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
 
   # A supported session is emitted. An unsupported session is refused at
   # that declaration, including when a conformance comes later. A book
@@ -141,6 +154,7 @@ defmodule Muro.Emit.Haskell do
   defp keep_linear(t), do: t
 
   defp compile(book, path, plan, linear) do
+    book = Muro.Emit.F32Refuse.drop_imported_types(book)
     data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
@@ -149,7 +163,8 @@ defmodule Muro.Emit.Haskell do
         {:error, "#{path} has no run to emit"}
 
       true ->
-        funs = if has_run, do: IR.elaborate(book, closures: true), else: {:ok, []}
+        funs =
+          if has_run, do: IR.elaborate(book, closures: true, refuse_f32: true), else: {:ok, []}
 
         case funs do
           {:ok, funs} ->
@@ -1936,6 +1951,9 @@ defmodule Muro.Emit.Haskell do
 
       {:wrd, k, op, args} ->
         lower_wrd(env, k, op, args, expect)
+
+      {:f32, op, _} ->
+        refuse("f32 " <> Muro.Emit.F32Refuse.op_name(op))
 
       {:str, bin} when is_binary(bin) ->
         if String.valid?(bin), do: string_lit(bin), else: refuse("unsupported")

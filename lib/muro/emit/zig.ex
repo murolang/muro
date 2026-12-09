@@ -112,7 +112,20 @@ defmodule Muro.Emit.Zig do
   `inline_small:`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    case IR.elaborate(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :zig) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case render_book(book, stem, opts) do
+          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:zig, notes) <> src}
+          other -> other
+        end
+    end
+  end
+
+  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
              :ok <- Emit.refuse_unboxed_opt(book, funs) do
@@ -131,7 +144,7 @@ defmodule Muro.Emit.Zig do
   source is written.
   """
   def outline(book, _stem) when is_list(book) do
-    case IR.elaborate(book) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
@@ -938,6 +951,9 @@ defmodule Muro.Emit.Zig do
       {:ok, {ls, expr, :nat, :pure, st}}
     end
   end
+
+  defp emit_tm({:f32, op, _}, _env, _st),
+    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
 
   defp emit_tm({:seq, a, b}, env, st) do
     with {:ok, {la, ea, laya, eaeff, st}} <- emit_tm(a, env, st),

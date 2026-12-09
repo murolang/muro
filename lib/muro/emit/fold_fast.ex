@@ -35,7 +35,7 @@ defmodule Muro.Emit.FoldFast do
   """
   def plans(book, names) when is_list(book) and is_map(names) do
     if mentions_fold?(book) do
-      case Muro.IR.elaborate(book) do
+      case Muro.IR.elaborate(book, refuse_f32: true) do
         {:ok, image} -> build(book, image, names)
         _ -> %{}
       end

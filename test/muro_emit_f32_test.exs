@@ -1,0 +1,228 @@
+defmodule Muro.EmitF32Test do
+  use ExUnit.Case, async: false
+
+  # The operator sits inside the lambda passed to gzip. A backend that
+  # elaborates first reports that lambda and never names fadd.
+  @pure """
+  import "std:gpu.muro"
+
+  def saxpy : run Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+    λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+      gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd (fmul a x) y) ys
+  """
+
+  @mixed """
+  session ping := recv Nat (send Nat end)
+
+  def add1 : run Π (x : F32) → F32 :=
+    λ (x : F32) → fadd x (f32 1.0)
+  """
+
+  setup_all do
+    {pure_path, pure} = write!("pure.muro", @pure)
+    {mixed_path, mixed} = write!("mixed.muro", @mixed)
+    %{pure: pure, pure_path: pure_path, mixed: mixed, mixed_path: mixed_path}
+  end
+
+  test "the source scan names fadd before elaboration", %{pure: book} do
+    assert {:error, "c:machine fadd"} = Muro.Emit.F32Refuse.prepare(book, :c)
+    assert {:error, "c:machine in saxpy (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :js)
+    assert {:error, "go: machine in fadd"} = Muro.Emit.F32Refuse.prepare(book, :go)
+    assert {:error, "lean: machine in fadd"} = Muro.Emit.F32Refuse.prepare(book, :lean)
+    assert {:error, "v: machine in fadd"} = Muro.Emit.F32Refuse.prepare(book, :v)
+    assert {:error, "haskell: f32 fadd in saxpy"} = Muro.Emit.F32Refuse.prepare(book, :haskell)
+
+    assert {:ok, _kept, notes} = Muro.Emit.F32Refuse.prepare(book, :asm)
+    assert {"saxpy", "fadd"} in notes
+    refute Muro.Emit.F32Refuse.carry?(book)
+  end
+
+  test "a run that only names the type F32 is not an operator refusal" do
+    {:ok, book} = Muro.Load.file("examples/real_proj.muro")
+    assert {:ok, ^book, []} = Muro.Emit.F32Refuse.prepare(book, :c)
+  end
+
+  test "a type-only F32 run keeps the machine refusal" do
+    {:ok, loaded} = Muro.Load.file("examples/real_proj.muro")
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    path = "examples/real_proj.muro"
+
+    assert {:error, "c:machine"} = Muro.Emit.C.prepare(book, "real_proj")
+    assert {:error, "c:machine"} = Muro.Emit.Rust.render(book, "real_proj")
+    assert {:error, "c:machine"} = Muro.Emit.Zig.render(book, "real_proj")
+    assert {:error, "c:machine"} = Muro.Emit.Asm.render(book, "real_proj")
+
+    assert {:error, "c:machine in hold (F32)"} =
+             Muro.Emit.JS.render(book, "real_proj", path: path)
+
+    assert {:error, "go: machine in hold"} = Muro.Emit.Go.render(book, path, [])
+    assert {:error, "lean: machine in hold"} = Muro.Emit.Lean.render(book, path, [])
+    assert {:error, "haskell: machine in hold"} = Muro.Emit.Haskell.render(book, path, [])
+  end
+
+  test "haskell still emits a U32 kernel book that imports ggatherf" do
+    {:ok, loaded} = Muro.Load.file("examples/gpu_kernels.muro")
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, src} = Muro.Emit.Haskell.render(book, "examples/gpu_kernels.muro", [])
+    assert src =~ "saxpy"
+    refute src =~ "ggatherf"
+    refute src =~ "opaque"
+  end
+
+  test "a U32 kernel book keeps the lambda refusal", %{pure: _book} do
+    {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
+    assert {:ok, ^book, []} = Muro.Emit.F32Refuse.prepare(book, :c)
+    assert {:error, "c:lambda"} = Muro.Emit.C.prepare(book, "gpu_kernels")
+  end
+
+  test "c, rust, and zig name the operator", %{pure: book} do
+    assert {:error, "c:machine fadd"} = Muro.Emit.C.render(book, "pure")
+    assert {:error, "c:machine fadd"} = Muro.Emit.Rust.render(book, "pure")
+    assert {:error, "c:machine fadd"} = Muro.Emit.Zig.render(book, "pure")
+  end
+
+  test "javascript names the operator and the definition", %{pure: book} do
+    assert {:error, "c:machine in saxpy (fadd)"} = Muro.Emit.JS.render(book, "pure")
+  end
+
+  test "go, lean, v, and haskell name the operator", %{pure: book, pure_path: path} do
+    assert {:error, "go: machine in fadd"} = Muro.Emit.Go.render(book, path, [])
+    assert {:error, "lean: machine in fadd"} = Muro.Emit.Lean.render(book, path, [])
+    assert {:error, "v: machine in fadd"} = Muro.Emit.V.render(book, path, [])
+    assert {:error, "haskell: f32 fadd in saxpy"} = Muro.Emit.Haskell.render(book, path, [])
+  end
+
+  test "assembly omits the run and does not emit a float instruction", %{pure: book} do
+    assert {:ok, src} = Muro.Emit.Asm.render(book, "pure")
+    assert src =~ "@ run saxpy is not emitted: fadd"
+    refute src =~ "vadd"
+    refute src =~ "vcvt"
+    refute_float(src)
+  end
+
+  test "elixir omits the run", %{pure: book} do
+    src = Muro.Emit.emit_module(MuroF32Pure, book)
+    assert src =~ "# c:machine fadd in saxpy"
+    refute_float(src)
+  end
+
+  test "mbi names the operator", %{pure: book} do
+    result = book |> Muro.Prelude.for_emit() |> Muro.Emit.Mbi.render()
+    blob = flatten(result)
+    assert blob =~ "machine"
+    assert blob =~ "fadd"
+    refute_float(blob)
+  end
+
+  test "a session in the same file is still emitted", %{mixed: book, mixed_path: path} do
+    assert {:ok, header, source, _sigs} = Muro.Emit.C.prepare(book, "mixed", path: path)
+    assert_kept(header <> source, "/* c:machine fadd in add1 */")
+
+    assert {:ok, rust} = Muro.Emit.Rust.render(book, "mixed")
+    assert_kept(rust, "// c:machine fadd in add1")
+
+    # Zig emits runs and not sessions. The operator is a comment, and
+    # the session does not become an error.
+    assert {:ok, zig} = Muro.Emit.Zig.render(book, "mixed")
+    assert zig =~ "// c:machine fadd in add1"
+    refute_float(zig)
+
+    assert {:ok, mjs, _dts} = Muro.Emit.JS.render(book, "mixed", path: path)
+    assert_kept(mjs, "// c:machine in add1 (fadd)")
+
+    assert {:ok, go} = Muro.Emit.Go.render(book, path, [])
+    assert_kept(go, "// go: machine in fadd")
+
+    assert {:ok, lean} = Muro.Emit.Lean.render(book, path, [])
+    assert_kept(lean, "-- lean: machine in fadd")
+
+    assert {:ok, haskell} = Muro.Emit.Haskell.render(book, path, [])
+    assert_kept(haskell, "-- f32 fadd in add1")
+
+    assert {:ok, v} = Muro.Emit.V.render(book, path, [])
+    assert_kept(v, "// v: machine in fadd")
+
+    assert {:ok, asm} = Muro.Emit.Asm.render(book, "mixed")
+    assert_kept(asm, "@ run add1 is not emitted: fadd")
+    refute asm =~ "vadd"
+    refute asm =~ "vcvt"
+  end
+
+  test "elixir still returns a module when a session is present", %{mixed: book} do
+    src = Muro.Emit.emit_module(MuroF32Mixed, book)
+    assert src =~ "# c:machine fadd in add1"
+    refute_float(src)
+  end
+
+  test "session and equation backends do not execute the operator", %{
+    pure: pure,
+    pure_path: pure_path,
+    mixed: mixed,
+    mixed_path: mixed_path
+  } do
+    assert_quiet(Muro.Emit.Fsm.render(pure, pure_path, MuroF32Pure))
+    assert_quiet(Muro.Emit.Otp.render(pure, "pure"))
+    assert_quiet(Muro.Emit.Node.render(pure, "pure", :a))
+    assert_quiet(Muro.Emit.FamilyOutline.json(pure))
+    assert_quiet(Muro.Emit.FamilyOutline.mermaid(pure))
+    assert_quiet(Muro.Emit.Pytest.render(pure_path, pure))
+    assert_quiet(Muro.Emit.RustTest.render(pure_path, pure))
+    assert_quiet(Muro.Emit.CSharpTest.render(pure_path, pure))
+    assert_quiet(Muro.Emit.ExUnitSuite.render(pure_path, MuroF32PureTest, pure))
+
+    fsm = Muro.Emit.Fsm.render(mixed, mixed_path, MuroF32Mixed)
+    assert flatten(fsm) =~ "ping"
+    assert_quiet(fsm)
+
+    # A session with no conformance is the generic server. The operator
+    # is not a step.
+    assert_quiet(Muro.Emit.Otp.render(mixed, "mixed"))
+  end
+
+  test "wgsl still emits the element kernel", %{pure_path: path} do
+    assert {:ok, text} = Muro.emit_wgsl(path)
+    assert text =~ "array<f32>"
+  end
+
+  defp assert_kept(src, mark) do
+    assert src =~ "ping"
+    assert src =~ mark
+    refute_float(src)
+  end
+
+  defp assert_quiet(result) do
+    blob = flatten(result)
+    refute_float(blob)
+    refute blob =~ "fadd("
+    refute blob =~ "f32::"
+  end
+
+  defp refute_float(src) do
+    refute src =~ "float32"
+    refute src =~ "float64"
+    refute src =~ "f64"
+    refute src =~ "f32::"
+    refute src =~ "bitcast<f32>"
+    refute src =~ ~r/(?<![A-Za-z0-9_])float(?![A-Za-z0-9_])/
+  end
+
+  defp flatten({:ok, %{source: src}}) when is_binary(src), do: src
+  defp flatten({:ok, {a, b}}), do: flatten(a) <> flatten(b)
+  defp flatten({:ok, a, b}) when is_binary(a) and is_binary(b), do: a <> b
+  defp flatten({:ok, a, b, c}) when is_binary(a) and is_binary(b), do: a <> b <> flatten(c)
+  defp flatten({:ok, src}) when is_binary(src), do: src
+  defp flatten({:error, msg}) when is_binary(msg), do: msg
+  defp flatten(other), do: inspect(other)
+
+  defp write!(name, src) do
+    dir = Path.join(System.tmp_dir!(), "muro-f32-refuse-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, name)
+    File.write!(path, src)
+
+    case Muro.Load.file(path) do
+      {:ok, book} -> {path, book}
+      {:error, msg} -> flunk(msg)
+    end
+  end
+end

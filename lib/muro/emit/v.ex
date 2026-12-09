@@ -54,6 +54,19 @@ defmodule Muro.Emit.V do
 
   @doc false
   def render(book, path, opts \\ []) when is_list(book) and is_binary(path) and is_list(opts) do
+    case Muro.Emit.F32Refuse.prepare(book, :v) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case render_book(book, path, opts) do
+          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:v, notes) <> src}
+          other -> other
+        end
+    end
+  end
+
+  defp render_book(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
     module = Keyword.get(opts, :module)
 
     with :ok <- check_module(module) do
