@@ -521,7 +521,7 @@ defmodule Muro.EmitFsmTest do
         end)
 
       File.write!(
-        "/tmp/fsm_report.txt",
+        Path.join(System.tmp_dir!(), "fsm_report.txt"),
         inspect(%{report: report, stats: stats}, limit: :infinity)
       )
 

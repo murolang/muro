@@ -215,8 +215,10 @@ defmodule Muro.EmitAsmTest do
   @shifts [0, 1, 31, 32, 33, 63, 64, 100]
   @edge64 [0, 1, 1 <<< 31, 1 <<< 32, (1 <<< 32) + 1, 1 <<< 63, (1 <<< 63) - 1, (1 <<< 64) - 1]
 
-  # The Nat wrappers of frame.muro (and the evidence that names them)
-  # are the boxed image. Phase 1 keeps them asm:scope.
+  # Nat wrappers of frame.muro are outside the protocol fragment.
+  # A strict emit is asm:scope. --asm-skip-unsupported skips those four
+  # and emits the rest. This comparison drops them so the strict image
+  # is the protocol fragment.
   @nat_wrappers ~w(headKindAt headLen headSize codeOk)
 
   test "utf8Step, byteClass, and owed run every state and octet on QEMU" do
@@ -953,7 +955,7 @@ defmodule Muro.EmitAsmTest do
     """)
 
     source = lower!(dir, "lits", :alloc)
-    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower) |> binary_part(0, 16)
+    digest = :crypto.hash(:sha256, "GET ") |> Base.encode16(case: :lower)
     lab = "muro_b_" <> digest
 
     assert [_] = Regex.scan(~r/^\.section \.rodata\.muro_b_/m, source)
@@ -1048,7 +1050,7 @@ defmodule Muro.EmitAsmTest do
     assert press =~ ~r/str r[0-7], \[sp/
 
     sum = function_text(alloc, "sum")
-    assert sum =~ ~r/bl \.Lp/
+    assert sum =~ ~r/(^|\s)b \.Lp/
 
     File.write!(Path.join(dir, "nest.muro"), """
     def nest : run Π (n : Nat) → Nat :=
@@ -1220,6 +1222,262 @@ defmodule Muro.EmitAsmTest do
     ]
 
     assert agree_proto!(dir, "words", funs, reps, words)
+  end
+
+  test "skipping the Nat wrappers matches a book that does not define them" do
+    for {file, stem, names} <- [
+          {"frame.muro", "frame", @nat_wrappers},
+          {"upgrade.muro", "upgrade", ~w(upgradeOf)}
+        ] do
+      dir = tmp_dir()
+      book = File.read!(Path.join(@ws, file))
+      File.write!(Path.join(dir, "#{stem}.muro"), book)
+      refute_scope(dir, stem)
+
+      {skipped_path, stderr} =
+        emit_asm_opts!(dir, stem, ["--asm-skip-unsupported"])
+
+      assert stderr == Enum.map_join(names, "", &"asm: skipped #{&1}: asm:scope\n")
+      skipped = File.read!(skipped_path)
+
+      assert Enum.map(names, &"@ skipped: #{&1}: asm:scope")
+             |> Enum.all?(&(&1 in String.split(skipped, "\n")))
+
+      for name <- names do
+        refute skipped =~ ~r/(?m)^#{name}:$/
+        refute skipped =~ ".global #{name}\n"
+      end
+
+      kept = tmp_dir()
+      File.write!(Path.join(kept, "#{stem}.muro"), drop_defs(book, names))
+      plain = File.read!(emit_asm!(kept, stem))
+      assert drop_skip_comments(skipped) == plain
+    end
+  end
+
+  test "two prefixed books link, and a skipped Nat wrapper is absent" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "http.muro"), """
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+    """)
+
+    File.write!(Path.join(dir, "ws.muro"), """
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 2)
+
+    def wrap : run Nat := suc 0
+    """)
+
+    {_http, http_err} = emit_asm_opts!(dir, "http", ["--asm-prefix", "http_"])
+    assert http_err == ""
+    {_ws, ws_err} = emit_asm_opts!(dir, "ws", ["--asm-skip-unsupported", "--asm-prefix", "ws_"])
+    assert ws_err == "asm: skipped wrap: asm:scope\n"
+
+    http = File.read!(Path.join(dir, "http.s"))
+    ws = File.read!(Path.join(dir, "ws.s"))
+    assert http =~ ".global http_has\n"
+    assert ws =~ ".global ws_has\n"
+    assert ws =~ "@ skipped: wrap: asm:scope"
+    refute ws =~ ~r/(?m)^wrap:$/
+    refute ws =~ "ws_wrap"
+    refute http =~ "\nhas:"
+    refute ws =~ "\nhas:"
+
+    File.write!(Path.join(dir, "link.ld"), @linker)
+
+    File.write!(
+      Path.join(dir, "harness.s"),
+      proto_harness(
+        """
+          push {lr}
+          movs r0, #3
+          bl http_has
+          bl put_hex32
+          bl put_nl
+          movs r0, #3
+          bl ws_has
+          bl put_hex32
+          bl put_nl
+          pop {pc}
+        """,
+        ""
+      )
+    )
+
+    assemble!(dir, "harness.s")
+    assemble!(dir, "http.s")
+    assemble!(dir, "ws.s")
+    link_objs!(dir, ["harness.o", "http.o", "ws.o"])
+
+    http_nm = nm!(dir, ["http.o"])
+    ws_nm = nm!(dir, ["ws.o"])
+    elf = nm!(dir, ["prog.elf"])
+    assert http_nm =~ "http_has"
+    assert ws_nm =~ "ws_has"
+    assert elf =~ "http_has"
+    assert elf =~ "ws_has"
+    refute ws_nm =~ ~r/\bwrap\b/
+    refute elf =~ ~r/\bwrap\b/
+    assert nm!(dir, ["-u", "http.o"]) == ""
+    assert nm!(dir, ["-u", "ws.o"]) == ""
+    refute http_nm =~ ".L"
+    refute ws_nm =~ ".L"
+
+    {out, status} = qemu!(dir)
+    assert status == 0, out
+    assert out == "00000004\n00000005\n"
+  end
+
+  test "runs named after assembler keywords keep their directives under a prefix and run" do
+    dir = tmp_dir()
+    names = ~w(unified comdat cortex thumb function object progbits word syntax)
+
+    runs =
+      names
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", fn {n, i} ->
+        "def #{n} : run Π (n : U8) → U8 :=\n  λ (n : U8) → addi n (toU8 #{i})\n"
+      end)
+
+    File.write!(Path.join(dir, "kw.muro"), """
+    #{runs}
+    def lit : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → sliceEq s b"GET "
+    """)
+
+    {path, stderr} = emit_asm_opts!(dir, "kw", ["--asm-prefix", "kw_"])
+    assert stderr == ""
+    File.cp!(Path.join(dir, "kw.muro"), Path.join(dir, "kwplain.muro"))
+    {plain_path, _} = emit_asm_opts!(dir, "kwplain", [])
+    prefixed = File.read!(path)
+    plain = File.read!(plain_path)
+
+    # Every directive line that carries no symbol is the same text.
+    fixed = ~r/^\s*(\.syntax|\.cpu|\.arch|\.thumb$|\.thumb_func|\.align|\.text$)/m
+    assert Regex.scan(fixed, plain) == Regex.scan(fixed, prefixed)
+
+    assert length(Regex.scan(~r/,%progbits,/, prefixed)) ==
+             length(Regex.scan(~r/,%progbits,/, plain))
+
+    assert prefixed =~ ".syntax unified\n"
+    assert prefixed =~ ".cpu cortex-m0\n"
+    assert prefixed =~ ~r/,comdat\n/
+    assert prefixed =~ ~r/\.type kw_unified, %function\n/
+    refute prefixed =~ ~r/(\.syntax|\.cpu|\.arch|,|%)\s*kw_/
+
+    for n <- ~w(unified comdat cortex function object progbits) do
+      assert prefixed =~ ".global kw_#{n}\n"
+    end
+
+    for n <- ~w(word syntax thumb) do
+      assert prefixed =~ ".global kw_muro_#{n}\n"
+    end
+
+    File.write!(Path.join(dir, "link.ld"), @linker)
+
+    File.write!(
+      Path.join(dir, "harness.s"),
+      proto_harness(
+        """
+          push {lr}
+          movs r0, #10
+          bl kw_unified
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_comdat
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_cortex
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_function
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_object
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_progbits
+          bl put_hex32
+          bl put_nl
+          movs r0, #10
+          bl kw_muro_word
+          bl put_hex32
+          bl put_nl
+          pop {pc}
+        """,
+        ""
+      )
+    )
+
+    assemble!(dir, "harness.s")
+    assemble!(dir, "kw.s")
+    link_objs!(dir, ["harness.o", "kw.o"])
+    assert nm!(dir, ["-u", "kw.o"]) == ""
+    {out, status} = qemu!(dir)
+    assert status == 0, out
+    assert out == "0000000b\n0000000c\n0000000d\n0000000f\n00000010\n00000011\n00000012\n"
+  end
+
+  test "a prefixed Nat book runs on QEMU" do
+    dir = tmp_dir()
+    File.cp!("examples/half_ok.muro", Path.join(dir, "half_pref.muro"))
+    {path, stderr} = emit_asm_opts!(dir, "half_pref", ["--asm-prefix", "nat_"])
+    assert stderr == ""
+    source = File.read!(path)
+    labels = defined_asm_labels(source)
+    assert labels != []
+
+    assert Enum.all?(
+             labels,
+             &(String.starts_with?(&1, "nat_") or String.starts_with?(&1, ".Lnat_"))
+           )
+
+    assert Enum.any?(labels, &String.starts_with?(&1, ".Lnat_"))
+    refute Enum.any?(labels, &String.starts_with?(&1, "nat_."))
+
+    main = """
+      push {r4, r5, r6, lr}
+      movs r0, #4
+      bl nat_muro_from_u64
+      bl nat_half
+      bl nat_muro_to_u64
+      movs r4, r0
+      movs r0, #2
+      bl nat_muro_from_u64
+      movs r5, r0
+      movs r0, #3
+      bl nat_muro_from_u64
+      movs r1, r0
+      movs r0, r5
+      bl nat_plus
+      bl nat_muro_to_u64
+      movs r1, r0
+      movs r0, r4
+      bl print_pair
+      pop {r4, r5, r6, pc}
+    """
+
+    File.write!(Path.join(dir, "link.ld"), @linker)
+
+    File.write!(
+      Path.join(dir, "harness.s"),
+      String.replace(harness(main), "bl muro_reset", "bl nat_muro_reset")
+    )
+
+    assemble!(dir, "harness.s")
+    assemble!(dir, "half_pref.s")
+    link_objs!(dir, ["harness.o", "half_pref.o"])
+    assert nm!(dir, ["-u", "half_pref.o"]) == ""
+    {out, status} = qemu!(dir)
+    assert status == 0, out
+    assert out == "2 5\n"
   end
 
   defp shift_book(counts) do
@@ -1844,6 +2102,50 @@ defmodule Muro.EmitAsmTest do
     s
   end
 
+  defp emit_asm_opts!(dir, name, flags) do
+    path = Path.join(dir, "#{name}.muro")
+
+    {out, err} =
+      capture_both(fn ->
+        Mix.Tasks.Muro.Emit.run([path, "--backend", "asm" | flags])
+      end)
+
+    s = Path.join(dir, "#{name}.s")
+    assert out =~ s
+    assert File.regular?(s)
+    {s, err}
+  end
+
+  defp capture_both(fun) do
+    parent = self()
+
+    err =
+      capture_io(:stderr, fn ->
+        send(parent, {:stdout, capture_io(fun)})
+      end)
+
+    assert_received {:stdout, out}
+    {out, err}
+  end
+
+  defp drop_skip_comments(source) do
+    source
+    |> String.split("\n")
+    |> Enum.reject(&String.starts_with?(&1, "@ skipped:"))
+    |> Enum.join("\n")
+  end
+
+  defp defined_asm_labels(source) do
+    source
+    |> String.split("\n")
+    |> Enum.flat_map(fn line ->
+      case Regex.run(~r/^([A-Za-z_.][A-Za-z0-9_.]*):$/, String.trim(line)) do
+        [_, name] -> [name]
+        _ -> []
+      end
+    end)
+  end
+
   defp tmp_dir do
     dir = Path.join(System.tmp_dir!(), "muro_asm_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -1877,15 +2179,27 @@ defmodule Muro.EmitAsmTest do
   end
 
   defp link!(dir, stem) do
+    link_objs!(dir, ["harness.o", "#{stem}.o"])
+  end
+
+  defp link_objs!(dir, objs) do
     {out, status} =
       System.cmd(
         tool!("arm-none-eabi-ld"),
-        ["-T", "link.ld", "--nmagic", "-o", "prog.elf", "harness.o", "#{stem}.o"],
+        ["-T", "link.ld", "--nmagic", "-o", "prog.elf" | objs],
         cd: dir,
         stderr_to_stdout: true
       )
 
     assert status == 0, out
+  end
+
+  defp nm!(dir, args) do
+    {out, status} =
+      System.cmd(tool!("arm-none-eabi-nm"), args, cd: dir, stderr_to_stdout: true)
+
+    assert status == 0, out
+    out
   end
 
   defp qemu!(dir) do

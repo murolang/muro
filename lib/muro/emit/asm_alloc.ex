@@ -21,8 +21,9 @@ defmodule Muro.Emit.AsmAlloc do
   does not fit is spilled.
 
   The prologue pushes the low callee-saved registers it actually uses,
-  plus `lr` when the body calls or leaves a block with `bl`. A leaf
-  that does neither returns with `bx lr`.
+  plus `lr` when the body calls, or when it jumps with `bl` inside a
+  function too long for the narrow `b`. A leaf that does neither
+  returns with `bx lr`.
   """
 
   import Bitwise
@@ -62,6 +63,11 @@ defmodule Muro.Emit.AsmAlloc do
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
   ))
 
+  # The narrow `b` reaches -2048..+2046 bytes from the branch. A
+  # function whose whole text is bounded by this span can use `b` for
+  # every jump, because no jump can be longer than the function.
+  @near_span 2000
+
   @doc """
   Lower one function to assembly text.
 
@@ -70,9 +76,20 @@ defmodule Muro.Emit.AsmAlloc do
   names. `prefix` makes local labels unique in the file.
   """
   def lower(spec) when is_map(spec) do
-    ops = spec.ops
+    ops = simplify(spec.ops)
     {live_in, live_out} = liveness(ops)
-    {frame, body} = refine(spec, ops, live_in, live_out)
+
+    # A jump inside the function is a plain `b` while the whole
+    # function fits the narrow branch range. Past that, the jump is a
+    # `bl` and the function keeps `lr` for it.
+    {frame, body} =
+      case refine(spec, ops, live_in, live_out, true) do
+        {frame, body} = near ->
+          if span_bound(frame, body) <= @near_span,
+            do: near,
+            else: refine(spec, ops, live_in, live_out, false)
+      end
+
     {:ok, fun_text(spec, frame, body)}
   end
 
@@ -91,6 +108,223 @@ defmodule Muro.Emit.AsmAlloc do
       end)
   end
 
+  # -- jumps --------------------------------------------------------------
+
+  # A jump to a block label. Inside a function that fits the narrow
+  # branch range it is `b`: two bytes, and it leaves `lr` alone. In a
+  # longer function it is `bl`, which reaches 16 MiB on every Thumb
+  # target and so also on Thumb-1, where `b` has no wide form.
+  defp jump(%{near: true}, name), do: "  b #{name}"
+  defp jump(_frame, name), do: "  bl #{name}"
+
+  # An upper bound, in bytes, on the text of one function. Each line
+  # is costed at its widest. A directive whose size is not known costs
+  # more than any span, so the function takes the `bl` form.
+  defp span_bound(frame, body) do
+    push = frame.push
+    span_bound(prologue(push, frame) ++ body ++ epilogue(push, frame))
+  end
+
+  @doc false
+  # The same bound over the lines of one function, as text.
+  def span_bound(lines) when is_list(lines) do
+    lines
+    |> Enum.flat_map(&String.split(&1, "\n"))
+    |> Enum.reduce(0, fn line, acc -> acc + line_bound(String.trim(line)) end)
+  end
+
+  @join_marker "muro_join"
+
+  @doc false
+  # The marker a generator writes in front of a join label. It is not
+  # assembly: `resolve_joins/1` turns it into `b` or `bl`.
+  def join_marker, do: @join_marker
+
+  @doc """
+  Resolve the join markers of finished function texts.
+
+  A function is the run of lines from its `.thumb_func` to its `.size`.
+  A line `#{@join_marker} label` is a jump to a block of that function
+  that the generator marked as a join. It becomes `b` when the function
+  text is bounded by the narrow branch range, and `bl` otherwise (`bl`
+  reaches 16 MiB on every Thumb target). A `bl` that a generator wrote
+  itself, such as a call or a local subroutine call, is never changed.
+  A marker outside every function is left as it is, so the assembler
+  rejects it (`muro_join` is not an instruction) instead of a silent
+  `bl`.
+  """
+  def resolve_joins(lines) when is_list(lines) do
+    lines
+    |> Enum.flat_map(&String.split(&1, "\n"))
+    |> split_functions([], [])
+    |> Enum.flat_map(fn
+      {:fun, chunk} -> resolve_chunk(chunk)
+      {:other, chunk} -> chunk
+    end)
+  end
+
+  defp split_functions([], other, done) do
+    Enum.reverse(if other == [], do: done, else: [{:other, Enum.reverse(other)} | done])
+  end
+
+  defp split_functions([line | rest], other, done) do
+    if String.trim(line) == ".thumb_func" do
+      done = if other == [], do: done, else: [{:other, Enum.reverse(other)} | done]
+      {fun, rest} = take_function([line | rest], [])
+      split_functions(rest, [], [{:fun, fun} | done])
+    else
+      split_functions(rest, [line | other], done)
+    end
+  end
+
+  defp take_function([], acc), do: {Enum.reverse(acc), []}
+
+  defp take_function([line | rest], acc) do
+    if String.starts_with?(String.trim(line), ".size ") do
+      {Enum.reverse([line | acc]), rest}
+    else
+      take_function(rest, [line | acc])
+    end
+  end
+
+  defp resolve_chunk(chunk) do
+    branch = if span_bound(chunk) <= @near_span, do: "b", else: "bl"
+    Enum.map(chunk, &resolve_marker(&1, branch))
+  end
+
+  defp resolve_marker(line, branch) do
+    Regex.replace(~r/^(\s*)#{Regex.escape(@join_marker)}(\s)/, line, "\\1#{branch}\\2")
+  end
+
+  @unknown 1_000_000
+  # Directives that place no bytes.
+  @no_bytes [".size ", ".type ", ".global ", ".globl ", ".weak "]
+  @narrow ~w(movs mov adds subs add sub ldr str ldrb strb ldrh strh ldrsb ldrsh cmp cmn tst
+             lsls lsrs asrs rors ands orrs eors bics mvns negs muls adcs sbcs
+             sxtb sxth uxtb uxth rev rev16 revsh push pop bx blx nop bkpt svc
+             beq bne bcs bhs bcc blo bmi bpl bvs bvc bhi bls bge blt bgt ble b
+             cpsid cpsie)
+
+  defp line_bound(line) do
+    cond do
+      line == "" -> 0
+      String.starts_with?(line, "@") -> 0
+      String.ends_with?(line, ":") -> 0
+      String.starts_with?(line, ".align") -> 2
+      String.starts_with?(line, ".word") -> 4
+      line in [".thumb_func", ".text"] -> 0
+      Enum.any?(@no_bytes, &String.starts_with?(line, &1)) -> 0
+      String.starts_with?(line, ".") -> @unknown
+      true -> instruction_bound(line)
+    end
+  end
+
+  defp instruction_bound(line) do
+    [mnemonic | _] = String.split(line, ~r/\s+/, parts: 2)
+    if mnemonic in @narrow, do: 2, else: 4
+  end
+
+  # -- block simplification -----------------------------------------------
+
+  # Jumps are threaded through blocks that only jump on, a jump or a
+  # test to the block that follows is dropped, a block no jump
+  # reaches is dropped, and so is code that follows a jump with no
+  # label in between. The passes repeat until nothing changes.
+  @doc false
+  def simplify(ops) do
+    next = ops |> thread() |> drop_to_next() |> drop_unreferenced() |> drop_dead()
+    if next == ops, do: ops, else: simplify(next)
+  end
+
+  defp skippable?({:label, _}), do: true
+  defp skippable?({:comment, _}), do: true
+  defp skippable?(_), do: false
+
+  # Where a jump to `name` ends up when the block it names does
+  # nothing but jump on.
+  defp thread(ops) do
+    onward =
+      ops
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn
+        {{:label, name}, i}, acc ->
+          case ops |> Enum.drop(i + 1) |> Enum.drop_while(&skippable?/1) do
+            [{:br, :al, to} | _] -> Map.put(acc, name, to)
+            _ -> acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    Enum.map(ops, fn
+      {:br, c, name} -> {:br, c, final(name, onward, MapSet.new())}
+      {:cbr, u, c, name, f} -> {:cbr, u, c, final(name, onward, MapSet.new()), f}
+      op -> op
+    end)
+  end
+
+  defp final(name, onward, seen) do
+    case Map.fetch(onward, name) do
+      {:ok, to} ->
+        if MapSet.member?(seen, name),
+          do: name,
+          else: final(to, onward, MapSet.put(seen, name))
+
+      :error ->
+        name
+    end
+  end
+
+  defp drop_to_next(ops), do: drop_to_next(ops, [])
+
+  defp drop_to_next([], acc), do: Enum.reverse(acc)
+
+  defp drop_to_next([{:br, :al, name} = op | rest], acc),
+    do: drop_to_next(rest, if(label_ahead?(rest, name), do: acc, else: [op | acc]))
+
+  defp drop_to_next([{:cbr, _, _, name, _} = op | rest], acc),
+    do: drop_to_next(rest, if(label_ahead?(rest, name), do: acc, else: [op | acc]))
+
+  defp drop_to_next([op | rest], acc), do: drop_to_next(rest, [op | acc])
+
+  defp label_ahead?(rest, name) do
+    rest |> Enum.take_while(&skippable?/1) |> Enum.member?({:label, name})
+  end
+
+  defp drop_unreferenced(ops) do
+    used =
+      Enum.reduce(ops, MapSet.new(), fn
+        {:br, _, name}, acc ->
+          MapSet.put(acc, name)
+
+        {:cbr, _, _, name, _}, acc ->
+          MapSet.put(acc, name)
+
+        {:fx, _, _, _, _, _, lines}, acc ->
+          Enum.reduce(lines, acc, fn line, acc ->
+            line |> String.split(~r/[^A-Za-z0-9_.$]+/, trim: true) |> Enum.into(acc)
+          end)
+
+        _, acc ->
+          acc
+      end)
+
+    Enum.reject(ops, fn
+      {:label, name} -> not MapSet.member?(used, name)
+      _ -> false
+    end)
+  end
+
+  defp drop_dead(ops), do: drop_dead(ops, [])
+
+  defp drop_dead([], acc), do: Enum.reverse(acc)
+
+  defp drop_dead([{:br, :al, _} = op | rest], acc),
+    do: drop_dead(Enum.drop_while(rest, &(not match?({:label, _}, &1))), [op | acc])
+
+  defp drop_dead([op | rest], acc), do: drop_dead(rest, [op | acc])
+
   # -- passes -------------------------------------------------------------
 
   # A far frame needs `r6` as a second scratch, and any use of `r7`
@@ -99,14 +333,14 @@ defmodule Muro.Emit.AsmAlloc do
   # Re-emit when `r7` joins the push: that changes `push_bytes`, and
   # incoming stack arguments are addressed from it. The body from the
   # pass that built this push is the one that is kept.
-  defp refine(spec, ops, live_in, live_out) do
+  defp refine(spec, ops, live_in, live_out, near) do
     {scratch, _push_r7, done} =
       Enum.reduce_while(1..4, {false, false, nil}, fn _, {scratch, push_r7, _} ->
-        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, push_r7)
+        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, push_r7, near)
 
         {assign, frame, scratch, push_r7} =
           if frame.far and not scratch do
-            {a, f} = lay(spec, ops, live_in, live_out, true, true)
+            {a, f} = lay(spec, ops, live_in, live_out, true, true, near)
             {a, f, true, true}
           else
             {assign, frame, scratch, push_r7}
@@ -128,15 +362,15 @@ defmodule Muro.Emit.AsmAlloc do
         {frame, body}
 
       nil ->
-        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, true)
+        {assign, frame} = lay(spec, ops, live_in, live_out, scratch, true, near)
         {frame, emit_ops(ops, assign, frame, live_in, live_out, spec.prefix)}
     end
   end
 
-  defp lay(spec, ops, live_in, live_out, scratch, push_r7) do
+  defp lay(spec, ops, live_in, live_out, scratch, push_r7, near) do
     reserved = if scratch, do: [@aux], else: []
     assign = allocate(ops, live_in, live_out, reserved)
-    frame = frame(spec, ops, assign, scratch, push_r7)
+    frame = frame(spec, ops, assign, scratch, push_r7, near)
     {assign, frame}
   end
 
@@ -337,7 +571,7 @@ defmodule Muro.Emit.AsmAlloc do
 
   # -- frame --------------------------------------------------------------
 
-  defp frame(spec, ops, assign, scratch, push_r7) do
+  defp frame(spec, ops, assign, scratch, push_r7, near) do
     spills = for {_, {:spill, s}} <- assign, do: s
     spill_n = if spills == [], do: 0, else: Enum.max(spills) + 1
     highs = for({_, {:reg, r}} <- assign, r > 7, do: r) |> Enum.uniq() |> Enum.sort()
@@ -351,7 +585,7 @@ defmodule Muro.Emit.AsmAlloc do
     low_saved = Enum.uniq(low_saved)
     low_saved = if scratch, do: Enum.uniq([@aux | low_saved]), else: low_saved
     ntemp = ops |> Enum.map(&ntemp_of/1) |> Enum.max(fn -> 0 end)
-    need_lr = need_lr?(ops)
+    need_lr = need_lr?(ops, near)
     push_r7 = push_r7 or highs != [] or scratch
 
     # A fixed sequence may park every low register it clobbers.
@@ -372,7 +606,8 @@ defmodule Muro.Emit.AsmAlloc do
         push: push,
         scratch: scratch,
         far: far,
-        need_lr: need_lr
+        need_lr: need_lr,
+        near: near
     }
   end
 
@@ -388,16 +623,16 @@ defmodule Muro.Emit.AsmAlloc do
     end)
   end
 
-  defp need_lr?(ops) do
+  defp need_lr?(ops, near) do
     Enum.any?(ops, fn
       {:call, _, _, _} ->
         true
 
       {:br, _, _} ->
-        true
+        not near
 
       {:cbr, _, _, _, _} ->
-        true
+        not near
 
       {:fx, _, _, _, _, _, lines} ->
         Enum.any?(lines, &(String.contains?(&1, "\n  bl ") or match?("  bl " <> _, &1)))
@@ -430,7 +665,8 @@ defmodule Muro.Emit.AsmAlloc do
       push: [],
       scratch: false,
       far: false,
-      need_lr: false
+      need_lr: false,
+      near: false
     }
   end
 
@@ -483,7 +719,7 @@ defmodule Muro.Emit.AsmAlloc do
     glob = if spec.export, do: [".global #{spec.name}"], else: []
     pool = if Enum.any?(body, &String.contains?(&1, ", =")), do: ["  .ltorg"], else: []
 
-    ([".text", ".align 2"] ++
+    ([".text", ".align 1"] ++
        glob ++
        [
          ".type #{spec.name}, %function",
@@ -594,11 +830,12 @@ defmodule Muro.Emit.AsmAlloc do
   defp emit_op({:label, name}, _i, _as, _fr, _li, _lo, st, _ops),
     do: {["#{name}:"], %{st | base: nil}}
 
-  defp emit_op({:br, :al, name}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  bl #{name}"], st}
+  defp emit_op({:br, :al, name}, _i, _as, fr, _li, _lo, st, _ops),
+    do: {[jump(fr, name)], st}
 
-  defp emit_op({:br, cond, name}, _i, _as, _fr, _li, _lo, st, _ops) do
+  defp emit_op({:br, cond, name}, _i, _as, fr, _li, _lo, st, _ops) do
     {skip, st} = fresh(st)
-    {["  #{cond_op(invert(cond))} #{skip}", "  bl #{name}", "#{skip}:"], st}
+    {["  #{cond_op(invert(cond))} #{skip}", jump(fr, name), "#{skip}:"], st}
   end
 
   defp emit_op({:bind, _, _}, i, assign, frame, _li, _lo, st, ops) do
@@ -1005,7 +1242,7 @@ defmodule Muro.Emit.AsmAlloc do
         fun.(regs) ++
         ["  #{cond_op(invert(cond))} #{skip}"] ++
         restore ++
-        ["  bl #{name}", "#{skip}:"] ++
+        [jump(frame, name), "#{skip}:"] ++
         restore
 
     {lines, st}

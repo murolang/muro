@@ -50,6 +50,11 @@ defmodule Muro.F32Test do
     refute f64_path == bits_of(above)
   end
 
+  test "a bare name f32 is an identifier" do
+    assert {:ok, [_]} =
+             Parser.parse("def t : run Π (f32 : Nat) → Nat := λ (f32 : Nat) → f32\n")
+  end
+
   test "rejected literals" do
     assert parse_err("f32 nan") =~ "f32 nan"
     assert parse_err("f32 NaN") =~ "f32 nan"

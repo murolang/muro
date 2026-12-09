@@ -5621,7 +5621,7 @@ defmodule Muro.Parser do
       word_kw?(s, "F32") ->
         leaf(s, :f32ty, after_kw(s, "F32"))
 
-      word_kw?(s, "f32") ->
+      word_kw?(s, "f32") and f32_literal?(s) ->
         parse_f32_lit(s)
 
       word_kw?(s, "fneg") ->
@@ -5929,6 +5929,27 @@ defmodule Muro.Parser do
     with {:ok, e, rest} <- parse_unary_arg(s, w) do
       ok_node(loc, {tag, e}, 1, rest)
     end
+  end
+
+  # `f32 1.0` is a literal. A bare name `f32` is an identifier, which a
+  # field list uses. `nan` and `inf` stay errors, not names.
+  defp f32_literal?(s) do
+    rest = s |> after_kw("f32") |> skip()
+    literal_head?(rest)
+  end
+
+  defp literal_head?(<<c, _::binary>>) when c in ?0..?9 or c in [?+, ?-, ?.], do: true
+
+  defp literal_head?(s) when is_binary(s) do
+    Enum.any?(["nan", "inf", "infinity"], &special_head?(s, &1))
+  end
+
+  defp special_head?(s, word) do
+    n = byte_size(word)
+    size = byte_size(s)
+
+    size >= n and String.downcase(binary_part(s, 0, n)) == word and
+      (size == n or not ident_char?(binary_part(s, n, 1)))
   end
 
   defp parse_f32_lit(s) do

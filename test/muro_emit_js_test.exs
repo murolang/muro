@@ -12,42 +12,7 @@ defmodule Muro.EmitJSTest do
   # machine. A missing compiler fails the file when CI is set. The
   # acceptance test skips when CI is unset, the same way a missing `node`
   # skips the differentials.
-  @tsc (case System.find_executable("tsc") do
-          path when is_binary(path) ->
-            path
-
-          nil ->
-            bin = Path.join(System.tmp_dir!(), "muro-tsc/node_modules/.bin/tsc")
-
-            cond do
-              File.regular?(bin) ->
-                bin
-
-              is_nil(System.find_executable("npm")) or is_nil(@node) ->
-                nil
-
-              true ->
-                prefix = Path.join(System.tmp_dir!(), "muro-tsc")
-                File.mkdir_p!(prefix)
-
-                case System.cmd(
-                       "npm",
-                       [
-                         "install",
-                         "--prefix",
-                         prefix,
-                         "typescript@5",
-                         "--no-save",
-                         "--no-package-lock",
-                         "--silent"
-                       ],
-                       stderr_to_stdout: true
-                     ) do
-                  {_out, 0} -> if(File.regular?(bin), do: bin)
-                  _other -> nil
-                end
-            end
-        end)
+  @tsc Muro.TestTmp.tsc_bin()
 
   if System.get_env("CI") && is_nil(@node) do
     raise "node is required when CI is set and was not found on PATH"

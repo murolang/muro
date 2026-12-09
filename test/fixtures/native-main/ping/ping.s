@@ -7,7 +7,7 @@
 
 @ session ping: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_ping_init
 .type muro_sess_ping_init, %function
 .thumb_func
@@ -19,7 +19,7 @@ muro_sess_ping_init:
 .size muro_sess_ping_init, .-muro_sess_ping_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_ping_step
 .type muro_sess_ping_step, %function
 .thumb_func
@@ -38,48 +38,48 @@ muro_sess_ping_step:
   beq .Lms0_kok
   cmp r2, #8
   beq .Lms0_kok
-  bl .Lms0_bad
+  b .Lms0_bad
 .Lms0_kbit:
   cmp r6, #1
   bls .Lms0_kok
-  bl .Lms0_bad
+  b .Lms0_bad
 .Lms0_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms0_n0
-  bl .Lms0_s0
+  b .Lms0_s0
 .Lms0_n0:
   movs r7, #2
   cmp r5, r7
   bne .Lms0_n1
-  bl .Lms0_s1
+  b .Lms0_s1
 .Lms0_n1:
-  bl .Lms0_unexp
+  b .Lms0_unexp
 .Lms0_s0:
   cmp r1, #2
   beq .Lms0_s0_d
-  bl .Lms0_unexp
+  b .Lms0_unexp
 .Lms0_s0_d:
   cmp r2, #1
   beq .Lms0_s0_k
-  bl .Lms0_unexp
+  b .Lms0_unexp
 .Lms0_s0_k:
   movs r7, #2
   str r7, [r4]
-  bl .Lms0_ok
+  b .Lms0_ok
 .Lms0_s1:
   cmp r1, #1
   beq .Lms0_s1_d
-  bl .Lms0_unexp
+  b .Lms0_unexp
 .Lms0_s1_d:
   cmp r2, #1
   beq .Lms0_s1_k
-  bl .Lms0_unexp
+  b .Lms0_unexp
 .Lms0_s1_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms0_ok
+  b .Lms0_ok
 .Lms0_ok:
   movs r0, #0
   add sp, #4
@@ -95,7 +95,7 @@ muro_sess_ping_step:
 .size muro_sess_ping_step, .-muro_sess_ping_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_ping_expect
 .type muro_sess_ping_expect, %function
 .thumb_func
@@ -122,7 +122,7 @@ muro_sess_ping_table:
 
 @ session send-then-send: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_send_then_send_init
 .type muro_sess_send_then_send_init, %function
 .thumb_func
@@ -134,7 +134,7 @@ muro_sess_send_then_send_init:
 .size muro_sess_send_then_send_init, .-muro_sess_send_then_send_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_send_then_send_step
 .type muro_sess_send_then_send_step, %function
 .thumb_func
@@ -153,48 +153,48 @@ muro_sess_send_then_send_step:
   beq .Lms1_kok
   cmp r2, #8
   beq .Lms1_kok
-  bl .Lms1_bad
+  b .Lms1_bad
 .Lms1_kbit:
   cmp r6, #1
   bls .Lms1_kok
-  bl .Lms1_bad
+  b .Lms1_bad
 .Lms1_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms1_n0
-  bl .Lms1_s0
+  b .Lms1_s0
 .Lms1_n0:
   movs r7, #2
   cmp r5, r7
   bne .Lms1_n1
-  bl .Lms1_s1
+  b .Lms1_s1
 .Lms1_n1:
-  bl .Lms1_unexp
+  b .Lms1_unexp
 .Lms1_s0:
   cmp r1, #1
   beq .Lms1_s0_d
-  bl .Lms1_unexp
+  b .Lms1_unexp
 .Lms1_s0_d:
   cmp r2, #1
   beq .Lms1_s0_k
-  bl .Lms1_unexp
+  b .Lms1_unexp
 .Lms1_s0_k:
   movs r7, #2
   str r7, [r4]
-  bl .Lms1_ok
+  b .Lms1_ok
 .Lms1_s1:
   cmp r1, #1
   beq .Lms1_s1_d
-  bl .Lms1_unexp
+  b .Lms1_unexp
 .Lms1_s1_d:
   cmp r2, #1
   beq .Lms1_s1_k
-  bl .Lms1_unexp
+  b .Lms1_unexp
 .Lms1_s1_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms1_ok
+  b .Lms1_ok
 .Lms1_ok:
   movs r0, #0
   add sp, #4
@@ -210,7 +210,7 @@ muro_sess_send_then_send_step:
 .size muro_sess_send_then_send_step, .-muro_sess_send_then_send_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_send_then_send_expect
 .type muro_sess_send_then_send_expect, %function
 .thumb_func
@@ -237,7 +237,7 @@ muro_sess_send_then_send_table:
 
 @ session pick: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_pick_init
 .type muro_sess_pick_init, %function
 .thumb_func
@@ -249,7 +249,7 @@ muro_sess_pick_init:
 .size muro_sess_pick_init, .-muro_sess_pick_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_pick_step
 .type muro_sess_pick_step, %function
 .thumb_func
@@ -268,54 +268,54 @@ muro_sess_pick_step:
   beq .Lms2_kok
   cmp r2, #8
   beq .Lms2_kok
-  bl .Lms2_bad
+  b .Lms2_bad
 .Lms2_kbit:
   cmp r6, #1
   bls .Lms2_kok
-  bl .Lms2_bad
+  b .Lms2_bad
 .Lms2_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms2_n0
-  bl .Lms2_s0
+  b .Lms2_s0
 .Lms2_n0:
   movs r7, #2
   cmp r5, r7
   bne .Lms2_n1
-  bl .Lms2_s1
+  b .Lms2_s1
 .Lms2_n1:
-  bl .Lms2_unexp
+  b .Lms2_unexp
 .Lms2_s0:
   cmp r1, #1
   beq .Lms2_s0_d
-  bl .Lms2_unexp
+  b .Lms2_unexp
 .Lms2_s0_d:
   cmp r2, #4
   beq .Lms2_s0_k
-  bl .Lms2_unexp
+  b .Lms2_unexp
 .Lms2_s0_k:
   cmp r6, #0
   bne .Lms2_s0_right
   movs r7, #0
   str r7, [r4]
-  bl .Lms2_ok
+  b .Lms2_ok
 .Lms2_s0_right:
   movs r7, #2
   str r7, [r4]
-  bl .Lms2_ok
+  b .Lms2_ok
 .Lms2_s1:
   cmp r1, #1
   beq .Lms2_s1_d
-  bl .Lms2_unexp
+  b .Lms2_unexp
 .Lms2_s1_d:
   cmp r2, #1
   beq .Lms2_s1_k
-  bl .Lms2_unexp
+  b .Lms2_unexp
 .Lms2_s1_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms2_ok
+  b .Lms2_ok
 .Lms2_ok:
   movs r0, #0
   add sp, #4
@@ -331,7 +331,7 @@ muro_sess_pick_step:
 .size muro_sess_pick_step, .-muro_sess_pick_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_pick_expect
 .type muro_sess_pick_expect, %function
 .thumb_func
@@ -358,7 +358,7 @@ muro_sess_pick_table:
 
 @ session both-arms: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_both_arms_init
 .type muro_sess_both_arms_init, %function
 .thumb_func
@@ -370,7 +370,7 @@ muro_sess_both_arms_init:
 .size muro_sess_both_arms_init, .-muro_sess_both_arms_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_both_arms_step
 .type muro_sess_both_arms_step, %function
 .thumb_func
@@ -389,54 +389,54 @@ muro_sess_both_arms_step:
   beq .Lms3_kok
   cmp r2, #8
   beq .Lms3_kok
-  bl .Lms3_bad
+  b .Lms3_bad
 .Lms3_kbit:
   cmp r6, #1
   bls .Lms3_kok
-  bl .Lms3_bad
+  b .Lms3_bad
 .Lms3_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms3_n0
-  bl .Lms3_s0
+  b .Lms3_s0
 .Lms3_n0:
   movs r7, #2
   cmp r5, r7
   bne .Lms3_n1
-  bl .Lms3_s1
+  b .Lms3_s1
 .Lms3_n1:
-  bl .Lms3_unexp
+  b .Lms3_unexp
 .Lms3_s0:
   cmp r1, #2
   beq .Lms3_s0_d
-  bl .Lms3_unexp
+  b .Lms3_unexp
 .Lms3_s0_d:
   cmp r2, #4
   beq .Lms3_s0_k
-  bl .Lms3_unexp
+  b .Lms3_unexp
 .Lms3_s0_k:
   cmp r6, #0
   bne .Lms3_s0_right
   movs r7, #0
   str r7, [r4]
-  bl .Lms3_ok
+  b .Lms3_ok
 .Lms3_s0_right:
   movs r7, #2
   str r7, [r4]
-  bl .Lms3_ok
+  b .Lms3_ok
 .Lms3_s1:
   cmp r1, #1
   beq .Lms3_s1_d
-  bl .Lms3_unexp
+  b .Lms3_unexp
 .Lms3_s1_d:
   cmp r2, #1
   beq .Lms3_s1_k
-  bl .Lms3_unexp
+  b .Lms3_unexp
 .Lms3_s1_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms3_ok
+  b .Lms3_ok
 .Lms3_ok:
   movs r0, #0
   add sp, #4
@@ -452,7 +452,7 @@ muro_sess_both_arms_step:
 .size muro_sess_both_arms_step, .-muro_sess_both_arms_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_both_arms_expect
 .type muro_sess_both_arms_expect, %function
 .thumb_func
@@ -479,7 +479,7 @@ muro_sess_both_arms_table:
 
 @ session ping-done: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_ping_done_init
 .type muro_sess_ping_done_init, %function
 .thumb_func
@@ -491,7 +491,7 @@ muro_sess_ping_done_init:
 .size muro_sess_ping_done_init, .-muro_sess_ping_done_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_ping_done_step
 .type muro_sess_ping_done_step, %function
 .thumb_func
@@ -510,48 +510,48 @@ muro_sess_ping_done_step:
   beq .Lms4_kok
   cmp r2, #8
   beq .Lms4_kok
-  bl .Lms4_bad
+  b .Lms4_bad
 .Lms4_kbit:
   cmp r6, #1
   bls .Lms4_kok
-  bl .Lms4_bad
+  b .Lms4_bad
 .Lms4_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms4_n0
-  bl .Lms4_s0
+  b .Lms4_s0
 .Lms4_n0:
   movs r7, #2
   cmp r5, r7
   bne .Lms4_n1
-  bl .Lms4_s1
+  b .Lms4_s1
 .Lms4_n1:
-  bl .Lms4_unexp
+  b .Lms4_unexp
 .Lms4_s0:
   cmp r1, #2
   beq .Lms4_s0_d
-  bl .Lms4_unexp
+  b .Lms4_unexp
 .Lms4_s0_d:
   cmp r2, #1
   beq .Lms4_s0_k
-  bl .Lms4_unexp
+  b .Lms4_unexp
 .Lms4_s0_k:
   movs r7, #2
   str r7, [r4]
-  bl .Lms4_ok
+  b .Lms4_ok
 .Lms4_s1:
   cmp r1, #1
   beq .Lms4_s1_d
-  bl .Lms4_unexp
+  b .Lms4_unexp
 .Lms4_s1_d:
   cmp r2, #1
   beq .Lms4_s1_k
-  bl .Lms4_unexp
+  b .Lms4_unexp
 .Lms4_s1_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms4_ok
+  b .Lms4_ok
 .Lms4_ok:
   movs r0, #0
   add sp, #4
@@ -567,7 +567,7 @@ muro_sess_ping_done_step:
 .size muro_sess_ping_done_step, .-muro_sess_ping_done_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_ping_done_expect
 .type muro_sess_ping_done_expect, %function
 .thumb_func
@@ -594,7 +594,7 @@ muro_sess_ping_done_table:
 
 @ session open: one state word
 .text
-.align 2
+.align 1
 .global muro_sess_open_init
 .type muro_sess_open_init, %function
 .thumb_func
@@ -606,7 +606,7 @@ muro_sess_open_init:
 .size muro_sess_open_init, .-muro_sess_open_init
 
 .text
-.align 2
+.align 1
 .global muro_sess_open_step
 .type muro_sess_open_step, %function
 .thumb_func
@@ -625,31 +625,31 @@ muro_sess_open_step:
   beq .Lms5_kok
   cmp r2, #8
   beq .Lms5_kok
-  bl .Lms5_bad
+  b .Lms5_bad
 .Lms5_kbit:
   cmp r6, #1
   bls .Lms5_kok
-  bl .Lms5_bad
+  b .Lms5_bad
 .Lms5_kok:
   ldr r5, [r4]
   movs r7, #1
   cmp r5, r7
   bne .Lms5_n0
-  bl .Lms5_s0
+  b .Lms5_s0
 .Lms5_n0:
-  bl .Lms5_unexp
+  b .Lms5_unexp
 .Lms5_s0:
   cmp r1, #1
   beq .Lms5_s0_d
-  bl .Lms5_unexp
+  b .Lms5_unexp
 .Lms5_s0_d:
   cmp r2, #1
   beq .Lms5_s0_k
-  bl .Lms5_unexp
+  b .Lms5_unexp
 .Lms5_s0_k:
   movs r7, #0
   str r7, [r4]
-  bl .Lms5_ok
+  b .Lms5_ok
 .Lms5_ok:
   movs r0, #0
   add sp, #4
@@ -665,7 +665,7 @@ muro_sess_open_step:
 .size muro_sess_open_step, .-muro_sess_open_step
 
 .text
-.align 2
+.align 1
 .global muro_sess_open_expect
 .type muro_sess_open_expect, %function
 .thumb_func

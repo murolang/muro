@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.27.7
+
+Callers change nothing. This changes the test suite and the release workflow only, and it adds nothing to the emitted output or to the CLI.
+
+The test suite left its temporary directories behind. A run created thousands of directories under the system temp directory (`muro_synth_loop_`, `muro-contract-`, `muro-temporal-emit-`, `muro-axiom-`, and many more prefixes) and left most of them behind, so a machine that ran the suite repeatedly filled its disk. Now `test/test_helper.exs` makes one directory for the run, points `TMPDIR` at it, and removes it when the suite ends. Every `System.tmp_dir!/0` call in a test, in the code under test, and in a process a test starts lands there, so a new test cannot forget to clean up. A run directory is named `muro-test-<pid>-<random>`. A run that was killed before it could clean up leaves its directory behind, and the next run removes it once the process that made it is gone. The next run removes such a directory only when it is a directory and not a symlink, it is owned by the current user, and `kill -0` says the process does not exist. Any other answer, such as "Operation not permitted", counts as alive. The directory is first renamed to a tombstone and then deleted. It is not renamed back, because it was already judged stale and a new run with a reused pid has its own directory. The `muro_visor` tests use the same helper, with the prefix `muro-visor-test`. Caches that are meant to outlive a run (the Go module cache, the TypeScript compiler, and the cargo target directory of the GPU test) stay in the system temp directory, through `Muro.TestTmp.shared_dir/0`. One test wrote a fixed file in `/tmp`; it now writes under the run's directory. 
+The library code under `lib/` already removes the directories it makes (`muro-git-` and the Hex tarball path) on every path, so it is unchanged.
+
+The release job that builds the self-contained binaries left Burrito's unpack directories (`burrito_build_<id>` and `unpacked_erts_<id>`, about 45 MB each) in the system temp directory. A step at the start of that job now sets `TMPDIR` to the runner temp directory, which the runner empties at the start of every job. No other job sets `TMPDIR`, so the caches the test suite keeps in the system temp directory stay where they are.
+
+### Package
+
+- `test/support/test_tmp.ex`: the helper that makes and removes the run directory.
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.7.
+- `muro_visor` depends on `{:muro, "~> 0.27.7"}`.
+- Version 0.27.7.
+
+## 0.27.6
+
+Callers change nothing. This is additive.
+
+`--backend asm` writes a jump to a block inside the same function as `b` instead of `bl`. This covers the jumps to joins, loop exits, and dispatch arms of the allocator lowering, the slot lowering, and the session steppers. `bl` is 4 bytes and `b` is 2 bytes, so each such jump is 2 bytes smaller. `bl` writes `lr`, and `b` does not. A join is left by another jump or by the function epilogue, which returns through the caller's `lr`, which the prologue saves when the body uses `bl`, so the `lr` that `bl` wrote was never used.
+
+The narrow `b` of Cortex-M0 reaches -2048..+2046 bytes. Before it writes a function, the emitter bounds the function's size from above. A function within 2000 bytes uses `b` for its jumps. A longer function keeps `bl` and keeps saving `lr`, so a far jump still assembles for Cortex-M0. Blocks that only jump on are skipped, a jump to the block that follows it is dropped, and a label that no jump names is dropped.
+
+Functions in `.text` now start on a halfword boundary (`.align 1`) instead of a word boundary, which removes the padding `nop` between functions. Data keeps its alignment: the `.rodata` and `.bss` objects, the byte-literal groups, the session tables, and the inline literal pools are still 4-byte aligned, as a word load on Cortex-M0 needs. The emitted instructions are otherwise the same, and proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the asm output and for the Go, Lean, and Haskell headers carrying 0.27.6.
+- `muro_visor` depends on `{:muro, "~> 0.27.6"}`.
+- Version 0.27.6.
+
+## 0.27.5
+
+Callers change nothing. This is additive.
+
+`--backend asm` can emit part of a book. `--asm-skip-unsupported` writes each run that fits the Cortex-M fragment and skips the rest, with one comment in the assembly file and one line on standard error. An emitted run or session that calls a skipped run refuses the book, and nothing is written. A book whose every run is skipped is refused. Without the flag, one run outside the fragment still refuses the whole book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written, so two books that both define `has` can be assembled separately and linked. A local label `.Lname` becomes `.LTEXTname` and stays local. A symbol is renamed only where a symbol stands, so a run named `unified`, `comdat`, `cortex`, or `function` leaves `.syntax unified`, `.cpu cortex-m0`, `comdat`, and `%function` as they are. The weak COMDAT literals `muro_b_<digest>` and `muro_empty_bytes` keep their names, so books that carry the same bytes still share one copy. A skipped run emits nothing, and its name stays reserved so a generated step never takes it.
+
+A byte literal's label `muro_b_<digest>` now carries all 64 hex digits of the SHA-256 of its bytes, where it carried 16. Only that symbol name changes, in every asm emit with or without the new options. Behavior and instructions are the same. Two different literals can share a label only by a SHA-256 collision, and one book still stops if two of its literals get the same label. A host that names such a label (for example in a linker script) re-emits to get the new name. The assembly file defines every symbol it mentions. The runs that are emitted are the same code a strict emit writes for them. Proofs are unchanged.
+
+### Manual
+
+- Emit: partial Cortex-M books and a symbol prefix.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.5.
+- `muro_visor` depends on `{:muro, "~> 0.27.5"}`.
+- Version 0.27.5.
+
+## 0.27.4
+
+Callers change nothing. This is additive.
+
+A finite meeting that marks a party `may fail` makes progress. `fail-nostuck` in `Muro.AsyncFail` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `kind (check (init k (erase P) (erase Q))) ≡ is-yes`, and says every configuration reachable by the crash step `_⇝_` from `initF k mL₀ mR₀ P Q` is `FinalF` or takes a step. `FinalF` asks that both queues are empty and each party is stopped: a dead party counts as stopped, and a live party counts as stopped when it has halted. `meet-fail-nostuck` is that statement for the rendezvous crash step `_↣_`, with `∀ {m} → Sync.decide (erase P) (erase Q) ≡ Sync.yes m` as its checker premise. `fail-noreception` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, `kind (check (init k (erase P) (erase Q))) ≡ is-yes`, a configuration `d` reachable by `_⇝_` from `initF k mL₀ mR₀ P Q`, and `deadL d ≡ false` and `deadR d ≡ false`, and says `classify` of the erasure of `d` is not a reception fault. `unrestricted-noreception-false` is a counterexample to the same statement without the two `dead ≡ false` premises: in one accepted meeting, a party stops and a drop leaves a head the receiver does not name, and that configuration still steps by another drop. `rec` stays outside that fragment. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. The deadlock search is unchanged: it still walks the success continuation.
+
+### Manual
+
+- Proofs, limits, sessions, temporal, and fsm: crash-stop progress of finite meetings, with the premises of `fail-nostuck`, `meet-fail-nostuck`, and `fail-noreception`, and the counterexample `unrestricted-noreception-false`.
+- For agents and extending: `agda/Muro/AsyncFail.agda` in the Agda module lists.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.4.
+- `muro_visor` depends on `{:muro, "~> 0.27.4"}`.
+- Version 0.27.4.
+
 ## 0.27.3
 
 Callers change nothing. This is additive.

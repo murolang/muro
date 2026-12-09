@@ -37,6 +37,14 @@ jobs:
           # inputs.tag. A tag push has no input and uses github.sha.
           ref: ${{ inputs.tag || github.sha }}
 
+      # Burrito unwraps each release into `burrito_build_<id>` and
+      # `unpacked_erts_<id>` under the temp directory and does not remove
+      # them. The runner empties its temp directory at the start of every
+      # job, so with TMPDIR there they go away with the job instead of
+      # filling the disk. Only this job sets it.
+      - name: Keep Burrito's temporary directories in the runner temp
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Read the package version
         id: version
         run: |

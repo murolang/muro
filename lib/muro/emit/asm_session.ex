@@ -1,4 +1,6 @@
 defmodule Muro.Emit.AsmSession do
+  alias Muro.Emit.AsmAlloc
+
   @moduledoc """
   Session steppers for `Muro.Emit.Asm`: Cortex-M0 Thumb, zero-heap.
 
@@ -323,7 +325,7 @@ defmodule Muro.Emit.AsmSession do
   defp fun_head(name) do
     [
       ".text",
-      ".align 2",
+      ".align 1",
       ".global #{name}",
       ".type #{name}, %function",
       ".thumb_func",
@@ -375,7 +377,10 @@ defmodule Muro.Emit.AsmSession do
 
   # r4 the state pointer, r5 the state word, r6 the event word, r7
   # scratch; r1 the direction and r2 the kind until a state is chosen. A
-  # jump is `bl` (lr was saved), so a state may be any distance away.
+  # jump to a block of this stepper is written as a `muro_join` marker.
+  # `AsmAlloc.resolve_joins/1` turns the marker into `b` when the
+  # stepper's text is bounded by the narrow branch range, and into `bl`
+  # otherwise, so a stepper too long for the narrow `b` keeps `bl`.
   defp step_text(plan, b) do
     name = b <> "_step"
     l = plan.l
@@ -391,11 +396,11 @@ defmodule Muro.Emit.AsmSession do
       "  beq #{l}_kok",
       "  cmp r2, ##{@k_data}",
       "  beq #{l}_kok",
-      "  bl #{l}_bad",
+      join(l <> "_bad"),
       "#{l}_kbit:",
       "  cmp r6, #1",
       "  bls #{l}_kok",
-      "  bl #{l}_bad",
+      join(l <> "_bad"),
       "#{l}_kok:",
       "  ldr r5, [r4]"
     ]
@@ -403,8 +408,8 @@ defmodule Muro.Emit.AsmSession do
     dispatch =
       Enum.flat_map(plan.states, fn s ->
         load32("r7", s.id + 1) ++
-          ["  cmp r5, r7", "  bne #{l}_n#{s.id}", "  bl #{l}_s#{s.id}", "#{l}_n#{s.id}:"]
-      end) ++ ["  bl #{l}_unexp"]
+          ["  cmp r5, r7", "  bne #{l}_n#{s.id}", join("#{l}_s#{s.id}"), "#{l}_n#{s.id}:"]
+      end) ++ [join(l <> "_unexp")]
 
     bodies = Enum.flat_map(plan.states, &state_text(&1, plan))
 
@@ -416,6 +421,7 @@ defmodule Muro.Emit.AsmSession do
     (fun_head(name) ++
        ["  push {r4, r5, r6, r7, lr}", "  sub sp, #4", "  movs r4, r0", "  movs r6, r3"] ++
        gate ++ dispatch ++ bodies ++ exits ++ [".size #{name}, .-#{name}"])
+    |> AsmAlloc.resolve_joins()
     |> Enum.join("\n")
   end
 
@@ -428,15 +434,15 @@ defmodule Muro.Emit.AsmSession do
         "#{p}:",
         "  cmp r1, ##{s.dir}",
         "  beq #{p}_d",
-        "  bl #{l}_unexp",
+        join(l <> "_unexp"),
         "#{p}_d:",
         "  cmp r2, ##{s.kind}",
         "  beq #{p}_k",
-        "  bl #{l}_unexp",
+        join(l <> "_unexp"),
         "#{p}_k:"
       ] ++
         if s.kind == @k_data do
-          load32("r7", s.count) ++ ["  cmp r6, r7", "  blo #{p}_w", "  bl #{l}_bad", "#{p}_w:"]
+          load32("r7", s.count) ++ ["  cmp r6, r7", "  blo #{p}_w", join(l <> "_bad"), "#{p}_w:"]
         else
           []
         end
@@ -477,10 +483,17 @@ defmodule Muro.Emit.AsmSession do
         {acc ++ load32("r7", t) ++ ["  cmp r0, r7", "  bne #{q}_no"] ++ code ++ ["#{q}_no:"], c2}
       end)
 
-    {head ++ arms_code ++ ["  bl #{plan.l}_bad"], c}
+    {head ++ arms_code ++ [join(plan.l <> "_bad")], c}
   end
 
-  defp commit(at, plan), do: load32("r7", at) ++ ["  str r7, [r4]", "  bl #{plan.l}_ok"]
+  # A jump to a block of this stepper. The marker becomes `b`, or `bl`
+  # when the stepper is too long for the narrow branch (see
+  # `AsmAlloc.resolve_joins/1`). Every such block ends by leaving the
+  # stepper through its epilogue (`pop {..., pc}`), never through the
+  # `lr` that a `bl` would set.
+  defp join(label), do: "  #{AsmAlloc.join_marker()} #{label}"
+
+  defp commit(at, plan), do: load32("r7", at) ++ ["  str r7, [r4]", join(plan.l <> "_ok")]
 
   defp load32(r, n) when n >= 0 and n <= 255, do: ["  movs #{r}, ##{n}"]
 

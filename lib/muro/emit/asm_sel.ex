@@ -7,8 +7,9 @@ defmodule Muro.Emit.AsmSel do
   `r12`, or `r8`–`r11`, and spills the rest. A composite parameter stays
   where it arrived: register words are saved, and a stack word is loaded
   at the use. A composite result is written through the hidden pointer.
-  A call copies one outgoing stack word at a time. A jump inside a
-  function is `bl`.
+  A call copies one outgoing stack word at a time. A jump inside the
+  function is a plain `b` while the whole function fits the narrow
+  branch range. Past that, the jump is a `bl`.
   """
 
   import Bitwise
@@ -35,6 +36,23 @@ defmodule Muro.Emit.AsmSel do
       {:ok, texts ++ AsmProto.fragment(used, rod)}
     catch
       :scope -> {:error, "asm:scope"}
+      {:scope, _} -> {:error, "asm:scope"}
+    end
+  end
+
+  @doc false
+  # Same answer as `Muro.Emit.AsmProto.fun_status/2`, for this lowering.
+  def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
+    if Map.has_key?(ctx.sigs, fun.name) do
+      try do
+        _ = compile_fun(fun, ctx, 0, MapSet.new(), [])
+        :ok
+      catch
+        :scope -> {:error, "asm:scope"}
+        {:scope, {:call, name}} when is_binary(name) -> {:ref, name}
+      end
+    else
+      {:error, "asm:scope"}
     end
   end
 
@@ -1270,7 +1288,7 @@ defmodule Muro.Emit.AsmSel do
   defp sig!(st, f) do
     case Map.fetch(st.ctx.sigs, f) do
       {:ok, sig} -> sig
-      :error -> throw(:scope)
+      :error -> throw({:scope, {:call, f}})
     end
   end
 
@@ -1465,7 +1483,6 @@ defmodule Muro.Emit.AsmSel do
     digest =
       :crypto.hash(:sha256, bin)
       |> Base.encode16(case: :lower)
-      |> binary_part(0, 16)
 
     "muro_b_#{digest}"
   end

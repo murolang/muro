@@ -14,11 +14,16 @@ defmodule Muro.Emit.Asm do
   comment, and never refuses the book. A refusal is
   the elaboration's, `c:string` when the image carries a string, or
   `asm:scope` when the image is outside both fragments. `asm:scope`
-  leaves the image well formed.
+  leaves the image well formed. `skip_unsupported: true` omits each
+  run outside the fragment instead, and still refuses when an emitted
+  run or an emitted session calls an omitted one. `prefix:` prepends
+  that text to every symbol this file defines.
   """
 
   alias Muro.{Emit, IR}
   alias Muro.Emit.{AsmNat, AsmProto, AsmSel, AsmSession}
+  alias Muro.IR.Rep
+  alias Muro.IR.Session, as: IRSession
 
   @runtime ~w(
     muro_zero_obj muro_suc muro_reset muro_from_u64 muro_to_u64 muro_trap
@@ -39,11 +44,20 @@ defmodule Muro.Emit.Asm do
   # `ldr`/`str [sp, #imm]` reach further. The frame check uses the sub.
   @max_sub 508
 
+  @prefix_re ~r/^[A-Za-z_][A-Za-z0-9_]*$/
+
   @doc """
   Render `book` as one Cortex-M0 assembly file.
 
   `lowering: :alloc` keeps a live value in a register and spills what
   does not fit. `lowering: :slots` stores every live value in the frame.
+  `skip_unsupported: true` omits a run outside the fragment. `prefix`
+  is prepended to every symbol this file defines, a local `.Lname`
+  becomes `.L<prefix>name`, and the weak COMDAT literals
+  `muro_b_<digest>` and `muro_empty_bytes` keep their shared names. A
+  symbol is renamed only where a symbol stands, never a mnemonic or
+  another directive operand. The join is literal: pass `"ws_"` to get `ws_has`. Absent, the text is
+  the same bytes as `render/2`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
     {:ok, kept, notes} = Muro.Emit.F32Refuse.prepare(book, :asm)
@@ -55,16 +69,56 @@ defmodule Muro.Emit.Asm do
     if notes != [] and not Muro.Emit.F32Refuse.carry?(book) do
       {:ok, banner}
     else
-      case render_book(kept, stem, opts) do
+      case render_kept(kept, stem, opts) do
         {:ok, src} -> {:ok, banner <> src}
         other -> other
       end
     end
   end
 
-  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
-    mode = Keyword.get(opts, :lowering, :alloc)
+  defp render_kept(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
+    prefix = Keyword.get(opts, :prefix)
 
+    case prefix_error(prefix) do
+      {:error, _} = err ->
+        err
+
+      :ok ->
+        mode = Keyword.get(opts, :lowering, :alloc)
+
+        if Keyword.get(opts, :skip_unsupported, false) do
+          render_skip(book, stem, mode, prefix)
+        else
+          case render_strict(book, stem, mode) do
+            {:ok, source} -> {:ok, apply_prefix(source, prefix)}
+            other -> other
+          end
+        end
+    end
+  end
+
+  @doc false
+  # `nil` is the absent prefix. Anything else must be an identifier.
+  def prefix_error(nil), do: :ok
+
+  def prefix_error(prefix) when is_binary(prefix) do
+    if Regex.match?(@prefix_re, prefix) do
+      :ok
+    else
+      {:error, prefix_message(prefix)}
+    end
+  end
+
+  def prefix_error(prefix), do: {:error, prefix_message(prefix)}
+
+  @doc false
+  def prefix_message(prefix) do
+    "asm: prefix must match ^[A-Za-z_][A-Za-z0-9_]*$, got #{inspect(prefix)}"
+  end
+
+  # The path a book takes when every run is required. A prefix is applied
+  # by the caller. Do not print, and do not drop a run, on this path.
+  defp render_strict(book, stem, mode) do
     case Emit.refuse_may_fail(book) do
       {:error, _} = err ->
         err
@@ -146,8 +200,27 @@ defmodule Muro.Emit.Asm do
   @doc """
   The sessions `render/2` emits for `book`, `[%{name, base, machine}]`,
   and the ones it omits, `[{name, reason}]`, as `{:ok, {kept, omitted}}`.
+
+  `opts` are the same as `render/3`. A prefix is applied to `base`.
+  `skip_unsupported: true` plans the sessions of the runs that file
+  would emit, and returns that render's error when the book is refused.
   """
-  def session_layout(book, stem) when is_list(book) and is_binary(stem) do
+  def session_layout(book, stem, opts \\ [])
+      when is_list(book) and is_binary(stem) and is_list(opts) do
+    prefix = Keyword.get(opts, :prefix)
+
+    with :ok <- prefix_error(prefix) do
+      if Keyword.get(opts, :skip_unsupported, false) do
+        session_layout_skip(book, stem, Keyword.get(opts, :lowering, :alloc), prefix)
+      else
+        with {:ok, {kept, omitted}} <- session_layout_strict(book, stem) do
+          {:ok, {prefix_layouts(kept, prefix), omitted}}
+        end
+      end
+    end
+  end
+
+  defp session_layout_strict(book, stem) do
     with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
@@ -294,7 +367,7 @@ defmodule Muro.Emit.Asm do
 
     head = [
       ".text",
-      ".align 2"
+      ".align 1"
     ]
 
     sig = [
@@ -390,8 +463,12 @@ defmodule Muro.Emit.Asm do
   # A source run may be called the same thing. The fold takes
   # `muro_fold_stepN` so the signature and the label stay the fold's.
   # A call of the source run is left on that run.
-  defp disambiguate_steps(funs) do
-    user = MapSet.new(for fun <- funs, not generated_step?(fun), do: fun.name)
+  # `reserved` is the name of a run that did not elaborate and is skipped.
+  # No emitted label is that name, and no generated step takes it.
+  defp disambiguate_steps(funs, reserved \\ []) do
+    user =
+      MapSet.new(for fun <- funs, not generated_step?(fun), do: fun.name)
+      |> MapSet.union(MapSet.new(reserved))
 
     {rev, renames} =
       Enum.reduce(funs, {[], %{}}, fn fun, {acc, renames} ->
@@ -513,7 +590,7 @@ defmodule Muro.Emit.Asm do
   defp runtime do
     """
     .text
-    .align 2
+    .align 1
     .global muro_suc
     .type muro_suc, %function
     .thumb_func
@@ -538,7 +615,7 @@ defmodule Muro.Emit.Asm do
       bx lr
       .ltorg
 
-    .align 2
+    .align 1
     .global muro_from_u64
     .type muro_from_u64, %function
     .thumb_func
@@ -556,7 +633,7 @@ defmodule Muro.Emit.Asm do
       pop {r4, pc}
       .ltorg
 
-    .align 2
+    .align 1
     .global muro_to_u64
     .type muro_to_u64, %function
     .thumb_func
@@ -573,7 +650,7 @@ defmodule Muro.Emit.Asm do
       movs r0, r1
       bx lr
 
-    .align 2
+    .align 1
     .global muro_reset
     .type muro_reset, %function
     .thumb_func
@@ -584,7 +661,7 @@ defmodule Muro.Emit.Asm do
       bx lr
       .ltorg
 
-    .align 2
+    .align 1
     .type muro_trap, %function
     .thumb_func
     muro_trap:
@@ -610,4 +687,637 @@ defmodule Muro.Emit.Asm do
 
   defp nat_spine(0), do: :ze
   defp nat_spine(n) when is_integer(n) and n > 0, do: {:su, nat_spine(n - 1)}
+
+  # -- partial books ------------------------------------------------------
+
+  # One run outside the fragment is omitted. The image (Nat arena or
+  # protocol) is chosen from the runs that stay, so a Nat wrapper does
+  # not pull the arena into a protocol book, and a string does not
+  # refuse a Nat book. A run that would call an omitted run refuses
+  # the book. Nothing is printed until the file is produced.
+  defp render_skip(book, stem, mode, prefix) do
+    case decide(book, stem, mode) do
+      {:error, _} = err ->
+        err
+
+      :strict ->
+        case render_strict(book, stem, mode) do
+          {:ok, source} -> {:ok, apply_prefix(source, prefix)}
+          other -> other
+        end
+
+      {:ok, %{kept: kept, skips: skips, proto?: proto?}} ->
+        case compile_kept(book, kept, stem, mode, proto?) do
+          {:ok, source} ->
+            source = source |> apply_prefix(prefix) |> insert_skips(skips)
+            report_skips(skips)
+            {:ok, source}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp session_layout_skip(book, stem, mode, prefix) do
+    case decide(book, stem, mode) do
+      {:error, _} = err ->
+        err
+
+      :strict ->
+        with {:ok, {kept, omitted}} <- session_layout_strict(book, stem) do
+          {:ok, {prefix_layouts(kept, prefix), omitted}}
+        end
+
+      {:ok, %{kept: kept, proto?: proto?}} ->
+        names = names_of(book, kept)
+        used = MapSet.new(@runtime ++ Map.values(names))
+        {plans, omitted} = AsmSession.layout(book, stem <> ".muro", kept, names, used, proto?)
+        {:ok, {prefix_layouts(plans, prefix), omitted}}
+    end
+  end
+
+  # `:strict` when there is nothing to omit and nothing was omitted, so
+  # the ordinary renderer keeps a sessions-only book byte for byte.
+  # `{:ok, plan}` is the runs that stay. `skips` is `{name, reason}` in
+  # book order, then a generated step that is not a source run.
+  defp decide(book, stem, mode) do
+    case Emit.refuse_may_fail(book) do
+      {:error, _} = err ->
+        err
+
+      :ok ->
+        {:ok, funs, elab_skipped} = IR.elaborate_partial(book)
+        funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
+        skipped = Map.new(elab_skipped)
+        names = probe_names(funs, elab_skipped)
+        ctx = proto_ctx(book, funs, names)
+
+        {kept, more, proto?} =
+          funs
+          |> Enum.map(&{&1, fun_class(&1, mode, names, ctx)})
+          |> choose_image()
+
+        skipped =
+          Enum.reduce(more, skipped, fn {name, reason}, acc ->
+            Map.put_new(acc, name, reason)
+          end)
+
+        cond do
+          kept == [] and skipped == %{} ->
+            :strict
+
+          kept == [] ->
+            {:error, "asm: nothing to emit"}
+
+          true ->
+            case closure_error(kept, skipped) || session_closure(book, stem, skipped) do
+              {:error, _} = err ->
+                err
+
+              nil ->
+                {:ok, %{kept: kept, skips: ordered_skips(book, funs, skipped), proto?: proto?}}
+            end
+        end
+    end
+  end
+
+  # The image follows the source runs. A generated step of a skipped run
+  # does not vote, and it is emitted only when a run that stays calls it.
+  # An unreachable step is dropped. It is not a skipped run: its parent
+  # is the run the comment names. A reached step that does not fit this
+  # image is skipped, and the caller is refused.
+  defp choose_image(tagged) do
+    proto? =
+      Enum.any?(tagged, fn {fun, class} ->
+        not generated_step?(fun) and match?({:proto, _}, class)
+      end)
+
+    {source_kept, source_skip} =
+      Enum.reduce(tagged, {[], []}, fn {fun, class}, {kept, skips} ->
+        cond do
+          generated_step?(fun) ->
+            {kept, skips}
+
+          image_fit?(proto?, class) ->
+            {kept ++ [fun], skips}
+
+          true ->
+            {kept, skips ++ [{fun.name, class_reason(class)}]}
+        end
+      end)
+
+    generated = for {fun, class} <- tagged, generated_step?(fun), do: {fun, class}
+    {gen_kept, gen_skip} = reachable_generated(source_kept, generated, proto?)
+    keep? = MapSet.new(source_kept ++ gen_kept, & &1.name)
+    kept = for {fun, _} <- tagged, MapSet.member?(keep?, fun.name), do: fun
+    {kept, source_skip ++ gen_skip, proto?}
+  end
+
+  defp image_fit?(true, {:proto, _}), do: true
+  defp image_fit?(false, :nat), do: true
+  defp image_fit?(_, _), do: false
+
+  defp class_reason({:skip, reason}) when is_binary(reason), do: reason
+  defp class_reason(_), do: "asm:scope"
+
+  # `kept` is the generated steps a surviving run reaches, in discovery
+  # order. `skipped` is a reached step that does not fit the image.
+  defp reachable_generated(roots, generated, proto?) do
+    by_name = Map.new(generated, fn {fun, class} -> {fun.name, {fun, class}} end)
+    seen = MapSet.new(roots, & &1.name)
+    walk_generated(roots, by_name, proto?, seen, [], [])
+  end
+
+  defp walk_generated([], _by_name, _proto?, _seen, kept, skipped) do
+    {Enum.reverse(kept), Enum.reverse(skipped)}
+  end
+
+  defp walk_generated([fun | rest], by_name, proto?, seen, kept, skipped) do
+    {rest, seen, kept, skipped} =
+      Enum.reduce(term_refs(fun.body), {rest, seen, kept, skipped}, fn name, acc ->
+        {rest, seen, kept, skipped} = acc
+
+        cond do
+          MapSet.member?(seen, name) ->
+            acc
+
+          not Map.has_key?(by_name, name) ->
+            acc
+
+          true ->
+            {gfun, class} = Map.fetch!(by_name, name)
+            seen = MapSet.put(seen, name)
+
+            if image_fit?(proto?, class) do
+              {rest ++ [gfun], seen, [gfun | kept], skipped}
+            else
+              {rest, seen, kept, skipped ++ [{name, class_reason(class)}]}
+            end
+        end
+      end)
+
+    walk_generated(rest, by_name, proto?, seen, kept, skipped)
+  end
+
+  defp fun_class(fun, mode, names, ctx) do
+    cond do
+      string_image?([fun]) ->
+        {:skip, "c:string"}
+
+      true ->
+        proto = proto_status(fun, mode, ctx)
+        nat = if scope_ok?([fun]), do: nat_status(fun, mode, names), else: {:error, "asm:scope"}
+
+        cond do
+          proto_keep?(proto) -> {:proto, proto}
+          nat == :ok -> :nat
+          scope_ok?([fun]) -> {:skip, error_reason(nat)}
+          true -> {:skip, error_reason(proto)}
+        end
+    end
+  end
+
+  defp proto_keep?(:ok), do: true
+  defp proto_keep?({:ref, name}) when is_binary(name), do: true
+  defp proto_keep?(_), do: false
+
+  defp error_reason({:error, reason}) when is_binary(reason), do: reason
+  defp error_reason(_), do: "asm:scope"
+
+  defp proto_status(fun, :slots, ctx), do: AsmProto.fun_status(fun, ctx)
+  defp proto_status(fun, :alloc, ctx), do: AsmSel.fun_status(fun, ctx)
+
+  defp nat_status(fun, :slots, names) do
+    case emit_funs([fun], names) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp nat_status(fun, :alloc, names) do
+    case AsmNat.compile([fun], names) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Every elaborated run, plus a run whose elaboration failed, so a
+  # missing callee is a call to probe and not an intrinsic `asm:scope`.
+  defp probe_names(funs, extra) do
+    names = Map.new(funs, fn fun -> {fun.name, "probe_" <> asm_base(fun.name)} end)
+
+    Enum.reduce(extra, names, fn {name, _reason}, acc ->
+      Map.put_new(acc, name, "probe_" <> asm_base(name))
+    end)
+  end
+
+  defp proto_ctx(book, funs, names) do
+    base = %{reps: Rep.of_book(book), names: names}
+
+    sigs =
+      Enum.reduce(funs, %{}, fn fun, acc ->
+        try do
+          Map.put(acc, fun.name, AsmProto.sig(fun, base))
+        catch
+          :scope -> acc
+          {:scope, _} -> acc
+        end
+      end)
+
+    %{reps: base.reps, names: names, sigs: sigs}
+  end
+
+  defp compile_kept(book, funs, stem, mode, true), do: compile_proto(book, funs, stem, mode)
+  defp compile_kept(book, funs, stem, mode, false), do: compile(book, funs, stem, mode)
+
+  defp closure_error(kept, skipped) do
+    Enum.find_value(kept, fn fun ->
+      Enum.find_value(term_refs(fun.body), fn name ->
+        case Map.fetch(skipped, name) do
+          {:ok, reason} -> {:error, "asm: #{fun.name} uses #{name}, skipped: #{reason}"}
+          :error -> nil
+        end
+      end)
+    end)
+  end
+
+  defp term_refs(tm), do: term_refs(tm, []) |> Enum.reverse()
+
+  defp term_refs({:call, name, args}, acc) when is_binary(name) do
+    Enum.reduce(args, [name | acc], &term_refs/2)
+  end
+
+  defp term_refs({:bfold, step, caps, z, s}, acc) when is_binary(step) do
+    acc = [step | acc]
+    acc = term_refs(caps, acc)
+    acc = term_refs(z, acc)
+    term_refs(s, acc)
+  end
+
+  defp term_refs({:stream, seed, caps, step}, acc) when is_binary(step) do
+    acc = term_refs(seed, acc)
+    acc = term_refs(caps, acc)
+    [step | acc]
+  end
+
+  defp term_refs(tm, acc) when is_tuple(tm), do: Enum.reduce(Tuple.to_list(tm), acc, &term_refs/2)
+  defp term_refs(tm, acc) when is_list(tm), do: Enum.reduce(tm, acc, &term_refs/2)
+
+  defp term_refs(tm, acc) when is_map(tm) and not is_struct(tm) do
+    Enum.reduce(tm, acc, fn {k, v}, acc ->
+      acc = term_refs(k, acc)
+      term_refs(v, acc)
+    end)
+  end
+
+  defp term_refs(_tm, acc), do: acc
+
+  # A session the machine can build, and that names a skipped run, is a
+  # caller. A machine that does not build is omitted, as it is today.
+  # A session with parameters is omitted before the machine is built.
+  defp session_closure(book, stem, skipped) do
+    case IRSession.lower(book, stem <> ".muro") do
+      {:error, _} ->
+        nil
+
+      {:ok, ir} ->
+        Enum.find_value(ir.sessions, fn sess ->
+          if sess.params != [] do
+            nil
+          else
+            session_hit(sess, ir, skipped)
+          end
+        end)
+    end
+  end
+
+  defp session_hit(sess, ir, skipped) do
+    case IRSession.machine(sess,
+           prefix: "asm",
+           scrut: :run,
+           templates: IRSession.protocols(ir),
+           duals: ir.duals
+         ) do
+      {:error, _} ->
+        nil
+
+      {:ok, machine} ->
+        machine.states
+        |> Enum.flat_map(&state_runs/1)
+        |> Enum.find_value(fn name ->
+          case Map.fetch(skipped, name) do
+            {:ok, reason} -> {:error, "asm: #{sess.name} uses #{name}, skipped: #{reason}"}
+            :error -> nil
+          end
+        end)
+    end
+  end
+
+  defp state_runs(st), do: Enum.flat_map([st.dest, st.left, st.right], &dest_runs/1)
+
+  defp dest_runs(nil), do: []
+
+  defp dest_runs({:case, {:run, name, _}, arms, _}) when is_binary(name) do
+    [name | Enum.flat_map(arms, fn {_tag, dest} -> dest_runs(dest) end)]
+  end
+
+  defp dest_runs({:case, _scrut, arms, _}) do
+    Enum.flat_map(arms, fn {_tag, dest} -> dest_runs(dest) end)
+  end
+
+  defp dest_runs(_), do: []
+
+  defp ordered_skips(book, funs, skipped) do
+    source =
+      for %{name: name} <- Emit.run_defs(book),
+          {:ok, reason} <- [Map.fetch(skipped, name)],
+          do: {name, reason}
+
+    taken = MapSet.new(source, &elem(&1, 0))
+
+    generated =
+      for %{name: name, generated: true} <- funs,
+          name not in taken,
+          {:ok, reason} <- [Map.fetch(skipped, name)],
+          do: {name, reason}
+
+    source ++ generated
+  end
+
+  defp insert_skips(source, []), do: source
+
+  defp insert_skips(source, skips) do
+    block =
+      Enum.map_join(skips, "\n", fn {name, reason} ->
+        "@ skipped: #{name}: #{one_line(reason)}"
+      end)
+
+    String.replace(source, ".thumb\n", ".thumb\n" <> block <> "\n", global: false)
+  end
+
+  defp one_line(text) do
+    text |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim()
+  end
+
+  defp report_skips(skips) do
+    Enum.each(skips, fn {name, reason} ->
+      IO.puts(:stderr, "asm: skipped #{name}: #{one_line(reason)}")
+    end)
+  end
+
+  defp prefix_layouts(rows, nil), do: rows
+
+  defp prefix_layouts(rows, prefix) do
+    Enum.map(rows, fn row -> %{row | base: prefix <> row.base} end)
+  end
+
+  # `nil` returns the same binary. A set prefix renames the symbols this
+  # file defines, and only in the places a symbol can stand:
+  #
+  #   * a label at the start of a line;
+  #   * the operands of `.global`, `.globl`, `.weak`, and `.local`;
+  #   * the first operand of `.type` and of `.size`, and the symbol terms
+  #     in the second operand of `.size` (`.-name`);
+  #   * the symbol terms of `.word` and `.long`;
+  #   * the section name `.<kind>.<symbol>` and the comdat group of
+  #     `.section`;
+  #   * the target of a branch (`b`, `bl`, `b<cond>`, `cbz`, `cbnz`);
+  #   * the symbol terms after `=` in an operand, and the label operand of
+  #     `ldr rN, name` and `adr rN, name`.
+  #
+  # Every other word is left as written: a mnemonic, a register, a
+  # directive and its operands (`.syntax unified`, `.cpu cortex-m0`,
+  # `%progbits`, `%function`, `comdat`), and a quoted string. So a run
+  # named after an assembler keyword keeps the directives intact.
+  #
+  # A local `.Lname` becomes `.L<prefix>name`, so it stays out of the
+  # symbol table. A symbol the file declares `.weak` is a shared
+  # COMDAT literal, `muro_b_<64 hex digits>` or `muro_empty_bytes`, and
+  # keeps its name so books that carry the same bytes share one copy.
+  # The file defines every symbol it mentions. `Reset_Handler` and the
+  # vector table are the host's, and this file does not name them.
+  @doc false
+  def prefix_source(source, prefix), do: apply_prefix(source, prefix)
+
+  defp apply_prefix(source, nil), do: source
+
+  defp apply_prefix(source, prefix) do
+    lines = String.split(source, "\n")
+    shared = shared_symbols(lines)
+
+    renames =
+      lines
+      |> defined_labels()
+      |> Enum.reject(&MapSet.member?(shared, &1))
+      |> Map.new(&{&1, prefixed_label(&1, prefix)})
+
+    Enum.map_join(lines, "\n", &prefix_line(&1, renames))
+  end
+
+  # The symbols the file declares `.weak`.
+  defp shared_symbols(lines) do
+    lines
+    |> Enum.flat_map(fn line ->
+      case Regex.run(~r/^\s*\.weak\s+(.*)$/, line) do
+        [_, rest] -> split_operands(rest)
+        _ -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp prefixed_label(".L" <> rest, prefix), do: ".L" <> prefix <> rest
+  defp prefixed_label(name, prefix), do: prefix <> name
+
+  @branch ~r/^(b|bl|b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)|cbz|cbnz)(\.[nw])?$/
+
+  defp prefix_line(line, renames) do
+    {code, comment} = split_comment(line)
+    lead = leading_space(code)
+    body = String.trim(code)
+
+    trail =
+      binary_part(
+        code,
+        byte_size(lead) + byte_size(body),
+        byte_size(code) - byte_size(lead) - byte_size(body)
+      )
+
+    renamed =
+      case Regex.run(~r/^([A-Za-z_.$][A-Za-z0-9_.$]*):(.*)$/s, body) do
+        [_, label, rest] ->
+          rename_name(label, renames) <> ":" <> prefix_stmt(String.trim(rest), renames)
+
+        _ ->
+          prefix_stmt(body, renames)
+      end
+
+    lead <> renamed <> trail <> comment
+  end
+
+  # `@` starts a comment, outside a quoted string.
+  defp split_comment(line) do
+    case Regex.run(~r/^((?:[^@"]|"(?:[^"\\]|\\.)*")*)(@.*)?$/s, line) do
+      [_, code] -> {code, ""}
+      [_, code, comment] -> {code, comment}
+      _ -> {line, ""}
+    end
+  end
+
+  defp leading_space(text) do
+    [lead] = Regex.run(~r/^\s*/, text)
+    lead
+  end
+
+  defp prefix_stmt("", _renames), do: ""
+
+  defp prefix_stmt(stmt, renames) do
+    case Regex.run(~r/^(\S+)(\s*)(.*)$/s, stmt) do
+      [_, head, sep, args] -> head <> sep <> prefix_args(String.downcase(head), args, renames)
+      _ -> stmt
+    end
+  end
+
+  # The operand text of one statement, with its own spacing and commas.
+  defp prefix_args(low, args, renames) when low in ~w(.global .globl .weak .local) do
+    map_operands(args, fn op, _ -> rename_name(op, renames) end)
+  end
+
+  defp prefix_args(".type", args, renames) do
+    map_operands(args, fn op, i -> if i == 0, do: rename_name(op, renames), else: op end)
+  end
+
+  defp prefix_args(".size", args, renames) do
+    map_operands(args, fn
+      op, 0 -> rename_name(op, renames)
+      op, _ -> rename_expr(op, renames)
+    end)
+  end
+
+  defp prefix_args(low, args, renames) when low in ~w(.word .long .4byte .int) do
+    map_operands(args, fn op, _ -> rename_expr(op, renames) end)
+  end
+
+  # Operand 0 is the section name, `.<kind>.<symbol>`. With a flags,
+  # type, group, and `comdat` tail, operand 3 is the group symbol.
+  defp prefix_args(".section", args, renames) do
+    group? = length(split_operands(args)) >= 5
+
+    map_operands(args, fn
+      op, 0 -> rename_section(op, renames)
+      op, 3 when group? -> rename_name(op, renames)
+      op, _ -> op
+    end)
+  end
+
+  defp prefix_args(low, args, renames) do
+    cond do
+      Regex.match?(@branch, low) ->
+        last = length(split_operands(args)) - 1
+        map_operands(args, fn op, i -> if i == last, do: rename_expr(op, renames), else: op end)
+
+      String.starts_with?(low, ".") ->
+        args
+
+      true ->
+        map_operands(args, fn op, i -> instruction_operand(low, op, i, renames) end)
+    end
+  end
+
+  # `ldr rN, name` and `adr rN, name` name a label. Any operand that
+  # starts with `=` is a literal-pool expression. A register, a `#`
+  # immediate, a `[...]` address, and a `{...}` list are never symbols.
+  defp instruction_operand(low, op, i, renames) do
+    cond do
+      String.starts_with?(op, "=") -> "=" <> rename_expr(String.slice(op, 1..-1//1), renames)
+      i == 1 and low in ~w(ldr adr) and bare_symbol?(op) -> rename_expr(op, renames)
+      true -> op
+    end
+  end
+
+  defp bare_symbol?(op), do: Regex.match?(~r/^[A-Za-z_.$][A-Za-z0-9_.$+\-\s]*$/, op)
+
+  # Rebuild `args` with `fun.(operand, index)` applied to each top-level
+  # operand. The commas and the space around each operand are kept.
+  defp map_operands(args, fun) do
+    args
+    |> do_split([], "", 0, false)
+    |> Enum.with_index()
+    |> Enum.map_join(",", fn {raw, i} ->
+      core = String.trim(raw)
+
+      if core == "" do
+        raw
+      else
+        [lead] = Regex.run(~r/^\s*/, raw)
+        [trail] = Regex.run(~r/\s*$/, raw)
+        lead <> fun.(core, i) <> trail
+      end
+    end)
+  end
+
+  # Operands split at top-level commas, outside quotes, brackets and braces.
+  defp split_operands(args) do
+    args
+    |> String.trim()
+    |> do_split([], "", 0, false)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp do_split("", acc, cur, _depth, _q), do: Enum.reverse([cur | acc])
+
+  defp do_split("\\" <> <<c::utf8, rest::binary>>, acc, cur, d, true),
+    do: do_split(rest, acc, cur <> "\\" <> <<c::utf8>>, d, true)
+
+  defp do_split("\"" <> rest, acc, cur, d, q), do: do_split(rest, acc, cur <> "\"", d, not q)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, true),
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d, true)
+
+  defp do_split("," <> rest, acc, cur, 0, false), do: do_split(rest, [cur | acc], "", 0, false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false) when c in [?[, ?{, ?(],
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d + 1, false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false) when c in [?], ?}, ?)],
+    do: do_split(rest, acc, cur <> <<c::utf8>>, max(d - 1, 0), false)
+
+  defp do_split(<<c::utf8, rest::binary>>, acc, cur, d, false),
+    do: do_split(rest, acc, cur <> <<c::utf8>>, d, false)
+
+  defp rename_name(name, renames), do: Map.get(renames, name, name)
+
+  @expr_token ~r/"(?:[^"\\]|\\.)*"|(?<![A-Za-z0-9_.$%])[A-Za-z_.$][A-Za-z0-9_.$]*/
+
+  # Symbol terms inside an expression such as `name`, `.-name`, or
+  # `name+4`. A quoted string and a `%word` are skipped.
+  # A quoted span, `"..."`, is left as written.
+  defp rename_expr(expr, renames) do
+    Regex.replace(@expr_token, expr, fn
+      "\"" <> _ = quoted -> quoted
+      tok -> rename_name(tok, renames)
+    end)
+  end
+
+  # `.rodata.<symbol>` and `.text.<symbol>`: the symbol follows the second
+  # dot. A name that is not of that form is kept.
+  defp rename_section(name, renames) do
+    case Regex.run(~r/^(\.[A-Za-z_]+\.)(.+)$/, name) do
+      [_, kind, sym] -> kind <> rename_name(sym, renames)
+      _ -> name
+    end
+  end
+
+  defp defined_labels(lines) do
+    lines
+    |> Enum.flat_map(fn line ->
+      case Regex.run(~r/^([A-Za-z_.$][A-Za-z0-9_.$]*):/, String.trim(line)) do
+        [_, name] -> [name]
+        _ -> []
+      end
+    end)
+    |> Enum.uniq()
+  end
 end
