@@ -7,7 +7,9 @@ defmodule Muro.Emit.AsmSel do
   `r12`, or `r8`–`r11`, and spills the rest. A composite parameter stays
   where it arrived: register words are saved, and a stack word is loaded
   at the use. A spilled stack word keeps the incoming offset as its home.
-  A word already in an outgoing slot is not stored again. A composite
+  A word already in an outgoing slot is not stored again when the
+  callee is a function this image lowers, or a register-only helper.
+  Any other call stores the word again. A composite
   result is written through the hidden pointer. A call copies one
   outgoing stack word at a time. A jump inside the function is a plain
   `b` while the whole function fits the narrow branch range. Past that,
@@ -129,7 +131,8 @@ defmodule Muro.Emit.AsmSel do
       prefix: prefix <> "M",
       ops: ops,
       mems: Enum.reverse(st.mems),
-      out_bytes: out
+      out_bytes: out,
+      known: MapSet.new(Map.values(ctx.names))
     }
 
     {:ok, text} = AsmAlloc.lower(spec)

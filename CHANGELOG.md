@@ -4,7 +4,7 @@
 
 Callers change nothing. This is additive.
 
-`--backend asm` reads a spilled stack argument from the slot where it arrived, instead of copying it into the frame. A call stores an outgoing stack word only when that word is not already there, including across calls in the same function: a generated function does not modify the stack arguments it was given. A callee-saved high register (`r8`–`r11`) is saved by moving it into a low register and pushing that register, and restored with `pop` and `mov`, and only when the function uses it. `r12` stays caller-saved. The image is still Thumb-1 for Cortex-M0. Proofs are unchanged.
+`--backend asm` reads a spilled stack argument from the slot where it arrived, instead of copying it into the frame. A call stores an outgoing stack word only when that word is not already there. A call of another function this image emits, or of a runtime helper that takes only register arguments, leaves those words in place. Any other call stores them again. A callee-saved high register (`r8`–`r11`) is saved by moving it into a low register and pushing that register, and restored with `pop` and `mov`, and only when the function uses it. `r12` stays caller-saved. The image is still Thumb-1 for Cortex-M0. Proofs are unchanged.
 
 ### Package
 

@@ -20,9 +20,10 @@ defmodule Muro.Emit.AsmAlloc do
   those, and a high register is moved with `mov`. Anything that still
   does not fit is spilled. A spilled value defined only by an incoming
   stack argument keeps that incoming slot as its home and is read from
-  there. A generated function does not write its incoming stack
-  arguments, so an outgoing stack word that already holds the value a
-  later call would store is not stored again.
+  there. An outgoing stack word that already holds the value is not
+  stored again. A call leaves it in place only when the callee is a
+  function this image lowers, or a runtime helper that takes register
+  arguments only. Any other call stores the word again.
 
   The prologue pushes the low callee-saved registers it actually uses,
   plus `lr` when the body calls, or when it jumps with `bl` inside a
@@ -52,7 +53,10 @@ defmodule Muro.Emit.AsmAlloc do
   # r7, or pushes r7 and pops it before returning.
   # `preserves_r7?/1` checks that on the text
   # `AsmProto.helper_bodies/0` and `Asm.runtime_bodies/0` return, and
-  # the names there are this set.
+  # the names there are this set. The same names are `@outgoing_safe`:
+  # a helper that preserves r7 is not automatically safe for outgoing
+  # words, and the test that the two sets match is the reminder to
+  # check both.
   #
   #   muro_umul64 pushes {r4, r5, r6, r7, lr}, writes r7, pops it.
   #   muro_udiv64 and muro_urem64 push the same set and branch to the
@@ -70,6 +74,32 @@ defmodule Muro.Emit.AsmAlloc do
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
   ))
 
+  # A call of one of these does not clear outgoing slots. Each takes
+  # register arguments only. Bodies: `AsmProto.helper_bodies/0` and
+  # `Asm.runtime_bodies/0`.
+  #
+  #   muro_umul64 pushes, then stays in registers.
+  #   muro_udiv64 and muro_urem64 push, subtract 4, and store the mode
+  #   at `[sp, #0]` inside that frame. The shared loop pushes and pops
+  #   registers and loads the mode. It has no other store.
+  #   muro_slice_eq, muro_slice_until, and muro_slice_after push and
+  #   load bytes through their pointer arguments. They do not store
+  #   through those pointers.
+  #   muro_suc stores into the arena, not the stack.
+  #   muro_from_u64 pushes and calls muro_suc.
+  #   muro_to_u64 loads through its pointer and does not store.
+  #   muro_reset stores the arena cursor through a literal address.
+  #   muro_trap does not store.
+  #
+  # The caller's outgoing words are at or above the sp the helper is
+  # entered with. Every stack store here is a push, or a store after
+  # that sp has been lowered, so it sits below those words.
+  @outgoing_safe MapSet.new(~w(
+    muro_umul64 muro_udiv64 muro_urem64
+    muro_slice_eq muro_slice_until muro_slice_after
+    muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
+  ))
+
   # The narrow `b` reaches -2048..+2046 bytes from the branch. A
   # function whose whole text is bounded by this span can use `b` for
   # every jump, because no jump can be longer than the function.
@@ -80,7 +110,10 @@ defmodule Muro.Emit.AsmAlloc do
 
   `spec` is `%{name, export, prefix, ops, mems, out_bytes}`. `mems`
   is `%{id, words, align}`. `ops` are the instructions `liveness/1`
-  names. `prefix` makes local labels unique in the file.
+  names. `prefix` makes local labels unique in the file. Optional
+  `known` is the set of callees this image lowers with this allocator;
+  an absent set clears outgoing slots at every call. Optional
+  `reserved` is a list of registers the allocator leaves unused.
   """
   def lower(spec) when is_map(spec) do
     ops = simplify(spec.ops)
@@ -353,7 +386,7 @@ defmodule Muro.Emit.AsmAlloc do
             {assign, frame, scratch, push_r7}
           end
 
-        body = emit_ops(ops, assign, frame, live_in, live_out, spec.prefix)
+        body = emit_ops(ops, assign, frame, live_in, live_out, spec)
         want_r7 = push_r7 or frame.highs != [] or frame.scratch or uses_r7?(body)
         pushed = push_of(frame, want_r7)
 
@@ -370,12 +403,25 @@ defmodule Muro.Emit.AsmAlloc do
 
       nil ->
         {assign, frame} = lay(spec, ops, live_in, live_out, scratch, true, near)
-        {frame, emit_ops(ops, assign, frame, live_in, live_out, spec.prefix)}
+        {frame, emit_ops(ops, assign, frame, live_in, live_out, spec)}
+    end
+  end
+
+  defp reserved_of(spec, scratch) do
+    extra = Map.get(spec, :reserved, [])
+    regs = if scratch, do: [@aux | extra], else: extra
+    Enum.uniq(regs)
+  end
+
+  defp known_of(spec) do
+    case Map.get(spec, :known, MapSet.new()) do
+      %MapSet{} = set -> set
+      names when is_list(names) -> MapSet.new(names)
     end
   end
 
   defp lay(spec, ops, live_in, live_out, scratch, push_r7, near) do
-    reserved = if scratch, do: [@aux], else: []
+    reserved = reserved_of(spec, scratch)
     assign = allocate(ops, live_in, live_out, reserved)
     frame = frame(spec, ops, assign, scratch, push_r7, near)
     {assign, frame}
@@ -832,7 +878,16 @@ defmodule Muro.Emit.AsmAlloc do
   # High registers are saved after the low push and before the frame
   # subtraction, and restored after the frame is dropped. The low
   # registers used as the staging temps were saved by the first push.
-  defp prologue([], frame), do: save_high(frame) ++ sp_adjust("sub", frame.bytes)
+  # An empty push has no low register to stage a high register through.
+  # A high register forces r7 into the push, so this clause does not
+  # save one.
+  defp prologue([], frame) do
+    if frame.highs != [] do
+      raise "asm alloc saves a high register with an empty push"
+    end
+
+    sp_adjust("sub", frame.bytes)
+  end
 
   defp prologue(push, frame) do
     ["  push {#{reg_list(push)}}"] ++ save_high(frame) ++ sp_adjust("sub", frame.bytes)
@@ -924,26 +979,29 @@ defmodule Muro.Emit.AsmAlloc do
   # Outgoing stack slots live below `spill_at` (`spec.out_bytes`). Spill
   # stores, emergency stores, and memory stores are at or above that, so
   # they do not alias an outgoing word. A `{:sout, v, off}` or a call
-  # `{:out, off}` is redundant when the slot already holds `v`, or when
-  # `v` already lives at that address. A call does not kill the slots: a
-  # generated function, and the helpers this image emits, write only
-  # below their own frame, which is the caller's outgoing area seen from
-  # the other side. A fixed sequence that stores through `sp` does kill
-  # the word it names. Joins keep a word only when every predecessor
-  # stored the same virtual.
-  defp redundant_outgoing(ops, assign, frame) do
+  # `{:out, off}` is redundant when every predecessor stored `v` at that
+  # offset and `v` has not been defined again since. A call keeps the
+  # slots when its name is in `spec.known` (a function this image lowers
+  # here, which does not write its incoming stack words) or in
+  # `@outgoing_safe` (a register-only helper whose frame lies below the
+  # sp it was entered with). Any other call clears every slot, including
+  # an unknown name and a `bl`, `blx`, or register `bx` inside a fixed
+  # sequence. A fixed sequence also clears a slot it might write, and
+  # clears every slot when the address is not known. Joins keep a word
+  # only when every predecessor stored the same virtual.
+  defp redundant_outgoing(ops, known) do
     n = length(ops)
 
     if n == 0 do
       MapSet.new()
     else
       preds = block_preds(ops)
-      out = avail_fix(ops, preds, Map.new(0..(n - 1), &{&1, :uninit}), 0, n)
+      out = avail_fix(ops, preds, Map.new(0..(n - 1), &{&1, :uninit}), 0, n, known)
 
       ops
       |> Enum.with_index()
       |> Enum.flat_map(fn {op, i} ->
-        store_skips(op, i, avail_in(i, preds, out), assign, frame)
+        store_skips(op, i, avail_in(i, preds, out))
       end)
       |> MapSet.new()
     end
@@ -970,14 +1028,14 @@ defmodule Muro.Emit.AsmAlloc do
     end)
   end
 
-  defp avail_fix(_ops, _preds, _out, pass, n) when pass > n + 2 do
+  defp avail_fix(_ops, _preds, _out, pass, n, _known) when pass > n + 2 do
     raise "asm alloc outgoing availability did not converge"
   end
 
-  defp avail_fix(ops, preds, out, pass, n) do
+  defp avail_fix(ops, preds, out, pass, n, known) do
     {out, changed} =
       Enum.reduce(Enum.with_index(ops), {out, false}, fn {op, i}, {out, changed} ->
-        new_out = xfer_slots(op, avail_in(i, preds, out))
+        new_out = xfer_slots(op, avail_in(i, preds, out), known)
 
         if new_out == Map.get(out, i) do
           {out, changed}
@@ -986,7 +1044,7 @@ defmodule Muro.Emit.AsmAlloc do
         end
       end)
 
-    if changed, do: avail_fix(ops, preds, out, pass + 1, n), else: out
+    if changed, do: avail_fix(ops, preds, out, pass + 1, n, known), else: out
   end
 
   defp avail_in(i, preds, out) do
@@ -1007,7 +1065,7 @@ defmodule Muro.Emit.AsmAlloc do
     Map.filter(acc, fn {off, v} -> Map.get(map, off) == v end)
   end
 
-  defp xfer_slots(op, map) do
+  defp xfer_slots(op, map, known) do
     map =
       Enum.reduce(outgoing_stores(op), map, fn {v, off}, map ->
         Map.put(map, off, v)
@@ -1018,21 +1076,394 @@ defmodule Muro.Emit.AsmAlloc do
     defs = defs_of(op)
     map = Map.reject(map, fn {_off, v} -> v in defs end)
 
-    case op do
-      {:fx, _, _, _, _, _, lines} ->
-        lines
-        |> Enum.flat_map(&String.split(&1, "\n"))
-        |> Enum.reduce(map, fn line, map ->
-          case Regex.run(~r/str r\d+, \[sp, #(\d+)\]/, line) do
-            [_, off] -> Map.put(map, String.to_integer(off), :clobber)
-            _ -> map
-          end
-        end)
+    cond do
+      match?({:call, _, _, _}, op) and not call_keeps_outgoing?(op, known) ->
+        %{}
 
-      _ ->
+      match?({:fx, _, _, _, _, _, _}, op) ->
+        fx_outgoing(elem(op, 6), map)
+
+      true ->
         map
     end
   end
+
+  # `spec.known` is the set of functions this image lowers with this
+  # allocator. Those functions do not write their incoming stack words.
+  # `@outgoing_safe` is the register-only helpers proved above. A call
+  # of anything else, including a non-binary name, clears every slot.
+  defp call_keeps_outgoing?({:call, name, _, _}, known) when is_binary(name) do
+    MapSet.member?(known, name) or MapSet.member?(@outgoing_safe, name)
+  end
+
+  defp call_keeps_outgoing?(_, _), do: false
+
+  # A fixed sequence is raw text. A call in it (`bl`, `blx`, or `bx`
+  # of a register) clears every outgoing slot: the target is not a
+  # `{:call, name}` this pass can classify. A store clears the slots it
+  # can reach. A store whose base is not known to be something other
+  # than sp, including r6 and r7, clears every slot. A pure register
+  # instruction and a load leave the slots in place.
+  #
+  # The scan is linear, and a label can be reached by a branch that
+  # skipped or repeated earlier lines. So at a label the register facts
+  # are dropped, and the sp fact holds only when no line in the
+  # sequence moves sp.
+  defp fx_outgoing(lines, map) do
+    all = Enum.flat_map(lines, &String.split(&1, "\n"))
+    sp_stable = not Enum.any?(all, &moves_sp?/1)
+
+    all
+    |> Enum.reduce({map, %{}, true}, fn line, {map, derived, sp_known} ->
+      fx_line(map, derived, sp_known, line, sp_stable)
+    end)
+    |> elem(0)
+  end
+
+  defp moves_sp?(line) do
+    text = line |> String.split("@", parts: 2) |> hd() |> String.trim() |> String.downcase()
+
+    Regex.match?(~r/^(push|pop)(\s|$)/, text) or
+      Regex.match?(~r/^(adds?|subs?)\s+sp\s*,/, text) or
+      Regex.match?(~r/^(ldm|ldmia|ldmfd|stm|stmia|stmea|stmdb)\s+sp!/, text) or
+      Regex.match?(~r/^(mov|movs)\s+sp\s*,/, text) or
+      Regex.match?(~r/\[sp[^\]]*\]!/, text)
+  end
+
+  defp fx_line(map, derived, sp_known, line, sp_stable) do
+    text = line |> String.split("@", parts: 2) |> hd() |> String.trim()
+
+    cond do
+      String.ends_with?(text, ":") ->
+        {map, %{}, sp_known and sp_stable}
+
+      text == "" or String.starts_with?(text, ".") ->
+        {map, derived, sp_known}
+
+      fx_call?(text) ->
+        {%{}, derived, sp_known}
+
+      true ->
+        case Regex.run(~r/^([A-Za-z][A-Za-z0-9.]*)\s*(.*)$/, text) do
+          [_, op, rest] ->
+            fx_instr(map, derived, sp_known, String.downcase(op), String.trim(rest))
+
+          _ ->
+            {%{}, derived, false}
+        end
+    end
+  end
+
+  defp fx_call?(text) do
+    Regex.match?(~r/^(blx|bl)(\s|$)/, text) or Regex.match?(~r/^bx(\s|$)/, text)
+  end
+
+  @fx_no_dest ~w(
+    cmp cmn tst nop bkpt svc dmb dsb isb
+    b beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal
+  )
+
+  defp fx_instr(map, derived, sp_known, op, _rest) when op in @fx_no_dest,
+    do: {map, derived, sp_known}
+
+  defp fx_instr(map, derived, sp_known, op, rest) when op in ["str", "strb", "strh"] do
+    width = %{"str" => 4, "strb" => 1, "strh" => 2} |> Map.fetch!(op)
+    {apply_effect(map, str_effect(rest, derived, sp_known, width)), derived, sp_known}
+  end
+
+  defp fx_instr(map, derived, sp_known, "vstr", rest) do
+    {apply_effect(map, vstr_effect(rest, derived, sp_known)), derived, sp_known}
+  end
+
+  defp fx_instr(map, derived, sp_known, op, rest) when op in ["stm", "stmia", "stmea"] do
+    {effect, moves_sp, derived} = stm_effect(rest, derived)
+    {apply_effect(map, effect), derived, sp_known and not moves_sp}
+  end
+
+  defp fx_instr(_map, derived, _sp_known, "push", _rest), do: {%{}, derived, false}
+
+  defp fx_instr(map, derived, sp_known, op, rest)
+       when op in ["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh"] do
+    {map, forget_first_reg(derived, rest), sp_known}
+  end
+
+  defp fx_instr(map, derived, sp_known, op, rest) when op in ["ldm", "ldmia", "pop"] do
+    moves_sp = op == "pop" or sp_writeback?(rest)
+    {map, forget_list(derived, rest), sp_known and not moves_sp}
+  end
+
+  defp fx_instr(map, derived, sp_known, op, rest) when op in ["add", "adds", "sub", "subs"] do
+    if Regex.match?(~r/^sp\s*,/, rest) do
+      {%{}, %{}, false}
+    else
+      {map, alu_def(derived, op, rest), sp_known}
+    end
+  end
+
+  defp fx_instr(map, derived, sp_known, op, rest) when op in ["mov", "movs"] do
+    {map, mov_def(derived, rest), sp_known}
+  end
+
+  defp fx_instr(map, derived, sp_known, _op, rest) do
+    if String.contains?(rest, "[") or String.contains?(rest, "]") do
+      {%{}, forget_first_reg(derived, rest), sp_known}
+    else
+      {map, forget_first_reg(derived, rest), sp_known}
+    end
+  end
+
+  defp str_effect(rest, derived, sp_known, width) do
+    cond do
+      m = Regex.run(~r/^r\d+\s*,\s*\[(sp|r\d+)\s*,\s*(#-?\d+|r\d+)\](!)?$/, rest) ->
+        [_, base, index | bang] = m
+        addr_effect(base, index, bang == ["!"], derived, sp_known, width)
+
+      m = Regex.run(~r/^r\d+\s*,\s*\[(sp|r\d+)\](!)?$/, rest) ->
+        [_, base | bang] = m
+        addr_effect(base, nil, bang == ["!"], derived, sp_known, width)
+
+      true ->
+        :all
+    end
+  end
+
+  defp vstr_effect(rest, derived, sp_known) do
+    cond do
+      m = Regex.run(~r/^[sSdDqQ]\d+\s*,\s*\[(sp|r\d+)\s*,\s*(#-?\d+|r\d+)\](!)?$/, rest) ->
+        [_, base, index | bang] = m
+        addr_effect(base, index, bang == ["!"], derived, sp_known, 4)
+
+      m = Regex.run(~r/^[sSdDqQ]\d+\s*,\s*\[(sp|r\d+)\](!)?$/, rest) ->
+        [_, base | bang] = m
+        addr_effect(base, nil, bang == ["!"], derived, sp_known, 4)
+
+      true ->
+        :all
+    end
+  end
+
+  defp addr_effect("sp", _index, true, _derived, _sp_known, _width), do: :all
+  defp addr_effect("sp", _index, _bang, _derived, false, _width), do: :all
+  defp addr_effect("sp", nil, false, _derived, true, width), do: word_kills(0, width)
+
+  defp addr_effect("sp", "#" <> n, false, _derived, true, width) do
+    word_kills(String.to_integer(n), width)
+  end
+
+  defp addr_effect("sp", "r" <> _, false, _derived, true, _width), do: :all
+
+  defp addr_effect("r" <> n, index, bang, derived, _sp_known, width) do
+    r = String.to_integer(n)
+
+    cond do
+      r in [@aux, @scratch] ->
+        :all
+
+      match?({:sp, _}, Map.get(derived, r)) ->
+        case Map.get(derived, r) do
+          {:sp, :unk} -> :all
+          {:sp, disp} -> indexed_kills(disp, index, width)
+        end
+
+      Map.get(derived, r) == :clean and not bang ->
+        :keep
+
+      true ->
+        :all
+    end
+  end
+
+  defp indexed_kills(disp, nil, width), do: word_kills(disp, width)
+
+  defp indexed_kills(disp, "#" <> n, width), do: word_kills(disp + String.to_integer(n), width)
+
+  defp indexed_kills(_disp, "r" <> _, _width), do: :all
+
+  defp word_kills(off, width) when off + width <= 0, do: :keep
+
+  defp word_kills(off, width) do
+    last = off + width - 1
+    first = max(off, 0)
+    {:words, Enum.to_list((div(first, 4) * 4)..(div(last, 4) * 4)//4)}
+  end
+
+  defp apply_effect(map, :keep), do: map
+  defp apply_effect(_map, :all), do: %{}
+
+  defp apply_effect(map, {:words, offs}) do
+    Enum.reduce(offs, map, fn off, map -> Map.put(map, off, :clobber) end)
+  end
+
+  defp stm_effect(rest, derived) do
+    cond do
+      Regex.match?(~r/^sp!\s*,/, rest) ->
+        {:all, true, derived}
+
+      Regex.match?(~r/^sp\s*,/, rest) ->
+        {:all, false, derived}
+
+      m = Regex.run(~r/^r(\d+)(!)?\s*,/, rest) ->
+        [_, n | bang] = m
+        r = String.to_integer(n)
+        writeback = bang == ["!"]
+
+        effect =
+          cond do
+            r in [@aux, @scratch] -> :all
+            Map.get(derived, r) == :clean -> :keep
+            true -> :all
+          end
+
+        derived = if writeback, do: Map.delete(derived, r), else: derived
+        {effect, false, derived}
+
+      true ->
+        {:all, false, derived}
+    end
+  end
+
+  defp sp_writeback?(rest), do: Regex.match?(~r/^sp!\s*,/, rest)
+
+  defp alu_def(derived, op, rest) do
+    cond do
+      m = Regex.run(~r/^r(\d+)\s*,\s*sp\s*,\s*#(-?\d+)$/, rest) ->
+        [_, rd, n] = m
+        put_reg(derived, int(rd), {:sp, String.to_integer(n)})
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*sp\s*,\s*r\d+$/, rest) ->
+        [_, rd] = m
+        put_reg(derived, int(rd), {:sp, :unk})
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*#(-?\d+)$/, rest) ->
+        [_, rd, n] = m
+        shift_imm(derived, int(rd), signed_imm(op, n))
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*r(\d+)\s*,\s*#(-?\d+)$/, rest) ->
+        [_, rd, rs, n] = m
+        shift_from(derived, int(rd), int(rs), signed_imm(op, n))
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*r(\d+)\s*,\s*r(\d+)$/, rest) ->
+        [_, rd, rs, rt] = m
+        combine_regs(derived, int(rd), int(rs), int(rt))
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*r(\d+)$/, rest) ->
+        [_, rd, rs] = m
+        two_reg(derived, int(rd), int(rs))
+
+      true ->
+        forget_first_reg(derived, rest)
+    end
+  end
+
+  defp signed_imm(op, n) when op in ["sub", "subs"], do: -String.to_integer(n)
+  defp signed_imm(_op, n), do: String.to_integer(n)
+
+  defp mov_def(derived, rest) do
+    cond do
+      m = Regex.run(~r/^r(\d+)\s*,\s*#(-?\d+)$/, rest) ->
+        [_, rd, _] = m
+        put_reg(derived, int(rd), :clean)
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*r(\d+)$/, rest) ->
+        [_, rd, rs] = m
+        copy_reg(derived, int(rd), int(rs))
+
+      true ->
+        forget_first_reg(derived, rest)
+    end
+  end
+
+  # r6 and r7 are the far-frame scratch registers. A store through
+  # either of them is treated as a possible write of the outgoing area,
+  # so they are never recorded as a known address.
+  defp put_reg(derived, rd, _info) when rd in [6, 7], do: Map.delete(derived, rd)
+  defp put_reg(derived, rd, info), do: Map.put(derived, rd, info)
+
+  defp copy_reg(derived, rd, _rs) when rd in [6, 7], do: Map.delete(derived, rd)
+
+  defp copy_reg(derived, rd, rs) do
+    case Map.get(derived, rs) do
+      nil -> Map.delete(derived, rd)
+      info -> Map.put(derived, rd, info)
+    end
+  end
+
+  defp shift_imm(derived, rd, delta) do
+    case Map.get(derived, rd) do
+      :clean -> put_reg(derived, rd, :clean)
+      {:sp, :unk} -> put_reg(derived, rd, {:sp, :unk})
+      {:sp, n} when is_integer(n) -> put_reg(derived, rd, {:sp, n + delta})
+      _ -> Map.delete(derived, rd)
+    end
+  end
+
+  defp shift_from(derived, rd, rs, delta) do
+    case Map.get(derived, rs) do
+      :clean -> put_reg(derived, rd, :clean)
+      {:sp, :unk} -> put_reg(derived, rd, {:sp, :unk})
+      {:sp, n} when is_integer(n) -> put_reg(derived, rd, {:sp, n + delta})
+      _ -> Map.delete(derived, rd)
+    end
+  end
+
+  defp combine_regs(derived, rd, rs, rt) do
+    a = Map.get(derived, rs)
+    b = Map.get(derived, rt)
+
+    cond do
+      a == :clean and b == :clean -> put_reg(derived, rd, :clean)
+      sp_info?(a) or sp_info?(b) -> put_reg(derived, rd, {:sp, :unk})
+      true -> Map.delete(derived, rd)
+    end
+  end
+
+  defp two_reg(derived, rd, rs) do
+    a = Map.get(derived, rd)
+    b = Map.get(derived, rs)
+
+    cond do
+      a == :clean and b == :clean -> put_reg(derived, rd, :clean)
+      sp_info?(a) or sp_info?(b) -> put_reg(derived, rd, {:sp, :unk})
+      true -> Map.delete(derived, rd)
+    end
+  end
+
+  defp sp_info?({:sp, _}), do: true
+  defp sp_info?(_), do: false
+
+  defp forget_first_reg(derived, rest) do
+    case Regex.run(~r/^r(\d+)\b/, rest) do
+      [_, n] -> Map.delete(derived, String.to_integer(n))
+      _ -> derived
+    end
+  end
+
+  defp forget_list(derived, rest) do
+    case Regex.run(~r/\{([^}]*)\}/, rest) do
+      [_, regs] ->
+        Enum.reduce(String.split(regs, ","), derived, fn item, derived ->
+          forget_span(derived, String.trim(item))
+        end)
+
+      _ ->
+        derived
+    end
+  end
+
+  defp forget_span(derived, item) do
+    case Regex.run(~r/^r(\d+)(?:\s*-\s*r(\d+))?$/, item) do
+      [_, a, b] ->
+        Enum.reduce(String.to_integer(a)..String.to_integer(b), derived, &Map.delete(&2, &1))
+
+      [_, a] ->
+        Map.delete(derived, String.to_integer(a))
+
+      _ ->
+        derived
+    end
+  end
+
+  defp int(n), do: String.to_integer(n)
 
   defp outgoing_stores({:sout, v, off}), do: [{v, off}]
 
@@ -1042,26 +1473,10 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp outgoing_stores(_), do: []
 
-  defp store_skips(op, i, map, assign, frame) do
+  defp store_skips(op, i, map) do
     {_, skips} =
       Enum.reduce(outgoing_stores(op), {map, []}, fn {v, off}, {map, skips} ->
-        # A clobber, or a different virtual, wins over the home address.
-        # The slot no longer holds this value, so the store stays.
-        skips =
-          cond do
-            slot_holds?(map, off, v) ->
-              [{i, off} | skips]
-
-            Map.has_key?(map, off) ->
-              skips
-
-            home_at?(v, off, assign, frame) ->
-              [{i, off} | skips]
-
-            true ->
-              skips
-          end
-
+        skips = if slot_holds?(map, off, v), do: [{i, off} | skips], else: skips
         {Map.put(map, off, v), skips}
       end)
 
@@ -1075,25 +1490,15 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
-  defp home_at?(v, off, assign, frame) do
-    case Map.get(assign, v) do
-      nil -> false
-      loc -> loc_abs(loc, frame) == off
-    end
-  end
-
-  defp loc_abs({:reg, _}, _frame), do: nil
-  defp loc_abs({:spill, s}, frame), do: frame.spill_at + 4 * s
-  defp loc_abs({:in, off}, frame), do: incoming_at(frame, off)
-
-  defp emit_ops(ops, assign, frame, live_in, live_out, prefix) do
+  defp emit_ops(ops, assign, frame, live_in, live_out, spec) do
     indexed = Enum.with_index(ops)
-    skip = redundant_outgoing(ops, assign, frame)
+    skip = redundant_outgoing(ops, known_of(spec))
 
     {lines, _} =
       Enum.reduce(
         indexed,
-        {[], %{emerg_used: 0, evicted: [], labels: 0, prefix: prefix, base: nil, skip: skip}},
+        {[],
+         %{emerg_used: 0, evicted: [], labels: 0, prefix: spec.prefix, base: nil, skip: skip}},
         fn
           {op, i}, {acc, st} ->
             {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops)
@@ -1743,6 +2148,9 @@ defmodule Muro.Emit.AsmAlloc do
 
   @doc false
   def r7_preserving_helpers, do: @r7_preserving
+
+  @doc false
+  def outgoing_safe_helpers, do: @outgoing_safe
 
   # A `bl` keeps the window only when its target is an audited helper.
   # A `blx` always drops it: the target is a register or a name this

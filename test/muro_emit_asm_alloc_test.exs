@@ -451,6 +451,7 @@ defmodule Muro.EmitAsmAllocTest do
       bodies = Muro.Emit.AsmProto.helper_bodies() ++ Muro.Emit.Asm.runtime_bodies()
       names = MapSet.new(bodies, &elem(&1, 0))
       assert names == AsmAlloc.r7_preserving_helpers()
+      assert AsmAlloc.outgoing_safe_helpers() == AsmAlloc.r7_preserving_helpers()
 
       for {name, text} <- bodies do
         assert AsmAlloc.preserves_r7?(text), name
@@ -557,7 +558,7 @@ defmodule Muro.EmitAsmAllocTest do
         {:ret, []}
       ]
 
-      {:ok, body} = AsmAlloc.lower(spec(ops, 8))
+      {:ok, body} = AsmAlloc.lower(spec(ops, 8, ["f", "g"]))
       assert count_sp_str(body, 0) == 1
       assert count_sp_str(body, 4) == 1
 
@@ -568,7 +569,7 @@ defmodule Muro.EmitAsmAllocTest do
         {:ret, []}
       ]
 
-      {:ok, call_body} = AsmAlloc.lower(spec(via_call, 8))
+      {:ok, call_body} = AsmAlloc.lower(spec(via_call, 8, ["f", "g"]))
       assert count_sp_str(call_body, 0) == 1
       assemble_dump!(header() <> body)
       assemble_dump!(header() <> call_body)
@@ -585,7 +586,7 @@ defmodule Muro.EmitAsmAllocTest do
         {:ret, []}
       ]
 
-      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4, ["f", "g"]))
       assert count_sp_str(body, 0) == 2
 
       call_args = [
@@ -596,7 +597,7 @@ defmodule Muro.EmitAsmAllocTest do
         {:ret, []}
       ]
 
-      {:ok, call_body} = AsmAlloc.lower(spec(call_args, 4))
+      {:ok, call_body} = AsmAlloc.lower(spec(call_args, 4, ["f", "g"]))
       assert count_sp_str(call_body, 0) == 2
       assemble_dump!(header() <> body)
       assemble_dump!(header() <> call_body)
@@ -646,6 +647,247 @@ defmodule Muro.EmitAsmAllocTest do
       assemble_dump!(header() <> body)
       assemble_dump!(header() <> both)
       assemble_dump!(header() <> loop_body)
+    end
+
+    test "a join skips the store when both predecessors stored the same virtual" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :p, {:reg, 1}},
+        {:op, [], [:p], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :eq, "Lyes"},
+        {:sout, :a, 0},
+        {:br, :al, "Join"},
+        {:label, "Lyes"},
+        {:sout, :a, 0},
+        {:label, "Join"},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(body, 0) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "a store before a loop is not repeated on an agreeing back edge" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:label, "L"},
+        {:sout, :a, 0},
+        {:br, :al, "L"}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(body, 0) == 1
+      assemble_dump!(header() <> body)
+    end
+
+    test "a redefinition on one arm of a join stores after the join" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:bind, :p, {:reg, 1}},
+        {:op, [], [:p], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :eq, "Lyes"},
+        {:br, :al, "Join"},
+        {:label, "Lyes"},
+        {:op, [:a], [:a], 0, fn [d], [s], _ -> ["  adds r#{d}, r#{s}, #1"] end},
+        {:label, "Join"},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(body, 0) == 2
+      assemble_dump!(header() <> body)
+    end
+
+    test "an fx store of an outgoing slot is stored again afterwards" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:fx, [], [], [], [], [], ["  str r0, [sp, #0]"]},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      # The fixed line is itself one store, and the slot is stored again after it.
+      assert count_sp_str(body, 0) == 3
+      assemble_dump!(header() <> body)
+    end
+
+    test "an unknown call stores again and a known call does not" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:call, "elsewhere", [{:a, {:reg, 0}}], []},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, unknown} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(unknown, 0) == 2
+
+      {:ok, known} = AsmAlloc.lower(spec(ops, 4, ["elsewhere"]))
+      assert count_sp_str(known, 0) == 1
+      assemble_dump!(header() <> unknown)
+      assemble_dump!(header() <> known)
+    end
+
+    test "a register-only helper keeps the slot and a call hidden in an fx line does not" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:call, "muro_suc", [{:a, {:reg, 0}}], []},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, helper} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(helper, 0) == 1
+
+      hidden = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:fx, [], [], [], [], [], ["  bl muro_suc"]},
+        {:sout, :a, 0},
+        {:ret, []}
+      ]
+
+      {:ok, raw} = AsmAlloc.lower(spec(hidden, 4, ["muro_suc"]))
+      assert count_sp_str(raw, 0) == 2
+
+      for line <- ["  blx r0", "  bx r1", "  bl elsewhere"] do
+        killed = [
+          {:bind, :a, {:reg, 0}},
+          {:sout, :a, 0},
+          {:fx, [], [], [], [], [0], [line]},
+          {:sout, :a, 0},
+          {:ret, []}
+        ]
+
+        {:ok, body} = AsmAlloc.lower(spec(killed, 4, ["elsewhere"]))
+        assert count_sp_str(body, 0) == 2, line
+      end
+
+      assemble_dump!(header() <> helper)
+      assemble_dump!(header() <> raw)
+    end
+
+    test "a pinned or spilled home is still stored to an outgoing slot" do
+      regs = for i <- 0..3, do: :"r#{i}"
+      stack = for i <- 0..9, do: :"s#{i}"
+
+      binds =
+        for({v, i} <- Enum.with_index(regs), do: {:bind, v, {:reg, i}}) ++
+          for({v, i} <- Enum.with_index(stack), do: {:bind, v, {:in, 4 * i}})
+
+      ops =
+        binds ++
+          [{:sout, :s9, 0}] ++
+          Enum.with_index(regs ++ stack, fn v, i -> {:mstr, v, 0, rem(i, 2)} end) ++
+          [{:ret, []}]
+
+      assign = AsmAlloc.allocate(ops)
+      assert {:in, _} = assign[:s9]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "t",
+          export: true,
+          prefix: ".Lt",
+          ops: ops,
+          mems: [%{id: 0, words: 2, align: 4}],
+          out_bytes: 4
+        })
+
+      assert count_sp_str(body, 0) == 1
+      assemble_dump!(header() <> body)
+    end
+  end
+
+  describe "fx lines and outgoing slots" do
+    test "a plain register instruction and a load keep the slots" do
+      assert slot_counts(["  adds r0, r0, #1", "  movs r1, r2", "  uxtb r0, r0"]) == {1, 1}
+      assert slot_counts(["  ldr r0, [r1, #4]", "  ldrb r2, [r3]"]) == {1, 1}
+      assert slot_counts(["  movs r3, #0", "  str r0, [r3]"]) == {1, 1}
+    end
+
+    test "an sp-relative store clears the word it writes" do
+      # A `str [sp, #imm]` in the fixed lines is counted with the stores
+      # the lowering emits around it.
+      assert slot_counts(["  str r0, [sp, #0]"]) == {3, 1}
+      assert slot_counts(["  str r1, [sp, #4]"]) == {1, 3}
+      # Thumb-1 has no strb or strh with sp as the base. The analysis
+      # still clears the word those forms would write.
+      assert slot_counts(["  strb r0, [sp, #1]"], assemble: false) == {2, 1}
+      assert slot_counts(["  strh r0, [sp, #2]"], assemble: false) == {2, 1}
+      assert slot_counts(["  str r0, [sp]"], assemble: false) == {2, 1}
+    end
+
+    test "a register offset from sp, and r6 or r7, clears every slot" do
+      assert slot_counts(["  str r0, [sp, r1]"], assemble: false) == {2, 2}
+      assert slot_counts(["  str r0, [r7, #0]"]) == {2, 2}
+      assert slot_counts(["  strb r0, [r6, #4]"]) == {2, 2}
+      assert slot_counts(["  strh r1, [r7, #0]"]) == {2, 2}
+    end
+
+    test "an address built from sp clears the slot, and an unknown base clears every slot" do
+      assert slot_counts(["  add r2, sp, #4", "  str r0, [r2]"]) == {1, 2}
+      assert slot_counts(["  add r2, sp, #0", "  str r0, [r2, #4]"]) == {1, 2}
+      assert slot_counts(["  add r2, sp, r3", "  str r0, [r2]"], assemble: false) == {2, 2}
+      assert slot_counts(["  str r0, [r2, #0]"]) == {2, 2}
+    end
+
+    test "stm, push, and vstr clear the slots they might write" do
+      assert slot_counts(["  stmia r0!, {r1, r2}"]) == {2, 2}
+      assert slot_counts(["  stmia sp!, {r0, r1}"], assemble: false) == {2, 2}
+      assert slot_counts(["  stm sp, {r0}"], assemble: false) == {2, 2}
+      assert slot_counts(["  push {r0, r1}"]) == {2, 2}
+      assert slot_counts(["  vstr s0, [sp, #4]"], assemble: false) == {1, 2}
+      assert slot_counts(["  vstr d0, [r3]"], assemble: false) == {2, 2}
+    end
+
+    test "a label drops what the scan knew about registers and sp" do
+      # r2 is sp plus 0 on the branch path and a constant on the
+      # fall-through path, so the store after the label may hit word 0.
+      lines = [
+        "  add r2, sp, #0",
+        "  cmp r0, #0",
+        "  beq 1f",
+        "  movs r2, #0",
+        "1:",
+        "  str r0, [r2]"
+      ]
+
+      assert slot_counts(lines) == {2, 2}
+
+      # A backward branch repeats the store with r2 rebuilt from sp.
+      loop = [
+        "  movs r2, #0",
+        "2:",
+        "  str r0, [r2]",
+        "  add r2, sp, #0",
+        "  cmp r0, #0",
+        "  bne 2b"
+      ]
+
+      assert slot_counts(loop) == {2, 2}
+
+      # A sequence that moves sp after the label makes an sp-relative
+      # store at the label unknown on the repeated pass.
+      moved = ["  6:", "  str r0, [sp, #8]", "  pop {r4}", "  cmp r0, #0", "  bne 6b"]
+      assert slot_counts(moved) == {2, 2}
+
+      # Constants and loads across a label keep the slots.
+      assert slot_counts(["  movs r2, #0", "4:", "  ldr r1, [r2]", "  adds r0, r0, #1"]) == {1, 1}
+    end
+
+    test "an unparseable memory write clears every slot" do
+      assert slot_counts(["  str r0, [sp, #0, lsl #2]"], assemble: false) == {2, 2}
+      assert slot_counts(["  strex r2, r0, [sp]"], assemble: false) == {2, 2}
     end
   end
 
@@ -728,6 +970,49 @@ defmodule Muro.EmitAsmAllocTest do
       refute body =~ "mov r7, r12"
       assemble_dump!(header() <> body)
     end
+
+    test "high registers saved in more than one batch are restored in reverse" do
+      # r4 and r5 are reserved, so five values live across a call take
+      # r6 and then r8–r11. The push has two low registers (r6 and r7),
+      # and four highs, so the prologue pushes two batches.
+      ops = [
+        {:bind, :v0, {:reg, 0}},
+        {:bind, :v1, {:reg, 1}},
+        {:bind, :v2, {:reg, 2}},
+        {:bind, :v3, {:reg, 3}},
+        {:bind, :v4, {:in, 0}},
+        {:call, "foo", [], []},
+        {:op, [:s], [:v0, :v1, :v2, :v3, :v4], 0,
+         fn [d], [a, b, c, e, f], _ ->
+           [
+             "  adds r#{d}, r#{a}, r#{b}",
+             "  adds r#{d}, r#{c}",
+             "  adds r#{d}, r#{e}",
+             "  adds r#{d}, r#{f}"
+           ]
+         end},
+        {:ret, [{:s, 0}]}
+      ]
+
+      {:ok, body} =
+        AsmAlloc.lower(%{
+          name: "batches",
+          export: true,
+          prefix: ".Lb",
+          ops: ops,
+          mems: [],
+          out_bytes: 0,
+          reserved: [4, 5]
+        })
+
+      assert body =~
+               ~r/push \{r6, r7, lr\}\n  mov r6, r8\n  mov r7, r9\n  push \{r6, r7\}\n  mov r6, r10\n  mov r7, r11\n  push \{r6, r7\}\n/
+
+      assert body =~
+               ~r/pop \{r6, r7\}\n  mov r10, r6\n  mov r11, r7\n  pop \{r6, r7\}\n  mov r8, r6\n  mov r9, r7\n  pop \{r6, r7, pc\}/
+
+      assemble_dump!(header() <> body)
+    end
   end
 
   defp far_body(ops) do
@@ -753,14 +1038,15 @@ defmodule Muro.EmitAsmAllocTest do
 
   defp insts(body, prefix), do: Enum.filter(insts(body), &String.starts_with?(&1, prefix))
 
-  defp spec(ops, out_bytes \\ 0) do
+  defp spec(ops, out_bytes \\ 0, known \\ []) do
     %{
       name: "t",
       export: true,
       prefix: ".Lt",
       ops: ops,
       mems: [],
-      out_bytes: out_bytes
+      out_bytes: out_bytes,
+      known: MapSet.new(known)
     }
   end
 
@@ -811,6 +1097,25 @@ defmodule Muro.EmitAsmAllocTest do
 
   defp count_sp_str(body, off) do
     Enum.count(insts(body), &Regex.match?(~r/^str r\d+, \[sp, ##{off}\]$/, &1))
+  end
+
+  # Two outgoing words, then the fixed lines, then the same two stores.
+  # The pair is how many `str [sp, #off]` the lowering emitted.
+  defp slot_counts(lines, opts \\ []) do
+    ops = [
+      {:bind, :a, {:reg, 0}},
+      {:bind, :b, {:reg, 1}},
+      {:sout, :a, 0},
+      {:sout, :b, 4},
+      {:fx, [], [], [], [], [], lines},
+      {:sout, :a, 0},
+      {:sout, :b, 4},
+      {:ret, []}
+    ]
+
+    {:ok, body} = AsmAlloc.lower(spec(ops, 8))
+    if Keyword.get(opts, :assemble, true), do: assemble_dump!(header() <> body)
+    {count_sp_str(body, 0), count_sp_str(body, 4)}
   end
 
   defp str_before_bl?(body, off) do

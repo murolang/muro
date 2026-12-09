@@ -41,7 +41,8 @@ defmodule Muro.Emit.AsmNat do
       prefix: prefix <> "M",
       ops: ops,
       mems: [],
-      out_bytes: 0
+      out_bytes: 0,
+      known: MapSet.new(Map.values(names))
     }
   end
 
