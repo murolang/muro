@@ -283,7 +283,7 @@ defmodule Muro do
   end
 
   @doc """
-  Emit the U32 and U8 fragment of `path` as WGSL compute kernels.
+  Emit the U32 and U8 fragment of `path`, and F32 element kernels, as WGSL.
 
   Without `out:`, returns `{:ok, text}`: each accepted kernel, a comment
   for each refused run, and the Rust session image. With `out: dir`,
