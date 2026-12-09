@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+The Agda library is checked with `--without-K` again. The flag is in `agda/muro.agda-lib` and in the Makefile `AFLAGS`. `make agda` runs Agda with `--no-libraries`, and that command line is where the flag takes effect.
+
 ## 0.27.7
 
 Callers change nothing. This changes the test suite and the release workflow only, and it adds nothing to the emitted output or to the CLI.
