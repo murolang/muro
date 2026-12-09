@@ -885,8 +885,10 @@ defmodule Muro.Emit.V.Pure do
 
   defp emit_value({:uncons, e}, st, ind), do: emit_uncons(e, st, ind)
 
-  defp emit_value({:f32, op, _}, _st, _ind),
-    do: {:error, "v: machine in #{Muro.Emit.F32Refuse.op_name(op)}"}
+  defp emit_value({:f32, op, _}, st, _ind) do
+    name = if is_binary(st.fun), do: st.fun, else: "run"
+    {:error, Muro.Emit.F32Refuse.line(:v, {name, op})}
+  end
 
   defp emit_value({:lam, _, _, _, _}, st, _ind), do: {:error, refuse(st, "lambda")}
   defp emit_value({:appv, _, _}, st, _ind), do: {:error, refuse(st, "lambda")}

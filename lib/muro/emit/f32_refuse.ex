@@ -1,34 +1,66 @@
 defmodule Muro.Emit.F32Refuse do
   @moduledoc """
-  Refuse an F32 operator outside the WGSL element fragment.
+  Refuse or omit an F32 operator outside the WGSL element fragment.
 
   The scan reads the source book, before elaboration. A lambda passed
   to `gmap` is `c:lambda` once closures are off, and the operator
-  inside that lambda would not be named. A book with no session,
-  choreography, family, data, or repr in the same file as the operator
-  is an error that names the operator. A declaration of one of those
-  in that file drops the run and keeps a comment. Data brought in by
-  an import is not that declaration. Assembly never refuses the book.
+  inside that lambda would not be named.
+
+  A run is carried when its own file also declares a session,
+  choreography, family, data type, or repr. The file is that
+  declaration's `:file`. `nil` is not a file, and it does not match
+  another `nil`. An imported declaration carries only its own file.
+
+  `c`, `rust`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `nif`
+  refuse a run that is not carried. The message is `line/2`. A carried
+  run is dropped and `banner/2` keeps the same text as a comment.
+  `elixir` and `asm` omit the run in that comment even when it is not
+  carried. Assembly of a book whose operator runs are not carried is
+  that comment and no image.
+
+  A kept run that calls a dropped operator run is refused with `line/2`
+  when the backend would emit that caller. The definition slot is the
+  caller. Assembly does not emit callers in an operator-only book, so
+  that book stays the comment.
+
+  `:nif` uses the C line. The NIF image is the C image. `prepare/2`
+  of `:nif` exists so a direct call cannot omit the operator.
   """
+
+  alias Muro.Ast
 
   @kinds [:c, :rust, :zig, :js, :go, :lean, :haskell, :v, :elixir, :asm, :nif]
 
   @carried [:session, :choreography, :family, :data, :repr]
 
   @doc """
-  `{:error, message}` names the first operator when `kind` refuses the
-  book. `{:ok, book, notes}` is the book with those runs removed.
-  `notes` is `{name, operator}` in book order. Assembly always returns
-  the ok form. An empty `notes` is the original book.
+  `{:error, message}` names the operator when `kind` refuses the book.
+  `{:ok, book, notes}` is the book with those runs removed. `notes` is
+  `{name, operator}` in book order. An empty `notes` is the original book.
+
+  A kept run that would be emitted and calls a dropped operator run is
+  `{:error, message}` with that caller in the definition slot.
   """
   def prepare(book, kind) when is_list(book) and kind in @kinds do
     {kept, notes} = split(book)
+    carried = carry?(book)
+    caller = if notes == [], do: nil, else: caller_note(book, notes)
 
     cond do
-      notes == [] -> {:ok, book, []}
-      kind == :asm -> {:ok, kept, notes}
-      not carry?(book) -> {:error, line(kind, hd(notes))}
-      true -> {:ok, kept, notes}
+      notes == [] ->
+        {:ok, book, []}
+
+      (kind == :elixir or carried) and caller != nil ->
+        {:error, line(kind, caller)}
+
+      kind in [:elixir, :asm] ->
+        {:ok, kept, notes}
+
+      not carried ->
+        {:error, line(kind, first_uncarried(book, notes))}
+
+      true ->
+        {:ok, kept, notes}
     end
   end
 
@@ -75,36 +107,34 @@ defmodule Muro.Emit.F32Refuse do
   def op_name(op) when is_binary(op), do: op
 
   @doc """
-  True when `book` declares a session, choreography, family, data
-  type, or repr in the same file as an operator note.
+  True when every operator run is carried by its own file.
 
-  A missing `:file` counts as the same file. An imported declaration
-  carries another file and does not keep the book.
+  A book with no operator run is false. A missing `:file` is not
+  carried. An empty set of files is not a wildcard.
   """
   def carry?(book) when is_list(book) do
-    files =
-      book
-      |> Enum.filter(fn d -> note(d) != nil end)
-      |> Enum.map(&Map.get(&1, :file))
-      |> Enum.reject(&is_nil/1)
-      |> MapSet.new()
-
-    Enum.any?(book, fn d ->
-      Map.get(d, :kind) in @carried and same_file?(Map.get(d, :file), files)
-    end)
+    notes = Enum.flat_map(book, fn d -> if(n = note(d), do: [n], else: []) end)
+    notes != [] and Enum.all?(notes, &carried_note?(book, &1))
   end
 
-  @doc "The error string for `kind` and one `{name, operator}` note."
-  def line(kind, {_name, op}) when kind in [:c, :rust, :zig, :nif, :elixir], do: "c:machine #{op}"
-  def line(:js, {name, op}), do: "c:machine in #{name} (#{op})"
-  def line(:go, {_name, op}), do: "go: machine in #{op}"
-  def line(:lean, {_name, op}), do: "lean: machine in #{op}"
-  def line(:v, {_name, op}), do: "v: machine in #{op}"
-  def line(:haskell, {name, op}), do: "haskell: f32 #{op} in #{name}"
-  def line(:asm, {name, op}), do: op_name_line(name, op)
+  @doc """
+  The refusal line for `kind` and one `{name, operator}` note.
+
+  The shape is `<prefix>machine in <def> (<op>)`. `<def>` is the run.
+  `<op>` is the operator. A literal is `f32`. The prefix is `c:` for
+  C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: `, `lean: `,
+  `v: `, `haskell: `, `asm: `, or `mbi:`.
+  """
+  def line(kind, {name, op}) when is_atom(kind) and is_binary(name) do
+    "#{prefix(kind)}machine in #{name} (#{op_name(op)})"
+  end
 
   @doc """
   One comment per note, and a trailing newline. Empty notes are `""`.
+
+  The comment text is `line/2`. C wraps it in a block comment, Elixir
+  in `#`, Lean and Haskell in `--`, assembly in `@`, and the others
+  in `//`.
   """
   def banner(_kind, []), do: ""
 
@@ -112,24 +142,91 @@ defmodule Muro.Emit.F32Refuse do
     Enum.map_join(notes, "\n", &comment(kind, &1)) <> "\n"
   end
 
-  defp op_name_line(name, op), do: "@ run #{name} is not emitted: #{op}"
+  defp prefix(kind) when kind in [:c, :rust, :zig, :js, :elixir, :nif], do: "c:"
+  defp prefix(:go), do: "go: "
+  defp prefix(:lean), do: "lean: "
+  defp prefix(:v), do: "v: "
+  defp prefix(:haskell), do: "haskell: "
+  defp prefix(:asm), do: "asm: "
+  defp prefix(:mbi), do: "mbi:"
 
-  defp comment(:c, {name, op}), do: "/* c:machine #{op} in #{name} */"
+  defp comment(:c, pair), do: "/* #{line(:c, pair)} */"
   defp comment(:nif, pair), do: comment(:c, pair)
-  defp comment(kind, {name, op}) when kind in [:rust, :zig], do: "// c:machine #{op} in #{name}"
-  defp comment(:js, {name, op}), do: "// c:machine in #{name} (#{op})"
-  defp comment(:go, {_name, op}), do: "// go: machine in #{op}"
-  defp comment(:lean, {_name, op}), do: "-- lean: machine in #{op}"
-  defp comment(:haskell, {name, op}), do: "-- f32 #{op} in #{name}"
-  defp comment(:v, {_name, op}), do: "// v: machine in #{op}"
-  defp comment(:elixir, {name, op}), do: "# c:machine #{op} in #{name}"
-  defp comment(:asm, {name, op}), do: op_name_line(name, op)
+  defp comment(kind, pair) when kind in [:rust, :zig, :js, :go, :v], do: "// #{line(kind, pair)}"
+  defp comment(:elixir, pair), do: "# #{line(:elixir, pair)}"
+  defp comment(kind, pair) when kind in [:lean, :haskell], do: "-- #{line(kind, pair)}"
+  defp comment(:asm, pair), do: "@ #{line(:asm, pair)}"
 
-  defp same_file?(nil, _files), do: true
-
-  defp same_file?(file, files) do
-    MapSet.size(files) == 0 or MapSet.member?(files, file)
+  defp first_uncarried(book, notes) do
+    Enum.find(notes, fn pair -> not carried_note?(book, pair) end)
   end
+
+  defp carried_note?(book, {name, _op}) do
+    carried_def?(note_def(book, name), book)
+  end
+
+  defp carried_def?(nil, _book), do: false
+
+  defp carried_def?(d, book) do
+    case Map.get(d, :file) do
+      file when is_binary(file) ->
+        Enum.any?(book, fn other ->
+          Map.get(other, :kind) in @carried and Map.get(other, :file) == file
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp note_def(book, name) do
+    Enum.find(book, fn d ->
+      Map.get(d, :mode) == :run and Map.get(d, :name) == name
+    end)
+  end
+
+  # The first kept run, in book order, that names a dropped operator run.
+  # The operator is the first such name in that run's type and body.
+  defp caller_note(book, notes) do
+    dropped = Map.new(notes)
+
+    Enum.find_value(book, fn d ->
+      name = Map.get(d, :name)
+
+      if Map.get(d, :mode) == :run and is_binary(name) and not Map.has_key?(dropped, name) do
+        case Enum.find(refs(d), &Map.has_key?(dropped, &1)) do
+          nil -> nil
+          called -> {name, Map.fetch!(dropped, called)}
+        end
+      end
+    end)
+  end
+
+  defp refs(d) do
+    [Map.get(d, :type), Map.get(d, :body)]
+    |> Enum.flat_map(fn
+      nil -> []
+      term -> def_names(term)
+    end)
+  end
+
+  defp def_names(term) do
+    case Ast.to_db(term) do
+      {:ok, db} -> collect_defs(db)
+      {:error, _} -> []
+    end
+  end
+
+  defp collect_defs(t), do: Enum.reverse(collect_defs(t, []))
+
+  defp collect_defs({:def, n}, acc) when is_binary(n), do: [n | acc]
+
+  defp collect_defs(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &collect_defs/2)
+  end
+
+  defp collect_defs(t, acc) when is_list(t), do: Enum.reduce(t, acc, &collect_defs/2)
+  defp collect_defs(_, acc), do: acc
 
   defp split(book) do
     {rev_kept, rev_notes} =

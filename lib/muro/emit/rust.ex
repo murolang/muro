@@ -191,7 +191,17 @@ defmodule Muro.Emit.Rust do
   `render/2` writes. Each head is the one `fun_open/2` places in front
   of that run's body. No source is written.
   """
-  def outline(book, _stem) when is_list(book) do
+  def outline(book, stem) when is_list(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, _stem) do
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
@@ -434,7 +444,7 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_def(head, fun, env, st) do
-    st = Map.put(st, :uses, use_counts(fun.body))
+    st = st |> Map.put(:uses, use_counts(fun.body)) |> Map.put(:f32_def, fun.name)
 
     with {:ok, {lines, expr, lay, _st}} <- emit_tm(fun.body, env, st) do
       body = fn_body(lines, coerce(expr, lay, fun.ret, st))
@@ -1032,8 +1042,9 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp emit_tm({:f32, op, _}, _env, _st),
-    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
+  defp emit_tm({:f32, op, _}, _env, st) do
+    {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
+  end
 
   defp emit_tm({:seq, a, b}, env, st) do
     with {:ok, {la, va, st}} <- str_view(a, env, st),

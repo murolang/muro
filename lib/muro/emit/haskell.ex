@@ -1589,6 +1589,7 @@ defmodule Muro.Emit.Haskell do
       {:ok, "#{note}#{lname} :: #{sig}\n#{eq} = #{body}\n", export?}
     catch
       {:haskell_refuse, kind} -> {:error, fun_error(env, fun, kind)}
+      {:haskell_f32, op} -> {:error, haskell_f32_error(env, fun, op)}
     end
   end
 
@@ -1851,12 +1852,17 @@ defmodule Muro.Emit.Haskell do
   end
 
   defp fun_error(env, fun, kind) do
-    decl =
-      Enum.find(env.book, fn d ->
-        Map.get(d, :name) == fun.name and Map.get(d, :mode) == :run
-      end)
+    located(fun_decl(env, fun), "haskell: #{kind} in #{fun.name}")
+  end
 
-    located(decl || %{file: env.path}, "haskell: #{kind} in #{fun.name}")
+  defp haskell_f32_error(env, fun, op) do
+    located(fun_decl(env, fun), Muro.Emit.F32Refuse.line(:haskell, {fun.name, op}))
+  end
+
+  defp fun_decl(env, fun) do
+    Enum.find(env.book, fn d ->
+      Map.get(d, :name) == fun.name and Map.get(d, :mode) == :run
+    end) || %{file: env.path}
   end
 
   defp located(decl, msg) do
@@ -1953,7 +1959,7 @@ defmodule Muro.Emit.Haskell do
         lower_wrd(env, k, op, args, expect)
 
       {:f32, op, _} ->
-        refuse("f32 " <> Muro.Emit.F32Refuse.op_name(op))
+        throw({:haskell_f32, Muro.Emit.F32Refuse.op_name(op)})
 
       {:str, bin} when is_binary(bin) ->
         if String.valid?(bin), do: string_lit(bin), else: refuse("unsupported")

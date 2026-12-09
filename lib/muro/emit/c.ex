@@ -280,6 +280,16 @@ defmodule Muro.Emit.C do
   run. No source is written.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
+    case Muro.Emit.F32Refuse.prepare(book, :c) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, _stem) do
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         nm = name_map(book)
@@ -865,6 +875,7 @@ defmodule Muro.Emit.C do
     st =
       fun_state(names, book, by_name, step_map, nm, prefix, io, file_scope, scope)
       |> Map.put(:dest, if(fun.ret == :string, do: nil, else: :return))
+      |> Map.put(:f32_def, fun.name)
 
     with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, sig.ret) do
       expr =
@@ -958,6 +969,7 @@ defmodule Muro.Emit.C do
       |> Map.put(:dest, "(*#{ptr})")
       |> Map.put(:io_param, target)
       |> Map.put(:io_alias, MapSet.new([target]))
+      |> Map.put(:f32_def, fun.name)
 
     with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, ret) do
       expr = as_ret(expr, lay, fun.ret)
@@ -1475,8 +1487,9 @@ defmodule Muro.Emit.C do
     end
   end
 
-  defp emit_ir0({:f32, op, _}, _env, _st, _expect),
-    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
+  defp emit_ir0({:f32, op, _}, _env, st, _expect) do
+    {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
+  end
 
   defp emit_ir0({:seq, a, b}, env, st, _expect) do
     with {:ok, {pa, ea, la, st}} <- emit_ir(a, env, st, str_ty()),
@@ -3931,7 +3944,7 @@ defmodule Muro.Emit.C do
     params = for {_n, c, lay} <- bound, do: {ctype(lay, st.book, st.prefix), c}
     ret = ctype(fun.ret, st.book, st.prefix)
     env = Enum.reduce(bound, [], fn {n, c, lay}, env -> [{n, c, lay} | env] end)
-    st = %{st | scope: scope, base_scope: scope}
+    st = Map.put(%{st | scope: scope, base_scope: scope}, :f32_def, fun.name)
 
     with {:ok, {pre, expr, _lay, st}} <- emit_ir(fun.body, env, st, ret) do
       discards =

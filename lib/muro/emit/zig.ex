@@ -143,7 +143,17 @@ defmodule Muro.Emit.Zig do
   front of its body. A generated step's head is `step_head/2`. No
   source is written.
   """
-  def outline(book, _stem) when is_list(book) do
+  def outline(book, stem) when is_list(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :zig) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, _stem) do
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
@@ -359,6 +369,7 @@ defmodule Muro.Emit.Zig do
 
   defp emit_run_ir(fun, st0) do
     {head, env, st, params} = run_open(fun, st0)
+    st = Map.put(st, :f32_def, fun.name)
 
     with {:ok, {lines, ex, lay, eff, _st}} <- emit_tm(fun.body, env, st) do
       expr = coerce(force(ex, eff), lay, fun.ret, st)
@@ -952,8 +963,9 @@ defmodule Muro.Emit.Zig do
     end
   end
 
-  defp emit_tm({:f32, op, _}, _env, _st),
-    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
+  defp emit_tm({:f32, op, _}, _env, st) do
+    {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
+  end
 
   defp emit_tm({:seq, a, b}, env, st) do
     with {:ok, {la, ea, laya, eaeff, st}} <- emit_tm(a, env, st),

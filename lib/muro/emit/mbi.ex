@@ -140,7 +140,7 @@ defmodule Muro.Emit.Mbi do
   def erase({:always, _, _, _}, _env), do: {:error, "stream"}
   def erase(:i64, _env), do: {:error, "machine"}
   def erase(:f32ty, _env), do: {:error, "machine"}
-  def erase({:f32, op, _}, _env), do: {:error, "machine #{Muro.Emit.F32Refuse.op_name(op)}"}
+  def erase({:f32, _op, _}, _env), do: {:error, "machine"}
   def erase({:tensor, _, _}, _env), do: {:error, "machine"}
   def erase({:addi, _, _}, _env), do: {:error, "machine"}
   def erase({:muli, _, _}, _env), do: {:error, "machine"}
@@ -231,7 +231,7 @@ defmodule Muro.Emit.Mbi do
       {:ok, db} ->
         case Muro.Emit.F32Refuse.operator(db) do
           nil -> classify_db(book, name, db)
-          op -> {:error, name, "machine #{op}"}
+          op -> {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
         end
 
       {:error, _} ->
@@ -248,6 +248,9 @@ defmodule Muro.Emit.Mbi do
       # Agda splits those three. A data type and a constructor are `data`.
       {:error, "def"} ->
         {:error, name, def_tag(book, db)}
+
+      {:error, {:f32, op}} ->
+        {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
 
       {:error, reason} ->
         {:error, name, reason}
@@ -362,6 +365,9 @@ defmodule Muro.Emit.Mbi do
 
   defp probe({:ann, e, _ty}, book, reach), do: probe(e, book, reach)
   defp probe({:def, name}, book, reach), do: probe_def(name, book, reach)
+
+  defp probe({:f32, op, _}, _book, _reach),
+    do: {:error, {:f32, Muro.Emit.F32Refuse.op_name(op)}}
 
   defp probe(term, _book, reach) do
     case erase(term) do
@@ -569,6 +575,7 @@ defmodule Muro.Emit.Mbi do
   defp rest_reason({:ok, name, _defs, _gtm}), do: "mbi:entry in #{name}"
   defp rest_reason({:error, name, tag}), do: named(name, tag)
 
+  defp named(_name, {:line, line}) when is_binary(line), do: line
   defp named(name, tag), do: "mbi:#{tag} in #{name}"
 
   # A quantity atom. The type grade is 0. A written pair is kept.

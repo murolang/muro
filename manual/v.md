@@ -61,6 +61,8 @@ A session is a step function. One enum holds the states, including `invalid`, `d
 
 A choreography, a keyed family, and a temporal formula are refused even when the book also has runs. The message is `v: choreography in <name>`, `v: keyed family in <name>`, or `v: temporal formula in <name>`. A book that is only a conformance or only a meeting is `v: conformance in <name>` or `v: meeting in <name>`. `may fail` is still `c:mayfail`. A term the image cannot represent is `v: <construct> in <run>`.
 
+An F32 operator is `v: machine in <def> (<op>)`. A parameter of type `F32`, with no operator, is `v: machine in <def>`. The table is [Machine numbers](machine.md#f32-and-tensor).
+
 ## Names
 
 A constructor struct starts with a capital letter. An enum field, a function name, and a struct field are snake case. `Muro.Emit.Name` spells `z` and `Z` as `zz`, `_` as `zu`, and `-` as `zd`. A V keyword gains `_k`. A one-letter capital, which V would read as a type parameter, gains `_k` before that capital is applied.

@@ -695,6 +695,7 @@ defmodule Muro.Emit.Lean.Pure do
       {:ok, doc <> "def #{lname}#{ps} : #{lean_ty(env, fun.ret)} :=\n  #{body}\n"}
     catch
       {:lean_refuse, kind} -> {:error, "lean: #{kind} in #{fun.name}"}
+      {:lean_f32, op} -> {:error, Muro.Emit.F32Refuse.line(:lean, {fun.name, op})}
     end
   end
 
@@ -795,7 +796,7 @@ defmodule Muro.Emit.Lean.Pure do
         lower_wrd(env, k, op, args, ind)
 
       {:f32, op, _} ->
-        refuse("f32 " <> Muro.Emit.F32Refuse.op_name(op))
+        throw({:lean_f32, Muro.Emit.F32Refuse.op_name(op)})
 
       {:str, bin} when is_binary(bin) ->
         Name.string_lit(bin)

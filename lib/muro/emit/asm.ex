@@ -60,19 +60,25 @@ defmodule Muro.Emit.Asm do
   the same bytes as `render/2`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    {:ok, kept, notes} = Muro.Emit.F32Refuse.prepare(book, :asm)
-    banner = Muro.Emit.F32Refuse.banner(:asm, notes)
+    case Muro.Emit.F32Refuse.prepare(book, :asm) do
+      {:error, msg} ->
+        {:error, msg}
 
-    # A book that is only operators has nothing else to emit. Trying the
-    # image would report the lambda around the operator, or the runs an
-    # import brought in. The comment is the whole file.
-    if notes != [] and not Muro.Emit.F32Refuse.carry?(book) do
-      {:ok, banner}
-    else
-      case render_kept(kept, stem, opts) do
-        {:ok, src} -> {:ok, banner <> src}
-        other -> other
-      end
+      {:ok, kept, notes} ->
+        banner = Muro.Emit.F32Refuse.banner(:asm, notes)
+
+        # A book whose operator runs are not carried has nothing else to
+        # emit. Trying the image would report the lambda around the
+        # operator, or the runs an import brought in. The comment is the
+        # whole file. A caller of a dropped run is not in that text.
+        if notes != [] and not Muro.Emit.F32Refuse.carry?(book) do
+          {:ok, banner}
+        else
+          case render_kept(kept, stem, opts) do
+            {:ok, src} -> {:ok, banner <> src}
+            other -> other
+          end
+        end
     end
   end
 

@@ -139,6 +139,16 @@ defmodule Muro.Emit.JS do
   writes. No source is written. Session exports are `export const` names.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
+    case Muro.Emit.F32Refuse.prepare(book, :js) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, stem) do
     case compile(book, path: stem <> ".muro") do
       {:ok, compiled, _types, session, codec, native, host} ->
         user = Enum.reject(compiled, &generated?/1)
@@ -645,6 +655,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_plain(fun, st) do
     {fst, name, kw, params} = open_fun(fun, st)
+    fst = Map.put(fst, :f32_def, fun.name)
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       head = "#{kw} #{name}(#{arg_names(params)})"
@@ -654,6 +665,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_boundary(fun, st, info) do
     {fst, name, _kw, params} = open_fun(fun, st)
+    fst = Map.put(fst, :f32_def, fun.name)
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       residue = block("function #{info.call}(#{arg_names(params)})", ["return (#{body});"])
@@ -665,7 +677,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_worker(fun, st, info) do
     {fst, name, kw, params} = open_fun(fun, st)
-    fst = %{fst | self: fun.name, params: params}
+    fst = %{fst | self: fun.name, params: params} |> Map.put(:f32_def, fun.name)
 
     with {:ok, lines, _fst} <- cps(fun.body, fst, true) do
       args = arg_names(params)
@@ -1715,8 +1727,9 @@ defmodule Muro.Emit.JS do
     with {:ok, e} <- emit_tm(s, st), do: {:ok, "#{st.h.bunc}(#{e})"}
   end
 
-  defp emit_tm({:f32, op, _}, _st),
-    do: {:error, "c:machine #{Muro.Emit.F32Refuse.op_name(op)}"}
+  defp emit_tm({:f32, op, _}, st) do
+    {:error, Muro.Emit.F32Refuse.line(:js, {Map.get(st, :f32_def, "run"), op})}
+  end
 
   defp emit_tm({:bfold, step, caps, z, s}, st) do
     with {:ok, ces} <- emit_caps(caps, st),

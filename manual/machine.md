@@ -66,7 +66,7 @@ Rust uses `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `checked_add`, `checke
 
 Elixir emits the residue as an integer. A word operation carries a width when either operand is a word, including a literal on the right of a nested operation. `sliceLen` and `bytesLen` are `U64`. A name with no arguments carries the width of its type, and of its body when the type does not name one. `noti` and a shift read that width from their operand. `examples/word_kind.muro` is `subi (sliceLen s) (addi (sliceLen rest) (toU64 1))` and `andi n (noti mask)` where `mask : run U64 := toU64 7`. An `I64` value is that residue, not a negative integer. `toNat` of a residue is that integer, because a `Nat` is an integer there too. `Opt` is `{:some, n}` or `:none`. `WBool` is `true` or `false`. A `match` on `WBool` is those two booleans. A `match` on `Opt` is `{:some, n}` and `:none`. JavaScript emits the same boolean, and `Opt` as `{k: "some", v}` or `{k: "none"}`. A closed word is a function. An unsigned `U8`, `U32`, or `U64` operation that is not a closed literal is `Bitwise.band` with that width's mask. `I64`, a checked add, sub, or mul, and a shift stay calls to `Muro.Word`. Those calls run in the host. The Mix archive checks the book and emits the module, and it does not put `Muro.Word` on the host's compile path. The host project depends on muro (`{:muro, "~> 0.27.9"}`). Without that dependency, `mix compile --warnings-as-errors` reports `Muro.Word` as undefined, and calling the emitted function raises `UndefinedFunctionError`. The OTP backend does not emit `run` bodies. Assembly emits a `Nat` run in the Nat fragment, and words, all-nullary data, `Opt` of a one-word payload, slices, and unboxed products in the zero-heap protocol fragment, and a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A mixed protocol-and-Nat run is `asm:scope`.
 
-`Tensor`, `addt`, and `packI` are refused (`c:machine`). An F32 operator is refused by name on every backend except the WGSL element fragment. C still reports `c:machine`. A parameter of type `F32`, with no operator, stays that refusal.
+`Tensor`, `addt`, and `packI` are refused (`c:machine`). An F32 operator follows the table under [F32 and Tensor](#f32-and-tensor). A parameter of type `F32`, with no operator, stays the machine refusal that backend already prints.
 
 ## An example
 
@@ -74,9 +74,31 @@ Elixir emits the residue as an integer. A word operation carries a width when ei
 
 ## F32 and Tensor
 
-`F32` is a scalar type. A literal is `f32` followed by a decimal. The bits are the binary32 round-to-nearest-even value of that decimal. `f32 -0.0` is a different term from `f32 0.0`. A bare name `f32` is an identifier. Two source decimals that round to the same bits are the same term. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, and `fmax`, which return `F32`, and `flt` and `fle`, which return `WBool`. They are uninterpreted in the checker. A term converts with the same operator and the same arguments, and no float law is assumed. `{fadd a b ≡ fadd b a : F32}` is not proved by conversion. Identity at `F32` stays refused (`kernel identity is not defined on F32`).
+`F32` is a scalar type. A literal is `f32` followed by a decimal. The bits are the binary32 round-to-nearest-even value of that decimal. `f32 -0.0` is a different term from `f32 0.0`. A bare name `f32` is an identifier. Two source decimals that round to the same bits are the same term. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, and `fmax`, which return `F32`, and `flt` and `fle`, which return `WBool`. They are uninterpreted in the checker. A term converts with the same operator and the same arguments, and no float law is assumed. `{fadd a b ≡ fadd b a : F32}` is not proved by conversion. The checker refuses an identity at `F32` or `Tensor F32` (`kernel identity is not defined on F32`). `⇒-idt` allows a well-formed identity at `F32`. Soundness is the direction Check implies ⊢. See [How we know the checker is right](proofs.md).
 
-Every backend except the WGSL element fragment refuses an operator by name. C still reports `c:machine`. That fragment is element maps, zips, and generates, and a simple `ggatherf`. See [GPU](gpu.md).
+An operator run is a `run` whose type or body contains one of those operators or a literal `f32`. The refusal line is one shape, from `Muro.Emit.F32Refuse.line/2`:
+
+```
+<prefix>machine in <def> (<op>)
+```
+
+`<def>` is the run. `<op>` is the operator, and a literal is `f32`. The prefix is `c:` for C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: ` for Go, `lean: ` for Lean, `v: ` for V, `haskell: ` for Haskell, `asm: ` for assembly, and `mbi:` for an MBI image. Examples: `c:machine in saxpy (fadd)`, `go: machine in saxpy (fadd)`, `haskell: machine in saxpy (fadd)`, `asm: machine in saxpy (fadd)`, `mbi:machine in saxpy (fadd)`.
+
+A comment uses that same text. C wraps it in `/* */`, Elixir in `#`, Lean and Haskell in `--`, assembly in `@`, and the others in `//`.
+
+A run is carried when its declaring file also declares a session, a choreography, a keyed family, a data type, or a `repr`. The file is that declaration's `:file`. A missing file matches nothing, including another missing file. An imported declaration carries only the file it was declared in. `carry?/1` is true when the book has at least one operator run and every one of them is carried by its own file.
+
+| Backend | Operator run | Why |
+| --- | --- | --- |
+| `c`, `rust`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, `nif` | Refuses with the line when the run is not carried. When it is carried, the run is dropped, the line is a comment, and the rest of the file is emitted. A kept run that calls a dropped operator run is refused with the line, and `<def>` is the caller. | The image would be a call of a function the file does not define. The NIF image is the C image, so `:nif` uses the `c:` line. |
+| `elixir` | Omits the run. The line is the comment `# c:machine in <def> (<op>)`. A kept run that calls a dropped operator run is an error with that line, and `<def>` is the caller. `emit_file` returns the error. `emit_module` returns a comment-only module. | Elixir would emit a live call. An operator-only book keeps the comment and the other runs. |
+| `asm` | Omits the run. The line is `@ asm: machine in <def> (<op>)`. When no operator run is carried, that comment is the whole file. A kept run that would be emitted and calls a dropped operator run is refused with the line. | An operator-only image would name the lambda around the operator. A carried book still emits the session and the other runs. |
+| `mbi` | Refuses every exported operator run with the line, whether or not the file carries it. A caller is the same line, and `<def>` is the caller. Several such runs are joined by newlines. Erasing one operator term, apart from a book, is the bare reason `machine`. | The image has no float constructor. |
+| `wgsl` | Emits the operators inside `gmap`, `gzip`, `ggen`, and a simple `ggatherf`. A literal is `bitcast<f32>` of the stored bits. `greduce` of `F32` is the comment `greduce is outside the F32 fragment`. `gscan` of `F32` is `gscan is outside the F32 fragment`. | This is the image that runs the operator. `gscan` takes `Monoid U32`, so a book that checks cannot apply it at `F32`. The `gscan` comment is locked by a synthetic kernel. See [GPU](gpu.md). |
+| `fsm`, `otp`, `node`, `family-json`, `mermaid` | Succeeds, and the operator run is absent from the output. | These images are sessions, monitors, dispatchers, or the hold graph. They do not emit run bodies. |
+| `exunit`, `pytest`, `rust-test`, `csharp-test` | Succeeds. A closed equation whose normal form is an F32 operator or the type `F32` is skipped, with `<side> normal form is a machine term`. The suite is still written. | The suite tests closed equations. It does not emit the run. |
+
+A parameter of type `F32`, with no operator, keeps the machine refusal the backend already used. C, Rust, Zig, and assembly report `c:machine`. JavaScript reports `c:machine in <def> (F32)`. Go reports `go: machine in <def>`. Lean reports `lean: machine in <def>`. Haskell reports `haskell: machine in <def>`. V reports `v: machine in <def>`. `examples/real_proj.muro` is that case, and `<def>` there is `hold`.
 
 The absolute-error story of the reals is unchanged, and these primitives are not that projection. See [Reals](reals.md) and [Limits](limits.md).
 

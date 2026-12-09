@@ -381,6 +381,13 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp prepare(book, used) do
+    case Muro.Emit.F32Refuse.prepare(book, :go) do
+      {:error, msg} -> {:error, msg}
+      {:ok, book, _notes} -> prepare_kept(book, used)
+    end
+  end
+
+  defp prepare_kept(book, used) do
     case GoRepr.plans(book) do
       {:error, msg} ->
         {:error, msg}
@@ -1240,7 +1247,7 @@ defmodule Muro.Emit.Go.Pure do
         emit_wrd(env, k, op, args, expect, ind)
 
       {:f32, op, _} ->
-        {:error, "go: machine in #{Muro.Emit.F32Refuse.op_name(op)}"}
+        {:error, Muro.Emit.F32Refuse.line(:go, {env.src || "run", op})}
 
       {:str, bin} when is_binary(bin) ->
         pure(env, go_string(bin), :string)

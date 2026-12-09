@@ -398,7 +398,7 @@ defmodule Muro.EmitHaskellLiveTest do
            end)
 
     assert Enum.any?(refused, fn {rel, msg} ->
-             rel == "gpu_f32_kernels.muro" and msg =~ "haskell: f32"
+             rel == "gpu_f32_kernels.muro" and msg =~ "haskell: machine in saxpy (fadd)"
            end)
 
     assert Enum.any?(accepted, fn {_mod, rel, _src} -> rel == "half_ok.muro" end)

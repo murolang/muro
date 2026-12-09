@@ -58,6 +58,8 @@ defmodule Muro.IRDiffTest do
   # scalar, and the generator has no `F32` value, so every input is
   # skipped. `identf` is `ggatherf`. `hold` is the identity at `F32`
   # in the real-projection books, and the same gap skips every input.
+  # `test/fixtures/f32_greduce.muro` imports the same monoid runs.
+  # `sumf` takes `Monoid F32`, so every input is skipped the same way.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -106,7 +108,21 @@ defmodule Muro.IRDiffTest do
     {"lib/muro/std/gpu.muro", "or32"},
     {"lib/muro/std/gpu.muro", "or8"},
     {"lib/muro/std/gpu.muro", "xor32"},
-    {"lib/muro/std/gpu.muro", "xor8"}
+    {"lib/muro/std/gpu.muro", "xor8"},
+    {"test/fixtures/f32_greduce.muro", "add32"},
+    {"test/fixtures/f32_greduce.muro", "add8"},
+    {"test/fixtures/f32_greduce.muro", "and32"},
+    {"test/fixtures/f32_greduce.muro", "and8"},
+    {"test/fixtures/f32_greduce.muro", "greduce"},
+    {"test/fixtures/f32_greduce.muro", "gscan"},
+    {"test/fixtures/f32_greduce.muro", "gscan8"},
+    {"test/fixtures/f32_greduce.muro", "mul32"},
+    {"test/fixtures/f32_greduce.muro", "mul8"},
+    {"test/fixtures/f32_greduce.muro", "or32"},
+    {"test/fixtures/f32_greduce.muro", "or8"},
+    {"test/fixtures/f32_greduce.muro", "sumf"},
+    {"test/fixtures/f32_greduce.muro", "xor32"},
+    {"test/fixtures/f32_greduce.muro", "xor8"}
   ]
 
   @cases 4

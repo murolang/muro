@@ -1538,6 +1538,13 @@ defmodule Muro.Check do
     end
   end
 
+  # Congruence only. The operator does not step. This is ⇛-f32.
+  defp deepen(k, book, {:f32, op, ts}, unfold) do
+    with {:ok, ts1} <- deepen_words(k, book, ts, unfold) do
+      {:ok, {:f32, op, ts1}}
+    end
+  end
+
   defp deepen(_k, _book, t, _unfold), do: {:ok, t}
 
   defp deepen_words(_k, _book, [], _unfold), do: {:ok, []}

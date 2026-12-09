@@ -184,7 +184,8 @@ The refusal is the whole file. Nothing is written.
 | `go: package name` | `--package` is not a legal package identifier |
 | `go: lambda in <def>` | a run still has a function as a value |
 | `go: stream in <def>` | a `ν` that is not a stream of pairs |
-| `go: machine in <def>` | a run uses `F32`, a tensor, `addt`, or `packI` |
+| `go: machine in <def>` | a run uses the type `F32`, a tensor, `addt`, or `packI`, and no F32 operator |
+| `go: machine in <def> (<op>)` | an F32 operator. `<op>` is the operator, and a literal is `f32`. The same line is a comment when the file also declares data, a session, a choreography, a family, or a `repr`, and the run is dropped. A caller of that run is refused with the caller in `<def>`. See [Machine numbers](machine.md#f32-and-tensor) |
 | `go: erased in <def>` | a run reads an erased binder |
 | `go: opaque in <def>` | a match needs a layout the image did not record |
 | `go: unsupported in <def>` | a run the image does not lower, including a data type named `Atom` when the book also builds an atom |
