@@ -51,10 +51,10 @@ allowedDef-spec-evid = refl
 -- checked, has a subject whose head is spec-only.
 --
 -- specHead is also true for I64, F32, and Tensor, so the classification
--- is total. F32 has a spec rule (⇒-f32ty). An F32 operator is a run
--- term: specHead of it is false. I64 and Tensor still have no rule in
--- ⊢, and they stay outside the fragment. Nullary WBool has a spec rule
--- and specHead false.
+-- is total. F32 has a spec rule (⇒-f32ty). An F32 operator is not a
+-- spec-only head, and its typing rules apply in every mode. I64 and
+-- Tensor still have no rule in ⊢, and they stay outside the fragment.
+-- Nullary WBool has a spec rule and specHead false.
 --
 -- Adding a constructor to Tm forces a specHead clause. Adding a rule to
 -- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which
