@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.8
+## 0.27.9
 
 Callers change nothing. This is additive.
 
@@ -16,8 +16,19 @@ Callers change nothing. This is additive.
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: the new example, and the Go, Lean, and Haskell headers carrying 0.27.8.
-- `muro_visor` depends on `{:muro, "~> 0.27.8"}`.
+- `test/fixtures/emit-examples.digest`: the new example, and the Go, Lean, and Haskell headers carrying 0.27.9.
+- `muro_visor` depends on `{:muro, "~> 0.27.9"}`.
+- Version 0.27.9.
+
+## 0.27.8
+
+Callers change nothing. This is additive.
+
+`--backend asm` reads a spilled stack argument from the slot where it arrived, instead of copying it into the frame. A call stores an outgoing stack word only when that word is not already there. A call of another function this image emits, or of a runtime helper that takes only register arguments, leaves those words in place. Any other call stores them again. A callee-saved high register (`r8`–`r11`) is saved by moving it into a low register and pushing that register, and restored with `pop` and `mov`, and only when the function uses it. `r12` stays caller-saved. The image is still Thumb-1 for Cortex-M0. Proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the asm output and for the headers carrying 0.27.8.
 - Version 0.27.8.
 
 ## 0.27.7
