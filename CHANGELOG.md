@@ -8,6 +8,8 @@ The test suite left its temporary directories behind. A run created thousands of
 
 The library code under `lib/` already removes the directories it makes (`muro-git-` and the Hex tarball path) on every path, so it is unchanged.
 
+The release job that builds the self-contained binaries left Burrito's unpack directories (`burrito_build_<id>` and `unpacked_erts_<id>`, about 45 MB each) in the system temp directory. A step at the start of that job now sets `TMPDIR` to the runner temp directory, which the runner empties at the start of every job. No other job sets `TMPDIR`, so the caches the test suite keeps in the system temp directory stay where they are.
+
 ### Package
 
 - `test/support/test_tmp.ex`: the helper that makes and removes the run directory.
