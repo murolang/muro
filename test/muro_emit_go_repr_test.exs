@@ -40,8 +40,8 @@ defmodule Muro.EmitGoReprTest do
              _ -> "go 1.22"
            end)
 
-  @cache Path.join(System.tmp_dir!(), "muro-go-live-cache")
-  @gopath Path.join(System.tmp_dir!(), "muro-go-live-gopath")
+  @cache Path.join(Muro.TestTmp.shared_dir(), "muro-go-live-cache")
+  @gopath Path.join(Muro.TestTmp.shared_dir(), "muro-go-live-gopath")
 
   @shapes """
   data Bool : Type where
