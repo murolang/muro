@@ -2,18 +2,18 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. --backend wgsl emits that scalar fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. --backend wgsl emits that scalar fragment, and F32 element kernels, as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators, and an `F32` element body of `gmap`, `gzip`, `ggen`, and `ggatherf`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
 
 ## The library
 
 Import `std:gpu.muro`. `Fin n` and `Vec A n` are indexed data. `Monoid A` carries an operation, an identity, and erased associativity and left and right identity. `add32`, `mul32`, `and32`, `or32`, and `xor32` cite `wlaw` for those laws at `U32`. `add8`, `mul8`, `and8`, `or8`, and `xor8` cite the same laws at `U8`. See [Library](library.md#gpumuro) and [Limits](limits.md).
 
-`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those three name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those four name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
 
 The device session is `device`:
 
@@ -43,7 +43,7 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 
 - `I64 is outside the U32 fragment`
 - `U64 is outside the U32 fragment`
-- `F32 is outside the U32 fragment`
+- `F32 is outside the U32 fragment`, for a body that is not an F32 element kernel
 - `recursion is outside the U32 fragment`
 - `non-scalar body is outside the U32 fragment`
 - `capture is outside the U32 fragment`
@@ -51,6 +51,20 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 - `divi`, `remi`, `addc`, `subc`, `mulc`, `toNat`, `wlink`, and `wlaw`, each named as outside the fragment
 
 `wlaw` and `wlink` are evidence. A checked `run` cannot contain them (`no promotion: wlaw in run mode`, `no promotion: wlink in run mode`). The emitter still names them if a body is that operator.
+
+## F32 element kernels
+
+`gmap`, `gzip`, `ggen`, and a simple `ggatherf` may carry `F32`. `examples/gpu_f32_kernels.muro` is that book.
+
+- Storage is `array<f32>`.
+- `fadd`, `fsub`, `fmul`, and `fdiv` are `+`, `-`, `*`, and `/`. `fneg` is unary minus. `frsqrt` is `inverseSqrt`. `fmin` and `fmax` are `min` and `max`.
+- `flt` and `fle` are `<` and `<=`. The existing `WBool` path emits `select`. WGSL `select` takes the false branch, then the true branch, then the condition.
+- A literal is `bitcast<f32>(0x........u)` of the stored bits. The surface decimal is not what the shader contains.
+- `ggatherf` is accepted when the index is the existing `Fin` fragment (`fzero`, `fsuc`, `fin32`, `index`) and the kernel copies the `f32`. A float operation in the index is `non-scalar body is outside the U32 fragment`.
+- `greduce` of `F32` is the comment `greduce is outside the F32 fragment`. `gscan` of `F32` is `gscan is outside the F32 fragment`. `gscan8` stays `U8`. There is no float monoid. Float add is not associative, and the tree schedule would be the wrong schedule.
+- The host crate types an `F32` vector as `Vec<f32>` and `&[f32]`. Upload is `f32::to_le_bytes` into the existing byte buffer. Readback is `f32::from_le_bytes`. The byte length is `4 * n`. There is no `unsafe`.
+
+`agda/Muro/Gpu.agda` is unchanged. It does not model these operators. The kernels are tested, not extracted. This is not verified compilation of floats.
 
 ## Reduce and scan
 
@@ -93,7 +107,7 @@ The live test is excluded by default.
 mix test --warnings-as-errors --only gpu
 ```
 
-It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the Elixir reading. It also compares them with `Muro.IR.Eval`, except lengths 4096 and 100000, which are reading-only: the structural evaluator is not in tail position, and a stack crash is not fuel. An evaluator disagreement fails. An out-of-fuel result fails unless the pair is in `@fuel_allowlist`. That list starts empty. A pair on it must run out of fuel, and a pair that runs out of fuel must be on it. A timeout fails. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes.
+It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the Elixir reading. It also compares them with `Muro.IR.Eval`, except lengths 4096 and 100000, which are reading-only: the structural evaluator is not in tail position, and a stack crash is not fuel. The same lengths run `examples/gpu_f32_kernels.muro`. `+`, `-`, `*`, `/`, `min`, `max`, and `neg` on finite inputs with finite results are compared as bits with `Muro.IR.Eval` on the sizes that are not reading-only, and with `Muro.F32` on every size. `clamp` does not pass `-0`: WGSL `min` and `max` of two subnormals may return either input, and `-0` with `+0` is that case. `inverseSqrt` is positive and finite, and it may differ by at most 4 ulp. That bound is a test bound. WGSL does not require `inverseSqrt` to be correctly rounded, and the bound is not a proved error. An evaluator disagreement fails. An out-of-fuel result fails unless the pair is in `@fuel_allowlist`. That list starts empty. A pair on it must run out of fuel, and a pair that runs out of fuel must be on it. A timeout fails. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes.
 
 On success it prints three lines: `adapter:`, `device_type:`, and `backend:` (Vulkan, Metal, or another wgpu backend).
 

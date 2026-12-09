@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.8
+
+Callers change nothing. This is additive.
+
+`F32` scalars are uninterpreted constants. A literal is `f32` and a decimal, stored as binary32 bits after round-to-nearest-even. `f32 -0.0` differs from `f32 0.0`. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax`, `flt`, and `fle`. The checker assumes no float law. Identity at `F32` stays refused. `Tensor F32` stays outside that fragment.
+
+`--backend wgsl` emits those operators inside `gmap`, `gzip`, `ggen`, and a simple `ggatherf`. A literal is `bitcast<f32>` of the stored bits. `greduce` and `gscan` of `F32` are refused. Every other backend refuses an operator by name. C still reports `c:machine`. A parameter of type `F32`, with no operator, keeps that refusal.
+
+`examples/gpu_f32_kernels.muro` is the element book.
+
+### Manual
+
+- Machine numbers, grammar, language, GPU, library, limits, and proofs: the uninterpreted scalars, the WGSL element fragment, and what is not proved.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the new example, and the Go, Lean, and Haskell headers carrying 0.27.8.
+- `muro_visor` depends on `{:muro, "~> 0.27.8"}`.
+- Version 0.27.8.
+
 ## 0.27.7
 
 Callers change nothing. This changes the test suite and the release workflow only, and it adds nothing to the emitted output or to the CLI.

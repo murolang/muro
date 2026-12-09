@@ -54,6 +54,10 @@ defmodule Muro.IRDiffTest do
   # to a value that still contains that function. `greduce` and `gscan`
   # take the record, so every input is skipped. `gpu_kernels.muro`
   # imports the same definitions, and the corpus checks both books.
+  # `gpu_f32_kernels.muro` imports them too. `saxpy` takes an `F32`
+  # scalar, and the generator has no `F32` value, so every input is
+  # skipped. `identf` is `ggatherf`. `hold` is the identity at `F32`
+  # in the real-projection books, and the same gap skips every input.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -71,6 +75,24 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_kernels.muro", "or8"},
     {"examples/gpu_kernels.muro", "xor32"},
     {"examples/gpu_kernels.muro", "xor8"},
+    {"examples/gpu_f32_kernels.muro", "add32"},
+    {"examples/gpu_f32_kernels.muro", "add8"},
+    {"examples/gpu_f32_kernels.muro", "and32"},
+    {"examples/gpu_f32_kernels.muro", "and8"},
+    {"examples/gpu_f32_kernels.muro", "ggatherf"},
+    {"examples/gpu_f32_kernels.muro", "greduce"},
+    {"examples/gpu_f32_kernels.muro", "gscan"},
+    {"examples/gpu_f32_kernels.muro", "gscan8"},
+    {"examples/gpu_f32_kernels.muro", "identf"},
+    {"examples/gpu_f32_kernels.muro", "mul32"},
+    {"examples/gpu_f32_kernels.muro", "mul8"},
+    {"examples/gpu_f32_kernels.muro", "or32"},
+    {"examples/gpu_f32_kernels.muro", "or8"},
+    {"examples/gpu_f32_kernels.muro", "saxpy"},
+    {"examples/gpu_f32_kernels.muro", "xor32"},
+    {"examples/gpu_f32_kernels.muro", "xor8"},
+    {"examples/real_proj.muro", "hold"},
+    {"examples/real_proj_nx.muro", "hold"},
     {"examples/vec.muro", "lookup"},
     {"lib/muro/std/gpu.muro", "add32"},
     {"lib/muro/std/gpu.muro", "add8"},

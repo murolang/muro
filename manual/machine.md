@@ -2,12 +2,12 @@
 title: Machine numbers
 slug: machine
 order: 12
-summary: U8, U32, U64, and I64 are fixed-width residues. F32 and Tensor stay Nx. Nat stays Peano in the book.
+summary: U8, U32, U64, and I64 are fixed-width residues. F32 scalars are uninterpreted. Tensor stays Nx. Nat stays Peano in the book.
 ---
 
 # Machine numbers
 
-In brief: `U8`, `U32`, `U64`, and `I64` are fixed-width residues. Wrapping arithmetic stays inside the width. Checked arithmetic, division, and remainder return `Opt`. Comparisons return `WBool`. There is no implicit coercion. Nat stays Peano in the book. Emitted Elixir carries it as a non-negative integer, and C, Rust, and Zig emit it as a checked `u64` ([Emit](emit.md#nat-as-a-host-integer)). `F32` and `Tensor` stay Nx.
+In brief: `U8`, `U32`, `U64`, and `I64` are fixed-width residues. Wrapping arithmetic stays inside the width. Checked arithmetic, division, and remainder return `Opt`. Comparisons return `WBool`. There is no implicit coercion. Nat stays Peano in the book. Emitted Elixir carries it as a non-negative integer, and C, Rust, and Zig emit it as a checked `u64` ([Emit](emit.md#nat-as-a-host-integer)). `F32` scalars are uninterpreted constants. `Tensor` stays Nx.
 
 ## Residues
 
@@ -64,9 +64,9 @@ Zig uses `u8`, `u32`, `u64`, and `i64`, with `+%`, `-%`, and `*%`. Checked opera
 
 Rust uses `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, and `checked_rem`. A shift uses `<<` or `>>` only when the amount is below the width. `Opt` is `Option`. `WBool` is `bool`. A `match` on `WBool` is `true` and `false`. A `match` on `Opt` is `Some` and `None`. Neither builds an `Arc`.
 
-Elixir emits the residue as an integer. A word operation carries a width when either operand is a word, including a literal on the right of a nested operation. `sliceLen` and `bytesLen` are `U64`. A name with no arguments carries the width of its type, and of its body when the type does not name one. `noti` and a shift read that width from their operand. `examples/word_kind.muro` is `subi (sliceLen s) (addi (sliceLen rest) (toU64 1))` and `andi n (noti mask)` where `mask : run U64 := toU64 7`. An `I64` value is that residue, not a negative integer. `toNat` of a residue is that integer, because a `Nat` is an integer there too. `Opt` is `{:some, n}` or `:none`. `WBool` is `true` or `false`. A `match` on `WBool` is those two booleans. A `match` on `Opt` is `{:some, n}` and `:none`. JavaScript emits the same boolean, and `Opt` as `{k: "some", v}` or `{k: "none"}`. A closed word is a function. An unsigned `U8`, `U32`, or `U64` operation that is not a closed literal is `Bitwise.band` with that width's mask. `I64`, a checked add, sub, or mul, and a shift stay calls to `Muro.Word`. Those calls run in the host. The Mix archive checks the book and emits the module, and it does not put `Muro.Word` on the host's compile path. The host project depends on muro (`{:muro, "~> 0.27.7"}`). Without that dependency, `mix compile --warnings-as-errors` reports `Muro.Word` as undefined, and calling the emitted function raises `UndefinedFunctionError`. The OTP backend does not emit `run` bodies. Assembly emits a `Nat` run in the Nat fragment, and words, all-nullary data, `Opt` of a one-word payload, slices, and unboxed products in the zero-heap protocol fragment, and a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A mixed protocol-and-Nat run is `asm:scope`.
+Elixir emits the residue as an integer. A word operation carries a width when either operand is a word, including a literal on the right of a nested operation. `sliceLen` and `bytesLen` are `U64`. A name with no arguments carries the width of its type, and of its body when the type does not name one. `noti` and a shift read that width from their operand. `examples/word_kind.muro` is `subi (sliceLen s) (addi (sliceLen rest) (toU64 1))` and `andi n (noti mask)` where `mask : run U64 := toU64 7`. An `I64` value is that residue, not a negative integer. `toNat` of a residue is that integer, because a `Nat` is an integer there too. `Opt` is `{:some, n}` or `:none`. `WBool` is `true` or `false`. A `match` on `WBool` is those two booleans. A `match` on `Opt` is `{:some, n}` and `:none`. JavaScript emits the same boolean, and `Opt` as `{k: "some", v}` or `{k: "none"}`. A closed word is a function. An unsigned `U8`, `U32`, or `U64` operation that is not a closed literal is `Bitwise.band` with that width's mask. `I64`, a checked add, sub, or mul, and a shift stay calls to `Muro.Word`. Those calls run in the host. The Mix archive checks the book and emits the module, and it does not put `Muro.Word` on the host's compile path. The host project depends on muro (`{:muro, "~> 0.27.8"}`). Without that dependency, `mix compile --warnings-as-errors` reports `Muro.Word` as undefined, and calling the emitted function raises `UndefinedFunctionError`. The OTP backend does not emit `run` bodies. Assembly emits a `Nat` run in the Nat fragment, and words, all-nullary data, `Opt` of a one-word payload, slices, and unboxed products in the zero-heap protocol fragment, and a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A mixed protocol-and-Nat run is `asm:scope`.
 
-`F32`, `Tensor`, `addt`, and `packI` are refused (`c:machine`).
+`Tensor`, `addt`, and `packI` are refused (`c:machine`). An F32 operator is refused by name on every backend except the WGSL element fragment. C still reports `c:machine`. A parameter of type `F32`, with no operator, stays that refusal.
 
 ## An example
 
@@ -74,7 +74,13 @@ Elixir emits the residue as an integer. A word operation carries a width when ei
 
 ## F32 and Tensor
 
-`F32` and `Tensor D S` still wrap `%Nx.Tensor{}`. `addt` adds tensors. `packI` packs two `I64`s into a tensor whose shape is `toI64` of two. `Tensor D S` is data, so `+` is allowed on a tensor. Mix depends on `{:nx, "~> 0.9"}` only when a book uses them. Emit of those operations is `Nx.add`, `Nx.stack`, and `Nx.tensor`, not `defn`.
+`F32` is a scalar type. A literal is `f32` followed by a decimal. The bits are the binary32 round-to-nearest-even value of that decimal. `f32 -0.0` is a different term from `f32 0.0`. A bare name `f32` is an identifier. Two source decimals that round to the same bits are the same term. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, and `fmax`, which return `F32`, and `flt` and `fle`, which return `WBool`. They are uninterpreted in the checker. A term converts with the same operator and the same arguments, and no float law is assumed. `{fadd a b ≡ fadd b a : F32}` is not proved by conversion. Identity at `F32` stays refused (`kernel identity is not defined on F32`).
+
+Every backend except the WGSL element fragment refuses an operator by name. C still reports `c:machine`. That fragment is element maps, zips, and generates, and a simple `ggatherf`. See [GPU](gpu.md).
+
+The absolute-error story of the reals is unchanged, and these primitives are not that projection. See [Reals](reals.md) and [Limits](limits.md).
+
+`Tensor D S` still wraps `%Nx.Tensor{}`. `addt` adds tensors. `packI` packs two `I64`s into a tensor whose shape is `toI64` of two. `Tensor D S` is data, so `+` is allowed on a tensor. `Tensor F32` stays outside the scalar fragment. Mix depends on `{:nx, "~> 0.9"}` only when a book uses a tensor. Emit of those operations is `Nx.add`, `Nx.stack`, and `Nx.tensor`, not `defn`.
 
 `examples/nx_add.muro` keeps that tensor. Its `addI` is the wrapping `I64` word, so `addI` of 3 and 4 is 7. `doubled` is still `[2, 4]` after `Nx.to_flat_list/1`. A file that mentions `addt` or `packI` is refused by C, Rust, and Zig.
 

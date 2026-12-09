@@ -106,7 +106,7 @@ Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `impo
 
 `Fin n` and `Vec A n`. `fzero` and `fsuc` build a `Fin`. `vnil` and `vcons` build a `Vec`. `vlookup` reads a lane. `fin32` is that lane as a `U32`, which the WGSL backend reads as the dispatch id.
 
-`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those three name the element. `gscatter` is not in the book: an injective write does not fill every slot. `Monoid A` carries an operation, an identity, and erased associativity and identity evidence. `add32`, `mul32`, `and32`, `or32`, and `xor32` are the `U32` monoids. `add8`, `mul8`, `and8`, `or8`, and `xor8` are the `U8` monoids. Each cites `wlaw`. The device session is `device`: send a length, send a length, send launch, receive the wait, receive the read, send free.
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those four name the element. `gscatter` is not in the book: an injective write does not fill every slot. `Monoid A` carries an operation, an identity, and erased associativity and identity evidence. `add32`, `mul32`, `and32`, `or32`, and `xor32` are the `U32` monoids. `add8`, `mul8`, `and8`, `or8`, and `xor8` are the `U8` monoids. Each cites `wlaw`. The device session is `device`: send a length, send a length, send launch, receive the wait, receive the read, send free.
 
 Check on disk with `mix muro.check lib/muro/std/gpu.muro`. Import it with `import "std:gpu.muro"`. See [GPU](gpu.md).
 
