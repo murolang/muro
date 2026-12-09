@@ -2194,6 +2194,9 @@ defmodule Muro.IR.Share do
       {:wrd, k, op, _} ->
         {:wrd, k, op, kids}
 
+      {:f32, op, _} ->
+        {:f32, op, kids}
+
       {:pair, _, _} ->
         [a, b] = kids
         {:pair, a, b}
@@ -2530,6 +2533,9 @@ defmodule Muro.IR.Share do
       {:wrd, _, _, args} ->
         args
 
+      {:f32, _, args} ->
+        args
+
       {:pair, a, b} ->
         [a, b]
 
@@ -2618,6 +2624,9 @@ defmodule Muro.IR.Share do
 
       {:wrd, k, op, args} ->
         {:wrd, k, op, Enum.map(args, f)}
+
+      {:f32, op, args} ->
+        {:f32, op, Enum.map(args, f)}
 
       {:pair, a, b} ->
         {:pair, f.(a), f.(b)}

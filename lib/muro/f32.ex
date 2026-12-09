@@ -105,6 +105,26 @@ defmodule Muro.F32 do
 
   def max(a, b), do: pick(mask(a), mask(b), :max)
 
+  @doc """
+  IEEE `<`. A NaN is unordered, so the result is false. Signed zeros
+  compare equal. `min/2` still orders `-0` below `+0`.
+  """
+  def lt(a, b) do
+    a = mask(a)
+    b = mask(b)
+    not (nan?(a) or nan?(b)) and ieee_less?(a, b)
+  end
+
+  @doc """
+  IEEE `<=`. A NaN is unordered, so the result is false. Signed zeros
+  compare equal.
+  """
+  def le(a, b) do
+    a = mask(a)
+    b = mask(b)
+    not (nan?(a) or nan?(b)) and not ieee_less?(b, a)
+  end
+
   def rsqrt(bits), do: rsqrt_bits(mask(bits))
 
   defp mask(bits) when is_integer(bits) and bits >= 0, do: band(bits, @width - 1)
@@ -368,6 +388,10 @@ defmodule Muro.F32 do
       true ->
         canon_nan(from_f64(1.0 / :math.sqrt(to_f64(bits))))
     end
+  end
+
+  defp ieee_less?(a, b) do
+    if zero?(a) and zero?(b), do: false, else: less?(a, b)
   end
 
   defp less?(a, b) do

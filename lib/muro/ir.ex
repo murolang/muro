@@ -20,6 +20,10 @@ defmodule Muro.IR do
   `grade` is `:linear`, `:affine`, or `:reuse`, from `Muro.Grade.kernel_qty/1`.
   Erased binders are still dropped and do not appear as live params or lets.
   A word term is `{:wrd, layout, op, args}`.
+  An F32 operator is `{:f32, op, args}`. A literal `op` is `{:flit, bits}`.
+  Comparisons have layout `:wbool`. The other operators, and the type
+  `F32`, have layout `:f32`. The type former as a term is still
+  `c:machine`. Agda `layoutOf` refuses both.
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
@@ -875,6 +879,13 @@ defmodule Muro.IR do
     end
   end
 
+  # The operator is a value. Agda `layoutOf` still answers `c:machine`.
+  defp elab_form(st, {:f32, op, args}, ctx, k) do
+    with {:ok, {tms, _lays, steps, k1}} <- elab_words(st, args, ctx, k) do
+      ok({:f32, op, tms}, f32_lay(op), steps, k1)
+    end
+  end
+
   defp elab_form(_st, t, _ctx, _k) do
     case bad_head(t) do
       nil -> {:error, "c:unsupported"}
@@ -1089,6 +1100,7 @@ defmodule Muro.IR do
   defp layout_of(_st, {:nu, _, _}), do: {:error, "c:stream"}
   defp layout_of(_st, {:nu, _}), do: {:error, "c:stream"}
   defp layout_of(_st, :i64), do: {:ok, :i64}
+  defp layout_of(_st, :f32ty), do: {:ok, :f32}
   defp layout_of(_st, {:word, {:ty, :u8}, []}), do: {:ok, :u8}
   defp layout_of(_st, {:word, {:ty, :u32}, []}), do: {:ok, :u32}
   defp layout_of(_st, {:word, {:ty, :u64}, []}), do: {:ok, :u64}
@@ -1152,6 +1164,9 @@ defmodule Muro.IR do
   defp word_lay(:u32), do: :u32
   defp word_lay(:u64), do: :u64
   defp word_lay(:i64), do: :i64
+
+  defp f32_lay(op) when op in [:flt, :fle], do: :wbool
+  defp f32_lay(_op), do: :f32
 
   defp lay_kind(:u8), do: :u8
   defp lay_kind(:u32), do: :u32

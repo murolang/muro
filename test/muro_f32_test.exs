@@ -1,7 +1,7 @@
 defmodule Muro.F32Test do
   use ExUnit.Case, async: true
 
-  alias Muro.{Check, F32, Parser, Print}
+  alias Muro.{Check, F32, IR, Parser, Print}
 
   # Binary32 division through binary64 stays correctly rounded: the wider
   # format has at least twice the precision (Figueroa; Roux, including
@@ -213,6 +213,94 @@ defmodule Muro.F32Test do
     assert F32.rsqrt(0) == @pos_inf
     assert F32.rsqrt(@neg_zero) == @neg_inf
     assert F32.rsqrt(F32.neg(@one)) == @nan
+
+    assert F32.lt(@neg_zero, 0) == false
+    assert F32.le(@neg_zero, 0) == true
+    assert F32.lt(@nan, @one) == false
+    assert F32.le(@nan, @one) == false
+    assert F32.lt(@tenth, @fifth) == true
+    assert F32.le(@one, @one) == true
+  end
+
+  test "the evaluator runs the same bits" do
+    funs =
+      image("""
+      def add : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fadd x y
+
+      def sub : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fsub x y
+
+      def mul : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fmul x y
+
+      def div : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fdiv x y
+
+      def neg : run Π (x : F32) → F32 :=
+        λ (x : F32) → fneg x
+
+      def mn : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fmin x y
+
+      def mx : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fmax x y
+
+      def rs : run Π (x : F32) → F32 :=
+        λ (x : F32) → frsqrt x
+
+      def lt : run Π (x : F32) → Π (y : F32) → WBool :=
+        λ (x : F32) → λ (y : F32) → flt x y
+
+      def le : run Π (x : F32) → Π (y : F32) → WBool :=
+        λ (x : F32) → λ (y : F32) → fle x y
+
+      def sum : run F32 := fadd (f32 0.1) (f32 0.2)
+      def quot : run F32 := fdiv (f32 1.0) (f32 3.0)
+      def zero : run F32 := fdiv (f32 0.0) (f32 0.0)
+      def over : run F32 := fdiv (f32 1.0) (f32 0.0)
+      def nzero : run F32 := fdiv (f32 0.0) (f32 -1.0)
+      def mz : run F32 := f32 -0.0
+      """)
+
+    assert IR.Check.check(funs) == :ok
+    shared = IR.Share.funs(funs)
+    anfed = IR.Anf.funs(funs)
+
+    for image <- [funs, shared, anfed] do
+      assert IR.Eval.call(image, "sum", []) == {:ok, {:f32, @three_tenths}}
+      assert IR.Eval.call(image, "quot", []) == {:ok, {:f32, @third}}
+      assert IR.Eval.call(image, "zero", []) == {:ok, {:f32, @nan}}
+      assert IR.Eval.call(image, "over", []) == {:ok, {:f32, @pos_inf}}
+      assert IR.Eval.call(image, "nzero", []) == {:ok, {:f32, @neg_zero}}
+      assert IR.Eval.call(image, "mz", []) == {:ok, {:f32, @neg_zero}}
+    end
+
+    a = {:f32, @tenth}
+    b = {:f32, @fifth}
+    z = {:f32, 0}
+    nz = {:f32, @neg_zero}
+
+    assert IR.Eval.call(funs, "add", [a, b]) == {:ok, {:f32, @three_tenths}}
+    assert IR.Eval.call(funs, "sub", [{:f32, @one}, {:f32, @half}]) == {:ok, {:f32, @half}}
+    assert IR.Eval.call(funs, "mul", [{:f32, @one}, a]) == {:ok, {:f32, @tenth}}
+
+    assert IR.Eval.call(funs, "div", [{:f32, @one}, {:f32, bits_of("3.0")}]) ==
+             {:ok, {:f32, @third}}
+
+    assert IR.Eval.call(funs, "div", [{:f32, @one}, z]) == {:ok, {:f32, @pos_inf}}
+    assert IR.Eval.call(funs, "div", [z, z]) == {:ok, {:f32, @nan}}
+    assert IR.Eval.call(funs, "neg", [z]) == {:ok, {:f32, @neg_zero}}
+    assert IR.Eval.call(funs, "mn", [nz, z]) == {:ok, {:f32, @neg_zero}}
+    assert IR.Eval.call(funs, "mx", [nz, z]) == {:ok, {:f32, 0}}
+    assert IR.Eval.call(funs, "rs", [{:f32, @one}]) == {:ok, {:f32, @one}}
+    assert IR.Eval.call(funs, "rs", [{:f32, bits_of("4.0")}]) == {:ok, {:f32, @half}}
+    assert IR.Eval.call(funs, "lt", [a, b]) == {:ok, true}
+    assert IR.Eval.call(funs, "lt", [nz, z]) == {:ok, false}
+    assert IR.Eval.call(funs, "le", [nz, z]) == {:ok, true}
+
+    assert IR.Eval.call(funs, "add", [{:f32, @max_finite}, {:f32, @max_finite}]) ==
+             {:ok, {:f32, @pos_inf}}
   end
 
   defp bits_of(decimal) do
@@ -233,6 +321,13 @@ defmodule Muro.F32Test do
   defp check(src) do
     assert {:ok, book} = Parser.parse(src)
     Check.check_sig(book)
+  end
+
+  defp image(src) do
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+    assert {:ok, funs} = IR.elaborate(book)
+    funs
   end
 
   defp bor_sign(sign, exp, frac) do
