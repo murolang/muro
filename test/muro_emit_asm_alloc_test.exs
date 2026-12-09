@@ -889,6 +889,97 @@ defmodule Muro.EmitAsmAllocTest do
       assert slot_counts(["  str r0, [sp, #0, lsl #2]"], assemble: false) == {2, 2}
       assert slot_counts(["  strex r2, r0, [sp]"], assemble: false) == {2, 2}
     end
+
+    test "an indexed store through a clean base and an sp index clears every slot" do
+      # r3 is a constant. r1 is sp. The store address is the sum, so
+      # neither word is proved safe.
+      lines = ["  movs r3, #0", "  add r1, sp, #0", "  str r0, [r3, r1]"]
+      assert slot_counts(lines, assemble: false) == {2, 2}
+
+      # The index was never given a fact, so it is not proved non-sp.
+      unknown = ["  movs r3, #0", "  str r0, [r3, r1]"]
+      assert slot_counts(unknown, assemble: false) == {2, 2}
+
+      # Both registers are constants. The address is not sp.
+      clean = ["  movs r3, #0", "  movs r1, #4", "  str r0, [r3, r1]"]
+      assert slot_counts(clean, assemble: false) == {1, 1}
+    end
+
+    test "an sp move clears the slots and drops the old sp register" do
+      # The store uses the register that held sp before the move. Keeping
+      # that fact would clear only word 0.
+      for move <- [
+            "  pop {r4}",
+            "  ldmia sp!, {r0}",
+            "  ldm r0, {sp}",
+            "  ldmdb sp!, {r0}",
+            "  ldmda sp!, {r0}",
+            "  mov sp, r2",
+            "  movs sp, r2",
+            "  add sp, r2",
+            "  adds sp, r2",
+            "  sub sp, r2",
+            "  ldr sp, [r0]",
+            "  POP {R4}",
+            "  MOV SP, R2"
+          ] do
+        lines = ["  add r1, sp, #0", move, "  str r0, [r1]"]
+        assert slot_counts(lines, assemble: false) == {2, 2}, move
+      end
+
+      # Writeback replaces the base. The displacement from before the
+      # load is not the address of the later store.
+      stale = ["  add r2, sp, #0", "  ldr r0, [r2, #4]!", "  str r1, [r2]"]
+      assert slot_counts(stale, assemble: false) == {2, 2}
+
+      kept = ["  add r2, sp, #0", "  ldr r0, [r2, #4]", "  str r1, [r2]"]
+      assert slot_counts(kept, assemble: false) == {2, 1}
+    end
+
+    test "an uppercase call clears every slot" do
+      for line <- ["  BL foo", "  BX r0", "  BLX r1", "  BL muro_suc"] do
+        assert slot_counts([line], assemble: false) == {2, 2}, line
+      end
+    end
+
+    test "an unmodeled or wider store clears every slot" do
+      # `d0` is 8 bytes at sp, so both outgoing words are in the footprint.
+      assert slot_counts(["  vstr d0, [sp, #0]"], assemble: false) == {2, 2}
+      # The same width at #8 covers neither word.
+      assert slot_counts(["  vstr d0, [sp, #8]"], assemble: false) == {1, 1}
+      assert slot_counts(["  vstr q0, [sp, #0]"], assemble: false) == {2, 2}
+      assert slot_counts(["  VSTR D0, [SP, #0]"], assemble: false) == {2, 2}
+
+      # A modeled 8-byte store at #8 would leave both words. These forms
+      # are not given a footprint, so both words die. A conditional or a
+      # width suffix is not parsed as `str`.
+      for line <- [
+            "  strd r2, r3, [sp, #8]",
+            "  stmdb sp!, {r0, r1}",
+            "  stmfd sp!, {r0}",
+            "  stmda sp!, {r0}",
+            "  stmed sp!, {r0}",
+            "  streq r0, [sp, #4]",
+            "  strne r0, [r3]",
+            "  str.w r0, [sp, #4]",
+            "  str.n r0, [sp, #0]"
+          ] do
+        lines = ["  movs r3, #0", line]
+        assert slot_counts(lines, assemble: false) == {2, 2}, line
+      end
+    end
+
+    test "a proved non-sp base keeps the slots in either case" do
+      assert slot_counts(["  movs r3, #0", "  str r0, [r3]"]) == {1, 1}
+      assert slot_counts(["  MOVS R3, #0", "  STR R0, [R3]"]) == {1, 1}
+      assert slot_counts(["  movs r3, #0", "  stmdb r3, {r0}"], assemble: false) == {1, 1}
+      assert slot_counts(["  adds r0, r0, #1", "  uxtb r0, r0", "  lsls r1, r1, #2"]) == {1, 1}
+
+      # Upper case is the same `str [sp, #imm]` footprint. The fixed
+      # line is not itself a lower-case `str`, so only the re-store is
+      # counted.
+      assert slot_counts(["  STR R0, [SP, #0]"]) == {2, 1}
+    end
   end
 
   describe "callee-saved high registers" do

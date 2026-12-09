@@ -986,8 +986,10 @@ defmodule Muro.Emit.AsmAlloc do
   # `@outgoing_safe` (a register-only helper whose frame lies below the
   # sp it was entered with). Any other call clears every slot, including
   # an unknown name and a `bl`, `blx`, or register `bx` inside a fixed
-  # sequence. A fixed sequence also clears a slot it might write, and
-  # clears every slot when the address is not known. Joins keep a word
+  # sequence. A fixed sequence keeps a slot only when every line is
+  # proved not to write it. A line that is not proved safe clears every
+  # slot, including an instruction that can move sp and a store this
+  # scan does not model. Joins keep a word
   # only when every predecessor stored the same virtual.
   defp redundant_outgoing(ops, known) do
     n = length(ops)
@@ -1098,17 +1100,23 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp call_keeps_outgoing?(_, _), do: false
 
-  # A fixed sequence is raw text. A call in it (`bl`, `blx`, or `bx`
-  # of a register) clears every outgoing slot: the target is not a
-  # `{:call, name}` this pass can classify. A store clears the slots it
-  # can reach. A store whose base is not known to be something other
-  # than sp, including r6 and r7, clears every slot. A pure register
-  # instruction and a load leave the slots in place.
+  # An fx line keeps an outgoing slot only when this scan proves the
+  # line cannot write that slot. Anything that is not proved safe kills
+  # every outgoing slot. An instruction that can move sp, and any
+  # instruction this scan does not model exactly, clears the slot map
+  # and the register facts and marks sp unknown, so a later register
+  # address never trusts a stale fact.
+  #
+  # Mnemonics and register names are matched in either case. A
+  # conditional suffix or a `.w` / `.n` width suffix is a different
+  # mnemonic, so it is not a modeled form and it kills every slot. A
+  # call (`bl`, `blx`, or `bx`) kills every slot: the target is not a
+  # `{:call, name}` this pass can classify.
   #
   # The scan is linear, and a label can be reached by a branch that
-  # skipped or repeated earlier lines. So at a label the register facts
-  # are dropped, and the sp fact holds only when no line in the
-  # sequence moves sp.
+  # skipped or repeated earlier lines. At a label the register facts
+  # are dropped. The sp fact holds only when no line in the sequence
+  # marks sp unknown.
   defp fx_outgoing(lines, map) do
     all = Enum.flat_map(lines, &String.split(&1, "\n"))
     sp_stable = not Enum.any?(all, &moves_sp?/1)
@@ -1120,18 +1128,15 @@ defmodule Muro.Emit.AsmAlloc do
     |> elem(0)
   end
 
+  # True when `fx_line/5` marks sp unknown, so the label rule and the
+  # per-line rule cannot disagree.
   defp moves_sp?(line) do
-    text = line |> String.split("@", parts: 2) |> hd() |> String.trim() |> String.downcase()
-
-    Regex.match?(~r/^(push|pop)(\s|$)/, text) or
-      Regex.match?(~r/^(adds?|subs?)\s+sp\s*,/, text) or
-      Regex.match?(~r/^(ldm|ldmia|ldmfd|stm|stmia|stmea|stmdb)\s+sp!/, text) or
-      Regex.match?(~r/^(mov|movs)\s+sp\s*,/, text) or
-      Regex.match?(~r/\[sp[^\]]*\]!/, text)
+    {_map, _derived, sp_known} = fx_line(%{}, %{}, true, line, true)
+    not sp_known
   end
 
   defp fx_line(map, derived, sp_known, line, sp_stable) do
-    text = line |> String.split("@", parts: 2) |> hd() |> String.trim()
+    text = fx_text(line)
 
     cond do
       String.ends_with?(text, ":") ->
@@ -1140,105 +1145,208 @@ defmodule Muro.Emit.AsmAlloc do
       text == "" or String.starts_with?(text, ".") ->
         {map, derived, sp_known}
 
-      fx_call?(text) ->
-        {%{}, derived, sp_known}
-
       true ->
-        case Regex.run(~r/^([A-Za-z][A-Za-z0-9.]*)\s*(.*)$/, text) do
-          [_, op, rest] ->
-            fx_instr(map, derived, sp_known, String.downcase(op), String.trim(rest))
-
-          _ ->
-            {%{}, derived, false}
+        case Regex.run(~r/^([a-z][a-z0-9.]*)\s*(.*)$/, text) do
+          [_, op, rest] -> fx_op(map, derived, sp_known, op, String.trim(rest))
+          _ -> fx_kill()
         end
     end
   end
 
-  defp fx_call?(text) do
-    Regex.match?(~r/^(blx|bl)(\s|$)/, text) or Regex.match?(~r/^bx(\s|$)/, text)
+  defp fx_text(line) do
+    line |> String.split("@", parts: 2) |> hd() |> String.trim() |> String.downcase()
   end
 
+  # Slots die, register facts die, and sp is no longer the entry sp.
+  defp fx_kill, do: {%{}, %{}, false}
+
+  defp fx_op(map, derived, sp_known, op, rest) do
+    cond do
+      op in ["bl", "blx", "bx"] ->
+        {%{}, derived, sp_known}
+
+      sp_mover?(op, rest) ->
+        fx_kill()
+
+      true ->
+        fx_instr(map, derived, sp_known, op, rest)
+    end
+  end
+
+  # Instructions with no destination and no memory write.
   @fx_no_dest ~w(
     cmp cmn tst nop bkpt svc dmb dsb isb
     b beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal
   )
+
+  # Data-processing mnemonics that write one register and no memory.
+  # `add` / `sub` and `mov` are handled on their own, because those
+  # forms can record an sp displacement. A destination that is not a
+  # low or high GPR, including sp, is not handled here.
+  @fx_alu ~w(
+    adc adcs sbc sbcs rsb rsbs
+    mul muls
+    and ands orr orrs eor eors bic bics
+    mvn mvns neg negs
+    lsl lsls lsr lsrs asr asrs ror rors
+    sxtb sxth uxtb uxth
+    rev rev16 revsh
+    clz
+  )
+
+  @fx_sp_dest ~w(
+    add adds sub subs mov movs
+    adc adcs sbc sbcs rsb rsbs
+    mul muls
+    and ands orr orrs eor eors bic bics
+    mvn mvns neg negs
+    lsl lsls lsr lsrs asr asrs ror rors
+  )
+
+  @fx_load ~w(ldr ldrb ldrh ldrsb ldrsh)
+
+  @fx_ldm ~w(ldm ldmia ldmfd ldmdb ldmea ldmda ldmfa ldmed ldmib)
+
+  @fx_stm ~w(stm stmia stmea stmdb stmfd stmda stmed stmib stmfa)
+
+  defp sp_mover?("push", _rest), do: true
+  defp sp_mover?("pop", _rest), do: true
+  defp sp_mover?(op, rest) when op in @fx_sp_dest, do: dest_is_sp?(rest)
+
+  defp sp_mover?(op, rest) when op in @fx_ldm do
+    Regex.match?(~r/^sp!?\s*,/, rest) or sp_in_reg_list?(rest)
+  end
+
+  defp sp_mover?(op, rest) when op in @fx_stm, do: Regex.match?(~r/^sp!\s*,/, rest)
+
+  defp sp_mover?(op, rest) when op in @fx_load do
+    dest_is_sp?(rest) or Regex.match?(~r/\[sp[^\]]*\]!/, rest)
+  end
+
+  defp sp_mover?(_op, rest), do: Regex.match?(~r/\[sp[^\]]*\]!/, rest)
+
+  defp dest_is_sp?(rest), do: Regex.match?(~r/^sp\s*,/, rest)
+
+  defp sp_in_reg_list?(rest) do
+    case Regex.run(~r/\{([^}]*)\}/, rest) do
+      [_, regs] ->
+        Enum.any?(String.split(regs, ","), fn item ->
+          String.contains?(String.trim(item), "sp")
+        end)
+
+      _ ->
+        false
+    end
+  end
 
   defp fx_instr(map, derived, sp_known, op, _rest) when op in @fx_no_dest,
     do: {map, derived, sp_known}
 
   defp fx_instr(map, derived, sp_known, op, rest) when op in ["str", "strb", "strh"] do
     width = %{"str" => 4, "strb" => 1, "strh" => 2} |> Map.fetch!(op)
-    {apply_effect(map, str_effect(rest, derived, sp_known, width)), derived, sp_known}
+    fx_store(map, derived, sp_known, rest, width)
   end
 
   defp fx_instr(map, derived, sp_known, "vstr", rest) do
-    {apply_effect(map, vstr_effect(rest, derived, sp_known)), derived, sp_known}
+    case vstr_width(rest) do
+      {:ok, width} -> fx_store(map, derived, sp_known, rest, width)
+      :error -> fx_kill()
+    end
   end
 
-  defp fx_instr(map, derived, sp_known, op, rest) when op in ["stm", "stmia", "stmea"] do
-    {effect, moves_sp, derived} = stm_effect(rest, derived)
-    {apply_effect(map, effect), derived, sp_known and not moves_sp}
+  defp fx_instr(map, derived, sp_known, op, rest) when op in @fx_stm do
+    case stm_effect(rest, derived) do
+      :unmodeled -> fx_kill()
+      {effect, derived} -> {apply_effect(map, effect), derived, sp_known}
+    end
   end
 
-  defp fx_instr(_map, derived, _sp_known, "push", _rest), do: {%{}, derived, false}
-
-  defp fx_instr(map, derived, sp_known, op, rest)
-       when op in ["ldr", "ldrb", "ldrh", "ldrsb", "ldrsh"] do
-    {map, forget_first_reg(derived, rest), sp_known}
+  defp fx_instr(map, derived, sp_known, op, rest) when op in @fx_load do
+    fx_load(map, derived, sp_known, rest)
   end
 
-  defp fx_instr(map, derived, sp_known, op, rest) when op in ["ldm", "ldmia", "pop"] do
-    moves_sp = op == "pop" or sp_writeback?(rest)
-    {map, forget_list(derived, rest), sp_known and not moves_sp}
+  defp fx_instr(map, derived, sp_known, op, rest) when op in @fx_ldm do
+    fx_ldm(map, derived, sp_known, rest)
   end
 
   defp fx_instr(map, derived, sp_known, op, rest) when op in ["add", "adds", "sub", "subs"] do
-    if Regex.match?(~r/^sp\s*,/, rest) do
-      {%{}, %{}, false}
-    else
-      {map, alu_def(derived, op, rest), sp_known}
-    end
+    {map, alu_def(derived, op, rest), sp_known}
   end
 
   defp fx_instr(map, derived, sp_known, op, rest) when op in ["mov", "movs"] do
     {map, mov_def(derived, rest), sp_known}
   end
 
-  defp fx_instr(map, derived, sp_known, _op, rest) do
-    if String.contains?(rest, "[") or String.contains?(rest, "]") do
-      {%{}, forget_first_reg(derived, rest), sp_known}
-    else
+  defp fx_instr(map, derived, sp_known, op, rest) when op in @fx_alu do
+    fx_alu(map, derived, sp_known, rest)
+  end
+
+  defp fx_instr(_map, _derived, _sp_known, _op, _rest), do: fx_kill()
+
+  # A data-processing instruction writes its first register and no
+  # memory. The new value is not tracked, so that register's fact is
+  # dropped. A form whose destination is not a GPR is not this case.
+  defp fx_alu(map, derived, sp_known, rest) do
+    if Regex.match?(~r/^r\d+\b/, rest) do
       {map, forget_first_reg(derived, rest), sp_known}
+    else
+      fx_kill()
     end
   end
 
-  defp str_effect(rest, derived, sp_known, width) do
+  # A load writes its destination register, not memory. Writeback
+  # replaces the base, so that fact is dropped too.
+  defp fx_load(map, derived, sp_known, rest) do
+    if Regex.match?(~r/^r\d+\b/, rest) do
+      derived = derived |> forget_first_reg(rest) |> forget_writeback_base(rest)
+      {map, derived, sp_known}
+    else
+      fx_kill()
+    end
+  end
+
+  defp fx_ldm(map, derived, sp_known, rest) do
+    if Regex.match?(~r/^r\d+!?\s*,\s*\{/, rest) do
+      derived = derived |> forget_list(rest) |> forget_writeback_base(rest)
+      {map, derived, sp_known}
+    else
+      fx_kill()
+    end
+  end
+
+  defp fx_store(map, derived, sp_known, rest, width) do
+    case store_effect(rest, derived, sp_known, width) do
+      :unmodeled ->
+        fx_kill()
+
+      effect ->
+        {apply_effect(map, effect), forget_writeback_base(derived, rest), sp_known}
+    end
+  end
+
+  # `s` is 4 bytes, `d` is 8, `q` is 16. Anything else is not a width
+  # this scan can name.
+  defp vstr_width(rest) do
     cond do
-      m = Regex.run(~r/^r\d+\s*,\s*\[(sp|r\d+)\s*,\s*(#-?\d+|r\d+)\](!)?$/, rest) ->
+      Regex.match?(~r/^s\d+\b/, rest) -> {:ok, 4}
+      Regex.match?(~r/^d\d+\b/, rest) -> {:ok, 8}
+      Regex.match?(~r/^q\d+\b/, rest) -> {:ok, 16}
+      true -> :error
+    end
+  end
+
+  defp store_effect(rest, derived, sp_known, width) do
+    cond do
+      m = Regex.run(~r/^[a-z]\d+\s*,\s*\[(sp|r\d+)\s*,\s*(#-?\d+|r\d+)\](!)?$/, rest) ->
         [_, base, index | bang] = m
         addr_effect(base, index, bang == ["!"], derived, sp_known, width)
 
-      m = Regex.run(~r/^r\d+\s*,\s*\[(sp|r\d+)\](!)?$/, rest) ->
+      m = Regex.run(~r/^[a-z]\d+\s*,\s*\[(sp|r\d+)\](!)?$/, rest) ->
         [_, base | bang] = m
         addr_effect(base, nil, bang == ["!"], derived, sp_known, width)
 
       true ->
-        :all
-    end
-  end
-
-  defp vstr_effect(rest, derived, sp_known) do
-    cond do
-      m = Regex.run(~r/^[sSdDqQ]\d+\s*,\s*\[(sp|r\d+)\s*,\s*(#-?\d+|r\d+)\](!)?$/, rest) ->
-        [_, base, index | bang] = m
-        addr_effect(base, index, bang == ["!"], derived, sp_known, 4)
-
-      m = Regex.run(~r/^[sSdDqQ]\d+\s*,\s*\[(sp|r\d+)\](!)?$/, rest) ->
-        [_, base | bang] = m
-        addr_effect(base, nil, bang == ["!"], derived, sp_known, 4)
-
-      true ->
-        :all
+        :unmodeled
     end
   end
 
@@ -1252,7 +1360,11 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp addr_effect("sp", "r" <> _, false, _derived, true, _width), do: :all
 
-  defp addr_effect("r" <> n, index, bang, derived, _sp_known, width) do
+  # A register base is safe only together with its index. Either one
+  # being sp, an sp-derived register, or an unknown register can name
+  # an outgoing slot. Writeback does not change the address that is
+  # stored to; the base fact is dropped by the caller.
+  defp addr_effect("r" <> n, index, _bang, derived, sp_known, width) do
     r = String.to_integer(n)
 
     cond do
@@ -1260,12 +1372,16 @@ defmodule Muro.Emit.AsmAlloc do
         :all
 
       match?({:sp, _}, Map.get(derived, r)) ->
-        case Map.get(derived, r) do
-          {:sp, :unk} -> :all
-          {:sp, disp} -> indexed_kills(disp, index, width)
+        if sp_known do
+          case Map.get(derived, r) do
+            {:sp, :unk} -> :all
+            {:sp, disp} -> indexed_kills(disp, index, width)
+          end
+        else
+          :all
         end
 
-      Map.get(derived, r) == :clean and not bang ->
+      Map.get(derived, r) == :clean and index_non_sp?(index, derived) ->
         :keep
 
       true ->
@@ -1273,10 +1389,21 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
+  defp index_non_sp?(nil, _derived), do: true
+  defp index_non_sp?("#" <> _n, _derived), do: true
+
+  defp index_non_sp?("r" <> n, derived) do
+    Map.get(derived, String.to_integer(n)) == :clean
+  end
+
+  defp index_non_sp?(_index, _derived), do: false
+
   defp indexed_kills(disp, nil, width), do: word_kills(disp, width)
 
   defp indexed_kills(disp, "#" <> n, width), do: word_kills(disp + String.to_integer(n), width)
 
+  # A register index has no proved displacement, even when the register
+  # is known not to be sp.
   defp indexed_kills(_disp, "r" <> _, _width), do: :all
 
   defp word_kills(off, width) when off + width <= 0, do: :keep
@@ -1294,15 +1421,16 @@ defmodule Muro.Emit.AsmAlloc do
     Enum.reduce(offs, map, fn off, map -> Map.put(map, off, :clobber) end)
   end
 
+  # A store through a base proved not to be sp misses the outgoing
+  # words. sp as the base, an unknown base, and a base this pattern
+  # does not parse all clear every slot. An unparsed form is
+  # `:unmodeled`, which also drops register facts and the sp fact.
   defp stm_effect(rest, derived) do
     cond do
-      Regex.match?(~r/^sp!\s*,/, rest) ->
-        {:all, true, derived}
+      Regex.match?(~r/^sp!?\s*,/, rest) ->
+        {:all, derived}
 
-      Regex.match?(~r/^sp\s*,/, rest) ->
-        {:all, false, derived}
-
-      m = Regex.run(~r/^r(\d+)(!)?\s*,/, rest) ->
+      m = Regex.run(~r/^r(\d+)(!)?\s*,\s*\{/, rest) ->
         [_, n | bang] = m
         r = String.to_integer(n)
         writeback = bang == ["!"]
@@ -1315,14 +1443,32 @@ defmodule Muro.Emit.AsmAlloc do
           end
 
         derived = if writeback, do: Map.delete(derived, r), else: derived
-        {effect, false, derived}
+        {effect, derived}
 
       true ->
-        {:all, false, derived}
+        :unmodeled
     end
   end
 
-  defp sp_writeback?(rest), do: Regex.match?(~r/^sp!\s*,/, rest)
+  # Writeback replaces the base. The new value is unknown. A `!` whose
+  # base this scan cannot name drops every fact.
+  defp forget_writeback_base(derived, rest) do
+    cond do
+      not String.contains?(rest, "!") ->
+        derived
+
+      m = Regex.run(~r/\[(r\d+)\b[^\]]*\]!/, rest) ->
+        [_, "r" <> n] = m
+        Map.delete(derived, String.to_integer(n))
+
+      m = Regex.run(~r/^(r\d+)\s*!/, rest) ->
+        [_, "r" <> n] = m
+        Map.delete(derived, String.to_integer(n))
+
+      true ->
+        %{}
+    end
+  end
 
   defp alu_def(derived, op, rest) do
     cond do
@@ -1363,6 +1509,10 @@ defmodule Muro.Emit.AsmAlloc do
       m = Regex.run(~r/^r(\d+)\s*,\s*#(-?\d+)$/, rest) ->
         [_, rd, _] = m
         put_reg(derived, int(rd), :clean)
+
+      m = Regex.run(~r/^r(\d+)\s*,\s*sp$/, rest) ->
+        [_, rd] = m
+        put_reg(derived, int(rd), {:sp, 0})
 
       m = Regex.run(~r/^r(\d+)\s*,\s*r(\d+)$/, rest) ->
         [_, rd, rs] = m
