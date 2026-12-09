@@ -1093,6 +1093,284 @@ defmodule Muro.EmitAsmTest do
     assert proto_out(dir, "press", funs, reps, cases) == got
   end
 
+  # sameTwice stores the two stack words once and the second call reads
+  # them. joined stores the changed word again after the arm that added
+  # 7, and skips the word both arms left in place. foldSame is the loop:
+  # the accumulator and the cursor change, so those stack words are
+  # stored on every pass. Skipping one of those stores changes the sum.
+  test "a callee reads stack arguments after a skipped store, a join, and a loop" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "reuse.muro"), """
+    def add2 : run Π (+ a : U32) → Π (+ b : U32) → Π (+ c : U32) → Π (+ d : U32) → Π (+ e : U32) → Π (+ f : U32) → U32 :=
+      λ (+ a : U32) → λ (+ b : U32) → λ (+ c : U32) → λ (+ d : U32) → λ (+ e : U32) → λ (+ f : U32) →
+        addi a (addi b (addi c (addi d (addi e f))))
+
+    def sameTwice : run Π (+ a : U32) → Π (+ b : U32) → Π (+ c : U32) → Π (+ d : U32) → Π (+ e : U32) → Π (+ f : U32) → U32 :=
+      λ (+ a : U32) → λ (+ b : U32) → λ (+ c : U32) → λ (+ d : U32) → λ (+ e : U32) → λ (+ f : U32) →
+        addi (add2 a b c d e f) (add2 a b c d e f)
+
+    def joined : run Π (+ p : U32) → Π (+ a : U32) → Π (+ b : U32) → Π (+ c : U32) → Π (+ d : U32) → Π (+ e : U32) → Π (+ f : U32) → U32 :=
+      λ (+ p : U32) → λ (+ a : U32) → λ (+ b : U32) → λ (+ c : U32) → λ (+ d : U32) → λ (+ e : U32) → λ (+ f : U32) →
+        addi
+          (match (eqi p (toU32 0)) motive (λ _ → U32)
+            | wtrue => add2 a b c d e f
+            | wfalse => add2 a b c d (addi e (toU32 7)) f)
+          (add2 a b c d e f)
+
+    def foldSame : run Π (+ c0 : U32) → Π (+ c1 : U32) → Π (+ c2 : U32) → Π (+ c3 : U32) → Π (+ same : U32) → Π (+ s : Slice) → U32 :=
+      λ (+ c0 : U32) → λ (+ c1 : U32) → λ (+ c2 : U32) → λ (+ c3 : U32) → λ (+ same : U32) → λ (+ s : Slice) →
+        sliceFold U32 (toU32 0)
+          (λ (b : U8) → λ (_r : Slice) → λ (a : U32) →
+            addi (addi a (asU32 b)) (addi same (addi c0 (addi c1 (addi c2 c3)))))
+          s
+    """)
+
+    u32 = &{:word, :u32, &1}
+    six = Enum.map([1, 2, 3, 4, 5, 6], u32)
+
+    cases = [
+      {"sameTwice", six},
+      {"joined", [u32.(0) | six]},
+      {"joined", [u32.(1) | six]},
+      {"foldSame", [u32.(1), u32.(2), u32.(3), u32.(4), u32.(10), {:bytes, <<1, 2>>}]}
+    ]
+
+    {funs, reps} = image!(Path.join(dir, "reuse.muro"))
+    agree_proto!(dir, "reuse", funs, reps, cases)
+  end
+
+  # hold keeps seven words across tick, so it uses r8-r11. wrap keeps
+  # its own eight words across that call. A restore that puts the wrong
+  # word back changes wrap's sum.
+  test "high registers survive a callee that also keeps values in them" do
+    dir = tmp_dir()
+    params = Enum.map_join(0..7, " → ", &"Π (+ a#{&1} : U32)")
+    binders = Enum.map_join(0..7, " → ", &"λ (+ a#{&1} : U32)")
+    rest = Enum.reduce(7..1//-1, "a1", fn i, acc -> "addi a#{i} (#{acc})" end)
+
+    File.write!(Path.join(dir, "highs.muro"), """
+    def tick : run Π (+ x : U32) → U32 :=
+      λ (+ x : U32) → addi x (toU32 1)
+
+    def hold : run #{params} → U32 :=
+      #{binders} → addi (tick a0) (#{rest})
+
+    def wrap : run #{params} → U32 :=
+      #{binders} → addi (hold a0 a1 a2 a3 a4 a5 a6 a7) (addi a0 (#{rest}))
+    """)
+
+    u32 = &{:word, :u32, &1}
+    args = Enum.map(1..8, u32)
+    {funs, reps} = image!(Path.join(dir, "highs.muro"))
+    agree_proto!(dir, "highs", funs, reps, [{"hold", args}, {"wrap", args}])
+  end
+
+  # Sixteen words do not fit in the register pool, so some stack
+  # arguments stay in the incoming slot. The far frame pushes that
+  # slot past 1020. Reading the wrong slot changes the sum.
+  test "pinned incoming stack arguments keep the caller's words, including past 1020" do
+    dir = tmp_dir()
+    n = 260
+    names = Enum.map_join(0..(n - 1), " ", &"f#{&1}")
+    fields = Enum.map_join(0..(n - 1), " → ", &"Π (+ f#{&1} : U32)")
+    zeros = Enum.map_join(0..(n - 1), " ", fn _ -> "(toU32 0)" end)
+    params = Enum.map_join(0..15, " → ", &"Π (+ a#{&1} : U32)")
+    binders = Enum.map_join(0..15, " → ", &"λ (+ a#{&1} : U32)")
+    near = Enum.reduce(15..1//-1, "a0", fn i, acc -> "addi a#{i} (#{acc})" end)
+    far = Enum.reduce(15..0//-1, "f259", fn i, acc -> "addi a#{i} (#{acc})" end)
+
+    File.write!(Path.join(dir, "pinned.muro"), """
+    unboxed data Far : Type where
+      far : #{fields} → Far
+
+    def mkFar : run Far :=
+      far #{zeros}
+
+    def pinNear : run #{params} → U32 :=
+      #{binders} → #{near}
+
+    def pinFar : run #{params} → U32 :=
+      #{binders} →
+        match mkFar motive (λ _ → U32)
+          | far #{names} => #{far}
+    """)
+
+    source = lower!(dir, "pinned", :alloc)
+    far_text = function_text(source, "pinFar")
+    assert incoming_base(far_text) > 1020
+    assert far_text =~ ~r/ldr r\d+, \[r7, #/
+
+    u32 = &{:word, :u32, &1}
+    args = Enum.map(1..16, u32)
+    {funs, reps} = image!(Path.join(dir, "pinned.muro"))
+    agree_proto!(dir, "pinned", funs, reps, [{"pinNear", args}, {"pinFar", args}])
+  end
+
+  # looped stores one stack word before the loop and the body agrees, so
+  # the store in the loop is skipped and sum1 still reads the word.
+  # loopRedef changes the word, so the store in the loop has to run.
+  # smash writes the outgoing word and is not a known callee, so the
+  # following store runs. top and mid each keep five words in r6 and
+  # r8-r11, which is two save batches, and each calls a function that
+  # writes those registers.
+  test "a loop, an unknown call, and a multi-batch restore return the caller's words" do
+    dir = tmp_dir()
+
+    sum1 =
+      alloc_fun("sum1", ".Ls1", 0, ["sum1"], [
+        {:bind, :x, {:in, 0}},
+        {:ret, [{:x, 0}]}
+      ])
+
+    looped =
+      alloc_fun("looped", ".Llp", 4, ["sum1"], [
+        {:bind, :n, {:reg, 0}},
+        {:bind, :a, {:reg, 1}},
+        {:bind, :acc, {:reg, 2}},
+        {:sout, :a, 0},
+        {:label, "Lloop"},
+        {:op, [], [:n], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :eq, "Ldone"},
+        {:sout, :a, 0},
+        {:call, "sum1", [], [{:got, 0}]},
+        {:op, [:acc], [:acc, :got], 0, &add_regs/3},
+        {:op, [:n], [:n], 0, &dec_reg/3},
+        {:br, :al, "Lloop"},
+        {:label, "Ldone"},
+        {:ret, [{:acc, 0}]}
+      ])
+
+    redef =
+      alloc_fun("loopRedef", ".Lrd", 4, ["sum1"], [
+        {:bind, :n, {:reg, 0}},
+        {:bind, :a, {:reg, 1}},
+        {:bind, :acc, {:reg, 2}},
+        {:sout, :a, 0},
+        {:label, "Lredef"},
+        {:op, [], [:n], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :eq, "LredefDone"},
+        {:op, [:a], [:a], 0, &inc_reg/3},
+        {:sout, :a, 0},
+        {:call, "sum1", [], [{:got, 0}]},
+        {:op, [:acc], [:acc, :got], 0, &add_regs/3},
+        {:op, [:n], [:n], 0, &dec_reg/3},
+        {:br, :al, "Lredef"},
+        {:label, "LredefDone"},
+        {:ret, [{:acc, 0}]}
+      ])
+
+    smashed =
+      alloc_fun("smashRet", ".Lsm", 4, ["sum1"], [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:call, "smash", [], []},
+        {:sout, :a, 0},
+        {:call, "sum1", [], [{:got, 0}]},
+        {:ret, [{:got, 0}]}
+      ])
+
+    five = [
+      {:bind, :v0, {:reg, 0}},
+      {:bind, :v1, {:reg, 1}},
+      {:bind, :v2, {:reg, 2}},
+      {:bind, :v3, {:reg, 3}},
+      {:bind, :v4, {:in, 0}}
+    ]
+
+    mid =
+      alloc_fun(
+        "mid",
+        ".Lmid",
+        0,
+        [],
+        five ++
+          [{:call, "trash", [], []}] ++
+          weigh(:s, [:v0, :v1, :v2, :v3, :v4]) ++ [{:ret, [{:s, 0}]}],
+        [4, 5]
+      )
+
+    top =
+      alloc_fun(
+        "top",
+        ".Ltop",
+        4,
+        ["mid"],
+        five ++
+          [
+            {:sout, :v4, 0},
+            {:call, "mid",
+             [{:v0, {:reg, 0}}, {:v1, {:reg, 1}}, {:v2, {:reg, 2}}, {:v3, {:reg, 3}}], [{:m, 0}]}
+          ] ++
+          weigh(:s, [:v0, :v1, :v2, :v3, :v4]) ++
+          [{:op, [:s], [:s, :m], 0, &add_regs/3}, {:ret, [{:s, 0}]}],
+        [4, 5]
+      )
+
+    hand_src = """
+    .syntax unified
+    .arch armv6-m
+    .cpu cortex-m0
+    .thumb
+    #{sum1}
+    #{looped}
+    #{redef}
+    #{smashed}
+    #{mid}
+    #{top}
+    #{smash_text()}
+    #{trash_text()}
+    """
+
+    File.write!(Path.join(dir, "hand.s"), hand_src)
+
+    main = """
+      push {r4, lr}
+      sub sp, #8
+      movs r0, #3
+      movs r1, #5
+      movs r2, #0
+      bl looped
+      bl put_hex32
+      bl put_nl
+      movs r0, #3
+      movs r1, #5
+      movs r2, #0
+      bl loopRedef
+      bl put_hex32
+      bl put_nl
+      movs r0, #5
+      bl smashRet
+      bl put_hex32
+      bl put_nl
+      movs r0, #1
+      movs r1, #2
+      movs r2, #3
+      movs r3, #4
+      movs r4, #5
+      str r4, [sp]
+      bl mid
+      bl put_hex32
+      bl put_nl
+      movs r0, #1
+      movs r1, #2
+      movs r2, #3
+      movs r3, #4
+      movs r4, #5
+      str r4, [sp]
+      bl top
+      bl put_hex32
+      bl put_nl
+      add sp, #8
+      pop {r4, pc}
+    """
+
+    weight = 1 + (2 <<< 4) + (3 <<< 8) + (4 <<< 12) + (5 <<< 16)
+
+    assert run_proto!(dir, "hand", main, "") ==
+             Enum.map_join([15, 21, 5, weight, weight + weight], "", &hex_line/1)
+  end
+
   test "a Nat used after a call is kept in a callee-saved register" do
     dir = tmp_dir()
 
@@ -2144,6 +2422,155 @@ defmodule Muro.EmitAsmTest do
         _ -> []
       end
     end)
+  end
+
+  defp alloc_fun(name, prefix, out_bytes, known, ops, reserved \\ []) do
+    spec = %{
+      name: name,
+      export: true,
+      prefix: prefix,
+      ops: ops,
+      mems: [],
+      out_bytes: out_bytes,
+      known: MapSet.new(known),
+      reserved: reserved
+    }
+
+    {:ok, text} = Muro.Emit.AsmAlloc.lower(spec)
+    text
+  end
+
+  defp add_regs([d], [a, g], _) do
+    base = if d == a, do: [], else: ["  movs r#{d}, r#{a}"]
+    base ++ ["  adds r#{d}, r#{g}"]
+  end
+
+  defp dec_reg([d], [s], _) do
+    if d == s, do: ["  subs r#{d}, #1"], else: ["  subs r#{d}, r#{s}, #1"]
+  end
+
+  defp inc_reg([d], [s], _) do
+    if d == s, do: ["  adds r#{d}, #1"], else: ["  adds r#{d}, r#{s}, #1"]
+  end
+
+  # dest = s0 + (s1 << 4) + (s2 << 8) + ... The shifts are 0, 4, 8, ...
+  defp weigh(dest, sources) do
+    [{first, 0} | rest] = Enum.zip(sources, Enum.map(0..(length(sources) - 1), &(&1 * 4)))
+
+    start = [
+      {:op, [dest], [first], 0, fn [d], [a], _ -> ["  movs r#{d}, r#{a}"] end}
+    ]
+
+    Enum.reduce(rest, start, fn {v, sh}, ops ->
+      ops ++
+        [
+          {:op, [dest], [dest, v], 0,
+           fn [d], [a, b], _ ->
+             base = if d == a, do: [], else: ["  movs r#{d}, r#{a}"]
+             base ++ ["  lsls r#{b}, r#{b}, ##{sh}", "  adds r#{d}, r#{b}"]
+           end}
+        ]
+    end)
+  end
+
+  defp hex_line(n) do
+    hex = n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0")
+    hex <> "\n"
+  end
+
+  # Bytes from the entry sp to the first incoming word: the pushes,
+  # including the high-register batches, plus the frame subtraction.
+  defp incoming_base(text) do
+    {push, sub} =
+      text
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reduce_while({0, 0}, fn line, {push, sub} ->
+        cond do
+          line == "" or String.starts_with?(line, ".") or String.starts_with?(line, "@") or
+              String.ends_with?(line, ":") ->
+            {:cont, {push, sub}}
+
+          Regex.match?(~r/^push \{/, line) ->
+            regs =
+              line
+              |> String.trim_trailing("}")
+              |> String.split("{", parts: 2)
+              |> Enum.at(1)
+              |> String.split(",")
+
+            {:cont, {push + length(regs) * 4, sub}}
+
+          Regex.match?(~r/^mov r\d+, r\d+$/, line) ->
+            {:cont, {push, sub}}
+
+          match?([_, _], Regex.run(~r/^sub sp, #(\d+)$/, line)) ->
+            [_, n] = Regex.run(~r/^sub sp, #(\d+)$/, line)
+            {:cont, {push, sub + String.to_integer(n)}}
+
+          true ->
+            {:halt, {push, sub}}
+        end
+      end)
+
+    push + sub
+  end
+
+  defp smash_text do
+    """
+    .text
+    .align 1
+    .global smash
+    .type smash, %function
+    .thumb_func
+    smash:
+      movs r0, #99
+      str r0, [sp, #0]
+      bx lr
+    .size smash, .-smash
+    """
+  end
+
+  # Writes r4-r11 and restores them. The caller's multi-batch epilogue
+  # is what puts the caller's own words back after this returns.
+  defp trash_text do
+    """
+    .text
+    .align 1
+    .global trash
+    .type trash, %function
+    .thumb_func
+    trash:
+      push {r4, r5, r6, r7, lr}
+      mov r4, r8
+      mov r5, r9
+      mov r6, r10
+      mov r7, r11
+      push {r4, r5, r6, r7}
+      movs r0, #1
+      mov r8, r0
+      movs r0, #2
+      mov r9, r0
+      movs r0, #3
+      mov r10, r0
+      movs r0, #4
+      mov r11, r0
+      movs r0, #5
+      mov r4, r0
+      movs r0, #6
+      mov r5, r0
+      movs r0, #7
+      mov r6, r0
+      movs r0, #8
+      mov r7, r0
+      pop {r4, r5, r6, r7}
+      mov r8, r4
+      mov r9, r5
+      mov r10, r6
+      mov r11, r7
+      pop {r4, r5, r6, r7, pc}
+    .size trash, .-trash
+    """
   end
 
   defp tmp_dir do
