@@ -275,11 +275,24 @@ word-cong* : ∀ {σ n} {op : WOp} {ts ts′ : List (Tm n)}
   → σ ⊢[ spec ] word op ts ⇛* word op ts′
 word-cong* {σ} {op = op} red = only* (go red)
   where
-  pad : ∀ {ts ts′} (t : Tm _)
-    → OnlyWord {σ} op (word op ts) (word op ts′)
-    → OnlyWord {σ} op (word op (t ∷ ts)) (word op (t ∷ ts′))
-  pad _ ow-refl = ow-refl
-  pad t (ow-step st r) = ow-step (⇛L-∷ (⇛-refl t) st) (pad t r)
+  -- `word` repeats its operator. Match `OnlyWord` while the
+  -- endpoints are variables, and carry the concrete `word`s as equations.
+  word-inj : ∀ {n} (op₀ op₁ : WOp) (xs ys : List (Tm n)) →
+    word op₀ xs ≡ word op₁ ys → (op₀ ≡ op₁) × (xs ≡ ys)
+  word-inj _ _ _ _ refl = refl , refl
+
+  pad : ∀ {u v} (t : Tm _) → OnlyWord {σ} op u v →
+        ∀ ts ts′ → u ≡ word op ts → v ≡ word op ts′ →
+        OnlyWord {σ} op (word op (t ∷ ts)) (word op (t ∷ ts′))
+  pad t ow-refl ts ts′ eq eq′ =
+    let _ , eqts = word-inj op op ts ts′ (trans (sym eq) eq′)
+    in subst (λ zs → OnlyWord {σ} op (word op (t ∷ ts)) (word op (t ∷ zs)))
+             eqts ow-refl
+  pad t (ow-step {ts = ts0} {ts′ = ts1} {u = u0} st r) ts ts′ eq eq′ =
+    let _ , eqts = word-inj op op ts0 ts eq
+    in subst (λ zs → OnlyWord {σ} op (word op (t ∷ zs)) (word op (t ∷ ts′)))
+             eqts
+             (ow-step (⇛L-∷ (⇛-refl t) st) (pad t r ts1 ts′ refl eq′))
 
   headOW : ∀ {a a′} (as : List (Tm _))
     → σ ⊢[ spec ] a ⇛* a′
@@ -290,8 +303,8 @@ word-cong* {σ} {op = op} red = only* (go red)
   go : ∀ {ts ts′} → σ ⊢[ spec ] ts ⇛L* ts′
     → OnlyWord {σ} op (word op ts) (word op ts′)
   go ⇛L*-[] = ow-refl
-  go (⇛L*-∷ {a′ = a′} {as = as} ra ras) =
-    ow-trans (headOW as ra) (pad a′ (go ras))
+  go (⇛L*-∷ {a′ = a′} {as = as} {as′ = as′} ra ras) =
+    ow-trans (headOW as ra) (pad a′ (go ras) as as′ refl refl)
 
 -- Opaque outside this block so Productive does not unfold the
 -- well-founded `go` proof.
