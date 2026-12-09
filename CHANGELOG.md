@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.27.7
+
+Callers change nothing. This is a change to the test suite only, and it adds nothing to the emitted output or to the CLI.
+
+The test suite left its temporary directories behind. A run created thousands of directories under the system temp directory (`muro_synth_loop_`, `muro-contract-`, `muro-temporal-emit-`, `muro-axiom-`, and many more prefixes) and left most of them behind, so a machine that ran the suite repeatedly filled its disk. Now `test/test_helper.exs` makes one directory for the run, points `TMPDIR` at it, and removes it when the suite ends. Every `System.tmp_dir!/0` call in a test, in the code under test, and in a process a test starts lands there, so a new test cannot forget to clean up. A run that was killed before it could clean up leaves its directory behind, and the next run removes it once the process that made it is gone. Caches that are meant to outlive a run (the Go module cache, the TypeScript compiler, and the cargo target directory of the GPU test) stay in the system temp directory, through `Muro.TestTmp.shared_dir/0`. One test wrote a fixed file in `/tmp`; it now writes under the run's directory. The `muro_visor` tests do the same.
+
+The library code under `lib/` already removes the directories it makes (`muro-git-` and the Hex tarball path) on every path, so it is unchanged.
+
+### Package
+
+- `test/support/test_tmp.ex`: the helper that makes and removes the run directory.
+- `test/fixtures/emit-examples.digest`: the Go, Lean, and Haskell headers carrying 0.27.7.
+- `muro_visor` depends on `{:muro, "~> 0.27.7"}`.
+- Version 0.27.7.
+
 ## 0.27.6
 
 Callers change nothing. This is additive.

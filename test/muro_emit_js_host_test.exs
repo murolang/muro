@@ -592,7 +592,7 @@ defmodule Muro.EmitJSHostTest do
         path
 
       nil ->
-        path = Path.join(System.tmp_dir!(), "muro-tsc/node_modules/.bin/tsc")
+        path = Path.join(Muro.TestTmp.shared_dir(), "muro-tsc/node_modules/.bin/tsc")
         if File.regular?(path), do: path
     end
   end

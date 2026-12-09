@@ -34,7 +34,7 @@ defmodule Muro.GpuLiveTest do
     File.mkdir_p!(Path.join(dir, "src/bin"))
     File.write!(Path.join(dir, "src/bin/gpu_run.rs"), runner())
 
-    target = Path.join(System.tmp_dir!(), "muro_gpu_target")
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_gpu_target")
     File.mkdir_p!(target)
 
     {out, status} =

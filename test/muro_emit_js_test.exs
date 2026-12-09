@@ -17,7 +17,7 @@ defmodule Muro.EmitJSTest do
             path
 
           nil ->
-            bin = Path.join(System.tmp_dir!(), "muro-tsc/node_modules/.bin/tsc")
+            bin = Path.join(Muro.TestTmp.shared_dir(), "muro-tsc/node_modules/.bin/tsc")
 
             cond do
               File.regular?(bin) ->
@@ -27,7 +27,7 @@ defmodule Muro.EmitJSTest do
                 nil
 
               true ->
-                prefix = Path.join(System.tmp_dir!(), "muro-tsc")
+                prefix = Path.join(Muro.TestTmp.shared_dir(), "muro-tsc")
                 File.mkdir_p!(prefix)
 
                 case System.cmd(
