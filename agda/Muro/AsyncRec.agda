@@ -34,12 +34,12 @@ open import Data.List.Base using (List; []; _∷_; _++_; length)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc; _+_; _*_)
 open import Data.Nat.Properties using (_≟_)
-open import Data.Product using (_×_; _,_)
+open import Data.Product using (_×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_==_)
 open import Data.List.Properties using (≡-dec)
 open import Data.List.Relation.Unary.Any using (Any; here; there)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; trans)
 open import Relation.Nullary.Decidable.Core using (Dec)
   renaming (yes to yes′; no to no′)
 
@@ -735,20 +735,27 @@ toks≟ = ≡-dec tok≟
 nats≟ : (xs ys : List ℕ) → Dec (xs ≡ ys)
 nats≟ = ≡-dec _≟_
 
+rc-inj : ∀ {a b c d e f a′ b′ c′ d′ e′ f′} →
+  rc a b c d e f ≡ rc a′ b′ c′ d′ e′ f′ →
+  (a ≡ a′) × (b ≡ b′) × (c ≡ c′) × (d ≡ d′) × (e ≡ e′) × (f ≡ f′)
+rc-inj refl = refl , refl , refl , refl , refl , refl
+
 conf≟ : (x y : RConf) → Dec (x ≡ y)
-conf≟ (rc a b c d e f) (rc a′ b′ c′ d′ e′ f′) with a ≟ a′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl with b ≟ b′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl with toks≟ c c′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl with toks≟ d d′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl with nats≟ e e′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl with nats≟ f f′
-... | no′ ¬p = no′ (λ { refl → ¬p refl })
-... | yes′ refl = yes′ refl
+conf≟ (rc a b c d e f) (rc a′ b′ c′ d′ e′ f′)
+  with a ≟ a′ | b ≟ b′ | toks≟ c c′ | toks≟ d d′ | nats≟ e e′ | nats≟ f f′
+... | yes′ a≡ | yes′ b≡ | yes′ c≡ | yes′ d≡ | yes′ e≡ | yes′ f≡ =
+  yes′ (trans (cong (λ x → rc x b c d e f) a≡)
+      (trans (cong (λ x → rc a′ x c d e f) b≡)
+      (trans (cong (λ x → rc a′ b′ x d e f) c≡)
+      (trans (cong (λ x → rc a′ b′ c′ x e f) d≡)
+      (trans (cong (λ x → rc a′ b′ c′ d′ x f) e≡)
+             (cong (λ x → rc a′ b′ c′ d′ e′ x) f≡))))))
+... | no′ ¬p | _ | _ | _ | _ | _ = no′ (λ q → ¬p (proj₁ (rc-inj q)))
+... | _ | no′ ¬p | _ | _ | _ | _ = no′ (λ q → ¬p (proj₁ (proj₂ (rc-inj q))))
+... | _ | _ | no′ ¬p | _ | _ | _ = no′ (λ q → ¬p (proj₁ (proj₂ (proj₂ (rc-inj q)))))
+... | _ | _ | _ | no′ ¬p | _ | _ = no′ (λ q → ¬p (proj₁ (proj₂ (proj₂ (proj₂ (rc-inj q))))))
+... | _ | _ | _ | _ | no′ ¬p | _ = no′ (λ q → ¬p (proj₁ (proj₂ (proj₂ (proj₂ (proj₂ (rc-inj q)))))))
+... | _ | _ | _ | _ | _ | no′ ¬p = no′ (λ q → ¬p (proj₂ (proj₂ (proj₂ (proj₂ (proj₂ (rc-inj q)))))))
 
 elemB : RConf → List RConf → Bool
 elemB c [] = false
