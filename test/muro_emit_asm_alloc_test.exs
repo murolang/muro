@@ -466,6 +466,270 @@ defmodule Muro.EmitAsmAllocTest do
     end
   end
 
+  describe "spilled incoming stack arguments" do
+    test "a spilled incoming word is read from the slot where it arrived" do
+      regs = for i <- 0..3, do: :"r#{i}"
+      stack = for i <- 0..9, do: :"s#{i}"
+
+      binds =
+        for({v, i} <- Enum.with_index(regs), do: {:bind, v, {:reg, i}}) ++
+          for({v, i} <- Enum.with_index(stack), do: {:bind, v, {:in, 4 * i}})
+
+      ops =
+        binds ++
+          Enum.with_index(regs ++ stack, fn v, i -> {:mstr, v, 0, rem(i, 2)} end) ++
+          [{:ret, []}]
+
+      assign = AsmAlloc.allocate(ops)
+      pinned = for {v, {:in, off}} <- assign, v in stack, do: {v, off}
+      assert pinned != []
+      refute Enum.any?(regs, &match?({:in, _}, assign[&1]))
+
+      {:ok, body} = AsmAlloc.lower(mem_spec(ops))
+      {push_bytes, frame} = prologue_span(body)
+
+      Enum.each(pinned, fn {_v, off} ->
+        addr = frame + push_bytes + off
+        assert body =~ ~r/ldr r[0-9]+, \[sp, ##{addr}\]/, body
+        refute reloaded_copy?(body, addr, frame), body
+      end)
+
+      assemble_dump!(header() <> body)
+    end
+
+    test "materializing r12 still has an emergency slot" do
+      # Eight values fill r0–r6 and r12. r12 is not saved, and r8–r11
+      # are free. The op names r12 first, so that word parks a live low
+      # register. The park needs an emergency slot.
+      regs = for i <- 0..7, do: :"v#{i}"
+
+      ops =
+        for({v, i} <- Enum.with_index(regs), do: {:bind, v, {:reg, rem(i, 4)}}) ++
+          [
+            {:op, [], [:v7], 0, fn _, [h], _ -> ["  cmp r#{h}, #0"] end}
+          ] ++
+          Enum.map(0..6, fn i ->
+            {:op, [], [:"v#{i}"], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end}
+          end) ++
+          [{:ret, [{:v0, 0}]}]
+
+      assign = AsmAlloc.allocate(ops)
+      assert {:reg, 12} = assign[:v7]
+
+      refute Enum.any?(assign, fn
+               {_, {:reg, r}} -> r in 8..11
+               _ -> false
+             end)
+
+      {:ok, body} = AsmAlloc.lower(spec(ops))
+      assemble_dump!(header() <> body)
+    end
+
+    test "an incoming word kept in a register is still copied into that register" do
+      ops = [
+        {:bind, :x, {:in, 0}},
+        {:call, "foo", [], []},
+        {:ret, [{:x, 0}]}
+      ]
+
+      assign = AsmAlloc.allocate(ops)
+      assert {:reg, r} = assign[:x]
+      assert r in [4, 5, 6, 8, 9, 10, 11]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops))
+      {push_bytes, frame} = prologue_span(body)
+      assert "ldr r#{r}, [sp, ##{frame + push_bytes}]" in insts(body)
+      assemble_dump!(header() <> body)
+    end
+  end
+
+  describe "outgoing stack arguments" do
+    test "a repeated outgoing word is stored once, including across a call" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :b, {:reg, 1}},
+        {:sout, :a, 0},
+        {:sout, :b, 4},
+        {:call, "f", [{:a, {:reg, 0}}, {:b, {:reg, 1}}], []},
+        {:sout, :a, 0},
+        {:sout, :b, 4},
+        {:call, "g", [{:a, {:reg, 0}}, {:b, {:reg, 1}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 8))
+      assert count_sp_str(body, 0) == 1
+      assert count_sp_str(body, 4) == 1
+
+      via_call = [
+        {:bind, :a, {:reg, 0}},
+        {:call, "f", [{:a, {:out, 0}}], []},
+        {:call, "g", [{:a, {:out, 0}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, call_body} = AsmAlloc.lower(spec(via_call, 8))
+      assert count_sp_str(call_body, 0) == 1
+      assemble_dump!(header() <> body)
+      assemble_dump!(header() <> call_body)
+    end
+
+    test "a store is repeated after the virtual is defined again" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:sout, :a, 0},
+        {:call, "f", [{:a, {:reg, 0}}], []},
+        {:op, [:a], [:a], 0, fn [d], [s], _ -> ["  adds r#{d}, r#{s}, #1"] end},
+        {:sout, :a, 0},
+        {:call, "g", [{:a, {:reg, 0}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 4))
+      assert count_sp_str(body, 0) == 2
+
+      call_args = [
+        {:bind, :a, {:reg, 0}},
+        {:call, "f", [{:a, {:out, 0}}], []},
+        {:op, [:a], [:a], 0, fn [d], [s], _ -> ["  adds r#{d}, r#{s}, #1"] end},
+        {:call, "g", [{:a, {:out, 0}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, call_body} = AsmAlloc.lower(spec(call_args, 4))
+      assert count_sp_str(call_body, 0) == 2
+      assemble_dump!(header() <> body)
+      assemble_dump!(header() <> call_body)
+    end
+
+    test "a join stores when one predecessor did not, and a loop header keeps its store" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :p, {:reg, 1}},
+        {:op, [], [:p], 0, fn _, [r], _ -> ["  cmp r#{r}, #0"] end},
+        {:br, :eq, "Lyes"},
+        {:sout, :a, 0},
+        {:br, :al, "Join"},
+        {:label, "Lyes"},
+        {:label, "Join"},
+        {:sout, :a, 0},
+        {:call, "f", [{:a, {:reg, 0}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops, 8))
+      assert count_sp_str(body, 0) == 2
+
+      differ = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :b, {:reg, 1}},
+        {:sout, :a, 0},
+        {:sout, :b, 0},
+        {:call, "f", [{:b, {:reg, 0}}], []},
+        {:ret, []}
+      ]
+
+      {:ok, both} = AsmAlloc.lower(spec(differ, 8))
+      assert count_sp_str(both, 0) == 2
+
+      loop = [
+        {:bind, :a, {:reg, 0}},
+        {:label, "L"},
+        {:sout, :a, 0},
+        {:call, "f", [{:a, {:reg, 0}}], []},
+        {:br, :al, "L"}
+      ]
+
+      {:ok, loop_body} = AsmAlloc.lower(spec(loop, 8))
+      assert count_sp_str(loop_body, 0) == 1
+      assert str_before_bl?(loop_body, 0)
+      assemble_dump!(header() <> body)
+      assemble_dump!(header() <> both)
+      assemble_dump!(header() <> loop_body)
+    end
+  end
+
+  describe "callee-saved high registers" do
+    test "r8 and r9 are saved with mov and push, and restored with pop and mov" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :b, {:reg, 1}},
+        {:bind, :c, {:reg, 2}},
+        {:bind, :d, {:reg, 3}},
+        {:bind, :e, {:in, 0}},
+        {:call, "foo", [], []},
+        {:op, [:s], [:a, :b, :c, :d, :e], 0,
+         fn [d], [a, b, c, e, f], _ ->
+           [
+             "  adds r#{d}, r#{a}, r#{b}",
+             "  adds r#{d}, r#{c}",
+             "  adds r#{d}, r#{e}",
+             "  adds r#{d}, r#{f}"
+           ]
+         end},
+        {:ret, [{:s, 0}]}
+      ]
+
+      {:ok, body} = AsmAlloc.lower(spec(ops))
+
+      assert body =~
+               ~r/push \{r4, r5, r6, r7, lr\}\n  mov r4, r8\n  mov r5, r9\n  push \{r4, r5\}\n/
+
+      assert body =~
+               ~r/pop \{r4, r5\}\n  mov r8, r4\n  mov r9, r5\n  pop \{r4, r5, r6, r7, pc\}/
+
+      refute body =~ ~r/str r7, \[sp/
+      refute body =~ "r12"
+      assemble_dump!(header() <> body)
+    end
+
+    test "one high register is one extra push, and a function with none pushes once" do
+      ops = [
+        {:bind, :a, {:reg, 0}},
+        {:bind, :b, {:reg, 1}},
+        {:bind, :c, {:reg, 2}},
+        {:bind, :d, {:reg, 3}},
+        {:call, "foo", [], []},
+        {:ret, [{:a, 0}, {:b, 1}, {:c, 2}, {:d, 3}]}
+      ]
+
+      {:ok, one} = AsmAlloc.lower(spec(ops))
+      assert one =~ ~r/push \{r4, r5, r6, r7, lr\}\n  mov r4, r8\n  push \{r4\}\n/
+      assert one =~ ~r/pop \{r4\}\n  mov r8, r4\n  pop \{r4, r5, r6, r7, pc\}/
+      assemble_dump!(header() <> one)
+
+      leaf = [
+        {:bind, :x, {:reg, 0}},
+        {:call, "foo", [], []},
+        {:ret, [{:x, 0}]}
+      ]
+
+      {:ok, none} = AsmAlloc.lower(spec(leaf))
+      assert length(insts(none, "push")) == 1
+      refute none =~ "r8"
+      assemble_dump!(header() <> none)
+    end
+
+    test "r12 is used and is not saved in the prologue" do
+      # Eight values fill r0–r6 and then r12. Each of the first seven is
+      # stored on its own, so the eighth stays live and is returned from
+      # r12. The prologue does not mention r12.
+      binds = for i <- 0..7, do: {:bind, :"v#{i}", {:reg, rem(i, 4)}}
+
+      ops =
+        binds ++
+          Enum.with_index(0..6, fn i, n -> {:mstr, :"v#{i}", 0, rem(n, 2)} end) ++
+          [{:ret, [{:v7, 0}]}]
+
+      {:ok, body} = AsmAlloc.lower(mem_spec(ops))
+      pro = prologue_insts(body)
+      refute Enum.any?(pro, &String.contains?(&1, "r12")), inspect(pro)
+      assert "mov r0, r12" in insts(body)
+      refute body =~ "mov r7, r12"
+      assemble_dump!(header() <> body)
+    end
+  end
+
   defp far_body(ops) do
     {:ok, body} =
       AsmAlloc.lower(%{
@@ -489,15 +753,88 @@ defmodule Muro.EmitAsmAllocTest do
 
   defp insts(body, prefix), do: Enum.filter(insts(body), &String.starts_with?(&1, prefix))
 
-  defp spec(ops) do
+  defp spec(ops, out_bytes \\ 0) do
     %{
       name: "t",
       export: true,
       prefix: ".Lt",
       ops: ops,
       mems: [],
+      out_bytes: out_bytes
+    }
+  end
+
+  defp mem_spec(ops) do
+    %{
+      name: "t",
+      export: true,
+      prefix: ".Lt",
+      ops: ops,
+      mems: [%{id: 0, words: 2, align: 4}],
       out_bytes: 0
     }
+  end
+
+  # Bytes pushed before the frame subtraction, and the frame itself.
+  # The high-register save is a push between the two.
+  defp prologue_span(body) do
+    pro = prologue_insts(body)
+
+    push_bytes =
+      pro
+      |> Enum.filter(&String.starts_with?(&1, "push "))
+      |> Enum.map(fn "push {" <> rest ->
+        rest |> String.trim_trailing("}") |> String.split(",") |> length()
+      end)
+      |> Enum.sum()
+      |> Kernel.*(4)
+
+    frame =
+      pro
+      |> Enum.filter(&String.starts_with?(&1, "sub sp, #"))
+      |> Enum.map(fn "sub sp, #" <> n -> String.to_integer(n) end)
+      |> Enum.sum()
+
+    {push_bytes, frame}
+  end
+
+  defp prologue_insts(body) do
+    {pushed, rest} =
+      Enum.split_while(insts(body), fn line ->
+        String.starts_with?(line, "push ") or
+          Regex.match?(~r/^mov r[0-7], r(8|9|10|11)$/, line)
+      end)
+
+    {subs, _} = Enum.split_while(rest, &String.starts_with?(&1, "sub sp, #"))
+    pushed ++ subs
+  end
+
+  defp count_sp_str(body, off) do
+    Enum.count(insts(body), &Regex.match?(~r/^str r\d+, \[sp, ##{off}\]$/, &1))
+  end
+
+  defp str_before_bl?(body, off) do
+    lines = insts(body)
+    str = Enum.find_index(lines, &Regex.match?(~r/^str r\d+, \[sp, ##{off}\]$/, &1))
+    bl = Enum.find_index(lines, &String.starts_with?(&1, "bl "))
+    str != nil and bl != nil and str < bl
+  end
+
+  # A bind copy of an incoming word stores it into the frame and a later
+  # use loads that frame slot. A use that stores the word and never
+  # loads it back is not a copy.
+  defp reloaded_copy?(body, addr, frame) do
+    lines = insts(body)
+
+    Enum.any?(Enum.zip(lines, tl(lines)), fn {load, store} ->
+      with [_, reg, src] <- Regex.run(~r/^ldr r(\d+), \[sp, #(\d+)\]$/, load),
+           [_, ^reg, dest] <- Regex.run(~r/^str r(\d+), \[sp, #(\d+)\]$/, store),
+           true <- String.to_integer(src) == addr and String.to_integer(dest) < frame do
+        Enum.any?(lines, &Regex.match?(~r/^ldr r\d+, \[sp, ##{dest}\]$/, &1))
+      else
+        _ -> false
+      end
+    end)
   end
 
   defp header do

@@ -6,10 +6,12 @@ defmodule Muro.Emit.AsmSel do
   word is a virtual register; `Muro.Emit.AsmAlloc` places it in `r0`–`r6`,
   `r12`, or `r8`–`r11`, and spills the rest. A composite parameter stays
   where it arrived: register words are saved, and a stack word is loaded
-  at the use. A composite result is written through the hidden pointer.
-  A call copies one outgoing stack word at a time. A jump inside the
-  function is a plain `b` while the whole function fits the narrow
-  branch range. Past that, the jump is a `bl`.
+  at the use. A spilled stack word keeps the incoming offset as its home.
+  A word already in an outgoing slot is not stored again. A composite
+  result is written through the hidden pointer. A call copies one
+  outgoing stack word at a time. A jump inside the function is a plain
+  `b` while the whole function fits the narrow branch range. Past that,
+  the jump is a `bl`.
   """
 
   import Bitwise

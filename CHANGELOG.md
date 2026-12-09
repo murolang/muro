@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.27.8
+
+Callers change nothing. This is additive.
+
+`--backend asm` reads a spilled stack argument from the slot where it arrived, instead of copying it into the frame. A call stores an outgoing stack word only when that word is not already there, including across calls in the same function: a generated function does not modify the stack arguments it was given. A callee-saved high register (`r8`–`r11`) is saved by moving it into a low register and pushing that register, and restored with `pop` and `mov`, and only when the function uses it. `r12` stays caller-saved. The image is still Thumb-1 for Cortex-M0. Proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the asm output and for the headers carrying 0.27.8.
+- Version 0.27.8.
+
 ## 0.27.7
 
 Callers change nothing. This changes the test suite and the release workflow only, and it adds nothing to the emitted output or to the CLI.
