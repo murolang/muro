@@ -21,10 +21,11 @@ defmodule Muro.TestTmp do
   #     failure, such as "Operation not permitted" for another user's process,
   #     counts as alive, and a missing `kill` counts as alive too.
   #
-  # To remove a run directory the reaper first renames it to a tombstone, checks
-  # the pid again, and deletes it only if the pid is still gone. If the pid is
-  # alive now, the directory is renamed back. A pid that was reused by a new run
-  # does not matter: the new run has its own random suffix.
+  # To remove a run directory the reaper first renames it to a tombstone and then
+  # deletes the tombstone. The checks above run before the rename. A tombstone
+  # is never renamed back: the directory was already judged stale, and a pid
+  # that was reused by a new run does not matter, because the new run has its
+  # own random suffix and so its own directory.
   #
   # A cache that is meant to outlive one run (the Go module cache, the
   # TypeScript compiler, the cargo target directory) lives in `shared_dir/0`,
@@ -103,7 +104,7 @@ defmodule Muro.TestTmp do
       tomb = Path.join(base, "#{prefix}-reap-#{pid}-#{random()}")
 
       case File.rename(path, tomb) do
-        :ok -> settle_tombstone(tomb, path, pid, uid, alive?)
+        :ok -> delete_tombstone(tomb, uid)
         _ -> :ok
       end
     end
@@ -119,15 +120,12 @@ defmodule Muro.TestTmp do
     :ok
   end
 
-  # After the rename: delete if the pid is still gone, otherwise put the
-  # directory back under its name.
-  defp settle_tombstone(tomb, path, pid, uid, alive?) do
-    if removable?(tomb, uid) and not alive?.(pid) do
-      File.rm_rf(tomb)
-    else
-      _ = File.rename(tomb, path)
-    end
-
+  # After the rename the tombstone is deleted. It is not renamed back, even if
+  # the pid is alive now: the directory was judged stale before the rename, and
+  # a new run with a reused pid has its own directory. The tombstone is deleted
+  # only if it is still a directory owned by `uid`.
+  defp delete_tombstone(tomb, uid) do
+    if removable?(tomb, uid), do: File.rm_rf(tomb)
     :ok
   end
 
@@ -213,28 +211,30 @@ defmodule Muro.TestTmp do
   end
 
   defp break_stale_lock(lock) do
-    case File.read(Path.join(lock, "pid")) do
-      {:ok, pid} ->
-        pid = String.trim(pid)
+    content =
+      case File.read(Path.join(lock, "pid")) do
+        {:ok, pid} -> String.trim(pid)
+        {:error, _} -> ""
+      end
 
-        if Regex.match?(~r/\A\d+\z/, pid) and not process_alive?(pid) do
-          File.rm_rf(lock)
-        end
-
-      # The owner writes its pid just after it makes the lock. A lock with no
-      # pid that is older than @lock_grace_s was left by an owner that died
-      # before writing it.
-      {:error, _} ->
-        case File.lstat(lock, time: :posix) do
-          {:ok, %File.Stat{mtime: mtime}} ->
-            if System.os_time(:second) - mtime > @lock_grace_s, do: File.rm_rf(lock)
-
-          _ ->
-            :ok
-        end
+    if Regex.match?(~r/\A\d+\z/, content) do
+      # A valid pid: break the lock only if that process is gone.
+      if not process_alive?(content), do: File.rm_rf(lock)
+    else
+      # No pid file, an empty one, or one that is not a pid. The owner writes
+      # its pid just after it makes the lock, so such a lock is broken only
+      # when it is older than @lock_grace_s. It cannot wedge forever.
+      if lock_older_than_grace?(lock), do: File.rm_rf(lock)
     end
 
     :ok
+  end
+
+  defp lock_older_than_grace?(lock) do
+    case File.lstat(lock, time: :posix) do
+      {:ok, %File.Stat{mtime: mtime}} -> System.os_time(:second) - mtime > @lock_grace_s
+      _ -> false
+    end
   end
 
   @doc """
@@ -292,19 +292,55 @@ defmodule Muro.TestTmp do
 
       case result do
         {_out, 0} ->
-          # An incomplete `muro-tsc` from an earlier run is in the way of the
-          # rename. It has no compiler, so it is replaced.
-          unless File.regular?(bin), do: File.rm_rf(shared)
-          _ = File.rename(staging, shared)
-          :ok
+          case publish(staging, shared) do
+            :ok ->
+              :ok
 
-        _ ->
-          :ok
+            {:error, reason} ->
+              IO.puts(
+                :stderr,
+                "muro tests: the TypeScript compiler was installed in #{staging} but could not be " <>
+                  "moved to #{shared}: #{inspect(reason)}. The staging directory is kept."
+              )
+          end
+
+        {out, status} ->
+          IO.puts(
+            :stderr,
+            "muro tests: npm install of typescript@5 failed (exit #{status}):\n#{out}"
+          )
+
+          File.rm_rf(staging)
       end
-
-      File.rm_rf(staging)
     end
 
     :ok
+  end
+
+  @doc false
+  # Moves a finished staging install to `shared`. If the rename fails, the
+  # target is removed and the rename is tried once more. The staging directory
+  # is never removed here, so a finished install is not lost. `:ops` replaces
+  # `File.rename/2` and `File.rm_rf/1` in tests.
+  def publish(staging, shared, ops \\ []) do
+    rename = Keyword.get(ops, :rename, &File.rename/2)
+    rm_rf = Keyword.get(ops, :rm_rf, &File.rm_rf/1)
+
+    case rename.(staging, shared) do
+      :ok ->
+        :ok
+
+      {:error, first} ->
+        case rm_rf.(shared) do
+          {:ok, _} ->
+            case rename.(staging, shared) do
+              :ok -> :ok
+              {:error, second} -> {:error, {:rename_failed, first, second}}
+            end
+
+          {:error, path, reason} ->
+            {:error, {:remove_target_failed, path, reason, first}}
+        end
+    end
   end
 end

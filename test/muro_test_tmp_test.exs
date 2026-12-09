@@ -154,6 +154,101 @@ defmodule Muro.TestTmpTest do
     end
   end
 
+  test "a pid that is alive after the tombstone rename still has its tombstone deleted", %{
+    base: base
+  } do
+    dir = run_dir(base, @dead_pid)
+    {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+    # Dead on the check before the rename, alive on every later check.
+    alive? = fn _pid -> Agent.get_and_update(calls, fn n -> {n > 0, n + 1} end) end
+
+    Muro.TestTmp.reap(base, alive?: alive?)
+
+    refute File.exists?(dir)
+    assert File.ls!(base) == []
+    assert Agent.get(calls, & &1) == 1
+  end
+
+  test "an invalid lock pid is broken only after the grace period", %{base: base} do
+    for {label, content} <- [{"garbage", "not-a-pid"}, {"empty", ""}] do
+      path = Path.join(base, "bad-" <> label)
+      lock = path <> ".lock"
+      File.mkdir_p!(lock)
+      File.write!(Path.join(lock, "pid"), content)
+
+      # Fresh: kept, so the caller times out.
+      assert Muro.TestTmp.with_lock(path, fn -> :ran end, 1_000) == :timeout, label
+      assert File.dir?(lock), label
+
+      # Older than the 60 second grace period: broken.
+      old = System.os_time(:second) - 120
+      File.touch!(lock, old)
+      assert Muro.TestTmp.with_lock(path, fn -> :ran end, 5_000) == :ran, label
+    end
+  end
+
+  test "publish moves a finished staging install into place", %{base: base} do
+    staging = Path.join(base, "staging")
+    shared = Path.join(base, "shared")
+    File.mkdir_p!(staging)
+    File.write!(Path.join(staging, "tsc"), "x")
+
+    assert Muro.TestTmp.publish(staging, shared) == :ok
+    assert File.regular?(Path.join(shared, "tsc"))
+    refute File.exists?(staging)
+  end
+
+  test "publish retries once after removing a target that is in the way", %{base: base} do
+    staging = Path.join(base, "staging")
+    shared = Path.join(base, "shared")
+    File.mkdir_p!(staging)
+    File.write!(Path.join(staging, "tsc"), "new")
+    File.mkdir_p!(shared)
+    File.write!(Path.join(shared, "partial"), "old")
+
+    {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+    rename = fn from, to ->
+      n = Agent.get_and_update(calls, fn n -> {n, n + 1} end)
+      if n == 0, do: {:error, :eexist}, else: File.rename(from, to)
+    end
+
+    assert Muro.TestTmp.publish(staging, shared, rename: rename) == :ok
+    assert File.regular?(Path.join(shared, "tsc"))
+    refute File.exists?(Path.join(shared, "partial"))
+    refute File.exists?(staging)
+  end
+
+  test "a failed publish keeps the staging install", %{base: base} do
+    staging = Path.join(base, "staging")
+    shared = Path.join(base, "shared")
+    File.mkdir_p!(staging)
+    File.write!(Path.join(staging, "tsc"), "new")
+
+    rename = fn _from, _to -> {:error, :eacces} end
+
+    assert {:error, {:rename_failed, :eacces, :eacces}} =
+             Muro.TestTmp.publish(staging, shared, rename: rename)
+
+    assert File.regular?(Path.join(staging, "tsc"))
+  end
+
+  test "a publish whose target cannot be removed keeps the staging install", %{base: base} do
+    staging = Path.join(base, "staging")
+    shared = Path.join(base, "shared")
+    File.mkdir_p!(staging)
+    File.write!(Path.join(staging, "tsc"), "new")
+
+    rename = fn _from, _to -> {:error, :eexist} end
+    rm_rf = fn path -> {:error, path, :eacces} end
+
+    assert {:error, {:remove_target_failed, ^shared, :eacces, :eexist}} =
+             Muro.TestTmp.publish(staging, shared, rename: rename, rm_rf: rm_rf)
+
+    assert File.regular?(Path.join(staging, "tsc"))
+  end
+
   test "the lock runs one holder at a time", %{base: base} do
     path = Path.join(base, "locked")
     parent = self()

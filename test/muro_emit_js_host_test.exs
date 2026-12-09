@@ -586,6 +586,10 @@ defmodule Muro.EmitJSHostTest do
     status
   end
 
+  # Lookup only, on purpose. This smoke check runs `tsc` if it is on `PATH` or
+  # was installed under the shared temp directory by another test file, and
+  # skips it otherwise. It does not install TypeScript itself, so this file
+  # never waits on npm or on the install lock.
   defp tsc_bin do
     case System.find_executable("tsc") do
       path when is_binary(path) ->
