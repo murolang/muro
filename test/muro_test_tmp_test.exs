@@ -241,9 +241,9 @@ defmodule Muro.TestTmpTest do
     File.write!(Path.join(staging, "tsc"), "new")
 
     rename = fn _from, _to -> {:error, :eexist} end
-    rm_rf = fn path -> {:error, path, :eacces} end
+    rm_rf = fn path -> {:error, :eacces, path} end
 
-    assert {:error, {:remove_target_failed, ^shared, :eacces, :eexist}} =
+    assert {:error, {:remove_target_failed, :eacces, ^shared, :eexist}} =
              Muro.TestTmp.publish(staging, shared, rename: rename, rm_rf: rm_rf)
 
     assert File.regular?(Path.join(staging, "tsc"))

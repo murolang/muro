@@ -338,8 +338,8 @@ defmodule Muro.TestTmp do
               {:error, second} -> {:error, {:rename_failed, first, second}}
             end
 
-          {:error, path, reason} ->
-            {:error, {:remove_target_failed, path, reason, first}}
+          {:error, reason, path} ->
+            {:error, {:remove_target_failed, reason, path, first}}
         end
     end
   end
