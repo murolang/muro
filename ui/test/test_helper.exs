@@ -1,9 +1,8 @@
 # Every temp file a test makes lives under one directory that this run
 # removes when it ends, so a test does not have to remove what it makes.
-tmp_root = Path.join(System.tmp_dir!(), "muro-visor-test-" <> System.pid())
-File.rm_rf!(tmp_root)
-File.mkdir_p!(tmp_root)
-System.put_env("TMPDIR", tmp_root)
-ExUnit.after_suite(fn _result -> File.rm_rf(tmp_root) end)
+# A directory left by a run that was killed is removed by a later run once
+# the process that made it is gone. See `Muro.TestTmp`.
+Code.require_file(Path.expand("../../test/support/test_tmp.ex", __DIR__))
+Muro.TestTmp.install(prefix: "muro-visor-test")
 
 ExUnit.start()

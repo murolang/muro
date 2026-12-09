@@ -3,7 +3,7 @@ defmodule Muro.TestTmp do
 
   # One private temp directory per test run.
   #
-  # `install/0` points `TMPDIR` at a directory made for this run, so every
+  # `install/1` points `TMPDIR` at a directory made for this run, so every
   # `System.tmp_dir!/0` call in a test, in the code under test, and in a
   # subprocess it starts lands under that directory. The directory is removed
   # when the suite ends, so a test no longer has to remove what it makes, and a
@@ -11,19 +11,40 @@ defmodule Muro.TestTmp do
   # leaves its directory behind, and the next run removes it once its OS
   # process is gone.
   #
+  # A run directory is named `<prefix>-<pid>-<random>`. The reaper only ever
+  # looks at names of that shape and at its own tombstones,
+  # `<prefix>-reap-<pid>-<random>`. It removes one only when all of these hold:
+  #
+  #   * the entry is a directory, not a symlink or a file (`File.lstat/1`);
+  #   * it is owned by the current user;
+  #   * the pid is gone: `kill -0` failed and said "No such process". Any other
+  #     failure, such as "Operation not permitted" for another user's process,
+  #     counts as alive, and a missing `kill` counts as alive too.
+  #
+  # To remove a run directory the reaper first renames it to a tombstone, checks
+  # the pid again, and deletes it only if the pid is still gone. If the pid is
+  # alive now, the directory is renamed back. A pid that was reused by a new run
+  # does not matter: the new run has its own random suffix.
+  #
   # A cache that is meant to outlive one run (the Go module cache, the
   # TypeScript compiler, the cargo target directory) lives in `shared_dir/0`,
   # which is the temp directory the run started with.
 
   @shared_env "MURO_TEST_SHARED_TMP"
-  @prefix "muro-test-"
+  @default_prefix "muro-test"
+  @lock_grace_s 60
 
-  def install do
+  @doc """
+  Makes this run's directory, points `TMPDIR` at it, and reaps the run
+  directories of runs that are gone. Options: `:prefix` (default
+  `"muro-test"`).
+  """
+  def install(opts \\ []) do
+    prefix = Keyword.get(opts, :prefix, @default_prefix)
     base = shared_dir()
-    prune_stale(base)
+    reap(base, prefix: prefix)
 
-    root = Path.join(base, @prefix <> System.pid())
-    File.rm_rf!(root)
+    root = Path.join(base, "#{prefix}-#{System.pid()}-#{random()}")
     File.mkdir_p!(root)
 
     System.put_env(@shared_env, base)
@@ -35,31 +56,255 @@ defmodule Muro.TestTmp do
   @doc "The temp directory that outlives this run. Use it for a shared cache."
   def shared_dir, do: System.get_env(@shared_env) || System.tmp_dir!()
 
-  defp prune_stale(base) do
-    pattern = ~r/\A#{Regex.escape(@prefix)}(\d+)\z/
+  @doc """
+  Removes the stale run directories of `prefix` in `base`.
 
-    case File.ls(base) do
-      {:ok, names} ->
-        for name <- names,
-            [_, pid] <- [Regex.run(pattern, name)],
-            pid != System.pid(),
-            not alive?(pid) do
-          File.rm_rf(Path.join(base, name))
-        end
+  Options, for tests: `:alive?` (a function from a pid string to a boolean)
+  and `:uid` (the current user's id).
+  """
+  def reap(base, opts \\ []) do
+    prefix = Keyword.get(opts, :prefix, @default_prefix)
+    alive? = Keyword.get(opts, :alive?, &process_alive?/1)
+    uid = Keyword.get(opts, :uid, current_uid())
 
-      _ ->
-        :ok
+    run = ~r/\A#{Regex.escape(prefix)}-(\d+)-([0-9a-f]{16})\z/
+    tomb = ~r/\A#{Regex.escape(prefix)}-reap-(\d+)-([0-9a-f]{16})\z/
+
+    if is_integer(uid) do
+      case File.ls(base) do
+        {:ok, names} ->
+          for name <- names do
+            cond do
+              m = Regex.run(run, name) ->
+                [_, pid, _] = m
+                reap_run(base, name, prefix, pid, uid, alive?)
+
+              m = Regex.run(tomb, name) ->
+                [_, pid, _] = m
+                reap_tombstone(Path.join(base, name), pid, uid, alive?)
+
+              true ->
+                :ok
+            end
+          end
+
+        _ ->
+          :ok
+      end
     end
 
     :ok
   end
 
-  defp alive?(pid) do
-    case System.cmd("kill", ["-0", pid], stderr_to_stdout: true) do
-      {_, 0} -> true
+  defp reap_run(base, name, prefix, pid, uid, alive?) do
+    path = Path.join(base, name)
+
+    if pid != System.pid() and removable?(path, uid) and not alive?.(pid) do
+      tomb = Path.join(base, "#{prefix}-reap-#{pid}-#{random()}")
+
+      case File.rename(path, tomb) do
+        :ok -> settle_tombstone(tomb, path, pid, uid, alive?)
+        _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp reap_tombstone(tomb, pid, uid, alive?) do
+    if pid != System.pid() and removable?(tomb, uid) and not alive?.(pid) do
+      File.rm_rf(tomb)
+    end
+
+    :ok
+  end
+
+  # After the rename: delete if the pid is still gone, otherwise put the
+  # directory back under its name.
+  defp settle_tombstone(tomb, path, pid, uid, alive?) do
+    if removable?(tomb, uid) and not alive?.(pid) do
+      File.rm_rf(tomb)
+    else
+      _ = File.rename(tomb, path)
+    end
+
+    :ok
+  end
+
+  # A directory (not a symlink) owned by `uid`.
+  defp removable?(path, uid) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory, uid: owner}} -> owner == uid
       _ -> false
+    end
+  end
+
+  @doc false
+  # true unless `kill -0` failed and said the process does not exist.
+  def process_alive?(pid) do
+    kill = System.find_executable("kill") || "/bin/kill"
+
+    case System.cmd(kill, ["-0", pid], stderr_to_stdout: true, env: [{"LC_ALL", "C"}]) do
+      {_, 0} -> true
+      {out, _} -> not dead_message?(out)
     end
   rescue
     _ -> true
+  end
+
+  @doc false
+  def dead_message?(out) when is_binary(out) do
+    String.contains?(String.downcase(out), "no such process")
+  end
+
+  defp current_uid do
+    case System.cmd("id", ["-u"], stderr_to_stdout: true) do
+      {out, 0} ->
+        case Integer.parse(String.trim(out)) do
+          {uid, ""} -> uid
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp random, do: :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
+
+  @doc """
+  Runs `fun` while holding a lock named `<path>.lock`, a directory made with
+  `mkdir`, which is atomic across processes. Waits for the lock for at most
+  `wait_ms`. A lock whose owner process is gone is removed. Returns the value
+  of `fun`, or `:timeout` when the lock was not acquired.
+  """
+  def with_lock(path, fun, wait_ms \\ 300_000) do
+    lock = path <> ".lock"
+    deadline = System.monotonic_time(:millisecond) + wait_ms
+    acquire(lock, fun, deadline)
+  end
+
+  defp acquire(lock, fun, deadline) do
+    case File.mkdir(lock) do
+      :ok ->
+        File.write(Path.join(lock, "pid"), System.pid())
+
+        try do
+          fun.()
+        after
+          File.rm_rf(lock)
+        end
+
+      {:error, :eexist} ->
+        break_stale_lock(lock)
+
+        if System.monotonic_time(:millisecond) >= deadline do
+          :timeout
+        else
+          Process.sleep(500)
+          acquire(lock, fun, deadline)
+        end
+
+      {:error, _} ->
+        :timeout
+    end
+  end
+
+  defp break_stale_lock(lock) do
+    case File.read(Path.join(lock, "pid")) do
+      {:ok, pid} ->
+        pid = String.trim(pid)
+
+        if Regex.match?(~r/\A\d+\z/, pid) and not process_alive?(pid) do
+          File.rm_rf(lock)
+        end
+
+      # The owner writes its pid just after it makes the lock. A lock with no
+      # pid that is older than @lock_grace_s was left by an owner that died
+      # before writing it.
+      {:error, _} ->
+        case File.lstat(lock, time: :posix) do
+          {:ok, %File.Stat{mtime: mtime}} ->
+            if System.os_time(:second) - mtime > @lock_grace_s, do: File.rm_rf(lock)
+
+          _ ->
+            :ok
+        end
+    end
+
+    :ok
+  end
+
+  @doc """
+  The TypeScript compiler: `tsc` on `PATH`, or a copy installed with npm under
+  the shared temp directory. `nil` when neither is available.
+
+  Two suites that start together install it once. The install runs under a
+  lock, into a private prefix, and that prefix is renamed to `muro-tsc` only
+  when it is complete, so no suite sees a half-installed compiler.
+  """
+  def tsc_bin do
+    case System.find_executable("tsc") do
+      path when is_binary(path) ->
+        path
+
+      nil ->
+        shared = Path.join(shared_dir(), "muro-tsc")
+        bin = Path.join(shared, "node_modules/.bin/tsc")
+
+        cond do
+          File.regular?(bin) ->
+            bin
+
+          is_nil(System.find_executable("npm")) or is_nil(System.find_executable("node")) ->
+            nil
+
+          true ->
+            _ = with_lock(shared, fn -> install_tsc(shared) end)
+            if File.regular?(bin), do: bin
+        end
+    end
+  end
+
+  defp install_tsc(shared) do
+    bin = Path.join(shared, "node_modules/.bin/tsc")
+
+    unless File.regular?(bin) do
+      staging = shared <> ".install-" <> random()
+      File.mkdir_p!(staging)
+
+      result =
+        System.cmd(
+          "npm",
+          [
+            "install",
+            "--prefix",
+            staging,
+            "typescript@5",
+            "--no-save",
+            "--no-package-lock",
+            "--silent"
+          ],
+          stderr_to_stdout: true
+        )
+
+      case result do
+        {_out, 0} ->
+          # An incomplete `muro-tsc` from an earlier run is in the way of the
+          # rename. It has no compiler, so it is replaced.
+          unless File.regular?(bin), do: File.rm_rf(shared)
+          _ = File.rename(staging, shared)
+          :ok
+
+        _ ->
+          :ok
+      end
+
+      File.rm_rf(staging)
+    end
+
+    :ok
   end
 end
