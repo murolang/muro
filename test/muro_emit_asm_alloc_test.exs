@@ -980,6 +980,49 @@ defmodule Muro.EmitAsmAllocTest do
       # counted.
       assert slot_counts(["  STR R0, [SP, #0]"]) == {2, 1}
     end
+
+    test "svc and bkpt drop the slots and the register facts" do
+      # An exception handler is not part of this image and may clobber
+      # any caller-saved register, so r3 is not proved non-sp after it.
+      for trap <- ["  svc 0", "  bkpt 0", "  SVC 0", "  BKPT 0"] do
+        lines = ["  movs r3, #0", trap, "  str r0, [r3]"]
+        assert slot_counts(lines, assemble: false) == {2, 2}, trap
+      end
+
+      # With no later store, the trap itself already clears the slots.
+      assert slot_counts(["  svc 0"], assemble: false) == {2, 2}
+    end
+
+    test "a call drops the register facts as well as the slots" do
+      # `bl`, `blx`, and `bx` clear the slots, and the callee may clobber
+      # any caller-saved register, so a register that was proved non-sp
+      # before the call is not proved non-sp after it.
+      for call <- ["  bl foo", "  blx r1", "  bx r2", "  BL foo", "  BX lr"] do
+        lines = ["  movs r3, #0", call, "  str r0, [r3]"]
+        assert slot_counts(lines, assemble: false) == {2, 2}, call
+      end
+    end
+
+    test "a compare, a hint, a barrier, or a branch keeps a proved non-sp base" do
+      for safe <- [
+            "  cmp r0, #0",
+            "  cmn r0, r1",
+            "  tst r0, r1",
+            "  nop",
+            "  dmb sy",
+            "  dsb sy",
+            "  isb sy",
+            "  b 1f",
+            "  beq 1f",
+            "  bne 1f"
+          ] do
+        lines = ["  movs r3, #0", safe, "  str r0, [r3]", "1:"]
+        assert slot_counts(lines, assemble: false) == {1, 1}, safe
+      end
+
+      # The same lines with no trap in between keep the slots too.
+      assert slot_counts(["  movs r3, #0", "  str r0, [r3]"]) == {1, 1}
+    end
   end
 
   describe "callee-saved high registers" do

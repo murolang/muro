@@ -1110,8 +1110,9 @@ defmodule Muro.Emit.AsmAlloc do
   # Mnemonics and register names are matched in either case. A
   # conditional suffix or a `.w` / `.n` width suffix is a different
   # mnemonic, so it is not a modeled form and it kills every slot. A
-  # call (`bl`, `blx`, or `bx`) kills every slot: the target is not a
-  # `{:call, name}` this pass can classify.
+  # call (`bl`, `blx`, or `bx`) kills every slot and every register
+  # fact: the target is not a `{:call, name}` this pass can classify,
+  # and it may clobber any caller-saved register.
   #
   # The scan is linear, and a label can be reached by a branch that
   # skipped or repeated earlier lines. At a label the register facts
@@ -1163,7 +1164,7 @@ defmodule Muro.Emit.AsmAlloc do
   defp fx_op(map, derived, sp_known, op, rest) do
     cond do
       op in ["bl", "blx", "bx"] ->
-        {%{}, derived, sp_known}
+        {%{}, %{}, sp_known}
 
       sp_mover?(op, rest) ->
         fx_kill()
@@ -1173,9 +1174,12 @@ defmodule Muro.Emit.AsmAlloc do
     end
   end
 
-  # Instructions with no destination and no memory write.
+  # Instructions with no destination and no memory write. `svc` and
+  # `bkpt` are not here: each raises an exception whose handler is not
+  # part of this image, so it may clobber any caller-saved register.
+  # They fall through to `fx_kill/0`. The barriers only order accesses.
   @fx_no_dest ~w(
-    cmp cmn tst nop bkpt svc dmb dsb isb
+    cmp cmn tst nop dmb dsb isb
     b beq bne bcs bcc bhs blo bmi bpl bvs bvc bhi bls bge blt bgt ble bal
   )
 
