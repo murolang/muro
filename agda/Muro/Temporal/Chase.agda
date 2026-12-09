@@ -17,23 +17,33 @@
 
 module Muro.Temporal.Chase where
 
+open import Axiom.UniquenessOfIdentityProofs using (module Decidable⇒UIP)
 open import Data.Bool.Base using (Bool; true; false)
+open import Data.Bool.Properties using () renaming (_≟_ to _≟B_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List.Base using (List; []; _∷_)
+open import Data.List.Properties using (∷-dec)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ)
+open import Data.Nat.Properties using () renaming (_≟_ to _≟ℕ_)
 open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
-open import Data.String.Properties using (_==_)
+open import Data.String.Properties using (_==_) renaming (_≟_ to _≟S_)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
+open import Relation.Binary.Definitions using (DecidableEquality)
 open import Relation.Binary.PropositionalEquality
   using (_≡_; refl; sym; trans; cong; subst)
+open import Relation.Nullary.Decidable.Core using (Dec; yes; no; map′; _×-dec_)
 
-open import Muro.AsyncRec using (elemS)
+open import Muro.AsyncRec using (elemS; Tag; tagNat; tagBit; tagDat)
 open import Muro.Temporal.Bridge using (distinct; ∧-left; ∧-right; true≢false)
 open import Muro.Temporal.Pic using (==-sound)
 open import Muro.Temporal.Source
-  using ( SProc; smu; SConf; EnvP; EnvI; lookupI
+  using ( SProc; sdone; sstop; sout; sput; sget; spick0; spick1
+        ; scover; siget; smget; smu; svar
+        ; Pay; pNat; pBit; pCon; pEcho; pOut
+        ; Arm; aok; abad
+        ; SConf; EnvP; EnvI; lookupI
         ; Focus; f-done; f-stop; f-put; f-get; f-pick0; f-pick1
         ; f-cover; f-iget; f-mget
         ; Unfold; u-mu; u-var; u-done; u-stop; u-put; u-get
@@ -63,7 +73,7 @@ open import Muro.Temporal.Run
   using ( Tied; td0; td1; Sync; sy0; sy1
         ; Knew; kn0; kn1; Ext; ext-front
         ; Covered; cov-cons; cov-push; cov-id
-        ; runtime-pin; unique; fresh-occ; occurs
+        ; runtime-pin; unique; absent; t1-fields
         ; sync-hit; sync-drop; kn-find; Found; same-slot
         ; Cursor; Hold )
 open Cursor
@@ -72,18 +82,348 @@ open Hold
 nothing≢just : ∀ {A : Set} {x : A} → nothing ≡ just x → ⊥
 nothing≢just ()
 
+cong2 : ∀ {A B C : Set} (f : A → B → C) {a₁ a₂ : A} {b₁ b₂ : B} →
+        a₁ ≡ a₂ → b₁ ≡ b₂ → f a₁ b₁ ≡ f a₂ b₂
+cong2 f {a₂ = a₂} {b₁ = b₁} ea eb =
+  trans (cong (λ a → f a b₁) ea) (cong (f a₂) eb)
+
+cong3 : ∀ {A B C D : Set} (f : A → B → C → D)
+        {a₁ a₂ : A} {b₁ b₂ : B} {c₁ c₂ : C} →
+        a₁ ≡ a₂ → b₁ ≡ b₂ → c₁ ≡ c₂ → f a₁ b₁ c₁ ≡ f a₂ b₂ c₂
+cong3 f {a₂ = a₂} {b₁ = b₁} {b₂ = b₂} {c₁ = c₁} ea eb ec =
+  trans (cong (λ a → f a b₁ c₁) ea)
+  (trans (cong (λ b → f a₂ b c₁) eb) (cong (f a₂ b₂) ec))
+
+-- Equality of a source process is decidable, so a proof of P ≡ P is
+-- irrelevant. A place indexed by that process then transports to itself.
+tagDat-inj : ∀ {s t} → tagDat s ≡ tagDat t → s ≡ t
+tagDat-inj refl = refl
+
+tag≟ : DecidableEquality Tag
+tag≟ tagNat tagNat = yes refl
+tag≟ tagBit tagBit = yes refl
+tag≟ (tagDat s) (tagDat t) = map′ (cong tagDat) tagDat-inj (s ≟S t)
+tag≟ tagNat tagBit = no (λ ())
+tag≟ tagNat (tagDat _) = no (λ ())
+tag≟ tagBit tagNat = no (λ ())
+tag≟ tagBit (tagDat _) = no (λ ())
+tag≟ (tagDat _) tagNat = no (λ ())
+tag≟ (tagDat _) tagBit = no (λ ())
+
+pNat-inj : ∀ {m n} → pNat m ≡ pNat n → m ≡ n
+pNat-inj refl = refl
+
+pBit-inj : ∀ {a b} → pBit a ≡ pBit b → a ≡ b
+pBit-inj refl = refl
+
+pCon-inj : ∀ {s t} → pCon s ≡ pCon t → s ≡ t
+pCon-inj refl = refl
+
+pEcho-inj : ∀ {s t} → pEcho s ≡ pEcho t → s ≡ t
+pEcho-inj refl = refl
+
+pay≟ : DecidableEquality Pay
+pay≟ (pNat m) (pNat n) = map′ (cong pNat) pNat-inj (m ≟ℕ n)
+pay≟ (pBit a) (pBit b) = map′ (cong pBit) pBit-inj (a ≟B b)
+pay≟ (pCon s) (pCon t) = map′ (cong pCon) pCon-inj (s ≟S t)
+pay≟ (pEcho s) (pEcho t) = map′ (cong pEcho) pEcho-inj (s ≟S t)
+pay≟ pOut pOut = yes refl
+pay≟ (pNat _) (pBit _) = no (λ ())
+pay≟ (pNat _) (pCon _) = no (λ ())
+pay≟ (pNat _) (pEcho _) = no (λ ())
+pay≟ (pNat _) pOut = no (λ ())
+pay≟ (pBit _) (pNat _) = no (λ ())
+pay≟ (pBit _) (pCon _) = no (λ ())
+pay≟ (pBit _) (pEcho _) = no (λ ())
+pay≟ (pBit _) pOut = no (λ ())
+pay≟ (pCon _) (pNat _) = no (λ ())
+pay≟ (pCon _) (pBit _) = no (λ ())
+pay≟ (pCon _) (pEcho _) = no (λ ())
+pay≟ (pCon _) pOut = no (λ ())
+pay≟ (pEcho _) (pNat _) = no (λ ())
+pay≟ (pEcho _) (pBit _) = no (λ ())
+pay≟ (pEcho _) (pCon _) = no (λ ())
+pay≟ (pEcho _) pOut = no (λ ())
+pay≟ pOut (pNat _) = no (λ ())
+pay≟ pOut (pBit _) = no (λ ())
+pay≟ pOut (pCon _) = no (λ ())
+pay≟ pOut (pEcho _) = no (λ ())
+
+sput-inj : ∀ {a b p q} → sput a p ≡ sput b q → (a ≡ b) × (p ≡ q)
+sput-inj refl = refl , refl
+
+sput-eq : ∀ {a b p q} → (a ≡ b) × (p ≡ q) → sput a p ≡ sput b q
+sput-eq (ea , ep) = cong2 sput ea ep
+
+sget-inj : ∀ {t₁ t₂ s₁ s₂ p q} →
+  sget t₁ s₁ p ≡ sget t₂ s₂ q → (t₁ ≡ t₂) × (s₁ ≡ s₂) × (p ≡ q)
+sget-inj refl = refl , refl , refl
+
+sget-eq : ∀ {t₁ t₂ s₁ s₂ p q} →
+  (t₁ ≡ t₂) × (s₁ ≡ s₂) × (p ≡ q) → sget t₁ s₁ p ≡ sget t₂ s₂ q
+sget-eq (et , es , ep) = cong3 sget et es ep
+
+spick0-inj : ∀ {p q} → spick0 p ≡ spick0 q → p ≡ q
+spick0-inj refl = refl
+
+spick1-inj : ∀ {p q} → spick1 p ≡ spick1 q → p ≡ q
+spick1-inj refl = refl
+
+scover-inj : ∀ {a b c d} → scover a b ≡ scover c d → (a ≡ c) × (b ≡ d)
+scover-inj refl = refl , refl
+
+scover-eq : ∀ {a b c d} → (a ≡ c) × (b ≡ d) → scover a b ≡ scover c d
+scover-eq (ea , eb) = cong2 scover ea eb
+
+siget-inj : ∀ {s₁ s₂ p q r t} →
+  siget s₁ p q ≡ siget s₂ r t → (s₁ ≡ s₂) × (p ≡ r) × (q ≡ t)
+siget-inj refl = refl , refl , refl
+
+siget-eq : ∀ {s₁ s₂ p q r t} →
+  (s₁ ≡ s₂) × (p ≡ r) × (q ≡ t) → siget s₁ p q ≡ siget s₂ r t
+siget-eq (es , ep , eq) = cong3 siget es ep eq
+
+smget-inj : ∀ {t₁ t₂ s₁ s₂ as bs} →
+  smget t₁ s₁ as ≡ smget t₂ s₂ bs → (t₁ ≡ t₂) × (s₁ ≡ s₂) × (as ≡ bs)
+smget-inj refl = refl , refl , refl
+
+smget-eq : ∀ {t₁ t₂ s₁ s₂ as bs} →
+  (t₁ ≡ t₂) × (s₁ ≡ s₂) × (as ≡ bs) → smget t₁ s₁ as ≡ smget t₂ s₂ bs
+smget-eq (et , es , eas) = cong3 smget et es eas
+
+smu-inj : ∀ {s t p q} → smu s p ≡ smu t q → (s ≡ t) × (p ≡ q)
+smu-inj refl = refl , refl
+
+smu-eq : ∀ {s t p q} → (s ≡ t) × (p ≡ q) → smu s p ≡ smu t q
+smu-eq (es , ep) = cong2 smu es ep
+
+svar-inj : ∀ {s t} → svar s ≡ svar t → s ≡ t
+svar-inj refl = refl
+
+aok-inj : ∀ {s t p q} → aok s p ≡ aok t q → (s ≡ t) × (p ≡ q)
+aok-inj refl = refl , refl
+
+aok-eq : ∀ {s t p q} → (s ≡ t) × (p ≡ q) → aok s p ≡ aok t q
+aok-eq (es , ep) = cong2 aok es ep
+
+mutual
+  arm≟ : DecidableEquality Arm
+  arm≟ (aok s p) (aok t q) = map′ aok-eq aok-inj (s ≟S t ×-dec sproc≟ p q)
+  arm≟ (aok _ _) abad = no (λ ())
+  arm≟ abad (aok _ _) = no (λ ())
+  arm≟ abad abad = yes refl
+
+  arms≟ : (xs ys : List Arm) → Dec (xs ≡ ys)
+  arms≟ [] [] = yes refl
+  arms≟ [] (_ ∷ _) = no (λ ())
+  arms≟ (_ ∷ _) [] = no (λ ())
+  arms≟ (x ∷ xs) (y ∷ ys) = ∷-dec (arm≟ x y) (arms≟ xs ys)
+
+  sproc≟ : DecidableEquality SProc
+  sproc≟ sdone sdone = yes refl
+  sproc≟ sstop sstop = yes refl
+  sproc≟ sout sout = yes refl
+  sproc≟ (sput a p) (sput b q) =
+    map′ sput-eq sput-inj (pay≟ a b ×-dec sproc≟ p q)
+  sproc≟ (sget t₁ s₁ p) (sget t₂ s₂ q) =
+    map′ sget-eq sget-inj (tag≟ t₁ t₂ ×-dec s₁ ≟S s₂ ×-dec sproc≟ p q)
+  sproc≟ (spick0 p) (spick0 q) = map′ (cong spick0) spick0-inj (sproc≟ p q)
+  sproc≟ (spick1 p) (spick1 q) = map′ (cong spick1) spick1-inj (sproc≟ p q)
+  sproc≟ (scover a b) (scover c d) =
+    map′ scover-eq scover-inj (sproc≟ a c ×-dec sproc≟ b d)
+  sproc≟ (siget s₁ p q) (siget s₂ r t) =
+    map′ siget-eq siget-inj (s₁ ≟S s₂ ×-dec sproc≟ p r ×-dec sproc≟ q t)
+  sproc≟ (smget t₁ s₁ as) (smget t₂ s₂ bs) =
+    map′ smget-eq smget-inj (tag≟ t₁ t₂ ×-dec s₁ ≟S s₂ ×-dec arms≟ as bs)
+  sproc≟ (smu s p) (smu t q) =
+    map′ smu-eq smu-inj (s ≟S t ×-dec sproc≟ p q)
+  sproc≟ (svar s) (svar t) = map′ (cong svar) svar-inj (s ≟S t)
+  sproc≟ sdone sstop = no (λ ())
+  sproc≟ sdone sout = no (λ ())
+  sproc≟ sdone (sput _ _) = no (λ ())
+  sproc≟ sdone (sget _ _ _) = no (λ ())
+  sproc≟ sdone (spick0 _) = no (λ ())
+  sproc≟ sdone (spick1 _) = no (λ ())
+  sproc≟ sdone (scover _ _) = no (λ ())
+  sproc≟ sdone (siget _ _ _) = no (λ ())
+  sproc≟ sdone (smget _ _ _) = no (λ ())
+  sproc≟ sdone (smu _ _) = no (λ ())
+  sproc≟ sdone (svar _) = no (λ ())
+  sproc≟ sstop sdone = no (λ ())
+  sproc≟ sstop sout = no (λ ())
+  sproc≟ sstop (sput _ _) = no (λ ())
+  sproc≟ sstop (sget _ _ _) = no (λ ())
+  sproc≟ sstop (spick0 _) = no (λ ())
+  sproc≟ sstop (spick1 _) = no (λ ())
+  sproc≟ sstop (scover _ _) = no (λ ())
+  sproc≟ sstop (siget _ _ _) = no (λ ())
+  sproc≟ sstop (smget _ _ _) = no (λ ())
+  sproc≟ sstop (smu _ _) = no (λ ())
+  sproc≟ sstop (svar _) = no (λ ())
+  sproc≟ sout sdone = no (λ ())
+  sproc≟ sout sstop = no (λ ())
+  sproc≟ sout (sput _ _) = no (λ ())
+  sproc≟ sout (sget _ _ _) = no (λ ())
+  sproc≟ sout (spick0 _) = no (λ ())
+  sproc≟ sout (spick1 _) = no (λ ())
+  sproc≟ sout (scover _ _) = no (λ ())
+  sproc≟ sout (siget _ _ _) = no (λ ())
+  sproc≟ sout (smget _ _ _) = no (λ ())
+  sproc≟ sout (smu _ _) = no (λ ())
+  sproc≟ sout (svar _) = no (λ ())
+  sproc≟ (sput _ _) sdone = no (λ ())
+  sproc≟ (sput _ _) sstop = no (λ ())
+  sproc≟ (sput _ _) sout = no (λ ())
+  sproc≟ (sput _ _) (sget _ _ _) = no (λ ())
+  sproc≟ (sput _ _) (spick0 _) = no (λ ())
+  sproc≟ (sput _ _) (spick1 _) = no (λ ())
+  sproc≟ (sput _ _) (scover _ _) = no (λ ())
+  sproc≟ (sput _ _) (siget _ _ _) = no (λ ())
+  sproc≟ (sput _ _) (smget _ _ _) = no (λ ())
+  sproc≟ (sput _ _) (smu _ _) = no (λ ())
+  sproc≟ (sput _ _) (svar _) = no (λ ())
+  sproc≟ (sget _ _ _) sdone = no (λ ())
+  sproc≟ (sget _ _ _) sstop = no (λ ())
+  sproc≟ (sget _ _ _) sout = no (λ ())
+  sproc≟ (sget _ _ _) (sput _ _) = no (λ ())
+  sproc≟ (sget _ _ _) (spick0 _) = no (λ ())
+  sproc≟ (sget _ _ _) (spick1 _) = no (λ ())
+  sproc≟ (sget _ _ _) (scover _ _) = no (λ ())
+  sproc≟ (sget _ _ _) (siget _ _ _) = no (λ ())
+  sproc≟ (sget _ _ _) (smget _ _ _) = no (λ ())
+  sproc≟ (sget _ _ _) (smu _ _) = no (λ ())
+  sproc≟ (sget _ _ _) (svar _) = no (λ ())
+  sproc≟ (spick0 _) sdone = no (λ ())
+  sproc≟ (spick0 _) sstop = no (λ ())
+  sproc≟ (spick0 _) sout = no (λ ())
+  sproc≟ (spick0 _) (sput _ _) = no (λ ())
+  sproc≟ (spick0 _) (sget _ _ _) = no (λ ())
+  sproc≟ (spick0 _) (spick1 _) = no (λ ())
+  sproc≟ (spick0 _) (scover _ _) = no (λ ())
+  sproc≟ (spick0 _) (siget _ _ _) = no (λ ())
+  sproc≟ (spick0 _) (smget _ _ _) = no (λ ())
+  sproc≟ (spick0 _) (smu _ _) = no (λ ())
+  sproc≟ (spick0 _) (svar _) = no (λ ())
+  sproc≟ (spick1 _) sdone = no (λ ())
+  sproc≟ (spick1 _) sstop = no (λ ())
+  sproc≟ (spick1 _) sout = no (λ ())
+  sproc≟ (spick1 _) (sput _ _) = no (λ ())
+  sproc≟ (spick1 _) (sget _ _ _) = no (λ ())
+  sproc≟ (spick1 _) (spick0 _) = no (λ ())
+  sproc≟ (spick1 _) (scover _ _) = no (λ ())
+  sproc≟ (spick1 _) (siget _ _ _) = no (λ ())
+  sproc≟ (spick1 _) (smget _ _ _) = no (λ ())
+  sproc≟ (spick1 _) (smu _ _) = no (λ ())
+  sproc≟ (spick1 _) (svar _) = no (λ ())
+  sproc≟ (scover _ _) sdone = no (λ ())
+  sproc≟ (scover _ _) sstop = no (λ ())
+  sproc≟ (scover _ _) sout = no (λ ())
+  sproc≟ (scover _ _) (sput _ _) = no (λ ())
+  sproc≟ (scover _ _) (sget _ _ _) = no (λ ())
+  sproc≟ (scover _ _) (spick0 _) = no (λ ())
+  sproc≟ (scover _ _) (spick1 _) = no (λ ())
+  sproc≟ (scover _ _) (siget _ _ _) = no (λ ())
+  sproc≟ (scover _ _) (smget _ _ _) = no (λ ())
+  sproc≟ (scover _ _) (smu _ _) = no (λ ())
+  sproc≟ (scover _ _) (svar _) = no (λ ())
+  sproc≟ (siget _ _ _) sdone = no (λ ())
+  sproc≟ (siget _ _ _) sstop = no (λ ())
+  sproc≟ (siget _ _ _) sout = no (λ ())
+  sproc≟ (siget _ _ _) (sput _ _) = no (λ ())
+  sproc≟ (siget _ _ _) (sget _ _ _) = no (λ ())
+  sproc≟ (siget _ _ _) (spick0 _) = no (λ ())
+  sproc≟ (siget _ _ _) (spick1 _) = no (λ ())
+  sproc≟ (siget _ _ _) (scover _ _) = no (λ ())
+  sproc≟ (siget _ _ _) (smget _ _ _) = no (λ ())
+  sproc≟ (siget _ _ _) (smu _ _) = no (λ ())
+  sproc≟ (siget _ _ _) (svar _) = no (λ ())
+  sproc≟ (smget _ _ _) sdone = no (λ ())
+  sproc≟ (smget _ _ _) sstop = no (λ ())
+  sproc≟ (smget _ _ _) sout = no (λ ())
+  sproc≟ (smget _ _ _) (sput _ _) = no (λ ())
+  sproc≟ (smget _ _ _) (sget _ _ _) = no (λ ())
+  sproc≟ (smget _ _ _) (spick0 _) = no (λ ())
+  sproc≟ (smget _ _ _) (spick1 _) = no (λ ())
+  sproc≟ (smget _ _ _) (scover _ _) = no (λ ())
+  sproc≟ (smget _ _ _) (siget _ _ _) = no (λ ())
+  sproc≟ (smget _ _ _) (smu _ _) = no (λ ())
+  sproc≟ (smget _ _ _) (svar _) = no (λ ())
+  sproc≟ (smu _ _) sdone = no (λ ())
+  sproc≟ (smu _ _) sstop = no (λ ())
+  sproc≟ (smu _ _) sout = no (λ ())
+  sproc≟ (smu _ _) (sput _ _) = no (λ ())
+  sproc≟ (smu _ _) (sget _ _ _) = no (λ ())
+  sproc≟ (smu _ _) (spick0 _) = no (λ ())
+  sproc≟ (smu _ _) (spick1 _) = no (λ ())
+  sproc≟ (smu _ _) (scover _ _) = no (λ ())
+  sproc≟ (smu _ _) (siget _ _ _) = no (λ ())
+  sproc≟ (smu _ _) (smget _ _ _) = no (λ ())
+  sproc≟ (smu _ _) (svar _) = no (λ ())
+  sproc≟ (svar _) sdone = no (λ ())
+  sproc≟ (svar _) sstop = no (λ ())
+  sproc≟ (svar _) sout = no (λ ())
+  sproc≟ (svar _) (sput _ _) = no (λ ())
+  sproc≟ (svar _) (sget _ _ _) = no (λ ())
+  sproc≟ (svar _) (spick0 _) = no (λ ())
+  sproc≟ (svar _) (spick1 _) = no (λ ())
+  sproc≟ (svar _) (scover _ _) = no (λ ())
+  sproc≟ (svar _) (siget _ _ _) = no (λ ())
+  sproc≟ (svar _) (smget _ _ _) = no (λ ())
+  sproc≟ (svar _) (smu _ _) = no (λ ())
+
+sproc-irrelevant : ∀ {P Q : SProc} (p q : P ≡ Q) → p ≡ q
+sproc-irrelevant = Decidable⇒UIP.≡-irrelevant sproc≟
+
+place-id : ∀ {P : SProc} (e : P ≡ P) {pl : Place P} → subst Place e pl ≡ pl
+place-id e {pl} =
+  subst (λ p → subst Place p pl ≡ pl) (sym (sproc-irrelevant e refl)) refl
+
+-- Where a membership sits. The table stays a parameter, so a second
+-- `in-here` is an equation payload rather than another match.
+data Pos (x : String) (P : SProc) (tab : Table) : Place P → Set where
+  pos-here : ∀ {i s0 ρ pl rest} →
+    tab ≡ t1 {P} x i s0 ρ pl rest →
+    Link pl →
+    Pos x P tab pl
+  pos-there : ∀ {Q y i s0 ρ pl rest p} →
+    tab ≡ t1 {Q} y i s0 ρ pl rest →
+    InTab x P rest →
+    Pos x P tab p
+
+placed : ∀ {x P tab} (n : InTab x P tab) → Pos x P tab (place-of n)
+placed (in-here {pl = pl} lk) = pos-here refl lk
+placed (in-there n′) = pos-there refl n′
+
+t1-place : ∀ {P Q x y i j s0 s1 ρ ρ₁ pl pl₁ a b}
+  (e : t1 {P} x i s0 ρ pl a ≡ t1 {Q} y j s1 ρ₁ pl₁ b) →
+  subst Place (proj₁ (t1-fields e)) pl ≡ pl₁
+t1-place refl = refl
+
+t1-pl : ∀ {P x y i j s0 s1 ρ ρ₁ pl pl₁ a b} →
+  t1 {P} x i s0 ρ pl a ≡ t1 {P} y j s1 ρ₁ pl₁ b →
+  pl ≡ pl₁
+t1-pl e = trans (sym (place-id (proj₁ (t1-fields e)))) (t1-place e)
+
+t1-tail : ∀ {P Q x y i j s0 s1 ρ ρ₁ pl pl₁ a b} →
+  t1 {P} x i s0 ρ pl a ≡ t1 {Q} y j s1 ρ₁ pl₁ b →
+  a ≡ b
+t1-tail refl = refl
+
 -- Two entries of one name are the same row of the table.
 same-place : ∀ {x P tab} (m n : InTab x P tab) →
              distinct (tnames tab) ≡ true →
              place-of m ≡ place-of n
-same-place (in-here _) (in-here _) _ = refl
-same-place {x = x} (in-here _) (in-there {tab = tab} n) eq =
-  ⊥-elim (true≢false (trans (sym (∧-left eq))
-           (fresh-occ x (tnames tab) (occurs n))))
-same-place {x = x} (in-there {tab = tab} m) (in-here _) eq =
-  ⊥-elim (true≢false (trans (sym (∧-left eq))
-           (fresh-occ x (tnames tab) (occurs m))))
-same-place (in-there m) (in-there n) eq = same-place m n (∧-right eq)
+same-place {tab = t0} ()
+same-place {x = x} {P = P} {tab = t1 {R} y i s0 ρ pl rest}
+    (in-here _) n d with placed n
+... | pos-here eqn _ = t1-pl eqn
+... | pos-there eqn n′ =
+  ⊥-elim (absent (subst (InTab x P) (sym (t1-tail eqn)) n′) (∧-left d))
+same-place {x = x} {tab = t1 {R} y i s0 ρ pl rest}
+    (in-there m′) (in-here _) d =
+  ⊥-elim (absent m′ (∧-left d))
+same-place {tab = t1 _ _ _ _ _ _} (in-there m′) (in-there n′) d =
+  same-place m′ n′ (∧-right d)
 
 ------------------------------------------------------------------------
 -- A hop is the spine of a place, with the target of each jump stored
