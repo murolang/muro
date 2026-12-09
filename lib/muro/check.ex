@@ -824,6 +824,9 @@ defmodule Muro.Check do
     end
   end
 
+  # An F32 operator does not step. whnf returns the node.
+  defp whnf(_k, _book, {:f32, _, _} = t, _unfold), do: {:ok, t}
+
   defp whnf(_, _, t, _), do: {:ok, t}
 
   # A reusable argument mentioned at least twice on one path is reduced
@@ -899,6 +902,9 @@ defmodule Muro.Check do
   defp var_uses(x, {:packi, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
 
   defp var_uses(x, {:word, _, args}, n),
+    do: Enum.reduce(args, n, fn a, n -> var_uses(x, a, n) end)
+
+  defp var_uses(x, {:f32, _, args}, n),
     do: Enum.reduce(args, n, fn a, n -> var_uses(x, a, n) end)
 
   defp var_uses(x, {:scat, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
@@ -2001,6 +2007,10 @@ defmodule Muro.Check do
   defp conv_n(k, book, names, {:word, op, xs}, {:word, op, ys}, seen),
     do: conv_args_f(k, k, book, names, xs, ys, seen)
 
+  # ⇒-f32 converts pointwise. The operator does not commute.
+  defp conv_n(k, book, names, {:f32, op, xs}, {:f32, op, ys}, seen),
+    do: conv_args_f(k, k, book, names, xs, ys, seen)
+
   defp conv_n(k, book, names, {:scat, a, b}, {:scat, a1, b1}, seen) do
     conv_all(k, [at(k, book, names, a, a1, seen), at(k, book, names, b, b1, seen)])
   end
@@ -2362,6 +2372,7 @@ defmodule Muro.Check do
   defp has_self?(self, {:packi, x, y}), do: has_self?(self, x) or has_self?(self, y)
 
   defp has_self?(self, {:word, _, args}), do: Enum.any?(args, &has_self?(self, &1))
+  defp has_self?(self, {:f32, _, args}), do: Enum.any?(args, &has_self?(self, &1))
   defp has_self?(self, {:scat, a, b}), do: has_self?(self, a) or has_self?(self, b)
   defp has_self?(self, {:slen, a}), do: has_self?(self, a)
   defp has_self?(self, {:seq, a, b}), do: has_self?(self, a) or has_self?(self, b)
@@ -2469,6 +2480,7 @@ defmodule Muro.Check do
   defp occurs?(x, {:toi64, t}), do: occurs?(x, t)
   defp occurs?(x, {:packi, a, b}), do: occurs?(x, a) or occurs?(x, b)
   defp occurs?(x, {:word, _, args}), do: Enum.any?(args, &occurs?(x, &1))
+  defp occurs?(x, {:f32, _, args}), do: Enum.any?(args, &occurs?(x, &1))
   defp occurs?(x, {:scat, a, b}), do: occurs?(x, a) or occurs?(x, b)
   defp occurs?(x, {:slen, a}), do: occurs?(x, a)
   defp occurs?(x, {:seq, a, b}), do: occurs?(x, a) or occurs?(x, b)
@@ -2712,6 +2724,9 @@ defmodule Muro.Check do
     do: seed_walk(k, book, block, gamma, mode, t)
 
   defp seed_walk(k, book, block, gamma, mode, {:word, _, args}),
+    do: seed_walk_list(k, book, block, gamma, mode, args)
+
+  defp seed_walk(k, book, block, gamma, mode, {:f32, _, args}),
     do: seed_walk_list(k, book, block, gamma, mode, args)
 
   defp seed_walk(k, book, block, gamma, mode, {:scat, a, b}),
@@ -3615,8 +3630,53 @@ defmodule Muro.Check do
       {m, {:word, op, ts}} ->
         infer_word(k, book, rs, gamma, m, op, ts, n)
 
+      # ⇒-f32. Mirrors Muro.Check.inferF32. No clause reduces an operator.
+      {m, {:f32, op, ts}} ->
+        infer_f32(k, book, rs, gamma, m, op, ts, n)
+
       {_, t1} ->
         {:error, "cannot infer #{shown(rs, gamma, t1)}"}
+    end
+  end
+
+  # ⇒-f32. A literal's bits pass finite?. The other operators only check
+  # their arguments. Comparisons infer nullary WBool. Mirrors inferF32.
+  defp infer_f32(k, book, rs, gamma, m, op, ts, n) do
+    case {op, ts} do
+      {{:flit, b}, []} ->
+        if Muro.F32.finite?(b),
+          do: {:ok, {:f32ty, u0s(n)}},
+          else: {:error, "f32 literal is not finite"}
+
+      {{:flit, _}, _} ->
+        {:error, "f32 literal takes no arguments"}
+
+      {op1, [t]} when op1 in [:fneg, :frsqrt] ->
+        with {:ok, u} <- check(k, book, rs, gamma, m, t, :f32ty),
+             do: {:ok, {:f32ty, u}}
+
+      {op1, _} when op1 in [:fneg, :frsqrt] ->
+        {:error, "f32 operator takes one argument"}
+
+      {op1, [x, y]} when op1 in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax] ->
+        f32_two(k, book, rs, gamma, m, x, y, :f32ty)
+
+      {op1, [x, y]} when op1 in [:flt, :fle] ->
+        f32_two(k, book, rs, gamma, m, x, y, {:word, :bool, []})
+
+      {op1, _} when op1 in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax, :flt, :fle] ->
+        {:error, "f32 operator takes two arguments"}
+
+      _ ->
+        {:error, "cannot infer an f32 operator"}
+    end
+  end
+
+  defp f32_two(k, book, rs, gamma, m, x, y, result) do
+    with {:ok, ux} <- check(k, book, rs, gamma, m, x, :f32ty),
+         {:ok, uy} <- check(k, book, rs, gamma, m, y, :f32ty),
+         {:ok, uses} <- combine(m, ux, uy) do
+      {:ok, {result, uses}}
     end
   end
 
@@ -5286,6 +5346,9 @@ defmodule Muro.Check do
   defp mentions({:word, _, args}, acc),
     do: Enum.reduce(args, acc, fn t, acc -> mentions(t, acc) end)
 
+  defp mentions({:f32, _, args}, acc),
+    do: Enum.reduce(args, acc, fn t, acc -> mentions(t, acc) end)
+
   defp mentions({:scat, a, b}, acc), do: mentions(b, mentions(a, acc))
   defp mentions({:slen, a}, acc), do: mentions(a, acc)
   defp mentions({:seq, a, b}, acc), do: mentions(b, mentions(a, acc))
@@ -6583,6 +6646,9 @@ defmodule Muro.Check do
   defp absent_go?(k, book, dname, {:toi64, t}, seen), do: absent?(k, book, dname, t, seen)
 
   defp absent_go?(k, book, dname, {:word, _, args}, seen),
+    do: Enum.all?(args, &absent?(k, book, dname, &1, seen))
+
+  defp absent_go?(k, book, dname, {:f32, _, args}, seen),
     do: Enum.all?(args, &absent?(k, book, dname, &1, seen))
 
   defp absent_go?(k, book, dname, {:scat, a, b}, seen),
