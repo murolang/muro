@@ -7,7 +7,7 @@ module Muro.Wall where
 
 open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥)
-open import Data.List.Base using (List)
+open import Data.List.Base using (List; [])
 open import Data.Nat.Base using (ℕ)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans)
 
@@ -42,23 +42,26 @@ allowedDef-spec-evid = refl
 --   promote : ⊢[ spec ] e ⇒ A ⊣ u → ⊢[ evid ] e ⇒ A ⊣ u
 --
 -- The wall as one theorem. specHead classifies every term former, by a
--- total case analysis with no catch-all: true for the sort and for every
--- type former of the core (Type, Π, Nat, Unit, Empty, identity, data
--- types, ×, ν), false for introductions,
--- eliminators, variables and definitions, and transparent through
--- application and annotation, so an applied type former such as
--- `List Nat` is covered too. No run or evid derivation, inferred or
--- checked, has a subject whose head is spec-only.
+-- total case analysis with no catch-all.
 --
--- specHead is also true for I64, F32, and Tensor, so the classification
--- is total. F32 has a spec rule (⇒-f32ty). An F32 operator is not a
--- spec-only head, and its typing rules apply in every mode. I64 and
--- Tensor still have no rule in ⊢, and they stay outside the fragment.
--- Nullary WBool has a spec rule and specHead false.
+-- specHead is true, and a spec rule forces the mode, for the core type
+-- formers (Type, Π, Nat, Unit, Empty, identity, data types, ×, ν),
+-- for f32ty (⇒-f32ty), and for nullary WBool (word wbool [], ⇒-wboolty).
+-- specHead is true and there is no ⊢ rule for i64 and for tensor.
+-- Those two stay outside the fragment.
+-- specHead is false for introductions, eliminators, variables,
+-- definitions, F32 operators (f32), and every word other than nullary
+-- WBool. Application and annotation are transparent, so an applied
+-- type former such as `List Nat` is covered too.
 --
--- Adding a constructor to Tm forces a specHead clause. Adding a rule to
--- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which
--- holds only if the new rule keeps the wall.
+-- no-spec-head-⇒ takes a proof that the mode is not spec and a proof
+-- that specHead of the subject is true, and returns an empty type.
+-- A clause `ns refl` is a rule in spec mode: a non-spec mode is
+-- impossible. A clause `_ ()` is a rule whose subject is not a spec
+-- head: the head proof is absurd.
+--
+-- Adding a constructor to Tm forces a specHead clause. Adding a rule
+-- to ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐.
 ------------------------------------------------------------------------
 
 specHead : ∀ {n} → Tm n → Bool
@@ -98,6 +101,7 @@ specHead (muli _ _)     = false
 specHead (addt _ _)     = false
 specHead (toi64 _)      = false
 specHead (packi _ _)    = false
+specHead (word wbool []) = true
 specHead (word _ _)     = false
 specHead (f32 _ _)     = false
 
@@ -125,6 +129,7 @@ no-spec-head-⇒ ns _ (⇒-dty _) = ns refl
 no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
 no-spec-head-⇒ ns _ ⇒-f32ty = ns refl
+no-spec-head-⇒ ns _ ⇒-wboolty = ns refl
 -- Application and annotation pass the head through.
 no-spec-head-⇒ ns h (⇒-app-aff D _ _ _) = no-spec-head-⇒ ns h D
 no-spec-head-⇒ ns h (⇒-app-era D _ _) = no-spec-head-⇒ ns h D
@@ -148,7 +153,6 @@ no-spec-head-⇒ _ () (⇒-pair _ _ _)
 no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-ucons _ _ _)
-no-spec-head-⇒ _ () ⇒-wboolty
 no-spec-head-⇒ _ () (⇒-f32 _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
