@@ -53,7 +53,7 @@ out=$("$bin" check "$book")
 printf '%s\n' "$out"
 
 case "$out" in
-  *"All terms check. Evidence never becomes a run."*) ;;
+  *"All terms check. Design rule: evidence never becomes a run."*) ;;
   *)
     echo "std smoke did not accept use_std.muro" >&2
     exit 1

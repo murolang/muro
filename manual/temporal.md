@@ -291,7 +291,7 @@ A meeting that reaches `done` and then stutters refuses `eventually false` with 
 
 ## What the checker prints
 
-After `Muro v…`, and before `All terms check. Evidence never becomes a run.`, one line per keyed family and one line per temporal declaration, in book order. A family of a choreography prints `family <name>: <choreography> per key`:
+After `Muro v…`, and before `All terms check. Design rule: evidence never becomes a run.`, one line per keyed family and one line per temporal declaration, in book order. A family of a choreography prints `family <name>: <choreography> per key`:
 
 ```
 family slots: slot per key of Event

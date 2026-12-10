@@ -36,7 +36,7 @@ The self-contained binary carries its own Erlang runtime. This page names the ve
 mise use -g github:murolang/muro@0.27.10
 ```
 
-The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
+The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
 
 ```
 curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
@@ -45,7 +45,7 @@ muro check half_ok.muro
 
 ```
 Muro v0.22.64
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Three definitions, trimmed. `IsEven` is the spec, `half` is the program, `half_ok` is the proof that twice `half n` is `n` when `n` is even. The file also defines `plus` and `plus_suc`.
@@ -122,7 +122,7 @@ muro check may-fail-free.muro
 ```
 Muro v0.22.64
 temporal freed: holds in 5 reachable states, 6 transitions
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.

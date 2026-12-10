@@ -259,7 +259,7 @@ The coordinator's session with alice is `choose end end`. The chooser is an end 
 
 ## What the checker prints
 
-After `Muro v…`, after any temporal lines, and before any axiom-dependency line and `All terms check. Evidence never becomes a run.`, one line per ordered pair of distinct roles, in the order the roles were written:
+After `Muro v…`, after any temporal lines, and before any axiom-dependency line and `All terms check. Design rule: evidence never becomes a run.`, one line per ordered pair of distinct roles, in the order the roles were written:
 
 ```
 choreography ping: a with b = send Nat end

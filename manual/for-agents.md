@@ -254,7 +254,7 @@ Every binder is typed and every motive is written. Copy syntax from the bundled 
 
 Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`, `--no-judge`, `--out`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
 
-Success from `muro check` is a `Muro v…` line, then `All terms check. Evidence never becomes a run.`
+Success from `muro check` is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.`
 
 `muro synth` exits 0 only when the output book checks and contains the homomorphism of the synthesized ranking. The synthesized PredProg is itself the certified term. It is not the Finder's ranking.
 
@@ -307,7 +307,7 @@ On success, `mix muro.check` prints the version that checked the book, then one 
 
 ```
 Muro v0.27.10
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 A family marked `may redeliver` prints that mark on its line. A family marked `may revert` prints that mark after it. The printed order is fixed. A formula that says `relies idempotent init`, `relies in order`, or `relies dense`, and holds, prints `<name>: depends on contract idempotent init`, `in order`, or `dense` on the next line. `may redeliver` and `may revert` are not that line. A book with no keyed family, no temporal declaration, no choreography, and no reached definition that depends on an axiom prints those two lines and nothing between them. An imported definition the entry file does not reach is not a line. A `run` that reaches an axiom is a refusal, not a line. Use an axiom in evidence and spec, never in a `run`'s dependency cone. When the checker says `a run depends on`, move that classical step into evidence or remove the dependence. The refusal is in [The wall](wall.md#axioms). A book that imports packages prints `conforms to <name> <version> (sha256 <hash>)` after that sentence, one line per package it loaded. A book that imports none, and `mix muro.check` with no path, print only those two lines. With no path the task checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`. It does not walk `examples/`.
@@ -408,7 +408,7 @@ mix muro.check --fuel 20000 path.muro
 
 ## Success and errors
 
-Success is a `Muro v…` line, then `All terms check. Evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
+Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
 
 Read every error. The checker reports each definition that fails, in book order, separated by a blank line. Parse and check errors start with `line:col`. Conversion prints surface types (`Fin n`, not `#0`). A `?` prints `expected` and `context`; fill it.
 
