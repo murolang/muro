@@ -107,6 +107,99 @@ defmodule Muro.LoadCacheTest do
     assert n == 1
   end
 
+  # A param book is checked against the supplier that imports it.
+  # good supplies `n : Nat`, bad supplies `n : Unit` with the same mode.
+  # Whichever order the root imports them, the bad supply must be
+  # refused with the convert error, as it is when bad is loaded alone.
+  test "a good supply does not hide a later bad supply of the same param" do
+    dir = tmp()
+
+    write(dir, "p.muro", """
+    param n : run Nat
+    def bump : run Nat := suc n
+    """)
+
+    write(dir, "good.muro", """
+    import "p.muro"
+    def n : run Nat := 0
+    """)
+
+    write(dir, "bad.muro", """
+    import "p.muro"
+    def n : run Unit := tt
+    """)
+
+    write(dir, "root.muro", """
+    import "good.muro"
+    import "bad.muro"
+    """)
+
+    write(dir, "root2.muro", """
+    import "bad.muro"
+    import "good.muro"
+    """)
+
+    # good, then a book one import further out, then bad.
+    write(dir, "mid.muro", """
+    import "good.muro"
+    def m : run Nat := bump
+    """)
+
+    write(dir, "top.muro", """
+    import "mid.muro"
+    import "bad.muro"
+    """)
+
+    {:error, alone} = Muro.Load.file(Path.join(dir, "bad.muro"))
+    assert alone =~ "cannot convert Unit"
+    refute alone =~ "duplicate name"
+
+    for root <- ["root.muro", "root2.muro", "top.muro"] do
+      assert {:error, msg} = Muro.Load.file(Path.join(dir, root)), root
+      assert msg == alone, root
+    end
+  end
+
+  test "a param book and the books that supply it are checked on every import" do
+    dir = tmp()
+
+    write(dir, "p.muro", """
+    param n : run Nat
+    def bump : run Nat := suc n
+    """)
+
+    write(dir, "good.muro", """
+    import "p.muro"
+    def n : run Nat := 0
+    """)
+
+    write(dir, "a.muro", """
+    import "good.muro"
+    import "good.muro"
+    def a : run Nat := bump
+    """)
+
+    {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
+    assert {:ok, _} = result
+    # good (with p supplied) is checked for each import, and a is checked.
+    assert n == 3
+  end
+
+  # The key is private to one load, and one load passes one fuel and one
+  # judge flag, so these compare the key itself.
+  test "the cache key separates fuel, judge, params mode, bytes, and path" do
+    base = Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", [])
+
+    refute Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", fuel: 20) ==
+             Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", fuel: 40)
+
+    refute Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", judge: false) == base
+    refute Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", params: :open) == base
+    refute Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 1\n", []) == base
+    refute Muro.Load.cache_key("/x/b.muro", "def a : run Nat := 0\n", []) == base
+    assert Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", []) == base
+  end
+
   defp count_checks(fun) do
     parent = self()
 

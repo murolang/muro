@@ -6,7 +6,9 @@ defmodule Muro.Load do
   file. There is no load path. The imported file is checked once in
   this load. A file reached by two imports is joined once and checked
   once. An ordinary definition from a file this load has already
-  accepted is not checked again. A meeting, a choreography, a contract,
+  accepted is not checked again. A book that declares a param, and a
+  book built by supplying one, directly or through an import, is not
+  cached and adds nothing to the accepted files. A meeting, a choreography, a contract,
   and every other declaration are checked again: the importer's check
   records the meeting graph and the choreography lines, and a duplicate
   contract is reported on the later declaration. The importer still has
@@ -147,7 +149,8 @@ defmodule Muro.Load do
       manifest: nil,
       packages: %{},
       checked: %{},
-      accepted: MapSet.new()
+      accepted: MapSet.new(),
+      param_files: MapSet.new()
     }
   end
 
@@ -528,15 +531,53 @@ defmodule Muro.Load do
       :error ->
         with {:ok, parsed} <- parse(src, path, ctx),
              {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-             {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-             {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
-          book = Check.stamp_meeting_graphs(flat, graphs)
-          {:ok, book, store_checked(ctx, key, book, flat, opts)}
+             {:ok, {flat, checks}, ctx} <- supply(flat, ctx) do
+          before = ctx.param_files
+          ctx = note_param_files(ctx, parsed, flat, checks)
+
+          case check_supplied(flat, checks, path, opts, ctx) do
+            {:ok, graphs} ->
+              book = Check.stamp_meeting_graphs(flat, graphs)
+              {:ok, book, store_checked(ctx, key, book, flat, checks, before, opts)}
+
+            {:error, _} = err ->
+              err
+          end
         end
     end
   end
 
-  defp cache_key(path, src, opts) do
+  # A book that declares a param, or that supplies one, is checked in a
+  # context another importer can change: the supplier fixes the param.
+  # Its own path, and the path of every param it declares or supplies,
+  # join `ctx.param_files`. A book that imports such a file joins too.
+  # Nothing from these files is cached or added to `accepted`.
+  defp note_param_files(ctx, parsed, flat, checks) do
+    declared = for d <- parsed, param?(d), do: Map.get(d, :file)
+    supplied = for d <- checks, do: Map.get(d, :file)
+    joined = for d <- flat, do: Map.get(d, :file)
+
+    tainted =
+      declared != [] or checks != [] or Enum.any?(joined, &MapSet.member?(ctx.param_files, &1))
+
+    files =
+      if tainted do
+        [declared, supplied, joined]
+      else
+        [declared, supplied]
+      end
+
+    files =
+      files
+      |> Enum.concat()
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    %{ctx | param_files: MapSet.union(ctx.param_files, files)}
+  end
+
+  @doc false
+  def cache_key(path, src, opts) do
     {
       path,
       Muro.Hash.sha256(src),
@@ -546,10 +587,19 @@ defmodule Muro.Load do
     }
   end
 
-  defp store_checked(ctx, key, book, flat, opts) do
-    if Keyword.get(opts, :check) == false or Enum.any?(flat, &param?/1) do
-      ctx
-    else
+  # Only a book whose own check ran, and passed, is stored. A book that
+  # still has a param was not checked. A book that declares a param, or
+  # that was built by supplying one, directly or through an import, is
+  # not stored and adds nothing to `accepted`: another importer can
+  # supply the param differently.
+  defp store_checked(ctx, key, book, flat, checks, before, opts) do
+    ran = Keyword.get(opts, :check) != false and not Enum.any?(flat, &param?/1)
+
+    derived =
+      checks != [] or MapSet.size(ctx.param_files) != MapSet.size(before) or
+        Enum.any?(flat, fn d -> MapSet.member?(ctx.param_files, Map.get(d, :file)) end)
+
+    if ran and not derived do
       files =
         for d <- flat,
             file = Map.get(d, :file),
@@ -562,6 +612,8 @@ defmodule Muro.Load do
         | checked: Map.put(ctx.checked, key, book),
           accepted: MapSet.union(ctx.accepted, files)
       }
+    else
+      ctx
     end
   end
 
