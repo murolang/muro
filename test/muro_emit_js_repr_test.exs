@@ -1124,6 +1124,216 @@ defmodule Muro.EmitJSReprTest do
     assert msg =~ "Missing"
   end
 
+  @tag skip: @node_skip
+  test "evidence fields and timestamp shapes round-trip in node" do
+    dir = tmp()
+    write!(dir, "le.muro", le_book())
+    write!(dir, "span.muro", span_book())
+    write!(dir, "event.muro", event_book())
+    write!(dir, "quiet.muro", bool_only_src())
+    {le_mjs, le_dts} = emit_path!(dir, "le")
+    {_span_mjs, span_dts} = emit_path!(dir, "span")
+    {event_mjs, event_dts} = emit_path!(dir, "event")
+    {quiet_mjs, quiet_dts} = emit_path!(dir, "quiet")
+
+    assert le_mjs =~ "muro_repr_le"
+    assert le_dts =~ ~s(k: "constraint")
+    refute le_dts =~ "not_timestamp"
+    assert span_dts =~ ~s(k: "constraint")
+    assert event_mjs =~ "muro_repr_decode_timestamp"
+    assert event_dts =~ ~s(k: "not_timestamp")
+    assert event_dts =~ ~s(k: "not_integer_string")
+    refute quiet_mjs =~ "muro_repr_le"
+    refute quiet_mjs =~ "muro_repr_decode_timestamp"
+    refute quiet_dts =~ "not_timestamp"
+    refute event_mjs =~ "Date.parse"
+
+    node!(dir, """
+    import * as le from "./le.mjs";
+    import * as span from "./span.mjs";
+    import * as ev from "./event.mjs";
+    #{@harness}
+    const bad = reason(le.decode_recipe({ baseQuantity: 0 }), [], "constraint");
+    check(bad.ctor === "recipe" && bad.field === 1, dump(bad));
+    const host = reason(le.decode_recipe({ baseQuantity: "x" }), ["baseQuantity"], "not_integer");
+    check(host.value === "x", dump(host));
+    const recipe = decoded(le.decode_recipe({ baseQuantity: 360 }));
+    check(same(recipe.value, T("recipe", 360n, null)), dump(recipe.value));
+    const recipeWire = took(le.encode_recipe(recipe.value, recipe.table));
+    check(same(recipeWire, { baseQuantity: 360 }), dump(recipeWire));
+    check(!Object.hasOwn(recipeWire, "pos"), dump(recipeWire));
+    const again = decoded(le.decode_recipe(recipeWire));
+    check(same(again.value, recipe.value), dump(again.value));
+
+    const nest = reason(le.decode_wrap({ item: { baseQuantity: 0 } }), ["item"], "constraint");
+    check(nest.ctor === "recipe" && nest.field === 1, dump(nest));
+    reason(le.decode_wrap({ item: { baseQuantity: "x" } }), ["item", "baseQuantity"], "not_integer");
+    const wrapped = decoded(le.decode_wrap({ item: { baseQuantity: 360 } }));
+    check(same(took(le.encode_wrap(wrapped.value, wrapped.table)), { item: { baseQuantity: 360 } }), dump(wrapped));
+
+    reason(le.decode_qty(0), [], "constraint");
+    const qty = decoded(le.decode_qty(4));
+    check(same(qty.value, T("qty", 4n, null)), dump(qty.value));
+    check(took(le.encode_qty(qty.value, qty.table)) === 4, dump(qty));
+
+    const trip = decoded(le.decode_trip([5, 7]));
+    check(same(trip.value, T("trip", 5n, null, 7n)), dump(trip.value));
+    check(same(took(le.encode_trip(trip.value, trip.table)), [5, 7]), dump(trip));
+
+    const zero = decoded(le.decode_z(0));
+    check(same(zero.value, T("z", 0n, null)), dump(zero.value));
+    check(took(le.encode_z(zero.value, zero.table)) === 0, "zero");
+    const four = decoded(le.decode_z(4));
+    check(took(le.encode_z(four.value, four.table)) === 4, dump(four));
+
+    const sure = decoded(le.decode_sure(null));
+    check(same(sure.value, T("yes", null)), dump(sure.value));
+    check(took(le.encode_sure(sure.value, sure.table)) === null, dump(sure));
+    reason(le.decode_sure({}), [], "expected");
+
+    reason(le.decode_never({ n: 9 }), [], "constraint");
+    const kept = decoded(le.decode_ok({ n: 9 }));
+    const keptWire = took(le.encode_ok(kept.value, kept.table));
+    check(same(keptWire, { n: 9 }), dump(keptWire));
+    check(!Object.hasOwn(keptWire, "yes"), dump(keptWire));
+
+    reason(le.decode_shape({ n: 0 }), [], "constraint");
+    const box = decoded(le.decode_shape({ n: 3 }));
+    check(same(took(le.encode_shape(box.value, box.table)), { n: 3 }), dump(box));
+    check(same(decoded(le.decode_shape(null)).value, T("none")), "none");
+
+    const good = decoded(span.decode_span({ lo: 1, hi: 5, pad: 9 }));
+    check(same(good.value, T("span", 1n, 5n, null, 9n)), dump(good.value));
+    const spanWire = took(span.encode_span(good.value, good.table));
+    check(same(spanWire, { lo: 1, hi: 5, pad: 9 }), dump(spanWire));
+    check(!Object.hasOwn(spanWire, "ord"), dump(spanWire));
+    const mid = reason(span.decode_span({ lo: 5, hi: 1, pad: 9 }), [], "constraint");
+    check(mid.ctor === "span" && mid.field === 2, dump(mid));
+    const low = reason(span.decode_ord({ a: 1, b: 2 }), [], "constraint");
+    check(low.field === 3, dump(low));
+    const high = reason(span.decode_ord({ a: 3, b: 1 }), [], "constraint");
+    check(high.field === 2, dump(high));
+    const eq = decoded(span.decode_ord({ a: 2, b: 2 }));
+    check(same(took(span.encode_ord(eq.value, eq.table)), { a: 2, b: 2 }), dump(eq));
+
+    const stamp = "2026-12-09T23:00:00Z";
+    const at = 1796857200n;
+    const row = decoded(ev.decode_event({ when: stamp, qty: "000360", mins: stamp }));
+    check(same(row.value, T("event", at, 360n, 29947620n)), dump(row.value));
+    const back = took(ev.encode_event(row.value, row.table));
+    check(same(back, { when: stamp, qty: "360", mins: stamp }), dump(back));
+    check(same(decoded(ev.decode_event(back)).value, row.value), "round trip");
+    const frac = decoded(ev.decode_event({ when: "2026-12-09T23:00:00.000Z", qty: "00", mins: "2026-12-09T23:00:00.0Z" }));
+    check(same(frac.value, T("event", at, 0n, 29947620n)), dump(frac.value));
+    reason(ev.decode_event({ when: "2026-12-09T23:00:00.500Z", qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    reason(ev.decode_event({ when: stamp, qty: "360.000 ", mins: stamp }), ["qty"], "not_integer_string");
+    reason(ev.decode_event({ when: "2026-12-09T23:00:00", qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    reason(ev.decode_event({ when: "2026-12-09", qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    reason(ev.decode_event({ when: "1969-12-31T23:59:59Z", qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    reason(ev.decode_event({ when: "1970-01-01T00:00:00+01:00", qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    const plus = decoded(ev.decode_event({ when: "2026-12-09T23:00:00+02:00", qty: "1", mins: "2026-12-09T21:00:00Z" }));
+    check(same(plus.value.fields[0], 1796850000n), dump(plus.value));
+    check(took(ev.encode_event(plus.value, plus.table)).when === "2026-12-09T21:00:00Z", dump(plus));
+    const minus = decoded(ev.decode_event({ when: "2026-12-09T23:00:00-06:00", qty: "1", mins: "2026-12-10T05:00:00Z" }));
+    check(same(minus.value.fields[0], 1796878800n), dump(minus.value));
+    check(took(ev.encode_event(minus.value, minus.table)).when === "2026-12-10T05:00:00Z", dump(minus));
+    reason(ev.decode_event({ when: stamp, qty: "1", mins: "2026-12-09T23:00:30Z" }), ["mins"], "not_timestamp");
+    const leap = decoded(ev.decode_event({ when: "2024-02-29T00:00:00Z", qty: "1", mins: "2024-02-29T00:00:00Z" }));
+    check(same(leap.value.fields[0], 1709164800n), dump(leap.value));
+    decoded(ev.decode_event({ when: "2000-02-29T00:00:00Z", qty: "1", mins: "2000-02-29T00:00:00Z" }));
+    for (const badStamp of ["2025-02-29T00:00:00Z", "1900-02-29T00:00:00Z", "2024-02-29T00:00:60Z", "2026-12-09t23:00:00Z"]) {
+      reason(ev.decode_event({ when: badStamp, qty: "1", mins: stamp }), ["when"], "not_timestamp");
+    }
+    const early = decoded(ev.decode_nat("1969-12-31T23:00:00-02:00"));
+    check(same(early.value, 3600n), dump(early.value));
+    check(took(ev.encode_nat(early.value, early.table)) === "1970-01-01T01:00:00Z", dump(early));
+    const zeroSec = decoded(ev.decode_nat("1970-01-01T00:00:00Z"));
+    check(same(zeroSec.value, 0n), dump(zeroSec.value));
+    check(took(ev.encode_nat(zeroSec.value, zeroSec.table)) === "1970-01-01T00:00:00Z", "epoch");
+    const whole = decoded(ev.decode_nat(stamp));
+    check(same(whole.value, at), dump(whole.value));
+    check(took(ev.encode_nat(whole.value, whole.table)) === stamp, dump(whole));
+    const top = decoded(ev.decode_nat("9999-12-31T23:59:59Z"));
+    check(same(top.value, 253402300799n), dump(top.value));
+    check(typeof top.value === "bigint", "timestamp is a bigint");
+    const mins = decoded(ev.decode_mins(stamp));
+    check(same(mins.value, T("mins", 29947620n)), dump(mins.value));
+    check(took(ev.encode_mins(mins.value, mins.table)) === stamp, dump(mins));
+    const dig = decoded(ev.decode_digits("000360"));
+    check(same(dig.value, T("digits", 360n)), dump(dig.value));
+    check(took(ev.encode_digits(dig.value, dig.table)) === "360", dump(dig));
+    const dig0 = decoded(ev.decode_digits("00"));
+    check(same(dig0.value, T("digits", 0n)), dump(dig0.value));
+    check(took(ev.encode_digits(dig0.value, dig0.table)) === "0", dump(dig0));
+    reason(ev.decode_digits("360.000 "), [], "not_integer_string");
+    reason(ev.decode_digits("1000001"), [], "nat_too_large");
+    const capped = decoded(ev.decode_nat(stamp));
+    check(same(capped.value, at), "timestamp is not capped at 1000000");
+    """)
+  end
+
+  defp le_book do
+    """
+    import "std:le.muro"
+    data Recipe : Type where
+      recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+    data Wrap : Type where
+      wrap : Π (r : Recipe) → Wrap
+    data Qty : Type where
+      qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+    data Trip : Type where
+      trip : Π (a : Nat) → Π (ok : Le 0 a) → Π (b : Nat) → Trip
+    data Z : Type where
+      z : Π (n : Nat) → Π (ok : Le 0 n) → Z
+    data Sure : Type where
+      yes : Π (ok : Le 0 1) → Sure
+    data Never : Type where
+      never : Π (n : Nat) → Π (no : Le 5 3) → Never
+    data Ok : Type where
+      kept : Π (n : Nat) → Π (yes : Le 3 5) → Ok
+    data Shape : Type where
+      box : Π (n : Nat) → Π (ok : Le 1 n) → Shape
+      none : Shape
+    repr Recipe := map { "baseQuantity" => integer }
+    repr Wrap := map { "item" => Recipe }
+    repr Qty := integer
+    repr Trip := tuple { integer, integer }
+    repr Z := integer
+    repr Sure := nil
+    repr Never := map { "n" => integer }
+    repr Ok := map { "n" => integer }
+    repr Shape := box => map { "n" => integer } | none => nil
+    """
+  end
+
+  defp span_book do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → Unit
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
+    data Ord : Type where
+      ord : Π (a : Nat) → Π (b : Nat) → Π (up : Le a b) → Π (dn : Le b a) → Ord
+    repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
+    repr Ord := map { "a" => integer, "b" => integer }
+    """
+  end
+
+  defp event_book do
+    """
+    data Event : Type where
+      event : Π (when : Nat) → Π (qty : Nat) → Π (mins : Nat) → Event
+    data Mins : Type where
+      mins : Nat → Mins
+    data Digits : Type where
+      digits : Nat → Digits
+    repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+    repr Mins := timestamp minutes
+    repr Digits := integer string
+    repr Nat := timestamp
+    """
+  end
+
   defp emit_example!(dir, name) do
     File.cp!(Path.join("examples", name <> ".muro"), Path.join(dir, name <> ".muro"))
     emit_path!(dir, name)

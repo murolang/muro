@@ -987,3 +987,238 @@ func muroReprShowTo(b *strings.Builder, v any, seen map[uintptr]bool) {
 	}
 	fmt.Fprintf(b, "%T", v)
 }
+
+// muro:repr-extra
+func muroReprFloorDiv(a, b int64) int64 {
+	q := a / b
+	r := a % b
+	if r != 0 && ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+		q--
+	}
+	return q
+}
+
+func muroReprDaysFromCivil(y, m, d int64) int64 {
+	if m <= 2 {
+		y--
+	}
+	era := muroReprFloorDiv(y, 400)
+	yoe := y - era*400
+	var mp int64
+	if m > 2 {
+		mp = m - 3
+	} else {
+		mp = m + 9
+	}
+	doy := muroReprFloorDiv(153*mp+2, 5) + d - 1
+	doe := yoe*365 + muroReprFloorDiv(yoe, 4) - muroReprFloorDiv(yoe, 100) + doy
+	return era*146097 + doe - 719468
+}
+
+func muroReprCivilFromDays(days int64) (int64, int64, int64) {
+	z := days + 719468
+	era := muroReprFloorDiv(z, 146097)
+	doe := z - era*146097
+	yoe := muroReprFloorDiv(doe-muroReprFloorDiv(doe, 1460)+muroReprFloorDiv(doe, 36524)-muroReprFloorDiv(doe, 146096), 365)
+	y := yoe + era*400
+	doy := doe - (365*yoe + muroReprFloorDiv(yoe, 4) - muroReprFloorDiv(yoe, 100))
+	mp := muroReprFloorDiv(5*doy+2, 153)
+	d := doy - muroReprFloorDiv(153*mp+2, 5) + 1
+	var m int64
+	if mp < 10 {
+		m = mp + 3
+	} else {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y++
+	}
+	return y, m, d
+}
+
+func muroReprValidDate(y, m, d int) bool {
+	if m < 1 || m > 12 || d < 1 {
+		return false
+	}
+	leap := (y%4 == 0 && y%100 != 0) || y%400 == 0
+	md := [...]int{0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+	if m == 2 && leap {
+		return d <= 29
+	}
+	return d <= md[m]
+}
+
+func muroReprFixedDigits(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
+func muroReprOffset(s string) (int64, bool) {
+	if s == "Z" || s == "z" {
+		return 0, true
+	}
+	if len(s) != 6 || (s[0] != '+' && s[0] != '-') || s[3] != ':' {
+		return 0, false
+	}
+	h, ok1 := muroReprFixedDigits(s[1:3])
+	mi, ok2 := muroReprFixedDigits(s[4:6])
+	if !ok1 || !ok2 || h > 23 || mi > 59 {
+		return 0, false
+	}
+	secs := int64(h)*3600 + int64(mi)*60
+	if s[0] == '-' {
+		secs = -secs
+	}
+	return secs, true
+}
+
+func muroReprCivilSeconds(y, m, d, h, mi, s int) int64 {
+	days := muroReprDaysFromCivil(int64(y), int64(m), int64(d))
+	return days*86400 + int64(h)*3600 + int64(mi)*60 + int64(s)
+}
+
+func muroReprTimestampMax() int64 {
+	return muroReprCivilSeconds(9999, 12, 31, 23, 59, 59)
+}
+
+func muroReprParseTimestamp(s string) (int64, bool) {
+	if len(s) < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		return 0, false
+	}
+	y, okY := muroReprFixedDigits(s[0:4])
+	mo, okMo := muroReprFixedDigits(s[5:7])
+	d, okD := muroReprFixedDigits(s[8:10])
+	h, okH := muroReprFixedDigits(s[11:13])
+	mi, okMi := muroReprFixedDigits(s[14:16])
+	sec, okS := muroReprFixedDigits(s[17:19])
+	if !okY || !okMo || !okD || !okH || !okMi || !okS {
+		return 0, false
+	}
+	rest := s[19:]
+	if len(rest) > 0 && rest[0] == '.' {
+		i := 1
+		if i >= len(rest) {
+			return 0, false
+		}
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			if rest[i] != '0' {
+				return 0, false
+			}
+			i++
+		}
+		if i == 1 {
+			return 0, false
+		}
+		rest = rest[i:]
+	}
+	off, ok := muroReprOffset(rest)
+	if !ok || h > 23 || mi > 59 || sec > 59 || !muroReprValidDate(y, mo, d) {
+		return 0, false
+	}
+	utc := muroReprCivilSeconds(y, mo, d, h, mi, sec) - off
+	if utc < 0 || utc > muroReprTimestampMax() {
+		return 0, false
+	}
+	return utc, true
+}
+
+func muroReprFormatTimestamp(utc int64) string {
+	days := utc / 86400
+	rem := utc % 86400
+	h := rem / 3600
+	rem = rem % 3600
+	mi := rem / 60
+	s := rem % 60
+	y, m, d := muroReprCivilFromDays(days)
+	return fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, h, mi, s)
+}
+
+func muroReprDecTimestamp(value any, path []any) (*big.Int, *ReprError) {
+	value = muroReprNorm(value)
+	s, ok := value.(string)
+	if !ok {
+		return nil, muroReprFail(path, "not_timestamp", value)
+	}
+	n, ok := muroReprParseTimestamp(s)
+	if !ok {
+		return nil, muroReprFail(path, "not_timestamp", value)
+	}
+	return big.NewInt(n), nil
+}
+
+func muroReprEncTimestamp(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 || !n.IsInt64() {
+		return nil, muroReprBad()
+	}
+	v := n.Int64()
+	if v > muroReprTimestampMax() {
+		return nil, muroReprBad()
+	}
+	return muroReprFormatTimestamp(v), nil
+}
+
+func muroReprDecTimestampMinutes(value any, path []any) (*big.Int, *ReprError) {
+	n, e := muroReprDecTimestamp(value, path)
+	if e != nil {
+		return nil, e
+	}
+	if new(big.Int).Mod(n, big.NewInt(60)).Sign() != 0 {
+		return nil, muroReprFail(path, "not_timestamp", muroReprNorm(value))
+	}
+	return new(big.Int).Quo(n, big.NewInt(60)), nil
+}
+
+func muroReprEncTimestampMinutes(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	return muroReprEncTimestamp(new(big.Int).Mul(n, big.NewInt(60)))
+}
+
+func muroReprDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func muroReprDecIntegerString(value any, path []any) (*big.Int, *ReprError) {
+	value = muroReprNorm(value)
+	s, ok := value.(string)
+	if !ok || !muroReprDigits(s) {
+		return nil, muroReprFail(path, "not_integer_string", value)
+	}
+	n := new(big.Int)
+	if _, ok := n.SetString(s, 10); !ok {
+		return nil, muroReprFail(path, "not_integer_string", value)
+	}
+	return n, nil
+}
+
+func muroReprEncIntegerString(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	return n.String(), nil
+}
+
+func muroReprLe(path []any, ctor ReprAtom, index int, a, b *big.Int) *ReprError {
+	if a != nil && b != nil && a.Cmp(b) <= 0 {
+		return nil
+	}
+	return muroReprFail(path, "constraint", ctor, index)
+}

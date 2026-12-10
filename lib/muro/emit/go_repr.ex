@@ -27,17 +27,30 @@ defmodule Muro.Emit.Go.Repr do
   @runtime_path Path.join(__DIR__, "go_repr_runtime.go")
   @external_resource @runtime_path
 
-  @runtime (
-             text = File.read!(@runtime_path)
-             [_, body] = String.split(text, "\n)\n", parts: 2)
-             String.trim_leading(body, "\n")
-           )
+  # Functions after `// muro:repr-extra` are spliced only when a book uses
+  # them, so a book that does not stays byte-identical.
+  @runtime_text File.read!(@runtime_path)
+
+  @runtime_parts (
+                   [_, body] = String.split(@runtime_text, "\n)\n", parts: 2)
+                   body = String.trim_leading(body, "\n")
+
+                   case String.split(body, "\n// muro:repr-extra\n", parts: 2) do
+                     [base, extra] -> {base <> "\n", extra}
+                     [base] -> {base, ""}
+                   end
+                 )
+
+  @runtime elem(@runtime_parts, 0)
+  @runtime_extra elem(@runtime_parts, 1)
 
   @pkgs ~w(encoding/json errors fmt math/big reflect sort strconv strings unicode/utf8)
 
   @doc false
-  def runtime_idents do
-    @runtime
+  def runtime_idents, do: scan_idents(@runtime) ++ scan_idents(@runtime_extra)
+
+  defp scan_idents(text) do
+    text
     |> String.split("\n")
     |> Enum.flat_map(fn line ->
       case Regex.run(~r/^(?:func|type|var|const) ([A-Za-z_][A-Za-z0-9_]*)/, line) do
@@ -47,6 +60,22 @@ defmodule Muro.Emit.Go.Repr do
     end)
     |> Enum.uniq()
   end
+
+  defp claimed_idents(plans) do
+    if extra_runtime?(plans), do: runtime_idents(), else: scan_idents(@runtime)
+  end
+
+  defp extra_runtime?(plans) do
+    Enum.any?(plans, fn {_, codec} -> extra_codec?(codec) end)
+  end
+
+  defp extra_codec?({:timestamp}), do: true
+  defp extra_codec?({:timestamp_minutes}), do: true
+  defp extra_codec?({:integer_string}), do: true
+  defp extra_codec?({:with_le, _, _}), do: true
+  defp extra_codec?(t) when is_tuple(t), do: extra_codec?(Tuple.to_list(t))
+  defp extra_codec?(t) when is_list(t), do: Enum.any?(t, &extra_codec?/1)
+  defp extra_codec?(_), do: false
 
   @doc false
   def packages, do: @pkgs
@@ -73,7 +102,7 @@ defmodule Muro.Emit.Go.Repr do
   """
   def claim(plans, data, used) do
     {rename, used} =
-      Enum.reduce(runtime_idents(), {%{}, used}, fn name, {map, used} ->
+      Enum.reduce(claimed_idents(plans), {%{}, used}, fn name, {map, used} ->
         {go, used} = Name.claim(name, used)
         {Map.put(map, name, go), used}
       end)
@@ -152,8 +181,15 @@ defmodule Muro.Emit.Go.Repr do
       |> Enum.sort()
       |> Enum.map_join("\n", fn {name, row} -> render_bin(c, name, row) end)
 
+    runtime =
+      if extra_runtime?(claims.plans) do
+        @runtime <> "\n" <> @runtime_extra
+      else
+        @runtime
+      end
+
     source =
-      [section_comment(), @runtime, funs, bins]
+      [section_comment(), runtime, funs, bins]
       |> Enum.reject(&(&1 == ""))
       |> Enum.join("\n")
       |> rename(claims.rename)
@@ -296,10 +332,34 @@ defmodule Muro.Emit.Go.Repr do
     {lines ++ ["return #{ctor_lit(c, lay, ctor, [v])}, nil"], n}
   end
 
-  defp dec_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n)
+  defp dec_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n, nil)
 
   defp dec_body(c, {:map, open?, ctor, entries}, lay, n),
-    do: map_body(c, open?, ctor, entries, lay, n)
+    do: map_body(c, open?, ctor, entries, lay, n, nil)
+
+  defp dec_body(c, {:with_le, {:const, lit, ctor}, layout}, lay, n) do
+    lines = [
+      "if !muroReprLitEq(value, #{lit_go(c, lit)}) {",
+      "\treturn nil, muroReprFail(path, \"expected\", #{lit_go(c, lit)}, value)",
+      "}"
+    ]
+
+    checks = le_checks(c, ctor, layout, [])
+    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [], layout)}, nil"], n}
+  end
+
+  defp dec_body(c, {:with_le, {tag, ctor, inner}, layout}, lay, n) when tag in [:wrap, :unwrap] do
+    [flay] = host_flays(c, lay, ctor, layout)
+    {lines, v, n} = dec(c, inner, flay, "value", "path", n)
+    checks = le_checks(c, ctor, layout, [v])
+    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [v], layout)}, nil"], n}
+  end
+
+  defp dec_body(c, {:with_le, {:tuple, ctor, comps}, layout}, lay, n),
+    do: tuple_body(c, ctor, comps, lay, n, layout)
+
+  defp dec_body(c, {:with_le, {:map, open?, ctor, entries}, layout}, lay, n),
+    do: map_body(c, open?, ctor, entries, lay, n, layout)
 
   defp dec_body(c, {:choice, arms}, lay, n) do
     {clauses, n} =
@@ -333,22 +393,26 @@ defmodule Muro.Emit.Go.Repr do
   defp arm_body(c, {:unwrap, ctor, inner}, lay, n),
     do: dec_body(c, {:unwrap, ctor, inner}, lay, n)
 
-  defp arm_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n)
+  defp arm_body(c, {:tuple, ctor, comps}, lay, n), do: tuple_body(c, ctor, comps, lay, n, nil)
 
   defp arm_body(c, {:map, open?, ctor, entries}, lay, n),
-    do: map_body(c, open?, ctor, entries, lay, n)
+    do: map_body(c, open?, ctor, entries, lay, n, nil)
+
+  defp arm_body(c, {:with_le, inner, layout}, lay, n),
+    do: dec_body(c, {:with_le, inner, layout}, lay, n)
 
   defp arm_ctor({:const, _, ctor}), do: ctor
   defp arm_ctor({:unwrap, ctor, _}), do: ctor
   defp arm_ctor({:tuple, ctor, _}), do: ctor
   defp arm_ctor({:map, _, ctor, _}), do: ctor
+  defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
 
-  defp tuple_body(c, ctor, comps, lay, n) do
+  defp tuple_body(c, ctor, comps, lay, n, le) do
     size = length(comps)
     tv = "tv#{n}"
     ok = "ok#{n}"
     n = n + 1
-    flays = field_lays(c, lay, ctor)
+    flays = if(le == nil, do: field_lays(c, lay, ctor), else: host_flays(c, lay, ctor, le))
 
     head = [
       "#{tv}, #{ok} := muroReprTuple(value)",
@@ -380,14 +444,23 @@ defmodule Muro.Emit.Go.Repr do
           {lines ++ ["#{p} := muroReprAt(path, #{i})" | l], vars ++ [v], flays, n}
       end)
 
-    {head ++ lines ++ ["return #{ctor_lit(c, lay, ctor, vars)}, nil"], n}
+    checks = if(le == nil, do: [], else: le_checks(c, ctor, le, vars))
+
+    ret =
+      if le == nil do
+        ctor_lit(c, lay, ctor, vars)
+      else
+        ctor_lit_le(c, lay, ctor, vars, le)
+      end
+
+    {head ++ lines ++ checks ++ ["return #{ret}, nil"], n}
   end
 
-  defp map_body(c, open?, ctor, entries, lay, n) do
+  defp map_body(c, open?, ctor, entries, lay, n, le) do
     es = "es#{n}"
     ok = "ok#{n}"
     n = n + 1
-    flays = field_lays(c, lay, ctor)
+    flays = if(le == nil, do: field_lays(c, lay, ctor), else: host_flays(c, lay, ctor, le))
     keys = Enum.map(entries, &entry_key/1)
     key_list = "[]any{" <> Enum.map_join(keys, ", ", &lit_go(c, &1)) <> "}"
 
@@ -454,7 +527,16 @@ defmodule Muro.Emit.Go.Repr do
         ]
       end
 
-    {head ++ lines ++ tail ++ ["return #{ctor_lit(c, lay, ctor, vars)}, nil"], n}
+    checks = if(le == nil, do: [], else: le_checks(c, ctor, le, vars))
+
+    ret =
+      if le == nil do
+        ctor_lit(c, lay, ctor, vars)
+      else
+        ctor_lit_le(c, lay, ctor, vars, le)
+      end
+
+    {head ++ lines ++ tail ++ checks ++ ["return #{ret}, nil"], n}
   end
 
   defp entry_key({:tag, key, _}), do: key
@@ -518,6 +600,15 @@ defmodule Muro.Emit.Go.Repr do
        "}"
      ], v, n + 1}
   end
+
+  defp dec(_c, {:timestamp}, _lay, src, path, n),
+    do: dec_call("muroReprDecTimestamp", src, path, n)
+
+  defp dec(_c, {:timestamp_minutes}, _lay, src, path, n),
+    do: dec_call("muroReprDecTimestampMinutes", src, path, n)
+
+  defp dec(_c, {:integer_string}, _lay, src, path, n),
+    do: dec_call("muroReprDecIntegerString", src, path, n)
 
   defp dec(c, {:bool}, lay, src, path, n) do
     b = "b#{n}"
@@ -733,6 +824,18 @@ defmodule Muro.Emit.Go.Repr do
     {lines ++ ["var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, ctor, [iv])}"], v, n + 1}
   end
 
+  defp dec_call(fun, src, path, n) do
+    v = "v#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{v}, #{e} := #{fun}(#{src}, #{path})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], v, n + 1}
+  end
+
   defp pack(c, lay, nil_c, cons_c, items, j, v) do
     [
       "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, nil_c, [])}",
@@ -776,6 +879,18 @@ defmodule Muro.Emit.Go.Repr do
 
       {:nat} ->
         "muroReprIsInt(value)"
+
+      {:timestamp} ->
+        "muroReprIsStr(value, nil)"
+
+      {:timestamp_minutes} ->
+        "muroReprIsStr(value, nil)"
+
+      {:integer_string} ->
+        "muroReprIsStr(value, nil)"
+
+      {:with_le, inner, _} ->
+        class_guard(c, inner, seen)
 
       {:const, lit, _} ->
         "muroReprLitEq(value, #{lit_go(c, lit)})"
@@ -849,6 +964,9 @@ defmodule Muro.Emit.Go.Repr do
 
   defp enc_body(_c, {:nat}, :nat), do: ["return muroReprEncNat(value)"]
 
+  defp enc_body(c, {:with_le, _, _} = codec, lay),
+    do: type_switch([enc_clause(c, codec, lay)], "value") ++ ["return nil, muroReprBad()"]
+
   defp enc_body(c, {:choice, arms}, lay) do
     clauses = Enum.map(arms, &enc_clause(c, &1, lay))
     type_switch(clauses, "value") ++ ["return nil, muroReprBad()"]
@@ -876,9 +994,31 @@ defmodule Muro.Emit.Go.Repr do
     {ctor_ty(c, lay, ctor), true, lines ++ ["return #{w}, nil"]}
   end
 
-  defp enc_clause(c, {:tuple, ctor, comps}, lay) do
-    flays = field_lays(c, lay, ctor)
-    fnames = field_names(c, lay, ctor)
+  defp enc_clause(c, {:tuple, ctor, comps}, lay),
+    do: enc_fields(c, {:tuple, ctor, comps}, lay, nil)
+
+  defp enc_clause(c, {:map, open?, ctor, entries}, lay),
+    do: enc_fields(c, {:map, open?, ctor, entries}, lay, nil)
+
+  defp enc_clause(c, {:with_le, {:const, _, _} = inner, _layout}, lay),
+    do: enc_clause(c, inner, lay)
+
+  defp enc_clause(c, {:with_le, {:tuple, ctor, comps}, layout}, lay),
+    do: enc_fields(c, {:tuple, ctor, comps}, lay, layout)
+
+  defp enc_clause(c, {:with_le, {:map, _, ctor, entries}, layout}, lay),
+    do: enc_fields(c, {:map, false, ctor, entries}, lay, layout)
+
+  defp enc_clause(c, {:with_le, {tag, ctor, inner}, layout}, lay) when tag in [:wrap, :unwrap] do
+    [flay] = host_flays(c, lay, ctor, layout)
+    [f] = host_names(c, lay, ctor, layout)
+    {lines, w, _} = enc(c, inner, flay, "x.#{f}", 0)
+    {ctor_ty(c, lay, ctor), true, lines ++ ["return #{w}, nil"]}
+  end
+
+  defp enc_fields(c, {:tuple, ctor, comps}, lay, le) do
+    flays = if(le == nil, do: field_lays(c, lay, ctor), else: host_flays(c, lay, ctor, le))
+    fnames = if(le == nil, do: field_names(c, lay, ctor), else: host_names(c, lay, ctor, le))
 
     {lines, parts, _, _} =
       Enum.reduce(comps, {[], [], Enum.zip(fnames, flays), 0}, fn
@@ -894,9 +1034,9 @@ defmodule Muro.Emit.Go.Repr do
     {ctor_ty(c, lay, ctor), uses, lines ++ ["return ReprTuple{#{Enum.join(parts, ", ")}}, nil"]}
   end
 
-  defp enc_clause(c, {:map, _open, ctor, entries}, lay) do
-    flays = field_lays(c, lay, ctor)
-    fnames = field_names(c, lay, ctor)
+  defp enc_fields(c, {:map, _open, ctor, entries}, lay, le) do
+    flays = if(le == nil, do: field_lays(c, lay, ctor), else: host_flays(c, lay, ctor, le))
+    fnames = if(le == nil, do: field_names(c, lay, ctor), else: host_names(c, lay, ctor, le))
     keys = Enum.map(entries, &entry_key/1)
     map_ty = if Enum.all?(keys, &is_binary/1), do: "map[string]any", else: "map[any]any"
 
@@ -950,13 +1090,14 @@ defmodule Muro.Emit.Go.Repr do
   end
 
   # Lines that encode `src` into a fresh `any` variable.
-  defp enc(_c, {:nat}, _lay, src, n) do
-    w = "w#{n}"
-    e = "e#{n}"
+  defp enc(_c, {:nat}, _lay, src, n), do: enc_call("muroReprEncNat", src, n)
+  defp enc(_c, {:timestamp}, _lay, src, n), do: enc_call("muroReprEncTimestamp", src, n)
 
-    {["#{w}, #{e} := muroReprEncNat(#{src})", "if #{e} != nil {", "\treturn nil, #{e}", "}"], w,
-     n + 1}
-  end
+  defp enc(_c, {:timestamp_minutes}, _lay, src, n),
+    do: enc_call("muroReprEncTimestampMinutes", src, n)
+
+  defp enc(_c, {:integer_string}, _lay, src, n),
+    do: enc_call("muroReprEncIntegerString", src, n)
 
   defp enc(c, {:bool}, lay, src, n) do
     w = "w#{n}"
@@ -1133,6 +1274,13 @@ defmodule Muro.Emit.Go.Repr do
     {lines, w, n}
   end
 
+  defp enc_call(fun, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+
+    {["#{w}, #{e} := #{fun}(#{src})", "if #{e} != nil {", "\treturn nil, #{e}", "}"], w, n + 1}
+  end
+
   # -- Go spelling -------------------------------------------------------------------
 
   defp go_type(c, lay), do: Pure.type_of(c.env, lay)
@@ -1162,6 +1310,72 @@ defmodule Muro.Emit.Go.Repr do
 
     "#{info.struct}#{targs(c, lay)}{#{fields}}"
   end
+
+  # Host expressions are in host-slot order. An evidence field is nil, so a
+  # `Le` in the middle does not take the next host value.
+  defp ctor_lit_le(c, lay, ctor, exprs, layout) do
+    info = ctor_info(c, lay, ctor)
+
+    fields =
+      Enum.map_join(info.fields, ", ", fn f ->
+        expr =
+          case Enum.at(layout, f.index) do
+            {:host, i} -> Enum.at(exprs, i)
+            _ -> "nil"
+          end
+
+        "#{f.go}: #{expr}"
+      end)
+
+    "#{info.struct}#{targs(c, lay)}{#{fields}}"
+  end
+
+  defp host_ordered(c, lay, ctor, layout) do
+    info = ctor_info(c, lay, ctor)
+
+    info.fields
+    |> Enum.flat_map(fn f ->
+      case Enum.at(layout, f.index) do
+        {:host, i} -> [{i, f}]
+        _ -> []
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  defp host_flays(c, {:data, name, args} = lay, ctor, layout) do
+    Enum.map(host_ordered(c, lay, ctor, layout), fn f ->
+      Pure.inst(c.env, name, args, f.lay)
+    end)
+  end
+
+  defp host_names(c, lay, ctor, layout) do
+    Enum.map(host_ordered(c, lay, ctor, layout), & &1.go)
+  end
+
+  defp le_checks(c, ctor, layout, vars) do
+    Enum.flat_map(layout, fn
+      {:le, idx, left, right} ->
+        [
+          "if e := muroReprLe(path, #{lit_go(c, ctor)}, #{idx}, #{le_go(left, vars)}, #{le_go(right, vars)}); e != nil {",
+          "\treturn nil, e",
+          "}"
+        ]
+
+      _ ->
+        []
+    end)
+  end
+
+  defp le_go({:n, n}, _vars) when is_integer(n) and n >= 0 and n <= 9_223_372_036_854_775_807,
+    do: "big.NewInt(#{n})"
+
+  defp le_go({:n, n}, _vars) when is_integer(n) and n >= 0 do
+    "func() *big.Int { n, _ := new(big.Int).SetString(\"#{n}\", 10); return n }()"
+  end
+
+  defp le_go({:f, i}, vars) when is_integer(i), do: Enum.at(vars, i)
 
   defp field_lays(c, {:data, name, args} = lay, ctor) do
     info = ctor_info(c, lay, ctor)

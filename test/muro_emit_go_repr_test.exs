@@ -131,6 +131,21 @@ defmodule Muro.EmitGoReprTest do
     assert again == src
   end
 
+  test "timestamp and evidence helpers are emitted only when a shape uses them" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    refute src =~ "muroReprParseTimestamp"
+    refute src =~ "muroReprLe"
+    refute src =~ "\"time\""
+
+    {ev, _} = go_src!("event.muro", event_book())
+    assert ev =~ "func muroReprParseTimestamp"
+    refute ev =~ "\"time\""
+
+    {le, _} = go_src!("le.muro", le_book())
+    assert le =~ "func muroReprLe("
+    refute le =~ "\"time\""
+  end
+
   test "a book with no repr emits no codec" do
     src = render!("examples/half_ok.muro")
     refute src =~ "ReprError"
@@ -559,6 +574,170 @@ defmodule Muro.EmitGoReprTest do
 
       check({"shapes.muro", @shapes}, [], extra)
     end
+
+    test "Le evidence and the new shapes match the Elixir codec" do
+      check(
+        {"le.muro", le_book()},
+        [
+          dec("recipe", "Recipe", %{"baseQuantity" => 0}),
+          dec("recipe", "Recipe", %{"baseQuantity" => 360}),
+          dec("recipe", "Recipe", %{"baseQuantity" => "x"}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 0}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => "x"}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 360}}),
+          dec("qty", "Qty", 0),
+          dec("qty", "Qty", 4),
+          dec("trip", "Trip", {5, 7}),
+          dec("z", "Z", 0),
+          dec("z", "Z", 4),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", %{}),
+          dec("never", "Never", %{"n" => 9}),
+          dec("ok", "Ok", %{"n" => 9}),
+          dec("shape", "Shape", %{"n" => 0}),
+          dec("shape", "Shape", %{"n" => 3}),
+          dec("shape", "Shape", nil)
+        ],
+        ""
+      )
+
+      check(
+        {"span.muro", span_book()},
+        [
+          dec("span", "Span", %{"lo" => 1, "hi" => 5, "pad" => 9}),
+          dec("span", "Span", %{"lo" => 5, "hi" => 1, "pad" => 9}),
+          dec("ord", "Ord", %{"a" => 1, "b" => 2}),
+          dec("ord", "Ord", %{"a" => 3, "b" => 1}),
+          dec("ord", "Ord", %{"a" => 2, "b" => 2})
+        ],
+        ""
+      )
+
+      stamp = "2026-12-09T23:00:00Z"
+
+      check(
+        {"event.muro", event_book()},
+        [
+          dec("event", "Event", %{"when" => stamp, "qty" => "000360", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.000Z",
+            "qty" => "00",
+            "mins" => "2026-12-09T23:00:00.0Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.500Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "360.000 ", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09T23:00:00", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "1969-12-31T23:59:59Z", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "1970-01-01T00:00:00+01:00",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00+02:00",
+            "qty" => "1",
+            "mins" => "2026-12-09T21:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00-06:00",
+            "qty" => "1",
+            "mins" => "2026-12-10T05:00:00Z"
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "1", "mins" => "2026-12-09T23:00:30Z"}),
+          dec("event", "Event", %{
+            "when" => "2024-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => "2024-02-29T00:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2025-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("nat", "Nat", stamp),
+          dec("nat", "Nat", "2026-12-09T23:00:00+02:00"),
+          dec("nat", "Nat", "2026-12-09T23:00:00-06:00"),
+          dec("nat", "Nat", "1969-12-31T23:00:00-02:00"),
+          dec("nat", "Nat", "1970-01-01T00:00:00Z"),
+          dec("nat", "Nat", "9999-12-31T23:59:59Z"),
+          dec("nat", "Nat", "2026-12-09T23:00:00"),
+          dec("mins", "Mins", stamp),
+          dec("mins", "Mins", "2026-12-09T23:00:30Z"),
+          dec("digits", "Digits", "000360"),
+          dec("digits", "Digits", "00"),
+          dec("digits", "Digits", "360"),
+          dec("digits", "Digits", "360.000 ")
+        ],
+        ""
+      )
+    end
+  end
+
+  defp le_book do
+    """
+    import "std:le.muro"
+    data Recipe : Type where
+      recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+    data Wrap : Type where
+      wrap : Π (r : Recipe) → Wrap
+    data Qty : Type where
+      qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+    data Trip : Type where
+      trip : Π (a : Nat) → Π (ok : Le 0 a) → Π (b : Nat) → Trip
+    data Z : Type where
+      z : Π (n : Nat) → Π (ok : Le 0 n) → Z
+    data Sure : Type where
+      yes : Π (ok : Le 0 1) → Sure
+    data Never : Type where
+      never : Π (n : Nat) → Π (no : Le 5 3) → Never
+    data Ok : Type where
+      kept : Π (n : Nat) → Π (yes : Le 3 5) → Ok
+    data Shape : Type where
+      box : Π (n : Nat) → Π (ok : Le 1 n) → Shape
+      none : Shape
+    repr Recipe := map { "baseQuantity" => integer }
+    repr Wrap := map { "item" => Recipe }
+    repr Qty := integer
+    repr Trip := tuple { integer, integer }
+    repr Z := integer
+    repr Sure := nil
+    repr Never := map { "n" => integer }
+    repr Ok := map { "n" => integer }
+    repr Shape := box => map { "n" => integer } | none => nil
+    """
+  end
+
+  defp span_book do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → Unit
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
+    data Ord : Type where
+      ord : Π (a : Nat) → Π (b : Nat) → Π (up : Le a b) → Π (dn : Le b a) → Ord
+    repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
+    repr Ord := map { "a" => integer, "b" => integer }
+    """
+  end
+
+  defp event_book do
+    """
+    data Event : Type where
+      event : Π (when : Nat) → Π (qty : Nat) → Π (mins : Nat) → Event
+    data Mins : Type where
+      mins : Nat → Mins
+    data Digits : Type where
+      digits : Nat → Digits
+    repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+    repr Mins := timestamp minutes
+    repr Digits := integer string
+    repr Nat := timestamp
+    """
   end
 
   # -- cases ------------------------------------------------------------------
