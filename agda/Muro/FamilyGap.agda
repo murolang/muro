@@ -41,21 +41,23 @@
 module Muro.FamilyGap where
 
 open import Data.Empty using (⊥)
+open import Data.Fin.Base using (Fin)
 open import Data.Nat.Base using (zero; suc)
 open import Data.Product.Base using (_,_; ∃; proj₂)
 open import Data.Unit.Base using (tt)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; subst)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; subst; trans)
 
 open import Muro.Base
 open import Muro.Syntax
-open import Muro.Subst using (stream)
+open import Muro.Subst using (stream; closed; fromZero)
+open import Muro.SubstLemmas using (ren-ext; ren-id)
 open import Muro.Env
 open import Muro.Judgement using (ε)
 open import Muro.ExampleFamily
 open import Muro.Frag
-open import Muro.Typing using (WfSig; _,_⊨[_]_∶_; conv; t-unf; t-unfG)
+open import Muro.Typing using (WfSig; _,_⊨[_]_∶_; conv; conv-≈; t-unf; t-unfG; t-def; t-lam)
 open import Muro.Reduction
-open import Muro.Convert using (_⊢[_]_≈_; ≈→join)
+open import Muro.Convert using (_⊢[_]_≈_; ≈→join; ≈-sym; ≈-trans; ≈-pi-inj)
 open import Muro.Check using (checkSig; fuel)
 
 ------------------------------------------------------------------------
@@ -167,3 +169,51 @@ no-accepted-wf :
   (∀ k σ → checkSig k σ ≡ ok tt → FragSig σ → WfSig σ) → ⊥
 no-accepted-wf hyp =
   not-wf (hyp fuel familyBook family-checks family-frag)
+
+------------------------------------------------------------------------
+-- The ι-ucons-p reduct of three-zeros is the wrap
+--   pair rfl (unf (def 2) (lam affine unit (pair rfl (def 2))))
+-- The new seed is def 2. The λ still expects Unit. def 2 is
+-- three-zeros, whose declared type is Three zeros zeros zeros, and
+-- that type does not convert to Unit. A rule with the premises of
+-- t-unfR therefore does not type the wrap's tail: those premises ask
+-- the seed to inhabit the annotation. The tail has no ⊨ derivation
+-- under the rules that exist now, for the same reason.
+------------------------------------------------------------------------
+
+sp3-unit : Sp3 unit → ⊥
+sp3-unit ()
+
+not-three-unit : familyBook ⊢[ spec ] threeZerosTy ≈ unit → ⊥
+not-three-unit c with ≈→join c
+... | u , lv , rv with unit-⇛* rv
+... | refl = sp3-unit (sp3-star three-sp lv)
+
+fromZero-id : ∀ (x : Fin 0) → fromZero {0} x ≡ x
+fromZero-id ()
+
+closed₀ : (t : Tm 0) → closed {0} t ≡ t
+closed₀ t = trans (ren-ext (λ x → fromZero-id x) t) (ren-id t)
+
+def2-not-unit : ∀ {m} → familyBook , ε ⊨[ m ] def 2 ∶ unit → ⊥
+def2-not-unit (conv (t-def {d = d} lk _) c) with lk
+... | refl =
+  not-three-unit
+    (subst (λ t → familyBook ⊢[ spec ] t ≈ unit) (closed₀ (Def.dtype d)) c)
+
+-- The λ's annotation is Unit, so the seed type of either unfold rule
+-- converts to Unit.
+lam-seed-unit : ∀ {m q S B}
+  → familyBook , ε ⊨[ m ] lam affine unit (pair rfl (def 2)) ∶ pi q S B
+  → familyBook ⊢[ spec ] unit ≈ S
+lam-seed-unit (conv (t-lam {A′ = A′} _ cAnn _ _) cpi) with ≈-pi-inj cpi
+... | refl , cDom , _ = ≈-trans cAnn cDom
+
+wrapTail : Tm 0
+wrapTail = unf (def 2) (lam affine unit (pair rfl (def 2)))
+
+wrap-tail-untyped : ∀ {m B} → familyBook , ε ⊨[ m ] wrapTail ∶ B → ⊥
+wrap-tail-untyped (conv (t-unf Ds Df) _) =
+  def2-not-unit (conv-≈ Ds (≈-sym (lam-seed-unit Df)))
+wrap-tail-untyped (conv (t-unfG Ds cA _ _ _) _) =
+  def2-not-unit (conv-≈ Ds (≈-sym cA))
