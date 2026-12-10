@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-Callers change nothing. This adds a negative theorem about signatures. The checker, the emitters, and the library are unchanged.
+Breaking: a λ unfold at a declared family is refused. Replace `unf s (lam q A (pair h t))` at a declared family by the instantiated pair `unf s (pair h t)`. A bare stream still takes the λ. The checker reports `<name> body: a λ unfold at a declared family is refused; write the instantiated pair`.
 
-`Muro.FamilyGap` proves that a signature the checker accepts, and that sits in the fragment, is not thereby well-formed (`WfSig`). The witness is the book `familyBook`. Its evidence definition `three-zeros` unfolds the declared family `Three` at `zeros`, `zeros`, `zeros`. The checker accepts the book. The book is `FragSig`. That body has no `⊨` derivation at its declared type (`no-accepted-wf`). `Real` stays the hypothesis of `checkSig-wf`: every body the checker returned is `chk`. `Normalisingσ` stays a hypothesis.
+The accepted step is that source pair (`⇐-unfS`). `forget-⇐` sends it to `t-unfR` of the pair weakened under an affine binder. `familyBook` is refused (`family-refused`, `checker-rejects-familyBook`). `three-zeros-untyped` and `wrap-tail-untyped` say why the λ has no `⊨` derivation and why `uncons` of it is untyped. `Real` stays the hypothesis of `checkSig-wf`: `check-sound` can still return `miss` when a premise is off the type its rule requires. `chk′` is only the image of `inf′`, and `infer-sound` builds no `inf′`. `Normalisingσ` stays a hypothesis. A step that is not a pair, checked at a declared family, is checked at the family product, so a function step there is refused.
 
 ### Package
 
-- `agda/Muro/FamilyGap.agda`: the witness `familyBook`.
+- The checker refuses a λ unfold at a declared family and accepts the instantiated pair. `Muro.FamilyGap` records the refusal. The examples and the manual snippets of `Always`, `~`, and `Dom` use the pair.
 
 ## 0.27.8
 

@@ -7,7 +7,7 @@ summary: ν, unfold, Always, bisimulation, and declared ν families.
 
 # Streams
 
-In brief: μ descends (`match` on Nat). ν is a greatest fixed point. Stream is `ν X. A × X`. Only a `run` Stream becomes an Elixir `Stream`. An unfold whose head mentions its block, or whose tail uses the block other than as a guarded tail, is rejected. A seed that mentions the block is rejected when the head or the tail reads that seed. A bare stream whose head reads the seed binder and whose tail mentions the block is rejected wherever that unfold occurs, including under a pair, an application, a match, a λ, or another unfold: that tail is the next seed. A declared family is not a bare stream, and stays accepted.
+In brief: μ descends (`match` on Nat). ν is a greatest fixed point. Stream is `ν X. A × X`. Only a `run` Stream becomes an Elixir `Stream`. An unfold whose head mentions its block, or whose tail uses the block other than as a guarded tail, is rejected. A seed that mentions the block is rejected when the head or the tail reads that seed. A bare stream whose head reads the seed binder and whose tail mentions the block is rejected wherever that unfold occurs, including under a pair, an application, a match, a λ, or another unfold: that tail is the next seed. A declared family is not a bare stream. Its step is the pair, and that form stays accepted. A λ unfold at a declared family is refused.
 
 ## ν Stream
 
@@ -30,7 +30,7 @@ A ν value is built by an `unfold`.
 unfold seed (λ (s : S) → (head, next_seed))
 ```
 
-The seed is checked at `S`. A data constructor is accepted there. A step that is not a λ still infers the seed, so a constructor in that position is refused.
+The seed is checked at `S`. A data constructor is accepted there. A bare stream whose step is not a λ still infers the seed, so a constructor in that position is refused. A declared family takes the pair, and a λ there is refused.
 
 The body is a pair. Productivity, in `run` and `evidence`: the block may not occur in the pair’s **head**, and in the **tail** it may occur only as a guarded tail. With `B` the block:
 
@@ -40,11 +40,13 @@ guardedTail B t  =  B ∉ t
                  ∨  t = (t₁, t₂),    guardedTail B t₁ ∧ guardedTail B t₂
                  ∨  t = unfold s (λ x. (h′, t′)),
                        B ∉ s, B ∉ type of x, B ∉ h′, guardedTail B t′
+                 ∨  t = unfold s (h′, t′),
+                       B ∉ s, B ∉ h′, guardedTail B t′
 ```
 
-A call is a block member applied to arguments that do not mention the block. A pair of guarded tails is guarded, and so is a nested `unfold` whose seed, binder type and head do not mention the block and whose own tail is guarded. `head`, `tail`, `uncons`, `let`, `match`, and `rewrite` on the block in the tail are refused (`unguarded recursive call`): `unfold tt (λ (_ : Unit) → (refl, tail p))` forces `p` instead of continuing it. Spec does not run this check.
+A call is a block member applied to arguments that do not mention the block. A pair of guarded tails is guarded, and so is a nested `unfold` whose seed, binder type and head do not mention the block and whose own tail is guarded. A nested unfold of a pair is guarded when the seed and the head do not mention the block and the tail is guarded. There is no binder type on that step. `head`, `tail`, `uncons`, `let`, `match`, and `rewrite` on the block in the tail are refused (`unguarded recursive call`): `unfold tt (refl, tail p)` forces `p` instead of continuing it. Spec does not run this check.
 
-On a bare stream the tail is the next seed. An unfold whose head reads the seed binder and whose tail mentions the block is refused at every such unfold in the body, not only the one left after the leading λs. `(0, unfold n (λ (k : Nat) → (k, f n)))` is the same refusal as the bare unfold. The head reads the binder when the binder occurs in it, including under a match, an annotation, a unit match, a rewrite, or an empty motive. A head that ignores the binder, `(0, f n)`, stays accepted. A declared family stays accepted: its tail is the next proof.
+On a bare stream the tail is the next seed. An unfold whose head reads the seed binder and whose tail mentions the block is refused at every such unfold in the body, not only the one left after the leading λs. `(0, unfold n (λ (k : Nat) → (k, f n)))` is the same refusal as the bare unfold. The head reads the binder when the binder occurs in it, including under a match, an annotation, a unit match, a rewrite, or an empty motive. A head that ignores the binder, `(0, f n)`, stays accepted. A declared family whose step is the pair stays accepted: its tail is the next proof. A λ unfold at a declared family is refused.
 
 A definition whose type is a ν need not be an `unfold` itself: `def nats : run Stream Nat := tabulate ident` checks. Such a body may not call its own block; a call into the block is productive only as a guarded tail of an unfold step, so `def s : run Stream Nat := s` is refused.
 
@@ -84,7 +86,7 @@ Emit of a checked run Stream is `Stream.unfold/2`. The pair is `{head, next_seed
 
 ```
 def zeros-always-zero : evidence Always Nat (λ (_ : Nat) → {0 ≡ 0 : Nat}) zeros :=
-  unfold tt (λ (_ : Unit) → (refl, zeros-always-zero))
+  unfold tt (refl, zeros-always-zero)
 ```
 
 The tail of `zeros` is `zeros`, so the same proof is the tail obligation. `tt` does not have that type. `Always` of `λ n → {n ≡ 0}` at `natsFrom 0` fails for the same reason: the head is `0`, and the tail asks for the predicate at `natsFrom 1`.
@@ -97,11 +99,11 @@ The tail of `zeros` is `zeros`, so the same proof is the tail obligation. `tt` d
 
 ```
 def zeros-bisim : evidence zeros ~ zeros' :=
-  unfold tt (λ (_ : Unit) → (refl, zeros-bisim))
+  unfold tt (refl, zeros-bisim)
 
 def nats-tail-bisim : evidence Π (n : Nat) → tail (natsFrom n) ~ natsFrom (suc n) :=
   λ (n : Nat) →
-    unfold tt (λ (_ : Unit) → (refl, nats-tail-bisim (suc n)))
+    unfold tt (refl, nats-tail-bisim (suc n))
 ```
 
 (`examples/bisim.muro`.) `uncons` of a proof of `σ ~ τ` is `{head σ ≡ head τ} × (tail σ ~ tail τ)`. Always, `~`, and their inhabitants are evidence (or live in evidence). They are not Elixir streams.
@@ -122,14 +124,14 @@ An `unfold` of `Dom f g` checks the body at `f` and `g`: the head obligation, an
 ```
 def dom-refl : evidence Π (s : Stream Nat) → Dom s s :=
   λ (s : Stream Nat) →
-    unfold tt (λ (_ : Unit) → (le-refl (head s), dom-refl (tail s)))
+    unfold tt (le-refl (head s), dom-refl (tail s))
 
 def zeros-below : evidence Π (n : Nat) → Dom zeros (natsFrom n) :=
   λ (n : Nat) →
-    unfold tt (λ (_ : Unit) → (tt, zeros-below (suc n)))
+    unfold tt (tt, zeros-below (suc n))
 ```
 
-(`examples/dominance.muro`.) A family is spec; its proofs are evidence, omitted at emit. Stream, `Always`, `~`, and a declared family are in ⊢ ([Limits](limits.md)). An unfold of the family is a derivation of the pair at the seed, and `uncons` of that pair reads it back.
+(`examples/dominance.muro`.) A family is spec; its proofs are evidence, omitted at emit. Stream, `Always`, `~`, and a declared family are in ⊢ ([Limits](limits.md)). An unfold of the family is a derivation of the source pair (`⇐-unfS`). `forget-⇐` sends it to `t-unfR` of that pair weakened under an affine binder, and `uncons` of the source pair reads it back. A λ at that family is refused.
 
 `accepted-productive` in `agda/Muro/Productive.agda`: if `checkSig` accepts the signature, every run or evidence definition is observable at every finite depth on its component. Each head is block-free, and the observation does not re-enter the block. A λ is observed at every block-free argument. That is finite-depth observation under `checkSig`. It is not head normalisation, and it is not a proof that accepted descent terminates. `⊢` does not track `RecSt`. `Empty-evid` is not proved. Do not cite `Empty-evid`. The judgment ⊢ records the pair and does not recheck the guard.
 
