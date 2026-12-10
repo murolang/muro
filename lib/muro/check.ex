@@ -5791,22 +5791,13 @@ defmodule Muro.Check do
   def axiom_lines, do: Process.get(@axiom_key, [])
 
   @doc """
-  Check a named book. Options: `fuel: n` (default `default_fuel/0`),
-  and `accepted_files`, a list or a `MapSet` of files this load has
-  already accepted. `Muro.Load` passes that set.
+  Check a named book. Options: `fuel: n` (default `default_fuel/0`).
 
   Each definition other than a temporal declaration or a keyed family
   is checked against the whole book, on its own process, with that same
-  fuel. An ordinary definition whose declaring file is in
-  `accepted_files` is not checked again. A meeting, a choreography, a
-  contract, and every other declaration still run: this check records
-  the meeting graph and the choreography lines, and a duplicate
-  contract is reported on the later declaration. The book index still
-  holds the skipped definitions, so a name resolves as before. `:ok`
-  means every
-  definition checked. `{:error, msg}` is every failure, in book order,
-  separated by a blank line. Fuel is the only bound; a definition is
-  not cut off by a wall-clock timeout.
+  fuel. `:ok` means every definition checked. `{:error, msg}` is every
+  failure, in book order, separated by a blank line. Fuel is the only
+  bound; a definition is not cut off by a wall-clock timeout.
   A family that checks, and a temporal declaration that holds, each add
   one line to `temporal_lines/0`, in book order.
 
@@ -5854,20 +5845,14 @@ defmodule Muro.Check do
       # with the table when the definitions are done, including when a
       # task exits. The table is unnamed (`named_table` is not set), so
       # two `check_sig` calls in the same VM do not clash.
-      accepted = accepted_files(opts)
-
       def_slots =
         with_fold_memo(book, fn memo ->
           defs
           |> Task.async_stream(
             fn {d, i} ->
-              if accepted_def?(d, accepted) do
-                {i, :ok}
-              else
-                Process.put(@comp_key, {:for, book, comps})
-                Process.put(@memo_key, {:for, book, memo})
-                {i, check_def(book, d, fuel)}
-              end
+              Process.put(@comp_key, {:for, book, comps})
+              Process.put(@memo_key, {:for, book, memo})
+              {i, check_def(book, d, fuel)}
             end,
             ordered: true,
             timeout: :infinity
@@ -5923,29 +5908,6 @@ defmodule Muro.Check do
         msgs ->
           {:error, Enum.join(msgs, "\n\n")}
       end
-    end
-  end
-
-  # `Muro.Load` passes a MapSet. A caller may pass a list.
-  defp accepted_files(opts) do
-    case Keyword.get(opts, :accepted_files, []) do
-      %MapSet{} = set -> set
-      files when is_list(files) -> MapSet.new(files)
-    end
-  end
-
-  # `Ast.def_to_db/1` drops `:kind`. What remains is an ordinary
-  # definition. A contract stays, because the joined book reports a
-  # duplicate on the later declaration, and that declaration is the
-  # imported one. A meeting and a choreography stay, because this check
-  # records the graph and the lines.
-  defp accepted_def?(d, accepted) do
-    case Map.get(d, :file) do
-      file when is_binary(file) ->
-        Map.get(d, :kind) == nil and MapSet.member?(accepted, file)
-
-      _ ->
-        false
     end
   end
 

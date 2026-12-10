@@ -4,15 +4,15 @@ defmodule Muro.Load do
 
   The string is the file. A relative path is relative to the importing
   file. There is no load path. The imported file is checked once in
-  this load. A file reached by two imports is joined once and checked
-  once. An ordinary definition from a file this load has already
-  accepted is not checked again. A book that declares a param, and a
-  book built by supplying one, directly or through an import, is not
-  cached and adds nothing to the accepted files. A meeting, a choreography, a contract,
-  and every other declaration are checked again: the importer's check
-  records the meeting graph and the choreography lines, and a duplicate
-  contract is reported on the later declaration. The importer still has
-  every imported definition in its book, so a name resolves as before.
+  this load: a file reached by two imports is joined once and checked
+  once. That check is of the file and what it imports, the same check
+  the file gets alone, so a later import of the same bytes returns the
+  book already checked. The importer is then checked over the whole
+  joined book, imported definitions included, so a name that means one
+  thing inside the imported file and another in the importer, such as a
+  prelude name the importer redefines, is judged in the importer's scope.
+  A book that still has a param is not stored: it is checked where an
+  importer supplies the param.
   Evidence stays in that book; emit drops it, as it drops any evidence.
 
   `import "pkg:name/file.muro"` loads `<root>/muro_deps/name/file.muro`.
@@ -148,9 +148,7 @@ defmodule Muro.Load do
       lock: :unset,
       manifest: nil,
       packages: %{},
-      checked: %{},
-      accepted: MapSet.new(),
-      param_files: MapSet.new()
+      checked: %{}
     }
   end
 
@@ -381,12 +379,7 @@ defmodule Muro.Load do
     book = Enum.map(book, &relocate(&1, path, ctx))
     Check.begin_meeting_graphs()
 
-    opts =
-      opts
-      |> Keyword.put(:entry, path)
-      |> Keyword.put(:accepted_files, ctx.accepted)
-
-    case Check.check_sig(Prelude.for_check(book), opts) do
+    case Check.check_sig(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
       :ok ->
         case Muro.Emit.elixir_clash(book) do
           :ok ->
@@ -517,10 +510,13 @@ defmodule Muro.Load do
   end
 
   # One check per file content in this load. The key is the path, the
-  # bytes, and the options that change the verdict. A second import of
-  # the same file returns the book already checked. A file that still
-  # has a param is not stored: it is checked when an importer supplies
-  # the param. `check: false` does not store a verdict either.
+  # bytes, and the options that change the verdict. The check is of the
+  # file and what it imports, which is the check the file gets alone, so
+  # a second import of the same file returns the book already checked.
+  # A file that still has a param is not stored: it is checked when an
+  # importer supplies the param. `check: false` does not store a verdict
+  # either, and a refused book is not stored. The importer's own check
+  # still covers every imported definition, so nothing is skipped there.
   defp load_source(path, src, stack, opts, ctx) do
     key = cache_key(path, src, opts)
 
@@ -531,49 +527,12 @@ defmodule Muro.Load do
       :error ->
         with {:ok, parsed} <- parse(src, path, ctx),
              {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-             {:ok, {flat, checks}, ctx} <- supply(flat, ctx) do
-          before = ctx.param_files
-          ctx = note_param_files(ctx, parsed, flat, checks)
-
-          case check_supplied(flat, checks, path, opts, ctx) do
-            {:ok, graphs} ->
-              book = Check.stamp_meeting_graphs(flat, graphs)
-              {:ok, book, store_checked(ctx, key, book, flat, checks, before, opts)}
-
-            {:error, _} = err ->
-              err
-          end
+             {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
+             {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
+          book = Check.stamp_meeting_graphs(flat, graphs)
+          {:ok, book, store_checked(ctx, key, book, flat, opts)}
         end
     end
-  end
-
-  # A book that declares a param, or that supplies one, is checked in a
-  # context another importer can change: the supplier fixes the param.
-  # Its own path, and the path of every param it declares or supplies,
-  # join `ctx.param_files`. A book that imports such a file joins too.
-  # Nothing from these files is cached or added to `accepted`.
-  defp note_param_files(ctx, parsed, flat, checks) do
-    declared = for d <- parsed, param?(d), do: Map.get(d, :file)
-    supplied = for d <- checks, do: Map.get(d, :file)
-    joined = for d <- flat, do: Map.get(d, :file)
-
-    tainted =
-      declared != [] or checks != [] or Enum.any?(joined, &MapSet.member?(ctx.param_files, &1))
-
-    files =
-      if tainted do
-        [declared, supplied, joined]
-      else
-        [declared, supplied]
-      end
-
-    files =
-      files
-      |> Enum.concat()
-      |> Enum.filter(&is_binary/1)
-      |> MapSet.new()
-
-    %{ctx | param_files: MapSet.union(ctx.param_files, files)}
   end
 
   @doc false
@@ -587,33 +546,11 @@ defmodule Muro.Load do
     }
   end
 
-  # Only a book whose own check ran, and passed, is stored. A book that
-  # still has a param was not checked. A book that declares a param, or
-  # that was built by supplying one, directly or through an import, is
-  # not stored and adds nothing to `accepted`: another importer can
-  # supply the param differently.
-  defp store_checked(ctx, key, book, flat, checks, before, opts) do
-    ran = Keyword.get(opts, :check) != false and not Enum.any?(flat, &param?/1)
-
-    derived =
-      checks != [] or MapSet.size(ctx.param_files) != MapSet.size(before) or
-        Enum.any?(flat, fn d -> MapSet.member?(ctx.param_files, Map.get(d, :file)) end)
-
-    if ran and not derived do
-      files =
-        for d <- flat,
-            file = Map.get(d, :file),
-            is_binary(file),
-            into: MapSet.new(),
-            do: file
-
-      %{
-        ctx
-        | checked: Map.put(ctx.checked, key, book),
-          accepted: MapSet.union(ctx.accepted, files)
-      }
-    else
+  defp store_checked(ctx, key, book, flat, opts) do
+    if Keyword.get(opts, :check) == false or Enum.any?(flat, &param?/1) do
       ctx
+    else
+      %{ctx | checked: Map.put(ctx.checked, key, book)}
     end
   end
 

@@ -23,14 +23,65 @@ defmodule Muro.LoadCacheTest do
     assert n == 4
   end
 
-  test "an imported definition is not checked again" do
+  test "an importer checks the imported definitions again in its own scope" do
     dir = tmp()
     write(dir, "d.muro", "def d : run Nat := 0\n")
     write(dir, "a.muro", "import \"d.muro\"\ndef a : run Nat := d\n")
 
     {n, result} = count_named("d", fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
     assert {:ok, _} = result
-    assert n == 1
+    # Once in d.muro's own check, once in the joined book of a.muro.
+    assert n == 2
+  end
+
+  test "an importer that redefines a prelude name the imported file uses is refused" do
+    dir = tmp()
+    write(dir, "d.muro", "def use_plus : run Nat := plus 0 0\n")
+
+    write(dir, "a.muro", """
+    import "d.muro"
+    def plus : run Π (n : Nat) → Π (m : Nat) → Unit := λ (n : Nat) → λ (m : Nat) → tt
+    def a : run Unit := plus 0 0
+    """)
+
+    assert {:ok, _} = Muro.Load.file(Path.join(dir, "d.muro"))
+    assert {:error, msg} = Muro.Load.file(Path.join(dir, "a.muro"))
+    assert msg =~ "cannot convert"
+
+    # The same book written as one file is refused the same way.
+    one = """
+    def use_plus : run Nat := plus 0 0
+    def plus : run Π (n : Nat) → Π (m : Nat) → Unit := λ (n : Nat) → λ (m : Nat) → tt
+    def a : run Unit := plus 0 0
+    """
+
+    write(dir, "one.muro", one)
+    assert {:error, one_msg} = Muro.Load.file(Path.join(dir, "one.muro"))
+    assert one_msg =~ "cannot convert"
+  end
+
+  test "a redefinition that arrives through a second import level is refused" do
+    dir = tmp()
+    write(dir, "d.muro", "def use_plus : run Nat := plus 0 0\n")
+
+    write(dir, "e.muro", """
+    def plus : run Π (n : Nat) → Π (m : Nat) → Unit := λ (n : Nat) → λ (m : Nat) → tt
+    """)
+
+    write(dir, "mid.muro", """
+    import "d.muro"
+    def mid : run Nat := use_plus
+    """)
+
+    write(dir, "a.muro", """
+    import "mid.muro"
+    import "e.muro"
+    def a : run Unit := plus 0 0
+    """)
+
+    assert {:ok, _} = Muro.Load.file(Path.join(dir, "mid.muro"))
+    assert {:error, msg} = Muro.Load.file(Path.join(dir, "a.muro"))
+    assert msg =~ "cannot convert"
   end
 
   test "a param book is checked when its params are supplied" do
@@ -160,7 +211,7 @@ defmodule Muro.LoadCacheTest do
     end
   end
 
-  test "a param book and the books that supply it are checked on every import" do
+  test "a param book is checked where it is supplied, and the supplier once" do
     dir = tmp()
 
     write(dir, "p.muro", """
@@ -181,8 +232,8 @@ defmodule Muro.LoadCacheTest do
 
     {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
     assert {:ok, _} = result
-    # good (with p supplied) is checked for each import, and a is checked.
-    assert n == 3
+    # good (with p supplied) is checked once for both imports, then a.
+    assert n == 2
   end
 
   # The key is private to one load, and one load passes one fuel and one
