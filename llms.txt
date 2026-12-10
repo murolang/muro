@@ -8,7 +8,7 @@ Current release: 0.27.10.
 
 ## Use muro when
 
-- The program should come with a proof that covers every input, checked at compile time and gone at run time.
+- The program should come with a checked evidence term, accepted by the checker at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-⇐`. `Empty-evid` is open and needs `Normalising`.
 - Two or more processes must follow a protocol, including a party that may crash and a claim such as `leads_to`.
 - An agent will write the file, and a person will trust the checker rather than the agent.
 
@@ -91,7 +91,7 @@ Current release: 0.27.10.
 
 ## What is proved
 
-- [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness` says Agda Check implies `⊢`, one direction, for a `GoodSig`, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
+- [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness.check-sound` says `ok`, on a fragment term, over a `GoodSig`, with every premise at the type its rule requires, yields a derivation, and a family unfold derives the instantiated pair. One direction, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
 - [Ownership](https://muro-lang.dev/docs/ownership): A fractional buffer permission algebra beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. Not a theorem about emitted code.
 - [Limits](https://muro-lang.dev/docs/limits): What is proved, what is decided in Elixir, and what the language does not do.
 
