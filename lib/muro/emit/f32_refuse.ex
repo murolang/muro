@@ -15,7 +15,7 @@ defmodule Muro.Emit.F32Refuse do
   refuse a run that is not carried. The message is `line/2`. A carried
   run is dropped and `banner/2` keeps the same text as a comment.
   `elixir` and `asm` omit the run in that comment even when it is not
-  carried. Assembly of a book whose operator runs are not carried is
+  carried. Assembly of a book when no operator run is carried is
   that comment and no image.
 
   A kept run that calls a dropped operator run is refused with `line/2`
@@ -50,7 +50,11 @@ defmodule Muro.Emit.F32Refuse do
       notes == [] ->
         {:ok, book, []}
 
-      (kind == :elixir or carried) and caller != nil ->
+      # Assembly emits the kept runs once one operator run is carried,
+      # so a kept caller is refused there as in Elixir. When no operator
+      # run is carried, the assembly file is the comment and stays it.
+      (kind == :elixir or carried or (kind == :asm and any_carried?(book))) and
+          caller != nil ->
         {:error, line(kind, caller)}
 
       kind in [:elixir, :asm] ->

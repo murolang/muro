@@ -268,6 +268,42 @@ defmodule Muro.EmitF32Test do
     assert elixir =~ "def keepme"
   end
 
+  test "a kept caller of an imported uncarried operator is refused by assembly" do
+    dir = tmp_dir!()
+
+    write_src!(dir, "lib.muro", """
+    def widen : run Π (x : F32) → F32 :=
+      λ (x : F32) → fadd x (f32 1.0)
+    """)
+
+    path =
+      write_src!(dir, "entry.muro", """
+      import "lib.muro"
+
+      session ping := recv Nat (send Nat end)
+
+      def add1 : run Π (x : F32) → F32 :=
+        λ (x : F32) → fadd x (f32 1.0)
+
+      def caller : run Π (x : F32) → F32 :=
+        λ (x : F32) → widen x
+      """)
+
+    book = load!(path)
+    refute Muro.Emit.F32Refuse.carry?(book)
+    assert Muro.Emit.F32Refuse.any_carried?(book)
+
+    # Assembly would emit the kept caller, so it is refused by the caller.
+    assert {:error, "asm: machine in caller (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :asm)
+    assert {:error, "asm: machine in caller (fadd)"} = Muro.Emit.Asm.render(book, "entry")
+
+    # Elixir names the caller too.
+    assert {:error, "c:machine in caller (fadd)"} = Muro.emit_file(path, MuroF32PartialCaller)
+
+    # The backends that refuse an uncarried run name the imported operator.
+    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.F32Refuse.prepare(book, :c)
+  end
+
   test "a caller of a dropped operator run is refused by name" do
     dir = tmp_dir!()
 
