@@ -1124,22 +1124,33 @@ defmodule Muro.EmitJSReprTest do
     assert msg =~ "Missing"
   end
 
+  test "a local Le is refused before a JavaScript codec is written" do
+    dir = tmp()
+
+    for {name, body} <- [{"unit", "Unit"}, {"empty", "Empty"}] do
+      path = write!(dir, name <> ".muro", local_le(body))
+      assert {:error, msg} = Muro.emit_js(path)
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+
+      assert {:ok, book} = Parser.parse(local_le(body))
+      assert {:error, msg} = Emit.JS.render(book, name, path: name <> ".muro")
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+    end
+  end
+
   @tag skip: @node_skip
   test "evidence fields and timestamp shapes round-trip in node" do
     dir = tmp()
     write!(dir, "le.muro", le_book())
-    write!(dir, "span.muro", span_book())
     write!(dir, "event.muro", event_book())
     write!(dir, "quiet.muro", bool_only_src())
     {le_mjs, le_dts} = emit_path!(dir, "le")
-    {_span_mjs, span_dts} = emit_path!(dir, "span")
     {event_mjs, event_dts} = emit_path!(dir, "event")
     {quiet_mjs, quiet_dts} = emit_path!(dir, "quiet")
 
     assert le_mjs =~ "muro_repr_le"
     assert le_dts =~ ~s(k: "constraint")
     refute le_dts =~ "not_timestamp"
-    assert span_dts =~ ~s(k: "constraint")
     assert event_mjs =~ "muro_repr_decode_timestamp"
     assert event_dts =~ ~s(k: "not_timestamp")
     assert event_dts =~ ~s(k: "not_integer_string")
@@ -1150,7 +1161,6 @@ defmodule Muro.EmitJSReprTest do
 
     node!(dir, """
     import * as le from "./le.mjs";
-    import * as span from "./span.mjs";
     import * as ev from "./event.mjs";
     #{@harness}
     const bad = reason(le.decode_recipe({ baseQuantity: 0 }), [], "constraint");
@@ -1201,20 +1211,6 @@ defmodule Muro.EmitJSReprTest do
     const box = decoded(le.decode_shape({ n: 3 }));
     check(same(took(le.encode_shape(box.value, box.table)), { n: 3 }), dump(box));
     check(same(decoded(le.decode_shape(null)).value, T("none")), "none");
-
-    const good = decoded(span.decode_span({ lo: 1, hi: 5, pad: 9 }));
-    check(same(good.value, T("span", 1n, 5n, null, 9n)), dump(good.value));
-    const spanWire = took(span.encode_span(good.value, good.table));
-    check(same(spanWire, { lo: 1, hi: 5, pad: 9 }), dump(spanWire));
-    check(!Object.hasOwn(spanWire, "ord"), dump(spanWire));
-    const mid = reason(span.decode_span({ lo: 5, hi: 1, pad: 9 }), [], "constraint");
-    check(mid.ctor === "span" && mid.field === 2, dump(mid));
-    const low = reason(span.decode_ord({ a: 1, b: 2 }), [], "constraint");
-    check(low.field === 3, dump(low));
-    const high = reason(span.decode_ord({ a: 3, b: 1 }), [], "constraint");
-    check(high.field === 2, dump(high));
-    const eq = decoded(span.decode_ord({ a: 2, b: 2 }));
-    check(same(took(span.encode_ord(eq.value, eq.table)), { a: 2, b: 2 }), dump(eq));
 
     const stamp = "2026-12-09T23:00:00Z";
     const at = 1796857200n;
@@ -1306,19 +1302,6 @@ defmodule Muro.EmitJSReprTest do
     """
   end
 
-  defp span_book do
-    """
-    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
-      λ (m : Nat) → λ (n : Nat) → Unit
-    data Span : Type where
-      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
-    data Ord : Type where
-      ord : Π (a : Nat) → Π (b : Nat) → Π (up : Le a b) → Π (dn : Le b a) → Ord
-    repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
-    repr Ord := map { "a" => integer, "b" => integer }
-    """
-  end
-
   defp event_book do
     """
     data Event : Type where
@@ -1381,6 +1364,16 @@ defmodule Muro.EmitJSReprTest do
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
     dir
+  end
+
+  defp local_le(body) do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → #{body}
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le 1 n) → Box
+    repr Box := map { "n" => integer }
+    """
   end
 
   defp bool_only_src do

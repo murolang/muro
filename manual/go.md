@@ -266,7 +266,7 @@ A refusal is a `*ReprError` with `Fun`, `Path`, `Reason`, and `Args`. `Path` is 
 
 `ReprTable` holds the interned names. `NewReprTable(names...)` takes distinct names, and the position is the index. `Names`, `Len`, `Index`, and `Name` read it. A nil table is the empty table. A table is never changed: decode returns the given table, or a copy with the names it interned, and a fallback drops the names the failed shape interned. When a fallback drops every name that decode interned, the returned table is the given table (the same pointer), including nil. A table holds at most 1,000,000 names. A name that is not valid UTF-8 is `not_string`.
 
-The file adds `encoding/json`, `fmt`, `math/big`, `reflect`, `sort`, `strconv`, `strings`, and `unicode/utf8` to its imports when the book has a `repr`. A book with no `repr` is unchanged. A timestamp is parsed in that file. The import list does not gain `time`. An evidence field the codec checks is `nil` in the struct. Encode drops it. `timestamp` and `integer string` are `*big.Int` values with no upper bound. A session payload with a `repr` is still `go: repr payload`.
+The file adds `encoding/json`, `fmt`, `math/big`, `reflect`, `sort`, `strconv`, `strings`, and `unicode/utf8` to its imports when the book has a `repr`. A book with no `repr` is unchanged. A timestamp is parsed in that file. The import list does not gain `time`. An evidence field `Le a b` from `std:le.muro` is `nil` in the struct. Encode drops it. `timestamp` and `integer string` are `*big.Int` values with no upper bound. A session payload with a `repr` is still `go: repr payload`.
 
 ## Checks
 

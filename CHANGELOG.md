@@ -2,7 +2,7 @@
 
 ## 0.27.14
 
-A `repr` constructor may carry evidence fields of type `Le a b`, where `a` and `b` are numerals or earlier `Nat` fields of that constructor. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field. A definition named `Le` with that shape is decided the same way. `Le` from `std:le.muro` is strictly positive in a constructor field when the left argument is a numeral. The check is in the codec, which is trusted and not proved, like the rest of `repr`.
+A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where `a` and `b` are numerals or earlier `Nat` fields of that constructor. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
 
 `timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when it is exact. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
 

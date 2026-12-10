@@ -22,14 +22,13 @@ defmodule Muro.Repr do
   (1_000_000) bounds how many interned names a table may hold. It does not
   bound `timestamp`.
 
-  A constructor field of type `Le a b`, where `a` and `b` are numerals or
-  earlier `Nat` fields of that constructor, binds no host key. Decode
-  computes the inequality and refuses the value when it does not hold.
-  Encode drops the field. The check lives in the codec. It is trusted, the
-  same way the rest of `repr` is, and it is not an Agda theorem.
+  A constructor field of type `Le a b` from `std:le.muro`, where `a` and
+  `b` are numerals or earlier `Nat` fields of that constructor, binds no
+  host key. Decode computes the inequality and refuses the value when it
+  does not hold. Encode drops the field.
   """
 
-  alias Muro.{Emit, Print}
+  alias Muro.{Emit, Print, Std}
 
   @shape_words ~w(boolean integer nil list optional nullable tuple map open interned map_of else timestamp minutes)
   @nat_max 1_000_000
@@ -1455,16 +1454,15 @@ defmodule Muro.Repr do
     end
   end
 
-  # Host fields are what the shape binds. An evidence field `Le a b` binds
-  # nothing when `a` and `b` are numerals or earlier `Nat` fields. Any other
-  # field, including a `Le` the codec cannot decide, stays a host field, so
-  # today's count error is unchanged.
+  # Host fields are what the shape binds. A field `Le a b` from
+  # `std:le.muro` binds nothing when `a` and `b` are numerals or earlier
+  # `Nat` fields of this constructor.
   defp field_layout(data, ctor, ctx) do
     {host, layout, _} =
       ctor_slots(data, ctor, ctx)
       |> Enum.with_index()
       |> Enum.reduce({[], [], %{}}, fn {{name, ty}, decl}, {host, layout, env} ->
-        case le_ends(ty, env) do
+        case le_ends(ty, env, ctx.book) do
           {:ok, left, right} ->
             {host, layout ++ [{:le, decl, left, right}], env}
 
@@ -1485,16 +1483,31 @@ defmodule Muro.Repr do
     {host, layout}
   end
 
-  defp le_ends({:app, {:app, {:ty, "Le"}, a}, b}, env) do
-    with {:ok, left} <- nat_end(a, env),
-         {:ok, right} <- nat_end(b, env) do
-      {:ok, left, right}
+  # The loader stamps each definition with the file that declared it.
+  # `std:le.muro` is that stamp for the library `Le`. A definition of
+  # the same name in another file is a different spec.
+  defp le_ends({:app, {:app, {:ty, "Le"}, a}, b}, env, book) do
+    if std_le?(book) do
+      with {:ok, left} <- nat_end(a, env),
+           {:ok, right} <- nat_end(b, env) do
+        {:ok, left, right}
+      else
+        _ -> :no
+      end
     else
-      _ -> :no
+      :no
     end
   end
 
-  defp le_ends(_, _), do: :no
+  defp le_ends(_, _, _), do: :no
+
+  defp std_le?(book) when is_list(book) do
+    file = Std.id("le.muro")
+
+    Enum.any?(book, fn d ->
+      Map.get(d, :name) == "Le" and Map.get(d, :mode) == :spec and Map.get(d, :file) == file
+    end)
+  end
 
   # A closed 0 is `:ze`. A positive closed numeral is `{:nat, n}`.
   defp nat_end(:ze, _env), do: {:ok, {:n, 0}}
@@ -2603,7 +2616,7 @@ defmodule Muro.Repr do
 
   # 253402300799 is the second of 9999-12-31T23:59:59Z. A later instant, and
   # any instant before the Unix epoch, is refused. A fraction is kept only
-  # when every digit is 0. The codec computes this. It is not an Agda theorem.
+  # when every digit is 0.
   defp timestamp_helpers do
     """
     @muro_repr_timestamp_max 253402300799

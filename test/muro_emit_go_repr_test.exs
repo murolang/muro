@@ -146,6 +146,22 @@ defmodule Muro.EmitGoReprTest do
     refute le =~ "\"time\""
   end
 
+  test "a local Le is refused before a Go codec is written" do
+    dir = fresh!()
+
+    for {name, body} <- [{"unit.muro", "Unit"}, {"empty.muro", "Empty"}] do
+      path = Path.join(dir, name)
+      File.write!(path, local_le(body))
+      assert {:error, msg} = Muro.Load.file(path)
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+
+      assert {:ok, book} = Muro.Parser.parse(local_le(body))
+      book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert {:error, msg} = Emit.Go.render(book, name, [])
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+    end
+  end
+
   test "a book with no repr emits no codec" do
     src = render!("examples/half_ok.muro")
     refute src =~ "ReprError"
@@ -601,18 +617,6 @@ defmodule Muro.EmitGoReprTest do
         ""
       )
 
-      check(
-        {"span.muro", span_book()},
-        [
-          dec("span", "Span", %{"lo" => 1, "hi" => 5, "pad" => 9}),
-          dec("span", "Span", %{"lo" => 5, "hi" => 1, "pad" => 9}),
-          dec("ord", "Ord", %{"a" => 1, "b" => 2}),
-          dec("ord", "Ord", %{"a" => 3, "b" => 1}),
-          dec("ord", "Ord", %{"a" => 2, "b" => 2})
-        ],
-        ""
-      )
-
       stamp = "2026-12-09T23:00:00Z"
 
       check(
@@ -678,6 +682,16 @@ defmodule Muro.EmitGoReprTest do
     end
   end
 
+  defp local_le(body) do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → #{body}
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le 1 n) → Box
+    repr Box := map { "n" => integer }
+    """
+  end
+
   defp le_book do
     """
     import "std:le.muro"
@@ -709,19 +723,6 @@ defmodule Muro.EmitGoReprTest do
     repr Never := map { "n" => integer }
     repr Ok := map { "n" => integer }
     repr Shape := box => map { "n" => integer } | none => nil
-    """
-  end
-
-  defp span_book do
-    """
-    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
-      λ (m : Nat) → λ (n : Nat) → Unit
-    data Span : Type where
-      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
-    data Ord : Type where
-      ord : Π (a : Nat) → Π (b : Nat) → Π (up : Le a b) → Π (dn : Le b a) → Ord
-    repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
-    repr Ord := map { "a" => integer, "b" => integer }
     """
   end
 

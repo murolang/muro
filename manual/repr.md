@@ -95,7 +95,7 @@ A choice names every constructor of the type exactly once. A missing, unknown, o
 
 ## Evidence fields
 
-A field whose type is `Le a b` binds no host key when `a` and `b` are numerals or earlier `Nat` fields of that same constructor. A numeral is a closed `0` or a closed positive decimal. `suc 0` is not a numeral. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields.
+A field of type `Le a b` from `std:le.muro` binds no host key when `a` and `b` are numerals or earlier `Nat` fields of that same constructor. A numeral is a closed `0` or a closed positive decimal. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields.
 
 Decode computes whether `a` is less than or equal to `b`. When it is not, the reason is `{:constraint, ctor, index}` at that constructor's path. `index` counts every field of the constructor, in declaration order, from 0. A host-field error is reported before the constraint, so a value that is not an integer stays `{:not_integer, v}`. Encode drops the field. The wire has no key and no tuple slot for it.
 
@@ -109,12 +109,6 @@ repr Recipe := map { "baseQuantity" => integer }
 `%{"baseQuantity" => 0}` is `{:error, {[], {:constraint, :recipe, 1}}}`. `%{"baseQuantity" => 360}` decodes, and encode writes `%{"baseQuantity" => 360}`.
 
 The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
-
-The codec decides the comparison from the name `Le` and the two endpoints. A definition the book gives that name, of type `Nat → Nat → Type`, is decided the same way. `std:le.muro` defines `Le` by recursion on its first argument. A constructor field `Le lo hi` whose arguments are both variables is not strictly positive, so that declaration is refused. `Le 1 base` is accepted, because the left argument is a numeral and reduces. `Le 0 n` reduces as well. A constant `Le 5 3` is a field of this form. Decode refuses it after the host fields succeed.
-
-Any other evidence field stays a host field. `Le (suc 0) n`, a later field, a field that is not `Nat`, `Eq`, and a spec named something other than `Le` keep the count error.
-
-The comparison runs in the codec. It is trusted and not proved, like the rest of `repr`.
 
 Map keys are the string or atom literals as written. A repeated key is refused. Without `open`, a key the repr does not list is `{:unexpected_key, key}`. With `open`, a key that names no declared key is ignored, whether it is an atom or a string. It is not kept, so `decode(encode(v), table)` is still `{:ok, v, table}`.
 
@@ -250,7 +244,7 @@ The first error in a fixed order is the one returned: for an open map, an ambigu
 | `{:nil_not_allowed, nil}` | `nil` where the shape is not nullable and has no fallback |
 | `{:expected, literal, v}` | a constant tag did not match |
 | `{:no_variant, names, v}` | no constructor of the choice matched |
-| `{:constraint, ctor, index}` | an evidence field `Le a b` does not hold; `index` is that field |
+| `{:constraint, ctor, index}` | `Le a b` from `std:le.muro` does not hold; `index` is that field |
 | `{:not_timestamp, v}` | `timestamp` or `timestamp minutes`, and `v` is not an accepted instant |
 | `{:not_integer_string, v}` | `integer string`, and `v` is not a string of decimal digits |
 
@@ -311,9 +305,9 @@ A fraction is a dot and one or more digits. It is accepted only when every digit
 
 `else` does not follow these shapes. `repr Nat := timestamp else 0` stays `Nat is represented by integer`.
 
-JavaScript decode of `integer` and of `integer string` refuses a value above `1_000_000` with `nat_too_large`. `timestamp` and `timestamp minutes` do not use that cap, and a decoded timestamp is a bigint. Elixir and Go do not apply that cap. Encode of `integer string` is the digit string on every backend.
+In JavaScript, `integer` and `integer string` decode values up to 1_000_000; `timestamp` decodes to a bigint.
 
-Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock. The conversion runs in the codec. It is trusted and not proved, like the rest of `repr`.
+Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock.
 
 ## In a host
 

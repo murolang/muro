@@ -427,7 +427,31 @@ defmodule Muro.ReprTest do
            """) == "6:1: repr Box: minutes is a shape word and cannot name a type"
   end
 
-  test "an evidence field the codec does not decide stays a host field" do
+  test "a local Le stays a host field" do
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Le 1 n) → Box
+           repr Box := map { "n" => integer }
+           """) == "5:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Empty
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Le 1 n) → Box
+           repr Box := map { "n" => integer }
+           """) == "5:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
+           repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
+           """) == "5:1: repr Span: constructor span has 4 fields but the shape binds 3"
+
     assert error("""
            def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
              λ (m : Nat) → λ (n : Nat) → Unit
@@ -442,6 +466,21 @@ defmodule Muro.ReprTest do
              box : Π (n : Nat) → Π (p : Same n) → Box
            repr Box := map { "n" => integer }
            """) == "4:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    # The loader stamps the declaring file. A local `Le` is that file,
+    # so it is not the `Le` of `std:le.muro`.
+    for body <- ["Unit", "Empty"] do
+      msg =
+        file_msg("""
+        def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+          λ (m : Nat) → λ (n : Nat) → #{body}
+        data Box : Type where
+          box : Π (n : Nat) → Π (p : Le 1 n) → Box
+        repr Box := map { "n" => integer }
+        """)
+
+      assert msg =~ "repr Box: constructor box has 2 fields but the shape binds 1"
+    end
   end
 
   test "std Le of two variable fields is not strictly positive" do
@@ -2160,36 +2199,6 @@ defmodule Muro.ReprTest do
     assert {:ok, {:box, 3, :tt}, table} = mod.decode_shape(%{"n" => 3})
     assert mod.encode_shape({:box, 3, :tt}, table) == %{"n" => 3}
     assert {:ok, :none, _} = mod.decode_shape(nil)
-  end
-
-  test "a local Le of two earlier fields is still a numeric constraint" do
-    mod =
-      compile_text(
-        """
-        def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
-          λ (m : Nat) → λ (n : Nat) → Unit
-        data Span : Type where
-          span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
-        data Ord : Type where
-          ord : Π (a : Nat) → Π (b : Nat) → Π (up : Le a b) → Π (dn : Le b a) → Ord
-        repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
-        repr Ord := map { "a" => integer, "b" => integer }
-        """,
-        ReprLocalLe
-      )
-
-    assert {:ok, {:span, 1, 5, :tt, 9}, table} =
-             mod.decode_span(%{"lo" => 1, "hi" => 5, "pad" => 9})
-
-    assert mod.encode_span({:span, 1, 5, :tt, 9}, table) == %{"hi" => 5, "lo" => 1, "pad" => 9}
-
-    assert mod.decode_span(%{"lo" => 5, "hi" => 1, "pad" => 9}) ==
-             {:error, {[], {:constraint, :span, 2}}}
-
-    assert mod.decode_ord(%{"a" => 1, "b" => 2}) == {:error, {[], {:constraint, :ord, 3}}}
-    assert mod.decode_ord(%{"a" => 3, "b" => 1}) == {:error, {[], {:constraint, :ord, 2}}}
-    assert {:ok, {:ord, 2, 2, :tt, :tt}, table} = mod.decode_ord(%{"a" => 2, "b" => 2})
-    assert mod.encode_ord({:ord, 2, 2, :tt, :tt}, table) == %{"a" => 2, "b" => 2}
   end
 
   test "timestamp, timestamp minutes, and integer string round-trip" do
