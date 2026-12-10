@@ -7,7 +7,7 @@ summary: spec, evidence, and run. Promotion is forbidden.
 
 # The wall
 
-In brief: every definition is tagged `spec`, `evidence`, or `run`. In the core fragment, no `run` or `evidence` derivation has a spec-only head (`no-spec-head-⇒`, `no-spec-head-⇐` in `Muro.Wall`). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Affinity is taxed the same on evidence as on programs. Emit omits spec and evidence by construction. That omission is covered by emit tests. It is trusted, not the wall theorem, and it is not verified compilation.
+In brief: every definition is tagged `spec`, `evidence`, or `run`. In the core fragment, no `run` or `evidence` derivation has a spec-only head (`no-spec-head-⇒`, `no-spec-head-⇐` in `Muro.Wall`). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. Affinity is taxed the same on evidence as on programs. Emit omits spec and evidence by construction. That omission is covered by emit tests. It is trusted, not the wall theorem, and it is not verified compilation.
 
 This is the language, not a style guide.
 

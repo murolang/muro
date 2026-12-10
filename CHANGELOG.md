@@ -2,11 +2,11 @@
 
 ## 0.27.11
 
-Callers change nothing. This is additive.
+The `muro check` success line now reads `All terms check. Design rule: evidence never becomes a run.` A script that matches the full old line, `All terms check. Evidence never becomes a run.`, must match the new one. The prefix `All terms check.` is unchanged. Generated code is unchanged apart from the usual version line.
 
 The README headline is `Proof-checked code. Zero runtime overhead.` It was reworded in this release. It had said `Formally verified code. Zero runtime overhead.`
 
-`check-sound` is `ok`, on a fragment term, over a `GoodSig`, with every premise at the type its rule requires, and a family unfold derives the instantiated pair. The Elixir checker is an unproved mirror. The twin `half_ok-checks` shows Agda Check accepts the Agda encoding of `half_ok`. Definition promotion in the judgment is `no-spec-def-in-evid` and `no-evid-def-in-run`. The head theorems say a non-spec derivation has no spec-headed subject. The success line is `All terms check. Design rule: evidence never becomes a run.` The generated header is unchanged.
+`check-sound` is `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold), or `miss` (a premise is not at the type its rule requires). The Elixir checker is an unproved mirror. The twin `half_ok-checks` shows Agda Check accepts the Agda encoding of `half_ok`. Definition promotion in the judgment is `no-spec-def-in-evid` and `no-evid-def-in-run`. The head theorems say a non-spec derivation has no spec-headed subject. The success line is `All terms check. Design rule: evidence never becomes a run.` The generated header is unchanged.
 
 ### Package
 
