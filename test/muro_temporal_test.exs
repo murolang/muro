@@ -766,9 +766,6 @@ defmodule Muro.TemporalTest do
     %{emitted | exunit: String.replace(source, ~r/@muro_book ".*"/, ~s(@muro_book "HASH"))}
   end
 
-  # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-  # after another project has taken it. Which test runs first decides
-  # whether this capture sees the line, so it is dropped here.
   defp check_out(path) do
     fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end
     |> capture_io()

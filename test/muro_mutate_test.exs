@@ -224,9 +224,6 @@ defmodule Muro.MutateTest do
 
     assert code == {:shutdown, 2}
 
-    # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-    # after another project has taken it. Which test runs first decides
-    # whether this capture sees the line, so it is dropped here.
     assert Muro.Test.MixOutput.drop_project_headers(out) == "Muro v#{version}\n"
     assert err =~ "refusing to mutate a book that does not check\n"
     refute out =~ "{"
@@ -302,9 +299,6 @@ defmodule Muro.MutateTest do
 
     assert_received {:stderr, stderr}
     assert_received {:result, code}
-    # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-    # after another project has taken it. Which test runs first decides
-    # whether this capture sees the line, so it is dropped here.
     {Muro.Test.MixOutput.drop_project_headers(stdout), stderr, code}
   end
 

@@ -6,6 +6,12 @@ The Agda library is checked with `--without-K` again. This restores the flag tha
 
 `mix muro.emit --backend mbi` and the other `mix muro.*` tasks are unchanged. Tests that compare what a `mix muro.*` task prints now drop Mix's project header line, `==> <app>`, through `Muro.Test.MixOutput.drop_project_headers/1`. Mix prints that line the first time its shell is used after another project has taken it, so the comparison depended on test order.
 
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.10.
+- `muro_visor` depends on `{:muro, "~> 0.27.10"}`.
+- Version 0.27.10.
+
 ## 0.27.9
 
 Callers change nothing. This is additive.

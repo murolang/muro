@@ -7,7 +7,7 @@ summary: A fractional buffer permission algebra beside the closed-run image. Man
 
 # Ownership
 
-`agda/Muro/Own/` is a closed permission algebra for one buffer at a time. It is checked under `--safe`. It is separate from grades. `Muro.Grade`, `Muro.Base.Qty`, and the grades on the closed-run image are unchanged, and this algebra does not import them. A grade counts uses of a binder. A share says who may read or write one buffer. There is no user-defined algebra, and the module is not parameterized by the whole: each lemma takes the whole as a natural number `w`.
+`agda/Muro/Own/` is a closed permission algebra for one buffer at a time. It is checked under `--safe --without-K`. It is separate from grades. `Muro.Grade`, `Muro.Base.Qty`, and the grades on the closed-run image are unchanged, and this algebra does not import them. A grade counts uses of a binder. A share says who may read or write one buffer. There is no user-defined algebra, and the module is not parameterized by the whole: each lemma takes the whole as a natural number `w`.
 
 The checker and the emitters are unchanged. A `.muro` file cannot yet say any of this. There is no inference.
 

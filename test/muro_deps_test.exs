@@ -913,9 +913,6 @@ defmodule Muro.DepsTest do
     path
   end
 
-  # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-  # after another project has taken it. Which test runs first decides
-  # whether this capture sees the line, so it is dropped here.
   defp task_get!(dir) do
     fn ->
       File.cd!(dir, fn ->

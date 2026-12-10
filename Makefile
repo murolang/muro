@@ -12,9 +12,12 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
-# Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe: no postulates,
+# Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe --without-K: no postulates,
 # no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
+# Each module carries the --safe pragma (plus --guardedness where it is used).
+# agda/muro.agda-lib and AFLAGS add --without-K, so every module is checked
+# with --safe --without-K.
 # A repeating protocol, and an infinite run of a buffered meeting, are
 # guarded coinductive definitions. The option is infective, so a module
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
@@ -29,12 +32,12 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # successful closed elaboration of the derivative fragment. An inert
 # slot is not that unfolding.
 # Check is structurally recursive on the term, with fuel only where it reduces.
-# Productive is the observation theorem for an accepted unfold. It is --safe
+# Productive is the observation theorem for an accepted unfold. It is --safe --without-K
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
 # real and the absolute projection onto a finite binary32 value. It is
-# --safe and is not imported by Check or Soundness. ExampleReals is the checker
+# --safe --without-K and is not imported by Check or Soundness. ExampleReals is the checker
 # mirror of examples/real_proj.muro. It imports Check. Family is the keyed-family
-# hold rule. It is --safe and is not imported by Muro.agda. Own is a fractional
+# hold rule. It is --safe --without-K and is not imported by Muro.agda. Own is a fractional
 # buffer permission algebra on a sidecar heap beside the closed-run image (Share,
 # Perm, Heap, Run, Example, Image). Authorized programs are never refused (safe). A write or a
 # free without the whole local share is refused and leaves that heap
