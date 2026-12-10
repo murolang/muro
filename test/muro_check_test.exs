@@ -616,7 +616,7 @@ defmodule Muro.CheckTest do
       λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
 
     def bogus : evidence Always Nat (λ (n : Nat) → {n ≡ 0 : Nat}) (natsFrom 0) :=
-      unfold tt (λ (_ : Unit) → (refl, tt))
+      unfold tt (refl, tt)
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -636,7 +636,7 @@ defmodule Muro.CheckTest do
       λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
 
     def bogus : evidence natsFrom 0 ~ zeros :=
-      unfold tt (λ (_ : Unit) → (refl, tt))
+      unfold tt (refl, tt)
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -686,11 +686,35 @@ defmodule Muro.CheckTest do
     ν Two (s : Stream Nat) : Type where
       uncons : Two s → Unit × (Two (tail s) × Two (tail (tail s)))
     #{zeros}
-    def t3 : evidence Three zeros zeros zeros := unfold tt (λ (_ : Unit) → (refl, t3))
-    def two : evidence Two zeros := unfold tt (λ (_ : Unit) → (tt, (two, two)))
+    def t3 : evidence Three zeros zeros zeros := unfold tt (refl, t3)
+    def two : evidence Two zeros := unfold tt (tt, (two, two))
     """
 
     assert {:ok, book} = Parser.parse(stream <> ok)
+    assert Check.check_sig(book) == :ok
+
+    refused_lam = """
+    #{zeros}
+    ν Three (f : Stream Nat) (g : Stream Nat) (h : Stream Nat) : Type where
+      uncons : Three f g h → {head f ≡ head g : Nat} × Three (tail f) (tail g) (tail h)
+    def three-zeros : evidence Three zeros zeros zeros :=
+      unfold tt (λ (_ : Unit) → (refl, three-zeros))
+    """
+
+    refused.(
+      refused_lam,
+      "three-zeros body: a λ unfold at a declared family is refused; write the instantiated pair"
+    )
+
+    pair_ok = """
+    #{zeros}
+    ν Three (f : Stream Nat) (g : Stream Nat) (h : Stream Nat) : Type where
+      uncons : Three f g h → {head f ≡ head g : Nat} × Three (tail f) (tail g) (tail h)
+    def three-zeros : evidence Three zeros zeros zeros :=
+      unfold tt (refl, three-zeros)
+    """
+
+    assert {:ok, book} = Parser.parse(stream <> pair_ok)
     assert Check.check_sig(book) == :ok
 
     refused.(
@@ -721,14 +745,14 @@ defmodule Muro.CheckTest do
     # the head obligation is checked
     refused.(
       fam <>
-        "def bad : evidence Π (s : Stream Nat) → Eqs s zeros := λ (s : Stream Nat) → unfold tt (λ (_ : Unit) → (refl, bad (tail s)))\n",
+        "def bad : evidence Π (s : Stream Nat) → Eqs s zeros := λ (s : Stream Nat) → unfold tt (refl, bad (tail s))\n",
       "convert"
     )
 
     # a call into the block is not a head
     refused.(
       fam <>
-        "def bad : evidence Eqs zeros zeros := unfold tt (λ (_ : Unit) → (head bad, bad))\n",
+        "def bad : evidence Eqs zeros zeros := unfold tt (head bad, bad)\n",
       "unguarded recursive call"
     )
   end
@@ -738,7 +762,7 @@ defmodule Muro.CheckTest do
     ν Count (n : Nat) : Type where
       uncons : Count n → Nat × Count (suc n)
     def bad : evidence Π (n : Nat) → Count n :=
-      λ (n : Nat) → unfold tt (λ (_ : Unit) → (head (bad n), bad (suc n)))
+      λ (n : Nat) → unfold tt (head (bad n), bad (suc n))
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -763,7 +787,7 @@ defmodule Muro.CheckTest do
           alt <>
           """
           def p : evidence Always Nat (λ (n : Nat) → {n ≡ 0 : Nat}) s :=
-            unfold tt (λ (_ : Unit) → (refl, #{tl}))
+            unfold tt (refl, #{tl})
           """
 
       assert {:ok, book} = Parser.parse(src)
@@ -777,7 +801,7 @@ defmodule Muro.CheckTest do
         def natsFrom : run Π (n : Nat) → Stream Nat :=
           λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
         def p : evidence Π (n : Nat) → Always Nat (λ (m : Nat) → {m ≡ n : Nat}) (natsFrom n) :=
-          λ (n : Nat) → unfold tt (λ (_ : Unit) → (refl, tail (p n)))
+          λ (n : Nat) → unfold tt (refl, tail (p n))
         """
 
     assert {:ok, book} = Parser.parse(indexed)
@@ -798,7 +822,7 @@ defmodule Muro.CheckTest do
                | 0 => suc(0)
                | suc j => match j motive (λ _ → Nat) | 0 => suc(suc(0)) | suc _ => 0))
         def p : evidence Always Nat (λ (n : Nat) → {n ≡ 0 : Nat}) s :=
-          unfold tt (λ (_ : Unit) → (refl, unfold tt (λ (_ : Unit) → (refl, tail (tail p)))))
+          unfold tt (refl, unfold tt (refl, tail (tail p)))
         """
 
     assert {:ok, book} = Parser.parse(nested)
@@ -812,7 +836,7 @@ defmodule Muro.CheckTest do
           uncons : Same s → {head s ≡ 0 : Nat} × {head s ≡ 0 : Nat}
         def zeros : run Stream Nat := unfold 0 (λ (_ : Nat) → (0, 0))
         def p : evidence Same zeros :=
-          unfold tt (λ (_ : Unit) → (refl, head p))
+          unfold tt (refl, head p)
         """
 
     assert {:ok, book} = Parser.parse(head)
@@ -827,7 +851,7 @@ defmodule Muro.CheckTest do
         zeros <>
         """
         def p : evidence #{always} :=
-          unfold tt (λ (_ : Unit) → (refl, match 0 motive (λ _ → #{always}) | 0 => p | suc _ => p))
+          unfold tt (refl, match 0 motive (λ _ → #{always}) | 0 => p | suc _ => p)
         """
 
     assert {:ok, book} = Parser.parse(match_tail)
@@ -840,7 +864,7 @@ defmodule Muro.CheckTest do
         """
         def eq : evidence {0 ≡ 0 : Nat} := refl
         def p : evidence #{always} :=
-          unfold tt (λ (_ : Unit) → (refl, rewrite eq motive (λ _ → #{always}) in p))
+          unfold tt (refl, rewrite eq motive (λ _ → #{always}) in p)
         """
 
     assert {:ok, book} = Parser.parse(rewrite_tail)
@@ -861,7 +885,7 @@ defmodule Muro.CheckTest do
       stream <>
         """
         def p : evidence Always Nat (λ (n : Nat) → {n ≡ 0 : Nat}) s :=
-          unfold tt (λ (_ : Unit) → (refl, p))
+          unfold tt (refl, p)
         """
 
     assert {:ok, book} = Parser.parse(src)
@@ -1081,9 +1105,9 @@ defmodule Muro.CheckTest do
     ν F (n : Nat) : Type where
       uncons : F n → Nat × F n
     def s : evidence Π (+ n : Nat) → F n :=
-      λ (+ n : Nat) → unfold n (λ (k : Nat) → (k, f n))
+      λ (+ n : Nat) → unfold n (n, f n)
     def f : evidence Π (+ n : Nat) → F n :=
-      λ (+ n : Nat) → unfold n (λ (k : Nat) → (k, s n))
+      λ (+ n : Nat) → unfold n (n, s n)
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -1100,7 +1124,7 @@ defmodule Muro.CheckTest do
         unfold (match n motive (λ _ → Unit)
                   | 0 => tt
                   | suc m => let (a, b) = uncons (p m) in tt)
-          (λ (_ : Unit) → (refl, p n))
+          (refl, p n)
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -1123,7 +1147,7 @@ defmodule Muro.CheckTest do
         zeros <>
         """
         def p : evidence Π (n : Nat) → Always Nat (λ (_ : Nat) → {0 ≡ 0 : Nat}) zeros :=
-          λ (n : Nat) → unfold tt (λ (_ : Unit) → (refl, p (suc n)))
+          λ (n : Nat) → unfold tt (refl, p (suc n))
         """
 
     assert {:ok, book} = Parser.parse(fam)
@@ -1135,7 +1159,7 @@ defmodule Muro.CheckTest do
         ν Two (s : Stream Nat) : Type where
           uncons : Two s → Unit × (Two (tail s) × Two (tail s))
         #{zeros}
-        def two : evidence Two zeros := unfold tt (λ (_ : Unit) → (tt, (two, two)))
+        def two : evidence Two zeros := unfold tt (tt, (two, two))
         """
 
     assert {:ok, book} = Parser.parse(pair)
@@ -1146,7 +1170,7 @@ defmodule Muro.CheckTest do
         zeros <>
         """
         def p : evidence Always Nat (λ (_ : Nat) → {0 ≡ 0 : Nat}) zeros :=
-          unfold tt (λ (_ : Unit) → (refl, unfold tt (λ (_ : Unit) → (refl, p))))
+          unfold tt (refl, unfold tt (refl, p))
         """
 
     assert {:ok, book} = Parser.parse(nested)
@@ -1158,7 +1182,7 @@ defmodule Muro.CheckTest do
     ν Count (n : Nat) : Type where
       uncons : Count n → Nat × Count (suc n)
     def c : evidence Π (n : Nat) → Count n :=
-      λ (n : Nat) → unfold tt (λ (_ : Unit) → (n, c (suc n)))
+      λ (n : Nat) → unfold tt (n, c (suc n))
     def idu : run Π (_ : Unit) → Unit := λ (_ : Unit) → tt
     def s : run Stream Unit := unfold tt (λ (_ : Unit) → (tt, idu tt))
     def hs : evidence {head (tail s) ≡ tt : Unit} := refl

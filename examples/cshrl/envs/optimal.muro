@@ -56,10 +56,9 @@ def reward-le-one : evidence Π (s : State) → Π (+ a : Action) → Le (snd (s
 def dominates : evidence Π (+ policy : State → Action) → Π (+ s : State) → Π (+ t : State) →
     Dom Nat Le (returns policy s) (returns agent t) :=
   λ (+ policy : State → Action) → λ (+ s : State) → λ (+ t : State) →
-    unfold tt (λ (_ : Unit) →
-      (rewrite reward-go t motive (λ z → Le (snd (step s (policy s))) z) in
+    unfold tt (rewrite reward-go t motive (λ z → Le (snd (step s (policy s))) z) in
          reward-le-one s (policy s),
-       dominates policy (fst (step s (policy s))) (fst (step t (agent t)))))
+       dominates policy (fst (step s (policy s))) (fst (step t (agent t))))
 
 def agent-optimal : evidence Π (+ policy : State → Action) → Π (+ s : State) →
     Dom Nat Le (returns policy s) (returns agent s) :=

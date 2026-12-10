@@ -32,11 +32,11 @@ def natsFrom : run Π (n : Nat) → Stream Nat :=
 
 def dom-refl : evidence Π (s : Stream Nat) → Dom s s :=
   λ (s : Stream Nat) →
-    unfold tt (λ (_ : Unit) → (le-refl (head s), dom-refl (tail s)))
+    unfold tt (le-refl (head s), dom-refl (tail s))
 
 def zeros-below : evidence Π (n : Nat) → Dom zeros (natsFrom n) :=
   λ (n : Nat) →
-    unfold tt (λ (_ : Unit) → (tt, zeros-below (suc n)))
+    unfold tt (tt, zeros-below (suc n))
 
 def dom-head : evidence Π (f : Stream Nat) → Π (g : Stream Nat) → Π (d : Dom f g) → Le (head f) (head g) :=
   λ (f : Stream Nat) → λ (g : Stream Nat) → λ (d : Dom f g) → head d

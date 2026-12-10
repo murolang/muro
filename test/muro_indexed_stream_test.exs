@@ -14,7 +14,7 @@ defmodule Muro.IndexedStreamTest do
     λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
 
   def zb : evidence zeros ~ zeros :=
-    unfold tt (λ (_ : Unit) → (refl, zb))
+    unfold tt (refl, zb)
   """
 
   defp check(src) do
@@ -40,7 +40,7 @@ defmodule Muro.IndexedStreamTest do
     assert check(~S"""
            def ZZ : spec Type := zeros ~ zeros
            def alias-proof : evidence ZZ :=
-             unfold tt (λ (_ : Unit) → (refl, alias-proof))
+             unfold tt (refl, alias-proof)
            """) == :ok
   end
 
@@ -79,7 +79,7 @@ defmodule Muro.IndexedStreamTest do
                Π (p : Same A s) → (s ~ s) × Unit :=
              λ (-A : Type) → λ (-s : Stream A) → λ (p : Same A s) → (p, tt)
            def alias-proof : evidence Same Nat zeros :=
-             unfold tt (λ (_ : Unit) → (refl, alias-proof))
+             unfold tt (refl, alias-proof)
            """) == :ok
   end
 
@@ -88,7 +88,7 @@ defmodule Muro.IndexedStreamTest do
       assert {:error, msg} =
                check("""
                def bad : evidence natsFrom 0 ~ zeros :=
-                 unfold tt (λ (_ : Unit) → (refl, #{tail}))
+                 unfold tt (refl, #{tail})
                """)
 
       assert msg =~ "bad body: cannot convert"
@@ -102,7 +102,7 @@ defmodule Muro.IndexedStreamTest do
                def unit-stream : run Stream Unit :=
                  unfold tt (λ (_ : Unit) → (tt, tt))
                def bad : evidence #{relation} :=
-                 unfold tt (λ (_ : Unit) → (refl, bad))
+                 unfold tt (refl, bad)
                """)
 
       assert msg =~ "bad type: cannot convert"
