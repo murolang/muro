@@ -529,7 +529,7 @@ defmodule Muro.CliTest do
     {got.stdout, got.stderr, got.code}
   end
 
-  defp strip(text), do: String.replace(text, ~r/^==> \S+\n/m, "")
+  defp strip(text), do: Muro.Test.MixOutput.drop_project_headers(text)
 
   defp copy_book(backend) do
     dir =

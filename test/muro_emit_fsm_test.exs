@@ -735,7 +735,7 @@ defmodule Muro.EmitFsmTest do
 
   defp capture_emit(args) do
     ExUnit.CaptureIO.capture_io(fn -> Mix.Tasks.Muro.Emit.run(args) end)
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp trace_book(path, stats) do

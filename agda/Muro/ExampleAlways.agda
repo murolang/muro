@@ -11,7 +11,7 @@ open import Data.Fin.Base using (zero; suc)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Nat.Base using (ℕ)
 open import Data.Unit.Base using (⊤; tt)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong)
 
 open import Muro.Base
 open import Muro.Syntax
@@ -162,7 +162,7 @@ tail-refused : checkSig! tailBook ≡ fail "p body: unguarded recursive call"
 tail-refused = refl
 
 tail-fails : isFail (checkSig! tailBook) ≡ true
-tail-fails rewrite tail-refused = refl
+tail-fails = cong isFail tail-refused
 
 -- tail (p n) is not a guarded call: the argument is block-free, but
 -- snd (uncons (p n)) is not one of the four call forms (Theorem A).

@@ -33,7 +33,7 @@ open import Data.Bool.Base using (Bool; true; false; if_then_else_; _∧_)
 open import Data.Empty using (⊥-elim)
 open import Data.List.Base using (List; []; _∷_; map)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Product using (_×_; _,_)
+open import Data.Product using (_×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_≟_)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
@@ -108,6 +108,18 @@ bin-dual (bbranch b c) = bchoose (bin-dual b) (bin-dual c)
 ⌊-dual⌋ (bchoose b c) = cong₂ branch (⌊-dual⌋ b) (⌊-dual⌋ c)
 ⌊-dual⌋ (bbranch b c) = cong₂ choose (⌊-dual⌋ b) (⌊-dual⌋ c)
 
+bsend-inj : ∀ A b B c → bsend A b ≡ bsend B c → (A ≡ B) × (b ≡ c)
+bsend-inj A b B c refl = refl , refl
+
+brecv-inj : ∀ A b B c → brecv A b ≡ brecv B c → (A ≡ B) × (b ≡ c)
+brecv-inj A b B c refl = refl , refl
+
+bchoose-inj : ∀ b c d e → bchoose b c ≡ bchoose d e → (b ≡ d) × (c ≡ e)
+bchoose-inj b c d e refl = refl , refl
+
+bbranch-inj : ∀ b c d e → bbranch b c ≡ bbranch d e → (b ≡ d) × (c ≡ e)
+bbranch-inj b c d e refl = refl , refl
+
 bin-eq : (b c : Bin) → DecEq (b ≡ c)
 bin-eq bend bend = yes′ refl
 bin-eq bend (bsend _ _) = no′ (λ ())
@@ -115,41 +127,41 @@ bin-eq bend (brecv _ _) = no′ (λ ())
 bin-eq bend (bchoose _ _) = no′ (λ ())
 bin-eq bend (bbranch _ _) = no′ (λ ())
 bin-eq (bsend _ _) bend = no′ (λ ())
-bin-eq (bsend A b) (bsend B c) with ty≟ A B
-... | no ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes refl with bin-eq b c
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl = yes′ refl
+bin-eq (bsend A b) (bsend B c) with ty≟ A B | bin-eq b c
+... | no ¬eq | _ = no′ (λ q → ¬eq (proj₁ (bsend-inj A b B c q)))
+... | yes eqA | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (bsend-inj A b B c q)))
+... | yes eqA | yes′ eqb =
+  yes′ (trans (cong (λ z → bsend z b) eqA) (cong (bsend B) eqb))
 bin-eq (bsend _ _) (brecv _ _) = no′ (λ ())
 bin-eq (bsend _ _) (bchoose _ _) = no′ (λ ())
 bin-eq (bsend _ _) (bbranch _ _) = no′ (λ ())
 bin-eq (brecv _ _) bend = no′ (λ ())
 bin-eq (brecv _ _) (bsend _ _) = no′ (λ ())
-bin-eq (brecv A b) (brecv B c) with ty≟ A B
-... | no ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes refl with bin-eq b c
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl = yes′ refl
+bin-eq (brecv A b) (brecv B c) with ty≟ A B | bin-eq b c
+... | no ¬eq | _ = no′ (λ q → ¬eq (proj₁ (brecv-inj A b B c q)))
+... | yes eqA | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (brecv-inj A b B c q)))
+... | yes eqA | yes′ eqb =
+  yes′ (trans (cong (λ z → brecv z b) eqA) (cong (brecv B) eqb))
 bin-eq (brecv _ _) (bchoose _ _) = no′ (λ ())
 bin-eq (brecv _ _) (bbranch _ _) = no′ (λ ())
 bin-eq (bchoose _ _) bend = no′ (λ ())
 bin-eq (bchoose _ _) (bsend _ _) = no′ (λ ())
 bin-eq (bchoose _ _) (brecv _ _) = no′ (λ ())
-bin-eq (bchoose b c) (bchoose d e) with bin-eq b d
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with bin-eq c e
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl = yes′ refl
+bin-eq (bchoose b c) (bchoose d e) with bin-eq b d | bin-eq c e
+... | no′ ¬eq | _ = no′ (λ q → ¬eq (proj₁ (bchoose-inj b c d e q)))
+... | yes′ eqb | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (bchoose-inj b c d e q)))
+... | yes′ eqb | yes′ eqc =
+  yes′ (trans (cong (λ z → bchoose z c) eqb) (cong (bchoose d) eqc))
 bin-eq (bchoose _ _) (bbranch _ _) = no′ (λ ())
 bin-eq (bbranch _ _) bend = no′ (λ ())
 bin-eq (bbranch _ _) (bsend _ _) = no′ (λ ())
 bin-eq (bbranch _ _) (brecv _ _) = no′ (λ ())
 bin-eq (bbranch _ _) (bchoose _ _) = no′ (λ ())
-bin-eq (bbranch b c) (bbranch d e) with bin-eq b d
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with bin-eq c e
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl = yes′ refl
+bin-eq (bbranch b c) (bbranch d e) with bin-eq b d | bin-eq c e
+... | no′ ¬eq | _ = no′ (λ q → ¬eq (proj₁ (bbranch-inj b c d e q)))
+... | yes′ eqb | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (bbranch-inj b c d e q)))
+... | yes′ eqb | yes′ eqc =
+  yes′ (trans (cong (λ z → bbranch z c) eqb) (cong (bbranch d) eqc))
 
 ------------------------------------------------------------------------
 -- Plain merge needs every branch session to be the same one.

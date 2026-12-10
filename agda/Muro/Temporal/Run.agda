@@ -17,7 +17,7 @@ open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_==_)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; subst)
 
 open import Muro.AsyncRec
   using ( Atom; Tok; Block; COut; cok; cfail; Fault
@@ -984,17 +984,48 @@ same-slot m n eq =
   let p = pair (just-inj (trans (sym (in-found m eq)) (in-found n eq)))
   in proj₁ p , proj₂ p
 
+-- `in-here` repeats the binder. Record where the membership sits
+-- as an equality, and read that equality instead of matching the
+-- constructor a second time.
+data Exp (x : String) (P : SProc) (tab : Table) : Set where
+  ex-here : ∀ {i s0 ρ pl rest} →
+    tab ≡ t1 {P} x i s0 ρ pl rest → Link pl → Exp x P tab
+  ex-there : ∀ {Q y i s0 ρ pl rest} →
+    tab ≡ t1 {Q} y i s0 ρ pl rest → InTab x P rest → Exp x P tab
+
+expose : ∀ {x P tab} → InTab x P tab → Exp x P tab
+expose (in-here lk) = ex-here refl lk
+expose (in-there m) = ex-there refl m
+
+t1-fields : ∀ {P Q x y i j s0 s1 ρ ρ₁ pl pl₁ a b} →
+  t1 {P} x i s0 ρ pl a ≡ t1 {Q} y j s1 ρ₁ pl₁ b →
+  (P ≡ Q) × (x ≡ y) × (a ≡ b)
+t1-fields refl = refl , refl , refl
+
+-- A name at the head is not also in the tail.
+absent : ∀ {x Q rest} →
+  InTab x Q rest →
+  fresh x (tnames rest) ≡ true →
+  ⊥
+absent {x = x} {rest = rest} n fr =
+  true≢false (trans (sym fr)
+    (fresh-occ x (tnames rest) (occurs n)))
+
 -- One table, one process for a name.
 unique : ∀ {x P Q tab} (m : InTab x P tab) (n : InTab x Q tab) →
          distinct (tnames tab) ≡ true → P ≡ Q
-unique (in-here _) (in-here _) _ = refl
-unique {x = x} (in-here _) (in-there {tab = tab} n) eq =
-  ⊥-elim (true≢false (trans (sym (∧-left eq))
-           (fresh-occ x (tnames tab) (occurs n))))
-unique {x = x} (in-there {tab = tab} m) (in-here _) eq =
-  ⊥-elim (true≢false (trans (sym (∧-left eq))
-           (fresh-occ x (tnames tab) (occurs m))))
-unique (in-there m) (in-there n) eq = unique m n (∧-right eq)
+unique {tab = t0} ()
+unique {x = x} {P = P} {Q = Q} {tab = t1 {R} y i s0 ρ pl rest}
+      (in-here _) n d with expose n
+... | ex-here eqn _ = proj₁ (t1-fields eqn)
+... | ex-there eqn n′ =
+  let _ , _ , tails = t1-fields eqn
+  in ⊥-elim (absent (subst (InTab x Q) (sym tails) n′) (∧-left d))
+unique {x = x} {tab = t1 {R} y i s0 ρ pl rest}
+      (in-there m′) (in-here _) d =
+  ⊥-elim (absent m′ (∧-left d))
+unique {tab = t1 _ _ _ _ _ _} (in-there m′) (in-there n′) d =
+  unique m′ n′ (∧-right d)
 
 sync-take : ∀ {x y j s0 ρ i s} →
             (x == y) ≡ true →

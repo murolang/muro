@@ -237,7 +237,7 @@ defmodule Muro.DepsTest do
     ok =
       fn -> assert Mix.Tasks.Muro.Check.run([book]) == :ok end
       |> capture_io()
-      |> String.replace(~r/^==> \S+\n/m, "")
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert ok ==
              "Muro v#{Mix.Tasks.Muro.version()}\nAll terms check. Evidence never becomes a run.\n#{line}\n"
@@ -913,9 +913,6 @@ defmodule Muro.DepsTest do
     path
   end
 
-  # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-  # after another project has taken it. Which test runs first decides
-  # whether this capture sees the line, so it is dropped here.
   defp task_get!(dir) do
     fn ->
       File.cd!(dir, fn ->
@@ -923,7 +920,7 @@ defmodule Muro.DepsTest do
       end)
     end
     |> capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp init_repo(files, branch \\ nil) do

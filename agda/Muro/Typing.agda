@@ -454,8 +454,12 @@ forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-ref
 forget-⇒ (⇒-mUnit De W Du _) =
   conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
 forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
-forget-⇒ (⇒-mData De c lk ars≡ lps lis M Bs _) =
-  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-mot M) (forget-brs Bs)) ≈-refl
+-- MotiveOk reduces once the index list is a constructor. Match the
+-- declaration so the motive is a subterm of this derivation.
+forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-wf M) (forget-brs Bs)) ≈-refl
+forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M) Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-⇐ M) (forget-brs Bs)) ≈-refl
 forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
 forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
 forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
@@ -870,9 +874,11 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
   t-app-reuse (⊨-ren r Df) (IsCopy-ren ρ isd) (⊨-ren r Da)
 ⊨⁰-ren r (t-idt W Da Db) = t-idt (wf-ren r W) (⊨-ren r Da) (⊨-ren r Db)
 ⊨⁰-ren {ρ = ρ} r (t-rfl c) = t-rfl (≈-ren ρ c)
-⊨⁰-ren {ρ = ρ} r (t-rwt {l = l} {r = r′} {P = P} Deq W Dt) rewrite ren-inst ρ P l =
-  t-rwt (⊨-ren r Deq) (wf-ren (Ren-lift r _ _) W)
-    (⊨-≡ (ren-inst ρ P r′) (⊨-ren r Dt))
+⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} {m = m} r (t-rwt {eq = eq} {l = l} {r = r′} {P = P} {t = t} Deq W Dt) =
+  subst (λ Ty → σ , Δ ⊨⁰[ m ] rwt (ren ρ eq) (ren (lift ρ) P) (ren ρ t) ∶ Ty)
+        (sym (ren-inst ρ P l))
+        (t-rwt (⊨-ren r Deq) (wf-ren (Ren-lift r _ _) W)
+          (⊨-≡ (ren-inst ρ P r′) (⊨-ren r Dt)))
 ⊨⁰-ren {ρ = ρ} r (t-mNat {e = e} {P = P} De W Dz Ds) rewrite ren-inst ρ P e =
   t-mNat (⊨-ren r De) (wf-ren (Ren-lift r _ _) W)
     (⊨-≡ (ren-inst ρ P ze) (⊨-ren r Dz))
@@ -885,12 +891,35 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ⊨⁰-ren {ρ = ρ} r (t-dty {d = d} lk) rewrite dtyType-ren ρ (DataDecl.pqtys d) (DataDecl.idxs d) =
   t-dty lk
 ⊨⁰-ren {ρ = ρ} r (t-ctor sp c) = t-ctor (Spine-ren ρ sp) (ca-ren r c)
-⊨⁰-ren {ρ = ρ} r (t-mData {e = e} {di} {ps} {is} {P = P} De lk ars≡ lps lis M Bs)
-  rewrite ren-motApp ρ P is e =
-  t-mData (⊨-≡ (trans (ren-appsFrom ρ (dty di) (ps ++ is)) (cong (appsFrom (dty di)) (renList-++ ρ ps is)))
-             (⊨-ren r De))
-    lk ars≡ (trans (renList-length ρ ps) lps) (trans (renList-length ρ is) lis)
-    (mot-ren r M) (brs-ren r Bs)
+-- Mot⊨ reduces once the index list is a constructor. Match the
+-- declaration so the motive is a subterm, and transport the result
+-- type without a rewrite.
+⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} {m = m} r
+    (t-mData {e = e} {di} {ps} {is} {d = mkData _ _ [] _} {P = P} {ars = ars} {bs = bs}
+       De lk ars≡ lps lis M Bs) =
+  subst (λ Ty → σ , Δ ⊨⁰[ m ] ren ρ (mData e P ars bs) ∶ Ty)
+        (sym (ren-motApp ρ P is e))
+        (t-mData (⊨-≡ (trans (ren-appsFrom ρ (dty di) (ps ++ is))
+                             (cong (appsFrom (dty di)) (renList-++ ρ ps is)))
+                      (⊨-ren r De))
+           lk ars≡ (trans (renList-length ρ ps) lps) (trans (renList-length ρ is) lis)
+           (subst (λ A → _ , ext _ affine A ⊨ _ wf) (ren-appsFrom ρ (dty di) ps)
+              (wf-ren (Ren-lift r _ _) M))
+           (brs-ren r Bs))
+⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} {m = m} r
+    (t-mData {e = e} {di} {ps} {is} {d = mkData _ _ ((q , T) ∷ ix) _} {P = P} {ars = ars} {bs = bs}
+       De lk ars≡ lps lis M Bs) =
+  subst (λ Ty → σ , Δ ⊨⁰[ m ] ren ρ (mData e P ars bs) ∶ Ty)
+        (sym (ren-motApp ρ P is e))
+        (t-mData (⊨-≡ (trans (ren-appsFrom ρ (dty di) (ps ++ is))
+                             (cong (appsFrom (dty di)) (renList-++ ρ ps is)))
+                      (⊨-ren r De))
+           lk ars≡ (trans (renList-length ρ ps) lps) (trans (renList-length ρ is) lis)
+           (⊨-≡ (trans (ren-motiveTail (lift ρ) di _ ix)
+                       (cong (λ xs → motiveTail di xs ix) (renList-acc ρ ps)))
+              (⊨-ctx (cong (ext _ q) (closed-ren ρ T))
+                 (⊨-ren (Ren-lift r q (closed T)) M)))
+           (brs-ren r Bs))
 ⊨⁰-ren {ρ = ρ} r (t-def {d = d} lk al) rewrite closed-ren ρ (Def.dtype d) = t-def lk al
 ⊨⁰-ren r (t-ann W D) = t-ann (wf-ren r W) (⊨-ren r D)
 ⊨⁰-ren r (t-prod DA DB) = t-prod (⊨-ren r DA) (⊨-ren r DB)
@@ -1283,11 +1312,22 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub {τ = τ} lm s (t-dty {d = d} lk) =
   conv (t-dty lk) (≈-≡ (sym (dtyType-sub τ (DataDecl.pqtys d) (DataDecl.idxs d))))
 ⊨⁰-sub {τ = τ} lm s (t-ctor sp c) = conv (t-ctor (Spine-sub τ sp) (ca-sub lm s c)) ≈-refl
-⊨⁰-sub {τ = τ} lm s (t-mData {e = e} {di} {ps} {is} {P = P} De lk ars≡ lps lis M Bs) =
+⊨⁰-sub {τ = τ} lm s (t-mData {e = e} {di} {ps} {is} {d = mkData _ _ [] _} {P = P} De lk ars≡ lps lis M Bs) =
   conv (t-mData (⊨-≡ (trans (sub-appsFrom τ (dty di) (ps ++ is)) (cong (appsFrom (dty di)) (subList-++ τ ps is)))
                    (⊨-sub lm s De))
           lk ars≡ (trans (subList-length τ ps) lps) (trans (subList-length τ is) lis)
-          (mot-sub s M) (brs-sub lm s Bs))
+          (subst (λ A → _ , ext _ affine A ⊨ _ wf) (sub-appsFrom τ (dty di) ps)
+             (wf-sub (Subst-lifts s _ _) M))
+          (brs-sub lm s Bs))
+    (≈-≡ (sym (sub-motApp τ P is e)))
+⊨⁰-sub {τ = τ} lm s (t-mData {e = e} {di} {ps} {is} {d = mkData _ _ ((q , T) ∷ ix) _} {P = P} De lk ars≡ lps lis M Bs) =
+  conv (t-mData (⊨-≡ (trans (sub-appsFrom τ (dty di) (ps ++ is)) (cong (appsFrom (dty di)) (subList-++ τ ps is)))
+                   (⊨-sub lm s De))
+          lk ars≡ (trans (subList-length τ ps) lps) (trans (subList-length τ is) lis)
+          (⊨-≡ (trans (sub-motiveTail (lifts τ) di _ ix) (cong (λ xs → motiveTail di xs ix) (subList-acc τ ps)))
+             (⊨-ctx (cong (ext _ q) (closed-sub τ T))
+                (⊨-sub ≤ᵐ-spec-top (Subst-lifts s q (closed T)) M)))
+          (brs-sub lm s Bs))
     (≈-≡ (sym (sub-motApp τ P is e)))
 ⊨⁰-sub {τ = τ} lm s (t-def {d = d} lk al) =
   conv (t-def lk al) (≈-≡ (sym (closed-sub τ (Def.dtype d))))
@@ -1305,26 +1345,23 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
   conv (t-nu (⊨-≡ (sub-wk τ K) (⊨-sub ≤ᵐ-spec-top (Subst-lifts s affine K) D))) ≈-refl
 ⊨⁰-sub {τ = τ} lm s (t-unf {S = S} {A = A} Ds Df) =
   unf-sub⁰ S A (⊨-sub lm s Ds) (⊨-sub lm s Df)
-⊨⁰-sub {σ = σ} {τ = τ} lm s (t-unfG {q = q} {S = S} {T = T} {Eh = Eh} {G = G} Ds c st sh Dp)
-  with unfStepOf-sub {σ = σ} τ S T st
-... | G′ , st′ , cG =
+⊨⁰-sub {σ = σ} {τ = τ} lm s (t-unfG {q = q} {S = S} {T = T} {Eh = Eh} {G = G} Ds c st sh Dp) =
+  let G′ , st′ , cG = unfStepOf-sub {σ = σ} τ S T st in
   conv (t-unfG (⊨-sub lm s Ds) (≈-sub τ c) st′
           (trans (cong (sub τ) sh) (cong (λ E → nu (prod E (var zero))) (sub-wk τ Eh)))
           (conv-≈ (⊨-≡ (sub-wk τ G) (⊨-sub lm (Subst-lifts s q S) Dp))
                   (≈-ren suc cG)))
     ≈-refl
-⊨⁰-sub {σ = σ} {m = m} {τ = τ} {Δ = Δ} lm s (t-unfR {q = q} {seed = seed} {S = S} {h = h} {t = t} {T = T} {G = G} Ds c st nf Dp)
-  with unfStepOf-sub {σ = σ} τ S T st
-... | G′ , st′ , cG =
+⊨⁰-sub {σ = σ} {m = m} {τ = τ} {Δ = Δ} lm s (t-unfR {q = q} {seed = seed} {S = S} {h = h} {t = t} {T = T} {G = G} Ds c st nf Dp) =
+  let G′ , st′ , cG = unfStepOf-sub {σ = σ} τ S T st in
   conv (subst (λ e → σ , Δ ⊨⁰[ m ] e ∶ sub τ T)
           (sym (cong₂ (λ x y → unf (sub τ seed) (pair x y)) (sub-inst τ h seed) (sub-inst τ t seed)))
           (t-unfR (⊨-sub lm s Ds) (≈-sub τ c) st′ nf
             (conv-≈ (⊨-≡ (sub-wk τ G) (⊨-sub lm (Subst-lifts s q S) Dp))
                     (≈-ren suc cG))))
     ≈-refl
-⊨⁰-sub {σ = σ} {τ = τ} lm s (t-ucons {T = T} {T′ = T′} Ds c st)
-  with unfStepOf-sub {σ = σ} τ T T′ st
-... | G′ , st′ , cG =
+⊨⁰-sub {σ = σ} {τ = τ} lm s (t-ucons {T = T} {T′ = T′} Ds c st) =
+  let G′ , st′ , cG = unfStepOf-sub {σ = σ} τ T T′ st in
   conv (t-ucons (⊨-sub lm s Ds) (≈-sub τ c) st′) (≈-sym cG)
 ⊨⁰-sub lm s t-f32ty = conv t-f32ty ≈-refl
 ⊨⁰-sub lm s t-wbool = conv t-wbool ≈-refl

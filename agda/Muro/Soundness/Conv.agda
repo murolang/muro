@@ -823,12 +823,39 @@ f32-⇛* ⇛*-refl = _ , refl , ⇛L*-refl _
 f32-⇛* (⇛*-step (⇛-f32 st) r) with f32-⇛* r
 ... | ts′ , refl , rs = ts′ , refl , ⇛L-⇛L* st rs
 
+-- `f32` is injective in its operator and its arguments. The match is on
+-- a variable, so no reflexive equation is deleted.
+f32-inj : ∀ {n} (op₀ op₁ : FOp) (xs ys : List (Tm n)) →
+  f32 op₀ xs ≡ f32 op₁ ys → (op₀ ≡ op₁) × (xs ≡ ys)
+f32-inj _ _ _ _ refl = refl , refl
+
 f32-cons-⇛* : ∀ {σ m n op t} {ts ts′ : List (Tm n)}
   → σ ⊢[ m ] f32 op ts ⇛* f32 op ts′
   → σ ⊢[ m ] f32 op (t ∷ ts) ⇛* f32 op (t ∷ ts′)
-f32-cons-⇛* ⇛*-refl = ⇛*-refl
-f32-cons-⇛* (⇛*-step (⇛-f32 st) r) =
-  ⇛*-step (⇛-f32 (⇛L-∷ (⇛-refl _) st)) (f32-cons-⇛* r)
+f32-cons-⇛* {σ} {m} {op = op} {t} {ts} {ts′} r =
+  go ts (f32 op ts) (f32 op ts′) refl refl r
+  where
+  -- The source list `xs` and both endpoints are variables, so `⇛*-refl`
+  -- is matched without unifying `f32 op xs` with `f32 op ts′`. The two
+  -- equations recover the argument list by injectivity.
+  go : ∀ (xs : List (Tm _)) (u v : Tm _) →
+    u ≡ f32 op xs → v ≡ f32 op ts′ →
+    σ ⊢[ m ] u ⇛* v →
+    σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ ts′)
+  go xs u v eq eq′ ⇛*-refl =
+    subst (λ zs → σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ zs))
+          (proj₂ (f32-inj op op xs ts′ (trans (sym eq) eq′)))
+          ⇛*-refl
+  go xs u v eq eq′ (⇛*-step {u = w} st r) =
+    step xs (subst (λ x → σ ⊢[ m ] x ⇛ w) eq st)
+    where
+    -- The source is `f32 op xs`, so the only one-step rule is argument
+    -- congruence. The middle term `w` stays a variable.
+    step : ∀ (xs : List (Tm _)) → σ ⊢[ m ] f32 op xs ⇛ w →
+      σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ ts′)
+    step xs (⇛-f32 {ts′ = zs} zst) =
+      ⇛*-step (⇛-f32 (⇛L-∷ (⇛-refl t) zst))
+              (go zs w v refl eq′ r)
 
 f32-of-⇛L* : ∀ {σ m n op} {ts ts′ : List (Tm n)}
   → σ ⊢[ m ] ts ⇛L* ts′
@@ -841,12 +868,13 @@ f32-of-⇛L* {op = op} (⇛L*-∷ {a′ = a′} {as = as} ra ras) =
 f32-cons : ∀ {σ m n op t} {ts ts′ : List (Tm n)}
   → σ ⊢[ m ] f32 op ts ≈ f32 op ts′
   → σ ⊢[ m ] f32 op (t ∷ ts) ≈ f32 op (t ∷ ts′)
-f32-cons {op = op} {t = t} c with ≈→join c
-... | v , rv , uv with f32-⇛* rv
-... | ts1 , refl , r1 with f32-⇛* uv
-... | _ , refl , r2 =
+f32-cons {σ} {m} {op = op} {t = t} {ts = ts} {ts′ = ts′} c with ≈→join c
+... | v , rv , uv with f32-⇛* rv | f32-⇛* uv
+... | ts1 , eq1 , r1 | ts2 , eq2 , r2 =
   join→≈ (f32-of-⇛L* (⇛L*-∷ {a = t} {a′ = t} ⇛*-refl r1))
-         (f32-of-⇛L* (⇛L*-∷ {a = t} {a′ = t} ⇛*-refl r2))
+         (subst (λ zs → σ ⊢[ m ] f32 op (t ∷ ts′) ⇛* f32 op (t ∷ zs))
+                (proj₂ (f32-inj op op ts2 ts1 (trans (sym eq2) eq1)))
+                (f32-of-⇛L* (⇛L*-∷ {a = t} {a′ = t} ⇛*-refl r2)))
 
 ≈-f32 : ∀ {σ m n op} {ts ts′ : List (Tm n)}
   → σ ⊢[ m ] ts ≈L ts′ → σ ⊢[ m ] f32 op ts ≈ f32 op ts′

@@ -10,7 +10,7 @@ defmodule Muro.Emit.NatPrim do
   emitted recursion.
 
   The replacement is trusted: the emitted body is not the checked term.
-  `agda/Muro/NatPrim.agda` proves, under `--safe`, that each operation
+  `agda/Muro/NatPrim.agda` proves, under `--safe --without-K`, that each operation
   below, read over ℤ, equals a clause-for-clause transcription of its
   library definition at every natural number. Each bundled definition's
   de Bruijn type and body is pinned here, so an edit of the prelude or

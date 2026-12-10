@@ -70,10 +70,10 @@ pick b1 _ T = just T
 
 δ : Mv → Proto → Maybe Proto
 δ (say out A v) (send B S) with ty≟ A B
-... | yes′ refl = keep (fits v) S
+... | yes′ _ = keep (fits v) S
 ... | no′ _ = nothing
 δ (say inn A v) (recv B S) with ty≟ A B
-... | yes′ refl = keep (fits v) S
+... | yes′ _ = keep (fits v) S
 ... | no′ _ = nothing
 δ (sel out b) (choose S T) = pick b S T
 δ (sel inn b) (branch S T) = pick b S T
@@ -163,10 +163,10 @@ keep-true _ refl = refl
 
 δ-complete : ∀ {m ms S} → Leg (m ∷ ms) S → ∃ λ S′ → δ m S ≡ just S′ × Leg ms S′
 δ-complete (go-send {A} {v} {_} {S} fv l) with ty≟ A A
-... | yes′ refl = S , keep-true S fv , l
+... | yes′ _ = S , keep-true S fv , l
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 δ-complete (go-recv {A} {v} {_} {S} fv l) with ty≟ A A
-... | yes′ refl = S , keep-true S fv , l
+... | yes′ _ = S , keep-true S fv , l
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 δ-complete (go-c0 {_} {S} l) = S , refl , l
 δ-complete (go-c1 {_} {_} {T} l) = T , refl , l

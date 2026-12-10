@@ -703,6 +703,95 @@ lookupList-devL-fail [] (suc j) refl = refl
 lookupList-devL-fail (b ∷ bs) zero ()
 lookupList-devL-fail (b ∷ bs) (suc j) eq = lookupList-devL-fail bs j eq
 
+-- `lam` repeats its quantity. Both fields are recovered while the
+-- quantity is still a parameter, so the match is on a variable.
+lam-inj : ∀ {n} (q r : Qty) (A B : Tm n) (t u : Tm (suc n)) →
+  lam q A t ≡ lam r B u → (A ≡ B) × (t ≡ u)
+lam-inj q r A B t u refl = refl , refl
+
+-- `pair` has two fields. The match is on a variable.
+pair-inj : ∀ {n} (a b c d : Tm n) →
+  pair a b ≡ pair c d → (a ≡ c) × (b ≡ d)
+pair-inj a b c d refl = refl , refl
+
+-- The second step's target is `dev` of a `lam`, already a `lam` at the
+-- same quantity. Match that step while the target is a variable.
+app-lam-dev : ∀ {σ m n} (q : Qty) (A : Tm n) (t : Tm (suc n)) (a : Tm n)
+  → ∀ {f′ a′}
+  → σ ⊢[ m ] lam q A t ⇛ f′
+  → σ ⊢[ m ] f′ ⇛ dev σ m (lam q A t)
+  → σ ⊢[ m ] a′ ⇛ dev σ m a
+  → σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app (lam q A t) a)
+app-lam-dev {σ} {m} q A t a f⇛ f* a* =
+  lam-case (dev σ m (lam q A t)) refl f⇛ f* a*
+  where
+  lam-case : ∀ {f′ a′} (D : Tm _) →
+    dev σ m (lam q A t) ≡ D →
+    σ ⊢[ m ] lam q A t ⇛ f′ →
+    σ ⊢[ m ] f′ ⇛ D →
+    σ ⊢[ m ] a′ ⇛ dev σ m a →
+    σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app (lam q A t) a)
+  lam-case D eq (⇛-lam {t′ = tB} _ _) (⇛-lam {A′ = A″} {t′ = t″} _ t*) a*
+    with lam-inj q q (dev σ m A) A″ (dev σ m t) t″ eq
+  ... | _ , eqt =
+    ⇛-β (subst (λ u → σ ⊢[ m ] tB ⇛ u) (sym eqt) t*) a*
+
+-- Same for the λ under `unf` that `uncons` contracts. The quantity stays
+-- a parameter of `lam-inj`, and each field is moved along its equation.
+ucons-lam-pair : ∀ {σ m n} (s : Tm n) (q : Qty) (A : Tm n) (h t : Tm (suc n))
+  → ∀ {e′}
+  → σ ⊢[ m ] unf s (lam q A (pair h t)) ⇛ e′
+  → σ ⊢[ m ] e′ ⇛ dev σ m (unf s (lam q A (pair h t)))
+  → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+ucons-lam-pair {σ} {m} s q A h t
+    (⇛-unf {s′ = s′} _ (⇛-lam {A′ = A′} {t′ = pair h′ t′} _ (⇛-pair _ _))) e* =
+  on-fun (dev σ m (lam q A (pair h t))) refl e*
+  where
+  on-fun : (F : Tm _) →
+    dev σ m (lam q A (pair h t)) ≡ F →
+    σ ⊢[ m ] unf s′ (lam q A′ (pair h′ t′)) ⇛ unf (dev σ m s) F →
+    σ ⊢[ m ] ucons (unf s′ (lam q A′ (pair h′ t′)))
+      ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+  on-fun F eq (⇛-unf s* (⇛-lam {A′ = A″} {t′ = body″} A* body*)) =
+    on-body body″
+      (lam-inj q q (dev σ m A) A″ (pair (dev σ m h) (dev σ m t)) body″ eq)
+      A* body* s*
+    where
+    on-body : (b : Tm _) →
+      (dev σ m A ≡ A″) × (pair (dev σ m h) (dev σ m t) ≡ b) →
+      σ ⊢[ m ] A′ ⇛ A″ →
+      σ ⊢[ m ] pair h′ t′ ⇛ b →
+      σ ⊢[ m ] s′ ⇛ dev σ m s →
+      σ ⊢[ m ] ucons (unf s′ (lam q A′ (pair h′ t′)))
+        ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+    on-body _ (eqA , eqb) A* (⇛-pair {a′ = h″} {b′ = t″} h* t*) s*
+      with pair-inj (dev σ m h) (dev σ m t) h″ t″ eqb
+    ... | eqh , eqt =
+      ⇛-ιβp (subst (λ u → σ ⊢[ m ] h′ ⇛ u) (sym eqh) h*)
+            (subst (λ u → σ ⊢[ m ] t′ ⇛ u) (sym eqt) t*)
+            s*
+            (subst (λ B → σ ⊢[ m ] A′ ⇛ B) (sym eqA) A*)
+
+ucons-lam-var0 : ∀ {σ m n} (a b : Tm n) (q : Qty) (A : Tm n)
+  → ∀ {e′}
+  → σ ⊢[ m ] unf (pair a b) (lam q A (var zero)) ⇛ e′
+  → σ ⊢[ m ] e′ ⇛ dev σ m (unf (pair a b) (lam q A (var zero)))
+  → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons (unf (pair a b) (lam q A (var zero))))
+ucons-lam-var0 {σ} {m} a b q A
+    (⇛-unf {s′ = pair a′ b′} (⇛-pair _ _) (⇛-lam {A′ = A′} _ ⇛-var)) e* =
+  on-fun (dev σ m (lam q A (var zero))) refl e*
+  where
+  on-fun : (F : Tm _) →
+    dev σ m (lam q A (var zero)) ≡ F →
+    σ ⊢[ m ] unf (pair a′ b′) (lam q A′ (var zero))
+      ⇛ unf (dev σ m (pair a b)) F →
+    σ ⊢[ m ] ucons (unf (pair a′ b′) (lam q A′ (var zero)))
+      ⇛ dev σ m (ucons (unf (pair a b) (lam q A (var zero))))
+  on-fun F eq (⇛-unf (⇛-pair a* b*) (⇛-lam {A′ = A″} {t′ = t″} A* _))
+    with lam-inj q q (dev σ m A) A″ (var zero) t″ eq
+  ... | eqA , _ =
+    ⇛-ιβ0 a* b* (subst (λ B → σ ⊢[ m ] A′ ⇛ B) (sym eqA) A*)
+
 ------------------------------------------------------------------------
 -- Triangle: every one-step reduct reduces to the development.
 ------------------------------------------------------------------------
@@ -802,7 +891,8 @@ mutual
     with Spine-⇛ dh-ctor sp′ e* | ⇛L-lookup⁻ bs* (lookupList-devL {σ} {m} bs j lk)
   ...     | as″ , sp″ , as′⇛ | b′ , lk′ , b′⇛
     with Spine-unique head-ctor head-ctor sp″ (dev-Spine {σ} {m} dh-ctor sp)
-  ...       | refl , refl = ⇛-ιdata sp′ lk′ as′⇛ b′⇛
+  ...       | _ , eqas =
+      ⇛-ιdata sp′ lk′ (subst (λ zs → σ ⊢[ m ] as′ ⇛L zs) eqas as′⇛) b′⇛
 
   tri-mData : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {ars} {bs bs′ : List (Tm n)}
     → σ ⊢[ m ] e ⇛ e′ → σ ⊢[ m ] e′ ⇛ dev σ m e → σ ⊢[ m ] P′ ⇛ dev σ m P
@@ -852,7 +942,7 @@ mutual
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
     → σ ⊢[ m ] f ⇛ f′ → σ ⊢[ m ] f′ ⇛ dev σ m f → σ ⊢[ m ] a′ ⇛ dev σ m a
     → σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app f a)
-  tri-app {f = lam q A t} (⇛-lam _ _) (⇛-lam _ t*) a* = ⇛-β t* a*
+  tri-app {f = lam q A t} {a = a} f⇛ f* a* = app-lam-dev q A t a f⇛ f* a*
   tri-app {f = var x} _ f* a* = ⇛-app f* a*
   tri-app {f = typ} _ f* a* = ⇛-app f* a*
   tri-app {f = pi _ _ _} _ f* a* = ⇛-app f* a*
@@ -1072,14 +1162,10 @@ mutual
   tri-ucons : ∀ {σ m n} {e e′ : Tm n}
     → σ ⊢[ m ] e ⇛ e′ → σ ⊢[ m ] e′ ⇛ dev σ m e
     → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons e)
-  tri-ucons {e = unf _ (lam _ _ (pair _ _))}
-            (⇛-unf _ (⇛-lam _ (⇛-pair _ _)))
-            (⇛-unf s* (⇛-lam A* (⇛-pair h* t*))) =
-    ⇛-ιβp h* t* s* A*
-  tri-ucons {e = unf (pair _ _) (lam _ _ (var zero))}
-            (⇛-unf (⇛-pair _ _) (⇛-lam _ ⇛-var))
-            (⇛-unf (⇛-pair a* b*) (⇛-lam A* ⇛-var)) =
-    ⇛-ιβ0 a* b* A*
+  tri-ucons {e = unf s (lam q A (pair h t))} e⇛ e* =
+    ucons-lam-pair s q A h t e⇛ e*
+  tri-ucons {e = unf (pair a b) (lam q A (var zero))} e⇛ e* =
+    ucons-lam-var0 a b q A e⇛ e*
   tri-ucons {e = var _} _ e* = ⇛-ucons e*
   tri-ucons {e = typ} _ e* = ⇛-ucons e*
   tri-ucons {e = pi _ _ _} _ e* = ⇛-ucons e*

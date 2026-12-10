@@ -359,8 +359,9 @@ zip⋆-set (_ ∷ _) [] zero k' _ = refl
 zip⋆-set (_ ∷ _) (m ∷ _) zero k' eq rewrite eq | +-identityʳ k' = refl
 zip⋆-set [] [] (suc a) k' _ =
   cong (0 ∷_) (zip⋆-unitʳ (set [] a k'))
-zip⋆-set [] (m ∷ ms) (suc a) k' eq rewrite +-identityˡ m =
-  cong (m ∷_) (zip⋆-set [] ms a k' eq)
+zip⋆-set [] (m ∷ ms) (suc a) k' eq =
+  trans (cong (_∷ zip⋆ (set [] a k') ms) (+-identityˡ m))
+        (cong (m ∷_) (zip⋆-set [] ms a k' eq))
 zip⋆-set (k ∷ ks) [] (suc a) k' eq =
   cong (k ∷_) (zip⋆-set ks [] a k' eq)
 zip⋆-set (k ∷ ks) (m ∷ ms) (suc a) k' eq =

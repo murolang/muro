@@ -1222,8 +1222,6 @@ frame-rw : ∀ {w held p f pf hpf acts} →
   held ⋆[ w ] pf ≡ just hpf →
   Auth w held pf acts held pf
 frame-rw auth orw eq eqH
-  with onlyrw-fixed auth orw
-... | refl , refl
   with frame auth eq eqH (disj-only orw)
 ... | (acts' , pf') , eq' , sp , auth'
   rewrite same-only orw sp | just-inj (trans (sym eq) eq') = auth'
@@ -1391,12 +1389,20 @@ frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
     (drop-⋆ {w = w} {p = p} {f = f} {pf = pf} {r = r} eq dr) d fpos
 
 -- Read/write: a cell the local map does not fully own stays.
+-- `done` repeats the start maps at the end. Match it while those
+-- two occurrences are different variables.
+done-stable : ∀ {w held p held' p' h a} →
+  Auth w held p [] held' p' →
+  slot h a ≡ slot (heapOf (exec w [] held p h)) a
+done-stable (done _ _ _) = refl
+
 rw-stable : ∀ {w held p acts h a} →
   Auth w held p acts held p →
   OnlyRW acts →
   lookup p a ≢ w →
   slot h a ≡ slot (heapOf (exec w acts held p h)) a
-rw-stable (done _ _ _) orw-[] _ = refl
+rw-stable {acts = []} {h = h} {a = a} auth _ _ =
+  done-stable {h = h} {a = a} auth
 rw-stable {w = w} {held = held} {p = p} {h = h} {a = a}
           (do-rd {acts = acts} {a = b} {i = i} pos later) (orw-rd orw) neq
   with 0 <? lookup p b
