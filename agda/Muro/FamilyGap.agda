@@ -1,14 +1,16 @@
 ------------------------------------------------------------------------
--- Acceptance and FragSig do not give WfSig.
+-- A λ unfold at a declared family is refused, and it has no ⊨
+-- derivation.
 --
--- familyBook (Muro.ExampleFamily) is a signature the checker accepts.
--- The evidence definition three-zeros has body
+-- familyBook (Muro.ExampleFamily) has evidence three-zeros whose body
+-- is
 --
 --   unf one (lam affine unit (pair rfl (def 2)))
 --
--- and declared type Three zeros zeros zeros, the triple application
--- of def 1. family-checks is checkSig fuel familyBook ≡ ok tt.
--- family-frag is FragSig familyBook.
+-- at Three zeros zeros zeros, the triple application of def 1.
+-- family-refused is checkSig fuel familyBook failing at that body.
+-- checker-rejects-familyBook is that equation. family-frag is
+-- FragSig familyBook.
 --
 -- three-zeros-untyped says that body has no ⊨ derivation at that
 -- type. The only ⊨⁰ rules for a λ unfold are t-unf and t-unfG, and
@@ -21,15 +23,11 @@
 -- and it opens onto nu threeFam. An application of a ν is not a β
 -- redex.
 --
--- no-accepted-wf is the implication
--- checkSig k σ ≡ ok tt and FragSig σ imply WfSig σ, discharged.
--- Real stays the hypothesis of checkSig-wf in Muro.SigWf. This module
--- does not import Soundness. The clause for a λ unfold whose step is
--- a declared family returns chk′ of the instantiated pair when the
--- seed infers by ≈-refl and the pair checks as chk, and miss on the
--- other branches of that clause.
+-- The accepted step at this family is the source pair (⇐-unfS).
+-- Real stays the hypothesis of checkSig-wf in Muro.SigWf, because
+-- check-sound can still return miss. This module does not import
+-- Soundness. It adds no ⊨ rule for the source λ at a family goal.
 --
--- This module adds no ⊨ rule for the source λ at a family goal.
 -- uncons of that λ is the wrap ⇛-ιβp. For this body the wrap is
 -- pair rfl (unf (def 2) (lam affine unit (pair rfl (def 2)))).
 -- The new seed is def 2 and the λ still expects Unit. The family
@@ -165,10 +163,9 @@ three-zeros-untyped D = not-stream (proj₂ (lam-unf-stream D))
 not-wf : WfSig familyBook → ⊥
 not-wf W = three-zeros-untyped (W 2 threeDef refl)
 
-no-accepted-wf :
-  (∀ k σ → checkSig k σ ≡ ok tt → FragSig σ → WfSig σ) → ⊥
-no-accepted-wf hyp =
-  not-wf (hyp fuel familyBook family-checks family-frag)
+checker-rejects-familyBook : checkSig fuel familyBook ≡
+  fail "three-zeros body: a λ unfold at a declared family is refused; write the instantiated pair"
+checker-rejects-familyBook = family-refused
 
 ------------------------------------------------------------------------
 -- The ι-ucons-p reduct of three-zeros is the wrap

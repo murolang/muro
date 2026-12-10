@@ -1209,8 +1209,10 @@ mutual
 
 -- The tail of an unfold step may mention the block only as a call:
 -- a block member applied to arguments that do not mention the block,
--- a pair of such tails, or a nested unfold whose seed, binder type
--- and head do not mention the block and whose own tail is guarded.
+-- a pair of such tails, a nested unfold whose seed, binder type
+-- and head do not mention the block and whose own tail is guarded,
+-- or a nested unfold of a pair whose seed and head do not mention
+-- the block and whose own tail is guarded.
 -- head, tail, uncons, let, match, and rewrite over the block force
 -- it, so they are not calls. Spec does not run the test.
 -- The coinductive flag exempts the step from descent. It does not
@@ -1218,10 +1220,12 @@ mutual
 
 data StepFun {n} : Tm n → Set where
   sf-pair : (q : Qty) (A : Tm n) (h t : Tm (suc n)) → StepFun (lam q A (pair h t))
+  sf-step : (h t : Tm n) → StepFun (pair h t)
   sf-rest : (f : Tm n) → StepFun f
 
 stepFun : ∀ {n} (f : Tm n) → StepFun f
 stepFun (lam q A (pair h t)) = sf-pair q A h t
+stepFun (pair h t)           = sf-step h t
 stepFun f                    = sf-rest f
 
 mutual
@@ -1237,6 +1241,8 @@ mutual
   unfCall : ∀ {n} (B : List ℕ) (s : Tm n) {f : Tm n} → StepFun f → Bool
   unfCall B s (sf-pair _ A h t) =
     not (hasSelf B s ∨ hasSelf B A ∨ hasSelf B h) ∧ guardedTail B t
+  unfCall B s (sf-step h t) =
+    not (hasSelf B s ∨ hasSelf B h) ∧ guardedTail B t
   unfCall _ _ (sf-rest _) = false
 
   guardedTail : ∀ {n} → List ℕ → Tm n → Bool
@@ -1259,6 +1265,9 @@ data GuardedCall {n} B where
     → hasSelf B s ≡ false → hasSelf B A ≡ false → hasSelf B h ≡ false
     → GuardedTail B t
     → GuardedCall B (unf s (lam q A (pair h t)))
+  gc-step : ∀ {s h t}
+    → hasSelf B s ≡ false → hasSelf B h ≡ false → GuardedTail B t
+    → GuardedCall B (unf s (pair h t))
 
 not-elim : ∀ {b} → not b ≡ true → b ≡ false
 not-elim {false} refl = refl
@@ -1394,6 +1403,10 @@ mutual
         hs , rest = ∨-false₂ (hasSelf B s) (hasSelf B A ∨ hasSelf B h) (not-elim nf)
         hA , hh = ∨-false₂ (hasSelf B A) (hasSelf B h) rest
     in gc-unf hs hA hh (tail-ok B t tg)
+  unf-go′ B s .(pair h t) (sf-step h t) eq =
+    let nf , tg = ∧-true₂ (not (hasSelf B s ∨ hasSelf B h)) (guardedTail B t) eq
+        hs , hh = ∨-false₂ (hasSelf B s) (hasSelf B h) (not-elim nf)
+    in gc-step hs hh (tail-ok B t tg)
   unf-go′ _ _ _ (sf-rest _) eq = ⊥-elim (boom refl eq)
 
   call-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedCall B t ≡ true → GuardedCall B t
@@ -2158,6 +2171,11 @@ noWordProm = "no promotion: a word type is an erased term"
 needWord : String
 needWord = "machine integer operation expects a machine integer"
 
+-- A λ unfold at a declared family has no typing rule. The step is
+-- the instantiated pair.
+famLam : String
+famLam = "a λ unfold at a declared family is refused; write the instantiated pair"
+
 -- Infer the payload of wsome and convert the resulting Opt to the
 -- expected type. A constructor, or anything else that is not a word,
 -- is refused: the expected type was not Opt. This does not call
@@ -2749,14 +2767,15 @@ mutual
        combine m eu tus
 
   -- ⇐-unf. The step binder is affine, or + when the seed type is
-  -- copyable, the same test as ⇐-lam. A seed that infers is ⇐-unf /
-  -- ⇐-unfR. A seed that does not infer is checked at the annotation
-  -- (⇐-unfA / ⇐-unfRA).
+  -- copyable, the same test as ⇐-lam. A seed that infers is ⇐-unf.
+  -- A seed that does not infer is checked at the annotation (⇐-unfA).
+  -- A λ at a declared family is refused: write the instantiated pair.
   check′ k σ rs Γ m (unf seed (lam q A t)) T =
     case infer k σ rs Γ m seed of λ where
       (ok (S , seedU)) →
         conv k σ A S >>
         unfStep k σ T S >>= λ (goal , fam) →
+        (if fam then fail famLam else ok tt) >>
         (if fam then ok tt else whnf k σ T >>= λ T′ →
           guard "bare ν is not a stream" (lamForm T′)) >>
         (if eqQty q reuse then isCopy k σ S >>= guard notCopy else ok tt) >>
@@ -2769,6 +2788,7 @@ mutual
       (fail _) →
         check k σ rs Γ m seed A >>= λ seedU →
         unfStep k σ T A >>= λ (goal , fam) →
+        (if fam then fail famLam else ok tt) >>
         (if fam then ok tt else whnf k σ T >>= λ T′ →
           guard "bare ν is not a stream" (lamForm T′)) >>
         (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt) >>
@@ -2779,15 +2799,23 @@ mutual
            checkUnfold k σ m rs (lam q A t) >>
            combine m seedU us
 
+  -- A declared family takes the step at the family product (⇐-unfS
+  -- when the step is a pair). A bare stream still takes a step at
+  -- the Π. A step that is not a pair fails at the product.
   check′ k σ rs Γ m (unf seed f) T =
     infer k σ rs Γ m seed >>= λ (S , seedU) →
     unfStep k σ T S >>= λ (goal , fam) →
-    (if fam then ok tt else whnf k σ T >>= λ T′ →
-      guard "bare ν is not a stream" (lamForm T′)) >>
-    check k σ (if fam then setGuard rs else rs) Γ m f
-          (pi affine S (wk goal)) >>= λ fu →
-    checkUnfold k σ m rs f >>
-    combine m seedU fu
+    if fam then
+      (check k σ (setGuard rs) Γ m f goal >>= λ fu →
+       checkUnfold k σ m rs f >>
+       combine m seedU fu)
+    else
+      ((if false then ok tt else whnf k σ T >>= λ T′ →
+         guard "bare ν is not a stream" (lamForm T′)) >>
+       check k σ (if false then setGuard rs else rs) Γ m f
+             (pi affine S (wk goal)) >>= λ fu →
+       checkUnfold k σ m rs f >>
+       combine m seedU fu)
 
   -- ⇐-wnone. The expected type is Opt, after whnf.
   check′ k σ rs Γ m (word wnone []) T =

@@ -14,9 +14,10 @@
 --                       structural recursion on the fragment witness,
 --                       and checkDef-sound / checkSig-sound: every
 --                       definition Check accepts is derivable in ⊢.
---                       fam-def-uncons: unfold a def whose body is a
---                       family λ, then uncons the instantiated pair;
---                       the read is derivable at the family goal.
+--                       fam-def-uncons: if a def body is a family λ and
+--                       the weakened pair checks, δ opens it and uncons
+--                       of the instantiated pair reads it. The checker
+--                       refuses that λ.
 --
 -- One direction only: nothing here says ⊢ derivations are found by
 -- Check. Fuel is universally quantified: a run that stops for lack of
@@ -55,7 +56,7 @@ open import Muro.Check
          infer′; floatIdOk;
          isDType; checkDef; checkBody; checkBodyAt; retryBody; checkAt; argPositions; pickPos; checkDefs; checkDatas; checkSig; emptyRec; defRec; zeroPos;
          recMode; mutual?; component; sharedArgs;
-         nuKind; nuKindAt; nuBodyProd; strictPos; unfStep; unfStepOf; lamForm; setGuard; checkUnfold; headTailU; skipAt;
+         nuKind; nuKindAt; nuBodyProd; strictPos; unfStep; unfStepOf; lamForm; setGuard; checkUnfold; headTailU; skipAt; famLam;
          applyFam; unfFam; unfSpine)
 open import Muro.Judgement
 open import Muro.Wall using (spec-⇒-uses)
@@ -127,19 +128,18 @@ viewProd-Frag k σ fs FT eq with whnf-Frag k σ fs FT (viewProd-sound k σ eq)
 -- → inferConv → infer) reach a subterm before they return.
 --
 -- ν is in the fragment. A stream unfold is the λ (⇐-unf). A declared
--- family is the instantiated pair (⇐-unfR): that is the term uncons
--- reads, and the wrap of the source λ is not a typed step at the family
--- goal. Where a binder's type uses that value, the derivation is at the
--- type of the pair (inf′ / chk′); it is not claimed convertible to the
--- type the checker computed from the λ.
+-- family takes the source pair (⇐-unfS). The checker refuses a λ at
+-- that goal. chk′ is only the image of inf′ under ⇐-conv. infer-sound
+-- builds no inf′. miss remains where a premise is not at the type its
+-- rule requires.
 ------------------------------------------------------------------------
 
 -- A derivation at the checker's type A, or at the type of a family
 -- unfold read as a pair.
 data Chk {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set where
   chk  : σ , Γ ⊢[ m ] e ⇐ A ⊣ u → Chk Γ m e A u
-  -- A derivation of a different term. A declared-family unfold is the
-  -- instantiated pair, which is not the source λ.
+  -- A derivation of a different term. The only constructor is the
+  -- image of inf′ under ⇐-conv. infer-sound builds no inf′.
   chk′ : ∀ {e′ A′} → σ , Γ ⊢[ m ] e′ ⇐ A′ ⊣ u → Chk Γ m e A u
   -- A premise was not at the type its rule requires.
   miss : Chk Γ m e A u
@@ -1306,26 +1306,51 @@ check-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs
 check-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
--- A pair step is not a λ. Checking it at the step's Π fails, or the
--- stream guard fails first.
-check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} _ (f-pair _ _) fs-step) _ eq
-  with infer k σ rs Γ m seed
+-- A pair step at a declared family is the source pair (⇐-unfS).
+-- A pair step at a bare stream is checked at a Π, which fails.
+check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
+  with infer k σ rs Γ m seed in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (S , seedU) with unfStep k σ T S
+... | ok (S , seedU) with unfStep k σ T S in seq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (goal , fam) = stepBy fam eq
+... | ok (goal , true) = atFam eq
   where
-    stepBy : (b : Bool)
-      → ((if b then ok tt else whnf k σ T >>= λ T′ → guard "bare ν is not a stream" (lamForm T′)) >>
-         check k σ (if b then setGuard rs else rs) Γ m (pair h t) (pi affine S (wk goal)) >>= λ fu →
-         checkUnfold k σ m rs (pair h t) >>
-         combine m seedU fu)
-        ≡ ok uses
+    atFam :
+      (check k σ (setGuard rs) Γ m (pair h t) goal >>= λ fu →
+       checkUnfold k σ m rs (pair h t) >>
+       combine m seedU fu)
+      ≡ ok uses
       → Chk {σ} Γ m (unf seed (pair h t)) T uses
-    stepBy true eq′ with check k σ (setGuard rs) Γ m (pair h t) (pi affine S (wk goal))
+    atFam eq′ with check k σ (setGuard rs) Γ m (pair h t) goal in peq
     ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok _ = miss
-    stepBy false eq′ with whnf k σ T
+    ... | ok _ with checkUnfold k σ m rs (pair h t)
+    ... | fail _ = ⊥-elim (fail≢ok eq′)
+    ... | ok tt = fromSeed (infer-sound k σ rs m false G FΓ Fs ieq)
+      where
+        fromSeed : Inf {σ} Γ m seed S seedU → Chk {σ} Γ m (unf seed (pair h t)) T uses
+        fromSeed (inf FS Ds ≈-refl) with >>=-ok seq
+        ... | T′ , wheq , steq with check-sound k σ (setGuard rs) m G FΓ (f-pair Fh Ft)
+                                    (unfStepOf-Frag S T′ FS (whnf-Frag k σ (GoodSig.frag G) FT wheq) steq) peq
+        ... | chk Dp = chk (⇐-unfS Ds (whnf-≈ k σ (GoodSig.frag G) FT wheq) steq Dp eq′)
+        ... | chk′ _ = miss
+        ... | miss = miss
+        fromSeed (inf _ _ (≈-sym _)) = miss
+        fromSeed (inf _ _ (≈-trans _ _)) = miss
+        fromSeed (inf _ _ (≈-step _)) = miss
+        fromSeed (inf′ _) = miss
+        fromSeed miss = miss
+... | ok (goal , false) = atStr eq
+  where
+    atStr :
+      ((if false then ok tt else whnf k σ T >>= λ T′ →
+         guard "bare ν is not a stream" (lamForm T′)) >>
+       check k σ (if false then setGuard rs else rs) Γ m (pair h t)
+             (pi affine S (wk goal)) >>= λ fu →
+       checkUnfold k σ m rs (pair h t) >>
+       combine m seedU fu)
+      ≡ ok uses
+      → Chk {σ} Γ m (unf seed (pair h t)) T uses
+    atStr eq′ with whnf k σ T
     ... | fail _ = ⊥-elim (fail≢ok eq′)
     ... | ok T′ with lamForm T′
     ... | false = ⊥-elim (fail≢ok eq′)
@@ -1333,10 +1358,9 @@ check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = 
     ... | fail _ = ⊥-elim (fail≢ok eq′)
     ... | ok _ = miss
 
--- unfold seed (λ _ → (h, t)). A stream is the λ (⇐-unf). A declared
--- family is the instantiated pair (⇐-unfR): uncons of the λ wraps, and
--- that wrap is not the family's tail. A seed that does not infer is
--- checked at the annotation (⇐-unfA, ⇐-unfRA).
+-- unfold seed (λ _ → (h, t)). A stream is the λ (⇐-unf, ⇐-unfA).
+-- A declared family refuses the λ. The accepted step there is the
+-- source pair (⇐-unfS).
 check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     (f-unf {s = seed} Fs (f-lam {q = q} {A = A} {t = pair h t} FA (f-pair Fh Ft)) fs-pair) FT eq
   with infer k σ rs Γ m seed in ieq
@@ -1345,6 +1369,7 @@ check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     seedChk :
       (check k σ rs Γ m seed A >>= λ seedU →
        unfStep k σ T A >>= λ (goal , fam) →
+       (if fam then fail famLam else ok tt) >>
        (if fam then ok tt else whnf k σ T >>= λ T′ → guard "bare ν is not a stream" (lamForm T′)) >>
        (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt) >>
        check k σ (extRec (if fam then setGuard rs else rs) false false) (ext Γ q A) m (pair h t) (wk goal) >>= λ bodyU →
@@ -1358,38 +1383,7 @@ check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     ... | fail _ = ⊥-elim (fail≢ok eq′)
     ... | ok seedU with unfStep k σ T A in ustep
     ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok (goal , true) = famA eq′
-      where
-        famA :
-          ((if true then ok tt else whnf k σ T >>= λ T′ → guard "bare ν is not a stream" (lamForm T′)) >>
-           (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt) >>
-           check k σ (extRec (setGuard rs) false false) (ext Γ q A) m (pair h t) (wk goal) >>= λ bodyU →
-           let (u₀ , us) = headTailU bodyU
-           in checkBound m q u₀ >>
-              checkUnfold k σ m rs (lam q A (pair h t)) >>
-              combine m seedU us)
-          ≡ ok uses
-          → Chk {σ} Γ m (unf seed (lam q A (pair h t))) T uses
-        famA eq1 with (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt)
-        ... | fail _ = ⊥-elim (fail≢ok eq1)
-        ... | ok tt with check k σ (extRec (setGuard rs) false false) (ext Γ q A) m (pair h t) (wk goal) in beq
-        ... | fail _ = ⊥-elim (fail≢ok eq1)
-        ... | ok (u₀ Vec.∷ bus) with checkBound m q u₀ in bb
-        ... | fail _ = ⊥-elim (fail≢ok eq1)
-        ... | ok tt with checkUnfold k σ m rs (lam q A (pair h t))
-        ... | fail _ = ⊥-elim (fail≢ok eq1)
-        ... | ok tt = fromSeed (check-sound k σ rs m G FΓ Fs FA seq)
-          where
-            fromSeed : Chk {σ} Γ m seed A seedU → Chk {σ} Γ m (unf seed (lam q A (pair h t))) T uses
-            fromSeed (chk Ds) with >>=-ok ustep
-            ... | T′ , wheq , sEq with check-sound k σ (extRec (setGuard rs) false false) m G
-                                        (FragCtx-ext FΓ FA) (f-pair Fh Ft)
-                                        (Frag-wk (unfStepOf-Frag A T′ FA (whnf-Frag k σ (GoodSig.frag G) FT wheq) sEq)) beq
-            ... | chk Dp = chk′ (⇐-unfRA Ds (whnf-≈ k σ (GoodSig.frag G) FT wheq) sEq refl Dp bb eq1)
-            ... | chk′ _ = miss
-            ... | miss = miss
-            fromSeed (chk′ _) = miss
-            fromSeed miss = miss
+    ... | ok (goal , true) = ⊥-elim (fail≢ok eq′)
     ... | ok (goal , false) = streamA eq′
       where
         streamA :
@@ -1476,41 +1470,7 @@ check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with unfStep k σ T S in seq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (goal , true) = unfTrue eq
-  where
-    unfTrue :
-      ((if true then ok tt else whnf k σ T >>= λ T′ → guard "bare ν is not a stream" (lamForm T′)) >>
-       (if eqQty q reuse then isCopy k σ S >>= guard notCopy else ok tt) >>
-       check k σ (extRec (if true then setGuard rs else rs) false false) (ext Γ q S) m (pair h t) (wk goal) >>= λ bodyU →
-       let (u₀ , us) = headTailU bodyU
-       in checkBound m q u₀ >>
-          checkUnfold k σ m rs (lam q A (pair h t)) >>
-          combine m seedU us)
-      ≡ ok uses
-      → Chk {σ} Γ m (unf seed (lam q A (pair h t))) T uses
-    unfTrue eq′ with (if eqQty q reuse then isCopy k σ S >>= guard notCopy else ok tt)
-    ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok tt with check k σ (extRec (setGuard rs) false false) (ext Γ q S) m (pair h t) (wk goal) in beq
-    ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok (u₀ Vec.∷ bus) with checkBound m q u₀ in bb
-    ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok tt with checkUnfold k σ m rs (lam q A (pair h t))
-    ... | fail _ = ⊥-elim (fail≢ok eq′)
-    ... | ok tt = famYes (infer-sound k σ rs m false G FΓ Fs ieq)
-      where
-        famYes : Inf {σ} Γ m seed S seedU → Chk {σ} Γ m (unf seed (lam q A (pair h t))) T uses
-        famYes (inf FS Ds ≈-refl) with >>=-ok seq
-        ... | T′ , wheq , steq with check-sound k σ (extRec (setGuard rs) false false) m G (FragCtx-ext FΓ FS)
-                                  (f-pair Fh Ft) (Frag-wk (unfStepOf-Frag S T′ FS (whnf-Frag k σ (GoodSig.frag G) FT wheq) steq)) beq
-        ... | chk Dp = chk′ (⇐-unfR Ds (conv-sound k σ (GoodSig.frag G) FA FS aeq)
-                                (whnf-≈ k σ (GoodSig.frag G) FT wheq) steq refl Dp bb eq′)
-        ... | chk′ _ = miss
-        ... | miss = miss
-        famYes (inf _ _ (≈-sym _)) = miss
-        famYes (inf _ _ (≈-trans _ _)) = miss
-        famYes (inf _ _ (≈-step _)) = miss
-        famYes (inf′ _) = miss
-        famYes miss = miss
+... | ok (goal , true) = ⊥-elim (fail≢ok eq)
 ... | ok (goal , false) = unfFalse eq
   where
     unfFalse :
@@ -2239,11 +2199,10 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   on (word _ _) ()
 
 ------------------------------------------------------------------------
--- Unfold a definition whose body is a family λ, then uncons the
--- instantiated pair. δ opens the definition onto that λ. The family
--- rule's subject is the pair at the seed, and uncons of that pair
--- reads it. The read is a derivation at the family goal, in any
--- context.
+-- If a definition body is a family λ and the weakened pair checks,
+-- δ opens the definition onto that λ and uncons of the instantiated
+-- pair reads it. The checker refuses the λ. The lemma does not say
+-- the checker accepts the body.
 ------------------------------------------------------------------------
 
 fam-def-uncons :

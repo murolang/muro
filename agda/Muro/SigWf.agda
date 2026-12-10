@@ -7,22 +7,23 @@
 --
 --   chk    a real ⇐ derivation of the body at the declared type.
 --          forget-⇐ makes it a ⊨ derivation, which is what WfSig asks.
---   chk′   a derivation of a different term. A declared-family unfold
---          is the instantiated pair, not the source term. forget-⇐
---          does not apply.
+--   chk′   a derivation of a different term. The only constructor is
+--          the image of inf′ under ⇐-conv. infer-sound builds no
+--          inf′. forget-⇐ does not apply to chk′.
 --   miss   a premise was off the type its rule requires. There is no
 --          derivation to forget.
 --
--- So checkSig k σ ≡ ok tt and GoodSig σ do not give WfSig σ. The
--- missing premise is that every body is chk. Real is that premise.
--- It is not a restatement of WfSig: it is a case of the checker's
--- own result. ty-miss on the declared type is not an obstacle.
--- WfSig does not ask the type to be well-formed.
+-- So checkSig k σ ≡ ok tt and GoodSig σ do not by themselves give
+-- WfSig σ. The missing premise is that every body is chk. Real is
+-- that premise. It is not a restatement of WfSig: it is a case of
+-- the checker's own result. ty-miss on the declared type is not an
+-- obstacle. WfSig does not ask the type to be well-formed.
 --
--- Muro.FamilyGap proves the gap on a book the checker accepts.
--- familyBook is FragSig, and three-zeros, an evidence unfold of the
--- declared family Three, has no ⊨ derivation at its declared type
--- (no-accepted-wf). Real stays the premise of checkSig-wf.
+-- The checker refuses a λ unfold at a declared family. Muro.FamilyGap
+-- records that refusal (checker-rejects-familyBook) and that the λ
+-- three-zeros has no ⊨ derivation (three-zeros-untyped). Real stays
+-- the premise of checkSig-wf because check-sound can still return
+-- miss.
 --
 -- Empty-nf and progress-⇐ hold for every signature. They do not use
 -- GoodSig, WfData, FragSig, or Real. An accepted signature is one

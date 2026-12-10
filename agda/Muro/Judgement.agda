@@ -410,6 +410,17 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
     → combine m su bus ≡ ok uses
     → σ , Γ ⊢[ m ] unf seed (pair (inst h seed) (inst t seed)) ⇐ T ⊣ uses
 
+  -- unfold seed (h, t) at a declared family. The subject is the source
+  -- pair, checked at the family product. forget-⇐ sends it to t-unfR
+  -- of that pair weakened under an affine binder.
+  ⇐-unfS : ∀ {m seed S su h t T T′ G pu uses}
+    → σ , Γ ⊢[ m ] seed ⇒ S ⊣ su
+    → σ ⊢[ spec ] T ≈ T′
+    → unfStepOf S T′ ≡ ok (G , true)
+    → σ , Γ ⊢[ m ] pair h t ⇐ G ⊣ pu
+    → combine m su pu ≡ ok uses
+    → σ , Γ ⊢[ m ] unf seed (pair h t) ⇐ T ⊣ uses
+
   -- A constructor application ctor di ci a₁ … aₙ is checked against a
   -- data type (Check: viewData on the expected type, then
   -- checkCtorApp). The parameters come from the expected type, not from
@@ -502,6 +513,8 @@ MotiveOk σ Γ di ps ((q , T) ∷ ixs) P =
   ⇐-unfA Ds (≈-trans (≈-sym c′) c) ng sh Dp bnd cu
 ⇐-≈ (⇐-unfRA Ds c ng nf Dp bnd cu) c′ =
   ⇐-unfRA Ds (≈-trans (≈-sym c′) c) ng nf Dp bnd cu
+⇐-≈ (⇐-unfS Ds c st Dp cu) c′ =
+  ⇐-unfS Ds (≈-trans (≈-sym c′) c) st Dp cu
 
 σ-empty : Sig
 σ-empty = mkSig [] []

@@ -7,8 +7,9 @@
 --                            × Three (tail f) (tail g) (tail h)
 --
 -- An unfold of Three checks the head equation and a proof of Three at
--- the tails. zeros′ is a run Stream that is not an unfold and does not
--- call its own block, so it is productive.
+-- the tails. three-zeros is the λ form the checker refuses. The
+-- accepted step is the instantiated pair. zeros′ is a run Stream that
+-- is not an unfold and does not call its own block, so it is productive.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -59,5 +60,6 @@ familyBook = fromDefs (
   mkDef "zeros′"      run  (stream nat) (def 0)      ∷
   [])
 
-family-checks : checkSig! familyBook ≡ ok tt
-family-checks = refl
+family-refused : checkSig! familyBook ≡
+  fail "three-zeros body: a λ unfold at a declared family is refused; write the instantiated pair"
+family-refused = refl

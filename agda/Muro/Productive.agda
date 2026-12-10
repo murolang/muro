@@ -845,6 +845,10 @@ mutual
            (hasSelf-sub B τ A hf hA)
            (hasSelf-sub B (lifts τ) h (lifts-hs B τ hf) hh)
            (guarded-sub B (lifts τ) t (lifts-hs B τ hf) tg)
+  guarded-call-sub B τ hf (gc-step {s = s} {h = h} {t = t} hs hh tg) =
+    gc-step (hasSelf-sub B τ s hf hs)
+            (hasSelf-sub B τ h hf hh)
+            (guarded-sub B τ t hf tg)
 
 -- An occurrence of the seed binder in the head, the binder type, or the
 -- tail of a nested unfold is an occurrence in the unfold.
@@ -885,6 +889,28 @@ unf-t-lifts B τ s q A h t hyp (suc y) oc =
   trans (hasSelf-ren B suc (τ y))
     (hyp y (unf-occ-t {s = s} {q = q} {A = A} {h = h} {t = t} {x = y} oc))
 
+-- A pair step has no binder, so an occurrence in the seed, the head,
+-- or the tail is an occurrence in the unfold.
+step-occ-s : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x s ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-s {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-left {a = occurs x s} {b = occurs x h ∨ occurs x t} oc
+
+step-occ-h : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x h ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-h {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-right {a = occurs x s} {b = occurs x h ∨ occurs x t}
+    (∨-left {a = occurs x h} {b = occurs x t} oc)
+
+step-occ-t : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x t ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-t {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-right {a = occurs x s} {b = occurs x h ∨ occurs x t}
+    (∨-right {a = occurs x h} {b = occurs x t} oc)
+
 mutual
   guarded-sub-occ : ∀ {n m} B (τ : Fin n → Tm m) t
     → GuardedTail B t
@@ -911,6 +937,10 @@ mutual
            (hasSelf-sub-occ B τ A hA (λ x oc → hyp x (unf-occ-A {s = s} {q = q} {A = A} {h = h} {t = t} {x = x} oc)))
            (hasSelf-sub-occ B (lifts τ) h hh (unf-h-lifts B τ s q A h t hyp))
            (guarded-sub-occ B (lifts τ) t tg (unf-t-lifts B τ s q A h t hyp))
+  guarded-call-sub-occ B τ (gc-step {s = s} {h = h} {t = t} hs hh tg) hyp =
+    gc-step (hasSelf-sub-occ B τ s hs (λ x oc → hyp x (step-occ-s {s = s} {h = h} {t = t} {x = x} oc)))
+            (hasSelf-sub-occ B τ h hh (λ x oc → hyp x (step-occ-h {s = s} {h = h} {t = t} {x = x} oc)))
+            (guarded-sub-occ B τ t tg (λ x oc → hyp x (step-occ-t {s = s} {h = h} {t = t} {x = x} oc)))
 
 instσ-free : ∀ {n} B {s : Tm n}
   → hasSelf B s ≡ false
@@ -1303,6 +1333,7 @@ find (gc-app {f} {a} ha c) with find c
 ... | fd-other = fd-other
 find (gc-pair _ _) = fd-other
 find (gc-unf _ _ _ _) = fd-other
+find (gc-step _ _ _) = fd-other
 
 tail-inst : ∀ {n} B {h t : Tm (suc n)} {s : Tm n}
   → HeadSeed B h s → SeedCovered B h t s → GuardedTail B t
@@ -1327,6 +1358,8 @@ mutual
   unroll-call bod (gc-pair ga gb) d =
     un-pair (unroll-suc bod ga d) (unroll-suc bod gb d)
   unroll-call bod (gc-unf hs hA hh tg) d = nest-unroll bod hs hA hh tg d
+  unroll-call bod (gc-step {s = s} {h = h} {t = t} _ hh tg) d =
+    un-rpstep {s = s} {f = pair h t} {h = h} {t = t} ⇛*-refl hh (guarded-unrolls bod tg d)
   unroll-call bod (gc-def {i} el) d = finish i bod el af-[] (def i) refl d
   unroll-call bod (gc-app {f = f} {a = a} ha c) d with find c
   ... | fd-other = un-keep (unroll-call bod c d) ha
@@ -2588,6 +2621,7 @@ nav-of-call B (gc-app ha c) with nav-of-call B c
 ... | got (nv-sp s) = got (nv-sp (sp-app ha s))
 ... | got (nv-unf _ _ _ _) = miss
 nav-of-call _ (gc-pair _ _) = miss
+nav-of-call _ (gc-step _ _ _) = miss
 nav-of-call B (gc-unf {s = s} {h = h} {t = t} hs _ hh tg) with nav-of-tail B t tg
 ... | miss = miss
 ... | got n = got (nv-unf hh (λ _ → hs) (inj₂ (inj₂ hs)) n)

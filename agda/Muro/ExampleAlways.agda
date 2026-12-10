@@ -31,10 +31,10 @@ zerosTm = unf ze (lam affine nat (pair ze ze))
 alwaysTy : Tm 0
 alwaysTy = always nat const0≡0 (def 0)
 
--- unfold tt (λ (_ : Unit) → (refl, zeros-always-zero))
+-- unfold tt (refl, zeros-always-zero)
 -- The tail of zeros is zeros, so the self-call is the tail proof.
 alwaysTm : Tm 0
-alwaysTm = unf one (lam affine unit (pair rfl (def 1)))
+alwaysTm = unf one (pair rfl (def 1))
 
 alwaysBook : Sig
 alwaysBook = fromDefs (
@@ -139,7 +139,7 @@ pTy : Tm 0
 pTy = always nat predN (def 0)
 
 pTm : Tm 0
-pTm = unf one (lam affine unit (pair rfl (sndTm (ucons (def 2)))))
+pTm = unf one (pair rfl (sndTm (ucons (def 2))))
 
 oneZero : Tm 0
 oneZero = fstTm (ucons (sndTm (ucons (def 2))))
@@ -182,8 +182,7 @@ pIdxTm : Tm 0
 pIdxTm =
   lam affine nat
     (unf one
-      (lam affine unit
-        (pair rfl (sndTm (ucons (app (def 1) (var (suc zero))))))))
+      (pair rfl (sndTm (ucons (app (def 1) (var zero))))))
 
 idxBook : Sig
 idxBook = fromDefs (
@@ -201,9 +200,9 @@ nestBook : Sig
 nestBook = fromDefs (
   mkDef "zeros" run zerosTy zerosTm ∷
   mkDef "p" evid alwaysTy
-    (unf one (lam affine unit
-      (pair rfl (unf one (lam affine unit
-        (pair rfl (sndTm (ucons (sndTm (ucons (def 1))))))))))) ∷
+    (unf one
+      (pair rfl (unf one
+        (pair rfl (sndTm (ucons (sndTm (ucons (def 1))))))))) ∷
   [])
 
 nest-fails : isFail (checkSig! nestBook) ≡ true
@@ -223,7 +222,7 @@ sameOkBook : Sig
 sameOkBook = fromDefs (
   mkDef "zeros" run (stream nat) zerosTm ∷
   mkDef "Same"  spec (pi affine (stream nat) typ) (nu sameFam) ∷
-  mkDef "p"     evid sameTy (unf one (lam affine unit (pair rfl rfl))) ∷
+  mkDef "p"     evid sameTy (unf one (pair rfl rfl)) ∷
   [])
 
 same-ok-checks : checkSig! sameOkBook ≡ ok tt
@@ -236,7 +235,7 @@ sameBadBook = fromDefs (
   mkDef "zeros" run (stream nat) zerosTm ∷
   mkDef "Same"  spec (pi affine (stream nat) typ) (nu sameFam) ∷
   mkDef "p"     evid sameTy
-    (unf one (lam affine unit (pair rfl (fstTm (ucons (def 2)))))) ∷
+    (unf one (pair rfl (fstTm (ucons (def 2))))) ∷
   [])
 
 same-fails : isFail (checkSig! sameBadBook) ≡ true
@@ -247,7 +246,7 @@ selfBook : Sig
 selfBook = fromDefs (
   mkDef "s" run (stream nat) sTm ∷
   mkDef "p" evid (always nat predN (def 0))
-    (unf one (lam affine unit (pair rfl (def 1)))) ∷
+    (unf one (pair rfl (def 1))) ∷
   [])
 
 self-fails : isFail (checkSig! selfBook) ≡ true
@@ -319,7 +318,7 @@ twoBook = fromDefs (
   mkDef "zeros" run (stream nat) zerosTm ∷
   mkDef "Two"   spec (pi affine (stream nat) typ) (nu twoFam) ∷
   mkDef "two"   evid (app (def 1) (def 0))
-    (unf one (lam affine unit (pair one (pair (def 2) (def 2))))) ∷
+    (unf one (pair one (pair (def 2) (def 2)))) ∷
   [])
 
 two-checks : checkSig! twoBook ≡ ok tt
@@ -329,8 +328,8 @@ nestedGoodBook : Sig
 nestedGoodBook = fromDefs (
   mkDef "zeros" run zerosTy zerosTm ∷
   mkDef "p" evid alwaysTy
-    (unf one (lam affine unit
-      (pair rfl (unf one (lam affine unit (pair rfl (def 1))))))) ∷
+    (unf one
+      (pair rfl (unf one (pair rfl (def 1))))) ∷
   [])
 
 nested-good-checks : checkSig! nestedGoodBook ≡ ok tt
@@ -341,8 +340,8 @@ famCallBook = fromDefs (
   mkDef "zeros" run zerosTy zerosTm ∷
   mkDef "p" evid (pi affine nat (wk alwaysTy))
     (lam affine nat
-      (unf one (lam affine unit
-        (pair rfl (app (def 1) (su (var (suc zero)))))))) ∷
+      (unf one
+        (pair rfl (app (def 1) (su (var zero)))))) ∷
   [])
 
 fam-call-checks : checkSig! famCallBook ≡ ok tt
