@@ -1,0 +1,172 @@
+defmodule Muro.LoadCacheTest do
+  use ExUnit.Case, async: false
+
+  # The hook is one persistent term for the whole VM. The flag keeps
+  # another process's check out of this count. These tests run alone.
+
+  test "a diamond checks the shared file once" do
+    dir = tmp()
+    write(dir, "d.muro", "def d : run Nat := 0\n")
+    write(dir, "b.muro", "import \"d.muro\"\ndef b : run Nat := d\n")
+    write(dir, "c.muro", "import \"d.muro\"\ndef c : run Nat := d\n")
+
+    write(dir, "a.muro", """
+    import "b.muro"
+    import "c.muro"
+    def a : run Nat := plus b c
+    """)
+
+    {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
+    assert {:ok, book} = result
+    assert Enum.count(book, &(&1.name == "d")) == 1
+    # d, b, c, then a. A second check of d would make five.
+    assert n == 4
+  end
+
+  test "an imported definition is not checked again" do
+    dir = tmp()
+    write(dir, "d.muro", "def d : run Nat := 0\n")
+    write(dir, "a.muro", "import \"d.muro\"\ndef a : run Nat := d\n")
+
+    {n, result} = count_named("d", fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
+    assert {:ok, _} = result
+    assert n == 1
+  end
+
+  test "a param book is checked when its params are supplied" do
+    dir = tmp()
+
+    write(dir, "p.muro", """
+    param n : run Nat
+    def bump : run Nat := suc n
+    """)
+
+    {n, {:error, msg}} = count_checks(fn -> Muro.Load.file(Path.join(dir, "p.muro")) end)
+    assert n == 0
+    assert msg =~ "param n is supplied by a file that imports this one"
+
+    write(dir, "use.muro", """
+    import "p.muro"
+    def n : run Nat := 0
+    def use : run Nat := bump
+    """)
+
+    {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "use.muro")) end)
+    assert {:ok, book} = result
+    assert Enum.any?(book, &(&1.name == "bump"))
+    assert n == 1
+
+    write(dir, "bad.muro", """
+    import "p.muro"
+    def n : spec Type := Nat
+    """)
+
+    {n, {:error, msg}} = count_checks(fn -> Muro.Load.file(Path.join(dir, "bad.muro")) end)
+    assert n == 0
+    assert msg =~ "n is spec; the param it supplies is run"
+  end
+
+  test "a refused import is reported on its own" do
+    dir = tmp()
+    write(dir, "bad.muro", "def bad : run Nat := true\n")
+    write(dir, "use.muro", "import \"bad.muro\"\ndef also : run Bool := 0\n")
+
+    {n, {:error, msg}} = count_checks(fn -> Muro.Load.file(Path.join(dir, "use.muro")) end)
+    assert n == 1
+    assert msg =~ "bad.muro"
+    refute msg =~ "also"
+    refute msg =~ "use.muro"
+  end
+
+  test "a changed file is checked again" do
+    dir = tmp()
+    path = Path.join(dir, "a.muro")
+    write(dir, "a.muro", "def a : run Nat := 0\n")
+    {n, result} = count_checks(fn -> Muro.Load.file(path) end)
+    assert {:ok, _} = result
+    assert n == 1
+
+    write(dir, "a.muro", "def a : run Nat := suc 0\n")
+    {n, result} = count_checks(fn -> Muro.Load.file(path) end)
+    assert {:ok, book} = result
+    assert n == 1
+    assert Enum.any?(book, &(&1.name == "a"))
+  end
+
+  test "a different fuel is not the same check" do
+    dir = tmp()
+    path = Path.join(dir, "a.muro")
+    write(dir, "a.muro", "def a : run Nat := 0\n")
+
+    {n, result} = count_checks(fn -> Muro.Load.file(path, fuel: 20) end)
+    assert {:ok, _} = result
+    assert n == 1
+
+    {n, result} = count_checks(fn -> Muro.Load.file(path, fuel: 40) end)
+    assert {:ok, _} = result
+    assert n == 1
+  end
+
+  defp count_checks(fun) do
+    parent = self()
+
+    :ok =
+      Muro.Check.check_hook(fn ->
+        if Process.get(:muro_load_watch), do: send(parent, :checked)
+      end)
+
+    Process.put(:muro_load_watch, true)
+
+    try do
+      result = fun.()
+      {drain_checks(0), result}
+    after
+      Muro.Check.check_hook(nil)
+      Process.delete(:muro_load_watch)
+    end
+  end
+
+  defp drain_checks(n) do
+    receive do
+      :checked -> drain_checks(n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  # Counts `check_def` calls whose definition name is `name`. The call
+  # runs on a task, so the count is the trace of processes this load starts.
+  defp count_named(name, fun) do
+    :erlang.trace_pattern({Muro.Check, :check_def, 3}, true, [:local])
+    :erlang.trace(:new, true, [:call])
+
+    try do
+      result = fun.()
+      {drain_named(name, 0), result}
+    after
+      :erlang.trace(:new, false, [:call])
+      :erlang.trace_pattern({Muro.Check, :check_def, 3}, false, [:local])
+    end
+  end
+
+  defp drain_named(name, n) do
+    receive do
+      {:trace, _pid, :call, {Muro.Check, :check_def, [_book, %{name: ^name}, _fuel]}} ->
+        drain_named(name, n + 1)
+
+      {:trace, _pid, :call, _mfa} ->
+        drain_named(name, n)
+    after
+      50 -> n
+    end
+  end
+
+  defp write(dir, name, src), do: File.write!(Path.join(dir, name), src)
+
+  defp tmp do
+    dir = Path.join(System.tmp_dir!(), "muro_load_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+end
