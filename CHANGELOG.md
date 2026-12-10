@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.9
+
+Callers change nothing. This is additive.
+
+`F32` scalars are uninterpreted constants. A literal is `f32` and a decimal, stored as binary32 bits after round-to-nearest-even. `f32 -0.0` differs from `f32 0.0`. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax`, `flt`, and `fle`. The checker assumes no float law. Identity at `F32` stays refused. `Tensor F32` stays outside that fragment.
+
+`--backend wgsl` emits those operators inside `gmap`, `gzip`, `ggen`, and a simple `ggatherf`. A literal is `bitcast<f32>` of the stored bits. `greduce` of `F32` is the comment `greduce is outside the F32 fragment`. `gscan` of `F32` is `gscan is outside the F32 fragment`. The refusal line for an operator run is `<prefix>machine in <def> (<op>)`. C, Rust, Zig, JavaScript, Go, Lean, Haskell, V, and the NIF use it when the declaring file does not also carry a session, choreography, family, data type, or repr. Elixir and assembly omit the run and keep that line as a comment. MBI refuses the run with `mbi:machine in <def> (<op>)`. A kept run that calls a dropped operator is refused with the caller in `<def>`. `fsm`, `otp`, `node`, family JSON, Mermaid, and the equation suites do not emit the run. A parameter of type `F32`, with no operator, keeps the machine refusal that backend already prints. The table is in Machine numbers.
+
+`examples/gpu_f32_kernels.muro` is the element book.
+
+### Manual
+
+- Machine numbers: the F32 operator table, which backends refuse, which omit, and the one refusal line. Grammar, language, GPU, library, limits, proofs, emit, and the backend pages point at that table.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the F32 example, including the operator refusal comments, and the Go, Lean, and Haskell headers carrying 0.27.9.
+- `muro_visor` depends on `{:muro, "~> 0.27.9"}`.
+- Version 0.27.9.
+
 ## 0.27.8
 
 Callers change nothing. This is additive.

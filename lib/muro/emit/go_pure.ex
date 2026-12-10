@@ -381,6 +381,13 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp prepare(book, used) do
+    case Muro.Emit.F32Refuse.prepare(book, :go) do
+      {:error, msg} -> {:error, msg}
+      {:ok, book, _notes} -> prepare_kept(book, used)
+    end
+  end
+
+  defp prepare_kept(book, used) do
     case GoRepr.plans(book) do
       {:error, msg} ->
         {:error, msg}
@@ -394,7 +401,7 @@ defmodule Muro.Emit.Go.Pure do
             not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
 
         if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
-          case IR.elaborate(book, closures: true) do
+          case IR.elaborate(book, closures: true, refuse_f32: true) do
             {:ok, funs} ->
               with :ok <- scan(funs),
                    {:ok, env} <- build_env(book, funs, used, reprs),
@@ -1238,6 +1245,9 @@ defmodule Muro.Emit.Go.Pure do
 
       {:wrd, k, op, args} ->
         emit_wrd(env, k, op, args, expect, ind)
+
+      {:f32, op, _} ->
+        {:error, Muro.Emit.F32Refuse.line(:go, {env.src || "run", op})}
 
       {:str, bin} when is_binary(bin) ->
         pure(env, go_string(bin), :string)

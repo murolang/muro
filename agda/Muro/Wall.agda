@@ -7,7 +7,7 @@ module Muro.Wall where
 
 open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥)
-open import Data.List.Base using (List)
+open import Data.List.Base using (List; [])
 open import Data.Nat.Base using (ℕ)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans)
 
@@ -42,22 +42,26 @@ allowedDef-spec-evid = refl
 --   promote : ⊢[ spec ] e ⇒ A ⊣ u → ⊢[ evid ] e ⇒ A ⊣ u
 --
 -- The wall as one theorem. specHead classifies every term former, by a
--- total case analysis with no catch-all: true for the sort and for every
--- type former of the core (Type, Π, Nat, Unit, Empty, identity, data
--- types, ×, ν), false for introductions,
--- eliminators, variables and definitions, and transparent through
--- application and annotation, so an applied type former such as
--- `List Nat` is covered too. No run or evid derivation, inferred or
--- checked, has a subject whose head is spec-only.
+-- total case analysis with no catch-all.
 --
--- specHead is also true for the machine-number and tensor type formers
--- (I64, F32, Tensor), so that the classification is total. Those formers
--- have no rule in ⊢ at all, so the theorem says nothing about them; they
--- are outside the fragment (Muro.Frag).
+-- specHead is true, and a spec rule forces the mode, for the core type
+-- formers (Type, Π, Nat, Unit, Empty, identity, data types, ×, ν),
+-- for f32ty (⇒-f32ty), and for nullary WBool (word wbool [], ⇒-wboolty).
+-- specHead is true and there is no ⊢ rule for i64 and for tensor.
+-- Those two stay outside the fragment.
+-- specHead is false for introductions, eliminators, variables,
+-- definitions, F32 operators (f32), and every word other than nullary
+-- WBool. Application and annotation are transparent, so an applied
+-- type former such as `List Nat` is covered too.
 --
--- Adding a constructor to Tm forces a specHead clause. Adding a rule to
--- ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐, which
--- holds only if the new rule keeps the wall.
+-- no-spec-head-⇒ takes a proof that the mode is not spec and a proof
+-- that specHead of the subject is true, and returns an empty type.
+-- A clause `ns refl` is a rule in spec mode: a non-spec mode is
+-- impossible. A clause `_ ()` is a rule whose subject is not a spec
+-- head: the head proof is absurd.
+--
+-- Adding a constructor to Tm forces a specHead clause. Adding a rule
+-- to ⇒ or ⇐ forces a clause in no-spec-head-⇒ / no-spec-head-⇐.
 ------------------------------------------------------------------------
 
 specHead : ∀ {n} → Tm n → Bool
@@ -97,7 +101,9 @@ specHead (muli _ _)     = false
 specHead (addt _ _)     = false
 specHead (toi64 _)      = false
 specHead (packi _ _)    = false
+specHead (word wbool []) = true
 specHead (word _ _)     = false
+specHead (f32 _ _)     = false
 
 -- A constructor spine is never spec-only.
 spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
@@ -122,6 +128,8 @@ no-spec-head-⇒ ns _ (⇒-idt _ _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-dty _) = ns refl
 no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
+no-spec-head-⇒ ns _ ⇒-f32ty = ns refl
+no-spec-head-⇒ ns _ ⇒-wboolty = ns refl
 -- Application and annotation pass the head through.
 no-spec-head-⇒ ns h (⇒-app-aff D _ _ _) = no-spec-head-⇒ ns h D
 no-spec-head-⇒ ns h (⇒-app-era D _ _) = no-spec-head-⇒ ns h D
@@ -145,6 +153,7 @@ no-spec-head-⇒ _ () (⇒-pair _ _ _)
 no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-ucons _ _ _)
+no-spec-head-⇒ _ () (⇒-f32 _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
@@ -337,6 +346,12 @@ spec-⇒-uses (⇒-letp _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-nu _ _ _ _) = refl
 spec-⇒-uses (⇒-unf _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-ucons D _ _) = spec-⇒-uses D
+spec-⇒-uses ⇒-f32ty = refl
+spec-⇒-uses ⇒-wboolty = refl
+spec-⇒-uses (⇒-f32 (f32-lit _)) = refl
+spec-⇒-uses (⇒-f32 (f32-un _ D)) = spec-⇐-uses D
+spec-⇒-uses (⇒-f32 (f32-bin _ _ _ eq)) = sym (ok-inj eq)
+spec-⇒-uses (⇒-f32 (f32-cmp _ _ _ eq)) = sym (ok-inj eq)
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
 spec-⇐-uses (⇐-lam _ _ _ _ D _) with spec-⇐-uses D

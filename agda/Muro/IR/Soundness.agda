@@ -326,6 +326,7 @@ zipLive-nil _ _ σ (packi _ _) _ = refl
 zipLive-nil _ _ σ (word op ts) k with layoutOf σ (word op ts)
 ... | fail _ = refl
 ... | ok _ = refl
+zipLive-nil _ _ σ (f32 _ _) _ = refl
 
 -- The continuation after `zipLive`. Same terms, same counter: the
 -- constructor record does not read which child produced the (empty) spine.
@@ -828,6 +829,7 @@ nilTerm _ _ σ (packi _ _) _ _ _ _ = refl
 nilTerm _ _ σ (word op ts) k₁ k₂ d c with layoutOf σ (word op ts)
 ... | fail _ = refl
 ... | ok _ = refl
+nilTerm _ _ σ (f32 _ _) _ _ _ _ = refl
 
 see-irr : ∀ {n} (rec₁ rec₂ : Child) (σ : Sig) di ci k₁ k₂ →
   seeCtor {n} rec₁ σ di ci k₁ ≡ seeCtor {n} rec₂ σ di ci k₂

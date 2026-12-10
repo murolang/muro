@@ -397,6 +397,10 @@ defmodule Muro.EmitHaskellLiveTest do
              rel == "nx_add.muro" and msg =~ "haskell: machine"
            end)
 
+    assert Enum.any?(refused, fn {rel, msg} ->
+             rel == "gpu_f32_kernels.muro" and msg =~ "haskell: machine in saxpy (fadd)"
+           end)
+
     assert Enum.any?(accepted, fn {_mod, rel, _src} -> rel == "half_ok.muro" end)
 
     synthetics = [
@@ -638,7 +642,7 @@ defmodule Muro.EmitHaskellLiveTest do
     String.contains?(msg, "has no run to emit") or
       String.contains?(msg, "c:mayfail") or
       Regex.match?(
-        ~r/haskell: (session|choreography|family|temporal|conform|meet|host|erased|unsupported|opaque|machine)\b/,
+        ~r/haskell: (session|choreography|family|temporal|conform|meet|host|erased|unsupported|opaque|machine|f32)\b/,
         msg
       )
   end

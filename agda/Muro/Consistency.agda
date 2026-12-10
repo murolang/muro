@@ -222,7 +222,7 @@ ne-untyped-⇒ (ne-mData ne) (⇒-mData D _ _ _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-letp ne) (⇒-letp D _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-ucons ne) (⇒-ucons D _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-foreign f-i64) ()
-ne-untyped-⇒ (ne-foreign f-f32ty) ()
+
 ne-untyped-⇒ (ne-foreign f-tensor) ()
 ne-untyped-⇒ (ne-foreign f-addi) ()
 ne-untyped-⇒ (ne-foreign f-muli) ()
@@ -287,6 +287,7 @@ ok-nu-app {S = S} {G = G} {fam = fam} {f = f} {a = a} eq = go f a [] eq
   go (toi64 _) _ _ ()
   go (packi _ _) _ _ ()
   go (word _ _) _ _ ()
+  go (f32 _ _) _ _ ()
 
 -- An application is not a shaped term. A bare ν is.
 shape-app : ∀ {n s} {t : Tm n}
@@ -345,6 +346,29 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
   side {toi64 _} () _ _
   side {packi _ _} () _ _
   side {word _ _} () _ _
+  side {f32 _ _} () _ _
+
+-- The result of an F32 operator is f32ty or nullary WBool. Neither is
+-- Empty, a Π, a Nat, a product, or an identity. No equation is used.
+F32-has : ∀ {σ n} {Γ : Ctx n} {m op ts R u}
+  → F32Shape σ Γ m op ts R u → ∃ λ s → HasShape R s
+F32-has (f32-lit _) = s-f32ty , h-f32ty
+F32-has (f32-un _ _) = s-f32ty , h-f32ty
+F32-has (f32-bin _ _ _ _) = s-f32ty , h-f32ty
+F32-has (f32-cmp _ _ _ _) = s-wbool , h-wbool
+
+F32-≠shape : ∀ {σ n} {Γ : Ctx n} {m op ts R u} {B : Tm n} {s}
+  → F32Shape σ Γ m op ts R u
+  → HasShape B s
+  → (s ≡ s-f32ty → ⊥)
+  → (s ≡ s-wbool → ⊥)
+  → σ ⊢[ spec ] R ≈ B
+  → ⊥
+F32-≠shape sh hB df dw c with F32-has sh
+F32-≠shape sh hB df dw c | s-f32ty , h-f32ty with ≈-shape h-f32ty hB c
+... | refl = df refl
+F32-≠shape sh hB df dw c | s-wbool , h-wbool with ≈-shape h-wbool hB c
+... | refl = dw refl
 
 ------------------------------------------------------------------------
 -- No closed normal evidence of Empty.
@@ -379,7 +403,11 @@ Empty-nf nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
 Empty-nf nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-empty h-nu c
 ... | ()
 Empty-nf nf-unf (⇐-unfRA _ cT st _ _ _ _) =
-  ⊥-elim (rigid-spine h-empty (λ ()) st cT) 
+  ⊥-elim (rigid-spine h-empty (λ ()) st cT)
+Empty-nf nf-f32ty (⇐-conv () _)
+Empty-nf nf-wbool (⇐-conv () _)
+Empty-nf nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-empty (λ ()) (λ ()) c) 
 
 
 ------------------------------------------------------------------------
@@ -422,6 +450,13 @@ ucons-canon nf-idt ()
 ucons-canon nf-rfl ()
 ucons-canon nf-prod ()
 ucons-canon nf-nu ()
+ucons-canon nf-f32ty ()
+ucons-canon nf-wbool ()
+ucons-canon nf-f32 (⇒-f32 sh) c st with F32-has sh
+ucons-canon nf-f32 (⇒-f32 sh) c st | s-f32ty , h-f32ty =
+  ⊥-elim (rigid-spine h-f32ty (λ ()) st c)
+ucons-canon nf-f32 (⇒-f32 sh) c st | s-wbool , h-wbool =
+  ⊥-elim (rigid-spine h-wbool (λ ()) st c)
 
 data IsLam {n} : Tm n → Set where
   is-lam : ∀ {q A t} → IsLam (lam q A t)
@@ -454,6 +489,9 @@ nf-fun nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-pi c
 nf-fun nf-nu ()
 nf-fun nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pi c
 ... | ()
+nf-fun nf-f32ty () _
+nf-fun nf-wbool () _
+nf-fun nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-pi (λ ()) (λ ()) c)
 
 nf-nat-prog : ∀ {σ e P z s u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ nat ⊣ u →
@@ -495,6 +533,10 @@ nf-nat-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-nat h-nu c
 ... | ()
 nf-nat-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
   ⊥-elim (rigid-spine h-nat (λ ()) st cT)
+nf-nat-prog nf-f32ty (⇐-conv () _)
+nf-nat-prog nf-wbool (⇐-conv () _)
+nf-nat-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-nat (λ ()) (λ ()) c)
 
 nf-unit-prog : ∀ {σ e P t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ unit ⊣ u →
@@ -537,6 +579,10 @@ nf-unit-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-unit h-nu c
 ... | ()
 nf-unit-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
   ⊥-elim (rigid-spine h-unit (λ ()) st cT)
+nf-unit-prog nf-f32ty (⇐-conv () _)
+nf-unit-prog nf-wbool (⇐-conv () _)
+nf-unit-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-unit (λ ()) (λ ()) c)
 
 nf-eq-prog : ∀ {σ eq E A l r P t u} →
   Nf σ evid eq → σ , ε ⊢[ evid ] eq ⇒ E ⊣ u →
@@ -565,6 +611,9 @@ nf-eq-prog nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-idt c
 nf-eq-prog nf-nu ()
 nf-eq-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-idt c
 ... | ()
+nf-eq-prog nf-f32ty () _
+nf-eq-prog nf-wbool () _
+nf-eq-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-idt (λ ()) (λ ()) c)
 
 nf-prod-prog : ∀ {σ e E A B t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
@@ -592,6 +641,9 @@ nf-prod-prog nf-prod () _
 nf-prod-prog nf-nu ()
 nf-prod-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-prod c
 ... | ()
+nf-prod-prog nf-f32ty () _
+nf-prod-prog nf-wbool () _
+nf-prod-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-prod (λ ()) (λ ()) c)
 
 -- A normal closed evidence term is not inferred at a dty spine.
 -- Introductions infer a shaped type, a constructor is not inferred,
@@ -625,6 +677,13 @@ no-dty-⇒ nf-idt () _
 no-dty-⇒ nf-rfl () _
 no-dty-⇒ nf-prod () _
 no-dty-⇒ nf-nu ()
+no-dty-⇒ nf-f32ty () _
+no-dty-⇒ nf-wbool () _
+no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c with F32-has sh
+no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c | s-f32ty , h-f32ty =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-f32ty (≈-sym c)
+no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c | s-wbool , h-wbool =
+  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-wbool (≈-sym c)
 
 progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
 progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
@@ -688,6 +747,7 @@ progress-⇒ (⇒-unf _ _ _ _ _) = inj₁ nf-unf
 progress-⇒ (⇒-ucons D c st) with progress-⇒ D
 ... | inj₂ (_ , s) = inj₂ (_ , ucons-e s)
 ... | inj₁ nf = ucons-canon nf D c st
+progress-⇒ (⇒-f32 _) = inj₁ nf-f32
 
 ------------------------------------------------------------------------
 -- The same canonical-forms argument for the declarative judgment ⊨,
@@ -722,9 +782,30 @@ ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-rfl _)
 ne-untyped⁰ (ne-foreign ()) (t-ann _ _)
 ne-untyped⁰ (ne-foreign ()) (t-pair _ _)
+ne-untyped⁰ (ne-foreign ()) (t-f32 _)
 
 -- t-ctor is the one rule whose subject is a variable: the term must
 -- then be a constructor spine.
+F32⊨-has : ∀ {σ n} {Γ : Ctx n} {m op ts R}
+  → F32Shape⊨ σ Γ m op ts R → ∃ λ s → HasShape R s
+F32⊨-has (fs-lit _) = s-f32ty , h-f32ty
+F32⊨-has (fs-un _ _) = s-f32ty , h-f32ty
+F32⊨-has (fs-bin _ _ _) = s-f32ty , h-f32ty
+F32⊨-has (fs-cmp _ _ _) = s-wbool , h-wbool
+
+F32⊨-≠shape : ∀ {σ n} {Γ : Ctx n} {m op ts R} {B : Tm n} {s}
+  → F32Shape⊨ σ Γ m op ts R
+  → HasShape B s
+  → (s ≡ s-f32ty → ⊥)
+  → (s ≡ s-wbool → ⊥)
+  → σ ⊢[ spec ] R ≈ B
+  → ⊥
+F32⊨-≠shape sh hB df dw c with F32⊨-has sh
+F32⊨-≠shape sh hB df dw c | s-f32ty , h-f32ty with ≈-shape h-f32ty hB c
+... | refl = df refl
+F32⊨-≠shape sh hB df dw c | s-wbool , h-wbool with ≈-shape h-wbool hB c
+... | refl = dw refl
+
 Empty-nf⊨ : ∀ {σ e} → Nf σ evid e → σ , ε ⊨[ evid ] e ∶ empty → ⊥
 Empty-nf⊨ (nf-ne ne) D = ne-untyped⊨ ne D
 Empty-nf⊨ (nf-ctor sp) (conv D c) with ctor-inv sp D
@@ -764,6 +845,11 @@ Empty-nf⊨ nf-unf (conv (t-unfG _ _ _ refl _) c) with ≈-shape h-nu h-empty c
 Empty-nf⊨ nf-unf (conv (t-unfR _ _ st _ _) c) =
   ⊥-elim (rigid-spine h-empty (λ ()) st (≈-sym c))
 Empty-nf⊨ nf-unf (conv (t-ctor () _) _)
+Empty-nf⊨ nf-f32ty (conv (t-ctor () _) _)
+Empty-nf⊨ nf-wbool (conv (t-ctor () _) _)
+Empty-nf⊨ nf-f32 (conv (t-f32 sh) c) =
+  ⊥-elim (F32⊨-≠shape sh h-empty (λ ()) (λ ()) c)
+Empty-nf⊨ nf-f32 (conv (t-ctor () _) _)
 
 ------------------------------------------------------------------------
 -- Preservation. A corollary of Muro.Typing.pres. The step keeps the

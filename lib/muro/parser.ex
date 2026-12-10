@@ -5621,6 +5621,39 @@ defmodule Muro.Parser do
       word_kw?(s, "F32") ->
         leaf(s, :f32ty, after_kw(s, "F32"))
 
+      word_kw?(s, "f32") and f32_literal?(s) ->
+        parse_f32_lit(s)
+
+      word_kw?(s, "fneg") ->
+        parse_f32_unary(s, "fneg", :fneg)
+
+      word_kw?(s, "frsqrt") ->
+        parse_f32_unary(s, "frsqrt", :frsqrt)
+
+      word_kw?(s, "fadd") ->
+        parse_f32_binary(s, "fadd", :fadd)
+
+      word_kw?(s, "fsub") ->
+        parse_f32_binary(s, "fsub", :fsub)
+
+      word_kw?(s, "fmul") ->
+        parse_f32_binary(s, "fmul", :fmul)
+
+      word_kw?(s, "fdiv") ->
+        parse_f32_binary(s, "fdiv", :fdiv)
+
+      word_kw?(s, "fmin") ->
+        parse_f32_binary(s, "fmin", :fmin)
+
+      word_kw?(s, "fmax") ->
+        parse_f32_binary(s, "fmax", :fmax)
+
+      word_kw?(s, "flt") ->
+        parse_f32_binary(s, "flt", :flt)
+
+      word_kw?(s, "fle") ->
+        parse_f32_binary(s, "fle", :fle)
+
       word_kw?(s, "Tensor") ->
         parse_binary(s, "Tensor", :tensor)
 
@@ -5895,6 +5928,64 @@ defmodule Muro.Parser do
 
     with {:ok, e, rest} <- parse_unary_arg(s, w) do
       ok_node(loc, {tag, e}, 1, rest)
+    end
+  end
+
+  # `f32 1.0` is a literal. A bare name `f32` is an identifier, which a
+  # field list uses. `nan` and `inf` stay errors, not names.
+  defp f32_literal?(s) do
+    rest = s |> after_kw("f32") |> skip()
+    literal_head?(rest)
+  end
+
+  defp literal_head?(<<c, _::binary>>) when c in ?0..?9 or c in [?+, ?-, ?.], do: true
+
+  defp literal_head?(s) when is_binary(s) do
+    Enum.any?(["nan", "inf", "infinity"], &special_head?(s, &1))
+  end
+
+  defp special_head?(s, word) do
+    n = byte_size(word)
+    size = byte_size(s)
+
+    size >= n and String.downcase(binary_part(s, 0, n)) == word and
+      (size == n or not ident_char?(binary_part(s, n, 1)))
+  end
+
+  defp parse_f32_lit(s) do
+    with {:ok, rest} <- kw(s, "f32") do
+      case Muro.F32.take_literal(skip(rest)) do
+        {:ok, bits, rest1} ->
+          if f32_junk?(rest1),
+            do: {:error, err(rest1, "trailing junk")},
+            else: leaf(s, {:f32, {:flit, bits}, []}, rest1)
+
+        {:error, msg} ->
+          {:error, err(skip(rest), msg)}
+      end
+    end
+  end
+
+  # A second dot, or an identifier character, is not part of the literal.
+  # `-` continues an identifier, so `1-2` is junk. `1e-2` is consumed first.
+  defp f32_junk?(<<c, _::binary>>), do: c == ?. or ident_char?(<<c>>)
+  defp f32_junk?(_), do: false
+
+  defp parse_f32_unary(s, w, op) do
+    loc = here(skip(s))
+
+    with {:ok, e, rest} <- parse_unary_arg(s, w) do
+      ok_node(loc, {:f32, op, [e]}, 1, rest)
+    end
+  end
+
+  defp parse_f32_binary(s, w, op) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, w),
+         {:ok, a, rest} <- parse_atom(skip(rest)),
+         {:ok, b, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:f32, op, [a, b]}, 2, rest)
     end
   end
 

@@ -66,6 +66,22 @@ defmodule Muro.Emit.Lean do
   end
 
   defp assemble(book, path, opts) do
+    case Muro.Emit.F32Refuse.prepare(book, :lean) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case assemble_book(book, path, opts) do
+          {:ok, %{src: src} = image} ->
+            {:ok, %{image | src: Muro.Emit.F32Refuse.banner(:lean, notes) <> src}}
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp assemble_book(book, path, opts) do
     ns = Keyword.get(opts, :namespace) || Name.camel(Path.basename(path, ".muro"))
 
     with :ok <- check_namespace(ns) do

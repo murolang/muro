@@ -1032,6 +1032,7 @@ defmodule Muro.IR.Check do
   defp type_lay(_book, :u32), do: :u32
   defp type_lay(_book, :u64), do: :u64
   defp type_lay(_book, :i64), do: :i64
+  defp type_lay(_book, :f32ty), do: :f32
   defp type_lay(_book, :wbool), do: :wbool
   defp type_lay(_book, :string), do: :string
   defp type_lay(_book, :slice), do: :slice
@@ -1114,6 +1115,8 @@ defmodule Muro.IR.Check do
   defp infer({:wrd, _, :ton, _}, _env, _ctx), do: :nat
   defp infer({:wrd, _, :none, _}, _env, _ctx), do: {:opt, :opaque}
   defp infer({:wrd, lay, _, _}, _env, _ctx), do: lay
+  defp infer({:f32, op, _}, _env, _ctx) when op in [:flt, :fle], do: :wbool
+  defp infer({:f32, _, _}, _env, _ctx), do: :f32
 
   defp infer({:let, x, lay, _g, _v, b}, env, ctx) do
     infer(b, Map.put(env, x, %{grade: :reuse, lay: lay}), ctx)
@@ -1258,6 +1261,7 @@ defmodule Muro.IR.Check do
   defp data_lay?(:u64), do: true
   defp data_lay?(:i64), do: true
   defp data_lay?(:wbool), do: true
+  defp data_lay?(:f32), do: true
   defp data_lay?({:data, _}), do: true
   defp data_lay?({:data, _, _}), do: true
   defp data_lay?({:opt, a}), do: data_lay?(a)
@@ -1372,6 +1376,9 @@ defmodule Muro.IR.Check do
         args
 
       {:wrd, _, _, args} ->
+        args
+
+      {:f32, _, args} ->
         args
 
       {:pair, a, b} ->

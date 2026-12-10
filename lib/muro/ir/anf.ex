@@ -85,6 +85,7 @@ defmodule Muro.IR.Anf do
   def atom?({:str, s}) when is_binary(s), do: true
   def atom?({:byt, b}) when is_binary(b), do: true
   def atom?({:wrd, _k, _op, []}), do: true
+  def atom?({:f32, {:flit, _bits}, []}), do: true
   def atom?({:con, _d, _c, []}), do: true
   def atom?(_), do: false
 
@@ -102,6 +103,9 @@ defmodule Muro.IR.Anf do
 
   def split({:wrd, k, op, args}) when is_list(args) and args != [],
     do: {args, &{:wrd, k, op, &1}}
+
+  def split({:f32, op, args}) when is_list(args) and args != [],
+    do: {args, &{:f32, op, &1}}
 
   def split({:data, n, args}) when is_binary(n) and is_list(args), do: {args, &{:data, n, &1}}
   def split({:uncons, e}), do: {[e], fn [e] -> {:uncons, e} end}

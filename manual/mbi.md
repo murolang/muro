@@ -105,6 +105,8 @@ The type grade of a quantity atom is `0` because a run use charges one computati
 
 The message is `mbi:<reason> in <name>`. The reason is the first constructor, not a walk into it. `forward-def` is the book: the runs that were reached cannot be ordered.
 
+An exported run whose body is an F32 operator is `mbi:machine in <def> (<op>)`. A caller of that run is the same line, and `<def>` is the caller. Several such runs are joined by newlines. `erase/1` of one operator term still returns the bare reason `machine`, the same reason as `I64`, the type `F32`, and `Tensor`. The table of backends is [Machine numbers](machine.md#f32-and-tensor).
+
 | Reason | Term |
 | --- | --- |
 | `def` | a name that is not a run in the book |
