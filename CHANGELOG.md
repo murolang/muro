@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.27.12
+
+Callers change nothing. This release is faster to check, and diagnostics and emitted output are unchanged.
+
+The parser is now near-linear on deeply nested books. `push_span/2` took the length of the span stack and split it on every node, and the stack is as deep as a right-nested term, so a book such as `examples/cshrl/envs/queens8.muro` (a `cons` nested about two thousand deep) paid quadratic time there. It now pops exactly its children in one walk. `parse_atom/1` also tried every keyword at every atom, about a hundred prefix probes per atom. It now scans the word once and looks it up in a map. `Π` and `λ` stay on the old keyword test.
+
+An imported book is checked once per load. `Muro.Load` keeps, on the context of one load, the books it has already accepted, keyed by path, the SHA-256 of the bytes, the fuel, and the `params: :open` and `judge` flags. A file reached by two imports is joined once and checked once. When an importer is checked, an ordinary definition whose declaring file this load already accepted is not checked again. Meetings, choreographies, contracts, sessions, data, families, temporal declarations, and axioms still run, because the importer's check records the meeting graph and the choreography lines, and a duplicate contract is reported on the later declaration. A book that still has an unsupplied param is not stored, and a refused book is not stored. The cache ends with the load.
+
+Before and after, prod build, median of three runs after one warm-up, in milliseconds:
+
+| book | before conforms | before parse | after conforms | after parse |
+| --- | ---: | ---: | ---: | ---: |
+| queens8 | 462.4 | 367.4 | 141.0 | 59.3 |
+| step | 300.7 | 18.2 | 242.0 | 8.0 |
+| request | 87.9 | 24.8 | 70.2 | 9.7 |
+| hechos | 235.1 | 19.0 | 189.8 | 7.2 |
+| word | 15.6 | 4.0 | 9.8 | 1.4 |
+| gpu | 13.5 | 5.4 | 9.9 | 2.2 |
+| le | 4.7 | 2.5 | 2.6 | 0.9 |
+| gpu_kernels | 31.7 | 2.9 | 21.7 | 1.3 |
+
+`Muro.Parser.parse/1` on the 159 `.muro` files under `examples/`, `test/`, and `lib/muro/std/` returns the same terms as before. `mix muro.check` on the same 159 files gives the same stdout, stderr, and exit code.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.12.
+- `muro_visor` depends on `{:muro, "~> 0.27.12"}`.
+- Version 0.27.12.
+
 ## 0.27.10
 
 The Agda library is checked with `--without-K` again. This restores the flag that 0.20.31 had dropped. The flag is in `agda/muro.agda-lib` and in the Makefile `AFLAGS`. `make agda` runs Agda with `--no-libraries`, and that command line is where the flag takes effect.
