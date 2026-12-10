@@ -7,7 +7,7 @@ summary: spec, evidence, and run. Promotion is forbidden.
 
 # The wall
 
-In brief: every definition is tagged `spec`, `evidence`, or `run`. In the core fragment, no `run` or `evidence` derivation has a spec-only head (`no-spec-head-⇒`, `no-spec-head-⇐` in `Muro.Wall`): a spec does not become evidence, and evidence does not become a run. Affinity is taxed the same on evidence as on programs. Emit omits spec and evidence by construction. That omission is covered by emit tests. It is trusted, not the wall theorem, and it is not verified compilation.
+In brief: every definition is tagged `spec`, `evidence`, or `run`. In the core fragment, no `run` or `evidence` derivation has a spec-only head (`no-spec-head-⇒`, `no-spec-head-⇐` in `Muro.Wall`). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. Affinity is taxed the same on evidence as on programs. Emit omits spec and evidence by construction. That omission is covered by emit tests. It is trusted, not the wall theorem, and it is not verified compilation.
 
 This is the language, not a style guide.
 
@@ -46,7 +46,7 @@ A program may mention other programs, and may be mentioned from evidence or spec
 
 There is no rule that takes a spec derivation and returns an evidence derivation. The formers that live only in spec (`Nat` as a type, `Π`, identity types, …) have no constructor in a `run` or `evidence` derivation. `agda/Muro/Wall.agda` proves it for every such former at once. `no-spec-head-⇒` and `no-spec-head-⇐` say that no `run` or `evidence` derivation, inferred or checked, has a subject whose head is `Type`, a Π, `Nat`, `Unit`, `Empty`, an identity type, a data type, a product type, or a ν (`Stream`, `Always`, `~`, and declared families), applied to arguments or annotated. `specHead` names that class by a case on every term former, with no default case, so a new former has to be placed in or out of it, and a new typing rule has to keep the theorem for the module to check. The per-former lemmas (`no-run-nat`, `no-evid-nu`, …) are instances of it.
 
-Identity has one introduction, `refl`, and it has no `run` derivation (`no-run-rfl` in `Muro.Wall`). Run code cannot build a proof, hand one to a function, or return one, so no proof reaches emitted code. Pass a proof to a `run` function as an erased argument, `(- e : {a ≡ b : A})`: it is checked in spec and not emitted. That argument may be evidence that does not depend on an axiom. A `run` whose dependencies reach an axiom is refused, including when the axiom is reached only through an erased argument, and that run is not emitted. What that check prints is [Axioms](#axioms). An absurd branch (`matchEmpty`) may still have an identity type, since it never runs.
+Identity has one introduction, `refl`, and it has no `run` checking derivation (`no-run-rfl` in `Muro.Wall`). Whether a proof reaches emitted code is the trust note at the top of this page. Pass a proof to a `run` function as an erased argument, `(- e : {a ≡ b : A})`: it is checked in spec and not emitted. That argument may be evidence that does not depend on an axiom. A `run` whose dependencies reach an axiom is refused, including when the axiom is reached only through an erased argument, and that run is not emitted. What that check prints is [Axioms](#axioms). An absurd branch (`matchEmpty`) may still have an identity type, since it never runs.
 
 A `run` definition has a run type, used or not: the codomains of its Π, each side of a product, and the body of a ν are data, `Nat`, `Unit`, `Empty`, machine numbers, or names that reduce to one of those. `def e : run {0 ≡ 0 : Nat}` is refused at its type, `e type: no promotion: a run definition has a spec type`. Π domains are not read there; a run variable of a spec type is refused where it is used.
 
@@ -85,7 +85,7 @@ If a spec could become evidence, you could treat `IsEven` as if it were a theore
 
 The judgement and the emitter are separate.
 
-- In the core fragment, evidence never becomes a run (`no-spec-head-⇒`, `no-spec-head-⇐`).
+- In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject.
 - Emit omits spec and evidence by construction and by tests. That step is trusted. It is not those theorems, and it is not verified compilation.
 - **Run** is checked, then becomes the host image. After the proved fragment, tests and trust take over.
 

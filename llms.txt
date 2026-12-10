@@ -4,20 +4,20 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.27.10.
+Current release: 0.27.11.
 
 ## Use muro when
 
-- The program should come with a proof that covers every input, checked at compile time and gone at run time.
+- The program should come with a checked evidence term, accepted by the checker at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-⇐`. `Empty-evid` is open. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate.
 - Two or more processes must follow a protocol, including a party that may crash and a claim such as `leads_to`.
 - An agent will write the file, and a person will trust the checker rather than the agent.
 
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.27.10`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.10`. From a checkout: `mix archive.build && mix archive.install muro-0.27.10.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.27.10"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.27.11`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.11`. From a checkout: `mix archive.build && mix archive.install muro-0.27.11.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.27.11"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -91,7 +91,7 @@ Current release: 0.27.10.
 
 ## What is proved
 
-- [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness` says Agda Check implies `⊢`, one direction, for a `GoodSig`, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
+- [How we know the checker is right](https://muro-lang.dev/docs/proofs): Agda proves a fragment. `Muro.Soundness.check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold, not the source λ), or `miss` (a premise is not at the type its rule requires). One direction, at every fuel. The Elixir checker is an unproved mirror. Users never install Agda. `muro check` is the whole interface. Consistency is `Empty-nf`: no closed normal evidence term has type Empty. Do not cite `Empty-evid`.
 - [Ownership](https://muro-lang.dev/docs/ownership): A fractional buffer permission algebra beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. Not a theorem about emitted code.
 - [Limits](https://muro-lang.dev/docs/limits): What is proved, what is decided in Elixir, and what the language does not do.
 

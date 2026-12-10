@@ -152,7 +152,7 @@ A `param` in a package book works as it does across files. The importing book su
 
 ## conforms to
 
-`mix muro.check path.muro` prints one line per package the book loaded, after `All terms check. Evidence never becomes a run.`:
+`mix muro.check path.muro` prints one line per package the book loaded, after `All terms check. Design rule: evidence never becomes a run.`:
 
 ```
 conforms to shared_wire 1.2.0 (sha256 <hash>)

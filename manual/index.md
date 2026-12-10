@@ -11,7 +11,7 @@ summary: What Muro is, how to read this book, and the words on the front pages.
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. See [The wall](wall.md).
+Every definition is tagged `spec`, `evidence`, or `run`. Two Agda theorems keep these tags apart: `no-spec-def-in-evid` says a spec definition cannot be used in evidence, and `no-evid-def-in-run` says an evidence definition cannot be used in a run. Two more, `no-spec-head-⇒` and `no-spec-head-⇐`, say that a `run` or `evidence` derivation, inferred or checked, never has a subject whose outermost former belongs to spec, such as `Type` or Π. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. See [The wall](wall.md).
 
 ## How to read this
 
@@ -41,7 +41,7 @@ To change the calculus, stop. That is [Extending the kernel](extending.md).
 
 ## How we know the checker is right
 
-The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
+The checker is the Elixir program `muro check` runs. Agda models a fragment of the same design. The Elixir checker is not proved to be that model. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
 
 This manual is the language book. Elixir API docs, when published, are `@moduledoc` and `mix docs`, not this folder.
 

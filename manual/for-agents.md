@@ -7,7 +7,7 @@ summary: Two jobs. Do not mix them. Commands and file map.
 
 # For agents
 
-Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must. If [`AGENTS.md`](../AGENTS.md) and this page disagree, this page wins.
 
@@ -199,7 +199,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.10`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.11`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -212,7 +212,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.27.10.ez
+mix archive.install muro-0.27.11.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -244,7 +244,7 @@ A project commits the modules `muro gen` writes. The `.muro` file is the source.
 <!-- muro:begin -->
 Muro has two jobs: spec and evidence. `run` is what is emitted.
 
-The wall: in the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 This project is pinned to Muro {{version}}. Commands for this project:
 
@@ -254,7 +254,7 @@ Every binder is typed and every motive is written. Copy syntax from the bundled 
 
 Emit backends: {{backends}}. The emit skill names the flags (`--node`, `--imports`, `--prefix`, `--impl`, `--fuel`, `--runtime-module`, `--emit-runtime`, `--no-judge`, `--out`). `--backend beam` is refused; use `mbi`. Mix forms (`mix muro.check`, `mix muro.emit`, `mix muro.gen`, `mix muro.synth`, `mix muro.fill`, `mix muro.mutate`, `mix muro.deps.get`) are the same commands in an Elixir project.
 
-Success from `muro check` is a `Muro v…` line, then `All terms check. Evidence never becomes a run.`
+Success from `muro check` is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.`
 
 `muro synth` exits 0 only when the output book checks and contains the homomorphism of the synthesized ranking. The synthesized PredProg is itself the certified term. It is not the Finder's ranking.
 
@@ -306,8 +306,8 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.27.10
-All terms check. Evidence never becomes a run.
+Muro v0.27.11
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 A family marked `may redeliver` prints that mark on its line. A family marked `may revert` prints that mark after it. The printed order is fixed. A formula that says `relies idempotent init`, `relies in order`, or `relies dense`, and holds, prints `<name>: depends on contract idempotent init`, `in order`, or `dense` on the next line. `may redeliver` and `may revert` are not that line. A book with no keyed family, no temporal declaration, no choreography, and no reached definition that depends on an axiom prints those two lines and nothing between them. An imported definition the entry file does not reach is not a line. A `run` that reaches an axiom is a refusal, not a line. Use an axiom in evidence and spec, never in a `run`'s dependency cone. When the checker says `a run depends on`, move that classical step into evidence or remove the dependence. The refusal is in [The wall](wall.md#axioms). A book that imports packages prints `conforms to <name> <version> (sha256 <hash>)` after that sentence, one line per package it loaded. A book that imports none, and `mix muro.check` with no path, print only those two lines. With no path the task checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`. It does not walk `examples/`.
@@ -341,7 +341,7 @@ The first publish through this workflow needs the repository secret `HEX_API_KEY
 <!-- muro-skill:book:begin -->
 # Writing a Muro book
 
-Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
+Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
 
 Docs: [For agents](https://muro-lang.dev/docs/for-agents), [Grammar](https://muro-lang.dev/docs/grammar), [The wall](https://muro-lang.dev/docs/wall), [Terms](https://muro-lang.dev/docs/language), [Examples](https://muro-lang.dev/docs/examples).
 
@@ -408,7 +408,7 @@ mix muro.check --fuel 20000 path.muro
 
 ## Success and errors
 
-Success is a `Muro v…` line, then `All terms check. Evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
+Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
 
 Read every error. The checker reports each definition that fails, in book order, separated by a blank line. Parse and check errors start with `line:col`. Conversion prints surface types (`Fin n`, not `#0`). A `?` prints `expected` and `context`; fill it.
 

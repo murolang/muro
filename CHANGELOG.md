@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.11
+
+The `muro check` success line now reads `All terms check. Design rule: evidence never becomes a run.` A script that matches the full old line, `All terms check. Evidence never becomes a run.`, must match the new one. The prefix `All terms check.` is unchanged. Generated code is unchanged apart from the usual version line.
+
+The README headline is `Proof-checked code. Zero runtime overhead.` It was reworded in this release. It had said `Formally verified code. Zero runtime overhead.`
+
+`check-sound` is `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold), or `miss` (a premise is not at the type its rule requires). The Elixir checker is an unproved mirror. The twin `half_ok-checks` shows Agda Check accepts the Agda encoding of `half_ok`. Definition promotion in the judgment is `no-spec-def-in-evid` and `no-evid-def-in-run`. The head theorems say a non-spec derivation has no spec-headed subject. The success line is `All terms check. Design rule: evidence never becomes a run.` The generated header is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.11.
+- `muro_visor` depends on `{:muro, "~> 0.27.11"}`.
+- Version 0.27.11.
+
 ## 0.27.10
 
 The Agda library is checked with `--without-K` again. This restores the flag that 0.20.31 had dropped. The flag is in `agda/muro.agda-lib` and in the Makefile `AFLAGS`. `make agda` runs Agda with `--no-libraries`, and that command line is where the flag takes effect.
@@ -318,7 +332,7 @@ Callers change nothing. This is additive.
 
 Callers change nothing. This is additive.
 
-`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves every accepted statement under `--safe`. The Elixir mirror is `lib/muro/word_law.ex`.
+`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves those residue laws under `--safe`. The Elixir `wlaw` check matches the same shapes and is not that proof. The Elixir mirror is `lib/muro/word_law.ex`.
 
 `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, each built from `wlaw`, and the device session. `gscatter` is not in the book: an injective write does not fill every slot. `examples/gpu_kernels.muro` is a zip, a map, a gather, a reduce, a scan, and a generate, plus capture, `U8`, and shift kernels.
 
@@ -370,7 +384,7 @@ A `run internal` with no parameters whose body is a closed word, including `toU6
 
 Callers change nothing. This is additive.
 
-The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when the signature is `WfSig`. `checkSig-wf` needs `GoodSig` and `Real` (every body is `chk`). `checkSig` does not derive `Real`. A family unfold is `chk′`, a derivation of a different term. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
 
 ### Files
 
@@ -398,12 +412,7 @@ the module to check. ν (`Stream`, `Always`, `~`, and declared families)
 had no lemma before; `no-run-nu` and `no-evid-nu` are new. The existing
 per-former lemmas are now instances of the class theorem.
 
-The README headline no longer says "Formally verified code". It says
-the code is proof-checked, and the README states what is proved: the
-checker and the language in Agda, elaboration into the IR for a closed
-fragment, and no emit backend proved: the IR backends are
-differential-tested, and the source-walking emitters, including the
-default Elixir backend, are trusted and emit-tested.
+The README headline in this release still said "Formally verified code. Zero runtime overhead." The headline was reworded in 0.27.11 to "Proof-checked code. Zero runtime overhead."
 
 ### Files
 
@@ -2051,7 +2060,7 @@ Only C changed. Every Rust, Zig, JavaScript, assembly, Elixir, OTP, MBI, and C o
 
 A choreography keeps the order between pairs that projection drops, and a run of the whole choreography can be checked against it (#308). The order is the written order: the next legal interaction is the next one written in the global type, or one label of the choice written next, and two interactions that share no role are still taken in the order they are written. `expected` therefore names one next interaction, and a prefix and a monitor agree on one list.
 
-`prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` with the payload type when it is not `Unit`, and `p chooses label`, and says the list is a legal prefix from the start. `Muro.Choreo.prefix/3` decides it. A refusal is `not enabled at start, expected <interaction>, wrote <move>`, wrapped from the second move on as `move N is not a legal continuation of <choreography> at start: …`. A position other than the start is `at <pos> is not a position of <choreography>`, and a choreography move on a session is `<session> is not a choreography`. `agda/Muro/ChoreoPrefix.agda` (`--safe`) defines the judgment `GLeg` and `accept`, proved sound and complete; the checker follows that function.
+`prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` with the payload type when it is not `Unit`, and `p chooses label`, and says the list is a legal prefix from the start. `Muro.Choreo.prefix/3` decides it. A refusal is `not enabled at start, expected <interaction>, wrote <move>`, wrapped from the second move on as `move N is not a legal continuation of <choreography> at start: …`. A position other than the start is `at <pos> is not a position of <choreography>`, and a choreography move on a session is `<session> is not a choreography`. `agda/Muro/ChoreoPrefix.agda` (`--safe`) defines the judgment `GLeg` and `accept`, proved sound and complete; the Elixir module is a mirror of `accept`, tested, not proved equal.
 
 `--backend fsm` emits one monitor child per choreography that checks. `init/0`; `step(state, from, to, label)` for a `Unit` message and `step(state, from, to, label, value)` for any message; `choose(state, role, label)` for a choice; `expected/1` (`{:message, from, to, label, type}`, `{:choose, role, [label, ...]}`, or `:done`); `done?/1`; and `check_trace/1` and `check_trace(trace, complete: true)` over `{from, to, label}`, `{from, to, label, value}`, and `{role, label}` events. A wrong event, a bad state, or a trace that is not a list is `{:error, …}`, with `{:unexpected, step, expected, event}` naming `<file>:<line> choreography <name>: <ordinal> <interaction>`; nothing raises. A book with a choreography and no session emits the monitor alone. `session name := seen role with role in <choreography>` is emitted as a session child by `--backend fsm`, and its C and JavaScript session images step it the same way. A `seen` of a talk is still `seen is not a state machine`. A book with no choreography emits the same bytes as before. A book with a choreography and ordinary sessions gains the monitor child, so `mix muro.gen --check` reports its `kind: :fsm` target after upgrading; regenerate it with `mix muro.gen`.
 

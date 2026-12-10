@@ -41,7 +41,7 @@ defmodule Mix.Tasks.Muro.Check do
   reaches. An imported definition that chain does not mention is not
   printed. Several axioms on one line are separated by `, `, in the
   order the axioms are declared. On success the next line is
-  `All terms check. Evidence never becomes a run.` A book with no
+  `All terms check. Design rule: evidence never becomes a run.` A book with no
   family, no temporal declaration, no choreography, and no reached
   definition that depends on an axiom prints that line immediately
   after the version. When the book imports packages, one

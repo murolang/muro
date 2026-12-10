@@ -9,7 +9,7 @@ summary: Install the binary or the archive, check a file, emit JavaScript, and r
 
 Install muro, check a file, break the program on purpose, emit JavaScript, run it, and check `examples/may-fail-free.muro`. The same steps are the tour in the repository README.
 
-Current release: 0.27.10.
+Current release: 0.27.11.
 
 ## Install
 
@@ -18,7 +18,7 @@ Three ways. Checking a book does not need `nx`, `makeup`, or `elixir_make`.
 **Binary.** A machine without Elixir. The binary carries its own Erlang runtime:
 
 ```
-mise use -g github:murolang/muro@0.27.10
+mise use -g github:murolang/muro@0.27.11
 muro check path.muro
 ```
 
@@ -30,7 +30,7 @@ If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, run `
 mix archive.install hex muro
 ```
 
-A pinned version: `mix archive.install hex muro 0.27.10`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.10.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
+A pinned version: `mix archive.install hex muro 0.27.11`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.11.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
 The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
@@ -39,7 +39,7 @@ The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.10"}
+    {:muro, "~> 0.27.11"}
   ]
 end
 ```
@@ -54,7 +54,7 @@ A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode
 
 ## Check, break, emit
 
-The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
+The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
 
 ```
 curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
@@ -63,7 +63,7 @@ muro check half_ok.muro
 
 ```
 Muro v0.22.64
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 `examples/half_ok.muro` in this repository is that file. `IsEven` is a spec. `half` is the program. `half_ok` is the proof that twice `half n` is `n` when `n` is even.
@@ -123,7 +123,7 @@ muro check may-fail-free.muro
 ```
 Muro v0.22.64
 temporal freed: holds in 5 reachable states, 6 transitions
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.

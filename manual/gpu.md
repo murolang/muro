@@ -83,7 +83,7 @@ Scan is inclusive and left-associated. One workgroup is a Hillis-Steele scan. A 
 
 The result of an identity map, and of an injective map on its image, does not depend on thread order.
 
-`agda/Muro/WordLaw.agda` proves every statement `wlaw` accepts. The five `U32` monoids and the five `U8` monoids are built from those statements. The shader masks a `U8` combine so the residue stays in range. The schedule proof is the same tree. A non-commutative operation such as "last nonzero" (`op a b` is `a` when `b` is zero and `b` otherwise, identity zero) is associative, and `eqi` does not reduce on open terms, so the checker cannot accept it as `wlaw` and the library does not declare it. The generated crate contains `last_nonzero_for_test`, a schedule probe used by the tests. It is not a language kernel. The tree writes `op(left, right)`. A swapped tree would return the first nonzero of `[1, 0, 5]` instead of `5`.
+WordLaw proves those residue laws. The Elixir `wlaw` check matches the same shapes and is not that proof. The five `U32` monoids and the five `U8` monoids are built from those statements. The shader masks a `U8` combine so the residue stays in range. The schedule proof is the same tree. A non-commutative operation such as "last nonzero" (`op a b` is `a` when `b` is zero and `b` otherwise, identity zero) is associative, and `eqi` does not reduce on open terms, so the checker cannot accept it as `wlaw` and the library does not declare it. The generated crate contains `last_nonzero_for_test`, a schedule probe used by the tests. It is not a language kernel. The tree writes `op(left, right)`. A swapped tree would return the first nonzero of `[1, 0, 5]` instead of `5`.
 
 ## The host crate
 
