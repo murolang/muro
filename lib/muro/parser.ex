@@ -15,6 +15,107 @@ defmodule Muro.Parser do
   # type and is not an argument. It is cleared before the doc is read.
   @ctor_doc_key {__MODULE__, :ctor_doc}
 
+  # `parse_atom` classifies one scanned word. The key is the whole word,
+  # so `matchEmpty` is not `match` and `sliceLen` is not `slice`.
+  @atom_words %{
+    "Atom" => {:leaf, :atom},
+    "String" => {:leaf, :string},
+    "strCat" => {:bin, :scat},
+    "strLen" => {:una, :slen},
+    "strEq" => {:bin, :seq},
+    "Bytes" => {:leaf, :bytes},
+    "Slice" => {:leaf, :slice},
+    "bytesCat" => {:bin, :bcat},
+    "bytesLen" => {:una, :blen},
+    "sliceLen" => {:una, :xlen},
+    "bytesEq" => {:bin, :beq},
+    "sliceEq" => {:bin, :xeq},
+    "bytesGet" => {:bin, :aget},
+    "sliceGet" => {:bin, :bget},
+    "sliceUncons" => {:una, :bunc},
+    "strBytes" => {:una, :sbytes},
+    "sliceUntil" => {:bin, :btil},
+    "sliceAfter" => {:bin, :baft},
+    "bytesFold" => {:fold, :afold},
+    "sliceFold" => {:fold, :bfold},
+    "slice" => {:tern, :bsub},
+    "Type" => {:leaf, :typ},
+    "Nat" => {:leaf, :nat},
+    "I64" => {:leaf, :i64},
+    "U8" => {:wleaf, {:ty, :u8}},
+    "U32" => {:wleaf, {:ty, :u32}},
+    "U64" => {:wleaf, {:ty, :u64}},
+    "WBool" => {:wleaf, :bool},
+    "wtrue" => {:wleaf, true},
+    "wfalse" => {:wleaf, false},
+    "wnone" => {:wleaf, :none},
+    "Opt" => {:wuna, :opt},
+    "wsome" => {:wuna, :some},
+    "wlink" => {:wuna, :link},
+    "wlaw" => {:wleaf, :law},
+    "F32" => {:leaf, :f32ty},
+    "f32" => :f32,
+    "fneg" => {:f32u, :fneg},
+    "frsqrt" => {:f32u, :frsqrt},
+    "fadd" => {:f32b, :fadd},
+    "fsub" => {:f32b, :fsub},
+    "fmul" => {:f32b, :fmul},
+    "fdiv" => {:f32b, :fdiv},
+    "fmin" => {:f32b, :fmin},
+    "fmax" => {:f32b, :fmax},
+    "flt" => {:f32b, :flt},
+    "fle" => {:f32b, :fle},
+    "Tensor" => {:bin, :tensor},
+    "addi" => {:wbin, :add},
+    "subi" => {:wbin, :sub},
+    "muli" => {:wbin, :mul},
+    "addc" => {:wbin, :cadd},
+    "subc" => {:wbin, :csub},
+    "mulc" => {:wbin, :cmul},
+    "divi" => {:wbin, :div},
+    "remi" => {:wbin, :rem},
+    "eqi" => {:wbin, :eq},
+    "lti" => {:wbin, :lt},
+    "lei" => {:wbin, :le},
+    "andi" => {:wbin, :and},
+    "ori" => {:wbin, :or},
+    "xori" => {:wbin, :xor},
+    "noti" => {:wuna, :not},
+    "shli" => {:wbin, :shl},
+    "shri" => {:wbin, :shr},
+    "addt" => {:bin, :addt},
+    "toU8" => {:wuna, {:of, :u8}},
+    "toU32" => {:wuna, {:of, :u32}},
+    "toU64" => {:wuna, {:of, :u64}},
+    "toI64" => {:wuna, {:of, :i64}},
+    "toNat" => {:wuna, :ton},
+    "asU8" => {:wuna, {:cast, :u8}},
+    "asU32" => {:wuna, {:cast, :u32}},
+    "asU64" => {:wuna, {:cast, :u64}},
+    "asI64" => {:wuna, {:cast, :i64}},
+    "packI" => {:bin, :packi},
+    "Unit" => {:leaf, :unit},
+    "Empty" => {:leaf, :empty},
+    "refl" => {:leaf, :rfl},
+    "tt" => {:leaf, :one},
+    "suc" => :suc,
+    "Stream" => :stream,
+    "Always" => :always,
+    "bisim" => :bisim,
+    "unfold" => :unfold,
+    "uncons" => :uncons,
+    "let" => :let,
+    "fst" => :fst,
+    "snd" => :snd,
+    "head" => :head,
+    "tail" => :tail,
+    "Pi" => :pi,
+    "lam" => :lam,
+    "matchEmpty" => :match_empty,
+    "match" => :match,
+    "rewrite" => :rewrite
+  }
+
   def parse(src) when is_binary(src) do
     Process.put(@src_key, src)
 
@@ -47,21 +148,32 @@ defmodule Muro.Parser do
   # body itself is unchanged.
   defp span_on?, do: Process.get(@span_key) == true
 
-  defp push_span(loc, n) when is_integer(n) do
+  # `n` is how many children were just pushed. They are the front of the
+  # stack. The tail is the ancestors still open. A right-nested term
+  # makes that tail as deep as the term, so `length` on every node is
+  # quadratic in the depth. Take `n` and leave the tail.
+  defp push_span(loc, n) when is_integer(n) and n >= 0 do
     if span_on?() do
       stack = Process.get(@span_stack, [])
 
-      if length(stack) < n do
-        Process.put(@span_bad, true)
-        Process.put(@span_stack, [{loc, []} | stack])
-      else
-        {raw, rest} = Enum.split(stack, n)
-        Process.put(@span_stack, [{loc, Enum.reverse(raw)} | rest])
+      case take_spans(stack, n, []) do
+        {:ok, kids, rest} ->
+          Process.put(@span_stack, [{loc, kids} | rest])
+
+        :short ->
+          Process.put(@span_bad, true)
+          Process.put(@span_stack, [{loc, []} | stack])
       end
     end
 
     :ok
   end
+
+  # Children were pushed most recently first. The accumulator puts them
+  # back in source order, as `Enum.reverse` of `Enum.split` did.
+  defp take_spans(rest, 0, acc), do: {:ok, acc, rest}
+  defp take_spans([head | tail], n, acc) when n > 0, do: take_spans(tail, n - 1, [head | acc])
+  defp take_spans([], n, _acc) when n > 0, do: :short
 
   defp push_node(node) do
     if span_on?(), do: Process.put(@span_stack, [node | Process.get(@span_stack, [])])
@@ -5311,9 +5423,13 @@ defmodule Muro.Parser do
     end
   end
 
-  defp word_kw?(s, w) do
+  # A different first byte is not this keyword. The parse asks this of
+  # many words at each book boundary, and the miss is the common case.
+  defp word_kw?(<<c, _::binary>> = s, <<c, _::binary>> = w) do
     has_prefix?(s, w) and not ident_continue?(s, w)
   end
+
+  defp word_kw?(s, w) when is_binary(s) and is_binary(w), do: false
 
   defp ident_continue?(s, w) do
     rest = after_kw(s, w)
@@ -5333,6 +5449,9 @@ defmodule Muro.Parser do
     s0 = skip(s)
 
     cond do
+      infix_done?(s0) ->
+        {:ok, left, s}
+
       arrow_tok?(s0) and min_bp <= 5 ->
         with {:ok, rest} <- eat_arrow(s0),
              {:ok, right, rest} <- parse_term(skip(rest), 5) do
@@ -5465,41 +5584,34 @@ defmodule Muro.Parser do
   defp starts_atom?(s) do
     s = skip(s)
 
-    cond do
-      word_kw?(s, "motive") ->
+    case s do
+      <<c, _::binary>> when c in ?a..?z or c in ?A..?Z or c == ?_ ->
+        not term_boundary?(s) and not unboxed_data?(s)
+
+      <<c, _::binary>> when c in ?0..?9 or c == ?( or c == ?{ or c == ?[ or c == ?? or c == ?" ->
+        true
+
+      <<?:, c, _::binary>> when c in ?a..?z or c in ?A..?Z or c == ?_ ->
+        true
+
+      _ ->
         false
-
-      word_kw?(s, "in") ->
-        false
-
-      word_kw?(s, "def") ->
-        false
-
-      word_kw?(s, "where") ->
-        false
-
-      word_kw?(s, "data") ->
-        false
-
-      unboxed_data?(s) ->
-        false
-
-      word_kw?(s, "param") ->
-        false
-
-      true ->
-        case s do
-          <<c, _::binary>>
-          when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c == ?( or
-                 c == ?{ or c == ?[ or c == ?? or c == ?: or c == ?" ->
-            atom_lit?(s) or c != ?:
-
-          _ ->
-            false
-        end
     end
   end
 
+  # These words end a term. They are not arguments of the term before them.
+  defp term_boundary?(s) do
+    word_kw?(s, "motive") or word_kw?(s, "in") or word_kw?(s, "def") or word_kw?(s, "where") or
+      word_kw?(s, "data") or word_kw?(s, "param")
+  end
+
+  # A closer is not an operator and not an argument.
+  defp infix_done?(<<c, _::binary>>) when c in [?), ?,, ?|, ?}, ?]], do: true
+  defp infix_done?(""), do: true
+  defp infix_done?(_), do: false
+
+  # One scan of the word, then a map lookup. Trying every keyword at
+  # every atom was a walk of the keyword list per atom.
   defp parse_atom(s) do
     s = skip(s)
 
@@ -5507,251 +5619,11 @@ defmodule Muro.Parser do
       atom_lit?(s) ->
         parse_atom_lit(s)
 
-      word_kw?(s, "Atom") ->
-        leaf(s, :atom, after_kw(s, "Atom"))
-
-      word_kw?(s, "String") ->
-        leaf(s, :string, after_kw(s, "String"))
-
-      has_prefix?(s, "\"") ->
-        parse_core_string(s)
-
-      word_kw?(s, "strCat") ->
-        parse_binary(s, "strCat", :scat)
-
-      word_kw?(s, "strLen") ->
-        parse_unary(s, "strLen", :slen)
-
-      word_kw?(s, "strEq") ->
-        parse_binary(s, "strEq", :seq)
-
-      word_kw?(s, "Bytes") ->
-        leaf(s, :bytes, after_kw(s, "Bytes"))
-
-      word_kw?(s, "Slice") ->
-        leaf(s, :slice, after_kw(s, "Slice"))
-
       has_prefix?(s, "b\"") ->
         parse_bytes(s)
 
-      word_kw?(s, "bytesCat") ->
-        parse_binary(s, "bytesCat", :bcat)
-
-      word_kw?(s, "bytesLen") ->
-        parse_unary(s, "bytesLen", :blen)
-
-      word_kw?(s, "sliceLen") ->
-        parse_unary(s, "sliceLen", :xlen)
-
-      word_kw?(s, "bytesEq") ->
-        parse_binary(s, "bytesEq", :beq)
-
-      word_kw?(s, "sliceEq") ->
-        parse_binary(s, "sliceEq", :xeq)
-
-      word_kw?(s, "bytesGet") ->
-        parse_binary(s, "bytesGet", :aget)
-
-      word_kw?(s, "sliceGet") ->
-        parse_binary(s, "sliceGet", :bget)
-
-      word_kw?(s, "sliceUncons") ->
-        parse_unary(s, "sliceUncons", :bunc)
-
-      word_kw?(s, "strBytes") ->
-        parse_unary(s, "strBytes", :sbytes)
-
-      word_kw?(s, "sliceUntil") ->
-        parse_binary(s, "sliceUntil", :btil)
-
-      word_kw?(s, "sliceAfter") ->
-        parse_binary(s, "sliceAfter", :baft)
-
-      word_kw?(s, "bytesFold") ->
-        parse_fold(s, "bytesFold", :afold)
-
-      word_kw?(s, "sliceFold") ->
-        parse_fold(s, "sliceFold", :bfold)
-
-      word_kw?(s, "slice") ->
-        parse_ternary(s, "slice", :bsub)
-
-      word_kw?(s, "Type") ->
-        leaf(s, :typ, after_kw(s, "Type"))
-
-      word_kw?(s, "Nat") ->
-        leaf(s, :nat, after_kw(s, "Nat"))
-
-      word_kw?(s, "I64") ->
-        leaf(s, :i64, after_kw(s, "I64"))
-
-      word_kw?(s, "U8") ->
-        parse_word_leaf(s, "U8", {:ty, :u8})
-
-      word_kw?(s, "U32") ->
-        parse_word_leaf(s, "U32", {:ty, :u32})
-
-      word_kw?(s, "U64") ->
-        parse_word_leaf(s, "U64", {:ty, :u64})
-
-      word_kw?(s, "WBool") ->
-        parse_word_leaf(s, "WBool", :bool)
-
-      word_kw?(s, "wtrue") ->
-        parse_word_leaf(s, "wtrue", true)
-
-      word_kw?(s, "wfalse") ->
-        parse_word_leaf(s, "wfalse", false)
-
-      word_kw?(s, "wnone") ->
-        parse_word_leaf(s, "wnone", :none)
-
-      word_kw?(s, "Opt") ->
-        parse_word_unary(s, "Opt", :opt)
-
-      word_kw?(s, "wsome") ->
-        parse_word_unary(s, "wsome", :some)
-
-      word_kw?(s, "wlink") ->
-        parse_word_unary(s, "wlink", :link)
-
-      word_kw?(s, "wlaw") ->
-        parse_word_leaf(s, "wlaw", :law)
-
-      word_kw?(s, "F32") ->
-        leaf(s, :f32ty, after_kw(s, "F32"))
-
-      word_kw?(s, "f32") and f32_literal?(s) ->
-        parse_f32_lit(s)
-
-      word_kw?(s, "fneg") ->
-        parse_f32_unary(s, "fneg", :fneg)
-
-      word_kw?(s, "frsqrt") ->
-        parse_f32_unary(s, "frsqrt", :frsqrt)
-
-      word_kw?(s, "fadd") ->
-        parse_f32_binary(s, "fadd", :fadd)
-
-      word_kw?(s, "fsub") ->
-        parse_f32_binary(s, "fsub", :fsub)
-
-      word_kw?(s, "fmul") ->
-        parse_f32_binary(s, "fmul", :fmul)
-
-      word_kw?(s, "fdiv") ->
-        parse_f32_binary(s, "fdiv", :fdiv)
-
-      word_kw?(s, "fmin") ->
-        parse_f32_binary(s, "fmin", :fmin)
-
-      word_kw?(s, "fmax") ->
-        parse_f32_binary(s, "fmax", :fmax)
-
-      word_kw?(s, "flt") ->
-        parse_f32_binary(s, "flt", :flt)
-
-      word_kw?(s, "fle") ->
-        parse_f32_binary(s, "fle", :fle)
-
-      word_kw?(s, "Tensor") ->
-        parse_binary(s, "Tensor", :tensor)
-
-      word_kw?(s, "addi") ->
-        parse_word_binary(s, "addi", :add)
-
-      word_kw?(s, "subi") ->
-        parse_word_binary(s, "subi", :sub)
-
-      word_kw?(s, "muli") ->
-        parse_word_binary(s, "muli", :mul)
-
-      word_kw?(s, "addc") ->
-        parse_word_binary(s, "addc", :cadd)
-
-      word_kw?(s, "subc") ->
-        parse_word_binary(s, "subc", :csub)
-
-      word_kw?(s, "mulc") ->
-        parse_word_binary(s, "mulc", :cmul)
-
-      word_kw?(s, "divi") ->
-        parse_word_binary(s, "divi", :div)
-
-      word_kw?(s, "remi") ->
-        parse_word_binary(s, "remi", :rem)
-
-      word_kw?(s, "eqi") ->
-        parse_word_binary(s, "eqi", :eq)
-
-      word_kw?(s, "lti") ->
-        parse_word_binary(s, "lti", :lt)
-
-      word_kw?(s, "lei") ->
-        parse_word_binary(s, "lei", :le)
-
-      word_kw?(s, "andi") ->
-        parse_word_binary(s, "andi", :and)
-
-      word_kw?(s, "ori") ->
-        parse_word_binary(s, "ori", :or)
-
-      word_kw?(s, "xori") ->
-        parse_word_binary(s, "xori", :xor)
-
-      word_kw?(s, "noti") ->
-        parse_word_unary(s, "noti", :not)
-
-      word_kw?(s, "shli") ->
-        parse_word_binary(s, "shli", :shl)
-
-      word_kw?(s, "shri") ->
-        parse_word_binary(s, "shri", :shr)
-
-      word_kw?(s, "addt") ->
-        parse_binary(s, "addt", :addt)
-
-      word_kw?(s, "toU8") ->
-        parse_word_unary(s, "toU8", {:of, :u8})
-
-      word_kw?(s, "toU32") ->
-        parse_word_unary(s, "toU32", {:of, :u32})
-
-      word_kw?(s, "toU64") ->
-        parse_word_unary(s, "toU64", {:of, :u64})
-
-      word_kw?(s, "toI64") ->
-        parse_word_unary(s, "toI64", {:of, :i64})
-
-      word_kw?(s, "toNat") ->
-        parse_word_unary(s, "toNat", :ton)
-
-      word_kw?(s, "asU8") ->
-        parse_word_unary(s, "asU8", {:cast, :u8})
-
-      word_kw?(s, "asU32") ->
-        parse_word_unary(s, "asU32", {:cast, :u32})
-
-      word_kw?(s, "asU64") ->
-        parse_word_unary(s, "asU64", {:cast, :u64})
-
-      word_kw?(s, "asI64") ->
-        parse_word_unary(s, "asI64", {:cast, :i64})
-
-      word_kw?(s, "packI") ->
-        parse_binary(s, "packI", :packi)
-
-      word_kw?(s, "Unit") ->
-        leaf(s, :unit, after_kw(s, "Unit"))
-
-      word_kw?(s, "Empty") ->
-        leaf(s, :empty, after_kw(s, "Empty"))
-
-      word_kw?(s, "refl") ->
-        leaf(s, :rfl, after_kw(s, "refl"))
-
-      word_kw?(s, "tt") ->
-        leaf(s, :one, after_kw(s, "tt"))
+      has_prefix?(s, "\"") ->
+        parse_core_string(s)
 
       has_prefix?(s, "?") ->
         leaf(s, {:hole, here(s)}, after_kw(s, "?"))
@@ -5759,57 +5631,8 @@ defmodule Muro.Parser do
       number?(s) ->
         parse_nat_literal(s)
 
-      word_kw?(s, "suc") ->
-        parse_suc(s)
-
       has_prefix?(s, "[]") ->
         leaf(s, {:var, "nil"}, after_kw(s, "[]"))
-
-      word_kw?(s, "Stream") ->
-        parse_stream(s)
-
-      word_kw?(s, "Always") ->
-        parse_always(s)
-
-      word_kw?(s, "bisim") ->
-        parse_bisim(s)
-
-      word_kw?(s, "unfold") ->
-        parse_unf(s)
-
-      word_kw?(s, "uncons") ->
-        parse_ucons(s)
-
-      word_kw?(s, "let") ->
-        parse_letp(s)
-
-      # fst / snd are sugar for let: fst t = let (a, b) = t in a.
-      word_kw?(s, "fst") ->
-        parse_proj(s, "fst", :fst)
-
-      word_kw?(s, "snd") ->
-        parse_proj(s, "snd", :snd)
-
-      word_kw?(s, "head") ->
-        parse_proj(s, "head", :head)
-
-      word_kw?(s, "tail") ->
-        parse_proj(s, "tail", :tail)
-
-      word_kw?(s, "Π") or word_kw?(s, "Pi") ->
-        parse_pi(s)
-
-      word_kw?(s, "λ") or word_kw?(s, "lam") ->
-        parse_lam(s)
-
-      word_kw?(s, "matchEmpty") ->
-        parse_memp(s)
-
-      word_kw?(s, "match") ->
-        parse_match(s)
-
-      word_kw?(s, "rewrite") ->
-        parse_rwt(s)
 
       first_char(s) == ?{ ->
         parse_idt(s)
@@ -5818,12 +5641,145 @@ defmodule Muro.Parser do
         parse_paren(s)
 
       true ->
-        case ident(s) do
-          {:ok, name, rest} -> leaf(s, {:var_or_def, name}, rest)
-          _ -> {:error, err(s, "expected term")}
-        end
+        parse_word_or_other(s)
     end
     |> resolve_name()
+  end
+
+  defp parse_word_or_other(s) do
+    case s do
+      <<c, _::binary>> when c in ?a..?z or c in ?A..?Z or c == ?_ ->
+        parse_scanned_word(s)
+
+      _ ->
+        cond do
+          word_kw?(s, "Π") -> parse_pi(s)
+          word_kw?(s, "λ") -> parse_lam(s)
+          true -> {:error, err(s, "expected term")}
+        end
+    end
+  end
+
+  defp parse_scanned_word(s) do
+    {raw, rest} = take_ident(s, "")
+
+    case cut_keyword(raw, rest) do
+      {:kw, name} -> dispatch_word(name, s)
+      :var -> leaf(s, {:var_or_def, raw}, rest)
+    end
+  end
+
+  # `Nat->Bool` is the keyword `Nat` and then an arrow. `-` continues a
+  # name, and `->` does not, which is what `word_kw?` already decided.
+  # A name that is not a keyword keeps the hyphen (`board-same`).
+  # `board->` is the name `board-` and then `>`.
+  defp cut_keyword(raw, rest) do
+    cond do
+      Map.has_key?(@atom_words, raw) ->
+        {:kw, raw}
+
+      String.ends_with?(raw, "-") and has_prefix?(rest, ">") ->
+        stem = binary_part(raw, 0, byte_size(raw) - 1)
+
+        if Map.has_key?(@atom_words, stem) do
+          {:kw, stem}
+        else
+          :var
+        end
+
+      true ->
+        :var
+    end
+  end
+
+  defp dispatch_word(name, s) do
+    case Map.fetch!(@atom_words, name) do
+      {:leaf, tag} ->
+        leaf(s, tag, after_kw(s, name))
+
+      {:bin, tag} ->
+        parse_binary(s, name, tag)
+
+      {:una, tag} ->
+        parse_unary(s, name, tag)
+
+      {:tern, tag} ->
+        parse_ternary(s, name, tag)
+
+      {:fold, tag} ->
+        parse_fold(s, name, tag)
+
+      {:wleaf, op} ->
+        parse_word_leaf(s, name, op)
+
+      {:wuna, op} ->
+        parse_word_unary(s, name, op)
+
+      {:wbin, op} ->
+        parse_word_binary(s, name, op)
+
+      {:f32u, op} ->
+        parse_f32_unary(s, name, op)
+
+      {:f32b, op} ->
+        parse_f32_binary(s, name, op)
+
+      :f32 ->
+        if f32_literal?(s) do
+          parse_f32_lit(s)
+        else
+          {raw, rest} = take_ident(s, "")
+          leaf(s, {:var_or_def, raw}, rest)
+        end
+
+      :suc ->
+        parse_suc(s)
+
+      :stream ->
+        parse_stream(s)
+
+      :always ->
+        parse_always(s)
+
+      :bisim ->
+        parse_bisim(s)
+
+      :unfold ->
+        parse_unf(s)
+
+      :uncons ->
+        parse_ucons(s)
+
+      :let ->
+        parse_letp(s)
+
+      :fst ->
+        parse_proj(s, "fst", :fst)
+
+      :snd ->
+        parse_proj(s, "snd", :snd)
+
+      :head ->
+        parse_proj(s, "head", :head)
+
+      :tail ->
+        parse_proj(s, "tail", :tail)
+
+      :pi ->
+        parse_pi(s)
+
+      :lam ->
+        parse_lam(s)
+
+      :match_empty ->
+        parse_memp(s)
+
+      :match ->
+        parse_match(s)
+
+      :rewrite ->
+        parse_rwt(s)
+    end
   end
 
   defp leaf(s, term, rest), do: ok_leaf(here(s), term, rest)

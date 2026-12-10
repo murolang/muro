@@ -3,10 +3,17 @@ defmodule Muro.Load do
   Resolve `import` for a file.
 
   The string is the file. A relative path is relative to the importing
-  file. There is no load path. The imported file is checked, and its
-  data, constructors, and definitions join the importer, once each when
-  the file is reached by more than one import. Evidence stays in that
-  book; emit drops it, as it drops any evidence.
+  file. There is no load path. The imported file is checked once in
+  this load: a file reached by two imports is joined once and checked
+  once. That check is of the file and what it imports, the same check
+  the file gets alone, so a later import of the same bytes returns the
+  book already checked. The importer is then checked over the whole
+  joined book, imported definitions included, so a name that means one
+  thing inside the imported file and another in the importer, such as a
+  prelude name the importer redefines, is judged in the importer's scope.
+  A book that still has a param is not stored: it is checked where an
+  importer supplies the param.
+  Evidence stays in that book; emit drops it, as it drops any evidence.
 
   `import "pkg:name/file.muro"` loads `<root>/muro_deps/name/file.muro`.
   The root is the `root:` option, or the nearest ancestor of the entry
@@ -134,7 +141,15 @@ defmodule Muro.Load do
         _ -> Muro.Manifest.find_root(path)
       end
 
-    %{root: root, looked: looked, deps: :unset, lock: :unset, manifest: nil, packages: %{}}
+    %{
+      root: root,
+      looked: looked,
+      deps: :unset,
+      lock: :unset,
+      manifest: nil,
+      packages: %{},
+      checked: %{}
+    }
   end
 
   defp resolve(path, stack, opts, ctx) do
@@ -151,12 +166,8 @@ defmodule Muro.Load do
 
   defp resolve_ordinary(path, stack, opts, ctx) do
     if File.regular?(path) do
-      with {:ok, src} <- read(path, ctx),
-           {:ok, parsed} <- parse(src, path, ctx),
-           {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-           {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-           {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
-        {:ok, Check.stamp_meeting_graphs(flat, graphs), ctx}
+      with {:ok, src} <- read(path, ctx) do
+        load_source(path, src, stack, opts, ctx)
       end
     else
       {:error, "missing file #{display(path, ctx)}"}
@@ -169,11 +180,8 @@ defmodule Muro.Load do
          {:ok, expected} <- require_locked(ctx, name, rel),
          {:ok, bytes} <- read_locked(path, name, rel),
          :ok <- require_hash(name, rel, bytes, expected),
-         {:ok, parsed} <- parse(bytes, path, ctx),
-         {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-         {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-         {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
-      {:ok, Check.stamp_meeting_graphs(flat, graphs), remember(ctx, path, name, rel, bytes)}
+         {:ok, book, ctx} <- load_source(path, bytes, stack, opts, ctx) do
+      {:ok, book, remember(ctx, path, name, rel, bytes)}
     end
   end
 
@@ -498,11 +506,51 @@ defmodule Muro.Load do
   end
 
   defp load_embedded(id, bytes, stack, opts, ctx) do
-    with {:ok, parsed} <- parse(bytes, id, ctx),
-         {:ok, flat, ctx} <- inline(parsed, id, stack, opts, ctx),
-         {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-         {:ok, graphs} <- check_supplied(flat, checks, id, opts, ctx) do
-      {:ok, Check.stamp_meeting_graphs(flat, graphs), ctx}
+    load_source(id, bytes, stack, opts, ctx)
+  end
+
+  # One check per file content in this load. The key is the path, the
+  # bytes, and the options that change the verdict. The check is of the
+  # file and what it imports, which is the check the file gets alone, so
+  # a second import of the same file returns the book already checked.
+  # A file that still has a param is not stored: it is checked when an
+  # importer supplies the param. `check: false` does not store a verdict
+  # either, and a refused book is not stored. The importer's own check
+  # still covers every imported definition, so nothing is skipped there.
+  defp load_source(path, src, stack, opts, ctx) do
+    key = cache_key(path, src, opts)
+
+    case Map.fetch(ctx.checked, key) do
+      {:ok, book} ->
+        {:ok, book, ctx}
+
+      :error ->
+        with {:ok, parsed} <- parse(src, path, ctx),
+             {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
+             {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
+             {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
+          book = Check.stamp_meeting_graphs(flat, graphs)
+          {:ok, book, store_checked(ctx, key, book, flat, opts)}
+        end
+    end
+  end
+
+  @doc false
+  def cache_key(path, src, opts) do
+    {
+      path,
+      Muro.Hash.sha256(src),
+      Keyword.get(opts, :fuel, Check.default_fuel()),
+      Keyword.get(opts, :params) == :open,
+      Keyword.get(opts, :judge, true) != false
+    }
+  end
+
+  defp store_checked(ctx, key, book, flat, opts) do
+    if Keyword.get(opts, :check) == false or Enum.any?(flat, &param?/1) do
+      ctx
+    else
+      %{ctx | checked: Map.put(ctx.checked, key, book)}
     end
   end
 

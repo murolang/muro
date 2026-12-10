@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.27.12
+
+Callers change nothing. This release is faster to check, and diagnostics and emitted output are unchanged.
+
+The parser is now near-linear on deeply nested books. `push_span/2` took the length of the span stack and split it on every node, and the stack is as deep as a right-nested term, so a book such as `examples/cshrl/envs/queens8.muro` (a `cons` nested about two thousand deep) paid quadratic time there. It now pops exactly its children in one walk. `parse_atom/1` also tried every keyword at every atom, about a hundred prefix probes per atom. It now scans the word once and looks it up in a map. `Π` and `λ` stay on the old keyword test.
+
+An imported book is checked once per load. `Muro.Load` keeps, on the context of one load, the books it has checked, keyed by path, the SHA-256 of the bytes, the fuel, and the `params: :open` and `judge` flags. A file reached by two imports is parsed, joined, and checked once, and a second import of the same bytes returns that book. The check of a file is the check it gets alone: the file and what it imports. The importer is then checked over the whole joined book, imported definitions included, so nothing is skipped there. A name that means one thing inside the imported file and another in the importer, such as a prelude name the importer redefines, is judged in the importer's scope, as it was before this release. A book that still has an unsupplied param is not stored, since it is checked where an importer supplies the param. A book checked with `check: false` and a refused book are not stored. The cache ends with the load.
+
+Before and after, prod build, median of five runs after one warm-up, in milliseconds:
+
+| book | before conforms | before parse | after conforms | after parse |
+| --- | ---: | ---: | ---: | ---: |
+| queens8 | 448.4 | 332.7 | 138.7 | 56.2 |
+| step | 267.0 | 16.2 | 241.7 | 7.4 |
+| request | 78.7 | 22.1 | 68.0 | 9.9 |
+| hechos | 204.3 | 17.3 | 181.3 | 7.0 |
+| word | 13.8 | 3.5 | 10.0 | 1.3 |
+| gpu | 12.0 | 4.9 | 9.1 | 2.2 |
+| le | 4.1 | 2.4 | 2.4 | 0.9 |
+| gpu_kernels | 28.8 | 2.8 | 23.3 | 1.0 |
+
+`Muro.Parser.parse/1` on the 159 `.muro` files under `examples/`, `test/`, and `lib/muro/std/` returns the same terms as before. `mix muro.check` on the same 159 files gives the same stdout (apart from the version line), stderr, and exit code.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.12.
+- `muro_visor` depends on `{:muro, "~> 0.27.12"}`.
+- Version 0.27.12.
 ## 0.27.11
 
 The `muro check` success line now reads `All terms check. Design rule: evidence never becomes a run.` A script that matches the full old line, `All terms check. Evidence never becomes a run.`, must match the new one. The prefix `All terms check.` is unchanged. Generated code is unchanged apart from the usual version line.
