@@ -37,27 +37,52 @@ defmodule Muro.ParserScaleTest do
 
   # queens8 is a right-nested cons a couple of thousand deep. Walking the
   # whole span stack on every node made doubling the depth much more than
-  # double the time. The bound is a ratio, so a slow machine still passes.
+  # double the work. The work is counted in reductions of the parsing
+  # process, not in wall-clock time, so a busy machine does not change it.
+  # A fresh process parses once, so compile and load costs stay out.
+  # The depths are 8000 and 16000: at 2000 and 4000 the old quadratic
+  # span walk is too small a share of the reductions to cross 2.5.
   test "a right-nested cons parses near linearly in its depth" do
-    small = nested(2_000)
-    large = nested(4_000)
+    small = nested(8_000)
+    large = nested(16_000)
     assert {:ok, _} = Muro.Parser.parse(small)
     assert {:ok, _} = Muro.Parser.parse(large)
 
-    small_us = median_us(fn -> Muro.Parser.parse(small) end)
-    large_us = median_us(fn -> Muro.Parser.parse(large) end)
+    small_r = best_reductions(fn -> Muro.Parser.parse(small) end)
+    large_r = best_reductions(fn -> Muro.Parser.parse(large) end)
 
-    assert large_us <= small_us * 2.5
+    assert large_r <= small_r * 2.5,
+           "depth 8000: #{small_r} reductions, depth 16000: #{large_r} reductions"
+  end
+
+  defp best_reductions(fun) do
+    Enum.min(for _ <- 1..5, do: reductions(fun))
+  end
+
+  defp reductions(fun) do
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        {:reductions, before} = Process.info(self(), :reductions)
+        result = fun.()
+        {:reductions, later} = Process.info(self(), :reductions)
+        send(parent, {:reductions, self(), later - before, result})
+      end)
+
+    receive do
+      {:reductions, ^pid, n, {:ok, _}} ->
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _} -> n
+        end
+
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        flunk("the parsing process exited: #{inspect(reason)}")
+    end
   end
 
   defp nested(n) do
     parts = Enum.map(1..n, fn i -> ["(cons ", Integer.to_string(rem(i, 8)), " "] end)
     IO.iodata_to_binary(["def xs : run List Nat := ", parts, "nil", List.duplicate(")", n), "\n"])
-  end
-
-  defp median_us(fun) do
-    for(_ <- 1..7, do: elem(:timer.tc(fun), 0))
-    |> Enum.sort()
-    |> Enum.at(3)
   end
 end
