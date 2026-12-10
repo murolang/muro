@@ -755,6 +755,50 @@ defmodule Muro.CheckTest do
         "def bad : evidence Eqs zeros zeros := unfold tt (head bad, bad)\n",
       "unguarded recursive call"
     )
+
+    # refl does not infer, so the seed is checked at the λ annotation.
+    # The goal is still a declared family, and that arm refuses the λ.
+    refused_lam_ann = """
+    #{zeros}
+    ν Three (f : Stream Nat) (g : Stream Nat) (h : Stream Nat) : Type where
+      uncons : Three f g h → {head f ≡ head g : Nat} × Three (tail f) (tail g) (tail h)
+    def three-zeros : evidence Three zeros zeros zeros :=
+      unfold refl (λ (_ : {0 ≡ 0 : Nat}) → (refl, three-zeros))
+    """
+
+    refused.(
+      refused_lam_ann,
+      "three-zeros body: a λ unfold at a declared family is refused; write the instantiated pair"
+    )
+
+    # A step that is neither a pair nor a λ is checked at the family
+    # product. A function there is refused. That is intended.
+    fun_step = """
+    #{zeros}
+    ν Three (f : Stream Nat) (g : Stream Nat) (h : Stream Nat) : Type where
+      uncons : Three f g h → {head f ≡ head g : Nat} × Three (tail f) (tail g) (tail h)
+    def f : evidence Π (_ : Unit) → Unit := λ (_ : Unit) → tt
+    def three-zeros : evidence Three zeros zeros zeros :=
+      unfold tt f
+    """
+
+    refused.(fun_step, "three-zeros body: cannot convert Π")
+  end
+
+  # The nested unfold is a pair step. Its own head and tail are guarded,
+  # and its seed names the block, so the outer tail is not a guarded call.
+  # That refusal is intended.
+  test "a nested pair unfold whose seed mentions the block is unguarded" do
+    src = """
+    ν F (n : Nat) : Type where
+      uncons : F n → Nat × F n
+    def bad : evidence Π (n : Nat) → F n :=
+      λ (n : Nat) → unfold tt (0, unfold (bad 0) (0, bad n))
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "bad body: unguarded recursive call"
   end
 
   test "an unfold that calls itself in the head is refused" do

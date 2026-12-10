@@ -1342,9 +1342,9 @@ check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = 
 ... | ok (goal , false) = atStr eq
   where
     atStr :
-      ((if false then ok tt else whnf k σ T >>= λ T′ →
+      ((whnf k σ T >>= λ T′ →
          guard "bare ν is not a stream" (lamForm T′)) >>
-       check k σ (if false then setGuard rs else rs) Γ m (pair h t)
+       check k σ rs Γ m (pair h t)
              (pi affine S (wk goal)) >>= λ fu →
        checkUnfold k σ m rs (pair h t) >>
        combine m seedU fu)

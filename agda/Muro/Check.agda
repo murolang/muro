@@ -2810,9 +2810,9 @@ mutual
        checkUnfold k σ m rs f >>
        combine m seedU fu)
     else
-      ((if false then ok tt else whnf k σ T >>= λ T′ →
+      ((whnf k σ T >>= λ T′ →
          guard "bare ν is not a stream" (lamForm T′)) >>
-       check k σ (if false then setGuard rs else rs) Γ m f
+       check k σ rs Γ m f
              (pi affine S (wk goal)) >>= λ fu →
        checkUnfold k σ m rs f >>
        combine m seedU fu)
