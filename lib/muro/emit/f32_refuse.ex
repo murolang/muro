@@ -118,6 +118,16 @@ defmodule Muro.Emit.F32Refuse do
   end
 
   @doc """
+  True when at least one operator run is carried by its own file.
+
+  `carry?/1` needs every operator run carried. A book can carry one
+  operator run and import another that is not carried.
+  """
+  def any_carried?(book) when is_list(book) do
+    Enum.any?(book, fn d -> note(d) != nil and carried_def?(d, book) end)
+  end
+
+  @doc """
   The refusal line for `kind` and one `{name, operator}` note.
 
   The shape is `<prefix>machine in <def> (<op>)`. `<def>` is the run.

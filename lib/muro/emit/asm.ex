@@ -67,11 +67,13 @@ defmodule Muro.Emit.Asm do
       {:ok, kept, notes} ->
         banner = Muro.Emit.F32Refuse.banner(:asm, notes)
 
-        # A book whose operator runs are not carried has nothing else to
+        # A book where no operator run is carried has nothing else to
         # emit. Trying the image would report the lambda around the
         # operator, or the runs an import brought in. The comment is the
         # whole file. A caller of a dropped run is not in that text.
-        if notes != [] and not Muro.Emit.F32Refuse.carry?(book) do
+        # When one operator run is carried, the kept runs are emitted
+        # after the comments, even if an import adds an uncarried one.
+        if notes != [] and not Muro.Emit.F32Refuse.any_carried?(book) do
           {:ok, banner}
         else
           case render_kept(kept, stem, opts) do

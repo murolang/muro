@@ -64,7 +64,7 @@ pages:
   - file: machine.md
     slug: machine
     title: Machine numbers
-    summary: U8, U32, U64, and I64 are fixed-width residues. F32 and Tensor stay Nx. Nat stays Peano in the book.
+    summary: U8, U32, U64, and I64 are fixed-width residues. F32 scalars are uninterpreted. Tensor stays Nx. Nat stays Peano in the book.
     section: Language
   - file: library.md
     slug: library

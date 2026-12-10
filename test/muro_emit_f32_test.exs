@@ -220,6 +220,54 @@ defmodule Muro.EmitF32Test do
     refute Muro.Emit.F32Refuse.carry?(book)
   end
 
+  test "a carried operator run beside an imported uncarried one keeps the kept runs" do
+    dir = tmp_dir!()
+
+    write_src!(dir, "lib.muro", """
+    def widen : run Π (x : F32) → F32 :=
+      λ (x : F32) → fadd x (f32 1.0)
+    """)
+
+    path =
+      write_src!(dir, "entry.muro", """
+      import "lib.muro"
+
+      session ping := recv Nat (send Nat end)
+
+      def add1 : run Π (x : F32) → F32 :=
+        λ (x : F32) → fadd x (f32 1.0)
+
+      def keepme : run Π (x : Nat) → Nat :=
+        λ (x : Nat) → suc x
+      """)
+
+    book = load!(path)
+    refute Muro.Emit.F32Refuse.carry?(book)
+    assert Muro.Emit.F32Refuse.any_carried?(book)
+
+    # Assembly emits the kept run and the session after both comments.
+    assert {:ok, asm} = Muro.Emit.Asm.render(book, "entry")
+    assert asm =~ "@ asm: machine in add1 (fadd)\n@ asm: machine in widen (fadd)\n"
+    assert asm =~ ".global keepme"
+    assert asm =~ "muro_sess_ping_init"
+
+    # The backends that refuse an uncarried run name the imported one.
+    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.C.render(book, "entry")
+    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.Rust.render(book, "entry")
+    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.Zig.render(book, "entry")
+    assert {:error, "c:machine in widen (fadd)"} = Muro.Emit.JS.render(book, "entry", path: path)
+    assert {:error, "go: machine in widen (fadd)"} = Muro.Emit.Go.render(book, path, [])
+    assert {:error, "lean: machine in widen (fadd)"} = Muro.Emit.Lean.render(book, path, [])
+    assert {:error, "v: machine in widen (fadd)"} = Muro.Emit.V.render(book, path, [])
+    assert {:error, "haskell: machine in widen (fadd)"} = Muro.Emit.Haskell.render(book, path, [])
+
+    # Elixir omits the operator runs and keeps the other run.
+    assert {:ok, elixir} = Muro.emit_file(path, MuroF32Partial)
+    assert elixir =~ "# c:machine in add1 (fadd)"
+    assert elixir =~ "# c:machine in widen (fadd)"
+    assert elixir =~ "def keepme"
+  end
+
   test "a caller of a dropped operator run is refused by name" do
     dir = tmp_dir!()
 
