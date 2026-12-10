@@ -200,7 +200,7 @@ The script is fixed. For each constructor, in declaration order, key `a` has one
 
 ## The hold rule
 
-`agda/Muro/Family.agda` (`--safe`) is the hold rule, for any number of keys and any number of instances. The first half is `held while earlier unresolved`. `init` opens on arrival. `signal` is held while an earlier instance of its key is still in the state. A resolved instance leaves. Arrival opens or holds. Resolve drops an opened instance and opens every held `signal` of that key which no longer has an earlier live instance. Rerun leaves an opened instance as it is. There is no bound on reruns.
+`agda/Muro/Family.agda` (`--safe --without-K`) is the hold rule, for any number of keys and any number of instances. The first half is `held while earlier unresolved`. `init` opens on arrival. `signal` is held while an earlier instance of its key is still in the state. A resolved instance leaves. Arrival opens or holds. Resolve drops an opened instance and opens every held `signal` of that key which no longer has an earlier live instance. Rerun leaves an opened instance as it is. There is no bound on reruns.
 
 The reading is the instances known when the signal opened. An opened `signal` of key `k` has every earlier instance of `k` that had already arrived resolved. An instance that arrives later can still be live beside it, including one with a smaller creation index. The signal opened when nothing earlier was unresolved.
 

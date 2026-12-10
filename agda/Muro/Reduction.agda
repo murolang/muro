@@ -16,8 +16,8 @@
 -- no redex of their own. uncons of an unfold contracts when instantiating
 -- the λ-body at the seed is already a pair (the body is a pair, or it is
 -- the variable and the seed is a pair). That is the step uncons reads.
--- Tensor and the inert numeric formers have congruence rules and no
--- redexes. A word redex fires only when wordStep accepts the developed
+-- Tensor, F32, and the inert numeric formers have congruence rules and
+-- no redexes. A word redex fires only when wordStep accepts the developed
 -- arguments; the contractum is the canonical residue.
 ------------------------------------------------------------------------
 
@@ -166,6 +166,9 @@ data _⊢[_]_⇛_ σ m where
   ⇛-wred : ∀ {op ts ts′ r} → σ ⊢[ m ] ts ⇛L ts′
     → wordStep op ts′ ≡ just r
     → σ ⊢[ m ] word op ts ⇛ r
+  -- Argument congruence only. An F32 operator does not reduce.
+  ⇛-f32 : ∀ {op ts ts′} → σ ⊢[ m ] ts ⇛L ts′
+    → σ ⊢[ m ] f32 op ts ⇛ f32 op ts′
 
 data _⊢[_]_⇛L_ σ m where
   ⇛L-[] : σ ⊢[ m ] [] ⇛L []
@@ -215,6 +218,7 @@ mutual
   ⇛-refl (toi64 t) = ⇛-toi64 (⇛-refl t)
   ⇛-refl (packi x y) = ⇛-packi (⇛-refl x) (⇛-refl y)
   ⇛-refl (word op ts) = ⇛-word (⇛L-refl ts)
+  ⇛-refl (f32 op ts) = ⇛-f32 (⇛L-refl ts)
 
   ⇛L-refl : ∀ {σ m n} (ts : List (Tm n)) → σ ⊢[ m ] ts ⇛L ts
   ⇛L-refl [] = ⇛L-[]
@@ -277,6 +281,7 @@ mutual
   ⇛-mode h (⇛-toi64 t) = ⇛-toi64 (⇛-mode h t)
   ⇛-mode h (⇛-packi x y) = ⇛-packi (⇛-mode h x) (⇛-mode h y)
   ⇛-mode h (⇛-word ts) = ⇛-word (⇛L-mode h ts)
+  ⇛-mode h (⇛-f32 ts) = ⇛-f32 (⇛L-mode h ts)
   ⇛-mode h (⇛-wred ts eq) = ⇛-wred (⇛L-mode h ts) eq
 
   ⇛L-mode : ∀ {σ m m′ n} {ts us : List (Tm n)} → m ≤ᵐ m′
@@ -349,6 +354,7 @@ mutual
   ⇛-ren ρ (⇛-toi64 t) = ⇛-toi64 (⇛-ren ρ t)
   ⇛-ren ρ (⇛-packi x y) = ⇛-packi (⇛-ren ρ x) (⇛-ren ρ y)
   ⇛-ren ρ (⇛-word st) = ⇛-word (⇛L-ren ρ st)
+  ⇛-ren ρ (⇛-f32 st) = ⇛-f32 (⇛L-ren ρ st)
   ⇛-ren ρ (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-ren ρ st) (wordStep-ren ρ op ts′ eq)
 
@@ -430,6 +436,7 @@ mutual
   ⇛-sub h (⇛-toi64 t) = ⇛-toi64 (⇛-sub h t)
   ⇛-sub h (⇛-packi x y) = ⇛-packi (⇛-sub h x) (⇛-sub h y)
   ⇛-sub h (⇛-word st) = ⇛-word (⇛L-sub h st)
+  ⇛-sub h (⇛-f32 st) = ⇛-f32 (⇛L-sub h st)
   ⇛-sub {τ′ = τ′} h (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-sub h st) (wordStep-sub τ′ op ts′ eq)
 
@@ -561,6 +568,7 @@ mutual
   dev σ m (word op ts) with wordStep op (devL σ m ts)
   ... | just r  = r
   ... | nothing = word op (devL σ m ts)
+  dev σ m (f32 op ts) = f32 op (devL σ m ts)
 
   devL : ∀ {n} → Sig → Mode → List (Tm n) → List (Tm n)
   devL σ m [] = []
@@ -695,6 +703,95 @@ lookupList-devL-fail [] (suc j) refl = refl
 lookupList-devL-fail (b ∷ bs) zero ()
 lookupList-devL-fail (b ∷ bs) (suc j) eq = lookupList-devL-fail bs j eq
 
+-- `lam` repeats its quantity. Both fields are recovered while the
+-- quantity is still a parameter, so the match is on a variable.
+lam-inj : ∀ {n} (q r : Qty) (A B : Tm n) (t u : Tm (suc n)) →
+  lam q A t ≡ lam r B u → (A ≡ B) × (t ≡ u)
+lam-inj q r A B t u refl = refl , refl
+
+-- `pair` has two fields. The match is on a variable.
+pair-inj : ∀ {n} (a b c d : Tm n) →
+  pair a b ≡ pair c d → (a ≡ c) × (b ≡ d)
+pair-inj a b c d refl = refl , refl
+
+-- The second step's target is `dev` of a `lam`, already a `lam` at the
+-- same quantity. Match that step while the target is a variable.
+app-lam-dev : ∀ {σ m n} (q : Qty) (A : Tm n) (t : Tm (suc n)) (a : Tm n)
+  → ∀ {f′ a′}
+  → σ ⊢[ m ] lam q A t ⇛ f′
+  → σ ⊢[ m ] f′ ⇛ dev σ m (lam q A t)
+  → σ ⊢[ m ] a′ ⇛ dev σ m a
+  → σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app (lam q A t) a)
+app-lam-dev {σ} {m} q A t a f⇛ f* a* =
+  lam-case (dev σ m (lam q A t)) refl f⇛ f* a*
+  where
+  lam-case : ∀ {f′ a′} (D : Tm _) →
+    dev σ m (lam q A t) ≡ D →
+    σ ⊢[ m ] lam q A t ⇛ f′ →
+    σ ⊢[ m ] f′ ⇛ D →
+    σ ⊢[ m ] a′ ⇛ dev σ m a →
+    σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app (lam q A t) a)
+  lam-case D eq (⇛-lam {t′ = tB} _ _) (⇛-lam {A′ = A″} {t′ = t″} _ t*) a*
+    with lam-inj q q (dev σ m A) A″ (dev σ m t) t″ eq
+  ... | _ , eqt =
+    ⇛-β (subst (λ u → σ ⊢[ m ] tB ⇛ u) (sym eqt) t*) a*
+
+-- Same for the λ under `unf` that `uncons` contracts. The quantity stays
+-- a parameter of `lam-inj`, and each field is moved along its equation.
+ucons-lam-pair : ∀ {σ m n} (s : Tm n) (q : Qty) (A : Tm n) (h t : Tm (suc n))
+  → ∀ {e′}
+  → σ ⊢[ m ] unf s (lam q A (pair h t)) ⇛ e′
+  → σ ⊢[ m ] e′ ⇛ dev σ m (unf s (lam q A (pair h t)))
+  → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+ucons-lam-pair {σ} {m} s q A h t
+    (⇛-unf {s′ = s′} _ (⇛-lam {A′ = A′} {t′ = pair h′ t′} _ (⇛-pair _ _))) e* =
+  on-fun (dev σ m (lam q A (pair h t))) refl e*
+  where
+  on-fun : (F : Tm _) →
+    dev σ m (lam q A (pair h t)) ≡ F →
+    σ ⊢[ m ] unf s′ (lam q A′ (pair h′ t′)) ⇛ unf (dev σ m s) F →
+    σ ⊢[ m ] ucons (unf s′ (lam q A′ (pair h′ t′)))
+      ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+  on-fun F eq (⇛-unf s* (⇛-lam {A′ = A″} {t′ = body″} A* body*)) =
+    on-body body″
+      (lam-inj q q (dev σ m A) A″ (pair (dev σ m h) (dev σ m t)) body″ eq)
+      A* body* s*
+    where
+    on-body : (b : Tm _) →
+      (dev σ m A ≡ A″) × (pair (dev σ m h) (dev σ m t) ≡ b) →
+      σ ⊢[ m ] A′ ⇛ A″ →
+      σ ⊢[ m ] pair h′ t′ ⇛ b →
+      σ ⊢[ m ] s′ ⇛ dev σ m s →
+      σ ⊢[ m ] ucons (unf s′ (lam q A′ (pair h′ t′)))
+        ⇛ dev σ m (ucons (unf s (lam q A (pair h t))))
+    on-body _ (eqA , eqb) A* (⇛-pair {a′ = h″} {b′ = t″} h* t*) s*
+      with pair-inj (dev σ m h) (dev σ m t) h″ t″ eqb
+    ... | eqh , eqt =
+      ⇛-ιβp (subst (λ u → σ ⊢[ m ] h′ ⇛ u) (sym eqh) h*)
+            (subst (λ u → σ ⊢[ m ] t′ ⇛ u) (sym eqt) t*)
+            s*
+            (subst (λ B → σ ⊢[ m ] A′ ⇛ B) (sym eqA) A*)
+
+ucons-lam-var0 : ∀ {σ m n} (a b : Tm n) (q : Qty) (A : Tm n)
+  → ∀ {e′}
+  → σ ⊢[ m ] unf (pair a b) (lam q A (var zero)) ⇛ e′
+  → σ ⊢[ m ] e′ ⇛ dev σ m (unf (pair a b) (lam q A (var zero)))
+  → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons (unf (pair a b) (lam q A (var zero))))
+ucons-lam-var0 {σ} {m} a b q A
+    (⇛-unf {s′ = pair a′ b′} (⇛-pair _ _) (⇛-lam {A′ = A′} _ ⇛-var)) e* =
+  on-fun (dev σ m (lam q A (var zero))) refl e*
+  where
+  on-fun : (F : Tm _) →
+    dev σ m (lam q A (var zero)) ≡ F →
+    σ ⊢[ m ] unf (pair a′ b′) (lam q A′ (var zero))
+      ⇛ unf (dev σ m (pair a b)) F →
+    σ ⊢[ m ] ucons (unf (pair a′ b′) (lam q A′ (var zero)))
+      ⇛ dev σ m (ucons (unf (pair a b) (lam q A (var zero))))
+  on-fun F eq (⇛-unf (⇛-pair a* b*) (⇛-lam {A′ = A″} {t′ = t″} A* _))
+    with lam-inj q q (dev σ m A) A″ (var zero) t″ eq
+  ... | eqA , _ =
+    ⇛-ιβ0 a* b* (subst (λ B → σ ⊢[ m ] A′ ⇛ B) (sym eqA) A*)
+
 ------------------------------------------------------------------------
 -- Triangle: every one-step reduct reduces to the development.
 ------------------------------------------------------------------------
@@ -756,6 +853,7 @@ mutual
   tri {σ} {m} (⇛-word {op = op} {ts = ts} st) with wordStep op (devL σ m ts) in eq
   ... | just _  = ⇛-wred (triL st) eq
   ... | nothing = ⇛-word (triL st)
+  tri (⇛-f32 st) = ⇛-f32 (triL st)
   tri {σ} {m} (⇛-wred {op = op} {ts = ts} {ts′ = ts′} {r = r} st eq)
     with canonL-inv (wordStep-args-canon op ts′ eq) (triL st)
   ... | refl =
@@ -793,7 +891,8 @@ mutual
     with Spine-⇛ dh-ctor sp′ e* | ⇛L-lookup⁻ bs* (lookupList-devL {σ} {m} bs j lk)
   ...     | as″ , sp″ , as′⇛ | b′ , lk′ , b′⇛
     with Spine-unique head-ctor head-ctor sp″ (dev-Spine {σ} {m} dh-ctor sp)
-  ...       | refl , refl = ⇛-ιdata sp′ lk′ as′⇛ b′⇛
+  ...       | _ , eqas =
+      ⇛-ιdata sp′ lk′ (subst (λ zs → σ ⊢[ m ] as′ ⇛L zs) eqas as′⇛) b′⇛
 
   tri-mData : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {ars} {bs bs′ : List (Tm n)}
     → σ ⊢[ m ] e ⇛ e′ → σ ⊢[ m ] e′ ⇛ dev σ m e → σ ⊢[ m ] P′ ⇛ dev σ m P
@@ -837,12 +936,13 @@ mutual
   ... | (toi64 _ , _) = ⇛-mData e* P* bs*
   ... | (packi _ _ , _) = ⇛-mData e* P* bs*
   ... | (word _ _ , _) = ⇛-mData e* P* bs*
+  ... | (f32 _ _ , _) = ⇛-mData e* P* bs*
 
   -- app: the development contracts the redex iff the function is a λ.
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
     → σ ⊢[ m ] f ⇛ f′ → σ ⊢[ m ] f′ ⇛ dev σ m f → σ ⊢[ m ] a′ ⇛ dev σ m a
     → σ ⊢[ m ] app f′ a′ ⇛ dev σ m (app f a)
-  tri-app {f = lam q A t} (⇛-lam _ _) (⇛-lam _ t*) a* = ⇛-β t* a*
+  tri-app {f = lam q A t} {a = a} f⇛ f* a* = app-lam-dev q A t a f⇛ f* a*
   tri-app {f = var x} _ f* a* = ⇛-app f* a*
   tri-app {f = typ} _ f* a* = ⇛-app f* a*
   tri-app {f = pi _ _ _} _ f* a* = ⇛-app f* a*
@@ -879,6 +979,7 @@ mutual
   tri-app {f = toi64 _} _ f* a* = ⇛-app f* a*
   tri-app {f = packi _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = word _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = f32 _ _} _ f* a* = ⇛-app f* a*
 
   -- mNat: the development contracts the redex iff the scrutinee is ze or su.
   tri-mNat : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {z z′ : Tm n} {s s′ : Tm (suc n)}
@@ -922,6 +1023,7 @@ mutual
   tri-mNat {e = toi64 _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = packi _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = word _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = f32 _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
 
   -- mUnit: the development contracts the redex iff the scrutinee is one.
   tri-mUnit : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {u u′ : Tm n}
@@ -965,6 +1067,7 @@ mutual
   tri-mUnit {e = toi64 _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = packi _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = word _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = f32 _ _} _ e* P* u* = ⇛-mUnit e* P* u*
 
   -- letp: the development contracts the redex iff the scrutinee is a pair.
   tri-letp : ∀ {σ m n} {e e′ : Tm n} {t t′ : Tm (suc (suc n))}
@@ -1007,6 +1110,7 @@ mutual
   tri-letp {e = toi64 _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = packi _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = word _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = f32 _ _} _ e* t* = ⇛-letp e* t*
 
   -- rwt: the development contracts the redex iff the equation is rfl.
   tri-rwt : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {t t′ : Tm n}
@@ -1050,6 +1154,7 @@ mutual
   tri-rwt {e = toi64 _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = packi _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = word _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = f32 _ _} _ e* P* t* = ⇛-rwt e* P* t*
 
   -- uncons contracts exactly when the scrutinee is one of the two
   -- syntactic redexes. A congruence reduct of a redex is still a redex,
@@ -1057,14 +1162,10 @@ mutual
   tri-ucons : ∀ {σ m n} {e e′ : Tm n}
     → σ ⊢[ m ] e ⇛ e′ → σ ⊢[ m ] e′ ⇛ dev σ m e
     → σ ⊢[ m ] ucons e′ ⇛ dev σ m (ucons e)
-  tri-ucons {e = unf _ (lam _ _ (pair _ _))}
-            (⇛-unf _ (⇛-lam _ (⇛-pair _ _)))
-            (⇛-unf s* (⇛-lam A* (⇛-pair h* t*))) =
-    ⇛-ιβp h* t* s* A*
-  tri-ucons {e = unf (pair _ _) (lam _ _ (var zero))}
-            (⇛-unf (⇛-pair _ _) (⇛-lam _ ⇛-var))
-            (⇛-unf (⇛-pair a* b*) (⇛-lam A* ⇛-var)) =
-    ⇛-ιβ0 a* b* A*
+  tri-ucons {e = unf s (lam q A (pair h t))} e⇛ e* =
+    ucons-lam-pair s q A h t e⇛ e*
+  tri-ucons {e = unf (pair a b) (lam q A (var zero))} e⇛ e* =
+    ucons-lam-var0 a b q A e⇛ e*
   tri-ucons {e = var _} _ e* = ⇛-ucons e*
   tri-ucons {e = typ} _ e* = ⇛-ucons e*
   tri-ucons {e = pi _ _ _} _ e* = ⇛-ucons e*
@@ -1101,6 +1202,7 @@ mutual
   tri-ucons {e = toi64 _} _ e* = ⇛-ucons e*
   tri-ucons {e = packi _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = word _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = f32 _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (var _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ typ} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pi _ _ _)} _ e* = ⇛-ucons e*
@@ -1140,6 +1242,7 @@ mutual
   tri-ucons {e = unf _ (toi64 _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (packi _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (word _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (f32 _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (var (suc _)))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ typ)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pi _ _ _))} _ e* = ⇛-ucons e*
@@ -1176,6 +1279,7 @@ mutual
   tri-ucons {e = unf _ (lam _ _ (toi64 _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (packi _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (word _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (f32 _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (var _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf typ (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pi _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
@@ -1212,6 +1316,7 @@ mutual
   tri-ucons {e = unf (toi64 _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (packi _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (word _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (f32 _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
 
 ------------------------------------------------------------------------
 -- Diamond, and confluence of the reflexive-transitive closure.
@@ -1359,6 +1464,19 @@ one-⇛* (⇛*-step ⇛-one r) = one-⇛* r
 rfl-⇛* : ∀ {σ m n} {u : Tm n} → σ ⊢[ m ] rfl ⇛* u → u ≡ rfl
 rfl-⇛* ⇛*-refl = refl
 rfl-⇛* (⇛*-step ⇛-rfl r) = rfl-⇛* r
+
+-- f32ty does not step. The only rule is the reflexive congruence.
+f32ty-⇛* : ∀ {σ m n} {u : Tm n} → σ ⊢[ m ] f32ty ⇛* u → u ≡ f32ty
+f32ty-⇛* ⇛*-refl = refl
+f32ty-⇛* (⇛*-step ⇛-f32ty r) = f32ty-⇛* r
+
+-- Nullary WBool does not step. wordStep refuses it, so the compute
+-- rule does not apply, and the congruence stays on the same term.
+wbool-⇛* : ∀ {σ m n} {u : Tm n}
+  → σ ⊢[ m ] word wbool [] ⇛* u → u ≡ word wbool []
+wbool-⇛* ⇛*-refl = refl
+wbool-⇛* (⇛*-step (⇛-word ⇛L-[]) r) = wbool-⇛* r
+wbool-⇛* (⇛*-step (⇛-wred ⇛L-[] ()) _)
 
 ------------------------------------------------------------------------
 -- Spines with a data head along ⇛*: the head stays, the arguments

@@ -11,10 +11,16 @@ defmodule Muro.EmitCTest do
     refute src =~ "defp pred"
     refute src =~ "def half_ok"
 
-    out = capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "elixir"]) end)
+    out =
+      capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "elixir"]) end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
     assert String.trim_trailing(out) == String.trim_trailing(src)
 
-    out = capture_io(fn -> Mix.Tasks.Muro.Emit.run([path]) end)
+    out =
+      capture_io(fn -> Mix.Tasks.Muro.Emit.run([path]) end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
     assert String.trim_trailing(out) == String.trim_trailing(src)
   end
 

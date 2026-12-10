@@ -17,6 +17,8 @@ defmodule Muro.IR.Eval do
     * `{:word, k, n}` with `k` in `:u8`, `:u32`, `:u64`, `:i64` and `n`
       the residue modulo `2^w`. I64 is the two's-complement bit
       pattern, as in `Muro.Word`.
+    * `{:f32, bits}`, a binary32 pattern. Comparisons are `true` or
+      `false`. The arithmetic is `Muro.F32`, not the checker's.
     * `true` or `false`, for `:wbool`.
     * `{:some, v}` or `:none`, for `{:opt, _}`.
     * `{:str, utf8}`, for `:string`.
@@ -55,7 +57,7 @@ defmodule Muro.IR.Eval do
   reductions and not a second copy of them.
   """
 
-  alias Muro.{Bytes, Print, Word}
+  alias Muro.{Bytes, F32, Print, Word}
 
   @fuel 1_000_000
 
@@ -72,6 +74,7 @@ defmodule Muro.IR.Eval do
           | {:no_arm, value()}
           | {:type, atom(), value()}
           | {:stuck_word, term(), [value()]}
+          | {:stuck_f32, term(), [value()]}
           | {:unknown_term, term()}
 
   @doc "The fuel `call/4` and `eval/4` start with when `fuel:` is not given."
@@ -277,6 +280,11 @@ defmodule Muro.IR.Eval do
   defp ev(prog, {:wrd, _k, op, args}, env, fuel) do
     {vs, fuel} = ev_list(prog, args, env, fuel)
     {word(op, vs), fuel}
+  end
+
+  defp ev(prog, {:f32, op, args}, env, fuel) do
+    {vs, fuel} = ev_list(prog, args, env, fuel)
+    {f32_apply(op, vs), fuel}
   end
 
   # -- strings -------------------------------------------------------------
@@ -523,4 +531,17 @@ defmodule Muro.IR.Eval do
 
   defp word!({:word, k, n}, k), do: n
   defp word!(v, k), do: throw({:ir_eval, {:type, k, v}})
+
+  defp f32_apply({:flit, bits}, []) when is_integer(bits), do: {:f32, bits}
+  defp f32_apply(:fneg, [{:f32, a}]), do: {:f32, F32.neg(a)}
+  defp f32_apply(:frsqrt, [{:f32, a}]), do: {:f32, F32.rsqrt(a)}
+  defp f32_apply(:fadd, [{:f32, a}, {:f32, b}]), do: {:f32, F32.add(a, b)}
+  defp f32_apply(:fsub, [{:f32, a}, {:f32, b}]), do: {:f32, F32.sub(a, b)}
+  defp f32_apply(:fmul, [{:f32, a}, {:f32, b}]), do: {:f32, F32.mul(a, b)}
+  defp f32_apply(:fdiv, [{:f32, a}, {:f32, b}]), do: {:f32, F32.div(a, b)}
+  defp f32_apply(:fmin, [{:f32, a}, {:f32, b}]), do: {:f32, F32.min(a, b)}
+  defp f32_apply(:fmax, [{:f32, a}, {:f32, b}]), do: {:f32, F32.max(a, b)}
+  defp f32_apply(:flt, [{:f32, a}, {:f32, b}]), do: F32.lt(a, b)
+  defp f32_apply(:fle, [{:f32, a}, {:f32, b}]), do: F32.le(a, b)
+  defp f32_apply(op, vs), do: throw({:ir_eval, {:stuck_f32, op, vs}})
 end

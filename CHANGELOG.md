@@ -10,6 +10,38 @@ The accepted step is that source pair (`⇐-unfS`). `forget-⇐` sends it to `t-
 
 - The checker refuses a λ unfold at a declared family and accepts the instantiated pair. `Muro.FamilyGap` records the refusal. The examples and the manual snippets of `Always`, `~`, and `Dom` use the pair.
 
+## 0.27.10
+
+The Agda library is checked with `--without-K` again. This restores the flag that 0.20.31 had dropped. The flag is in `agda/muro.agda-lib` and in the Makefile `AFLAGS`. `make agda` runs Agda with `--no-libraries`, and that command line is where the flag takes effect.
+
+`mix muro.emit --backend mbi` and the other `mix muro.*` tasks are unchanged. Tests that compare what a `mix muro.*` task prints now drop Mix's project header line, `==> <app>`, through `Muro.Test.MixOutput.drop_project_headers/1`. Mix prints that line the first time its shell is used after another project has taken it, so the comparison depended on test order.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.10.
+- `muro_visor` depends on `{:muro, "~> 0.27.10"}`.
+- Version 0.27.10.
+
+## 0.27.9
+
+Callers change nothing. This is additive.
+
+`F32` scalars are uninterpreted constants. A literal is `f32` and a decimal, stored as binary32 bits after round-to-nearest-even. `f32 -0.0` differs from `f32 0.0`. The operators are `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax`, `flt`, and `fle`. The checker assumes no float law. Identity at `F32` stays refused. `Tensor F32` stays outside that fragment.
+
+`--backend wgsl` emits those operators inside `gmap`, `gzip`, `ggen`, and a simple `ggatherf`. A literal is `bitcast<f32>` of the stored bits. `greduce` of `F32` is the comment `greduce is outside the F32 fragment`. `gscan` of `F32` is `gscan is outside the F32 fragment`. The refusal line for an operator run is `<prefix>machine in <def> (<op>)`. C, Rust, Zig, JavaScript, Go, Lean, Haskell, V, and the NIF use it when the declaring file does not also carry a session, choreography, family, data type, or repr. Elixir and assembly omit the run and keep that line as a comment. MBI refuses the run with `mbi:machine in <def> (<op>)`. A kept run that calls a dropped operator is refused with the caller in `<def>`. `fsm`, `otp`, `node`, family JSON, Mermaid, and the equation suites do not emit the run. A parameter of type `F32`, with no operator, keeps the machine refusal that backend already prints. The table is in Machine numbers.
+
+`examples/gpu_f32_kernels.muro` is the element book.
+
+### Manual
+
+- Machine numbers: the F32 operator table, which backends refuse, which omit, and the one refusal line. Grammar, language, GPU, library, limits, proofs, emit, and the backend pages point at that table.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: the F32 example, including the operator refusal comments, and the Go, Lean, and Haskell headers carrying 0.27.9.
+- `muro_visor` depends on `{:muro, "~> 0.27.9"}`.
+- Version 0.27.9.
+
 ## 0.27.8
 
 Callers change nothing. This is additive.

@@ -144,14 +144,12 @@ private
   ¬frag-i64 : ∀ {n} → Frag {n} i64 → ⊥
   ¬frag-i64 ()
 
-  ¬frag-f32 : ∀ {n} → Frag {n} f32ty → ⊥
-  ¬frag-f32 ()
-
   ¬frag-tensor : ∀ {n d s} → Frag {n} (tensor d s) → ⊥
   ¬frag-tensor ()
 
-  ¬frag-word : ∀ {n op ts} → Frag {n} (word op ts) → ⊥
-  ¬frag-word ()
+  -- Only the nullary boolean type is a word in the fragment.
+  frag-word : ∀ {n op ts} → Frag {n} (word op ts) → (op ≡ wbool) × (ts ≡ [])
+  frag-word f-wbool = refl , refl
 
 allData-sound k σ fs fl-[] _ = ad-[]
 allData-sound k σ fs (fl-∷ {t = t} F Fs) eq with isData k σ t in ieq
@@ -180,11 +178,12 @@ isDataN-sound k σ fs Ft eq | .(empty , []) | dn-empty with Spine-≡ (unspine�
 isDataN-sound k σ fs Ft eq | .(i64 , []) | dn-i64 with Spine-≡ (unspine→Spine′ ueq)
 ... | wheq = ⊥-elim (¬frag-i64 (subst Frag wheq Ft))
 isDataN-sound k σ fs Ft eq | .(f32ty , []) | dn-f32 with Spine-≡ (unspine→Spine′ ueq)
-... | wheq = ⊥-elim (¬frag-f32 (subst Frag wheq Ft))
+... | wheq = subst (IsData σ) (sym wheq) d-f32
 isDataN-sound k σ fs Ft eq | .(tensor _ _ , []) | dn-tensor _ _ with Spine-≡ (unspine→Spine′ ueq)
 ... | wheq = ⊥-elim (¬frag-tensor (subst Frag wheq Ft))
 isDataN-sound k σ fs Ft eq | .(word _ _ , []) | dn-word _ _ with Spine-≡ (unspine→Spine′ ueq)
-... | wheq = ⊥-elim (¬frag-word (subst Frag wheq Ft))
+... | wheq with frag-word (subst Frag wheq Ft)
+... | refl , refl = subst (IsData σ) (sym wheq) d-wbool
 isDataN-sound k σ {t = t} fs Ft eq | .(dty i , as) | dn-dty i as with lookupData σ i in leq
 ... | fail _ = ⊥-elim (false≢true (ok-inj eq))
 ... | ok d with unspine→Spine′ ueq

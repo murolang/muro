@@ -67,7 +67,6 @@ ok-inj refl = refl
 
 data Foreign {n} : Tm n → Set where
   f-i64    : Foreign i64
-  f-f32ty  : Foreign f32ty
   f-tensor : ∀ {d s} → Foreign (tensor d s)
   f-addi   : ∀ {x y} → Foreign (addi x y)
   f-muli   : ∀ {x y} → Foreign (muli x y)
@@ -119,6 +118,11 @@ data Nf σ m where
   nf-unf   : ∀ {s f} → Nf σ m (unf s f)
   nf-ctor  : ∀ {i j as e} → Spine (ctor i j) as e → Nf σ m e
   nf-dty   : ∀ {i as e} → Spine (dty i) as e → Nf σ m e
+  -- F32 is canonical. The arguments of an operator are not inspected,
+  -- and nullary WBool is the type a comparison infers. Neither steps.
+  nf-f32ty : Nf σ m f32ty
+  nf-wbool : Nf σ m (word wbool [])
+  nf-f32   : ∀ {op ts} → Nf σ m (f32 op ts)
 
 ------------------------------------------------------------------------
 -- One-step reduction.
@@ -213,7 +217,6 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 
 foreign-no-step : ∀ {σ m n} {t u : Tm n} → Foreign t → σ ⊢[ m ] t ⟶ u → ⊥
 foreign-no-step f-i64    ()
-foreign-no-step f-f32ty  ()
 foreign-no-step f-tensor ()
 foreign-no-step f-addi   ()
 foreign-no-step f-muli   ()
@@ -283,6 +286,9 @@ nf-no-step nf-nu ()
 nf-no-step nf-unf ()
 nf-no-step (nf-ctor sp) s = Spine-no-step dh-ctor sp s
 nf-no-step (nf-dty sp) s = Spine-no-step dh-dty sp s
+nf-no-step nf-f32ty ()
+nf-no-step nf-wbool ()
+nf-no-step nf-f32 ()
 
 ------------------------------------------------------------------------
 -- Determinism.
@@ -486,7 +492,7 @@ join→≈ tv uv = ≈-trans (⇛*→≈ tv) (≈-sym (⇛*→≈ uv))
 
 data Shape : Set where
   s-typ s-pi s-nat s-unit s-empty s-idt s-lam s-ze s-su s-one s-rfl : Shape
-  s-prod s-pair s-nu s-unf : Shape
+  s-prod s-pair s-nu s-unf s-f32ty s-wbool : Shape
 
 data HasShape {n} : Tm n → Shape → Set where
   h-typ   : HasShape typ s-typ
@@ -504,6 +510,8 @@ data HasShape {n} : Tm n → Shape → Set where
   h-pair  : ∀ {a b} → HasShape (pair a b) s-pair
   h-nu    : ∀ {F} → HasShape (nu F) s-nu
   h-unf   : ∀ {s f} → HasShape (unf s f) s-unf
+  h-f32ty : HasShape f32ty s-f32ty
+  h-wbool : HasShape (word wbool []) s-wbool
 
 shape-⇛* : ∀ {σ m n} {t u : Tm n} {s}
   → HasShape t s → σ ⊢[ m ] t ⇛* u → HasShape u s
@@ -530,6 +538,8 @@ shape-⇛* h-nu r with nu-⇛* r
 ... | _ , refl , _ = h-nu
 shape-⇛* h-unf r with unf-⇛* r
 ... | _ , _ , refl , _ , _ = h-unf
+shape-⇛* h-f32ty r rewrite f32ty-⇛* r = h-f32ty
+shape-⇛* h-wbool r rewrite wbool-⇛* r = h-wbool
 
 shape-unique : ∀ {n} {t : Tm n} {s s′} → HasShape t s → HasShape t s′ → s ≡ s′
 shape-unique h-typ h-typ = refl
@@ -547,6 +557,8 @@ shape-unique h-prod h-prod = refl
 shape-unique h-pair h-pair = refl
 shape-unique h-nu h-nu = refl
 shape-unique h-unf h-unf = refl
+shape-unique h-f32ty h-f32ty = refl
+shape-unique h-wbool h-wbool = refl
 
 ≈-shape : ∀ {σ m n} {t u : Tm n} {s s′}
   → HasShape t s → HasShape u s′ → σ ⊢[ m ] t ≈ u → s ≡ s′

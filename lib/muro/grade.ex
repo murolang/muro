@@ -244,6 +244,7 @@ defmodule Muro.Grade do
   defp walk(mode, gamma, {:toi64, t}), do: walk(mode, gamma, t)
   defp walk(mode, gamma, {:packi, a, b}), do: walk_add(mode, gamma, [a, b])
   defp walk(mode, gamma, {:word, _op, args}), do: walk_add(mode, gamma, args)
+  defp walk(mode, gamma, {:f32, _op, args}), do: walk_add(mode, gamma, args)
 
   defp walk(mode, gamma, {:letp, e, t}) do
     with {:ok, eu} <- walk(mode, gamma, e),

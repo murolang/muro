@@ -367,6 +367,7 @@ defmodule Muro.Emit.RustTest do
   defp go({:tensor, _, _}, _book, _gloss, _prefix), do: {:error, :machine}
   defp go(:i64, _book, _gloss, _prefix), do: {:error, :machine}
   defp go(:f32ty, _book, _gloss, _prefix), do: {:error, :machine}
+  defp go({:f32, _, _}, _book, _gloss, _prefix), do: {:error, :machine}
 
   defp go({:def, name}, book, gloss, prefix) do
     print_ctor(name, [], book, gloss, prefix)

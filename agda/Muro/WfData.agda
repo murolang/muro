@@ -236,6 +236,7 @@ module _ (k : ℕ) (σ : Sig) where
   ... | (toi64 _ , _) = ⊥-elim (false≢true dt)
   ... | (packi _ _ , _) = ⊥-elim (false≢true dt)
   ... | (word _ _ , _) = ⊥-elim (false≢true dt)
+  ... | (f32 _ _ , _) = ⊥-elim (false≢true dt)
 
   -- checkTelPos on a non-Π is the two guards. Case on each boolean:
   -- a false guard is fail, and fail is not ok.
@@ -304,6 +305,7 @@ module _ (k : ℕ) (σ : Sig) where
     telPos i np ni (toi64 t) eq = telEnd i np ni (toi64 t) eq
     telPos i np ni (packi a b) eq = telEnd i np ni (packi a b) eq
     telPos i np ni (word op ts) eq = telEnd i np ni (word op ts) eq
+    telPos i np ni (f32 op ts) eq = telEnd i np ni (f32 op ts) eq
 
     skip-sound : ∀ {n} i np ni c (t : Tm n)
       → skipCtor k σ i np ni c t ≡ ok tt
@@ -345,6 +347,7 @@ module _ (k : ℕ) (σ : Sig) where
     skip-sound _ _ _ (suc _) (toi64 _) ()
     skip-sound _ _ _ (suc _) (packi _ _) ()
     skip-sound _ _ _ (suc _) (word _ _) ()
+    skip-sound _ _ _ (suc _) (f32 _ _) ()
     skip-sound i np ni zero t eq = telPos i np ni t eq
 
   ctor-rest : ∀ i np ni (t : Tm 0)

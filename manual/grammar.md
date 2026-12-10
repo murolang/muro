@@ -147,6 +147,7 @@ atom       ::= "Type" | "Nat" | "String" | sliteral | "Bytes" | "Slice" | bliter
              | "fst" atom | "snd" atom          -- sugar for let
              | "head" atom | "tail" atom
              | word
+             | f32
              | "Tensor" atom atom | "addt" atom atom | "packI" atom atom
              | "Always" atom atom atom
              | "bisim" atom atom
@@ -164,6 +165,15 @@ word       ::= "U8" | "U32" | "U64" | "WBool" | "wtrue" | "wfalse" | "wnone"
              | "eqi" atom atom | "lti" atom atom | "lei" atom atom
              | "andi" atom atom | "ori" atom atom | "xori" atom atom
              | "shli" atom atom | "shri" atom atom
+f32        ::= "f32" f32dec
+             | "fneg" atom | "frsqrt" atom
+             | "fadd" atom atom | "fsub" atom atom | "fmul" atom atom | "fdiv" atom atom
+             | "fmin" atom atom | "fmax" atom atom
+             | "flt" atom atom | "fle" atom atom
+f32dec     ::= sign? digits ("." digits)? exp?   -- a digit run is required; "." alone is not a decimal
+sign       ::= "+" | "-"
+digits     ::= [0-9]+
+exp        ::= ("e" | "E") sign? digits
 numeral    ::= digit+                 -- the token "0" is zero; any other digit string is a closed numeral
 suc        ::= "suc" "(" term ")" | "suc" atom
 stream     ::= "Stream" atom
@@ -207,6 +217,8 @@ space      ::= [ \t\n\r] | comment
 ## Notes the grammar does not say loudly enough
 
 `axiom` parses a name, a tag, and a type, and it has no body. The grammar accepts `run`, `run internal`, `spec`, and `evidence`. The checker requires `evidence`. Any other tag is `<name>: an axiom is evidence`.
+
+`f32` followed by a decimal is a literal. The decimal has an optional sign, a run of digits, an optional dot and a second run of digits, and an optional exponent. A missing digit run is not a decimal, so `f32 .5`, `f32 5.`, and `f32 1e` are refused. A bare name `f32` is an identifier. `f32 nan`, `f32 inf`, a hex spelling, and a value that does not round to a finite binary32 are refused. `f32 -0.0` needs the space: `-` continues an identifier, so `f32-0.0` is one name.
 
 Application is juxtaposition (`f a b`). `motive`, `in`, and `def` never start an argument. Digits start atoms, so `| 0 =>` parses. `wtrue` then `wfalse` is a match on `WBool`. `wsome` then `wnone` is a match on `Opt`. Those heads are the kernel constructors, and the arms are in that order. A later data production does not take them. A session `case` and a process `match` accept `| 0 =>` through `| w =>` as arm labels. The label is the decimal spelling that was written, so `| 00 =>` is `00` and it is not the arm `0`.
 

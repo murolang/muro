@@ -7,16 +7,25 @@ defmodule Muro.ArchiveTest do
     version = Mix.Tasks.Muro.version()
     assert version =~ ~r/^\d+\.\d+\.\d+$/
 
-    out = capture_io(fn -> Mix.Tasks.Muro.run(["--version"]) end)
+    out =
+      capture_io(fn -> Mix.Tasks.Muro.run(["--version"]) end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
     assert String.trim(out) == "Muro v#{version}"
 
-    out = capture_io(fn -> Mix.Tasks.Muro.run(["-v"]) end)
+    out =
+      capture_io(fn -> Mix.Tasks.Muro.run(["-v"]) end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
     assert String.trim(out) == "Muro v#{version}"
   end
 
   test "mix muro lists the tasks on one line" do
     version = Mix.Tasks.Muro.version()
-    out = capture_io(fn -> Mix.Tasks.Muro.run([]) end)
+
+    out =
+      capture_io(fn -> Mix.Tasks.Muro.run([]) end)
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out ==
              "Muro v#{version}\nmix muro.check  mix muro.mutate  mix muro.synth  mix muro.fill  mix muro.emit  mix muro.gen  mix muro.init  mix muro.deps.get\n"
@@ -34,7 +43,9 @@ defmodule Muro.ArchiveTest do
     path = Path.join(dir, "z.muro")
     File.write!(path, "def z : run Nat := 0\n")
 
-    out = capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+    out =
+      capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out =~ "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
   end
@@ -45,14 +56,20 @@ defmodule Muro.ArchiveTest do
     path = Path.join(dir, "z.muro")
     File.write!(path, "def z : run Nat := 0\n")
 
-    out = capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+    out =
+      capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out == "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
   end
 
   test "mix muro.check with no path prints exactly two lines" do
     version = Mix.Tasks.Muro.version()
-    out = capture_io(fn -> assert Mix.Tasks.Muro.Check.run([]) == :ok end)
+
+    out =
+      capture_io(fn -> assert Mix.Tasks.Muro.Check.run([]) == :ok end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
     assert out == "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
   end
 

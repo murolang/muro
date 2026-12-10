@@ -430,6 +430,22 @@ wsame wlink      wlink        = just refl
 wsame wlaw       wlaw         = just refl
 wsame _          _            = nothing
 
+-- Structural equality of F32 operators. Not a float law. `fsame` is
+-- already the Fin comparison above.
+fopsame : (op op′ : FOp) → Maybe (op ≡ op′)
+fopsame (flit n) (flit n′) = cong flit <$>ᵐ nsame n n′
+fopsame fneg     fneg      = just refl
+fopsame frsqrt   frsqrt    = just refl
+fopsame fadd     fadd      = just refl
+fopsame fsub     fsub      = just refl
+fopsame fmul     fmul      = just refl
+fopsame fdiv     fdiv      = just refl
+fopsame fmin     fmin      = just refl
+fopsame fmax     fmax      = just refl
+fopsame flt      flt       = just refl
+fopsame fle      fle       = just refl
+fopsame _        _         = nothing
+
 mutual
   same : ∀ {n} (u v : Tm n) → Maybe (u ≡ v)
   same (var i) (var j) = cong var <$>ᵐ fsame i j
@@ -477,6 +493,8 @@ mutual
   same (packi a b) (packi a′ b′) = cong₂ packi <$>ᵐ same a a′ <*>ᵐ same b b′
   same (word op ts) (word op′ ts′) =
     cong₂ word <$>ᵐ wsame op op′ <*>ᵐ sameL ts ts′
+  same (f32 op ts) (f32 op′ ts′) =
+    cong₂ f32 <$>ᵐ fopsame op op′ <*>ᵐ sameL ts ts′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)

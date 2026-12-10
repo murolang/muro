@@ -50,6 +50,7 @@ tmTag (toi64 _) = 35
 tmTag (packi _ _) = 36
 tmTag (letp _ _) = 37
 tmTag (word _ _) = 38
+tmTag (f32 _ _) = 39
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -89,6 +90,7 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-packi : ∀ {a b} → TmShape 36 (packi a b)
   sh-letp : ∀ {a b} → TmShape 37 (letp a b)
   sh-word : ∀ {op ts} → TmShape 38 (word op ts)
+  sh-f32 : ∀ {op ts} → TmShape 39 (f32 op ts)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -128,3 +130,4 @@ shape (toi64 _) = sh-toi64
 shape (packi _ _) = sh-packi
 shape (letp _ _) = sh-letp
 shape (word _ _) = sh-word
+shape (f32 _ _) = sh-f32

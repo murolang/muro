@@ -118,6 +118,7 @@ defmodule Muro.Emit.WgslHost do
       refused_comments(refused),
       "#[allow(clippy::all, unused, non_snake_case)]\n" <> session,
       runtime(lay),
+      f32_helpers(accepted),
       kernels(accepted),
       last_nonzero(last),
       ""
@@ -954,8 +955,8 @@ defmodule Muro.Emit.WgslHost do
   end
 
   defp kernel(k) do
-    args = Enum.map_join(k.sig, ", ", &sig_arg/1)
-    ret = if k.out == :scalar, do: "Result<u32, GpuError>", else: "Result<Vec<u32>, GpuError>"
+    args = Enum.map_join(k.sig, ", ", &sig_arg(&1, k))
+    ret = rust_ret(k)
     name = rfn(k.name)
     n_src = n_expr(k)
     early = early_return(k)
@@ -970,12 +971,7 @@ defmodule Muro.Emit.WgslHost do
         "None"
       end
 
-    finish =
-      if k.out == :scalar do
-        "    Ok(run(gpu, job)?[0])"
-      else
-        "    run(gpu, job)"
-      end
+    finish = rust_finish(k)
 
     """
     pub fn #{name}(gpu: &Gpu#{if args == "", do: "", else: ", " <> args}) -> #{ret} {
@@ -997,9 +993,34 @@ defmodule Muro.Emit.WgslHost do
     """
   end
 
-  defp sig_arg({:word, name}), do: "#{rfn(name)}: u32"
-  defp sig_arg({:vec, name}), do: "#{rfn(name)}: &[u32]"
-  defp sig_arg({:nat, name}), do: "#{rfn(name)}: u64"
+  defp sig_arg({:word, name}, k) do
+    ty = if kind_at(k.scalars, name) == :f32, do: "f32", else: "u32"
+    "#{rfn(name)}: #{ty}"
+  end
+
+  defp sig_arg({:vec, name}, k) do
+    ty = if kind_at(k.inputs, name) == :f32, do: "&[f32]", else: "&[u32]"
+    "#{rfn(name)}: #{ty}"
+  end
+
+  defp sig_arg({:nat, name}, _k), do: "#{rfn(name)}: u64"
+
+  defp kind_at(pairs, name) do
+    Enum.find_value(pairs, fn
+      {^name, kind} -> kind
+      _ -> nil
+    end)
+  end
+
+  defp rust_ret(%{out: :scalar, elem: :f32}), do: "Result<f32, GpuError>"
+  defp rust_ret(%{out: :scalar}), do: "Result<u32, GpuError>"
+  defp rust_ret(%{elem: :f32}), do: "Result<Vec<f32>, GpuError>"
+  defp rust_ret(_), do: "Result<Vec<u32>, GpuError>"
+
+  defp rust_finish(%{out: :scalar, elem: :f32}), do: "    Ok(word_f32(run(gpu, job)?[0]))"
+  defp rust_finish(%{out: :scalar}), do: "    Ok(run(gpu, job)?[0])"
+  defp rust_finish(%{elem: :f32}), do: "    run(gpu, job).map(words_f32)"
+  defp rust_finish(_), do: "    run(gpu, job)"
 
   defp n_expr(%{dispatch: {:input, name}, name: kname}) do
     "    let n = u32::try_from(#{rfn(name)}.len()).expect(\"#{kname}: length fits in u32\");"
@@ -1045,16 +1066,60 @@ defmodule Muro.Emit.WgslHost do
   defp input_vec(k) do
     Enum.map_join(k.spec.inputs, ", ", fn {name, kind} ->
       src = rfn(name)
-      if kind == :u8, do: "#{src}.iter().map(|w| w & 255).collect()", else: "#{src}.to_vec()"
+
+      cond do
+        kind == :u8 -> "#{src}.iter().map(|w| w & 255).collect()"
+        kind == :f32 -> "f32_words(#{src})"
+        true -> "#{src}.to_vec()"
+      end
     end)
   end
 
   defp scalar_vec(k) do
     Enum.map_join(k.scalars, ", ", fn {name, kind} ->
       src = rfn(name)
-      if kind == :u8, do: "#{src} & 255", else: src
+
+      cond do
+        kind == :u8 -> "#{src} & 255"
+        kind == :f32 -> "f32_word(#{src})"
+        true -> src
+      end
     end)
   end
+
+  # Byte copy between f32 and the u32 job. Emitted only when a kernel uses it.
+  defp f32_helpers(ks) do
+    word_in = Enum.any?(ks, &Enum.any?(&1.scalars, fn {_, kind} -> kind == :f32 end))
+    vec_in = Enum.any?(ks, &Enum.any?(&1.inputs, fn {_, kind} -> kind == :f32 end))
+    word_out = Enum.any?(ks, &(&1.elem == :f32 and &1.out == :scalar))
+    vec_out = Enum.any?(ks, &(&1.elem == :f32 and &1.out != :scalar))
+
+    []
+    |> helper(word_in or vec_in, """
+    fn f32_word(x: f32) -> u32 {
+        u32::from_le_bytes(x.to_le_bytes())
+    }
+    """)
+    |> helper(word_out or vec_out, """
+    fn word_f32(w: u32) -> f32 {
+        f32::from_le_bytes(w.to_le_bytes())
+    }
+    """)
+    |> helper(vec_in, """
+    fn f32_words(xs: &[f32]) -> Vec<u32> {
+        xs.iter().copied().map(f32_word).collect()
+    }
+    """)
+    |> helper(vec_out, """
+    fn words_f32(words: Vec<u32>) -> Vec<f32> {
+        words.into_iter().map(word_f32).collect()
+    }
+    """)
+    |> Enum.join("\n")
+  end
+
+  defp helper(parts, false, _src), do: parts
+  defp helper(parts, true, src), do: parts ++ [src]
 
   defp last_nonzero(sch) do
     """

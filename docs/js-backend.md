@@ -45,7 +45,7 @@ Word operations follow `Muro.Word`. The residue, the shift guards, signed compar
 
 A shift whose amount is negative or at least the width yields `0`, except a signed `shri` at or past the width: `0` when the word is below `2^63`, and `2^64−1` when it is not. `div` and `rem` are empty on division by zero, and on `I64` minimum divided by −1. Checked `I64` arithmetic succeeds only when the signed result lies in `[−2^63, 2^63−1]`. The payload inside the module is still the unsigned residue. The export wrapper is the only place that applies `BigInt.asIntN` or `BigInt.asUintN`, so a recursive `I64` function does not sign-extend on each call.
 
-`F32`, `Tensor`, `addt`, and `packI` are `c:machine`. `addi` on a word is the word `add`, and it is emitted. `toU8`, `toU32`, `toU64`, and `toI64` are word `of`. They are emitted.
+A type `F32` with no operator, `Tensor`, `addt`, and `packI` are `c:machine`. An F32 operator is `c:machine in <def> (<op>)`. The table is [Machine numbers](../manual/machine.md#f32-and-tensor). `addi` on a word is the word `add`, and it is emitted. `toU8`, `toU32`, `toU64`, and `toI64` are word `of`. They are emitted.
 
 ## Match and data
 
@@ -133,9 +133,9 @@ The `.d.ts` and the `.d.mts` carry that same text. A `read cross` uses the schem
 
 A book that contains one of these is refused before any file is written. The message names the definition, and the construct when the refusal has one. The first matching declaration in the book wins. A cross that cannot name its binding is refused before a session is planned. A run that names a session is refused before a session is planned.
 
-`c:host in pong (read): unknown endpoint ping-home` is a reading whose endpoint is not in the book. `c:machine in addT (Tensor)` is `addT` in `examples/nx_add.muro`. `c:stream in bad (ν)` is a raw `ν`. `c:erased in use` and `c:unsupported in bad` name the definition and have no construct. A declaration with no name still names the construct: `c:host (move): unknown scheme`. `c:session in use (session)` is a run that names a session.
+`c:host in pong (read): unknown endpoint ping-home` is a reading whose endpoint is not in the book. `c:machine in addT (Tensor)` is `addT` in `examples/nx_add.muro`. An F32 operator is `c:machine in <def> (<op>)`, for example `c:machine in saxpy (fadd)`. A type `F32` with no operator stays `c:machine in <def> (F32)`. `c:stream in bad (ν)` is a raw `ν`. `c:erased in use` and `c:unsupported in bad` name the definition and have no construct. A declaration with no name still names the construct: `c:host (move): unknown scheme`. `c:session in use (session)` is a run that names a session.
 
-- `c:machine`. `F32`, `Tensor`, `addt`, and `packI`, including `examples/nx_add.muro`. `addi` on a word is emitted.
+- `c:machine`. A type `F32` with no operator, `Tensor`, `addt`, and `packI`, including `examples/nx_add.muro`. An F32 operator is `c:machine in <def> (<op>)`. `addi` on a word is emitted.
 - `c:stream`. A raw `ν`, `Always`, or `~` inside a `run`. A `run` whose type is `Stream` is emitted. An `evidence` `Always` or `~` is omitted with the other evidence.
 - `c:erased`. A gone variable used as a value.
 - `c:session`. A run that names a session, a conformance, a meeting, an endpoint, a reading, a choreography, a talk, a seat, a link, or a relay. The book is refused and nothing is written. A session the machine cannot represent is omitted when no run names it, and the runs are written. `--backend fsm` still refuses that protocol. A conformance or a meeting on its own does not refuse the book: a representable endpoint is the stepper.

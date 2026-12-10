@@ -28,10 +28,11 @@
 module Muro.Talk where
 
 open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Product using (_×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_≟_)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong; cong₂; trans)
 open import Relation.Nullary.Decidable.Core using (Dec; yes; no)
 
 open import Muro.Base using (Mode; spec; evid; run)
@@ -136,6 +137,18 @@ swapped-hear p q a b =
 -- them to be the same.
 ------------------------------------------------------------------------
 
+say-inj :
+  ∀ a b A t c d B u →
+  say a b A t ≡ say c d B u →
+  (a ≡ c) × (b ≡ d) × (A ≡ B) × (t ≡ u)
+say-inj a b A t c d B u refl = refl , refl , refl , refl
+
+offer-inj :
+  ∀ a b t0 t1 c d u0 u1 →
+  offer a b t0 t1 ≡ offer c d u0 u1 →
+  (a ≡ c) × (b ≡ d) × (t0 ≡ u0) × (t1 ≡ u1)
+offer-inj a b t0 t1 c d u0 u1 refl = refl , refl , refl , refl
+
 talk≟ : (t u : Talk) → Dec (t ≡ u)
 talk≟ over over = yes refl
 talk≟ over (say _ _ _ _) = no (λ ())
@@ -144,24 +157,36 @@ talk≟ (say _ _ _ _) over = no (λ ())
 talk≟ (offer _ _ _ _) over = no (λ ())
 talk≟ (say _ _ _ _) (offer _ _ _ _) = no (λ ())
 talk≟ (offer _ _ _ _) (say _ _ _ _) = no (λ ())
-talk≟ (say a b A t) (say c d B u) with party≟ a c
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with party≟ b d
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with ty≟ A B
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with talk≟ t u
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl = yes refl
-talk≟ (offer a b t0 t1) (offer c d u0 u1) with party≟ a c
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with party≟ b d
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with talk≟ t0 u0
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl with talk≟ t1 u1
-... | no ¬eq = no (λ { refl → ¬eq refl })
-... | yes refl = yes refl
+talk≟ (say a b A t) (say c d B u)
+  with party≟ a c | party≟ b d | ty≟ A B | talk≟ t u
+... | no ¬eq | _ | _ | _ =
+  no (λ q → ¬eq (proj₁ (say-inj a b A t c d B u q)))
+... | yes eqa | no ¬eq | _ | _ =
+  no (λ q → ¬eq (proj₁ (proj₂ (say-inj a b A t c d B u q))))
+... | yes eqa | yes eqb | no ¬eq | _ =
+  no (λ q → ¬eq (proj₁ (proj₂ (proj₂ (say-inj a b A t c d B u q)))))
+... | yes eqa | yes eqb | yes eqA | no ¬eq =
+  no (λ q → ¬eq (proj₂ (proj₂ (proj₂ (say-inj a b A t c d B u q)))))
+... | yes eqa | yes eqb | yes eqA | yes eqt =
+  yes (trans (cong (λ z → say z b A t) eqa)
+      (trans (cong (λ z → say c z A t) eqb)
+      (trans (cong (λ z → say c d z t) eqA)
+             (cong (say c d B) eqt))))
+talk≟ (offer a b t0 t1) (offer c d u0 u1)
+  with party≟ a c | party≟ b d | talk≟ t0 u0 | talk≟ t1 u1
+... | no ¬eq | _ | _ | _ =
+  no (λ q → ¬eq (proj₁ (offer-inj a b t0 t1 c d u0 u1 q)))
+... | yes eqa | no ¬eq | _ | _ =
+  no (λ q → ¬eq (proj₁ (proj₂ (offer-inj a b t0 t1 c d u0 u1 q))))
+... | yes eqa | yes eqb | no ¬eq | _ =
+  no (λ q → ¬eq (proj₁ (proj₂ (proj₂ (offer-inj a b t0 t1 c d u0 u1 q)))))
+... | yes eqa | yes eqb | yes eq0 | no ¬eq =
+  no (λ q → ¬eq (proj₂ (proj₂ (proj₂ (offer-inj a b t0 t1 c d u0 u1 q)))))
+... | yes eqa | yes eqb | yes eq0 | yes eq1 =
+  yes (trans (cong (λ z → offer z b t0 t1) eqa)
+      (trans (cong (λ z → offer c z t0 t1) eqb)
+      (trans (cong (λ z → offer c d z t1) eq0)
+             (cong (offer c d u0) eq1))))
 
 ------------------------------------------------------------------------
 -- The session one party has with another. `nothing` is a party

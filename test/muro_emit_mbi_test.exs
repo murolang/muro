@@ -158,6 +158,7 @@ defmodule Muro.EmitMbiTest do
           Mix.Tasks.Muro.Emit.run([path, "--backend", "mbi"])
         end
       end)
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out == ""
     assert File.read!(file) == prior
@@ -461,9 +462,13 @@ defmodule Muro.EmitMbiTest do
     dir = tmp_dir()
     path = write_book(dir, "id", affine_src())
 
-    assert capture_io(fn ->
-             Mix.Tasks.Muro.Emit.run([path, "--backend", "mbi"])
-           end) == Path.join(dir, "id.mbi") <> "\n"
+    out =
+      capture_io(fn ->
+        Mix.Tasks.Muro.Emit.run([path, "--backend", "mbi"])
+      end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
+    assert out == Path.join(dir, "id.mbi") <> "\n"
 
     assert {:ok, out, ""} = Muro.CLI.Emit.run([path, "--backend", "mbi"])
     assert out == Path.join(dir, "id.mbi") <> "\n"
@@ -501,11 +506,15 @@ defmodule Muro.EmitMbiTest do
 
     assert File.read!(stale) == "stale\n"
 
-    assert capture_io(fn ->
-             assert_raise Mix.Error, ~r/\A#{Regex.escape(message)}\z/, fn ->
-               Mix.Tasks.Muro.Emit.run([path, "--backend", "beam"])
-             end
-           end) == ""
+    out =
+      capture_io(fn ->
+        assert_raise Mix.Error, ~r/\A#{Regex.escape(message)}\z/, fn ->
+          Mix.Tasks.Muro.Emit.run([path, "--backend", "beam"])
+        end
+      end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
+    assert out == ""
   end
 
   defp shared_terms do

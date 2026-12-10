@@ -877,7 +877,7 @@ loop-lu : lookupG "X" loopρ ≡ loopG
 loop-lu = refl
 
 loop-sim : denote loopT 0 ~ unfold loopρ loopG
-obs loop-sim rewrite loop-lu = ~send loop-sim
+obs loop-sim = ~send loop-sim
 
 loop-bnd : AllB (length loopT) loopT
 loop-bnd = all-∷ (bnd-send (s≤s z≤n)) all-[]
@@ -930,7 +930,7 @@ mutual
   ch-stop : denote chT 2 ~ unfold chρ g-end
 
   obs ch-sim = ~choose ch-send ch-stop
-  obs ch-send rewrite ch-lu = ~send ch-sim
+  obs ch-send = ~send ch-sim
   obs ch-stop = ~end
 
 flatS : SExp
@@ -958,7 +958,7 @@ flat-lu : lookupG "X" flatρ ≡ flatG
 flat-lu = refl
 
 flat-sim : denote flatT 0 ~ unfold flatρ flatG
-obs flat-sim rewrite flat-lu = ~send flat-sim
+obs flat-sim = ~send flat-sim
 
 -- `rec X. send (rec Y. recv X)`. The jump to `X` restores the outer
 -- frame and drops `Y`.

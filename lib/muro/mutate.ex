@@ -1354,6 +1354,7 @@ defmodule Muro.Mutate do
   defp rebuild({:toi64, _}, [a]), do: {:toi64, a}
   defp rebuild({:packi, _, _}, [a, b]), do: {:packi, a, b}
   defp rebuild({:word, op, _}, args), do: {:word, op, args}
+  defp rebuild({:f32, op, _}, args), do: {:f32, op, args}
   defp rebuild({:nu, x, _}, [f]), do: {:nu, x, f}
   defp rebuild({:scat, _, _}, [a, b]), do: {:scat, a, b}
   defp rebuild({:slen, _}, [a]), do: {:slen, a}

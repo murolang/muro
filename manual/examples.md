@@ -823,6 +823,12 @@ Imports `std:gpu.muro`. `saxpy` is a `U32` zip, `shift1` is a map of `shri`, `id
 
 See [GPU](gpu.md).
 
+## gpu_f32_kernels.muro
+
+Imports `std:gpu.muro`. `saxpy` is a zip of `fmul` and `fadd`. `clamp` is `fmin` and `fmax`. `lower` and `leq` match on `flt` and `fle`. `inv` is `frsqrt`. `scale` is `fsub` and `fmul`. `quot` is `fdiv`. `neg1` is `fneg`. `identf` is `ggatherf` through the identity on `Fin`. `halves` is `ggen` of `f32 0.1`. `negz` adds `f32 -0.0`. There is no reduce and no scan. The operators are uninterpreted in the checker. `mix muro.emit examples/gpu_f32_kernels.muro --backend wgsl --out DIR` writes the kernels and a wgpu crate. The other backends follow the table in [Machine numbers](machine.md#f32-and-tensor).
+
+See [GPU](gpu.md) and [Machine numbers](machine.md).
+
 ## using_prelude.muro
 
 Uses `sym`, `cong`, and `pred` from the prelude and defines none of them. `before` is `pred (suc (suc 0))`. There is no Agda twin: the prelude is an Elixir book, not a kernel rule. See [Terms](language.md#prelude).

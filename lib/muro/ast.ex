@@ -79,6 +79,7 @@ defmodule Muro.Ast do
           | {:toi64, named}
           | {:packi, named, named}
           | {:word, word_op(), [named]}
+          | {:f32, f32_op(), [named]}
           | {:hole, {pos_integer(), pos_integer()} | nil}
 
   # de Bruijn. Indices count from the nearest binder (0). Binder
@@ -148,6 +149,7 @@ defmodule Muro.Ast do
           | {:toi64, db}
           | {:packi, db, db}
           | {:word, word_op(), [db]}
+          | {:f32, f32_op(), [db]}
           | {:hole, {pos_integer(), pos_integer()} | nil}
 
   @type word_kind :: :u8 | :u32 | :u64 | :i64
@@ -184,6 +186,19 @@ defmodule Muro.Ast do
           | :none
           | :link
           | :law
+
+  @type f32_op ::
+          {:flit, non_neg_integer()}
+          | :fneg
+          | :frsqrt
+          | :fadd
+          | :fsub
+          | :fmul
+          | :fdiv
+          | :fmin
+          | :fmax
+          | :flt
+          | :fle
 
   @type defn :: %{
           name: name,
@@ -229,6 +244,7 @@ defmodule Muro.Ast do
       {:toi64, a} -> [a]
       {:packi, a, b} -> [a, b]
       {:word, _, args} -> args
+      {:f32, _, args} -> args
       {:nu, _, f} -> [f]
       {:scat, a, b} -> [a, b]
       {:slen, a} -> [a]
@@ -468,6 +484,10 @@ defmodule Muro.Ast do
 
   def to_db({:word, op, args}, env) do
     with {:ok, args1} <- to_db_list(args, env), do: {:ok, {:word, op, args1}}
+  end
+
+  def to_db({:f32, op, args}, env) do
+    with {:ok, args1} <- to_db_list(args, env), do: {:ok, {:f32, op, args1}}
   end
 
   def to_db({:packi, x, y}, env) do

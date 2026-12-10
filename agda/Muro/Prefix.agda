@@ -24,11 +24,12 @@
 module Muro.Prefix where
 
 open import Data.Bool.Base using (Bool; true; false; _∧_)
+open import Data.Empty using (⊥)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Nat.Base using (ℕ) renaming (zero to nzero)
 open import Data.Product using (_×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans)
 open import Relation.Nullary.Negation using (¬_)
 open import Relation.Nullary.Decidable.Core using () renaming (yes to yes′; no to no′)
 
@@ -109,13 +110,24 @@ bad-end ()
 bad-pick : ¬ Leg (sel out b0 ∷ []) (send nat end)
 bad-pick ()
 
+-- `go-recv` repeats the payload type. The two occurrences stay
+-- different variables; the equation is not matched.
+bad-recv : ∀ {A B} {v : Val A} {S} →
+  fits v ≡ false →
+  A ≡ B →
+  ¬ Leg (say inn A v ∷ []) (recv B S)
+bad-recv eq _ (go-recv ok _) = unfit (trans (sym ok) eq)
+  where
+  unfit : true ≡ false → ⊥
+  unfit ()
+
 emptyD : Decl
 emptyD = mkDecl "Empty" nzero []
 
 bad-ctor :
   ¬ Leg (say inn (dat emptyD []) (con {emptyD} {[]} "nope" snil) ∷ [])
         (recv (dat emptyD []) end)
-bad-ctor (go-recv () _)
+bad-ctor = bad-recv refl refl
 
 ------------------------------------------------------------------------
 -- Decision. A type the move does not carry, and every protocol

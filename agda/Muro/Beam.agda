@@ -30,7 +30,7 @@ open import Data.Vec.Base as Vec using (Vec)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Result; ok; fail; run; _<$>_; _⊛_)
-open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd)
+open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32)
 open import Muro.Grade using (Grade; Point; fin; inf; pt; iv; g0; g1; gω; aff; GTm; gvar; gtyp; glam; gpi; gapp; gze; gsu; gmatch; decide)
 
 ------------------------------------------------------------------------
@@ -95,6 +95,7 @@ erase (addt _ _) = fail "machine"
 erase (toi64 _) = fail "machine"
 erase (packi _ _) = fail "machine"
 erase (word _ _) = fail "word"
+erase (f32 _ _) = fail "machine"
 
 ------------------------------------------------------------------------
 -- Printer. Points are decimal, with no leading zero except 0. ω is `w`.

@@ -202,7 +202,7 @@ Primitive types you can write as atoms:
 | `Empty` | No constructors |
 | `U8` / `U32` / `U64` / `I64` | Fixed-width residues; see [Machine numbers](machine.md) |
 | `WBool` / `Opt` | Results of word comparisons and of checked or partial word operations |
-| `F32` | Nx scalar; see [Machine numbers](machine.md) |
+| `F32` | A scalar. `f32` and a decimal, and `fneg`, `frsqrt`, `fadd`, `fsub`, `fmul`, `fdiv`, `fmin`, `fmax`, `flt`, `fle`, are uninterpreted. See [Machine numbers](machine.md) |
 | `Stream A` | Greatest fixed point; see [Streams](streams.md) |
 
 `Nat`, `Unit`, and `Empty` as *types* are spec formers. You infer them only in spec. Their *constructors* (`0`, `suc`, `tt`) compute in run.

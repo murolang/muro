@@ -186,6 +186,7 @@ mutual
   size (toi64 t)      = suc (size t)
   size (packi x y)    = suc (size x + size y)
   size (word _ ts)    = suc (sumSize ts)
+  size (f32 _ ts)    = suc (sumSize ts)
 
   sumSize : ∀ {n} → List (Tm n) → ℕ
   sumSize []       = 0
@@ -392,6 +393,7 @@ layoutOf _ (word wbool []) = ok wboolL
 layoutOf _ (word (woptk k) []) = ok (optL (wordLay k))
 layoutOf σ (word wopt (A ∷ [])) = optL <$> layoutOf σ A
 layoutOf _ (word _ _) = fail "c:unsupported"
+layoutOf _ (f32 _ _) = fail "c:machine"
 layoutOf _ f32ty = fail "c:machine"
 layoutOf _ (tensor _ _) = fail "c:machine"
 layoutOf _ (addi _ _) = fail "c:machine"
@@ -516,6 +518,7 @@ mutual
   freeIdxs (toi64 t)      = freeIdxs t
   freeIdxs (packi x y)    = freeIdxs x ++ freeIdxs y
   freeIdxs (word _ ts)    = freeList ts
+  freeIdxs (f32 _ ts)    = freeList ts
 
   freeList : ∀ {n} → List (Tm n) → List ℕ
   freeList []       = []
@@ -626,6 +629,7 @@ badHead (muli _ _) = just "c:machine"
 badHead (addt _ _) = just "c:machine"
 badHead (toi64 _) = just "c:machine"
 badHead (packi _ _) = just "c:machine"
+badHead (f32 _ _) = just "c:machine"
 badHead (nu _) = just "c:stream"
 badHead _ = nothing
 
@@ -879,6 +883,7 @@ elab (suc n) σ k ctx t = go t
   go (toi64 _) = fail "c:machine"
   go (packi _ _) = fail "c:machine"
   go (word op ts) = wordFrom op (wordArgs rec ctx ts k)
+  go (f32 _ _) = fail "c:machine"
 
 elaborate : Sig → ℕ → ICtx → ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
 elaborate σ k ctx t = elab (size t) σ k ctx t

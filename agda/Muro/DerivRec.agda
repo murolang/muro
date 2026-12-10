@@ -192,10 +192,10 @@ keep false _ = nothing
 
 step : Table → Mv → Slot → Maybe ℕ
 step t (say out A v) (s-send B j) with ty≟ A B
-... | yes′ refl = keep (fits v) (land t j)
+... | yes′ _ = keep (fits v) (land t j)
 ... | no′ _ = nothing
 step t (say inn A v) (s-recv B j) with ty≟ A B
-... | yes′ refl = keep (fits v) (land t j)
+... | yes′ _ = keep (fits v) (land t j)
 ... | no′ _ = nothing
 step t (sel out b0) (s-choose j _) = land t j
 step t (sel out b1) (s-choose _ k) = land t k
@@ -229,7 +229,7 @@ fromSlot nothing _ e = e
   fits v ≡ true →
   δ t (say out A v) i ≡ land t j
 δ-send t A v i j eq fv rewrite eq with ty≟ A A
-... | yes′ refl rewrite fv = refl
+... | yes′ _ rewrite fv = refl
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 
 δ-recv : ∀ t A v i j →
@@ -237,7 +237,7 @@ fromSlot nothing _ e = e
   fits v ≡ true →
   δ t (say inn A v) i ≡ land t j
 δ-recv t A v i j eq fv rewrite eq with ty≟ A A
-... | yes′ refl rewrite fv = refl
+... | yes′ _ rewrite fv = refl
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 
 δ-c0 : ∀ t i j k → lookup t i ≡ just (s-choose j k) →
@@ -555,11 +555,11 @@ mutual
   ∃ λ j → δ t m i ≡ just j × Leg t ms j
 δ-complete {t} (go-send {A} {v} {j = j} lk fv l)
   rewrite lk with ty≟ A A
-... | yes′ refl rewrite fv | land-yes (length t) j (leg-in l) = j , refl , l
+... | yes′ _ rewrite fv | land-yes (length t) j (leg-in l) = j , refl , l
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 δ-complete {t} (go-recv {A} {v} {j = j} lk fv l)
   rewrite lk with ty≟ A A
-... | yes′ refl rewrite fv | land-yes (length t) j (leg-in l) = j , refl , l
+... | yes′ _ rewrite fv | land-yes (length t) j (leg-in l) = j , refl , l
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 δ-complete {t} (go-c0 {j = j} lk l)
   rewrite lk = j , land-yes (length t) j (leg-in l) , l

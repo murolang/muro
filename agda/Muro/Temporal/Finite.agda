@@ -39,7 +39,7 @@ open import Data.String.Properties using (_==_; _≟_)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Function.Base using (_∘_)
 open import Relation.Binary.PropositionalEquality
-  using (_≡_; _≢_; refl; sym; trans; cong; cong₂; subst; inspect; [_])
+  using (_≡_; _≢_; refl; sym; trans; cong; cong₂; subst; inspect; [_]; ≡-≟-identity)
 open import Relation.Nullary.Decidable.Core using (Dec)
   renaming (yes to yes′; no to no′)
 open import Relation.Nullary.Negation.Core using (¬_)
@@ -1330,15 +1330,18 @@ var-echo Γ x P (fput () _) | true | just B | [ _ ] | no′ _
 var-echo Γ {A} x P (fput (fecho _) _) | true | just .A | [ _ ] | yes′ refl =
   refl , refl
 
+-- Decidable equality builds the yes proof of one type against itself.
+ty-diag : ∀ {A} → S.ty≟ A A ≡ yes′ refl
+ty-diag {A} = ≡-≟-identity S.ty≟ refl
+
 -- The typed environment's literal is the value `prepare` sends.
 resolve-var : ∀ {A} ve x (u : S.Val A) →
               A.lookupVEnv x ve ≡ just (A.evar A (S.lit u)) →
               A.resolveV ve (S.var {A} x) ≡ S.lit u
 resolve-var ve x u eq with A.lookupVEnv x ve
 resolve-var ve x u () | nothing
-resolve-var {A} ve x u refl | just (A.evar .A (S.lit .u)) with S.ty≟ A A
-... | yes′ refl = refl
-... | no′ ¬p = ⊥-elim (¬p refl)
+resolve-var {A} ve x u refl | just (A.evar .A (S.lit .u))
+  rewrite ty-diag {A} = refl
 
 vrel-hit : ∀ {al slots names b Γ ve A} x →
            VRel al slots names b Γ ve →
@@ -6733,7 +6736,11 @@ haltedR {c = c} {s = s} e hp = on (A.Conf.rp c) refl hp
   on (S.mget _ _ _) _ ()
 
 fin-ht : ∀ {g c} → Step g c fin c → halted g c ≡ true
-fin-ht (finish _ _ h) = h
+fin-ht {g} {c} st = fin-end c st
+  where
+  -- Match `finish` while the end configuration is still a variable.
+  fin-end : ∀ r → Step g c fin r → halted g c ≡ true
+  fin-end _ (finish _ _ h) = h
 
 final-shape : ∀ {g c s} (e : Embed g c s) →
               A.Conf.l2r c ≡ [] → A.Conf.r2l c ≡ [] →

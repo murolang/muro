@@ -114,15 +114,23 @@ defmodule Muro.Emit.JS do
   `:book` uses the file name. The default path is `stem` plus `.muro`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    opts = Keyword.put_new(opts, :path, stem <> ".muro")
+    case Muro.Emit.F32Refuse.prepare(book, :js) do
+      {:error, msg} ->
+        {:error, msg}
 
-    case compile(book, opts) do
-      {:ok, compiled, types, session, codec, native, host} ->
-        {:ok, mjs(stem, compiled, session, codec, native, host),
-         dts(compiled, types, book, session, codec, native, host)}
+      {:ok, book, notes} ->
+        opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
-      {:error, reason} ->
-        {:error, reason}
+        case compile(book, opts) do
+          {:ok, compiled, types, session, codec, native, host} ->
+            mjs = mjs(stem, compiled, session, codec, native, host)
+            banner = Muro.Emit.F32Refuse.banner(:js, notes)
+
+            {:ok, banner <> mjs, dts(compiled, types, book, session, codec, native, host)}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
   end
 
@@ -131,6 +139,16 @@ defmodule Muro.Emit.JS do
   writes. No source is written. Session exports are `export const` names.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
+    case Muro.Emit.F32Refuse.prepare(book, :js) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, stem) do
     case compile(book, path: stem <> ".muro") do
       {:ok, compiled, _types, session, codec, native, host} ->
         user = Enum.reject(compiled, &generated?/1)
@@ -442,7 +460,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp elaborate_named(book) do
-    case IR.elaborate(book, closures: true) do
+    case IR.elaborate(book, closures: true, refuse_f32: true) do
       {:ok, funs} ->
         {:ok, funs}
 
@@ -484,6 +502,7 @@ defmodule Muro.Emit.JS do
   defp walk_form(term, form) when is_list(term), do: Enum.find_value(term, &find_form(&1, form))
   defp walk_form(_term, _form), do: nil
 
+  defp machine_form({:f32, op, _}), do: Muro.Emit.F32Refuse.op_name(op)
   defp machine_form(:f32ty), do: "F32"
   defp machine_form({:tensor, _, _}), do: "Tensor"
   defp machine_form({:packi, _, _}), do: "packI"
@@ -636,6 +655,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_plain(fun, st) do
     {fst, name, kw, params} = open_fun(fun, st)
+    fst = Map.put(fst, :f32_def, fun.name)
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       head = "#{kw} #{name}(#{arg_names(params)})"
@@ -645,6 +665,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_boundary(fun, st, info) do
     {fst, name, _kw, params} = open_fun(fun, st)
+    fst = Map.put(fst, :f32_def, fun.name)
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       residue = block("function #{info.call}(#{arg_names(params)})", ["return (#{body});"])
@@ -656,7 +677,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_worker(fun, st, info) do
     {fst, name, kw, params} = open_fun(fun, st)
-    fst = %{fst | self: fun.name, params: params}
+    fst = %{fst | self: fun.name, params: params} |> Map.put(:f32_def, fun.name)
 
     with {:ok, lines, _fst} <- cps(fun.body, fst, true) do
       args = arg_names(params)
@@ -1704,6 +1725,10 @@ defmodule Muro.Emit.JS do
 
   defp emit_tm({:bunc, s}, st) do
     with {:ok, e} <- emit_tm(s, st), do: {:ok, "#{st.h.bunc}(#{e})"}
+  end
+
+  defp emit_tm({:f32, op, _}, st) do
+    {:error, Muro.Emit.F32Refuse.line(:js, {Map.get(st, :f32_def, "run"), op})}
   end
 
   defp emit_tm({:bfold, step, caps, z, s}, st) do

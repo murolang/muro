@@ -1,0 +1,57 @@
+-- gpu_f32_kernels.muro: F32 element kernels the WGSL backend emits.
+-- saxpy is a zip of fmul and fadd. clamp is fmin and fmax.
+-- lower and leq match on flt and fle. inv is frsqrt.
+-- scale is fsub and fmul. quot is fdiv. neg1 is fneg.
+-- identf is ggatherf. halves is ggen of one literal.
+-- negz adds f32 -0.0. There is no reduce and no scan.
+
+import "std:gpu.muro"
+
+def saxpy : run Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+  λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+    gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd (fmul a x) y) ys
+
+def clamp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → fmin (fmax x (f32 0.0)) (f32 1.0)) xs
+
+def lower : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+    gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) →
+      (match (flt x (f32 0.0)) motive (λ _ → F32)
+        | wtrue => y
+        | wfalse => f32 1.0)) ys
+
+def leq : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+    gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) →
+      (match (fle y (f32 0.0)) motive (λ _ → F32)
+        | wtrue => x
+        | wfalse => f32 0.0)) ys
+
+def inv : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → frsqrt x) xs
+
+def scale : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+    gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fmul (fsub x (f32 0.5)) y) ys
+
+def quot : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → fdiv x (f32 2.0)) xs
+
+def neg1 : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → fneg x) xs
+
+def identf : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+  λ (+n : Nat) → λ (+xs : Vec F32 n) →
+    ggatherf n n xs (λ (i : Fin n) → i)
+
+def halves : run Π (n : Nat) → Vec F32 n :=
+  λ (n : Nat) → ggen F32 n (λ (i : Fin n) → f32 0.1)
+
+def negz : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    gmap F32 F32 n (λ (x : F32) → fadd x (f32 -0.0)) xs

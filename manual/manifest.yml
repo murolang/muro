@@ -64,7 +64,7 @@ pages:
   - file: machine.md
     slug: machine
     title: Machine numbers
-    summary: U8, U32, U64, and I64 are fixed-width residues. F32 and Tensor stay Nx. Nat stays Peano in the book.
+    summary: U8, U32, U64, and I64 are fixed-width residues. F32 scalars are uninterpreted. Tensor stays Nx. Nat stays Peano in the book.
     section: Language
   - file: library.md
     slug: library
@@ -79,7 +79,7 @@ pages:
   - file: gpu.md
     slug: gpu
     title: GPU
-    summary: std:gpu.muro is Fin, Vec, the combinators, U32 monoids, and a device session. --backend wgsl emits that U32 fragment as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
+    summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. --backend wgsl emits U32 and U8 kernels and F32 element kernels as WGSL, and a wgpu crate. A run outside the fragment is a comment.
     section: Language
   - file: grammar.md
     slug: grammar

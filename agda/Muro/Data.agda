@@ -1,9 +1,10 @@
 ------------------------------------------------------------------------
 -- Data declarations as ⊢ and ⊨ read them, up to conversion.
 --
---   IsData σ A        A is a Data type: Nat, Unit, Empty, or a declared
---                     data type applied to Data parameters, after ≈
---                     (Check.isData whnf-normalises before it looks).
+--   IsData σ A        A is a Data type: Nat, Unit, Empty, F32, nullary
+--                     WBool, or a declared data type applied to Data
+--                     parameters, after ≈ (Check.isData whnf-normalises
+--                     before it looks). F32 has no recursor.
 --   ReuseOk σ q A     a binder (q x : A) is admissible: + needs Data.
 --   InstParams σ T ps R
 --                     the constructor type T instantiated at the
@@ -61,6 +62,8 @@ data IsData σ where
   d-nat   : IsData σ nat
   d-unit  : IsData σ unit
   d-empty : IsData σ empty
+  d-f32   : IsData σ f32ty
+  d-wbool : IsData σ (word wbool [])
   d-dty   : ∀ {i d as e}
     → lookupData σ i ≡ ok d → Spine (dty i) as e
     → AllData σ (take (nparams d) as)
@@ -84,6 +87,8 @@ AllData-ren : ∀ {σ n k} (ρ : Fin n → Fin k) {as : List (Tm n)}
 IsData-ren ρ d-nat = d-nat
 IsData-ren ρ d-unit = d-unit
 IsData-ren ρ d-empty = d-empty
+IsData-ren ρ d-f32 = d-f32
+IsData-ren ρ d-wbool = d-wbool
 IsData-ren ρ (d-dty {d = d} {as} lk sp ad) =
   d-dty lk (Spine-ren ρ sp)
     (subst (AllData _) (renList-take ρ (nparams d) as) (AllData-ren ρ ad))
@@ -100,6 +105,8 @@ AllData-sub : ∀ {σ n k} (τ : Fin n → Tm k) {as : List (Tm n)}
 IsData-sub τ d-nat = d-nat
 IsData-sub τ d-unit = d-unit
 IsData-sub τ d-empty = d-empty
+IsData-sub τ d-f32 = d-f32
+IsData-sub τ d-wbool = d-wbool
 IsData-sub τ (d-dty {d = d} {as} lk sp ad) =
   d-dty lk (Spine-sub τ sp)
     (subst (AllData _) (subList-take τ (nparams d) as) (AllData-sub τ ad))

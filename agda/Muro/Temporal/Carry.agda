@@ -199,7 +199,11 @@ graph-final {g} {c} h (_ , _ , _ , _ , _ , _ , uL , hL , uR , hR , eqL , eqR) =
   eqL , eqR , hal (proj₁ (fin-fwd h uL hL uR hR eqL eqR))
   where
   hal : Step g (abs c) fin (abs c) → halted g (abs c) ≡ true
-  hal (finish _ _ ht) = ht
+  hal st = hal-end (abs c) st
+    where
+    -- Match `finish` while the end configuration is still a variable.
+    hal-end : ∀ r → Step g (abs c) fin r → halted g (abs c) ≡ true
+    hal-end _ (finish _ _ ht) = ht
 
 source-final : ∀ {g c} → Hold g c →
                l2r c ≡ [] → r2l c ≡ [] → halted g (abs c) ≡ true →

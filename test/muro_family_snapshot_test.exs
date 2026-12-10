@@ -856,7 +856,7 @@ defmodule Muro.FamilySnapshotTest do
 
   defp capture_emit(path, backend) do
     capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", backend]) end)
-    |> String.replace(~r/^==> \S+\n/, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp write_manifest(dir, modules) do
@@ -888,7 +888,7 @@ defmodule Muro.FamilySnapshotTest do
   defp capture(fun) do
     fun
     |> capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp check_error(dir) do

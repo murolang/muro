@@ -102,6 +102,52 @@ wop≡ᵇ wlink       wlink        = true
 wop≡ᵇ wlaw        wlaw         = true
 wop≡ᵇ _           _            = false
 
+------------------------------------------------------------------------
+-- F32 scalar operators. One former, like `word`. `flit` stores a
+-- binary32 bit pattern as a natural number. It is a name. Nothing in
+-- this module interprets the bits. The other operators do not reduce.
+------------------------------------------------------------------------
+
+data FOp : Set where
+  flit   : ℕ → FOp
+  fneg   : FOp
+  frsqrt : FOp
+  fadd   : FOp
+  fsub   : FOp
+  fmul   : FOp
+  fdiv   : FOp
+  fmin   : FOp
+  fmax   : FOp
+  flt    : FOp
+  fle    : FOp
+
+fop≡ᵇ : FOp → FOp → Bool
+fop≡ᵇ (flit n) (flit n′) = n ≡ᵇ n′
+fop≡ᵇ fneg     fneg      = true
+fop≡ᵇ frsqrt   frsqrt    = true
+fop≡ᵇ fadd     fadd      = true
+fop≡ᵇ fsub     fsub      = true
+fop≡ᵇ fmul     fmul      = true
+fop≡ᵇ fdiv     fdiv      = true
+fop≡ᵇ fmin     fmin      = true
+fop≡ᵇ fmax     fmax      = true
+fop≡ᵇ flt      flt       = true
+fop≡ᵇ fle      fle       = true
+fop≡ᵇ _        _         = false
+
+showFOp : FOp → String
+showFOp (flit n) = "f32#" ++ show n
+showFOp fneg     = "fneg"
+showFOp frsqrt   = "frsqrt"
+showFOp fadd     = "fadd"
+showFOp fsub     = "fsub"
+showFOp fmul     = "fmul"
+showFOp fdiv     = "fdiv"
+showFOp fmin     = "fmin"
+showFOp fmax     = "fmax"
+showFOp flt      = "flt"
+showFOp fle      = "fle"
+
 showKind : WKind → String
 showKind ku8  = "U8"
 showKind ku32 = "U32"
@@ -199,6 +245,8 @@ data Tm (n : ℕ) : Set where
   -- Fixed-width words. One former, so U8, U32, U64, and I64 share a
   -- residue arithmetic (Muro.Word). I64's type is still `i64`.
   word   : WOp → List (Tm n) → Tm n
+  -- F32 scalars. Uninterpreted: no equation beyond congruence of arguments.
+  f32    : FOp → List (Tm n) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -278,6 +326,7 @@ mutual
   showTm (toi64 t)    = "toI64(" ++ showTm t ++ ")"
   showTm (packi x y)  = "packI(" ++ showTm x ++ " " ++ showTm y ++ ")"
   showTm (word op ts) = showWOp op ++ "(" ++ showArgs ts ++ ")"
+  showTm (f32 op ts)  = showFOp op ++ "(" ++ showArgs ts ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

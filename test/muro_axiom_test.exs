@@ -329,6 +329,7 @@ defmodule Muro.AxiomTest do
     capture_io(fn ->
       assert Mix.Tasks.Muro.Check.run([path]) == :ok
     end)
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp write!(name, src) do

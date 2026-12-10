@@ -3,9 +3,10 @@
 -- the reference. The WGSL backend recognises a call of one of them.
 -- Lengths are erased wherever a constructor does not need them at run
 -- time, so one index can be named in several erased arguments.
--- ggather and gscan copy a U32. gscan8 copies a U8. An abstract element
--- is not copyable, so those three name the element. gmap, gzip, ggen,
--- and greduce use each element once and stay polymorphic.
+-- ggather and gscan copy a U32. ggatherf copies an F32. gscan8 copies
+-- a U8. An abstract element is not copyable, so those four name the
+-- element. gmap, gzip, ggen, and greduce use each element once and stay
+-- polymorphic.
 -- gscatter is absent. An injective index map does not write every slot.
 
 data Fin : Nat → Type where
@@ -99,6 +100,10 @@ def ggen : run Π (-A : Type) → Π (n : Nat) → Π (+f : Fin n → A) → Vec
 def ggather : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec U32 m) → Π (+p : Fin n → Fin m) → Vec U32 n :=
   λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec U32 m) → λ (+p : Fin n → Fin m) →
     gmap (Fin n) U32 n (λ (i : Fin n) → vlookup U32 m (p i) xs) (fins n)
+
+def ggatherf : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec F32 m) → Π (+p : Fin n → Fin m) → Vec F32 n :=
+  λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec F32 m) → λ (+p : Fin n → Fin m) →
+    gmap (Fin n) F32 n (λ (i : Fin n) → vlookup F32 m (p i) xs) (fins n)
 
 def fold-monoid : run Π (-A : Type) → Π (-n : Nat) → Π (+op : A → A → A) → Π (e : A) → Π (xs : Vec A n) → A :=
   λ (-A : Type) → λ (-n : Nat) → λ (+op : A → A → A) → λ (e : A) → λ (xs : Vec A n) →

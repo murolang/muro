@@ -273,14 +273,14 @@ mutual
   ... | yes′ eq = ⊥-elim (¬ab eq)
   ... | no′ _ with role-eq r a
   ... | no′ ¬ra = ⊥-elim (¬ra refl)
-  ... | yes′ refl = cong (mapL (send b ℓ A)) (local-complete d)
+  ... | yes′ _ = cong (mapL (send b ℓ A)) (local-complete d)
   local-complete (jrecv {a} {b} {ℓ} {A} {g} {r} ¬ab ¬ra refl d) with role-eq a b
   ... | yes′ eq = ⊥-elim (¬ab eq)
   ... | no′ _ with role-eq r a
   ... | yes′ eq = ⊥-elim (¬ra eq)
   ... | no′ _ with role-eq r b
   ... | no′ ¬rb = ⊥-elim (¬rb refl)
-  ... | yes′ refl = cong (mapL (recv a ℓ A)) (local-complete d)
+  ... | yes′ _ = cong (mapL (recv a ℓ A)) (local-complete d)
   local-complete (jskip {a} {b} {_} {_} {g} {r} ¬ab ¬ra ¬rb d) with role-eq a b
   ... | yes′ eq = ⊥-elim (¬ab eq)
   ... | no′ _ with role-eq r a
@@ -290,7 +290,7 @@ mutual
   ... | no′ _ = local-complete d
   local-complete (jsel {p} {bs} {r} {as} refl al two) with role-eq r p
   ... | no′ ¬rp = ⊥-elim (¬rp refl)
-  ... | yes′ refl = sel-complete (locals-complete al) two
+  ... | yes′ _ = sel-complete (locals-complete al) two
   local-complete (jbra {p} {bs} {r} {as} ¬rp al two) with role-eq r p
   ... | yes′ eq = ⊥-elim (¬rp eq)
   ... | no′ _ = bra-complete (locals-complete al) two
@@ -858,7 +858,7 @@ place-send {a} {b} {ℓ} {A} {g} ¬ab ns ch with role-eq a b
 ... | yes′ eq = ⊥-elim (¬ab eq)
 ... | no′ _ with role-eq a a
 ... | no′ ¬aa = ⊥-elim (¬aa refl)
-... | yes′ refl = send-place b ℓ A (local g a) (local-total g a ns ch)
+... | yes′ _ = send-place b ℓ A (local g a) (local-total g a ns ch)
 
 place-recv : ∀ {a b ℓ A g} → ¬ (a ≡ b) → no-self? g ≡ true → choices? g ≡ true →
   place (comm a b ℓ A g) b ≡ recv a ℓ A (place g b)
@@ -868,7 +868,7 @@ place-recv {a} {b} {ℓ} {A} {g} ¬ab ns ch with role-eq a b
 ... | yes′ eq = ⊥-elim (¬ab (sym eq))
 ... | no′ _ with role-eq b b
 ... | no′ ¬bb = ⊥-elim (¬bb refl)
-... | yes′ refl = recv-place a ℓ A (local g b) (local-total g b ns ch)
+... | yes′ _ = recv-place a ℓ A (local g b) (local-total g b ns ch)
 
 place-skip : ∀ {a b ℓ A g r} → ¬ (a ≡ b) → ¬ (r ≡ a) → ¬ (r ≡ b) →
   no-self? g ≡ true → choices? g ≡ true →
@@ -1205,7 +1205,7 @@ set-hit : ∀ f r L rs → distinct? rs ≡ true → Has r rs →
   set r L (buildP f rs) ≡ buildP (upd f r L) rs
 set-hit _ _ _ [] _ ()
 set-hit f r L (s ∷ rs) dst h with role-eq r s
-set-hit f r L (s ∷ rs) dst hhere | yes′ refl =
+set-hit f r L (s ∷ rs) dst hhere | yes′ _ =
   cong (λ S → (s , L) ∷ S)
     (sym (build-upd-miss f r L rs
       (not-true (mem s rs) (left (not (mem s rs)) (distinct? rs) dst))))
@@ -1318,13 +1318,27 @@ fired (g-under {a} {b} {ℓ} {A} {c = c} {d = d} {k = k} {B = B} {g = g} {g′ =
   in trans skip-c (trans send-i (cong (send d k B) (sym skip-c′)))
    , trans skip-d (trans recv-i (cong (recv c k B) (sym skip-d′)))
 
+-- Match `jrecv` while the receiver and the receive fields are still
+-- variables. The caller instantiates them with `refl`.
+fire-send-go : ∀ {a b ℓ A g r a′ ℓ′ A′ La Lb} →
+  r ≡ b →
+  a ≡ a′ →
+  ℓ ≡ ℓ′ →
+  A ≡ A′ →
+  ¬ (a ≡ b) →
+  g ↾ a ≡ La →
+  comm a b ℓ A g ↾ r ≡ recv a′ ℓ′ A′ Lb →
+  Σ GType (λ g′ → comm a b ℓ A g ─[ msg a b ℓ A ]→ᵍ g′ × g′ ↾ a ≡ La × g′ ↾ b ≡ Lb)
+fire-send-go {g = g} {Lb = Lb} eqr _ _ _ ¬ab da (jrecv _ _ rb db) =
+  g , g-msg ¬ab , da , subst (λ z → g ↾ z ≡ Lb) rb db
+fire-send-go eqr _ _ _ _ _ (jskip _ _ ¬rb _) = ⊥-elim (¬rb eqr)
+
 mutual
   fire-send : ∀ {a b ℓ A g La Lb} → ¬ (a ≡ b) →
     g ↾ a ≡ La →
     comm a b ℓ A g ↾ b ≡ recv a ℓ A Lb →
     Σ GType (λ g′ → comm a b ℓ A g ─[ msg a b ℓ A ]→ᵍ g′ × g′ ↾ a ≡ La × g′ ↾ b ≡ Lb)
-  fire-send ¬ab da (jrecv _ _ refl db) = _ , g-msg ¬ab , da , db
-  fire-send _ _ (jskip _ _ ¬bb _) = ⊥-elim (¬bb refl)
+  fire-send ¬ab da pr = fire-send-go refl refl refl refl ¬ab da pr
 
   fire-under : ∀ {p q m B g0 a b ℓ A La Lb} →
     ¬ (a ≡ b) → ¬ (p ≡ q) → ¬ (a ≡ p) → ¬ (a ≡ q) →
@@ -1487,7 +1501,7 @@ mutual
     no-self? (choice r bs) ≡ true → choices? (choice r bs) ≡ true →
     Ready r ℓ (build (choice r bs) (r ∷ rs))
   ready-hit {ℓ} {bs} r rs arm dst ns ch with choice-pack {q = r} {bs} {r} ns ch
-  ... | as , al , inj₁ (refl , peq) =
+  ... | as , al , inj₁ (_ , peq) =
     subst (λ L → Ready r ℓ ((r , L) ∷ build (choice r bs) rs)) (sym peq)
       (r-here (arm-witness arm al)
         (mk-rest rs arm

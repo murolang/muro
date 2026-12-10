@@ -553,7 +553,7 @@ defmodule Muro.EmitPytestTest do
   defp capture(fun) do
     fun
     |> ExUnit.CaptureIO.capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp tmp_dir do

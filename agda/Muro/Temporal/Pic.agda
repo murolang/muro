@@ -166,7 +166,7 @@ data Ord : ℕ → ℕ → List (ℕ × Block) → Set where
 
 findB-here : ∀ i b bs → findB i ((i , b) ∷ bs) ≡ b
 findB-here i b bs with i ≟ℕ i
-... | yes refl = refl
+... | yes _ = refl
 ... | no ¬eq = ⊥-elim (¬eq refl)
 
 findB-skip : ∀ i j b bs → i ≢ j → findB i ((j , b) ∷ bs) ≡ findB i bs

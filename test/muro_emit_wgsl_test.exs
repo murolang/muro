@@ -168,6 +168,118 @@ defmodule Muro.EmitWgslTest do
     assert law_reason(:link) == "wlink is outside the U32 fragment"
   end
 
+  @f32_kernels ~w(saxpy clamp lower leq inv scale quot neg1 identf halves negz)
+
+  test "F32 element kernels are array<f32> shaders" do
+    assert {:ok, text} = emit_src(f32_book())
+
+    for name <- @f32_kernels do
+      assert text =~ "// kernel #{name}\n", "missing kernel #{name}"
+      refute text =~ "// refused #{name}:", "refused #{name}"
+      src = kernel_src(text, name)
+      assert src =~ "array<f32>", name
+      refute src =~ ~r/(^|[^0-9])\d+\.\d+/, name
+    end
+
+    saxpy = kernel_src(text, "saxpy")
+    assert saxpy =~ "bitcast<f32>(params.s_a)"
+    assert saxpy =~ "(bitcast<f32>(params.s_a) * xs[muro_ix])"
+    assert saxpy =~ "out[muro_ix] ="
+
+    clamp = kernel_src(text, "clamp")
+    assert clamp =~ "bitcast<f32>(0x00000000u)"
+    assert clamp =~ "bitcast<f32>(0x3F800000u)"
+    assert clamp =~ "min("
+    assert clamp =~ "max("
+
+    lower = kernel_src(text, "lower")
+    assert lower =~ "select(bitcast<f32>(0x3F800000u), ys[muro_ix],"
+    assert lower =~ "<"
+    assert kernel_src(text, "leq") =~ "<="
+    assert kernel_src(text, "inv") =~ "inverseSqrt("
+    assert kernel_src(text, "scale") =~ " * "
+    assert kernel_src(text, "quot") =~ " / "
+    assert kernel_src(text, "neg1") =~ "(-("
+    assert kernel_src(text, "halves") =~ "bitcast<f32>(0x3DCCCCCDu)"
+    assert kernel_src(text, "negz") =~ "bitcast<f32>(0x80000000u)"
+    assert kernel_src(text, "identf") =~ "xs[muro_ix]"
+
+    refute text =~ "fn reduce_tile"
+    refute text =~ "fn scan_tile"
+    refute text =~ "fn scan_add"
+    refute text =~ "unsafe"
+  end
+
+  test "the F32 host crate copies bytes and keeps the U32 job" do
+    dir = tmp("f32crate")
+    assert {:ok, _} = emit_src(f32_book(), dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~
+             "pub fn saxpy(gpu: &Gpu, a: f32, xs: &[f32], ys: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert lib =~ "f32_word(a)"
+    assert lib =~ "f32_words(xs)"
+    assert lib =~ "f32_words(ys)"
+    assert lib =~ ".map(words_f32)"
+    assert lib =~ "u32::from_le_bytes(x.to_le_bytes())"
+    assert lib =~ "f32::from_le_bytes(w.to_le_bytes())"
+    assert lib =~ "pub fn identf(gpu: &Gpu, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+    assert lib =~ "pub fn halves(gpu: &Gpu, n: u64) -> Result<Vec<f32>, GpuError>"
+    refute lib =~ "unsafe"
+    refute lib =~ "bytemuck"
+    refute lib =~ "transmute"
+
+    u32 = tmp("u32crate")
+    assert {:ok, _} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: u32)
+    u32_lib = File.read!(Path.join(u32, "src/lib.rs"))
+    assert u32_lib =~ "Result<Vec<u32>, GpuError>"
+    refute u32_lib =~ "fn f32_word"
+    refute u32_lib =~ "Vec<f32>"
+  end
+
+  test "greduce and gscan of F32 are named refusals" do
+    reduce = %{
+      name: "bad_reduce",
+      mode: :run,
+      type: :f32ty,
+      body:
+        {:lam, :erased, :nat, "n",
+         {:lam, :affine, {:app, {:app, {:var, "Vec"}, :f32ty}, {:var, "n"}}, "xs",
+          {:app, {:app, {:app, {:app, {:var, "greduce"}, :f32ty}, {:var, "n"}}, {:var, "m"}},
+           {:var, "xs"}}}}
+    }
+
+    scan = %{
+      name: "bad_scan",
+      mode: :run,
+      type: {:var, "U32"},
+      body:
+        {:lam, :erased, :nat, "n",
+         {:lam, :affine, {:app, {:app, {:var, "Vec"}, {:var, "U32"}}, {:var, "n"}}, "xs",
+          {:app, {:app, {:app, {:var, "gscan"}, {:var, "n"}}, {:f32, :fadd, []}}, {:var, "xs"}}}}
+    }
+
+    index = %{
+      name: "bad_index",
+      mode: :run,
+      type: :f32ty,
+      body:
+        {:lam, :affine, :nat, "n",
+         {:lam, :affine, {:app, {:app, {:var, "Vec"}, :f32ty}, {:var, "n"}}, "xs",
+          {:app,
+           {:app, {:app, {:app, {:var, "ggatherf"}, {:var, "n"}}, {:var, "n"}}, {:var, "xs"}},
+           {:lam, :affine, :nat, "i", {:f32, :fadd, []}}}}}
+    }
+
+    kernels = Muro.Emit.Wgsl.kernels([reduce, scan, index])
+    assert kernel_reason(kernels, "bad_reduce") == "greduce is outside the F32 fragment"
+    assert kernel_reason(kernels, "bad_scan") == "gscan is outside the F32 fragment"
+
+    assert kernel_reason(kernels, "bad_index") ==
+             "non-scalar body is outside the U32 fragment"
+  end
+
   test "--out is only valid with wgsl" do
     assert {:raise, "", "--out is only valid with --backend wgsl"} =
              Muro.CLI.Emit.run(["examples/vec.muro", "--backend", "rust", "--out", "out"])
@@ -208,6 +320,28 @@ defmodule Muro.EmitWgslTest do
       System.cmd(
         "cargo",
         ["run", "--quiet", "--release", "--locked", "--" | files ++ schedule],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "naga validates the F32 element kernels" do
+    dir = tmp("f32naga")
+    assert {:ok, paths} = emit_src(f32_book(), dir)
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+
+    for name <- @f32_kernels do
+      assert Enum.any?(files, &String.ends_with?(&1, "/#{name}.wgsl")), "missing #{name}.wgsl"
+    end
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
         cd: root,
         stderr_to_stdout: true
       )
@@ -515,6 +649,77 @@ defmodule Muro.EmitWgslTest do
     wrapped = Bitwise.band(67_108_864 * 64, 0xFFFFFFFF)
     assert wrapped == 0
     assert host.linear_group(1024, 1024) == 67_108_864
+  end
+
+  defp kernel_reason(kernels, name) do
+    Enum.find(kernels, &(&1.name == name)).reason
+  end
+
+  defp emit_src(src, out \\ nil) do
+    dir = tmp("book")
+    path = Path.join(dir, "f32.muro")
+    File.write!(path, src)
+
+    if out do
+      Muro.emit_wgsl(path, out: out)
+    else
+      Muro.emit_wgsl(path)
+    end
+  end
+
+  defp f32_book do
+    """
+    import "std:gpu.muro"
+
+    def saxpy : run Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd (fmul a x) y) ys
+
+    def clamp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fmin (fmax x (f32 0.0)) (f32 1.0)) xs
+
+    def lower : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) →
+          (match (flt x (f32 0.0)) motive (λ _ → F32)
+            | wtrue => y
+            | wfalse => f32 1.0)) ys
+
+    def leq : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) →
+          (match (fle y (f32 0.0)) motive (λ _ → F32)
+            | wtrue => x
+            | wfalse => f32 0.0)) ys
+
+    def inv : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → frsqrt x) xs
+
+    def scale : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fmul (fsub x (f32 0.5)) y) ys
+
+    def quot : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fdiv x (f32 2.0)) xs
+
+    def neg1 : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fneg x) xs
+
+    def identf : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (+n : Nat) → λ (+xs : Vec F32 n) →
+        ggatherf n n xs (λ (i : Fin n) → i)
+
+    def halves : run Π (n : Nat) → Vec F32 n :=
+      λ (n : Nat) → ggen F32 n (λ (i : Fin n) → f32 0.1)
+
+    def negz : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd x (f32 -0.0)) xs
+    """
   end
 
   defp refuse(src) do

@@ -1,0 +1,10 @@
+import "std:gpu.muro"
+
+-- greduce takes a Monoid parameter. A Monoid F32 value cannot be built
+-- here: an identity at F32 is refused, and a run that reaches an axiom
+-- is refused. gscan takes Monoid U32, so a checking book cannot apply
+-- it to F32. The synthetic kernel test locks that comment.
+
+def sumf : run Π (m : Monoid F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → F32 :=
+  λ (m : Monoid F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+    greduce F32 n m xs

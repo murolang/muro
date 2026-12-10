@@ -110,7 +110,7 @@ open import Data.Product using (_×_; _,_; proj₁; proj₂; Σ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.String.Base using (String)
 open import Data.String.Properties using (_≟_; _==_)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; _≢_; refl; sym; trans; cong; subst)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; _≢_; refl; sym; trans; cong; subst; subst₂)
 open import Relation.Nullary.Decidable.Core using (Dec)
 open import Relation.Nullary.Decidable.Core using () renaming (yes to yes′; no to no′)
 
@@ -164,6 +164,36 @@ just≢nothing ()
 just-inj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
 just-inj refl = refl
 
+------------------------------------------------------------------------
+-- Constructor injectivity for the mutual field/declaration syntax.
+-- These hold by matching refl and do not use K; they let the
+-- decidable equalities below avoid matching refl after a `with`.
+------------------------------------------------------------------------
+
+fBound-inj : ∀ {m n} → fBound m ≡ fBound n → m ≡ n
+fBound-inj refl = refl
+
+fPair-inj : ∀ {a b c d} → fPair a b ≡ fPair c d → (a ≡ c) × (b ≡ d)
+fPair-inj refl = refl , refl
+
+fSelf-inj : ∀ {fs gs} → fSelf fs ≡ fSelf gs → fs ≡ gs
+fSelf-inj refl = refl
+
+fDat-inj : ∀ {d fs e gs} → fDat d fs ≡ fDat e gs → (d ≡ e) × (fs ≡ gs)
+fDat-inj refl = refl , refl
+
+∷ᶠ-inj : ∀ {f fs g gs} → _∷_ {A = Fld} f fs ≡ g ∷ gs → (f ≡ g) × (fs ≡ gs)
+∷ᶠ-inj refl = refl , refl
+
+ctor-inj : ∀ {x fs y gs} → ctor x fs ≡ ctor y gs → (x ≡ y) × (fs ≡ gs)
+ctor-inj refl = refl , refl
+
+∷ᶜ-inj : ∀ {c cs d ds} → _∷_ {A = Ctor} c cs ≡ d ∷ ds → (c ≡ d) × (cs ≡ ds)
+∷ᶜ-inj refl = refl , refl
+
+mkDecl-inj : ∀ {x m cs y n ds} → mkDecl x m cs ≡ mkDecl y n ds → (x ≡ y) × (m ≡ n) × (cs ≡ ds)
+mkDecl-inj refl = refl , refl , refl
+
 mutual
   fld≟ : (a b : Fld) → Dec (a ≡ b)
   fld≟ fNat fNat = yes′ refl
@@ -176,8 +206,8 @@ mutual
   fld≟ fNat (fDat _ _) = no′ (λ ())
   fld≟ (fBound _) fNat = no′ (λ ())
   fld≟ (fBound m) (fBound n) with m ≟ℕ n
-  ... | yes′ refl = yes′ refl
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+  ... | yes′ m≡ = yes′ (cong fBound m≡)
+  ... | no′ ¬eq = no′ (λ e → ¬eq (fBound-inj e))
   fld≟ (fBound _) fBit = no′ (λ ())
   fld≟ (fBound _) fUnit = no′ (λ ())
   fld≟ (fBound _) (fPair _ _) = no′ (λ ())
@@ -204,11 +234,10 @@ mutual
   fld≟ (fPair _ _) (fBound _) = no′ (λ ())
   fld≟ (fPair _ _) fBit = no′ (λ ())
   fld≟ (fPair _ _) fUnit = no′ (λ ())
-  fld≟ (fPair a b) (fPair c d) with fld≟ a c
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with fld≟ b d
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  fld≟ (fPair a b) (fPair c d) with fld≟ a c | fld≟ b d
+  ... | yes′ a≡ | yes′ b≡ = yes′ (trans (cong (λ x → fPair x b) a≡) (cong (fPair c) b≡))
+  ... | no′ ¬eq | _       = no′ (λ e → ¬eq (proj₁ (fPair-inj e)))
+  ... | _       | no′ ¬eq = no′ (λ e → ¬eq (proj₂ (fPair-inj e)))
   fld≟ (fPair _ _) (fPar _) = no′ (λ ())
   fld≟ (fPair _ _) (fSelf _) = no′ (λ ())
   fld≟ (fPair _ _) (fDat _ _) = no′ (λ ())
@@ -218,8 +247,8 @@ mutual
   fld≟ (fPar _) fUnit = no′ (λ ())
   fld≟ (fPar _) (fPair _ _) = no′ (λ ())
   fld≟ (fPar m) (fPar n) with m ≟ℕ n
-  ... | yes′ refl = yes′ refl
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+  ... | yes′ m≡ = yes′ (cong fPar m≡)
+  ... | no′ ¬eq = no′ (λ e → ¬eq (cong (λ { (fPar k) → k ; _ → m }) e))
   fld≟ (fPar _) (fSelf _) = no′ (λ ())
   fld≟ (fPar _) (fDat _ _) = no′ (λ ())
   fld≟ (fSelf _) fNat = no′ (λ ())
@@ -229,8 +258,8 @@ mutual
   fld≟ (fSelf _) (fPair _ _) = no′ (λ ())
   fld≟ (fSelf _) (fPar _) = no′ (λ ())
   fld≟ (fSelf fs) (fSelf gs) with flds≟ fs gs
-  ... | yes′ refl = yes′ refl
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+  ... | yes′ fs≡ = yes′ (cong fSelf fs≡)
+  ... | no′ ¬eq = no′ (λ e → ¬eq (fSelf-inj e))
   fld≟ (fSelf _) (fDat _ _) = no′ (λ ())
   fld≟ (fDat _ _) fNat = no′ (λ ())
   fld≟ (fDat _ _) (fBound _) = no′ (λ ())
@@ -239,47 +268,43 @@ mutual
   fld≟ (fDat _ _) (fPair _ _) = no′ (λ ())
   fld≟ (fDat _ _) (fPar _) = no′ (λ ())
   fld≟ (fDat _ _) (fSelf _) = no′ (λ ())
-  fld≟ (fDat d fs) (fDat e gs) with decl≟ d e
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with flds≟ fs gs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  fld≟ (fDat d fs) (fDat e gs) with decl≟ d e | flds≟ fs gs
+  ... | yes′ d≡ | yes′ fs≡ = yes′ (trans (cong (λ x → fDat x fs) d≡) (cong (fDat e) fs≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (fDat-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (fDat-inj q)))
 
   flds≟ : (fs gs : List Fld) → Dec (fs ≡ gs)
   flds≟ [] [] = yes′ refl
   flds≟ [] (_ ∷ _) = no′ (λ ())
   flds≟ (_ ∷ _) [] = no′ (λ ())
-  flds≟ (f ∷ fs) (g ∷ gs) with fld≟ f g
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with flds≟ fs gs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  flds≟ (f ∷ fs) (g ∷ gs) with fld≟ f g | flds≟ fs gs
+  ... | yes′ f≡ | yes′ fs≡ = yes′ (trans (cong (_∷ fs) f≡) (cong (g ∷_) fs≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (∷ᶠ-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (∷ᶠ-inj q)))
 
   ctor≟ : (c d : Ctor) → Dec (c ≡ d)
-  ctor≟ (ctor x fs) (ctor y gs) with x ≟ y
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with flds≟ fs gs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ctor≟ (ctor x fs) (ctor y gs) with x ≟ y | flds≟ fs gs
+  ... | yes′ x≡ | yes′ fs≡ = yes′ (trans (cong (λ z → ctor z fs) x≡) (cong (ctor y) fs≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (ctor-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (ctor-inj q)))
 
   ctors≟ : (cs ds : List Ctor) → Dec (cs ≡ ds)
   ctors≟ [] [] = yes′ refl
   ctors≟ [] (_ ∷ _) = no′ (λ ())
   ctors≟ (_ ∷ _) [] = no′ (λ ())
-  ctors≟ (c ∷ cs) (d ∷ ds) with ctor≟ c d
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with ctors≟ cs ds
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ctors≟ (c ∷ cs) (d ∷ ds) with ctor≟ c d | ctors≟ cs ds
+  ... | yes′ c≡ | yes′ cs≡ = yes′ (trans (cong (_∷ cs) c≡) (cong (d ∷_) cs≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (∷ᶜ-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (∷ᶜ-inj q)))
 
   decl≟ : (d e : Decl) → Dec (d ≡ e)
-  decl≟ (mkDecl x m cs) (mkDecl y n ds) with x ≟ y
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with m ≟ℕ n
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with ctors≟ cs ds
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  decl≟ (mkDecl x m cs) (mkDecl y n ds) with x ≟ y | m ≟ℕ n | ctors≟ cs ds
+  ... | yes′ x≡ | yes′ m≡ | yes′ cs≡ =
+    yes′ (trans (cong (λ z → mkDecl z m cs) x≡)
+         (trans (cong (λ z → mkDecl y z cs) m≡) (cong (mkDecl y n) cs≡)))
+  ... | no′ ¬eq | _ | _ = no′ (λ q → ¬eq (proj₁ (mkDecl-inj q)))
+  ... | _ | no′ ¬eq | _ = no′ (λ q → ¬eq (proj₁ (proj₂ (mkDecl-inj q))))
+  ... | _ | _ | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (proj₂ (mkDecl-inj q))))
 
 ------------------------------------------------------------------------
 -- The payload types. `pair` is a tuple. `rec` is a fixed map, one
@@ -348,28 +373,55 @@ mutual
     var  : ∀ {A} → String → ValExpr A
     call : ∀ {A} → String → List VArg → ValExpr A
 
+nlit-inj : ∀ {m n} → nlit m ≡ nlit n → m ≡ n
+nlit-inj refl = refl
+
+nvar-inj : ∀ {x y} → nvar x ≡ nvar y → x ≡ y
+nvar-inj refl = refl
+
+named-inj : ∀ {n A fs m B gs} → named n A fs ≡ named m B gs → (n ≡ m) × (A ≡ B) × (fs ≡ gs)
+named-inj refl = refl , refl , refl
+
+pair-inj : ∀ {A B C D} → pair A B ≡ pair C D → (A ≡ C) × (B ≡ D)
+pair-inj refl = refl , refl
+
+rec-inj : ∀ {fs gs : Fields} → _≡_ {A = Ty} (rec fs) (rec gs) → fs ≡ gs
+rec-inj refl = refl
+
+vec-inj : ∀ {A e B f} → vec A e ≡ vec B f → (A ≡ B) × (e ≡ f)
+vec-inj refl = refl , refl
+
+dat-inj : ∀ {d as e bs} → dat d as ≡ dat e bs → (d ≡ e) × (as ≡ bs)
+dat-inj refl = refl , refl
+
+∷ᵗ-inj : ∀ {A as B bs} → _∷_ {A = Ty} A as ≡ B ∷ bs → (A ≡ B) × (as ≡ bs)
+∷ᵗ-inj refl = refl , refl
+
+∷ˢ-inj : ∀ {x xs y ys} → _∷_ {A = String} x xs ≡ y ∷ ys → (x ≡ y) × (xs ≡ ys)
+∷ˢ-inj refl = refl , refl
+
 nexp≟ : (e f : NExp) → Dec (e ≡ f)
 nexp≟ (nlit m) (nlit n) with m ≟ℕ n
-... | yes′ refl = yes′ refl
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+... | yes′ m≡ = yes′ (cong nlit m≡)
+... | no′ ¬eq = no′ (λ e → ¬eq (nlit-inj e))
 nexp≟ (nlit _) (nvar _) = no′ (λ ())
 nexp≟ (nvar _) (nlit _) = no′ (λ ())
 nexp≟ (nvar x) (nvar y) with x ≟ y
-... | yes′ refl = yes′ refl
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+... | yes′ x≡ = yes′ (cong nvar x≡)
+... | no′ ¬eq = no′ (λ e → ¬eq (nvar-inj e))
 
 mutual
   fields≟ : (fs gs : Fields) → Dec (fs ≡ gs)
   fields≟ noFields noFields = yes′ refl
   fields≟ noFields (named _ _ _) = no′ (λ ())
   fields≟ (named _ _ _) noFields = no′ (λ ())
-  fields≟ (named n A fs) (named m B gs) with n ≟ m
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with ty≟ A B
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with fields≟ fs gs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  fields≟ (named n A fs) (named m B gs) with n ≟ m | ty≟ A B | fields≟ fs gs
+  ... | yes′ n≡ | yes′ A≡ | yes′ fs≡ =
+    yes′ (trans (cong (λ z → named z A fs) n≡)
+         (trans (cong (λ z → named m z fs) A≡) (cong (named m B) fs≡)))
+  ... | no′ ¬eq | _ | _ = no′ (λ q → ¬eq (proj₁ (named-inj q)))
+  ... | _ | no′ ¬eq | _ = no′ (λ q → ¬eq (proj₁ (proj₂ (named-inj q))))
+  ... | _ | _ | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (proj₂ (named-inj q))))
 
   ty≟ : (A B : Ty) → Dec (A ≡ B)
   ty≟ nat nat = yes′ refl
@@ -396,11 +448,10 @@ mutual
   ty≟ (pair _ _) nat = no′ (λ ())
   ty≟ (pair _ _) bit = no′ (λ ())
   ty≟ (pair _ _) unit = no′ (λ ())
-  ty≟ (pair A B) (pair C D) with ty≟ A C
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with ty≟ B D
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ty≟ (pair A B) (pair C D) with ty≟ A C | ty≟ B D
+  ... | yes′ A≡ | yes′ B≡ = yes′ (trans (cong (λ z → pair z B) A≡) (cong (pair C) B≡))
+  ... | no′ ¬eq | _       = no′ (λ q → ¬eq (proj₁ (pair-inj q)))
+  ... | _       | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (pair-inj q)))
   ty≟ (pair _ _) (rec _) = no′ (λ ())
   ty≟ (pair _ _) (vec _ _) = no′ (λ ())
   ty≟ (pair _ _) (dat _ _) = no′ (λ ())
@@ -409,8 +460,8 @@ mutual
   ty≟ (rec _) unit = no′ (λ ())
   ty≟ (rec _) (pair _ _) = no′ (λ ())
   ty≟ (rec fs) (rec gs) with fields≟ fs gs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ... | yes′ fs≡ = yes′ (cong rec fs≡)
+  ... | no′ ¬eq = no′ (λ q → ¬eq (rec-inj q))
   ty≟ (rec _) (vec _ _) = no′ (λ ())
   ty≟ (rec _) (dat _ _) = no′ (λ ())
   ty≟ (vec _ _) nat = no′ (λ ())
@@ -418,11 +469,10 @@ mutual
   ty≟ (vec _ _) unit = no′ (λ ())
   ty≟ (vec _ _) (pair _ _) = no′ (λ ())
   ty≟ (vec _ _) (rec _) = no′ (λ ())
-  ty≟ (vec A e) (vec B f) with ty≟ A B
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with nexp≟ e f
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ty≟ (vec A e) (vec B f) with ty≟ A B | nexp≟ e f
+  ... | yes′ A≡ | yes′ e≡ = yes′ (trans (cong (λ z → vec z e) A≡) (cong (vec B) e≡))
+  ... | no′ ¬eq | _       = no′ (λ q → ¬eq (proj₁ (vec-inj q)))
+  ... | _       | no′ ¬eq = no′ (λ q → ¬eq (proj₂ (vec-inj q)))
   ty≟ (vec _ _) (dat _ _) = no′ (λ ())
   ty≟ (dat _ _) nat = no′ (λ ())
   ty≟ (dat _ _) bit = no′ (λ ())
@@ -430,21 +480,19 @@ mutual
   ty≟ (dat _ _) (pair _ _) = no′ (λ ())
   ty≟ (dat _ _) (rec _) = no′ (λ ())
   ty≟ (dat _ _) (vec _ _) = no′ (λ ())
-  ty≟ (dat d as) (dat e bs) with decl≟ d e
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with tys≟ as bs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  ty≟ (dat d as) (dat e bs) with decl≟ d e | tys≟ as bs
+  ... | yes′ d≡ | yes′ as≡ = yes′ (trans (cong (λ z → dat z as) d≡) (cong (dat e) as≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (dat-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (dat-inj q)))
 
   tys≟ : (as bs : List Ty) → Dec (as ≡ bs)
   tys≟ [] [] = yes′ refl
   tys≟ [] (_ ∷ _) = no′ (λ ())
   tys≟ (_ ∷ _) [] = no′ (λ ())
-  tys≟ (A ∷ as) (B ∷ bs) with ty≟ A B
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl with tys≟ as bs
-  ... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-  ... | yes′ refl = yes′ refl
+  tys≟ (A ∷ as) (B ∷ bs) with ty≟ A B | tys≟ as bs
+  ... | yes′ A≡ | yes′ as≡ = yes′ (trans (cong (_∷ as) A≡) (cong (B ∷_) as≡))
+  ... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (∷ᵗ-inj q)))
+  ... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (∷ᵗ-inj q)))
 
 ------------------------------------------------------------------------
 -- One continuation after the payload. An indexed bit has two
@@ -2833,15 +2881,23 @@ data Fits : Fields → List (String × String) → Set where
   fits-nil  : Fits noFields []
   fits-cons : ∀ {n A fs b bs} → Fits fs bs → Fits (named n A fs) ((n , b) ∷ bs)
 
+fits-cons-name : ∀ {n A fs m b bs} → Fits (named n A fs) ((m , b) ∷ bs) → n ≡ m
+fits-cons-name (fits-cons _) = refl
+
+fits-tail : ∀ fs₀ bs₀ → Fits fs₀ bs₀ →
+  ∀ {n A fs m b bs} → fs₀ ≡ named n A fs → bs₀ ≡ (m , b) ∷ bs → Fits fs bs
+fits-tail noFields [] fits-nil ()
+fits-tail (named _ _ _) (_ ∷ _) (fits-cons f) refl refl = f
+
 fits? : (fs : Fields) (bs : List (String × String)) → Dec (Fits fs bs)
 fits? noFields [] = yes′ fits-nil
 fits? noFields (_ ∷ _) = no′ (λ ())
 fits? (named _ _ _) [] = no′ (λ ())
-fits? (named n _ fs) ((m , _) ∷ bs) with n ≟ m
-... | no′ ¬eq = no′ (λ { (fits-cons _) → ¬eq refl })
-... | yes′ refl with fits? fs bs
-... | yes′ f = yes′ (fits-cons f)
-... | no′ ¬f = no′ (λ { (fits-cons f) → ¬f f })
+fits? (named n A fs) ((m , b) ∷ bs) with n ≟ m
+... | no′ ¬eq = no′ (λ q → ¬eq (fits-cons-name q))
+... | yes′ n≡ with fits? fs bs
+... | yes′ f = yes′ (subst (λ z → Fits (named n A fs) ((z , b) ∷ bs)) n≡ (fits-cons f))
+... | no′ ¬f = no′ (λ q → ¬f (fits-tail _ _ q refl refl))
 
 -- The opened constructor binds a splittable field at this index.
 -- A numeral and a nullary constructor do not.
@@ -3797,28 +3853,79 @@ movePut refl ans = ans
 Answer : Ctx → Proc → Proto → Set
 Answer Γ P S = Answerρ Γ none P S
 
+-- Inversion of membership at a cons context, stated with equations
+-- for the context so that matching `here` needs no K.
+∈-inv : ∀ {x₀ A₀} Γ₀ → x₀ ∈ Γ₀ ∷ A₀ →
+  ∀ {y B Γ} → Γ₀ ≡ (y , B) ∷ Γ → (x₀ ≡ y) ⊎ (x₀ ∈ Γ ∷ A₀)
+∈-inv [] ()
+∈-inv ((z , C) ∷ Δ) here = λ eq → inj₁ (cong (λ { ((w , _) ∷ _) → w ; _ → z }) eq)
+∈-inv ((z , C) ∷ Δ) (there x≢z p) = λ eq → inj₂ (subst (λ Δ′ → _ ∈ Δ′ ∷ _) (cong (λ { (_ ∷ t) → t ; [] → [] }) eq) p)
+
+∈-here-eq : ∀ {x₀ A₀} Γ₀ → x₀ ∈ Γ₀ ∷ A₀ →
+  ∀ {y B Γ} → Γ₀ ≡ (y , B) ∷ Γ → x₀ ≡ y → A₀ ≡ B
+∈-here-eq [] ()
+∈-here-eq ((z , C) ∷ Δ) here = λ eq _ → cong (λ { ((w , D) ∷ _) → D ; _ → C }) eq
+∈-here-eq ((z , C) ∷ Δ) (there x≢z p) = λ eq x≡z → ⊥-elim (x≢z (trans x≡z (sym (cong (λ { ((w , _) ∷ _) → w ; _ → z }) eq))))
+
+∈-here : ∀ {x y A B Γ} → x ≡ y → A ≡ B → x ∈ ((y , B) ∷ Γ) ∷ A
+∈-here {x} {y} {A} {B} x≡y A≡B = subst₂ (λ z C → x ∈ ((z , C) ∷ _) ∷ A) x≡y A≡B here′
+  where
+  here′ : x ∈ ((x , A) ∷ _) ∷ A
+  here′ = here
+
 -- Decidable variable lookup
 _∈?_∷?_ : (x : String) (Γ : Ctx) (A : Ty) → Dec (x ∈ Γ ∷ A)
 x ∈? [] ∷? A = no′ (λ ())
-x ∈? ((y , B) ∷ Γ) ∷? A with x ≟ y
-... | yes′ refl with ty≟ A B
-... | yes′ refl = yes′ here
-... | no′ ¬AB = no′ (λ { here → ¬AB refl ; (there x≢x _) → x≢x refl })
-x ∈? ((y , B) ∷ Γ) ∷? A | no′ ¬xy with x ∈? Γ ∷? A
-... | yes′ p = yes′ (there ¬xy p)
-... | no′ np = no′ (λ { here → ¬xy refl ; (there _ p) → np p })
+x ∈? ((y , B) ∷ Γ) ∷? A with x ≟ y | ty≟ A B
+... | yes′ x≡y | yes′ A≡B = yes′ (∈-here x≡y A≡B)
+... | yes′ x≡y | no′ ¬AB = no′ (λ q → ¬AB (∈-here-eq _ q refl x≡y))
+... | no′ ¬xy  | _       = later∈ ¬xy
+  where
+  later∈ : x ≢ y → Dec (x ∈ ((y , B) ∷ Γ) ∷ A)
+  later∈ ¬xy with x ∈? Γ ∷? A
+  ... | yes′ p = yes′ (there ¬xy p)
+  ... | no′ np = no′ (λ q → from⊎ (∈-inv _ q refl))
+    where
+    from⊎ : (x ≡ y) ⊎ (x ∈ Γ ∷ A) → ⊥
+    from⊎ (inj₁ x≡y) = ¬xy x≡y
+    from⊎ (inj₂ p) = np p
+
+vargTy : VArg → Ty
+vargTy (varg C _) = C
+
+fitsOf : VArg → Bool
+fitsOf (varg _ (lit v)) = fits v
+fitsOf _ = true
+
+nameOf : VArg → String
+nameOf (varg _ (var x)) = x
+nameOf _ = ""
+
+-- Inversion of ArgOk, stated on an equality so the constructor is
+-- matched with no `with` equation in scope.
+argok-lit : ∀ {Γ B₀ a₀} → ArgOk Γ B₀ a₀ →
+  ∀ {B} {v : Val B} → a₀ ≡ varg B (lit v) → (B₀ ≡ B) × (fits v ≡ true)
+argok-lit (arg-lit fq) eq = cong vargTy eq , trans (sym (cong fitsOf eq)) fq
+argok-lit (arg-var _) ()
+
+argok-var : ∀ {Γ B₀ a₀} → ArgOk Γ B₀ a₀ →
+  ∀ {B x} → a₀ ≡ varg B (var x) → (B₀ ≡ B) × (x ∈ Γ ∷ B)
+argok-var {Γ} (arg-lit _) ()
+argok-var {Γ} (arg-var p) eq =
+  cong vargTy eq ,
+  subst₂ (λ z D → z ∈ Γ ∷ D) (cong nameOf eq) (cong vargTy eq) p
 
 decideArg : (Γ : Ctx) (B : Ty) (a : VArg) → Dec (ArgOk Γ B a)
 decideArg Γ B (varg C (lit v)) with ty≟ B C
-... | no′ ¬eq = no′ (λ { (arg-lit _) → ¬eq refl })
+... | no′ ¬eq = no′ (λ q → ¬eq (proj₁ (argok-lit q refl)))
 ... | yes′ refl with fits v in fq
 ... | true = yes′ (arg-lit fq)
-... | false = no′ (λ { (arg-lit p) → true≢false (trans (sym p) fq) })
+... | false = no′ (λ q → true≢false (trans (sym (proj₂ (argok-lit q refl))) fq))
 decideArg Γ B (varg C (var x)) with ty≟ B C
-... | no′ ¬eq = no′ (λ { (arg-var _) → ¬eq refl })
+... | no′ ¬eq = no′ (λ q → ¬eq (proj₁ (argok-var q refl)))
 ... | yes′ refl with x ∈? Γ ∷? B
 ... | yes′ p = yes′ (arg-var p)
-... | no′ np = no′ (λ { (arg-var p) → np p })
+... | no′ np = no′ (λ q → np (proj₂ (argok-var q refl)))
 decideArg _ _ (varg _ (call _ _)) = no′ (λ ())
 
 decideArgs : (Γ : Ctx) (ts : List Ty) (as : List VArg) → Dec (ArgsOk Γ ts as)
@@ -3902,15 +4009,15 @@ on-put : ∀ {Γ ρ A B v P S} →
   Dec (A ≡ applyTy ρ B) → Dec (ValExprOk Γ v) → Answerρ Γ ρ P S →
   Answerρ Γ ρ (put A v P) (send B S)
 on-put (yes′ refl) (yes′ vok) (yes d) = yes (put-ok refl vok d)
-on-put (yes′ refl) (yes′ vok) (no nd) = no (λ { (put-ok refl _ d) → nd d })
-on-put (yes′ refl) (no′ nvok) _ = no (λ { (put-ok refl vok _) → nvok vok })
+on-put (yes′ refl) (yes′ vok) (no nd) = no (λ { (put-ok _ _ d) → nd d })
+on-put (yes′ refl) (no′ nvok) _ = no (λ { (put-ok _ vok _) → nvok vok })
 on-put (no′ ¬eq) _ _ = no (λ { (put-ok eq _ _) → ¬eq eq })
 
 on-get : ∀ {Γ ρ A B x P S} →
   Dec (A ≡ applyTy ρ B) → Answerρ ((x , A) ∷ Γ) ρ P S →
   Answerρ Γ ρ (get A x P) (recv B S)
 on-get (yes′ refl) (yes d) = yes (get-ok refl d)
-on-get (yes′ refl) (no nd) = no (λ { (get-ok refl d) → nd d })
+on-get (yes′ refl) (no nd) = no (λ { (get-ok _ d) → nd d })
 on-get (no′ ¬eq) _ = no (λ { (get-ok eq _) → ¬eq eq })
 
 on-dput : ∀ {Γ ρ B y v P S} →
@@ -3922,11 +4029,11 @@ on-dput : ∀ {Γ ρ B y v P S} →
   Answerρ Γ ρ (put A v P) (dsend y B S)
 on-dput pl sp (yes′ vok) (yes d) = yes (dput-ok refl vok pl d)
 on-dput pl sp (yes′ _) (no nd) = no (λ where
-  (dput-ok refl _ _ d) → nd d
+  (dput-ok _ _ _ d) → nd d
   (dput-arm _ _ _ _) → plain-not pl
   (dput-wide _ _ _ p _ _ _ _ _ _) → just≢nothing (trans (sym p) sp))
 on-dput pl sp (no′ nvok) _ = no (λ where
-  (dput-ok refl vok _ _) → nvok vok
+  (dput-ok _ vok _ _) → nvok vok
   (dput-arm _ vok _ _) → plain-not pl
   (dput-wide _ _ _ p _ _ _ _ _ _) → just≢nothing (trans (sym p) sp))
 
@@ -3935,7 +4042,7 @@ on-dget : ∀ {Γ ρ B x y P S} →
   Answerρ ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) P S →
   Answerρ Γ ρ (get A x P) (drecv y B S)
 on-dget (yes d) = yes (dget-ok refl d)
-on-dget (no nd) = no (λ { (dget-ok refl d) → nd d })
+on-dget (no nd) = no (λ { (dget-ok _ d) → nd d })
 
 absent? : (x : String) (Γ : Ctx) → Dec (Absent x Γ)
 absent? x [] = yes′ gone
@@ -3945,15 +4052,38 @@ absent? x ((y , _) ∷ Γ) with x ≟ y
 ...   | yes′ a = yes′ (past ¬eq a)
 ...   | no′ na = no′ (λ { (past _ a) → na a })
 
+-- `first` repeats the name in the context, so it is matched here,
+-- where that name is still a separate variable.
+once-inv : ∀ {x y B Γ} → Once x ((y , B) ∷ Γ) →
+  ((x ≡ y) × Absent x Γ) ⊎ ((x ≢ y) × Once x Γ)
+once-inv (first a) = inj₁ (refl , a)
+once-inv (later n o) = inj₂ (n , o)
+
 once? : (x : String) (Γ : Ctx) → Dec (Once x Γ)
 once? x [] = no′ (λ ())
-once? x ((y , _) ∷ Γ) with x ≟ y
-... | yes′ refl with absent? x Γ
-...   | yes′ a = yes′ (first a)
-...   | no′ na = no′ (λ { (first a) → na a ; (later x≢x _) → x≢x refl })
-once? x ((y , _) ∷ Γ) | no′ ¬eq with once? x Γ
-...   | yes′ o = yes′ (later ¬eq o)
-...   | no′ no-o = no′ (λ { (first _) → ¬eq refl ; (later _ o) → no-o o })
+once? x ((y , B) ∷ Γ) with x ≟ y
+... | yes′ x≡y = once-hit x≡y
+  where
+  once-hit : x ≡ y → Dec (Once x ((y , B) ∷ Γ))
+  once-hit x≡y with absent? x Γ
+  ... | yes′ a = yes′ (subst (λ z → Once x ((z , B) ∷ Γ)) x≡y (first a))
+  ... | no′ na = no′ (λ q → once-yes na x≡y (once-inv q))
+    where
+    once-yes : ¬ Absent x Γ → x ≡ y →
+      ((x ≡ y) × Absent x Γ) ⊎ ((x ≢ y) × Once x Γ) → ⊥
+    once-yes na _ (inj₁ (_ , a)) = na a
+    once-yes _ eq (inj₂ (n , _)) = n eq
+... | no′ ¬xy = once-miss ¬xy
+  where
+  once-miss : x ≢ y → Dec (Once x ((y , B) ∷ Γ))
+  once-miss ¬xy with once? x Γ
+  ... | yes′ o = yes′ (later ¬xy o)
+  ... | no′ no-o = no′ (λ q → once-no ¬xy no-o (once-inv q))
+    where
+    once-no : x ≢ y → ¬ Once x Γ →
+      ((x ≡ y) × Absent x Γ) ⊎ ((x ≢ y) × Once x Γ) → ⊥
+    once-no ¬xy _ (inj₁ (eq , _)) = ¬xy eq
+    once-no _ no-o (inj₂ (_ , o)) = no-o o
 
 zero≢suc : ∀ {n} → zero ≢ suc n
 zero≢suc ()
@@ -3971,6 +4101,9 @@ leCall zero eq (nvar _) = yes′ (call-le eq zero-le)
 leCall (suc _) eq (nvar _) = no′ (λ { (call-le p zero-le) →
   zero≢suc (just-inj (trans (sym p) eq)) })
 
+same-le-inv : ∀ {Γ x y} → Le Γ (var x) (nvar y) → (x ≡ y) × Once x Γ
+same-le-inv (same-le o) = refl , o
+
 le? : (Γ : Ctx) (v : ValExpr nat) (e : NExp) → Dec (Le Γ v e)
 le? Γ (lit m) (nlit n) with toℕ m ≤?ℕ n
 ... | yes′ p = yes′ (lit-le p)
@@ -3979,10 +4112,10 @@ le? Γ (lit zero) (nvar _) = yes′ zero-le
 le? Γ (lit (suc _)) (nvar _) = no′ (λ ())
 le? Γ (var _) (nlit _) = no′ (λ ())
 le? Γ (var x) (nvar y) with x ≟ y
-... | no′ ¬eq = no′ (λ { (same-le _) → ¬eq refl })
-... | yes′ refl with once? x Γ
-...   | yes′ o = yes′ (same-le o)
-...   | no′ no-o = no′ (λ { (same-le o) → no-o o })
+... | no′ ¬eq = no′ (λ q → ¬eq (proj₁ (same-le-inv q)))
+... | yes′ x≡y with once? x Γ
+... | yes′ o = yes′ (subst (λ z → Le Γ (var x) (nvar z)) x≡y (same-le o))
+... | no′ no-o = no′ (λ q → no-o (proj₂ (same-le-inv q)))
 le? Γ (call f as) e with evalExpr (call {nat} f as) in eq
 ... | nothing = no′ (λ { (call-le p _) → just≢nothing (trans (sym p) eq) })
 ... | just v = leCall v eq e
@@ -4141,11 +4274,10 @@ list≟ : (xs ys : List String) → Dec (xs ≡ ys)
 list≟ [] [] = yes′ refl
 list≟ [] (_ ∷ _) = no′ (λ ())
 list≟ (_ ∷ _) [] = no′ (λ ())
-list≟ (x ∷ xs) (y ∷ ys) with x ≟ y
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
-... | yes′ refl with list≟ xs ys
-... | yes′ eq = yes′ (cong (x ∷_) eq)
-... | no′ ¬eq = no′ (λ { refl → ¬eq refl })
+list≟ (x ∷ xs) (y ∷ ys) with x ≟ y | list≟ xs ys
+... | yes′ x≡ | yes′ xs≡ = yes′ (trans (cong (_∷ xs) x≡) (cong (y ∷_) xs≡))
+... | no′ ¬eq | _        = no′ (λ q → ¬eq (proj₁ (∷ˢ-inj q)))
+... | _       | no′ ¬eq  = no′ (λ q → ¬eq (proj₂ (∷ˢ-inj q)))
 
 cover? : (A : Ty) (ps : List PArm) → Dec (Covered A ps)
 cover? bit [] = no′ (λ ())
@@ -4181,8 +4313,8 @@ on-mget : ∀ {Γ ρ A B x ps S} →
   AnswerArms ((x , A) ∷ Γ) ρ A nzero ps S →
   Answerρ Γ ρ (mget A x ps) (recv B S)
 on-mget (yes′ refl) (yes′ c) (yes-arms ds) = yes (mget-ok refl c ds)
-on-mget (yes′ refl) (yes′ _) (no-arms nd) = no (λ { (mget-ok refl _ ds) → nd ds })
-on-mget (yes′ refl) (no′ nc) _ = no (λ { (mget-ok refl c _) → nc c })
+on-mget (yes′ refl) (yes′ _) (no-arms nd) = no (λ { (mget-ok _ _ ds) → nd ds })
+on-mget (yes′ refl) (no′ nc) _ = no (λ { (mget-ok _ c _) → nc c })
 on-mget (no′ ¬eq) _ _ = no (λ { (mget-ok eq _ _) → ¬eq eq })
 
 -- The scrutinee is the binder, so the arm list is the one `mget` carries.
@@ -4193,7 +4325,21 @@ on-at : ∀ {Γ ρ B x y ps arms} →
   AnswerAt ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) A arms ps →
   Answerρ Γ ρ (mget A x ps) (drecv y B (pcase (byVal y) arms))
 on-at c lb (yes-at ds) = yes (mget-val refl c lb ds)
-on-at _ _ (no-at nd) = no (λ { (mget-val _ _ _ ds) → nd ds })
+on-at {Γ} {ρ} {B} {x} {y} {ps} {arms} _ _ (no-at nd) = no (λ q → nd (atOf q))
+  where
+  A : Ty
+  A = applyTy ρ B
+  -- `byVal` repeats the binder, so the name in the case is a separate
+  -- variable until the equality is applied.
+  atOf : Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byVal y) arms)) →
+         ArmsAt ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) A arms ps
+  atOf q = go y refl q
+    where
+    go : ∀ z → z ≡ y →
+         Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byVal z) arms)) →
+         ArmsAt ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) A arms ps
+    go z eq (mget-val _ _ _ ds) =
+      subst (λ z′ → ArmsAt ((x , A) ∷ Γ) (renameIdx z′ x (shadow z′ ρ)) A arms ps) (sym eq) ds
 
 on-run : ∀ {Γ ρ B x y f R ps arms cs} →
   let A = applyTy ρ B in
@@ -4204,11 +4350,22 @@ on-run : ∀ {Γ ρ B x y f R ps arms cs} →
   AnswerRun ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) f A R arms cs ps →
   Answerρ Γ ρ (mget A x ps) (drecv y B (pcase (byRun f y R) arms))
 on-run c rd lb eq (yes-cr ds) = yes (mget-run refl c rd lb eq ds)
-on-run {Γ} {ρ} {B} {x} {y} {f} {R} {ps} {arms} _ _ _ eq (no-cr nd) =
-  no (λ { (mget-run _ _ _ _ p ds) →
-    nd (subst (λ cs →
-          ArmsRun ((x , applyTy ρ B) ∷ Γ) (renameIdx y x (shadow y ρ)) f (applyTy ρ B) R arms cs ps)
-        (just-inj (trans (sym p) eq)) ds) })
+on-run {Γ} {ρ} {B} {x} {y} {f} {R} {ps} {arms} {cs} _ _ _ eq (no-cr nd) =
+  no (λ q → nd (runOf q))
+  where
+  A : Ty
+  A = applyTy ρ B
+  runOf : Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byRun f y R) arms)) →
+          ArmsRun ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) f A R arms cs ps
+  runOf q = go y refl q
+    where
+    go : ∀ z → z ≡ y →
+         Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byRun f z R) arms)) →
+         ArmsRun ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) f A R arms cs ps
+    go z ze (mget-run _ _ _ _ p ds) =
+      subst (λ z′ → ArmsRun ((x , A) ∷ Γ) (renameIdx z′ x (shadow z′ ρ)) f A R arms cs ps) (sym ze)
+        (subst (λ cs′ → ArmsRun ((x , A) ∷ Γ) (renameIdx z x (shadow z ρ)) f A R arms cs′ ps)
+          (just-inj (trans (sym p) eq)) ds)
 
 castFork : ∀ {ρ B C Δ Θ par pxs ch dh qs} →
   Δ ≡ Θ → B ≡ C → ch ≡ dh →
@@ -4258,6 +4415,29 @@ data RecvView (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
              (drecv y B (pcase (bySplit f tags R) arms))) →
       RecvView Γ ρ A x ps y B f tags R arms
 
+-- The product constructor repeats the binder as the data tag. Match
+-- it while that tag is a separate variable.
+prod-inv : ∀ {Γ ρ A x ps y B f R arms d w z cs} →
+  Conformsρ Γ ρ (mget A x ps)
+    (drecv y B (pcase (bySplit f (tagNat d w ∷ tagDat z cs ∷ []) R) arms)) →
+  (A ≡ applyTy ρ B)
+  × (payCtors A ≡ just cs)
+  × (readyN (nsuc (nsuc nzero)) f ≡ true)
+  × (labelled R arms ≡ true)
+  × Σ (List (List (String × Proto))) (λ g → prodGrid w A f R arms ≡ just g)
+prod-inv (mget-prod eq pc rd lb pg _) = eq , pc , rd , lb , (_ , pg)
+prod-inv (mget-wide () _ _ _ _ _ _ _ _ _ _)
+
+pbit-inv : ∀ {Γ ρ A x ps y B f R arms d w z} →
+  Conformsρ Γ ρ (mget A x ps)
+    (drecv y B (pcase (bySplit f (tagNat d w ∷ tagBit z ∷ []) R) arms)) →
+  (A ≡ bit) × (B ≡ bit)
+  × (readyN (nsuc (nsuc nzero)) f ≡ true)
+  × (labelled R arms ≡ true)
+  × Σ (List (List (String × Proto))) (λ g → prodGrid w bit f R arms ≡ just g)
+pbit-inv (mget-pbit rd lb pg _) = refl , refl , rd , lb , (_ , pg)
+pbit-inv (mget-wide () _ _ _ _ _ _ _ _ _ _)
+
 dataView : (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
     (y : String) (B : Ty) (f : String) (R : Ty) (arms : List (String × Proto))
     (d : String) (w : ℕ) (z : String) (cs : List String) →
@@ -4267,29 +4447,17 @@ dataView Γ ρ A x ps y B f R arms d w z cs with z ≟ y
       (mget-prod _ _ _ _ _ _) → z≢y refl
       (mget-wide () _ _ _ _ _ _ _ _ _ _))
 ... | yes′ refl with ty≟ A (applyTy ρ B)
-... | no′ ¬eq = rv-no (λ where
-      (mget-prod eq _ _ _ _ _) → ¬eq eq
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | no′ ¬eq = rv-no (λ q → ¬eq (proj₁ (prod-inv q)))
 ... | yes′ refl with payCtors A in ep
-... | nothing = rv-no (λ where
-      (mget-prod _ p _ _ _ _) → just≢nothing (trans (sym p) ep)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | nothing = rv-no (λ q → just≢nothing (trans (sym (proj₁ (proj₂ (prod-inv q)))) ep))
 ... | just ds with list≟ ds cs
-... | no′ ¬cs = rv-no (λ where
-      (mget-prod _ p _ _ _ _) → ¬cs (just-inj (trans (sym ep) p))
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | no′ ¬cs = rv-no (λ q → ¬cs (just-inj (trans (sym ep) (proj₁ (proj₂ (prod-inv q))))))
 ... | yes′ refl with readyN (nsuc (nsuc nzero)) f in rd
-... | false = rv-no (λ where
-      (mget-prod _ _ p _ _ _) → true≢false (trans (sym p) rd)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | false = rv-no (λ q → true≢false (trans (sym (proj₁ (proj₂ (proj₂ (prod-inv q))))) rd))
 ... | true with labelled R arms in lb
-... | false = rv-no (λ where
-      (mget-prod _ _ _ p _ _) → true≢false (trans (sym p) lb)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | false = rv-no (λ q → true≢false (trans (sym (proj₁ (proj₂ (proj₂ (proj₂ (prod-inv q)))))) lb))
 ... | true with prodGrid w A f R arms in pg
-... | nothing = rv-no (λ where
-      (mget-prod _ _ _ _ p _) → just≢nothing (trans (sym p) pg)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | nothing = rv-no (λ q → just≢nothing (trans (sym (proj₂ (proj₂ (proj₂ (proj₂ (proj₂ (prod-inv q))))))) pg))
 ... | just grid = rv-data d w cs grid refl refl ep rd lb pg
 
 bitView : (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
@@ -4301,25 +4469,15 @@ bitView Γ ρ A x ps y B f R arms d w z with z ≟ y
       (mget-pbit _ _ _ _) → z≢y refl
       (mget-wide () _ _ _ _ _ _ _ _ _ _))
 ... | yes′ refl with ty≟ A bit
-... | no′ ¬eq = rv-no (λ where
-      (mget-pbit _ _ _ _) → ¬eq refl
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | no′ ¬eq = rv-no (λ q → ¬eq (proj₁ (pbit-inv q)))
 ... | yes′ refl with ty≟ B bit
-... | no′ ¬eq = rv-no (λ where
-      (mget-pbit _ _ _ _) → ¬eq refl
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | no′ ¬eq = rv-no (λ q → ¬eq (proj₁ (proj₂ (pbit-inv q))))
 ... | yes′ refl with readyN (nsuc (nsuc nzero)) f in rd
-... | false = rv-no (λ where
-      (mget-pbit p _ _ _) → true≢false (trans (sym p) rd)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | false = rv-no (λ q → true≢false (trans (sym (proj₁ (proj₂ (proj₂ (pbit-inv q))))) rd))
 ... | true with labelled R arms in lb
-... | false = rv-no (λ where
-      (mget-pbit _ p _ _) → true≢false (trans (sym p) lb)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | false = rv-no (λ q → true≢false (trans (sym (proj₁ (proj₂ (proj₂ (proj₂ (pbit-inv q)))))) lb))
 ... | true with prodGrid w bit f R arms in pg
-... | nothing = rv-no (λ where
-      (mget-pbit _ _ p _) → just≢nothing (trans (sym p) pg)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+... | nothing = rv-no (λ q → just≢nothing (trans (sym (proj₂ (proj₂ (proj₂ (proj₂ (proj₂ (pbit-inv q))))))) pg))
 ... | just grid = rv-bit d w grid refl refl refl rd lb pg
 
 -- A wide tag list has a last tag. The two-factor shapes are not wide.
@@ -4500,6 +4658,18 @@ nameView A c k xs Γ with c ≟ k
 ... | nothing = nv-none ac refl
 ... | just Δ = nv-just Δ ac refl
 
+mgetQs : Proc → List PArm
+mgetQs (mget _ _ qs) = qs
+mgetQs _ = []
+
+-- `cell-nat` repeats the column name, so it is matched while the
+-- process is still a variable.
+cell-inv : ∀ {Γ ρ x rows p} → Cell Γ ρ x rows p →
+  (Σ Proto (λ S → (sameArms rows ≡ just S) × Conformsρ Γ ρ p S))
+  ⊎ (Σ (List PArm) (λ qs → (p ≡ mget nat x qs) × CovNat Γ ρ rows qs))
+cell-inv (cell-one {S = S} q e) = inj₁ (S , q , e)
+cell-inv (cell-nat {qs = qs} cov) = inj₂ (qs , refl , cov)
+
 useOne : ∀ {Γ ρ x rows p S} →
   (∀ {qs} → p ≢ mget nat x qs) →
   sameArms rows ≡ just S →
@@ -4517,11 +4687,16 @@ useAns : ∀ {Γ ρ x rows p S qs} →
   p ≡ mget nat x qs →
   Answerρ Γ ρ p S →
   AnswerCell Γ ρ x rows p
-useAns nc sa refl (yes d) = yes-cell (cell-one sa d)
-useAns {Γ = Γ} {ρ = ρ} {p = p} nc sa refl (no nd) = no-cell (λ where
-  (cell-nat cov) → nc cov
-  (cell-one q e) →
-    nd (subst (λ T → Conformsρ Γ ρ p T) (just-inj (trans (sym q) sa)) e))
+useAns nc sa _ (yes d) = yes-cell (cell-one sa d)
+useAns {Γ} {ρ} {x} {rows} {p} nc sa p≡ (no nd) = no-cell (λ q → cellNo (cell-inv q))
+  where
+  cellNo : (Σ Proto (λ T → (sameArms rows ≡ just T) × Conformsρ Γ ρ p T))
+         ⊎ (Σ (List PArm) (λ qs′ → (p ≡ mget nat x qs′) × CovNat Γ ρ rows qs′))
+         → ⊥
+  cellNo (inj₁ (_ , q , e)) =
+    nd (subst (λ T → Conformsρ Γ ρ p T) (just-inj (trans (sym q) sa)) e)
+  cellNo (inj₂ (_ , eq , cov)) =
+    nc (subst (CovNat Γ ρ rows) (cong mgetQs (trans (sym eq) p≡)) cov)
 
 -- Either the opened constructor has a splittable field here, or it
 -- does not. The two cases do not overlap.
@@ -5079,6 +5254,288 @@ onTag : (f : String) (tags : List Tag) (R : Ty) (arms : List (String × Proto)) 
 onTag f tags R arms (nothing with≡ wt) = pv-seal f tags R arms refl wt
 onTag f tags R arms (just w with≡ _) = pv-wide f tags R arms w refl
 
+-- These constructors repeat a name in the index. Match them while the
+-- two occurrences are still different variables. The caller, which may
+-- already have unified the names, reads the fields and does not match
+-- the constructor again.
+
+data AtNamed (Γ : Ctx) (ρ : Idx) (A : Ty) (c : String) (S : Proto)
+    (as : List (String × Proto)) (k : String) (xs : List String)
+    (p : Proc) (ps : List PArm) : Set where
+  at-got : ∀ {Δ} →
+    c ≡ k →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    Conformsρ Δ ρ p S →
+    ArmsAt Γ ρ A as ps →
+    AtNamed Γ ρ A c S as k xs p ps
+
+atNamedInv : ∀ {Γ ρ A c S as k xs p ps} →
+  ArmsAt Γ ρ A ((c , S) ∷ as) (named k xs p ∷ ps) →
+  AtNamed Γ ρ A c S as k xs p ps
+atNamedInv (at-named q d ds) = at-got refl q d ds
+
+data ForkNamed (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
+    (c : String) (S : Proto) (ch : List (String × Split)) (k : String)
+    (xs : List String) (p : Proc) (ps : List PArm) : Set where
+  fk-got : ∀ {Δ} →
+    c ≡ k →
+    armCtxNamed B c xs Γ ≡ just Δ →
+    Conformsρ Δ ρ p S →
+    ForkArms Γ ρ B par pxs ch ps →
+    ForkNamed Γ ρ B par pxs c S ch k xs p ps
+
+forkNamedInv : ∀ {Γ ρ B par pxs c S ch k xs p ps} →
+  ForkArms Γ ρ B par pxs ((c , flat S) ∷ ch) (named k xs p ∷ ps) →
+  ForkNamed Γ ρ B par pxs c S ch k xs p ps
+forkNamedInv (fork-named q d ds) = fk-got refl q d ds
+
+data ForkNode (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
+    (c : String) (i : ℕ) (ch2 : List (String × Split)) (ch : List (String × Split))
+    (xs : List String) (y : String) (qs ps : List PArm) : Set where
+  fn-nest : ∀ {Δ C} →
+    armCtxNamed B c xs Γ ≡ just Δ →
+    nth xs i ≡ just y →
+    tyAt B c i ≡ just C →
+    splittable C ≡ true →
+    ForkArms Δ ρ C (orEmpty (slotsNamed B c)) xs ch2 qs →
+    ForkArms Γ ρ B par pxs ch ps →
+    ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps
+  fn-sib : ∀ {s C} →
+    ¬ NestOk B c xs i y Γ →
+    nth pxs i ≡ just y →
+    nth par i ≡ just s →
+    splittableS s ≡ true →
+    slotTy s ≡ just C →
+    ForkArms Γ ρ C par pxs ch2 qs →
+    ForkArms Γ ρ B par pxs ch ps →
+    ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps
+
+forkNodeInv : ∀ {Γ ρ B par pxs c i ch2 ch k xs y qs ps} →
+  ForkArms Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork k xs y qs ∷ ps) →
+  (c ≡ k) × ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps
+forkNodeInv (fork-nest ac ni tb sp fk ds) = refl , fn-nest ac ni tb sp fk ds
+forkNodeInv (fork-sib ¬n py sb sp st fk ds) = refl , fn-sib ¬n py sb sp st fk ds
+
+data RunNamed (Γ : Ctx) (ρ : Idx) (f : String) (A R : Ty)
+    (arms : List (String × Proto)) (c : String) (cs : List String)
+    (k : String) (xs : List String) (p : Proc) (ps : List PArm) : Set where
+  rn-got : ∀ {S Δ} →
+    c ≡ k →
+    splitOf f A c R arms ≡ just (flat S) →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    Conformsρ Δ ρ p S →
+    ArmsRun Γ ρ f A R arms cs ps →
+    RunNamed Γ ρ f A R arms c cs k xs p ps
+
+runNamedInv : ∀ {Γ ρ f A R arms c cs k xs p ps} →
+  ArmsRun Γ ρ f A R arms (c ∷ cs) (named k xs p ∷ ps) →
+  RunNamed Γ ρ f A R arms c cs k xs p ps
+runNamedInv (run-named sp ac d ds) = rn-got refl sp ac d ds
+
+data RunForkV (Γ : Ctx) (ρ : Idx) (f : String) (A R : Ty)
+    (arms : List (String × Proto)) (c : String) (cs : List String)
+    (k : String) (xs : List String) (y : String) (qs ps : List PArm) : Set where
+  rf-got : ∀ {i ch Δ B par} →
+    c ≡ k →
+    splitOf f A c R arms ≡ just (node i ch) →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    nth xs i ≡ just y →
+    tyAt A c i ≡ just B →
+    slotsNamed A c ≡ just par →
+    ForkArms Δ ρ B par xs ch qs →
+    ArmsRun Γ ρ f A R arms cs ps →
+    RunForkV Γ ρ f A R arms c cs k xs y qs ps
+
+runForkInv : ∀ {Γ ρ f A R arms c cs k xs y qs ps} →
+  ArmsRun Γ ρ f A R arms (c ∷ cs) (fork k xs y qs ∷ ps) →
+  RunForkV Γ ρ f A R arms c cs k xs y qs ps
+runForkInv (run-fork sp ac ni tb sl fk ds) = rf-got refl sp ac ni tb sl fk ds
+
+moveTy : ∀ {A c i j C} → i ≡ j → tyAt A c i ≡ just C → tyAt A c j ≡ just C
+moveTy {A} {c} {C = C} eq p = subst (λ n → tyAt A c n ≡ just C) eq p
+
+-- Arguments are explicit so the motive names `A`, `c`, and `B`.
+-- Inferring them from `tyAt` sends the solver into `bindM`.
+shiftTy : (A : Ty) (c : String) (i j : ℕ) (B : Ty) →
+  i ≡ j → tyAt A c i ≡ just B → tyAt A c j ≡ just B
+shiftTy A c i j B eq p = subst (λ n → tyAt A c n ≡ just B) eq p
+
+tyAt-clash : (A : Ty) (c : String) (i j : ℕ) (B : Ty) →
+  i ≡ j → tyAt A c i ≡ just B → tyAt A c j ≡ nothing → ⊥
+tyAt-clash A c i j B eq p q =
+  just≢nothing (trans (sym (shiftTy A c i j B eq p)) q)
+
+tyAt-same : (A : Ty) (c : String) (i j : ℕ) (B C : Ty) →
+  i ≡ j → tyAt A c i ≡ just B → tyAt A c j ≡ just C → B ≡ C
+tyAt-same A c i j B C eq p q =
+  just-inj (trans (sym (shiftTy A c i j B eq p)) q)
+
+movePar : ∀ {ρ C Δ par par′ xs ch qs} →
+  par ≡ par′ →
+  ForkArms Δ ρ C par xs ch qs →
+  ForkArms Δ ρ C par′ xs ch qs
+movePar {ρ} {C} {Δ} {xs = xs} {ch = ch} {qs = qs} eq fk =
+  subst (λ r → ForkArms Δ ρ C r xs ch qs) eq fk
+
+moveConf : ∀ {ρ Δ p S T} → S ≡ T → Conformsρ Δ ρ p S → Conformsρ Δ ρ p T
+moveConf {ρ} {Δ} {p} eq d = subst (λ U → Conformsρ Δ ρ p U) eq d
+
+data EGetVal (Γ : Ctx) (ρ : Idx) (x y : String) (w : ℕ) (ps : List PArm)
+    (z : String) (arms : List (String × Proto)) : Set where
+  ev-got : y ≡ z →
+    namesEq (natArms w) (armNames arms) ≡ true →
+    ArmsAt ((x , nat) ∷ Γ) ρ nat arms ps →
+    EGetVal Γ ρ x y w ps z arms
+
+egetValInv : ∀ {Γ ρ A x ps y w z arms} →
+  Conformsρ Γ ρ (mget A x ps) (erecv y (nlit w) (pcase (byVal z) arms)) →
+  (A ≡ nat) × EGetVal Γ ρ x y w ps z arms
+egetValInv (eget-val eq ds) = refl , ev-got refl eq ds
+
+data EGetRun (Γ : Ctx) (ρ : Idx) (x y : String) (w : ℕ) (f : String) (R : Ty)
+    (ps : List PArm) (z : String) (arms : List (String × Proto)) : Set where
+  er-got : ∀ {rows} →
+    y ≡ z →
+    readyN (nsuc nzero) f ≡ true →
+    labelled R arms ≡ true →
+    natRows f R arms w ≡ just rows →
+    CovNat ((x , nat) ∷ Γ) ρ rows ps →
+    EGetRun Γ ρ x y w f R ps z arms
+
+egetRunInv : ∀ {Γ ρ A x ps y w f R z arms} →
+  Conformsρ Γ ρ (mget A x ps) (erecv y (nlit w) (pcase (byRun f z R) arms)) →
+  (A ≡ nat) × EGetRun Γ ρ x y w f R ps z arms
+egetRunInv (eget-run rd lb p c) = refl , er-got refl rd lb p c
+
+data CnNamed (Γ : Ctx) (ρ : Idx) (c : String) (S : Proto)
+    (rows : List (String × Proto)) (k : String) (p : Proc) (ps : List PArm) : Set where
+  cn-got : c ≡ k →
+    Conformsρ Γ ρ p S →
+    CovNat Γ ρ rows ps →
+    CnNamed Γ ρ c S rows k p ps
+
+cnNamedInv : ∀ {Γ ρ c S rows k p ps} →
+  CovNat Γ ρ ((c , S) ∷ rows) (named k [] p ∷ ps) →
+  CnNamed Γ ρ c S rows k p ps
+cnNamedInv (cn-named d ds) = cn-got refl d ds
+
+data PcNamed (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (w : ℕ)
+    (c : String) (cs : List String) (rows : List (String × Proto))
+    (grid : List (List (String × Proto))) (k : String) (xs : List String)
+    (p : Proc) (ps : List PArm) : Set where
+  pc-got : ∀ {Δ} →
+    c ≡ k →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    Cell Δ ρ x rows p →
+    ProdCov Γ ρ A x w cs grid ps →
+    PcNamed Γ ρ A x w c cs rows grid k xs p ps
+
+pcNamedInv : ∀ {Γ ρ A x w c cs rows grid k xs p ps} →
+  ProdCov Γ ρ A x w (c ∷ cs) (rows ∷ grid) (named k xs p ∷ ps) →
+  PcNamed Γ ρ A x w c cs rows grid k xs p ps
+pcNamedInv (pc-named q cl rest) = pc-got refl q cl rest
+
+data MGetVal (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
+    (y : String) (B : Ty) (z : String) (arms : List (String × Proto)) : Set where
+  mv-got : y ≡ z →
+    A ≡ applyTy ρ B →
+    Covered A ps →
+    labelled A arms ≡ true →
+    ArmsAt ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) A arms ps →
+    MGetVal Γ ρ A x ps y B z arms
+
+mgetValInv : ∀ {Γ ρ A x ps y B z arms} →
+  Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byVal z) arms)) →
+  MGetVal Γ ρ A x ps y B z arms
+mgetValInv (mget-val eq c lb ds) = mv-got refl eq c lb ds
+
+data MGetRun (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
+    (y : String) (B : Ty) (f : String) (z : String) (R : Ty)
+    (arms : List (String × Proto)) : Set where
+  mr-got : ∀ {cs} →
+    y ≡ z →
+    A ≡ applyTy ρ B →
+    Covered A ps →
+    runReady f ≡ true →
+    labelled R arms ≡ true →
+    payCtors A ≡ just cs →
+    ArmsRun ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) f A R arms cs ps →
+    MGetRun Γ ρ A x ps y B f z R arms
+
+mgetRunInv : ∀ {Γ ρ A x ps y B f z R arms} →
+  Conformsρ Γ ρ (mget A x ps) (drecv y B (pcase (byRun f z R) arms)) →
+  MGetRun Γ ρ A x ps y B f z R arms
+mgetRunInv (mget-run eq c rd lb ep ds) = mr-got refl eq c rd lb ep ds
+
+-- The coverage stays. `prod-inv` drops it.
+prodCov : ∀ {Γ ρ A x ps y B f R arms d w z cs} →
+  Conformsρ Γ ρ (mget A x ps)
+    (drecv y B (pcase (bySplit f (tagNat d w ∷ tagDat z cs ∷ []) R) arms)) →
+  Σ (List (List (String × Proto))) (λ g →
+    (prodGrid w A f R arms ≡ just g) ×
+    ProdCov ((x , A) ∷ Γ) ρ A d w cs g ps)
+prodCov (mget-prod _ _ _ _ pg cov) = _ , pg , cov
+prodCov (mget-wide () _ _ _ _ _ _ _ _ _ _)
+
+pbitCov : ∀ {Γ ρ x ps y B f R arms d w z} →
+  Conformsρ Γ ρ (mget bit x ps)
+    (drecv y B (pcase (bySplit f (tagNat d w ∷ tagBit z ∷ []) R) arms)) →
+  Σ (List (List (String × Proto))) (λ g →
+    (prodGrid w bit f R arms ≡ just g) ×
+    ProdCov ((x , bit) ∷ Γ) ρ bit d w ("b0" ∷ "b1" ∷ []) g ps)
+pbitCov (mget-pbit _ _ pg cov) = _ , pg , cov
+pbitCov (mget-wide () _ _ _ _ _ _ _ _ _ _)
+
+data SendProd (Γ : Ctx) (ρ : Idx) (v : ValExpr nat) (n : ℕ)
+    (A : Ty) (u : ValExpr A) (Q : Proc) (z0 : String) (B : Ty)
+    (y : String) (m : ℕ) (b : String) (cs : List String)
+    (f : String) (R : Ty) (arms : List (String × Proto)) : Set where
+  sp-got : ∀ {T} →
+    n ≡ m →
+    z0 ≡ b →
+    A ≡ applyTy ρ B →
+    payCtors A ≡ just cs →
+    readyN (nsuc (nsuc nzero)) f ≡ true →
+    labelled R arms ≡ true →
+    pickProd v u n f R arms ≡ just T →
+    Conformsρ Γ ρ Q T →
+    SendProd Γ ρ v n A u Q z0 B y m b cs f R arms
+
+sendProdInv : ∀ {Γ ρ v n A u Q z0 B y m b cs f R arms} →
+  SendCont Γ ρ v (put A u Q) (nlit n)
+    (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagDat b cs ∷ []) R) arms)) →
+  (Plain (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagDat b cs ∷ []) R) arms))
+    × Conformsρ Γ ρ (put A u Q)
+        (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagDat b cs ∷ []) R) arms)))
+  ⊎ SendProd Γ ρ v n A u Q z0 B y m b cs f R arms
+sendProdInv (send-plain pl c) = inj₁ (pl , c)
+sendProdInv (send-prod eq pc rd lb pk d) = inj₂ (sp-got refl refl eq pc rd lb pk d)
+
+data SendPBit (Γ : Ctx) (ρ : Idx) (v : ValExpr nat) (n : ℕ)
+    (A : Ty) (u : ValExpr A) (Q : Proc) (z0 : String) (B : Ty)
+    (y : String) (m : ℕ) (b : String)
+    (f : String) (R : Ty) (arms : List (String × Proto)) : Set where
+  sb-got : ∀ {T} →
+    n ≡ m →
+    z0 ≡ b →
+    A ≡ bit →
+    bit ≡ applyTy ρ B →
+    readyN (nsuc (nsuc nzero)) f ≡ true →
+    labelled R arms ≡ true →
+    pickProd v u n f R arms ≡ just T →
+    Conformsρ Γ ρ Q T →
+    SendPBit Γ ρ v n A u Q z0 B y m b f R arms
+
+sendPBitInv : ∀ {Γ ρ v n A u Q z0 B y m b f R arms} →
+  SendCont Γ ρ v (put A u Q) (nlit n)
+    (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagBit b ∷ []) R) arms)) →
+  (Plain (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagBit b ∷ []) R) arms))
+    × Conformsρ Γ ρ (put A u Q)
+        (dsend z0 B (pcase (bySplit f (tagNat y m ∷ tagBit b ∷ []) R) arms)))
+  ⊎ SendPBit Γ ρ v n A u Q z0 B y m b f R arms
+sendPBitInv (send-plain pl c) = inj₁ (pl , c)
+sendPBitInv (send-pbit eq rd lb pk d) = inj₂ (sb-got refl refl refl eq rd lb pk d)
+
 opaque
   plainView : (S : Proto) → PlainView S
   plainView end = pv-none refl
@@ -5245,15 +5702,27 @@ mutual
   ... | yes-at ds = yes-at (at-cons {c = c} d ds)
   ... | no-at nd = no-at (λ { (at-cons _ ds) → nd ds })
   decideAt Γ ρ A ((c , S) ∷ as) (named k xs p ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-at (λ { (at-named _ _ _) → c≢k refl })
+  ... | no′ c≢k = no-at (λ q → atNoName c≢k (atNamedInv q))
+    where
+    atNoName : c ≢ k → AtNamed Γ ρ A c S as k xs p ps → ⊥
+    atNoName neq (at-got eq _ _ _) = neq eq
   ... | yes′ refl with armCtxNamed A c xs Γ in ac
-  ... | nothing = no-at (λ { (at-named q _ _) → just≢nothing (trans (sym q) ac) })
+  ... | nothing = no-at (λ q → atNone (atNamedInv q))
+    where
+    atNone : AtNamed Γ ρ A c S as c xs p ps → ⊥
+    atNone (at-got _ eq _ _) = just≢nothing (trans (sym eq) ac)
   ... | just Δ with decideρ Δ ρ p S
-  ... | no nd = no-at (λ { (at-named q d _) →
-        nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym q) ac)) d) })
+  ... | no nd = no-at (λ q → atBad (atNamedInv q))
+    where
+    atBad : AtNamed Γ ρ A c S as c xs p ps → ⊥
+    atBad (at-got _ eq d _) =
+      nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym eq) ac)) d)
   ... | yes d with decideAt Γ ρ A as ps
   ... | yes-at ds = yes-at (at-named ac d ds)
-  ... | no-at nd = no-at (λ { (at-named _ _ ds) → nd ds })
+  ... | no-at nd = no-at (λ q → atRest (atNamedInv q))
+    where
+    atRest : AtNamed Γ ρ A c S as c xs p ps → ⊥
+    atRest (at-got _ _ _ ds) = nd ds
   decideAt Γ ρ A (_ ∷ _) (prod _ _ ∷ _) = no-at (λ ())
   decideAt Γ ρ A (_ ∷ _) (fork _ _ _ _ ∷ _) = no-at (λ ())
   decideAt Γ ρ A [] (_ ∷ _) = no-at (λ ())
@@ -5270,19 +5739,29 @@ mutual
   ... | yes-fk ds = yes-fk (fork-bare d ds)
   ... | no-fk nd = no-fk (λ { (fork-bare _ ds) → nd ds })
   decideFork Γ ρ B par pxs ((c , flat S) ∷ ch) (named k xs p ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-fk (λ { (fork-named _ _ _) → c≢k refl })
+  ... | no′ c≢k = no-fk (λ q → fkNoName c≢k (forkNamedInv q))
+    where
+    fkNoName : c ≢ k → ForkNamed Γ ρ B par pxs c S ch k xs p ps → ⊥
+    fkNoName neq (fk-got eq _ _ _) = neq eq
   ... | yes′ refl with armCtxNamed B c xs Γ in ac
-  ... | nothing = no-fk (λ { (fork-named q _ _) → just≢nothing (trans (sym q) ac) })
+  ... | nothing = no-fk (λ q → fkNone (forkNamedInv q))
+    where
+    fkNone : ForkNamed Γ ρ B par pxs c S ch c xs p ps → ⊥
+    fkNone (fk-got _ eq _ _) = just≢nothing (trans (sym eq) ac)
   ... | just Δ with decideρ Δ ρ p S
-  ... | no nd = no-fk (λ { (fork-named q d _) →
-        nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym q) ac)) d) })
+  ... | no nd = no-fk (λ q → fkBad (forkNamedInv q))
+    where
+    fkBad : ForkNamed Γ ρ B par pxs c S ch c xs p ps → ⊥
+    fkBad (fk-got _ eq d _) =
+      nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym eq) ac)) d)
   ... | yes d with decideFork Γ ρ B par pxs ch ps
   ... | yes-fk ds = yes-fk (fork-named ac d ds)
-  ... | no-fk nd = no-fk (λ { (fork-named _ _ ds) → nd ds })
+  ... | no-fk nd = no-fk (λ q → fkRest (forkNamedInv q))
+    where
+    fkRest : ForkNamed Γ ρ B par pxs c S ch c xs p ps → ⊥
+    fkRest (fk-got _ _ _ ds) = nd ds
   decideFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork k xs y qs ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-fk (λ where
-        (fork-nest _ _ _ _ _ _) → c≢k refl
-        (fork-sib _ _ _ _ _ _ _) → c≢k refl)
+  ... | no′ c≢k = no-fk (λ q → c≢k (proj₁ (forkNodeInv q)))
   ... | yes′ refl = nestFork Γ ρ B par pxs c i ch2 ch xs y qs ps
   decideFork _ _ _ _ _ (( _ , flat _) ∷ _) (fork _ _ _ _ ∷ _) = no-fk (λ ())
   decideFork _ _ _ _ _ (( _ , node _ _) ∷ _) (bare _ ∷ _) = no-fk (λ ())
@@ -5311,15 +5790,19 @@ mutual
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   nestYes Γ ρ B par pxs c i ch2 ch xs y qs ps {Δ} {C} ac ni tb sp
     with decideFork Δ ρ C (orEmpty (slotsNamed B c)) xs ch2 qs
-  ... | no-fk nd = no-fk (λ where
-        (fork-nest {Δ = Δ′} {C = C′} ctx _ tq _ fk _) →
-          nd (castFork (just-inj (trans (sym ctx) ac)) (just-inj (trans (sym tq) tb)) refl fk)
-        (fork-sib ¬n _ _ _ _ _ _) → ¬n (nest-ok ac ni tb sp))
+  ... | no-fk nd = no-fk (λ q → nestNo (proj₂ (forkNodeInv q)))
+    where
+    nestNo : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    nestNo (fn-nest ctx _ tq _ fk _) =
+      nd (castFork (just-inj (trans (sym ctx) ac)) (just-inj (trans (sym tq) tb)) refl fk)
+    nestNo (fn-sib ¬n _ _ _ _ _ _) = ¬n (nest-ok ac ni tb sp)
   ... | yes-fk fk with decideFork Γ ρ B par pxs ch ps
   ... | yes-fk ds = yes-fk (fork-nest ac ni tb sp fk ds)
-  ... | no-fk nd = no-fk (λ where
-        (fork-nest _ _ _ _ _ ds) → nd ds
-        (fork-sib _ _ _ _ _ _ ds) → nd ds)
+  ... | no-fk nd = no-fk (λ q → nestRest (proj₂ (forkNodeInv q)))
+    where
+    nestRest : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    nestRest (fn-nest _ _ _ _ _ ds) = nd ds
+    nestRest (fn-sib _ _ _ _ _ _ ds) = nd ds
 
   -- The index is a sibling on the parent. The constructor just opened
   -- does not bind a splittable field there.
@@ -5329,9 +5812,11 @@ mutual
     ¬ NestOk B c xs i y Γ →
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibFork Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n with nth pxs i in px
-  ... | nothing = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib _ q _ _ _ _ _) → just≢nothing (trans (sym q) px))
+  ... | nothing = no-fk (λ q → sibNone (proj₂ (forkNodeInv q)))
+    where
+    sibNone : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibNone (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibNone (fn-sib _ py _ _ _ _ _) = just≢nothing (trans (sym py) px)
   ... | just z = sibHave Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n z px
 
   sibHave : (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
@@ -5340,9 +5825,11 @@ mutual
     ¬ NestOk B c xs i y Γ → (z : String) → nth pxs i ≡ just z →
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibHave Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n z px with z ≟ y
-  ... | no′ z≢y = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib _ q _ _ _ _ _) → z≢y (just-inj (trans (sym px) q)))
+  ... | no′ z≢y = no-fk (λ q → sibMiss (proj₂ (forkNodeInv q)))
+    where
+    sibMiss : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibMiss (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibMiss (fn-sib _ py _ _ _ _ _) = z≢y (just-inj (trans (sym px) py))
   ... | yes′ refl = sibSlot Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px
 
   sibSlot : (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
@@ -5351,9 +5838,11 @@ mutual
     ¬ NestOk B c xs i y Γ → nth pxs i ≡ just y →
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibSlot Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px with nth par i in sb
-  ... | nothing = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib _ _ q _ _ _ _) → just≢nothing (trans (sym q) sb))
+  ... | nothing = no-fk (λ q → sibSlotNo (proj₂ (forkNodeInv q)))
+    where
+    sibSlotNo : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibSlotNo (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibSlotNo (fn-sib _ _ py _ _ _ _) = just≢nothing (trans (sym py) sb)
   ... | just s = sibOpen Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb
 
   sibOpen : (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
@@ -5363,11 +5852,13 @@ mutual
     (s : Slot) → nth par i ≡ just s →
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibOpen Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb with splittableS s in ssp
-  ... | false = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib _ _ eq p _ _ _) →
-          true≢false (trans (sym p)
-            (subst (λ t → splittableS t ≡ false) (just-inj (trans (sym sb) eq)) ssp)))
+  ... | false = no-fk (λ q → sibOpenNo (proj₂ (forkNodeInv q)))
+    where
+    sibOpenNo : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibOpenNo (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibOpenNo (fn-sib {s = s′} _ _ eq p _ _ _) =
+      true≢false (trans (sym p)
+        (subst (λ t → splittableS t ≡ false) (just-inj (trans (sym sb) eq)) ssp))
   ... | true = sibTy Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb ssp
 
   sibTy : (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
@@ -5377,12 +5868,14 @@ mutual
     (s : Slot) → nth par i ≡ just s → splittableS s ≡ true →
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibTy Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb ssp with slotTy s in st
-  ... | nothing = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib {s = s′} {C = C′} _ _ eq _ q _ _) →
-          just≢nothing (trans
-            (sym (subst (λ t → slotTy t ≡ just C′) (just-inj (trans (sym eq) sb)) q))
-            st))
+  ... | nothing = no-fk (λ q → sibTyNo (proj₂ (forkNodeInv q)))
+    where
+    sibTyNo : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibTyNo (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibTyNo (fn-sib {s = s′} {C = C′} _ _ eq _ q _ _) =
+      just≢nothing (trans
+        (sym (subst (λ t → slotTy t ≡ just C′) (just-inj (trans (sym eq) sb)) q))
+        st)
   ... | just C = sibRec Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb ssp st
 
   sibRec : (Γ : Ctx) (ρ : Idx) (B : Ty) (par : List Slot) (pxs : List String)
@@ -5394,20 +5887,79 @@ mutual
     AnswerFork Γ ρ B par pxs ((c , node i ch2) ∷ ch) (fork c xs y qs ∷ ps)
   sibRec Γ ρ B par pxs c i ch2 ch xs y qs ps ¬n px s sb ssp {C} st
     with decideFork Γ ρ C par pxs ch2 qs
-  ... | no-fk nd = no-fk (λ where
-        (fork-nest ac ni tb sp _ _) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib {s = s′} {C = C′} _ _ eq _ q fk _) →
-          nd (castFork refl
-               (just-inj (trans
-                 (sym (subst (λ t → slotTy t ≡ just C′)
-                        (just-inj (trans (sym eq) sb)) q))
-                 st))
-               refl fk))
+  ... | no-fk nd = no-fk (λ q → sibRecNo (proj₂ (forkNodeInv q)))
+    where
+    sibRecNo : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibRecNo (fn-nest ac ni tb sp _ _) = ¬n (nest-ok ac ni tb sp)
+    sibRecNo (fn-sib {s = s′} {C = C′} _ _ eq _ q fk _) =
+      nd (castFork refl
+           (just-inj (trans
+             (sym (subst (λ t → slotTy t ≡ just C′)
+                    (just-inj (trans (sym eq) sb)) q))
+             st))
+           refl fk)
   ... | yes-fk fk with decideFork Γ ρ B par pxs ch ps
   ... | yes-fk ds = yes-fk (fork-sib ¬n px sb ssp st fk ds)
-  ... | no-fk nd = no-fk (λ where
-        (fork-nest ac ni tb sp _ ds) → ¬n (nest-ok ac ni tb sp)
-        (fork-sib _ _ _ _ _ _ ds) → nd ds)
+  ... | no-fk nd = no-fk (λ q → sibRecRest (proj₂ (forkNodeInv q)))
+    where
+    sibRecRest : ForkNode Γ ρ B par pxs c i ch2 ch xs y qs ps → ⊥
+    sibRecRest (fn-nest ac ni tb sp _ ds) = ¬n (nest-ok ac ni tb sp)
+    sibRecRest (fn-sib _ _ _ _ _ _ ds) = nd ds
+
+  -- `tyAt` is `bindM`. A `with` on it asks Agda to invert `bindM`, and
+  -- that inversion does not finish. The `Maybe` is an argument here.
+  forkOnTy : (Γ : Ctx) (ρ : Idx) (f : String) (A R : Ty)
+    (arms : List (String × Proto)) (c : String) (cs : List String)
+    (xs : List String) (y : String) (qs ps : List PArm)
+    (Δ : Ctx) (i : ℕ) (ch : List (String × Split)) →
+    splitOf f A c R arms ≡ just (node i ch) →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    nth xs i ≡ just y →
+    (r : Maybe Ty) → tyAt A c i ≡ r →
+    AnswerRun Γ ρ f A R arms (c ∷ cs) (fork c xs y qs ∷ ps)
+  forkOnTy Γ ρ f A R arms c cs xs y qs ps Δ i ch sp ac ni nothing tb =
+    no-cr (λ q → rfTy (runForkInv q))
+    where
+    rfTy : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfTy (rf-got {i = i₁} {B = B₁} _ eq _ _ p _ _ _) =
+      tyAt-clash A c i₁ i B₁
+        (nodeIdx (just-inj (trans (sym eq) sp))) p tb
+  forkOnTy Γ ρ f A R arms c cs xs y qs ps Δ i ch sp ac ni (just B) tb =
+    forkOnSlots Γ ρ f A R arms c cs xs y qs ps Δ i ch B sp ac ni tb
+      (slotsNamed A c) refl
+
+  forkOnSlots : (Γ : Ctx) (ρ : Idx) (f : String) (A R : Ty)
+    (arms : List (String × Proto)) (c : String) (cs : List String)
+    (xs : List String) (y : String) (qs ps : List PArm)
+    (Δ : Ctx) (i : ℕ) (ch : List (String × Split)) (B : Ty) →
+    splitOf f A c R arms ≡ just (node i ch) →
+    armCtxNamed A c xs Γ ≡ just Δ →
+    nth xs i ≡ just y →
+    tyAt A c i ≡ just B →
+    (s : Maybe (List Slot)) → slotsNamed A c ≡ s →
+    AnswerRun Γ ρ f A R arms (c ∷ cs) (fork c xs y qs ∷ ps)
+  forkOnSlots Γ ρ f A R arms c cs xs y qs ps Δ i ch B sp ac ni tb nothing sl =
+    no-cr (λ q → rfSlots (runForkInv q))
+    where
+    rfSlots : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfSlots (rf-got _ _ _ _ _ p _ _) = just≢nothing (trans (sym p) sl)
+  forkOnSlots Γ ρ f A R arms c cs xs y qs ps Δ i ch B sp ac ni tb (just par) sl
+    with decideFork Δ ρ B par xs ch qs
+  ... | no-fk nd = no-cr (λ q → rfFork (runForkInv q))
+    where
+    rfFork : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfFork (rf-got {i = i₁} {B = B₁} _ eq ctx _ tq sq fk _) =
+      nd (castFork (just-inj (trans (sym ctx) ac))
+           (tyAt-same A c i₁ i B₁ B
+             (nodeIdx (just-inj (trans (sym eq) sp))) tq tb)
+           (chOf (just-inj (trans (sym eq) sp)))
+           (movePar (just-inj (trans (sym sq) sl)) fk))
+  ... | yes-fk fk with decideRun Γ ρ f A R arms cs ps
+  ... | yes-cr ds = yes-cr (run-fork sp ac ni tb sl fk ds)
+  ... | no-cr nd = no-cr (λ q → rfRest (runForkInv q))
+    where
+    rfRest : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfRest (rf-got _ _ _ _ _ _ _ ds) = nd ds
 
   decideRun : (Γ : Ctx) (ρ : Idx) (f : String) (A R : Ty) (arms : List (String × Proto))
     (cs : List String) (ps : List PArm) → AnswerRun Γ ρ f A R arms cs ps
@@ -5422,46 +5974,64 @@ mutual
   ... | yes-cr ds = yes-cr (run-cons sp d ds)
   ... | no-cr nd = no-cr (λ { (run-cons _ _ ds) → nd ds })
   decideRun Γ ρ f A R arms (c ∷ cs) (named k xs p ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-cr (λ { (run-named _ _ _ _) → c≢k refl })
+  ... | no′ c≢k = no-cr (λ q → rnNoName c≢k (runNamedInv q))
+    where
+    rnNoName : c ≢ k → RunNamed Γ ρ f A R arms c cs k xs p ps → ⊥
+    rnNoName neq (rn-got eq _ _ _ _) = neq eq
   ... | yes′ refl with splitOf f A c R arms in sp
-  ... | nothing = no-cr (λ { (run-named q _ _ _) → just≢nothing (trans (sym q) sp) })
-  ... | just (node _ _) = no-cr (λ { (run-named q _ _ _) → flat≢node (just-inj (trans (sym q) sp)) })
+  ... | nothing = no-cr (λ q → rnNone (runNamedInv q))
+    where
+    rnNone : RunNamed Γ ρ f A R arms c cs c xs p ps → ⊥
+    rnNone (rn-got _ eq _ _ _) = just≢nothing (trans (sym eq) sp)
+  ... | just (node _ _) = no-cr (λ q → rnNode (runNamedInv q))
+    where
+    rnNode : RunNamed Γ ρ f A R arms c cs c xs p ps → ⊥
+    rnNode (rn-got _ eq _ _ _) = flat≢node (just-inj (trans (sym eq) sp))
   ... | just (flat S) with armCtxNamed A c xs Γ in ac
-  ... | nothing = no-cr (λ { (run-named _ q _ _) → just≢nothing (trans (sym q) ac) })
+  ... | nothing = no-cr (λ q → rnCtx (runNamedInv q))
+    where
+    rnCtx : RunNamed Γ ρ f A R arms c cs c xs p ps → ⊥
+    rnCtx (rn-got _ _ eq _ _) = just≢nothing (trans (sym eq) ac)
   ... | just Δ with decideρ Δ ρ p S
-  ... | no nd = no-cr (λ { (run-named {Δ = Δ′} q ctx d _) →
-        nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym ctx) ac))
-          (subst (λ T → Conformsρ Δ′ ρ p T) (flat-inj (just-inj (trans (sym q) sp))) d)) })
+  ... | no nd = no-cr (λ q → rnBad (runNamedInv q))
+    where
+    rnBad : RunNamed Γ ρ f A R arms c cs c xs p ps → ⊥
+    rnBad (rn-got _ eq ctx d _) =
+      nd (subst (λ Θ → Conformsρ Θ ρ p S) (just-inj (trans (sym ctx) ac))
+        (moveConf (flat-inj (just-inj (trans (sym eq) sp))) d))
   ... | yes d with decideRun Γ ρ f A R arms cs ps
   ... | yes-cr ds = yes-cr (run-named sp ac d ds)
-  ... | no-cr nd = no-cr (λ { (run-named _ _ _ ds) → nd ds })
+  ... | no-cr nd = no-cr (λ q → rnRest (runNamedInv q))
+    where
+    rnRest : RunNamed Γ ρ f A R arms c cs c xs p ps → ⊥
+    rnRest (rn-got _ _ _ _ ds) = nd ds
   decideRun Γ ρ f A R arms (c ∷ cs) (fork k xs y qs ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-cr (λ { (run-fork _ _ _ _ _ _ _) → c≢k refl })
+  ... | no′ c≢k = no-cr (λ q → rfNoName c≢k (runForkInv q))
+    where
+    rfNoName : c ≢ k → RunForkV Γ ρ f A R arms c cs k xs y qs ps → ⊥
+    rfNoName neq (rf-got eq _ _ _ _ _ _ _) = neq eq
   ... | yes′ refl with splitOf f A c R arms in sp
-  ... | nothing = no-cr (λ { (run-fork q _ _ _ _ _ _) → just≢nothing (trans (sym q) sp) })
-  ... | just (flat _) = no-cr (λ { (run-fork q _ _ _ _ _ _) → node≢flat (just-inj (trans (sym q) sp)) })
+  ... | nothing = no-cr (λ q → rfNone (runForkInv q))
+    where
+    rfNone : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfNone (rf-got _ eq _ _ _ _ _ _) = just≢nothing (trans (sym eq) sp)
+  ... | just (flat _) = no-cr (λ q → rfFlat (runForkInv q))
+    where
+    rfFlat : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfFlat (rf-got _ eq _ _ _ _ _ _) = node≢flat (just-inj (trans (sym eq) sp))
   ... | just (node i ch) with armCtxNamed A c xs Γ in ac
-  ... | nothing = no-cr (λ { (run-fork _ q _ _ _ _ _) → just≢nothing (trans (sym q) ac) })
+  ... | nothing = no-cr (λ q → rfCtx (runForkInv q))
+    where
+    rfCtx : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfCtx (rf-got _ _ eq _ _ _ _ _) = just≢nothing (trans (sym eq) ac)
   ... | just Δ with hitName xs i y
-  ... | no′ ¬hit = no-cr (λ { (run-fork {i = i′} q _ p _ _ _ _) →
-        ¬hit (subst (λ n → nth xs n ≡ just y) (nodeIdx (just-inj (trans (sym q) sp))) p) })
-  ... | yes′ ni with tyAt A c i in tb
-  ... | nothing = no-cr (λ { (run-fork {i = i′} {B = B′} q _ _ p _ _ _) →
-        just≢nothing (trans (sym (subst (λ n → tyAt A c n ≡ just B′)
-                                    (nodeIdx (just-inj (trans (sym q) sp))) p)) tb) })
-  ... | just B with slotsNamed A c in sl
-  ... | nothing = no-cr (λ { (run-fork _ _ _ _ p _ _) → just≢nothing (trans (sym p) sl) })
-  ... | just par with decideFork Δ ρ B par xs ch qs
-  ... | no-fk nd = no-cr (λ { (run-fork {Δ = Δ′} {ch = ch′} {B = B′} {par = par′} q ctx _ tq sq fk _) →
-        nd (castFork (just-inj (trans (sym ctx) ac))
-             (just-inj (trans (sym (subst (λ n → tyAt A c n ≡ just B′)
-                                      (nodeIdx (just-inj (trans (sym q) sp))) tq)) tb))
-             (chOf (just-inj (trans (sym q) sp)))
-             (subst (λ r → ForkArms Δ′ ρ B′ r xs ch′ qs)
-                (just-inj (trans (sym sq) sl)) fk)) })
-  ... | yes-fk fk with decideRun Γ ρ f A R arms cs ps
-  ... | yes-cr ds = yes-cr (run-fork sp ac ni tb sl fk ds)
-  ... | no-cr nd = no-cr (λ { (run-fork _ _ _ _ _ _ ds) → nd ds })
+  ... | no′ ¬hit = no-cr (λ q → rfHit (runForkInv q))
+    where
+    rfHit : RunForkV Γ ρ f A R arms c cs c xs y qs ps → ⊥
+    rfHit (rf-got _ eq _ p _ _ _ _) =
+      ¬hit (subst (λ n → nth xs n ≡ just y) (nodeIdx (just-inj (trans (sym eq) sp))) p)
+  ... | yes′ ni =
+      forkOnTy Γ ρ f A R arms c cs xs y qs ps Δ i ch sp ac ni (tyAt A c i) refl
   decideRun _ _ _ _ _ _ (_ ∷ _) (prod _ _ ∷ _) = no-cr (λ ())
   decideRun _ _ _ _ _ _ [] (_ ∷ _) = no-cr (λ ())
   decideRun _ _ _ _ _ _ (_ ∷ _) [] = no-cr (λ ())
@@ -5471,7 +6041,11 @@ mutual
     AnswerAt ((x , nat) ∷ Γ) ρ nat arms ps →
     Answerρ Γ ρ (mget nat x ps) (erecv y (nlit w) (pcase (byVal y) arms))
   finishVal eq (yes-at ds) = yes (eget-val eq ds)
-  finishVal _ (no-at nd) = no (λ { (eget-val _ ds) → nd ds })
+  finishVal {Γ} {ρ} {x} {y} {w} {ps} {arms} _ (no-at nd) =
+    no (λ q → finVal (proj₂ (egetValInv q)))
+    where
+    finVal : EGetVal Γ ρ x y w ps y arms → ⊥
+    finVal (ev-got _ _ ds) = nd ds
 
   finishRun : ∀ {Γ ρ x y w f R ps arms rows} →
     readyN (nsuc nzero) f ≡ true →
@@ -5480,9 +6054,12 @@ mutual
     AnswerCov ((x , nat) ∷ Γ) ρ rows ps →
     Answerρ Γ ρ (mget nat x ps) (erecv y (nlit w) (pcase (byRun f y R) arms))
   finishRun rd lb eq (yes-cov c) = yes (eget-run rd lb eq c)
-  finishRun {Γ} {ρ} {x} {ps = ps} rd lb eq (no-cov nc) =
-    no (λ { (eget-run _ _ p c) →
-      nc (subst (λ rs → CovNat ((x , nat) ∷ Γ) ρ rs ps) (just-inj (trans (sym p) eq)) c) })
+  finishRun {Γ} {ρ} {x} {y} {w} {f} {R} {ps = ps} {arms} rd lb eq (no-cov nc) =
+    no (λ q → finRun (proj₂ (egetRunInv q)))
+    where
+    finRun : EGetRun Γ ρ x y w f R ps y arms → ⊥
+    finRun (er-got _ _ _ p c) =
+      nc (subst (λ rs → CovNat ((x , nat) ∷ Γ) ρ rs ps) (just-inj (trans (sym p) eq)) c)
 
   decideCov : (Γ : Ctx) (ρ : Idx) (rows : List (String × Proto)) (ps : List PArm) →
     AnswerCov Γ ρ rows ps
@@ -5495,12 +6072,21 @@ mutual
   ... | yes-cov ds = yes-cov (cn-bare d ds)
   ... | no-cov nd = no-cov (λ { (cn-bare _ ds) → nd ds })
   decideCov Γ ρ ((c , S) ∷ rows) (named k [] p ∷ ps) with c ≟ k
-  ... | no′ c≢k = no-cov (λ { (cn-named _ _) → c≢k refl })
+  ... | no′ c≢k = no-cov (λ q → cnNoName c≢k (cnNamedInv q))
+    where
+    cnNoName : c ≢ k → CnNamed Γ ρ c S rows k p ps → ⊥
+    cnNoName neq (cn-got eq _ _) = neq eq
   ... | yes′ refl with decideρ Γ ρ p S
-  ... | no nd = no-cov (λ { (cn-named d _) → nd d })
+  ... | no nd = no-cov (λ q → cnBad (cnNamedInv q))
+    where
+    cnBad : CnNamed Γ ρ c S rows c p ps → ⊥
+    cnBad (cn-got _ d _) = nd d
   ... | yes d with decideCov Γ ρ rows ps
   ... | yes-cov ds = yes-cov (cn-named d ds)
-  ... | no-cov nd = no-cov (λ { (cn-named _ ds) → nd ds })
+  ... | no-cov nd = no-cov (λ q → cnRest (cnNamedInv q))
+    where
+    cnRest : CnNamed Γ ρ c S rows c p ps → ⊥
+    cnRest (cn-got _ _ ds) = nd ds
   decideCov _ _ (_ ∷ _) (named _ (_ ∷ _) _ ∷ _) = no-cov (λ ())
   decideCov _ _ (_ ∷ _) (prod _ _ ∷ _) = no-cov (λ ())
   decideCov _ _ (_ ∷ _) (fork _ _ _ _ ∷ _) = no-cov (λ ())
@@ -5543,12 +6129,19 @@ mutual
       (p : Proc) (qs : List PArm) → p ≡ mget nat x qs →
       AnswerCov Γ ρ rows qs → (m : Maybe Proto) → sameArms rows ≡ m →
       AnswerCell Γ ρ x rows p
-  finishCol _ _ _ _ _ _ refl (yes-cov cov) _ _ = yes-cell (cell-nat cov)
-  finishCol _ _ _ _ _ _ refl (no-cov nc) nothing sa = no-cell (λ where
-    (cell-nat cov) → nc cov
-    (cell-one q _) → just≢nothing (trans (sym q) sa))
-  finishCol Γ ρ x rows p qs refl (no-cov nc) (just S) sa =
-    useAns nc sa refl (decideρ Γ ρ p S)
+  finishCol Γ ρ x rows p qs p≡ (yes-cov cov) _ _ =
+    yes-cell (subst (λ p′ → Cell Γ ρ x rows p′) (sym p≡) (cell-nat cov))
+  finishCol Γ ρ x rows p qs p≡ (no-cov nc) nothing sa =
+    no-cell (λ q → cellNo (cell-inv q))
+    where
+    cellNo : (Σ Proto (λ T → (sameArms rows ≡ just T) × Conformsρ Γ ρ p T))
+           ⊎ (Σ (List PArm) (λ qs′ → (p ≡ mget nat x qs′) × CovNat Γ ρ rows qs′))
+           → ⊥
+    cellNo (inj₁ (_ , q , _)) = just≢nothing (trans (sym q) sa)
+    cellNo (inj₂ (_ , eq , cov)) =
+      nc (subst (CovNat Γ ρ rows) (cong mgetQs (trans (sym eq) p≡)) cov)
+  finishCol Γ ρ x rows p qs p≡ (no-cov nc) (just S) sa =
+    useAns nc sa p≡ (decideρ Γ ρ p S)
 
   colOne : (Γ : Ctx) (ρ : Idx) (x : String) (rows : List (String × Proto))
       (p : Proc) → (∀ {qs} → p ≢ mget nat x qs) → AnswerCell Γ ρ x rows p
@@ -5578,11 +6171,20 @@ mutual
     AnswerCell Δ ρ x rows p →
     AnswerProd Γ ρ A x w cs grid ps →
     AnswerProd Γ ρ A x w (c ∷ cs) (rows ∷ grid) (named c xs p ∷ ps)
-  useNamed {ρ = ρ} {x = x} {rows = rows} {p = p} ac (no-cell nc) _ =
-    no-pc (λ { (pc-named q cl _) →
-      nc (subst (λ Θ → Cell Θ ρ x rows p) (just-inj (trans (sym q) ac)) cl) })
+  useNamed {Γ = Γ} {ρ = ρ} {A = A} {x = x} {w = w} {c = c} {cs = cs}
+      {rows = rows} {grid = grid} {xs = xs} {p = p} {ps = ps} ac (no-cell nc) _ =
+    no-pc (λ q → pcNo (pcNamedInv q))
+    where
+    pcNo : PcNamed Γ ρ A x w c cs rows grid c xs p ps → ⊥
+    pcNo (pc-got _ eq cl _) =
+      nc (subst (λ Θ → Cell Θ ρ x rows p) (just-inj (trans (sym eq) ac)) cl)
   useNamed ac (yes-cell cl) (yes-pc rest) = yes-pc (pc-named ac cl rest)
-  useNamed _ (yes-cell _) (no-pc nr) = no-pc (λ { (pc-named _ _ rest) → nr rest })
+  useNamed {Γ = Γ} {ρ = ρ} {A = A} {x = x} {w = w} {c = c} {cs = cs}
+      {rows = rows} {grid = grid} {xs = xs} {p = p} {ps = ps} _ (yes-cell _) (no-pc nr) =
+    no-pc (λ q → pcRest (pcNamedInv q))
+    where
+    pcRest : PcNamed Γ ρ A x w c cs rows grid c xs p ps → ⊥
+    pcRest (pc-got _ _ _ rest) = nr rest
 
   decideProd : (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (w : ℕ)
     (cs : List String) (grid : List (List (String × Proto))) (ps : List PArm) →
@@ -5595,8 +6197,14 @@ mutual
   decideProd Γ ρ A x w (c ∷ cs) (rows ∷ grid) (bare p ∷ ps) =
     useBare (pickCell Γ ρ x rows p (natMatch x p)) (decideProd Γ ρ A x w cs grid ps)
   decideProd Γ ρ A x w (c ∷ cs) (rows ∷ grid) (named k xs p ∷ ps) with nameView A c k xs Γ
-  ... | nv-neq neq = no-pc (λ { (pc-named _ _ _) → neq refl })
-  ... | nv-none ac refl = no-pc (λ { (pc-named q _ _) → just≢nothing (trans (sym q) ac) })
+  ... | nv-neq neq = no-pc (λ q → pcNeq neq (pcNamedInv q))
+    where
+    pcNeq : c ≢ k → PcNamed Γ ρ A x w c cs rows grid k xs p ps → ⊥
+    pcNeq neq (pc-got eq _ _ _) = neq eq
+  ... | nv-none ac refl = no-pc (λ q → pcNone (pcNamedInv q))
+    where
+    pcNone : PcNamed Γ ρ A x w c cs rows grid c xs p ps → ⊥
+    pcNone (pc-got _ eq _ _) = just≢nothing (trans (sym eq) ac)
   ... | nv-just Δ ac refl =
       useNamed ac (pickCell Δ ρ x rows p (natMatch x p)) (decideProd Γ ρ A x w cs grid ps)
   decideProd _ _ _ _ _ (_ ∷ _) (_ ∷ _) (prod _ _ ∷ _) = no-pc (λ ())
@@ -5612,12 +6220,15 @@ mutual
     Answerρ Γ ρ (mget A x ps)
       (drecv y B (pcase (bySplit f (tagNat d w ∷ tagDat y cs ∷ []) R) arms))
   finishProd eq ep rd lb pg (yes-pc cov) = yes (mget-prod eq ep rd lb pg cov)
-  finishProd {Γ} {ρ} {A} {x = x} {d = d} {w = w} {ps = ps} {cs = cs} eq ep rd lb pg (no-pc np) =
-    no (λ where
-      (mget-prod _ _ _ _ p cov) →
-        np (subst (λ g → ProdCov ((x , A) ∷ Γ) ρ A d w cs g ps)
-              (just-inj (trans (sym p) pg)) cov)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+  finishProd {Γ} {ρ} {A} {B} {x = x} {y} {d = d} {w = w} {f} {R} {ps = ps} {arms} {cs = cs} eq ep rd lb pg (no-pc np) =
+    no (λ q → finProd (prodCov q))
+    where
+    finProd : Σ (List (List (String × Proto))) (λ g →
+        (prodGrid w A f R arms ≡ just g) ×
+        ProdCov ((x , A) ∷ Γ) ρ A d w cs g ps) → ⊥
+    finProd (_ , p , cov) =
+      np (subst (λ g → ProdCov ((x , A) ∷ Γ) ρ A d w cs g ps)
+            (just-inj (trans (sym p) pg)) cov)
 
   finishBit : ∀ {Γ ρ x y d w f R ps arms grid} →
     readyN (nsuc (nsuc nzero)) f ≡ true →
@@ -5627,33 +6238,54 @@ mutual
     Answerρ Γ ρ (mget bit x ps)
       (drecv y bit (pcase (bySplit f (tagNat d w ∷ tagBit y ∷ []) R) arms))
   finishBit rd lb pg (yes-pc cov) = yes (mget-pbit rd lb pg cov)
-  finishBit {Γ} {ρ} {x} {d = d} {w = w} {ps = ps} rd lb pg (no-pc np) =
-    no (λ where
-      (mget-pbit _ _ p cov) →
-        np (subst (λ g → ProdCov ((x , bit) ∷ Γ) ρ bit d w ("b0" ∷ "b1" ∷ []) g ps)
-              (just-inj (trans (sym p) pg)) cov)
-      (mget-wide () _ _ _ _ _ _ _ _ _ _))
+  finishBit {Γ} {ρ} {x} {y} {d = d} {w = w} {f} {R} {ps = ps} {arms} rd lb pg (no-pc np) =
+    no (λ q → finBit (pbitCov q))
+    where
+    finBit : Σ (List (List (String × Proto))) (λ g →
+        (prodGrid w bit f R arms ≡ just g) ×
+        ProdCov ((x , bit) ∷ Γ) ρ bit d w ("b0" ∷ "b1" ∷ []) g ps) → ⊥
+    finBit (_ , p , cov) =
+      np (subst (λ g → ProdCov ((x , bit) ∷ Γ) ρ bit d w ("b0" ∷ "b1" ∷ []) g ps)
+            (just-inj (trans (sym p) pg)) cov)
 
   decideENat : (Γ : Ctx) (ρ : Idx) (A : Ty) (x : String) (ps : List PArm)
     (y : String) (e : NExp) (S : Proto) →
     Answerρ Γ ρ (mget A x ps) (erecv y e S)
   decideENat Γ ρ A x ps y (nlit w) (pcase (byVal z) arms) with z ≟ y
-  ... | no′ z≢y = no (λ { (eget-val _ _) → z≢y refl })
+  ... | no′ z≢y = no (λ q → evZ z≢y (egetValInv q))
+    where
+    evZ : z ≢ y → (A ≡ nat) × EGetVal Γ ρ x y w ps z arms → ⊥
+    evZ neq (_ , ev-got eq _ _) = neq (sym eq)
   ... | yes′ refl with ty≟ A nat
-  ... | no′ ¬eq = no (λ { (eget-val _ _) → ¬eq refl })
+  ... | no′ ¬eq = no (λ q → ¬eq (proj₁ (egetValInv q)))
   ... | yes′ refl with namesEq (natArms w) (armNames arms) in ne
-  ... | false = no (λ { (eget-val p _) → true≢false (trans (sym p) ne) })
+  ... | false = no (λ q → evNames (proj₂ (egetValInv q)))
+    where
+    evNames : EGetVal Γ ρ x y w ps y arms → ⊥
+    evNames (ev-got _ p _) = true≢false (trans (sym p) ne)
   ... | true = finishVal ne (decideAt ((x , nat) ∷ Γ) ρ nat arms ps)
   decideENat Γ ρ A x ps y (nlit w) (pcase (byRun f z R) arms) with z ≟ y
-  ... | no′ z≢y = no (λ { (eget-run _ _ _ _) → z≢y refl })
+  ... | no′ z≢y = no (λ q → erZ z≢y (egetRunInv q))
+    where
+    erZ : z ≢ y → (A ≡ nat) × EGetRun Γ ρ x y w f R ps z arms → ⊥
+    erZ neq (_ , er-got eq _ _ _ _) = neq (sym eq)
   ... | yes′ refl with ty≟ A nat
-  ... | no′ ¬eq = no (λ { (eget-run _ _ _ _) → ¬eq refl })
+  ... | no′ ¬eq = no (λ q → ¬eq (proj₁ (egetRunInv q)))
   ... | yes′ refl with readyN (nsuc nzero) f in rd
-  ... | false = no (λ { (eget-run p _ _ _) → true≢false (trans (sym p) rd) })
+  ... | false = no (λ q → erReady (proj₂ (egetRunInv q)))
+    where
+    erReady : EGetRun Γ ρ x y w f R ps y arms → ⊥
+    erReady (er-got _ p _ _ _) = true≢false (trans (sym p) rd)
   ... | true with labelled R arms in lb
-  ... | false = no (λ { (eget-run _ p _ _) → true≢false (trans (sym p) lb) })
+  ... | false = no (λ q → erLab (proj₂ (egetRunInv q)))
+    where
+    erLab : EGetRun Γ ρ x y w f R ps y arms → ⊥
+    erLab (er-got _ _ p _ _) = true≢false (trans (sym p) lb)
   ... | true with natRows f R arms w in nr
-  ... | nothing = no (λ { (eget-run _ _ p _) → just≢nothing (trans (sym p) nr) })
+  ... | nothing = no (λ q → erRows (proj₂ (egetRunInv q)))
+    where
+    erRows : EGetRun Γ ρ x y w f R ps y arms → ⊥
+    erRows (er-got _ _ _ p _) = just≢nothing (trans (sym p) nr)
   ... | just rows = finishRun rd lb nr (decideCov ((x , nat) ∷ Γ) ρ rows ps)
   decideENat Γ ρ A x ps y (nlit w) (pcase (bySplit f tags R) arms) =
     decideESplit Γ ρ A x ps y w f tags R arms
@@ -5692,42 +6324,96 @@ mutual
       AnswerSend Γ ρ v (put A u Q) (nlit w)
         (dsend z B (pcase (bySplit f (tagNat y n ∷ tagDat b cs ∷ []) R) arms))
   prodSend Γ ρ v w A u Q z B y n b cs f R arms with b ≟ z
-  ... | no′ b≢z = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ _ _ _ _) → b≢z refl)
+  ... | no′ b≢z = no-send (λ q → spZ b≢z (sendProdInv q))
+    where
+    spZ : b ≢ z →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y n ∷ tagDat b cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y n ∷ tagDat b cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y n b cs f R arms → ⊥
+    spZ _ (inj₁ (_ , c)) = no-split-put refl c
+    spZ neq (inj₂ (sp-got _ eq _ _ _ _ _ _)) = neq (sym eq)
   ... | yes′ refl with w ≟ℕ n
-  ... | no′ w≢n = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ _ _ _ _) → w≢n refl)
+  ... | no′ w≢n = no-send (λ q → spW w≢n (sendProdInv q))
+    where
+    spW : w ≢ n →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y n ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y n ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y n z cs f R arms → ⊥
+    spW _ (inj₁ (_ , c)) = no-split-put refl c
+    spW neq (inj₂ (sp-got eq _ _ _ _ _ _ _)) = neq eq
   ... | yes′ refl with ty≟ A (applyTy ρ B)
-  ... | no′ ¬eq = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod eq _ _ _ _ _) → ¬eq eq)
+  ... | no′ ¬eq = no-send (λ q → spTy ¬eq (sendProdInv q))
+    where
+    spTy : A ≢ applyTy ρ B →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spTy _ (inj₁ (_ , c)) = no-split-put refl c
+    spTy neq (inj₂ (sp-got _ _ eq _ _ _ _ _)) = neq eq
   ... | yes′ refl with payCtors A in ep
-  ... | nothing = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ p _ _ _ _) → just≢nothing (trans (sym p) ep))
+  ... | nothing = no-send (λ q → spPay (sendProdInv q))
+    where
+    spPay :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spPay (inj₁ (_ , c)) = no-split-put refl c
+    spPay (inj₂ (sp-got _ _ _ p _ _ _ _)) = just≢nothing (trans (sym p) ep)
   ... | just ds with list≟ ds cs
-  ... | no′ ¬cs = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ p _ _ _ _) → ¬cs (just-inj (trans (sym ep) p)))
+  ... | no′ ¬cs = no-send (λ q → spCs ¬cs (sendProdInv q))
+    where
+    spCs : ds ≢ cs →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spCs _ (inj₁ (_ , c)) = no-split-put refl c
+    spCs neq (inj₂ (sp-got _ _ _ p _ _ _ _)) = neq (just-inj (trans (sym ep) p))
   ... | yes′ refl with readyN (nsuc (nsuc nzero)) f in rd
-  ... | false = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ p _ _ _) → true≢false (trans (sym p) rd))
+  ... | false = no-send (λ q → spReady (sendProdInv q))
+    where
+    spReady :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spReady (inj₁ (_ , c)) = no-split-put refl c
+    spReady (inj₂ (sp-got _ _ _ _ p _ _ _)) = true≢false (trans (sym p) rd)
   ... | true with labelled R arms in lb
-  ... | false = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ _ p _ _) → true≢false (trans (sym p) lb))
+  ... | false = no-send (λ q → spLab (sendProdInv q))
+    where
+    spLab :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spLab (inj₁ (_ , c)) = no-split-put refl c
+    spLab (inj₂ (sp-got _ _ _ _ _ p _ _)) = true≢false (trans (sym p) lb)
   ... | true with pickProd v u w f R arms in pk
-  ... | nothing = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ _ _ p _) → just≢nothing (trans (sym p) pk))
+  ... | nothing = no-send (λ q → spPick (sendProdInv q))
+    where
+    spPick :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spPick (inj₁ (_ , c)) = no-split-put refl c
+    spPick (inj₂ (sp-got _ _ _ _ _ _ p _)) = just≢nothing (trans (sym p) pk)
   ... | just T with decideρ Γ ρ Q T
-  ... | no nd = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-prod _ _ _ _ p leaf) →
-          nd (subst (λ S → Conformsρ Γ ρ Q S) (just-inj (trans (sym p) pk)) leaf))
+  ... | no nd = no-send (λ q → spLeaf nd (sendProdInv q))
+    where
+    spLeaf : ¬ Conformsρ Γ ρ Q T →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagDat z cs ∷ []) R) arms)))
+      ⊎ SendProd Γ ρ v w A u Q z B y w z cs f R arms → ⊥
+    spLeaf _ (inj₁ (_ , c)) = no-split-put refl c
+    spLeaf nd (inj₂ (sp-got _ _ _ _ _ _ p leaf)) =
+      nd (subst (λ S → Conformsρ Γ ρ Q S) (just-inj (trans (sym p) pk)) leaf)
   ... | yes d = yes-send (send-prod refl ep rd lb pk d)
 
   splitBit : (Γ : Ctx) (ρ : Idx) (v : ValExpr nat) (w : ℕ)
@@ -5737,38 +6423,86 @@ mutual
       AnswerSend Γ ρ v (put A u Q) (nlit w)
         (dsend z B (pcase (bySplit f (tagNat y n ∷ tagBit b ∷ []) R) arms))
   splitBit Γ ρ v w A u Q z B y n b f R arms with b ≟ z
-  ... | no′ b≢z = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ _ _ _) → b≢z refl)
+  ... | no′ b≢z = no-send (λ q → sbZ b≢z (sendPBitInv q))
+    where
+    sbZ : b ≢ z →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y n ∷ tagBit b ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y n ∷ tagBit b ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w A u Q z B y n b f R arms → ⊥
+    sbZ _ (inj₁ (_ , c)) = no-split-put refl c
+    sbZ neq (inj₂ (sb-got _ eq _ _ _ _ _ _)) = neq (sym eq)
   ... | yes′ refl with w ≟ℕ n
-  ... | no′ w≢n = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ _ _ _) → w≢n refl)
+  ... | no′ w≢n = no-send (λ q → sbW w≢n (sendPBitInv q))
+    where
+    sbW : w ≢ n →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y n ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y n ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w A u Q z B y n z f R arms → ⊥
+    sbW _ (inj₁ (_ , c)) = no-split-put refl c
+    sbW neq (inj₂ (sb-got eq _ _ _ _ _ _ _)) = neq eq
   ... | yes′ refl with ty≟ A bit
-  ... | no′ ¬A = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ _ _ _) → ¬A refl)
+  ... | no′ ¬A = no-send (λ q → sbA ¬A (sendPBitInv q))
+    where
+    sbA : A ≢ bit →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put A u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w A u Q z B y w z f R arms → ⊥
+    sbA _ (inj₁ (_ , c)) = no-split-put refl c
+    sbA neq (inj₂ (sb-got _ _ eq _ _ _ _ _)) = neq eq
   ... | yes′ refl with ty≟ (applyTy ρ B) bit
-  ... | no′ ¬B = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit eq _ _ _ _) → ¬B (sym eq))
+  ... | no′ ¬B = no-send (λ q → sbB ¬B (sendPBitInv q))
+    where
+    sbB : applyTy ρ B ≢ bit →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put bit u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w bit u Q z B y w z f R arms → ⊥
+    sbB _ (inj₁ (_ , c)) = no-split-put refl c
+    sbB neq (inj₂ (sb-got _ _ _ eq _ _ _ _)) = neq (sym eq)
   ... | yes′ Beq with readyN (nsuc (nsuc nzero)) f in rd
-  ... | false = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ p _ _ _) → true≢false (trans (sym p) rd))
+  ... | false = no-send (λ q → sbReady (sendPBitInv q))
+    where
+    sbReady :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put bit u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w bit u Q z B y w z f R arms → ⊥
+    sbReady (inj₁ (_ , c)) = no-split-put refl c
+    sbReady (inj₂ (sb-got _ _ _ _ p _ _ _)) = true≢false (trans (sym p) rd)
   ... | true with labelled R arms in lb
-  ... | false = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ p _ _) → true≢false (trans (sym p) lb))
+  ... | false = no-send (λ q → sbLab (sendPBitInv q))
+    where
+    sbLab :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put bit u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w bit u Q z B y w z f R arms → ⊥
+    sbLab (inj₁ (_ , c)) = no-split-put refl c
+    sbLab (inj₂ (sb-got _ _ _ _ _ p _ _)) = true≢false (trans (sym p) lb)
   ... | true with pickProd v u w f R arms in pk
-  ... | nothing = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ _ p _) → just≢nothing (trans (sym p) pk))
+  ... | nothing = no-send (λ q → sbPick (sendPBitInv q))
+    where
+    sbPick :
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put bit u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w bit u Q z B y w z f R arms → ⊥
+    sbPick (inj₁ (_ , c)) = no-split-put refl c
+    sbPick (inj₂ (sb-got _ _ _ _ _ _ p _)) = just≢nothing (trans (sym p) pk)
   ... | just T with decideρ Γ ρ Q T
-  ... | no nd = no-send (λ where
-        (send-plain _ c) → no-split-put refl c
-        (send-pbit _ _ _ p leaf) →
-          nd (subst (λ S → Conformsρ Γ ρ Q S) (just-inj (trans (sym p) pk)) leaf))
+  ... | no nd = no-send (λ q → sbLeaf nd (sendPBitInv q))
+    where
+    sbLeaf : ¬ Conformsρ Γ ρ Q T →
+      (Plain (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms))
+        × Conformsρ Γ ρ (put bit u Q)
+            (dsend z B (pcase (bySplit f (tagNat y w ∷ tagBit z ∷ []) R) arms)))
+      ⊎ SendPBit Γ ρ v w bit u Q z B y w z f R arms → ⊥
+    sbLeaf _ (inj₁ (_ , c)) = no-split-put refl c
+    sbLeaf nd (inj₂ (sb-got _ _ _ _ _ _ p leaf)) =
+      nd (subst (λ S → Conformsρ Γ ρ Q S) (just-inj (trans (sym p) pk)) leaf)
   ... | yes d = yes-send (send-pbit (sym Beq) rd lb pk d)
 
   -- Tag lists that are not one bounded nat followed by the payload.
@@ -5972,26 +6706,56 @@ mutual
   matchAnswer _ _ _ _ _ (send _ _) = no (λ ())
   matchAnswer _ _ _ _ _ (dsend _ _ _) = no (λ ())
   matchAnswer Γ ρ A x ps (drecv y B (pcase (byVal z) arms)) with z ≟ y
-  ... | no′ z≢y = no (λ { (mget-val _ _ _ _) → z≢y refl })
+  ... | no′ z≢y = no (λ q → mvZ z≢y (mgetValInv q))
+    where
+    mvZ : z ≢ y → MGetVal Γ ρ A x ps y B z arms → ⊥
+    mvZ neq (mv-got eq _ _ _ _) = neq (sym eq)
   ... | yes′ refl with ty≟ A (applyTy ρ B)
-  ... | no′ ¬eq = no (λ { (mget-val eq _ _ _) → ¬eq eq })
+  ... | no′ ¬eq = no (λ q → mvTy ¬eq (mgetValInv q))
+    where
+    mvTy : A ≢ applyTy ρ B → MGetVal Γ ρ A x ps y B y arms → ⊥
+    mvTy neq (mv-got _ eq _ _ _) = neq eq
   ... | yes′ refl with cover? A ps
-  ... | no′ nc = no (λ { (mget-val _ c _ _) → nc c })
+  ... | no′ nc = no (λ q → mvCov nc (mgetValInv q))
+    where
+    mvCov : ¬ Covered A ps → MGetVal Γ ρ A x ps y B y arms → ⊥
+    mvCov nc (mv-got _ _ c _ _) = nc c
   ... | yes′ c with labelled A arms in lb
-  ... | false = no (λ { (mget-val _ _ p _) → true≢false (trans (sym p) lb) })
+  ... | false = no (λ q → mvLab (mgetValInv q))
+    where
+    mvLab : MGetVal Γ ρ A x ps y B y arms → ⊥
+    mvLab (mv-got _ _ _ p _) = true≢false (trans (sym p) lb)
   ... | true = on-at c lb (decideAt ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) A arms ps)
   matchAnswer Γ ρ A x ps (drecv y B (pcase (byRun f z R) arms)) with z ≟ y
-  ... | no′ z≢y = no (λ { (mget-run _ _ _ _ _ _) → z≢y refl })
+  ... | no′ z≢y = no (λ q → mrZ z≢y (mgetRunInv q))
+    where
+    mrZ : z ≢ y → MGetRun Γ ρ A x ps y B f z R arms → ⊥
+    mrZ neq (mr-got eq _ _ _ _ _ _) = neq (sym eq)
   ... | yes′ refl with ty≟ A (applyTy ρ B)
-  ... | no′ ¬eq = no (λ { (mget-run eq _ _ _ _ _) → ¬eq eq })
+  ... | no′ ¬eq = no (λ q → mrTy ¬eq (mgetRunInv q))
+    where
+    mrTy : A ≢ applyTy ρ B → MGetRun Γ ρ A x ps y B f y R arms → ⊥
+    mrTy neq (mr-got _ eq _ _ _ _ _) = neq eq
   ... | yes′ refl with cover? A ps
-  ... | no′ nc = no (λ { (mget-run _ c _ _ _ _) → nc c })
+  ... | no′ nc = no (λ q → mrCov nc (mgetRunInv q))
+    where
+    mrCov : ¬ Covered A ps → MGetRun Γ ρ A x ps y B f y R arms → ⊥
+    mrCov nc (mr-got _ _ c _ _ _ _) = nc c
   ... | yes′ c with runReady f in rd
-  ... | false = no (λ { (mget-run _ _ p _ _ _) → true≢false (trans (sym p) rd) })
+  ... | false = no (λ q → mrReady (mgetRunInv q))
+    where
+    mrReady : MGetRun Γ ρ A x ps y B f y R arms → ⊥
+    mrReady (mr-got _ _ _ p _ _ _) = true≢false (trans (sym p) rd)
   ... | true with labelled R arms in lb
-  ... | false = no (λ { (mget-run _ _ _ p _ _) → true≢false (trans (sym p) lb) })
+  ... | false = no (λ q → mrLab (mgetRunInv q))
+    where
+    mrLab : MGetRun Γ ρ A x ps y B f y R arms → ⊥
+    mrLab (mr-got _ _ _ _ p _ _) = true≢false (trans (sym p) lb)
   ... | true with payCtors A in ep
-  ... | nothing = no (λ { (mget-run _ _ _ _ p _) → just≢nothing (trans (sym p) ep) })
+  ... | nothing = no (λ q → mrPay (mgetRunInv q))
+    where
+    mrPay : MGetRun Γ ρ A x ps y B f y R arms → ⊥
+    mrPay (mr-got _ _ _ _ _ p _) = just≢nothing (trans (sym p) ep)
   ... | just cs = on-run c rd lb ep (decideRun ((x , A) ∷ Γ) (renameIdx y x (shadow y ρ)) f A R arms cs ps)
   matchAnswer Γ ρ A x ps (drecv y B (pcase (bySplit f tags R) arms))
     with recvView Γ ρ A x ps y B f tags R arms
@@ -6296,11 +7060,11 @@ mutual
     Answerρ Γ ρ (put A v P) (dsend y B S)
   sealD pl nw (yes′ vok) (yes d) = yes (dput-ok refl vok pl d)
   sealD pl nw (yes′ _) (no nd) = no (λ where
-    (dput-ok refl _ _ c) → nd c
+    (dput-ok _ _ _ c) → nd c
     (dput-arm _ _ _ _) → plain-not pl
     (dput-wide _ w spin p rd lb wr len pk c) → nw w spin p rd lb wr len pk c)
   sealD pl nw (no′ nv) _ = no (λ where
-    (dput-ok refl vok _ _) → nv vok
+    (dput-ok _ vok _ _) → nv vok
     (dput-arm _ vok _ _) → plain-not pl
     (dput-wide _ w spin p rd lb wr len pk c) → nw w spin p rd lb wr len pk c)
 
@@ -7039,7 +7803,7 @@ num-fits (nsuc k) = num-fits k
 
 ==-refl : ∀ s → (s == s) ≡ true
 ==-refl s with s ≟ s
-... | yes′ refl = refl
+... | yes′ _ = refl
 ... | no′ ¬eq = ⊥-elim (¬eq refl)
 
 -- `armGo` is the covering walk. `natGo` is the walk a meeting takes.
@@ -7204,9 +7968,19 @@ stale-proto = drecv "w" nat (recv nat (esend "d" (nvar "w") end))
 stale : Proc
 stale = get nat "w" (get nat "w" (put nat (var "w") done))
 
+-- `same-le` and `first` repeat the binder. Invert them while the two
+-- names are still different variables, then the doubled `w` is absurd.
+stale-absent : ∀ {A Γ} → Absent "w" (("w" , A) ∷ Γ) → ⊥
+stale-absent (past n _) = n refl
+
+stale-once : Once "w" (("w" , nat) ∷ ("w" , nat) ∷ []) → ⊥
+stale-once o with once-inv o
+... | inj₁ (_ , a) = stale-absent a
+... | inj₂ (n , _) = n refl
+
 stale-refused : ¬ Conforms [] stale stale-proto
-stale-refused (dget-ok refl (get-ok refl (eput-ok _ (owed (same-le (first (past w≢w _)))) _))) = w≢w refl
-stale-refused (dget-ok refl (get-ok refl (eput-ok _ (owed (same-le (later w≢w _))) _))) = w≢w refl
+stale-refused (dget-ok _ (get-ok _ (eput-ok _ (owed le) _))) =
+  stale-once (proj₂ (same-le-inv le))
 
 opaque
   unfolding plainView bitPrep premises premReady premLab premRows premLen takeWalk asBit noD
@@ -7578,7 +8352,7 @@ opaque
   up-decides = refl
 
 bad-bool : ¬ Conforms [] (put boolTy (lit noneV) done) flag
-bad-bool (put-ok refl (lit-ok ()) _)
+bad-bool (put-ok _ (lit-ok ()) _)
 
 opaque
   unfolding plainView bitPrep premises premReady premLab premRows premLen takeWalk asBit noD
@@ -7598,7 +8372,7 @@ opt-none : Conforms [] (put maybeNat (lit nothingV) done) opt
 opt-none = put-ok refl (lit-ok refl) done-end
 
 bad-maybe : ¬ Conforms [] (put maybeNat (lit justBit) done) opt
-bad-maybe (put-ok refl (lit-ok ()) _)
+bad-maybe (put-ok _ (lit-ok ()) _)
 
 maybe-formed : TyOk [] maybeNat
 maybe-formed =
@@ -7657,7 +8431,7 @@ either-right-ok : Conforms [] (put eitherNB (lit rightB) done) (send eitherNB en
 either-right-ok = put-ok refl (lit-ok refl) done-end
 
 either-miss : ¬ Conforms [] (put eitherNB (lit badRight) done) (send eitherNB end)
-either-miss (put-ok refl (lit-ok ()) _)
+either-miss (put-ok _ (lit-ok ()) _)
 
 either-formed : TyOk [] eitherNB
 either-formed =
@@ -7695,10 +8469,10 @@ countCall : ValExpr boolTy
 countCall = call "count" []
 
 bad-count : ¬ Conforms [] (put boolTy countCall done) (send boolTy end)
-bad-count (put-ok refl (call-ok p _) _) = just≢nothing (trans (sym p) loop-count)
+bad-count (put-ok _ (call-ok p _) _) = just≢nothing (trans (sym p) loop-count)
   where loop-count : evalExpr countCall ≡ nothing
         loop-count = refl
-bad-count (put-ok refl (call-ty m _ _ _) _) = true≢false (trans (sym m) refl)
+bad-count (put-ok _ (call-ty m _ _ _) _) = true≢false (trans (sym m) refl)
 
 opaque
   unfolding plainView bitPrep premises premReady premLab premRows premLen takeWalk asBit noD
@@ -7715,11 +8489,11 @@ bad-fits : fits noneV ≡ false
 bad-fits = refl
 
 bad-fit : ¬ Conforms [] (put boolTy badCall done) (send boolTy end)
-bad-fit (put-ok refl (call-ok eq p) _) =
+bad-fit (put-ok _ (call-ok eq p) _) =
   true≢false
     (trans (sym p)
       (trans (cong fits (just-inj (trans (sym eq) bad-eval))) bad-fits))
-bad-fit (put-ok refl (call-ty m _ _ _) _) = true≢false (trans (sym m) refl)
+bad-fit (put-ok _ (call-ty m _ _ _) _) = true≢false (trans (sym m) refl)
 
 opaque
   unfolding plainView bitPrep premises premReady premLab premRows premLen takeWalk asBit noD
@@ -7779,8 +8553,8 @@ loop-eval : evalExpr loopCall ≡ nothing
 loop-eval = refl
 
 loop-refused : ¬ Conforms [] (put nat loopCall done) (send nat end)
-loop-refused (put-ok refl (call-ok () _) _)
-loop-refused (put-ok refl (call-ty () _ _ _) _)
+loop-refused (put-ok _ (call-ok () _) _)
+loop-refused (put-ok _ (call-ty () _ _ _) _)
 
 -- `plus 0 0` takes the arm that does not call `plus`. The body still
 -- calls itself, so the application does not evaluate.
@@ -7791,8 +8565,8 @@ plus-eval : evalExpr plusCall ≡ nothing
 plus-eval = refl
 
 plus-refused : ¬ Conforms [] (put nat plusCall done) (send nat end)
-plus-refused (put-ok refl (call-ok () _) _)
-plus-refused (put-ok refl (call-ty () _ _ _) _)
+plus-refused (put-ok _ (call-ok () _) _)
+plus-refused (put-ok _ (call-ty () _ _ _) _)
 
 earlyCall : ValExpr nat
 earlyCall = call "early" []
@@ -7801,8 +8575,8 @@ early-eval : evalExpr earlyCall ≡ nothing
 early-eval = refl
 
 early-refused : ¬ Conforms [] (put nat earlyCall done) (send nat end)
-early-refused (put-ok refl (call-ok () _) _)
-early-refused (put-ok refl (call-ty () _ _ _) _)
+early-refused (put-ok _ (call-ok () _) _)
+early-refused (put-ok _ (call-ty () _ _ _) _)
 
 lateCall : ValExpr nat
 lateCall = call "late" []
@@ -7865,7 +8639,7 @@ shortMatch : Proc
 shortMatch = mget bit "b" (bare done ∷ [])
 
 short-refused : ¬ Conforms [] shortMatch (recv bit end)
-short-refused (mget-ok refl () _)
+short-refused (mget-ok _ () _)
 
 opaque
   unfolding plainView bitPrep premises premReady premLab premRows premLen takeWalk asBit noD
@@ -7876,13 +8650,13 @@ nat-match : Proc
 nat-match = mget nat "n" (bare done ∷ bare done ∷ [])
 
 nat-match-refused : ¬ Conforms [] nat-match (recv nat end)
-nat-match-refused (mget-ok refl () _)
+nat-match-refused (mget-ok _ () _)
 
 third-arm : Proc
 third-arm = mget bit "b" (bare done ∷ bare done ∷ bare done ∷ [])
 
 third-refused : ¬ Conforms [] third-arm (recv bit end)
-third-refused (mget-ok refl () _)
+third-refused (mget-ok _ () _)
 
 -- A match finishes when every arm does. One abandoned arm does not.
 match-finishes : finishes bitTaker ≡ ends (ends-mget (ends-cons (ends-pick0 ends-done) (ends-cons (ends-pick1 ends-done) ends-nil)))
@@ -8126,7 +8900,7 @@ ctorOnPair : Proc
 ctorOnPair = mget pairNatBit "p" (named "pair" ("n" ∷ "c" ∷ []) done ∷ [])
 
 ctor-on-pair : ¬ Conforms [] ctorOnPair (recv pairNatBit end)
-ctor-on-pair (mget-ok refl () _)
+ctor-on-pair (mget-ok _ () _)
 
 -- Too few binders for `just`. A bare arm is not an arity check.
 shortJust : Proc
@@ -8136,7 +8910,7 @@ shortJust = mget maybeBool "m"
   ∷ [])
 
 short-just : ¬ Conforms [] shortJust (recv maybeBool end)
-short-just (mget-ok refl _ (arms-named _ _ (arms-named eq _ _))) =
+short-just (mget-ok _ _ (arms-named _ _ (arms-named eq _ _))) =
   just≢nothing (trans (sym eq) refl)
 
 -- The constructor at that position is `nothing`, not another name.
@@ -8147,7 +8921,7 @@ badName = mget maybeBool "m"
   ∷ [])
 
 bad-name : ¬ Conforms [] badName (recv maybeBool end)
-bad-name (mget-ok refl _ (arms-named eq _ _)) =
+bad-name (mget-ok _ _ (arms-named eq _ _)) =
   just≢nothing (trans (sym eq) refl)
 
 -- `b` is a `Bool`. It is not a nat.
@@ -8164,7 +8938,7 @@ fieldCtx = ("b" , boolTy) ∷ ("m" , maybeBool) ∷ []
 ¬bool-nat (there b≢b _) = b≢b refl
 
 bad-field : ¬ Conforms [] badField (recv maybeBool (send nat end))
-bad-field (mget-ok refl _ (arms-named _ _ (arms-named eq (put-ok _ (var-ok mem) _) _))) =
+bad-field (mget-ok _ _ (arms-named _ _ (arms-named eq (put-ok _ (var-ok mem) _) _))) =
   ¬bool-nat (subst (λ Θ → "b" ∈ Θ ∷ nat) (just-inj (trans (sym eq) refl)) mem)
 
 ------------------------------------------------------------------------
@@ -8705,8 +9479,52 @@ lateGoaway = mget frameTy "f"
   ∷ bare (put nat (lit zero) done)
   ∷ [])
 
+-- `mget-run` repeats the received name. Invert it while the two names
+-- are still variables, then the data arm sends a nat on a bit protocol.
+frame-ctors : payCtors frameTy ≡ just ("data" ∷ "trailers" ∷ "headers" ∷ [])
+frame-ctors = refl
+
+data-split : splitOf "lateFrame" frameTy "data" boolTy lateArms ≡ just (flat (send bit end))
+data-split = refl
+
+nat-on-bit : ∀ {Γ ρ Q} → Conformsρ Γ ρ (put nat (lit zero) done) (send bit Q) → ⊥
+nat-on-bit {ρ = none} (put-ok () _ _)
+nat-on-bit {ρ = bind _ _ _} (put-ok () _ _)
+
+late-head : ∀ {Γ ρ} →
+  ArmsRun Γ ρ "lateFrame" frameTy boolTy lateArms
+    ("data" ∷ "trailers" ∷ "headers" ∷ [])
+    (bare (put nat (lit zero) done)
+      ∷ bare (put bit (lit b0) done)
+      ∷ bare (put nat (lit zero) done) ∷ []) → ⊥
+late-head (run-cons sp d _) =
+  nat-on-bit (moveConf (flat-inj (just-inj (trans (sym sp) data-split))) d)
+
+late-arms : ∀ {Γ ρ cs} →
+  cs ≡ ("data" ∷ "trailers" ∷ "headers" ∷ []) →
+  ArmsRun Γ ρ "lateFrame" frameTy boolTy lateArms cs
+    (bare (put nat (lit zero) done)
+      ∷ bare (put bit (lit b0) done)
+      ∷ bare (put nat (lit zero) done) ∷ []) → ⊥
+late-arms {Γ} {ρ} eq rs =
+  late-head
+    (subst (λ zs → ArmsRun Γ ρ "lateFrame" frameTy boolTy lateArms zs
+              (bare (put nat (lit zero) done)
+                ∷ bare (put bit (lit b0) done)
+                ∷ bare (put nat (lit zero) done) ∷ []))
+      eq rs)
+
 late-goaway : ¬ Conforms [] lateGoaway lateCase
-late-goaway (mget-run _ _ _ _ refl (run-cons refl (put-ok () _ _) _))
+late-goaway d = late-go (mgetRunInv d)
+  where
+  late-go :
+      MGetRun [] none frameTy "f"
+        (bare (put nat (lit zero) done)
+          ∷ bare (put bit (lit b0) done)
+          ∷ bare (put nat (lit zero) done) ∷ [])
+        "f" frameTy "lateFrame" "f" boolTy lateArms → ⊥
+  late-go (mr-got _ _ _ _ _ pcs rs) =
+    late-arms (just-inj (trans (sym pcs) frame-ctors)) rs
 
 -- The `just` arm reads a field. Probing passes none, so the receiver has no derivation.
 onJustCase : Proto
@@ -8720,8 +9538,35 @@ onJust-wf = drecv-case
       (ctors-cons (flds-cons (ff-par refl nat-ok) flds-nil) ctors-nil)))
   (ok-run refl refl refl (arms-one end-ok (arms-one end-ok arms-none)))
 
+-- The `just` arm reads a field, so its split is not one protocol.
+onJust-ctors : payCtors maybeNat ≡ just ("nothing" ∷ "just" ∷ [])
+onJust-ctors = refl
+
+onJust-head : ∀ {Γ ρ} →
+  ArmsRun Γ ρ "onJust" maybeNat boolTy (("true" , end) ∷ ("false" , end) ∷ [])
+    ("nothing" ∷ "just" ∷ []) (bare done ∷ bare done ∷ []) → ⊥
+onJust-head (run-cons _ _ (run-cons () _ _))
+
+onJust-arms : ∀ {Γ ρ cs} →
+  cs ≡ ("nothing" ∷ "just" ∷ []) →
+  ArmsRun Γ ρ "onJust" maybeNat boolTy (("true" , end) ∷ ("false" , end) ∷ [])
+    cs (bare done ∷ bare done ∷ []) → ⊥
+onJust-arms {Γ} {ρ} eq rs =
+  onJust-head
+    (subst (λ zs → ArmsRun Γ ρ "onJust" maybeNat boolTy
+              (("true" , end) ∷ ("false" , end) ∷ []) zs
+              (bare done ∷ bare done ∷ []))
+      eq rs)
+
 onJust-recv : ¬ Conforms [] (mget maybeNat "m" (bare done ∷ bare done ∷ [])) onJustCase
-onJust-recv (mget-run _ _ _ _ refl (run-cons refl done-end (run-cons () _ _)))
+onJust-recv d = onJust-go (mgetRunInv d)
+  where
+  onJust-go :
+      MGetRun [] none maybeNat "m" (bare done ∷ bare done ∷ [])
+        "m" maybeNat "onJust" "m" boolTy
+        (("true" , end) ∷ ("false" , end) ∷ []) → ⊥
+  onJust-go (mr-got _ _ _ _ _ pcs rs) =
+    onJust-arms (just-inj (trans (sym pcs) onJust-ctors)) rs
 
 -- `lateBool` reads the field of `just`. `nothing` is false. `just b`
 -- is `b`. The receiver covers that split by a case on the bound field.
@@ -8819,6 +9664,58 @@ ev-ok = mget-val refl (dat-cov refl) refl
 ev-skel : skel evServer ≡ hear frameTy "f" (pick (say (lit zero) finish ∷ finish ∷ finish ∷ []))
 ev-skel = refl
 
+-- `ok-val` and `ok-run` repeat the binder in the scrutinee. Invert them
+-- while that name is still a variable.
+data OkVal (Γ : Ctx) (x : String) (A : Ty) (arms : List (String × Proto)) : Set where
+  ov-got : labelled A arms ≡ true → ArmsOk Γ arms → OkVal Γ x A arms
+
+-- The scrutinee stays a variable until `ok-val` is matched. The
+-- equation is built at the call, where `refl` is a term.
+okValInv : ∀ {Γ x A scrut arms} →
+  CaseOk Γ x A scrut arms → scrut ≡ byVal x → OkVal Γ x A arms
+okValInv (ok-val p as) _ = ov-got p as
+
+data OkRun (Γ : Ctx) (x : String) (A : Ty) (f : String) (R : Ty)
+    (arms : List (String × Proto)) : Set where
+  or-got : ∀ {cs} →
+    runReady f ≡ true →
+    labelled R arms ≡ true →
+    payCtors A ≡ just cs →
+    ArmsOk Γ arms →
+    OkRun Γ x A f R arms
+
+byRun-inj : ∀ {f g y z R S} → byRun f y R ≡ byRun g z S → (f ≡ g) × (y ≡ z) × (R ≡ S)
+byRun-inj refl = refl , refl , refl
+
+moveReady : ∀ {f g} → f ≡ g → runReady f ≡ true → runReady g ≡ true
+moveReady eq p = subst (λ h → runReady h ≡ true) eq p
+
+moveLab : ∀ {R S} {arms : List (String × Proto)} →
+  R ≡ S → labelled R arms ≡ true → labelled S arms ≡ true
+moveLab {arms = arms} eq p = subst (λ T → labelled T arms ≡ true) eq p
+
+okRunInv : ∀ {Γ x A f R scrut arms} →
+  CaseOk Γ x A scrut arms → scrut ≡ byRun f x R → OkRun Γ x A f R arms
+okRunInv {arms = arms} (ok-run rd lb ep as) eq =
+  or-got (moveReady (proj₁ (byRun-inj eq)) rd)
+         (moveLab (proj₂ (proj₂ (byRun-inj eq))) lb)
+         ep as
+
+data CaseShape (x : String) : Scrut → Set where
+  shape-val : CaseShape x (byVal x)
+  shape-run : ∀ {f R} → CaseShape x (byRun f x R)
+
+case-shape : ∀ {Γ x A scrut arms} → CaseOk Γ x A scrut arms → CaseShape x scrut
+case-shape (ok-val _ _) = shape-val
+case-shape (ok-run _ _ _ _) = shape-run
+
+g≢f : "g" ≢ "f"
+g≢f eq with "g" ≟ "f"
+... | no′ ¬eq = ¬eq eq
+
+miss-scrut : ∀ {x s} → x ≡ "f" → s ≡ "g" → CaseShape x (byVal s) → ⊥
+miss-scrut xq sq shape-val = g≢f (trans (sym sq) (trans xq refl))
+
 -- A nat is not a scrutinee. The scrutinee is the binder, not an earlier name.
 -- A run that calls itself is not ready. An arm list is the constructors, no more and no fewer.
 natCase : Proto
@@ -8826,28 +9723,37 @@ natCase = drecv "n" nat (pcase (byVal "n") (("zero" , end) ∷ []))
 
 nat-case-refused : ¬ ProtoOk [] natCase
 nat-case-refused (drecv-ok _ ())
-nat-case-refused (drecv-case _ (ok-val () _))
+nat-case-refused (drecv-case _ c) = nat-bad (okValInv c refl)
+  where
+  nat-bad : OkVal (("n" , nat) ∷ []) "n" nat (("zero" , end) ∷ []) → ⊥
+  nat-bad (ov-got () _)
 
 earlyCase : Proto
 earlyCase = drecv "f" frameTy (pcase (byVal "g") frameArms)
 
 early-case-refused : ¬ ProtoOk [] earlyCase
 early-case-refused (drecv-ok _ ())
-early-case-refused (drecv-case _ ())
+early-case-refused (drecv-case _ c) = miss-scrut refl refl (case-shape c)
 
 loopCase : Proto
 loopCase = drecv "f" frameTy (pcase (byRun "loop" "f" boolTy) lateArms)
 
 loop-case-refused : ¬ ProtoOk [] loopCase
 loop-case-refused (drecv-ok _ ())
-loop-case-refused (drecv-case _ (ok-run () _ _ _))
+loop-case-refused (drecv-case _ c) = loop-bad (okRunInv c refl)
+  where
+  loop-bad : OkRun (("f" , frameTy) ∷ []) "f" frameTy "loop" boolTy lateArms → ⊥
+  loop-bad (or-got () _ _ _)
 
 shortCase : Proto
 shortCase = drecv "f" frameTy (pcase (byVal "f") (("data" , end) ∷ []))
 
 short-case-refused : ¬ ProtoOk [] shortCase
 short-case-refused (drecv-ok _ ())
-short-case-refused (drecv-case _ (ok-val () _))
+short-case-refused (drecv-case _ c) = short-bad (okValInv c refl)
+  where
+  short-bad : OkVal (("f" , frameTy) ∷ []) "f" frameTy (("data" , end) ∷ []) → ⊥
+  short-bad (ov-got () _)
 
 extraCase : Proto
 extraCase = drecv "f" frameTy (pcase (byVal "f") (
@@ -8855,7 +9761,13 @@ extraCase = drecv "f" frameTy (pcase (byVal "f") (
 
 extra-case-refused : ¬ ProtoOk [] extraCase
 extra-case-refused (drecv-ok _ ())
-extra-case-refused (drecv-case _ (ok-val () _))
+extra-case-refused (drecv-case _ c) = extra-bad (okValInv c refl)
+  where
+  extra-bad :
+      OkVal (("f" , frameTy) ∷ []) "f" frameTy
+        (("data" , end) ∷ ("trailers" , end) ∷ ("headers" , end) ∷ ("pad" , end) ∷ [])
+      → ⊥
+  extra-bad (ov-got () _)
 
 -- A bit is the other scrutinee. `b0` then `b1`.
 bitCase : Proto

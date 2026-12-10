@@ -224,10 +224,7 @@ defmodule Muro.MutateTest do
 
     assert code == {:shutdown, 2}
 
-    # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-    # after another project has taken it. Which test runs first decides
-    # whether this capture sees the line, so it is dropped here.
-    assert String.replace(out, ~r/^==> \S+\n/m, "") == "Muro v#{version}\n"
+    assert Muro.Test.MixOutput.drop_project_headers(out) == "Muro v#{version}\n"
     assert err =~ "refusing to mutate a book that does not check\n"
     refute out =~ "{"
     refute err =~ "{"
@@ -302,10 +299,7 @@ defmodule Muro.MutateTest do
 
     assert_received {:stderr, stderr}
     assert_received {:result, code}
-    # Mix.Shell.IO.info prints "==> muro" the first time the shell is used
-    # after another project has taken it. Which test runs first decides
-    # whether this capture sees the line, so it is dropped here.
-    {String.replace(stdout, ~r/^==> \S+\n/m, ""), stderr, code}
+    {Muro.Test.MixOutput.drop_project_headers(stdout), stderr, code}
   end
 
   defp task_result(args) do
