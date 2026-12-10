@@ -240,7 +240,7 @@ defmodule Muro.DepsTest do
       |> Muro.Test.MixOutput.drop_project_headers()
 
     assert ok ==
-             "Muro v#{Mix.Tasks.Muro.version()}\nAll terms check. Evidence never becomes a run.\n#{line}\n"
+             "Muro v#{Mix.Tasks.Muro.version()}\nAll terms check. Design rule: evidence never becomes a run.\n#{line}\n"
   end
 
   test "a file the book does not import does not change the conforms line" do

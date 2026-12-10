@@ -50,7 +50,7 @@ defmodule Muro.FamilyTest do
              """
              Muro v#{version}
              family slots: slot per key of Event
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
 
     assert Muro.check_file("examples/keyed-slots.muro") == :ok

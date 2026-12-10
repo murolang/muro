@@ -3,8 +3,10 @@ defmodule Muro do
   Muro is an explicit affine dependent type theory: Elixir checks it, Agda specifies
   it, only run terms run.
 
-  In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`)
-  forbid a spec becoming evidence and evidence becoming a run. Emit's omission of
+  In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence
+  and `no-evid-def-in-run` forbids an evidence definition in a run.
+  `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no
+  spec-headed subject. Emit's omission of
   spec and evidence is by construction and tests, trusted rather than proved.
   """
 

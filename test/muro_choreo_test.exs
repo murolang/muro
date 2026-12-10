@@ -228,7 +228,7 @@ defmodule Muro.ChoreoTest do
              Muro v#{version}
              choreography ping: a with b = send Nat end
              choreography ping: b with a = recv Nat end
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
   end
 

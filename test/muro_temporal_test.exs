@@ -471,7 +471,7 @@ defmodule Muro.TemporalTest do
     assert out ==
              """
              Muro v#{version}
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
   end
 
@@ -491,7 +491,7 @@ defmodule Muro.TemporalTest do
              temporal echo-returns-zero: holds in 8 reachable states, 8 transitions
              temporal echo-answers: holds in 8 reachable states, 8 transitions
              temporal echo-answered: holds in 8 reachable states, 8 transitions
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
   end
 
