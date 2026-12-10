@@ -4,9 +4,13 @@ defmodule Muro.Emit.Wgsl do
 
   A run whose body is `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, or
   `gscan` of a scalar `U32` or `U8` expression becomes one compute
-  shader. The host crate (`Muro.Emit.WgslHost`) binds that shader to
-  the `device` session. Anything outside the fragment is a comment that
-  names the definition and the reason. It is not approximated.
+  shader. `gmap`, `gzip`, `ggen`, and `ggatherf` do the same for a
+  scalar `F32` expression: storage is `array<f32>`, and a literal is
+  `bitcast<f32>` of the stored bits. `greduce` and `gscan` of `F32`
+  are refused. `gscan8` stays `U8`. The host crate
+  (`Muro.Emit.WgslHost`) binds that shader to the `device` session.
+  Anything outside the fragment is a comment that names the definition
+  and the reason. It is not approximated.
   The emitted text is trusted generated code, covered by emit tests.
   There is no verified compilation.
 
@@ -32,7 +36,9 @@ defmodule Muro.Emit.Wgsl do
   @wg 64
   @max_groups 65_535
   @capture_reason "capture is outside the U32 fragment"
-  @combinators ~w(gmap gzip ggen ggather greduce gscan gscan8)
+  @combinators ~w(gmap gzip ggen ggather ggatherf greduce gscan gscan8)
+  # F32 is admitted only through these. greduce and gscan still refuse it by name.
+  @f32_forms ~w(gmap gzip ggen ggatherf greduce gscan)
 
   @trust "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
 
@@ -45,7 +51,7 @@ defmodule Muro.Emit.Wgsl do
     var nat su app idt def ann prod pair stream always bisim unf ucons
     atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
     aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
-    packi word hole
+    packi word f32 hole
   )a
 
   @doc """
@@ -168,18 +174,45 @@ defmodule Muro.Emit.Wgsl do
   # One run.
   # ---------------------------------------------------------------------
 
+  # Scalar F32 stays "F32 is outside the U32 fragment" unless the body is
+  # an element combinator. That path emits gmap, gzip, ggen, and ggatherf,
+  # and spec names the greduce and gscan refusals. Tensor, addt, and the
+  # other machine forms are still refused here.
   defp classify(defn, defs) do
     name = defn.name
+    reason = forbidden(defn.type) || forbidden(defn.body)
 
     cond do
-      reason = forbidden(defn.type) || forbidden(defn.body) ->
-        refused(name, reason)
+      reason == nil ->
+        finish(defn, defs)
+
+      f32_pass?(defn, defs) ->
+        finish(defn, defs)
 
       true ->
-        case build(defn, defs) do
-          {:ok, kernel} -> kernel
-          {:error, reason} -> refused(name, reason)
-        end
+        refused(name, reason)
+    end
+  end
+
+  defp finish(defn, defs) do
+    case build(defn, defs) do
+      {:ok, kernel} -> kernel
+      {:error, reason} -> refused(defn.name, reason)
+    end
+  end
+
+  defp f32_pass?(defn, defs) do
+    (forbidden(defn.type) || forbidden(defn.body)) == "F32 is outside the U32 fragment" and
+      not hard_forbidden?(defn.type) and not hard_forbidden?(defn.body) and
+      f32_combinator?(defn, defs)
+  end
+
+  defp f32_combinator?(defn, defs) do
+    {_, body} = lams(defn.body)
+
+    case root_form(body, defs, [defn.name]) do
+      {:ok, name, _} -> name in @f32_forms
+      _ -> false
     end
   end
 
@@ -288,28 +321,16 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp spec("ggather", [n, _m, xs, p], defs) do
-    with {:ok, x} <- var_name(xs),
-         {:ok, pname, body} <- one_lam(p),
-         {:ok, ix} <- fin_expr(body, pname, defs, []) do
-      {:ok,
-       %{
-         form: :element,
-         out: :vec,
-         elem: :u32,
-         inputs: [{x, :u32}],
-         index: ix,
-         out_len: n,
-         fun: :gather,
-         monoid: nil
-       }}
-    else
-      {:error, _} = err -> err
-      :error -> {:error, "non-scalar body is outside the U32 fragment"}
-    end
+    gather_spec(:u32, n, xs, p, defs)
+  end
+
+  defp spec("ggatherf", [n, _m, xs, p], defs) do
+    gather_spec(:f32, n, xs, p, defs)
   end
 
   defp spec("greduce", [a, _n, monoid, xs], defs) do
     with {:ok, ak} <- as_kind(a),
+         :ok <- not_f32_reduce(ak),
          {:ok, x} <- var_name(xs),
          {:ok, op, ident} <- monoid_of(monoid, defs) do
       {:ok,
@@ -328,7 +349,40 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp spec(scan, [_n, monoid, xs], defs) when scan in ["gscan", "gscan8"] do
+  defp spec("gscan", [_n, monoid, _xs] = args, defs) do
+    if f32_monoid?(monoid, defs) do
+      {:error, "gscan is outside the F32 fragment"}
+    else
+      spec_scan("gscan", args, defs)
+    end
+  end
+
+  defp spec("gscan8", [_n, _monoid, _xs] = args, defs), do: spec_scan("gscan8", args, defs)
+
+  defp spec(_, _, _), do: {:error, "not a combinator kernel"}
+
+  defp gather_spec(elem, n, xs, p, defs) do
+    with {:ok, x} <- var_name(xs),
+         {:ok, pname, body} <- one_lam(p),
+         {:ok, ix} <- fin_expr(body, pname, defs, []) do
+      {:ok,
+       %{
+         form: :element,
+         out: :vec,
+         elem: elem,
+         inputs: [{x, elem}],
+         index: ix,
+         out_len: n,
+         fun: :gather,
+         monoid: nil
+       }}
+    else
+      {:error, _} = err -> err
+      :error -> {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
+
+  defp spec_scan(scan, [_n, monoid, xs], defs) do
     elem = if(scan == "gscan8", do: :u8, else: :u32)
 
     with {:ok, x} <- var_name(xs),
@@ -348,7 +402,12 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp spec(_, _, _), do: {:error, "not a combinator kernel"}
+  defp not_f32_reduce(:f32), do: {:error, "greduce is outside the F32 fragment"}
+  defp not_f32_reduce(_), do: :ok
+
+  defp f32_monoid?(term, defs) do
+    f32_mention?(term) or f32_mention?(chase(term, defs))
+  end
 
   defp monoid_of(term, defs) do
     term = chase(term, defs)
@@ -594,7 +653,7 @@ defmodule Muro.Emit.Wgsl do
       #{params_struct(fields)}
       @group(0) @binding(0) var<uniform> params: Params;
       #{input_decls(input_bs)}
-      @group(0) @binding(#{out_at}) var<storage, read_write> out: array<u32>;
+      @group(0) @binding(#{out_at}) var<storage, read_write> out: #{array_ty(spec.elem)};
 
       @compute @workgroup_size(#{@wg})
       fn main(
@@ -614,38 +673,24 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp element_expr(%{fun: {:map, pname, body}, inputs: [{x, k}]}, env) do
+  defp element_expr(%{fun: {:map, pname, body}, inputs: [{x, k}], elem: ek}, env) do
     src = load_src(x, k)
     env = Map.put(env, pname, {:word, src, k})
-
-    case compile(body, env) do
-      {:ok, expr, rk} when rk in [:u8, :u32] -> {:ok, mask(expr, rk), ""}
-      {:ok, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
-      {:error, _} = err -> err
-    end
+    stored(compile(body, env), ek)
   end
 
-  defp element_expr(%{fun: {:zip, px, py, body}, inputs: [{x, kx}, {y, ky}]}, env) do
+  defp element_expr(%{fun: {:zip, px, py, body}, inputs: [{x, kx}, {y, ky}], elem: ek}, env) do
     env =
       env
       |> Map.put(px, {:word, load_src(x, kx), kx})
       |> Map.put(py, {:word, load_src(y, ky), ky})
 
-    case compile(body, env) do
-      {:ok, expr, rk} when rk in [:u8, :u32] -> {:ok, mask(expr, rk), ""}
-      {:ok, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
-      {:error, _} = err -> err
-    end
+    stored(compile(body, env), ek)
   end
 
-  defp element_expr(%{fun: {:gen, pname, body}, elem: _k}, env) do
+  defp element_expr(%{fun: {:gen, pname, body}, elem: ek}, env) do
     env = Map.put(env, pname, :index)
-
-    case compile(body, env) do
-      {:ok, expr, rk} when rk in [:u8, :u32] -> {:ok, mask(expr, rk), ""}
-      {:ok, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
-      {:error, _} = err -> err
-    end
+    stored(compile(body, env), ek)
   end
 
   defp element_expr(%{fun: :gather, index: ix, inputs: [{x, _}]}, _env) do
@@ -653,6 +698,25 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp element_expr(_, _), do: {:error, "non-scalar body is outside the U32 fragment"}
+
+  defp stored({:ok, expr, rk}, ek) do
+    if accept_stored?(rk, ek) do
+      {:ok, mask(expr, rk), ""}
+    else
+      {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
+
+  defp stored({:error, _} = err, _ek), do: err
+  defp stored(_, _ek), do: {:error, "non-scalar body is outside the U32 fragment"}
+
+  # U8 and U32 share a u32 array. F32 is stored only as F32.
+  defp accept_stored?(k, k) when k in [:u8, :u32, :f32], do: true
+  defp accept_stored?(rk, ek) when rk in [:u8, :u32] and ek in [:u8, :u32], do: true
+  defp accept_stored?(_, _), do: false
+
+  defp array_ty(:f32), do: "array<f32>"
+  defp array_ty(_), do: "array<u32>"
 
   defp reduce_shader(name, op_fn, ident, elem, shifts) do
     load = load_src("xs", elem)
@@ -864,19 +928,21 @@ defmodule Muro.Emit.Wgsl do
   defp input_bindings(spec, start) do
     spec.inputs
     |> Enum.with_index(start)
-    |> Enum.map(fn {{name, _k}, i} -> {i, name} end)
+    |> Enum.map(fn {{name, k}, i} -> {i, name, k} end)
   end
 
   defp input_decls(bs) do
-    Enum.map_join(bs, "\n", fn {i, name} ->
-      "@group(0) @binding(#{i}) var<storage, read> #{name}: array<u32>;"
+    Enum.map_join(bs, "\n", fn {i, name, k} ->
+      "@group(0) @binding(#{i}) var<storage, read> #{name}: #{array_ty(k)};"
     end)
   end
 
   defp scalar_env(host, defs) do
     host.scalars
     |> Map.new(fn {name, k} ->
-      {name, {:word, "params.s_#{wgsl_ident(name, "s")}", k}}
+      slot = "params.s_#{wgsl_ident(name, "s")}"
+      expr = if k == :f32, do: "bitcast<f32>(#{slot})", else: slot
+      {name, {:word, expr, k}}
     end)
     |> Map.put(:defs, defs)
     |> Map.put(:stack, [])
@@ -973,6 +1039,16 @@ defmodule Muro.Emit.Wgsl do
       {:word, false, []} ->
         {:ok, "false", :bool}
 
+      {:f32, {:flit, bits}, []} when is_integer(bits) and bits >= 0 ->
+        {:ok, f32_bitcast(bits), :f32}
+
+      {:f32, op, [x]} when op in [:fneg, :frsqrt] ->
+        f32_un(op, x, env)
+
+      {:f32, op, [x, y]}
+      when op in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax, :flt, :fle] ->
+        f32_bin(op, x, y, env)
+
       {:mwbool, scrut, _mv, _mot, branches} ->
         with {:ok, se, :bool} <- compile(scrut, env),
              {:ok, te, tk} <- branch(branches, "wtrue", env),
@@ -1062,6 +1138,50 @@ defmodule Muro.Emit.Wgsl do
   defp bin(:and), do: "&"
   defp bin(:or), do: "|"
   defp bin(:xor), do: "^"
+
+  defp f32_bitcast(bits) do
+    hex =
+      bits
+      |> rem(0x1_0000_0000)
+      |> Integer.to_string(16)
+      |> String.pad_leading(8, "0")
+
+    "bitcast<f32>(0x#{hex}u)"
+  end
+
+  defp f32_un(op, x, env) do
+    with {:ok, xe, :f32} <- compile(x, env) do
+      {:ok, f32_un_src(op, xe), :f32}
+    else
+      {:ok, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
+      other -> other
+    end
+  end
+
+  defp f32_un_src(:fneg, xe), do: "(-(#{xe}))"
+  defp f32_un_src(:frsqrt, xe), do: "inverseSqrt(#{xe})"
+
+  defp f32_bin(op, x, y, env) do
+    with {:ok, xe, :f32} <- compile(x, env),
+         {:ok, ye, :f32} <- compile(y, env) do
+      {:ok, f32_bin_src(op, xe, ye), f32_bin_kind(op)}
+    else
+      {:ok, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
+      other -> other
+    end
+  end
+
+  defp f32_bin_kind(op) when op in [:flt, :fle], do: :bool
+  defp f32_bin_kind(_), do: :f32
+
+  defp f32_bin_src(:fadd, x, y), do: "(#{x} + #{y})"
+  defp f32_bin_src(:fsub, x, y), do: "(#{x} - #{y})"
+  defp f32_bin_src(:fmul, x, y), do: "(#{x} * #{y})"
+  defp f32_bin_src(:fdiv, x, y), do: "(#{x} / #{y})"
+  defp f32_bin_src(:fmin, x, y), do: "min(#{x}, #{y})"
+  defp f32_bin_src(:fmax, x, y), do: "max(#{x}, #{y})"
+  defp f32_bin_src(:flt, x, y), do: "(#{x} < #{y})"
+  defp f32_bin_src(:fle, x, y), do: "(#{x} <= #{y})"
 
   defp cmp(:eq), do: "=="
   defp cmp(:lt), do: "<"
@@ -1912,12 +2032,12 @@ defmodule Muro.Emit.Wgsl do
   defp as_kind({:word, {:ty, :u64}, []}), do: {:error, "U64 is outside the U32 fragment"}
   defp as_kind({:word, {:ty, :i64}, []}), do: {:error, "I64 is outside the U32 fragment"}
   defp as_kind(:i64), do: {:error, "I64 is outside the U32 fragment"}
-  defp as_kind(:f32ty), do: {:error, "F32 is outside the U32 fragment"}
+  defp as_kind(:f32ty), do: {:ok, :f32}
   defp as_kind({:var, "U32"}), do: {:ok, :u32}
   defp as_kind({:var, "U8"}), do: {:ok, :u8}
   defp as_kind({:var, "U64"}), do: {:error, "U64 is outside the U32 fragment"}
   defp as_kind({:var, "I64"}), do: {:error, "I64 is outside the U32 fragment"}
-  defp as_kind({:var, "F32"}), do: {:error, "F32 is outside the U32 fragment"}
+  defp as_kind({:var, "F32"}), do: {:ok, :f32}
   defp as_kind(_), do: {:error, "non-scalar body is outside the U32 fragment"}
 
   defp word_const({:word, {:of, k}, [n]}) when k in [:u8, :u32] do
@@ -2052,6 +2172,46 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp forbidden(_, acc), do: acc
+
+  # Scalar F32 is not hard: an element combinator may carry it. Tensor,
+  # addt, packi, and the non-U32 word forms still are.
+  defp hard_forbidden?(term), do: hard_forbidden?(term, false)
+  defp hard_forbidden?(:f32ty, acc), do: acc
+  defp hard_forbidden?({:var, "F32"}, acc), do: acc
+  defp hard_forbidden?({:f32, _, args}, acc), do: hard_forbidden?(args, acc)
+  defp hard_forbidden?(:i64, _), do: true
+  defp hard_forbidden?(:addt, _), do: true
+  defp hard_forbidden?({:ty, k}, _) when k in [:u64, :i64], do: true
+  defp hard_forbidden?({:of, k}, _) when k in [:u64, :i64], do: true
+  defp hard_forbidden?({:var, "U64"}, _), do: true
+  defp hard_forbidden?({:var, "I64"}, _), do: true
+  defp hard_forbidden?({:toi64, _}, _), do: true
+  defp hard_forbidden?({:tensor, _, _}, _), do: true
+  defp hard_forbidden?({:addt, _, _}, _), do: true
+  defp hard_forbidden?({:packi, _, _}, _), do: true
+
+  defp hard_forbidden?({:word, op, _}, _)
+       when op in [:div, :rem, :cadd, :csub, :cmul, :ton, :link, :law],
+       do: true
+
+  defp hard_forbidden?(t, acc) when is_tuple(t) do
+    Enum.any?(Tuple.to_list(t), &hard_forbidden?/1) or acc
+  end
+
+  defp hard_forbidden?(t, acc) when is_list(t), do: Enum.any?(t, &hard_forbidden?/1) or acc
+  defp hard_forbidden?(_, acc), do: acc
+
+  defp f32_mention?(term), do: f32_mention?(term, false)
+  defp f32_mention?(:f32ty, _), do: true
+  defp f32_mention?({:var, "F32"}, _), do: true
+  defp f32_mention?({:f32, _, _}, _), do: true
+
+  defp f32_mention?(t, acc) when is_tuple(t) do
+    Enum.any?(Tuple.to_list(t), &f32_mention?/1) or acc
+  end
+
+  defp f32_mention?(t, acc) when is_list(t), do: Enum.any?(t, &f32_mention?/1) or acc
+  defp f32_mention?(_, acc), do: acc
 
   defp op_name(:div), do: "divi"
   defp op_name(:rem), do: "remi"

@@ -218,7 +218,10 @@ defmodule Muro.ChoreoTest do
     """)
 
     version = Mix.Tasks.Muro.version()
-    out = capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+
+    out =
+      capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out ==
              """

@@ -50,8 +50,18 @@ defmodule Muro do
   """
   def emit_file(path, module, opts \\ []) when is_atom(module) do
     with {:ok, book} <- checked_book(path, opts),
-         :ok <- Emit.refuse_may_fail(book) do
+         :ok <- Emit.refuse_may_fail(book),
+         :ok <- refuse_elixir_f32(book) do
       {:ok, Emit.emit_module(module, book)}
+    end
+  end
+
+  # A kept run that calls a dropped F32 operator would be a live call
+  # of a function the module does not define. The line names the caller.
+  defp refuse_elixir_f32(book) do
+    case Emit.F32Refuse.prepare(Muro.Grade.erase_book(book), :elixir) do
+      {:error, msg} -> {:error, msg}
+      {:ok, _, _} -> :ok
     end
   end
 
@@ -283,7 +293,7 @@ defmodule Muro do
   end
 
   @doc """
-  Emit the U32 and U8 fragment of `path` as WGSL compute kernels.
+  Emit the U32 and U8 fragment of `path`, and F32 element kernels, as WGSL.
 
   Without `out:`, returns `{:ok, text}`: each accepted kernel, a comment
   for each refused run, and the Rust session image. With `out: dir`,

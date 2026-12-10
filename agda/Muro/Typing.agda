@@ -68,6 +68,7 @@ open import Muro.Reduction
 open import Muro.Convert
 open import Muro.Data
 open import Muro.Judgement
+open import Muro.F32Bits using (finite32)
 open import Muro.Frag using (UShape)
 open import Muro.Check using (unfStepOf; unfSpine; unfFam; applyFam)
 
@@ -107,6 +108,8 @@ data CtorApp (σ : Sig) {n} (Γ : Ctx n) : Mode → ℕ → ℕ → List (Tm n) 
 -- Branches of a match, one per constructor from index ci on.
 data _,_⊨[_]_brs⟨_,_,_,_,_⟩_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → List (Tm n) → ℕ → List (Tm n) → List (Tm n) → Tm (suc n) → ℕ → List Ctor → Set
+-- Arity and result of an uninterpreted F32 operator, without uses.
+data F32Shape⊨ (σ : Sig) {n} (Γ : Ctx n) : Mode → FOp → List (Tm n) → Tm n → Set
 -- The motive of a match (Judgement.MotiveOk without uses).
 Mot⊨ : ∀ (σ : Sig) {n} (Γ : Ctx n) → ℕ → List (Tm n) → List (Qty × Tm 0) → Tm (suc n) → Set
 
@@ -289,6 +292,32 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → unfStepOf T T′ ≡ ok (G , fam)
     → σ , Γ ⊨⁰[ m ] ucons s ∶ G
 
+  t-f32ty : σ , Γ ⊨⁰[ spec ] f32ty ∶ typ
+  t-wbool : σ , Γ ⊨⁰[ spec ] word wbool [] ∶ typ
+  -- One rule. F32Shape⊨ fixes the arity and the result. No equation.
+  t-f32 : ∀ {m op ts R}
+    → F32Shape⊨ σ Γ m op ts R
+    → σ , Γ ⊨⁰[ m ] f32 op ts ∶ R
+
+data F32Shape⊨ σ Γ where
+  fs-lit : ∀ {m b}
+    → finite32 b ≡ true
+    → F32Shape⊨ σ Γ m (flit b) [] f32ty
+  fs-un : ∀ {m t}
+    → (k : F32UnOp)
+    → σ , Γ ⊨[ m ] t ∶ f32ty
+    → F32Shape⊨ σ Γ m (f32Un k) (t ∷ []) f32ty
+  fs-bin : ∀ {m x y}
+    → (k : F32BinOp)
+    → σ , Γ ⊨[ m ] x ∶ f32ty
+    → σ , Γ ⊨[ m ] y ∶ f32ty
+    → F32Shape⊨ σ Γ m (f32Bin k) (x ∷ y ∷ []) f32ty
+  fs-cmp : ∀ {m x y}
+    → (k : F32CmpOp)
+    → σ , Γ ⊨[ m ] x ∶ f32ty
+    → σ , Γ ⊨[ m ] y ∶ f32ty
+    → F32Shape⊨ σ Γ m (f32Cmp k) (x ∷ y ∷ []) (word wbool [])
+
 data _,_⊨[_]_▹_⇝_ σ Γ where
   a-[] : ∀ {m T R}
     → σ ⊢[ spec ] T ≈ R
@@ -441,6 +470,15 @@ forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
 forget-⇒ (⇒-unf Ds Df c _ _) =
   conv (t-unf (forget-⇒ Ds) (conv-≈ (forget-⇒ Df) c)) ≈-refl
 forget-⇒ (⇒-ucons Ds c st) = conv (t-ucons (forget-⇒ Ds) c st) ≈-refl
+forget-⇒ ⇒-f32ty = conv t-f32ty ≈-refl
+forget-⇒ ⇒-wboolty = conv t-wbool ≈-refl
+forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
+  where
+  forget-f32 : ∀ {m op ts R u} → F32Shape _ _ m op ts R u → F32Shape⊨ _ _ m op ts R
+  forget-f32 (f32-lit p) = fs-lit p
+  forget-f32 (f32-un k D) = fs-un k (forget-⇐ D)
+  forget-f32 (f32-bin k Dx Dy _) = fs-bin k (forget-⇐ Dx) (forget-⇐ Dy)
+  forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
 
 forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
 forget-⇐ (⇐-lam W cT c rok D _) =
@@ -490,6 +528,8 @@ ca-mode : ∀ {σ n} {Γ : Ctx n} {m m′ i j as A}
 brs-mode : ∀ {σ n} {Γ : Ctx n} {m m′ bs di ps is P ci cs}
   → m ≤ᵐ m′ → σ , Γ ⊨[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs
   → σ , Γ ⊨[ m′ ] bs brs⟨ di , ps , is , P , ci ⟩ cs
+f32⊨-mode : ∀ {σ n} {Γ : Ctx n} {m m′ op ts R}
+  → m ≤ᵐ m′ → F32Shape⊨ σ Γ m op ts R → F32Shape⊨ σ Γ m′ op ts R
 
 fieldMode-mono : ∀ q {m m′} → m ≤ᵐ m′ → fieldMode q m ≤ᵐ fieldMode q m′
 fieldMode-mono erased _ = ≤ᵐ-spec
@@ -530,6 +570,14 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h (t-unfG Ds c st sh Dp) = t-unfG (⊨-mode h Ds) c st sh (⊨-mode h Dp)
 ⊨⁰-mode h (t-unfR Ds c st nf Dp) = t-unfR (⊨-mode h Ds) c st nf (⊨-mode h Dp)
 ⊨⁰-mode h (t-ucons Ds c st) = t-ucons (⊨-mode h Ds) c st
+⊨⁰-mode ≤ᵐ-spec t-f32ty = t-f32ty
+⊨⁰-mode ≤ᵐ-spec t-wbool = t-wbool
+⊨⁰-mode h (t-f32 sh) = t-f32 (f32⊨-mode h sh)
+
+f32⊨-mode h (fs-lit p) = fs-lit p
+f32⊨-mode h (fs-un k D) = fs-un k (⊨-mode h D)
+f32⊨-mode h (fs-bin k Dx Dy) = fs-bin k (⊨-mode h Dx) (⊨-mode h Dy)
+f32⊨-mode h (fs-cmp k Dx Dy) = fs-cmp k (⊨-mode h Dx) (⊨-mode h Dy)
 
 ▹-mode h (a-[] c) = a-[] c
 ▹-mode h (a-∷ {q = q} c Da ar) = a-∷ c (⊨-mode (fieldMode-mono q h) Da) (▹-mode h ar)
@@ -614,6 +662,7 @@ applyFam-ren ρ (addt t u) (i ∷ is) = applyFam-ren ρ (app (addt t u) i) is
 applyFam-ren ρ (toi64 t) (i ∷ is) = applyFam-ren ρ (app (toi64 t) i) is
 applyFam-ren ρ (packi x y) (i ∷ is) = applyFam-ren ρ (app (packi x y) i) is
 applyFam-ren ρ (word op ts) (i ∷ is) = applyFam-ren ρ (app (word op ts) i) is
+applyFam-ren ρ (f32 op ts) (i ∷ is) = applyFam-ren ρ (app (f32 op ts) i) is
 
 unfFam-ren : ∀ {n m} (ρ : Fin n → Fin m) S F is {G fam}
   → unfFam S F is ≡ ok (G , fam)
@@ -660,6 +709,7 @@ unfFam-ren ρ S (addt _ _) (_ ∷ _) ()
 unfFam-ren ρ S (toi64 _) (_ ∷ _) ()
 unfFam-ren ρ S (packi _ _) (_ ∷ _) ()
 unfFam-ren ρ S (word _ _) (_ ∷ _) ()
+unfFam-ren ρ S (f32 _ _) (_ ∷ _) ()
 
 unfStepOf-ren : ∀ {n m} (ρ : Fin n → Fin m) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -707,6 +757,7 @@ unfStepOf-ren ρ S (app f a) eq = go f (a ∷ []) eq
   go (toi64 _) _ ()
   go (packi _ _) _ ()
   go (word _ _) _ ()
+  go (f32 _ _) _ ()
 unfStepOf-ren ρ S (var _) ()
 unfStepOf-ren ρ S typ ()
 unfStepOf-ren ρ S (pi _ _ _) ()
@@ -742,6 +793,7 @@ unfStepOf-ren ρ S (addt _ _) ()
 unfStepOf-ren ρ S (toi64 _) ()
 unfStepOf-ren ρ S (packi _ _) ()
 unfStepOf-ren ρ S (word _ _) ()
+unfStepOf-ren ρ S (f32 _ _) ()
 
 Ren : ∀ {n k} → (Fin n → Fin k) → Ctx n → Ctx k → Set
 Ren ρ Γ Δ = ∀ x → (qtyOf Δ (ρ x) ≡ qtyOf Γ x) × (typOf Δ (ρ x) ≡ ren ρ (typOf Γ x))
@@ -795,6 +847,9 @@ brs-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m bs di ps is P ci cs}
   → σ , Δ ⊨[ m ] renList ρ bs brs⟨ di , renList ρ ps , renList ρ is , ren (lift ρ) P , ci ⟩ cs
 mot-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ di ps ixs P}
   → Ren ρ Γ Δ → Mot⊨ σ Γ di ps ixs P → Mot⊨ σ Δ di (renList ρ ps) ixs (ren (lift ρ) P)
+f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
+  → Ren ρ Γ Δ → F32Shape⊨ σ Γ m op ts R
+  → F32Shape⊨ σ Δ m op (renList ρ ts) (ren ρ R)
 
 ⊨-ren {ρ = ρ} r (conv D c) = conv (⊨⁰-ren r D) (≈-ren ρ c)
 
@@ -889,6 +944,14 @@ mot-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ di ps ixs P}
       (⊨-≡ (ren-wk ρ G) (⊨-ren (Ren-lift r q S) Dp)))
 ⊨⁰-ren {ρ = ρ} r (t-ucons {T = T} {T′ = T′} Ds c st) =
   t-ucons (⊨-ren r Ds) (≈-ren ρ c) (unfStepOf-ren ρ T T′ st)
+⊨⁰-ren r t-f32ty = t-f32ty
+⊨⁰-ren r t-wbool = t-wbool
+⊨⁰-ren r (t-f32 sh) = t-f32 (f32⊨-ren r sh)
+
+f32⊨-ren r (fs-lit p) = fs-lit p
+f32⊨-ren r (fs-un k D) = fs-un k (⊨-ren r D)
+f32⊨-ren r (fs-bin k Dx Dy) = fs-bin k (⊨-ren r Dx) (⊨-ren r Dy)
+f32⊨-ren r (fs-cmp k Dx Dy) = fs-cmp k (⊨-ren r Dx) (⊨-ren r Dy)
 
 ▹-ren {ρ = ρ} r (a-[] c) = a-[] (≈-ren ρ c)
 ▹-ren {ρ = ρ} r (a-∷ {B = B} {a = a} c Da ar) =
@@ -977,6 +1040,7 @@ applyFam-apps (addt t u) (i ∷ is) = applyFam-apps (app (addt t u) i) is
 applyFam-apps (toi64 t) (i ∷ is) = applyFam-apps (app (toi64 t) i) is
 applyFam-apps (packi x y) (i ∷ is) = applyFam-apps (app (packi x y) i) is
 applyFam-apps (word op ts) (i ∷ is) = applyFam-apps (app (word op ts) i) is
+applyFam-apps (f32 op ts) (i ∷ is) = applyFam-apps (app (f32 op ts) i) is
 
 applyFam-sub≈ : ∀ {σ n k} (τ : Fin n → Tm k) (t : Tm n) (is : List (Tm n))
   → σ ⊢[ spec ] sub τ (applyFam t is) ≈ applyFam (sub τ t) (subList τ is)
@@ -1035,6 +1099,7 @@ unfFam-sub τ S (addt _ _) (_ ∷ _) ()
 unfFam-sub τ S (toi64 _) (_ ∷ _) ()
 unfFam-sub τ S (packi _ _) (_ ∷ _) ()
 unfFam-sub τ S (word _ _) (_ ∷ _) ()
+unfFam-sub τ S (f32 _ _) (_ ∷ _) ()
 
 unfStepOf-sub : ∀ {σ n k} (τ : Fin n → Tm k) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -1085,6 +1150,7 @@ unfStepOf-sub {σ = σ} τ S (app f a) eq = go f (a ∷ []) eq
   go (toi64 _) _ ()
   go (packi _ _) _ ()
   go (word _ _) _ ()
+  go (f32 _ _) _ ()
 unfStepOf-sub τ S (var _) ()
 unfStepOf-sub τ S typ ()
 unfStepOf-sub τ S (pi _ _ _) ()
@@ -1120,6 +1186,7 @@ unfStepOf-sub τ S (addt _ _) ()
 unfStepOf-sub τ S (toi64 _) ()
 unfStepOf-sub τ S (packi _ _) ()
 unfStepOf-sub τ S (word _ _) ()
+unfStepOf-sub τ S (f32 _ _) ()
 
 -- Substitution. τ maps Γ into Δ when each τ x has the (substituted)
 -- type of x, in mode m₀ if x is usable computationally and in spec if
@@ -1190,6 +1257,10 @@ brs-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ bs di ps is P ci cs}
 mot-sub : ∀ {σ n k m₀} {τ : Fin n → Tm k} {Γ Δ di ps ixs P}
   → Subst σ m₀ τ Γ Δ
   → Mot⊨ σ Γ di ps ixs P → Mot⊨ σ Δ di (subList τ ps) ixs (sub (lifts τ) P)
+f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
+  → m₀ ≤ᵐ m → Subst σ m₀ τ Γ Δ
+  → F32Shape⊨ σ Γ m op ts R
+  → F32Shape⊨ σ Δ m op (subList τ ts) (sub τ R)
 
 ≤-fieldMode : ∀ {m₀ m} → m₀ ≤ᵐ m → ∀ q → m₀ ≤ᵐ fieldMode q m
 ≤-fieldMode _  erased = ≤ᵐ-spec-top
@@ -1292,6 +1363,14 @@ mot-sub : ∀ {σ n k m₀} {τ : Fin n → Tm k} {Γ Δ di ps ixs P}
 ⊨⁰-sub {σ = σ} {τ = τ} lm s (t-ucons {T = T} {T′ = T′} Ds c st) =
   let G′ , st′ , cG = unfStepOf-sub {σ = σ} τ T T′ st in
   conv (t-ucons (⊨-sub lm s Ds) (≈-sub τ c) st′) (≈-sym cG)
+⊨⁰-sub lm s t-f32ty = conv t-f32ty ≈-refl
+⊨⁰-sub lm s t-wbool = conv t-wbool ≈-refl
+⊨⁰-sub lm s (t-f32 sh) = conv (t-f32 (f32⊨-sub lm s sh)) ≈-refl
+
+f32⊨-sub lm s (fs-lit p) = fs-lit p
+f32⊨-sub lm s (fs-un k D) = fs-un k (⊨-sub lm s D)
+f32⊨-sub lm s (fs-bin k Dx Dy) = fs-bin k (⊨-sub lm s Dx) (⊨-sub lm s Dy)
+f32⊨-sub lm s (fs-cmp k Dx Dy) = fs-cmp k (⊨-sub lm s Dx) (⊨-sub lm s Dy)
 
 ▹-sub {τ = τ} lm s (a-[] c) = a-[] (≈-sub τ c)
 ▹-sub {τ = τ} lm s (a-∷ {q = q} {B = B} {a = a} c Da ar) =
@@ -1409,6 +1488,9 @@ ctor-inv () (t-unf _ _)
 ctor-inv () (t-unfG _ _ _ _ _)
 ctor-inv () (t-unfR _ _ _ _ _)
 ctor-inv () (t-ucons _ _ _)
+ctor-inv () t-f32ty
+ctor-inv () t-wbool
+ctor-inv () (t-f32 _)
 
 ------------------------------------------------------------------------
 -- Branches: the branch for constructor k.
@@ -1643,6 +1725,7 @@ nu-app-body {σ = σ} {T = T} {G = G} {fam = fam} eq c with ≈→join c
     go (toi64 _) _ _ () _
     go (packi _ _) _ _ () _
     go (word _ _) _ _ () _
+    go (f32 _ _) _ _ () _
 
 -- An inferred unfold's uncons goal is the element paired with the
 -- stream. The λ's tail is the next seed; wrapping it in the same λ
@@ -1697,6 +1780,7 @@ stream-goal {σ = σ} {Eh = Eh} {T = T} {G = G} {fam = fam} cU cT st = go _ st (
   go (toi64 _) () _
   go (packi _ _) () _
   go (word _ _) () _
+  go (f32 _ _) () _
 
 pres-ι-unf : ∀ {σ n} {Γ : Ctx n} {m q q′ A S Eh s h t T T′ G fam}
   → σ , Γ ⊨[ m ] s ∶ S
@@ -1813,6 +1897,7 @@ apps-apply (addt t u) (i ∷ is) = apps-apply (app (addt t u) i) is
 apps-apply (toi64 t) (i ∷ is) = apps-apply (app (toi64 t) i) is
 apps-apply (packi x y) (i ∷ is) = apps-apply (app (packi x y) i) is
 apps-apply (word op ts) (i ∷ is) = apps-apply (app (word op ts) i) is
+apps-apply (f32 op ts) (i ∷ is) = apps-apply (app (f32 op ts) i) is
 
 head-nu : ∀ {n} {F : Tm (suc n)} → Head (nu F)
 head-nu _ = refl
@@ -1900,6 +1985,7 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (nu (toi64 _)) _ _ _ ()
   go (nu (packi _ _)) _ _ _ ()
   go (nu (word _ _)) _ _ _ ()
+  go (nu (f32 _ _)) _ _ _ ()
   go (var _) _ _ _ ()
   go typ _ _ _ ()
   go (pi _ _ _) _ _ _ ()
@@ -1935,6 +2021,7 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (toi64 _) _ _ _ ()
   go (packi _ _) _ _ _ ()
   go (word _ _) _ _ _ ()
+  go (f32 _ _) _ _ _ ()
 
 -- Two ν spines that join have the same instantiated family goal.
 -- The λ lives under the ν binder: its domain is a term one level up.
@@ -2201,6 +2288,9 @@ pres⁰ wf (t-dty _) ()
 pres⁰ wf (t-prod _ _) ()
 pres⁰ wf (t-pair _ _) ()
 pres⁰ wf (t-nu _) ()
+pres⁰ wf t-f32ty ()
+pres⁰ wf t-wbool ()
+pres⁰ wf (t-f32 _) ()
 pres⁰ wf (t-unf _ _) ()
 pres⁰ wf (t-unfG _ _ _ _ _) ()
 pres⁰ wf (t-unfR _ _ _ _ _) ()

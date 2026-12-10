@@ -2,7 +2,9 @@ defmodule Muro.GpuLiveTest do
   @moduledoc """
   Runs `examples/gpu_kernels.muro` on a wgpu adapter and compares the
   words to a checked reading and, on the eval matrix, to `Muro.IR.Eval`.
-  A missing adapter skips the test.
+  The same lengths run `examples/gpu_f32_kernels.muro`. Finite `+`, `-`,
+  `*`, `/`, `min`, `max`, and `neg` match `Muro.F32` as bits. `inverseSqrt`
+  may differ by at most 4 ulp. A missing adapter skips the test.
 
   `@fuel_allowlist` is the exact set of `{kernel, size}` pairs whose
   evaluator run is out of fuel. A disagreement, a stack crash, or a
@@ -60,6 +62,44 @@ defmodule Muro.GpuLiveTest do
       got = parse(out)
       funs = image()
       compare(funs, got)
+    end
+  end
+
+  # `clamp` omits `-0`. WGSL `min` and `max` of two subnormals may return
+  # either input, and `-0` with `+0` is that case. The other kernels keep
+  # both zeros. `inverseSqrt` is positive and finite, and the ulp bound is
+  # a test bound.
+  test "F32 element kernels match the evaluator" do
+    dir = Path.join(System.tmp_dir!(), "muro_gpu_f32_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    assert {:ok, _} = Muro.emit_wgsl("examples/gpu_f32_kernels.muro", out: dir)
+    File.mkdir_p!(Path.join(dir, "src/bin"))
+    File.write!(Path.join(dir, "src/bin/gpu_run.rs"), f32_runner())
+
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_gpu_target")
+    File.mkdir_p!(target)
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--bin", "gpu_run"],
+        cd: dir,
+        stderr_to_stdout: true,
+        env: System.get_env() |> Map.put("CARGO_TARGET_DIR", target) |> Map.to_list()
+      )
+
+    if status == 2 or String.contains?(out, "skipped: no adapter") do
+      IO.puts(:stderr, "skipped: no adapter found")
+    else
+      assert status == 0, out
+
+      for line <- String.split(out, "\n", trim: true),
+          String.starts_with?(line, "adapter: ") or String.starts_with?(line, "device_type: ") or
+            String.starts_with?(line, "backend: ") do
+        IO.puts(line)
+      end
+
+      compare_f32(image_of("examples/gpu_f32_kernels.muro"), parse(out))
     end
   end
 
@@ -226,8 +266,10 @@ defmodule Muro.GpuLiveTest do
     end
   end
 
-  defp image do
-    {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
+  defp image, do: image_of("examples/gpu_kernels.muro")
+
+  defp image_of(path) do
+    {:ok, book} = Muro.Load.file(path)
     book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     # The kernels pass functions to the combinators. The default image
     # refuses that as c:lambda. The evaluator reads the closure image.
@@ -329,6 +371,186 @@ defmodule Muro.GpuLiveTest do
 
   defp scan_nz([]), do: []
   defp scan_nz(xs), do: Enum.scan(xs, 0, fn x, acc -> op_nz(acc, x) end)
+
+  # The cycle is +0, -0, 0.5, 1, -1, 0.25, 2, 0.1. `ys` is that cycle
+  # rotated by three. `clamp` puts -0.5 where -0 sat, so min and max never
+  # see two subnormals of opposite sign. `inv` is 0.25, 0.5, 1, 2, 4, 0.1.
+  @f32_cycle [
+    0x00000000,
+    0x80000000,
+    0x3F000000,
+    0x3F800000,
+    0xBF800000,
+    0x3E800000,
+    0x40000000,
+    0x3DCCCCCD
+  ]
+  @f32_ys [
+    0x3F800000,
+    0xBF800000,
+    0x3E800000,
+    0x40000000,
+    0x3DCCCCCD,
+    0x00000000,
+    0x80000000,
+    0x3F000000
+  ]
+  @f32_clamp [
+    0x00000000,
+    0xBF000000,
+    0x3F000000,
+    0x3F800000,
+    0xBF800000,
+    0x3E800000,
+    0x40000000,
+    0x3DCCCCCD
+  ]
+  @f32_pos [0x3E800000, 0x3F000000, 0x3F800000, 0x40000000, 0x40800000, 0x3DCCCCCD]
+  @f32_half 0x3F000000
+  @f32_zero 0x00000000
+  @f32_neg0 0x80000000
+  @f32_one 0x3F800000
+  @f32_two 0x40000000
+  @f32_tenth 0x3DCCCCCD
+
+  defp compare_f32(funs, got) do
+    oof =
+      Enum.reduce(@sizes, [], fn n, oof ->
+        Enum.reduce(f32_checks(n), oof, fn {name, args, ref, eval?, mode}, oof ->
+          gpu = Map.fetch!(got, {name, n})
+          assert_f32(name, n, gpu, ref, mode)
+          if eval?, do: f32_check_eval(oof, funs, name, n, args, ref), else: oof
+        end)
+      end)
+
+    ran = for n <- @eval_sizes, {name, _, _, true, _} <- f32_checks(n), do: {name, n}
+    expected = Enum.filter(@fuel_allowlist, &(&1 in ran))
+    assert Enum.sort(oof) == Enum.sort(expected)
+  end
+
+  defp assert_f32(name, n, gpu, ref, :exact) do
+    assert gpu == ref, "#{name} #{n}: gpu #{inspect(gpu)} ref #{inspect(ref)}"
+  end
+
+  defp assert_f32(name, n, gpu, ref, :ulp4) do
+    assert length(gpu) == length(ref), "#{name} #{n} length"
+
+    gpu
+    |> Enum.zip(ref)
+    |> Enum.with_index()
+    |> Enum.each(fn {{g, r}, i} ->
+      d = f32_ulp(g, r)
+      assert d <= 4, "#{name} #{n} [#{i}]: #{g} vs #{r} is #{d} ulp"
+    end)
+  end
+
+  # Positive finite patterns. The integer distance is the ulp distance.
+  # A set sign bit fails. Masking it off would treat +1 and -1 as zero ulp.
+  defp f32_ulp(a, b) do
+    assert Bitwise.bsr(a, 31) == 0, Integer.to_string(a, 16)
+    assert Bitwise.bsr(b, 31) == 0, Integer.to_string(b, 16)
+    assert Muro.F32.finite?(a) and Muro.F32.finite?(b)
+    abs(a - b)
+  end
+
+  defp f32_check_eval(oof, funs, name, n, args, ref) do
+    case eval(funs, name, args) do
+      {:ok, value} ->
+        assert flatten_f32(value) == ref, "evaluator #{name} #{n}"
+
+        if allowlisted?(name, n) do
+          flunk("allowlist pair #{name} #{n} finished")
+        end
+
+        oof
+
+      {:fuel, _} ->
+        assert allowlisted?(name, n), "out of fuel at #{name} #{n} is not allowlisted"
+        [{name, n} | oof]
+
+      {:stack, reason} ->
+        flunk("evaluator stack at #{name} #{n}: #{inspect(reason)}")
+
+      {:timeout, _} ->
+        flunk("evaluator timed out at #{name} #{n}")
+    end
+  end
+
+  defp f32_checks(n) do
+    xs = f32_series(n, @f32_cycle)
+    ys = f32_series(n, @f32_ys)
+    clamp = f32_series(n, @f32_clamp)
+    pos = f32_series(n, @f32_pos)
+    eval? = n in @eval_sizes
+    a = @f32_half
+
+    [
+      {"saxpy", [{:f32, a}, f32vec(xs), f32vec(ys)], f32_saxpy(a, xs, ys), eval?, :exact},
+      {"clamp", [f32vec(clamp)], f32_clamp(clamp), eval?, :exact},
+      {"lower", [f32vec(xs), f32vec(ys)], f32_lower(xs, ys), eval?, :exact},
+      {"leq", [f32vec(xs), f32vec(ys)], f32_leq(xs, ys), eval?, :exact},
+      {"scale", [f32vec(xs), f32vec(ys)], f32_scale(xs, ys), eval?, :exact},
+      {"quot", [f32vec(xs)], f32_quot(xs), eval?, :exact},
+      {"neg1", [f32vec(xs)], Enum.map(xs, &Muro.F32.neg/1), eval?, :exact},
+      {"identf", [{:nat, n}, f32vec(xs)], xs, eval?, :exact},
+      {"halves", [{:nat, n}], List.duplicate(@f32_tenth, n), eval?, :exact},
+      {"negz", [f32vec(xs)], Enum.map(xs, &Muro.F32.add(&1, @f32_neg0)), eval?, :exact},
+      {"inv", [f32vec(pos)], Enum.map(pos, &Muro.F32.rsqrt/1), eval?, :ulp4}
+    ]
+  end
+
+  defp f32_series(0, _), do: []
+
+  defp f32_series(n, table) do
+    len = length(table)
+    Enum.map(0..(n - 1), fn i -> Enum.at(table, rem(i, len)) end)
+  end
+
+  defp f32_saxpy(a, xs, ys) do
+    Enum.zip_with(xs, ys, fn x, y -> Muro.F32.add(Muro.F32.mul(a, x), y) end)
+  end
+
+  defp f32_clamp(xs) do
+    Enum.map(xs, fn x -> Muro.F32.min(Muro.F32.max(x, @f32_zero), @f32_one) end)
+  end
+
+  defp f32_lower(xs, ys) do
+    Enum.zip_with(xs, ys, fn x, y ->
+      if Muro.F32.lt(x, @f32_zero), do: y, else: @f32_one
+    end)
+  end
+
+  defp f32_leq(xs, ys) do
+    Enum.zip_with(xs, ys, fn x, y ->
+      if Muro.F32.le(y, @f32_zero), do: x, else: @f32_zero
+    end)
+  end
+
+  defp f32_scale(xs, ys) do
+    Enum.zip_with(xs, ys, fn x, y ->
+      Muro.F32.mul(Muro.F32.sub(x, @f32_half), y)
+    end)
+  end
+
+  defp f32_quot(xs), do: Enum.map(xs, &Muro.F32.div(&1, @f32_two))
+
+  defp f32vec(bits) do
+    Enum.reduce(Enum.reverse(bits), {:con, "Vec", "vnil", []}, fn w, tail ->
+      {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:f32, w}, tail]}
+    end)
+  end
+
+  defp flatten_f32({:f32, n}), do: [n]
+  defp flatten_f32({:con, "Vec", "vnil", []}), do: []
+
+  defp flatten_f32({:con, "Vec", "vcons", [_, {:f32, w}, tail]}) do
+    [w | flatten_f32(tail)]
+  end
+
+  defp f32_table(name, bits) do
+    body = Enum.map_join(bits, ", ", &"0x#{Integer.to_string(&1, 16)}")
+    "const #{name}: [u32; #{length(bits)}] = [#{body}];"
+  end
 
   defp runner do
     """
@@ -444,6 +666,61 @@ defmodule Muro.GpuLiveTest do
         let body = words
             .iter()
             .map(|w| w.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("RESULT {name} {n} {body}");
+    }
+    """
+  end
+
+  defp f32_runner do
+    cycle = f32_table("CYCLE", @f32_cycle)
+    ys = f32_table("YS", @f32_ys)
+    clamp = f32_table("CLAMP", @f32_clamp)
+    pos = f32_table("POS", @f32_pos)
+
+    """
+    #{cycle}
+    #{ys}
+    #{clamp}
+    #{pos}
+
+    fn main() {
+        let Some(gpu) = gpu_f32_kernels::Gpu::open() else {
+            eprintln!("skipped: no adapter found");
+            std::process::exit(2);
+        };
+        let sizes: [u32; 10] = [0, 1, 63, 64, 65, 255, 256, 257, 4096, 100_000];
+        let half = f32::from_bits(0x3f000000);
+        for n in sizes {
+            let xs = series(n, &CYCLE);
+            let ys = series(n, &YS);
+            let clamp = series(n, &CLAMP);
+            let pos = series(n, &POS);
+            emit("saxpy", n, &gpu_f32_kernels::saxpy(&gpu, half, &xs, &ys).expect("saxpy"));
+            emit("clamp", n, &gpu_f32_kernels::clamp(&gpu, &clamp).expect("clamp"));
+            emit("lower", n, &gpu_f32_kernels::lower(&gpu, &xs, &ys).expect("lower"));
+            emit("leq", n, &gpu_f32_kernels::leq(&gpu, &xs, &ys).expect("leq"));
+            emit("scale", n, &gpu_f32_kernels::scale(&gpu, &xs, &ys).expect("scale"));
+            emit("quot", n, &gpu_f32_kernels::quot(&gpu, &xs).expect("quot"));
+            emit("neg1", n, &gpu_f32_kernels::neg1(&gpu, &xs).expect("neg1"));
+            emit("identf", n, &gpu_f32_kernels::identf(&gpu, &xs).expect("identf"));
+            emit("halves", n, &gpu_f32_kernels::halves(&gpu, u64::from(n)).expect("halves"));
+            emit("negz", n, &gpu_f32_kernels::negz(&gpu, &xs).expect("negz"));
+            emit("inv", n, &gpu_f32_kernels::inv(&gpu, &pos).expect("inv"));
+        }
+    }
+
+    fn series(n: u32, table: &[u32]) -> Vec<f32> {
+        (0..n)
+            .map(|i| f32::from_bits(table[(i as usize) % table.len()]))
+            .collect()
+    }
+
+    fn emit(name: &str, n: u32, words: &[f32]) {
+        let body = words
+            .iter()
+            .map(|w| w.to_bits().to_string())
             .collect::<Vec<_>>()
             .join(" ");
         println!("RESULT {name} {n} {body}");

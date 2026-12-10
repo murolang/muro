@@ -517,7 +517,7 @@ defmodule Muro.ReprTest do
     out =
       fn -> Mix.Tasks.Muro.Emit.run(["examples/repr.muro"]) end
       |> capture_io()
-      |> String.replace(~r/^==> \S+\n/m, "")
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert String.trim_trailing(out) == String.trim_trailing(source)
   end

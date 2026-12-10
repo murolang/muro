@@ -15,7 +15,10 @@ defmodule Muro.Emit.V.Pure do
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
     with :ok <- params_ok(data) do
-      case IR.elaborate(if(has_run, do: book, else: strip_runs(book)), closures: true) do
+      case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
+             closures: true,
+             refuse_f32: true
+           ) do
         {:ok, funs} ->
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
           build(book, data, funs)
@@ -881,6 +884,11 @@ defmodule Muro.Emit.V.Pure do
     do: emit_stream(seed, caps, step, st, ind)
 
   defp emit_value({:uncons, e}, st, ind), do: emit_uncons(e, st, ind)
+
+  defp emit_value({:f32, op, _}, st, _ind) do
+    name = if is_binary(st.fun), do: st.fun, else: "run"
+    {:error, Muro.Emit.F32Refuse.line(:v, {name, op})}
+  end
 
   defp emit_value({:lam, _, _, _, _}, st, _ind), do: {:error, refuse(st, "lambda")}
   defp emit_value({:appv, _, _}, st, _ind), do: {:error, refuse(st, "lambda")}

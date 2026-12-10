@@ -1286,7 +1286,7 @@ defmodule Muro.ContractTest do
   defp check_out(path) do
     fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end
     |> capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp purge do

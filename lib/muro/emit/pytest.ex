@@ -379,6 +379,7 @@ defmodule Muro.Emit.Pytest do
   defp go({:tensor, _, _}, _book), do: {:error, :machine}
   defp go(:i64, _book), do: {:error, :machine}
   defp go(:f32ty, _book), do: {:error, :machine}
+  defp go({:f32, _, _}, _book), do: {:error, :machine}
   defp go({:atom, name}, _book) when is_binary(name), do: {:ok, py_str(name)}
 
   defp go({:def, name}, book) do

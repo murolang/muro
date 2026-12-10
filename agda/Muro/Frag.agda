@@ -1,6 +1,8 @@
 ------------------------------------------------------------------------
 -- The ⊢ fragment as a predicate on terms: the constructors ⊢ has rules
--- for. ν, unfold, and uncons are in it. I64 / F32 / Tensor are outside.
+-- for. ν, unfold, and uncons are in it. I64 and Tensor are outside.
+-- F32 scalars are in it as uninterpreted constants, and so is nullary
+-- WBool, the type a comparison infers. Other words stay outside.
 -- Closed under renaming and substitution, so under everything Check.whnf
 -- does to a fragment term over a fragment signature.
 ------------------------------------------------------------------------
@@ -66,6 +68,10 @@ data Frag where
   f-nu    : ∀ {F} → Frag F → Frag (nu F)
   f-unf   : ∀ {s f} → Frag s → Frag f → FShape s f → Frag (unf s f)
   f-ucons : ∀ {s} → Frag s → Frag (ucons s)
+  -- F32 scalars, uninterpreted. Nullary WBool is the comparison type.
+  f-f32ty : Frag f32ty
+  f-wbool : Frag (word wbool [])
+  f-f32   : ∀ {op ts} → FragL ts → Frag (f32 op ts)
 
 data FragL where
   fl-[] : FragL []
@@ -136,6 +142,9 @@ Frag-ren ρ (f-letp e t) = f-letp (Frag-ren ρ e) (Frag-ren (lift (lift ρ)) t)
 Frag-ren ρ (f-nu F) = f-nu (Frag-ren (lift ρ) F)
 Frag-ren ρ (f-unf s f sh) = f-unf (Frag-ren ρ s) (Frag-ren ρ f) (FShape-ren ρ sh)
 Frag-ren ρ (f-ucons s) = f-ucons (Frag-ren ρ s)
+Frag-ren ρ f-f32ty = f-f32ty
+Frag-ren ρ f-wbool = f-wbool
+Frag-ren ρ (f-f32 ts) = f-f32 (FragL-ren ρ ts)
 
 FragL-ren ρ fl-[] = fl-[]
 FragL-ren ρ (fl-∷ t ts) = fl-∷ (Frag-ren ρ t) (FragL-ren ρ ts)
@@ -180,6 +189,9 @@ Frag-unren ρ (nu F) (f-nu FF) = f-nu (Frag-unren (lift ρ) F FF)
 Frag-unren ρ (unf s f) (f-unf Fs Ff sh) =
   f-unf (Frag-unren ρ s Fs) (Frag-unren ρ f Ff) (FShape-unren ρ s f sh)
 Frag-unren ρ (ucons s) (f-ucons Fs) = f-ucons (Frag-unren ρ s Fs)
+Frag-unren ρ f32ty f-f32ty = f-f32ty
+Frag-unren ρ (word wbool []) f-wbool = f-wbool
+Frag-unren ρ (f32 op ts) (f-f32 Fts) = f-f32 (FragL-unren ρ ts Fts)
 FragL-unren ρ [] fl-[] = fl-[]
 FragL-unren ρ (t ∷ ts) (fl-∷ Ft Fts) = fl-∷ (Frag-unren ρ t Ft) (FragL-unren ρ ts Fts)
 
@@ -226,6 +238,9 @@ Frag-sub s (f-letp e t) = f-letp (Frag-sub s e) (Frag-sub (FragS-lifts (FragS-li
 Frag-sub s (f-nu F) = f-nu (Frag-sub (FragS-lifts s) F)
 Frag-sub s (f-unf u f sh) = f-unf (Frag-sub s u) (Frag-sub s f) (FShape-sub sh)
 Frag-sub s (f-ucons u) = f-ucons (Frag-sub s u)
+Frag-sub s f-f32ty = f-f32ty
+Frag-sub s f-wbool = f-wbool
+Frag-sub s (f-f32 ts) = f-f32 (FragL-sub s ts)
 
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)

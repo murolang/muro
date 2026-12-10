@@ -211,6 +211,9 @@ defmodule Muro.Subst do
 
       {:word, op, args} ->
         {:word, op, Enum.map(args, &ren(rho, &1))}
+
+      {:f32, op, args} ->
+        {:f32, op, Enum.map(args, &ren(rho, &1))}
     end
   end
 
@@ -437,6 +440,9 @@ defmodule Muro.Subst do
 
       {:word, op, args} ->
         {:word, op, Enum.map(args, &sub(sigma, &1))}
+
+      {:f32, op, args} ->
+        {:f32, op, Enum.map(args, &sub(sigma, &1))}
     end
   end
 

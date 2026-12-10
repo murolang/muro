@@ -60,6 +60,31 @@ defmodule Muro.Emit.Asm do
   the same bytes as `render/2`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.F32Refuse.prepare(book, :asm) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, kept, notes} ->
+        banner = Muro.Emit.F32Refuse.banner(:asm, notes)
+
+        # A book where no operator run is carried has nothing else to
+        # emit. Trying the image would report the lambda around the
+        # operator, or the runs an import brought in. The comment is the
+        # whole file. A caller of a dropped run is not in that text.
+        # When one operator run is carried, the kept runs are emitted
+        # after the comments, even if an import adds an uncarried one.
+        if notes != [] and not Muro.Emit.F32Refuse.any_carried?(book) do
+          {:ok, banner}
+        else
+          case render_kept(kept, stem, opts) do
+            {:ok, src} -> {:ok, banner <> src}
+            other -> other
+          end
+        end
+    end
+  end
+
+  defp render_kept(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
     prefix = Keyword.get(opts, :prefix)
 
     case prefix_error(prefix) do
@@ -107,7 +132,7 @@ defmodule Muro.Emit.Asm do
         err
 
       :ok ->
-        case IR.elaborate(book) do
+        case IR.elaborate(book, refuse_f32: true) do
           {:ok, funs} ->
             # A generated fold is `stepN` in the run image. A source run
             # may have that name. Rename the fold before either image
@@ -204,7 +229,7 @@ defmodule Muro.Emit.Asm do
   end
 
   defp session_layout_strict(book, stem) do
-    with {:ok, funs} <- IR.elaborate(book) do
+    with {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
       names = names_of(book, funs)
       sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
       proto? = not (scope_ok?(funs) and not sessions_only?)

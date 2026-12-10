@@ -22,8 +22,11 @@
 --     seed: that is the step uncons reads. The checker also refuses a
 --     self-call in the head; ⊢ records the pair and does not recheck it.
 --   uses as in Check (spec forgets; run/evid count).
+--   F32 scalars, uninterpreted: the type former in spec, and one rule
+--   for the operators in any mode. Nullary WBool is in spec, because
+--   a comparison infers it. Other words stay outside.
 --
--- omitted = Tensor / I64 / F32.
+-- omitted = Tensor / I64.
 -- ⊢ does not track RecSt descent and does not use fuel. It does not
 -- check the data declarations of σ (Check.checkData); Muro.Typing
 -- states what preservation needs of them.
@@ -54,6 +57,7 @@ open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
 open import Muro.Base
 open import Muro.Syntax
+open import Muro.F32Bits using (finite32)
 open import Muro.Subst using (inst; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList)
 open import Muro.Env
 open import Muro.Convert using (_⊢[_]_≈_; ≈-trans; ≈-sym; ≈-ren)
@@ -70,6 +74,40 @@ open import Muro.Check using (nuKind; nuBodyProd; strictPos; unfStepOf)
 -- one per constructor in declaration order.
 ------------------------------------------------------------------------
 
+-- Which operator, so the judgement below stays one rule. finite32 is a
+-- syntactic guard on a literal. It is not an interpretation.
+data F32UnOp : Set where
+  fu-neg   : F32UnOp
+  fu-rsqrt : F32UnOp
+
+f32Un : F32UnOp → FOp
+f32Un fu-neg   = fneg
+f32Un fu-rsqrt = frsqrt
+
+data F32BinOp : Set where
+  fb-add : F32BinOp
+  fb-sub : F32BinOp
+  fb-mul : F32BinOp
+  fb-div : F32BinOp
+  fb-min : F32BinOp
+  fb-max : F32BinOp
+
+f32Bin : F32BinOp → FOp
+f32Bin fb-add = fadd
+f32Bin fb-sub = fsub
+f32Bin fb-mul = fmul
+f32Bin fb-div = fdiv
+f32Bin fb-min = fmin
+f32Bin fb-max = fmax
+
+data F32CmpOp : Set where
+  fc-lt : F32CmpOp
+  fc-le : F32CmpOp
+
+f32Cmp : F32CmpOp → FOp
+f32Cmp fc-lt = flt
+f32Cmp fc-le = fle
+
 infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf
 infix 3 _,_⊢[_]_▹_⇝_⊣_ _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_
 
@@ -82,6 +120,9 @@ data _,_⊢[_]_▹_⇝_⊣_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → Tm n → List (Tm n) → Tm n → UseVec n → Set
 data _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → List (Tm n) → ℕ → List (Tm n) → List (Tm n) → Tm (suc n) → ℕ → List Ctor → UseVec n → Set
+-- Arity, result type, and uses of one uninterpreted F32 operator.
+data F32Shape (σ : Sig) {n} (Γ : Ctx n)
+    : Mode → FOp → List (Tm n) → Tm n → UseVec n → Set
 -- The motive of a match on data type di at parameters ps, whose index
 -- telescope is ixs. Without indices it is a type over the scrutinee
 -- (Check.checkMotive: checkTy); with indices it is checked, under the
@@ -312,6 +353,40 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → σ ⊢[ spec ] T ≈ T′
     → unfStepOf T T′ ≡ ok (G , fam)
     → σ , Γ ⊢[ m ] ucons s ⇒ G ⊣ u
+
+  -- F32 is an erased type former (Check: no promotion).
+  ⇒-f32ty : σ , Γ ⊢[ spec ] f32ty ⇒ typ ⊣ u0s
+
+  -- Nullary WBool, the type a comparison infers. Spec only.
+  ⇒-wboolty : σ , Γ ⊢[ spec ] word wbool [] ⇒ typ ⊣ u0s
+
+  -- Every operator. F32Shape fixes the arity, the result, and the uses.
+  -- A unary operator keeps its argument's uses. A binary one combines
+  -- them, and spec mode forgets. Nothing here reduces.
+  ⇒-f32 : ∀ {m op ts R u}
+    → F32Shape σ Γ m op ts R u
+    → σ , Γ ⊢[ m ] f32 op ts ⇒ R ⊣ u
+
+data F32Shape σ Γ where
+  f32-lit : ∀ {m b}
+    → finite32 b ≡ true
+    → F32Shape σ Γ m (flit b) [] f32ty u0s
+  f32-un : ∀ {m t u}
+    → (k : F32UnOp)
+    → σ , Γ ⊢[ m ] t ⇐ f32ty ⊣ u
+    → F32Shape σ Γ m (f32Un k) (t ∷ []) f32ty u
+  f32-bin : ∀ {m x y ux uy uses}
+    → (k : F32BinOp)
+    → σ , Γ ⊢[ m ] x ⇐ f32ty ⊣ ux
+    → σ , Γ ⊢[ m ] y ⇐ f32ty ⊣ uy
+    → combine m ux uy ≡ ok uses
+    → F32Shape σ Γ m (f32Bin k) (x ∷ y ∷ []) f32ty uses
+  f32-cmp : ∀ {m x y ux uy uses}
+    → (k : F32CmpOp)
+    → σ , Γ ⊢[ m ] x ⇐ f32ty ⊣ ux
+    → σ , Γ ⊢[ m ] y ⇐ f32ty ⊣ uy
+    → combine m ux uy ≡ ok uses
+    → F32Shape σ Γ m (f32Cmp k) (x ∷ y ∷ []) (word wbool []) uses
 
 data _,_⊢[_]_⇐_⊣_ σ Γ where
   ⇐-conv : ∀ {m e A B u}

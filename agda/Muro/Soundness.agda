@@ -10,6 +10,8 @@
 --                       and what the proof assumes of the signature
 --                       (GoodSig), instParams and the index-clash test
 --                       on a constructor telescope.
+-- Muro.Soundness.F32    inference of one F32 operator from the checks
+--                       of its arguments. The clause here is the call.
 -- This module          infer-sound / check-sound / checkTy-sound, by
 --                       structural recursion on the fragment witness,
 --                       and checkDef-sound / checkSig-sound: every
@@ -63,6 +65,9 @@ open import Muro.Typing
   using (typ-ext-suc; ≈-≡; forget-⇒; forget-⇐; pres-ιr; closed-⊨; _,_⊨[_]_∶_)
 open import Muro.Soundness.Conv
 open import Muro.Soundness.Views
+open import Muro.Soundness.F32
+  using (F32Ans; f32-yes; f32-no; ArgChk; arg-ok; arg-bad
+        ; f32-nil; f32-one; f32-two; f32-long)
 open import Data.List.Properties using (take++drop≡id; length-take; length-drop)
 open import Data.Nat.Properties using (m≤n⇒m⊓n≡m; m≤m+n; m+n∸m≡n; +-identityʳ; +-suc)
 
@@ -227,6 +232,9 @@ nuKindAt-Frag _ (letp _ _) (f-letp _ _) refl = f-typ
 nuKindAt-Frag _ (nu _) (f-nu _) refl = f-typ
 nuKindAt-Frag _ (unf _ _) (f-unf _ _ _) refl = f-typ
 nuKindAt-Frag _ (ucons _) (f-ucons _) refl = f-typ
+nuKindAt-Frag _ f32ty f-f32ty refl = f-typ
+nuKindAt-Frag _ (word wbool []) f-wbool refl = f-typ
+nuKindAt-Frag _ (f32 _ _) (f-f32 _) refl = f-typ
 
 -- lamForm is true only for ν X. Eh × X with Eh free of X.
 false≢true : false ≡ true → ⊥
@@ -290,6 +298,9 @@ lamForm-inv (f-nu (f-letp _ _)) ()
 lamForm-inv (f-nu (f-nu _)) ()
 lamForm-inv (f-nu (f-unf _ _ _)) ()
 lamForm-inv (f-nu (f-ucons _)) ()
+lamForm-inv (f-nu f-f32ty) ()
+lamForm-inv (f-nu f-wbool) ()
+lamForm-inv (f-nu (f-f32 _)) ()
 lamForm-inv (f-nu (f-prod _ f-typ)) ()
 lamForm-inv (f-nu (f-prod _ (f-pi _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-lam _ _))) ()
@@ -317,8 +328,14 @@ lamForm-inv (f-nu (f-prod _ (f-letp _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-nu _))) ()
 lamForm-inv (f-nu (f-prod _ (f-unf _ _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-ucons _))) ()
+lamForm-inv (f-nu (f-prod _ f-f32ty)) ()
+lamForm-inv (f-nu (f-prod _ f-wbool)) ()
+lamForm-inv (f-nu (f-prod _ (f-f32 _))) ()
 lamForm-inv (f-unf _ _ _) ()
 lamForm-inv (f-ucons _) ()
+lamForm-inv f-f32ty ()
+lamForm-inv f-wbool ()
+lamForm-inv (f-f32 _) ()
 
 applyFam-Frag : ∀ {n} (t : Tm n) (is : List (Tm n)) → Frag t → FragL is → Frag (applyFam t is)
 applyFam-Frag t [] Ft fl-[] = Ft
@@ -360,6 +377,7 @@ applyFam-Frag (addt x y) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (add
 applyFam-Frag (toi64 t) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (toi64 t) i) is (f-app Ft Fi) Fis
 applyFam-Frag (packi x y) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (packi x y) i) is (f-app Ft Fi) Fis
 applyFam-Frag (word op ts) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (word op ts) i) is (f-app Ft Fi) Fis
+applyFam-Frag (f32 op ts) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (f32 op ts) i) is (f-app Ft Fi) Fis
 
 unfFam-Frag : ∀ {n} {S : Tm n} {F : Tm (suc n)} {as G fam} → Frag S → Frag F → FragL as
   → unfFam S F as ≡ ok (G , fam) → Frag G
@@ -394,6 +412,9 @@ unfFam-Frag _ (f-letp _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-nu _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-unf _ _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-ucons _) (fl-∷ _ _) ()
+unfFam-Frag _ f-f32ty (fl-∷ _ _) ()
+unfFam-Frag _ f-wbool (fl-∷ _ _) ()
+unfFam-Frag _ (f-f32 _) (fl-∷ _ _) ()
 
 unspine-go-Frag : ∀ {n} (t : Tm n) (acc : List (Tm n)) → Frag t → FragL acc
   → ∃ λ h → ∃ λ as → unspine-go t acc ≡ (h , as) × Frag h × FragL as
@@ -435,6 +456,7 @@ unspine-go-Frag (addt x y) acc Ft Facc = addt x y , acc , refl , Ft , Facc
 unspine-go-Frag (toi64 t) acc Ft Facc = toi64 t , acc , refl , Ft , Facc
 unspine-go-Frag (packi x y) acc Ft Facc = packi x y , acc , refl , Ft , Facc
 unspine-go-Frag (word op ts) acc Ft Facc = word op ts , acc , refl , Ft , Facc
+unspine-go-Frag (f32 op ts) acc Ft Facc = f32 op ts , acc , refl , Ft , Facc
 
 unspine-Frag : ∀ {n} (t : Tm n) → Frag t
   → ∃ λ h → ∃ λ as → unspine t ≡ (h , as) × Frag h × FragL as
@@ -471,6 +493,9 @@ unfSpine-Frag _ (f-pair _ _) _ ()
 unfSpine-Frag _ (f-letp _ _) _ ()
 unfSpine-Frag _ (f-unf _ _ _) _ ()
 unfSpine-Frag _ (f-ucons _) _ ()
+unfSpine-Frag _ f-f32ty _ ()
+unfSpine-Frag _ f-wbool _ ()
+unfSpine-Frag _ (f-f32 _) _ ()
 
 unfStepOf-Frag : ∀ {n} (S T : Tm n) {G fam} → Frag S → Frag T
   → unfStepOf S T ≡ ok (G , fam) → Frag G
@@ -547,6 +572,8 @@ unfStepOf-Frag S (packi x y) FS Ft eq with unspine-Frag (packi x y) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 unfStepOf-Frag S (word op ts) FS Ft eq with unspine-Frag (word op ts) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (f32 op ts) FS Ft eq with unspine-Frag (f32 op ts) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 
 -- hd: the term is inferred as the head of an application spine (Check
 -- then skips the descent tests, which have no bearing on ⊢); infer is
@@ -568,6 +595,19 @@ fieldUses-sound k σ {q = reuse} {A = A} fs FA Ar c Da eq with isData k σ A in 
 ...   | fail _ = ⊥-elim (fail≢ok eq)
 ...   | ok false = ⊥-elim (fail≢ok eq)
 ...   | ok true = args-snoc-copy Ar c (isCopy-sound k σ fs FA ceq) Da eq
+
+-- Map Chk and Inf to the copies Muro.Soundness.F32 uses, so that
+-- module never imports this one.
+argChk : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → Chk {σ} Γ m e A u → ArgChk {σ} Γ m e A u
+argChk (chk D)  = arg-ok D
+argChk (chk′ _) = arg-bad
+argChk miss     = arg-bad
+
+f32Ans : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → F32Ans {σ} Γ m e A u → Inf {σ} Γ m e A u
+f32Ans (f32-yes FA D c) = inf FA D c
+f32Ans f32-no           = miss
 
 infer-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m hd {e A u} → GoodSig σ → FragCtx Γ → Frag e
   → infer′ k σ rs Γ e m hd ≡ ok (A , u)
@@ -1221,6 +1261,25 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-ucons {s = s} Fs) eq with infer k σ
 ... | inf′ _ = miss
 ... | miss = miss
 
+-- F32 and nullary WBool. The type formers are spec only. An operator
+-- does not reduce: Muro.Soundness.F32 takes the argument checks.
+infer-sound k σ rs run hd G FΓ f-f32ty eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs evid hd G FΓ f-f32ty eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs spec hd G FΓ f-f32ty refl = inf f-typ ⇒-f32ty ≈-refl
+infer-sound k σ rs run hd G FΓ f-wbool eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs evid hd G FΓ f-wbool eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs spec hd G FΓ f-wbool refl = inf f-typ ⇒-wboolty ≈-refl
+infer-sound k σ rs m hd G FΓ (f-f32 {op = op} {ts = []} fl-[]) eq =
+  f32Ans (f32-nil k σ rs m hd op eq)
+infer-sound k σ rs m hd G FΓ (f-f32 {op = op} {ts = t ∷ []} (fl-∷ Ft fl-[])) eq =
+  f32Ans (f32-one k σ rs m hd op t eq (λ ceq → argChk (check-sound k σ rs m G FΓ Ft f-f32ty ceq)))
+infer-sound k σ rs m hd G FΓ (f-f32 {op = op} {ts = x ∷ y ∷ []} (fl-∷ Fx (fl-∷ Fy fl-[]))) eq =
+  f32Ans (f32-two k σ rs m hd op x y eq
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Fx f-f32ty ceq))
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Fy f-f32ty ceq)))
+infer-sound k σ rs m hd G FΓ (f-f32 {op = op} {ts = x ∷ y ∷ z ∷ zs} _) eq =
+  ⊥-elim (f32-long k σ rs m hd op x y z zs eq)
+
 ------------------------------------------------------------------------
 -- check
 ------------------------------------------------------------------------
@@ -1305,6 +1364,9 @@ check-sound k σ rs m {e = ann _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs 
 check-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
 -- A pair step is not a λ. Checking it at the step's Π fails, or the
 -- stream guard fails first.
@@ -1648,6 +1710,9 @@ checkLam-sound k σ rs m G FΓ (f-letp _ _) FT (ok _) peq eq = ⊥-elim (fail≢
 checkLam-sound k σ rs m G FΓ (f-nu _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-unf _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-ucons _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ f-f32ty FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ f-wbool FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-f32 _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkAgainst: a constructor spine against a data type, else infer.
@@ -1754,6 +1819,9 @@ inferCtorSpine-sound k σ rs m G FΓ (f-letp _ _) Fps leq eq = ⊥-elim (fail≢
 inferCtorSpine-sound k σ rs m G FΓ (f-nu _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-unf _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-ucons _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ f-f32ty Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ f-wbool Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-f32 _) Fps leq eq = ⊥-elim (fail≢ok eq)
 
 checkCtorApp-sound k σ rs {Γ = Γ} m {di} {ps} {e} {X} G FΓ Fe Fps FX leq eq
   with inferCtorSpine k σ rs Γ m di ps e in seq
@@ -1869,6 +1937,9 @@ checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-letp _ _) FD FP Fargs tl npeq 
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-nu _) FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-unf _ _ _) FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-ucons _) FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB f-f32ty FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB f-wbool FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-f32 _) FD FP Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkBranches: one branch per constructor, in order.
@@ -1966,6 +2037,8 @@ checkTy-sound k σ rs {Γ = Γ} G FΓ (f-var {x = x}) eq = ty (type-el ⇒-var-s
 checkTy-sound k σ rs G FΓ f-nat eq = ty (type-el ⇒-nat (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
 checkTy-sound k σ rs G FΓ f-unit eq = ty (type-el ⇒-unit (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
 checkTy-sound k σ rs G FΓ f-empty eq = ty (type-el ⇒-empty (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
+checkTy-sound k σ rs G FΓ f-f32ty eq = ty (type-el ⇒-f32ty (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
+checkTy-sound k σ rs G FΓ f-wbool eq = ty (type-el ⇒-wboolty (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
 checkTy-sound k σ rs G FΓ f-ze eq = ty (type-el ⇒-ze (conv-sound k σ (GoodSig.frag G) f-nat f-typ eq))
 checkTy-sound k σ rs G FΓ f-one eq = ty (type-el ⇒-one (conv-sound k σ (GoodSig.frag G) f-unit f-typ eq))
 checkTy-sound k σ rs G FΓ f-ctor eq = ⊥-elim (fail≢ok eq)
@@ -2024,6 +2097,9 @@ checkTy-sound k σ rs {Γ = Γ} {A = A@(unf _ _)} G FΓ Fe eq with infer k σ rs
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 checkTy-sound k σ rs {Γ = Γ} {A = A@(ucons _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
+checkTy-sound k σ rs {Γ = Γ} {A = A@(f32 _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 
@@ -2163,6 +2239,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (nu (toi64 _)) (_ ∷ _) ()
   spine (nu (packi _ _)) (_ ∷ _) ()
   spine (nu (word _ _)) (_ ∷ _) ()
+  spine (nu (f32 _ _)) (_ ∷ _) ()
   spine (var _) _ ()
   spine typ _ ()
   spine (pi _ _ _) _ ()
@@ -2198,6 +2275,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (toi64 _) _ ()
   spine (packi _ _) _ ()
   spine (word _ _) _ ()
+  spine (f32 _ _) _ ()
 
   on : (t : Tm n) → unfStepOf S t ≡ ok (G , true) → unfStepOf S′ t ≡ ok (G , true)
   on (nu _) e = ⊥-elim (false≢true (cong proj₂ (ok-inj e)))
@@ -2237,6 +2315,7 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   on (toi64 _) ()
   on (packi _ _) ()
   on (word _ _) ()
+  on (f32 _ _) ()
 
 ------------------------------------------------------------------------
 -- Unfold a definition whose body is a family λ, then uncons the

@@ -314,6 +314,15 @@ defmodule Muro.Print do
   defp fmt({:toi64, t}, names, _), do: "toI64 #{fmt(t, names, :app)}"
   defp fmt({:packi, x, y}, names, _), do: "packI #{fmt(x, names, :app)} #{fmt(y, names, :app)}"
 
+  defp fmt({:f32, op, args}, names, _) do
+    head = f32_head(op)
+
+    case args do
+      [] -> head
+      _ -> Enum.map_join([head | Enum.map(args, &fmt(&1, names, :app))], " ", & &1)
+    end
+  end
+
   defp fmt({:word, op, args}, names, _) do
     head = word_head(op)
 
@@ -324,6 +333,18 @@ defmodule Muro.Print do
   end
 
   defp fmt(other, _, _), do: inspect(other)
+
+  defp f32_head({:flit, bits}), do: "f32 " <> Muro.F32.format(bits)
+  defp f32_head(:fneg), do: "fneg"
+  defp f32_head(:frsqrt), do: "frsqrt"
+  defp f32_head(:fadd), do: "fadd"
+  defp f32_head(:fsub), do: "fsub"
+  defp f32_head(:fmul), do: "fmul"
+  defp f32_head(:fdiv), do: "fdiv"
+  defp f32_head(:fmin), do: "fmin"
+  defp f32_head(:fmax), do: "fmax"
+  defp f32_head(:flt), do: "flt"
+  defp f32_head(:fle), do: "fle"
 
   defp word_head({:ty, :u8}), do: "U8"
   defp word_head({:ty, :u32}), do: "U32"

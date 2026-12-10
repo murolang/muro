@@ -112,7 +112,20 @@ defmodule Muro.Emit.Zig do
   `inline_small:`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
-    case IR.elaborate(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :zig) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, notes} ->
+        case render_book(book, stem, opts) do
+          {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:zig, notes) <> src}
+          other -> other
+        end
+    end
+  end
+
+  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
              :ok <- Emit.refuse_unboxed_opt(book, funs) do
@@ -130,8 +143,18 @@ defmodule Muro.Emit.Zig do
   front of its body. A generated step's head is `step_head/2`. No
   source is written.
   """
-  def outline(book, _stem) when is_list(book) do
-    case IR.elaborate(book) do
+  def outline(book, stem) when is_list(book) do
+    case Muro.Emit.F32Refuse.prepare(book, :zig) do
+      {:error, msg} ->
+        {:error, msg}
+
+      {:ok, book, _notes} ->
+        outline_kept(book, stem)
+    end
+  end
+
+  defp outline_kept(book, _stem) do
+    case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
@@ -346,6 +369,7 @@ defmodule Muro.Emit.Zig do
 
   defp emit_run_ir(fun, st0) do
     {head, env, st, params} = run_open(fun, st0)
+    st = Map.put(st, :f32_def, fun.name)
 
     with {:ok, {lines, ex, lay, eff, _st}} <- emit_tm(fun.body, env, st) do
       expr = coerce(force(ex, eff), lay, fun.ret, st)
@@ -937,6 +961,10 @@ defmodule Muro.Emit.Zig do
       expr = "#{g("str_len")}(#{as_str(force(ex, eff), lay, st)})"
       {:ok, {ls, expr, :nat, :pure, st}}
     end
+  end
+
+  defp emit_tm({:f32, op, _}, _env, st) do
+    {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
   end
 
   defp emit_tm({:seq, a, b}, env, st) do

@@ -888,7 +888,7 @@ defmodule Muro.FamilySnapshotTest do
   defp capture(fun) do
     fun
     |> capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp check_error(dir) do

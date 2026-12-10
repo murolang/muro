@@ -139,6 +139,7 @@ ucons-go k σ (unf (addt wt wu) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf 
 ucons-go k σ (unf (toi64 wt) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (toi64 wt) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf (packi wx wy) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (packi wx wy) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf (word wop wts) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (word wop wts) (lam q1 A1 (var Fin.zero))) v eq
+ucons-go k σ (unf (f32 wop wts) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (f32 wop wts) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf s (lam q1 A1 (var (Fin.suc y)))) v eq =
   stay σ (unf s (lam q1 A1 (var (Fin.suc y)))) v eq
 ucons-go k σ (unf s (lam q1 A1 (typ))) v eq = stay σ (unf s (lam q1 A1 (typ))) v eq
@@ -176,6 +177,7 @@ ucons-go k σ (unf s (lam q1 A1 (addt wt wu))) v eq = stay σ (unf s (lam q1 A1 
 ucons-go k σ (unf s (lam q1 A1 (toi64 wt))) v eq = stay σ (unf s (lam q1 A1 (toi64 wt))) v eq
 ucons-go k σ (unf s (lam q1 A1 (packi wx wy))) v eq = stay σ (unf s (lam q1 A1 (packi wx wy))) v eq
 ucons-go k σ (unf s (lam q1 A1 (word wop wts))) v eq = stay σ (unf s (lam q1 A1 (word wop wts))) v eq
+ucons-go k σ (unf s (lam q1 A1 (f32 wop wts))) v eq = stay σ (unf s (lam q1 A1 (f32 wop wts))) v eq
 ucons-go k σ (unf s (var wx)) v eq = stay σ (unf s (var wx)) v eq
 ucons-go k σ (unf s (typ)) v eq = stay σ (unf s (typ)) v eq
 ucons-go k σ (unf s (pi wq wA wB)) v eq = stay σ (unf s (pi wq wA wB)) v eq
@@ -211,6 +213,7 @@ ucons-go k σ (unf s (addt wt wu)) v eq = stay σ (unf s (addt wt wu)) v eq
 ucons-go k σ (unf s (toi64 wt)) v eq = stay σ (unf s (toi64 wt)) v eq
 ucons-go k σ (unf s (packi wx wy)) v eq = stay σ (unf s (packi wx wy)) v eq
 ucons-go k σ (unf s (word wop wts)) v eq = stay σ (unf s (word wop wts)) v eq
+ucons-go k σ (unf s (f32 wop wts)) v eq = stay σ (unf s (f32 wop wts)) v eq
 ucons-go k σ (var wx) v eq = stay σ (var wx) v eq
 ucons-go k σ (typ) v eq = stay σ (typ) v eq
 ucons-go k σ (pi wq wA wB) v eq = stay σ (pi wq wA wB) v eq
@@ -247,6 +250,7 @@ ucons-go k σ (addt wt wu) v eq = stay σ (addt wt wu) v eq
 ucons-go k σ (toi64 wt) v eq = stay σ (toi64 wt) v eq
 ucons-go k σ (packi wx wy) v eq = stay σ (packi wx wy) v eq
 ucons-go k σ (word wop wts) v eq = stay σ (word wop wts) v eq
+ucons-go k σ (f32 wop wts) v eq = stay σ (f32 wop wts) v eq
 
 byRefl : ∀ {n} (σ : Sig) (t v : Tm n) → ok t ≡ ok v → σ ⊢[ spec ] t ⇛* v
 byRefl σ t v eq = subst (λ z → σ ⊢[ spec ] t ⇛* z) (ok-inj eq) ⇛*-refl
@@ -412,6 +416,8 @@ abstract
     ... | r | refl = app-star r
     go (suc k) (acc rs) σ (app f a) v eq | ok (word wop wts) with go k (rs (n<1+n k)) σ f (word wop wts) weq | ok-inj eq
     ... | r | refl = app-star r
+    go (suc k) (acc rs) σ (app f a) v eq | ok (f32 op ts) with go k (rs (n<1+n k)) σ f (f32 op ts) weq | ok-inj eq
+    ... | r | refl = app-star r
     go (suc k) (acc rs) σ (mNat e P z s) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
     ... | ok ze =
@@ -493,6 +499,8 @@ abstract
     ... | r | refl = mNat-star r
     go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (word wop wts) with go k (rs (n<1+n k)) σ e (word wop wts) weq | ok-inj eq
     ... | r | refl = mNat-star r
+    go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (f32 op ts) with go k (rs (n<1+n k)) σ e (f32 op ts) weq | ok-inj eq
+    ... | r | refl = mNat-star r
     go (suc k) (acc rs) σ (mUnit e P u) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
     ... | ok one =
@@ -571,6 +579,8 @@ abstract
     go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (packi wx wy) with go k (rs (n<1+n k)) σ e (packi wx wy) weq | ok-inj eq
     ... | r | refl = mUnit-star r
     go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (word wop wts) with go k (rs (n<1+n k)) σ e (word wop wts) weq | ok-inj eq
+    ... | r | refl = mUnit-star r
+    go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (f32 op ts) with go k (rs (n<1+n k)) σ e (f32 op ts) weq | ok-inj eq
     ... | r | refl = mUnit-star r
     go (suc k) (acc rs) σ (mEmp e P) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -670,6 +680,8 @@ abstract
     ... | r | refl = letp-star r
     go (suc k) (acc rs) σ (letp e t) v eq | ok (word wop wts) with go k (rs (n<1+n k)) σ e (word wop wts) weq | ok-inj eq
     ... | r | refl = letp-star r
+    go (suc k) (acc rs) σ (letp e t) v eq | ok (f32 op ts) with go k (rs (n<1+n k)) σ e (f32 op ts) weq | ok-inj eq
+    ... | r | refl = letp-star r
     go (suc k) (acc rs) σ (def i) v eq with lookupDef σ i in leq
     ... | fail _ = byRefl σ (def i) v eq
     ... | ok d =
@@ -740,4 +752,6 @@ abstract
           ⇛*-trans (word-cong* (listRed {k} {ts} {ts′} (rs (n<1+n k)) leq))
             (⇛*-trans (⇛*-one (⇛-wred (⇛L-refl ts′) seq))
                       (go k (rs (n<1+n k)) σ r v eq′))
+    -- An F32 operator is returned as itself. whnf does not step it.
+    go (suc k) (acc rs) σ (f32 op ts) v eq = byRefl σ (f32 op ts) v eq
 

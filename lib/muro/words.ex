@@ -54,7 +54,11 @@ defmodule Muro.Words do
 
   @extra_decl ["temporal", "repr", "family", "contract"]
 
-  @term ~w(matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter)
+  # `f32` introduces a literal when a decimal follows. The parser still
+  # accepts a bare `f32` as a name. The other words are the operators.
+  @f32_ops ~w(f32 fneg frsqrt fadd fsub fmul fdiv fmin fmax flt fle)
+  @term ~w(matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter) ++
+          @f32_ops
 
   # `omega` is the ASCII spelling of the grade ω. It is an operator word,
   # the same way `lam` is the ASCII spelling of λ.

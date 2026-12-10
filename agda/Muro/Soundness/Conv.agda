@@ -155,6 +155,15 @@ ucons-step k σ (f-pair Fa Fb) refl = ≈-refl , f-ucons (f-pair Fa Fb)
 ucons-step k σ (f-letp Fe Ft) refl = ≈-refl , f-ucons (f-letp Fe Ft)
 ucons-step k σ (f-nu F) refl = ≈-refl , f-ucons (f-nu F)
 ucons-step k σ (f-ucons Fe) refl = ≈-refl , f-ucons (f-ucons Fe)
+ucons-step k σ f-f32ty refl = ≈-refl , f-ucons f-f32ty
+ucons-step k σ f-wbool refl = ≈-refl , f-ucons f-wbool
+ucons-step k σ (f-f32 Fts) refl = ≈-refl , f-ucons (f-f32 Fts)
+
+-- Nullary WBool is already a value. whnfList does not reduce while its
+-- fuel is a variable, so the two fuel cases are written out.
+wbool-whnf : ∀ k σ {n} → whnf (suc k) σ (word {n} wbool []) ≡ ok (word wbool [])
+wbool-whnf zero σ = refl
+wbool-whnf (suc _) σ = refl
 
 WhnfOk : Sig → ∀ {n} → Tm n → Tm n → Set
 WhnfOk σ t u = (σ ⊢[ spec ] t ≈ u) × Frag u
@@ -238,8 +247,8 @@ abstract
     ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok i64 with go k (rs (n<1+n k)) σ fs Ff feq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Ff feq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (tensor _ _) with go k (rs (n<1+n k)) σ fs Ff feq
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (addi _ _) with go k (rs (n<1+n k)) σ fs Ff feq
@@ -252,8 +261,10 @@ abstract
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (packi _ _) with go k (rs (n<1+n k)) σ fs Ff feq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Ff feq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (f32 _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
     -- mNat: ι on ze / su
     go (suc k) (acc rs) σ fs (f-mNat {e} {P} {z} {s} Fe FP Fz Fs) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -317,8 +328,8 @@ abstract
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok i64 with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (tensor _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (addi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
@@ -331,8 +342,10 @@ abstract
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (packi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (f32 _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     -- mUnit: ι on one
     go (suc k) (acc rs) σ fs (f-mUnit {e} {P} {u} Fe FP Fu) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -395,8 +408,8 @@ abstract
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok i64 with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (tensor _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (addi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
@@ -409,8 +422,10 @@ abstract
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (packi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (f32 _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     -- mEmp: the scrutinee only
     go (suc k) (acc rs) σ fs (f-mEmp {e} Fe FP) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -492,8 +507,8 @@ abstract
     ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (i64) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (f32ty) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (f32ty) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (tensor _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (addi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
@@ -506,8 +521,10 @@ abstract
     ...   | _ , ()
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (packi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
     ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (f32 _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
     -- δ: every def unfolds in spec
     go (suc k) (acc rs) σ fs (f-def {i}) eq with lookupDef σ i in leq
     ... | fail _ with ok-inj eq
@@ -537,6 +554,10 @@ abstract
     go (suc k) (acc rs) σ fs (f-pair Fa Fb) refl = ≈-refl , f-pair Fa Fb
     go (suc k) (acc rs) σ fs (f-nu F) refl = ≈-refl , f-nu F
     go (suc k) (acc rs) σ fs (f-unf Fs Ff sh) refl = ≈-refl , f-unf Fs Ff sh
+    go (suc k) (acc rs) σ fs f-f32ty refl = ≈-refl , f-f32ty
+    go (suc k) (acc rs) σ {n = n} fs f-wbool eq rewrite wbool-whnf k σ {n} with ok-inj eq
+    ... | refl = ≈-refl , f-wbool
+    go (suc k) (acc rs) σ fs (f-f32 ts) refl = ≈-refl , f-f32 ts
     -- uncons: read a pair step, rewrap a λ step. Both are ⟶, hence ≈.
     go (suc k) (acc rs) σ fs (f-ucons {s = e} Fe) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -673,6 +694,20 @@ wop≡ᵇ-sound wnone wnone _ = refl
 wop≡ᵇ-sound wlink wlink _ = refl
 wop≡ᵇ-sound wlaw wlaw _ = refl
 
+-- Mismatched operators make fop≡ᵇ false, so those cases are omitted.
+fop≡ᵇ-sound : ∀ op op′ → fop≡ᵇ op op′ ≡ true → op ≡ op′
+fop≡ᵇ-sound (flit n) (flit n′) eq = cong flit (≡ᵇ-sound eq)
+fop≡ᵇ-sound fneg fneg _ = refl
+fop≡ᵇ-sound frsqrt frsqrt _ = refl
+fop≡ᵇ-sound fadd fadd _ = refl
+fop≡ᵇ-sound fsub fsub _ = refl
+fop≡ᵇ-sound fmul fmul _ = refl
+fop≡ᵇ-sound fdiv fdiv _ = refl
+fop≡ᵇ-sound fmin fmin _ = refl
+fop≡ᵇ-sound fmax fmax _ = refl
+fop≡ᵇ-sound flt flt _ = refl
+fop≡ᵇ-sound fle fle _ = refl
+
 synEq-sound : ∀ {n} (u v : Tm n) → synEq u v ≡ true → u ≡ v
 synEqL-sound : ∀ {n} (us vs : List (Tm n)) → synEqList us vs ≡ true → us ≡ vs
 synEqD-sound : ∀ {n} {t} (u v : Tm n) → TmShape t u → TmShape t v → synEqD u v ≡ true → u ≡ v
@@ -742,6 +777,8 @@ synEqD-sound (packi a b) (packi a′ b′) sh-packi sh-packi eq with ∧-true eq
 ... | e1 , e2 = cong₂ packi (synEq-sound a a′ e1) (synEq-sound b b′ e2)
 synEqD-sound (word op ts) (word op′ ts′) sh-word sh-word eq with ∧-true eq
 ... | eop , ets rewrite wop≡ᵇ-sound op op′ eop | synEqL-sound ts ts′ ets = refl
+synEqD-sound (f32 op ts) (f32 op′ ts′) sh-f32 sh-f32 eq with ∧-true eq
+... | eop , ets rewrite fop≡ᵇ-sound op op′ eop | synEqL-sound ts ts′ ets = refl
 
 ------------------------------------------------------------------------
 -- ≈ is a congruence: it is generated by ⇛, which is.
@@ -769,6 +806,82 @@ synEqD-sound (word op ts) (word op′ ts′) sh-word sh-word eq with ∧-true eq
 
 ≈-su : ∀ {σ m n} {a a′ : Tm n} → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] su a ≈ su a′
 ≈-su = ≈-map su ⇛-su
+
+-- Same operator. Arguments convert pointwise. The operator does not step.
+-- A conversion's middle term is not an f32, so the cons lift goes
+-- through the common reduct rather than through ≈-trans.
+map-⇛* : ∀ {σ m n k} (F : Tm n → Tm k)
+  → (∀ {x y} → σ ⊢[ m ] x ⇛ y → σ ⊢[ m ] F x ⇛ F y)
+  → ∀ {x y} → σ ⊢[ m ] x ⇛* y → σ ⊢[ m ] F x ⇛* F y
+map-⇛* F h ⇛*-refl = ⇛*-refl
+map-⇛* F h (⇛*-step s r) = ⇛*-step (h s) (map-⇛* F h r)
+
+f32-⇛* : ∀ {σ m n op} {ts : List (Tm n)} {u}
+  → σ ⊢[ m ] f32 op ts ⇛* u
+  → ∃ λ ts′ → (u ≡ f32 op ts′) × (σ ⊢[ m ] ts ⇛L* ts′)
+f32-⇛* ⇛*-refl = _ , refl , ⇛L*-refl _
+f32-⇛* (⇛*-step (⇛-f32 st) r) with f32-⇛* r
+... | ts′ , refl , rs = ts′ , refl , ⇛L-⇛L* st rs
+
+-- `f32` is injective in its operator and its arguments. The match is on
+-- a variable, so no reflexive equation is deleted.
+f32-inj : ∀ {n} (op₀ op₁ : FOp) (xs ys : List (Tm n)) →
+  f32 op₀ xs ≡ f32 op₁ ys → (op₀ ≡ op₁) × (xs ≡ ys)
+f32-inj _ _ _ _ refl = refl , refl
+
+f32-cons-⇛* : ∀ {σ m n op t} {ts ts′ : List (Tm n)}
+  → σ ⊢[ m ] f32 op ts ⇛* f32 op ts′
+  → σ ⊢[ m ] f32 op (t ∷ ts) ⇛* f32 op (t ∷ ts′)
+f32-cons-⇛* {σ} {m} {op = op} {t} {ts} {ts′} r =
+  go ts (f32 op ts) (f32 op ts′) refl refl r
+  where
+  -- The source list `xs` and both endpoints are variables, so `⇛*-refl`
+  -- is matched without unifying `f32 op xs` with `f32 op ts′`. The two
+  -- equations recover the argument list by injectivity.
+  go : ∀ (xs : List (Tm _)) (u v : Tm _) →
+    u ≡ f32 op xs → v ≡ f32 op ts′ →
+    σ ⊢[ m ] u ⇛* v →
+    σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ ts′)
+  go xs u v eq eq′ ⇛*-refl =
+    subst (λ zs → σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ zs))
+          (proj₂ (f32-inj op op xs ts′ (trans (sym eq) eq′)))
+          ⇛*-refl
+  go xs u v eq eq′ (⇛*-step {u = w} st r) =
+    step xs (subst (λ x → σ ⊢[ m ] x ⇛ w) eq st)
+    where
+    -- The source is `f32 op xs`, so the only one-step rule is argument
+    -- congruence. The middle term `w` stays a variable.
+    step : ∀ (xs : List (Tm _)) → σ ⊢[ m ] f32 op xs ⇛ w →
+      σ ⊢[ m ] f32 op (t ∷ xs) ⇛* f32 op (t ∷ ts′)
+    step xs (⇛-f32 {ts′ = zs} zst) =
+      ⇛*-step (⇛-f32 (⇛L-∷ (⇛-refl t) zst))
+              (go zs w v refl eq′ r)
+
+f32-of-⇛L* : ∀ {σ m n op} {ts ts′ : List (Tm n)}
+  → σ ⊢[ m ] ts ⇛L* ts′
+  → σ ⊢[ m ] f32 op ts ⇛* f32 op ts′
+f32-of-⇛L* ⇛L*-[] = ⇛*-refl
+f32-of-⇛L* {op = op} (⇛L*-∷ {a′ = a′} {as = as} ra ras) =
+  ⇛*-trans (map-⇛* (λ x → f32 op (x ∷ as)) (λ s → ⇛-f32 (⇛L-∷ s (⇛L-refl as))) ra)
+           (f32-cons-⇛* (f32-of-⇛L* ras))
+
+f32-cons : ∀ {σ m n op t} {ts ts′ : List (Tm n)}
+  → σ ⊢[ m ] f32 op ts ≈ f32 op ts′
+  → σ ⊢[ m ] f32 op (t ∷ ts) ≈ f32 op (t ∷ ts′)
+f32-cons {σ} {m} {op = op} {t = t} {ts = ts} {ts′ = ts′} c with ≈→join c
+... | v , rv , uv with f32-⇛* rv | f32-⇛* uv
+... | ts1 , eq1 , r1 | ts2 , eq2 , r2 =
+  join→≈ (f32-of-⇛L* (⇛L*-∷ {a = t} {a′ = t} ⇛*-refl r1))
+         (subst (λ zs → σ ⊢[ m ] f32 op (t ∷ ts′) ⇛* f32 op (t ∷ zs))
+                (proj₂ (f32-inj op op ts2 ts1 (trans (sym eq2) eq1)))
+                (f32-of-⇛L* (⇛L*-∷ {a = t} {a′ = t} ⇛*-refl r2)))
+
+≈-f32 : ∀ {σ m n op} {ts ts′ : List (Tm n)}
+  → σ ⊢[ m ] ts ≈L ts′ → σ ⊢[ m ] f32 op ts ≈ f32 op ts′
+≈-f32 ≈L-[] = ≈-refl
+≈-f32 {op = op} (≈L-∷ {as = as} c cs) =
+  ≈-trans (≈-map (λ x → f32 op (x ∷ as)) (λ s → ⇛-f32 (⇛L-∷ s (⇛L-refl as))) c)
+          (f32-cons (≈-f32 cs))
 
 ≈-idt : ∀ {σ m n} {A A′ a a′ b b′ : Tm n}
   → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] b ≈ b′
@@ -1038,11 +1151,15 @@ convND-sound k σ seen sh-unf sh-unf fs (f-unf Fs Ff _) (f-unf Fs′ Ff′ _) eq
 convND-sound k σ seen sh-ucons sh-ucons fs (f-ucons Fs) (f-ucons Fs′) eq =
   ≈-ucons (convGo-sound k σ seen fs Fs Fs′ eq)
 convND-sound k σ seen sh-i64 sh-i64 fs () _ _
-convND-sound k σ seen sh-f32ty sh-f32ty fs () _ _
+convND-sound k σ seen sh-f32ty sh-f32ty fs f-f32ty f-f32ty _ = ≈-refl
 convND-sound k σ seen sh-tensor sh-tensor fs () _ _
 convND-sound k σ seen sh-addi sh-addi fs () _ _
 convND-sound k σ seen sh-muli sh-muli fs () _ _
 convND-sound k σ seen sh-addt sh-addt fs () _ _
 convND-sound k σ seen sh-toi64 sh-toi64 fs () _ _
 convND-sound k σ seen sh-packi sh-packi fs () _ _
-convND-sound k σ seen sh-word sh-word fs () _ _
+convND-sound k σ seen sh-word sh-word fs f-wbool f-wbool _ = ≈-refl
+convND-sound k σ seen (sh-f32 {op = op}) (sh-f32 {op = op′}) fs (f-f32 Fts) (f-f32 Fts′) eq
+  with >>-ok eq
+... | (_ , g) , cts rewrite fop≡ᵇ-sound op op′ (guard-ok g) =
+  ≈-f32 (convArgs-sound seen k σ fs Fts Fts′ cts)

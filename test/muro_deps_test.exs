@@ -237,7 +237,7 @@ defmodule Muro.DepsTest do
     ok =
       fn -> assert Mix.Tasks.Muro.Check.run([book]) == :ok end
       |> capture_io()
-      |> String.replace(~r/^==> \S+\n/m, "")
+      |> Muro.Test.MixOutput.drop_project_headers()
 
     assert ok ==
              "Muro v#{Mix.Tasks.Muro.version()}\nAll terms check. Evidence never becomes a run.\n#{line}\n"
@@ -923,7 +923,7 @@ defmodule Muro.DepsTest do
       end)
     end
     |> capture_io()
-    |> String.replace(~r/^==> \S+\n/m, "")
+    |> Muro.Test.MixOutput.drop_project_headers()
   end
 
   defp init_repo(files, branch \\ nil) do
