@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Callers change nothing. This adds a negative theorem about signatures. The checker, the emitters, and the library are unchanged.
+
+`Muro.FamilyGap` proves that a signature the checker accepts, and that sits in the fragment, is not thereby well-formed (`WfSig`). The witness is the book `familyBook`. Its evidence definition `three-zeros` unfolds the declared family `Three` at `zeros`, `zeros`, `zeros`. The checker accepts the book. The book is `FragSig`. That body has no `⊨` derivation at its declared type (`no-accepted-wf`). `Real` stays the hypothesis of `checkSig-wf`: every body the checker returned is `chk`. `Normalisingσ` stays a hypothesis.
+
+### Package
+
+- `agda/Muro/FamilyGap.agda`: the witness `familyBook`.
+
 ## 0.27.8
 
 Callers change nothing. This is additive.

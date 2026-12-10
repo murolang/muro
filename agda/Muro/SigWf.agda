@@ -19,6 +19,11 @@
 -- own result. ty-miss on the declared type is not an obstacle.
 -- WfSig does not ask the type to be well-formed.
 --
+-- Muro.FamilyGap proves the gap on a book the checker accepts.
+-- familyBook is FragSig, and three-zeros, an evidence unfold of the
+-- declared family Three, has no ⊨ derivation at its declared type
+-- (no-accepted-wf). Real stays the premise of checkSig-wf.
+--
 -- Empty-nf and progress-⇐ hold for every signature. They do not use
 -- GoodSig, WfData, FragSig, or Real. An accepted signature is one
 -- signature, so those two facts hold for it. Preservation uses
