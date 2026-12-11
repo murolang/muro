@@ -811,6 +811,18 @@ data _,_⊢[_]_⇒_ σ Γ where
     → lookupData σ i ≡ ok d
     → σ , Γ ⊢[ spec ] dty i ⇒ dtyType (DataDecl.pqtys d) (DataDecl.idxs d)
 
+  -- Documentary. The proved rule is Muro.Judgement.⇒-ctor. Its last
+  -- premise is that the closed constructor type converts to the data
+  -- type. This relation is not that conversion, so the premise stays
+  -- on the proved rule. A field, a parameter, or an index is not this
+  -- constructor.
+  ⇒-ctor : ∀ {m i j d c}
+    → lookupData σ i ≡ ok d
+    → nparams d ≡ 0
+    → nidxs d ≡ 0
+    → lookupCtor d j ≡ ok c
+    → σ , Γ ⊢[ m ] ctor i j ⇒ dty i
+
   ⇒-mData : ∀ {m di params idxs e P ars bs d}
     → lookupData σ di ≡ ok d
     → ars ≡ ctorFieldArities d
@@ -2485,8 +2497,15 @@ mutual
     lookupData σ i >>= λ d →
     ok (dtyType (DataDecl.pqtys d) (DataDecl.idxs d) , u0s)
 
-  -- constructors are checked (⇐-ctor)
-  infer′ k σ rs Γ (ctor _ _) m _ = fail "constructor requires an expected data type"
+  -- ⇒-ctor. A field, a parameter, or an index keeps the old refusal.
+  -- The closed constructor type is compared in this context (Judgement.⇒-ctor).
+  infer′ {n} k σ rs Γ (ctor i j) m _ =
+    lookupData σ i >>= λ d →
+    guard "constructor requires an expected data type" (nparams d ≡ᵇ 0) >>
+    guard "constructor requires an expected data type" (nidxs d ≡ᵇ 0) >>
+    lookupCtor d j >>= λ c →
+    conv k σ (closed {n} (Ctor.ctype c)) (dty i) >>
+    ok (dty i , u0s)
 
   -- ⇒-mData
   infer′ k σ rs Γ (mData e P ars bs) m _ =

@@ -12,12 +12,15 @@
 -- terms are accepted; they do not change what a term's type is, so the
 -- consistency argument can forget them (forget-⇐).
 --
--- Data. dty is a spec term of its declared kind. A constructor
--- application is typed as a spine (t-ctor): the parameters come from
--- the type, the arguments are checked along the instantiated
--- constructor telescope (▹), and the residual must be the data type.
--- There is no rule for a bare constructor, so a constructor-headed
--- term has exactly one derivation shape (ctor-inv). match (t-mData)
+-- Data. dty is a spec term of its declared kind. ⊢ infers a bare
+-- constructor of a parameter-free, index-free data type whose closed
+-- constructor type converts to that data type, and forget-⇒ sends it
+-- to t-ctor of an empty spine. ⊨⁰ has no separate rule: a constructor
+-- application is typed as a spine (t-ctor), including that empty
+-- spine, so a constructor-headed term still has exactly one derivation
+-- shape (ctor-inv). The parameters come from the type, the arguments
+-- are checked along the instantiated constructor telescope (▹), and
+-- the residual must be the data type. match (t-mData)
 -- types each branch by BrTy at the constructor's own indices, or skips
 -- it when those clash with the scrutinee's (Clash); preservation for
 -- ι-data is brApp, a branch applied to the constructor arguments, whose
@@ -454,6 +457,8 @@ forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-ref
 forget-⇒ (⇒-mUnit De W Du _) =
   conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
 forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
+forget-⇒ (⇒-ctor lk np0 ni0 kc cv) =
+  conv (t-ctor sp-[] (ca {ps = []} {idxs = []} lk kc (sym np0) (sym ni0) ip-[] (a-[] cv))) ≈-refl
 -- MotiveOk reduces once the index list is a constructor. Match the
 -- declaration so the motive is a subterm of this derivation.
 forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =

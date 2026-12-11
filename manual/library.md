@@ -42,7 +42,7 @@ Evidence: `not-not`, `and-true`, `and-false`, `or-true`, `or-false`, `and-comm`,
 
 `Le` is ≤ on `Nat`. It is `spec`, and it computes: `Unit` when the inequality holds, `Empty` when it does not. A closed inequality is `tt`. A false one is eliminated with `matchEmpty`.
 
-`le-refl` and `le-trans` are evidence. `max`, `min`, and `minus` are `run`. `minus m n` is truncated subtraction: `0` when `n` is larger. `le-max-left` is `m ≤ max m n`. `le-max-right` is `n ≤ max m n`. `max-mono-left` and `max-mono-right` are monotonicity in each argument. `le-min-left` is `min m n ≤ m`. `le-min-right` is `min m n ≤ n`. `minus-le-zero` is `minus m n ≡ 0` when `m ≤ n`.
+`le-refl` and `le-trans` are evidence. `max`, `min`, and `minus` are `run`. `minus m n` is truncated subtraction: `0` when `n` is larger. `le-max-left` is `m ≤ max m n`. `le-max-right` is `n ≤ max m n`. `max-mono-left` and `max-mono-right` are monotonicity in each argument. `le-min-left` is `min m n ≤ m`. `le-min-right` is `min m n ≤ n`. `minus-le-zero` is `minus m n ≡ 0` when `m ≤ n`. `le-plus-left` is `a ≤ plus a b`. `le-plus-right` is `b ≤ plus a b`. `plus-mono-left` is `plus a c ≤ plus b c` when `a ≤ b`. `plus-mono-right` is `plus c a ≤ plus c b` when `a ≤ b`.
 
 In emitted Elixir, `max`, `min`, and `minus` are the integer operations they compute, and so is `compare` from `ord.muro` ([Emit](emit.md#how-values-look)).
 
