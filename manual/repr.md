@@ -95,9 +95,7 @@ A choice names every constructor of the type exactly once. A missing, unknown, o
 
 ## Evidence fields
 
-A field of type `Le a b` from `std:le.muro` binds no host key when each of `a` and `b` is a numeral or an earlier `Nat` field of that same constructor. A numeral is a closed `0`, a closed decimal, or a closed chain of `suc` over a numeral. Each `suc` adds one, so `suc 0` is `1`, `suc (suc 5)` is `7`, and `suc suc 0` is that same chain. A chain of `suc` over an earlier `Nat` field of that constructor is that field plus one for each `suc`. So `Le (suc 0) n`, `Le (suc n) 5`, `Le n (suc (suc 0))`, `Le (suc 5) (suc n)`, and `Le (suc (suc 0)) (suc 0)` qualify the same way `Le 1 n`, `Le n 5`, and `Le 0 1` do. `Le (suc (suc 0)) (suc 0)` is the closed inequality of `2` and `1`.
-
-When both endpoints are earlier `Nat` fields, or chains of `suc` over earlier `Nat` fields and neither endpoint is a numeral, as in `Le lo hi`, `Le (suc n) m`, and `Le lo (suc hi)`, the constructor is not strictly positive and the book is refused. A chain of `suc` over a defined name or a computed term, such as `Le (suc k) n` or `Le (suc (plus 0 n)) 5`, is not a numeral and not an earlier field. The field stays a host field. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields.
+A field of type `Le a b` from `std:le.muro` binds no host key when each of `a` and `b` is a numeral or an earlier `Nat` field of that same constructor. Both ends may be earlier `Nat` fields. A numeral is a closed `0`, a closed decimal, or a closed chain of `suc` over a numeral. Each `suc` adds one, so `suc 0` is `1`, `suc (suc 5)` is `7`, and `suc suc 0` is that same chain. A chain of `suc` over an earlier `Nat` field of that constructor is that field plus one for each `suc`. So `Le (suc 0) n`, `Le (suc n) 5`, `Le n (suc (suc 0))`, `Le (suc 5) (suc n)`, `Le lo hi`, and `Le (suc (suc 0)) (suc 0)` qualify the same way `Le 1 n`, `Le n 5`, and `Le 0 1` do. `Le (suc (suc 0)) (suc 0)` is the closed inequality of `2` and `1`. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields. A local definition named `Le` is a host field. So is an end that is neither a numeral nor an earlier `Nat` field of that constructor, and so is a `Nat` field declared erased. A chain of `suc` over a defined name or a computed term, such as `Le (suc k) n` or `Le (suc (plus 0 n)) 5`, is not a numeral and not an earlier field, so the field stays a host field.
 
 Decode computes whether `a` is less than or equal to `b`. A closed chain of `suc` is the integer it denotes. A chain of `suc` over an earlier field adds one to that field's integer for each `suc`. When the inequality does not hold, the reason is `{:constraint, ctor, index}` at that constructor's path. `index` counts the non-erased fields of the constructor, in declaration order, from 0. An erased field takes no position, so the count matches the fields the host value holds. A host-field error is reported before the constraint, so a value that is not an integer stays `{:not_integer, v}`. Encode drops the field. The wire has no key and no tuple slot for it.
 
@@ -109,6 +107,15 @@ repr Recipe := map { "baseQuantity" => integer }
 ```
 
 `%{"baseQuantity" => 0}` is `{:error, {[], {:constraint, :recipe, 1}}}`. `%{"baseQuantity" => 360}` decodes, and encode writes `%{"baseQuantity" => 360}`.
+
+```
+import "std:le.muro"
+data Span : Type where
+  span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+repr Span := map { "lo" => integer, "hi" => integer }
+```
+
+`ord` is the evidence field at index 2. `%{"lo" => 1, "hi" => 4}` decodes, and encode writes `%{"lo" => 1, "hi" => 4}`. `%{"lo" => 5, "hi" => 2}` is `{:error, {[], {:constraint, :span, 2}}}`.
 
 The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
 

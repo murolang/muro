@@ -3,12 +3,14 @@
 -- Check.posField and Check.strictPos.
 --
 -- posField is fuelled and unfolds in the signature. A successful run is
--- Pos: a Π is an absent domain and a positive codomain, a product is
--- positive on both sides, a spine of the data type itself has absent
--- arguments, and a spine of another data type is positive in every
+-- Pos: a cover that does not mention the data type (mentionsD false),
+-- or a Π with an absent domain and a positive codomain, a product
+-- positive on both sides, a spine of the data type itself with absent
+-- arguments, or a spine of another data type positive in every
 -- constructor after its parameters are instantiated, unless that data
 -- type is already on the stack. Fuel zero is refusal, so Pos has no
--- zero constructor. The reflection is posField-sound.
+-- zero constructor. The reflection is posField-sound. Nothing outside
+-- this module eliminates Pos, so the cover constructor is proof-local.
 --
 -- The absent half does not call the positive half. posWhnf calls
 -- absentD at the fuel posField was given (one more than posWhnf's own
@@ -44,7 +46,7 @@ open import Muro.Check
   using ( whnf; posField; posWhnf; posSpine; posData; posDecl; posCtors; posCtor; posTel
         ; absentD; absentWhnf; absentGo; absentData; absentDecl; absentCtors; absentTel
         ; absentDList; allAbsent; instParams; elemℕ; eqFin; occurs; argsPos; sposSpine
-        ; spos; strictPos; ≡ᵇ-≡ )
+        ; spos; strictPos; ≡ᵇ-≡; mentionsD )
 
 false≢true : false ≡ true → ⊥
 false≢true ()
@@ -122,6 +124,10 @@ isPi _          = false
 
 mutual
   data AbsentD {n} : ℕ → Sig → ℕ → List ℕ → Tm n → Set where
+    -- The cover found no occurrence of i. The fuelled walk is not run.
+    abs-clear : ∀ {k σ i seen t}
+      → mentionsD (suc k) σ i [] t ≡ false
+      → AbsentD (suc k) σ i seen t
     abs-d : ∀ {k σ i seen t t′}
       → whnf (suc k) σ t ≡ ok t′
       → AbsentGo k σ i seen t′
@@ -226,9 +232,11 @@ mutual
   absentTel-✓ : ∀ {n} k σ i seen c (t : Tm n) → absentTel k σ i seen c t ≡ true → AbsentTel k σ i seen c t
 
   absentD-✓ zero _ _ _ _ ()
-  absentD-✓ (suc k) σ i seen t eq with whnf (suc k) σ t in weq
-  ... | fail _ = ⊥-elim (false≢true eq)
-  ... | ok t′  = abs-d weq (absentGo-✓ k σ i seen t′ eq)
+  absentD-✓ (suc k) σ i seen t eq with mentionsD (suc k) σ i [] t in meq
+  ... | false = abs-clear meq
+  ... | true with whnf (suc k) σ t in weq
+  ...   | fail _ = ⊥-elim (false≢true eq)
+  ...   | ok t′  = abs-d weq (absentGo-✓ k σ i seen t′ eq)
 
   absL-✓ k σ i seen [] _ = al-[]
   absL-✓ k σ i seen (t ∷ ts) eq =
@@ -366,6 +374,10 @@ allAbs-✓ k σ i seen ts eq = absL-✓ k σ i seen ts (subst (λ b → b ≡ tr
 
 mutual
   data Pos {n} : ℕ → Sig → ℕ → List ℕ → Tm n → Set where
+    -- The cover found no occurrence of i, so the field is positive.
+    pos-clear : ∀ {k σ i seen t}
+      → mentionsD (suc k) σ i [] t ≡ false
+      → Pos (suc k) σ i seen t
     pos-ok : ∀ {k σ i seen t t′}
       → whnf (suc k) σ t ≡ ok t′
       → PosW k σ i seen t′
@@ -431,9 +443,11 @@ mutual
   posTel-✓ : ∀ {n} k σ i seen (t : Tm n) → posTel k σ i seen t ≡ true → PosTel k σ i seen t
 
   pos-✓ zero _ _ _ _ ()
-  pos-✓ (suc k) σ i seen t eq with whnf (suc k) σ t in weq
-  ... | fail _ = ⊥-elim (false≢true eq)
-  ... | ok t′  = pos-ok weq (posW-✓ k σ i seen t′ eq)
+  pos-✓ (suc k) σ i seen t eq with mentionsD (suc k) σ i [] t in meq
+  ... | false = pos-clear meq
+  ... | true with whnf (suc k) σ t in weq
+  ...   | fail _ = ⊥-elim (false≢true eq)
+  ...   | ok t′  = pos-ok weq (posW-✓ k σ i seen t′ eq)
 
   posW-✓ k σ i seen (pi _ A B) eq =
     let p , q = ∧-✓ eq in
