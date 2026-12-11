@@ -12,6 +12,40 @@ This is additive. `make agda` with no `-j` runs the same commands in the same or
 - `muro_visor` depends on `{:muro, "~> 0.27.18"}`.
 - Version 0.27.18.
 
+## 0.27.17
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A check parses the prelude once per VM and reuses it for every later load. The imports written in one file load at the same time, and their books are joined in the order those imports are written, so the flat book is the same as before. A file reached by two imports is still checked once. When two imports fail, the error reported is the one from the import written first. A cycle between two imports of one file is reported with the same import chain as before.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.17.
+- `muro_visor` depends on `{:muro, "~> 0.27.17"}`.
+- Version 0.27.17.
+
+## 0.27.16
+
+A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where each of `a` and `b` is a numeral or an earlier `Nat` field of that constructor and at least one of them is a numeral. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
+
+`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when every digit is `0`. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.16.
+- `muro_visor` depends on `{:muro, "~> 0.27.16"}`.
+- Version 0.27.16.
+
+## 0.27.15
+
+`--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged. `--backend pytest` now emits a book that marks a party, and the order checker has `down`, while `--backend exunit`, `--backend rust-test`, and `--backend csharp-test` still refuse it.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.15.
+- `muro_visor` depends on `{:muro, "~> 0.27.15"}`.
+- Version 0.27.15.
+
 ## 0.27.14
 
 This is additive. A book that checked before still checks.

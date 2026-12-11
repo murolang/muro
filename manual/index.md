@@ -19,6 +19,8 @@ People who want a program today: [Start](start.md), then [Marks](marks.md), [The
 
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
+Order tests for a session, a choreography, or a keyed family, in the pytest module: [Pytest](pytest.md).
+
 A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`.
 
 To change the calculus, stop. That is [Extending the kernel](extending.md).

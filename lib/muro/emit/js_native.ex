@@ -350,6 +350,10 @@ defmodule Muro.Emit.JS.Native do
 
   defp wire({:bool}, _plans, _seen), do: :bool
   defp wire({:nat}, _plans, _seen), do: :nat
+  defp wire({:timestamp}, _plans, _seen), do: :string
+  defp wire({:timestamp_minutes}, _plans, _seen), do: :string
+  defp wire({:integer_string}, _plans, _seen), do: :string
+  defp wire({:with_le, inner, _}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:const, lit, _}, _plans, _seen), do: const_wire(lit)
   defp wire({:wrap, _, inner}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:unwrap, _, inner}, plans, seen), do: wire(inner, plans, seen)

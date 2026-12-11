@@ -131,6 +131,49 @@ defmodule Muro.EmitGoReprTest do
     assert again == src
   end
 
+  test "timestamp and evidence helpers are emitted only when a shape uses them" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    refute src =~ "muroReprParseTimestamp"
+    refute src =~ "muroReprLe"
+    refute src =~ "\"time\""
+
+    {ev, _} = go_src!("event.muro", event_book())
+    assert ev =~ "func muroReprParseTimestamp"
+    refute ev =~ "\"time\""
+
+    {le, _} = go_src!("le.muro", le_book())
+    assert le =~ "func muroReprLe("
+    refute le =~ "\"time\""
+  end
+
+  test "a local Le is refused before a Go codec is written" do
+    dir = fresh!()
+
+    for {name, body} <- [{"unit.muro", "Unit"}, {"empty.muro", "Empty"}] do
+      path = Path.join(dir, name)
+      File.write!(path, local_le(body))
+      assert {:error, msg} = Muro.Load.file(path)
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+
+      assert {:ok, book} = Muro.Parser.parse(local_le(body))
+      book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert {:error, msg} = Emit.Go.render(book, name, [])
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+    end
+  end
+
+  test "an erased field beside Le evidence emits with non-erased slot positions" do
+    {src, _} = go_src!("le_erased.muro", erased_le_book())
+
+    assert src =~ "return BoxMk{N: v0, Ok: nil}, nil"
+    assert src =~ "return RecRec{N: v2, M: v4, Ok: nil}, nil"
+    assert src =~ "return TupTup{X: v2, Ok: nil, Y: v4}, nil"
+    assert src =~ ~s|muroReprLe(path, ReprAtom("mk"), 1, big.NewInt(1), v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rec"), 2, big.NewInt(1), v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 1, v2, big.NewInt(5))|
+    assert src =~ "w0, e0 := muroReprEncNat(x.N)"
+  end
+
   test "a book with no repr emits no codec" do
     src = render!("examples/half_ok.muro")
     refute src =~ "ReprError"
@@ -559,6 +602,178 @@ defmodule Muro.EmitGoReprTest do
 
       check({"shapes.muro", @shapes}, [], extra)
     end
+
+    test "an erased field beside Le evidence matches the Elixir codec" do
+      check(
+        {"le_erased.muro", erased_le_book()},
+        [
+          dec("box", "Box", 0),
+          dec("box", "Box", 3),
+          dec("box", "Box", "x"),
+          dec("rec", "Rec", %{"n" => 4, "m" => 0}),
+          dec("rec", "Rec", %{"n" => 4, "m" => 2}),
+          dec("tup", "Tup", {6, 1}),
+          dec("tup", "Tup", {5, 1}),
+          dec("pick", "Pick", 0),
+          dec("pick", "Pick", 2),
+          dec("pick", "Pick", {1, 1}),
+          dec("pick", "Pick", {1, 2}),
+          dec("pick", "Pick", nil),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", 0)
+        ],
+        ""
+      )
+    end
+
+    test "Le evidence and the new shapes match the Elixir codec" do
+      check(
+        {"le.muro", le_book()},
+        [
+          dec("recipe", "Recipe", %{"baseQuantity" => 0}),
+          dec("recipe", "Recipe", %{"baseQuantity" => 360}),
+          dec("recipe", "Recipe", %{"baseQuantity" => "x"}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 0}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => "x"}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 360}}),
+          dec("qty", "Qty", 0),
+          dec("qty", "Qty", 4),
+          dec("trip", "Trip", {5, 7}),
+          dec("z", "Z", 0),
+          dec("z", "Z", 4),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", %{}),
+          dec("never", "Never", %{"n" => 9}),
+          dec("ok", "Ok", %{"n" => 9}),
+          dec("shape", "Shape", %{"n" => 0}),
+          dec("shape", "Shape", %{"n" => 3}),
+          dec("shape", "Shape", nil)
+        ],
+        ""
+      )
+
+      stamp = "2026-12-09T23:00:00Z"
+
+      check(
+        {"event.muro", event_book()},
+        [
+          dec("event", "Event", %{"when" => stamp, "qty" => "000360", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.000Z",
+            "qty" => "00",
+            "mins" => "2026-12-09T23:00:00.0Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.500Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "360.000 ", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09T23:00:00", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "1969-12-31T23:59:59Z", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "1970-01-01T00:00:00+01:00",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00+02:00",
+            "qty" => "1",
+            "mins" => "2026-12-09T21:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00-06:00",
+            "qty" => "1",
+            "mins" => "2026-12-10T05:00:00Z"
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "1", "mins" => "2026-12-09T23:00:30Z"}),
+          dec("event", "Event", %{
+            "when" => "2024-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => "2024-02-29T00:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2025-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("nat", "Nat", stamp),
+          dec("nat", "Nat", "2026-12-09T23:00:00+02:00"),
+          dec("nat", "Nat", "2026-12-09T23:00:00-06:00"),
+          dec("nat", "Nat", "1969-12-31T23:00:00-02:00"),
+          dec("nat", "Nat", "1970-01-01T00:00:00Z"),
+          dec("nat", "Nat", "9999-12-31T23:59:59Z"),
+          dec("nat", "Nat", "2026-12-09T23:00:00"),
+          dec("mins", "Mins", stamp),
+          dec("mins", "Mins", "2026-12-09T23:00:30Z"),
+          dec("digits", "Digits", "000360"),
+          dec("digits", "Digits", "00"),
+          dec("digits", "Digits", "360"),
+          dec("digits", "Digits", "360.000 ")
+        ],
+        ""
+      )
+    end
+  end
+
+  defp local_le(body) do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → #{body}
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le 1 n) → Box
+    repr Box := map { "n" => integer }
+    """
+  end
+
+  defp le_book do
+    """
+    import "std:le.muro"
+    data Recipe : Type where
+      recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+    data Wrap : Type where
+      wrap : Π (r : Recipe) → Wrap
+    data Qty : Type where
+      qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+    data Trip : Type where
+      trip : Π (a : Nat) → Π (ok : Le 0 a) → Π (b : Nat) → Trip
+    data Z : Type where
+      z : Π (n : Nat) → Π (ok : Le 0 n) → Z
+    data Sure : Type where
+      yes : Π (ok : Le 0 1) → Sure
+    data Never : Type where
+      never : Π (n : Nat) → Π (no : Le 5 3) → Never
+    data Ok : Type where
+      kept : Π (n : Nat) → Π (yes : Le 3 5) → Ok
+    data Shape : Type where
+      box : Π (n : Nat) → Π (ok : Le 1 n) → Shape
+      none : Shape
+    repr Recipe := map { "baseQuantity" => integer }
+    repr Wrap := map { "item" => Recipe }
+    repr Qty := integer
+    repr Trip := tuple { integer, integer }
+    repr Z := integer
+    repr Sure := nil
+    repr Never := map { "n" => integer }
+    repr Ok := map { "n" => integer }
+    repr Shape := box => map { "n" => integer } | none => nil
+    """
+  end
+
+  defp event_book do
+    """
+    data Event : Type where
+      event : Π (when : Nat) → Π (qty : Nat) → Π (mins : Nat) → Event
+    data Mins : Type where
+      mins : Nat → Mins
+    data Digits : Type where
+      digits : Nat → Digits
+    repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+    repr Mins := timestamp minutes
+    repr Digits := integer string
+    repr Nat := timestamp
+    """
   end
 
   # -- cases ------------------------------------------------------------------
@@ -673,6 +888,29 @@ defmodule Muro.EmitGoReprTest do
   defp go_lit(m) when is_map(m) do
     "map[any]any{" <>
       Enum.map_join(m, ", ", fn {k, v} -> go_lit(k) <> ": " <> go_lit(v) end) <> "}"
+  end
+
+  defp erased_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      mk : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Box
+    data Rec : Type where
+      rec : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 1 m) → Rec
+    data Tup : Type where
+      tup : Π (- a : Nat) → Π (x : Nat) → Π (- b : Nat) → Π (ok : Le x 5) → Π (y : Nat) → Π (- c : Nat) → Tup
+    data Pick : Type where
+      some : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Pick
+      pair : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 2 m) → Pick
+      none : Pick
+    data Sure : Type where
+      yes : Π (- p : Nat) → Π (ok : Le 0 1) → Sure
+    repr Box := integer
+    repr Rec := map { "n" => integer, "m" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := some => integer | pair => tuple { integer, integer } | none => nil
+    repr Sure := nil
+    """
   end
 
   defp test_src(rows, extra) do
