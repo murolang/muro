@@ -190,6 +190,19 @@ defmodule Muro.EmitGoReprTest do
              ~r/muroReprLe\(path, ReprAtom\("lh"\), 2, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(3\)\)/
   end
 
+  test "std Le of two earlier Nat fields is evidence in the Go codec" do
+    {src, _} = go_src!("span.muro", span_le_book())
+    assert src =~ ~s|muroReprLe(path, ReprAtom("span"), 2, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rev"), 2, v4, v2)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("same"), 1, v0, v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 3, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 4, v4, v6)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 2, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("band"), 2, v2, v4)|
+    assert src =~ "SpanSpan{Lo: v2, Hi: v4, Ord: nil}"
+    assert src =~ ~s|map[string]any{"lo": w0, "hi": w1}|
+  end
+
   test "an erased field beside Le evidence emits with non-erased slot positions" do
     {src, _} = go_src!("le_erased.muro", erased_le_book())
 
@@ -682,6 +695,30 @@ defmodule Muro.EmitGoReprTest do
       )
     end
 
+    test "Le of two earlier Nat fields matches the Elixir codec" do
+      check(
+        {"span.muro", span_le_book()},
+        [
+          dec("span", "Span", %{"lo" => 1, "hi" => 4}),
+          dec("span", "Span", %{"lo" => 5, "hi" => 2}),
+          dec("span", "Span", %{"lo" => "x", "hi" => 4}),
+          dec("rev", "Rev", %{"lo" => 4, "hi" => 1}),
+          dec("rev", "Rev", %{"lo" => 1, "hi" => 4}),
+          dec("same", "Same", 0),
+          dec("same", "Same", 7),
+          dec("chain", "Chain", %{"a" => 1, "b" => 2, "c" => 3}),
+          dec("chain", "Chain", %{"a" => 2, "b" => 1, "c" => 0}),
+          dec("chain", "Chain", %{"a" => 1, "b" => 2, "c" => 0}),
+          dec("tup", "Tup", {1, 4}),
+          dec("tup", "Tup", {5, 2}),
+          dec("pick", "Pick", %{"lo" => 1, "hi" => 4}),
+          dec("pick", "Pick", %{"lo" => 5, "hi" => 1}),
+          dec("pick", "Pick", nil)
+        ],
+        ""
+      )
+    end
+
     test "Le evidence and the new shapes match the Elixir codec" do
       check(
         {"le.muro", le_book()},
@@ -771,6 +808,31 @@ defmodule Muro.EmitGoReprTest do
         ""
       )
     end
+  end
+
+  defp span_le_book do
+    """
+    import "std:le.muro"
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    data Rev : Type where
+      rev : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le hi lo) → Rev
+    data Same : Type where
+      same : Π (n : Nat) → Π (ord : Le n n) → Same
+    data Chain : Type where
+      chain : Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (ab : Le a b) → Π (bc : Le b c) → Chain
+    data Tup : Type where
+      tup : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Tup
+    data Pick : Type where
+      band : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Pick
+      none : Pick
+    repr Span := map { "lo" => integer, "hi" => integer }
+    repr Rev := map { "lo" => integer, "hi" => integer }
+    repr Same := integer
+    repr Chain := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := band => map { "lo" => integer, "hi" => integer } | none => nil
+    """
   end
 
   defp local_le(body) do

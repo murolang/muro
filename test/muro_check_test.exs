@@ -2012,6 +2012,199 @@ defmodule Muro.CheckTest do
     assert msg =~ "strictly positive"
   end
 
+  test "std Le of two earlier Nat fields is strictly positive" do
+    assert :ok =
+             check_book("""
+             import "std:le.muro"
+             data Span : Type where
+               span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+             """)
+
+    assert :ok =
+             check_book("""
+             import "std:le.muro"
+             data Bad : Type where
+               mk : Π (n : Nat) → Π (m : Nat) → (Le n m → Bad) → Bad
+             """)
+
+    assert :ok =
+             check_book("""
+             import "std:le.muro"
+             data Span : Type where
+               span : Π (lo : Nat) → Π (hi : Nat) → Π (p : (Le lo hi) × Nat) → Span
+             """)
+  end
+
+  test "a local recursive spec of the Le shape is strictly positive" do
+    src = """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) →
+        match m motive (λ _ → Type)
+          | 0 => Unit
+          | suc m1 =>
+              (match n motive (λ _ → Type)
+                | 0 => Empty
+                | suc n1 => Le m1 n1)
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
+  test "a recursive spec negative only in itself is strictly positive in the data type" do
+    src = """
+    def F : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => Unit
+          | suc m => (F m → Empty)
+    data Bad : Type where
+      mk : Π (n : Nat) → F n → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
+  test "mutual specs that return Unit or Empty are strictly positive" do
+    src = """
+    def EvenT : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => Unit
+          | suc m => OddT m
+    def OddT : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => Empty
+          | suc m => EvenT m
+    data Span : Type where
+      span : Π (n : Nat) → Π (p : EvenT n) → Span
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
+  test "a negative arrow in a dead branch of a reducing match still falls through" do
+    src = """
+    def F : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match 0 motive (λ _ → Type)
+          | 0 => Nat
+          | suc _ => (Bad → Empty)
+    data Bad : Type where
+      mk : F 0 → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
+  test "a definition that reduces to a negative arrow is refused" do
+    src = """
+    def F : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => (Bad → Empty)
+          | suc _ => Unit
+    data Bad : Type where
+      mk : F 0 → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+  end
+
+  test "a Le-shaped recursion does not hide a negative arrow" do
+    src = """
+    def Hide : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => (Bad → Empty)
+          | suc m => Hide m
+    data Bad : Type where
+      mk : Π (n : Nat) → Hide n → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+
+    src = """
+    def Hide : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => (Bad → Empty)
+          | suc m => Hide m
+    data Bad : Type where
+      mk : Π (n : Nat) → Hide (suc n) → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+    refute msg =~ "out of fuel"
+  end
+
+  test "an alias applied to a negative arrow is refused" do
+    src = """
+    def Apply : spec Π (A : Type) → Type := λ (A : Type) → A
+    def BadT : spec Type := Bad → Empty
+    data Bad : Type where
+      mk : Apply BadT → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+
+    src = """
+    def Apply : spec Π (A : Type) → Type := λ (A : Type) → A
+    data Bad : Type where
+      mk : Apply (Bad → Empty) → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+  end
+
+  test "Le in the domain does not clear a negative codomain" do
+    assert {:error, msg} =
+             check_book("""
+             import "std:le.muro"
+             data Bad : Type where
+               mk : Π (n : Nat) → Π (m : Nat) → (Le n m → (Bad → Empty)) → Bad
+             """)
+
+    assert msg =~ "constructor is not strictly positive"
+  end
+
+  test "a mutual recursion of the Le shape does not hide a negative arrow" do
+    src = """
+    def Ping : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => Unit
+          | suc m => Pong m
+    def Pong : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => (Bad → Empty)
+          | suc m => Ping m
+    data Bad : Type where
+      mk : Π (n : Nat) → Ping n → Bad
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+    assert msg =~ "constructor is not strictly positive"
+  end
+
   test "mutual evidence of Empty is refused" do
     src = """
     def impossible : evidence Empty := helper
@@ -3314,6 +3507,19 @@ defmodule Muro.CheckTest do
     def g-later : evidence Π (A : Type) → Π (k : Nat) → {g A suc(0) k ≡ g A 0 k : Nat} :=
       λ (A : Type) → λ (k : Nat) → refl
     """
+  end
+
+  defp check_book(src) do
+    dir = Path.join(System.tmp_dir!(), "muro_pos_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "book.muro")
+    File.write!(path, src)
+
+    try do
+      Muro.check_file(path)
+    after
+      File.rm_rf!(dir)
+    end
   end
 
   defp wide_dag(depth) do
