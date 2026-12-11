@@ -55,8 +55,9 @@ defmodule Muro.Emit do
   end
 
   @doc """
-  `{:error, "c:unboxed"}` when a run or a data field carries `Opt` of
-  unboxed data. The option struct is emitted before the data structs,
+  `{:error, "c:unboxed: run <name>: Opt of unboxed data"}` when a run
+  carries `Opt` of unboxed data, or the type form when only a data
+  field does. The option struct is emitted before the data structs,
   so C and Zig refuse it. Rust, Elixir, and JavaScript do not call this.
   The rule is `Muro.IR.Rep.refuse_unboxed_opt/2`.
   """

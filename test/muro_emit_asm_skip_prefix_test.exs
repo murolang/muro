@@ -117,8 +117,13 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       """)
 
     {{:ok, source}, err} = render_io(book, "ho", skip_unsupported: true)
-    assert err == "asm: skipped bad: c:lambda\nasm: skipped go: c:lambda\n"
-    assert source =~ "@ skipped: bad: c:lambda\n@ skipped: go: c:lambda\n"
+
+    assert err ==
+             "asm: skipped bad: c:lambda: run bad\nasm: skipped go: c:lambda: run go\n"
+
+    assert source =~
+             "@ skipped: bad: c:lambda: run bad\n@ skipped: go: c:lambda: run go\n"
+
     assert source =~ "\nid:\n"
     assert source =~ "muro_suc:"
     refute source =~ ~r/(?m)^bad:$/

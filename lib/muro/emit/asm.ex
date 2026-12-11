@@ -147,7 +147,7 @@ defmodule Muro.Emit.Asm do
 
             cond do
               string_image?(funs) ->
-                {:error, "c:string"}
+                {:error, string_refusal(funs)}
 
               scope_ok?(funs) and not sessions_only? ->
                 compile(book, funs, stem, mode)
@@ -468,11 +468,18 @@ defmodule Muro.Emit.Asm do
 
   # The Nat fragment has no string register. A length-carrying string is
   # the C, Rust, and Zig image. This backend keeps the refusal.
-  defp string_image?(funs) do
-    Enum.any?(funs, fn fun ->
-      string_lay?(fun.ret) or Enum.any?(fun.params, fn p -> string_lay?(Muro.IR.param_lay(p)) end) or
-        string_tm?(fun.body)
-    end)
+  defp string_image?(funs), do: Enum.any?(funs, &string_fun?/1)
+
+  defp string_refusal(funs) do
+    case Enum.find(funs, &string_fun?/1) do
+      %{name: name} -> "c:string: run #{name}"
+      _ -> "c:string"
+    end
+  end
+
+  defp string_fun?(fun) do
+    string_lay?(fun.ret) or Enum.any?(fun.params, fn p -> string_lay?(Muro.IR.param_lay(p)) end) or
+      string_tm?(fun.body)
   end
 
   defp string_lay?(:string), do: true
@@ -924,7 +931,7 @@ defmodule Muro.Emit.Asm do
   defp fun_class(fun, mode, names, ctx) do
     cond do
       string_image?([fun]) ->
-        {:skip, "c:string"}
+        {:skip, string_refusal([fun])}
 
       true ->
         proto = proto_status(fun, mode, ctx)

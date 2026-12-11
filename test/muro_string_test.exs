@@ -221,7 +221,7 @@ defmodule Muro.StringTest do
     assert File.regular?(Path.join(dir, "string.rs"))
     assert File.regular?(Path.join(dir, "string.zig"))
 
-    assert_raise Mix.Error, ~r/\Ac:string\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:string: run hello\z/, fn ->
       Mix.Tasks.Muro.Emit.run([path, "--backend", "asm"])
     end
 
@@ -242,7 +242,7 @@ defmodule Muro.StringTest do
     capture_io(fn -> Mix.Tasks.Muro.Emit.run([body, "--backend", "c"]) end)
     assert File.regular?(Path.join(dir, "len.c"))
 
-    assert_raise Mix.Error, ~r/\Ac:string\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:string: run n\z/, fn ->
       Mix.Tasks.Muro.Emit.run([body, "--backend", "asm"])
     end
   end
