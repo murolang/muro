@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.19
+
+This is additive. `muro check` with no path or one path prints the same report, with the same exit code, as before.
+
+`muro check` and `mix muro.check` accept several paths. The books are checked at the same time, and each report is printed in the order the paths were given, under a `# <path>` header, with a blank line between reports. The whole report, refusals included, goes to stdout. The exit code is 1 when any book is refused, and 0 when every book checks. `--fuel` is the bound for every book. A bad `--fuel` value or an unknown option still fails before any file is checked.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.19.
+- `muro_visor` depends on `{:muro, "~> 0.27.19"}`.
+- Version 0.27.19.
+
 ## 0.27.18
 
 This is additive. `make agda` with no `-j` runs the same commands in the same order as before.

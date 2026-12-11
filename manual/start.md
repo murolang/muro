@@ -9,7 +9,7 @@ summary: Install the binary or the archive, check a file, emit JavaScript, and r
 
 Install muro, check a file, break the program on purpose, emit JavaScript, run it, and check `examples/may-fail-free.muro`. The same steps are the tour in the repository README.
 
-Current release: 0.27.18.
+Current release: 0.27.19.
 
 ## Install
 
@@ -18,7 +18,7 @@ Three ways. Checking a book does not need `nx`, `makeup`, or `elixir_make`.
 **Binary.** A machine without Elixir. The binary carries its own Erlang runtime:
 
 ```
-mise use -g github:murolang/muro@0.27.18
+mise use -g github:murolang/muro@0.27.19
 muro check path.muro
 ```
 
@@ -30,7 +30,7 @@ If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, run `
 mix archive.install hex muro
 ```
 
-A pinned version: `mix archive.install hex muro 0.27.18`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.18.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
+A pinned version: `mix archive.install hex muro 0.27.19`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.19.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
 The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
@@ -39,7 +39,7 @@ The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.18"}
+    {:muro, "~> 0.27.19"}
   ]
 end
 ```
@@ -92,6 +92,16 @@ node -e 'import("./half_ok.mjs").then(m => console.log(m.half(8n)))'
 The proof is gone from the output. The program is what runs. Node on the machine that recorded this was v26.8.2.
 
 From a Mix checkout the same check is `mix muro.check examples/half_ok.muro`. With no path, `mix muro.check` checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`.
+
+Several paths are one check:
+
+```
+muro check examples/half_ok.muro examples/may-fail-free.muro
+```
+
+The results are printed in that order. Each path is under a header `# ` and the path, as given. A single path has no header, and that report is the report of the path alone. The exit code is 1 when any book is refused, and every refusal is printed. `--fuel` is the reduction bound for every file.
+
+The self-contained executable runs this check and skips Mix startup. `mix muro.check` is the same check inside Mix. Install it as above, or see [The executable](binary.md).
 
 ## Protocols in 15 lines
 

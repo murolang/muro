@@ -1,20 +1,34 @@
 defmodule Mix.Tasks.Muro.Check do
   use Mix.Task
 
-  @shortdoc "Type-check a .muro file or the built-in half_ok book"
+  @shortdoc "Type-check one or more .muro files, or the built-in half_ok book"
 
   @moduledoc """
-  Type-check a `.muro` file, or the built-in `half_ok` book when no path is
-  given.
+  Type-check one or more `.muro` files, or the built-in `half_ok` book
+  when no path is given.
 
       mix muro.check
       mix muro.check path.muro
+      mix muro.check a.muro b.muro
       mix muro.check --fuel 10000 path.muro
+      mix muro.check --fuel 10000 a.muro b.muro
+
+  One path, and no path, print the same lines as before, with no header.
+  Several paths are checked at the same time, no more books at once than
+  the machine has schedulers, and the results are printed in the order
+  given. Each result is the report that path would print alone, under a
+  header line `# ` and the path as given. Every result is printed on
+  standard output, including every refusal. The exit code is 1 when any
+  book is refused.
 
   `--fuel` bounds how far the checker reduces (default
-  `Muro.Check.default_fuel/0`). Running out is reported as an error, not
-  as a type error; raise the fuel and check again. Every definition is
-  checked, and every error is reported, in book order.
+  `Muro.Check.default_fuel/0`). The same bound applies to every file.
+  Running out is reported as an error, not as a type error; raise the
+  fuel and check again. Every definition is checked, and every error is
+  reported, in book order.
+
+  The self-contained executable runs this same check and skips Mix
+  startup. See `manual/binary.md`.
 
   `import "std:file.muro"` loads a book of the ordinary library compiled
   into this copy of muro. The same bytes are used from a Hex install,
@@ -47,8 +61,9 @@ defmodule Mix.Tasks.Muro.Check do
   after the version. When the book imports packages, one
   `conforms to <name> <version> (sha256 <hash>)` line follows for each
   package it loaded. A book that imports no package, and the built-in
-  check with no path, print only those two lines. A refusal prints the
-  errors after the version line. A `run` that depends on an axiom is
+  check with no path, print only those two lines. A refusal of one file
+  prints the errors after the version line, on standard error. A `run`
+  that depends on an axiom is
   one of those errors, including a `run` in an imported book, and it
   is not emitted. A `spec` or `evidence` definition that is reached
   and depends on an axiom is a line, not an error.
