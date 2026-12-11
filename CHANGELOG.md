@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.13
+
+This is additive. A book that checked before still checks.
+
+`muro check` accepts a `match` whose scrutinee is a bare constructor of a data type with no parameters and no indices, when that constructor has no fields and its declared type converts to the data type. `true` and `false` of `Bool` are that case, including when unfolding puts the constructor into a data parameter. A constructor that still needs an expected type stays refused with `constructor requires an expected data type`. That includes `left` of `Either`, a constructor of a parameterized type, and a constructor with a field such as `mk : Π (n : Nat) → Cell`. `muro mutate` counts a mutant that puts such a constructor in a scrutinee as well-typed. If the book's evidence does not kill it, the report counts it as surviving.
+
+`--backend js` emits a closed `Nat` numeral as a BigInt literal, so `2880` is `2880n`. A numeral written with `suc` stays a chain of `muro__suc` calls. Assembly, including the Cortex-M image, and the MBI image keep the successor chain, because those representations are Peano. The other backends already emitted the host integer.
+
+`std:le.muro` adds four evidence lemmas: `le-plus-left`, `le-plus-right`, `plus-mono-left`, and `plus-mono-right`. Each is structural recursion on `Nat`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the JavaScript Nat literals and the headers carrying 0.27.13.
+- `muro_visor` depends on `{:muro, "~> 0.27.13"}`.
+- Version 0.27.13.
+
 ## 0.27.12
 
 Callers change nothing. This release is faster to check, and diagnostics and emitted output are unchanged.
