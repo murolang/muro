@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.20
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A `repr` evidence field `Le a b` from `std:le.muro` also accepts an endpoint that is a closed chain of `suc` over a numeral, or a chain of `suc` over an earlier `Nat` field of the same constructor. Each `suc` adds one. So `Le (suc 0) n` is an evidence field like `Le 1 n`: decode computes the inequality and refuses the value with `{:constraint, ctor, index}` when it does not hold, and encode drops the field. The Elixir, JavaScript, and Go codecs do the same. A chain of `suc` over a defined name or a computed term stays a host field.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.20.
+- `muro_visor` depends on `{:muro, "~> 0.27.20"}`.
+- Version 0.27.20.
+
 ## 0.27.17
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
