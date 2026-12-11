@@ -43,11 +43,12 @@ defmodule Muro.Gen do
   one C target, and the `.mjs`, the `.d.ts`, and the `.d.mts` of one
   JavaScript target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
   An `:exunit` entry emits with `Muro.Emit.ExUnitSuite.render/4`.
-  A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`.
+  A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
+  with a session, a choreography, or a keyed family also carries the
+  order checker and one order test per protocol in that file.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
-  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`. A `:python` entry
-  emits with `Muro.Emit.Python.render/3` and writes a `.py` target.
+  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
   A `:family_json`
   entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
   entry emits with `Muro.Emit.FamilyOutline.mermaid/1`. A `:c` entry calls
@@ -73,11 +74,11 @@ defmodule Muro.Gen do
   `.ex` and `.exs` are formatted even when the formatter inputs do not list the file. The
   header is comments, so formatting does not rewrite it. `:c`,
   `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`,
-  `:family_json`, `:mermaid`, `:python`, and `:mbi` are not formatted.
+  `:family_json`, `:mermaid`, and `:mbi` are not formatted.
   The body hash is the emitter's text. There is no timestamp and no
   absolute path.
 
-  The header comment is `#` for Elixir, pytest, and python, `//` for C, Rust, Zig, JavaScript, Go, V,
+  The header comment is `#` for Elixir and pytest, `//` for C, Rust, Zig, JavaScript, Go, V,
   a Rust test file, a C# test file,
   the C header, and the declaration files, `%%` for a Mermaid file, and `@` for Cortex-M assembly.
   A family JSON file has no comment header. The words of the comment
@@ -400,7 +401,7 @@ defmodule Muro.Gen do
       :mbi ->
         render_mbi(root, entry, loaded)
 
-      kind when kind in [:pytest, :python] ->
+      :pytest ->
         render_pytest(root, entry, version, fuel, loaded, lines)
 
       :rust_test ->
@@ -780,18 +781,6 @@ defmodule Muro.Gen do
         book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
         case Muro.Emit.Fsm.render(book, path, entry.module,
-               fuel: fuel,
-               root: root,
-               book: entry.book
-             ) do
-          {:ok, source} -> {:ok, source, []}
-          {:error, message} -> {:error, message}
-        end
-
-      :python ->
-        book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-
-        case Muro.Emit.Python.render(book, path,
                fuel: fuel,
                root: root,
                book: entry.book

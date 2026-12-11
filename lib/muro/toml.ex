@@ -25,7 +25,7 @@ defmodule Muro.Toml do
   `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust rust-runtime zig asm otp js go v mbi fsm python exunit pytest rust-test csharp-test family-json mermaid)
+  @backends ~w(elixir c rust rust-runtime zig asm otp js go v mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """

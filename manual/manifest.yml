@@ -126,11 +126,6 @@ pages:
     title: Go
     summary: Sessions, choreography monitors, keyed-family dispatchers, and run functions as one Go file. A data declaration is a sealed interface. Repr codecs are not emitted.
     section: Backends
-  - file: python.md
-    slug: python
-    title: Python
-    summary: Sessions, choreography monitors, and keyed-family dispatchers as one Python module. Standard library only. A step out of order is a returned value.
-    section: Backends
   - file: lean.md
     slug: lean
     title: Lean
@@ -159,7 +154,7 @@ pages:
   - file: pytest.md
     slug: pytest
     title: Pytest
-    summary: A book's closed equations become one pytest module. The tests call a Python module the host names. A skip is a marked test and is recorded.
+    summary: A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. The tests call a Python module the host names. A skip is a marked test and is recorded.
     section: Backends
   - file: rust-test.md
     slug: rust-test

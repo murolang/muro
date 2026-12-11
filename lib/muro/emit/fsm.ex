@@ -134,7 +134,7 @@ defmodule Muro.Emit.Fsm do
   end
 
   # The dual of each session a protocol jumps to with `dual`. The
-  # Python backend reads this. Emitting Elixir does not.
+  # The pytest order checker reads this. Emitting Elixir does not.
   @doc false
   def dual_table(st) when is_map(st), do: dual_templates(st)
 

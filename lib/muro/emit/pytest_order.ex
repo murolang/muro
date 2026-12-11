@@ -1,21 +1,20 @@
-defmodule Muro.Emit.Python do
+defmodule Muro.Emit.PytestOrder do
   @moduledoc """
-  Python module for the fsm surface.
+  Order checker for the pytest backend.
 
   Sessions, choreography monitors, and keyed families come from
-  `Muro.Emit.Fsm.prepare/3`. The module is that graph plus one
+  `Muro.Emit.Fsm.prepare/3`. The text is that graph plus one
   interpreter. It calls nothing in Muro at run time. A step out of
-  order is a returned value. Spec and evidence are omitted. There is
-  no verified compilation.
+  order is a returned value. Spec and evidence are omitted.
   """
 
   alias Muro.Emit
   alias Muro.Emit.Fsm
   alias Muro.Emit.Name
-  alias Muro.Emit.PythonTerm
+  alias Muro.Emit.PytestOrderTerm
   alias Muro.Session
 
-  @template_path Path.join(__DIR__, "python_fsm.py")
+  @template_path Path.join(__DIR__, "pytest_order.py")
   @external_resource @template_path
   @template File.read!(@template_path)
   @marker "# __MURO_TABLES__\n"
@@ -31,8 +30,14 @@ defmodule Muro.Emit.Python do
     case Fsm.prepare(book, path, opts) do
       {:ok, st} ->
         case refuse(book, st) do
-          :ok -> encode(book, st)
-          {:error, _} = err -> err
+          :ok ->
+            case encode(book, st) do
+              {:ok, src} -> {:ok, src, protocols(book, st)}
+              {:error, _} = err -> err
+            end
+
+          {:error, _} = err ->
+            err
         end
 
       {:error, _} = err ->
@@ -40,13 +45,38 @@ defmodule Muro.Emit.Python do
     end
   end
 
+  # Book order. A session with parameters is in the checker and has no test.
+  defp protocols(book, st) do
+    sessions = MapSet.new(Enum.map(st.sessions, & &1.name))
+    globals = MapSet.new(Enum.map(st.globals, & &1.name))
+    cfams = MapSet.new(Enum.map(st.cfams, & &1.name))
+    fams = MapSet.new(Enum.map(st.families, & &1.name))
+
+    Enum.flat_map(book, fn
+      %{kind: :session, name: name, params: []} ->
+        if MapSet.member?(sessions, name), do: [{:session, name}], else: []
+
+      %{kind: :choreography, name: name} ->
+        if MapSet.member?(globals, name), do: [{:choreography, name}], else: []
+
+      %{kind: :family, name: name, key: nil} ->
+        if MapSet.member?(cfams, name), do: [{:cfam, name}], else: []
+
+      %{kind: :family, name: name, key: key} when not is_nil(key) ->
+        if MapSet.member?(fams, name), do: [{:family, name}], else: []
+
+      _other ->
+        []
+    end)
+  end
+
   defp refuse(book, st) do
     cond do
       st.results != %{} ->
-        {:error, "python: case on a run"}
+        {:error, "pytest: case on a run"}
 
       Enum.any?(book, &(Map.get(&1, :kind) == :repr)) ->
-        {:error, "python: repr payload"}
+        {:error, "pytest: repr payload"}
 
       true ->
         refuse_families(st.families)
@@ -58,13 +88,13 @@ defmodule Muro.Emit.Python do
   defp refuse_families([fam | rest]) do
     cond do
       Map.get(fam, :revert, false) == true ->
-        {:error, "python: may revert in #{fam.name}"}
+        {:error, "pytest: may revert in #{fam.name}"}
 
       Enum.any?(fam.rules, &match?(%{hold: {:once, _}}, &1)) ->
-        {:error, "python: for every key in #{fam.name}"}
+        {:error, "pytest: for every key in #{fam.name}"}
 
       contract?(fam) ->
-        {:error, "python: family contract in #{fam.name}"}
+        {:error, "pytest: family contract in #{fam.name}"}
 
       true ->
         refuse_families(rest)
@@ -101,13 +131,13 @@ defmodule Muro.Emit.Python do
   end
 
   defp assign(name, term) do
-    name <> ": dict[str, Any] = " <> PythonTerm.emit(term)
+    name <> ": dict[str, Any] = " <> PytestOrderTerm.emit(term)
   end
 
   defp splice(tables) do
     case String.split(@template, @marker, parts: 2) do
       [head, tail] -> head <> tables <> tail
-      _ -> raise ArgumentError, "python: runtime marker missing"
+      _ -> raise ArgumentError, "pytest: runtime marker missing"
     end
   end
 
@@ -134,7 +164,7 @@ defmodule Muro.Emit.Python do
   defp families_literal(st) do
     inner =
       Enum.map_join(st.families, ", ", fn fam ->
-        PythonTerm.emit(fam.name) <> ": " <> family_literal(st, fam)
+        PytestOrderTerm.emit(fam.name) <> ": " <> family_literal(st, fam)
       end)
 
     "{" <> inner <> "}"
@@ -159,13 +189,13 @@ defmodule Muro.Emit.Python do
       "{\"until\": ",
       if(until?(fam), do: "True", else: "False"),
       ", \"records\": ",
-      PythonTerm.emit(record_kinds(fam)),
+      PytestOrderTerm.emit(record_kinds(fam)),
       ", \"rules\": ",
-      PythonTerm.emit(rules),
+      PytestOrderTerm.emit(rules),
       ", \"parties\": ",
-      PythonTerm.emit(party_map),
+      PytestOrderTerm.emit(party_map),
       ", \"sessions\": ",
-      PythonTerm.emit(sessions),
+      PytestOrderTerm.emit(sessions),
       "}"
     ]
     |> IO.iodata_to_binary()
@@ -180,7 +210,7 @@ defmodule Muro.Emit.Python do
     {"named", names_tuple(while), names_tuple(until)}
   end
 
-  defp hold_term(other), do: raise(ArgumentError, "python: hold #{inspect(other)}")
+  defp hold_term(other), do: raise(ArgumentError, "pytest: hold #{inspect(other)}")
 
   defp names_tuple(names) do
     names

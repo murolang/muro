@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, Python, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -22,7 +22,6 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
       mix muro.emit path.muro --backend otp
       mix muro.emit path.muro --backend fsm
-      mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend exunit
       mix muro.emit path.muro --backend pytest
       mix muro.emit path.muro --backend rust-test
@@ -60,9 +59,15 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend pytest` prints one pytest module for those same equations.
   The implementation it calls by default is the file stem (`rounding`).
   `--impl` bakes another Python module into the file. `MURO_IMPL_<STEM>`
-  selects a module when the tests run. Skipped equations are listed on
-  standard error, then a line `N tests, M skipped`. Standard output is
-  only the module. `--node` with this backend is refused.
+  selects a module when the tests run. A book with a session, a
+  choreography, or a keyed family also carries the order checker and
+  one order test per protocol in that module. A graph the checker
+  cannot prepare leaves the equation module and prints
+  `pytest: order checks not emitted:` on standard error. Skipped
+  equations are listed on standard error, then a line
+  `N tests, M skipped`. `N` counts the order tests with the equation
+  tests. Standard output is only the module. `--node` with this
+  backend is refused.
 
   `--backend rust-test` prints one Rust test file for those same
   equations. The tests call the emitted `<stem>.rs` beside that file.
@@ -222,16 +227,6 @@ defmodule Mix.Tasks.Muro.Emit do
   family child. The host keeps the transport. Nothing is written next
   to the book. The child also has `waiting_on/2` and `snapshot/1`.
   `snapshot/1` lists every retained row in creation order.
-
-  `--backend python` prints that same surface as one Python module on
-  standard output. Save it as `<stem>_fsm.py` (`build.muro` is
-  `build_fsm.py`). The module imports only the standard library. A
-  session is `init`, `step`, `expected`, `done`, and `trace`. A
-  choreography is `g_init`, `g_step`, `g_expected`, `g_done`, and
-  `g_trace`. A keyed family is `f_new`, `f_arrive`, `f_resolved`, and
-  `f_trace`. A family of a choreography is `cf_init`, `cf_shared`,
-  `cf_step`, and `cf_trace`. A step out of order is a returned value.
-  Nothing is written next to the book.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text

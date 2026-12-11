@@ -1,4 +1,4 @@
-defmodule Muro.Emit.PythonTerm do
+defmodule Muro.Emit.PytestOrderTerm do
   @moduledoc false
 
   # An Elixir term as a Python literal. Atoms and binaries are strings.
@@ -12,10 +12,10 @@ defmodule Muro.Emit.PythonTerm do
 
   # Two Elixir keys can print as one Python key. An atom and a binary
   # both become a quoted string. Fail the emit rather than drop a key.
-  defp check!(%MapSet{}), do: raise(ArgumentError, "python: cannot encode a set")
+  defp check!(%MapSet{}), do: raise(ArgumentError, "pytest: cannot encode a set")
 
   defp check!(term) when is_struct(term) do
-    raise ArgumentError, "python: cannot encode #{inspect(term)}"
+    raise ArgumentError, "pytest: cannot encode #{inspect(term)}"
   end
 
   defp check!(term) when is_map(term) do
@@ -25,7 +25,7 @@ defmodule Muro.Emit.PythonTerm do
       text = IO.iodata_to_binary(iodata(key))
 
       if Map.has_key?(seen, text) do
-        raise ArgumentError, "python: map key collision"
+        raise ArgumentError, "pytest: map key collision"
       else
         Map.put(seen, text, true)
       end
@@ -44,7 +44,7 @@ defmodule Muro.Emit.PythonTerm do
   def iodata(term) when is_integer(term), do: Integer.to_string(term)
   def iodata(term) when is_float(term), do: float_lit(term)
 
-  def iodata(%MapSet{}), do: raise(ArgumentError, "python: cannot encode a set")
+  def iodata(%MapSet{}), do: raise(ArgumentError, "pytest: cannot encode a set")
 
   def iodata(term) when is_list(term) do
     ["[", Enum.map_intersperse(term, ", ", &iodata/1), "]"]
@@ -72,7 +72,7 @@ defmodule Muro.Emit.PythonTerm do
   end
 
   def iodata(term) do
-    raise ArgumentError, "python: cannot encode #{inspect(term)}"
+    raise ArgumentError, "pytest: cannot encode #{inspect(term)}"
   end
 
   defp sort_key(key) when is_atom(key), do: {0, Atom.to_string(key)}

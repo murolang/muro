@@ -12,6 +12,12 @@ defmodule Muro.Emit.Pytest do
   bakes another module into the file. `MURO_IMPL_<STEM>` selects a
   module when the tests run, and that read is not part of the bytes.
 
+  A book with a session, a choreography, or a keyed family also
+  carries the order checker and one order test per protocol. A book
+  with none of those is the equation module alone. A graph the
+  checker cannot prepare leaves that equation module and records
+  `order: {:skipped, message}`.
+
   `print_value/2` is the one place a value becomes a Python literal.
   A later `repr` plugs in there.
   """
@@ -30,15 +36,25 @@ defmodule Muro.Emit.Pytest do
   ))
 
   @doc """
-  `{:ok, %{source: source, skips: skips, tests: n}}` or
+  `{:ok, %{source: source, skips: skips, tests: n, order: order}}` or
   `{:error, message}` when the book does not check.
 
   `book` is the checked book from `Muro.Load.file/2`, without the
   prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`, and
-  `:impl` (the default Python module). `tests` counts the equations
-  that run. Skips are separate, and every candidate is one or the other.
+  `:impl` (the default Python module). `tests` counts the equation
+  tests that run and the order tests. Skips are the equation skips.
+  An order test that skips at run time, because the recorder is
+  missing, is a test here.
 
-  `Ast.book_to_db/2` is called with `params: :open`.
+  `order` is `:none` when the book has no session, choreography, or
+  family, `:emitted` when the checker is in `source`, and
+  `{:skipped, message}` when that graph cannot be prepared. The
+  message is the one `Muro.Emit.Fsm.prepare/3` or the order checker
+  returns, with `pytest:` where the checker refuses.
+
+  `Ast.book_to_db/2` is called with `params: :open`. A meeting that
+  marks a party is emitted. The order checker has `down` for that
+  book. The other test suites still refuse it.
   """
   def render(path, book, opts \\ []) when is_binary(path) and is_list(book) and is_list(opts) do
     impl = impl_of(path, opts)
@@ -48,12 +64,35 @@ defmodule Muro.Emit.Pytest do
            Equations.collect(
              path,
              book,
-             Keyword.merge(opts, print: &print_value/2, names: &names/1)
+             Keyword.merge(opts,
+               print: &print_value/2,
+               names: &names/1,
+               allow_may_fail: true
+             )
            ) do
-      items = assign_funs(collected.items)
+      {items, used} = assign_funs(collected.items)
       {tests, skips} = partition(items)
-      source = source(collected.ctx, impl, path, tests, items)
-      {:ok, %{source: source, skips: skips, tests: length(tests)}}
+      base = source(collected.ctx, impl, path, tests, items)
+
+      case order_plan(book, path, opts) do
+        :none ->
+          {:ok, %{source: base, skips: skips, tests: length(tests), order: :none}}
+
+        {:skipped, message} ->
+          {:ok, %{source: base, skips: skips, tests: length(tests), order: {:skipped, message}}}
+
+        {:emitted, runtime, protocols} ->
+          order_rows = claim_order(protocols, collected.ctx.display, used)
+          source = with_order(base, runtime, order_rows)
+
+          {:ok,
+           %{
+             source: source,
+             skips: skips,
+             tests: length(tests) + length(order_rows),
+             order: :emitted
+           }}
+      end
     end
   end
 
@@ -160,14 +199,112 @@ defmodule Muro.Emit.Pytest do
   end
 
   defp assign_funs(items) do
-    {rev, _used} =
+    {rev, used} =
       Enum.reduce(items, {[], MapSet.new()}, fn {tag, row}, {acc, used} ->
         {fun, used} = Name.claim("test_" <> python_base(row.name), used)
         {[{tag, Map.put(row, :py_fun, fun)} | acc], used}
       end)
 
+    {Enum.reverse(rev), used}
+  end
+
+  defp order_plan(book, path, opts) do
+    if protocol?(book) do
+      case Muro.Emit.PytestOrder.render(book, path, opts) do
+        {:ok, src, protocols} -> {:emitted, src, protocols}
+        {:error, message} -> {:skipped, message}
+      end
+    else
+      :none
+    end
+  end
+
+  defp protocol?(book) do
+    Enum.any?(book, fn
+      %{kind: kind} when kind in [:session, :choreography, :family] -> true
+      _other -> false
+    end)
+  end
+
+  defp claim_order(protocols, file, used) do
+    {rev, _used} =
+      Enum.reduce(protocols, {[], used}, fn {kind, name}, {acc, used} ->
+        {fun, used} = Name.claim("test_order_" <> python_base(name), used)
+        {[%{kind: kind, name: name, py_fun: fun, file: file} | acc], used}
+      end)
+
     Enum.reverse(rev)
   end
+
+  # The equation text stays the bytes `source/5` wrote. The checker
+  # is inserted after the leading comments, so `from __future__ import
+  # annotations` is the first statement. It is absent when there is
+  # no checker.
+  defp with_order(base, runtime, rows) do
+    {comments, rest} = split_leading(base)
+    runtime = String.trim_trailing(runtime, "\n")
+    rest = String.trim_leading(rest, "\n")
+    tail = if rows == [], do: "", else: "\n\n" <> order_tail(rows)
+
+    comments <> "\n" <> runtime <> "\n" <> rest <> tail
+  end
+
+  defp split_leading(source) do
+    {comments, rest} =
+      source
+      |> String.split("\n")
+      |> Enum.split_while(fn line -> line == "" or String.starts_with?(line, "#") end)
+
+    {Enum.join(comments, "\n"), Enum.join(rest, "\n")}
+  end
+
+  defp order_tail(rows) do
+    [order_fixture(), Enum.map_join(rows, "\n\n", &order_test/1)]
+    |> Enum.join("\n\n")
+    |> String.trim_trailing("\n")
+  end
+
+  defp order_fixture do
+    ~S"""
+    @pytest.fixture(scope="module")
+    def muro_module():
+        name = os.environ.get(_MURO_IMPL_ENV) or _MURO_IMPL_DEFAULT
+        try:
+            return importlib.import_module(name)
+        except Exception as exc:
+            pytest.fail(f"implementation module {name} could not be imported: {exc}")
+    """
+    |> String.trim_trailing("\n")
+  end
+
+  defp order_test(row) do
+    id = "#{row.file} #{row.name}"
+    recorder = python_base(row.name) <> "_events"
+
+    """
+    @pytest.mark.parametrize("_muro_id", [#{py_str(id)}], ids=[#{py_str(id)}])
+    def #{row.py_fun}(_muro_id, muro_module):
+        recorder = #{py_str(recorder)}
+        events = getattr(muro_module, recorder, None)
+        if not callable(events):
+            pytest.skip(f"{muro_module.__name__} does not export {recorder}")
+        result = #{order_call(row)}
+        assert result == "ok", f"{_muro_id}: {result!r}"
+    """
+    |> String.trim_trailing("\n")
+  end
+
+  defp order_call(%{kind: :session, name: name}),
+    do: "trace(#{py_str(name)}, events(), complete=True)"
+
+  defp order_call(%{kind: :choreography, name: name}),
+    do: "g_trace(#{py_str(name)}, events(), complete=True)"
+
+  defp order_call(%{kind: :cfam, name: name}),
+    do: "cf_trace(#{py_str(name)}, events(), complete=True)"
+
+  defp order_call(%{kind: :family, name: name}),
+    do: "f_trace(#{py_str(name)}, events())"
 
   defp partition(items) do
     {tests, skips} =

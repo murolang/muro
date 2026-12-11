@@ -2,7 +2,7 @@
 
 ## 0.27.15
 
-`--backend python` prints one Python module for the fsm surface: sessions, choreography monitors, and keyed-family dispatchers. The module uses the standard library only. A step out of order is a returned value, and the step string is the one `--backend fsm` prints. `mix muro.gen` writes that file when an entry sets `kind: :python`. A case on a run, a repr payload, `may revert`, a `for every key` step, and a family contract are refused. Other backends are unchanged.
+`--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged.
 
 ### Package
 

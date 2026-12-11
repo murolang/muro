@@ -115,9 +115,12 @@ defmodule Muro do
   `rounding.round`), unless `opts` sets `impl:` to a Python module
   name. `opts` also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
-  Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
-  are the equations the suite lists and does not run. A book that does
-  not check returns `{:error, message}` and no module.
+  Returns `{:ok, %{source: source, skips: skips, tests: n, order: order}}`.
+  `skips` are the equations the suite lists and does not run. `tests`
+  counts those equations and, when the book has a session, a
+  choreography, or a keyed family, one order test per protocol.
+  `order` is `:none`, `:emitted`, or `{:skipped, message}`. A book
+  that does not check returns `{:error, message}` and no module.
 
   This loads with `params: :open`, the same way `emit_exunit/3` does.
   `imports: true` also collects closed equations from the files this
@@ -477,21 +480,6 @@ defmodule Muro do
   def emit_fsm(path, module, opts \\ []) when is_atom(module) do
     with {:ok, book} <- checked_book(path, opts) do
       Emit.Fsm.render(book, path, module, opts)
-    end
-  end
-
-  @doc """
-  Python source for the fsm surface of `path`.
-
-  One module, standard library only. Sessions, choreography monitors,
-  and keyed families are the graph `emit_fsm/3` prepares. A step out
-  of order is a returned value. Nothing is written next to the book.
-  A book that does not check returns `{:error, message}`. A library of
-  unsupplied `param`s is refused, as for `emit_file/3`.
-  """
-  def emit_python(path, opts \\ []) do
-    with {:ok, book} <- checked_book(path, opts) do
-      Emit.Python.render(book, path, opts)
     end
   end
 
