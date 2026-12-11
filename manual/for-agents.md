@@ -7,7 +7,7 @@ summary: Two jobs. Do not mix them. Commands and file map.
 
 # For agents
 
-Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must. If [`AGENTS.md`](../AGENTS.md) and this page disagree, this page wins.
 
@@ -189,6 +189,8 @@ agda/Muro/Data.agda     IsData, InstParams, BrTy: what the data rules are stated
 agda/Muro/Judgement.agda  inductive ⊢ with uses (core fragment, with data / match / ν)
 agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
 agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
+agda/Muro/Wall/Mode.agda  the same facts on the declarative judgment (no-spec-head-⊨, def-allowed-⊨, no-erased-var-⊨, at-mode-⊨)
+agda/Muro/Wall/Frag.agda  checker refusal of a spec head on the check-sound fragment (infer-frag, check-frag)
 agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-⇐, preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
 agda/Muro/Soundness.agda  Agda Check says yes → ⊢ derives it, on the proved fragment, one direction, GoodSig, every fuel; the Elixir checker is an unproved mirror
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
@@ -200,7 +202,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.21`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.22`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -213,7 +215,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.27.21.ez
+mix archive.install muro-0.27.22.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -245,7 +247,7 @@ A project commits the modules `muro gen` writes. The `.muro` file is the source.
 <!-- muro:begin -->
 Muro has two jobs: spec and evidence. `run` is what is emitted.
 
-The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 This project is pinned to Muro {{version}}. Commands for this project:
 
@@ -307,7 +309,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.27.21
+Muro v0.27.22
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -342,7 +344,7 @@ The first publish through this workflow needs the repository secret `HEX_API_KEY
 <!-- muro-skill:book:begin -->
 # Writing a Muro book
 
-Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
+Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
 
 Docs: [For agents](https://muro-lang.dev/docs/for-agents), [Grammar](https://muro-lang.dev/docs/grammar), [The wall](https://muro-lang.dev/docs/wall), [Terms](https://muro-lang.dev/docs/language), [Examples](https://muro-lang.dev/docs/examples).
 

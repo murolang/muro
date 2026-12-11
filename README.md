@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.21. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.22. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.27.21
+mise use -g github:murolang/muro@0.27.22
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -162,7 +162,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.27.21
+mise use -g github:murolang/muro@0.27.22
 muro check path.muro
 ```
 
@@ -172,14 +172,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.27.21`. From a checkout: `mix archive.build && mix archive.install muro-0.27.21.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.27.22`. From a checkout: `mix archive.build && mix archive.install muro-0.27.22.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.21"}
+    {:muro, "~> 0.27.22"}
   ]
 end
 ```
@@ -195,7 +195,7 @@ end
 
 What is proved is a fragment of Agda Check. The program you run is the Elixir checker, an unproved mirror of that procedure. You never install Agda. `muro check` is the whole interface.
 
-For that fragment (functions, data, pairs, equality, streams), `check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold, not the source λ), or `miss` (a premise is not at the type its rule requires). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
+For that fragment (functions, data, pairs, equality, streams), `check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold, not the source λ), or `miss` (a premise is not at the type its rule requires). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `def-allowed-⊨`, `no-erased-var-⊨`, and `at-mode-⊨`. On `Muro.Frag`, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec. Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
 
 Consistency is `Empty-nf` (and `Empty-nf⊨` for `⊨`): no closed normal evidence term has type Empty. Closed evidence makes progress (`progress-⇐`). Both hold for every signature. A reduction step keeps the type of closed evidence of Empty when the signature is `WfSig` (`preservation-σ`). `WfSig` needs the trusted hypothesis `Real` (every body is `chk`). `FragSig` is a trusted hypothesis of `WfData` (`checkDatas-sound`). `checkSig` does not derive `FragSig`. `GoodSig` is the hypothesis `Muro.Soundness` uses. The checker does not compare names. Index types are never `⊢`-checked. `Empty-evid` is not proved. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate. Do not cite `Empty-evid`.
 
