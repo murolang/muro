@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.15
+## 0.27.16
 
 A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where `a` and `b` are numerals or earlier `Nat` fields of that constructor. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
 
@@ -8,9 +8,9 @@ A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.mur
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.15.
-- `muro_visor` depends on `{:muro, "~> 0.27.15"}`.
-- Version 0.27.15.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.16.
+- `muro_visor` depends on `{:muro, "~> 0.27.16"}`.
+- Version 0.27.16.
 
 ## 0.27.14
 

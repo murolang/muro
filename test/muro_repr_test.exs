@@ -483,6 +483,20 @@ defmodule Muro.ReprTest do
     end
   end
 
+  test "importing std:le and defining Le locally is a duplicate name" do
+    msg =
+      file_msg("""
+      import "std:le.muro"
+      def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+        λ (m : Nat) → λ (n : Nat) → Unit
+      data Box : Type where
+        box : Π (n : Nat) → Π (p : Le 1 n) → Box
+      repr Box := map { "n" => integer }
+      """)
+
+    assert msg =~ "duplicate name Le"
+  end
+
   test "std Le of two variable fields is not strictly positive" do
     msg =
       file_msg("""
