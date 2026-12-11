@@ -33,6 +33,9 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # slot is not that unfolding.
 # `Muro.RecStep` imports `Muro.Rec`. `_⇄∞_` is the rendezvous step of a
 # `Meets∞` meeting, and `rec-progress` recurses on the finite chain.
+# `Muro.FailDirect` imports `Muro.AsyncFail`. `MeetsF` is the rendezvous
+# meeting on the original processes, and `meet-fail-direct` recurses on
+# the finite chain.
 # Check is structurally recursive on the term, with fuel only where it reduces.
 # Productive is the observation theorem for an accepted unfold. It is --safe --without-K
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
@@ -145,6 +148,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncFail.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/FailDirect.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRecStep.agda

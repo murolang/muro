@@ -69,6 +69,7 @@ import Muro.Meet
 import Muro.Async
 import Muro.AsyncStep
 import Muro.AsyncFail
+import Muro.FailDirect
 import Muro.AsyncSync
 import Muro.AsyncRec
 import Muro.AsyncRecStep
