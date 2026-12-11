@@ -128,6 +128,20 @@ defmodule Muro.StdTest do
            ]
   end
 
+  test "le-plus-left is used in a closed proof" do
+    dir = tmp()
+    path = Path.join(dir, "use.muro")
+
+    File.write!(path, """
+    import "std:le.muro"
+
+    def use-le-plus-left : evidence Π (n : Nat) → Le n (plus n 0) :=
+      λ (n : Nat) → le-plus-left n 0
+    """)
+
+    assert Muro.check_file(path) == :ok
+  end
+
   defp tmp do
     dir = Path.join(System.tmp_dir!(), "muro_std_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
