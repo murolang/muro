@@ -89,7 +89,7 @@ If a spec could become evidence, you could treat `IsEven` as if it were a theore
 
 The judgement and the emitter are separate.
 
-- In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a same-mode position. On the fragment `check-sound` covers, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec.
+- In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode`. On the fragment `check-sound` covers, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec.
 - Emit omits spec and evidence by construction and by tests. That step is trusted. It is not those theorems, and it is not verified compilation.
 - **Run** is checked, then becomes the host image. After the proved fragment, tests and trust take over.
 
