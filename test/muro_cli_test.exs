@@ -406,7 +406,7 @@ defmodule Muro.CliTest do
     assert ci =~ "needs: [changes, elixir]"
     assert ci =~ "needs.changes.outputs.agda != 'false'"
     assert ci =~ "git diff --no-renames --name-only HEAD^1 HEAD"
-    assert ci =~ ~S"^(agda/|Makefile$|\.github/workflows/)"
+    assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/)"
 
     # Elixir and muro_visor are skipped, and Docs runs, only when the
     # changes job found nothing but documentation.
