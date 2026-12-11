@@ -73,7 +73,7 @@ mix muro.gen                                 # write the modules the manifest na
 mix muro.gen --check                         # fail when a committed module and its book disagree
 mix muro.gen --skip-check                    # write without type-checking; the caller already checked
 mix muro.deps.get                            # fetch muro_deps/ and write muro.lock
-make agda                                   # Job B only; needs vendor/agda-stdlib v2.3
+make agda                                   # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -j.
 ```
 
 `mix muro.synth` discovers features from `step`. A `Feature` the book declares is an optional hint. A state name is not a feature. `--on traces` selects that search. A book that defines `step` selects it when `--on` is omitted. A book with no `step` and no observations is refused, and the message does not name a flag. `traces` is the only accepted value.

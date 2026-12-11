@@ -17,3 +17,5 @@ fetch-log
 vendor/
 test/support/naga_validate/target/
 burrito_out/
+.agda-parallel.mk
+.agda-parallel.mk.tmp
