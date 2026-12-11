@@ -129,7 +129,7 @@ pages:
   - file: python.md
     slug: python
     title: Python
-    summary: Sessions, choreography monitors, and keyed-family dispatchers as one Python module. Standard library only. A step out of order is a returned value. There is no verified compilation.
+    summary: Sessions, choreography monitors, and keyed-family dispatchers as one Python module. Standard library only. A step out of order is a returned value.
     section: Backends
   - file: lean.md
     slug: lean

@@ -225,13 +225,13 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend python` prints that same surface as one Python module on
   standard output. Save it as `<stem>_fsm.py` (`build.muro` is
-  `build_fsm`). The module imports only the standard library. A
+  `build_fsm.py`). The module imports only the standard library. A
   session is `init`, `step`, `expected`, `done`, and `trace`. A
   choreography is `g_init`, `g_step`, `g_expected`, `g_done`, and
   `g_trace`. A keyed family is `f_new`, `f_arrive`, `f_resolved`, and
   `f_trace`. A family of a choreography is `cf_init`, `cf_shared`,
   `cf_step`, and `cf_trace`. A step out of order is a returned value.
-  Nothing is written next to the book. There is no verified compilation.
+  Nothing is written next to the book.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text

@@ -487,8 +487,7 @@ defmodule Muro do
   and keyed families are the graph `emit_fsm/3` prepares. A step out
   of order is a returned value. Nothing is written next to the book.
   A book that does not check returns `{:error, message}`. A library of
-  unsupplied `param`s is refused, as for `emit_file/3`. There is no
-  verified compilation.
+  unsupplied `param`s is refused, as for `emit_file/3`.
   """
   def emit_python(path, opts \\ []) do
     with {:ok, book} <- checked_book(path, opts) do

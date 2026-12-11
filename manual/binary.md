@@ -113,7 +113,7 @@ The executable never compiles a host application and never starts one. That hold
 
 ## Python
 
-`muro emit path.muro --backend python` prints one Python module on standard output and writes no file. Save it as `<stem>_fsm.py`. The module is the session machines, the choreography monitors, and the keyed-family dispatchers. It imports only the standard library. A step out of order is a returned value. A case on a run, a repr payload, `may revert`, a `for every key` step, and a family contract are refused. There is no verified compilation. `muro gen` with `kind: :python` writes a `.py` target. The entry omits `module`. The page is [Python](python.md).
+`muro emit path.muro --backend python` prints one Python module on standard output and writes no file. Save it as `<stem>_fsm.py`. The module is the session machines, the choreography monitors, and the keyed-family dispatchers. It imports only the standard library. A step out of order is a returned value. A case on a run, a repr payload, `may revert`, a `for every key` step, and a family contract are refused. `muro gen` with `kind: :python` writes a `.py` target. The entry omits `module`. The page is [Python](python.md).
 
 `muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl`. That `rfl` is Lean's kernel on the emitted file, not a proof that Muro emit is correct. A step returns `Except`. A stream is refused. The page is [Lean](lean.md).
 
