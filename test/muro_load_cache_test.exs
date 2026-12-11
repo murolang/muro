@@ -251,6 +251,138 @@ defmodule Muro.LoadCacheTest do
     assert Muro.Load.cache_key("/x/a.muro", "def a : run Nat := 0\n", []) == base
   end
 
+  test "a diamond joins imports in declaration order and checks the shared file once" do
+    dir = tmp()
+    write(dir, "d.muro", "def d : run Nat := 0\n")
+    write(dir, "b.muro", "import \"d.muro\"\ndef b : run Nat := d\n")
+    write(dir, "c.muro", "import \"d.muro\"\ndef c : run Nat := d\n")
+
+    write(dir, "a.muro", """
+    import "b.muro"
+    import "c.muro"
+    def a : run Nat := plus b c
+    """)
+
+    {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
+    assert {:ok, book} = result
+    assert Enum.map(book, & &1.name) == ["a", "b", "d", "c"]
+    assert Enum.count(book, &(&1.name == "d")) == 1
+    assert n == 4
+  end
+
+  test "a cycle between two imports is the ordered walk" do
+    dir = tmp()
+
+    write(dir, "a.muro", """
+    import "b.muro"
+    def a : run Nat := 0
+    """)
+
+    write(dir, "b.muro", """
+    import "a.muro"
+    def b : run Nat := 0
+    """)
+
+    write(dir, "root.muro", """
+    import "a.muro"
+    import "b.muro"
+    def root : run Nat := 0
+    """)
+
+    assert {:error, msg} = Muro.Load.file(Path.join(dir, "root.muro"))
+    assert cycle_files(msg) == ["root.muro", "a.muro", "b.muro", "a.muro"]
+
+    assert {:error, chain} = Muro.Load.file(Path.join(dir, "a.muro"))
+    assert cycle_files(chain) == ["a.muro", "b.muro", "a.muro"]
+  end
+
+  test "two failing imports report the earlier one" do
+    dir = tmp()
+    write(dir, "bad1.muro", "def bad1 : run Nat := true\n")
+    write(dir, "bad2.muro", "def bad2 : run Bool := 0\n")
+
+    write(dir, "root.muro", """
+    import "bad1.muro"
+    import "bad2.muro"
+    def z : run Nat := 0
+    """)
+
+    write(dir, "flip.muro", """
+    import "bad2.muro"
+    import "bad1.muro"
+    def z : run Nat := 0
+    """)
+
+    assert {:error, msg} = Muro.Load.file(Path.join(dir, "root.muro"))
+    assert msg =~ "bad1.muro"
+    refute msg =~ "bad2"
+    assert Muro.Load.file(Path.join(dir, "root.muro")) == {:error, msg}
+
+    assert {:error, flipped} = Muro.Load.file(Path.join(dir, "flip.muro"))
+    assert flipped =~ "bad2.muro"
+    refute flipped =~ "bad1"
+    assert Muro.Load.file(Path.join(dir, "flip.muro")) == {:error, flipped}
+  end
+
+  test "a load parses the prelude once" do
+    dir = tmp()
+    write(dir, "b.muro", "def b : run Nat := 0\n")
+    write(dir, "c.muro", "def c : run Nat := 1\n")
+
+    write(dir, "a.muro", """
+    import "b.muro"
+    import "c.muro"
+    def a : run Nat := plus b c
+    """)
+
+    Muro.Prelude.forget_book()
+    :erlang.trace_pattern({Muro.Parser, :parse, 1}, true, [:local])
+    :erlang.trace(:new, true, [:call])
+    :erlang.trace(self(), true, [:call])
+
+    try do
+      assert {:ok, _} = Muro.Load.file(Path.join(dir, "a.muro"))
+      assert count_parses(Muro.Prelude.source(), 0) == 1
+    after
+      :erlang.trace(self(), false, [:call])
+      :erlang.trace(:new, false, [:call])
+      :erlang.trace_pattern({Muro.Parser, :parse, 1}, false, [:local])
+      flush_mail()
+    end
+
+    assert Muro.Prelude.book() == Muro.Prelude.book()
+    assert {:ok, parsed} = Muro.Parser.parse(Muro.Prelude.source())
+    assert parsed == Muro.Prelude.book()
+  end
+
+  defp count_parses(src, n) do
+    receive do
+      {:trace, _pid, :call, {Muro.Parser, :parse, [^src]}} ->
+        count_parses(src, n + 1)
+
+      _other ->
+        count_parses(src, n)
+    after
+      50 -> n
+    end
+  end
+
+  defp flush_mail do
+    receive do
+      _ -> flush_mail()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp cycle_files(msg) do
+    "import cycle\n" <> rest = msg
+
+    rest
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Path.basename/1)
+  end
+
   defp count_checks(fun) do
     parent = self()
 
