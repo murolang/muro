@@ -296,6 +296,67 @@ defmodule Muro.LoadCacheTest do
     assert cycle_files(chain) == ["a.muro", "b.muro", "a.muro"]
   end
 
+  test "a third sibling that reaches a cycle between two siblings gets the ordered error" do
+    dir = tmp()
+
+    write(dir, "a.muro", """
+    import "b.muro"
+    def a : run Nat := 0
+    """)
+
+    write(dir, "b.muro", """
+    import "a.muro"
+    def b : run Nat := 0
+    """)
+
+    write(dir, "c.muro", """
+    import "a.muro"
+    def c : run Nat := 0
+    """)
+
+    for order <- [["a", "b", "c"], ["c", "a", "b"], ["a", "c", "b"], ["c", "b", "a"]] do
+      name = "root_" <> Enum.join(order, "_") <> ".muro"
+      imports = Enum.map_join(order, "", &"import \"#{&1}.muro\"\n")
+      write(dir, name, imports <> "def root : run Nat := 0\n")
+
+      results = for _ <- 1..5, do: Muro.Load.file(Path.join(dir, name))
+      assert Enum.all?(results, &match?({:error, _}, &1))
+      assert results |> Enum.uniq() |> length() == 1
+      [{:error, msg}] = Enum.uniq(results)
+      assert hd(cycle_files(msg)) == name
+      assert List.last(cycle_files(msg)) in ["a.muro", "b.muro"]
+    end
+  end
+
+  test "a file imported twice beside another import is checked once and joined once" do
+    dir = tmp()
+    write(dir, "x.muro", "def x : run Nat := 0\n")
+    write(dir, "y.muro", "def y : run Nat := 1\n")
+
+    write(dir, "a.muro", """
+    import "x.muro"
+    import "x.muro"
+    import "y.muro"
+    def a : run Nat := plus x y
+    """)
+
+    write(dir, "b.muro", """
+    import "x.muro"
+    import "y.muro"
+    def b : run Nat := plus x y
+    """)
+
+    {n, result} = count_checks(fn -> Muro.Load.file(Path.join(dir, "a.muro")) end)
+    assert {:ok, book} = result
+    assert Enum.count(book, &(&1.name == "x")) == 1
+    # x, y, then a. The second import of x takes the checked book.
+    assert n == 3
+
+    assert {:ok, once} = Muro.Load.file(Path.join(dir, "b.muro"))
+    assert Enum.sort(Enum.map(book, & &1.name)) == ["a", "x", "y"]
+    assert Enum.sort(Enum.map(once, & &1.name)) == ["b", "x", "y"]
+  end
+
   test "two failing imports report the earlier one" do
     dir = tmp()
     write(dir, "bad1.muro", "def bad1 : run Nat := true\n")

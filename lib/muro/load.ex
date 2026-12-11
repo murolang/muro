@@ -87,6 +87,22 @@ defmodule Muro.Load do
 
         {:error, msg} ->
           {:error, note_packages(msg)}
+
+        {:conflict, _} ->
+          # A conflict between parallel imports is settled by the ordered
+          # walk before it leaves `load_all`. Should one still arrive, the
+          # book is loaded again with no shared cache, which is one walk
+          # in declaration order and reports what that walk reports.
+          case resolve(path, [], opts, %{ctx | cache: nil}) do
+            {:ok, flat, fresh} ->
+              case all_supplied(flat, path, opts, fresh) do
+                {:ok, flat} -> {:ok, flat, conform_lines(fresh)}
+                {:error, msg} -> {:error, note_packages(msg)}
+              end
+
+            {:error, msg} ->
+              {:error, note_packages(msg)}
+          end
       end
     after
       stop_cache(ctx)
@@ -481,6 +497,10 @@ defmodule Muro.Load do
     end
   end
 
+  # With no shared cache the imports load one after another, so a walk
+  # that settles a conflict never starts parallel loads of its own.
+  defp load_all(imps, stack, opts, %{cache: nil} = ctx), do: load_all_seq(imps, stack, opts, ctx)
+
   defp load_all(imps, stack, opts, ctx) do
     watch = watch_flags()
 
@@ -501,7 +521,14 @@ defmodule Muro.Load do
       end)
 
     if Enum.any?(results, &match?({:conflict, _}, &1)) do
-      load_all_seq(imps, stack, opts, ctx)
+      # The ordered walk runs with no shared cache. A key the parallel
+      # loads left conflicted, or still held by a load that has not
+      # returned, is then checked by this walk itself, and no conflict
+      # can come back from it.
+      case load_all_seq(imps, stack, opts, %{ctx | cache: nil}) do
+        {:ok, books, seq_ctx} -> {:ok, books, %{seq_ctx | cache: ctx.cache}}
+        other -> other
+      end
     else
       join_loaded(results, ctx)
     end
@@ -582,6 +609,8 @@ defmodule Muro.Load do
     end
   end
 
+  defp cache_claim(%{cache: nil}, _key), do: :go
+
   defp cache_claim(ctx, key) do
     send(ctx.cache, {:claim, key, self()})
 
@@ -589,6 +618,8 @@ defmodule Muro.Load do
       {:cache, ^key, msg} -> msg
     end
   end
+
+  defp cache_finish(%{cache: nil}, _key, _result), do: :ok
 
   defp cache_finish(ctx, key, result) do
     send(ctx.cache, {:finish, key, self(), finish_outcome(key, result)})
@@ -638,6 +669,10 @@ defmodule Muro.Load do
         send(from, {:cache, key, {:ready, book}})
         cache_loop(table, waits, mons)
 
+      {:conflict, :cross} ->
+        send(from, {:cache, key, {:conflict, :cross}})
+        cache_loop(table, waits, mons)
+
       {:pending, owner, waiters} ->
         if owner == from or waits_for?(owner, from, waits, MapSet.new()) do
           break_cycle(table, waits, mons, key, from, owner)
@@ -670,11 +705,14 @@ defmodule Muro.Load do
   defp break_cycle(table, waits, mons, key, from, owner) do
     pids = MapSet.new(cycle_members(from, owner, waits))
 
+    # A broken key stays in the table as conflicted. Its owner may still
+    # be checking it, so the key is not freed for a new claim: a later
+    # claim on it gets the conflict, and the ordered walk checks it.
     {table, notes} =
       Enum.reduce(table, {table, []}, fn
         {k, {:pending, owner_pid, waiters}}, {table, notes} ->
           if MapSet.member?(pids, owner_pid) do
-            {Map.delete(table, k), [{k, waiters} | notes]}
+            {Map.put(table, k, {:conflict, :cross}), [{k, waiters} | notes]}
           else
             {table, notes}
           end
