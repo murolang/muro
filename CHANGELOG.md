@@ -3,6 +3,13 @@
 ## 0.27.15
 
 `--backend python` prints one Python module for the fsm surface: sessions, choreography monitors, and keyed-family dispatchers. The module uses the standard library only. A step out of order is a returned value, and the step string is the one `--backend fsm` prints. `mix muro.gen` writes that file when an entry sets `kind: :python`. A case on a run, a repr payload, `may revert`, a `for every key` step, and a family contract are refused. Other backends are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.15.
+- `muro_visor` depends on `{:muro, "~> 0.27.15"}`.
+- Version 0.27.15.
+
 ## 0.27.14
 
 This is additive. A book that checked before still checks.
