@@ -43,6 +43,7 @@ defmodule Muro.IRDiffTest do
     examples/ping.muro examples/prefix.muro examples/temporal.muro
     lib/muro/std/classical.muro
     test/fixtures/keyed-rollback-unmarked.muro
+    test/fixtures/pytest_order/ord.muro
     test/fixtures/reason_match.muro
   )
 

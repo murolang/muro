@@ -1,0 +1,4 @@
+session line := recv Nat (recv Nat (recv Nat end))
+session fork := recv (b : Bit) on (recv Nat end) (recv Nat (recv Nat end))
+session pick := choose (recv Nat end) (recv Nat (recv Nat end))
+session loop := rec X. recv Nat (send Nat X)

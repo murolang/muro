@@ -2,12 +2,12 @@
 title: Pytest
 slug: pytest
 order: 28
-summary: A book's closed equations become one pytest module. The tests call a Python module the host names. A skip is a marked test and is recorded.
+summary: A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. The tests call a Python module the host names. A skip is a marked test and is recorded.
 ---
 
 # Pytest
 
-In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of tests plus the count of skips is the count of candidates. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite.
+In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of equation tests plus the count of skips is the count of candidates. A book with a session, a choreography, or a keyed family also carries an order checker and one order test per protocol in that same module. Those order tests are counted in `tests`. A missing recorder skips at run time and is not one of the skips in that count. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite.
 
 ## The test
 
@@ -34,7 +34,7 @@ The reason is `"<def-name> (<file>:<line>): <reason>"`. The structural reasons a
 
 `mix muro.emit --backend pytest` prints the module on standard output. Each skip goes to standard error, then `N tests, M skipped`, including when nothing was skipped. `--node` with this backend is refused (`--node writes the placement calls`).
 
-A book with no closed equations prints the fixture and no tests.
+A book with no closed equations and no protocol prints the fixture and no tests. A book with a protocol and no closed equations prints the checker and one order test per protocol.
 
 ## Names
 
@@ -102,11 +102,11 @@ The encoding is not injective across types. A `String` and a nullary constructor
 
 ## Manifest
 
-A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Python module name, not an alias. `imports:` is the boolean the ExUnit entry takes.
+A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Python module name, not an alias. `imports:` is the boolean the ExUnit entry takes. A book with a session, a choreography, or a keyed family also carries the order checker and one order test per protocol in that file. The header comment and the target rules are unchanged.
 
 ```elixir
 [
-  muro: "0.27.14",
+  muro: "0.27.15",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.py",
      [kind: :pytest, impl: "host.rounding"]}
@@ -117,5 +117,137 @@ A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Pyt
 In `muro.toml` the same entry is `backend = "pytest"`, `impl = "host.rounding"`, and `target` ending in `.py`. `module` is omitted.
 
 The header is the same two lines as any other generated file, with `#` comments. The body is not formatted. The skip decorators sit in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes, and a hand edit of a skip is the hand-edited message. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+
+## Order tests
+
+A book with a session, a choreography, or a keyed family carries the order checker in this same module. The checker is the sessions, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` prints, plus one interpreter. It imports only the standard library. It calls nothing in Muro at run time. The text targets Python 3.9 or newer: when the checker is present, `from __future__ import annotations` is the first statement after the leading comments, and the module uses no `match` statement. A book with no session, no choreography, and no family is the equation module alone, and that import is absent.
+
+The checker is importable from the emitted file.
+
+```python
+from test_build import g_trace
+
+def test_the_job_follows_the_book(job_run):
+    assert g_trace("build", job_run.events, complete=True) == "ok"
+```
+
+A step out of order does not raise. It is a returned value. The step string is the one `--backend fsm` prints for that same step: the book's file, the line, the name, the ordinal, and the action.
+
+`init(name, *args)` starts a session named `name`. Each argument is a nat. A name that is not a session raises `KeyError`. An argument that is not a nat raises `ValueError` (`session NAME: argument N is not a nat`).
+
+`step(name, state, direction, value)` takes `"send"` or `"recv"`. Success is `("ok", state)`. Any other direction raises `ValueError`.
+
+`expected(name, state)` is the next action: `("send", type)`, `("recv", type)`, `("send_pick", ["b0", "b1"])`, `("recv_pick", ["b0", "b1"])`, `"done"`, `"stop"`, or `"stuck"`.
+
+`done(name, state)` is true when the session has reached its end.
+
+`down(name, state, reason=...)` raises `AttributeError` on a book that marks no party. On a book that marks a party, a call with no reason is shown as `"down"`. A reason is that value.
+
+`trace(name, events, complete=False, args=None)` replays `events`. Success is the string `"ok"`. `complete=True` requires the end. A value that is not a list raises `ValueError`. A session with parameters needs `args`.
+
+A step out of order returns `("error", reason)` from `step`, and `("error", (index, reason))` from `trace`. `index` counts from 0. A bad step is `("unexpected", step, expected, event)`. An unfinished trace with `complete=True` is `("incomplete", step, expected)` inside that pair.
+
+`g_init(name)` starts a choreography monitor. `g_step(name, state, event)` takes one event. `g_expected(name, state)` names the next interaction. `g_done(name, state)` is true at the end. `g_trace(name, events, complete=False)` replays the list. Success is `"ok"`. A bad step is `("error", (index, reason))`. A value that is not a list is `("error", ("trace", events))`.
+
+A message is `(sender, receiver, label)` or `(sender, receiver, label, value)`. The three-element form carries unit. A choice is `(chooser, label)`. Those tuples are the Elixir events with strings in place of atoms: `{:builder, :pages, :render}` is `("builder", "pages", "render")`, and `{:builder, :fresh}` is `("builder", "fresh")`.
+
+`g_expected` is `("message", sender, receiver, label, type)` or `("choose", role, [labels])`. The written order of the choreography is the order of the monitor.
+
+`cf_init(name)` starts the dispatcher of a family of a choreography. The shared preamble is stepped with `cf_shared` before any key. `cf_step(name, state, key, event)` steps one key. `cf_expected_shared`, `cf_expected`, `cf_done`, and `cf_keys` are the queries. `cf_trace(name, events, complete=False)` replays `("shared", event)` and `("key", key, event)`.
+
+A per-key step while the preamble is unfinished is `("error", ("key", key, ("preamble", step, expected, event)))`. A later per-key error is `("error", ("key", key, reason))`. An unfinished trace with `complete=True` names the shared preamble first, then each started key in sorted order: `("incomplete", "shared", step, expected)` or `("incomplete", ("key", key), step, expected)`.
+
+`f_new(name)` is an empty keyed-family dispatcher. `f_arrive(name, state, key, kind, index)` returns `(phase, id, state)` with phase `"open"` or `"held"`, or `("error", reason)`. `f_resolved` and `f_withdraw` return `("ok", released, state)`. `released` is a list of `(id, key, kind)`, sorted by index, then id.
+
+`f_snapshot(name, state)` returns the list of rows, or `("error", ("state", state))`. A row is a dict with `id`, `key`, `kind`, `index`, and `phase`, and `waiting_on` when the row is held. `f_waiting_on` returns `("ok", {"kinds": kinds, "ids": ids})` or an error. `f_skip`, `f_drop_key`, and `f_skip_below` return `("ok", state)` or an error. `f_drop_key` of a live key is `("error", ("live", key))`.
+
+`f_trace(name, events)` has no `complete` flag. Events are `("arrive", key, kind, index)`, `("resolved", id)`, `("rerun", id)`, `("withdraw", id)`, `("skip", key, index)`, `("drop", key)`, `("skip_below", index)`, and `(party, id, action)`. A session action is `("send", value)`, `("recv", value)`, `"down"`, or `("down", reason)`. Success is `"ok"`. A step error during the walk is `("error", (index, reason))`. An instance whose session finished and was never resolved is `("error", ("unresolved", id, key, kind))`, and that error is not wrapped in an index.
+
+A kind is the constructor's name as the string the Elixir atom uses (`init` is `"init"`). The Elixir dispatcher refuses a binary kind. This checker accepts the string spelling of a constructor it knows.
+
+The state and the returns are the ones the fsm dispatcher emits. They are not the state `Muro.Family.Step` keeps. `may redeliver` is accepted and does not change the dispatcher.
+
+`f_revert(name, state, ident)` returns `("error", ("unmarked", "revert"))`. A family marked `may revert` is refused before the checker is emitted, so no emitted checker reverts a row.
+
+`finish(session, session_state, family_state, ident, step=..., outcome="resolve")` lands that end on the one family that uses it. `outcome` is `"resolve"` or `"rerun"`. Two families yield `("error", ("family", names, "finish(family_state, id, session_state, step)"))`. `f_finish` is the same call on the family.
+
+### Wire values
+
+A host value follows the encoding in [Values](#values) where that encoding has a value. Atoms in the Elixir wire are strings here.
+
+| Muro | Elixir fsm | Python |
+| --- | --- | --- |
+| Nat | a non-negative integer | `int`. `True` and `False` are not nats |
+| Bit | `:b0`, `:b1` | `"b0"`, `"b1"` |
+| Unit, as a value | `:tt` | `None` |
+| Unit, as an expected type | `:unit` | `"unit"` |
+| Pair | a 2-tuple | a 2-tuple |
+| Record | a map with string keys | a dict with string keys |
+| Vector | a list of the declared length | a list of that length |
+| Nullary constructor | the source name as an atom | the source name as a str. `ok` is `"ok"` |
+| Constructor with fields | a tagged tuple | `(name, *fields)` |
+| Choice | `{:pick, :b0}` | `("pick", "b0")` |
+| Constructors `true` and `false` | the atoms `:true` and `:false` | `"true"` and `"false"`, not JSON booleans |
+
+A three-element message is a unit payload. The host writes `None` for that unit. The string `"tt"` is not that value. An expected unit type is the string `"unit"`.
+
+### One test per protocol
+
+The tests are one per session that has no parameters, one per choreography, one per family of a choreography, and one per keyed family, in book order. A session with parameters is in the checker and has no test. Call `trace(name, events, args=[...])` for that session.
+
+The function name is `test_order_` plus the protocol name, folded the same way as an equation name, and claimed through the same names as the equation tests, so the two never collide. The pytest id is `"<file> <name>"`.
+
+The host module, the one `--impl` names, exports a function `<name>_events` that takes no arguments and returns the list of events the host recorded. The test checks that list:
+
+- a session calls `trace(name, events, complete=True)`
+- a choreography calls `g_trace(name, events, complete=True)`
+- a family of a choreography calls `cf_trace(name, events, complete=True)`
+- a keyed family calls `f_trace(name, events)`, which has no `complete` flag
+
+The assertion is `result == "ok"`. The message is the refusal value together with the id, so a failure shows the book's file, the line, and the step.
+
+`build.muro` records a choreography named `build`. This trace is `"ok"`:
+
+```python
+def build_events():
+    return [
+        ("builder", "pages", "render"),
+        ("builder", "index", "restore"),
+        ("builder", "fresh"),
+        ("builder", "index", "merge"),
+    ]
+```
+
+This trace is not. `fresh` is chosen before `restore`:
+
+```python
+def build_events():
+    return [
+        ("builder", "pages", "render"),
+        ("builder", "fresh"),
+        ("builder", "index", "merge"),
+        ("builder", "index", "restore"),
+    ]
+```
+
+The failure carries `build.muro:1 choreography build: second builder -> index : restore`.
+
+The order tests take a fixture `muro_module`. It imports the same module as `muro_impl`: `MURO_IMPL_<STEM>` when that variable is set, otherwise the baked default. It does not check equation arities. A module that cannot be imported fails the fixture, with the same message as `muro_impl`.
+
+A recorder that is missing, or is not a function, skips that test: `pytest.skip("<module> does not export <name>_events")`. That skip happens when the test runs. It is not a failure, and it is not one of the equation skips printed at emit time. An equation whose function is missing still fails, as it does today. The recorder is new, so a book that gains a session does not fail a host that has not recorded it yet.
+
+`tests` in the render result, and `N` in `N tests, M skipped`, count these order tests with the equation tests. `M` counts equation skips only.
+
+A graph the checker cannot prepare leaves the equation module, with no checker and no order tests, and records `order: {:skipped, message}`. `mix muro.emit` and the `muro emit` command print one line on standard error, `pytest: order checks not emitted: <message>`, and still print the equation module. The emit is not an error. `mix muro.gen` writes that equation module and does not print the line. A book with no protocol records `order: :none` and prints no such line.
+
+After the book checks and the fsm graph is prepared, the checker refuses, and the equation tests are what is emitted:
+
+- `pytest: case on a run`, when a `case` scrutinee is a run.
+- `pytest: repr payload`, when the book declares a `repr`. A book whose only content is a `repr`, with no session, records `order: :none`.
+- `pytest: may revert in <family>`.
+- `pytest: for every key in <family>`, for a once step, including a once step with no hold.
+- `pytest: family contract in <family>`, for `idempotent init`, `in order`, or `dense`.
+
+The first match wins, in that order, and families are visited in book order. `may redeliver` is not a refusal.
 
 Next: [Committed modules](gen.md).
