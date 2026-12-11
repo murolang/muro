@@ -1401,8 +1401,11 @@ defmodule Muro.Emit.JS do
   defp emit_tm(:tt, _st), do: {:ok, "null"}
   defp emit_tm(:abort, st), do: {:ok, st.h.abort <> "()"}
 
-  defp emit_tm({:nat, n}, st) when is_integer(n) and n >= 0 do
-    emit_tm(nat_spine(n), st)
+  # Nat is a BigInt. A closed numeral is that literal, so a large
+  # value does not build a call stack of muro__suc. A suc that is not a
+  # closed numeral is still muro__suc.
+  defp emit_tm({:nat, n}, _st) when is_integer(n) and n >= 0 do
+    {:ok, "#{n}n"}
   end
 
   defp emit_tm({:su, t}, st) do
@@ -2841,7 +2844,4 @@ defmodule Muro.Emit.JS do
   end
 
   defp render_lay(_lay, _ctx, _nested), do: "unknown"
-
-  defp nat_spine(0), do: :ze
-  defp nat_spine(n) when is_integer(n) and n > 0, do: {:su, nat_spine(n - 1)}
 end

@@ -443,8 +443,8 @@ defmodule Muro.CliTest do
       )
 
     assert over.code == 1
-    assert over.stdout =~ "surviving: 1\n"
-    assert String.ends_with?(over.stderr, "1 survivors exceed --max-survivors 0\n")
+    assert over.stdout =~ "surviving: 2\n"
+    assert String.ends_with?(over.stderr, "2 survivors exceed --max-survivors 0\n")
     assert over.stderr =~ ~r/not#\d+ \S+ (killed|surviving|equivalent|out_of_fuel|discarded)\n/
 
     bad = write_book("bad.muro", "def z : run Nat := true\n")
