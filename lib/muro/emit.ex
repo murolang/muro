@@ -1,3 +1,8 @@
+defmodule Muro.Emit.WordKindError do
+  @moduledoc false
+  defexception [:message]
+end
+
 defmodule Muro.Emit do
   @moduledoc """
   Emit run definitions to Elixir. Specs and evidence erase.
@@ -273,8 +278,15 @@ defmodule Muro.Emit do
     reset_produce()
 
     case value_kind(term, book) do
-      :value -> {:ok, emit_db(term, 0, book, %{})}
-      reason -> {:error, reason}
+      :value ->
+        try do
+          {:ok, emit_db(term, 0, book, %{})}
+        rescue
+          e in [Muro.Emit.WordKindError] -> {:error, Exception.message(e)}
+        end
+
+      reason ->
+        {:error, reason}
     end
   end
 
@@ -405,6 +417,9 @@ defmodule Muro.Emit do
     spine = word_kind_spine(ty_db)
     Process.put({Muro.Emit, :word_kinds}, spine)
     Process.put({Muro.Emit, :word_ranges}, List.duplicate(nil, length(spine)))
+    Process.put({Muro.Emit, :binder_types}, binder_type_spine(ty_db))
+    Process.put({Muro.Emit, :here}, Map.get(d, :loc))
+    Process.put({Muro.Emit, :here_name}, name)
 
     try do
       args =
@@ -441,6 +456,9 @@ defmodule Muro.Emit do
     after
       Process.delete({Muro.Emit, :word_kinds})
       Process.delete({Muro.Emit, :word_ranges})
+      Process.delete({Muro.Emit, :binder_types})
+      Process.delete({Muro.Emit, :here})
+      Process.delete({Muro.Emit, :here_name})
     end
   end
 
@@ -523,12 +541,12 @@ defmodule Muro.Emit do
     |> String.trim()
   end
 
-  defp emit_db({:lam, :erased, _, _, t}, d, book, names) do
-    with_kinds([nil], fn -> emit_db(t, d + 1, book, names) end)
+  defp emit_db({:lam, :erased, _, a, t}, d, book, names) do
+    with_typed([kind_of_annot(a)], [a], fn -> emit_db(t, d + 1, book, names) end)
   end
 
   defp emit_db({:lam, _, a, _, t}, d, book, names) do
-    with_kinds([kind_of_annot(a)], fn ->
+    with_typed([kind_of_annot(a)], [a], fn ->
       "fn #{bound_name(t, 0, d, book)} -> #{emit_db(t, d + 1, book, names)} end"
     end)
   end
@@ -539,9 +557,10 @@ defmodule Muro.Emit do
     clauses =
       Enum.map(bs, fn {name, ar, b} ->
         pat = emit_ctor_pat(name, ar, d, b, book)
+        {ks, tys} = ctor_binders(book, name, ar, e)
 
         body =
-          with_kinds(List.duplicate(nil, ar), fn -> emit_db(b, d + ar, book, names) end)
+          with_typed(ks, tys, fn -> emit_db(b, d + ar, book, names) end)
 
         "      #{pat} -> #{body}"
       end)
@@ -572,14 +591,17 @@ defmodule Muro.Emit do
     {_, _, s} = Enum.find(bs, fn {n, _, _} -> n == "wsome" end)
     n = word_arm(bs, "wnone")
 
+    pay_ty = opt_inner(synth_type(e, book))
+
     pay =
-      case term_kind(e, book) do
-        {:opt, k} -> k
-        _ -> nil
-      end
+      kind_of_annot(pay_ty) ||
+        case term_kind(e, book) do
+          {:opt, k} -> k
+          _ -> nil
+        end
 
     some =
-      with_bind([pay], [opt_payload(word_range(e, book))], fn ->
+      with_frame([pay], [opt_payload(word_range(e, book))], [pay_ty], fn ->
         emit_db(s, d + 1, book, names)
       end)
 
@@ -596,7 +618,7 @@ defmodule Muro.Emit do
   # scrutinee is rebound to one less. A negative integer, a float, or any
   # other term matches neither arm and raises `CaseClauseError`.
   defp emit_db({:mnat, e, _p, z, s}, d, book, names) do
-    suc = with_kinds([nil], fn -> emit_db(s, d + 1, book, names) end)
+    suc = with_typed([nil], [:nat], fn -> emit_db(s, d + 1, book, names) end)
     x = "x#{d}"
     guard = "#{x} when is_integer(#{x}) and #{x} > 0"
 
@@ -628,7 +650,8 @@ defmodule Muro.Emit do
   defp emit_db({:letp, e, t}, d, book, names) do
     a = bound_name(t, 1, d, book)
     b = bound_name(t, 0, d + 1, book)
-    body = with_kinds([nil, nil], fn -> emit_db(t, d + 2, book, names) end)
+    {ks, tys} = let_binders(e, book)
+    body = with_typed(ks, tys, fn -> emit_db(t, d + 2, book, names) end)
     "({#{a}, #{b}} = #{emit_db(e, d, book, names)}; #{body})"
   end
 
@@ -729,8 +752,8 @@ defmodule Muro.Emit do
 
   defp emit_db({tag, _ty, z, f, s}, d, book, names) when tag in [:bfold, :afold] do
     with %{} <- Process.get({Muro.Emit, :extras}),
-         {:ok, kinds, body} <- fold_step(f, book) do
-      lift_fold(kinds, body, z, s, d, book, names)
+         {:ok, kinds, tys, body} <- fold_step(f, book) do
+      lift_fold(kinds, tys, body, z, s, d, book, names)
     else
       _ ->
         bytes_fold(
@@ -1616,6 +1639,13 @@ defmodule Muro.Emit do
   defp word_kind_spine({:pi, _, a, _, b}, acc), do: word_kind_spine(b, [kind_of_annot(a) | acc])
   defp word_kind_spine(_, acc), do: acc
 
+  # Domain of each Π, innermost first. A domain is stored as it is written:
+  # its free indices name the binders outside that domain, not the domain's
+  # own binder. `synth_type/2` shifts by the lookup index plus one.
+  defp binder_type_spine(ty), do: binder_type_spine(ty, [])
+  defp binder_type_spine({:pi, _, a, _, b}, acc), do: binder_type_spine(b, [a | acc])
+  defp binder_type_spine(_, acc), do: acc
+
   defp kind_of_annot(:i64), do: :i64
   defp kind_of_annot({:word, {:ty, k}, []}), do: k
   defp kind_of_annot({:word, {:optk, k}, []}), do: {:opt, k}
@@ -1631,8 +1661,323 @@ defmodule Muro.Emit do
   defp kind_of_annot({:ann, _, a}), do: kind_of_annot(a)
   defp kind_of_annot(_), do: nil
 
-  defp with_kinds(ks, fun) do
-    push_kinds(ks)
+  # Kinds and types of one match arm, innermost first, length `ar`.
+  # Erased fields stay in the list: the arm body is still under `ar`
+  # de Bruijn binders, and the host pattern drops those positions.
+  # A field type is the constructor's domain, with data parameters and
+  # indices taken from the scrutinee and with an index that is a previous
+  # field substituted from the scrutinee's index.
+  defp ctor_binders(book, name, ar, scrut) do
+    blank = List.duplicate(nil, ar)
+
+    with %{type: ty} <- ctor_decl(book, name),
+         data when not is_nil(data) <- data_of_ctor(book, name),
+         {:ok, db} <- Ast.to_db(ty) do
+      scrut_ty = synth_type(scrut, book)
+      nmap = param_map(data, scrut_ty, book)
+      {fields, ret} = open_fields(db, 0, nmap, [])
+      vals = index_vals(data, ret, length(fields), scrut_ty, book)
+
+      types =
+        fields
+        |> Enum.with_index()
+        |> Enum.map(fn {{_q, field_ty}, i} -> apply_field_vals(field_ty, vals, i) end)
+
+      pack_binders(types, ar)
+    else
+      _ -> {blank, blank}
+    end
+  end
+
+  defp pack_binders(types, ar) do
+    padded = Enum.take(types ++ List.duplicate(nil, ar), ar)
+    rev = Enum.reverse(padded)
+    {Enum.map(rev, &kind_of_annot/1), rev}
+  end
+
+  defp data_of_ctor(book, name) do
+    Enum.find_value(book, fn
+      %{kind: :data, ctors: cs} = data ->
+        if Enum.any?(cs, &(&1.name == name)), do: data
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp open_fields({:ann, t, _}, depth, nmap, acc), do: open_fields(t, depth, nmap, acc)
+
+  defp open_fields({:pi, _q, a, _, b}, depth, nmap, acc) do
+    open_fields(b, depth + 1, nmap, [{nil, subst_names(a, nmap, depth)} | acc])
+  end
+
+  defp open_fields(ret, depth, nmap, acc) do
+    {Enum.reverse(acc), subst_names(ret, nmap, depth)}
+  end
+
+  defp param_map(_data, nil, _book), do: %{}
+
+  defp param_map(data, ty, book) do
+    case data_spine(ty, book) do
+      {n, args} when n == data.name ->
+        names = for {_, x, _} <- data.params ++ Map.get(data, :indices, []), do: x
+        Map.new(Enum.zip(names, args))
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp index_vals(_data, _ret, _nfields, nil, _book), do: %{}
+
+  defp index_vals(data, ret, nfields, scrut_ty, book) do
+    case data_spine(scrut_ty, book) do
+      {n, args} when n == data.name ->
+        np = length(data.params)
+        scrut_idx = Enum.drop(args, np)
+        {_h, cargs} = spine(ret, [])
+        ctor_idx = Enum.drop(cargs, np)
+
+        Enum.zip(ctor_idx, scrut_idx)
+        |> Enum.reduce(%{}, fn {c, s}, acc -> match_index(c, s, nfields, acc) end)
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp data_spine({:ann, t, _}, book), do: data_spine(t, book)
+
+  defp data_spine(ty, book) do
+    {h, args} = spine(ty, [])
+
+    case h do
+      {:def, n} -> if data_decl(book, n), do: {n, args}, else: nil
+      _ -> nil
+    end
+  end
+
+  defp data_decl(book, name) do
+    Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name))
+  end
+
+  # A constructor index that is a field variable is that field's value.
+  # `j` is the field counted from the outside.
+  defp match_index({:var, i}, scrut, nfields, acc) when is_integer(i) and i < nfields do
+    Map.put(acc, nfields - 1 - i, scrut)
+  end
+
+  defp match_index({:ann, c, _}, s, nfields, acc), do: match_index(c, s, nfields, acc)
+  defp match_index(c, {:ann, s, _}, nfields, acc), do: match_index(c, s, nfields, acc)
+
+  defp match_index({:app, fc, ac}, {:app, fs, as}, nfields, acc) do
+    acc = match_index(fc, fs, nfields, acc)
+    match_index(ac, as, nfields, acc)
+  end
+
+  defp match_index({:su, c}, {:su, s}, nfields, acc), do: match_index(c, s, nfields, acc)
+
+  defp match_index({:word, op, cs}, {:word, op, ss}, nfields, acc)
+       when length(cs) == length(ss) do
+    Enum.reduce(Enum.zip(cs, ss), acc, fn {c, s}, a -> match_index(c, s, nfields, a) end)
+  end
+
+  defp match_index(_, _, _, acc), do: acc
+
+  defp apply_field_vals(ty, vals, _depth) when map_size(vals) == 0, do: ty
+
+  defp apply_field_vals(ty, vals, depth) do
+    Muro.Subst.sub(
+      fn i ->
+        if i < depth do
+          case Map.get(vals, depth - 1 - i) do
+            nil -> {:var, i}
+            term -> Muro.Subst.ren(&(&1 + depth), term)
+          end
+        else
+          {:var, i}
+        end
+      end,
+      ty
+    )
+  end
+
+  defp subst_names({:var, _} = t, _map, _depth), do: t
+
+  defp subst_names({:def, n}, map, depth) do
+    case Map.fetch(map, n) do
+      {:ok, term} -> Muro.Subst.ren(&(&1 + depth), term)
+      :error -> {:def, n}
+    end
+  end
+
+  defp subst_names({:pi, q, a, x, b}, map, depth) do
+    {:pi, q, subst_names(a, map, depth), x, subst_names(b, map, depth + 1)}
+  end
+
+  defp subst_names({:lam, q, a, x, t}, map, depth) do
+    {:lam, q, subst_names(a, map, depth), x, subst_names(t, map, depth + 1)}
+  end
+
+  defp subst_names({:app, f, a}, map, depth) do
+    {:app, subst_names(f, map, depth), subst_names(a, map, depth)}
+  end
+
+  defp subst_names({:ann, t, a}, map, depth) do
+    {:ann, subst_names(t, map, depth), subst_names(a, map, depth)}
+  end
+
+  defp subst_names({:word, op, args}, map, depth) do
+    {:word, op, Enum.map(args, &subst_names(&1, map, depth))}
+  end
+
+  defp subst_names({:prod, a, b}, map, depth) do
+    {:prod, subst_names(a, map, depth), subst_names(b, map, depth)}
+  end
+
+  defp subst_names({:stream, a}, map, depth), do: {:stream, subst_names(a, map, depth)}
+  defp subst_names({:su, t}, map, depth), do: {:su, subst_names(t, map, depth)}
+  defp subst_names(t, _map, _depth), do: t
+
+  # Type of a term in the current context, when the binder stack or the
+  # term's own shape names one. Used to instantiate constructor fields.
+  defp synth_type({:var, i}, _book) do
+    case Enum.at(Process.get({Muro.Emit, :binder_types}) || [], i) do
+      nil -> nil
+      ty -> Muro.Subst.ren(&(&1 + i + 1), ty)
+    end
+  end
+
+  defp synth_type({:ann, e, a}, book), do: synth_type(e, book) || a
+  defp synth_type({:word, {:lit, k, _}, _}, _book), do: word_type(k)
+  defp synth_type({:word, {:of, k}, _}, _book), do: word_type(k)
+  defp synth_type({:word, {:cast, k}, _}, _book), do: word_type(k)
+  defp synth_type({:word, {:ty, k}, []}, _book), do: word_type(k)
+  defp synth_type({:word, :bool, []}, _book), do: {:word, :bool, []}
+  defp synth_type({:word, {:optk, k}, []}, _book), do: {:word, {:optk, k}, []}
+  defp synth_type(:i64, _book), do: :i64
+  defp synth_type(:typ, _book), do: :typ
+  defp synth_type(:nat, _book), do: :nat
+
+  defp synth_type({:word, :some, [t]}, book) do
+    case synth_type(t, book) do
+      nil -> nil
+      a -> {:word, :opt, [a]}
+    end
+  end
+
+  defp synth_type({:word, :none, _}, _book), do: {:word, :opt, [:typ]}
+
+  defp synth_type({:pair, a, b}, book) do
+    ta = synth_type(a, book)
+    tb = synth_type(b, book)
+    if ta == nil and tb == nil, do: nil, else: {:prod, ta, tb}
+  end
+
+  defp synth_type({:app, _, _} = t, book) do
+    {h, args} = spine(t, [])
+
+    case h do
+      {:def, n} -> synth_app(n, args, book)
+      _ -> nil
+    end
+  end
+
+  defp synth_type(_, _), do: nil
+
+  defp synth_app(n, args, book) do
+    cond do
+      data_decl(book, n) ->
+        nil
+
+      ctor = ctor_decl(book, n) ->
+        case Ast.to_db(ctor.type) do
+          {:ok, db} -> inst_ctor(db, args, param_names(book, n), book)
+          _ -> nil
+        end
+
+      true ->
+        case Enum.find(book, &(Map.get(&1, :name) == n and Map.get(&1, :kind, :def) == :def)) do
+          %{type: ty} ->
+            case Ast.to_db(ty) do
+              {:ok, db} -> inst_telescope(db, args)
+              _ -> nil
+            end
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  defp inst_telescope(ty, []), do: ty
+  defp inst_telescope({:pi, _, _, _, b}, [a | as]), do: inst_telescope(Muro.Subst.inst(b, a), as)
+  defp inst_telescope(_, _), do: nil
+
+  # A data parameter is a free name on the constructor, not a binder of
+  # the telescope. An argument whose domain is that name solves it, so
+  # `w (toU8 2) (toU64 6)` has result `Wrap U64` and the field `x : A` is U64.
+  defp inst_ctor(ty, args, params, book) do
+    case inst_ctor_go(ty, args, %{}, params, book) do
+      {:ok, ret} -> ret
+      :error -> nil
+    end
+  end
+
+  defp inst_ctor_go({:ann, t, _}, args, solved, params, book),
+    do: inst_ctor_go(t, args, solved, params, book)
+
+  defp inst_ctor_go(ty, [], solved, _params, _book), do: {:ok, subst_names(ty, solved, 0)}
+
+  defp inst_ctor_go({:pi, _, a, _, b}, [arg | as], solved, params, book) do
+    domain = subst_names(a, solved, 0)
+    solved = bind_param(domain, synth_type(arg, book), solved, params)
+    inst_ctor_go(Muro.Subst.inst(b, arg), as, solved, params, book)
+  end
+
+  defp inst_ctor_go(_, _, _, _, _), do: :error
+
+  defp bind_param({:def, n}, ty, solved, params) when is_binary(n) and not is_nil(ty) do
+    if n in params, do: Map.put_new(solved, n, ty), else: solved
+  end
+
+  defp bind_param(_, _, solved, _), do: solved
+
+  defp param_names(book, ctor) do
+    case data_of_ctor(book, ctor) do
+      %{params: ps} -> Enum.map(ps, fn {_, x, _} -> x end)
+      _ -> []
+    end
+  end
+
+  defp opt_inner({:word, :opt, [a]}), do: a
+  defp opt_inner({:word, {:optk, k}, []}), do: word_type(k)
+  defp opt_inner(_), do: nil
+
+  defp word_type(:i64), do: :i64
+  defp word_type(k) when k in [:u8, :u32, :u64], do: {:word, {:ty, k}, []}
+  defp word_type(_), do: nil
+
+  # `b` is de Bruijn 0. Its type is weakened under `a`.
+  defp let_binders(e, book) do
+    case synth_type(e, book) do
+      {:prod, a, b} ->
+        {[kind_of_annot(b), kind_of_annot(a)], [wk_type(b), a]}
+
+      _ ->
+        {[nil, nil], [nil, nil]}
+    end
+  end
+
+  defp wk_type(nil), do: nil
+  defp wk_type(t), do: Muro.Subst.wk(t)
+
+  defp with_kinds(ks, fun), do: with_frame(ks, List.duplicate(nil, length(ks)), nils(ks), fun)
+
+  defp with_typed(ks, tys, fun), do: with_frame(ks, List.duplicate(nil, length(ks)), tys, fun)
+
+  defp with_frame(ks, rs, tys, fun) do
+    push_frame(ks, rs, tys)
 
     try do
       fun.()
@@ -1641,12 +1986,17 @@ defmodule Muro.Emit do
     end
   end
 
-  defp push_kinds(ks), do: push_kinds(ks, List.duplicate(nil, length(ks)))
-
-  defp push_kinds(ks, rs) do
+  defp push_frame(ks, rs, tys) do
     Process.put({Muro.Emit, :word_kinds}, ks ++ (Process.get({Muro.Emit, :word_kinds}) || []))
     Process.put({Muro.Emit, :word_ranges}, rs ++ (Process.get({Muro.Emit, :word_ranges}) || []))
+
+    Process.put(
+      {Muro.Emit, :binder_types},
+      tys ++ (Process.get({Muro.Emit, :binder_types}) || [])
+    )
   end
+
+  defp nils(ks), do: List.duplicate(nil, length(ks))
 
   defp pop_kinds(n) do
     Process.put(
@@ -1658,17 +2008,11 @@ defmodule Muro.Emit do
       {Muro.Emit, :word_ranges},
       Enum.drop(Process.get({Muro.Emit, :word_ranges}) || [], n)
     )
-  end
 
-  # Binders `ks` (kinds) and `rs` (ranges), innermost first.
-  defp with_bind(ks, rs, fun) do
-    push_kinds(ks, rs)
-
-    try do
-      fun.()
-    after
-      pop_kinds(length(ks))
-    end
+    Process.put(
+      {Muro.Emit, :binder_types},
+      Enum.drop(Process.get({Muro.Emit, :binder_types}) || [], n)
+    )
   end
 
   defp emit_word({:lit, k, n}, [], _d, _book, _names) do
@@ -1698,16 +2042,16 @@ defmodule Muro.Emit do
 
   defp emit_word(op, [x, y], d, book, names) when op in [:add, :sub, :mul] do
     fun = %{add: "add", sub: "sub", mul: "mul"}
-    word_bin(fun[op], x, y, d, book, names)
+    word_bin(fun[op], x, y, d, book, names, op)
   end
 
   defp emit_word(op, [x, y], d, book, names) when op in [:and, :or, :xor] do
     fun = %{and: "band", or: "bor", xor: "bxor"}
-    word_bin(fun[op], x, y, d, book, names)
+    word_bin(fun[op], x, y, d, book, names, op)
   end
 
   defp emit_word(:not, [x], d, book, names) do
-    k = need_kind(x, book)
+    k = need_kind(x, book, :not)
     src = emit_db(x, d, book, names)
 
     if k in [:u8, :u32, :u64] do
@@ -1719,21 +2063,24 @@ defmodule Muro.Emit do
 
   defp emit_word(op, [x, y], d, book, names) when op in [:eq, :lt, :le] do
     fun = %{eq: "eq?", lt: "lt?", le: "le?"}
-    word_bin(fun[op], x, y, d, book, names)
+    word_bin(fun[op], x, y, d, book, names, op)
   end
 
   defp emit_word(op, [x, y], d, book, names) when op in [:cadd, :csub, :cmul] do
     fun = %{cadd: "checked_add", csub: "checked_sub", cmul: "checked_mul"}
-    word_bin(fun[op], x, y, d, book, names)
+    word_bin(fun[op], x, y, d, book, names, op)
   end
 
-  defp emit_word(:div, [x, y], d, book, names), do: word_bin("divide", x, y, d, book, names)
-  defp emit_word(:rem, [x, y], d, book, names), do: word_bin("remainder", x, y, d, book, names)
+  defp emit_word(:div, [x, y], d, book, names),
+    do: word_bin("divide", x, y, d, book, names, :div)
+
+  defp emit_word(:rem, [x, y], d, book, names),
+    do: word_bin("remainder", x, y, d, book, names, :rem)
 
   defp emit_word(op, [x, amt], d, book, names) when op in [:shl, :shr] do
     fun = if op == :shl, do: "shl", else: "shr"
 
-    "Muro.Word.#{fun}(#{inspect(need_kind(x, book))}, #{emit_db(x, d, book, names)}, #{emit_db(amt, d, book, names)})"
+    "Muro.Word.#{fun}(#{inspect(need_kind(x, book, op))}, #{emit_db(x, d, book, names)}, #{emit_db(amt, d, book, names)})"
   end
 
   defp emit_word({:cast, k}, [x], d, book, names) do
@@ -1763,8 +2110,8 @@ defmodule Muro.Emit do
   # small integer on a 64-bit BEAM, so `Bitwise.band` with it is a
   # bignum operation. `muro_u64/1` returns a small non-negative integer
   # as itself and calls the same `Bitwise.band` on anything else.
-  defp word_bin(fun, x, y, d, book, names) do
-    k = operand_kind(x, y, book)
+  defp word_bin(fun, x, y, d, book, names, op) do
+    k = operand_kind(x, y, book, op)
     xs = emit_db(x, d, book, names)
     ys = emit_db(y, d, book, names)
 
@@ -1952,23 +2299,35 @@ defmodule Muro.Emit do
 
       {:mopt, e, _p, bs} ->
         pay = opt_payload(word_range(e, book))
+        pay_ty = opt_inner(synth_type(e, book))
+
+        pay_k =
+          kind_of_annot(pay_ty) ||
+            case term_kind(e, book) do
+              {:opt, k} -> k
+              _ -> nil
+            end
 
         bs
         |> Enum.map(fn
           {"wsome", ar, b} ->
-            with_bind(List.duplicate(nil, ar), List.duplicate(pay, ar), fn ->
-              word_range(b, book)
-            end)
+            with_frame(
+              List.duplicate(pay_k, ar),
+              List.duplicate(pay, ar),
+              List.duplicate(pay_ty, ar),
+              fn -> word_range(b, book) end
+            )
 
           {_, ar, b} ->
             with_kinds(List.duplicate(nil, ar), fn -> word_range(b, book) end)
         end)
         |> joins()
 
-      {:mdata, _e, _p, bs} ->
+      {:mdata, e, _p, bs} ->
         bs
-        |> Enum.map(fn {_, ar, b} ->
-          with_kinds(List.duplicate(nil, ar), fn -> word_range(b, book) end)
+        |> Enum.map(fn {name, ar, b} ->
+          {ks, tys} = ctor_binders(book, name, ar, e)
+          with_typed(ks, tys, fn -> word_range(b, book) end)
         end)
         |> joins()
 
@@ -1976,21 +2335,24 @@ defmodule Muro.Emit do
         bs |> Enum.map(fn {_, b} -> word_range(b, book) end) |> joins()
 
       {:mnat, _e, _p, z, s} ->
-        join(word_range(z, book), with_kinds([nil], fn -> word_range(s, book) end))
+        join(word_range(z, book), with_typed([nil], [:nat], fn -> word_range(s, book) end))
 
       {:munit, _e, _p, u} ->
         word_range(u, book)
 
-      {:letp, _e, u} ->
-        with_kinds([nil, nil], fn -> word_range(u, book) end)
+      {:letp, e, u} ->
+        {ks, tys} = let_binders(e, book)
+        with_typed(ks, tys, fn -> word_range(u, book) end)
 
       {:memp, _, _} ->
         :bot
 
       {tag, _ty, z, f, _s} when tag in [:bfold, :afold] ->
         case fold_step(f, book) do
-          {:ok, kinds, body} ->
-            step = with_bind(kinds, [nil, nil, {0, 255}], fn -> word_range(body, book) end)
+          {:ok, kinds, tys, body} ->
+            step =
+              with_frame(kinds, [nil, nil, {0, 255}], tys, fn -> word_range(body, book) end)
+
             join(word_range(z, book), step)
 
           :error ->
@@ -2081,14 +2443,17 @@ defmodule Muro.Emit do
       spine = word_kind_spine(ty_db)
       kinds = Process.get({Muro.Emit, :word_kinds})
       ranges = Process.get({Muro.Emit, :word_ranges})
+      types = Process.get({Muro.Emit, :binder_types})
       Process.put({Muro.Emit, :word_kinds}, spine)
       Process.put({Muro.Emit, :word_ranges}, List.duplicate(nil, length(spine)))
+      Process.put({Muro.Emit, :binder_types}, binder_type_spine(ty_db))
 
       try do
         word_range(inner, book)
       after
         restore({Muro.Emit, :word_kinds}, kinds)
         restore({Muro.Emit, :word_ranges}, ranges)
+        restore({Muro.Emit, :binder_types}, types)
       end
     else
       _ -> nil
@@ -2307,11 +2672,11 @@ defmodule Muro.Emit do
   # the free variables it reads are passed as arguments. Any other step
   # stays the closure.
 
-  # `{:ok, kinds, body}`: `body` under three binders, kinds innermost
-  # first (accumulator, rest, byte).
+  # `{:ok, kinds, types, body}`: `body` under three binders, kinds and
+  # types innermost first (accumulator, rest, byte).
   defp fold_step({:lam, q1, a1, _, {:lam, q2, a2, _, {:lam, q3, a3, _, body}}}, _book)
        when q1 != :erased and q2 != :erased and q3 != :erased do
-    {:ok, [kind_of_annot(a3), kind_of_annot(a2), kind_of_annot(a1)], body}
+    {:ok, [kind_of_annot(a3), kind_of_annot(a2), kind_of_annot(a1)], [a3, a2, a1], body}
   end
 
   defp fold_step({:app, _, _} = f, book) do
@@ -2321,7 +2686,9 @@ defmodule Muro.Emit do
          false <- ctor_name?(book, n),
          true <- Enum.all?(args, &simple_arg?/1) do
       shifted = Muro.Subst.ren(&(&1 + 3), f)
-      {:ok, [nil, nil, nil], {:app, {:app, {:app, shifted, {:var, 2}}, {:var, 1}}, {:var, 0}}}
+
+      {:ok, [nil, nil, nil], [nil, nil, nil],
+       {:app, {:app, {:app, shifted, {:var, 2}}, {:var, 1}}, {:var, 0}}}
     else
       _ -> :error
     end
@@ -2331,7 +2698,8 @@ defmodule Muro.Emit do
     if ctor_name?(book, n) do
       :error
     else
-      {:ok, [nil, nil, nil], {:app, {:app, {:app, f, {:var, 2}}, {:var, 1}}, {:var, 0}}}
+      {:ok, [nil, nil, nil], [nil, nil, nil],
+       {:app, {:app, {:app, f, {:var, 2}}, {:var, 1}}, {:var, 0}}}
     end
   end
 
@@ -2344,7 +2712,7 @@ defmodule Muro.Emit do
   defp simple_arg?({:ann, e, _}), do: simple_arg?(e)
   defp simple_arg?(_), do: false
 
-  defp lift_fold(kinds, body, z, s, d, book, names) do
+  defp lift_fold(kinds, tys, body, z, s, d, book, names) do
     ex = Process.get({Muro.Emit, :extras})
     id = ex.n
     Process.put({Muro.Emit, :extras}, %{ex | n: id + 1})
@@ -2362,7 +2730,8 @@ defmodule Muro.Emit do
     rest = if emitted_occurs?(1, body, book), do: "x#{d + 1}", else: "muro__rest"
     acc = if emitted_occurs?(0, body, book), do: "x#{d + 2}", else: "_"
 
-    src = with_bind(kinds, [nil, nil, {0, 255}], fn -> emit_db(body, d + 3, book, names) end)
+    src =
+      with_frame(kinds, [nil, nil, {0, 255}], tys, fn -> emit_db(body, d + 3, book, names) end)
 
     fun = "muro_fold_#{id}"
     fv = Enum.map(free, &(", " <> &1)) |> Enum.join()
@@ -2470,19 +2839,46 @@ defmodule Muro.Emit do
     end
   end
 
-  defp operand_kind(x, y, book) do
+  defp operand_kind(x, y, book, op) do
     case term_kind(x, book) || term_kind(y, book) do
       k when k in [:u8, :u32, :u64, :i64] -> k
-      _ -> raise "word kind"
+      _ -> missing_word(op)
     end
   end
 
-  defp need_kind(t, book) do
+  defp need_kind(t, book, op) do
     case term_kind(t, book) do
       k when k in [:u8, :u32, :u64, :i64] -> k
-      _ -> raise "word kind"
+      _ -> missing_word(op)
     end
   end
+
+  defp missing_word(op) do
+    loc = Muro.Print.loc_prefix(Process.get({Muro.Emit, :here}))
+    name = Process.get({Muro.Emit, :here_name}) || "term"
+
+    raise Muro.Emit.WordKindError,
+      message: "#{loc}#{name}: #{word_op_name(op)} needs a fixed-width word"
+  end
+
+  defp word_op_name(:add), do: "addi"
+  defp word_op_name(:sub), do: "subi"
+  defp word_op_name(:mul), do: "muli"
+  defp word_op_name(:and), do: "andi"
+  defp word_op_name(:or), do: "ori"
+  defp word_op_name(:xor), do: "xori"
+  defp word_op_name(:eq), do: "eqi"
+  defp word_op_name(:lt), do: "lti"
+  defp word_op_name(:le), do: "lei"
+  defp word_op_name(:not), do: "noti"
+  defp word_op_name(:shl), do: "shli"
+  defp word_op_name(:shr), do: "shri"
+  defp word_op_name(:cadd), do: "addc"
+  defp word_op_name(:csub), do: "subc"
+  defp word_op_name(:cmul), do: "mulc"
+  defp word_op_name(:div), do: "divi"
+  defp word_op_name(:rem), do: "remi"
+  defp word_op_name(op), do: to_string(op)
 
   defp term_kind({:var, i}, _book) do
     Enum.at(Process.get({Muro.Emit, :word_kinds}) || [], i)
@@ -2520,19 +2916,30 @@ defmodule Muro.Emit do
 
   # `to_db` drops the motive binder. Each arm is `{name, count, body}`.
   # A kind is kept when every arm that has one names that same kind.
-  defp term_kind({:mwbool, _e, _p, bs}, book), do: agreed_kind(arm_kinds(bs, book, nil))
+  defp term_kind({:mwbool, _e, _p, bs}, book), do: agreed_kind(arm_kinds(bs, book, nil, nil))
 
   defp term_kind({:mopt, e, _p, bs}, book) do
-    pay =
-      case term_kind(e, book) do
-        {:opt, k} -> k
-        _ -> nil
-      end
+    pay_ty = opt_inner(synth_type(e, book))
 
-    agreed_kind(arm_kinds(bs, book, pay))
+    pay =
+      kind_of_annot(pay_ty) ||
+        case term_kind(e, book) do
+          {:opt, k} -> k
+          _ -> nil
+        end
+
+    agreed_kind(arm_kinds(bs, book, pay, pay_ty))
   end
 
-  defp term_kind({:mdata, _e, _p, bs}, book), do: agreed_kind(arm_kinds(bs, book, nil))
+  defp term_kind({:mdata, e, _p, bs}, book) do
+    kinds =
+      Enum.map(bs, fn {name, ar, body} ->
+        {ks, tys} = ctor_binders(book, name, ar, e)
+        with_typed(ks, tys, fn -> term_kind(body, book) end)
+      end)
+
+    agreed_kind(kinds)
+  end
 
   defp term_kind({:app, _, _} = t, book) do
     {h, args} = spine(t, [])
@@ -2555,14 +2962,16 @@ defmodule Muro.Emit do
 
   defp term_kind(_, _book), do: nil
 
-  defp arm_kinds(bs, book, some_kind) do
+  defp arm_kinds(bs, book, some_kind, some_ty) do
     Enum.map(bs, fn {name, ar, body} ->
-      ks =
-        if name == "wsome",
-          do: List.duplicate(some_kind, ar),
-          else: List.duplicate(nil, ar)
+      {ks, tys} =
+        if name == "wsome" do
+          {List.duplicate(some_kind, ar), List.duplicate(some_ty, ar)}
+        else
+          {List.duplicate(nil, ar), List.duplicate(nil, ar)}
+        end
 
-      with_kinds(ks, fn -> term_kind(body, book) end)
+      with_typed(ks, tys, fn -> term_kind(body, book) end)
     end)
   end
 
