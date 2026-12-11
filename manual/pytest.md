@@ -7,7 +7,7 @@ summary: A book's closed equations become one pytest module, and a book with ses
 
 # Pytest
 
-In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of equation tests plus the count of skips is the count of candidates. A book with a session, a choreography, or a keyed family also carries an order checker and one order test per protocol in that same module. Those order tests are counted in `tests`. A missing recorder skips at run time and is not one of the skips in that count. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite. Tests compare the order checker with the Elixir fsm module on the same traces.
+In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of equation tests plus the count of skips is the count of candidates. A book with a session, a choreography, or a keyed family also carries an order checker and one order test per protocol in that same module. Those order tests are counted in `tests`. A missing recorder skips at run time and is not one of the skips in that count. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite.
 
 ## The test
 
@@ -131,7 +131,7 @@ def test_the_job_follows_the_book(job_run):
     assert g_trace("build", job_run.events, complete=True) == "ok"
 ```
 
-Tests compare this checker with the Elixir fsm module on the same traces. A step out of order does not raise. It is a returned value. The step string is the one `--backend fsm` prints for that same step: the book's file, the line, the name, the ordinal, and the action.
+A step out of order does not raise. It is a returned value. The step string is the one `--backend fsm` prints for that same step: the book's file, the line, the name, the ordinal, and the action.
 
 `init(name, *args)` starts a session named `name`. Each argument is a nat. A name that is not a session raises `KeyError`. An argument that is not a nat raises `ValueError` (`session NAME: argument N is not a nat`).
 

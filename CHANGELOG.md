@@ -2,7 +2,7 @@
 
 ## 0.27.15
 
-`--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged.
+`--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged. `--backend pytest` now emits a book that marks a party, and the order checker has `down`, while `--backend exunit`, `--backend rust-test`, and `--backend csharp-test` still refuse it.
 
 ### Package
 
