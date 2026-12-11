@@ -115,9 +115,12 @@ defmodule Muro do
   `rounding.round`), unless `opts` sets `impl:` to a Python module
   name. `opts` also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
-  Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
-  are the equations the suite lists and does not run. A book that does
-  not check returns `{:error, message}` and no module.
+  Returns `{:ok, %{source: source, skips: skips, tests: n, order: order}}`.
+  `skips` are the equations the suite lists and does not run. `tests`
+  counts those equations and, when the book has a session, a
+  choreography, or a keyed family, one order test per protocol.
+  `order` is `:none`, `:emitted`, or `{:skipped, message}`. A book
+  that does not check returns `{:error, message}` and no module.
 
   This loads with `params: :open`, the same way `emit_exunit/3` does.
   `imports: true` also collects closed equations from the files this

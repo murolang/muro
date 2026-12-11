@@ -14,15 +14,101 @@ defmodule Muro.Prelude do
 
   @external_resource Path.join(__DIR__, "prelude.muro")
   @source File.read!(Path.join(__DIR__, "prelude.muro"))
+  @book_key {__MODULE__, :book}
+  @once_name :muro_prelude_once
 
   @doc "The prelude source."
   def source, do: @source
 
-  @doc "The parsed prelude."
+  @doc """
+  The parsed prelude.
+
+  The source is parsed once in this VM, on the first call. Later calls
+  return that book. A check that reaches the prelude does not parse it
+  again.
+  """
   def book do
-    case Parser.parse(@source) do
-      {:ok, book} -> book
-      {:error, msg} -> raise "prelude: #{msg}"
+    case :persistent_term.get(@book_key, :none) do
+      :none -> parse_book()
+      book -> book
+    end
+  end
+
+  # Tests drop the cached book so a trace of one load can see the parse.
+  @doc false
+  def forget_book do
+    :persistent_term.erase(@book_key)
+
+    if :ets.whereis(@once_name) != :undefined do
+      :ets.delete(@once_name, :parsing)
+    end
+
+    :ok
+  end
+
+  defp parse_book do
+    once_table()
+
+    if :ets.insert_new(@once_name, {:parsing, self()}) do
+      try do
+        case Parser.parse(@source) do
+          {:ok, book} ->
+            :persistent_term.put(@book_key, book)
+            book
+
+          {:error, msg} ->
+            raise "prelude: #{msg}"
+        end
+      after
+        :ets.delete(@once_name, :parsing)
+      end
+    else
+      wait_for_book()
+    end
+  end
+
+  defp wait_for_book do
+    case :persistent_term.get(@book_key, :none) do
+      book when book != :none ->
+        book
+
+      :none ->
+        case :ets.lookup(@once_name, :parsing) do
+          [{:parsing, pid}] when pid == self() ->
+            raise "prelude parse re-entered"
+
+          [{:parsing, pid}] ->
+            if Process.alive?(pid) do
+              ref = Process.monitor(pid)
+
+              receive do
+                {:DOWN, ^ref, :process, ^pid, _} -> :ok
+              after
+                100 -> Process.demonitor(ref, [:flush])
+              end
+            else
+              :ets.delete(@once_name, :parsing)
+            end
+
+            book()
+
+          [] ->
+            book()
+        end
+    end
+  end
+
+  defp once_table do
+    case :ets.whereis(@once_name) do
+      :undefined ->
+        try do
+          :ets.new(@once_name, [:set, :public, :named_table])
+        rescue
+          ArgumentError -> @once_name
+        end
+
+      _tid ->
+        @once_name
     end
   end
 

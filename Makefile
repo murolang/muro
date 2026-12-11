@@ -51,7 +51,70 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # theorem about an emitter.
 .PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
 
-agda: agda-safe agda-all
+# `make agda` with no -j runs the recipes below, one process at a time,
+# on the same modules with the same flags and in the same order.
+#
+# `make -j N agda` checks that same set. scripts/agda_plan.py gives each
+# file under agda/ its own target. A target's prerequisites are the
+# local modules it imports, so one module is one process and an
+# interface exists before an importer starts. Two processes do not
+# typecheck the same file. The standard library has no targets, so
+# agda-warmup runs first and checks one generated module that imports
+# every library module the project uses; the jobs after it only read
+# those interfaces. `make agda-safe` stays one recipe, so it
+# stays serial even when `-j` is set. Parallelism is `make -j N agda`.
+#
+# Memory cap. The Soundness development is a serial lane: at most one
+# of agda/Muro/Soundness.agda and the files under agda/Muro/Soundness/
+# runs at a time. Soundness peaks above 16 GB. Soundness.Views peaks
+# near 13 GB. The other modules of that development are on the same
+# lane, so they do not run beside those two. A module outside the lane
+# may run beside the one lane member that is active. Choose N so that
+# one of those heaps, plus the other jobs, fits in RAM. These recipes
+# do not pass an RTS flag. A caller sets one with AGDA, for example
+# AGDA="agda +RTS -M12G -A64M -RTS". With no -j the lane is unused,
+# because make never runs two processes.
+#
+# A .agda file under agda/ that those recipes do not reach fails make
+# before Agda starts. A file they import is part of the build, so a
+# new module cannot be left out. The check needs python3.
+
+PYTHON ?= python3
+
+# The parallel plan is built only when the parallel target asks for it,
+# so another goal, such as `make elixir`, never runs python3 while the
+# makefile is read. `make agda` chooses at recipe time: a recipe sees
+# `-j` in MAKEFLAGS on GNU Make 4.3 and later, while the makefile text
+# does not see it on GNU Make 4.3. `$(MAKE)` keeps `-j` and the job
+# server, and runs even under `-n`, so `make -n -j2 agda` prints the
+# parallel plan. `make AGDA_PARALLEL=1 -j N agda-parallel` runs the
+# parallel plan directly.
+ifeq ($(AGDA_PARALLEL),1)
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+AGDA_PLAN_CHECK := $(shell $(PYTHON) scripts/agda_plan.py check --root "$(CURDIR)" 2>&1)
+ifneq ($(.SHELLSTATUS),0)
+$(error $(AGDA_PLAN_CHECK))
+endif
+endif
+_AGDA_RULES := $(shell $(PYTHON) scripts/agda_plan.py rules --root "$(CURDIR)" > .agda-parallel.mk.tmp && mkdir -p .agda-warmup && $(PYTHON) scripts/agda_plan.py warmup --root "$(CURDIR)" > .agda-warmup/Warmup.agda && mv .agda-parallel.mk.tmp .agda-parallel.mk)
+ifneq ($(.SHELLSTATUS),0)
+$(error could not write the Agda job rules)
+endif
+include .agda-parallel.mk
+ifeq ($(strip $(AGDA_PARALLEL_GOALS)),)
+$(error Agda job rules named no goals)
+endif
+agda-parallel: $(AGDA_PARALLEL_GOALS)
+endif
+
+.PHONY: agda-parallel
+
+agda:
+	@if [ -n "$(strip $(filter -j%,$(MAKEFLAGS)))" ]; then \
+		$(MAKE) --no-print-directory AGDA_PARALLEL=1 agda-parallel; \
+	else \
+		$(MAKE) --no-print-directory agda-safe agda-all; \
+	fi
 
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
@@ -163,4 +226,4 @@ elixir:
 
 clean:
 	find agda -name '*.agdai' -delete
-	rm -rf agda/_build _build deps
+	rm -rf agda/_build _build deps .agda-parallel.mk .agda-parallel.mk.tmp .agda-warmup

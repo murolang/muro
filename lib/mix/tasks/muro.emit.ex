@@ -59,9 +59,15 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend pytest` prints one pytest module for those same equations.
   The implementation it calls by default is the file stem (`rounding`).
   `--impl` bakes another Python module into the file. `MURO_IMPL_<STEM>`
-  selects a module when the tests run. Skipped equations are listed on
-  standard error, then a line `N tests, M skipped`. Standard output is
-  only the module. `--node` with this backend is refused.
+  selects a module when the tests run. A book with a session, a
+  choreography, or a keyed family also carries the order checker and
+  one order test per protocol in that module. A graph the checker
+  cannot prepare leaves the equation module and prints
+  `pytest: order checks not emitted:` on standard error. Skipped
+  equations are listed on standard error, then a line
+  `N tests, M skipped`. `N` counts the order tests with the equation
+  tests. Standard output is only the module. `--node` with this
+  backend is refused.
 
   `--backend rust-test` prints one Rust test file for those same
   equations. The tests call the emitted `<stem>.rs` beside that file.
