@@ -249,7 +249,9 @@ defmodule Muro.UnboxedTest do
     File.write!(Path.join(dir, "main.c"), main)
     assert gcc!(dir, "main.c", "cell") == :ok
     assert run!(dir, "cell") == "OK\n"
-    assert {:error, "asm:scope"} = Muro.emit_asm(path)
+
+    assert {:error, "asm:scope: run miss: result has Opt of Cell, which has no protocol layout"} =
+             Muro.emit_asm(path)
   end
 
   test "wsome of a data constructor checks, and a wrong payload is refused" do
