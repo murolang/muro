@@ -17,19 +17,40 @@ permissions:
   contents: read
 
 jobs:
-  # Decides whether the Agda job has anything to check. `make agda` reads
-  # only agda/, the Makefile, and this workflow (which pins Agda and the
-  # stdlib), so a pull request that touches none of the paths below cannot
-  # change its result. Pushes to main and manual runs always run Agda.
-  # A skipped job still reports its check as skipped, which a required
-  # status check accepts; a paths: filter on the workflow would leave the
-  # required check missing instead.
+  # Decides which heavy jobs a pull request needs.
+  #
+  # `agda` is true when the pull request touches an Agda input. `make agda`
+  # reads only agda/, the Makefile, and this workflow (which pins Agda and
+  # the stdlib), so a pull request that touches none of those paths cannot
+  # change its result.
+  #
+  # `elixir` is true when the pull request touches anything that is not
+  # documentation. Documentation is an allowlist: Markdown files anywhere,
+  # llms.txt, LICENSE files, and manual/manifest.yml. Any other changed
+  # file, such as lib/, test/, mix.exs, examples/, ui/, or this workflow,
+  # sets `elixir` to true. When `elixir` is false, the Elixir and muro_visor
+  # jobs are skipped and the light Docs job runs the tests that read
+  # documentation instead.
+  #
+  # Pushes to main and manual runs always set both outputs to true, and so
+  # does a diff that fails.
+  #
+  # Elixir, Docs, and Agda 2.8.0 are not matrix jobs, so a job skipped by
+  # its `if` still reports its check as skipped, which a required status
+  # check accepts; a paths: filter on the workflow would leave the required
+  # check missing instead. muro_visor is a strategy.matrix job, so its
+  # job-level `if` skips it before the matrix expands and neither
+  # muro_visor (...) context is reported. That is intended, because
+  # muro_visor is not a required check on main and a documentation-only
+  # pull request then starts no visor runner. Do not make the expanded
+  # muro_visor (...) contexts required without changing this gate.
   changes:
     name: Changes
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 5
     outputs:
       agda: ${{ steps.diff.outputs.agda }}
+      elixir: ${{ steps.diff.outputs.elixir }}
     steps:
       - uses: actions/checkout@v5
         if: github.event_name == 'pull_request'
@@ -38,20 +59,26 @@ jobs:
           # the base branch, so HEAD^1..HEAD is exactly what the PR changes.
           fetch-depth: 2
 
-      - name: Paths that need Agda
+      - name: Paths that need Agda or Elixir
         id: diff
         env:
           EVENT: ${{ github.event_name }}
         run: |
           set -uo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "$EVENT: Agda always runs"
+          run_all() {
             echo "agda=true" >> "$GITHUB_OUTPUT"
+            echo "elixir=true" >> "$GITHUB_OUTPUT"
+          }
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "$EVENT: Agda and Elixir always run"
+            run_all
             exit 0
           fi
-          if ! files=$(git diff --name-only HEAD^1 HEAD); then
-            echo "::warning::could not diff the pull request against its base; running Agda"
-            echo "agda=true" >> "$GITHUB_OUTPUT"
+          # --no-renames lists both the old and the new path of a renamed
+          # file, so moving code into a documentation path still counts.
+          if ! files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
+            echo "::warning::could not diff the pull request against its base; running Agda and Elixir"
+            run_all
             exit 0
           fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
@@ -62,9 +89,28 @@ jobs:
             echo "no Agda inputs changed: Agda is skipped"
             echo "agda=false" >> "$GITHUB_OUTPUT"
           fi
+          # Documentation only: Markdown anywhere, llms.txt, LICENSE files
+          # at the root or in ui/, and the manual manifest. Anything else
+          # needs the full Elixir job.
+          docs='(^|/)[^/]*\.md$|^llms\.txt$|^(ui/)?LICENSE[^/]*$|^manual/manifest\.yml$'
+          if [ -z "$files" ]; then
+            echo "no changed files found: Elixir runs"
+            echo "elixir=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$files" | grep -E -v -q "$docs"; then
+            echo "files other than documentation changed: Elixir runs"
+            echo "elixir=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "only documentation changed: Elixir is skipped and Docs runs"
+            echo "elixir=false" >> "$GITHUB_OUTPUT"
+          fi
 
   elixir:
     name: Elixir
+    # Runs unless the changes job decided the pull request only touches
+    # documentation. If that job fails, its output is empty and Elixir
+    # still runs rather than being skipped.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}
     runs-on: ${{ vars.CI_RUNNER }}
     # naga and the wgpu crate compile on the first run. The cargo cache
     # keeps a later run inside the previous budget.
@@ -435,6 +481,14 @@ jobs:
 
   visor:
     name: muro_visor
+    # Skipped on the same documentation-only pull requests as Elixir.
+    # Because this is a matrix job, the job-level `if` skips it before the
+    # matrix expands, so no muro_visor (...) context is reported. That is
+    # fine while muro_visor is not a required check; do not make the
+    # expanded muro_visor (...) contexts required without changing this
+    # gate.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 20
     strategy:
@@ -487,6 +541,50 @@ jobs:
         run: |
           mix deps.get
           mix test --warnings-as-errors test/muro_emit_examples_test.exs
+
+  # Runs only when a pull request touches nothing but documentation, so
+  # the Elixir and muro_visor jobs are skipped. Several tests read the
+  # manual, README.md, llms.txt, AGENTS.md, and the ui README and
+  # CHANGELOG, or compare their version strings with mix.exs, and
+  # Muro.Skills embeds three manual pages at compile time. This job
+  # compiles with warnings as errors and runs those tests. It skips the
+  # toolchain installs that only the full suite needs.
+  docs:
+    name: Docs
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.elixir == 'false' }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 20
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: jdx/mise-action@v4
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-
+
+      - run: elixir --version
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+      - run: >-
+          mix test --warnings-as-errors
+          test/muro_doc_test.exs
+          test/muro_cli_help_test.exs
+          test/muro_skills_test.exs
+          test/muro_gen_test.exs
+          test/muro_init_bin_test.exs
+          test/muro_axiom_test.exs
+          test/muro_reals_memo_test.exs
+          test/muro_synth_procedure_test.exs
 
   # A merge to main publishes the mix.exs version once the Elixir job on
   # that commit is green. The job is queued only after Elixir succeeds, so
