@@ -50,7 +50,7 @@ open import Muro.Reduction
 open import Muro.Convert
 open import Muro.Data hiding (subst₂)
 open import Muro.Check
-  using (whnf; conv; apps; viewPi; viewId; viewProd; viewData; isData; isCopy; notCopy; fieldUses; instParams; isRunType;
+  using (whnf; conv; convGo; apps; viewPi; viewId; viewProd; viewData; isData; isCopy; notCopy; fieldUses; instParams; isRunType;
          infer; check; checkTy; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
          checkLam; checkBr; checkBrPi; checkBranches; checkMotive; firstMotLam; nparamsOf; eqNatList;
          clashes; RecSt; extRec; lamRec; scrutOk; checkRec; selfApplied;
@@ -609,6 +609,75 @@ f32Ans : ∀ {σ n} {Γ : Ctx n} {m e A u}
 f32Ans (f32-yes FA D c) = inf FA D c
 f32Ans f32-no           = miss
 
+-- Split a successful bind without unfolding the checker. The scrutinee
+-- stays a parameter, so a neutral convGo is not reduced.
+peelOk : ∀ {A B : Set} {x : B} (r : Result A) (p : Result B)
+  → (r >> p) ≡ ok x
+  → (∃ λ y → r ≡ ok y) × (p ≡ ok x)
+peelOk (ok y) _ eq = (y , refl) , eq
+peelOk (fail _) _ ()
+
+bindOk : ∀ {A B : Set} {x : B} (r : Result A) (f : A → Result B)
+  → (r >>= f) ≡ ok x
+  → ∃ λ a → (r ≡ ok a) × (f a ≡ ok x)
+bindOk (ok a) _ eq = a , refl , eq
+bindOk (fail _) _ ()
+
+-- A bare nullary constructor, once lookup has succeeded. The equation is
+-- only the conversion and the ok pair, so the split stays off infer′.
+ctorInf : ∀ {σ n} {Γ : Ctx n} {m i j A u} k (G : GoodSig σ) d c
+  → lookupData σ i ≡ ok d
+  → nparams d ≡ 0
+  → nidxs d ≡ 0
+  → lookupCtor d j ≡ ok c
+  → (convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i) >> ok (dty i , u0s)) ≡ ok (A , u)
+  → Inf {σ} Γ m (ctor i j) A u
+ctorInf {σ} {n} {Γ} {m} {i} {j} {A} {u} k G d c lk np ni kc eq =
+  finish (peelOk (convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i)) (ok (dty i , u0s)) eq)
+  where
+    body : convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i) ≡ ok tt
+      → (dty i , u0s) ≡ (A , u)
+      → Inf {σ} Γ m (ctor i j) A u
+    finish : (∃ λ y → convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i) ≡ ok y)
+           × (ok (dty i , u0s) ≡ ok (A , u))
+           → Inf {σ} Γ m (ctor i j) A u
+    body cv refl =
+      inf f-dty
+        (⇒-ctor lk np ni kc
+          (convGo-sound k σ [] (GoodSig.frag G)
+            (Frag-closed (FragCtors-lookup (proj₂ (FragSig.datas (GoodSig.frag G) i d lk)) kc))
+            f-dty cv))
+        ≈-refl
+    finish ((tt , cv) , e2) = body cv (ok-inj e2)
+
+-- checkTy of that constructor is conversion of the data type with Type.
+-- Those two heads do not convert, so an ok answer is empty.
+ctorNotType : ∀ {σ n i} k (fs : FragSig σ) (c : Ctor)
+  → ((convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i) >> ok (dty i , u0s))
+      >>= (λ (T , _) → convGo k σ [] T typ)) ≡ ok tt
+  → ⊥
+ctorNotType {σ} {n} {i} k fs c eq =
+  step (bindOk (convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i) >> ok (dty i , u0s))
+               (λ (T , _) → convGo k σ [] T typ) eq)
+  where
+    inner = convGo k σ [] (closed {n} (Ctor.ctype c)) (dty i)
+    step3 : ∀ {p : Tm n × UseVec n}
+      → (λ (T , _) → convGo k σ [] T typ) p ≡ ok tt
+      → ok (dty i , u0s) ≡ ok p
+      → ⊥
+    step2 : ∀ {p : Tm n × UseVec n}
+      → (λ (T , _) → convGo k σ [] T typ) p ≡ ok tt
+      → (∃ λ y → inner ≡ ok y) × (ok (dty i , u0s) ≡ ok p)
+      → ⊥
+    step : (∃ λ p → (inner >> ok (dty i , u0s)) ≡ ok p
+                × ((λ (T , _) → convGo k σ [] T typ) p ≡ ok tt))
+         → ⊥
+    step3 feq refl =
+      ≈-Spine-shape dh-dty sp-[] h-typ
+        (convGo-sound k σ [] fs f-dty f-typ feq)
+    step2 feq ((tt , _) , e2) = step3 feq e2
+    step (p , rp , feq) = step2 {p} feq (peelOk inner (ok (dty i , u0s)) rp)
+
 infer-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m hd {e A u} → GoodSig σ → FragCtx Γ → Frag e
   → infer′ k σ rs Γ e m hd ≡ ok (A , u)
   → Inf {σ} Γ m e A u
@@ -882,7 +951,16 @@ infer-sound k σ rs spec hd G FΓ (f-dty {i = i}) eq with lookupData σ i in leq
 ... | ok d with ok-inj eq
 ...   | refl = inf (Frag-dtyType (DataDecl.pqtys d) (proj₁ (FragSig.datas (GoodSig.frag G) i d leq)))
               (⇒-dty leq) ≈-refl
-infer-sound k σ rs m hd G FΓ f-ctor eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ {n} rs {Γ = Γ} m hd G FΓ (f-ctor {i = i} {j = j}) eq
+  with lookupData σ i in leq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok d with guard "constructor requires an expected data type" (nparams d ≡ᵇ 0) in geq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with guard "constructor requires an expected data type" (nidxs d ≡ᵇ 0) in nq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with lookupCtor d j in keq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok c = ctorInf k G d c leq (≡ᵇ-sound (guard-ok geq)) (≡ᵇ-sound (guard-ok nq)) keq eq
 
 -- match on data
 infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-mData {e = e} {P = P} {ars = ars} {bs = bs} Fe FP Fbs) eq with infer k σ rs Γ m e in ieq
@@ -2041,7 +2119,16 @@ checkTy-sound k σ rs G FΓ f-f32ty eq = ty (type-el ⇒-f32ty (conv-sound k σ 
 checkTy-sound k σ rs G FΓ f-wbool eq = ty (type-el ⇒-wboolty (conv-sound k σ (GoodSig.frag G) f-typ f-typ eq))
 checkTy-sound k σ rs G FΓ f-ze eq = ty (type-el ⇒-ze (conv-sound k σ (GoodSig.frag G) f-nat f-typ eq))
 checkTy-sound k σ rs G FΓ f-one eq = ty (type-el ⇒-one (conv-sound k σ (GoodSig.frag G) f-unit f-typ eq))
-checkTy-sound k σ rs G FΓ f-ctor eq = ⊥-elim (fail≢ok eq)
+checkTy-sound k σ {n} rs G FΓ (f-ctor {i = i} {j = j}) eq
+  with lookupData σ i in leq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok d with guard "constructor requires an expected data type" (nparams d ≡ᵇ 0) in geq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with guard "constructor requires an expected data type" (nidxs d ≡ᵇ 0) in nq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with lookupCtor d j in keq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok c = ⊥-elim (ctorNotType k (GoodSig.frag G) c eq)
 checkTy-sound k σ rs G FΓ f-rfl eq = ⊥-elim (fail≢ok eq)
 -- infer is stuck on a subterm. The clauses match the term, not the
 -- fragment witness, which is passed on whole.

@@ -126,6 +126,7 @@ no-spec-head-⇒ ns _ ⇒-empty = ns refl
 no-spec-head-⇒ ns _ (⇒-pi _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-idt _ _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-dty _) = ns refl
+no-spec-head-⇒ _ () (⇒-ctor _ _ _ _ _)
 no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
 no-spec-head-⇒ ns _ ⇒-f32ty = ns refl
@@ -337,6 +338,7 @@ spec-⇒-uses (⇒-mNat _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-mEmp D _) = spec-⇐-uses D
 spec-⇒-uses (⇒-mUnit _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-dty _) = refl
+spec-⇒-uses (⇒-ctor _ _ _ _ _) = refl
 spec-⇒-uses (⇒-mData _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-def _ _) = refl
 spec-⇒-uses (⇒-ann _ D) = spec-⇐-uses D
