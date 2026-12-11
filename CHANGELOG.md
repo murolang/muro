@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.17
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A check parses the prelude once per VM and reuses it for every later load. The imports written in one file load at the same time, and their books are joined in the order those imports are written, so the flat book is the same as before. A file reached by two imports is still checked once. When two imports fail, the error reported is the one from the import written first. A cycle between two imports of one file is reported with the same import chain as before.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.17.
+- `muro_visor` depends on `{:muro, "~> 0.27.17"}`.
+- Version 0.27.17.
+
 ## 0.27.14
 
 This is additive. A book that checked before still checks.
