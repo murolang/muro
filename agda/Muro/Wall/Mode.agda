@@ -19,21 +19,29 @@
 -- 3. no-erased-var-⊨. An erased variable has no derivation whose mode
 --    is not spec.
 --
--- at-mode-⊨ is the same-mode reading. AtMode marks a subterm that
--- every rule types at the mode of the conclusion:
+-- at-mode-⊨ is the same-mode reading. AtMode marks a spec head
+-- reached through the immediate subterm positions that its
+-- constructors list. Each listed position is typed at the mode of
+-- the conclusion by every rule that types the enclosing term:
 --   the body of a λ, the predecessor of suc, the function of an
---   application (not the argument: an erased argument is spec),
---   the body of an annotation, either component of a pair, the
---   scrutinee and the body of letp, the body of a rewrite (not the
---   equation: rwtMode is evid when the conclusion is run or evid),
+--   application, the body of an annotation, either component of a
+--   pair, the scrutinee and the body of letp, the body of a rewrite,
 --   the scrutinee, the zero, and the step of mNat, the scrutinee of
 --   mEmp, the scrutinee and the branch of mUnit, the scrutinee of
---   mData (not a branch: b-skip does not type the arm), the seed of
---   an unfold (not the function: t-unfR types pair h t, while the
---   subject function is the pair instantiated at the seed), the
---   scrutinee of uncons, and an argument of an F32 operator.
+--   mData, the seed of an unfold, the scrutinee of uncons, and an
+--   operand of an F32 operator.
 -- A spec head at such a position has no derivation whose mode is not
 -- spec. A constructor spine is never such a position (spine-not-at).
+--
+-- AtMode does not list every premise of ⊨⁰ that is typed at the mode
+-- of the conclusion. Premises it has no constructor for include the
+-- argument of an application under t-app-aff and t-app-reuse (at m;
+-- t-app-era reads it in spec), the equation of a rewrite when m is
+-- evid (rwtMode evid is evid), the function of an unfold under
+-- t-unf (at m), the arm of a data match under b-∷ (at m; b-skip does
+-- not type the arm), and an affine or reuse constructor field
+-- (fieldMode q m is m; an erased field is spec). A spec head in one
+-- of these premises is not an AtMode position.
 --
 -- Not claimed here. ⊨ types rfl in every mode, including run
 -- (t-rfl). The refusal of refl in run is no-run-rfl on ⊢, and the
