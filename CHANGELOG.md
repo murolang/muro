@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.21
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A constructor field whose type is a definition that recurses on a variable, such as `Le lo hi` from `std:le.muro` where both ends are earlier `Nat` fields of that constructor, is accepted when no unfolding of that definition can mention the data type being declared. Before, the positivity check ran out of fuel on such a field and refused the constructor as not strictly positive. A field that can mention the data type negatively, directly or through such a definition, is still refused with `constructor is not strictly positive`. With the declaration accepted, a `repr` treats `Le lo hi` as an evidence field: decode computes `lo <= hi` and refuses the value with `{:constraint, ctor, index}` when it does not hold, and encode drops the field.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.21.
+- `muro_visor` depends on `{:muro, "~> 0.27.21"}`.
+- Version 0.27.21.
+
 ## 0.27.20
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
@@ -11,6 +23,7 @@ A `repr` evidence field `Le a b` from `std:le.muro` also accepts an endpoint tha
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.20.
 - `muro_visor` depends on `{:muro, "~> 0.27.20"}`.
 - Version 0.27.20.
+
 ## 0.27.19
 
 This is additive. `muro check` with no path or one path prints the same report, with the same exit code, as before.

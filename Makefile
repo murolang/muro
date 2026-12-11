@@ -36,7 +36,8 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # `Muro.FailDirect` imports `Muro.AsyncFail`. `MeetsF` is the rendezvous
 # meeting on the original processes, and `meet-fail-direct` recurses on
 # the finite chain.
-# Check is structurally recursive on the term, with fuel only where it reduces.
+# Check is structurally recursive on the term, with fuel only where it reduces
+# or where the positivity cover unfolds a definition.
 # Productive is the observation theorem for an accepted unfold. It is --safe --without-K
 # and is not imported by Check or Soundness. Reals is the evidence Cauchy
 # real and the absolute projection onto a finite binary32 value. It is

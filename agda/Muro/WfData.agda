@@ -5,8 +5,11 @@
 -- data declaration and each constructor type. For a constructor it
 -- skips nparams leading Π binders, then demands that every remaining
 -- domain passes posField and that the end is the data type applied to
--- nparams + nidxs arguments (checkTelPos, via skipCtor). This module
--- turns a successful run into GoodSig and WfData.
+-- nparams + nidxs arguments (checkTelPos, via skipCtor). posField
+-- accepts a domain whose cover mentionsD is false, recorded as Pos by
+-- pos-clear, and otherwise the fuelled walk. This module stores Pos
+-- and does not inspect its constructor. It turns a successful run
+-- into GoodSig and WfData.
 --
 --   CtorShape   the telescope, with Pos on every domain after the
 --               parameters (index binders included: the checker does
