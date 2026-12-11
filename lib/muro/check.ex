@@ -3032,8 +3032,19 @@ defmodule Muro.Check do
 
           {:error, _} ->
             case lookup_ctor(book, name) do
-              {:ok, _} ->
-                {:error, "constructor requires an expected data type"}
+              {:ok, {d, dname, _i, c}} ->
+                # ⇒-ctor: no parameters, no indices, and the closed
+                # constructor type converts to the data type. A field
+                # leaves a Π, which does not convert, and the message
+                # stays the one ⇐-ctor's callers already remap.
+                if Map.get(d, :params, []) == [] and Map.get(d, :indices, []) == [] do
+                  case conv(k, book, [], c.type, {:def, dname}) do
+                    :ok -> {:ok, {{:def, dname}, u0s(n)}}
+                    _ -> {:error, "constructor requires an expected data type"}
+                  end
+                else
+                  {:error, "constructor requires an expected data type"}
+                end
 
               err ->
                 err
