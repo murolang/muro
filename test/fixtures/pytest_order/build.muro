@@ -1,0 +1,14 @@
+choreography build
+  roles builder, pages, index
+  builder -> pages : render
+  builder -> index : restore
+  builder chooses
+    fresh: builder -> index : merge
+    pinned: builder -> index : keep
+
+family run : build per key
+
+temporal restore-first : run :=
+  forall (k : key). always ((done k (builder -> index : merge)) implies (done k (builder -> index : restore)))
+
+def book : run Nat := 0

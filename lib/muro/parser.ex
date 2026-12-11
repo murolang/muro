@@ -2686,7 +2686,10 @@ defmodule Muro.Parser do
         {:ok, {:boolean}, after_kw(s, "boolean")}
 
       word_kw?(s, "integer") ->
-        {:ok, {:integer}, after_kw(s, "integer")}
+        parse_repr_integer(s)
+
+      word_kw?(s, "timestamp") ->
+        parse_repr_timestamp(s)
 
       word_kw?(s, "nil") ->
         {:ok, {nil}, after_kw(s, "nil")}
@@ -2723,6 +2726,32 @@ defmodule Muro.Parser do
 
       true ->
         with {:ok, name, rest} <- ident(s), do: {:ok, {:ref, name}, rest}
+    end
+  end
+
+  # `integer string` is one shape. `integer` alone stays the integer shape,
+  # so `integer else 0` is unchanged.
+  defp parse_repr_integer(s) do
+    rest = after_kw(s, "integer")
+    looked = skip(rest)
+
+    if word_kw?(looked, "string") do
+      {:ok, {:integer_string}, after_kw(looked, "string")}
+    else
+      {:ok, {:integer}, rest}
+    end
+  end
+
+  # `timestamp minutes` is one shape. `timestamp` alone is the seconds shape.
+  # Both words are shapes only here. Outside a repr body they are names.
+  defp parse_repr_timestamp(s) do
+    rest = after_kw(s, "timestamp")
+    looked = skip(rest)
+
+    if word_kw?(looked, "minutes") do
+      {:ok, {:timestamp_minutes}, after_kw(looked, "minutes")}
+    else
+      {:ok, {:timestamp}, rest}
     end
   end
 

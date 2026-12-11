@@ -43,10 +43,13 @@ defmodule Muro.Gen do
   one C target, and the `.mjs`, the `.d.ts`, and the `.d.mts` of one
   JavaScript target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
   An `:exunit` entry emits with `Muro.Emit.ExUnitSuite.render/4`.
-  A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`.
+  A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
+  with a session, a choreography, or a keyed family also carries the
+  order checker and one order test per protocol in that file.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
-  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`. A `:family_json`
+  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
+  A `:family_json`
   entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
   entry emits with `Muro.Emit.FamilyOutline.mermaid/1`. A `:c` entry calls
   `Muro.Emit.C.prepare/2` and writes the `.c` target and the `.h`

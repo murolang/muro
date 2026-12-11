@@ -24,11 +24,15 @@ defmodule Muro.Manifest do
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
       `kind: :csharp_test`, `kind: :fsm`,
       `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-      `kind: :js`, `kind: :go`, `kind: :v`, `kind: :mbi`, `kind: :family_json`,
+      `kind: :js`, `kind: :go`, `kind: :v`, `kind: :mbi`,
+      `kind: :family_json`,
       or `kind: :mermaid`.
       For `:exunit`, an optional `impl:` alias is the implementation
       the suite tests by default. For `:pytest`, `impl:` is a Python
-      module name. For `:rust_test`, `impl:` is a Rust path. For
+      module name. A `:pytest` entry on a book with a session, a
+      choreography, or a keyed family also emits the order checker
+      and one order test per protocol. The header comment and the
+      target rules are unchanged. For `:rust_test`, `impl:` is a Rust path. For
       `:csharp_test`, `impl:` is a C# type name. An optional
       `imports:` boolean is valid for all four.
       `imports: true` collects closed equations from the files that
