@@ -26,6 +26,24 @@ defmodule Muro.EmitAsmScopeTest do
     end
   end
 
+  test "--explain on a string-bearing book returns the c:string refusal, not an asm:scope list" do
+    book =
+      book!("""
+      def hello : run String := "hi"
+
+      def early : run Nat := 0
+
+      def late : run Bytes := bytesCat b"a" b"b"
+      """)
+
+    for mode <- [:alloc, :slots] do
+      assert Muro.Emit.Asm.render(book, "p", lowering: mode) == {:error, "c:string: run hello"}
+
+      assert Muro.Emit.Asm.render(book, "p", lowering: mode, explain: true) ==
+               {:error, "c:string: run hello"}
+    end
+  end
+
   test "a book inside the fragment is the same file with --explain" do
     book = book!("def good : run U8 := toU8 1\n")
 

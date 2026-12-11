@@ -100,7 +100,7 @@ mix muro.emit path.muro --backend rust      # <name>.rs; each session is a typed
 mix muro.emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
 mix muro.emit path.muro --fuel 5000000
 mix muro.emit path.muro --backend zig       # <name>.zig
-mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat or the zero-heap protocol fragment, plus session steppers; a session outside the fragment is omitted. A refusal is `asm:scope: run <name>: <reason>`. --explain lists every such run. --asm-skip-unsupported skips a run outside the fragment. --asm-prefix TEXT prepends TEXT to every symbol that file defines
+mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat or the zero-heap protocol fragment, plus session steppers; a session outside the fragment is omitted. A refusal is `asm:scope: run <name>: <reason>`. --explain lists every run whose refusal is `asm:scope`; a `c:string` refusal is returned before that listing. --asm-skip-unsupported skips a run outside the fragment. --asm-prefix TEXT prepends TEXT to every symbol that file defines
 mix muro.emit path.muro --backend js        # <name>.mjs, <name>.d.ts, and <name>.d.mts; node runs the module. A cross is create(host)
 mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run
 mix muro.emit path.muro --backend haskell   # <stem>.hs: one Safe module; strict runs; Nat as Natural; a lazy stream tail; a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
