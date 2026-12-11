@@ -19,7 +19,7 @@ open import Data.Fin.Base using (Fin; zero; suc; toℕ)
 open import Data.List.Base as List using (List; []; _∷_; length; take; drop)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc; _≡ᵇ_; _≤ᵇ_; _<ᵇ_; _+_; _⊔_; _≤_; _<_; z≤n; s≤s)
-open import Data.Nat.Properties using (≡ᵇ⇒≡)
+open import Data.Nat.Properties using (≡ᵇ⇒≡; n<1+n)
 open import Data.Nat.Induction using (<-wellFounded; Acc; acc)
 open import Data.Nat.Show using (show)
 open import Data.Product.Base using (_×_; _,_; proj₁; proj₂)
@@ -1895,20 +1895,89 @@ instParams k σ t (p ∷ ps) with whnf k σ t
 ... | ok (pi _ _ B)   = instParams k σ (inst B p) ps
 ... | ok _            = fail "constructor type has too few parameter binders"
 
--- A field is strictly positive in data type i when, after unfolding,
--- i is absent, or i is the head of a spine whose arguments do not
--- contain i, or i occurs only to the right of a Π whose domain does
--- not contain i. A product is positive on both sides. i inside an
--- argument of i is refused (no nested inductives). Another data type
--- is not opaque: its parameters are instantiated and every field is
--- held to the same test, so i stored there and placed in a domain is
--- refused. A type already being unfolded is the inductive occurrence.
--- Fuel exhaustion is refusal. checkData sits outside ⊢; this restores
--- the invariant ⊢ relies on.
+-- A cover of data type i. true when some finite unfolding of t might
+-- mention i, so positivity falls through to the fuelled walk. false
+-- when every match branch, unfolding each definition at most once, is
+-- free of i. Fuel 0 is true. Fuel drops only when a definition is
+-- unfolded. A data type is true, so the fuelled walk still opens it.
+-- A name with no body is false. It does not unfold to i.
+mentionsAcc : ∀ {n} (k : ℕ) → Acc _<_ k → Sig → ℕ → List ℕ → Tm n → Bool
+mentionsAcc zero    _        _ _ _     _ = true
+mentionsAcc (suc k) (acc rs) σ i stack t = go t
+  where
+  mutual
+    go : ∀ {m} → Tm m → Bool
+    go (var _)      = false
+    go typ          = false
+    go (pi _ A B)   = go A ∨ go B
+    go (lam _ A u)  = go A ∨ go u
+    go (app f a)    = go f ∨ go a
+    go nat          = false
+    go ze           = false
+    go (su u)       = go u
+    go unit         = false
+    go one          = false
+    go empty        = false
+    go (dty _)      = true
+    go (ctor _ _)   = false
+    go (mData e P _ bs) = go e ∨ go P ∨ gos bs
+    go (mNat e P z s)   = go e ∨ go P ∨ go z ∨ go s
+    go (mEmp e P)       = go e ∨ go P
+    go (mUnit e P u)    = go e ∨ go P ∨ go u
+    go (idt A a b)      = go A ∨ go a ∨ go b
+    go rfl              = false
+    go (rwt e P u)      = go e ∨ go P ∨ go u
+    go (def j)          = unfold j
+    go (ann e A)        = go e ∨ go A
+    go (prod A B)       = go A ∨ go B
+    go (pair a b)       = go a ∨ go b
+    go (letp e u)       = go e ∨ go u
+    go (nu F)           = go F
+    go (unf s f)        = go s ∨ go f
+    go (ucons s)        = go s
+    go i64              = false
+    go f32ty            = false
+    go (tensor d s)     = go d ∨ go s
+    go (addi a b)       = go a ∨ go b
+    go (muli a b)       = go a ∨ go b
+    go (addt u v)       = go u ∨ go v
+    go (toi64 u)        = go u
+    go (packi a b)      = go a ∨ go b
+    go (word _ ts)      = gos ts
+    go (f32 _ ts)       = gos ts
+
+    gos : ∀ {m} → List (Tm m) → Bool
+    gos []       = false
+    gos (u ∷ us) = go u ∨ gos us
+
+    unfold : ℕ → Bool
+    unfold j with elemℕ j stack | lookupDef σ j
+    ... | true  | _      = false
+    ... | false | fail _ = false
+    ... | false | ok d   = mentionsAcc k (rs (n<1+n k)) σ i (j ∷ stack) (Def.dbody d)
+
+mentionsD : ∀ {n} → ℕ → Sig → ℕ → List ℕ → Tm n → Bool
+mentionsD k σ i stack t = mentionsAcc k (<-wellFounded k) σ i stack t
+
+-- A field is strictly positive in data type i when a cover of its type
+-- does not mention i, or, after unfolding, i is absent, or i is the
+-- head of a spine whose arguments do not contain i, or i occurs only
+-- to the right of a Π whose domain does not contain i. The cover keeps
+-- every match branch and unfolds each definition at most once. A cover
+-- that might mention i falls through to the fuelled walk. A product is
+-- positive on both sides. i inside an argument of i is refused (no
+-- nested inductives). Another data type is not opaque: its parameters
+-- are instantiated and every field is held to the same test, so i
+-- stored there and placed in a domain is refused. A type already being
+-- unfolded is the inductive occurrence. Fuel exhaustion is refusal.
+-- checkData sits outside ⊢; this restores the invariant ⊢ relies on.
 mutual
   absentD : ∀ {n} → ℕ → Sig → ℕ → List ℕ → Tm n → Bool
   absentD zero _ _ _ _ = false
-  absentD (suc k) σ i seen t = absentWhnf k σ i seen (whnf (suc k) σ t)
+  absentD (suc k) σ i seen t =
+    if mentionsD (suc k) σ i [] t
+    then absentWhnf k σ i seen (whnf (suc k) σ t)
+    else true
 
   absentWhnf : ∀ {n} → ℕ → Sig → ℕ → List ℕ → Result (Tm n) → Bool
   absentWhnf k σ i seen (ok t)  = absentGo k σ i seen t
@@ -1979,7 +2048,10 @@ mutual
 
   posField : ∀ {n} → ℕ → Sig → ℕ → List ℕ → Tm n → Bool
   posField zero _ _ _ _ = false
-  posField (suc k) σ i seen t = posWhnf k σ i seen (whnf (suc k) σ t)
+  posField (suc k) σ i seen t =
+    if mentionsD (suc k) σ i [] t
+    then posWhnf k σ i seen (whnf (suc k) σ t)
+    else true
 
   posWhnf : ∀ {n} → ℕ → Sig → ℕ → List ℕ → Result (Tm n) → Bool
   posWhnf _ _ _ _ (fail _)        = false

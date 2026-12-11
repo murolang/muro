@@ -7,8 +7,9 @@ defmodule Muro.Check do
   alias Muro.{Ast, Grade, Place, Print, Repr, Subst, Word, WordLaw, WordLink}
 
   # Default fuel. Fuel bounds reduction (whnf, conversion, isData, the
-  # index-clash test); everything else is structural recursion on the
-  # term, as in Agda's Muro.Check.
+  # index-clash test) and the positivity cover, which spends one unit
+  # each time it unfolds a definition. Everything else is structural
+  # recursion on the term, as in Agda's Muro.Check.
   # Running out is reported as an error, never as a silently unreduced term.
   @fuel 2000
   @out_of_fuel "out of fuel (the checker gave up reducing; raise the fuel)"
@@ -6499,20 +6500,32 @@ defmodule Muro.Check do
     end
   end
 
-  # A field is strictly positive in D when, after unfolding, D is absent,
-  # or D is the head of a spine whose arguments do not contain D, or D
-  # occurs only to the right of a Π whose domain does not contain D.
-  # A product is positive on both sides. D inside an argument of D is
-  # refused. Another data type is not opaque: its parameters are
-  # instantiated and every field is held to the same test, so D stored
-  # there and placed in a domain is refused. A type already on `seen`
-  # is the inductive occurrence. A field that does not reduce in the
-  # fuel is refused (Agda: posField).
+  # A field is strictly positive in D when a cover of its type does not
+  # mention D, or, after unfolding, D is absent, or D is the head of a
+  # spine whose arguments do not contain D, or D occurs only to the right
+  # of a Π whose domain does not contain D. The cover unfolds each
+  # definition at most once and keeps every match branch. A cover that
+  # might mention D falls through to the fuelled walk, so a match that
+  # reduces to a branch free of D is still accepted, and a field that
+  # still does not reduce in the fuel is still refused. A product is
+  # positive on both sides. D inside an argument of D is refused.
+  # Another data type is not opaque: its parameters are instantiated and
+  # every field is held to the same test, so D stored there and placed
+  # in a domain is refused. A type already on `seen` is the inductive
+  # occurrence. (Agda: mentionsD, posField.)
   defp field_pos?(k, book, dname, t), do: field_pos?(k, book, dname, t, MapSet.new())
 
   defp field_pos?(0, _book, _dname, _t, _seen), do: false
 
   defp field_pos?(k, book, dname, t, seen) do
+    if mentions_d?(k, book, dname, t, MapSet.new()) do
+      field_pos_whnf(k, book, dname, t, seen)
+    else
+      true
+    end
+  end
+
+  defp field_pos_whnf(k, book, dname, t, seen) do
     case whnf(k, book, t) do
       {:ok, {:pi, _, a, _, b}} ->
         absent?(k, book, dname, a, seen) and field_pos?(k - 1, book, dname, b, seen)
@@ -6573,11 +6586,221 @@ defmodule Muro.Check do
   defp absent?(0, _book, _dname, _t, _seen), do: false
 
   defp absent?(k, book, dname, t, seen) do
+    if mentions_d?(k, book, dname, t, MapSet.new()) do
+      absent_whnf(k, book, dname, t, seen)
+    else
+      true
+    end
+  end
+
+  defp absent_whnf(k, book, dname, t, seen) do
     case whnf(k, book, t) do
       {:ok, t1} -> absent_go?(k - 1, book, dname, t1, seen)
       _ -> false
     end
   end
+
+  # True when some finite unfolding of `t` might mention `dname`. False
+  # when every match branch, unfolding each definition at most once, is
+  # free of it. Fuel 0 is true, so the caller does not take the shortcut.
+  # Fuel drops only when a definition is unfolded. Any data type is true:
+  # the fuelled walk opens it, and skipping one could hide `dname` in a
+  # field. An axiom, a param, and a name with no body are false. They do
+  # not unfold to `dname`. A form this walk does not know is true.
+  defp mentions_d?(0, _book, _dname, _t, _stack), do: true
+
+  defp mentions_d?(k, book, dname, t, stack), do: mentions_go?(k, book, dname, t, stack)
+
+  defp mentions_any?(k, book, dname, stack, terms),
+    do: Enum.any?(terms, &mentions_d?(k, book, dname, &1, stack))
+
+  defp mentions_go?(k, book, dname, {:pi, _, a, _, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:prod, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:lam, _, a, _, t}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, t])
+
+  defp mentions_go?(k, book, dname, {:app, f, a}, stack),
+    do: mentions_any?(k, book, dname, stack, [f, a])
+
+  defp mentions_go?(k, book, dname, {:pair, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:idt, a, x, y}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, x, y])
+
+  defp mentions_go?(k, book, dname, {:ann, e, a}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, a])
+
+  defp mentions_go?(k, book, dname, {:su, t}, stack),
+    do: mentions_d?(k, book, dname, t, stack)
+
+  defp mentions_go?(k, book, dname, {:letp, e, t}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, t])
+
+  defp mentions_go?(k, book, dname, {:nu, f}, stack),
+    do: mentions_d?(k, book, dname, f, stack)
+
+  defp mentions_go?(k, book, dname, {:unf, s, f}, stack),
+    do: mentions_any?(k, book, dname, stack, [s, f])
+
+  defp mentions_go?(k, book, dname, {:ucons, s}, stack),
+    do: mentions_d?(k, book, dname, s, stack)
+
+  defp mentions_go?(k, book, dname, {:matom, e, p, bs}, stack) do
+    mentions_any?(k, book, dname, stack, [e, p]) or
+      Enum.any?(bs, fn {_, b} -> mentions_d?(k, book, dname, b, stack) end)
+  end
+
+  defp mentions_go?(k, book, dname, {:mnat, e, p, z, s}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, p, z, s])
+
+  defp mentions_go?(k, book, dname, {:mdata, e, p, bs}, stack) do
+    mentions_any?(k, book, dname, stack, [e, p]) or
+      Enum.any?(bs, fn {_, _, b} -> mentions_d?(k, book, dname, b, stack) end)
+  end
+
+  defp mentions_go?(k, book, dname, {tag, e, p, bs}, stack) when tag in [:mwbool, :mopt] do
+    mentions_any?(k, book, dname, stack, [e, p]) or
+      Enum.any?(bs, fn {_, _, b} -> mentions_d?(k, book, dname, b, stack) end)
+  end
+
+  defp mentions_go?(k, book, dname, {:memp, e, p}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, p])
+
+  defp mentions_go?(k, book, dname, {:munit, e, p, u}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, p, u])
+
+  defp mentions_go?(k, book, dname, {:rwt, e, p, t}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, p, t])
+
+  defp mentions_go?(k, book, dname, {:tensor, d, s}, stack),
+    do: mentions_any?(k, book, dname, stack, [d, s])
+
+  defp mentions_go?(k, book, dname, {:addi, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:muli, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:addt, t, u}, stack),
+    do: mentions_any?(k, book, dname, stack, [t, u])
+
+  defp mentions_go?(k, book, dname, {:toi64, t}, stack),
+    do: mentions_d?(k, book, dname, t, stack)
+
+  defp mentions_go?(k, book, dname, {:word, _, args}, stack),
+    do: mentions_any?(k, book, dname, stack, args)
+
+  defp mentions_go?(k, book, dname, {:f32, _, args}, stack),
+    do: mentions_any?(k, book, dname, stack, args)
+
+  defp mentions_go?(k, book, dname, {:scat, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:slen, a}, stack),
+    do: mentions_d?(k, book, dname, a, stack)
+
+  defp mentions_go?(k, book, dname, {:seq, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:bcat, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:blen, a}, stack),
+    do: mentions_d?(k, book, dname, a, stack)
+
+  defp mentions_go?(k, book, dname, {:beq, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:xlen, a}, stack),
+    do: mentions_d?(k, book, dname, a, stack)
+
+  defp mentions_go?(k, book, dname, {:xeq, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:bget, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:aget, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:btil, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:baft, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:bunc, a}, stack),
+    do: mentions_d?(k, book, dname, a, stack)
+
+  defp mentions_go?(k, book, dname, {:sbytes, a}, stack),
+    do: mentions_d?(k, book, dname, a, stack)
+
+  defp mentions_go?(k, book, dname, {:bsub, a, b, c}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b, c])
+
+  defp mentions_go?(k, book, dname, {tag, ty, z, f, s}, stack) when tag in [:bfold, :afold],
+    do: mentions_any?(k, book, dname, stack, [ty, z, f, s])
+
+  defp mentions_go?(k, book, dname, {:packi, a, b}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, b])
+
+  defp mentions_go?(k, book, dname, {:bisim, s, t}, stack),
+    do: mentions_any?(k, book, dname, stack, [s, t])
+
+  defp mentions_go?(k, book, dname, {:def, n}, stack) do
+    cond do
+      n == dname or data_name?(book, n) ->
+        true
+
+      MapSet.member?(stack, n) ->
+        false
+
+      true ->
+        case lookup_def(book, n) do
+          {:ok, %{kind: kind}} when kind in [:axiom, :param] ->
+            false
+
+          {:ok, %{body: body}} when not is_nil(body) ->
+            mentions_d?(k - 1, book, dname, body, MapSet.put(stack, n))
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp mentions_go?(_k, _book, _dname, t, _stack)
+       when t in [
+              :typ,
+              :nat,
+              :ze,
+              :unit,
+              :one,
+              :empty,
+              :rfl,
+              :i64,
+              :f32ty,
+              :atom,
+              :string,
+              :bytes,
+              :slice
+            ],
+       do: false
+
+  defp mentions_go?(_k, _book, _dname, {:var, _}, _stack), do: false
+  defp mentions_go?(_k, _book, _dname, {:nat, n}, _stack) when is_integer(n), do: false
+  defp mentions_go?(_k, _book, _dname, {:atom, _}, _stack), do: false
+  defp mentions_go?(_k, _book, _dname, {:slit, _}, _stack), do: false
+  defp mentions_go?(_k, _book, _dname, {:blit, _}, _stack), do: false
+  defp mentions_go?(_k, _book, _dname, {:hole, _}, _stack), do: false
+  defp mentions_go?(_k, _book, _dname, {:ctor, _}, _stack), do: false
+
+  defp mentions_go?(_k, _book, _dname, _t, _stack), do: true
 
   defp absent_go?(k, book, dname, {:pi, _, a, _, b}, seen),
     do: absent?(k, book, dname, a, seen) and absent?(k, book, dname, b, seen)
