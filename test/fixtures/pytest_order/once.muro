@@ -1,0 +1,21 @@
+data Step : Type where
+  drained : Step
+
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+
+meet deploy : server with task buffer 1
+
+family rollout : deploy per key of Step
+  drained never held
+  publish once, held until drained resolved for every key
+
+def book : run Nat := 0

@@ -1,0 +1,9 @@
+data Bool : Type where
+  true : Bool
+  false : Bool
+
+repr Bool := boolean
+
+session ping := recv Bool end
+
+def book : run Nat := 0

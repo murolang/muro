@@ -17,13 +17,14 @@ The books are `examples/repr.muro` and `examples/repr_names.muro`.
 
 ## Syntax
 
-`repr` is a keyword only in `repr Name :=`. A constructor `repr : Box` and `def repr : run Nat := 0` stay names. The words `boolean`, `integer`, `nil`, `list`, `optional`, `nullable`, `tuple`, `map`, `open`, `interned`, `map_of`, and `else` are keywords only inside a repr body. A type with one of those names cannot be named in a shape. `string` is a keyword only in `interned string`. Outside a repr body, `interned`, `map_of`, and `else` are ordinary names: `def else`, a constructor `interned`, and `data map_of` are definitions.
+`repr` is a keyword only in `repr Name :=`. A constructor `repr : Box` and `def repr : run Nat := 0` stay names. The words `boolean`, `integer`, `nil`, `list`, `optional`, `nullable`, `tuple`, `map`, `open`, `interned`, `map_of`, `else`, `timestamp`, and `minutes` are keywords only inside a repr body. A type with one of those names cannot be named in a shape. `string` is a keyword only in `interned string` and in `integer string`. Outside a repr body, `interned`, `map_of`, `else`, `timestamp`, and `minutes` are ordinary names: `def else`, `def timestamp`, a constructor `interned`, and `data map_of` are definitions.
 
 ```
 repr       ::= "repr" ident ":=" (shape | variant ("|" variant)*)
 variant    ::= ident "=>" shape
 shape      ::= tight ("else" fallback)*
-tight      ::= "boolean" | "integer" | "nil" | atom-lit | string-lit
+tight      ::= "boolean" | "integer" | "integer" "string" | "nil" | atom-lit | string-lit
+             | "timestamp" | "timestamp" "minutes"
              | "interned" "string"
              | ident
              | "list" tight | "optional" tight | "nullable" tight
@@ -54,6 +55,9 @@ The subject is a declared `data` type with no parameters and no indices, or `Nat
 | --- | --- | --- |
 | `boolean` | `true` / `false` | `:true` / `:false` |
 | `integer` | a non-negative integer | `Nat`, the same integer |
+| `integer string` | a string of decimal digits | `Nat`, that integer |
+| `timestamp` | an ISO-8601 string with an offset | `Nat`, seconds since the Unix epoch |
+| `timestamp minutes` | the same string | `Nat`, minutes since the Unix epoch |
 | `nil` | `nil` | the constructor the shape is bound to |
 | `:circle` | the atom `:circle` | that constructor, or a fixed tag |
 | `"circle"` | the string `"circle"` | that constructor, or a fixed tag |
@@ -69,9 +73,9 @@ The subject is a declared `data` type with no parameters and no indices, or `Nat
 
 `boolean` is valid only for a type with exactly two constructors, both nullary, named `true` and `false`. Any other pair is a choice: `on => :true | off => :false`. The refusal says so.
 
-`integer` is valid for `Nat`: a field of type `Nat`, or `repr Nat := integer`. A bare name `Nat` in a shape means `integer`.
+`integer` is valid for `Nat`: a field of type `Nat`, or `repr Nat := integer`. A bare name `Nat` in a shape means `integer`. `timestamp`, `timestamp minutes`, and `integer string` are valid for the same `Nat`. `repr Nat := timestamp` is that codec for the whole type.
 
-A bare name other than `Nat` is a type that has its own repr. A reference to a type with no repr is refused, and the error names the type. A type may refer to itself, and two types may refer to each other. Decoding terminates because the input is finite, but only after a shape has matched a host class. `repr Loop := Loop` is refused: a cycle of bare names would decode the same term forever. The message says the repr must match nil, a boolean, an integer, a literal, a list, a tuple, or a map before it refers to itself. `interned string` and `map_of` consume a host value, so they break such a cycle the way a list does.
+A bare name other than `Nat` is a type that has its own repr. A reference to a type with no repr is refused, and the error names the type. A type may refer to itself, and two types may refer to each other. Decoding terminates because the input is finite, but only after a shape has matched a host class. `repr Loop := Loop` is refused: a cycle of bare names would decode the same term forever. The message says the repr must match nil, a boolean, an integer, a literal, a list, a tuple, or a map before it refers to itself. `interned string`, `map_of`, `timestamp`, `timestamp minutes`, and `integer string` consume a host value, so they break such a cycle the way a list does.
 
 `list S` is valid for a field whose type is list-like, by shape rather than by name: one parameter, exactly two constructors, one nullary, one with two fields, the first of the parameter's type and the second the type applied to that parameter. The emitted code uses that type's constructor names. `S` is the element. An improper list is `{:not_list, v}`.
 
@@ -79,15 +83,32 @@ A bare name other than `Nat` is a type that has its own repr. A reference to a t
 
 ## Fields
 
-A `tuple` or a `map` is the whole body of a single-constructor repr, or the shape after `ctor =>`. A constant component (`nil`, an atom literal, a string literal) is a tag: decode checks it, encode emits it, and it consumes no field. Every other component binds the constructor's fields in declaration order. The number of binding components must equal the field count. The error names the constructor and both counts.
+A `tuple` or a `map` is the whole body of a single-constructor repr, or the shape after `ctor =>`. A constant component (`nil`, an atom literal, a string literal) is a tag: decode checks it, encode emits it, and it consumes no field. Every other component binds the constructor's fields in declaration order, apart from an evidence field of the form below, which binds nothing. The number of binding components must equal the number of fields that bind a host key. The error names the constructor and both counts.
 
-A component must suit the field. `integer` suits `Nat`. `boolean` suits the `true` / `false` type. A type name suits a field of that type. `list`, `optional`, and `nullable` suit a list-like or maybe-like field. `interned string`, `map_of`, and `else` have their own suits, below. A mismatch names the constructor, the field index, and the type.
+A component must suit the field. `integer`, `timestamp`, `timestamp minutes`, and `integer string` suit `Nat`. `boolean` suits the `true` / `false` type. A type name suits a field of that type. `list`, `optional`, and `nullable` suit a list-like or maybe-like field. `interned string`, `map_of`, and `else` have their own suits, below. A mismatch names the constructor, the field index, and the type.
 
 Do not nest a `tuple`, a `map`, or a choice inside a component. Name another type and give that type a repr. `map_of K => V` compiles `K` and `V` with the same rule, so a nested tuple, map, or choice inside them is refused the same way.
 
 A single-constructor type with a bare shape (not a tuple, a map, or a choice) is a newtype: exactly one field, unwrapped. In a choice, a constructor with exactly one field may also be unwrapped (`named => interned string`). A `tuple` or `map` after `ctor =>` always wraps every field. A nullary constructor's shape is a constant. `repr Template := map_of Key => list Entry` is that newtype rule when `Template` has one constructor whose field is such a list. It needs no special case.
 
 A choice names every constructor of the type exactly once. A missing, unknown, or repeated constructor is refused, and the error names it.
+
+## Evidence fields
+
+A field of type `Le a b` from `std:le.muro` binds no host key when each of `a` and `b` is a numeral or an earlier `Nat` field of that same constructor, and at least one of them is a numeral. A numeral is a closed `0` or a closed positive decimal. So `Le 1 n`, `Le n 5`, and `Le 0 1` qualify. When both `a` and `b` are earlier `Nat` fields, as in `Le lo hi`, the constructor is not strictly positive and the book is refused. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields.
+
+Decode computes whether `a` is less than or equal to `b`. When it is not, the reason is `{:constraint, ctor, index}` at that constructor's path. `index` counts the non-erased fields of the constructor, in declaration order, from 0. An erased field takes no position, so the count matches the fields the host value holds. A host-field error is reported before the constraint, so a value that is not an integer stays `{:not_integer, v}`. Encode drops the field. The wire has no key and no tuple slot for it.
+
+```
+import "std:le.muro"
+data Recipe : Type where
+  recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+repr Recipe := map { "baseQuantity" => integer }
+```
+
+`%{"baseQuantity" => 0}` is `{:error, {[], {:constraint, :recipe, 1}}}`. `%{"baseQuantity" => 360}` decodes, and encode writes `%{"baseQuantity" => 360}`.
+
+The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
 
 Map keys are the string or atom literals as written. A repeated key is refused. Without `open`, a key the repr does not list is `{:unexpected_key, key}`. With `open`, a key that names no declared key is ignored, whether it is an atom or a string. It is not kept, so `decode(encode(v), table)` is still `{:ok, v, table}`.
 
@@ -178,7 +199,7 @@ The ambiguity check treats `map_of` as the class of a map that accepts any keys.
 
 `S else v` is opt-in. Strict decoding stays the default. The fallback is visible in the book.
 
-`else` may follow only `boolean`, `integer`, or a bare type name that has its own repr. It is refused after `list`, `optional`, `nullable`, `tuple`, `map`, `map_of`, `interned string`, a choice, or another `else`. It is refused as the whole body of a repr and as the whole shape of a choice arm (`ctor => boolean else false`). The enclosing container must already have decided the host class, so the fallback can only sit in a component: a tuple or map entry, a `list` element, an `optional` or `nullable` payload, or a `map_of` key or value. Each refusal names the constructor and the field.
+`else` may follow only `boolean`, `integer`, or a bare type name that has its own repr. It is refused after `list`, `optional`, `nullable`, `tuple`, `map`, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, `integer string`, a choice, or another `else`. It is refused as the whole body of a repr and as the whole shape of a choice arm (`ctor => boolean else false`). The enclosing container must already have decided the host class, so the fallback can only sit in a component: a tuple or map entry, a `list` element, an `optional` or `nullable` payload, or a `map_of` key or value. Each refusal names the constructor and the field.
 
 The fallback value is written in the book. It is a nullary constructor of the field's type, or, for a `Nat` field, a numeral. An unknown name, a constructor that takes fields, or a numeral on a non-Nat field is refused. The message names the type and lists its nullary constructors. `Nat`'s nullary constructor is `0`. The codec writes the value: the integer for a numeral, the atom for a constructor.
 
@@ -223,6 +244,9 @@ The first error in a fixed order is the one returned: for an open map, an ambigu
 | `{:nil_not_allowed, nil}` | `nil` where the shape is not nullable and has no fallback |
 | `{:expected, literal, v}` | a constant tag did not match |
 | `{:no_variant, names, v}` | no constructor of the choice matched |
+| `{:constraint, ctor, index}` | `Le a b` from `std:le.muro` does not hold; `index` is the position of that field among the constructor's non-erased fields, from 0 |
+| `{:not_timestamp, v}` | `timestamp` or `timestamp minutes`, and `v` is not an accepted instant |
+| `{:not_integer_string, v}` | `integer string`, and `v` is not a string of decimal digits |
 
 A choice tries constructors in declaration order. A constructor whose host class and constant tags match is committed to. An error inside its fields is that error, with its own path, not `no_variant`. If none matches, the reason is `{:no_variant, names, v}`.
 
@@ -255,7 +279,7 @@ Encode returns the host value directly. It does not return an `:ok` tuple. A ter
 
 The check is conservative. A type name is replaced by the classes of that type's repr. `nullable S` adds nil. An unknown or recursive case overlaps, so it is refused. `else` is transparent: the check sees the inner shape. `interned string` is the string class minus the string literals sibling arms of the same choice name directly. `map_of` is the class of a map that accepts any keys.
 
-Two shapes are disjoint when their classes differ, or both are constants of one class with different values. Two tuples are disjoint when their arities differ or some position is disjoint. Two maps are disjoint when some key is required in both and those value shapes are disjoint, as with `"kind" => "circle"` and `"kind" => "square"`. Two open maps overlap, even when a required key holds different constants. Close the map when that key is the tag. Two integers, two lists, two nils, or two `interned string` arms overlap.
+Two shapes are disjoint when their classes differ, or both are constants of one class with different values. Two tuples are disjoint when their arities differ or some position is disjoint. Two maps are disjoint when some key is required in both and those value shapes are disjoint, as with `"kind" => "circle"` and `"kind" => "square"`. Two open maps overlap, even when a required key holds different constants. Close the map when that key is the tag. Two integers, two lists, two nils, or two `interned string` arms overlap. `timestamp`, `timestamp minutes`, and `integer string` are the string class. They overlap one another, a string literal, and `interned string`. An `integer` arm and a `timestamp` arm are disjoint.
 
 The same check applies inside a shape that has to pick, such as `nullable` of a type whose shape accepts nil.
 
@@ -264,6 +288,26 @@ The same check applies inside a shape that has to pick, such as `nullable` of a 
 `Nat` is a non-negative integer in the emitted module, so decode of an integer is that integer and encode returns it. Neither walks the value, and there is no upper bound, so a host that decodes untrusted input bounds the integer itself. A negative integer is `{:negative_integer, v}`. A float, a string, or `nil` is `{:not_integer, v}`.
 
 An interned name whose target is `Nat` is its index. `@muro_repr_nat_max`, set to `1_000_000` in the generated code, bounds how many names one table holds. A binary-numeral target, described above, is the other numeral a name may use. Its terms are as deep as the bit count, not as deep as the index. `std:suc_bin.muro` is a library successor on `List Bit`; it is not an interned-name target.
+
+## Time and digit strings
+
+`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z` and no fraction. `2026-12-09T23:00:00Z` is `1796857200`. Encode of that nat is the same string. `2025-12-09T23:00:00Z` is `1765321200`.
+
+The letter `T` is required. An offset is `Z`, `z`, or `±hh:mm` with a colon. `Z` and `-00:00` are UTC. The offset's hours are `00` through `23` and its minutes are `00` through `59`, so `+14:00` is accepted and `+24:00` is refused. `+02` and `+0200` are refused. A missing offset, a date with no time, and a time before the epoch are `{:not_timestamp, v}`. `1970-01-01T00:00:00Z` is `0`. `1970-01-01T00:00:00+01:00` is before the epoch. `1969-12-31T23:00:00-02:00` is `3600`, because the offset lands after the epoch. `2026-12-09T23:00:00+02:00` is `1796850000` and encodes as `2026-12-09T21:00:00Z`. `2026-12-09T23:00:00-06:00` is `1796878800` and encodes as `2026-12-10T05:00:00Z`.
+
+Hours are `00` through `23`. Minutes and seconds are `00` through `59`. A leap second `60` is refused. The date is a Gregorian date: `2024-02-29` and `2000-02-29` are accepted, and `2025-02-29` and `1900-02-29` are refused. The UTC instant is bounded below by the Unix epoch: the decoded seconds are never negative, so `utc >= 0` and `1970-01-01T00:00:00Z` is the earliest accepted instant, including when an offset moves the UTC instant. The UTC instant must also fall in the years `0000` through `9999`. The last accepted instant is `9999-12-31T23:59:59Z`, which is `253402300799`.
+
+A fraction is a dot and one or more digits. It is accepted only when every digit is `0`, so `.0` and `.000` are that instant and `.500` is refused. A dot with no digits is refused.
+
+`timestamp minutes` is that instant in minutes. `2026-12-09T23:00:00Z` is `29947620`. Decode refuses an instant whose seconds are not zero, including `2026-12-09T23:00:30Z`, and the reason stays `{:not_timestamp, v}`. A zero fraction on a whole minute is accepted. Encode writes seconds `:00` and the offset `Z`.
+
+`integer string` reads a string of decimal digits as `Nat`. One or more digits, with no sign, no space, no fraction, and no leading `+`. `"360"` and `"000360"` both decode to `360`. `"00"` decodes to `0`. `"360.000 "` is `{:not_integer_string, v}`. Encode writes the canonical digits, and writes `"0"` for zero.
+
+`else` does not follow these shapes. `repr Nat := timestamp else 0` stays `Nat is represented by integer`.
+
+In JavaScript, `integer` and `integer string` decode values up to 1_000_000; `timestamp` decodes to a bigint.
+
+Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock.
 
 ## In a host
 

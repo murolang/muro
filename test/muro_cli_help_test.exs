@@ -41,6 +41,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/emit",
     "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/haskell",
+    "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
