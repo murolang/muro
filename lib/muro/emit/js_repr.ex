@@ -832,6 +832,9 @@ defmodule Muro.Emit.JS.Repr do
   defp js_le({:n, n}) when is_integer(n), do: Integer.to_string(n) <> "n"
   defp js_le({:f, i}) when is_integer(i), do: "f#{i}"
 
+  defp js_le({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0,
+    do: "(f#{i} + #{k}n)"
+
   defp bad, do: "{ error: { path: [], reason: { k: \"bad_value\", value } } }"
   defp bad_of(v), do: "{ error: { path: [], reason: { k: \"bad_value\", value: #{v} } } }"
 
