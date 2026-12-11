@@ -154,7 +154,7 @@ pages:
   - file: pytest.md
     slug: pytest
     title: Pytest
-    summary: A book's closed equations become one pytest module. The tests call a Python module the host names. A skip is a marked test and is recorded.
+    summary: A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. The tests call a Python module the host names. A skip is a marked test and is recorded.
     section: Backends
   - file: rust-test.md
     slug: rust-test
