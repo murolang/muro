@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.25
+
+This is additive. A manifest without a `refused` entry behaves as before, and `muro gen --check` still prints only `ok`.
+
+A manifest may list a book that must be refused. `muro.toml` uses `[[refused]]`, and `muro.exs` and `[package.metadata.muro]` use the same `refused` list. Each entry has `book`, `breaks` (one requirement name, or a non-empty list), and optionally `against`. `muro gen` and `muro gen --check` accept the entry only when the book parses, every declaration other than the named requirements checks, and each named requirement fails. They print `refused as expected: <book> (<names>)`, with the names in `breaks` order, and write nothing for the entry. Any other outcome is an error that names the entry: the book checks, another declaration fails, the book does not parse, or a named requirement is not a requirement of the book. `--skip-check` still checks a `refused` entry. An unknown key, a missing `book` or `breaks`, an empty `breaks`, a blank or repeated name, a path outside the project, and a missing file are manifest errors that name the entry. The TOML reader now accepts an array of basic strings, which `breaks` may use.
+
+`against` names another book and compares, for each name in `breaks`, the parsed formula in both books. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement or a formula that differs is an error.
+
+`muro check --expect-refused NAME [--against PATH] path.muro` applies the same rules to one book. Repeat `--expect-refused` for each requirement. Success prints the version and `refused as expected: <path> (<names>)` and exits 0. Any other outcome exits 1.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.25.
+- `muro_visor` depends on `{:muro, "~> 0.27.25"}`.
+- Version 0.27.25.
+
 ## 0.27.21
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
