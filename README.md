@@ -140,6 +140,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Rust | `--backend rust` | `.rs` |
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
+| Python | `--backend python` | one module on stdout: sessions, monitors, and dispatchers |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
@@ -153,7 +154,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, assembly, Haskell, and the four test backends refuse that book with `c:mayfail`.
+`--backend otp`, `--backend fsm`, and `--backend python` run a `may fail` arm (`down` on the machine). `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, assembly, Haskell, and the four test backends refuse that book with `c:mayfail`.
 
 ## Install
 

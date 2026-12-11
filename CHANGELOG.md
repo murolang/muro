@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`--backend python` prints one Python module for the fsm surface: sessions, choreography monitors, and keyed-family dispatchers. The module uses the standard library only. A step out of order is a returned value, and the step string is the one `--backend fsm` prints. `mix muro.gen` writes that file when an entry sets `kind: :python`. A case on a run, a repr payload, `may revert`, a `for every key` step, and a family contract are refused. Other backends are unchanged.
+
 ## 0.27.12
 
 Callers change nothing. This release is faster to check, and diagnostics and emitted output are unchanged.

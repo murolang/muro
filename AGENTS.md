@@ -57,6 +57,7 @@ mix muro.fill path.muro --def name          # fill one ? body by search; the che
 mix muro --version                          # the copy that ran
 mix muro.init                               # muro.exs and priv/muro/
 mix muro.emit path.muro --backend fsm           # one state machine per session, one dispatcher per keyed family, including `snapshot/1` and `waiting_on/2`, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout
+mix muro.emit path.muro --backend python        # that fsm surface as one Python module on stdout; save it as <stem>_fsm.py
 mix muro.emit path.muro --backend family-json   # the hold graph as JSON; a written doc is "doc" on the rule
 mix muro.emit path.muro --backend family-json --no-judge   # the same JSON, no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid       # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
@@ -105,6 +106,7 @@ mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dis
 mix muro.emit path.muro --backend haskell   # <stem>.hs: one Safe module; strict runs; Nat as Natural; a lazy stream tail; a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
 mix muro.emit path.muro --backend v         # <stem>.v: one V module; data, runs, Nat as a checked u64, a session as a step function; a choreography, a keyed family, and a temporal formula are refused
 mix muro.emit path.muro --backend fsm       # one state machine per session, one dispatcher per keyed family, including `snapshot/1` and `waiting_on/2`, one monitor per choreography, and one per-key dispatcher per family of a choreography, on stdout
+mix muro.emit path.muro --backend python    # that fsm surface as one Python module on stdout; save it as <stem>_fsm.py
 mix muro.emit path.muro --backend family-json # the hold graph as JSON; a written doc is "doc" on the rule
 mix muro.emit path.muro --backend family-json --no-judge # no family graph searched; each formula is "not judged"
 mix muro.emit path.muro --backend mermaid   # one flowchart per keyed family, and one sequence diagram per family of a choreography; a doc is the node label
