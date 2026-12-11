@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.24
+
+This is additive. A pytest entry without `checker` writes the same file as before.
+
+A `pytest` manifest entry may set `checker` to a relative `.py` path. `muro gen` then writes the order checker to that path as a module that imports only the standard library, and writes the test file at `target`. The test file adds the project root to `sys.path` and imports `cf_trace`, `f_trace`, `g_trace`, and `trace` from the checker, so a host without pytest can import the checker and check its own run as it happens. `muro gen --check` compares both files. A checker path that is not a Python module, equals `target`, is a directory, leaves the project, or collides with another target is a manifest error. A book with no session, choreography, or keyed family, and a graph the checker cannot prepare, write nothing when `checker` is set. Without `checker`, the checker stays in the test file.
+
+`muro emit --backend pytest --checker-only` prints that checker on stdout and writes no file. Another backend refuses the flag. `--impl` and `--imports` do not change the checker. A book with no protocol is refused with `pytest: no order checker: <path> has no session, choreography, or keyed family`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.24.
+- `muro_visor` depends on `{:muro, "~> 0.27.24"}`.
+- Version 0.27.24.
+
 ## 0.27.21
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
