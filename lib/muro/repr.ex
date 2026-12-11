@@ -24,8 +24,11 @@ defmodule Muro.Repr do
 
   A constructor field of type `Le a b` from `std:le.muro`, where `a` and
   `b` are numerals or earlier `Nat` fields of that constructor, binds no
-  host key. Decode computes the inequality and refuses the value when it
-  does not hold. Encode drops the field.
+  host key. A numeral is a closed `0`, a closed decimal, or a closed
+  chain of `suc` over a numeral. A chain of `suc` over an earlier `Nat`
+  field is that field plus one for each `suc`. Decode computes the
+  inequality and refuses the value when it does not hold. Encode drops
+  the field.
   """
 
   alias Muro.{Emit, Print, Std}
@@ -1456,7 +1459,9 @@ defmodule Muro.Repr do
 
   # Host fields are what the shape binds. A field `Le a b` from
   # `std:le.muro` binds nothing when `a` and `b` are numerals or earlier
-  # `Nat` fields of this constructor.
+  # `Nat` fields of this constructor. A closed chain of `suc` is a
+  # numeral. A chain of `suc` over an earlier `Nat` field is that field
+  # plus one for each `suc`.
   defp field_layout(data, ctor, ctx) do
     {host, layout, _} =
       ctor_slots(data, ctor, ctx)
@@ -1509,18 +1514,29 @@ defmodule Muro.Repr do
     end)
   end
 
-  # A closed 0 is `:ze`. A positive closed numeral is `{:nat, n}`.
-  defp nat_end(:ze, _env), do: {:ok, {:n, 0}}
-  defp nat_end({:nat, n}, _env) when is_integer(n) and n >= 0, do: {:ok, {:n, n}}
+  # A closed `0` is `:ze`. A closed decimal is `{:nat, n}`. A closed
+  # chain of `suc` over either is that value plus one per `suc`. The
+  # same chain over an earlier `Nat` field is that field plus one per
+  # `suc`. Anything else, a defined name or a computed term included,
+  # is not an endpoint.
+  defp nat_end(t, env), do: nat_spine(t, env, 0)
 
-  defp nat_end({:binder, name}, env) when is_binary(name) do
+  defp nat_spine({:su, t}, env, k), do: nat_spine(t, env, k + 1)
+  defp nat_spine(:ze, _env, k), do: {:ok, {:n, k}}
+
+  defp nat_spine({:nat, n}, _env, k) when is_integer(n) and n >= 0, do: {:ok, {:n, n + k}}
+
+  defp nat_spine({:binder, name}, env, k) when is_binary(name) do
     case Map.fetch(env, name) do
-      {:ok, i} -> {:ok, {:f, i}}
+      {:ok, i} -> {:ok, field_end(i, k)}
       :error -> :no
     end
   end
 
-  defp nat_end(_, _), do: :no
+  defp nat_spine(_, _, _), do: :no
+
+  defp field_end(i, 0), do: {:f, i}
+  defp field_end(i, k) when is_integer(k) and k > 0, do: {:f, i, k}
 
   defp attach_le({:ok, codec}, layout) do
     if Enum.any?(layout, &match?({:le, _, _, _}, &1)) do
@@ -1605,6 +1621,7 @@ defmodule Muro.Repr do
     do: {:pi, q, norm_db(a, env), x, norm_db(b, [{:binder, x} | env])}
 
   defp norm_db({:ann, t, _}, env), do: norm_db(t, env)
+  defp norm_db({:su, t}, env), do: {:su, norm_db(t, env)}
   defp norm_db(other, _env), do: other
 
   defp norm_named({:var, n}, pnames, binders) when is_binary(n) do
@@ -1630,6 +1647,7 @@ defmodule Muro.Repr do
     do: {:pi, q, norm_named(a, pnames, binders), x, norm_named(b, pnames, [x | binders])}
 
   defp norm_named({:ann, t, _}, pnames, binders), do: norm_named(t, pnames, binders)
+  defp norm_named({:su, t}, pnames, binders), do: {:su, norm_named(t, pnames, binders)}
   defp norm_named(other, _pnames, _binders), do: other
 
   defp type_name({:ty, name}), do: name
@@ -2560,6 +2578,7 @@ defmodule Muro.Repr do
 
   defp le_arg({:n, n}) when is_integer(n), do: Integer.to_string(n)
   defp le_arg({:f, i}) when is_integer(i), do: "f#{i}"
+  defp le_arg({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0, do: "(f#{i} + #{k})"
 
   defp atom_src(true), do: "true"
   defp atom_src(false), do: "false"

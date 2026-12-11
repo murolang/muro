@@ -1268,6 +1268,100 @@ defmodule Muro.EmitJSReprTest do
     """)
   end
 
+  @tag skip: @node_skip
+  test "suc chains in Le evidence round-trip in node" do
+    dir = tmp()
+    {mjs, _dts} = emit_src!(dir, "suc", suc_le_book())
+    assert mjs =~ ~s|muro_repr_le(path, "box", 1, 1n, f0)|
+    assert mjs =~ ~s|muro_repr_le(path, "gate", 1, (f0 + 1n), 4n)|
+    assert mjs =~ ~s|muro_repr_le(path, "right", 1, f0, 2n)|
+    assert mjs =~ ~s|muro_repr_le(path, "both", 1, (f0 + 1n), 6n)|
+    assert mjs =~ ~s|muro_repr_le(path, "lead", 0, 2n, 1n)|
+    assert mjs =~ ~s|muro_repr_le(path, "two", 1, 1n, f0)|
+    assert mjs =~ ~s|muro_repr_le(path, "two", 2, f0, 7n)|
+    assert mjs =~ ~s|muro_repr_le(path, "lh", 2, (f1 + 1n), 3n)|
+
+    node!(dir, """
+    import * as suc from "./suc.mjs";
+    #{@harness}
+    const bad = reason(suc.decode_box({ n: 0 }), [], "constraint");
+    check(bad.ctor === "box" && bad.field === 1, dump(bad));
+    reason(suc.decode_box({ n: "x" }), ["n"], "not_integer");
+    const box = decoded(suc.decode_box({ n: 1 }));
+    check(same(box.value, T("box", 1n, null)), dump(box.value));
+    const boxWire = took(suc.encode_box(box.value, box.table));
+    check(same(boxWire, { n: 1 }), dump(boxWire));
+    check(!Object.hasOwn(boxWire, "p"), dump(boxWire));
+    check(same(decoded(suc.decode_box(boxWire)).value, box.value), "box round trip");
+    check(same(decoded(suc.decode_box({ n: 8 })).value, T("box", 8n, null)), "box 8");
+
+    const gateBad = reason(suc.decode_gate({ n: 4 }), [], "constraint");
+    check(gateBad.ctor === "gate" && gateBad.field === 1, dump(gateBad));
+    reason(suc.decode_gate({ n: "x" }), ["n"], "not_integer");
+    const gate = decoded(suc.decode_gate({ n: 3 }));
+    check(same(gate.value, T("gate", 3n, null)), dump(gate.value));
+    check(same(took(suc.encode_gate(gate.value, gate.table)), { n: 3 }), dump(gate));
+    check(same(decoded(suc.decode_gate({ n: 0 })).value, T("gate", 0n, null)), "gate 0");
+
+    const rightBad = reason(suc.decode_right({ n: 3 }), [], "constraint");
+    check(rightBad.ctor === "right" && rightBad.field === 1, dump(rightBad));
+    const right = decoded(suc.decode_right({ n: 2 }));
+    check(same(took(suc.encode_right(right.value, right.table)), { n: 2 }), dump(right));
+
+    const bothBad = reason(suc.decode_both([6]), [], "constraint");
+    check(bothBad.ctor === "both" && bothBad.field === 1, dump(bothBad));
+    const both = decoded(suc.decode_both([5]));
+    check(same(both.value, T("both", 5n, null)), dump(both.value));
+    check(same(took(suc.encode_both(both.value, both.table)), [5]), dump(both));
+
+    const leadBad = reason(suc.decode_lead({ n: 9 }), [], "constraint");
+    check(leadBad.ctor === "lead" && leadBad.field === 0, dump(leadBad));
+    reason(suc.decode_lead({ n: "x" }), ["n"], "not_integer");
+
+    const lo = reason(suc.decode_two({ n: 0 }), [], "constraint");
+    check(lo.ctor === "two" && lo.field === 1, dump(lo));
+    const hi = reason(suc.decode_two({ n: 8 }), [], "constraint");
+    check(hi.ctor === "two" && hi.field === 2, dump(hi));
+    const two = decoded(suc.decode_two({ n: 3 }));
+    check(same(two.value, T("two", 3n, null, null)), dump(two.value));
+    const twoWire = took(suc.encode_two(two.value, two.table));
+    check(same(twoWire, { n: 3 }), dump(twoWire));
+    check(!Object.hasOwn(twoWire, "lo") && !Object.hasOwn(twoWire, "hi"), dump(twoWire));
+
+    const laterBad = reason(suc.decode_later({ a: 0, b: 3 }), [], "constraint");
+    check(laterBad.ctor === "lh" && laterBad.field === 2, dump(laterBad));
+    const later = decoded(suc.decode_later({ a: 7, b: 2 }));
+    check(same(took(suc.encode_later(later.value, later.table)), { a: 7, b: 2 }), dump(later));
+    """)
+  end
+
+  defp suc_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le (suc 0) n) → Box
+    data Gate : Type where
+      gate : Π (n : Nat) → Π (p : Le (suc n) 4) → Gate
+    data Right : Type where
+      right : Π (n : Nat) → Π (p : Le n (suc (suc 0))) → Right
+    data Both : Type where
+      both : Π (n : Nat) → Π (p : Le (suc n) (suc 5)) → Both
+    data Lead : Type where
+      lead : Π (bad : Le (suc (suc 0)) (suc 0)) → Π (n : Nat) → Lead
+    data Two : Type where
+      two : Π (n : Nat) → Π (lo : Le (suc 0) n) → Π (hi : Le n (suc (suc 5))) → Two
+    data Later : Type where
+      lh : Π (a : Nat) → Π (b : Nat) → Π (p : Le (suc b) 3) → Later
+    repr Box := map { "n" => integer }
+    repr Gate := map { "n" => integer }
+    repr Right := map { "n" => integer }
+    repr Both := tuple { integer }
+    repr Lead := map { "n" => integer }
+    repr Two := map { "n" => integer }
+    repr Later := map { "a" => integer, "b" => integer }
+    """
+  end
+
   defp le_book do
     """
     import "std:le.muro"
