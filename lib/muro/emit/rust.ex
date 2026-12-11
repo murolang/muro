@@ -14,9 +14,11 @@ defmodule Muro.Emit.Rust do
   of every other role. The states have the invariants of the session
   states.
 
-  The text is what `rustc` translates. A refusal is the elaboration's:
-  `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
-  `c:unsupported`. A string is `muro__str`, a `str` that is
+  The text is what `rustc` translates. A refusal is the elaboration's,
+  and the line names the run: `c:lambda: run <name>`, and the same
+  shape for `c:machine`, `c:stream`, `c:erased`, and `c:unsupported`.
+  A detail after the name is the construct that has no lowering.
+  A string is `muro__str`, a `str` that is
   `'static` or shared through `Arc<str>`. A byte view is `muro__slice`, a
   `'static` or `Arc<[u8]>` buffer with an offset and a length. Neither
   holds a raw pointer, and the runtime has no `unsafe`. A data type
@@ -365,6 +367,7 @@ defmodule Muro.Emit.Rust do
     Enum.reduce_while(funs, {:ok, []}, fn fun, {:ok, acc} ->
       case emit_fun(fun, st0) do
         {:ok, text} -> {:cont, {:ok, acc ++ [text]}}
+        {:error, msg} when is_binary(msg) -> {:halt, {:error, IR.attach_run(msg, fun.name)}}
         {:error, _} = err -> {:halt, err}
       end
     end)
@@ -634,7 +637,7 @@ defmodule Muro.Emit.Rust do
   defp emit_tm({:var, name}, env, st) do
     case lookup(env, name) do
       {rn, lay} -> {:ok, {[], read_var(name, rn, lay, st), lay, st}}
-      nil -> {:error, "c:unsupported"}
+      nil -> {:error, "c:unsupported: unbound variable"}
     end
   end
 
@@ -659,7 +662,7 @@ defmodule Muro.Emit.Rust do
   defp emit_tm({:call, name, args}, env, st) do
     case Map.fetch(st.funs, name) do
       :error ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: call of an unknown run"}
 
       {:ok, fun} ->
         params = Enum.map(fun.params, &Muro.IR.param_lay/1)
@@ -675,7 +678,7 @@ defmodule Muro.Emit.Rust do
           _ ->
             with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
               if length(params) != length(exprs) do
-                {:error, "c:unsupported"}
+                {:error, "c:unsupported: call has the wrong number of arguments"}
               else
                 coerced =
                   Enum.map(Enum.zip([exprs, lays, params]), fn {ex, from, to} ->
@@ -693,7 +696,7 @@ defmodule Muro.Emit.Rust do
   defp emit_tm({:con, "Atom", name, []}, _env, st) do
     case Map.fetch(st.atoms, name) do
       {:ok, variant} -> {:ok, {[], "#{g("Atom")}::#{variant}", {:data, "Atom"}, st}}
-      :error -> {:error, "c:unsupported"}
+      :error -> {:error, "c:unsupported: atom is not in the book"}
     end
   end
 
@@ -704,10 +707,10 @@ defmodule Muro.Emit.Rust do
 
       cond do
         fn_name == nil ->
-          {:error, "c:unsupported"}
+          {:error, "c:unsupported: constructor is not of the data type"}
 
         length(fields) != length(exprs) ->
-          {:error, "c:unsupported"}
+          {:error, "c:unsupported: constructor has the wrong number of arguments"}
 
         true ->
           coerced =
@@ -807,7 +810,7 @@ defmodule Muro.Emit.Rust do
   defp emit_tm({:stream, seed, caps, step_name}, env, st) do
     case Map.fetch(st.steps, step_name) do
       :error ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: stream step has no lowering"}
 
       {:ok, step} ->
         with {:ok, {slines, sex, slay, st}} <- emit_tm(seed, env, st),
@@ -927,7 +930,7 @@ defmodule Muro.Emit.Rust do
     just = Map.get(st.ctor_fns, {"Maybe", "just"})
 
     if nothing == nil or just == nil do
-      {:error, "c:unsupported"}
+      {:error, "c:unsupported: sliceUncons needs the Maybe constructors"}
     else
       with {:ok, {lines, arg, st}} <- uncons_arg(s, env, st) do
         {byte, st} = local(st, nil)
@@ -1024,7 +1027,7 @@ defmodule Muro.Emit.Rust do
         {:ok, {[], "#{g("str_static")}(#{str_literal(bin)})", :string, st}}
 
       true ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: string is not UTF-8"}
     end
   end
 
@@ -1053,7 +1056,11 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp emit_tm(_other, _env, _st), do: {:error, "c:unsupported"}
+  defp emit_tm(other, _env, _st), do: {:error, no_rust(other)}
+
+  defp no_rust(tm) when is_tuple(tm), do: "c:unsupported: #{elem(tm, 0)} has no Rust lowering"
+  defp no_rust(tm) when is_atom(tm), do: "c:unsupported: #{tm} has no Rust lowering"
+  defp no_rust(_tm), do: "c:unsupported: term has no Rust lowering"
 
   # A read-only view of a `Slice` term, an expression of type `&[u8]`.
   # A binder is borrowed in place, a literal is a byte string, and a
@@ -1327,7 +1334,7 @@ defmodule Muro.Emit.Rust do
                  end
 
                :error ->
-                 {:error, "c:unsupported"}
+                 {:error, "c:unsupported: atom is not in the book"}
              end
            end) do
       {expr, lay} = finish_match("(#{ex})", rendered, st)
@@ -1347,7 +1354,7 @@ defmodule Muro.Emit.Rust do
 
              cond do
                variant == nil or length(fields) != length(binders) ->
-                 {:error, "c:unsupported"}
+                 {:error, "c:unsupported: match arm does not bind the constructor"}
 
                true ->
                  {pats, env1, st} = bind_owned(binders, fields, env, st)
@@ -1404,7 +1411,8 @@ defmodule Muro.Emit.Rust do
     end
   end
 
-  defp emit_match(_lay, _ex, _arms, _env, _st), do: {:error, "c:unsupported"}
+  defp emit_match(_lay, _ex, _arms, _env, _st),
+    do: {:error, "c:unsupported: match has no Rust lowering"}
 
   defp rust_used?(tm, name), do: rust_used?(tm, name, MapSet.new())
   defp rust_used?({:var, n}, name, bound), do: n == name and not MapSet.member?(bound, name)
@@ -1704,7 +1712,8 @@ defmodule Muro.Emit.Rust do
     {:ok, {[], "::std::option::Option::Some(#{x})", {:opt, k}, st}}
   end
 
-  defp word_rust(_k, _op, _args, _lays, _st), do: {:error, "c:unsupported"}
+  defp word_rust(_k, _op, _args, _lays, _st),
+    do: {:error, "c:unsupported: word operation has no Rust lowering"}
 
   defp r_lit(:i64, n) do
     n = rem(n, 18_446_744_073_709_551_616)

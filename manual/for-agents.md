@@ -202,7 +202,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.22`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.23`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -215,7 +215,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.27.22.ez
+mix archive.install muro-0.27.23.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -309,7 +309,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.27.22
+Muro v0.27.23
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -508,7 +508,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 ## C, Rust, Zig, and assembly refusals
 
-The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. A type `F32` with no operator, `Tensor`, `addt`, and `packI` are refused as `c:machine`. An F32 operator on this backend is `c:machine in <def> (<op>)`. The table of every backend is [Machine numbers](machine.md#f32-and-tensor). Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data). Without `--asm-skip-unsupported`, a run outside that fragment refuses the book (`asm:scope`, `c:string`). With the flag, each such run is skipped, and an emitted run or session that calls a skipped run refuses the book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written. It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
+The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. A type `F32` with no operator, `Tensor`, `addt`, and `packI` are refused as `c:machine: run <name>`. An F32 operator on this backend is `c:machine in <def> (<op>)`. The table of every backend is [Machine numbers](machine.md#f32-and-tensor). Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda: run <name>`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream: run <name>`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data). Without `--asm-skip-unsupported`, a run outside that fragment refuses the book (`asm:scope: run <name>: <reason>`, `c:string: run <name>`). `--explain` lists every run whose refusal is `asm:scope`. A `c:string` refusal is returned before that listing. With the flag, each such run is skipped, and an emitted run or session that calls a skipped run refuses the book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written. It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
 A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). See [Host representations](https://muro-lang.dev/docs/repr).
 

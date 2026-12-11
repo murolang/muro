@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.23
+
+This is additive. A book that emitted before still emits, with the same files. Refusal code prefixes are unchanged, and exit codes are unchanged. The text of a refusal now names the run, so a caller that matched a refusal message exactly, rather than by its code prefix, sees the new text.
+
+When `--backend asm` refuses a book outside the Cortex-M0 fragment, the message is `asm:scope: run <name>: <reason>`. `<name>` is the first such run in book order, and `<reason>` is the check that failed, such as `result has layout Nat`, `bytesCat allocates`, or `toNat has no Cortex-M0 lowering`. `--explain`, with `--backend asm`, prints one such line for every run outside the fragment, in book order, and writes no file. A book inside the fragment emits the same file with or without `--explain`. Other backends refuse `--explain`. With `--asm-skip-unsupported`, the reason in each `asm: skipped <name>: <reason>` line and `@ skipped: <name>: <reason>` comment is that same text.
+
+On the default image (C, Rust, Zig, assembly, and `Muro.IR.elaborate/1`), a refusal `c:lambda`, `c:machine`, `c:stream`, `c:erased`, `c:unsupported`, `c:unboxed`, or `c:string` names the run: `c:lambda: run <name>`, or `c:unboxed: run <name>: <rule>` when the check has a detail. An `Opt` of unboxed data that only a data field carries is `c:unboxed: type <name>: Opt of unboxed data`. `c:machine in <def> (<op>)` and `c:mayfail` are unchanged. The closures backends (JavaScript, Go, Lean, Haskell, and V) keep their messages.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.23.
+- `muro_visor` depends on `{:muro, "~> 0.27.23"}`.
+- Version 0.27.23.
+
 ## 0.27.22
 
 This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.

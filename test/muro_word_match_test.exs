@@ -233,11 +233,11 @@ defmodule Muro.WordMatchTest do
     assert String.trim(out) == "OK"
   end
 
-  test "assembly refuses a match on WBool" do
+  test "assembly names pick, whose result is Nat" do
     dir = tmp("asm")
     File.cp!("examples/word_match.muro", Path.join(dir, "word_match.muro"))
 
-    assert_raise Mix.Error, ~r/\Aasm:scope\z/, fn ->
+    assert_raise Mix.Error, ~r/\Aasm:scope: run pick: result has layout Nat\z/, fn ->
       Mix.Tasks.Muro.Emit.run([Path.join(dir, "word_match.muro"), "--backend", "asm"])
     end
   end

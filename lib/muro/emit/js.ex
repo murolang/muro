@@ -521,19 +521,38 @@ defmodule Muro.Emit.JS do
 
   defp refusal(reason, name, construct \\ nil)
 
-  defp refusal(reason, name, construct) when is_binary(reason) and reason in @refusal_codes do
-    named = is_binary(name) and name != ""
-    built = is_binary(construct) and construct != ""
+  defp refusal(reason, name, construct) when is_binary(reason) do
+    {code, detail} = split_refusal(reason)
 
-    cond do
-      named and built -> "#{reason} in #{name} (#{construct})"
-      named -> "#{reason} in #{name}"
-      built -> "#{reason} (#{construct})"
-      true -> reason
+    if code in @refusal_codes do
+      built =
+        cond do
+          is_binary(construct) and construct != "" -> construct
+          is_binary(detail) and detail != "" -> detail
+          true -> nil
+        end
+
+      named = is_binary(name) and name != ""
+
+      cond do
+        named and built -> "#{code} in #{name} (#{built})"
+        named -> "#{code} in #{name}"
+        built -> "#{code} (#{built})"
+        true -> code
+      end
+    else
+      reason
     end
   end
 
   defp refusal(reason, _name, _construct), do: reason
+
+  defp split_refusal(reason) do
+    case String.split(reason, ": ", parts: 2) do
+      [code, detail] -> {code, detail}
+      [code] -> {code, nil}
+    end
+  end
 
   defp recursive_names(funs) do
     graph = Map.new(funs, fn fun -> {fun.name, calls_of(fun.body)} end)
@@ -851,7 +870,7 @@ defmodule Muro.Emit.JS do
       end
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on Nat is not zero and suc"}
     end
   end
 
@@ -874,7 +893,7 @@ defmodule Muro.Emit.JS do
       end
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on WBool is not wtrue and wfalse"}
     end
   end
 
@@ -905,7 +924,7 @@ defmodule Muro.Emit.JS do
       end
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on Opt is not wsome and wnone"}
     end
   end
 
@@ -926,7 +945,8 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp cps_match(_scrut, _kind, _arms, _st, _tail?), do: {:error, "c:unsupported"}
+  defp cps_match(_scrut, _kind, _arms, _st, _tail?),
+    do: {:error, "c:unsupported: match has no JavaScript lowering"}
 
   defp cps_suc(y, body, st, _scr, tail?) do
     {rn, scope} = bind_source(spell(y), st.scope)
@@ -959,7 +979,8 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp cps_one_case(_arm, _st, _kind, _tail?, _scr), do: {:error, "c:unsupported"}
+  defp cps_one_case(_arm, _st, _kind, _tail?, _scr),
+    do: {:error, "c:unsupported: match arm is not a constructor"}
 
   defp cps_call(name, args, st, tail?) do
     with {:ok, info} <- target(st, name, length(args)),
@@ -1004,20 +1025,20 @@ defmodule Muro.Emit.JS do
             {:ok, lines, st2}
           end
         else
-          false -> {:error, "c:unsupported"}
+          false -> {:error, "c:unsupported: suspension is not a recursive call"}
           {:error, _} = err -> err
         end
 
       _ ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: suspension has no JavaScript lowering"}
     end
   end
 
   defp target(st, name, arity) do
     case Map.fetch(st.targets, name) do
       {:ok, %{arity: ^arity} = info} -> {:ok, info}
-      {:ok, _info} -> {:error, "c:unsupported"}
-      :error -> {:error, "c:unsupported"}
+      {:ok, _info} -> {:error, "c:unsupported: call has the wrong number of arguments"}
+      :error -> {:error, "c:unsupported: call of an unknown run"}
     end
   end
 
@@ -1316,7 +1337,7 @@ defmodule Muro.Emit.JS do
   defp arm(arms, name) do
     case find_arm(arms, name) do
       {:arm, _, _, _} = found -> found
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match arm is missing"}
     end
   end
 
@@ -1393,7 +1414,7 @@ defmodule Muro.Emit.JS do
   defp emit_tm({:var, name}, st) do
     case Map.fetch(st.vars, name) do
       {:ok, rn} -> {:ok, rn}
-      :error -> {:error, "c:unsupported"}
+      :error -> {:error, "c:unsupported: unbound variable"}
     end
   end
 
@@ -1574,7 +1595,7 @@ defmodule Muro.Emit.JS do
       end
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on Nat is not zero and suc"}
     end
   end
 
@@ -1613,7 +1634,7 @@ defmodule Muro.Emit.JS do
        ])}
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on WBool is not wtrue and wfalse"}
     end
   end
 
@@ -1650,7 +1671,7 @@ defmodule Muro.Emit.JS do
       end
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: match on Opt is not wsome and wnone"}
     end
   end
 
@@ -1761,7 +1782,11 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp emit_tm(_tm, _st), do: {:error, "c:unsupported"}
+  defp emit_tm(tm, _st), do: {:error, no_js(tm)}
+
+  defp no_js(tm) when is_tuple(tm), do: "c:unsupported: #{elem(tm, 0)} has no JavaScript lowering"
+  defp no_js(tm) when is_atom(tm), do: "c:unsupported: #{tm} has no JavaScript lowering"
+  defp no_js(_tm), do: "c:unsupported: term has no JavaScript lowering"
 
   defp emit_arrow(name, body, st) do
     {rn, scope} = bind_source(spell(name), st.scope)
@@ -1895,7 +1920,9 @@ defmodule Muro.Emit.JS do
           _ -> :bad
         end
 
-      if text == :bad, do: {:error, "c:unsupported"}, else: {:ok, text}
+      if text == :bad,
+        do: {:error, "c:unsupported: word operation has no JavaScript lowering"},
+        else: {:ok, text}
     end
   end
 
@@ -1968,7 +1995,7 @@ defmodule Muro.Emit.JS do
   defp fetch_step(st, step) do
     case Map.fetch(st.steps, step) do
       {:ok, name} -> {:ok, name}
-      :error -> {:error, "c:unsupported"}
+      :error -> {:error, "c:unsupported: fold step has no lowering"}
     end
   end
 
