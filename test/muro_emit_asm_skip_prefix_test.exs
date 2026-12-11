@@ -39,15 +39,17 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
   test "the strict default still refuses a Nat wrapper, and the flag skips it" do
     book = book!(@mixed)
-    assert Muro.Emit.Asm.render(book, "mixed") == {:error, "asm:scope"}
+
+    assert Muro.Emit.Asm.render(book, "mixed") ==
+             {:error, "asm:scope: run wrap: result has layout Nat"}
 
     {only, _} = render_io(book!(@has), "has", skip_unsupported: true)
     {:ok, only} = only
     refute only =~ "@ skipped:"
 
     {{:ok, source}, err} = render_io(book, "mixed", skip_unsupported: true)
-    assert err == "asm: skipped wrap: asm:scope\n"
-    assert source =~ "@ skipped: wrap: asm:scope\n"
+    assert err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat\n"
     assert source =~ ".global has\n"
     refute source =~ ~r/(?m)^wrap:$/
     refute source =~ "muro_suc:"
@@ -56,9 +58,9 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     {{:ok, slots}, slots_err} =
       render_io(book, "mixed", skip_unsupported: true, lowering: :slots)
 
-    assert slots_err == "asm: skipped wrap: asm:scope\n"
+    assert slots_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
     assert slots =~ ".global has\n"
-    assert slots =~ "@ skipped: wrap: asm:scope\n"
+    assert slots =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat\n"
     refute slots =~ "muro_suc:"
   end
 
@@ -76,7 +78,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       """)
 
     {{:error, message}, err} = render_io(caller, "caller", skip_unsupported: true)
-    assert message == "asm: use uses cat, skipped: asm:scope"
+    assert message == "asm: use uses cat, skipped: asm:scope: run cat: bytesCat allocates"
     assert err == ""
 
     lambda =
@@ -115,8 +117,13 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       """)
 
     {{:ok, source}, err} = render_io(book, "ho", skip_unsupported: true)
-    assert err == "asm: skipped bad: c:lambda\nasm: skipped go: c:lambda\n"
-    assert source =~ "@ skipped: bad: c:lambda\n@ skipped: go: c:lambda\n"
+
+    assert err ==
+             "asm: skipped bad: c:lambda: run bad\nasm: skipped go: c:lambda: run go\n"
+
+    assert source =~
+             "@ skipped: bad: c:lambda: run bad\n@ skipped: go: c:lambda: run go\n"
+
     assert source =~ "\nid:\n"
     assert source =~ "muro_suc:"
     refute source =~ ~r/(?m)^bad:$/
@@ -169,7 +176,10 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       """)
 
     {{:error, message}, err} = render_io(book, "sess", skip_unsupported: true)
-    assert message == "asm: s uses late, skipped: asm:scope"
+
+    assert message ==
+             "asm: s uses late, skipped: asm:scope: run late: suc has no Cortex-M0 lowering"
+
     assert err == ""
   end
 
@@ -197,7 +207,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     assert "http_has" in labels
     refute "has" in labels
     refute "http_wrap" in labels
-    assert source =~ "@ skipped: wrap: asm:scope"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
     assert source =~ ".global http_has\n"
     assert bare(source, ["has", "wrap", "muro_suc"]) == []
 
@@ -452,10 +462,10 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
     s = Path.join(dir, "mixed.s")
     assert stdout =~ s
-    assert stderr == "asm: skipped wrap: asm:scope\n"
+    assert stderr == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
     source = File.read!(s)
     assert source =~ ".global ws_has\n"
-    assert source =~ "@ skipped: wrap: asm:scope"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
     refute source =~ ~r/(?m)^wrap:$/
 
     {:ok, [written]} = Muro.emit_asm(path, skip_unsupported: true, prefix: "ws_")
@@ -472,9 +482,11 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       λ (+ a : Bytes) → λ (+ b : Bytes) → cat a b
     """)
 
-    assert_raise Mix.Error, ~r/asm: use uses cat, skipped: asm:scope/, fn ->
-      Mix.Tasks.Muro.Emit.run([caller, "--backend", "asm", "--asm-skip-unsupported"])
-    end
+    assert_raise Mix.Error,
+                 ~r/asm: use uses cat, skipped: asm:scope: run cat: bytesCat allocates/,
+                 fn ->
+                   Mix.Tasks.Muro.Emit.run([caller, "--backend", "asm", "--asm-skip-unsupported"])
+                 end
 
     refute File.exists?(Path.join(dir, "caller.s"))
 

@@ -51,11 +51,13 @@ defmodule Muro.Emit.AsmProto do
   constant is built with `movs`/`lsls`/`adds` and an address is an
   inline literal, so a long function never outruns a literal pool.
 
-  Anything else is `asm:scope`, thrown here and returned by `compile/3`.
+  Anything else is thrown as `{:scope, reason}` and returned as
+  `asm:scope: run NAME: REASON`.
   """
 
   import Bitwise
 
+  alias Muro.Emit.AsmScope
   alias Muro.IR.Rep
 
   @helpers ~w(muro_umul64 muro_udiv64 muro_urem64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
@@ -87,25 +89,69 @@ defmodule Muro.Emit.AsmProto do
 
   @doc """
   The text blocks of the protocol image of `funs`, or
-  `{:error, "asm:scope"}`. `names` maps each run to its label.
+  `{:error, "asm:scope: run NAME: REASON"}`. `names` maps each run to its label.
   """
   def compile(book, funs, names) do
-    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}}
-    ctx = %{ctx | sigs: Map.new(funs, &{&1.name, sig(&1, ctx)})}
-    st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}}
+    {ctx, first} = bind_sigs(funs, ctx)
 
-    {texts, st} = Enum.map_reduce(funs, st, &emit_fun/2)
-    {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
-  catch
-    :scope -> {:error, "asm:scope"}
-    {:scope, _} -> {:error, "asm:scope"}
+    if first do
+      {:error, first}
+    else
+      try do
+        st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+
+        {texts, st} =
+          Enum.map_reduce(funs, st, fn fun, st ->
+            try do
+              emit_fun(fun, st)
+            catch
+              kind, reason ->
+                case AsmScope.scope_throw(kind, reason) do
+                  {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+                  :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+                end
+            end
+          end)
+
+        {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
+      catch
+        {:asm_named, name, thrown} ->
+          {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+      end
+    end
   end
 
   @doc false
-  # `:ok` when `fun` is in this image. `{:error, "asm:scope"}` when it is
-  # not. `{:ref, name}` when the signature fits and the body names `name`,
-  # which has no signature in `ctx`. That is a call the image would emit,
-  # not a reason to drop `fun`.
+  # `{ctx, nil}` when every signature fits. `{ctx, line}` names the first
+  # signature that does not, in book order, and `ctx.faults` keeps every
+  # such reason. A later signature is still recorded.
+  def bind_sigs(funs, ctx) when is_list(funs) and is_map(ctx) do
+    ctx = Map.merge(%{sigs: %{}, faults: %{}}, ctx)
+
+    Enum.reduce(funs, {ctx, nil}, fn fun, {ctx, first} ->
+      try do
+        {%{ctx | sigs: Map.put(ctx.sigs, fun.name, sig(fun, ctx))}, first}
+      catch
+        kind, reason ->
+          case AsmScope.scope_throw(kind, reason) do
+            {:ok, thrown} ->
+              detail = AsmScope.reason(thrown)
+              faults = Map.put(ctx.faults, fun.name, detail)
+              {%{ctx | faults: faults}, first || AsmScope.line(fun.name, detail)}
+
+            :no ->
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+      end
+    end)
+  end
+
+  @doc false
+  # `:ok` when `fun` is in this image. `{:error, line}` when it is not.
+  # The line is `asm:scope: run NAME: REASON`. `{:ref, name}` when the
+  # signature fits and the body names `name`, which has no signature in
+  # `ctx`. That is a call the image would emit, not a reason to drop `fun`.
   def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
     if Map.has_key?(ctx.sigs, fun.name) do
       try do
@@ -113,11 +159,18 @@ defmodule Muro.Emit.AsmProto do
         _ = emit_fun(fun, st)
         :ok
       catch
-        :scope -> {:error, "asm:scope"}
-        {:scope, {:call, name}} when is_binary(name) -> {:ref, name}
+        {:scope, {:call, name}} when is_binary(name) ->
+          {:ref, name}
+
+        :scope ->
+          {:error, AsmScope.line(fun.name, AsmScope.reason(:scope))}
+
+        {:scope, thrown} ->
+          {:error, AsmScope.line(fun.name, AsmScope.reason(thrown))}
       end
     else
-      {:error, "asm:scope"}
+      detail = ctx |> Map.get(:faults, %{}) |> Map.get(fun.name, AsmScope.reason(:scope))
+      {:error, AsmScope.line(fun.name, detail)}
     end
   end
 
@@ -131,12 +184,23 @@ defmodule Muro.Emit.AsmProto do
   def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
 
   def shape({:opt, p}, ctx) do
-    case shape(p, ctx) do
-      {1, _, :r1} -> {2, 4, :r2}
-      # U64 is the only two-word register payload. The pad keeps it
-      # on an even word, and the four words return through memory.
-      {2, 8, :r2} -> {4, 8, :mem}
-      _ -> throw(:scope)
+    try do
+      case shape(p, ctx) do
+        {1, _, :r1} ->
+          {2, 4, :r2}
+
+        # U64 is the only two-word register payload. The pad keeps it
+        # on an even word, and the four words return through memory.
+        {2, 8, :r2} ->
+          {4, 8, :mem}
+
+        _ ->
+          throw(:asm_opt_bad)
+      end
+    catch
+      :asm_opt_bad -> throw({:scope, opt_sentence(p)})
+      :scope -> throw({:scope, opt_sentence(p)})
+      {:scope, _} -> throw({:scope, opt_sentence(p)})
     end
   end
 
@@ -144,6 +208,9 @@ defmodule Muro.Emit.AsmProto do
     case Map.get(ctx.reps, name) do
       {:enum, ctors} when length(ctors) <= 256 ->
         {1, 4, :r1}
+
+      {:enum, ctors} ->
+        throw({:scope, "type #{name} has #{length(ctors)} constructors"})
 
       {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
@@ -153,12 +220,18 @@ defmodule Muro.Emit.AsmProto do
           {_fields, words, align} -> {words, align, :mem}
         end
 
+      {kind, ctors} when kind in [:value, :boxed] ->
+        throw({:scope, "type #{name} has #{length(ctors)} constructors"})
+
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{name} has no protocol layout"})
     end
   end
 
-  def shape(_lay, _ctx), do: throw(:scope)
+  def shape(lay, _ctx), do: throw({:scope, AsmScope.layout(lay)})
+
+  defp opt_sentence(p),
+    do: "has Opt of #{AsmScope.layout_name(p)}, which has no protocol layout"
 
   defp words(lay, ctx), do: elem(shape(lay, ctx), 0)
   defp class(lay, ctx), do: elem(shape(lay, ctx), 2)
@@ -170,11 +243,11 @@ defmodule Muro.Emit.AsmProto do
   def struct_of(name, ctx) do
     case Map.fetch!(ctx.reps, name) do
       {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
-        if cyclic_struct?(name, ctx), do: throw(:scope)
+        if cyclic_struct?(name, ctx), do: throw({:scope, "type #{name} is recursive"})
         place_struct(name, fields, ctx)
 
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{name} has no single-constructor protocol layout"})
     end
   end
 
@@ -182,17 +255,29 @@ defmodule Muro.Emit.AsmProto do
     {placed, {words, align}} =
       Enum.map_reduce(fields, {0, 4}, fn
         {fname, lay, :live}, {off, al} ->
-          if lay == {:data, name}, do: throw(:scope)
-          {w, a, _} = shape(lay, ctx)
+          if lay == {:data, name}, do: throw({:scope, "type #{name} is recursive"})
+          {w, a, _} = shape_field(name, fname, lay, ctx)
           off = if a == 8, do: round_up(off, 2), else: off
           {{fname, lay, off}, {off + w, max(al, a)}}
 
-        {_fname, _lay, :erased}, _acc ->
-          throw(:scope)
+        {fname, _lay, :erased}, _acc ->
+          throw({:scope, "type #{name} has an erased field #{fname}"})
       end)
 
     words = if align == 8, do: round_up(words, 2), else: words
     {placed, words, align}
+  end
+
+  defp shape_field(name, fname, lay, ctx) do
+    try do
+      shape(lay, ctx)
+    catch
+      :scope ->
+        throw({:scope, "field #{fname} of #{name} is outside the Cortex-M0 fragment"})
+
+      {:scope, reason} ->
+        throw({:scope, "field #{fname} of #{name} #{AsmScope.clause(reason)}"})
+    end
   end
 
   # Walk data names and `Opt` payloads. Enums stop the walk. This does
@@ -239,23 +324,41 @@ defmodule Muro.Emit.AsmProto do
     case Map.get(ctx.reps, data) do
       {:enum, ctors} ->
         case Enum.find_index(ctors, &(&1 == ctor)) do
-          nil -> throw(:scope)
+          nil -> throw({:scope, "constructor #{ctor} is not of #{data}"})
           i -> i
         end
 
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{data} is not an enum"})
     end
   end
 
   # -- signatures and AAPCS ----------------------------------------------
 
   def sig(fun, ctx) do
-    params = Enum.map(fun.params, fn p -> {elem(p, 0), Muro.IR.param_lay(p)} end)
-    ret = fun.ret
+    params =
+      Enum.map(fun.params, fn p ->
+        name = elem(p, 0)
+        {name, demand(ctx, Muro.IR.param_lay(p), "parameter #{name}")}
+      end)
+
+    ret = demand(ctx, fun.ret, "result")
     hidden = class(ret, ctx) == :mem
     {locs, stack} = aapcs(Enum.map(params, &elem(&1, 1)), if(hidden, do: 1, else: 0), ctx)
     %{params: params, ret: ret, hidden: hidden, locs: locs, stack: stack}
+  end
+
+  defp demand(ctx, lay, where) do
+    try do
+      _ = shape(lay, ctx)
+      lay
+    catch
+      :scope ->
+        throw({:scope, "#{where} is outside the Cortex-M0 fragment"})
+
+      {:scope, reason} ->
+        throw({:scope, "#{where} #{AsmScope.clause(reason)}"})
+    end
   end
 
   # Stage C of the AAPCS base standard: an 8-byte-aligned argument
@@ -462,7 +565,7 @@ defmodule Muro.Emit.AsmProto do
   defp lookup!(st, x) do
     case Map.fetch(st.env, x) do
       {:ok, v} -> v
-      :error -> throw(:scope)
+      :error -> throw({:scope, "unbound variable #{x}"})
     end
   end
 
@@ -514,7 +617,7 @@ defmodule Muro.Emit.AsmProto do
 
     case shape(lay, st.ctx) do
       {w, _, cls} when cls in [:r1, :r2] -> {load_regs(st, slot, w), st}
-      _ -> throw(:scope)
+      _ -> throw({:scope, "variable #{x} is a memory value"})
     end
   end
 
@@ -581,7 +684,7 @@ defmodule Muro.Emit.AsmProto do
         {s, :u32} when s in [:u8, :u32, :u64] -> []
         {s, :u64} when s in [:u8, :u32] -> ["  movs r1, #0"]
         {:u64, :u64} -> []
-        _ -> throw(:scope)
+        _ -> throw({:scope, AsmScope.cast_reason(src, k)})
       end
 
     {la ++ lop, st}
@@ -592,7 +695,7 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
     case Muro.Word.nat_closed(t) do
       {:ok, n} -> emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
-      :error -> throw(:scope)
+      :error -> throw({:scope, AsmScope.open_nat(k)})
     end
   end
 
@@ -603,7 +706,7 @@ defmodule Muro.Emit.AsmProto do
         {la ++ shift(k, op, s), st}
 
       :error ->
-        throw(:scope)
+        throw({:scope, AsmScope.open_shift(k)})
     end
   end
 
@@ -614,7 +717,7 @@ defmodule Muro.Emit.AsmProto do
         {lt ++ ["  movs r1, r0", "  movs r0, #1"], st}
 
       _ ->
-        throw(:scope)
+        throw({:scope, "wsome payload is not a one-word value"})
     end
   end
 
@@ -628,13 +731,13 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({:con, data, _ctor, [arg]}, st) do
     case shape({:data, data}, st.ctx) do
       {1, 4, :r1} -> emit(arg, st)
-      _ -> throw(:scope)
+      _ -> throw({:scope, "constructor of #{data} is not a one-word value"})
     end
   end
 
   defp emit0({:call, f, args}, st) do
     sig = sig!(st, f)
-    if sig.hidden, do: throw(:scope)
+    if sig.hidden, do: throw({:scope, "call of #{f} returns a memory value"})
     call(f, args, nil, st)
   end
 
@@ -755,13 +858,13 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({:bfold, step, caps, z, s}, st) do
     lay = sig!(st, step).ret
     {aw, _, cls} = shape(lay, st.ctx)
-    if cls == :mem, do: throw(:scope)
+    if cls == :mem, do: throw({:scope, "sliceFold step #{step} returns a memory value"})
     {acc, st} = alloc(st, aw)
     {lines, st} = fold(step, caps, z, s, acc, st)
     {lines ++ load_regs(st, acc, aw), st}
   end
 
-  defp emit0(_tm, _st), do: throw(:scope)
+  defp emit0(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
   # The accumulator lives at `acc`. A struct step writes it in place:
   # the callee has copied its by-value arguments before it writes.
@@ -831,7 +934,9 @@ defmodule Muro.Emit.AsmProto do
 
   defp into0({:con, data, _ctor, args}, {:data, data}, base, st) do
     {fields, _w, _a} = struct_of(data, st.ctx)
-    if length(fields) != length(args), do: throw(:scope)
+
+    if length(fields) != length(args),
+      do: throw({:scope, "constructor of #{data} has #{length(args)} arguments"})
 
     {_f, words, _a} = struct_of(data, st.ctx)
 
@@ -851,7 +956,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0({:call, f, args}, _lay, base, st) do
-    unless sig!(st, f).hidden, do: throw(:scope)
+    unless sig!(st, f).hidden, do: throw({:scope, "call of #{f} returns a register value"})
     call(f, args, base, st)
   end
 
@@ -906,11 +1011,13 @@ defmodule Muro.Emit.AsmProto do
   defp into0({:match, s, arms}, lay, base, st), do: match(s, arms, {:into, lay, base}, st)
 
   defp into0({:bfold, step, caps, z, s}, _lay, base, st) do
-    if class(sig!(st, step).ret, st.ctx) != :mem, do: throw(:scope)
+    if class(sig!(st, step).ret, st.ctx) != :mem,
+      do: throw({:scope, "sliceFold step #{step} returns a register value"})
+
     fold(step, caps, z, s, base, st)
   end
 
-  defp into0(_tm, _lay, _base, _st), do: throw(:scope)
+  defp into0(tm, _lay, _base, _st), do: throw({:scope, AsmScope.term(tm)})
 
   # A `let` whose annotation is a composite uses that layout. `wnone`
   # on its own is the two-word opaque option, which is narrower than
@@ -948,7 +1055,9 @@ defmodule Muro.Emit.AsmProto do
 
   defp call(f, args, dest, st) do
     sig = sig!(st, f)
-    if length(args) != length(sig.params), do: throw(:scope)
+
+    if length(args) != length(sig.params),
+      do: throw({:scope, "call of #{f} has #{length(args)} arguments"})
 
     {largs, slots, st} =
       Enum.zip(args, sig.params)
@@ -1060,15 +1169,15 @@ defmodule Muro.Emit.AsmProto do
                 {ls ++ lb, st}
 
               _ ->
-                throw(:scope)
+                throw({:scope, "match on #{name} is not one constructor arm"})
             end
 
           _ ->
-            throw(:scope)
+            throw({:scope, "match on #{name} has no protocol layout"})
         end
 
-      _ ->
-        throw(:scope)
+      lay ->
+        throw({:scope, "match on #{AsmScope.layout_name(lay)} has no Cortex-M0 lowering"})
     end
   end
 
@@ -1086,7 +1195,10 @@ defmodule Muro.Emit.AsmProto do
   defp join_to(label), do: "  #{AsmAlloc.join_marker()} #{label}"
 
   defp dispatch(pre, arms, idx, mode, st) do
-    Enum.each(arms, fn arm -> if idx.(arm) == nil, do: throw(:scope) end)
+    Enum.each(arms, fn arm ->
+      if idx.(arm) == nil, do: throw({:scope, "match arm is not a constructor of the scrutinee"})
+    end)
+
     {join, st} = fresh(st)
     {init, [last]} = Enum.split(arms, -1)
 
@@ -1264,7 +1376,7 @@ defmodule Muro.Emit.AsmProto do
     end)
   end
 
-  defp lay_of(_tm, _st), do: throw(:scope)
+  defp lay_of(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
   defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, -1, opt_payload(olay))
 

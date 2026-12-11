@@ -37,7 +37,7 @@ defmodule Muro.NativeIdentityTest do
         {:ok, s} ->
           assert File.read!(Path.join(dir, stem <> ".s")) == s
 
-        {:error, "asm:scope"} ->
+        {:error, "asm:scope" <> _} ->
           refute File.regular?(Path.join(dir, stem <> ".s"))
 
         other ->

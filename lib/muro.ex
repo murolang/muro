@@ -445,13 +445,15 @@ defmodule Muro do
   Write `<name>.s` next to `path` for a closed Nat run or a zero-heap protocol run.
 
   `skip_unsupported: true` omits each run outside that fragment.
+  `explain: true` lists every run outside that fragment. The refusal
+  names the first such run without the flag.
   `prefix:` is prepended to every symbol that file defines.
   The assembler translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_asm(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
-    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering])
+    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering, :explain])
 
     with {:ok, book} <- checked_book(path, opts),
          {:ok, source} <- Emit.Asm.render(book, stem, render_opts) do
