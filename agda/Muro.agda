@@ -60,6 +60,7 @@ import Muro.IR.Session
 import Muro.Session
 import Muro.Prefix
 import Muro.Rec
+import Muro.RecStep
 import Muro.Dual
 import Muro.Deriv
 import Muro.DerivRec
