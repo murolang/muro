@@ -96,6 +96,139 @@ defmodule Muro.ReprErasedTest do
              "export function keep__js(xs: readonly boolean[]): readonly boolean[];"
   end
 
+  test "an erased field beside Le evidence keeps the non-erased slot positions" do
+    mod = elixir!(erased_le(), ReprErasedLe)
+
+    assert mod.decode_box(0) == {:error, {[], {:constraint, :mk, 1}}}
+    assert mod.decode_box("x") == {:error, {[], {:not_integer, "x"}}}
+    assert {:ok, {:mk, 3, :tt}, table} = mod.decode_box(3)
+    assert mod.encode_box({:mk, 3, :tt}, table) == 3
+    assert {:ok, {:mk, 3, :tt}, _} = mod.decode_box(mod.encode_box({:mk, 3, :tt}, table))
+
+    assert mod.decode_rec(%{"n" => 4, "m" => 0}) == {:error, {[], {:constraint, :rec, 2}}}
+    assert {:ok, {:rec, 4, 2, :tt}, table} = mod.decode_rec(%{"n" => 4, "m" => 2})
+    assert mod.encode_rec({:rec, 4, 2, :tt}, table) == %{"n" => 4, "m" => 2}
+
+    assert mod.decode_tup({6, 1}) == {:error, {[], {:constraint, :tup, 1}}}
+    assert {:ok, {:tup, 5, :tt, 1}, table} = mod.decode_tup({5, 1})
+    assert mod.encode_tup({:tup, 5, :tt, 1}, table) == {5, 1}
+
+    assert mod.decode_pick(0) == {:error, {[], {:constraint, :some, 1}}}
+    assert {:ok, {:some, 2, :tt}, table} = mod.decode_pick(2)
+    assert mod.encode_pick({:some, 2, :tt}, table) == 2
+    assert mod.decode_pick({1, 1}) == {:error, {[], {:constraint, :pair, 2}}}
+    assert {:ok, {:pair, 1, 2, :tt}, table} = mod.decode_pick({1, 2})
+    assert mod.encode_pick({:pair, 1, 2, :tt}, table) == {1, 2}
+    assert {:ok, :none, _} = mod.decode_pick(nil)
+
+    assert {:ok, {:yes, :tt}, table} = mod.decode_sure(nil)
+    assert mod.encode_sure({:yes, :tt}, table) == nil
+    assert mod.decode_sure(0) == {:error, {[], {:expected, nil, 0}}}
+  end
+
+  test "JavaScript emits an erased field beside Le with non-erased slot positions" do
+    dir = tmp("js_le")
+    path = Path.join(dir, "le_erased.muro")
+    File.write!(path, erased_le() <> "\ndef zero : run Nat := 0\n")
+    assert {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    assert source =~ ~s|muro_repr_is_ctor(value, "mk", 2)|
+    assert source =~ ~s|muro_repr_is_ctor(value, "rec", 3)|
+    assert source =~ ~s|const hostValue = { tag: "mk", fields: [value.fields[0]] };|
+
+    assert source =~
+             ~s|const hostValue = { tag: "rec", fields: [value.fields[0], value.fields[1]] };|
+  end
+
+  @node System.find_executable("node") ||
+          if(File.regular?("/opt/homebrew/bin/node"), do: "/opt/homebrew/bin/node")
+
+  @tag skip: if(@node, do: false, else: "node is not available")
+  test "JavaScript decodes and encodes an erased field beside Le" do
+    dir = tmp("js_le_run")
+    path = Path.join(dir, "le_erased.muro")
+    File.write!(path, erased_le() <> "\ndef zero : run Nat := 0\n")
+    assert {:ok, [_mjs, _dts, _dmts]} = Muro.emit_js(path)
+
+    script = Path.join(dir, "_drv.mjs")
+
+    File.write!(script, """
+    import * as m from "./le_erased.mjs";
+    function check(cond, msg) { if (!cond) throw new Error(msg); }
+    function dump(v) {
+      if (typeof v === "bigint") return v.toString() + "n";
+      if (Array.isArray(v)) return "[" + v.map(dump).join(",") + "]";
+      if (v && typeof v === "object") return "{" + Object.keys(v).map((k) => k + ":" + dump(v[k])).join(",") + "}";
+      return JSON.stringify(v);
+    }
+    function refused(r, ctor, field) {
+      check(r && r.error && r.error.reason.k === "constraint", "expected constraint, got " + dump(r));
+      check(r.error.reason.ctor === ctor && r.error.reason.field === field, "constraint " + dump(r.error.reason));
+    }
+    function ok(r) {
+      check(r && r.ok && "value" in r.ok, "expected ok, got " + dump(r));
+      return r.ok;
+    }
+    function fields(v) { return dump(v.fields); }
+
+    refused(m.decode_box(0), "mk", 1);
+    const box = ok(m.decode_box(3));
+    check(box.value.tag === "mk" && fields(box.value) === "[3n,null]", dump(box.value));
+    check(m.encode_box(box.value, box.table).ok === 3, "encode box");
+    check(fields(ok(m.decode_box(m.encode_box(box.value, box.table).ok)).value) === "[3n,null]", "box round trip");
+
+    refused(m.decode_rec({ n: 4, m: 0 }), "rec", 2);
+    const rec = ok(m.decode_rec({ n: 4, m: 2 }));
+    check(fields(rec.value) === "[4n,2n,null]", dump(rec.value));
+    check(dump(m.encode_rec(rec.value, rec.table).ok) === "{n:4,m:2}", "encode rec");
+
+    refused(m.decode_tup([6, 1]), "tup", 1);
+    const tup = ok(m.decode_tup([5, 1]));
+    check(fields(tup.value) === "[5n,null,1n]", dump(tup.value));
+    check(dump(m.encode_tup(tup.value, tup.table).ok) === "[5,1]", "encode tup");
+
+    refused(m.decode_pick(0), "some", 1);
+    const some = ok(m.decode_pick(2));
+    check(fields(some.value) === "[2n,null]", dump(some.value));
+    check(m.encode_pick(some.value, some.table).ok === 2, "encode some");
+    refused(m.decode_pick([1, 1]), "pair", 2);
+    const pair = ok(m.decode_pick([1, 2]));
+    check(fields(pair.value) === "[1n,2n,null]", dump(pair.value));
+    check(dump(m.encode_pick(pair.value, pair.table).ok) === "[1,2]", "encode pair");
+    check(ok(m.decode_pick(null)).value.tag === "none", "none");
+
+    const sure = ok(m.decode_sure(null));
+    check(fields(sure.value) === "[null]", dump(sure.value));
+    check(m.encode_sure(sure.value, sure.table).ok === null, "encode sure");
+    """)
+
+    {out, status} = System.cmd(@node, [script], cd: dir, stderr_to_stdout: true)
+    assert status == 0, out
+  end
+
+  defp erased_le do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      mk : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Box
+    data Rec : Type where
+      rec : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 1 m) → Rec
+    data Tup : Type where
+      tup : Π (- a : Nat) → Π (x : Nat) → Π (- b : Nat) → Π (ok : Le x 5) → Π (y : Nat) → Π (- c : Nat) → Tup
+    data Pick : Type where
+      some : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Pick
+      pair : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 2 m) → Pick
+      none : Pick
+    data Sure : Type where
+      yes : Π (- p : Nat) → Π (ok : Le 0 1) → Sure
+    repr Box := integer
+    repr Rec := map { "n" => integer, "m" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := some => integer | pair => tuple { integer, integer } | none => nil
+    repr Sure := nil
+    """
+  end
+
   defp first_erased do
     """
     data Box : Type where

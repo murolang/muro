@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.16
+
+A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where each of `a` and `b` is a numeral or an earlier `Nat` field of that constructor and at least one of them is a numeral. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
+
+`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when every digit is `0`. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.16.
+- `muro_visor` depends on `{:muro, "~> 0.27.16"}`.
+- Version 0.27.16.
+
 ## 0.27.15
 
 `--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged. `--backend pytest` now emits a book that marks a party, and the order checker has `down`, while `--backend exunit`, `--backend rust-test`, and `--backend csharp-test` still refuse it.
