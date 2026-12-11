@@ -9,7 +9,7 @@ summary: Import a book from a git or Hex package at the version muro.lock record
 
 A path import is enough inside one repository. It is not enough when two programs have to follow one definition: a protocol both ends use, or a rule each service implements. Copying the book lets the copies drift, and a check of one copy says nothing about the other.
 
-`import "pkg:shared_wire/wire.muro"` loads that file from a package named in the manifest, at the version `muro.lock` records. The checker refuses the book when the file's bytes differ from the lock.
+`import "pkg:shared_wire/wire.muro"` loads that file from a package named in the manifest, at the version `muro.lock` records. The checker refuses the book when the file's bytes differ from the lock. `muro check` prints one `conforms to` line per package the book loaded. The self-contained executable runs that check and skips Mix startup. Several paths are checked in one command, and `--fuel` applies to every path. See [The executable](binary.md).
 
 `import "std:list.muro"` is not this. It loads a book compiled into the compiler. There is no manifest entry and no lock line. See [Library](library.md).
 

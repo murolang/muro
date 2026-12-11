@@ -11,6 +11,29 @@ A `repr` evidence field `Le a b` from `std:le.muro` also accepts an endpoint tha
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.20.
 - `muro_visor` depends on `{:muro, "~> 0.27.20"}`.
 - Version 0.27.20.
+## 0.27.19
+
+This is additive. `muro check` with no path or one path prints the same report, with the same exit code, as before.
+
+`muro check` and `mix muro.check` accept several paths. The books are checked at the same time, and each report is printed in the order the paths were given, under a `# <path>` header, with a blank line between reports. The whole report, refusals included, goes to stdout. The exit code is 1 when any book is refused, and 0 when every book checks. `--fuel` is the bound for every book. A bad `--fuel` value or an unknown option still fails before any file is checked.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.19.
+- `muro_visor` depends on `{:muro, "~> 0.27.19"}`.
+- Version 0.27.19.
+
+## 0.27.18
+
+This is additive. `make agda` with no `-j` runs the same commands in the same order as before.
+
+`make -j N agda` checks independent Agda modules at the same time, following the import graph. The Soundness modules run one at a time, so two of the large heaps never run together, while smaller modules run beside them. Before any module starts, one generated module checks every standard library module the project imports, so two jobs never compile the same library file at once. Every module under `agda/` is checked once. A new `.agda` file that the default build does not reach makes `make` fail before Agda starts, with a message saying to import it from a checked module or add it to `agda-safe` or `agda-all`. The parallel build reads the import graph with `python3` (`PYTHON` overrides it). Put a heap cap on `AGDA` and pick `N` so the jobs fit in memory, for example `make -j3 agda AGDA="agda +RTS -M12G -A64M -RTS"`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.18.
+- `muro_visor` depends on `{:muro, "~> 0.27.18"}`.
+- Version 0.27.18.
 
 ## 0.27.17
 

@@ -93,6 +93,16 @@ The proof is gone from the output. The program is what runs. Node on the machine
 
 From a Mix checkout the same check is `mix muro.check examples/half_ok.muro`. With no path, `mix muro.check` checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`.
 
+Several paths are one check:
+
+```
+muro check examples/half_ok.muro examples/may-fail-free.muro
+```
+
+The results are printed in that order. Each path is under a header `# ` and the path, as given. A single path has no header, and that report is the report of the path alone. The exit code is 1 when any book is refused, and every refusal is printed. `--fuel` is the reduction bound for every file.
+
+The self-contained executable runs this check and skips Mix startup. `mix muro.check` is the same check inside Mix. Install it as above, or see [The executable](binary.md).
+
 ## Protocols in 15 lines
 
 `examples/may-fail-free.muro` is a server and a task. The task may crash. The checker accepts that the server still finishes. Comments at the top of the file are omitted here.

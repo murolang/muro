@@ -271,6 +271,7 @@ defmodule Muro.Skills do
   defp commands(nil) do
     """
     muro check
+    muro check a.muro b.muro
     muro check --fuel 20000 path.muro
     muro emit path.muro
     muro gen
@@ -287,6 +288,7 @@ defmodule Muro.Skills do
   defp commands(backend) do
     """
     muro check
+    muro check a.muro b.muro
     muro check --fuel 20000 path.muro
     muro emit path.muro --backend #{backend_cli(backend)}
     muro gen
