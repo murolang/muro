@@ -539,7 +539,17 @@ defmodule Muro.AgdaPlanTest do
   defp make!(root, args) do
     {out, status} = System.cmd("make", args, cd: root, stderr_to_stdout: true)
     assert status == 0, out
-    out
+    drop_dispatch(out)
+  end
+
+  # `make agda` prints the recipe that chooses the serial or the
+  # parallel build before it runs it. The checks below are about the
+  # Agda commands after that choice.
+  defp drop_dispatch(out) do
+    case String.split(out, "\n", parts: 6) do
+      ["if [ -n \"" <> _, _, "else \\", _, "fi", rest] -> rest
+      _ -> out
+    end
   end
 
   defp non_empty(text) do

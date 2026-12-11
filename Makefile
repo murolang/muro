@@ -81,18 +81,21 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 
 PYTHON ?= python3
 
-AGDA_JOB_FLAG := $(strip $(filter -j%,$(MAKEFLAGS)))
-
+# The parallel plan is built only when the parallel target asks for it,
+# so another goal, such as `make elixir`, never runs python3 while the
+# makefile is read. `make agda` chooses at recipe time: a recipe sees
+# `-j` in MAKEFLAGS on GNU Make 4.3 and later, while the makefile text
+# does not see it on GNU Make 4.3. `$(MAKE)` keeps `-j` and the job
+# server, and runs even under `-n`, so `make -n -j2 agda` prints the
+# parallel plan. `make AGDA_PARALLEL=1 -j N agda-parallel` runs the
+# parallel plan directly.
+ifeq ($(AGDA_PARALLEL),1)
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
 AGDA_PLAN_CHECK := $(shell $(PYTHON) scripts/agda_plan.py check --root "$(CURDIR)" 2>&1)
 ifneq ($(.SHELLSTATUS),0)
 $(error $(AGDA_PLAN_CHECK))
 endif
 endif
-
-ifeq ($(AGDA_JOB_FLAG),)
-agda: agda-safe agda-all
-else
 _AGDA_RULES := $(shell $(PYTHON) scripts/agda_plan.py rules --root "$(CURDIR)" > .agda-parallel.mk.tmp && mkdir -p .agda-warmup && $(PYTHON) scripts/agda_plan.py warmup --root "$(CURDIR)" > .agda-warmup/Warmup.agda && mv .agda-parallel.mk.tmp .agda-parallel.mk)
 ifneq ($(.SHELLSTATUS),0)
 $(error could not write the Agda job rules)
@@ -101,8 +104,17 @@ include .agda-parallel.mk
 ifeq ($(strip $(AGDA_PARALLEL_GOALS)),)
 $(error Agda job rules named no goals)
 endif
-agda: $(AGDA_PARALLEL_GOALS)
+agda-parallel: $(AGDA_PARALLEL_GOALS)
 endif
+
+.PHONY: agda-parallel
+
+agda:
+	@if [ -n "$(strip $(filter -j%,$(MAKEFLAGS)))" ]; then \
+		$(MAKE) --no-print-directory AGDA_PARALLEL=1 agda-parallel; \
+	else \
+		$(MAKE) --no-print-directory agda-safe agda-all; \
+	fi
 
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda

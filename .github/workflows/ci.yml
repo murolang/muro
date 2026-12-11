@@ -20,9 +20,9 @@ jobs:
   # Decides which heavy jobs a pull request needs.
   #
   # `agda` is true when the pull request touches an Agda input. `make agda`
-  # reads only agda/, the Makefile, and this workflow (which pins Agda and
-  # the stdlib), so a pull request that touches none of those paths cannot
-  # change its result.
+  # reads only agda/, the Makefile, scripts/agda_plan.py, and this workflow
+  # (which pins Agda and the stdlib), so a pull request that touches none of
+  # those paths cannot change its result.
   #
   # `elixir` is true when the pull request touches anything that is not
   # documentation. Documentation is an allowlist: Markdown files anywhere,
@@ -82,7 +82,7 @@ jobs:
             exit 0
           fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
-          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|\.github/workflows/)'; then
+          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/)'; then
             echo "Agda inputs changed: Agda runs"
             echo "agda=true" >> "$GITHUB_OUTPUT"
           else
