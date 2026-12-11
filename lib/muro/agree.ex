@@ -345,11 +345,12 @@ defmodule Muro.Agree do
   defp classify_agda(0, out) do
     lines =
       out
+      |> String.trim()
       |> String.split("\n")
       |> then(fn xs -> if List.last(xs) == "", do: Enum.drop(xs, -1), else: xs end)
 
     case lines do
-      ["accept" | _] ->
+      ["accept"] ->
         {:accept, nil}
 
       ["refuse"] ->

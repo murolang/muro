@@ -124,6 +124,34 @@ defmodule Muro.AgreeTest do
     assert text =~ ~s|(data "D"|
   end
 
+  test "accept must be the whole output of the compiled checker" do
+    dir = Path.join(System.tmp_dir!(), "muro-agree-test-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      exact = fake_checker(dir, "exact", "accept")
+      garbage = fake_checker(dir, "garbage", "accept\nextra")
+      opts = [paths: ["examples/half_ok.muro"], allow: "scripts/agda-agree/allow.txt"]
+
+      assert {:ok, text} = Agree.run(Keyword.put(opts, :checker, exact))
+      assert text =~ "accept examples/half_ok.muro\n"
+      assert text =~ "1 books: 1 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+
+      assert {:error, text} = Agree.run(Keyword.put(opts, :checker, garbage))
+      assert text =~ "bad examples/half_ok.muro accept extra\n"
+      assert text =~ "1 books: 0 accept, 0 refuse, 0 not-covered, 0 mismatch, 1 bad\n"
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp fake_checker(dir, name, output) do
+    path = Path.join(dir, name)
+    File.write!(path, "#!/bin/sh\nprintf '%s\\n' '#{output}'\n")
+    File.chmod!(path, 0o755)
+    path
+  end
+
   test "the allow list and the gate" do
     assert {:ok, []} = Agree.parse_allow("# comment\n\n")
     assert {:ok, [{"a.muro", "reason"}]} = Agree.parse_allow("a.muro\treason\n")

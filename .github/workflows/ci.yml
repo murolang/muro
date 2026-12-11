@@ -481,8 +481,17 @@ jobs:
 
   agda-agree:
     name: Agda agreement
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}
+    # Agreement waits for Elixir, so Elixir (and the Hex publish on main)
+    # gets a runner first, and it waits for Agda 2.8.0, so the two Agda
+    # jobs never hold runners at the same time. A skipped Agda job (a pull
+    # request that changes no Agda input) does not skip this job. A failed
+    # Elixir or Agda job does. The job runs on the same pull requests as
+    # Elixir, so a change to the Elixir checker or to a book is compared.
+    needs: [changes, elixir, agda]
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.elixir != 'false' &&
+      (needs.elixir.result == 'success' || needs.elixir.result == 'skipped') &&
+      (needs.agda.result == 'success' || needs.agda.result == 'skipped') }}
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 120
     steps:
@@ -519,7 +528,7 @@ jobs:
       - name: Install GHC 9.6.7
         run: |
           set -euo pipefail
-          if command -v ghc >/dev/null 2>&1; then
+          if command -v ghc >/dev/null 2>&1 && [ "$(ghc --numeric-version 2>/dev/null || true)" = "9.6.7" ]; then
             ghc --version
             exit 0
           fi
