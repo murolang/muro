@@ -324,9 +324,16 @@ defmodule Muro.Emit.JS.Native do
 
   defp split_named({:ann, t, _}, pnames), do: split_named(t, pnames)
 
-  defp split_named({:pi, _, a, _, b}, pnames) do
+  # Same skip as `Muro.Repr.split_named/2`: an erased proof on `cons`
+  # must not stop `List` from being a host list.
+  defp split_named({:pi, q, a, _, b}, pnames) do
     {fs, ret} = split_named(b, pnames)
-    {[norm_named(a, pnames) | fs], ret}
+
+    if q == :erased do
+      {fs, ret}
+    else
+      {[norm_named(a, pnames) | fs], ret}
+    end
   end
 
   defp split_named(ret, pnames), do: {[], norm_named(ret, pnames)}

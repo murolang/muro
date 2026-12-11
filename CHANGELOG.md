@@ -11,6 +11,17 @@ A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.mur
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.14.
 - `muro_visor` depends on `{:muro, "~> 0.27.14"}`.
 - Version 0.27.14.
+## 0.27.13
+
+`mix muro.emit` to Elixir records the word kind of a variable bound by a `match` on a constructor field. The kind comes from that field's type in the constructor, after data parameters and indices are taken from the scrutinee. `eqi`, `lti`, `lei`, and the other word primitives accept a field of type `U8`, `U32`, `U64`, or `I64`, including a field reached through a nested match, an erased field, or a type that depends on an earlier field. An operand that is not a fixed-width word is reported with its source position.
+
+`repr` skips an erased constructor field. The field lists used by the Elixir, JavaScript, and Go codecs, and the JavaScript host-list classifier, skip a field whose quantity is erased. A later field whose type names that erased field still shows the name. A grade pair stays a field, because the host value keeps it.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.13.
+- `muro_visor` depends on `{:muro, "~> 0.27.13"}`.
+- Version 0.27.13.
 
 ## 0.27.12
 

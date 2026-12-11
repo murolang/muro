@@ -1552,20 +1552,34 @@ defmodule Muro.Repr do
 
   defp split_db({:ann, t, _}, env), do: split_db(t, env)
 
-  defp split_db({:pi, _, a, x, b}, env) do
+  # An erased field is not a host value. The binder stays in `env` so a
+  # later field's type still names it. Emit drops the same `:erased`
+  # positions (`q == :erased`). A grade pair is affine by the time a
+  # value is built, so it stays a field.
+  defp split_db({:pi, q, a, x, b}, env) do
     a1 = norm_db(a, env)
     {fs, ret} = split_db(b, [{:binder, x} | env])
-    {[{binder_name(x), a1} | fs], ret}
+
+    if q == :erased do
+      {fs, ret}
+    else
+      {[{binder_name(x), a1} | fs], ret}
+    end
   end
 
   defp split_db(ret, env), do: {[], norm_db(ret, env)}
 
   defp split_named({:ann, t, _}, pnames, binders), do: split_named(t, pnames, binders)
 
-  defp split_named({:pi, _, a, x, b}, pnames, binders) do
+  defp split_named({:pi, q, a, x, b}, pnames, binders) do
     a1 = norm_named(a, pnames, binders)
     {fs, ret} = split_named(b, pnames, [x | binders])
-    {[{binder_name(x), a1} | fs], ret}
+
+    if q == :erased do
+      {fs, ret}
+    else
+      {[{binder_name(x), a1} | fs], ret}
+    end
   end
 
   defp split_named(ret, pnames, binders), do: {[], norm_named(ret, pnames, binders)}
