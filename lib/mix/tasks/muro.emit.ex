@@ -194,7 +194,15 @@ defmodule Mix.Tasks.Muro.Emit do
   book and names the caller, the callee, and the reason. Nothing is
   written. A book whose every run is skipped is refused. Without the
   flag, one run outside the fragment still refuses the whole book.
+  The message is `asm:scope: run <name>: <reason>`, the first such
+  run in book order, and the reason is the check that failed.
   Spec and evidence stay omitted. Proofs are unchanged.
+
+  `--explain` prints one such line per run outside the fragment, in
+  book order, and writes no file. Absent, only the first line is
+  printed. A book inside the fragment emits the same file either way.
+  With `--asm-skip-unsupported` each skipped run is already named,
+  and `--explain` does not change that file.
 
   `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
   including the Nat runtime, protocol helpers, and session labels.

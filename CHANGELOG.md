@@ -14,6 +14,38 @@ A `pytest` manifest entry may set `checker` to a relative `.py` path. `muro gen`
 - `muro_visor` depends on `{:muro, "~> 0.27.24"}`.
 - Version 0.27.24.
 
+## 0.27.23
+
+This is additive. A book that emitted before still emits, with the same files. Refusal code prefixes are unchanged, and exit codes are unchanged. The text of a refusal now names the run, so a caller that matched a refusal message exactly, rather than by its code prefix, sees the new text.
+
+When `--backend asm` refuses a book outside the Cortex-M0 fragment, the message is `asm:scope: run <name>: <reason>`. `<name>` is the first such run in book order, and `<reason>` is the check that failed, such as `result has layout Nat`, `bytesCat allocates`, or `toNat has no Cortex-M0 lowering`. `--explain`, with `--backend asm`, prints one such line for every run outside the fragment, in book order, and writes no file. A book inside the fragment emits the same file with or without `--explain`. Other backends refuse `--explain`. With `--asm-skip-unsupported`, the reason in each `asm: skipped <name>: <reason>` line and `@ skipped: <name>: <reason>` comment is that same text.
+
+On the default image (C, Rust, Zig, assembly, and `Muro.IR.elaborate/1`), a refusal `c:lambda`, `c:machine`, `c:stream`, `c:erased`, `c:unsupported`, `c:unboxed`, or `c:string` names the run: `c:lambda: run <name>`, or `c:unboxed: run <name>: <rule>` when the check has a detail. An `Opt` of unboxed data that only a data field carries is `c:unboxed: type <name>: Opt of unboxed data`. `c:machine in <def> (<op>)` and `c:mayfail` are unchanged. The closures backends (JavaScript, Go, Lean, Haskell, and V) keep their messages.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.23.
+- `muro_visor` depends on `{:muro, "~> 0.27.23"}`.
+- Version 0.27.23.
+
+## 0.27.22
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### The wall
+
+The spec-to-evidence wall is proved on the declarative judgment `⊨` (`agda/Muro/Wall/Mode.agda`), for every rule of `⊨⁰`. `no-spec-head-⊨` says a derivation whose mode is not `spec` has no spec-headed subject, where a spec head is `Type`, Π, `Nat`, `Unit`, `Empty`, an identity type, a data type, a product type, ν, `F32`, or nullary `WBool`, through application and annotation. `def-allowed-⊨` says a derivation of a definition, at a successful lookup, obeys the mode table, so `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, and `no-evid-def-in-run-⊨` forbid a spec definition in evidence or a run and an evidence definition in a run. `no-erased-var-⊨` says an erased variable has no derivation outside spec. `at-mode-⊨` says a spec head in a position listed by `AtMode`, such as the body of a λ, the predecessor of `suc`, or a component of a pair, has no derivation outside spec.
+
+On the checker (`agda/Muro/Wall/Frag.agda`), for the fragment `check-sound` covers (`Muro.Frag`), `infer-frag` and `check-frag` say `infer′` and `check′` of a spec head return `fail` outside spec. `infer-def-wall` and `check-def-wall` are the refusal of a definition the mode table forbids, `infer-erased` and `check-erased` the refusal of an erased variable, and `infer-lam-shape`, `infer-su-shape`, `infer-pair-left`, and `check-su-shape` one step into a λ, a successor, or the left of a pair whose immediate subterm is a spec head. `infer-i64`, `check-i64`, `infer-tensor`, and `check-tensor` are the head refusal for `I64` and `Tensor`, which sit outside `Muro.Frag`. These are the `fail` of the clause. They do not pass through `check-sound`, and `chk′` and `miss` are not derivations of the source term.
+
+The manual states these theorems with that scope. Emit's omission of spec and evidence stays trusted and tested, separate from the wall.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.22.
+- `muro_visor` depends on `{:muro, "~> 0.27.22"}`.
+- Version 0.27.22.
+
 ## 0.27.21
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.

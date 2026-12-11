@@ -32,6 +32,8 @@ import Muro.Data
 import Muro.Judgement
 import Muro.Typing
 import Muro.Wall
+import Muro.Wall.Mode
+import Muro.Wall.Frag
 import Muro.Consistency
 import Muro.Pos
 import Muro.WfData
