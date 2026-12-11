@@ -95,7 +95,7 @@ A choice names every constructor of the type exactly once. A missing, unknown, o
 
 ## Evidence fields
 
-A field of type `Le a b` from `std:le.muro` binds no host key when each of `a` and `b` is a numeral or an earlier `Nat` field of that same constructor, and at least one of them is a numeral. A numeral is a closed `0` or a closed positive decimal. So `Le 1 n`, `Le n 5`, and `Le 0 1` qualify. When both `a` and `b` are earlier `Nat` fields, as in `Le lo hi`, the constructor is not strictly positive and the book is refused. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields.
+A field of type `Le a b` from `std:le.muro` binds no host key when each of `a` and `b` is a numeral or an earlier `Nat` field of that same constructor. Both ends may be earlier `Nat` fields. A numeral is a closed `0` or a closed positive decimal. So `Le 1 n`, `Le n 5`, `Le 0 1`, and `Le lo hi` qualify. The shape binds the other fields, and the count in `fields but the shape binds` counts only those fields. A local definition named `Le` is a host field. So is an end that is neither a numeral nor an earlier `Nat` field of that constructor, and so is a `Nat` field declared erased.
 
 Decode computes whether `a` is less than or equal to `b`. When it is not, the reason is `{:constraint, ctor, index}` at that constructor's path. `index` counts the non-erased fields of the constructor, in declaration order, from 0. An erased field takes no position, so the count matches the fields the host value holds. A host-field error is reported before the constraint, so a value that is not an integer stays `{:not_integer, v}`. Encode drops the field. The wire has no key and no tuple slot for it.
 
@@ -107,6 +107,15 @@ repr Recipe := map { "baseQuantity" => integer }
 ```
 
 `%{"baseQuantity" => 0}` is `{:error, {[], {:constraint, :recipe, 1}}}`. `%{"baseQuantity" => 360}` decodes, and encode writes `%{"baseQuantity" => 360}`.
+
+```
+import "std:le.muro"
+data Span : Type where
+  span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+repr Span := map { "lo" => integer, "hi" => integer }
+```
+
+`ord` is the evidence field at index 2. `%{"lo" => 1, "hi" => 4}` decodes, and encode writes `%{"lo" => 1, "hi" => 4}`. `%{"lo" => 5, "hi" => 2}` is `{:error, {[], {:constraint, :span, 2}}}`.
 
 The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
 

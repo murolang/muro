@@ -497,16 +497,115 @@ defmodule Muro.ReprTest do
     assert msg =~ "duplicate name Le"
   end
 
-  test "std Le of two variable fields is not strictly positive" do
-    msg =
-      file_msg("""
-      import "std:le.muro"
-      data Span : Type where
-        span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
-      repr Span := map { "lo" => integer, "hi" => integer }
-      """)
+  test "std Le of two earlier Nat fields is evidence" do
+    mod = compile_text(span_le_book(), ReprSpanLe)
 
-    assert msg =~ "constructor is not strictly positive"
+    assert {:ok, {:span, 1, 4, :tt}, table} = mod.decode_span(%{"lo" => 1, "hi" => 4})
+    wire = mod.encode_span({:span, 1, 4, :tt}, table)
+    assert wire == %{"lo" => 1, "hi" => 4}
+    refute Map.has_key?(wire, "ord")
+    assert {:ok, {:span, 1, 4, :tt}, _} = mod.decode_span(wire)
+
+    assert mod.decode_span(%{"lo" => 5, "hi" => 2}) ==
+             {:error, {[], {:constraint, :span, 2}}}
+
+    assert mod.decode_span(%{"lo" => "x", "hi" => 4}) ==
+             {:error, {["lo"], {:not_integer, "x"}}}
+
+    assert {:ok, {:span, 3, 3, :tt}, _} = mod.decode_span(%{"lo" => 3, "hi" => 3})
+
+    assert {:ok, {:rev, 4, 1, :tt}, table} = mod.decode_rev(%{"lo" => 4, "hi" => 1})
+    assert mod.encode_rev({:rev, 4, 1, :tt}, table) == %{"lo" => 4, "hi" => 1}
+    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) == {:error, {[], {:constraint, :rev, 2}}}
+
+    assert {:ok, {:same, 0, :tt}, table} = mod.decode_same(0)
+    assert mod.encode_same({:same, 0, :tt}, table) == 0
+    assert {:ok, {:same, 7, :tt}, table} = mod.decode_same(7)
+    assert mod.encode_same({:same, 7, :tt}, table) == 7
+
+    assert {:ok, {:pad, 1, 4, :tt, 9}, table} =
+             mod.decode_pad(%{"lo" => 1, "hi" => 4, "k" => 9})
+
+    assert mod.encode_pad({:pad, 1, 4, :tt, 9}, table) == %{"lo" => 1, "hi" => 4, "k" => 9}
+
+    assert mod.decode_pad(%{"lo" => 5, "hi" => 2, "k" => 9}) ==
+             {:error, {[], {:constraint, :pad, 2}}}
+
+    assert {:ok, {:chain, 1, 2, 3, :tt, :tt}, table} =
+             mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 3})
+
+    assert mod.encode_chain({:chain, 1, 2, 3, :tt, :tt}, table) ==
+             %{"a" => 1, "b" => 2, "c" => 3}
+
+    assert mod.decode_chain(%{"a" => 2, "b" => 1, "c" => 0}) ==
+             {:error, {[], {:constraint, :chain, 3}}}
+
+    assert mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 0}) ==
+             {:error, {[], {:constraint, :chain, 4}}}
+
+    assert {:ok, {:tup, 1, 4, :tt}, table} = mod.decode_tup({1, 4})
+    assert mod.encode_tup({:tup, 1, 4, :tt}, table) == {1, 4}
+    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2}}}
+
+    assert {:ok, {:band, 1, 4, :tt}, table} = mod.decode_pick(%{"lo" => 1, "hi" => 4})
+    assert mod.encode_pick({:band, 1, 4, :tt}, table) == %{"lo" => 1, "hi" => 4}
+    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) == {:error, {[], {:constraint, :band, 2}}}
+    assert {:ok, :none, _} = mod.decode_pick(nil)
+  end
+
+  test "an end that is not a numeral or an earlier Nat field stays a host field" do
+    for {label, src, msg} <- [
+          {"successor of a field",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le (suc lo) hi) → Span
+           repr Span := map { "lo" => integer, "hi" => integer }
+           """, "constructor span has 3 fields but the shape binds 2"},
+          {"plus",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le (plus lo hi) hi) → Span
+           repr Span := map { "lo" => integer, "hi" => integer }
+           """, "constructor span has 3 fields but the shape binds 2"},
+          {"a product",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (p : (Le lo hi) × Nat) → Span
+           repr Span := map { "lo" => integer, "hi" => integer }
+           """, "constructor span has 3 fields but the shape binds 2"},
+          {"an erased Nat field",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (- lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+           repr Span := map { "hi" => integer }
+           """, "constructor span has 2 fields but the shape binds 1"}
+        ] do
+      got = file_msg(src)
+      assert got =~ msg, label
+      refute got =~ "strictly positive", label
+    end
+
+    local = """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) →
+        match m motive (λ _ → Type)
+          | 0 => Unit
+          | suc m1 =>
+              (match n motive (λ _ → Type)
+                | 0 => Empty
+                | suc n1 => Le m1 n1)
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    repr Span := map { "lo" => integer, "hi" => integer }
+    """
+
+    got = file_msg(local)
+    assert got =~ "constructor span has 3 fields but the shape binds 2"
+    refute got =~ "strictly positive"
   end
 
   test "a shape word cannot name a type" do
@@ -2489,6 +2588,34 @@ defmodule Muro.ReprTest do
   defp entry_tag(%{kind: kind}), do: kind
   defp entry_tag(%{mode: :run}), do: :def
   defp entry_tag(%{mode: mode}), do: mode
+
+  defp span_le_book do
+    """
+    import "std:le.muro"
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    data Rev : Type where
+      rev : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le hi lo) → Rev
+    data Same : Type where
+      same : Π (n : Nat) → Π (ord : Le n n) → Same
+    data Pad : Type where
+      pad : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (k : Nat) → Pad
+    data Chain : Type where
+      chain : Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (ab : Le a b) → Π (bc : Le b c) → Chain
+    data Tup : Type where
+      tup : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Tup
+    data Pick : Type where
+      band : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Pick
+      none : Pick
+    repr Span := map { "lo" => integer, "hi" => integer }
+    repr Rev := map { "lo" => integer, "hi" => integer }
+    repr Same := integer
+    repr Pad := map { "lo" => integer, "hi" => integer, "k" => integer }
+    repr Chain := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := band => map { "lo" => integer, "hi" => integer } | none => nil
+    """
+  end
 
   defp error(src) do
     assert {:ok, book} = Parser.parse(src)

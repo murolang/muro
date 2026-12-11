@@ -55,7 +55,7 @@ Current release: 0.27.16.
 - [Reals](https://muro-lang.dev/docs/reals): A design for a computable Real in run and a classical CReal in evidence. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32. The library books are not written yet.
 - [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar the parser implements.
 - [Examples](https://muro-lang.dev/docs/examples): Every file in `examples/` and what it is for.
-- [Host representations](https://muro-lang.dev/docs/repr): A `repr` states the host shape of a data type. Emit writes strict decode and encode. `timestamp`, `timestamp minutes`, and `integer string` are `Nat` shapes. An evidence field `Le a b` from `std:le.muro` is checked by decode and dropped by encode.
+- [Host representations](https://muro-lang.dev/docs/repr): A `repr` states the host shape of a data type. Emit writes strict decode and encode. `timestamp`, `timestamp minutes`, and `integer string` are `Nat` shapes. An evidence field `Le a b` from `std:le.muro`, each end a numeral or an earlier `Nat` field (both ends may be earlier fields), is checked by decode and dropped by encode.
 
 ## Protocols
 

@@ -1124,6 +1124,60 @@ defmodule Muro.EmitJSReprTest do
     assert msg =~ "Missing"
   end
 
+  test "std Le of two earlier Nat fields is evidence in the JavaScript codec" do
+    dir = tmp()
+    {mjs, dts} = emit_src!(dir, "span", span_le_book())
+    assert mjs =~ ~s|muro_repr_le(path, "span", 2, f0, f1)|
+    assert mjs =~ ~s|muro_repr_le(path, "rev", 2, f1, f0)|
+    assert mjs =~ ~s|muro_repr_le(path, "chain", 3, f0, f1)|
+    assert mjs =~ ~s|muro_repr_le(path, "chain", 4, f1, f2)|
+    assert mjs =~ "null"
+    assert dts =~ ~s(k: "constraint")
+  end
+
+  @tag skip: @node_skip
+  test "std Le of two earlier Nat fields round-trips in node" do
+    dir = tmp()
+    write!(dir, "span.muro", span_le_book())
+    emit_path!(dir, "span")
+
+    node!(dir, """
+    import * as span from "./span.mjs";
+    #{@harness}
+    const row = decoded(span.decode_span({ lo: 1, hi: 4 }));
+    check(same(row.value, T("span", 1n, 4n, null)), dump(row.value));
+    const wire = took(span.encode_span(row.value, row.table));
+    check(same(wire, { lo: 1, hi: 4 }), dump(wire));
+    check(!Object.hasOwn(wire, "ord"), dump(wire));
+    check(same(decoded(span.decode_span(wire)).value, row.value), "round trip");
+    const bad = reason(span.decode_span({ lo: 5, hi: 2 }), [], "constraint");
+    check(bad.ctor === "span" && bad.field === 2, dump(bad));
+    reason(span.decode_span({ lo: "x", hi: 4 }), ["lo"], "not_integer");
+    const sameN = decoded(span.decode_same(7));
+    check(same(sameN.value, T("same", 7n, null)), dump(sameN.value));
+    check(took(span.encode_same(sameN.value, sameN.table)) === 7, dump(sameN));
+    const rev = decoded(span.decode_rev({ lo: 4, hi: 1 }));
+    check(same(rev.value, T("rev", 4n, 1n, null)), dump(rev.value));
+    reason(span.decode_rev({ lo: 1, hi: 4 }), [], "constraint");
+    const chain = decoded(span.decode_chain({ a: 1, b: 2, c: 3 }));
+    check(same(chain.value, T("chain", 1n, 2n, 3n, null, null)), dump(chain.value));
+    const chainWire = took(span.encode_chain(chain.value, chain.table));
+    check(same(chainWire, { a: 1, b: 2, c: 3 }), dump(chainWire));
+    const first = reason(span.decode_chain({ a: 2, b: 1, c: 0 }), [], "constraint");
+    check(first.ctor === "chain" && first.field === 3, dump(first));
+    const second = reason(span.decode_chain({ a: 1, b: 2, c: 0 }), [], "constraint");
+    check(second.ctor === "chain" && second.field === 4, dump(second));
+    const tup = decoded(span.decode_tup([1, 4]));
+    check(same(tup.value, T("tup", 1n, 4n, null)), dump(tup.value));
+    check(same(took(span.encode_tup(tup.value, tup.table)), [1, 4]), dump(tup));
+    reason(span.decode_tup([5, 2]), [], "constraint");
+    const band = decoded(span.decode_pick({ lo: 1, hi: 4 }));
+    check(same(took(span.encode_pick(band.value, band.table)), { lo: 1, hi: 4 }), dump(band));
+    reason(span.decode_pick({ lo: 5, hi: 1 }), [], "constraint");
+    check(same(decoded(span.decode_pick(null)).value, T("none")), "none");
+    """)
+  end
+
   test "a local Le is refused before a JavaScript codec is written" do
     dir = tmp()
 
@@ -1266,6 +1320,31 @@ defmodule Muro.EmitJSReprTest do
     const capped = decoded(ev.decode_nat(stamp));
     check(same(capped.value, at), "timestamp is not capped at 1000000");
     """)
+  end
+
+  defp span_le_book do
+    """
+    import "std:le.muro"
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    data Rev : Type where
+      rev : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le hi lo) → Rev
+    data Same : Type where
+      same : Π (n : Nat) → Π (ord : Le n n) → Same
+    data Chain : Type where
+      chain : Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (ab : Le a b) → Π (bc : Le b c) → Chain
+    data Tup : Type where
+      tup : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Tup
+    data Pick : Type where
+      band : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Pick
+      none : Pick
+    repr Span := map { "lo" => integer, "hi" => integer }
+    repr Rev := map { "lo" => integer, "hi" => integer }
+    repr Same := integer
+    repr Chain := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := band => map { "lo" => integer, "hi" => integer } | none => nil
+    """
   end
 
   defp le_book do
