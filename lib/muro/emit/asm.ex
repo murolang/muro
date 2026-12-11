@@ -13,15 +13,17 @@ defmodule Muro.Emit.Asm do
   runs (`Muro.Emit.AsmSession`); a session outside it is omitted with a
   comment, and never refuses the book. A refusal is
   the elaboration's, `c:string` when the image carries a string, or
-  `asm:scope` when the image is outside both fragments. `asm:scope`
-  leaves the image well formed. `skip_unsupported: true` omits each
+  `asm:scope: run NAME: REASON` when the image is outside both
+  fragments. The reason is the check that failed. `explain: true`
+  lists every such run, in book order. The refusal leaves the image
+  well formed. `skip_unsupported: true` omits each
   run outside the fragment instead, and still refuses when an emitted
   run or an emitted session calls an omitted one. `prefix:` prepends
   that text to every symbol this file defines.
   """
 
   alias Muro.{Emit, IR}
-  alias Muro.Emit.{AsmNat, AsmProto, AsmSel, AsmSession}
+  alias Muro.Emit.{AsmNat, AsmProto, AsmScope, AsmSel, AsmSession}
   alias Muro.IR.Rep
   alias Muro.IR.Session, as: IRSession
 
@@ -93,11 +95,12 @@ defmodule Muro.Emit.Asm do
 
       :ok ->
         mode = Keyword.get(opts, :lowering, :alloc)
+        explain? = Keyword.get(opts, :explain, false) == true
 
         if Keyword.get(opts, :skip_unsupported, false) do
           render_skip(book, stem, mode, prefix)
         else
-          case render_strict(book, stem, mode) do
+          case render_strict(book, stem, mode, explain?) do
             {:ok, source} -> {:ok, apply_prefix(source, prefix)}
             other -> other
           end
@@ -126,7 +129,7 @@ defmodule Muro.Emit.Asm do
 
   # The path a book takes when every run is required. A prefix is applied
   # by the caller. Do not print, and do not drop a run, on this path.
-  defp render_strict(book, stem, mode) do
+  defp render_strict(book, stem, mode, explain? \\ false) do
     case Emit.refuse_may_fail(book) do
       {:error, _} = err ->
         err
@@ -144,18 +147,62 @@ defmodule Muro.Emit.Asm do
 
             cond do
               string_image?(funs) ->
-                {:error, "c:string"}
+                {:error, string_refusal(funs)}
 
               scope_ok?(funs) and not sessions_only? ->
                 compile(book, funs, stem, mode)
+                |> finish_scope(book, funs, mode, false, explain?)
 
               true ->
                 compile_proto(book, funs, stem, mode)
+                |> finish_scope(book, funs, mode, true, explain?)
             end
 
           {:error, reason} ->
             {:error, reason}
         end
+    end
+  end
+
+  defp finish_scope({:ok, source}, _book, _funs, _mode, _proto?, _explain?), do: {:ok, source}
+
+  defp finish_scope({:error, msg}, book, funs, mode, proto?, explain?) do
+    if scope_error?(msg) do
+      case scope_lines(book, funs, mode, proto?, explain?) do
+        nil -> {:error, msg}
+        lines -> {:error, lines}
+      end
+    else
+      {:error, msg}
+    end
+  end
+
+  defp scope_error?(msg) when is_binary(msg), do: String.starts_with?(msg, "asm:scope")
+  defp scope_error?(_), do: false
+
+  # Failure path only. Success stays the one compile above. Offenders are
+  # runs whose own signature or body is outside the image, in book order.
+  # A caller of a run with no signature is a reference, not an offender.
+  defp scope_lines(book, funs, mode, proto?, explain?) do
+    msgs =
+      if proto? do
+        ctx = proto_ctx(book, funs, probe_names(funs, []))
+
+        for fun <- funs,
+            {:error, msg} <- [proto_status(fun, mode, ctx)],
+            do: msg
+      else
+        names = names_of(book, funs)
+
+        for fun <- funs,
+            {:error, msg} <- [nat_status(fun, mode, names)],
+            do: msg
+      end
+
+    case msgs do
+      [] -> nil
+      [first | _] when not explain? -> first
+      many -> Enum.join(many, "\n")
     end
   end
 
@@ -254,25 +301,29 @@ defmodule Muro.Emit.Asm do
     env = Enum.with_index(fun.params, fn {pname, _lay, _g}, i -> {pname, i} end)
     st = %{env: env, n: length(env), l: l, names: names}
 
-    with {:ok, body, st} <- emit_tm(fun.body, st) do
-      sub = stack_sub(st.n)
+    case emit_tm(fun.body, st) do
+      {:ok, body, st} ->
+        sub = stack_sub(st.n)
 
-      if sub > @max_sub do
-        {:error, "asm:scope"}
-      else
-        name = Map.fetch!(names, fun.name)
+        if sub > @max_sub do
+          {:error, AsmScope.line(fun.name, "frame is #{sub} bytes, past #{@max_sub}")}
+        else
+          name = Map.fetch!(names, fun.name)
 
-        stores =
-          Enum.map(env, fn {_pname, i} -> "  str r#{i}, [sp, ##{i * 4}]" end)
+          stores =
+            Enum.map(env, fn {_pname, i} -> "  str r#{i}, [sp, ##{i * 4}]" end)
 
-        {:ok, fun_text(fun.export, name, sub, stores, body), st.l}
-      end
+          {:ok, fun_text(fun.export, name, sub, stores, body), st.l}
+        end
+
+      {:error, detail} ->
+        {:error, AsmScope.line(fun.name, detail)}
     end
   end
 
   defp emit_tm({:var, name}, st) do
     case lookup(st.env, name) do
-      nil -> {:error, "asm:scope"}
+      nil -> {:error, "unbound variable #{name}"}
       slot -> {:ok, ["  ldr r0, [sp, ##{slot * 4}]"], st}
     end
   end
@@ -293,7 +344,7 @@ defmodule Muro.Emit.Asm do
     with {:ok, saved, slots, st} <- save_args(args, st) do
       case Map.fetch(st.names, name) do
         :error ->
-          {:error, "asm:scope"}
+          {:error, "call of #{name} is outside the fragment"}
 
         {:ok, fname} ->
           loads =
@@ -353,7 +404,7 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  defp emit_tm(_other, _st), do: {:error, "asm:scope"}
+  defp emit_tm(other, _st), do: {:error, AsmScope.term(other)}
 
   defp save_args(args, st) do
     Enum.reduce_while(args, {:ok, [], [], st}, fn arg, {:ok, lines, slots, st} ->
@@ -417,11 +468,18 @@ defmodule Muro.Emit.Asm do
 
   # The Nat fragment has no string register. A length-carrying string is
   # the C, Rust, and Zig image. This backend keeps the refusal.
-  defp string_image?(funs) do
-    Enum.any?(funs, fn fun ->
-      string_lay?(fun.ret) or Enum.any?(fun.params, fn p -> string_lay?(Muro.IR.param_lay(p)) end) or
-        string_tm?(fun.body)
-    end)
+  defp string_image?(funs), do: Enum.any?(funs, &string_fun?/1)
+
+  defp string_refusal(funs) do
+    case Enum.find(funs, &string_fun?/1) do
+      %{name: name} -> "c:string: run #{name}"
+      _ -> "c:string"
+    end
+  end
+
+  defp string_fun?(fun) do
+    string_lay?(fun.ret) or Enum.any?(fun.params, fn p -> string_lay?(Muro.IR.param_lay(p)) end) or
+      string_tm?(fun.body)
   end
 
   defp string_lay?(:string), do: true
@@ -824,10 +882,12 @@ defmodule Muro.Emit.Asm do
 
   defp image_fit?(true, {:proto, _}), do: true
   defp image_fit?(false, :nat), do: true
+  defp image_fit?(false, {:nat, reason}) when is_binary(reason), do: true
   defp image_fit?(_, _), do: false
 
   defp class_reason({:skip, reason}) when is_binary(reason), do: reason
-  defp class_reason(_), do: "asm:scope"
+  defp class_reason({:nat, reason}) when is_binary(reason), do: reason
+  defp class_reason(_), do: "asm:scope: outside the Cortex-M0 fragment"
 
   # `kept` is the generated steps a surviving run reaches, in discovery
   # order. `skipped` is a reached step that does not fit the image.
@@ -871,15 +931,19 @@ defmodule Muro.Emit.Asm do
   defp fun_class(fun, mode, names, ctx) do
     cond do
       string_image?([fun]) ->
-        {:skip, "c:string"}
+        {:skip, string_refusal([fun])}
 
       true ->
         proto = proto_status(fun, mode, ctx)
-        nat = if scope_ok?([fun]), do: nat_status(fun, mode, names), else: {:error, "asm:scope"}
+
+        nat =
+          if scope_ok?([fun]),
+            do: nat_status(fun, mode, names),
+            else: {:error, AsmScope.line(fun.name, "outside the Nat fragment")}
 
         cond do
           proto_keep?(proto) -> {:proto, proto}
-          nat == :ok -> :nat
+          nat == :ok -> {:nat, error_reason(proto)}
           scope_ok?([fun]) -> {:skip, error_reason(nat)}
           true -> {:skip, error_reason(proto)}
         end
@@ -891,7 +955,7 @@ defmodule Muro.Emit.Asm do
   defp proto_keep?(_), do: false
 
   defp error_reason({:error, reason}) when is_binary(reason), do: reason
-  defp error_reason(_), do: "asm:scope"
+  defp error_reason(_), do: "asm:scope: outside the Cortex-M0 fragment"
 
   defp proto_status(fun, :slots, ctx), do: AsmProto.fun_status(fun, ctx)
   defp proto_status(fun, :alloc, ctx), do: AsmSel.fun_status(fun, ctx)
@@ -921,19 +985,9 @@ defmodule Muro.Emit.Asm do
   end
 
   defp proto_ctx(book, funs, names) do
-    base = %{reps: Rep.of_book(book), names: names}
-
-    sigs =
-      Enum.reduce(funs, %{}, fn fun, acc ->
-        try do
-          Map.put(acc, fun.name, AsmProto.sig(fun, base))
-        catch
-          :scope -> acc
-          {:scope, _} -> acc
-        end
-      end)
-
-    %{reps: base.reps, names: names, sigs: sigs}
+    base = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}}
+    {ctx, _first} = AsmProto.bind_sigs(funs, base)
+    ctx
   end
 
   defp compile_kept(book, funs, stem, mode, true), do: compile_proto(book, funs, stem, mode)

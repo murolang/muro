@@ -35,8 +35,11 @@ showQty reuse  = "+"
 showQty erased = "-"
 
 ------------------------------------------------------------------------
--- Modes m ∈ {run, spec, evid}
--- A spec never becomes evidence; evidence never becomes a run.
+-- Modes m ∈ {run, spec, evid}.
+-- A spec definition is not evidence or a run. An evidence definition
+-- is not a run. A derivation outside spec has no spec-headed subject.
+-- Muro.Wall states this for the inductive judgment. Muro.Wall.Mode
+-- states it for the declarative judgment.
 ------------------------------------------------------------------------
 
 data Mode : Set where

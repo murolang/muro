@@ -45,11 +45,13 @@ defmodule Muro.IR do
   Elaborate every `run` definition in `book`, which is a checked named book
   (`Muro.Load.file/1`, then `Muro.Prelude.for_emit/1`).
 
-  Returns `{:ok, funs}` or `{:error, reason}`. `reason` is `c:lambda`,
-  `c:machine`, `c:stream`, `c:erased`, or `c:unsupported`. With
-  `closures: true` a refusal is `{:named, reason, def_name}` instead.
-  That path may also record `{:data, name, args}`. The default image
-  keeps the bare reason and `{:data, name}`.
+  Returns `{:ok, funs}` or `{:error, reason}`. On the default image
+  `reason` is `c:lambda: run <name>`, and the same shape for
+  `c:machine`, `c:stream`, `c:erased`, and `c:unsupported`. The code
+  is the check that failed and `<name>` is that run. With
+  `closures: true` a refusal is `{:named, reason, def_name}` and
+  `reason` stays the bare code. That path may also record
+  `{:data, name, args}`. The default image keeps `{:data, name}`.
 
   `opts` may set `closures: true`. That path elaborates a lambda as a
   closure instead of `c:lambda`, and a definition with fewer λs than Πs
@@ -87,8 +89,10 @@ defmodule Muro.IR do
   # Like `elaborate/2`, but a run whose body will not elaborate is
   # recorded and the walk continues. `k` does not advance on a failure,
   # so a later step index matches a book that does not contain that run.
-  # `skipped` is `{name, reason}` in book order. The reason is the same
-  # text `elaborate/2` would return for that run alone.
+  # `skipped` is `{name, reason}` in book order. On the default image
+  # the reason is the same text `elaborate/2` returns for that run
+  # alone. With `closures: true` it is the bare code inside
+  # `{:named, reason, def_name}`.
   def elaborate_partial(book, opts \\ []) when is_list(book) and is_list(opts) do
     st = %{
       book: book,
@@ -203,7 +207,7 @@ defmodule Muro.IR do
             elab_partial(st, ds, k1, Enum.reverse(steps) ++ [fun | funs], skipped)
 
           {:error, reason} ->
-            elab_partial(st, ds, k, funs, [{d.name, reason_text(reason)} | skipped])
+            elab_partial(st, ds, k, funs, [{d.name, skip_reason(st, d, reason)} | skipped])
         end
     end
   end
@@ -211,6 +215,43 @@ defmodule Muro.IR do
   defp reason_text({:named, reason, _name}) when is_binary(reason), do: reason
   defp reason_text(reason) when is_binary(reason), do: reason
   defp reason_text(other), do: inspect(other)
+
+  # The stored skip line. Closures keep the bare code, because that
+  # image's caller prints `{:named, reason, name}` itself. The default
+  # image stores the line `elaborate/2` returns.
+  defp skip_reason(st, d, reason) do
+    case named_closure(st, d, reason) do
+      {:named, inner, _name} when is_binary(inner) -> inner
+      text when is_binary(text) -> text
+      _ -> reason_text(reason)
+    end
+  end
+
+  @bare_codes ~w(c:lambda c:machine c:stream c:erased c:unsupported c:unboxed c:string)
+
+  @doc false
+  # `code: run name` or `code: run name: detail`. A line that already
+  # names the run is unchanged. A message that is not one of these
+  # codes, including `c:machine in <def> (<op>)`, is unchanged.
+  def attach_run(msg, name) when is_binary(msg) and is_binary(name) do
+    cond do
+      msg in @bare_codes ->
+        "#{msg}: run #{name}"
+
+      true ->
+        case String.split(msg, ": ", parts: 2) do
+          [code, detail] ->
+            cond do
+              code in @bare_codes and String.starts_with?(detail, "run ") -> msg
+              code in @bare_codes -> "#{code}: run #{name}: #{detail}"
+              true -> msg
+            end
+
+          _ ->
+            msg
+        end
+    end
+  end
 
   defp elab_runs(_st, [], _k), do: {:ok, []}
 
@@ -236,10 +277,15 @@ defmodule Muro.IR do
   end
 
   # A later definition's tagged error passes through `with` above.
-  # Wrapping only this definition's bare reason keeps the failing name.
+  # The closures image keeps `{:named, reason, name}` so its caller can
+  # print its own shape. The default image names the run here.
   defp named_closure(%{closures: true}, %{name: name}, reason)
        when is_binary(reason) and is_binary(name),
        do: {:named, reason, name}
+
+  defp named_closure(_st, %{name: name}, reason)
+       when is_binary(reason) and is_binary(name),
+       do: attach_run(reason, name)
 
   defp named_closure(_st, _d, reason), do: reason
 

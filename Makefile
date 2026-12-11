@@ -2,7 +2,7 @@ AGDA  ?= agda
 # --no-libraries: vendored stdlib ships extra .agda-lib files (tests, cubical).
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
-# The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
+# The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
 # Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
@@ -187,6 +187,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Mode.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Frag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Consistency.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Frag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tag.agda
