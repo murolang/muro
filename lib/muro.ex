@@ -54,7 +54,11 @@ defmodule Muro do
     with {:ok, book} <- checked_book(path, opts),
          :ok <- Emit.refuse_may_fail(book),
          :ok <- refuse_elixir_f32(book) do
-      {:ok, Emit.emit_module(module, book)}
+      try do
+        {:ok, Emit.emit_module(module, book)}
+      rescue
+        e in [Emit.WordKindError] -> {:error, Exception.message(e)}
+      end
     end
   end
 
