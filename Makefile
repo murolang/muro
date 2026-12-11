@@ -58,7 +58,10 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # file under agda/ its own target. A target's prerequisites are the
 # local modules it imports, so one module is one process and an
 # interface exists before an importer starts. Two processes do not
-# typecheck the same file. `make agda-safe` stays one recipe, so it
+# typecheck the same file. The standard library has no targets, so
+# agda-warmup runs first and checks one generated module that imports
+# every library module the project uses; the jobs after it only read
+# those interfaces. `make agda-safe` stays one recipe, so it
 # stays serial even when `-j` is set. Parallelism is `make -j N agda`.
 #
 # Memory cap. The Soundness development is a serial lane: at most one
@@ -90,7 +93,7 @@ endif
 ifeq ($(AGDA_JOB_FLAG),)
 agda: agda-safe agda-all
 else
-_AGDA_RULES := $(shell $(PYTHON) scripts/agda_plan.py rules --root "$(CURDIR)" > .agda-parallel.mk.tmp && mv .agda-parallel.mk.tmp .agda-parallel.mk)
+_AGDA_RULES := $(shell $(PYTHON) scripts/agda_plan.py rules --root "$(CURDIR)" > .agda-parallel.mk.tmp && mkdir -p .agda-warmup && $(PYTHON) scripts/agda_plan.py warmup --root "$(CURDIR)" > .agda-warmup/Warmup.agda && mv .agda-parallel.mk.tmp .agda-parallel.mk)
 ifneq ($(.SHELLSTATUS),0)
 $(error could not write the Agda job rules)
 endif
@@ -211,4 +214,4 @@ elixir:
 
 clean:
 	find agda -name '*.agdai' -delete
-	rm -rf agda/_build _build deps .agda-parallel.mk .agda-parallel.mk.tmp
+	rm -rf agda/_build _build deps .agda-parallel.mk .agda-parallel.mk.tmp .agda-warmup

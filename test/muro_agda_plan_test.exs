@@ -35,9 +35,13 @@ defmodule Muro.AgdaPlanTest do
     root = File.cwd!()
     serial_line = make!(root, ["-n", "agda"]) |> non_empty() |> hd()
     prefix = String.replace_suffix(serial_line, "agda/Muro/IR.agda", "")
-    parallel = make!(root, ["-n", "-j2", "agda"]) |> non_empty()
+    all = make!(root, ["-n", "-j2", "agda"]) |> non_empty()
     files = agda_files(root)
 
+    # One library warm-up line, then one line per module.
+    [warmup | parallel] = all
+    assert String.starts_with?(warmup, prefix)
+    assert String.ends_with?(warmup, "--safe -i .agda-warmup .agda-warmup/Warmup.agda")
     assert length(parallel) == length(files)
 
     paths =
@@ -86,16 +90,39 @@ defmodule Muro.AgdaPlanTest do
     assert map_size(recipes) == length(files)
   end
 
-  test "make -j fails when a module fails" do
+  test "make -j fails when the warm-up fails, and starts nothing else" do
     root = File.cwd!()
 
     {out, status} =
       System.cmd("make", ["-j2", "agda", "AGDA=/bin/false"], cd: root, stderr_to_stdout: true)
 
     assert status != 0
-    assert out =~ "--safe "
+    assert out =~ "--safe -i .agda-warmup .agda-warmup/Warmup.agda"
+    refute out =~ "--safe agda/"
+  end
+
+  test "make -j fails when a module fails" do
+    root = File.cwd!()
+    script = Path.join(System.tmp_dir!(), "agda-fail-#{System.unique_integer([:positive])}.sh")
+
+    File.write!(script, """
+    #!/bin/sh
+    for last; do :; done
+    case "$last" in
+      agda/Muro/Base.agda) exit 1 ;;
+    esac
+    exit 0
+    """)
+
+    File.chmod!(script, 0o755)
+
+    {out, status} =
+      System.cmd("make", ["-j2", "agda", "AGDA=#{script}"], cd: root, stderr_to_stdout: true)
+
+    assert status != 0
+    assert out =~ "--safe agda/Muro/Base.agda"
     assert out =~ "--without-K"
-    assert out =~ "agda/"
+    assert out =~ "agda-unit-Muro.Base"
   end
 
   test "a module the recipes do not reach is refused" do
@@ -198,7 +225,7 @@ defmodule Muro.AgdaPlanTest do
       )
 
     assert out =~ "--safe agda/Muro/A.agda"
-    intervals = intervals(log)
+    intervals = intervals(log) |> Map.delete(".agda-warmup/Warmup.agda")
     assert MapSet.new(Map.keys(intervals)) == MapSet.new(entries)
 
     heavy_paths = Enum.filter(entries, &String.contains?(&1, "Soundness"))
@@ -213,6 +240,93 @@ defmodule Muro.AgdaPlanTest do
                left < right and overlap?(intervals[left], intervals[right])
              end)
            end)
+  end
+
+  test "the warm-up imports every module from outside agda/ and every unit waits for it" do
+    root = File.cwd!()
+    warmup = plan!(root, "warmup")
+
+    outside =
+      root
+      |> agda_files()
+      |> Enum.flat_map(fn path ->
+        Regex.scan(
+          ~r/^[ \t]*(?:open[ \t]+)?import[ \t]+([A-Za-z][A-Za-z0-9_'.]*)/m,
+          File.read!(path)
+        )
+        |> Enum.map(fn [_, name] -> name end)
+      end)
+      |> Enum.reject(&(&1 == "Muro" or String.starts_with?(&1, "Muro.")))
+      |> Enum.uniq()
+
+    assert outside != []
+    assert String.contains?(warmup, "module Warmup where")
+
+    for name <- outside do
+      assert String.contains?(warmup, "\nimport #{name}\n"), "warm-up is missing #{name}"
+    end
+
+    {_goals, prereqs, _recipes} = parse_rules(plan!(root, "rules"))
+    assert map_size(prereqs) == length(agda_files(root))
+
+    for {target, deps} <- prereqs do
+      assert "agda-warmup" in deps, "#{target} does not wait for the warm-up"
+    end
+  end
+
+  test "a library module is checked once, alone, before any module starts" do
+    dir = fixture()
+    write_module(dir, "agda/Muro/A.agda", ["Data.Nat", "Muro.C"])
+    write_module(dir, "agda/Muro/B.agda", ["Data.Nat", "Data.List"])
+    write_module(dir, "agda/Muro/C.agda", ["Data.List"])
+    entries = ["agda/Muro/A.agda", "agda/Muro/B.agda", "agda/Muro/C.agda"]
+    write_parallel_makefile(dir, entries)
+    File.write!(Path.join(dir, "units.mk"), plan!(dir, "rules"))
+
+    warmup = plan!(dir, "warmup")
+    assert warmup =~ "\nimport Data.List\n"
+    assert warmup =~ "\nimport Data.Nat\n"
+    refute warmup =~ "Muro."
+
+    log = Path.join(dir, "log")
+    stub = write_stub(dir)
+
+    {_out, 0} =
+      System.cmd("make", ["-j3", "agda", "AGDA=#{stub}"],
+        cd: dir,
+        stderr_to_stdout: true,
+        env: default_env(%{"AGDA_STUB_LOG" => log, "AGDA_STUB_SLEEP" => "0.4"})
+      )
+
+    intervals = intervals(log)
+    {warm_start, warm_end} = Map.fetch!(intervals, ".agda-warmup/Warmup.agda")
+
+    for path <- entries do
+      {start, _} = Map.fetch!(intervals, path)
+      assert start >= warm_end, "#{path} started before the warm-up finished"
+    end
+
+    assert warm_start < warm_end
+    assert map_size(intervals) == length(entries) + 1
+  end
+
+  test "an importer waits for every module it imports, so none is compiled twice" do
+    root = File.cwd!()
+    {_goals, prereqs, _recipes} = parse_rules(plan!(root, "rules"))
+
+    for path <- agda_files(root) do
+      body = File.read!(path)
+
+      imported =
+        Regex.scan(~r/^[ \t]*(?:open[ \t]+)?import[ \t]+(Muro[A-Za-z0-9_'.]*)/m, body)
+        |> Enum.map(fn [_, name] -> "agda-unit-" <> name end)
+
+      deps = Map.fetch!(prereqs, target_name(path))
+
+      for name <- imported do
+        assert name in deps, "#{path} does not wait for #{name}"
+      end
+    end
   end
 
   defp heavy?(path) do
