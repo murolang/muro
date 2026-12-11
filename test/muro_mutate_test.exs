@@ -62,12 +62,18 @@ defmodule Muro.MutateTest do
     path = write!("weak.muro", weak_src())
     {:ok, report} = Muro.Mutate.report(path, only: ["not"])
 
-    survivor = Enum.find(report.mutants, &(&1.outcome == "surviving"))
-    assert survivor.operator == "replace_ctor"
-    assert survivor.location =~ ~r/:9:18$/
-    assert survivor.before == "true"
-    assert Map.fetch!(survivor, :after) == "false"
-    assert survivor.killed_by == []
+    survivors = Enum.filter(report.mutants, &(&1.outcome == "surviving"))
+    assert length(survivors) == 2
+
+    arm = Enum.find(survivors, &(&1.operator == "replace_ctor"))
+    assert arm.location =~ ~r/:9:18$/
+    assert arm.before == "true"
+    assert Map.fetch!(arm, :after) == "false"
+    assert arm.killed_by == []
+
+    scrutinee = Enum.find(survivors, &(&1.operator == "replace_var" and &1.before == "b"))
+    assert Map.fetch!(scrutinee, :after) == "true"
+    assert scrutinee.killed_by == []
 
     killed = Enum.find(report.mutants, &(&1.id == "not#4"))
     assert killed.outcome == "killed"
@@ -193,8 +199,8 @@ defmodule Muro.MutateTest do
     path = write!("cap.muro", weak_src())
     {out, err, code} = run_task(["--max-survivors", "0", path])
     assert code == {:shutdown, 1}
-    assert out =~ "surviving: 1\n"
-    assert err =~ "1 survivors exceed --max-survivors 0\n"
+    assert out =~ "surviving: 2\n"
+    assert err =~ "2 survivors exceed --max-survivors 0\n"
 
     quiet = write!("quiet.muro", deps_src())
     {quiet_out, quiet_err, quiet_code} = run_task(["--only", "a", "--max-survivors", "0", quiet])
