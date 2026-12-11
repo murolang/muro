@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.18
+
+This is additive. `make agda` with no `-j` runs the same commands in the same order as before.
+
+`make -j N agda` checks independent Agda modules at the same time, following the import graph. The Soundness modules run one at a time, so two of the large heaps never run together, while smaller modules run beside them. Every module under `agda/` is checked once. A new `.agda` file that the default build does not reach makes `make` fail before Agda starts, with a message saying to import it from a checked module or add it to `agda-safe` or `agda-all`. The parallel build reads the import graph with `python3` (`PYTHON` overrides it). Put a heap cap on `AGDA` and pick `N` so the jobs fit in memory, for example `make -j3 agda AGDA="agda +RTS -M12G -A64M -RTS"`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.18.
+- `muro_visor` depends on `{:muro, "~> 0.27.18"}`.
+- Version 0.27.18.
+
 ## 0.27.14
 
 This is additive. A book that checked before still checks.
