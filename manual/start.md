@@ -101,6 +101,8 @@ muro check examples/half_ok.muro examples/may-fail-free.muro
 
 The results are printed in that order. Each path is under a header `# ` and the path, as given. A single path has no header, and that report is the report of the path alone. The exit code is 1 when any book is refused, and every refusal is printed. `--fuel` is the reduction bound for every file.
 
+`muro check --expect-refused NAME path.muro` checks one book that must fail that requirement, and whose other declarations check. Repeat the flag for each name. `--against PATH` requires the same formula in both books. Success prints `refused as expected: <path> (<names>)` and does not print `All terms check`. The page is [Committed modules](gen.md).
+
 The self-contained executable runs this check and skips Mix startup. `mix muro.check` is the same check inside Mix. Install it as above, or see [The executable](binary.md).
 
 ## Protocols in 15 lines

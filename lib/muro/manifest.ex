@@ -90,9 +90,10 @@ defmodule Muro.Manifest do
   Any other key is an error, and the message names it.
   """
 
-  defstruct [:version, :fuel, :modules, :deps, :source, backend: nil]
+  defstruct [:version, :fuel, :modules, :deps, :source, backend: nil, refused: []]
 
-  @keys [:backend, :fuel, :modules, :muro, :muro_deps]
+  @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
+  @refused_keys [:against, :book, :breaks]
   @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
@@ -220,6 +221,7 @@ defmodule Muro.Manifest do
       {fuel, errors} = take_fuel(term, errors)
       {backend, errors} = take_backend(term, errors)
       {modules, errors} = take_modules(term, root, errors)
+      {refused, errors} = take_refused(term, root, errors)
       {deps, errors} = take_deps(term, errors)
 
       if errors == [] do
@@ -229,6 +231,7 @@ defmodule Muro.Manifest do
            fuel: fuel,
            backend: backend,
            modules: modules,
+           refused: refused,
            deps: deps,
            source: nil
          }}
@@ -772,6 +775,160 @@ defmodule Muro.Manifest do
       {:ok, fuel} ->
         {nil, errors ++ ["manifest fuel: must be a positive integer, got: #{inspect(fuel)}"]}
     end
+  end
+
+  defp take_refused(term, root, errors) do
+    case Keyword.fetch(term, :refused) do
+      :error ->
+        {[], errors}
+
+      {:ok, entries} when is_list(entries) ->
+        validate_refused(entries, root, errors)
+
+      {:ok, other} ->
+        {[], errors ++ ["manifest refused: must be a list, got: #{inspect(other)}"]}
+    end
+  end
+
+  defp validate_refused(entries, root, errors) do
+    {kept, errors} =
+      entries
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], errors}, fn {entry, index}, {kept, errors} ->
+        {entry, entry_errors} = validate_refused_entry(entry, index, root)
+        kept = if entry == nil, do: kept, else: kept ++ [entry]
+        {kept, errors ++ entry_errors}
+      end)
+
+    {kept, errors}
+  end
+
+  defp validate_refused_entry(entry, index, root) do
+    if Keyword.keyword?(entry) do
+      finish_refused(entry, index, root)
+    else
+      {nil, ["refused entry #{index} is not a keyword list, got: #{inspect(entry)}"]}
+    end
+  end
+
+  defp finish_refused(entry, index, root) do
+    unknown =
+      entry
+      |> Keyword.keys()
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 in @refused_keys))
+      |> Enum.sort()
+
+    repeated =
+      entry
+      |> Keyword.keys()
+      |> Enum.frequencies()
+      |> Enum.filter(fn {_key, count} -> count > 1 end)
+      |> Enum.map(fn {key, _count} -> key end)
+      |> Enum.sort()
+
+    key_errors =
+      Enum.map(unknown, &"refused entry #{index}: unknown key #{&1}") ++
+        Enum.map(repeated, &"refused entry #{index}: repeats #{&1}")
+
+    {book, book_errors} = refused_book(entry, index, root)
+    {breaks, breaks_errors} = refused_breaks(entry, index)
+    {against, against_errors} = refused_against(entry, index, root)
+
+    errors = key_errors ++ book_errors ++ breaks_errors ++ against_errors
+
+    entry =
+      if book && breaks && errors == [] do
+        %{book: book, breaks: breaks, against: against}
+      end
+
+    {entry, errors}
+  end
+
+  defp refused_book(entry, index, root) do
+    case Keyword.fetch(entry, :book) do
+      :error ->
+        {nil, ["refused entry #{index}: missing book"]}
+
+      {:ok, book} ->
+        refused_path(book, index, root, "book")
+    end
+  end
+
+  defp refused_against(entry, index, root) do
+    case Keyword.fetch(entry, :against) do
+      :error ->
+        {nil, []}
+
+      {:ok, against} ->
+        refused_path(against, index, root, "against")
+    end
+  end
+
+  defp refused_path(path, index, root, noun) do
+    case normalize_inside(root, path) do
+      {:ok, rel} ->
+        if File.regular?(Path.expand(rel, root)) do
+          {rel, []}
+        else
+          {nil, ["refused entry #{index}: missing #{noun} #{rel}"]}
+        end
+
+      {:error, :outside} ->
+        {nil, ["refused entry #{index}: #{noun} is outside the project: #{inspect(path)}"]}
+
+      :bad ->
+        {nil,
+         [
+           "refused entry #{index}: #{noun} must be a relative path inside the project, got: #{inspect(path)}"
+         ]}
+    end
+  end
+
+  defp refused_breaks(entry, index) do
+    case Keyword.fetch(entry, :breaks) do
+      :error ->
+        {nil, ["refused entry #{index}: missing breaks"]}
+
+      {:ok, name} when is_binary(name) ->
+        normalize_breaks([name], index)
+
+      {:ok, names} when is_list(names) ->
+        normalize_breaks(names, index)
+
+      {:ok, other} ->
+        {nil,
+         [
+           "refused entry #{index}: breaks must be a string or a list of strings, got: #{inspect(other)}"
+         ]}
+    end
+  end
+
+  defp normalize_breaks([], index), do: {nil, ["refused entry #{index}: breaks is empty"]}
+
+  defp normalize_breaks(names, index) do
+    cond do
+      Enum.any?(names, &(not is_binary(&1))) ->
+        {nil,
+         [
+           "refused entry #{index}: breaks must be a string or a list of strings, got: #{inspect(names)}"
+         ]}
+
+      Enum.any?(names, &(&1 == "")) ->
+        {nil, ["refused entry #{index}: breaks must name a requirement"]}
+
+      name = repeated_break(names) ->
+        {nil, ["refused entry #{index}: breaks repeats #{name}"]}
+
+      true ->
+        {names, []}
+    end
+  end
+
+  defp repeated_break(names) do
+    names
+    |> Enum.frequencies()
+    |> Enum.find_value(fn {name, count} -> if count > 1, do: name end)
   end
 
   defp take_modules(term, root, errors) do

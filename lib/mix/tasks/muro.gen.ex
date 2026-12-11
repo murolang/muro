@@ -56,6 +56,16 @@ defmodule Mix.Tasks.Muro.Gen do
   `# Conforms to` header line per package, and the book hash includes
   the package files under `muro_deps/`.
 
+  `refused:` lists books that must be refused. Each entry is
+  `[book: path, breaks: name]` or `breaks:` a non-empty list of
+  requirement names, and optionally `against: path`. In `muro.toml`
+  the same entry is `[[refused]]`. The entry succeeds when the book
+  parses, every declaration other than the named requirements checks,
+  and each named requirement fails. The task prints
+  `refused as expected: <book> (<names>)`. Nothing is written for the
+  entry. `against` requires each named formula to be the same in both
+  books after parsing. `--skip-check` does not skip this check.
+
   `mix muro.gen` type-checks each book once, with that fuel, then
   emits every target of that book from that copy. A C target's `.c`
   and `.h` come from the same copy, and so do a JavaScript target's
@@ -81,14 +91,18 @@ defmodule Mix.Tasks.Muro.Gen do
   not match), a target that differs from what its book emits, a
   header that names a different Muro version, and, when that header
   is older than the Elixir spelling rule, the host names that
-  changed. Each line names the target and the book. When every
-  target matches, the task prints `ok`.
+  changed. Each line names the target and the book. A refused entry
+  that does not fail as required is one of those problems, and it
+  names the entry. When every target matches, the task prints `ok`.
+  A refused entry that fails as required prints its line before that
+  `ok`.
 
-  `--skip-check` does not type-check. The caller has already checked
-  the books. The files are still loaded, and a book that does not
-  parse still fails. `mix muro.gen --check --skip-check` still
-  compares bytes and still fails when a committed file is not what
-  the book emits. The default, without the flag, type-checks.
+  `--skip-check` does not type-check the module books. The caller has
+  already checked them. The files are still loaded, and a book that
+  does not parse still fails. A `refused` entry is still checked.
+  `mix muro.gen --check --skip-check` still compares bytes and still
+  fails when a committed file is not what the book emits. The default,
+  without the flag, type-checks.
 
   The header, the hashes, and the manifest are documented in
   `Muro.Gen` and `Muro.Manifest`.

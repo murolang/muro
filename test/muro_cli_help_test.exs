@@ -57,6 +57,14 @@ defmodule Muro.CliHelpTest do
   # A run, so the run backends emit, and one session, so --backend go does.
   @book "def one : run Nat := 0\nsession ping := recv Nat end\n"
 
+  # The check help examples name a requirement NAME. This book parses,
+  # the run checks, and that requirement fails, so those commands exit 0.
+  @refused_book """
+  temporal NAME : run :=
+    forall (k : key). always ((done k (builder -> index : merge)) implies (done k (builder -> index : restore)))
+  def one : run Nat := 0
+  """
+
   test "no arguments, --help, -h, and help print one usage on stdout" do
     version = Mix.Tasks.Muro.version()
     pages = Enum.map([[], ["--help"], ["-h"], ["help"]], &cli/1)
@@ -562,8 +570,14 @@ defmodule Muro.CliHelpTest do
 
   defp prepare(dir, argv) do
     # The documented lean and haskell examples are a book that is only a run.
-    # The default book is a session, which both refuse.
-    text = if run_only_backend?(argv), do: "def one : run Nat := 0\n", else: @book
+    # The default book is a session, which both refuse. An --expect-refused
+    # example needs a book whose named requirement fails.
+    text =
+      cond do
+        "--expect-refused" in argv -> @refused_book
+        run_only_backend?(argv) -> "def one : run Nat := 0\n"
+        true -> @book
+      end
 
     for path <- argv, String.ends_with?(path, ".muro") do
       dest = Path.join(dir, path)

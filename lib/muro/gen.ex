@@ -255,23 +255,33 @@ defmodule Muro.Gen do
   followed by that target's `conforms to` lines indented by two
   spaces. An ExUnit, pytest, or Rust test target then adds one
   `skipped` line per skipped equation. An unchanged target is not
-  opened for writing.
+  opened for writing. A `refused` entry that fails as required adds
+  one `refused as expected` line after those, and writes nothing.
   `{:error, message}` means at least one book failed; nothing was
   written.
 
-  `opts` accepts `skip_check: true`. The books are still loaded, and
-  the type checker is not run. The caller has already checked. The
-  default runs the checker. A book that does not parse still fails.
+  `opts` accepts `skip_check: true`. The module books are still
+  loaded, and the type checker is not run on them. The caller has
+  already checked. The default runs the checker. A book that does
+  not parse still fails. A `refused` entry is still checked: that
+  check is the result of the entry.
   """
   def generate(%Muro.Manifest{} = manifest, root, version, opts \\ [])
       when is_binary(root) and is_binary(version) and is_list(opts) do
     root = Path.expand(root)
     cache = load_cache(manifest, root, opts)
+    {refused_lines, refused_problems} = judge_refused(manifest, root)
+    problems = failing_books(manifest, cache) ++ refused_problems
 
-    with :ok <- reject_failing_books(manifest, cache) do
+    if problems != [] do
+      {:error, Enum.join(problems, "\n") <> "\nmuro.gen wrote nothing"}
+    else
       case render_all(manifest, root, version, cache) do
-        {:ok, files} -> {:ok, Enum.flat_map(files, &write_target(root, &1))}
-        {:error, message} -> {:error, message <> "\nmuro.gen wrote nothing"}
+        {:ok, files} ->
+          {:ok, Enum.flat_map(files, &write_target(root, &1)) ++ refused_lines}
+
+        {:error, message} ->
+          {:error, message <> "\nmuro.gen wrote nothing"}
       end
     end
   end
@@ -279,29 +289,61 @@ defmodule Muro.Gen do
   @doc """
   Compare every target to its book. Writes nothing.
 
-  `:ok` when every book checks and every target is the bytes `generate/4`
-  would leave in place. Each book is type-checked once. `{:error, message}`
-  lists every problem.
+  `:ok` when every book checks, every target is the bytes `generate/4`
+  would leave in place, and the manifest has no `refused` entry.
+  `{:ok, lines}` is one `refused as expected` line per such entry,
+  when every target matches. Each module book is type-checked once.
+  `{:error, message}` lists every problem.
 
-  `skip_check: true` still compares bytes and does not type-check.
-  The default type-checks.
+  `skip_check: true` still compares bytes and does not type-check the
+  module books. A `refused` entry is still checked. The default
+  type-checks.
   """
   def check(%Muro.Manifest{} = manifest, root, version, opts \\ [])
       when is_binary(root) and is_binary(version) and is_list(opts) do
     root = Path.expand(root)
     cache = load_cache(manifest, root, opts)
+    {refused_lines, refused_problems} = judge_refused(manifest, root)
 
     problems =
       Enum.flat_map(manifest.modules, fn entry ->
         problems_for(entry, root, version, manifest.fuel, cache)
-      end)
+      end) ++ refused_problems
 
-    if problems == [] do
-      :ok
-    else
-      {:error, Enum.join(problems, "\n")}
+    cond do
+      problems != [] -> {:error, Enum.join(problems, "\n")}
+      refused_lines == [] -> :ok
+      true -> {:ok, refused_lines}
     end
   end
+
+  # Checked even when `--skip-check` is set. The check is what the
+  # entry asks for, and nothing is emitted from it.
+  defp judge_refused(manifest, root) do
+    manifest.refused
+    |> Enum.with_index(1)
+    |> Enum.reduce({[], []}, fn {entry, index}, {lines, problems} ->
+      label = "refused entry #{index} (#{entry.book})"
+
+      result =
+        Muro.Refused.judge(Path.expand(entry.book, root), entry.breaks,
+          fuel: manifest.fuel,
+          root: root,
+          against: against_path(root, entry.against),
+          against_name: entry.against,
+          book_name: entry.book,
+          label: label
+        )
+
+      case result do
+        {:ok, line} -> {lines ++ [line], problems}
+        {:error, message} -> {lines, problems ++ [message]}
+      end
+    end)
+  end
+
+  defp against_path(_root, nil), do: nil
+  defp against_path(root, rel), do: Path.expand(rel, root)
 
   # One load per book. A book with a target other than exunit, pytest,
   # rust-test, or csharp-test is loaded closed. That copy is reused for a suite target
@@ -366,20 +408,13 @@ defmodule Muro.Gen do
     end
   end
 
-  defp reject_failing_books(manifest, cache) do
-    failures =
-      Enum.flat_map(manifest.modules, fn entry ->
-        case book_for(entry, cache) do
-          {:ok, _book, _lines} -> []
-          {:error, message} -> [does_not_check(entry, message)]
-        end
-      end)
-
-    if failures == [] do
-      :ok
-    else
-      {:error, Enum.join(failures, "\n") <> "\nmuro.gen wrote nothing"}
-    end
+  defp failing_books(manifest, cache) do
+    Enum.flat_map(manifest.modules, fn entry ->
+      case book_for(entry, cache) do
+        {:ok, _book, _lines} -> []
+        {:error, message} -> [does_not_check(entry, message)]
+      end
+    end)
   end
 
   defp render_all(manifest, root, version, cache) do

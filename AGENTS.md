@@ -49,6 +49,7 @@ mix muro.check                              # built-in half_ok book
 mix muro.check path.muro                    # one or more files
 mix muro.check a.muro b.muro                # printed in that order; exit 1 if any is refused
 mix muro.check --fuel 20000 path.muro       # after "out of fuel"; the bound applies to every file
+mix muro.check --expect-refused NAME [--against PATH] path.muro
 mix muro.mutate path.muro                   # which evidence constrains each run
 mix muro.mutate path.muro --only half --json
 mix muro.synth path.muro                    # version space; exit 0 is the checked homomorphism
@@ -143,6 +144,8 @@ The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `
 ## Committed modules
 
 `mix muro.gen` writes a module from a manifest (`muro.exs`, a `:muro` key in `mix.exs`, or `muro.toml`) into the path the manifest names. One invocation type-checks each book once and emits every target of that book from that copy, including a C target's `.c` and `.h`. The module name is the manifest's alias, passed to `Muro.emit_file/3`. C, Rust, Zig, JavaScript, Go, assembly, OTP, MBI, pytest, Rust test, C# test, family JSON, and Mermaid entries name a target and no module. A `kind: :pytest` entry also emits order tests when the book has a session, a choreography, or a keyed family. The header comment and the target rules are unchanged. A `:rust` entry may set `runtime:` to a Rust path such as `"crate::muro_rt"`. `kind: :rust_runtime` writes the shared runtime module at a `.rs` target and may omit the module. In `muro.toml` that entry's `backend` is `rust-runtime`. A family JSON target ends with `.json`. A Mermaid target ends with `.mmd`. A pytest target ends with `.py`. A Rust test target ends with `.rs`. A C# test target ends with `.cs`. An OTP target ends with `.ex`. An MBI target ends with `.mbi`. A Go target ends with `.go`. A V target ends with `.v`. A JavaScript entry also writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. The file starts with a header that names the book, the Muro version, the book sha256, and the body sha256, except an `.mbi` image, which is written without that header, and a family JSON file, which is valid JSON and carries that provenance in a top-level `generated_by` object. A Mermaid file uses `%% ` comments. Do not edit a generated file by hand. The `.muro` file is the source. Run `mix muro.gen` after changing it. `mix muro.gen --check` fails when the committed file and the book disagree. `--skip-check` does not type-check; `--check --skip-check` still compares bytes. The default type-checks. `muro:` must equal the running version. `mix muro.init` creates the manifest and prints a note that points at `muro skills add`. It does not write `AGENTS.md` or the skill files. See [Committed modules](manual/gen.md).
+
+A `[[refused]]` entry names a book that must be refused. `breaks` is the requirement, or a list of requirements, that must fail. Every other declaration must check. `against`, when set, requires that requirement's formula to be the same in both books after parsing. `muro gen` and `muro gen --check` print `refused as expected: <book> (<names>)` and emit nothing for the entry. `muro check --expect-refused NAME [--against PATH] path.muro` is the same check.
 
 ## Pitfalls seen in practice
 
