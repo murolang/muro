@@ -30,7 +30,8 @@ defmodule Muro.ManifestTest do
                impl: nil,
                imports: false,
                c_prefix: nil,
-               runtime: nil
+               runtime: nil,
+               checker: nil
              }
            ]
   end
@@ -206,7 +207,8 @@ defmodule Muro.ManifestTest do
                impl: nil,
                imports: false,
                c_prefix: nil,
-               runtime: nil
+               runtime: nil,
+               checker: nil
              },
              %{
                book: "priv/muro/round.muro",
@@ -216,7 +218,8 @@ defmodule Muro.ManifestTest do
                impl: MyApp.Rounding,
                imports: false,
                c_prefix: nil,
-               runtime: nil
+               runtime: nil,
+               checker: nil
              }
            ]
   end
@@ -338,7 +341,8 @@ defmodule Muro.ManifestTest do
                impl: nil,
                imports: false,
                c_prefix: "admit_",
-               runtime: nil
+               runtime: nil,
+               checker: nil
              }
            ]
   end
@@ -367,7 +371,8 @@ defmodule Muro.ManifestTest do
                impl: nil,
                imports: true,
                c_prefix: nil,
-               runtime: nil
+               runtime: nil,
+               checker: nil
              }
            ]
   end
@@ -514,7 +519,8 @@ defmodule Muro.ManifestTest do
                impl: nil,
                imports: false,
                c_prefix: nil,
-               runtime: nil
+               runtime: nil,
+               checker: nil
              }
            ]
 

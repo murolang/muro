@@ -58,7 +58,7 @@ defmodule Muro.CLI do
           {"check [path.muro ...] [--fuel N]",
            "Type-check one or more books, or the built-in book when no path is given."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder."},
+           "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
            "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",
@@ -102,7 +102,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A Mix project uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(

@@ -147,7 +147,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | WGSL | `--backend wgsl` | U32 and U8 compute kernels, F32 element kernels, and a wgpu crate in `--out DIR`. See [GPU](manual/gpu.md). |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
-| pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families |
+| pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families. `--checker-only` prints the order checker, which imports only the standard library |
 | Rust tests | `--backend rust-test` | the same equations as Rust tests |
 | C# tests | `--backend csharp-test` | the same equations as C# xUnit |
 | Family JSON | `--backend family-json` | hold graph as JSON |
