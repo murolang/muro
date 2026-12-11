@@ -162,6 +162,18 @@ defmodule Muro.EmitGoReprTest do
     end
   end
 
+  test "an erased field beside Le evidence emits with non-erased slot positions" do
+    {src, _} = go_src!("le_erased.muro", erased_le_book())
+
+    assert src =~ "return BoxMk{N: v0, Ok: nil}, nil"
+    assert src =~ "return RecRec{N: v2, M: v4, Ok: nil}, nil"
+    assert src =~ "return TupTup{X: v2, Ok: nil, Y: v4}, nil"
+    assert src =~ ~s|muroReprLe(path, ReprAtom("mk"), 1, big.NewInt(1), v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rec"), 2, big.NewInt(1), v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 1, v2, big.NewInt(5))|
+    assert src =~ "w0, e0 := muroReprEncNat(x.N)"
+  end
+
   test "a book with no repr emits no codec" do
     src = render!("examples/half_ok.muro")
     refute src =~ "ReprError"
@@ -591,6 +603,29 @@ defmodule Muro.EmitGoReprTest do
       check({"shapes.muro", @shapes}, [], extra)
     end
 
+    test "an erased field beside Le evidence matches the Elixir codec" do
+      check(
+        {"le_erased.muro", erased_le_book()},
+        [
+          dec("box", "Box", 0),
+          dec("box", "Box", 3),
+          dec("box", "Box", "x"),
+          dec("rec", "Rec", %{"n" => 4, "m" => 0}),
+          dec("rec", "Rec", %{"n" => 4, "m" => 2}),
+          dec("tup", "Tup", {6, 1}),
+          dec("tup", "Tup", {5, 1}),
+          dec("pick", "Pick", 0),
+          dec("pick", "Pick", 2),
+          dec("pick", "Pick", {1, 1}),
+          dec("pick", "Pick", {1, 2}),
+          dec("pick", "Pick", nil),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", 0)
+        ],
+        ""
+      )
+    end
+
     test "Le evidence and the new shapes match the Elixir codec" do
       check(
         {"le.muro", le_book()},
@@ -853,6 +888,29 @@ defmodule Muro.EmitGoReprTest do
   defp go_lit(m) when is_map(m) do
     "map[any]any{" <>
       Enum.map_join(m, ", ", fn {k, v} -> go_lit(k) <> ": " <> go_lit(v) end) <> "}"
+  end
+
+  defp erased_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      mk : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Box
+    data Rec : Type where
+      rec : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 1 m) → Rec
+    data Tup : Type where
+      tup : Π (- a : Nat) → Π (x : Nat) → Π (- b : Nat) → Π (ok : Le x 5) → Π (y : Nat) → Π (- c : Nat) → Tup
+    data Pick : Type where
+      some : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Pick
+      pair : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 2 m) → Pick
+      none : Pick
+    data Sure : Type where
+      yes : Π (- p : Nat) → Π (ok : Le 0 1) → Sure
+    repr Box := integer
+    repr Rec := map { "n" => integer, "m" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := some => integer | pair => tuple { integer, integer } | none => nil
+    repr Sure := nil
+    """
   end
 
   defp test_src(rows, extra) do

@@ -2,9 +2,9 @@
 
 ## 0.27.16
 
-A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where `a` and `b` are numerals or earlier `Nat` fields of that constructor. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
+A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where each of `a` and `b` is a numeral or an earlier `Nat` field of that constructor and at least one of them is a numeral. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
 
-`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when it is exact. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
+`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when every digit is `0`. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
 
 ### Package
 

@@ -403,6 +403,7 @@ defmodule Muro.Emit.Go.Repr do
 
   defp arm_ctor({:const, _, ctor}), do: ctor
   defp arm_ctor({:unwrap, ctor, _}), do: ctor
+  defp arm_ctor({:wrap, ctor, _}), do: ctor
   defp arm_ctor({:tuple, ctor, _}), do: ctor
   defp arm_ctor({:map, _, ctor, _}), do: ctor
   defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
@@ -1313,13 +1314,20 @@ defmodule Muro.Emit.Go.Repr do
 
   # Host expressions are in host-slot order. An evidence field is nil, so a
   # `Le` in the middle does not take the next host value.
+  #
+  # `layout` has one entry per non-erased field, in declaration order, and
+  # `info.fields` lists the same non-erased fields in the same order. The two
+  # are paired by position. `f.index` counts the whole telescope, erased
+  # binders included, so it is not a position in `layout`.
   defp ctor_lit_le(c, lay, ctor, exprs, layout) do
     info = ctor_info(c, lay, ctor)
 
     fields =
-      Enum.map_join(info.fields, ", ", fn f ->
+      info.fields
+      |> slots(layout)
+      |> Enum.map_join(", ", fn {f, slot} ->
         expr =
-          case Enum.at(layout, f.index) do
+          case slot do
             {:host, i} -> Enum.at(exprs, i)
             _ -> "nil"
           end
@@ -1334,14 +1342,25 @@ defmodule Muro.Emit.Go.Repr do
     info = ctor_info(c, lay, ctor)
 
     info.fields
-    |> Enum.flat_map(fn f ->
-      case Enum.at(layout, f.index) do
-        {:host, i} -> [{i, f}]
-        _ -> []
-      end
+    |> slots(layout)
+    |> Enum.flat_map(fn
+      {f, {:host, i}} -> [{i, f}]
+      _ -> []
     end)
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.map(&elem(&1, 1))
+  end
+
+  # Pairs each non-erased field with its `layout` entry. A length mismatch
+  # would mean the two lists disagree about the constructor, so it raises
+  # instead of silently dropping a field.
+  defp slots(fields, layout) do
+    if length(fields) != length(layout) do
+      raise ArgumentError,
+            "go repr: constructor has #{length(fields)} fields but its layout has #{length(layout)} slots"
+    end
+
+    Enum.zip(fields, layout)
   end
 
   defp host_flays(c, {:data, name, args} = lay, ctor, layout) do
