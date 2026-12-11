@@ -37,6 +37,135 @@ defmodule Muro.CliTest do
     assert_same(fn -> Mix.Tasks.Muro.Check.run([bad]) end, ["check", bad])
 
     assert_same(fn -> Mix.Tasks.Muro.Check.run(["--fuel", "0"]) end, ["check", "--fuel", "0"])
+
+    missing =
+      Path.join(
+        System.tmp_dir!(),
+        "muro-check-missing-#{System.unique_integer([:positive])}.muro"
+      )
+
+    assert_same(fn -> Mix.Tasks.Muro.Check.run([missing]) end, ["check", missing])
+
+    assert_same(
+      fn -> Mix.Tasks.Muro.Check.run(["--fuel", "0", path, bad]) end,
+      ["check", "--fuel", "0", path, bad]
+    )
+  end
+
+  test "several paths print each single-file report in order, and a repeated path twice" do
+    dir = check_dir()
+    ok = write_book(dir, "ok.muro", "def ok : run Nat := 0\n")
+    bad = write_book(dir, "bad.muro", "def bad : run Nat := true\n")
+    again = write_book(dir, "again.muro", "def again : run Nat := 1\n")
+
+    {ok_out, ok_err, ok_code} = cli(["check", ok])
+    {bad_out, bad_err, bad_code} = cli(["check", bad])
+    assert ok_code == 0
+    assert ok_err == ""
+    assert bad_code == 1
+    assert bad_err != ""
+
+    {out, err, code} = cli(["check", ok, bad, ok])
+    assert code == 1
+    assert err == ""
+
+    assert out ==
+             joined_reports([
+               {ok, ok_out <> ok_err},
+               {bad, bad_out <> bad_err},
+               {ok, ok_out <> ok_err}
+             ])
+
+    {good, good_err, good_code} = cli(["check", ok, again])
+    assert good_code == 0
+    assert good_err == ""
+    {again_out, again_err, again_code} = cli(["check", again])
+    assert again_code == 0
+    assert again_err == ""
+
+    assert good ==
+             joined_reports([{ok, ok_out <> ok_err}, {again, again_out <> again_err}])
+
+    assert_same(fn -> Mix.Tasks.Muro.Check.run([ok, bad, again]) end, ["check", ok, bad, again])
+  end
+
+  test "a slow first file and a failing middle file still print in argument order" do
+    dir = check_dir()
+    slow = write_book(dir, "slow.muro", "def slow : run Nat := 0\n")
+    mid = write_book(dir, "mid.muro", "def mid : run Nat := true\n")
+    fast = write_book(dir, "fast.muro", "def fast : run Nat := 1\n")
+    ref = make_ref()
+    parent = self()
+
+    :ok =
+      Muro.CLI.Check.pace(fn path, phase ->
+        if String.starts_with?(path, dir) do
+          send(parent, {ref, phase, path, System.monotonic_time(:millisecond)})
+          if phase == :start and path == slow, do: Process.sleep(750)
+        end
+      end)
+
+    {out, err, code} = cli(["check", slow, mid, fast])
+
+    assert code == 1
+    assert err == ""
+
+    slow_at = header_at(out, slow)
+    mid_at = header_at(out, mid)
+    fast_at = header_at(out, fast)
+    assert slow_at < mid_at
+    assert mid_at < fast_at
+
+    middle = String.slice(out, mid_at, fast_at - mid_at)
+    assert middle =~ "mid.muro"
+    refute middle =~ "All terms check."
+
+    assert String.slice(out, fast_at, String.length(out)) =~
+             "All terms check. Design rule: evidence never becomes a run."
+
+    dones = pace_marks(ref, 6)
+
+    assert Map.fetch!(dones, {:done, slow}) > Map.fetch!(dones, {:done, mid})
+    assert Map.fetch!(dones, {:done, slow}) > Map.fetch!(dones, {:done, fast})
+  end
+
+  test "a missing file is one refusal, and the other files are still printed" do
+    dir = check_dir()
+    ok = write_book(dir, "ok.muro", "def ok : run Nat := 0\n")
+    missing = Path.join(dir, "gone.muro")
+
+    {out, err, code} = cli(["check", ok, missing, ok])
+    assert code == 1
+    assert err == ""
+    assert out =~ "# #{ok}\n"
+    assert out =~ "# #{missing}\n"
+    assert out =~ "missing file #{missing}"
+
+    parts = String.split(out, "# #{ok}\n", parts: 3)
+    assert length(parts) == 3
+    assert Enum.at(parts, 1) =~ "All terms check."
+    assert Enum.at(parts, 2) =~ "All terms check."
+  end
+
+  test "--fuel is the bound for every file" do
+    dir = check_dir()
+    small = write_book(dir, "small.muro", "def small : run Nat := 0\n")
+    half = "examples/half_ok.muro"
+
+    {one_out, one_err, one_code} = cli(["check", "--fuel", "2", half])
+    assert one_code == 1
+    assert one_err =~ "out of fuel"
+
+    {out, err, code} = cli(["check", "--fuel", "2", small, half, small])
+    assert code == 1
+    assert err == ""
+    assert out =~ "# #{small}\n"
+    assert out =~ "# #{half}\n"
+    assert out =~ String.trim_trailing(one_out <> one_err, "\n")
+
+    {bare_out, bare_err, bare_code} = cli(["check", "--fuel", "0"])
+    {many_out, many_err, many_code} = cli(["check", "--fuel", "0", small, half])
+    assert {many_out, many_err, many_code} == {bare_out, bare_err, bare_code}
   end
 
   test "emit matches mix muro.emit for each backend" do
@@ -406,7 +535,7 @@ defmodule Muro.CliTest do
     assert ci =~ "needs: [changes, elixir]"
     assert ci =~ "needs.changes.outputs.agda != 'false'"
     assert ci =~ "git diff --no-renames --name-only HEAD^1 HEAD"
-    assert ci =~ ~S"^(agda/|Makefile$|\.github/workflows/)"
+    assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/)"
 
     # Elixir and muro_visor are skipped, and Docs runs, only when the
     # changes job found nothing but documentation.
@@ -535,6 +664,46 @@ defmodule Muro.CliTest do
   defp cli(argv) do
     got = capture_cli(argv)
     {got.stdout, got.stderr, got.code}
+  end
+
+  defp check_dir do
+    dir = Path.join(System.tmp_dir!(), "muro_check_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    on_exit(fn ->
+      Muro.CLI.Check.pace(nil)
+      File.rm_rf!(dir)
+    end)
+
+    dir
+  end
+
+  defp write_book(dir, name, body) do
+    path = Path.join(dir, name)
+    File.write!(path, body)
+    path
+  end
+
+  defp joined_reports(pairs) do
+    Enum.map_join(pairs, "\n", fn {path, body} ->
+      "# " <> path <> "\n" <> Muro.CLI.ensure_nl(String.trim_trailing(body, "\n"))
+    end)
+  end
+
+  defp header_at(text, path) do
+    needle = "# " <> path <> "\n"
+
+    case :binary.match(text, needle) do
+      {at, _len} -> at
+      :nomatch -> flunk("missing header for #{path}\n#{text}")
+    end
+  end
+
+  defp pace_marks(ref, n) do
+    Enum.reduce(1..n, %{}, fn _, acc ->
+      assert_received {^ref, phase, path, at}
+      Map.put(acc, {phase, path}, at)
+    end)
   end
 
   defp strip(text), do: Muro.Test.MixOutput.drop_project_headers(text)

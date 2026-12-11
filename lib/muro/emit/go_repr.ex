@@ -1396,6 +1396,10 @@ defmodule Muro.Emit.Go.Repr do
 
   defp le_go({:f, i}, vars) when is_integer(i), do: Enum.at(vars, i)
 
+  defp le_go({:f, i, k}, vars) when is_integer(i) and is_integer(k) and k > 0 do
+    "new(big.Int).Add(#{Enum.at(vars, i)}, #{le_go({:n, k}, [])})"
+  end
+
   defp field_lays(c, {:data, name, args} = lay, ctor) do
     info = ctor_info(c, lay, ctor)
     Enum.map(info.fields, &Pure.inst(c.env, name, args, &1.lay))

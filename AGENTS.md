@@ -46,8 +46,9 @@ Follow [`manual/extending.md`](manual/extending.md). The order is mandatory: Agd
 mix deps.get
 mix test
 mix muro.check                              # built-in half_ok book
-mix muro.check path.muro                    # one file
-mix muro.check --fuel 20000 path.muro       # after "out of fuel"
+mix muro.check path.muro                    # one or more files
+mix muro.check a.muro b.muro                # printed in that order; exit 1 if any is refused
+mix muro.check --fuel 20000 path.muro       # after "out of fuel"; the bound applies to every file
 mix muro.mutate path.muro                   # which evidence constrains each run
 mix muro.mutate path.muro --only half --json
 mix muro.synth path.muro                    # version space; exit 0 is the checked homomorphism
@@ -73,7 +74,7 @@ mix muro.gen                                 # write the modules the manifest na
 mix muro.gen --check                         # fail when a committed module and its book disagree
 mix muro.gen --skip-check                    # write without type-checking; the caller already checked
 mix muro.deps.get                            # fetch muro_deps/ and write muro.lock
-make agda                                   # Job B only; needs vendor/agda-stdlib v2.3
+make agda                                   # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -j.
 ```
 
 `mix muro.synth` discovers features from `step`. A `Feature` the book declares is an optional hint. A state name is not a feature. `--on traces` selects that search. A book that defines `step` selects it when `--on` is omitted. A book with no `step` and no observations is refused, and the message does not name a flag. `traces` is the only accepted value.

@@ -162,6 +162,34 @@ defmodule Muro.EmitGoReprTest do
     end
   end
 
+  test "a suc chain is added before the Le comparison" do
+    {src, _} = go_src!("suc.muro", suc_le_book())
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("box"\), 1, big\.NewInt\(1\), v\d+\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("right"\), 1, v\d+, big\.NewInt\(2\)\)/
+
+    assert src =~
+             ~s|muroReprLe(path, ReprAtom("lead"), 0, big.NewInt(2), big.NewInt(1))|
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 1, big\.NewInt\(1\), v\d+\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 2, v\d+, big\.NewInt\(7\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("gate"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(4\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("both"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(6\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("lh"\), 2, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(3\)\)/
+  end
+
   test "std Le of two earlier Nat fields is evidence in the Go codec" do
     {src, _} = go_src!("span.muro", span_le_book())
     assert src =~ ~s|muroReprLe(path, ReprAtom("span"), 2, v2, v4)|
@@ -217,6 +245,34 @@ defmodule Muro.EmitGoReprTest do
 
   describe "against the Elixir codec" do
     @describetag skip: if(@have_go, do: false, else: "go is not available")
+
+    test "suc chains in Le evidence agree with the Elixir codec" do
+      check(
+        {"suc.muro", suc_le_book()},
+        [
+          dec("box", "Box", %{"n" => 0}),
+          dec("box", "Box", %{"n" => "x"}),
+          dec("box", "Box", %{"n" => 1}),
+          dec("box", "Box", %{"n" => 8}),
+          dec("gate", "Gate", %{"n" => "x"}),
+          dec("gate", "Gate", %{"n" => 4}),
+          dec("gate", "Gate", %{"n" => 3}),
+          dec("gate", "Gate", %{"n" => 0}),
+          dec("right", "Right", %{"n" => 3}),
+          dec("right", "Right", %{"n" => 2}),
+          dec("both", "Both", {6}),
+          dec("both", "Both", {5}),
+          dec("lead", "Lead", %{"n" => "x"}),
+          dec("lead", "Lead", %{"n" => 9}),
+          dec("two", "Two", %{"n" => 0}),
+          dec("two", "Two", %{"n" => 8}),
+          dec("two", "Two", %{"n" => 3}),
+          dec("later", "Later", %{"a" => 0, "b" => 3}),
+          dec("later", "Later", %{"a" => 7, "b" => 2})
+        ],
+        ""
+      )
+    end
 
     test "examples/repr.muro: shapes, errors, and decode, run, encode" do
       a = {"examples/repr.muro", File.read!("examples/repr.muro")}
@@ -786,6 +842,33 @@ defmodule Muro.EmitGoReprTest do
     data Box : Type where
       box : Π (n : Nat) → Π (p : Le 1 n) → Box
     repr Box := map { "n" => integer }
+    """
+  end
+
+  defp suc_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le (suc 0) n) → Box
+    data Gate : Type where
+      gate : Π (n : Nat) → Π (p : Le (suc n) 4) → Gate
+    data Right : Type where
+      right : Π (n : Nat) → Π (p : Le n (suc (suc 0))) → Right
+    data Both : Type where
+      both : Π (n : Nat) → Π (p : Le (suc n) (suc 5)) → Both
+    data Lead : Type where
+      lead : Π (bad : Le (suc (suc 0)) (suc 0)) → Π (n : Nat) → Lead
+    data Two : Type where
+      two : Π (n : Nat) → Π (lo : Le (suc 0) n) → Π (hi : Le n (suc (suc 5))) → Two
+    data Later : Type where
+      lh : Π (a : Nat) → Π (b : Nat) → Π (p : Le (suc b) 3) → Later
+    repr Box := map { "n" => integer }
+    repr Gate := map { "n" => integer }
+    repr Right := map { "n" => integer }
+    repr Both := tuple { integer }
+    repr Lead := map { "n" => integer }
+    repr Two := map { "n" => integer }
+    repr Later := map { "a" => integer, "b" => integer }
     """
   end
 
