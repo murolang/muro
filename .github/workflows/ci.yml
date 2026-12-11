@@ -33,9 +33,17 @@ jobs:
   # documentation instead.
   #
   # Pushes to main and manual runs always set both outputs to true, and so
-  # does a diff that fails. A skipped job still reports its check as
-  # skipped, which a required status check accepts; a paths: filter on the
-  # workflow would leave the required check missing instead.
+  # does a diff that fails.
+  #
+  # Elixir, Docs, and Agda 2.8.0 are not matrix jobs, so a job skipped by
+  # its `if` still reports its check as skipped, which a required status
+  # check accepts; a paths: filter on the workflow would leave the required
+  # check missing instead. muro_visor is a strategy.matrix job, so its
+  # job-level `if` skips it before the matrix expands and neither
+  # muro_visor (...) context is reported. That is intended, because
+  # muro_visor is not a required check on main and a documentation-only
+  # pull request then starts no visor runner. Do not make the expanded
+  # muro_visor (...) contexts required without changing this gate.
   changes:
     name: Changes
     runs-on: ${{ vars.CI_RUNNER }}
@@ -474,6 +482,11 @@ jobs:
   visor:
     name: muro_visor
     # Skipped on the same documentation-only pull requests as Elixir.
+    # Because this is a matrix job, the job-level `if` skips it before the
+    # matrix expands, so no muro_visor (...) context is reported. That is
+    # fine while muro_visor is not a required check; do not make the
+    # expanded muro_visor (...) contexts required without changing this
+    # gate.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.elixir != 'false' }}
     runs-on: ${{ vars.CI_RUNNER }}

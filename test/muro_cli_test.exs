@@ -408,6 +408,14 @@ defmodule Muro.CliTest do
     assert ci =~ "git diff --no-renames --name-only HEAD^1 HEAD"
     assert ci =~ ~S"^(agda/|Makefile$|\.github/workflows/)"
 
+    # Elixir and muro_visor are skipped, and Docs runs, only when the
+    # changes job found nothing but documentation.
+    assert ci =~ "needs.changes.outputs.elixir != 'false'"
+    assert ci =~ "needs.changes.outputs.elixir == 'false'"
+
+    assert ci =~
+             ~S"docs='(^|/)[^/]*\.md$|^llms\.txt$|^(ui/)?LICENSE[^/]*$|^manual/manifest\.yml$'"
+
     # The publish job is queued only after Elixir succeeds, so it never
     # holds a runner while waiting, and it runs only for a push to main.
     assert text =~ "needs: elixir"
