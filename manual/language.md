@@ -21,6 +21,8 @@ The tag is `run`, `run internal`, `spec`, or `evidence`. There is no other tag.
 
 Forward references are allowed. The checker sees every definition when it checks any one of them.
 
+Check the book with `muro check path.muro`. The self-contained executable runs that check and skips Mix startup. `mix muro.check` is the same check inside Mix. Several paths are checked in one command and printed in the order given, each under a header `# ` and the path. A single path has no header. `--fuel` applies to every path. See [Start](start.md) and [The executable](binary.md).
+
 Definitions, data types, constructors, sessions, conformances, places, schemes, meetings, talks, choreographies, seats, and links share one set of names. Each name is declared once.
 
 ## Session

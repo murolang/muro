@@ -46,8 +46,9 @@ Follow [`manual/extending.md`](manual/extending.md). The order is mandatory: Agd
 mix deps.get
 mix test
 mix muro.check                              # built-in half_ok book
-mix muro.check path.muro                    # one file
-mix muro.check --fuel 20000 path.muro       # after "out of fuel"
+mix muro.check path.muro                    # one or more files
+mix muro.check a.muro b.muro                # printed in that order; exit 1 if any is refused
+mix muro.check --fuel 20000 path.muro       # after "out of fuel"; the bound applies to every file
 mix muro.mutate path.muro                   # which evidence constrains each run
 mix muro.mutate path.muro --only half --json
 mix muro.synth path.muro                    # version space; exit 0 is the checked homomorphism

@@ -7,7 +7,7 @@ summary: The surface grammar lib/muro/parser.ex implements.
 
 # Grammar
 
-In brief: this is the grammar `lib/muro/parser.ex` implements. ASCII aliases are in parentheses. If this page and the parser disagree, the parser is the implementation and this page is wrong.
+In brief: this is the grammar `lib/muro/parser.ex` implements. ASCII aliases are in parentheses. If this page and the parser disagree, the parser is the implementation and this page is wrong. `muro check` parses this grammar. The self-contained executable and `mix muro.check` use the same parser. The executable skips Mix startup. Several files can be named in one check, and `--fuel` applies to every file. See [The executable](binary.md).
 
 ```
 book       ::= (import | param | axiom | nu | data | repr | talk | choreography | session | conform | prefix | place | scheme | move | endpoint | read | meet | temporal | family | contract | seat | link | def)*

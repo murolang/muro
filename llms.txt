@@ -18,7 +18,7 @@ Current release: 0.27.13.
 - Install the binary: `mise use -g github:murolang/muro@0.27.13`. It carries its own Erlang runtime.
 - Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.13`. From a checkout: `mix archive.build && mix archive.install muro-0.27.13.ez`. From GitHub: `mix archive.install github murolang/muro`.
 - Hex: `{:muro, "~> 0.27.13"}`.
-- `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order.
+- `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
 - `muro synth path.muro` searches a version space; exit 0 is the checked homomorphism.

@@ -390,7 +390,7 @@ What is not in the language: Type : Type, cubical, tactics, implicits, unificati
 <!-- muro-skill:check:begin -->
 # Checking a Muro book
 
-`muro check path.muro` type-checks a book. In an Elixir project the same command is `mix muro.check path.muro`. With no path, `mix muro.check` checks the built-in `half_ok` book.
+`muro check path.muro` type-checks a book. Several paths are checked in one command and printed in the order given, each under a header `# ` and the path. A single path has no header. The exit code is 1 when any book is refused, and every refusal is printed. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup. In an Elixir project the same command is `mix muro.check path.muro`. With no path, `mix muro.check` checks the built-in `half_ok` book.
 
 Docs: [For agents](https://muro-lang.dev/docs/for-agents), [The wall](https://muro-lang.dev/docs/wall), [Fill](https://muro-lang.dev/docs/fill).
 
@@ -399,12 +399,15 @@ Docs: [For agents](https://muro-lang.dev/docs/for-agents), [The wall](https://mu
 ```
 muro check
 muro check path.muro
+muro check a.muro b.muro c.muro
 muro check --fuel 20000 path.muro
+muro check --fuel 20000 a.muro b.muro
 mix muro.check path.muro
+mix muro.check a.muro b.muro
 mix muro.check --fuel 20000 path.muro
 ```
 
-`--fuel` is the checker's reduction bound. The default is `Muro.Check.default_fuel/0` (2000).
+`--fuel` is the checker's reduction bound. The default is `Muro.Check.default_fuel/0` (2000). The same bound applies to every file named on the command.
 
 ## Success and errors
 

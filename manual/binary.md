@@ -74,7 +74,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ## Commands
 
 ```
-muro check path.muro
+muro check [path.muro ...] [--fuel N]
 muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT]
 muro gen
 muro gen --check
@@ -86,6 +86,8 @@ muro synth path.muro [--on NAME] [--oracle NAME] [--depth N] [--out out.muro] [-
 muro fill path.muro --def NAME [--bound N] [--fuel N]
 muro --version
 ```
+
+`muro check` with several paths checks those books at the same time, no more at once than the machine has schedulers, and prints each result in the order given. The header is `# ` and the path, as given. A single path, and a check with no path, print the same report as before, with no header: the version and the book's lines on standard output, and a refusal on standard error. Several paths print every report on standard output, including every refusal. The exit code is 1 when any book is refused. `--fuel` is the bound for every file. This executable runs that check and skips Mix startup.
 
 Each command takes the same flags as its Mix task and prints the same lines. Where a Mix task raises, the executable prints that message on stderr and exits 1. `muro mutate` exits 1 when survivors exceed `--max-survivors` and exits 2 when the book does not check, as `mix muro.mutate` does. Each classified mutant prints `<id> <operator> <outcome>` on standard error. A run that builds no mutants prints no such line. `muro synth` prints the book on standard output unless `--out` is set, and prints the report on standard error. It exits 0 when that book checks and contains the homomorphism of the synthesized ranking. It exits 1 for a report, including a policy whose environment does not define the homomorphism. It exits 2 when the book does not check, when the book has no `step` and no observations to synthesize against, and when `--on` is not an accepted value, as `mix muro.synth` does. The page is [Synthesis](synth.md).
 
