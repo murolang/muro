@@ -16,6 +16,24 @@ This is additive. The Elixir checker is unchanged: a book that checked before st
 - `muro_visor` depends on `{:muro, "~> 0.27.26"}`.
 - Version 0.27.26.
 
+## 0.27.22
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### The wall
+
+The spec-to-evidence wall is proved on the declarative judgment `⊨` (`agda/Muro/Wall/Mode.agda`), for every rule of `⊨⁰`. `no-spec-head-⊨` says a derivation whose mode is not `spec` has no spec-headed subject, where a spec head is `Type`, Π, `Nat`, `Unit`, `Empty`, an identity type, a data type, a product type, ν, `F32`, or nullary `WBool`, through application and annotation. `def-allowed-⊨` says a derivation of a definition, at a successful lookup, obeys the mode table, so `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, and `no-evid-def-in-run-⊨` forbid a spec definition in evidence or a run and an evidence definition in a run. `no-erased-var-⊨` says an erased variable has no derivation outside spec. `at-mode-⊨` says a spec head in a position listed by `AtMode`, such as the body of a λ, the predecessor of `suc`, or a component of a pair, has no derivation outside spec.
+
+On the checker (`agda/Muro/Wall/Frag.agda`), for the fragment `check-sound` covers (`Muro.Frag`), `infer-frag` and `check-frag` say `infer′` and `check′` of a spec head return `fail` outside spec. `infer-def-wall` and `check-def-wall` are the refusal of a definition the mode table forbids, `infer-erased` and `check-erased` the refusal of an erased variable, and `infer-lam-shape`, `infer-su-shape`, `infer-pair-left`, and `check-su-shape` one step into a λ, a successor, or the left of a pair whose immediate subterm is a spec head. `infer-i64`, `check-i64`, `infer-tensor`, and `check-tensor` are the head refusal for `I64` and `Tensor`, which sit outside `Muro.Frag`. These are the `fail` of the clause. They do not pass through `check-sound`, and `chk′` and `miss` are not derivations of the source term.
+
+The manual states these theorems with that scope. Emit's omission of spec and evidence stays trusted and tested, separate from the wall.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.22.
+- `muro_visor` depends on `{:muro, "~> 0.27.22"}`.
+- Version 0.27.22.
+
 ## 0.27.21
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.

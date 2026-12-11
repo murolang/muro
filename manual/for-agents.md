@@ -7,7 +7,7 @@ summary: Two jobs. Do not mix them. Commands and file map.
 
 # For agents
 
-Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+Check the file, or the checker names each definition that fails. Nothing is inferred. Copy syntax from `examples/`. Type every binder. Write every motive. `mix muro.check path.muro` exits 0 on success and exits 1 with `line:col` errors in book order. `out of fuel` is not acceptance: raise `--fuel` and check again. After a check, `mix muro.emit` compiles `run` only. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 In brief: two jobs. Do not mix them. This page is the operational contract. Humans can read it. You must. If [`AGENTS.md`](../AGENTS.md) and this page disagree, this page wins.
 
@@ -191,6 +191,8 @@ agda/Muro/Data.agda     IsData, InstParams, BrTy: what the data rules are stated
 agda/Muro/Judgement.agda  inductive ⊢ with uses (core fragment, with data / match / ν)
 agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
 agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
+agda/Muro/Wall/Mode.agda  the same facts on the declarative judgment (no-spec-head-⊨, def-allowed-⊨, no-erased-var-⊨, at-mode-⊨)
+agda/Muro/Wall/Frag.agda  checker refusal of a spec head on the check-sound fragment (infer-frag, check-frag)
 agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-⇐, preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
 agda/Muro/Soundness.agda  Agda Check says yes → ⊢ derives it, on the proved fragment, one direction, GoodSig, every fuel; the Elixir checker is an unproved mirror
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
@@ -247,7 +249,7 @@ A project commits the modules `muro gen` writes. The `.muro` file is the source.
 <!-- muro:begin -->
 Muro has two jobs: spec and evidence. `run` is what is emitted.
 
-The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 This project is pinned to Muro {{version}}. Commands for this project:
 
@@ -344,7 +346,7 @@ The first publish through this workflow needs the repository secret `HEX_API_KEY
 <!-- muro-skill:book:begin -->
 # Writing a Muro book
 
-Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
+Muro is an explicit affine dependent type theory. You write the program together with its types, motives, and proofs. Nothing is inferred. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. Only `run` terms are emitted.
 
 Docs: [For agents](https://muro-lang.dev/docs/for-agents), [Grammar](https://muro-lang.dev/docs/grammar), [The wall](https://muro-lang.dev/docs/wall), [Terms](https://muro-lang.dev/docs/language), [Examples](https://muro-lang.dev/docs/examples).
 
