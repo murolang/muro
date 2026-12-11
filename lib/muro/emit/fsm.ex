@@ -133,6 +133,11 @@ defmodule Muro.Emit.Fsm do
     fail_tables(book, st)
   end
 
+  # The dual of each session a protocol jumps to with `dual`. The
+  # Python backend reads this. Emitting Elixir does not.
+  @doc false
+  def dual_table(st) when is_map(st), do: dual_templates(st)
+
   defp plan(book, path, opts) do
     with {:ok, st} <- plan_sessions(book, path, opts),
          {:ok, globals} <- plan_globals(st) do

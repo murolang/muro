@@ -477,6 +477,22 @@ defmodule Muro do
   end
 
   @doc """
+  Python source for the fsm surface of `path`.
+
+  One module, standard library only. Sessions, choreography monitors,
+  and keyed families are the graph `emit_fsm/3` prepares. A step out
+  of order is a returned value. Nothing is written next to the book.
+  A book that does not check returns `{:error, message}`. A library of
+  unsupplied `param`s is refused, as for `emit_file/3`. There is no
+  verified compilation.
+  """
+  def emit_python(path, opts \\ []) do
+    with {:ok, book} <- checked_book(path, opts) do
+      Emit.Python.render(book, path, opts)
+    end
+  end
+
+  @doc """
   The hold graph of each family in `path`, as JSON.
 
   The text is the object `Muro.Emit.FamilyOutline.json/1` describes,
