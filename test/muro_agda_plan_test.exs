@@ -16,8 +16,8 @@ defmodule Muro.AgdaPlanTest do
 
     lines = non_empty(serial)
     entries = non_empty(plan!(root, "entries"))
-    assert length(lines) == 91
-    assert length(entries) == 91
+    assert length(lines) == 93
+    assert length(entries) == 93
     assert hd(entries) == "agda/Muro/IR.agda"
     assert List.last(entries) == "agda/Muro.agda"
     assert "agda/Muro/Soundness.agda" in entries

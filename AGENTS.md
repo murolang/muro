@@ -12,7 +12,7 @@ The canonical contract is [`manual/for-agents.md`](manual/for-agents.md). If thi
 - `mix muro.check path.muro` exits 0, or exits 1 and names each failure at `line:col`, in book order.
 - `out of fuel` is not acceptance. Raise `--fuel` and check again.
 - Emit only after a check. `mix muro.emit path.muro --backend <name>` compiles `run` definitions. Spec and evidence stay out of that output.
-- In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
+- In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a same-mode position (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved.
 
 ## Two jobs. Do not mix them.
 
