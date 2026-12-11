@@ -7,8 +7,12 @@
 --   Empty / mEmp,
 --   Unit / one / mUnit,
 --   ≡ / refl / rewrite,
---   data: dty (spec only), constructor applications (checked against
---     a dty spine), match on a data type, indexed or not: the branch
+--   data: dty (spec only), a bare constructor of a parameter-free
+--     index-free data type whose closed constructor type converts to
+--     that data type (inferred at the data type; a field, a parameter,
+--     or an index is still only checked), constructor applications
+--     (checked against a dty spine), match on a data type, indexed or
+--     not: the branch
 --     of a constructor whose target indices clash with the scrutinee's
 --     is skipped, every other branch binds all the constructor's
 --     fields and is typed at the motive at the constructor's own
@@ -107,6 +111,12 @@ data F32CmpOp : Set where
 f32Cmp : F32CmpOp → FOp
 f32Cmp fc-lt = flt
 f32Cmp fc-le = fle
+
+-- The judgment's context length is an implicit parameter, and a
+-- constructor type cannot name it. closedAt reads that length from Γ
+-- and is definitionally closed.
+closedAt : ∀ {n} → Ctx n → Tm 0 → Tm n
+closedAt _ t = closed t
 
 infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf
 infix 3 _,_⊢[_]_▹_⇝_⊣_ _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_
@@ -266,6 +276,19 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
   ⇒-dty : ∀ {i d}
     → lookupData σ i ≡ ok d
     → σ , Γ ⊢[ spec ] dty i ⇒ dtyType (DataDecl.pqtys d) (DataDecl.idxs d) ⊣ u0s
+
+  -- A bare constructor of a parameter-free, index-free data type, whose
+  -- closed constructor type converts to that data type. A field, a
+  -- parameter, or an index leaves the constructor type a Π or an
+  -- application, and inference still refuses it. forget-⇒ sends this
+  -- to t-ctor of an empty spine.
+  ⇒-ctor : ∀ {m i j d c}
+    → lookupData σ i ≡ ok d
+    → nparams d ≡ 0
+    → nidxs d ≡ 0
+    → lookupCtor d j ≡ ok c
+    → σ ⊢[ spec ] closedAt Γ (Ctor.ctype c) ≈ dty i
+    → σ , Γ ⊢[ m ] ctor i j ⇒ dty i ⊣ u0s
 
   -- match on a data type. The scrutinee's type is read through ≈ as
   -- dty di applied to its parameters and indices (Check: viewData); the

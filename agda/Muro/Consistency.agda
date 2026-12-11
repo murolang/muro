@@ -10,10 +10,15 @@
 --
 --   Empty-intro      an introduction form (ze, su, one, λ, refl, pair)
 --                    never checks against Empty, in any σ, Γ, and mode;
---   ctor-no-⇒        a constructor spine is not inferred, in any σ;
+--   ctor-≠shape      a constructor spine is not inferred at a rigid
+--                    shape (Empty, Nat, Unit, Π, ...). A bare nullary
+--                    ground constructor is inferred at its data type,
+--                    which has no shape; an applied spine is an
+--                    application whose function converts to Π, and that
+--                    function is the same clash;
 --   ctor-no-⇐        a constructor spine does not check at a type of
---                    rigid shape (Empty, Nat, Unit, Π, ...). Its type
---                    converts to a dty spine (≈-Spine-shape);
+--                    rigid shape. Checked, its type converts to a dty
+--                    spine (≈-Spine-shape); inferred, ctor-≠shape;
 --   dty-no-⇒         a dty spine is not an evidence term, in any σ.
 --                    ⇒-dty and t-dty are spec. In spec a dty may be
 --                    typed, and this file does not claim otherwise;
@@ -26,8 +31,9 @@
 --   progress-⇐       a closed well-typed evidence term is normal or
 --                    takes a ⟶ step. A constructor checked at its data
 --                    type is normal. A match on data progresses because
---                    a normal closed evidence term is not inferred at a
---                    dty spine (no-dty-⇒), or the scrutinee steps;
+--                    a normal closed evidence scrutinee steps, or it is
+--                    a bare nullary ground constructor and the match
+--                    steps by ι-data, or its type is not a dty spine;
 --   preservation-σ   a ⟶ step keeps closed evidence at Empty (⊨) for
 --                    any WfSig, a corollary of Muro.Typing.pres.
 --                    preservation is the σ-empty case;
@@ -52,9 +58,10 @@ open import Data.Bool.Base using (true)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin)
 open import Data.List.Base using (List; []; _∷_; _++_)
-open import Data.Product.Base using (_×_; _,_; ∃; Σ)
+open import Data.Nat.Base using (ℕ; zero; suc)
+open import Data.Product.Base using (_×_; _,_; ∃; Σ; proj₁)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans)
 
 open import Muro.Base
 open import Muro.Syntax
@@ -72,23 +79,32 @@ fail≢ok : ∀ {A : Set} {e} {d : A} → fail e ≡ ok d → ⊥
 fail≢ok ()
 
 ------------------------------------------------------------------------
--- Constructor spines are not inferred. Checked at a rigid shape, they
--- are impossible: ⇐-ctor converts the type to a dty spine. A dty spine
--- is not evidence (the former is spec). In ⊨ the same shape clash is
--- Spine-shape, because CtorApp's type is the dty spine.
+-- A constructor spine is not inferred at a rigid shape. A bare nullary
+-- ground constructor is inferred at its data type (⇒-ctor). An applied
+-- spine is an application, so the function's inferred type converts to
+-- Π, and that function is a shorter constructor spine.
 ------------------------------------------------------------------------
 
-ctor-no-⇒ : ∀ {σ n} {Γ : Ctx n} {m i j as e B u}
-  → Spine (ctor i j) as e → σ , Γ ⊢[ m ] e ⇒ B ⊣ u → ⊥
-ctor-no-⇒ sp-[] ()
-ctor-no-⇒ (sp-snoc sp) (⇒-app-aff D _ _ _) = ctor-no-⇒ sp D
-ctor-no-⇒ (sp-snoc sp) (⇒-app-era D _ _) = ctor-no-⇒ sp D
-ctor-no-⇒ (sp-snoc sp) (⇒-app-reuse D _ _ _ _) = ctor-no-⇒ sp D
-ctor-no-⇒ (sp-snoc sp) (⇒-app-copy D _ _ _ _) = ctor-no-⇒ sp D
+ctor-≠shape : ∀ {σ n} {Γ : Ctx n} {m i j as e B A u s}
+  → Spine (ctor i j) as e
+  → σ , Γ ⊢[ m ] e ⇒ B ⊣ u
+  → HasShape A s
+  → σ ⊢[ spec ] B ≈ A
+  → ⊥
+ctor-≠shape sp-[] (⇒-ctor _ _ _ _ _) hs c =
+  ≈-Spine-shape dh-dty sp-[] hs c
+ctor-≠shape (sp-snoc sp) (⇒-app-aff D cF _ _) _ _ =
+  ctor-≠shape sp D h-pi cF
+ctor-≠shape (sp-snoc sp) (⇒-app-era D cF _) _ _ =
+  ctor-≠shape sp D h-pi cF
+ctor-≠shape (sp-snoc sp) (⇒-app-reuse D cF _ _ _) _ _ =
+  ctor-≠shape sp D h-pi cF
+ctor-≠shape (sp-snoc sp) (⇒-app-copy D cF _ _ _) _ _ =
+  ctor-≠shape sp D h-pi cF
 
 ctor-no-⇐ : ∀ {σ n} {Γ : Ctx n} {m i j as e A u s}
   → Spine (ctor i j) as e → HasShape A s → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → ⊥
-ctor-no-⇐ sp _ (⇐-conv D _) = ctor-no-⇒ sp D
+ctor-no-⇐ sp hs (⇐-conv D c) = ctor-≠shape sp D hs c
 ctor-no-⇐ _ hs (⇐-ctor {di = di} {ps = ps} {idxs = idxs} _ cA _ _ _ _ _ _ _) =
   ≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ idxs)) hs (≈-sym cA)
 ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _)
@@ -407,8 +423,77 @@ Empty-nf nf-unf (⇐-unfRA _ cT st _ _ _ _) =
 Empty-nf nf-f32ty (⇐-conv () _)
 Empty-nf nf-wbool (⇐-conv () _)
 Empty-nf nf-f32 (⇐-conv (⇒-f32 sh) c) =
-  ⊥-elim (F32-≠shape sh h-empty (λ ()) (λ ()) c) 
+  ⊥-elim (F32-≠shape sh h-empty (λ ()) (λ ()) c)
 
+-- A data type does not convert to a term unfStepOf accepts. The join
+-- of dty is dty, and a ν spine does not reduce to a dty.
+dty-no-unf : ∀ {σ n} {i : ℕ} {S T′ G : Tm n} {fam}
+  → unfStepOf S T′ ≡ ok (G , fam)
+  → σ ⊢[ spec ] dty i ≈ T′
+  → ⊥
+dty-no-unf {σ = σ} {i = i} {S = S} {G = G} {fam = fam} eq c with ≈→join c
+... | v , rv , uv = side eq uv (dty-stay rv)
+  where
+  dty-stay : ∀ {u} → σ ⊢[ spec ] dty i ⇛* u → u ≡ dty i
+  dty-stay ⇛*-refl = refl
+  dty-stay (⇛*-step ⇛-dty r) = dty-stay r
+
+  side : ∀ {T′} → unfStepOf S T′ ≡ ok (G , fam)
+    → σ ⊢[ spec ] T′ ⇛* v → v ≡ dty i → ⊥
+  side {nu _} _ r refl with nu-⇛* r
+  ... | _ , () , _
+  side {app _ _} eq′ r refl with ns-star (proj₁ (ok-nu-app eq′)) r
+  ... | ()
+  side {var _} () _ _
+  side {typ} () _ _
+  side {pi _ _ _} () _ _
+  side {lam _ _ _} () _ _
+  side {nat} () _ _
+  side {ze} () _ _
+  side {su _} () _ _
+  side {unit} () _ _
+  side {one} () _ _
+  side {empty} () _ _
+  side {dty _} () _ _
+  side {ctor _ _} () _ _
+  side {mData _ _ ars _} () _ _
+  side {mNat _ _ _ _} () _ _
+  side {mEmp _ _} () _ _
+  side {mUnit _ _ _} () _ _
+  side {idt _ _ _} () _ _
+  side {rfl} () _ _
+  side {rwt _ _ _} () _ _
+  side {def _} () _ _
+  side {ann _ _} () _ _
+  side {prod _ _} () _ _
+  side {pair _ _} () _ _
+  side {letp _ _} () _ _
+  side {unf _ _} () _ _
+  side {ucons _} () _ _
+  side {i64} () _ _
+  side {f32ty} () _ _
+  side {tensor _ _} () _ _
+  side {addi _ _} () _ _
+  side {muli _ _} () _ _
+  side {addt _ _} () _ _
+  side {toi64 _} () _ _
+  side {packi _ _} () _ _
+  side {word _ _} () _ _
+  side {f32 _ _} () _ _
+
+-- uncons reads a ν. A bare constructor is inferred at a dty, and an
+-- applied constructor spine is not inferred.
+ctor-no-unf : ∀ {σ i j as e T T′ G fam u}
+  → Spine (ctor i j) as e
+  → σ , ε ⊢[ evid ] e ⇒ T ⊣ u
+  → σ ⊢[ spec ] T ≈ T′
+  → unfStepOf T T′ ≡ ok (G , fam)
+  → ⊥
+ctor-no-unf sp-[] (⇒-ctor _ _ _ _ _) c st = dty-no-unf st c
+ctor-no-unf (sp-snoc sp) (⇒-app-aff D cF _ _) _ _ = ctor-≠shape sp D h-pi cF
+ctor-no-unf (sp-snoc sp) (⇒-app-era D cF _) _ _ = ctor-≠shape sp D h-pi cF
+ctor-no-unf (sp-snoc sp) (⇒-app-reuse D cF _ _ _) _ _ = ctor-≠shape sp D h-pi cF
+ctor-no-unf (sp-snoc sp) (⇒-app-copy D cF _ _ _) _ _ = ctor-≠shape sp D h-pi cF
 
 ------------------------------------------------------------------------
 -- Progress: a closed well-typed evidence term is normal or steps.
@@ -439,7 +524,7 @@ ucons-canon nf-pair (⇒-pair _ _ _) c st = ⊥-elim (rigid-spine h-prod (λ ())
 ucons-canon nf-unf (⇒-unf _ _ _ us-pair _) _ _ = inj₂ (_ , ι-ucons-p)
 ucons-canon nf-unf (⇒-unf _ _ _ us-id _) _ _ = inj₂ (_ , ι-ucons-0)
 ucons-canon nf-unf (⇒-unf _ _ _ us-step _) _ _ = inj₂ (_ , ι-ucons-r)
-ucons-canon (nf-ctor sp) D _ _ = ⊥-elim (ctor-no-⇒ sp D)
+ucons-canon (nf-ctor sp) D c st = ⊥-elim (ctor-no-unf sp D c st)
 ucons-canon (nf-dty sp) D _ _ = ⊥-elim (dty-no-⇒ sp D)
 ucons-canon nf-typ ()
 ucons-canon nf-pi ()
@@ -467,7 +552,7 @@ nf-fun : ∀ {σ f F q A B u} →
   Nf σ evid f → σ , ε ⊢[ evid ] f ⇒ F ⊣ u →
   σ ⊢[ spec ] F ≈ pi q A B → IsLam f
 nf-fun (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
-nf-fun (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
+nf-fun (nf-ctor sp) D c = ⊥-elim (ctor-≠shape sp D h-pi c)
 nf-fun (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
 nf-fun nf-lam _ _ = is-lam
 nf-fun nf-ze ⇒-ze c with ≈-shape h-nat h-pi c
@@ -588,7 +673,7 @@ nf-eq-prog : ∀ {σ eq E A l r P t u} →
   Nf σ evid eq → σ , ε ⊢[ evid ] eq ⇒ E ⊣ u →
   σ ⊢[ spec ] E ≈ idt A l r → Prog {σ} (rwt eq P t)
 nf-eq-prog (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
-nf-eq-prog (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
+nf-eq-prog (nf-ctor sp) D c = ⊥-elim (ctor-≠shape sp D h-idt c)
 nf-eq-prog (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
 nf-eq-prog nf-rfl _ _ = inj₂ (_ , ιrfl)
 nf-eq-prog nf-ze ⇒-ze c with ≈-shape h-nat h-idt c
@@ -619,7 +704,7 @@ nf-prod-prog : ∀ {σ e E A B t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
   σ ⊢[ spec ] E ≈ prod A B → Prog {σ} (letp e t)
 nf-prod-prog (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
-nf-prod-prog (nf-ctor sp) D _ = ⊥-elim (ctor-no-⇒ sp D)
+nf-prod-prog (nf-ctor sp) D c = ⊥-elim (ctor-≠shape sp D h-prod c)
 nf-prod-prog (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
 nf-prod-prog nf-pair _ _ = inj₂ (_ , ι-letp)
 nf-prod-prog nf-ze ⇒-ze c with ≈-shape h-nat h-prod c
@@ -645,45 +730,83 @@ nf-prod-prog nf-f32ty () _
 nf-prod-prog nf-wbool () _
 nf-prod-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-prod (λ ()) (λ ()) c)
 
--- A normal closed evidence term is not inferred at a dty spine.
--- Introductions infer a shaped type, a constructor is not inferred,
--- a dty spine is not evidence, and a closed neutral is untyped.
-no-dty-⇒ : ∀ {σ i as e E u} →
-  Nf σ evid e →
-  σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
-  σ ⊢[ spec ] E ≈ appsFrom (dty i) as →
-  ⊥
-no-dty-⇒ (nf-ne ne) D _ = ne-untyped-⇒ ne D
-no-dty-⇒ (nf-ctor sp) D _ = ctor-no-⇒ sp D
-no-dty-⇒ (nf-dty sp) D _ = dty-no-⇒ sp D
-no-dty-⇒ {i = i} {as = as} nf-ze ⇒-ze c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nat (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-su (⇒-su _) c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nat (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-one ⇒-one c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-unit (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-lam (⇒-lam _ _ _ _) c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-pi (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-pair (⇒-pair _ _ _) c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-prod (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-unf (⇒-unf _ _ _ _ _) c =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-nu (≈-sym c)
-no-dty-⇒ nf-typ () _
-no-dty-⇒ nf-pi () _
-no-dty-⇒ nf-nat () _
-no-dty-⇒ nf-unit () _
-no-dty-⇒ nf-empty () _
-no-dty-⇒ nf-idt () _
-no-dty-⇒ nf-rfl () _
-no-dty-⇒ nf-prod () _
-no-dty-⇒ nf-nu ()
-no-dty-⇒ nf-f32ty () _
-no-dty-⇒ nf-wbool () _
-no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c with F32-has sh
-no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c | s-f32ty , h-f32ty =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-f32ty (≈-sym c)
-no-dty-⇒ {i = i} {as = as} nf-f32 (⇒-f32 sh) c | s-wbool , h-wbool =
-  ≈-Spine-shape dh-dty (Spine-appsFrom (dty i) as) h-wbool (≈-sym c)
+-- The j-th branch term, including a skipped arm: both brs-∷ and
+-- brs-skip keep the term in the list.
+⊢brs-arm : ∀ {σ n} {Γ : Ctx n} {m di ps is P ci cs bs u j c}
+  → σ , Γ ⊢[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs ⊣ u
+  → lookupList cs j ≡ ok c
+  → ∃ λ b → lookupList bs j ≡ ok b
+⊢brs-arm {j = zero} (brs-∷ _ _ _ _) refl = _ , refl
+⊢brs-arm {j = suc j} (brs-∷ _ _ _ rest) eq = ⊢brs-arm rest eq
+⊢brs-arm {j = zero} (brs-skip _ _ _) refl = _ , refl
+⊢brs-arm {j = suc j} (brs-skip _ _ rest) eq = ⊢brs-arm rest eq
+⊢brs-arm brs-[] ()
+
+-- A bare nullary ground constructor steps a match by ι-data. An applied
+-- constructor spine is not inferred (its function would be a Π). Every
+-- other normal form is not inferred at a dty spine.
+mdata-ctor : ∀ {σ i j as e E di ps is d P ars bs u bu}
+  → Spine (ctor i j) as e
+  → σ , ε ⊢[ evid ] e ⇒ E ⊣ u
+  → σ ⊢[ spec ] E ≈ appsFrom (dty di) (ps ++ is)
+  → lookupData σ di ≡ ok d
+  → σ , ε ⊢[ evid ] bs brs⟨ di , ps , is , P , 0 ⟩ DataDecl.ctors d ⊣ bu
+  → Prog {σ} (mData e P ars bs)
+mdata-ctor {di = di} {ps = ps} {is = is}
+    sp-[] (⇒-ctor {i = i} lk0 _ _ kc _) c lk Bs
+  with ≈-dty-inj (sp-[] {h = dty i}) (Spine-appsFrom (dty di) (ps ++ is)) c
+... | refl , _
+  with ok-inj (trans (sym lk0) lk)
+... | refl
+  with ⊢brs-arm Bs kc
+... | _ , lb = inj₂ (_ , ι-data sp-[] lb)
+mdata-ctor (sp-snoc sp) (⇒-app-aff D cF _ _) _ _ _ =
+  ⊥-elim (ctor-≠shape sp D h-pi cF)
+mdata-ctor (sp-snoc sp) (⇒-app-era D cF _) _ _ _ =
+  ⊥-elim (ctor-≠shape sp D h-pi cF)
+mdata-ctor (sp-snoc sp) (⇒-app-reuse D cF _ _ _) _ _ _ =
+  ⊥-elim (ctor-≠shape sp D h-pi cF)
+mdata-ctor (sp-snoc sp) (⇒-app-copy D cF _ _ _) _ _ _ =
+  ⊥-elim (ctor-≠shape sp D h-pi cF)
+
+mdata-canon : ∀ {σ e E di ps is d P ars bs u bu}
+  → Nf σ evid e
+  → σ , ε ⊢[ evid ] e ⇒ E ⊣ u
+  → σ ⊢[ spec ] E ≈ appsFrom (dty di) (ps ++ is)
+  → lookupData σ di ≡ ok d
+  → σ , ε ⊢[ evid ] bs brs⟨ di , ps , is , P , 0 ⟩ DataDecl.ctors d ⊣ bu
+  → Prog {σ} (mData e P ars bs)
+mdata-canon (nf-ne ne) D _ _ _ = ⊥-elim (ne-untyped-⇒ ne D)
+mdata-canon (nf-ctor sp) D c lk Bs = mdata-ctor sp D c lk Bs
+mdata-canon (nf-dty sp) D _ _ _ = ⊥-elim (dty-no-⇒ sp D)
+mdata-canon {di = di} {ps = ps} {is = is} nf-ze ⇒-ze c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nat (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-su (⇒-su _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nat (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-one ⇒-one c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-unit (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-lam (⇒-lam _ _ _ _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-pi (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-pair (⇒-pair _ _ _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-prod (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-unf (⇒-unf _ _ _ _ _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nu (≈-sym c))
+mdata-canon nf-typ () _ _ _
+mdata-canon nf-pi () _ _ _
+mdata-canon nf-nat () _ _ _
+mdata-canon nf-unit () _ _ _
+mdata-canon nf-empty () _ _ _
+mdata-canon nf-idt () _ _ _
+mdata-canon nf-rfl () _ _ _
+mdata-canon nf-prod () _ _ _
+mdata-canon nf-nu () _ _ _
+mdata-canon nf-f32ty () _ _ _
+mdata-canon nf-wbool () _ _ _
+mdata-canon {di = di} {ps = ps} {is = is} nf-f32 (⇒-f32 sh) c _ _ with F32-has sh
+mdata-canon {di = di} {ps = ps} {is = is} nf-f32 (⇒-f32 sh) c _ _ | s-f32ty , h-f32ty =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-f32ty (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-f32 (⇒-f32 sh) c _ _ | s-wbool , h-wbool =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-wbool (≈-sym c))
 
 progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
 progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
@@ -734,8 +857,9 @@ progress-⇒ (⇒-mEmp De _) with progress-⇐ De
 progress-⇒ (⇒-mUnit De _ _ _) with progress-⇐ De
 ... | inj₁ nf = nf-unit-prog nf De
 ... | inj₂ (_ , s) = inj₂ (_ , mUnit-e s)
-progress-⇒ (⇒-mData {di = di} {ps = ps} {is = is} De c _ _ _ _ _ _ _) with progress-⇒ De
-... | inj₁ nf = ⊥-elim (no-dty-⇒ {i = di} {as = ps ++ is} nf De c)
+progress-⇒ (⇒-ctor _ _ _ _ _) = inj₁ (nf-ctor sp-[])
+progress-⇒ (⇒-mData De c lk _ _ _ _ Bs _) with progress-⇒ De
+... | inj₁ nf = mdata-canon nf De c lk Bs
 ... | inj₂ (_ , s) = inj₂ (_ , mData-e s)
 progress-⇒ (⇒-def lk al) = inj₂ (_ , δ lk al)
 progress-⇒ (⇒-ann _ _) = inj₂ (_ , ann-e)
