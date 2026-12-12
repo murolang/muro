@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.27. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.28. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.27.27
+mise use -g github:murolang/muro@0.27.28
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -162,7 +162,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.27.27
+mise use -g github:murolang/muro@0.27.28
 muro check path.muro
 ```
 
@@ -172,14 +172,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.27.27`. From a checkout: `mix archive.build && mix archive.install muro-0.27.27.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.27.28`. From a checkout: `mix archive.build && mix archive.install muro-0.27.28.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.27"}
+    {:muro, "~> 0.27.28"}
   ]
 end
 ```
@@ -241,6 +241,6 @@ git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor
 make agda
 ```
 
-`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order, each on its own process. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
+`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
 
 Agents follow [`manual/for-agents.md`](manual/for-agents.md). If this file and that page disagree, that page wins.
