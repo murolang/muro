@@ -3491,7 +3491,7 @@ A state that pays nothing now, and steps only to states whose `solve` is constan
 
 ## 0.20.36
 
-`Bytes` is a sequence of raw octets, and `Slice` is a view of those octets or of a buffer the host already owns. A literal is `b"..."`, with escapes `\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is any octet. There is no interpolation and no `\u{...}`. `b"é"` has length two. `b"\xFF"` has length one. A bytes value is not a `String` and not an atom. A `Bytes` literal is accepted as a `Slice`.
+`Bytes` is a sequence of raw octets, and `Slice` is a view of those octets or of a buffer the host already owns. A literal is `b"..."`, with escapes `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is any octet. There is no interpolation and no `\u{...}`. `b"é"` has length two. `b"\xFF"` has length one. A bytes value is not a `String` and not an atom. A `Bytes` literal is accepted as a `Slice`.
 
 `bytesLen` and `sliceLen` are the number of octets, as a `U64`. `bytesEq` and `sliceEq` return a `WBool`. `bytesCat` concatenates. `slice` takes an offset and a length and is empty when the range does not fit. `bytesGet` and `sliceGet` return `Opt U8`. `sliceUntil` and `sliceAfter` split on an octet. `sliceUncons` returns `Maybe (U8 × Slice)`. `bytesFold` and `sliceFold` walk the octets. `strBytes` is the UTF-8 encoding of a `String`. Closed literals reduce, so `bytesCat b"hel" b"lo" ≡ b"hello"` is `refl`.
 
@@ -3606,7 +3606,7 @@ A place, a scheme, or a move is still refused, and nothing is written. `mix muro
 
 ## 0.20.28
 
-`String` is a type of Unicode scalars, distinct from `Atom`. A literal is `"hello"`, with escapes `\`, `\"`, `\n`, and `\u{...}`. `strCat` concatenates, `strLen` is the number of scalars, and `strEq` compares. There is no coercion between a string and an atom.
+`String` is a type of Unicode scalars, distinct from `Atom`. A literal is `"hello"`, with escapes `\\`, `\"`, `\n`, and `\u{...}`. `strCat` concatenates, `strLen` is the number of scalars, and `strEq` compares. There is no coercion between a string and an atom.
 
 Elixir emits a binary. JavaScript emits `{ string: "hello" }` and leaves an atom as a string. `muro__canon` prints `"hello"` for the string and `hello` for the atom. C, Rust, Zig, and assembly refuse a string.
 

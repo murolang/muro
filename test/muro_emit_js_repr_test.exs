@@ -1566,6 +1566,390 @@ defmodule Muro.EmitJSReprTest do
     """)
   end
 
+  # JavaScript and Elixir read the same number shapes. A case is one decode
+  # input, or one encode of a value built from a constructor and its Nats.
+  # Both sides print each outcome as tagged data: an integer by its digits, a
+  # float by its IEEE 754 bits, and -0 as its own tag. A whole float and the
+  # integer of the same value print alike, since JavaScript has one number type.
+  @number_decodes [
+    {"plain", 3},
+    {"plain", 1_000_001},
+    {"plain", -1},
+    {"plain", 1.5},
+    {"wide", 1_200_000},
+    {"wide", {:bigint, 100_000_000_000_000_000_000}},
+    {"wide", {:bigint, 9_007_199_254_740_992}},
+    {"wide", 9_007_199_254_740_992},
+    {"wide", 1.0},
+    {"wide", -0.0},
+    {"wide", true},
+    {"wide", "x"},
+    {"capped", 10},
+    {"capped", 11},
+    {"capped", -11},
+    {"bound", 1_000_001},
+    {"bound", 1_000_002},
+    {"item", "48123456"},
+    {"item", "000360"},
+    {"item", "00"},
+    {"item", "-3"},
+    {"item", "-0"},
+    {"item", -3},
+    {"old_text", "-1"},
+    {"old_text", "1000001"},
+    {"old_text", "360"},
+    {"qty", 0.35},
+    {"qty", "0.350"},
+    {"qty", "0.3500"},
+    {"qty", "0.3501"},
+    {"qty", 0.3501},
+    {"qty", 2},
+    {"qty", "2"},
+    {"qty", 1.0},
+    {"qty", 1200},
+    {"qty", "1e-7"},
+    {"qty", " 1"},
+    {"qty", "+1"},
+    {"qty", "1."},
+    {"qty", -1},
+    {"qty", -0.0},
+    {"qty", true},
+    {"qty", false},
+    {"wide_qty", 1200},
+    {"wide_qty", 1200.0},
+    {"text", "0.350"},
+    {"text", "2"},
+    {"text", "-1"},
+    {"text", "0.3500"},
+    {"text", 12},
+    {"text_only", 12},
+    {"text_only", "12"},
+    {"cents", "12.5"},
+    {"cents", "12.505"},
+    {"tiny", 1.0e-7},
+    {"sign", -3},
+    {"sign", 3},
+    {"sign", 0},
+    {"sign", -0.0},
+    {"sign", "-0"},
+    {"sign", 1.0},
+    {"sign", 1.5},
+    {"sign", 1_000_001},
+    {"sign_text", "-0"},
+    {"sign_text", "-3"},
+    {"sign_text", "3"},
+    {"money", "-12.50"},
+    {"money", "12.50"},
+    {"money", "-0.00"},
+    {"money", -0.0},
+    {"money", -12.5},
+    {"money", "-0.000"},
+    {"money", 1.0},
+    {"money_text", "-12.50"},
+    {"money_text", "12.5"},
+    {"wide_dec", "900719925474099.3"},
+    {"wide_dec", 0.5},
+    {"wide_text", "900719925474099.3"},
+    {"signed_wide", -1_200_000},
+    {"signed_wide", 1_200_000},
+    {"signed_wide", {:bigint, -100_000_000_000_000_000_000}},
+    {"signed_to", 12},
+    {"signed_to", 13},
+    {"signed_to", -13},
+    {"cap_qty", 2},
+    {"cap_qty", 3}
+  ]
+
+  @number_encodes [
+    {"qty", {"qty", [350]}},
+    {"qty", {"qty", [2000]}},
+    {"qty", {"qty", [0]}},
+    {"qty", {"qty", [1]}},
+    {"qty", {"qty", [1000]}},
+    {"qty", {"qty", [1_000_000]}},
+    {"text", {"text", [350]}},
+    {"text", {"text", [2000]}},
+    {"text", {"text", [1]}},
+    {"cents", {"cents", [1250]}},
+    {"tiny", {"tiny", [1]}},
+    {"sign", {"neg", [0]}},
+    {"sign", {"pos", [0]}},
+    {"sign", {"neg", [3]}},
+    {"sign", {"pos", [3]}},
+    {"sign_text", {"pos_text", [0]}},
+    {"sign_text", {"neg_text", [3]}},
+    {"money", {"owe", [1250]}},
+    {"money", {"have", [0]}},
+    {"money", {"owe", [0]}},
+    {"money_text", {"owe_text", [1250]}},
+    {"wide", {"wide_n", [100_000_000_000_000_000_000]}},
+    {"wide", {"wide_n", [9_007_199_254_740_992]}},
+    {"item", {"item", [360]}},
+    {"item", {"item", [0]}},
+    {"wide_text", {"wide_text", [9_007_199_254_740_993]}},
+    {"wide_dec", {"wide_dec", [9_007_199_254_740_993]}},
+    {"wide_dec", {"wide_dec", [15]}},
+    {"signed_wide", {"neg_wide", [1_200_000]}},
+    {"cap_qty", {"cap_qty", [2000]}}
+  ]
+
+  # JavaScript alone has NaN and the infinities. Each number shape refuses them.
+  @number_non_finite [
+    {"qty", "NaN", "not_decimal"},
+    {"qty", "Infinity", "not_decimal"},
+    {"qty", "-Infinity", "not_decimal"},
+    {"wide_qty", "Infinity", "not_decimal"},
+    {"text", "NaN", "not_decimal"},
+    {"tiny", "-Infinity", "not_decimal"},
+    {"money", "NaN", "not_decimal"},
+    {"money", "Infinity", "not_decimal"},
+    {"wide", "NaN", "not_integer"},
+    {"wide", "Infinity", "not_integer"},
+    {"plain", "-Infinity", "not_integer"},
+    {"capped", "Infinity", "not_integer"},
+    {"sign", "NaN", "not_integer"},
+    {"sign", "-Infinity", "not_integer"},
+    {"signed_wide", "Infinity", "not_integer"},
+    {"item", "Infinity", "not_integer_string"},
+    {"sign_text", "NaN", "not_integer_string"}
+  ]
+
+  @tag skip: @node_skip
+  test "wide, decimal, and signed numbers agree with the Elixir codec" do
+    dir = tmp()
+    path = write!(dir, "num.muro", number_book())
+    emit_path!(dir, "num")
+
+    mod = Muro.JSReprNumberCross
+    {:ok, ex} = Muro.emit_file(path, mod)
+    [{^mod, _bin}] = Code.compile_string(ex)
+
+    calls =
+      Enum.map(@number_decodes, fn {name, input} ->
+        "out.push(dec(num.decode_#{name}, #{js_input(input)}));"
+      end) ++
+        Enum.map(@number_encodes, fn {name, {ctor, fields}} ->
+          args = Enum.map_join(fields, ", ", &"#{&1}n")
+          "out.push(enc(num.encode_#{name}, T(#{Jason.encode!(ctor)}, #{args})));"
+        end)
+
+    non_finite =
+      Enum.map(@number_non_finite, fn {name, lit, _reason} ->
+        "nf.push(dec(num.decode_#{name}, #{lit}));"
+      end)
+
+    out =
+      node!(dir, """
+      import * as num from "./num.mjs";
+      function box(v) {
+        if (v === null) return { t: "nil" };
+        if (typeof v === "boolean") return { t: "bool", v };
+        if (typeof v === "bigint") return { t: "int", v: v.toString() };
+        if (typeof v === "number") {
+          if (Number.isNaN(v)) return { t: "nan" };
+          if (v === Infinity) return { t: "inf" };
+          if (v === -Infinity) return { t: "-inf" };
+          if (Object.is(v, -0)) return { t: "negzero" };
+          if (Number.isInteger(v)) return { t: "int", v: BigInt(v).toString() };
+          const buf = new DataView(new ArrayBuffer(8));
+          buf.setFloat64(0, v);
+          return { t: "float", v: buf.getBigUint64(0).toString(16).padStart(16, "0") };
+        }
+        if (typeof v === "string") return { t: "str", v };
+        if (Array.isArray(v)) return { t: "list", v: v.map(box) };
+        if (v && typeof v === "object" && typeof v.tag === "string" && Array.isArray(v.fields)) {
+          return { t: "ctor", tag: v.tag, v: v.fields.map(box) };
+        }
+        if (v && typeof v === "object" && typeof v.atom === "string") return { t: "atom", v: v.atom };
+        throw new Error("unboxed " + typeof v);
+      }
+      function show(r, decode) {
+        if (r && r.error) {
+          const e = r.error;
+          return { kind: "error", path: box(e.path), k: e.reason.k, value: box(e.reason.value) };
+        }
+        return { kind: "ok", value: box(decode ? r.ok.value : r.ok) };
+      }
+      function dec(f, v) {
+        try { return show(f(v), true); } catch (e) { return { kind: "raised", value: String(e && e.message) }; }
+      }
+      function enc(f, v) {
+        try { return show(f(v, num.muro_repr_table_new()), false); } catch (e) { return { kind: "raised", value: String(e && e.message) }; }
+      }
+      function T(tag, ...fields) { return { tag, fields }; }
+      const out = [];
+      #{Enum.join(calls, "\n")}
+      const nf = [];
+      #{Enum.join(non_finite, "\n")}
+      console.log(JSON.stringify({ out, nf }));
+      """)
+
+    %{"out" => js_rows, "nf" => js_non_finite} = out |> String.trim() |> Jason.decode!()
+    assert length(js_rows) == length(@number_decodes) + length(@number_encodes)
+
+    {js_decodes, js_encodes} = Enum.split(js_rows, length(@number_decodes))
+
+    @number_decodes
+    |> Enum.zip(js_decodes)
+    |> Enum.each(fn {{name, input}, js} ->
+      elixir = elixir_decode(mod, name, input)
+
+      case Map.get(host_decodes(), {name, input}) do
+        nil ->
+          assert elixir == js, """
+          decode_#{name} #{inspect(input)}
+          elixir: #{inspect(elixir)}
+          js:     #{inspect(js)}
+          """
+
+        {want_elixir, want_js} ->
+          assert elixir == want_elixir,
+                 "decode_#{name} #{inspect(input)} elixir: #{inspect(elixir)}"
+
+          assert js == want_js, "decode_#{name} #{inspect(input)} js: #{inspect(js)}"
+      end
+    end)
+
+    @number_encodes
+    |> Enum.zip(js_encodes)
+    |> Enum.each(fn {{name, {ctor, fields}}, js} ->
+      elixir = elixir_encode(mod, name, ctor, fields)
+
+      if {name, ctor, fields} == {"wide_dec", "wide_dec", [9_007_199_254_740_993]} do
+        # Elixir encode raises ArgumentError with the message not_exact_decimal.
+        # JavaScript encode returns {error} with the same reason.
+        assert elixir == %{"kind" => "raised", "value" => "not_exact_decimal"}
+
+        assert js == %{
+                 "kind" => "error",
+                 "path" => %{"t" => "list", "v" => []},
+                 "k" => "not_exact_decimal",
+                 "value" => %{"t" => "int", "v" => "9007199254740993"}
+               }
+      else
+        assert elixir == js, """
+        encode_#{name} #{ctor} #{inspect(fields)}
+        elixir: #{inspect(elixir)}
+        js:     #{inspect(js)}
+        """
+      end
+    end)
+
+    @number_non_finite
+    |> Enum.zip(js_non_finite)
+    |> Enum.each(fn {{name, lit, reason}, js} ->
+      assert js["kind"] == "error" and js["k"] == reason and
+               js["path"] == %{"t" => "list", "v" => []},
+             "decode_#{name} #{lit}: #{inspect(js)}"
+    end)
+  end
+
+  # The documented places where the two hosts differ. Plain `integer` and
+  # `integer string` are capped at 1_000_000 on JavaScript and open on Elixir.
+  # A JavaScript number on `integer wide` and on a signed whole number is an
+  # integer when it is a safe integer, so `1.0` is 1 there, while Elixir
+  # refuses a float. A JavaScript number past 2^53 - 1 is not an exact
+  # integer, so `integer wide` refuses it, while the same magnitude as a
+  # bigint is accepted on both.
+  defp host_decodes do
+    empty_path = %{"t" => "list", "v" => []}
+
+    refused = fn k, v ->
+      %{"kind" => "error", "path" => empty_path, "k" => k, "value" => v}
+    end
+
+    int = fn n -> %{"t" => "int", "v" => n} end
+
+    ok = fn tag, n ->
+      %{"kind" => "ok", "value" => %{"t" => "ctor", "tag" => tag, "v" => [int.(n)]}}
+    end
+
+    %{
+      {"plain", 1_000_001} =>
+        {ok.("plain", "1000001"), refused.("nat_too_large", int.("1000001"))},
+      {"old_text", "1000001"} =>
+        {ok.("old_text", "1000001"), refused.("nat_too_large", %{"t" => "str", "v" => "1000001"})},
+      {"wide", 1.0} => {refused.("not_integer", int.("1")), ok.("wide_n", "1")},
+      {"sign", 1.0} => {refused.("not_integer", int.("1")), ok.("pos", "1")},
+      {"wide", 9_007_199_254_740_992} =>
+        {ok.("wide_n", "9007199254740992"), refused.("not_integer", int.("9007199254740992"))}
+    }
+  end
+
+  defp js_input({:bigint, n}), do: "#{n}n"
+  defp js_input(n) when is_integer(n), do: Integer.to_string(n)
+
+  defp js_input(f) when is_float(f) do
+    hex = Base.encode16(<<f::float-64-big>>, case: :lower)
+
+    "(() => { const b = new DataView(new ArrayBuffer(8)); b.setBigUint64(0, 0x#{hex}n); return b.getFloat64(0); })()"
+  end
+
+  defp js_input(s) when is_binary(s), do: Jason.encode!(s)
+  defp js_input(b) when is_boolean(b), do: Atom.to_string(b)
+
+  defp elixir_decode(mod, name, input) do
+    input =
+      case input do
+        {:bigint, n} -> n
+        other -> other
+      end
+
+    case apply(mod, :"decode_#{name}", [input]) do
+      {:ok, value, _table} -> %{"kind" => "ok", "value" => ex_box(value)}
+      {:error, {path, reason}} -> ex_error(path, reason)
+    end
+  rescue
+    e -> %{"kind" => "raised", "value" => Exception.message(e)}
+  end
+
+  defp elixir_encode(mod, name, ctor, fields) do
+    value = List.to_tuple([String.to_atom(ctor) | fields])
+
+    try do
+      wire = apply(mod, :"encode_#{name}", [value, %{by_name: %{}, by_index: %{}}])
+      %{"kind" => "ok", "value" => ex_box(wire)}
+    rescue
+      e -> %{"kind" => "raised", "value" => Exception.message(e)}
+    end
+  end
+
+  defp ex_error(path, reason) when is_atom(reason) do
+    %{"kind" => "error", "path" => ex_box(path), "k" => Atom.to_string(reason), "value" => nil}
+  end
+
+  defp ex_error(path, reason) when is_tuple(reason) do
+    [k | args] = Tuple.to_list(reason)
+    value = if args == [], do: nil, else: ex_box(hd(args))
+    %{"kind" => "error", "path" => ex_box(path), "k" => Atom.to_string(k), "value" => value}
+  end
+
+  defp ex_box(nil), do: %{"t" => "nil"}
+  defp ex_box(b) when is_boolean(b), do: %{"t" => "bool", "v" => b}
+  defp ex_box(n) when is_integer(n), do: %{"t" => "int", "v" => Integer.to_string(n)}
+
+  defp ex_box(f) when is_float(f) do
+    cond do
+      <<f::float-64-big>> == <<-0.0::float-64-big>> ->
+        %{"t" => "negzero"}
+
+      f == Float.round(f) and abs(f) <= 9_007_199_254_740_991 ->
+        %{"t" => "int", "v" => Integer.to_string(trunc(f))}
+
+      true ->
+        %{"t" => "float", "v" => Base.encode16(<<f::float-64-big>>, case: :lower)}
+    end
+  end
+
+  defp ex_box(s) when is_binary(s), do: %{"t" => "str", "v" => s}
+  defp ex_box(a) when is_atom(a), do: %{"t" => "atom", "v" => Atom.to_string(a)}
+  defp ex_box(l) when is_list(l), do: %{"t" => "list", "v" => Enum.map(l, &ex_box/1)}
+
+  defp ex_box(t) when is_tuple(t) do
+    [tag | fields] = Tuple.to_list(t)
+    %{"t" => "ctor", "tag" => Atom.to_string(tag), "v" => Enum.map(fields, &ex_box/1)}
+  end
+
   defp suc_le_book do
     """
     import "std:le.muro"
