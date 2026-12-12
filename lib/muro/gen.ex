@@ -46,6 +46,10 @@ defmodule Muro.Gen do
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
   with a session, a choreography, or a keyed family also carries the
   order checker and one order test per protocol in that file.
+  `checker` on that entry writes the checker to its own file, which
+  imports only the standard library, and the test file imports it.
+  `check/4` compares both files. Without `checker`, the checker stays
+  in the test file.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
   A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
@@ -569,17 +573,88 @@ defmodule Muro.Gen do
   end
 
   defp render_pytest(root, entry, version, fuel, loaded, lines) do
-    with {:ok, source, skips} <- emit_loaded(root, entry, fuel, loaded) do
-      body = ensure_newline(source)
+    path = Muro.Manifest.book_path(root, entry)
+    checker = Map.get(entry, :checker)
 
-      file =
-        header(version, entry.book, book_hash(root, entry.book), body_hash(body), lines) <> body
-
-      if coherent?(file, root, entry, version, lines) do
-        {:ok, [%{rel: entry.target, contents: file}], {lines, skips}}
+    import =
+      if is_binary(checker) do
+        Muro.Emit.Pytest.checker_import(entry.target, checker)
       else
-        {:error, "generated header does not describe #{entry.target}"}
+        :omit
       end
+
+    case import do
+      {:error, detail} ->
+        {:error, "checker #{checker} is not a Python module (#{detail})"}
+
+      other ->
+        opts = pytest_opts(root, entry, fuel)
+
+        opts =
+          case other do
+            :omit -> opts
+            {:ok, stmt} -> Keyword.put(opts, :checker_import, stmt)
+          end
+
+        case Muro.Emit.Pytest.render(path, Muro.Grade.erase_book(loaded), opts) do
+          {:ok, %{source: source, skips: skips, order: order, checker: runtime}} ->
+            assemble_pytest(root, entry, version, lines, checker, source, skips, order, runtime)
+
+          {:error, message} ->
+            {:error, message}
+        end
+    end
+  end
+
+  defp pytest_opts(root, entry, fuel) do
+    opts = [
+      fuel: fuel,
+      root: root,
+      book: entry.book,
+      imports: Map.get(entry, :imports, false)
+    ]
+
+    case Map.get(entry, :impl) do
+      nil -> opts
+      impl -> Keyword.put(opts, :impl, impl)
+    end
+  end
+
+  defp assemble_pytest(root, entry, version, lines, checker, source, skips, order, runtime) do
+    cond do
+      not is_binary(checker) ->
+        wrap_py(root, entry, version, lines, [{entry.target, source}], skips)
+
+      order == :emitted and is_binary(runtime) ->
+        wrap_py(root, entry, version, lines, [{entry.target, source}, {checker, runtime}], skips)
+
+      match?({:skipped, _}, order) ->
+        {:skipped, message} = order
+        {:error, "checker #{checker} was not emitted: #{message}"}
+
+      true ->
+        {:error,
+         "checker #{checker} was not emitted: #{entry.book} has no session, choreography, or keyed family"}
+    end
+  end
+
+  defp wrap_py(root, entry, version, lines, parts, skips) do
+    book_sha = book_hash(root, entry.book)
+
+    files =
+      Enum.map(parts, fn {rel, body} ->
+        body = ensure_newline(body)
+
+        %{
+          rel: rel,
+          contents: header(version, entry.book, book_sha, body_hash(body), lines) <> body
+        }
+      end)
+
+    if Enum.all?(files, &coherent?(&1.contents, root, entry, version, lines)) do
+      {:ok, files, {lines, skips}}
+    else
+      {:error, "generated header does not describe #{entry.target}"}
     end
   end
 
@@ -1003,9 +1078,20 @@ defmodule Muro.Gen do
 
   defp output_rels(entry) do
     case Map.get(entry, :kind, :elixir) do
-      :c -> [entry.target, header_rel(entry.target)]
-      :js -> [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
-      _kind -> [entry.target]
+      :c ->
+        [entry.target, header_rel(entry.target)]
+
+      :js ->
+        [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
+
+      :pytest ->
+        case Map.get(entry, :checker) do
+          rel when is_binary(rel) -> [entry.target, rel]
+          _other -> [entry.target]
+        end
+
+      _kind ->
+        [entry.target]
     end
   end
 

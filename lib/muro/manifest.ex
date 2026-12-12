@@ -32,7 +32,15 @@ defmodule Muro.Manifest do
       module name. A `:pytest` entry on a book with a session, a
       choreography, or a keyed family also emits the order checker
       and one order test per protocol. The header comment and the
-      target rules are unchanged. For `:rust_test`, `impl:` is a Rust path. For
+      target rules are unchanged. `checker:` is only valid for
+      `:pytest`. It is a relative path ending in `.py`. That file is
+      the order checker, and it imports only the standard library.
+      The test file imports it. Each directory and the file stem is a
+      Python identifier and not a keyword. `pkg/order/__init__.py` is
+      the module `pkg.order`. `__init__.py` at the project root is
+      refused. The path is not the test target. In `muro.toml` the
+      key is `checker`. Omitted, the checker stays in the test file.
+      For `:rust_test`, `impl:` is a Rust path. For
       `:csharp_test`, `impl:` is a C# type name. An optional
       `imports:` boolean is valid for all four.
       `imports: true` collects closed equations from the files that
@@ -94,7 +102,7 @@ defmodule Muro.Manifest do
 
   @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
   @refused_keys [:against, :book, :breaks]
-  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -1022,6 +1030,9 @@ defmodule Muro.Manifest do
     {c_prefix, c_prefix_errors} = take_c_prefix(opts, kind, kind_errors == [], index)
     {runtime, runtime_errors} = take_runtime(opts, kind, kind_errors == [], index)
 
+    {checker, checker_errors} =
+      take_checker(opts, kind, kind_errors == [], target_rel, index, root)
+
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
         extension_errors(kind, target_rel, index)
@@ -1035,7 +1046,8 @@ defmodule Muro.Manifest do
         target_errors ++
         opt_errors ++
         kind_errors ++
-        impl_errors ++ import_errors ++ c_prefix_errors ++ runtime_errors ++ ext_errors
+        impl_errors ++
+        import_errors ++ c_prefix_errors ++ runtime_errors ++ checker_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
@@ -1047,7 +1059,8 @@ defmodule Muro.Manifest do
           impl: impl,
           imports: imports,
           c_prefix: c_prefix,
-          runtime: runtime
+          runtime: runtime,
+          checker: checker
         }
       end
 
@@ -1220,6 +1233,61 @@ defmodule Muro.Manifest do
           end
 
         if errors == [], do: {value, []}, else: {nil, errors}
+    end
+  end
+
+  # The order checker as its own module. Omitted, the checker stays
+  # in the pytest file. The path is reserved as a target afterwards.
+  defp take_checker(opts, kind, kind_ok?, target_rel, index, root) do
+    case Keyword.fetch(opts, :checker) do
+      :error ->
+        {nil, []}
+
+      {:ok, value} ->
+        cond do
+          kind_ok? and kind != :pytest ->
+            {nil, ["modules entry #{index}: checker: is only valid for kind: :pytest"]}
+
+          not (is_binary(value) and String.ends_with?(value, ".py")) ->
+            {nil,
+             [
+               "modules entry #{index}: checker must be a path ending in .py, got: #{inspect(value)}"
+             ]}
+
+          true ->
+            case normalize_inside(root, value) do
+              {:ok, rel} ->
+                cond do
+                  is_binary(target_rel) and rel == target_rel ->
+                    {nil, ["modules entry #{index}: checker equals target #{rel}"]}
+
+                  File.dir?(Path.expand(rel, root)) ->
+                    {nil, ["modules entry #{index}: checker is a directory: #{rel}"]}
+
+                  true ->
+                    case Muro.Emit.Pytest.checker_module(rel) do
+                      {:ok, _mod} ->
+                        {rel, []}
+
+                      {:error, detail} ->
+                        {nil,
+                         [
+                           "modules entry #{index}: checker #{rel} is not a Python module (#{detail})"
+                         ]}
+                    end
+                end
+
+              {:error, :outside} ->
+                {nil,
+                 ["modules entry #{index}: checker is outside the project: #{inspect(value)}"]}
+
+              :bad ->
+                {nil,
+                 [
+                   "modules entry #{index}: checker must be a relative path inside the project ending in .py, got: #{inspect(value)}"
+                 ]}
+            end
+        end
     end
   end
 
@@ -1419,6 +1487,13 @@ defmodule Muro.Manifest do
       {_header, more, seen} = validate_target(header, index, root, seen)
       {seen, errors ++ more}
     end)
+  end
+
+  # A pytest `checker` file is an output, reserved the same way as
+  # the `.h` beside a C target.
+  defp reserve_header(%{kind: :pytest, checker: rel}, index, root, seen) when is_binary(rel) do
+    {_rel, errors, seen} = validate_target(rel, index, root, seen)
+    {seen, errors}
   end
 
   defp reserve_header(_entry, _index, _root, seen), do: {seen, []}

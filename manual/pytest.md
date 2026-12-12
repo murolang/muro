@@ -2,12 +2,12 @@
 title: Pytest
 slug: pytest
 order: 28
-summary: A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. The tests call a Python module the host names. A skip is a marked test and is recorded.
+summary: A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. checker on a pytest entry writes that checker as its own module, which imports only the standard library, and the test file imports it. --checker-only prints that module. The tests call a Python module the host names. A skip is a marked test and is recorded.
 ---
 
 # Pytest
 
-In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of equation tests plus the count of skips is the count of candidates. A book with a session, a choreography, or a keyed family also carries an order checker and one order test per protocol in that same module. Those order tests are counted in `tests`. A missing recorder skips at run time and is not one of the skips in that count. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite.
+In brief: `mix muro.emit path.muro --backend pytest` prints one pytest module for the closed equations in that file. The equations are the ones [Closed equations as tests](exunit.md) collects, in the same order, including `--imports`. `mix muro.gen` writes the same module when an entry sets `kind: :pytest`. Each equation is one test. A skip is a `pytest.mark.skip` test, and it is also returned in the skip list. The count of equation tests plus the count of skips is the count of candidates. A book with a session, a choreography, or a keyed family also carries an order checker and one order test per protocol in that same module. `checker` on the pytest entry writes that checker to its own file, which imports only the standard library, and the test file imports it. `mix muro.emit path.muro --backend pytest --checker-only` prints that module and writes no file. Those order tests are counted in `tests`. A missing recorder skips at run time and is not one of the skips in that count. The suite calls a Python module the host names. It does not emit Muro, and it does not call an emitted module. A file of `param`s is a suite.
 
 ## The test
 
@@ -116,13 +116,37 @@ A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Pyt
 
 In `muro.toml` the same entry is `backend = "pytest"`, `impl = "host.rounding"`, and `target` ending in `.py`. `module` is omitted.
 
-The header is the same two lines as any other generated file, with `#` comments. The body is not formatted. The skip decorators sit in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes, and a hand edit of a skip is the hand-edited message. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+`checker` is optional and only valid on a pytest entry. It is a path ending in `.py`, relative to the project root. `muro gen` writes the order checker there and writes the test file at `target`. The test file imports `cf_trace`, `f_trace`, `g_trace`, and `trace` from that module. `muro gen --check` compares both files. A missing checker file is `<path>: missing target for <book>`. A hand edit of either file is the hand-edited message, or `differs from what <book> emits` when the header no longer parses.
+
+```toml
+[[modules]]
+book = "build.muro"
+target = "gen/test_build.py"
+backend = "pytest"
+checker = "gen/build_checker.py"
+```
+
+```elixir
+{"build.muro", "gen/test_build.py", [kind: :pytest, checker: "gen/build_checker.py"]}
+```
+
+The checker path is not the test target, and it is not another entry's target. A duplicate is `duplicate target <path> (modules entries <a> and <b>)`. A path equal to the test target is `modules entry <n>: checker equals target <path>`. A value that is not a string, or that does not end in `.py`, is `checker must be a path ending in .py`. `checker:` on another kind is `checker: is only valid for kind: :pytest`.
+
+Each directory and the file stem is a Python identifier and not a keyword. `gen/build_checker.py` is the module `gen.build_checker`. `build_checker.py` at the project root is `build_checker`. `pkg/order/__init__.py` is `pkg.order`. `__init__.py` at the project root is refused. A hyphen, a leading digit, or a keyword such as `class` is refused: `checker <path> is not a Python module (<segment> is not an identifier)` or `(<segment> is a Python keyword)`. A directory does not need `__init__.py`. Python imports the dotted name from the project root.
+
+The test file appends the project root to `sys.path` and imports that module. The root is `Path(__file__).resolve().parents[N]`, where `N` is the number of directories in the test target. `gen/test_build.py` uses `parents[1]`. `test_build.py` at the project root uses `parents[0]`. The test file is assumed to stay that many directories below the project root. The root is appended when it is not already on `sys.path`.
+
+Omitted, `checker` changes nothing. The test file is the one module this page describes, and a book that emits one file still emits one file.
+
+When `checker` is set, a book with no session, choreography, or keyed family is refused, and so is a graph the checker cannot prepare. `muro gen` writes nothing. The message is `checker <path> was not emitted:`, then either `<book> has no session, choreography, or keyed family` or the refusal below (`pytest: case on a run`, and the others). Without `checker`, those books are unchanged.
+
+The header is the same two lines as any other generated file, with `#` comments. The checker file carries the same header. The body is not formatted. The skip decorators sit in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes, and a hand edit of a skip is the hand-edited message. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
 
 ## Order tests
 
 A book with a session, a choreography, or a keyed family carries the order checker in this same module. The checker is the sessions, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` prints, plus one interpreter. It imports only the standard library. It calls nothing in Muro at run time. The text targets Python 3.9 or newer: when the checker is present, `from __future__ import annotations` is the first statement after the leading comments, and the module uses no `match` statement. A book with no session, no choreography, and no family is the equation module alone, and that import is absent.
 
-The checker is importable from the emitted file.
+The checker is importable from the emitted file when that file is the one pytest module. That module imports pytest, because the equation tests do.
 
 ```python
 from test_build import g_trace
@@ -130,6 +154,24 @@ from test_build import g_trace
 def test_the_job_follows_the_book(job_run):
     assert g_trace("build", job_run.events, complete=True) == "ok"
 ```
+
+A host that does not install pytest imports the checker file instead. `checker` writes that file, and `--checker-only` prints the same text. The file starts with `from __future__ import annotations` after its leading comments. It does not import pytest. From the directory of a checker file other than `__init__.py`, the module name is the file stem:
+
+```python
+from build_checker import g_trace
+
+good = [
+    ("builder", "pages", "render"),
+    ("builder", "index", "restore"),
+    ("builder", "fresh"),
+    ("builder", "index", "merge"),
+]
+assert g_trace("build", good, complete=True) == "ok"
+```
+
+The functions and the returned values are the ones in the inline module. `trace`, `g_trace`, `cf_trace`, and `f_trace` are the four the test file imports. The rest of the checker, `init`, `step`, `g_step`, `f_new`, and the others, is in that same file.
+
+`--checker-only` on a book with no session, choreography, or keyed family exits 1 and prints `pytest: no order checker: <path> has no session, choreography, or keyed family`. A graph the checker cannot prepare exits 1 and prints that refusal. The equation module is not printed. `--checker-only` with another backend is `--checker-only is only valid with --backend pytest`. `--impl` and `--imports` do not change the checker module.
 
 A step out of order does not raise. It is a returned value. The step string is the one `--backend fsm` prints for that same step: the book's file, the line, the name, the ordinal, and the action.
 

@@ -34,7 +34,7 @@ defmodule Mix.Tasks.Muro.Gen do
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
   without a gen header. Formatting is left alone for `:c`, `:rust`,
   `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
-  target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. A Rust test target ends with `.rs`. A C# test
+  target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. `checker:` on that entry writes the checker to its own `.py` path, which imports only the standard library, and the test file imports it. `mix muro.gen --check` compares that file with the test file. Without `checker:`, the checker stays in the test file. A Rust test target ends with `.rs`. A C# test
   target ends with `.cs`. A Go target ends with `.go`. A V target ends with `.v`. A family JSON
   target ends with `.json` and is valid JSON. Provenance is a top-level
   `generated_by` object, and the body hash is the outline before that

@@ -1006,11 +1006,13 @@ defmodule Muro.Toml do
          {:ok, module} <- field_module(table, index, path),
          {:ok, c_prefix} <- field_c_prefix(table, index, path),
          {:ok, runtime} <- field_runtime(table, index, path),
+         {:ok, checker} <- field_checker(table, index, path),
          {:ok, impl} <- field_impl(table, index, path, kind),
          {:ok, imports} <- field_imports(table, index, path) do
       opts = [kind: kind]
       opts = if c_prefix == nil, do: opts, else: Keyword.put(opts, :c_prefix, c_prefix)
       opts = if runtime == nil, do: opts, else: Keyword.put(opts, :runtime, runtime)
+      opts = if checker == nil, do: opts, else: Keyword.put(opts, :checker, checker)
       opts = if impl == nil, do: opts, else: Keyword.put(opts, :impl, impl)
       opts = if imports == nil, do: opts, else: Keyword.put(opts, :imports, imports)
 
@@ -1122,7 +1124,17 @@ defmodule Muro.Toml do
 
   defp module_keys(table, index, path) do
     case Map.keys(table) --
-           ["book", "target", "backend", "module", "c_prefix", "runtime", "impl", "imports"] do
+           [
+             "book",
+             "target",
+             "backend",
+             "module",
+             "c_prefix",
+             "runtime",
+             "checker",
+             "impl",
+             "imports"
+           ] do
       [] ->
         :ok
 
@@ -1177,6 +1189,19 @@ defmodule Muro.Toml do
 
       node ->
         {:error, "#{path}:#{node_line(node)}: modules entry #{index}: runtime must be a string"}
+    end
+  end
+
+  defp field_checker(table, index, path) do
+    case Map.get(table, "checker") do
+      nil ->
+        {:ok, nil}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: modules entry #{index}: checker must be a string"}
     end
   end
 

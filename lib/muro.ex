@@ -115,11 +115,13 @@ defmodule Muro do
   `rounding.round`), unless `opts` sets `impl:` to a Python module
   name. `opts` also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
-  Returns `{:ok, %{source: source, skips: skips, tests: n, order: order}}`.
+  Returns `{:ok, %{source: source, skips: skips, tests: n, order: order, checker: nil}}`.
   `skips` are the equations the suite lists and does not run. `tests`
   counts those equations and, when the book has a session, a
   choreography, or a keyed family, one order test per protocol.
-  `order` is `:none`, `:emitted`, or `{:skipped, message}`. A book
+  `order` is `:none`, `:emitted`, or `{:skipped, message}`. `checker`
+  is nil: this function keeps the checker in `source` when it emits
+  one. `emit_pytest_checker/2` returns that module alone. A book
   that does not check returns `{:error, message}` and no module.
 
   This loads with `params: :open`, the same way `emit_exunit/3` does.
@@ -135,6 +137,43 @@ defmodule Muro do
 
     with {:ok, book} <- Load.file(path, load_opts) do
       Emit.Pytest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
+    end
+  end
+
+  @doc """
+  Emit the order checker of `path` as one Python module.
+
+  The module imports only the standard library. `trace`, `g_trace`,
+  `cf_trace`, and `f_trace` are the functions the pytest module calls.
+  `opts` accepts `fuel:`, `root:`, and `book:`. `imports:` and `impl:`
+  do not change the module.
+
+  Returns `{:ok, source}` when the book has a session, a choreography,
+  or a keyed family and the checker can be prepared. A book with none
+  of those returns `{:error, message}` and no module. A graph the
+  checker cannot prepare returns `{:error, message}` and no module.
+  A book that does not check returns `{:error, message}`.
+
+  This loads with `params: :open`, the same way `emit_pytest/2` does.
+  """
+  def emit_pytest_checker(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    load_opts = [fuel: fuel, root: Keyword.get(opts, :root), params: :open]
+
+    with {:ok, book} <- Load.file(path, load_opts) do
+      book = Grade.erase_book(book)
+
+      if Emit.Pytest.protocol?(book) do
+        case Emit.PytestOrder.render(book, path, Keyword.put(opts, :fuel, fuel)) do
+          {:ok, src, _protocols} -> {:ok, src}
+          {:error, message} -> {:error, message}
+        end
+      else
+        label = Keyword.get(opts, :book, path)
+
+        {:error,
+         "pytest: no order checker: #{label} has no session, choreography, or keyed family"}
+      end
     end
   end
 

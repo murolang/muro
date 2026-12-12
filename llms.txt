@@ -74,7 +74,7 @@ Current release: 0.27.25.
 - [V](https://muro-lang.dev/docs/v): Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
 - [Closed equations as tests](https://muro-lang.dev/docs/exunit): A book's closed equations become one ExUnit module. The tests call an implementation the host names.
-- [Pytest](https://muro-lang.dev/docs/pytest): A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. The tests call a Python module the host names.
+- [Pytest](https://muro-lang.dev/docs/pytest): A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. checker on a pytest entry writes that checker as its own module, which imports only the standard library, and the test file imports it. --checker-only prints that module. The tests call a Python module the host names.
 - [Rust tests](https://muro-lang.dev/docs/rust-test): Those same equations as one Rust test file.
 - [C# tests](https://muro-lang.dev/docs/csharp-test): Those same equations as one C# xUnit file.
 
