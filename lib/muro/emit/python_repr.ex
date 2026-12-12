@@ -19,6 +19,8 @@ defmodule Muro.Emit.Python.Repr do
 
   @nat_max 1_000_000
   @json_alias "_muro_json"
+  # Bound in the runtime, before any `def`, and only when a number plan is used.
+  @float_alias "_muro_float"
 
   # Keys `helpers/1` reads while the real alias map is not installed yet.
   @scan_aliases %{
@@ -32,6 +34,7 @@ defmodule Muro.Emit.Python.Repr do
     "dict" => "dict",
     "bool" => "bool",
     "int" => "int",
+    "float" => "float",
     "object" => "object",
     "isinstance" => "isinstance",
     "bytes" => "bytes",
@@ -73,12 +76,18 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp claim_codec_names(plans, taken) do
-    names = [@json_alias | helper_idents() ++ plan_idents(plans)]
+    names = [@json_alias | helper_idents() ++ plan_idents(plans)] ++ number_claim(plans)
 
     Enum.reduce(Enum.uniq(names), {%{}, taken}, fn name, {map, used} ->
       {chosen, used} = Name.claim(name, used)
       {Map.put(map, name, chosen), used}
     end)
+  end
+
+  # Claimed with the codec helpers so `runtime_text/1` can bind the alias
+  # before any run. `finish_names/3` only rewrites the codec text.
+  defp number_claim(plans) do
+    if number_plans?(plans), do: [@float_alias | number_helper_idents()], else: []
   end
 
   defp plan_idents(plans) do
@@ -105,15 +114,24 @@ defmodule Muro.Emit.Python.Repr do
         :error -> Name.claim(@json_alias, taken)
       end
 
-    Process.put(:py_repr_alias, Map.put(aliases, "json", json))
+    aliases = Map.put(aliases, "json", json)
+
+    aliases =
+      case Map.fetch(renames, @float_alias) do
+        {:ok, name} -> Map.put(aliases, "float", name)
+        :error -> aliases
+      end
+
+    Process.put(:py_repr_alias, aliases)
 
     try do
       by_fun = Map.new(plans, fn {d, codec} -> {Repr.snake_ident(d.name), codec} end)
       funs = Enum.map_join(plans, "\n\n", &render_pair(&1, by_fun))
       keep = num_fallback?(plans)
+      nums = if number_plans?(plans), do: number_helpers(), else: ""
 
       source =
-        ["import json as #{json}", helpers(keep), funs]
+        ["import json as #{json}", helpers(keep), nums, funs]
         |> Enum.reject(&(&1 == ""))
         |> Enum.join("\n\n")
 
@@ -350,6 +368,14 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_wrap_dec(#{dec_expr(inner, v, p, t, plans)}, #{tag_lit(ctor)})"
   end
 
+  defp dec_expr({:num, wire, scale, max}, v, p, t, _plans) do
+    "muro_repr_decode_num(#{v}, #{p}, #{t}, #{wire_py(wire)}, #{scale}, #{max_py(max)}, False)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, wire, scale, max}}, v, p, t, _plans) do
+    "muro_repr_decode_signed(#{v}, #{p}, #{t}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale}, #{max_py(max)})"
+  end
+
   defp dec_expr(_codec, _v, _p, _t, _plans), do: throw({:py_repr, "repr form"})
 
   defp enc_stmts({:const, lit, ctor}, _plans) do
@@ -521,6 +547,14 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_wrap_enc(#{v}, #{tag_lit(ctor)}, lambda el: #{enc_expr(inner, "el", t, plans)})"
   end
 
+  defp enc_expr({:num, wire, scale, _max}, v, _t, _plans) do
+    "muro_repr_encode_num(\"pos\", #{v}, #{wire_py(wire)}, #{scale})"
+  end
+
+  defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _plans) do
+    "muro_repr_encode_signed_value(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale})"
+  end
+
   defp enc_expr(_codec, _v, _t, _plans), do: throw({:py_repr, "repr form"})
 
   defp class_guard({:bool}, _plans, _seen), do: "(value is True or value is False)"
@@ -574,7 +608,30 @@ defmodule Muro.Emit.Python.Repr do
     Enum.map_join(arms, " or ", fn arm -> "(" <> class_guard(arm, plans, seen) <> ")" end)
   end
 
+  defp class_guard({:num, wire, _, _}, _plans, _seen), do: num_guard(wire)
+
+  defp class_guard({:signed_num, _, _, inner}, plans, seen),
+    do: class_guard(inner, plans, seen)
+
   defp class_guard(_codec, _plans, _seen), do: throw({:py_repr, "repr form"})
+
+  # `type is`, not `isinstance`: `True` and `False` are not integers.
+  # The float arm is only `0.0`, and the `and` stops before a bool is compared.
+  defp num_guard(:int),
+    do: "(#{ty()}(value) is #{al("int")} or (#{ty()}(value) is #{al("float")} and value == 0.0))"
+
+  defp num_guard(:str), do: "(#{ty()}(value) is #{al("str")})"
+
+  defp num_guard(:dec),
+    do:
+      "(#{ty()}(value) is #{al("int")} or #{ty()}(value) is #{al("float")} or #{ty()}(value) is #{al("str")})"
+
+  defp num_guard(:dec_str), do: "(#{ty()}(value) is #{al("str")})"
+
+  defp wire_py(wire) when wire in [:int, :str, :dec, :dec_str], do: py_str(Atom.to_string(wire))
+
+  defp max_py(:wide), do: "None"
+  defp max_py(n) when is_integer(n) and n >= 1, do: Integer.to_string(n)
 
   defp lit_eq(src, nil), do: "#{src} is None"
   defp lit_eq(src, lit) when is_binary(lit), do: "#{src} == #{py_str(lit)}"
@@ -865,6 +922,15 @@ defmodule Muro.Emit.Python.Repr do
   defp walk_bad({:else, inner, {:atom, _}}), do: walk_bad(inner)
   defp walk_bad({:else, inner, {:num, n}}) when is_integer(n), do: walk_bad(inner)
   defp walk_bad({:else, _, _}), do: "repr form"
+
+  defp walk_bad({:num, wire, scale, max})
+       when wire in [:int, :str, :dec, :dec_str] and is_integer(scale) and scale >= 0 and
+              (max == :wide or (is_integer(max) and max >= 1)),
+       do: nil
+
+  defp walk_bad({:signed_num, neg, pos, inner}) when is_atom(neg) and is_atom(pos),
+    do: walk_bad(inner)
+
   defp walk_bad({:tuple, _, comps}), do: walk_parts(comps)
   defp walk_bad({:map, _, _, entries}), do: walk_parts(entries)
   defp walk_bad({:choice, arms}), do: Enum.find_value(arms, &walk_bad/1)
@@ -894,6 +960,8 @@ defmodule Muro.Emit.Python.Repr do
   defp num_fb?({:tuple, _, comps}), do: Enum.any?(comps, &num_part?/1)
   defp num_fb?({:map, _, _, entries}), do: Enum.any?(entries, &num_part?/1)
   defp num_fb?({:choice, arms}), do: Enum.any?(arms, &num_fb?/1)
+  defp num_fb?({:signed_num, _, _, inner}), do: num_fb?(inner)
+  defp num_fb?({:num, _, _, _}), do: false
   defp num_fb?(_), do: false
 
   defp num_part?({:field, codec}), do: num_fb?(codec)
@@ -1397,6 +1465,369 @@ defmodule Muro.Emit.Python.Repr do
         if "error" in step and muro_repr_path_eq(step["error"]["path"], at):
             return {"ok": {"value": fallback, "table": incoming}}
         return step
+    """
+    |> String.trim()
+  end
+
+  # `{:num, n}` is the else fallback, a 2-tuple. A number codec is the 4-tuple.
+  defp number_plans?(plans) do
+    Enum.any?(plans, fn {_, codec} -> number_codec?(codec) end)
+  end
+
+  defp number_codec?({:num, wire, scale, max})
+       when wire in [:int, :str, :dec, :dec_str] and is_integer(scale) and scale >= 0 and
+              (max == :wide or (is_integer(max) and max >= 1)),
+       do: true
+
+  defp number_codec?({:signed_num, _, _, inner}), do: number_codec?(inner)
+  defp number_codec?(t) when is_tuple(t), do: number_codec?(Tuple.to_list(t))
+  defp number_codec?(t) when is_list(t), do: Enum.any?(t, &number_codec?/1)
+  defp number_codec?(_), do: false
+
+  defp number_helper_idents do
+    Process.put(:py_repr_alias, @scan_aliases)
+
+    try do
+      scan_repr_idents(number_helpers())
+    after
+      Process.delete(:py_repr_alias)
+    end
+  end
+
+  # Exact integer arithmetic. `float` only reads a host float64 and checks
+  # that a fraction's shortest decimal round-trips. `type is` rejects bool.
+  defp number_helpers do
+    i = al("int")
+    s = al("str")
+    f = al("float")
+    n = al("len")
+
+    """
+    def muro_repr_decode_num(value, path, table, wire, scale, maxn, signed):
+        got = muro_repr_take_num(value, wire, scale)
+        if "error" in got:
+            return {"error": {"path": path, "reason": {"k": got["error"], "value": value}}}
+        if got["sign"] == "neg" and not signed:
+            return {"error": {"path": path, "reason": {"k": "negative_integer", "value": value}}}
+        if maxn is not None and got["mag"] > maxn:
+            return {"error": {"path": path, "reason": {"k": "nat_too_large", "value": value}}}
+        if wire == "dec" and not muro_repr_exact_dec(got["mag"], scale):
+            return {"error": {"path": path, "reason": {"k": "not_exact_decimal", "value": value}}}
+        if signed:
+            return {"ok": {"sign": got["sign"], "mag": got["mag"], "table": table}}
+        return {"ok": {"value": got["mag"], "table": table}}
+
+    def muro_repr_decode_signed(value, path, table, neg, pos, wire, scale, maxn):
+        step = muro_repr_decode_num(value, path, table, wire, scale, maxn, True)
+        if "error" in step:
+            return step
+        sign = step["ok"]["sign"]
+        mag = step["ok"]["mag"]
+        tag = neg if sign == "neg" else pos
+        return {"ok": {"value": (tag, mag), "table": step["ok"]["table"]}}
+
+    def muro_repr_encode_num(sign, mag, wire, scale):
+        if #{ty()}(mag) is not #{i} or mag < 0:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": mag}}}
+        if mag == 0:
+            sign = "pos"
+        if wire == "int":
+            return {"ok": muro_repr_signed_int(sign, mag)}
+        if wire == "str":
+            return {"ok": muro_repr_signed_text(sign, muro_repr_digits_text(mag))}
+        if wire == "dec_str":
+            return {"ok": muro_repr_signed_text(sign, muro_repr_fixed_text(mag, scale))}
+        if wire == "dec":
+            text = muro_repr_shortest_text(mag, scale)
+            if "." in text:
+                if not muro_repr_exact_dec(mag, scale):
+                    return {"error": {"path": [], "reason": {"k": "not_exact_decimal", "value": mag}}}
+                host = #{f}(muro_repr_signed_text(sign, text))
+                if not muro_repr_finite(host):
+                    return {"error": {"path": [], "reason": {"k": "not_exact_decimal", "value": mag}}}
+                return {"ok": host}
+            return {"ok": muro_repr_signed_int(sign, muro_repr_digits_int(text))}
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": mag}}}
+
+    def muro_repr_encode_signed_value(value, neg, pos, wire, scale):
+        if muro_repr_is_ctor(value, neg, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_num("neg", mag, wire, scale)
+        if muro_repr_is_ctor(value, pos, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_num("pos", mag, wire, scale)
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+
+    def muro_repr_take_num(value, wire, scale):
+        if wire == "int":
+            return muro_repr_take_int(value)
+        if wire == "str":
+            return muro_repr_take_int_string(value)
+        if wire == "dec" or wire == "dec_str":
+            return muro_repr_take_dec(value, wire, scale)
+        return {"error": "not_integer"}
+
+    def muro_repr_take_int(value):
+        kind = #{ty()}(value)
+        if kind is #{al("bool")}:
+            return {"error": "not_integer"}
+        if kind is #{i}:
+            if value < 0:
+                return {"ok": True, "sign": "neg", "mag": -value}
+            return {"ok": True, "sign": "pos", "mag": value}
+        if kind is #{f} and value == 0.0:
+            return {"ok": True, "sign": "pos", "mag": 0}
+        return {"error": "not_integer"}
+
+    def muro_repr_take_int_string(value):
+        if #{ty()}(value) is not #{s}:
+            return {"error": "not_integer_string"}
+        parts = muro_repr_split_sign(value)
+        if parts is None or parts["body"] == "" or not muro_repr_num_digits(parts["body"]):
+            return {"error": "not_integer_string"}
+        mag = muro_repr_digits_int(parts["body"])
+        return {"ok": True, "sign": muro_repr_sign_of(parts["sign"], mag), "mag": mag}
+
+    def muro_repr_take_dec(value, wire, scale):
+        kind = #{ty()}(value)
+        if kind is #{s}:
+            return muro_repr_user_dec(value, scale)
+        if wire == "dec_str":
+            return {"error": "not_decimal"}
+        if kind is #{al("bool")}:
+            return {"error": "not_decimal"}
+        if kind is #{i}:
+            if value < 0:
+                mag = (-value) * muro_repr_pow10(scale)
+                return {"ok": True, "sign": muro_repr_sign_of("neg", mag), "mag": mag}
+            mag = value * muro_repr_pow10(scale)
+            return {"ok": True, "sign": "pos", "mag": mag}
+        if kind is #{f}:
+            return muro_repr_take_float(value, scale)
+        return {"error": "not_decimal"}
+
+    def muro_repr_take_float(value, scale):
+        if #{ty()}(value) is not #{f} or not muro_repr_finite(value):
+            return {"error": "not_decimal"}
+        parsed = muro_repr_parse_host(#{s}(value))
+        if parsed is None:
+            return {"error": "not_decimal"}
+        if #{n}(parsed["frac"]) > scale:
+            return {"error": "too_many_decimal_places"}
+        mag = muro_repr_scaled(parsed["int"], parsed["frac"], scale)
+        return {"ok": True, "sign": muro_repr_sign_of(parsed["sign"], mag), "mag": mag}
+
+    def muro_repr_finite(value):
+        inf = #{f}("inf")
+        return value == value and value < inf and value > -inf
+
+    def muro_repr_split_sign(text):
+        if text == "" or text == "-" or text.startswith("+"):
+            return None
+        if text.startswith("-"):
+            return {"sign": "neg", "body": text[1:]}
+        return {"sign": "pos", "body": text}
+
+    def muro_repr_sign_of(sign, mag):
+        if mag == 0:
+            return "pos"
+        return sign
+
+    def muro_repr_num_digits(text):
+        if text == "":
+            return False
+        i = 0
+        size = #{n}(text)
+        while i < size:
+            c = text[i]
+            if c < "0" or c > "9":
+                return False
+            i += 1
+        return True
+
+    def muro_repr_user_dec(text, scale):
+        parts = muro_repr_split_sign(text)
+        if parts is None:
+            return {"error": "not_decimal"}
+        body = muro_repr_dec_body(parts["body"])
+        if body is None:
+            return {"error": "not_decimal"}
+        if #{n}(body["frac"]) > scale:
+            return {"error": "too_many_decimal_places"}
+        mag = muro_repr_scaled(body["int"], body["frac"], scale)
+        return {"ok": True, "sign": muro_repr_sign_of(parts["sign"], mag), "mag": mag}
+
+    def muro_repr_dec_body(body):
+        i = 0
+        size = #{n}(body)
+        while i < size and body[i] >= "0" and body[i] <= "9":
+            i += 1
+        if i == 0:
+            return None
+        int_digits = body[:i]
+        rest = body[i:]
+        if rest == "":
+            return {"int": int_digits, "frac": ""}
+        if #{n}(rest) < 2 or rest[0] != ".":
+            return None
+        frac = rest[1:]
+        if not muro_repr_num_digits(frac):
+            return None
+        return {"int": int_digits, "frac": frac}
+
+    def muro_repr_scaled(int_digits, frac_digits, scale):
+        pad = scale - #{n}(frac_digits)
+        if pad < 0:
+            pad = 0
+        return muro_repr_digits_int(int_digits + frac_digits + ("0" * pad))
+
+    def muro_repr_pow10(count):
+        p = 1
+        i = 0
+        while i < count:
+            p *= 10
+            i += 1
+        return p
+
+    def muro_repr_parse_host(text):
+        parts = muro_repr_split_sign(text)
+        if parts is None:
+            return None
+        split = muro_repr_split_exp(parts["body"])
+        body = muro_repr_dec_body(split["sig"])
+        if body is None:
+            return None
+        exp = muro_repr_exp_int(split["exp"])
+        if exp is None:
+            return None
+        shifted = muro_repr_shift_point(body["int"], body["frac"], exp)
+        trimmed = muro_repr_trim_dec(shifted["int"], shifted["frac"])
+        sign = parts["sign"]
+        if trimmed["int"] == "0" and trimmed["frac"] == "":
+            sign = "pos"
+        return {"sign": sign, "int": trimmed["int"], "frac": trimmed["frac"]}
+
+    def muro_repr_split_exp(body):
+        i = 0
+        size = #{n}(body)
+        while i < size:
+            c = body[i]
+            if c == "e" or c == "E":
+                return {"sig": body[:i], "exp": body[i + 1:]}
+            i += 1
+        return {"sig": body, "exp": ""}
+
+    def muro_repr_exp_int(exp):
+        if exp == "":
+            return 0
+        sign = 1
+        rest = exp
+        if exp[0] == "+" or exp[0] == "-":
+            if exp[0] == "-":
+                sign = -1
+            rest = exp[1:]
+        if not muro_repr_num_digits(rest):
+            return None
+        return sign * #{i}(rest)
+
+    def muro_repr_shift_point(int_digits, frac_digits, exp):
+        digits = int_digits + frac_digits
+        point = #{n}(int_digits) + exp
+        size = #{n}(digits)
+        if point >= size:
+            return {"int": digits + ("0" * (point - size)), "frac": ""}
+        if point <= 0:
+            return {"int": "0", "frac": ("0" * (-point)) + digits}
+        return {"int": digits[:point], "frac": digits[point:]}
+
+    def muro_repr_trim_dec(int_digits, frac_digits):
+        int_digits = int_digits.lstrip("0")
+        if int_digits == "":
+            int_digits = "0"
+        return {"int": int_digits, "frac": frac_digits.rstrip("0")}
+
+    def muro_repr_exact_dec(mag, scale):
+        text = muro_repr_shortest_text(mag, scale)
+        if "." not in text:
+            return True
+        host = #{f}(text)
+        if not muro_repr_finite(host):
+            return False
+        return muro_repr_norm_text(text) == muro_repr_norm_text(#{s}(host))
+
+    def muro_repr_norm_text(text):
+        parsed = muro_repr_parse_host(text)
+        if parsed is None:
+            return text
+        if parsed["frac"] == "":
+            return parsed["int"]
+        return parsed["int"] + "." + parsed["frac"]
+
+    def muro_repr_shortest_text(mag, scale):
+        if scale == 0:
+            return muro_repr_digits_text(mag)
+        fixed = muro_repr_fixed_text(mag, scale)
+        dot = fixed.rfind(".")
+        frac = fixed[dot + 1:].rstrip("0")
+        if frac == "":
+            return fixed[:dot]
+        return fixed[:dot] + "." + frac
+
+    def muro_repr_fixed_text(mag, scale):
+        digits = muro_repr_digits_text(mag)
+        while #{n}(digits) < scale + 1:
+            digits = "0" + digits
+        cut = #{n}(digits) - scale
+        return digits[:cut] + "." + digits[cut:]
+
+    # Python 3.11 and later refuse int() on a decimal string, and str() on
+    # an int, past 4,300 digits by default. Long digit strings are converted
+    # in 1,000-digit chunks, so the global limit is left alone.
+    def muro_repr_digits_int(text):
+        text = text.lstrip("0")
+        if text == "":
+            return 0
+        size = #{n}(text)
+        if size <= 4000:
+            return #{i}(text)
+        acc = 0
+        start = 0
+        while start < size:
+            chunk = text[start:start + 1000]
+            acc = acc * muro_repr_pow10(#{n}(chunk)) + #{i}(chunk)
+            start += 1000
+        return acc
+
+    def muro_repr_digits_text(mag):
+        if mag.bit_length() < 13000:
+            return #{s}(mag)
+        base = muro_repr_pow10(1000)
+        parts = []
+        while mag >= base:
+            rest = mag // base
+            chunk = #{s}(mag - rest * base)
+            while #{n}(chunk) < 1000:
+                chunk = "0" + chunk
+            parts.append(chunk)
+            mag = rest
+        text = #{s}(mag)
+        i = #{n}(parts)
+        while i > 0:
+            i -= 1
+            text += parts[i]
+        return text
+
+    def muro_repr_signed_int(sign, mag):
+        if sign == "neg":
+            return -mag
+        return mag
+
+    def muro_repr_signed_text(sign, text):
+        if sign == "neg":
+            return "-" + text
+        return text
     """
     |> String.trim()
   end

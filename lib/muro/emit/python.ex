@@ -2071,6 +2071,7 @@ defmodule Muro.Emit.Python do
     #{c["bits"]} = {"u8": 8, "u32": 32, "u64": 64, "i64": 64}
     #{c["half"]} = 9223372036854775808
     #{alias_binds(a)}
+    #{float_bind(st.repr)}
 
     class #{h["go"]}:
         __slots__ = ("fn",)
@@ -2304,6 +2305,16 @@ defmodule Muro.Emit.Python do
 
   defp alias_binds(a) do
     Enum.map_join(@aliases, "\n", fn tag -> "#{a[tag]} = #{tag}" end)
+  end
+
+  # A number codec calls `float` through this name. The binding is before
+  # every `def`, so a run named `float` does not capture it. Books that
+  # do not use a number plan omit the line.
+  defp float_bind(repr) when is_map(repr) do
+    case Map.get(repr, "_muro_float") do
+      nil -> ""
+      name -> "#{name} = float"
+    end
   end
 
   # Printable ASCII stays, with the same escapes pytest uses. Every other

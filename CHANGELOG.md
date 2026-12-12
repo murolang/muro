@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.32
+
+This is additive. A book that checked before still checks.
+
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.32.
+- `muro_visor` depends on `{:muro, "~> 0.27.32"}`.
+- Version 0.27.32.
+
 ## 0.27.31
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.

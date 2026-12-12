@@ -146,6 +146,22 @@ defmodule Muro.EmitGoReprTest do
     refute le =~ "\"time\""
   end
 
+  test "number helpers are emitted only when a shape uses them" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    refute src =~ "muroReprDecNum"
+
+    {ev, _} = go_src!("event.muro", event_book())
+    refute ev =~ "muroReprDecNum"
+
+    for path <- ["examples/repr.muro", "examples/repr_names.muro"] do
+      refute render!(path) =~ "muroReprDecNum"
+    end
+
+    {num, _} = go_src!("num.muro", number_book())
+    assert num =~ "func muroReprDecNum"
+    assert num =~ "func DecodeQty"
+  end
+
   test "a local Le is refused before a Go codec is written" do
     dir = fresh!()
 
@@ -808,6 +824,103 @@ defmodule Muro.EmitGoReprTest do
         ""
       )
     end
+
+    test "wide, decimal, and signed numbers agree with the Elixir codec" do
+      check(
+        {"num.muro", number_book()},
+        [
+          dec("plain", "Plain", 1_000_001),
+          dec("plain", "Plain", 0),
+          dec("wide", "Wide", 1_200_000),
+          dec("wide", "Wide", 100_000_000_000_000_000_000),
+          dec("wide", "Wide", "x"),
+          dec("capped", "Capped", 10),
+          dec("capped", "Capped", 11),
+          dec("bound", "Bound", 1_000_001),
+          dec("bound", "Bound", 1_000_002),
+          dec("item", "Item", "48123456"),
+          dec("item", "Item", "00"),
+          dec("item", "Item", "-3"),
+          dec("item", "Item", "-0"),
+          dec("old_text", "OldText", "-1"),
+          dec("old_text", "OldText", "1000001"),
+          dec("qty", "Qty", 0.35),
+          dec("qty", "Qty", "0.350"),
+          dec("qty", "Qty", "0.3500"),
+          dec("qty", "Qty", "0.3501"),
+          dec("qty", "Qty", 0.3501),
+          dec("qty", "Qty", 2),
+          dec("qty", "Qty", "2"),
+          dec("qty", "Qty", 1.0),
+          dec("qty", "Qty", 1200),
+          dec("qty", "Qty", "1e-7"),
+          dec("qty", "Qty", " 1"),
+          dec("qty", "Qty", "+1"),
+          dec("qty", "Qty", "1."),
+          dec("qty", "Qty", -1),
+          dec("wide_qty", "WideQty", 1200),
+          dec("text", "Text", "0.350"),
+          dec("text", "Text", "2"),
+          dec("text", "Text", "-1"),
+          dec("text", "Text", "0.3500"),
+          dec("text_only", "TextOnly", 12),
+          dec("cents", "Cents", "12.5"),
+          dec("sign", "Sign", -3),
+          dec("sign", "Sign", 3),
+          dec("sign", "Sign", 0),
+          dec("sign", "Sign", -0.0),
+          dec("sign", "Sign", "-0"),
+          dec("sign", "Sign", 1_000_001),
+          dec("sign_text", "SignText", "-0"),
+          dec("sign_text", "SignText", "-3"),
+          dec("sign_text", "SignText", "3"),
+          dec("money", "Money", "-12.50"),
+          dec("money", "Money", "12.50"),
+          dec("money", "Money", "-0.00"),
+          dec("money", "Money", -0.0),
+          dec("money", "Money", -12.5),
+          dec("money", "Money", "-0.000"),
+          dec("money_text", "MoneyText", "-12.50"),
+          dec("money_text", "MoneyText", "12.5"),
+          dec("wide_dec", "WideDec", "900719925474099.3"),
+          dec("wide_text", "WideText", "900719925474099.3"),
+          dec("signed_wide", "SignedWide", -1_200_000),
+          dec("signed_wide", "SignedWide", 1_200_000),
+          dec("signed_to", "SignedTo", 12),
+          dec("signed_to", "SignedTo", -13),
+          dec("cap_qty", "CapQty", 2),
+          dec("cap_qty", "CapQty", 3)
+        ],
+        """
+        tiny, _, terr := DecodeTiny(1e-7, nil)
+        if terr != nil {
+        \tt.Fatal(terr)
+        }
+        if tiny.(TinyTiny).F0.Cmp(big.NewInt(1)) != 0 {
+        \tt.Fatalf("mag %s", tiny.(TinyTiny).F0)
+        }
+        tw, terr := EncodeTiny(tiny, nil)
+        if terr != nil {
+        \tt.Fatal(terr)
+        }
+        tf, tok := tw.(float64)
+        if !tok || tf != 1e-7 {
+        \tt.Fatalf("wire %v %T", tw, tw)
+        }
+        back, berr := EncodeSign(SignNeg{F0: big.NewInt(0)}, nil)
+        if berr != nil {
+        \tt.Fatal(berr)
+        }
+        if back != int64(0) {
+        \tt.Fatalf("enc0 %v %T", back, back)
+        }
+        _, eerr := EncodeWideDec(WideDecWideDec{F0: mustBig("9007199254740993")}, nil)
+        if eerr == nil || !strings.Contains(eerr.Error(), "not_exact_decimal") {
+        \tt.Fatalf("exact %v", eerr)
+        }
+        """
+      )
+    end
   end
 
   defp span_le_book do
@@ -918,6 +1031,80 @@ defmodule Muro.EmitGoReprTest do
     repr Mins := timestamp minutes
     repr Digits := integer string
     repr Nat := timestamp
+    """
+  end
+
+  defp number_book do
+    """
+    data Sign : Type where
+      neg : Nat → Sign
+      pos : Nat → Sign
+    data SignText : Type where
+      neg_text : Nat → SignText
+      pos_text : Nat → SignText
+    data Plain : Type where
+      plain : Nat → Plain
+    data Wide : Type where
+      wide_n : Nat → Wide
+    data Capped : Type where
+      capped : Nat → Capped
+    data Bound : Type where
+      bound : Nat → Bound
+    data Item : Type where
+      item : Nat → Item
+    data OldText : Type where
+      old_text : Nat → OldText
+    data Text : Type where
+      text : Nat → Text
+    data TextOnly : Type where
+      text_only : Nat → TextOnly
+    data Qty : Type where
+      qty : Nat → Qty
+    data WideQty : Type where
+      wide_qty : Nat → WideQty
+    data Cents : Type where
+      cents : Nat → Cents
+    data Tiny : Type where
+      tiny : Nat → Tiny
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data MoneyText : Type where
+      owe_text : Nat → MoneyText
+      have_text : Nat → MoneyText
+    data WideDec : Type where
+      wide_dec : Nat → WideDec
+    data WideText : Type where
+      wide_text : Nat → WideText
+    data SignedWide : Type where
+      neg_wide : Nat → SignedWide
+      pos_wide : Nat → SignedWide
+    data SignedTo : Type where
+      neg_to : Nat → SignedTo
+      pos_to : Nat → SignedTo
+    data CapQty : Type where
+      cap_qty : Nat → CapQty
+    repr Plain := integer
+    repr Wide := integer wide
+    repr Capped := integer to 10
+    repr Bound := integer to 1000001
+    repr Item := integer string wide
+    repr OldText := integer string
+    repr Text := decimal string 3
+    repr TextOnly := decimal string 3
+    repr Qty := decimal 3
+    repr WideQty := decimal 3 wide
+    repr Cents := decimal string 2
+    repr Tiny := decimal 7
+    repr Sign := signed
+    repr SignText := signed string
+    repr Money := signed decimal 2
+    repr MoneyText := signed decimal string 2
+    repr WideDec := decimal 1 wide
+    repr WideText := decimal string 1 wide
+    repr SignedWide := signed wide
+    repr SignedTo := signed to 12
+    repr CapQty := decimal 3 to 2000
     """
   end
 
