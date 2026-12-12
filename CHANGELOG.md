@@ -6,6 +6,22 @@ This is additive. A book that checked before still checks.
 
 A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`.
 
+## 0.27.29
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend python` writes one Python module beside the book (#478). Each run is a function. Values match the pytest literals. A `repr` writes `decode_<type>` and `encode_<type>`. The file imports only the standard library. A session, a choreography, a keyed family, a temporal formula, a stream, and an F32 or machine run are refused.
+
+The file name is the stem folded the way pytest imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. A hard keyword, or a folded name that is a standard-library module, is `<name>_muro`, so `string.muro` is `string_muro.py` and `class.muro` is `class_muro.py`. A file named `string.py` would be imported in place of the standard library, and pytest would fail before any test. `MURO_IMPL_<STEM>` overrides the module pytest imports. The variable is the book stem, so `string.muro` is `MURO_IMPL_STRING`. A run named `class` is still the function `class_`.
+
+`muro gen` writes that module when an entry sets `kind: :python`. The target is the path in the manifest. A pytest entry imports the same default module name.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.29.
+- `muro_visor` depends on `{:muro, "~> 0.27.29"}`.
+- Version 0.27.29.
+
 ## 0.27.28
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.

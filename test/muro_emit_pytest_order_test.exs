@@ -1255,13 +1255,15 @@ defmodule Muro.EmitPytestOrderTest do
     assert bad_family =~ "keyed-release.muro rollout"
   end
 
-  test "an unknown backend python is refused" do
-    assert {:raise, "", "unknown backend: python"} =
+  test "python refuses a session book" do
+    assert {:raise, "", "c:session in ping (session)"} =
              Muro.CLI.Emit.run(["examples/ping.muro", "--backend", "python"])
 
-    assert_raise Mix.Error, ~r/unknown backend: python/, fn ->
+    assert_raise Mix.Error, ~r/c:session in ping \(session\)/, fn ->
       Mix.Tasks.Muro.Emit.run(["examples/ping.muro", "--backend", "python"])
     end
+
+    refute File.regular?("examples/ping.py")
   end
 
   test "gen writes the checker and the order tests for a pytest entry" do
