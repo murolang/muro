@@ -9,7 +9,7 @@ summary: A global type, projected to the binary session each pair of roles follo
 
 A `choreography` declaration names a set of roles and one global type for their whole interaction. Projection gives each ordered pair of roles a binary session. The choreography is spec. It adds nothing to a term, and the term emitters skip it. A local session names one of those projections, and a process conforms to that session the way it conforms to any other.
 
-The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and `--backend fsm` emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
+The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and `--backend fsm` emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). `muro trace` steps a recorded run of the choreography in that same order. The page is [Traces](trace.md). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
 
 ```
 choreography <name>

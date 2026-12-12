@@ -7,10 +7,12 @@ defmodule Muro.Emit.Pytest do
   `pytest.mark.skip` test, and it is also returned in `skips`. Nothing
   is dropped.
 
-  The tests call a Python module. The default is the file stem, folded
-  to an identifier (`rounding.muro` calls `rounding.round`). `impl:`
+  The tests call a Python module. The default is
+  `Muro.Emit.Python.module_name/1` of the stem (`rounding.muro` calls
+  `rounding.round`, `string.muro` calls `string_muro`). `impl:`
   bakes another module into the file. `MURO_IMPL_<STEM>` selects a
   module when the tests run, and that read is not part of the bytes.
+  The variable is the book stem, so `string.muro` is `MURO_IMPL_STRING`.
 
   A book with a session, a choreography, or a keyed family also
   carries the order checker and one order test per protocol. A book
@@ -126,14 +128,31 @@ defmodule Muro.Emit.Pytest do
   `muro_`. `match` and `case` stay, because they are soft keywords.
   """
   def python_base(name) when is_binary(name) do
+    case folded_ident(name) do
+      {:keyword, ident} -> ident <> "_"
+      {:ident, ident} -> ident
+    end
+  end
+
+  @doc """
+  Fold `name` the way `python_base/1` does, before a keyword suffix.
+
+  `{:ident, ident}` is an identifier and not a hard keyword.
+  `{:keyword, ident}` is a hard keyword (`class`, `lambda`,
+  `None`). `match` and `case` are `{:ident, _}`, because they are
+  soft keywords. A module name uses `<ident>_muro` for `{:keyword, _}`
+  instead of the trailing `_` this function's caller adds for a
+  function name.
+  """
+  def folded_ident(name) when is_binary(name) do
     folded = String.replace(name, "-", "_")
 
     cond do
       identifier?(folded) and not keyword?(folded) ->
-        folded
+        {:ident, folded}
 
       identifier?(folded) ->
-        folded <> "_"
+        {:keyword, folded}
 
       true ->
         scrubbed = String.replace(folded, ~r/[^A-Za-z0-9_]/u, "_")
@@ -145,17 +164,19 @@ defmodule Muro.Emit.Pytest do
             true -> scrubbed
           end
 
-        if keyword?(scrubbed), do: scrubbed <> "_", else: scrubbed
+        if keyword?(scrubbed), do: {:keyword, scrubbed}, else: {:ident, scrubbed}
     end
   end
 
   @doc """
-  Default implementation module for `path`: the stem, folded by
-  `python_base/1`. `rounding.muro` is `rounding`. `word-kind.muro`
-  is `word_kind`.
+  Default implementation module for `path`.
+
+  The stem is folded by `Muro.Emit.Python.module_name/1`.
+  `rounding.muro` is `rounding`. `word-kind.muro` is `word_kind`.
+  `string.muro` is `string_muro`. `class.muro` is `class_muro`.
   """
   def python_module(path) when is_binary(path) do
-    path |> Path.basename(".muro") |> python_base()
+    path |> Path.basename(".muro") |> Muro.Emit.Python.module_name()
   end
 
   @doc """
@@ -763,5 +784,11 @@ defmodule Muro.Emit.Pytest do
   end
 
   defp identifier?(name), do: String.match?(name, ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/)
-  defp keyword?(name), do: MapSet.member?(@keywords, name)
+
+  @doc """
+  True when `name` is a hard keyword. `match` and `case` are soft
+  keywords and are false. The list is Python 3.13 `keyword.kwlist`.
+  """
+  def keyword?(name) when is_binary(name), do: MapSet.member?(@keywords, name)
+  def keyword?(_other), do: false
 end
