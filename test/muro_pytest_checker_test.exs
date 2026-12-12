@@ -106,6 +106,7 @@ defmodule Muro.PytestCheckerTest do
     assert gen =~ ".h"
     assert gen =~ ".d.ts"
     assert gen =~ ".d.mts"
+    assert gen =~ ".pyi"
 
     assert Muro.CLI.usage_text() =~ "--checker-only"
     assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--checker-only"

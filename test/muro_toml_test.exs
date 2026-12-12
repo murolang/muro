@@ -162,6 +162,31 @@ defmodule Muro.TomlTest do
     end
   end
 
+  test "a python target reserves the pyi beside it" do
+    dir = tmp()
+    version = Mix.Tasks.Muro.version()
+    write_book(dir, "muro/a.muro")
+    write_book(dir, "muro/b.muro")
+
+    assert {:error, dup} =
+             load(dir, """
+             muro = "#{version}"
+
+             [[modules]]
+             book = "muro/a.muro"
+             target = "src/a.pyi"
+             backend = "elixir"
+             module = "A"
+
+             [[modules]]
+             book = "muro/b.muro"
+             target = "src/a.py"
+             backend = "python"
+             """)
+
+    assert dup =~ "duplicate target src/a.pyi (modules entries 1 and 2)"
+  end
+
   test "c_prefix is stored for a c entry and refused for another backend" do
     dir = tmp()
     write_book(dir, "muro/one.muro")

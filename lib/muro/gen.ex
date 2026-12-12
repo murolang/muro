@@ -40,8 +40,9 @@ defmodule Muro.Gen do
 
   Each book is loaded and type-checked once. Every target of that
   book is emitted from that copy, including the `.c` and the `.h` of
-  one C target, and the `.mjs`, the `.d.ts`, and the `.d.mts` of one
-  JavaScript target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
+  one C target, the `.mjs`, the `.d.ts`, and the `.d.mts` of one
+  JavaScript target, and the `.py` and the `.pyi` of one Python target.
+  An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
   An `:exunit` entry emits with `Muro.Emit.ExUnitSuite.render/4`.
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
   with a session, a choreography, or a keyed family also carries the
@@ -1099,6 +1100,9 @@ defmodule Muro.Gen do
 
       :js ->
         [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
+
+      :python ->
+        [entry.target, pyi_rel(entry.target)]
 
       :pytest ->
         case Map.get(entry, :checker) do

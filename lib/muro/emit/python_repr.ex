@@ -2669,8 +2669,16 @@ defmodule Muro.Emit.Python.Repr do
             {"Any", flag_any(acc)}
 
           Map.has_key?(acc.by, fun) ->
-            acc = %{acc | type_name: Map.get(acc.type_of, fun, acc.type_name)}
-            wire_ty(acc.by[fun], acc, MapSet.put(seen, fun))
+            prev_type_name = acc.type_name
+
+            {ty, acc} =
+              wire_ty(
+                acc.by[fun],
+                %{acc | type_name: Map.get(acc.type_of, fun, prev_type_name)},
+                MapSet.put(seen, fun)
+              )
+
+            {ty, %{acc | type_name: prev_type_name}}
 
           true ->
             {"Any", flag_any(acc)}
@@ -2841,6 +2849,13 @@ defmodule Muro.Emit.Python.Repr do
 
   defp integerish?({:nat}, _acc, _seen), do: true
   defp integerish?({:num, :int, _, _}, _acc, _seen), do: true
+
+  defp integerish?({:choice, arms}, acc, seen),
+    do: arms != [] and Enum.all?(arms, &integerish?(&1, acc, seen))
+
+  defp integerish?({:unwrap, _, inner}, acc, seen), do: integerish?(inner, acc, seen)
+  defp integerish?({:wrap, _, inner}, acc, seen), do: integerish?(inner, acc, seen)
+  defp integerish?({:with_le, inner, _}, acc, seen), do: integerish?(inner, acc, seen)
 
   defp integerish?({:call, fun}, acc, seen) do
     cond do

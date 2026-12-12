@@ -164,6 +164,116 @@ defmodule Muro.EmitPythonReprTest do
     refute py =~ "muro_repr_decode_timestamp"
   end
 
+  test "a closed map that names another type keeps its own wire class" do
+    dir = tmp("nested-box")
+
+    # `box-item` and `box_item` are different constructors and one atom.
+    # A leaked type name files both TypedDicts under Inner and drops
+    # Outer's fields.
+    src = """
+    data Inner : Type where
+      box-item : Π (n : Nat) → Inner
+    repr Inner := map { "n" => integer }
+    data Outer : Type where
+      box_item : Π (inner : Inner) → Π (k : Nat) → Outer
+    repr Outer := map { "inner" => Inner, "k" => integer }
+    """
+
+    {py, pyi} = emit_py!(dir, "nested", src)
+    assert py =~ "def decode_inner("
+    assert py =~ "def encode_inner("
+    assert py =~ "def decode_outer("
+    assert py =~ "def encode_outer("
+
+    assert length(Regex.scan(~r/class Wire_Inner_box_item\b/, pyi)) == 1
+    assert length(Regex.scan(~r/class Wire_Outer_box_item\b/, pyi)) == 1
+    refute pyi =~ "Wire_Inner_box_item_"
+    refute pyi =~ "Wire_Outer_box_item_"
+
+    inner = class_body!(pyi, "Wire_Inner_box_item")
+    outer = class_body!(pyi, "Wire_Outer_box_item")
+    assert inner =~ "n: int"
+    refute inner =~ "inner:"
+    assert outer =~ "inner: Wire_Inner_box_item"
+    assert outer =~ "k: int"
+    refute outer =~ ~r/^    n: /m
+
+    assert pyi =~ "def decode_inner(value: Wire_Inner_box_item,"
+    assert pyi =~ "def decode_outer(value: Wire_Outer_box_item,"
+    refute pyi =~ "def decode_outer(value: Wire_Inner_box_item,"
+
+    assert pyi =~ "class Inner_box_item:"
+    assert pyi =~ "class Outer_box_item:"
+    assert class_body!(pyi, "Inner_box_item") =~ "n: int"
+
+    assert class_body!(pyi, "Outer_box_item") =~
+             "inner: tuple[Literal[\"box_item\"], int]"
+
+    assert class_body!(pyi, "Outer_box_item") =~ "k: int"
+
+    if python_ready?(), do: assert_parses!(pyi)
+  end
+
+  test "a map_of key that is an integer newtype is dict[int, ...]" do
+    dir = tmp("int-key")
+
+    wrap = """
+    import "std:list.muro"
+    import "std:bool.muro"
+    data Id : Type where
+      id : Nat → Id
+    repr Id := integer
+    data Bag : Type where
+      bag : List (Id × Bool) → Bag
+    repr Bag := map_of Id => boolean
+    """
+
+    unwrap = """
+    import "std:list.muro"
+    import "std:bool.muro"
+    data Tag : Type where
+      tag : Nat → Tag
+    repr Tag := tag => integer
+    data Bag : Type where
+      bag : List (Tag × Bool) → Bag
+    repr Bag := map_of Tag => boolean
+    """
+
+    for {name, src} <- [{"wrap", wrap}, {"unwrap", unwrap}] do
+      {py, pyi} = emit_py!(dir, name, src)
+      assert py =~ "def decode_bag(", name
+      assert pyi =~ "dict[int, bool]", name
+      refute pyi =~ "dict[Any,", name
+      assert pyi =~ "def decode_bag(value: dict[int, bool]", name
+      if python_ready?(), do: assert_parses!(pyi)
+    end
+  end
+
+  test "a map_of key with an integer evidence bound is dict[int, ...]" do
+    dir = tmp("le-key")
+
+    src = """
+    import "std:le.muro"
+    import "std:list.muro"
+    import "std:bool.muro"
+    data Qty : Type where
+      qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+    repr Qty := integer
+    data Bag : Type where
+      bag : List (Qty × Bool) → Bag
+    repr Bag := map_of Qty => boolean
+    """
+
+    {py, pyi} = emit_py!(dir, "qty", src)
+    assert py =~ "def decode_bag("
+    assert py =~ "muro_repr_le("
+    assert pyi =~ "dict[int, bool]"
+    refute pyi =~ "dict[Any,"
+    assert pyi =~ "def decode_bag(value: dict[int, bool]"
+    assert pyi =~ "ok: None"
+    if python_ready?(), do: assert_parses!(pyi)
+  end
+
   @tag skip: @python_skip
   test "python, javascript, and elixir agree on evidence fields and map_of" do
     dir = tmp("live")
@@ -890,6 +1000,13 @@ defmodule Muro.EmitPythonReprTest do
     path = write!(dir, name <> ".muro", src)
     assert {:ok, [file, pyi]} = Muro.emit_python(path)
     {File.read!(file), File.read!(pyi)}
+  end
+
+  defp class_body!(pyi, name) do
+    case Regex.run(~r/class #{name}\b[^\n]*\n((?:    .*\n)*)/, pyi) do
+      [_, body] -> body
+      _ -> flunk("missing class #{name}")
+    end
   end
 
   defp compile_file!(path, mod) do
