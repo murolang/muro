@@ -47,9 +47,13 @@ defmodule Muro.IRDiffTest do
     test/fixtures/reason_match.muro
   )
 
-  # Runs whose generated inputs never reach a value under normalize.
+  # Runs that reach no value under normalize on the `@cases` generated
+  # inputs. Some of them reach a value on a later generated input:
+  # the generator does not tie a vector's length to its index, and
+  # an `F32` vector is generated only on some inputs.
   # `lookup` takes a `Fin n` and a `Vec A n`, and the generator does not
-  # tie the two indices, so the reference is stuck on every input.
+  # tie the two indices, so the reference is stuck when they differ,
+  # which happens on each of the `@cases` inputs.
   # `Monoid A` stores an operation. A generated record is refused
   # (`:pi_field`), and `add32` and the other monoid definitions normalise
   # to a value that still contains that function. `greduce` and `gscan`
@@ -64,8 +68,10 @@ defmodule Muro.IRDiffTest do
   # `kernel.muro` and `gpu_kernel_logic.muro` import those monoid runs.
   # `kreduce`, `kscan`, and `kreduce-aligned` take the record.
   # `fsq` and `rmsScale` take an `F32` scalar, and the generator has
-  # no `F32` value. `kgatherf` and `kprod` in the example are stuck
-  # on every generated input.
+  # no `F32` value. In the example, `kgatherf` and `kprod` reach no
+  # value on the first `@cases` inputs and a value on later ones,
+  # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
+  # `lookup` does in `vec.muro`.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},

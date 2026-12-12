@@ -126,7 +126,7 @@ Memory spaces, execution ranks, tile divisibility, and the kernel combinators. I
 
 `writes n i` is `i`. `writes-covers` is that equation. `writes-at-most-one` reduces to `{i ≡ j}`. Lane `i` writes slot `i`. That is the write map an element kernel and a scan use. It is checker evidence. `agda/Muro/Gpu.agda` is unchanged.
 
-`kmap`, `kzip`, `kgen`, `kgather`, `kgatherf`, `kreduce`, `kscan`, and `kscan8` apply the combinators of the same names in `gpu.muro`. `kmap-is-gmap`, `ksum-is-greduce`, and `kprefixes-is-gscan` are `refl` at `U32` and `add32`. `fin-zero` and `fin-suc` are `refl`: `fin32` of `fzero` is `toU32 0`, and `fin32` of `fsuc` is `addi` of `toU32 1` and `fin32` of the tail.
+`kmap`, `kzip`, `kgen`, `kgather`, `kgatherf`, `kreduce`, `kscan`, and `kscan8` apply the combinators of the same names in `gpu.muro`. `kmap-is-gmap` is `refl` at `U32` with `addi x 1`, and `ksum-is-greduce` and `kprefixes-is-gscan` are `refl` at `U32` and `add32`. `fin-zero` and `fin-suc` are `refl`: `fin32` of `fzero` is `toU32 0`, and `fin32` of `fsuc` is `addi` of `toU32 1` and `fin32` of the tail.
 
 `kpipe` is one map of `f (g x)`. Both functions stay parameters, so the run is `non-scalar body is outside the U32 fragment`. `kreduce-aligned` takes a live width and an erased `Div w n` and reduces. The monoid stays abstract, so that run is the same refusal. The erased witness is not a premise of a shader.
 
