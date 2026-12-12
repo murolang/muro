@@ -126,7 +126,7 @@ repr Span := map { "lo" => integer, "hi" => integer }
 
 `ord` is the evidence field at index 2. `%{"lo" => 1, "hi" => 4}` decodes, and encode writes `%{"lo" => 1, "hi" => 4}`. `%{"lo" => 5, "hi" => 2}` is `{:error, {[], {:constraint, :span, 2}}}`.
 
-The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
+The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, Go carries `nil`, and Python carries `None`. Encode does not read that position.
 
 Map keys are the string or atom literals as written. A repeated key is refused. Without `open`, a key the repr does not list is `{:unexpected_key, key}`. With `open`, a key that names no declared key is ignored, whether it is an atom or a string. It is not kept, so `decode(encode(v), table)` is still `{:ok, v, table}`.
 

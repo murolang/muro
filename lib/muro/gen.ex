@@ -40,8 +40,9 @@ defmodule Muro.Gen do
 
   Each book is loaded and type-checked once. Every target of that
   book is emitted from that copy, including the `.c` and the `.h` of
-  one C target, and the `.mjs`, the `.d.ts`, and the `.d.mts` of one
-  JavaScript target. An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
+  one C target, the `.mjs`, the `.d.ts`, and the `.d.mts` of one
+  JavaScript target, and the `.py` and the `.pyi` of one Python target.
+  An `:elixir` entry emits with `Muro.Emit.emit_module/2`.
   An `:exunit` entry emits with `Muro.Emit.ExUnitSuite.render/4`.
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
   with a session, a choreography, or a keyed family also carries the
@@ -63,7 +64,8 @@ defmodule Muro.Gen do
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
   `Muro.Emit.Asm.render/2`. A `:js` entry calls `Muro.Emit.JS.render/3`
   and writes the `.mjs` target, the `.d.ts`, and the `.d.mts` beside it. A `:python`
-  entry calls `Muro.Emit.Python.render/3` and writes a `.py` target. The path is the
+  entry calls `Muro.Emit.Python.render/3` and writes a `.py` target and a `.pyi`
+  stub beside it. The path is the
   one in the manifest. A pytest entry for that book imports `Muro.Emit.Python.module_name/1`
   of the book stem when `impl:` is omitted. A `:go`
   entry calls `Muro.Emit.Go.render/3` and writes a `.go` target. A `:v`
@@ -776,8 +778,11 @@ defmodule Muro.Gen do
 
   defp native_parts(entry, :python, book, stem, _root) do
     case Muro.Emit.Python.render(book, stem) do
-      {:ok, source} -> {:ok, [{entry.target, source}]}
-      {:error, _} = err -> err
+      {:ok, source, stub} ->
+        {:ok, [{entry.target, source}, {pyi_rel(entry.target), stub}]}
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -801,6 +806,7 @@ defmodule Muro.Gen do
   defp comment_prefix(_kind), do: "// "
 
   defp header_rel(target), do: Path.rootname(target) <> ".h"
+  defp pyi_rel(target), do: Path.rootname(target) <> ".pyi"
   defp dts_rel(target), do: Path.rootname(target) <> ".d.ts"
   defp dmts_rel(target), do: Path.rootname(target) <> ".d.mts"
 
@@ -1094,6 +1100,9 @@ defmodule Muro.Gen do
 
       :js ->
         [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
+
+      :python ->
+        [entry.target, pyi_rel(entry.target)]
 
       :pytest ->
         case Map.get(entry, :checker) do

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.36
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` checks an evidence field `Le a b` on decode and omits it on encode, and it reads and writes `map_of` as a dict (#491). The decoded tuple carries `None` in an evidence position. The same backend writes a `.pyi` stub beside the module. That stub types the wire and the tuple, including the shapes from 0.27.35: `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string`. A `map_of` whose key or value is one of those shapes uses that codec. `examples/repr_names.muro` emits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.36.
+- `muro_visor` depends on `{:muro, "~> 0.27.36"}`.
+- Version 0.27.36.
+
 ## 0.27.35
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.

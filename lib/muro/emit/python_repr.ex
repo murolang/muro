@@ -7,11 +7,16 @@ defmodule Muro.Emit.Python.Repr do
   # or `{"error": {"path": ..., "reason": ...}}`. The book value is the pytest
   # shape: a nullary constructor is its name, a constructor with fields is a
   # tuple with the name first. The host wire is a dict, a list, or a scalar.
-  # `muro_repr_table_new` and `muro_repr_table_names` raise on a bad argument.
+  # An evidence field is `None` in that tuple and is absent from the wire.
+  # `map_of` is a dict. `muro_repr_table_new` and `muro_repr_table_names`
+  # raise on a bad argument.
   #
   # `render/4` is not re-entrant on one process: it keeps the alias map in
   # the process dictionary while it builds the text. Helper names are
   # claimed before binders, and a book that took one gets the next suffix.
+  # `:py_repr_encode` and `:py_repr_enc` are the public encode name for one
+  # plan. A `map_of` duplicate and an `interned string` error name that
+  # function. `stub/1` does not use those keys.
 
   alias Muro.Emit
   alias Muro.Emit.Name
@@ -19,6 +24,12 @@ defmodule Muro.Emit.Python.Repr do
 
   @nat_max 1_000_000
   @json_alias "_muro_json"
+
+  @py_keywords ~w(
+    False None True and as assert async await break class continue def del
+    elif else except finally for from global if import in is lambda nonlocal
+    not or pass raise return try while with yield
+  )
   # Bound in the runtime, before any `def`, and only when a number plan is used.
   @float_alias "_muro_float"
 
@@ -163,6 +174,7 @@ defmodule Muro.Emit.Python.Repr do
     after
       Process.delete(:py_repr_alias)
       Process.delete(:py_repr_decl)
+      Process.delete(:py_repr_encode)
       Process.delete(:py_repr_enc)
     end
   end
@@ -172,7 +184,10 @@ defmodule Muro.Emit.Python.Repr do
     fun = Repr.snake_ident(d.name)
     dec = "decode_" <> fun
     enc = "encode_" <> fun
+    Process.put(:py_repr_encode, enc)
     Process.put(:py_repr_enc, enc)
+    obj = al("object")
+    dct = al("dict")
 
     borrow =
       if MapSet.member?(feats, :interned) do
@@ -182,7 +197,7 @@ defmodule Muro.Emit.Python.Repr do
       end
 
     """
-    def #{dec}(value, table=muro_repr_missing):
+    def #{dec}(value: #{obj}, table: #{obj} = muro_repr_missing) -> #{dct}:
         if table is muro_repr_missing:
             table = muro_repr_table_new()
         checked = muro_repr_table_check(table, #{py_str(dec)})
@@ -193,7 +208,7 @@ defmodule Muro.Emit.Python.Repr do
     def muro_repr_dec_#{fun}(value, path, table):
     #{ind(dec_stmts(codec, plans))}
 
-    def #{enc}(value, table=None):
+    def #{enc}(value: #{obj}, table: #{obj} = None) -> #{dct}:
         checked = muro_repr_table_check(table, #{py_str(enc)})
         if "error" in checked:
             return checked
@@ -205,6 +220,7 @@ defmodule Muro.Emit.Python.Repr do
     |> String.trim()
   end
 
+  defp dec_stmts({:with_le, inner, layout}, plans), do: le_dec(inner, layout, plans)
   defp dec_stmts({:const, lit, ctor}, _plans), do: const_dec(lit, ctor)
   defp dec_stmts({:tuple, ctor, comps}, plans), do: tuple_dec(ctor, comps, plans)
   defp dec_stmts({:map, open?, ctor, entries}, plans), do: map_dec(open?, ctor, entries, plans)
@@ -362,6 +378,7 @@ defmodule Muro.Emit.Python.Repr do
     |> String.trim()
   end
 
+  defp arm_dec({:with_le, inner, layout}, plans), do: le_dec(inner, layout, plans)
   defp arm_dec({:const, lit, ctor}, _plans), do: const_dec(lit, ctor)
   defp arm_dec({:unwrap, ctor, inner}, plans), do: dec_stmts({:unwrap, ctor, inner}, plans)
   defp arm_dec({:wrap, ctor, inner}, plans), do: dec_stmts({:wrap, ctor, inner}, plans)
@@ -401,6 +418,12 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_decode_signed(#{v}, #{p}, #{t}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale}, #{max_py(max)})"
   end
 
+  defp dec_expr({:map_of, key, val, mode}, v, p, t, plans) do
+    {elem, nil_c, cons} = pack_py(mode)
+
+    "muro_repr_map_of_decode(#{v}, #{p}, #{t}, lambda el, p, t: #{dec_expr(key, "el", "p", "t", plans)}, lambda el, p, t: #{dec_expr(val, "el", "p", "t", plans)}, #{elem}, #{tag_lit(nil_c)}, #{tag_lit(cons)})"
+  end
+
   defp dec_expr({:timestamp}, v, p, t, _plans),
     do: "muro_repr_decode_timestamp(#{v}, #{p}, #{t})"
 
@@ -415,6 +438,8 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp dec_expr(_codec, _v, _p, _t, _plans), do: throw({:py_repr, "repr form"})
+
+  defp enc_stmts({:with_le, inner, layout}, plans), do: le_enc(inner, layout, plans)
 
   defp enc_stmts({:const, lit, ctor}, _plans) do
     """
@@ -471,6 +496,8 @@ defmodule Muro.Emit.Python.Repr do
     """
     |> String.trim()
   end
+
+  defp enc_arm({:with_le, inner, layout}, plans), do: le_enc_arm(inner, layout, plans)
 
   defp enc_arm({:const, lit, ctor}, _plans) do
     "if muro_repr_is_ctor(value, #{tag_lit(ctor)}, 0):\n    return {\"ok\": #{lit_host(lit)}}"
@@ -593,6 +620,13 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_encode_signed_value(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale})"
   end
 
+  defp enc_expr({:map_of, key, val, mode}, v, t, plans) do
+    {split, nil_c, cons} = split_py(mode)
+    fun = py_str(Process.get(:py_repr_encode) || "encode")
+
+    "muro_repr_map_of_encode(#{v}, #{split}, #{tag_lit(nil_c)}, #{tag_lit(cons)}, lambda el: #{enc_expr(key, "el", t, plans)}, lambda el: #{enc_expr(val, "el", t, plans)}, #{fun})"
+  end
+
   defp enc_expr({:timestamp}, v, _t, _plans), do: "muro_repr_encode_timestamp(#{v})"
 
   defp enc_expr({:timestamp_minutes}, v, _t, _plans),
@@ -664,6 +698,9 @@ defmodule Muro.Emit.Python.Repr do
 
   defp class_guard({:signed_num, _, _, inner}, plans, seen),
     do: class_guard(inner, plans, seen)
+
+  defp class_guard({:with_le, inner, _}, plans, seen), do: class_guard(inner, plans, seen)
+  defp class_guard({:map_of, _, _, _}, _plans, _seen), do: "muro_repr_is_map(value)"
 
   defp class_guard({:timestamp}, _plans, _seen),
     do: "(#{ty()}(value) is #{al("str")})"
@@ -764,7 +801,136 @@ defmodule Muro.Emit.Python.Repr do
   defp arm_ctor({:wrap, ctor, _}), do: ctor
   defp arm_ctor({:tuple, ctor, _}), do: ctor
   defp arm_ctor({:map, _, ctor, _}), do: ctor
+  defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
   defp arm_ctor(_other), do: throw({:py_repr, "repr form"})
+
+  # The host decoder is a nested function so its assignments stay local.
+  # `value`, `path`, and `table` are parameters: a body that rebinds
+  # `table` would otherwise treat the outer name as local and fail on
+  # the first read. Evidence is `None`. The check uses the declaration
+  # index. The first failing bound is the one returned.
+  defp le_dec(inner, layout, plans) do
+    ctor = arm_ctor(inner)
+    host_n = Enum.count(layout, &match?({:host, _}, &1))
+
+    binds =
+      if host_n == 0 do
+        ""
+      else
+        Enum.map_join(0..(host_n - 1), "\n", fn i ->
+          "f#{i} = host[\"ok\"][\"value\"][#{i + 1}]"
+        end)
+      end
+
+    checks =
+      layout
+      |> Enum.flat_map(fn
+        {:le, idx, left, right} ->
+          [
+            """
+            denied = muro_repr_le(path, #{tag_lit(ctor)}, #{idx}, #{py_le(left)}, #{py_le(right)})
+            if denied is not None:
+                return denied
+            """
+            |> String.trim()
+          ]
+
+        _ ->
+          []
+      end)
+      |> Enum.join("\n")
+
+    fields =
+      Enum.map(layout, fn
+        {:host, i} -> "f#{i}"
+        {:le, _, _, _} -> "None"
+      end)
+
+    """
+    def muro_repr_host(value, path, table):
+    #{ind(dec_stmts(inner, plans))}
+    host = muro_repr_host(value, path, table)
+    if "error" in host:
+        return host
+    #{binds}
+    #{checks}
+    return {"ok": {"value": #{data(ctor, fields)}, "table": host["ok"]["table"]}}
+    """
+    |> String.trim()
+  end
+
+  defp le_enc(inner, layout, plans) do
+    ctor = arm_ctor(inner)
+
+    """
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(layout)}):
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    #{le_enc_body(inner, layout, plans)}
+    """
+    |> String.trim()
+  end
+
+  # A choice arm that misses falls through. The host encoder sees only
+  # the host fields, under a fresh `value`. Evidence is not rechecked.
+  defp le_enc_arm(inner, layout, plans) do
+    ctor = arm_ctor(inner)
+
+    """
+    if muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(layout)}):
+    #{ind(le_enc_body(inner, layout, plans))}
+    """
+    |> String.trim()
+  end
+
+  defp le_enc_body(inner, layout, plans) do
+    ctor = arm_ctor(inner)
+
+    host_exprs =
+      layout
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {{:host, _}, decl} -> ["muro_repr_field(value, #{decl})"]
+        _ -> []
+      end)
+
+    """
+    value = #{data(ctor, host_exprs)}
+    #{enc_stmts(inner, plans)}
+    """
+    |> String.trim()
+  end
+
+  defp py_le({:n, n}) when is_integer(n), do: Integer.to_string(n)
+  defp py_le({:f, i}) when is_integer(i), do: "f#{i}"
+
+  defp py_le({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0,
+    do: "(f#{i} + #{k})"
+
+  defp py_le(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
+
+  defp pack_py({:pair, nil_c, cons}), do: {"lambda k, v: (k, v)", nil_c, cons}
+
+  defp pack_py({:record, ctor, nil_c, cons}) do
+    {"lambda k, v: (#{tag_lit(ctor)}, k, v)", nil_c, cons}
+  end
+
+  defp pack_py(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
+
+  defp split_py({:pair, nil_c, cons}) do
+    {"""
+     lambda el: {"k": el[0], "v": el[1]} if #{ty()}(el) is #{al("tuple")} and #{al("len")}(el) == 2 else {"error": {"path": [], "reason": {"k": "bad_value", "value": el}}}
+     """
+     |> String.trim(), nil_c, cons}
+  end
+
+  defp split_py({:record, ctor, nil_c, cons}) do
+    {"""
+     lambda el: {"k": muro_repr_field(el, 0), "v": muro_repr_field(el, 1)} if muro_repr_is_ctor(el, #{tag_lit(ctor)}, 2) else {"error": {"path": [], "reason": {"k": "bad_value", "value": el}}}
+     """
+     |> String.trim(), nil_c, cons}
+  end
+
+  defp split_py(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
 
   defp field_slots(parts) do
     Enum.count(parts, fn
@@ -984,12 +1150,12 @@ defmodule Muro.Emit.Python.Repr do
     end)
   end
 
-  defp walk_bad({:with_le, _, _}), do: "repr with_le"
+  defp walk_bad({:with_le, inner, _}), do: walk_bad(inner)
+  defp walk_bad({:map_of, key, val, _}), do: walk_bad(key) || walk_bad(val)
   defp walk_bad({:timestamp}), do: nil
   defp walk_bad({:timestamp_minutes}), do: nil
   defp walk_bad({:integer_string}), do: nil
   defp walk_bad({:interned, _, _}), do: nil
-  defp walk_bad({:map_of, _, _, _}), do: "repr map_of"
   defp walk_bad({:bool}), do: nil
   defp walk_bad({:nat}), do: nil
   defp walk_bad({:const, _, _}), do: nil
@@ -1040,6 +1206,8 @@ defmodule Muro.Emit.Python.Repr do
   defp num_fb?({:map, _, _, entries}), do: Enum.any?(entries, &num_part?/1)
   defp num_fb?({:choice, arms}), do: Enum.any?(arms, &num_fb?/1)
   defp num_fb?({:signed_num, _, _, inner}), do: num_fb?(inner)
+  defp num_fb?({:with_le, inner, _}), do: num_fb?(inner)
+  defp num_fb?({:map_of, key, val, _}), do: num_fb?(key) or num_fb?(val)
   defp num_fb?({:num, _, _, _}), do: false
   defp num_fb?(_), do: false
 
@@ -1267,10 +1435,13 @@ defmodule Muro.Emit.Python.Repr do
             return 0
         return -1 if na < nb else 1
 
+    def muro_repr_is_float(value):
+        return #{ty()}(value).__name__ == "float"
+
     def muro_repr_wire_rank(value):
         if #{ty()}(value) is #{al("bool")} or value is None or #{ty()}(value) is muro_repr_Atom:
             return 1
-        if #{ty()}(value) is #{al("int")}:
+        if #{ty()}(value) is #{al("int")} or muro_repr_is_float(value):
             return 0
         if #{ty()}(value) is #{al("list")}:
             return 2
@@ -1286,7 +1457,15 @@ defmodule Muro.Emit.Python.Repr do
         if ra != rb:
             return -1 if ra < rb else 1
         if ra == 0:
-            return -1 if a < b else (1 if a > b else 0)
+            if a < b:
+                return -1
+            if a > b:
+                return 1
+            af = muro_repr_is_float(a)
+            bf = muro_repr_is_float(b)
+            if af == bf:
+                return 0
+            return 1 if af else -1
         if ra == 1:
             return muro_repr_str_cmp(muro_repr_atom_name(a), muro_repr_atom_name(b))
         if ra == 2:
@@ -1532,6 +1711,134 @@ defmodule Muro.Emit.Python.Repr do
                 return False
             i += 1
         return True
+
+    def muro_repr_le(path, ctor, index, a, b):
+        if #{ty()}(a) is #{al("int")} and #{ty()}(b) is #{al("int")} and a <= b:
+            return None
+        return {"error": {"path": path, "reason": {"k": "constraint", "ctor": ctor, "field": index}}}
+
+    def muro_repr_term_eq(a, b):
+        if #{ty()}(a) is not #{ty()}(b):
+            return False
+        if #{ty()}(a) is #{al("tuple")} or #{ty()}(a) is #{al("list")}:
+            if #{al("len")}(a) != #{al("len")}(b):
+                return False
+            i = 0
+            while i < #{al("len")}(a):
+                if not muro_repr_term_eq(a[i], b[i]):
+                    return False
+                i += 1
+            return True
+        if #{ty()}(a) is #{al("dict")}:
+            if #{al("len")}(a) != #{al("len")}(b):
+                return False
+            for k in a:
+                found = None
+                for kb in b:
+                    if muro_repr_term_eq(k, kb):
+                        found = kb
+                        break
+                if found is None:
+                    return False
+                if not muro_repr_term_eq(a[k], b[found]):
+                    return False
+            return True
+        if #{ty()}(a) is muro_repr_Atom:
+            return a.atom == b.atom
+        if #{ty()}(a) is #{al("bool")}:
+            return a is b
+        return a == b
+
+    def muro_repr_seen_key(seen, mk):
+        for pair in seen:
+            if muro_repr_term_eq(pair[0], mk):
+                return pair
+        return None
+
+    def muro_repr_map_of_decode(value, path, table, key_fun, val_fun, elem_fun, nil_ctor, cons):
+        if not muro_repr_is_map(value):
+            return {"error": {"path": path, "reason": {"k": "not_map", "value": value}}}
+        pairs = muro_repr_sort_pairs(muro_repr_entries(value))
+        acc = []
+        seen = []
+        for wk, wv in pairs:
+            ks = key_fun(wk, path + [{"k": "key", "key": muro_repr_show(wk)}], table)
+            if "error" in ks:
+                return ks
+            mk = ks["ok"]["value"]
+            table = ks["ok"]["table"]
+            prev = muro_repr_seen_key(seen, mk)
+            if prev is not None:
+                prev_wk = prev[1]
+                if muro_repr_wire_cmp(prev_wk, wk) <= 0:
+                    a = prev_wk
+                    b = wk
+                else:
+                    a = wk
+                    b = prev_wk
+                return {"error": {"path": path, "reason": {"k": "keys_collide", "a": muro_repr_show(a), "b": muro_repr_show(b)}}}
+            vs = val_fun(wv, path + [muro_repr_show(wk)], table)
+            if "error" in vs:
+                return vs
+            table = vs["ok"]["table"]
+            seen.append([mk, wk])
+            acc.append(elem_fun(mk, vs["ok"]["value"]))
+        packed = nil_ctor
+        i = #{al("len")}(acc) - 1
+        while i >= 0:
+            packed = (cons, acc[i], packed)
+            i -= 1
+        return {"ok": {"value": packed, "table": table}}
+
+    def muro_repr_key_shown(key):
+        if #{ty()}(key) is muro_repr_Atom:
+            return ":" + key.atom
+        return muro_repr_inspect(key)
+
+    def muro_repr_map_put(out, key, value, fun):
+        try:
+            #{al("hash")}(key)
+        except Exception as err:
+            if #{ty()}(err).__name__ != "TypeError":
+                raise
+            shown = muro_repr_key_shown(key)
+            message = fun + ": unhashable map key " + shown
+            return {"error": {"path": [], "reason": {"k": "unhashable_key", "key": muro_repr_show(key), "message": message}}}
+        hit = None
+        for k in out:
+            if muro_repr_key_eq(k, key):
+                hit = k
+                break
+        if hit is None and key in out:
+            hit = key
+        if hit is not None:
+            shown = muro_repr_key_shown(key)
+            message = fun + ": duplicate map key " + shown
+            return {"error": {"path": [], "reason": {"k": "duplicate_key", "key": muro_repr_show(key), "message": message}}}
+        out[key] = value
+        return {"ok": out}
+
+    def muro_repr_map_of_encode(value, split, nil_ctor, cons, key_fun, val_fun, fun):
+        out = {}
+        cur = value
+        while True:
+            if muro_repr_is_ctor(cur, nil_ctor, 0):
+                return {"ok": out}
+            if not muro_repr_is_ctor(cur, cons, 2):
+                return {"error": {"path": [], "reason": {"k": "bad_value", "value": cur}}}
+            parts = split(muro_repr_field(cur, 0))
+            if "error" in parts:
+                return parts
+            ks = key_fun(parts["k"])
+            if "error" in ks:
+                return ks
+            vs = val_fun(parts["v"])
+            if "error" in vs:
+                return vs
+            put = muro_repr_map_put(out, ks["ok"], vs["ok"], fun)
+            if "error" in put:
+                return put
+            cur = muro_repr_field(cur, 1)
 
     def muro_repr_else(step, at, incoming, fallback):
         if "ok" in step:
@@ -1911,6 +2218,686 @@ defmodule Muro.Emit.Python.Repr do
     |> String.trim()
   end
 
+  # The `.pyi` fragment for represented types. Running values stay tuples.
+  # A frozen dataclass names the fields of one constructor in that order.
+  # It is not the value `decode_*` returns. Evidence is `None`.
+  @doc false
+  def stub(book) when is_list(book) do
+    case Repr.plans(book, Emit.elixir_names(book)) do
+      {:ok, plans} when plans != [] ->
+        if unsupported(plans), do: "", else: render_stub(plans, book)
+
+      _ ->
+        ""
+    end
+  end
+
+  defp render_stub(plans, book) do
+    by = Map.new(plans, fn {d, codec} -> {Repr.snake_ident(d.name), codec} end)
+    type_of = Map.new(plans, fn {d, _} -> {Repr.snake_ident(d.name), d.name} end)
+
+    acc = %{
+      by: by,
+      type_of: type_of,
+      type_name: nil,
+      book: book,
+      docs: [],
+      classes: MapSet.new(["ReprTable"]),
+      wires: %{},
+      datas: %{},
+      literal: false,
+      typed: true,
+      any: true,
+      dataclass: false
+    }
+
+    acc = Enum.reduce(plans, acc, fn {d, codec}, acc -> ctor_docs(codec, acc, d.name) end)
+    {sigs, acc} = stub_sigs(plans, acc)
+
+    note =
+      """
+      # A running value is a tuple in field order. A dataclass names those fields.
+      # decode returns the tuple. An evidence field is None and is omitted on the wire.
+      class ReprTable(TypedDict):
+          by_name: dict[str, int]
+          by_index: dict[str, str]
+      """
+      |> String.trim()
+
+    [note, Enum.join(acc.docs, "\n\n"), Enum.join(sigs, "\n\n")]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+  end
+
+  defp stub_sigs(plans, acc) do
+    Enum.map_reduce(plans, acc, fn {d, codec}, acc ->
+      fun = Repr.snake_ident(d.name)
+      acc = %{acc | type_name: d.name}
+      {wire, acc} = wire_ty(codec, acc, MapSet.new())
+      {dec, acc} = dec_ty(codec, acc, MapSet.new())
+
+      text =
+        """
+        def decode_#{fun}(value: #{wire}, table: ReprTable | None = ...) -> dict[str, Any]: ...
+        def encode_#{fun}(value: #{dec}, table: ReprTable | None = ...) -> dict[str, Any]: ...
+        """
+        |> String.trim()
+
+      {text, acc}
+    end)
+  end
+
+  defp ctor_docs({:choice, arms}, acc, type_name) do
+    Enum.reduce(arms, acc, fn arm, acc -> ctor_docs(arm, acc, type_name) end)
+  end
+
+  defp ctor_docs({:with_le, inner, layout}, acc, type_name) do
+    {tys, acc} = le_slot_types(inner, layout, acc, MapSet.new())
+    emit_data_class(arm_ctor(inner), tys, acc, type_name)
+  end
+
+  defp ctor_docs({:wrap, ctor, inner}, acc, type_name) do
+    {ty, acc} = dec_ty(inner, acc, MapSet.new())
+    emit_data_class(ctor, [ty], acc, type_name)
+  end
+
+  defp ctor_docs({:unwrap, ctor, inner}, acc, type_name) do
+    {ty, acc} = dec_ty(inner, acc, MapSet.new())
+    emit_data_class(ctor, [ty], acc, type_name)
+  end
+
+  defp ctor_docs({:tuple, ctor, comps}, acc, type_name) do
+    {tys, acc} = field_dec_types(comps, acc, MapSet.new())
+    emit_data_class(ctor, tys, acc, type_name)
+  end
+
+  defp ctor_docs({:map, _, ctor, entries}, acc, type_name) do
+    {tys, acc} = field_dec_types(entries, acc, MapSet.new())
+    emit_data_class(ctor, tys, acc, type_name)
+  end
+
+  defp ctor_docs({:signed_num, neg, pos, _}, acc, type_name) do
+    acc = emit_data_class(neg, ["int"], acc, type_name)
+    emit_data_class(pos, ["int"], acc, type_name)
+  end
+
+  defp ctor_docs(_, acc, _type_name), do: acc
+
+  defp emit_data_class(_ctor, [], acc, _type_name), do: acc
+
+  defp emit_data_class(ctor, types, acc, type_name) do
+    key = {:data, type_name, ctor}
+
+    if Map.has_key?(acc.datas, key) do
+      acc
+    else
+      names = field_names(acc.book, type_name, ctor, length(types))
+      class = fresh_class(py_class(type_name <> "_" <> Atom.to_string(ctor)), acc.classes)
+
+      fields =
+        Enum.map_join(Enum.zip(names, types), "\n", fn {name, ty} -> "    #{name}: #{ty}" end)
+
+      text = "@dataclass(frozen=True)\nclass #{class}:\n#{fields}"
+
+      %{
+        acc
+        | datas: Map.put(acc.datas, key, class),
+          classes: MapSet.put(acc.classes, class),
+          docs: acc.docs ++ [text],
+          dataclass: true
+      }
+    end
+  end
+
+  defp field_names(book, type_name, ctor, n) do
+    raw =
+      case find_ctor(book, type_name, ctor) do
+        {data, ctor_map} ->
+          names = binder_names(data, ctor_map)
+          if length(names) == n, do: names, else: List.duplicate(nil, n)
+
+        _ ->
+          List.duplicate(nil, n)
+      end
+
+    raw |> Enum.with_index() |> unique_fields()
+  end
+
+  defp unique_fields(pairs) do
+    {names, _} =
+      Enum.reduce(pairs, {[], MapSet.new()}, fn {raw, i}, {out, seen} ->
+        base = py_field(raw, i)
+        name = fresh_field(base, i, seen)
+        {out ++ [name], MapSet.put(seen, name)}
+      end)
+
+    names
+  end
+
+  defp fresh_field(base, i, seen) do
+    cond do
+      not MapSet.member?(seen, base) -> base
+      not MapSet.member?(seen, "f#{i}") -> "f#{i}"
+      true -> fresh_field("#{base}_#{i}", i + 1, seen)
+    end
+  end
+
+  defp py_field(name, i) when is_binary(name) do
+    if String.match?(name, ~r/^[A-Za-z_][A-Za-z0-9_]*$/) and name not in @py_keywords do
+      name
+    else
+      "f#{i}"
+    end
+  end
+
+  defp py_field(_, i), do: "f#{i}"
+
+  defp find_ctor(book, type_name, ctor) do
+    tag = Atom.to_string(ctor)
+
+    case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == type_name)) do
+      nil ->
+        nil
+
+      data ->
+        ctor_map =
+          Enum.find(data.ctors, fn c ->
+            Emit.elixir_atom_name(c.name) == tag or c.name == tag
+          end)
+
+        if ctor_map, do: {data, ctor_map}
+    end
+  end
+
+  defp binder_names(data, ctor) do
+    n = length(Map.get(data, :params, []))
+    ctor.type |> drop_pi(n) |> collect_binders([])
+  end
+
+  defp drop_pi(ty, 0), do: ty
+  defp drop_pi({:ann, t, _}, n), do: drop_pi(t, n)
+  defp drop_pi({:pi, _, _, _, b}, n) when n > 0, do: drop_pi(b, n - 1)
+  defp drop_pi(ty, _), do: ty
+
+  defp collect_binders({:ann, t, _}, acc), do: collect_binders(t, acc)
+  defp collect_binders({:pi, :erased, _, _, b}, acc), do: collect_binders(b, acc)
+
+  defp collect_binders({:pi, _, _, x, b}, acc),
+    do: collect_binders(b, acc ++ [binder_name(x)])
+
+  defp collect_binders(_, acc), do: acc
+
+  defp binder_name(name) when is_binary(name), do: name
+  defp binder_name(_), do: nil
+
+  defp le_slot_types(inner, layout, acc, seen) do
+    {hosts, acc} = host_dec_types(inner, acc, seen)
+    hosts = if is_list(hosts), do: hosts, else: []
+
+    Enum.reduce(layout, {[], acc}, fn
+      {:host, i}, {ts, acc} ->
+        ty = Enum.at(hosts, i) || "Any"
+        {ts ++ [ty], if(ty == "Any", do: flag_any(acc), else: acc)}
+
+      {:le, _, _, _}, {ts, acc} ->
+        {ts ++ ["None"], acc}
+
+      _, pair ->
+        pair
+    end)
+  end
+
+  defp host_dec_types({:map, _, _, entries}, acc, seen), do: field_dec_types(entries, acc, seen)
+  defp host_dec_types({:tuple, _, comps}, acc, seen), do: field_dec_types(comps, acc, seen)
+
+  defp host_dec_types({:wrap, _, inner}, acc, seen) do
+    {ty, acc} = dec_ty(inner, acc, seen)
+    {[ty], acc}
+  end
+
+  defp host_dec_types({:unwrap, _, inner}, acc, seen) do
+    {ty, acc} = dec_ty(inner, acc, seen)
+    {[ty], acc}
+  end
+
+  defp host_dec_types({:const, _, _}, acc, _seen), do: {[], acc}
+  defp host_dec_types(_codec, acc, _seen), do: {:missing, acc}
+
+  defp field_dec_types(parts, acc, seen) do
+    Enum.reduce(parts, {[], acc}, fn
+      {:field, codec}, {ts, acc} ->
+        {ty, acc} = dec_ty(codec, acc, seen)
+        {ts ++ [ty], acc}
+
+      {:field, _key, codec}, {ts, acc} ->
+        {ty, acc} = dec_ty(codec, acc, seen)
+        {ts ++ [ty], acc}
+
+      {:opt, _key, nothing, just, codec, _mode}, {ts, acc} ->
+        {ty, acc} = dec_ty(codec, acc, seen)
+
+        opt =
+          join_union([
+            lit_tag(nothing),
+            "tuple[#{lit_tag(just)}, #{paren_ty(ty)}]"
+          ])
+
+        {ts ++ [opt], flag_literal(acc)}
+
+      _, pair ->
+        pair
+    end)
+  end
+
+  defp dec_ty(codec, acc, seen) do
+    case codec do
+      {:nat} ->
+        {"int", acc}
+
+      {:bool} ->
+        {"Literal[\"true\", \"false\"]", flag_literal(acc)}
+
+      {:const, _, ctor} ->
+        {lit_tag(ctor), flag_literal(acc)}
+
+      {:num, _, _, _} ->
+        {"int", acc}
+
+      {:signed_num, neg, pos, _} ->
+        ty =
+          join_union([
+            "tuple[#{lit_tag(neg)}, int]",
+            "tuple[#{lit_tag(pos)}, int]"
+          ])
+
+        {ty, flag_literal(acc)}
+
+      {:with_le, inner, layout} ->
+        {tys, acc} = le_slot_types(inner, layout, acc, seen)
+        tuple_of(arm_ctor(inner), tys, acc)
+
+      {:wrap, ctor, inner} ->
+        {ty, acc} = dec_ty(inner, acc, seen)
+        tuple_of(ctor, [ty], acc)
+
+      {:unwrap, ctor, inner} ->
+        {ty, acc} = dec_ty(inner, acc, seen)
+        tuple_of(ctor, [ty], acc)
+
+      {:tuple, ctor, comps} ->
+        {tys, acc} = field_dec_types(comps, acc, seen)
+        tuple_of(ctor, tys, acc)
+
+      {:map, _, ctor, entries} ->
+        {tys, acc} = field_dec_types(entries, acc, seen)
+        tuple_of(ctor, tys, acc)
+
+      {:choice, arms} ->
+        {ts, acc} =
+          Enum.map_reduce(arms, acc, fn arm, acc ->
+            dec_ty(arm, acc, seen)
+          end)
+
+        {join_union(ts), acc}
+
+      {:call, fun} ->
+        cond do
+          MapSet.member?(seen, fun) ->
+            {"Any", flag_any(acc)}
+
+          Map.has_key?(acc.by, fun) ->
+            dec_ty(acc.by[fun], acc, MapSet.put(seen, fun))
+
+          true ->
+            {"Any", flag_any(acc)}
+        end
+
+      {:list, _, _, _} ->
+        {"Any", flag_any(acc)}
+
+      {:nullable, nothing, just, inner} ->
+        {ty, acc} = dec_ty(inner, acc, seen)
+
+        opt =
+          join_union([
+            lit_tag(nothing),
+            "tuple[#{lit_tag(just)}, #{paren_ty(ty)}]"
+          ])
+
+        {opt, flag_literal(acc)}
+
+      {:else, inner, _} ->
+        dec_ty(inner, acc, seen)
+
+      {:timestamp} ->
+        {"int", acc}
+
+      {:timestamp_minutes} ->
+        {"int", acc}
+
+      {:integer_string} ->
+        {"int", acc}
+
+      {:interned, :nat, _} ->
+        {"int", acc}
+
+      {:interned, {:bin, z, d1, d2}, _} ->
+        ty =
+          join_union([
+            lit_tag(z),
+            "tuple[#{lit_tag(d1)}, Any]",
+            "tuple[#{lit_tag(d2)}, Any]"
+          ])
+
+        {ty, flag_any(flag_literal(acc))}
+
+      {:map_of, _, _, _} ->
+        {"Any", flag_any(acc)}
+
+      _ ->
+        {"Any", flag_any(acc)}
+    end
+  end
+
+  defp tuple_of(ctor, [], acc), do: {lit_tag(ctor), flag_literal(acc)}
+
+  defp tuple_of(ctor, tys, acc) do
+    inner = Enum.map_join(tys, ", ", &paren_ty/1)
+    {"tuple[#{lit_tag(ctor)}, #{inner}]", flag_literal(acc)}
+  end
+
+  defp wire_ty(codec, acc, seen) do
+    case codec do
+      {:bool} ->
+        {"bool", acc}
+
+      {:nat} ->
+        {"int", acc}
+
+      {:num, :int, _, _} ->
+        {"int", acc}
+
+      {:num, :dec, _, _} ->
+        {"int | float | str", acc}
+
+      {:num, wire, _, _} when wire in [:str, :dec_str] ->
+        {"str", acc}
+
+      {:signed_num, _, _, inner} ->
+        wire_ty(inner, acc, seen)
+
+      {:with_le, inner, _} ->
+        wire_ty(inner, acc, seen)
+
+      {:wrap, _, inner} ->
+        wire_ty(inner, acc, seen)
+
+      {:unwrap, _, inner} ->
+        wire_ty(inner, acc, seen)
+
+      {:else, inner, _} ->
+        wire_ty(inner, acc, seen)
+
+      {:const, lit, _} ->
+        const_wire(lit, acc)
+
+      {:list, _, _, el} ->
+        {ty, acc} = wire_ty(el, acc, seen)
+        {"list[#{paren_ty(ty)}]", acc}
+
+      {:nullable, _, _, el} ->
+        {ty, acc} = wire_ty(el, acc, seen)
+        {join_union([ty, "None"]), acc}
+
+      {:tuple, _, _} ->
+        {"list[Any]", flag_any(acc)}
+
+      {:map, open?, ctor, entries} ->
+        wire_map(open?, ctor, entries, acc, seen)
+
+      {:choice, arms} ->
+        {ts, acc} =
+          Enum.map_reduce(arms, acc, fn arm, acc ->
+            wire_ty(arm, acc, seen)
+          end)
+
+        {join_union(ts), acc}
+
+      {:call, fun} ->
+        cond do
+          MapSet.member?(seen, fun) ->
+            {"Any", flag_any(acc)}
+
+          Map.has_key?(acc.by, fun) ->
+            prev_type_name = acc.type_name
+
+            {ty, acc} =
+              wire_ty(
+                acc.by[fun],
+                %{acc | type_name: Map.get(acc.type_of, fun, prev_type_name)},
+                MapSet.put(seen, fun)
+              )
+
+            {ty, %{acc | type_name: prev_type_name}}
+
+          true ->
+            {"Any", flag_any(acc)}
+        end
+
+      codec when codec in [{:timestamp}, {:timestamp_minutes}, {:integer_string}] ->
+        {"str", acc}
+
+      {:interned, _, _} ->
+        {"str", acc}
+
+      {:map_of, key, val, _} ->
+        {ty, acc} = wire_ty(val, acc, seen)
+
+        boxed =
+          case key_kind(key, acc, seen) do
+            :str -> "dict[str, #{paren_ty(ty)}]"
+            :int -> "dict[int, #{paren_ty(ty)}]"
+            :any -> "dict[Any, #{paren_ty(ty)}]"
+          end
+
+        acc = if String.contains?(boxed, "Any"), do: flag_any(acc), else: acc
+        {boxed, acc}
+
+      _ ->
+        {"Any", flag_any(acc)}
+    end
+  end
+
+  defp wire_map(open?, ctor, entries, acc, seen) do
+    {fields, acc} = map_wire_fields(entries, acc, seen)
+
+    string_keys? =
+      Enum.all?(fields, fn {key, _, _} -> is_binary(key) and py_field(key, 0) == key end)
+
+    cond do
+      not string_keys? ->
+        {"dict[Any, Any]", flag_any(acc)}
+
+      open? ->
+        {_name, acc} = ensure_wire(ctor, fields, true, acc)
+        {"dict[str, Any]", flag_any(acc)}
+
+      true ->
+        ensure_wire(ctor, fields, false, acc)
+    end
+  end
+
+  defp map_wire_fields(entries, acc, seen) do
+    Enum.reduce(entries, {[], acc}, fn
+      {:tag, key, lit}, {fs, acc} ->
+        {ty, acc} = const_wire(lit, acc)
+        {fs ++ [{key, :req, ty}], acc}
+
+      {:field, key, codec}, {fs, acc} ->
+        {ty, acc} = wire_ty(codec, acc, seen)
+        {fs ++ [{key, :req, ty}], acc}
+
+      {:opt, key, _, _, codec, _}, {fs, acc} ->
+        {ty, acc} = wire_ty(codec, acc, seen)
+        {fs ++ [{key, :opt, ty}], acc}
+
+      _, pair ->
+        pair
+    end)
+  end
+
+  defp ensure_wire(ctor, fields, open?, acc) do
+    key = {:wire, acc.type_name, ctor}
+
+    case Map.get(acc.wires, key) do
+      name when is_binary(name) ->
+        {name, acc}
+
+      nil ->
+        base = py_class("Wire_" <> to_string(acc.type_name) <> "_" <> Atom.to_string(ctor))
+        name = fresh_class(base, acc.classes)
+        optional? = open? or Enum.any?(fields, &match?({_, :opt, _}, &1))
+
+        head =
+          if optional?,
+            do: "class #{name}(TypedDict, total=False):",
+            else: "class #{name}(TypedDict):"
+
+        text = head <> "\n" <> typed_body(fields)
+
+        acc = %{
+          acc
+          | wires: Map.put(acc.wires, key, name),
+            classes: MapSet.put(acc.classes, name),
+            docs: acc.docs ++ [text],
+            typed: true
+        }
+
+        {name, acc}
+    end
+  end
+
+  defp typed_body([]), do: "    pass"
+
+  defp typed_body(fields) do
+    Enum.map_join(fields, "\n", fn {key, _req, ty} -> "    #{key}: #{ty}" end)
+  end
+
+  defp const_wire(nil, acc), do: {"None", acc}
+
+  defp const_wire(lit, acc) when is_binary(lit),
+    do: {"Literal[" <> py_str(lit) <> "]", flag_literal(acc)}
+
+  defp const_wire(n, acc) when is_integer(n), do: {"int", acc}
+  defp const_wire(_, acc), do: {"Any", flag_any(acc)}
+
+  defp key_kind(codec, acc, seen) do
+    cond do
+      has_else?(codec, acc, seen) -> :any
+      stringish?(codec, acc, seen) -> :str
+      integerish?(codec, acc, seen) -> :int
+      true -> :any
+    end
+  end
+
+  defp has_else?({:else, _, _}, _acc, _seen), do: true
+  defp has_else?({:list, _, _, el}, acc, seen), do: has_else?(el, acc, seen)
+  defp has_else?({:nullable, _, _, el}, acc, seen), do: has_else?(el, acc, seen)
+  defp has_else?({:wrap, _, el}, acc, seen), do: has_else?(el, acc, seen)
+  defp has_else?({:unwrap, _, el}, acc, seen), do: has_else?(el, acc, seen)
+  defp has_else?({:with_le, el, _}, acc, seen), do: has_else?(el, acc, seen)
+
+  defp has_else?({:map_of, k, v, _}, acc, seen),
+    do: has_else?(k, acc, seen) or has_else?(v, acc, seen)
+
+  defp has_else?({:choice, arms}, acc, seen), do: Enum.any?(arms, &has_else?(&1, acc, seen))
+
+  defp has_else?({:call, fun}, acc, seen) do
+    cond do
+      MapSet.member?(seen, fun) -> false
+      Map.has_key?(acc.by, fun) -> has_else?(acc.by[fun], acc, MapSet.put(seen, fun))
+      true -> false
+    end
+  end
+
+  defp has_else?(_, _acc, _seen), do: false
+
+  defp stringish?({:const, lit, _}, _acc, _seen) when is_binary(lit), do: true
+
+  defp stringish?({:choice, arms}, acc, seen),
+    do: arms != [] and Enum.all?(arms, &stringish?(&1, acc, seen))
+
+  defp stringish?({:else, inner, _}, acc, seen), do: stringish?(inner, acc, seen)
+  defp stringish?({:unwrap, _, inner}, acc, seen), do: stringish?(inner, acc, seen)
+  defp stringish?({:wrap, _, inner}, acc, seen), do: stringish?(inner, acc, seen)
+  defp stringish?({:with_le, inner, _}, acc, seen), do: stringish?(inner, acc, seen)
+
+  defp stringish?({:call, fun}, acc, seen) do
+    cond do
+      MapSet.member?(seen, fun) -> false
+      Map.has_key?(acc.by, fun) -> stringish?(acc.by[fun], acc, MapSet.put(seen, fun))
+      true -> false
+    end
+  end
+
+  defp stringish?({:timestamp}, _acc, _seen), do: true
+  defp stringish?({:timestamp_minutes}, _acc, _seen), do: true
+  defp stringish?({:integer_string}, _acc, _seen), do: true
+  defp stringish?({:interned, _, _}, _acc, _seen), do: true
+
+  defp stringish?(_, _acc, _seen), do: false
+
+  defp integerish?({:nat}, _acc, _seen), do: true
+  defp integerish?({:num, :int, _, _}, _acc, _seen), do: true
+
+  defp integerish?({:choice, arms}, acc, seen),
+    do: arms != [] and Enum.all?(arms, &integerish?(&1, acc, seen))
+
+  defp integerish?({:unwrap, _, inner}, acc, seen), do: integerish?(inner, acc, seen)
+  defp integerish?({:wrap, _, inner}, acc, seen), do: integerish?(inner, acc, seen)
+  defp integerish?({:with_le, inner, _}, acc, seen), do: integerish?(inner, acc, seen)
+
+  defp integerish?({:call, fun}, acc, seen) do
+    cond do
+      MapSet.member?(seen, fun) -> false
+      Map.has_key?(acc.by, fun) -> integerish?(acc.by[fun], acc, MapSet.put(seen, fun))
+      true -> false
+    end
+  end
+
+  defp integerish?(_, _acc, _seen), do: false
+
+  defp lit_tag(atom) when is_atom(atom), do: "Literal[" <> py_str(Atom.to_string(atom)) <> "]"
+
+  defp join_union([]), do: "Any"
+  defp join_union([one]), do: one
+  defp join_union(many), do: Enum.map_join(many, " | ", &union_arm/1)
+
+  defp union_arm(ty) do
+    if String.contains?(ty, " | "), do: "(" <> ty <> ")", else: ty
+  end
+
+  defp paren_ty(ty), do: union_arm(ty)
+
+  defp flag_any(acc), do: %{acc | any: true}
+  defp flag_literal(acc), do: %{acc | literal: true}
+
+  defp fresh_class(base, used) do
+    if MapSet.member?(used, base), do: fresh_class(base, used, 2), else: base
+  end
+
+  defp fresh_class(base, used, n) do
+    name = "#{base}_#{n}"
+    if MapSet.member?(used, name), do: fresh_class(base, used, n + 1), else: name
+  end
+
+  defp py_class(name) do
+    cleaned = String.replace(name, ~r/[^A-Za-z0-9_]/u, "_")
+    cleaned = if cleaned == "", do: "C", else: cleaned
+    cleaned = if String.match?(cleaned, ~r/^[0-9]/), do: "C_" <> cleaned, else: cleaned
+    if cleaned in @py_keywords, do: "C_" <> cleaned, else: cleaned
+  end
+
   defp shape_feats(plans) do
     Enum.reduce(plans, MapSet.new(), fn {_, codec}, acc -> shape_walk(codec, acc) end)
   end
@@ -1941,6 +2928,8 @@ defmodule Muro.Emit.Python.Repr do
   defp shape_walk({:tuple, _, comps}, acc), do: Enum.reduce(comps, acc, &shape_part/2)
   defp shape_walk({:map, _, _, entries}, acc), do: Enum.reduce(entries, acc, &shape_part/2)
   defp shape_walk({:choice, arms}, acc), do: Enum.reduce(arms, acc, &shape_walk/2)
+  defp shape_walk({:with_le, inner, _}, acc), do: shape_walk(inner, acc)
+  defp shape_walk({:map_of, key, val, _}, acc), do: shape_walk(val, shape_walk(key, acc))
   defp shape_walk(_, acc), do: acc
 
   defp shape_part({:field, codec}, acc), do: shape_walk(codec, acc)

@@ -78,7 +78,7 @@ defmodule Muro.Manifest do
   entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
   `.s`, `.mjs`, `.py`, `.go`, `.v`, `.ex`, `.mbi`, `.cs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. A `:python` target and a `:pytest` target both end in `.py`. The kind tells them apart. A `:c` target also reserves the `.h`
-  written beside it, and a `:js` target reserves the `.d.ts` and the `.d.mts`.
+  written beside it, a `:js` target reserves the `.d.ts` and the `.d.mts`, and a `:python` target reserves the `.pyi`.
   Each path is checked as a target before
   generation: a directory is refused, and it is a duplicate when
   another entry names it. `backend` on a TOML manifest is the default kind
@@ -1491,6 +1491,15 @@ defmodule Muro.Manifest do
       {_header, more, seen} = validate_target(header, index, root, seen)
       {seen, errors ++ more}
     end)
+  end
+
+  # The `.pyi` beside a `:python` target is an output, reserved the
+  # same way. `Muro.Emit.Python.render/3` returns that stub whenever
+  # it returns the module.
+  defp reserve_header(%{kind: :python, target: rel}, index, root, seen) do
+    header = Path.rootname(rel) <> ".pyi"
+    {_header, errors, seen} = validate_target(header, index, root, seen)
+    {seen, errors}
   end
 
   # A pytest `checker` file is an output, reserved the same way as

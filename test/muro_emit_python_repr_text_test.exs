@@ -35,7 +35,7 @@ defmodule Muro.EmitPythonReprTextTest do
     dir = tmp("text")
     path = Path.join(dir, "textbook.muro")
     File.write!(path, book())
-    assert {:ok, [py]} = Muro.emit_python(path)
+    assert {:ok, [py, _pyi]} = Muro.emit_python(path)
     assert {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
     assert File.read!(dts) == File.read!(dmts)
     mod = compile_elixir(book(), MuroPyText)
@@ -146,7 +146,7 @@ defmodule Muro.EmitPythonReprTextTest do
   test "the interned name cap is the index, and a stored name above it still resolves" do
     dir = tmp("cap")
     write_book!(dir, "names.muro", names_book())
-    assert {:ok, [py]} = Muro.emit_python(Path.join(dir, "names.muro"))
+    assert {:ok, [py, _pyi]} = Muro.emit_python(Path.join(dir, "names.muro"))
     assert {:ok, [mjs, _, _]} = Muro.emit_js(Path.join(dir, "names.muro"))
     source = File.read!(py)
     js = File.read!(mjs)
@@ -703,7 +703,7 @@ defmodule Muro.EmitPythonReprTextTest do
     dir = tmp("src")
     path = Path.join(dir, "sample.muro")
     File.write!(path, src)
-    assert {:ok, [file]} = Muro.emit_python(path)
+    assert {:ok, [file, _pyi]} = Muro.emit_python(path)
     File.read!(file)
   end
 
