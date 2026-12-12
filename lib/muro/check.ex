@@ -5570,15 +5570,9 @@ defmodule Muro.Check do
   # member, members in book order, the first member's choice first. Empty
   # when a member has none (Agda: sharedArgs, choices).
   defp shared_positions(book, block) do
-    members =
-      Enum.filter(book, fn d ->
-        name = Map.get(d, :name)
-        name != nil and rec_mode?(d[:mode]) and MapSet.member?(block, name)
-      end)
-
-    case members do
+    case block_members(book, block) do
       [] -> []
-      _ -> members |> Enum.map(&{&1.name, arg_positions(&1.type, 0)}) |> choices()
+      members -> members |> Enum.map(&{&1.name, arg_positions(&1.type, 0)}) |> choices()
     end
   end
 
@@ -5589,25 +5583,74 @@ defmodule Muro.Check do
     for p <- ps, t <- tails, do: Map.put(t, name, p)
   end
 
+  # Last index of each name, which is what `Map.new` kept when the same
+  # name occurred twice. A name the block does not mention is absent.
   defp book_order(book, block) do
-    book
-    |> Enum.with_index()
-    |> Enum.filter(fn {d, _} -> MapSet.member?(block, d[:name]) end)
-    |> Map.new(fn {d, i} -> {d.name, i} end)
+    order = book_facts(book).order
+
+    Enum.reduce(block, %{}, fn name, acc ->
+      case Map.fetch(order, name) do
+        {:ok, i} -> Map.put(acc, name, i)
+        :error -> acc
+      end
+    end)
+  end
+
+  # `check_body` asks for the block's members on every definition. The
+  # index is one walk of the book. Filtering the book each time was
+  # quadratic in the number of definitions.
+  @facts_key {__MODULE__, :book_facts}
+
+  defp book_facts(book) do
+    case Process.get(@facts_key) do
+      {:for, ^book, facts} ->
+        facts
+
+      _ ->
+        facts = build_book_facts(book)
+        Process.put(@facts_key, {:for, book, facts})
+        facts
+    end
+  end
+
+  defp build_book_facts(book) do
+    {order, recs} =
+      Enum.reduce(Enum.with_index(book), {%{}, %{}}, fn {d, i}, {order, recs} ->
+        name = d[:name]
+
+        order = if name == nil, do: order, else: Map.put(order, name, i)
+
+        recs =
+          if name != nil and rec_mode?(d[:mode]) do
+            Map.update(recs, name, [{i, d}], &[{i, d} | &1])
+          else
+            recs
+          end
+
+        {order, recs}
+      end)
+
+    recs = Map.new(recs, fn {name, xs} -> {name, Enum.reverse(xs)} end)
+    %{order: order, recs: recs}
+  end
+
+  # Rec-mode entries of the block, in book order. The same entries
+  # `Enum.filter` of the book returned.
+  defp block_members(book, block) do
+    recs = book_facts(book).recs
+
+    block
+    |> Enum.flat_map(fn name -> Map.get(recs, name, []) end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   defp all_ok?(k, book, block, order, poss) do
-    Enum.all?(book, fn d ->
-      name = Map.get(d, :name)
-
-      if name != nil and rec_mode?(d[:mode]) and MapSet.member?(block, name) do
-        match?(
-          {:ok, _},
-          check(k, book, def_rec(name, poss, block, order), [], d.mode, d.body, d.type)
-        )
-      else
-        true
-      end
+    Enum.all?(block_members(book, block), fn d ->
+      match?(
+        {:ok, _},
+        check(k, book, def_rec(d.name, poss, block, order), [], d.mode, d.body, d.type)
+      )
     end)
   end
 
@@ -5806,10 +5849,12 @@ defmodule Muro.Check do
   Check a named book. Options: `fuel: n` (default `default_fuel/0`).
 
   Each definition other than a temporal declaration or a keyed family
-  is checked against the whole book, on its own process, with that same
-  fuel. `:ok` means every definition checked. `{:error, msg}` is every
-  failure, in book order, separated by a blank line. Fuel is the only
-  bound; a definition is not cut off by a wall-clock timeout.
+  is checked against the whole book, with that same fuel. Those
+  definitions share a process in groups, one group for each scheduler
+  that has work, and the group receives the book once. `:ok` means
+  every definition checked. `{:error, msg}` is every failure, in book
+  order, separated by a blank line. Fuel is the only bound; a
+  definition is not cut off by a wall-clock timeout.
   A family that checks, and a temporal declaration that holds, each add
   one line to `temporal_lines/0`, in book order.
 
@@ -5874,8 +5919,8 @@ defmodule Muro.Check do
 
         {temps, fams} = Enum.split_with(late, fn {d, _} -> match?(%{kind: :temporal}, d) end)
 
-        # One descent-block map for every definition. Each task checks one
-        # definition and would otherwise rebuild the call graph.
+        # One descent-block map for every definition. A task would
+        # otherwise rebuild the call graph for its group.
         comps = scc_map(book)
 
         # The fold results of this book, shared by the tasks and dropped
@@ -5883,22 +5928,7 @@ defmodule Muro.Check do
         # task exits. The table is unnamed (`named_table` is not set), so
         # two `check_sig` calls in the same VM do not clash.
         def_slots =
-          with_fold_memo(book, fn memo ->
-            defs
-            |> Task.async_stream(
-              fn {d, i} ->
-                Process.put(@comp_key, {:for, book, comps})
-                Process.put(@memo_key, {:for, book, memo})
-                {i, check_def(book, d, fuel)}
-              end,
-              ordered: true,
-              timeout: :infinity
-            )
-            |> Enum.map(fn
-              {:ok, slot} -> slot
-              {:exit, reason} -> exit(reason)
-            end)
-          end)
+          with_fold_memo(book, fn memo -> check_def_slots(book, defs, fuel, comps, memo) end)
 
         meetings = recorded_meetings(defs, def_slots)
         temp_slots = temporal_slots(book, temps, meetings)
@@ -5951,6 +5981,42 @@ defmodule Muro.Check do
           {:failures, items}
         end
     end
+  end
+
+  # One group per scheduler, and no empty group. Sending the book to a
+  # fresh process once per definition copied a term the size of the book
+  # that many times, so a book of independent definitions checked in
+  # quadratic time. A group checks in book order, on one copy of the book,
+  # and the results are joined in that same order.
+  defp check_def_slots(_book, [], _fuel, _comps, _memo), do: []
+
+  defp check_def_slots(book, defs, fuel, comps, memo) do
+    chunks = def_chunks(defs)
+
+    chunks
+    |> Task.async_stream(
+      fn chunk ->
+        Process.put(@comp_key, {:for, book, comps})
+        Process.put(@memo_key, {:for, book, memo})
+
+        for {d, i} <- chunk do
+          {i, check_def(book, d, fuel)}
+        end
+      end,
+      ordered: true,
+      timeout: :infinity,
+      max_concurrency: length(chunks)
+    )
+    |> Enum.flat_map(fn
+      {:ok, slots} -> slots
+      {:exit, reason} -> exit(reason)
+    end)
+  end
+
+  defp def_chunks(defs) do
+    workers = min(max(System.schedulers_online(), 1), length(defs))
+    size = div(length(defs) + workers - 1, workers)
+    Enum.chunk_every(defs, size)
   end
 
   defp failure_item(book, i, msg) do

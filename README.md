@@ -241,6 +241,6 @@ git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor
 make agda
 ```
 
-`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order, each on its own process. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
+`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
 
 Agents follow [`manual/for-agents.md`](manual/for-agents.md). If this file and that page disagree, that page wins.
