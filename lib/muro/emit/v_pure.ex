@@ -550,8 +550,9 @@ defmodule Muro.Emit.V.Pure do
     {head, st} = sig(fun, params, st, false)
     args = Enum.map(params, fn {v, _} -> v end)
     {body, st} = nat_text(op, args, st)
-    {lines, st} = contract_lines(fun, params, env, st, false)
-    src = fn_src(alloc_comment(MapSet.new()), head, "\treturn #{body}", lines)
+    rendered = "\treturn #{body}"
+    {lines, st} = contract_lines(fun, params, env, st, false, rendered)
+    src = fn_src(alloc_comment(MapSet.new()), head, rendered, lines)
     {:ok, src, share(st0, st)}
   end
 
@@ -586,16 +587,18 @@ defmodule Muro.Emit.V.Pure do
 
     with {:ok, part, st} <- emit_tm(fun.body, st, 1),
          {head, st} <- sig(fun, params, st, builder) do
-      {lines, st} = contract_lines(fun, params, env, st, builder)
       body = fn_body(part, builder)
+      {lines, st} = contract_lines(fun, params, env, st, builder, body)
       note = alloc_comment(st.boxed)
       {:ok, fn_src(note, head, body, lines), share(st0, st)}
     end
   end
 
-  defp contract_lines(_fun, _params, _env, st, true), do: {[], st}
+  defp contract_lines(_fun, _params, _env, st, true, _body), do: {[], st}
 
-  defp contract_lines(fun, params, env, st, false) do
+  # Clauses stay off unless the emitted body is one v verify can check.
+  # Dropping them leaves the body text unchanged.
+  defp contract_lines(fun, params, env, st, false, body) do
     spec =
       if generated?(fun) or Map.get(fun, :export, true) == false do
         nil
@@ -604,10 +607,16 @@ defmodule Muro.Emit.V.Pure do
       end
 
     lines =
-      if spec == nil do
-        []
-      else
-        Contracts.lines(spec, env, params, fun.ret)
+      case spec do
+        nil ->
+          []
+
+        spec ->
+          drafted = Contracts.lines(spec, env, params, fun.ret)
+
+          if drafted != [] and Contracts.provable?(body, drafted, params, fun.ret),
+            do: drafted,
+            else: []
       end
 
     st = if lines == [], do: st, else: %{st | contracted: true}

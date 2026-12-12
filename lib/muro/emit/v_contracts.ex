@@ -6,6 +6,11 @@ defmodule Muro.Emit.V.Contracts do
   # A different list is not conjoined. The unique longest list is the
   # one emitted. Two lists of that length emit nothing for the run.
   # A shorter list is not copied under the longer requires.
+  #
+  # Clauses are attached only when the emitted body is a straight return
+  # that stays inside each result type once those requires lines are
+  # assumed. A call, or a cast outside the result type, drops the clauses
+  # and leaves that default body.
 
   @value_lays [:u8, :u32, :u64, :i64, :nat]
   @param_lays [:u8, :u32, :u64, :i64, :wbool, :nat, :slice]
@@ -15,6 +20,9 @@ defmodule Muro.Emit.V.Contracts do
   @i32_max 2_147_483_647
   @i32_min -2_147_483_648
   @i64_sign 9_223_372_036_854_775_808
+  @i64_min -9_223_372_036_854_775_808
+  @i64_max 9_223_372_036_854_775_807
+  @u64_max 18_446_744_073_709_551_615
 
   @doc false
   def collect(book) when is_list(book) do
@@ -54,6 +62,25 @@ defmodule Muro.Emit.V.Contracts do
   end
 
   def lines(_, _, _, _), do: []
+
+  @doc false
+  # `body` is the text inside the function, as emitted. `lines` are the
+  # clause texts. A call is not provable: v verify reads an unannotated
+  # callee as an arbitrary value of its result type. A cast is provable
+  # when every value allowed by the requires lines fits in the target.
+  def provable?(body, lines, params, ret)
+      when is_binary(body) and is_list(lines) and is_list(params) do
+    with {:ok, env} <- base_env(params),
+         {:ok, reqs, enss} <- clause_texts(lines),
+         {:ok, env} <- refine(reqs, env),
+         :ok <- each_ok(reqs, &check_req(&1, env)),
+         :ok <- check_body(body, env),
+         :ok <- each_ok(enss, &check_ens(&1, env, ret)) do
+      true
+    else
+      _ -> false
+    end
+  end
 
   defp render(hyps, conclusions, env, ret) do
     reqs = Enum.map(hyps, &req_line(&1, env))
@@ -563,9 +590,8 @@ defmodule Muro.Emit.V.Contracts do
       mode == :bare and signed >= @i32_min and signed <= @i32_max ->
         Integer.to_string(signed)
 
-      k == :i64 and signed < @i32_min ->
-        "i64(u64(#{n}))"
-
+      # v verify accepts a signed i64 literal, including the minimum
+      # i64(-9223372036854775808). It rejects i64(u64(N)) once N >= 2^63.
       k == :i64 and signed < 0 ->
         "i64(#{signed})"
 
@@ -580,4 +606,579 @@ defmodule Muro.Emit.V.Contracts do
   defp rank(:u8), do: 0
   defp rank(:u32), do: 1
   defp rank(:u64), do: 2
+
+  defp clause_texts(lines) do
+    Enum.reduce_while(lines, {:ok, [], []}, fn line, {:ok, reqs, enss} ->
+      case line do
+        "requires " <> text -> {:cont, {:ok, reqs ++ [text], enss}}
+        "ensures " <> text -> {:cont, {:ok, reqs, enss ++ [text]}}
+        _ -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp each_ok(items, fun) do
+    if Enum.all?(items, &(fun.(&1) == :ok)), do: :ok, else: :error
+  end
+
+  defp base_env(params) do
+    Enum.reduce_while(params, {:ok, %{}}, fn {name, lay}, {:ok, env} ->
+      case initial(lay) do
+        :error -> {:halt, :error}
+        val -> {:cont, {:ok, Map.put(env, name, val)}}
+      end
+    end)
+  end
+
+  defp initial(:u8), do: {:int, 0, 255, :u8}
+  defp initial(:u16), do: {:int, 0, 65_535, :u16}
+  defp initial(:u32), do: {:int, 0, 4_294_967_295, :u32}
+  defp initial(:u64), do: {:int, 0, @u64_max, :u64}
+  defp initial(:nat), do: {:int, 0, @u64_max, :u64}
+  defp initial(:i8), do: {:int, -128, 127, :i8}
+  defp initial(:i16), do: {:int, -32_768, 32_767, :i16}
+  defp initial(:i32), do: {:int, @i32_min, @i32_max, :i32}
+  defp initial(:i64), do: {:int, @i64_min, @i64_max, :i64}
+  defp initial(:wbool), do: :bool
+  defp initial(:slice), do: :slice
+  defp initial(_), do: :error
+
+  defp refine(reqs, env) do
+    Enum.reduce_while(reqs, {:ok, env}, fn text, {:ok, env} ->
+      case parse(text) do
+        {:ok, ast} ->
+          case apply_bound(ast, env) do
+            :none -> {:cont, {:ok, env}}
+            {:ok, env} -> {:cont, {:ok, env}}
+            _ -> {:halt, :error}
+          end
+
+        :error ->
+          {:halt, :error}
+      end
+    end)
+  end
+
+  defp apply_bound({:un, "!", inner}, env) do
+    case cmp_ends(inner) do
+      {:ok, op, left, right} ->
+        case flip(op) do
+          nil -> :none
+          op -> apply_cmp(op, left, right, env)
+        end
+
+      :no ->
+        :none
+    end
+  end
+
+  defp apply_bound(ast, env) do
+    case cmp_ends(ast) do
+      {:ok, op, left, right} -> apply_cmp(op, left, right, env)
+      :no -> :none
+    end
+  end
+
+  defp cmp_ends({:bin, op, left, right}) when op in ["<", "<=", ">", ">=", "=="],
+    do: {:ok, op, left, right}
+
+  defp cmp_ends(_), do: :no
+
+  defp apply_cmp(op, {:id, name}, right, env) do
+    tighten(op, name, right, env)
+  end
+
+  defp apply_cmp(op, left, {:id, name}, env) do
+    case flip_side(op) do
+      nil -> :none
+      op -> tighten(op, name, left, env)
+    end
+  end
+
+  defp apply_cmp(_, _, _, _), do: :none
+
+  defp tighten(op, name, const, env) do
+    case Map.get(env, name) do
+      {:int, _, _, ty} = cur ->
+        case const_value(const, env, ty) do
+          {:ok, n} ->
+            case op do
+              "<" -> put_hi(env, name, cur, n - 1)
+              "<=" -> put_hi(env, name, cur, n)
+              ">" -> put_lo(env, name, cur, n + 1)
+              ">=" -> put_lo(env, name, cur, n)
+              "==" -> put_eq(env, name, cur, n)
+              _ -> :none
+            end
+
+          :bad ->
+            :bad
+
+          :no ->
+            :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp const_value(ast, env, ty) do
+    case eval(ast, env) do
+      {:int, n, n, :unt} -> if(fits?(n, n, ty), do: {:ok, n}, else: :bad)
+      {:int, n, n, ^ty} -> {:ok, n}
+      {:int, n, n, _} when is_integer(n) -> :bad
+      :error -> :bad
+      _ -> :no
+    end
+  end
+
+  defp put_hi(env, name, {:int, lo, hi, ty}, cap) do
+    hi = min(hi, cap)
+    if lo <= hi, do: {:ok, Map.put(env, name, {:int, lo, hi, ty})}, else: :empty
+  end
+
+  defp put_lo(env, name, {:int, lo, hi, ty}, cap) do
+    lo = max(lo, cap)
+    if lo <= hi, do: {:ok, Map.put(env, name, {:int, lo, hi, ty})}, else: :empty
+  end
+
+  defp put_eq(env, name, cur, n) do
+    case put_lo(env, name, cur, n) do
+      {:ok, env} -> put_hi(env, name, Map.fetch!(env, name), n)
+      other -> other
+    end
+  end
+
+  defp flip("<"), do: ">="
+  defp flip("<="), do: ">"
+  defp flip(">"), do: "<="
+  defp flip(">="), do: "<"
+  defp flip(_), do: nil
+
+  defp flip_side("<"), do: ">"
+  defp flip_side("<="), do: ">="
+  defp flip_side(">"), do: "<"
+  defp flip_side(">="), do: "<="
+  defp flip_side("=="), do: "=="
+  defp flip_side(_), do: nil
+
+  defp check_req(text, env) do
+    case parse(text) do
+      {:ok, ast} -> if(eval(ast, env) == :bool, do: :ok, else: :error)
+      :error -> :error
+    end
+  end
+
+  defp check_ens("result", _env, :wbool), do: :ok
+  defp check_ens("!result", _env, :wbool), do: :ok
+
+  defp check_ens("result == " <> text, env, ret) do
+    case parse(text) do
+      {:ok, ast} ->
+        case eval(ast, env) do
+          {:int, _, _, ty} -> if(ty == ret_ty(ret), do: :ok, else: :error)
+          _ -> :error
+        end
+
+      :error ->
+        :error
+    end
+  end
+
+  defp check_ens(_, _, _), do: :error
+
+  defp ret_ty(:nat), do: :u64
+  defp ret_ty(k) when k in [:u8, :u32, :u64, :i64], do: k
+  defp ret_ty(_), do: :error
+
+  defp check_body(text, env) do
+    lines =
+      text
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    case Enum.split(lines, -1) do
+      {lets, ["return " <> expr]} ->
+        case bind_lets(lets, env) do
+          {:ok, env} ->
+            case eval_text(expr, env) do
+              :error -> :error
+              :slice -> :error
+              _ -> :ok
+            end
+
+          _ ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp bind_lets(lets, env) do
+    Enum.reduce_while(lets, {:ok, env}, fn line, {:ok, env} ->
+      case String.split(line, " := ", parts: 2) do
+        [name, expr] ->
+          if name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/ do
+            case eval_text(expr, env) do
+              :error -> {:halt, :error}
+              :slice -> {:halt, :error}
+              val -> {:cont, {:ok, Map.put(env, name, val)}}
+            end
+          else
+            {:halt, :error}
+          end
+
+        _ ->
+          {:halt, :error}
+      end
+    end)
+  end
+
+  defp eval_text(text, env) do
+    case parse(text) do
+      {:ok, ast} -> eval(ast, env)
+      :error -> :error
+    end
+  end
+
+  defp eval({:id, "true"}, _env), do: :bool
+  defp eval({:id, "false"}, _env), do: :bool
+
+  defp eval({:id, name}, env) do
+    case Map.get(env, name) do
+      nil -> :error
+      val -> val
+    end
+  end
+
+  defp eval({:num, n}, _env), do: {:int, n, n, :unt}
+
+  defp eval({:un, "!", a}, env) do
+    if eval(a, env) == :bool, do: :bool, else: :error
+  end
+
+  defp eval({:un, "-", a}, env) do
+    case eval(a, env) do
+      {:int, lo, hi, :unt} ->
+        {:int, -hi, -lo, :unt}
+
+      {:int, lo, hi, ty} when ty in [:i8, :i16, :i32, :i64] ->
+        nlo = -hi
+        nhi = -lo
+        if fits?(nlo, nhi, ty), do: {:int, nlo, nhi, ty}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp eval({:un, "~", a}, env) do
+    case eval(a, env) do
+      {:int, _, _, ty} when ty != :unt -> span(ty)
+      _ -> :error
+    end
+  end
+
+  defp eval({:field, {:id, name}, "len"}, env) do
+    case Map.get(env, name) do
+      :slice -> {:int, 0, @i64_max, :i64}
+      _ -> :error
+    end
+  end
+
+  defp eval({:field, _, _}, _env), do: :error
+
+  defp eval({:call, name, [arg]}, env) do
+    case cast_ty(name) do
+      nil ->
+        :error
+
+      ty ->
+        case eval(arg, env) do
+          {:int, lo, hi, _} ->
+            if fits?(lo, hi, ty), do: {:int, lo, hi, ty}, else: :error
+
+          _ ->
+            :error
+        end
+    end
+  end
+
+  defp eval({:call, _, _}, _env), do: :error
+
+  defp eval({:bin, op, a, b}, env) do
+    left = eval(a, env)
+    right = eval(b, env)
+
+    cond do
+      op in ["&&", "||"] ->
+        if left == :bool and right == :bool, do: :bool, else: :error
+
+      op in ["<", "<=", ">", ">=", "==", "!="] ->
+        case unify(left, right) do
+          {:ok, _, _} -> :bool
+          :error -> :error
+        end
+
+      op in ["+", "-", "*"] ->
+        case unify(left, right) do
+          {:ok, x, y} -> arith(x, y, op)
+          :error -> :error
+        end
+
+      op in ["&", "|", "^"] ->
+        case unify(left, right) do
+          {:ok, {:int, _, _, ty}, {:int, _, _, ty}} when ty != :unt -> span(ty)
+          _ -> :error
+        end
+
+      true ->
+        :error
+    end
+  end
+
+  defp eval(_, _env), do: :error
+
+  defp unify({:int, alo, ahi, :unt}, {:int, blo, bhi, ty}) when ty != :unt do
+    if fits?(alo, ahi, ty),
+      do: {:ok, {:int, alo, ahi, ty}, {:int, blo, bhi, ty}},
+      else: :error
+  end
+
+  defp unify({:int, alo, ahi, ty}, {:int, blo, bhi, :unt}) when ty != :unt do
+    if fits?(blo, bhi, ty),
+      do: {:ok, {:int, alo, ahi, ty}, {:int, blo, bhi, ty}},
+      else: :error
+  end
+
+  defp unify({:int, _, _, ty} = x, {:int, _, _, ty} = y) when ty != :unt, do: {:ok, x, y}
+  defp unify(_, _), do: :error
+
+  defp arith({:int, alo, ahi, ty}, {:int, blo, bhi, ty}, op) when ty != :unt do
+    {lo, hi} =
+      case op do
+        "+" ->
+          {alo + blo, ahi + bhi}
+
+        "-" ->
+          {alo - bhi, ahi - blo}
+
+        "*" ->
+          corners = [alo * blo, alo * bhi, ahi * blo, ahi * bhi]
+          {Enum.min(corners), Enum.max(corners)}
+      end
+
+    if fits?(lo, hi, ty), do: {:int, lo, hi, ty}, else: :error
+  end
+
+  defp arith(_, _, _), do: :error
+
+  defp span(ty) do
+    case bounds(ty) do
+      {lo, hi} when lo <= hi -> {:int, lo, hi, ty}
+      _ -> :error
+    end
+  end
+
+  defp fits?(lo, hi, ty) when lo <= hi do
+    {a, b} = bounds(ty)
+    a <= lo and hi <= b
+  end
+
+  defp fits?(_, _, _), do: false
+
+  defp bounds(:u8), do: {0, 255}
+  defp bounds(:u16), do: {0, 65_535}
+  defp bounds(:u32), do: {0, 4_294_967_295}
+  defp bounds(:u64), do: {0, @u64_max}
+  defp bounds(:i8), do: {-128, 127}
+  defp bounds(:i16), do: {-32_768, 32_767}
+  defp bounds(:i32), do: {@i32_min, @i32_max}
+  defp bounds(:i64), do: {@i64_min, @i64_max}
+  defp bounds(_), do: {1, 0}
+
+  defp cast_ty("u8"), do: :u8
+  defp cast_ty("u16"), do: :u16
+  defp cast_ty("u32"), do: :u32
+  defp cast_ty("u64"), do: :u64
+  defp cast_ty("i8"), do: :i8
+  defp cast_ty("i16"), do: :i16
+  defp cast_ty("i32"), do: :i32
+  defp cast_ty("i64"), do: :i64
+  defp cast_ty(_), do: nil
+
+  defp parse(text) when is_binary(text) do
+    try do
+      case parse_or(tokenize(text)) do
+        {ast, []} -> {:ok, ast}
+        _ -> :error
+      end
+    catch
+      :parse -> :error
+    end
+  end
+
+  defp tokenize(bin), do: tokenize(bin, [])
+  defp tokenize(<<>>, acc), do: Enum.reverse(acc)
+  defp tokenize(<<c, rest::binary>>, acc) when c in [?\s, ?\t, ?\n, ?\r], do: tokenize(rest, acc)
+  defp tokenize("<<" <> rest, acc), do: tokenize(rest, ["<<" | acc])
+  defp tokenize(">>" <> rest, acc), do: tokenize(rest, [">>" | acc])
+  defp tokenize("<=" <> rest, acc), do: tokenize(rest, ["<=" | acc])
+  defp tokenize(">=" <> rest, acc), do: tokenize(rest, [">=" | acc])
+  defp tokenize("==" <> rest, acc), do: tokenize(rest, ["==" | acc])
+  defp tokenize("!=" <> rest, acc), do: tokenize(rest, ["!=" | acc])
+  defp tokenize("&&" <> rest, acc), do: tokenize(rest, ["&&" | acc])
+  defp tokenize("||" <> rest, acc), do: tokenize(rest, ["||" | acc])
+
+  defp tokenize(<<c, rest::binary>>, acc) when c in ?0..?9 do
+    {n, rest} = take_num(rest, c - ?0)
+    tokenize(rest, [{:num, n} | acc])
+  end
+
+  defp tokenize(<<c, rest::binary>>, acc)
+       when c in ?A..?Z or c in ?a..?z or c == ?_ do
+    {name, rest} = take_id(rest, [c])
+    tokenize(rest, [{:id, name} | acc])
+  end
+
+  defp tokenize(<<c, rest::binary>>, acc)
+       when c in ~c"()[]+-*/%&|^~!<>=.," do
+    tokenize(rest, [<<c>> | acc])
+  end
+
+  defp tokenize(_, _), do: throw(:parse)
+
+  defp take_num(<<c, rest::binary>>, n) when c in ?0..?9, do: take_num(rest, n * 10 + (c - ?0))
+  defp take_num(rest, n), do: {n, rest}
+
+  defp take_id(<<c, rest::binary>>, acc)
+       when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_ do
+    take_id(rest, [c | acc])
+  end
+
+  defp take_id(rest, acc), do: {acc |> Enum.reverse() |> List.to_string(), rest}
+
+  defp parse_or(ts) do
+    {left, ts} = parse_and(ts)
+    parse_or_r(left, ts)
+  end
+
+  defp parse_or_r(left, ["||" | ts]) do
+    {right, ts} = parse_and(ts)
+    parse_or_r({:bin, "||", left, right}, ts)
+  end
+
+  defp parse_or_r(left, ts), do: {left, ts}
+
+  defp parse_and(ts) do
+    {left, ts} = parse_cmp(ts)
+    parse_and_r(left, ts)
+  end
+
+  defp parse_and_r(left, ["&&" | ts]) do
+    {right, ts} = parse_cmp(ts)
+    parse_and_r({:bin, "&&", left, right}, ts)
+  end
+
+  defp parse_and_r(left, ts), do: {left, ts}
+
+  defp parse_cmp(ts) do
+    {left, ts} = parse_bor(ts)
+
+    case ts do
+      [op | rest] when op in ["==", "!=", "<", "<=", ">", ">="] ->
+        {right, rest} = parse_bor(rest)
+        {{:bin, op, left, right}, rest}
+
+      _ ->
+        {left, ts}
+    end
+  end
+
+  defp parse_bor(ts), do: parse_left(ts, &parse_bxor/1, "|")
+  defp parse_bxor(ts), do: parse_left(ts, &parse_band/1, "^")
+  defp parse_band(ts), do: parse_left(ts, &parse_shift/1, "&")
+  defp parse_shift(ts), do: parse_left(ts, &parse_add/1, ["<<", ">>"])
+  defp parse_add(ts), do: parse_left(ts, &parse_mul/1, ["+", "-"])
+  defp parse_mul(ts), do: parse_left(ts, &parse_unary/1, ["*", "/", "%"])
+
+  defp parse_left(ts, next, ops) do
+    {left, ts} = next.(ts)
+    parse_left_r(left, ts, next, ops)
+  end
+
+  defp parse_left_r(left, [op | ts], next, ops) do
+    if op_in?(op, ops) do
+      {right, ts} = next.(ts)
+      parse_left_r({:bin, op, left, right}, ts, next, ops)
+    else
+      {left, [op | ts]}
+    end
+  end
+
+  defp parse_left_r(left, ts, _next, _ops), do: {left, ts}
+
+  defp op_in?(op, ops) when is_list(ops), do: op in ops
+  defp op_in?(op, op) when is_binary(op), do: true
+  defp op_in?(_, _), do: false
+
+  defp parse_unary(["!" | ts]) do
+    {ast, ts} = parse_unary(ts)
+    {{:un, "!", ast}, ts}
+  end
+
+  defp parse_unary(["~" | ts]) do
+    {ast, ts} = parse_unary(ts)
+    {{:un, "~", ast}, ts}
+  end
+
+  defp parse_unary(["-" | ts]) do
+    {ast, ts} = parse_unary(ts)
+    {{:un, "-", ast}, ts}
+  end
+
+  defp parse_unary(ts), do: parse_primary(ts)
+
+  defp parse_primary([{:id, name}, "(" | ts]) do
+    {args, ts} = parse_args(ts)
+    postfix({:call, name, args}, ts)
+  end
+
+  defp parse_primary(["(" | ts]) do
+    {ast, ts} = parse_or(ts)
+    ts = close(ts)
+    postfix(ast, ts)
+  end
+
+  defp parse_primary([{:id, name} | ts]), do: postfix({:id, name}, ts)
+  defp parse_primary([{:num, n} | ts]), do: {{:num, n}, ts}
+  defp parse_primary(_), do: throw(:parse)
+
+  defp postfix(ast, [".", {:id, field} | ts]), do: postfix({:field, ast, field}, ts)
+  defp postfix(ast, ts), do: {ast, ts}
+
+  defp parse_args([")" | ts]), do: {[], ts}
+
+  defp parse_args(ts) do
+    {ast, ts} = parse_or(ts)
+
+    case ts do
+      ["," | rest] ->
+        {more, rest} = parse_args(rest)
+        {[ast | more], rest}
+
+      [")" | rest] ->
+        {[ast], rest}
+
+      _ ->
+        throw(:parse)
+    end
+  end
+
+  defp close([")" | ts]), do: ts
+  defp close(_), do: throw(:parse)
 end

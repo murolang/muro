@@ -61,17 +61,15 @@ defmodule Muro.EmitVContractsTest do
 
     assert src =~ "return u32(u64(n) + u64(u32(1)))"
     assert src =~ "pub fn flag(n u32) u32\n\trequires !(n < 1)\n\tensures result == n\n{"
-
-    assert src =~
-             "pub fn wide(n i64) i64\n\trequires n < i64(9223372036854775807)\n\tensures result == n + 1\n{"
-
+    assert fun_chunk(src, "wide") == fun_chunk(plain, "wide")
+    refute fun_chunk(src, "wide") =~ "requires"
+    refute fun_chunk(src, "wide") =~ "ensures"
     assert src =~ "pub fn b(n u8) u8\n\trequires n < 255\n\tensures result == n + 1\n{"
-
-    assert src =~
-             "pub fn w(n u64) u64\n\trequires n < u64(18446744073709551615)\n\tensures result == n + 1\n{"
-
+    assert fun_chunk(src, "w") == fun_chunk(plain, "w")
+    refute fun_chunk(src, "w") =~ "requires"
     assert src =~ "pub fn sl(s []u8) u64\n\tensures result == u64(s.len)\n{"
-    assert src =~ "pub fn sh1(n u32) u32\n\tensures result == n << 1\n{"
+    assert fun_chunk(src, "sh1") == fun_chunk(plain, "sh1")
+    refute fun_chunk(src, "sh1") =~ "ensures"
     assert src =~ "pub fn mask(n u32) u32\n\tensures result == n & 7\n{"
     assert src =~ "pub fn yes(_muro__u_0 u32) bool\n\tensures result\n{"
     assert src =~ "pub fn no(_muro__u_0 u32) bool\n\tensures !result\n{"
@@ -188,6 +186,119 @@ defmodule Muro.EmitVContractsTest do
            """)
   end
 
+  test "helper bodies, lossy casts, and an unbounded wrap get no contract" do
+    assert unchanged?(~s"""
+           def wide : run Π (n : I64) → I64 := λ (n : I64) → addi n (toI64 1)
+           def wide-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → {wide n ≡ addi n (toI64 1) : I64} :=
+             λ (n : I64) → λ (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → refl
+           def w : run Π (n : U64) → U64 := λ (n : U64) → addi n (toU64 1)
+           def w-ok : evidence Π (n : U64) → Π (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → {w n ≡ addi n (toU64 1) : U64} :=
+             λ (n : U64) → λ (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → refl
+           def wide2 : run Π (n : I64) → I64 := λ (n : I64) → subi n (toI64 1)
+           def wide2-ok : evidence Π (n : I64) → Π (h : {lti (toI64 9223372036854775808) n ≡ wtrue : WBool}) → {wide2 n ≡ subi n (toI64 1) : I64} :=
+             λ (n : I64) → λ (h : {lti (toI64 9223372036854775808) n ≡ wtrue : WBool}) → refl
+           def dec : run Π (n : U32) → U32 := λ (n : U32) → subi n (toU32 1)
+           def dec-ok : evidence Π (n : U32) → Π (h : {lei (toU32 1) n ≡ wtrue : WBool}) → {dec n ≡ subi n (toU32 1) : U32} :=
+             λ (n : U32) → λ (h : {lei (toU32 1) n ≡ wtrue : WBool}) → refl
+           def sh1 : run Π (n : U32) → U32 := λ (n : U32) → shli n 1
+           def sh1-ok : evidence Π (n : U32) → {sh1 n ≡ shli n 1 : U32} :=
+             λ (n : U32) → refl
+           def sh8 : run Π (n : U8) → U8 := λ (n : U8) → shli n 1
+           def sh8-ok : evidence Π (n : U8) → {sh8 n ≡ shli n 1 : U8} :=
+             λ (n : U8) → refl
+           def shr8 : run Π (n : I64) → I64 := λ (n : I64) → shri n 1
+           def shr8-ok : evidence Π (n : I64) → {shr8 n ≡ shri n 1 : I64} :=
+             λ (n : I64) → refl
+           def shl64 : run Π (n : U64) → U64 := λ (n : U64) → shli n 1
+           def shl64-ok : evidence Π (n : U64) → {shl64 n ≡ shli n 1 : U64} :=
+             λ (n : U64) → refl
+           def shr64 : run Π (n : U64) → U64 := λ (n : U64) → shri n 1
+           def shr64-ok : evidence Π (n : U64) → {shr64 n ≡ shri n 1 : U64} :=
+             λ (n : U64) → refl
+           def open : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+           def open-ok : evidence Π (n : U32) → {open n ≡ addi n (toU32 1) : U32} :=
+             λ (n : U32) → refl
+           """)
+
+    {plain, src} =
+      pair!(~s"""
+      def dbl : run Π (n : U32) → U32 := λ (n : U32) → muli n (toU32 2)
+      def dbl-ok : evidence Π (n : U32) → Π (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → {dbl n ≡ muli n (toU32 2) : U32} :=
+        λ (n : U32) → λ (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → refl
+      def mask : run Π (n : U32) → U32 := λ (n : U32) → andi n (toU32 7)
+      def mask-ok : evidence Π (n : U32) → {mask n ≡ andi n (toU32 7) : U32} :=
+        λ (n : U32) → refl
+      def id : run Π (n : U32) → U32 := λ (n : U32) → n
+      def id-ok : evidence Π (n : U32) → {id n ≡ n : U32} :=
+        λ (n : U32) → refl
+      def idn : run Π (n : Nat) → Nat := λ (n : Nat) → n
+      def idn-ok : evidence Π (n : Nat) → {idn n ≡ n : Nat} :=
+        λ (n : Nat) → refl
+      def idi : run Π (n : I64) → I64 := λ (n : I64) → n
+      def idi-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → {idi n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert src =~
+             "pub fn dbl(n u32) u32\n\trequires n <= 2147483647\n\tensures result == n * 2\n{"
+
+    assert src =~ "return u32(u64(n) * u64(u32(2)))"
+    assert src =~ "pub fn mask(n u32) u32\n\tensures result == n & 7\n{"
+    assert src =~ "pub fn id(n u32) u32\n\tensures result == n\n{"
+    assert src =~ "pub fn idn(n u64) u64\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn idi(n i64) i64\n\trequires n < i64(9223372036854775807)\n\tensures result == n\n{"
+
+    refute plain =~ "\trequires"
+  end
+
+  test "an I64 literal at or below -2^63 is a signed i64, never i64(u64(N))" do
+    {plain, src} =
+      pair!(~s"""
+      def lo : run Π (n : I64) → I64 := λ (n : I64) → n
+      def lo-ok : evidence Π (n : I64) → Π (h : {lei (toI64 9223372036854775808) n ≡ wtrue : WBool}) → {lo n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lei (toI64 9223372036854775808) n ≡ wtrue : WBool}) → refl
+      def hi : run Π (n : I64) → I64 := λ (n : I64) → n
+      def hi-ok : evidence Π (n : I64) → Π (h : {lei n (toI64 9223372036854775809) ≡ wtrue : WBool}) → {hi n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lei n (toI64 9223372036854775809) ≡ wtrue : WBool}) → refl
+      def above : run Π (n : I64) → I64 := λ (n : I64) → n
+      def above-ok : evidence Π (n : I64) → Π (h : {lti (toI64 9223372036854775809) n ≡ wtrue : WBool}) → {above n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lti (toI64 9223372036854775809) n ≡ wtrue : WBool}) → refl
+      def neg : run Π (n : I64) → I64 := λ (n : I64) → n
+      def neg-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775808) ≡ wfalse : WBool}) → {neg n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lti n (toI64 9223372036854775808) ≡ wfalse : WBool}) → refl
+      def past : run Π (n : I64) → I64 := λ (n : I64) → n
+      def past-ok : evidence Π (n : I64) → Π (h : {lei n (toI64 18446744073709551615) ≡ wtrue : WBool}) → {past n ≡ n : I64} :=
+        λ (n : I64) → λ (h : {lei n (toI64 18446744073709551615) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert src =~
+             "pub fn lo(n i64) i64\n\trequires i64(-9223372036854775808) <= n\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn hi(n i64) i64\n\trequires n <= i64(-9223372036854775807)\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn above(n i64) i64\n\trequires i64(-9223372036854775807) < n\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn neg(n i64) i64\n\trequires !(n < i64(-9223372036854775808))\n\tensures result == n\n{"
+
+    assert src =~ "pub fn past(n i64) i64\n\trequires n <= -1\n\tensures result == n\n{"
+    refute clauses(src) =~ "i64(u64("
+    refute plain =~ "\trequires"
+
+    assert unchanged?(~s"""
+           def big : run Π (n : I64) → I64 := λ (n : I64) → toI64 9223372036854775808
+           def big-ok : evidence Π (n : I64) → {big n ≡ toI64 9223372036854775808 : I64} :=
+             λ (n : I64) → refl
+           def big2 : run Π (n : I64) → I64 := λ (n : I64) → toI64 9223372036854775809
+           def big2-ok : evidence Π (n : I64) → {big2 n ≡ toI64 9223372036854775809 : I64} :=
+             λ (n : I64) → refl
+           """)
+  end
+
   test "a byte-building run and a parameter named requires get no contract" do
     {plain, src} =
       pair!(~s"""
@@ -299,6 +410,19 @@ defmodule Muro.EmitVContractsTest do
     path = Path.join(dir, "t.muro")
     File.write!(path, text)
     {load!(path), path}
+  end
+
+  defp fun_chunk(src, name) do
+    marker = "pub fn #{name}("
+    [_, rest] = String.split(src, marker, parts: 2)
+    marker <> (rest |> String.split("\n\n") |> hd())
+  end
+
+  defp clauses(src) do
+    src
+    |> String.split("\n")
+    |> Enum.filter(&(String.contains?(&1, "requires") or String.contains?(&1, "ensures")))
+    |> Enum.join("\n")
   end
 
   defp sha(bin), do: :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
