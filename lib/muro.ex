@@ -418,7 +418,8 @@ defmodule Muro do
   session stepper are emitted. `Nat` is a checked `u64`. A slice shares
   its bytes. A run that builds bytes appends to a caller `mut []u8`.
   `opts` may set `module:`; absent, it is the file stem. `contracts: true`
-  adds `requires` and `ensures` from proved evidence. A choreography,
+  adds `requires` and `ensures` from proved evidence when the emitted
+  body is a straight return that `v verify` checks. A choreography,
   a keyed family, or a temporal formula is refused.
   """
   def emit_v(path, opts \\ []) do

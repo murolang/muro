@@ -11,7 +11,8 @@ defmodule Muro.Emit.V do
 
   Each run carries `// alloc: none` or `// alloc: boxed <type>`.
 
-  `contracts: true` adds `requires` and `ensures` from proved evidence.
+  `contracts: true` adds `requires` and `ensures` from proved evidence
+  when the emitted body is a straight return that `v verify` checks.
   The default omits them.
   """
 
