@@ -658,14 +658,19 @@ defmodule Muro.EmitPythonTest do
     assert bare_builtins(user) == ["len"]
   end
 
-  test "a session, a stream, a machine run, a cross, and an interned repr are refused" do
+  test "a session, a stream, a machine run, and a cross are refused" do
     assert emit_example("nats.muro") == {:error, "c:stream in natsFrom (stream)"}
     assert emit_example("ping.muro") == {:error, "c:session in ping (session)"}
 
     assert emit_example("may-fail-send.muro") ==
              {:error, "c:mayfail\nmay fail is checked and not emitted"}
 
-    assert emit_example("repr_names.muro") == {:error, "c:unsupported in Key (repr interned)"}
+    assert {:ok, [names_py, names_pyi]} = emit_example("repr_names.muro")
+    names = File.read!(names_py)
+    stub = File.read!(names_pyi)
+    assert names =~ "muro_repr_map_of_decode"
+    assert names =~ "muro_repr_decode_interned"
+    assert stub =~ "dict[str,"
     assert emit_example("place.muro") == {:error, "c:host (cross)"}
     assert emit_example("release-rollout.muro") == {:error, "c:session in plan (choreography)"}
 

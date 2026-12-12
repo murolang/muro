@@ -39,6 +39,11 @@ defmodule Muro.EmitPythonReprNumberTest do
     refute source =~ "_muro_float"
     refute source =~ "import decimal"
     refute source =~ "import math"
+    refute source =~ "muro_repr_decode_timestamp"
+    refute source =~ "muro_repr_decode_integer_string"
+    refute source =~ "muro_repr_borrow_begin"
+    refute source =~ "muro_repr_decode_interned"
+    refute source =~ "import re"
   end
 
   test "integer else stays the numeral fallback" do
@@ -54,13 +59,21 @@ defmodule Muro.EmitPythonReprNumberTest do
     refute source =~ "_muro_float"
   end
 
-  test "a plain integer string is still refused" do
+  test "a plain integer string emits its own codec" do
     src = """
     repr Nat := integer string
     """
 
-    assert {:error, msg} = emit_try(src, "old.muro")
-    assert msg =~ "integer_string"
+    source = emit_source!(src, "old.muro")
+    assert source =~ "def muro_repr_decode_integer_string("
+    assert source =~ "def muro_repr_encode_integer_string("
+    assert source =~ "muro_repr_nat_max = 1000000"
+    refute source =~ "muro_repr_decode_num"
+    refute source =~ "muro_repr_split_sign"
+    refute source =~ "muro_repr_decode_timestamp"
+    refute source =~ "muro_repr_borrow_begin"
+    refute source =~ "muro_repr_decode_interned"
+    refute source =~ "import re"
   end
 
   test "a run named float does not capture the number helper names" do
@@ -85,6 +98,10 @@ defmodule Muro.EmitPythonReprNumberTest do
     refute source =~ "import decimal"
     refute source =~ "import math"
     refute source =~ "import re"
+    refute source =~ "muro_repr_decode_timestamp"
+    refute source =~ "muro_repr_decode_integer_string"
+    refute source =~ "muro_repr_borrow_begin"
+    refute source =~ "muro_repr_decode_interned"
 
     mod = compile_elixir(row_book())
     {decodes, encodes} = cases()

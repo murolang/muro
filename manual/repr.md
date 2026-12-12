@@ -326,7 +326,7 @@ A fraction is a dot and one or more digits. It is accepted only when every digit
 
 `else` does not follow these shapes. `repr Nat := timestamp else 0` stays `Nat is represented by integer`.
 
-In JavaScript, plain `integer` and `integer string` decode values up to 1_000_000. `integer wide`, `decimal wide`, and `signed wide` do not. `timestamp` decodes to a bigint. The cap, the scale, and the sign are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
+In JavaScript and Python, plain `integer` and `integer string` decode values up to 1_000_000. `integer wide`, `decimal wide`, and `signed wide` do not. `timestamp` decodes to a JavaScript bigint or a Python `int`. On Elixir a plain `integer string` has no numeric cap. The cap, the scale, and the sign are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
 
 Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock.
 

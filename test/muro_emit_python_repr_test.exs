@@ -101,29 +101,67 @@ defmodule Muro.EmitPythonReprTest do
     refute py =~ "_muro_float"
   end
 
-  test "timestamp, timestamp minutes, integer string, and interned stay refused" do
-    dir = tmp("refused")
+  test "timestamp, timestamp minutes, integer string, and interned emit, and the stub types them" do
+    dir = tmp("text-shapes")
 
-    refused = [
-      {"ts.muro", "repr Nat := timestamp\n", "repr timestamp"},
-      {"mins.muro", "repr Nat := timestamp minutes\n", "repr timestamp_minutes"},
-      {"digits.muro", "repr Nat := integer string\n", "repr integer_string"},
+    books = [
+      {"ts.muro", "repr Nat := timestamp\n", "muro_repr_decode_timestamp",
+       "decode_nat(value: str", "encode_nat(value: int"},
+      {"mins.muro", "repr Nat := timestamp minutes\n", "muro_repr_decode_timestamp_minutes",
+       "decode_nat(value: str", "encode_nat(value: int"},
+      {"digits.muro", "repr Nat := integer string\n", "muro_repr_decode_integer_string",
+       "decode_nat(value: str", "encode_nat(value: int"},
       {"key.muro",
        """
        data Key : Type where
          named : Nat → Key
        repr Key := interned string
-       """, "repr interned"}
+       """, "muro_repr_decode_interned", "decode_key(value: str",
+       "encode_key(value: tuple[Literal[\"named\"], int]"}
     ]
 
-    for {name, src, needle} <- refused do
-      path = Path.join(dir, name)
-      File.write!(path, src)
-      assert {:error, msg} = Muro.emit_python(path)
-      assert msg =~ needle
-      refute File.regular?(Path.rootname(path) <> ".py")
-      refute File.regular?(Path.rootname(path) <> ".pyi")
+    for {name, src, helper, wire, decoded} <- books do
+      {py, pyi} = emit_py!(dir, Path.rootname(name), src)
+      assert py =~ helper
+      assert pyi =~ wire
+      assert pyi =~ decoded
     end
+
+    map_src = """
+    import "std:list.muro"
+    data Key : Type where
+      named : Nat → Key
+    repr Key := interned string
+    data Bag : Type where
+      bag : List (Key × Nat) → Bag
+    repr Bag := map_of Key => timestamp
+    """
+
+    {py, pyi} = emit_py!(dir, "bag", map_src)
+    assert py =~ "muro_repr_map_of_decode"
+    assert py =~ "muro_repr_decode_interned"
+    assert py =~ "muro_repr_decode_timestamp"
+    assert pyi =~ "dict[str, str]"
+    refute py =~ "muro_repr_bin_from"
+    refute py =~ "muro_repr_decode_integer_string"
+
+    bin_src = """
+    data Bit : Type where
+      d1 : Bit → Bit
+      z : Bit
+      d2 : Bit → Bit
+    data Token : Type where
+      token : Bit → Token
+    repr Token := interned string
+    """
+
+    {py, pyi} = emit_py!(dir, "token", bin_src)
+    assert py =~ "muro_repr_bin_from"
+    assert pyi =~ "decode_token(value: str"
+    assert pyi =~ ~s|Literal["z"]|
+    assert pyi =~ ~s|tuple[Literal["d1"], Any]|
+    assert pyi =~ ~s|tuple[Literal["d2"], Any]|
+    refute py =~ "muro_repr_decode_timestamp"
   end
 
   @tag skip: @python_skip
