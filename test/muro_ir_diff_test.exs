@@ -47,9 +47,13 @@ defmodule Muro.IRDiffTest do
     test/fixtures/reason_match.muro
   )
 
-  # Runs whose generated inputs never reach a value under normalize.
+  # Runs that reach no value under normalize on the `@cases` generated
+  # inputs. Some of them reach a value on a later generated input:
+  # the generator does not tie a vector's length to its index, and
+  # an `F32` vector is generated only on some inputs.
   # `lookup` takes a `Fin n` and a `Vec A n`, and the generator does not
-  # tie the two indices, so the reference is stuck on every input.
+  # tie the two indices, so the reference is stuck when they differ,
+  # which happens on each of the `@cases` inputs.
   # `Monoid A` stores an operation. A generated record is refused
   # (`:pi_field`), and `add32` and the other monoid definitions normalise
   # to a value that still contains that function. `greduce` and `gscan`
@@ -61,6 +65,13 @@ defmodule Muro.IRDiffTest do
   # in the real-projection books, and the same gap skips every input.
   # `test/fixtures/f32_greduce.muro` imports the same monoid runs.
   # `sumf` takes `Monoid F32`, so every input is skipped the same way.
+  # `kernel.muro` and `gpu_kernel_logic.muro` import those monoid runs.
+  # `kreduce`, `kscan`, and `kreduce-aligned` take the record.
+  # `fsq` and `rmsScale` take an `F32` scalar, and the generator has
+  # no `F32` value. In the example, `kgatherf` and `kprod` reach no
+  # value on the first `@cases` inputs and a value on later ones,
+  # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
+  # `lookup` does in `vec.muro`.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -94,6 +105,27 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_f32_kernels.muro", "saxpy"},
     {"examples/gpu_f32_kernels.muro", "xor32"},
     {"examples/gpu_f32_kernels.muro", "xor8"},
+    {"examples/gpu_kernel_logic.muro", "add32"},
+    {"examples/gpu_kernel_logic.muro", "add8"},
+    {"examples/gpu_kernel_logic.muro", "and32"},
+    {"examples/gpu_kernel_logic.muro", "and8"},
+    {"examples/gpu_kernel_logic.muro", "fsq"},
+    {"examples/gpu_kernel_logic.muro", "greduce"},
+    {"examples/gpu_kernel_logic.muro", "gscan"},
+    {"examples/gpu_kernel_logic.muro", "gscan8"},
+    {"examples/gpu_kernel_logic.muro", "kgatherf"},
+    {"examples/gpu_kernel_logic.muro", "kprod"},
+    {"examples/gpu_kernel_logic.muro", "kreduce"},
+    {"examples/gpu_kernel_logic.muro", "kreduce-aligned"},
+    {"examples/gpu_kernel_logic.muro", "kscan"},
+    {"examples/gpu_kernel_logic.muro", "kscan8"},
+    {"examples/gpu_kernel_logic.muro", "mul32"},
+    {"examples/gpu_kernel_logic.muro", "mul8"},
+    {"examples/gpu_kernel_logic.muro", "or32"},
+    {"examples/gpu_kernel_logic.muro", "or8"},
+    {"examples/gpu_kernel_logic.muro", "rmsScale"},
+    {"examples/gpu_kernel_logic.muro", "xor32"},
+    {"examples/gpu_kernel_logic.muro", "xor8"},
     {"examples/real_proj.muro", "hold"},
     {"examples/real_proj_nx.muro", "hold"},
     {"examples/vec.muro", "lookup"},
@@ -110,6 +142,23 @@ defmodule Muro.IRDiffTest do
     {"lib/muro/std/gpu.muro", "or8"},
     {"lib/muro/std/gpu.muro", "xor32"},
     {"lib/muro/std/gpu.muro", "xor8"},
+    {"lib/muro/std/kernel.muro", "add32"},
+    {"lib/muro/std/kernel.muro", "add8"},
+    {"lib/muro/std/kernel.muro", "and32"},
+    {"lib/muro/std/kernel.muro", "and8"},
+    {"lib/muro/std/kernel.muro", "greduce"},
+    {"lib/muro/std/kernel.muro", "gscan"},
+    {"lib/muro/std/kernel.muro", "gscan8"},
+    {"lib/muro/std/kernel.muro", "kreduce"},
+    {"lib/muro/std/kernel.muro", "kreduce-aligned"},
+    {"lib/muro/std/kernel.muro", "kscan"},
+    {"lib/muro/std/kernel.muro", "kscan8"},
+    {"lib/muro/std/kernel.muro", "mul32"},
+    {"lib/muro/std/kernel.muro", "mul8"},
+    {"lib/muro/std/kernel.muro", "or32"},
+    {"lib/muro/std/kernel.muro", "or8"},
+    {"lib/muro/std/kernel.muro", "xor32"},
+    {"lib/muro/std/kernel.muro", "xor8"},
     {"test/fixtures/f32_greduce.muro", "add32"},
     {"test/fixtures/f32_greduce.muro", "add8"},
     {"test/fixtures/f32_greduce.muro", "and32"},
@@ -178,8 +227,16 @@ defmodule Muro.IRDiffTest do
     assert Enum.sort(never) == Enum.sort(@untied)
     assert map_size(runs) >= 1000
 
-    agreed = Enum.count(cases, &match?({_, _, {:agree, _}}, &1))
-    assert agreed >= 0.95 * length(cases)
+    # The rate is over runs that can produce a value. `@untied` is
+    # already required to skip every input, and a second importer of
+    # those monoid runs would otherwise move the rate.
+    untied = MapSet.new(@untied)
+
+    measurable =
+      Enum.reject(cases, fn {path, name, _} -> MapSet.member?(untied, {path, name}) end)
+
+    agreed = Enum.count(measurable, &match?({_, _, {:agree, _}}, &1))
+    assert agreed >= 0.95 * length(measurable)
 
     # The closure image is compared too: on runs only it elaborates
     # (higher-order runs), and beside the default image everywhere else.

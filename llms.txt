@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.27.33.
+Current release: 0.27.34.
 
 ## Use muro when
 
@@ -15,9 +15,9 @@ Current release: 0.27.33.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.27.33`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.33`. From a checkout: `mix archive.build && mix archive.install muro-0.27.33.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.27.33"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.27.34`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.34`. From a checkout: `mix archive.build && mix archive.install muro-0.27.34.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.27.34"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup. `muro check --expect-refused NAME path.muro` exits 0 when that requirement fails and every other declaration checks. `--against PATH` requires the same formula in both books.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -68,7 +68,7 @@ Current release: 0.27.33.
 ## Backends
 
 - [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, WGSL, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
-- [GPU](https://muro-lang.dev/docs/gpu): `std:gpu.muro` and `--backend wgsl`. The U32 and U8 fragment, and F32 element kernels, are WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment. `wlaw` supplies the U32 monoids. There is no float monoid.
+- [GPU](https://muro-lang.dev/docs/gpu): `std:gpu.muro` and `--backend wgsl`. The U32 and U8 fragment, and F32 element kernels, are WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment. `wlaw` supplies the U32 monoids. There is no float monoid. `std:kernel.muro` is those combinators, with spaces, ranks, and tile divisibility. The emitter does not read `Place` or `View`.
 - [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), run functions, streams, a jump into another session, a case on a run, and a book of data alone, as one Go file.
 - [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is rfl, which the Lean kernel checks. That check is the host kernel, not a proof that Muro emit is correct. A small finite machine has a decide theorem of the same kind.
 - [Haskell](https://muro-lang.dev/docs/haskell): Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. Strict bindings elsewhere. Erased arguments are omitted. A session is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a linear binder. A choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused.

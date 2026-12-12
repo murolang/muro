@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.34
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`std:kernel.muro` adds memory spaces, execution ranks, tile divisibility, and kernel combinators over `std:gpu.muro`. `examples/gpu_kernel_logic.muro` checks a width-2 matvec, a U32 square and fused scale, a product, a scan, and the bounds and write map, and emits the WGSL kernels those runs are. F32 square, scale, and gate product emit and are not equated. There is no F32 reduce and no exp. The emitter is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.34, with one line for `examples/gpu_kernel_logic.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.34"}`.
+- Version 0.27.34.
+
 ## 0.27.33
 
 `--backend asm` gives `Nat` a layout in the zero-heap protocol image. It is a checked 64-bit word, two registers, placed like `U64`. `suc`, the library `plus`, and the standard `times` trap when the result does not fit in that word (`muro_trap`: `bkpt`, then a tight loop). A `match` on `zero` and `suc` compares the word with 0 and decrements it. `toU64` of a `Nat` and `toNat` of a `U64` are moves. A book that stays in the Nat fragment is still the Peano arena. A numeral that does not fit in a `u64` is still refused. Proofs are unchanged.
@@ -12,7 +24,7 @@
 
 ## 0.27.32
 
-This is additive. A book that checked before still checks.
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
 
 A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
 
@@ -252,7 +264,7 @@ A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.mur
 
 ## 0.27.14
 
-This is additive. A book that checked before still checks.
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
 
 `muro check` accepts a `match` whose scrutinee is a bare constructor of a data type with no parameters and no indices, when that constructor has no fields and its declared type converts to the data type. `true` and `false` of `Bool` are that case, including when unfolding puts the constructor into a data parameter. A constructor that still needs an expected type stays refused with `constructor requires an expected data type`. That includes `left` of `Either`, a constructor of a parameterized type, and a constructor with a field such as `mk : Π (n : Nat) → Cell`. `muro mutate` counts a mutant that puts such a constructor in a scrutinee as well-typed. If the book's evidence does not kill it, the report counts it as surviving.
 
