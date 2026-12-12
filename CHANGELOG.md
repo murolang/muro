@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.28
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`Muro.Check.check_sig/2` checks a book faster, and its time grows close to linearly with the number of independent definitions instead of roughly quadratically. The definitions other than temporal declarations and keyed families are split into one group per scheduler that has work. Each group receives the book once and checks its definitions in book order, where before each definition ran on its own process and received its own copy of the whole book. The descent check reads the members of a block and their book positions from an index of the book, built once per book and kept for the process that checks it, where before each definition filtered the whole book. `book_to_db` collects the converted entries in a reversed accumulator and reverses it once, instead of appending each entry to the end of the list. `test/muro_check_scale_test.exs` checks that the reductions spent on a book of independent definitions grow in proportion to the book.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.28.
+- `muro_visor` depends on `{:muro, "~> 0.27.28"}`.
+- Version 0.27.28.
+
 ## 0.27.27
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
