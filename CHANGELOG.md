@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.27.26
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### Session progress
+
+`rec-progress` in `agda/Muro/RecStep.agda` (`--safe --without-K --guardedness`) says a `Meets∞` derivation gives `Finished∞` or a `_⇄∞_` step from every configuration a finite chain of those steps reaches. The hypothesis is `Meets∞`, the coinductive meeting of `agda/Muro/Rec.agda`. `_⇄∞_` is one matched pair of observations, defined without a `Meets∞` premise. The actions are both done, both stopped, `put` against `get` when `sent` holds, `pick` against `cover`, and a literal bit against `iget`. `Finished∞` is both done, or both stopped.
+
+`meet-fail-direct` in `agda/Muro/FailDirect.agda` (`--safe --without-K`) is rendezvous crash-stop progress on the original processes. It takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `MeetsF none none P Q`, and says every configuration reachable by `_↣_` from `initS mL₀ mR₀ P Q` is `FinalS` or takes a step. `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if `Meetsρ σ τ (erase P) (erase Q)`. The buffered crash-stop theorem stays `fail-nostuck`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.26.
+- `muro_visor` depends on `{:muro, "~> 0.27.26"}`.
+- Version 0.27.26.
+
 ## 0.27.25
 
 This is additive. A manifest without a `refused` entry behaves as before, and `muro gen --check` still prints only `ok`.

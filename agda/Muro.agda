@@ -62,6 +62,7 @@ import Muro.IR.Session
 import Muro.Session
 import Muro.Prefix
 import Muro.Rec
+import Muro.RecStep
 import Muro.Dual
 import Muro.Deriv
 import Muro.DerivRec
@@ -70,6 +71,7 @@ import Muro.Meet
 import Muro.Async
 import Muro.AsyncStep
 import Muro.AsyncFail
+import Muro.FailDirect
 import Muro.AsyncSync
 import Muro.AsyncRec
 import Muro.AsyncRecStep
