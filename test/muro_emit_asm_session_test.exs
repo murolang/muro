@@ -747,41 +747,9 @@ defmodule Muro.EmitAsmSessionTest do
   end
 
   defp prepare_ws!(dir) do
-    File.write!(
-      Path.join(dir, "ws_frame.muro"),
-      drop_defs(File.read!(Path.join(@ws, "frame.muro")), ~w(headKindAt headLen headSize codeOk))
-    )
-
-    File.write!(
-      Path.join(dir, "ws_upgrade.muro"),
-      drop_defs(File.read!(Path.join(@ws, "upgrade.muro")), ~w(upgradeOf))
-    )
-
+    File.cp!(Path.join(@ws, "frame.muro"), Path.join(dir, "ws_frame.muro"))
+    File.cp!(Path.join(@ws, "upgrade.muro"), Path.join(dir, "ws_upgrade.muro"))
     File.cp!(Path.join(@fixtures, "ws_server.muro.in"), Path.join(dir, "ws_server.muro"))
-  end
-
-  # Drop each top-level def named in `names`, and each def whose text
-  # calls one of them.
-  defp drop_defs(text, names) do
-    word = ~r/(?<![A-Za-z0-9_'-])(#{Enum.join(names, "|")})(?![A-Za-z0-9_'-])/
-
-    text
-    |> String.split("\n")
-    |> Enum.chunk_while(
-      [],
-      fn line, acc ->
-        if String.starts_with?(line, "def ") and acc != [],
-          do: {:cont, Enum.reverse(acc), [line]},
-          else: {:cont, [line | acc]}
-      end,
-      fn acc -> {:cont, Enum.reverse(acc), []} end
-    )
-    |> Enum.reject(fn [first | rest] ->
-      body = [first | Enum.take_while(rest, &(String.starts_with?(&1, " ") or &1 == ""))]
-      String.starts_with?(first, "def ") and Regex.match?(word, Enum.join(body, "\n"))
-    end)
-    |> List.flatten()
-    |> Enum.join("\n")
   end
 
   defp session_text(source) do

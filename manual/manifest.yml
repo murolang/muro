@@ -151,6 +151,11 @@ pages:
     title: Closed equations as tests
     summary: A book's closed equations become one ExUnit module. The tests call an implementation the host names. A skip is printed and recorded.
     section: Backends
+  - file: python.md
+    slug: python
+    title: Python
+    summary: Run definitions as one Python module a host can call. Values match the pytest literals. A standard-library module or a hard keyword is <name>_muro. A repr writes decode and encode.
+    section: Backends
   - file: pytest.md
     slug: pytest
     title: Pytest
@@ -175,6 +180,11 @@ pages:
     slug: fill
     title: Fill
     summary: mix muro.fill writes one definition body by search. The checker decides.
+    section: Tools
+  - file: trace.md
+    slug: trace
+    title: Traces
+    summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
   - file: mutate.md
     slug: mutate

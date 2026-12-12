@@ -20,22 +20,22 @@ defmodule Mix.Tasks.Muro.Gen do
   set `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
   `kind: :csharp_test`, `kind: :fsm`,
   `kind: :c`, `kind: :rust`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-  `kind: :js`, `kind: :go`, `kind: :v`, `kind: :mbi`,
+  `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :mbi`,
   `kind: :family_json`, or
   `kind: :mermaid`.
   For `:exunit`, `impl: An.Adapter` and `imports: true`. For `:pytest`,
   `impl:` is a Python module name. For `:rust_test`, `impl:` is a Rust
   path. For `:csharp_test`, `impl:` is a C# type name. A `:c`, `:rust`,
-  `:zig`, `:asm`, `:otp`, `:js`, `:go`, `:v`, `:mbi`,
+  `:zig`, `:asm`, `:otp`, `:js`, `:python`, `:go`, `:v`, `:mbi`,
   `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, or `:mermaid` entry may omit the module
   (`{book, target, [kind: :c]}`). `:c` also writes the `.h`
   beside the `.c`. `:js` also writes the `.d.ts` and the `.d.mts` beside the `.mjs`.
   An `:otp` target ends with `.ex` and is formatted the same way as
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
   without a gen header. Formatting is left alone for `:c`, `:rust`,
-  `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
+  `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
   target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. `checker:` on that entry writes the checker to its own `.py` path, which imports only the standard library, and the test file imports it. `mix muro.gen --check` compares that file with the test file. Without `checker:`, the checker stays in the test file. A Rust test target ends with `.rs`. A C# test
-  target ends with `.cs`. A Go target ends with `.go`. A V target ends with `.v`. A family JSON
+  target ends with `.cs`. A Python target ends with `.py`. A Go target ends with `.go`. A V target ends with `.v`. A family JSON
   target ends with `.json` and is valid JSON. Provenance is a top-level
   `generated_by` object, and the body hash is the outline before that
   object is inserted. A Mermaid target ends with `.mmd`. The body after

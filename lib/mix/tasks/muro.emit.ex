@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -16,6 +16,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend haskell --haskell-linear
       mix muro.emit path.muro --backend v
       mix muro.emit path.muro --backend js
+      mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
       mix muro.emit http.muro --backend asm --asm-prefix http_
@@ -156,6 +157,18 @@ defmodule Mix.Tasks.Muro.Emit do
   recursion is trampolined. At the host boundary `I64` is a signed
   bigint. There is no verified compilation. After the proved fragment, tests and trust take over.
 
+  `--backend python` writes `<module>.py` next to the file and prints
+  that path. The module name is the file stem folded the way pytest
+  imports it (`word-kind.muro` is `word_kind.py`). A hard keyword, or a
+  folded name that is a standard-library module, is `<name>_muro`
+  (`string.muro` is `string_muro.py`, `class.muro` is `class_muro.py`).
+  `MURO_IMPL_<STEM>` overrides the pytest import and is the book stem.
+  Each run is a function. Values match the pytest literals. A self-tail
+  call is a loop, and other named recursion is trampolined. A `repr`
+  writes `decode_<type>` and `encode_<type>`. The file imports only the
+  standard library. There is no verified compilation. After the proved
+  fragment, tests and trust take over.
+
   `--backend go` writes `<name>.go` next to the file and prints that
   path. The file is one package for the sessions, the choreography
   monitors, the keyed families, and the run functions. `--package`
@@ -185,8 +198,8 @@ defmodule Mix.Tasks.Muro.Emit do
   skips each run that does not. A skipped run is a comment,
   `@ skipped: <name>: <reason>`, and one line on standard error,
   `asm: skipped <name>: <reason>`, in book order. Use it when a
-  protocol book also has a Nat wrapper that only a closed test
-  equation calls. The instructions of an emitted run are the ones a
+  protocol book also has a run outside the fragment, such as a run
+  whose result has layout Unit. The instructions of an emitted run are the ones a
   strict emit writes for that run. Nothing is emitted for a skipped
   run, not a label and not a symbol. Its name stays reserved for
   generated-step numbering, so a generated step never takes it. An emitted run, a fold
