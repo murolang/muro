@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.27.29-macos-aarch64
-muro-0.27.29-macos-x86_64
-muro-0.27.29-linux-x86_64
-muro-0.27.29-linux-aarch64
+muro-0.27.30-macos-aarch64
+muro-0.27.30-macos-x86_64
+muro-0.27.30-linux-x86_64
+muro-0.27.30-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.27.29
+mise use -g github:murolang/muro@0.27.30
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.27.29
+mise use -g github:murolang/muro@0.27.30
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.27.29
-Update: mise use -g github:murolang/muro@0.27.29 (or download from https://github.com/murolang/muro/releases/tag/v0.27.29)
+A new version of muro is available: 0.27.2 -> 0.27.30
+Update: mise use -g github:murolang/muro@0.27.30 (or download from https://github.com/murolang/muro/releases/tag/v0.27.30)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.27.29`, not `v0.27.29-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.27.30`, not `v0.27.30-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -85,6 +85,8 @@ muro deps.get
 muro mutate path.muro [--only NAME] [--json] [--fuel N] [--max-mutants-per-def N] [--max-survivors N]
 muro synth path.muro [--on NAME] [--oracle NAME] [--depth N] [--out out.muro] [--fuel N] [--json]
 muro fill path.muro --def NAME [--bound N] [--fuel N]
+muro trace SPEC.muro TRACE.ndjson [--protocol NAME] [--complete] [--require-all-actions] [--require-all-branches] [--json] [--fuel N]
+muro trace --generate SPEC.muro [--protocol NAME] [--limit N] [--max-steps N] [--fuel N]
 muro --version
 ```
 
@@ -95,6 +97,8 @@ muro --version
 Each command takes the same flags as its Mix task and prints the same lines. Where a Mix task raises, the executable prints that message on stderr and exits 1. `muro mutate` exits 1 when survivors exceed `--max-survivors` and exits 2 when the book does not check, as `mix muro.mutate` does. Each classified mutant prints `<id> <operator> <outcome>` on standard error. A run that builds no mutants prints no such line. `muro synth` prints the book on standard output unless `--out` is set, and prints the report on standard error. It exits 0 when that book checks and contains the homomorphism of the synthesized ranking. It exits 1 for a report, including a policy whose environment does not define the homomorphism. It exits 2 when the book does not check, when the book has no `step` and no observations to synthesize against, and when `--on` is not an accepted value, as `mix muro.synth` does. The page is [Synthesis](synth.md).
 
 `muro fill path.muro --def name` writes one definition body by search. The body starts as `?`. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`, and it certifies nothing beyond the checker. The page is [Fill](fill.md).
+
+`muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. `--limit` defaults to 16 and `--max-steps` defaults to 32. The page is [Traces](trace.md).
 
 The executable never compiles a host application and never starts one. That holds outside a Mix project and inside one. A suite that calls an `impl:` keeps using `mix muro.*`, because that suite needs the host compiled. The executable does not load a Mix project, so a lone `:muro` key in `mix.exs` is not a manifest for it. Write `muro.exs` or `muro.toml`. `muro init` in a directory with `mix.exs` writes `muro.exs`.
 
@@ -141,7 +145,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.27.29"
+muro = "0.27.30"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 

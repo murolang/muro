@@ -9,7 +9,7 @@ summary: Install the binary or the archive, check a file, emit JavaScript, and r
 
 Install muro, check a file, break the program on purpose, emit JavaScript, run it, and check `examples/may-fail-free.muro`. The same steps are the tour in the repository README.
 
-Current release: 0.27.29.
+Current release: 0.27.30.
 
 ## Install
 
@@ -18,7 +18,7 @@ Three ways. Checking a book does not need `nx`, `makeup`, or `elixir_make`.
 **Binary.** A machine without Elixir. The binary carries its own Erlang runtime:
 
 ```
-mise use -g github:murolang/muro@0.27.29
+mise use -g github:murolang/muro@0.27.30
 muro check path.muro
 ```
 
@@ -30,16 +30,16 @@ If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, run `
 mix archive.install hex muro
 ```
 
-A pinned version: `mix archive.install hex muro 0.27.29`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.29.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
+A pinned version: `mix archive.install hex muro 0.27.30`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.30.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
-The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
 **Hex dependency**, inside a Mix project:
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.29"}
+    {:muro, "~> 0.27.30"}
   ]
 end
 ```

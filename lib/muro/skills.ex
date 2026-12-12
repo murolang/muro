@@ -279,6 +279,7 @@ defmodule Muro.Skills do
     muro gen --skip-check
     muro synth path.muro
     muro fill path.muro --def name
+    muro trace SPEC.muro TRACE.ndjson
     muro mutate path.muro
     muro deps.get
     """
@@ -296,6 +297,7 @@ defmodule Muro.Skills do
     muro gen --skip-check
     muro synth path.muro
     muro fill path.muro --def name
+    muro trace SPEC.muro TRACE.ndjson
     muro mutate path.muro
     muro deps.get
     """
