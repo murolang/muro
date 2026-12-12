@@ -257,18 +257,21 @@ defmodule Muro.TraceTest do
     assert report.text =~ "finished: 1/1\n"
   end
 
-  test "an omitted nat leaves a later evidence bound unchecked" do
+  test "an omitted nat that a later evidence bound names is refused" do
     omitted = """
     {"action":"recv","role":"window"}
     {"action":"send","payload":9,"role":"window"}
     """
 
-    report =
-      check_path!("examples/meet.muro", omitted, protocol: "window", complete: true)
+    {:error, report} =
+      Muro.Trace.check("examples/meet.muro", {:text, omitted},
+        protocol: "window",
+        complete: true
+      )
 
-    assert report.stderr == ""
-    refute report.text =~ "the bound of d is not a number"
-    assert report.text =~ "finished: 1/1\n"
+    assert report.stderr =~ "line 2: payload for w required by evidence bound\n"
+    refute report.stderr =~ "the bound of d is not a number"
+    refute report.text =~ "finished: 1/1\n"
 
     held = """
     {"action":"recv","payload":8,"role":"window"}
@@ -327,6 +330,71 @@ defmodule Muro.TraceTest do
              protocol: "window",
              complete: true
            ).text =~ "finished:"
+  end
+
+  test "an evidence bound uses the innermost binding of a shadowed name" do
+    shadow = """
+    session shadow := recv (w : Nat) (send (w : Nat) {w ≤ w} end)
+    """
+
+    assert {:ok, _} =
+             check(
+               shadow,
+               """
+               {"action":"recv","role":"shadow"}
+               {"action":"send","payload":9,"role":"shadow"}
+               """,
+               complete: true
+             )
+
+    assert {:ok, _} =
+             check(
+               shadow,
+               """
+               {"action":"recv","payload":1,"role":"shadow"}
+               {"action":"send","payload":9,"role":"shadow"}
+               """,
+               complete: true
+             )
+
+    {:error, missing} =
+      check(
+        shadow,
+        """
+        {"action":"recv","payload":4,"role":"shadow"}
+        {"action":"send","role":"shadow"}
+        """
+      )
+
+    assert missing.stderr =~ "line 2: payload for w required by evidence bound\n"
+
+    nest = """
+    session nest := recv (w : Nat) (recv (w : Nat) (send (d : Nat) {d ≤ w} end))
+    """
+
+    assert {:ok, _} =
+             check(
+               nest,
+               """
+               {"action":"recv","role":"nest"}
+               {"action":"recv","payload":2,"role":"nest"}
+               {"action":"send","payload":2,"role":"nest"}
+               """,
+               complete: true
+             )
+
+    {:error, over} =
+      check(
+        nest,
+        """
+        {"action":"recv","role":"nest"}
+        {"action":"recv","payload":2,"role":"nest"}
+        {"action":"send","payload":3,"role":"nest"}
+        """
+      )
+
+    assert over.stderr =~ "line 3: payload 3 is above the bound 2\n"
+    refute over.stderr =~ "payload for w required"
   end
 
   test "an evidence bound followed by a case takes the payload or the arm label" do

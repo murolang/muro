@@ -576,7 +576,7 @@ defmodule Muro.Trace do
 
   defp match_transitions(st, ev) do
     results =
-      Enum.map(transitions(st), fn tr ->
+      Enum.map(transitions(st, ev), fn tr ->
         {tr, accept(tr, ev)}
       end)
 
@@ -598,12 +598,12 @@ defmodule Muro.Trace do
         :ok
 
       {name, expr} ->
-        case eval_ix(expr, st.idx) do
-          :unknown ->
+        case eval_bound(expr, st.idx, name, ev) do
+          {:unknown, missing} ->
             if ev.has_payload and not nat_payload?(ev.payload) do
               {:error, "payload must be a nat"}
             else
-              :ok
+              {:error, "payload for #{missing} required by evidence bound"}
             end
 
           :error ->
@@ -767,7 +767,7 @@ defmodule Muro.Trace do
 
   defp bind_idx(idx, _tr, _ev), do: idx
 
-  defp transitions(st) do
+  defp transitions(st, ev \\ nil) do
     case st.head do
       {:send, ty, cont} ->
         [plain("send", ty, cont, st.pos, nil)]
@@ -794,10 +794,10 @@ defmodule Muro.Trace do
         [plain("recv", ty, cont, st.pos, name)]
 
       {:esend, name, expr, cont} ->
-        [evidence("send", name, expr, cont, st.pos, st.idx)]
+        [evidence("send", name, expr, cont, st.pos, st.idx, ev)]
 
       {:erecv, name, expr, cont} ->
-        [evidence("recv", name, expr, cont, st.pos, st.idx)]
+        [evidence("recv", name, expr, cont, st.pos, st.idx, ev)]
 
       {:isend, _name, left, right} ->
         bit_arms("send", st.head, left, right, st.pos)
@@ -836,14 +836,14 @@ defmodule Muro.Trace do
   defp verb_proto("send", ty), do: {:send, ty, :end}
   defp verb_proto("recv", ty), do: {:recv, ty, :end}
 
-  defp evidence(verb, name, expr, cont, pos, idx) do
+  defp evidence(verb, name, expr, cont, pos, idx, ev) do
     text = Muro.Session.step_proto(evidence_proto(verb, name, expr))
-    bound = eval_ix(expr, idx)
+    bound = eval_bound(expr, idx, name, ev)
 
     pay =
       case bound do
         {:ok, n} -> {:bound, n}
-        :unknown -> {:bound, :unknown}
+        {:unknown, _name} -> {:bound, :unknown}
         :error -> {:bound, -1}
       end
 
@@ -1132,12 +1132,34 @@ defmodule Muro.Trace do
     end)
   end
 
+  # The binder of this evidence step is in scope in its bound, and it
+  # shadows an earlier binding of the same name. An omitted payload is
+  # unknown, so a bound that names it cannot be checked.
+  defp eval_bound(expr, idx, name, ev) do
+    eval_ix(expr, shadow_binder(idx, name, ev))
+  end
+
+  defp shadow_binder(idx, _name, nil), do: idx
+
+  defp shadow_binder(idx, name, ev) do
+    cond do
+      ev.has_payload and nat_payload?(ev.payload) ->
+        Map.put(idx, name, {:lit, ev.payload})
+
+      not ev.has_payload ->
+        Map.put(idx, name, :unknown)
+
+      true ->
+        idx
+    end
+  end
+
   defp eval_ix({:lit, n}, _idx) when is_integer(n) and n >= 0, do: {:ok, n}
 
   defp eval_ix({:var, name}, idx) do
     case Map.get(idx, name) do
       {:lit, n} when is_integer(n) and n >= 0 -> {:ok, n}
-      :unknown -> :unknown
+      :unknown -> {:unknown, name}
       _ -> :error
     end
   end
@@ -1145,7 +1167,7 @@ defmodule Muro.Trace do
   defp eval_ix({:suc, expr}, idx) do
     case eval_ix(expr, idx) do
       {:ok, n} -> {:ok, n + 1}
-      :unknown -> :unknown
+      {:unknown, name} -> {:unknown, name}
       :error -> :error
     end
   end
