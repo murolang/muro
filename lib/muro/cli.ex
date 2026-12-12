@@ -60,7 +60,7 @@ defmodule Muro.CLI do
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
            "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
-           "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
+           "Write the modules. --check compares. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",
            "Write the one manifest this directory calls for."},
           {"skills add", "Write the agent guidance into AGENTS.md and .agents/skills/."},
@@ -76,7 +76,8 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
-          {"ui path.muro", "Print how to install muro_visor without starting the explorer."}
+          {"ui path.muro",
+           "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
         ])
       ),
       Muro.CLI.Text.section(
