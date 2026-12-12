@@ -117,26 +117,32 @@ defmodule Muro.Parser do
   }
 
   def parse(src) when is_binary(src) do
-    Process.put(@src_key, src)
+    Print.isolate_line_index(fn ->
+      prev_src = Process.get(@src_key)
+      Process.put(@src_key, src)
 
-    try do
-      case parse_book(skip(src)) do
-        {:ok, book, rest} ->
-          rest = skip(rest)
+      try do
+        case parse_book(skip(src)) do
+          {:ok, book, rest} ->
+            rest = skip(rest)
 
-          if rest == "" do
-            {:ok, book}
-          else
-            {:error, err(rest, "trailing input: #{String.slice(rest, 0, 40)}")}
-          end
+            if rest == "" do
+              {:ok, book}
+            else
+              {:error, err(rest, "trailing input: #{String.slice(rest, 0, 40)}")}
+            end
 
-        other ->
-          other
+          other ->
+            other
+        end
+      after
+        restore_src(prev_src)
       end
-    after
-      Process.delete(@src_key)
-    end
+    end)
   end
+
+  defp restore_src(nil), do: Process.delete(@src_key)
+  defp restore_src(prev), do: Process.put(@src_key, prev)
 
   defp here(rest) do
     src = Process.get(@src_key, "")

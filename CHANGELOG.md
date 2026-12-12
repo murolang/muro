@@ -1,10 +1,44 @@
 # Changelog
 
-## Unreleased
+## 0.27.32
 
 This is additive. A book that checked before still checks.
 
-A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Python backend reads and writes the same shapes.
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.32.
+- `muro_visor` depends on `{:muro, "~> 0.27.32"}`.
+- Version 0.27.32.
+
+## 0.27.31
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A line and column come from an index of line starts, built once for a source. The index stayed on the process and was reused whenever the bytes were equal. The next check of the same file reads those bytes into a new binary, and the reuse compared the whole source at every token, so a warm process took about twice as long as a fresh one on a large book. The index is now reused only when the source is that same binary. A new binary builds the index once. When a parse returns, the previous index is put back, which covers a parse of an import, a package file, or the prelude inside another parse. The finished parse does not leave its source on the process.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.31.
+- `muro_visor` depends on `{:muro, "~> 0.27.31"}`.
+- Version 0.27.31.
+
+## 0.27.30
+
+This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
+
+`muro trace SPEC.muro TRACE.ndjson` steps the session or the choreography in the order the book already uses. A session steps the elaborated protocol. A choreography steps `Muro.Choreo.advance/2`. `--protocol NAME` selects the declaration when the book has more than one. `--complete` requires every instance to reach end. `--require-all-actions` and `--require-all-branches` fail when a static action or branch was not observed. `--json` prints one object.
+
+`muro trace --generate SPEC.muro` writes NDJSON. `--limit` defaults to 16 and `--max-steps` defaults to 32. The same book and the same bounds write the same text. Each trace is one instance, with id `1`, `2`, and so on. A line that starts with `#` is a comment.
+
+The page is [Traces](manual/trace.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.30.
+- `muro_visor` depends on `{:muro, "~> 0.27.30"}`.
+- Version 0.27.30.
 
 ## 0.27.29
 
@@ -3457,7 +3491,7 @@ A state that pays nothing now, and steps only to states whose `solve` is constan
 
 ## 0.20.36
 
-`Bytes` is a sequence of raw octets, and `Slice` is a view of those octets or of a buffer the host already owns. A literal is `b"..."`, with escapes `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is any octet. There is no interpolation and no `\u{...}`. `b"é"` has length two. `b"\xFF"` has length one. A bytes value is not a `String` and not an atom. A `Bytes` literal is accepted as a `Slice`.
+`Bytes` is a sequence of raw octets, and `Slice` is a view of those octets or of a buffer the host already owns. A literal is `b"..."`, with escapes `\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is any octet. There is no interpolation and no `\u{...}`. `b"é"` has length two. `b"\xFF"` has length one. A bytes value is not a `String` and not an atom. A `Bytes` literal is accepted as a `Slice`.
 
 `bytesLen` and `sliceLen` are the number of octets, as a `U64`. `bytesEq` and `sliceEq` return a `WBool`. `bytesCat` concatenates. `slice` takes an offset and a length and is empty when the range does not fit. `bytesGet` and `sliceGet` return `Opt U8`. `sliceUntil` and `sliceAfter` split on an octet. `sliceUncons` returns `Maybe (U8 × Slice)`. `bytesFold` and `sliceFold` walk the octets. `strBytes` is the UTF-8 encoding of a `String`. Closed literals reduce, so `bytesCat b"hel" b"lo" ≡ b"hello"` is `refl`.
 
@@ -3572,7 +3606,7 @@ A place, a scheme, or a move is still refused, and nothing is written. `mix muro
 
 ## 0.20.28
 
-`String` is a type of Unicode scalars, distinct from `Atom`. A literal is `"hello"`, with escapes `\\`, `\"`, `\n`, and `\u{...}`. `strCat` concatenates, `strLen` is the number of scalars, and `strEq` compares. There is no coercion between a string and an atom.
+`String` is a type of Unicode scalars, distinct from `Atom`. A literal is `"hello"`, with escapes `\`, `\"`, `\n`, and `\u{...}`. `strCat` concatenates, `strLen` is the number of scalars, and `strEq` compares. There is no coercion between a string and an atom.
 
 Elixir emits a binary. JavaScript emits `{ string: "hello" }` and leaves an atom as a string. `muro__canon` prints `"hello"` for the string and `hello` for the atom. C, Rust, Zig, and assembly refuse a string.
 
