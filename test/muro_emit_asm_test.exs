@@ -943,6 +943,173 @@ defmodule Muro.EmitAsmTest do
     assert agree_proto!(dir, "div", funs, reps, cases)
   end
 
+  test "I64 helpers are Thumb-1 and each is emitted only when a run uses it" do
+    dir = tmp_dir()
+
+    write_i64!(dir, "iadd", """
+    def add64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → addi n m
+    """)
+
+    write_i64!(dir, "idiv", """
+    def div64 : run Π (+ n : I64) → Π (+ d : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ d : I64) → divi n d
+    """)
+
+    write_i64!(dir, "imul", """
+    def mulc64 : run Π (+ n : I64) → Π (+ m : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → mulc n m
+    """)
+
+    for mode <- [:alloc, :slots] do
+      add = lower!(dir, "iadd", mode)
+      refute add =~ "muro_slt64"
+      refute add =~ "muro_sdiv64"
+      refute add =~ "muro_umul64"
+      assert_zero_heap(dir, "iadd", add)
+      refute_thumb2(add)
+
+      div = lower!(dir, "idiv", mode)
+      assert div =~ "muro_sdiv64"
+      assert div =~ "muro_udiv64"
+      assert div =~ "muro_neg64"
+      refute div =~ "muro_urem64"
+      refute div =~ "muro_srem64"
+      assert_zero_heap(dir, "idiv", div)
+      refute_thumb2(div)
+
+      mul = lower!(dir, "imul", mode)
+      assert mul =~ "muro_scmul64"
+      assert mul =~ "muro_umul64"
+      assert mul =~ "muro_sdiv64"
+      assert mul =~ "muro_udiv64"
+      assert mul =~ "muro_neg64"
+      refute mul =~ "muro_srem64"
+      refute mul =~ "muro_urem64"
+      assert_zero_heap(dir, "imul", mul)
+      refute_thumb2(mul)
+    end
+  end
+
+  @tag timeout: 300_000
+  test "I64 layout, signed arithmetic, and route runs agree with the IR" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "i64.muro"), i64_book())
+
+    for mode <- [:alloc, :slots] do
+      source = lower!(dir, "i64", mode)
+      assert_zero_heap(dir, "i64", source)
+      refute_thumb2(source)
+    end
+
+    {funs, reps} = image!(Path.join(dir, "i64.muro"))
+    i64 = &{:word, :i64, &1}
+    u8 = &{:word, :u8, &1}
+    u32 = &{:word, :u32, &1}
+    u64 = &{:word, :u64, &1}
+    min = 1 <<< 63
+    m = (1 <<< 64) - 1
+    neg32 = (1 <<< 64) - (1 <<< 32)
+
+    # Residues: min, min+1, -2^32, -5, -2, -1, 0, 1, 5, 2^32, max.
+    bounds = [min, min + 1, neg32, m - 4, m - 1, m, 0, 1, 5, 1 <<< 32, min - 1]
+    bits = [0, 1, m, min, min - 1, 1 <<< 32]
+    divn = [min, min + 1, neg32, m - 4, m - 1, m, 0, 1, 2, 5, 1 <<< 32, min - 1]
+    divd = [0, 1, m, 2, m - 1, min, min - 1, 1 <<< 32, neg32]
+
+    shifts = [0, 1, 31, 32, 33, 63, 64, 65]
+
+    hold = fn n -> {:con, "Hold", "hold", [i64.(n)]} end
+    wide = fn a, n, c -> {:con, "Wide", "wide", [u8.(a), i64.(n), u8.(c)]} end
+    pair = fn a, b -> {:con, "Pair64", "pair64", [i64.(a), u32.(b)]} end
+    route = fn c -> {:con, "Route", c, []} end
+
+    cases =
+      for(n <- bounds, d <- bounds, do: {"add64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"sub64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, do: {"neg64", [i64.(n)]}) ++
+        for(n <- bounds, d <- bounds, do: {"mul64", [i64.(n), i64.(d)]}) ++
+        for(n <- bits, d <- bits, do: {"and64", [i64.(n), i64.(d)]}) ++
+        for(n <- bits, d <- bits, do: {"or64", [i64.(n), i64.(d)]}) ++
+        for(n <- bits, d <- bits, do: {"xor64", [i64.(n), i64.(d)]}) ++
+        for(n <- bits, do: {"not64", [i64.(n)]}) ++
+        for(n <- bounds, d <- bounds, do: {"eq64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"lt64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"le64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"gt64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"ge64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"ne64", [i64.(n), i64.(d)]}) ++
+        for(s <- shifts, n <- bounds, do: {"shl#{s}", [i64.(n)]}) ++
+        for(s <- shifts, n <- bounds, do: {"shr#{s}", [i64.(n)]}) ++
+        for(n <- divn, d <- divd, do: {"div64", [i64.(n), i64.(d)]}) ++
+        for(n <- divn, d <- divd, do: {"rem64", [i64.(n), i64.(d)]}) ++
+        for(n <- [min, m, 0, 5], d <- [0, 1, m, 2], do: {"qOr0", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"cadd64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"csub64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, d <- bounds, do: {"cmul64", [i64.(n), i64.(d)]}) ++
+        for(n <- bounds, do: {"asU64i", [i64.(n)]}) ++
+        for(n <- bounds, do: {"asU32i", [i64.(n)]}) ++
+        for(n <- bounds, do: {"asU8i", [i64.(n)]}) ++
+        for(n <- bounds, do: {"asI64u", [u64.(n)]}) ++
+        for(n <- [0, 1, 255], do: {"asI8", [u8.(n)]}) ++
+        for(n <- [0, 1, 255, 1 <<< 31, 0xFFFF_FFFF], do: {"asI32", [u32.(n)]}) ++
+        [
+          {"nat0", []},
+          {"nat1", []},
+          {"nat32", []},
+          {"nat63", []},
+          {"natM1", []},
+          {"nat64", []},
+          {"none64", []},
+          {"passedNone", []},
+          {"some64", [i64.(0)]},
+          {"some64", [i64.(min)]},
+          {"some64", [i64.(m)]},
+          {"passedSome", [i64.(min)]},
+          {"take64", [:none]},
+          {"take64", [{:some, i64.(0)}]},
+          {"take64", [{:some, i64.(min)}]},
+          {"take64", [{:some, i64.(m)}]},
+          {"idOpt", [:none]},
+          {"idOpt", [{:some, i64.(min)}]},
+          {"idOpt", [{:some, i64.(1 <<< 40)}]},
+          {"mkHold", [i64.(min)]},
+          {"mkHold", [i64.(m)]},
+          {"unHold", [hold.(0)]},
+          {"unHold", [hold.(min)]},
+          {"unHold", [hold.(m)]},
+          {"mkWide", [u8.(1), i64.(min), u8.(2)]},
+          {"mkWide", [u8.(255), i64.(m), u8.(0)]},
+          {"wideSum", [wide.(3, 100, 4)]},
+          {"wideSum", [wide.(255, min, 1)]},
+          {"mkPair", [i64.(min), u32.(7)]},
+          {"pairSum", [pair.(min, 3)]},
+          {"pairSum", [pair.(m, 0xFFFF_FFFF)]},
+          {"sum3", [i64.(min), i64.(1), i64.(m)]},
+          {"sum4", [i64.(1), i64.(min), i64.(m), i64.(5)]},
+          {"sum4", [i64.(m), i64.(m), i64.(min), i64.(1 <<< 32)]},
+          {"mix", [u32.(1), i64.(m), u64.(min), u32.(4)]},
+          {"mix", [u32.(0xFFFF_FFFF), i64.(min), u64.(m), u32.(0)]},
+          {"pack", [u32.(1), i64.(min), i64.(m)]},
+          {"pack", [u32.(0x8000_0000), i64.(1 <<< 32), i64.(m - 1)]},
+          {"rtIdNum", [route.("rt-none")]},
+          {"rtIdNum", [route.("rt-id")]},
+          {"rtIdNum", [route.("rt-bad")]},
+          {"step4", [i64.(0)]},
+          {"step4", [i64.(min)]},
+          {"step4", [i64.(m)]},
+          {"routeIdn", [i64.(m)]},
+          {"routeIdn", [i64.(0)]},
+          {"routeIdn", [i64.(min)]},
+          {"routeIdn", [i64.(5)]},
+          {"routeStep", [route.("rt-none")]},
+          {"routeStep", [route.("rt-id")]},
+          {"routeStep", [route.("rt-bad")]}
+        ]
+
+    assert agree_proto!(dir, "i64", funs, reps, cases)
+  end
+
   test "a byte literal shared by two functions is one COMDAT group" do
     dir = tmp_dir()
 
@@ -1885,6 +2052,210 @@ defmodule Muro.EmitAsmTest do
   defp unescape(<<"\\", c, rest::binary>>, acc), do: unescape(rest, acc <> <<c>>)
   defp unescape(<<c, rest::binary>>, acc), do: unescape(rest, acc <> <<c>>)
 
+  defp write_i64!(dir, stem, body) do
+    File.write!(Path.join(dir, "#{stem}.muro"), body)
+  end
+
+  # Signed division and long multiply are helpers. A mnemonic of that
+  # name would be Thumb-2, which this image does not emit.
+  defp refute_thumb2(source) do
+    refute source =~ ~r/^\s+(sdiv|udiv|smull|umull|mls|smlal|umlal|mla)\b/m
+  end
+
+  defp i64_book do
+    shifts =
+      for {op, name} <- [{"shli", "shl"}, {"shri", "shr"}],
+          s <- [0, 1, 31, 32, 33, 63, 64, 65] do
+        """
+        def #{name}#{s} : run Π (+ n : I64) → I64 :=
+          λ (+ n : I64) → #{op} n #{s}
+        """
+      end
+      |> Enum.join("\n")
+
+    nats =
+      for {n, name} <- [
+            {0, "nat0"},
+            {1, "nat1"},
+            {1 <<< 32, "nat32"},
+            {1 <<< 63, "nat63"},
+            {(1 <<< 64) - 1, "natM1"},
+            {1 <<< 64, "nat64"}
+          ] do
+        "def #{name} : run I64 := toI64 #{n}\n"
+      end
+      |> Enum.join()
+
+    """
+    data Hold : Type where
+      hold : Π (+ n : I64) → Hold
+
+    data Wide : Type where
+      wide : Π (+ a : U8) → Π (+ n : I64) → Π (+ c : U8) → Wide
+
+    unboxed data Pair64 : Type where
+      pair64 : Π (+ a : I64) → Π (+ b : U32) → Pair64
+
+    data Route : Type where
+      rt-none : Route
+      rt-id : Route
+      rt-bad : Route
+
+    def add64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → addi n m
+
+    def sub64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → subi n m
+
+    def neg64 : run Π (+ n : I64) → I64 :=
+      λ (+ n : I64) → subi (toI64 0) n
+
+    def mul64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → muli n m
+
+    def and64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → andi n m
+
+    def or64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → ori n m
+
+    def xor64 : run Π (+ n : I64) → Π (+ m : I64) → I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → xori n m
+
+    def not64 : run Π (+ n : I64) → I64 :=
+      λ (+ n : I64) → noti n
+
+    def eq64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) → eqi n m
+
+    def lt64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) → lti n m
+
+    def le64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) → lei n m
+
+    def gt64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) → lti m n
+
+    def ge64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) → lei m n
+
+    def ne64 : run Π (+ n : I64) → Π (+ m : I64) → WBool :=
+      λ (+ n : I64) → λ (+ m : I64) →
+        match (eqi n m) motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue
+
+    #{shifts}
+    def div64 : run Π (+ n : I64) → Π (+ d : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ d : I64) → divi n d
+
+    def rem64 : run Π (+ n : I64) → Π (+ d : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ d : I64) → remi n d
+
+    def qOr0 : run Π (+ n : I64) → Π (+ d : I64) → I64 :=
+      λ (+ n : I64) → λ (+ d : I64) →
+        match (divi n d) motive (λ _ → I64) | wsome q => q | wnone => toI64 0
+
+    def cadd64 : run Π (+ n : I64) → Π (+ m : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → addc n m
+
+    def csub64 : run Π (+ n : I64) → Π (+ m : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → subc n m
+
+    def cmul64 : run Π (+ n : I64) → Π (+ m : I64) → Opt I64 :=
+      λ (+ n : I64) → λ (+ m : I64) → mulc n m
+
+    def asU64i : run Π (+ n : I64) → U64 :=
+      λ (+ n : I64) → asU64 n
+
+    def asU32i : run Π (+ n : I64) → U32 :=
+      λ (+ n : I64) → asU32 n
+
+    def asU8i : run Π (+ n : I64) → U8 :=
+      λ (+ n : I64) → asU8 n
+
+    def asI64u : run Π (+ n : U64) → I64 :=
+      λ (+ n : U64) → asI64 n
+
+    def asI8 : run Π (+ n : U8) → I64 :=
+      λ (+ n : U8) → asI64 n
+
+    def asI32 : run Π (+ n : U32) → I64 :=
+      λ (+ n : U32) → asI64 n
+
+    #{nats}
+    def none64 : run Opt I64 := wnone
+
+    def some64 : run Π (+ n : I64) → Opt I64 :=
+      λ (+ n : I64) → wsome n
+
+    def take64 : run Π (+ o : Opt I64) → I64 :=
+      λ (+ o : Opt I64) →
+        match o motive (λ _ → I64) | wsome n => n | wnone => toI64 0
+
+    def idOpt : run Π (+ o : Opt I64) → Opt I64 :=
+      λ (+ o : Opt I64) → o
+
+    def passedNone : run Opt I64 := idOpt wnone
+
+    def passedSome : run Π (+ n : I64) → Opt I64 :=
+      λ (+ n : I64) → idOpt (wsome n)
+
+    def mkHold : run Π (+ n : I64) → Hold :=
+      λ (+ n : I64) → hold n
+
+    def unHold : run Π (+ h : Hold) → I64 :=
+      λ (+ h : Hold) → match h motive (λ _ → I64) | hold n => n
+
+    def mkWide : run Π (+ a : U8) → Π (+ n : I64) → Π (+ c : U8) → Wide :=
+      λ (+ a : U8) → λ (+ n : I64) → λ (+ c : U8) → wide a n c
+
+    def wideSum : run Π (+ w : Wide) → I64 :=
+      λ (+ w : Wide) →
+        match w motive (λ _ → I64)
+          | wide a n c => addi n (addi (asI64 a) (asI64 c))
+
+    def mkPair : run Π (+ a : I64) → Π (+ b : U32) → Pair64 :=
+      λ (+ a : I64) → λ (+ b : U32) → pair64 a b
+
+    def pairSum : run Π (+ p : Pair64) → I64 :=
+      λ (+ p : Pair64) →
+        match p motive (λ _ → I64) | pair64 a b => addi a (asI64 b)
+
+    def sum3 : run Π (+ a : I64) → Π (+ b : I64) → Π (+ c : I64) → I64 :=
+      λ (+ a : I64) → λ (+ b : I64) → λ (+ c : I64) → addi (addi a b) c
+
+    def sum4 : run Π (+ a : I64) → Π (+ b : I64) → Π (+ c : I64) → Π (+ d : I64) → I64 :=
+      λ (+ a : I64) → λ (+ b : I64) → λ (+ c : I64) → λ (+ d : I64) →
+        addi (addi (addi a b) c) d
+
+    def mix : run Π (+ a : U32) → Π (+ b : I64) → Π (+ c : U64) → Π (+ d : U32) → U64 :=
+      λ (+ a : U32) → λ (+ b : I64) → λ (+ c : U64) → λ (+ d : U32) →
+        addi (addi (addi (asU64 a) (asU64 b)) c) (asU64 d)
+
+    def pack : run Π (+ a : U32) → Π (+ b : I64) → Π (+ c : I64) → I64 :=
+      λ (+ a : U32) → λ (+ b : I64) → λ (+ c : I64) → addi (addi (asI64 a) b) c
+
+    def rtIdNum : run Π (+ r : Route) → I64 :=
+      λ (+ r : Route) →
+        match r motive (λ _ → I64)
+          | rt-none => toI64 0
+          | rt-id => toI64 1
+          | rt-bad => subi (toI64 0) (toI64 1)
+
+    def step4 : run Π (+ n : I64) → I64 :=
+      λ (+ n : I64) → addi n (toI64 4)
+
+    def routeIdn : run Π (+ n : I64) → I64 :=
+      λ (+ n : I64) →
+        match (lti n (toI64 0)) motive (λ _ → I64)
+          | wtrue => toI64 0
+          | wfalse => n
+
+    def routeStep : run Π (+ r : Route) → I64 :=
+      λ (+ r : Route) → routeIdn (step4 (rtIdNum r))
+    """
+  end
+
   # No arena, no Nat runtime, no semihosting, and nothing undefined: the
   # object links against no library.
   defp assert_zero_heap(dir, stem, source) do
@@ -2129,7 +2500,9 @@ defmodule Muro.EmitAsmTest do
   defp bytes_list(""), do: "0"
   defp bytes_list(b), do: b |> :binary.bin_to_list() |> Enum.join(", ")
 
-  defp encode({:word, :u64, n}, _lay, _reps), do: [n &&& 0xFFFFFFFF, n >>> 32]
+  defp encode({:word, k, n}, _lay, _reps) when k in [:u64, :i64],
+    do: [n &&& 0xFFFFFFFF, n >>> 32]
+
   defp encode({:word, _k, n}, _lay, _reps), do: [n]
   defp encode(true, _lay, _reps), do: [1]
   defp encode(false, _lay, _reps), do: [0]
@@ -2168,8 +2541,8 @@ defmodule Muro.EmitAsmTest do
   end
 
   # AAPCS, read independently of asm_proto.ex: each live field takes
-  # whole words, a U64 starts at an even word, and a struct holding a
-  # U64 is a whole number of 8-byte units.
+  # whole words, a U64 or an I64 starts at an even word, and a struct
+  # holding either is a whole number of 8-byte units.
   defp struct_layout(d, reps) do
     {kind, [{_c, fs}]} = Map.fetch!(reps, d)
     if kind not in [:value, :boxed], do: flunk("#{d} is not a flat struct")
@@ -2185,7 +2558,7 @@ defmodule Muro.EmitAsmTest do
   end
 
   defp shape(lay, _reps) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
-  defp shape(:u64, _reps), do: {2, 8, :r2}
+  defp shape(k, _reps) when k in [:u64, :i64], do: {2, 8, :r2}
   defp shape(:slice, _reps), do: {2, 4, :r2}
   defp shape({:opt, :opaque}, _reps), do: {2, 4, :r2}
 
