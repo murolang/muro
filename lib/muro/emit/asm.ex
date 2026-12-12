@@ -6,9 +6,10 @@ defmodule Muro.Emit.Asm do
   The text is what the assembler translates. A book that stays in the
   Nat fragment is the boxed Peano arena this file already emits: a
   closed numeral is the successor chain for `suc`. A book whose live
-  layouts are words, all-nullary data, `Opt` of a one-word payload or
-  of `U64`, slices, unboxed products, and flat single-constructor
-  boxed data is the zero-heap protocol image in `Muro.Emit.AsmProto`. Each session
+  layouts are words, `Nat` as a checked 64-bit word, all-nullary data,
+  `Opt` of a one-word payload or of `U64`, slices, unboxed products,
+  and flat single-constructor boxed data is the zero-heap protocol
+  image in `Muro.Emit.AsmProto`. Each session
   the stepper fragment covers is a zero-heap step function after the
   runs (`Muro.Emit.AsmSession`); a session outside it is omitted with a
   comment, and never refuses the book. A refusal is
@@ -757,8 +758,8 @@ defmodule Muro.Emit.Asm do
   # -- partial books ------------------------------------------------------
 
   # One run outside the fragment is omitted. The image (Nat arena or
-  # protocol) is chosen from the runs that stay, so a Nat wrapper does
-  # not pull the arena into a protocol book, and a string does not
+  # protocol) is chosen from the runs that stay, so a Nat run beside a
+  # word or a slice stays on the protocol image, and a string does not
   # refuse a Nat book. A run that would call an omitted run refuses
   # the book. Nothing is printed until the file is produced.
   defp render_skip(book, stem, mode, prefix) do
@@ -881,8 +882,10 @@ defmodule Muro.Emit.Asm do
   end
 
   defp image_fit?(true, {:proto, _}), do: true
+  defp image_fit?(true, {:both, _}), do: true
   defp image_fit?(false, :nat), do: true
   defp image_fit?(false, {:nat, reason}) when is_binary(reason), do: true
+  defp image_fit?(false, {:both, _}), do: true
   defp image_fit?(_, _), do: false
 
   defp class_reason({:skip, reason}) when is_binary(reason), do: reason
@@ -942,6 +945,10 @@ defmodule Muro.Emit.Asm do
             else: {:error, AsmScope.line(fun.name, "outside the Nat fragment")}
 
         cond do
+          # A Nat run the protocol image can also lower stays `:both`.
+          # A book of only those runs keeps the arena. One protocol run
+          # keeps the Nat runs on the protocol image.
+          proto_keep?(proto) and nat == :ok -> {:both, proto}
           proto_keep?(proto) -> {:proto, proto}
           nat == :ok -> {:nat, error_reason(proto)}
           scope_ok?([fun]) -> {:skip, error_reason(nat)}
@@ -985,7 +992,7 @@ defmodule Muro.Emit.Asm do
   end
 
   defp proto_ctx(book, funs, names) do
-    base = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}}
+    base = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
     {ctx, _first} = AsmProto.bind_sigs(funs, base)
     ctx
   end

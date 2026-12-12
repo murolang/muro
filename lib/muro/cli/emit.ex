@@ -150,7 +150,7 @@ defmodule Muro.CLI.Emit do
         type: :boolean,
         default: "false",
         doc:
-          "With --backend asm, emit the runs that fit the Cortex-M0 fragment and skip each run that does not. A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`, in book order. The reason is `asm:scope: run <name>: <detail>`, naming the construct that is outside the fragment, or `c:string: run <name>` or `c:lambda: run <name>` when that is the refusal. Use it when a protocol book also carries a Nat wrapper that only a closed test equation calls, and you are linking several books into one firmware image. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. An emitted run, a fold step, a stream step, or a session that calls a skipped run refuses the book. The message names the caller, the callee, and the reason, and nothing is written. A book whose every run is skipped is refused. Proofs are unchanged: spec and evidence are still omitted. Absent, one run outside the fragment refuses the whole book. The message names the first such run in book order. Other backends refuse the flag."
+          "With --backend asm, emit the runs that fit the Cortex-M0 fragment and skip each run that does not. A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`, in book order. The reason is `asm:scope: run <name>: <detail>`, naming the construct that is outside the fragment, or `c:string: run <name>` or `c:lambda: run <name>` when that is the refusal. Use it when a protocol book also carries a run outside the fragment, such as a run whose result has layout `Unit`, and you are linking several books into one firmware image. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. An emitted run, a fold step, a stream step, or a session that calls a skipped run refuses the book. The message names the caller, the callee, and the reason, and nothing is written. A book whose every run is skipped is refused. Proofs are unchanged: spec and evidence are still omitted. Absent, one run outside the fragment refuses the whole book. The message names the first such run in book order. Other backends refuse the flag."
       },
       %{
         name: :asm_prefix,
@@ -233,7 +233,7 @@ defmodule Muro.CLI.Emit do
             {"muro emit http.muro --backend asm --asm-prefix http_",
              "Prefix every symbol so this book can be linked beside another."},
             {"muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_",
-             "Skip a Nat wrapper, prefix the rest, and link ws_has beside http_has."},
+             "Skip a run outside the fragment, prefix the rest, and link ws_has beside http_has."},
             {"muro emit book.muro --backend asm --explain",
              "Name every run outside the Cortex-M0 fragment."}
           ],
