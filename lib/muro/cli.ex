@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|ui> ..."
+  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -54,30 +54,38 @@ defmodule Muro.CLI do
       ),
       Muro.CLI.Text.section(
         "COMMANDS",
-        Muro.CLI.Text.stack([
-          {"check [path.muro ...] [--fuel N]",
-           "Type-check one or more books, or the built-in book when no path is given. --expect-refused NAME requires that requirement to fail."},
-          {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
-          {"gen [--check] [--skip-check]",
-           "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
-          {"init [--ci github] [--backend NAME] [--cargo-metadata]",
-           "Write the one manifest this directory calls for."},
-          {"skills add", "Write the agent guidance into AGENTS.md and .agents/skills/."},
-          {"deps.get", "Fetch muro_deps and write muro.lock."},
-          {[
-             "mutate path.muro [--only NAME] [--json] [--fuel N]",
-             "    [--max-mutants-per-def N] [--max-survivors N]"
-           ], "Change run definitions and report which evidence still holds."},
-          {[
-             "synth path.muro [--on NAME] [--oracle NAME] [--depth N]",
-             "    [--fuel N] [--out out.muro] [--json]"
-           ], "Search a version space. Exit 0 is a checked homomorphism."},
-          {"fill path.muro --def NAME [--bound N]",
-           "Fill one definition body by search. The checker decides."},
-          {"ui path.muro",
-           "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
-        ])
+        Enum.join(
+          [
+            Muro.CLI.Text.stack([
+              {"check [path.muro ...] [--fuel N]",
+               "Type-check one or more books, or the built-in book when no path is given. --expect-refused NAME requires that requirement to fail."},
+              {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
+               "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
+              {"gen [--check] [--skip-check]",
+               "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
+              {"init [--ci github] [--backend NAME] [--cargo-metadata]",
+               "Write the one manifest this directory calls for."},
+              {"skills add", "Write the agent guidance into AGENTS.md and .agents/skills/."},
+              {"deps.get", "Fetch muro_deps and write muro.lock."},
+              {[
+                 "mutate path.muro [--only NAME] [--json] [--fuel N]",
+                 "    [--max-mutants-per-def N] [--max-survivors N]"
+               ], "Change run definitions and report which evidence still holds."},
+              {[
+                 "synth path.muro [--on NAME] [--oracle NAME] [--depth N]",
+                 "    [--fuel N] [--out out.muro] [--json]"
+               ], "Search a version space. Exit 0 is a checked homomorphism."},
+              {"fill path.muro --def NAME [--bound N]",
+               "Fill one definition body by search. The checker decides."}
+            ]),
+            "    trace SPEC.muro TRACE.ndjson  Check a trace, or --generate.",
+            Muro.CLI.Text.stack([
+              {"ui path.muro",
+               "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
+            ])
+          ],
+          "\n"
+        )
       ),
       Muro.CLI.Text.section(
         "GETTING STARTED",
@@ -148,6 +156,7 @@ defmodule Muro.CLI do
       Muro.CLI.Mutate.help(),
       Muro.CLI.Synth.help(),
       Muro.CLI.Fill.help(),
+      Muro.CLI.Trace.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -168,6 +177,7 @@ defmodule Muro.CLI do
   defp dispatch(["mutate" | rest]), do: command(rest, Muro.CLI.Mutate)
   defp dispatch(["synth" | rest]), do: command(rest, Muro.CLI.Synth)
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
+  defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -185,7 +195,18 @@ defmodule Muro.CLI do
   defp help_command(["skills", "add"]), do: shown(Muro.CLI.Skills.help())
 
   defp help_command([name])
-       when name in ["check", "emit", "gen", "init", "deps.get", "mutate", "synth", "fill", "ui"] do
+       when name in [
+              "check",
+              "emit",
+              "gen",
+              "init",
+              "deps.get",
+              "mutate",
+              "synth",
+              "fill",
+              "trace",
+              "ui"
+            ] do
     shown(module(name).help())
   end
 
@@ -201,6 +222,7 @@ defmodule Muro.CLI do
   defp module("mutate"), do: Muro.CLI.Mutate
   defp module("synth"), do: Muro.CLI.Synth
   defp module("fill"), do: Muro.CLI.Fill
+  defp module("trace"), do: Muro.CLI.Trace
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -241,7 +263,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill|trace)\b/,
       message,
       "muro \\1"
     )

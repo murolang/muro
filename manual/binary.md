@@ -85,6 +85,8 @@ muro deps.get
 muro mutate path.muro [--only NAME] [--json] [--fuel N] [--max-mutants-per-def N] [--max-survivors N]
 muro synth path.muro [--on NAME] [--oracle NAME] [--depth N] [--out out.muro] [--fuel N] [--json]
 muro fill path.muro --def NAME [--bound N] [--fuel N]
+muro trace SPEC.muro TRACE.ndjson [--protocol NAME] [--complete] [--require-all-actions] [--require-all-branches] [--json] [--fuel N]
+muro trace --generate SPEC.muro [--protocol NAME] [--limit N] [--max-steps N] [--fuel N]
 muro --version
 ```
 
@@ -95,6 +97,8 @@ muro --version
 Each command takes the same flags as its Mix task and prints the same lines. Where a Mix task raises, the executable prints that message on stderr and exits 1. `muro mutate` exits 1 when survivors exceed `--max-survivors` and exits 2 when the book does not check, as `mix muro.mutate` does. Each classified mutant prints `<id> <operator> <outcome>` on standard error. A run that builds no mutants prints no such line. `muro synth` prints the book on standard output unless `--out` is set, and prints the report on standard error. It exits 0 when that book checks and contains the homomorphism of the synthesized ranking. It exits 1 for a report, including a policy whose environment does not define the homomorphism. It exits 2 when the book does not check, when the book has no `step` and no observations to synthesize against, and when `--on` is not an accepted value, as `mix muro.synth` does. The page is [Synthesis](synth.md).
 
 `muro fill path.muro --def name` writes one definition body by search. The body starts as `?`. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`, and it certifies nothing beyond the checker. The page is [Fill](fill.md).
+
+`muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. `--limit` defaults to 16 and `--max-steps` defaults to 32. The page is [Traces](trace.md).
 
 The executable never compiles a host application and never starts one. That holds outside a Mix project and inside one. A suite that calls an `impl:` keeps using `mix muro.*`, because that suite needs the host compiled. The executable does not load a Mix project, so a lone `:muro` key in `mix.exs` is not a manifest for it. Write `muro.exs` or `muro.toml`. `muro init` in a directory with `mix.exs` writes `muro.exs`.
 

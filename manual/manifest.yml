@@ -176,6 +176,11 @@ pages:
     title: Fill
     summary: mix muro.fill writes one definition body by search. The checker decides.
     section: Tools
+  - file: trace.md
+    slug: trace
+    title: Traces
+    summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
+    section: Tools
   - file: mutate.md
     slug: mutate
     title: Mutation

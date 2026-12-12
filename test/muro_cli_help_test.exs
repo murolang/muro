@@ -13,6 +13,7 @@ defmodule Muro.CliHelpTest do
     Muro.CLI.Mutate,
     Muro.CLI.Synth,
     Muro.CLI.Fill,
+    Muro.CLI.Trace,
     Muro.CLI.Ui
   ]
 
@@ -26,6 +27,7 @@ defmodule Muro.CliHelpTest do
     "mutate",
     "synth",
     "fill",
+    "trace",
     "ui"
   ]
 
@@ -47,6 +49,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
+    "https://muro-lang.dev/docs/trace",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",
@@ -100,6 +103,7 @@ defmodule Muro.CliHelpTest do
           "mutate",
           "synth",
           "fill",
+          "trace",
           "ui"
         ] do
       assert text =~ command
@@ -313,6 +317,17 @@ defmodule Muro.CliHelpTest do
     assert fill =~ "https://muro-lang.dev/docs/fill"
     assert fill =~ "import or param"
     assert fill =~ "A spec is kept the same way."
+
+    trace = Muro.CLI.Trace.help()
+    assert trace =~ "Default: #{Muro.Trace.default_limit()}."
+    assert trace =~ "Default: #{Muro.Trace.default_max_steps()}."
+    assert trace =~ "Default: #{Muro.Check.default_fuel()}."
+    assert trace =~ "https://muro-lang.dev/docs/trace"
+    assert trace =~ "--protocol"
+    assert trace =~ "--complete"
+    assert trace =~ "--require-all-actions"
+    assert trace =~ "--require-all-branches"
+    assert trace =~ "--generate"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
@@ -336,6 +351,7 @@ defmodule Muro.CliHelpTest do
           {["mutate", "--nope"], "--nope"},
           {["synth", "--nope"], "--nope"},
           {["fill", "--nope"], "--nope"},
+          {["trace", "--nope"], "--nope"},
           {["ui", "--nope"], "--nope"},
           {["check", "--fuel"], "--fuel"}
         ] do

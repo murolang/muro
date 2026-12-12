@@ -23,8 +23,9 @@ Current release: 0.27.26.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
 - `muro synth path.muro` searches a version space; exit 0 is the checked homomorphism.
 - `muro fill path.muro --def name` writes one `?` body by search. The checker decides.
+- `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes valid traces. `--limit` defaults to 16 and `--max-steps` defaults to 32.
 - `muro mutate path.muro` reports which evidence fails when a `run` definition changes.
-- The archive tasks are `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+- The archive tasks are `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 - Inside a project that depends on muro, the project's copy runs after `app.start`. Otherwise the archive's copy runs and the host is neither compiled nor started.
 - `mix muro --version` prints the copy that ran. `mix run --no-start` does not see the archive.
 - `mix muro.gen` writes the modules a manifest names. A `[[refused]]` entry is checked and not emitted. `mix muro.gen --check` fails when a committed file and its book disagree, and prints `refused as expected` for a book that fails the requirements it names.
@@ -82,6 +83,7 @@ Current release: 0.27.26.
 
 - [Synthesis](https://muro-lang.dev/docs/synth): `mix muro.synth` searches a version space of predicate programs on a checked environment.
 - [Fill](https://muro-lang.dev/docs/fill): `mix muro.fill` writes one definition body by search. The checker decides.
+- [Traces](https://muro-lang.dev/docs/trace): `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces.
 - [Mutation](https://muro-lang.dev/docs/mutate): `mix muro.mutate` reports which evidence fails when a `run` definition changes.
 - [Visual explorer](https://muro-lang.dev/docs/explorer): `muro_visor` draws a checked book. The compiler does not start the explorer.
 - [Committed modules](https://muro-lang.dev/docs/gen): A manifest names each book and target. `mix muro.gen` writes them. `--check` fails when the file and the book disagree. A `[[refused]]` entry names a book that must fail the requirements in `breaks`. Nothing is emitted for it.

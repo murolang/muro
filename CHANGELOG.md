@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.27.29
+
+This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
+
+`muro trace SPEC.muro TRACE.ndjson` steps the session or the choreography in the order the book already uses. A session steps the elaborated protocol. A choreography steps `Muro.Choreo.advance/2`. `--protocol NAME` selects the declaration when the book has more than one. `--complete` requires every instance to reach end. `--require-all-actions` and `--require-all-branches` fail when a static action or branch was not observed. `--json` prints one object.
+
+`muro trace --generate SPEC.muro` writes NDJSON. `--limit` defaults to 16 and `--max-steps` defaults to 32. The same book and the same bounds write the same text. Each trace is one instance, with id `1`, `2`, and so on. A line that starts with `#` is a comment.
+
+The page is [Traces](manual/trace.md).
+
 ## 0.27.26
 
 This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.

@@ -32,7 +32,7 @@ mix archive.install hex muro
 
 A pinned version: `mix archive.install hex muro 0.27.26`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.27.26.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
-The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
 **Hex dependency**, inside a Mix project:
 
