@@ -77,7 +77,7 @@ defmodule Muro.EmitPythonReprNumberTest do
   test "python and elixir agree on the number shapes" do
     dir = tmp("rows")
     File.write!(Path.join(dir, "rows.muro"), row_book())
-    assert {:ok, [file]} = Muro.emit_python(Path.join(dir, "rows.muro"))
+    assert {:ok, [file, _pyi]} = Muro.emit_python(Path.join(dir, "rows.muro"))
     source = File.read!(file)
     assert source =~ "def muro_repr_decode_num("
     assert source =~ "_muro_float = float"
@@ -209,7 +209,7 @@ defmodule Muro.EmitPythonReprNumberTest do
   test "python and elixir agree on digit strings past the 4,300-digit limit" do
     dir = tmp("digits")
     File.write!(Path.join(dir, "rows.muro"), row_book())
-    assert {:ok, [file]} = Muro.emit_python(Path.join(dir, "rows.muro"))
+    assert {:ok, [file, _pyi]} = Muro.emit_python(Path.join(dir, "rows.muro"))
     source = File.read!(file)
     assert source =~ "def muro_repr_digits_int("
     assert source =~ "def muro_repr_digits_text("
@@ -789,7 +789,7 @@ defmodule Muro.EmitPythonReprNumberTest do
   defp empty, do: %{by_name: %{}, by_index: %{}}
 
   defp emit_source!(src, name) do
-    assert {:ok, [file]} = emit_try(src, name)
+    assert {:ok, [file, _pyi]} = emit_try(src, name)
     File.read!(file)
   end
 
