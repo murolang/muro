@@ -758,8 +758,8 @@ defmodule Muro.Emit.Asm do
   # -- partial books ------------------------------------------------------
 
   # One run outside the fragment is omitted. The image (Nat arena or
-  # protocol) is chosen from the runs that stay, so a Nat wrapper does
-  # not pull the arena into a protocol book, and a string does not
+  # protocol) is chosen from the runs that stay, so a Nat run beside a
+  # word or a slice stays on the protocol image, and a string does not
   # refuse a Nat book. A run that would call an omitted run refuses
   # the book. Nothing is printed until the file is produced.
   defp render_skip(book, stem, mode, prefix) do

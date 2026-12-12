@@ -335,7 +335,7 @@ Without `--asm-skip-unsupported`, a string is refused before a file is written (
 
 ### Partial books and prefixes
 
-`--asm-skip-unsupported` emits each run that fits the fragment and skips each run that does not. Use it when a protocol book also carries a Nat wrapper that only a closed test equation calls, and several emitted books are assembled into one firmware image. It is a build convenience. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. Skipping does not change a proof. Spec and evidence are still omitted, and the checker is unchanged.
+`--asm-skip-unsupported` emits each run that fits the fragment and skips each run that does not. Use it when a protocol book also carries a run outside the fragment, such as a run whose result has layout `Unit`, and several emitted books are assembled into one firmware image. It is a build convenience. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. Skipping does not change a proof. Spec and evidence are still omitted, and the checker is unchanged.
 
 A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`. The order is the book's run order, then a generated step that an emitted run reaches and that does not fit. An unreachable generated step of a skipped run is not listed.
 

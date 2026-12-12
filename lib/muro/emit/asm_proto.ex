@@ -1844,7 +1844,7 @@ defmodule Muro.Emit.AsmProto do
     """
   end
 
-  # The undefined-instruction trap. A HardFault handler in the harness
+  # The breakpoint trap. A HardFault handler in the harness
   # observes it. The body does not return.
   defp helper("muro_trap") do
     """
