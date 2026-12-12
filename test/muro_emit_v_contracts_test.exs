@@ -1,0 +1,309 @@
+defmodule Muro.EmitVContractsTest do
+  use ExUnit.Case, async: true
+
+  # Bytes of `Muro.Emit.V.render/2` on the erased book, before contracts.
+  @golden %{
+    "examples/half_ok.muro" => "5171c54ddedae8bb2edf73aabbce63fc4069391ed59e4e683d3fc1a2aa20cece",
+    "examples/word_kind.muro" =>
+      "b64d7ebec74eb21c98ef44e1d9b1c6d6ae40aa001f2a8a7cb2f4fff9c096302d",
+    "examples/ping.muro" => "a2eacfd6f30957791d4905105b6391744dc977b16e98967fa349ac768e811bf0"
+  }
+
+  test "default render matches the pre-change bytes" do
+    for {rel, hash} <- @golden do
+      raw = load!(rel)
+      plain = render_erased!(raw, rel)
+      assert sha(plain) == hash, rel
+      assert plain == render!(raw, rel, contracts: false)
+      assert plain == render!(raw, rel, module: nil)
+      assert plain == render!(raw, rel, contracts: true)
+      refute plain =~ "requires and ensures"
+    end
+  end
+
+  test "inc, words, sliceLen, shifts, and bitwise land between the signature and the brace" do
+    {plain, src} =
+      pair!(~s"""
+      def inc : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+      def inc-ok : evidence Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {inc n ≡ addi n (toU32 1) : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+      def flag : run Π (n : U32) → U32 := λ (n : U32) → n
+      def flag-no : evidence Π (n : U32) → Π (h : {lti n (toU32 1) ≡ wfalse : WBool}) → {flag n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 1) ≡ wfalse : WBool}) → refl
+      def wide : run Π (n : I64) → I64 := λ (n : I64) → addi n (toI64 1)
+      def wide-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → {wide n ≡ addi n (toI64 1) : I64} :=
+        λ (n : I64) → λ (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → refl
+      def b : run Π (n : U8) → U8 := λ (n : U8) → addi n (toU8 1)
+      def b-ok : evidence Π (n : U8) → Π (h : {lti n (toU8 255) ≡ wtrue : WBool}) → {b n ≡ addi n (toU8 1) : U8} :=
+        λ (n : U8) → λ (h : {lti n (toU8 255) ≡ wtrue : WBool}) → refl
+      def w : run Π (n : U64) → U64 := λ (n : U64) → addi n (toU64 1)
+      def w-ok : evidence Π (n : U64) → Π (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → {w n ≡ addi n (toU64 1) : U64} :=
+        λ (n : U64) → λ (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → refl
+      def sl : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+      def sl-ok : evidence Π (s : Slice) → {sl s ≡ sliceLen s : U64} :=
+        λ (s : Slice) → refl
+      def sh1 : run Π (n : U32) → U32 := λ (n : U32) → shli n 1
+      def sh1-ok : evidence Π (n : U32) → {sh1 n ≡ shli n 1 : U32} :=
+        λ (n : U32) → refl
+      def mask : run Π (n : U32) → U32 := λ (n : U32) → andi n (toU32 7)
+      def mask-ok : evidence Π (n : U32) → {mask n ≡ andi n (toU32 7) : U32} :=
+        λ (n : U32) → refl
+      def yes : run Π (n : U32) → WBool := λ (n : U32) → wtrue
+      def yes-ok : evidence Π (n : U32) → {yes n ≡ wtrue : WBool} :=
+        λ (n : U32) → refl
+      def no : run Π (n : U32) → WBool := λ (n : U32) → wfalse
+      def no-ok : evidence Π (n : U32) → {no n ≡ wfalse : WBool} :=
+        λ (n : U32) → refl
+      """)
+
+    assert src =~
+             "pub fn inc(n u32) u32\n\trequires n < u32(4294967295)\n\tensures result == n + 1\n{"
+
+    assert src =~ "return u32(u64(n) + u64(u32(1)))"
+    assert src =~ "pub fn flag(n u32) u32\n\trequires !(n < 1)\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn wide(n i64) i64\n\trequires n < i64(9223372036854775807)\n\tensures result == n + 1\n{"
+
+    assert src =~ "pub fn b(n u8) u8\n\trequires n < 255\n\tensures result == n + 1\n{"
+
+    assert src =~
+             "pub fn w(n u64) u64\n\trequires n < u64(18446744073709551615)\n\tensures result == n + 1\n{"
+
+    assert src =~ "pub fn sl(s []u8) u64\n\tensures result == u64(s.len)\n{"
+    assert src =~ "pub fn sh1(n u32) u32\n\tensures result == n << 1\n{"
+    assert src =~ "pub fn mask(n u32) u32\n\tensures result == n & 7\n{"
+    assert src =~ "pub fn yes(_muro__u_0 u32) bool\n\tensures result\n{"
+    assert src =~ "pub fn no(_muro__u_0 u32) bool\n\tensures !result\n{"
+
+    assert src =~
+             "This module uses requires and ensures. It needs a V that accepts them. Check it with v verify."
+
+    refute plain =~ "\trequires"
+    refute plain =~ "\tensures"
+    refute plain =~ "requires and ensures"
+  end
+
+  test "equal hypothesis lists merge and a unique longer list wins" do
+    {_plain, src} =
+      pair!(~s"""
+      def id : run Π (n : U32) → U32 := λ (n : U32) → n
+      def one : evidence Π (n : U32) → Π (h : {lei n n ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lei n n ≡ wtrue : WBool}) → refl
+      def two : evidence Π (n : U32) → Π (h : {lei n n ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lei n n ≡ wtrue : WBool}) → refl
+      """)
+
+    assert count(src, "\trequires ") == 1
+    assert count(src, "\tensures ") == 1
+    assert src =~ "requires n <= n\n\tensures result == n\n{"
+
+    {_plain, longer} =
+      pair!(~s"""
+      def id : run Π (n : U32) → U32 := λ (n : U32) → n
+      def short : evidence Π (n : U32) → Π (h : {lti n (toU32 10) ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 10) ≡ wtrue : WBool}) → refl
+      def long : evidence Π (n : U32) → Π (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → Π (h2 : {lei n n ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → λ (h2 : {lei n n ≡ wtrue : WBool}) → refl
+      """)
+
+    assert longer =~ "requires n < u32(4294967295)\n\trequires n <= n\n\tensures result == n\n{"
+    refute longer =~ "n < 10"
+  end
+
+  test "incomparable hypothesis lists and a tied length attach nothing" do
+    {plain, tie} =
+      pair!(~s"""
+      def id : run Π (n : U32) → U32 := λ (n : U32) → n
+      def left : evidence Π (n : U32) → Π (h : {lti n (toU32 10) ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 10) ≡ wtrue : WBool}) → refl
+      def right : evidence Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert tie == plain
+
+    {plain, perm} =
+      pair!(~s"""
+      def id : run Π (n : U32) → U32 := λ (n : U32) → n
+      def ab : evidence Π (n : U32) → Π (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → Π (h2 : {lei n n ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → λ (h2 : {lei n n ≡ wtrue : WBool}) → refl
+      def ba : evidence Π (n : U32) → Π (h1 : {lei n n ≡ wtrue : WBool}) → Π (h2 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {id n ≡ n : U32} :=
+        λ (n : U32) → λ (h1 : {lei n n ≡ wtrue : WBool}) → λ (h2 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert perm == plain
+  end
+
+  test "axiom, spec, other runs, Nat, divi, and a non-literal shift are omitted" do
+    assert unchanged?(~s"""
+           def inc : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+           axiom trust : evidence Π (n : U32) → {inc n ≡ addi n (toU32 1) : U32}
+           def via : evidence Π (n : U32) → {inc n ≡ addi n (toU32 1) : U32} :=
+             λ (n : U32) → trust n
+           """)
+
+    assert unchanged?(~s"""
+           def IsEven : spec Π (n : Nat) → Type :=
+             λ (n : Nat) →
+               match n motive (λ _ → Type)
+                 | 0 => Unit
+                 | suc _ => Empty
+           def idn : run Π (n : Nat) → Nat := λ (n : Nat) → n
+           def idn-even : evidence Π (n : Nat) → Π (h : IsEven n) → {idn n ≡ n : Nat} :=
+             λ (n : Nat) → λ (h : IsEven n) → refl
+           """)
+
+    assert unchanged?(~s"""
+           def id : run Π (n : U32) → U32 := λ (n : U32) → n
+           def call : run Π (n : U32) → U32 := λ (n : U32) → id n
+           def call-ok : evidence Π (n : U32) → {call n ≡ id n : U32} :=
+             λ (n : U32) → refl
+           """)
+
+    assert unchanged?(~s"""
+           def bump : run Π (n : Nat) → Nat := λ (n : Nat) → suc n
+           def bump-ok : evidence Π (n : Nat) → {bump n ≡ suc n : Nat} :=
+             λ (n : Nat) → refl
+           """)
+
+    assert unchanged?(~s"""
+           def q : run Π (a : I64) → Π (b : I64) → Opt I64 :=
+             λ (a : I64) → λ (b : I64) → divi a b
+           def q-ok : evidence Π (a : I64) → Π (b : I64) → {q a b ≡ divi a b : Opt I64} :=
+             λ (a : I64) → λ (b : I64) → refl
+           """)
+
+    assert unchanged?(~s"""
+           def sh : run Π (n : U32) → Π (k : Nat) → U32 :=
+             λ (n : U32) → λ (k : Nat) → shli n k
+           def sh-ok : evidence Π (n : U32) → Π (k : Nat) → {sh n k ≡ shli n k : U32} :=
+             λ (n : U32) → λ (k : Nat) → refl
+           """)
+
+    assert unchanged?(~s"""
+           def id : run Π (n : U32) → U32 := λ (n : U32) → n
+           def bad : evidence Π (n : U32) → {id n ≡ id n : U32} :=
+             λ (n : U32) → refl
+           """)
+  end
+
+  test "a byte-building run and a parameter named requires get no contract" do
+    {plain, src} =
+      pair!(~s"""
+      def cat : run Π (a : Bytes) → Π (b : Bytes) → Bytes :=
+        λ (a : Bytes) → λ (b : Bytes) → bytesCat a b
+      """)
+
+    assert src == plain
+    assert src =~ "mut muro__out []u8"
+    refute src =~ "\trequires"
+    refute src =~ "\tensures"
+
+    {plain, named} =
+      pair!(~s"""
+      def keep : run Π (requires : U32) → U32 := λ (requires : U32) → requires
+      def keep-ok : evidence Π (requires : U32) → {keep requires ≡ requires : U32} :=
+        λ (requires : U32) → refl
+      """)
+
+    assert named == plain
+    assert named =~ "fn keep(requires u32)"
+    refute named =~ "\trequires"
+    refute named =~ "\tensures"
+  end
+
+  test "the example emits with and without the flag" do
+    raw = load!("examples/v_contracts.muro")
+    plain = render_erased!(raw, "examples/v_contracts.muro")
+    src = render!(raw, "examples/v_contracts.muro", contracts: true)
+    assert plain != src
+    refute plain =~ "\trequires"
+
+    assert src =~
+             "pub fn inc(n u32) u32\n\trequires n < u32(4294967295)\n\tensures result == n + 1\n{"
+
+    assert src =~ "pub fn bump(n u8) u8\n\trequires n < 255\n\tensures result == n + 1\n{"
+    assert src =~ "pub fn sl(s []u8) u64\n\tensures result == u64(s.len)\n{"
+    assert src =~ "pub fn id(n u32) u32 {"
+    refute src =~ "fn id(n u32) u32\n\trequires"
+  end
+
+  test "emit_v writes the file and the CLI accepts only the V backend" do
+    {_raw, path} =
+      write!(~s"""
+      def inc : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+      def inc-ok : evidence Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {inc n ≡ addi n (toU32 1) : U32} :=
+        λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert {:ok, [file]} = Muro.emit_v(path, contracts: true)
+    body = File.read!(file)
+    assert body =~ "requires n < u32(4294967295)\n"
+    assert body =~ "ensures result == n + 1\n"
+    assert Path.basename(file) == "t.v"
+
+    assert {:ok, out, ""} = Muro.CLI.Emit.run([path, "--backend", "v", "--contracts"])
+    assert String.trim(out) == file
+
+    File.rm!(file)
+    assert {:ok, [again]} = Muro.emit_v(path)
+    plain = File.read!(again)
+    refute plain =~ "\trequires"
+    refute plain =~ "requires and ensures"
+
+    assert {:raise, _, msg} = Muro.CLI.Emit.run([path, "--backend", "go", "--contracts"])
+    assert msg == "--contracts is only valid with --backend v"
+
+    help = Muro.CLI.Emit.help()
+    assert help =~ "--contracts"
+    assert help =~ "v verify"
+    assert help =~ "[--contracts]"
+    assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--contracts"
+  end
+
+  defp unchanged?(text) do
+    {plain, src} = pair!(text)
+
+    src == plain and not String.contains?(src, "\trequires") and
+      not String.contains?(src, "\tensures")
+  end
+
+  defp pair!(text) do
+    {raw, path} = write!(text)
+    {render_erased!(raw, path), render!(raw, path, contracts: true)}
+  end
+
+  defp render_erased!(raw, path) do
+    book = raw |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    render!(book, path)
+  end
+
+  defp render!(book, path, opts \\ []) do
+    case Muro.Emit.V.render(book, path, opts) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk(msg)
+    end
+  end
+
+  defp load!(path) do
+    case Muro.Load.file(path) do
+      {:ok, book} -> book
+      {:error, msg} -> flunk(to_string(msg))
+    end
+  end
+
+  defp write!(text) do
+    dir = Path.join(System.tmp_dir!(), "muro-vc-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "t.muro")
+    File.write!(path, text)
+    {load!(path), path}
+  end
+
+  defp sha(bin), do: :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
+
+  defp count(text, needle) do
+    text |> String.split(needle) |> length() |> Kernel.-(1)
+  end
+end
