@@ -481,7 +481,7 @@ defmodule Muro do
   end
 
   @doc """
-  Write `<module>.py` next to `path`.
+  Write `<module>.py` and `<module>.pyi` next to `path`.
 
   The file name is the stem folded the way pytest imports it
   (`word-kind.muro` is `word_kind.py`). A hard keyword, or a folded
@@ -489,7 +489,9 @@ defmodule Muro do
   (`string.muro` is `string_muro.py`, `class.muro` is `class_muro.py`).
   Each run is a function. Values
   match the pytest literals. A `repr` writes `decode_<type>` and
-  `encode_<type>`. The file imports only the standard library.
+  `encode_<type>`. The `.pyi` names the same functions. A dataclass
+  there records field order. The running value stays a tuple. The
+  module imports only the standard library.
   There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_python(path, opts \\ []) do
@@ -497,10 +499,12 @@ defmodule Muro do
     dir = Path.dirname(path)
 
     with {:ok, book} <- checked_book(path, opts),
-         {:ok, source} <- Emit.Python.render(book, stem) do
+         {:ok, source, stub} <- Emit.Python.render(book, stem) do
       file = Path.join(dir, Emit.Pytest.python_module(path) <> ".py")
+      pyi = Path.rootname(file) <> ".pyi"
       File.write!(file, source)
-      {:ok, [file]}
+      File.write!(pyi, stub)
+      {:ok, [file, pyi]}
     end
   end
 

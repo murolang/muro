@@ -28,6 +28,7 @@ defmodule Muro.SkillsTest do
     assert text =~ "muro gen --check\n"
     assert text =~ "muro synth path.muro\n"
     assert text =~ "muro fill path.muro --def name\n"
+    assert text =~ "muro trace SPEC.muro TRACE.ndjson\n"
     assert text =~ "muro mutate path.muro\n"
     assert text =~ "muro deps.get\n"
     assert text =~ "muro check --fuel 20000 path.muro\n"

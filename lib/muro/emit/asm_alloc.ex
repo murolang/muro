@@ -59,6 +59,8 @@ defmodule Muro.Emit.AsmAlloc do
   # check both.
   #
   #   muro_umul64 pushes {r4, r5, r6, r7, lr}, writes r7, pops it.
+  #   muro_nmul64 pushes the same set, writes r7, and pops it.
+  #   muro_nmul_wide pushes {r6, r7, lr}, writes r7, and pops it.
   #   muro_udiv64 and muro_urem64 push the same set and branch to the
   #   shared division loop, which writes r7 and pops it.
   #   muro_neg64, muro_slt64, muro_sle64, muro_sdiv64, muro_srem64,
@@ -71,7 +73,7 @@ defmodule Muro.Emit.AsmAlloc do
   # A generated run and a session stepper are reached by a call, which
   # already keeps the base. A stepper that uses r7 pushes it.
   @r7_preserving MapSet.new(~w(
-    muro_umul64 muro_udiv64 muro_urem64
+    muro_umul64 muro_nmul64 muro_nmul_wide muro_udiv64 muro_urem64
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
     muro_slice_eq muro_slice_until muro_slice_after
@@ -83,6 +85,9 @@ defmodule Muro.Emit.AsmAlloc do
   # `Asm.runtime_bodies/0`.
   #
   #   muro_umul64 pushes, then stays in registers.
+  #   muro_nmul64 pushes, subtracts 20, and stores its arguments inside
+  #   that frame. muro_nmul_wide pushes r6 and r7 around the 16-bit
+  #   partial products. Neither stores at or above the entry sp.
   #   muro_udiv64 and muro_urem64 push, subtract 4, and store the mode
   #   at `[sp, #0]` inside that frame. The shared loop pushes and pops
   #   registers and loads the mode. It has no other store.
@@ -105,7 +110,7 @@ defmodule Muro.Emit.AsmAlloc do
   # entered with. Every stack store here is a push, or a store after
   # that sp has been lowered, so it sits below those words.
   @outgoing_safe MapSet.new(~w(
-    muro_umul64 muro_udiv64 muro_urem64
+    muro_umul64 muro_nmul64 muro_nmul_wide muro_udiv64 muro_urem64
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
     muro_slice_eq muro_slice_until muro_slice_after

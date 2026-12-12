@@ -198,8 +198,8 @@ defmodule Mix.Tasks.Muro.Emit do
   skips each run that does not. A skipped run is a comment,
   `@ skipped: <name>: <reason>`, and one line on standard error,
   `asm: skipped <name>: <reason>`, in book order. Use it when a
-  protocol book also has a Nat wrapper that only a closed test
-  equation calls. The instructions of an emitted run are the ones a
+  protocol book also has a run outside the fragment, such as a run
+  whose result has layout Unit. The instructions of an emitted run are the ones a
   strict emit writes for that run. Nothing is emitted for a skipped
   run, not a label and not a symbol. Its name stays reserved for
   generated-step numbering, so a generated step never takes it. An emitted run, a fold

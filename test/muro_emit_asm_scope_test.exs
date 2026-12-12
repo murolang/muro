@@ -10,12 +10,14 @@ defmodule Muro.EmitAsmScopeTest do
       book!("""
       def good : run U8 := toU8 1
 
-      def early : run Nat := 0
+      def counted : run Nat := suc 0
+
+      def early : run Unit := tt
 
       def late : run Bytes := bytesCat b"a" b"b"
       """)
 
-    early = "asm:scope: run early: result has layout Nat"
+    early = "asm:scope: run early: result has layout Unit"
     late = "asm:scope: run late: bytesCat allocates"
 
     for mode <- [:alloc, :slots] do
@@ -67,25 +69,46 @@ defmodule Muro.EmitAsmScopeTest do
       def has : run Π (n : U8) → U8 :=
         λ (n : U8) → addi n (toU8 1)
 
-      def wrap : run Nat := suc 0
+      def wrap : run Unit := tt
       """)
 
     {{:ok, plain}, err} = render_io(book, skip_unsupported: true)
     {{:ok, explained}, explained_err} = render_io(book, skip_unsupported: true, explain: true)
     assert plain == explained
     assert err == explained_err
-    assert err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert err == "asm: skipped wrap: asm:scope: run wrap: result has layout Unit\n"
+  end
+
+  test "a Nat run in a protocol book is a checked word on both images" do
+    book =
+      book!("""
+      def good : run U8 := toU8 1
+
+      def head : run Π (n : Nat) → U8 :=
+        λ (n : Nat) →
+          match n motive (λ _ → U8)
+            | 0 => toU8 0
+            | suc _ => toU8 1
+
+      data Box : Type where
+        box : Π (n : Nat) → Box
+
+      def get : run Π (b : Box) → Nat :=
+        λ (b : Box) →
+          match b motive (λ _ → Nat)
+            | box n => n
+      """)
+
+    for mode <- [:alloc, :slots] do
+      assert {:ok, source} = Muro.Emit.Asm.render(book, "p", lowering: mode)
+      assert source =~ ".global head\n"
+      assert source =~ ".global get\n"
+      refute source =~ "arena"
+      refute source =~ "muro_suc"
+    end
   end
 
   test "each layout refusal names the parameter or the result" do
-    assert_both(
-      """
-      def head : run Π (n : Nat) → U8 :=
-        λ (n : Nat) → match n motive (λ _ → U8) | 0 => toU8 0 | suc _ => toU8 1
-      """,
-      "asm:scope: run head: parameter n has layout Nat"
-    )
-
     assert_both(
       """
       def fst8 : run Π (p : U8 × U8) → U8 :=
@@ -156,14 +179,14 @@ defmodule Muro.EmitAsmScopeTest do
     assert_both(
       """
       data Box : Type where
-        box : Π (n : Nat) → Box
+        box : Π (n : Unit) → Box
 
       def get : run Π (b : Box) → U8 :=
         λ (b : Box) →
           match b motive (λ _ → U8)
             | box _ => toU8 0
       """,
-      "asm:scope: run get: parameter b field n of Box has layout Nat"
+      "asm:scope: run get: parameter b field n of Box has layout Unit"
     )
   end
 
@@ -203,37 +226,6 @@ defmodule Muro.EmitAsmScopeTest do
 
     assert_both(
       """
-      def bit : run Π (n : U64) → U8 :=
-        λ (n : U64) →
-          match (toNat n) motive (λ _ → U8)
-            | 0 => toU8 0
-            | suc _ => toU8 1
-      """,
-      "asm:scope: run bit: toNat has no Cortex-M0 lowering"
-    )
-
-    assert_both(
-      """
-      def z : run U8 :=
-        match 0 motive (λ _ → U8)
-          | 0 => toU8 0
-          | suc _ => toU8 1
-      """,
-      "asm:scope: run z: zero has no Cortex-M0 lowering"
-    )
-
-    assert_both(
-      """
-      def n : run U8 :=
-        match (suc 0) motive (λ _ → U8)
-          | 0 => toU8 0
-          | suc _ => toU8 1
-      """,
-      "asm:scope: run n: suc has no Cortex-M0 lowering"
-    )
-
-    assert_both(
-      """
       def p : run U8 :=
         let (a, b) = (toU8 1, toU8 2) in addi a b
       """,
@@ -259,20 +251,20 @@ defmodule Muro.EmitAsmScopeTest do
       "asm:scope: run c: U64 checked addition has no Cortex-M0 lowering"
     )
 
-    for {width, op, builder} <- [
-          {"U8", "toU8", "shli"},
-          {"U32", "toU32", "shri"},
-          {"U64", "toU64", "shli"},
-          {"I64", "toI64", "shri"}
-        ] do
-      assert_both(
-        """
-        def w : run Π (n : U64) → #{width} :=
-          λ (n : U64) → #{op} (toNat n)
-        """,
-        "asm:scope: run w: #{width} of an open Nat has no Cortex-M0 lowering"
-      )
+    assert_both(
+      """
+      def w : run Π (n : U64) → I64 :=
+        λ (n : U64) → toI64 (toNat n)
+      """,
+      "asm:scope: run w: I64 of an open Nat has no Cortex-M0 lowering"
+    )
 
+    for {width, builder} <- [
+          {"U8", "shli"},
+          {"U32", "shri"},
+          {"U64", "shli"},
+          {"I64", "shri"}
+        ] do
       assert_both(
         """
         def sh : run Π (+ n : #{width}) → #{width} :=
@@ -338,12 +330,13 @@ defmodule Muro.EmitAsmScopeTest do
     path = Path.join(dir, "order.muro")
 
     File.write!(path, """
-    def early : run Nat := 0
+    def counted : run Nat := 0
+    def early : run Unit := tt
     def late : run Bytes := bytesCat b"a" b"b"
     """)
 
     assert_raise Mix.Error,
-                 "asm:scope: run early: result has layout Nat\nasm:scope: run late: bytesCat allocates",
+                 "asm:scope: run early: result has layout Unit\nasm:scope: run late: bytesCat allocates",
                  fn ->
                    Mix.Tasks.Muro.Emit.run([path, "--backend", "asm", "--explain"])
                  end

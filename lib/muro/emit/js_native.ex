@@ -353,6 +353,11 @@ defmodule Muro.Emit.JS.Native do
   defp wire({:timestamp}, _plans, _seen), do: :string
   defp wire({:timestamp_minutes}, _plans, _seen), do: :string
   defp wire({:integer_string}, _plans, _seen), do: :string
+  defp wire({:num, :int, _, _}, _plans, _seen), do: :nat
+  defp wire({:num, :str, _, _}, _plans, _seen), do: :string
+  defp wire({:num, :dec_str, _, _}, _plans, _seen), do: :string
+  defp wire({:num, :dec, _, _}, _plans, _seen), do: :decimal
+  defp wire({:signed_num, _, _, inner}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:with_le, inner, _}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:const, lit, _}, _plans, _seen), do: const_wire(lit)
   defp wire({:wrap, _, inner}, plans, seen), do: wire(inner, plans, seen)
@@ -453,6 +458,7 @@ defmodule Muro.Emit.JS.Native do
 
   defp render_wire(:bool), do: "boolean"
   defp render_wire(:nat), do: "number | bigint"
+  defp render_wire(:decimal), do: "number | bigint | string"
   defp render_wire(:null), do: "null"
   defp render_wire(:string), do: "string"
   defp render_wire(:bigint), do: "bigint"

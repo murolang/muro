@@ -7,7 +7,7 @@ summary: A session is the protocol two processes follow.
 
 # Sessions
 
-A session is a description of the messages two processes exchange and the order they exchange them. It is not the processes. It is the protocol.
+A session is a description of the messages two processes exchange and the order they exchange them. It is not the processes. It is the protocol. A recorded run of one session is checked with `muro trace`. The page is [Traces](trace.md).
 
 You write the protocol once:
 

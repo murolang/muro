@@ -37,7 +37,9 @@ defmodule Muro.Words do
   # constructor type and after `once` on that step. `def doc` is a
   # definition, and so is a constructor named `doc`.
   @family ~w(per key of never held while earlier unresolved any until earlier_resolved opened resolved some_resolved once for every member reverted doc)
-  @repr ~w(else boolean integer nil interned string list optional nullable tuple map_of map open timestamp minutes)
+  # `decimal`, `signed`, `wide`, and `to` are keywords only in a number
+  # shape. `def decimal`, `def signed`, `def wide`, and `def to` are names.
+  @repr ~w(else boolean integer nil interned string list optional nullable tuple map_of map open timestamp minutes decimal signed wide to)
   # Keywords only inside `prefix name :`. `start` is the position and
   # `pick` selects an arm. Classified here so the highlighter and the
   # parser share the spelling. The parser reserves them only in that form.

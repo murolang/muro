@@ -235,11 +235,15 @@ defmodule Muro.WordMatchTest do
 
   test "assembly names pick, whose result is Nat" do
     dir = tmp("asm")
-    File.cp!("examples/word_match.muro", Path.join(dir, "word_match.muro"))
-
-    assert_raise Mix.Error, ~r/\Aasm:scope: run pick: result has layout Nat\z/, fn ->
-      Mix.Tasks.Muro.Emit.run([Path.join(dir, "word_match.muro"), "--backend", "asm"])
-    end
+    src = Path.join(dir, "word_match.muro")
+    File.cp!("examples/word_match.muro", src)
+    assert {:ok, [s]} = Muro.emit_asm(src)
+    source = File.read!(s)
+    assert source =~ ".global pick\n"
+    refute source =~ "arena"
+    refute source =~ "muro_suc:"
+    # suc 0 is a checked add, so the trap is in the image.
+    assert source =~ "muro_trap:"
   end
 
   defp miss_bool do
