@@ -7,7 +7,7 @@ summary: U8, U32, U64, and I64 are fixed-width residues. F32 scalars are uninter
 
 # Machine numbers
 
-In brief: `U8`, `U32`, `U64`, and `I64` are fixed-width residues. Wrapping arithmetic stays inside the width. Checked arithmetic, division, and remainder return `Opt`. Comparisons return `WBool`. There is no implicit coercion. Nat stays Peano in the book. Emitted Elixir carries it as a non-negative integer, and C, Rust, and Zig emit it as a checked `u64` ([Emit](emit.md#nat-as-a-host-integer)). `F32` scalars are uninterpreted constants. `Tensor` stays Nx.
+In brief: `U8`, `U32`, `U64`, and `I64` are fixed-width residues. Wrapping arithmetic stays inside the width. Checked arithmetic, division, and remainder return `Opt`. Comparisons return `WBool`. There is no implicit coercion. Nat stays Peano in the book. Emitted Elixir carries it as a non-negative integer. C, Rust, and Zig emit it as a checked `u64`, and so does `Nat` in the Cortex-M protocol image. A book that stays in the Nat fragment of `--backend asm` still builds a Peano chain ([Emit](emit.md#nat-as-a-host-integer)). `F32` scalars are uninterpreted constants. `Tensor` stays Nx.
 
 ## Residues
 

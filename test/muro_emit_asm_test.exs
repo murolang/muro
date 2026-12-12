@@ -140,7 +140,7 @@ defmodule Muro.EmitAsmTest do
     assert out == "4 5\n"
   end
 
-  test "a stream, a list, and a five-argument Nat are refused before a file is written" do
+  test "a stream and a list are refused, and a five-argument Nat is a checked word" do
     dir = tmp_dir()
 
     for name <- ~w(nats list) do
@@ -152,14 +152,25 @@ defmodule Muro.EmitAsmTest do
     File.cp!("examples/sort.muro", Path.join(dir, "sort.muro"))
     refute_scope(dir, "sort")
 
+    # Five parameters leave the Nat fragment (at most four). The protocol
+    # image still emits the run. The last argument sits on the stack.
     wide = Path.join(dir, "wide.muro")
 
     File.write!(wide, """
     def wide : run Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (d : Nat) → Π (e : Nat) → Nat :=
-      λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (d : Nat) → λ (e : Nat) → a
+      λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (d : Nat) → λ (e : Nat) → e
     """)
 
-    refute_scope(dir, "wide")
+    source = lower!(dir, "wide", :alloc)
+    assert source =~ ".global wide\n"
+    refute source =~ "arena"
+    refute source =~ "muro_suc:"
+    {funs, reps} = image!(wide)
+    nat = &{:nat, &1}
+
+    assert agree_proto!(dir, "wide", funs, reps, [
+             {"wide", [nat.(1), nat.(2), nat.(3), nat.(4), nat.(9)]}
+           ])
   end
 
   test "a tensor and a bare lambda are refused before a file is written" do
@@ -215,10 +226,8 @@ defmodule Muro.EmitAsmTest do
   @shifts [0, 1, 31, 32, 33, 63, 64, 100]
   @edge64 [0, 1, 1 <<< 31, 1 <<< 32, (1 <<< 32) + 1, 1 <<< 63, (1 <<< 63) - 1, (1 <<< 64) - 1]
 
-  # Nat wrappers of frame.muro are outside the protocol fragment.
-  # A strict emit is `asm:scope: run <name>: <reason>`.
-  # --asm-skip-unsupported skips those four and emits the rest. This
-  # comparison drops them so the strict image is the protocol fragment.
+  # Nat runs of the WebSocket books. They are checked words on the
+  # protocol image, beside the byte runs.
   @nat_wrappers ~w(headKindAt headLen headSize codeOk)
 
   test "utf8Step, byteClass, and owed run every state and octet on QEMU" do
@@ -333,10 +342,7 @@ defmodule Muro.EmitAsmTest do
   test "parseHead, kindOf, and headOpOf match the IR on the WebSocket frame vectors" do
     dir = tmp_dir()
     book = File.read!(Path.join(@ws, "frame.muro"))
-    File.write!(Path.join(dir, "frame.muro"), book)
-    refute_scope(dir, "frame")
-
-    File.write!(Path.join(dir, "ws_frame.muro"), drop_defs(book, @nat_wrappers))
+    File.write!(Path.join(dir, "ws_frame.muro"), book)
     source = File.read!(emit_asm!(dir, "ws_frame"))
     assert_zero_heap(dir, "ws_frame", source)
     assert source =~ ".global parseHead"
@@ -394,10 +400,7 @@ defmodule Muro.EmitAsmTest do
   test "the frame book's enums, close codes, and fragment machine match the IR" do
     dir = tmp_dir()
 
-    File.write!(
-      Path.join(dir, "ws_frame.muro"),
-      drop_defs(File.read!(Path.join(@ws, "frame.muro")), @nat_wrappers)
-    )
+    File.cp!(Path.join(@ws, "frame.muro"), Path.join(dir, "ws_frame.muro"))
 
     emit_asm!(dir, "ws_frame")
     {funs, reps} = image!(Path.join(dir, "ws_frame.muro"))
@@ -592,7 +595,7 @@ defmodule Muro.EmitAsmTest do
     agree_proto!(dir, "farcall", funs, reps, cases)
   end
 
-  test "an allocating slice op, a boxed field, and a Nat wrapper stay asm:scope" do
+  test "an allocating slice op and a recursive or multi-constructor box stay asm:scope" do
     dir = tmp_dir()
 
     File.write!(Path.join(dir, "cat.muro"), """
@@ -604,9 +607,13 @@ defmodule Muro.EmitAsmTest do
 
     File.write!(Path.join(dir, "mixed.muro"), """
     def wide : run Π (+ n : Nat) → U64 := λ (+ n : Nat) → toU64 n
+    def has : run Π (n : U8) → U8 := λ (n : U8) → addi n (toU8 1)
     """)
 
-    refute_scope(dir, "mixed")
+    source = lower!(dir, "mixed", :alloc)
+    assert source =~ ".global wide\n"
+    refute source =~ "arena"
+    refute source =~ "muro_suc"
 
     File.write!(Path.join(dir, "rec.muro"), """
     data Rec : Type where
@@ -1502,42 +1509,217 @@ defmodule Muro.EmitAsmTest do
     assert agree_proto!(dir, "words", funs, reps, words)
   end
 
-  test "skipping the Nat wrappers matches a book that does not define them" do
+  test "ws frame and upgrade emit and assemble, including their Nat runs" do
     for {file, stem, names} <- [
           {"frame.muro", "frame", @nat_wrappers},
           {"upgrade.muro", "upgrade", ~w(upgradeOf)}
         ] do
       dir = tmp_dir()
-      book = File.read!(Path.join(@ws, file))
-      File.write!(Path.join(dir, "#{stem}.muro"), book)
-      refute_scope(dir, stem)
+      File.cp!(Path.join(@ws, file), Path.join(dir, "#{stem}.muro"))
 
-      {skipped_path, stderr} =
-        emit_asm_opts!(dir, stem, ["--asm-skip-unsupported"])
+      for mode <- [:alloc, :slots] do
+        source = lower!(dir, stem, mode)
+        assert_zero_heap(dir, stem, source)
 
-      assert stderr ==
-               Enum.map_join(names, "", fn name ->
-                 "asm: skipped #{name}: #{wrapper_scope(name)}\n"
-               end)
-
-      skipped = File.read!(skipped_path)
-
-      assert Enum.map(names, &"@ skipped: #{&1}: #{wrapper_scope(&1)}")
-             |> Enum.all?(&(&1 in String.split(skipped, "\n")))
-
-      for name <- names do
-        refute skipped =~ ~r/(?m)^#{name}:$/
-        refute skipped =~ ".global #{name}\n"
+        for name <- names do
+          assert source =~ ".global #{name}\n"
+        end
       end
-
-      kept = tmp_dir()
-      File.write!(Path.join(kept, "#{stem}.muro"), drop_defs(book, names))
-      plain = File.read!(emit_asm!(kept, stem))
-      assert drop_skip_comments(skipped) == plain
     end
   end
 
-  test "two prefixed books link, and a skipped Nat wrapper is absent" do
+  test "headLen and codeOk match the IR, on the bytes those books state" do
+    dir = tmp_dir()
+    File.cp!(Path.join(@ws, "frame.muro"), Path.join(dir, "frame.muro"))
+    {funs, reps} = image!(Path.join(dir, "frame.muro"))
+    role = fn name -> {:con, "Role", name, []} end
+
+    cases = [
+      {"headLen", [{:bytes, <<0x81, 0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F>>}, role.("roleClient")]},
+      {"headLen", [{:bytes, <<0x82, 0x7E, 0x01, 0x00>>}, role.("roleClient")]},
+      {"headLen",
+       [
+         {:bytes, <<0x82, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00>>},
+         role.("roleClient")
+       ]},
+      {"headLen",
+       [{:bytes, <<0x82, 0xFE, 0xFF, 0xFF, 0x01, 0x02, 0x03, 0x04>>}, role.("roleServer")]},
+      {"codeOk", [{:nat, 1001}]},
+      {"codeOk", [{:nat, 1014}]},
+      {"codeOk", [{:nat, 0}]}
+    ]
+
+    assert agree_proto!(dir, "frame", funs, reps, cases)
+  end
+
+  # A mixed book: Nat is a checked word beside a U8 run. Small values
+  # are compared with Muro.IR.Eval. Library plus and times are Peano
+  # recursion there, so a large argument is compared with the integer
+  # on both images. Overflow is a separate test: Eval returns the
+  # unbounded natural and does not trap.
+  test "Nat arithmetic, matching, and conversions agree with the IR" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "natp.muro"), nat_proto_book())
+    source = lower!(dir, "natp", :alloc)
+    plus = function_text(source, "plus")
+    assert plus =~ "adds "
+    assert plus =~ "adcs "
+    assert plus =~ "bl muro_trap"
+    refute plus =~ "bl plus"
+    times = function_text(source, "times")
+    assert times =~ "bl muro_nmul64"
+    refute times =~ "bl times"
+    refute source =~ "arena"
+    refute source =~ "muro_suc:"
+
+    {funs, reps} = image!(Path.join(dir, "natp.muro"))
+    nat = &{:nat, &1}
+    u8 = &{:word, :u8, &1}
+    u64 = &{:word, :u64, &1}
+    max = (1 <<< 64) - 1
+    m32 = (1 <<< 32) - 1
+
+    cases = [
+      {"zed", []},
+      {"five", []},
+      {"inc", [nat.(0)]},
+      {"inc", [nat.(m32)]},
+      {"inc", [nat.(max - 1)]},
+      {"add", [nat.(0), nat.(5)]},
+      {"add", [nat.(4), nat.(9)]},
+      {"add3", [nat.(1), nat.(2), nat.(3)]},
+      {"pred1", [nat.(0)]},
+      {"pred1", [nat.(1)]},
+      {"pred1", [nat.(1 <<< 32)]},
+      {"shadow", [nat.(7), nat.(0)]},
+      {"shadow", [nat.(7), nat.(1)]},
+      {"shadow", [nat.(7), nat.(1 <<< 32)]},
+      {"mul", [nat.(0), nat.(5)]},
+      {"mul", [nat.(5), nat.(0)]},
+      {"mul", [nat.(6), nat.(7)]},
+      {"via", [nat.(3)]},
+      {"widen", [u8.(255)]},
+      {"narrow", [nat.((1 <<< 32) + 0xFF)]},
+      {"round", [u64.(0x0123456789ABCDEF)]},
+      {"pack", [nat.(5)]},
+      {"getn", [{:con, "Box", "box", [nat.(6), u8.(7)]}]}
+    ]
+
+    assert agree_proto!(dir, "natp", funs, reps, cases)
+
+    words = [
+      {"add", [nat.(m32), nat.(m32)], nat.(m32 * 2)},
+      {"add", [nat.(1 <<< 63), nat.((1 <<< 63) - 1)], nat.(max)},
+      {"mul", [nat.(m32), nat.(m32)], nat.(m32 * m32)},
+      {"mul", [nat.((1 <<< 32) + 1), nat.(m32)], nat.(max)},
+      {"mul", [nat.(0), nat.(max)], nat.(0)},
+      {"mul", [nat.(max), nat.(1)], nat.(max)},
+      {"mul", [nat.(1 <<< 63), nat.(1)], nat.(1 <<< 63)}
+    ]
+
+    assert agree_words!(dir, "natp", funs, reps, words)
+  end
+
+  # bkpt #0 in muro_trap escalates to HardFault on qemu-system-arm with
+  # no debugger. The harness prints TRAP from that handler and exits.
+  # A fitting call prints OK, so a harness that faults before the call
+  # cannot pass both.
+  test "suc, plus, and times trap on 64-bit overflow" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "natp.muro"), nat_proto_book())
+    max = (1 <<< 64) - 1
+
+    traps = [
+      {"inc", nat_call("inc", [max])},
+      {"add", nat_call("add", [max, 1])},
+      {"mul 2^32", nat_call("mul", [1 <<< 32, 1 <<< 32])},
+      {"mul 2^63", nat_call("mul", [1 <<< 63, 2])},
+      {"mul max", nat_call("mul", [max, 2])},
+      {"mul cross", nat_call("mul", [(1 <<< 32) + 1, 1 <<< 32])},
+      {"pack", pack_call(max)}
+    ]
+
+    for mode <- [:alloc, :slots] do
+      lower!(dir, "natp", mode)
+      assert run_trap!(dir, "natp", nat_call("inc", [0])) == "OK\n"
+
+      for {label, call} <- traps do
+        assert run_trap!(dir, "natp", call) == "TRAP\n", "#{mode} #{label}"
+      end
+    end
+  end
+
+  test "a copy of times is the checked multiply, and a different body stays recursive" do
+    dir = tmp_dir()
+
+    File.write!(Path.join(dir, "ren.muro"), """
+    def mult : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (mult n mp)
+
+    def mul : run Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) → mult n m
+
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+    """)
+
+    ren = lower!(dir, "ren", :alloc)
+    assert function_text(ren, "mult") =~ "bl muro_nmul64"
+    refute function_text(ren, "mult") =~ "bl mult"
+
+    File.write!(Path.join(dir, "odd.muro"), """
+    def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => n
+          | suc mp => plus n (times n mp)
+
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+    """)
+
+    odd = lower!(dir, "odd", :alloc)
+    assert function_text(odd, "times") =~ "bl times"
+    refute function_text(odd, "times") =~ "muro_nmul64"
+
+    File.write!(Path.join(dir, "rec.muro"), """
+    def plus : run internal Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => n
+          | suc k => suc (plus n k)
+
+    def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (times n mp)
+
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+    """)
+
+    rec = lower!(dir, "rec", :alloc)
+    assert function_text(rec, "plus") =~ "bl plus"
+    assert function_text(rec, "times") =~ "bl times"
+    refute rec =~ "muro_nmul64"
+
+    File.write!(Path.join(dir, "wide.muro"), """
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+
+    def big : run Nat := 18446744073709551616
+    """)
+
+    {:ok, book} = Muro.Load.file(Path.join(dir, "wide.muro"), [])
+    book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert Muro.Emit.Asm.render(book, "wide") == {:error, Muro.Emit.NatPrim.numeral_error()}
+  end
+
+  test "two prefixed books link, and a skipped Unit run is absent" do
     dir = tmp_dir()
 
     File.write!(Path.join(dir, "http.muro"), """
@@ -1549,21 +1731,26 @@ defmodule Muro.EmitAsmTest do
     def has : run Π (n : U8) → U8 :=
       λ (n : U8) → addi n (toU8 2)
 
-    def wrap : run Nat := suc 0
+    def tick : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → suc n
+
+    def wrap : run Unit := tt
     """)
 
     {_http, http_err} = emit_asm_opts!(dir, "http", ["--asm-prefix", "http_"])
     assert http_err == ""
     {_ws, ws_err} = emit_asm_opts!(dir, "ws", ["--asm-skip-unsupported", "--asm-prefix", "ws_"])
-    assert ws_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert ws_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Unit\n"
 
     http = File.read!(Path.join(dir, "http.s"))
     ws = File.read!(Path.join(dir, "ws.s"))
     assert http =~ ".global http_has\n"
     assert ws =~ ".global ws_has\n"
-    assert ws =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
+    assert ws =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Unit"
+    assert ws =~ ".global ws_tick\n"
     refute ws =~ ~r/(?m)^wrap:$/
     refute ws =~ "ws_wrap"
+    refute ws =~ "muro_suc:"
     refute http =~ "\nhas:"
     refute ws =~ "\nhas:"
 
@@ -1834,35 +2021,6 @@ defmodule Muro.EmitAsmTest do
   defp hex32(n), do: n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0")
   defp hex64(n), do: hex32(n >>> 32) <> hex32(n &&& 0xFFFFFFFF)
 
-  # Drop each top-level def named in `names`, and each def whose text
-  # calls one of them.
-  defp drop_defs(text, names) do
-    word = ~r/(?<![A-Za-z0-9_'-])(#{Enum.join(names, "|")})(?![A-Za-z0-9_'-])/
-
-    text
-    |> String.split("\n")
-    |> Enum.chunk_while(
-      [],
-      fn line, acc ->
-        if String.starts_with?(line, "def ") and acc != [],
-          do: {:cont, Enum.reverse(acc), [line]},
-          else: {:cont, [line | acc]}
-      end,
-      fn acc -> {:cont, Enum.reverse(acc), []} end
-    )
-    |> Enum.reject(fn [first | _] = block ->
-      String.starts_with?(first, "def ") and Regex.match?(word, Enum.join(defs_only(block), "\n"))
-    end)
-    |> List.flatten()
-    |> Enum.join("\n")
-  end
-
-  # A def block ends at the first line that is neither indented nor
-  # blank; the comments after it belong to the next def.
-  defp defs_only([first | rest]) do
-    [first | Enum.take_while(rest, &(String.starts_with?(&1, " ") or &1 == ""))]
-  end
-
   defp evidence_bytes(text) do
     text
     |> String.split("\n")
@@ -1927,6 +2085,24 @@ defmodule Muro.EmitAsmTest do
   defp agree_proto!(dir, stem, funs, reps, cases) do
     lower!(dir, stem, :alloc)
     alloc = assert_cases(dir, stem, funs, reps, cases)
+    lower!(dir, stem, :slots)
+    assert proto_out(dir, stem, funs, reps, cases) == alloc
+  end
+
+  # rows are {name, args, integer result}. Both images print that result.
+  defp agree_words!(dir, stem, funs, reps, rows) do
+    cases = Enum.map(rows, fn {f, args, _want} -> {f, args} end)
+    sigs = sigs(funs)
+
+    expected =
+      Enum.map_join(rows, "", fn {f, _args, want} ->
+        {_lays, ret} = Map.fetch!(sigs, f)
+        Enum.map_join(encode(want, ret, reps), "", &hex32/1) <> "\n"
+      end)
+
+    lower!(dir, stem, :alloc)
+    alloc = proto_out(dir, stem, funs, reps, cases)
+    assert alloc == expected
     lower!(dir, stem, :slots)
     assert proto_out(dir, stem, funs, reps, cases) == alloc
   end
@@ -2130,6 +2306,10 @@ defmodule Muro.EmitAsmTest do
   defp bytes_list(b), do: b |> :binary.bin_to_list() |> Enum.join(", ")
 
   defp encode({:word, :u64, n}, _lay, _reps), do: [n &&& 0xFFFFFFFF, n >>> 32]
+
+  defp encode({:nat, n}, :nat, _reps) when is_integer(n) and n >= 0,
+    do: [n &&& 0xFFFFFFFF, n >>> 32]
+
   defp encode({:word, _k, n}, _lay, _reps), do: [n]
   defp encode(true, _lay, _reps), do: [1]
   defp encode(false, _lay, _reps), do: [0]
@@ -2186,6 +2366,7 @@ defmodule Muro.EmitAsmTest do
 
   defp shape(lay, _reps) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
   defp shape(:u64, _reps), do: {2, 8, :r2}
+  defp shape(:nat, _reps), do: {2, 8, :r2}
   defp shape(:slice, _reps), do: {2, 4, :r2}
   defp shape({:opt, :opaque}, _reps), do: {2, 4, :r2}
 
@@ -2232,6 +2413,169 @@ defmodule Muro.EmitAsmTest do
       end)
 
     locs
+  end
+
+  defp nat_proto_book do
+    """
+    def zed : run Nat := 0
+
+    def five : run Nat := 5
+
+    def inc : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → suc n
+
+    def add : run Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) → plus n m
+
+    def add3 : run Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → plus (plus a b) c
+
+    def pred1 : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc m => m
+
+    def shadow : run Π (m : Nat) → Π (k : Nat) → Nat :=
+      λ (m : Nat) → λ (k : Nat) →
+        match k motive (λ _ → Nat)
+          | 0 => m
+          | suc m => m
+
+    def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (times n mp)
+
+    def mul : run Π (n : Nat) → Π (m : Nat) → Nat :=
+      λ (n : Nat) → λ (m : Nat) → times n m
+
+    def via : run Π (+n : Nat) → Nat :=
+      λ (+n : Nat) → plus (suc n) (suc n)
+
+    def widen : run Π (n : U8) → Nat :=
+      λ (n : U8) → toNat n
+
+    def narrow : run Π (n : Nat) → U32 :=
+      λ (n : Nat) → toU32 n
+
+    def round : run Π (n : U64) → U64 :=
+      λ (n : U64) → toU64 (toNat n)
+
+    data Box : Type where
+      box : Π (n : Nat) → Π (t : U8) → Box
+
+    def pack : run Π (n : Nat) → Box :=
+      λ (n : Nat) → box (suc n) (toU8 7)
+
+    def getn : run Π (b : Box) → Nat :=
+      λ (b : Box) → match b motive (λ _ → Nat) | box n _ => n
+
+    def has : run Π (n : U8) → U8 :=
+      λ (n : U8) → addi n (toU8 1)
+    """
+  end
+
+  defp nat_call(name, args) do
+    loads =
+      args
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {n, i} ->
+        ["  ldr r#{i * 2}, =#{n &&& 0xFFFFFFFF}", "  ldr r#{i * 2 + 1}, =#{n >>> 32}"]
+      end)
+
+    Enum.join(loads ++ ["  bl #{name}"], "\n") <> "\n"
+  end
+
+  # pack returns a struct, so r0 is the hidden result pointer and the
+  # Nat arrives in r2/r3.
+  defp pack_call(n) do
+    """
+      ldr r0, =rambuf
+      ldr r2, =#{n &&& 0xFFFFFFFF}
+      ldr r3, =#{n >>> 32}
+      bl pack
+    """
+  end
+
+  defp run_trap!(dir, stem, call) do
+    File.write!(Path.join(dir, "link.ld"), @linker)
+    File.write!(Path.join(dir, "harness.s"), trap_harness(call))
+    assemble!(dir, "harness.s")
+    assemble!(dir, "#{stem}.s")
+    link!(dir, stem)
+    {out, status} = qemu!(dir)
+    assert status == 0, out
+    out
+  end
+
+  defp trap_harness(call) do
+    """
+    .syntax unified
+    .arch armv6-m
+    .cpu cortex-m0
+    .thumb
+
+    .section .vectors, "a"
+    .align 2
+    .word _stack_top
+    .word Reset_Handler
+    .word HardFault_Handler
+    .word HardFault_Handler
+
+    .text
+    .align 2
+    .global Reset_Handler
+    .type Reset_Handler, %function
+    .thumb_func
+    Reset_Handler:
+      ldr r0, =_stack_top
+      mov sp, r0
+      bl main
+      movs r0, #0x18
+      ldr r1, =0x20026
+      bkpt #0xAB
+      b .
+      .ltorg
+
+    .align 2
+    .type HardFault_Handler, %function
+    .thumb_func
+    HardFault_Handler:
+      movs r0, #4
+      ldr r1, =trap_msg
+      bkpt #0xAB
+      movs r0, #0x18
+      ldr r1, =0x20026
+      bkpt #0xAB
+      b .
+      .ltorg
+
+    .align 2
+    .type main, %function
+    .thumb_func
+    main:
+      push {lr}
+    #{call}
+      movs r0, #4
+      ldr r1, =ok_msg
+      bkpt #0xAB
+      pop {pc}
+      .ltorg
+
+    .section .rodata
+    .align 2
+    trap_msg:
+      .asciz "TRAP\\n"
+    ok_msg:
+      .asciz "OK\\n"
+
+    .section .bss
+    .align 3
+    rambuf:
+      .space 16
+    """
   end
 
   defp run_proto!(dir, stem, main, data) do
@@ -2384,16 +2728,6 @@ defmodule Muro.EmitAsmTest do
     s
   end
 
-  defp wrapper_scope("headKindAt"),
-    do: "asm:scope: run headKindAt: parameter mx has layout Nat"
-
-  defp wrapper_scope("headLen"), do: "asm:scope: run headLen: result has layout Nat"
-  defp wrapper_scope("headSize"), do: "asm:scope: run headSize: result has layout Nat"
-  defp wrapper_scope("codeOk"), do: "asm:scope: run codeOk: parameter c has layout Nat"
-
-  defp wrapper_scope("upgradeOf"),
-    do: "asm:scope: run upgradeOf: parameter nVersion has layout Nat"
-
   defp emit_asm_opts!(dir, name, flags) do
     path = Path.join(dir, "#{name}.muro")
 
@@ -2418,13 +2752,6 @@ defmodule Muro.EmitAsmTest do
 
     assert_received {:stdout, out}
     {out, err}
-  end
-
-  defp drop_skip_comments(source) do
-    source
-    |> String.split("\n")
-    |> Enum.reject(&String.starts_with?(&1, "@ skipped:"))
-    |> Enum.join("\n")
   end
 
   defp defined_asm_labels(source) do

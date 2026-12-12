@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`--backend asm` gives `Nat` a layout in the zero-heap protocol image. It is a checked 64-bit word, two registers, placed like `U64`. `suc`, the library `plus`, and the standard `times` trap when the result does not fit in that word (`muro_trap`: `bkpt`, then a tight loop). A `match` on `zero` and `suc` compares the word with 0 and decrements it. `toU64` of a `Nat` and `toNat` of a `U64` are moves. A book that stays in the Nat fragment is still the Peano arena. A numeral that does not fit in a `u64` is still refused. Proofs are unchanged. `test/fixtures/emit-examples.digest` follows that assembly image.
+
 ## 0.27.28
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
