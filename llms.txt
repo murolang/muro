@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.27.24.
+Current release: 0.27.25.
 
 ## Use muro when
 
@@ -15,10 +15,10 @@ Current release: 0.27.24.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.27.24`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.24`. From a checkout: `mix archive.build && mix archive.install muro-0.27.24.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.27.24"}`.
-- `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup.
+- Install the binary: `mise use -g github:murolang/muro@0.27.25`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.25`. From a checkout: `mix archive.build && mix archive.install muro-0.27.25.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.27.25"}`.
+- `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup. `muro check --expect-refused NAME path.muro` exits 0 when that requirement fails and every other declaration checks. `--against PATH` requires the same formula in both books.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
 - `muro synth path.muro` searches a version space; exit 0 is the checked homomorphism.
@@ -27,7 +27,7 @@ Current release: 0.27.24.
 - The archive tasks are `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 - Inside a project that depends on muro, the project's copy runs after `app.start`. Otherwise the archive's copy runs and the host is neither compiled nor started.
 - `mix muro --version` prints the copy that ran. `mix run --no-start` does not see the archive.
-- `mix muro.gen` writes the modules a manifest names. `mix muro.gen --check` fails when a committed file and its book disagree.
+- `mix muro.gen` writes the modules a manifest names. A `[[refused]]` entry is checked and not emitted. `mix muro.gen --check` fails when a committed file and its book disagree, and prints `refused as expected` for a book that fails the requirements it names.
 - `mix muro.init` creates the manifest and `priv/muro/`. `mix muro.deps.get` fetches `muro_deps/` and writes `muro.lock`.
 - A book that imports packages prints one `conforms to <name> <version> (sha256 <hash>)` line per package.
 - The manifest without Mix is `muro.toml`.
@@ -84,7 +84,7 @@ Current release: 0.27.24.
 - [Fill](https://muro-lang.dev/docs/fill): `mix muro.fill` writes one definition body by search. The checker decides.
 - [Mutation](https://muro-lang.dev/docs/mutate): `mix muro.mutate` reports which evidence fails when a `run` definition changes.
 - [Visual explorer](https://muro-lang.dev/docs/explorer): `muro_visor` draws a checked book. The compiler does not start the explorer.
-- [Committed modules](https://muro-lang.dev/docs/gen): A manifest names each book and target. `mix muro.gen` writes them. `--check` fails when the file and the book disagree.
+- [Committed modules](https://muro-lang.dev/docs/gen): A manifest names each book and target. `mix muro.gen` writes them. `--check` fails when the file and the book disagree. A `[[refused]]` entry names a book that must fail the requirements in `breaks`. Nothing is emitted for it.
 - [The executable](https://muro-lang.dev/docs/binary): The self-contained `muro` binary, `muro.toml`, init, and `muro skills add`.
 - [Packages](https://muro-lang.dev/docs/packages): Import a book from a git or Hex package at the version `muro.lock` records.
 - [CSHRL](https://muro-lang.dev/docs/cshrl): Coinductive symmetric homomorphisms for RL, as a library on params.

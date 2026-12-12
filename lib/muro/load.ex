@@ -109,6 +109,53 @@ defmodule Muro.Load do
     end
   end
 
+  # Every declaration that fails, not the first one. `diagnose: true`
+  # is removed before an import is loaded, so that import is checked
+  # the ordinary way. The entry is still judged as one flat book.
+  # A waiter that arrives while this walk holds the cache retries once,
+  # the same way `open/2` retries a conflict.
+  @doc false
+  def diagnose(path, opts \\ []) when is_binary(path) do
+    path = Path.expand(path)
+    opts = Keyword.put(opts, :diagnose, true)
+    ctx = new_ctx(opts, path)
+
+    try do
+      diagnose_once(resolve(path, [], opts, ctx), path, opts, ctx, true)
+    after
+      stop_cache(ctx)
+    end
+  end
+
+  defp diagnose_once({:conflict, _}, path, opts, ctx, true) do
+    fresh = %{ctx | cache: nil}
+    diagnose_once(resolve(path, [], opts, fresh), path, opts, fresh, false)
+  end
+
+  defp diagnose_once({:conflict, _}, _path, _opts, _ctx, false) do
+    {:error, "does not check"}
+  end
+
+  defp diagnose_once({:ok, flat, ctx}, path, opts, _start, _retry?) do
+    case all_supplied(flat, path, opts, ctx) do
+      {:ok, _flat} -> :ok
+      {:error, msg} -> {:error, note_packages(msg)}
+      {:failures, items} -> {:failures, note_items(items)}
+    end
+  end
+
+  defp diagnose_once({:error, msg}, _path, _opts, _start, _retry?) do
+    {:error, note_packages(msg)}
+  end
+
+  defp diagnose_once({:failures, items}, _path, _opts, _start, _retry?) do
+    {:failures, note_items(items)}
+  end
+
+  defp note_items(items) do
+    Enum.map(items, fn item -> %{item | message: note_packages(item.message)} end)
+  end
+
   @doc """
   Absolute paths of the files `path` imports directly, in declaration
   order.
@@ -349,6 +396,7 @@ defmodule Muro.Load do
             case check(flat, path, opts, ctx) do
               {:ok, graphs} -> {:ok, Check.stamp_meeting_graphs(flat, graphs)}
               {:error, _} = err -> err
+              {:failures, _} = failures -> failures
             end
 
           true ->
@@ -415,7 +463,29 @@ defmodule Muro.Load do
     book = Enum.map(book, &relocate(&1, path, ctx))
     Check.begin_meeting_graphs()
 
-    case Check.check_sig(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
+    if Keyword.get(opts, :diagnose, false) do
+      diagnose_check(book, path, opts, ctx)
+    else
+      case Check.check_sig(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
+        :ok ->
+          case Muro.Emit.elixir_clash(book) do
+            :ok ->
+              {:ok, Check.take_meeting_graphs()}
+
+            {:error, msg} ->
+              Check.take_meeting_graphs()
+              {:error, prefix_locs(msg, path, ctx)}
+          end
+
+        {:error, msg} ->
+          Check.take_meeting_graphs()
+          {:error, prefix_locs(msg, path, ctx)}
+      end
+    end
+  end
+
+  defp diagnose_check(book, path, opts, ctx) do
+    case Check.failure_report(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
       :ok ->
         case Muro.Emit.elixir_clash(book) do
           :ok ->
@@ -423,12 +493,18 @@ defmodule Muro.Load do
 
           {:error, msg} ->
             Check.take_meeting_graphs()
-            {:error, prefix_locs(msg, path, ctx)}
+            {:failures, [%{name: nil, kind: nil, message: prefix_locs(msg, path, ctx)}]}
         end
 
       {:error, msg} ->
         Check.take_meeting_graphs()
         {:error, prefix_locs(msg, path, ctx)}
+
+      {:failures, items} ->
+        Check.take_meeting_graphs()
+
+        {:failures,
+         Enum.map(items, fn item -> %{item | message: prefix_locs(item.message, path, ctx)} end)}
     end
   end
 
@@ -638,6 +714,9 @@ defmodule Muro.Load do
 
   defp finish_outcome(_key, {:error, msg}), do: {:error, msg}
   defp finish_outcome(_key, {:conflict, _}), do: :conflict
+  # The caller of `load_fresh` already holds the failures. A waiter
+  # retries once, as it does for a cross-import conflict.
+  defp finish_outcome(_key, {:failures, _items}), do: :conflict
   defp finish_outcome(_key, _other), do: :conflict
 
   # `table` holds ready books and claims in progress. `waits` is who is
@@ -893,8 +972,10 @@ defmodule Muro.Load do
   end
 
   defp load_fresh(path, src, stack, opts, ctx, key) do
+    # Drop `diagnose` before the imports. The entry check below still
+    # sees it, and judges the flat book once.
     with {:ok, parsed} <- parse(src, path, ctx),
-         {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
+         {:ok, flat, ctx} <- inline(parsed, path, stack, Keyword.delete(opts, :diagnose), ctx),
          {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
          {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
       book = Check.stamp_meeting_graphs(flat, graphs)

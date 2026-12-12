@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.27.24-macos-aarch64
-muro-0.27.24-macos-x86_64
-muro-0.27.24-linux-x86_64
-muro-0.27.24-linux-aarch64
+muro-0.27.25-macos-aarch64
+muro-0.27.25-macos-x86_64
+muro-0.27.25-linux-x86_64
+muro-0.27.25-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.27.24
+mise use -g github:murolang/muro@0.27.25
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.27.24
+mise use -g github:murolang/muro@0.27.25
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.27.24
-Update: mise use -g github:murolang/muro@0.27.24 (or download from https://github.com/murolang/muro/releases/tag/v0.27.24)
+A new version of muro is available: 0.27.2 -> 0.27.25
+Update: mise use -g github:murolang/muro@0.27.25 (or download from https://github.com/murolang/muro/releases/tag/v0.27.25)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.27.24`, not `v0.27.24-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.27.25`, not `v0.27.25-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -75,6 +75,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 
 ```
 muro check [path.muro ...] [--fuel N]
+muro check --expect-refused NAME [--against PATH] path.muro
 muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
@@ -88,6 +89,8 @@ muro --version
 ```
 
 `muro check` with several paths checks those books at the same time, no more at once than the machine has schedulers, and prints each result in the order given. The header is `# ` and the path, as given. A single path, and a check with no path, print the same report as before, with no header: the version and the book's lines on standard output, and a refusal on standard error. Several paths print every report on standard output, including every refusal. The exit code is 1 when any book is refused. `--fuel` is the bound for every file. This executable runs that check and skips Mix startup.
+
+`muro check --expect-refused NAME path.muro` checks one book that must be refused. Repeat the flag for each requirement. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and `refused as expected: <path> (<names>)`. It does not print `All terms check`. The exit code is 0. `--against PATH` parses that book and requires each named requirement to be the same formula in both. Comments, whitespace, and line numbers are ignored. Any other outcome exits 1.
 
 Each command takes the same flags as its Mix task and prints the same lines. Where a Mix task raises, the executable prints that message on stderr and exits 1. `muro mutate` exits 1 when survivors exceed `--max-survivors` and exits 2 when the book does not check, as `mix muro.mutate` does. Each classified mutant prints `<id> <operator> <outcome>` on standard error. A run that builds no mutants prints no such line. `muro synth` prints the book on standard output unless `--out` is set, and prints the report on standard error. It exits 0 when that book checks and contains the homomorphism of the synthesized ranking. It exits 1 for a report, including a policy whose environment does not define the homomorphism. It exits 2 when the book does not check, when the book has no `step` and no observations to synthesize against, and when `--on` is not an accepted value, as `mix muro.synth` does. The page is [Synthesis](synth.md).
 
@@ -134,7 +137,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.27.24"
+muro = "0.27.25"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 
@@ -168,13 +171,22 @@ requirement = "~> 2.0"
 
 `git` takes optional `tag`, `ref`, and `root`. `hex` requires `requirement`. The rules in [Packages](packages.md) apply, including the refusal when `tag` and `ref` are both set.
 
-`modules = []` is a valid empty list. A non-empty array is outside the subset below, so entries are `[[modules]]` tables.
+`modules = []` is a valid empty list. `modules` entries are `[[modules]]` tables. An array of strings is not a module list.
+
+A `[[refused]]` entry names a book that must be refused. `book` is required. `breaks` is a requirement name, or a non-empty list of them (`breaks = "restore-first"` or `breaks = ["restore-first", "keep-after"]`). `against` is optional. The same table may be `[package.metadata.muro]` with `[[package.metadata.muro.refused]]`. `muro gen` and `muro gen --check` succeed on the entry when the book parses, every declaration other than the named requirements checks, and each named requirement fails. The line is `refused as expected: <book> (<names>)`. Nothing is written for the entry. `against` requires each named formula to be the same in both books after parsing. The page is [Committed modules](gen.md).
+
+```toml
+[[refused]]
+book = "refused/merge_first.muro"
+breaks = "restore-first"
+against = "build.muro"
+```
 
 ## TOML subset
 
-The reader accepts tables, arrays of tables, basic strings, integers, booleans, empty arrays, and `#` comments, including a comment after a value. Table headers may contain dots: `[muro_deps.name]`, `[[package.metadata.muro.modules]]`.
+The reader accepts tables, arrays of tables, basic strings, integers, booleans, empty arrays, arrays of basic strings, and `#` comments, including a comment after a value. Table headers may contain dots: `[muro_deps.name]`, `[[package.metadata.muro.modules]]`.
 
-A construct outside that subset is refused. The message names the file and the line. The reader does not guess. Dotted keys in an assignment (`a.b = 1`), inline tables, literal strings, multiline strings, floats, datetimes, and non-empty arrays are refused.
+A construct outside that subset is refused. The message names the file and the line. The reader does not guess. Dotted keys in an assignment (`a.b = 1`), inline tables, literal strings, multiline strings, floats, datetimes, and arrays that are not empty and not arrays of basic strings are refused.
 
 In a `Cargo.toml`, tables other than `[package.metadata.muro]` and its children are skipped. A header there may quote a key with a basic or literal string, including `[target.'cfg(unix)'.dependencies]` and `[target."x86_64-pc-windows-msvc".dependencies]`. The quote form follows the header being opened, so that target table is skipped when it comes immediately after `[package.metadata.muro]`. Skipping follows strings, multi-line strings, arrays, and inline tables, so a `[` inside any of those is not a table. The muro table is read with the same subset: a literal string, a quoted header key of that form, and every other construct the subset does not include are refused there. A `Cargo.toml` with no `[package.metadata.muro]` is not a manifest.
 

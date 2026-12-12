@@ -56,7 +56,7 @@ defmodule Muro.CLI do
         "COMMANDS",
         Muro.CLI.Text.stack([
           {"check [path.muro ...] [--fuel N]",
-           "Type-check one or more books, or the built-in book when no path is given."},
+           "Type-check one or more books, or the built-in book when no path is given. --expect-refused NAME requires that requirement to fail."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
            "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
@@ -102,7 +102,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book that must fail the requirements in breaks. Nothing is emitted for it. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(
