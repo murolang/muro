@@ -55,7 +55,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # the sidecar agrees with ev. The other five do not import the IR. None of them
 # import Check, Judgement, or Muro.Soundness. The IR has no store. This is not a
 # theorem about an emitter.
-.PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check elixir clean
+.PHONY: agda agda-safe agda-all agda-soundness agda-syntax agda-check agda-agree elixir clean
 
 # `make agda` with no -j runs the recipes below, one process at a time,
 # on the same modules with the same flags and in the same order.
@@ -98,12 +98,14 @@ PYTHON ?= python3
 ifeq ($(AGDA_PARALLEL),1)
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
 AGDA_PLAN_CHECK := $(shell $(PYTHON) scripts/agda_plan.py check --root "$(CURDIR)" 2>&1)
-ifneq ($(.SHELLSTATUS),0)
+# .SHELLSTATUS is empty on a make that does not record it. A recorded
+# non-zero status is the failure. An empty status is not.
+ifneq ($(filter-out 0,$(.SHELLSTATUS)),)
 $(error $(AGDA_PLAN_CHECK))
 endif
 endif
 _AGDA_RULES := $(shell $(PYTHON) scripts/agda_plan.py rules --root "$(CURDIR)" > .agda-parallel.mk.tmp && mkdir -p .agda-warmup && $(PYTHON) scripts/agda_plan.py warmup --root "$(CURDIR)" > .agda-warmup/Warmup.agda && mv .agda-parallel.mk.tmp .agda-parallel.mk)
-ifneq ($(.SHELLSTATUS),0)
+ifneq ($(filter-out 0,$(.SHELLSTATUS)),)
 $(error could not write the Agda job rules)
 endif
 include .agda-parallel.mk
@@ -209,6 +211,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Gpu.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Pos.agda
@@ -230,6 +233,23 @@ agda-syntax:
 
 agda-check:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
+
+# Compare check_sig with the compiled checkSig. Not a prerequisite of
+# `make agda`: that run typechecks the proof, and this one does not.
+STDLIB_SRC ?= vendor/agda-stdlib/src
+AGREE_BIN := agda/_build/agree/Main
+AGREE_STAMP := agda/_build/agree/stamp
+
+agda-agree:
+	@mkdir -p agda/_build/agree
+	@stamp=$$($(PYTHON) scripts/agda-agree/stamp.py); \
+	if [ -x $(AGREE_BIN) ] && [ "$$stamp" = "$$(cat $(AGREE_STAMP) 2>/dev/null)" ]; then \
+	  echo "agda-agree: using the compiled checker"; \
+	else \
+	  $(AGDA) --no-libraries -i agda -i $(STDLIB_SRC) -i scripts/agda-agree --warning=noUnsupportedIndexedMatch --without-K --compile --compile-dir=agda/_build/agree scripts/agda-agree/Main.agda && \
+	  printf '%s\n' "$$stamp" > $(AGREE_STAMP); \
+	fi
+	mix muro.agree --checker $(AGREE_BIN)
 
 elixir:
 	mix test

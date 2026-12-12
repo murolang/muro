@@ -16,8 +16,8 @@ defmodule Muro.AgdaPlanTest do
 
     lines = non_empty(serial)
     entries = non_empty(plan!(root, "entries"))
-    assert length(lines) == 95
-    assert length(entries) == 95
+    assert length(lines) == 96
+    assert length(entries) == 96
     assert hd(entries) == "agda/Muro/IR.agda"
     assert List.last(entries) == "agda/Muro.agda"
     assert "agda/Muro/Soundness.agda" in entries
@@ -547,8 +547,16 @@ defmodule Muro.AgdaPlanTest do
   # Agda commands after that choice.
   defp drop_dispatch(out) do
     case String.split(out, "\n", parts: 6) do
-      ["if [ -n \"" <> _, _, "else \\", _, "fi", rest] -> rest
-      _ -> out
+      [a, _, b, _, c, rest] ->
+        if String.starts_with?(String.trim_leading(a), "if [ -n \"") and
+             String.trim(b) == "else \\" and String.trim(c) == "fi" do
+          rest
+        else
+          out
+        end
+
+      _ ->
+        out
     end
   end
 

@@ -479,6 +479,129 @@ jobs:
       - name: Run make agda
         run: make agda AGDA="agda +RTS -M12G -A64M -RTS"
 
+  agda-agree:
+    name: Agda agreement
+    # Agreement waits for Elixir, so Elixir (and the Hex publish on main)
+    # gets a runner first, and it waits for Agda 2.8.0, so the two Agda
+    # jobs never hold runners at the same time. A skipped Agda job (a pull
+    # request that changes no Agda input) does not skip this job. A failed
+    # Elixir or Agda job does. The job runs on the same pull requests as
+    # Elixir, so a change to the Elixir checker or to a book is compared.
+    needs: [changes, elixir, agda]
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.elixir != 'false' &&
+      (needs.elixir.result == 'success' || needs.elixir.result == 'skipped') &&
+      (needs.agda.result == 'success' || needs.agda.result == 'skipped') }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Agda 2.8.0
+        run: |
+          set -euo pipefail
+          if command -v agda >/dev/null 2>&1 && agda --version | head -n1 | grep -q 'version 2\.8\.0$'; then
+            agda --version
+            agda --setup
+            exit 0
+          fi
+          trap 'echo "::error::agda install failed at line $LINENO exit $?"' ERR
+          tmp=$(mktemp -d)
+          asset="Agda-v2.8.0-linux.tar.xz"
+          curl -fL --retry 5 -o "$tmp/$asset" \
+            "https://github.com/agda/agda/releases/download/v2.8.0/${asset}"
+          tar -xJf "$tmp/$asset" -C "$tmp"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$tmp/agda" "$HOME/.local/bin/agda"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/agda" --version
+          "$HOME/.local/bin/agda" --setup
+
+      - name: Fetch Agda standard library 2.3
+        run: |
+          if [ ! -d vendor/agda-stdlib/src ]; then
+            git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+          fi
+
+      - uses: jdx/mise-action@v4
+
+      - name: Install GHC 9.6.7
+        run: |
+          set -euo pipefail
+          if command -v ghc >/dev/null 2>&1 && [ "$(ghc --numeric-version 2>/dev/null || true)" = "9.6.7" ]; then
+            ghc --version
+            exit 0
+          fi
+          os="$(uname -s)-$(uname -m)"
+          pick=ubuntu20
+          if [ -r /etc/os-release ]; then
+            . /etc/os-release
+            major="${VERSION_ID%%.*}"
+            case "${ID:-}" in
+              ubuntu)
+                if [ "${major:-0}" -ge 21 ]; then pick=ubuntu22; fi
+                ;;
+              debian)
+                if [ "${major:-0}" -ge 11 ]; then pick=ubuntu22; fi
+                ;;
+            esac
+          fi
+          case "$os" in
+            Linux-x86_64) ;;
+            Linux-aarch64|Linux-arm64) pick=deb10-arm ;;
+            *)
+              echo "no GHC 9.6.7 build for ${os}" >&2
+              exit 1
+              ;;
+          esac
+          case "$pick" in
+            ubuntu22)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-x86_64-ubuntu22_04-linux.tar.xz"
+              sum="a1fa8c17692b229e3cb46515750f621e52d8914be999b61b50cb0b244eb03e6a"
+              ;;
+            ubuntu20)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-x86_64-ubuntu20_04-linux.tar.xz"
+              sum="20af8bc7e0b6679bada5f8fddbdce6f4e299a46d164f8050d0c95d1eee3585ea"
+              ;;
+            deb10-arm)
+              url="https://downloads.haskell.org/~ghc/9.6.7/ghc-9.6.7-aarch64-deb10-linux.tar.xz"
+              sum="3cfa843687856de304a946dbe849a497c4fdad021f0275628b8ca7b55ccf8082"
+              ;;
+          esac
+          dest="$HOME/.local/ghc-9.6.7"
+          if [ -x "$dest/bin/ghc" ]; then
+            ver="$("$dest/bin/ghc" --numeric-version 2>/dev/null || true)"
+            if [ "$ver" = "9.6.7" ]; then
+              echo "$dest/bin" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          fi
+          rm -rf "$dest"
+          mkdir -p "$dest/src"
+          curl -fL --retry 5 --retry-delay 2 -o "$dest/src/ghc.tar.xz" "$url"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dest/src/ghc.tar.xz" | sha256sum -c -
+          else
+            echo "$sum  $dest/src/ghc.tar.xz" | shasum -a 256 -c -
+          fi
+          tar -xJf "$dest/src/ghc.tar.xz" -C "$dest/src"
+          rm -f "$dest/src/ghc.tar.xz"
+          srcdir="$(echo "$dest/src"/ghc-9.6.7*)"
+          (cd "$srcdir" && ./configure --prefix="$dest" && make install)
+          rm -rf "$dest/src"
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          "$dest/bin/ghc" --version
+
+      - uses: actions/cache@v5
+        with:
+          path: agda/_build/agree
+          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/**/*.agda', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
+          restore-keys: |
+            agda-agree-${{ runner.os }}-2.8.0-
+
+      - run: mix deps.get
+      - run: make agda-agree AGDA="agda +RTS -M8G -A64M -RTS"
+
   visor:
     name: muro_visor
     # Skipped on the same documentation-only pull requests as Elixir.
