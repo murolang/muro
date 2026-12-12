@@ -2,25 +2,25 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: nine ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: ten ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, gpu.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro
 ```
 
-`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, and `word.muro` imports `le.muro`. A book reached by two imports, directly or through another book, joins once.
+`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
 
 The id of a loaded book is `std:list.muro`, not a path on disk. An error inside a library book is reported at that id. `mix muro.gen` hashes an imported library book as `std/<file>`. The prelude is not in that hash. The version pin covers the checker, the emitter, the prelude, and this library. Changing a library book changes the hash of every book that imports it.
 
@@ -30,7 +30,7 @@ These books are not the prelude. The prelude stays `pred`, `plus`, `inj-suc`, `p
 
 Agda does not model `import` or file loading. What it checks is the book after the imports have been joined. See [Limits](limits.md).
 
-A `run` in this library, other than `std:gpu.muro`, is first-order. A function argument is outside the closed run image that C, Rust, and assembly emit. `std:gpu.muro` is the exception: its combinators take a function, and the WGSL backend is what emits them.
+A `run` in this library, other than `std:gpu.muro` and `std:kernel.muro`, is first-order. A function argument is outside the closed run image that C, Rust, and assembly emit. `std:gpu.muro` and `std:kernel.muro` are the exception: their combinators take a function, and the WGSL backend is what emits them.
 
 ## bool.muro
 
@@ -109,6 +109,30 @@ Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `impo
 `gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those four name the element. `gscatter` is not in the book: an injective write does not fill every slot. `Monoid A` carries an operation, an identity, and erased associativity and identity evidence. `add32`, `mul32`, `and32`, `or32`, and `xor32` are the `U32` monoids. `add8`, `mul8`, `and8`, `or8`, and `xor8` are the `U8` monoids. Each cites `wlaw`. The device session is `device`: send a length, send a length, send launch, receive the wait, receive the read, send free.
 
 Check on disk with `mix muro.check lib/muro/std/gpu.muro`. Import it with `import "std:gpu.muro"`. See [GPU](gpu.md).
+
+## kernel.muro
+
+Memory spaces, execution ranks, tile divisibility, and the kernel combinators. It imports `gpu.muro`. The combinators are the `std:gpu.muro` combinators. The emitter is unchanged.
+
+`Space` is `global`, `shared`, and `reg`. `Rank` is `grid`, `block`, `subgroup`, and `lane`. `Below inner outer` is `Unit` when `inner` is strictly inside `outer`, along `lane` inside `subgroup` inside `block` inside `grid`, and `Empty` otherwise. `block-below-grid`, `subgroup-below-block`, `subgroup-below-grid`, `lane-below-subgroup`, `lane-below-block`, and `lane-below-grid` are `tt`. `rank-irrefl` says a rank is not below itself.
+
+`Resident s r` is `Unit` for `global` at `grid`, `shared` at `block`, and `reg` at `lane`, and `Empty` for every other pair. `global-at-grid`, `shared-at-block`, and `reg-at-lane` are `tt`. `subgroup-unplaced` says a subgroup is resident in none of the three spaces.
+
+`View A s n` is `as-view` of a `Vec A n`. `Place A s` is `in-global` of a vector, `in-shared` of a vector, or `in-reg` of one value. The emitter refuses both as `not a combinator kernel`. `as-view-of`, `view-vec`, `as-global`, `as-shared`, and `as-reg` are those runs. `global` is the storage buffer the fragment already writes. `shared` and `reg` are not allocated from a `Place`. Reduce and scan already use workgroup memory. This book does not send a `Place` there.
+
+`Div w n` says `n` is a whole number of tiles of width `w`. `dzero` is the empty length. `dstep` adds one tile. `block-lanes` is `64`, and `block-lanes-64` is `{block-lanes ≡ 64 : Nat}`. `div-block-0`, `div-block-1`, `div-block-2`, and `div-block-4` are `Div 64` of `0`, `64`, `128`, and `256`. The shaders print `@workgroup_size(64)`. That is the numeral and the shader text. It is not a proof about WGSL syntax.
+
+`Cell w q` is `cell` of a tile `Fin q` and an offset `Fin w`. `cell-offset` and `cell-tile` are those fields. `cell-offset-inj` and `cell-tile-inj` say equal cells have the same offset and the same tile. The book does not give a bijection with `Fin` of `times w q`.
+
+`writes n i` is `i`. `writes-covers` is that equation. `writes-at-most-one` reduces to `{i ≡ j}`. Lane `i` writes slot `i`. That is the write map an element kernel and a scan use. It is checker evidence. `agda/Muro/Gpu.agda` is unchanged.
+
+`kmap`, `kzip`, `kgen`, `kgather`, `kgatherf`, `kreduce`, `kscan`, and `kscan8` apply the combinators of the same names in `gpu.muro`. `kmap-is-gmap` is `refl` at `U32` with `addi x 1`, and `ksum-is-greduce` and `kprefixes-is-gscan` are `refl` at `U32` and `add32`. `fin-zero` and `fin-suc` are `refl`: `fin32` of `fzero` is `toU32 0`, and `fin32` of `fsuc` is `addi` of `toU32 1` and `fin32` of the tail.
+
+`kpipe` is one map of `f (g x)`. Both functions stay parameters, so the run is `non-scalar body is outside the U32 fragment`. `kreduce-aligned` takes a live width and an erased `Div w n` and reduces. The monoid stays abstract, so that run is the same refusal. The erased witness is not a premise of a shader.
+
+`ksum` is `kreduce` on `add32`. `kprod` is `kzip` of `muli`. `kdot` is `ksum` of `kprod`, and `kdot-split` is `refl`. The nested call is `non-scalar body is outside the U32 fragment`. `kmatvec2` is one zip: each lane is `addi` of `muli a x0` and `muli b x1`. `kmatvec2-zip` is `refl`. It is a width-2 zip. `sq32` is `muli x x` on a reusable `U32`. `ksq` maps an affine call of `sq32`. The mapped arrow takes its element once, so the square is the helper. `sq32` is `not a combinator kernel`, and a kernel that calls it inlines the multiply. `kscale` maps `muli x inv`. `krms` is `kscale` of `ksq`. Those are two maps, so `krms` is `non-scalar body is outside the U32 fragment`. `kswiglu` is `kzip` of `muli`, and `kswiglu-zip` is `refl`. `kprefixes` is `kscan` on `add32`.
+
+Check on disk with `mix muro.check lib/muro/std/kernel.muro`. Import it with `import "std:kernel.muro"`. See [GPU](gpu.md).
 
 ## classical.muro
 

@@ -14,8 +14,8 @@ defmodule Muro.EmitAsmSkipPrefixTest do
   def has : run Π (n : U8) → U8 :=
     λ (n : U8) → addi n (toU8 1)
 
-  def wrap : run Nat :=
-    suc 0
+  def wrap : run Unit :=
+    tt
   """
 
   test "a book inside the fragment is unchanged when the new options are absent" do
@@ -37,19 +37,19 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     refute plain =~ "@ skipped:"
   end
 
-  test "the strict default still refuses a Nat wrapper, and the flag skips it" do
+  test "the strict default still refuses a Unit run, and the flag skips it" do
     book = book!(@mixed)
 
     assert Muro.Emit.Asm.render(book, "mixed") ==
-             {:error, "asm:scope: run wrap: result has layout Nat"}
+             {:error, "asm:scope: run wrap: result has layout Unit"}
 
     {only, _} = render_io(book!(@has), "has", skip_unsupported: true)
     {:ok, only} = only
     refute only =~ "@ skipped:"
 
     {{:ok, source}, err} = render_io(book, "mixed", skip_unsupported: true)
-    assert err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
-    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert err == "asm: skipped wrap: asm:scope: run wrap: result has layout Unit\n"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Unit\n"
     assert source =~ ".global has\n"
     refute source =~ ~r/(?m)^wrap:$/
     refute source =~ "muro_suc:"
@@ -58,10 +58,35 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     {{:ok, slots}, slots_err} =
       render_io(book, "mixed", skip_unsupported: true, lowering: :slots)
 
-    assert slots_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert slots_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Unit\n"
     assert slots =~ ".global has\n"
-    assert slots =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert slots =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Unit\n"
     refute slots =~ "muro_suc:"
+  end
+
+  test "a Nat run beside a word run stays on the protocol image" do
+    book =
+      book!("""
+      def has : run Π (n : U8) → U8 :=
+        λ (n : U8) → addi n (toU8 1)
+
+      def tick : run Π (n : Nat) → Nat :=
+        λ (n : Nat) → suc n
+      """)
+
+    for mode <- [:alloc, :slots] do
+      assert {:ok, source} = Muro.Emit.Asm.render(book, "nat", lowering: mode)
+      assert source =~ ".global has\n"
+      assert source =~ ".global tick\n"
+      assert source =~ "muro_trap"
+      refute source =~ "muro_suc:"
+      refute source =~ "arena"
+    end
+
+    {{:ok, source}, err} = render_io(book, "nat", skip_unsupported: true)
+    assert err == ""
+    assert source =~ ".global tick\n"
+    refute source =~ "@ skipped:"
   end
 
   test "a caller of a skipped run is refused, and a book of only skipped runs is refused" do
@@ -153,7 +178,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     book =
       book!("""
       data Frame : Type where
-        bytes : Frame
+        bytes : Π (p : Nat × Nat) → Frame
         headers : Frame
 
       data Bool : Type where
@@ -166,7 +191,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       def late : run Π (+ f : Frame) → Bool :=
         λ (+ f : Frame) →
           match f motive (λ _ → Bool)
-            | bytes => match (suc 0) motive (λ _ → Bool) | 0 => false | suc _ => true
+            | bytes _ => true
             | headers => false
 
       session s :=
@@ -178,7 +203,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     {{:error, message}, err} = render_io(book, "sess", skip_unsupported: true)
 
     assert message ==
-             "asm: s uses late, skipped: asm:scope: run late: suc has no Cortex-M0 lowering"
+             "asm: s uses late, skipped: asm:scope: run late: parameter f type Frame has 2 constructors"
 
     assert err == ""
   end
@@ -207,7 +232,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     assert "http_has" in labels
     refute "has" in labels
     refute "http_wrap" in labels
-    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Unit"
     assert source =~ ".global http_has\n"
     assert bare(source, ["has", "wrap", "muro_suc"]) == []
 
@@ -462,10 +487,10 @@ defmodule Muro.EmitAsmSkipPrefixTest do
 
     s = Path.join(dir, "mixed.s")
     assert stdout =~ s
-    assert stderr == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
+    assert stderr == "asm: skipped wrap: asm:scope: run wrap: result has layout Unit\n"
     source = File.read!(s)
     assert source =~ ".global ws_has\n"
-    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
+    assert source =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Unit"
     refute source =~ ~r/(?m)^wrap:$/
 
     {:ok, [written]} = Muro.emit_asm(path, skip_unsupported: true, prefix: "ws_")

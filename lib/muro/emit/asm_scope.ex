@@ -80,7 +80,6 @@ defmodule Muro.Emit.AsmScope do
   def term({:wrd, _, :ton, _}), do: "toNat has no Cortex-M0 lowering"
   def term({:wrd, k, {:of, k}, _}), do: open_nat(k)
   def term({:wrd, k, op, _}) when op in [:shl, :shr], do: open_shift(k)
-  def term({:wrd, :i64, op, _}), do: "I64 #{op_name(op)} has no Cortex-M0 lowering"
   def term({:wrd, k, op, _}), do: "#{word(k)} #{op_name(op)} has no Cortex-M0 lowering"
   def term({:stream, _, _, _}), do: "a stream has no Cortex-M0 lowering"
   def term({:str, _}), do: "a string has no Cortex-M0 lowering"
@@ -93,9 +92,6 @@ defmodule Muro.Emit.AsmScope do
   def term({:lam, _, _, _, _}), do: "a lambda has no Cortex-M0 lowering"
   def term({:f32, op, _}), do: "F32 #{op} has no Cortex-M0 lowering"
   def term({:flit, _}), do: "an F32 literal has no Cortex-M0 lowering"
-  def term(:ze), do: "zero has no Cortex-M0 lowering"
-  def term({:nat, _}), do: "a Nat numeral has no Cortex-M0 lowering"
-  def term({:su, _}), do: "suc has no Cortex-M0 lowering"
   def term(tm) when is_tuple(tm), do: "#{elem(tm, 0)} has no Cortex-M0 lowering"
   def term(tm) when is_atom(tm), do: "#{tm} has no Cortex-M0 lowering"
   def term(_), do: @generic
@@ -105,6 +101,9 @@ defmodule Muro.Emit.AsmScope do
   defp op_name(:add), do: "addition"
   defp op_name(:sub), do: "subtraction"
   defp op_name(:mul), do: "multiplication"
+  defp op_name(:cadd), do: "checked addition"
+  defp op_name(:csub), do: "checked subtraction"
+  defp op_name(:cmul), do: "checked multiplication"
   defp op_name(:not), do: "not"
   defp op_name(:and), do: "and"
   defp op_name(:or), do: "or"

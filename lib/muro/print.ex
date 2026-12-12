@@ -26,17 +26,51 @@ defmodule Muro.Print do
     {idx + 1, n - :erlang.element(idx + 1, starts) + 1}
   end
 
+  @line_key {__MODULE__, :line_starts}
+
+  # A hit is the same binary, not equal bytes. `=:=` walks the bytes
+  # of two refc binaries, and that walk is C: it barely moves the
+  # reduction counter. One parse passes one binary, so the compare
+  # stops at the pointer. The next check reads the file into a new
+  # binary with the same bytes, and the old hit then walked the whole
+  # source at every token. `erts_debug:same/2` is pointer identity.
+  # Erlang has no BIF for it. The module is part of kernel, which
+  # every release starts. A new binary misses once and the index is
+  # built again.
   defp line_starts(src) do
-    case Process.get({__MODULE__, :line_starts}) do
-      {^src, starts} ->
-        starts
+    case Process.get(@line_key) do
+      {cached, starts} ->
+        if :erts_debug.same(cached, src), do: starts, else: store_line_starts(src)
 
       _ ->
-        starts = build_line_starts(src)
-        Process.put({__MODULE__, :line_starts}, {src, starts})
-        starts
+        store_line_starts(src)
     end
   end
+
+  defp store_line_starts(src) do
+    starts = build_line_starts(src)
+    Process.put(@line_key, {src, starts})
+    starts
+  end
+
+  # Run `fun` with no line index, then put the previous index back.
+  # The parse builds an index for its own source. A parse that starts
+  # during another one puts the outer index back when it returns.
+  # The source of the finished parse is not left on the process.
+  @doc false
+  def isolate_line_index(fun) when is_function(fun, 0) do
+    prev = Process.get(@line_key)
+    Process.delete(@line_key)
+
+    try do
+      fun.()
+    after
+      restore_line_index(prev)
+    end
+  end
+
+  defp restore_line_index(nil), do: Process.delete(@line_key)
+  defp restore_line_index(prev), do: Process.put(@line_key, prev)
 
   defp build_line_starts(src) do
     {starts, _off} =

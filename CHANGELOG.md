@@ -1,8 +1,114 @@
 # Changelog
 
-## Unreleased
+## 0.27.39
 
-- `step` in `agda/Muro/Own/Run` refuses a write or a free when the complementary share at that address is positive (`0 < lookup held a`), and leaves the heap unchanged. `held-refuses-write` and `held-refuses-free` are the step. `held-refuses-exec` and `held-refuses-exec-free` are a program that starts with that action. `overlap-step-refused` and `overlap-exec-refused` are `wr 0 0 7` at whole 2, with held `1 ∷ []` and local `2 ∷ []`, on a live cell. An `Auth` write has an empty complementary share (`auth-write-clear`), so `safe` still holds. Grades, the checker, and the emitters are unchanged.
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. Grades, the checker, and the emitters are unchanged.
+
+`step` in `agda/Muro/Own/Run` refuses a write or a free when the complementary share at that address is positive (`0 < lookup held a`), and leaves the heap unchanged. `held-refuses-write` and `held-refuses-free` are the step. `held-refuses-exec` and `held-refuses-exec-free` are a program that starts with that action. `overlap-step-refused` and `overlap-exec-refused` are `wr 0 0 7` at whole 2, with held `1 ∷ []` and local `2 ∷ []`, on a live cell. An `Auth` write has an empty complementary share (`auth-write-clear`), so `safe` still holds.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.39.
+- `muro_visor` depends on `{:muro, "~> 0.27.39"}`.
+- Version 0.27.39.
+
+## 0.27.37
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend asm` lowers `I64` in the zero-heap protocol image (#398), in both the register-allocated image and the slot image. An `I64` has the `U64` layout: two words, low then high, 8-byte aligned, returned in `r0`/`r1`. A two-word argument starts in an even register pair, and a stack spill is 8-byte aligned. `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `eqi`, and `shli` are the bit-pattern operations. `lti` and `lei` are signed. `shri` is an arithmetic shift: an amount of 64 or more is 0 when the sign bit is clear and all-ones when it is set. `divi` and `remi` are `wnone` for a zero divisor and for the minimum over -1. The quotient truncates toward zero and the remainder takes the sign of the dividend. `subi` of zero negates, and the minimum negates to itself. `addc`, `subc`, and `mulc` are `Opt I64` and are `wnone` when the signed result lies outside [-2^63, 2^63-1]. A cast between `U64` and `I64` keeps the bits. `asU8` and `asU32` keep the low bits. `asI64` of `U8` or `U32` zero-extends. `toI64` of a closed `Nat` is the low 64 bits. The helpers are Thumb-1. A book that does not use `I64` emits the same file.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.37.
+- `muro_visor` depends on `{:muro, "~> 0.27.37"}`.
+- Version 0.27.37.
+
+## 0.27.36
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` checks an evidence field `Le a b` on decode and omits it on encode, and it reads and writes `map_of` as a dict (#491). The decoded tuple carries `None` in an evidence position. The same backend writes a `.pyi` stub beside the module. That stub types the wire and the tuple, including the shapes from 0.27.35: `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string`. A `map_of` whose key or value is one of those shapes uses that codec. `examples/repr_names.muro` emits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.36.
+- `muro_visor` depends on `{:muro, "~> 0.27.36"}`.
+- Version 0.27.36.
+
+## 0.27.35
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` decodes and encodes `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string` (#486). Before, one such field anywhere in a book refused the whole Python module. `interned string` keeps the name in the table passed through decode and encode, the same way JavaScript does: `by_name` maps the string to an `int` index, and `by_index` maps the decimal text of that index to the string. A new name is added to a copy of the table, and the table passed in is left as it was. `timestamp` reads an ISO-8601 string with an offset as an `int` of seconds since the Unix epoch and writes UTC with `Z` and no fraction. `timestamp minutes` is that instant in minutes. A plain `integer string` reads one or more digits, and decode of a value above 1_000_000 is `nat_too_large`, as in JavaScript. The new helpers are written only for a book that uses one of these shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.35.
+- `muro_visor` depends on `{:muro, "~> 0.27.35"}`.
+- Version 0.27.35.
+
+## 0.27.34
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`std:kernel.muro` adds memory spaces, execution ranks, tile divisibility, and kernel combinators over `std:gpu.muro`. `examples/gpu_kernel_logic.muro` checks a width-2 matvec, a U32 square and fused scale, a product, a scan, and the bounds and write map, and emits the WGSL kernels those runs are. F32 square, scale, and gate product emit and are not equated. There is no F32 reduce and no exp. The emitter is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.34, with one line for `examples/gpu_kernel_logic.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.34"}`.
+- Version 0.27.34.
+
+## 0.27.33
+
+`--backend asm` gives `Nat` a layout in the zero-heap protocol image. It is a checked 64-bit word, two registers, placed like `U64`. `suc`, the library `plus`, and the standard `times` trap when the result does not fit in that word (`muro_trap`: `bkpt`, then a tight loop). A `match` on `zero` and `suc` compares the word with 0 and decrements it. `toU64` of a `Nat` and `toNat` of a `U64` are moves. A book that stays in the Nat fragment is still the Peano arena. A numeral that does not fit in a `u64` is still refused. Proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.33.
+- `muro_visor` depends on `{:muro, "~> 0.27.33"}`.
+- Version 0.27.33.
+
+## 0.27.32
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.32.
+- `muro_visor` depends on `{:muro, "~> 0.27.32"}`.
+- Version 0.27.32.
+
+## 0.27.31
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A line and column come from an index of line starts, built once for a source. The index stayed on the process and was reused whenever the bytes were equal. The next check of the same file reads those bytes into a new binary, and the reuse compared the whole source at every token, so a warm process took about twice as long as a fresh one on a large book. The index is now reused only when the source is that same binary. A new binary builds the index once. When a parse returns, the previous index is put back, which covers a parse of an import, a package file, or the prelude inside another parse. The finished parse does not leave its source on the process.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.31.
+- `muro_visor` depends on `{:muro, "~> 0.27.31"}`.
+- Version 0.27.31.
+
+## 0.27.30
+
+This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
+
+`muro trace SPEC.muro TRACE.ndjson` steps the session or the choreography in the order the book already uses. A session steps the elaborated protocol. A choreography steps `Muro.Choreo.advance/2`. `--protocol NAME` selects the declaration when the book has more than one. `--complete` requires every instance to reach end. `--require-all-actions` and `--require-all-branches` fail when a static action or branch was not observed. `--json` prints one object.
+
+`muro trace --generate SPEC.muro` writes NDJSON. `--limit` defaults to 16 and `--max-steps` defaults to 32. The same book and the same bounds write the same text. Each trace is one instance, with id `1`, `2`, and so on. A line that starts with `#` is a comment.
+
+The page is [Traces](manual/trace.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.30.
+- `muro_visor` depends on `{:muro, "~> 0.27.30"}`.
+- Version 0.27.30.
 
 ## 0.27.29
 
@@ -206,7 +312,7 @@ A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.mur
 
 ## 0.27.14
 
-This is additive. A book that checked before still checks.
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
 
 `muro check` accepts a `match` whose scrutinee is a bare constructor of a data type with no parameters and no indices, when that constructor has no fields and its declared type converts to the data type. `true` and `false` of `Bool` are that case, including when unfolding puts the constructor into a data parameter. A constructor that still needs an expected type stays refused with `constructor requires an expected data type`. That includes `left` of `Either`, a constructor of a parameterized type, and a constructor with a field such as `mk : Π (n : Nat) → Cell`. `muro mutate` counts a mutant that puts such a constructor in a scrutinee as well-typed. If the book's evidence does not kill it, the report counts it as surviving.
 

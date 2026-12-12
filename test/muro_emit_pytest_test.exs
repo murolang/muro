@@ -393,8 +393,9 @@ defmodule Muro.EmitPytestTest do
         "def n : run Nat := suc 0\ndef n-ok : evidence {n ≡ suc 0 : Nat} := refl\n"
       )
 
-    assert {:ok, [file]} = Muro.emit_python(path)
+    assert {:ok, [file, pyi]} = Muro.emit_python(path)
     assert Path.basename(file) == "string_muro.py"
+    assert Path.basename(pyi) == "string_muro.pyi"
 
     assert {:ok, %{source: source, tests: tests}} =
              Muro.emit_pytest(path, root: dir, book: "string.muro")
