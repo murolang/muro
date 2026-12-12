@@ -1,0 +1,1223 @@
+defmodule Muro.Emit.Python.Repr do
+  @moduledoc false
+
+  # Python encode and decode for a `repr`. The plan is `Muro.Repr.plans/2`.
+  # Decode returns `{"ok": {"value": ..., "table": ...}}` or
+  # `{"error": {"path": ..., "reason": ...}}`. Encode returns `{"ok": wire}`
+  # or `{"error": {"path": ..., "reason": ...}}`. The book value is the pytest
+  # shape: a nullary constructor is its name, a constructor with fields is a
+  # tuple with the name first. The host wire is a dict, a list, or a scalar.
+  # `muro_repr_table_new` and `muro_repr_table_names` raise on a bad argument.
+  #
+  # `render/3` is not re-entrant on one process: it keeps the alias map in
+  # the process dictionary while it builds the text.
+
+  alias Muro.Emit
+  alias Muro.Emit.Name
+  alias Muro.Repr
+
+  @nat_max 1_000_000
+
+  @doc false
+  def render(book, taken, aliases)
+      when is_list(book) and is_struct(taken, MapSet) and is_map(aliases) do
+    case Repr.plans(book, Emit.elixir_names(book)) do
+      {:ok, []} ->
+        {:ok, ""}
+
+      {:ok, plans} ->
+        case unsupported(plans) do
+          {name, form} -> {:error, "c:unsupported in #{name} (#{form})"}
+          nil -> build(plans, taken, aliases)
+        end
+
+      {:error, msg} ->
+        {:error, msg}
+    end
+  end
+
+  defp build(plans, taken, aliases) do
+    {json, taken} = Name.claim("_muro_json", taken)
+    Process.put(:py_repr_alias, Map.put(aliases, "json", json))
+
+    try do
+      by_fun = Map.new(plans, fn {d, codec} -> {Repr.snake_ident(d.name), codec} end)
+      funs = Enum.map_join(plans, "\n\n", &render_pair(&1, by_fun))
+      keep = num_fallback?(plans)
+
+      source =
+        ["import json as #{json}", helpers(keep), funs]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join("\n\n")
+
+      case collide(source, taken, plans) do
+        :ok -> {:ok, source}
+        {:error, _} = err -> err
+      end
+    catch
+      {:py_repr, form} ->
+        {:error, "c:unsupported in #{Process.get(:py_repr_decl)} (#{form})"}
+    after
+      Process.delete(:py_repr_alias)
+      Process.delete(:py_repr_decl)
+    end
+  end
+
+  defp render_pair({d, codec}, plans) do
+    Process.put(:py_repr_decl, d.name)
+    fun = Repr.snake_ident(d.name)
+    dec = "decode_" <> fun
+    enc = "encode_" <> fun
+
+    """
+    def #{dec}(value, table=muro_repr_missing):
+        if table is muro_repr_missing:
+            table = muro_repr_table_new()
+        checked = muro_repr_table_check(table, #{py_str(dec)})
+        if "error" in checked:
+            return checked
+        return muro_repr_dec_#{fun}(value, [], checked["ok"])
+
+    def muro_repr_dec_#{fun}(value, path, table):
+    #{ind(dec_stmts(codec, plans))}
+
+    def #{enc}(value, table=None):
+        checked = muro_repr_table_check(table, #{py_str(enc)})
+        if "error" in checked:
+            return checked
+        return muro_repr_enc_#{fun}(value, checked["ok"])
+
+    def muro_repr_enc_#{fun}(value, table):
+    #{ind(enc_stmts(codec, plans))}
+    """
+    |> String.trim()
+  end
+
+  defp dec_stmts({:const, lit, ctor}, _plans), do: const_dec(lit, ctor)
+  defp dec_stmts({:tuple, ctor, comps}, plans), do: tuple_dec(ctor, comps, plans)
+  defp dec_stmts({:map, open?, ctor, entries}, plans), do: map_dec(open?, ctor, entries, plans)
+  defp dec_stmts({:choice, arms}, plans), do: choice_dec(arms, plans)
+
+  defp dec_stmts({:wrap, ctor, inner}, plans),
+    do:
+      "return muro_repr_wrap_dec(#{dec_expr(inner, "value", "path", "table", plans)}, #{tag_lit(ctor)})"
+
+  defp dec_stmts({:unwrap, ctor, inner}, plans),
+    do:
+      "return muro_repr_wrap_dec(#{dec_expr(inner, "value", "path", "table", plans)}, #{tag_lit(ctor)})"
+
+  defp dec_stmts(codec, plans),
+    do: "return " <> dec_expr(codec, "value", "path", "table", plans)
+
+  defp const_dec(lit, ctor) do
+    """
+    if #{lit_guard(lit)}:
+        return {"ok": {"value": #{data(ctor, [])}, "table": table}}
+    return {"error": {"path": path, "reason": {"k": "expected", "literal": #{lit_shown(lit)}, "value": value}}}
+    """
+    |> String.trim()
+  end
+
+  defp tuple_dec(ctor, comps, plans) do
+    n = length(comps)
+
+    {lines, _} =
+      Enum.reduce(Enum.with_index(comps), {[], 0}, fn
+        {{:tag, lit}, idx}, {lines, fi} ->
+          line = """
+          step = muro_repr_expect(value[#{idx}], path + [#{idx}], #{lit_host(lit)})
+          if "error" in step:
+              return step
+          """
+
+          {[String.trim(line) | lines], fi}
+
+        {{:field, codec}, idx}, {lines, fi} ->
+          line = """
+          step = #{dec_expr(codec, "value[#{idx}]", "path + [#{idx}]", "table", plans)}
+          if "error" in step:
+              return step
+          f#{fi} = step["ok"]["value"]
+          table = step["ok"]["table"]
+          """
+
+          {[String.trim(line) | lines], fi + 1}
+      end)
+
+    """
+    if #{ty()}(value) is not #{al("list")}:
+        return {"error": {"path": path, "reason": {"k": "not_tuple", "value": value}}}
+    if #{al("len")}(value) != #{n}:
+        return {"error": {"path": path, "reason": {"k": "wrong_tuple_size", "size": #{n}, "value": value}}}
+    #{lines |> Enum.reverse() |> Enum.join("\n")}
+    return {"ok": {"value": #{data(ctor, field_refs(comps))}, "table": table}}
+    """
+    |> String.trim()
+  end
+
+  defp map_dec(open?, ctor, entries, plans) do
+    keys = Enum.map(entries, &entry_key/1)
+
+    {lines, _} =
+      Enum.reduce(entries, {[], 0}, fn
+        {:tag, key, lit}, {lines, fi} ->
+          line = """
+          step = muro_repr_tag(value, path, #{key_expr(key)}, #{lit_host(lit)})
+          if "error" in step:
+              return step
+          """
+
+          {[String.trim(line) | lines], fi}
+
+        {:field, key, codec}, {lines, fi} ->
+          line = """
+          step = muro_repr_fetch(value, path, #{key_expr(key)})
+          if "error" in step:
+              return step
+          g#{fi} = step["ok"]
+          step = #{dec_expr(codec, "g#{fi}", "muro_repr_path_key(path, #{key_expr(key)})", "table", plans)}
+          if "error" in step:
+              return step
+          f#{fi} = step["ok"]["value"]
+          table = step["ok"]["table"]
+          """
+
+          {[String.trim(line) | lines], fi + 1}
+
+        {:opt, key, nothing, just, codec, mode}, {lines, fi} ->
+          line = """
+          step = muro_repr_decode_optional(value, path, table, #{key_expr(key)}, lambda el, p, t: #{dec_expr(codec, "el", "p", "t", plans)}, #{tag_lit(nothing)}, #{tag_lit(just)}, #{mode_py(mode)})
+          if "error" in step:
+              return step
+          f#{fi} = step["ok"]["value"]
+          table = step["ok"]["table"]
+          """
+
+          {[String.trim(line) | lines], fi + 1}
+      end)
+
+    pre =
+      if open? and keys != [] do
+        """
+        step = muro_repr_ambiguous(value, path, [#{Enum.map_join(keys, ", ", &key_expr/1)}])
+        if "error" in step:
+            return step
+        """
+        |> String.trim()
+      else
+        ""
+      end
+
+    post =
+      if open? do
+        ""
+      else
+        """
+        step = muro_repr_no_extra(value, path, [#{Enum.map_join(keys, ", ", &key_expr/1)}])
+        if "error" in step:
+            return step
+        """
+        |> String.trim()
+      end
+
+    """
+    if not muro_repr_is_map(value):
+        return {"error": {"path": path, "reason": {"k": "not_map", "value": value}}}
+    #{pre}
+    #{lines |> Enum.reverse() |> Enum.join("\n")}
+    #{post}
+    return {"ok": {"value": #{data(ctor, field_refs(entries))}, "table": table}}
+    """
+    |> String.trim()
+  end
+
+  defp choice_dec(arms, plans) do
+    body =
+      Enum.map_join(arms, "\n", fn arm ->
+        """
+        if #{class_guard(arm, plans, MapSet.new())}:
+        #{ind(arm_dec(arm, plans))}
+        """
+        |> String.trim()
+      end)
+
+    names = Enum.map_join(arms, ", ", fn arm -> tag_lit(arm_ctor(arm)) end)
+
+    """
+    #{body}
+    return {"error": {"path": path, "reason": {"k": "no_variant", "names": [#{names}], "value": value}}}
+    """
+    |> String.trim()
+  end
+
+  defp arm_dec({:const, lit, ctor}, _plans), do: const_dec(lit, ctor)
+  defp arm_dec({:unwrap, ctor, inner}, plans), do: dec_stmts({:unwrap, ctor, inner}, plans)
+  defp arm_dec({:wrap, ctor, inner}, plans), do: dec_stmts({:wrap, ctor, inner}, plans)
+  defp arm_dec({:tuple, ctor, comps}, plans), do: tuple_dec(ctor, comps, plans)
+  defp arm_dec({:map, open?, ctor, entries}, plans), do: map_dec(open?, ctor, entries, plans)
+  defp arm_dec(other, plans), do: dec_stmts(other, plans)
+
+  defp dec_expr({:nat}, v, p, t, _plans), do: "muro_repr_decode_nat(#{v}, #{p}, #{t})"
+  defp dec_expr({:bool}, v, p, t, _plans), do: "muro_repr_decode_bool(#{v}, #{p}, #{t})"
+  defp dec_expr({:call, fun}, v, p, t, _plans), do: "muro_repr_dec_#{fun}(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:list, nil_c, cons, el}, v, p, t, plans) do
+    "muro_repr_list_decode(#{v}, #{p}, #{t}, lambda el, p, t: #{dec_expr(el, "el", "p", "t", plans)}, #{tag_lit(nil_c)}, #{tag_lit(cons)})"
+  end
+
+  defp dec_expr({:nullable, nothing, just, inner}, v, p, t, plans) do
+    "muro_repr_decode_nullable(#{v}, #{p}, #{t}, #{tag_lit(nothing)}, #{tag_lit(just)}, lambda el, p, t: #{dec_expr(inner, "el", "p", "t", plans)})"
+  end
+
+  defp dec_expr({:else, inner, fb}, v, p, t, plans) do
+    "muro_repr_else(#{dec_expr(inner, v, p, t, plans)}, #{p}, #{t}, #{fallback_py(fb)})"
+  end
+
+  defp dec_expr({:wrap, ctor, inner}, v, p, t, plans) do
+    "muro_repr_wrap_dec(#{dec_expr(inner, v, p, t, plans)}, #{tag_lit(ctor)})"
+  end
+
+  defp dec_expr({:unwrap, ctor, inner}, v, p, t, plans) do
+    "muro_repr_wrap_dec(#{dec_expr(inner, v, p, t, plans)}, #{tag_lit(ctor)})"
+  end
+
+  defp dec_expr(_codec, _v, _p, _t, _plans), do: throw({:py_repr, "repr form"})
+
+  defp enc_stmts({:const, lit, ctor}, _plans) do
+    """
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, 0):
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    return {"ok": #{lit_host(lit)}}
+    """
+    |> String.trim()
+  end
+
+  defp enc_stmts({:wrap, ctor, inner}, plans), do: enc_wrap(ctor, inner, plans)
+  defp enc_stmts({:unwrap, ctor, inner}, plans), do: enc_wrap(ctor, inner, plans)
+
+  defp enc_stmts({:tuple, ctor, comps}, plans) do
+    n = field_slots(comps)
+
+    """
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{n}):
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    #{tuple_enc_body(comps, plans)}
+    """
+    |> String.trim()
+  end
+
+  defp enc_stmts({:map, _open, ctor, entries}, plans) do
+    n = field_slots(entries)
+
+    """
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{n}):
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    #{map_enc_body(entries, plans)}
+    """
+    |> String.trim()
+  end
+
+  defp enc_stmts({:choice, arms}, plans) do
+    body = Enum.map_join(arms, "\n", &enc_arm(&1, plans))
+
+    """
+    #{body}
+    return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    """
+    |> String.trim()
+  end
+
+  defp enc_stmts(codec, plans),
+    do: "return " <> enc_expr(codec, "value", "table", plans)
+
+  defp enc_wrap(ctor, inner, plans) do
+    """
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, 1):
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    return #{enc_expr(inner, "muro_repr_field(value, 0)", "table", plans)}
+    """
+    |> String.trim()
+  end
+
+  defp enc_arm({:const, lit, ctor}, _plans) do
+    "if muro_repr_is_ctor(value, #{tag_lit(ctor)}, 0):\n    return {\"ok\": #{lit_host(lit)}}"
+  end
+
+  defp enc_arm({:unwrap, ctor, inner}, plans) do
+    "if muro_repr_is_ctor(value, #{tag_lit(ctor)}, 1):\n    return #{enc_expr(inner, "muro_repr_field(value, 0)", "table", plans)}"
+  end
+
+  defp enc_arm({:wrap, ctor, inner}, plans) do
+    "if muro_repr_is_ctor(value, #{tag_lit(ctor)}, 1):\n    return #{enc_expr(inner, "muro_repr_field(value, 0)", "table", plans)}"
+  end
+
+  defp enc_arm({:tuple, ctor, comps}, plans) do
+    n = field_slots(comps)
+
+    """
+    if muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{n}):
+    #{ind(tuple_enc_body(comps, plans))}
+    """
+    |> String.trim()
+  end
+
+  defp enc_arm({:map, _open, ctor, entries}, plans) do
+    n = field_slots(entries)
+
+    """
+    if muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{n}):
+    #{ind(map_enc_body(entries, plans))}
+    """
+    |> String.trim()
+  end
+
+  defp enc_arm(arm, plans), do: enc_stmts(arm, plans)
+
+  defp tuple_enc_body(comps, plans) do
+    {elems, lines, _} =
+      Enum.reduce(comps, {[], [], 0}, fn
+        {:tag, lit}, {elems, lines, fi} ->
+          {elems ++ [lit_host(lit)], lines, fi}
+
+        {:field, codec}, {elems, lines, fi} ->
+          line = """
+          step = #{enc_expr(codec, "muro_repr_field(value, #{fi})", "table", plans)}
+          if "error" in step:
+              return step
+          w#{fi} = step["ok"]
+          """
+
+          {elems ++ ["w#{fi}"], lines ++ [String.trim(line)], fi + 1}
+      end)
+
+    """
+    #{Enum.join(lines, "\n")}
+    return {"ok": [#{Enum.join(elems, ", ")}]}
+    """
+    |> String.trim()
+  end
+
+  defp map_enc_body(entries, plans) do
+    {lines, _} =
+      Enum.reduce(entries, {[], 0}, fn
+        {:tag, key, lit}, {lines, fi} ->
+          {["entries.append([#{key_expr(key)}, #{lit_host(lit)}])" | lines], fi}
+
+        {:field, key, codec}, {lines, fi} ->
+          line = """
+          step = #{enc_expr(codec, "muro_repr_field(value, #{fi})", "table", plans)}
+          if "error" in step:
+              return step
+          entries.append([#{key_expr(key)}, step["ok"]])
+          """
+
+          {[String.trim(line) | lines], fi + 1}
+
+        {:opt, key, nothing, just, codec, _mode}, {lines, fi} ->
+          line = """
+          step = muro_repr_put_optional(entries, #{key_expr(key)}, #{tag_lit(nothing)}, #{tag_lit(just)}, muro_repr_field(value, #{fi}), lambda el: #{enc_expr(codec, "el", "table", plans)})
+          if "error" in step:
+              return step
+          """
+
+          {[String.trim(line) | lines], fi + 1}
+      end)
+
+    """
+    entries = []
+    #{lines |> Enum.reverse() |> Enum.join("\n")}
+    return muro_repr_finish_entries(entries)
+    """
+    |> String.trim()
+  end
+
+  defp enc_expr({:nat}, v, _t, _plans), do: "muro_repr_encode_nat(#{v})"
+  defp enc_expr({:bool}, v, _t, _plans), do: "muro_repr_encode_bool(#{v})"
+  defp enc_expr({:call, fun}, v, t, _plans), do: "muro_repr_enc_#{fun}(#{v}, #{t})"
+  defp enc_expr({:else, inner, _}, v, t, plans), do: enc_expr(inner, v, t, plans)
+
+  defp enc_expr({:list, nil_c, cons, el}, v, t, plans) do
+    "muro_repr_list_encode(#{v}, #{tag_lit(nil_c)}, #{tag_lit(cons)}, lambda el: #{enc_expr(el, "el", t, plans)})"
+  end
+
+  defp enc_expr({:nullable, nothing, just, inner}, v, t, plans) do
+    "muro_repr_encode_nullable(#{tag_lit(nothing)}, #{tag_lit(just)}, #{v}, lambda el: #{enc_expr(inner, "el", t, plans)})"
+  end
+
+  defp enc_expr({:wrap, ctor, inner}, v, t, plans) do
+    "muro_repr_wrap_enc(#{v}, #{tag_lit(ctor)}, lambda el: #{enc_expr(inner, "el", t, plans)})"
+  end
+
+  defp enc_expr({:unwrap, ctor, inner}, v, t, plans) do
+    "muro_repr_wrap_enc(#{v}, #{tag_lit(ctor)}, lambda el: #{enc_expr(inner, "el", t, plans)})"
+  end
+
+  defp enc_expr(_codec, _v, _t, _plans), do: throw({:py_repr, "repr form"})
+
+  defp class_guard({:bool}, _plans, _seen), do: "(value is True or value is False)"
+
+  defp class_guard({:nat}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("int")})"
+
+  defp class_guard({:const, lit, _}, _plans, _seen), do: "(#{lit_guard(lit)})"
+  defp class_guard({:else, inner, _}, plans, seen), do: class_guard(inner, plans, seen)
+
+  defp class_guard({:call, fun}, plans, seen) do
+    if MapSet.member?(seen, fun) do
+      "True"
+    else
+      "(" <> class_guard(Map.fetch!(plans, fun), plans, MapSet.put(seen, fun)) <> ")"
+    end
+  end
+
+  defp class_guard({:list, _, _, _}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("list")})"
+
+  defp class_guard({:nullable, _, _, inner}, plans, seen) do
+    "(value is None or #{class_guard(inner, plans, seen)})"
+  end
+
+  defp class_guard({:wrap, _, inner}, plans, seen), do: class_guard(inner, plans, seen)
+  defp class_guard({:unwrap, _, inner}, plans, seen), do: class_guard(inner, plans, seen)
+
+  defp class_guard({:tuple, _, comps}, _plans, _seen) do
+    base = "#{ty()}(value) is #{al("list")} and #{al("len")}(value) == #{length(comps)}"
+
+    comps
+    |> Enum.with_index()
+    |> Enum.reduce(base, fn
+      {{:tag, lit}, i}, acc -> acc <> " and " <> lit_eq("value[#{i}]", lit)
+      _, acc -> acc
+    end)
+  end
+
+  defp class_guard({:map, _, _, entries}, _plans, _seen) do
+    Enum.reduce(entries, "muro_repr_is_map(value)", fn
+      {:tag, key, lit}, acc ->
+        acc <> " and muro_repr_has_lit(value, #{key_expr(key)}, #{lit_host(lit)})"
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp class_guard({:choice, arms}, plans, seen) do
+    Enum.map_join(arms, " or ", fn arm -> "(" <> class_guard(arm, plans, seen) <> ")" end)
+  end
+
+  defp class_guard(_codec, _plans, _seen), do: throw({:py_repr, "repr form"})
+
+  defp lit_eq(src, nil), do: "#{src} is None"
+  defp lit_eq(src, lit) when is_binary(lit), do: "#{src} == #{py_str(lit)}"
+
+  defp lit_eq(src, lit) when is_atom(lit),
+    do: "muro_repr_lit_eq(#{src}, #{lit_host(lit)})"
+
+  defp lit_eq(src, lit) when is_integer(lit),
+    do: "#{ty()}(#{src}) is #{al("int")} and #{src} == #{lit}"
+
+  defp lit_guard(lit), do: lit_eq("value", lit)
+
+  defp lit_host(nil), do: "None"
+  defp lit_host(lit) when is_binary(lit), do: py_str(lit)
+
+  defp lit_host(lit) when is_atom(lit),
+    do: "muro_repr_atom(#{py_str(Atom.to_string(lit))})"
+
+  defp lit_host(n) when is_integer(n), do: Integer.to_string(n)
+
+  defp lit_shown(nil), do: "None"
+  defp lit_shown(lit) when is_binary(lit), do: py_str(lit)
+
+  defp lit_shown(lit) when is_atom(lit),
+    do: "{\"atom\": #{py_str(Atom.to_string(lit))}}"
+
+  defp lit_shown(n) when is_integer(n), do: Integer.to_string(n)
+
+  defp key_expr(nil), do: "None"
+  defp key_expr(lit) when is_atom(lit), do: lit_host(lit)
+  defp key_expr(lit) when is_binary(lit), do: lit_host(lit)
+  defp key_expr(n) when is_integer(n), do: Integer.to_string(n)
+  defp key_expr(_other), do: throw({:py_repr, "repr form"})
+
+  defp fallback_py({:atom, atom}), do: data(atom, [])
+  defp fallback_py({:num, n}) when is_integer(n), do: Integer.to_string(n)
+  defp fallback_py(_other), do: throw({:py_repr, "repr form"})
+
+  defp mode_py(nil), do: "\"nothing\""
+  defp mode_py(:drop), do: "\"error\""
+  defp mode_py(:pass), do: "\"pass\""
+  defp mode_py(_other), do: throw({:py_repr, "repr form"})
+
+  defp entry_key({:tag, key, _}), do: key
+  defp entry_key({:field, key, _}), do: key
+  defp entry_key({:opt, key, _, _, _, _}), do: key
+  defp entry_key(_other), do: throw({:py_repr, "repr form"})
+
+  defp arm_ctor({:const, _, ctor}), do: ctor
+  defp arm_ctor({:unwrap, ctor, _}), do: ctor
+  defp arm_ctor({:wrap, ctor, _}), do: ctor
+  defp arm_ctor({:tuple, ctor, _}), do: ctor
+  defp arm_ctor({:map, _, ctor, _}), do: ctor
+  defp arm_ctor(_other), do: throw({:py_repr, "repr form"})
+
+  defp field_slots(parts) do
+    Enum.count(parts, fn
+      {:field, _} -> true
+      {:field, _, _} -> true
+      {:opt, _, _, _, _, _} -> true
+      _ -> false
+    end)
+  end
+
+  defp field_refs(parts) do
+    {names, _} =
+      Enum.reduce(parts, {[], 0}, fn
+        {:field, _}, {ns, i} -> {ns ++ ["f#{i}"], i + 1}
+        {:field, _, _}, {ns, i} -> {ns ++ ["f#{i}"], i + 1}
+        {:opt, _, _, _, _, _}, {ns, i} -> {ns ++ ["f#{i}"], i + 1}
+        _, acc -> acc
+      end)
+
+    names
+  end
+
+  defp data(ctor, []), do: tag_lit(ctor)
+
+  defp data(ctor, fields), do: "(#{tag_lit(ctor)}, #{Enum.join(fields, ", ")})"
+
+  defp tag_lit(atom) when is_atom(atom), do: py_str(Atom.to_string(atom))
+  defp tag_lit(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
+
+  defp ty, do: al("type")
+
+  defp al(key), do: Map.fetch!(Process.get(:py_repr_alias), key)
+
+  defp ind(text) do
+    text
+    |> String.trim()
+    |> String.split("\n")
+    |> Enum.map_join("\n", fn
+      "" -> ""
+      line -> "    " <> line
+    end)
+  end
+
+  defp py_str(s) when is_binary(s) do
+    body =
+      s
+      |> :unicode.characters_to_list()
+      |> Enum.map_join(fn
+        ?\\ ->
+          "\\\\"
+
+        ?" ->
+          "\\\""
+
+        ?\n ->
+          "\\n"
+
+        ?\r ->
+          "\\r"
+
+        ?\t ->
+          "\\t"
+
+        n when n < 0x20 or n == 0x7F ->
+          "\\u" <> String.pad_leading(Integer.to_string(n, 16), 4, "0")
+
+        n ->
+          <<n::utf8>>
+      end)
+
+    "\"" <> body <> "\""
+  end
+
+  defp collide(source, taken, plans) do
+    hit =
+      source
+      |> defined()
+      |> Enum.find(&MapSet.member?(taken, &1))
+
+    if hit do
+      owner =
+        Enum.find(plans, fn {d, _} ->
+          fun = Repr.snake_ident(d.name)
+          hit in ["decode_" <> fun, "encode_" <> fun]
+        end)
+
+      d = if owner, do: elem(owner, 0), else: elem(hd(plans), 0)
+      {:error, "c:unsupported in #{d.name} (#{hit})"}
+    else
+      :ok
+    end
+  end
+
+  defp defined(source) do
+    ~r/^(?:def|class) ([A-Za-z_][A-Za-z0-9_]*)/m
+    |> Regex.scan(source)
+    |> Enum.map(fn [_, name] -> name end)
+  end
+
+  defp unsupported(plans) do
+    Enum.find_value(plans, fn {d, codec} ->
+      case walk_bad(codec) do
+        nil -> nil
+        form -> {d.name, form}
+      end
+    end)
+  end
+
+  defp walk_bad({:with_le, _, _}), do: "repr with_le"
+  defp walk_bad({:timestamp}), do: "repr timestamp"
+  defp walk_bad({:timestamp_minutes}), do: "repr timestamp_minutes"
+  defp walk_bad({:integer_string}), do: "repr integer_string"
+  defp walk_bad({:interned, _, _}), do: "repr interned"
+  defp walk_bad({:map_of, _, _, _}), do: "repr map_of"
+  defp walk_bad({:bool}), do: nil
+  defp walk_bad({:nat}), do: nil
+  defp walk_bad({:const, _, _}), do: nil
+  defp walk_bad({:call, _}), do: nil
+  defp walk_bad({:wrap, _, inner}), do: walk_bad(inner)
+  defp walk_bad({:unwrap, _, inner}), do: walk_bad(inner)
+  defp walk_bad({:list, _, _, el}), do: walk_bad(el)
+  defp walk_bad({:nullable, _, _, el}), do: walk_bad(el)
+  defp walk_bad({:else, inner, {:atom, _}}), do: walk_bad(inner)
+  defp walk_bad({:else, inner, {:num, n}}) when is_integer(n), do: walk_bad(inner)
+  defp walk_bad({:else, _, _}), do: "repr form"
+  defp walk_bad({:tuple, _, comps}), do: walk_parts(comps)
+  defp walk_bad({:map, _, _, entries}), do: walk_parts(entries)
+  defp walk_bad({:choice, arms}), do: Enum.find_value(arms, &walk_bad/1)
+  defp walk_bad(_), do: "repr form"
+
+  defp walk_parts(parts) do
+    Enum.find_value(parts, fn
+      {:tag, _, _} -> nil
+      {:tag, _} -> nil
+      {:field, codec} -> walk_bad(codec)
+      {:field, _key, codec} -> walk_bad(codec)
+      {:opt, _, _, _, codec, mode} when mode in [nil, :drop, :pass] -> walk_bad(codec)
+      _ -> "repr form"
+    end)
+  end
+
+  defp num_fallback?(plans) do
+    Enum.any?(plans, fn {_, codec} -> num_fb?(codec) end)
+  end
+
+  defp num_fb?({:else, _, {:num, _}}), do: true
+  defp num_fb?({:else, inner, _}), do: num_fb?(inner)
+  defp num_fb?({:list, _, _, el}), do: num_fb?(el)
+  defp num_fb?({:nullable, _, _, el}), do: num_fb?(el)
+  defp num_fb?({:wrap, _, el}), do: num_fb?(el)
+  defp num_fb?({:unwrap, _, el}), do: num_fb?(el)
+  defp num_fb?({:tuple, _, comps}), do: Enum.any?(comps, &num_part?/1)
+  defp num_fb?({:map, _, _, entries}), do: Enum.any?(entries, &num_part?/1)
+  defp num_fb?({:choice, arms}), do: Enum.any?(arms, &num_fb?/1)
+  defp num_fb?(_), do: false
+
+  defp num_part?({:field, codec}), do: num_fb?(codec)
+  defp num_part?({:field, _, codec}), do: num_fb?(codec)
+  defp num_part?({:opt, _, _, _, codec, _}), do: num_fb?(codec)
+  defp num_part?(_), do: false
+
+  defp helpers(keep_nat) do
+    keep = if keep_nat, do: "True", else: "False"
+
+    """
+    muro_repr_nat_max = #{@nat_max}
+    muro_repr_keep_nat = #{keep}
+    muro_repr_missing = object()
+
+    class muro_repr_Atom:
+        __slots__ = ("atom",)
+        def __init__(self, name):
+            self.atom = name
+        def __eq__(self, other):
+            return #{ty()}(other) is muro_repr_Atom and self.atom == other.atom
+        def __hash__(self):
+            return #{al("hash")}(("muro_repr_atom", self.atom))
+
+    def muro_repr_atom(name):
+        return muro_repr_Atom(name)
+
+    def muro_repr_table_new(names=None):
+        if names is None:
+            return {"by_name": {}, "by_index": {}}
+        if #{ty()}(names) is not #{al("list")}:
+            raise #{al("RuntimeError")}("muro_repr_table_new expects a list of binaries, got: " + muro_repr_inspect(names))
+        by_name = {}
+        by_index = {}
+        i = 0
+        n = #{al("len")}(names)
+        while i < n:
+            name = names[i]
+            if #{ty()}(name) is not #{al("str")}:
+                raise #{al("RuntimeError")}("muro_repr_table_new expects a binary, got: " + muro_repr_inspect(name))
+            if name in by_name:
+                raise #{al("RuntimeError")}("muro_repr_table_new duplicate name " + #{al("json")}.dumps(name, ensure_ascii=False, separators=(",", ":")))
+            by_name[name] = i
+            by_index[#{al("str")}(i)] = name
+            i += 1
+        return {"by_name": by_name, "by_index": by_index}
+
+    def muro_repr_table_check(table, fun):
+        message = fun + " table must be %{by_name: %{}, by_index: %{}}"
+        bad = {"error": {"path": [], "reason": {"k": "bad_table", "message": message}}}
+        if #{ty()}(table) is not #{al("dict")}:
+            return bad
+        if #{al("len")}(table) != 2 or "by_name" not in table or "by_index" not in table:
+            return bad
+        by_name = table["by_name"]
+        by_index = table["by_index"]
+        if #{ty()}(by_name) is not #{al("dict")} or #{ty()}(by_index) is not #{al("dict")}:
+            return bad
+        return {"ok": table}
+
+    def muro_repr_table_names(table):
+        checked = muro_repr_table_check(table, "muro_repr_table_names")
+        if "error" in checked:
+            raise #{al("RuntimeError")}(checked["error"]["reason"]["message"])
+        by_index = checked["ok"]["by_index"]
+        keys = []
+        for key in by_index:
+            keys.append(key)
+        i = 1
+        n = #{al("len")}(keys)
+        while i < n:
+            j = i
+            while j > 0 and #{al("int")}(keys[j - 1]) > #{al("int")}(keys[j]):
+                tmp = keys[j - 1]
+                keys[j - 1] = keys[j]
+                keys[j] = tmp
+                j -= 1
+            i += 1
+        out = []
+        for key in keys:
+            out.append(by_index[key])
+        return out
+
+    def muro_repr_inspect(value):
+        if #{ty()}(value) is #{al("str")}:
+            return #{al("json")}.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if value is True:
+            return "true"
+        if value is False:
+            return "false"
+        if value is None:
+            return "nil"
+        if #{ty()}(value) is #{al("int")}:
+            return #{al("str")}(value)
+        if #{ty()}(value) is muro_repr_Atom:
+            return #{al("json")}.dumps({"atom": value.atom}, ensure_ascii=False, separators=(",", ":"))
+        if #{ty()}(value) is #{al("list")}:
+            parts = []
+            for item in value:
+                parts.append(muro_repr_inspect(item))
+            return "[" + ", ".join(parts) + "]"
+        if #{ty()}(value) is #{al("dict")}:
+            try:
+                return #{al("json")}.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            except #{al("RuntimeError")}:
+                return #{al("str")}(value)
+        return #{al("str")}(value)
+
+    def muro_repr_is_ctor(value, tag, n):
+        if n == 0:
+            return value == tag
+        return #{ty()}(value) is #{al("tuple")} and #{al("len")}(value) == n + 1 and value[0] == tag
+
+    def muro_repr_field(value, i):
+        return value[i + 1]
+
+    def muro_repr_data(tag, fields):
+        if #{al("len")}(fields) == 0:
+            return tag
+        return (tag, *fields)
+
+    def muro_repr_is_map(value):
+        return #{ty()}(value) is #{al("dict")}
+
+    def muro_repr_show(value):
+        if #{ty()}(value) is muro_repr_Atom:
+            return {"atom": value.atom}
+        return value
+
+    def muro_repr_key_eq(a, b):
+        if #{ty()}(a) is muro_repr_Atom or #{ty()}(b) is muro_repr_Atom:
+            return #{ty()}(a) is muro_repr_Atom and #{ty()}(b) is muro_repr_Atom and a.atom == b.atom
+        if #{ty()}(a) is #{al("bool")} or #{ty()}(b) is #{al("bool")}:
+            return a is b
+        if #{ty()}(a) is #{al("int")} and #{ty()}(b) is #{al("int")}:
+            return a == b
+        if #{ty()}(a) is not #{ty()}(b):
+            return False
+        return a == b
+
+    def muro_repr_lit_eq(value, literal):
+        if #{ty()}(literal) is muro_repr_Atom:
+            return #{ty()}(value) is muro_repr_Atom and value.atom == literal.atom
+        if #{ty()}(literal) is #{al("bool")} or #{ty()}(value) is #{al("bool")}:
+            return value is literal
+        if #{ty()}(literal) is #{al("int")}:
+            return #{ty()}(value) is #{al("int")} and value == literal
+        if literal is None:
+            return value is None
+        return value == literal and #{ty()}(value) is #{ty()}(literal)
+
+    def muro_repr_lookup(value, key):
+        if #{ty()}(value) is not #{al("dict")}:
+            return {"found": False}
+        if #{ty()}(key) is #{al("str")} and key in value:
+            return {"found": True, "value": value[key]}
+        for k in value:
+            if muro_repr_key_eq(k, key):
+                return {"found": True, "value": value[k]}
+        return {"found": False}
+
+    def muro_repr_keys(value):
+        if #{ty()}(value) is not #{al("dict")}:
+            return []
+        out = []
+        for key in value:
+            out.append(key)
+        return out
+
+    def muro_repr_keys_have(keys, key):
+        for k in keys:
+            if muro_repr_key_eq(k, key):
+                return True
+        return False
+
+    def muro_repr_path_key(path, key):
+        return path + [muro_repr_show(key)]
+
+    def muro_repr_has_lit(value, key, literal):
+        got = muro_repr_lookup(value, key)
+        return got["found"] and muro_repr_lit_eq(got["value"], literal)
+
+    def muro_repr_fetch(value, path, key):
+        got = muro_repr_lookup(value, key)
+        if not got["found"]:
+            return {"error": {"path": path, "reason": {"k": "missing_key", "key": muro_repr_show(key)}}}
+        return {"ok": got["value"]}
+
+    def muro_repr_tag(value, path, key, literal):
+        got = muro_repr_lookup(value, key)
+        if not got["found"]:
+            return {"error": {"path": path, "reason": {"k": "missing_key", "key": muro_repr_show(key)}}}
+        if muro_repr_lit_eq(got["value"], literal):
+            return {"ok": True}
+        return {"error": {"path": muro_repr_path_key(path, key), "reason": {"k": "expected", "literal": muro_repr_show(literal), "value": got["value"]}}}
+
+    def muro_repr_expect(value, path, literal):
+        if muro_repr_lit_eq(value, literal):
+            return {"ok": True}
+        return {"error": {"path": path, "reason": {"k": "expected", "literal": muro_repr_show(literal), "value": value}}}
+
+    def muro_repr_atom_name(value):
+        if value is None:
+            return "nil"
+        if value is True:
+            return "true"
+        if value is False:
+            return "false"
+        if #{ty()}(value) is muro_repr_Atom:
+            return value.atom
+        return ""
+
+    def muro_repr_str_cmp(a, b):
+        if a == b:
+            return 0
+        i = 0
+        na = #{al("len")}(a)
+        nb = #{al("len")}(b)
+        while i < na and i < nb:
+            if a[i] != b[i]:
+                return -1 if a[i] < b[i] else 1
+            i += 1
+        if na == nb:
+            return 0
+        return -1 if na < nb else 1
+
+    def muro_repr_wire_rank(value):
+        if #{ty()}(value) is #{al("bool")} or value is None or #{ty()}(value) is muro_repr_Atom:
+            return 1
+        if #{ty()}(value) is #{al("int")}:
+            return 0
+        if #{ty()}(value) is #{al("list")}:
+            return 2
+        if muro_repr_is_map(value):
+            return 3
+        if #{ty()}(value) is #{al("str")}:
+            return 4
+        return 5
+
+    def muro_repr_wire_cmp(a, b):
+        ra = muro_repr_wire_rank(a)
+        rb = muro_repr_wire_rank(b)
+        if ra != rb:
+            return -1 if ra < rb else 1
+        if ra == 0:
+            return -1 if a < b else (1 if a > b else 0)
+        if ra == 1:
+            return muro_repr_str_cmp(muro_repr_atom_name(a), muro_repr_atom_name(b))
+        if ra == 2:
+            return muro_repr_array_cmp(a, b)
+        if ra == 3:
+            return muro_repr_map_cmp(a, b)
+        if ra == 4:
+            return muro_repr_str_cmp(a, b)
+        return 0
+
+    def muro_repr_array_cmp(a, b):
+        i = 0
+        na = #{al("len")}(a)
+        nb = #{al("len")}(b)
+        n = na if na < nb else nb
+        while i < n:
+            c = muro_repr_wire_cmp(a[i], b[i])
+            if c != 0:
+                return c
+            i += 1
+        if na == nb:
+            return 0
+        return -1 if na < nb else 1
+
+    def muro_repr_entries(value):
+        out = []
+        for key in value:
+            out.append([key, value[key]])
+        return out
+
+    def muro_repr_sort_wire(items):
+        arr = []
+        for item in items:
+            arr.append(item)
+        return muro_repr_insertion(arr, False)
+
+    def muro_repr_sort_pairs(items):
+        arr = []
+        for item in items:
+            arr.append(item)
+        return muro_repr_insertion(arr, True)
+
+    def muro_repr_insertion(arr, pairs):
+        i = 1
+        n = #{al("len")}(arr)
+        while i < n:
+            j = i
+            while j > 0:
+                left = arr[j - 1][0] if pairs else arr[j - 1]
+                right = arr[j][0] if pairs else arr[j]
+                if muro_repr_wire_cmp(left, right) <= 0:
+                    break
+                tmp = arr[j - 1]
+                arr[j - 1] = arr[j]
+                arr[j] = tmp
+                j -= 1
+            i += 1
+        return arr
+
+    def muro_repr_map_cmp(a, b):
+        ae = muro_repr_sort_pairs(muro_repr_entries(a))
+        be = muro_repr_sort_pairs(muro_repr_entries(b))
+        if #{al("len")}(ae) != #{al("len")}(be):
+            return -1 if #{al("len")}(ae) < #{al("len")}(be) else 1
+        i = 0
+        while i < #{al("len")}(ae):
+            ck = muro_repr_wire_cmp(ae[i][0], be[i][0])
+            if ck != 0:
+                return ck
+            cv = muro_repr_wire_cmp(ae[i][1], be[i][1])
+            if cv != 0:
+                return cv
+            i += 1
+        return 0
+
+    def muro_repr_no_extra(value, path, keys):
+        extra = []
+        for key in muro_repr_keys(value):
+            if not muro_repr_keys_have(keys, key):
+                extra.append(key)
+        extra = muro_repr_sort_wire(extra)
+        if #{al("len")}(extra) == 0:
+            return {"ok": True}
+        return {"error": {"path": path, "reason": {"k": "unexpected_key", "key": muro_repr_show(extra[0])}}}
+
+    def muro_repr_ambiguous(value, path, keys):
+        host = muro_repr_keys(value)
+        atoms = {}
+        for key in host:
+            if #{ty()}(key) is muro_repr_Atom:
+                atoms[key.atom] = key
+        for key in keys:
+            if #{ty()}(key) is #{al("str")}:
+                atom = atoms.get(key)
+                if atom is not None and not muro_repr_keys_have(keys, atom):
+                    return {"error": {"path": path, "reason": {"k": "ambiguous_key", "key": muro_repr_show(atom)}}}
+            elif #{ty()}(key) is muro_repr_Atom:
+                name = key.atom
+                if muro_repr_keys_have(host, name) and not muro_repr_keys_have(keys, name):
+                    return {"error": {"path": path, "reason": {"k": "ambiguous_key", "key": name}}}
+        return {"ok": True}
+
+    def muro_repr_decode_nat(value, path, table):
+        if #{ty()}(value) is not #{al("int")}:
+            return {"error": {"path": path, "reason": {"k": "not_integer", "value": value}}}
+        if value < 0:
+            return {"error": {"path": path, "reason": {"k": "negative_integer", "value": value}}}
+        if value > muro_repr_nat_max:
+            return {"error": {"path": path, "reason": {"k": "nat_too_large", "value": value}}}
+        return {"ok": {"value": value, "table": table}}
+
+    def muro_repr_encode_nat(value):
+        if #{ty()}(value) is not #{al("int")} or value < 0:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return {"ok": value}
+
+    def muro_repr_decode_bool(value, path, table):
+        if value is True:
+            return {"ok": {"value": "true", "table": table}}
+        if value is False:
+            return {"ok": {"value": "false", "table": table}}
+        return {"error": {"path": path, "reason": {"k": "not_boolean", "value": value}}}
+
+    def muro_repr_encode_bool(value):
+        if muro_repr_is_ctor(value, "true", 0):
+            return {"ok": True}
+        if muro_repr_is_ctor(value, "false", 0):
+            return {"ok": False}
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+
+    def muro_repr_decode_optional(value, path, table, key, fun, nothing, just, mode):
+        got = muro_repr_lookup(value, key)
+        if not got["found"]:
+            return {"ok": {"value": nothing, "table": table}}
+        if got["value"] is None and mode == "nothing":
+            return {"ok": {"value": nothing, "table": table}}
+        if got["value"] is None and mode == "error":
+            return {"error": {"path": muro_repr_path_key(path, key), "reason": {"k": "nil_not_allowed", "value": None}}}
+        step = fun(got["value"], muro_repr_path_key(path, key), table)
+        if "error" in step:
+            return step
+        return {"ok": {"value": (just, step["ok"]["value"]), "table": step["ok"]["table"]}}
+
+    def muro_repr_put_optional(entries, key, nothing, just, value, fun):
+        if muro_repr_is_ctor(value, nothing, 0):
+            return {"ok": entries}
+        if not muro_repr_is_ctor(value, just, 1):
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        step = fun(muro_repr_field(value, 0))
+        if "error" in step:
+            return step
+        entries.append([key, step["ok"]])
+        return {"ok": entries}
+
+    def muro_repr_decode_nullable(value, path, table, nothing, just, fun):
+        if value is None:
+            return {"ok": {"value": nothing, "table": table}}
+        step = fun(value, path, table)
+        if "error" in step:
+            return step
+        return {"ok": {"value": (just, step["ok"]["value"]), "table": step["ok"]["table"]}}
+
+    def muro_repr_encode_nullable(nothing, just, value, fun):
+        if muro_repr_is_ctor(value, nothing, 0):
+            return {"ok": None}
+        if not muro_repr_is_ctor(value, just, 1):
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return fun(muro_repr_field(value, 0))
+
+    def muro_repr_list_decode(value, path, table, fun, nil_ctor, cons):
+        if #{ty()}(value) is not #{al("list")}:
+            return {"error": {"path": path, "reason": {"k": "not_list", "value": value}}}
+        acc = []
+        i = 0
+        n = #{al("len")}(value)
+        while i < n:
+            step = fun(value[i], path + [i], table)
+            if "error" in step:
+                return step
+            acc.append(step["ok"]["value"])
+            table = step["ok"]["table"]
+            i += 1
+        packed = nil_ctor
+        i = #{al("len")}(acc) - 1
+        while i >= 0:
+            packed = (cons, acc[i], packed)
+            i -= 1
+        return {"ok": {"value": packed, "table": table}}
+
+    def muro_repr_list_encode(value, nil_ctor, cons, fun):
+        out = []
+        cur = value
+        while True:
+            if muro_repr_is_ctor(cur, nil_ctor, 0):
+                return {"ok": out}
+            if not muro_repr_is_ctor(cur, cons, 2):
+                return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+            step = fun(muro_repr_field(cur, 0))
+            if "error" in step:
+                return step
+            out.append(step["ok"])
+            cur = muro_repr_field(cur, 1)
+
+    def muro_repr_wrap_dec(step, tag):
+        if "error" in step:
+            return step
+        return {"ok": {"value": muro_repr_data(tag, [step["ok"]["value"]]), "table": step["ok"]["table"]}}
+
+    def muro_repr_wrap_enc(value, tag, fun):
+        if not muro_repr_is_ctor(value, tag, 1):
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return fun(muro_repr_field(value, 0))
+
+    def muro_repr_finish_entries(entries):
+        out = {}
+        for key, val in entries:
+            out[key] = val
+        return {"ok": out}
+
+    def muro_repr_seg_eq(a, b):
+        if #{ty()}(a) is #{al("int")} and #{ty()}(b) is #{al("int")}:
+            return a == b
+        if #{ty()}(a) is #{al("str")} and #{ty()}(b) is #{al("str")}:
+            return a == b
+        if a is None or b is None:
+            return a is b
+        if #{ty()}(a) is #{al("dict")} and #{ty()}(b) is #{al("dict")}:
+            if a.get("k") == "key" and b.get("k") == "key":
+                return muro_repr_seg_eq(a.get("key"), b.get("key"))
+            if "atom" in a and "atom" in b and #{al("len")}(a) == 1 and #{al("len")}(b) == 1:
+                return a["atom"] == b["atom"]
+            return False
+        if #{ty()}(a) is muro_repr_Atom and #{ty()}(b) is muro_repr_Atom:
+            return a.atom == b.atom
+        return a is b
+
+    def muro_repr_path_eq(a, b):
+        if #{ty()}(a) is not #{al("list")} or #{ty()}(b) is not #{al("list")} or #{al("len")}(a) != #{al("len")}(b):
+            return False
+        i = 0
+        while i < #{al("len")}(a):
+            if not muro_repr_seg_eq(a[i], b[i]):
+                return False
+            i += 1
+        return True
+
+    def muro_repr_else(step, at, incoming, fallback):
+        if "ok" in step:
+            return step
+        reason = step["error"].get("reason") if "error" in step else None
+        if #{ty()}(reason) is #{al("dict")} and reason.get("k") == "ambiguous_key":
+            return step
+        if muro_repr_keep_nat and #{ty()}(reason) is #{al("dict")} and reason.get("k") == "nat_too_large":
+            return step
+        if "error" in step and muro_repr_path_eq(step["error"]["path"], at):
+            return {"ok": {"value": fallback, "table": incoming}}
+        return step
+    """
+    |> String.trim()
+  end
+end

@@ -481,6 +481,27 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<module>.py` next to `path`.
+
+  The file name is the stem folded the way pytest imports it
+  (`word-kind.muro` is `word_kind.py`). Each run is a function. Values
+  match the pytest literals. A `repr` writes `decode_<type>` and
+  `encode_<type>`. The file imports only the standard library.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
+  """
+  def emit_python(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Python.render(book, stem) do
+      file = Path.join(dir, Emit.Pytest.python_module(path) <> ".py")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.s` next to `path` for a closed Nat run or a zero-heap protocol run.
 
   `skip_unsupported: true` omits each run outside that fragment.

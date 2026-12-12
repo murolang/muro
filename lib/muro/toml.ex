@@ -26,7 +26,7 @@ defmodule Muro.Toml do
   use dots (`[muro_deps.name]`, `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust rust-runtime zig asm otp js go v mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
+  @backends ~w(elixir c rust rust-runtime zig asm otp js python go v mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """

@@ -125,6 +125,8 @@ lib/muro/emit/go_choreo.ex   one choreography monitor, and one per-key monitor f
 lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`, including `for every key` steps and once steps with no hold
 lib/muro/emit/family_outline.ex  the hold graph as JSON (`--backend family-json`, `kind: :family_json`) and as Mermaid (`--backend mermaid`, `kind: :mermaid`); a rule ends with `"doc"` when the constructor or the once step carries one, and Mermaid draws `id["name<br/>doc"]` or `id(["name<br/>doc"])`; no doc leaves both texts as they were
 lib/muro/emit/js.ex     a closed run book as an ES module, with a `.d.ts` and a `.d.mts` (`--backend js`); a session the machine can represent is a synchronous stepper beside the runs
+lib/muro/emit/python.ex one Python module for the run functions (`--backend python`, `kind: :python`); the file name is the stem pytest imports; values match the pytest literals; a self-tail call is a loop; other named recursion is a trampoline
+lib/muro/emit/python_repr.ex a `repr` as `decode_*` and `encode_*` in that module; the decoded value is the pytest shape
 lib/muro/emit/js_host.ex a `move cross` and a `read cross` are `create(host)`; a stay is not a call
 lib/muro/emit/js_session.ex a session the machine can represent, as a synchronous stepper
 lib/muro/emit/js_repr.ex a `repr` as `decode_*` and `encode_*` beside the runs
@@ -486,6 +488,7 @@ muro emit http.muro --backend asm --asm-prefix http_
 muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
 muro emit path.muro --backend otp
 muro emit path.muro --backend js
+muro emit path.muro --backend python
 muro emit path.muro --backend go
 muro emit path.muro --backend go --package NAME
 muro emit path.muro --backend lean
@@ -517,7 +520,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. A type `F32` with no operator, `Tensor`, `addt`, and `packI` are refused as `c:machine: run <name>`. An F32 operator on this backend is `c:machine in <def> (<op>)`. The table of every backend is [Machine numbers](machine.md#f32-and-tensor). Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda: run <name>`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream: run <name>`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data). Without `--asm-skip-unsupported`, a run outside that fragment refuses the book (`asm:scope: run <name>: <reason>`, `c:string: run <name>`). `--explain` lists every run whose refusal is `asm:scope`. A `c:string` refusal is returned before that listing. With the flag, each such run is skipped, and an emitted run or session that calls a skipped run refuses the book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written. It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
-A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). See [Host representations](https://muro-lang.dev/docs/repr).
+A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). `--backend python` writes `decode_<type>` and `encode_<type>`. See [Host representations](https://muro-lang.dev/docs/repr) and [Python](https://muro-lang.dev/docs/python).
 
 For committed modules, a manifest names each book and target, and `muro gen` writes them. See the gen skill and [Committed modules](https://muro-lang.dev/docs/gen).
 <!-- muro-skill:emit:end -->

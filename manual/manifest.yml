@@ -151,6 +151,11 @@ pages:
     title: Closed equations as tests
     summary: A book's closed equations become one ExUnit module. The tests call an implementation the host names. A skip is printed and recorded.
     section: Backends
+  - file: python.md
+    slug: python
+    title: Python
+    summary: Run definitions as one Python module a host can call. Values match the pytest literals. A repr writes decode and encode.
+    section: Backends
   - file: pytest.md
     slug: pytest
     title: Pytest

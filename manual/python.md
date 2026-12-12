@@ -1,0 +1,91 @@
+---
+title: Python
+slug: python
+order: 35
+summary: Run definitions as one Python module a host can call. Values match the pytest literals. A repr writes decode and encode.
+---
+
+# Python
+
+`muro emit path.muro --backend python` checks the book and writes one module beside it. The file name is the stem folded the way [Pytest](pytest.md) imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. The file imports only the standard library. `from __future__ import annotations` is the first statement.
+
+`muro gen` writes the same module when an entry sets `kind: :python`. The entry omits `module`. The target ends with `.py`. A pytest target also ends with `.py`. The kind tells them apart. The header comment is `#`. `muro gen --check` compares the file.
+
+```
+{"priv/muro/room.muro", "src/room.py", [kind: :python]}
+```
+
+There is no verified compilation. After the proved fragment, tests and trust take over.
+
+## Values
+
+Arguments and results are the literals [Pytest](pytest.md#values) compares with `==`.
+
+| Muro value | Python |
+| --- | --- |
+| `Nat`, including `0` and `suc` | a non-negative `int` |
+| `U8`, `U32`, `U64` | an `int`, the residue `0` … `2ʷ − 1` |
+| `I64` | an `int`, the signed value |
+| constructor with no fields | the muro name as a `str` |
+| constructor with fields | a tuple, the name first |
+| pair | a 2-tuple |
+| `tt` | `None` |
+| atom | the name as a `str` |
+| string | a `str` |
+| bytes | a `bytes` value |
+
+`WBool` is `"wtrue"` or `"wfalse"`. `Opt` is `"wnone"` or `("wsome", payload)`. A declared `Bool` whose constructors are `true` and `false` is the string `"true"` or `"false"`. It is not a Python bool. A Python bool is not a `Nat`.
+
+A `Nat` parameter is annotated `int`. A result whose data declaration has only nullary constructors is annotated `str`. A constructor with fields is annotated `object`. A pair is annotated `tuple[...]`.
+
+## Calls
+
+Each `run` is one function. The name is the identifier pytest calls. The parameters are the run parameters, in order, and none of them has a default. `pred` and `plus` from the prelude are integer operations when the book does not replace them.
+
+A self-tail call is a `while` loop. Other named recursion, including a call under a constructor and two functions that call each other, is a trampoline. The file does not change the interpreter's recursion limit.
+
+```
+data Verdict : Type where
+  fits : Verdict
+  over : Verdict
+
+def room : run Π (quantity : Nat) → Π (capacity : Nat) → Verdict :=
+  λ (quantity : Nat) → λ (capacity : Nat) →
+    match quantity motive (λ _ → Verdict)
+      | 0 => fits
+      | suc a =>
+          (match capacity motive (λ _ → Verdict)
+            | 0 => over
+            | suc b => room a b)
+```
+
+`room(3000, 3000)` is `"fits"`. `room(3000, 10)` is `"over"`. `room(10, 3000)` is `"fits"`. `room(300, 320)` is `"fits"`. `room(321, 320)` is `"over"`.
+
+A run that recurses on `Nat` and builds a `cons` spine returns that spine. A spine of 5000 cells is that many `("cons", 1, rest)` tuples ending in `"nil"`.
+
+## Host data
+
+A `repr` writes `decode_<type>` and `encode_<type>`. The host wire is a dict, a list, or a scalar. Decode returns `{"ok": {"value": ..., "table": ...}}` or `{"error": {"path": ..., "reason": ...}}`. The value is the book value in the table above. Decode with no table starts from an empty name table. Encode returns `{"ok": wire}` or `{"error": ...}`. Encode with no table returns `bad_table`. Decode or encode with `None` for the table returns `bad_table`. The message is `<fun> table must be %{by_name: %{}, by_index: %{}}`.
+
+`decode` of `True`, `False`, or `1.0` where an integer is required fails with `not_integer`. `decode` of `0` or `1` where a boolean is required fails with `not_boolean`. A `Nat` above `1000000` fails with `nat_too_large`. The same call also reports `negative_integer`, `not_map`, `missing_key`, `unexpected_key`, `nil_not_allowed`, and `no_variant` for the shapes those names describe. The reason field is `"k"`.
+
+`decode` of a list of integers is a `cons` spine. `decode` of a tuple is the constructor applied to those fields. `decode` of `null` for a nullable field is `"nothing"`.
+
+A repr form this backend does not lower is refused. The message is `c:unsupported in <name> (repr <form>)`. `repr interned` is that refusal.
+
+## What this backend refuses
+
+A session, a conformance, a meeting, an endpoint, a choreography, and the other session forms are `c:session in <name> (<kind>)`. A keyed family entry is `c:unsupported in <name> (family)`. A temporal declaration is `c:unsupported in <name> (temporal)`. The book is refused at the first of these entries. A stream is `c:stream in <name> (<form>)`. An F32 or machine run is `c:machine in <name> (<op>)`. A host cross is `c:host (cross)`. A book marked `may fail` is
+
+```
+c:mayfail
+may fail is checked and not emitted
+```
+
+Nothing from that book is written.
+
+## Pytest
+
+`--backend pytest` imports this module when `MURO_IMPL_<STEM>` is unset. The host puts the module and the test file on the same path. A host that keeps its own functions sets `MURO_IMPL_<STEM>`, and the same tests call that module.
+
+A book with a session is refused here. `--backend pytest` still writes the order checker for that book. The checker imports only the standard library. It does not import this module.

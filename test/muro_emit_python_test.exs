@@ -1,0 +1,643 @@
+defmodule Muro.EmitPythonTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+
+  # MURO_PYTEST_PYTHON names the interpreter when it is set. Otherwise
+  # this is python3 on PATH. The live tests run `python3 -m pytest`.
+  # A missing pytest skips them locally. CI raises so the job cannot
+  # pass without it.
+  @python (
+            env = System.get_env("MURO_PYTEST_PYTHON")
+
+            cond do
+              is_binary(env) and env != "" and File.regular?(env) ->
+                env
+
+              is_binary(env) and env != "" ->
+                System.find_executable(env)
+
+              true ->
+                System.find_executable("python3")
+            end
+          )
+
+  @have_pytest is_binary(@python) and
+                 match?(
+                   {_, 0},
+                   System.cmd(@python, ["-c", "import pytest"], stderr_to_stdout: true)
+                 )
+
+  if (System.get_env("CI") not in [nil, ""] or System.get_env("GITHUB_ACTIONS") not in [nil, ""]) and
+       not @have_pytest do
+    raise "python3 -m pytest is required in CI and was not found"
+  end
+
+  @pytest_skip if(@have_pytest, do: false, else: "python3 -m pytest is not available")
+  @python_skip if(is_binary(@python), do: false, else: "python3 is not available")
+
+  @room """
+  data Verdict : Type where
+    fits : Verdict
+    over : Verdict
+
+  def room : run Π (quantity : Nat) → Π (capacity : Nat) → Verdict :=
+    λ (quantity : Nat) → λ (capacity : Nat) →
+      match quantity motive (λ _ → Verdict)
+        | 0 => fits
+        | suc a =>
+            (match capacity motive (λ _ → Verdict)
+              | 0 => over
+              | suc b => room a b)
+
+  def g-fits : evidence {room 300 320 ≡ fits : Verdict} := refl
+  def g-over : evidence {room 321 320 ≡ over : Verdict} := refl
+  """
+
+  @i64 """
+  def addI : run Π (x : I64) → Π (y : I64) → I64 :=
+    λ (x : I64) → λ (y : I64) → addi x y
+
+  def subI : run Π (x : I64) → Π (y : I64) → I64 :=
+    λ (x : I64) → λ (y : I64) → subi x y
+
+  def shrI : run Π (x : I64) → Π (n : Nat) → I64 :=
+    λ (x : I64) → λ (n : Nat) → shri x n
+  """
+
+  @down """
+  data List : Type where
+    nil : List
+    cons : Nat → List → List
+
+  def down : run Π (k : Nat) → List :=
+    λ (k : Nat) →
+      match k motive (λ _ → List)
+        | 0 => nil
+        | suc n => cons (suc 0) (down n)
+  """
+
+  @fast """
+  def lower : run Π (n : Nat) → Nat :=
+    λ (n : Nat) → pred n
+  def bump : run Π (n : Nat) → Nat :=
+    λ (n : Nat) → plus n (suc 0)
+  """
+
+  @f32 """
+  def addf : run Π (x : F32) → Π (y : F32) → F32 :=
+    λ (x : F32) → λ (y : F32) → fadd x y
+  """
+
+  @vocab """
+  data Bool : Type where
+    true : Bool
+    false : Bool
+  data Maybe (A : Type) : Type where
+    nothing : Maybe A
+    just : A → Maybe A
+  data List (A : Type) : Type where
+    nil : List A
+    cons : A → List A → List A
+  data Bag : Type where
+    bag : List Nat → Bag
+  data Pair : Type where
+    pair : Nat → Bool → Pair
+  data Soft : Type where
+    soft : Maybe Nat → Soft
+  repr Bool := boolean
+  repr Bag := list integer
+  repr Pair := tuple { integer, boolean }
+  repr Soft := map { "n" => nullable integer }
+  """
+
+  test "room is a loop, a nullary result is str, and the file does not raise the recursion limit" do
+    {dir, path} = book("room.muro", @room)
+    file = emit_ok!(path)
+    source = File.read!(file)
+    assert first_statement(source) == "from __future__ import annotations"
+    assert source =~ "def room(quantity: int, capacity: int) -> str:"
+    assert source =~ "while True:"
+    refute source =~ "setrecursionlimit"
+    assert Path.basename(file) == "room.py"
+
+    {:ok, loaded} = Muro.Load.file(path, fuel: Muro.Check.default_fuel())
+    erased = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, outline} = Muro.Emit.outline(:python, erased, "room")
+    assert "room" in outline.names
+    assert Enum.any?(outline.clauses, &String.starts_with?(&1, "def room("))
+
+    if @python do
+      py!(dir, ~S"""
+      import sys
+      import room
+      assert sys.getrecursionlimit() <= 1000
+      assert "setrecursionlimit" not in open("room.py", encoding="utf-8").read()
+      assert room.room(3000, 3000) == "fits"
+      assert room.room(3000, 10) == "over"
+      assert room.room(10, 3000) == "fits"
+      assert room.room(300, 320) == "fits"
+      assert room.room(321, 320) == "over"
+      assert room.room(0, 5) == "fits"
+      assert room.room(1, 0) == "over"
+      """)
+    end
+  end
+
+  @tag skip: @pytest_skip
+  test "pytest passes against the emitted module when MURO_IMPL is unset" do
+    {dir, path} = book("room.muro", @room)
+    emit_ok!(path)
+
+    assert {:ok, %{source: suite, tests: tests}} =
+             Muro.emit_pytest(path, root: dir, book: "room.muro")
+
+    assert suite =~ "_MURO_IMPL_DEFAULT = \"room\""
+    assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_ROOM\""
+    File.write!(Path.join(dir, "room_test.py"), suite)
+
+    {out, code} = pytest(dir, "room_test.py")
+    assert code == 0, out
+    assert out =~ "#{tests} passed"
+  end
+
+  @tag skip: @python_skip
+  test "a non-tail plus and half run under the default recursion limit" do
+    {dir, path} = copy_example("half_ok.muro")
+    source = File.read!(emit_ok!(path))
+    assert source =~ "class _muro_go:"
+    assert source =~ "while True:"
+    refute source =~ "setrecursionlimit"
+
+    py!(dir, ~S"""
+    import sys
+    import half_ok
+    assert sys.getrecursionlimit() <= 1000
+    assert half_ok.plus(3000, 7) == 3007
+    assert half_ok.plus(4, 3) == 7
+    assert half_ok.half(8) == 4
+    assert half_ok.half(0) == 0
+    assert half_ok.half(1) == 0
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "prelude plus and pred are integer operations" do
+    {dir, path} = book("bump.muro", @fast)
+    source = File.read!(emit_ok!(path))
+    assert source =~ "return a + b" or source =~ ~r/return \w+ \+ \w+/
+    refute source =~ "setrecursionlimit"
+
+    py!(dir, ~S"""
+    import bump
+    assert bump.bump(3000) == 3001
+    assert bump.lower(0) == 0
+    assert bump.lower(4) == 3
+    assert bump.plus(3000, 7) == 3007
+    assert bump.pred(0) == 0
+    assert bump.pred(4) == 3
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "mutual recursion returns under the default recursion limit" do
+    {dir, path} = copy_example("even_odd.muro")
+    source = File.read!(emit_ok!(path))
+    assert source =~ "class _muro_go:"
+
+    py!(dir, ~S"""
+    import sys
+    import even_odd
+    assert sys.getrecursionlimit() <= 1000
+    assert even_odd.even(3000) == 0
+    assert even_odd.odd(3000) == 1
+    assert even_odd.even(3001) == 1
+    assert even_odd.even(2) == 0
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "a cons spine of 5000 cells is built and walked without comparing the spine" do
+    {dir, path} = book("down.muro", @down)
+    emit_ok!(path)
+
+    py!(dir, ~S"""
+    import sys
+    import down
+    assert sys.getrecursionlimit() <= 1000
+    value = down.down(5000)
+    count = 0
+    while type(value) is tuple and len(value) == 3 and value[0] == "cons":
+        assert value[1] == 1
+        value = value[2]
+        count += 1
+    assert value == "nil"
+    assert count == 5000
+    assert down.down(0) == "nil"
+    assert down.down(1) == ("cons", 1, "nil")
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "words, pairs, strings, and bytes match the pytest literals" do
+    {dir, word} = copy_example("word_match.muro")
+    word_src = File.read!(emit_ok!(word))
+    assert word_src =~ "def eqView(s: bytes) -> bytes:"
+    assert word_src =~ "def oneField(r: object) -> int:"
+    assert word_src =~ "def seeOk(s: str) -> int:"
+    refute word_src =~ "def swap("
+
+    py!(dir, ~S"""
+    import word_match as w
+    assert w.pick("wtrue") == 0
+    assert w.pick("wfalse") == 1
+    assert w.unwrap(("wsome", 5)) == 5
+    assert w.unwrap("wnone") == 0
+    assert w.ignore(4) == 0
+    assert w.oneField(("rec", 3, 4)) == 3
+    assert w.seeOk("ok") == 0
+    assert w.seeOk("bad") == 1
+    assert w.seeOk("unusedCtor") == 2
+    assert w.eqByte(1, 1) == 1
+    assert w.eqByte(1, 2) == 0
+    assert w.headByte(b"") == 0
+    assert w.headByte(b"ab") == 97
+    assert w.eqBytes(b"ab", b"ab") == 1
+    assert w.eqView(b"a") == b"a"
+    assert w.eqView(b"b") == b""
+    assert w.dropCR(b"ab", "empty") == b"ab"
+    assert w.pickBytes("wtrue") == b"a"
+    assert w.nested("wtrue", ("wsome", 9)) == 9
+    assert w.nested2(("wsome", "wtrue")) == 1
+    assert w.nested2("wnone") == 0
+    """)
+
+    {bdir, bytes} = copy_example("bytes.muro")
+    emit_ok!(bytes)
+
+    py!(bdir, ~S"""
+    import bytes as b
+    assert b.hello() == b"hello"
+    assert b.sum2() == 3
+    assert b.yes() == "wtrue"
+    assert b.no() == "wfalse"
+    assert b.at0() == ("wsome", 97)
+    assert b.miss() == "wnone"
+    assert b.n_accent() == 2
+    assert b.accent() == b"\xc3\xa9"
+    assert b.mid() == b"ell"
+    assert b.past() == b""
+    assert b.method() == b"GET"
+    assert b.path() == b"/x"
+    assert b.from_str() == b"hello"
+    assert b.n_hello() == 5
+    """)
+
+    {pdir, pair} = copy_example("pair.muro")
+    pair_src = File.read!(emit_ok!(pair))
+    assert pair_src =~ "def swap(p: tuple[int, int]) -> tuple[int, int]:"
+
+    py!(pdir, ~S"""
+    import pair
+    assert pair.swap((1, 2)) == (2, 1)
+    assert pair.three() == 3
+    assert pair.addPair((2, 5)) == 7
+    assert pair.plus(4, 3) == 7
+    """)
+
+    {idir, i64} = book("i64.muro", @i64)
+    emit_ok!(i64)
+
+    py!(idir, ~S"""
+    import i64
+    assert i64.addI(-1, 1) == 0
+    assert i64.addI(2**63 - 1, 1) == -(2**63)
+    assert i64.subI(1, 2) == -1
+    assert i64.subI(-(2**63), -1) == -(2**63) + 1
+    assert i64.shrI(-1, 4) == -1
+    assert i64.shrI(-8, 1) == -4
+    assert i64.shrI(8, 1) == 4
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "repr codecs use the pytest value and reject bools and floats as integers" do
+    {dir, path} = copy_example("repr.muro")
+    File.cp!(path, Path.join(dir, "book_repr.muro"))
+    File.rm!(path)
+    file = emit_ok!(Path.join(dir, "book_repr.muro"))
+    assert Path.basename(file) == "book_repr.py"
+    source = File.read!(file)
+    assert source =~ "def decode_entry(value, table=muro_repr_missing):"
+    assert source =~ "def encode_bool(value, table=None):"
+    assert source =~ "from __future__ import annotations"
+
+    py!(dir, ~S"""
+    import book_repr as m
+
+    dec = m.decode_entry({"id": 3, "enabled": True})
+    assert dec["ok"]["value"] == ("entry", 3, ("just", "true")), dec
+    flipped = m.toggle(dec["ok"]["value"])
+    assert flipped == ("entry", 3, ("just", "false"))
+    wire = m.encode_entry(flipped, dec["ok"]["table"])
+    assert wire["ok"] == {"id": 3, "enabled": False}, wire
+
+    described = m.encode_outcome(m.describe(dec["ok"]["value"]), dec["ok"]["table"])
+    assert described["ok"] == {"status": "on", "id": 3}, described
+
+    missing = m.decode_entry({"id": 3})
+    assert missing["ok"]["value"] == ("entry", 3, "nothing"), missing
+    absent = m.encode_outcome(m.describe(missing["ok"]["value"]), missing["ok"]["table"])
+    assert absent["ok"] is None, absent
+
+    circle = m.decode_shape({"kind": "circle", "r": 3})
+    assert circle["ok"]["value"] == ("circle", 3), circle
+    wide = m.encode_shape(m.widen(circle["ok"]["value"]), circle["ok"]["table"])
+    assert wide["ok"] == {"kind": "circle", "r": 4}, wide
+
+    empty = m.decode_shape(None)
+    assert empty["ok"]["value"] == "empty", empty
+
+    def reason(result, path, kind):
+        assert "error" in result, result
+        assert result["error"]["path"] == path, result
+        assert result["error"]["reason"]["k"] == kind, result
+        return result["error"]["reason"]
+
+    reason(m.decode_bool(1), [], "not_boolean")
+    reason(m.decode_bool(0), [], "not_boolean")
+    reason(m.decode_bool(None), [], "not_boolean")
+    reason(m.decode_entry({"id": 3, "enabled": 1}), ["enabled"], "not_boolean")
+    reason(m.decode_entry({"id": 1.5}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": 1.0}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": True}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": False}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": "1"}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": None}), ["id"], "not_integer")
+    reason(m.decode_entry({"id": -1}), ["id"], "negative_integer")
+    reason(m.decode_entry({"id": 1000001}), ["id"], "nat_too_large")
+    reason(m.decode_entry(m.muro_repr_atom("yes")), [], "not_map")
+    reason(m.decode_entry({"enabled": True}), [], "missing_key")
+    reason(m.decode_entry({"id": 1, "enabled": True, "extra": 1}), [], "unexpected_key")
+    reason(m.decode_entry({"id": 1, "enabled": None}), ["enabled"], "nil_not_allowed")
+    reason(m.decode_shape({"kind": "triangle"}), [], "no_variant")
+
+    bit = m.decode_bool(True)["ok"]["value"]
+    assert bit == "true"
+    assert m.decode_bool(False)["ok"]["value"] == "false"
+    bad = reason(m.encode_bool(bit), [], "bad_table")
+    assert bad["message"] == "encode_bool table must be %{by_name: %{}, by_index: %{}}"
+    bad = reason(m.decode_bool(True, None), [], "bad_table")
+    assert bad["message"] == "decode_bool table must be %{by_name: %{}, by_index: %{}}"
+
+    def throws(fn, message):
+        try:
+            fn()
+        except RuntimeError as exc:
+            assert str(exc) == message, str(exc)
+            return
+        raise AssertionError("did not throw, want " + message)
+
+    yes = m.muro_repr_atom("yes")
+    throws(lambda: m.muro_repr_table_new(yes), 'muro_repr_table_new expects a list of binaries, got: {"atom":"yes"}')
+    throws(lambda: m.muro_repr_table_new(["a", "a"]), 'muro_repr_table_new duplicate name "a"')
+    throws(lambda: m.muro_repr_table_new([1]), "muro_repr_table_new expects a binary, got: 1")
+    throws(lambda: m.muro_repr_table_names({}), "muro_repr_table_names table must be %{by_name: %{}, by_index: %{}}")
+
+    known = m.muro_repr_table_new(["b", "a"])
+    assert known["by_name"]["b"] == 0 and known["by_name"]["a"] == 1
+    assert known["by_index"]["0"] == "b" and known["by_index"]["1"] == "a"
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "list, tuple, and nullable codecs decode to the book value" do
+    {dir, path} = book("vocab.muro", @vocab)
+    emit_ok!(path)
+
+    py!(dir, ~S"""
+    import vocab as m
+    bag = m.decode_bag([1, 2])
+    assert bag["ok"]["value"] == ("bag", ("cons", 1, ("cons", 2, "nil"))), bag
+    pair = m.decode_pair([1, True])
+    assert pair["ok"]["value"] == ("pair", 1, "true"), pair
+    soft = m.decode_soft({"n": None})
+    assert soft["ok"]["value"] == ("soft", "nothing"), soft
+    just = m.decode_soft({"n": 4})
+    assert just["ok"]["value"] == ("soft", ("just", 4)), just
+    bad = m.decode_bag([True])
+    assert bad["error"]["reason"]["k"] == "not_integer", bad
+    encoded = m.encode_pair(pair["ok"]["value"], pair["ok"]["table"])
+    assert encoded["ok"] == [1, True], encoded
+    """)
+  end
+
+  test "a session, a stream, a machine run, a cross, and an interned repr are refused" do
+    assert emit_example("nats.muro") == {:error, "c:stream in natsFrom (stream)"}
+    assert emit_example("ping.muro") == {:error, "c:session in ping (session)"}
+
+    assert emit_example("may-fail-send.muro") ==
+             {:error, "c:mayfail\nmay fail is checked and not emitted"}
+
+    assert emit_example("repr_names.muro") == {:error, "c:unsupported in Key (repr interned)"}
+    assert emit_example("place.muro") == {:error, "c:host (cross)"}
+    assert emit_example("release-rollout.muro") == {:error, "c:session in plan (choreography)"}
+
+    assert {:error, keyed} = emit_example("keyed-release.muro")
+    assert keyed =~ "c:session in task-work (session)"
+
+    {_, f32} = book("f32.muro", @f32)
+    assert Muro.emit_python(f32) == {:error, "c:machine in addf (F32)"}
+
+    assert Muro.Emit.Python.render([%{kind: :family, name: "rollout"}], "roll") ==
+             {:error, "c:unsupported in rollout (family)"}
+
+    assert Muro.Emit.Python.render([%{kind: :temporal, name: "freed"}], "freed") ==
+             {:error, "c:unsupported in freed (temporal)"}
+  end
+
+  @tag skip: @pytest_skip
+  test "a session book is refused by python and its pytest order checker does not import that module" do
+    {dir, path} = copy_example("ping.muro")
+    assert Muro.emit_python(path) == {:error, "c:session in ping (session)"}
+    refute File.regular?(Path.join(dir, "ping.py"))
+
+    assert {:ok, %{source: suite}} = Muro.emit_pytest(path, root: dir, book: "ping.muro")
+    assert suite =~ "def trace("
+    assert suite =~ "muro_module"
+    File.write!(Path.join(dir, "ping_test.py"), suite)
+
+    {out, code} = pytest(dir, "ping_test.py")
+    assert code == 1, out
+    assert out =~ "implementation module ping could not be imported"
+
+    assert {:ok, checker} = Muro.emit_pytest_checker(path, root: dir, book: "ping.muro")
+    File.write!(Path.join(dir, "ping_order.py"), checker)
+
+    py!(dir, ~S"""
+    import ping_order
+    assert callable(ping_order.trace)
+    """)
+  end
+
+  test "a hyphenated stem is the folded module pytest imports" do
+    {dir, path} =
+      book("word-kind.muro", "def n : run Nat := 0\ndef n-ok : evidence {n ≡ 0 : Nat} := refl\n")
+
+    out = mix_emit([path, "--backend", "python"])
+    assert out =~ "word_kind.py"
+    assert File.regular?(Path.join(dir, "word_kind.py"))
+    refute File.regular?(Path.join(dir, "word-kind.py"))
+
+    assert {:ok, %{source: suite}} = Muro.emit_pytest(path, root: dir, book: "word-kind.muro")
+    assert suite =~ "_MURO_IMPL_DEFAULT = \"word_kind\""
+    assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_WORD_KIND\""
+
+    assert_raise Mix.Error, ~r/unknown backend: cobol/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "cobol"])
+    end
+
+    assert_raise Mix.Error, ~r/--imports is only valid/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "python", "--imports"])
+    end
+
+    assert_raise Mix.Error, ~r/--impl is only valid/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "python", "--impl", "host.mod"])
+    end
+
+    assert_raise Mix.Error, ~r/--node writes the placement calls/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "python", "--node", "a"])
+    end
+  end
+
+  test "muro gen writes a python target and gen --check compares it" do
+    dir = tmp()
+    File.mkdir_p!(Path.join(dir, "priv/muro"))
+    File.cp!("examples/half_ok.muro", Path.join(dir, "priv/muro/half.muro"))
+    version = Mix.Tasks.Muro.version()
+
+    File.write!(Path.join(dir, "muro.exs"), """
+    [
+      muro: "#{version}",
+      modules: [
+        {"priv/muro/half.muro", "lib/half.py", [kind: :python]}
+      ]
+    ]
+    """)
+
+    out = gen!(dir, [])
+    assert out =~ "written lib/half.py\n"
+    file = File.read!(Path.join(dir, "lib/half.py"))
+    assert String.starts_with?(file, "# Generated by Muro ")
+    assert first_statement(file) == "from __future__ import annotations"
+    assert file =~ "def half("
+    assert gen!(dir, ["--check"]) == "ok\n"
+
+    File.write!(Path.join(dir, "lib/half.py"), file <> "# touched\n")
+    assert gen_error(dir) =~ "hand-edited target"
+  end
+
+  defp emit_ok!(path) do
+    assert {:ok, [file]} = Muro.emit_python(path)
+    file
+  end
+
+  defp emit_example(name) do
+    {_, path} = copy_example(name)
+    Muro.emit_python(path)
+  end
+
+  defp copy_example(name) do
+    dir = tmp()
+    path = Path.join(dir, name)
+    File.cp!(Path.join("examples", name), path)
+    {dir, path}
+  end
+
+  defp book(name, source) do
+    dir = tmp()
+    path = Path.join(dir, name)
+    File.write!(path, source)
+    {dir, path}
+  end
+
+  defp py!(dir, script) do
+    File.write!(Path.join(dir, "_probe.py"), script)
+
+    {out, code} =
+      System.cmd(@python, ["_probe.py"],
+        cd: dir,
+        env: py_env(dir),
+        stderr_to_stdout: true
+      )
+
+    assert code == 0, out
+    out
+  end
+
+  defp pytest(dir, file) do
+    System.cmd(
+      @python,
+      ["-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", file],
+      cd: dir,
+      env: py_env(dir),
+      stderr_to_stdout: true
+    )
+  end
+
+  defp py_env(dir) do
+    System.get_env()
+    |> Enum.reject(fn {key, _} -> String.starts_with?(key, "MURO_IMPL_") end)
+    |> Map.new()
+    |> Map.merge(%{"PYTHONPATH" => dir, "PYTHONDONTWRITEBYTECODE" => "1"})
+  end
+
+  defp mix_emit(args) do
+    parent = self()
+
+    out =
+      capture_io(fn ->
+        send(parent, {:result, Mix.Tasks.Muro.Emit.run(args)})
+      end)
+
+    assert_received {:result, :ok}
+    out
+  end
+
+  defp gen!(dir, args) do
+    in_dir(dir, fn ->
+      parent = self()
+
+      out =
+        capture_io(fn ->
+          send(parent, {:result, Mix.Tasks.Muro.Gen.run(args)})
+        end)
+
+      assert_received {:result, :ok}
+      drop_headers(out)
+    end)
+  end
+
+  defp gen_error(dir) do
+    in_dir(dir, fn ->
+      assert_raise Mix.Error, fn -> Mix.Tasks.Muro.Gen.run(["--check"]) end
+    end).message
+  end
+
+  defp in_dir(dir, fun), do: File.cd!(dir, fun)
+
+  defp drop_headers(text), do: Muro.Test.MixOutput.drop_project_headers(text)
+
+  defp first_statement(source) do
+    source
+    |> String.split("\n")
+    |> Enum.find(fn line -> line != "" and not String.starts_with?(line, "#") end)
+  end
+
+  defp tmp do
+    dir = Path.join(System.tmp_dir!(), "muro_python_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+end
