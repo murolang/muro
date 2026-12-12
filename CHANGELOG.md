@@ -1,10 +1,48 @@
 # Changelog
 
-## Unreleased
+## 0.27.31
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
 
 A line and column come from an index of line starts, built once for a source. The index stayed on the process and was reused whenever the bytes were equal. The next check of the same file reads those bytes into a new binary, and the reuse compared the whole source at every token, so a warm process took about twice as long as a fresh one on a large book. The index is now reused only when the source is that same binary. A new binary builds the index once. When a parse returns, the previous index is put back, which covers a parse of an import, a package file, or the prelude inside another parse. The finished parse does not leave its source on the process.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.31.
+- `muro_visor` depends on `{:muro, "~> 0.27.31"}`.
+- Version 0.27.31.
+
+## 0.27.30
+
+This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
+
+`muro trace SPEC.muro TRACE.ndjson` steps the session or the choreography in the order the book already uses. A session steps the elaborated protocol. A choreography steps `Muro.Choreo.advance/2`. `--protocol NAME` selects the declaration when the book has more than one. `--complete` requires every instance to reach end. `--require-all-actions` and `--require-all-branches` fail when a static action or branch was not observed. `--json` prints one object.
+
+`muro trace --generate SPEC.muro` writes NDJSON. `--limit` defaults to 16 and `--max-steps` defaults to 32. The same book and the same bounds write the same text. Each trace is one instance, with id `1`, `2`, and so on. A line that starts with `#` is a comment.
+
+The page is [Traces](manual/trace.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.30.
+- `muro_visor` depends on `{:muro, "~> 0.27.30"}`.
+- Version 0.27.30.
+
+## 0.27.29
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend python` writes one Python module beside the book (#478). Each run is a function. Values match the pytest literals. A `repr` writes `decode_<type>` and `encode_<type>`. The file imports only the standard library. A session, a choreography, a keyed family, a temporal formula, a stream, and an F32 or machine run are refused.
+
+The file name is the stem folded the way pytest imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. A hard keyword, or a folded name that is a standard-library module, is `<name>_muro`, so `string.muro` is `string_muro.py` and `class.muro` is `class_muro.py`. A file named `string.py` would be imported in place of the standard library, and pytest would fail before any test. `MURO_IMPL_<STEM>` overrides the module pytest imports. The variable is the book stem, so `string.muro` is `MURO_IMPL_STRING`. A run named `class` is still the function `class_`.
+
+`muro gen` writes that module when an entry sets `kind: :python`. The target is the path in the manifest. A pytest entry imports the same default module name.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.29.
+- `muro_visor` depends on `{:muro, "~> 0.27.29"}`.
+- Version 0.27.29.
 
 ## 0.27.28
 

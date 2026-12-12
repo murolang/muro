@@ -231,6 +231,7 @@ defmodule Muro.Emit do
   def outline(:rust, book, stem), do: Muro.Emit.Rust.outline(book, stem)
   def outline(:zig, book, stem), do: Muro.Emit.Zig.outline(book, stem)
   def outline(:js, book, stem), do: Muro.Emit.JS.outline(book, stem)
+  def outline(:python, book, stem), do: Muro.Emit.Python.outline(book, stem)
 
   def outline(:fsm, book, path) when is_binary(path) do
     Muro.Emit.Fsm.outline(book, path, fsm_module(path))
