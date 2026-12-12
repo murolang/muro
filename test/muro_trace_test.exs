@@ -1203,4 +1203,41 @@ defmodule Muro.TraceTest do
   end
 
   defp strip(text), do: Muro.Test.MixOutput.drop_project_headers(text)
+
+  test "generation follows finite session-call chains to end" do
+    book = "examples/session-calls.muro"
+
+    for {protocol, actions} <- [
+          {"req", ["send", "send"]},
+          {"req-back", ["recv", "recv"]},
+          {"sized", ["recv", "send"]},
+          {"sized-back", ["send", "recv"]}
+        ] do
+      assert {:ok, generated} =
+               Muro.Trace.generate(book, protocol: protocol, limit: 4, max_steps: 16)
+
+      assert generated_actions(generated) == actions
+
+      report = check_path!(book, generated, protocol: protocol, complete: true)
+      assert report.stderr == ""
+      assert report.text =~ "finished: 1/1\n"
+    end
+  end
+
+  test "generation stops self-recursive session jumps after one pass" do
+    book = "examples/session-calls.muro"
+
+    for {protocol, action} <- [
+          {"stream0", "send"},
+          {"stream-back", "recv"},
+          {"wide", "send"},
+          {"wide-back", "recv"}
+        ] do
+      assert {:ok, generated} =
+               Muro.Trace.generate(book, protocol: protocol, limit: 4, max_steps: 64)
+
+      assert generated_actions(generated) == [action]
+      assert {:ok, _} = Muro.Trace.check(book, {:text, generated}, protocol: protocol)
+    end
+  end
 end

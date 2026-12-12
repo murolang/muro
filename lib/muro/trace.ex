@@ -302,6 +302,7 @@ defmodule Muro.Trace do
       env: %{},
       idx: %{},
       pos: [],
+      scope: start_scope(prep),
       stopped: false,
       head: nil,
       ended: false,
@@ -1119,7 +1120,7 @@ defmodule Muro.Trace do
           if match?({:sjump, _, _}, proto) do
             {:error, "unguarded session call"}
           else
-            expose(%{st | proto: proto, pos: [], env: %{}}, seen, n + 1)
+            expose(%{st | proto: proto, pos: [], env: %{}, scope: target}, seen, n + 1)
           end
         end
 
@@ -1392,6 +1393,41 @@ defmodule Muro.Trace do
     }
   end
 
+  # Generation stops a path when it repeats a step: the same arm at the
+  # same position of the same session. An sjump opens the target and
+  # restarts pos at [], so the position alone does not tell two sessions
+  # apart. The scope is the session whose body is current. A
+  # {:dual, name} target stays distinct from name, so a jump from one
+  # end to the other is not a repeat. A self-call jumps to the session
+  # it is already in, so it repeats and the path stops.
+  defp loop_key(st, step), do: {Map.get(st, :scope), st.pos, step.arm}
+
+  # The scope of the starting protocol. A call to an earlier session is
+  # inlined, so an sjump left in the body is a recursive call, to the
+  # session itself or to the one it aliases (stream0 := stream 0). When
+  # every jump in the body names one target, the body is that session's,
+  # and the scope starts as that target. Otherwise it starts as the name.
+  defp start_scope(%{kind: :session} = prep) do
+    case prep.proto |> jump_targets([]) |> Enum.uniq() do
+      [target] -> target
+      _ -> prep.name
+    end
+  end
+
+  defp start_scope(prep), do: prep.name
+
+  defp jump_targets({:sjump, target, _args}, acc), do: [target | acc]
+
+  defp jump_targets(term, acc) when is_tuple(term) do
+    Enum.reduce(Tuple.to_list(term), acc, &jump_targets/2)
+  end
+
+  defp jump_targets(terms, acc) when is_list(terms) do
+    Enum.reduce(terms, acc, &jump_targets/2)
+  end
+
+  defp jump_targets(_other, acc), do: acc
+
   defp explore(_st, _acc, _budget, _seen, traces, limit) when length(traces) >= limit do
     {:ok, traces}
   end
@@ -1411,7 +1447,7 @@ defmodule Muro.Trace do
 
           true ->
             steps = gen_steps(st)
-            fresh = Enum.reject(steps, fn step -> MapSet.member?(seen, {st.pos, step.arm}) end)
+            fresh = Enum.reject(steps, fn step -> MapSet.member?(seen, loop_key(st, step)) end)
 
             if fresh == [] do
               {:ok, traces ++ [Enum.reverse(acc)]}
@@ -1425,7 +1461,7 @@ defmodule Muro.Trace do
                       {:halt, {:error, "generate: #{msg}"}}
 
                     {:ok, st2} ->
-                      seen2 = MapSet.put(seen, {st.pos, step.arm})
+                      seen2 = MapSet.put(seen, loop_key(st, step))
 
                       case explore(st2, [step.event | acc], budget - 1, seen2, traces, limit) do
                         {:ok, traces} -> {:cont, {:ok, traces}}
