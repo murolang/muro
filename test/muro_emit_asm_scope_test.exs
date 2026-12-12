@@ -111,14 +111,6 @@ defmodule Muro.EmitAsmScopeTest do
   test "each layout refusal names the parameter or the result" do
     assert_both(
       """
-      def addI : run Π (x : I64) → Π (y : I64) → I64 :=
-        λ (x : I64) → λ (y : I64) → addi x y
-      """,
-      "asm:scope: run addI: parameter x has layout I64"
-    )
-
-    assert_both(
-      """
       def fst8 : run Π (p : U8 × U8) → U8 :=
         λ (p : U8 × U8) → let (a, b) = p in addi a b
       """,
@@ -187,14 +179,14 @@ defmodule Muro.EmitAsmScopeTest do
     assert_both(
       """
       data Box : Type where
-        box : Π (n : I64) → Box
+        box : Π (n : Unit) → Box
 
       def get : run Π (b : Box) → U8 :=
         λ (b : Box) →
           match b motive (λ _ → U8)
             | box _ => toU8 0
       """,
-      "asm:scope: run get: parameter b field n of Box has layout I64"
+      "asm:scope: run get: parameter b field n of Box has layout Unit"
     )
   end
 
@@ -213,7 +205,7 @@ defmodule Muro.EmitAsmScopeTest do
     )
   end
 
-  test "an Opt whose payload is not one word or U64 names that payload" do
+  test "an Opt whose payload is not one word, U64, or I64 names that payload" do
     assert_both(
       """
       def peek : run Π (o : Opt (U8 × U8)) → U8 :=
@@ -240,10 +232,38 @@ defmodule Muro.EmitAsmScopeTest do
       "asm:scope: run p: a let of a pair has no Cortex-M0 lowering"
     )
 
-    for {width, _op, builder} <- [
-          {"U8", "toU8", "shli"},
-          {"U32", "toU32", "shri"},
-          {"U64", "toU64", "shli"}
+    assert_both(
+      """
+      def bitI : run Π (n : I64) → U8 :=
+        λ (n : I64) →
+          match (toNat n) motive (λ _ → U8)
+            | 0 => toU8 0
+            | suc _ => toU8 1
+      """,
+      "asm:scope: run bitI: toNat has no Cortex-M0 lowering"
+    )
+
+    assert_both(
+      """
+      def c : run Π (+ n : U64) → Π (+ m : U64) → Opt U64 :=
+        λ (+ n : U64) → λ (+ m : U64) → addc n m
+      """,
+      "asm:scope: run c: U64 checked addition has no Cortex-M0 lowering"
+    )
+
+    assert_both(
+      """
+      def w : run Π (n : U64) → I64 :=
+        λ (n : U64) → toI64 (toNat n)
+      """,
+      "asm:scope: run w: I64 of an open Nat has no Cortex-M0 lowering"
+    )
+
+    for {width, builder} <- [
+          {"U8", "shli"},
+          {"U32", "shri"},
+          {"U64", "shli"},
+          {"I64", "shri"}
         ] do
       assert_both(
         """

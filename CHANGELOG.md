@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.37
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend asm` lowers `I64` in the zero-heap protocol image (#398), in both the register-allocated image and the slot image. An `I64` has the `U64` layout: two words, low then high, 8-byte aligned, returned in `r0`/`r1`. A two-word argument starts in an even register pair, and a stack spill is 8-byte aligned. `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `eqi`, and `shli` are the bit-pattern operations. `lti` and `lei` are signed. `shri` is an arithmetic shift: an amount of 64 or more is 0 when the sign bit is clear and all-ones when it is set. `divi` and `remi` are `wnone` for a zero divisor and for the minimum over -1. The quotient truncates toward zero and the remainder takes the sign of the dividend. `subi` of zero negates, and the minimum negates to itself. `addc`, `subc`, and `mulc` are `Opt I64` and are `wnone` when the signed result lies outside [-2^63, 2^63-1]. A cast between `U64` and `I64` keeps the bits. `asU8` and `asU32` keep the low bits. `asI64` of `U8` or `U32` zero-extends. `toI64` of a closed `Nat` is the low 64 bits. The helpers are Thumb-1. A book that does not use `I64` emits the same file.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.37.
+- `muro_visor` depends on `{:muro, "~> 0.27.37"}`.
+- Version 0.27.37.
+
 ## 0.27.36
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.

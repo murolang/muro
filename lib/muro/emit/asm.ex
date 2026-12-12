@@ -6,10 +6,10 @@ defmodule Muro.Emit.Asm do
   The text is what the assembler translates. A book that stays in the
   Nat fragment is the boxed Peano arena this file already emits: a
   closed numeral is the successor chain for `suc`. A book whose live
-  layouts are words, `Nat` as a checked 64-bit word, all-nullary data,
-  `Opt` of a one-word payload or of `U64`, slices, unboxed products,
-  and flat single-constructor boxed data is the zero-heap protocol
-  image in `Muro.Emit.AsmProto`. Each session
+  layouts are words (including `I64`), `Nat` as a checked 64-bit word,
+  all-nullary data, `Opt` of a one-word payload or of `U64` or `I64`,
+  slices, unboxed products, and flat single-constructor boxed data is
+  the zero-heap protocol image in `Muro.Emit.AsmProto`. Each session
   the stepper fragment covers is a zero-heap step function after the
   runs (`Muro.Emit.AsmSession`); a session outside it is omitted with a
   comment, and never refuses the book. A refusal is
