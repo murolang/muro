@@ -93,9 +93,6 @@ defmodule Muro.Emit.AsmScope do
   def term({:lam, _, _, _, _}), do: "a lambda has no Cortex-M0 lowering"
   def term({:f32, op, _}), do: "F32 #{op} has no Cortex-M0 lowering"
   def term({:flit, _}), do: "an F32 literal has no Cortex-M0 lowering"
-  def term(:ze), do: "zero has no Cortex-M0 lowering"
-  def term({:nat, _}), do: "a Nat numeral has no Cortex-M0 lowering"
-  def term({:su, _}), do: "suc has no Cortex-M0 lowering"
   def term(tm) when is_tuple(tm), do: "#{elem(tm, 0)} has no Cortex-M0 lowering"
   def term(tm) when is_atom(tm), do: "#{tm} has no Cortex-M0 lowering"
   def term(_), do: @generic

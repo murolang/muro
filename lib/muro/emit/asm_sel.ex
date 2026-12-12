@@ -18,7 +18,7 @@ defmodule Muro.Emit.AsmSel do
 
   import Bitwise
 
-  alias Muro.Emit.{AsmAlloc, AsmProto, AsmScope}
+  alias Muro.Emit.{AsmAlloc, AsmProto, AsmScope, NatPrim}
   alias Muro.IR.Rep
 
   @doc """
@@ -26,7 +26,7 @@ defmodule Muro.Emit.AsmSel do
   `{:error, "asm:scope: run NAME: REASON"}`. `names` maps each run to its label.
   """
   def compile(book, funs, names) when is_list(book) and is_list(funs) and is_map(names) do
-    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}}
+    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
     {ctx, first} = AsmProto.bind_sigs(funs, ctx)
 
     if first do
@@ -54,6 +54,9 @@ defmodule Muro.Emit.AsmSel do
       catch
         {:asm_named, name, thrown} ->
           {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
       end
     end
   end
@@ -74,6 +77,9 @@ defmodule Muro.Emit.AsmSel do
 
         {:scope, thrown} ->
           {:error, AsmScope.line(fun.name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
       end
     else
       detail = ctx |> Map.get(:faults, %{}) |> Map.get(fun.name, AsmScope.reason(:scope))
@@ -84,7 +90,8 @@ defmodule Muro.Emit.AsmSel do
   defp compile_fun(fun, ctx, i, used, rod) do
     prefix = ".Lp#{i}_"
     sig = sig!(%{ctx: ctx}, fun.name)
-    out = out_area(fun.body, ctx)
+    body = AsmProto.machine_term(fun, ctx)
+    out = out_area(body, ctx)
 
     st = %{
       ctx: ctx,
@@ -135,10 +142,10 @@ defmodule Muro.Emit.AsmSel do
     st =
       if sig.hidden do
         {w, _align, :mem} = shape(sig.ret, st)
-        st = into(fun.body, sig.ret, {:ptr, rp, 0, w}, st)
+        st = into(body, sig.ret, {:ptr, rp, 0, w}, st)
         push(st, {:ret, [{rp, 0}]})
       else
-        {vs, st} = go_sc(fun.body, st)
+        {vs, st} = go_sc(body, st)
         w = words(sig.ret, st)
         if length(vs) != w, do: raise("asm sel: result width #{length(vs)} != #{w}")
         push(st, {:ret, Enum.with_index(vs)})
@@ -363,8 +370,15 @@ defmodule Muro.Emit.AsmSel do
 
   defp go_sc({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
     case Muro.Word.nat_closed(t) do
-      {:ok, n} -> go_sc({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
-      :error -> throw({:scope, AsmScope.open_nat(k)})
+      {:ok, n} ->
+        go_sc({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
+
+      :error ->
+        if lay_of(t, st) == :nat do
+          nat_to_word(k, t, st)
+        else
+          throw({:scope, AsmScope.open_nat(k)})
+        end
     end
   end
 
@@ -569,7 +583,113 @@ defmodule Muro.Emit.AsmSel do
     fold(step, caps, z, s, nil, st)
   end
 
+  defp go_sc(:ze, st) do
+    {lo, st} = imm(0, st)
+    {hi, st} = imm(0, st)
+    {[lo, hi], st}
+  end
+
+  defp go_sc({:nat, n}, st) when is_integer(n) and n >= 0 do
+    if n > NatPrim.u64_max() do
+      throw({:nat_range, NatPrim.numeral_error()})
+    else
+      {lo, st} = imm(n &&& 0xFFFFFFFF, st)
+      {hi, st} = imm(n >>> 32 &&& 0xFFFFFFFF, st)
+      {[lo, hi], st}
+    end
+  end
+
+  defp go_sc({:su, t}, st) do
+    {vs, st} = go_sc(t, st)
+    [lo, hi] = two(vs, "suc")
+    {one, st} = imm(1, st)
+    {zero, st} = imm(0, st)
+    checked_add(st, [lo, hi, one, zero])
+  end
+
+  defp go_sc({:nchk, :plus, a, b}, st) do
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    [a0, a1] = two(va, "plus a")
+    [b0, b1] = two(vb, "plus b")
+    checked_add(st, [a0, a1, b0, b1])
+  end
+
+  defp go_sc({:nchk, :times, a, b}, st) do
+    {va, st} = go_sc(a, st)
+    {vb, st} = go_sc(b, st)
+    [a0, a1] = two(va, "times a")
+    [b0, b1] = two(vb, "times b")
+    {d0, st} = fresh(st)
+    {d1, st} = fresh(st)
+    st = st |> need("muro_nmul64") |> need("muro_nmul_wide") |> need("muro_trap")
+
+    st =
+      fx(st, [d0, d1], [a0, a1, b0, b1], [0, 1, 2, 3], [0, 1], [0, 1, 2, 3], [
+        "  bl muro_nmul64"
+      ])
+
+    {[d0, d1], st}
+  end
+
+  defp go_sc({:wrd, k, :ton, [t]}, st) when k in [:u8, :u32, :u64] do
+    {vs, st} = go_sc(t, st)
+
+    case k do
+      :u64 ->
+        [lo, hi] = two(vs, "toNat")
+        {[lo, hi], st}
+
+      :u32 ->
+        [lo] = one_list(vs, "toNat")
+        {hi, st} = imm(0, st)
+        {[lo, hi], st}
+
+      :u8 ->
+        [lo] = one_list(vs, "toNat")
+        {z, st} = fresh(st)
+        st = fx(st, [z], [lo], [0], [0], [0], ["  uxtb r0, r0"])
+        {hi, st} = imm(0, st)
+        {[z, hi], st}
+    end
+  end
+
   defp go_sc(tm, _st), do: throw({:scope, AsmScope.term(tm)})
+
+  # adds/adcs of a 64-bit pair already in r0:r1 and r2:r3. Carry out of
+  # the high word is the overflow, and that path does not return.
+  defp checked_add(st, inputs) do
+    {d0, st} = fresh(st)
+    {d1, st} = fresh(st)
+    {[lok], st} = elabs(st, 1)
+    st = need(st, "muro_trap")
+
+    lines = [
+      "  adds r0, r0, r2",
+      "  adcs r1, r1, r3",
+      "  bcc #{lok}",
+      "  bl muro_trap",
+      "#{lok}:"
+    ]
+
+    {[d0, d1], fx(st, [d0, d1], inputs, [0, 1, 2, 3], [0, 1], [0, 1, 2, 3], lines)}
+  end
+
+  defp nat_to_word(:u64, t, st), do: go_sc(t, st)
+
+  defp nat_to_word(:u32, t, st) do
+    {vs, st} = go_sc(t, st)
+    [lo, _hi] = two(vs, "toU32")
+    {[lo], st}
+  end
+
+  defp nat_to_word(:u8, t, st) do
+    {vs, st} = go_sc(t, st)
+    [lo, _hi] = two(vs, "toU8")
+    {z, st} = fresh(st)
+    st = fx(st, [z], [lo], [0], [0], [0], ["  uxtb r0, r0"])
+    {[z], st}
+  end
 
   defp into(tm, lay, dest, st) do
     if class(lay, st) != :mem,
@@ -879,6 +999,9 @@ defmodule Muro.Emit.AsmSel do
             dispatch(tag, arms, &opt_index/1, mode, st)
         end
 
+      :nat ->
+        nat_match(s, arms, mode, st)
+
       {:data, name} ->
         case Map.get(st.ctx.reps, name) do
           {:enum, _} ->
@@ -896,6 +1019,43 @@ defmodule Muro.Emit.AsmSel do
         throw({:scope, "match on #{AsmScope.layout_name(lay)} has no Cortex-M0 lowering"})
     end
   end
+
+  # zero, then suc. The tag is the OR of both words. The predecessor
+  # is computed on both paths and bound only in the suc arm. `beq`
+  # reaches only a nearby label, so the zero arm is a jump.
+  defp nat_match(scrut, [{:arm, "zero", [], zbody}, {:arm, "suc", [pred], sbody}], mode, st) do
+    {vs, st} = go_sc(scrut, st)
+    [lo, hi] = two(vs, "nat")
+    {tag, st} = fresh(st)
+    st = fx(st, [tag], [lo, hi], [0, 1], [0], [0, 1], ["  orrs r0, r1"])
+    {plo, st} = fresh(st)
+    {ph, st} = fresh(st)
+
+    st =
+      fx(st, [plo, ph], [lo, hi], [0, 1], [0, 1], [0, 1, 2], [
+        "  movs r2, #0",
+        "  subs r0, r0, #1",
+        "  sbcs r1, r1, r2"
+      ])
+
+    env = st.env
+    {lzero, st} = lab(st)
+    {ljoin, st} = lab(st)
+    {st, phi} = phi_of(mode, st)
+    st = push(st, {:cbr, [tag], :eq, lzero, fn [r] -> ["  cmp r#{r}, #0"] end})
+    st = bind(st, pred, {:sc, [plo, ph]}, :nat)
+    st = arm_join({:arm, "suc", [pred], sbody}, mode, phi, st)
+    st = %{st | env: env}
+    st = push(st, {:br, :al, ljoin})
+    st = push(st, {:label, lzero})
+    st = arm_join({:arm, "zero", [], zbody}, mode, phi, st)
+    st = push(st, {:br, :al, ljoin})
+    st = push(st, {:label, ljoin})
+    finish_dispatch(mode, phi, st)
+  end
+
+  defp nat_match(_scrut, _arms, _mode, _st),
+    do: throw({:scope, "match on Nat is not zero then suc"})
 
   defp struct_match(s, [{:arm, ctor, bs, body}], name, ctor, mode, st) do
     {fields, _, _} = AsmProto.struct_of(name, st.ctx)
@@ -1263,6 +1423,11 @@ defmodule Muro.Emit.AsmSel do
 
   # -- layouts ------------------------------------------------------------
 
+  defp lay_of(:ze, _st), do: :nat
+  defp lay_of({:nat, n}, _st) when is_integer(n) and n >= 0, do: :nat
+  defp lay_of({:su, _}, _st), do: :nat
+  defp lay_of({:nchk, op, _, _}, _st) when op in [:plus, :times], do: :nat
+  defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
   defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
   defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
   defp lay_of({:wrd, _, {:lit, k, _}, []}, _st), do: k
@@ -1303,6 +1468,7 @@ defmodule Muro.Emit.AsmSel do
 
   defp lay_of(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
+  defp bind_arm(st, :nat, "suc", [b]), do: bind(st, b, {:sc, []}, :nat)
   defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, {:sc, []}, opt_payload(olay))
 
   defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do

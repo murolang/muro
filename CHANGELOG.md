@@ -6,6 +6,28 @@ This is additive. A book that checked before still checks, with the same diagnos
 
 `--backend v --contracts` writes `requires` and `ensures` on a run that has proved, axiom-free evidence of the form the V section of [Emit](manual/emit.md) describes. A contract is attached when the emitted body is a straight return that `v verify` checks under the clauses. Casts in that body are in range once the `requires` lines are assumed, and arithmetic stays inside each result type. A run whose body calls a wrapping helper or a shift helper, or whose body casts a value outside the result type, is emitted as it is without the flag. An `I64` literal in a clause is its signed value, from `i64(-9223372036854775808)` through `i64(9223372036854775807)`. The file then needs a V that accepts those clauses. `v verify` checks the generated V. That check is V's solver, independent of muro's proof check. A run with no such evidence is emitted as before. When no run gains a clause, the file is the same bytes as without the flag.
 
+## 0.27.33
+
+`--backend asm` gives `Nat` a layout in the zero-heap protocol image. It is a checked 64-bit word, two registers, placed like `U64`. `suc`, the library `plus`, and the standard `times` trap when the result does not fit in that word (`muro_trap`: `bkpt`, then a tight loop). A `match` on `zero` and `suc` compares the word with 0 and decrements it. `toU64` of a `Nat` and `toNat` of a `U64` are moves. A book that stays in the Nat fragment is still the Peano arena. A numeral that does not fit in a `u64` is still refused. Proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.33.
+- `muro_visor` depends on `{:muro, "~> 0.27.33"}`.
+- Version 0.27.33.
+
+## 0.27.32
+
+This is additive. A book that checked before still checks.
+
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.32.
+- `muro_visor` depends on `{:muro, "~> 0.27.32"}`.
+- Version 0.27.32.
+
 ## 0.27.31
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
