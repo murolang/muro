@@ -76,7 +76,9 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp claim_codec_names(plans, taken) do
-    names = [@json_alias | helper_idents() ++ plan_idents(plans)] ++ number_claim(plans)
+    names =
+      [@json_alias | helper_idents() ++ plan_idents(plans)] ++
+        number_claim(plans) ++ shape_claim(plans)
 
     Enum.reduce(Enum.uniq(names), {%{}, taken}, fn name, {map, used} ->
       {chosen, used} = Name.claim(name, used)
@@ -88,6 +90,18 @@ defmodule Muro.Emit.Python.Repr do
   # before any run. `finish_names/3` only rewrites the codec text.
   defp number_claim(plans) do
     if number_plans?(plans), do: [@float_alias | number_helper_idents()], else: []
+  end
+
+  # Claimed before run binders. `finish_names/3` rewrites the codec text.
+  defp shape_claim(plans) do
+    Process.put(:py_repr_alias, @scan_aliases)
+
+    try do
+      text = shape_helpers(shape_feats(plans))
+      if text == "", do: [], else: scan_repr_idents(text)
+    after
+      Process.delete(:py_repr_alias)
+    end
   end
 
   defp plan_idents(plans) do
@@ -126,12 +140,14 @@ defmodule Muro.Emit.Python.Repr do
 
     try do
       by_fun = Map.new(plans, fn {d, codec} -> {Repr.snake_ident(d.name), codec} end)
-      funs = Enum.map_join(plans, "\n\n", &render_pair(&1, by_fun))
+      feats = shape_feats(plans)
+      funs = Enum.map_join(plans, "\n\n", &render_pair(&1, by_fun, feats))
       keep = num_fallback?(plans)
       nums = if number_plans?(plans), do: number_helpers(), else: ""
+      extra = shape_helpers(feats)
 
       source =
-        ["import json as #{json}", helpers(keep), nums, funs]
+        ["import json as #{json}", helpers(keep), nums, extra, funs]
         |> Enum.reject(&(&1 == ""))
         |> Enum.join("\n\n")
 
@@ -147,14 +163,23 @@ defmodule Muro.Emit.Python.Repr do
     after
       Process.delete(:py_repr_alias)
       Process.delete(:py_repr_decl)
+      Process.delete(:py_repr_enc)
     end
   end
 
-  defp render_pair({d, codec}, plans) do
+  defp render_pair({d, codec}, plans, feats) do
     Process.put(:py_repr_decl, d.name)
     fun = Repr.snake_ident(d.name)
     dec = "decode_" <> fun
     enc = "encode_" <> fun
+    Process.put(:py_repr_enc, enc)
+
+    borrow =
+      if MapSet.member?(feats, :interned) do
+        "muro_repr_borrow_begin()\n    "
+      else
+        ""
+      end
 
     """
     def #{dec}(value, table=muro_repr_missing):
@@ -163,7 +188,7 @@ defmodule Muro.Emit.Python.Repr do
         checked = muro_repr_table_check(table, #{py_str(dec)})
         if "error" in checked:
             return checked
-        return muro_repr_dec_#{fun}(value, [], checked["ok"])
+        #{borrow}return muro_repr_dec_#{fun}(value, [], checked["ok"])
 
     def muro_repr_dec_#{fun}(value, path, table):
     #{ind(dec_stmts(codec, plans))}
@@ -376,6 +401,19 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_decode_signed(#{v}, #{p}, #{t}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale}, #{max_py(max)})"
   end
 
+  defp dec_expr({:timestamp}, v, p, t, _plans),
+    do: "muro_repr_decode_timestamp(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:timestamp_minutes}, v, p, t, _plans),
+    do: "muro_repr_decode_timestamp_minutes(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:integer_string}, v, p, t, _plans),
+    do: "muro_repr_decode_integer_string(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:interned, kind, reserved}, v, p, t, _plans) do
+    "muro_repr_decode_interned(#{v}, #{p}, #{t}, #{kind_py(kind)}, #{reserved_py(reserved)})"
+  end
+
   defp dec_expr(_codec, _v, _p, _t, _plans), do: throw({:py_repr, "repr form"})
 
   defp enc_stmts({:const, lit, ctor}, _plans) do
@@ -555,6 +593,20 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_encode_signed_value(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale})"
   end
 
+  defp enc_expr({:timestamp}, v, _t, _plans), do: "muro_repr_encode_timestamp(#{v})"
+
+  defp enc_expr({:timestamp_minutes}, v, _t, _plans),
+    do: "muro_repr_encode_timestamp_minutes(#{v})"
+
+  defp enc_expr({:integer_string}, v, _t, _plans),
+    do: "muro_repr_encode_integer_string(#{v})"
+
+  defp enc_expr({:interned, kind, reserved}, v, t, _plans) do
+    fun = Process.get(:py_repr_enc)
+
+    "muro_repr_encode_interned(#{v}, #{t}, #{kind_py(kind)}, #{reserved_py(reserved)}, #{py_str(fun)})"
+  end
+
   defp enc_expr(_codec, _v, _t, _plans), do: throw({:py_repr, "repr form"})
 
   defp class_guard({:bool}, _plans, _seen), do: "(value is True or value is False)"
@@ -613,6 +665,21 @@ defmodule Muro.Emit.Python.Repr do
   defp class_guard({:signed_num, _, _, inner}, plans, seen),
     do: class_guard(inner, plans, seen)
 
+  defp class_guard({:timestamp}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("str")})"
+
+  defp class_guard({:timestamp_minutes}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("str")})"
+
+  defp class_guard({:integer_string}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("str")})"
+
+  defp class_guard({:interned, _, reserved}, _plans, _seen) do
+    Enum.reduce(reserved, "(#{ty()}(value) is #{al("str")})", fn lit, acc ->
+      acc <> " and value != " <> py_str(lit)
+    end)
+  end
+
   defp class_guard(_codec, _plans, _seen), do: throw({:py_repr, "repr form"})
 
   # `type is`, not `isinstance`: `True` and `False` are not integers.
@@ -629,6 +696,18 @@ defmodule Muro.Emit.Python.Repr do
   defp num_guard(:dec_str), do: "(#{ty()}(value) is #{al("str")})"
 
   defp wire_py(wire) when wire in [:int, :str, :dec, :dec_str], do: py_str(Atom.to_string(wire))
+
+  defp kind_py(:nat), do: py_str("nat")
+
+  defp kind_py({:bin, z, d1, d2}) do
+    "{\"z\": #{tag_lit(z)}, \"d1\": #{tag_lit(d1)}, \"d2\": #{tag_lit(d2)}}"
+  end
+
+  defp kind_py(_), do: throw({:py_repr, "repr form"})
+
+  defp reserved_py(list) when is_list(list) do
+    "[" <> Enum.map_join(list, ", ", &py_str/1) <> "]"
+  end
 
   defp max_py(:wide), do: "None"
   defp max_py(n) when is_integer(n) and n >= 1, do: Integer.to_string(n)
@@ -906,10 +985,10 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp walk_bad({:with_le, _, _}), do: "repr with_le"
-  defp walk_bad({:timestamp}), do: "repr timestamp"
-  defp walk_bad({:timestamp_minutes}), do: "repr timestamp_minutes"
-  defp walk_bad({:integer_string}), do: "repr integer_string"
-  defp walk_bad({:interned, _, _}), do: "repr interned"
+  defp walk_bad({:timestamp}), do: nil
+  defp walk_bad({:timestamp_minutes}), do: nil
+  defp walk_bad({:integer_string}), do: nil
+  defp walk_bad({:interned, _, _}), do: nil
   defp walk_bad({:map_of, _, _, _}), do: "repr map_of"
   defp walk_bad({:bool}), do: nil
   defp walk_bad({:nat}), do: nil
@@ -1828,6 +1907,519 @@ defmodule Muro.Emit.Python.Repr do
         if sign == "neg":
             return "-" + text
         return text
+    """
+    |> String.trim()
+  end
+
+  defp shape_feats(plans) do
+    Enum.reduce(plans, MapSet.new(), fn {_, codec}, acc -> shape_walk(codec, acc) end)
+  end
+
+  defp shape_walk({:timestamp}, acc), do: MapSet.put(acc, :timestamp)
+
+  defp shape_walk({:timestamp_minutes}, acc) do
+    acc |> MapSet.put(:timestamp) |> MapSet.put(:minutes)
+  end
+
+  defp shape_walk({:integer_string}, acc), do: MapSet.put(acc, :integer_string)
+
+  defp shape_walk({:interned, :nat, _}, acc) do
+    acc |> MapSet.put(:interned) |> MapSet.put(:interned_nat)
+  end
+
+  defp shape_walk({:interned, {:bin, _, _, _}, _}, acc) do
+    acc |> MapSet.put(:interned) |> MapSet.put(:interned_bin)
+  end
+
+  defp shape_walk({:list, _, _, el}, acc), do: shape_walk(el, acc)
+  defp shape_walk({:nullable, _, _, el}, acc), do: shape_walk(el, acc)
+  defp shape_walk({:wrap, _, el}, acc), do: shape_walk(el, acc)
+  defp shape_walk({:unwrap, _, el}, acc), do: shape_walk(el, acc)
+  defp shape_walk({:else, inner, _}, acc), do: shape_walk(inner, acc)
+  defp shape_walk({:signed_num, _, _, inner}, acc), do: shape_walk(inner, acc)
+
+  defp shape_walk({:tuple, _, comps}, acc), do: Enum.reduce(comps, acc, &shape_part/2)
+  defp shape_walk({:map, _, _, entries}, acc), do: Enum.reduce(entries, acc, &shape_part/2)
+  defp shape_walk({:choice, arms}, acc), do: Enum.reduce(arms, acc, &shape_walk/2)
+  defp shape_walk(_, acc), do: acc
+
+  defp shape_part({:field, codec}, acc), do: shape_walk(codec, acc)
+  defp shape_part({:field, _, codec}, acc), do: shape_walk(codec, acc)
+  defp shape_part({:opt, _, _, _, codec, _}, acc), do: shape_walk(codec, acc)
+  defp shape_part(_, acc), do: acc
+
+  # Only a book that uses the shape carries these helpers.
+  defp shape_helpers(feats) do
+    [
+      if(MapSet.member?(feats, :timestamp), do: timestamp_helpers()),
+      if(MapSet.member?(feats, :minutes), do: minutes_helpers()),
+      if(MapSet.member?(feats, :integer_string), do: integer_string_helpers()),
+      if(MapSet.member?(feats, :interned), do: interned_helpers(feats))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n")
+  end
+
+  # 253402300799 is 9999-12-31T23:59:59Z. A fraction is kept only when every
+  # digit is 0. The parser is written out so the module does not import re.
+  defp timestamp_helpers do
+    i = al("int")
+    s = al("str")
+    n = al("len")
+
+    """
+    muro_repr_timestamp_max = 253402300799
+
+    def muro_repr_decode_timestamp(value, path, table):
+        if #{ty()}(value) is not #{s}:
+            return {"error": {"path": path, "reason": {"k": "not_timestamp", "value": value}}}
+        got = muro_repr_parse_timestamp(value)
+        if got is None:
+            return {"error": {"path": path, "reason": {"k": "not_timestamp", "value": value}}}
+        return {"ok": {"value": got, "table": table}}
+
+    def muro_repr_encode_timestamp(value):
+        if #{ty()}(value) is not #{i} or value < 0 or value > muro_repr_timestamp_max:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return {"ok": muro_repr_format_timestamp(value)}
+
+    def muro_repr_parse_timestamp(text):
+        if #{ty()}(text) is not #{s} or #{n}(text) < 20:
+            return None
+        if not muro_repr_digits_at(text, 0, 4):
+            return None
+        if text[4] != "-" or text[7] != "-" or text[10] != "T":
+            return None
+        if text[13] != ":" or text[16] != ":":
+            return None
+        if not muro_repr_digits_at(text, 5, 2):
+            return None
+        if not muro_repr_digits_at(text, 8, 2):
+            return None
+        if not muro_repr_digits_at(text, 11, 2):
+            return None
+        if not muro_repr_digits_at(text, 14, 2):
+            return None
+        if not muro_repr_digits_at(text, 17, 2):
+            return None
+        y = #{i}(text[0:4])
+        mo = #{i}(text[5:7])
+        d = #{i}(text[8:10])
+        h = #{i}(text[11:13])
+        mi = #{i}(text[14:16])
+        sec = #{i}(text[17:19])
+        i = 19
+        size = #{n}(text)
+        if i < size and text[i] == ".":
+            i += 1
+            if i >= size or text[i] < "0" or text[i] > "9":
+                return None
+            while i < size and text[i] >= "0" and text[i] <= "9":
+                if text[i] != "0":
+                    return None
+                i += 1
+        off = muro_repr_offset(text[i:])
+        if off is None:
+            return None
+        if h > 23 or mi > 59 or sec > 59:
+            return None
+        if not muro_repr_valid_date(y, mo, d):
+            return None
+        utc = muro_repr_civil_seconds(y, mo, d, h, mi, sec) - off
+        if utc < 0 or utc > muro_repr_timestamp_max:
+            return None
+        return utc
+
+    def muro_repr_offset(text):
+        if text == "Z" or text == "z":
+            return 0
+        if #{n}(text) != 6:
+            return None
+        sign = text[0]
+        if sign != "+" and sign != "-":
+            return None
+        if text[3] != ":":
+            return None
+        if not muro_repr_digits_at(text, 1, 2) or not muro_repr_digits_at(text, 4, 2):
+            return None
+        hh = #{i}(text[1:3])
+        mm = #{i}(text[4:6])
+        if hh > 23 or mm > 59:
+            return None
+        secs = hh * 3600 + mm * 60
+        if sign == "+":
+            return secs
+        return -secs
+
+    def muro_repr_digits_at(text, start, count):
+        if start < 0 or start + count > #{n}(text):
+            return False
+        i = start
+        end = start + count
+        while i < end:
+            c = text[i]
+            if c < "0" or c > "9":
+                return False
+            i += 1
+        return True
+
+    def muro_repr_valid_date(y, m, d):
+        if m < 1 or m > 12 or d < 1:
+            return False
+        leap = (y % 4 == 0 and y % 100 != 0) or (y % 400 == 0)
+        if m == 2:
+            last = 29 if leap else 28
+        elif m == 4 or m == 6 or m == 9 or m == 11:
+            last = 30
+        else:
+            last = 31
+        return d <= last
+
+    def muro_repr_days_from_civil(y, m, d):
+        yy = y
+        if m <= 2:
+            yy -= 1
+        era = yy // 400
+        yoe = yy - era * 400
+        if m > 2:
+            mp = m - 3
+        else:
+            mp = m + 9
+        doy = (153 * mp + 2) // 5 + d - 1
+        doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+        return era * 146097 + doe - 719468
+
+    def muro_repr_civil_from_days(days):
+        z = days + 719468
+        era = z // 146097
+        doe = z - era * 146097
+        yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+        y = yoe + era * 400
+        doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+        mp = (5 * doy + 2) // 153
+        d = doy - (153 * mp + 2) // 5 + 1
+        if mp < 10:
+            m = mp + 3
+        else:
+            m = mp - 9
+        if m <= 2:
+            y += 1
+        return (y, m, d)
+
+    def muro_repr_civil_seconds(y, m, d, h, mi, s):
+        return muro_repr_days_from_civil(y, m, d) * 86400 + h * 3600 + mi * 60 + s
+
+    def muro_repr_format_timestamp(utc):
+        days = utc // 86400
+        rem = utc % 86400
+        h = rem // 3600
+        rem = rem % 3600
+        mi = rem // 60
+        sec = rem % 60
+        y, m, d = muro_repr_civil_from_days(days)
+        return muro_repr_pad(y, 4) + "-" + muro_repr_pad(m, 2) + "-" + muro_repr_pad(d, 2) + "T" + muro_repr_pad(h, 2) + ":" + muro_repr_pad(mi, 2) + ":" + muro_repr_pad(sec, 2) + "Z"
+
+    def muro_repr_pad(num, width):
+        text = #{s}(num)
+        while #{n}(text) < width:
+            text = "0" + text
+        return text
+    """
+    |> String.trim()
+  end
+
+  defp minutes_helpers do
+    i = al("int")
+
+    """
+    def muro_repr_decode_timestamp_minutes(value, path, table):
+        step = muro_repr_decode_timestamp(value, path, table)
+        if "error" in step:
+            return step
+        n = step["ok"]["value"]
+        if n % 60 != 0:
+            return {"error": {"path": path, "reason": {"k": "not_timestamp", "value": value}}}
+        return {"ok": {"value": n // 60, "table": step["ok"]["table"]}}
+
+    def muro_repr_encode_timestamp_minutes(value):
+        if #{ty()}(value) is not #{i} or value < 0:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return muro_repr_encode_timestamp(value * 60)
+    """
+    |> String.trim()
+  end
+
+  # Digits only: no sign and no leading "+". The decode cap is muro_repr_nat_max.
+  # Encode writes the canonical digits and does not apply that cap. Long digit
+  # strings are not passed to int() or str() whole, past the 4,300 digit guard.
+  defp integer_string_helpers do
+    i = al("int")
+    s = al("str")
+    n = al("len")
+
+    """
+    def muro_repr_decode_integer_string(value, path, table):
+        if #{ty()}(value) is not #{s} or not muro_repr_integer_digits(value):
+            return {"error": {"path": path, "reason": {"k": "not_integer_string", "value": value}}}
+        text = value.lstrip("0")
+        cap = #{s}(muro_repr_nat_max)
+        if text == "":
+            got = 0
+        elif #{n}(text) > #{n}(cap) or (#{n}(text) == #{n}(cap) and text > cap):
+            return {"error": {"path": path, "reason": {"k": "nat_too_large", "value": value}}}
+        else:
+            got = #{i}(text)
+        return {"ok": {"value": got, "table": table}}
+
+    def muro_repr_encode_integer_string(value):
+        if #{ty()}(value) is not #{i} or value < 0:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return {"ok": muro_repr_integer_text(value)}
+
+    def muro_repr_integer_digits(value):
+        if #{n}(value) == 0:
+            return False
+        i = 0
+        size = #{n}(value)
+        while i < size:
+            c = value[i]
+            if c < "0" or c > "9":
+                return False
+            i += 1
+        return True
+
+    def muro_repr_integer_text(mag):
+        if mag.bit_length() < 13000:
+            return #{s}(mag)
+        base = 10 ** 1000
+        parts = []
+        while mag >= base:
+            rest = mag // base
+            chunk = #{s}(mag - rest * base)
+            while #{n}(chunk) < 1000:
+                chunk = "0" + chunk
+            parts.append(chunk)
+            mag = rest
+        text = #{s}(mag)
+        i = #{n}(parts)
+        while i > 0:
+            i -= 1
+            text += parts[i]
+        return text
+    """
+    |> String.trim()
+  end
+
+  # One private copy per public decode. The mark is not a key of the table:
+  # table_check rejects any key besides by_name and by_index.
+  defp interned_helpers(feats) do
+    nat? = MapSet.member?(feats, :interned_nat)
+    bin? = MapSet.member?(feats, :interned_bin)
+    i = al("int")
+    s = al("str")
+    n = al("len")
+    d = al("dict")
+    j = al("json")
+
+    """
+    muro_repr_borrow = 0
+    muro_repr_owned_borrow = -1
+    muro_repr_owned_table = None
+    muro_repr_owned_size = 0
+
+    def muro_repr_borrow_begin():
+        global muro_repr_borrow
+        muro_repr_borrow += 1
+
+    def muro_repr_table_copy(table):
+        return {"by_name": #{d}(table["by_name"]), "by_index": #{d}(table["by_index"])}
+
+    def muro_repr_string_ok(value):
+        if #{ty()}(value) is not #{s}:
+            return False
+        i = 0
+        size = #{n}(value)
+        while i < size:
+            c = value[i]
+            if c >= "\\ud800" and c <= "\\udfff":
+                return False
+            i += 1
+        return True
+
+    def muro_repr_decode_interned(value, path, table, kind, reserved):
+        if (not muro_repr_string_ok(value)) or value in reserved:
+            return {"error": {"path": path, "reason": {"k": "not_string", "value": value}}}
+        return muro_repr_intern_index(value, path, table, kind)
+
+    def muro_repr_intern_index(name, path, table, kind):
+        global muro_repr_owned_borrow, muro_repr_owned_table, muro_repr_owned_size
+        by_name = table["by_name"]
+        if name in by_name:
+            i = by_name[name]
+            if #{ty()}(i) is not #{i}:
+                return {"error": {"path": path, "reason": {"k": "bad_value", "value": i}}}
+            return {"ok": {"value": muro_repr_name_term(i, kind), "table": table}}
+        if muro_repr_owned_table is not table or muro_repr_owned_borrow != muro_repr_borrow:
+            table = muro_repr_table_copy(table)
+            muro_repr_owned_table = table
+            muro_repr_owned_borrow = muro_repr_borrow
+            muro_repr_owned_size = #{n}(table["by_name"])
+        i = muro_repr_owned_size
+        if i > muro_repr_nat_max:
+            return {"error": {"path": path, "reason": {"k": "too_many_names", "max": muro_repr_nat_max}}}
+        table["by_name"][name] = i
+        table["by_index"][muro_repr_index_text(i)] = name
+        muro_repr_owned_size = i + 1
+        return {"ok": {"value": muro_repr_name_term(i, kind), "table": table}}
+
+    #{name_term_py(nat?, bin?)}
+
+    #{name_index_py(nat?, bin?)}
+
+    def muro_repr_encode_interned(term, table, kind, reserved, fun):
+        idx = muro_repr_name_index(term, kind)
+        if "error" in idx:
+            return idx
+        i = idx["ok"]
+        key = muro_repr_index_text(i)
+        by_index = table["by_index"]
+        if key not in by_index:
+            message = fun + ": no name for index " + key
+            return {"error": {"path": [], "reason": {"k": "no_name", "index": i, "message": message}}}
+        name = by_index[key]
+        if name in reserved:
+            if #{ty()}(name) is #{s}:
+                shown = #{j}.dumps(name, ensure_ascii=False, separators=(",", ":"))
+            else:
+                shown = muro_repr_inspect(name)
+            message = fun + ": name " + shown + " is reserved by a sibling constructor"
+            return {"error": {"path": [], "reason": {"k": "reserved_name", "name": name, "message": message}}}
+        return {"ok": name}
+
+    def muro_repr_index_text(mag):
+        if mag.bit_length() < 13000:
+            return #{s}(mag)
+        base = 10 ** 1000
+        parts = []
+        while mag >= base:
+            rest = mag // base
+            chunk = #{s}(mag - rest * base)
+            while #{n}(chunk) < 1000:
+                chunk = "0" + chunk
+            parts.append(chunk)
+            mag = rest
+        text = #{s}(mag)
+        i = #{n}(parts)
+        while i > 0:
+            i -= 1
+            text += parts[i]
+        return text
+    #{if(bin?, do: bin_helpers_py(), else: "")}
+    """
+    |> String.trim()
+  end
+
+  defp name_term_py(true, true) do
+    """
+    def muro_repr_name_term(i, kind):
+        if kind == "nat":
+            return i
+        return muro_repr_bin_from(i, kind)
+    """
+    |> String.trim()
+  end
+
+  defp name_term_py(true, false) do
+    """
+    def muro_repr_name_term(i, kind):
+        return i
+    """
+    |> String.trim()
+  end
+
+  defp name_term_py(false, true) do
+    """
+    def muro_repr_name_term(i, kind):
+        return muro_repr_bin_from(i, kind)
+    """
+    |> String.trim()
+  end
+
+  defp name_index_py(true, true) do
+    i = al("int")
+
+    """
+    def muro_repr_name_index(term, kind):
+        if kind == "nat":
+            if #{ty()}(term) is not #{i} or term < 0:
+                return {"error": {"path": [], "reason": {"k": "bad_value", "value": term}}}
+            return {"ok": term}
+        return muro_repr_bin_index(term, kind)
+    """
+    |> String.trim()
+  end
+
+  defp name_index_py(true, false) do
+    i = al("int")
+
+    """
+    def muro_repr_name_index(term, kind):
+        if #{ty()}(term) is not #{i} or term < 0:
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": term}}}
+        return {"ok": term}
+    """
+    |> String.trim()
+  end
+
+  defp name_index_py(false, true) do
+    """
+    def muro_repr_name_index(term, kind):
+        return muro_repr_bin_index(term, kind)
+    """
+    |> String.trim()
+  end
+
+  defp bin_helpers_py do
+    """
+    def muro_repr_bin_from(i, kind):
+        if i == 0:
+            return kind["z"]
+        digits = []
+        n = i
+        while n > 0:
+            if n % 2 == 1:
+                digits.append(kind["d1"])
+                n = (n - 1) // 2
+            else:
+                digits.append(kind["d2"])
+                n = (n - 2) // 2
+        acc = kind["z"]
+        k = #{al("len")}(digits) - 1
+        while k >= 0:
+            acc = (digits[k], acc)
+            k -= 1
+        return acc
+
+    def muro_repr_bin_index(term, kind):
+        digits = []
+        cur = term
+        while True:
+            if muro_repr_is_ctor(cur, kind["z"], 0):
+                break
+            if muro_repr_is_ctor(cur, kind["d1"], 1):
+                digits.append(1)
+                cur = muro_repr_field(cur, 0)
+                continue
+            if muro_repr_is_ctor(cur, kind["d2"], 1):
+                digits.append(2)
+                cur = muro_repr_field(cur, 0)
+                continue
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": term}}}
+        digits.reverse()
+        acc = 0
+        for digit in digits:
+            acc = acc * 2 + digit
+        return {"ok": acc}
     """
     |> String.trim()
   end
