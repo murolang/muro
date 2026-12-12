@@ -5828,6 +5828,27 @@ defmodule Muro.Check do
   formula does not explore it.
   """
   def check_sig(named_book, opts \\ []) do
+    case sig_work(named_book, opts) do
+      :ok -> :ok
+      {:error, message} -> {:error, message}
+      {:failures, items} -> {:error, Enum.map_join(items, "\n\n", & &1.message)}
+    end
+  end
+
+  # Every declaration is judged. The list is each one that failed, in
+  # book order, so a caller can tell a named requirement from any other
+  # failure. One declaration still stops at its own first error. The
+  # joined text `check_sig/2` returns is these messages.
+  @doc false
+  def failure_report(named_book, opts \\ []) do
+    case sig_work(named_book, opts) do
+      :ok -> :ok
+      {:error, message} -> {:error, message}
+      {:failures, items} -> {:failures, items}
+    end
+  end
+
+  defp sig_work(named_book, opts) do
     note_check()
     Process.delete(@temporal_key)
     Process.delete(@choreo_key)
@@ -5839,75 +5860,85 @@ defmodule Muro.Check do
     # exunit entry points asked for it.
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
 
-    with {:ok, book} <- Ast.book_to_db(named_book, db_opts) do
-      indexed = Enum.with_index(book)
+    case Ast.book_to_db(named_book, db_opts) do
+      {:error, message} ->
+        {:error, message}
 
-      {late, defs} =
-        Enum.split_with(indexed, fn {d, _} ->
-          match?(%{kind: :temporal}, d) or match?(%{kind: :family}, d)
-        end)
+      {:ok, book} ->
+        indexed = Enum.with_index(book)
 
-      {temps, fams} = Enum.split_with(late, fn {d, _} -> match?(%{kind: :temporal}, d) end)
-
-      # One descent-block map for every definition. Each task checks one
-      # definition and would otherwise rebuild the call graph.
-      comps = scc_map(book)
-
-      # The fold results of this book, shared by the tasks and dropped
-      # with the table when the definitions are done, including when a
-      # task exits. The table is unnamed (`named_table` is not set), so
-      # two `check_sig` calls in the same VM do not clash.
-      def_slots =
-        with_fold_memo(book, fn memo ->
-          defs
-          |> Task.async_stream(
-            fn {d, i} ->
-              Process.put(@comp_key, {:for, book, comps})
-              Process.put(@memo_key, {:for, book, memo})
-              {i, check_def(book, d, fuel)}
-            end,
-            ordered: true,
-            timeout: :infinity
-          )
-          |> Enum.map(fn
-            {:ok, slot} -> slot
-            {:exit, reason} -> exit(reason)
+        {late, defs} =
+          Enum.split_with(indexed, fn {d, _} ->
+            match?(%{kind: :temporal}, d) or match?(%{kind: :family}, d)
           end)
-        end)
 
-      meetings = recorded_meetings(defs, def_slots)
-      temp_slots = temporal_slots(book, temps, meetings)
-      {fam_slots, verdicts} = family_slots(book, fams, temps, meetings, judge?(opts))
+        {temps, fams} = Enum.split_with(late, fn {d, _} -> match?(%{kind: :temporal}, d) end)
 
-      outcomes =
-        (def_slots ++ temp_slots ++ fam_slots)
-        |> Enum.sort_by(&elem(&1, 0))
-        |> Enum.map(&elem(&1, 1))
+        # One descent-block map for every definition. Each task checks one
+        # definition and would otherwise rebuild the call graph.
+        comps = scc_map(book)
 
-      errors = for {:error, msg} <- outcomes, do: msg
+        # The fold results of this book, shared by the tasks and dropped
+        # with the table when the definitions are done, including when a
+        # task exits. The table is unnamed (`named_table` is not set), so
+        # two `check_sig` calls in the same VM do not clash.
+        def_slots =
+          with_fold_memo(book, fn memo ->
+            defs
+            |> Task.async_stream(
+              fn {d, i} ->
+                Process.put(@comp_key, {:for, book, comps})
+                Process.put(@memo_key, {:for, book, memo})
+                {i, check_def(book, d, fuel)}
+              end,
+              ordered: true,
+              timeout: :infinity
+            )
+            |> Enum.map(fn
+              {:ok, slot} -> slot
+              {:exit, reason} -> exit(reason)
+            end)
+          end)
 
-      {axiom_msgs, axiom_lines} =
-        case Muro.Axiom.report(book, entry: Keyword.get(opts, :entry)) do
-          {:ok, lines} -> {[], lines}
-          {:error, msg} -> {[msg], []}
-        end
+        meetings = recorded_meetings(defs, def_slots)
+        temp_slots = temporal_slots(book, temps, meetings)
+        {fam_slots, verdicts} = family_slots(book, fams, temps, meetings, judge?(opts))
 
-      errors = errors ++ axiom_msgs
+        slots =
+          (def_slots ++ temp_slots ++ fam_slots)
+          |> Enum.sort_by(&elem(&1, 0))
 
-      notes =
-        Enum.flat_map(outcomes, fn
-          {:note, line} -> [line]
-          {:notes, lines} when is_list(lines) -> lines
-          _ -> []
-        end)
+        outcomes = Enum.map(slots, &elem(&1, 1))
 
-      choreos =
-        for {:choreo, lines} <- outcomes, line <- lines do
-          line
-        end
+        decl_items =
+          Enum.flat_map(slots, fn {i, outcome} ->
+            case outcome do
+              {:error, msg} -> [failure_item(book, i, msg)]
+              _ -> []
+            end
+          end)
 
-      case errors do
-        [] ->
+        {axiom_items, axiom_lines} =
+          case Muro.Axiom.report(book, entry: Keyword.get(opts, :entry)) do
+            {:ok, lines} -> {[], lines}
+            {:error, msg} -> {[%{name: nil, kind: nil, message: msg}], []}
+          end
+
+        items = decl_items ++ axiom_items
+
+        notes =
+          Enum.flat_map(outcomes, fn
+            {:note, line} -> [line]
+            {:notes, lines} when is_list(lines) -> lines
+            _ -> []
+          end)
+
+        choreos =
+          for {:choreo, lines} <- outcomes, line <- lines do
+            line
+          end
+
+        if items == [] do
           graphs = for {:graph, name, session, g} <- outcomes, do: {name, {session, g}}
           prev = Process.get(@graphs_key, %{})
           Process.put(@graphs_key, Map.merge(prev, Map.new(graphs)))
@@ -5916,11 +5947,18 @@ defmodule Muro.Check do
           if axiom_lines != [], do: Process.put(@axiom_key, axiom_lines)
           if verdicts != %{}, do: Process.put(@verdict_key, verdicts)
           :ok
-
-        msgs ->
-          {:error, Enum.join(msgs, "\n\n")}
-      end
+        else
+          {:failures, items}
+        end
     end
+  end
+
+  defp failure_item(book, i, msg) do
+    d = Enum.at(book, i)
+    name = if is_map(d), do: Map.get(d, :name), else: nil
+    name = if is_binary(name), do: name, else: nil
+    kind = if is_map(d), do: Map.get(d, :kind), else: nil
+    %{name: name, kind: kind, message: msg}
   end
 
   defp recorded_meetings(defs, def_slots) do

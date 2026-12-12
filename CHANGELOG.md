@@ -16,6 +16,36 @@ This is additive. The Elixir checker is unchanged: a book that checked before st
 - `muro_visor` depends on `{:muro, "~> 0.27.26"}`.
 - Version 0.27.26.
 
+## 0.27.25
+
+This is additive. A manifest without a `refused` entry behaves as before, and `muro gen --check` still prints only `ok`.
+
+A manifest may list a book that must be refused. `muro.toml` uses `[[refused]]`, and `muro.exs` and `[package.metadata.muro]` use the same `refused` list. Each entry has `book`, `breaks` (one requirement name, or a non-empty list), and optionally `against`. `muro gen` and `muro gen --check` accept the entry only when the book parses, every declaration other than the named requirements checks, and each named requirement fails. They print `refused as expected: <book> (<names>)`, with the names in `breaks` order, and write nothing for the entry. Any other outcome is an error that names the entry: the book checks, another declaration fails, the book does not parse, or a named requirement is not a requirement of the book. `--skip-check` still checks a `refused` entry. An unknown key, a missing `book` or `breaks`, an empty `breaks`, a blank or repeated name, a path outside the project, and a missing file are manifest errors that name the entry. The TOML reader now accepts an array of basic strings, which `breaks` may use.
+
+`against` names another book and compares, for each name in `breaks`, the parsed formula in both books. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement or a formula that differs is an error.
+
+`muro check --expect-refused NAME [--against PATH] path.muro` applies the same rules to one book. Repeat `--expect-refused` for each requirement. Success prints the version and `refused as expected: <path> (<names>)` and exits 0. Any other outcome exits 1.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.25.
+- `muro_visor` depends on `{:muro, "~> 0.27.25"}`.
+- Version 0.27.25.
+
+## 0.27.24
+
+This is additive. A pytest entry without `checker` writes the same file as before.
+
+A `pytest` manifest entry may set `checker` to a relative `.py` path. `muro gen` then writes the order checker to that path as a module that imports only the standard library, and writes the test file at `target`. The test file adds the project root to `sys.path` and imports `cf_trace`, `f_trace`, `g_trace`, and `trace` from the checker, so a host without pytest can import the checker and check its own run as it happens. `muro gen --check` compares both files. A checker path that is not a Python module, equals `target`, is a directory, leaves the project, or collides with another target is a manifest error. A book with no session, choreography, or keyed family, and a graph the checker cannot prepare, write nothing when `checker` is set. Without `checker`, the checker stays in the test file.
+
+`muro emit --backend pytest --checker-only` prints that checker on stdout and writes no file. Another backend refuses the flag. `--impl` and `--imports` do not change the checker. A book with no protocol is refused with `pytest: no order checker: <path> has no session, choreography, or keyed family`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.24.
+- `muro_visor` depends on `{:muro, "~> 0.27.24"}`.
+- Version 0.27.24.
+
 ## 0.27.23
 
 This is additive. A book that emitted before still emits, with the same files. Refusal code prefixes are unchanged, and exit codes are unchanged. The text of a refusal now names the run, so a caller that matched a refusal message exactly, rather than by its code prefix, sees the new text.

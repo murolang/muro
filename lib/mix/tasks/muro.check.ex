@@ -12,6 +12,8 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check a.muro b.muro
       mix muro.check --fuel 10000 path.muro
       mix muro.check --fuel 10000 a.muro b.muro
+      mix muro.check --expect-refused NAME path.muro
+      mix muro.check --expect-refused NAME --against main.muro path.muro
 
   One path, and no path, print the same lines as before, with no header.
   Several paths are checked at the same time, no more books at once than
@@ -26,6 +28,15 @@ defmodule Mix.Tasks.Muro.Check do
   Running out is reported as an error, not as a type error; raise the
   fuel and check again. Every definition is checked, and every error is
   reported, in book order.
+
+  `--expect-refused NAME` checks one book that must be refused. Repeat
+  the flag for each requirement. The book must parse, every other
+  declaration must check, and each named requirement must fail. Success
+  prints the version and `refused as expected: <path> (<names>)`. It
+  does not print `All terms check`. `--against PATH` parses that book
+  and requires each named requirement to be the same formula in both.
+  Comments, whitespace, and line numbers are ignored. Any other outcome
+  is an error.
 
   The self-contained executable runs this same check and skips Mix
   startup. See `manual/binary.md`.
@@ -55,7 +66,8 @@ defmodule Mix.Tasks.Muro.Check do
   reaches. An imported definition that chain does not mention is not
   printed. Several axioms on one line are separated by `, `, in the
   order the axioms are declared. On success the next line is
-  `All terms check. Design rule: evidence never becomes a run.` A book with no
+  `All terms check. Design rule: evidence never becomes a run.`
+  `--expect-refused` prints its own line instead. A book with no
   family, no temporal declaration, no choreography, and no reached
   definition that depends on an axiom prints that line immediately
   after the version. When the book imports packages, one

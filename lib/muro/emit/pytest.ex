@@ -18,6 +18,12 @@ defmodule Muro.Emit.Pytest do
   checker cannot prepare leaves that equation module and records
   `order: {:skipped, message}`.
 
+  `checker_import:` names a module that already holds that checker.
+  The equation module then imports `trace`, `g_trace`, `cf_trace`,
+  and `f_trace` from it, and `checker` in the result is that
+  checker's source. Without the option the checker stays in the
+  equation module and `checker` is nil.
+
   `print_value/2` is the one place a value becomes a Python literal.
   A later `repr` plugs in there.
   """
@@ -40,17 +46,21 @@ defmodule Muro.Emit.Pytest do
   `{:error, message}` when the book does not check.
 
   `book` is the checked book from `Muro.Load.file/2`, without the
-  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`, and
-  `:impl` (the default Python module). `tests` counts the equation
+  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`,
+  `:impl` (the default Python module), and `:checker_import` (the
+  statements `checker_import/2` returns). `tests` counts the equation
   tests that run and the order tests. Skips are the equation skips.
   An order test that skips at run time, because the recorder is
   missing, is a test here.
 
   `order` is `:none` when the book has no session, choreography, or
-  family, `:emitted` when the checker is in `source`, and
+  family, `:emitted` when the checker is prepared, and
   `{:skipped, message}` when that graph cannot be prepared. The
   message is the one `Muro.Emit.Fsm.prepare/3` or the order checker
-  returns, with `pytest:` where the checker refuses.
+  returns, with `pytest:` where the checker refuses. Without
+  `checker_import:`, `:emitted` means the checker is in `source`.
+  With it, `source` imports the checker and `checker` is the
+  checker's source. `checker` is nil in every other result.
 
   `Ast.book_to_db/2` is called with `params: :open`. A meeting that
   marks a party is emitted. The order checker has `down` for that
@@ -76,22 +86,23 @@ defmodule Muro.Emit.Pytest do
 
       case order_plan(book, path, opts) do
         :none ->
-          {:ok, %{source: base, skips: skips, tests: length(tests), order: :none}}
+          ok_result(base, skips, tests, :none, nil)
 
         {:skipped, message} ->
-          {:ok, %{source: base, skips: skips, tests: length(tests), order: {:skipped, message}}}
+          ok_result(base, skips, tests, {:skipped, message}, nil)
 
         {:emitted, runtime, protocols} ->
           order_rows = claim_order(protocols, collected.ctx.display, used)
-          source = with_order(base, runtime, order_rows)
 
-          {:ok,
-           %{
-             source: source,
-             skips: skips,
-             tests: length(tests) + length(order_rows),
-             order: :emitted
-           }}
+          case Keyword.get(opts, :checker_import) do
+            stmt when is_binary(stmt) ->
+              source = with_external(base, stmt, order_rows)
+              ok_result(source, skips, tests ++ order_rows, :emitted, runtime)
+
+            _other ->
+              source = with_order(base, runtime, order_rows)
+              ok_result(source, skips, tests ++ order_rows, :emitted, nil)
+          end
       end
     end
   end
@@ -181,6 +192,82 @@ defmodule Muro.Emit.Pytest do
     "MURO_IMPL_" <> stem
   end
 
+  @doc """
+  True when `book` declares a session, a choreography, or a family.
+  """
+  def protocol?(book) when is_list(book) do
+    Enum.any?(book, fn
+      %{kind: kind} when kind in [:session, :choreography, :family] -> true
+      _other -> false
+    end)
+  end
+
+  @doc """
+  Dotted module name of a checker path relative to the project root.
+
+  `gen/build_checker.py` is `gen.build_checker`. `pkg/order/__init__.py`
+  is `pkg.order`. `build_checker.py` is `build_checker`. Each segment
+  is an identifier and not a keyword. `match` and `case` stay, because
+  they are soft keywords.
+
+  `{:ok, name}` or `{:error, detail}`. `detail` names an empty segment,
+  a segment that is not an identifier, a segment that is a keyword, or
+  `__init__.py` at the project root.
+  """
+  def checker_module(rel) when is_binary(rel) do
+    case String.split(rel, "/") do
+      [] ->
+        {:error, "the path is empty"}
+
+      parts ->
+        {file, dirs} = List.pop_at(parts, -1)
+
+        cond do
+          file == "__init__.py" and dirs == [] ->
+            {:error, "__init__.py at the project root is not a Python module"}
+
+          file == "__init__.py" ->
+            module_segments(dirs)
+
+          String.ends_with?(file, ".py") ->
+            module_segments(dirs ++ [String.replace_suffix(file, ".py", "")])
+
+          true ->
+            {:error, "the path does not end in .py"}
+        end
+    end
+  end
+
+  @doc """
+  Statements that import the checker of `checker_rel` from a test file
+  at `test_rel`.
+
+  Both paths are relative to the project root, with `/` separators.
+  The test file appends that root to `sys.path` and imports
+  `cf_trace`, `f_trace`, `g_trace`, and `trace`. The root is
+  `Path(__file__).resolve().parents[N]`, where `N` is the number of
+  directories in `test_rel`.
+
+  `{:ok, source}` or `{:error, detail}` from `checker_module/1`.
+  """
+  def checker_import(test_rel, checker_rel) when is_binary(test_rel) and is_binary(checker_rel) do
+    with {:ok, mod} <- checker_module(checker_rel) do
+      depth = length(String.split(test_rel, "/", trim: true)) - 1
+
+      {:ok,
+       """
+       import sys
+       from pathlib import Path
+
+       _MURO_CHECKER_ROOT = Path(__file__).resolve().parents[#{depth}]
+       if str(_MURO_CHECKER_ROOT) not in sys.path:
+           sys.path.append(str(_MURO_CHECKER_ROOT))
+       from #{mod} import cf_trace, f_trace, g_trace, trace
+       """
+       |> String.trim_trailing("\n")}
+    end
+  end
+
   defp names(book), do: Emit.def_names(book, &python_base/1)
 
   defp impl_of(path, opts) do
@@ -219,13 +306,6 @@ defmodule Muro.Emit.Pytest do
     end
   end
 
-  defp protocol?(book) do
-    Enum.any?(book, fn
-      %{kind: kind} when kind in [:session, :choreography, :family] -> true
-      _other -> false
-    end)
-  end
-
   defp claim_order(protocols, file, used) do
     {rev, _used} =
       Enum.reduce(protocols, {[], used}, fn {kind, name}, {acc, used} ->
@@ -247,6 +327,32 @@ defmodule Muro.Emit.Pytest do
     tail = if rows == [], do: "", else: "\n\n" <> order_tail(rows)
 
     comments <> "\n" <> runtime <> "\n" <> rest <> tail
+  end
+
+  # The equation module stays the bytes `source/5` wrote. The order
+  # tests follow an import of the checker module.
+  defp with_external(base, import_stmt, rows) do
+    import_stmt = String.trim_trailing(import_stmt, "\n")
+    tail = if rows == [], do: "", else: "\n\n" <> order_tail(rows)
+    String.trim_trailing(base, "\n") <> "\n\n" <> import_stmt <> tail <> "\n"
+  end
+
+  defp ok_result(source, skips, tests, order, checker) do
+    {:ok, %{source: source, skips: skips, tests: length(tests), order: order, checker: checker}}
+  end
+
+  defp module_segments(parts) do
+    detail =
+      Enum.find_value(parts, fn part ->
+        cond do
+          part == "" -> "a path segment is empty"
+          keyword?(part) -> "#{part} is a Python keyword"
+          not identifier?(part) -> "#{part} is not an identifier"
+          true -> nil
+        end
+      end)
+
+    if detail, do: {:error, detail}, else: {:ok, Enum.join(parts, ".")}
   end
 
   defp split_leading(source) do

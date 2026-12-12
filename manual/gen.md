@@ -31,7 +31,7 @@ An Elixir module of a book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Wo
 ]
 ```
 
-`muro:` is required. It is the version string the books are checked with. `fuel:` is optional. The default is the fuel `mix muro.check` uses (`Muro.Check.default_fuel/0`, 2000). `modules:` is required. It may be empty. Each entry is `{book_path, module, target_path}` or `{book_path, module, target_path, opts}`. A 3-tuple emits Elixir. `opts` is a keyword list: `kind: :elixir` (the default), `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`, `kind: :csharp_test`, `kind: :fsm`, `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :js`, `kind: :go`, `kind: :otp`, `kind: :mbi`, `kind: :family_json`, or `kind: :mermaid`. For `:exunit`, an optional `impl:` alias is the implementation the suite calls by default. For `:pytest`, `impl:` is a Python module name. For `:rust_test`, `impl:` is a Rust path. For `:csharp_test`, `impl:` is a C# type name. Each of those four takes an optional `imports:` boolean. `imports: true` also collects the closed equations of the files that book imports directly. The default is `false`. `imports:` on an `:elixir` entry is an error, and a non-boolean is an error. `c_prefix:` is only valid for `kind: :c`. It is a C identifier and it includes the separator (`admit_`). It is prepended to every run, to that book's session entry points, to each data struct, and to that struct's tag enum. Omitted, those names stay the source spellings. The prelude structs, the session ABI, `muro__slice`, `muro__str`, an `Opt` typedef, and the atom enum stay unprefixed. [Emit](emit.md) lists the rest. An empty string, a string that is not an identifier, and `c_prefix:` on another kind are errors. In `muro.toml` the same text is `c_prefix` on a module whose backend is `c`. Unknown options, an unknown kind, `impl:` on an Elixir entry, and an `impl` that is not an alias are errors, and the message names the entry index. `impl:` and `imports:` on a `:fsm` entry are the same error: both are only valid for `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`, and `kind: :csharp_test`. The page for the suite is [Closed equations as tests](exunit.md). The page for the pytest module is [Pytest](pytest.md). The page for the Rust test file is [Rust tests](rust-test.md). The page for the C# test file is [C# tests](csharp-test.md). The page for the state machine is [State machines](fsm.md). The page for the Go file is [Go](go.md).
+`muro:` is required. It is the version string the books are checked with. `fuel:` is optional. The default is the fuel `mix muro.check` uses (`Muro.Check.default_fuel/0`, 2000). `modules:` is required. It may be empty. Each entry is `{book_path, module, target_path}` or `{book_path, module, target_path, opts}`. A 3-tuple emits Elixir. `opts` is a keyword list: `kind: :elixir` (the default), `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`, `kind: :csharp_test`, `kind: :fsm`, `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :js`, `kind: :go`, `kind: :otp`, `kind: :mbi`, `kind: :family_json`, or `kind: :mermaid`. For `:exunit`, an optional `impl:` alias is the implementation the suite calls by default. For `:pytest`, `impl:` is a Python module name. `checker:` is a relative path ending in `.py`. That file is the order checker, which imports only the standard library, and the test file imports it. Omitted, the checker stays in the test file. For `:rust_test`, `impl:` is a Rust path. For `:csharp_test`, `impl:` is a C# type name. Each of those four takes an optional `imports:` boolean. `imports: true` also collects the closed equations of the files that book imports directly. The default is `false`. `imports:` on an `:elixir` entry is an error, and a non-boolean is an error. `c_prefix:` is only valid for `kind: :c`. It is a C identifier and it includes the separator (`admit_`). It is prepended to every run, to that book's session entry points, to each data struct, and to that struct's tag enum. Omitted, those names stay the source spellings. The prelude structs, the session ABI, `muro__slice`, `muro__str`, an `Opt` typedef, and the atom enum stay unprefixed. [Emit](emit.md) lists the rest. An empty string, a string that is not an identifier, and `c_prefix:` on another kind are errors. In `muro.toml` the same text is `c_prefix` on a module whose backend is `c`. Unknown options, an unknown kind, `impl:` on an Elixir entry, and an `impl` that is not an alias are errors, and the message names the entry index. `impl:` and `imports:` on a `:fsm` entry are the same error: both are only valid for `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`, and `kind: :csharp_test`. The page for the suite is [Closed equations as tests](exunit.md). The page for the pytest module is [Pytest](pytest.md). The page for the Rust test file is [Rust tests](rust-test.md). The page for the C# test file is [C# tests](csharp-test.md). The page for the state machine is [State machines](fsm.md). The page for the Go file is [Go](go.md).
 `runtime:` is only valid for `kind: :rust`. It is a Rust path such as `"crate::muro_rt"`, and that book is written as `use crate::muro_rt::*;` in place of its own copy of the runtime, so books that name the same path share `muro__slice` and the other runtime types. Omitted, the file is self-contained. `kind: :rust_runtime` writes that shared module (`Muro.Emit.Rust.runtime_source/0`). The book is read for the gen header only. The types, helpers, and fields in that module are `pub`, so a path such as `other_crate::muro_rt` is visible outside that crate. The last segment of the path is not `crate`, `self`, `super`, or `Self`. In `muro.toml` the entry's `backend` is `rust-runtime`, and the key is `runtime`. `runtime:` on another kind is an error, and the message names the entry index.
 
 
@@ -161,7 +161,9 @@ The task writes nothing. It type-checks each book once. A C target's `.c` and `.
 ok
 ```
 
-Otherwise it exits non-zero and lists every problem. Each line names the target and the book.
+A refused entry that fails as required prints its line before that `ok`. See [Refused books](#refused-books).
+
+Otherwise it exits non-zero and lists every problem. Each line names the target and the book. A refused entry that does not fail as required is one of those problems, and it names the entry.
 
 A book that does not check:
 
@@ -217,7 +219,49 @@ mix muro.gen --skip-check
 mix muro.gen --check --skip-check
 ```
 
-`--skip-check` does not type-check. A caller that has already checked the book in this process uses it to write, or to compare, without checking again. The books are still loaded. A book that does not parse still fails. With `--check`, the byte comparison stays: a missing file, a stale file, a hand edit, and a body that is not what the book emits are still errors. Without the flag, `mix muro.gen` and `mix muro.gen --check` type-check.
+`--skip-check` does not type-check the module books. A caller that has already checked the book in this process uses it to write, or to compare, without checking again. The books are still loaded. A book that does not parse still fails. With `--check`, the byte comparison stays: a missing file, a stale file, a hand edit, and a body that is not what the book emits are still errors. Without the flag, `mix muro.gen` and `mix muro.gen --check` type-check. A `[[refused]]` entry is still checked. That check is the result of the entry.
+
+## Refused books
+
+A `[[refused]]` entry names a book that must be refused, and the requirements that must fail.
+
+```toml
+[[refused]]
+book = "refused/merge_first.muro"
+breaks = "restore-first"
+against = "build.muro"
+```
+
+`book` is required. It is a path relative to the project root, and the file must be there. `breaks` is a requirement name, or a non-empty list of them. A requirement is a `temporal` declaration of that book. `against` is optional. An unknown key, a missing `book` or `breaks`, an empty `breaks`, or a repeated name is an error, and the message names the entry.
+
+`muro gen` and `muro gen --check` succeed on the entry when the book parses, every declaration other than the named requirements checks, and each named requirement fails. They print one line:
+
+```
+refused as expected: refused/merge_first.muro (restore-first)
+```
+
+Several names are printed in the order written, separated by a comma and a space. Nothing is written for the entry. `muro gen --check` prints that line, then `ok`, when every target also matches.
+
+Any other outcome is an error that names the entry. The book checks. The book does not parse. Another declaration fails. A name in `breaks` is not a requirement of the book. Only some of the named requirements fail. `muro gen` then writes nothing. The checker reports every declaration that fails, so a failure beside the named requirements is part of that error.
+
+`against` parses both books and requires each named requirement to be the same formula in both. Comments, whitespace, and line numbers are not part of that comparison. A requirement missing from either book, or a formula that differs, is an error. The book named by `against` is not type-checked.
+
+The same entry in `muro.exs`:
+
+```elixir
+refused: [
+  [book: "refused/merge_first.muro", breaks: "restore-first", against: "build.muro"],
+  [book: "refused/both.muro", breaks: ["restore-first", "keep-after"]]
+]
+```
+
+Outside a manifest, the same check is:
+
+```
+muro check --expect-refused restore-first --against build.muro refused/merge_first.muro
+```
+
+Repeat `--expect-refused` for each requirement. Success prints the version and `refused as expected: refused/merge_first.muro (restore-first)`. It does not print `All terms check`. The exit code is 0. Any other outcome exits 1. One book.
 
 ## mix muro.init
 
@@ -267,7 +311,7 @@ The manifest is `muro.toml` at the project root, or `[package.metadata.muro]` in
 
 It pins muro to a version, which must equal the running version. This copy is **{{version}}**. `muro gen` and `muro gen --check` refuse to run when the pin differs from the running version. The message names both versions.
 
-Each entry names a book and a target. `elixir`, `fsm`, and `exunit` also name a module. `otp` names a `.ex` target and may omit the module (the emitter names the module from the book stem). `pytest` names a target ending in `.py` and may omit the module. When the book has a session, a choreography, or a keyed family, that file also carries the order checker and one order test per protocol. The header comment and the target rules are unchanged. `rust-test` names a target ending in `.rs` and may omit the module. `csharp-test` names a target ending in `.cs` and may omit the module. `c`, `rust`, `rust-runtime`, `zig`, `asm`, `js`, `go`, `mbi`, `family-json`, and `mermaid` name a target ending in `.c`, `.rs`, `.zig`, `.s`, `.mjs`, `.go`, `.mbi`, `.json`, or `.mmd`. A `rust` entry may set `runtime` to a Rust path such as `"crate::muro_rt"`. A `rust-runtime` entry writes the shared runtime module at a `.rs` target. A C target also writes the `.h` beside it. A JavaScript entry also writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. A Go target is one `.go` file. An optional `fuel` is the checker's bound. An optional top-level `backend` in `muro.toml` or `[package.metadata.muro]` is the default kind for every entry that omits one, and is the backend `muro skills add` writes into `muro emit`. A top-level `backend` in `muro.exs` is also the backend `muro skills add` writes into `muro emit`, but a missing `kind` on an entry still defaults to `:elixir`. In `muro.toml` and `[package.metadata.muro]`, `module` and the `impl` of an `exunit` entry are strings that name an Elixir module (`impl = "MyApp.Muro.Rounding"`), read as the alias of that name, so the suite's `@impl_mod` is `MyApp.Muro.Rounding`. A string that is not an alias is an error that names the entry index. The `impl` of a `pytest`, `rust-test`, or `csharp-test` entry stays a string: a Python module name, a Rust path, or a C# type name.
+Each entry names a book and a target. `elixir`, `fsm`, and `exunit` also name a module. `otp` names a `.ex` target and may omit the module (the emitter names the module from the book stem). `pytest` names a target ending in `.py` and may omit the module. When the book has a session, a choreography, or a keyed family, that file also carries the order checker and one order test per protocol. `checker` on that entry writes the order checker to its own `.py` file, which imports only the standard library, and the test file imports it. Without `checker`, the checker stays in the test file. `muro gen --check` compares the checker file the same way it compares the `.h` beside a C target and the `.d.ts` and the `.d.mts` beside a JavaScript target. The header comment and the target rules are unchanged. `rust-test` names a target ending in `.rs` and may omit the module. `csharp-test` names a target ending in `.cs` and may omit the module. `c`, `rust`, `rust-runtime`, `zig`, `asm`, `js`, `go`, `mbi`, `family-json`, and `mermaid` name a target ending in `.c`, `.rs`, `.zig`, `.s`, `.mjs`, `.go`, `.mbi`, `.json`, or `.mmd`. A `rust` entry may set `runtime` to a Rust path such as `"crate::muro_rt"`. A `rust-runtime` entry writes the shared runtime module at a `.rs` target. A C target also writes the `.h` beside it. A JavaScript entry also writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. A Go target is one `.go` file. An optional `fuel` is the checker's bound. An optional top-level `backend` in `muro.toml` or `[package.metadata.muro]` is the default kind for every entry that omits one, and is the backend `muro skills add` writes into `muro emit`. A top-level `backend` in `muro.exs` is also the backend `muro skills add` writes into `muro emit`, but a missing `kind` on an entry still defaults to `:elixir`. In `muro.toml` and `[package.metadata.muro]`, `module` and the `impl` of an `exunit` entry are strings that name an Elixir module (`impl = "MyApp.Muro.Rounding"`), read as the alias of that name, so the suite's `@impl_mod` is `MyApp.Muro.Rounding`. A string that is not an alias is an error that names the entry index. The `impl` of a `pytest`, `rust-test`, or `csharp-test` entry stays a string: a Python module name, a Rust path, or a C# type name.
 
 The file starts with a header that names the book, the Muro version, the book sha256, and the body sha256, except an `.mbi` image, which is written without that header. A `.json` file carries a `generated_by` field, not a comment. A `.mmd` file uses `%% ` comments.
 
@@ -288,7 +332,9 @@ mix muro.deps.get
 
 `muro init` looks at the working directory and writes one manifest, pinned to the running version, plus one commented example entry. It does not write `AGENTS.md` or the skill files. It prints a note that points at `muro skills add`. `--backend` stores that backend on the manifest. The value is elixir, c, rust, zig, asm, otp, js, go, mbi, fsm, exunit, pytest, rust-test, or csharp-test. `family-json` and `mermaid` are views of a book. A manifest entry sets `kind: :family_json` or `kind: :mermaid`, and `mix muro.emit` prints them with `--backend family-json` or `--backend mermaid`.
 
-One `muro gen` invocation type-checks each book once, then emits every target of that book from that copy, including both files of a C target. If one book fails, it writes nothing. A target that already matches is left untouched. `--skip-check` does not type-check; the caller has already checked. `--check --skip-check` still compares bytes. The default type-checks. `muro gen --check` fails when a committed module and its book disagree.
+One `muro gen` invocation type-checks each book once, then emits every target of that book from that copy, including both files of a C target. If one book fails, it writes nothing. A target that already matches is left untouched. `--skip-check` does not type-check the module books; the caller has already checked. A `[[refused]]` entry is still checked. `--check --skip-check` still compares bytes. The default type-checks. `muro gen --check` fails when a committed module and its book disagree.
+
+A `[[refused]]` entry names a book that must fail. `breaks` is one requirement name, or a list of them. A requirement is a `temporal` declaration of that book. The entry succeeds when the book parses, every other declaration checks, and each named requirement fails. The line is `refused as expected: <book> (<names>)`. Nothing is written for the entry. `against`, when set, requires each of those formulas to be the same in both books after parsing. Comments, whitespace, and line numbers are ignored. `muro check --expect-refused NAME [--against PATH] path.muro` is that check for one book.
 
 `muro deps.get` fetches `muro_deps/` and writes `muro.lock`. A book that imports packages prints one `conforms to <name> <version> (sha256 <hash>)` line per package after a successful check.
 <!-- muro-skill:gen:end -->

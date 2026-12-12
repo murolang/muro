@@ -34,7 +34,7 @@ defmodule Mix.Tasks.Muro.Gen do
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
   without a gen header. Formatting is left alone for `:c`, `:rust`,
   `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
-  target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. A Rust test target ends with `.rs`. A C# test
+  target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. `checker:` on that entry writes the checker to its own `.py` path, which imports only the standard library, and the test file imports it. `mix muro.gen --check` compares that file with the test file. Without `checker:`, the checker stays in the test file. A Rust test target ends with `.rs`. A C# test
   target ends with `.cs`. A Go target ends with `.go`. A V target ends with `.v`. A family JSON
   target ends with `.json` and is valid JSON. Provenance is a top-level
   `generated_by` object, and the body hash is the outline before that
@@ -55,6 +55,16 @@ defmodule Mix.Tasks.Muro.Gen do
   does not fetch them. A book that imports a package carries one
   `# Conforms to` header line per package, and the book hash includes
   the package files under `muro_deps/`.
+
+  `refused:` lists books that must be refused. Each entry is
+  `[book: path, breaks: name]` or `breaks:` a non-empty list of
+  requirement names, and optionally `against: path`. In `muro.toml`
+  the same entry is `[[refused]]`. The entry succeeds when the book
+  parses, every declaration other than the named requirements checks,
+  and each named requirement fails. The task prints
+  `refused as expected: <book> (<names>)`. Nothing is written for the
+  entry. `against` requires each named formula to be the same in both
+  books after parsing. `--skip-check` does not skip this check.
 
   `mix muro.gen` type-checks each book once, with that fuel, then
   emits every target of that book from that copy. A C target's `.c`
@@ -81,14 +91,18 @@ defmodule Mix.Tasks.Muro.Gen do
   not match), a target that differs from what its book emits, a
   header that names a different Muro version, and, when that header
   is older than the Elixir spelling rule, the host names that
-  changed. Each line names the target and the book. When every
-  target matches, the task prints `ok`.
+  changed. Each line names the target and the book. A refused entry
+  that does not fail as required is one of those problems, and it
+  names the entry. When every target matches, the task prints `ok`.
+  A refused entry that fails as required prints its line before that
+  `ok`.
 
-  `--skip-check` does not type-check. The caller has already checked
-  the books. The files are still loaded, and a book that does not
-  parse still fails. `mix muro.gen --check --skip-check` still
-  compares bytes and still fails when a committed file is not what
-  the book emits. The default, without the flag, type-checks.
+  `--skip-check` does not type-check the module books. The caller has
+  already checked them. The files are still loaded, and a book that
+  does not parse still fails. A `refused` entry is still checked.
+  `mix muro.gen --check --skip-check` still compares bytes and still
+  fails when a committed file is not what the book emits. The default,
+  without the flag, type-checks.
 
   The header, the hashes, and the manifest are documented in
   `Muro.Gen` and `Muro.Manifest`.

@@ -4,9 +4,10 @@ defmodule Muro.Toml do
   `[package.metadata.muro]` use.
 
   The subset is tables, arrays of tables, basic strings, integers,
-  booleans, and empty arrays. `#` comments run to the end of the
-  line, including after a value. Anything else is an error, and the
-  message names the file and the line. The reader does not guess.
+  booleans, empty arrays, and arrays of basic strings. `#` comments
+  run to the end of the line, including after a value. Anything else
+  is an error, and the message names the file and the line. The
+  reader does not guess.
 
   A `Cargo.toml` is not a muro document. Tables other than
   `[package.metadata.muro]` and its children are skipped. A header
@@ -20,9 +21,9 @@ defmodule Muro.Toml do
   construct the subset does not include is refused there too.
 
   Dotted keys (`a.b = 1`), inline tables, literal strings, multiline
-  strings, floats, datetimes, and non-empty arrays are outside the
-  subset. Table headers may use dots (`[muro_deps.name]`,
-  `[[package.metadata.muro.modules]]`).
+  strings, floats, datetimes, and arrays that are not empty and not
+  arrays of basic strings are outside the subset. Table headers may
+  use dots (`[muro_deps.name]`, `[[package.metadata.muro.modules]]`).
   """
 
   @backends ~w(elixir c rust rust-runtime zig asm otp js go v mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
@@ -494,7 +495,7 @@ defmodule Muro.Toml do
         {:error, line, "literal strings are not supported"}
 
       at(bin, i) == ?[ ->
-        empty_array(bin, i + 1, len, line)
+        array(bin, i + 1, len, line)
 
       at(bin, i) == ?{ ->
         {:error, line, "inline tables are not supported"}
@@ -510,13 +511,74 @@ defmodule Muro.Toml do
     end
   end
 
-  defp empty_array(bin, i, len, line) do
+  # An empty array, or an array of basic strings. A trailing comma is
+  # accepted. Any other element is refused. `start` is the line of `[`.
+  defp array(bin, i, len, start) do
+    case skip_ignorable(bin, i, len, start) do
+      {:at, i, line} ->
+        if at(bin, i) == ?] do
+          {:ok, {:array, [], start}, i + 1, line}
+        else
+          array_items(bin, i, len, line, start, [])
+        end
+
+      {:eof, line} ->
+        {:error, line, "unterminated array"}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp array_items(bin, i, len, line, start, acc) do
+    case skip_ignorable(bin, i, len, line) do
+      {:at, i, line} ->
+        if at(bin, i) == ?" do
+          case basic_string(bin, i + 1, len, line, []) do
+            {:ok, text, i, line} -> array_after(bin, i, len, line, start, [text | acc])
+            {:error, _, _} = err -> err
+          end
+        else
+          {:error, line, "only an empty array or an array of strings is supported"}
+        end
+
+      {:eof, line} ->
+        {:error, line, "unterminated array"}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp array_after(bin, i, len, line, start, acc) do
+    case skip_ignorable(bin, i, len, line) do
+      {:at, i, line} ->
+        cond do
+          at(bin, i) == ?, ->
+            array_comma(bin, i + 1, len, line, start, acc)
+
+          at(bin, i) == ?] ->
+            {:ok, {:array, Enum.reverse(acc), start}, i + 1, line}
+
+          true ->
+            {:error, line, "expected , or ]"}
+        end
+
+      {:eof, line} ->
+        {:error, line, "unterminated array"}
+
+      {:error, _, _} = err ->
+        err
+    end
+  end
+
+  defp array_comma(bin, i, len, line, start, acc) do
     case skip_ignorable(bin, i, len, line) do
       {:at, i, line} ->
         if at(bin, i) == ?] do
-          {:ok, {:array, [], line}, i + 1, line}
+          {:ok, {:array, Enum.reverse(acc), start}, i + 1, line}
         else
-          {:error, line, "only an empty array is supported"}
+          array_items(bin, i, len, line, start, acc)
         end
 
       {:eof, line} ->
@@ -896,6 +958,15 @@ defmodule Muro.Toml do
   defp convert_key("muro_deps", node, path, _backend),
     do: bad_type(path, node, "muro_deps", "a table")
 
+  defp convert_key("refused", {:array, [], _line}, _path, _backend), do: {:ok, {:refused, []}}
+
+  defp convert_key("refused", {:aot, tables, _line}, path, _backend) do
+    with {:ok, entries} <- refused_entries(tables, path), do: {:ok, {:refused, entries}}
+  end
+
+  defp convert_key("refused", node, path, _backend),
+    do: bad_type(path, node, "refused", "an array of tables")
+
   defp convert_key(key, node, path, _backend) do
     {:error, "#{path}:#{node_line(node)}: unknown key #{key}"}
   end
@@ -935,11 +1006,13 @@ defmodule Muro.Toml do
          {:ok, module} <- field_module(table, index, path),
          {:ok, c_prefix} <- field_c_prefix(table, index, path),
          {:ok, runtime} <- field_runtime(table, index, path),
+         {:ok, checker} <- field_checker(table, index, path),
          {:ok, impl} <- field_impl(table, index, path, kind),
          {:ok, imports} <- field_imports(table, index, path) do
       opts = [kind: kind]
       opts = if c_prefix == nil, do: opts, else: Keyword.put(opts, :c_prefix, c_prefix)
       opts = if runtime == nil, do: opts, else: Keyword.put(opts, :runtime, runtime)
+      opts = if checker == nil, do: opts, else: Keyword.put(opts, :checker, checker)
       opts = if impl == nil, do: opts, else: Keyword.put(opts, :impl, impl)
       opts = if imports == nil, do: opts, else: Keyword.put(opts, :imports, imports)
 
@@ -954,9 +1027,114 @@ defmodule Muro.Toml do
     end
   end
 
+  defp refused_entries(tables, path) do
+    tables
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, []}, fn {table, index}, {:ok, acc} ->
+      case refused_entry(table, index, path) do
+        {:ok, entry} -> {:cont, {:ok, acc ++ [entry]}}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp refused_entry(table, index, path) do
+    with :ok <- refused_keys(table, index, path),
+         {:ok, book} <- refused_book(table, index, path),
+         {:ok, breaks} <- refused_breaks(table, index, path),
+         {:ok, against} <- refused_against(table, index, path) do
+      entry = [book: book, breaks: breaks]
+      {:ok, if(against == nil, do: entry, else: Keyword.put(entry, :against, against))}
+    end
+  end
+
+  defp refused_keys(table, index, path) do
+    case Map.keys(table) -- ["book", "breaks", "against"] do
+      [] ->
+        :ok
+
+      [key | _] ->
+        {:error, "#{path}:#{node_line(table[key])}: refused entry #{index}: unknown key #{key}"}
+    end
+  end
+
+  defp refused_book(table, index, path) do
+    case Map.get(table, "book") do
+      {:string, value, _line} ->
+        {:ok, value}
+
+      nil ->
+        {:error, "#{path}:#{entry_line(table)}: refused entry #{index}: missing book"}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: refused entry #{index}: book must be a string"}
+    end
+  end
+
+  defp refused_against(table, index, path) do
+    case Map.get(table, "against") do
+      nil ->
+        {:ok, nil}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: refused entry #{index}: against must be a string"}
+    end
+  end
+
+  defp refused_breaks(table, index, path) do
+    case Map.get(table, "breaks") do
+      nil ->
+        {:error, "#{path}:#{entry_line(table)}: refused entry #{index}: missing breaks"}
+
+      {:string, "", line} ->
+        {:error, "#{path}:#{line}: refused entry #{index}: breaks must name a requirement"}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      {:array, [], line} ->
+        {:error, "#{path}:#{line}: refused entry #{index}: breaks is empty"}
+
+      {:array, names, line} ->
+        cond do
+          Enum.any?(names, &(&1 == "")) ->
+            {:error, "#{path}:#{line}: refused entry #{index}: breaks must name a requirement"}
+
+          name = repeated_name(names) ->
+            {:error, "#{path}:#{line}: refused entry #{index}: breaks repeats #{name}"}
+
+          true ->
+            {:ok, names}
+        end
+
+      node ->
+        {:error,
+         "#{path}:#{node_line(node)}: refused entry #{index}: breaks must be a string or a list of strings"}
+    end
+  end
+
+  defp repeated_name(names) do
+    names
+    |> Enum.frequencies()
+    |> Enum.find_value(fn {name, count} -> if count > 1, do: name end)
+  end
+
   defp module_keys(table, index, path) do
     case Map.keys(table) --
-           ["book", "target", "backend", "module", "c_prefix", "runtime", "impl", "imports"] do
+           [
+             "book",
+             "target",
+             "backend",
+             "module",
+             "c_prefix",
+             "runtime",
+             "checker",
+             "impl",
+             "imports"
+           ] do
       [] ->
         :ok
 
@@ -1011,6 +1189,19 @@ defmodule Muro.Toml do
 
       node ->
         {:error, "#{path}:#{node_line(node)}: modules entry #{index}: runtime must be a string"}
+    end
+  end
+
+  defp field_checker(table, index, path) do
+    case Map.get(table, "checker") do
+      nil ->
+        {:ok, nil}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: modules entry #{index}: checker must be a string"}
     end
   end
 

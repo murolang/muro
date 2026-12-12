@@ -46,6 +46,10 @@ defmodule Muro.Gen do
   A `:pytest` entry emits with `Muro.Emit.Pytest.render/3`. A book
   with a session, a choreography, or a keyed family also carries the
   order checker and one order test per protocol in that file.
+  `checker` on that entry writes the checker to its own file, which
+  imports only the standard library, and the test file imports it.
+  `check/4` compares both files. Without `checker`, the checker stays
+  in the test file.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
   A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
@@ -255,23 +259,33 @@ defmodule Muro.Gen do
   followed by that target's `conforms to` lines indented by two
   spaces. An ExUnit, pytest, or Rust test target then adds one
   `skipped` line per skipped equation. An unchanged target is not
-  opened for writing.
+  opened for writing. A `refused` entry that fails as required adds
+  one `refused as expected` line after those, and writes nothing.
   `{:error, message}` means at least one book failed; nothing was
   written.
 
-  `opts` accepts `skip_check: true`. The books are still loaded, and
-  the type checker is not run. The caller has already checked. The
-  default runs the checker. A book that does not parse still fails.
+  `opts` accepts `skip_check: true`. The module books are still
+  loaded, and the type checker is not run on them. The caller has
+  already checked. The default runs the checker. A book that does
+  not parse still fails. A `refused` entry is still checked: that
+  check is the result of the entry.
   """
   def generate(%Muro.Manifest{} = manifest, root, version, opts \\ [])
       when is_binary(root) and is_binary(version) and is_list(opts) do
     root = Path.expand(root)
     cache = load_cache(manifest, root, opts)
+    {refused_lines, refused_problems} = judge_refused(manifest, root)
+    problems = failing_books(manifest, cache) ++ refused_problems
 
-    with :ok <- reject_failing_books(manifest, cache) do
+    if problems != [] do
+      {:error, Enum.join(problems, "\n") <> "\nmuro.gen wrote nothing"}
+    else
       case render_all(manifest, root, version, cache) do
-        {:ok, files} -> {:ok, Enum.flat_map(files, &write_target(root, &1))}
-        {:error, message} -> {:error, message <> "\nmuro.gen wrote nothing"}
+        {:ok, files} ->
+          {:ok, Enum.flat_map(files, &write_target(root, &1)) ++ refused_lines}
+
+        {:error, message} ->
+          {:error, message <> "\nmuro.gen wrote nothing"}
       end
     end
   end
@@ -279,29 +293,61 @@ defmodule Muro.Gen do
   @doc """
   Compare every target to its book. Writes nothing.
 
-  `:ok` when every book checks and every target is the bytes `generate/4`
-  would leave in place. Each book is type-checked once. `{:error, message}`
-  lists every problem.
+  `:ok` when every book checks, every target is the bytes `generate/4`
+  would leave in place, and the manifest has no `refused` entry.
+  `{:ok, lines}` is one `refused as expected` line per such entry,
+  when every target matches. Each module book is type-checked once.
+  `{:error, message}` lists every problem.
 
-  `skip_check: true` still compares bytes and does not type-check.
-  The default type-checks.
+  `skip_check: true` still compares bytes and does not type-check the
+  module books. A `refused` entry is still checked. The default
+  type-checks.
   """
   def check(%Muro.Manifest{} = manifest, root, version, opts \\ [])
       when is_binary(root) and is_binary(version) and is_list(opts) do
     root = Path.expand(root)
     cache = load_cache(manifest, root, opts)
+    {refused_lines, refused_problems} = judge_refused(manifest, root)
 
     problems =
       Enum.flat_map(manifest.modules, fn entry ->
         problems_for(entry, root, version, manifest.fuel, cache)
-      end)
+      end) ++ refused_problems
 
-    if problems == [] do
-      :ok
-    else
-      {:error, Enum.join(problems, "\n")}
+    cond do
+      problems != [] -> {:error, Enum.join(problems, "\n")}
+      refused_lines == [] -> :ok
+      true -> {:ok, refused_lines}
     end
   end
+
+  # Checked even when `--skip-check` is set. The check is what the
+  # entry asks for, and nothing is emitted from it.
+  defp judge_refused(manifest, root) do
+    manifest.refused
+    |> Enum.with_index(1)
+    |> Enum.reduce({[], []}, fn {entry, index}, {lines, problems} ->
+      label = "refused entry #{index} (#{entry.book})"
+
+      result =
+        Muro.Refused.judge(Path.expand(entry.book, root), entry.breaks,
+          fuel: manifest.fuel,
+          root: root,
+          against: against_path(root, entry.against),
+          against_name: entry.against,
+          book_name: entry.book,
+          label: label
+        )
+
+      case result do
+        {:ok, line} -> {lines ++ [line], problems}
+        {:error, message} -> {lines, problems ++ [message]}
+      end
+    end)
+  end
+
+  defp against_path(_root, nil), do: nil
+  defp against_path(root, rel), do: Path.expand(rel, root)
 
   # One load per book. A book with a target other than exunit, pytest,
   # rust-test, or csharp-test is loaded closed. That copy is reused for a suite target
@@ -366,20 +412,13 @@ defmodule Muro.Gen do
     end
   end
 
-  defp reject_failing_books(manifest, cache) do
-    failures =
-      Enum.flat_map(manifest.modules, fn entry ->
-        case book_for(entry, cache) do
-          {:ok, _book, _lines} -> []
-          {:error, message} -> [does_not_check(entry, message)]
-        end
-      end)
-
-    if failures == [] do
-      :ok
-    else
-      {:error, Enum.join(failures, "\n") <> "\nmuro.gen wrote nothing"}
-    end
+  defp failing_books(manifest, cache) do
+    Enum.flat_map(manifest.modules, fn entry ->
+      case book_for(entry, cache) do
+        {:ok, _book, _lines} -> []
+        {:error, message} -> [does_not_check(entry, message)]
+      end
+    end)
   end
 
   defp render_all(manifest, root, version, cache) do
@@ -534,17 +573,88 @@ defmodule Muro.Gen do
   end
 
   defp render_pytest(root, entry, version, fuel, loaded, lines) do
-    with {:ok, source, skips} <- emit_loaded(root, entry, fuel, loaded) do
-      body = ensure_newline(source)
+    path = Muro.Manifest.book_path(root, entry)
+    checker = Map.get(entry, :checker)
 
-      file =
-        header(version, entry.book, book_hash(root, entry.book), body_hash(body), lines) <> body
-
-      if coherent?(file, root, entry, version, lines) do
-        {:ok, [%{rel: entry.target, contents: file}], {lines, skips}}
+    import =
+      if is_binary(checker) do
+        Muro.Emit.Pytest.checker_import(entry.target, checker)
       else
-        {:error, "generated header does not describe #{entry.target}"}
+        :omit
       end
+
+    case import do
+      {:error, detail} ->
+        {:error, "checker #{checker} is not a Python module (#{detail})"}
+
+      other ->
+        opts = pytest_opts(root, entry, fuel)
+
+        opts =
+          case other do
+            :omit -> opts
+            {:ok, stmt} -> Keyword.put(opts, :checker_import, stmt)
+          end
+
+        case Muro.Emit.Pytest.render(path, Muro.Grade.erase_book(loaded), opts) do
+          {:ok, %{source: source, skips: skips, order: order, checker: runtime}} ->
+            assemble_pytest(root, entry, version, lines, checker, source, skips, order, runtime)
+
+          {:error, message} ->
+            {:error, message}
+        end
+    end
+  end
+
+  defp pytest_opts(root, entry, fuel) do
+    opts = [
+      fuel: fuel,
+      root: root,
+      book: entry.book,
+      imports: Map.get(entry, :imports, false)
+    ]
+
+    case Map.get(entry, :impl) do
+      nil -> opts
+      impl -> Keyword.put(opts, :impl, impl)
+    end
+  end
+
+  defp assemble_pytest(root, entry, version, lines, checker, source, skips, order, runtime) do
+    cond do
+      not is_binary(checker) ->
+        wrap_py(root, entry, version, lines, [{entry.target, source}], skips)
+
+      order == :emitted and is_binary(runtime) ->
+        wrap_py(root, entry, version, lines, [{entry.target, source}, {checker, runtime}], skips)
+
+      match?({:skipped, _}, order) ->
+        {:skipped, message} = order
+        {:error, "checker #{checker} was not emitted: #{message}"}
+
+      true ->
+        {:error,
+         "checker #{checker} was not emitted: #{entry.book} has no session, choreography, or keyed family"}
+    end
+  end
+
+  defp wrap_py(root, entry, version, lines, parts, skips) do
+    book_sha = book_hash(root, entry.book)
+
+    files =
+      Enum.map(parts, fn {rel, body} ->
+        body = ensure_newline(body)
+
+        %{
+          rel: rel,
+          contents: header(version, entry.book, book_sha, body_hash(body), lines) <> body
+        }
+      end)
+
+    if Enum.all?(files, &coherent?(&1.contents, root, entry, version, lines)) do
+      {:ok, files, {lines, skips}}
+    else
+      {:error, "generated header does not describe #{entry.target}"}
     end
   end
 
@@ -968,9 +1078,20 @@ defmodule Muro.Gen do
 
   defp output_rels(entry) do
     case Map.get(entry, :kind, :elixir) do
-      :c -> [entry.target, header_rel(entry.target)]
-      :js -> [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
-      _kind -> [entry.target]
+      :c ->
+        [entry.target, header_rel(entry.target)]
+
+      :js ->
+        [entry.target, dts_rel(entry.target), dmts_rel(entry.target)]
+
+      :pytest ->
+        case Map.get(entry, :checker) do
+          rel when is_binary(rel) -> [entry.target, rel]
+          _other -> [entry.target]
+        end
+
+      _kind ->
+        [entry.target]
     end
   end
 
