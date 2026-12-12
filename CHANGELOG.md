@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `step` in `agda/Muro/Own/Run` refuses a write or a free when the complementary share at that address is positive (`0 < lookup held a`), and leaves the heap unchanged. `held-refuses-write` and `held-refuses-free` are the step. `held-refuses-exec` and `held-refuses-exec-free` are a program that starts with that action. `overlap-step-refused` and `overlap-exec-refused` are `wr 0 0 7` at whole 2, with held `1 ∷ []` and local `2 ∷ []`, on a live cell. An `Auth` write has an empty complementary share (`auth-write-clear`), so `safe` still holds. Grades, the checker, and the emitters are unchanged.
+
 ## 0.27.29
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
