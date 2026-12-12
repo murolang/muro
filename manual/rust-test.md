@@ -107,7 +107,7 @@ A Rust test entry may omit the module. The target ends with `.rs`. `impl:` is a 
 
 ```elixir
 [
-  muro: "0.27.30",
+  muro: "0.27.31",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.rs",
      [kind: :rust_test, impl: "crate::rounding"]}

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.31
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A line and column come from an index of line starts, built once for a source. The index stayed on the process and was reused whenever the bytes were equal. The next check of the same file reads those bytes into a new binary, and the reuse compared the whole source at every token, so a warm process took about twice as long as a fresh one on a large book. The index is now reused only when the source is that same binary. A new binary builds the index once. When a parse returns, the previous index is put back, which covers a parse of an import, a package file, or the prelude inside another parse. The finished parse does not leave its source on the process.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.31.
+- `muro_visor` depends on `{:muro, "~> 0.27.31"}`.
+- Version 0.27.31.
+
 ## 0.27.30
 
 This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
