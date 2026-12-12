@@ -829,6 +829,12 @@ Imports `std:gpu.muro`. `saxpy` is a zip of `fmul` and `fadd`. `clamp` is `fmin`
 
 See [GPU](gpu.md) and [Machine numbers](machine.md).
 
+## gpu_kernel_logic.muro
+
+Imports `std:kernel.muro`. `matvec-11` is `kmatvec2` of `(2, 1)` on `[3, 4]` and `[5, 6]`, equal to `[11, 14]`. `dot-23` is `kdot` of `[2, 3]` and `[4, 5]`, equal to `23`. `swiglu-8` is the `U32` product of those vectors, `[8, 15]`. `prefixes-1` is the inclusive scan of `[1, 2]`, equal to `[1, 3]`. `sq-all` says `ksq` equals the sequential `refSq` at every length. `fuse-eq` says the one-map `fusedRms` equals the two-map `krms` at every scale and every vector. `fuse-18` is `[18]`. `sumBlocks-is-ksum` is `refl` under an erased `Div 64` witness, and `sum-empty` is `0`. `lane0`, `lane1`, `write0`, `write1`, `cell-lane0`, and `cell-lane1` are the length-2 bounds and the write map. `rmsSquare`, `rmsScale`, and `swiglu` are the `F32` square, scale, and gate product. They emit and are not equated. `kdot`, `krms`, `refSq`, and the two-map forms are not shaders. `mix muro.emit examples/gpu_kernel_logic.muro --backend wgsl --out DIR` writes the kernels and a wgpu crate.
+
+See [GPU](gpu.md).
+
 ## using_prelude.muro
 
 Uses `sym`, `cong`, and `pred` from the prelude and defines none of them. `before` is `pred (suc (suc 0))`. There is no Agda twin: the prelude is an Elixir book, not a kernel rule. See [Terms](language.md#prelude).

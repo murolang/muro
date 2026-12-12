@@ -1,0 +1,147 @@
+-- gpu_kernel_logic.muro: the kernel library on two closed shapes and
+-- one fused map. U32 equations are evidence. F32 kernels are the element
+-- fragment only. There is no F32 identity, no F32 reduce, and no exp.
+-- rmsSquare and rmsScale are the square and the scale. The mean and the
+-- reciprocal square root of a reduction are not device kernels.
+-- swiglu is the product of a gate vector and an up vector. The silu of
+-- the gate is not in the fragment. The gate is a host vector.
+-- refSq and the fusion reference are sequential. They are not kernels.
+-- sumBlocks is the U32 sum under a Div 64 witness. The witness is erased.
+
+import "std:kernel.muro"
+
+def col0 : run Vec U32 2 :=
+  vcons 1 (toU32 3) (vcons 0 (toU32 4) vnil)
+
+def col1 : run Vec U32 2 :=
+  vcons 1 (toU32 5) (vcons 0 (toU32 6) vnil)
+
+def gate2 : run Vec U32 2 :=
+  vcons 1 (toU32 2) (vcons 0 (toU32 3) vnil)
+
+def up2 : run Vec U32 2 :=
+  vcons 1 (toU32 4) (vcons 0 (toU32 5) vnil)
+
+def one3 : run Vec U32 1 :=
+  vcons 0 (toU32 3) vnil
+
+def step2 : run Vec U32 2 :=
+  vcons 1 (toU32 1) (vcons 0 (toU32 2) vnil)
+
+-- 3 * 2 + 5 * 1 = 11, and 4 * 2 + 6 * 1 = 14.
+def matvec-11 : evidence
+  {kmatvec2 (toU32 2) (toU32 1) 2 col0 col1
+   ≡ vcons 1 (toU32 11) (vcons 0 (toU32 14) vnil) : Vec U32 2} :=
+  refl
+
+-- 2 * 4 + 3 * 5 = 23. The product is one kernel. The sum is the next.
+def dot-23 : evidence {kdot 2 gate2 up2 ≡ toU32 23 : U32} :=
+  refl
+
+-- 2 * 4 = 8, and 3 * 5 = 15.
+def swiglu-8 : evidence
+  {kswiglu 2 gate2 up2
+   ≡ vcons 1 (toU32 8) (vcons 0 (toU32 15) vnil) : Vec U32 2} :=
+  refl
+
+-- Inclusive prefixes. The first lane is the element. The identity is 0.
+def prefixes-1 : evidence
+  {kprefixes 2 step2
+   ≡ vcons 1 (toU32 1) (vcons 0 (toU32 3) vnil) : Vec U32 2} :=
+  refl
+
+def lane0 : evidence {vlookup U32 2 (fzero 1) col0 ≡ toU32 3 : U32} :=
+  refl
+
+def lane1 : evidence {vlookup U32 2 (fsuc 1 (fzero 0)) col0 ≡ toU32 4 : U32} :=
+  refl
+
+def write0 : evidence {writes 2 (fzero 1) ≡ fzero 1 : Fin 2} :=
+  refl
+
+def write1 : evidence {writes 2 (fsuc 1 (fzero 0)) ≡ fsuc 1 (fzero 0) : Fin 2} :=
+  refl
+
+def cell0 : run Cell 2 1 :=
+  cell 2 1 (fzero 0) (fzero 1)
+
+def cell1 : run Cell 2 1 :=
+  cell 2 1 (fzero 0) (fsuc 1 (fzero 0))
+
+def cell-lane0 : evidence {cell-offset 2 1 cell0 ≡ fzero 1 : Fin 2} :=
+  refl
+
+def cell-lane1 : evidence {cell-offset 2 1 cell1 ≡ fsuc 1 (fzero 0) : Fin 2} :=
+  refl
+
+def sumBlocks : run Π (-n : Nat) → Π (-d : Div 64 n) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (-d : Div 64 n) → λ (xs : Vec U32 n) →
+    kreduce U32 n add32 xs
+
+def sumBlocks-is-ksum : evidence
+  Π (n : Nat) → Π (d : Div 64 n) → Π (xs : Vec U32 n) →
+  {sumBlocks n d xs ≡ ksum n xs : U32} :=
+  λ (n : Nat) → λ (d : Div 64 n) → λ (xs : Vec U32 n) → refl
+
+def sum-empty : evidence {sumBlocks 0 div-block-0 vnil ≡ toU32 0 : U32} :=
+  refl
+
+def refSq : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k)
+      | vnil => vnil
+      | vcons m x xs1 => vcons m (sq32 x) (refSq m xs1)
+
+def sq-all : evidence Π (n : Nat) → Π (xs : Vec U32 n) →
+  {ksq n xs ≡ refSq n xs : Vec U32 n} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (ys : Vec U32 k) → {ksq k ys ≡ refSq k ys : Vec U32 k})
+      | vnil => refl
+      | vcons m x xs1 =>
+        rewrite (sq-all m xs1) motive (λ z → {vcons m (sq32 x) z ≡ vcons m (sq32 x) (refSq m xs1) : Vec U32 (suc m)}) in
+        refl
+
+def rms-ref : evidence Π (inv : U32) → Π (n : Nat) → Π (xs : Vec U32 n) →
+  {krms inv n xs ≡ kscale inv n (refSq n xs) : Vec U32 n} :=
+  λ (inv : U32) → λ (n : Nat) → λ (xs : Vec U32 n) →
+    cong (Vec U32 n) (Vec U32 n) (λ (ys : Vec U32 n) → kscale inv n ys) (ksq n xs) (refSq n xs) (sq-all n xs)
+
+-- One map: square, then scale by inv. krms is those two maps.
+def fusedRms : run Π (+inv : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+inv : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kmap U32 U32 n (λ (x : U32) → muli (sq32 x) inv) xs
+
+def fuse-seq : evidence Π (inv : U32) → Π (n : Nat) → Π (xs : Vec U32 n) →
+  {fusedRms inv n xs ≡ kscale inv n (refSq n xs) : Vec U32 n} :=
+  λ (inv : U32) → λ (n : Nat) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (ys : Vec U32 k) → {fusedRms inv k ys ≡ kscale inv k (refSq k ys) : Vec U32 k})
+      | vnil => refl
+      | vcons m x xs1 =>
+        rewrite (fuse-seq inv m xs1) motive (λ z → {vcons m (muli (sq32 x) inv) z ≡ vcons m (muli (sq32 x) inv) (kscale inv m (refSq m xs1)) : Vec U32 (suc m)}) in
+        refl
+
+def fuse-eq : evidence Π (+inv : U32) → Π (n : Nat) → Π (+xs : Vec U32 n) →
+  {fusedRms inv n xs ≡ krms inv n xs : Vec U32 n} :=
+  λ (+inv : U32) → λ (n : Nat) → λ (+xs : Vec U32 n) →
+    rewrite (fuse-seq inv n xs) motive (λ z → {z ≡ krms inv n xs : Vec U32 n}) in
+    sym (Vec U32 n) (krms inv n xs) (kscale inv n (refSq n xs)) (rms-ref inv n xs)
+
+-- 3 squared, times 2, is 18.
+def fuse-18 : evidence
+  {fusedRms (toU32 2) 1 one3 ≡ vcons 0 (toU32 18) vnil : Vec U32 1} :=
+  refl
+
+def fsq : run Π (+x : F32) → F32 :=
+  λ (+x : F32) → fmul x x
+
+def rmsSquare : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (xs : Vec F32 n) →
+    kmap F32 F32 n (λ (x : F32) → fsq x) xs
+
+def rmsScale : run Π (+inv : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+  λ (+inv : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+    kmap F32 F32 n (λ (x : F32) → fmul x inv) xs
+
+def swiglu : run Π (-n : Nat) → Π (gate : Vec F32 n) → Π (up : Vec F32 n) → Vec F32 n :=
+  λ (-n : Nat) → λ (gate : Vec F32 n) → λ (up : Vec F32 n) →
+    kzip F32 F32 F32 n gate (λ (g : F32) → λ (u : F32) → fmul g u) up

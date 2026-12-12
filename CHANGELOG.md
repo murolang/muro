@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+`std:kernel.muro` adds memory spaces, execution ranks, tile divisibility, and kernel combinators over `std:gpu.muro`. `examples/gpu_kernel_logic.muro` checks a width-2 matvec, a U32 square and fused scale, a product, a scan, and the bounds and write map, and emits the WGSL kernels those runs are. F32 square, scale, and gate product emit and are not equated. There is no F32 reduce and no exp. The emitter is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: one line for `examples/gpu_kernel_logic.muro`. The other lines are unchanged.
+
 ## 0.27.28
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
