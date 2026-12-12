@@ -36,13 +36,13 @@ Arguments and results are the literals [Pytest](pytest.md#values) compares with 
 
 `WBool` is `"wtrue"` or `"wfalse"`. `Opt` is `"wnone"` or `("wsome", payload)`. A declared `Bool` whose constructors are `true` and `false` is the string `"true"` or `"false"`. It is not a Python bool. A Python bool is not a `Nat`.
 
-A `Nat` parameter is annotated `int`. A result whose data declaration has only nullary constructors is annotated `str`. A constructor with fields is annotated `object`. A pair is annotated `tuple[...]`.
+A `Nat` parameter is annotated with the alias of `int` (`_muro_int`, or the next free suffix when the book already took that spelling). A result whose data declaration has only nullary constructors is annotated with the alias of `str`. A constructor with fields is annotated with the alias of `object`. A pair is annotated with the alias of `tuple`. Unit is `None`.
 
 ## Calls
 
 Each `run` is one function. The name is the identifier pytest calls. The parameters are the run parameters, in order, and none of them has a default. `pred` and `plus` from the prelude are integer operations when the book does not replace them.
 
-A self-tail call is a `while` loop. Other named recursion, including a call under a constructor and two functions that call each other, is a trampoline. The file does not change the interpreter's recursion limit.
+A direct self-tail call compiles to a loop. Any other named recursive call that sits outside a lambda is trampolined, including mutual recursion and a call under a constructor, so a deep `Nat` recursion stays within the Python stack. A host closure (a lambda) that recurses on itself uses the host stack. The file does not change the interpreter's recursion limit.
 
 ```
 data Verdict : Type where
@@ -75,7 +75,7 @@ A repr form this backend does not lower is refused. The message is `c:unsupporte
 
 ## What this backend refuses
 
-A session, a conformance, a meeting, an endpoint, a choreography, and the other session forms are `c:session in <name> (<kind>)`. A keyed family entry is `c:unsupported in <name> (family)`. A temporal declaration is `c:unsupported in <name> (temporal)`. The book is refused at the first of these entries. A stream is `c:stream in <name> (<form>)`. An F32 or machine run is `c:machine in <name> (<op>)`. A host cross is `c:host (cross)`. A book marked `may fail` is
+A session, a conformance, a meeting, an endpoint, a choreography, and the other session forms are `c:session in <name> (<kind>)`. A keyed family entry is `c:unsupported in <name> (family)`. A temporal declaration is `c:unsupported in <name> (temporal)`. The book is refused at the first of these entries. A stream is `c:stream in <name> (<form>)`. An F32 parameter, an F32 result, or an F32 operator is `c:machine in <name> (F32)`. A run whose type names `Tensor`, including `addt` and `packI`, is `c:machine in <name> (Tensor)`. A host cross is `c:host (cross)`. A book marked `may fail` is
 
 ```
 c:mayfail

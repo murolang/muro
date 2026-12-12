@@ -82,7 +82,7 @@ An operator run is a `run` whose type or body contains one of those operators or
 <prefix>machine in <def> (<op>)
 ```
 
-`<def>` is the run. `<op>` is the operator, and a literal is `f32`. The prefix is `c:` for C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: ` for Go, `lean: ` for Lean, `v: ` for V, `haskell: ` for Haskell, `asm: ` for assembly, and `mbi:` for an MBI image. Examples: `c:machine in saxpy (fadd)`, `go: machine in saxpy (fadd)`, `haskell: machine in saxpy (fadd)`, `asm: machine in saxpy (fadd)`, `mbi:machine in saxpy (fadd)`.
+`<def>` is the run. `<op>` is the operator, and a literal is `f32`. The prefix is `c:` for C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: ` for Go, `lean: ` for Lean, `v: ` for V, `haskell: ` for Haskell, `asm: ` for assembly, and `mbi:` for an MBI image. Examples: `c:machine in saxpy (fadd)`, `go: machine in saxpy (fadd)`, `haskell: machine in saxpy (fadd)`, `asm: machine in saxpy (fadd)`, `mbi:machine in saxpy (fadd)`. Python does not use that line. It refuses the whole book. The message is `c:machine in <def> (F32)` for a parameter, a result, or an operator of type `F32`, because the elaborator refuses the type `F32` and the reported construct is `F32`. Nothing is written.
 
 A comment uses that same text. C wraps it in `/* */`, Elixir in `#`, Lean and Haskell in `--`, assembly in `@`, and the others in `//`.
 
@@ -97,8 +97,9 @@ A run is carried when its declaring file also declares a session, a choreography
 | `wgsl` | Emits the operators inside `gmap`, `gzip`, `ggen`, and a simple `ggatherf`. A literal is `bitcast<f32>` of the stored bits. `greduce` of `F32` is the comment `greduce is outside the F32 fragment`. `gscan` of `F32` is `gscan is outside the F32 fragment`. | This is the image that runs the operator. `gscan` takes `Monoid U32`, so a book that checks cannot apply it at `F32`. The `gscan` comment is locked by a synthetic kernel. See [GPU](gpu.md). |
 | `fsm`, `otp`, `node`, `family-json`, `mermaid` | Succeeds, and the operator run is absent from the output. | These images are sessions, monitors, dispatchers, or the hold graph. They do not emit run bodies. |
 | `exunit`, `pytest`, `rust-test`, `csharp-test` | Succeeds. A closed equation whose normal form is an F32 operator or the type `F32` is skipped, with `<side> normal form is a machine term`. The suite is still written. | The suite tests closed equations. It does not emit the run. |
+| `python` | Refuses the book. The line is `c:machine in <def> (F32)`. Nothing is written. | The elaborator refuses the type `F32` on a parameter or a result, and the reported construct is `F32`. A data declaration in the same file does not carry the run. |
 
-A parameter of type `F32`, with no operator, keeps the machine refusal the backend already used. C, Rust, Zig, and assembly report `c:machine: run <name>`. JavaScript reports `c:machine in <def> (F32)`. Go reports `go: machine in <def>`. Lean reports `lean: machine in <def>`. Haskell reports `haskell: machine in <def>`. V reports `v: machine in <def>`. `examples/real_proj.muro` is that case, and `<def>` there is `hold`.
+A parameter of type `F32`, with no operator, keeps the machine refusal the backend already used. C, Rust, Zig, and assembly report `c:machine: run <name>`. JavaScript reports `c:machine in <def> (F32)`. Python reports `c:machine in <def> (F32)` and writes nothing. Go reports `go: machine in <def>`. Lean reports `lean: machine in <def>`. Haskell reports `haskell: machine in <def>`. V reports `v: machine in <def>`. `examples/real_proj.muro` is that case, and `<def>` there is `hold`.
 
 The absolute-error story of the reals is unchanged, and these primitives are not that projection. See [Reals](reals.md) and [Limits](limits.md).
 

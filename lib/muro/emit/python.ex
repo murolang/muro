@@ -7,9 +7,11 @@ defmodule Muro.Emit.Python do
   # tuple with the name first, a pair is a tuple, unit is None, a word
   # is an int (I64 signed), WBool is "wtrue" or "wfalse", Opt is
   # "wnone" or ("wsome", payload), a string is a str, and bytes are
-  # bytes. A self-tail call is a while loop. Other named recursion,
-  # including mutual recursion, is a trampoline. There is no verified
-  # compilation.
+  # bytes. A direct self-tail call is a while loop. Any other named
+  # recursive call outside a lambda is trampolined, including mutual
+  # recursion and a call under a constructor. A lambda is a nested
+  # function, and a lambda that recurses on itself uses the host stack.
+  # There is no verified compilation.
 
   alias Muro.Emit
   alias Muro.Emit.Name
@@ -22,7 +24,7 @@ defmodule Muro.Emit.Python do
   @words [:u8, :u32, :u64, :i64]
 
   @constants ~w(mask bits half)
-  @aliases ~w(len isinstance type int bool bytes dict list tuple str hash RuntimeError)
+  @aliases ~w(len isinstance type int bool bytes dict list tuple str hash RuntimeError object)
   @helpers ~w(
     go abort pred bounce res host add sub mul band bnot bor bxor eq lt le
     shl shr cadd csub cmul div rem ton cast wbool bcat blen beq bsub bget
@@ -462,6 +464,7 @@ defmodule Muro.Emit.Python do
       {consts, used} = claim_pref("_muro_", @constants, used)
       {als, used} = claim_pref("_muro_", @aliases, used)
       {helpers, used} = claim_pref("_muro_", @helpers, used)
+      {repr_names, used} = Muro.Emit.Python.Repr.claim_names(book, used)
 
       {step_names, used} =
         Enum.reduce(steps, {%{}, used}, fn step, {map, used} ->
@@ -481,6 +484,7 @@ defmodule Muro.Emit.Python do
         scope: Name.open(used),
         vars: %{},
         targets: targets,
+        repr: repr_names,
         rec: rec,
         prims: prims,
         k: 0,
@@ -500,20 +504,26 @@ defmodule Muro.Emit.Python do
   end
 
   defp repr_codec(book, used, st) do
-    Muro.Emit.Python.Repr.render(book, used, %{
-      "len" => st.a["len"],
-      "isinstance" => st.a["isinstance"],
-      "type" => st.a["type"],
-      "int" => st.a["int"],
-      "bool" => st.a["bool"],
-      "bytes" => st.a["bytes"],
-      "dict" => st.a["dict"],
-      "list" => st.a["list"],
-      "tuple" => st.a["tuple"],
-      "str" => st.a["str"],
-      "hash" => st.a["hash"],
-      "RuntimeError" => st.a["RuntimeError"]
-    })
+    Muro.Emit.Python.Repr.render(
+      book,
+      used,
+      %{
+        "len" => st.a["len"],
+        "isinstance" => st.a["isinstance"],
+        "type" => st.a["type"],
+        "int" => st.a["int"],
+        "bool" => st.a["bool"],
+        "bytes" => st.a["bytes"],
+        "dict" => st.a["dict"],
+        "list" => st.a["list"],
+        "tuple" => st.a["tuple"],
+        "str" => st.a["str"],
+        "hash" => st.a["hash"],
+        "RuntimeError" => st.a["RuntimeError"],
+        "object" => st.a["object"]
+      },
+      st.repr
+    )
   end
 
   defp claim_pref(prefix, tags, used) do
@@ -657,21 +667,24 @@ defmodule Muro.Emit.Python do
     "def #{name}(#{args}) -> #{ann(ret, st)}:"
   end
 
-  defp ann(:nat, _st), do: "int"
-  defp ann(:i64, _st), do: "int"
-  defp ann(k, _st) when k in @words, do: "int"
-  defp ann(:wbool, _st), do: "str"
-  defp ann(:atom, _st), do: "str"
-  defp ann(:string, _st), do: "str"
-  defp ann(:slice, _st), do: "bytes"
+  # `None` is a keyword. The other annotations are claimed aliases, so a
+  # run named `int` or `tuple` does not capture a later evaluation of
+  # the signature.
+  defp ann(:nat, st), do: st.a["int"]
+  defp ann(:i64, st), do: st.a["int"]
+  defp ann(k, st) when k in @words, do: st.a["int"]
+  defp ann(:wbool, st), do: st.a["str"]
+  defp ann(:atom, st), do: st.a["str"]
+  defp ann(:string, st), do: st.a["str"]
+  defp ann(:slice, st), do: st.a["bytes"]
   defp ann(:unit, _st), do: "None"
-  defp ann({:pair, a, b}, st), do: "tuple[#{ann(a, st)}, #{ann(b, st)}]"
+  defp ann({:pair, a, b}, st), do: "#{st.a["tuple"]}[#{ann(a, st)}, #{ann(b, st)}]"
 
   defp ann({:data, name}, st) do
-    if MapSet.member?(st.nullary, name), do: "str", else: "object"
+    if MapSet.member?(st.nullary, name), do: st.a["str"], else: st.a["object"]
   end
 
-  defp ann(_lay, _st), do: "object"
+  defp ann(_lay, st), do: st.a["object"]
 
   defp nullary_data(book) do
     Enum.reduce(book, MapSet.new(), fn
@@ -2044,8 +2057,9 @@ defmodule Muro.Emit.Python do
     """
   end
 
-  # Aliases are bound before any run, so a run named `len` or `int` does
-  # not hide the builtin a helper calls. Word values are the pytest host
+  # Aliases are bound before any run, and every binder is claimed against
+  # those names, so a run or a parameter named `len` or `int` does not
+  # hide the builtin a helper calls. Word values are the pytest host
   # form: unsigned residue, I64 signed. `shr` of I64 is an arithmetic shift.
   defp runtime_text(st) do
     h = st.h
@@ -2056,18 +2070,7 @@ defmodule Muro.Emit.Python do
     #{c["mask"]} = {"u8": 256, "u32": 4294967296, "u64": 18446744073709551616, "i64": 18446744073709551616}
     #{c["bits"]} = {"u8": 8, "u32": 32, "u64": 64, "i64": 64}
     #{c["half"]} = 9223372036854775808
-    #{a["len"]} = len
-    #{a["isinstance"]} = isinstance
-    #{a["type"]} = type
-    #{a["int"]} = int
-    #{a["bool"]} = bool
-    #{a["bytes"]} = bytes
-    #{a["dict"]} = dict
-    #{a["list"]} = list
-    #{a["tuple"]} = tuple
-    #{a["str"]} = str
-    #{a["hash"]} = hash
-    #{a["RuntimeError"]} = RuntimeError
+    #{alias_binds(a)}
 
     class #{h["go"]}:
         __slots__ = ("fn",)
@@ -2299,17 +2302,30 @@ defmodule Muro.Emit.Python do
 
   defp py_scalar(n), do: <<n::utf8>>
 
-  defp py_bytes(<<>>), do: "b\"\""
-
-  defp py_bytes(bin) when is_binary(bin) do
-    nums = bin |> :binary.bin_to_list() |> Enum.join(", ")
-    "bytes([#{nums}])"
+  defp alias_binds(a) do
+    Enum.map_join(@aliases, "\n", fn tag -> "#{a[tag]} = #{tag}" end)
   end
 
-  # The runtime text is attached while emitting, once the helper map is
-  # known. `compiled/4` above does not see it; `emit_fun` wrappers do.
-  # This clause is replaced by storing the runtime on the state and
-  # copying it onto the first record in `emit_all`.
+  # Printable ASCII stays, with the same escapes pytest uses. Every other
+  # octet is `\xNN`. The literal does not call `bytes`, so a binder of
+  # that name cannot capture it.
+  defp py_bytes(bin) when is_binary(bin) do
+    body = for <<byte <- bin>>, into: "", do: py_byte(byte)
+    "b\"" <> body <> "\""
+  end
+
+  defp py_byte(?"), do: "\\\""
+  defp py_byte(?\\), do: "\\\\"
+  defp py_byte(?\n), do: "\\n"
+  defp py_byte(?\r), do: "\\r"
+  defp py_byte(?\t), do: "\\t"
+  defp py_byte(byte) when byte >= 32 and byte <= 126, do: <<byte>>
+  defp py_byte(byte), do: "\\x" <> hex_byte(byte)
+
+  defp hex_byte(n) do
+    n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(2, "0")
+  end
+
   defp contract_lam(name, body) do
     case eta_callee(name, body) do
       {:ok, {:var, _} = var} ->

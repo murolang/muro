@@ -9,18 +9,54 @@ defmodule Muro.Emit.Python.Repr do
   # tuple with the name first. The host wire is a dict, a list, or a scalar.
   # `muro_repr_table_new` and `muro_repr_table_names` raise on a bad argument.
   #
-  # `render/3` is not re-entrant on one process: it keeps the alias map in
-  # the process dictionary while it builds the text.
+  # `render/4` is not re-entrant on one process: it keeps the alias map in
+  # the process dictionary while it builds the text. Helper names are
+  # claimed before binders, and a book that took one gets the next suffix.
 
   alias Muro.Emit
   alias Muro.Emit.Name
   alias Muro.Repr
 
   @nat_max 1_000_000
+  @json_alias "_muro_json"
+
+  # Keys `helpers/1` reads while the real alias map is not installed yet.
+  @scan_aliases %{
+    "type" => "type",
+    "hash" => "hash",
+    "RuntimeError" => "RuntimeError",
+    "list" => "list",
+    "str" => "str",
+    "json" => "json",
+    "len" => "len",
+    "dict" => "dict",
+    "bool" => "bool",
+    "int" => "int",
+    "object" => "object",
+    "isinstance" => "isinstance",
+    "bytes" => "bytes",
+    "tuple" => "tuple"
+  }
 
   @doc false
-  def render(book, taken, aliases)
-      when is_list(book) and is_struct(taken, MapSet) and is_map(aliases) do
+  def claim_names(book, taken) when is_list(book) and is_struct(taken, MapSet) do
+    case Repr.plans(book, Emit.elixir_names(book)) do
+      {:ok, plans} when plans != [] ->
+        case unsupported(plans) do
+          nil -> claim_codec_names(plans, taken)
+          _ -> {%{}, taken}
+        end
+
+      _ ->
+        {%{}, taken}
+    end
+  end
+
+  @doc false
+  def render(book, taken, aliases, renames \\ %{})
+
+  def render(book, taken, aliases, renames)
+      when is_list(book) and is_struct(taken, MapSet) and is_map(aliases) and is_map(renames) do
     case Repr.plans(book, Emit.elixir_names(book)) do
       {:ok, []} ->
         {:ok, ""}
@@ -28,7 +64,7 @@ defmodule Muro.Emit.Python.Repr do
       {:ok, plans} ->
         case unsupported(plans) do
           {name, form} -> {:error, "c:unsupported in #{name} (#{form})"}
-          nil -> build(plans, taken, aliases)
+          nil -> build(plans, taken, aliases, renames)
         end
 
       {:error, msg} ->
@@ -36,8 +72,39 @@ defmodule Muro.Emit.Python.Repr do
     end
   end
 
-  defp build(plans, taken, aliases) do
-    {json, taken} = Name.claim("_muro_json", taken)
+  defp claim_codec_names(plans, taken) do
+    names = [@json_alias | helper_idents() ++ plan_idents(plans)]
+
+    Enum.reduce(Enum.uniq(names), {%{}, taken}, fn name, {map, used} ->
+      {chosen, used} = Name.claim(name, used)
+      {Map.put(map, name, chosen), used}
+    end)
+  end
+
+  defp plan_idents(plans) do
+    Enum.flat_map(plans, fn {d, _} ->
+      fun = Repr.snake_ident(d.name)
+      ["muro_repr_dec_" <> fun, "muro_repr_enc_" <> fun]
+    end)
+  end
+
+  defp helper_idents do
+    Process.put(:py_repr_alias, @scan_aliases)
+
+    try do
+      scan_repr_idents(helpers(true)) ++ scan_repr_idents(helpers(false))
+    after
+      Process.delete(:py_repr_alias)
+    end
+  end
+
+  defp build(plans, taken, aliases, renames) do
+    {json, taken} =
+      case Map.fetch(renames, @json_alias) do
+        {:ok, name} -> {name, taken}
+        :error -> Name.claim(@json_alias, taken)
+      end
+
     Process.put(:py_repr_alias, Map.put(aliases, "json", json))
 
     try do
@@ -49,6 +116,8 @@ defmodule Muro.Emit.Python.Repr do
         ["import json as #{json}", helpers(keep), funs]
         |> Enum.reject(&(&1 == ""))
         |> Enum.join("\n\n")
+
+      {source, taken} = finish_names(source, renames, taken)
 
       case collide(source, taken, plans) do
         :ok -> {:ok, source}
@@ -659,6 +728,117 @@ defmodule Muro.Emit.Python.Repr do
     |> Enum.map(fn [_, name] -> name end)
   end
 
+  # `taken` already holds the spellings `claim_names/2` reserved. Subtract
+  # those before `collide/3`, or every helper collides with itself. A name
+  # the early list missed is claimed here, still against the book names.
+  defp finish_names(source, renames, taken) do
+    extra = source |> scan_repr_idents() |> Enum.reject(&Map.has_key?(renames, &1))
+
+    {renames, taken} =
+      Enum.reduce(extra, {renames, taken}, fn name, {map, used} ->
+        {chosen, used} = Name.claim(name, used)
+        {Map.put(map, name, chosen), used}
+      end)
+
+    ours = renames |> Map.values() |> MapSet.new()
+    {rewrite_idents(source, renames), MapSet.difference(taken, ours)}
+  end
+
+  defp scan_repr_idents(source) do
+    source
+    |> collect_idents([])
+    |> Enum.filter(&String.starts_with?(&1, "muro_repr_"))
+    |> Enum.uniq()
+  end
+
+  defp rewrite_idents(source, renames) do
+    pairs =
+      renames
+      |> Enum.filter(fn {from, to} -> from != to end)
+      |> Map.new()
+
+    if pairs == %{} do
+      source
+    else
+      source
+      |> rewrite_chunks(pairs, [])
+      |> IO.iodata_to_binary()
+    end
+  end
+
+  defp collect_idents(<<>>, acc), do: Enum.reverse(acc)
+
+  defp collect_idents(<<"#", rest::binary>>, acc) do
+    collect_idents(drop_line(rest), acc)
+  end
+
+  defp collect_idents(<<q, rest::binary>>, acc) when q in [?", ?'] do
+    collect_idents(drop_string(rest, q), acc)
+  end
+
+  defp collect_idents(<<c, rest::binary>>, acc)
+       when c in ?A..?Z or c in ?a..?z or c == ?_ do
+    {ident, rest} = take_ident(rest, <<c>>)
+    collect_idents(rest, [ident | acc])
+  end
+
+  defp collect_idents(<<_, rest::binary>>, acc), do: collect_idents(rest, acc)
+
+  defp rewrite_chunks(<<>>, _pairs, acc), do: Enum.reverse(acc)
+
+  defp rewrite_chunks(<<"#", rest::binary>>, pairs, acc) do
+    {line, rest} = take_line(rest)
+    rewrite_chunks(rest, pairs, [line, "#" | acc])
+  end
+
+  defp rewrite_chunks(<<q, rest::binary>>, pairs, acc) when q in [?", ?'] do
+    {body, rest} = take_string(rest, q, [])
+    rewrite_chunks(rest, pairs, [body, <<q>> | acc])
+  end
+
+  defp rewrite_chunks(<<c, rest::binary>>, pairs, acc)
+       when c in ?A..?Z or c in ?a..?z or c == ?_ do
+    {ident, rest} = take_ident(rest, <<c>>)
+    rewrite_chunks(rest, pairs, [Map.get(pairs, ident, ident) | acc])
+  end
+
+  defp rewrite_chunks(<<c, rest::binary>>, pairs, acc) do
+    rewrite_chunks(rest, pairs, [<<c>> | acc])
+  end
+
+  defp take_ident(<<c, rest::binary>>, acc)
+       when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_ do
+    take_ident(rest, acc <> <<c>>)
+  end
+
+  defp take_ident(rest, acc), do: {acc, rest}
+
+  defp drop_line(<<"\n", rest::binary>>), do: rest
+  defp drop_line(<<_, rest::binary>>), do: drop_line(rest)
+  defp drop_line(<<>>), do: <<>>
+
+  defp take_line(rest), do: take_line(rest, [])
+
+  defp take_line(<<"\n", rest::binary>>, acc),
+    do: {IO.iodata_to_binary(Enum.reverse(["\n" | acc])), rest}
+
+  defp take_line(<<c, rest::binary>>, acc), do: take_line(rest, [<<c>> | acc])
+  defp take_line(<<>>, acc), do: {IO.iodata_to_binary(Enum.reverse(acc)), <<>>}
+
+  defp drop_string(<<"\\", _, rest::binary>>, q), do: drop_string(rest, q)
+  defp drop_string(<<q, rest::binary>>, q), do: rest
+  defp drop_string(<<_, rest::binary>>, q), do: drop_string(rest, q)
+  defp drop_string(<<>>, _q), do: <<>>
+
+  defp take_string(<<"\\", c, rest::binary>>, q, acc),
+    do: take_string(rest, q, [<<?\\, c>> | acc])
+
+  defp take_string(<<q, rest::binary>>, q, acc),
+    do: {IO.iodata_to_binary(Enum.reverse([<<q>> | acc])), rest}
+
+  defp take_string(<<c, rest::binary>>, q, acc), do: take_string(rest, q, [<<c>> | acc])
+  defp take_string(<<>>, _q, acc), do: {IO.iodata_to_binary(Enum.reverse(acc)), <<>>}
+
   defp unsupported(plans) do
     Enum.find_value(plans, fn {d, codec} ->
       case walk_bad(codec) do
@@ -727,7 +907,7 @@ defmodule Muro.Emit.Python.Repr do
     """
     muro_repr_nat_max = #{@nat_max}
     muro_repr_keep_nat = #{keep}
-    muro_repr_missing = object()
+    muro_repr_missing = #{al("object")}()
 
     class muro_repr_Atom:
         __slots__ = ("atom",)

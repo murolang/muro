@@ -36,6 +36,28 @@ defmodule Muro.EmitPythonTest do
   @pytest_skip if(@have_pytest, do: false, else: "python3 -m pytest is not available")
   @python_skip if(is_binary(@python), do: false, else: "python3 is not available")
 
+  # Keywords and the four constants that are not calls. The scanner flags
+  # every other builtin name used as a call or as an annotation.
+  @builtins (if is_binary(@python) do
+               {out, 0} =
+                 System.cmd(@python, [
+                   "-c",
+                   """
+                   import builtins, keyword
+                   skip = {"True", "False", "None", "Ellipsis", "NotImplemented", "__debug__"}
+                   names = [
+                       n for n in dir(builtins)
+                       if n.isidentifier() and not keyword.iskeyword(n) and n not in skip
+                   ]
+                   print("\\n".join(sorted(names)))
+                   """
+                 ])
+
+               out |> String.split("\n", trim: true) |> MapSet.new()
+             else
+               MapSet.new()
+             end)
+
   @room """
   data Verdict : Type where
     fits : Verdict
@@ -111,12 +133,91 @@ defmodule Muro.EmitPythonTest do
   repr Soft := map { "n" => nullable integer }
   """
 
+  # Runs and binders take builtin and codec names. The emitted module
+  # still has to evaluate literals, matches, codecs, and recursion.
+  @shadow """
+  data Bool : Type where
+    true : Bool
+    false : Bool
+  data Box : Type where
+    box : Nat → Box
+  repr Bool := boolean
+
+  def bytes : run Nat := 0
+  def len : run Nat := 1
+  def int : run Nat := 2
+  def str : run Nat := 3
+  def tuple : run Nat := 4
+  def isinstance : run Nat := 5
+  def ValueError : run Nat := 6
+  def object : run Nat := 7
+  def type : run Nat := 8
+  def _muro_object : run Nat := 9
+  def bool : run Nat := 10
+  def muro_repr_missing : run Nat := 11
+  def muro_repr_table_new : run Nat := 12
+  def muro_repr_Atom : run Nat := 13
+  def list : run Nat := 14
+  def dict : run Nat := 15
+  def hash : run Nat := 16
+  def RuntimeError : run Nat := 17
+  def __builtins__ : run Nat := 18
+  def _muro_json : run Nat := 19
+
+  def marks : run Bytes := b"a\\"b\\\\c\\n\\r\\t\\x00\\xFF"
+  def blank : run Bytes := b""
+  def picture : run Π (bytes : Bytes) → Bytes :=
+    λ (bytes : Bytes) → bytesCat bytes b"a\\"b\\\\c\\n\\r\\t\\x00\\xFF"
+  def say : run Π (str : String) → String :=
+    λ (str : String) → strCat str "say \\"hi\\"\\n"
+  def addNamed : run Π (p : Nat × Nat) → Nat :=
+    λ (p : Nat × Nat) → let (bytes, len) = p in plus bytes len
+  def openBox : run Π (isinstance : Box) → Nat :=
+    λ (isinstance : Box) →
+      match isinstance motive (λ _ → Nat)
+        | box len => len
+  def method : run Slice := sliceUntil b"GET /x" (toU8 32)
+  def summed : run U64 :=
+    sliceFold U64 (toU64 0) (λ (b : U8) → λ (rest : Slice) → λ (n : U64) → addi n (asU64 b)) (b"\\x01\\x02")
+  def idInt : run Π (int : Nat) → Nat :=
+    λ (int : Nat) → suc int
+  def idObj : run Π (object : Nat) → Nat :=
+    λ (object : Nat) → object
+  def idErr : run Π (ValueError : Nat) → Nat :=
+    λ (ValueError : Nat) → ValueError
+  def steal : run Π (_muro_len : Nat) → Nat :=
+    λ (_muro_len : Nat) → suc _muro_len
+  def useBuilt : run Π (__builtins__ : Nat) → Nat :=
+    λ (__builtins__ : Nat) → suc __builtins__
+
+  def depth : run Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc m => suc (depth m)
+  def tick : run Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc m => tick m
+  def even : run Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc m => odd m
+  def odd : run Π (n : Nat) → Nat :=
+    λ (n : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => suc 0
+        | suc m => even m
+  """
+
   test "room is a loop, a nullary result is str, and the file does not raise the recursion limit" do
     {dir, path} = book("room.muro", @room)
     file = emit_ok!(path)
     source = File.read!(file)
     assert first_statement(source) == "from __future__ import annotations"
-    assert source =~ "def room(quantity: int, capacity: int) -> str:"
+    assert source =~ "def room(quantity: _muro_int, capacity: _muro_int) -> _muro_str:"
     assert source =~ "while True:"
     refute source =~ "setrecursionlimit"
     assert Path.basename(file) == "room.py"
@@ -242,9 +343,9 @@ defmodule Muro.EmitPythonTest do
   test "words, pairs, strings, and bytes match the pytest literals" do
     {dir, word} = copy_example("word_match.muro")
     word_src = File.read!(emit_ok!(word))
-    assert word_src =~ "def eqView(s: bytes) -> bytes:"
-    assert word_src =~ "def oneField(r: object) -> int:"
-    assert word_src =~ "def seeOk(s: str) -> int:"
+    assert word_src =~ "def eqView(s: _muro_bytes) -> _muro_bytes:"
+    assert word_src =~ "def oneField(r: _muro_object) -> _muro_int:"
+    assert word_src =~ "def seeOk(s: _muro_str) -> _muro_int:"
     refute word_src =~ "def swap("
 
     py!(dir, ~S"""
@@ -295,7 +396,9 @@ defmodule Muro.EmitPythonTest do
 
     {pdir, pair} = copy_example("pair.muro")
     pair_src = File.read!(emit_ok!(pair))
-    assert pair_src =~ "def swap(p: tuple[int, int]) -> tuple[int, int]:"
+
+    assert pair_src =~
+             "def swap(p: _muro_tuple[_muro_int, _muro_int]) -> _muro_tuple[_muro_int, _muro_int]:"
 
     py!(pdir, ~S"""
     import pair
@@ -432,6 +535,124 @@ defmodule Muro.EmitPythonTest do
     """)
   end
 
+  @tag skip: @python_skip
+  test "builtin names on runs and binders do not capture literals, codecs, or trampolines" do
+    {dir, path} = book("shadow.muro", @shadow)
+    file = emit_ok!(path)
+    source = File.read!(file)
+
+    assert bare_builtins(source) == []
+    assert source =~ "_muro_len = len"
+    assert source =~ "_muro_object_2 = object"
+    assert source =~ "muro_repr_missing_2 = _muro_object_2()"
+    assert source =~ "import json as _muro_json_2"
+    assert source =~ "def muro_repr_missing("
+    assert source =~ "def _muro_json("
+    assert source =~ "def steal("
+    assert source =~ "_muro_len_2"
+    assert source =~ "\\x00"
+    assert source =~ "\\xff"
+    assert source =~ "b\"\""
+
+    py!(dir, ~S"""
+    import re
+    import pathlib
+    import shadow as m
+
+    expect = b'a"b\\c\n\r\t\x00\xff'
+    assert m.marks() == expect
+    assert m.picture(b"") == expect
+    assert m.picture(b"Z") == b"Z" + expect
+    assert m.blank() == b""
+    assert m.say("") == 'say "hi"\n'
+    assert m.addNamed((2, 5)) == 7
+    assert m.openBox(("box", 8)) == 8
+    assert m.method() == b"GET"
+    assert m.summed() == 3
+    assert m.idInt(4) == 5
+    assert m.idObj(6) == 6
+    assert m.idErr(7) == 7
+    assert m.steal(4) == 5
+    assert m.useBuilt(3) == 4
+    assert m.__builtins__() == 18
+    assert m.bytes() == 0
+    assert m.len() == 1
+    assert m.int() == 2
+    assert m.str() == 3
+    assert m.tuple() == 4
+    assert m.isinstance() == 5
+    assert m.ValueError() == 6
+    assert m.object() == 7
+    assert m.type() == 8
+    assert m._muro_object() == 9
+    assert m.bool() == 10
+    assert m.muro_repr_missing() == 11
+    assert m.muro_repr_table_new() == 12
+    assert m.muro_repr_Atom() == 13
+    assert m.list() == 14
+    assert m.dict() == 15
+    assert m.hash() == 16
+    assert m.RuntimeError() == 17
+    assert m._muro_json() == 19
+    assert m.depth(2000) == 2000
+    assert m.tick(2000) == 0
+    assert m.even(2000) == 0
+    assert m.odd(2000) == 1
+    assert m.odd(2001) == 0
+
+    dec = m.decode_bool(True)
+    assert dec["ok"]["value"] == "true", dec
+    enc = m.encode_bool("true", dec["ok"]["table"])
+    assert enc["ok"] is True, enc
+    bad = m.decode_bool(1)
+    assert bad["error"]["reason"]["k"] == "not_boolean", bad
+
+    atom = m.muro_repr_atom("z")
+    assert {atom: 1}[atom] == 1
+
+    src = pathlib.Path("shadow.py").read_text(encoding="utf-8")
+    helper = re.search(r"^def (muro_repr_table_new_\w*)\(", src, re.M).group(1)
+    try:
+        getattr(m, helper)(["a", "a"])
+        raise SystemExit("duplicate name did not raise")
+    except Exception as exc:
+        assert 'duplicate name "a"' in str(exc), exc
+    """)
+  end
+
+  @tag skip: @python_skip
+  test "the builtin scan ignores alias lines, attributes, and def heads" do
+    clean = """
+    _muro_len = len
+    _muro_object_2 = object
+    def len():
+        return _muro_len(b"ab")
+    def picture(bytes):
+        return b"a\\"b\\\\c"
+    value = obj.append(1)
+    """
+
+    assert bare_builtins(clean) == []
+
+    dirty = """
+    def picture(bytes):
+        return bytes([1, 2])
+    def room(quantity: int) -> str:
+        return str(quantity)
+    """
+
+    assert bare_builtins(dirty) == ["bytes", "str", "int", "str"]
+
+    user = """
+    def len(n):
+        return len(n)
+    def _muro_btil(s, b):
+        return len(s)
+    """
+
+    assert bare_builtins(user) == ["len"]
+  end
+
   test "a session, a stream, a machine run, a cross, and an interned repr are refused" do
     assert emit_example("nats.muro") == {:error, "c:stream in natsFrom (stream)"}
     assert emit_example("ping.muro") == {:error, "c:session in ping (session)"}
@@ -446,8 +667,34 @@ defmodule Muro.EmitPythonTest do
     assert {:error, keyed} = emit_example("keyed-release.muro")
     assert keyed =~ "c:session in task-work (session)"
 
-    {_, f32} = book("f32.muro", @f32)
+    {fdir, f32} = book("f32.muro", @f32)
     assert Muro.emit_python(f32) == {:error, "c:machine in addf (F32)"}
+    refute File.regular?(Path.join(fdir, "f32.py"))
+
+    {hdir, hold} =
+      book("hold.muro", "def hold : run Π (x : F32) → F32 := λ (x : F32) → x\n")
+
+    assert Muro.emit_python(hold) == {:error, "c:machine in hold (F32)"}
+    refute File.regular?(Path.join(hdir, "hold.py"))
+
+    {bdir, both} =
+      book("both.muro", """
+      data Box : Type where
+        box : Nat → Box
+      def addf : run Π (x : F32) → Π (y : F32) → F32 :=
+        λ (x : F32) → λ (y : F32) → fadd x y
+      """)
+
+    assert Muro.emit_python(both) == {:error, "c:machine in addf (F32)"}
+    refute File.regular?(Path.join(bdir, "both.py"))
+
+    {_, addt} =
+      book("addt.muro", """
+      def addT : run Π (- n : I64) → Π (+ t : Tensor I64 n) → Tensor I64 n :=
+        λ (- n : I64) → λ (+ t : Tensor I64 n) → addt t t
+      """)
+
+    assert Muro.emit_python(addt) == {:error, "c:machine in addT (Tensor)"}
 
     assert Muro.Emit.Python.render([%{kind: :family, name: "rollout"}], "roll") ==
              {:error, "c:unsupported in rollout (family)"}
@@ -650,6 +897,8 @@ defmodule Muro.EmitPythonTest do
         {:ok, [file]} ->
           assert Path.basename(file) == expected <> ".py", stem
           assert File.regular?(file)
+          hits = bare_builtins(File.read!(file))
+          assert hits == [], "#{stem}: #{inspect(hits)}"
 
         {:error, _reason} ->
           refute File.regular?(Path.join(Path.dirname(path), expected <> ".py")), stem
@@ -662,6 +911,118 @@ defmodule Muro.EmitPythonTest do
     assert File.regular?(Path.join(root, "list.py"))
     refute File.regular?(Path.join(root, "list_muro.py"))
   end
+
+  # A bare builtin is a call `name(` or an annotation (`: name`, `-> name`,
+  # `[name`) that is not the right-hand side of an alias line. Attributes,
+  # `def` and `class` heads, strings, and comments are not calls. A call of
+  # a function this module defines is the book's function when it sits in
+  # ordinary user code. The same call inside a `_muro_` or `muro_repr_`
+  # helper is still bare: that helper must go through an alias.
+  defp bare_builtins(source) do
+    cond do
+      @builtins == MapSet.new([]) ->
+        []
+
+      true ->
+        masked = mask_py(source)
+
+        lines =
+          masked
+          |> String.split("\n")
+          |> Enum.map(fn line ->
+            case Regex.run(
+                   ~r/^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*$/,
+                   line
+                 ) do
+              [_, name] -> if MapSet.member?(@builtins, name), do: "", else: line
+              _ -> line
+            end
+          end)
+
+        defined =
+          lines
+          |> Enum.flat_map(fn line ->
+            case Regex.run(~r/^(?:def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)/, line) do
+              [_, name] -> [name]
+              _ -> []
+            end
+          end)
+          |> MapSet.new()
+
+        {calls, _} =
+          Enum.reduce(lines, {[], nil}, fn line, {acc, current} ->
+            current =
+              case Regex.run(~r/^(?:def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)/, line) do
+                [_, name] -> name
+                _ -> current
+              end
+
+            body =
+              String.replace(line, ~r/^([ \t]*)(def|class)[ \t]+[A-Za-z_][A-Za-z0-9_]*/, "\\1\\2")
+
+            hits =
+              Regex.scan(~r/(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(/, body)
+              |> Enum.flat_map(fn [_, name] ->
+                helper? =
+                  is_binary(current) and
+                    (String.starts_with?(current, "_muro_") or
+                       String.starts_with?(current, "muro_repr_"))
+
+                cond do
+                  not MapSet.member?(@builtins, name) -> []
+                  helper? or current == nil -> [name]
+                  MapSet.member?(defined, name) -> []
+                  true -> [name]
+                end
+              end)
+
+            {acc ++ hits, current}
+          end)
+
+        notes =
+          lines
+          |> Enum.join("\n")
+          |> then(&Regex.scan(~r/(?:->|:|\[)[ \t]*([A-Za-z_][A-Za-z0-9_]*)/, &1))
+          |> Enum.flat_map(fn [_, name] ->
+            if MapSet.member?(@builtins, name), do: [name], else: []
+          end)
+
+        calls ++ notes
+    end
+  end
+
+  defp mask_py(source), do: mask_py(source, [])
+
+  defp mask_py(<<>>, acc), do: IO.iodata_to_binary(Enum.reverse(acc))
+
+  defp mask_py(<<"#", rest::binary>>, acc) do
+    {line, rest} = take_py_line(rest)
+    mask_py(rest, [String.duplicate(" ", String.length(line)), "#" | acc])
+  end
+
+  defp mask_py(<<q, rest::binary>>, acc) when q in [?", ?'] do
+    {body, rest} = take_py_string(rest, q, [])
+    mask_py(rest, [String.duplicate(" ", IO.iodata_length(body)), <<q>> | acc])
+  end
+
+  defp mask_py(<<c, rest::binary>>, acc), do: mask_py(rest, [<<c>> | acc])
+
+  defp take_py_line(rest), do: take_py_line(rest, [])
+
+  defp take_py_line(<<"\n", rest::binary>>, acc),
+    do: {IO.iodata_to_binary(Enum.reverse(["\n" | acc])), rest}
+
+  defp take_py_line(<<c, rest::binary>>, acc), do: take_py_line(rest, [<<c>> | acc])
+  defp take_py_line(<<>>, acc), do: {IO.iodata_to_binary(Enum.reverse(acc)), <<>>}
+
+  defp take_py_string(<<"\\", c, rest::binary>>, q, acc),
+    do: take_py_string(rest, q, [<<?\\, c>> | acc])
+
+  defp take_py_string(<<q, rest::binary>>, q, acc),
+    do: {IO.iodata_to_binary(Enum.reverse([<<q>> | acc])), rest}
+
+  defp take_py_string(<<c, rest::binary>>, q, acc), do: take_py_string(rest, q, [<<c>> | acc])
+  defp take_py_string(<<>>, _q, acc), do: {IO.iodata_to_binary(Enum.reverse(acc)), <<>>}
 
   defp emit_ok!(path) do
     assert {:ok, [file]} = Muro.emit_python(path)
