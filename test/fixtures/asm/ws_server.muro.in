@@ -9,9 +9,9 @@
 -- Close or a frame that fails the connection. After that Close the
 -- connection is over.
 --
--- The test copies this file to ws_server.muro and writes ws_upgrade.muro
--- and ws_frame.muro beside it: the two muro-http books without their Nat
--- wrappers. The `.in` suffix keeps the corpus scans from reading it here,
+-- The test copies this file to ws_server.muro and copies the two
+-- muro-http books beside it as ws_upgrade.muro and ws_frame.muro.
+-- The `.in` suffix keeps the corpus scans from reading it here,
 -- where its imports are missing.
 
 import "ws_upgrade.muro"

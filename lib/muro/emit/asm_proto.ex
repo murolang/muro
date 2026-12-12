@@ -17,6 +17,11 @@ defmodule Muro.Emit.AsmProto do
     * `U64` is two words, low then high. A parameter is 8-byte aligned
       (an even register, or an 8-byte-aligned stack slot) and the
       result is `r0`/`r1`, as AAPCS passes `uint64_t`.
+    * `Nat` uses that same two-word layout. `suc`, the library `plus`,
+      and the standard `times` trap through `muro_trap` when the result
+      does not fit in 64 bits. `zero` and `suc` are a compare of both
+      words with zero and a decrement with borrow. A book that stays in
+      the Nat fragment is still the Peano arena, not this image.
     * `Slice` is `(p, n)`, the C image's `muro__slice`. `p` is never
       null. An empty literal, an out-of-range view, and a missed
       `sliceAfter` point at the one-byte `muro_empty_bytes`. An in-range
@@ -57,10 +62,11 @@ defmodule Muro.Emit.AsmProto do
 
   import Bitwise
 
-  alias Muro.Emit.AsmScope
+  alias Muro.Emit.{AsmScope, NatPrim}
+  alias Muro.{Ast, Grade, Parser, Std}
   alias Muro.IR.Rep
 
-  @helpers ~w(muro_umul64 muro_udiv64 muro_urem64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
+  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
 
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
@@ -92,7 +98,7 @@ defmodule Muro.Emit.AsmProto do
   `{:error, "asm:scope: run NAME: REASON"}`. `names` maps each run to its label.
   """
   def compile(book, funs, names) do
-    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}}
+    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
     {ctx, first} = bind_sigs(funs, ctx)
 
     if first do
@@ -118,6 +124,9 @@ defmodule Muro.Emit.AsmProto do
       catch
         {:asm_named, name, thrown} ->
           {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
       end
     end
   end
@@ -167,6 +176,9 @@ defmodule Muro.Emit.AsmProto do
 
         {:scope, thrown} ->
           {:error, AsmScope.line(fun.name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
       end
     else
       detail = ctx |> Map.get(:faults, %{}) |> Map.get(fun.name, AsmScope.reason(:scope))
@@ -174,12 +186,100 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
+  @doc false
+  # The body this image emits. The library `plus` and the standard
+  # `times` (the body in `std:word.muro`, under any name) become one
+  # checked machine operation. A different body stays the term, and so
+  # does `times` when `plus` is no longer the library definition.
+  def machine_term(fun, ctx) when is_map(fun) and is_map(ctx) do
+    case machine_op(fun, ctx) do
+      {:ok, op} ->
+        case Enum.map(fun.params, fn {name, _, _} -> name end) do
+          [a, b] -> {:nchk, op, {:var, a}, {:var, b}}
+          _ -> fun.body
+        end
+
+      :error ->
+        fun.body
+    end
+  end
+
+  defp machine_op(fun, ctx) do
+    book = Map.get(ctx, :book, [])
+
+    case NatPrim.op_of(fun.name, book) do
+      {:ok, :plus} ->
+        {:ok, :plus}
+
+      _ ->
+        if times_def?(fun.name, book) and NatPrim.op_of("plus", book) == {:ok, :plus} do
+          {:ok, :times}
+        else
+          :error
+        end
+    end
+  end
+
+  # The de Bruijn type and body of `times`, with its own name rewritten
+  # to `{:def, :self}` so a copy under another name still matches.
+  defp times_def?(name, book) do
+    case Enum.find(book, fn d ->
+           Map.get(d, :name) == name and is_map_key(d, :type) and is_map_key(d, :body)
+         end) do
+      nil ->
+        false
+
+      decl ->
+        with {:ok, ty} <- Ast.to_db(decl.type),
+             {:ok, body} <- Ast.to_db(decl.body),
+             {lib_ty, lib_body} <- standard_times() do
+          norm_self(ty, name) == lib_ty and norm_self(body, name) == lib_body
+        else
+          _ -> false
+        end
+    end
+  end
+
+  defp standard_times do
+    key = {__MODULE__, :std_times}
+
+    case :persistent_term.get(key, :missing) do
+      :missing ->
+        {:ok, source} = Std.source("word.muro")
+        {:ok, book} = Parser.parse(source)
+
+        decl =
+          book
+          |> Grade.erase_book()
+          |> Enum.find(&(&1[:name] == "times"))
+
+        {:ok, ty} = Ast.to_db(decl.type)
+        {:ok, body} = Ast.to_db(decl.body)
+        pair = {norm_self(ty, "times"), norm_self(body, "times")}
+        :persistent_term.put(key, pair)
+        pair
+
+      pair ->
+        pair
+    end
+  end
+
+  defp norm_self({:def, name}, name), do: {:def, :self}
+
+  defp norm_self(tm, name) when is_tuple(tm) do
+    tm |> Tuple.to_list() |> Enum.map(&norm_self(&1, name)) |> List.to_tuple()
+  end
+
+  defp norm_self(tm, name) when is_list(tm), do: Enum.map(tm, &norm_self(&1, name))
+  defp norm_self(tm, _name), do: tm
+
   # -- layouts ------------------------------------------------------------
 
   # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :mem is a
   # frame region.
   def shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
   def shape(:u64, _ctx), do: {2, 8, :r2}
+  def shape(:nat, _ctx), do: {2, 8, :r2}
   def shape(:slice, _ctx), do: {2, 4, :r2}
   def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
 
@@ -189,8 +289,9 @@ defmodule Muro.Emit.AsmProto do
         {1, _, :r1} ->
           {2, 4, :r2}
 
-        # U64 is the only two-word register payload. The pad keeps it
-        # on an even word, and the four words return through memory.
+        # U64 and Nat share this two-word register class. The pad keeps
+        # the payload on an even word, and the four words return
+        # through memory. The IR does not build `wsome` of a Nat.
         {2, 8, :r2} ->
           {4, 8, :mem}
 
@@ -401,7 +502,8 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit_fun(fun, st) do
     sig = sig!(st, fun.name)
-    st = %{st | env: %{}, n: 0, hi: 0, out: out_area(fun.body, st)}
+    body_tm = machine_term(fun, st.ctx)
+    st = %{st | env: %{}, n: 0, hi: 0, out: out_area(body_tm, st)}
     {rp, st} = if sig.hidden, do: alloc(st, 1), else: {nil, st}
 
     {pslots, st} =
@@ -416,10 +518,10 @@ defmodule Muro.Emit.AsmProto do
       if sig.hidden do
         w = words(sig.ret, st.ctx)
         {res, st} = alloc(st, w)
-        {lines, st} = emit_into(fun.body, sig.ret, res, st)
+        {lines, st} = emit_into(body_tm, sig.ret, res, st)
         {lines ++ copy_out(st, rp, res, w), st}
       else
-        emit(fun.body, st)
+        emit(body_tm, st)
       end
 
     frame = frame_bytes(st)
@@ -690,12 +792,35 @@ defmodule Muro.Emit.AsmProto do
     {la ++ lop, st}
   end
 
-  # toU8 / toU64 of a Nat: only a closed numeral, which never touches
-  # the Peano arena. An open Nat is the boxed image.
+  # toU8 / toU32 / toU64 of a Nat. A closed numeral is the residue.
+  # An open Nat is the checked word: the low bits, with the high word
+  # discarded, or both words for U64.
   defp emit0({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
     case Muro.Word.nat_closed(t) do
-      {:ok, n} -> emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
-      :error -> throw({:scope, AsmScope.open_nat(k)})
+      {:ok, n} ->
+        emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
+
+      :error ->
+        if lay_of(t, st) == :nat do
+          nat_to_word(k, t, st)
+        else
+          throw({:scope, AsmScope.open_nat(k)})
+        end
+    end
+  end
+
+  defp emit0({:wrd, k, :ton, [t]}, st) when k in [:u8, :u32, :u64] do
+    {lt, st} = emit(t, st)
+
+    case k do
+      :u64 ->
+        {lt, st}
+
+      :u8 ->
+        {lt ++ ["  uxtb r0, r0", "  movs r1, #0"], st}
+
+      :u32 ->
+        {lt ++ ["  movs r1, #0"], st}
     end
   end
 
@@ -864,7 +989,85 @@ defmodule Muro.Emit.AsmProto do
     {lines ++ load_regs(st, acc, aw), st}
   end
 
+  defp emit0(:ze, st), do: {["  movs r0, #0", "  movs r1, #0"], st}
+
+  defp emit0({:nat, n}, st) when is_integer(n) and n >= 0 do
+    if n > NatPrim.u64_max() do
+      throw({:nat_range, NatPrim.numeral_error()})
+    else
+      lo = n &&& 0xFFFFFFFF
+      hi = n >>> 32 &&& 0xFFFFFFFF
+      {load32("r0", lo) ++ load32("r1", hi), st}
+    end
+  end
+
+  defp emit0({:su, t}, st) do
+    {lt, st} = emit(t, st)
+    {lok, st} = fresh(st)
+
+    lines =
+      lt ++
+        [
+          "  movs r2, #1",
+          "  movs r3, #0",
+          "  adds r0, r0, r2",
+          "  adcs r1, r1, r3",
+          "  bcc #{lok}",
+          "  bl muro_trap",
+          "#{lok}:"
+        ]
+
+    {lines, need(st, "muro_trap")}
+  end
+
+  defp emit0({:nchk, :plus, a, b}, st) do
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+    {lok, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  adds r0, r0, r2",
+          "  adcs r1, r1, r3",
+          "  bcc #{lok}",
+          "  bl muro_trap",
+          "#{lok}:"
+        ]
+
+    {lines, need(st, "muro_trap")}
+  end
+
+  defp emit0({:nchk, :times, a, b}, st) do
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        ["  bl muro_nmul64"]
+
+    {lines, st |> need("muro_nmul64") |> need("muro_nmul_wide") |> need("muro_trap")}
+  end
+
   defp emit0(tm, _st), do: throw({:scope, AsmScope.term(tm)})
+
+  defp nat_to_word(:u64, t, st), do: emit(t, st)
+
+  defp nat_to_word(:u32, t, st) do
+    {lt, st} = emit(t, st)
+    {lt, st}
+  end
+
+  defp nat_to_word(:u8, t, st) do
+    {lt, st} = emit(t, st)
+    {lt ++ ["  uxtb r0, r0"], st}
+  end
 
   # The accumulator lives at `acc`. A struct step writes it in place:
   # the callee has copied its by-value arguments before it writes.
@@ -1176,10 +1379,46 @@ defmodule Muro.Emit.AsmProto do
             throw({:scope, "match on #{name} has no protocol layout"})
         end
 
+      :nat ->
+        nat_match(s, arms, mode, st)
+
       lay ->
         throw({:scope, "match on #{AsmScope.layout_name(lay)} has no Cortex-M0 lowering"})
     end
   end
+
+  # zero, then suc. The nonzero arm decrements with a 64-bit borrow.
+  # `beq` only reaches a nearby label, so the zero arm is a join.
+  defp nat_match(scrut, [{:arm, "zero", [], zbody}, {:arm, "suc", [pred], sbody}], mode, st) do
+    {ls, st} = emit(scrut, st)
+    {pslot, st} = alloc(st, 2)
+    {lzero, st} = fresh(st)
+    {lsuc, st} = fresh(st)
+    {ljoin, st} = fresh(st)
+    env = st.env
+
+    pre =
+      ls ++
+        [
+          "  movs r2, r0",
+          "  orrs r2, r1",
+          "  bne #{lsuc}",
+          join_to(lzero),
+          "#{lsuc}:",
+          "  movs r2, #0",
+          "  subs r0, r0, #1",
+          "  sbcs r1, r1, r2"
+        ] ++ store_regs(st, pslot, 2)
+
+    {lb_suc, st} = arm_body(sbody, mode, bind(st, pred, pslot, :nat))
+    {lb_zero, st} = arm_body(zbody, mode, %{st | env: env})
+
+    {pre ++ lb_suc ++ [join_to(ljoin), "#{lzero}:"] ++ lb_zero ++ [join_to(ljoin), "#{ljoin}:"],
+     st}
+  end
+
+  defp nat_match(_scrut, _arms, _mode, _st),
+    do: throw({:scope, "match on Nat is not zero then suc"})
 
   defp opt_payload({:opt, :opaque}), do: :u8
   defp opt_payload({:opt, p}), do: p
@@ -1338,6 +1577,11 @@ defmodule Muro.Emit.AsmProto do
 
   # -- layouts of terms ---------------------------------------------------
 
+  defp lay_of(:ze, _st), do: :nat
+  defp lay_of({:nat, n}, _st) when is_integer(n) and n >= 0, do: :nat
+  defp lay_of({:su, _}, _st), do: :nat
+  defp lay_of({:nchk, op, _, _}, _st) when op in [:plus, :times], do: :nat
+  defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
   defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
   defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
   defp lay_of({:wrd, _, {:lit, k, _}, []}, _st), do: k
@@ -1378,6 +1622,7 @@ defmodule Muro.Emit.AsmProto do
 
   defp lay_of(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
+  defp bind_arm(st, :nat, "suc", [b]), do: bind(st, b, -1, :nat)
   defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, -1, opt_payload(olay))
 
   defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do
@@ -1394,7 +1639,7 @@ defmodule Muro.Emit.AsmProto do
   # -- runtime ------------------------------------------------------------
 
   defp helper_texts(used) do
-    head = ~w(muro_umul64 muro_udiv64 muro_urem64)
+    head = ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64)
     tail = ~w(muro_slice_eq muro_slice_until muro_slice_after)
     take = fn names -> for h <- names, MapSet.member?(used, h), do: String.trim(helper(h)) end
 
@@ -1493,6 +1738,124 @@ defmodule Muro.Emit.AsmProto do
       adds r1, r1, r5
       pop {r4, r5, r6, r7, pc}
     .size muro_umul64, .-muro_umul64
+    """
+  end
+
+  # Checked (r0:r1) * (r2:r3) into r0:r1. A product that does not fit
+  # in 64 bits branches to muro_trap. Cortex-M0 has no widening
+  # multiply: muro_nmul_wide builds one 32x32 product from 16-bit
+  # partials. Both high halves nonzero is an overflow, and so is a
+  # carry out of the high word of the cross terms. (2^32-1)^2 fits.
+  defp helper("muro_nmul64") do
+    """
+    .text
+    .align 1
+    .type muro_nmul64, %function
+    .thumb_func
+    muro_nmul64:
+      push {r4, r5, r6, r7, lr}
+      sub sp, #20
+      str r0, [sp, #0]
+      str r1, [sp, #4]
+      str r2, [sp, #8]
+      str r3, [sp, #12]
+      cmp r1, #0
+      beq .Lnmul_lo
+      cmp r3, #0
+      beq .Lnmul_lo
+      bl muro_trap
+    .Lnmul_lo:
+      ldr r0, [sp, #0]
+      ldr r1, [sp, #8]
+      bl muro_nmul_wide
+      movs r4, r0
+      movs r5, r1
+      ldr r0, [sp, #4]
+      cmp r0, #0
+      beq .Lnmul_bhi
+      ldr r1, [sp, #8]
+      bl muro_nmul_wide
+      cmp r1, #0
+      beq .Lnmul_add_a
+      bl muro_trap
+    .Lnmul_add_a:
+      adds r5, r5, r0
+      bcc .Lnmul_bhi
+      bl muro_trap
+    .Lnmul_bhi:
+      ldr r1, [sp, #12]
+      cmp r1, #0
+      beq .Lnmul_done
+      ldr r0, [sp, #0]
+      bl muro_nmul_wide
+      cmp r1, #0
+      beq .Lnmul_add_b
+      bl muro_trap
+    .Lnmul_add_b:
+      adds r5, r5, r0
+      bcc .Lnmul_done
+      bl muro_trap
+    .Lnmul_done:
+      movs r0, r4
+      movs r1, r5
+      add sp, #20
+      pop {r4, r5, r6, r7, pc}
+    .size muro_nmul64, .-muro_nmul64
+    """
+  end
+
+  # (r0 * r1) as a 64-bit product in r0:r1. r4 and r5 are preserved.
+  defp helper("muro_nmul_wide") do
+    """
+    .text
+    .align 1
+    .type muro_nmul_wide, %function
+    .thumb_func
+    muro_nmul_wide:
+      push {r6, r7, lr}
+      uxth r2, r0
+      lsrs r3, r0, #16
+      uxth r6, r1
+      lsrs r7, r1, #16
+      movs r0, r2
+      muls r0, r6, r0
+      movs r1, r2
+      muls r1, r7, r1
+      movs r2, r3
+      muls r2, r6, r2
+      muls r3, r7, r3
+      lsrs r6, r0, #16
+      uxth r7, r1
+      adds r6, r6, r7
+      uxth r7, r2
+      adds r6, r6, r7
+      uxth r0, r0
+      lsls r7, r6, #16
+      orrs r0, r7
+      lsrs r6, r6, #16
+      lsrs r1, r1, #16
+      adds r6, r6, r1
+      lsrs r2, r2, #16
+      adds r6, r6, r2
+      adds r6, r6, r3
+      movs r1, r6
+      pop {r6, r7, pc}
+    .size muro_nmul_wide, .-muro_nmul_wide
+    """
+  end
+
+  # The breakpoint trap. A HardFault handler in the harness
+  # observes it. The body does not return.
+  defp helper("muro_trap") do
+    """
+    .text
+    .align 1
+    .type muro_trap, %function
+    .thumb_func
+    muro_trap:
+      bkpt #0
+      b muro_trap
+    .size muro_trap, .-muro_trap
     """
   end
 
