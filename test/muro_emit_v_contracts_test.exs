@@ -366,6 +366,84 @@ defmodule Muro.EmitVContractsTest do
     end
   end
 
+  test "a bitwise not of a u8 is omitted, and a u32 not stays" do
+    {plain, src} =
+      pair!(~s"""
+      def eq254 : run Π (n : U8) → U8 := λ (n : U8) → n
+      def eq254-ok : evidence Π (n : U8) → Π (h : {eqi (noti n) (toU8 254) ≡ wtrue : WBool}) → {eq254 n ≡ n : U8} :=
+        λ (n : U8) → λ (h : {eqi (noti n) (toU8 254) ≡ wtrue : WBool}) → refl
+      def notle : run Π (n : U8) → U8 := λ (n : U8) → n
+      def notle-ok : evidence Π (n : U8) → Π (h : {lei (noti n) (toU8 249) ≡ wfalse : WBool}) → {notle n ≡ n : U8} :=
+        λ (n : U8) → λ (h : {lei (noti n) (toU8 249) ≡ wfalse : WBool}) → refl
+      def lt249 : run Π (n : U8) → U8 := λ (n : U8) → n
+      def lt249-ok : evidence Π (n : U8) → Π (h : {lti (toU8 249) (noti n) ≡ wtrue : WBool}) → {lt249 n ≡ n : U8} :=
+        λ (n : U8) → λ (h : {lti (toU8 249) (noti n) ≡ wtrue : WBool}) → refl
+      def le250 : run Π (n : U8) → U8 := λ (n : U8) → n
+      def le250-ok : evidence Π (n : U8) → Π (h : {lei (toU8 250) (noti n) ≡ wtrue : WBool}) → {le250 n ≡ n : U8} :=
+        λ (n : U8) → λ (h : {lei (toU8 250) (noti n) ≡ wtrue : WBool}) → refl
+      def gone : run Π (n : U8) → U8 := λ (n : U8) → noti n
+      def gone-ok : evidence Π (n : U8) → {gone n ≡ noti n : U8} :=
+        λ (n : U8) → refl
+      def under : run Π (n : U8) → U8 := λ (n : U8) → n
+      def under-ok : evidence Π (n : U8) → Π (h : {lti n (toU8 10) ≡ wtrue : WBool}) → {under n ≡ n : U8} :=
+        λ (n : U8) → λ (h : {lti n (toU8 10) ≡ wtrue : WBool}) → refl
+      def keep : run Π (n : U32) → U32 := λ (n : U32) → noti n
+      def keep-ok : evidence Π (n : U32) → {keep n ≡ noti n : U32} :=
+        λ (n : U32) → refl
+      def keepreq : run Π (n : U32) → U32 := λ (n : U32) → n
+      def keepreq-ok : evidence Π (n : U32) → Π (h : {eqi (noti n) (toU32 4294967294) ≡ wtrue : WBool}) → {keepreq n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {eqi (noti n) (toU32 4294967294) ≡ wtrue : WBool}) → refl
+      """)
+
+    for name <- ~w(eq254 notle lt249 le250 gone) do
+      assert fun_chunk(src, name) == fun_chunk(plain, name)
+      refute fun_chunk(src, name) =~ "\trequires"
+      refute fun_chunk(src, name) =~ "\tensures"
+    end
+
+    assert src =~ "pub fn under(n u8) u8\n\trequires n < 10\n\tensures result == n\n{"
+    assert src =~ "pub fn keep(n u32) u32\n\tensures result == ~n\n{"
+
+    assert src =~
+             "pub fn keepreq(n u32) u32\n\trequires ~n == u32(4294967294)\n\tensures result == n\n{"
+
+    for line <- [
+          "requires ~n == u8(254)",
+          "requires !(~n <= u8(249))",
+          "requires u8(249) < ~n",
+          "requires u8(250) <= ~n"
+        ] do
+      refute Muro.Emit.V.Contracts.provable?(
+               "\treturn n",
+               [line, "ensures result == n"],
+               [{"n", :u8}],
+               :u8
+             ),
+             line
+    end
+
+    refute Muro.Emit.V.Contracts.provable?(
+             "\treturn n",
+             ["requires ~n == u16(65534)"],
+             [{"n", :u16}],
+             :u16
+           )
+
+    assert Muro.Emit.V.Contracts.provable?(
+             "\treturn n",
+             ["requires n < 10", "ensures result == n"],
+             [{"n", :u8}],
+             :u8
+           )
+
+    assert Muro.Emit.V.Contracts.provable?(
+             "\treturn (~n)",
+             ["ensures result == ~n"],
+             [{"n", :u32}],
+             :u32
+           )
+  end
+
   test "a witnessed comparison, mask, and slice length keep the contract" do
     {_plain, src} =
       pair!(~s"""

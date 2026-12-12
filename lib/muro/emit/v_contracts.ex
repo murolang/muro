@@ -17,6 +17,11 @@ defmodule Muro.Emit.V.Contracts do
   # width, signedness, and overflow rules of the V types. A slice length
   # is at least 0. One assignment that makes every clause true is enough
   # to keep the contract. No such assignment drops it.
+  #
+  # V promotes `~` of a u8 or a u16 to a signed int. Those bits are not
+  # the unsigned residue, so a clause that applies `~` to either width
+  # is omitted and the run is emitted without a contract. A `~` of a
+  # u32 or a u64 stays.
 
   @value_lays [:u8, :u32, :u64, :i64, :nat]
   @param_lays [:u8, :u32, :u64, :i64, :wbool, :nat, :slice]
@@ -84,6 +89,7 @@ defmodule Muro.Emit.V.Contracts do
          {:ok, reqs, enss} <- clause_texts(lines),
          {:ok, env} <- refine(reqs, env),
          :ok <- each_ok(reqs, &check_req(&1, env)),
+         :ok <- narrow_not_free?(reqs ++ enss, env),
          :ok <- requires_sat?(reqs, env),
          :ok <- check_body(body, env),
          :ok <- each_ok(enss, &check_ens(&1, env, ret)) do
@@ -1192,6 +1198,37 @@ defmodule Muro.Emit.V.Contracts do
 
   defp close([")" | ts]), do: ts
   defp close(_), do: throw(:parse)
+
+  # `~` of a u8 or a u16 is a signed int in V, not the unsigned residue.
+  # Keeping the clause disproves it, or proves a different statement.
+  defp narrow_not_free?(texts, env) do
+    Enum.reduce_while(texts, :ok, fn text, :ok ->
+      case parse(text) do
+        {:ok, ast} ->
+          if narrow_not?(ast, env), do: {:halt, :error}, else: {:cont, :ok}
+
+        :error ->
+          {:halt, :error}
+      end
+    end)
+  end
+
+  defp narrow_not?({:un, "~", arg}, env) do
+    narrow_unsigned?(arg, env) or narrow_not?(arg, env)
+  end
+
+  defp narrow_not?({:un, _, arg}, env), do: narrow_not?(arg, env)
+  defp narrow_not?({:bin, _, a, b}, env), do: narrow_not?(a, env) or narrow_not?(b, env)
+  defp narrow_not?({:call, _, args}, env), do: Enum.any?(args, &narrow_not?(&1, env))
+  defp narrow_not?({:field, ast, _}, env), do: narrow_not?(ast, env)
+  defp narrow_not?(_, _), do: false
+
+  defp narrow_unsigned?(ast, env) do
+    case eval(ast, env) do
+      {:int, _, _, ty} when ty in [:u8, :u16] -> true
+      _ -> false
+    end
+  end
 
   # One concrete assignment that makes every requires line true proves
   # the preconditions can hold. The candidate set is small on purpose.

@@ -193,6 +193,9 @@ defmodule Mix.Tasks.Muro.Emit do
   signedness, and overflow rules of the V types. A slice length is at
   least 0. When that search finds no such assignment, the run is
   emitted without a contract.
+  A `noti` of a `U8` drops the contract the same way. V promotes `~`
+  of a `u8` or a `u16` to a signed int, and those bits are not the
+  unsigned residue. `noti` of a `U32` or a `U64` stays.
   A call, including a wrapping helper or a shift helper, and a cast
   outside the result type, leave that run as it is without the flag.
   An `I64` literal in a clause is its signed value, and the minimum

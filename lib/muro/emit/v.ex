@@ -15,7 +15,9 @@ defmodule Muro.Emit.V do
   when the emitted body is a straight return that `v verify` checks.
   A bounded search keeps the requires lines only when a concrete
   assignment of the parameters makes every one true. When it finds
-  none, that run is emitted without a contract. The default omits them.
+  none, that run is emitted without a contract. A `noti` of a `U8`
+  is omitted: V promotes `~` of a `u8` or a `u16` to a signed int.
+  The default omits them.
   """
 
   alias Muro.Emit.V.Contracts

@@ -422,7 +422,8 @@ defmodule Muro do
   body is a straight return that `v verify` checks. A bounded search
   keeps the requires lines only when a concrete assignment of the
   parameters makes every one true. When it finds none, that run is
-  emitted without a contract. A choreography,
+  emitted without a contract. A `noti` of a `U8` is omitted: V promotes
+  `~` of a `u8` or a `u16` to a signed int. A choreography,
   a keyed family, or a temporal formula is refused.
   """
   def emit_v(path, opts \\ []) do

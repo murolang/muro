@@ -355,6 +355,109 @@ defmodule Muro.EmitVContractsLiveTest do
     assert out =~ "0 unknown"
   end
 
+  @narrow """
+  def eq254 : run Π (n : U8) → U8 := λ (n : U8) → n
+  def eq254-ok : evidence Π (n : U8) → Π (h : {eqi (noti n) (toU8 254) ≡ wtrue : WBool}) → {eq254 n ≡ n : U8} :=
+    λ (n : U8) → λ (h : {eqi (noti n) (toU8 254) ≡ wtrue : WBool}) → refl
+  def notle : run Π (n : U8) → U8 := λ (n : U8) → n
+  def notle-ok : evidence Π (n : U8) → Π (h : {lei (noti n) (toU8 249) ≡ wfalse : WBool}) → {notle n ≡ n : U8} :=
+    λ (n : U8) → λ (h : {lei (noti n) (toU8 249) ≡ wfalse : WBool}) → refl
+  def lt249 : run Π (n : U8) → U8 := λ (n : U8) → n
+  def lt249-ok : evidence Π (n : U8) → Π (h : {lti (toU8 249) (noti n) ≡ wtrue : WBool}) → {lt249 n ≡ n : U8} :=
+    λ (n : U8) → λ (h : {lti (toU8 249) (noti n) ≡ wtrue : WBool}) → refl
+  def le250 : run Π (n : U8) → U8 := λ (n : U8) → n
+  def le250-ok : evidence Π (n : U8) → Π (h : {lei (toU8 250) (noti n) ≡ wtrue : WBool}) → {le250 n ≡ n : U8} :=
+    λ (n : U8) → λ (h : {lei (toU8 250) (noti n) ≡ wtrue : WBool}) → refl
+  def gone : run Π (n : U8) → U8 := λ (n : U8) → noti n
+  def gone-ok : evidence Π (n : U8) → {gone n ≡ noti n : U8} :=
+    λ (n : U8) → refl
+  def under : run Π (n : U8) → U8 := λ (n : U8) → n
+  def under-ok : evidence Π (n : U8) → Π (h : {lti n (toU8 10) ≡ wtrue : WBool}) → {under n ≡ n : U8} :=
+    λ (n : U8) → λ (h : {lti n (toU8 10) ≡ wtrue : WBool}) → refl
+  def keep : run Π (n : U32) → U32 := λ (n : U32) → noti n
+  def keep-ok : evidence Π (n : U32) → {keep n ≡ noti n : U32} :=
+    λ (n : U32) → refl
+  def keepreq : run Π (n : U32) → U32 := λ (n : U32) → n
+  def keepreq-ok : evidence Π (n : U32) → Π (h : {eqi (noti n) (toU32 4294967294) ≡ wtrue : WBool}) → {keepreq n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {eqi (noti n) (toU32 4294967294) ≡ wtrue : WBool}) → refl
+  """
+
+  @tag :live
+  test "a bitwise not of a u8 is omitted, and v verify disproves nothing" do
+    {dir, file, src} = book!("narrow", @narrow, contracts: true)
+
+    for name <- ~w(eq254 notle lt249 le250 gone) do
+      chunk = fun_chunk(src, name)
+      refute String.contains?(chunk, "\trequires"), name
+      refute String.contains?(chunk, "\tensures"), name
+    end
+
+    for name <- ~w(eq254 notle lt249 le250) do
+      refute fun_chunk(src, name) =~ "~"
+    end
+
+    assert src =~ "pub fn under(n u8) u8\n\trequires n < 10\n\tensures result == n\n{"
+    assert src =~ "pub fn keep(n u32) u32\n\tensures result == ~n\n{"
+
+    assert src =~
+             "pub fn keepreq(n u32) u32\n\trequires ~n == u32(4294967294)\n\tensures result == n\n{"
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
+    assert out =~ "proved postcondition of `keep`"
+    assert out =~ "proved postcondition of `keepreq`"
+    assert out =~ "proved postcondition of `under`"
+
+    bad = Path.join(dir, "narrow_not.v")
+
+    File.write!(bad, """
+    module main
+
+    fn eq254(n u8) u8
+    \trequires ~n == u8(254)
+    \tensures result == n
+    {
+    \treturn n
+    }
+
+    fn notle(n u8) u8
+    \trequires !(~n <= u8(249))
+    \tensures result == n
+    {
+    \treturn n
+    }
+
+    fn lt249(n u8) u8
+    \trequires u8(249) < ~n
+    \tensures result == n
+    {
+    \treturn n
+    }
+
+    fn le250(n u8) u8
+    \trequires u8(250) <= ~n
+    \tensures result == n
+    {
+    \treturn n
+    }
+
+    fn wide(n u16) u16
+    \trequires ~n == u16(65534)
+    \tensures result == n
+    {
+    \treturn n
+    }
+    """)
+
+    {raw, status} = verify(dir, "narrow_not.v")
+    assert status == 1, raw
+    assert raw =~ "unsatisfiable"
+    assert raw =~ "0 skipped"
+    refute raw =~ "0 disproved"
+  end
+
   @tag :live
   test "I64 clause literals at the signed minimum verify" do
     {plain_dir, plain_file, plain} = book!("lits", @lits, [])
@@ -393,18 +496,18 @@ defmodule Muro.EmitVContractsLiveTest do
   end
 
   defp verify(dir, name) do
-    System.cmd(@v, ["verify", "--allow-skips", name],
+    System.cmd(@v || "v", ["verify", "--allow-skips", name],
       cd: dir,
       stderr_to_stdout: true,
-      env: [{"Z3_EXE", @z3}]
+      env: [{"Z3_EXE", @z3 || "z3"}]
     )
   end
 
   defp vrun!(dir, file) do
-    System.cmd(@v, ["-cc", "gcc", "run", file],
+    System.cmd(@v || "v", ["-cc", "gcc", "run", file],
       cd: dir,
       stderr_to_stdout: true,
-      env: [{"Z3_EXE", @z3}]
+      env: [{"Z3_EXE", @z3 || "z3"}]
     )
   end
 
@@ -473,7 +576,7 @@ defmodule Muro.EmitVContracts052Test do
     File.write!(file, main)
 
     {out, code} =
-      System.cmd(@v, ["-cc", "gcc", "-prod", "run", file], cd: dir, stderr_to_stdout: true)
+      System.cmd(@v || "v", ["-cc", "gcc", "-prod", "run", file], cd: dir, stderr_to_stdout: true)
 
     assert code == 0, out
     assert out =~ "2"
@@ -494,7 +597,7 @@ defmodule Muro.EmitVContracts052Test do
     File.write!(rejected_path, rejected_src)
 
     {rejected, status} =
-      System.cmd(@v, ["-cc", "gcc", "-prod", "run", rejected_path],
+      System.cmd(@v || "v", ["-cc", "gcc", "-prod", "run", rejected_path],
         cd: dir,
         stderr_to_stdout: true
       )
