@@ -2688,6 +2688,12 @@ defmodule Muro.Parser do
       word_kw?(s, "integer") ->
         parse_repr_integer(s)
 
+      word_kw?(s, "decimal") ->
+        parse_repr_decimal(s)
+
+      word_kw?(s, "signed") ->
+        parse_repr_signed(s)
+
       word_kw?(s, "timestamp") ->
         parse_repr_timestamp(s)
 
@@ -2730,17 +2736,122 @@ defmodule Muro.Parser do
   end
 
   # `integer string` is one shape. `integer` alone stays the integer shape,
-  # so `integer else 0` is unchanged.
+  # so `integer else 0` is unchanged. `wide` and `to N` are a bound on that
+  # shape. They are not shape words, and `string` comes before the bound.
   defp parse_repr_integer(s) do
     rest = after_kw(s, "integer")
     looked = skip(rest)
 
     if word_kw?(looked, "string") do
-      {:ok, {:integer_string}, after_kw(looked, "string")}
+      parse_repr_bound(after_kw(looked, "string"), :integer_string)
     else
-      {:ok, {:integer}, rest}
+      parse_repr_bound(rest, :integer)
     end
   end
+
+  # `decimal 3` counts units of 10^-3. `decimal string 3` is the string form.
+  # The scale is a numeral. The bound is the same one an integer takes.
+  defp parse_repr_decimal(s) do
+    rest = after_kw(s, "decimal")
+    looked = skip(rest)
+
+    if word_kw?(looked, "string") do
+      parse_repr_scale(after_kw(looked, "string"), :decimal_string)
+    else
+      parse_repr_scale(rest, :decimal)
+    end
+  end
+
+  # `signed` takes the words an integer or a decimal would take after its
+  # own keyword: `signed`, `signed string wide`, `signed decimal 2 to 10`.
+  defp parse_repr_signed(s) do
+    rest = after_kw(s, "signed")
+    looked = skip(rest)
+
+    cond do
+      word_kw?(looked, "decimal") ->
+        with {:ok, inner, tail} <- parse_repr_decimal(looked) do
+          {:ok, {:signed, inner}, tail}
+        end
+
+      word_kw?(looked, "string") ->
+        with {:ok, inner, tail} <- parse_repr_bound(after_kw(looked, "string"), :integer_string) do
+          {:ok, {:signed, inner}, tail}
+        end
+
+      true ->
+        with {:ok, inner, tail} <- parse_repr_bound(rest, :integer) do
+          {:ok, {:signed, inner}, tail}
+        end
+    end
+  end
+
+  defp parse_repr_scale(rest, tag) do
+    with {:ok, scale, tail} <- parse_numeral(rest) do
+      case parse_repr_bound_only(tail) do
+        {:ok, nil, after_b} -> {:ok, {tag, scale, :cap}, after_b}
+        {:ok, bound, after_b} -> {:ok, {tag, scale, bound}, after_b}
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  # No bound returns the unskipped rest, so `integer else 0` is unchanged.
+  defp parse_repr_bound(rest, tag) do
+    case parse_repr_bound_only(rest) do
+      {:ok, nil, tail} -> {:ok, plain_num_shape(tag), tail}
+      {:ok, bound, tail} -> {:ok, bound_num_shape(tag, bound), tail}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp parse_repr_bound_only(rest) do
+    looked = skip(rest)
+
+    cond do
+      word_kw?(looked, "wide") ->
+        tail = after_kw(looked, "wide")
+        looked_tail = skip(tail)
+
+        cond do
+          word_kw?(looked_tail, "to") ->
+            {:error, err(looked_tail, "wide and to are not combined")}
+
+          word_kw?(looked_tail, "string") ->
+            {:error, err(looked_tail, "string comes before wide")}
+
+          true ->
+            {:ok, :wide, tail}
+        end
+
+      word_kw?(looked, "to") ->
+        tail = looked |> after_kw("to") |> skip()
+
+        with {:ok, n, after_n} <- parse_numeral(tail) do
+          looked_after = skip(after_n)
+
+          cond do
+            word_kw?(looked_after, "wide") ->
+              {:error, err(looked_after, "wide and to are not combined")}
+
+            word_kw?(looked_after, "string") ->
+              {:error, err(looked_after, "string comes before to")}
+
+            true ->
+              {:ok, {:to, n}, after_n}
+          end
+        end
+
+      true ->
+        {:ok, nil, rest}
+    end
+  end
+
+  defp plain_num_shape(:integer), do: {:integer}
+  defp plain_num_shape(:integer_string), do: {:integer_string}
+
+  defp bound_num_shape(:integer, bound), do: {:integer, bound}
+  defp bound_num_shape(:integer_string, bound), do: {:integer_string, bound}
 
   # `timestamp minutes` is one shape. `timestamp` alone is the seconds shape.
   # Both words are shapes only here. Outside a repr body they are names.
@@ -2909,6 +3020,7 @@ defmodule Muro.Parser do
     cond do
       s == "" or repr_boundary?(s) -> false
       word_kw?(s, "boolean") or word_kw?(s, "integer") or word_kw?(s, "nil") -> true
+      word_kw?(s, "decimal") or word_kw?(s, "signed") -> true
       word_kw?(s, "interned") or word_kw?(s, "map_of") -> true
       word_kw?(s, "list") or word_kw?(s, "optional") or word_kw?(s, "nullable") -> true
       word_kw?(s, "tuple") or word_kw?(s, "map") -> true
