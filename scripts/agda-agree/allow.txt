@@ -1,0 +1,3 @@
+# Each line is a book path, a tab, and the reason the two verdicts differ.
+# The path is relative to the repository root. A listed book that now
+# agrees, or is outside the compared language, fails the gate.

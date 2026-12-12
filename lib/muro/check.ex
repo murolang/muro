@@ -5570,15 +5570,9 @@ defmodule Muro.Check do
   # member, members in book order, the first member's choice first. Empty
   # when a member has none (Agda: sharedArgs, choices).
   defp shared_positions(book, block) do
-    members =
-      Enum.filter(book, fn d ->
-        name = Map.get(d, :name)
-        name != nil and rec_mode?(d[:mode]) and MapSet.member?(block, name)
-      end)
-
-    case members do
+    case block_members(book, block) do
       [] -> []
-      _ -> members |> Enum.map(&{&1.name, arg_positions(&1.type, 0)}) |> choices()
+      members -> members |> Enum.map(&{&1.name, arg_positions(&1.type, 0)}) |> choices()
     end
   end
 
@@ -5589,25 +5583,74 @@ defmodule Muro.Check do
     for p <- ps, t <- tails, do: Map.put(t, name, p)
   end
 
+  # Last index of each name, which is what `Map.new` kept when the same
+  # name occurred twice. A name the block does not mention is absent.
   defp book_order(book, block) do
-    book
-    |> Enum.with_index()
-    |> Enum.filter(fn {d, _} -> MapSet.member?(block, d[:name]) end)
-    |> Map.new(fn {d, i} -> {d.name, i} end)
+    order = book_facts(book).order
+
+    Enum.reduce(block, %{}, fn name, acc ->
+      case Map.fetch(order, name) do
+        {:ok, i} -> Map.put(acc, name, i)
+        :error -> acc
+      end
+    end)
+  end
+
+  # `check_body` asks for the block's members on every definition. The
+  # index is one walk of the book. Filtering the book each time was
+  # quadratic in the number of definitions.
+  @facts_key {__MODULE__, :book_facts}
+
+  defp book_facts(book) do
+    case Process.get(@facts_key) do
+      {:for, ^book, facts} ->
+        facts
+
+      _ ->
+        facts = build_book_facts(book)
+        Process.put(@facts_key, {:for, book, facts})
+        facts
+    end
+  end
+
+  defp build_book_facts(book) do
+    {order, recs} =
+      Enum.reduce(Enum.with_index(book), {%{}, %{}}, fn {d, i}, {order, recs} ->
+        name = d[:name]
+
+        order = if name == nil, do: order, else: Map.put(order, name, i)
+
+        recs =
+          if name != nil and rec_mode?(d[:mode]) do
+            Map.update(recs, name, [{i, d}], &[{i, d} | &1])
+          else
+            recs
+          end
+
+        {order, recs}
+      end)
+
+    recs = Map.new(recs, fn {name, xs} -> {name, Enum.reverse(xs)} end)
+    %{order: order, recs: recs}
+  end
+
+  # Rec-mode entries of the block, in book order. The same entries
+  # `Enum.filter` of the book returned.
+  defp block_members(book, block) do
+    recs = book_facts(book).recs
+
+    block
+    |> Enum.flat_map(fn name -> Map.get(recs, name, []) end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   defp all_ok?(k, book, block, order, poss) do
-    Enum.all?(book, fn d ->
-      name = Map.get(d, :name)
-
-      if name != nil and rec_mode?(d[:mode]) and MapSet.member?(block, name) do
-        match?(
-          {:ok, _},
-          check(k, book, def_rec(name, poss, block, order), [], d.mode, d.body, d.type)
-        )
-      else
-        true
-      end
+    Enum.all?(block_members(book, block), fn d ->
+      match?(
+        {:ok, _},
+        check(k, book, def_rec(d.name, poss, block, order), [], d.mode, d.body, d.type)
+      )
     end)
   end
 
@@ -5806,10 +5849,12 @@ defmodule Muro.Check do
   Check a named book. Options: `fuel: n` (default `default_fuel/0`).
 
   Each definition other than a temporal declaration or a keyed family
-  is checked against the whole book, on its own process, with that same
-  fuel. `:ok` means every definition checked. `{:error, msg}` is every
-  failure, in book order, separated by a blank line. Fuel is the only
-  bound; a definition is not cut off by a wall-clock timeout.
+  is checked against the whole book, with that same fuel. Those
+  definitions share a process in groups, one group for each scheduler
+  that has work, and the group receives the book once. `:ok` means
+  every definition checked. `{:error, msg}` is every failure, in book
+  order, separated by a blank line. Fuel is the only bound; a
+  definition is not cut off by a wall-clock timeout.
   A family that checks, and a temporal declaration that holds, each add
   one line to `temporal_lines/0`, in book order.
 
@@ -5874,8 +5919,8 @@ defmodule Muro.Check do
 
         {temps, fams} = Enum.split_with(late, fn {d, _} -> match?(%{kind: :temporal}, d) end)
 
-        # One descent-block map for every definition. Each task checks one
-        # definition and would otherwise rebuild the call graph.
+        # One descent-block map for every definition. A task would
+        # otherwise rebuild the call graph for its group.
         comps = scc_map(book)
 
         # The fold results of this book, shared by the tasks and dropped
@@ -5883,22 +5928,7 @@ defmodule Muro.Check do
         # task exits. The table is unnamed (`named_table` is not set), so
         # two `check_sig` calls in the same VM do not clash.
         def_slots =
-          with_fold_memo(book, fn memo ->
-            defs
-            |> Task.async_stream(
-              fn {d, i} ->
-                Process.put(@comp_key, {:for, book, comps})
-                Process.put(@memo_key, {:for, book, memo})
-                {i, check_def(book, d, fuel)}
-              end,
-              ordered: true,
-              timeout: :infinity
-            )
-            |> Enum.map(fn
-              {:ok, slot} -> slot
-              {:exit, reason} -> exit(reason)
-            end)
-          end)
+          with_fold_memo(book, fn memo -> check_def_slots(book, defs, fuel, comps, memo) end)
 
         meetings = recorded_meetings(defs, def_slots)
         temp_slots = temporal_slots(book, temps, meetings)
@@ -5951,6 +5981,42 @@ defmodule Muro.Check do
           {:failures, items}
         end
     end
+  end
+
+  # One group per scheduler, and no empty group. Sending the book to a
+  # fresh process once per definition copied a term the size of the book
+  # that many times, so a book of independent definitions checked in
+  # quadratic time. A group checks in book order, on one copy of the book,
+  # and the results are joined in that same order.
+  defp check_def_slots(_book, [], _fuel, _comps, _memo), do: []
+
+  defp check_def_slots(book, defs, fuel, comps, memo) do
+    chunks = def_chunks(defs)
+
+    chunks
+    |> Task.async_stream(
+      fn chunk ->
+        Process.put(@comp_key, {:for, book, comps})
+        Process.put(@memo_key, {:for, book, memo})
+
+        for {d, i} <- chunk do
+          {i, check_def(book, d, fuel)}
+        end
+      end,
+      ordered: true,
+      timeout: :infinity,
+      max_concurrency: length(chunks)
+    )
+    |> Enum.flat_map(fn
+      {:ok, slots} -> slots
+      {:exit, reason} -> exit(reason)
+    end)
+  end
+
+  defp def_chunks(defs) do
+    workers = min(max(System.schedulers_online(), 1), length(defs))
+    size = div(length(defs) + workers - 1, workers)
+    Enum.chunk_every(defs, size)
   end
 
   defp failure_item(book, i, msg) do
@@ -7206,5 +7272,365 @@ defmodule Muro.Check do
 
   defp grade_ctor(ty) do
     if Grade.any?(ty), do: Grade.closed(:spec, ty), else: :ok
+  end
+
+  # Wrap match arms in the constructor telescope, which is how `checkSig`
+  # receives a branch. `check_sig` still wraps on its own copy of the book.
+  # Inference reads `book`, the undressed one, so a match still reduces by
+  # substituting the open branch.
+  @doc false
+  def dress_book(book, fuel \\ @fuel) when is_list(book) and is_integer(fuel) do
+    if book_mdata?(book) do
+      dress_entries(book, book, fuel)
+    else
+      {:ok, book}
+    end
+  end
+
+  defp book_mdata?({:mdata, _, _, _}), do: true
+  defp book_mdata?({:mdata, _, _, _, _}), do: true
+  defp book_mdata?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&book_mdata?/1)
+  defp book_mdata?(xs) when is_list(xs), do: Enum.any?(xs, &book_mdata?/1)
+  defp book_mdata?(%{} = m), do: m |> Map.values() |> Enum.any?(&book_mdata?/1)
+  defp book_mdata?(_), do: false
+
+  defp dress_entries(book, entries, fuel) do
+    Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
+      case dress_entry(book, fuel, entry) do
+        {:ok, entry} -> {:cont, {:ok, acc ++ [entry]}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp dress_entry(book, fuel, %{kind: :data} = d) do
+    with {:ok, indices} <- dress_binders(book, fuel, Map.get(d, :indices, [])),
+         {:ok, ctors} <- dress_ctors(book, fuel, d.ctors) do
+      {:ok, %{d | indices: indices, ctors: ctors}}
+    end
+  end
+
+  defp dress_entry(book, fuel, %{mode: mode, type: ty, body: body} = d)
+       when mode in [:run, :spec, :evidence] do
+    with {:ok, ty} <- dress_term(book, fuel, [], :spec, ty),
+         {:ok, body} <- dress_term(book, fuel, [], mode, body) do
+      {:ok, %{d | type: ty, body: body}}
+    end
+  end
+
+  defp dress_entry(_book, _fuel, other) do
+    if book_mdata?(other), do: {:error, "dress: unsupported entry"}, else: {:ok, other}
+  end
+
+  defp dress_binders(book, fuel, binders) do
+    Enum.reduce_while(binders, {:ok, []}, fn {q, x, a}, {:ok, acc} ->
+      case dress_term(book, fuel, [], :spec, a) do
+        {:ok, a} -> {:cont, {:ok, acc ++ [{q, x, a}]}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp dress_ctors(book, fuel, ctors) do
+    Enum.reduce_while(ctors, {:ok, []}, fn c, {:ok, acc} ->
+      case dress_term(book, fuel, [], :spec, c.type) do
+        {:ok, ty} -> {:cont, {:ok, acc ++ [%{c | type: ty}]}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp dress_list(book, fuel, gamma, mode, ts) do
+    Enum.reduce_while(ts, {:ok, []}, fn t, {:ok, acc} ->
+      case dress_term(book, fuel, gamma, mode, t) do
+        {:ok, t} -> {:cont, {:ok, acc ++ [t]}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp dress_term(_book, _fuel, _gamma, _mode, t)
+       when t in [:typ, :nat, :ze, :unit, :one, :empty, :rfl, :i64, :f32ty],
+       do: {:ok, t}
+
+  defp dress_term(_book, _fuel, _gamma, _mode, {:var, i}) when is_integer(i), do: {:ok, {:var, i}}
+
+  defp dress_term(_book, _fuel, _gamma, _mode, {:def, name}) when is_binary(name),
+    do: {:ok, {:def, name}}
+
+  defp dress_term(_book, _fuel, _gamma, _mode, {:nat, n}) when is_integer(n) and n >= 0,
+    do: {:ok, {:nat, n}}
+
+  defp dress_term(book, fuel, gamma, mode, {:su, t}) do
+    with {:ok, t} <- dress_term(book, fuel, gamma, mode, t), do: {:ok, {:su, t}}
+  end
+
+  defp dress_term(book, fuel, gamma, _mode, {:pi, q, a, x, b}) do
+    with {:ok, a1} <- dress_term(book, fuel, gamma, :spec, a),
+         {:ok, b1} <- dress_term(book, fuel, ext(gamma, q, a), :spec, b) do
+      {:ok, {:pi, q, a1, x, b1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:lam, q, a, x, t}) do
+    with {:ok, a1} <- dress_term(book, fuel, gamma, :spec, a),
+         {:ok, t1} <- dress_term(book, fuel, ext(gamma, q, a), mode, t) do
+      {:ok, {:lam, q, a1, x, t1}}
+    end
+  end
+
+  # An erased argument is checked in spec. Switch only when dressing
+  # the argument infers a scrutinee or an equation, which is where an
+  # erased variable is refused in evidence.
+  defp dress_term(book, fuel, gamma, mode, {:app, f, a}) do
+    with {:ok, am} <- arg_mode(book, fuel, gamma, mode, f, a),
+         {:ok, f} <- dress_term(book, fuel, gamma, mode, f),
+         {:ok, a} <- dress_term(book, fuel, gamma, am, a) do
+      {:ok, {:app, f, a}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:mdata, e, p, bs}) when is_list(bs) do
+    with {:ok, e1} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, ty} <- scrut_ty(book, fuel, gamma, mode, e),
+         {:ok, {d, dname, params, _idxs}} <-
+           view_data(fuel, book, ty, names_of(empty_rec(), gamma)),
+         {:ok, p1} <- dress_term(book, fuel, mot_gamma(gamma, d, dname, params), :spec, p),
+         {:ok, bs1} <- dress_arms(book, fuel, gamma, mode, d, params, bs) do
+      {:ok, {:mdata, e1, p1, bs1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:mnat, e, p, z, s}) do
+    with {:ok, e1} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, p1} <- dress_term(book, fuel, ext(gamma, :affine, :nat), :spec, p),
+         {:ok, z1} <- dress_term(book, fuel, gamma, mode, z),
+         {:ok, s1} <- dress_term(book, fuel, ext(gamma, pred_qty(gamma, e), :nat), mode, s) do
+      {:ok, {:mnat, e1, p1, z1, s1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:memp, e, p}) do
+    with {:ok, e1} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, p1} <- dress_term(book, fuel, ext(gamma, :affine, :empty), :spec, p) do
+      {:ok, {:memp, e1, p1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:munit, e, p, u}) do
+    with {:ok, e1} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, p1} <- dress_term(book, fuel, ext(gamma, :affine, :unit), :spec, p),
+         {:ok, u1} <- dress_term(book, fuel, gamma, mode, u) do
+      {:ok, {:munit, e1, p1, u1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:idt, a, x, y}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, :spec, a),
+         {:ok, x} <- dress_term(book, fuel, gamma, mode, x),
+         {:ok, y} <- dress_term(book, fuel, gamma, mode, y) do
+      {:ok, {:idt, a, x, y}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:rwt, eq, p, t}) do
+    with {:ok, eq1} <- dress_term(book, fuel, gamma, rwt_mode(mode), eq),
+         {:ok, et} <- scrut_ty(book, fuel, gamma, rwt_mode(mode), eq),
+         {:ok, {a, _l, _r}} <- view_id(fuel, book, et, names_of(empty_rec(), gamma)),
+         {:ok, p1} <- dress_term(book, fuel, ext(gamma, :affine, a), :spec, p),
+         {:ok, t1} <- dress_term(book, fuel, gamma, mode, t) do
+      {:ok, {:rwt, eq1, p1, t1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:ann, e, a}) do
+    with {:ok, e} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, a} <- dress_term(book, fuel, gamma, :spec, a) do
+      {:ok, {:ann, e, a}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, _mode, {:prod, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, :spec, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, :spec, b) do
+      {:ok, {:prod, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:pair, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:pair, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:letp, e, t}) do
+    with {:ok, e1} <- dress_term(book, fuel, gamma, mode, e),
+         {:ok, et} <- scrut_ty(book, fuel, gamma, mode, e),
+         {:ok, {a, b}} <- view_prod(fuel, book, et, names_of(empty_rec(), gamma)),
+         gamma2 = ext(ext(gamma, :affine, a), :affine, Subst.wk(b)),
+         {:ok, t1} <- dress_term(book, fuel, gamma2, mode, t) do
+      {:ok, {:letp, e1, t1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, _mode, {:nu, f}) do
+    knd =
+      case nu_kind(f) do
+        {:ok, knd} -> knd
+        _ -> :typ
+      end
+
+    with {:ok, f} <- dress_term(book, fuel, ext(gamma, :affine, knd), :spec, f) do
+      {:ok, {:nu, f}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:unf, s, f}) do
+    with {:ok, s} <- dress_term(book, fuel, gamma, mode, s),
+         {:ok, f} <- dress_term(book, fuel, gamma, mode, f) do
+      {:ok, {:unf, s, f}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:ucons, s}) do
+    with {:ok, s} <- dress_term(book, fuel, gamma, mode, s), do: {:ok, {:ucons, s}}
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:tensor, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:tensor, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:addi, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:addi, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:muli, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:muli, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:addt, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:addt, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:toi64, t}) do
+    with {:ok, t} <- dress_term(book, fuel, gamma, mode, t), do: {:ok, {:toi64, t}}
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:packi, a, b}) do
+    with {:ok, a} <- dress_term(book, fuel, gamma, mode, a),
+         {:ok, b} <- dress_term(book, fuel, gamma, mode, b) do
+      {:ok, {:packi, a, b}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:word, op, args}) when is_list(args) do
+    with {:ok, args} <- dress_list(book, fuel, gamma, mode, args), do: {:ok, {:word, op, args}}
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:f32, op, args}) when is_list(args) do
+    with {:ok, args} <- dress_list(book, fuel, gamma, mode, args), do: {:ok, {:f32, op, args}}
+  end
+
+  defp dress_term(_book, _fuel, _gamma, _mode, _other), do: {:error, "dress: unsupported term"}
+
+  defp arg_mode(book, fuel, gamma, mode, f, a) do
+    if mode_sensitive?(a) do
+      case infer(fuel, book, empty_rec(), gamma, mode, f) do
+        {:ok, {ft, _uses}} ->
+          case view_pi(fuel, book, ft, names_of(empty_rec(), gamma)) do
+            {:ok, {q, _a, _b}} ->
+              {:ok, field_mode(q, mode)}
+
+            {:error, msg} ->
+              if out_of_fuel?(msg), do: {:error, msg}, else: {:ok, mode}
+          end
+
+        {:error, msg} = err ->
+          if out_of_fuel?(msg), do: err, else: {:ok, mode}
+      end
+    else
+      {:ok, mode}
+    end
+  end
+
+  # Dress infers a match scrutinee, a let scrutinee, and a rewrite
+  # equation. A bare variable is copied, so it does not need the switch.
+  defp mode_sensitive?({:mdata, _, _, _}), do: true
+  defp mode_sensitive?({:mdata, _, _, _, _}), do: true
+  defp mode_sensitive?({:letp, _, _}), do: true
+  defp mode_sensitive?({:letp, _, _, _, _}), do: true
+  defp mode_sensitive?({:rwt, _, _, _}), do: true
+  defp mode_sensitive?({:rwt, _, _, _, _}), do: true
+
+  defp mode_sensitive?(t) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&mode_sensitive?/1)
+
+  defp mode_sensitive?(xs) when is_list(xs), do: Enum.any?(xs, &mode_sensitive?/1)
+  defp mode_sensitive?(%{} = m), do: m |> Map.values() |> Enum.any?(&mode_sensitive?/1)
+  defp mode_sensitive?(_), do: false
+
+  defp scrut_ty(_book, _fuel, gamma, _mode, {:var, i}) when is_integer(i) do
+    case bound(gamma, i) do
+      {:ok, {_q, ty}} -> {:ok, ty}
+      err -> err
+    end
+  end
+
+  defp scrut_ty(book, fuel, gamma, mode, e) do
+    case infer(fuel, book, empty_rec(), gamma, mode, e) do
+      {:ok, {ty, _uses}} -> {:ok, ty}
+      err -> err
+    end
+  end
+
+  defp mot_gamma(gamma, d, dname, params) do
+    case Map.get(d, :indices, []) do
+      [] -> ext(gamma, :affine, Subst.apps_from({:def, dname}, params))
+      [{q, _x, t} | _] -> ext(gamma, q, t)
+    end
+  end
+
+  defp tel_gamma(gamma, {:pi, q, a, _x, b}), do: tel_gamma(ext(gamma, q, a), b)
+  defp tel_gamma(gamma, _), do: gamma
+
+  defp dress_arms(book, fuel, gamma, mode, d, params, bs) do
+    Enum.reduce_while(bs, {:ok, []}, fn
+      {cname, ar, body}, {:ok, acc} when is_binary(cname) and is_integer(ar) ->
+        case Enum.find(d.ctors, &(&1.name == cname)) do
+          nil ->
+            {:halt, {:error, "dress: missing constructor " <> cname}}
+
+          c ->
+            case dress_arm(book, fuel, gamma, mode, c, params, body) do
+              {:ok, body} -> {:cont, {:ok, acc ++ [{cname, ar, body}]}}
+              err -> {:halt, err}
+            end
+        end
+
+      _other, {:ok, _acc} ->
+        {:halt, {:error, "dress: branch"}}
+    end)
+  end
+
+  defp dress_arm(book, fuel, gamma, mode, c, params, body) do
+    with {:ok, rest} <- inst_params(fuel, book, c.type, params),
+         gamma1 = tel_gamma(gamma, rest),
+         {:ok, body} <- dress_term(book, fuel, gamma1, mode, body),
+         {:ok, rest} <- dress_term(book, fuel, gamma, :spec, rest) do
+      {:ok, wrap_tel(rest, body)}
+    end
   end
 end
