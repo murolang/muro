@@ -660,7 +660,7 @@ A productive `run` Stream of zeros. `head-zeros` is `{head zeros ≡ 0 : Nat}` b
 
 ## higher_order.muro
 
-A `run` definition as a value. It imports `std:list.muro`. `map` and `tabulate` take a `+` function; `tabulate ident` passes a definition, `map (plus 2)` a partial application, and `measure (length Nat)` a partial application of the library `length` whose given argument is erased. Elixir passes curried closures ([Emit](emit.md#functions-as-values)). JavaScript passes `ident` and `length` as those functions, and keeps `(m) => plus(n, m)` for the partial of `plus`. C emit refuses the book (`c:lambda`).
+A `run` definition as a value. It imports `std:list.muro`. `map` and `tabulate` take a `+` function; `tabulate ident` passes a definition, `map (plus 2)` a partial application, and `measure (length Nat)` a partial application of the library `length` whose given argument is erased. Elixir passes curried closures ([Emit](emit.md#functions-as-values)). JavaScript passes `ident` and `length` as those functions, and keeps `(m) => plus(n, m)` for the partial of `plus`. C emit refuses the book (`c:lambda: run <name>`). Rust and Zig refuse it the same way.
 
 ## sort.muro
 
@@ -912,7 +912,7 @@ nice mix muro.synth examples/cshrl/envs/queens8.muro
 
 ### string.muro
 
-A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and `:hello` stay distinct. `strCat` joins two strings, `strLen` counts scalars, and `strEq` compares them. `"é"` has length one. `"e\u{0301}"` has length two. Elixir emits a binary. JavaScript emits `{ string: "…" }` and leaves the atom as a string. C, Rust, and Zig emit a pointer and an octet length. Assembly refuses the book (`c:string`).
+A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and `:hello` stay distinct. `strCat` joins two strings, `strLen` counts scalars, and `strEq` compares them. `"é"` has length one. `"e\u{0301}"` has length two. Elixir emits a binary. JavaScript emits `{ string: "…" }` and leaves the atom as a string. C, Rust, and Zig emit a pointer and an octet length. Assembly refuses the book (`c:string: run <name>`).
 
 ```
 mix muro.check examples/string.muro

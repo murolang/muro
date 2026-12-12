@@ -12,6 +12,84 @@ This is additive. A book that checked before still checks, with the same diagnos
 - `muro_visor` depends on `{:muro, "~> 0.27.27"}`.
 - Version 0.27.27.
 
+## 0.27.26
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### Session progress
+
+`rec-progress` in `agda/Muro/RecStep.agda` (`--safe --without-K --guardedness`) says a `Meets∞` derivation gives `Finished∞` or a `_⇄∞_` step from every configuration a finite chain of those steps reaches. The hypothesis is `Meets∞`, the coinductive meeting of `agda/Muro/Rec.agda`. `_⇄∞_` is one matched pair of observations, defined without a `Meets∞` premise. The actions are both done, both stopped, `put` against `get` when `sent` holds, `pick` against `cover`, and a literal bit against `iget`. `Finished∞` is both done, or both stopped.
+
+`meet-fail-direct` in `agda/Muro/FailDirect.agda` (`--safe --without-K`) is rendezvous crash-stop progress on the original processes. It takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `MeetsF none none P Q`, and says every configuration reachable by `_↣_` from `initS mL₀ mR₀ P Q` is `FinalS` or takes a step. `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if `Meetsρ σ τ (erase P) (erase Q)`. The buffered crash-stop theorem stays `fail-nostuck`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.26.
+- `muro_visor` depends on `{:muro, "~> 0.27.26"}`.
+- Version 0.27.26.
+
+## 0.27.25
+
+This is additive. A manifest without a `refused` entry behaves as before, and `muro gen --check` still prints only `ok`.
+
+A manifest may list a book that must be refused. `muro.toml` uses `[[refused]]`, and `muro.exs` and `[package.metadata.muro]` use the same `refused` list. Each entry has `book`, `breaks` (one requirement name, or a non-empty list), and optionally `against`. `muro gen` and `muro gen --check` accept the entry only when the book parses, every declaration other than the named requirements checks, and each named requirement fails. They print `refused as expected: <book> (<names>)`, with the names in `breaks` order, and write nothing for the entry. Any other outcome is an error that names the entry: the book checks, another declaration fails, the book does not parse, or a named requirement is not a requirement of the book. `--skip-check` still checks a `refused` entry. An unknown key, a missing `book` or `breaks`, an empty `breaks`, a blank or repeated name, a path outside the project, and a missing file are manifest errors that name the entry. The TOML reader now accepts an array of basic strings, which `breaks` may use.
+
+`against` names another book and compares, for each name in `breaks`, the parsed formula in both books. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement or a formula that differs is an error.
+
+`muro check --expect-refused NAME [--against PATH] path.muro` applies the same rules to one book. Repeat `--expect-refused` for each requirement. Success prints the version and `refused as expected: <path> (<names>)` and exits 0. Any other outcome exits 1.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.25.
+- `muro_visor` depends on `{:muro, "~> 0.27.25"}`.
+- Version 0.27.25.
+
+## 0.27.24
+
+This is additive. A pytest entry without `checker` writes the same file as before.
+
+A `pytest` manifest entry may set `checker` to a relative `.py` path. `muro gen` then writes the order checker to that path as a module that imports only the standard library, and writes the test file at `target`. The test file adds the project root to `sys.path` and imports `cf_trace`, `f_trace`, `g_trace`, and `trace` from the checker, so a host without pytest can import the checker and check its own run as it happens. `muro gen --check` compares both files. A checker path that is not a Python module, equals `target`, is a directory, leaves the project, or collides with another target is a manifest error. A book with no session, choreography, or keyed family, and a graph the checker cannot prepare, write nothing when `checker` is set. Without `checker`, the checker stays in the test file.
+
+`muro emit --backend pytest --checker-only` prints that checker on stdout and writes no file. Another backend refuses the flag. `--impl` and `--imports` do not change the checker. A book with no protocol is refused with `pytest: no order checker: <path> has no session, choreography, or keyed family`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.24.
+- `muro_visor` depends on `{:muro, "~> 0.27.24"}`.
+- Version 0.27.24.
+
+## 0.27.23
+
+This is additive. A book that emitted before still emits, with the same files. Refusal code prefixes are unchanged, and exit codes are unchanged. The text of a refusal now names the run, so a caller that matched a refusal message exactly, rather than by its code prefix, sees the new text.
+
+When `--backend asm` refuses a book outside the Cortex-M0 fragment, the message is `asm:scope: run <name>: <reason>`. `<name>` is the first such run in book order, and `<reason>` is the check that failed, such as `result has layout Nat`, `bytesCat allocates`, or `toNat has no Cortex-M0 lowering`. `--explain`, with `--backend asm`, prints one such line for every run outside the fragment, in book order, and writes no file. A book inside the fragment emits the same file with or without `--explain`. Other backends refuse `--explain`. With `--asm-skip-unsupported`, the reason in each `asm: skipped <name>: <reason>` line and `@ skipped: <name>: <reason>` comment is that same text.
+
+On the default image (C, Rust, Zig, assembly, and `Muro.IR.elaborate/1`), a refusal `c:lambda`, `c:machine`, `c:stream`, `c:erased`, `c:unsupported`, `c:unboxed`, or `c:string` names the run: `c:lambda: run <name>`, or `c:unboxed: run <name>: <rule>` when the check has a detail. An `Opt` of unboxed data that only a data field carries is `c:unboxed: type <name>: Opt of unboxed data`. `c:machine in <def> (<op>)` and `c:mayfail` are unchanged. The closures backends (JavaScript, Go, Lean, Haskell, and V) keep their messages.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.23.
+- `muro_visor` depends on `{:muro, "~> 0.27.23"}`.
+- Version 0.27.23.
+
+## 0.27.22
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### The wall
+
+The spec-to-evidence wall is proved on the declarative judgment `⊨` (`agda/Muro/Wall/Mode.agda`), for every rule of `⊨⁰`. `no-spec-head-⊨` says a derivation whose mode is not `spec` has no spec-headed subject, where a spec head is `Type`, Π, `Nat`, `Unit`, `Empty`, an identity type, a data type, a product type, ν, `F32`, or nullary `WBool`, through application and annotation. `def-allowed-⊨` says a derivation of a definition, at a successful lookup, obeys the mode table, so `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, and `no-evid-def-in-run-⊨` forbid a spec definition in evidence or a run and an evidence definition in a run. `no-erased-var-⊨` says an erased variable has no derivation outside spec. `at-mode-⊨` says a spec head in a position listed by `AtMode`, such as the body of a λ, the predecessor of `suc`, or a component of a pair, has no derivation outside spec.
+
+On the checker (`agda/Muro/Wall/Frag.agda`), for the fragment `check-sound` covers (`Muro.Frag`), `infer-frag` and `check-frag` say `infer′` and `check′` of a spec head return `fail` outside spec. `infer-def-wall` and `check-def-wall` are the refusal of a definition the mode table forbids, `infer-erased` and `check-erased` the refusal of an erased variable, and `infer-lam-shape`, `infer-su-shape`, `infer-pair-left`, and `check-su-shape` one step into a λ, a successor, or the left of a pair whose immediate subterm is a spec head. `infer-i64`, `check-i64`, `infer-tensor`, and `check-tensor` are the head refusal for `I64` and `Tensor`, which sit outside `Muro.Frag`. These are the `fail` of the clause. They do not pass through `check-sound`, and `chk′` and `miss` are not derivations of the source term.
+
+The manual states these theorems with that scope. Emit's omission of spec and evidence stays trusted and tested, separate from the wall.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.22.
+- `muro_visor` depends on `{:muro, "~> 0.27.22"}`.
+- Version 0.27.22.
+
 ## 0.27.21
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.

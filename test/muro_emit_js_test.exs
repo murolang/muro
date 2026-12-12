@@ -478,13 +478,13 @@ defmodule Muro.EmitJSTest do
     assert File.read!(dmts) == File.read!(dts)
     assert File.read!(mjs) =~ "export function bad(f)"
 
-    assert_raise Mix.Error, ~r/\Ac:lambda\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:lambda: run bad\z/, fn ->
       Mix.Tasks.Muro.Emit.run([lam, "--backend", "zig"])
     end
 
     refute File.exists?(Path.join(dir, "lam.zig"))
 
-    assert_raise Mix.Error, ~r/\Ac:lambda\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:lambda: run bad\z/, fn ->
       Mix.Tasks.Muro.Emit.run([lam, "--backend", "rust"])
     end
 
@@ -494,7 +494,7 @@ defmodule Muro.EmitJSTest do
     File.cp!("examples/vec.muro", vec)
     assert {:ok, _} = Muro.emit_js(vec)
 
-    assert_raise Mix.Error, ~r/\Ac:lambda\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:lambda: run lookup\z/, fn ->
       Mix.Tasks.Muro.Emit.run([vec, "--backend", "zig"])
     end
 
@@ -520,11 +520,11 @@ defmodule Muro.EmitJSTest do
       }
     ]
 
-    assert {:error, "c:lambda"} = Muro.IR.elaborate(bare)
+    assert {:error, "c:lambda: run bad"} = Muro.IR.elaborate(bare)
     assert {:ok, text, _types} = Muro.Emit.JS.render(bare, "bare")
     assert text =~ "=>"
-    assert {:error, "c:lambda"} = Muro.Emit.Zig.render(bare, "bare")
-    assert {:error, "c:lambda"} = Muro.Emit.Rust.render(bare, "bare")
+    assert {:error, "c:lambda: run bad"} = Muro.Emit.Zig.render(bare, "bare")
+    assert {:error, "c:lambda: run bad"} = Muro.Emit.Rust.render(bare, "bare")
 
     {:ok, machine_book} = Muro.Load.file("examples/nx_add.muro")
 
@@ -578,7 +578,8 @@ defmodule Muro.EmitJSTest do
     ]
 
     for {reason, name, message, book} <- refused do
-      assert {:error, ^reason} = Muro.IR.elaborate(book)
+      line = "#{reason}: run #{name}"
+      assert {:error, ^line} = Muro.IR.elaborate(book)
       assert {:error, {:named, ^reason, ^name}} = Muro.IR.elaborate(book, closures: true)
       assert {:error, ^message} = Muro.Emit.JS.render(book, "x")
     end
@@ -594,7 +595,8 @@ defmodule Muro.EmitJSTest do
       checked = Muro.Prelude.for_emit(checked)
 
       if book.refused do
-        assert {:error, "c:unsupported"} = Muro.IR.elaborate(checked)
+        line = "c:unsupported: run #{book.fun}"
+        assert {:error, ^line} = Muro.IR.elaborate(checked)
       else
         assert {:ok, _} = Muro.IR.elaborate(checked)
       end
@@ -615,7 +617,7 @@ defmodule Muro.EmitJSTest do
 
     pick = Path.join(dir, "pick.muro")
 
-    assert_raise Mix.Error, ~r/\Ac:unsupported\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:unsupported: run pick\z/, fn ->
       Mix.Tasks.Muro.Emit.run([pick, "--backend", "zig"])
     end
 

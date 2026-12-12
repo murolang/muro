@@ -2,8 +2,8 @@ AGDA  ?= agda
 # --no-libraries: vendored stdlib ships extra .agda-lib files (tests, cubical).
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
-# The Agda tree — Judgement, Wall, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
@@ -13,7 +13,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe --without-K: no postulates,
-# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
+# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.RecStep`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
 # Each module carries the --safe pragma (plus --guardedness where it is used).
 # agda/muro.agda-lib and AFLAGS add --without-K, so every module is checked
@@ -31,6 +31,11 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # restores the same frame. `compiled` is that bisimulation for every
 # successful closed elaboration of the derivative fragment. An inert
 # slot is not that unfolding.
+# `Muro.RecStep` imports `Muro.Rec`. `_⇄∞_` is the rendezvous step of a
+# `Meets∞` meeting, and `rec-progress` recurses on the finite chain.
+# `Muro.FailDirect` imports `Muro.AsyncFail`. `MeetsF` is the rendezvous
+# meeting on the original processes, and `meet-fail-direct` recurses on
+# the finite chain.
 # Check is structurally recursive on the term, with fuel only where it reduces
 # or where the positivity cover unfolds a definition.
 # Productive is the observation theorem for an accepted unfold. It is --safe --without-K
@@ -137,6 +142,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Session.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Prefix.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Rec.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/RecStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Dual.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Deriv.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DerivRec.agda
@@ -145,6 +151,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Async.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncFail.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/FailDirect.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRecStep.agda
@@ -189,6 +196,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Mode.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Frag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Consistency.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Frag.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tag.agda

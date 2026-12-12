@@ -25,12 +25,12 @@ defmodule Muro.Emit.C do
   and a raw `ν` in a run are refused (`c:stream`). `U8`, `U32`, `U64`,
   and `I64` are passed by value. Signed wrapping goes through `uint64_t`.
   A shift past the width and a division by zero are not evaluated.
-  `F32`, `Tensor`, `addt`, and `packI` are refused (`c:machine`).
+  `F32`, `Tensor`, `addt`, and `packI` are refused (`c:machine: run <name>`).
   A string is `muro__str`: a pointer and an octet length, passed by value.
   Scalar 0 is an octet in that buffer. A lambda applied on the spot is a
   local. An unapplied lambda, and a call of a local function, are
-  `c:lambda`. An unboxed product in a pair, a stream seed, or an
-  `Opt` is `c:unboxed`. A pair field, a stream seed, and an environment
+  `c:lambda: run <name>`. An unboxed product in a pair, a stream seed, or an
+  `Opt` is `c:unboxed: run <name>: <reason>`. A pair field, a stream seed, and an environment
   capture are a `muro__slot`. A `Nat` or a word is the integer bits. A
   pointer, a string, or an all-nullary tag is packed through
   `uintptr_t`, so the same word holds a `Nat` on a 32-bit host. An
@@ -295,7 +295,7 @@ defmodule Muro.Emit.C do
         nm = name_map(book)
 
         with :ok <- Emit.refuse_may_fail(book),
-             :ok <- Emit.refuse_unboxed_opt(book, funs),
+             :ok <- Rep.check(funs, book),
              {:ok, sigs, _texts, _extras} <- compile_funs(funs, book, nm),
              {:ok, groups, _} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
           {:ok, c_outline(book, sigs, groups)}
@@ -369,7 +369,8 @@ defmodule Muro.Emit.C do
     path = Keyword.get(opts, :path, stem <> ".muro")
 
     with :ok <- validate_c_prefix(prefix),
-         {:ok, funs} <- IR.elaborate(book, refuse_f32: true) do
+         {:ok, funs} <- IR.elaborate(book, refuse_f32: true),
+         :ok <- Rep.check(funs, book) do
       nm = name_map(book, prefix)
 
       looped =
@@ -384,7 +385,6 @@ defmodule Muro.Emit.C do
           strings? = strings_image?(funs) or data_field_string?(book)
 
           with :ok <- Emit.refuse_may_fail(book),
-               :ok <- Emit.refuse_unboxed_opt(book, funs),
                {:ok, opt_src} <- opt_typedefs(funs, book, bytes?, prefix),
                {:ok, sess_h, sess_c} <-
                  Muro.Emit.C.Session.fragments(book, path, nm, sigs,
@@ -777,9 +777,18 @@ defmodule Muro.Emit.C do
     |> Enum.filter(fn {fun, _} -> Map.has_key?(io, fun.name) end)
     |> Enum.reduce_while({:ok, [], []}, fn {fun, _}, {:ok, protos, defs} ->
       case compile_io(fun, book, names, by_name, step_map, nm, prefix, io) do
-        {:ok, proto, text, []} -> {:cont, {:ok, protos ++ [proto], defs ++ [text]}}
-        {:ok, _proto, _text, _more} -> {:halt, {:error, "c:unsupported"}}
-        {:error, _} = err -> {:halt, err}
+        {:ok, proto, text, []} ->
+          {:cont, {:ok, protos ++ [proto], defs ++ [text]}}
+
+        {:ok, _proto, _text, _more} ->
+          {:halt,
+           {:error, IR.attach_run("c:unsupported: in-place body is not one call", fun.name)}}
+
+        {:error, msg} when is_binary(msg) ->
+          {:halt, {:error, IR.attach_run(msg, fun.name)}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
     |> case do
@@ -910,7 +919,11 @@ defmodule Muro.Emit.C do
 
       {:ok, sig, "#{decl(sig)} {\n#{body}\n}", st.envs ++ st.steps}
     end
+    |> name_emit(fun.name)
   end
+
+  defp name_emit({:error, msg}, name) when is_binary(msg), do: {:error, IR.attach_run(msg, name)}
+  defp name_emit(other, _name), do: other
 
   defp fun_state(names, book, by_name, step_map, nm, prefix, io, file_scope, scope) do
     %{
@@ -990,6 +1003,7 @@ defmodule Muro.Emit.C do
       head = "__attribute__((unused)) static void #{Map.fetch!(io, fun.name)}(#{args})"
       {:ok, head <> ";", "#{head} {\n#{body}\n}", st.envs ++ st.steps}
     end
+    |> name_emit(fun.name)
   end
 
   defp decl(sig) do
@@ -1066,7 +1080,7 @@ defmodule Muro.Emit.C do
         {:ok, {"", adapt(c, lay, expect, st), adapted_lay(lay, expect, st), st}}
 
       nil ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: unbound variable"}
     end
   end
 
@@ -1149,7 +1163,7 @@ defmodule Muro.Emit.C do
     with {:ok, {pre, ea, la, st}} <- emit_ir(a, env, st, "void *"),
          {:ok, {pre2, eb, lb, st}} <- emit_ir(b, env, st, "void *") do
       if Rep.value_lay?(st.book, la) or Rep.value_lay?(st.book, lb) do
-        {:error, "c:unboxed"}
+        {:error, "c:unboxed: unboxed value in a pair"}
       else
         {:ok,
          {squash([pre, pre2]),
@@ -1222,7 +1236,7 @@ defmodule Muro.Emit.C do
       pointer_lays = [seed_lay | Enum.map(slots, fn {_n, _f, _tm, lay} -> lay end)]
 
       if Enum.any?(pointer_lays, &Rep.value_lay?(st.book, &1)) do
-        {:error, "c:unboxed"}
+        {:error, "c:unboxed: unboxed value in a stream"}
       else
         with {:ok, {cpre, outers, st}} <- emit_outers(slots, env, st) do
           {env_ty, env_src, env_ex, st} = alloc_env(slots, outers, id, st)
@@ -1355,7 +1369,7 @@ defmodule Muro.Emit.C do
     just = Map.get(st.nm.ctors, {"Maybe", "just"})
 
     if nothing == nil or just == nil do
-      {:error, "c:unsupported"}
+      {:error, "c:unsupported: sliceUncons needs the Maybe constructors"}
     else
       with {:ok, {pre, ex, _, st}} <- emit_ir(s, env, st, slice_ty()) do
         {out, st} = news(st)
@@ -1499,7 +1513,11 @@ defmodule Muro.Emit.C do
     end
   end
 
-  defp emit_ir0(_other, _env, _st, _expect), do: {:error, "c:unsupported"}
+  defp emit_ir0(other, _env, _st, _expect), do: {:error, no_c(other)}
+
+  defp no_c(tm) when is_tuple(tm), do: "c:unsupported: #{elem(tm, 0)} has no C lowering"
+  defp no_c(tm) when is_atom(tm), do: "c:unsupported: #{tm} has no C lowering"
+  defp no_c(_tm), do: "c:unsupported: term has no C lowering"
 
   # A nullary constructor of an enum-scalar type is the enumerator.
   # The function is still emitted for a host that calls it.
@@ -1881,7 +1899,7 @@ defmodule Muro.Emit.C do
   defp emit_switch({:data, dname}, pre, ex, arms, env, st, expect) do
     case find_data(st.book, dname) do
       nil ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: match on unknown data"}
 
       data ->
         if enum_if?(data, arms) do
@@ -1981,7 +1999,8 @@ defmodule Muro.Emit.C do
     end
   end
 
-  defp emit_switch(_kind, _pre, _ex, _arms, _env, _st, _expect), do: {:error, "c:unsupported"}
+  defp emit_switch(_kind, _pre, _ex, _arms, _env, _st, _expect),
+    do: {:error, "c:unsupported: match has no C lowering"}
 
   # All-nullary data is the tag itself. An unboxed struct is matched on
   # `.tag`. A boxed struct is matched on `->tag`.
@@ -2118,7 +2137,7 @@ defmodule Muro.Emit.C do
     fields = if ctor, do: live_fields(ctor, st.book, st.prefix), else: []
 
     if ctor == nil or tag == nil or length(fields) != length(binders) do
-      {:error, "c:unsupported"}
+      {:error, "c:unsupported: match arm does not bind the constructor"}
     else
       member = spell(cname)
 
@@ -2166,7 +2185,7 @@ defmodule Muro.Emit.C do
   defp fetch_step(st, name) do
     case Map.fetch(st.steps_by_name, name) do
       {:ok, step} -> {:ok, step}
-      :error -> {:error, "c:unsupported"}
+      :error -> {:error, "c:unsupported: stream step has no lowering"}
     end
   end
 
@@ -2176,7 +2195,7 @@ defmodule Muro.Emit.C do
     case rest do
       [] -> {:ok, {nil, cap_ps}}
       [seed] -> {:ok, {seed, cap_ps}}
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: stream step has more than one seed"}
     end
   end
 
@@ -2638,7 +2657,8 @@ defmodule Muro.Emit.C do
     {:ok, {pre, tmp, {:opt, k}, st}}
   end
 
-  defp word_c(_k, _op, _args, _st, _expect), do: {:error, "c:unsupported"}
+  defp word_c(_k, _op, _args, _st, _expect),
+    do: {:error, "c:unsupported: word operation has no C lowering"}
 
   defp of_nat_c(:u64, nat), do: "(uint64_t)(#{nat})"
   defp of_nat_c(:u32, nat), do: "(uint32_t)(#{nat})"
@@ -2815,7 +2835,7 @@ defmodule Muro.Emit.C do
       |> Enum.uniq()
 
     if Enum.any?(payloads, &Rep.value_opt_payload?(book, &1)) do
-      {:error, "c:unboxed"}
+      {:error, "c:unboxed: Opt of unboxed data"}
     else
       {:ok, Enum.map_join(payloads, "\n", &opt_typedef(&1, book, prefix))}
     end
@@ -3915,7 +3935,7 @@ defmodule Muro.Emit.C do
     else
       case Map.get(st.steps_by_name, name) do
         nil ->
-          {:error, "c:unsupported"}
+          {:error, "c:unsupported: fold step has no lowering"}
 
         fun ->
           case emit_fold_fun(fun, st) do
@@ -5819,7 +5839,7 @@ defmodule Muro.Emit.C do
       {:ok, {squash(pres), "#{twin}(#{Enum.join(exprs, ", ")})", c, st}}
     else
       {:error, _} = err -> err
-      _ -> {:error, "c:unsupported"}
+      _ -> {:error, "c:unsupported: in-place call is not the twin"}
     end
   end
 

@@ -24,6 +24,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend fsm
       mix muro.emit path.muro --backend exunit
       mix muro.emit path.muro --backend pytest
+      mix muro.emit path.muro --backend pytest --checker-only
       mix muro.emit path.muro --backend rust-test
       mix muro.emit path.muro --backend csharp-test
       mix muro.emit path.muro --backend family-json
@@ -61,7 +62,12 @@ defmodule Mix.Tasks.Muro.Emit do
   `--impl` bakes another Python module into the file. `MURO_IMPL_<STEM>`
   selects a module when the tests run. A book with a session, a
   choreography, or a keyed family also carries the order checker and
-  one order test per protocol in that module. A graph the checker
+  one order test per protocol in that module. `--checker-only` prints
+  that checker alone. The module imports only the standard library,
+  and nothing is written. A book with no session, choreography, or
+  keyed family is refused, and a graph the checker cannot prepare is
+  refused. The equation module is not printed. `--impl` and
+  `--imports` do not change the checker. Without the flag, a graph the checker
   cannot prepare leaves the equation module and prints
   `pytest: order checks not emitted:` on standard error. Skipped
   equations are listed on standard error, then a line
@@ -188,7 +194,15 @@ defmodule Mix.Tasks.Muro.Emit do
   book and names the caller, the callee, and the reason. Nothing is
   written. A book whose every run is skipped is refused. Without the
   flag, one run outside the fragment still refuses the whole book.
+  The message is `asm:scope: run <name>: <reason>`, the first such
+  run in book order, and the reason is the check that failed.
   Spec and evidence stay omitted. Proofs are unchanged.
+
+  `--explain` prints one such line per run outside the fragment, in
+  book order, and writes no file. Absent, only the first line is
+  printed. A book inside the fragment emits the same file either way.
+  With `--asm-skip-unsupported` each skipped run is already named,
+  and `--explain` does not change that file.
 
   `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
   including the Nat runtime, protocol helpers, and session labels.

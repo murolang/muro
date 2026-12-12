@@ -216,9 +216,9 @@ defmodule Muro.EmitAsmTest do
   @edge64 [0, 1, 1 <<< 31, 1 <<< 32, (1 <<< 32) + 1, 1 <<< 63, (1 <<< 63) - 1, (1 <<< 64) - 1]
 
   # Nat wrappers of frame.muro are outside the protocol fragment.
-  # A strict emit is asm:scope. --asm-skip-unsupported skips those four
-  # and emits the rest. This comparison drops them so the strict image
-  # is the protocol fragment.
+  # A strict emit is `asm:scope: run <name>: <reason>`.
+  # --asm-skip-unsupported skips those four and emits the rest. This
+  # comparison drops them so the strict image is the protocol fragment.
   @nat_wrappers ~w(headKindAt headLen headSize codeOk)
 
   test "utf8Step, byteClass, and owed run every state and octet on QEMU" do
@@ -1515,10 +1515,14 @@ defmodule Muro.EmitAsmTest do
       {skipped_path, stderr} =
         emit_asm_opts!(dir, stem, ["--asm-skip-unsupported"])
 
-      assert stderr == Enum.map_join(names, "", &"asm: skipped #{&1}: asm:scope\n")
+      assert stderr ==
+               Enum.map_join(names, "", fn name ->
+                 "asm: skipped #{name}: #{wrapper_scope(name)}\n"
+               end)
+
       skipped = File.read!(skipped_path)
 
-      assert Enum.map(names, &"@ skipped: #{&1}: asm:scope")
+      assert Enum.map(names, &"@ skipped: #{&1}: #{wrapper_scope(&1)}")
              |> Enum.all?(&(&1 in String.split(skipped, "\n")))
 
       for name <- names do
@@ -1551,13 +1555,13 @@ defmodule Muro.EmitAsmTest do
     {_http, http_err} = emit_asm_opts!(dir, "http", ["--asm-prefix", "http_"])
     assert http_err == ""
     {_ws, ws_err} = emit_asm_opts!(dir, "ws", ["--asm-skip-unsupported", "--asm-prefix", "ws_"])
-    assert ws_err == "asm: skipped wrap: asm:scope\n"
+    assert ws_err == "asm: skipped wrap: asm:scope: run wrap: result has layout Nat\n"
 
     http = File.read!(Path.join(dir, "http.s"))
     ws = File.read!(Path.join(dir, "ws.s"))
     assert http =~ ".global http_has\n"
     assert ws =~ ".global ws_has\n"
-    assert ws =~ "@ skipped: wrap: asm:scope"
+    assert ws =~ "@ skipped: wrap: asm:scope: run wrap: result has layout Nat"
     refute ws =~ ~r/(?m)^wrap:$/
     refute ws =~ "ws_wrap"
     refute http =~ "\nhas:"
@@ -2379,6 +2383,16 @@ defmodule Muro.EmitAsmTest do
     assert File.regular?(s)
     s
   end
+
+  defp wrapper_scope("headKindAt"),
+    do: "asm:scope: run headKindAt: parameter mx has layout Nat"
+
+  defp wrapper_scope("headLen"), do: "asm:scope: run headLen: result has layout Nat"
+  defp wrapper_scope("headSize"), do: "asm:scope: run headSize: result has layout Nat"
+  defp wrapper_scope("codeOk"), do: "asm:scope: run codeOk: parameter c has layout Nat"
+
+  defp wrapper_scope("upgradeOf"),
+    do: "asm:scope: run upgradeOf: parameter nVersion has layout Nat"
 
   defp emit_asm_opts!(dir, name, flags) do
     path = Path.join(dir, "#{name}.muro")

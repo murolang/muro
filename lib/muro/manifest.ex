@@ -32,7 +32,15 @@ defmodule Muro.Manifest do
       module name. A `:pytest` entry on a book with a session, a
       choreography, or a keyed family also emits the order checker
       and one order test per protocol. The header comment and the
-      target rules are unchanged. For `:rust_test`, `impl:` is a Rust path. For
+      target rules are unchanged. `checker:` is only valid for
+      `:pytest`. It is a relative path ending in `.py`. That file is
+      the order checker, and it imports only the standard library.
+      The test file imports it. Each directory and the file stem is a
+      Python identifier and not a keyword. `pkg/order/__init__.py` is
+      the module `pkg.order`. `__init__.py` at the project root is
+      refused. The path is not the test target. In `muro.toml` the
+      key is `checker`. Omitted, the checker stays in the test file.
+      For `:rust_test`, `impl:` is a Rust path. For
       `:csharp_test`, `impl:` is a C# type name. An optional
       `imports:` boolean is valid for all four.
       `imports: true` collects closed equations from the files that
@@ -90,10 +98,11 @@ defmodule Muro.Manifest do
   Any other key is an error, and the message names it.
   """
 
-  defstruct [:version, :fuel, :modules, :deps, :source, backend: nil]
+  defstruct [:version, :fuel, :modules, :deps, :source, backend: nil, refused: []]
 
-  @keys [:backend, :fuel, :modules, :muro, :muro_deps]
-  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime]
+  @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
+  @refused_keys [:against, :book, :breaks]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -220,6 +229,7 @@ defmodule Muro.Manifest do
       {fuel, errors} = take_fuel(term, errors)
       {backend, errors} = take_backend(term, errors)
       {modules, errors} = take_modules(term, root, errors)
+      {refused, errors} = take_refused(term, root, errors)
       {deps, errors} = take_deps(term, errors)
 
       if errors == [] do
@@ -229,6 +239,7 @@ defmodule Muro.Manifest do
            fuel: fuel,
            backend: backend,
            modules: modules,
+           refused: refused,
            deps: deps,
            source: nil
          }}
@@ -774,6 +785,160 @@ defmodule Muro.Manifest do
     end
   end
 
+  defp take_refused(term, root, errors) do
+    case Keyword.fetch(term, :refused) do
+      :error ->
+        {[], errors}
+
+      {:ok, entries} when is_list(entries) ->
+        validate_refused(entries, root, errors)
+
+      {:ok, other} ->
+        {[], errors ++ ["manifest refused: must be a list, got: #{inspect(other)}"]}
+    end
+  end
+
+  defp validate_refused(entries, root, errors) do
+    {kept, errors} =
+      entries
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], errors}, fn {entry, index}, {kept, errors} ->
+        {entry, entry_errors} = validate_refused_entry(entry, index, root)
+        kept = if entry == nil, do: kept, else: kept ++ [entry]
+        {kept, errors ++ entry_errors}
+      end)
+
+    {kept, errors}
+  end
+
+  defp validate_refused_entry(entry, index, root) do
+    if Keyword.keyword?(entry) do
+      finish_refused(entry, index, root)
+    else
+      {nil, ["refused entry #{index} is not a keyword list, got: #{inspect(entry)}"]}
+    end
+  end
+
+  defp finish_refused(entry, index, root) do
+    unknown =
+      entry
+      |> Keyword.keys()
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 in @refused_keys))
+      |> Enum.sort()
+
+    repeated =
+      entry
+      |> Keyword.keys()
+      |> Enum.frequencies()
+      |> Enum.filter(fn {_key, count} -> count > 1 end)
+      |> Enum.map(fn {key, _count} -> key end)
+      |> Enum.sort()
+
+    key_errors =
+      Enum.map(unknown, &"refused entry #{index}: unknown key #{&1}") ++
+        Enum.map(repeated, &"refused entry #{index}: repeats #{&1}")
+
+    {book, book_errors} = refused_book(entry, index, root)
+    {breaks, breaks_errors} = refused_breaks(entry, index)
+    {against, against_errors} = refused_against(entry, index, root)
+
+    errors = key_errors ++ book_errors ++ breaks_errors ++ against_errors
+
+    entry =
+      if book && breaks && errors == [] do
+        %{book: book, breaks: breaks, against: against}
+      end
+
+    {entry, errors}
+  end
+
+  defp refused_book(entry, index, root) do
+    case Keyword.fetch(entry, :book) do
+      :error ->
+        {nil, ["refused entry #{index}: missing book"]}
+
+      {:ok, book} ->
+        refused_path(book, index, root, "book")
+    end
+  end
+
+  defp refused_against(entry, index, root) do
+    case Keyword.fetch(entry, :against) do
+      :error ->
+        {nil, []}
+
+      {:ok, against} ->
+        refused_path(against, index, root, "against")
+    end
+  end
+
+  defp refused_path(path, index, root, noun) do
+    case normalize_inside(root, path) do
+      {:ok, rel} ->
+        if File.regular?(Path.expand(rel, root)) do
+          {rel, []}
+        else
+          {nil, ["refused entry #{index}: missing #{noun} #{rel}"]}
+        end
+
+      {:error, :outside} ->
+        {nil, ["refused entry #{index}: #{noun} is outside the project: #{inspect(path)}"]}
+
+      :bad ->
+        {nil,
+         [
+           "refused entry #{index}: #{noun} must be a relative path inside the project, got: #{inspect(path)}"
+         ]}
+    end
+  end
+
+  defp refused_breaks(entry, index) do
+    case Keyword.fetch(entry, :breaks) do
+      :error ->
+        {nil, ["refused entry #{index}: missing breaks"]}
+
+      {:ok, name} when is_binary(name) ->
+        normalize_breaks([name], index)
+
+      {:ok, names} when is_list(names) ->
+        normalize_breaks(names, index)
+
+      {:ok, other} ->
+        {nil,
+         [
+           "refused entry #{index}: breaks must be a string or a list of strings, got: #{inspect(other)}"
+         ]}
+    end
+  end
+
+  defp normalize_breaks([], index), do: {nil, ["refused entry #{index}: breaks is empty"]}
+
+  defp normalize_breaks(names, index) do
+    cond do
+      Enum.any?(names, &(not is_binary(&1))) ->
+        {nil,
+         [
+           "refused entry #{index}: breaks must be a string or a list of strings, got: #{inspect(names)}"
+         ]}
+
+      Enum.any?(names, &(&1 == "")) ->
+        {nil, ["refused entry #{index}: breaks must name a requirement"]}
+
+      name = repeated_break(names) ->
+        {nil, ["refused entry #{index}: breaks repeats #{name}"]}
+
+      true ->
+        {names, []}
+    end
+  end
+
+  defp repeated_break(names) do
+    names
+    |> Enum.frequencies()
+    |> Enum.find_value(fn {name, count} -> if count > 1, do: name end)
+  end
+
   defp take_modules(term, root, errors) do
     case Keyword.fetch(term, :modules) do
       :error ->
@@ -865,6 +1030,9 @@ defmodule Muro.Manifest do
     {c_prefix, c_prefix_errors} = take_c_prefix(opts, kind, kind_errors == [], index)
     {runtime, runtime_errors} = take_runtime(opts, kind, kind_errors == [], index)
 
+    {checker, checker_errors} =
+      take_checker(opts, kind, kind_errors == [], target_rel, index, root)
+
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
         extension_errors(kind, target_rel, index)
@@ -878,7 +1046,8 @@ defmodule Muro.Manifest do
         target_errors ++
         opt_errors ++
         kind_errors ++
-        impl_errors ++ import_errors ++ c_prefix_errors ++ runtime_errors ++ ext_errors
+        impl_errors ++
+        import_errors ++ c_prefix_errors ++ runtime_errors ++ checker_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
@@ -890,7 +1059,8 @@ defmodule Muro.Manifest do
           impl: impl,
           imports: imports,
           c_prefix: c_prefix,
-          runtime: runtime
+          runtime: runtime,
+          checker: checker
         }
       end
 
@@ -1063,6 +1233,61 @@ defmodule Muro.Manifest do
           end
 
         if errors == [], do: {value, []}, else: {nil, errors}
+    end
+  end
+
+  # The order checker as its own module. Omitted, the checker stays
+  # in the pytest file. The path is reserved as a target afterwards.
+  defp take_checker(opts, kind, kind_ok?, target_rel, index, root) do
+    case Keyword.fetch(opts, :checker) do
+      :error ->
+        {nil, []}
+
+      {:ok, value} ->
+        cond do
+          kind_ok? and kind != :pytest ->
+            {nil, ["modules entry #{index}: checker: is only valid for kind: :pytest"]}
+
+          not (is_binary(value) and String.ends_with?(value, ".py")) ->
+            {nil,
+             [
+               "modules entry #{index}: checker must be a path ending in .py, got: #{inspect(value)}"
+             ]}
+
+          true ->
+            case normalize_inside(root, value) do
+              {:ok, rel} ->
+                cond do
+                  is_binary(target_rel) and rel == target_rel ->
+                    {nil, ["modules entry #{index}: checker equals target #{rel}"]}
+
+                  File.dir?(Path.expand(rel, root)) ->
+                    {nil, ["modules entry #{index}: checker is a directory: #{rel}"]}
+
+                  true ->
+                    case Muro.Emit.Pytest.checker_module(rel) do
+                      {:ok, _mod} ->
+                        {rel, []}
+
+                      {:error, detail} ->
+                        {nil,
+                         [
+                           "modules entry #{index}: checker #{rel} is not a Python module (#{detail})"
+                         ]}
+                    end
+                end
+
+              {:error, :outside} ->
+                {nil,
+                 ["modules entry #{index}: checker is outside the project: #{inspect(value)}"]}
+
+              :bad ->
+                {nil,
+                 [
+                   "modules entry #{index}: checker must be a relative path inside the project ending in .py, got: #{inspect(value)}"
+                 ]}
+            end
+        end
     end
   end
 
@@ -1262,6 +1487,13 @@ defmodule Muro.Manifest do
       {_header, more, seen} = validate_target(header, index, root, seen)
       {seen, errors ++ more}
     end)
+  end
+
+  # A pytest `checker` file is an output, reserved the same way as
+  # the `.h` beside a C target.
+  defp reserve_header(%{kind: :pytest, checker: rel}, index, root, seen) when is_binary(rel) do
+    {_rel, errors, seen} = validate_target(rel, index, root, seen)
+    {seen, errors}
   end
 
   defp reserve_header(_entry, _index, _root, seen), do: {seen, []}

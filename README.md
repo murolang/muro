@@ -147,7 +147,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | WGSL | `--backend wgsl` | U32 and U8 compute kernels, F32 element kernels, and a wgpu crate in `--out DIR`. See [GPU](manual/gpu.md). |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
-| pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families |
+| pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families. `--checker-only` prints the order checker, which imports only the standard library |
 | Rust tests | `--backend rust-test` | the same equations as Rust tests |
 | C# tests | `--backend csharp-test` | the same equations as C# xUnit |
 | Family JSON | `--backend family-json` | hold graph as JSON |
@@ -195,7 +195,7 @@ end
 
 What is proved is a fragment of Agda Check. The program you run is the Elixir checker, an unproved mirror of that procedure. You never install Agda. `muro check` is the whole interface.
 
-For that fragment (functions, data, pairs, equality, streams), `check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold, not the source λ), or `miss` (a premise is not at the type its rule requires). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
+For that fragment (functions, data, pairs, equality, streams), `check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold, not the source λ), or `miss` (a premise is not at the type its rule requires). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `def-allowed-⊨`, `no-erased-var-⊨`, and `at-mode-⊨`. On `Muro.Frag`, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec. Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
 
 Consistency is `Empty-nf` (and `Empty-nf⊨` for `⊨`): no closed normal evidence term has type Empty. Closed evidence makes progress (`progress-⇐`). Both hold for every signature. A reduction step keeps the type of closed evidence of Empty when the signature is `WfSig` (`preservation-σ`). `WfSig` needs the trusted hypothesis `Real` (every body is `chk`). `FragSig` is a trusted hypothesis of `WfData` (`checkDatas-sound`). `checkSig` does not derive `FragSig`. `GoodSig` is the hypothesis `Muro.Soundness` uses. The checker does not compare names. Index types are never `⊢`-checked. `Empty-evid` is not proved. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate. Do not cite `Empty-evid`.
 

@@ -54,10 +54,10 @@ defmodule Muro.EmitF32Test do
     book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     path = "examples/real_proj.muro"
 
-    assert {:error, "c:machine"} = Muro.Emit.C.prepare(book, "real_proj")
-    assert {:error, "c:machine"} = Muro.Emit.Rust.render(book, "real_proj")
-    assert {:error, "c:machine"} = Muro.Emit.Zig.render(book, "real_proj")
-    assert {:error, "c:machine"} = Muro.Emit.Asm.render(book, "real_proj")
+    assert {:error, "c:machine: run hold"} = Muro.Emit.C.prepare(book, "real_proj")
+    assert {:error, "c:machine: run hold"} = Muro.Emit.Rust.render(book, "real_proj")
+    assert {:error, "c:machine: run hold"} = Muro.Emit.Zig.render(book, "real_proj")
+    assert {:error, "c:machine: run hold"} = Muro.Emit.Asm.render(book, "real_proj")
 
     assert {:error, "c:machine in hold (F32)"} =
              Muro.Emit.JS.render(book, "real_proj", path: path)
@@ -79,7 +79,7 @@ defmodule Muro.EmitF32Test do
   test "a U32 kernel book keeps the lambda refusal", %{pure: _book} do
     {:ok, book} = Muro.Load.file("examples/gpu_kernels.muro")
     assert {:ok, ^book, []} = Muro.Emit.F32Refuse.prepare(book, :c)
-    assert {:error, "c:lambda"} = Muro.Emit.C.prepare(book, "gpu_kernels")
+    assert {:error, "c:lambda: run saxpy"} = Muro.Emit.C.prepare(book, "gpu_kernels")
   end
 
   test "c, rust, and zig name the operator", %{pure: book} do
