@@ -1,10 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.27.38
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files. `--backend v` without `--contracts` writes the same file as before.
 
 `--backend v --contracts` writes `requires` and `ensures` on a run that has proved, axiom-free evidence of the form the V section of [Emit](manual/emit.md) describes. A contract is attached when the emitted body is a straight return that `v verify` checks under the clauses. Casts in that body are in range once the `requires` lines are assumed, and arithmetic stays inside each result type. A bounded search keeps the requires lines only when a concrete assignment of the parameters makes every one true, under the width, signedness, and overflow rules of the V types. A slice length is at least 0. When that search finds no such assignment, the run is emitted without a contract. A `noti` of a `U8` drops the contract the same way. V promotes `~` of a `u8` or a `u16` to a signed int, and those bits are not the unsigned residue. `noti` of a `U32` or a `U64` stays. A run whose body calls a wrapping helper or a shift helper, or whose body casts a value outside the result type, is emitted as it is without the flag. An `I64` literal in a clause is its signed value, from `i64(-9223372036854775808)` through `i64(9223372036854775807)`. The file then needs a V that accepts those clauses. `v verify` checks the generated V. That check is V's solver, independent of muro's proof check. A run with no such evidence is emitted as before. When no run gains a clause, the file is the same bytes as without the flag.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.38, with one line for `examples/v_contracts.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.38"}`.
+- Version 0.27.38.
+
+## 0.27.37
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend asm` lowers `I64` in the zero-heap protocol image (#398), in both the register-allocated image and the slot image. An `I64` has the `U64` layout: two words, low then high, 8-byte aligned, returned in `r0`/`r1`. A two-word argument starts in an even register pair, and a stack spill is 8-byte aligned. `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `eqi`, and `shli` are the bit-pattern operations. `lti` and `lei` are signed. `shri` is an arithmetic shift: an amount of 64 or more is 0 when the sign bit is clear and all-ones when it is set. `divi` and `remi` are `wnone` for a zero divisor and for the minimum over -1. The quotient truncates toward zero and the remainder takes the sign of the dividend. `subi` of zero negates, and the minimum negates to itself. `addc`, `subc`, and `mulc` are `Opt I64` and are `wnone` when the signed result lies outside [-2^63, 2^63-1]. A cast between `U64` and `I64` keeps the bits. `asU8` and `asU32` keep the low bits. `asI64` of `U8` or `U32` zero-extends. `toI64` of a closed `Nat` is the low 64 bits. The helpers are Thumb-1. A book that does not use `I64` emits the same file.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.37.
+- `muro_visor` depends on `{:muro, "~> 0.27.37"}`.
+- Version 0.27.37.
+
+## 0.27.36
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` checks an evidence field `Le a b` on decode and omits it on encode, and it reads and writes `map_of` as a dict (#491). The decoded tuple carries `None` in an evidence position. The same backend writes a `.pyi` stub beside the module. That stub types the wire and the tuple, including the shapes from 0.27.35: `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string`. A `map_of` whose key or value is one of those shapes uses that codec. `examples/repr_names.muro` emits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.36.
+- `muro_visor` depends on `{:muro, "~> 0.27.36"}`.
+- Version 0.27.36.
+
+## 0.27.35
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` decodes and encodes `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string` (#486). Before, one such field anywhere in a book refused the whole Python module. `interned string` keeps the name in the table passed through decode and encode, the same way JavaScript does: `by_name` maps the string to an `int` index, and `by_index` maps the decimal text of that index to the string. A new name is added to a copy of the table, and the table passed in is left as it was. `timestamp` reads an ISO-8601 string with an offset as an `int` of seconds since the Unix epoch and writes UTC with `Z` and no fraction. `timestamp minutes` is that instant in minutes. A plain `integer string` reads one or more digits, and decode of a value above 1_000_000 is `nat_too_large`, as in JavaScript. The new helpers are written only for a book that uses one of these shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.35.
+- `muro_visor` depends on `{:muro, "~> 0.27.35"}`.
+- Version 0.27.35.
 
 ## 0.27.34
 

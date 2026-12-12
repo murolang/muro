@@ -168,6 +168,25 @@ defmodule Muro.ManifestTest do
     assert message =~ "duplicate target lib/one.ex (modules entries 1 and 2)"
   end
 
+  test "a python target reserves the pyi beside it" do
+    dir = tmp_dir()
+    write_book(dir, "ok.muro")
+
+    assert {:error, message} =
+             Muro.Manifest.validate(
+               [
+                 muro: "1.0.0",
+                 modules: [
+                   {"ok.muro", One, "lib/half.pyi"},
+                   {"ok.muro", "lib/half.py", [kind: :python]}
+                 ]
+               ],
+               dir
+             )
+
+    assert message =~ "duplicate target lib/half.pyi (modules entries 1 and 2)"
+  end
+
   test "rejects a module atom that is not an alias" do
     dir = tmp_dir()
     write_book(dir, "ok.muro")

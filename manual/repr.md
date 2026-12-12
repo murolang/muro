@@ -126,7 +126,7 @@ repr Span := map { "lo" => integer, "hi" => integer }
 
 `ord` is the evidence field at index 2. `%{"lo" => 1, "hi" => 4}` decodes, and encode writes `%{"lo" => 1, "hi" => 4}`. `%{"lo" => 5, "hi" => 2}` is `{:error, {[], {:constraint, :span, 2}}}`.
 
-The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, and Go carries `nil`. Encode does not read that position.
+The decoded Elixir value carries `:tt` in the evidence position. JavaScript carries `null` there, Go carries `nil`, and Python carries `None`. Encode does not read that position.
 
 Map keys are the string or atom literals as written. A repeated key is refused. Without `open`, a key the repr does not list is `{:unexpected_key, key}`. With `open`, a key that names no declared key is ignored, whether it is an atom or a string. It is not kept, so `decode(encode(v), table)` is still `{:ok, v, table}`.
 
@@ -326,7 +326,7 @@ A fraction is a dot and one or more digits. It is accepted only when every digit
 
 `else` does not follow these shapes. `repr Nat := timestamp else 0` stays `Nat is represented by integer`.
 
-In JavaScript, plain `integer` and `integer string` decode values up to 1_000_000. `integer wide`, `decimal wide`, and `signed wide` do not. `timestamp` decodes to a bigint. The cap, the scale, and the sign are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
+In JavaScript and Python, plain `integer` and `integer string` decode values up to 1_000_000. `integer wide`, `decimal wide`, and `signed wide` do not. `timestamp` decodes to a JavaScript bigint or a Python `int`. On Elixir a plain `integer string` has no numeric cap. The cap, the scale, and the sign are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
 
 Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock.
 
