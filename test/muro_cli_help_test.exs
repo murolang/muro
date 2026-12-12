@@ -43,6 +43,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/emit",
     "https://muro-lang.dev/docs/gpu",
     "https://muro-lang.dev/docs/haskell",
+    "https://muro-lang.dev/docs/python",
     "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/gen",
@@ -265,6 +266,7 @@ defmodule Muro.CliHelpTest do
           "zig",
           "asm",
           "js",
+          "python",
           "go",
           "v",
           "lean",
@@ -297,7 +299,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"
@@ -585,9 +587,9 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, argv) do
-    # The documented lean and haskell examples are a book that is only a run.
-    # The default book is a session, which both refuse. An --expect-refused
-    # example needs a book whose named requirement fails.
+    # The documented lean, haskell, and python examples are a book that is
+    # only a run. The default book is a session, which those backends refuse.
+    # An --expect-refused example needs a book whose named requirement fails.
     text =
       cond do
         "--expect-refused" in argv -> @refused_book
@@ -612,7 +614,7 @@ defmodule Muro.CliHelpTest do
 
   defp run_only_backend?(argv) do
     case Enum.split_while(argv, &(&1 != "--backend")) do
-      {_, ["--backend", backend | _]} -> backend in ["lean", "haskell"]
+      {_, ["--backend", backend | _]} -> backend in ["lean", "haskell", "python"]
       _ -> false
     end
   end

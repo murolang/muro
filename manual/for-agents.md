@@ -125,6 +125,8 @@ lib/muro/emit/go_choreo.ex   one choreography monitor, and one per-key monitor f
 lib/muro/emit/go_family.ex   one keyed-family dispatcher; `go_family_engine.go` is the step, the same decisions as `Muro.Family.Step`, including `for every key` steps and once steps with no hold
 lib/muro/emit/family_outline.ex  the hold graph as JSON (`--backend family-json`, `kind: :family_json`) and as Mermaid (`--backend mermaid`, `kind: :mermaid`); a rule ends with `"doc"` when the constructor or the once step carries one, and Mermaid draws `id["name<br/>doc"]` or `id(["name<br/>doc"])`; no doc leaves both texts as they were
 lib/muro/emit/js.ex     a closed run book as an ES module, with a `.d.ts` and a `.d.mts` (`--backend js`); a session the machine can represent is a synchronous stepper beside the runs
+lib/muro/emit/python.ex one Python module for the run functions (`--backend python`, `kind: :python`); the file name is the stem pytest imports, or `<name>_muro` when that name is a standard-library module or a hard keyword (`string.muro` is `string_muro.py`); `MURO_IMPL_<STEM>` overrides the import and is the book stem; values match the pytest literals; a self-tail call is a loop; other named recursion is a trampoline
+lib/muro/emit/python_repr.ex a `repr` as `decode_*` and `encode_*` in that module; the decoded value is the pytest shape
 lib/muro/emit/js_host.ex a `move cross` and a `read cross` are `create(host)`; a stay is not a call
 lib/muro/emit/js_session.ex a session the machine can represent, as a synchronous stepper
 lib/muro/emit/js_repr.ex a `repr` as `decode_*` and `encode_*` beside the runs
@@ -206,7 +208,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.28`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.27.30`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -219,7 +221,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.27.28.ez
+mix archive.install muro-0.27.30.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -315,7 +317,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.27.28
+Muro v0.27.30
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -466,6 +468,7 @@ Docs: [Emit](https://muro-lang.dev/docs/emit), [GPU](https://muro-lang.dev/docs/
 - `asm`: `<name>.s`, Cortex-M0, a Nat run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted with a comment. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written.
 - `otp` — a GenServer for a conforming process. A marked peer is monitored; a `:DOWN` that is not a halt takes the failure arm.
 - `js` — `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts`; Node runs the module. The two declaration files carry the same declarations. An exported run also exports `<name>__js` when its arguments and result are host values. That function takes and returns JavaScript values and calls `<name>`. A `move cross` and a `read cross` export `create(host)`. The host passes an object of those functions. A stay writes no call. A book with no cross is unchanged.
+- `python`: `<module>.py` beside the book. The name is the stem folded the way pytest imports it. A standard-library module or a hard keyword is `<name>_muro`, so `string.muro` is `string_muro.py` and `class.muro` is `class_muro.py`. Each run is a function. Values match the pytest literals. `MURO_IMPL_<STEM>` overrides the pytest import, and the variable is the book stem.
 - `go` — `<stem>.go`, one package for the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions and data declarations. `--package NAME` sets the package clause and is valid only with this backend. A session, a monitor, or a dispatcher is not safe for concurrent use: callers synchronize, or give each goroutine its own value. A run returns the value and an error.
 - `haskell`: `<stem>.hs`, one Safe module. Strict data and strict runs, `Nat` as `Natural`, a guarded stream as a lazy tail. Erased arguments and type indices are omitted. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits `%1` for a linear binder. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. Not a manifest kind.
 - `mbi` — `<stem>.mbi` for muro-beam, exactly one graded run. A run it calls is a closed definition. Writing the file is not acceptance; muro-beam checks the image again. `--backend beam` is refused; use `mbi`. The file is not Erlang BEAM bytecode.
@@ -492,6 +495,7 @@ muro emit http.muro --backend asm --asm-prefix http_
 muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
 muro emit path.muro --backend otp
 muro emit path.muro --backend js
+muro emit path.muro --backend python
 muro emit path.muro --backend go
 muro emit path.muro --backend go --package NAME
 muro emit path.muro --backend lean
@@ -523,7 +527,7 @@ A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test
 
 The C backend refuses some terms that the Elixir backend accepts. `U8`, `U32`, `U64`, and `I64` are passed by value. A type `F32` with no operator, `Tensor`, `addt`, and `packI` are refused as `c:machine: run <name>`. An F32 operator on this backend is `c:machine in <def> (<op>)`. The table of every backend is [Machine numbers](machine.md#f32-and-tensor). Unapplied lambdas, definitions passed as values, and calls of local functions are refused as `c:lambda: run <name>`, because C has no closures. A raw `ν`, `Always`, or `~` inside a `run` is refused as `c:stream: run <name>`. Allocation goes through `muro__ALLOC`. The Zig backend prints that same image and refuses a term the C backend refuses. A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The Cortex-M backend prints the Nat fragment or a zero-heap protocol fragment (words, all-nullary data, `Opt` of a one-word payload or of `U64`, slices, unboxed products, and flat single-constructor boxed data). Without `--asm-skip-unsupported`, a run outside that fragment refuses the book (`asm:scope: run <name>: <reason>`, `c:string: run <name>`). `--explain` lists every run whose refusal is `asm:scope`. A `c:string` refusal is returned before that listing. With the flag, each such run is skipped, and an emitted run or session that calls a skipped run refuses the book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines, joined as written. It also prints a zero-heap stepper for each session whose payloads are Nat, Bit, Unit, or all-nullary data. A session outside that fragment is omitted with a comment that names the reason, and the runs are still printed. The Rust backend prints that same image and refuses a term the C backend refuses, except an unboxed value in a pair, a stream, or an `Opt`.
 
-A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). See [Host representations](https://muro-lang.dev/docs/repr).
+A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode_<type>/2`. Decode returns `{:ok, value, table}`. Encode takes that table. `--backend js` and `--backend go` write the same pair in their own shape (Go: `Decode<T>` and `Encode<T>`). `--backend python` writes `decode_<type>` and `encode_<type>`. See [Host representations](https://muro-lang.dev/docs/repr) and [Python](https://muro-lang.dev/docs/python).
 
 For committed modules, a manifest names each book and target, and `muro gen` writes them. See the gen skill and [Committed modules](https://muro-lang.dev/docs/gen).
 <!-- muro-skill:emit:end -->

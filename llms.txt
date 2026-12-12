@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.27.28.
+Current release: 0.27.30.
 
 ## Use muro when
 
@@ -15,9 +15,9 @@ Current release: 0.27.28.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.27.28`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.28`. From a checkout: `mix archive.build && mix archive.install muro-0.27.28.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.27.28"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.27.30`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.27.30`. From a checkout: `mix archive.build && mix archive.install muro-0.27.30.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.27.30"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup. `muro check --expect-refused NAME path.muro` exits 0 when that requirement fails and every other declaration checks. `--against PATH` requires the same formula in both books.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
@@ -75,7 +75,8 @@ Current release: 0.27.28.
 - [V](https://muro-lang.dev/docs/v): Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
 - [Closed equations as tests](https://muro-lang.dev/docs/exunit): A book's closed equations become one ExUnit module. The tests call an implementation the host names.
-- [Pytest](https://muro-lang.dev/docs/pytest): A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. checker on a pytest entry writes that checker as its own module, which imports only the standard library, and the test file imports it. --checker-only prints that module. The tests call a Python module the host names.
+- [Python](https://muro-lang.dev/docs/python): Run definitions as one Python module a host can call. Values match the pytest literals. The file name is the stem pytest imports, or `<name>_muro` when that name is a standard-library module or a hard keyword. A self-tail call is a loop, and other named recursion is a trampoline. A repr writes decode and encode.
+- [Pytest](https://muro-lang.dev/docs/pytest): A book's closed equations become one pytest module, and a book with sessions, choreographies, or keyed families also emits an order checker and one order test per protocol. checker on a pytest entry writes that checker as its own module, which imports only the standard library, and the test file imports it. --checker-only prints that module. The tests call a Python module the host names. With MURO_IMPL unset, that module is the one --backend python writes. MURO_IMPL_<STEM> overrides it and the variable is the book stem.
 - [Rust tests](https://muro-lang.dev/docs/rust-test): Those same equations as one Rust test file.
 - [C# tests](https://muro-lang.dev/docs/csharp-test): Those same equations as one C# xUnit file.
 
