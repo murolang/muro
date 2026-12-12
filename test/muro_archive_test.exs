@@ -28,7 +28,7 @@ defmodule Muro.ArchiveTest do
       |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out ==
-             "Muro v#{version}\nmix muro.check  mix muro.mutate  mix muro.synth  mix muro.fill  mix muro.emit  mix muro.gen  mix muro.init  mix muro.deps.get\n"
+             "Muro v#{version}\nmix muro.check  mix muro.mutate  mix muro.synth  mix muro.fill  mix muro.emit  mix muro.gen  mix muro.init  mix muro.deps.get  mix muro.agree\n"
   end
 
   test "mix muro rejects unknown arguments" do

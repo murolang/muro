@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.27
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+`make agda-agree` compiles the Agda checker `checkSig` and compares its accept or refuse verdict with `Muro.Check.check_sig` on each book under `examples/`, `lib/muro/std/`, and `test/`. The book is elaborated to a signature in the term language `checkSig` decides. A book outside that language is reported with a reason, and the two verdicts are not compared. `mix muro.agree` runs the comparison with a checker compiled earlier. A new mismatch, a stale entry in `scripts/agda-agree/allow.txt`, or a signature the compiled checker cannot read fails the gate. CI runs the gate in a separate `Agda agreement` job. This comparison is a test of agreement on the covered books. The Elixir checker remains an unproved mirror of the Agda procedure, and the comparison does not extend `check-sound`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.27.
+- `muro_visor` depends on `{:muro, "~> 0.27.27"}`.
+- Version 0.27.27.
+
 ## 0.27.26
 
 This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
