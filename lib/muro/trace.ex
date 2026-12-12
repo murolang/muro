@@ -534,15 +534,19 @@ defmodule Muro.Trace do
   defp label_text(text) when is_binary(text), do: {:ok, text}
   defp label_text(_), do: {:error, "label must be a string"}
 
+  # `expose` fails with `{:error, msg}`. Callers match the 3-tuple that a
+  # refused step already returns, so an expose failure is that shape too.
   defp step(%{kind: :session} = st, ev) do
-    with {:ok, st} <- expose(st) do
-      session_step(st, ev)
+    case expose(st) do
+      {:ok, st} -> session_step(st, ev)
+      {:error, msg} -> {:error, msg, ["end"]}
     end
   end
 
   defp step(%{kind: :choreography} = st, ev) do
-    with {:ok, st} <- expose(st) do
-      choreo_step(st, ev)
+    case expose(st) do
+      {:ok, st} -> choreo_step(st, ev)
+      {:error, msg} -> {:error, msg, ["end"]}
     end
   end
 
@@ -1108,10 +1112,14 @@ defmodule Muro.Trace do
 
         with {:ok, args} <- ground_args(args, st.idx),
              {:ok, opened} <- Muro.Session.open_applied(st.book, jump_name(target), args) do
-          if match?({:sjump, _, _}, opened.proto) do
+          # A `{:dual, name}` target is the other end of `name`. `dual/1`
+          # of a jump is still a jump, so the guard sees the dual.
+          proto = jump_proto(target, opened.proto)
+
+          if match?({:sjump, _, _}, proto) do
             {:error, "unguarded session call"}
           else
-            expose(%{st | proto: opened.proto, pos: [], env: %{}}, seen, n + 1)
+            expose(%{st | proto: proto, pos: [], env: %{}}, seen, n + 1)
           end
         end
 
@@ -1119,6 +1127,9 @@ defmodule Muro.Trace do
         {:ok, %{st | head: st.proto, ended: false}}
     end
   end
+
+  defp jump_proto({:dual, name}, proto) when is_binary(name), do: Muro.Session.dual(proto)
+  defp jump_proto(_target, proto), do: proto
 
   defp jump_name({:dual, name}), do: name
   defp jump_name(name), do: name

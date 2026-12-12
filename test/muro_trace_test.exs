@@ -57,6 +57,18 @@ defmodule Muro.TraceTest do
   def one : run Nat := 0
   """
 
+  # Two `rec` binders of one name sit at one position. The checker accepts
+  # the book. Expose reports the second binder as an unguarded session call.
+  # A protocol whose head is only a jump to itself is refused before a trace.
+  @nested_rec """
+  session nest := rec X. rec X. send Nat X
+  """
+
+  @rebind """
+  session s (k : Nat) := recv (n : Nat) (s n)
+  session s0 := s 0
+  """
+
   test "a session trace that reaches end conforms" do
     report = check!(@ping, ping_trace(), complete: true, require_all_actions: true)
 
@@ -909,11 +921,178 @@ defmodule Muro.TraceTest do
     assert length(lines) in 50..90
   end
 
+  test "a dual session jump steps the dual, and the primal still sends" do
+    dual = """
+    {"action":"recv","payload":0,"role":"stream-back"}
+    {"action":"recv","payload":1,"role":"stream-back"}
+    {"action":"recv","payload":0,"role":"stream-back"}
+    {"action":"recv","payload":2,"role":"stream-back"}
+    """
+
+    report =
+      check_path!("examples/session-calls.muro", dual, protocol: "stream-back")
+
+    assert report.stderr == ""
+    assert report.text =~ "events: 4\n"
+
+    over = """
+    {"action":"recv","payload":0,"role":"stream-back"}
+    {"action":"recv","payload":2,"role":"stream-back"}
+    """
+
+    assert {:error, refused} =
+             Muro.Trace.check("examples/session-calls.muro", {:text, over},
+               protocol: "stream-back"
+             )
+
+    assert refused.stderr =~ "line 2: payload 2 is above the bound 1\n"
+
+    primal_shaped = """
+    {"action":"recv","payload":0,"role":"stream-back"}
+    {"action":"send","payload":0,"role":"stream-back"}
+    """
+
+    assert {:error, wrong} =
+             Muro.Trace.check("examples/session-calls.muro", {:text, primal_shaped},
+               protocol: "stream-back"
+             )
+
+    assert wrong.stderr =~ "line 2:"
+    assert wrong.stderr =~ "recv (d : Nat)"
+    refute wrong.stderr =~ "send (d : Nat)"
+    assert wrong.text =~ "events: 1\n"
+
+    assert {:ok, generated} =
+             Muro.Trace.generate("examples/session-calls.muro",
+               protocol: "stream-back",
+               limit: 4,
+               max_steps: 8
+             )
+
+    assert generated_actions(generated) == ["recv"]
+
+    assert {:ok, _} =
+             Muro.Trace.check("examples/session-calls.muro", {:text, generated},
+               protocol: "stream-back"
+             )
+
+    wide = """
+    {"action":"recv","payload":1,"role":"wide-back"}
+    {"action":"recv","payload":2,"role":"wide-back"}
+    {"action":"recv","payload":0,"role":"wide-back"}
+    """
+
+    assert check_path!("examples/session-calls.muro", wide, protocol: "wide-back").text =~
+             "events: 3\n"
+
+    primal = """
+    {"action":"send","payload":0,"role":"stream0"}
+    {"action":"send","payload":1,"role":"stream0"}
+    {"action":"send","payload":0,"role":"stream0"}
+    {"action":"send","payload":2,"role":"stream0"}
+    """
+
+    assert check_path!("examples/session-calls.muro", primal, protocol: "stream0").text =~
+             "events: 4\n"
+
+    swapped = """
+    {"action":"send","payload":0,"role":"stream0"}
+    {"action":"recv","payload":0,"role":"stream0"}
+    """
+
+    assert {:error, back} =
+             Muro.Trace.check("examples/session-calls.muro", {:text, swapped},
+               protocol: "stream0"
+             )
+
+    assert back.stderr =~ "send (d : Nat)"
+    refute back.stderr =~ "recv (d : Nat)"
+
+    assert {:ok, sends} =
+             Muro.Trace.generate("examples/session-calls.muro",
+               protocol: "stream0",
+               limit: 4,
+               max_steps: 8
+             )
+
+    assert generated_actions(sends) == ["send"]
+
+    assert {:ok, _} =
+             Muro.Trace.check("examples/session-calls.muro", {:text, sends}, protocol: "stream0")
+  end
+
+  test "an expose failure is a structured error from check and generate" do
+    path = write(@nested_rec)
+    event = ~s|{"action":"send","payload":0,"role":"nest"}\n|
+    trace = write_text("nest.ndjson", event)
+
+    assert {:error, report} = Muro.Trace.check(path, {:text, event})
+    assert is_map(report)
+    assert report.stderr =~ "line 1: unguarded session call\n"
+    decoded = JSON.decode!(report.json)
+    assert decoded["ok"] == false
+    assert decoded["reason"] == "unguarded session call"
+    assert decoded["expected"] == ["end"]
+
+    assert {:error, "unguarded session call"} = Muro.Trace.generate(path)
+
+    refused = compare(["trace", path, trace])
+    assert refused.code == 1
+    assert refused.stderr =~ "unguarded session call"
+    refute refused.stdout =~ "CaseClauseError"
+    refute refused.stderr =~ "CaseClauseError"
+
+    {body, err, 1} = cli(["trace", path, trace, "--json"])
+    assert err == ""
+    assert JSON.decode!(body)["reason"] == "unguarded session call"
+    refute body =~ "CaseClauseError"
+
+    generated = compare(["trace", "--generate", path])
+    assert generated.code == 1
+    assert generated.stderr =~ "unguarded session call"
+    refute generated.stderr =~ "CaseClauseError"
+
+    rebound = write(@rebind)
+
+    omitted = """
+    {"action":"recv","role":"s0"}
+    {"action":"recv","payload":0,"role":"s0"}
+    """
+
+    assert {:error, open} =
+             Muro.Trace.check(rebound, {:text, omitted}, protocol: "s0")
+
+    assert is_map(open)
+    assert open.stderr =~ "line 2: argument n is not a nat\n"
+    assert JSON.decode!(open.json)["reason"] == "argument n is not a nat"
+
+    kept = """
+    {"action":"recv","payload":4,"role":"s0"}
+    {"action":"recv","payload":4,"role":"s0"}
+    """
+
+    assert {:ok, _} = Muro.Trace.check(rebound, {:text, kept}, protocol: "s0")
+
+    assert {:ok, again} = Muro.Trace.generate(rebound, protocol: "s0", max_steps: 4)
+    assert {:ok, _} = Muro.Trace.check(rebound, {:text, again}, protocol: "s0")
+  end
+
   defp ping_trace do
     """
     {"action":"recv","payload":0,"role":"ping"}
     {"action":"send","payload":0,"role":"ping"}
     """
+  end
+
+  defp generated_actions(text) do
+    text
+    |> String.split("\n")
+    |> Enum.flat_map(fn line ->
+      case JSON.decode(line) do
+        {:ok, %{"action" => action}} -> [action]
+        _ -> []
+      end
+    end)
   end
 
   defp check(book, trace, opts \\ [])
