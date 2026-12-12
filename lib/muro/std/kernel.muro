@@ -1,0 +1,329 @@
+-- kernel.muro: memory spaces, execution ranks, tile divisibility,
+-- and the kernel combinators. The combinators are the std:gpu.muro
+-- combinators. A kernel whose body is one of them is the WGSL fragment
+-- of that combinator. Place and View are not read by the emitter.
+-- global is the storage buffer that fragment writes. shared and reg are
+-- the block tile and the lane value. The emitter's reduce and scan
+-- schedules already use workgroup memory; this book does not send a
+-- Place there. The block width is 64, the same width as that schedule.
+-- A subgroup is a rank between a lane and a block. It is not a space.
+
+import "gpu.muro"
+
+data Space : Type where
+  global : Space
+  shared : Space
+  reg : Space
+
+data Rank : Type where
+  grid : Rank
+  block : Rank
+  subgroup : Rank
+  lane : Rank
+
+-- inner is strictly inside outer. A rank is not inside itself.
+def Below : spec Π (inner : Rank) → Π (outer : Rank) → Type :=
+  λ (inner : Rank) → λ (outer : Rank) →
+    match inner motive (λ _ → Type)
+      | grid => Empty
+      | block =>
+          (match outer motive (λ _ → Type)
+            | grid => Unit
+            | block => Empty
+            | subgroup => Empty
+            | lane => Empty)
+      | subgroup =>
+          (match outer motive (λ _ → Type)
+            | grid => Unit
+            | block => Unit
+            | subgroup => Empty
+            | lane => Empty)
+      | lane =>
+          (match outer motive (λ _ → Type)
+            | grid => Unit
+            | block => Unit
+            | subgroup => Unit
+            | lane => Empty)
+
+def block-below-grid : evidence Below block grid := tt
+
+def subgroup-below-block : evidence Below subgroup block := tt
+
+def subgroup-below-grid : evidence Below subgroup grid := tt
+
+def lane-below-subgroup : evidence Below lane subgroup := tt
+
+def lane-below-block : evidence Below lane block := tt
+
+def lane-below-grid : evidence Below lane grid := tt
+
+def rank-irrefl : evidence Π (r : Rank) → (Below r r → Empty) :=
+  λ (r : Rank) →
+    match r motive (λ (q : Rank) → Below q q → Empty)
+      | grid => λ (p : Below grid grid) → p
+      | block => λ (p : Below block block) → p
+      | subgroup => λ (p : Below subgroup subgroup) → p
+      | lane => λ (p : Below lane lane) → p
+
+-- Which rank addresses which space. A subgroup addresses none of them.
+def Resident : spec Π (s : Space) → Π (r : Rank) → Type :=
+  λ (s : Space) → λ (r : Rank) →
+    match s motive (λ _ → Type)
+      | global =>
+          (match r motive (λ _ → Type)
+            | grid => Unit
+            | block => Empty
+            | subgroup => Empty
+            | lane => Empty)
+      | shared =>
+          (match r motive (λ _ → Type)
+            | grid => Empty
+            | block => Unit
+            | subgroup => Empty
+            | lane => Empty)
+      | reg =>
+          (match r motive (λ _ → Type)
+            | grid => Empty
+            | block => Empty
+            | subgroup => Empty
+            | lane => Unit)
+
+def global-at-grid : evidence Resident global grid := tt
+
+def shared-at-block : evidence Resident shared block := tt
+
+def reg-at-lane : evidence Resident reg lane := tt
+
+def subgroup-unplaced : evidence Π (s : Space) → (Resident s subgroup → Empty) :=
+  λ (s : Space) →
+    match s motive (λ (s0 : Space) → Resident s0 subgroup → Empty)
+      | global => λ (p : Resident global subgroup) → p
+      | shared => λ (p : Resident shared subgroup) → p
+      | reg => λ (p : Resident reg subgroup) → p
+
+-- A vector at one space. The payload is the Vec the combinators take.
+data View (A : Type) : Space → Nat → Type where
+  as-view : Π (s : Space) → Π (n : Nat) → Vec A n → View A s n
+
+data Place (A : Type) : Space → Type where
+  in-global : Π (n : Nat) → Vec A n → Place A global
+  in-shared : Π (n : Nat) → Vec A n → Place A shared
+  in-reg : A → Place A reg
+
+-- n is a whole number of tiles of width w. dzero is the empty length.
+-- dstep adds one tile on the left of a shorter aligned length.
+data Div : Nat → Nat → Type where
+  dzero : Π (w : Nat) → Div w 0
+  dstep : Π (w : Nat) → Π (n : Nat) → Div w n → Div w (plus w n)
+
+-- One cell of a tiled grid: a tile index and an offset inside the tile.
+-- Two cells that are equal have the same tile and the same offset.
+data Cell : Nat → Nat → Type where
+  cell : Π (w : Nat) → Π (q : Nat) → Π (tile : Fin q) → Π (offset : Fin w) → Cell w q
+
+def block-lanes : run Nat := 64
+
+def block-lanes-64 : evidence {block-lanes ≡ 64 : Nat} := refl
+
+def div-block-0 : evidence Div 64 0 := dzero 64
+
+def div-block-1 : evidence Div 64 64 := dstep 64 0 (dzero 64)
+
+def div-block-2 : evidence Div 64 128 := dstep 64 64 div-block-1
+
+def div-block-4 : evidence Div 64 256 := dstep 64 192 (dstep 64 128 div-block-2)
+
+def as-view-of : run Π (-A : Type) → Π (s : Space) → Π (n : Nat) → Π (xs : Vec A n) → View A s n :=
+  λ (-A : Type) → λ (s : Space) → λ (n : Nat) → λ (xs : Vec A n) →
+    as-view s n xs
+
+def view-vec : run Π (-A : Type) → Π (s : Space) → Π (-n : Nat) → Π (v : View A s n) → Vec A n :=
+  λ (-A : Type) → λ (s : Space) → λ (-n : Nat) → λ (v : View A s n) →
+    match v motive (λ (s0 : Space) → λ (k : Nat) → λ (_ : View A s0 k) → Vec A k)
+      | as-view s1 m xs => xs
+
+def as-global : run Π (-A : Type) → Π (n : Nat) → Π (xs : Vec A n) → Place A global :=
+  λ (-A : Type) → λ (n : Nat) → λ (xs : Vec A n) →
+    in-global n xs
+
+def as-shared : run Π (-A : Type) → Π (n : Nat) → Π (xs : Vec A n) → Place A shared :=
+  λ (-A : Type) → λ (n : Nat) → λ (xs : Vec A n) →
+    in-shared n xs
+
+def as-reg : run Π (-A : Type) → Π (a : A) → Place A reg :=
+  λ (-A : Type) → λ (a : A) →
+    in-reg a
+
+-- The write map of an element kernel and of a scan: lane i writes slot i.
+def writes : run Π (n : Nat) → Π (i : Fin n) → Fin n :=
+  λ (n : Nat) → λ (i : Fin n) → i
+
+def writes-covers : evidence Π (n : Nat) → Π (s : Fin n) → {writes n s ≡ s : Fin n} :=
+  λ (n : Nat) → λ (s : Fin n) → refl
+
+def writes-at-most-one : evidence
+  Π (n : Nat) → Π (i : Fin n) → Π (j : Fin n) →
+  {writes n i ≡ writes n j : Fin n} → {i ≡ j : Fin n} :=
+  λ (n : Nat) → λ (i : Fin n) → λ (j : Fin n) →
+  λ (e : {writes n i ≡ writes n j : Fin n}) → e
+
+-- fin32 is the lane number the WGSL backend reads as the dispatch id.
+def fin-zero : evidence Π (n : Nat) → {fin32 (suc n) (fzero n) ≡ toU32 0 : U32} :=
+  λ (n : Nat) → refl
+
+def fin-suc : evidence Π (n : Nat) → Π (i : Fin n) →
+  {fin32 (suc n) (fsuc n i) ≡ addi (toU32 1) (fin32 n i) : U32} :=
+  λ (n : Nat) → λ (i : Fin n) → refl
+
+def cell-offset : run Π (w : Nat) → Π (q : Nat) → Π (c : Cell w q) → Fin w :=
+  λ (w : Nat) → λ (q : Nat) → λ (c : Cell w q) →
+    match c motive (λ (w0 : Nat) → λ (q0 : Nat) → λ (_ : Cell w0 q0) → Fin w0)
+      | cell w1 q1 t o => o
+
+def cell-tile : run Π (w : Nat) → Π (q : Nat) → Π (c : Cell w q) → Fin q :=
+  λ (w : Nat) → λ (q : Nat) → λ (c : Cell w q) →
+    match c motive (λ (w0 : Nat) → λ (q0 : Nat) → λ (_ : Cell w0 q0) → Fin q0)
+      | cell w1 q1 t o => t
+
+def cell-offset-inj : evidence
+  Π (w : Nat) → Π (q : Nat) →
+  Π (t1 : Fin q) → Π (o1 : Fin w) →
+  Π (t2 : Fin q) → Π (o2 : Fin w) →
+  Π (e : {cell w q t1 o1 ≡ cell w q t2 o2 : Cell w q}) →
+  {o1 ≡ o2 : Fin w} :=
+  λ (w : Nat) → λ (q : Nat) →
+  λ (t1 : Fin q) → λ (o1 : Fin w) →
+  λ (t2 : Fin q) → λ (o2 : Fin w) →
+  λ (e : {cell w q t1 o1 ≡ cell w q t2 o2 : Cell w q}) →
+    rewrite e motive (λ c → {cell-offset w q c ≡ o2 : Fin w}) in
+    refl
+
+def cell-tile-inj : evidence
+  Π (w : Nat) → Π (q : Nat) →
+  Π (t1 : Fin q) → Π (o1 : Fin w) →
+  Π (t2 : Fin q) → Π (o2 : Fin w) →
+  Π (e : {cell w q t1 o1 ≡ cell w q t2 o2 : Cell w q}) →
+  {t1 ≡ t2 : Fin q} :=
+  λ (w : Nat) → λ (q : Nat) →
+  λ (t1 : Fin q) → λ (o1 : Fin w) →
+  λ (t2 : Fin q) → λ (o2 : Fin w) →
+  λ (e : {cell w q t1 o1 ≡ cell w q t2 o2 : Cell w q}) →
+    rewrite e motive (λ c → {cell-tile w q c ≡ t2 : Fin q}) in
+    refl
+
+def kmap : run Π (-A : Type) → Π (-B : Type) → Π (-n : Nat) → Π (+f : A → B) → Π (xs : Vec A n) → Vec B n :=
+  λ (-A : Type) → λ (-B : Type) → λ (-n : Nat) → λ (+f : A → B) → λ (xs : Vec A n) →
+    gmap A B n f xs
+
+def kzip : run Π (-A : Type) → Π (-B : Type) → Π (-C : Type) → Π (-n : Nat) → Π (xs : Vec A n) → Π (+f : A → B → C) → Π (ys : Vec B n) → Vec C n :=
+  λ (-A : Type) → λ (-B : Type) → λ (-C : Type) → λ (-n : Nat) → λ (xs : Vec A n) → λ (+f : A → B → C) → λ (ys : Vec B n) →
+    gzip A B C n xs f ys
+
+def kgen : run Π (-A : Type) → Π (n : Nat) → Π (+f : Fin n → A) → Vec A n :=
+  λ (-A : Type) → λ (n : Nat) → λ (+f : Fin n → A) →
+    ggen A n f
+
+def kgather : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec U32 m) → Π (+p : Fin n → Fin m) → Vec U32 n :=
+  λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec U32 m) → λ (+p : Fin n → Fin m) →
+    ggather n m xs p
+
+def kgatherf : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec F32 m) → Π (+p : Fin n → Fin m) → Vec F32 n :=
+  λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec F32 m) → λ (+p : Fin n → Fin m) →
+    ggatherf n m xs p
+
+def kreduce : run Π (-A : Type) → Π (-n : Nat) → Π (m : Monoid A) → Π (xs : Vec A n) → A :=
+  λ (-A : Type) → λ (-n : Nat) → λ (m : Monoid A) → λ (xs : Vec A n) →
+    greduce A n m xs
+
+def kscan : run Π (-n : Nat) → Π (m : Monoid U32) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (m : Monoid U32) → λ (xs : Vec U32 n) →
+    gscan n m xs
+
+def kscan8 : run Π (-n : Nat) → Π (m : Monoid U8) → Π (xs : Vec U8 n) → Vec U8 n :=
+  λ (-n : Nat) → λ (m : Monoid U8) → λ (xs : Vec U8 n) →
+    gscan8 n m xs
+
+-- One map of a composed scalar. The two functions stay parameters, so
+-- this run is not itself a shader. A kernel inlines the two lambdas.
+def kpipe : run Π (-A : Type) → Π (-B : Type) → Π (-C : Type) → Π (-n : Nat) → Π (+g : A → B) → Π (+f : B → C) → Π (xs : Vec A n) → Vec C n :=
+  λ (-A : Type) → λ (-B : Type) → λ (-C : Type) → λ (-n : Nat) → λ (+g : A → B) → λ (+f : B → C) → λ (xs : Vec A n) →
+    kmap A C n (λ (x : A) → f (g x)) xs
+
+def kreduce-aligned : run Π (-A : Type) → Π (w : Nat) → Π (-n : Nat) → Π (-d : Div w n) → Π (m : Monoid A) → Π (xs : Vec A n) → A :=
+  λ (-A : Type) → λ (w : Nat) → λ (-n : Nat) → λ (-d : Div w n) → λ (m : Monoid A) → λ (xs : Vec A n) →
+    kreduce A n m xs
+
+def ksum : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kreduce U32 n add32 xs
+
+def kprod : run Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    kzip U32 U32 U32 n xs (λ (x : U32) → λ (y : U32) → muli x y) ys
+
+def kdot : run Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → U32 :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    ksum n (kprod n xs ys)
+
+-- Width 2, unrolled. One output lane is addi of the two products.
+def kmatvec2 : run Π (+x0 : U32) → Π (+x1 : U32) → Π (-n : Nat) → Π (col0 : Vec U32 n) → Π (col1 : Vec U32 n) → Vec U32 n :=
+  λ (+x0 : U32) → λ (+x1 : U32) → λ (-n : Nat) → λ (col0 : Vec U32 n) → λ (col1 : Vec U32 n) →
+    kzip U32 U32 U32 n col0 (λ (a : U32) → λ (b : U32) → addi (muli a x0) (muli b x1)) col1
+
+-- A lane used twice. The mapped function stays affine: it calls this once.
+def sq32 : run Π (+x : U32) → U32 :=
+  λ (+x : U32) → muli x x
+
+def ksq : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kmap U32 U32 n (λ (x : U32) → sq32 x) xs
+
+def kscale : run Π (+inv : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+inv : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kmap U32 U32 n (λ (x : U32) → muli x inv) xs
+
+-- Square, then scale. Two maps. fusedRms in the example is the one map.
+def krms : run Π (+inv : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (+inv : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kscale inv n (ksq n xs)
+
+-- The product of a gate vector and an up vector. The U32 residue stands
+-- in for the float product. The float kernel is in the example.
+def kswiglu : run Π (-n : Nat) → Π (gate : Vec U32 n) → Π (up : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (gate : Vec U32 n) → λ (up : Vec U32 n) →
+    kzip U32 U32 U32 n gate (λ (g : U32) → λ (u : U32) → muli g u) up
+
+def kprefixes : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) →
+    kscan n add32 xs
+
+def kmap-is-gmap : evidence Π (n : Nat) → Π (xs : Vec U32 n) →
+  {kmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) xs
+   ≡ gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) xs : Vec U32 n} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) → refl
+
+def ksum-is-greduce : evidence Π (n : Nat) → Π (xs : Vec U32 n) →
+  {ksum n xs ≡ greduce U32 n add32 xs : U32} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) → refl
+
+def kprefixes-is-gscan : evidence Π (n : Nat) → Π (xs : Vec U32 n) →
+  {kprefixes n xs ≡ gscan n add32 xs : Vec U32 n} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) → refl
+
+def kdot-split : evidence Π (n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) →
+  {kdot n xs ys ≡ ksum n (kprod n xs ys) : U32} :=
+  λ (n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) → refl
+
+def kmatvec2-zip : evidence Π (x0 : U32) → Π (x1 : U32) → Π (n : Nat) →
+  Π (col0 : Vec U32 n) → Π (col1 : Vec U32 n) →
+  {kmatvec2 x0 x1 n col0 col1
+   ≡ kzip U32 U32 U32 n col0 (λ (a : U32) → λ (b : U32) → addi (muli a x0) (muli b x1)) col1
+   : Vec U32 n} :=
+  λ (x0 : U32) → λ (x1 : U32) → λ (n : Nat) →
+  λ (col0 : Vec U32 n) → λ (col1 : Vec U32 n) → refl
+
+def kswiglu-zip : evidence Π (n : Nat) → Π (gate : Vec U32 n) → Π (up : Vec U32 n) →
+  {kswiglu n gate up
+   ≡ kzip U32 U32 U32 n gate (λ (g : U32) → λ (u : U32) → muli g u) up
+   : Vec U32 n} :=
+  λ (n : Nat) → λ (gate : Vec U32 n) → λ (up : Vec U32 n) → refl
