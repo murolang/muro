@@ -106,7 +106,17 @@ defmodule Muro.EmitPytestTest do
     assert Pytest.python_module("rounding.muro") == "rounding"
     assert Pytest.python_module("/tmp/word-kind.muro") == "word_kind"
     assert Pytest.python_module("half_ok.muro") == "half_ok"
+    assert Pytest.python_module("string.muro") == "string_muro"
+    assert Pytest.python_module("json.muro") == "json_muro"
+    assert Pytest.python_module("os.muro") == "os_muro"
+    assert Pytest.python_module("types.muro") == "types_muro"
+    assert Pytest.python_module("copy.muro") == "copy_muro"
+    assert Pytest.python_module("class.muro") == "class_muro"
+    assert Pytest.python_module("lambda.muro") == "lambda_muro"
+    assert Pytest.python_module("import.muro") == "import_muro"
     assert Pytest.impl_env("examples/rounding.muro") == "MURO_IMPL_ROUNDING"
+    assert Pytest.impl_env("string.muro") == "MURO_IMPL_STRING"
+    assert Pytest.impl_env("class.muro") == "MURO_IMPL_CLASS"
     assert Pytest.impl_env("word-kind.muro") == "MURO_IMPL_WORD_KIND"
     assert Pytest.impl_env("half_ok.muro") == "MURO_IMPL_HALF_OK"
     assert Pytest.impl_env("foo-bar.muro") == "MURO_IMPL_FOO_BAR"
@@ -376,6 +386,38 @@ defmodule Muro.EmitPytestTest do
   end
 
   @tag skip: @pytest_skip
+  test "MURO_IMPL_STRING overrides the import of a string.muro book" do
+    {dir, path} =
+      book(
+        "string.muro",
+        "def n : run Nat := suc 0\ndef n-ok : evidence {n ≡ suc 0 : Nat} := refl\n"
+      )
+
+    assert {:ok, [file]} = Muro.emit_python(path)
+    assert Path.basename(file) == "string_muro.py"
+
+    assert {:ok, %{source: source, tests: tests}} =
+             Muro.emit_pytest(path, root: dir, book: "string.muro")
+
+    assert tests > 0
+    assert source =~ "_MURO_IMPL_DEFAULT = \"string_muro\""
+    assert source =~ "_MURO_IMPL_ENV = \"MURO_IMPL_STRING\""
+    refute source =~ "host_string"
+    suite = Path.join(dir, "string_test.py")
+    File.write!(suite, source)
+
+    File.rm!(file)
+    File.write!(Path.join(dir, "host_string.py"), "def n():\n    return 1\n")
+
+    {out, code} =
+      pytest_file(dir, "string_test.py", %{"MURO_IMPL_STRING" => "host_string"})
+
+    assert code == 0, out
+    assert out =~ "#{tests} passed"
+    assert File.read!(suite) == source
+  end
+
+  @tag skip: @pytest_skip
   test "round/2 where round/1 is expected names round/1" do
     {dir, path} = book("rounding.muro", @book)
 
@@ -490,6 +532,23 @@ defmodule Muro.EmitPytestTest do
       )
 
     {out, code}
+  end
+
+  defp pytest_file(dir, file, extra) do
+    env =
+      System.get_env()
+      |> Enum.reject(fn {key, _} -> String.starts_with?(key, "MURO_IMPL_") end)
+      |> Map.new()
+      |> Map.merge(extra)
+      |> Map.merge(%{"PYTHONPATH" => dir, "PYTHONDONTWRITEBYTECODE" => "1"})
+
+    System.cmd(
+      @python,
+      ["-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", file],
+      cd: dir,
+      env: env,
+      stderr_to_stdout: true
+    )
   end
 
   defp inspect_py(text) do
