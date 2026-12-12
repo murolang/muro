@@ -257,6 +257,118 @@ defmodule Muro.TraceTest do
     assert report.text =~ "finished: 1/1\n"
   end
 
+  test "an omitted nat leaves a later evidence bound unchecked" do
+    omitted = """
+    {"action":"recv","role":"window"}
+    {"action":"send","payload":9,"role":"window"}
+    """
+
+    report =
+      check_path!("examples/meet.muro", omitted, protocol: "window", complete: true)
+
+    assert report.stderr == ""
+    refute report.text =~ "the bound of d is not a number"
+    assert report.text =~ "finished: 1/1\n"
+
+    held = """
+    {"action":"recv","payload":8,"role":"window"}
+    {"action":"send","payload":8,"role":"window"}
+    """
+
+    assert check_path!("examples/meet.muro", held, protocol: "window", complete: true).text =~
+             "finished: 1/1\n"
+
+    {:error, over} =
+      Muro.Trace.check(
+        "examples/meet.muro",
+        {:text,
+         """
+         {"action":"recv","payload":8,"role":"window"}
+         {"action":"send","payload":9,"role":"window"}
+         """},
+        protocol: "window"
+      )
+
+    assert over.stderr =~ "line 2: payload 9 is above the bound 8\n"
+    refute over.stderr =~ "the bound of d is not a number"
+
+    known = """
+    session known := recv (w : Nat) (send (d : Nat) {d ≤ 2} end)
+    """
+
+    assert {:ok, _} =
+             check(
+               known,
+               """
+               {"action":"recv","role":"known"}
+               {"action":"send","payload":2,"role":"known"}
+               """,
+               complete: true
+             )
+
+    {:error, still} =
+      check(
+        known,
+        """
+        {"action":"recv","role":"known"}
+        {"action":"send","payload":3,"role":"known"}
+        """
+      )
+
+    assert still.stderr =~ "line 2: payload 3 is above the bound 2\n"
+
+    assert {:ok, generated} =
+             Muro.Trace.generate("examples/meet.muro", protocol: "window", limit: 4)
+
+    assert {:ok, again} = Muro.Trace.generate("examples/meet.muro", protocol: "window", limit: 4)
+    assert generated == again
+
+    assert check_path!("examples/meet.muro", generated,
+             protocol: "window",
+             complete: true
+           ).text =~ "finished:"
+  end
+
+  test "an evidence bound followed by a case takes the payload or the arm label" do
+    by_label = """
+    {"action":"recv","label":"0","role":"direct"}
+    {"action":"send","role":"direct"}
+    """
+
+    assert check_path!("examples/bounded-split.muro", by_label,
+             protocol: "direct",
+             complete: true
+           ).text =~ "finished: 1/1\n"
+
+    by_payload = """
+    {"action":"recv","payload":1,"role":"direct"}
+    {"action":"send","role":"direct"}
+    """
+
+    assert check_path!("examples/bounded-split.muro", by_payload,
+             protocol: "direct",
+             complete: true
+           ).text =~ "finished: 1/1\n"
+
+    at_end = ~s|{"action":"recv","label":"2","role":"direct"}\n|
+
+    assert check_path!("examples/bounded-split.muro", at_end,
+             protocol: "direct",
+             complete: true
+           ).text =~ "finished: 1/1\n"
+
+    {:error, early} =
+      Muro.Trace.check(
+        "examples/bounded-split.muro",
+        {:text, ~s|{"action":"recv","payload":1,"role":"direct"}\n|},
+        protocol: "direct",
+        complete: true
+      )
+
+    assert early.stderr =~ "send Nat\n"
+    refute early.stderr =~ "the bound of d is not a number"
+  end
+
   test "a nat above an evidence bound is refused" do
     {:error, report} =
       Muro.Trace.check(
@@ -333,6 +445,83 @@ defmodule Muro.TraceTest do
       )
 
     assert disagree.stderr =~ "line 1: from and role disagree\n"
+  end
+
+  test "an integer label is a choreography choice" do
+    prefix = """
+    {"action":"prepare","from":"coordinator","to":"alice"}
+    {"action":"prepare","from":"coordinator","to":"bob"}
+    {"action":"vote","from":"alice","to":"coordinator"}
+    {"action":"vote","from":"bob","to":"coordinator"}
+    """
+
+    {:error, numbered} =
+      Muro.Trace.check(
+        "examples/two-phase-commit.muro",
+        {:text, prefix <> ~s|{"action":"choose","label":0,"role":"coordinator"}\n|},
+        protocol: "two-phase-commit"
+      )
+
+    refute numbered.stderr =~ "label must be a string"
+    assert numbered.stderr =~ "coordinator chooses commit\n"
+    assert numbered.stderr =~ "coordinator chooses abort\n"
+
+    {:error, negative} =
+      Muro.Trace.check(
+        "examples/two-phase-commit.muro",
+        {:text, ~s|{"action":"choose","label":-1,"role":"coordinator"}\n|},
+        protocol: "two-phase-commit"
+      )
+
+    assert negative.stderr =~ "line 1: label must be a string\n"
+
+    assert {:ok, _} =
+             Muro.Trace.check(
+               "examples/two-phase-commit.muro",
+               {:text, prefix <> ~s|{"action":"choose","label":"commit","role":"coordinator"}\n|},
+               protocol: "two-phase-commit"
+             )
+  end
+
+  test "a bit on step needs a label or a payload" do
+    book = """
+    session route := recv (b : Bit) on (send Nat end) (recv Nat end)
+    session plain := recv Bit end
+    """
+
+    {:error, neither} =
+      check(book, ~s|{"action":"recv","role":"route"}\n|, protocol: "route")
+
+    assert neither.stderr =~ "recv (b : Bit) 0\n"
+    assert neither.stderr =~ "recv (b : Bit) 1\n"
+
+    assert {:ok, _} =
+             check(
+               book,
+               """
+               {"action":"recv","label":"0","role":"route"}
+               {"action":"send","role":"route"}
+               """,
+               protocol: "route",
+               complete: true
+             )
+
+    assert {:ok, _} =
+             check(
+               book,
+               """
+               {"action":"recv","payload":1,"role":"route"}
+               {"action":"recv","role":"route"}
+               """,
+               protocol: "route",
+               complete: true
+             )
+
+    assert {:ok, _} =
+             check(book, ~s|{"action":"recv","role":"plain"}\n|,
+               protocol: "plain",
+               complete: true
+             )
   end
 
   test "blank lines and comments keep the line number" do

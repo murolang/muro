@@ -104,6 +104,7 @@ defmodule Muro.CLI.Trace do
       Muro.CLI.Text.section(
         "EXAMPLES",
         Muro.CLI.Text.examples([
+          {"muro trace book.muro trace.ndjson", "Check a recorded trace."},
           {"muro trace --generate book.muro", "Write valid traces of the one protocol."},
           {"muro trace book.muro", "Exits 1. A check needs a book and a trace."}
         ])

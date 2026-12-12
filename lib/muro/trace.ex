@@ -471,7 +471,7 @@ defmodule Muro.Trace do
     with {:ok, action} <- need_string(obj, "action", line) do
       if action == "choose" do
         with {:ok, role} <- need_string(obj, "role", line),
-             {:ok, label} <- need_string(obj, "label", line) do
+             {:ok, label} <- need_label(obj, line) do
           {:ok, %{kind: :choose, action: action, role: role, label: label, line: line}}
         end
       else
@@ -518,22 +518,21 @@ defmodule Muro.Trace do
 
   defp optional_label(obj, _line) do
     case Map.fetch(obj, "label") do
-      :error ->
-        {:ok, nil}
-
-      {:ok, n} when n in [0, 1] ->
-        {:ok, Integer.to_string(n)}
-
-      {:ok, n} when is_integer(n) and n >= 0 ->
-        {:ok, Integer.to_string(n)}
-
-      {:ok, text} when is_binary(text) ->
-        {:ok, text}
-
-      {:ok, _} ->
-        {:error, "label must be a string"}
+      :error -> {:ok, nil}
+      {:ok, value} -> label_text(value)
     end
   end
+
+  defp need_label(obj, _line) do
+    case Map.fetch(obj, "label") do
+      :error -> {:error, "missing label"}
+      {:ok, value} -> label_text(value)
+    end
+  end
+
+  defp label_text(n) when is_integer(n) and n >= 0, do: {:ok, Integer.to_string(n)}
+  defp label_text(text) when is_binary(text), do: {:ok, text}
+  defp label_text(_), do: {:error, "label must be a string"}
 
   defp step(%{kind: :session} = st, ev) do
     with {:ok, st} <- expose(st) do
@@ -600,6 +599,13 @@ defmodule Muro.Trace do
 
       {name, expr} ->
         case eval_ix(expr, st.idx) do
+          :unknown ->
+            if ev.has_payload and not nat_payload?(ev.payload) do
+              {:error, "payload must be a nat"}
+            else
+              :ok
+            end
+
           :error ->
             {:error, "the bound of #{name} is not a number"}
 
@@ -668,6 +674,19 @@ defmodule Muro.Trace do
 
   defp payload_agree(%{pay: :bit}, ev) do
     bit_payload(ev)
+  end
+
+  defp payload_agree(%{pay: {:bound, :unknown}}, ev) do
+    cond do
+      not ev.has_payload ->
+        {:error, "payload required"}
+
+      not nat_payload?(ev.payload) ->
+        {:error, "payload must be a nat"}
+
+      true ->
+        :ok
+    end
   end
 
   defp payload_agree(%{pay: {:bound, bound}}, ev) do
@@ -742,6 +761,9 @@ defmodule Muro.Trace do
   defp bind_idx(idx, %{bind: name, pay: :nat}, %{has_payload: true, payload: n})
        when is_integer(n) and n >= 0,
        do: Map.put(idx, name, {:lit, n})
+
+  defp bind_idx(idx, %{bind: name, pay: :nat}, %{has_payload: false}),
+    do: Map.put(idx, name, :unknown)
 
   defp bind_idx(idx, _tr, _ev), do: idx
 
@@ -821,6 +843,7 @@ defmodule Muro.Trace do
     pay =
       case bound do
         {:ok, n} -> {:bound, n}
+        :unknown -> {:bound, :unknown}
         :error -> {:bound, -1}
       end
 
@@ -1104,7 +1127,7 @@ defmodule Muro.Trace do
     Enum.reduce_while(args, {:ok, []}, fn arg, {:ok, acc} ->
       case eval_ix(arg, idx) do
         {:ok, n} -> {:cont, {:ok, acc ++ [{:lit, n}]}}
-        :error -> {:cont, {:ok, acc ++ [arg]}}
+        _ -> {:cont, {:ok, acc ++ [arg]}}
       end
     end)
   end
@@ -1114,6 +1137,7 @@ defmodule Muro.Trace do
   defp eval_ix({:var, name}, idx) do
     case Map.get(idx, name) do
       {:lit, n} when is_integer(n) and n >= 0 -> {:ok, n}
+      :unknown -> :unknown
       _ -> :error
     end
   end
@@ -1121,6 +1145,7 @@ defmodule Muro.Trace do
   defp eval_ix({:suc, expr}, idx) do
     case eval_ix(expr, idx) do
       {:ok, n} -> {:ok, n + 1}
+      :unknown -> :unknown
       :error -> :error
     end
   end
@@ -1452,7 +1477,10 @@ defmodule Muro.Trace do
 
   defp put_generated_payload(event, %{pay: :nat}), do: Map.put(event, "payload", 0)
 
-  defp put_generated_payload(event, %{pay: {:bound, n}}) when n >= 0,
+  defp put_generated_payload(event, %{pay: {:bound, n}}) when is_integer(n) and n >= 0,
+    do: Map.put(event, "payload", 0)
+
+  defp put_generated_payload(event, %{pay: {:bound, :unknown}}),
     do: Map.put(event, "payload", 0)
 
   defp put_generated_payload(event, %{pay: {:eq, n}, label: label}) do

@@ -600,6 +600,14 @@ defmodule Muro.CliHelpTest do
       File.mkdir_p!(Path.dirname(dest))
       File.write!(dest, text)
     end
+
+    # The trace example names a recorded file. The default book is one
+    # session, ping, and a prefix of that session is a trace.
+    for path <- argv, String.ends_with?(path, ".ndjson") do
+      dest = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, ~s|{"action":"recv","role":"ping"}\n|)
+    end
   end
 
   defp run_only_backend?(argv) do
