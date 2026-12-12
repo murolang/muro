@@ -537,6 +537,132 @@ defmodule Muro.EmitPythonTest do
     assert gen_error(dir) =~ "hand-edited target"
   end
 
+  test "a standard-library stem and a hard keyword are <name>_muro" do
+    assert Muro.Emit.Python.module_name("json") == "json_muro"
+    assert Muro.Emit.Python.module_name("os") == "os_muro"
+    assert Muro.Emit.Python.module_name("types") == "types_muro"
+    assert Muro.Emit.Python.module_name("copy") == "copy_muro"
+    assert Muro.Emit.Python.module_name("string") == "string_muro"
+    assert Muro.Emit.Python.module_name("class") == "class_muro"
+    assert Muro.Emit.Python.module_name("lambda") == "lambda_muro"
+    assert Muro.Emit.Python.module_name("import") == "import_muro"
+    assert Muro.Emit.Python.module_name("rounding") == "rounding"
+    assert Muro.Emit.Python.module_name("word-kind") == "word_kind"
+    assert Muro.Emit.Python.module_name("list") == "list"
+    assert Muro.Emit.Python.module_name("match") == "match"
+    assert Muro.Emit.Python.module_name("case") == "case"
+    assert Muro.Emit.Python.module_name("type") == "type"
+    assert Muro.Emit.Pytest.python_base("class") == "class_"
+    assert Muro.Emit.Python.reserved_module?("string")
+    assert Muro.Emit.Python.reserved_module?("class")
+    refute Muro.Emit.Python.reserved_module?("rounding")
+    refute Muro.Emit.Python.reserved_module?("list")
+    refute Muro.Emit.Python.reserved_module?("match")
+    refute Muro.Emit.Python.reserved_module?("string_muro")
+  end
+
+  test "a normal stem emits <stem>.py and pytest imports that module" do
+    {dir, path} =
+      book("plain.muro", "def n : run Nat := 0\ndef n-ok : evidence {n ≡ 0 : Nat} := refl\n")
+
+    assert Path.basename(emit_ok!(path)) == "plain.py"
+    refute File.regular?(Path.join(dir, "plain_muro.py"))
+
+    assert {:ok, %{source: suite}} = Muro.emit_pytest(path, root: dir, book: "plain.muro")
+    assert suite =~ "_MURO_IMPL_DEFAULT = \"plain\""
+    assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_PLAIN\""
+  end
+
+  @tag skip: @pytest_skip
+  test "a book named string.muro emits string_muro.py and its pytest passes" do
+    {dir, path} =
+      book(
+        "string.muro",
+        "def n : run Nat := suc 0\ndef n-ok : evidence {n ≡ suc 0 : Nat} := refl\n"
+      )
+
+    file = emit_ok!(path)
+    assert Path.basename(file) == "string_muro.py"
+    refute File.regular?(Path.join(dir, "string.py"))
+
+    assert {:ok, %{source: suite, tests: tests}} =
+             Muro.emit_pytest(path, root: dir, book: "string.muro")
+
+    assert tests > 0
+    assert suite =~ "_MURO_IMPL_DEFAULT = \"string_muro\""
+    assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_STRING\""
+    File.write!(Path.join(dir, "string_test.py"), suite)
+
+    {out, code} = pytest(dir, "string_test.py")
+    assert code == 0, out
+    assert out =~ "#{tests} passed"
+    refute out =~ "ImportError"
+  end
+
+  @tag skip: @pytest_skip
+  test "examples/string.muro emits string_muro.py and pytest imports it" do
+    {dir, path} = copy_example("string.muro")
+    file = emit_ok!(path)
+    assert Path.basename(file) == "string_muro.py"
+    refute File.regular?(Path.join(dir, "string.py"))
+
+    assert {:ok, %{source: suite}} = Muro.emit_pytest(path, root: dir, book: "string.muro")
+    assert suite =~ "_MURO_IMPL_DEFAULT = \"string_muro\""
+    assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_STRING\""
+    File.write!(Path.join(dir, "string_test.py"), suite)
+
+    # Those equations reduce to string primitives, so the suite may
+    # collect nothing. Pytest still starts. A file named string.py in
+    # this directory would shadow the standard library first.
+    {out, code} = pytest(dir, "string_test.py")
+    refute out =~ "ImportError"
+    assert code == 0 or (code == 5 and out =~ "no tests ran"), out
+
+    py!(dir, ~S"""
+    import string
+    assert hasattr(string, "ascii_lowercase")
+    import string_muro as m
+    assert m.hello() == "hello"
+    assert m.accent() == "é"
+    assert m.n() == 1
+    assert m.two() == 2
+    assert m.wave_n() == 1
+    assert m.nul_n() == 1
+    assert m.yes() == "wtrue"
+    assert m.no() == "wfalse"
+    assert m.twice("ab") == "abab"
+    assert m.tag() == "hello"
+    """)
+  end
+
+  @tag timeout: 600_000
+  test "every emitted example module keeps the folded name and is not reserved" do
+    dir = tmp()
+    File.cp_r!("examples", Path.join(dir, "examples"))
+    root = Path.join(dir, "examples")
+
+    for path <- root |> Path.join("**/*.muro") |> Path.wildcard() |> Enum.sort() do
+      stem = Path.basename(path, ".muro")
+      expected = Muro.Emit.Python.module_name(stem)
+      refute Muro.Emit.Python.reserved_module?(expected), stem
+
+      case Muro.emit_python(path) do
+        {:ok, [file]} ->
+          assert Path.basename(file) == expected <> ".py", stem
+          assert File.regular?(file)
+
+        {:error, _reason} ->
+          refute File.regular?(Path.join(Path.dirname(path), expected <> ".py")), stem
+      end
+    end
+
+    assert File.regular?(Path.join(root, "string_muro.py"))
+    refute File.regular?(Path.join(root, "string.py"))
+    assert File.regular?(Path.join(root, "half_ok.py"))
+    assert File.regular?(Path.join(root, "list.py"))
+    refute File.regular?(Path.join(root, "list_muro.py"))
+  end
+
   defp emit_ok!(path) do
     assert {:ok, [file]} = Muro.emit_python(path)
     file

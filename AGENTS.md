@@ -68,7 +68,7 @@ mix muro.emit path.muro --backend haskell       # <stem>.hs: one Safe module, st
 mix muro.emit path.muro --backend v            # <stem>.v: one V module, data, runs, Nat as a checked u64, a session as a step function; a choreography, a keyed family, and a temporal formula are refused
 mix muro.emit path.muro --backend exunit       # ExUnit suite on stdout; a param library is accepted
 mix muro.emit path.muro --backend exunit --imports  # also that book's direct imports
-mix muro.emit path.muro --backend python    # <module>.py: runs a host can call; the stem folds as pytest imports it; values match the pytest literals
+mix muro.emit path.muro --backend python    # <module>.py: runs a host can call; the stem folds as pytest imports it; a stdlib module or a hard keyword is <name>_muro (string.muro is string_muro.py); values match the pytest literals
 mix muro.emit path.muro --backend pytest       # pytest module on stdout; the same equations, plus order tests for sessions, choreographies, and keyed families
 mix muro.emit path.muro --backend pytest --checker-only  # the order checker alone; standard library only
 mix muro.emit path.muro --backend rust-test    # Rust tests on stdout; the same equations
@@ -106,7 +106,7 @@ mix muro.emit path.muro --fuel 5000000
 mix muro.emit path.muro --backend zig       # <name>.zig
 mix muro.emit path.muro --backend asm       # <name>.s, Cortex-M0, Nat or the zero-heap protocol fragment, plus session steppers; a session outside the fragment is omitted. A refusal is `asm:scope: run <name>: <reason>`. --explain lists every run whose refusal is `asm:scope`; a `c:string` refusal is returned before that listing. --asm-skip-unsupported skips a run outside the fragment. --asm-prefix TEXT prepends TEXT to every symbol that file defines
 mix muro.emit path.muro --backend js        # <name>.mjs, <name>.d.ts, and <name>.d.mts; node runs the module. A cross is create(host)
-mix muro.emit path.muro --backend python    # <module>.py: runs a host can call; the stem folds as pytest imports it; values match the pytest literals
+mix muro.emit path.muro --backend python    # <module>.py: runs a host can call; the stem folds as pytest imports it; a stdlib module or a hard keyword is <name>_muro (string.muro is string_muro.py); values match the pytest literals
 mix muro.emit path.muro --backend go        # <stem>.go: sessions, monitors, dispatchers, runs, streams, and data; a jump into another session and a case on a run
 mix muro.emit path.muro --backend haskell   # <stem>.hs: one Safe module; strict runs; Nat as Natural; a lazy stream tail; a session as a phantom channel; --haskell-linear emits %1 for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused
 mix muro.emit path.muro --backend v         # <stem>.v: one V module; data, runs, Nat as a checked u64, a session as a step function; a choreography, a keyed family, and a temporal formula are refused

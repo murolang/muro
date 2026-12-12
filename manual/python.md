@@ -2,12 +2,12 @@
 title: Python
 slug: python
 order: 35
-summary: Run definitions as one Python module a host can call. Values match the pytest literals. A repr writes decode and encode.
+summary: Run definitions as one Python module a host can call. Values match the pytest literals. A standard-library module or a hard keyword is <name>_muro. A repr writes decode and encode.
 ---
 
 # Python
 
-`muro emit path.muro --backend python` checks the book and writes one module beside it. The file name is the stem folded the way [Pytest](pytest.md) imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. The file imports only the standard library. `from __future__ import annotations` is the first statement.
+`muro emit path.muro --backend python` checks the book and writes one module beside it. The file name is the stem folded the way [Pytest](pytest.md) imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. A hard keyword, or a folded name that is a Python standard-library module, is `<name>_muro`, so `class.muro` is `class_muro.py` and `string.muro` is `string_muro.py`. A file named `string.py` would be imported in place of the standard library, and pytest would fail before any test. The file imports only the standard library. `from __future__ import annotations` is the first statement.
 
 `muro gen` writes the same module when an entry sets `kind: :python`. The entry omits `module`. The target ends with `.py`. A pytest target also ends with `.py`. The kind tells them apart. The header comment is `#`. `muro gen --check` compares the file.
 
@@ -86,6 +86,6 @@ Nothing from that book is written.
 
 ## Pytest
 
-`--backend pytest` imports this module when `MURO_IMPL_<STEM>` is unset. The host puts the module and the test file on the same path. A host that keeps its own functions sets `MURO_IMPL_<STEM>`, and the same tests call that module.
+`--backend pytest` imports this module when `MURO_IMPL_<STEM>` is unset. The host puts the module and the test file on the same path. A host that keeps its own functions sets `MURO_IMPL_<STEM>`, and the same tests call that module. The variable is the book stem, not the `_muro` suffix: `string.muro` is `MURO_IMPL_STRING`. `muro gen` writes a `kind: :python` target at the path in the manifest. Name that file `<module>.py` when the host imports the default. A pytest entry imports that same module name.
 
 A book with a session is refused here. `--backend pytest` still writes the order checker for that book. The checker imports only the standard library. It does not import this module.

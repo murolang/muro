@@ -63,7 +63,9 @@ defmodule Muro.Gen do
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
   `Muro.Emit.Asm.render/2`. A `:js` entry calls `Muro.Emit.JS.render/3`
   and writes the `.mjs` target, the `.d.ts`, and the `.d.mts` beside it. A `:python`
-  entry calls `Muro.Emit.Python.render/3` and writes a `.py` target. A `:go`
+  entry calls `Muro.Emit.Python.render/3` and writes a `.py` target. The path is the
+  one in the manifest. A pytest entry for that book imports `Muro.Emit.Python.module_name/1`
+  of the book stem when `impl:` is omitted. A `:go`
   entry calls `Muro.Emit.Go.render/3` and writes a `.go` target. A `:v`
   entry calls `Muro.Emit.V.render/3` and writes a `.v` target. An `:otp`
   entry calls `Muro.Emit.Otp.render/2` and writes a `.ex` target,

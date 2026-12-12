@@ -143,7 +143,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
-| Python | `--backend python` | `.py`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. |
+| Python | `--backend python` | `.py`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. A standard-library module or a hard keyword is `<name>_muro`. |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | WGSL | `--backend wgsl` | U32 and U8 compute kernels, F32 element kernels, and a wgpu crate in `--out DIR`. See [GPU](manual/gpu.md). |

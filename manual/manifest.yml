@@ -154,7 +154,7 @@ pages:
   - file: python.md
     slug: python
     title: Python
-    summary: Run definitions as one Python module a host can call. Values match the pytest literals. A repr writes decode and encode.
+    summary: Run definitions as one Python module a host can call. Values match the pytest literals. A standard-library module or a hard keyword is <name>_muro. A repr writes decode and encode.
     section: Backends
   - file: pytest.md
     slug: pytest

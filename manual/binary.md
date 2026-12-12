@@ -118,7 +118,7 @@ The executable never compiles a host application and never starts one. That hold
 
 ## Python
 
-`muro emit path.muro --backend python` writes one module beside the book and prints that path. The file name is the stem folded the way pytest imports it. `word-kind.muro` is `word_kind.py`. Each `run` is a function. The values are the pytest literals. A `repr` writes `decode_<type>` and `encode_<type>`. `muro gen` with `kind: :python` writes a `.py` target. The entry omits `module`. The page is [Python](python.md).
+`muro emit path.muro --backend python` writes one module beside the book and prints that path. The file name is the stem folded the way pytest imports it. `word-kind.muro` is `word_kind.py`. A hard keyword, or a folded name that is a standard-library module, is `<name>_muro`, so `string.muro` is `string_muro.py` and `class.muro` is `class_muro.py`. `MURO_IMPL_<STEM>` overrides the pytest import and stays the book stem. Each `run` is a function. The values are the pytest literals. A `repr` writes `decode_<type>` and `encode_<type>`. `muro gen` with `kind: :python` writes a `.py` target. The entry omits `module`. The page is [Python](python.md).
 
 ## Pytest
 

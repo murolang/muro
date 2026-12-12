@@ -159,10 +159,13 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend python` writes `<module>.py` next to the file and prints
   that path. The module name is the file stem folded the way pytest
-  imports it (`word-kind.muro` is `word_kind.py`). Each run is a
-  function. Values match the pytest literals. A self-tail call is a
-  loop, and other named recursion is trampolined. A `repr` writes
-  `decode_<type>` and `encode_<type>`. The file imports only the
+  imports it (`word-kind.muro` is `word_kind.py`). A hard keyword, or a
+  folded name that is a standard-library module, is `<name>_muro`
+  (`string.muro` is `string_muro.py`, `class.muro` is `class_muro.py`).
+  `MURO_IMPL_<STEM>` overrides the pytest import and is the book stem.
+  Each run is a function. Values match the pytest literals. A self-tail
+  call is a loop, and other named recursion is trampolined. A `repr`
+  writes `decode_<type>` and `encode_<type>`. The file imports only the
   standard library. There is no verified compilation. After the proved
   fragment, tests and trust take over.
 
