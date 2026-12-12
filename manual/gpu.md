@@ -2,12 +2,12 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. --backend wgsl emits that scalar fragment, and F32 element kernels, as WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators. --backend wgsl emits U32 and U8 kernels and F32 element kernels as WGSL, and a wgpu crate. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators, and an `F32` element body of `gmap`, `gzip`, `ggen`, and `ggatherf`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators, and an `F32` element body of `gmap`, `gzip`, `ggen`, and `ggatherf`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library. The emitter is unchanged.
 
 ## The library
 
@@ -85,6 +85,33 @@ The result of an identity map, and of an injective map on its image, does not de
 
 WordLaw proves those residue laws. The Elixir `wlaw` check matches the same shapes and is not that proof. The five `U32` monoids and the five `U8` monoids are built from those statements. The shader masks a `U8` combine so the residue stays in range. The schedule proof is the same tree. A non-commutative operation such as "last nonzero" (`op a b` is `a` when `b` is zero and `b` otherwise, identity zero) is associative, and `eqi` does not reduce on open terms, so the checker cannot accept it as `wlaw` and the library does not declare it. The generated crate contains `last_nonzero_for_test`, a schedule probe used by the tests. It is not a language kernel. The tree writes `op(left, right)`. A swapped tree would return the first nonzero of `[1, 0, 5]` instead of `5`.
 
+## Kernel logic
+
+`std:kernel.muro` imports `std:gpu.muro`. `kmap`, `kzip`, `kgen`, `kgather`, `kgatherf`, `kreduce`, `kscan`, and `kscan8` are those combinators. A body that is one of them is the fragment above. `Place` and `View` are refused as `not a combinator kernel`. `global` is the storage buffer that fragment writes. `shared` and `reg` are not allocated from a `Place`. Reduce and scan already use `var<workgroup> smem`. This book does not send a `Place` there.
+
+`Below` is `Unit` when the inner rank sits strictly inside the outer one, along `lane` inside `subgroup` inside `block` inside `grid`. The six witnesses are `tt`. `rank-irrefl` says a rank is not below itself. `Resident` is `Unit` for `global` at `grid`, `shared` at `block`, and `reg` at `lane`. `subgroup-unplaced` says a subgroup is resident in none of the three spaces. A subgroup has no numeric width.
+
+`block-lanes` is `64`, by `refl`. Accepted shaders print `@workgroup_size(64)`. That is the numeral and the shader text. It is not a proof about WGSL syntax. `Div w n` is `dzero` at length `0` and `dstep`, which adds one tile of width `w`. `div-block-0`, `div-block-1`, `div-block-2`, and `div-block-4` are `Div 64` of `0`, `64`, `128`, and `256`. `kreduce-aligned` takes the witness erased. The monoid stays abstract, so the run is `non-scalar body is outside the U32 fragment`. An erased argument is dropped, so the witness is not a premise of a shader.
+
+`Cell w q` pairs a tile `Fin q` with an offset `Fin w`. `cell-offset-inj` and `cell-tile-inj` say equal cells have the same offset and the same tile. The book does not give a bijection with `Fin` of the product. `writes n i` is `i`. `writes-covers` and `writes-at-most-one` are that identity: lane `i` writes slot `i`. This is checker evidence on the write map the element kernels and the scan use. `agda/Muro/Gpu.agda` is unchanged. There is no verified compilation.
+
+`ksum` is `kreduce` on `add32`. `kprod` is `kzip` of `muli`. `kdot` is `ksum` of that product, and `kdot-split` is `refl`. The nested call is `non-scalar body is outside the U32 fragment`. `kmatvec2` is one zip of width 2, `addi` of `muli a x0` and `muli b x1`, and `kmatvec2-zip` is `refl`. It is not a shared-memory tile. `sq32` squares a reusable `U32`. `ksq` maps an affine call of `sq32`, and the shader inlines `(xs[muro_ix] * xs[muro_ix])`. `sq32` itself is `not a combinator kernel`. `kscale` maps `muli x inv`. `krms` is those two maps and is `non-scalar body is outside the U32 fragment`. `kpipe` keeps both functions as parameters and is the same refusal. `kswiglu` is `kzip` of `muli`. `kprefixes` is `kscan` on `add32`. `kmap-is-gmap`, `ksum-is-greduce`, `kprefixes-is-gscan`, and `kswiglu-zip` are `refl`.
+
+`examples/gpu_kernel_logic.muro` is the showcase.
+
+- `matvec-11` is `kmatvec2` of `(2, 1)` on `[3, 4]` and `[5, 6]`, equal to `[11, 14]`.
+- `dot-23` is `kdot` of `[2, 3]` and `[4, 5]`, equal to `23`.
+- `swiglu-8` is `kswiglu` of those vectors, equal to `[8, 15]`.
+- `prefixes-1` is `kprefixes` of `[1, 2]`, equal to `[1, 3]`. The scan is inclusive and the identity is `0`.
+- `lane0` and `lane1` read those lanes of `[3, 4]`. `write0` and `write1` are `writes` there. `cell-lane0` and `cell-lane1` are the offsets of the two cells of `Cell 2 1`.
+- `sumBlocks` is that `U32` sum under an erased `Div 64` witness. `sumBlocks-is-ksum` is `refl` for every length that has a witness. `sum-empty` is the empty vector at `div-block-0`, equal to `0`.
+- `sq-all` says `ksq` equals the sequential `refSq` for every length and every vector. `refSq` is `recursion is outside the U32 fragment`.
+- `fuse-eq` says `fusedRms` equals `krms` for every scale and every vector. `fusedRms` is one map, `muli` of the square and the scale, and the shader is `((xs[muro_ix] * xs[muro_ix]) * params.s_inv)`. `krms` does not emit. `fuse-18` is scale `2` on `[3]`, equal to `[18]`. `rms-ref` is `krms` equal to `kscale` of `refSq`.
+
+`rmsSquare`, `rmsScale`, and `swiglu` are the `F32` element kernels: `fmul` of a lane with itself, `fmul` of a lane with a scale, and `fmul` of a gate lane with an up lane. They emit as `array<f32>`. They are not equated. The checker refuses an identity at `F32`. There is no `F32` reduce and no `exp`. The mean of the squares, and `frsqrt` of a reduction, are not device kernels. `swiglu` is that product. The gate is a host vector. `fsq` is the reusable square and is `F32 is outside the U32 fragment`. `rmsSquare` inlines it.
+
+naga validates the emitted shaders in the default test suite. The live dispatch of this book is tagged `:gpu`. Lengths `0`, `2`, `64`, and `65` are compared with the wrapping sequential `U32` reading and with `Muro.F32` for the three float kernels. `kmatvec2` of the closed pair is `[11, 14]`. A missing adapter prints `skipped: no adapter found` and the test passes. `Muro.F32` is the bit reference. It is not an equation of the type theory.
+
 ## The host crate
 
 ```
@@ -107,7 +134,7 @@ The live test is excluded by default.
 mix test --warnings-as-errors --only gpu
 ```
 
-It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the Elixir reading. It also compares them with `Muro.IR.Eval`, except lengths 4096 and 100000, which are reading-only: the structural evaluator is not in tail position, and a stack crash is not fuel. The same lengths run `examples/gpu_f32_kernels.muro`. `+`, `-`, `*`, `/`, `min`, `max`, and `neg` on finite inputs with finite results are compared as bits with `Muro.IR.Eval` on the sizes that are not reading-only, and with `Muro.F32` on every size. `clamp` does not pass `-0`: WGSL `min` and `max` of two subnormals may return either input, and `-0` with `+0` is that case. `inverseSqrt` is positive and finite, and it may differ by at most 4 ulp. That bound is a test bound. WGSL does not require `inverseSqrt` to be correctly rounded, and the bound is not a proved error. An evaluator disagreement fails. An out-of-fuel result fails unless the pair is in `@fuel_allowlist`. That list starts empty. A pair on it must run out of fuel, and a pair that runs out of fuel must be on it. A timeout fails. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes.
+It builds the crate from `examples/gpu_kernels.muro` and runs each kernel on an adapter, for lengths 0, 1, 63, 64, 65, 255, 256, 257, 4096, and 100000, including a wrapping input `0xFFFFFFFF + 1`. It compares the words with the Elixir reading. It also compares them with `Muro.IR.Eval`, except lengths 4096 and 100000, which are reading-only: the structural evaluator is not in tail position, and a stack crash is not fuel. The same lengths run `examples/gpu_f32_kernels.muro`. `+`, `-`, `*`, `/`, `min`, `max`, and `neg` on finite inputs with finite results are compared as bits with `Muro.IR.Eval` on the sizes that are not reading-only, and with `Muro.F32` on every size. `clamp` does not pass `-0`: WGSL `min` and `max` of two subnormals may return either input, and `-0` with `+0` is that case. `inverseSqrt` is positive and finite, and it may differ by at most 4 ulp. That bound is a test bound. WGSL does not require `inverseSqrt` to be correctly rounded, and the bound is not a proved error. An evaluator disagreement fails. An out-of-fuel result fails unless the pair is in `@fuel_allowlist`. That list starts empty. A pair on it must run out of fuel, and a pair that runs out of fuel must be on it. A timeout fails. If wgpu finds no adapter the test prints `skipped: no adapter found` and passes. The same command also runs `test/muro_kernel_logic_gpu_test.exs`, the dispatch named under Kernel logic.
 
 On success it prints three lines: `adapter:`, `device_type:`, and `backend:` (Vulkan, Metal, or another wgpu backend).
 
