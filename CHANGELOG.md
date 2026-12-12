@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+This is additive. A book that checked before still checks.
+
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`.
+
 ## 0.27.28
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.

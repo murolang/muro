@@ -17,13 +17,13 @@ The books are `examples/repr.muro` and `examples/repr_names.muro`.
 
 ## Syntax
 
-`repr` is a keyword only in `repr Name :=`. A constructor `repr : Box` and `def repr : run Nat := 0` stay names. The words `boolean`, `integer`, `nil`, `list`, `optional`, `nullable`, `tuple`, `map`, `open`, `interned`, `map_of`, `else`, `timestamp`, and `minutes` are keywords only inside a repr body. A type with one of those names cannot be named in a shape. `string` is a keyword only in `interned string` and in `integer string`. Outside a repr body, `interned`, `map_of`, `else`, `timestamp`, and `minutes` are ordinary names: `def else`, `def timestamp`, a constructor `interned`, and `data map_of` are definitions.
+`repr` is a keyword only in `repr Name :=`. A constructor `repr : Box` and `def repr : run Nat := 0` stay names. The words `boolean`, `integer`, `nil`, `list`, `optional`, `nullable`, `tuple`, `map`, `open`, `interned`, `map_of`, `else`, `timestamp`, `minutes`, `decimal`, and `signed` are keywords only inside a repr body. A type with one of those names cannot be named in a shape. `string` is a keyword only in `interned string`, `integer string`, `decimal string`, and `signed string`. `wide` and `to` are keywords only as the bound of a number shape. Outside a repr body, `interned`, `map_of`, `else`, `timestamp`, `minutes`, `decimal`, `signed`, `wide`, and `to` are ordinary names: `def else`, `def timestamp`, `def decimal`, `def signed`, `def wide`, `def to`, a constructor `interned`, and `data map_of` are definitions.
 
 ```
 repr       ::= "repr" ident ":=" (shape | variant ("|" variant)*)
 variant    ::= ident "=>" shape
 shape      ::= tight ("else" fallback)*
-tight      ::= "boolean" | "integer" | "integer" "string" | "nil" | atom-lit | string-lit
+tight      ::= "boolean" | number | "nil" | atom-lit | string-lit
              | "timestamp" | "timestamp" "minutes"
              | "interned" "string"
              | ident
@@ -32,6 +32,10 @@ tight      ::= "boolean" | "integer" | "integer" "string" | "nil" | atom-lit | s
              | "tuple" "{" [shape ("," shape)*] "}"
              | "map" ["open"] "{" [entry ("," entry)*] "}"
              | "(" shape ")"
+number     ::= ("integer" | "signed") ["string"] bound
+             | ("decimal" | "signed" "decimal") ["string"] scale bound
+bound      ::= ["wide" | "to" numeral]
+scale      ::= numeral
 fallback   ::= numeral | ident
 entry      ::= (string-lit | atom-lit) "=>" shape
 ```
@@ -56,6 +60,11 @@ The subject is a declared `data` type with no parameters and no indices, or `Nat
 | `boolean` | `true` / `false` | `:true` / `:false` |
 | `integer` | a non-negative integer | `Nat`, the same integer |
 | `integer string` | a string of decimal digits | `Nat`, that integer |
+| `integer wide` | a non-negative integer, with no cap | `Nat`, the same integer |
+| `integer to N` | a non-negative integer up to `N` | `Nat`, the same integer |
+| `decimal s` | a number or a decimal string | `Nat`, units of one over 10^s |
+| `decimal string s` | a decimal string | the same |
+| `signed` | the number shape after it, with a sign | the first constructor when negative, the second otherwise |
 | `timestamp` | an ISO-8601 string with an offset | `Nat`, seconds since the Unix epoch |
 | `timestamp minutes` | the same string | `Nat`, minutes since the Unix epoch |
 | `nil` | `nil` | the constructor the shape is bound to |
@@ -73,9 +82,9 @@ The subject is a declared `data` type with no parameters and no indices, or `Nat
 
 `boolean` is valid only for a type with exactly two constructors, both nullary, named `true` and `false`. Any other pair is a choice: `on => :true | off => :false`. The refusal says so.
 
-`integer` is valid for `Nat`: a field of type `Nat`, or `repr Nat := integer`. A bare name `Nat` in a shape means `integer`. `timestamp`, `timestamp minutes`, and `integer string` are valid for the same `Nat`. `repr Nat := timestamp` is that codec for the whole type.
+`integer` is valid for `Nat`: a field of type `Nat`, or `repr Nat := integer`. A bare name `Nat` in a shape means `integer`. `timestamp`, `timestamp minutes`, `integer string`, `integer wide`, `integer to N`, `decimal`, and `decimal string` are valid for the same `Nat`. `signed` is valid for a type with two constructors that each take one `Nat`, not for `Nat` itself. `repr Nat := timestamp` is that codec for the whole type. The number shapes are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
 
-A bare name other than `Nat` is a type that has its own repr. A reference to a type with no repr is refused, and the error names the type. A type may refer to itself, and two types may refer to each other. Decoding terminates because the input is finite, but only after a shape has matched a host class. `repr Loop := Loop` is refused: a cycle of bare names would decode the same term forever. The message says the repr must match nil, a boolean, an integer, a literal, a list, a tuple, or a map before it refers to itself. `interned string`, `map_of`, `timestamp`, `timestamp minutes`, and `integer string` consume a host value, so they break such a cycle the way a list does.
+A bare name other than `Nat` is a type that has its own repr. A reference to a type with no repr is refused, and the error names the type. A type may refer to itself, and two types may refer to each other. Decoding terminates because the input is finite, but only after a shape has matched a host class. `repr Loop := Loop` is refused: a cycle of bare names would decode the same term forever. The message says the repr must match nil, a boolean, an integer, a literal, a list, a tuple, or a map before it refers to itself. `interned string`, `map_of`, `timestamp`, `timestamp minutes`, `integer string`, `decimal`, `decimal string`, `integer wide`, and `signed` consume a host value, so they break such a cycle the way a list does.
 
 `list S` is valid for a field whose type is list-like, by shape rather than by name: one parameter, exactly two constructors, one nullary, one with two fields, the first of the parameter's type and the second the type applied to that parameter. The emitted code uses that type's constructor names. `S` is the element. An improper list is `{:not_list, v}`.
 
@@ -85,7 +94,7 @@ A bare name other than `Nat` is a type that has its own repr. A reference to a t
 
 A `tuple` or a `map` is the whole body of a single-constructor repr, or the shape after `ctor =>`. A constant component (`nil`, an atom literal, a string literal) is a tag: decode checks it, encode emits it, and it consumes no field. Every other component binds the constructor's fields in declaration order, apart from an evidence field of the form below, which binds nothing. The number of binding components must equal the number of fields that bind a host key. The error names the constructor and both counts.
 
-A component must suit the field. `integer`, `timestamp`, `timestamp minutes`, and `integer string` suit `Nat`. `boolean` suits the `true` / `false` type. A type name suits a field of that type. `list`, `optional`, and `nullable` suit a list-like or maybe-like field. `interned string`, `map_of`, and `else` have their own suits, below. A mismatch names the constructor, the field index, and the type.
+A component must suit the field. `integer`, `integer wide`, `integer to N`, `integer string`, `timestamp`, `timestamp minutes`, `decimal`, and `decimal string` suit `Nat`. `signed` suits a field whose type has two constructors that each take one `Nat`. `boolean` suits the `true` / `false` type. A type name suits a field of that type. `list`, `optional`, and `nullable` suit a list-like or maybe-like field. `interned string`, `map_of`, and `else` have their own suits, below. A mismatch names the constructor, the field index, and the type.
 
 Do not nest a `tuple`, a `map`, or a choice inside a component. Name another type and give that type a repr. `map_of K => V` compiles `K` and `V` with the same rule, so a nested tuple, map, or choice inside them is refused the same way.
 
@@ -208,7 +217,7 @@ The ambiguity check treats `map_of` as the class of a map that accepts any keys.
 
 `S else v` is opt-in. Strict decoding stays the default. The fallback is visible in the book.
 
-`else` may follow only `boolean`, `integer`, or a bare type name that has its own repr. It is refused after `list`, `optional`, `nullable`, `tuple`, `map`, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, `integer string`, a choice, or another `else`. It is refused as the whole body of a repr and as the whole shape of a choice arm (`ctor => boolean else false`). The enclosing container must already have decided the host class, so the fallback can only sit in a component: a tuple or map entry, a `list` element, an `optional` or `nullable` payload, or a `map_of` key or value. Each refusal names the constructor and the field.
+`else` may follow only `boolean`, `integer`, or a bare type name that has its own repr. It is refused after `list`, `optional`, `nullable`, `tuple`, `map`, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, `integer string`, `integer wide`, `integer to N`, `decimal`, `signed`, a choice, or another `else`. It is refused as the whole body of a repr and as the whole shape of a choice arm (`ctor => boolean else false`). The enclosing container must already have decided the host class, so the fallback can only sit in a component: a tuple or map entry, a `list` element, an `optional` or `nullable` payload, or a `map_of` key or value. Each refusal names the constructor and the field.
 
 The fallback value is written in the book. It is a nullary constructor of the field's type, or, for a `Nat` field, a numeral. An unknown name, a constructor that takes fields, or a numeral on a non-Nat field is refused. The message names the type and lists its nullary constructors. `Nat`'s nullary constructor is `0`. The codec writes the value: the integer for a numeral, the atom for a constructor.
 
@@ -256,6 +265,9 @@ The first error in a fixed order is the one returned: for an open map, an ambigu
 | `{:constraint, ctor, index}` | `Le a b` from `std:le.muro` does not hold; `index` is the position of that field among the constructor's non-erased fields, from 0 |
 | `{:not_timestamp, v}` | `timestamp` or `timestamp minutes`, and `v` is not an accepted instant |
 | `{:not_integer_string, v}` | `integer string`, and `v` is not a string of decimal digits |
+| `{:not_decimal, v}` | `decimal` or `decimal string`, and `v` is not a decimal of that shape |
+| `{:too_many_decimal_places, v}` | the text states more fractional digits than the scale |
+| `{:not_exact_decimal, v}` | `decimal` (not `decimal string`), and the scaled value is not a float64 |
 
 A choice tries constructors in declaration order. A constructor whose host class and constant tags match is committed to. An error inside its fields is that error, with its own path, not `no_variant`. If none matches, the reason is `{:no_variant, names, v}`.
 
@@ -288,7 +300,7 @@ Encode returns the host value directly. It does not return an `:ok` tuple. A ter
 
 The check is conservative. A type name is replaced by the classes of that type's repr. `nullable S` adds nil. An unknown or recursive case overlaps, so it is refused. `else` is transparent: the check sees the inner shape. `interned string` is the string class minus the string literals sibling arms of the same choice name directly. `map_of` is the class of a map that accepts any keys.
 
-Two shapes are disjoint when their classes differ, or both are constants of one class with different values. Two tuples are disjoint when their arities differ or some position is disjoint. Two maps are disjoint when some key is required in both and those value shapes are disjoint, as with `"kind" => "circle"` and `"kind" => "square"`. Two open maps overlap, even when a required key holds different constants. Close the map when that key is the tag. Two integers, two lists, two nils, or two `interned string` arms overlap. `timestamp`, `timestamp minutes`, and `integer string` are the string class. They overlap one another, a string literal, and `interned string`. An `integer` arm and a `timestamp` arm are disjoint.
+Two shapes are disjoint when their classes differ, or both are constants of one class with different values. Two tuples are disjoint when their arities differ or some position is disjoint. Two maps are disjoint when some key is required in both and those value shapes are disjoint, as with `"kind" => "circle"` and `"kind" => "square"`. Two open maps overlap, even when a required key holds different constants. Close the map when that key is the tag. Two integers, two lists, two nils, or two `interned string` arms overlap. `timestamp`, `timestamp minutes`, `integer string`, and `decimal string` are the string class. They overlap one another, a string literal, and `interned string`. `decimal` is both an integer and a decimal string, so it overlaps `integer` and those string shapes. `signed` has the host class of the shape after it. An `integer` arm and a `timestamp` arm are disjoint. A `decimal string` arm and an `integer` arm are disjoint.
 
 The same check applies inside a shape that has to pick, such as `nullable` of a type whose shape accepts nil.
 
@@ -314,9 +326,45 @@ A fraction is a dot and one or more digits. It is accepted only when every digit
 
 `else` does not follow these shapes. `repr Nat := timestamp else 0` stays `Nat is represented by integer`.
 
-In JavaScript, `integer` and `integer string` decode values up to 1_000_000; `timestamp` decodes to a bigint.
+In JavaScript, plain `integer` and `integer string` decode values up to 1_000_000. `integer wide`, `decimal wide`, and `signed wide` do not. `timestamp` decodes to a bigint. The cap, the scale, and the sign are [Decimals, wide integers, and signs](#decimals-wide-integers-and-signs).
 
 Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civil-day conversion, and neither calls the host clock.
+
+## Decimals, wide integers, and signs
+
+`integer` and `integer string` stay as they are. On Elixir and Go a plain `integer` has no numeric cap. On JavaScript it refuses a value above 1_000_000 with `{:nat_too_large, v}`. An interned name's index keeps that cap on every host. The shapes in this section agree on Elixir, JavaScript, and Go.
+
+```
+integer-form ::= "integer" ["string"] bound
+decimal-form ::= "decimal" ["string"] scale bound
+signed-form  ::= "signed" (["string"] bound | "decimal" ["string"] scale bound)
+bound        ::= ["wide" | "to" numeral]
+scale        ::= numeral
+```
+
+`integer wide` and `integer string wide` read a whole number with no cap. `integer to N` and `integer string to N` refuse a value above `N` with `{:nat_too_large, v}`. `N` is a numeral of at least 1, and there is no upper bound on `N`. `wide` and `to` together is `wide and to are not combined`. `string` comes before the bound, so `integer wide string` is `string comes before wide`.
+
+`decimal s` reads a host number or a decimal string as a `Nat` of units of one over 10^s. `s` is a numeral from 1 through 18. Scale 0 is `decimal scale is 0; a whole number is integer`. A larger scale is `decimal scale is s; the scale is 1 through 18`. `0.35` and `"0.350"` at scale 3 are both 350. `"12.5"` at scale 2 is 1250. A whole number is scaled too: `2` and `"2"` at scale 3 are 2000, and encode writes `2`. Fewer fractional digits are padded with zeros. More fractional digits than the scale are `{:too_many_decimal_places, v}`. The value is not rounded. Trailing zeros in text the caller wrote count, so `"0.3500"` at scale 3 is that same reason. A host number is read as the shortest decimal that prints back to the same float64, and trailing fractional zeros in that shortest form are dropped before the scale check. The number `0.35` is 350 at scale 3. An exponent form such as `1e-7` is that shortest decimal. `1e-7` at scale 7 is 1.
+
+`decimal string s` reads only the decimal string. A number is `{:not_decimal, v}`. The string is digits, optionally a dot and one or more digits. No exponent, no leading `+`, no space, and no empty side of the dot. `"1e-7"`, `" 1"`, `"+1"`, and `"1."` are `{:not_decimal, v}`. `decimal s` accepts that same string, and it also accepts a host number.
+
+The scaled `Nat` uses the cap 1_000_000 unless the shape says `wide` or `to N`. The bound counts scaled units. `1200` at scale 3 is 1_200_000, which is past 1_000_000, so that column is `decimal 3 wide` or `decimal 3 to N`. `decimal 3` of `1200` is `{:nat_too_large, v}`, and `v` is the wire value, not the scaled magnitude. A plain `signed` and a plain `decimal` use this cap on Elixir and Go as well as JavaScript. A plain `integer` does not.
+
+`decimal string 3 wide` and `decimal string 3 to N` are the string form with that same bound. `signed decimal 2`, `signed decimal string 3 wide`, and `signed string wide` follow the same words an unsigned shape would take after its keyword.
+
+Encode of `decimal s` writes a host number in the shortest form. 350 at scale 3 is `0.35`. 2000 at scale 3 is the integer `2`. Encode of `decimal string s` writes every digit of the scale. 350 at scale 3 is `"0.350"`. 2000 at scale 3 is `"2.000"`. A fraction is a float64 only when that float's shortest decimal is the canonical decimal. Otherwise the reason is `{:not_exact_decimal, v}`. Elixir encode raises `ArgumentError` with the message `not_exact_decimal`. JavaScript encode returns `{error}` and Go encode returns a `*ReprError`, both with that reason. `decimal string` does not use a float, so a long digit string stays exact. A whole value, including one past the float64 range, is an integer: a JavaScript number when it is a safe integer and a bigint otherwise, and a Go `int64` when it fits and a `*big.Int` otherwise. Decode of encode is the same value for every accepted value except the negative constructor over 0, below.
+
+`signed` is that number shape with a sign. The type has no parameters and no indices, and exactly two constructors, each with one `Nat` field. The first constructor is the negative magnitude. The second is zero and above. Any other type is `signed is only for a type with two constructors that each take one Nat; the first is negative and the second is non-negative`. A field of another type names the constructor, the field, and the type, and then that same sentence. `-3` is the first constructor over 3. `3` and `0` are the second constructor. The cap applies to the magnitude.
+
+Negative zero is zero. `-0`, `"-0"`, `"-0.00"`, and a host `-0.0` decode as the second constructor over 0 when the rest of the text fits the scale. `"-0.000"` at scale 2 is `{:too_many_decimal_places, v}`, because the text states more places than the scale, and that check comes before the zero. On an unsigned shape in this section, a well-formed negative zero is 0, and any greater negative magnitude is `{:negative_integer, v}`. `signed` on a number wire refuses the string `"-0"` with `{:not_integer, v}`. `signed string` accepts it. The older `integer string` shape still refuses `"-0"` and `"-3"` with `{:not_integer_string, v}`.
+
+Encoding the first constructor over 0 writes non-negative `0`, `"0"`, or `"0.000"` at the scale. Decoding that wire yields the second constructor. `signed decimal 2` reads `"-12.50"` as the first constructor over 1250 and writes `-12.5`. `signed decimal string 2` writes `"-12.50"`.
+
+A JavaScript number on `integer wide`, `integer to N`, and a signed whole number is an integer only when it is a bigint or `Number.isSafeInteger` accepts it, which includes `-0`. `9007199254740992` is 2^53 and is not a safe integer, so that number is `{:not_integer, v}`. The same magnitude as a bigint is accepted. Elixir and Go refuse a non-zero float on those wires, so `1.0` is `{:not_integer, v}` there. JavaScript accepts `1.0` as 1. On `decimal`, `1.0` is the integer 1 on every host, and then it is scaled.
+
+The refusal order is the grammar first (`not_integer`, `not_integer_string`, `not_decimal`, `too_many_decimal_places`), then a negative unsigned value, then the cap (`nat_too_large`), then `not_exact_decimal`.
+
+`else` does not follow these shapes.
 
 ## In a host
 
