@@ -155,7 +155,7 @@ defmodule Muro.EmitVContractsLiveTest do
     dir = emit!("examples/v_contracts.muro", contracts: true)
     {out, code} = verify(dir, "v_contracts.v")
     assert code == 0, out
-    assert out =~ "0 disproved"
+    assert out =~ "20 proved, 0 disproved, 0 unknown; 4 functions checked; 0 skipped"
     assert out =~ "proved postcondition of `inc`"
     assert out =~ "proved postcondition of `bump`"
     assert out =~ "proved postcondition of `sl`"
@@ -306,6 +306,53 @@ defmodule Muro.EmitVContractsLiveTest do
     assert code == 1
     assert tally(out) == tally(bare)
     assert out =~ "disproved"
+  end
+
+  @unsat """
+  def pluseq : run Π (n : U32) → U32 := λ (n : U32) → n
+  def pluseq-ok : evidence Π (n : U32) → Π (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → Π (h2 : {eqi (addi n (toU32 1)) n ≡ wtrue : WBool}) → {pluseq n ≡ n : U32} :=
+    λ (n : U32) → λ (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → λ (h2 : {eqi (addi n (toU32 1)) n ≡ wtrue : WBool}) → refl
+  def sumlt : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → n
+  def sumlt-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → Π (h2 : {lti m (toU32 10) ≡ wtrue : WBool}) → Π (h3 : {lti (addi n m) (toU32 0) ≡ wtrue : WBool}) → {sumlt n m ≡ n : U32} :=
+    λ (n : U32) → λ (m : U32) → λ (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → λ (h2 : {lti m (toU32 10) ≡ wtrue : WBool}) → λ (h3 : {lti (addi n m) (toU32 0) ≡ wtrue : WBool}) → refl
+  def cross : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → n
+  def cross-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti n m ≡ wtrue : WBool}) → Π (h2 : {lei m n ≡ wtrue : WBool}) → {cross n m ≡ n : U32} :=
+    λ (n : U32) → λ (m : U32) → λ (h1 : {lti n m ≡ wtrue : WBool}) → λ (h2 : {lei m n ≡ wtrue : WBool}) → refl
+  def ltself : run Π (n : U32) → U32 := λ (n : U32) → n
+  def ltself-ok : evidence Π (n : U32) → Π (h : {lti n n ≡ wtrue : WBool}) → {ltself n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {lti n n ≡ wtrue : WBool}) → refl
+  def neself : run Π (n : U32) → U32 := λ (n : U32) → n
+  def neself-ok : evidence Π (n : U32) → Π (h : {eqi n n ≡ wfalse : WBool}) → {neself n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {eqi n n ≡ wfalse : WBool}) → refl
+  def leself : run Π (n : U32) → U32 := λ (n : U32) → n
+  def leself-ok : evidence Π (n : U32) → Π (h : {lei n n ≡ wfalse : WBool}) → {leself n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {lei n n ≡ wfalse : WBool}) → refl
+  def lenlt : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+  def lenlt-ok : evidence Π (s : Slice) → Π (h : {lti (sliceLen s) (toU64 0) ≡ wtrue : WBool}) → {lenlt s ≡ sliceLen s : U64} :=
+    λ (s : Slice) → λ (h : {lti (sliceLen s) (toU64 0) ≡ wtrue : WBool}) → refl
+  def biteq : run Π (n : U32) → U32 := λ (n : U32) → n
+  def biteq-ok : evidence Π (n : U32) → Π (h : {eqi (andi n (toU32 1)) (toU32 2) ≡ wtrue : WBool}) → {biteq n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {eqi (andi n (toU32 1)) (toU32 2) ≡ wtrue : WBool}) → refl
+  """
+
+  @tag :live
+  test "unsatisfiable requires are omitted and v verify disproves nothing" do
+    {_plain_dir, _plain_file, plain} = book!("unsat", @unsat, [])
+    {dir, file, src} = book!("unsat", @unsat, contracts: true)
+    assert src == plain
+    refute src =~ "\trequires"
+    refute src =~ "\tensures"
+
+    for name <- ~w(pluseq sumlt cross ltself neself leself lenlt biteq) do
+      chunk = fun_chunk(src, name)
+      refute String.contains?(chunk, "\trequires"), name
+      refute String.contains?(chunk, "\tensures"), name
+    end
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
   end
 
   @tag :live

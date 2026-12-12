@@ -2,18 +2,22 @@ defmodule Muro.EmitVContractsTest do
   use ExUnit.Case, async: true
 
   # Bytes of `Muro.Emit.V.render/2` on the erased book, before contracts.
+  # The generator version in the first line is replaced before hashing.
   @golden %{
-    "examples/half_ok.muro" => "5171c54ddedae8bb2edf73aabbce63fc4069391ed59e4e683d3fc1a2aa20cece",
+    "examples/half_ok.muro" => "99d9a37675024e7c3e1190884c373ff19c456484e02492c0a6925f0f59c89d8a",
     "examples/word_kind.muro" =>
-      "b64d7ebec74eb21c98ef44e1d9b1c6d6ae40aa001f2a8a7cb2f4fff9c096302d",
-    "examples/ping.muro" => "a2eacfd6f30957791d4905105b6391744dc977b16e98967fa349ac768e811bf0"
+      "0490224911b98ca42ba5bf0055b903433dd5ba12ca96da129974297bde29445a",
+    "examples/ping.muro" => "4760de073fe7a6baf47904e42cca950b84aad7d20a594ad150db3ea69972664b"
   }
 
   test "default render matches the pre-change bytes" do
     for {rel, hash} <- @golden do
       raw = load!(rel)
       plain = render_erased!(raw, rel)
-      assert sha(plain) == hash, rel
+      normalized = version_free(plain)
+      assert sha(normalized) == hash, rel
+      assert normalized =~ "muro VERSION. DO NOT EDIT."
+      refute normalized =~ ~r/muro \d+\.\d+\.\d+\. DO NOT EDIT\./
       assert plain == render!(raw, rel, contracts: false)
       assert plain == render!(raw, rel, module: nil)
       assert plain == render!(raw, rel, contracts: true)
@@ -324,6 +328,67 @@ defmodule Muro.EmitVContractsTest do
     refute named =~ "\tensures"
   end
 
+  test "unsatisfiable requires are omitted" do
+    {plain, src} =
+      pair!(~s"""
+      def pluseq : run Π (n : U32) → U32 := λ (n : U32) → n
+      def pluseq-ok : evidence Π (n : U32) → Π (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → Π (h2 : {eqi (addi n (toU32 1)) n ≡ wtrue : WBool}) → {pluseq n ≡ n : U32} :=
+        λ (n : U32) → λ (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → λ (h2 : {eqi (addi n (toU32 1)) n ≡ wtrue : WBool}) → refl
+      def sumlt : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → n
+      def sumlt-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → Π (h2 : {lti m (toU32 10) ≡ wtrue : WBool}) → Π (h3 : {lti (addi n m) (toU32 0) ≡ wtrue : WBool}) → {sumlt n m ≡ n : U32} :=
+        λ (n : U32) → λ (m : U32) → λ (h1 : {lti n (toU32 10) ≡ wtrue : WBool}) → λ (h2 : {lti m (toU32 10) ≡ wtrue : WBool}) → λ (h3 : {lti (addi n m) (toU32 0) ≡ wtrue : WBool}) → refl
+      def cross : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → n
+      def cross-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti n m ≡ wtrue : WBool}) → Π (h2 : {lei m n ≡ wtrue : WBool}) → {cross n m ≡ n : U32} :=
+        λ (n : U32) → λ (m : U32) → λ (h1 : {lti n m ≡ wtrue : WBool}) → λ (h2 : {lei m n ≡ wtrue : WBool}) → refl
+      def ltself : run Π (n : U32) → U32 := λ (n : U32) → n
+      def ltself-ok : evidence Π (n : U32) → Π (h : {lti n n ≡ wtrue : WBool}) → {ltself n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lti n n ≡ wtrue : WBool}) → refl
+      def neself : run Π (n : U32) → U32 := λ (n : U32) → n
+      def neself-ok : evidence Π (n : U32) → Π (h : {eqi n n ≡ wfalse : WBool}) → {neself n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {eqi n n ≡ wfalse : WBool}) → refl
+      def leself : run Π (n : U32) → U32 := λ (n : U32) → n
+      def leself-ok : evidence Π (n : U32) → Π (h : {lei n n ≡ wfalse : WBool}) → {leself n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {lei n n ≡ wfalse : WBool}) → refl
+      def lenlt : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+      def lenlt-ok : evidence Π (s : Slice) → Π (h : {lti (sliceLen s) (toU64 0) ≡ wtrue : WBool}) → {lenlt s ≡ sliceLen s : U64} :=
+        λ (s : Slice) → λ (h : {lti (sliceLen s) (toU64 0) ≡ wtrue : WBool}) → refl
+      def biteq : run Π (n : U32) → U32 := λ (n : U32) → n
+      def biteq-ok : evidence Π (n : U32) → Π (h : {eqi (andi n (toU32 1)) (toU32 2) ≡ wtrue : WBool}) → {biteq n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {eqi (andi n (toU32 1)) (toU32 2) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert src == plain
+
+    for name <- ~w(pluseq sumlt cross ltself neself leself lenlt biteq) do
+      chunk = fun_chunk(src, name)
+      refute String.contains?(chunk, "\trequires"), name
+      refute String.contains?(chunk, "\tensures"), name
+    end
+  end
+
+  test "a witnessed comparison, mask, and slice length keep the contract" do
+    {_plain, src} =
+      pair!(~s"""
+      def under : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi n m
+      def under-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lti n m ≡ wtrue : WBool}) → {under n m ≡ andi n m : U32} :=
+        λ (n : U32) → λ (m : U32) → λ (h : {lti n m ≡ wtrue : WBool}) → refl
+      def band : run Π (n : U32) → U32 := λ (n : U32) → n
+      def band-ok : evidence Π (n : U32) → Π (h : {eqi (andi n (toU32 1)) (toU32 1) ≡ wtrue : WBool}) → {band n ≡ n : U32} :=
+        λ (n : U32) → λ (h : {eqi (andi n (toU32 1)) (toU32 1) ≡ wtrue : WBool}) → refl
+      def short : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+      def short-ok : evidence Π (s : Slice) → Π (h : {lti (sliceLen s) (toU64 10) ≡ wtrue : WBool}) → {short s ≡ sliceLen s : U64} :=
+        λ (s : Slice) → λ (h : {lti (sliceLen s) (toU64 10) ≡ wtrue : WBool}) → refl
+      """)
+
+    assert src =~
+             "pub fn under(n u32, m u32) u32\n\trequires n < m\n\tensures result == n & m\n{"
+
+    assert src =~ "pub fn band(n u32) u32\n\trequires n & 1 == u32(1)\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn short(s []u8) u64\n\trequires u64(s.len) < u64(10)\n\tensures result == u64(s.len)\n{"
+  end
+
   test "the example emits with and without the flag" do
     raw = load!("examples/v_contracts.muro")
     plain = render_erased!(raw, "examples/v_contracts.muro")
@@ -426,6 +491,14 @@ defmodule Muro.EmitVContractsTest do
   end
 
   defp sha(bin), do: :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
+
+  defp version_free(bin) do
+    String.replace(
+      bin,
+      ~r/\A\/\/ Code generated by muro \d+\.\d+\.\d+\. DO NOT EDIT\./,
+      "// Code generated by muro VERSION. DO NOT EDIT."
+    )
+  end
 
   defp count(text, needle) do
     text |> String.split(needle) |> length() |> Kernel.-(1)

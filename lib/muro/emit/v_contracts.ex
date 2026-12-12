@@ -11,6 +11,12 @@ defmodule Muro.Emit.V.Contracts do
   # that stays inside each result type once those requires lines are
   # assumed. A call, or a cast outside the result type, drops the clauses
   # and leaves that default body.
+  #
+  # requires lines also need a concrete witness. The search tries a
+  # bounded set of parameter values and evaluates every clause with the
+  # width, signedness, and overflow rules of the V types. A slice length
+  # is at least 0. One assignment that makes every clause true is enough
+  # to keep the contract. No such assignment drops it.
 
   @value_lays [:u8, :u32, :u64, :i64, :nat]
   @param_lays [:u8, :u32, :u64, :i64, :wbool, :nat, :slice]
@@ -23,6 +29,10 @@ defmodule Muro.Emit.V.Contracts do
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
   @u64_max 18_446_744_073_709_551_615
+  # Leaf evaluations of one requires block. Past this, the contract is
+  # dropped. A hit returns at once.
+  @sat_budget 4_096
+  @sat_per_var 32
 
   @doc false
   def collect(book) when is_list(book) do
@@ -74,6 +84,7 @@ defmodule Muro.Emit.V.Contracts do
          {:ok, reqs, enss} <- clause_texts(lines),
          {:ok, env} <- refine(reqs, env),
          :ok <- each_ok(reqs, &check_req(&1, env)),
+         :ok <- requires_sat?(reqs, env),
          :ok <- check_body(body, env),
          :ok <- each_ok(enss, &check_ens(&1, env, ret)) do
       true
@@ -1181,4 +1192,405 @@ defmodule Muro.Emit.V.Contracts do
 
   defp close([")" | ts]), do: ts
   defp close(_), do: throw(:parse)
+
+  # One concrete assignment that makes every requires line true proves
+  # the preconditions can hold. The candidate set is small on purpose.
+  defp requires_sat?([], _env), do: :ok
+
+  defp requires_sat?(reqs, env) do
+    case reduce_asts(reqs) do
+      {:ok, asts} -> if witness?(asts, env), do: :ok, else: :error
+      :error -> :error
+    end
+  end
+
+  defp reduce_asts(reqs) do
+    Enum.reduce_while(reqs, {:ok, []}, fn text, {:ok, acc} ->
+      case parse(text) do
+        {:ok, ast} -> {:cont, {:ok, [ast | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, asts} -> {:ok, Enum.reverse(asts)}
+      :error -> :error
+    end
+  end
+
+  defp witness?(asts, env) do
+    vars = witness_vars(asts, env)
+
+    cond do
+      Enum.any?(vars, &is_nil/1) ->
+        false
+
+      vars == [] ->
+        holds?(asts, %{})
+
+      true ->
+        consts = constants(asts)
+
+        pairs =
+          vars
+          |> Enum.map(fn var -> {var, candidates(var, consts)} end)
+          |> Enum.sort_by(fn {_var, cands} -> -length(cands) end)
+
+        if Enum.any?(pairs, fn {_var, cands} -> cands == [] end) do
+          false
+        else
+          {vars, lists} = Enum.unzip(pairs)
+          {found, _left} = walk(vars, lists, %{}, asts, @sat_budget)
+          found
+        end
+    end
+  end
+
+  defp witness_vars(asts, env) do
+    asts
+    |> Enum.flat_map(&mentions/1)
+    |> Enum.uniq()
+    |> Enum.flat_map(fn name ->
+      case Map.get(env, name) do
+        nil -> []
+        val -> [var_of(name, val)]
+      end
+    end)
+  end
+
+  defp var_of(name, {:int, lo, hi, ty}), do: %{kind: :int, name: name, lo: lo, hi: hi, ty: ty}
+  defp var_of(name, :bool), do: %{kind: :bool, name: name}
+  defp var_of(name, :slice), do: %{kind: :slice, name: name, lo: 0, hi: @i64_max}
+  defp var_of(_name, _val), do: nil
+
+  defp mentions({:id, name}), do: [name]
+  defp mentions({:field, {:id, name}, _field}), do: [name]
+  defp mentions({:field, ast, _field}), do: mentions(ast)
+  defp mentions({:un, _op, ast}), do: mentions(ast)
+  defp mentions({:bin, _op, a, b}), do: mentions(a) ++ mentions(b)
+  defp mentions({:call, _name, args}), do: Enum.flat_map(args, &mentions/1)
+  defp mentions(_), do: []
+
+  defp candidates(%{kind: :bool}, _consts), do: [true, false]
+
+  defp candidates(%{lo: lo, hi: hi}, consts) do
+    near =
+      consts
+      |> Enum.flat_map(fn c -> [c - 1, c, c + 1] end)
+      |> Enum.sort_by(&abs/1)
+
+    [0, 1, 2, -1, lo, hi, mid(lo, hi)]
+    |> Kernel.++(near)
+    |> Enum.filter(&(&1 >= lo and &1 <= hi))
+    |> Enum.uniq()
+    |> Enum.take(@sat_per_var)
+  end
+
+  defp mid(lo, hi), do: lo + div(hi - lo, 2)
+
+  defp constants(asts) do
+    asts |> Enum.flat_map(&consts/1) |> Enum.uniq()
+  end
+
+  defp consts({:num, n}), do: [n]
+  defp consts({:un, "-", {:num, n}}), do: [n, -n]
+  defp consts({:un, _op, ast}), do: consts(ast)
+  defp consts({:bin, _op, a, b}), do: consts(a) ++ consts(b)
+  defp consts({:call, _name, args}), do: Enum.flat_map(args, &consts/1)
+  defp consts({:field, ast, _field}), do: consts(ast)
+  defp consts(_), do: []
+
+  defp walk([], [], acc, asts, budget) when budget > 0 do
+    {holds?(asts, acc), budget - 1}
+  end
+
+  defp walk([], [], _acc, _asts, _budget), do: {false, 0}
+
+  defp walk([var | vars], [cands | lists], acc, asts, budget) do
+    Enum.reduce_while(cands, {false, budget}, fn cand, {_found, left} ->
+      if left <= 0 do
+        {:halt, {false, 0}}
+      else
+        acc = Map.put(acc, var.name, place(var, cand))
+
+        case walk(vars, lists, acc, asts, left) do
+          {true, _left} -> {:halt, {true, 0}}
+          {false, left} -> {:cont, {false, left}}
+        end
+      end
+    end)
+  end
+
+  defp place(%{kind: :bool}, value), do: {:bool, value}
+  defp place(%{kind: :int, ty: ty}, n), do: {:int, n, ty}
+  defp place(%{kind: :slice}, n), do: {:slice, n}
+
+  defp holds?(asts, acc) do
+    Enum.all?(asts, fn ast -> ceval(ast, acc) == {:ok, {:bool, true}} end)
+  end
+
+  defp ceval({:id, "true"}, _env), do: {:ok, {:bool, true}}
+  defp ceval({:id, "false"}, _env), do: {:ok, {:bool, false}}
+
+  defp ceval({:id, name}, env) do
+    case Map.get(env, name) do
+      nil -> :bad
+      val -> {:ok, val}
+    end
+  end
+
+  defp ceval({:num, n}, _env), do: {:ok, {:int, n, :unt}}
+
+  defp ceval({:field, {:id, name}, "len"}, env) do
+    case Map.get(env, name) do
+      {:slice, len} when is_integer(len) and len >= 0 -> {:ok, {:int, len, :i64}}
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:field, _, _}, _env), do: :bad
+
+  defp ceval({:un, "!", ast}, env) do
+    case ceval(ast, env) do
+      {:ok, {:bool, value}} -> {:ok, {:bool, not value}}
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:un, "-", ast}, env) do
+    case ceval(ast, env) do
+      {:ok, {:int, n, :unt}} -> {:ok, {:int, -n, :unt}}
+      {:ok, {:int, n, ty}} -> typed_result(ty, -n)
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:un, "~", ast}, env) do
+    case ceval(ast, env) do
+      {:ok, {:int, _n, _ty} = val} ->
+        case as_typed(val) do
+          {:ok, {:int, n, ty}} -> bit_not(n, ty)
+          :bad -> :bad
+        end
+
+      _ ->
+        :bad
+    end
+  end
+
+  defp ceval({:call, name, [arg]}, env) do
+    case cast_ty(name) do
+      nil ->
+        :bad
+
+      ty ->
+        case ceval(arg, env) do
+          {:ok, {:int, n, _sty}} -> typed_result(ty, n)
+          _ -> :bad
+        end
+    end
+  end
+
+  defp ceval({:call, _, _}, _env), do: :bad
+
+  defp ceval({:bin, "&&", a, b}, env) do
+    case ceval(a, env) do
+      {:ok, {:bool, false}} -> {:ok, {:bool, false}}
+      {:ok, {:bool, true}} -> bool_of(ceval(b, env))
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, "||", a, b}, env) do
+    case ceval(a, env) do
+      {:ok, {:bool, true}} -> {:ok, {:bool, true}}
+      {:ok, {:bool, false}} -> bool_of(ceval(b, env))
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, op, a, b}, env) when op in ["==", "!=", "<", "<=", ">", ">="] do
+    with {:ok, left} <- ceval(a, env),
+         {:ok, right} <- ceval(b, env),
+         {:ok, left, right} <- unify_pair(left, right),
+         {:ok, value} <- cmp(op, left, right) do
+      {:ok, {:bool, value}}
+    else
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, op, a, b}, env) when op in ["+", "-", "*"] do
+    with {:ok, left} <- ceval(a, env),
+         {:ok, right} <- ceval(b, env),
+         {:ok, {:int, x, ty}, {:int, y, ty}} <- unify_pair(left, right),
+         {:ok, n} <- arith(op, x, y, ty) do
+      typed_result(ty, n)
+    else
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, op, a, b}, env) when op in ["/", "%"] do
+    with {:ok, left} <- ceval(a, env),
+         {:ok, right} <- ceval(b, env),
+         {:ok, {:int, x, ty}, {:int, y, ty}} <- unify_pair(left, right),
+         {:ok, n} <- divide(op, x, y, ty) do
+      typed_result(ty, n)
+    else
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, op, a, b}, env) when op in ["&", "|", "^"] do
+    with {:ok, left} <- ceval(a, env),
+         {:ok, right} <- ceval(b, env),
+         {:ok, {:int, x, ty}, {:int, y, ty}} <- unify_pair(left, right),
+         {:ok, {:int, x, ty}} <- as_typed({:int, x, ty}),
+         {:ok, {:int, y, ty}} <- as_typed({:int, y, ty}) do
+      bit_bin(op, x, y, ty)
+    else
+      _ -> :bad
+    end
+  end
+
+  defp ceval({:bin, op, a, b}, env) when op in ["<<", ">>"] do
+    with {:ok, left} <- ceval(a, env),
+         {:ok, {:int, n, ty}} <- as_typed(left),
+         {:ok, right} <- ceval(b, env),
+         {:ok, count} <- as_count(right),
+         true <- count >= 0 and count < width(ty) do
+      bit_shift(op, n, count, ty)
+    else
+      _ -> :bad
+    end
+  end
+
+  defp ceval(_, _env), do: :bad
+
+  defp bool_of({:ok, {:bool, value}}), do: {:ok, {:bool, value}}
+  defp bool_of(_), do: :bad
+
+  defp unify_pair({:bool, _} = left, {:bool, _} = right), do: {:ok, left, right}
+
+  defp unify_pair({:int, x, tx}, {:int, y, ty}) do
+    cond do
+      tx == ty -> {:ok, {:int, x, tx}, {:int, y, ty}}
+      tx == :unt and ty != :unt and fits?(x, x, ty) -> {:ok, {:int, x, ty}, {:int, y, ty}}
+      ty == :unt and tx != :unt and fits?(y, y, tx) -> {:ok, {:int, x, tx}, {:int, y, tx}}
+      tx == :unt and ty == :unt -> {:ok, {:int, x, :unt}, {:int, y, :unt}}
+      true -> :bad
+    end
+  end
+
+  defp unify_pair(_, _), do: :bad
+
+  defp cmp("==", {:bool, a}, {:bool, b}), do: {:ok, a == b}
+  defp cmp("!=", {:bool, a}, {:bool, b}), do: {:ok, a != b}
+  defp cmp("==", {:int, a, _}, {:int, b, _}), do: {:ok, a == b}
+  defp cmp("!=", {:int, a, _}, {:int, b, _}), do: {:ok, a != b}
+  defp cmp("<", {:int, a, _}, {:int, b, _}), do: {:ok, a < b}
+  defp cmp("<=", {:int, a, _}, {:int, b, _}), do: {:ok, a <= b}
+  defp cmp(">", {:int, a, _}, {:int, b, _}), do: {:ok, a > b}
+  defp cmp(">=", {:int, a, _}, {:int, b, _}), do: {:ok, a >= b}
+  defp cmp(_, _, _), do: :bad
+
+  defp arith("+", x, y, _ty), do: {:ok, x + y}
+  defp arith("-", x, y, _ty), do: {:ok, x - y}
+  defp arith("*", x, y, _ty), do: {:ok, x * y}
+  defp arith(_, _, _, _), do: :bad
+
+  defp divide(_op, _x, 0, _ty), do: :bad
+
+  defp divide(op, x, y, ty) do
+    if div_overflow?(ty, x, y) do
+      :bad
+    else
+      {:ok, if(op == "/", do: div(x, y), else: rem(x, y))}
+    end
+  end
+
+  defp div_overflow?(ty, x, y) do
+    {lo, _hi} = bounds(ty)
+    signed?(ty) and y == -1 and x == lo
+  end
+
+  defp typed_result(:unt, n), do: {:ok, {:int, n, :unt}}
+
+  defp typed_result(ty, n) do
+    if fits?(n, n, ty), do: {:ok, {:int, n, ty}}, else: :bad
+  end
+
+  defp as_typed({:int, n, :unt}) do
+    if fits?(n, n, :i64), do: {:ok, {:int, n, :i64}}, else: :bad
+  end
+
+  defp as_typed({:int, n, ty}) when ty != :unt, do: {:ok, {:int, n, ty}}
+  defp as_typed(_), do: :bad
+
+  defp as_count({:int, n, _ty}) when is_integer(n), do: {:ok, n}
+  defp as_count(_), do: :bad
+
+  defp bit_not(n, ty) do
+    bits = width(ty)
+    ru = Bitwise.bxor(to_unsigned(n, bits), mask(bits))
+    {:ok, {:int, from_unsigned(ru, ty), ty}}
+  end
+
+  defp bit_bin(op, x, y, ty) do
+    bits = width(ty)
+    xu = to_unsigned(x, bits)
+    yu = to_unsigned(y, bits)
+
+    ru =
+      case op do
+        "&" -> Bitwise.band(xu, yu)
+        "|" -> Bitwise.bor(xu, yu)
+        "^" -> Bitwise.bxor(xu, yu)
+      end
+
+    {:ok, {:int, from_unsigned(ru, ty), ty}}
+  end
+
+  defp bit_shift("<<", n, count, ty) do
+    bits = width(ty)
+    ru = Bitwise.band(Bitwise.bsl(to_unsigned(n, bits), count), mask(bits))
+    {:ok, {:int, from_unsigned(ru, ty), ty}}
+  end
+
+  defp bit_shift(">>", n, count, ty) do
+    shifted =
+      if signed?(ty),
+        do: Bitwise.bsr(n, count),
+        else: Bitwise.bsr(to_unsigned(n, width(ty)), count)
+
+    typed_result(ty, shifted)
+  end
+
+  defp to_unsigned(n, _bits) when n >= 0, do: n
+  defp to_unsigned(n, bits), do: n + Bitwise.bsl(1, bits)
+
+  defp from_unsigned(n, ty) do
+    bits = width(ty)
+    sign = Bitwise.bsl(1, bits - 1)
+
+    cond do
+      not signed?(ty) -> n
+      n >= sign -> n - Bitwise.bsl(1, bits)
+      true -> n
+    end
+  end
+
+  defp mask(bits), do: Bitwise.bsl(1, bits) - 1
+
+  defp width(:u8), do: 8
+  defp width(:i8), do: 8
+  defp width(:u16), do: 16
+  defp width(:i16), do: 16
+  defp width(:u32), do: 32
+  defp width(:i32), do: 32
+  defp width(:u64), do: 64
+  defp width(:i64), do: 64
+  defp width(_), do: 0
+
+  defp signed?(ty), do: ty in [:i8, :i16, :i32, :i64]
 end

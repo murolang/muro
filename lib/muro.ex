@@ -419,7 +419,10 @@ defmodule Muro do
   its bytes. A run that builds bytes appends to a caller `mut []u8`.
   `opts` may set `module:`; absent, it is the file stem. `contracts: true`
   adds `requires` and `ensures` from proved evidence when the emitted
-  body is a straight return that `v verify` checks. A choreography,
+  body is a straight return that `v verify` checks. A bounded search
+  keeps the requires lines only when a concrete assignment of the
+  parameters makes every one true. When it finds none, that run is
+  emitted without a contract. A choreography,
   a keyed family, or a temporal formula is refused.
   """
   def emit_v(path, opts \\ []) do

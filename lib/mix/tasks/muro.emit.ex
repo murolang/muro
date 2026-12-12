@@ -188,6 +188,11 @@ defmodule Mix.Tasks.Muro.Emit do
   about a run when the emitted body is a straight return that
   `v verify` checks. Casts in that body stay in range under the
   `requires` lines, and arithmetic stays inside each result type.
+  A bounded search keeps the requires lines only when a concrete
+  assignment of the parameters makes every one true, under the width,
+  signedness, and overflow rules of the V types. A slice length is at
+  least 0. When that search finds no such assignment, the run is
+  emitted without a contract.
   A call, including a wrapping helper or a shift helper, and a cast
   outside the result type, leave that run as it is without the flag.
   An `I64` literal in a clause is its signed value, and the minimum
