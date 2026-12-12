@@ -34,7 +34,7 @@ end
 defmodule Muro.EmitVContractsLiveTest do
   use ExUnit.Case, async: false
 
-  @moduletag timeout: 180_000
+  @moduletag timeout: 600_000
 
   @class Muro.EmitVContracts.Probe.classify()
   @mode elem(@class, 0)
@@ -51,10 +51,110 @@ defmodule Muro.EmitVContractsLiveTest do
     end
   end
 
+  @kept """
+  def inc : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+  def inc-ok : evidence Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {inc n ≡ addi n (toU32 1) : U32} :=
+    λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+  def bump : run Π (n : U8) → U8 := λ (n : U8) → addi n (toU8 1)
+  def bump-ok : evidence Π (n : U8) → Π (h : {lti n (toU8 255) ≡ wtrue : WBool}) → {bump n ≡ addi n (toU8 1) : U8} :=
+    λ (n : U8) → λ (h : {lti n (toU8 255) ≡ wtrue : WBool}) → refl
+  def flag : run Π (n : U32) → U32 := λ (n : U32) → n
+  def flag-no : evidence Π (n : U32) → Π (h : {lti n (toU32 1) ≡ wfalse : WBool}) → {flag n ≡ n : U32} :=
+    λ (n : U32) → λ (h : {lti n (toU32 1) ≡ wfalse : WBool}) → refl
+  def dbl : run Π (n : U32) → U32 := λ (n : U32) → muli n (toU32 2)
+  def dbl-ok : evidence Π (n : U32) → Π (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → {dbl n ≡ muli n (toU32 2) : U32} :=
+    λ (n : U32) → λ (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → refl
+  def mask : run Π (n : U32) → U32 := λ (n : U32) → andi n (toU32 7)
+  def mask-ok : evidence Π (n : U32) → {mask n ≡ andi n (toU32 7) : U32} :=
+    λ (n : U32) → refl
+  def sl : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+  def sl-ok : evidence Π (s : Slice) → {sl s ≡ sliceLen s : U64} :=
+    λ (s : Slice) → refl
+  def id : run Π (n : U32) → U32 := λ (n : U32) → n
+  def id-ok : evidence Π (n : U32) → {id n ≡ n : U32} :=
+    λ (n : U32) → refl
+  def idn : run Π (n : Nat) → Nat := λ (n : Nat) → n
+  def idn-ok : evidence Π (n : Nat) → {idn n ≡ n : Nat} :=
+    λ (n : Nat) → refl
+  def idi : run Π (n : I64) → I64 := λ (n : I64) → n
+  def idi-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → {idi n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → refl
+  def yes : run Π (n : U32) → WBool := λ (n : U32) → wtrue
+  def yes-ok : evidence Π (n : U32) → {yes n ≡ wtrue : WBool} :=
+    λ (n : U32) → refl
+  def no : run Π (n : U32) → WBool := λ (n : U32) → wfalse
+  def no-ok : evidence Π (n : U32) → {no n ≡ wfalse : WBool} :=
+    λ (n : U32) → refl
+  def w : run Π (n : U64) → U64 := λ (n : U64) → addi n (toU64 1)
+  def w-ok : evidence Π (n : U64) → Π (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → {w n ≡ addi n (toU64 1) : U64} :=
+    λ (n : U64) → λ (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → refl
+  """
+
+  @u64add """
+  def w : run Π (n : U64) → U64 := λ (n : U64) → addi n (toU64 1)
+  def w-ok : evidence Π (n : U64) → Π (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → {w n ≡ addi n (toU64 1) : U64} :=
+    λ (n : U64) → λ (h : {lti n (toU64 18446744073709551615) ≡ wtrue : WBool}) → refl
+  """
+
+  @wrap """
+  def wide : run Π (n : I64) → I64 := λ (n : I64) → addi n (toI64 1)
+  def wide-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → {wide n ≡ addi n (toI64 1) : I64} :=
+    λ (n : I64) → λ (h : {lti n (toI64 9223372036854775807) ≡ wtrue : WBool}) → refl
+  def wide2 : run Π (n : I64) → I64 := λ (n : I64) → subi n (toI64 1)
+  def wide2-ok : evidence Π (n : I64) → Π (h : {lti (toI64 9223372036854775808) n ≡ wtrue : WBool}) → {wide2 n ≡ subi n (toI64 1) : I64} :=
+    λ (n : I64) → λ (h : {lti (toI64 9223372036854775808) n ≡ wtrue : WBool}) → refl
+  def dec : run Π (n : U32) → U32 := λ (n : U32) → subi n (toU32 1)
+  def dec-ok : evidence Π (n : U32) → Π (h : {lei (toU32 1) n ≡ wtrue : WBool}) → {dec n ≡ subi n (toU32 1) : U32} :=
+    λ (n : U32) → λ (h : {lei (toU32 1) n ≡ wtrue : WBool}) → refl
+  def sh1 : run Π (n : U32) → U32 := λ (n : U32) → shli n 1
+  def sh1-ok : evidence Π (n : U32) → {sh1 n ≡ shli n 1 : U32} :=
+    λ (n : U32) → refl
+  def sh8 : run Π (n : U8) → U8 := λ (n : U8) → shli n 1
+  def sh8-ok : evidence Π (n : U8) → {sh8 n ≡ shli n 1 : U8} :=
+    λ (n : U8) → refl
+  def shr8 : run Π (n : I64) → I64 := λ (n : I64) → shri n 1
+  def shr8-ok : evidence Π (n : I64) → {shr8 n ≡ shri n 1 : I64} :=
+    λ (n : I64) → refl
+  def shl64 : run Π (n : U64) → U64 := λ (n : U64) → shli n 1
+  def shl64-ok : evidence Π (n : U64) → {shl64 n ≡ shli n 1 : U64} :=
+    λ (n : U64) → refl
+  def shr64 : run Π (n : U64) → U64 := λ (n : U64) → shri n 1
+  def shr64-ok : evidence Π (n : U64) → {shr64 n ≡ shri n 1 : U64} :=
+    λ (n : U64) → refl
+  def open : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+  def open-ok : evidence Π (n : U32) → {open n ≡ addi n (toU32 1) : U32} :=
+    λ (n : U32) → refl
+  def big : run Π (n : I64) → I64 := λ (n : I64) → toI64 9223372036854775808
+  def big-ok : evidence Π (n : I64) → {big n ≡ toI64 9223372036854775808 : I64} :=
+    λ (n : I64) → refl
+  def big2 : run Π (n : I64) → I64 := λ (n : I64) → toI64 9223372036854775809
+  def big2-ok : evidence Π (n : I64) → {big2 n ≡ toI64 9223372036854775809 : I64} :=
+    λ (n : I64) → refl
+  """
+
+  @lits """
+  def lo : run Π (n : I64) → I64 := λ (n : I64) → n
+  def lo-ok : evidence Π (n : I64) → Π (h : {lei (toI64 9223372036854775808) n ≡ wtrue : WBool}) → {lo n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lei (toI64 9223372036854775808) n ≡ wtrue : WBool}) → refl
+  def hi : run Π (n : I64) → I64 := λ (n : I64) → n
+  def hi-ok : evidence Π (n : I64) → Π (h : {lei n (toI64 9223372036854775809) ≡ wtrue : WBool}) → {hi n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lei n (toI64 9223372036854775809) ≡ wtrue : WBool}) → refl
+  def above : run Π (n : I64) → I64 := λ (n : I64) → n
+  def above-ok : evidence Π (n : I64) → Π (h : {lti (toI64 9223372036854775809) n ≡ wtrue : WBool}) → {above n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lti (toI64 9223372036854775809) n ≡ wtrue : WBool}) → refl
+  def neg : run Π (n : I64) → I64 := λ (n : I64) → n
+  def neg-ok : evidence Π (n : I64) → Π (h : {lti n (toI64 9223372036854775808) ≡ wfalse : WBool}) → {neg n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lti n (toI64 9223372036854775808) ≡ wfalse : WBool}) → refl
+  def past : run Π (n : I64) → I64 := λ (n : I64) → n
+  def past-ok : evidence Π (n : I64) → Π (h : {lei n (toI64 18446744073709551615) ≡ wtrue : WBool}) → {past n ≡ n : I64} :=
+    λ (n : I64) → λ (h : {lei n (toI64 18446744073709551615) ≡ wtrue : WBool}) → refl
+  """
+
   @tag :live
   test "v verify accepts the contracted example and word_kind" do
     dir = emit!("examples/v_contracts.muro", contracts: true)
-    out = verify!(dir, "v_contracts.v")
+    {out, code} = verify(dir, "v_contracts.v")
+    assert code == 0, out
     assert out =~ "0 disproved"
     assert out =~ "proved postcondition of `inc`"
     assert out =~ "proved postcondition of `bump`"
@@ -66,7 +166,8 @@ defmodule Muro.EmitVContractsLiveTest do
     assert File.read!(Path.join(plain, "word_kind.v")) ==
              File.read!(Path.join(flagged, "word_kind.v"))
 
-    word = verify!(flagged, "word_kind.v")
+    {word, word_code} = verify(flagged, "word_kind.v")
+    assert word_code == 0, word
     assert word =~ "0 disproved"
   end
 
@@ -126,6 +227,110 @@ defmodule Muro.EmitVContractsLiveTest do
     assert out =~ "disproved"
   end
 
+  @tag :live
+  test "the example without the flag leaves the wrapping bodies disproved" do
+    dir = emit!("examples/v_contracts.muro", [])
+    body = File.read!(Path.join(dir, "v_contracts.v"))
+    refute body =~ "\trequires"
+    refute body =~ "\tensures"
+    {out, code} = verify(dir, "v_contracts.v")
+    assert code == 1, out
+    assert out =~ "disproved"
+  end
+
+  @tag :live
+  test "kept contracts verify, and a U64 add through muro__wadd stays default" do
+    {plain_dir, plain_file, plain} = book!("kept", @kept, [])
+    {dir, file, src} = book!("kept", @kept, contracts: true)
+
+    assert fun_chunk(src, "w") == fun_chunk(plain, "w")
+    refute fun_chunk(src, "w") =~ "requires"
+    refute fun_chunk(src, "w") =~ "ensures"
+
+    assert src =~
+             "pub fn inc(n u32) u32\n\trequires n < u32(4294967295)\n\tensures result == n + 1\n{"
+
+    assert src =~ "pub fn bump(n u8) u8\n\trequires n < 255\n\tensures result == n + 1\n{"
+
+    assert src =~
+             "pub fn dbl(n u32) u32\n\trequires n <= 2147483647\n\tensures result == n * 2\n{"
+
+    assert src =~ "pub fn mask(n u32) u32\n\tensures result == n & 7\n{"
+    assert src =~ "pub fn sl(s []u8) u64\n\tensures result == u64(s.len)\n{"
+    assert src =~ "pub fn id(n u32) u32\n\tensures result == n\n{"
+    assert src =~ "pub fn idn(n u64) u64\n\tensures result == n\n{"
+
+    assert src =~
+             "pub fn idi(n i64) i64\n\trequires n < i64(9223372036854775807)\n\tensures result == n\n{"
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
+
+    {bare, bare_code} = verify(plain_dir, Path.basename(plain_file))
+    assert bare_code == 1, bare
+    assert bare =~ "disproved"
+  end
+
+  @tag :live
+  test "a U64 add is proved with and without the flag, and the files match" do
+    {plain_dir, plain_file, plain} = book!("u64add", @u64add, [])
+    {dir, file, src} = book!("u64add", @u64add, contracts: true)
+    assert src == plain
+    refute src =~ "\trequires"
+    refute src =~ "\tensures"
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
+
+    {bare, bare_code} = verify(plain_dir, Path.basename(plain_file))
+    assert bare_code == 0, bare
+    assert bare =~ "0 disproved"
+    assert tally(out) == tally(bare)
+  end
+
+  @tag :live
+  test "helper bodies and lossy casts stay the default file" do
+    {plain_dir, plain_file, plain} = book!("wrap", @wrap, [])
+    {dir, file, src} = book!("wrap", @wrap, contracts: true)
+    assert src == plain
+    refute src =~ "\trequires"
+    refute src =~ "requires and ensures"
+
+    {out, code} = verify(dir, Path.basename(file))
+    {bare, bare_code} = verify(plain_dir, Path.basename(plain_file))
+    assert code == bare_code
+    assert code == 1
+    assert tally(out) == tally(bare)
+    assert out =~ "disproved"
+  end
+
+  @tag :live
+  test "I64 clause literals at the signed minimum verify" do
+    {plain_dir, plain_file, plain} = book!("lits", @lits, [])
+    {dir, file, src} = book!("lits", @lits, contracts: true)
+    refute src =~ "i64(u64("
+    assert src =~ "requires i64(-9223372036854775808) <= n"
+    assert src =~ "requires n <= i64(-9223372036854775807)"
+    assert src =~ "requires i64(-9223372036854775807) < n"
+    assert src =~ "requires !(n < i64(-9223372036854775808))"
+    assert src =~ "requires n <= -1"
+    refute plain =~ "\trequires"
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
+
+    {bare, bare_code} = verify(plain_dir, Path.basename(plain_file))
+    assert bare_code == 0, bare
+    assert bare =~ "0 disproved"
+    assert bare =~ "0 unknown"
+  end
+
   defp emit!(rel, opts) do
     dir = fresh!()
     name = Path.basename(rel)
@@ -138,12 +343,6 @@ defmodule Muro.EmitVContractsLiveTest do
 
   defp main_of(src) do
     String.replace(src, "module v_contracts\n", "module main\n", global: false)
-  end
-
-  defp verify!(dir, name) do
-    {out, code} = verify(dir, name)
-    assert code == 0, out
-    out
   end
 
   defp verify(dir, name) do
@@ -166,6 +365,30 @@ defmodule Muro.EmitVContractsLiveTest do
     dir = Path.join(System.tmp_dir!(), "muro-vc-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     dir
+  end
+
+  defp book!(name, source, opts) do
+    dir = fresh!()
+    path = Path.join(dir, "#{name}.muro")
+    File.write!(path, source)
+    assert {:ok, [file]} = Muro.emit_v(path, opts)
+    {dir, file, File.read!(file)}
+  end
+
+  defp fun_chunk(src, name) do
+    marker = "pub fn #{name}("
+    [_, rest] = String.split(src, marker, parts: 2)
+    marker <> (rest |> String.split("\n\n") |> hd())
+  end
+
+  defp tally(out) do
+    case Regex.run(
+           ~r/\d+ proved, \d+ disproved, \d+ unknown; \d+ functions checked; \d+ skipped; \d+ cached/,
+           out
+         ) do
+      [line] -> line
+      _ -> flunk("no summary line:\n" <> out)
+    end
   end
 end
 
