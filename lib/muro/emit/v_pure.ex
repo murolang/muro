@@ -3,6 +3,7 @@ defmodule Muro.Emit.V.Pure do
 
   alias Muro.Emit.Name
   alias Muro.Emit.NatPrim
+  alias Muro.Emit.V.Contracts
   alias Muro.IR
   alias Muro.IR.Rep
 
@@ -10,7 +11,9 @@ defmodule Muro.Emit.V.Pure do
   @u64_max 18_446_744_073_709_551_615
 
   @doc false
-  def compile(book) when is_list(book) do
+  def compile(book) when is_list(book), do: compile(book, nil)
+
+  def compile(book, contracts) when is_list(book) do
     data = Enum.filter(book, &(Map.get(&1, :kind) == :data))
     has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
 
@@ -21,7 +24,7 @@ defmodule Muro.Emit.V.Pure do
            ) do
         {:ok, funs} ->
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
-          build(book, data, funs)
+          build(book, data, funs, contracts)
 
         {:error, reason} ->
           {:error, elab_error(reason)}
@@ -74,7 +77,8 @@ defmodule Muro.Emit.V.Pure do
     end)
   end
 
-  defp build(book, data, funs) do
+  defp build(book, data, funs, contracts) do
+    contracts = if is_map(contracts), do: contracts, else: %{}
     used0 = reserved()
     {types, used} = claim_types(data, book, used0)
     {ctors, used} = claim_ctors(data, book, types, used)
@@ -107,7 +111,9 @@ defmodule Muro.Emit.V.Pure do
       mode: :value,
       expect: nil,
       out: "muro__out",
-      ret: nil
+      ret: nil,
+      contracts: contracts,
+      contracted: false
     }
 
     with {:ok, data_src, st} <- emit_data(data, st),
@@ -120,7 +126,8 @@ defmodule Muro.Emit.V.Pure do
          runtime: runtime_src(st.needs),
          data: data_src,
          helpers: helpers_src(st.needs),
-         funs: fun_src
+         funs: fun_src,
+         contracted: st.contracted
        }}
     end
   end
@@ -538,10 +545,13 @@ defmodule Muro.Emit.V.Pure do
   defp emit_nat_fun(op, fun, st0) do
     st = fun_state(fun, st0)
     {params, st} = bind_params(fun, st)
+    # Parameter names, before a body let can shadow one.
+    env = st.locals
     {head, st} = sig(fun, params, st, false)
     args = Enum.map(params, fn {v, _} -> v end)
     {body, st} = nat_text(op, args, st)
-    src = "#{alloc_comment(MapSet.new())}\n#{head} {\n\treturn #{body}\n}"
+    {lines, st} = contract_lines(fun, params, env, st, false)
+    src = fn_src(alloc_comment(MapSet.new()), head, "\treturn #{body}", lines)
     {:ok, src, share(st0, st)}
   end
 
@@ -571,13 +581,46 @@ defmodule Muro.Emit.V.Pure do
     builder = MapSet.member?(st.builders, fun_key(fun))
     st = %{st | mode: if(builder, do: :append, else: :value), expect: fun.ret, ret: fun.ret}
     {params, st} = bind_params(fun, st)
+    # Parameter names, before a body let can shadow one.
+    env = st.locals
 
     with {:ok, part, st} <- emit_tm(fun.body, st, 1),
          {head, st} <- sig(fun, params, st, builder) do
+      {lines, st} = contract_lines(fun, params, env, st, builder)
       body = fn_body(part, builder)
       note = alloc_comment(st.boxed)
-      {:ok, "#{note}\n#{head} {\n#{body}\n}", share(st0, st)}
+      {:ok, fn_src(note, head, body, lines), share(st0, st)}
     end
+  end
+
+  defp contract_lines(_fun, _params, _env, st, true), do: {[], st}
+
+  defp contract_lines(fun, params, env, st, false) do
+    spec =
+      if generated?(fun) or Map.get(fun, :export, true) == false do
+        nil
+      else
+        Map.get(st.contracts, fun.name)
+      end
+
+    lines =
+      if spec == nil do
+        []
+      else
+        Contracts.lines(spec, env, params, fun.ret)
+      end
+
+    st = if lines == [], do: st, else: %{st | contracted: true}
+    {lines, st}
+  end
+
+  defp fn_src(note, head, body, []) do
+    "#{note}\n#{head} {\n#{body}\n}"
+  end
+
+  defp fn_src(note, head, body, lines) do
+    block = Enum.map_join(lines, "\n", &("\t" <> &1))
+    "#{note}\n#{head}\n#{block}\n{\n#{body}\n}"
   end
 
   defp fun_state(fun, st) do
@@ -603,7 +646,8 @@ defmodule Muro.Emit.V.Pure do
         lit_order: st.lit_order,
         used: st.used,
         ctors: st.ctors,
-        shapes: st.shapes
+        shapes: st.shapes,
+        contracted: base.contracted or st.contracted
     }
   end
 
