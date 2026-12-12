@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files. `--backend v` without `--contracts` writes the same file as before.
+
+`--backend v --contracts` writes `requires` and `ensures` on a run that has proved, axiom-free evidence of the form the V section of [Emit](manual/emit.md) describes. The file then needs a V that accepts those clauses. `v verify` checks the generated V. That check is V's solver, independent of muro's proof check. A run with no such evidence is emitted as before. When no run gains a clause, the file is the same bytes as without the flag.
+
 ## 0.27.31
 
 This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.

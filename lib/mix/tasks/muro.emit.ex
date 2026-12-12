@@ -184,6 +184,13 @@ defmodule Mix.Tasks.Muro.Emit do
   `--v-module` sets the module clause. Absent, the name comes from
   the book stem. A session is a step function. A choreography, a
   keyed family, and a temporal formula are refused. `v test` runs it.
+  `--contracts` writes `requires` and `ensures` from proved evidence
+  about a run. The file then needs a V that accepts those clauses.
+  `v verify` checks them. That solver, and the translation, are
+  independent of muro's proof check. A `requires` is also checked
+  when the program runs, and a caller that violates it stops.
+  Passing `-prod` erases the clauses. Without the flag the file is
+  unchanged. When no run gains a clause, the bytes match that file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend asm` writes `<name>.s` next to the file and prints that

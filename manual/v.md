@@ -67,6 +67,10 @@ An F32 operator is `v: machine in <def> (<op>)`. A parameter of type `F32`, with
 
 A constructor struct starts with a capital letter. An enum field, a function name, and a struct field are snake case. `Muro.Emit.Name` spells `z` and `Z` as `zz`, `_` as `zu`, and `-` as `zd`. A V keyword gains `_k`. A one-letter capital, which V would read as a type parameter, gains `_k` before that capital is applied.
 
+## Contracts
+
+`--contracts` writes `requires` and `ensures` on a `pub fn` when proved evidence about that run matches the shape in [Emit](emit.md). The file then needs a V that accepts those clauses. `v verify` checks the clauses and the arithmetic obligations. That solver, and the translation, are independent of muro's proof check. A `requires` is also checked when the program runs, and a caller that violates it stops. Passing `-prod` erases the clauses. Without the flag, the file is the one V 0.5.2 accepts. When no run gains a clause, the bytes are the same as without the flag. `examples/v_contracts.muro` is one such book.
+
 ## Affinity
 
 The checker already rejected a second use. The V file does not track grades.
