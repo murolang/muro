@@ -205,6 +205,196 @@ defmodule Muro.EmitPythonReprNumberTest do
     """)
   end
 
+  @tag skip: @python_skip
+  test "python and elixir agree on digit strings past the 4,300-digit limit" do
+    dir = tmp("digits")
+    File.write!(Path.join(dir, "rows.muro"), row_book())
+    assert {:ok, [file]} = Muro.emit_python(Path.join(dir, "rows.muro"))
+    source = File.read!(file)
+    assert source =~ "def muro_repr_digits_int("
+    assert source =~ "def muro_repr_digits_text("
+    refute source =~ "set_int_max_str_digits"
+
+    mod = compile_elixir(row_book())
+    zeros = String.duplicate("0", 5000)
+    big = "1" <> zeros
+    long = String.duplicate("9", 5001)
+    pow = Integer.pow(10, 5000)
+
+    decodes = [
+      {:decode_item, big},
+      {:decode_item, zeros},
+      {:decode_item, "-" <> zeros},
+      {:decode_sign_text, zeros},
+      {:decode_sign_text, "-" <> zeros},
+      {:decode_sign_text, "-" <> big},
+      {:decode_qty, long},
+      {:decode_qty, big <> ".000"},
+      {:decode_text, long}
+    ]
+
+    encodes = [
+      {:encode_item, {:item, pow}},
+      {:encode_item, {:item, pow - 1}},
+      {:encode_sign_text, {:neg_text, pow}},
+      {:encode_text, {:text, pow}},
+      {:encode_wide_text, {:wide_text, pow + 5}},
+      {:encode_wide_qty, {:wide_qty, pow}}
+    ]
+
+    script =
+      big_probe(
+        Enum.map(decodes, fn {fun, input} ->
+          {"d", fun, "m.#{fun}(#{py_str(input)})", input}
+        end) ++
+          Enum.map(encodes, fn {fun, {tag, mag}} ->
+            {"e", fun,
+             "m.#{fun}((#{py_str(Atom.to_string(tag))}, #{big_py(mag)}), m.muro_repr_table_new())",
+             {tag, mag}}
+          end)
+      )
+
+    rows = py_rows!(dir, script)
+    refute Map.has_key?(rows, "raised"), inspect(rows["raised"])
+
+    Enum.each(decodes, fn {fun, input} ->
+      assert_agree(mod, fun, input, :decode, rows[id_of("d", fun, input)])
+    end)
+
+    Enum.each(encodes, fn {fun, value} ->
+      assert_agree(mod, fun, value, :encode, rows[id_of("e", fun, value)])
+    end)
+
+    assert {:ok, {:item, ^pow}, _} = mod.decode_item(big)
+    assert {:ok, {:item, 0}, _} = mod.decode_item(zeros)
+    assert {:ok, {:item, 0}, _} = mod.decode_item("-" <> zeros)
+    assert {:error, {[], {:nat_too_large, ^long}}} = mod.decode_qty(long)
+    assert ^big = mod.encode_item({:item, pow}, empty())
+
+    capped = rows[id_of("d", :decode_qty, long)]
+    assert capped["kind"] == "error" and capped["k"] == "nat_too_large", inspect(capped)
+    assert rows[id_of("e", :encode_item, {:item, pow})]["value"] == box_str(big)
+  end
+
+  @tag skip: @python_skip
+  test "runs named like the chunked digit helpers do not capture them" do
+    src = """
+    data Item : Type where
+      item : Nat → Item
+    repr Item := integer string wide
+    def muro_repr_digits_int : run Nat → Nat :=
+      λ (n : Nat) → n
+    def muro_repr_digits_text : run Nat → Nat :=
+      λ (n : Nat) → n
+    """
+
+    dir = tmp("digits-collide")
+    File.write!(Path.join(dir, "collide.muro"), src)
+    assert {:ok, _} = Muro.emit_python(Path.join(dir, "collide.muro"))
+
+    py!(
+      dir,
+      big_py_defs() <>
+        """
+        import collide as m
+        assert m.muro_repr_digits_int(3) == 3
+        assert m.muro_repr_digits_text(3) == 3
+        big = "1" + "0" * 5000
+        got = m.decode_item(big)
+        assert got["ok"]["value"] == ("item", big_int(big)), got
+        assert m.encode_item(("item", big_int(big)), m.muro_repr_table_new())["ok"] == big
+        """
+    )
+  end
+
+  # Builds a big int from its decimal text in 1,000-digit chunks, so the
+  # probe itself never trips the 4,300-digit conversion limit.
+  defp big_py_defs do
+    """
+    def big_int(text):
+        text = text.lstrip("0") or "0"
+        acc = 0
+        start = 0
+        while start < len(text):
+            chunk = text[start:start + 1000]
+            acc = acc * 10 ** len(chunk) + int(chunk)
+            start += 1000
+        return acc
+
+    def big_text(n):
+        if n.bit_length() < 13000:
+            return str(n)
+        base = 10 ** 1000
+        parts = []
+        while n >= base:
+            n, rest = divmod(n, base)
+            parts.append(str(rest).rjust(1000, "0"))
+        return str(n) + "".join(reversed(parts))
+
+    """
+  end
+
+  defp big_py(n) when n < 1_000_000_000, do: Integer.to_string(n)
+  defp big_py(n), do: "big_int(#{py_str(Integer.to_string(n))})"
+
+  defp big_probe(items) do
+    lines =
+      Enum.map_join(items, "\n", fn {kind, fun, call, value} ->
+        op = if kind == "d", do: "show_decode", else: "show_encode"
+        id = py_str(id_of(kind, fun, value))
+        "    cases.append(dict(id=#{id}, **#{op}(#{call})))"
+      end)
+
+    """
+    import json
+    import rows as m
+
+    """ <>
+      big_py_defs() <>
+      """
+
+      def box(v):
+          if v is True:
+              return {"t": "b", "v": True}
+          if v is False:
+              return {"t": "b", "v": False}
+          if v is None:
+              return {"t": "n"}
+          if type(v) is int:
+              return {"t": "i", "v": big_text(v)}
+          if type(v) is float:
+              return {"t": "f", "v": repr(v)}
+          if type(v) is str:
+              return {"t": "s", "v": v}
+          if type(v) is tuple:
+              return {"t": "t", "v": [box(x) for x in v]}
+          if type(v) is list:
+              return {"t": "l", "v": [box(x) for x in v]}
+          raise AssertionError(type(v).__name__)
+
+      def show(result):
+          if "error" in result:
+              e = result["error"]
+              return {"kind": "error", "path": box(e["path"]), "k": e["reason"]["k"], "value": box(e["reason"]["value"])}
+          return {"kind": "ok", "value": box(result["ok"]["value"])}
+
+      def show_decode(result):
+          return show(result)
+
+      def show_encode(result):
+          if "error" in result:
+              return show(result)
+          return {"kind": "ok", "value": box(result["ok"])}
+
+      cases = []
+      try:
+      #{lines}
+      except Exception as e:
+          cases.append({"id": "raised", "kind": "raised", "error": type(e).__name__ + ": " + str(e)})
+      print(json.dumps(cases))
+      """
+  end
+
   defp cases do
     decodes = [
       {:decode_qty, 0.35},

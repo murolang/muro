@@ -1534,7 +1534,7 @@ defmodule Muro.Emit.Python.Repr do
         if wire == "int":
             return {"ok": muro_repr_signed_int(sign, mag)}
         if wire == "str":
-            return {"ok": muro_repr_signed_text(sign, #{s}(mag))}
+            return {"ok": muro_repr_signed_text(sign, muro_repr_digits_text(mag))}
         if wire == "dec_str":
             return {"ok": muro_repr_signed_text(sign, muro_repr_fixed_text(mag, scale))}
         if wire == "dec":
@@ -1546,7 +1546,7 @@ defmodule Muro.Emit.Python.Repr do
                 if not muro_repr_finite(host):
                     return {"error": {"path": [], "reason": {"k": "not_exact_decimal", "value": mag}}}
                 return {"ok": host}
-            return {"ok": muro_repr_signed_int(sign, #{i}(text))}
+            return {"ok": muro_repr_signed_int(sign, muro_repr_digits_int(text))}
         return {"error": {"path": [], "reason": {"k": "bad_value", "value": mag}}}
 
     def muro_repr_encode_signed_value(value, neg, pos, wire, scale):
@@ -1587,7 +1587,7 @@ defmodule Muro.Emit.Python.Repr do
         parts = muro_repr_split_sign(value)
         if parts is None or parts["body"] == "" or not muro_repr_num_digits(parts["body"]):
             return {"error": "not_integer_string"}
-        mag = #{i}(parts["body"])
+        mag = muro_repr_digits_int(parts["body"])
         return {"ok": True, "sign": muro_repr_sign_of(parts["sign"], mag), "mag": mag}
 
     def muro_repr_take_dec(value, wire, scale):
@@ -1681,7 +1681,7 @@ defmodule Muro.Emit.Python.Repr do
         pad = scale - #{n}(frac_digits)
         if pad < 0:
             pad = 0
-        return #{i}(int_digits + frac_digits + ("0" * pad))
+        return muro_repr_digits_int(int_digits + frac_digits + ("0" * pad))
 
     def muro_repr_pow10(count):
         p = 1
@@ -1767,7 +1767,7 @@ defmodule Muro.Emit.Python.Repr do
 
     def muro_repr_shortest_text(mag, scale):
         if scale == 0:
-            return #{s}(mag)
+            return muro_repr_digits_text(mag)
         fixed = muro_repr_fixed_text(mag, scale)
         dot = fixed.rfind(".")
         frac = fixed[dot + 1:].rstrip("0")
@@ -1776,11 +1776,48 @@ defmodule Muro.Emit.Python.Repr do
         return fixed[:dot] + "." + frac
 
     def muro_repr_fixed_text(mag, scale):
-        digits = #{s}(mag)
+        digits = muro_repr_digits_text(mag)
         while #{n}(digits) < scale + 1:
             digits = "0" + digits
         cut = #{n}(digits) - scale
         return digits[:cut] + "." + digits[cut:]
+
+    # Python 3.11 and later refuse int() on a decimal string, and str() on
+    # an int, past 4,300 digits by default. Long digit strings are converted
+    # in 1,000-digit chunks, so the global limit is left alone.
+    def muro_repr_digits_int(text):
+        text = text.lstrip("0")
+        if text == "":
+            return 0
+        size = #{n}(text)
+        if size <= 4000:
+            return #{i}(text)
+        acc = 0
+        start = 0
+        while start < size:
+            chunk = text[start:start + 1000]
+            acc = acc * muro_repr_pow10(#{n}(chunk)) + #{i}(chunk)
+            start += 1000
+        return acc
+
+    def muro_repr_digits_text(mag):
+        if mag.bit_length() < 13000:
+            return #{s}(mag)
+        base = muro_repr_pow10(1000)
+        parts = []
+        while mag >= base:
+            rest = mag // base
+            chunk = #{s}(mag - rest * base)
+            while #{n}(chunk) < 1000:
+                chunk = "0" + chunk
+            parts.append(chunk)
+            mag = rest
+        text = #{s}(mag)
+        i = #{n}(parts)
+        while i > 0:
+            i -= 1
+            text += parts[i]
+        return text
 
     def muro_repr_signed_int(sign, mag):
         if sign == "neg":
