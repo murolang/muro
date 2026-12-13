@@ -139,6 +139,68 @@ defmodule Muro.EmitBendTest do
     refute src =~ "@unsafe"
   end
 
+  test "a Nat at the literal ceiling emits, and one past it is refused" do
+    ceil = render_text!("ceil.muro", nat_src(4_294_967_295))
+    assert ceil =~ "def big() -> Nat:\n  4294967295n\n"
+    refute ceil =~ "4294967296n"
+
+    assert {:error, "bend: nat literal above 4294967295 in big"} =
+             render_text("over.muro", nat_src(4_294_967_296))
+
+    assert {:error, "bend: nat literal above 4294967295 in big"} =
+             render_text("suc.muro", nat_suc_src())
+  end
+
+  test "a match on a computed value is a typed helper" do
+    src = render_text!("peel.muro", peel_src())
+
+    assert src =~ """
+           def muro__peel_m1(s: Nat) -> Nat:
+             match s:
+               case 0n:
+                 0n
+               case 1n+p:
+                 p
+           """
+
+    assert src =~ "def peel(n: Nat) -> Nat:\n  muro__peel_m1(pred(n))\n"
+    refute src =~ "+s:"
+    refute src =~ "# run internal peel"
+
+    # The predecessor of a computed scrutinee is affine, so the checker
+    # refuses a second use before emit.
+    assert {:error, msg} = render_text("two.muro", peel_copy_src())
+    assert msg =~ "two body: affine variable used twice"
+  end
+
+  test "a computed data match keeps the scrutinee grade" do
+    src = render_text!("one.muro", box_call_src())
+    assert src =~ "def muro__one_m1(s: Box) -> Nat:"
+    assert src =~ "case Box_mk{x}:"
+    refute src =~ "+s:"
+    refute src =~ "+x"
+
+    assert {:error, "bend: affine x used more than once in two"} =
+             render_text("two.muro", box_call_copy_src())
+  end
+
+  test "a pair open on a call is a helper whose parameter is the pair" do
+    src = render_text!("left.muro", left_src())
+
+    assert src =~ """
+           def muro__left_m1(s: (Nat & Nat)) -> Nat:
+             (x, y) = s
+             x
+           """
+
+    assert src =~ "def left(p: (Nat & Nat)) -> Nat:\n  muro__left_m1(swap(p))\n"
+
+    # Opening a computed pair binds affine components. A second use of
+    # one is refused by the checker.
+    assert {:error, msg} = render_text("both.muro", pair_copy_src())
+    assert msg =~ "both body: affine variable used twice"
+  end
+
   test "sessions, streams, words, bytes, F32, opaque, and mutual recursion are refused" do
     assert render("examples/ping.muro") == {:error, "bend: session in ping"}
     assert render("examples/even_odd.muro") == {:error, "bend: mutual recursion in even, odd"}
@@ -311,6 +373,90 @@ defmodule Muro.EmitBendTest do
         match n motive (λ _ → Nat)
           | 0 => 0
           | suc p => call (λ (u : Nat) → weird p)
+    """
+  end
+
+  defp nat_src(n) do
+    """
+    def big : run Nat :=
+      #{n}
+    """
+  end
+
+  defp nat_suc_src do
+    """
+    def big : run Nat :=
+      suc 4294967295
+    """
+  end
+
+  defp peel_src do
+    """
+    def peel : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match (pred n) motive (λ _ → Nat)
+          | 0 => 0
+          | suc p => p
+    """
+  end
+
+  defp peel_copy_src do
+    """
+    def two : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match (pred n) motive (λ _ → Nat)
+          | 0 => 0
+          | suc p => plus p p
+    """
+  end
+
+  defp left_src do
+    """
+    def swap : run Π (p : Nat × Nat) → Nat × Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in (b, a)
+
+    def left : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (x, y) = swap p in x
+    """
+  end
+
+  defp pair_copy_src do
+    """
+    def swap : run Π (p : Nat × Nat) → Nat × Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in (b, a)
+
+    def both : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (x, y) = swap p in plus x x
+    """
+  end
+
+  defp box_call_src do
+    """
+    data Box : Type where
+      mk : Π (+ x : Nat) → Box
+
+    def id : run Π (+ b : Box) → Box :=
+      λ (+ b : Box) → b
+
+    def one : run Π (b : Box) → Nat :=
+      λ (b : Box) →
+        match (id b) motive (λ _ → Nat)
+          | mk x => x
+    """
+  end
+
+  defp box_call_copy_src do
+    """
+    data Box : Type where
+      mk : Π (+ x : Nat) → Box
+
+    def id : run Π (+ b : Box) → Box :=
+      λ (+ b : Box) → b
+
+    def two : run Π (b : Box) → Nat :=
+      λ (b : Box) →
+        match (id b) motive (λ _ → Nat)
+          | mk x => plus x x
     """
   end
 

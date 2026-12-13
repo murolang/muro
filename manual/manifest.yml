@@ -144,7 +144,7 @@ pages:
   - file: bend.md
     slug: bend
     title: Bend
-    summary: Data types and run functions as one Bend 2 file. Nat is Nat. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
+    summary: Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
     section: Backends
   - file: mbi.md
     slug: mbi

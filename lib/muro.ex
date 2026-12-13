@@ -444,7 +444,9 @@ defmodule Muro do
   @doc """
   Write `<name>.bend` next to `path`: one Bend 2 file. Data types are
   `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat`
-  and `U32` is Bend's `U32`. A binder used twice on one path is marked
+  and `U32` is Bend's `U32`. A closed literal is `0n` through
+  `4294967295n`. A literal above that, and `suc` of a literal that
+  would pass it, is refused. A binder used twice on one path is marked
   `+` when its type is Data. A stream, a session, a choreography, a
   keyed family, a temporal formula, a conformance, a meeting, `U8`,
   `U64`, `I64`, `F32`, and bytes are refused.

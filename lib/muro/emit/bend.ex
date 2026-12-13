@@ -14,8 +14,14 @@ defmodule Muro.Emit.Bend do
   # not precede that match. The emitter floats matches out of pure
   # context and pushes a preceding let into the arms. A match on a
   # computed value becomes a helper whose first parameter is that value.
-  # A helper that would call the function being defined is refused,
-  # because Bend has no mutual recursion and `@unsafe` is not emitted.
+  # A `let` that opens a computed pair becomes a helper whose parameter
+  # is that pair. A helper that would call the function being defined
+  # is refused, because Bend has no mutual recursion and `@unsafe` is
+  # not emitted.
+  #
+  # A closed Nat literal is `0n` through `4294967295n`. A larger
+  # literal, including `suc` of a literal that would pass that ceiling,
+  # is refused. It is not rewritten as `Nat.add`.
   #
   # `bend --check-only` accepting the file is Bend's checker. It is not
   # a proof that this emitter is correct.
@@ -23,6 +29,7 @@ defmodule Muro.Emit.Bend do
   alias Muro.IR
 
   @u32_max 4_294_967_295
+  @nat_lit_max 4_294_967_295
 
   @refuse_kinds [:session, :choreography, :family, :temporal, :conform, :meet]
 
@@ -730,7 +737,9 @@ defmodule Muro.Emit.Bend do
         bend!("recursion in #{fun.name} is not structural")
 
       :direct ->
-        {src, words, _calls} = emit_one(env, fun, bend, params, body, bend, params, words)
+        {src, words, _calls, _used} =
+          emit_one(env, fun, bend, params, body, bend, params, words)
+
         {src, words}
 
       {:reorder, order} ->
@@ -739,7 +748,7 @@ defmodule Muro.Emit.Bend do
         {rec, used} = claim_ident(bend <> "_rec", env.used)
         env = %{env | used: used}
 
-        {rec_src, words, _calls} =
+        {rec_src, words, _calls, _used} =
           emit_one(env, fun, rec, rec_params, body, rec, rec_params, words)
 
         wrap = wrapper(env, fun, bend, params, rec, rec_params)
@@ -787,7 +796,7 @@ defmodule Muro.Emit.Bend do
         indent(text, 1) <>
         "\n"
 
-    {src, st.words, st.calls_self}
+    {src, st.words, st.calls_self, st.env.used}
   end
 
   defp wrapper(env, fun, bend, params, rec, rec_params) do
@@ -1279,7 +1288,7 @@ defmodule Muro.Emit.Bend do
         {[line | sstmts], sexpr, st}
 
       _ ->
-        bend!("unsupported pair in #{st.fun}")
+        lift_letp(st, a, b, e, body)
     end
   end
 
@@ -1313,15 +1322,15 @@ defmodule Muro.Emit.Bend do
 
   defp emit_expr(st, {:match, _, _, _} = m), do: emit_match(st, m)
 
-  defp emit_expr(st, :ze), do: {"0n", st}
-  defp emit_expr(st, {:nat, n}) when is_integer(n) and n >= 0, do: {"#{n}n", st}
+  defp emit_expr(st, :ze), do: nat_lit!(st, 0)
+  defp emit_expr(st, {:nat, n}) when is_integer(n) and n >= 0, do: nat_lit!(st, n)
   defp emit_expr(st, :tt), do: {"Unit{}", st}
   defp emit_expr(st, :abort), do: bend!("unsupported empty in #{st.fun}")
 
   defp emit_expr(st, {:su, t}) do
     case nat_lit(t) do
       {:ok, n} ->
-        {"#{n + 1}n", st}
+        nat_lit!(st, n + 1)
 
       :error ->
         {inner, st} = emit_expr(st, t)
@@ -1400,6 +1409,14 @@ defmodule Muro.Emit.Bend do
 
   defp emit_expr(st, {:f32, _, _}), do: bend!("unsupported F32 in #{st.fun}")
   defp emit_expr(_st, other), do: bend!("unsupported #{term_name(other)}")
+
+  # Bend 2.0.41 accepts `0n` through `4294967295n`. A larger closed
+  # numeral is refused here, including `suc` of a literal that lands
+  # past that ceiling. It is not rewritten as `Nat.add`.
+  defp nat_lit!(st, n) when is_integer(n) and n >= 0 and n <= @nat_lit_max, do: {"#{n}n", st}
+
+  defp nat_lit!(st, n) when is_integer(n) and n > @nat_lit_max,
+    do: bend!("nat literal above #{@nat_lit_max} in #{st.fun}")
 
   defp term_name(t) when is_tuple(t) and tuple_size(t) > 0, do: t |> elem(0) |> to_string()
   defp term_name(t), do: inspect(t)
@@ -1596,39 +1613,55 @@ defmodule Muro.Emit.Bend do
   defp tighter(_, _), do: :reuse
 
   defp lift_match(st, scrut, kind, arms) do
-    frees = match_frees(scrut, arms) |> Enum.reject(&(&1 == scrut_var(scrut)))
-    {hname, st} = fresh_helper(st)
-    src_scrut = "s"
-    params = [{src_scrut, scrut_lay(st, scrut), :reuse} | Enum.map(frees, &free_param(st, &1))]
+    frees = arm_frees(arms) |> Enum.reject(&(&1 == scrut_var(scrut)))
+    bound = Enum.flat_map(arms, fn {:arm, _, bs, _} -> bs end)
+    src = fresh_binder(frees ++ bound, "s")
 
+    params = [
+      {src, scrut_param_lay(st, scrut, kind), scrut_grade(st, scrut)} | free_params(st, frees)
+    ]
+
+    body = {:match, {:var, src}, kind, arms}
     call_args = [scrut | Enum.map(frees, &{:var, &1})]
+    emit_lifted(st, params, body, call_args)
+  end
+
+  # Bend rejects `(x, y) = f(p)` inline. A helper whose parameter is the
+  # pair is accepted, and the open is then on that parameter.
+  defp lift_letp(st, a, b, e, body) do
+    lay = pair_param_lay(st, e)
+    frees = body |> uses() |> Map.drop([a, b]) |> Map.keys()
+    src = fresh_binder(frees ++ [a, b], "s")
+    params = [{src, lay, scrut_grade(st, e)} | free_params(st, frees)]
+    helper_body = {:letp, a, b, {:var, src}, body}
+    call_args = [e | Enum.map(frees, &{:var, &1})]
+    {expr, st} = emit_lifted(st, params, helper_body, call_args)
+    {[], expr, st}
+  end
+
+  defp pair_param_lay(st, e) do
+    case result_lay(st, e, %{}) do
+      {:pair, _, _} = lay -> lay
+      _ -> bend!("unsupported pair in #{st.fun}")
+    end
+  end
+
+  defp emit_lifted(st, params, body, call_args) do
+    {hname, st} = fresh_helper(st)
     {as, st} = emit_args(st, call_args)
-
-    helper_body = {:match, {:var, src_scrut}, kind, arms}
-
-    # A lifted match is the whole remaining expression, so its result
-    # is the enclosing function's result. Bend needs that type on the def.
     ret = fun_ret(st)
 
-    helper_fun = %{
-      name: hname,
-      export: false,
-      params: rename_free(params, frees),
-      ret: ret,
-      body: rewrite_frees(helper_body, frees)
-    }
-
-    # Emit the helper with the surrounding function's name so a refusal
+    # Emit the helper under the surrounding function's name so a refusal
     # names the run, and with self-calls still aimed at this function.
     env = %{st.env | fun_of: Map.put(st.env.fun_of, hname, hname)}
 
-    {src, words, calls} =
+    {src, words, calls, used} =
       emit_one(
         env,
-        %{helper_fun | name: st.fun},
+        %{name: st.fun, export: true, params: params, ret: ret, body: body},
         hname,
-        helper_fun.params,
-        float_term(helper_fun.body),
+        params,
+        float_term(body),
         st.self,
         st.self_params,
         st.words
@@ -1636,34 +1669,69 @@ defmodule Muro.Emit.Bend do
 
     if calls, do: bend!("recursion in #{st.fun} is not structural")
 
-    st = %{st | helpers: [src | st.helpers], words: words}
+    st = %{st | helpers: [src | st.helpers], words: words, env: %{st.env | used: used}}
     {"#{hname}(#{Enum.join(as, ", ")})", st}
   end
 
   defp fun_ret(st) do
-    # Stored on the locals map's env via the function being emitted.
-    # `emit_one` knows fun.ret. Thread it on the state.
+    # `emit_one` stores the enclosing result on the state. A lifted
+    # match or pair open is the whole remaining expression.
     Map.get(st, :ret) || bend!("unsupported match position in #{st.fun}")
   end
 
   defp scrut_var({:var, n}), do: n
   defp scrut_var(_), do: nil
 
-  defp scrut_lay(st, {:var, n}), do: local_lay(st, n)
-  defp scrut_lay(_st, _), do: :opaque
+  # A variable keeps the layout it was bound at. A computed scrutinee
+  # takes the match kind, which is the layout the elaborator recorded.
+  defp scrut_param_lay(st, scrut, kind) do
+    lay =
+      case scrut do
+        {:var, n} -> local_lay(st, n)
+        term -> result_lay(st, term, %{})
+      end
+
+    case lay do
+      :opaque -> kind_lay(kind)
+      {:data, name} -> kind_data(kind, name, {:data, name})
+      other -> other
+    end
+  end
+
+  defp kind_data({:data, name, args}, name, _plain) when is_list(args) and args != [],
+    do: {:data, name, args}
+
+  defp kind_data(_, _name, plain), do: plain
+
+  defp kind_lay(:nat), do: :nat
+  defp kind_lay(:wbool), do: :wbool
+  defp kind_lay(:u32), do: :u32
+  defp kind_lay(:unit), do: :unit
+  defp kind_lay(:atom), do: {:data, "Atom"}
+  defp kind_lay({:opt, p}), do: {:opt, p}
+  defp kind_lay({:data, n}), do: {:data, n}
+  defp kind_lay({:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp kind_lay({:pair, a, b}), do: {:pair, a, b}
+  defp kind_lay(other), do: bend!("unsupported match #{inspect(other)}")
+
+  # A variable uses the grade it was bound at. A computed scrutinee is
+  # affine, the grade Muro.IR.Check gives that scrutinee.
+  defp scrut_grade(st, {:var, n}), do: local_grade(st, n)
+  defp scrut_grade(_st, _), do: :affine
+
+  defp free_params(st, frees), do: Enum.map(frees, &free_param(st, &1))
 
   defp free_param(st, name), do: {name, local_lay(st, name), local_grade(st, name)}
 
-  defp rename_free(params, _frees), do: params
+  defp arm_frees(arms) do
+    Enum.flat_map(arms, fn {:arm, _, binders, body} ->
+      body |> uses() |> Map.drop(binders) |> Map.keys()
+    end)
+    |> Enum.uniq()
+  end
 
-  defp rewrite_frees(body, _frees), do: body
-
-  defp match_frees(scrut, arms) do
-    bound = Enum.flat_map(arms, fn {:arm, _, bs, _} -> bs end)
-    uses = uses({:match, scrut, nil, arms})
-    # uses of the scrutinee var are not free of the helper: they are the
-    # parameter. Other names are free.
-    Map.keys(uses) |> Kernel.--(bound)
+  defp fresh_binder(taken, base) do
+    if base in taken, do: fresh_binder(taken, base <> "_"), else: base
   end
 
   defp fresh_helper(st) do
@@ -1684,11 +1752,18 @@ defmodule Muro.Emit.Bend do
     if ret == :opaque, do: bend!("unsupported closure in #{st.fun}")
     dummy = %{name: st.fun, export: false, params: params, ret: ret, body: body}
 
-    {src, words, calls} =
+    {src, words, calls, used} =
       emit_one(env, dummy, hname, params, float_term(body), st.self, st.self_params, st.words)
 
     if calls, do: bend!("recursion in #{st.fun} is not structural")
-    st = %{st | helpers: [src | st.helpers], words: words}
+
+    st = %{
+      st
+      | helpers: [src | st.helpers],
+        words: words,
+        env: %{st.env | used: used}
+    }
+
     {ba, st} = bind_name(st, n)
     call_args = Enum.map_join(frees, ", ", &local_bend(st, &1))
     extra = if frees == [], do: "", else: ", #{call_args}"

@@ -45,20 +45,88 @@ defmodule Muro.EmitBendLiveTest do
     "examples/using_prelude.muro"
   ]
 
+  @mayfail "c:mayfail\nmay fail is checked and not emitted"
+
+  # Every bend or c refusal of a book that checks. A new one fails the scan.
   @refuse %{
-    "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
-    "examples/nats.muro" => "bend: unsupported stream in natsFrom",
-    "examples/zeros.muro" => "bend: unsupported stream in zeros",
-    "examples/list.muro" => "bend: unsupported opaque in length",
-    "examples/maybe.muro" => "bend: unsupported opaque in fromMaybe",
-    "examples/word_match.muro" => "bend: unsupported U64 in unwrap",
+    "examples/always.muro" => "bend: unsupported stream in zeros",
+    "examples/async-meetings.muro" => "bend: session in out-frames",
+    "examples/bisim.muro" => "bend: unsupported stream in zeros",
+    "examples/bounded-fields.muro" => "bend: session in ask",
+    "examples/bounded-split.muro" => "bend: session in direct",
+    "examples/bytes-uncons.muro" => "bend: unsupported U8 in one",
     "examples/bytes.muro" => "bend: unsupported bytes in hello",
-    "examples/ping.muro" => "bend: session in ping",
-    "examples/real_proj.muro" => "bend: unsupported F32 in hold",
+    "examples/computed.muro" => "bend: session in answer",
+    "examples/cshrl/envs/binary_sacrifice.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/class_probe.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/list_cover.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/maze_auto.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/maze_auto_e2e.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/nested_bin.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/nested_bit.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/optimal.muro" => "bend: unsupported stream in returns",
+    "examples/cshrl/envs/placement.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/queens4.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/queens8.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/reachable_bin.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/reachable_fork.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/skill_investment.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/synth_bit.muro" => "bend: affine p used more than once in refine",
+    "examples/cshrl/envs/tip_suc.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/tree_cover.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/envs/two_state.muro" => "bend: unsupported term in trace-le",
+    "examples/cshrl/std/list.muro" => "bend: unsupported opaque in map",
+    "examples/cshrl/std/stream.muro" => "bend: unsupported opaque in tabulate",
+    "examples/dominance.muro" => "bend: unsupported stream in zeros",
+    "examples/dual.muro" => "bend: session in ping",
+    "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
+    "examples/field-bindings.muro" => "bend: session in ask",
+    "examples/field-choice.muro" => "bend: session in gate",
+    "examples/fnv.muro" => "bend: unsupported U8 in ByteList",
+    "examples/fnv_slice.muro" => "bend: unsupported U8 in mix",
+    "examples/gpu_f32_kernels.muro" => "bend: session in device",
+    "examples/gpu_kernel_logic.muro" => "bend: session in device",
+    "examples/gpu_kernels.muro" => "bend: session in device",
+    "examples/higher_order.muro" => "bend: unsupported stream in tabulate",
+    "examples/indexed.muro" => "bend: session in route",
+    "examples/keyed-commands.muro" => "bend: session in task-work",
+    "examples/keyed-publish.muro" => "bend: session in task-work",
+    "examples/keyed-release.muro" => "bend: session in task-work",
+    "examples/keyed-rollback.muro" => "bend: session in task-work",
+    "examples/keyed-slots.muro" => @mayfail,
+    "examples/linear.muro" => "bend: session in ping",
+    "examples/list.muro" => "bend: unsupported opaque in length",
+    "examples/located.muro" => "bend: session in ping",
+    "examples/may-fail-control.muro" => "bend: session in task-work",
+    "examples/may-fail-free.muro" => @mayfail,
+    "examples/may-fail-send.muro" => @mayfail,
+    "examples/maybe.muro" => "bend: unsupported opaque in fromMaybe",
+    "examples/meet.muro" => "bend: session in ping",
+    "examples/nats.muro" => "bend: unsupported stream in natsFrom",
     "examples/nx_add.muro" => "bend: unsupported F32 in addT",
+    "examples/pair-bindings.muro" => "bend: session in pair-ping",
+    "examples/ping.muro" => "bend: session in ping",
+    "examples/prefix.muro" => "bend: session in ack",
+    "examples/real_proj.muro" => "bend: unsupported F32 in hold",
+    "examples/real_proj_nx.muro" => "bend: unsupported F32 in addF",
+    "examples/recursive.muro" => "bend: session in loop",
+    "examples/release-plan.muro" => "bend: choreography in plan",
+    "examples/release-rollout.muro" => "bend: choreography in plan",
+    "examples/request-line.muro" => "bend: unsupported bytes in method",
+    "examples/seated.muro" => "bend: session in ping",
+    "examples/second_field.muro" => "bend: unsupported opaque in length",
+    "examples/session-calls.muro" => "bend: session in ack",
+    "examples/sort.muro" => "bend: unsupported opaque in length",
+    "examples/talk.muro" => "bend: session in ping",
+    "examples/temporal.muro" => "bend: session in out-frames",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
-    "examples/may-fail-send.muro" => "c:mayfail\nmay fail is checked and not emitted"
+    "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
+    "examples/value-protocols.muro" => "bend: session in server",
+    "examples/vec.muro" => "bend: unsupported opaque in vhead",
+    "examples/word_kind.muro" => "bend: unsupported bytes in nested",
+    "examples/word_match.muro" => "bend: unsupported U64 in unwrap",
+    "examples/zeros.muro" => "bend: unsupported stream in zeros"
   }
 
   test "emitted examples pass bend --check-only" do
@@ -75,10 +143,38 @@ defmodule Muro.EmitBendLiveTest do
       assert got == msg, path
     end
 
+    # A book that does not check is a checker diagnostic. A bend or c
+    # refusal of a book that does check is listed above. Anything else fails.
     Enum.each(scanned, fn
-      {path, {:ok, src}} -> check_only!(dir, path, src)
-      {_path, {:error, _}} -> :ok
+      {path, {:ok, src}} ->
+        check_only!(dir, path, src)
+
+      {path, {:error, msg}} ->
+        cond do
+          Map.get(@refuse, path) == msg ->
+            :ok
+
+          checker_diagnostic?(msg) and not Map.has_key?(@refuse, path) ->
+            :ok
+
+          true ->
+            flunk("unexpected emit error for #{path}:\n#{msg}")
+        end
     end)
+  end
+
+  test "a Nat at the literal ceiling checks, and one past it is refused" do
+    dir = fresh!()
+    ceil = emit_text!(dir, "ceil.muro", nat_src(4_294_967_295))
+    assert ceil =~ "4294967295n"
+    refute ceil =~ "4294967296n"
+    check_only!(dir, "ceil.muro", ceil)
+
+    assert {:error, "bend: nat literal above 4294967295 in big"} =
+             render_text(dir, "over.muro", nat_src(4_294_967_296))
+
+    assert {:error, "bend: nat literal above 4294967295 in big"} =
+             render_text(dir, "suc.muro", nat_suc_src())
   end
 
   test "closed calls agree with the evaluator" do
@@ -96,8 +192,13 @@ defmodule Muro.EmitBendLiveTest do
       "result" => emit!("examples/result.muro"),
       "add1" => emit!("examples/fill/add1.filled.muro"),
       "words" => emit_text!(dir, "words.muro", words_src()),
-      "reorder" => emit_text!(dir, "reorder.muro", reorder_src())
+      "reorder" => emit_text!(dir, "reorder.muro", reorder_src()),
+      "peel" => emit_text!(dir, "peel.muro", peel_src()),
+      "left" => emit_text!(dir, "left.muro", left_src())
     }
+
+    check_only!(dir, "peel.muro", books["peel"])
+    check_only!(dir, "left.muro", books["left"])
 
     funs = %{
       "half" => open!("examples/half_ok.muro"),
@@ -111,7 +212,9 @@ defmodule Muro.EmitBendLiveTest do
       "result" => open!("examples/result.muro"),
       "add1" => open!("examples/fill/add1.filled.muro"),
       "words" => open!(Path.join(dir, "words.muro")),
-      "reorder" => open!(Path.join(dir, "reorder.muro"))
+      "reorder" => open!(Path.join(dir, "reorder.muro")),
+      "peel" => open!(Path.join(dir, "peel.muro")),
+      "left" => open!(Path.join(dir, "left.muro"))
     }
 
     nat = fn stem, main, name, args -> {stem, main, name, args} end
@@ -168,6 +271,38 @@ defmodule Muro.EmitBendLiveTest do
         {:word, :u32, 6},
         {:word, :u32, 2}
       ]),
+      nat.("words", "def main() -> U32:\n  add((4294967295 : U32), (1 : U32))", "add", [
+        {:word, :u32, 4_294_967_295},
+        {:word, :u32, 1}
+      ]),
+      nat.("words", "def main() -> Maybe<&2, U32>:\n  over((2 : U32), (3 : U32))", "over", [
+        {:word, :u32, 2},
+        {:word, :u32, 3}
+      ]),
+      nat.(
+        "words",
+        "def main() -> Maybe<&2, U32>:\n  over((4294967295 : U32), (1 : U32))",
+        "over",
+        [
+          {:word, :u32, 4_294_967_295},
+          {:word, :u32, 1}
+        ]
+      ),
+      nat.("words", "def main() -> Maybe<&2, U32>:\n  rest((7 : U32), (3 : U32))", "rest", [
+        {:word, :u32, 7},
+        {:word, :u32, 3}
+      ]),
+      nat.("words", "def main() -> Maybe<&2, U32>:\n  rest((7 : U32), (0 : U32))", "rest", [
+        {:word, :u32, 7},
+        {:word, :u32, 0}
+      ]),
+      nat.("peel", "def main() -> Nat:\n  peel(0n)", "peel", [{:nat, 0}]),
+      nat.("peel", "def main() -> Nat:\n  peel(1n)", "peel", [{:nat, 1}]),
+      nat.("peel", "def main() -> Nat:\n  peel(4n)", "peel", [{:nat, 4}]),
+      nat.("peel", "def main() -> Nat:\n  peel(5n)", "peel", [{:nat, 5}]),
+      nat.("left", "def main() -> Nat:\n  left((1n, 2n))", "left", [
+        {:pair, {:nat, 1}, {:nat, 2}}
+      ]),
       nat.("result", "def main() -> Nat:\n  orZero(pred(0n))", "orZero", [
         ev!(funs["result"], "pred", [{:nat, 0}])
       ]),
@@ -208,6 +343,18 @@ defmodule Muro.EmitBendLiveTest do
     path = Path.join(dir, name)
     File.write!(path, text)
     emit!(path)
+  end
+
+  defp render_text(dir, name, text) do
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    render(path)
+  end
+
+  # A checker diagnostic names a file position. A bend or c refusal does not.
+  defp checker_diagnostic?(msg) do
+    not String.starts_with?(msg, "bend:") and not String.starts_with?(msg, "c:") and
+      msg =~ ~r/:\d+:\d+:/
   end
 
   defp open!(path) do
@@ -324,6 +471,9 @@ defmodule Muro.EmitBendLiveTest do
     def quo : run Π (a : U32) → Π (b : U32) → Opt U32 :=
       λ (a : U32) → λ (b : U32) → divi a b
 
+    def rest : run Π (a : U32) → Π (b : U32) → Opt U32 :=
+      λ (a : U32) → λ (b : U32) → remi a b
+
     def five : run U32 :=
       add (toU32 2) (toU32 3)
 
@@ -332,6 +482,40 @@ defmodule Muro.EmitBendLiveTest do
 
     def far : run U32 :=
       shli (toU32 1) 40
+    """
+  end
+
+  defp nat_src(n) do
+    """
+    def big : run Nat :=
+      #{n}
+    """
+  end
+
+  defp nat_suc_src do
+    """
+    def big : run Nat :=
+      suc 4294967295
+    """
+  end
+
+  defp peel_src do
+    """
+    def peel : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match (pred n) motive (λ _ → Nat)
+          | 0 => 0
+          | suc p => p
+    """
+  end
+
+  defp left_src do
+    """
+    def swap : run Π (p : Nat × Nat) → Nat × Nat :=
+      λ (p : Nat × Nat) → let (a, b) = p in (b, a)
+
+    def left : run Π (p : Nat × Nat) → Nat :=
+      λ (p : Nat × Nat) → let (x, y) = swap p in x
     """
   end
 

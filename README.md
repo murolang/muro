@@ -142,7 +142,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
-| Bend | `--backend bend` | `.bend`: one Bend 2 file, data as Data types, runs as total defs, `Nat` as `Nat`, `U32` as `U32`. A binder used twice on one path is marked `+` when its type is Data |
+| Bend | `--backend bend` | `.bend`: one Bend 2 file, data as Data types, runs as total defs, `Nat` as `Nat`, `U32` as `U32`. A closed Nat above 4294967295 is refused. A binder used twice on one path is marked `+` when its type is Data |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
 | Python | `--backend python` | `.py` and `.pyi`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. A standard-library module or a hard keyword is `<name>_muro`. A repr writes decode and encode, including evidence fields, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, and `integer string`. |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |

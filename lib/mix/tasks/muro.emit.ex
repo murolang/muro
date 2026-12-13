@@ -211,12 +211,13 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend bend` writes `<name>.bend` next to the file and prints that
   path: one Bend 2 file, data as Data types, runs as total defs, `Nat`
-  as `Nat`, and `U32` as `U32`. A binder used twice on one path is
-  marked `+` when its type is Data. `bend --check-only` accepting the
-  file is Bend's checker, not a proof that Muro emit is correct. A
-  stream, a session, a choreography, a keyed family, a temporal formula,
-  a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are
-  refused. This backend is not a `muro gen` kind.
+  as `Nat`, and `U32` as `U32`. A closed Nat above 4294967295 is
+  refused. A binder used twice on one path is marked `+` when its type
+  is Data. `bend --check-only` accepting the file is Bend's checker,
+  not a proof that Muro emit is correct. A stream, a session, a
+  choreography, a keyed family, a temporal formula, a conformance, a
+  meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This
+  backend is not a `muro gen` kind.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
