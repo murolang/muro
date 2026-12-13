@@ -417,7 +417,13 @@ defmodule Muro do
   Write `<name>.v` next to `path`: one V module. Data, runs, and a
   session stepper are emitted. `Nat` is a checked `u64`. A slice shares
   its bytes. A run that builds bytes appends to a caller `mut []u8`.
-  `opts` may set `module:`; absent, it is the file stem. A choreography,
+  `opts` may set `module:`; absent, it is the file stem. `contracts: true`
+  adds `requires` and `ensures` from proved evidence when the emitted
+  body is a straight return that `v verify` checks. A bounded search
+  keeps the requires lines only when a concrete assignment of the
+  parameters makes every one true. When it finds none, that run is
+  emitted without a contract. A `noti` of a `U8` is omitted: V promotes
+  `~` of a `u8` or a `u16` to a signed int. A choreography,
   a keyed family, or a temporal formula is refused.
   """
   def emit_v(path, opts \\ []) do
@@ -427,7 +433,8 @@ defmodule Muro do
 
     with :ok <- Emit.V.check_module(module),
          {:ok, book} <- checked_book(path, opts),
-         {:ok, source} <- Emit.V.render(book, path, module: module) do
+         {:ok, render_opts} <- v_render_opts(path, opts, module),
+         {:ok, source} <- Emit.V.render(book, path, render_opts) do
       file = Path.join(dir, stem <> ".v")
       File.write!(file, source)
       {:ok, [file]}
@@ -737,6 +744,21 @@ defmodule Muro do
   defp checked_book(path, opts) do
     with {:ok, book} <- Load.file(path, opts) do
       {:ok, book |> Prelude.for_emit() |> Grade.erase_book()}
+    end
+  end
+
+  # The default call stays `[module: module]`, including `module: nil`.
+  # Contracts are collected from the named book, before grades are erased.
+  defp v_render_opts(path, opts, module) do
+    base = [module: module]
+
+    if Keyword.get(opts, :contracts) == true do
+      case Load.file(path, opts) do
+        {:ok, raw} -> {:ok, Keyword.put(base, :contracts, Emit.V.Contracts.collect(raw))}
+        {:error, _} = err -> err
+      end
+    else
+      {:ok, base}
     end
   end
 

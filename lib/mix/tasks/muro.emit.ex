@@ -185,6 +185,28 @@ defmodule Mix.Tasks.Muro.Emit do
   `--v-module` sets the module clause. Absent, the name comes from
   the book stem. A session is a step function. A choreography, a
   keyed family, and a temporal formula are refused. `v test` runs it.
+  `--contracts` writes `requires` and `ensures` from proved evidence
+  about a run when the emitted body is a straight return that
+  `v verify` checks. Casts in that body stay in range under the
+  `requires` lines, and arithmetic stays inside each result type.
+  A bounded search keeps the requires lines only when a concrete
+  assignment of the parameters makes every one true, under the width,
+  signedness, and overflow rules of the V types. A slice length is at
+  least 0. When that search finds no such assignment, the run is
+  emitted without a contract.
+  A `noti` of a `U8` drops the contract the same way. V promotes `~`
+  of a `u8` or a `u16` to a signed int, and those bits are not the
+  unsigned residue. `noti` of a `U32` or a `U64` stays.
+  A call, including a wrapping helper or a shift helper, and a cast
+  outside the result type, leave that run as it is without the flag.
+  An `I64` literal in a clause is its signed value, and the minimum
+  is `i64(-9223372036854775808)`. The file then needs a V that accepts
+  those clauses. `v verify` checks them. That solver, and the
+  translation, are independent of muro's proof check. A `requires`
+  is also checked when the program runs, and a caller that violates
+  it stops. Passing `-prod` erases the clauses. Without the flag the
+  file is unchanged. When no run gains a clause, the bytes match that
+  file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend bend` writes `<name>.bend` next to the file and prints that

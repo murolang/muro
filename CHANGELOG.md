@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.38
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files. `--backend v` without `--contracts` writes the same file as before.
+
+`--backend v --contracts` writes `requires` and `ensures` on a run that has proved, axiom-free evidence of the form the V section of [Emit](manual/emit.md) describes. A contract is attached when the emitted body is a straight return that `v verify` checks under the clauses. Casts in that body are in range once the `requires` lines are assumed, and arithmetic stays inside each result type. A bounded search keeps the requires lines only when a concrete assignment of the parameters makes every one true, under the width, signedness, and overflow rules of the V types. A slice length is at least 0. When that search finds no such assignment, the run is emitted without a contract. A `noti` of a `U8` drops the contract the same way. V promotes `~` of a `u8` or a `u16` to a signed int, and those bits are not the unsigned residue. `noti` of a `U32` or a `U64` stays. A run whose body calls a wrapping helper or a shift helper, or whose body casts a value outside the result type, is emitted as it is without the flag. An `I64` literal in a clause is its signed value, from `i64(-9223372036854775808)` through `i64(9223372036854775807)`. Infix operators in a clause use V's precedence. `*`, `/`, `%`, `<<`, `>>`, and `&` share one level, and `+`, `-`, `|`, and `^` share the next. Both levels are left-associative, and comparisons are looser. A mix of bitwise and arithmetic, or two different operators at one level, is parenthesized. The file then needs a V that accepts those clauses. `v verify` checks the generated V. That check is V's solver, independent of muro's proof check. A run with no such evidence is emitted as before. When no run gains a clause, the file is the same bytes as without the flag.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.38, with one line for `examples/v_contracts.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.38"}`.
+- Version 0.27.38.
+
 ## 0.27.37
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
