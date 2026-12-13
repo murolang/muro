@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.27.39
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend bend` writes `<stem>.bend` beside the book and prints that path. The file is one Bend 2 module. Data types are `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat` and `U32` is Bend's `U32`. A binder used twice on one path is marked `+` when its type is Data. Spec and evidence are omitted. `bend --check-only` accepting the file is Bend's checker. It is not a proof that Muro emit is correct. This backend is not a `muro gen` kind.
+
+A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. A second use of a linear binder, an affine binder, or a function is refused. Mutual recursion is refused. A recursion that is not structural is refused.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.39.
+- `muro_visor` depends on `{:muro, "~> 0.27.39"}`.
+- Version 0.27.39.
+
 ## 0.27.38
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files. `--backend v` without `--contracts` writes the same file as before.
