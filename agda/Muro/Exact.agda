@@ -100,9 +100,9 @@ tiePick s with parity s
 tiePick-dbl : ∀ n → tiePick (n + n) ≡ n + n
 tiePick-dbl n rewrite parity-dbl n = refl
 
--- Index 1 is odd, so the subnormal tie picks 2.
-sub-tie : tiePick 1 ≡ 2
-sub-tie = refl
+-- tiePick 1 = 2.
+sub-tie-pick : tiePick 1 ≡ 2
+sub-tie-pick = refl
 
 -- The finite value one₀ denotes the rational 1.
 one-rat : toRat one₀ ≡ 1ℚ
