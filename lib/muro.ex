@@ -435,6 +435,29 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.bend` next to `path`: one Bend 2 file. Data types are
+  `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat`
+  and `U32` is Bend's `U32`. A binder used twice on one path is marked
+  `+` when its type is Data. A stream, a session, a choreography, a
+  keyed family, a temporal formula, a conformance, a meeting, `U8`,
+  `U64`, `I64`, `F32`, and bytes are refused.
+
+  `bend --check-only` accepting the file is Bend's checker. It is not a
+  proof that Muro emit is correct.
+  """
+  def emit_bend(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- bend_book(path, opts),
+         {:ok, source} <- Emit.Bend.render(book, path) do
+      file = Path.join(dir, stem <> ".bend")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.zig` next to `path` for its run definitions.
   A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union.
   `zig` translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
@@ -728,4 +751,12 @@ defmodule Muro do
   end
 
   defp haskell_book(path, opts, false), do: checked_book(path, opts)
+
+  # Grades stay on the book. `render/2` calls `for_emit` again, which
+  # is idempotent, and reads `:reuse` against `:linear` and `:affine`.
+  defp bend_book(path, opts) do
+    with {:ok, book} <- Load.file(path, opts) do
+      {:ok, Prelude.for_emit(book)}
+    end
+  end
 end

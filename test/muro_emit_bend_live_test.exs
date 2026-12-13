@@ -1,0 +1,350 @@
+defmodule Muro.EmitBendLiveTest do
+  use ExUnit.Case, async: false
+
+  @moduletag timeout: 600_000
+
+  # Resolved when this file is compiled. Both values are read together
+  # so a present bend does not drop the environment check as unused.
+  @bend System.find_executable("bend")
+  @require System.get_env("MURO_REQUIRE_BEND") == "1"
+  @bend_mode (case {@bend, @require} do
+                {nil, true} -> :fail
+                {nil, false} -> :skip
+                {_bin, _} -> :run
+              end)
+
+  if @bend_mode == :skip do
+    @moduletag skip: "bend is not available"
+  end
+
+  if @bend_mode == :fail do
+    setup_all do
+      flunk("MURO_REQUIRE_BEND=1 but bend was not found on PATH")
+    end
+  end
+
+  @emit [
+    "examples/arrow.muro",
+    "examples/classical.muro",
+    "examples/cshrl/std/bool.muro",
+    "examples/cshrl/std/nat.muro",
+    "examples/drinker.muro",
+    "examples/either_run.muro",
+    "examples/even_dec.muro",
+    "examples/fill/add1.filled.muro",
+    "examples/grades.muro",
+    "examples/half_ok.muro",
+    "examples/internal_ok.muro",
+    "examples/pair.muro",
+    "examples/place.muro",
+    "examples/repr.muro",
+    "examples/repr_names.muro",
+    "examples/result.muro",
+    "examples/string.muro",
+    "examples/tree.muro",
+    "examples/using_prelude.muro"
+  ]
+
+  @refuse %{
+    "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
+    "examples/nats.muro" => "bend: unsupported stream in natsFrom",
+    "examples/zeros.muro" => "bend: unsupported stream in zeros",
+    "examples/list.muro" => "bend: unsupported opaque in length",
+    "examples/maybe.muro" => "bend: unsupported opaque in fromMaybe",
+    "examples/word_match.muro" => "bend: unsupported U64 in unwrap",
+    "examples/bytes.muro" => "bend: unsupported bytes in hello",
+    "examples/ping.muro" => "bend: session in ping",
+    "examples/real_proj.muro" => "bend: unsupported F32 in hold",
+    "examples/nx_add.muro" => "bend: unsupported F32 in addT",
+    "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
+    "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
+    "examples/may-fail-send.muro" => "c:mayfail\nmay fail is checked and not emitted"
+  }
+
+  test "emitted examples pass bend --check-only" do
+    dir = fresh!()
+    scanned = scan!()
+
+    for path <- @emit do
+      assert {:ok, src} = Map.fetch!(scanned, path), path
+      check_only!(dir, path, src)
+    end
+
+    for {path, msg} <- @refuse do
+      assert {:error, got} = Map.fetch!(scanned, path), path
+      assert got == msg, path
+    end
+
+    Enum.each(scanned, fn
+      {path, {:ok, src}} -> check_only!(dir, path, src)
+      {_path, {:error, _}} -> :ok
+    end)
+  end
+
+  test "closed calls agree with the evaluator" do
+    dir = fresh!()
+
+    books = %{
+      "half" => emit!("examples/half_ok.muro"),
+      "tree" => emit!("examples/tree.muro"),
+      "either" => emit!("examples/either_run.muro"),
+      "pair" => emit!("examples/pair.muro"),
+      "internal" => emit!("examples/internal_ok.muro"),
+      "prelude" => emit!("examples/using_prelude.muro"),
+      "grades" => emit!("examples/grades.muro"),
+      "string" => emit!("examples/string.muro"),
+      "result" => emit!("examples/result.muro"),
+      "add1" => emit!("examples/fill/add1.filled.muro"),
+      "words" => emit_text!(dir, "words.muro", words_src()),
+      "reorder" => emit_text!(dir, "reorder.muro", reorder_src())
+    }
+
+    funs = %{
+      "half" => open!("examples/half_ok.muro"),
+      "tree" => open!("examples/tree.muro"),
+      "either" => open!("examples/either_run.muro"),
+      "pair" => open!("examples/pair.muro"),
+      "internal" => open!("examples/internal_ok.muro"),
+      "prelude" => open!("examples/using_prelude.muro"),
+      "grades" => open!("examples/grades.muro"),
+      "string" => open!("examples/string.muro"),
+      "result" => open!("examples/result.muro"),
+      "add1" => open!("examples/fill/add1.filled.muro"),
+      "words" => open!(Path.join(dir, "words.muro")),
+      "reorder" => open!(Path.join(dir, "reorder.muro"))
+    }
+
+    nat = fn stem, main, name, args -> {stem, main, name, args} end
+
+    rows = [
+      nat.("half", "def main() -> Nat:\n  half(0n)", "half", [{:nat, 0}]),
+      nat.("half", "def main() -> Nat:\n  half(1n)", "half", [{:nat, 1}]),
+      nat.("half", "def main() -> Nat:\n  half(4n)", "half", [{:nat, 4}]),
+      nat.("half", "def main() -> Nat:\n  half(7n)", "half", [{:nat, 7}]),
+      nat.("half", "def main() -> Nat:\n  plus(2n, 3n)", "plus", [{:nat, 2}, {:nat, 3}]),
+      nat.("tree", "def main() -> Nat:\n  size(t2())", "size", [ev!(funs["tree"], "t2", [])]),
+      nat.("either", "def main() -> Nat:\n  fromLeft(Either_k_left{3n})", "fromLeft", [
+        {:con, "Either", "left", [{:nat, 3}]}
+      ]),
+      nat.("either", "def main() -> Nat:\n  fromLeft(Either_k_right{Unit{}})", "fromLeft", [
+        {:con, "Either", "right", [:tt]}
+      ]),
+      nat.("pair", "def main() -> Nat:\n  three()", "three", []),
+      nat.("pair", "def main() -> Nat:\n  addPair((1n, 2n))", "addPair", [
+        {:pair, {:nat, 1}, {:nat, 2}}
+      ]),
+      nat.("pair", "def main() -> (Nat & Nat):\n  swap((1n, 2n))", "swap", [
+        {:pair, {:nat, 1}, {:nat, 2}}
+      ]),
+      nat.("internal", "def main() -> Nat:\n  inc(4n)", "inc", [{:nat, 4}]),
+      nat.("prelude", "def main() -> Nat:\n  before()", "before", []),
+      nat.("grades", "def main() -> Nat:\n  once(4n)", "once", [{:nat, 4}]),
+      nat.("grades", "def main() -> Nat:\n  many(3n)", "many", [{:nat, 3}]),
+      nat.("add1", "def main() -> Nat:\n  add1(2n)", "add1", [{:nat, 2}]),
+      nat.("reorder", "def main() -> Nat:\n  six()", "six", []),
+      nat.("string", "def main() -> String:\n  hello()", "hello", []),
+      nat.("string", "def main() -> String:\n  parts()", "parts", []),
+      nat.("string", "def main() -> String:\n  empty()", "empty", []),
+      nat.("string", "def main() -> String:\n  quoted()", "quoted", []),
+      nat.("string", "def main() -> String:\n  slash()", "slash", []),
+      nat.("string", "def main() -> String:\n  nl()", "nl", []),
+      nat.("string", "def main() -> String:\n  nul()", "nul", []),
+      nat.("string", "def main() -> String:\n  accent()", "accent", []),
+      nat.("string", "def main() -> String:\n  wave()", "wave", []),
+      nat.("string", "def main() -> String:\n  id(\"ab\")", "id", [{:str, "ab"}]),
+      nat.("string", "def main() -> String:\n  twice(\"ab\")", "twice", [{:str, "ab"}]),
+      nat.("string", "def main() -> Bool:\n  yes()", "yes", []),
+      nat.("string", "def main() -> Bool:\n  no()", "no", []),
+      nat.("string", "def main() -> Nat:\n  n()", "n", []),
+      nat.("string", "def main() -> Nat:\n  two()", "two", []),
+      nat.("words", "def main() -> U32:\n  five()", "five", []),
+      nat.("words", "def main() -> U32:\n  shifted()", "shifted", []),
+      nat.("words", "def main() -> U32:\n  far()", "far", []),
+      nat.("words", "def main() -> Maybe<&2, U32>:\n  quo((1 : U32), (0 : U32))", "quo", [
+        {:word, :u32, 1},
+        {:word, :u32, 0}
+      ]),
+      nat.("words", "def main() -> Maybe<&2, U32>:\n  quo((6 : U32), (2 : U32))", "quo", [
+        {:word, :u32, 6},
+        {:word, :u32, 2}
+      ]),
+      nat.("result", "def main() -> Nat:\n  orZero(pred(0n))", "orZero", [
+        ev!(funs["result"], "pred", [{:nat, 0}])
+      ]),
+      nat.("result", "def main() -> Nat:\n  orZero(pred(2n))", "orZero", [
+        ev!(funs["result"], "pred", [{:nat, 2}])
+      ])
+    ]
+
+    for {stem, main, name, args} <- rows do
+      got = run_main!(dir, stem, books[stem], main)
+      expected = show!(ev!(funs[stem], name, args))
+      assert got == expected, "#{stem} #{name}: bend #{inspect(got)} eval #{inspect(expected)}"
+    end
+  end
+
+  defp scan! do
+    "examples/**/*.muro"
+    |> Path.wildcard()
+    |> Enum.sort()
+    |> Map.new(fn path ->
+      {path, render(path)}
+    end)
+  end
+
+  defp render(path) do
+    case Muro.Load.file(path) do
+      {:ok, book} -> Muro.Emit.Bend.render(book, path)
+      {:error, msg} -> {:error, msg}
+    end
+  end
+
+  defp emit!(path) do
+    {:ok, src} = render(path)
+    src
+  end
+
+  defp emit_text!(dir, name, text) do
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    emit!(path)
+  end
+
+  defp open!(path) do
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+    {:ok, funs} = Muro.IR.elaborate(book, closures: true)
+    Enum.map(funs, &Muro.IR.normalize_fun/1)
+  end
+
+  defp ev!(funs, name, args) do
+    case Muro.IR.Eval.call(funs, name, args) do
+      {:ok, value} -> value
+      {:error, reason} -> flunk("eval #{name} #{inspect(args)}: #{inspect(reason)}")
+    end
+  end
+
+  defp check_only!(dir, path, src) do
+    file = Path.join(dir, slug(path) <> ".bend")
+    File.write!(file, src)
+
+    {out, code} =
+      System.cmd(bend_bin!(), [Path.basename(file), "--check-only"],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    assert code == 0, "#{path}\n#{out}"
+    assert out =~ "ALL PROOFS CHECK", path
+    refute out =~ "SOME PROOFS FAIL", path
+  end
+
+  defp run_main!(dir, stem, src, main) do
+    file = Path.join(dir, stem <> "_main.bend")
+    File.write!(file, src <> "\n" <> main <> "\n")
+    {out, code} = System.cmd(bend_bin!(), [Path.basename(file)], cd: dir, stderr_to_stdout: true)
+    assert code == 0, "#{stem}\n#{main}\n#{out}"
+    String.trim(out)
+  end
+
+  defp slug(path) do
+    path
+    |> Path.rootname()
+    |> String.replace(~r/[^A-Za-z0-9_]/, "_")
+  end
+
+  defp show!(value) do
+    case show(value) do
+      {:ok, text} -> text
+      :error -> flunk("no bend print for #{inspect(value)}")
+    end
+  end
+
+  defp show({:nat, n}) when is_integer(n) and n >= 0, do: {:ok, "#{n}n"}
+  defp show(true), do: {:ok, "True{}"}
+  defp show(false), do: {:ok, "False{}"}
+  defp show(:tt), do: {:ok, "Unit{}"}
+  defp show(:none), do: {:ok, "None{}"}
+  defp show({:word, :u32, n}) when is_integer(n), do: {:ok, Integer.to_string(n)}
+  defp show({:str, bin}) when is_binary(bin), do: {:ok, bend_string(bin)}
+
+  defp show({:some, v}) do
+    case show(v) do
+      {:ok, inner} -> {:ok, "Some{#{inner}}"}
+      :error -> :error
+    end
+  end
+
+  defp show({:pair, a, b}) do
+    with {:ok, ea} <- show(a), {:ok, eb} <- show(b), do: {:ok, "(#{ea}, #{eb})"}
+  end
+
+  defp show(_), do: :error
+
+  # Bend prints a string in quotes. A null is `\0`. The other escapes match
+  # the characters bend printed for the books in this file.
+  defp bend_string(bin) do
+    body =
+      for <<cp::utf8 <- bin>>, into: "" do
+        cond do
+          cp == ?" -> "\\\""
+          cp == ?\\ -> "\\\\"
+          cp == ?\n -> "\\n"
+          cp == ?\r -> "\\r"
+          cp == ?\t -> "\\t"
+          cp == 0 -> "\\0"
+          true -> <<cp::utf8>>
+        end
+      end
+
+    "\"" <> body <> "\""
+  end
+
+  defp bend_bin! do
+    case @bend do
+      bin when is_binary(bin) -> bin
+      _ -> raise "bend was not found on PATH"
+    end
+  end
+
+  defp fresh! do
+    dir = Path.join(System.tmp_dir!(), "muro-bend-live-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+
+  defp words_src do
+    """
+    def add : run Π (a : U32) → Π (b : U32) → U32 :=
+      λ (a : U32) → λ (b : U32) → addi a b
+
+    def over : run Π (a : U32) → Π (b : U32) → Opt U32 :=
+      λ (a : U32) → λ (b : U32) → addc a b
+
+    def quo : run Π (a : U32) → Π (b : U32) → Opt U32 :=
+      λ (a : U32) → λ (b : U32) → divi a b
+
+    def five : run U32 :=
+      add (toU32 2) (toU32 3)
+
+    def shifted : run U32 :=
+      shli (toU32 1) 2
+
+    def far : run U32 :=
+      shli (toU32 1) 40
+    """
+  end
+
+  defp reorder_src do
+    """
+    def add : run Π (acc : Nat) → Π (n : Nat) → Nat :=
+      λ (acc : Nat) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => acc
+          | suc p => add (suc acc) p
+
+    def six : run Nat :=
+      add 1 5
+    """
+  end
+end
