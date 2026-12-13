@@ -1,0 +1,22 @@
+-- v_contracts.muro. Proved evidence for --backend v --contracts.
+-- inc stays below the top of U32. bump stays below the top of U8.
+-- sl is the length of a slice. id has no evidence.
+
+def inc : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+
+def inc-ok : evidence
+  Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {inc n ≡ addi n (toU32 1) : U32} :=
+  λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+
+def bump : run Π (n : U8) → U8 := λ (n : U8) → addi n (toU8 1)
+
+def bump-ok : evidence
+  Π (n : U8) → Π (h : {lti n (toU8 255) ≡ wtrue : WBool}) → {bump n ≡ addi n (toU8 1) : U8} :=
+  λ (n : U8) → λ (h : {lti n (toU8 255) ≡ wtrue : WBool}) → refl
+
+def sl : run Π (s : Slice) → U64 := λ (s : Slice) → sliceLen s
+
+def sl-ok : evidence Π (s : Slice) → {sl s ≡ sliceLen s : U64} :=
+  λ (s : Slice) → refl
+
+def id : run Π (n : U32) → U32 := λ (n : U32) → n
