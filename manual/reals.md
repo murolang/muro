@@ -152,7 +152,31 @@ The residual is the float. `hold` erases `EvReal`, the sequence, `qf`, `eps`, th
 
 `agda/Muro/ExampleReals.agda` checks the telescope, the erased residual, and the refusal of a run that uses `EvReal`, as de Bruijn terms under `--safe --without-K`. The dyadic inequality and `proj_ok` stay in the book and in `Muro.Reals`.
 
-Rounding-error bounds, relative error, interval arithmetic, and a correctly-rounded projection are outside this book. See [Limits](limits.md#reals-and-f32) and [Machine numbers](machine.md).
+Rounding-error bounds, relative error, interval arithmetic, and a correctly-rounded projection are outside this book. The next section is a separate example. See [Limits](limits.md#reals-and-f32) and [Machine numbers](machine.md).
+
+## Exact enclosures
+
+`examples/exact_reals.muro` imports `real_proj.muro`. It does not define `Real`, `CReal`, `Dyadic`, `EqReal`, or `embed`. There is no axiom. `mix muro.check examples/exact_reals.muro` prints no axiom dependency.
+
+`Rq` is a signed rational. `rq s n d` means `s * n / (suc d)`. The denominator is never zero. `cmpR` is a run. `cmpR-sound` says the result is `OrdR`: `LtR`, `EqR`, or `LtR` the other way. Two zero numerators compare equal on either sign.
+
+`Ex` is an expression tree: `litE`, `negE`, `addE`, `subE`, `mulE`, `divE` by a structurally nonzero rational, `powE`, `sqrtE`, `exp1`, and `log1`. `Pure` is `Unit` on the rational nodes and on `log1`, and `Empty` on `sqrtE` and `exp1`. `denote` evaluates a pure node as an `Rq`. `denote` of `sqrtE` and of `exp1` is `zeroR`. That rational is not the root and not the series. `log1` denotes `zeroR`, and `log-sing` is `enclose log1 ≡ pt zeroR`. `enclose` of a pure node is `pt` of `denote`. `enclose-sing` is that equation. `divE` stores the divisor as `s * (suc np) / (suc d)`.
+
+`sqrtE 2 0` encloses as the interval with endpoints `7/5` and `3/2`. `sqrt2-lo-sq` is `49 ≤ 50`, and `sqrt2-hi-sq` is `8 ≤ 9`. Those are the squares of the endpoints against `2`. `sqrt-room` is `n ≤ (suc n) * (suc d)` for every other radicand, whose enclosure is `0` and `suc n`.
+
+`exp1` encloses as the interval with endpoints `2` and `3`. `fact n` and `sumNum n` are the factorial and the numerator of the partial sum through `n`. `exp-ge-two` says `2 * fact (suc n) ≤ sumNum (suc n)` for every `n`. `exp-le-three` says `sumNum n + 1 ≤ 3 * fact n` for every `n`. The closed checks are `fact 4 = 24`, `sumNum 4 = 65`, `2 * 24 ≤ 65`, and `66 ≤ 3 * 24`.
+
+`cmpIv lo hi` returns `decided vNeg` when `hi < 0`, `decided vZero` when both ends are zero, and `decided vPos` when `lo > 0`. Otherwise it returns `notSep`. `signEncl` returns the decision when there is one. When the result is `notSep` it returns the caller verdict `v`, and the caller supplies `OracleOk v r`. That is `IsNeg r`, `IsZero r`, or `IsPos r`: the sign of the rational `r`. It is the sign of an exp or log expression only together with a separate proof that the expression equals `r`. This book does not give that proof for a general exp or log. `exp-decided` is `cmpIv` of the endpoints `2` and `3` equal to `decided vPos`. `exp-sign` passes `vZero` with `OracleOk` of zero and equals `vPos`. `wide-open` is the interval from `-1` to `1`, and `cmpIv` returns `notSep`. `wide-sign` returns the caller verdict.
+
+`qEmbed n e` reads the non-negative dyadic `dyad n e` as `n / 2^e`. `embed-le` sends `LeQ` to `LeR`. `halfSeq`, `halfMod`, and `halfCau` are the constant one-half sequence. `halfMark` is `asReal` of those three, and its type is `Mark`.
+
+`roundTie q r d` is the integer nearest to `q + r / (suc d)`. `round-down` keeps `q` when `compare (2 * r) (suc d)` is `lt`. `round-up` takes `suc q` when that compare is `gt`. `round-even` keeps `q` on a tie when `parity q` is even. `round-odd` takes `suc q` on a tie when `parity q` is odd. `tie-dist` says that if `suc d = 2 * r` then `(suc d) - r = r`. `divRound n d` is that rounding of `n / (suc d)`. The closed checks are `divRound 20 2 = 7`, `divRound 3 1 = 2`, and `divRound 1 1 = 0`. `formatRounded fuel places digits` writes that integer, with a point when `places` is positive. `formatRounded 4 0 2` is `wrote "2"`, `formatRounded 4 0 0` is `wrote "0"`, and `formatRounded 4 1 7` is `wrote "0.7"`. `writeNat 0 7` is `short`. A short fuel does not produce a digit string.
+
+`Bin32` is `bFin` of a sign, an exponent field, and a fraction, or `bInf` of a sign, or `bNot`. It is not the kernel `F32`. The statements compare natural-number numerators. On the half-ulp grid the index `s` sits at `2 * s`, and the midpoint above it is `2 * s + 1`. `cell-eq` says that if `lo ≤ x ≤ hi`, `2 * m ≤ lo`, and `hi ≤ 2 * m`, then `x = 2 * m`. `tie-eq` says a singleton enclosure at `2 * m + 1` equals that midpoint. `tiePick s` returns `s` when `parity s` is even and `suc s` when it is odd. `tie-pick-dbl` says a doubled index stays. `tiePick 1 = 2`, and `sub-tie` is `bFin posS 0 2`. `sub-exact` is `bFin posS 0 1`. `pos-zero` and `neg-zero` are fraction `0`. `one-tie` is `tiePick` of `2^23` equal to `2^23`, and `one-sig-even` is that parity. `over-is-inf` says `over-rule n h` equals `bInf posS` when `2^25 ≤ n`, with `n` kept a variable. `refine49 10` is `(0, 80)` and `refine49 154` is `(49, 49)`. `sep-49` is `49` strictly above `48` and strictly below `80`. `near-49` is `suc (64 - 49) ≤ (49 - 32)`, and `near-49-hi` is `suc (64 - 49) ≤ (96 - 49)`. `rep-64` is `32 + 32 = 64`.
+
+The runs are the `Nat` and `String` algorithms: arithmetic, parity, division, digits, `cmpR`, `denote`, and `enclose`. The enclosures, the order proofs, and the rounding proofs are evidence. A run does not take `EvReal`.
+
+`agda/Muro/Exact.agda` is checked under `--safe --without-K`. It imports `Muro.Reals` and has no postulate. `cell-eq` and `tie-eq` are the half-ulp statements on `ℕ`. `tiePick-dbl` keeps a doubled index. `sub-tie` is `tiePick 1 ≡ 2`. `one-rat` is `toRat one₀ ≡ 1ℚ`. `signEncl` takes the caller verdict and reads it only when the enclosure did not separate.
 
 ## Stages
 
