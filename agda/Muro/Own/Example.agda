@@ -90,6 +90,10 @@ comp0 = full , refl
 accepted : Auth 2 held0 full (wr 0 0 7 ∷ []) held0 full
 accepted = do-wr (s≤s z≤n) refl (done all0 all2 comp0)
 
+-- The complementary share of that write is empty.
+accepted-clear : lookup held0 0 ≡ 0
+accepted-clear = auth-write-clear accepted
+
 ------------------------------------------------------------------------
 -- After the split, the local map is a half and the reader is live.
 -- The write has no derivation. Joining the reader back is `rejoined`,

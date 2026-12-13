@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.39
+## 0.27.40
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The emit backends write the same files. The checker and the library are unchanged.
 
@@ -8,7 +8,17 @@ This is additive. A book that checked before still checks, with the same diagnos
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.39, with one line for `examples/exact_reals.muro`.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.40, with one line for `examples/exact_reals.muro`.
+
+## 0.27.39
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. Grades, the checker, and the emitters are unchanged.
+
+`step` in `agda/Muro/Own/Run` refuses a write or a free when the complementary share at that address is positive (`0 < lookup held a`), and leaves the heap unchanged. `held-refuses-write` and `held-refuses-free` are the step. `held-refuses-exec` and `held-refuses-exec-free` are a program that starts with that action. `overlap-step-refused` and `overlap-exec-refused` are `wr 0 0 7` at whole 2, with held `1 ∷ []` and local `2 ∷ []`, on a live cell. An `Auth` write has an empty complementary share (`auth-write-clear`), so `safe` still holds.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.39.
 - `muro_visor` depends on `{:muro, "~> 0.27.39"}`.
 - Version 0.27.39.
 
