@@ -516,6 +516,138 @@ defmodule Muro.EmitVContractsTest do
     assert Mix.Task.moduledoc(Mix.Tasks.Muro.Emit) =~ "--contracts"
   end
 
+  # Shift clauses share V's product level with `* / % &`. The body calls
+  # a helper, so the contract is not attached. `lines/4` still prints it.
+  @shifts """
+  def shsum : run Π (n : U32) → U32 := λ (n : U32) → shli (addi n (toU32 1)) 1
+  def shsum-ok : evidence Π (n : U32) → {shsum n ≡ shli (addi n (toU32 1)) 1 : U32} :=
+    λ (n : U32) → refl
+  def shsub : run Π (n : U32) → U32 := λ (n : U32) → shri (subi n (toU32 1)) 1
+  def shsub-ok : evidence Π (n : U32) → {shsub n ≡ shri (subi n (toU32 1)) 1 : U32} :=
+    λ (n : U32) → refl
+  def shmul : run Π (n : U32) → U32 := λ (n : U32) → shli (muli n (toU32 2)) 1
+  def shmul-ok : evidence Π (n : U32) → {shmul n ≡ shli (muli n (toU32 2)) 1 : U32} :=
+    λ (n : U32) → refl
+  def shaddl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → addi (shli n 1) m
+  def shaddl-ok : evidence Π (n : U32) → Π (m : U32) → {shaddl n m ≡ addi (shli n 1) m : U32} :=
+    λ (n : U32) → λ (m : U32) → refl
+  def shaddr : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → addi n (shli m 1)
+  def shaddr-ok : evidence Π (n : U32) → Π (m : U32) → {shaddr n m ≡ addi n (shli m 1) : U32} :=
+    λ (n : U32) → λ (m : U32) → refl
+  def shandl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi (shli n 1) m
+  def shandl-ok : evidence Π (n : U32) → Π (m : U32) → {shandl n m ≡ andi (shli n 1) m : U32} :=
+    λ (n : U32) → λ (m : U32) → refl
+  def shandr : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi n (shli m 1)
+  def shandr-ok : evidence Π (n : U32) → Π (m : U32) → {shandr n m ≡ andi n (shli m 1) : U32} :=
+    λ (n : U32) → λ (m : U32) → refl
+  """
+
+  # V's product level is `* / % << >> &` and its sum level is `+ - | ^`,
+  # both left-associative. A mix of bitwise and arithmetic, or two
+  # different operators at one level, is parenthesized. The same operator
+  # stays bare on the left.
+  test "mixed arithmetic and bitwise contracts keep V's reading" do
+    {_plain, src} = pair!(File.read!("test/fixtures/v_operator_prec.muro"))
+
+    assert fun_chunk(src, "addandl") =~
+             "\trequires n < u32(4294967295)\n\tensures result == (n + 1) & u32(7)\n{"
+
+    assert fun_chunk(src, "addorr") =~
+             "\trequires m < u32(4294967295)\n\tensures result == n | (m + 1)\n{"
+
+    assert fun_chunk(src, "mulandr") =~
+             "\trequires b <= 2147483647\n\tensures result == a & (b * 2)\n{"
+
+    assert fun_chunk(src, "addxorr") =~
+             "\trequires m < u32(4294967295)\n\tensures result == n ^ (m + 1)\n{"
+
+    assert fun_chunk(src, "mulxorl") =~
+             "\trequires n <= 2147483647\n\tensures result == (n * 2) ^ m\n{"
+
+    assert fun_chunk(src, "addorl") =~
+             "\trequires n < u32(4294967295)\n\tensures result == (n + 1) | m\n{"
+
+    assert fun_chunk(src, "mulandl") =~
+             "\trequires n <= 2147483647\n\tensures result == (n * 2) & m\n{"
+
+    assert fun_chunk(src, "orxorl") =~ "\tensures result == (a | b) ^ c\n{"
+    assert fun_chunk(src, "xororr") =~ "\tensures result == a | (b ^ c)\n{"
+    assert fun_chunk(src, "andandl") =~ "\tensures result == a & b & c\n{"
+    assert fun_chunk(src, "andandr") =~ "\tensures result == a & (b & c)\n{"
+
+    assert fun_chunk(src, "reqsuband") =~
+             "\trequires u32(1) <= n\n\trequires (n - 1) & u32(7) == u32(0)\n\tensures result == n & 7\n{"
+
+    assert fun_chunk(src, "reqsubor") =~
+             "\trequires u32(1) <= m\n\trequires n | (m - 1) == u32(0)\n\tensures result == n | m\n{"
+
+    assert fun_chunk(src, "reqsubxorl") =~
+             "\trequires u32(1) <= n\n\trequires (n - 1) ^ m == u32(0)\n\tensures result == n ^ m\n{"
+
+    assert fun_chunk(src, "reqsubxorr") =~
+             "\trequires u32(1) <= m\n\trequires n ^ (m - 1) == u32(0)\n\tensures result == n ^ m\n{"
+
+    assert fun_chunk(src, "reqmuland") =~
+             "\trequires n <= 2147483647\n\trequires (n * 2) & m == u32(0)\n\tensures result == n & m\n{"
+
+    assert fun_chunk(src, "reqmulor") =~
+             "\trequires m <= 2147483647\n\trequires n | (m * 2) == u32(0)\n\tensures result == n | m\n{"
+
+    assert fun_chunk(src, "reqaddxor") =~
+             "\trequires n < u32(4294967295)\n\trequires (n + 1) ^ m == u32(0)\n\tensures result == n ^ m\n{"
+
+    assert fun_chunk(src, "reqaddand") =~
+             "\trequires m < u32(4294967295)\n\trequires n & (m + 1) == u32(0)\n\tensures result == n & m\n{"
+
+    refute src =~ "result == n + 1 &"
+    refute src =~ "result == n | m +"
+    refute src =~ "result == a & b *"
+    refute src =~ "result == n | m ^"
+    refute src =~ "result == a | b ^"
+  end
+
+  test "a shift clause uses the product level" do
+    {raw, _path} = write!(@shifts)
+    specs = Muro.Emit.V.Contracts.collect(raw)
+
+    assert clause(specs, "shsum", [{"n", :u32}], :u32) == ["ensures result == (n + 1) << 1"]
+    assert clause(specs, "shsub", [{"n", :u32}], :u32) == ["ensures result == (n - 1) >> 1"]
+    assert clause(specs, "shmul", [{"n", :u32}], :u32) == ["ensures result == (n * 2) << 1"]
+
+    assert clause(specs, "shaddl", [{"n", :u32}, {"m", :u32}], :u32) == [
+             "ensures result == (n << 1) + m"
+           ]
+
+    assert clause(specs, "shaddr", [{"n", :u32}, {"m", :u32}], :u32) == [
+             "ensures result == n + (m << 1)"
+           ]
+
+    assert clause(specs, "shandl", [{"n", :u32}, {"m", :u32}], :u32) == [
+             "ensures result == (n << 1) & m"
+           ]
+
+    assert clause(specs, "shandr", [{"n", :u32}, {"m", :u32}], :u32) == [
+             "ensures result == n & (m << 1)"
+           ]
+  end
+
+  test "the contract parser uses V's sum level" do
+    # `(1 | 2) ^ 3` is 0. A split that binds `^` tighter parses `1 | (2 ^ 3)`, which is 1.
+    assert provable?("requires u32(1) | u32(2) ^ u32(3) == u32(0)")
+
+    # `(1 ^ 2) | 3` is 3. The same split parses `1 ^ (2 | 3)`, which is 2.
+    assert provable?("requires u32(1) ^ u32(2) | u32(3) == u32(3)")
+  end
+
+  defp provable?(req) do
+    Muro.Emit.V.Contracts.provable?("return n", [req, "ensures result == n"], [{"n", :u32}], :u32)
+  end
+
+  defp clause(specs, name, params, ret) do
+    env = Map.new(params, fn {n, lay} -> {n, {n, lay}} end)
+    Muro.Emit.V.Contracts.lines(Map.fetch!(specs, name), env, params, ret)
+  end
+
   defp unchanged?(text) do
     {plain, src} = pair!(text)
 

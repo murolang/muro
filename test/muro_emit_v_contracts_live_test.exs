@@ -481,6 +481,50 @@ defmodule Muro.EmitVContractsLiveTest do
     assert bare =~ "0 unknown"
   end
 
+  @tag :live
+  test "mixed arithmetic and bitwise contracts verify" do
+    source = File.read!("test/fixtures/v_operator_prec.muro")
+    {dir, file, src} = book!("prec", source, contracts: true)
+
+    assert fun_chunk(src, "addandl") =~
+             "\trequires n < u32(4294967295)\n\tensures result == (n + 1) & u32(7)\n{"
+
+    assert fun_chunk(src, "addorr") =~
+             "\trequires m < u32(4294967295)\n\tensures result == n | (m + 1)\n{"
+
+    assert fun_chunk(src, "mulandr") =~
+             "\trequires b <= 2147483647\n\tensures result == a & (b * 2)\n{"
+
+    assert fun_chunk(src, "addxorr") =~ "\tensures result == n ^ (m + 1)\n{"
+    assert fun_chunk(src, "mulxorl") =~ "\tensures result == (n * 2) ^ m\n{"
+    assert fun_chunk(src, "addorl") =~ "\tensures result == (n + 1) | m\n{"
+    assert fun_chunk(src, "mulandl") =~ "\tensures result == (n * 2) & m\n{"
+    assert fun_chunk(src, "orxorl") =~ "\tensures result == (a | b) ^ c\n{"
+    assert fun_chunk(src, "xororr") =~ "\tensures result == a | (b ^ c)\n{"
+    assert fun_chunk(src, "andandl") =~ "\tensures result == a & b & c\n{"
+    assert fun_chunk(src, "andandr") =~ "\tensures result == a & (b & c)\n{"
+
+    assert fun_chunk(src, "reqsuband") =~
+             "\trequires u32(1) <= n\n\trequires (n - 1) & u32(7) == u32(0)\n"
+
+    assert fun_chunk(src, "reqsubor") =~ "\trequires n | (m - 1) == u32(0)\n"
+    assert fun_chunk(src, "reqsubxorl") =~ "\trequires (n - 1) ^ m == u32(0)\n"
+    assert fun_chunk(src, "reqsubxorr") =~ "\trequires n ^ (m - 1) == u32(0)\n"
+    assert fun_chunk(src, "reqmuland") =~ "\trequires (n * 2) & m == u32(0)\n"
+    assert fun_chunk(src, "reqmulor") =~ "\trequires n | (m * 2) == u32(0)\n"
+    assert fun_chunk(src, "reqaddxor") =~ "\trequires (n + 1) ^ m == u32(0)\n"
+    assert fun_chunk(src, "reqaddand") =~ "\trequires n & (m + 1) == u32(0)\n"
+
+    refute src =~ "result == n + 1 &"
+    refute src =~ "result == n | m +"
+    refute src =~ "result == a & b *"
+
+    {out, code} = verify(dir, Path.basename(file))
+    assert code == 0, out
+    assert out =~ "0 disproved"
+    assert out =~ "0 unknown"
+  end
+
   defp emit!(rel, opts) do
     dir = fresh!()
     name = Path.basename(rel)

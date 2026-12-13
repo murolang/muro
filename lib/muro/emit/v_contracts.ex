@@ -39,6 +39,39 @@ defmodule Muro.Emit.V.Contracts do
   @sat_budget 4_096
   @sat_per_var 32
 
+  # Binding powers from vlib/v/token/token.v. Higher binds tighter.
+  # `* / % << >> &` share product. `+ - | ^` share sum. Compare is
+  # looser, `&&` is looser than compare, and `||` is looser than `&&`.
+  # A level is left-associative. A mix of bitwise and arithmetic, or
+  # two different operators at one level, is parenthesized.
+  @prec_or 1
+  @prec_and 2
+  @prec_cmp 3
+  @prec_sum 4
+  @prec_product 5
+  @prec_prefix 6
+  @prec_atom 7
+  @op_prec %{
+    "||" => @prec_or,
+    "&&" => @prec_and,
+    "==" => @prec_cmp,
+    "!=" => @prec_cmp,
+    "<" => @prec_cmp,
+    "<=" => @prec_cmp,
+    ">" => @prec_cmp,
+    ">=" => @prec_cmp,
+    "+" => @prec_sum,
+    "-" => @prec_sum,
+    "|" => @prec_sum,
+    "^" => @prec_sum,
+    "*" => @prec_product,
+    "/" => @prec_product,
+    "%" => @prec_product,
+    "<<" => @prec_product,
+    ">>" => @prec_product,
+    "&" => @prec_product
+  }
+
   @doc false
   def collect(book) when is_list(book) do
     reached = axiom_reached(book)
@@ -426,7 +459,7 @@ defmodule Muro.Emit.V.Contracts do
   defp translate({:var, name}, env, _mode) when is_binary(name) do
     case Map.get(env, name) do
       {v, lay} when lay in [:u8, :u32, :u64, :i64, :wbool, :nat] ->
-        {:ok, %{text: v, prec: 100}, lay}
+        {:ok, atom(v), lay}
 
       _ ->
         :error
@@ -438,25 +471,24 @@ defmodule Muro.Emit.V.Contracts do
   end
 
   defp translate({:word, true, []}, _env, _mode),
-    do: {:ok, %{text: "true", prec: 100}, :wbool}
+    do: {:ok, atom("true"), :wbool}
 
   defp translate({:word, false, []}, _env, _mode),
-    do: {:ok, %{text: "false", prec: 100}, :wbool}
+    do: {:ok, atom("false"), :wbool}
 
   defp translate({:word, {:of, k}, args}, _env, mode) when k in @word_lays do
     case nat_payload(args) do
-      {:ok, n} -> {:ok, %{text: lit_text(k, n, mode), prec: 100}, k}
+      {:ok, n} -> {:ok, atom(lit_text(k, n, mode)), k}
       :error -> :error
     end
   end
 
   defp translate({:word, op, [a, b]}, env, _mode) when op in [:add, :sub, :mul] do
     sym = %{add: "+", sub: "-", mul: "*"}
-    prec = if op == :mul, do: 80, else: 70
 
     case same(a, b, env, @word_lays) do
       {:ok, na, nb, k} ->
-        {:ok, %{text: infix(na, sym[op], prec, nb), prec: prec}, k}
+        {:ok, tagged(infix(na, sym[op], nb), sym[op]), k}
 
       :error ->
         :error
@@ -468,7 +500,7 @@ defmodule Muro.Emit.V.Contracts do
 
     case same(a, b, env, @word_lays) do
       {:ok, na, nb, _} ->
-        {:ok, %{text: infix(na, sym[op], 20, nb), prec: 20}, :wbool}
+        {:ok, tagged(infix(na, sym[op], nb), sym[op]), :wbool}
 
       :error ->
         :error
@@ -478,8 +510,8 @@ defmodule Muro.Emit.V.Contracts do
   defp translate({:word, op, [a, b]}, env, _mode) when op in [:and, :or, :xor] do
     case same(a, b, env, @unsigned) do
       {:ok, na, nb, k} ->
-        {sym, prec} = bit_op(op)
-        {:ok, %{text: infix(na, sym, prec, nb), prec: prec}, k}
+        sym = bit_sym(op)
+        {:ok, tagged(infix(na, sym, nb), sym), k}
 
       :error ->
         bool_op(op, a, b, env)
@@ -489,10 +521,10 @@ defmodule Muro.Emit.V.Contracts do
   defp translate({:word, :not, [a]}, env, _mode) do
     case translate(a, env, :cast) do
       {:ok, node, :wbool} ->
-        {:ok, %{text: unary("!", node), prec: 90}, :wbool}
+        {:ok, prefix_node("!", node), :wbool}
 
       {:ok, node, k} when k in @unsigned ->
-        {:ok, %{text: unary("~", node), prec: 90}, k}
+        {:ok, prefix_node("~", node), k}
 
       _ ->
         :error
@@ -504,8 +536,7 @@ defmodule Muro.Emit.V.Contracts do
          {:ok, count} <- nat_of(n),
          true <- count >= 0 and count < Muro.Word.bits(k) do
       sym = if op == :shl, do: "<<", else: ">>"
-      text = paren(node, 60) <> " " <> sym <> " " <> Integer.to_string(count)
-      {:ok, %{text: text, prec: 60}, k}
+      {:ok, tagged(infix(node, sym, atom(Integer.to_string(count))), sym), k}
     else
       _ -> :error
     end
@@ -515,7 +546,7 @@ defmodule Muro.Emit.V.Contracts do
     case translate(a, env, :cast) do
       {:ok, node, src} ->
         if src in @unsigned and rank(src) <= rank(k) do
-          {:ok, %{text: "#{k}(#{node.text})", prec: 100}, k}
+          {:ok, atom("#{k}(#{node.text})"), k}
         else
           :error
         end
@@ -527,7 +558,7 @@ defmodule Muro.Emit.V.Contracts do
 
   defp translate({:xlen, {:var, name}}, env, _mode) when is_binary(name) do
     case Map.get(env, name) do
-      {v, :slice} -> {:ok, %{text: "u64(#{v}.len)", prec: 100}, :u64}
+      {v, :slice} -> {:ok, atom("u64(#{v}.len)"), :u64}
       _ -> :error
     end
   end
@@ -549,35 +580,69 @@ defmodule Muro.Emit.V.Contracts do
     end
   end
 
-  defp bool_op(:and, a, b, env), do: bool_bin(a, b, env, "&&", 10)
-  defp bool_op(:or, a, b, env), do: bool_bin(a, b, env, "||", 5)
+  defp bool_op(:and, a, b, env), do: bool_bin(a, b, env, "&&")
+  defp bool_op(:or, a, b, env), do: bool_bin(a, b, env, "||")
   defp bool_op(_, _, _, _), do: :error
 
-  defp bool_bin(a, b, env, sym, prec) do
+  defp bool_bin(a, b, env, sym) do
     case same(a, b, env, [:wbool]) do
       {:ok, na, nb, _} ->
-        {:ok, %{text: infix(na, sym, prec, nb), prec: prec}, :wbool}
+        {:ok, tagged(infix(na, sym, nb), sym), :wbool}
 
       :error ->
         :error
     end
   end
 
-  defp bit_op(:and), do: {"&", 50}
-  defp bit_op(:or), do: {"|", 30}
-  defp bit_op(:xor), do: {"^", 40}
+  defp bit_sym(:and), do: "&"
+  defp bit_sym(:or), do: "|"
+  defp bit_sym(:xor), do: "^"
 
-  defp infix(left, op, prec, right) do
-    paren(left, prec) <> " " <> op <> " " <> paren_right(right, prec)
+  defp atom(text), do: %{text: text, prec: @prec_atom}
+
+  defp tagged(text, op), do: %{text: text, prec: Map.fetch!(@op_prec, op), op: op}
+
+  defp prefix_node(op, node), do: %{text: unary(op, node), prec: @prec_prefix}
+
+  defp infix(left, op, right) do
+    prec = Map.fetch!(@op_prec, op)
+    paren(left, op, prec) <> " " <> op <> " " <> paren_right(right, op, prec)
   end
 
-  defp paren(%{prec: p, text: text}, min) when p < min, do: "(" <> text <> ")"
-  defp paren(%{text: text}, _min), do: text
+  defp paren(node, op, prec) do
+    if wrap?(node, op, prec, :left), do: "(" <> node.text <> ")", else: node.text
+  end
 
-  defp paren_right(%{prec: p, text: text}, prec) when p <= prec, do: "(" <> text <> ")"
-  defp paren_right(%{text: text}, _prec), do: text
+  defp paren_right(node, op, prec) do
+    if wrap?(node, op, prec, :right), do: "(" <> node.text <> ")", else: node.text
+  end
 
-  defp unary(op, %{prec: p, text: text}) when p >= 90, do: op <> text
+  # Looser than the parent always needs parentheses. The right child of a
+  # left-associative operator needs them at the same power. A different
+  # operator at that power, and any mix of bitwise with arithmetic, needs
+  # them on either side so the spelling has one reading.
+  defp wrap?(%{prec: child_prec} = node, op, prec, side) do
+    child_op = Map.get(node, :op)
+
+    cond do
+      child_prec < prec -> true
+      side == :right and child_prec == prec -> true
+      child_prec == prec and child_op not in [nil, op] -> true
+      mixed?(child_op, op) -> true
+      true -> false
+    end
+  end
+
+  defp wrap?(_, _, _, _), do: false
+
+  defp mixed?(a, b) do
+    (arith?(a) and bit?(b)) or (bit?(a) and arith?(b))
+  end
+
+  defp arith?(op), do: op in ["+", "-", "*", "/", "%"]
+  defp bit?(op), do: op in ["&", "|", "^", "<<", ">>"]
+
+  defp unary(op, %{prec: p, text: text}) when p >= @prec_prefix, do: op <> text
   defp unary(op, %{text: text}), do: op <> "(" <> text <> ")"
 
   defp ident?(text), do: text =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/
@@ -1104,11 +1169,11 @@ defmodule Muro.Emit.V.Contracts do
   defp parse_and_r(left, ts), do: {left, ts}
 
   defp parse_cmp(ts) do
-    {left, ts} = parse_bor(ts)
+    {left, ts} = parse_sum(ts)
 
     case ts do
       [op | rest] when op in ["==", "!=", "<", "<=", ">", ">="] ->
-        {right, rest} = parse_bor(rest)
+        {right, rest} = parse_sum(rest)
         {{:bin, op, left, right}, rest}
 
       _ ->
@@ -1116,12 +1181,11 @@ defmodule Muro.Emit.V.Contracts do
     end
   end
 
-  defp parse_bor(ts), do: parse_left(ts, &parse_bxor/1, "|")
-  defp parse_bxor(ts), do: parse_left(ts, &parse_band/1, "^")
-  defp parse_band(ts), do: parse_left(ts, &parse_shift/1, "&")
-  defp parse_shift(ts), do: parse_left(ts, &parse_add/1, ["<<", ">>"])
-  defp parse_add(ts), do: parse_left(ts, &parse_mul/1, ["+", "-"])
-  defp parse_mul(ts), do: parse_left(ts, &parse_unary/1, ["*", "/", "%"])
+  # V sum level, left-associative: + - | ^
+  defp parse_sum(ts), do: parse_left(ts, &parse_product/1, ["+", "-", "|", "^"])
+
+  # V product level, left-associative: * / % << >> &
+  defp parse_product(ts), do: parse_left(ts, &parse_unary/1, ["*", "/", "%", "<<", ">>", "&"])
 
   defp parse_left(ts, next, ops) do
     {left, ts} = next.(ts)
