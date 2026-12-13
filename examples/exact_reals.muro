@@ -1,0 +1,1485 @@
+-- exact_reals.muro: certified enclosures, exact comparison, decimal
+-- rounding, and binary32 round-to-nearest-even.
+--
+-- The exact value stays in evidence. Runs are Nat and String algorithms
+-- (multiplication, division, parity, digits). A run does not take EvReal.
+-- Q from real_proj.muro is the non-negative dyadic n / 2^e. Signed values
+-- are Sign and Rq. Bin32 is the binary32 datum (sign, exponent bits,
+-- fraction). It is not the kernel F32: F32 has no identity, so the
+-- rounding statements compare dyadic numerators.
+--
+-- There is no axiom. On the half-ulp grid, cell-eq says an integer strictly
+-- between the midpoints 2*m-1 and 2*m+1 equals 2*m. tie-eq says a singleton
+-- at the midpoint 2*m+1 equals that midpoint, and tiePick keeps an even index
+-- and steps an odd index. Decimal rounding is roundTie: nearest integer of
+-- q + r/(suc d), ties to even. writeNat and formatRounded return short when
+-- the fuel runs out. A pure expression encloses as pt of its denoted rational.
+-- exp1 encloses as the interval [2, 3]. exp-ge-two and exp-le-three bound
+-- every partial sum of the series. denote of exp1 and of sqrtE is zeroR,
+-- which is not that series and not that root. OracleOk is the sign of a
+-- rational the caller supplies. cmpIv does not read it when the interval
+-- already decides.
+
+import "real_proj.muro"
+import "std:ord.muro"
+
+-- n * m, recursing on m. n is reused.
+def times : run Π (+ n : Nat) → Π (m : Nat) → Nat :=
+  λ (+ n : Nat) → λ (m : Nat) →
+    match m motive (λ _ → Nat)
+      | 0 => 0
+      | suc mp => plus n (times n mp)
+
+def times-zero-l : evidence Π (m : Nat) → {times 0 m ≡ 0 : Nat} :=
+  λ (m : Nat) →
+    match m motive (λ (i : Nat) → {times 0 i ≡ 0 : Nat})
+      | 0 => refl
+      | suc mp =>
+          rewrite (times-zero-l mp) motive (λ z → {plus 0 z ≡ 0 : Nat}) in
+          refl
+
+-- (1 + n) * m = m + n * m.
+def times-suc-l : evidence Π (n : Nat) → Π (m : Nat) →
+                           {times (suc n) m ≡ plus m (times n m) : Nat} :=
+  λ (n : Nat) → λ (m : Nat) →
+    match m motive (λ (i : Nat) → {times (suc n) i ≡ plus i (times n i) : Nat})
+      | 0 => refl
+      | suc mp =>
+          rewrite (times-suc-l n mp)
+            motive (λ z → {plus (suc n) z ≡ plus (suc mp) (times n (suc mp)) : Nat})
+          in plus-suc-swap n mp (times n mp)
+
+-- (1 + a) + (b + c) = (1 + b) + (a + c).
+def plus-suc-swap : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                             {plus (suc a) (plus b c) ≡ plus (suc b) (plus a c) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    rewrite (sym Nat (plus (plus a b) c) (plus a (plus b c)) (plus-assoc a b c))
+      motive (λ z → {suc z ≡ plus (suc b) (plus a c) : Nat})
+    in
+    rewrite (plus-comm a b)
+      motive (λ z → {suc (plus z c) ≡ plus (suc b) (plus a c) : Nat})
+    in
+    rewrite (plus-assoc b a c)
+      motive (λ z → {suc z ≡ plus (suc b) (plus a c) : Nat})
+    in refl
+
+def times-comm : evidence Π (n : Nat) → Π (m : Nat) → {times n m ≡ times m n : Nat} :=
+  λ (n : Nat) → λ (m : Nat) →
+    match m motive (λ (i : Nat) → {times n i ≡ times i n : Nat})
+      | 0 =>
+          rewrite (times-zero-l n) motive (λ z → {0 ≡ z : Nat}) in
+          refl
+      | suc mp =>
+          rewrite (times-comm n mp)
+            motive (λ z → {plus n z ≡ times (suc mp) n : Nat})
+          in
+          rewrite (times-suc-l mp n)
+            motive (λ z → {plus n (times mp n) ≡ z : Nat})
+          in refl
+
+-- a * (b + c) = a * b + a * c.
+def times-dist : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          {times a (plus b c) ≡ plus (times a b) (times a c) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    match b motive (λ (i : Nat) → {times a (plus i c) ≡ plus (times a i) (times a c) : Nat})
+      | 0 => refl
+      | suc bp =>
+          rewrite (times-dist a bp c)
+            motive (λ z → {plus a z ≡ plus (times a (suc bp)) (times a c) : Nat})
+          in
+          sym Nat
+            (plus (plus a (times a bp)) (times a c))
+            (plus a (plus (times a bp) (times a c)))
+            (plus-assoc a (times a bp) (times a c))
+
+def times-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                           {times (times a b) c ≡ times a (times b c) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    match c motive (λ (i : Nat) → {times (times a b) i ≡ times a (times b i) : Nat})
+      | 0 => refl
+      | suc cp =>
+          rewrite (times-assoc a b cp)
+            motive (λ z → {plus (times a b) z ≡ times a (times b (suc cp)) : Nat})
+          in
+          sym Nat
+            (times a (plus b (times b cp)))
+            (plus (times a b) (times a (times b cp)))
+            (times-dist a b (times b cp))
+
+def times-mono-r : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                            Π (bc : Le b c) → Le (times a b) (times a c) :=
+  λ (a : Nat) → λ (b : Nat) →
+    match b motive (λ (i : Nat) → Π (c : Nat) → Π (bc : Le i c) → Le (times a i) (times a c))
+      | 0 => λ (c : Nat) → λ (bc : Le 0 c) → tt
+      | suc bp => λ (c : Nat) →
+          match c motive (λ (j : Nat) → Π (bc : Le (suc bp) j) → Le (times a (suc bp)) (times a j))
+            | 0 => λ (bc : Empty) →
+                matchEmpty bc motive (λ _ → Le (plus a (times a bp)) 0)
+            | suc cp => λ (bc : Le bp cp) →
+                plus-mono-r a (times a bp) (times a cp) (times-mono-r a bp cp bc)
+
+def times-mono-l : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                            Π (ab : Le a b) → Le (times a c) (times b c) :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (ab : Le a b) →
+    match c motive (λ (i : Nat) → Le (times a i) (times b i))
+      | 0 => tt
+      | suc cp =>
+          plus-mono a b (times a cp) (times b cp) ab (times-mono-l a b cp ab)
+
+-- a ≤ b and b ≤ a give a = b.
+def le-antisym : evidence Π (a : Nat) → Π (b : Nat) →
+                          Π (ab : Le a b) → Π (ba : Le b a) → {a ≡ b : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (ab : Le i b) → Π (ba : Le b i) → {i ≡ b : Nat})
+      | 0 => λ (b : Nat) →
+          match b motive (λ (j : Nat) → Π (ab : Le 0 j) → Π (ba : Le j 0) → {0 ≡ j : Nat})
+            | 0 => λ (ab : Le 0 0) → λ (ba : Le 0 0) → refl
+            | suc b1 => λ (ab : Le 0 (suc b1)) → λ (ba : Empty) →
+                matchEmpty ba motive (λ _ → {0 ≡ suc b1 : Nat})
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (j : Nat) → Π (ab : Le (suc a1) j) → Π (ba : Le j (suc a1)) → {suc a1 ≡ j : Nat})
+            | 0 => λ (ab : Empty) → λ (ba : Le 0 (suc a1)) →
+                matchEmpty ab motive (λ _ → {suc a1 ≡ 0 : Nat})
+            | suc b1 => λ (ab : Le a1 b1) → λ (ba : Le b1 a1) →
+                cong Nat Nat (λ (z : Nat) → suc z) a1 b1 (le-antisym a1 b1 ab ba)
+
+-- When b ≤ a, (a ∸ b) + b = a.
+def monus-inv : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (h : Le b a) →
+                         {plus (minus a b) b ≡ a : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    match b motive (λ (j : Nat) → Π (h : Le j a) → {plus (minus a j) j ≡ a : Nat})
+      | 0 => λ (h : Le 0 a) → plus-right-zero a
+      | suc b1 =>
+          match a motive (λ (i : Nat) → Π (h : Le (suc b1) i) →
+                                  {plus (minus i (suc b1)) (suc b1) ≡ i : Nat})
+            | 0 => λ (h : Empty) →
+                matchEmpty h motive (λ _ → {plus (minus 0 (suc b1)) (suc b1) ≡ 0 : Nat})
+            | suc a1 => λ (h : Le b1 a1) →
+                rewrite (plus_suc (minus a1 b1) b1)
+                  motive (λ z → {z ≡ suc a1 : Nat})
+                in
+                rewrite (monus-inv a1 b1 h)
+                  motive (λ z → {suc z ≡ suc a1 : Nat})
+                in refl
+
+-- c + a ≤ c + b gives a ≤ b.
+def plus-cancel-l : evidence Π (c : Nat) → Π (a : Nat) → Π (b : Nat) →
+                             Π (h : Le (plus c a) (plus c b)) → Le a b :=
+  λ (c : Nat) →
+    match c motive (λ (i : Nat) → Π (a : Nat) → Π (b : Nat) →
+                             Π (h : Le (plus i a) (plus i b)) → Le a b)
+      | 0 => λ (a : Nat) → λ (b : Nat) → λ (h : Le a b) → h
+      | suc c1 => λ (a : Nat) → λ (b : Nat) →
+          λ (h : Le (plus c1 a) (plus c1 b)) →
+            plus-cancel-l c1 a b h
+
+data Parity : Type where
+  evenP : Parity
+  oddP : Parity
+
+def flipP : run Π (p : Parity) → Parity :=
+  λ (p : Parity) →
+    match p motive (λ _ → Parity)
+      | evenP => oddP
+      | oddP => evenP
+
+def parity : run Π (n : Nat) → Parity :=
+  λ (n : Nat) →
+    match n motive (λ _ → Parity)
+      | 0 => evenP
+      | suc n1 => flipP (parity n1)
+
+def flip-flip : evidence Π (p : Parity) → {flipP (flipP p) ≡ p : Parity} :=
+  λ (p : Parity) →
+    match p motive (λ (q : Parity) → {flipP (flipP q) ≡ q : Parity})
+      | evenP => refl
+      | oddP => refl
+
+def parity-ss : evidence Π (n : Nat) → {parity (suc (suc n)) ≡ parity n : Parity} :=
+  λ (n : Nat) → flip-flip (parity n)
+
+-- A double is even. The proof inducts on n, so it is not a walk of the numeral.
+def parity-dbl : evidence Π (+ n : Nat) → {parity (plus n n) ≡ evenP : Parity} :=
+  λ (+ n : Nat) →
+    match n motive (λ (i : Nat) → {parity (plus i i) ≡ evenP : Parity})
+      | 0 => refl
+      | suc n1 =>
+          rewrite (plus_suc n1 n1)
+            motive (λ z → {parity (suc z) ≡ evenP : Parity})
+          in
+          rewrite (parity-ss (plus n1 n1))
+            motive (λ z → {z ≡ evenP : Parity})
+          in parity-dbl n1
+
+-- 1 ≤ 2^k, by induction on the exponent.
+def le-one-pow : evidence Π (k : Nat) → Le (suc 0) (sh (suc 0) k) :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → Le (suc 0) (sh (suc 0) i))
+      | 0 => tt
+      | suc p =>
+          le-trans (suc 0) (sh (suc 0) p) (plus (sh (suc 0) p) (sh (suc 0) p))
+            (le-one-pow p)
+            (le-plus-l (sh (suc 0) p) (sh (suc 0) p))
+
+-- suc (2 * a) - 2 * a = 1, without unfolding a closed power.
+-- The successor case calls bridge at sh 1 p, and p stays a variable
+-- inside the exponent induction.
+def bridge : evidence Π (a : Nat) → {minus (suc (plus a a)) (plus a a) ≡ suc 0 : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → {minus (suc (plus i i)) (plus i i) ≡ suc 0 : Nat})
+      | 0 => refl
+      | suc a1 =>
+          rewrite (plus_suc a1 a1)
+            motive (λ z → {minus (suc z) z ≡ suc 0 : Nat})
+          in bridge a1
+
+def minus-suc-pow : evidence Π (k : Nat) →
+                             {minus (suc (sh (suc 0) k)) (sh (suc 0) k) ≡ suc 0 : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → {minus (suc (sh (suc 0) i)) (sh (suc 0) i) ≡ suc 0 : Nat})
+      | 0 => refl
+      | suc p => bridge (sh (suc 0) p)
+
+-- On the half-ulp grid the two midpoints around the even point 2 * m
+-- are 2 * m - 1 and 2 * m + 1. An integer strictly between them is 2 * m.
+def cell-eq : evidence Π (+ m : Nat) → Π (lo : Nat) → Π (hi : Nat) → Π (+ x : Nat) →
+                       Π (lox : Le lo x) → Π (xhi : Le x hi) →
+                       Π (midL : Le (plus m m) lo) → Π (hiR : Le hi (plus m m)) →
+                       {x ≡ plus m m : Nat} :=
+  λ (+ m : Nat) → λ (lo : Nat) → λ (hi : Nat) → λ (+ x : Nat) →
+  λ (lox : Le lo x) → λ (xhi : Le x hi) →
+  λ (midL : Le (plus m m) lo) → λ (hiR : Le hi (plus m m)) →
+    le-antisym x (plus m m)
+      (le-trans x hi (plus m m) xhi hiR)
+      (le-trans (plus m m) lo x midL lox)
+
+-- The singleton at the upper midpoint 2 * m + 1.
+def tie-eq : evidence Π (+ m : Nat) → Π (lo : Nat) → Π (hi : Nat) → Π (+ x : Nat) →
+                      Π (elo : {lo ≡ suc (plus m m) : Nat}) →
+                      Π (ehi : {hi ≡ suc (plus m m) : Nat}) →
+                      Π (lox : Le lo x) → Π (xhi : Le x hi) →
+                      {x ≡ suc (plus m m) : Nat} :=
+  λ (+ m : Nat) → λ (lo : Nat) → λ (hi : Nat) → λ (+ x : Nat) →
+  λ (elo : {lo ≡ suc (plus m m) : Nat}) →
+  λ (ehi : {hi ≡ suc (plus m m) : Nat}) →
+  λ (lox : Le lo x) → λ (xhi : Le x hi) →
+    le-antisym x (suc (plus m m))
+      (le-cast-r x hi (suc (plus m m)) ehi xhi)
+      (le-cast-l (suc (plus m m)) lo x
+        (sym Nat lo (suc (plus m m)) elo) lox)
+
+-- Closed checks that stay off the expanded power.
+def gap-24 : evidence {minus (suc (sh (suc 0) 24)) (sh (suc 0) 24) ≡ suc 0 : Nat} :=
+  minus-suc-pow 24
+
+def gap-150 : evidence {minus (suc (sh (suc 0) 150)) (sh (suc 0) 150) ≡ suc 0 : Nat} :=
+  minus-suc-pow 150
+
+-- 2^24 is even, because it is the double of 2^23. sh n (suc k) = sh n k + sh n k.
+def even-one : evidence {parity (sh (suc 0) 24) ≡ evenP : Parity} :=
+  parity-dbl (sh (suc 0) 23)
+
+def one-le-pow25 : evidence Le (suc 0) (sh (suc 0) 25) :=
+  le-one-pow 25
+
+def times-4-3 : evidence {times 4 3 ≡ 12 : Nat} :=
+  refl
+
+-- 2 * 1 = 2 sits in the cell [2, 2].
+def cell-two : evidence {2 ≡ plus 1 1 : Nat} :=
+  cell-eq 1 2 2 2 tt tt tt tt
+
+-- A double that is at least 1 keeps its predecessor: suc ((a + a) ∸ 1) = a + a.
+def dbl-pred : evidence Π (+ a : Nat) → Π (h : Le (suc 0) a) →
+                        {suc (minus (plus a a) (suc 0)) ≡ plus a a : Nat} :=
+  λ (+ a : Nat) →
+    match a motive (λ (i : Nat) → Π (h : Le (suc 0) i) →
+                            {suc (minus (plus i i) (suc 0)) ≡ plus i i : Nat})
+      | 0 => λ (h : Empty) →
+          matchEmpty h motive (λ _ → {suc (minus (plus 0 0) (suc 0)) ≡ plus 0 0 : Nat})
+      | suc a1 => λ (h : Le 0 a1) → refl
+
+-- suc (2^k ∸ 1) = 2^k. The successor case applies dbl-pred at 2^p.
+def pow-pred : evidence Π (k : Nat) →
+                        {suc (minus (sh (suc 0) k) (suc 0)) ≡ sh (suc 0) k : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → {suc (minus (sh (suc 0) i) (suc 0)) ≡ sh (suc 0) i : Nat})
+      | 0 => refl
+      | suc p => dbl-pred (sh (suc 0) p) (le-one-pow p)
+
+def pred-pow25 : evidence {suc (minus (sh (suc 0) 25) (suc 0)) ≡ sh (suc 0) 25 : Nat} :=
+  pow-pred 25
+
+-- n * 2^e = sh n e.
+def sh-times : evidence Π (+ n : Nat) → Π (e : Nat) →
+                        {times n (sh (suc 0) e) ≡ sh n e : Nat} :=
+  λ (+ n : Nat) → λ (e : Nat) →
+    match e motive (λ (i : Nat) → {times n (sh (suc 0) i) ≡ sh n i : Nat})
+      | 0 =>
+          rewrite (plus-right-zero n) motive (λ z → {z ≡ n : Nat}) in
+          refl
+      | suc p =>
+          rewrite (times-dist n (sh (suc 0) p) (sh (suc 0) p))
+            motive (λ z → {z ≡ plus (sh n p) (sh n p) : Nat})
+          in
+          rewrite (sh-times n p)
+            motive (λ z → {plus z (times n (sh (suc 0) p)) ≡ plus (sh n p) (sh n p) : Nat})
+          in
+          rewrite (sh-times n p)
+            motive (λ z → {plus (sh n p) z ≡ plus (sh n p) (sh n p) : Nat})
+          in refl
+
+data Sign : Type where
+  posS : Sign
+  negS : Sign
+
+-- rq s n d is the rational s * n / (suc d). The denominator is never zero.
+data Rq : Type where
+  rq : Π (s : Sign) → Π (n : Nat) → Π (d : Nat) → Rq
+
+def zeroR : run Rq :=
+  rq posS 0 0
+
+-- Signed comparison of two magnitudes already scaled to a common denominator.
+def LeS : spec Π (sa : Sign) → Π (na : Nat) → Π (sb : Sign) → Π (nb : Nat) → Type :=
+  λ (sa : Sign) → λ (na : Nat) → λ (sb : Sign) → λ (nb : Nat) →
+    match sa motive (λ _ → Type)
+      | posS =>
+          (match sb motive (λ _ → Type)
+            | posS => Le na nb
+            | negS => Le na 0 × Le nb 0)
+      | negS =>
+          (match sb motive (λ _ → Type)
+            | posS => Unit
+            | negS => Le nb na)
+
+-- a ≤ b on rationals, by cross-multiplication.
+def LeR : spec Π (a : Rq) → Π (b : Rq) → Type :=
+  λ (a : Rq) → λ (b : Rq) →
+    match a motive (λ _ → Type)
+      | rq sa na da =>
+          (match b motive (λ _ → Type)
+            | rq sb nb db => LeS sa (times na (suc db)) sb (times nb (suc da)))
+
+-- a < b. Positive versus positive is suc of the cross product.
+def LtR : spec Π (a : Rq) → Π (b : Rq) → Type :=
+  λ (a : Rq) → λ (b : Rq) →
+    match a motive (λ _ → Type)
+      | rq sa na da =>
+          (match b motive (λ _ → Type)
+            | rq sb nb db =>
+                (match sa motive (λ _ → Type)
+                  | posS =>
+                      (match sb motive (λ _ → Type)
+                        | posS => Le (suc (times na (suc db))) (times nb (suc da))
+                        | negS => Empty)
+                  | negS =>
+                      (match sb motive (λ _ → Type)
+                        | posS =>
+                            (match na motive (λ _ → Type)
+                              | 0 => Le (suc 0) nb
+                              | suc _ => Unit)
+                        | negS => Le (suc (times nb (suc da))) (times na (suc db)))))
+
+def leR-refl : evidence Π (+ a : Rq) → LeR a a :=
+  λ (+ a : Rq) →
+    match a motive (λ (x : Rq) → LeR x x)
+      | rq s n d =>
+          (match s motive (λ (z : Sign) → LeR (rq z n d) (rq z n d))
+            | posS => le-refl (times n (suc d))
+            | negS => le-refl (times n (suc d)))
+
+-- The dyadic dyad n e from real_proj, read as a positive rational n / 2^e.
+def qEmbed : evidence Π (n : Nat) → Π (e : Nat) → Rq :=
+  λ (n : Nat) → λ (e : Nat) → rq posS n (minus (sh (suc 0) e) (suc 0))
+
+def embed-le : evidence Π (+ n1 : Nat) → Π (+ e1 : Nat) → Π (+ n2 : Nat) → Π (+ e2 : Nat) →
+                        Π (h : LeQ (dyad n1 e1) (dyad n2 e2)) →
+                        LeR (qEmbed n1 e1) (qEmbed n2 e2) :=
+  λ (+ n1 : Nat) → λ (+ e1 : Nat) → λ (+ n2 : Nat) → λ (+ e2 : Nat) →
+  λ (h : Le (sh n1 e2) (sh n2 e1)) →
+    le-cast-r
+      (times n1 (suc (minus (sh (suc 0) e2) (suc 0))))
+      (sh n2 e1)
+      (times n2 (suc (minus (sh (suc 0) e1) (suc 0))))
+      (eq-trans Nat
+        (sh n2 e1)
+        (times n2 (sh (suc 0) e1))
+        (times n2 (suc (minus (sh (suc 0) e1) (suc 0))))
+        (sym Nat (times n2 (sh (suc 0) e1)) (sh n2 e1) (sh-times n2 e1))
+        (cong Nat Nat (λ (z : Nat) → times n2 z)
+          (sh (suc 0) e1)
+          (suc (minus (sh (suc 0) e1) (suc 0)))
+          (sym Nat (suc (minus (sh (suc 0) e1) (suc 0))) (sh (suc 0) e1) (pow-pred e1))))
+      (le-cast-l
+        (times n1 (suc (minus (sh (suc 0) e2) (suc 0))))
+        (sh n1 e2)
+        (sh n2 e1)
+        (eq-trans Nat
+          (times n1 (suc (minus (sh (suc 0) e2) (suc 0))))
+          (times n1 (sh (suc 0) e2))
+          (sh n1 e2)
+          (cong Nat Nat (λ (z : Nat) → times n1 z)
+            (suc (minus (sh (suc 0) e2) (suc 0)))
+            (sh (suc 0) e2)
+            (pow-pred e2))
+          (sh-times n1 e2))
+        h)
+
+-- Constant sequence 1/2. The modulus is 0: every index is exact.
+def halfSeq : evidence Π (+ n : Nat) → Q :=
+  λ (+ n : Nat) → powHalf (suc 0)
+
+def halfMod : evidence Π (+ k : Nat) → Nat :=
+  λ (+ k : Nat) → 0
+
+def halfCau : evidence Cauchy halfSeq halfMod :=
+  λ (k : Nat) → λ (u : Nat) → λ (v : Nat) →
+  λ (ku : Le 0 u) → λ (kv : Le 0 v) →
+    rewrite (sh0 k) motive (λ z → Le z (sh (suc 0) 2)) in
+    tt
+
+-- The constant sequence meets the EvReal telescope: the codomain is Mark.
+def halfMark : evidence Mark :=
+  asReal halfSeq halfMod halfCau
+
+-- Even significand stays; odd significand steps to the next even.
+def tiePick : run Π (+ s : Nat) → Nat :=
+  λ (+ s : Nat) →
+    match (parity s) motive (λ _ → Nat)
+      | evenP => s
+      | oddP => suc s
+
+def tie-pick-dbl : evidence Π (+ n : Nat) → {tiePick (plus n n) ≡ plus n n : Nat} :=
+  λ (+ n : Nat) →
+    rewrite (parity-dbl n)
+      motive (λ z → {match z motive (λ _ → Nat) | evenP => plus n n | oddP => suc (plus n n) ≡ plus n n : Nat})
+    in refl
+
+-- Binary32 as data. ebits is the stored exponent field, frac the fraction.
+-- bFin s 0 frac is the subnormal (or zero) frac * 2^-149.
+-- Correctness is stated on dyadic numerators, not on kernel F32.
+data Bin32 : Type where
+  bFin : Π (s : Sign) → Π (ebits : Nat) → Π (frac : Nat) → Bin32
+  bInf : Π (s : Sign) → Bin32
+  bNot : Bin32
+
+-- Subnormal tie: midpoint 3/2^150 between frac 1 (odd) and frac 2 (even).
+def sub-tie-mid : evidence {3 ≡ suc (plus 1 1) : Nat} :=
+  tie-eq 1 3 3 3 refl refl tt tt
+
+def sub-tie-pick : evidence {tiePick 1 ≡ 2 : Nat} :=
+  refl
+
+def sub-tie : evidence Bin32 :=
+  bFin posS 0 2
+
+-- Exact min positive subnormal, frac 1 at 2^-149.
+def sub-exact : evidence Bin32 :=
+  bFin posS 0 1
+
+-- 1/2^151 is strictly below the midpoint 2/2^151 = 2^-150, so the significand is 0.
+def tiny-below : evidence Le (suc 1) 2 :=
+  tt
+
+def pos-zero : evidence Bin32 :=
+  bFin posS 0 0
+
+def neg-zero : evidence Bin32 :=
+  bFin negS 0 0
+
+-- Tie of the negative midpoint to the even significand 0, keeping the sign.
+def neg-tie : evidence Bin32 :=
+  bFin negS 0 0
+
+-- 1 + 2^-24 is the midpoint above 1. The significand 2^23 is even, so the tie stays there.
+def one-tie : evidence {tiePick (sh (suc 0) 23) ≡ sh (suc 0) 23 : Nat} :=
+  tie-pick-dbl (sh (suc 0) 22)
+
+def one-sig-even : evidence {parity (sh (suc 0) 23) ≡ evenP : Parity} :=
+  parity-dbl (sh (suc 0) 22)
+
+-- Past 2^25 in units of 2^103 is strictly above the overflow midpoint 2^25 - 1.
+-- pred-pow25 is that successor step. The result is +infinity.
+def over-rule : evidence Π (n : Nat) → Π (h : Le (sh (suc 0) 25) n) → Bin32 :=
+  λ (n : Nat) → λ (h : Le (sh (suc 0) 25) n) → bInf posS
+
+-- Reflexivity of 2^k by induction on the exponent, so the closed power is not walked.
+def le-refl-pow : evidence Π (k : Nat) → Le (sh (suc 0) k) (sh (suc 0) k) :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → Le (sh (suc 0) i) (sh (suc 0) i))
+      | 0 => tt
+      | suc p => le-refl (plus (sh (suc 0) p) (sh (suc 0) p))
+
+-- The closed power stays in the hypothesis. Applying the rule to a
+-- reduced 2^25 walks the power; the equality does not.
+def over-is-inf : evidence Π (n : Nat) → Π (h : Le (sh (suc 0) 25) n) →
+                           {over-rule n h ≡ bInf posS : Bin32} :=
+  λ (n : Nat) → λ (h : Le (sh (suc 0) 25) n) → refl
+
+-- Coarse budget: an enclosure of half-width at least 2 contains both 48 and 49.
+-- Precision 154 pins the numerator 49, which sits strictly above the midpoint 48
+-- and strictly below the next midpoint 80, so the significand is 2.
+def refine49 : run Π (prec : Nat) → Nat × Nat :=
+  λ (prec : Nat) →
+    match (compare prec 154) motive (λ _ → Nat × Nat)
+      | lt => (0, 80)
+      | eq => (49, 49)
+      | gt => (49, 49)
+
+def refine-coarse : evidence {refine49 10 ≡ (0, 80) : Nat × Nat} :=
+  refl
+
+def refine-fine : evidence {refine49 154 ≡ (49, 49) : Nat × Nat} :=
+  refl
+
+def fine-above : evidence Le (suc 48) 49 :=
+  tt
+
+def fine-below : evidence Le 49 80 :=
+  tt
+
+def coarse-holds : evidence Le 0 49 × Le 49 80 :=
+  (tt, tt)
+
+def coarse-mid : evidence Le 0 48 × Le 48 80 :=
+  (tt, tt)
+
+-- Square bounds for sqrt(2): (7/5)^2 = 49/25 ≤ 2 and 2 ≤ (3/2)^2 = 9/4.
+def sqrt2-lo-sq : evidence Le (times 7 7) (times 2 25) :=
+  tt
+
+def sqrt2-hi-sq : evidence Le (times 2 4) (times 3 3) :=
+  tt
+
+def sqrt2-above-one : evidence {compare (times 7 1) (times 1 5) ≡ gt : Ordering} :=
+  refl
+
+-- 2/3 > 1/2 by cross-multiplication: 2 * 2 = 4 > 3 = 1 * 3.
+def two-thirds-gt : evidence {cmpCross 2 2 1 1 ≡ gt : Ordering} :=
+  refl
+
+def cmpCross : run Π (n1 : Nat) → Π (d1 : Nat) → Π (n2 : Nat) → Π (d2 : Nat) → Ordering :=
+  λ (n1 : Nat) → λ (d1 : Nat) → λ (n2 : Nat) → λ (d2 : Nat) →
+    compare (times n1 (suc d2)) (times n2 (suc d1))
+
+def cmpCross-sound : evidence Π (n1 : Nat) → Π (d1 : Nat) → Π (n2 : Nat) → Π (d2 : Nat) →
+                              CompareAt (times n1 (suc d2)) (times n2 (suc d1))
+                                (cmpCross n1 d1 n2 d2) :=
+  λ (n1 : Nat) → λ (d1 : Nat) → λ (n2 : Nat) → λ (d2 : Nat) →
+    compare-sound (times n1 (suc d2)) (times n2 (suc d1))
+
+-- 1/2 < 2/3. The cross products are 1 * 3 = 3 and 2 * 2 = 4.
+def two-thirds-lt : evidence LtR (rq posS 1 1) (rq posS 2 2) :=
+  tt
+
+-- suc n ≤ n is empty.
+def le-suc-n : evidence Π (n : Nat) → Π (h : Le (suc n) n) → Empty :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → Π (h : Le (suc i) i) → Empty)
+      | 0 => λ (h : Empty) →
+          matchEmpty h motive (λ _ → Empty)
+      | suc n1 => λ (h : Le (suc n1) n1) → le-suc-n n1 h
+
+-- (a + b) - b = a.
+def monus-plus : evidence Π (a : Nat) → Π (b : Nat) →
+                          {minus (plus a b) b ≡ a : Nat} :=
+  λ (a : Nat) → λ (b : Nat) →
+    match b motive (λ (j : Nat) → {minus (plus a j) j ≡ a : Nat})
+      | 0 =>
+          rewrite (plus-right-zero a) motive (λ z → {minus z 0 ≡ a : Nat}) in
+          refl
+      | suc b1 =>
+          rewrite (plus_suc a b1) motive (λ z → {minus z (suc b1) ≡ a : Nat}) in
+          monus-plus a b1
+
+-- On a tie the two distances are equal: (2 * r) - r = r.
+def dist-tie : evidence Π (+ r : Nat) → {minus (plus r r) r ≡ r : Nat} :=
+  λ (+ r : Nat) → monus-plus r r
+
+-- If the divisor is 2 * r, the distance up to the next integer equals r.
+def tie-dist : evidence Π (+ r : Nat) → Π (d : Nat) →
+                        Π (h : {plus r r ≡ suc d : Nat}) →
+                        {minus (suc d) r ≡ r : Nat} :=
+  λ (+ r : Nat) → λ (d : Nat) → λ (h : {plus r r ≡ suc d : Nat}) →
+    rewrite (sym Nat (plus r r) (suc d) h)
+      motive (λ z → {minus z r ≡ r : Nat})
+    in dist-tie r
+
+-- Division by suc d. q and r stay reusable: the lt arm both reads r and
+-- returns suc r. The carried remainder starts at 0 and resets at suc d,
+-- so the compare is lt or eq. The gt arm is the same reset.
+def quotGo : run Π (n : Nat) → Π (+ d : Nat) → Π (+ q : Nat) → Π (+ r : Nat) → Nat × Nat :=
+  λ (n : Nat) → λ (+ d : Nat) → λ (+ q : Nat) → λ (+ r : Nat) →
+    match n motive (λ _ → Nat × Nat)
+      | 0 => (q, r)
+      | suc n1 =>
+          (match (compare (suc r) (suc d)) motive (λ _ → Nat × Nat)
+            | lt => quotGo n1 d q (suc r)
+            | eq => quotGo n1 d (suc q) 0
+            | gt => quotGo n1 d (suc q) 0)
+
+def quotRem : run Π (n : Nat) → Π (+ d : Nat) → Nat × Nat :=
+  λ (n : Nat) → λ (+ d : Nat) → quotGo n d 0 0
+
+-- Nearest integer to q + r / (suc d). A tie, 2 * r = suc d, picks the even q.
+def roundTie : run Π (+ q : Nat) → Π (+ r : Nat) → Π (d : Nat) → Nat :=
+  λ (+ q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
+    match (compare (plus r r) (suc d)) motive (λ _ → Nat)
+      | lt => q
+      | eq =>
+          (match (parity q) motive (λ _ → Nat)
+            | evenP => q
+            | oddP => suc q)
+      | gt => suc q
+
+def round-down : evidence Π (q : Nat) → Π (+ r : Nat) → Π (d : Nat) →
+                          Π (h : {compare (plus r r) (suc d) ≡ lt : Ordering}) →
+                          {roundTie q r d ≡ q : Nat} :=
+  λ (q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
+  λ (h : {compare (plus r r) (suc d) ≡ lt : Ordering}) →
+    rewrite h
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | lt => q
+                       | eq =>
+                           (match (parity q) motive (λ _ → Nat)
+                             | evenP => q
+                             | oddP => suc q)
+                       | gt => suc q
+                     ≡ q : Nat})
+    in refl
+
+def round-up : evidence Π (+ q : Nat) → Π (+ r : Nat) → Π (d : Nat) →
+                        Π (h : {compare (plus r r) (suc d) ≡ gt : Ordering}) →
+                        {roundTie q r d ≡ suc q : Nat} :=
+  λ (+ q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
+  λ (h : {compare (plus r r) (suc d) ≡ gt : Ordering}) →
+    rewrite h
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | lt => q
+                       | eq =>
+                           (match (parity q) motive (λ _ → Nat)
+                             | evenP => q
+                             | oddP => suc q)
+                       | gt => suc q
+                     ≡ suc q : Nat})
+    in refl
+
+def round-even : evidence Π (+ q : Nat) → Π (+ r : Nat) → Π (d : Nat) →
+                          Π (h : {compare (plus r r) (suc d) ≡ eq : Ordering}) →
+                          Π (p : {parity q ≡ evenP : Parity}) →
+                          {roundTie q r d ≡ q : Nat} :=
+  λ (+ q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
+  λ (h : {compare (plus r r) (suc d) ≡ eq : Ordering}) →
+  λ (p : {parity q ≡ evenP : Parity}) →
+    rewrite h
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | lt => q
+                       | eq =>
+                           (match (parity q) motive (λ _ → Nat)
+                             | evenP => q
+                             | oddP => suc q)
+                       | gt => suc q
+                     ≡ q : Nat})
+    in
+    rewrite p
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | evenP => q
+                       | oddP => suc q
+                     ≡ q : Nat})
+    in refl
+
+def round-odd : evidence Π (+ q : Nat) → Π (+ r : Nat) → Π (d : Nat) →
+                         Π (h : {compare (plus r r) (suc d) ≡ eq : Ordering}) →
+                         Π (p : {parity q ≡ oddP : Parity}) →
+                         {roundTie q r d ≡ suc q : Nat} :=
+  λ (+ q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
+  λ (h : {compare (plus r r) (suc d) ≡ eq : Ordering}) →
+  λ (p : {parity q ≡ oddP : Parity}) →
+    rewrite h
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | lt => q
+                       | eq =>
+                           (match (parity q) motive (λ _ → Nat)
+                             | evenP => q
+                             | oddP => suc q)
+                       | gt => suc q
+                     ≡ suc q : Nat})
+    in
+    rewrite p
+      motive (λ z → {match z motive (λ _ → Nat)
+                       | evenP => q
+                       | oddP => suc q
+                     ≡ suc q : Nat})
+    in refl
+
+-- Quotient of n by suc d, then roundTie. r stays reusable, so the tie can double it.
+def divRoundGo : run Π (n : Nat) → Π (+ d : Nat) → Π (+ q : Nat) → Π (+ r : Nat) → Nat :=
+  λ (n : Nat) → λ (+ d : Nat) → λ (+ q : Nat) → λ (+ r : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => roundTie q r d
+      | suc n1 =>
+          match (compare (suc r) (suc d)) motive (λ _ → Nat)
+            | lt => divRoundGo n1 d q (suc r)
+            | eq => divRoundGo n1 d (suc q) 0
+            | gt => divRoundGo n1 d (suc q) 0
+
+def divRound : run Π (n : Nat) → Π (+ d : Nat) → Nat :=
+  λ (n : Nat) → λ (+ d : Nat) → divRoundGo n d 0 0
+
+-- 20 / 3 = 6 remainder 2, and 4 > 3, so the first decimal of 2/3 rounds up to 7.
+def quot-20 : evidence {quotRem 20 2 ≡ (6, 2) : Nat × Nat} :=
+  refl
+
+def recon-20 : evidence {plus (times 6 3) 2 ≡ 20 : Nat} :=
+  refl
+
+def round-20 : evidence {roundTie 6 2 2 ≡ 7 : Nat} :=
+  refl
+
+def div-20 : evidence {divRound 20 2 ≡ 7 : Nat} :=
+  refl
+
+-- 3/2 to 0 places: quotient 1, remainder 1, tie, and 1 is odd, so the result is 2.
+def quot-3 : evidence {quotRem 3 1 ≡ (1, 1) : Nat × Nat} :=
+  refl
+
+def round-3 : evidence {roundTie 1 1 1 ≡ 2 : Nat} :=
+  refl
+
+def div-3 : evidence {divRound 3 1 ≡ 2 : Nat} :=
+  refl
+
+-- 1/2 to 0 places: quotient 0 is even, so the tie stays at 0.
+def quot-1 : evidence {quotRem 1 1 ≡ (0, 1) : Nat × Nat} :=
+  refl
+
+def round-1 : evidence {roundTie 0 1 1 ≡ 0 : Nat} :=
+  refl
+
+def div-1 : evidence {divRound 1 1 ≡ 0 : Nat} :=
+  refl
+
+def tie-dist-1 : evidence {minus 2 1 ≡ 1 : Nat} :=
+  tie-dist 1 1 refl
+
+data Digits : Type where
+  wrote : Π (s : String) → Digits
+  short : Digits
+
+def dig : run Π (n : Nat) → String :=
+  λ (n : Nat) →
+    match n motive (λ _ → String)
+      | 0 => "0"
+      | suc n0 =>
+          (match n0 motive (λ _ → String)
+            | 0 => "1"
+            | suc n1 =>
+                (match n1 motive (λ _ → String)
+                  | 0 => "2"
+                  | suc n2 =>
+                      (match n2 motive (λ _ → String)
+                        | 0 => "3"
+                        | suc n3 =>
+                            (match n3 motive (λ _ → String)
+                              | 0 => "4"
+                              | suc n4 =>
+                                  (match n4 motive (λ _ → String)
+                                    | 0 => "5"
+                                    | suc n5 =>
+                                        (match n5 motive (λ _ → String)
+                                          | 0 => "6"
+                                          | suc n6 =>
+                                              (match n6 motive (λ _ → String)
+                                                | 0 => "7"
+                                                | suc n7 =>
+                                                    (match n7 motive (λ _ → String)
+                                                      | 0 => "8"
+                                                      | suc n8 =>
+                                                          (match n8 motive (λ _ → String)
+                                                            | 0 => "9"
+                                                            | suc _ => "0")))))))))
+
+def writeNat : run Π (fuel : Nat) → Π (n : Nat) → Digits :=
+  λ (fuel : Nat) → λ (n : Nat) →
+    match fuel motive (λ _ → Digits)
+      | 0 => short
+      | suc f =>
+          let (q, r) = quotRem n 9 in
+          match q motive (λ _ → Digits)
+            | 0 => wrote (dig r)
+            | suc q1 =>
+                (match (writeNat f (suc q1)) motive (λ _ → Digits)
+                  | wrote s => wrote (strCat s (dig r))
+                  | short => short)
+
+-- Exactly `places` digits of n, least significant digit last. Fuel bounds the recursion.
+def pad : run Π (fuel : Nat) → Π (places : Nat) → Π (n : Nat) → Digits :=
+  λ (fuel : Nat) → λ (places : Nat) → λ (n : Nat) →
+    match fuel motive (λ _ → Digits)
+      | 0 => short
+      | suc f =>
+          (match places motive (λ _ → Digits)
+            | 0 => wrote ""
+            | suc p =>
+                let (q, r) = quotRem n 9 in
+                match (pad f p q) motive (λ _ → Digits)
+                  | wrote s => wrote (strCat s (dig r))
+                  | short => short)
+
+def pow10 : run Π (k : Nat) → Nat :=
+  λ (k : Nat) →
+    match k motive (λ _ → Nat)
+      | 0 => suc 0
+      | suc k1 => times 10 (pow10 k1)
+
+-- places = 0 prints the integer. places = suc p splits off 10^(suc p).
+def formatRounded : run Π (+ fuel : Nat) → Π (+ places : Nat) → Π (digits : Nat) → Digits :=
+  λ (+ fuel : Nat) → λ (+ places : Nat) → λ (digits : Nat) →
+    match places motive (λ _ → Digits)
+      | 0 => writeNat fuel digits
+      | suc p =>
+          let (ip, frac) = quotRem digits (minus (pow10 (suc p)) (suc 0)) in
+          match (writeNat fuel ip) motive (λ _ → Digits)
+            | wrote ipS =>
+                (match (pad fuel (suc p) frac) motive (λ _ → Digits)
+                  | wrote fracS => wrote (strCat ipS (strCat "." fracS))
+                  | short => short)
+            | short => short
+
+def show-two : evidence {formatRounded 4 0 2 ≡ wrote "2" : Digits} :=
+  refl
+
+def show-zero : evidence {formatRounded 4 0 0 ≡ wrote "0" : Digits} :=
+  refl
+
+def show-seventh : evidence {formatRounded 4 1 7 ≡ wrote "0.7" : Digits} :=
+  refl
+
+def show-short : evidence {writeNat 0 7 ≡ short : Digits} :=
+  refl
+
+-- 49/2^154 sits strictly between the midpoints 48 and 80.
+-- 64 = 32 + 32 is the representable inside that cell (subnormal fraction 2).
+def sep-49 : evidence Le (suc 48) 49 × Le (suc 49) 80 :=
+  (tt, tt)
+
+def rep-64 : evidence {plus 32 32 ≡ 64 : Nat} :=
+  refl
+
+-- 49 is strictly nearer to 64 than to 32, and strictly nearer to 64 than to 96.
+def near-49 : evidence Le (suc (minus 64 49)) (minus 49 32) :=
+  tt
+
+def near-49-hi : evidence Le (suc (minus 64 49)) (minus 96 49) :=
+  tt
+
+-- The fourth partial sum is 65/24, and 66 ≤ 72, so it sits strictly below 3.
+def exp-four-room : evidence Le (suc 65) (times 3 24) :=
+  tt
+
+-- Two rationals are equal when both numerators are 0, or the signs agree
+-- and the cross products agree. +0 and -0 are equal.
+def EqR : spec Π (a : Rq) → Π (b : Rq) → Type :=
+  λ (a : Rq) → λ (b : Rq) →
+    match a motive (λ _ → Type)
+      | rq sa na da =>
+          (match b motive (λ _ → Type)
+            | rq sb nb db =>
+                (match na motive (λ _ → Type)
+                  | 0 => {nb ≡ 0 : Nat}
+                  | suc na1 =>
+                      (match nb motive (λ _ → Type)
+                        | 0 => Empty
+                        | suc nb1 =>
+                            {sa ≡ sb : Sign} ×
+                            {times (suc na1) (suc db) ≡ times (suc nb1) (suc da) : Nat})))
+
+def OrdR : spec Π (a : Rq) → Π (b : Rq) → Π (o : Ordering) → Type :=
+  λ (a : Rq) → λ (b : Rq) → λ (o : Ordering) →
+    match o motive (λ _ → Type)
+      | lt => LtR a b
+      | eq => EqR a b
+      | gt => LtR b a
+
+-- A positive numerator against 0. The product on the right starts with suc.
+def lt-zero-pos : evidence Π (da : Nat) → Π (nb : Nat) → Π (db : Nat) →
+                           LtR (rq posS 0 da) (rq posS (suc nb) db) :=
+  λ (da : Nat) → λ (nb : Nat) → λ (db : Nat) →
+    rewrite (times-zero-l (suc db))
+      motive (λ z → Le (suc z) (times (suc nb) (suc da)))
+    in tt
+
+-- A negative numerator is strictly below a negative zero.
+def lt-neg-below-zero : evidence Π (nA : Nat) → Π (dA : Nat) → Π (dB : Nat) →
+                                 LtR (rq negS (suc nA) dA) (rq negS 0 dB) :=
+  λ (nA : Nat) → λ (dA : Nat) → λ (dB : Nat) →
+    rewrite (times-zero-l (suc dA))
+      motive (λ z → Le (suc z) (times (suc nA) (suc dB)))
+    in tt
+
+def ord-pos : evidence Π (na : Nat) → Π (da : Nat) → Π (nb : Nat) → Π (db : Nat) →
+                       OrdR (rq posS (suc na) da) (rq posS (suc nb) db)
+                         (cmpCross (suc na) da (suc nb) db) :=
+  λ (na : Nat) → λ (da : Nat) → λ (nb : Nat) → λ (db : Nat) →
+    (match (compare (times (suc na) (suc db)) (times (suc nb) (suc da)))
+       motive (λ (o : Ordering) →
+         Π (h : CompareAt (times (suc na) (suc db)) (times (suc nb) (suc da)) o) →
+           OrdR (rq posS (suc na) da) (rq posS (suc nb) db) o)
+       | lt => λ (h : Le (suc (times (suc na) (suc db))) (times (suc nb) (suc da))) → h
+       | eq => λ (h : {times (suc na) (suc db) ≡ times (suc nb) (suc da) : Nat}) →
+           (refl, h)
+       | gt => λ (h : Le (suc (times (suc nb) (suc da))) (times (suc na) (suc db))) → h)
+    (compare-sound (times (suc na) (suc db)) (times (suc nb) (suc da)))
+
+def ord-neg : evidence Π (na : Nat) → Π (da : Nat) → Π (nb : Nat) → Π (db : Nat) →
+                       OrdR (rq negS (suc na) da) (rq negS (suc nb) db)
+                         (cmpCross (suc nb) db (suc na) da) :=
+  λ (na : Nat) → λ (da : Nat) → λ (nb : Nat) → λ (db : Nat) →
+    (match (compare (times (suc nb) (suc da)) (times (suc na) (suc db)))
+       motive (λ (o : Ordering) →
+         Π (h : CompareAt (times (suc nb) (suc da)) (times (suc na) (suc db)) o) →
+           OrdR (rq negS (suc na) da) (rq negS (suc nb) db) o)
+       | lt => λ (h : Le (suc (times (suc nb) (suc da))) (times (suc na) (suc db))) → h
+       | eq => λ (h : {times (suc nb) (suc da) ≡ times (suc na) (suc db) : Nat}) →
+           (refl, sym Nat (times (suc nb) (suc da)) (times (suc na) (suc db)) h)
+       | gt => λ (h : Le (suc (times (suc na) (suc db))) (times (suc nb) (suc da))) → h)
+    (compare-sound (times (suc nb) (suc da)) (times (suc na) (suc db)))
+
+def cmpR : run Π (a : Rq) → Π (b : Rq) → Ordering :=
+  λ (a : Rq) → λ (b : Rq) →
+    match a motive (λ _ → Ordering)
+      | rq sa na da =>
+          (match b motive (λ _ → Ordering)
+            | rq sb nb db =>
+                (match na motive (λ _ → Ordering)
+                  | 0 =>
+                      (match nb motive (λ _ → Ordering)
+                        | 0 => eq
+                        | suc _ =>
+                            (match sb motive (λ _ → Ordering)
+                              | posS => lt
+                              | negS => gt))
+                  | suc na1 =>
+                      (match nb motive (λ _ → Ordering)
+                        | 0 =>
+                            (match sa motive (λ _ → Ordering)
+                              | posS => gt
+                              | negS => lt)
+                        | suc nb1 =>
+                            (match sa motive (λ _ → Ordering)
+                              | posS =>
+                                  (match sb motive (λ _ → Ordering)
+                                    | posS => cmpCross (suc na1) da (suc nb1) db
+                                    | negS => gt)
+                              | negS =>
+                                  (match sb motive (λ _ → Ordering)
+                                    | posS => lt
+                                    | negS => cmpCross (suc nb1) db (suc na1) da)))))
+
+def cmpR-sound : evidence Π (a : Rq) → Π (b : Rq) → OrdR a b (cmpR a b) :=
+  λ (a : Rq) →
+    match a motive (λ (x : Rq) → Π (b : Rq) → OrdR x b (cmpR x b))
+      | rq sa na da => λ (b : Rq) →
+          match b motive (λ (y : Rq) → OrdR (rq sa na da) y (cmpR (rq sa na da) y))
+            | rq sb nb db =>
+                (match na motive (λ (i : Nat) → OrdR (rq sa i da) (rq sb nb db) (cmpR (rq sa i da) (rq sb nb db)))
+                  | 0 =>
+                      (match nb motive (λ (j : Nat) → OrdR (rq sa 0 da) (rq sb j db) (cmpR (rq sa 0 da) (rq sb j db)))
+                        | 0 => refl
+                        | suc nb1 =>
+                            (match sb motive (λ (z : Sign) → OrdR (rq sa 0 da) (rq z (suc nb1) db) (cmpR (rq sa 0 da) (rq z (suc nb1) db)))
+                              | posS =>
+                                  (match sa motive (λ (w : Sign) → OrdR (rq w 0 da) (rq posS (suc nb1) db) (cmpR (rq w 0 da) (rq posS (suc nb1) db)))
+                                    | posS => lt-zero-pos da nb1 db
+                                    | negS => tt)
+                              | negS =>
+                                  (match sa motive (λ (w : Sign) → OrdR (rq w 0 da) (rq negS (suc nb1) db) (cmpR (rq w 0 da) (rq negS (suc nb1) db)))
+                                    | posS => tt
+                                    | negS => lt-neg-below-zero nb1 db da)))
+                  | suc na1 =>
+                      (match nb motive (λ (j : Nat) → OrdR (rq sa (suc na1) da) (rq sb j db) (cmpR (rq sa (suc na1) da) (rq sb j db)))
+                        | 0 =>
+                            (match sa motive (λ (z : Sign) → OrdR (rq z (suc na1) da) (rq sb 0 db) (cmpR (rq z (suc na1) da) (rq sb 0 db)))
+                              | posS =>
+                                  (match sb motive (λ (w : Sign) → OrdR (rq posS (suc na1) da) (rq w 0 db) (cmpR (rq posS (suc na1) da) (rq w 0 db)))
+                                    | posS => lt-zero-pos db na1 da
+                                    | negS => tt)
+                              | negS =>
+                                  (match sb motive (λ (w : Sign) → OrdR (rq negS (suc na1) da) (rq w 0 db) (cmpR (rq negS (suc na1) da) (rq w 0 db)))
+                                    | posS => tt
+                                    | negS => lt-neg-below-zero na1 da db))
+                        | suc nb1 =>
+                            (match sa motive (λ (z : Sign) → OrdR (rq z (suc na1) da) (rq sb (suc nb1) db) (cmpR (rq z (suc na1) da) (rq sb (suc nb1) db)))
+                              | posS =>
+                                  (match sb motive (λ (w : Sign) → OrdR (rq posS (suc na1) da) (rq w (suc nb1) db) (cmpR (rq posS (suc na1) da) (rq w (suc nb1) db)))
+                                    | posS => ord-pos na1 da nb1 db
+                                    | negS => tt)
+                              | negS =>
+                                  (match sb motive (λ (w : Sign) → OrdR (rq negS (suc na1) da) (rq w (suc nb1) db) (cmpR (rq negS (suc na1) da) (rq w (suc nb1) db)))
+                                    | posS => tt
+                                    | negS => ord-neg na1 da nb1 db))))
+
+def negSign : run Π (s : Sign) → Sign :=
+  λ (s : Sign) →
+    match s motive (λ _ → Sign)
+      | posS => negS
+      | negS => posS
+
+def negR : run Π (a : Rq) → Rq :=
+  λ (a : Rq) →
+    match a motive (λ _ → Rq)
+      | rq s n d => rq (negSign s) n d
+
+-- Compare the scaled numerators. The sign is the sign of the first minus the second.
+def subMag : run Π (+ x : Nat) → Π (+ y : Nat) → Nat × Sign :=
+  λ (+ x : Nat) → λ (+ y : Nat) →
+    match (compare x y) motive (λ _ → Nat × Sign)
+      | lt => (minus y x, negS)
+      | eq => (0, posS)
+      | gt => (minus x y, posS)
+
+-- Sum of two rationals. The stored denominator is one less than the product
+-- of the two (suc) denominators, so it is exact.
+def denOf : run Π (da : Nat) → Π (db : Nat) → Nat :=
+  λ (da : Nat) → λ (db : Nat) → minus (times (suc da) (suc db)) (suc 0)
+
+-- One use of an affine Nat yields two copies. Each copy is used once later.
+def copyNat : run Π (n : Nat) → Nat × Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat × Nat)
+      | 0 => (0, 0)
+      | suc n1 =>
+          let (a, b) = copyNat n1 in
+          (suc a, suc b)
+
+-- times asks for a reusable factor. plus n 0 is that factor computed once.
+def timesA : run Π (n : Nat) → Π (m : Nat) → Nat :=
+  λ (n : Nat) → λ (m : Nat) → times (plus n 0) m
+
+def addR : run Π (+ a : Rq) → Π (+ b : Rq) → Rq :=
+  λ (+ a : Rq) → λ (+ b : Rq) →
+    match a motive (λ _ → Rq)
+      | rq sa na da =>
+          (match b motive (λ _ → Rq)
+            | rq sb nb db =>
+                let (da1, da2) = copyNat da in
+                let (db1, db2) = copyNat db in
+                (match sa motive (λ _ → Rq)
+                  | posS =>
+                      (match sb motive (λ _ → Rq)
+                        | posS => rq posS (plus (timesA na (suc db1)) (timesA nb (suc da1))) (denOf da2 db2)
+                        | negS =>
+                            let (m, s) = subMag (timesA na (suc db1)) (timesA nb (suc da1)) in
+                            rq s m (denOf da2 db2))
+                  | negS =>
+                      (match sb motive (λ _ → Rq)
+                        | posS =>
+                            let (m, s) = subMag (timesA nb (suc da1)) (timesA na (suc db1)) in
+                            rq s m (denOf da2 db2)
+                        | negS => rq negS (plus (timesA na (suc db1)) (timesA nb (suc da1))) (denOf da2 db2))))
+
+def subR : run Π (+ a : Rq) → Π (+ b : Rq) → Rq :=
+  λ (+ a : Rq) → λ (+ b : Rq) → addR a (negR b)
+
+-- A zero factor is positive zero, and the product numerator is 0.
+-- Otherwise the signs multiply and the numerators multiply, each used once.
+def mulPack : run Π (sa : Sign) → Π (na : Nat) → Π (sb : Sign) → Π (nb : Nat) → Sign × Nat :=
+  λ (sa : Sign) → λ (na : Nat) → λ (sb : Sign) → λ (nb : Nat) →
+    match na motive (λ _ → Sign × Nat)
+      | 0 => (posS, 0)
+      | suc na1 =>
+          (match nb motive (λ _ → Sign × Nat)
+            | 0 => (posS, 0)
+            | suc nb1 =>
+                (match sa motive (λ _ → Sign × Nat)
+                  | posS => (sb, times (suc na1) (suc nb1))
+                  | negS => (negSign sb, times (suc na1) (suc nb1))))
+
+def mulR : run Π (+ a : Rq) → Π (+ b : Rq) → Rq :=
+  λ (+ a : Rq) → λ (+ b : Rq) →
+    match a motive (λ _ → Rq)
+      | rq sa na da =>
+          (match b motive (λ _ → Rq)
+            | rq sb nb db =>
+                let (sg, m) = mulPack sa na sb nb in
+                rq sg m (denOf da db))
+
+-- Divide by s * (suc np) / (suc d), which is never zero. The reciprocal is
+-- s * (suc d) / (suc np).
+def divR : run Π (+ a : Rq) → Π (s : Sign) → Π (np : Nat) → Π (d : Nat) → Rq :=
+  λ (+ a : Rq) → λ (s : Sign) → λ (np : Nat) → λ (d : Nat) →
+    mulR a (rq s (suc d) np)
+
+def powR : run Π (+ a : Rq) → Π (k : Nat) → Rq :=
+  λ (+ a : Rq) → λ (k : Nat) →
+    match k motive (λ _ → Rq)
+      | 0 => rq posS (suc 0) 0
+      | suc p => mulR a (powR a p)
+
+-- lit, neg, add, sub, mul, div, pow, and log1 denote rationals.
+-- sqrtE and exp1 denote zeroR. That rational is not the root and not the series.
+-- Their enclosures are the bounds below. Pure is Empty on those two nodes.
+data Ex : Type where
+  litE : Π (r : Rq) → Ex
+  negE : Π (a : Ex) → Ex
+  addE : Π (a : Ex) → Π (b : Ex) → Ex
+  subE : Π (a : Ex) → Π (b : Ex) → Ex
+  mulE : Π (a : Ex) → Π (b : Ex) → Ex
+  divE : Π (a : Ex) → Π (s : Sign) → Π (np : Nat) → Π (d : Nat) → Ex
+  powE : Π (a : Ex) → Π (k : Nat) → Ex
+  sqrtE : Π (n : Nat) → Π (d : Nat) → Ex
+  exp1 : Ex
+  log1 : Ex
+
+-- pt stores one rational. iv stores two bounds, each built on its own.
+data Iv : Type where
+  pt : Π (r : Rq) → Iv
+  iv : Π (lo : Rq) → Π (hi : Rq) → Iv
+
+def Pure : spec Π (e : Ex) → Type :=
+  λ (e : Ex) →
+    match e motive (λ _ → Type)
+      | litE _ => Unit
+      | negE a => Pure a
+      | addE a b => Pure a × Pure b
+      | subE a b => Pure a × Pure b
+      | mulE a b => Pure a × Pure b
+      | divE a _ _ _ => Pure a
+      | powE a _ => Pure a
+      | sqrtE _ _ => Empty
+      | exp1 => Empty
+      | log1 => Unit
+
+def denote : run Π (+ e : Ex) → Rq :=
+  λ (+ e : Ex) →
+    match e motive (λ _ → Rq)
+      | litE r => r
+      | negE a => negR (denote a)
+      | addE a b => addR (denote a) (denote b)
+      | subE a b => subR (denote a) (denote b)
+      | mulE a b => mulR (denote a) (denote b)
+      | divE a s np d => divR (denote a) s np d
+      | powE a k => powR (denote a) k
+      | sqrtE _ _ => zeroR
+      | exp1 => zeroR
+      | log1 => zeroR
+
+-- sqrt(2) uses the proved square bounds. Every other radicand uses
+-- 0 and suc n, with sqrt-room below. compare arms are lt, then eq, then gt.
+def sqrtBound : run Π (+ n : Nat) → Π (d : Nat) → Iv :=
+  λ (+ n : Nat) → λ (d : Nat) →
+    match (compare n 2) motive (λ _ → Iv)
+      | lt => iv zeroR (rq posS (suc n) 0)
+      | eq =>
+          (match d motive (λ _ → Iv)
+            | 0 => iv (rq posS 7 4) (rq posS 3 1)
+            | suc _ => iv zeroR (rq posS (suc n) 0))
+      | gt => iv zeroR (rq posS (suc n) 0)
+
+def enclose : run Π (+ e : Ex) → Iv :=
+  λ (+ e : Ex) →
+    match e motive (λ _ → Iv)
+      | litE r => pt r
+      | negE a => pt (negR (denote a))
+      | addE a b => pt (addR (denote a) (denote b))
+      | subE a b => pt (subR (denote a) (denote b))
+      | mulE a b => pt (mulR (denote a) (denote b))
+      | divE a s np d => pt (divR (denote a) s np d)
+      | powE a k => pt (powR (denote a) k)
+      | sqrtE n d => sqrtBound n d
+      | exp1 => iv (rq posS 2 0) (rq posS 3 0)
+      | log1 => pt zeroR
+
+-- On a pure expression the enclosure is the point of the denoted rational.
+-- sqrtE and exp1 are Empty, so this statement does not apply to them.
+def enclose-sing : evidence Π (+ e : Ex) → Π (p : Pure e) →
+                            {enclose e ≡ pt (denote e) : Iv} :=
+  λ (+ e : Ex) →
+    match e motive (λ (x : Ex) → Π (q : Pure x) → {enclose x ≡ pt (denote x) : Iv})
+      | litE r => λ (q : Unit) → refl
+      | negE a => λ (q : Pure a) → refl
+      | addE a b => λ (q : Pure a × Pure b) → refl
+      | subE a b => λ (q : Pure a × Pure b) → refl
+      | mulE a b => λ (q : Pure a × Pure b) → refl
+      | divE a s np d => λ (q : Pure a) → refl
+      | powE a k => λ (q : Pure a) → refl
+      | sqrtE n d => λ (q : Empty) →
+          matchEmpty q motive (λ _ → {enclose (sqrtE n d) ≡ pt (denote (sqrtE n d)) : Iv})
+      | exp1 => λ (q : Empty) →
+          matchEmpty q motive (λ _ → {enclose exp1 ≡ pt (denote exp1) : Iv})
+      | log1 => λ (q : Unit) → refl
+
+def denote-in : evidence Π (+ e : Ex) → Π (p : Pure e) → LeR (denote e) (denote e) :=
+  λ (+ e : Ex) → λ (p : Pure e) → leR-refl (denote e)
+
+def half-lit : run Ex :=
+  litE (rq posS 1 1)
+
+def two-thirds-lit : run Ex :=
+  litE (rq posS 2 2)
+
+def half-vs-two-thirds : evidence {cmpR (denote half-lit) (denote two-thirds-lit) ≡ lt : Ordering} :=
+  refl
+
+def half-sing : evidence {enclose half-lit ≡ pt (rq posS 1 1) : Iv} :=
+  refl
+
+-- 1/2 + 1/2 is the unreduced 4/4, and that rational equals 1.
+def one-sum : evidence {cmpR (denote (addE half-lit half-lit)) (rq posS (suc 0) 0) ≡ eq : Ordering} :=
+  refl
+
+def sqrt-two-iv : evidence {enclose (sqrtE 2 0) ≡ iv (rq posS 7 4) (rq posS 3 1) : Iv} :=
+  refl
+
+def sqrt2-cert : evidence Le (times 7 7) (times 2 25) × Le (times 2 4) (times 3 3) :=
+  (sqrt2-lo-sq, sqrt2-hi-sq)
+
+-- n * 1 ≤ (n + 1) * (d + 1), so n / (suc d) ≤ (suc n) / 1.
+def times-one : evidence Π (n : Nat) → {times n (suc 0) ≡ n : Nat} :=
+  λ (n : Nat) → plus-right-zero n
+
+def sqrt-room : evidence Π (n : Nat) → Π (d : Nat) →
+                         Le n (times (suc n) (suc d)) :=
+  λ (n : Nat) → λ (d : Nat) →
+    le-trans n (suc n) (times (suc n) (suc d))
+      (le-step n)
+      (le-plus-l (suc n) (times (suc n) d))
+
+-- Partial sums of the series for e. sumNum n / fact n is the sum through n.
+-- The predecessor of a reusable Nat is reusable, so the factor and the call share it.
+def fact : run Π (+ n : Nat) → Nat :=
+  λ (+ n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => suc 0
+      | suc n1 => times (suc n1) (fact n1)
+
+def sumNum : run Π (+ n : Nat) → Nat :=
+  λ (+ n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => suc 0
+      | suc n1 => plus (times (suc n1) (sumNum n1)) (suc 0)
+
+def fact-4 : evidence {fact 4 ≡ 24 : Nat} :=
+  refl
+
+def sum-4 : evidence {sumNum 4 ≡ 65 : Nat} :=
+  refl
+
+-- The fourth partial sum is 65/24, which is at least 2.
+def exp-above-two : evidence Le (times 2 24) 65 :=
+  tt
+
+-- a * (b * c) = b * (a * c).
+def times-comm-mid : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) →
+                              {times a (times b c) ≡ times b (times a c) : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ c : Nat) →
+    rewrite (times-comm a (times b c))
+      motive (λ z → {z ≡ times b (times a c) : Nat})
+    in
+    rewrite (times-assoc b c a)
+      motive (λ z → {z ≡ times b (times a c) : Nat})
+    in
+    rewrite (times-comm c a)
+      motive (λ z → {times b z ≡ times b (times a c) : Nat})
+    in refl
+
+-- From S_m ≥ 2, the next partial sum is still at least 2.
+def exp-ge-step : evidence Π (+ m : Nat) →
+                           Π (ih : Le (times 2 (fact m)) (sumNum m)) →
+                           Le (times 2 (fact (suc m))) (sumNum (suc m)) :=
+  λ (+ m : Nat) → λ (ih : Le (times 2 (fact m)) (sumNum m)) →
+    le-trans
+      (times 2 (times (suc m) (fact m)))
+      (times (suc m) (sumNum m))
+      (plus (times (suc m) (sumNum m)) (suc 0))
+      (le-cast-l
+         (times 2 (times (suc m) (fact m)))
+         (times (suc m) (times 2 (fact m)))
+         (times (suc m) (sumNum m))
+         (times-comm-mid 2 (suc m) (fact m))
+         (times-mono-r (suc m) (times 2 (fact m)) (sumNum m) ih))
+      (le-plus-l (times (suc m) (sumNum m)) (suc 0))
+
+-- Every partial sum from 1/0! + 1/1! onward is at least 2.
+def exp-ge-two : evidence Π (+ n : Nat) → Le (times 2 (fact (suc n))) (sumNum (suc n)) :=
+  λ (+ n : Nat) →
+    match n motive (λ (i : Nat) → Le (times 2 (fact (suc i))) (sumNum (suc i)))
+      | 0 => tt
+      | suc n1 => exp-ge-step (suc n1) (exp-ge-two n1)
+
+-- n + 1 = suc n.
+def plus-one : evidence Π (n : Nat) → {plus n (suc 0) ≡ suc n : Nat} :=
+  λ (n : Nat) →
+    rewrite (plus_suc n 0)
+      motive (λ z → {z ≡ suc n : Nat})
+    in
+    rewrite (plus-right-zero n)
+      motive (λ z → {suc z ≡ suc n : Nat})
+    in refl
+
+def suc-plus-one : evidence Π (n : Nat) → {suc (plus n (suc 0)) ≡ suc (suc n) : Nat} :=
+  λ (n : Nat) →
+    cong Nat Nat (λ (z : Nat) → suc z) (plus n (suc 0)) (suc n) (plus-one n)
+
+-- From S_m + 1/m! ≤ 3 at m = suc _, the next partial sum stays at most 3.
+-- The index is at least 1, so the multiplier suc (suc m) is at least 2,
+-- and le-k-room absorbs the extra 1 in the numerator.
+def exp-le-step : evidence Π (+ m : Nat) →
+                           Π (ih : Le (suc (sumNum (suc m))) (times 3 (fact (suc m)))) →
+                           Le (suc (sumNum (suc (suc m)))) (times 3 (fact (suc (suc m)))) :=
+  λ (+ m : Nat) → λ (ih : Le (suc (sumNum (suc m))) (times 3 (fact (suc m)))) →
+    le-cast-l
+      (suc (sumNum (suc (suc m))))
+      (suc (suc (times (suc (suc m)) (sumNum (suc m)))))
+      (times 3 (fact (suc (suc m))))
+      (suc-plus-one (times (suc (suc m)) (sumNum (suc m))))
+      (le-cast-r
+        (suc (suc (times (suc (suc m)) (sumNum (suc m)))))
+        (times (suc (suc m)) (times 3 (fact (suc m))))
+        (times 3 (times (suc (suc m)) (fact (suc m))))
+        (times-comm-mid (suc (suc m)) 3 (fact (suc m)))
+        (le-trans
+          (suc (suc (times (suc (suc m)) (sumNum (suc m)))))
+          (plus (suc (suc m)) (times (suc (suc m)) (sumNum (suc m))))
+          (times (suc (suc m)) (times 3 (fact (suc m))))
+          (le-cast-r
+            (suc (suc (times (suc (suc m)) (sumNum (suc m)))))
+            (plus (times (suc (suc m)) (sumNum (suc m))) (suc (suc m)))
+            (plus (suc (suc m)) (times (suc (suc m)) (sumNum (suc m))))
+            (plus-comm
+              (times (suc (suc m)) (sumNum (suc m)))
+              (suc (suc m)))
+            (le-k-room
+              (times (suc (suc m)) (sumNum (suc m)))
+              (suc (suc m))
+              tt))
+          (times-mono-r
+            (suc (suc m))
+            (suc (sumNum (suc m)))
+            (times 3 (fact (suc m)))
+            ih)))
+
+-- S_{m+1} + 1/(m+1)! ≤ 3. The zero case is closed. The successor passes m1.
+def exp-le-rest : evidence Π (+ m : Nat) →
+                           Le (suc (sumNum (suc m))) (times 3 (fact (suc m))) :=
+  λ (+ m : Nat) →
+    match m motive (λ (j : Nat) → Le (suc (sumNum (suc j))) (times 3 (fact (suc j))))
+      | 0 => tt
+      | suc m1 => exp-le-step m1 (exp-le-rest m1)
+
+-- S_n + 1/n! ≤ 3 for every n.
+def exp-le-three : evidence Π (+ n : Nat) → Le (suc (sumNum n)) (times 3 (fact n)) :=
+  λ (+ n : Nat) →
+    match n motive (λ (i : Nat) → Le (suc (sumNum i)) (times 3 (fact i)))
+      | 0 => tt
+      | suc m => exp-le-rest m
+
+-- suc (suc x) ≤ x + k once k ≥ 2.
+def le-k-room : evidence Π (+ x : Nat) → Π (+ k : Nat) →
+                         Π (hk : Le (suc (suc 0)) k) →
+                         Le (suc (suc x)) (plus x k) :=
+  λ (+ x : Nat) → λ (+ k : Nat) → λ (hk : Le (suc (suc 0)) k) →
+    le-cast-r (suc (suc x)) (plus k x) (plus x k)
+      (plus-comm k x)
+      (le-cast-l (suc (suc x)) (plus (suc (suc 0)) x) (plus k x)
+         refl
+         (plus-mono-l (suc (suc 0)) k x hk))
+
+data Verdict : Type where
+  vNeg : Verdict
+  vZero : Verdict
+  vPos : Verdict
+
+data Sep : Type where
+  decided : Π (v : Verdict) → Sep
+  notSep : Sep
+
+-- The sign of one rational. A zero numerator is zero on either sign.
+def IsPos : spec Π (r : Rq) → Type :=
+  λ (r : Rq) →
+    match r motive (λ _ → Type)
+      | rq s n _ =>
+          (match s motive (λ _ → Type)
+            | posS => Le (suc 0) n
+            | negS => Empty)
+
+def IsNeg : spec Π (r : Rq) → Type :=
+  λ (r : Rq) →
+    match r motive (λ _ → Type)
+      | rq s n _ =>
+          (match s motive (λ _ → Type)
+            | posS => Empty
+            | negS => Le (suc 0) n)
+
+def IsZero : spec Π (r : Rq) → Type :=
+  λ (r : Rq) →
+    match r motive (λ _ → Type)
+      | rq _ n _ => {n ≡ 0 : Nat}
+
+-- What the caller must supply when an interval still contains zero.
+-- OracleOk v r says v is the sign of the rational r. It is the sign of an
+-- exp or log expression only together with a separate proof that the
+-- expression equals r. This book does not give that proof for a general
+-- exp or log. cmpIv, when it decides, does not consult the oracle.
+def OracleOk : spec Π (v : Verdict) → Π (r : Rq) → Type :=
+  λ (v : Verdict) → λ (r : Rq) →
+    match v motive (λ _ → Type)
+      | vNeg => IsNeg r
+      | vZero => IsZero r
+      | vPos => IsPos r
+
+def zeroRq : run Rq :=
+  rq posS 0 0
+
+def cmpIv : run Π (lo : Rq) → Π (hi : Rq) → Sep :=
+  λ (lo : Rq) → λ (hi : Rq) →
+    match (cmpR hi zeroRq) motive (λ _ → Sep)
+      | lt => decided vNeg
+      | eq =>
+          (match (cmpR lo zeroRq) motive (λ _ → Sep)
+            | lt => notSep
+            | eq => decided vZero
+            | gt => notSep)
+      | gt =>
+          (match (cmpR lo zeroRq) motive (λ _ → Sep)
+            | lt => notSep
+            | eq => notSep
+            | gt => decided vPos)
+
+def signEncl : evidence Π (lo : Rq) → Π (hi : Rq) →
+                        Π (v : Verdict) → Π (r : Rq) →
+                        Π (fit : OracleOk v r) → Verdict :=
+  λ (lo : Rq) → λ (hi : Rq) → λ (v : Verdict) → λ (r : Rq) →
+  λ (fit : OracleOk v r) →
+    match (cmpIv lo hi) motive (λ _ → Verdict)
+      | decided w => w
+      | notSep => v
+
+def expLo : run Rq :=
+  rq posS 2 0
+
+def expHi : run Rq :=
+  rq posS 3 0
+
+def exp-lo-pos : evidence IsPos expLo :=
+  tt
+
+-- The enclosure [2, 3] of the partial sums is strictly positive.
+-- The oracle verdict is vZero and is not used.
+def exp-decided : evidence {cmpIv expLo expHi ≡ decided vPos : Sep} :=
+  refl
+
+def exp-sign : evidence {signEncl expLo expHi vZero zeroRq refl ≡ vPos : Verdict} :=
+  refl
+
+-- An interval that contains both signs returns the caller verdict.
+def wide-open : evidence {cmpIv (rq negS (suc 0) 0) (rq posS (suc 0) 0) ≡ notSep : Sep} :=
+  refl
+
+def wide-sign : evidence Π (v : Verdict) → Π (r : Rq) → Π (fit : OracleOk v r) →
+                         {signEncl (rq negS (suc 0) 0) (rq posS (suc 0) 0) v r fit ≡ v : Verdict} :=
+  λ (v : Verdict) → λ (r : Rq) → λ (fit : OracleOk v r) → refl
+
+def log-sing : evidence {enclose log1 ≡ pt zeroR : Iv} :=
+  refl
