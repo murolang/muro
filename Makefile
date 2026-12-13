@@ -47,8 +47,13 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # buffer permission algebra on a sidecar heap beside the closed-run image (Share,
 # Perm, Heap, Run, Example, Image). Authorized programs are never refused (safe). A write or a
 # free without the whole local share is refused and leaves that heap
-# unchanged (unauth-write, unauth-exec). The machine checks only the
-# local share. frame is the accepted class under Disj. For an
+# unchanged (unauth-write, unauth-exec). A write or a free is also refused
+# when the complementary share at that address is positive, and the heap
+# stays (held-refuses-write, held-refuses-free, held-refuses-exec,
+# held-refuses-exec-free). overlap-step-refused is that refusal for the
+# closed program overlap-refuted rules out, on a live cell. An Auth write
+# has an empty complementary share (auth-write-clear), so safe still holds.
+# frame is the accepted class under Disj. For an
 # Auth derivation, exec and the erased machine exec0 agree on the heap and the
 # outcome (erase-agrees). erase-changes-heap is an unauthorized program: deleting
 # a split turns a refusal into a write. Image imports Muro.IR.Soundness and proves
