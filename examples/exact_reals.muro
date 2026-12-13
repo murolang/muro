@@ -13,16 +13,19 @@
 -- hi < 2 * (suc k) + 1 give x = 2 * (suc k). suc (pred (2 * (suc k))) ≤ lo
 -- is that same lower bound, by pred-dbl, dbl-suc, and pred-low. tie-eq says
 -- a singleton at the midpoint 2 * m + 1 equals that midpoint. tiePick keeps
--- an even index and steps an odd index. Decimal rounding is roundTie:
--- nearest integer of q + r/(suc d), ties to even. writeNat and
--- formatRounded return short when the fuel runs out. A pure expression
--- encloses as pt of its denoted rational. An operation joins the child
--- enclosures. sqrtE 2 0 encloses as [7/5, 3/2], and adding the point 1
--- encloses as [12/5, 5/2]. exp1 encloses as the interval [2, 3].
--- exp-ge-two and exp-le-three bound every partial sum of the series.
--- denote of exp1 and of sqrtE is zeroR, which is not that series and
--- not that root. OracleOk is the sign of a rational the caller supplies.
--- cmpIv does not read it when the interval already decides.
+-- an even index and steps an odd index. Decimal rounding is roundTie.
+-- When r < suc d, it is the integer nearest to q + r/(suc d), and a
+-- tie keeps the even integer. quotGo and divRoundGo keep that remainder.
+-- writeNat and formatRounded return short when the fuel runs out. A pure
+-- expression encloses as pt of its denoted rational. An operation joins
+-- the child enclosures. sqrtE 2 0 encloses as [7/5, 3/2], and adding the
+-- point 1 encloses as [12/5, 5/2]. enclose of exp1 is the constant
+-- interval [2, 3]. exp-ge-two says the partial sum at suc n is at least
+-- 2. The partial sum at 0 is 1, and it is outside that bound.
+-- exp-le-three bounds every partial sum by 3. denote of exp1 and of
+-- sqrtE is zeroR, which is not that series and not that root. OracleOk
+-- is the sign of a rational the caller supplies. cmpIv does not read it
+-- when the interval already decides.
 
 import "real_proj.muro"
 import "std:ord.muro"
@@ -690,7 +693,9 @@ def quotGo : run Π (n : Nat) → Π (+ d : Nat) → Π (+ q : Nat) → Π (+ r 
 def quotRem : run Π (n : Nat) → Π (+ d : Nat) → Nat × Nat :=
   λ (n : Nat) → λ (+ d : Nat) → quotGo n d 0 0
 
--- Nearest integer to q + r / (suc d). A tie, 2 * r = suc d, picks the even q.
+-- When r < suc d, the integer nearest to q + r/(suc d). A tie,
+-- 2 * r = suc d, keeps the even integer. quotGo and divRoundGo keep
+-- that remainder.
 def roundTie : run Π (+ q : Nat) → Π (+ r : Nat) → Π (d : Nat) → Nat :=
   λ (+ q : Nat) → λ (+ r : Nat) → λ (d : Nat) →
     match (compare (plus r r) (suc d)) motive (λ _ → Nat)
@@ -1354,9 +1359,9 @@ def powIv : run Π (+ i : Iv) → Π (+ k : Nat) → Iv :=
       | 0 => pt (rq posS (suc 0) 0)
       | suc p => mulIv i (powIv i p)
 
--- litE and log1 are points. sqrtE uses sqrtBound. exp1 is the interval
--- with ends 2 and 3. neg, add, sub, mul, div, and pow read the child
--- enclosures. They do not read denote.
+-- litE and log1 are points. sqrtE uses sqrtBound. exp1 is the constant
+-- interval with ends 2 and 3. neg, add, sub, mul, div, and pow read the
+-- child enclosures. They do not read denote.
 def enclose : run Π (+ e : Ex) → Iv :=
   λ (+ e : Ex) →
     match e motive (λ _ → Iv)
@@ -1692,8 +1697,8 @@ def expHi : run Rq :=
 def exp-lo-pos : evidence IsPos expLo :=
   tt
 
--- The enclosure [2, 3] of the partial sums is strictly positive.
--- The oracle verdict is vZero and is not used.
+-- cmpIv of the constants expLo and expHi equals decided vPos.
+-- exp-sign passes the oracle verdict vZero and does not use it.
 def exp-decided : evidence {cmpIv expLo expHi ≡ decided vPos : Sep} :=
   refl
 
