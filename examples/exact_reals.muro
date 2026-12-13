@@ -1,24 +1,26 @@
--- exact_reals.muro: certified enclosures, exact comparison, decimal
--- rounding, and binary32 round-to-nearest-even.
+-- exact_reals.muro: rational enclosures, exact comparison, and decimal
+-- rounding. Bin32 is a datum (sign, exponent field, fraction). It is not
+-- the kernel F32: F32 has no identity, so these statements compare Nat.
 --
 -- The exact value stays in evidence. Runs are Nat and String algorithms
 -- (multiplication, division, parity, digits). A run does not take EvReal.
 -- Q from real_proj.muro is the non-negative dyadic n / 2^e. Signed values
--- are Sign and Rq. Bin32 is the binary32 datum (sign, exponent bits,
--- fraction). It is not the kernel F32: F32 has no identity, so the
--- rounding statements compare dyadic numerators.
+-- are Sign and Rq.
 --
--- There is no axiom. On the half-ulp grid, cell-eq says an integer strictly
--- between the midpoints 2*m-1 and 2*m+1 equals 2*m. tie-eq says a singleton
--- at the midpoint 2*m+1 equals that midpoint, and tiePick keeps an even index
--- and steps an odd index. Decimal rounding is roundTie: nearest integer of
--- q + r/(suc d), ties to even. writeNat and formatRounded return short when
--- the fuel runs out. A pure expression encloses as pt of its denoted rational.
--- exp1 encloses as the interval [2, 3]. exp-ge-two and exp-le-three bound
--- every partial sum of the series. denote of exp1 and of sqrtE is zeroR,
--- which is not that series and not that root. OracleOk is the sign of a
--- rational the caller supplies. cmpIv does not read it when the interval
--- already decides.
+-- There is no axiom. cell-eq is the collapsed-bound lemma: lo ≤ x ≤ hi,
+-- 2 * m ≤ lo, and hi ≤ 2 * m give x = 2 * m. strict-cell is the open
+-- interval for m = suc k: lo ≤ x ≤ hi, 2 * k + 1 < lo, and
+-- hi < 2 * (suc k) + 1 give x = 2 * (suc k). suc (pred (2 * (suc k))) ≤ lo
+-- is that same lower bound, by pred-dbl, dbl-suc, and pred-low. tie-eq says
+-- a singleton at the midpoint 2 * m + 1 equals that midpoint. tiePick keeps
+-- an even index and steps an odd index. Decimal rounding is roundTie:
+-- nearest integer of q + r/(suc d), ties to even. writeNat and
+-- formatRounded return short when the fuel runs out. A pure expression
+-- encloses as pt of its denoted rational. exp1 encloses as the interval
+-- [2, 3]. exp-ge-two and exp-le-three bound every partial sum of the
+-- series. denote of exp1 and of sqrtE is zeroR, which is not that series
+-- and not that root. OracleOk is the sign of a rational the caller
+-- supplies. cmpIv does not read it when the interval already decides.
 
 import "real_proj.muro"
 import "std:ord.muro"
@@ -240,8 +242,8 @@ def minus-suc-pow : evidence Π (k : Nat) →
       | 0 => refl
       | suc p => bridge (sh (suc 0) p)
 
--- On the half-ulp grid the two midpoints around the even point 2 * m
--- are 2 * m - 1 and 2 * m + 1. An integer strictly between them is 2 * m.
+-- Collapsed bounds. lo ≤ x ≤ hi, 2 * m ≤ lo, and hi ≤ 2 * m give x = 2 * m.
+-- The two bounds name one point.
 def cell-eq : evidence Π (+ m : Nat) → Π (lo : Nat) → Π (hi : Nat) → Π (+ x : Nat) →
                        Π (lox : Le lo x) → Π (xhi : Le x hi) →
                        Π (midL : Le (plus m m) lo) → Π (hiR : Le hi (plus m m)) →
@@ -252,6 +254,71 @@ def cell-eq : evidence Π (+ m : Nat) → Π (lo : Nat) → Π (hi : Nat) → Π
     le-antisym x (plus m m)
       (le-trans x hi (plus m m) xhi hiR)
       (le-trans (plus m m) lo x midL lox)
+
+-- 2 * (suc k) = suc (suc (2 * k)).
+def dbl-suc : evidence Π (k : Nat) →
+                       {plus (suc k) (suc k) ≡ suc (suc (plus k k)) : Nat} :=
+  λ (k : Nat) →
+    rewrite (plus_suc k k)
+      motive (λ z → {suc z ≡ suc (suc (plus k k)) : Nat})
+    in refl
+
+-- suc (pred (2 * (suc k))) reduces to 2 * (suc k).
+def pred-dbl : evidence Π (k : Nat) →
+                        {suc (pred (plus (suc k) (suc k))) ≡ plus (suc k) (suc k) : Nat} :=
+  λ (k : Nat) → refl
+
+-- suc (pred (2 * (suc k))) ≤ lo gives suc (suc (2 * k)) ≤ lo,
+-- which is 2 * k + 1 < lo.
+def pred-low : evidence Π (+ k : Nat) → Π (lo : Nat) →
+                        Π (h : Le (suc (pred (plus (suc k) (suc k)))) lo) →
+                        Le (suc (suc (plus k k))) lo :=
+  λ (+ k : Nat) → λ (lo : Nat) →
+  λ (h : Le (suc (pred (plus (suc k) (suc k)))) lo) →
+    le-cast-l
+      (suc (suc (plus k k)))
+      (suc (pred (plus (suc k) (suc k))))
+      lo
+      (sym Nat
+        (suc (pred (plus (suc k) (suc k))))
+        (suc (suc (plus k k)))
+        (eq-trans Nat
+          (suc (pred (plus (suc k) (suc k))))
+          (plus (suc k) (suc k))
+          (suc (suc (plus k k)))
+          (pred-dbl k)
+          (dbl-suc k)))
+      h
+
+-- Open interval around 2 * (suc k). low is 2 * k + 1 < lo, written
+-- suc (suc (2 * k)) ≤ lo. high is hi < 2 * (suc k) + 1, written
+-- suc hi ≤ suc (suc (suc (2 * k))). With lo ≤ x ≤ hi, x = 2 * (suc k).
+def strict-cell : evidence Π (+ k : Nat) → Π (+ lo : Nat) → Π (+ hi : Nat) →
+                           Π (+ x : Nat) →
+                           Π (lox : Le lo x) → Π (xhi : Le x hi) →
+                           Π (low : Le (suc (suc (plus k k))) lo) →
+                           Π (high : Le (suc hi) (suc (suc (suc (plus k k))))) →
+                           {x ≡ plus (suc k) (suc k) : Nat} :=
+  λ (+ k : Nat) → λ (+ lo : Nat) → λ (+ hi : Nat) → λ (+ x : Nat) →
+  λ (lox : Le lo x) → λ (xhi : Le x hi) →
+  λ (low : Le (suc (suc (plus k k))) lo) →
+  λ (high : Le (suc hi) (suc (suc (suc (plus k k))))) →
+    cell-eq (suc k) lo hi x lox xhi
+      (le-cast-l
+        (plus (suc k) (suc k))
+        (suc (suc (plus k k)))
+        lo
+        (dbl-suc k)
+        low)
+      (le-cast-r
+        hi
+        (suc (suc (plus k k)))
+        (plus (suc k) (suc k))
+        (sym Nat
+          (plus (suc k) (suc k))
+          (suc (suc (plus k k)))
+          (dbl-suc k))
+        high)
 
 -- The singleton at the upper midpoint 2 * m + 1.
 def tie-eq : evidence Π (+ m : Nat) → Π (lo : Nat) → Π (hi : Nat) → Π (+ x : Nat) →
@@ -285,9 +352,13 @@ def one-le-pow25 : evidence Le (suc 0) (sh (suc 0) 25) :=
 def times-4-3 : evidence {times 4 3 ≡ 12 : Nat} :=
   refl
 
--- 2 * 1 = 2 sits in the cell [2, 2].
+-- 2 * 1 = 2 sits in the collapsed cell [2, 2].
 def cell-two : evidence {2 ≡ plus 1 1 : Nat} :=
   cell-eq 1 2 2 2 tt tt tt tt
+
+-- 2 * 1 + 1 < 4 and 4 < 2 * 2 + 1, so the enclosed integer is 4.
+def strict-four : evidence {4 ≡ plus 2 2 : Nat} :=
+  strict-cell 1 4 4 4 tt tt tt tt
 
 -- A double that is at least 1 keeps its predecessor: suc ((a + a) ∸ 1) = a + a.
 def dbl-pred : evidence Π (+ a : Nat) → Π (h : Le (suc 0) a) →
@@ -306,9 +377,6 @@ def pow-pred : evidence Π (k : Nat) →
     match k motive (λ (i : Nat) → {suc (minus (sh (suc 0) i) (suc 0)) ≡ sh (suc 0) i : Nat})
       | 0 => refl
       | suc p => dbl-pred (sh (suc 0) p) (le-one-pow p)
-
-def pred-pow25 : evidence {suc (minus (sh (suc 0) 25) (suc 0)) ≡ sh (suc 0) 25 : Nat} :=
-  pow-pred 25
 
 -- n * 2^e = sh n e.
 def sh-times : evidence Π (+ n : Nat) → Π (e : Nat) →
@@ -478,7 +546,7 @@ def sub-tie : evidence Bin32 :=
 def sub-exact : evidence Bin32 :=
   bFin posS 0 1
 
--- 1/2^151 is strictly below the midpoint 2/2^151 = 2^-150, so the significand is 0.
+-- The numerator comparison 1 < 2, written suc 1 ≤ 2.
 def tiny-below : evidence Le (suc 1) 2 :=
   tt
 
@@ -488,7 +556,7 @@ def pos-zero : evidence Bin32 :=
 def neg-zero : evidence Bin32 :=
   bFin negS 0 0
 
--- Tie of the negative midpoint to the even significand 0, keeping the sign.
+-- The datum bFin negS 0 0, the negative-zero constructor.
 def neg-tie : evidence Bin32 :=
   bFin negS 0 0
 
@@ -499,8 +567,7 @@ def one-tie : evidence {tiePick (sh (suc 0) 23) ≡ sh (suc 0) 23 : Nat} :=
 def one-sig-even : evidence {parity (sh (suc 0) 23) ≡ evenP : Parity} :=
   parity-dbl (sh (suc 0) 22)
 
--- Past 2^25 in units of 2^103 is strictly above the overflow midpoint 2^25 - 1.
--- pred-pow25 is that successor step. The result is +infinity.
+-- over-rule returns bInf posS when 2^25 ≤ n. The hypothesis keeps n a variable.
 def over-rule : evidence Π (n : Nat) → Π (h : Le (sh (suc 0) 25) n) → Bin32 :=
   λ (n : Nat) → λ (h : Le (sh (suc 0) 25) n) → bInf posS
 
@@ -511,15 +578,13 @@ def le-refl-pow : evidence Π (k : Nat) → Le (sh (suc 0) k) (sh (suc 0) k) :=
       | 0 => tt
       | suc p => le-refl (plus (sh (suc 0) p) (sh (suc 0) p))
 
--- The closed power stays in the hypothesis. Applying the rule to a
--- reduced 2^25 walks the power; the equality does not.
+-- over-is-inf is refl on over-rule: the same hypothesis gives bInf posS.
 def over-is-inf : evidence Π (n : Nat) → Π (h : Le (sh (suc 0) 25) n) →
                            {over-rule n h ≡ bInf posS : Bin32} :=
   λ (n : Nat) → λ (h : Le (sh (suc 0) 25) n) → refl
 
--- Coarse budget: an enclosure of half-width at least 2 contains both 48 and 49.
--- Precision 154 pins the numerator 49, which sits strictly above the midpoint 48
--- and strictly below the next midpoint 80, so the significand is 2.
+-- refine49 branches on compare prec 154. Below 154 the pair is (0, 80).
+-- At 154 and above the pair is (49, 49).
 def refine49 : run Π (prec : Nat) → Nat × Nat :=
   λ (prec : Nat) →
     match (compare prec 154) motive (λ _ → Nat × Nat)
@@ -1165,8 +1230,10 @@ def denote : run Π (+ e : Ex) → Rq :=
       | exp1 => zeroR
       | log1 => zeroR
 
--- sqrt(2) uses the proved square bounds. Every other radicand uses
--- 0 and suc n, with sqrt-room below. compare arms are lt, then eq, then gt.
+-- sqrtBound returns the interval [7/5, 3/2] when n is 2 and d is 0,
+-- which is the enclosure enclose gives sqrtE 2 0. Every other pair is
+-- the interval from 0 to suc n. sqrt2-lo-sq and sqrt2-hi-sq check the
+-- endpoint squares separately. compare arms are lt, then eq, then gt.
 def sqrtBound : run Π (+ n : Nat) → Π (d : Nat) → Iv :=
   λ (+ n : Nat) → λ (d : Nat) →
     match (compare n 2) motive (λ _ → Iv)

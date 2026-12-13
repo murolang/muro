@@ -13,7 +13,7 @@ defmodule Muro.ExactRealsTest do
     refute Enum.any?(book, &(&1[:kind] == :axiom))
 
     for name <-
-          ~w(cell-eq tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie one-tie near-49) do
+          ~w(cell-eq strict-cell pred-low tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie one-tie near-49) do
       defn = Enum.find(book, &(&1[:name] == name))
       assert defn.mode == :evidence, name
       assert is_map_key(defn, :body), name
