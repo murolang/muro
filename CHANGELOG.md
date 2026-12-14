@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.28.3
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
+
+`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
+
+### Package
+
+- `test/fixtures/check-json/` holds the books an external adapter can run.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.3.
+- `muro_visor` depends on `{:muro, "~> 0.28.3"}`.
+- Version 0.28.3.
+
 ## 0.28.1
 
 This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open argument stays on the fuelled walk except where the library clause already decides from a closed zero second argument (`times`, `quot`, and `rem` are `0`, and the first argument stays unread).
