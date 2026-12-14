@@ -44,7 +44,7 @@ Evidence: `not-not`, `and-true`, `and-false`, `or-true`, `or-false`, `and-comm`,
 
 `le-refl` and `le-trans` are evidence. `max`, `min`, and `minus` are `run`. `minus m n` is truncated subtraction: `0` when `n` is larger. `le-max-left` is `m ≤ max m n`. `le-max-right` is `n ≤ max m n`. `max-mono-left` and `max-mono-right` are monotonicity in each argument. `le-min-left` is `min m n ≤ m`. `le-min-right` is `min m n ≤ n`. `minus-le-zero` is `minus m n ≡ 0` when `m ≤ n`. `le-plus-left` is `a ≤ plus a b`. `le-plus-right` is `b ≤ plus a b`. `plus-mono-left` is `plus a c ≤ plus b c` when `a ≤ b`. `plus-mono-right` is `plus c a ≤ plus c b` when `a ≤ b`.
 
-In emitted Elixir, `max`, `min`, and `minus` are the integer operations they compute, and so is `compare` from `ord.muro` ([Emit](emit.md#how-values-look)).
+In emitted Elixir, `max`, `min`, and `minus` are the integer operations they compute, and so is `compare` from `ord.muro` ([Emit](emit.md#how-values-look)). A closed application of each of them reduces as that integer in the checker.
 
 ## list.muro
 
@@ -86,7 +86,7 @@ Check on disk with `mix muro.check lib/muro/std/suc_bin.muro`. Import it with `i
 
 ## word.muro
 
-Unsigned checked arithmetic agrees with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times` is `run internal` here. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions. A different binding is refused. `I64` is outside this book: `toNat` of −1 is 2^64−1.
+Unsigned checked arithmetic agrees with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times`, `quot`, `rem`, `quotGo`, and `remGo` are `run internal` here. `times` is the product. `quot n 0` and `rem n 0` are `0`. On `suc d` they are the quotient and the remainder, and `quotGo` and `remGo` are the steps. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions. A different binding is refused. `I64` is outside this book: `toNat` of −1 is 2^64−1. A closed application of `times`, `quot`, and `rem` reduces as an integer in the checker, by the same pins as the emitted operation, and only when `plus`, `quotGo`, and `remGo` are those pinned definitions ([Emit](emit.md#how-values-look)).
 
 For `U8`, `U32`, and `U64`, and for `addc`, `subc`, and `mulc`, the book gives three lemmas. The body of each is `wlink`.
 

@@ -210,7 +210,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.0`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.1`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -223,7 +223,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.28.0.ez
+mix archive.install muro-0.28.1.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -320,7 +320,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.28.0
+Muro v0.28.1
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -442,7 +442,7 @@ Read every error. The checker reports each definition that fails, in book order,
 - **Reusing an affine variable inside a recursive `def` can be reported as `recursive call does not descend on a smaller argument`.** Before you change your recursion, check whether a non-reusable variable is used twice.
 - **`match` branches must follow the order the constructors were declared in.**
 - **Erased guards cannot rule out `run` branches.** An `evidence` or erased argument does not make a branch of a `run` term unreachable. Encode the invariant in a run-mode indexed type instead ([Indexed data](https://muro-lang.dev/docs/indexed)).
-- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. Prefer machine words when the book allows it ([Machine numbers](https://muro-lang.dev/docs/machine)).
+- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. A closed application of the library runs `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, and `compare` reduces as an integer. Prefer machine words when the book allows it ([Machine numbers](https://muro-lang.dev/docs/machine)).
 - **A `run` that depends on an axiom is refused** and is not emitted. An axiom is `axiom NAME : evidence TYPE` only.
 - **Redefining a prelude name** (`pred`, `plus`, `inj-suc`, `plus_suc`, `sym`, `cong`) replaces it and drops any prelude definition that refers to it.
 

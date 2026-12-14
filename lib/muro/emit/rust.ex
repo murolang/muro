@@ -413,6 +413,23 @@ defmodule Muro.Emit.Rust do
   defp nat_prim_rust(:min, [x, y], _st), do: "    if #{x} < #{y} { #{x} } else { #{y} }"
   defp nat_prim_rust(:minus, [x, y], _st), do: "    if #{x} > #{y} { #{x} - #{y} } else { 0 }"
 
+  defp nat_prim_rust(:times, [x, y], _st) do
+    r = g("n")
+
+    """
+        match #{x}.checked_mul(#{y}) {
+            ::std::option::Option::Some(#{r}) => #{r},
+            ::std::option::Option::None => panic!("muro Nat overflow"),
+        }\
+    """
+  end
+
+  defp nat_prim_rust(:quot, [x, y], _st),
+    do: "    if #{y} == 0 { 0 } else { #{x} / #{y} }"
+
+  defp nat_prim_rust(:rem, [x, y], _st),
+    do: "    if #{y} == 0 { 0 } else { #{x} % #{y} }"
+
   defp nat_prim_rust(:compare, [x, y], st) do
     lt = Map.fetch!(st.ctor_fns, {"Ordering", "lt"})
     eq = Map.fetch!(st.ctor_fns, {"Ordering", "eq"})
