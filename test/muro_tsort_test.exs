@@ -321,7 +321,7 @@ defmodule Muro.TsortTest do
         prefix_size = byte_size(prefix)
 
         case line do
-          <<^prefix::binary-size(prefix_size), node::binary>> -> node
+          <<^prefix::binary-size(^prefix_size), node::binary>> -> node
           _ -> :bad
         end
       end)
