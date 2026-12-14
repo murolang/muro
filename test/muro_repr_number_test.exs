@@ -285,7 +285,8 @@ defmodule Muro.ReprNumberTest do
           &Muro.emit_rust/1,
           &Muro.emit_zig/1,
           &Muro.emit_haskell/1,
-          &Muro.emit_v/1
+          &Muro.emit_v/1,
+          &Muro.emit_bend/1
         ] do
       assert {:ok, files} = emit.(path)
       body = files |> Enum.map(&File.read!/1) |> Enum.join("\n")

@@ -76,7 +76,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ```
 muro check [path.muro ...] [--fuel N]
 muro check --expect-refused NAME [--against PATH] path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|bend|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -131,6 +131,8 @@ The executable never compiles a host application and never starts one. That hold
 `muro emit path.muro --backend lean` writes `<stem>.lean` next to the book and prints that path. `--namespace NAME` sets the Lean namespace. Absent, it is the book stem in UpperCamel. The file needs Lean 4 core only: data types, total run functions, a session as a state machine, a choreography as a monitor, a keyed family as a dispatcher, and each closed evidence equation as a `theorem … := rfl`. That `rfl` is Lean's kernel on the emitted file, not a proof that Muro emit is correct. A step returns `Except`. A stream is refused. The page is [Lean](lean.md).
 
 `muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
+
+`muro emit path.muro --backend bend` writes `<stem>.bend` next to the book and prints that path. The file is one Bend 2 module: data as Data types, runs as total defs, `Nat` as `Nat`, and `U32` as `U32`. A closed Nat above 4294967295 is refused. A binder used twice on one path is marked `+` when its type is Data. `bend --check-only` accepting the file is Bend's checker, not a proof that Muro emit is correct. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This backend is not a manifest kind. The page is [Bend](bend.md).
 
 `muro emit path.muro --backend wgsl` prints the U32 and U8 compute kernels, the F32 element kernels, and the Rust session image. With `--out DIR` it writes `DIR/kernels` and a wgpu crate and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. The page is [GPU](gpu.md).
 

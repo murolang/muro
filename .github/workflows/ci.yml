@@ -119,6 +119,10 @@ jobs:
       MIX_ENV: test
       MURO_REQUIRE_GHC: "1"
       MURO_REQUIRE_V: "1"
+      MURO_REQUIRE_BEND: "1"
+      # The live Bend tests compare the program's output. Bend writes a
+      # daily version note on stderr, and those tests keep stderr.
+      BEND_NO_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -366,6 +370,75 @@ jobs:
 
       - name: V version
         run: v version
+
+      # The release archive is Bend 2.0.41 and its Base library, one
+      # archive for each OS and CPU architecture. The SHA-256 values are
+      # those published on the v2.0.41 release. A warm runner that already
+      # has this prefix skips the download. The binary reads Base from
+      # ../bend2 beside its own directory.
+      - uses: actions/cache@v5
+        with:
+          path: ~/.local/bend-2.0.41
+          key: bend-2.0.41-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Bend 2.0.41
+        run: |
+          set -euo pipefail
+          dest="$HOME/.local/bend-2.0.41"
+          if [ -x "$dest/bin/bend" ]; then
+            ver="$("$dest/bin/bend" version 2>/dev/null | awk '{print $2}' || true)"
+            if [ "$ver" = "2.0.41" ]; then
+              echo "$dest/bin" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          fi
+          os="$(uname -s)-$(uname -m)"
+          case "$os" in
+            Linux-x86_64)
+              archive=bend-2.0.41-linux-x64.tar.gz
+              sum="dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b"
+              ;;
+            Linux-aarch64|Linux-arm64)
+              archive=bend-2.0.41-linux-arm64.tar.gz
+              sum="1e4b6a30b60b5f0186d69230a3d1ffacf7fb01d00e40573880a0c44e6074ee00"
+              ;;
+            Darwin-arm64)
+              archive=bend-2.0.41-darwin-arm64.tar.gz
+              sum="b3a18025cd441230238c7e973703732686761b7d6dc7a365397174865606d8b9"
+              ;;
+            Darwin-x86_64)
+              archive=bend-2.0.41-darwin-x64.tar.gz
+              sum="af6e3ebd4b4c57104af06539f8b0ba6db18762a355a423dbbe667dce52bfde08"
+              ;;
+            *)
+              echo "no Bend 2.0.41 archive for ${os}" >&2
+              exit 1
+              ;;
+          esac
+          rm -rf "$dest"
+          mkdir -p "$dest/src"
+          curl -fL --retry 5 --retry-delay 2 \
+            -o "$dest/src/$archive" \
+            "https://github.com/bendlang/bend/releases/download/v2.0.41/$archive"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dest/src/$archive" | sha256sum -c -
+          else
+            echo "$sum  $dest/src/$archive" | shasum -a 256 -c -
+          fi
+          tar -xzf "$dest/src/$archive" -C "$dest/src"
+          rm -f "$dest/src/$archive"
+          mv "$dest/src/bend/bin" "$dest/src/bend/bend2" "$dest/src/bend/guide" "$dest/"
+          rm -rf "$dest/src"
+          chmod a+x "$dest/bin/bend"
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          ver="$("$dest/bin/bend" version | awk '{print $2}')"
+          if [ "$ver" != "2.0.41" ]; then
+            echo "expected Bend 2.0.41, got ${ver}" >&2
+            exit 1
+          fi
+
+      - name: Bend version
+        run: bend version
 
       - run: mix test --warnings-as-errors
       - name: GPU kernels on the software Vulkan device

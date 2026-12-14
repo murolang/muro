@@ -1,0 +1,2308 @@
+defmodule Muro.Emit.Bend do
+  @moduledoc false
+
+  # Bend 2 image of the data types and closed run functions of a book.
+  #
+  # The image is `Muro.IR.elaborate/2` with `closures: true`. One file,
+  # `import Base`, explicit types. Spec and evidence are omitted.
+  # A binder used at most once on every path is affine, which is Bend's
+  # default. A `:reuse` binder of a Data type that is used twice on some
+  # path is marked `+`. A linear or affine binder is never marked. A
+  # function value used twice is refused: Bend cannot mark it `+`.
+  #
+  # Bend matches only a parameter or a pattern variable, and a let may
+  # not precede that match. The emitter floats matches out of pure
+  # context and pushes a preceding let into the arms. An arm binder
+  # that occurs free in a term placed under that arm is renamed first.
+  # That includes a let alias inlined into the arm, and a let or a pair
+  # open placed under the arm whose binder would shadow the pattern.
+  # A match on a computed value becomes a helper whose first parameter
+  # is that value.
+  # A `let` that opens a computed pair becomes a helper whose parameter
+  # is that pair. A helper that would call the function being defined
+  # is refused, because Bend has no mutual recursion and `@unsafe` is
+  # not emitted.
+  #
+  # A closed Nat literal is `0n` through `4294967295n`. A larger
+  # literal, including `suc` of a literal that would pass that ceiling,
+  # is refused. It is not rewritten as `Nat.add`.
+  #
+  # `bend --check-only` accepting the file is Bend's checker. It is not
+  # a proof that this emitter is correct.
+
+  alias Muro.IR
+
+  @u32_max 4_294_967_295
+  @nat_lit_max 4_294_967_295
+
+  @refuse_kinds [:session, :choreography, :family, :temporal, :conform, :meet]
+
+  @keywords ~w(
+    import type def match case if else let in for with as law open use where
+    and or not true false return data do fn mut
+  )
+
+  @base ~w(
+    Empty Unit Bool Cmp Either Sigma Nat Maybe Result Poll List U32 F32 Char
+    String Array Image Map Pair IO Tool Event Word Quant Type Data Kind
+    False True LT EQ GT Inl Inr Tuple Zero Succ None Some Fail Done Ready Wait
+    Nil Con Chr SNil SCon ALeaf ANode Pix Qua MTip MLeaf MNode
+    muro__cadd muro__cadd_go muro__csub muro__csub_go
+    muro__cmul muro__cmul_ok muro__cmul_b muro__cmul_z
+    muro__div muro__div_go muro__rem muro__rem_go
+  )
+
+  @reserved MapSet.new(@keywords ++ @base)
+
+  @doc false
+  def render(book, path) when is_list(book) and is_binary(path) do
+    book = Muro.Prelude.for_emit(book)
+
+    with :ok <- Muro.Fail.refuse_emit(book),
+         :ok <- refuse_kinds(book) do
+      compile(book, path)
+    end
+  end
+
+  def render(_book, path) when is_binary(path),
+    do: {:error, "#{Path.basename(path)} has no run to emit"}
+
+  defp refuse_kinds(book) do
+    case Enum.find(book, &(Map.get(&1, :kind) in @refuse_kinds)) do
+      nil -> :ok
+      %{kind: kind, name: name} -> {:error, "bend: #{construct(kind)} in #{name}"}
+    end
+  end
+
+  defp construct(:session), do: "session"
+  defp construct(:choreography), do: "choreography"
+  defp construct(:family), do: "keyed family"
+  defp construct(:temporal), do: "temporal formula"
+  defp construct(:conform), do: "conformance"
+  defp construct(:meet), do: "meeting"
+
+  defp compile(book, path) do
+    data_defs = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+    has_run = Enum.any?(book, &(Map.get(&1, :mode) == :run))
+
+    cond do
+      not has_run and data_defs == [] ->
+        {:error, "#{Path.basename(path)} has no run to emit"}
+
+      true ->
+        elaborated =
+          if has_run,
+            do: IR.elaborate(book, closures: true, refuse_f32: true, machine_detail: true),
+            else: {:ok, []}
+
+        case elaborated do
+          {:ok, funs} ->
+            build(book, data_defs, Enum.map(funs, &IR.normalize_fun/1), path)
+
+          {:error, reason} ->
+            {:error, elab_error(reason)}
+        end
+    end
+  end
+
+  defp elab_error({:named, reason, name}) when is_binary(reason) and is_binary(name),
+    do: "bend: unsupported #{human(reason)} in #{name}"
+
+  defp elab_error(reason) when is_binary(reason) do
+    case Regex.run(~r/^c:([A-Za-z0-9_]+): run (\S+)/, reason) do
+      [_, kind, name] -> "bend: unsupported #{human("c:" <> kind)} in #{name}"
+      _ -> "bend: unsupported #{human(reason)}"
+    end
+  end
+
+  defp elab_error(_), do: "bend: unsupported"
+
+  defp human("c:machine"), do: "F32"
+  defp human("c:tensor"), do: "tensor"
+  defp human("c:stream"), do: "stream"
+  defp human("c:string"), do: "string"
+  defp human("c:lambda"), do: "closure"
+  defp human("c:erased"), do: "erased"
+  defp human("c:unsupported"), do: "term"
+  defp human("c:" <> rest), do: rest
+  defp human(other), do: other
+
+  defp build(book, data_defs, funs, path) do
+    try do
+      atoms = Muro.Ast.atoms(book)
+      used = @reserved
+      {type_of, used} = claim_types(data_defs, atoms, used)
+      {ctors, fields, used} = claim_ctors(data_defs, atoms, type_of, used)
+      {fun_of, used} = claim_funs(funs, used)
+      data_kind = data_kinds(data_defs, fields)
+      tparams = Map.new(data_defs, &{&1.name, type_params(&1)})
+
+      env = %{
+        type_of: type_of,
+        ctors: ctors,
+        fields: fields,
+        fun_of: fun_of,
+        rets: Map.new(funs, &{&1.name, &1.ret}),
+        data_kind: data_kind,
+        tparams: tparams,
+        used: used,
+        words: MapSet.new()
+      }
+
+      Enum.each(data_defs, &check_data!(env, &1))
+      Enum.each(funs, &check_fun!(&1))
+
+      case order_funs(funs) do
+        {:error, names} ->
+          {:error, "bend: mutual recursion in #{Enum.join(names, ", ")}"}
+
+        {:ok, ordered} ->
+          by_name = Map.new(funs, &{&1.name, &1})
+
+          {srcs, words} =
+            Enum.map_reduce(ordered, env.words, fn name, words ->
+              {src, words} = emit_fun(env, Map.fetch!(by_name, name), words)
+              {src, words}
+            end)
+
+          data_src = data_source(env, data_defs, atoms)
+          helper_src = word_helpers(words)
+
+          {:ok,
+           header(path) <>
+             join_blocks([data_src, helper_src | srcs])}
+      end
+    catch
+      {:bend, msg} -> {:error, msg}
+    end
+  end
+
+  defp header(path) do
+    vsn = Application.spec(:muro, :vsn) |> to_string()
+    base = Path.basename(path)
+
+    """
+    # Code generated by muro #{vsn}. DO NOT EDIT.
+    # #{base}
+    import Base
+    """
+  end
+
+  defp join_blocks(parts) do
+    parts
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+    |> then(fn s -> if String.ends_with?(s, "\n"), do: s, else: s <> "\n" end)
+  end
+
+  # -- names -----------------------------------------------------------------
+
+  defp claim_types(data_defs, atoms, used) do
+    used = if atoms == [], do: used, else: used
+
+    {map, used} =
+      Enum.map_reduce(data_defs, used, fn d, used ->
+        {bend, used} = claim_ident(d.name, used)
+        {{d.name, bend}, used}
+      end)
+
+    map = Map.new(map)
+
+    {map, used} =
+      if atoms == [] do
+        {map, used}
+      else
+        {bend, used} = claim_ident("Atom", used)
+        {Map.put(map, "Atom", bend), used}
+      end
+
+    {map, used}
+  end
+
+  defp claim_ctors(data_defs, atoms, type_of, used) do
+    {rows, used} =
+      Enum.map_reduce(data_defs, used, fn d, used ->
+        tname = Map.fetch!(type_of, d.name)
+
+        Enum.map_reduce(d.ctors, used, fn c, used ->
+          fields = ctor_fields(c)
+          {cname, used} = claim_ident(tname <> "_" <> ident_base(c.name), used)
+
+          # Field names are local to the constructor. A pattern binder
+          # may reuse the same word.
+          {fb, _} =
+            Enum.map_reduce(Enum.with_index(fields), MapSet.new(), fn {%{name: n} = f, i},
+                                                                      local ->
+              base = if n in [nil, "", "_"], do: "f#{i}", else: ident_base(n)
+              {bend, local} = claim_ident(base, local)
+              {%{f | bend: bend}, local}
+            end)
+
+          {{{d.name, c.name}, cname, fb}, used}
+        end)
+      end)
+
+    {arows, used} =
+      if atoms == [] do
+        {[], used}
+      else
+        tname = Map.fetch!(type_of, "Atom")
+
+        Enum.map_reduce(atoms, used, fn name, used ->
+          {cname, used} = claim_ident(tname <> "_" <> ident_base(name), used)
+          {{{"Atom", name}, cname, []}, used}
+        end)
+      end
+
+    rows = List.flatten(rows) ++ arows
+    ctors = Map.new(rows, fn {key, cname, _} -> {key, cname} end)
+    fields = Map.new(rows, fn {key, _, fb} -> {key, fb} end)
+    {ctors, fields, used}
+  end
+
+  defp claim_funs(funs, used) do
+    Enum.map_reduce(funs, used, fn fun, used ->
+      {bend, used} = claim_ident(fun.name, used)
+      {{fun.name, bend}, used}
+    end)
+    |> then(fn {pairs, used} -> {Map.new(pairs), used} end)
+  end
+
+  defp claim_ident(name, used) do
+    base = ident_base(name)
+    base = if MapSet.member?(@reserved, base), do: base <> "_k", else: base
+    claim(base, used)
+  end
+
+  defp ident_base(name) do
+    if name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/ and not MapSet.member?(@reserved, name) do
+      name
+    else
+      enc = Muro.Emit.Name.encode(name)
+      if enc == "" or MapSet.member?(@reserved, enc), do: enc <> "_k", else: enc
+    end
+  end
+
+  defp claim(base, used) do
+    if MapSet.member?(used, base),
+      do: claim_n(base, 2, used),
+      else: {base, MapSet.put(used, base)}
+  end
+
+  defp claim_n(base, n, used) do
+    cand = "#{base}_#{n}"
+
+    if MapSet.member?(used, cand),
+      do: claim_n(base, n + 1, used),
+      else: {cand, MapSet.put(used, cand)}
+  end
+
+  defp ctor_fields(c) do
+    c.type
+    |> telescope()
+    |> Enum.reject(fn {q, _ast, _x} -> q == :erased or IR.erased_qty?(q) end)
+    |> Enum.map(fn {q, ast, x} ->
+      %{name: x, grade: IR.live_grade(q), ast: ast, bend: nil, lay: nil}
+    end)
+  end
+
+  defp telescope(t), do: telescope(t, [])
+  defp telescope({:pi, q, a, x, b}, acc), do: telescope(b, [{q, a, x} | acc])
+  defp telescope(_t, acc), do: Enum.reverse(acc)
+
+  defp type_params(d) do
+    Enum.flat_map(Map.get(d, :params, []), fn
+      {_q, x, a} when is_binary(x) -> if type_type?(a), do: [x], else: []
+      _ -> []
+    end)
+  end
+
+  defp type_type?(:typ), do: true
+  defp type_type?({:ann, t, _}), do: type_type?(t)
+  defp type_type?(_), do: false
+
+  # -- layouts ---------------------------------------------------------------
+
+  defp data_kinds(data_defs, fields) do
+    names = Enum.map(data_defs, & &1.name)
+    env0 = %{data: Map.new(data_defs, &{&1.name, &1}), data_kind: %{}}
+
+    direct =
+      Enum.reduce(data_defs, %{}, fn d, acc ->
+        tparams = MapSet.new(type_params(d))
+
+        kind =
+          Enum.any?(d.ctors, fn c ->
+            Enum.any?(Map.get(fields, {d.name, c.name}, []), fn f ->
+              lay = ast_lay(env0, f.ast, tparams)
+              typeish?(lay)
+            end)
+          end)
+
+        Map.put(acc, d.name, if(kind, do: :type, else: :data))
+      end)
+
+    grow_kinds(names, fields, direct)
+  end
+
+  defp typeish?({:fn, _, _}), do: true
+  defp typeish?({:stream, _}), do: true
+  defp typeish?(_), do: false
+
+  defp grow_kinds(names, fields, kinds) do
+    more =
+      Enum.reduce(names, kinds, fn n, acc ->
+        hit =
+          Enum.any?(Map.keys(fields), fn
+            {^n, _} = key ->
+              Enum.any?(fields[key], &field_typeish?(&1, acc))
+
+            _ ->
+              false
+          end)
+
+        if hit, do: Map.put(acc, n, :type), else: acc
+      end)
+
+    if more == kinds, do: kinds, else: grow_kinds(names, fields, more)
+  end
+
+  defp field_typeish?(%{lay: lay}, kinds) when lay != nil, do: mentions_type?(lay, kinds)
+
+  defp field_typeish?(%{ast: ast}, kinds) do
+    mentions_type?(ast, kinds)
+  end
+
+  defp mentions_type?({:data, n}, kinds), do: Map.get(kinds, n) == :type
+
+  defp mentions_type?({:data, n, args}, kinds),
+    do: Map.get(kinds, n) == :type or Enum.any?(args, &mentions_type?(&1, kinds))
+
+  defp mentions_type?({:var, n}, kinds) when is_binary(n), do: Map.get(kinds, n) == :type
+  defp mentions_type?({:def, n}, kinds) when is_binary(n), do: Map.get(kinds, n) == :type
+  defp mentions_type?({:fn, _, _}, _), do: true
+  defp mentions_type?({:stream, _}, _), do: true
+
+  defp mentions_type?(t, kinds) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&mentions_type?(&1, kinds))
+
+  defp mentions_type?(t, kinds) when is_list(t), do: Enum.any?(t, &mentions_type?(&1, kinds))
+  defp mentions_type?(_, _), do: false
+
+  defp check_data!(env, d) do
+    tparams = MapSet.new(type_params(d))
+
+    Enum.each(d.ctors, fn c ->
+      Enum.each(Map.get(env.fields, {d.name, c.name}, []), fn f ->
+        lay = ast_lay(%{data: %{d.name => d}}, f.ast, tparams)
+        check_lay!(lay, d.name)
+      end)
+    end)
+  end
+
+  defp check_fun!(fun) do
+    Enum.each(fun.params, fn p -> check_lay!(IR.param_lay(p), fun.name) end)
+    check_lay!(fun.ret, fun.name)
+    check_term!(fun.body, fun.name)
+  end
+
+  defp check_lay!(:u8, where), do: bend!("unsupported U8 in #{where}")
+  defp check_lay!(:u64, where), do: bend!("unsupported U64 in #{where}")
+  defp check_lay!(:i64, where), do: bend!("unsupported I64 in #{where}")
+  defp check_lay!(:slice, where), do: bend!("unsupported bytes in #{where}")
+  defp check_lay!(:f32, where), do: bend!("unsupported F32 in #{where}")
+  defp check_lay!({:stream, _}, where), do: bend!("unsupported stream in #{where}")
+  defp check_lay!(:opaque, where), do: bend!("unsupported opaque in #{where}")
+  defp check_lay!({:opt, p}, where), do: check_lay!(p, where)
+
+  defp check_lay!({:pair, a, b}, where),
+    do:
+      (
+        check_lay!(a, where)
+        check_lay!(b, where)
+      )
+
+  defp check_lay!({:fn, a, b}, where),
+    do:
+      (
+        check_lay!(a, where)
+        check_lay!(b, where)
+      )
+
+  defp check_lay!({:data, _, args}, where) when is_list(args),
+    do: Enum.each(args, &check_lay!(&1, where))
+
+  defp check_lay!(_, _), do: :ok
+
+  defp check_term!(t, where) do
+    case t do
+      {:stream, _, _, _} ->
+        bend!("unsupported stream in #{where}")
+
+      {:stream, _} ->
+        bend!("unsupported stream in #{where}")
+
+      {:uncons, _} ->
+        bend!("unsupported stream in #{where}")
+
+      {:f32, _, _} ->
+        bend!("unsupported F32 in #{where}")
+
+      {:byt, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:bcat, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:blen, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:beq, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:bsub, _, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:bget, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:btil, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:baft, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:bunc, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:bfold, _, _, _, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:sbytes, _} ->
+        bend!("unsupported bytes in #{where}")
+
+      {:wrd, k, op, _} when k in [:u8, :u64, :i64] and op not in [true, false, :none] ->
+        bend!("unsupported #{word_name(k)} in #{where}")
+
+      other when is_tuple(other) ->
+        other |> Tuple.to_list() |> Enum.each(&check_term!(&1, where))
+
+      other when is_list(other) ->
+        Enum.each(other, &check_term!(&1, where))
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp word_name(:u8), do: "U8"
+  defp word_name(:u64), do: "U64"
+  defp word_name(:i64), do: "I64"
+
+  defp ast_lay(_env, :nat, _), do: :nat
+  defp ast_lay(_env, :unit, _), do: :unit
+  defp ast_lay(_env, :empty, _), do: :empty
+  defp ast_lay(_env, :string, _), do: :string
+  defp ast_lay(_env, :bytes, _), do: :slice
+  defp ast_lay(_env, :slice, _), do: :slice
+  defp ast_lay(_env, :i64, _), do: :i64
+  defp ast_lay(_env, :atom, _), do: {:data, "Atom"}
+  defp ast_lay(_env, {:word, {:ty, k}, []}, _) when k in [:u8, :u32, :u64], do: k
+  defp ast_lay(_env, {:word, :bool, []}, _), do: :wbool
+  defp ast_lay(_env, {:word, {:optk, k}, []}, _), do: {:opt, k}
+  defp ast_lay(_env, {:word, :opt, [a]}, tp), do: {:opt, ast_lay(%{data: %{}}, a, tp)}
+  defp ast_lay(env, {:ann, t, _}, tp), do: ast_lay(env, t, tp)
+  defp ast_lay(env, {:prod, a, b}, tp), do: {:pair, ast_lay(env, a, tp), ast_lay(env, b, tp)}
+
+  defp ast_lay(env, {:pi, q, a, _x, b}, tp) do
+    if q == :erased or IR.erased_qty?(q),
+      do: ast_lay(env, b, tp),
+      else: {:fn, ast_lay(env, a, tp), ast_lay(env, b, tp)}
+  end
+
+  defp ast_lay(env, {:stream, a}, tp), do: {:stream, ast_lay(env, a, tp)}
+  defp ast_lay(env, {:var, n}, tp), do: var_lay(env, n, tp)
+  defp ast_lay(env, {:def, n}, tp), do: var_lay(env, n, tp)
+
+  defp ast_lay(env, {:app, _, _} = t, tp) do
+    {head, args} = spine(t, [])
+
+    case ast_lay(env, head, tp) do
+      {:data, name, []} -> {:data, name, Enum.map(args, &ast_lay(env, &1, tp))}
+      _ -> :opaque
+    end
+  end
+
+  defp ast_lay(_, _, _), do: :opaque
+
+  defp var_lay(_env, n, tp) do
+    cond do
+      MapSet.member?(tp, n) -> {:tparam, n}
+      true -> {:data, n, []}
+    end
+  end
+
+  defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
+  defp spine(head, acc), do: {head, acc}
+
+  defp lay_kind(env, lay) do
+    case lay do
+      {:fn, _, _} ->
+        :type
+
+      {:stream, _} ->
+        :type
+
+      :opaque ->
+        :type
+
+      :slice ->
+        :type
+
+      {:pair, a, b} ->
+        if(lay_kind(env, a) == :data and lay_kind(env, b) == :data, do: :data, else: :type)
+
+      {:opt, p} ->
+        lay_kind(env, p)
+
+      {:data, n} ->
+        Map.get(env.data_kind, n, :data)
+
+      {:data, n, _} ->
+        Map.get(env.data_kind, n, :data)
+
+      {:tparam, _} ->
+        :data
+
+      _ ->
+        :data
+    end
+  end
+
+  # -- order -----------------------------------------------------------------
+
+  defp order_funs(funs) do
+    names = Enum.map(funs, & &1.name)
+    index = Map.new(Enum.with_index(names))
+    known = MapSet.new(names)
+
+    deps =
+      Map.new(funs, fn f ->
+        {f.name,
+         f.body
+         |> calls()
+         |> Enum.filter(&(&1 != f.name and MapSet.member?(known, &1)))
+         |> Enum.uniq()}
+      end)
+
+    ready = Enum.filter(names, &(deps[&1] == [])) |> Enum.sort_by(&index[&1])
+    emit_ready(ready, deps, index, MapSet.new(), [])
+  end
+
+  defp emit_ready([], deps, index, seen, acc) do
+    rest = deps |> Map.keys() |> Enum.reject(&MapSet.member?(seen, &1))
+
+    if rest == [] do
+      {:ok, Enum.reverse(acc)}
+    else
+      {:error, Enum.sort_by(rest, &index[&1])}
+    end
+  end
+
+  defp emit_ready([n | ready], deps, index, seen, acc) do
+    seen = MapSet.put(seen, n)
+
+    fresh =
+      deps
+      |> Enum.filter(fn {m, ds} ->
+        not MapSet.member?(seen, m) and Enum.all?(ds, &MapSet.member?(seen, &1))
+      end)
+      |> Enum.map(&elem(&1, 0))
+
+    ready =
+      (ready ++ fresh)
+      |> Enum.uniq()
+      |> Enum.sort_by(&index[&1])
+
+    emit_ready(ready, deps, index, seen, [n | acc])
+  end
+
+  defp calls(t), do: calls(t, []) |> Enum.reverse() |> Enum.uniq()
+  defp calls({:call, name, args}, acc) when is_binary(name), do: calls(args, [name | acc])
+  defp calls(t, acc) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.reduce(acc, &calls/2)
+  defp calls(t, acc) when is_list(t), do: Enum.reduce(t, acc, &calls/2)
+  defp calls(_, acc), do: acc
+
+  # -- data source -----------------------------------------------------------
+
+  defp data_source(env, data_defs, atoms) do
+    atom_src =
+      if atoms == [] do
+        ""
+      else
+        tname = Map.fetch!(env.type_of, "Atom")
+        ctors = Enum.map(atoms, &"  #{Map.fetch!(env.ctors, {"Atom", &1})}{}")
+        "type #{tname} is Data:\n" <> Enum.join(ctors, "\n") <> "\n"
+      end
+
+    rows =
+      Enum.map(data_defs, fn d ->
+        tname = Map.fetch!(env.type_of, d.name)
+        params = Map.fetch!(env.tparams, d.name)
+        kind = Map.get(env.data_kind, d.name, :data)
+        pk = if kind == :data, do: "Data", else: "Type"
+
+        head =
+          case params do
+            [] -> "type #{tname} is #{pk}:"
+            ps -> "type #{tname}<" <> Enum.map_join(ps, ", ", &"-#{&1}: #{pk}") <> "> is #{pk}:"
+          end
+
+        ctors =
+          Enum.map(d.ctors, fn c ->
+            cname = Map.fetch!(env.ctors, {d.name, c.name})
+            fs = Map.get(env.fields, {d.name, c.name}, [])
+
+            inner =
+              Enum.map_join(
+                fs,
+                ", ",
+                &"#{&1.bend}: #{ty(env, ast_lay(%{data: env}, &1.ast, MapSet.new(params)), kind)}"
+              )
+
+            "  #{cname}{#{inner}}"
+          end)
+
+        body = if ctors == [], do: "", else: "\n" <> Enum.join(ctors, "\n")
+        head <> body <> "\n"
+      end)
+
+    atom_src <> Enum.join(rows, "\n")
+  end
+
+  defp ty(env, lay, quant \\ :data) do
+    case lay do
+      :nat -> "Nat"
+      :unit -> "Unit"
+      :empty -> "Empty"
+      :wbool -> "Bool"
+      :u32 -> "U32"
+      :string -> "String"
+      {:tparam, n} -> n
+      {:pair, a, b} -> "(#{ty(env, a, quant)} & #{ty(env, b, quant)})"
+      {:fn, a, b} -> "(#{ty(env, a, :type)} -> #{ty(env, b, :type)})"
+      {:opt, p} -> "Maybe<#{maybe_q(env, p)}, #{ty(env, p, quant)}>"
+      {:data, n} -> render_data(env, n, [])
+      {:data, n, args} -> render_data(env, n, args)
+      other -> bend!("unsupported #{inspect(other)} in a type")
+    end
+  end
+
+  defp maybe_q(env, p), do: if(lay_kind(env, p) == :data, do: "&2", else: "&1")
+
+  defp render_data(env, n, args) do
+    tname = Map.get(env.type_of, n) || bend!("unsupported data #{n} in a type")
+    params = Map.get(env.tparams, n, [])
+    kind = Map.get(env.data_kind, n, :data)
+
+    type_args =
+      case {params, args} do
+        {[], _} ->
+          []
+
+        {ps, []} ->
+          ps
+
+        {ps, args} when length(args) == length(ps) ->
+          Enum.map(args, &ty(env, &1, kind))
+
+        {ps, args} ->
+          # Value indices sit in the spine beside Type parameters. Keep
+          # one argument per Type parameter, from the right, which is
+          # where a trailing Type parameter lands.
+          args |> Enum.take(-length(ps)) |> Enum.map(&ty(env, &1, kind))
+      end
+
+    case type_args do
+      [] -> tname
+      xs when kind == :data -> "#{tname}<" <> Enum.join(xs, ", ") <> ">"
+      xs -> "#{tname}<" <> Enum.join(xs, ", ") <> ">"
+    end
+  end
+
+  # -- functions -------------------------------------------------------------
+
+  defp emit_fun(env, fun, words) do
+    params = fun.params
+    body = float_term(fun.body, Enum.map(params, &IR.param_name/1))
+    bend = Map.fetch!(env.fun_of, fun.name)
+
+    case rec_plan(fun.name, params, body) do
+      :refuse ->
+        bend!("recursion in #{fun.name} is not structural")
+
+      :direct ->
+        {src, words, _calls, _used} =
+          emit_one(env, fun, bend, params, body, bend, params, words)
+
+        {src, words}
+
+      {:reorder, order} ->
+        rec_params = Enum.map(order, &Enum.at(params, &1))
+        body = rewrite_self(body, fun.name, order)
+        {rec, used} = claim_ident(bend <> "_rec", env.used)
+        env = %{env | used: used}
+
+        {rec_src, words, _calls, _used} =
+          emit_one(env, fun, rec, rec_params, body, rec, rec_params, words)
+
+        wrap = wrapper(env, fun, bend, params, rec, rec_params)
+        {rec_src <> "\n" <> wrap, words}
+    end
+  end
+
+  defp emit_one(env, fun, bend_name, sig_params, body, self_name, self_params, words) do
+    plus = plus_params(env, fun.name, sig_params, body)
+
+    st = %{
+      env: env,
+      fun: fun.name,
+      self: self_name,
+      self_params: self_params,
+      locals: %{},
+      legal: MapSet.new(Enum.map(sig_params, &IR.param_name/1)),
+      helpers: [],
+      n: 0,
+      calls_self: false,
+      words: words,
+      depth: 0,
+      ret: fun.ret
+    }
+
+    {local_rows, st} =
+      Enum.map_reduce(sig_params, st, fn p, st ->
+        src = IR.param_name(p)
+        {b, st} = bind_name(st, src)
+        mark = if MapSet.member?(plus, src), do: "+", else: ""
+        row = "#{mark}#{b}: #{ty(env, IR.param_lay(p))}"
+        st = put_local(st, src, b, IR.param_lay(p), IR.param_grade(p))
+        {row, st}
+      end)
+
+    {text, st} = emit_block(st, body)
+
+    note = if Map.get(fun, :export, true) == false, do: "# run internal #{fun.name}\n", else: ""
+
+    src =
+      note <>
+        Enum.join(Enum.reverse(st.helpers), "\n") <>
+        if(st.helpers == [], do: "", else: "\n") <>
+        "def #{bend_name}(#{Enum.join(local_rows, ", ")}) -> #{ty(env, fun.ret)}:\n" <>
+        indent(text, 1) <>
+        "\n"
+
+    {src, st.words, st.calls_self, st.env.used}
+  end
+
+  defp wrapper(env, fun, bend, params, rec, rec_params) do
+    {named, _} =
+      Enum.map_reduce(params, MapSet.new(), fn p, used ->
+        src = IR.param_name(p)
+        {b, used} = claim_ident(src, used)
+        {{src, b, IR.param_lay(p)}, used}
+      end)
+
+    by_src = Map.new(named, fn {src, b, _lay} -> {src, b} end)
+    rows = Enum.map(named, fn {_src, b, lay} -> "#{b}: #{ty(env, lay)}" end)
+    args = Enum.map_join(rec_params, ", ", fn p -> Map.fetch!(by_src, IR.param_name(p)) end)
+
+    "def #{bend}(#{Enum.join(rows, ", ")}) -> #{ty(env, fun.ret)}:\n  #{rec}(#{args})\n"
+  end
+
+  defp plus_params(env, fname, params, body) do
+    counts = uses(body)
+
+    Enum.reduce(params, MapSet.new(), fn p, acc ->
+      src = IR.param_name(p)
+      n = Map.get(counts, src, 0)
+      grade = IR.param_grade(p)
+      lay = IR.param_lay(p)
+
+      cond do
+        n <= 1 ->
+          acc
+
+        grade in [:linear, :affine] ->
+          bend!("#{grade} #{src} used more than once in #{fname}")
+
+        lay_kind(env, lay) != :data ->
+          bend!("function #{src} used more than once in #{fname}")
+
+        true ->
+          MapSet.put(acc, src)
+      end
+    end)
+  end
+
+  defp bind_name(st, src) do
+    {b, used} = claim_ident(src, st.env.used)
+    {b, %{st | env: %{st.env | used: used}}}
+  end
+
+  defp put_local(st, src, bend, lay, grade) do
+    %{st | locals: Map.put(st.locals, src, %{bend: bend, lay: lay, grade: grade})}
+  end
+
+  # -- recursion shape -------------------------------------------------------
+
+  defp rec_plan(name, params, body) do
+    shapes = self_shapes(body, name, params, %{})
+
+    cond do
+      shapes == [] ->
+        :direct
+
+      Enum.all?(shapes, &shrinks_first?/1) ->
+        :direct
+
+      true ->
+        n = length(params)
+
+        case Enum.find(0..(n - 1)//1, fn i ->
+               order = [i | Enum.to_list(0..(n - 1)//1) -- [i]]
+
+               Enum.all?(shapes, fn shape ->
+                 re = Enum.map(order, &Enum.at(shape, &1))
+                 shrinks_first?(re)
+               end)
+             end) do
+          nil -> :refuse
+          i -> {:reorder, [i | Enum.to_list(0..(n - 1)//1) -- [i]]}
+        end
+    end
+  end
+
+  defp shrinks_first?(tags) do
+    case Enum.drop_while(tags, &(&1 == :same)) do
+      [:shrink | _] -> true
+      _ -> false
+    end
+  end
+
+  defp self_shapes(term, name, params, smaller) do
+    case term do
+      {:call, ^name, args} ->
+        [shape_of(args, params, smaller)]
+
+      {:match, {:var, v}, _k, arms} ->
+        origin = origin_of(v, params, smaller)
+
+        Enum.flat_map(arms, fn {:arm, _, binders, body} ->
+          smaller2 =
+            if origin == nil do
+              smaller
+            else
+              Enum.reduce(binders, smaller, &Map.put(&2, &1, origin))
+            end
+
+          self_shapes(body, name, params, smaller2)
+        end)
+
+      {:let, x, _, _, val, body} ->
+        self_shapes(val, name, params, smaller) ++
+          self_shapes(body, name, params, Map.delete(smaller, x))
+
+      {:letp, a, b, {:var, v}, body} ->
+        origin = origin_of(v, params, smaller)
+
+        smaller2 =
+          if origin == nil do
+            smaller
+          else
+            smaller |> Map.put(a, origin) |> Map.put(b, origin)
+          end
+
+        self_shapes(body, name, params, smaller2)
+
+      {:lam, x, _, _, body} ->
+        self_shapes(body, name, params, Map.delete(smaller, x))
+
+      t when is_tuple(t) ->
+        t |> Tuple.to_list() |> Enum.flat_map(&self_shapes(&1, name, params, smaller))
+
+      t when is_list(t) ->
+        Enum.flat_map(t, &self_shapes(&1, name, params, smaller))
+
+      _ ->
+        []
+    end
+  end
+
+  defp origin_of(v, params, smaller) do
+    idx = Enum.find_index(params, &(IR.param_name(&1) == v))
+    idx || Map.get(smaller, v)
+  end
+
+  defp shape_of(args, params, smaller) do
+    Enum.map(Enum.zip(args, Enum.with_index(params)), fn {arg, {p, i}} ->
+      pname = IR.param_name(p)
+
+      case arg do
+        {:var, ^pname} -> :same
+        {:var, v} -> if Map.get(smaller, v) == i, do: :shrink, else: :change
+        _ -> :change
+      end
+    end)
+  end
+
+  # -- float -----------------------------------------------------------------
+
+  # `extra` is the enclosing parameters. A fresh arm name must not reuse
+  # one of them, even when that parameter is absent from this subterm.
+  defp float_term(t, extra) do
+    taken = MapSet.union(name_set(t), MapSet.new(extra))
+    {t, _} = float_one(t, 0, taken)
+    t
+  end
+
+  defp float_one(_t, d, _taken) when d > 400, do: bend!("unsupported match position")
+
+  defp float_one({:let, _x, :erased, _, _, body}, d, taken), do: float_one(body, d + 1, taken)
+
+  defp float_one({:let, x, _lay, _g, {:var, y}, body}, d, taken) do
+    {body, taken} = subst(body, x, {:var, y}, taken)
+    float_one(body, d + 1, taken)
+  end
+
+  defp float_one({:let, x, lay, g, val, body}, d, taken) do
+    {val, taken} = float_one(val, d + 1, taken)
+    {body, taken} = float_one(body, d + 1, taken)
+
+    cond do
+      match?(val) ->
+        {s, k, arms} = unpack(val)
+
+        {arms, taken} =
+          shield(arms, body, [x], taken, fn ab -> {:let, x, lay, g, ab, body} end)
+
+        float_one({:match, s, k, arms}, d + 1, taken)
+
+      match?(body) ->
+        {s, k, arms} = unpack(body)
+
+        if mentions?(s, x) do
+          {{:let, x, lay, g, val, body}, taken}
+        else
+          {arms, taken} =
+            shield(arms, val, [x], taken, fn ab -> {:let, x, lay, g, val, ab} end)
+
+          float_one({:match, s, k, arms}, d + 1, taken)
+        end
+
+      true ->
+        {{:let, x, lay, g, val, body}, taken}
+    end
+  end
+
+  defp float_one({:letp, a, b, e, body}, d, taken) do
+    {e, taken} = float_one(e, d + 1, taken)
+    {body, taken} = float_one(body, d + 1, taken)
+
+    cond do
+      match?(e) ->
+        {s, k, arms} = unpack(e)
+
+        {arms, taken} =
+          shield(arms, body, [a, b], taken, fn ab -> {:letp, a, b, ab, body} end)
+
+        float_one({:match, s, k, arms}, d + 1, taken)
+
+      match?(body) ->
+        {s, k, arms} = unpack(body)
+
+        if mentions?(s, a) or mentions?(s, b) do
+          {{:letp, a, b, e, body}, taken}
+        else
+          {arms, taken} =
+            shield(arms, e, [a, b], taken, fn ab -> {:letp, a, b, e, ab} end)
+
+          float_one({:match, s, k, arms}, d + 1, taken)
+        end
+
+      match?({:pair, _, _}, e) ->
+        {:pair, p, q} = e
+
+        float_one(
+          {:let, a, :opaque, :reuse, p, {:let, b, :opaque, :reuse, q, body}},
+          d + 1,
+          taken
+        )
+
+      true ->
+        {{:letp, a, b, e, body}, taken}
+    end
+  end
+
+  defp float_one({:match, s, k, arms}, d, taken) do
+    {s, taken} = float_one(s, d + 1, taken)
+
+    {arms, taken} =
+      Enum.map_reduce(arms, taken, fn {:arm, c, bs, b}, taken ->
+        {b, taken} = float_one(b, d + 1, taken)
+        {{:arm, c, bs, b}, taken}
+      end)
+
+    case s do
+      {:match, s2, k2, arms2} ->
+        # The outer arms move under the scrutinee's binders. Rename
+        # those binders where the outer arms mention them. The outer
+        # arms keep their own names.
+        {arms2, taken} =
+          shield(arms2, arms, [], taken, fn ab -> {:match, ab, k, arms} end)
+
+        float_one({:match, s2, k2, arms2}, d + 1, taken)
+
+      _ ->
+        {{:match, s, k, arms}, taken}
+    end
+  end
+
+  defp float_one({:lam, n, lay, g, body}, d, taken) do
+    {body, taken} = float_one(body, d + 1, taken)
+    {{:lam, n, lay, g, body}, taken}
+  end
+
+  defp float_one({:appv, {:lam, n, lay, g, body}, arg}, d, taken),
+    do: float_one({:let, n, lay, g, arg, body}, d + 1, taken)
+
+  defp float_one({:su, t}, d, taken), do: hoist_one(t, d, taken, &{:su, &1})
+  defp float_one({:slen, t}, d, taken), do: hoist_one(t, d, taken, &{:slen, &1})
+
+  defp float_one({:pair, a, b}, d, taken),
+    do: hoist_two(a, b, d, taken, fn a, b -> {:pair, a, b} end)
+
+  defp float_one({:scat, a, b}, d, taken),
+    do: hoist_two(a, b, d, taken, fn a, b -> {:scat, a, b} end)
+
+  defp float_one({:seq, a, b}, d, taken),
+    do: hoist_two(a, b, d, taken, fn a, b -> {:seq, a, b} end)
+
+  defp float_one({:appv, f, a}, d, taken),
+    do: hoist_two(f, a, d, taken, fn f, a -> {:appv, f, a} end)
+
+  defp float_one({:call, name, args}, d, taken), do: hoist_args([:call, name], args, d, taken)
+  defp float_one({:con, a, b, args}, d, taken), do: hoist_args([:con, a, b], args, d, taken)
+  defp float_one({:wrd, k, op, args}, d, taken), do: hoist_args([:wrd, k, op], args, d, taken)
+  defp float_one(t, _d, taken), do: {t, taken}
+
+  defp hoist_one(t, d, taken, wrap) do
+    case float_one(t, d + 1, taken) do
+      {{:match, s, k, arms}, taken} ->
+        {arms, taken} = shield(arms, [], [], taken, wrap)
+        float_one({:match, s, k, arms}, d + 1, taken)
+
+      {t, taken} ->
+        {wrap.(t), taken}
+    end
+  end
+
+  defp hoist_two(a, b, d, taken, wrap) do
+    case float_one(a, d + 1, taken) do
+      {{:match, s, k, arms}, taken} ->
+        {arms, taken} = shield(arms, b, [], taken, fn ab -> wrap.(ab, b) end)
+        float_one({:match, s, k, arms}, d + 1, taken)
+
+      {a, taken} ->
+        case float_one(b, d + 1, taken) do
+          {{:match, s, k, arms}, taken} ->
+            {arms, taken} = shield(arms, a, [], taken, fn ab -> wrap.(a, ab) end)
+            float_one({:match, s, k, arms}, d + 1, taken)
+
+          {b, taken} ->
+            {wrap.(a, b), taken}
+        end
+    end
+  end
+
+  defp hoist_args(prefix, args, d, taken) do
+    case hoist_list(args, [], d, taken) do
+      {{:match, s, k, arms}, taken} ->
+        # The call name adds no free variable. The arm list is already
+        # renamed against the other arguments.
+        arms =
+          Enum.map(arms, fn {:arm, c, bs, ab} ->
+            {:arm, c, bs, List.to_tuple(prefix ++ [ab])}
+          end)
+
+        float_one({:match, s, k, arms}, d + 1, taken)
+
+      {args, taken} ->
+        {List.to_tuple(prefix ++ [args]), taken}
+    end
+  end
+
+  defp hoist_list([], acc, _d, taken), do: {Enum.reverse(acc), taken}
+
+  defp hoist_list([h | t], acc, d, taken) do
+    case float_one(h, d + 1, taken) do
+      {{:match, s, k, arms}, taken} ->
+        foreign = Enum.reverse(acc) ++ t
+
+        {arms, taken} =
+          shield(arms, foreign, [], taken, fn ab -> Enum.reverse(acc) ++ [ab | t] end)
+
+        {{:match, s, k, arms}, taken}
+
+      {h, taken} ->
+        hoist_list(t, [h | acc], d, taken)
+    end
+  end
+
+  # Place `foreign` under each arm. Rename an arm binder that occurs
+  # free in `foreign`, or that is about to be shadowed by a binder in
+  # `also`, and substitute that fresh name through the arm.
+  defp shield(arms, foreign, also, taken, rebuild) do
+    Enum.map_reduce(arms, taken, fn {:arm, c, bs, body}, taken ->
+      {bs, body, taken} = avoid(bs, body, foreign, also, taken)
+      {{:arm, c, bs, rebuild.(body)}, taken}
+    end)
+  end
+
+  defp avoid(bs, body, foreign, also, taken) do
+    conflicts = MapSet.union(free_set(foreign), MapSet.new(also))
+
+    taken =
+      taken
+      |> MapSet.union(name_set(body))
+      |> MapSet.union(name_set(foreign))
+      |> MapSet.union(MapSet.new(bs))
+      |> MapSet.union(MapSet.new(also))
+
+    Enum.reduce(bs, {[], body, taken}, fn b, {acc, body, taken} ->
+      if MapSet.member?(conflicts, b) do
+        {fresh, taken} = freshen(b, taken)
+        {acc ++ [fresh], rename_var(body, b, fresh), taken}
+      else
+        {acc ++ [b], body, taken}
+      end
+    end)
+  end
+
+  defp freshen(base, taken), do: freshen(base, 2, taken)
+
+  defp freshen(base, n, taken) do
+    cand = "#{base}_#{n}"
+
+    if MapSet.member?(taken, cand) do
+      freshen(base, n + 1, taken)
+    else
+      {cand, MapSet.put(taken, cand)}
+    end
+  end
+
+  defp match?({:match, _, _, _}), do: true
+  defp match?(_), do: false
+  defp unpack({:match, s, k, arms}), do: {s, k, arms}
+
+  defp subst({:var, x}, x, v, taken), do: {v, taken}
+  defp subst({:var, y}, _x, _v, taken), do: {{:var, y}, taken}
+
+  defp subst({:let, x, lay, g, val, body}, x, v, taken) do
+    {val, taken} = subst(val, x, v, taken)
+    {{:let, x, lay, g, val, body}, taken}
+  end
+
+  defp subst({:let, y, lay, g, val, body}, x, v, taken) do
+    {val, taken} = subst(val, x, v, taken)
+    {[y2], body, taken} = avoid([y], body, v, [], taken)
+    {body, taken} = subst(body, x, v, taken)
+    {{:let, y2, lay, g, val, body}, taken}
+  end
+
+  defp subst({:lam, x, lay, g, body}, x, _v, taken), do: {{:lam, x, lay, g, body}, taken}
+
+  defp subst({:lam, y, lay, g, body}, x, v, taken) do
+    {[y2], body, taken} = avoid([y], body, v, [], taken)
+    {body, taken} = subst(body, x, v, taken)
+    {{:lam, y2, lay, g, body}, taken}
+  end
+
+  defp subst({:letp, a, b, e, body}, x, v, taken) when x in [a, b] do
+    {e, taken} = subst(e, x, v, taken)
+    {{:letp, a, b, e, body}, taken}
+  end
+
+  defp subst({:letp, a, b, e, body}, x, v, taken) do
+    {e, taken} = subst(e, x, v, taken)
+    {[a2, b2], body, taken} = avoid([a, b], body, v, [], taken)
+    {body, taken} = subst(body, x, v, taken)
+    {{:letp, a2, b2, e, body}, taken}
+  end
+
+  defp subst({:match, s, k, arms}, x, v, taken) do
+    {s, taken} = subst(s, x, v, taken)
+    {arms, taken} = Enum.map_reduce(arms, taken, fn arm, taken -> subst(arm, x, v, taken) end)
+    {{:match, s, k, arms}, taken}
+  end
+
+  defp subst({:arm, c, bs, b}, x, v, taken) do
+    if x in bs do
+      {{:arm, c, bs, b}, taken}
+    else
+      {bs, b, taken} = avoid(bs, b, v, [], taken)
+      {b, taken} = subst(b, x, v, taken)
+      {{:arm, c, bs, b}, taken}
+    end
+  end
+
+  defp subst(t, x, v, taken) when is_tuple(t) do
+    {els, taken} =
+      t
+      |> Tuple.to_list()
+      |> Enum.map_reduce(taken, fn el, taken -> subst(el, x, v, taken) end)
+
+    {List.to_tuple(els), taken}
+  end
+
+  defp subst(t, x, v, taken) when is_list(t) do
+    Enum.map_reduce(t, taken, fn el, taken -> subst(el, x, v, taken) end)
+  end
+
+  defp subst(t, _x, _v, taken), do: {t, taken}
+
+  defp rename_var({:var, x}, x, y), do: {:var, y}
+  defp rename_var({:var, z}, _x, _y), do: {:var, z}
+
+  defp rename_var({:let, x, lay, g, val, body}, x, y),
+    do: {:let, x, lay, g, rename_var(val, x, y), body}
+
+  defp rename_var({:let, z, lay, g, val, body}, x, y),
+    do: {:let, z, lay, g, rename_var(val, x, y), rename_var(body, x, y)}
+
+  defp rename_var({:lam, x, lay, g, body}, x, _y), do: {:lam, x, lay, g, body}
+  defp rename_var({:lam, z, lay, g, body}, x, y), do: {:lam, z, lay, g, rename_var(body, x, y)}
+
+  defp rename_var({:letp, a, b, e, body}, x, y) when x in [a, b],
+    do: {:letp, a, b, rename_var(e, x, y), body}
+
+  defp rename_var({:letp, a, b, e, body}, x, y),
+    do: {:letp, a, b, rename_var(e, x, y), rename_var(body, x, y)}
+
+  defp rename_var({:match, s, k, arms}, x, y) do
+    {:match, rename_var(s, x, y), k, Enum.map(arms, &rename_var(&1, x, y))}
+  end
+
+  defp rename_var({:arm, c, bs, b}, x, y) do
+    if x in bs, do: {:arm, c, bs, b}, else: {:arm, c, bs, rename_var(b, x, y)}
+  end
+
+  defp rename_var(t, x, y) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&rename_var(&1, x, y)) |> List.to_tuple()
+  end
+
+  defp rename_var(t, x, y) when is_list(t), do: Enum.map(t, &rename_var(&1, x, y))
+  defp rename_var(t, _x, _y), do: t
+
+  defp free_set(t), do: free_set(t, MapSet.new())
+
+  defp free_set({:var, n}, bound) do
+    if MapSet.member?(bound, n), do: MapSet.new(), else: MapSet.new([n])
+  end
+
+  defp free_set({:let, x, _, _, val, body}, bound) do
+    MapSet.union(free_set(val, bound), free_set(body, MapSet.put(bound, x)))
+  end
+
+  defp free_set({:lam, n, _, _, body}, bound), do: free_set(body, MapSet.put(bound, n))
+
+  defp free_set({:letp, a, b, e, body}, bound) do
+    MapSet.union(free_set(e, bound), free_set(body, bound |> MapSet.put(a) |> MapSet.put(b)))
+  end
+
+  defp free_set({:match, s, _, arms}, bound) do
+    Enum.reduce(arms, free_set(s, bound), fn arm, acc ->
+      MapSet.union(acc, free_set(arm, bound))
+    end)
+  end
+
+  defp free_set({:arm, _, bs, body}, bound),
+    do: free_set(body, MapSet.union(bound, MapSet.new(bs)))
+
+  defp free_set(t, bound) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce(MapSet.new(), fn el, acc -> MapSet.union(acc, free_set(el, bound)) end)
+  end
+
+  defp free_set(t, bound) when is_list(t) do
+    Enum.reduce(t, MapSet.new(), fn el, acc -> MapSet.union(acc, free_set(el, bound)) end)
+  end
+
+  defp free_set(_t, _bound), do: MapSet.new()
+
+  defp name_set({:var, n}), do: MapSet.new([n])
+
+  defp name_set({:let, x, _, _, val, body}),
+    do: MapSet.union(MapSet.new([x]), MapSet.union(name_set(val), name_set(body)))
+
+  defp name_set({:lam, n, _, _, body}), do: MapSet.union(MapSet.new([n]), name_set(body))
+
+  defp name_set({:letp, a, b, e, body}),
+    do: MapSet.union(MapSet.new([a, b]), MapSet.union(name_set(e), name_set(body)))
+
+  defp name_set({:match, s, _, arms}) do
+    Enum.reduce(arms, name_set(s), fn arm, acc -> MapSet.union(acc, name_set(arm)) end)
+  end
+
+  defp name_set({:arm, _, bs, body}), do: MapSet.union(MapSet.new(bs), name_set(body))
+
+  defp name_set(t) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce(MapSet.new(), fn el, acc -> MapSet.union(acc, name_set(el)) end)
+  end
+
+  defp name_set(t) when is_list(t) do
+    Enum.reduce(t, MapSet.new(), fn el, acc -> MapSet.union(acc, name_set(el)) end)
+  end
+
+  defp name_set(_t), do: MapSet.new()
+
+  defp mentions?({:var, n}, n), do: true
+  defp mentions?(t, n) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&mentions?(&1, n))
+  defp mentions?(t, n) when is_list(t), do: Enum.any?(t, &mentions?(&1, n))
+  defp mentions?(_, _), do: false
+
+  # -- use counts ------------------------------------------------------------
+
+  defp uses(t), do: uses(t, %{})
+  defp uses(:ze, acc), do: acc
+  defp uses({:nat, _}, acc), do: acc
+  defp uses(:tt, acc), do: acc
+  defp uses(:abort, acc), do: acc
+  defp uses({:str, _}, acc), do: acc
+  defp uses({:var, name}, acc), do: Map.update(acc, name, 1, &(&1 + 1))
+
+  defp uses({:match, scrut, _, arms}, acc) do
+    acc = uses(scrut, acc)
+
+    arm_uses =
+      Enum.map(arms, fn {:arm, _, binders, body} ->
+        body |> uses(%{}) |> Map.drop(binders)
+      end)
+
+    merge_sum(acc, max_maps(arm_uses))
+  end
+
+  defp uses({:let, name, _, _, val, body}, acc) do
+    acc = uses(val, acc)
+    merge_sum(acc, body |> uses(%{}) |> Map.delete(name))
+  end
+
+  defp uses({:letp, a, b, e, body}, acc) do
+    acc = uses(e, acc)
+    merge_sum(acc, body |> uses(%{}) |> Map.drop([a, b]))
+  end
+
+  defp uses({:lam, name, _, _, body}, acc) do
+    merge_sum(acc, body |> uses(%{}) |> Map.delete(name))
+  end
+
+  defp uses(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &uses/2)
+  end
+
+  defp uses(t, acc) when is_list(t), do: Enum.reduce(t, acc, &uses/2)
+  defp uses(_, acc), do: acc
+
+  defp max_maps([]), do: %{}
+
+  defp max_maps(maps) do
+    Enum.reduce(maps, %{}, fn m, acc ->
+      Map.merge(acc, m, fn _k, a, b -> max(a, b) end)
+    end)
+  end
+
+  defp merge_sum(a, b), do: Map.merge(a, b, fn _k, x, y -> x + y end)
+
+  # -- emit terms ------------------------------------------------------------
+
+  defp emit_block(st, term) do
+    {stmts, expr, st} = emit_stmts(st, term)
+    text = Enum.join(stmts ++ [expr], "\n")
+    {text, st}
+  end
+
+  defp emit_stmts(st, {:let, name, :erased, _, _, body}) do
+    if mentions?(body, name), do: bend!("erased #{name} used in #{st.fun}")
+    emit_stmts(st, body)
+  end
+
+  defp emit_stmts(st, {:let, name, lay, grade, val, body}) do
+    if match?(val), do: bend!("unsupported match position in #{st.fun}")
+    {vstmts, vexpr, st} = emit_stmts(st, val)
+    {mark, st} = plus_mark(st, name, grade, lay, body)
+    {b, st} = bind_name(st, name)
+    ann = if lay in [:opaque, nil], do: " ", else: ": #{ty(st.env, lay)} "
+    line = "#{mark}#{b}#{ann}= #{vexpr}"
+    st = put_local(st, name, b, lay, grade)
+    {sstmts, sexpr, st} = emit_stmts(st, body)
+    {vstmts ++ [line | sstmts], sexpr, st}
+  end
+
+  defp emit_stmts(st, {:letp, a, b, e, body}) do
+    if match?(body), do: bend!("unsupported match position in #{st.fun}")
+
+    case e do
+      {:var, v} ->
+        unless legal?(st, v), do: bend!("unsupported match position in #{st.fun}")
+        lay = local_lay(st, v)
+        grade = local_grade(st, v)
+        {la, lb} = pair_lays(lay)
+        {am, st} = plus_mark(st, a, grade, la, body)
+        {bm, st} = plus_mark(st, b, grade, lb, body)
+        {ba, st} = bind_name(st, a)
+        {bb, st} = bind_name(st, b)
+        line = "(#{am}#{ba}, #{bm}#{bb}) = #{local_bend(st, v)}"
+        st = st |> put_local(a, ba, la, grade) |> put_local(b, bb, lb, grade)
+        {sstmts, sexpr, st} = emit_stmts(st, body)
+        {[line | sstmts], sexpr, st}
+
+      _ ->
+        lift_letp(st, a, b, e, body)
+    end
+  end
+
+  defp emit_stmts(st, {:match, _, _, _} = m) do
+    {expr, st} = emit_match(st, m)
+    {[], expr, st}
+  end
+
+  defp emit_stmts(st, term) do
+    {expr, st} = emit_expr(st, term)
+    {[], expr, st}
+  end
+
+  defp plus_mark(st, name, grade, lay, body) do
+    n = Map.get(uses(body), name, 0)
+
+    cond do
+      n <= 1 ->
+        {"", st}
+
+      grade in [:linear, :affine] ->
+        bend!("#{grade} #{name} used more than once in #{st.fun}")
+
+      lay_kind(st.env, lay) != :data ->
+        bend!("function #{name} used more than once in #{st.fun}")
+
+      true ->
+        {"+", st}
+    end
+  end
+
+  defp emit_expr(st, {:match, _, _, _} = m), do: emit_match(st, m)
+
+  defp emit_expr(st, :ze), do: nat_lit!(st, 0)
+  defp emit_expr(st, {:nat, n}) when is_integer(n) and n >= 0, do: nat_lit!(st, n)
+  defp emit_expr(st, :tt), do: {"Unit{}", st}
+  defp emit_expr(st, :abort), do: bend!("unsupported empty in #{st.fun}")
+
+  defp emit_expr(st, {:su, t}) do
+    case nat_lit(t) do
+      {:ok, n} ->
+        nat_lit!(st, n + 1)
+
+      :error ->
+        {inner, st} = emit_expr(st, t)
+        {"Nat.add(1n, #{atom(inner)})", st}
+    end
+  end
+
+  defp emit_expr(st, {:var, name}) do
+    case Map.fetch(st.locals, name) do
+      {:ok, %{bend: b}} -> {b, st}
+      :error -> bend!("unsupported #{name} in #{st.fun}")
+    end
+  end
+
+  defp emit_expr(st, {:call, name, args}) do
+    target =
+      cond do
+        name == st.fun -> st.self
+        true -> Map.get(st.env.fun_of, name) || bend!("unsupported #{name} in #{st.fun}")
+      end
+
+    {as, st} = emit_args(st, args)
+    st = if name == st.fun, do: %{st | calls_self: true}, else: st
+    {"#{target}(#{Enum.join(as, ", ")})", st}
+  end
+
+  defp emit_expr(st, {:con, "Atom", name, []}) do
+    c = Map.get(st.env.ctors, {"Atom", name}) || bend!("unsupported atom in #{st.fun}")
+    {"#{c}{}", st}
+  end
+
+  defp emit_expr(st, {:con, dname, cname, args}) do
+    c = Map.get(st.env.ctors, {dname, cname}) || bend!("unsupported #{cname} in #{st.fun}")
+    {as, st} = emit_args(st, args)
+    {"#{c}{#{Enum.join(as, ", ")}}", st}
+  end
+
+  defp emit_expr(st, {:pair, a, b}) do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    {"(#{ea}, #{eb})", st}
+  end
+
+  defp emit_expr(st, {:str, bin}) when is_binary(bin), do: {bend_string(bin), st}
+
+  defp emit_expr(st, {:scat, a, b}) do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    {"String.append(#{atom(ea)}, #{atom(eb)})", st}
+  end
+
+  defp emit_expr(st, {:slen, a}) do
+    {ea, st} = emit_expr(st, a)
+    {"String.length(#{atom(ea)})", st}
+  end
+
+  defp emit_expr(st, {:seq, a, b}) do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    {"String.eq(#{atom(ea)}, #{atom(eb)})", st}
+  end
+
+  defp emit_expr(st, {:wrd, k, op, args}) do
+    emit_wrd(st, k, op, args)
+  end
+
+  defp emit_expr(st, {:lam, n, lay, g, body}) do
+    emit_lambda(st, n, lay, g, body)
+  end
+
+  defp emit_expr(st, {:appv, f, a}) do
+    {ef, st} = emit_expr(st, f)
+    {ea, st} = emit_expr(st, a)
+    {"#{atom(ef)}(#{ea})", st}
+  end
+
+  defp emit_expr(st, {:f32, _, _}), do: bend!("unsupported F32 in #{st.fun}")
+  defp emit_expr(_st, other), do: bend!("unsupported #{term_name(other)}")
+
+  # Bend 2.0.41 accepts `0n` through `4294967295n`. A larger closed
+  # numeral is refused here, including `suc` of a literal that lands
+  # past that ceiling. It is not rewritten as `Nat.add`.
+  defp nat_lit!(st, n) when is_integer(n) and n >= 0 and n <= @nat_lit_max, do: {"#{n}n", st}
+
+  defp nat_lit!(st, n) when is_integer(n) and n > @nat_lit_max,
+    do: bend!("nat literal above #{@nat_lit_max} in #{st.fun}")
+
+  defp term_name(t) when is_tuple(t) and tuple_size(t) > 0, do: t |> elem(0) |> to_string()
+  defp term_name(t), do: inspect(t)
+
+  defp emit_args(st, args) do
+    Enum.map_reduce(args, st, fn a, st ->
+      {e, st} = emit_expr(st, a)
+      {e, st}
+    end)
+  end
+
+  # `order` is the permutation from original parameter positions to the
+  # recursive signature. A self-call still passes arguments in the
+  # original order, so the recursive def receives them rearranged.
+  defp rewrite_self({:call, name, args}, name, order) do
+    args = Enum.map(args, &rewrite_self(&1, name, order))
+    {:call, name, Enum.map(order, &Enum.at(args, &1))}
+  end
+
+  defp rewrite_self({:lam, x, lay, g, body}, name, order),
+    do: {:lam, x, lay, g, rewrite_self(body, name, order)}
+
+  defp rewrite_self({:let, x, lay, g, val, body}, name, order) do
+    {:let, x, lay, g, rewrite_self(val, name, order), rewrite_self(body, name, order)}
+  end
+
+  defp rewrite_self({:letp, a, b, e, body}, name, order) do
+    {:letp, a, b, rewrite_self(e, name, order), rewrite_self(body, name, order)}
+  end
+
+  defp rewrite_self({:match, s, k, arms}, name, order) do
+    {:match, rewrite_self(s, name, order), k,
+     Enum.map(arms, fn {:arm, c, bs, b} ->
+       {:arm, c, bs, rewrite_self(b, name, order)}
+     end)}
+  end
+
+  defp rewrite_self(t, name, order) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&rewrite_self(&1, name, order)) |> List.to_tuple()
+  end
+
+  defp rewrite_self(t, name, order) when is_list(t),
+    do: Enum.map(t, &rewrite_self(&1, name, order))
+
+  defp rewrite_self(t, _name, _order), do: t
+
+  defp emit_match(st, {:match, scrut, kind, arms}) do
+    case scrut do
+      {:var, name} ->
+        if legal?(st, name) do
+          emit_match_var(st, name, kind, arms)
+        else
+          lift_match(st, scrut, kind, arms)
+        end
+
+      _ ->
+        lift_match(st, scrut, kind, arms)
+    end
+  end
+
+  defp legal?(st, name), do: MapSet.member?(st.legal, name)
+
+  defp emit_match_var(st, name, kind, arms) do
+    b = local_bend(st, name)
+    grade = local_grade(st, name)
+    lines = ["match #{b}:"]
+
+    {alines, st} =
+      Enum.map_reduce(arms_of(kind, arms), st, fn arm, st ->
+        {line, st} = emit_arm(st, kind, arm, grade)
+        {line, st}
+      end)
+
+    {Enum.join(lines ++ alines, "\n"), st}
+  end
+
+  defp arms_of(:nat, arms) do
+    z = find_arm(arms, "zero") || bend!("unsupported nat match")
+    s = find_arm(arms, "suc") || bend!("unsupported nat match")
+    [z, s]
+  end
+
+  defp arms_of(:wbool, arms) do
+    t = find_arm(arms, "wtrue") || bend!("unsupported bool match")
+    f = find_arm(arms, "wfalse") || bend!("unsupported bool match")
+    [t, f]
+  end
+
+  defp arms_of({:opt, _}, arms) do
+    s = find_arm(arms, "wsome") || bend!("unsupported option match")
+    n = find_arm(arms, "wnone") || bend!("unsupported option match")
+    [s, n]
+  end
+
+  defp arms_of(_, arms), do: arms
+
+  defp find_arm(arms, name), do: Enum.find(arms, &match?({:arm, ^name, _, _}, &1))
+
+  defp emit_arm(st, kind, {:arm, cname, binders, body}, scrut_grade) do
+    # Pattern binders and lets inside the arm end with the arm. The next
+    # arm still resolves names bound outside the match.
+    locals = st.locals
+    {pat, st} = pattern(st, kind, cname, binders, body, scrut_grade)
+    legal = Enum.reduce(binders, st.legal, &MapSet.put(&2, &1))
+    parent = st.legal
+    {text, st} = emit_block(%{st | legal: legal}, body)
+    {"  case #{pat}:\n" <> indent(text, 2), %{st | legal: parent, locals: locals}}
+  end
+
+  defp pattern(st, :nat, "zero", _, _, _), do: {"0n", st}
+
+  defp pattern(st, :nat, "suc", [binder], body, grade) do
+    n = Map.get(uses(body), binder, 0)
+
+    if n > 1 and grade in [:linear, :affine] do
+      bend!("#{grade} #{binder} used more than once in #{st.fun}")
+    end
+
+    {b, st} = bind_name(st, binder)
+    mark = if n > 1, do: "1n++#{b}", else: "1n+#{b}"
+    g = if n > 1, do: :reuse, else: grade
+    st = put_local(st, binder, b, :nat, g)
+    {mark, st}
+  end
+
+  defp pattern(st, :wbool, "wtrue", _, _, _), do: {"True{}", st}
+  defp pattern(st, :wbool, "wfalse", _, _, _), do: {"False{}", st}
+  defp pattern(st, :unit, _, _, _, _), do: {"Unit{}", st}
+
+  defp pattern(st, {:opt, _pay}, "wnone", _, _, _), do: {"None{}", st}
+
+  defp pattern(st, {:opt, pay}, "wsome", binders, body, grade) do
+    pattern_fields(st, "Some", binders, body, grade, [pay])
+  end
+
+  defp pattern(st, :atom, cname, _, _, _) do
+    c = Map.get(st.env.ctors, {"Atom", cname}) || bend!("unsupported atom in #{st.fun}")
+    {"#{c}{}", st}
+  end
+
+  defp pattern(st, {:data, dname}, cname, binders, body, grade) do
+    pattern_data(st, dname, cname, binders, body, grade)
+  end
+
+  defp pattern(st, {:data, dname, _}, cname, binders, body, grade) do
+    pattern_data(st, dname, cname, binders, body, grade)
+  end
+
+  defp pattern(_st, kind, _, _, _, _), do: bend!("unsupported match #{inspect(kind)}")
+
+  defp pattern_data(st, dname, cname, binders, body, grade) do
+    c = Map.get(st.env.ctors, {dname, cname}) || bend!("unsupported #{cname} in #{st.fun}")
+    lays = Map.get(st.env.fields, {dname, cname}, []) |> Enum.map(& &1)
+    pattern_fields(st, c, binders, body, grade, lays)
+  end
+
+  defp pattern_fields(st, cname, binders, body, scrut_grade, field_info) do
+    {bits, st} =
+      Enum.map_reduce(Enum.with_index(binders), st, fn {binder, i}, st ->
+        info = Enum.at(field_info, i)
+        lay = field_lay(info)
+        fgrade = field_grade(info, scrut_grade)
+        n = Map.get(uses(body), binder, 0)
+
+        cond do
+          n > 1 and fgrade in [:linear, :affine] ->
+            bend!("#{fgrade} #{binder} used more than once in #{st.fun}")
+
+          n > 1 and lay_kind(st.env, lay) != :data ->
+            bend!("function #{binder} used more than once in #{st.fun}")
+
+          true ->
+            {b, st} = bind_name(st, binder)
+            mark = if n > 1, do: "+", else: ""
+            st = put_local(st, binder, b, lay, fgrade)
+            {"#{mark}#{b}", st}
+        end
+      end)
+
+    {"#{cname}{#{Enum.join(bits, ", ")}}", st}
+  end
+
+  defp field_lay(%{ast: ast, lay: nil}), do: ast_lay(%{data: %{}}, ast, MapSet.new())
+  defp field_lay(%{lay: lay}) when lay != nil, do: lay
+  defp field_lay(lay), do: lay
+
+  defp field_grade(%{grade: g}, scrut) when g in [:linear, :affine, :reuse] do
+    tighter(g, scrut)
+  end
+
+  defp field_grade(_, scrut), do: scrut
+
+  defp tighter(:linear, _), do: :linear
+  defp tighter(_, :linear), do: :linear
+  defp tighter(:affine, _), do: :affine
+  defp tighter(_, :affine), do: :affine
+  defp tighter(_, _), do: :reuse
+
+  defp lift_match(st, scrut, kind, arms) do
+    frees = arm_frees(arms) |> Enum.reject(&(&1 == scrut_var(scrut)))
+    bound = Enum.flat_map(arms, fn {:arm, _, bs, _} -> bs end)
+    src = fresh_binder(frees ++ bound, "s")
+
+    params = [
+      {src, scrut_param_lay(st, scrut, kind), scrut_grade(st, scrut)} | free_params(st, frees)
+    ]
+
+    body = {:match, {:var, src}, kind, arms}
+    call_args = [scrut | Enum.map(frees, &{:var, &1})]
+    emit_lifted(st, params, body, call_args)
+  end
+
+  # Bend rejects `(x, y) = f(p)` inline. A helper whose parameter is the
+  # pair is accepted, and the open is then on that parameter.
+  defp lift_letp(st, a, b, e, body) do
+    lay = pair_param_lay(st, e)
+    frees = body |> uses() |> Map.drop([a, b]) |> Map.keys()
+    src = fresh_binder(frees ++ [a, b], "s")
+    params = [{src, lay, scrut_grade(st, e)} | free_params(st, frees)]
+    helper_body = {:letp, a, b, {:var, src}, body}
+    call_args = [e | Enum.map(frees, &{:var, &1})]
+    {expr, st} = emit_lifted(st, params, helper_body, call_args)
+    {[], expr, st}
+  end
+
+  defp pair_param_lay(st, e) do
+    case result_lay(st, e, %{}) do
+      {:pair, _, _} = lay -> lay
+      _ -> bend!("unsupported pair in #{st.fun}")
+    end
+  end
+
+  defp emit_lifted(st, params, body, call_args) do
+    {hname, st} = fresh_helper(st)
+    {as, st} = emit_args(st, call_args)
+    ret = fun_ret(st)
+
+    # Emit the helper under the surrounding function's name so a refusal
+    # names the run, and with self-calls still aimed at this function.
+    env = %{st.env | fun_of: Map.put(st.env.fun_of, hname, hname)}
+
+    {src, words, calls, used} =
+      emit_one(
+        env,
+        %{name: st.fun, export: true, params: params, ret: ret, body: body},
+        hname,
+        params,
+        float_term(body, Enum.map(params, &IR.param_name/1)),
+        st.self,
+        st.self_params,
+        st.words
+      )
+
+    if calls, do: bend!("recursion in #{st.fun} is not structural")
+
+    st = %{st | helpers: [src | st.helpers], words: words, env: %{st.env | used: used}}
+    {"#{hname}(#{Enum.join(as, ", ")})", st}
+  end
+
+  defp fun_ret(st) do
+    # `emit_one` stores the enclosing result on the state. A lifted
+    # match or pair open is the whole remaining expression.
+    Map.get(st, :ret) || bend!("unsupported match position in #{st.fun}")
+  end
+
+  defp scrut_var({:var, n}), do: n
+  defp scrut_var(_), do: nil
+
+  # A variable keeps the layout it was bound at. A computed scrutinee
+  # takes the match kind, which is the layout the elaborator recorded.
+  defp scrut_param_lay(st, scrut, kind) do
+    lay =
+      case scrut do
+        {:var, n} -> local_lay(st, n)
+        term -> result_lay(st, term, %{})
+      end
+
+    case lay do
+      :opaque -> kind_lay(kind)
+      {:data, name} -> kind_data(kind, name, {:data, name})
+      other -> other
+    end
+  end
+
+  defp kind_data({:data, name, args}, name, _plain) when is_list(args) and args != [],
+    do: {:data, name, args}
+
+  defp kind_data(_, _name, plain), do: plain
+
+  defp kind_lay(:nat), do: :nat
+  defp kind_lay(:wbool), do: :wbool
+  defp kind_lay(:u32), do: :u32
+  defp kind_lay(:unit), do: :unit
+  defp kind_lay(:atom), do: {:data, "Atom"}
+  defp kind_lay({:opt, p}), do: {:opt, p}
+  defp kind_lay({:data, n}), do: {:data, n}
+  defp kind_lay({:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp kind_lay({:pair, a, b}), do: {:pair, a, b}
+  defp kind_lay(other), do: bend!("unsupported match #{inspect(other)}")
+
+  # A variable uses the grade it was bound at. A computed scrutinee is
+  # affine, the grade Muro.IR.Check gives that scrutinee.
+  defp scrut_grade(st, {:var, n}), do: local_grade(st, n)
+  defp scrut_grade(_st, _), do: :affine
+
+  defp free_params(st, frees), do: Enum.map(frees, &free_param(st, &1))
+
+  defp free_param(st, name), do: {name, local_lay(st, name), local_grade(st, name)}
+
+  defp arm_frees(arms) do
+    Enum.flat_map(arms, fn {:arm, _, binders, body} ->
+      body |> uses() |> Map.drop(binders) |> Map.keys()
+    end)
+    |> Enum.uniq()
+  end
+
+  defp fresh_binder(taken, base) do
+    if base in taken, do: fresh_binder(taken, base <> "_"), else: base
+  end
+
+  defp fresh_helper(st) do
+    n = st.n + 1
+    base = "muro__#{Map.fetch!(st.env.fun_of, st.fun)}_m#{n}"
+    {name, used} = claim(base, st.env.used)
+    {name, %{st | n: n, env: %{st.env | used: used}}}
+  end
+
+  defp emit_lambda(st, n, lay, g, body) do
+    # A lambda parameter is not a legal scrutinee. The helper is a def,
+    # so it can match that parameter. The lambda calls the helper once.
+    frees = body |> uses() |> Map.delete(n) |> Map.keys()
+    {hname, st} = fresh_helper(st)
+    params = [{n, lay, g} | Enum.map(frees, &free_param(st, &1))]
+    env = %{st.env | fun_of: Map.put(st.env.fun_of, hname, hname)}
+    ret = result_lay(st, body, %{n => lay})
+    if ret == :opaque, do: bend!("unsupported closure in #{st.fun}")
+    dummy = %{name: st.fun, export: false, params: params, ret: ret, body: body}
+
+    {src, words, calls, used} =
+      emit_one(
+        env,
+        dummy,
+        hname,
+        params,
+        float_term(body, Enum.map(params, &IR.param_name/1)),
+        st.self,
+        st.self_params,
+        st.words
+      )
+
+    if calls, do: bend!("recursion in #{st.fun} is not structural")
+
+    st = %{
+      st
+      | helpers: [src | st.helpers],
+        words: words,
+        env: %{st.env | used: used}
+    }
+
+    {ba, st} = bind_name(st, n)
+    call_args = Enum.map_join(frees, ", ", &local_bend(st, &1))
+    extra = if frees == [], do: "", else: ", #{call_args}"
+    {"(#{ba}: #{ty(st.env, lay)}) => #{hname}(#{ba}#{extra})", st}
+  end
+
+  # -- words -----------------------------------------------------------------
+
+  defp emit_wrd(st, _k, {:lit, :u32, n}, []) when is_integer(n), do: {u32_lit(n), st}
+  defp emit_wrd(st, _k, {:lit, k, _n}, _), do: bend!("unsupported #{word_name(k)} in #{st.fun}")
+
+  defp emit_wrd(st, :u32, {:of, :u32}, [t]) do
+    case nat_lit(t) do
+      {:ok, n} ->
+        {u32_lit(Muro.Word.of(:u32, n)), st}
+
+      :error ->
+        {e, st} = emit_expr(st, t)
+        {"U32.from_nat(#{atom(e)})", st}
+    end
+  end
+
+  defp emit_wrd(st, :u32, :ton, [t]) do
+    {e, st} = emit_expr(st, t)
+    {"U32.to_nat(#{atom(e)})", st}
+  end
+
+  defp emit_wrd(st, :u32, {:cast, :u32}, [t]), do: emit_expr(st, t)
+
+  defp emit_wrd(st, _, true, []), do: {"True{}", st}
+  defp emit_wrd(st, _, false, []), do: {"False{}", st}
+  defp emit_wrd(st, _, :none, []), do: {"None{}", st}
+
+  defp emit_wrd(st, _, :some, [t]) do
+    {e, st} = emit_expr(st, t)
+    {"Some{#{e}}", st}
+  end
+
+  defp emit_wrd(st, :wbool, op, args) when op in [:and, :or, :xor, :not] do
+    {as, st} = emit_args(st, args)
+
+    text =
+      case op do
+        :not -> "Bool.not(#{hd(as)})"
+        :and -> "Bool.and(#{Enum.at(as, 0)}, #{Enum.at(as, 1)})"
+        :or -> "Bool.or(#{Enum.at(as, 0)}, #{Enum.at(as, 1)})"
+        :xor -> "Bool.xor(#{Enum.at(as, 0)}, #{Enum.at(as, 1)})"
+      end
+
+    {text, st}
+  end
+
+  defp emit_wrd(st, :u32, op, [a, b]) when op in [:add, :sub, :mul] do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    sym = %{add: "+", sub: "-", mul: "*"}[op]
+    {"(#{ea} #{sym} #{eb} : U32)", st}
+  end
+
+  defp emit_wrd(st, :u32, op, [a, b]) when op in [:and, :or, :xor] do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    {"U32.#{op}(#{atom(ea)}, #{atom(eb)})", st}
+  end
+
+  defp emit_wrd(st, :u32, :not, [a]) do
+    {ea, st} = emit_expr(st, a)
+    {"U32.not(#{atom(ea)})", st}
+  end
+
+  defp emit_wrd(st, :u32, op, [a, b]) when op in [:eq, :lt, :le] do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    meth = %{eq: "is_eq", lt: "is_lt", le: "is_le"}[op]
+    {"U32.#{meth}(#{atom(ea)}, #{atom(eb)})", st}
+  end
+
+  defp emit_wrd(st, :u32, op, [a, n]) when op in [:shl, :shr] do
+    {ea, st} = emit_expr(st, a)
+    {en, st} = emit_expr(st, n)
+    meth = if op == :shl, do: "shln", else: "shrn"
+    {"U32.#{meth}(#{atom(ea)}, #{atom(en)})", st}
+  end
+
+  defp emit_wrd(st, :u32, op, [a, b]) when op in [:cadd, :csub, :cmul, :div, :rem] do
+    {ea, st} = emit_expr(st, a)
+    {eb, st} = emit_expr(st, b)
+    st = %{st | words: MapSet.put(st.words, op)}
+    {"muro__#{op}(#{atom(ea)}, #{atom(eb)})", st}
+  end
+
+  defp emit_wrd(st, k, _op, _args), do: bend!("unsupported #{word_name_k(k)} in #{st.fun}")
+
+  defp word_name_k(k) when is_atom(k), do: k |> Atom.to_string() |> String.upcase()
+  defp word_name_k(_), do: "word"
+
+  defp u32_lit(n) do
+    n = rem(n, @u32_max + 1)
+    "(#{n} : U32)"
+  end
+
+  defp word_helpers(words) do
+    Enum.map_join(Enum.sort(words), "\n", &word_helper/1)
+  end
+
+  defp word_helper(:cadd) do
+    """
+    def muro__cadd_go(over: Bool, a: U32, b: U32) -> Maybe<&2, U32>:
+      match over:
+        case True{}:
+          None{}
+        case False{}:
+          Some{(a + b : U32)}
+
+    def muro__cadd(+a: U32, +b: U32) -> Maybe<&2, U32>:
+      muro__cadd_go(U32.is_lt((a + b : U32), a), a, b)
+    """
+  end
+
+  defp word_helper(:csub) do
+    """
+    def muro__csub_go(ok: Bool, a: U32, b: U32) -> Maybe<&2, U32>:
+      match ok:
+        case True{}:
+          Some{(a - b : U32)}
+        case False{}:
+          None{}
+
+    def muro__csub(+a: U32, +b: U32) -> Maybe<&2, U32>:
+      muro__csub_go(U32.is_le(b, a), a, b)
+    """
+  end
+
+  defp word_helper(:cmul) do
+    """
+    def muro__cmul_ok(ok: Bool, a: U32, b: U32) -> Maybe<&2, U32>:
+      match ok:
+        case True{}:
+          Some{(a * b : U32)}
+        case False{}:
+          None{}
+
+    def muro__cmul_b(z: Bool, +a: U32, +b: U32) -> Maybe<&2, U32>:
+      match z:
+        case True{}:
+          Some{(0 : U32)}
+        case False{}:
+          muro__cmul_ok(U32.is_le(b, U32.div(U32.not((0 : U32)), a)), a, b)
+
+    def muro__cmul_z(z: Bool, +a: U32, +b: U32) -> Maybe<&2, U32>:
+      match z:
+        case True{}:
+          Some{(0 : U32)}
+        case False{}:
+          muro__cmul_b(U32.is_zero(b), a, b)
+
+    def muro__cmul(+a: U32, +b: U32) -> Maybe<&2, U32>:
+      muro__cmul_z(U32.is_zero(a), a, b)
+    """
+  end
+
+  defp word_helper(:div) do
+    """
+    def muro__div_go(z: Bool, a: U32, b: U32) -> Maybe<&2, U32>:
+      match z:
+        case True{}:
+          None{}
+        case False{}:
+          Some{U32.div(a, b)}
+
+    def muro__div(a: U32, +b: U32) -> Maybe<&2, U32>:
+      muro__div_go(U32.is_zero(b), a, b)
+    """
+  end
+
+  defp word_helper(:rem) do
+    """
+    def muro__rem_go(z: Bool, a: U32, b: U32) -> Maybe<&2, U32>:
+      match z:
+        case True{}:
+          None{}
+        case False{}:
+          Some{U32.mod(a, b)}
+
+    def muro__rem(a: U32, +b: U32) -> Maybe<&2, U32>:
+      muro__rem_go(U32.is_zero(b), a, b)
+    """
+  end
+
+  defp word_helper(_), do: ""
+
+  defp result_lay(st, term, extra) do
+    case term do
+      :ze ->
+        :nat
+
+      {:nat, _} ->
+        :nat
+
+      {:su, _} ->
+        :nat
+
+      :tt ->
+        :unit
+
+      {:str, _} ->
+        :string
+
+      {:var, n} ->
+        Map.get(extra, n) || local_lay(st, n)
+
+      {:call, name, _} ->
+        Map.get(st.env.rets, name, :opaque)
+
+      {:con, dname, _, _} ->
+        {:data, dname}
+
+      {:pair, a, b} ->
+        {:pair, result_lay(st, a, extra), result_lay(st, b, extra)}
+
+      {:let, n, lay, _, _, body} ->
+        result_lay(st, body, Map.put(extra, n, lay))
+
+      {:letp, a, b, _, body} ->
+        result_lay(st, body, extra |> Map.put(a, :opaque) |> Map.put(b, :opaque))
+
+      {:match, _, _, arms} ->
+        arms
+        |> Enum.map(fn {:arm, _, bs, b} ->
+          extra2 = Enum.reduce(bs, extra, &Map.put(&2, &1, :opaque))
+          result_lay(st, b, extra2)
+        end)
+        |> Enum.find(&(&1 != :opaque)) ||
+          :opaque
+
+      {:lam, n, lay, _, body} ->
+        {:fn, lay, result_lay(st, body, Map.put(extra, n, lay))}
+
+      {:appv, f, _} ->
+        case result_lay(st, f, extra) do
+          {:fn, _, r} -> r
+          _ -> :opaque
+        end
+
+      {:scat, _, _} ->
+        :string
+
+      {:slen, _} ->
+        :nat
+
+      {:seq, _, _} ->
+        :wbool
+
+      {:wrd, k, op, args} ->
+        wrd_lay(st, k, op, args, extra)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  defp wrd_lay(_st, _k, true, _, _), do: :wbool
+  defp wrd_lay(_st, _k, false, _, _), do: :wbool
+  defp wrd_lay(_st, :wbool, _op, _, _), do: :wbool
+  defp wrd_lay(_st, _k, op, _, _) when op in [:eq, :lt, :le], do: :wbool
+  defp wrd_lay(_st, _k, :ton, _, _), do: :nat
+  defp wrd_lay(_st, _k, {:of, _}, _, _), do: :u32
+  defp wrd_lay(_st, _k, {:lit, _, _}, _, _), do: :u32
+  defp wrd_lay(_st, _k, {:cast, k}, _, _), do: k
+  defp wrd_lay(_st, _k, op, _, _) when op in [:cadd, :csub, :cmul, :div, :rem], do: {:opt, :u32}
+  defp wrd_lay(st, _k, :some, [t], extra), do: {:opt, result_lay(st, t, extra)}
+  defp wrd_lay(_st, _k, :none, _, _), do: {:opt, :opaque}
+  defp wrd_lay(_st, k, _op, _, _) when is_atom(k), do: k
+  defp wrd_lay(_st, _k, _op, _, _), do: :opaque
+
+  defp local_bend(st, name) do
+    case Map.fetch(st.locals, name) do
+      {:ok, %{bend: b}} -> b
+      :error -> bend!("unsupported #{name} in #{st.fun}")
+    end
+  end
+
+  defp local_lay(st, name) do
+    case Map.fetch(st.locals, name) do
+      {:ok, %{lay: lay}} -> lay
+      :error -> :opaque
+    end
+  end
+
+  defp local_grade(st, name) do
+    case Map.fetch(st.locals, name) do
+      {:ok, %{grade: g}} -> g
+      :error -> :affine
+    end
+  end
+
+  defp pair_lays({:pair, a, b}), do: {a, b}
+  defp pair_lays(_), do: {:opaque, :opaque}
+
+  defp nat_lit(:ze), do: {:ok, 0}
+  defp nat_lit({:nat, n}) when is_integer(n) and n >= 0, do: {:ok, n}
+
+  defp nat_lit({:su, t}) do
+    case nat_lit(t) do
+      {:ok, n} -> {:ok, n + 1}
+      :error -> :error
+    end
+  end
+
+  defp nat_lit(_), do: :error
+
+  defp atom(s) do
+    if s =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/ or s =~ ~r/^[0-9]+n$/ or s =~ ~r/^\([0-9]+ : U32\)$/ or
+         s =~ ~r/^(True|False|Unit)\{\}$/ or
+         (String.starts_with?(s, "\"") and String.ends_with?(s, "\"")),
+       do: s,
+       else: s
+  end
+
+  defp bend_string(bin) do
+    body =
+      for <<cp::utf8 <- bin>>, into: "" do
+        cond do
+          cp == ?" -> "\\\""
+          cp == ?\\ -> "\\\\"
+          cp == ?\n -> "\\n"
+          cp == ?\r -> "\\r"
+          cp == ?\t -> "\\t"
+          cp < 32 or cp == 127 -> "\\u{#{Integer.to_string(cp, 16)}}"
+          true -> <<cp::utf8>>
+        end
+      end
+
+    "\"" <> body <> "\""
+  end
+
+  defp indent(s, n) do
+    pad = String.duplicate("  ", n)
+
+    s
+    |> String.split("\n", trim: false)
+    |> Enum.map_join("\n", fn
+      "" -> ""
+      line -> pad <> line
+    end)
+  end
+
+  defp bend!(msg), do: throw({:bend, "bend: #{msg}"})
+end

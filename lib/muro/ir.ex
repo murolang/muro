@@ -26,6 +26,10 @@ defmodule Muro.IR do
   `refuse_f32: true`, and a parameter or a result of type `F32` is then
   `c:machine`. The type former as a term is still `c:machine`. Agda
   `layoutOf` refuses both.
+  `{:tensor, _, _}`, `addt`, and `packI` elaborate as `c:tensor`.
+  `machine_detail: true` together with `closures: true` keeps that
+  reason on `{:named, reason, name}`. Otherwise `elaborate/2` reports
+  it as `c:machine`, which is what the other backends print.
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
@@ -76,7 +80,8 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
-      refuse_f32: Keyword.get(opts, :refuse_f32, false)
+      refuse_f32: Keyword.get(opts, :refuse_f32, false),
+      machine_detail: Keyword.get(opts, :machine_detail, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -97,7 +102,8 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
-      closures: Keyword.get(opts, :closures, false)
+      closures: Keyword.get(opts, :closures, false),
+      machine_detail: Keyword.get(opts, :machine_detail, false)
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -234,6 +240,8 @@ defmodule Muro.IR do
   # names the run is unchanged. A message that is not one of these
   # codes, including `c:machine in <def> (<op>)`, is unchanged.
   def attach_run(msg, name) when is_binary(msg) and is_binary(name) do
+    msg = public_machine(msg)
+
     cond do
       msg in @bare_codes ->
         "#{msg}: run #{name}"
@@ -279,15 +287,23 @@ defmodule Muro.IR do
   # A later definition's tagged error passes through `with` above.
   # The closures image keeps `{:named, reason, name}` so its caller can
   # print its own shape. The default image names the run here.
-  defp named_closure(%{closures: true}, %{name: name}, reason)
+  defp named_closure(%{closures: true} = st, %{name: name}, reason)
        when is_binary(reason) and is_binary(name),
-       do: {:named, reason, name}
+       do: {:named, expose_machine(st, reason), name}
 
-  defp named_closure(_st, %{name: name}, reason)
+  defp named_closure(st, %{name: name}, reason)
        when is_binary(reason) and is_binary(name),
-       do: attach_run(reason, name)
+       do: attach_run(expose_machine(st, reason), name)
 
   defp named_closure(_st, _d, reason), do: reason
+
+  # Tensor, addt, and packI are `c:tensor` so Bend can say tensor.
+  # The other backends keep `c:machine`. `:f32ty` stays `c:machine`.
+  defp expose_machine(%{machine_detail: true}, reason), do: reason
+  defp expose_machine(_st, reason), do: public_machine(reason)
+
+  defp public_machine("c:tensor"), do: "c:machine"
+  defp public_machine(reason), do: reason
 
   # One λ per Π. An erased Π or an erased λ drops that parameter.
   # Fewer λs than Πs is c:unsupported, unless `closures: true`, which
@@ -1231,12 +1247,12 @@ defmodule Muro.IR do
   end
 
   defp bad_head(:f32ty), do: "c:machine"
-  defp bad_head({:tensor, _, _}), do: "c:machine"
+  defp bad_head({:tensor, _, _}), do: "c:tensor"
   defp bad_head({:addi, _, _}), do: "c:machine"
   defp bad_head({:muli, _, _}), do: "c:machine"
-  defp bad_head({:addt, _, _}), do: "c:machine"
+  defp bad_head({:addt, _, _}), do: "c:tensor"
   defp bad_head({:toi64, _}), do: "c:machine"
-  defp bad_head({:packi, _, _}), do: "c:machine"
+  defp bad_head({:packi, _, _}), do: "c:tensor"
   defp bad_head({:nu, _}), do: "c:stream"
   defp bad_head({:nu, _, _}), do: "c:stream"
   defp bad_head({:always, _, _, _}), do: "c:stream"

@@ -12,6 +12,19 @@ The accepted step is that source pair (`⇐-unfS`). `forget-⇐` sends it to `t-
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.0.
 - `muro_visor` depends on `{:muro, "~> 0.28.0"}`.
 - Version 0.28.0.
+## 0.27.41
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend bend` writes `<stem>.bend` beside the book and prints that path. The file is one Bend 2 module. Data types are `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat` and `U32` is Bend's `U32`. A closed Nat literal is `0n` through `4294967295n`. A literal above that, and `suc` of a literal that would pass it, is refused and is not rewritten as `Nat.add`. A match on a computed value becomes a helper whose first parameter is that value. Floating a match renames an arm binder that a moved term, an inlined let alias, or a let placed under the arm would capture. A `let` that opens a computed pair becomes a helper whose parameter is that pair. A lambda is a helper `def`, and the lambda is `(x: T) => helper(x)`, with a captured variable as a further argument. A binder used twice on one path is marked `+` when its type is Data. Spec and evidence are omitted. `bend --check-only` accepting the file is Bend's checker. It is not a proof that Muro emit is correct. This backend is not a `muro gen` kind.
+
+A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. A closed Nat above 4294967295 is refused. A second use of a linear binder, an affine binder, or a function is refused. Mutual recursion is refused. A recursion that is not structural is refused.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.41.
+- `muro_visor` depends on `{:muro, "~> 0.27.41"}`.
+- Version 0.27.41.
 
 ## 0.27.40
 
