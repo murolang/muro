@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+`examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
+
+`examples/tsort_cli` is a Rust driver around that book. It reads standard input or one file. A missing file and an extra operand are errors. It exits 0 on `sorted`, and 1 on `badOdd` or `looped`. A cycle is reported on standard error in the same shape as GNU `tsort`, and standard output is empty. The order on success is one token per line. Lists are rebuilt cell by cell, so a large graph is slow.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: one line for `examples/tsort.muro`.
+
 ## 0.27.40
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The emit backends write the same files. The checker and the library are unchanged.

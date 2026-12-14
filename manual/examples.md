@@ -681,6 +681,14 @@ def sort : run Π (d : Atom) → Π (xs : List Nat) → List Nat :=
 
 See [Marks](marks.md#atom) and [Library](library.md).
 
+## tsort.muro
+
+Topological order of a whitespace-separated list of tokens. A token is the list of its octets. Space (32), tab (9), and newline (10) separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. Duplicate pairs stay in the list and do not change the order.
+
+`tsort-perm` says that on `sorted`, each input token occurs once in the output and a token that does not occur in the input does not occur in the output. `tsort-ord` says that on `sorted`, each unequal input pair appears in that order. `tsort-cyc` says that on `looped`, the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first. `looped` and `badOdd` carry no order claim.
+
+`examples/tsort_cli` is a Rust driver around the emitted book. It reads standard input, or one file. A missing file and an extra operand are errors. It writes one token per line and exits 0 on `sorted`. On `badOdd` or `looped` it exits 1, writes nothing on standard output, and reports the cycle on standard error in the same shape as GNU `tsort`. Lists are rebuilt cell by cell, so a large graph is slow.
+
 ## dominance.muro
 
 A declared ν family, `Dom f g`: every element of `f` is at most the element of `g` at the same position. `dom-refl` proves `Dom s s`, `zeros-below` proves `Dom zeros (natsFrom n)` with the tail obligation at `natsFrom (suc n)`, and `dom-head` reads the head obligation back with `head`. Evidence only; `zeros` and `natsFrom` are emitted.
