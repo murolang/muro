@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.28.2
 
 `--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.2.
+- `muro_visor` depends on `{:muro, "~> 0.28.2"}`.
+- Version 0.28.2.
 
 ## 0.28.1
 
