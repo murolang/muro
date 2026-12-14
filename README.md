@@ -8,7 +8,7 @@
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
 </p>
 
-muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, Haskell, V, and WGSL.
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
 
 Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.40. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.27.41. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.27.40
+mise use -g github:murolang/muro@0.27.41
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -142,6 +142,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
+| Bend | `--backend bend` | `.bend`: one Bend 2 file, data as Data types, runs as total defs, `Nat` as `Nat`, `U32` as `U32`. A closed Nat above 4294967295 is refused. A binder used twice on one path is marked `+` when its type is Data |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
 | Python | `--backend python` | `.py` and `.pyi`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. A standard-library module or a hard keyword is `<name>_muro`. A repr writes decode and encode, including evidence fields, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, and `integer string`. |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |
@@ -154,7 +155,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, and the ExUnit, Rust test, and C# test backends refuse that book with `c:mayfail`.
+`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, and C# test backends refuse that book with `c:mayfail`.
 
 ## Install
 
@@ -163,7 +164,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.27.40
+mise use -g github:murolang/muro@0.27.41
 muro check path.muro
 ```
 
@@ -173,14 +174,14 @@ muro check path.muro
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.27.40`. From a checkout: `mix archive.build && mix archive.install muro-0.27.40.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.27.41`. From a checkout: `mix archive.build && mix archive.install muro-0.27.41.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.27.40"}
+    {:muro, "~> 0.27.41"}
   ]
 end
 ```
@@ -204,7 +205,7 @@ A legal prefix of a finite session is a Brzozowski derivative in Agda (`Muro.Der
 
 Structural descent, including mutual shared positions, is checked, not proved terminating. There is no theorem that accepted descent implies termination, for one definition or for a mutual block. `⊢` does not track `RecSt`. For one definition whose block is exactly `[self]`, whose signature is `FragSig`, and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`). The certificate is `DefDescends` and `CallsA`: every maximal call in that walk passes a smaller variable. `callBelowA` and `calls-wf` are separate facts about every walk of a signature. `callBelowA` says every application calls its function and its argument at a strictly smaller derivation height. `calls-wf` says that call relation is well-founded. Neither uses the lookup, the block, or acceptance. This is not accessibility of a computed number. `InWalk` is not a `match` on declared data, a ν, or an unfold. A block member strictly below `self` is outside the theorem. This is not evaluation and not normalisation. `accepted-productive` is finite-depth observations under `checkSig`. It is not head normalisation, and it is not descent termination. Fuel bounds `whnf`, conversion, and `isData` only. Running out of fuel is a refusal: sound on an `ok` answer, and incomplete. Temporal checks of a meeting that marks a party `may fail` are Elixir model checking. The Agda temporal modules exclude `may fail`. Family-formula search and choreography-family formulas are Elixir model checking. CI checks the Agda tree under `--safe --without-K`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
-Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
+Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`, `bend`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. Bend's checker accepting the file is Bend's check. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
 A separate algebra, `agda/Muro/Own/`, proves fractional buffer permissions on a sidecar heap beside the closed-run image. `auth-comp` says the two maps of an `Auth` derivation compose, and `reader-excludes-write` says a live reader does not coexist with a writer. The IR has no store. That proof is not a theorem about emitted code, and the checker is unchanged. See [Ownership](manual/ownership.md).
 
@@ -215,7 +216,7 @@ The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang
 - **Start.** [Start](https://muro-lang.dev/docs/start) · [For agents](https://muro-lang.dev/docs/for-agents) · [Examples](https://muro-lang.dev/docs/examples)
 - **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](https://muro-lang.dev/docs/reals) · [GPU](https://muro-lang.dev/docs/gpu)
 - **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
-- **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [GPU](https://muro-lang.dev/docs/gpu) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [MBI](https://muro-lang.dev/docs/mbi)
+- **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [GPU](https://muro-lang.dev/docs/gpu) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [Bend](https://muro-lang.dev/docs/bend) · [MBI](https://muro-lang.dev/docs/mbi)
 - **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs) · [Ownership](https://muro-lang.dev/docs/ownership)
 
 ## Contributing

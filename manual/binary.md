@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.27.40-macos-aarch64
-muro-0.27.40-macos-x86_64
-muro-0.27.40-linux-x86_64
-muro-0.27.40-linux-aarch64
+muro-0.27.41-macos-aarch64
+muro-0.27.41-macos-x86_64
+muro-0.27.41-linux-x86_64
+muro-0.27.41-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.27.40
+mise use -g github:murolang/muro@0.27.41
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.27.40
+mise use -g github:murolang/muro@0.27.41
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.27.40
-Update: mise use -g github:murolang/muro@0.27.40 (or download from https://github.com/murolang/muro/releases/tag/v0.27.40)
+A new version of muro is available: 0.27.2 -> 0.27.41
+Update: mise use -g github:murolang/muro@0.27.41 (or download from https://github.com/murolang/muro/releases/tag/v0.27.41)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.27.40`, not `v0.27.40-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.27.41`, not `v0.27.41-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -76,7 +76,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ```
 muro check [path.muro ...] [--fuel N]
 muro check --expect-refused NAME [--against PATH] path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|bend|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -132,6 +132,8 @@ The executable never compiles a host application and never starts one. That hold
 
 `muro emit path.muro --backend haskell` writes `<stem>.hs` next to the book and prints that path. The module is the stem in UpperCamel. The file needs only `base`: strict data, strict runs, `Nat` as `Natural`, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a binder graded linear. Affine and graded binders stay ordinary arrows. The muro checker remains the enforcement. A choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment are refused. This backend is not a manifest kind. The page is [Haskell](haskell.md).
 
+`muro emit path.muro --backend bend` writes `<stem>.bend` next to the book and prints that path. The file is one Bend 2 module: data as Data types, runs as total defs, `Nat` as `Nat`, and `U32` as `U32`. A closed Nat above 4294967295 is refused. A binder used twice on one path is marked `+` when its type is Data. `bend --check-only` accepting the file is Bend's checker, not a proof that Muro emit is correct. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This backend is not a manifest kind. The page is [Bend](bend.md).
+
 `muro emit path.muro --backend wgsl` prints the U32 and U8 compute kernels, the F32 element kernels, and the Rust session image. With `--out DIR` it writes `DIR/kernels` and a wgpu crate and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. The page is [GPU](gpu.md).
 
 ## muro.toml
@@ -145,7 +147,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.27.40"
+muro = "0.27.41"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 

@@ -432,7 +432,8 @@ defmodule Muro.EmitF32Test do
   defp refute_float(src) do
     refute src =~ "float32"
     refute src =~ "float64"
-    refute src =~ "f64"
+    # A book hash is 64 hex digits. The letters f64 inside that digest are not a float type.
+    refute src =~ ~r/(?<![A-Za-z0-9_])f64(?![A-Za-z0-9_])/
     refute src =~ "f32::"
     refute src =~ "bitcast<f32>"
     refute src =~ ~r/(?<![A-Za-z0-9_])float(?![A-Za-z0-9_])/
