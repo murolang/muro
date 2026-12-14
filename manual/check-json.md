@@ -15,7 +15,7 @@ muro check --json --fuel N [path.muro ...]
 mix muro.check --json path.muro
 ```
 
-`--fuel` applies. The default is 2000, and the same bound applies to every file. `--json` does not combine with `--expect-refused` or `--against`. That misuse is a usage error, the same channel as an unknown flag, and the text is `--json does not combine with --expect-refused or --against`. It is not a JSON document. `--fuel` that is not a positive integer is reported first, as `--fuel must be a positive integer`.
+`--fuel` applies. The default is 2000, and the same bound applies to every file. `--json` does not combine with `--expect-refused` or `--against`. That misuse is a usage error, the same channel as an unknown flag, and the text is `--json does not combine with --expect-refused or --against`. It is not a JSON document. `--fuel 0` and a negative integer, such as `--fuel -3`, are `--fuel must be a positive integer`. A `--fuel` value that is not an integer, such as `--fuel abc`, is an unknown option. The text begins with `unknown option`. That check is reported first.
 
 Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, and out of fuel, are `unknown` on exit 1.
 
@@ -49,7 +49,7 @@ A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`,
 
 `proved` means the checker accepted the declaration, the declaration is not an axiom, and the checker did not record that this name depends on an axiom. A `run` or a `spec` the checker accepts is `proved`.
 
-`failed` means the checker refused the declaration. A type error, a meeting that diverged, a choreography whose branches disagree, and a `run` that depends on an axiom are `failed`.
+`failed` means the checker refused the declaration. A type error, a meeting that diverged, a choreography whose branches disagree, and a `run` that depends on an axiom are `failed`. That `run` is `failed` whether or not another declaration fails.
 
 `unknown` is one of these, in this order:
 
@@ -57,7 +57,7 @@ A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`,
 - A message contains `out of fuel`. `reason` is that message's text.
 - A message contains `unsolved hole`. `reason` is `unsolved hole`.
 - The declaration is an axiom the checker accepted. `reason` is `axiom`.
-- The checker accepted the book and stored `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. Those lines are stored only when the checker accepts the book. In a book the checker refused for another reason, a declaration it accepted stays `proved`.
+- The checker recorded `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. The line is recorded for an accepted declaration even when another declaration fails. An accepted declaration that depends on an axiom is `unknown`. The plain command prints these lines only when the book is accepted.
 
 A `run` that depends on an axiom is `failed`. The message contains `a run depends on`.
 
@@ -75,17 +75,21 @@ A message range is the checker's point: `start` is the line and column named in 
 
 A file diagnostic for this file is that same point, `end` null, and `path` null. A parse error is one of these. Its point is the checker's, including the trailing-newline adjustment of `offset_to_loc/2`. A missing file has `range` null. The text is `missing file` and the path as given.
 
-A failure whose name is a prelude declaration has `path` `prelude` and the range of that declaration in the prelude source. `prelude` is that sentinel, not a filesystem path. The plain checker prints the same failure with the entry path and the prelude's line numbers.
+A failure whose name is a prelude declaration has `path` `prelude` and the range of that declaration in the prelude source. `prelude` is that sentinel, not a filesystem path. Those diagnostics follow the order of the declarations in the prelude. The plain checker prints the same failure with the entry path and the prelude's line numbers.
 
-A failure in another file uses that file's path. When the source can be read, the range is the declaration's extent. Otherwise the range is the checker's point and `end` is null. `std:` names are read from the copy compiled into this executable.
+A failure in another file that belongs to the joined book uses that file's path. When the source can be read, the range is the declaration's extent. Otherwise the range is the checker's point and `end` is null. `std:` names are read from the copy compiled into this executable.
+
+An import that fails while it is loaded does not join the book. The diagnostic is a point and `end` is null, including when the imported source can be read. A missing import has `range` null. The text is `missing file` followed by that file's path. The entry book's declarations are still listed. Each one is `unknown`, and `reason` is `not checked`.
+
+`path` on the file is the path given on the command. A relative path stays relative. A path in a diagnostic stays relative the same way, when the checker prints that file relative to the working directory.
 
 ## Parties
 
 A `meet` whose message contains `diverged` has two parties, `side` `left` then `right`. Each range is that process declaration's extent. The message also carries the checker's point, with `end` null.
 
-A choreography message that contains `NAME: branches` lists each such name once, in the order the names appear. `side` is null. The range is that role's name token on the `roles` line, the bytes of the token.
+A choreography message that contains `NAME: branches` lists each such name once, in the order the names appear. The name is a role from the declaration. It is one identifier, the same spelling the parser accepts, so a role may contain `'` or end in `-`. A shorter role is not taken from the front of a longer one. `side` is null. The range is that role's name token on the `roles` line, the bytes of the token.
 
-A session that diverges has the message on the session. `parties` stays null.
+Divergence is reported on the meet. The parties are the two conforms. In `mismatch.muro` the meet is `wire`, and the parties are `left` and `right`. A session does not carry that message, and its `parties` stays null.
 
 ## What the document leaves out
 

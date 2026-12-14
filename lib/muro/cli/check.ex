@@ -271,7 +271,7 @@ defmodule Muro.CLI.Check do
           %{base | error: msg}
 
         {:failures, items} ->
-          %{base | checked: true, failures: items}
+          %{base | checked: true, failures: items, axioms: Muro.Check.kept_axiom_lines()}
       end
     after
       _ = Muro.Check.take_meeting_graphs()

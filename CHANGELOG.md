@@ -4,7 +4,7 @@
 
 This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
 
-`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
+`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A declaration name is the name the checker recorded. A name may contain `'` or end in `-`. An accepted declaration that depends on an axiom is `unknown` when another declaration fails. A `run` that depends on an axiom is `failed` in that book. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line, and a role name may contain `'`. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
 
 ### Package
 

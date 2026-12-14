@@ -165,8 +165,9 @@ defmodule Muro.Load do
   declaration's `:extent` still the parser's exclusive byte span.
   Prelude definitions are not included. `checked` is false when the
   book was refused before each declaration was judged. `axioms` is
-  the dependency lines `Muro.Check.axiom_lines/0` stores when the
-  checker accepts the book.
+  the dependency lines of definitions the entry file reaches that are
+  not runs. The plain command prints those lines only when the book
+  is accepted. This report keeps them when another declaration fails.
   """
   def survey(path, opts \\ []) when is_binary(path) do
     expanded = Path.expand(path)
@@ -298,7 +299,14 @@ defmodule Muro.Load do
               %{item | message: note_packages(prefix_locs(item.message, path, ctx))}
             end)
 
-          {:ok, %{base | decls: decls, checked: true, failures: items}}
+          {:ok,
+           %{
+             base
+             | decls: decls,
+               checked: true,
+               failures: items,
+               axioms: Check.kept_axiom_lines()
+           }}
       end
     after
       _ = Check.take_meeting_graphs()

@@ -137,12 +137,12 @@ defmodule Muro.CheckJsonTest do
     assert Enum.all?(low_file["diagnostics"], &(&1["path"] == "prelude"))
 
     assert Enum.map(low_file["diagnostics"], &name_of/1) == [
-             "cong",
+             "pred",
              "inj-suc",
              "plus",
              "plus_suc",
-             "pred",
-             "sym"
+             "sym",
+             "cong"
            ]
   end
 
@@ -368,6 +368,149 @@ defmodule Muro.CheckJsonTest do
     assert bad["kind"] == "run"
     assert bad["status"] == "failed"
     assert Enum.any?(bad["messages"], &String.contains?(&1["text"], "a run depends on"))
+  end
+
+  test "a declaration name with a quote or a trailing hyphen stays with that declaration" do
+    path =
+      write!("names.muro", """
+      axiom lem : evidence Nat
+
+      def step : run Nat := lem
+      def n' : run Nat := step
+      def ok : run Nat := 0
+      def n : run Nat := 0
+      def step- : run Nat := 0
+      def n'- : run Nat := lem
+      """)
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["diagnostics"] == []
+
+    assert Enum.map(file["definitions"], & &1["name"]) == [
+             "lem",
+             "step",
+             "n'",
+             "ok",
+             "n",
+             "step-",
+             "n'-"
+           ]
+
+    assert defn!(file, "lem")["status"] == "unknown"
+    assert defn!(file, "lem")["reason"] == "axiom"
+
+    for name <- ["step", "n'", "n'-"] do
+      defn = defn!(file, name)
+      assert defn["status"] == "failed", name
+
+      assert Enum.all?(defn["messages"], fn message ->
+               String.starts_with?(message["text"], name <> " ") or
+                 String.starts_with?(message["text"], name <> ":")
+             end)
+
+      assert Enum.any?(
+               defn["messages"],
+               &String.contains?(&1["text"], "#{name}: a run depends on")
+             )
+    end
+
+    for name <- ["ok", "n", "step-"] do
+      defn = defn!(file, name)
+      assert defn["status"] == "proved", name
+      assert defn["messages"] == []
+    end
+  end
+
+  test "an accepted declaration that depends on an axiom is unknown when another declaration fails" do
+    path =
+      write!("mixed.muro", """
+      axiom lem : evidence Nat
+
+      def via : evidence Nat := lem
+      def go : run Nat := lem
+      def bad : run Nat := tt
+      """)
+
+    version = version()
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["diagnostics"] == []
+
+    via = defn!(file, "via")
+    assert via["status"] == "unknown"
+    assert via["reason"] =~ "depends on "
+    assert via["reason"] =~ ".lem"
+    assert [%{"severity" => "info", "text" => text}] = via["messages"]
+    assert text == via["reason"]
+
+    go = defn!(file, "go")
+    assert go["status"] == "failed"
+    assert Enum.any?(go["messages"], &String.contains?(&1["text"], "a run depends on"))
+
+    bad = defn!(file, "bad")
+    assert bad["status"] == "failed"
+    assert Enum.any?(bad["messages"], &String.contains?(&1["text"], "cannot convert"))
+
+    assert defn!(file, "lem")["status"] == "unknown"
+    assert defn!(file, "lem")["reason"] == "axiom"
+
+    assert {:raise, stdout, msg} = Muro.CLI.Check.run([path])
+    assert stdout == "Muro v#{version}\n"
+    assert msg =~ "go: a run depends on "
+    assert msg =~ "bad body: cannot convert Unit ≁ Nat"
+    refute msg =~ "via: depends on"
+    refute msg =~ "All terms check"
+    assert Muro.Check.axiom_lines() == []
+
+    beside =
+      write!("beside.muro", """
+      axiom lem : evidence Nat
+
+      def via : evidence Nat := lem
+      def bad : run Nat := tt
+      """)
+
+    {1, _text, beside_doc} = check(["--json", beside])
+    beside_file = file!(beside_doc, beside)
+    assert beside_file["status"] == "failed"
+    assert beside_file["diagnostics"] == []
+    beside_via = defn!(beside_file, "via")
+    assert beside_via["status"] == "unknown"
+    assert beside_via["reason"] =~ "depends on "
+    assert beside_via["reason"] =~ ".lem"
+    assert defn!(beside_file, "bad")["status"] == "failed"
+    assert defn!(beside_file, "lem")["reason"] == "axiom"
+  end
+
+  test "a choreography role that contains a quote is a party, and a prefix role is not" do
+    path =
+      write!("roles.muro", """
+      choreography named
+        roles al, coordinator, al'ice, bob
+        coordinator chooses
+          commit: al'ice -> bob : go
+          abort: bob -> al'ice : stop
+      """)
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["diagnostics"] == []
+
+    named = defn!(file, "named")
+    assert named["kind"] == "choreography"
+    assert named["status"] == "failed"
+    [message] = named["messages"]
+    assert message["text"] =~ "al'ice: branches"
+    assert message["text"] =~ "bob: branches"
+    refute message["text"] =~ "al: branches"
+
+    assert Enum.map(named["parties"], & &1["name"]) == ["al'ice", "bob"]
+    assert Enum.all?(named["parties"], &(&1["side"] == nil))
+    assert Enum.map(named["parties"], &slice(path, &1["range"])) == ["al'ice", "bob"]
   end
 
   test "mix muro.check --json and the executable print the same document" do

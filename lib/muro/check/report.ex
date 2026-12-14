@@ -6,7 +6,6 @@ defmodule Muro.Check.Report do
   @schema "muro.check/v1"
   @loc ~r/\A(?<file>.+?):(?<line>\d+):(?<col>\d+): (?<rest>.*)\z/s
   @hole ~r/(?<line>\d+):(?<col>\d+): unsolved hole/
-  @branches ~r/(?:^|[;:]) (?<name>[A-Za-z_][A-Za-z0-9_-]*): branches /
 
   @doc "The document name. A later shape uses a new name."
   def schema, do: @schema
@@ -68,7 +67,7 @@ defmodule Muro.Check.Report do
   defp definitions(survey) do
     src = survey.src
     entry = survey.path
-    grouped = group_failures(survey.failures)
+    {grouped, order} = group_failures(survey.failures, known_names(survey))
     names = MapSet.new(entry_decls(survey), &Map.get(&1, :name))
 
     {defs, used} =
@@ -91,13 +90,15 @@ defmodule Muro.Check.Report do
         {defn, if(is_binary(name), do: MapSet.put(used, name), else: used)}
       end)
 
+    # First-seen order is book order. Prelude failures therefore follow
+    # the prelude source, not the alphabetical order of a map.
     leftover =
-      grouped
-      |> Enum.reject(fn {name, _} ->
+      order
+      |> Enum.reject(fn name ->
         is_binary(name) and MapSet.member?(names, name) and MapSet.member?(used, name)
       end)
-      |> Enum.flat_map(fn {name, parsed} ->
-        Enum.map(parsed, &failure_diagnostic(name, &1, survey))
+      |> Enum.flat_map(fn name ->
+        Enum.map(Map.fetch!(grouped, name), &failure_diagnostic(name, &1, survey))
       end)
 
     {defs, leftover}
@@ -229,7 +230,7 @@ defmodule Muro.Check.Report do
         ]
 
       Map.get(decl, :kind) == :choreography ->
-        case role_names(messages) do
+        case role_names(decl, messages) do
           [] -> nil
           names -> Enum.map(names, &role_party(&1, decl, survey))
         end
@@ -239,14 +240,40 @@ defmodule Muro.Check.Report do
     end
   end
 
-  defp role_names(messages) do
+  # Roles are the declaration's role list. A clause is that role, as one
+  # identifier, followed by `: branches`. The scan takes the longest
+  # identifier, so `al` is not read out of `al'ice`.
+  defp role_names(decl, messages) do
+    roles = MapSet.new(Map.get(decl, :roles, []))
+
     messages
-    |> Enum.flat_map(fn message ->
-      Regex.scan(@branches, message["text"], capture: :all_but_first)
-    end)
-    |> List.flatten()
+    |> Enum.flat_map(fn message -> branch_roles(message["text"], roles) end)
     |> Enum.uniq()
   end
+
+  defp branch_roles(text, roles) when is_binary(text) do
+    scan_branch_roles(text, roles, [])
+  end
+
+  defp branch_roles(_, _), do: []
+
+  defp scan_branch_roles(<<>>, _roles, acc), do: Enum.reverse(acc)
+
+  defp scan_branch_roles(<<c, _::binary>> = text, roles, acc)
+       when c in ?a..?z or c in ?A..?Z or c == ?_ do
+    {name, rest} = take_ident(text)
+
+    acc =
+      if MapSet.member?(roles, name) and String.starts_with?(rest, ": branches") do
+        [name | acc]
+      else
+        acc
+      end
+
+    scan_branch_roles(rest, roles, acc)
+  end
+
+  defp scan_branch_roles(<<_, rest::binary>>, roles, acc), do: scan_branch_roles(rest, roles, acc)
 
   defp role_party(name, decl, survey) do
     range =
@@ -359,12 +386,12 @@ defmodule Muro.Check.Report do
   end
 
   defp diagnostic(text, survey) when is_binary(text) do
-    diagnostic(parse_piece(text), survey)
+    diagnostic(parse_piece(text), survey, nil)
   end
 
-  defp diagnostic(item, survey) do
+  defp diagnostic(item, survey, name) do
     path = diagnostic_path(item, survey)
-    range = diagnostic_range(item, survey, path)
+    range = diagnostic_range(item, survey, path, name)
 
     %{
       "severity" => "error",
@@ -380,7 +407,7 @@ defmodule Muro.Check.Report do
   defp failure_diagnostic(name, item, survey) do
     case prelude_decl(name) do
       nil ->
-        diagnostic(item, survey)
+        diagnostic(item, survey, name)
 
       decl ->
         %{
@@ -393,11 +420,7 @@ defmodule Muro.Check.Report do
   end
 
   defp prelude_decl(name) when is_binary(name) do
-    if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_-]*\z/, name) do
-      Enum.find(Muro.Prelude.book(), &(Map.get(&1, :name) == name))
-    else
-      nil
-    end
+    Enum.find(Muro.Prelude.book(), &(Map.get(&1, :name) == name))
   end
 
   defp prelude_decl(_), do: nil
@@ -416,12 +439,12 @@ defmodule Muro.Check.Report do
     end
   end
 
-  defp diagnostic_range(item, _survey, nil) do
+  defp diagnostic_range(item, _survey, nil, _name) do
     if item.line, do: point(item.line, item.col), else: nil
   end
 
-  defp diagnostic_range(item, survey, path) do
-    case foreign_by_path(survey, path, item) do
+  defp diagnostic_range(item, survey, path, name) do
+    case foreign_decl(survey, path, item, name) do
       nil ->
         if item.line, do: point(item.line, item.col), else: nil
 
@@ -433,12 +456,24 @@ defmodule Muro.Check.Report do
     end
   end
 
-  defp foreign_by_path(survey, path, item) do
-    name = name_of(item.text)
+  defp foreign_decl(survey, path, item, name) do
+    name = if is_binary(name), do: name, else: name_of(item.text, names_at(survey, path))
 
-    Enum.find(survey.decls, fn decl ->
-      Map.get(decl, :name) == name and display_file(decl) == path
-    end)
+    if is_binary(name) do
+      Enum.find(survey.decls, fn decl ->
+        Map.get(decl, :name) == name and display_file(decl) == path
+      end)
+    else
+      nil
+    end
+  end
+
+  defp names_at(survey, path) do
+    for decl <- survey.decls,
+        name = Map.get(decl, :name),
+        is_binary(name) and display_file(decl) == path,
+        into: MapSet.new(),
+        do: name
   end
 
   defp display_file(decl) do
@@ -448,16 +483,35 @@ defmodule Muro.Check.Report do
     end
   end
 
-  defp group_failures(items) do
-    Enum.reduce(items, %{}, fn item, acc ->
-      pieces = if item.name == nil, do: String.split(item.message, "\n\n"), else: [item.message]
+  # `item.name` is the declaration. A message is parsed only when the
+  # checker did not record one. That parse takes one identifier by the
+  # same grammar as `Muro.Parser`, and keeps it only when the whole
+  # identifier is a known declaration name.
+  defp group_failures(items, known) do
+    {order, grouped} =
+      Enum.reduce(items, {[], %{}}, fn item, acc ->
+        pieces = if item.name == nil, do: String.split(item.message, "\n\n"), else: [item.message]
 
-      Enum.reduce(pieces, acc, fn piece, acc ->
-        parsed = parse_piece(piece)
-        name = item.name || name_of(parsed.text)
-        Map.update(acc, name, [parsed], &(&1 ++ [parsed]))
+        Enum.reduce(pieces, acc, fn piece, {order, grouped} ->
+          parsed = parse_piece(piece)
+          name = if is_binary(item.name), do: item.name, else: name_of(parsed.text, known)
+          order = if Map.has_key?(grouped, name), do: order, else: [name | order]
+          grouped = Map.update(grouped, name, [parsed], &(&1 ++ [parsed]))
+          {order, grouped}
+        end)
       end)
-    end)
+
+    {grouped, Enum.reverse(order)}
+  end
+
+  defp known_names(survey) do
+    decl_names =
+      for decl <- survey.decls, name = Map.get(decl, :name), is_binary(name), do: name
+
+    pre_names =
+      for decl <- Muro.Prelude.book(), name = Map.get(decl, :name), is_binary(name), do: name
+
+    MapSet.new(decl_names ++ pre_names)
   end
 
   defp parse_piece(text) do
@@ -475,10 +529,30 @@ defmodule Muro.Check.Report do
     end
   end
 
-  defp name_of(text) do
-    case Regex.run(~r/\A([A-Za-z_][A-Za-z0-9_-]*)\b/, text) do
-      [_, name] -> name
+  defp name_of(text, known) when is_binary(text) do
+    case leading_ident(text) do
+      name when is_binary(name) -> if MapSet.member?(known, name), do: name, else: nil
       _ -> nil
     end
   end
+
+  defp name_of(_, _), do: nil
+
+  # The parser's identifier: a letter or `_`, then letters, digits, `_`,
+  # `-`, and `'`. The match is the longest such run.
+  defp leading_ident(<<c, _::binary>> = text) when c in ?a..?z or c in ?A..?Z or c == ?_ do
+    {name, _} = take_ident(text)
+    name
+  end
+
+  defp leading_ident(_), do: nil
+
+  defp take_ident(text), do: take_ident(text, "")
+
+  defp take_ident(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c == ?- or c == ?' do
+    take_ident(rest, acc <> <<c>>)
+  end
+
+  defp take_ident(rest, acc), do: {acc, rest}
 end
