@@ -148,7 +148,8 @@ defmodule Muro.IRSessionChoreoTest do
       checked =
         for {path, book, {:ok, ir}} <-
               examples() ++ [{"shop", parse!(@shop), {:ok, chor!(@shop)}}],
-            chor = Enum.find(book, &match?(%{kind: :choreography, name: n} when n == ir.name, &1)),
+            chor =
+              Enum.find(book, &match?(%{kind: :choreography, name: n} when n == ir.name, &1)),
             part <- ir.participants,
             peer <- ir.roles,
             peer != part.name do
