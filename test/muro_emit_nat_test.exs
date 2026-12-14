@@ -11,8 +11,48 @@ defmodule Muro.EmitNatTest do
     {"max", "le.muro"},
     {"min", "le.muro"},
     {"minus", "le.muro"},
-    {"compare", "ord.muro"}
+    {"compare", "ord.muro"},
+    {"times", :arith},
+    {"quot", :arith},
+    {"rem", :arith}
   ]
+
+  # `times`, `quot`, and `rem` from word.muro, exported so the test can
+  # call them. The whole word book is not compiled here: `wlink` requires
+  # the binding to be named `times`, and the renamed copy would fail.
+  @arith """
+  def times : run Π (+n : Nat) → Π (m : Nat) → Nat :=
+    λ (+n : Nat) → λ (m : Nat) →
+      match m motive (λ _ → Nat)
+        | 0 => 0
+        | suc mp => plus n (times n mp)
+  def quotGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => quotGo (suc k) m n1 m
+              | suc j1 => quotGo k m n1 j1)
+  def remGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+    λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => k
+        | suc n1 =>
+            (match j motive (λ _ → Nat)
+              | 0 => remGo 0 m n1 m
+              | suc j1 => remGo (suc k) m n1 j1)
+  def quot : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => quotGo 0 d1 n d1
+  def rem : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+    λ (n : Nat) → λ (+d : Nat) →
+      match d motive (λ _ → Nat)
+        | 0 => 0
+        | suc d1 => remGo 0 d1 n d1
+  """
 
   test "a Nat is a host integer: numerals, suc, and a match on zero and suc" do
     mod =
@@ -103,7 +143,7 @@ defmodule Muro.EmitNatTest do
       end
 
       assert source!(library_source(@src)) =~
-               ~r/def(p)? #{fun}\(x0(, x1)?\) when [^\n]* do\n    [^\n]*(Kernel|\+|cond)/
+               ~r/def(p)? #{Regex.escape(to_string(fun))}\(x0(, x1)?\) when [^\n]* do\n    [^\n]*(Kernel|\+|\*|cond|div\(|rem\()/
     end
   end
 
@@ -131,16 +171,18 @@ defmodule Muro.EmitNatTest do
     assert source =~ "Kernel.max(x0, x1)"
   end
 
-  test "the six bundled library Nat definitions match their NatPrim pins" do
+  test "the bundled library Nat definitions match their NatPrim pins" do
     assert Muro.Emit.NatPrim.verify_pins!() == :ok
     lib = Muro.Emit.NatPrim.library_defs()
-    assert Enum.sort(Map.keys(lib)) == Enum.sort(~w(pred plus max min minus compare))
+
+    assert Enum.sort(Map.keys(lib)) ==
+             Enum.sort(~w(pred plus max min minus compare times quot rem))
   end
 
   # A change to the type or the body of a pinned definition must fail
   # loudly and point at the Agda transcription. The bundled files are
   # not edited: the test supplies a drifted copy to `verify_pins/1`.
-  for name <- ~w(pred plus max min minus compare) do
+  for name <- ~w(pred plus max min minus compare times quot rem) do
     @name name
 
     test "a changed type of #{name} fails the pin and points at NatPrim.agda" do
@@ -163,6 +205,7 @@ defmodule Muro.EmitNatTest do
 
   # Prelude runs are `run internal`; exported here so the test can call them.
   defp library_source(:prelude), do: String.replace(Prelude.source(), "run internal", "run")
+  defp library_source(:arith), do: @arith
 
   defp library_source(name) do
     {:ok, source} = Muro.Std.source(name)
