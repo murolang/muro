@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.28.1-macos-aarch64
-muro-0.28.1-macos-x86_64
-muro-0.28.1-linux-x86_64
-muro-0.28.1-linux-aarch64
+muro-0.28.2-macos-aarch64
+muro-0.28.2-macos-x86_64
+muro-0.28.2-linux-x86_64
+muro-0.28.2-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.28.1
+mise use -g github:murolang/muro@0.28.2
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.28.1
+mise use -g github:murolang/muro@0.28.2
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.28.1
-Update: mise use -g github:murolang/muro@0.28.1 (or download from https://github.com/murolang/muro/releases/tag/v0.28.1)
+A new version of muro is available: 0.27.2 -> 0.28.2
+Update: mise use -g github:murolang/muro@0.28.2 (or download from https://github.com/murolang/muro/releases/tag/v0.28.2)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.28.1`, not `v0.28.1-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.28.2`, not `v0.28.2-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -76,7 +76,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ```
 muro check [path.muro ...] [--fuel N]
 muro check --expect-refused NAME [--against PATH] path.muro
-muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|bend|mbi|fsm|exunit|pytest|rust-test|csharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
+muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|bend|mbi|fsm|exunit|pytest|rust-test|csharp-test|fsharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
 muro init [--ci github] [--backend BACKEND] [--cargo-metadata]
@@ -147,7 +147,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.28.1"
+muro = "0.28.2"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 
@@ -160,11 +160,11 @@ git = "https://example.com/rounding.git"
 tag = "v1"
 ```
 
-`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
+`muro` is required. `fuel` is an optional positive integer. The default is the fuel `muro check` uses. `backend` is optional. It is `elixir`, `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `v`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `family-json`, or `mermaid`, and it is the kind of every `[[modules]]` entry that omits `backend`. An entry that omits `backend` when the file omits it too is `modules entry N: missing backend`, and the message names the line.
 
 `book` and `target` are required. Paths are relative to the project root. A book or a target outside the project is refused, a missing book is refused, and a duplicate target is refused. The errors name the entry index, as they do for `muro.exs`.
 
-`module` is an alias string (`"MyApp.Billing.Rounding"`). It is required for `elixir`, `fsm`, and `exunit`. A `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `mbi`, `pytest`, `rust-test`, `csharp-test`, `family-json`, or `mermaid` entry omits it. The `c` target ends with `.c`, and the header is written beside it with the same stem (`src/rounding.c` also reserves `src/rounding.h`). A `js` target ends with `.mjs`, and the declaration files are written beside it (`src/rounding.mjs` also reserves `src/rounding.d.ts` and `src/rounding.d.mts`). A `go` target ends with `.go`. A `family-json` target ends with `.json`. A `mermaid` target ends with `.mmd`. `--package` is a flag of `muro emit`, not a manifest key. The package clause is the book stem unless that command sets it. That path is checked as a target before generation, including when it is already a directory. The error names the entry index. The `rust` and `rust-runtime` targets end with `.rs`. A `rust` entry may set `runtime` to a Rust path such as `"crate::muro_rt"`; that book is `use PATH::*;` in place of its own copy of the runtime. A `rust-runtime` entry writes the shared module (`Muro.Emit.Rust.runtime_source/0`). The types, helpers, and fields in that module are `pub`, so a path such as `other_crate::muro_rt` is visible outside that crate. `rust-runtime` is a manifest kind for `muro gen`, not a `--backend` of `muro emit`. The `zig` target ends with `.zig`. The `asm` target ends with `.s`. An `otp` target ends with `.ex`. An `mbi` target ends with `.mbi`. The `pytest` target ends with `.py`. A `python` target ends with `.py`. The kind tells them apart. `impl` on that entry is a Python module name (`"host.rounding"`). `checker` is a path ending in `.py`. That file is the order checker, which imports only the standard library, and the test file imports it. `muro gen --check` compares both files. Omitted, the checker stays in the test file. A `rust-test` target ends with `.rs`, and `impl` on that entry is a Rust path (`"crate::rounding"`). A `csharp-test` target ends with `.cs`, and `impl` on that entry is a C# type name (`"Host.Rounding"`). `imports` is a boolean and is valid on `exunit`, `pytest`, `rust-test`, and `csharp-test`. A wrong suffix is `modules entry N: target for kind :rust must end with .rs`.
+`module` is an alias string (`"MyApp.Billing.Rounding"`). It is required for `elixir`, `fsm`, and `exunit`. A `c`, `rust`, `rust-runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `mbi`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `family-json`, or `mermaid` entry omits it. The `c` target ends with `.c`, and the header is written beside it with the same stem (`src/rounding.c` also reserves `src/rounding.h`). A `js` target ends with `.mjs`, and the declaration files are written beside it (`src/rounding.mjs` also reserves `src/rounding.d.ts` and `src/rounding.d.mts`). A `go` target ends with `.go`. A `family-json` target ends with `.json`. A `mermaid` target ends with `.mmd`. `--package` is a flag of `muro emit`, not a manifest key. The package clause is the book stem unless that command sets it. That path is checked as a target before generation, including when it is already a directory. The error names the entry index. The `rust` and `rust-runtime` targets end with `.rs`. A `rust` entry may set `runtime` to a Rust path such as `"crate::muro_rt"`; that book is `use PATH::*;` in place of its own copy of the runtime. A `rust-runtime` entry writes the shared module (`Muro.Emit.Rust.runtime_source/0`). The types, helpers, and fields in that module are `pub`, so a path such as `other_crate::muro_rt` is visible outside that crate. `rust-runtime` is a manifest kind for `muro gen`, not a `--backend` of `muro emit`. The `zig` target ends with `.zig`. The `asm` target ends with `.s`. An `otp` target ends with `.ex`. An `mbi` target ends with `.mbi`. The `pytest` target ends with `.py`. A `python` target ends with `.py`. The kind tells them apart. `impl` on that entry is a Python module name (`"host.rounding"`). `checker` is a path ending in `.py`. That file is the order checker, which imports only the standard library, and the test file imports it. `muro gen --check` compares both files. Omitted, the checker stays in the test file. A `rust-test` target ends with `.rs`, and `impl` on that entry is a Rust path (`"crate::rounding"`). A `csharp-test` target ends with `.cs`, and `impl` on that entry is a C# type name (`"Host.Rounding"`). An `fsharp-test` target ends with `.fs`, and `impl` on that entry is an F# module name (`"Host.Rounding"`). `imports` is a boolean and is valid on `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`. A wrong suffix is `modules entry N: target for kind :rust must end with .rs`.
 
 `muro_deps` is the same set of packages as `muro_deps:` in `muro.exs`. Each name is a table:
 
@@ -202,7 +202,7 @@ In a `Cargo.toml`, tables other than `[package.metadata.muro]` and its children 
 
 ## gen
 
-`muro gen` and `mix muro.gen` write `elixir`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsm`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `family-json`, and `mermaid` targets. In `muro.exs` the native entries, an otp entry, an mbi entry, a Go entry, a pytest entry, a Rust test entry, a C# test entry, a family JSON entry, and a Mermaid entry may omit the module:
+`muro gen` and `mix muro.gen` write `elixir`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `fsm`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `family-json`, and `mermaid` targets. In `muro.exs` the native entries, an otp entry, an mbi entry, a Go entry, a pytest entry, a Rust test entry, a C# test entry, an F# test entry, a family JSON entry, and a Mermaid entry may omit the module:
 
 ```
 {"muro/rounding.muro", "src/rounding.rs", [kind: :rust]}
@@ -218,11 +218,12 @@ In a `Cargo.toml`, tables other than `[package.metadata.muro]` and its children 
 {"muro/rounding.muro", "test/rounding_test.py", [kind: :pytest]}
 {"muro/rounding.muro", "test/rounding_test.rs", [kind: :rust_test]}
 {"muro/rounding.muro", "test/rounding_test.cs", [kind: :csharp_test]}
+{"muro/rounding.muro", "test/rounding_test.fs", [kind: :fsharp_test]}
 ```
 
 A missing `kind:` in `muro.exs` is still `:elixir`.
 
-The header is the same two lines and the same hashes as an Elixir target, except an `:mbi` image, which is written without a gen header: `muro gen --check` compares the image bytes. A family JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the sha256 of the outline before that object is inserted. A Mermaid file uses `%% ` for those two lines, and the body after that header is the diagram. A C source includes the header written beside the target, so `src/rounding.c` from book `muro/half.muro` includes `rounding.h`. A JavaScript entry writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. `muro gen --check` checks each file the same way. The comment mark is `# ` for pytest, `// ` for C, Rust, Zig, JavaScript, Go, a Rust test file, and a C# test file, including the `.h`, the `.d.ts`, and the `.d.mts`, `%% ` for a Mermaid file, and `@ ` for Cortex-M assembly. Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`, so the body hash is the sha256 of the emitter's text. An `:otp` target is a `.ex` file and is formatted the same way as an Elixir target. A `.formatter.exs` with `import_deps` or `plugins` is read without `mix.exs`: dependencies from `deps/`, plugins from `_build/<env>/lib`, the same files `mix muro.gen` reads. See [Committed modules](gen.md). `muro gen --check` reports a missing, stale, hand-edited, or differing target, or a header that names another version, with the same messages it uses for Elixir. The `.h` beside a C target is checked the same way. See [Committed modules](gen.md).
+The header is the same two lines and the same hashes as an Elixir target, except an `:mbi` image, which is written without a gen header: `muro gen --check` compares the image bytes. A family JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the sha256 of the outline before that object is inserted. A Mermaid file uses `%% ` for those two lines, and the body after that header is the diagram. A C source includes the header written beside the target, so `src/rounding.c` from book `muro/half.muro` includes `rounding.h`. A JavaScript entry writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. `muro gen --check` checks each file the same way. The comment mark is `# ` for pytest, `// ` for C, Rust, Zig, JavaScript, Go, a Rust test file, a C# test file, and an F# test file, including the `.h`, the `.d.ts`, and the `.d.mts`, `%% ` for a Mermaid file, and `@ ` for Cortex-M assembly. Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`, so the body hash is the sha256 of the emitter's text. An `:otp` target is a `.ex` file and is formatted the same way as an Elixir target. A `.formatter.exs` with `import_deps` or `plugins` is read without `mix.exs`: dependencies from `deps/`, plugins from `_build/<env>/lib`, the same files `mix muro.gen` reads. See [Committed modules](gen.md). `muro gen --check` reports a missing, stale, hand-edited, or differing target, or a header that names another version, with the same messages it uses for Elixir. The `.h` beside a C target is checked the same way. See [Committed modules](gen.md).
 
 ## init
 
@@ -235,7 +236,7 @@ The header is the same two lines and the same hashes as an Elixir target, except
 | `CMakeLists.txt`, `meson.build`, or a `Makefile`, and neither `mix.exs` nor `Cargo.toml` | `muro.toml` and `muro/` | c |
 | none of these | `muro.toml` with `modules = []`, and `muro/` | none |
 
-`--backend asm` overrides the detected backend and stores it as the manifest's top-level `backend`, so `muro skills add` and later commands use `asm`. On `muro.exs` the key is `backend: :asm`. On `muro.toml` and `[package.metadata.muro]` it is `backend = "asm"`. `--backend elixir` stores that key too. Without `--backend`, a Mix project still omits it. The flag does not change which file is written. There is no detection of embedded projects. `--backend` accepts `elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, or `csharp-test`.
+`--backend asm` overrides the detected backend and stores it as the manifest's top-level `backend`, so `muro skills add` and later commands use `asm`. On `muro.exs` the key is `backend: :asm`. On `muro.toml` and `[package.metadata.muro]` it is `backend = "asm"`. `--backend elixir` stores that key too. Without `--backend`, a Mix project still omits it. The flag does not change which file is written. There is no detection of embedded projects. `--backend` accepts `elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `v`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, or `fsharp-test`.
 
 `--cargo-metadata` on a directory with `Cargo.toml` appends `[package.metadata.muro]` and writes `muro/`. It does not write `muro.toml`. Without a `Cargo.toml` it exits 1 and writes nothing.
 
@@ -259,4 +260,4 @@ The index block is delimited by `<!-- muro:begin -->` and `<!-- muro:end -->`. A
 
 The wording comes from marked sections of the manual at build time, so the executable carries it. [For agents](for-agents.md), [Committed modules](gen.md), and [Synthesis](synth.md) are part of the Hex package, so compiling the package, or an archive built from it, reads the same source. The index is filled from the project: the running version, the commands (including `muro synth`, `muro fill`, `muro mutate`, `muro deps.get`, and `muro check --fuel`), and the nearest bundled example. The skills themselves are self-contained. They link to https://muro-lang.dev/docs rather than to `manual/` paths that a user project does not have. Three small example books (`half_ok.muro`, `nats.muro`, `meet.muro`) are written under `.agents/skills/muro-book/examples/`.
 
-The index is under 8 KiB. It states the two jobs and the wall, lists every emit backend (`elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `family-json`, `mermaid`), points at the six skills (`muro-book`, `muro-check`, `muro-emit`, `muro-gen`, `muro-synth`, `muro-contracts`), and records that the synthesized PredProg is itself the certified term, not the Finder's ranking. Skill bodies are distilled from the manual; they do not dump the emit or limits pages.
+The index is under 8 KiB. It states the two jobs and the wall, lists every emit backend (`elixir`, `c`, `rust`, `zig`, `asm`, `otp`, `js`, `go`, `mbi`, `fsm`, `exunit`, `pytest`, `rust-test`, `csharp-test`, `fsharp-test`, `family-json`, `mermaid`), points at the six skills (`muro-book`, `muro-check`, `muro-emit`, `muro-gen`, `muro-synth`, `muro-contracts`), and records that the synthesized PredProg is itself the certified term, not the Finder's ranking. Skill bodies are distilled from the manual; they do not dump the emit or limits pages.

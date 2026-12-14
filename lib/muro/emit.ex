@@ -68,8 +68,9 @@ defmodule Muro.Emit do
   `{:error, "c:mayfail\\n..."}` when a meeting marks a party that may fail.
 
   C, Rust, Zig, JavaScript, assembly, the node image, ExUnit, pytest,
-  rust-test, and csharp-test call this. ExUnit, pytest, rust-test, and
-  csharp-test share the call through `Muro.Emit.Equations.collect/3`.
+  rust-test, csharp-test, and fsharp-test call this. ExUnit, pytest,
+  rust-test, csharp-test, and fsharp-test share the call through
+  `Muro.Emit.Equations.collect/3`.
   OTP and the state machine emit the mark. The declaration is not erased.
   """
   def refuse_may_fail(book) when is_list(book), do: Muro.Fail.refuse_emit(book)

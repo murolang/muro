@@ -83,10 +83,10 @@ defmodule Muro do
   are the equations the suite lists and does not run. A book that does
   not check returns `{:error, message}` and no module.
 
-  This entry point, `emit_pytest/2`, `emit_rust_test/2`, and
-  `emit_csharp_test/2` load with `params: :open`. A `param` nobody
-  supplied is an assumption, so a library of params can be the suite.
-  Every other backend still refuses that library.
+  This entry point, `emit_pytest/2`, `emit_rust_test/2`,
+  `emit_csharp_test/2`, and `emit_fsharp_test/2` load with `params: :open`.
+  A `param` nobody supplied is an assumption, so a library of params can
+  be the suite. Every other backend still refuses that library.
   `imports: true` also collects closed equations from the files this
   book imports directly. The default is `false`.
 
@@ -232,6 +232,37 @@ defmodule Muro do
 
     with {:ok, book} <- Load.file(path, load_opts) do
       Emit.CSharpTest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
+    end
+  end
+
+  @doc """
+  Emit the closed equations of `path` as an F# xUnit file.
+
+  With no `impl:`, a fact that reduces on both sides compares the two
+  normal forms, and that file names no host module. A param equation,
+  or a side that does not reduce to a value, still names a host module
+  (the file stem, unless `impl:` names one). A simple module name is
+  written `global.T`. `impl:` names an F# module and the left-hand
+  side is a call of that module. `opts` also accepts `fuel:`, `root:`,
+  `book:`, and `imports:`.
+
+  Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
+  are the equations the suite lists and does not run. A book that does
+  not check returns `{:error, message}` and no file.
+
+  This loads with `params: :open`, the same way `emit_csharp_test/2` does.
+  `imports: true` also collects closed equations from the files this
+  book imports directly. The default is `false`.
+
+  Values are the expressions `Muro.Emit.FSharpTest.print_value/2` prints.
+  """
+  def emit_fsharp_test(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+
+    load_opts = [fuel: fuel, root: Keyword.get(opts, :root), params: :open]
+
+    with {:ok, book} <- Load.file(path, load_opts) do
+      Emit.FSharpTest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
     end
   end
 

@@ -295,10 +295,11 @@ defmodule Muro.SkillsTest do
         {name, name |> String.replace("-", "_") |> String.to_existing_atom()}
       end
 
-    # rust_test and csharp_test are the kinds whose atoms contain an underscore.
+    # These kinds are the hyphenated backend names. The atom replaces `-` with `_`.
     assert hyphenated == [
              {"rust-test", :rust_test},
              {"csharp-test", :csharp_test},
+             {"fsharp-test", :fsharp_test},
              {"family-json", :family_json}
            ]
 

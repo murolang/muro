@@ -477,7 +477,7 @@ defmodule Muro.EmitMbiTest do
              Muro.CLI.Emit.run([path, "--backend", "mbi", "--node", "a"])
 
     assert {:raise, "",
-            "--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, or --backend csharp-test"} =
+            "--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test"} =
              Muro.CLI.Emit.run([path, "--backend", "mbi", "--imports"])
 
     bad = write_book(dir, "bad", "def n : run Nat := (0, 0)\n")

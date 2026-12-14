@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.28.2
+
+`--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.2.
+- `muro_visor` depends on `{:muro, "~> 0.28.2"}`.
+- Version 0.28.2.
+
 ## 0.28.1
 
 This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open argument stays on the fuelled walk except where the library clause already decides from a closed zero second argument (`times`, `quot`, and `rem` are `0`, and the first argument stays unread).
