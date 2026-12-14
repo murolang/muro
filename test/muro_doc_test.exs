@@ -576,6 +576,7 @@ defmodule Muro.DocTest do
             "manual/machine.md",
             "manual/rust-test.md",
             "manual/csharp-test.md",
+            "manual/fsharp-test.md",
             "manual/go.md",
             "manual/pytest.md"
           ] do

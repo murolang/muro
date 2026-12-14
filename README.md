@@ -152,10 +152,11 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families. `--checker-only` prints the order checker, which imports only the standard library |
 | Rust tests | `--backend rust-test` | the same equations as Rust tests |
 | C# tests | `--backend csharp-test` | the same equations as C# xUnit |
+| F# tests | `--backend fsharp-test` | the same equations as F# xUnit |
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, and C# test backends refuse that book with `c:mayfail`.
+`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends refuse that book with `c:mayfail`.
 
 ## Install
 
