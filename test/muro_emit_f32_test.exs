@@ -429,6 +429,8 @@ defmodule Muro.EmitF32Test do
     refute blob =~ "f32::"
   end
 
+  # A book hash is hex, so a bare "f64" matches inside it. A float
+  # token is still refused.
   defp refute_float(src) do
     refute src =~ "float32"
     refute src =~ "float64"

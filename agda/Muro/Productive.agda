@@ -851,6 +851,10 @@ mutual
            (hasSelf-sub B τ A hf hA)
            (hasSelf-sub B (lifts τ) h (lifts-hs B τ hf) hh)
            (guarded-sub B (lifts τ) t (lifts-hs B τ hf) tg)
+  guarded-call-sub B τ hf (gc-step {s = s} {h = h} {t = t} hs hh tg) =
+    gc-step (hasSelf-sub B τ s hf hs)
+            (hasSelf-sub B τ h hf hh)
+            (guarded-sub B τ t hf tg)
 
 -- An occurrence of the seed binder in the head, the binder type, or the
 -- tail of a nested unfold is an occurrence in the unfold.
@@ -891,6 +895,28 @@ unf-t-lifts B τ s q A h t hyp (suc y) oc =
   trans (hasSelf-ren B suc (τ y))
     (hyp y (unf-occ-t {s = s} {q = q} {A = A} {h = h} {t = t} {x = y} oc))
 
+-- A pair step has no binder, so an occurrence in the seed, the head,
+-- or the tail is an occurrence in the unfold.
+step-occ-s : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x s ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-s {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-left {a = occurs x s} {b = occurs x h ∨ occurs x t} oc
+
+step-occ-h : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x h ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-h {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-right {a = occurs x s} {b = occurs x h ∨ occurs x t}
+    (∨-left {a = occurs x h} {b = occurs x t} oc)
+
+step-occ-t : ∀ {n} {s h t : Tm n} {x : Fin n}
+  → occurs x t ≡ true
+  → occurs x (unf s (pair h t)) ≡ true
+step-occ-t {s = s} {h = h} {t = t} {x = x} oc =
+  ∨-right {a = occurs x s} {b = occurs x h ∨ occurs x t}
+    (∨-right {a = occurs x h} {b = occurs x t} oc)
+
 mutual
   guarded-sub-occ : ∀ {n m} B (τ : Fin n → Tm m) t
     → GuardedTail B t
@@ -917,6 +943,10 @@ mutual
            (hasSelf-sub-occ B τ A hA (λ x oc → hyp x (unf-occ-A {s = s} {q = q} {A = A} {h = h} {t = t} {x = x} oc)))
            (hasSelf-sub-occ B (lifts τ) h hh (unf-h-lifts B τ s q A h t hyp))
            (guarded-sub-occ B (lifts τ) t tg (unf-t-lifts B τ s q A h t hyp))
+  guarded-call-sub-occ B τ (gc-step {s = s} {h = h} {t = t} hs hh tg) hyp =
+    gc-step (hasSelf-sub-occ B τ s hs (λ x oc → hyp x (step-occ-s {s = s} {h = h} {t = t} {x = x} oc)))
+            (hasSelf-sub-occ B τ h hh (λ x oc → hyp x (step-occ-h {s = s} {h = h} {t = t} {x = x} oc)))
+            (guarded-sub-occ B τ t tg (λ x oc → hyp x (step-occ-t {s = s} {h = h} {t = t} {x = x} oc)))
 
 instσ-free : ∀ {n} B {s : Tm n}
   → hasSelf B s ≡ false
@@ -1310,6 +1340,7 @@ find (gc-app {f} {a} ha c) with find c
 ... | fd-other = fd-other
 find (gc-pair _ _) = fd-other
 find (gc-unf _ _ _ _) = fd-other
+find (gc-step _ _ _) = fd-other
 
 tail-inst : ∀ {n} B {h t : Tm (suc n)} {s : Tm n}
   → HeadSeed B h s → SeedCovered B h t s → GuardedTail B t
@@ -1334,6 +1365,8 @@ mutual
   unroll-call bod (gc-pair ga gb) d =
     un-pair (unroll-suc bod ga d) (unroll-suc bod gb d)
   unroll-call bod (gc-unf hs hA hh tg) d = nest-unroll bod hs hA hh tg d
+  unroll-call bod (gc-step {s = s} {h = h} {t = t} _ hh tg) d =
+    un-rpstep {s = s} {f = pair h t} {h = h} {t = t} ⇛*-refl hh (guarded-unrolls bod tg d)
   unroll-call bod (gc-def {i} el) d = finish i bod el af-[] (def i) refl d
   unroll-call bod (gc-app {f = f} {a = a} ha c) d with find c
   ... | fd-other = un-keep (unroll-call bod c d) ha
@@ -1402,7 +1435,9 @@ mutual
 -- reduces to unf s (λ. (h , t)) and the pair is (inst h s, inst t s).
 -- fam = false is the stream reading, and only for a block-free tail:
 -- the next subject is the same step at the next seed. A call in a
--- stream tail is not a Reads here.
+-- stream tail is not a Reads here. rd-bare and rd-bstep are the
+-- exception: uncons of a pair unfold steps by ι-ucons-r to the pair
+-- and drops the seed, so the next subject is the tail.
 ------------------------------------------------------------------------
 
 data Reads (σ : Sig) (m : Mode) : Bool → Tm 0 → Tm 0 → Tm 0 → Set where
@@ -1420,16 +1455,17 @@ data Reads (σ : Sig) (m : Mode) : Bool → Tm 0 → Tm 0 → Tm 0 → Set where
     → σ ⊢[ m ] step ⇛* lam q A (pair h tl)
     → σ ⊢[ m ] app (lam q A (pair h tl)) s ⇛* pair (inst h s) (inst tl s)
     → Reads σ m false t (inst h s) (unf (inst tl s) step)
-  -- A bare pair binds no seed. The head is the pair's head.
+  -- uncons (unfold s (h, tl)) steps to (h, tl) by ι-ucons-r. The seed
+  -- is dropped. The next subject is the tail, not a fresh unfold of
+  -- that tail at the same pair.
   rd-bare : ∀ {s h tl}
-    → Reads σ m false (unf s (pair h tl)) h (unf tl (pair h tl))
-  -- The step only becomes a pair after whnf. The head is that pair's
-  -- head, and the next subject reuses the step: a bare pair does not
-  -- instantiate, so the tail is never fed to the head.
+    → Reads σ m false (unf s (pair h tl)) h tl
+  -- The step only becomes a pair after whnf. ι-ucons-r drops the seed,
+  -- so the next subject is the tail of that pair.
   rd-bstep : ∀ {t step s h tl}
     → σ ⊢[ m ] t ⇛* unf s step
     → σ ⊢[ m ] step ⇛* pair h tl
-    → Reads σ m false t h (unf tl step)
+    → Reads σ m false t h tl
 
 -- Obs d is d + 1 observations. The index counts the tails still to read
 -- after the first head. Every head in the chain is block-free.
@@ -1563,27 +1599,6 @@ obs-stream-at {σ} {m} {B} {q} {A} {s} {step} {h} {t} red hh st hs (suc d) =
   head-inst B {h = h} {s = s} hh hs ,
   obs-stream-at {σ} {m} {B} {q = q} {A = A} {s = inst t s} {step = step} {h = h} {t = t}
     red hh st (hs-next-stream B {h = h} {t = t} {s = s} hs st) d
-
--- A bare pair does not instantiate. The head is stable.
-obs-bare-at : ∀ {σ m B s h t}
-  → hasSelf B h ≡ false
-  → ∀ d → Obs σ m B false d (unf s (pair h t))
-obs-bare-at {h = h} {t = t} hh zero =
-  h , unf t (pair h t) , rd-bare , hh
-obs-bare-at {σ} {m} {B} {h = h} {t = t} hh (suc d) =
-  h , unf t (pair h t) , rd-bare , hh ,
-  obs-bare-at {σ} {m} {B} {s = t} {h = h} {t = t} hh d
-
--- The same chain when the pair is the whnf of the step.
-obs-bare-red : ∀ {σ m B s step h tl}
-  → σ ⊢[ m ] step ⇛* pair h tl
-  → hasSelf B h ≡ false
-  → ∀ d → Obs σ m B false d (unf s step)
-obs-bare-red {step = step} {h = h} {tl = tl} red hh zero =
-  h , unf tl step , rd-bstep ⇛*-refl red , hh
-obs-bare-red {σ} {m} {B} {step = step} {h = h} {tl = tl} red hh (suc d) =
-  h , unf tl step , rd-bstep ⇛*-refl red , hh ,
-  obs-bare-red {σ} {m} {B} {s = tl} {step = step} {h = h} {tl = tl} red hh d
 
 ------------------------------------------------------------------------
 -- Family calls. A call shape is a block member, an application of one
@@ -2597,6 +2612,7 @@ nav-of-call B (gc-app ha c) with nav-of-call B c
 ... | got (nv-sp s) = got (nv-sp (sp-app ha s))
 ... | got (nv-unf _ _ _ _) = miss
 nav-of-call _ (gc-pair _ _) = miss
+nav-of-call _ (gc-step _ _ _) = miss
 nav-of-call B (gc-unf {s = s} {h = h} {t = t} hs _ hh tg) with nav-of-tail B t tg
 ... | miss = miss
 ... | got n = got (nv-unf hh (λ _ → hs) (inj₂ (inj₂ hs)) n)
@@ -2885,12 +2901,15 @@ shapeOf _ σ B (f32 op ts) _ = shape-rest {σ} B (f32 op ts) refl
 -- block, are Obs at spec. whnf unfolds every definition, so the step
 -- reduction is the spec-mode one whnf-red returns. Families whose head
 -- reads the seed are Unrolls: the instantiated head is block-free and
--- the tail continues under the guard. A bare stream with that step is
--- refused by bareTail, so it never has an AllUnf. A binder is observed
--- at every block-free instantiation. Acceptance checks the open body;
--- an argument that mentions the block is not a seed the checker
--- validated. A leaf stops. Normalising a block-free head (Empty-evid)
--- and termination of the descent check are not this theorem.
+-- the tail continues under the guard. A bare pair unfold is Unrolls
+-- too: ι-ucons-r drops the seed, and the next subject is the tail, so
+-- it is not an Obs chain that rewraps that tail as a fresh seed. A
+-- bare stream with a head that reads the seed is refused by bareTail,
+-- so it never has an AllUnf. A binder is observed at every block-free
+-- instantiation. Acceptance checks the open body; an argument that
+-- mentions the block is not a seed the checker validated. A leaf
+-- stops. Normalising a block-free head (Empty-evid) and termination of
+-- the descent check are not this theorem.
 ------------------------------------------------------------------------
 
 mutual
@@ -3141,8 +3160,17 @@ observe {σ} {B = B} bod (sh-red {s = s} {h = h} {t = t} red hh hs tg cov) ρ hf
     (headseed-sub B ρ {h = h} {s = s} hf hs)
     (guarded-sub B (lifts ρ) t (lifts-hs B ρ hf) tg)
     (cov-sub B ρ h t s hf cov) d
-observe {σ} {B = B} _ (sh-rpair {h = h} red hh _) ρ hf d =
-  seen-obs (obs-bare-red (⇛*-sub-r ρ red) (hasSelf-sub B ρ h hf hh) d)
+observe {σ} {B = B} bod (sh-rpair {s = s} {f = f} {h = h} {t = tl} red hh tg) ρ hf d =
+  seen-unrolls (pairObs d)
+  where
+  -- uncons (unfold s (h, tl)) reduces to (h, tl). The tail is the
+  -- next subject, guarded as the walk recorded it.
+  pairObs : ∀ d′ → Unrolls σ B d′ (sub ρ (unf s f))
+  pairObs zero = un-zero
+  pairObs (suc d′) =
+    un-rpstep (⇛*-sub-r ρ red)
+      (hasSelf-sub B ρ h hf hh)
+      (guarded-unrolls bod (guarded-sub B ρ tl hf tg) d′)
 observe {σ} {B = B} _ (sh-other {t = t} p) ρ hf d =
   see-other σ B t p ρ hf d
 
