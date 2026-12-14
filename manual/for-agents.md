@@ -416,12 +416,17 @@ muro check --fuel 20000 path.muro
 muro check --fuel 20000 a.muro b.muro
 muro check --expect-refused NAME path.muro
 muro check --expect-refused NAME --against main.muro path.muro
+muro check --json path.muro
+muro check --json --fuel 1 path.muro
 mix muro.check path.muro
+mix muro.check --json path.muro
 mix muro.check a.muro b.muro
 mix muro.check --fuel 20000 path.muro
 ```
 
 `--fuel` is the checker's reduction bound. The default is `Muro.Check.default_fuel/0` (2000). The same bound applies to every file named on the command.
+
+`--json` writes one JSON document on standard output and leaves standard error empty. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A hole is `unknown`. An axiom is `unknown`. Out of fuel is `unknown`. Exit codes are the same as without `--json`. `--json` does not combine with `--expect-refused` or `--against`. The page is [Check JSON](https://muro-lang.dev/docs/check-json). The books in `test/fixtures/check-json/` are the ones an external adapter runs.
 
 ## Success and errors
 

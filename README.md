@@ -166,6 +166,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 ```
 mise use -g github:murolang/muro@0.28.1
 muro check path.muro
+muro check --json path.muro
 ```
 
 **Mix archive**, in any directory:

@@ -1,0 +1,98 @@
+---
+title: Check JSON
+slug: check-json
+order: 38
+summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded.
+---
+
+# Check JSON
+
+`muro check --json` writes one JSON document on standard output and leaves standard error empty. The schema name is `muro.check/v1`. A later shape uses a new name. The name is independent of the package version.
+
+```
+muro check --json [path.muro ...]
+muro check --json --fuel N [path.muro ...]
+mix muro.check --json path.muro
+```
+
+`--fuel` applies. The default is 2000, and the same bound applies to every file. `--json` does not combine with `--expect-refused` or `--against`. That misuse is a usage error, the same channel as an unknown flag, and the text is `--json does not combine with --expect-refused or --against`. It is not a JSON document. `--fuel` that is not a positive integer is reported first, as `--fuel must be a positive integer`.
+
+Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, and out of fuel, are `unknown` on exit 1.
+
+The document is one JSON value and a trailing newline. Read keys by name. `JSON.encode!/1` writes object keys in the order this Elixir version iterates those strings.
+
+No path checks the built-in book. Several paths are one document, files in the order given, standard error empty, exit 1 when any book is refused.
+
+The books in `test/fixtures/check-json/` are the ones an external adapter runs. The plain command, without `--json`, prints the same text as before this flag.
+
+## Document
+
+`schema` is `muro.check/v1`. `version` is the muro version that ran, the text `mix muro --version` prints after `Muro v`. `files` is one object per book.
+
+A file object has `path`, `version`, `status`, `diagnostics`, and `definitions`.
+
+`path` is the path as given on the command. The built-in book has `path` null. `version` is the same version as the document. `definitions` lists the entry book's declarations in source order. An `import` is omitted. Prelude definitions are omitted. `diagnostics` holds the messages that are not attached to one of those declarations.
+
+`status` for a file is `failed` when any definition is `failed`, or a diagnostic is a definite error. Otherwise it is `unknown` when any definition is `unknown`, or a diagnostic is out of fuel or an unsolved hole, or the checker refused the book. Otherwise it is `proved`. A definite error is a diagnostic whose text contains neither `out of fuel` nor `unsolved hole`.
+
+## Definition
+
+A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`, and `parties`.
+
+`name` is the declaration name, or null when the declaration has none. `kind` is `spec`, `run`, or `evidence` for a definition. `run internal` is `run`. Every other declaration uses the parser's kind atom: `data`, `session`, `conform`, `meet`, `choreography`, `family`, `axiom`, and the rest as recorded. A session is `session`.
+
+`messages` is an array. Each message has `severity`, `text`, and `range`. A checker message has severity `error`. An axiom-dependency note has severity `info`. `text` is the checker's message after the leading `file:line:col:` prefix.
+
+`parties` is null, or an array of `{name, side, range}`.
+
+`reason` is null, or a string.
+
+`proved` means the checker accepted the declaration, the declaration is not an axiom, and the checker did not record that this name depends on an axiom. A `run` or a `spec` the checker accepts is `proved`.
+
+`failed` means the checker refused the declaration. A type error, a meeting that diverged, a choreography whose branches disagree, and a `run` that depends on an axiom are `failed`.
+
+`unknown` is one of these, in this order:
+
+- The book was refused before each declaration was judged. `reason` is `not checked`. A parsed declaration is still listed. A parse error and a missing file list no declarations.
+- A message contains `out of fuel`. `reason` is that message's text.
+- A message contains `unsolved hole`. `reason` is `unsolved hole`.
+- The declaration is an axiom the checker accepted. `reason` is `axiom`.
+- The checker accepted the book and stored `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. Those lines are stored only when the checker accepts the book. In a book the checker refused for another reason, a declaration it accepted stays `proved`.
+
+A `run` that depends on an axiom is `failed`. The message contains `a run depends on`.
+
+## Range
+
+A range has `start` and `end`. Each of `start` and `end` has `line` and `column`. Both numbers are 1-based. The column is the byte offset within the line, plus one. It counts bytes. It is the column `muro check` already prints.
+
+`end` is exclusive: the first byte the parser did not consume, converted with `Muro.Print.byte_to_pos/2`. When that byte is past a file that ends in a newline, `end` is column 1 of the following line. The plain checker's `offset_to_loc/2` reports the end of such a file as the end of the last line. A declaration range uses `byte_to_pos/2`.
+
+The range is the parser's extent, the same span the visual explorer treats as `[start, stop)`. Looking ahead for arguments can consume the blank line after the declaration, so `end` can be the first byte of the next declaration. In `test/fixtures/check-json/mismatch.muro`, `closed` is the session on line 3 and its range ends at line 5, column 1.
+
+A declaration with no extent has `range` null. The built-in book has no source in this document, so every range on it is null.
+
+A message range is the checker's point: `start` is the line and column named in the message, and `end` is null. Two spans are wider. When the message contains `LINE:COL: unsolved hole` and the byte at that position is `?`, the range is that one byte and `end` is the next byte. An axiom-dependency note uses the declaration's range.
+
+A file diagnostic for this file is that same point, `end` null, and `path` null. A parse error is one of these. Its point is the checker's, including the trailing-newline adjustment of `offset_to_loc/2`. A missing file has `range` null. The text is `missing file` and the path as given.
+
+A failure whose name is a prelude declaration has `path` `prelude` and the range of that declaration in the prelude source. `prelude` is that sentinel, not a filesystem path. The plain checker prints the same failure with the entry path and the prelude's line numbers.
+
+A failure in another file uses that file's path. When the source can be read, the range is the declaration's extent. Otherwise the range is the checker's point and `end` is null. `std:` names are read from the copy compiled into this executable.
+
+## Parties
+
+A `meet` whose message contains `diverged` has two parties, `side` `left` then `right`. Each range is that process declaration's extent. The message also carries the checker's point, with `end` null.
+
+A choreography message that contains `NAME: branches` lists each such name once, in the order the names appear. `side` is null. The range is that role's name token on the `roles` line, the bytes of the token.
+
+A session that diverges has the message on the session. `parties` stays null.
+
+## What the document leaves out
+
+Family lines, temporal lines, choreography projection lines, and `conforms to` package lines stay on the plain command. They are not fields of this document. An axiom dependency is the `reason` and the `info` message described above.
+
+After a check the checker accepted, a name clash in the Elixir image is a file diagnostic, the outcome is refused, and the definition statuses stay as the check found them. The file status is then `failed` when that diagnostic is definite.
+
+## Fixtures
+
+`test/fixtures/check-json/README.md` names each book and the result. `proved.muro` exits 0 and `ok` is `proved`. `failed.muro` exits 1 and `bad` is `failed`. `hole.muro` exits 1 and `goal` is `unknown` with reason `unsolved hole`. `fuel.muro` exits 0 at the default fuel, and `muro check --json --fuel 1` exits 1 with both definitions `unknown`. `mismatch.muro` exits 1: `wire` names both conforms, and `untold` names `alice` and `bob` on the `roles` line. `parse.muro` exits 1 with one diagnostic and no definitions. `slow.muro` spends the default fuel on `slow` and exits 1 with that definition `unknown`. The fuel bound stops the walk, and the command then exits.
