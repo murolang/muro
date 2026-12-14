@@ -125,12 +125,35 @@ defmodule Muro.FastNatTest do
            """) == :ok
   end
 
+  test "an evidence or spec copy of plus stays stuck under normalize" do
+    assert {:ok, {:nat, 5}} = normalize_plus("run")
+    assert {:ok, {:app, _, _}} = normalize_plus("evidence")
+    assert {:ok, {:app, _, _}} = normalize_plus("spec")
+  end
+
   test "the standard quot and rem are the host quotient and remainder" do
     assert check("""
            #{standard_div()}
            def q : evidence {quot 10 3 ≡ 3 : Nat} := refl
            def r : evidence {rem 10 3 ≡ 1 : Nat} := refl
            """) == :ok
+  end
+
+  defp normalize_plus(mode) do
+    assert {:ok, named} =
+             Muro.Parser.parse("""
+             def plus : #{mode} Π (n : Nat) → Π (m : Nat) → Nat :=
+               λ (n : Nat) → λ (m : Nat) →
+                 match n motive (λ _ → Nat)
+                   | 0 => m
+                   | suc np => suc(plus np m)
+             def five : #{mode} Nat := plus 2 3
+             """)
+
+    book = Muro.Prelude.for_check(named)
+    assert {:ok, db} = Muro.Ast.book_to_db(book)
+    five = Enum.find(db, &(Map.get(&1, :name) == "five"))
+    Muro.Check.normalize(db, five.body)
   end
 
   defp check(text), do: check_at(tmp!(), "eq.muro", text)

@@ -551,12 +551,12 @@ defmodule Muro.Check do
 
   # A saturated library Nat run on values this walk can close is the
   # integer `agda/Muro/NatPrim.agda` equates with that run. The run is
-  # in `nat_ops` only when every global it reaches is pinned in this
-  # book. Closing does not call `whnf`. `times`, `quot`, and `rem` of a
-  # closed zero do not force the other argument, and an argument that
-  # does not close is `:miss`, so the clauses still run. A fuel miss
-  # inside this walk is `:miss` too: the ordinary unfolding keeps the
-  # fuel it was given.
+  # in `nat_ops` only when it is a `run` and every global it reaches is
+  # pinned in this book. Closing does not call `whnf`. `times`, `quot`,
+  # and `rem` of a closed zero do not force the other argument, and an
+  # argument that does not close is `:miss`, so the clauses still run.
+  # A fuel miss inside this walk is `:miss` too: the ordinary unfolding
+  # keeps the fuel it was given.
   defp nat_fast(k, book, t, unfold) do
     case nat_spine(t, []) do
       {:ok, name, args} ->

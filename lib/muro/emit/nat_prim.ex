@@ -28,8 +28,10 @@ defmodule Muro.Emit.NatPrim do
   points at that transcription. Elixir integer arithmetic being ℤ
   arithmetic, and the guard that admits only non-negative integers,
   remain the trust. The checker uses the same pins for a closed
-  application. `test/muro_emit_nat_test.exs` compares each operation with
-  the emitted recursion as a regression test, and checks the pins.
+  application. The pinned definition is a `run`. An evidence or spec
+  copy with the same type and body is not pinned, so it stays stuck.
+  `test/muro_emit_nat_test.exs` compares each operation with the emitted
+  recursion as a regression test, and checks the pins.
   """
 
   alias Muro.{Ast, Grade, Hash, Parser, Prelude, Std}
@@ -226,6 +228,7 @@ defmodule Muro.Emit.NatPrim do
     index = index_book(book)
 
     with {:def, first} <- resolve(index, self),
+         true <- Map.get(first, :mode) == :run,
          true <- same_decl?(first, decl),
          {:ok, ty, body} <- db_pair(decl, :named),
          {:ok, {lib_ty, lib_body, src}} <- Map.fetch(Map.get(pins, :prims, %{}), lib_name),
@@ -368,8 +371,12 @@ defmodule Muro.Emit.NatPrim do
   defp classify_at(decl, index, form, pins) do
     name = Map.get(decl, :name)
 
+    # `first` is the definition the checker unfolds. An evidence or spec
+    # copy with the library type and body is not a run, so it is not this
+    # operation and stays stuck under `Check.normalize/3`.
     with true <- is_binary(name),
          {:def, first} <- resolve(index, name),
+         true <- Map.get(first, :mode) == :run,
          true <- same_decl?(first, decl),
          {:ok, :host} <- own_match(decl, form, pins),
          true <- deps_hold?(decl, index, form, pins, MapSet.new([name])),

@@ -272,7 +272,7 @@ defmodule Muro.EmitNatTest do
 
     leaf = %{name: "leaf", type: :nat, body: :ze}
     mid = %{name: "mid", type: :nat, body: {:def, "leaf"}}
-    top = %{name: "top", type: :nat, body: {:def, "mid"}}
+    top = %{name: "top", mode: :run, type: :nat, body: {:def, "mid"}}
 
     pins = %{
       prims: %{"top" => {:nat, {:def, "mid"}, "x0 + x1"}},
@@ -287,7 +287,7 @@ defmodule Muro.EmitNatTest do
     assert NatPrim.op_db(top, [bad_leaf, mid, top], pins) == :error
 
     cyc_mid = %{name: "mid", type: :nat, body: {:def, "top"}}
-    cyc_top = %{name: "top", type: :nat, body: {:def, "mid"}}
+    cyc_top = %{name: "top", mode: :run, type: :nat, body: {:def, "mid"}}
 
     cyc = %{
       pins
@@ -297,7 +297,7 @@ defmodule Muro.EmitNatTest do
 
     assert NatPrim.op_db(cyc_top, [cyc_mid, cyc_top], cyc) == {:ok, :plus}
 
-    lonely = %{name: "top", type: :nat, body: {:def, "missing"}}
+    lonely = %{name: "top", mode: :run, type: :nat, body: {:def, "missing"}}
 
     lonely_pins = %{
       prims: %{"top" => {:nat, {:def, "missing"}, "x0 + x1"}},
@@ -308,7 +308,7 @@ defmodule Muro.EmitNatTest do
 
     assert NatPrim.op_db(lonely, [lonely], lonely_pins) == :error
 
-    dotted = %{name: "top", type: :nat, body: {:def, "Other.plus"}}
+    dotted = %{name: "top", mode: :run, type: :nat, body: {:def, "Other.plus"}}
 
     dotted_pins = %{
       prims: %{"top" => {:nat, {:def, "Other.plus"}, "x0 + x1"}},

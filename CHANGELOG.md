@@ -2,7 +2,7 @@
 
 ## 0.28.1
 
-This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open term stays on the fuelled walk.
+This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open argument stays on the fuelled walk except where the library clause already decides from a closed zero second argument (`times`, `quot`, and `rem` are `0`, and the first argument stays unread).
 
 `std:word.muro` adds `quot`, `rem`, `quotGo`, and `remGo`. `times` is unchanged. `quot n 0` and `rem n 0` are `0`. On a positive divisor they are the natural quotient and the remainder. `agda/Muro/NatPrim.agda` proves, under `--safe --without-K`, that each host operation equals the library clauses at every natural. `times` is multiplication. `quot` and `rem` on a positive divisor are that quotient and remainder. The non-negative guard, and host arithmetic on those integers, remain the trust. That proof is not a proof that emit is correct.
 
