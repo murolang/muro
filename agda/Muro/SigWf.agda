@@ -8,8 +8,9 @@
 --   chk    a real ⇐ derivation of the body at the declared type.
 --          forget-⇐ makes it a ⊨ derivation, which is what WfSig asks.
 --   chk′   a derivation of a different term. The only constructor is
---          the image of inf′ under ⇐-conv. infer-sound builds no
---          inf′. forget-⇐ does not apply to chk′.
+--          chk′ (⇐-conv D ≈-refl) in inferConv-sound, the image of
+--          an inf′. infer-sound does build inf′, and only for a pair
+--          whose component is inf′. forget-⇐ does not apply to chk′.
 --   miss   a premise was off the type its rule requires. There is no
 --          derivation to forget.
 --
