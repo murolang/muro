@@ -12,13 +12,16 @@ defmodule Muro.Emit.NatPrim do
   The replacement is trusted: the emitted body is not the checked term.
   `agda/Muro/NatPrim.agda` proves, under `--safe --without-K`, that each operation
   below, read over ℤ, equals a clause-for-clause transcription of its
-  library definition at every natural number. Each bundled definition's
-  de Bruijn type and body is pinned here, so an edit of the prelude or
-  standard library fails loudly and points at that transcription. Elixir
-  integer arithmetic being ℤ arithmetic, and the guard that admits only
-  non-negative integers, remain the trust. `test/muro_emit_nat_test.exs`
-  compares each operation with the emitted recursion as a regression
-  test, and checks the pins.
+  library definition at every natural number. `times` is the product.
+  `quot` and `rem` are quotient and remainder, and both are `0` when the
+  divisor is `0`. Each bundled definition's de Bruijn type and body is
+  pinned here, and so are the helper runs `quotGo` and `remGo` that
+  `quot` and `rem` call. An edit of the prelude or standard library fails
+  loudly and points at that transcription. Elixir integer arithmetic
+  being ℤ arithmetic, and the guard that admits only non-negative
+  integers, remain the trust. The checker uses the same pins for a closed
+  application. `test/muro_emit_nat_test.exs` compares each operation with
+  the emitted recursion as a regression test, and checks the pins.
   """
 
   alias Muro.{Ast, Grade, Hash, Parser, Prelude, Std}
@@ -32,8 +35,15 @@ defmodule Muro.Emit.NatPrim do
     {"le.muro", "max", "Kernel.max(x0, x1)"},
     {"le.muro", "min", "Kernel.min(x0, x1)"},
     {"le.muro", "minus", "Kernel.max(x0 - x1, 0)"},
-    {"ord.muro", "compare", "cond do\n  x0 < x1 -> :lt\n  x0 == x1 -> :eq\n  true -> :gt\nend"}
+    {"ord.muro", "compare", "cond do\n  x0 < x1 -> :lt\n  x0 == x1 -> :eq\n  true -> :gt\nend"},
+    {"word.muro", "times", "x0 * x1"},
+    {"word.muro", "quot", "if x1 == 0, do: 0, else: div(x0, x1)"},
+    {"word.muro", "rem", "if x1 == 0, do: 0, else: Kernel.rem(x0, x1)"}
   ]
+
+  # Helpers of `quot` and `rem`. They stay the structural recursion.
+  # A silent edit of either body fails the pin below.
+  @helpers ["quotGo", "remGo"]
 
   # SHA-256 of a canonical encoding of `{type, body}` for each library
   # definition, as `Ast.to_db/1` produces it. The encoding is a tagged
@@ -47,7 +57,15 @@ defmodule Muro.Emit.NatPrim do
     "max" => "8a84eba23fbb0c7144a0fd47320efe244795d70cb1df7b969ad9e1c059ca7ec3",
     "min" => "3e82ac2fb4c859ac4af5ccd6d79d493ac508c1d0efade3d24a09a9cedeedd4f3",
     "minus" => "b492fe129ca23272622f5e1fd1b0a3c1ff1887994bf49ea388b355eb050f3352",
-    "compare" => "a5106a8860bffb32667b1d7cc278a2289fe095cc4b072b174afb7d7c1e08871e"
+    "compare" => "a5106a8860bffb32667b1d7cc278a2289fe095cc4b072b174afb7d7c1e08871e",
+    "times" => "2a2ff5db141ac946903facbfb38026fb880fc2617c370695af3c863bd67db43e",
+    "quot" => "93abdc1c02d459bf3c0ad06b5254005a53e896449600e6267aba472798b5835e",
+    "rem" => "aec7a8a84a1219d5153a23afa099f138be64e9d123224f3caf7040b7e55d8294"
+  }
+
+  @helper_pins %{
+    "quotGo" => "b6dd8a5cd3f12b4b98b50970e68e98865c11395d368af5de59d30256cad7011a",
+    "remGo" => "af2bfa5d31a3cac196ba06e31f0ee2145676b53b7b54526f0e21dd74d10bfbe8"
   }
 
   @pin_names @pins |> Map.keys() |> Enum.sort()
@@ -91,9 +109,9 @@ defmodule Muro.Emit.NatPrim do
   def numeral_error, do: "nat: numeral does not fit in u64"
 
   @doc """
-  `{:ok, op}` when `decl` is a library `Nat` run the C, Rust, and Zig
-  backends may lower to a host integer operation. `op` is `:pred`,
-  `:plus`, `:max`, `:min`, `:minus`, or `:compare`. Any other decl,
+  `{:ok, op}` when `decl` is a library `Nat` run a backend may lower to
+  a host integer operation. `op` is `:pred`, `:plus`, `:max`, `:min`,
+  `:minus`, `:compare`, `:times`, `:quot`, or `:rem`. Any other decl,
   including a mutant of a library body, is `:error` and keeps the
   emitted recursion.
 
@@ -112,6 +130,29 @@ defmodule Muro.Emit.NatPrim do
         :error
     end
   end
+
+  @doc """
+  `op/1` for a declaration whose type and body are already de Bruijn,
+  which is how the checker stores a book. A named declaration uses
+  `op/1`, and `to_db` on a de Bruijn term is not that conversion.
+  """
+  def op_db(%{name: name, type: ty, body: body}) do
+    ty = Grade.erase(ty)
+    body = Grade.erase(body)
+
+    case Map.fetch(library(), name) do
+      {:ok, {^ty, ^body, src}} ->
+        case prim_op(src) do
+          nil -> :error
+          op -> {:ok, op}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  def op_db(_decl), do: :error
 
   @doc """
   `op/1` for the declaration in `book` named `name`, or `:error`.
@@ -244,6 +285,9 @@ defmodule Muro.Emit.NatPrim do
   defp prim_op("Kernel.max(x0, x1)"), do: :max
   defp prim_op("Kernel.min(x0, x1)"), do: :min
   defp prim_op("Kernel.max(x0 - x1, 0)"), do: :minus
+  defp prim_op("x0 * x1"), do: :times
+  defp prim_op("if x1 == 0, do: 0, else: div(x0, x1)"), do: :quot
+  defp prim_op("if x1 == 0, do: 0, else: Kernel.rem(x0, x1)"), do: :rem
 
   defp prim_op("cond do\n  x0 < x1 -> :lt\n  x0 == x1 -> :eq\n  true -> :gt\nend"), do: :compare
 
@@ -359,7 +403,22 @@ defmodule Muro.Emit.NatPrim do
       end)
 
     verify_pins!(lib)
+    verify_helpers!(books)
     lib
+  end
+
+  defp verify_helpers!(books) do
+    book = books |> Map.fetch!("word.muro") |> Grade.erase_book()
+
+    Enum.each(@helpers, fn name ->
+      decl = Enum.find(book, &(&1[:name] == name))
+      {:ok, ty} = Ast.to_db(decl.type)
+      {:ok, body} = Ast.to_db(decl.body)
+
+      if digest({ty, body}) != Map.fetch!(@helper_pins, name) do
+        raise ArgumentError, drift_message(name)
+      end
+    end)
   end
 
   defp parse_std(name) do

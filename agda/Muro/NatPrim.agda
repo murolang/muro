@@ -7,8 +7,9 @@
 -- them equal on every natural number.
 --
 -- Each `…M` below is the library definition, transcribed clause for
--- clause from `lib/muro/prelude.muro`, `lib/muro/std/le.muro`, and
--- `lib/muro/std/ord.muro`. `Muro.Emit.NatPrim` pins the de Bruijn type
+-- clause from `lib/muro/prelude.muro`, `lib/muro/std/le.muro`,
+-- `lib/muro/std/ord.muro`, and `lib/muro/std/word.muro`. `Muro.Emit.NatPrim`
+-- pins the de Bruijn type
 -- and body of each bundled definition, so an edit of those `.muro`
 -- sources fails until this transcription, the proofs below, and the
 -- pin are updated together. Each `host…` is the emitted Elixir
@@ -23,11 +24,13 @@
 {-# OPTIONS --safe #-}
 module Muro.NatPrim where
 
+open import Agda.Builtin.Nat using (div-helper; mod-helper)
 open import Data.Bool.Base using (Bool; true; false; if_then_else_; not)
 open import Data.Integer.Base as ℤ using (ℤ; +_; -_; -[1+_]; _⊖_)
 open import Data.Integer.Properties using ([+m]-[+n]≡m⊖n; ⊖-≥; ⊖-<)
 open import Data.Nat.Base as ℕ using (ℕ; zero; suc; _∸_)
-open import Data.Nat.Properties as ℕP using (m≤n⇒m∸n≡0; <⇒≤; ≮⇒≥; ⊔-identityʳ)
+open import Data.Nat.Properties as ℕP using (m≤n⇒m∸n≡0; <⇒≤; ≮⇒≥; ⊔-identityʳ; *-suc; *-zeroʳ)
+open import Data.Sign.Base as Sign using (Sign)
 open import Relation.Nullary.Decidable.Core using (yes; no)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong; trans; sym)
 
@@ -175,3 +178,90 @@ compare-host zero    (suc n) = refl
 compare-host (suc m) zero    = refl
 compare-host (suc m) (suc n)
   rewrite ≤ᵇ-suc n m | ≤ᵇ-suc m n = compare-host m n
+
+------------------------------------------------------------------------
+-- Multiplication. The library recurses on the second argument and adds
+-- with `plus`.
+------------------------------------------------------------------------
+
+timesM : ℕ → ℕ → ℕ
+timesM n zero    = zero
+timesM n (suc m) = plusM n (timesM n m)
+
+timesM≡* : ∀ n m → timesM n m ≡ n ℕ.* m
+timesM≡* n zero    = sym (*-zeroʳ n)
+timesM≡* n (suc m) =
+  trans (cong (plusM n) (timesM≡* n m))
+        (trans (plusM≡+ n (n ℕ.* m)) (sym (*-suc n m)))
+
+-- x0 * x1. On two positive integers this is Sign.+ applied to the
+-- product of the magnitudes. `◃` sends Sign.+ and zero to + 0.
+hostTimes : ℤ → ℤ → ℤ
+hostTimes x y = x ℤ.* y
+
+pos◃ : ∀ n → ℤ._◃_ Sign.+ n ≡ + n
+pos◃ zero    = refl
+pos◃ (suc _) = refl
+
+times-host : ∀ n m → hostTimes (+ n) (+ m) ≡ + timesM n m
+times-host n m =
+  trans (pos◃ (n ℕ.* m)) (cong +_ (sym (timesM≡* n m)))
+
+------------------------------------------------------------------------
+-- Quotient and remainder. `quot n 0` and `rem n 0` are 0. On `suc d`
+-- the helpers are `div-helper` and `mod-helper`, which are what
+-- `n / suc d` and `n % suc d` compute. The host clauses for a negative
+-- argument are total and unused under the non-negative guard.
+------------------------------------------------------------------------
+
+quotGoM : ℕ → ℕ → ℕ → ℕ → ℕ
+quotGoM k m zero    j       = k
+quotGoM k m (suc n) zero    = quotGoM (suc k) m n m
+quotGoM k m (suc n) (suc j) = quotGoM k m n j
+
+remGoM : ℕ → ℕ → ℕ → ℕ → ℕ
+remGoM k m zero    j       = k
+remGoM k m (suc n) zero    = remGoM zero m n m
+remGoM k m (suc n) (suc j) = remGoM (suc k) m n j
+
+quotGoM≡divₕ : ∀ k m n j → quotGoM k m n j ≡ div-helper k m n j
+quotGoM≡divₕ k m zero    j       = refl
+quotGoM≡divₕ k m (suc n) zero    = quotGoM≡divₕ (suc k) m n m
+quotGoM≡divₕ k m (suc n) (suc j) = quotGoM≡divₕ k m n j
+
+remGoM≡modₕ : ∀ k m n j → remGoM k m n j ≡ mod-helper k m n j
+remGoM≡modₕ k m zero    j       = refl
+remGoM≡modₕ k m (suc n) zero    = remGoM≡modₕ zero m n m
+remGoM≡modₕ k m (suc n) (suc j) = remGoM≡modₕ (suc k) m n j
+
+quotM : ℕ → ℕ → ℕ
+quotM n zero    = zero
+quotM n (suc d) = quotGoM zero d n d
+
+remM : ℕ → ℕ → ℕ
+remM n zero    = zero
+remM n (suc d) = remGoM zero d n d
+
+quotM≡/ : ∀ n d → quotM n (suc d) ≡ n ℕ./ suc d
+quotM≡/ n d = quotGoM≡divₕ zero d n d
+
+remM≡% : ∀ n d → remM n (suc d) ≡ n ℕ.% suc d
+remM≡% n d = remGoM≡modₕ zero d n d
+
+hostQuot : ℤ → ℤ → ℤ
+hostQuot _ (+ zero)        = + zero
+hostQuot (+ n) (+ (suc d)) = + (n ℕ./ suc d)
+hostQuot _ _               = + zero
+
+hostRem : ℤ → ℤ → ℤ
+hostRem _ (+ zero)        = + zero
+hostRem (+ n) (+ (suc d)) = + (n ℕ.% suc d)
+hostRem _ _               = + zero
+
+quot-host : ∀ n m → hostQuot (+ n) (+ m) ≡ + quotM n m
+quot-host n zero    = refl
+quot-host n (suc d) = cong +_ (sym (quotM≡/ n d))
+
+rem-host : ∀ n m → hostRem (+ n) (+ m) ≡ + remM n m
+rem-host n zero    = refl
+rem-host n (suc d) = cong +_ (sym (remM≡% n d))

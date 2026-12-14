@@ -92,13 +92,20 @@ defmodule Muro.Check do
   end
 
   defp build_index(book) do
-    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}}, fn d, %{defs: defs} = acc ->
+    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: %{}}, fn d,
+                                                                             %{defs: defs} = acc ->
       name = Map.get(d, :name)
 
       if Map.get(d, :kind, :def) == :data do
         %{acc | ctors: index_ctors(acc.ctors, d), datas: Map.put_new(acc.datas, name, d)}
       else
-        %{acc | defs: Map.put_new(defs, name, d)}
+        nat_ops =
+          case Muro.Emit.NatPrim.op_db(d) do
+            {:ok, op} -> Map.put_new(acc.nat_ops, name, op)
+            :error -> acc.nat_ops
+          end
+
+        %{acc | defs: Map.put_new(defs, name, d), nat_ops: nat_ops}
       end
     end)
   end
@@ -535,6 +542,166 @@ defmodule Muro.Check do
 
   defp arg_positions(_, _), do: []
 
+  defp whnf_call(k, book, {:app, f, a}, unfold) do
+    case whnf(k - 1, book, f, unfold) do
+      {:ok, {:lam, q, _, _, t}} -> whnf_app(k - 1, book, q, t, a, unfold)
+      {:ok, f1} -> {:ok, {:app, f1, a}}
+      err -> err
+    end
+  end
+
+  # A saturated library Nat run on values this walk can close is the
+  # integer `agda/Muro/NatPrim.agda` equates with that run. Closing does
+  # not call `whnf`. `times`, `quot`, and `rem` of a closed zero do not
+  # force the other argument, and an argument that does not close is
+  # `:miss`, so the clauses still run. A fuel miss inside this walk is
+  # `:miss` too: the ordinary unfolding keeps the fuel it was given.
+  defp nat_fast(k, book, t, unfold) do
+    case nat_spine(t, []) do
+      {:ok, name, args} ->
+        case Map.get(book_index(book).nat_ops, name) do
+          nil -> :miss
+          op -> nat_apply(k, book, op, args, unfold)
+        end
+
+      :error ->
+        :miss
+    end
+  end
+
+  defp nat_spine({:app, f, a}, args), do: nat_spine(f, [a | args])
+  defp nat_spine({:def, name}, args) when is_binary(name), do: {:ok, name, args}
+  defp nat_spine(_, _), do: :error
+
+  defp nat_apply(k, book, :pred, [n], unfold), do: eval_pred(k, book, n, unfold)
+  defp nat_apply(k, book, :times, [n, m], unfold), do: eval_times(k, book, n, m, unfold)
+  defp nat_apply(k, book, :quot, [n, d], unfold), do: eval_div(k, book, :quot, n, d, unfold)
+  defp nat_apply(k, book, :rem, [n, d], unfold), do: eval_div(k, book, :rem, n, d, unfold)
+  defp nat_apply(k, book, :compare, [n, m], unfold), do: eval_compare(k, book, n, m, unfold)
+
+  defp nat_apply(k, book, op, [n, m], unfold) when op in [:plus, :max, :min, :minus],
+    do: eval_bin(k, book, op, n, m, unfold)
+
+  defp nat_apply(_, _, _, _, _), do: :miss
+
+  defp eval_pred(k, book, n, unfold) do
+    case close_nat(k, book, n, unfold) do
+      {:ok, v} -> {:ok, nat_nf(max(v - 1, 0))}
+      _ -> :miss
+    end
+  end
+
+  defp eval_times(k, book, n, m, unfold) do
+    case close_nat(k, book, m, unfold) do
+      {:ok, 0} ->
+        {:ok, nat_nf(0)}
+
+      {:ok, mv} ->
+        case close_nat(k, book, n, unfold) do
+          {:ok, nv} -> {:ok, nat_nf(nv * mv)}
+          _ -> :miss
+        end
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp eval_div(k, book, op, n, d, unfold) do
+    case close_nat(k, book, d, unfold) do
+      {:ok, 0} ->
+        {:ok, nat_nf(0)}
+
+      {:ok, dv} ->
+        case close_nat(k, book, n, unfold) do
+          {:ok, nv} -> {:ok, nat_nf(div_nat(op, nv, dv))}
+          _ -> :miss
+        end
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp div_nat(:quot, n, d), do: div(n, d)
+  defp div_nat(:rem, n, d), do: rem(n, d)
+
+  defp eval_bin(k, book, op, n, m, unfold) do
+    case {close_nat(k, book, n, unfold), close_nat(k, book, m, unfold)} do
+      {{:ok, nv}, {:ok, mv}} -> {:ok, nat_nf(bin_nat(op, nv, mv))}
+      _ -> :miss
+    end
+  end
+
+  # A literal `0` is `:ze`. A positive literal is `{:nat, n}`. The host
+  # result uses those same constructors, so a closed zero and the literal
+  # `0` are one normal form.
+  defp nat_nf(0), do: :ze
+  defp nat_nf(n) when is_integer(n) and n > 0, do: {:nat, n}
+
+  defp bin_nat(:plus, a, b), do: a + b
+  defp bin_nat(:max, a, b), do: max(a, b)
+  defp bin_nat(:min, a, b), do: min(a, b)
+  defp bin_nat(:minus, a, b), do: max(a - b, 0)
+
+  defp eval_compare(k, book, n, m, unfold) do
+    case {close_nat(k, book, n, unfold), close_nat(k, book, m, unfold)} do
+      {{:ok, nv}, {:ok, mv}} -> {:ok, {:def, cmp_ctor(nv, mv)}}
+      _ -> :miss
+    end
+  end
+
+  defp cmp_ctor(a, b) when a < b, do: "lt"
+  defp cmp_ctor(a, b) when a > b, do: "gt"
+  defp cmp_ctor(_, _), do: "eq"
+
+  # Already a numeral or a successor spine: no fuel. Anything else spends
+  # one step. An application is only a library Nat run, not a general
+  # reduction. A definition unfolds once when its mode allows it.
+  defp close_nat(k, book, t, unfold) do
+    case Word.nat_closed(t) do
+      {:ok, n} -> {:ok, n}
+      :error -> close_open(k, book, t, unfold)
+    end
+  end
+
+  defp close_open(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
+
+  defp close_open(k, book, {:su, u}, unfold) do
+    case close_nat(k - 1, book, u, unfold) do
+      {:ok, n} -> {:ok, n + 1}
+      other -> other
+    end
+  end
+
+  defp close_open(k, book, {:ann, e, _}, unfold), do: close_nat(k - 1, book, e, unfold)
+
+  defp close_open(k, book, {:app, _, _} = t, unfold) do
+    case nat_fast(k - 1, book, t, unfold) do
+      {:ok, :ze} -> {:ok, 0}
+      {:ok, {:nat, n}} when is_integer(n) and n >= 0 -> {:ok, n}
+      _ -> :miss
+    end
+  end
+
+  defp close_open(k, book, {:def, name}, unfold) do
+    case lookup_def(book, name) do
+      {:ok, %{kind: kind}} when kind in [:param, :axiom] ->
+        :miss
+
+      {:ok, %{mode: :run, body: body}} ->
+        close_nat(k - 1, book, body, unfold)
+
+      {:ok, %{body: body}} when unfold == :all ->
+        close_nat(k - 1, book, body, unfold)
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp close_open(_k, _book, _t, _unfold), do: :miss
+
   # -- whnf ------------------------------------------------------------------
 
   # Weak-head normalisation, fuelled. `{:ok, t}` is a weak-head normal form
@@ -545,11 +712,10 @@ defmodule Muro.Check do
 
   defp whnf(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
 
-  defp whnf(k, book, {:app, f, a}, unfold) do
-    case whnf(k - 1, book, f, unfold) do
-      {:ok, {:lam, q, _, _, t}} -> whnf_app(k - 1, book, q, t, a, unfold)
-      {:ok, f1} -> {:ok, {:app, f1, a}}
-      err -> err
+  defp whnf(k, book, {:app, _, _} = t, unfold) do
+    case nat_fast(k, book, t, unfold) do
+      {:ok, v} -> {:ok, v}
+      :miss -> whnf_call(k, book, t, unfold)
     end
   end
 
