@@ -147,6 +147,19 @@ defmodule Muro.TsortTest do
     end
   end
 
+  # The VM ignores SIGPIPE, and a child inherits that. A shell entered that
+  # way cannot put the signal back. The launcher sets the default, points
+  # standard output at a pipe whose read end is already closed, and execs.
+  # Death by signal 13 is reported as 128 + 13. LC_ALL=C matches GNU.
+  @tag skip: @gnu_skip
+  test "a closed pipe is signal 13 and empty stderr", %{bin: bin} do
+    gnu = @gnu
+    ours = closed_pipe(bin, [], "a b\n")
+    theirs = closed_pipe(gnu, [], "a b\n")
+    assert ours == {128 + 13, ""}
+    assert theirs == {128 + 13, ""}
+  end
+
   @tag skip: @gnu_skip
   test "output agrees with GNU tsort on validity and diagnostics", %{bin: bin} do
     gnu = @gnu
@@ -445,6 +458,37 @@ defmodule Muro.TsortTest do
   defp type_head({:pi, _, _, _, body}), do: type_head(body)
   defp type_head({:app, fun, _}), do: type_head(fun)
   defp type_head({:var, name}), do: name
+
+  defp closed_pipe(bin, args, input) do
+    python = System.find_executable("python3") || flunk("python3 is not installed")
+    id = System.unique_integer([:positive])
+    dir = Path.join(System.tmp_dir!(), "muro-tsort-pipe-#{id}")
+    File.mkdir_p!(dir)
+    inp = Path.join(dir, "in")
+    errp = Path.join(dir, "err")
+    launcher = Path.join(dir, "closed_pipe.py")
+    File.write!(inp, input)
+
+    File.write!(launcher, """
+    import os
+    import signal
+    import sys
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    read, write = os.pipe()
+    os.close(read)
+    os.dup2(write, 1)
+    if write != 1:
+        os.close(write)
+    os.execv(sys.argv[1], sys.argv[1:])
+    """)
+
+    quoted = Enum.map_join([python, launcher, bin | args], " ", &shell_quote/1)
+    script = "#{quoted} < #{shell_quote(inp)} 2> #{shell_quote(errp)}"
+    {_log, status} = System.cmd("sh", ["-c", script], env: [{"LC_ALL", "C"}])
+    result = {status, File.read!(errp)}
+    File.rm_rf!(dir)
+    result
+  end
 
   defp run(bin, args, input), do: run_mode(bin, args, input, :capture)
 

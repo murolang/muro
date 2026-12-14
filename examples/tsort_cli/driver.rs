@@ -4,7 +4,8 @@
 // "--help" alone prints a usage line and exits 0. One other argument is a file.
 // A further argument is an extra operand.
 // A directory operand is a read error. A failed write to standard output is a write error.
-// A NUL ends a token. Bytes after it, up to the next separator, are dropped.
+// A closed pipe is signal 13 and prints nothing. A NUL ends a token. Bytes after it, up to
+// the next separator, are dropped.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -12,6 +13,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // The runtime ignores SIGPIPE after constructors and before main. A closed
+    // pipe would then return EPIPE, and this driver would print a write error.
+    // GNU tsort keeps the default and is killed, with nothing on standard error.
+    restore_sigpipe();
     let mut args = std::env::args_os();
     let argv0 = args.next().unwrap_or_else(|| OsString::from("tsort"));
     let prog = program_name(&argv0);
@@ -177,11 +182,23 @@ fn write_fd(fd: i32, mut buf: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+// SIGPIPE is 13 on Linux and macOS. SIG_DFL is the null handler. In main, not
+// the constructor: the runtime installs its ignore after .init_array runs.
+const SIGPIPE: i32 = 13;
+const SIG_DFL: usize = 0;
+
+fn restore_sigpipe() {
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+    }
+}
+
 extern "C" {
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     #[link_name = "write"]
     #[allow(suspicious_runtime_symbol_definitions)]
     fn c_write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn signal(sig: i32, handler: usize) -> usize;
 }
 
 fn is_sep(b: u8) -> bool {
