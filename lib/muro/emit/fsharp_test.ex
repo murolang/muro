@@ -29,13 +29,14 @@ defmodule Muro.Emit.FSharpTest do
   `CultureInfo.InvariantCulture`, so the literal does not depend on
   the host culture. Machine words are the matching F# integers:
   `byte`, `uint32`, `uint64`, and `int64`. `I64` is the signed
-  residue. `System.Int64.MinValue` is that constant, because the
-  decimal spelling of `-9223372036854775808` does not fit in an
-  `int64` literal.
+  residue. `System.Int64.MinValue` is that constant. F# accepts
+  `-9223372036854775808L`. The name is the clearer spelling, and it
+  is the constant the C# suite prints as `long.MinValue`.
 
-  `WBool` is a union holding a `bool`. `Assert.Equal` on two raw
-  `bool`s is the xUnit diagnostic xUnit2004. A union compares by its
-  field, and the assertion is not that overload.
+  `WBool` is the F# `bool` `true` or `false`. `Assert.Equal` compares
+  those values. The xUnit analyzer diagnostic xUnit2004, which
+  rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not
+  run on F#.
 
   A constructor is a single-case discriminated union. Equality is
   structural, which is what `Assert.Equal` uses. A union that held a
@@ -45,12 +46,15 @@ defmodule Muro.Emit.FSharpTest do
   the same characters. A pair is a tuple. `tt` is a nullary case,
   not `null`.
 
-  A case whose spelling starts with a lowercase letter is declared
-  with `[<RequireQualifiedAccess>]`. `red` is `MuroValues.red.red`.
-  Without that attribute the F# compiler rejects the case (FS0053).
-  An uppercase case is the value itself: `MuroValues.Unit`. A keyword
-  is written in double backticks. `class` is ```class```. `record` is
-  not a keyword, so it stays `record`.
+  A case whose spelling does not start with an uppercase letter is
+  declared with `[<RequireQualifiedAccess>]`. `red` is
+  `MuroValues.red.red`. `_red` is `MuroValues._red._red`. `_Red` is
+  `MuroValues._Red._Red`. Without that attribute the F# compiler
+  rejects the case (FS0053). An uppercase case is the value itself:
+  `MuroValues.Unit`. A keyword is written in double backticks, and so
+  is a bare `_`, because `_` is not an identifier (FS0010). `class`
+  is ```class```. `_` is ```_```. `record` is not a keyword, so it
+  stays `record`.
 
   A test binding named `Equals`, `GetHashCode`, `GetType`,
   `ToString`, `Finalize`, or `MemberwiseClone` hides `obj` and xUnit
@@ -70,9 +74,10 @@ defmodule Muro.Emit.FSharpTest do
   # F# keywords, including the operator keywords and the words the
   # language reserves for later. A double-backticked spelling is that
   # identifier. `record`, `field`, `extension`, and `allows` are not
-  # keywords here.
+  # keywords here. `_` is included because a bare underscore is the
+  # wildcard, not an identifier (FS0010).
   @keywords MapSet.new(~w(
-    abstract and as assert asr atomic base begin break checked class
+    _ abstract and as assert asr atomic base begin break checked class
     component const constraint constructor continue default delegate do
     done downcast downto eager elif else end event exception extern
     external false finally fixed for fun function functor global if in
@@ -95,7 +100,7 @@ defmodule Muro.Emit.FSharpTest do
   # module is `MuroValues`, not `Values`, so an impl or stem named
   # `Values` is not the helper module.
   @helper_types MapSet.new(~w(
-    Unit MuroBytes MuroAtom MuroNone MuroSome MuroWBool MuroNat MuroValues
+    Unit MuroBytes MuroAtom MuroNone MuroSome MuroNat MuroValues
   ))
 
   @reserved_methods MapSet.new(["MURO_BOOK", "MuroValues"])
@@ -148,17 +153,20 @@ defmodule Muro.Emit.FSharpTest do
   A hyphen folds to `_`. Any other character outside `[A-Za-z0-9_]`
   becomes `_`. An empty result, or one that starts with a digit, gains
   the prefix `muro_`. A name that hides `obj` gains a trailing `_`.
-  A keyword is written in double backticks. `red` stays `red`.
+  A keyword is written in double backticks, and so is a bare `_`.
+  `red` stays `red`. `_red` stays `_red`.
   """
   def ident(name) when is_binary(name), do: finish_method(fold_plain(name))
 
   @doc """
   Type identifier of one source name, before a collision suffix.
 
-  The fold is `ident/1`. A keyword is written in double backticks.
-  A type does not gain the trailing `_` of an `obj` method, so
-  `Equals` stays `Equals`. A lowercase name stays lowercase: `red` is
-  `red`. The declaration then carries `RequireQualifiedAccess`.
+  The fold is `ident/1`. A keyword is written in double backticks,
+  and so is a bare `_`. A type does not gain the trailing `_` of an
+  `obj` method, so `Equals` stays `Equals`. A name that does not
+  start with an uppercase letter stays as folded: `red` is `red`,
+  `_red` is `_red`, `_Red` is `_Red`. The declaration then carries
+  `RequireQualifiedAccess`.
   """
   def type_ident(name) when is_binary(name), do: finish_type(fold_plain(name))
 
@@ -364,14 +372,15 @@ defmodule Muro.Emit.FSharpTest do
 
   defp keyword?(name), do: MapSet.member?(@keywords, name)
 
-  # FS0053: a case that starts with a lowercase letter needs
-  # RequireQualifiedAccess. The value is then `Type.case`.
+  # FS0053: a case whose name does not start with an uppercase letter
+  # needs RequireQualifiedAccess. `_red` and `_Red` both qualify.
+  # The value is then `Type.case`. `Unit` does not.
   defp rqa?(name) do
     bare = String.trim(name, "`")
 
     case bare do
-      <<c, _::binary>> when c in ?a..?z -> true
-      _ -> false
+      <<c, _::binary>> when c in ?A..?Z -> false
+      _ -> true
     end
   end
 
@@ -499,7 +508,6 @@ defmodule Muro.Emit.FSharpTest do
       |> add_row(used.atom, "type MuroAtom = | MuroAtom of string")
       |> add_row(used.none, "type MuroNone = | MuroNone")
       |> add_row(used.some, "type MuroSome<'T0> = | MuroSome of 'T0")
-      |> add_row(used.wbool, "type MuroWBool = | MuroWBool of bool")
 
     if used.nat do
       rows ++
@@ -609,7 +617,6 @@ defmodule Muro.Emit.FSharpTest do
       unit: false,
       none: false,
       some: false,
-      wbool: false,
       ctors: MapSet.new()
     }
   end
@@ -783,9 +790,8 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp wbool_src(value) when is_boolean(value) do
-    note(:wbool)
     lit = if value, do: "true", else: "false"
-    {:ok, "MuroValues.MuroWBool(#{lit})", "MuroValues.MuroWBool"}
+    {:ok, lit, "bool"}
   end
 
   defp word_src(k, n) do

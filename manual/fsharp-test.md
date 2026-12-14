@@ -63,15 +63,16 @@ A source name becomes a test binding in five steps.
 2. An empty result, or one that starts with a digit, gains the prefix `muro_`.
 3. Claim that name, in book order, over every candidate, tests and skips together. A second claim of the same base is the base plus `_` and a decimal starting at 2. `round-ok` and `round_ok` are `round_ok` and `round_ok_2`.
 4. A binding that hides `obj` gains a trailing `_`. The names are `Equals`, `GetHashCode`, `GetType`, `ToString`, `Finalize`, and `MemberwiseClone`. Double backticks are the same identifier, and xUnit refuses the first four as test names, so the suffix is a different name. `Equals` is `Equals_`.
-5. A keyword, including a word F# reserves for later, is written in double backticks. `record`, `field`, `extension`, and `allows` are not keywords, so they stay `record`, `field`, `extension`, and `allows`.
+5. A keyword, including a word F# reserves for later, is written in double backticks. A bare `_` is written the same way, because it is not an identifier (FS0010). `record`, `field`, `extension`, and `allows` are not keywords, so they stay `record`, `field`, `extension`, and `allows`. `_red` stays `_red`.
 
 ```fsharp
 ``class``
+``_``
 ```
 
 The claim happens before the backticks are added, and the finished identifier is recorded. `Equals` finishes as `Equals_`, so an evidence named `Equals_` is `Equals__2`. `class` finishes as the backticked spelling above, which is a different identifier from `class_`, so an evidence named `class_` stays `class_`. `MURO_BOOK` and `MuroValues` are reserved on the test module. An evidence named `MuroValues` is `MuroValues_2`. An evidence named `MURO_BOOK` is `MURO_BOOK_2`. An evidence named `Values` stays `Values`.
 
-A constructor type is claimed the same way, against the helper names `Unit`, `MuroBytes`, `MuroAtom`, `MuroNone`, `MuroSome`, `MuroWBool`, `MuroNat`, and `MuroValues`. A keyword is written in double backticks. A name that starts with a lowercase letter stays lowercase. The declaration carries `[<RequireQualifiedAccess>]`, because the F# compiler rejects a lowercase case otherwise (FS0053). The value is `MuroValues.red.red`, or `MuroValues.box.box(...)` when the case has fields. An uppercase case is the value itself: `MuroValues.Unit`. A constructor named `MuroValues` is `MuroValues_2`, so it is not the helper module. A constructor named `Values` stays `Values`. A test binding keeps the trailing `_` of an `obj` method. A constructor type does not: `Equals` as a constructor stays `Equals`.
+A constructor type is claimed the same way, against the helper names `Unit`, `MuroBytes`, `MuroAtom`, `MuroNone`, `MuroSome`, `MuroNat`, and `MuroValues`. A keyword is written in double backticks, and so is a bare `_`, because `_` is not an identifier (FS0010). A name that does not start with an uppercase letter stays as folded. The declaration carries `[<RequireQualifiedAccess>]`, because the F# compiler rejects that case otherwise (FS0053). The value is `MuroValues.red.red`, `MuroValues._red._red`, or `MuroValues._Red._Red`, and `MuroValues.box.box(...)` when the case has fields. An uppercase case is the value itself: `MuroValues.Unit`. A constructor named `MuroValues` is `MuroValues_2`, so it is not the helper module. A constructor named `Values` stays `Values`. A test binding keeps the trailing `_` of an `obj` method. A constructor type does not: `Equals` as a constructor stays `Equals`.
 
 The test module is the file stem, folded, with `Tests` appended, then double backticks when that whole name is a keyword. `rounding.muro` is `roundingTests`. `word-kind.muro` is `word_kindTests`. `class.muro` is `classTests`. `2nd.muro` is `muro_2ndTests`.
 
@@ -107,10 +108,10 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 | `U32` | `nu`, a `uint32` |
 | `U64` | `nUL`, a `uint64` |
 | `I64` | a signed `nL`, or `System.Int64.MinValue` |
-| `WBool` | `MuroValues.MuroWBool(true)` or `MuroValues.MuroWBool(false)` |
+| `WBool` | `true` or `false` |
 | `wnone` | `MuroValues.MuroNone` |
 | `wsome` | `MuroValues.MuroSome(...)` |
-| lowercase constructor | `MuroValues.red.red` or `MuroValues.box.box(...)` |
+| case that does not start with an uppercase letter | `MuroValues.red.red`, `MuroValues._red._red`, `MuroValues._Red._Red`, or `MuroValues.box.box(...)` |
 | uppercase constructor | `MuroValues.Unit` or `MuroValues.MuroBytes("hex")` |
 | pair | `(a, b)` |
 | `tt` | `MuroValues.Unit` |
@@ -120,23 +121,38 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 
 `Nat` is unbounded. A fixed-width integer would wrap, so the digits are a `bigint`. `MuroNat` parses them with `NumberStyles.None` and `CultureInfo.InvariantCulture`. A `Nat` of any size is a fact. `18446744073709551616` is `MuroValues.MuroNat("18446744073709551616")`.
 
-`U8`, `U32`, `U64`, and `I64` are the residue of that width. `I64` is the signed residue. `subi (toI64 0) (toI64 1)` is `-1L`. The signed minimum is `System.Int64.MinValue`, because the decimal spelling of `-9223372036854775808` does not fit in an `int64` literal. A word equation that ExUnit skips as a machine term is a fact here when the normal form is a literal.
+`U8`, `U32`, `U64`, and `I64` are the residue of that width. `I64` is the signed residue. `subi (toI64 0) (toI64 1)` is `-1L`. The signed minimum is `System.Int64.MinValue`. F# accepts `-9223372036854775808L`. The name is the clearer spelling, and it is the constant the C# suite prints as `long.MinValue`. A word equation that ExUnit skips as a machine term is a fact here when the normal form is a literal.
 
-`WBool` is a union holding a `bool`. `Assert.Equal` on two raw `bool`s is the xUnit diagnostic xUnit2004, which `dotnet build -warnaserror` rejects. The union compares by its field.
+`WBool` is `true` or `false`. `Assert.Equal` compares those values. The xUnit analyzer diagnostic xUnit2004, which rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not run on this file.
 
 A constructor is a single-case discriminated union. Equality is structural, which is what `Assert.Equal` uses. A union that held a `byte[]` would compare that field by reference, so bytes are a union of a lowercase hex `string`. `b"ab"` is `MuroValues.MuroBytes("6162")`. An atom is a union of its name, so an atom does not equal a string of the same characters. A pair is a tuple. `tt` is the nullary case `MuroValues.Unit`, not `null`.
 
-A case whose spelling starts with a lowercase letter is declared with `[<RequireQualifiedAccess>]`.
+A case whose spelling does not start with an uppercase letter is declared with `[<RequireQualifiedAccess>]`. That is a lowercase letter or a leading `_`.
 
 ```fsharp
 [<RequireQualifiedAccess>]
 type red = | red
 
 [<RequireQualifiedAccess>]
+type _red = | _red
+
+[<RequireQualifiedAccess>]
+type _Red = | _Red
+
+[<RequireQualifiedAccess>]
+type ``_`` = | ``_``
+
+[<RequireQualifiedAccess>]
 type box<'T0> = | box of 'T0
 ```
 
-`red` is `MuroValues.red.red`. `box` of a `Nat` is `MuroValues.box.box(MuroValues.MuroNat("2"))`. An uppercase case needs no attribute. `Unit` is `type Unit = | Unit` and the value `MuroValues.Unit`.
+`red` is `MuroValues.red.red`. `_red` is `MuroValues._red._red`. `_Red` is `MuroValues._Red._Red`. `box` of a `Nat` is `MuroValues.box.box(MuroValues.MuroNat("2"))`. `_` is that case, qualified, with the name in double backticks:
+
+```fsharp
+MuroValues.``_``.``_``
+```
+
+An uppercase case needs no attribute. `Unit` is `type Unit = | Unit` and the value `MuroValues.Unit`.
 
 An erased field is not a field of the union. A constructor applied to fewer fields than it declares is a function. A constructor name declared twice is not given a union, and a value of that name is a skip (`is not closed`).
 

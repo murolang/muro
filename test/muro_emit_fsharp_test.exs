@@ -118,6 +118,26 @@ defmodule Muro.EmitFSharpSuiteTest do
   def nest-ok : evidence {nest ≡ (suc 0, red) : Nat × Color} := refl
   """
 
+  # A constructor and a definition share one namespace, so `_` as a
+  # case and `_` as evidence are two books.
+  @marks """
+  data Mark : Type where
+    _red : Mark
+    _Red : Mark
+    _ : Mark
+  def low : run Mark := _red
+  def low-ok : evidence {low ≡ _red : Mark} := refl
+  def cap : run Mark := _Red
+  def cap-ok : evidence {cap ≡ _Red : Mark} := refl
+  def bare : run Mark := _
+  def bare-ok : evidence {bare ≡ _ : Mark} := refl
+  """
+
+  @wild """
+  def zero : run Nat := 0
+  def _ : evidence {zero ≡ 0 : Nat} := refl
+  """
+
   test "a hyphen folds, an object method gains a trailing underscore, and a keyword is backticked" do
     assert FSharpTest.ident("round-ok") == "round_ok"
     assert FSharpTest.ident("class") == "``class``"
@@ -130,6 +150,9 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.ident("2nd") == "muro_2nd"
     assert FSharpTest.ident("GetHashCode") == "GetHashCode_"
     assert FSharpTest.ident("red") == "red"
+    assert FSharpTest.ident("_red") == "_red"
+    assert FSharpTest.ident("_Red") == "_Red"
+    assert FSharpTest.ident("_") == "``_``"
     assert FSharpTest.type_ident("Equals") == "Equals"
     assert FSharpTest.type_ident("record") == "record"
     assert FSharpTest.type_ident("field") == "field"
@@ -137,6 +160,9 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.type_ident("allows") == "allows"
     assert FSharpTest.type_ident("class") == "``class``"
     assert FSharpTest.type_ident("red") == "red"
+    assert FSharpTest.type_ident("_red") == "_red"
+    assert FSharpTest.type_ident("_Red") == "_Red"
+    assert FSharpTest.type_ident("_") == "``_``"
     assert FSharpTest.module_name("rounding.muro") == "roundingTests"
     assert FSharpTest.module_name("/tmp/word-kind.muro") == "word_kindTests"
     assert FSharpTest.module_name("class.muro") == "classTests"
@@ -155,6 +181,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     refute FSharpTest.module_name?(".Rounding")
     refute FSharpTest.module_name?("Rounding.")
     refute FSharpTest.module_name?("")
+    refute FSharpTest.module_name?("_")
+    assert FSharpTest.module_name?("``_``")
   end
 
   test "print_value renders the host literals" do
@@ -182,11 +210,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.print_value({:word, {:lit, :i64, 9_223_372_036_854_775_808}, []}, []) ==
              {:ok, "System.Int64.MinValue"}
 
-    assert FSharpTest.print_value({:word, true, []}, []) ==
-             {:ok, "MuroValues.MuroWBool(true)"}
-
-    assert FSharpTest.print_value({:word, false, []}, []) ==
-             {:ok, "MuroValues.MuroWBool(false)"}
+    assert FSharpTest.print_value({:word, true, []}, []) == {:ok, "true"}
+    assert FSharpTest.print_value({:word, false, []}, []) == {:ok, "false"}
 
     assert FSharpTest.print_value({:word, :none, []}, []) == {:ok, "MuroValues.MuroNone"}
 
@@ -252,7 +277,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "type MuroBytes = | MuroBytes of string"
     assert source =~ "type MuroNone = | MuroNone"
     assert source =~ "type MuroSome<'T0> = | MuroSome of 'T0"
-    assert source =~ "type MuroWBool = | MuroWBool of bool"
+    refute source =~ "MuroWBool"
 
     assert source =~
              "let MuroNat (digits: string) : bigint =\n        bigint.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture)"
@@ -280,8 +305,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "Assert.Equal(5uy, 5uy)"
     assert source =~ "Assert.Equal(-1L, -1L)"
 
-    assert source =~
-             "Assert.Equal(MuroValues.MuroWBool(true), MuroValues.MuroWBool(true))"
+    assert source =~ "Assert.Equal(true, true)"
 
     assert source =~ "Assert.Equal(MuroValues.MuroNone, MuroValues.MuroNone)"
 
@@ -451,6 +475,31 @@ defmodule Muro.EmitFSharpSuiteTest do
 
     assert source =~
              "Assert.Equal((MuroValues.MuroNat(\"1\"), MuroValues.red.red), (MuroValues.MuroNat(\"1\"), MuroValues.red.red))"
+  end
+
+  test "a leading underscore is a qualified case, and a bare underscore is backticked" do
+    {dir, path} = book("marks.muro", @marks)
+
+    assert {:ok, %{source: source, tests: 3, skips: []}} =
+             Muro.emit_fsharp_test(path, root: dir, book: "marks.muro")
+
+    assert source =~ "[<RequireQualifiedAccess>]\n    type _red = | _red"
+    assert source =~ "[<RequireQualifiedAccess>]\n    type _Red = | _Red"
+    assert source =~ "[<RequireQualifiedAccess>]\n    type ``_`` = | ``_``"
+    assert source =~ "Assert.Equal(MuroValues._red._red, MuroValues._red._red)"
+    assert source =~ "Assert.Equal(MuroValues._Red._Red, MuroValues._Red._Red)"
+    assert source =~ "Assert.Equal(MuroValues.``_``.``_``, MuroValues.``_``.``_``)"
+    refute source =~ "type _ = | _"
+    refute source =~ "let _ () ="
+
+    wild = write_book(dir, "wild.muro", @wild)
+
+    assert {:ok, %{source: wild_src, tests: 1, skips: []}} =
+             Muro.emit_fsharp_test(wild, root: dir, book: "wild.muro")
+
+    assert fact_names(wild_src) == ["``_``"]
+    assert wild_src =~ "let ``_`` () ="
+    refute wild_src =~ "let _ () ="
   end
 
   test "a book with no equation is a module and no fact" do
@@ -628,6 +677,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     idents = write_book(dir, "idents.muro", @idents)
     values = write_book(dir, "Values.muro", @values_host)
     muro_values = write_book(dir, "MuroValues.muro", @values_host)
+    marks = write_book(dir, "marks.muro", @marks)
+    wild = write_book(dir, "wild.muro", @wild)
 
     assert {:ok, %{source: rounding, tests: round_n, skips: round_skips}} =
              Muro.emit_fsharp_test(path, root: dir, book: "rounding.muro")
@@ -643,6 +694,12 @@ defmodule Muro.EmitFSharpSuiteTest do
 
     assert {:ok, %{source: muro_values_src, tests: muro_values_n, skips: []}} =
              Muro.emit_fsharp_test(muro_values, root: dir, book: "MuroValues.muro")
+
+    assert {:ok, %{source: marks_src, tests: marks_n, skips: []}} =
+             Muro.emit_fsharp_test(marks, root: dir, book: "marks.muro")
+
+    assert {:ok, %{source: wild_src, tests: wild_n, skips: []}} =
+             Muro.emit_fsharp_test(wild, root: dir, book: "wild.muro")
 
     proj = Path.join(dir, "proj")
 
@@ -682,6 +739,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     File.write!(Path.join(proj, "Idents.fs"), idents_src)
     File.write!(Path.join(proj, "ValuesBook.fs"), values_src)
     File.write!(Path.join(proj, "MuroValuesBook.fs"), muro_values_src)
+    File.write!(Path.join(proj, "Marks.fs"), marks_src)
+    File.write!(Path.join(proj, "Wild.fs"), wild_src)
 
     fsproj = Path.join(proj, "Probe.fsproj")
 
@@ -693,7 +752,9 @@ defmodule Muro.EmitFSharpSuiteTest do
         "Shapes.fs",
         "Idents.fs",
         "ValuesBook.fs",
-        "MuroValuesBook.fs"
+        "MuroValuesBook.fs",
+        "Marks.fs",
+        "Wild.fs"
       ]
       |> Enum.map_join("\n", &"    <Compile Include=\"#{&1}\" />")
 
@@ -712,7 +773,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
     assert test_code == 0, test_out
 
-    passed = round_n + shapes_n + idents_n + values_n + muro_values_n
+    passed = round_n + shapes_n + idents_n + values_n + muro_values_n + marks_n + wild_n
     skipped = length(round_skips)
 
     assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+#{passed},\s+Skipped:\s+#{skipped}/

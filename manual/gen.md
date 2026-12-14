@@ -35,7 +35,7 @@ An Elixir module of a book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Wo
 `runtime:` is only valid for `kind: :rust`. It is a Rust path such as `"crate::muro_rt"`, and that book is written as `use crate::muro_rt::*;` in place of its own copy of the runtime, so books that name the same path share `muro__slice` and the other runtime types. Omitted, the file is self-contained. `kind: :rust_runtime` writes that shared module (`Muro.Emit.Rust.runtime_source/0`). The book is read for the gen header only. The types, helpers, and fields in that module are `pub`, so a path such as `other_crate::muro_rt` is visible outside that crate. The last segment of the path is not `crate`, `self`, `super`, or `Self`. In `muro.toml` the entry's `backend` is `rust-runtime`, and the key is `runtime`. `runtime:` on another kind is an error, and the message names the entry index.
 
 
-A `c`, `rust`, `rust_runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `mbi`, `pytest`, `rust_test`, `csharp_test`, `family_json`, or `mermaid` entry may omit the module. The target ends with `.c`, `.rs`, `.zig`, `.s`, `.ex`, `.mjs`, `.go`, `.mbi`, `.py`, `.cs`, `.json`, or `.mmd`. A `:rust_test` target ends with `.rs`, the same suffix as `:rust`:
+A `c`, `rust`, `rust_runtime`, `zig`, `asm`, `otp`, `js`, `python`, `go`, `mbi`, `pytest`, `rust_test`, `csharp_test`, `fsharp_test`, `family_json`, or `mermaid` entry may omit the module. The target ends with `.c`, `.rs`, `.zig`, `.s`, `.ex`, `.mjs`, `.go`, `.mbi`, `.py`, `.cs`, `.fs`, `.json`, or `.mmd`. A `:rust_test` target ends with `.rs`, the same suffix as `:rust`:
 
 ```
 {"muro/rounding.muro", "src/rounding.rs", [kind: :rust, runtime: "crate::muro_rt"]}

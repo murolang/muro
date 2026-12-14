@@ -9,10 +9,10 @@ defmodule Muro.Test.Dotnet do
   #
   # A live test is skipped when none of those is a file, when
   # `dotnet --list-sdks` does not exit 0 with an SDK line on stdout, or
-  # when the probe fails or does not finish. The target framework is
-  # `net<major>.<minor>` from `dotnet --version` of that executable, so
-  # the suite does not name a framework the installed SDK does not
-  # provide.
+  # when a probe fails or does not finish within 5 seconds. The target
+  # framework is `net<major>.<minor>` from stdout of `dotnet --version`
+  # of that executable, with that same bound, so the suite does not
+  # name a framework the installed SDK does not provide.
 
   def sdk_available?, do: is_binary(target_framework())
 
@@ -97,23 +97,27 @@ defmodule Muro.Test.Dotnet do
 
   defp probe(nil), do: nil
 
-  defp list_sdks_cmd(exe) do
+  defp list_sdks_cmd(exe), do: bounded_cmd(exe, ["--list-sdks"])
+
+  # GNU `timeout` kills a `dotnet` that ignores the task shutdown.
+  # Both probes use the same 5 second bound.
+  defp bounded_cmd(exe, dotnet_args) do
     case System.find_executable("timeout") do
       bin when is_binary(bin) ->
         case System.cmd(bin, ["--version"], stderr_to_stdout: true) do
           {out, 0} ->
             if String.contains?(out, "GNU coreutils") do
-              {bin, ["--kill-after=1", "5", exe, "--list-sdks"]}
+              {bin, ["--kill-after=1", "5", exe | dotnet_args]}
             else
-              {exe, ["--list-sdks"]}
+              {exe, dotnet_args}
             end
 
           _ ->
-            {exe, ["--list-sdks"]}
+            {exe, dotnet_args}
         end
 
       nil ->
-        {exe, ["--list-sdks"]}
+        {exe, dotnet_args}
     end
   end
 
@@ -128,9 +132,18 @@ defmodule Muro.Test.Dotnet do
     end)
   end
 
+  # Stdout only. A line on stderr is not a version. The wait is the
+  # same 5 seconds as `dotnet --list-sdks`.
   defp framework_of(exe, env) do
-    case System.cmd(exe, ["--version"], stderr_to_stdout: true, env: env) do
-      {ver, 0} ->
+    {cmd, args} = bounded_cmd(exe, ["--version"])
+
+    task =
+      Task.async(fn ->
+        System.cmd(cmd, args, env: env)
+      end)
+
+    case Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {ver, 0}} ->
         case Regex.run(~r/(\d+)\.(\d+)/, ver) do
           [_, major, minor] -> "net#{major}.#{minor}"
           _ -> nil
