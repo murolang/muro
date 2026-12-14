@@ -176,6 +176,11 @@ pages:
     title: C# tests
     summary: A book's closed equations become one C# xUnit file. Each fact compares the two normal forms, or calls the file stem or a type named with --impl. A skip is a skipped fact and is recorded.
     section: Backends
+  - file: fsharp-test.md
+    slug: fsharp-test
+    title: F# tests
+    summary: A book's closed equations become one F# xUnit file. Each fact compares the two normal forms, or calls the file stem or a module named with --impl. A skip is a skipped fact and is recorded.
+    section: Backends
   - file: synth.md
     slug: synth
     title: Synthesis

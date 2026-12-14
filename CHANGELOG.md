@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).
+
 ## 0.28.0
 
 Breaking: replace `unfold s (λ (q : A) → (h, t))` by `unfold s (h, t)` at a declared family (`Always`, `~`, and any `ν` family with indices). A bare stream is unchanged and still takes the λ. The pair is checked at the uncons body instantiated at the indices. A seed that does not infer is checked at the head of that body, so `unfold refl (refl, p)` checks when the head is an identity. A step that is not a pair and not a λ, checked at a declared family, is checked at that body, so a function step there is refused. The checker reports `<name> body: a λ unfold at a declared family is refused; write the instantiated pair`.

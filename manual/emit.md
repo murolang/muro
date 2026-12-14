@@ -24,7 +24,7 @@ summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run.
 | `bend` | `<stem>.bend` | one Bend 2 file; data as Data types; runs as total defs; `Nat` is `Nat`; `U32` is `U32`; a closed Nat above 4294967295 is refused; a binder used twice on one path is marked `+` when its type is Data; a stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused |
 | `mbi` | `<stem>.mbi` | exactly one graded run; sessions are omitted; writing the file is not acceptance |
 | `wgsl` | `DIR/kernels/<name>.wgsl` and a wgpu crate at `DIR` | the U32 and U8 combinator fragment, and F32 element kernels; a run outside it is a comment that names the definition; `--out DIR` writes the files |
-| `exunit`, `rust-test`, `csharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
+| `exunit`, `rust-test`, `csharp-test`, `fsharp-test` | one test module for the closed equations | a param library is accepted; `c:mayfail` |
 | `pytest` | one pytest module for the closed equations, and order tests when the book has a protocol | a param library is accepted; a marked party is `down` in the order checker |
 | `family-json` | hold graph as JSON | a written `doc` is kept |
 | `mermaid` | one flowchart per keyed family; one sequence diagram per choreography family | a written `doc` is the node label |
@@ -34,7 +34,7 @@ Which of these is proved, and which is tested, is the Trusted Computing Base tab
 
 In brief: emit keeps `run`. `run internal` is `defp`. Spec and evidence are omitted. A `temporal` declaration is evidence about one meeting, so the Zig backend omits it with the others. A family is spec. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, `--node`, the ExUnit backend, and the Rust test backend omit it. `--backend pytest` emits the order checker for a session, a choreography, or a keyed family the checker accepts. `--backend fsm` emits one dispatcher for a family that checks, beside the session machines, one monitor for each choreography that checks, and one per-key dispatcher for each family of a choreography that checks. `--backend go` writes that same image as one Go file, and also the book's run functions and data declarations, including a stream. A book of data alone is the sealed types. A jump into another session, or into a dual, is emitted when a jump to the same session is refused, and a `case` on a run of one argument is emitted. Erased Π-arguments are dropped from the generated arity. A non-run fragment that somehow remains becomes `raise "erased term"`. `--backend c` writes C for closed `Nat`, data, and `run` streams, and each session as a pure step the host drives. An exported run of `Nat` arguments and a `Nat` result is also a NIF. `--backend rust` writes the same closed run as Rust, each session as a typed step the host drives, and each role of a choreography as a typed machine. `--backend zig` writes that same closed run as Zig. `--backend js` writes that run as an ES module and a declaration file, a lambda is a closure, and a cross is `create(host)`. `--backend asm` writes a Cortex-M0 `Nat` run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment. A session outside the fragment is omitted with a comment. `--asm-skip-unsupported` skips a run outside the fragment instead of refusing the book. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines. `--backend otp` writes a GenServer for each process that conforms to a session. `--backend mbi` writes a `.mbi` image of exactly one exported run for muro-beam; writing the file is not acceptance. `--backend fsm` writes each session endpoint as a state machine, including each `seen` of a choreography, one monitor per choreography, that monitor per key for a family of a choreography, and leaves the transport with the host. `--node` writes one call for each cross, on the node the flag names.
 
-A meeting that marks a party `may fail` is checked. `--backend otp` monitors that party and runs the failure arm when the peer dies before it has halted. `--backend fsm` takes the same arm with `down`. Elixir, C, Rust, Zig, JavaScript, assembly, Haskell, Bend, `--node`, the ExUnit backend, the Rust test backend, and the C# test backend still refuse the book with `c:mayfail`. `--backend pytest` emits that book, and the order checker has `down`. The declaration stays in the book.
+A meeting that marks a party `may fail` is checked. `--backend otp` monitors that party and runs the failure arm when the peer dies before it has halted. `--backend fsm` takes the same arm with `down`. Elixir, C, Rust, Zig, JavaScript, assembly, Haskell, Bend, `--node`, the ExUnit backend, the Rust test backend, the C# test backend, and the F# test backend still refuse the book with `c:mayfail`. `--backend pytest` emits that book, and the order checker has `down`. The declaration stays in the book.
 
 ## From a file
 
@@ -83,6 +83,7 @@ mix muro.emit path.muro --backend exunit
 mix muro.emit path.muro --backend pytest
 mix muro.emit path.muro --backend rust-test
 mix muro.emit path.muro --backend csharp-test
+mix muro.emit path.muro --backend fsharp-test
 mix muro.emit path.muro --backend family-json
 mix muro.emit path.muro --backend mermaid
 mix muro.emit path.muro --backend mbi
@@ -586,9 +587,9 @@ If you want a book in the test suite, parse/check/emit it from `test/muro_check_
 
 `--backend exunit` prints one ExUnit module for the book's closed equations, the same text as `Muro.emit_exunit/3`. The test module is the file stem plus `Test` (`rounding.muro` prints `RoundingTest`). The implementation it calls by default is the stem (`Rounding`). Skipped equations go to standard error, then a line `N tests, M skipped`. Standard output is only the module. `--node` with this backend is refused.
 
-This backend, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` accept a file whose `param`s are not supplied. They check them as assumptions. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, and `--node` still refuse that file with `param <name> is supplied by a file that imports this one`.
+This backend, `--backend pytest`, `--backend rust-test`, `--backend csharp-test`, and `--backend fsharp-test` accept a file whose `param`s are not supplied. They check them as assumptions. Elixir, C, Rust, Zig, JavaScript, assembly, OTP, and `--node` still refuse that file with `param <name> is supplied by a file that imports this one`.
 
-`--imports` is valid with `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test`. It also collects the closed equations of the files the book imports directly. With any other backend it is an error: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, or --backend csharp-test`. Absent, the suite is this file only.
+`--imports` is valid with `--backend exunit`, `--backend pytest`, `--backend rust-test`, `--backend csharp-test`, and `--backend fsharp-test`. It also collects the closed equations of the files the book imports directly. With any other backend it is an error: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`. Absent, the suite is this file only.
 
 The tests call an implementation the host names. [Closed equations as tests](exunit.md) is the collection, the behaviour, the adapter, param libraries, imported equations, and the skip list. `mix muro.gen` writes the same suite when an entry sets `kind: :exunit`. `imports: true` on that entry is `--imports`.
 
@@ -609,5 +610,11 @@ The tests call an implementation the host names. [Closed equations as tests](exu
 `--backend csharp-test` prints one C# xUnit file for those same equations, the same text as `Muro.emit_csharp_test/2`. With no `--impl`, a fact that reduces on both sides compares the two normal forms, and that file needs only xUnit. A param equation, or a side that does not reduce to a value, still names a host type. `--impl TYPE` names a C# type and the left-hand side is a call of that type. A simple type name is written `global::T`. The type is fixed when the file is written. A skip is a `[Fact]` with `Skip` set. Skipped equations go to standard error, then a line `N tests, M skipped`. Standard output is only the file. `--node` with this backend is refused. `mix muro.gen` writes the file when an entry sets `kind: :csharp_test`.
 
 [C# tests](csharp-test.md) is the value encoding, the identifier fold, and how the implementation is chosen.
+
+## F# tests
+
+`--backend fsharp-test` prints one F# xUnit file for those same equations, the same text as `Muro.emit_fsharp_test/2`. With no `--impl`, a fact that reduces on both sides compares the two normal forms, and that file needs only xUnit. A param equation, or a side that does not reduce to a value, still names a host module. `--impl MODULE` names an F# module and the left-hand side is a call of that module. A simple module name is written `global.T`. The module is fixed when the file is written. A skip is a `[<Fact>]` with `Skip` set. Skipped equations go to standard error, then a line `N tests, M skipped`. Standard output is only the file. `--node` with this backend is refused. `mix muro.gen` writes the file when an entry sets `kind: :fsharp_test`.
+
+[F# tests](fsharp-test.md) is the value encoding, the identifier fold, and how the implementation is chosen.
 
 Next: [Closed equations as tests](exunit.md).
