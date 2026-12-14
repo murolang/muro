@@ -361,7 +361,7 @@ defmodule Muro.Emit do
         Process.put({__MODULE__, :f32_def}, name)
 
         try do
-          case Muro.Emit.NatPrim.body(d) do
+          case Muro.Emit.NatPrim.body(d, book) do
             {:ok, params, src} -> host_def(d, Map.fetch!(names, name), params, src)
             :error -> checked_def(d, book, names, plans)
           end
@@ -2437,7 +2437,7 @@ defmodule Muro.Emit do
 
     with false <- Map.has_key?(plans, n),
          %{type: ty, body: body} = d <- Enum.find(run_defs(book), &(&1.name == n)),
-         :error <- Muro.Emit.NatPrim.body(d),
+         :error <- Muro.Emit.NatPrim.body(d, book),
          {:ok, ty_db} <- Ast.to_db(ty),
          {:ok, body_db} <- Ast.to_db(body) do
       {_erased, arity} = telescope(ty_db, 0, [])

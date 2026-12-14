@@ -845,6 +845,16 @@ defmodule Muro.Emit.Go.Pure do
 
     {env, guards} = bind_params(env, fun.params, fun.body)
 
+    case go_nat(env, fun) do
+      {:ok, lines} ->
+        {:ok, %{env | src: nil}, fun_text(fun, go, env, guards ++ lines)}
+
+      :error ->
+        emit_fun_body(env, fun, go, guards)
+    end
+  end
+
+  defp emit_fun_body(env, fun, go, guards) do
     case emit_term(env, fun.body, fun.ret, 1) do
       {:error, msg} ->
         {:error, msg}
@@ -854,6 +864,121 @@ defmodule Muro.Emit.Go.Pure do
         tail = if part.result == :halt, do: [], else: [{1, "return #{part.result}, nil"}]
         lines = guards ++ err ++ part.lines ++ tail
         {:ok, %{env | src: nil}, fun_text(fun, go, env, lines)}
+    end
+  end
+
+  # Library Nat arithmetic is `math/big`. The parameter guards above
+  # already copied each Nat, so these calls do not write the caller's
+  # pointer. A zero divisor is 0.
+  defp go_nat(env, fun) do
+    if Map.get(fun, :generated, false) do
+      :error
+    else
+      case Muro.Emit.NatPrim.op_of(fun.name, env.book) do
+        {:ok, op} -> go_nat_lines(env, fun, op)
+        :error -> :error
+      end
+    end
+  end
+
+  defp go_nat_lines(env, fun, op) do
+    names =
+      Enum.map(fun.params, fn p ->
+        Map.fetch!(env.locals, IR.param_name(p)).go
+      end)
+
+    case go_nat_op(env, op, names) do
+      :error -> :error
+      lines -> {:ok, lines}
+    end
+  end
+
+  defp go_nat_op(_env, :pred, [a]) do
+    [
+      {1, "r := new(big.Int).Sub(#{a}, big.NewInt(1))"},
+      {1, "if r.Sign() < 0 {"},
+      {2, "return big.NewInt(0), nil"},
+      {1, "}"},
+      {1, "return r, nil"}
+    ]
+  end
+
+  defp go_nat_op(_env, :plus, [a, b]),
+    do: [{1, "return new(big.Int).Add(#{a}, #{b}), nil"}]
+
+  defp go_nat_op(_env, :times, [a, b]),
+    do: [{1, "return new(big.Int).Mul(#{a}, #{b}), nil"}]
+
+  defp go_nat_op(_env, :max, [a, b]) do
+    [
+      {1, "if #{a}.Cmp(#{b}) >= 0 {"},
+      {2, "return #{a}, nil"},
+      {1, "}"},
+      {1, "return #{b}, nil"}
+    ]
+  end
+
+  defp go_nat_op(_env, :min, [a, b]) do
+    [
+      {1, "if #{a}.Cmp(#{b}) <= 0 {"},
+      {2, "return #{a}, nil"},
+      {1, "}"},
+      {1, "return #{b}, nil"}
+    ]
+  end
+
+  defp go_nat_op(_env, :minus, [a, b]) do
+    [
+      {1, "if #{a}.Cmp(#{b}) < 0 {"},
+      {2, "return big.NewInt(0), nil"},
+      {1, "}"},
+      {1, "return new(big.Int).Sub(#{a}, #{b}), nil"}
+    ]
+  end
+
+  defp go_nat_op(_env, :quot, [a, b]) do
+    [
+      {1, "if #{b}.Sign() == 0 {"},
+      {2, "return big.NewInt(0), nil"},
+      {1, "}"},
+      {1, "return new(big.Int).Quo(#{a}, #{b}), nil"}
+    ]
+  end
+
+  defp go_nat_op(_env, :rem, [a, b]) do
+    [
+      {1, "if #{b}.Sign() == 0 {"},
+      {2, "return big.NewInt(0), nil"},
+      {1, "}"},
+      {1, "return new(big.Int).Rem(#{a}, #{b}), nil"}
+    ]
+  end
+
+  defp go_nat_op(env, :compare, [a, b]) do
+    with {:ok, lt} <- go_ctor(env, "lt"),
+         {:ok, eq} <- go_ctor(env, "eq"),
+         {:ok, gt} <- go_ctor(env, "gt") do
+      [
+        {1, "switch #{a}.Cmp(#{b}) {"},
+        {1, "case -1:"},
+        {2, "return #{lt}, nil"},
+        {1, "case 0:"},
+        {2, "return #{eq}, nil"},
+        {1, "default:"},
+        {2, "return #{gt}, nil"},
+        {1, "}"}
+      ]
+    else
+      :error -> :error
+    end
+  end
+
+  defp go_nat_op(_env, _op, _names), do: :error
+
+  defp go_ctor(env, cname) do
+    case Map.get(env.ctor, {"Ordering", cname}) do
+      %{fun: fun} -> {:ok, "#{fun}()"}
+      _ -> :error
     end
   end
 

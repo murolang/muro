@@ -40,7 +40,7 @@ A `Nat` parameter is annotated with the alias of `int` (`_muro_int`, or the next
 
 ## Calls
 
-Each `run` is one function. The name is the identifier pytest calls. The parameters are the run parameters, in order, and none of them has a default. `pred` and `plus` from the prelude are integer operations when the book does not replace them.
+Each `run` is one function. The name is the identifier pytest calls. The parameters are the run parameters, in order, and none of them has a default. `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, and `compare` are integer operations when the body is the one the library pins. `quot` and `rem` are `0` when the divisor is `0`.
 
 A direct self-tail call compiles to a loop. Any other named recursive call that sits outside a lambda is trampolined, including mutual recursion and a call under a constructor, so a deep `Nat` recursion stays within the Python stack. A host closure (a lambda) that recurses on itself uses the host stack. The file does not change the interpreter's recursion limit.
 
