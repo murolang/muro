@@ -13,7 +13,7 @@ defmodule Muro.ExactRealsTest do
     refute Enum.any?(book, &(&1[:kind] == :axiom))
 
     for name <-
-          ~w(cell-eq strict-cell pred-low tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie sub-tie-pick one-tie near-49 sqrt-plus-one) do
+          ~w(cell-eq strict-cell pred-low tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie sub-tie-pick one-tie near-49 sqrt-plus-one sqrt-sand sqrt-width sqrt-shrink loose-drop exp-above refine-below pure-below sqrt-below) do
       defn = Enum.find(book, &(&1[:name] == name))
       assert defn.mode == :evidence, name
       assert is_map_key(defn, :body), name
@@ -40,9 +40,9 @@ defmodule Muro.ExactRealsTest do
     root = {:sqrtE, 2, 0}
     one = {:litE, {:rq, :posS, 1, 0}}
     summed = {:addE, root, one}
-    assert apply(mod, :enclose, [root]) == {:iv, {:rq, :posS, 7, 4}, {:rq, :posS, 3, 1}}
+    assert apply(mod, :enclose, [root, 0]) == {:iv, {:rq, :posS, 7, 4}, {:rq, :posS, 3, 1}}
     assert apply(mod, :denote, [summed]) == {:rq, :posS, 1, 0}
-    assert apply(mod, :enclose, [summed]) == {:iv, {:rq, :posS, 12, 4}, {:rq, :posS, 5, 1}}
+    assert apply(mod, :enclose, [summed, 0]) == {:iv, {:rq, :posS, 12, 4}, {:rq, :posS, 5, 1}}
 
     half = {:rq, :posS, 1, 1}
     two_thirds = {:rq, :posS, 2, 2}
