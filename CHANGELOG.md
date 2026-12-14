@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.28.4
+
+`enclose` in `examples/exact_reals.muro` takes a precision. Precision 0 keeps the previous intervals: `sqrtE 2 0` is `[7/5, 3/2]`, the sum with the point `1` is `[12/5, 5/2]`, and `exp1` is `[2, 3]` at every precision. A positive precision encloses `sqrtE` by `sqrtAt`. `sqrt-width` says that width is `1/2^p`. `sqrt-sand` is the square sandwich. `sqrt-shrink` says `1/2^(p+1) ≤ 1/2^p`.
+
+`expE` is `expBox` of the argument enclosure. On a nonnegative end the interval is the partial sum and the one-step loose tail (`loose-drop`, when `xn ≤ k * xd`). `exp-above` says a later partial sum is at least the starting sum. A negative end is the reciprocal of the positive bracket. `piE` is `piAt`, the Machin bracket of the partial sums. `atan-above-0` and `atan-below-0` pin the first brackets. `refineCmp` scans a precision budget downward and returns the first separation. `pure-below` says a pure strict inequality is `belowS` at every budget. `denote` of `sqrtE`, `exp1`, `expE`, and `piE` stays `zeroR`.
+
+`examples/ramanujan.muro` defines `ramanujanAt`. The test evaluates `ramanujanAt 120 16 160`. Both ends begin `262537412640768743.99999999999925`, and the high end is strictly below `262537412640768744`. The page is [Refinable enclosures](manual/reals.md#refinable-enclosures).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.4.
+- `muro_visor` depends on `{:muro, "~> 0.28.4"}`.
+- Version 0.28.4.
+
 ## 0.28.2
 
 `--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).
