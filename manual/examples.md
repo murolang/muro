@@ -687,7 +687,7 @@ Topological order of a whitespace-separated list of tokens. A token is the list 
 
 `tsort-perm` says that on `sorted`, each input token occurs once in the output and a token that does not occur in the input does not occur in the output. `tsort-ord` says that on `sorted`, each unequal input pair appears in that order. `tsort-cyc` says that on `looped`, the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first. `looped` and `badOdd` carry no order claim.
 
-`examples/tsort_cli` is a Rust driver around the emitted book. It reads standard input, or one file. A missing file and an extra operand are errors. It writes one token per line and exits 0 on `sorted`. On `badOdd` or `looped` it exits 1, writes nothing on standard output, and reports the cycle on standard error in the same shape as GNU `tsort`. Lists are rebuilt cell by cell, so a large graph is slow.
+`examples/tsort_cli` is a Rust driver around the emitted book. It reads standard input, or one file. A missing file and an extra operand are errors. It exits 0 on `sorted` and writes one token per line. It exits 1 on `badOdd` or `looped`, with empty standard output. On `badOdd` standard error is the odd-token message, `input contains an odd number of tokens`. On `looped` it reports the cycle on standard error in the same shape as GNU `tsort`: the program name, the file name (`-` for standard input), `input contains a loop:`, then one line per node. Lists are rebuilt cell by cell, so a large graph is slow.
 
 ## dominance.muro
 

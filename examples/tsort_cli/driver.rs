@@ -1,7 +1,8 @@
 // Driver for the Rust image of examples/tsort.muro.
 // The test appends this file to that image and builds the crate with cargo.
 // Zero arguments, "-", or "--" read standard input. The name in a diagnostic is "-".
-// One other argument is a file. A further argument is an extra operand.
+// "--help" alone prints a usage line and exits 0. One other argument is a file.
+// A further argument is an extra operand.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -14,6 +15,12 @@ fn main() -> ExitCode {
     let prog = program_name(&argv0);
     let invoked = argv0.to_string_lossy();
     let mut rest: Vec<OsString> = args.collect();
+    if let [help] = rest.as_slice() {
+        if help == "--help" {
+            println!("Usage: {prog} [FILE]");
+            return ExitCode::SUCCESS;
+        }
+    }
     if rest.first().is_some_and(|s| s == "--") {
         rest.remove(0);
     }

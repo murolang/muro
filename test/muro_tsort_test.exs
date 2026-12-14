@@ -3,22 +3,21 @@ defmodule Muro.TsortGnu do
 
   # GNU tsort. On macOS the coreutils binary is gtsort. A BSD tsort is not
   # the reference. Another platform may name the GNU binary tsort.
+  # Either name is accepted only when --version says GNU coreutils.
   def resolve do
-    cond do
-      path = System.find_executable("gtsort") ->
-        path
+    ["gtsort", "tsort"]
+    |> Enum.find_value(fn name ->
+      case System.find_executable(name) do
+        nil -> nil
+        path -> if gnu_coreutils?(path), do: path
+      end
+    end)
+  end
 
-      path = System.find_executable("tsort") ->
-        case System.cmd(path, ["--version"], stderr_to_stdout: true) do
-          {out, 0} ->
-            if String.contains?(out, "GNU coreutils"), do: path, else: nil
-
-          _ ->
-            nil
-        end
-
-      true ->
-        nil
+  defp gnu_coreutils?(path) do
+    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: [{"LC_ALL", "C"}]) do
+      {out, 0} -> String.contains?(out, "GNU coreutils")
+      _ -> false
     end
   end
 end
@@ -67,10 +66,15 @@ defmodule Muro.TsortTest do
     assert {:ok, book} = Muro.Parser.parse(File.read!("examples/tsort.muro"))
     refute Enum.any?(book, &(&1[:kind] == :axiom))
 
-    for name <- ["tsort-perm", "tsort-ord", "tsort-cyc"] do
+    for {name, head} <- [
+          {"tsort-perm", "PermAns"},
+          {"tsort-ord", "OrdAns"},
+          {"tsort-cyc", "CycAns"}
+        ] do
       defn = Enum.find(book, &(&1[:name] == name))
-      assert %{mode: :evidence, body: body} = defn, "missing #{name}"
+      assert %{mode: :evidence, body: body, type: type} = defn, "missing #{name}"
       assert body != nil
+      assert type_head(type) == head
     end
 
     assert Muro.check_file("examples/tsort.muro") == :ok
@@ -112,6 +116,11 @@ defmodule Muro.TsortTest do
 
     assert run(bin, [missing], "") ==
              {1, "", "tsort: #{missing}: No such file or directory\n"}
+
+    assert run(bin, ["--help"], "") == {0, "Usage: tsort [FILE]\n", ""}
+
+    assert run(bin, ["--", "--help"], "") ==
+             {1, "", "tsort: --help: No such file or directory\n"}
   end
 
   @tag skip: @gnu_skip
@@ -149,16 +158,59 @@ defmodule Muro.TsortTest do
     File.write!(two, "")
     missing = Path.join(dir, "missing")
 
-    assert normalize(run(bin, [one, two], ""), "tsort", bin) ==
-             normalize(run(gnu, [one, two], ""), prog_name(gnu), gnu)
+    assert normalize(run(bin, [one, two], ""), bin) ==
+             normalize(run(gnu, [one, two], ""), gnu)
 
-    assert normalize(run(bin, [missing], ""), "tsort", bin) ==
-             normalize(run(gnu, [missing], ""), prog_name(gnu), gnu)
+    assert normalize(run(bin, [missing], ""), bin) ==
+             normalize(run(gnu, [missing], ""), gnu)
+  end
+
+  test "a GNU diagnostic matches with a full path or a basename" do
+    full = "/usr/bin/tsort"
+    base = "tsort"
+    odd = ": -: input contains an odd number of tokens\n"
+    assert normalize({1, "", full <> odd}, full) == normalize({1, "", base <> odd}, base)
+
+    cycle = fn prog ->
+      "#{prog}: -: input contains a loop:\n#{prog}: a\n#{prog}: b\n"
+    end
+
+    {_, _, err} = normalize({1, "", cycle.(full)}, full)
+    assert err == elem(normalize({1, "", cycle.(base)}, base), 2)
+
+    assert valid_cycles?(
+             cycles_of(err, "PROG", "-"),
+             MapSet.new([{"a", "b"}, {"b", "a"}])
+           )
+
+    plain = fn prog ->
+      "#{prog}: extra operand 'other'\nTry '#{prog} --help' for more information.\n"
+    end
+
+    open = <<0x2018::utf8>>
+    close = <<0x2019::utf8>>
+
+    curly = fn prog ->
+      "#{prog}: extra operand #{open}other#{close}\nTry '#{prog} --help' for more information.\n"
+    end
+
+    split = "#{full}: extra operand 'other'\nTry '#{base} --help' for more information.\n"
+
+    base_prefix =
+      "#{base}: extra operand 'other'\nTry '#{full} --help' for more information.\n"
+
+    missing = fn prog -> "#{prog}: /tmp/missing: No such file or directory\n" end
+    expected = normalize({1, "", plain.(base)}, base)
+    assert normalize({1, "", plain.(full)}, full) == expected
+    assert normalize({1, "", curly.(full)}, full) == expected
+    assert normalize({1, "", split}, full) == expected
+    assert normalize({1, "", base_prefix}, full) == expected
+    assert normalize({1, "", missing.(full)}, full) == normalize({1, "", missing.(base)}, base)
   end
 
   defp compare(bin, gnu, input) do
-    ours = run(bin, [], input)
-    theirs = run(gnu, [], input)
+    ours = normalize(run(bin, [], input), bin)
+    theirs = normalize(run(gnu, [], input), gnu)
     graph = graph(input)
 
     case {ours, theirs, graph} do
@@ -167,14 +219,15 @@ defmodule Muro.TsortTest do
         assert valid_order?(graph, gout), "GNU order is not valid for #{inspect(input)}"
 
       {{1, "", err}, {1, _gout, gerr}, :odd} ->
-        assert err == "tsort: -: input contains an odd number of tokens\n"
-        assert gerr == "#{prog_name(gnu)}: -: input contains an odd number of tokens\n"
+        msg = "PROG: -: input contains an odd number of tokens\n"
+        assert err == msg
+        assert gerr == msg
 
       {{1, "", err}, {1, _gout, gerr}, %{edges: edges}} ->
-        assert valid_cycles?(cycles_of(err, "tsort", "-"), edges),
+        assert valid_cycles?(cycles_of(err, "PROG", "-"), edges),
                "our cycle is not in the input:\n#{err}"
 
-        assert valid_cycles?(cycles_of(gerr, prog_name(gnu), "-"), edges),
+        assert valid_cycles?(cycles_of(gerr, "PROG", "-"), edges),
                "GNU cycle is not in the input:\n#{gerr}"
 
       other ->
@@ -291,16 +344,55 @@ defmodule Muro.TsortTest do
     end
   end
 
-  defp normalize({status, out, err}, prog, argv0) do
+  # error() may print argv[0] in full, or only its basename. The Try line
+  # uses one of those two. A UTF-8 locale quotes an operand with U+2018
+  # and U+2019. Fold both before comparing. LC_ALL=C on the child keeps
+  # the text in English and the quotes ASCII.
+  defp normalize({status, out, err}, path) do
+    names =
+      [path, prog_name(path)]
+      |> Enum.uniq()
+      |> Enum.sort_by(&byte_size/1, :desc)
+
     err =
       err
-      |> String.replace(prog <> ":", "PROG:")
-      |> String.replace("'" <> argv0 <> " --help'", "'ARGV0 --help'")
+      |> String.replace(<<0x2018::utf8>>, "'")
+      |> String.replace(<<0x2019::utf8>>, "'")
+      |> strip_prog_lines(names)
+      |> strip_try_line(names)
 
     {status, out, err}
   end
 
+  defp strip_prog_lines(err, names) do
+    err
+    |> String.split("\n")
+    |> Enum.map_join("\n", &strip_prog_line(&1, names))
+  end
+
+  defp strip_prog_line(line, names) do
+    case Enum.find(names, fn name -> String.starts_with?(line, name <> ": ") end) do
+      nil ->
+        line
+
+      name ->
+        prefix = name <> ": "
+        rest = binary_part(line, byte_size(prefix), byte_size(line) - byte_size(prefix))
+        "PROG: " <> rest
+    end
+  end
+
+  defp strip_try_line(err, names) do
+    Enum.reduce(names, err, fn name, acc ->
+      String.replace(acc, "'" <> name <> " --help'", "'ARGV0 --help'")
+    end)
+  end
+
   defp prog_name(path), do: Path.basename(path)
+
+  defp type_head({:pi, _, _, _, body}), do: type_head(body)
+  defp type_head({:app, fun, _}), do: type_head(fun)
+  defp type_head({:var, name}), do: name
 
   defp run(bin, args, input) do
     id = System.unique_integer([:positive])
@@ -312,7 +404,10 @@ defmodule Muro.TsortTest do
     File.write!(inp, input)
     quoted = Enum.map_join([bin | args], " ", &shell_quote/1)
     script = "#{quoted} < #{shell_quote(inp)} > #{shell_quote(outp)} 2> #{shell_quote(errp)}"
-    {_log, status} = System.cmd("sh", ["-c", script])
+
+    {_log, status} =
+      System.cmd("sh", ["-c", script], env: [{"LC_ALL", "C"}])
+
     result = {status, File.read!(outp), File.read!(errp)}
     File.rm_rf!(dir)
     result
