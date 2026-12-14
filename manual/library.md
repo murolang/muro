@@ -86,7 +86,7 @@ Check on disk with `mix muro.check lib/muro/std/suc_bin.muro`. Import it with `i
 
 ## word.muro
 
-Unsigned checked arithmetic agrees with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times`, `quot`, `rem`, `quotGo`, and `remGo` are `run internal` here. `times` is the product. `quot n 0` and `rem n 0` are `0`. On `suc d` they are the quotient and the remainder, and `quotGo` and `remGo` are the steps. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions. A different binding is refused. `I64` is outside this book: `toNat` of −1 is 2^64−1. A closed application of `times`, `quot`, and `rem` reduces as an integer in the checker, by the same pins as the emitted operation ([Emit](emit.md#how-values-look)).
+Unsigned checked arithmetic agrees with Nat. It imports `le.muro`, and `minus` is that book's truncated subtraction. `times`, `quot`, `rem`, `quotGo`, and `remGo` are `run internal` here. `times` is the product. `quot n 0` and `rem n 0` are `0`. On `suc d` they are the quotient and the remainder, and `quotGo` and `remGo` are the steps. `wlink` accepts `plus`, `minus`, `times`, and `Le` only as these definitions. A different binding is refused. `I64` is outside this book: `toNat` of −1 is 2^64−1. A closed application of `times`, `quot`, and `rem` reduces as an integer in the checker, by the same pins as the emitted operation, and only when `plus`, `quotGo`, and `remGo` are those pinned definitions ([Emit](emit.md#how-values-look)).
 
 For `U8`, `U32`, and `U64`, and for `addc`, `subc`, and `mulc`, the book gives three lemmas. The body of each is `wlink`.
 

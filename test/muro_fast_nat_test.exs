@@ -59,6 +59,136 @@ defmodule Muro.FastNatTest do
     assert us < 5_000_000, "enclose took #{us} µs"
   end
 
+  # `times` calls `plus`. A book that keeps the standard `times` body and
+  # redefines `plus` is not the pinned product: the clauses of that
+  # `plus` decide the result.
+  test "times reduces by its clauses when plus is not the pinned plus" do
+    body = times_body() <> "\n" <> bad_plus()
+
+    assert check(body <> "def ok : evidence {times 3 4 ≡ 0 : Nat} := refl\n") == :ok
+
+    assert {:error, _} =
+             check(body <> "def bad : evidence {times 3 4 ≡ 12 : Nat} := refl\n")
+  end
+
+  test "quot reduces by its clauses when quotGo is not the pinned helper" do
+    body = bad_quot()
+
+    assert check(body <> "def ok : evidence {quot 10 3 ≡ 7 : Nat} := refl\n") == :ok
+
+    assert {:error, _} =
+             check(body <> "def bad : evidence {quot 10 3 ≡ 3 : Nat} := refl\n")
+  end
+
+  test "rem reduces by its clauses when remGo is not the pinned helper" do
+    body = bad_rem()
+
+    assert check(body <> "def ok : evidence {rem 10 3 ≡ 7 : Nat} := refl\n") == :ok
+
+    assert {:error, _} =
+             check(body <> "def bad : evidence {rem 10 3 ≡ 1 : Nat} := refl\n")
+  end
+
+  test "an imported plus is the plus times calls" do
+    dir = tmp!()
+    File.write!(Path.join(dir, "plus0.muro"), bad_plus())
+
+    use = """
+    import "plus0.muro"
+    #{times_body()}
+    def ok : evidence {times 3 4 ≡ 0 : Nat} := refl
+    """
+
+    assert check_at(dir, "use.muro", use) == :ok
+
+    assert {:error, _} =
+             check_at(dir, "bad.muro", """
+             import "plus0.muro"
+             #{times_body()}
+             def bad : evidence {times 3 4 ≡ 12 : Nat} := refl
+             """)
+  end
+
+  test "an imported times calls the plus of the importing book" do
+    dir = tmp!()
+    File.write!(Path.join(dir, "times0.muro"), times_body())
+
+    assert check_at(dir, "use.muro", """
+           #{bad_plus()}
+           import "times0.muro"
+           def ok : evidence {times 3 4 ≡ 0 : Nat} := refl
+           """) == :ok
+
+    assert check_at(dir, "std.muro", """
+           import "times0.muro"
+           def ok : evidence {times 3 4 ≡ 12 : Nat} := refl
+           """) == :ok
+  end
+
+  test "the standard quot and rem are the host quotient and remainder" do
+    assert check("""
+           #{standard_div()}
+           def q : evidence {quot 10 3 ≡ 3 : Nat} := refl
+           def r : evidence {rem 10 3 ≡ 1 : Nat} := refl
+           """) == :ok
+  end
+
+  defp check(text), do: check_at(tmp!(), "eq.muro", text)
+
+  defp check_at(dir, name, text) do
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    Muro.check_file(path)
+  end
+
+  defp tmp! do
+    dir = Path.join(System.tmp_dir!(), "muro-fast-nat-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+
+  defp bad_plus do
+    """
+    def plus : run Π (n : Nat) → Π (m : Nat) → Nat := λ (n : Nat) → λ (m : Nat) → 0
+    """
+  end
+
+  defp times_body do
+    """
+    def times : run Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (times n mp)
+    """
+  end
+
+  defp bad_quot do
+    """
+    def quotGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+      λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) → 7
+    def quot : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+      λ (n : Nat) → λ (+d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => 0
+          | suc d1 => quotGo 0 d1 n d1
+    """
+  end
+
+  defp bad_rem do
+    """
+    def remGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+      λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) → 7
+    def rem : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+      λ (n : Nat) → λ (+d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => 0
+          | suc d1 => remGo 0 d1 n d1
+    """
+  end
+
+  defp standard_div, do: quot_rem()
+
   defp compile!(text) do
     dir = Path.join(System.tmp_dir!(), "muro-fast-nat-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

@@ -8,6 +8,8 @@ This is additive. A book that checked before still checks. A closed application 
 
 Elixir, JavaScript, Go, Lean, Haskell, and Python keep the full integer. C, Rust, Zig, and V trap when `times` does not fit in 64 bits. `quot` and `rem` of two values that fit stay inside 64 bits. Assembly already lowers the standard `times` and is unchanged there. An image that used to print the recursion for one of these library runs now prints the host operation.
 
+A library run is that host operation only when its erased type and body match the pin and every global it reaches resolves, in the book, to a pinned definition. `quotGo` and `remGo` are pinned helpers. A data type or constructor counts only when it is the library declaration. Redefining `plus`, `quotGo`, or `remGo`, or a definition one of those calls, makes `times`, `quot`, or `rem` reduce and emit by its own clauses.
+
 ### Package
 
 - `test/fixtures/emit-examples.digest`: regenerated for the host operations above.

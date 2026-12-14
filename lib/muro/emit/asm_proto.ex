@@ -75,7 +75,6 @@ defmodule Muro.Emit.AsmProto do
   import Bitwise
 
   alias Muro.Emit.{AsmScope, NatPrim}
-  alias Muro.{Ast, Grade, Parser, Std}
   alias Muro.IR.Rep
 
   @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
@@ -202,7 +201,7 @@ defmodule Muro.Emit.AsmProto do
   # The body this image emits. The library `plus` and the standard
   # `times` (the body in `std:word.muro`, under any name) become one
   # checked machine operation. A different body stays the term, and so
-  # does `times` when `plus` is no longer the library definition.
+  # does `times` when a global it reaches is no longer pinned.
   def machine_term(fun, ctx) when is_map(fun) and is_map(ctx) do
     case machine_op(fun, ctx) do
       {:ok, op} ->
@@ -223,67 +222,24 @@ defmodule Muro.Emit.AsmProto do
       {:ok, :plus} ->
         {:ok, :plus}
 
+      {:ok, :times} ->
+        {:ok, :times}
+
       _ ->
-        if times_def?(fun.name, book) and NatPrim.op_of("plus", book) == {:ok, :plus} do
-          {:ok, :times}
-        else
-          :error
+        case Enum.find(book, fn d ->
+               Map.get(d, :name) == fun.name and is_map_key(d, :type) and is_map_key(d, :body)
+             end) do
+          nil ->
+            :error
+
+          decl ->
+            case NatPrim.pinned_as(decl, book, "times") do
+              {:ok, :times} -> {:ok, :times}
+              _ -> :error
+            end
         end
     end
   end
-
-  # The de Bruijn type and body of `times`, with its own name rewritten
-  # to `{:def, :self}` so a copy under another name still matches.
-  defp times_def?(name, book) do
-    case Enum.find(book, fn d ->
-           Map.get(d, :name) == name and is_map_key(d, :type) and is_map_key(d, :body)
-         end) do
-      nil ->
-        false
-
-      decl ->
-        with {:ok, ty} <- Ast.to_db(decl.type),
-             {:ok, body} <- Ast.to_db(decl.body),
-             {lib_ty, lib_body} <- standard_times() do
-          norm_self(ty, name) == lib_ty and norm_self(body, name) == lib_body
-        else
-          _ -> false
-        end
-    end
-  end
-
-  defp standard_times do
-    key = {__MODULE__, :std_times}
-
-    case :persistent_term.get(key, :missing) do
-      :missing ->
-        {:ok, source} = Std.source("word.muro")
-        {:ok, book} = Parser.parse(source)
-
-        decl =
-          book
-          |> Grade.erase_book()
-          |> Enum.find(&(&1[:name] == "times"))
-
-        {:ok, ty} = Ast.to_db(decl.type)
-        {:ok, body} = Ast.to_db(decl.body)
-        pair = {norm_self(ty, "times"), norm_self(body, "times")}
-        :persistent_term.put(key, pair)
-        pair
-
-      pair ->
-        pair
-    end
-  end
-
-  defp norm_self({:def, name}, name), do: {:def, :self}
-
-  defp norm_self(tm, name) when is_tuple(tm) do
-    tm |> Tuple.to_list() |> Enum.map(&norm_self(&1, name)) |> List.to_tuple()
-  end
-
-  defp norm_self(tm, name) when is_list(tm), do: Enum.map(tm, &norm_self(&1, name))
-  defp norm_self(tm, _name), do: tm
 
   # -- layouts ------------------------------------------------------------
 

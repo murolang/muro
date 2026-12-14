@@ -203,6 +203,249 @@ defmodule Muro.EmitNatTest do
     assert_raise ArgumentError, msg, fn -> Muro.Emit.NatPrim.verify_pins!(drifted) end
   end
 
+  test "times emits its clauses when plus is not the pinned plus" do
+    text = bad_plus() <> times_body()
+    refute source!(text) =~ "x0 * x1"
+    assert compile!(text).times(3, 4) == 0
+    refute backend!(text, :js) =~ "return (n * m);"
+    refute backend!(text, :rust) =~ "checked_mul"
+  end
+
+  test "quot emits its clauses when quotGo is not the pinned helper" do
+    text = bad_quot()
+    refute source!(text) =~ "div(x0, x1)"
+    assert compile!(text).quot(10, 3) == 7
+    refute js_host_div?(backend!(text, :js))
+    refute backend!(text, :rust) =~ "== 0 { 0 } else"
+  end
+
+  test "rem emits its clauses when remGo is not the pinned helper" do
+    text = bad_rem()
+    refute source!(text) =~ "Kernel.rem(x0, x1)"
+    assert compile!(text).rem(10, 3) == 7
+    refute js_host_div?(backend!(text, :js))
+    refute backend!(text, :rust) =~ "== 0 { 0 } else"
+  end
+
+  test "the standard times, quot, and rem still emit the host operation" do
+    assert source!(times_body()) =~ "x0 * x1"
+    assert compile!(times_body()).times(3, 4) == 12
+    assert backend!(times_body(), :js) =~ "return (n * m);"
+    assert backend!(times_body(), :rust) =~ "checked_mul"
+
+    div = standard_div()
+    assert source!(div) =~ "div(x0, x1)"
+    assert source!(div) =~ "Kernel.rem(x0, x1)"
+    mod = compile!(div)
+    assert mod.quot(10, 3) == 3
+    assert mod.rem(10, 3) == 1
+    assert js_host_div?(backend!(div, :js))
+    assert backend!(div, :rust) =~ "== 0 { 0 } else"
+  end
+
+  test "an imported times emits its clauses when the importer redefines plus" do
+    dir = tmp!()
+    File.write!(Path.join(dir, "times0.muro"), times_body())
+    path = Path.join(dir, "use.muro")
+
+    File.write!(path, """
+    #{bad_plus()}
+    import "times0.muro"
+    """)
+
+    assert Muro.check_file(path) == :ok
+    mod = Module.concat(Muro, "EmitNatImp#{System.unique_integer([:positive])}")
+    assert {:ok, src} = Muro.emit_file(path, mod)
+    refute src =~ "x0 * x1"
+    [{^mod, _}] = Code.compile_string(src)
+    assert mod.times(3, 4) == 0
+    refute backend_path!(path, :js) =~ "return (n * m);"
+    refute backend_path!(path, :rust) =~ "checked_mul"
+  end
+
+  # The library's longest run chain is one hop: `times` calls `plus`,
+  # and `quot` and `rem` call `quotGo` and `remGo`, which call only
+  # themselves. This table is three definitions deep, so the shared
+  # walker is tested past that hop. The checker does not read the table.
+  test "a pinned run reaches a helper two steps down" do
+    alias Muro.Emit.NatPrim
+
+    leaf = %{name: "leaf", type: :nat, body: :ze}
+    mid = %{name: "mid", type: :nat, body: {:def, "leaf"}}
+    top = %{name: "top", type: :nat, body: {:def, "mid"}}
+
+    pins = %{
+      prims: %{"top" => {:nat, {:def, "mid"}, "x0 + x1"}},
+      helpers: %{"mid" => {:nat, {:def, "leaf"}}, "leaf" => {:nat, :ze}},
+      data: %{},
+      ctors: %{}
+    }
+
+    assert NatPrim.op_db(top, [leaf, mid, top], pins) == {:ok, :plus}
+
+    bad_leaf = %{leaf | body: {:su, :ze}}
+    assert NatPrim.op_db(top, [bad_leaf, mid, top], pins) == :error
+
+    cyc_mid = %{name: "mid", type: :nat, body: {:def, "top"}}
+    cyc_top = %{name: "top", type: :nat, body: {:def, "mid"}}
+
+    cyc = %{
+      pins
+      | prims: %{"top" => {:nat, {:def, "mid"}, "x0 + x1"}},
+        helpers: %{"mid" => {:nat, {:def, "top"}}}
+    }
+
+    assert NatPrim.op_db(cyc_top, [cyc_mid, cyc_top], cyc) == {:ok, :plus}
+
+    lonely = %{name: "top", type: :nat, body: {:def, "missing"}}
+
+    lonely_pins = %{
+      prims: %{"top" => {:nat, {:def, "missing"}, "x0 + x1"}},
+      helpers: %{},
+      data: %{},
+      ctors: %{}
+    }
+
+    assert NatPrim.op_db(lonely, [lonely], lonely_pins) == :error
+
+    dotted = %{name: "top", type: :nat, body: {:def, "Other.plus"}}
+
+    dotted_pins = %{
+      prims: %{"top" => {:nat, {:def, "Other.plus"}, "x0 + x1"}},
+      helpers: %{"plus" => {:nat, :ze}},
+      data: %{},
+      ctors: %{}
+    }
+
+    assert NatPrim.op_db(dotted, [dotted, %{name: "plus", type: :nat, body: :ze}], dotted_pins) ==
+             :error
+
+    other = %{name: "Other.plus", type: :nat, body: :ze}
+
+    found = %{dotted_pins | helpers: Map.put(dotted_pins.helpers, "Other.plus", {:nat, :ze})}
+
+    assert NatPrim.op_db(dotted, [dotted, other], found) == {:ok, :plus}
+  end
+
+  test "compare stays pinned on the library Ordering and not on a shadowed one" do
+    alias Muro.Emit.NatPrim
+    {:ok, src} = Muro.Std.source("ord.muro")
+    book = src |> parse!() |> Enum.reject(&(Map.get(&1, :kind) == :import))
+    assert NatPrim.op_of("compare", book) == {:ok, :compare}
+
+    {:ok, db} = Muro.Ast.book_to_db(book)
+    decl = Enum.find(db, &(Map.get(&1, :name) == "compare"))
+    assert NatPrim.op_db(decl, db) == {:ok, :compare}
+
+    mutant =
+      String.replace(src, "gt : Ordering", "gt : Ordering\n  oops : Ordering", global: false)
+
+    bad = mutant |> parse!() |> Enum.reject(&(Map.get(&1, :kind) == :import))
+    assert NatPrim.op_of("compare", bad) == :error
+    {:ok, bad_db} = Muro.Ast.book_to_db(bad)
+    bad_decl = Enum.find(bad_db, &(Map.get(&1, :name) == "compare"))
+    assert NatPrim.op_db(bad_decl, bad_db) == :error
+  end
+
+  test "a copy of times is pinned only while plus is" do
+    alias Muro.Emit.NatPrim
+    {:ok, book} = Parser.parse(times_renamed())
+    book = Prelude.for_emit(book)
+    mult = Enum.find(book, &(Map.get(&1, :name) == "mult"))
+    assert NatPrim.pinned_as(mult, book, "times") == {:ok, :times}
+    assert NatPrim.op_of("times", book) == :error
+
+    {:ok, odd} = Parser.parse(bad_plus() <> times_body())
+    odd = Prelude.for_emit(odd)
+    times = Enum.find(odd, &(Map.get(&1, :name) == "times"))
+    assert NatPrim.op_of("times", odd) == :error
+    assert NatPrim.pinned_as(times, odd, "times") == :error
+  end
+
+  defp parse!(text) do
+    assert {:ok, book} = Parser.parse(text)
+    book
+  end
+
+  defp bad_plus do
+    """
+    def plus : run Π (n : Nat) → Π (m : Nat) → Nat := λ (n : Nat) → λ (m : Nat) → 0
+    """
+  end
+
+  defp times_body do
+    """
+    def times : run Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (times n mp)
+    """
+  end
+
+  defp times_renamed do
+    """
+    def mult : run Π (+n : Nat) → Π (m : Nat) → Nat :=
+      λ (+n : Nat) → λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc mp => plus n (mult n mp)
+    """
+  end
+
+  defp bad_quot do
+    """
+    def quotGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+      λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) → 7
+    def quot : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+      λ (n : Nat) → λ (+d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => 0
+          | suc d1 => quotGo 0 d1 n d1
+    """
+  end
+
+  defp bad_rem do
+    """
+    def remGo : run Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+      λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) → 7
+    def rem : run Π (n : Nat) → Π (+d : Nat) → Nat :=
+      λ (n : Nat) → λ (+d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => 0
+          | suc d1 => remGo 0 d1 n d1
+    """
+  end
+
+  defp standard_div, do: @arith
+
+  defp tmp! do
+    dir = Path.join(System.tmp_dir!(), "muro-emit-nat-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    dir
+  end
+
+  # The host `quot` and `rem` are one return of a zero test. `muro__pred`
+  # is `n === 0n ? 0n`, without that return.
+  defp js_host_div?(source), do: source =~ ~r/return \([^)]*=== 0n \? 0n :/
+
+  defp backend!(text, which) do
+    dir = tmp!()
+    path = Path.join(dir, "probe.muro")
+    File.write!(path, text)
+    backend_path!(path, which)
+  end
+
+  defp backend_path!(path, :js) do
+    assert {:ok, [mjs | _]} = Muro.emit_js(path)
+    File.read!(mjs)
+  end
+
+  defp backend_path!(path, :rust) do
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    File.read!(rs)
+  end
+
   # Prelude runs are `run internal`; exported here so the test can call them.
   defp library_source(:prelude), do: String.replace(Prelude.source(), "run internal", "run")
   defp library_source(:arith), do: @arith

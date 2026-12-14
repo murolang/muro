@@ -1,10 +1,11 @@
 ------------------------------------------------------------------------
 -- Library Nat runs and the integer operations Elixir emits for them.
 --
--- `Muro.Emit.NatPrim` replaces a run whose type and body are exactly a
--- library definition with an Elixir integer expression. That
--- replacement is trusted. This module states the two sides and proves
--- them equal on every natural number.
+-- `Muro.Emit.NatPrim` replaces a run with an Elixir integer expression
+-- only when its type and body are the library definition and every
+-- global it reaches is pinned the same way. That replacement is
+-- trusted. This module states the two sides and proves them equal on
+-- every natural number.
 --
 -- Each `…M` below is the library definition, transcribed clause for
 -- clause from `lib/muro/prelude.muro`, `lib/muro/std/le.muro`,

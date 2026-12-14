@@ -92,20 +92,19 @@ defmodule Muro.Check do
   end
 
   defp build_index(book) do
-    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: %{}}, fn d,
-                                                                             %{defs: defs} = acc ->
+    # One pass over the book. `op_table/1` indexes the pin targets once,
+    # so a book of unrelated definitions stays linear in its length.
+    nat_ops = Muro.Emit.NatPrim.op_table(book)
+
+    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: nat_ops}, fn d,
+                                                                                 %{defs: defs} =
+                                                                                   acc ->
       name = Map.get(d, :name)
 
       if Map.get(d, :kind, :def) == :data do
         %{acc | ctors: index_ctors(acc.ctors, d), datas: Map.put_new(acc.datas, name, d)}
       else
-        nat_ops =
-          case Muro.Emit.NatPrim.op_db(d) do
-            {:ok, op} -> Map.put_new(acc.nat_ops, name, op)
-            :error -> acc.nat_ops
-          end
-
-        %{acc | defs: Map.put_new(defs, name, d), nat_ops: nat_ops}
+        %{acc | defs: Map.put_new(defs, name, d)}
       end
     end)
   end
@@ -551,11 +550,13 @@ defmodule Muro.Check do
   end
 
   # A saturated library Nat run on values this walk can close is the
-  # integer `agda/Muro/NatPrim.agda` equates with that run. Closing does
-  # not call `whnf`. `times`, `quot`, and `rem` of a closed zero do not
-  # force the other argument, and an argument that does not close is
-  # `:miss`, so the clauses still run. A fuel miss inside this walk is
-  # `:miss` too: the ordinary unfolding keeps the fuel it was given.
+  # integer `agda/Muro/NatPrim.agda` equates with that run. The run is
+  # in `nat_ops` only when every global it reaches is pinned in this
+  # book. Closing does not call `whnf`. `times`, `quot`, and `rem` of a
+  # closed zero do not force the other argument, and an argument that
+  # does not close is `:miss`, so the clauses still run. A fuel miss
+  # inside this walk is `:miss` too: the ordinary unfolding keeps the
+  # fuel it was given.
   defp nat_fast(k, book, t, unfold) do
     case nat_spine(t, []) do
       {:ok, name, args} ->
