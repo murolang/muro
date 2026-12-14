@@ -852,6 +852,20 @@ defmodule Muro.Emit.C do
   defp nat_prim_c(:min, [x, y], _nm), do: "  return #{x} < #{y} ? #{x} : #{y};"
   defp nat_prim_c(:minus, [x, y], _nm), do: "  return #{x} > #{y} ? #{x} - #{y} : 0;"
 
+  defp nat_prim_c(:times, [x, y], _nm) do
+    r = g("n")
+
+    """
+      #{g("nat")} #{r};
+      if (__builtin_mul_overflow(#{x}, #{y}, &#{r})) #{g("NAT_TRAP")}();
+      return #{r};
+    """
+    |> String.trim_trailing()
+  end
+
+  defp nat_prim_c(:quot, [x, y], _nm), do: "  if (#{y} == 0) return 0;\n  return #{x} / #{y};"
+  defp nat_prim_c(:rem, [x, y], _nm), do: "  if (#{y} == 0) return 0;\n  return #{x} % #{y};"
+
   defp nat_prim_c(:compare, [x, y], nm) do
     lt = Map.fetch!(nm.ctors, {"Ordering", "lt"})
     eq = Map.fetch!(nm.ctors, {"Ordering", "eq"})

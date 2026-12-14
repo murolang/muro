@@ -653,6 +653,16 @@ defmodule Muro.Emit.Python do
     {:ok, ["return 0 if #{a} < #{b} else #{a} - #{b}"]}
   end
 
+  defp prim_lines(:times, [{_, a, _}, {_, b, _}], _st), do: {:ok, ["return #{a} * #{b}"]}
+
+  defp prim_lines(:quot, [{_, a, _}, {_, b, _}], _st) do
+    {:ok, ["return 0 if #{b} == 0 else #{a} // #{b}"]}
+  end
+
+  defp prim_lines(:rem, [{_, a, _}, {_, b, _}], _st) do
+    {:ok, ["return 0 if #{b} == 0 else #{a} % #{b}"]}
+  end
+
   defp prim_lines(:compare, [{_, a, _}, {_, b, _}], _st) do
     {:ok,
      [

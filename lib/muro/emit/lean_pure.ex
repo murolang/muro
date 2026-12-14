@@ -23,6 +23,7 @@ defmodule Muro.Emit.Lean.Pure do
   # which needs `Inhabited` of its type.
 
   alias Muro.Emit.Lean.{Idents, Name, Runtime}
+  alias Muro.Emit.NatPrim
   alias Muro.IR
 
   @doc false
@@ -76,6 +77,7 @@ defmodule Muro.Emit.Lean.Pure do
       {fun_lean, used} = claim_funs(funs, used)
 
       env = %{
+        book: book,
         data: data,
         order: Enum.map(data_defs, & &1.name),
         atoms: atoms,
@@ -681,7 +683,12 @@ defmodule Muro.Emit.Lean.Pure do
     env = Map.put(env, :globals, globals)
 
     try do
-      body = lower(env, fun.body, 1)
+      body =
+        case lean_nat(env, fun, params) do
+          {:ok, text} -> text
+          :error -> lower(env, fun.body, 1)
+        end
+
       lname = Map.fetch!(env.fun_lean, fun_key(fun))
       ps = Enum.map_join(params, "", fn {n, lay} -> " (#{n} : #{lean_ty(env, lay)})" end)
 
@@ -696,6 +703,48 @@ defmodule Muro.Emit.Lean.Pure do
     catch
       {:lean_refuse, kind} -> {:error, "lean: #{kind} in #{fun.name}"}
       {:lean_f32, op} -> {:error, Muro.Emit.F32Refuse.line(:lean, {fun.name, op})}
+    end
+  end
+
+  # Library Nat arithmetic is Lean `Nat`. Subtraction saturates. A zero
+  # divisor is 0, including remainder: Lean's `x % 0` is `x`.
+  defp lean_nat(env, fun, params) do
+    if generated?(fun) do
+      :error
+    else
+      case NatPrim.op_of(fun.name, env.book) do
+        {:ok, op} -> lean_nat_body(env, op, params)
+        :error -> :error
+      end
+    end
+  end
+
+  defp lean_nat_body(env, op, params) do
+    names = Enum.map(params, fn {n, _lay} -> n end)
+
+    case {op, names} do
+      {:pred, [x]} -> {:ok, "if #{x} = 0 then 0 else #{x} - 1"}
+      {:plus, [x, y]} -> {:ok, "#{x} + #{y}"}
+      {:times, [x, y]} -> {:ok, "#{x} * #{y}"}
+      {:max, [x, y]} -> {:ok, "max #{x} #{y}"}
+      {:min, [x, y]} -> {:ok, "min #{x} #{y}"}
+      {:minus, [x, y]} -> {:ok, "#{x} - #{y}"}
+      {:quot, [x, y]} -> {:ok, "if #{y} = 0 then 0 else #{x} / #{y}"}
+      {:rem, [x, y]} -> {:ok, "if #{y} = 0 then 0 else #{x} % #{y}"}
+      {:compare, [x, y]} -> lean_compare(env, x, y)
+      _ -> :error
+    end
+  end
+
+  defp lean_compare(env, x, y) do
+    with {:ok, ty} <- Map.fetch(env.type_lean, "Ordering"),
+         {:ok, lt} <- Map.fetch(env.ctors, {"Ordering", "lt"}),
+         {:ok, eq} <- Map.fetch(env.ctors, {"Ordering", "eq"}),
+         {:ok, gt} <- Map.fetch(env.ctors, {"Ordering", "gt"}) do
+      {:ok,
+       "if #{x} < #{y} then #{ty}.#{lt} else if #{x} = #{y} then #{ty}.#{eq} else #{ty}.#{gt}"}
+    else
+      :error -> :error
     end
   end
 

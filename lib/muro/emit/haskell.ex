@@ -1832,6 +1832,15 @@ defmodule Muro.Emit.Haskell do
       {:minus, [x, y]} ->
         "(if #{x} #{q(:p, ">=")} #{y} then (#{x} #{q(:p, "-")} #{y}) else 0)"
 
+      {:times, [x, y]} ->
+        "(#{x} #{q(:p, "*")} #{y})"
+
+      {:quot, [x, y]} ->
+        "(if #{y} #{q(:p, "==")} 0 then 0 else #{q(:p, "quot")} #{x} #{y})"
+
+      {:rem, [x, y]} ->
+        "(if #{y} #{q(:p, "==")} 0 then 0 else #{q(:p, "rem")} #{x} #{y})"
+
       {:compare, [x, y]} ->
         lt = Map.get(env.ctors, {"Ordering", "lt"}) || refuse("unsupported")
         eq = Map.get(env.ctors, {"Ordering", "eq"}) || refuse("unsupported")

@@ -365,6 +365,18 @@ defmodule Muro.Emit.Zig do
   defp nat_prim_zig(:min, [x, y], _st), do: {[], "if (#{x} < #{y}) #{x} else #{y}"}
   defp nat_prim_zig(:minus, [x, y], _st), do: {[], "if (#{x} > #{y}) #{x} - #{y} else 0"}
 
+  defp nat_prim_zig(:times, [x, y], _st) do
+    r = g("n")
+
+    {[
+       "const #{r} = @mulWithOverflow(#{x}, #{y});",
+       "if (#{r}[1] != 0) @panic(\"muro Nat overflow\");"
+     ], "#{r}[0]"}
+  end
+
+  defp nat_prim_zig(:quot, [x, y], _st), do: {[], "if (#{y} == 0) 0 else #{x} / #{y}"}
+  defp nat_prim_zig(:rem, [x, y], _st), do: {[], "if (#{y} == 0) 0 else #{x} % #{y}"}
+
   defp nat_prim_zig(:compare, [x, y], st) do
     lt = Map.fetch!(st.ctor_fns, {"Ordering", "lt"})
     eq = Map.fetch!(st.ctor_fns, {"Ordering", "eq"})
