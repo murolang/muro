@@ -162,7 +162,7 @@ A `[[refused]]` entry names a book that must be refused. `breaks` is the require
 - **Reusing an affine variable inside a recursive `def` can be reported as `recursive call does not descend on a smaller argument`.** Before you change your recursion, check whether a non-reusable variable is used twice.
 - **`match` branches must follow the order the constructors were declared in.**
 - **Erased guards cannot rule out `run` branches.** An `evidence` or erased argument does not make a branch of a `run` term unreachable. Encode the invariant in a run-mode indexed type instead (see [Indexed data](manual/indexed.md)).
-- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. Emitted Elixir carries every `Nat` as an integer, and the library runs `plus`, `pred`, `max`, `min`, `minus`, and `compare` are single integer operations there. `toNat` of a `U8`, `U32`, `U64`, or `I64` residue is that integer, and word operations on it do not spend fuel in proportion to the value (see [Machine numbers](manual/machine.md)).
+- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. Emitted Elixir carries every `Nat` as an integer, and a closed application of the library runs `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, and `compare` reduces as an integer in the checker and in that image. `toNat` of a `U8`, `U32`, `U64`, or `I64` residue is that integer, and word operations on it do not spend fuel in proportion to the value (see [Machine numbers](manual/machine.md)).
 - **`out of fuel` is not acceptance, and it is not a type error.** The checker gave up reducing. Raise `--fuel` and check again.
 
 ## Releasing

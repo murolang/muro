@@ -439,7 +439,7 @@ Read every error. The checker reports each definition that fails, in book order,
 - **Reusing an affine variable inside a recursive `def` can be reported as `recursive call does not descend on a smaller argument`.** Before you change your recursion, check whether a non-reusable variable is used twice.
 - **`match` branches must follow the order the constructors were declared in.**
 - **Erased guards cannot rule out `run` branches.** An `evidence` or erased argument does not make a branch of a `run` term unreachable. Encode the invariant in a run-mode indexed type instead ([Indexed data](https://muro-lang.dev/docs/indexed)).
-- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. Prefer machine words when the book allows it ([Machine numbers](https://muro-lang.dev/docs/machine)).
+- **A long chain of `suc` is slow** to check. A closed numeral is a machine integer. A closed application of the library runs `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, and `compare` reduces as an integer. Prefer machine words when the book allows it ([Machine numbers](https://muro-lang.dev/docs/machine)).
 - **A `run` that depends on an axiom is refused** and is not emitted. An axiom is `axiom NAME : evidence TYPE` only.
 - **Redefining a prelude name** (`pred`, `plus`, `inj-suc`, `plus_suc`, `sym`, `cong`) replaces it and drops any prelude definition that refers to it.
 

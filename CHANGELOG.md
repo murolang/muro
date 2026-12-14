@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open term stays on the fuelled walk.
+
+`std:word.muro` adds `quot`, `rem`, `quotGo`, and `remGo`. `times` is unchanged. `quot n 0` and `rem n 0` are `0`. On a positive divisor they are the natural quotient and the remainder. `agda/Muro/NatPrim.agda` proves, under `--safe --without-K`, that each host operation equals the library clauses at every natural. `times` is multiplication. `quot` and `rem` on a positive divisor are that quotient and remainder. The non-negative guard, and host arithmetic on those integers, remain the trust. That proof is not a proof that emit is correct.
+
+Elixir, JavaScript, Go, Lean, Haskell, and Python keep the full integer. C, Rust, Zig, and V trap when `times` does not fit in 64 bits. `quot` and `rem` of two values that fit stay inside 64 bits. Assembly already lowers the standard `times` and is unchanged there. An image that used to print the recursion for one of these library runs now prints the host operation.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the host operations above.
+- `test/fixtures/js-main/half_ok.mjs` and `test/fixtures/native-main/half_ok/half_ok.mjs`: `plus` is one bigint addition. `half` stays a trampoline.
+- No version stamp. `mix.exs` stays 0.27.40.
+
 ## 0.27.40
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The emit backends write the same files. The checker and the library are unchanged.
