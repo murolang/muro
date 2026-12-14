@@ -3,6 +3,8 @@
 // Zero arguments, "-", or "--" read standard input. The name in a diagnostic is "-".
 // "--help" alone prints a usage line and exits 0. One other argument is a file.
 // A further argument is an extra operand.
+// A directory operand is a read error. A failed write to standard output is a write error.
+// A NUL ends a token. Bytes after it, up to the next separator, are dropped.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -17,8 +19,8 @@ fn main() -> ExitCode {
     let mut rest: Vec<OsString> = args.collect();
     if let [help] = rest.as_slice() {
         if help == "--help" {
-            println!("Usage: {prog} [FILE]");
-            return ExitCode::SUCCESS;
+            let line = format!("Usage: {prog} [FILE]\n");
+            return finish_stdout(&prog, write_fd(1, line.as_bytes()));
         }
     }
     if rest.first().is_some_and(|s| s == "--") {
@@ -57,26 +59,41 @@ fn read_stdin(prog: &str) -> Vec<u8> {
 
 fn run_file(prog: &str, path: &OsStr) -> ExitCode {
     let shown = path.to_string_lossy();
-    match std::fs::read(path) {
-        Ok(bytes) => run_bytes(prog, &shown, &bytes),
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(err) => {
+            if err.kind() == std::io::ErrorKind::IsADirectory {
+                eprintln!("{prog}: {shown}: read error: Is a directory");
+                return ExitCode::from(1);
+            }
             let why = match err.kind() {
                 std::io::ErrorKind::NotFound => "No such file or directory",
                 std::io::ErrorKind::PermissionDenied => "Permission denied",
                 _ => "cannot open",
             };
             eprintln!("{prog}: {shown}: {why}");
-            ExitCode::from(1)
+            return ExitCode::from(1);
         }
+    };
+    let mut bytes = Vec::new();
+    if let Err(err) = file.read_to_end(&mut bytes) {
+        let why = if err.kind() == std::io::ErrorKind::IsADirectory {
+            "Is a directory".to_string()
+        } else {
+            io_text(&err)
+        };
+        eprintln!("{prog}: {shown}: read error: {why}");
+        return ExitCode::from(1);
     }
+    run_bytes(prog, &shown, &bytes)
 }
 
 fn run_bytes(prog: &str, file: &str, bytes: &[u8]) -> ExitCode {
-    let ans = tsort(bytes_to_list(bytes));
+    let prepared = prepare_input(bytes);
+    let ans = tsort(bytes_to_list(&prepared));
     match &*ans.0 {
         muro__node_Answer::sorted(rows) => {
-            write_rows(&mut std::io::stdout().lock(), &token_rows(rows));
-            ExitCode::SUCCESS
+            finish_stdout(prog, write_rows(&token_rows(rows)))
         }
         muro__node_Answer::looped(rows) => {
             let rows = token_rows(rows);
@@ -96,11 +113,103 @@ fn run_bytes(prog: &str, file: &str, bytes: &[u8]) -> ExitCode {
     }
 }
 
-fn write_rows(out: &mut impl Write, rows: &[Vec<u8>]) {
-    for row in rows {
-        let _ = out.write_all(row);
-        let _ = out.write_all(b"\n");
+fn finish_stdout(prog: &str, result: std::io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{prog}: write error: {}", io_text(&err));
+            ExitCode::from(1)
+        }
     }
+}
+
+// GNU error() prints strerror. Rust's display may append " (os error N)".
+fn io_text(err: &std::io::Error) -> String {
+    let text = err.to_string();
+    match text.rfind(" (os error ") {
+        Some(at) if text.ends_with(')') => text[..at].to_string(),
+        _ => text,
+    }
+}
+
+fn write_rows(rows: &[Vec<u8>]) -> std::io::Result<()> {
+    for row in rows {
+        write_fd(1, row)?;
+        write_fd(1, b"\n")?;
+    }
+    Ok(())
+}
+
+// Rust opens /dev/null onto a closed standard output before main, and
+// std::io::stdout then reports success. F_GETFD is 1. A constructor records
+// a closed descriptor so a later write still reports the GNU write error.
+// A redirect onto /dev/null is already open here, and is not an error.
+static STDOUT_AT_INIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn note_stdout() {
+    STDOUT_AT_INIT.store(unsafe { fcntl(1, 1) }, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[used]
+#[cfg_attr(target_vendor = "apple", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(not(target_vendor = "apple"), link_section = ".init_array")]
+static NOTE_STDOUT: extern "C" fn() = note_stdout;
+
+fn write_fd(fd: i32, mut buf: &[u8]) -> std::io::Result<()> {
+    if fd == 1 && STDOUT_AT_INIT.load(std::sync::atomic::Ordering::Relaxed) < 0 {
+        let _ = unsafe { fcntl(-1, 1) };
+        return Err(std::io::Error::last_os_error());
+    }
+    while !buf.is_empty() {
+        let n = unsafe { c_write(fd, buf.as_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+        }
+        buf = &buf[n as usize..];
+    }
+    Ok(())
+}
+
+extern "C" {
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    #[link_name = "write"]
+    #[allow(suspicious_runtime_symbol_definitions)]
+    fn c_write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+}
+
+fn is_sep(b: u8) -> bool {
+    b == b' ' || b == 9 || b == 10
+}
+
+// GNU tsort stores a token in a C string, so the first NUL ends it.
+// Bytes from that NUL through the next space, tab, or newline are dropped.
+// A token with no byte before the NUL is empty in GNU tsort. This pass
+// omits that token. The book still reads a NUL as an octet of a token.
+fn prepare_input(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !bytes.contains(&0) {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0 {
+            i += 1;
+            while i < bytes.len() && !is_sep(bytes[i]) {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn bytes_to_list(bytes: &[u8]) -> List {

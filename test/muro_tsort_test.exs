@@ -121,6 +121,30 @@ defmodule Muro.TsortTest do
 
     assert run(bin, ["--", "--help"], "") ==
              {1, "", "tsort: --help: No such file or directory\n"}
+
+    nested = Path.join(dir, "subdir")
+    File.mkdir_p!(nested)
+
+    assert run(bin, [nested], "") ==
+             {1, "", "tsort: #{nested}: read error: Is a directory\n"}
+
+    assert run(bin, [], "a" <> <<0>> <> "b b\n") == {0, "a\nb\n", ""}
+
+    assert run(bin, [], "a" <> <<0>> <> "b\n") ==
+             {1, "", "tsort: -: input contains an odd number of tokens\n"}
+
+    assert run_mode(bin, [], "", :closed) == {0, "", ""}
+
+    assert run_mode(bin, [], "a b\n", :closed) ==
+             {1, "", "tsort: write error: Bad file descriptor\n"}
+
+    assert run_mode(bin, ["--help"], "", :closed) ==
+             {1, "", "tsort: write error: Bad file descriptor\n"}
+
+    if File.exists?("/dev/full") do
+      assert run_mode(bin, [], "a b\n", :full) ==
+               {1, "", "tsort: write error: No space left on device\n"}
+    end
   end
 
   @tag skip: @gnu_skip
@@ -163,6 +187,34 @@ defmodule Muro.TsortTest do
 
     assert normalize(run(bin, [missing], ""), bin) ==
              normalize(run(gnu, [missing], ""), gnu)
+
+    nested = Path.join(dir, "subdir")
+    File.mkdir_p!(nested)
+
+    assert normalize(run(bin, [nested], ""), bin) ==
+             normalize(run(gnu, [nested], ""), gnu)
+
+    nul = "a" <> <<0>> <> "b b\n"
+    assert normalize(run(bin, [], nul), bin) == normalize(run(gnu, [], nul), gnu)
+
+    odd_nul = "a" <> <<0>> <> "b\n"
+
+    assert normalize(run(bin, [], odd_nul), bin) ==
+             normalize(run(gnu, [], odd_nul), gnu)
+
+    assert normalize(run_mode(bin, [], "", :closed), bin) ==
+             normalize(run_mode(gnu, [], "", :closed), gnu)
+
+    assert normalize(run_mode(bin, [], "a b\n", :closed), bin) ==
+             normalize(run_mode(gnu, [], "a b\n", :closed), gnu)
+
+    assert normalize(run_mode(bin, ["--help"], "", :closed), bin) ==
+             normalize(run_mode(gnu, ["--help"], "", :closed), gnu)
+
+    if File.exists?("/dev/full") do
+      assert normalize(run_mode(bin, [], "a b\n", :full), bin) ==
+               normalize(run_mode(gnu, [], "a b\n", :full), gnu)
+    end
   end
 
   test "a GNU diagnostic matches with a full path or a basename" do
@@ -394,7 +446,9 @@ defmodule Muro.TsortTest do
   defp type_head({:app, fun, _}), do: type_head(fun)
   defp type_head({:var, name}), do: name
 
-  defp run(bin, args, input) do
+  defp run(bin, args, input), do: run_mode(bin, args, input, :capture)
+
+  defp run_mode(bin, args, input, mode) do
     id = System.unique_integer([:positive])
     dir = Path.join(System.tmp_dir!(), "muro-tsort-io-#{id}")
     File.mkdir_p!(dir)
@@ -403,12 +457,21 @@ defmodule Muro.TsortTest do
     inp = Path.join(dir, "in")
     File.write!(inp, input)
     quoted = Enum.map_join([bin | args], " ", &shell_quote/1)
-    script = "#{quoted} < #{shell_quote(inp)} > #{shell_quote(outp)} 2> #{shell_quote(errp)}"
+
+    redir =
+      case mode do
+        :capture -> "> #{shell_quote(outp)}"
+        :closed -> ">&-"
+        :full -> ">/dev/full"
+      end
+
+    script = "#{quoted} < #{shell_quote(inp)} #{redir} 2> #{shell_quote(errp)}"
 
     {_log, status} =
       System.cmd("sh", ["-c", script], env: [{"LC_ALL", "C"}])
 
-    result = {status, File.read!(outp), File.read!(errp)}
+    out = if mode == :capture, do: File.read!(outp), else: ""
+    result = {status, out, File.read!(errp)}
     File.rm_rf!(dir)
     result
   end
