@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.1
 
 This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open term stays on the fuelled walk.
 
@@ -12,9 +12,10 @@ A library run is that host operation only when its erased type and body match th
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: regenerated for the host operations above.
+- `test/fixtures/emit-examples.digest`: regenerated for the host operations above and for the headers carrying 0.28.1.
 - `test/fixtures/js-main/half_ok.mjs` and `test/fixtures/native-main/half_ok/half_ok.mjs`: `plus` is one bigint addition. `half` stays a trampoline.
-- No version stamp. `mix.exs` stays 0.27.40.
+- `muro_visor` depends on `{:muro, "~> 0.28.1"}`.
+- Version 0.28.1.
 
 ## 0.27.40
 
