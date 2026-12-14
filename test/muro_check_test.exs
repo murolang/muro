@@ -756,8 +756,8 @@ defmodule Muro.CheckTest do
       "unguarded recursive call"
     )
 
-    # refl does not infer, so the seed is checked at the λ annotation.
-    # The goal is still a declared family, and that arm refuses the λ.
+    # The λ is refused at a declared family even when the seed does not
+    # infer. The annotation is not the accepted step.
     refused_lam_ann = """
     #{zeros}
     ν Three (f : Stream Nat) (g : Stream Nat) (h : Stream Nat) : Type where
@@ -783,6 +783,33 @@ defmodule Muro.CheckTest do
     """
 
     refused.(fun_step, "three-zeros body: cannot convert Π")
+  end
+
+  test "a family seed that does not infer is checked at the uncons head" do
+    src = """
+    ν F (n : Nat) : Type where
+      uncons : F n → {0 ≡ 0 : Nat} × F n
+    def p : evidence F 0 :=
+      unfold refl (refl, p)
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
+  test "a λ unfold at a declared family is still refused when the seed does not infer" do
+    src = """
+    ν F (n : Nat) : Type where
+      uncons : F n → {0 ≡ 0 : Nat} × F n
+    def p : evidence F 0 :=
+      unfold refl (λ (_ : {0 ≡ 0 : Nat}) → (refl, p))
+    """
+
+    assert {:ok, book} = Parser.parse(src)
+    assert {:error, msg} = Check.check_sig(book)
+
+    assert msg =~
+             "p body: a λ unfold at a declared family is refused; write the instantiated pair"
   end
 
   # The nested unfold is a pair step. Its own head and tail are guarded,

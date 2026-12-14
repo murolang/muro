@@ -23,7 +23,8 @@
 -- and it opens onto nu threeFam. An application of a ν is not a β
 -- redex.
 --
--- The accepted step at this family is the source pair (⇐-unfS).
+-- The accepted step at this family is the source pair (⇐-unfS when
+-- the seed infers, ⇐-unfC when it is checked at the head).
 -- Real stays the hypothesis of checkSig-wf in Muro.SigWf, because
 -- check-sound can still return miss. This module does not import
 -- Soundness. It adds no ⊨ rule for the source λ at a family goal.

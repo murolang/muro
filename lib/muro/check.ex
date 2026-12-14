@@ -2282,6 +2282,36 @@ defmodule Muro.Check do
     end
   end
 
+  # The instantiated uncons body of a declared family. The seed is not
+  # an input: an applied λ body ignores it, and a bisimulation rebuilds
+  # the surface relation as the tail. A bare ν and any other head fail,
+  # so the caller keeps the seed's inference error.
+  defp fam_goal(k, book, rs, gamma, ty) do
+    case whnf(k, book, ty) do
+      {:ok, t1} -> fam_goal_of(k, book, rs, gamma, t1)
+      _ -> :error
+    end
+  end
+
+  defp fam_goal_of(k, book, rs, gamma, {:bisim, s, u}) do
+    with {:ok, expanded} <- expand_bisim(k, book, rs, gamma, s, u),
+         {:ok, {:prod, head, _tail}} <- fam_goal(k, book, rs, gamma, expanded) do
+      {:ok, {:prod, head, {:bisim, Subst.tail(s), Subst.tail(u)}}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp fam_goal_of(_k, _book, _rs, _gamma, t) do
+    case apps(t) do
+      {{:nu, {:lam, _, _, _, _} = f}, [_ | _] = idxs} ->
+        {:ok, apply_fam(Subst.inst(f, {:nu, f}), idxs)}
+
+      _ ->
+        :error
+    end
+  end
+
   # Kind of a ν body. Stream (a product) is Type. A λ-telescope of any
   # length is the Π of its domains; Y does not occur in the kind.
   defp nu_kind(f), do: telescope(f, 0)
@@ -4106,9 +4136,9 @@ defmodule Muro.Check do
       # ⇐-unf. Bare ν substitutes the seed for Y (Stream). An applied
       # family substitutes ν F for Y and applies the indices, so the
       # recursive component is the predicate at the tail. A λ step at a
-      # declared family is refused: write the instantiated pair. A seed
-      # that infers is ⇐-unf. A seed that does not infer is checked at
-      # the annotation (⇐-unfA).
+      # declared family is refused: write the instantiated pair. At a bare
+      # stream, a seed that infers is ⇐-unf, and a seed that does not
+      # infer is checked at the annotation (⇐-unfA).
       {:unf, seed, {:lam, q, a_ann, x, t}} ->
         case infer(k, book, rs, gamma, mode, seed) do
           {:ok, {s_ty, seed_u}} ->
@@ -4155,14 +4185,34 @@ defmodule Muro.Check do
         end
 
       # A declared family takes the instantiated pair, checked at the
-      # family product. A bare stream still takes a step at the Π.
+      # family product (⇐-unfS when the seed infers). A seed that does
+      # not infer is checked at the head of that product (⇐-unfC). A
+      # bare stream still takes a step at the Π, and a seed that does
+      # not infer there keeps the inference error.
       {:unf, seed, f} ->
-        with {:ok, {s_ty, seed_u}} <- infer(k, book, rs, gamma, mode, seed),
-             {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, s_ty),
-             :ok <- bare_stream(k, book, fam, a),
-             {:ok, fu} <- check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, fam),
-             :ok <- check_unfold(k, book, mode, rs, f),
-             do: combine(mode, seed_u, fu)
+        case infer(k, book, rs, gamma, mode, seed) do
+          {:ok, {s_ty, seed_u}} ->
+            with {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, s_ty),
+                 :ok <- bare_stream(k, book, fam, a),
+                 {:ok, fu} <- check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, fam),
+                 :ok <- check_unfold(k, book, mode, rs, f),
+                 do: combine(mode, seed_u, fu)
+
+          {:error, infer_err} ->
+            case fam_goal(k, book, rs, gamma, a) do
+              {:ok, goal} ->
+                with {:ok, {head_ty, _tail}} <-
+                       view_prod(k, book, goal, names_of(rs, gamma)),
+                     {:ok, seed_u} <- check(k, book, rs, gamma, mode, seed, head_ty),
+                     {:ok, fu} <-
+                       check_unf_step(k, book, rs, gamma, mode, f, head_ty, goal, true),
+                     :ok <- check_unfold(k, book, mode, rs, f),
+                     do: combine(mode, seed_u, fu)
+
+              _ ->
+                {:error, infer_err}
+            end
+        end
 
       # ⇐-wnone. The expected type is Opt, after whnf.
       {:word, :none, []} ->

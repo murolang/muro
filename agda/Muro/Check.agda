@@ -2295,6 +2295,148 @@ unfStepOf S t      = unfSpine S (unspine t)
 unfStep : ∀ {n} → ℕ → Sig → Tm n → Tm n → Result (Tm n × Bool)
 unfStep k σ T S = whnf k σ T >>= unfStepOf S
 
+-- The instantiated uncons body of a declared family. The seed is not
+-- an input: unfFam of a λ body with indices ignores it. A bare ν and
+-- any other head fail, so the caller keeps the seed's inference error.
+famGoalSpine : ∀ {n} → Tm n × List (Tm n) → Result (Tm n)
+famGoalSpine (_ , []) = fail "expected a ν family"
+famGoalSpine (nu (lam q A b) , i ∷ is) =
+  ok (applyFam (inst (lam q A b) (nu (lam q A b))) (i ∷ is))
+famGoalSpine (_ , _ ∷ _) = fail "expected a ν family"
+
+famGoalOf : ∀ {n} → Tm n → Result (Tm n)
+famGoalOf t = famGoalSpine (unspine t)
+
+famGoal : ∀ {n} → ℕ → Sig → Tm n → Result (Tm n)
+famGoal k σ T = whnf k σ T >>= famGoalOf
+
+-- unfStepOf of an applied λ-family is that goal, flagged as a family,
+-- for every seed type.
+famGoalOf-step : ∀ {n} {T G A : Tm n}
+  → famGoalOf T ≡ ok G
+  → unfStepOf A T ≡ ok (G , true)
+famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
+... | h , as = spineStep h as eq
+  where
+  -- The with has replaced unspine (app f a) by (h , as), so both
+  -- sides are the spine forms.
+  spineStep : (h : Tm _) (as : List (Tm _))
+    → famGoalSpine (h , as) ≡ ok G
+    → unfSpine A (h , as) ≡ ok (G , true)
+  spineStep _ [] eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (lam q Ab b)) (i ∷ is) eq′ rewrite ok-inj eq′ = refl
+  spineStep (nu (var _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu typ) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (pi _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (app _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu nat) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu ze) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (su _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu unit) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu one) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu empty) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (dty _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (ctor _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (mData _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (mNat _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (mEmp _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (mUnit _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (idt _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu rfl) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (rwt _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (def _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (ann _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (prod _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (pair _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (letp _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (nu _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (unf _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (ucons _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu i64) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu f32ty) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (tensor _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (addi _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (muli _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (addt _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (toi64 _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (packi _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (word _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (f32 _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (var _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep typ (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (pi _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (lam _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (app _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep nat (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep ze (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (su _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep unit (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep one (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep empty (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (dty _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (ctor _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (mData _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (mNat _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (mEmp _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (mUnit _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (idt _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep rfl (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (rwt _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (def _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (ann _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (prod _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (pair _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (letp _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (unf _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (ucons _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep i64 (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep f32ty (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (tensor _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (addi _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (muli _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (addt _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (toi64 _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (packi _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (word _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (f32 _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+famGoalOf-step {T = var _} ()
+famGoalOf-step {T = typ} ()
+famGoalOf-step {T = pi _ _ _} ()
+famGoalOf-step {T = lam _ _ _} ()
+famGoalOf-step {T = nat} ()
+famGoalOf-step {T = ze} ()
+famGoalOf-step {T = su _} ()
+famGoalOf-step {T = unit} ()
+famGoalOf-step {T = one} ()
+famGoalOf-step {T = empty} ()
+famGoalOf-step {T = dty _} ()
+famGoalOf-step {T = ctor _ _} ()
+famGoalOf-step {T = mData _ _ _ _} ()
+famGoalOf-step {T = mNat _ _ _ _} ()
+famGoalOf-step {T = mEmp _ _} ()
+famGoalOf-step {T = mUnit _ _ _} ()
+famGoalOf-step {T = idt _ _ _} ()
+famGoalOf-step {T = rfl} ()
+famGoalOf-step {T = rwt _ _ _} ()
+famGoalOf-step {T = def _} ()
+famGoalOf-step {T = ann _ _} ()
+famGoalOf-step {T = prod _ _} ()
+famGoalOf-step {T = pair _ _} ()
+famGoalOf-step {T = letp _ _} ()
+famGoalOf-step {T = nu _} ()
+famGoalOf-step {T = unf _ _} ()
+famGoalOf-step {T = ucons _} ()
+famGoalOf-step {T = i64} ()
+famGoalOf-step {T = f32ty} ()
+famGoalOf-step {T = tensor _ _} ()
+famGoalOf-step {T = addi _ _} ()
+famGoalOf-step {T = muli _ _} ()
+famGoalOf-step {T = addt _ _} ()
+famGoalOf-step {T = toi64 _} ()
+famGoalOf-step {T = packi _ _} ()
+famGoalOf-step {T = word _ _} ()
+famGoalOf-step {T = f32 _ _} ()
+
 -- i64 is the I64 type. word (wty ki64) is not a second one.
 kindOfWord : ∀ {n} → Tm n → Maybe WKind
 kindOfWord i64                 = just ki64
@@ -2983,22 +3125,27 @@ mutual
            combine m seedU us
 
   -- A declared family takes the step at the family product (⇐-unfS
-  -- when the step is a pair). A bare stream still takes a step at
-  -- the Π. A step that is not a pair fails at the product.
+  -- when the seed infers and the step is a pair). A seed that does
+  -- not infer is checked at the head of that product (⇐-unfC). A bare
+  -- stream still takes a step at the Π, and a seed that does not
+  -- infer there keeps the inference error. A step that is not a pair
+  -- fails at the product.
   check′ k σ rs Γ m (unf seed f) T =
-    infer k σ rs Γ m seed >>= λ (S , seedU) →
-    unfStep k σ T S >>= λ (goal , fam) →
-    if fam then
-      (check k σ (setGuard rs) Γ m f goal >>= λ fu →
-       checkUnfold k σ m rs f >>
-       combine m seedU fu)
-    else
-      ((whnf k σ T >>= λ T′ →
-         guard "bare ν is not a stream" (lamForm T′)) >>
-       check k σ rs Γ m f
-             (pi affine S (wk goal)) >>= λ fu →
-       checkUnfold k σ m rs f >>
-       combine m seedU fu)
+    case infer k σ rs Γ m seed of λ where
+      (ok (S , seedU)) →
+        unfStep k σ T S >>= λ (goal , fam) →
+        if fam then
+          (check k σ (setGuard rs) Γ m f goal >>= λ fu →
+           checkUnfold k σ m rs f >>
+           combine m seedU fu)
+        else
+          ((whnf k σ T >>= λ T′ →
+             guard "bare ν is not a stream" (lamForm T′)) >>
+           check k σ rs Γ m f
+                 (pi affine S (wk goal)) >>= λ fu →
+           checkUnfold k σ m rs f >>
+           combine m seedU fu)
+      (fail e) → famCheck k σ rs Γ m seed f T e
 
   -- ⇐-wnone. The expected type is Opt, after whnf.
   check′ k σ rs Γ m (word wnone []) T =
@@ -3038,6 +3185,21 @@ mutual
 
   -- ⇐-ctor / ⇐-conv (default)
   check′ k σ rs Γ m e A = checkAgainst k σ rs Γ m e A (viewData k σ A) (ctorSpine e)
+
+  -- ⇐-unfC. The seed did not infer. At a declared family it is checked
+  -- at the head of the instantiated uncons product, and the step is
+  -- checked at that product. Any other goal keeps the inference error.
+  famCheck : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode
+    → Tm n → Tm n → Tm n → String → Result (UseVec n)
+  famCheck k σ rs Γ m seed f T e =
+    case famGoal k σ T of λ where
+      (fail _) → fail e
+      (ok goal) →
+        viewProd k σ goal >>= λ (A , _) →
+        check k σ rs Γ m seed A >>= λ seedU →
+        check k σ (setGuard rs) Γ m f goal >>= λ fu →
+        checkUnfold k σ m rs f >>
+        combine m seedU fu
 
   checkLam : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → Tm n → Tm n → Result (Qty × Tm n × Tm (suc n)) → Result (UseVec n)
   checkLam k σ rs Γ m e T (fail _) = inferConv k σ rs Γ m e T

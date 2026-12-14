@@ -34,7 +34,7 @@ open import Data.Fin.Base as Fin using (Fin; zero; suc)
 open import Data.List.Base using (List; []; _∷_; _++_; length; take; drop)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc; _≡ᵇ_; _+_; _⊓_; _∸_)
-open import Data.Product.Base using (_×_; _,_; proj₁; proj₂; ∃)
+open import Data.Product.Base using (_×_; _,_; proj₁; proj₂; ∃; Σ)
 open import Data.Unit.Base using (⊤; tt)
 import Data.Vec.Base as Vec
 open import Relation.Binary.PropositionalEquality.Core
@@ -59,7 +59,7 @@ open import Muro.Check
          isDType; checkDef; checkBody; checkBodyAt; retryBody; checkAt; argPositions; pickPos; checkDefs; checkDatas; checkSig; emptyRec; defRec; zeroPos;
          recMode; mutual?; component; sharedArgs;
          nuKind; nuKindAt; nuBodyProd; strictPos; unfStep; unfStepOf; lamForm; setGuard; checkUnfold; headTailU; skipAt; famLam;
-         applyFam; unfFam; unfSpine)
+         applyFam; unfFam; unfSpine; famGoal; famGoalOf; famGoalSpine; famGoalOf-step; famCheck)
 open import Muro.Judgement
 open import Muro.Wall using (spec-⇒-uses)
 open import Muro.Typing
@@ -133,18 +133,23 @@ viewProd-Frag k σ fs FT eq with whnf-Frag k σ fs FT (viewProd-sound k σ eq)
 -- → inferConv → infer) reach a subterm before they return.
 --
 -- ν is in the fragment. A stream unfold is the λ (⇐-unf). A declared
--- family takes the source pair (⇐-unfS). The checker refuses a λ at
--- that goal. chk′ is only the image of inf′ under ⇐-conv. infer-sound
--- builds no inf′. miss remains where a premise is not at the type its
--- rule requires.
+-- family takes the source pair: ⇐-unfS when the seed infers, ⇐-unfC
+-- when the seed is checked at the head of the family product. The
+-- checker refuses a λ at that goal. chk′ is only constructed as
+-- chk′ (⇐-conv D ≈-refl) in inferConv-sound, the image of an inf′.
+-- infer-sound does build inf′, and only for a pair whose component
+-- is inf′. miss remains where a premise is not at the type its rule
+-- requires.
 ------------------------------------------------------------------------
 
 -- A derivation at the checker's type A, or at the type of a family
 -- unfold read as a pair.
 data Chk {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set where
   chk  : σ , Γ ⊢[ m ] e ⇐ A ⊣ u → Chk Γ m e A u
-  -- A derivation of a different term. The only constructor is the
-  -- image of inf′ under ⇐-conv. infer-sound builds no inf′.
+  -- A derivation of a different term. The only constructor is
+  -- chk′ (⇐-conv D ≈-refl) in inferConv-sound, the image of an inf′.
+  -- infer-sound does build inf′, and only for a pair whose component
+  -- is inf′.
   chk′ : ∀ {e′ A′} → σ , Γ ⊢[ m ] e′ ⇐ A′ ⊣ u → Chk Γ m e A u
   -- A premise was not at the type its rule requires.
   miss : Chk Γ m e A u
@@ -574,6 +579,118 @@ unfStepOf-Frag S (word op ts) FS Ft eq with unspine-Frag (word op ts) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 unfStepOf-Frag S (f32 op ts) FS Ft eq with unspine-Frag (f32 op ts) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+
+-- famGoalSpine succeeds only for ν (λ …) applied to at least one index.
+-- That goal is the instantiated family body, which stays in the fragment.
+famGoalSpine-Frag : ∀ {n} {h : Tm n} {as G}
+  → Frag h → FragL as
+  → famGoalSpine (h , as) ≡ ok G
+  → Frag G
+famGoalSpine-Frag _ fl-[] eq = ⊥-elim (fail≢ok eq)
+famGoalSpine-Frag (f-nu (f-lam {q = q} {A = A} {t = b} FA Fb)) (fl-∷ Fi Fis) refl =
+  applyFam-Frag (inst (lam q A b) (nu (lam q A b))) _
+    (Frag-inst (f-lam FA Fb) (f-nu (f-lam FA Fb))) (fl-∷ Fi Fis)
+famGoalSpine-Frag (f-nu f-var) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-typ) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-pi _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-app _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-nat) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-ze) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-su _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-unit) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-one) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-empty) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-dty) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-ctor) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-mData _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-mNat _ _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-mEmp _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-mUnit _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-idt _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-rfl) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-rwt _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-def) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-ann _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-prod _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-pair _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-letp _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-nu _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-unf _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-ucons _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-f32ty) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu f-wbool) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-f32 _)) (fl-∷ _ _) ()
+famGoalSpine-Frag f-var (fl-∷ _ _) ()
+famGoalSpine-Frag f-typ (fl-∷ _ _) ()
+famGoalSpine-Frag (f-pi _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-lam _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-app _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag f-nat (fl-∷ _ _) ()
+famGoalSpine-Frag f-ze (fl-∷ _ _) ()
+famGoalSpine-Frag (f-su _) (fl-∷ _ _) ()
+famGoalSpine-Frag f-unit (fl-∷ _ _) ()
+famGoalSpine-Frag f-one (fl-∷ _ _) ()
+famGoalSpine-Frag f-empty (fl-∷ _ _) ()
+famGoalSpine-Frag f-dty (fl-∷ _ _) ()
+famGoalSpine-Frag f-ctor (fl-∷ _ _) ()
+famGoalSpine-Frag (f-mData _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-mNat _ _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-mEmp _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-mUnit _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-idt _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag f-rfl (fl-∷ _ _) ()
+famGoalSpine-Frag (f-rwt _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag f-def (fl-∷ _ _) ()
+famGoalSpine-Frag (f-ann _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-prod _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-pair _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-letp _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-unf _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-ucons _) (fl-∷ _ _) ()
+famGoalSpine-Frag f-f32ty (fl-∷ _ _) ()
+famGoalSpine-Frag f-wbool (fl-∷ _ _) ()
+famGoalSpine-Frag (f-f32 _) (fl-∷ _ _) ()
+
+famGoalOf-Frag : ∀ {n} {T G : Tm n} → Frag T → famGoalOf T ≡ ok G → Frag G
+famGoalOf-Frag {T = app f a} Ft eq with unspine-Frag (app f a) Ft
+... | h , as , ue , Fh , Fas rewrite ue = famGoalSpine-Frag Fh Fas eq
+famGoalOf-Frag {T = var _} _ ()
+famGoalOf-Frag {T = typ} _ ()
+famGoalOf-Frag {T = pi _ _ _} _ ()
+famGoalOf-Frag {T = lam _ _ _} _ ()
+famGoalOf-Frag {T = nat} _ ()
+famGoalOf-Frag {T = ze} _ ()
+famGoalOf-Frag {T = su _} _ ()
+famGoalOf-Frag {T = unit} _ ()
+famGoalOf-Frag {T = one} _ ()
+famGoalOf-Frag {T = empty} _ ()
+famGoalOf-Frag {T = dty _} _ ()
+famGoalOf-Frag {T = ctor _ _} _ ()
+famGoalOf-Frag {T = mData _ _ _ _} _ ()
+famGoalOf-Frag {T = mNat _ _ _ _} _ ()
+famGoalOf-Frag {T = mEmp _ _} _ ()
+famGoalOf-Frag {T = mUnit _ _ _} _ ()
+famGoalOf-Frag {T = idt _ _ _} _ ()
+famGoalOf-Frag {T = rfl} _ ()
+famGoalOf-Frag {T = rwt _ _ _} _ ()
+famGoalOf-Frag {T = def _} _ ()
+famGoalOf-Frag {T = ann _ _} _ ()
+famGoalOf-Frag {T = prod _ _} _ ()
+famGoalOf-Frag {T = pair _ _} _ ()
+famGoalOf-Frag {T = letp _ _} _ ()
+famGoalOf-Frag {T = nu _} _ ()
+famGoalOf-Frag {T = unf _ _} _ ()
+famGoalOf-Frag {T = ucons _} _ ()
+famGoalOf-Frag {T = i64} _ ()
+famGoalOf-Frag {T = f32ty} _ ()
+famGoalOf-Frag {T = tensor _ _} _ ()
+famGoalOf-Frag {T = addi _ _} _ ()
+famGoalOf-Frag {T = muli _ _} _ ()
+famGoalOf-Frag {T = addt _ _} _ ()
+famGoalOf-Frag {T = toi64 _} _ ()
+famGoalOf-Frag {T = packi _ _} _ ()
+famGoalOf-Frag {T = word _ _} _ ()
+famGoalOf-Frag {T = f32 _ _} _ ()
 
 -- hd: the term is inferred as the head of an application spine (Check
 -- then skips the descent tests, which have no bearing on ⊢); infer is
@@ -1446,11 +1563,108 @@ check-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m 
 check-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 check-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
--- A pair step at a declared family is the source pair (⇐-unfS).
--- A pair step at a bare stream is checked at a Π, which fails.
+-- A pair step at a declared family is the source pair: ⇐-unfS when
+-- the seed infers, ⇐-unfC when it is checked at the head. A pair step
+-- at a bare stream is checked at a Π, which fails.
 check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
   with infer k σ rs Γ m seed in ieq
-... | fail _ = ⊥-elim (fail≢ok eq)
+... | fail e = seedAtHead eq
+  where
+    -- with on famGoal rewrites eq′ to the ok branch, which is chain.
+    -- The binds then peel by clause. The recursive calls are with
+    -- scrutinees of onSeed, on Fs and on f-pair.
+    seedAtHead :
+      famCheck k σ rs Γ m seed (pair h t) T e ≡ ok uses
+      → Chk {σ} Γ m (unf seed (pair h t)) T uses
+    seedAtHead eq′ with famGoal k σ T in geq
+    ... | fail _ = ⊥-elim (fail≢ok eq′)
+    ... | ok goal = step (pack eq′ (>>=-ok geq))
+      where
+        chain : Result (UseVec _)
+        chain =
+          viewProd k σ goal >>= λ (A , _) →
+          check k σ rs Γ m seed A >>= λ su →
+          check k σ (setGuard rs) Γ m (pair h t) goal >>= λ fu →
+          checkUnfold k σ m rs (pair h t) >>
+          combine m su fu
+
+        Packed : Set
+        Packed =
+          Σ (Tm _) (λ A →
+          Σ (Tm _) (λ B →
+          Σ (UseVec _) (λ su →
+          Σ (UseVec _) (λ pu →
+          Σ (Tm _) (λ T′ →
+            viewProd k σ goal ≡ ok (A , B)
+            × check k σ rs Γ m seed A ≡ ok su
+            × check k σ (setGuard rs) Γ m (pair h t) goal ≡ ok pu
+            × combine m su pu ≡ ok uses
+            × whnf k σ T ≡ ok T′
+            × famGoalOf T′ ≡ ok goal)))))
+
+        pack : chain ≡ ok uses
+             → (∃ λ T′ → whnf k σ T ≡ ok T′ × famGoalOf T′ ≡ ok goal)
+             → Packed
+        pack eqv (T′ , wheq , fgeq) = packV (>>=-ok eqv)
+          where
+            packV :
+              (∃ λ p → viewProd k σ goal ≡ ok p ×
+                ((λ (A , _) →
+                    check k σ rs Γ m seed A >>= λ su →
+                    check k σ (setGuard rs) Γ m (pair h t) goal >>= λ fu →
+                    checkUnfold k σ m rs (pair h t) >>
+                    combine m su fu)
+                 p ≡ ok uses))
+              → Packed
+            packV ((A , B) , veq , eq1) = packS (>>=-ok eq1)
+              where
+                packS :
+                  (∃ λ su → check k σ rs Γ m seed A ≡ ok su ×
+                    (check k σ (setGuard rs) Γ m (pair h t) goal >>= λ fu →
+                     checkUnfold k σ m rs (pair h t) >>
+                     combine m su fu)
+                    ≡ ok uses)
+                  → Packed
+                packS (seedU , seq , eq2) = packP (>>=-ok eq2)
+                  where
+                    packP :
+                      (∃ λ pu →
+                        check k σ (setGuard rs) Γ m (pair h t) goal ≡ ok pu ×
+                        (checkUnfold k σ m rs (pair h t) >>
+                         combine m seedU pu)
+                        ≡ ok uses)
+                      → Packed
+                    packP (pu , peq , eq3) = packU (>>=-ok eq3)
+                      where
+                        packU :
+                          (∃ λ y →
+                            checkUnfold k σ m rs (pair h t) ≡ ok y ×
+                            combine m seedU pu ≡ ok uses)
+                          → Packed
+                        packU (_ , _ , eq4) =
+                          A , B , seedU , pu , T′ , veq , seq , peq , eq4 , wheq , fgeq
+
+        step : Packed → Chk {σ} Γ m (unf seed (pair h t)) T uses
+        step (A , B , seedU , pu , T′ , veq , seq , peq , eq4 , wheq , fgeq) = onSeed
+          where
+            Fgoal = famGoalOf-Frag (whnf-Frag k σ (GoodSig.frag G) FT wheq) fgeq
+            FA = proj₁ (viewProd-Frag k σ (GoodSig.frag G) Fgoal veq)
+            onSeed : Chk {σ} Γ m (unf seed (pair h t)) T uses
+            onSeed with check-sound k σ rs m G FΓ Fs FA seq
+            ... | chk Ds = onPair
+              where
+                onPair : Chk {σ} Γ m (unf seed (pair h t)) T uses
+                onPair with check-sound k σ (setGuard rs) m G FΓ (f-pair Fh Ft) Fgoal peq
+                ... | chk Dp =
+                  chk (⇐-unfC Ds
+                        (whnf-≈ k σ (GoodSig.frag G) FT wheq)
+                        (famGoalOf-step {T = T′} {G = goal} {A = A} fgeq)
+                        (viewProd-≈ k σ (GoodSig.frag G) Fgoal veq)
+                        Dp eq4)
+                ... | chk′ _ = miss
+                ... | miss = miss
+            ... | chk′ _ = miss
+            ... | miss = miss
 ... | ok (S , seedU) with unfStep k σ T S in seq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (goal , true) = atFam eq
@@ -1500,7 +1714,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = 
 
 -- unfold seed (λ _ → (h, t)). A stream is the λ (⇐-unf, ⇐-unfA).
 -- A declared family refuses the λ. The accepted step there is the
--- source pair (⇐-unfS).
+-- source pair (⇐-unfS, ⇐-unfC).
 check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     (f-unf {s = seed} Fs (f-lam {q = q} {A = A} {t = pair h t} FA (f-pair Fh Ft)) fs-pair) FT eq
   with infer k σ rs Γ m seed in ieq

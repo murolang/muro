@@ -167,6 +167,7 @@ no-spec-head-⇐ _ () (⇐-unfR _ _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unfA _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unfRA _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unfS _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-unfC _ _ _ _ _ _)
 
 -- The two modes the wall keeps out.
 no-run-spec-⇒ : ∀ {σ n} {Γ : Ctx n} {e A u} →
@@ -368,6 +369,7 @@ spec-⇐-uses (⇐-unfR _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-unfA _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-unfRA _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-unfS _ _ _ _ eq) = sym (ok-inj eq)
+spec-⇐-uses (⇐-unfC _ _ _ _ _ eq) = sym (ok-inj eq)
 
 -- combineArg at spec: an erased argument gives u0s outright; the others
 -- go through combine spec, which forgets.

@@ -992,6 +992,17 @@ forget-⇐ {Γ = Γ}
         (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine S} {e = pair h t} {A = G}
           (Ren-wk Γ affine S) (forget-⇐ Dp))))
     (≈-sym c)
+forget-⇐ {Γ = Γ}
+    (⇐-unfC {seed = seed} {A = A} {h = h} {t = t} {T′ = T′} {G = G} Ds c st _ Dp _) =
+  conv
+    (⊨⁰-subj
+      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
+      (t-unfR {q = affine} {seed = seed} {S = A} {A = A} {h = wk h} {t = wk t}
+              {T = T′} {G = G} {fam = true}
+        (forget-⇐ Ds) ≈-refl st refl
+        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine A} {e = pair h t} {A = G}
+          (Ren-wk Γ affine A) (forget-⇐ Dp))))
+    (≈-sym c)
 
 forget-args args-[] = a-[] ≈-refl
 forget-args (args-snoc Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
