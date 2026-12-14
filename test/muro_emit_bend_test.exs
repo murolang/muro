@@ -210,6 +210,8 @@ defmodule Muro.EmitBendTest do
     assert render("examples/word_match.muro") == {:error, "bend: unsupported U64 in unwrap"}
     assert render("examples/bytes.muro") == {:error, "bend: unsupported bytes in hello"}
     assert render("examples/real_proj.muro") == {:error, "bend: unsupported F32 in hold"}
+    assert render("examples/nx_add.muro") == {:error, "bend: unsupported tensor in addT"}
+    assert render("examples/real_proj_nx.muro") == {:error, "bend: unsupported tensor in addF"}
 
     assert render("examples/two-phase-commit.muro") ==
              {:error, "bend: choreography in two-phase-commit"}
@@ -230,6 +232,82 @@ defmodule Muro.EmitBendTest do
       assert {:error, msg} = Muro.Emit.Bend.render([%{kind: kind, name: "demo"}], "demo.muro")
       assert msg == "bend: #{word} in demo"
     end
+  end
+
+  test "a floated match renames an arm binder that the moved term captures" do
+    src = render_text!("capture.muro", capture_src())
+
+    demo = fun_text(src, "demo")
+
+    assert demo =~ """
+           def demo(y: Nat, n: Nat) -> Nat:
+             match n:
+               case 0n:
+                 plus(0n, y)
+               case 1n+y_2:
+                 plus(0n, y)
+           """,
+           demo
+
+    refute demo =~ "1n+y:"
+    refute demo =~ "plus(0n, y_2)"
+
+    pair_l = fun_text(src, "pairL")
+    assert pair_l =~ "(0n, y)"
+    assert pair_l =~ "1n+y_2:"
+    refute pair_l =~ "1n+y:"
+    refute pair_l =~ "(0n, y_2)"
+
+    pair_r = fun_text(src, "pairR")
+    assert pair_r =~ "(y, 0n)"
+    assert pair_r =~ "1n+y_2:"
+    refute pair_r =~ "1n+y:"
+    refute pair_r =~ "(y_2, 0n)"
+
+    letv = fun_text(src, "letv")
+    assert letv =~ "Nat.add(1n, y)"
+    assert letv =~ "1n+y_2:"
+    refute letv =~ "1n+y:"
+    refute letv =~ "Nat.add(1n, y_2)"
+
+    aliased = fun_text(src, "aliased")
+
+    assert aliased =~ """
+           def aliased(y: Nat, n: Nat) -> Nat:
+             match n:
+               case 0n:
+                 y
+               case 1n+y_2:
+                 y
+           """,
+           aliased
+
+    refute aliased =~ "1n+y:"
+
+    nest = fun_text(src, "nest")
+    assert nest =~ "1n+"
+    refute nest =~ "1n+y:"
+    assert nest =~ "(0n, y)"
+    refute nest =~ "(0n, y_2)"
+
+    shadowed = fun_text(src, "shadowed")
+    {shadow_pat, shadow_result} = suc_result(shadowed)
+    assert shadow_pat == shadow_result, shadowed
+    assert shadowed =~ "Nat.add(1n, z)"
+    refute shadowed =~ "1n+y:"
+
+    # Bend rejects a pair open inside a case, so this shape is checked
+    # here and is not in the live differential. The suc arm returns the
+    # pattern binder.
+    opened = fun_text(src, "opened")
+    {open_pat, open_result} = suc_result(opened)
+    assert open_pat == open_result, opened
+    refute opened =~ "1n+a:"
+
+    later = fun_text(src, "later")
+    assert later =~ "1n+k:"
+    assert suc_result(later) == {"k", "y"}, later
+    refute later =~ "1n+y:"
   end
 
   test "emit_bend and the CLI write stem.bend" do
@@ -457,6 +535,83 @@ defmodule Muro.EmitBendTest do
       λ (b : Box) →
         match (id b) motive (λ _ → Nat)
           | mk x => plus x x
+    """
+  end
+
+  # The suc arm's pattern binder and its last line. The last line is the
+  # value the arm returns.
+  defp suc_result(src) do
+    [_, binder, rest] = Regex.run(~r/case 1n\+(\w+):\n(.*)/s, src)
+
+    last =
+      rest
+      |> String.split("\n")
+      |> Enum.take_while(&(&1 =~ ~r/^\s+\S/))
+      |> List.last()
+      |> String.trim()
+
+    {binder, last}
+  end
+
+  defp fun_text(src, name) do
+    [_, rest] = String.split(src, "def #{name}(", parts: 2)
+    [body | _] = String.split(rest, "\ndef ", parts: 2)
+    "def #{name}(" <> String.trim_trailing(body) <> "\n"
+  end
+
+  defp capture_src do
+    """
+    def demo : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        plus (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0) y
+
+    def pairL : run Π (y : Nat) → Π (n : Nat) → Nat × Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0, y)
+
+    def pairR : run Π (y : Nat) → Π (n : Nat) → Nat × Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (y, match n motive (λ _ → Nat) | 0 => 0 | suc y => 0)
+
+    def letv : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (λ (z : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => z
+            | suc y => z) (suc y)
+
+    def aliased : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (λ (z : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => z
+            | suc y => z) y
+
+    def nest : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        match (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0) motive (λ _ → Nat)
+          | 0 => y
+          | suc k => y
+
+    def shadowed : run Π (z : Nat) → Π (n : Nat) → Nat :=
+      λ (z : Nat) → λ (n : Nat) →
+        (λ (y : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => y
+            | suc y => y) (suc z)
+
+    def opened : run Π (p : Nat × Nat) → Π (n : Nat) → Nat :=
+      λ (p : Nat × Nat) → λ (n : Nat) →
+        let (a, b) = p in
+          match n motive (λ _ → Nat)
+            | 0 => a
+            | suc a => a
+
+    def later : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => (λ (y : Nat) → y) (suc 0)
+          | suc k => y
     """
   end
 

@@ -5,7 +5,8 @@ defmodule Muro.EmitBendLiveTest do
 
   # Resolved when this file is compiled. Both values are read together
   # so a present bend does not drop the environment check as unused.
-  @bend System.find_executable("bend")
+  @bend_home Path.expand("~/.bend/bin/bend")
+  @bend System.find_executable("bend") || if(File.regular?(@bend_home), do: @bend_home)
   @require System.get_env("MURO_REQUIRE_BEND") == "1"
   @bend_mode (case {@bend, @require} do
                 {nil, true} -> :fail
@@ -104,12 +105,12 @@ defmodule Muro.EmitBendLiveTest do
     "examples/maybe.muro" => "bend: unsupported opaque in fromMaybe",
     "examples/meet.muro" => "bend: session in ping",
     "examples/nats.muro" => "bend: unsupported stream in natsFrom",
-    "examples/nx_add.muro" => "bend: unsupported F32 in addT",
+    "examples/nx_add.muro" => "bend: unsupported tensor in addT",
     "examples/pair-bindings.muro" => "bend: session in pair-ping",
     "examples/ping.muro" => "bend: session in ping",
     "examples/prefix.muro" => "bend: session in ack",
     "examples/real_proj.muro" => "bend: unsupported F32 in hold",
-    "examples/real_proj_nx.muro" => "bend: unsupported F32 in addF",
+    "examples/real_proj_nx.muro" => "bend: unsupported tensor in addF",
     "examples/recursive.muro" => "bend: session in loop",
     "examples/release-plan.muro" => "bend: choreography in plan",
     "examples/release-rollout.muro" => "bend: choreography in plan",
@@ -319,6 +320,31 @@ defmodule Muro.EmitBendLiveTest do
     end
   end
 
+  test "floated matches agree with the evaluator" do
+    dir = fresh!()
+    path = Path.join(dir, "capture.muro")
+    File.write!(path, capture_src())
+    src = emit!(path)
+    funs = open!(path)
+
+    rows = [
+      {"demo", "def main() -> Nat:\n  demo(5n, 1n)", "demo", [{:nat, 5}, {:nat, 1}]},
+      {"pairL", "def main() -> (Nat & Nat):\n  pairL(5n, 1n)", "pairL", [{:nat, 5}, {:nat, 1}]},
+      {"pairR", "def main() -> (Nat & Nat):\n  pairR(5n, 1n)", "pairR", [{:nat, 5}, {:nat, 1}]},
+      {"letv", "def main() -> Nat:\n  letv(5n, 1n)", "letv", [{:nat, 5}, {:nat, 1}]},
+      {"aliased", "def main() -> Nat:\n  aliased(5n, 1n)", "aliased", [{:nat, 5}, {:nat, 1}]},
+      {"nest", "def main() -> Nat:\n  nest(5n, 1n)", "nest", [{:nat, 5}, {:nat, 1}]},
+      {"shadowed", "def main() -> Nat:\n  shadowed(5n, 1n)", "shadowed", [{:nat, 5}, {:nat, 1}]},
+      {"later", "def main() -> Nat:\n  later(5n, 1n)", "later", [{:nat, 5}, {:nat, 1}]}
+    ]
+
+    for {stem, main, name, args} <- rows do
+      got = run_main!(dir, stem, src, main)
+      expected = show!(ev!(funs, name, args))
+      assert got == expected, "#{name}: bend #{inspect(got)} eval #{inspect(expected)}"
+    end
+  end
+
   defp scan! do
     "examples/**/*.muro"
     |> Path.wildcard()
@@ -449,9 +475,14 @@ defmodule Muro.EmitBendLiveTest do
   end
 
   defp bend_bin! do
-    case @bend do
-      bin when is_binary(bin) -> bin
-      _ -> raise "bend was not found on PATH"
+    case System.find_executable("bend") do
+      bin when is_binary(bin) ->
+        bin
+
+      _ ->
+        if File.regular?(@bend_home),
+          do: @bend_home,
+          else: raise("bend was not found on PATH")
     end
   end
 
@@ -530,6 +561,55 @@ defmodule Muro.EmitBendLiveTest do
 
     def six : run Nat :=
       add 1 5
+    """
+  end
+
+  defp capture_src do
+    """
+    def demo : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        plus (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0) y
+
+    def pairL : run Π (y : Nat) → Π (n : Nat) → Nat × Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0, y)
+
+    def pairR : run Π (y : Nat) → Π (n : Nat) → Nat × Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (y, match n motive (λ _ → Nat) | 0 => 0 | suc y => 0)
+
+    def letv : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (λ (z : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => z
+            | suc y => z) (suc y)
+
+    def aliased : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        (λ (z : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => z
+            | suc y => z) y
+
+    def nest : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        match (match n motive (λ _ → Nat) | 0 => 0 | suc y => 0) motive (λ _ → Nat)
+          | 0 => y
+          | suc k => y
+
+    def shadowed : run Π (z : Nat) → Π (n : Nat) → Nat :=
+      λ (z : Nat) → λ (n : Nat) →
+        (λ (y : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => y
+            | suc y => y) (suc z)
+
+    def later : run Π (y : Nat) → Π (n : Nat) → Nat :=
+      λ (y : Nat) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => (λ (y : Nat) → y) (suc 0)
+          | suc k => y
     """
   end
 end
