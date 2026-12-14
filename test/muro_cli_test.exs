@@ -214,6 +214,13 @@ defmodule Muro.CliTest do
       "csharp-test"
     ])
 
+    assert_same(fn -> Mix.Tasks.Muro.Emit.run([half, "--backend", "fsharp-test"]) end, [
+      "emit",
+      half,
+      "--backend",
+      "fsharp-test"
+    ])
+
     assert_same(fn -> Mix.Tasks.Muro.Emit.run([half, "--backend", "nope"]) end, [
       "emit",
       half,

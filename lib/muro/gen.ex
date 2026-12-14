@@ -53,6 +53,7 @@ defmodule Muro.Gen do
   in the test file.
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
+  A `:fsharp_test` entry emits with `Muro.Emit.FSharpTest.render/3`.
   A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
   A `:family_json`
   entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
@@ -83,12 +84,12 @@ defmodule Muro.Gen do
   `.ex` and `.exs` are formatted even when the formatter inputs do not list the file. The
   header is comments, so formatting does not rewrite it. `:c`,
   `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`,
-  `:family_json`, `:mermaid`, and `:mbi` are not formatted.
+  `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi` are not formatted.
   The body hash is the emitter's text. There is no timestamp and no
   absolute path.
 
   The header comment is `#` for Elixir, Python, and pytest, `//` for C, Rust, Zig, JavaScript, Go, V,
-  a Rust test file, a C# test file,
+  a Rust test file, a C# test file, an F# test file,
   the C header, and the declaration files, `%%` for a Mermaid file, and `@` for Cortex-M assembly.
   A family JSON file has no comment header. The words of the comment
   lines are the same.
@@ -96,7 +97,8 @@ defmodule Muro.Gen do
   An ExUnit entry's body lists skipped equations in a comment. A
   pytest entry lists each skip as a `pytest.mark.skip` test. A Rust
   test entry lists each skip as a `#[ignore]` test. A C# test entry
-  lists each skip as a `[Fact]` with `Skip` set. That
+  lists each skip as a `[Fact]` with `Skip` set. An F# test entry
+  lists each skip as a `[<Fact>]` with `Skip` set. That
   text is part of the body hash. `generate/3` prints one `skipped`
   line per skip after the target's `written` or `unchanged` line.
   `check/3` does not print skips; a change to the skipped set
@@ -355,7 +357,7 @@ defmodule Muro.Gen do
   defp against_path(root, rel), do: Path.expand(rel, root)
 
   # One load per book. A book with a target other than exunit, pytest,
-  # rust-test, or csharp-test is loaded closed. That copy is reused for a suite target
+  # rust-test, csharp-test, or fsharp-test is loaded closed. That copy is reused for a suite target
   # of the same book when the closed load succeeds. A suite-only book is
   # loaded with `params: :open`, which is the check those backends already
   # used. A
@@ -454,6 +456,9 @@ defmodule Muro.Gen do
       :csharp_test ->
         render_csharp_test(root, entry, version, fuel, loaded, lines)
 
+      :fsharp_test ->
+        render_fsharp_test(root, entry, version, fuel, loaded, lines)
+
       :family_json ->
         render_family_json(root, entry, version, fuel, loaded, lines)
 
@@ -470,6 +475,10 @@ defmodule Muro.Gen do
   end
 
   defp render_csharp_test(root, entry, version, fuel, loaded, lines) do
+    render_text(root, entry, version, fuel, loaded, lines, "// ")
+  end
+
+  defp render_fsharp_test(root, entry, version, fuel, loaded, lines) do
     render_text(root, entry, version, fuel, loaded, lines, "// ")
   end
 
@@ -895,6 +904,25 @@ defmodule Muro.Gen do
           {:error, message} -> {:error, message}
         end
 
+      :fsharp_test ->
+        opts = [
+          fuel: fuel,
+          root: root,
+          book: entry.book,
+          imports: Map.get(entry, :imports, false)
+        ]
+
+        opts =
+          case Map.get(entry, :impl) do
+            nil -> opts
+            impl -> Keyword.put(opts, :impl, impl)
+          end
+
+        case Muro.Emit.FSharpTest.render(path, Muro.Grade.erase_book(loaded), opts) do
+          {:ok, %{source: source, skips: skips}} -> {:ok, source, skips}
+          {:error, message} -> {:error, message}
+        end
+
       :otp ->
         book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
         stem = Path.basename(entry.book, ".muro")
@@ -1193,7 +1221,7 @@ defmodule Muro.Gen do
   end
 
   defp suite_kind?(entry) do
-    Map.get(entry, :kind) in [:exunit, :pytest, :rust_test, :csharp_test]
+    Map.get(entry, :kind) in [:exunit, :pytest, :rust_test, :csharp_test, :fsharp_test]
   end
 
   defp hash_problems(content, header, current, rel, entry, version, book_ok?, emit) do

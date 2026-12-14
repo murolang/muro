@@ -132,6 +132,10 @@ defmodule Muro.EmitNatLiteralTest do
     assert {:ok, %{source: cs}} = Muro.emit_csharp_test(path)
     assert cs =~ "100000"
     refute cs =~ @chain
+
+    assert {:ok, %{source: fs}} = Muro.emit_fsharp_test(path)
+    assert fs =~ "100000"
+    refute fs =~ @chain
   end
 
   test "WGSL does not nest successors for this book", %{path: path} do
