@@ -214,6 +214,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/String.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Bytes.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Reals.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Exact.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Gpu.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda

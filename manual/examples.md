@@ -817,6 +817,12 @@ Imports `real_proj.muro`. `addF` adds a `Tensor F32` to itself with `addt`. The 
 
 See [Reals](reals.md#evidence-cauchy-real) and [Machine numbers](machine.md).
 
+## exact_reals.muro
+
+Imports `real_proj.muro`. `Rq` is a signed rational `s * n / (suc d)`. `cmpR` decides the order, and `cmpR-sound` is `OrdR`. A pure expression encloses as `pt` of its denoted rational (`enclose-sing`). An operation joins the child enclosures. `sqrtE 2 0` encloses as `[7/5, 3/2]`, with the square inequalities `sqrt2-lo-sq` and `sqrt2-hi-sq`. `addE` of that interval and the point `1` encloses as `[12/5, 5/2]` (`sqrt-plus-one`). `enclose` of `exp1` is the constant interval `[2, 3]`. `exp-ge-two` says the partial sum at `suc n` is at least `2`. The partial sum at `0` is `1`, and it is outside that bound. `exp-le-three` bounds every partial sum by `3`. `denote` of `sqrtE` and of `exp1` is `zeroR`. `cmpIv` returns `decided` or `notSep`. `signEncl` uses the caller verdict only in the `notSep` case, and `OracleOk` is the sign of the rational the caller supplies. `exp-decided` is `cmpIv` of the constants `expLo` and `expHi`. `exp-sign` passes `vZero` and does not use it. `roundTie` is the integer nearest to `q + r / (suc d)` when `r < suc d`, and a tie keeps the even integer. `quotGo` and `divRoundGo` keep that remainder. `formatRounded` writes that integer. `cell-eq` is the collapsed bound `2 * m ≤ lo` and `hi ≤ 2 * m`. `strict-cell` is `2 * k + 1 < lo` and `hi < 2 * (suc k) + 1`. `tie-eq` is the singleton at `2 * m + 1`. `Bin32` is data, not the kernel `F32`. There is no axiom.
+
+See [Reals](reals.md#exact-enclosures).
+
 ## gpu_kernels.muro
 
 Imports `std:gpu.muro`. `saxpy` is a `U32` zip, `shift1` is a map of `shri`, `ident` is a gather through the identity on `Fin`, `sum32` is a reduce on `add32`, `prefixes` is a scan on `add32`, and `iota` is `ggen` of `fin32`. `capMap`, `capLet`, `capGather`, `capReduce`, and `capScan` inline a helper whose binder shares a name with a free argument. `capFree` and `capFreeAdd` inline a helper whose body names a definition that the caller scalar also spells. `inc8`, `sum8`, and `prefixes8` are the `U8` map, reduce, and scan. `prod32` is `mul32`. `mask32` is `and32`. `mapShr`, `mapShl`, `mapShr8`, `sumShr`, `prefixesShr`, `sumShl`, and `prefixesShl` inline a shift. `foldnz` and `scannz` are the sequential reference and are not kernels. `mix muro.emit examples/gpu_kernels.muro --backend wgsl --out DIR` writes the kernels and a wgpu crate.

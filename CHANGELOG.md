@@ -13,6 +13,18 @@ The accepted step is that source pair (`⇐-unfS`). `forget-⇐` sends it to `t-
 - `muro_visor` depends on `{:muro, "~> 0.28.0"}`.
 - Version 0.28.0.
 
+## 0.27.40
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The emit backends write the same files. The checker and the library are unchanged.
+
+`examples/exact_reals.muro` imports `real_proj.muro`. There is no axiom, and `mix muro.check examples/exact_reals.muro` prints no axiom dependency. `Rq` is the signed rational `s * n / (suc d)`. `cmpR-sound` says `cmpR` returns `OrdR`. `Ex` is an expression tree. `enclose` of a pure node is `pt` of `denote`. An operation joins the child enclosures and does not read `denote`. `sqrt-plus-one` is `enclose` of `addE (sqrtE 2 0)` and the point `1` equal to the interval with endpoints `12/5` and `5/2`. `denote` of `sqrtE` and of `exp1` is `zeroR`, which is not the root and not the series. `sqrtE 2 0` encloses as the interval with endpoints `7/5` and `3/2`. The squares of those endpoints against `2` are `49 ≤ 50` and `8 ≤ 9`. `enclose` of `exp1` is the constant interval with endpoints `2` and `3`. `exp-ge-two` says `2 * fact (suc n) ≤ sumNum (suc n)` for every `n`, so the partial sum at `suc n` is at least `2`. The partial sum at `0` is `1`, and it is outside that bound. `exp-le-three` says `sumNum n + 1 ≤ 3 * fact n` for every `n`, so it bounds every partial sum by `3`. `cmpIv` returns `decided vNeg` when the high endpoint is negative, `decided vZero` when both endpoints compare equal to zero, and `decided vPos` only when both endpoints are strictly positive. Otherwise it returns `notSep`. `signEncl` returns that decision. On `notSep` it returns the caller verdict, and `OracleOk` is the sign of the rational the caller supplies. `roundTie` is the integer nearest to `q + r / (suc d)` when `r < suc d`, and a tie keeps the even integer. `quotGo` and `divRoundGo` keep that remainder. The closed checks are `divRound 20 2 = 7`, `divRound 3 1 = 2`, and `divRound 1 1 = 0`. `cell-eq` says that if `lo ≤ x ≤ hi`, `2 * m ≤ lo`, and `hi ≤ 2 * m`, then `x = 2 * m`. `strict-cell` says that for `m = suc k`, if `lo ≤ x ≤ hi`, `2 * k + 1 < lo`, and `hi < 2 * (suc k) + 1`, then `x = 2 * (suc k)`. `tie-eq` says a singleton enclosure at `2 * m + 1` equals that midpoint. `sub-tie-pick` is `tiePick 1 = 2`. `sub-tie` is the datum `bFin posS 0 2`. `Bin32` is data. It is not the kernel `F32`. `agda/Muro/Exact.agda` checks `cell-eq`, `strict-cell`, `tie-eq`, `tiePick-dbl`, `sub-tie-pick`, `one-rat`, and `signEncl` under `--safe --without-K` and has no postulate.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.40, with one line for `examples/exact_reals.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.40"}`.
+- Version 0.27.40.
+
 ## 0.27.39
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. Grades, the checker, and the emitters are unchanged.
