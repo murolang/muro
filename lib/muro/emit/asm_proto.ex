@@ -3,10 +3,12 @@ defmodule Muro.Emit.AsmProto do
 
   @moduledoc """
   The zero-heap protocol image of `Muro.Emit.Asm`: Cortex-M0 Thumb for a
-  closed run whose layouts are words, all-nullary data, `Opt` of a
-  one-word payload or of `U64`, byte slices, single-constructor
-  `unboxed data` of those, and a non-recursive single-constructor
-  boxed type whose fields are all live and have those layouts.
+  closed run whose layouts are words (including `I64`), `Nat` as a
+  checked 64-bit word, all-nullary data, `Opt` of a one-word payload
+  or of `U64` or `I64`, byte slices,
+  single-constructor `unboxed data` of those, and a non-recursive
+  single-constructor boxed type whose fields are all live and have
+  those layouts.
   Nothing here allocates, calls libc, or uses semihosting.
 
   Layouts, in words:
@@ -14,26 +16,41 @@ defmodule Muro.Emit.AsmProto do
     * `U8`, `U32`, `WBool`, and an all-nullary data tag are one word.
       `U8` is zero-extended. A tag is the constructor's index in book
       order.
-    * `U64` is two words, low then high. A parameter is 8-byte aligned
-      (an even register, or an 8-byte-aligned stack slot) and the
-      result is `r0`/`r1`, as AAPCS passes `uint64_t`.
+    * `U64` and `I64` are two words, low then high. A parameter is
+      8-byte aligned (an even register, or an 8-byte-aligned stack
+      slot) and the result is `r0`/`r1`, as AAPCS passes `uint64_t`
+      and `int64_t`. `I64` add, sub, mul, bitwise ops, equality, and
+      `shli` are the bit-pattern operations. `lti` and `lei` are
+      signed. `shri` is an arithmetic shift. `divi` and `remi` are
+      `wnone` for a zero divisor and for the minimum over -1. `addc`,
+      `subc`, and `mulc` are `wnone` when the signed result is outside
+      [-2^63, 2^63-1]. Negation is `subi` of zero, so the minimum
+      negates to itself.
+    * `Nat` uses that same two-word layout. `suc`, the library `plus`,
+      and the standard `times` trap through `muro_trap` when the result
+      does not fit in 64 bits. `zero` and `suc` are a compare of both
+      words with zero and a decrement with borrow. A book that stays in
+      the Nat fragment is still the Peano arena, not this image.
     * `Slice` is `(p, n)`, the C image's `muro__slice`. `p` is never
       null. An empty literal, an out-of-range view, and a missed
       `sliceAfter` point at the one-byte `muro_empty_bytes`. An in-range
       empty view is `{p + off, 0}`, so a host keys off `n == 0`, not the
       pointer. A slice result is `r0`/`r1`.
     * `Opt` of a one-word payload is `(tag, value)`: `wnone` is tag 0,
-      `wsome` is tag 1. A result is `r0`/`r1`. `Opt U64` is four
-      words: the tag, a zero pad, then the `U64` on an even word. It
-      is returned through the hidden result pointer, like a struct of
-      that size. `divi` and `remi` of `U8`, `U32`, and `U64` call
-      `muro_udiv64` or `muro_urem64`. A zero divisor is `wnone`.
+      `wsome` is tag 1. A result is `r0`/`r1`. `Opt U64` and `Opt I64`
+      are four words: the tag, a zero pad, then the 64-bit value on
+      an even word. Each is returned through the hidden result
+      pointer, like a struct of that size. `divi` and `remi` of `U8`,
+      `U32`, and `U64` call `muro_udiv64` or `muro_urem64`. A zero
+      divisor is `wnone`. `divi` and `remi` of `I64` call
+      `muro_sdiv64` or `muro_srem64`.
     * A single-constructor `unboxed data`, and a non-recursive
       single-constructor boxed type with the same kind of fields, is
       its live fields in order,
       each at least one word (a field is a word, not a packed byte), a
-      `U64` field at an even word, and its size rounded up to 8 bytes
-      when it holds a `U64`. Padding words are zero. It is passed by
+      `U64`, `I64`, or `Nat` field at an even word, and its size rounded
+      up to 8 bytes when it holds a `U64`, an `I64`, or a `Nat`. Padding
+      words are zero. It is passed by
       value as AAPCS passes a composite (registers, then the stack,
       split when it starts in registers). A composite of 4 bytes or
       less, which here is a struct of one one-word field, is passed and
@@ -51,14 +68,17 @@ defmodule Muro.Emit.AsmProto do
   constant is built with `movs`/`lsls`/`adds` and an address is an
   inline literal, so a long function never outruns a literal pool.
 
-  Anything else is `asm:scope`, thrown here and returned by `compile/3`.
+  Anything else is thrown as `{:scope, reason}` and returned as
+  `asm:scope: run NAME: REASON`.
   """
 
   import Bitwise
 
+  alias Muro.Emit.{AsmScope, NatPrim}
+  alias Muro.{Ast, Grade, Parser, Std}
   alias Muro.IR.Rep
 
-  @helpers ~w(muro_umul64 muro_udiv64 muro_urem64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
+  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_slice_eq muro_slice_until muro_slice_after muro_empty_bytes)
 
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
@@ -87,25 +107,72 @@ defmodule Muro.Emit.AsmProto do
 
   @doc """
   The text blocks of the protocol image of `funs`, or
-  `{:error, "asm:scope"}`. `names` maps each run to its label.
+  `{:error, "asm:scope: run NAME: REASON"}`. `names` maps each run to its label.
   """
   def compile(book, funs, names) do
-    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}}
-    ctx = %{ctx | sigs: Map.new(funs, &{&1.name, sig(&1, ctx)})}
-    st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
+    {ctx, first} = bind_sigs(funs, ctx)
 
-    {texts, st} = Enum.map_reduce(funs, st, &emit_fun/2)
-    {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
-  catch
-    :scope -> {:error, "asm:scope"}
-    {:scope, _} -> {:error, "asm:scope"}
+    if first do
+      {:error, first}
+    else
+      try do
+        st = %{ctx: ctx, l: 0, rod: [], used: MapSet.new(), env: %{}, n: 0, hi: 0, out: 0}
+
+        {texts, st} =
+          Enum.map_reduce(funs, st, fn fun, st ->
+            try do
+              emit_fun(fun, st)
+            catch
+              kind, reason ->
+                case AsmScope.scope_throw(kind, reason) do
+                  {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+                  :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+                end
+            end
+          end)
+
+        {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
+      catch
+        {:asm_named, name, thrown} ->
+          {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
+      end
+    end
   end
 
   @doc false
-  # `:ok` when `fun` is in this image. `{:error, "asm:scope"}` when it is
-  # not. `{:ref, name}` when the signature fits and the body names `name`,
-  # which has no signature in `ctx`. That is a call the image would emit,
-  # not a reason to drop `fun`.
+  # `{ctx, nil}` when every signature fits. `{ctx, line}` names the first
+  # signature that does not, in book order, and `ctx.faults` keeps every
+  # such reason. A later signature is still recorded.
+  def bind_sigs(funs, ctx) when is_list(funs) and is_map(ctx) do
+    ctx = Map.merge(%{sigs: %{}, faults: %{}}, ctx)
+
+    Enum.reduce(funs, {ctx, nil}, fn fun, {ctx, first} ->
+      try do
+        {%{ctx | sigs: Map.put(ctx.sigs, fun.name, sig(fun, ctx))}, first}
+      catch
+        kind, reason ->
+          case AsmScope.scope_throw(kind, reason) do
+            {:ok, thrown} ->
+              detail = AsmScope.reason(thrown)
+              faults = Map.put(ctx.faults, fun.name, detail)
+              {%{ctx | faults: faults}, first || AsmScope.line(fun.name, detail)}
+
+            :no ->
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+      end
+    end)
+  end
+
+  @doc false
+  # `:ok` when `fun` is in this image. `{:error, line}` when it is not.
+  # The line is `asm:scope: run NAME: REASON`. `{:ref, name}` when the
+  # signature fits and the body names `name`, which has no signature in
+  # `ctx`. That is a call the image would emit, not a reason to drop `fun`.
   def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
     if Map.has_key?(ctx.sigs, fun.name) do
       try do
@@ -113,30 +180,139 @@ defmodule Muro.Emit.AsmProto do
         _ = emit_fun(fun, st)
         :ok
       catch
-        :scope -> {:error, "asm:scope"}
-        {:scope, {:call, name}} when is_binary(name) -> {:ref, name}
+        {:scope, {:call, name}} when is_binary(name) ->
+          {:ref, name}
+
+        :scope ->
+          {:error, AsmScope.line(fun.name, AsmScope.reason(:scope))}
+
+        {:scope, thrown} ->
+          {:error, AsmScope.line(fun.name, AsmScope.reason(thrown))}
+
+        {:nat_range, msg} ->
+          {:error, msg}
       end
     else
-      {:error, "asm:scope"}
+      detail = ctx |> Map.get(:faults, %{}) |> Map.get(fun.name, AsmScope.reason(:scope))
+      {:error, AsmScope.line(fun.name, detail)}
     end
   end
+
+  @doc false
+  # The body this image emits. The library `plus` and the standard
+  # `times` (the body in `std:word.muro`, under any name) become one
+  # checked machine operation. A different body stays the term, and so
+  # does `times` when `plus` is no longer the library definition.
+  def machine_term(fun, ctx) when is_map(fun) and is_map(ctx) do
+    case machine_op(fun, ctx) do
+      {:ok, op} ->
+        case Enum.map(fun.params, fn {name, _, _} -> name end) do
+          [a, b] -> {:nchk, op, {:var, a}, {:var, b}}
+          _ -> fun.body
+        end
+
+      :error ->
+        fun.body
+    end
+  end
+
+  defp machine_op(fun, ctx) do
+    book = Map.get(ctx, :book, [])
+
+    case NatPrim.op_of(fun.name, book) do
+      {:ok, :plus} ->
+        {:ok, :plus}
+
+      _ ->
+        if times_def?(fun.name, book) and NatPrim.op_of("plus", book) == {:ok, :plus} do
+          {:ok, :times}
+        else
+          :error
+        end
+    end
+  end
+
+  # The de Bruijn type and body of `times`, with its own name rewritten
+  # to `{:def, :self}` so a copy under another name still matches.
+  defp times_def?(name, book) do
+    case Enum.find(book, fn d ->
+           Map.get(d, :name) == name and is_map_key(d, :type) and is_map_key(d, :body)
+         end) do
+      nil ->
+        false
+
+      decl ->
+        with {:ok, ty} <- Ast.to_db(decl.type),
+             {:ok, body} <- Ast.to_db(decl.body),
+             {lib_ty, lib_body} <- standard_times() do
+          norm_self(ty, name) == lib_ty and norm_self(body, name) == lib_body
+        else
+          _ -> false
+        end
+    end
+  end
+
+  defp standard_times do
+    key = {__MODULE__, :std_times}
+
+    case :persistent_term.get(key, :missing) do
+      :missing ->
+        {:ok, source} = Std.source("word.muro")
+        {:ok, book} = Parser.parse(source)
+
+        decl =
+          book
+          |> Grade.erase_book()
+          |> Enum.find(&(&1[:name] == "times"))
+
+        {:ok, ty} = Ast.to_db(decl.type)
+        {:ok, body} = Ast.to_db(decl.body)
+        pair = {norm_self(ty, "times"), norm_self(body, "times")}
+        :persistent_term.put(key, pair)
+        pair
+
+      pair ->
+        pair
+    end
+  end
+
+  defp norm_self({:def, name}, name), do: {:def, :self}
+
+  defp norm_self(tm, name) when is_tuple(tm) do
+    tm |> Tuple.to_list() |> Enum.map(&norm_self(&1, name)) |> List.to_tuple()
+  end
+
+  defp norm_self(tm, name) when is_list(tm), do: Enum.map(tm, &norm_self(&1, name))
+  defp norm_self(tm, _name), do: tm
 
   # -- layouts ------------------------------------------------------------
 
   # {words, align in bytes, class}. :r1 is r0, :r2 is r0/r1, :mem is a
   # frame region.
   def shape(lay, _ctx) when lay in [:u8, :u32, :wbool], do: {1, 4, :r1}
-  def shape(:u64, _ctx), do: {2, 8, :r2}
+  def shape(k, _ctx) when k in [:u64, :i64, :nat], do: {2, 8, :r2}
   def shape(:slice, _ctx), do: {2, 4, :r2}
   def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
 
   def shape({:opt, p}, ctx) do
-    case shape(p, ctx) do
-      {1, _, :r1} -> {2, 4, :r2}
-      # U64 is the only two-word register payload. The pad keeps it
-      # on an even word, and the four words return through memory.
-      {2, 8, :r2} -> {4, 8, :mem}
-      _ -> throw(:scope)
+    try do
+      case shape(p, ctx) do
+        {1, _, :r1} ->
+          {2, 4, :r2}
+
+        # U64, I64, and Nat share this two-word register class. The pad
+        # keeps the value on an even word, and the four words return
+        # through memory. The IR does not build `wsome` of a Nat.
+        {2, 8, :r2} ->
+          {4, 8, :mem}
+
+        _ ->
+          throw(:asm_opt_bad)
+      end
+    catch
+      :asm_opt_bad -> throw({:scope, opt_sentence(p)})
+      :scope -> throw({:scope, opt_sentence(p)})
+      {:scope, _} -> throw({:scope, opt_sentence(p)})
     end
   end
 
@@ -144,6 +320,9 @@ defmodule Muro.Emit.AsmProto do
     case Map.get(ctx.reps, name) do
       {:enum, ctors} when length(ctors) <= 256 ->
         {1, 4, :r1}
+
+      {:enum, ctors} ->
+        throw({:scope, "type #{name} has #{length(ctors)} constructors"})
 
       {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
@@ -153,12 +332,18 @@ defmodule Muro.Emit.AsmProto do
           {_fields, words, align} -> {words, align, :mem}
         end
 
+      {kind, ctors} when kind in [:value, :boxed] ->
+        throw({:scope, "type #{name} has #{length(ctors)} constructors"})
+
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{name} has no protocol layout"})
     end
   end
 
-  def shape(_lay, _ctx), do: throw(:scope)
+  def shape(lay, _ctx), do: throw({:scope, AsmScope.layout(lay)})
+
+  defp opt_sentence(p),
+    do: "has Opt of #{AsmScope.layout_name(p)}, which has no protocol layout"
 
   defp words(lay, ctx), do: elem(shape(lay, ctx), 0)
   defp class(lay, ctx), do: elem(shape(lay, ctx), 2)
@@ -170,11 +355,11 @@ defmodule Muro.Emit.AsmProto do
   def struct_of(name, ctx) do
     case Map.fetch!(ctx.reps, name) do
       {kind, [{_ctor, fields}]} when kind in [:value, :boxed] ->
-        if cyclic_struct?(name, ctx), do: throw(:scope)
+        if cyclic_struct?(name, ctx), do: throw({:scope, "type #{name} is recursive"})
         place_struct(name, fields, ctx)
 
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{name} has no single-constructor protocol layout"})
     end
   end
 
@@ -182,17 +367,29 @@ defmodule Muro.Emit.AsmProto do
     {placed, {words, align}} =
       Enum.map_reduce(fields, {0, 4}, fn
         {fname, lay, :live}, {off, al} ->
-          if lay == {:data, name}, do: throw(:scope)
-          {w, a, _} = shape(lay, ctx)
+          if lay == {:data, name}, do: throw({:scope, "type #{name} is recursive"})
+          {w, a, _} = shape_field(name, fname, lay, ctx)
           off = if a == 8, do: round_up(off, 2), else: off
           {{fname, lay, off}, {off + w, max(al, a)}}
 
-        {_fname, _lay, :erased}, _acc ->
-          throw(:scope)
+        {fname, _lay, :erased}, _acc ->
+          throw({:scope, "type #{name} has an erased field #{fname}"})
       end)
 
     words = if align == 8, do: round_up(words, 2), else: words
     {placed, words, align}
+  end
+
+  defp shape_field(name, fname, lay, ctx) do
+    try do
+      shape(lay, ctx)
+    catch
+      :scope ->
+        throw({:scope, "field #{fname} of #{name} is outside the Cortex-M0 fragment"})
+
+      {:scope, reason} ->
+        throw({:scope, "field #{fname} of #{name} #{AsmScope.clause(reason)}"})
+    end
   end
 
   # Walk data names and `Opt` payloads. Enums stop the walk. This does
@@ -226,7 +423,19 @@ defmodule Muro.Emit.AsmProto do
   def div_helper(:div), do: "muro_udiv64"
   def div_helper(:rem), do: "muro_urem64"
 
-  # Word offset of the payload in an `Opt`. `Opt U64` is tag, pad, value.
+  @doc false
+  # The helper that returns `Opt` of a 64-bit word: tag in r0, low in
+  # r1, high in r2. Unsigned division stays `muro_udiv64`.
+  def opt_helper(:u64, :div), do: "muro_udiv64"
+  def opt_helper(:u64, :rem), do: "muro_urem64"
+  def opt_helper(:i64, :div), do: "muro_sdiv64"
+  def opt_helper(:i64, :rem), do: "muro_srem64"
+  def opt_helper(:i64, :cadd), do: "muro_scadd64"
+  def opt_helper(:i64, :csub), do: "muro_scsub64"
+  def opt_helper(:i64, :cmul), do: "muro_scmul64"
+
+  # Word offset of the payload in an `Opt`. `Opt` of `U64` or `I64` is
+  # tag, pad, value.
   @doc false
   def opt_payload_off(lay, ctx) do
     case shape(lay, ctx) do
@@ -239,23 +448,41 @@ defmodule Muro.Emit.AsmProto do
     case Map.get(ctx.reps, data) do
       {:enum, ctors} ->
         case Enum.find_index(ctors, &(&1 == ctor)) do
-          nil -> throw(:scope)
+          nil -> throw({:scope, "constructor #{ctor} is not of #{data}"})
           i -> i
         end
 
       _ ->
-        throw(:scope)
+        throw({:scope, "type #{data} is not an enum"})
     end
   end
 
   # -- signatures and AAPCS ----------------------------------------------
 
   def sig(fun, ctx) do
-    params = Enum.map(fun.params, fn p -> {elem(p, 0), Muro.IR.param_lay(p)} end)
-    ret = fun.ret
+    params =
+      Enum.map(fun.params, fn p ->
+        name = elem(p, 0)
+        {name, demand(ctx, Muro.IR.param_lay(p), "parameter #{name}")}
+      end)
+
+    ret = demand(ctx, fun.ret, "result")
     hidden = class(ret, ctx) == :mem
     {locs, stack} = aapcs(Enum.map(params, &elem(&1, 1)), if(hidden, do: 1, else: 0), ctx)
     %{params: params, ret: ret, hidden: hidden, locs: locs, stack: stack}
+  end
+
+  defp demand(ctx, lay, where) do
+    try do
+      _ = shape(lay, ctx)
+      lay
+    catch
+      :scope ->
+        throw({:scope, "#{where} is outside the Cortex-M0 fragment"})
+
+      {:scope, reason} ->
+        throw({:scope, "#{where} #{AsmScope.clause(reason)}"})
+    end
   end
 
   # Stage C of the AAPCS base standard: an 8-byte-aligned argument
@@ -298,7 +525,8 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit_fun(fun, st) do
     sig = sig!(st, fun.name)
-    st = %{st | env: %{}, n: 0, hi: 0, out: out_area(fun.body, st)}
+    body_tm = machine_term(fun, st.ctx)
+    st = %{st | env: %{}, n: 0, hi: 0, out: out_area(body_tm, st)}
     {rp, st} = if sig.hidden, do: alloc(st, 1), else: {nil, st}
 
     {pslots, st} =
@@ -313,10 +541,10 @@ defmodule Muro.Emit.AsmProto do
       if sig.hidden do
         w = words(sig.ret, st.ctx)
         {res, st} = alloc(st, w)
-        {lines, st} = emit_into(fun.body, sig.ret, res, st)
+        {lines, st} = emit_into(body_tm, sig.ret, res, st)
         {lines ++ copy_out(st, rp, res, w), st}
       else
-        emit(fun.body, st)
+        emit(body_tm, st)
       end
 
     frame = frame_bytes(st)
@@ -462,7 +690,7 @@ defmodule Muro.Emit.AsmProto do
   defp lookup!(st, x) do
     case Map.fetch(st.env, x) do
       {:ok, v} -> v
-      :error -> throw(:scope)
+      :error -> throw({:scope, "unbound variable #{x}"})
     end
   end
 
@@ -514,7 +742,7 @@ defmodule Muro.Emit.AsmProto do
 
     case shape(lay, st.ctx) do
       {w, _, cls} when cls in [:r1, :r2] -> {load_regs(st, slot, w), st}
-      _ -> throw(:scope)
+      _ -> throw({:scope, "variable #{x} is a memory value"})
     end
   end
 
@@ -523,7 +751,7 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit0({:wrd, _k, {:lit, k, n}, []}, st) when k in [:u8, :u32], do: {load32("r0", n), st}
 
-  defp emit0({:wrd, _k, {:lit, :u64, n}, []}, st) do
+  defp emit0({:wrd, _k, {:lit, k, n}, []}, st) when k in [:u64, :i64] do
     {load32("r0", n &&& 0xFFFFFFFF) ++ load32("r1", n >>> 32), st}
   end
 
@@ -546,6 +774,32 @@ defmodule Muro.Emit.AsmProto do
     {lines, need(st, helper)}
   end
 
+  # Signed order. High words decide when they differ; equal high words
+  # fall through to an unsigned compare of the low words.
+  defp emit0({:wrd, :i64, op, [a, b]}, st) when op in [:lt, :le] do
+    helper = if op == :lt, do: "muro_slt64", else: "muro_sle64"
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        ["  bl #{helper}"]
+
+    {lines, need(st, helper)}
+  end
+
+  defp emit0({:wrd, :i64, op, [a, b]}, st)
+       when op in [:add, :sub, :mul, :and, :or, :xor, :eq] do
+    {la, sa, _lay, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+    {lop, st} = word_op(:i64, op, st)
+
+    {la ++ lb ++ ["  movs r2, r0", "  movs r3, r1"] ++ load_regs(st, sa, 2) ++ lop, st}
+  end
+
   defp emit0({:wrd, k, op, [a, b]}, st)
        when k in [:u8, :u32, :u64] and
               op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
@@ -557,53 +811,78 @@ defmodule Muro.Emit.AsmProto do
     {la ++ lb ++ move ++ load_regs(st, sa, w) ++ lop, st}
   end
 
-  defp emit0({:wrd, k, :not, [a]}, st) when k in [:u8, :u32, :u64] do
+  defp emit0({:wrd, k, :not, [a]}, st) when k in [:u8, :u32, :u64, :i64] do
     {la, st} = emit(a, st)
 
     lop =
       case k do
         :u8 -> ["  mvns r0, r0", "  uxtb r0, r0"]
         :u32 -> ["  mvns r0, r0"]
-        :u64 -> ["  mvns r0, r0", "  mvns r1, r1"]
+        k when k in [:u64, :i64] -> ["  mvns r0, r0", "  mvns r1, r1"]
       end
 
     {la ++ lop, st}
   end
 
-  defp emit0({:wrd, k, {:cast, k}, [a]}, st) when k in [:u8, :u32, :u64] do
+  defp emit0({:wrd, k, {:cast, k}, [a]}, st) when k in [:u8, :u32, :u64, :i64] do
     src = lay_of(a, st)
     {la, st} = emit(a, st)
 
     lop =
       case {src, k} do
         {s, :u8} when s in [:u8] -> []
-        {s, :u8} when s in [:u32, :u64] -> ["  uxtb r0, r0"]
-        {s, :u32} when s in [:u8, :u32, :u64] -> []
-        {s, :u64} when s in [:u8, :u32] -> ["  movs r1, #0"]
-        {:u64, :u64} -> []
-        _ -> throw(:scope)
+        {s, :u8} when s in [:u32, :u64, :i64] -> ["  uxtb r0, r0"]
+        {s, :u32} when s in [:u8, :u32, :u64, :i64] -> []
+        {s, dest} when s in [:u8, :u32] and dest in [:u64, :i64] -> ["  movs r1, #0"]
+        {s, dest} when s in [:u64, :i64] and dest in [:u64, :i64] -> []
+        _ -> throw({:scope, AsmScope.cast_reason(src, k)})
       end
 
     {la ++ lop, st}
   end
 
-  # toU8 / toU64 of a Nat: only a closed numeral, which never touches
-  # the Peano arena. An open Nat is the boxed image.
-  defp emit0({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64] do
+  # toU8 / toU32 / toU64 / toI64 of a Nat. A closed numeral is the
+  # residue. An open Nat is the checked word for U8, U32, and U64: the
+  # low bits, with the high word discarded, or both words for U64.
+  # toI64 of an open Nat stays outside this image.
+  defp emit0({:wrd, k, {:of, k}, [t]}, st) when k in [:u8, :u32, :u64, :i64] do
     case Muro.Word.nat_closed(t) do
-      {:ok, n} -> emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
-      :error -> throw(:scope)
+      {:ok, n} ->
+        emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
+
+      :error ->
+        if k != :i64 and lay_of(t, st) == :nat do
+          nat_to_word(k, t, st)
+        else
+          throw({:scope, AsmScope.open_nat(k)})
+        end
     end
   end
 
-  defp emit0({:wrd, k, op, [a, amt]}, st) when k in [:u8, :u32, :u64] and op in [:shl, :shr] do
+  defp emit0({:wrd, k, :ton, [t]}, st) when k in [:u8, :u32, :u64] do
+    {lt, st} = emit(t, st)
+
+    case k do
+      :u64 ->
+        {lt, st}
+
+      :u8 ->
+        {lt ++ ["  uxtb r0, r0", "  movs r1, #0"], st}
+
+      :u32 ->
+        {lt ++ ["  movs r1, #0"], st}
+    end
+  end
+
+  defp emit0({:wrd, k, op, [a, amt]}, st)
+       when k in [:u8, :u32, :u64, :i64] and op in [:shl, :shr] do
     case Muro.Word.nat_closed(amt) do
       {:ok, s} ->
         {la, st} = emit(a, st)
         {la ++ shift(k, op, s), st}
 
       :error ->
-        throw(:scope)
+        throw({:scope, AsmScope.open_shift(k)})
     end
   end
 
@@ -614,7 +893,7 @@ defmodule Muro.Emit.AsmProto do
         {lt ++ ["  movs r1, r0", "  movs r0, #1"], st}
 
       _ ->
-        throw(:scope)
+        throw({:scope, "wsome payload is not a one-word value"})
     end
   end
 
@@ -628,13 +907,13 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({:con, data, _ctor, [arg]}, st) do
     case shape({:data, data}, st.ctx) do
       {1, 4, :r1} -> emit(arg, st)
-      _ -> throw(:scope)
+      _ -> throw({:scope, "constructor of #{data} is not a one-word value"})
     end
   end
 
   defp emit0({:call, f, args}, st) do
     sig = sig!(st, f)
-    if sig.hidden, do: throw(:scope)
+    if sig.hidden, do: throw({:scope, "call of #{f} returns a memory value"})
     call(f, args, nil, st)
   end
 
@@ -755,13 +1034,91 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({:bfold, step, caps, z, s}, st) do
     lay = sig!(st, step).ret
     {aw, _, cls} = shape(lay, st.ctx)
-    if cls == :mem, do: throw(:scope)
+    if cls == :mem, do: throw({:scope, "sliceFold step #{step} returns a memory value"})
     {acc, st} = alloc(st, aw)
     {lines, st} = fold(step, caps, z, s, acc, st)
     {lines ++ load_regs(st, acc, aw), st}
   end
 
-  defp emit0(_tm, _st), do: throw(:scope)
+  defp emit0(:ze, st), do: {["  movs r0, #0", "  movs r1, #0"], st}
+
+  defp emit0({:nat, n}, st) when is_integer(n) and n >= 0 do
+    if n > NatPrim.u64_max() do
+      throw({:nat_range, NatPrim.numeral_error()})
+    else
+      lo = n &&& 0xFFFFFFFF
+      hi = n >>> 32 &&& 0xFFFFFFFF
+      {load32("r0", lo) ++ load32("r1", hi), st}
+    end
+  end
+
+  defp emit0({:su, t}, st) do
+    {lt, st} = emit(t, st)
+    {lok, st} = fresh(st)
+
+    lines =
+      lt ++
+        [
+          "  movs r2, #1",
+          "  movs r3, #0",
+          "  adds r0, r0, r2",
+          "  adcs r1, r1, r3",
+          "  bcc #{lok}",
+          "  bl muro_trap",
+          "#{lok}:"
+        ]
+
+    {lines, need(st, "muro_trap")}
+  end
+
+  defp emit0({:nchk, :plus, a, b}, st) do
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+    {lok, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  adds r0, r0, r2",
+          "  adcs r1, r1, r3",
+          "  bcc #{lok}",
+          "  bl muro_trap",
+          "#{lok}:"
+        ]
+
+    {lines, need(st, "muro_trap")}
+  end
+
+  defp emit0({:nchk, :times, a, b}, st) do
+    {la, sa, _, st} = to_slots(a, st)
+    {lb, st} = emit(b, st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        ["  bl muro_nmul64"]
+
+    {lines, st |> need("muro_nmul64") |> need("muro_nmul_wide") |> need("muro_trap")}
+  end
+
+  defp emit0(tm, _st), do: throw({:scope, AsmScope.term(tm)})
+
+  defp nat_to_word(:u64, t, st), do: emit(t, st)
+
+  defp nat_to_word(:u32, t, st) do
+    {lt, st} = emit(t, st)
+    {lt, st}
+  end
+
+  defp nat_to_word(:u8, t, st) do
+    {lt, st} = emit(t, st)
+    {lt ++ ["  uxtb r0, r0"], st}
+  end
 
   # The accumulator lives at `acc`. A struct step writes it in place:
   # the callee has copied its by-value arguments before it writes.
@@ -831,7 +1188,9 @@ defmodule Muro.Emit.AsmProto do
 
   defp into0({:con, data, _ctor, args}, {:data, data}, base, st) do
     {fields, _w, _a} = struct_of(data, st.ctx)
-    if length(fields) != length(args), do: throw(:scope)
+
+    if length(fields) != length(args),
+      do: throw({:scope, "constructor of #{data} has #{length(args)} arguments"})
 
     {_f, words, _a} = struct_of(data, st.ctx)
 
@@ -851,14 +1210,18 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0({:call, f, args}, _lay, base, st) do
-    unless sig!(st, f).hidden, do: throw(:scope)
+    unless sig!(st, f).hidden, do: throw({:scope, "call of #{f} returns a register value"})
     call(f, args, base, st)
   end
 
-  # `divi` and `remi` of `U64` are `Opt U64`: tag, a zero pad, then the
-  # 64-bit result. A zero divisor is tag 0.
-  defp into0({:wrd, :u64, op, [a, b]}, {:opt, :u64}, base, st) when op in [:div, :rem] do
-    helper = div_helper(op)
+  # `divi` and `remi` of `U64` are `Opt U64`. The same shape holds an
+  # `I64` quotient, remainder, or checked result. Tag 0 is the empty
+  # option: a zero divisor, the signed minimum over -1, or a checked
+  # result outside [-2^63, 2^63-1].
+  defp into0({:wrd, k, op, [a, b]}, {:opt, k}, base, st)
+       when (k == :u64 and op in [:div, :rem]) or
+              (k == :i64 and op in [:div, :rem, :cadd, :csub, :cmul]) do
+    helper = opt_helper(k, op)
     {la, sa, _, st} = to_slots(a, st)
     {lb, sb, _, st} = to_slots(b, st)
 
@@ -878,7 +1241,7 @@ defmodule Muro.Emit.AsmProto do
     {lines, need(st, helper)}
   end
 
-  defp into0({:wrd, _, :some, [t]}, {:opt, :u64}, base, st) do
+  defp into0({:wrd, _, :some, [t]}, {:opt, k}, base, st) when k in [:u64, :i64] do
     {lt, st} = emit(t, st)
 
     lines =
@@ -892,7 +1255,7 @@ defmodule Muro.Emit.AsmProto do
     {lines, st}
   end
 
-  defp into0({:wrd, _, :none, []}, {:opt, :u64}, base, st) do
+  defp into0({:wrd, _, :none, []}, {:opt, k}, base, st) when k in [:u64, :i64] do
     lines = ["  movs r0, #0"] ++ Enum.flat_map(0..3, &str("r0", off(st, base + &1)))
     {lines, st}
   end
@@ -906,15 +1269,17 @@ defmodule Muro.Emit.AsmProto do
   defp into0({:match, s, arms}, lay, base, st), do: match(s, arms, {:into, lay, base}, st)
 
   defp into0({:bfold, step, caps, z, s}, _lay, base, st) do
-    if class(sig!(st, step).ret, st.ctx) != :mem, do: throw(:scope)
+    if class(sig!(st, step).ret, st.ctx) != :mem,
+      do: throw({:scope, "sliceFold step #{step} returns a register value"})
+
     fold(step, caps, z, s, base, st)
   end
 
-  defp into0(_tm, _lay, _base, _st), do: throw(:scope)
+  defp into0(tm, _lay, _base, _st), do: throw({:scope, AsmScope.term(tm)})
 
   # A `let` whose annotation is a composite uses that layout. `wnone`
   # on its own is the two-word opaque option, which is narrower than
-  # `Opt U64`.
+  # `Opt U64` or `Opt I64`.
   defp bind_let(val, lay, st) do
     _ = shape(lay, st.ctx)
 
@@ -948,7 +1313,9 @@ defmodule Muro.Emit.AsmProto do
 
   defp call(f, args, dest, st) do
     sig = sig!(st, f)
-    if length(args) != length(sig.params), do: throw(:scope)
+
+    if length(args) != length(sig.params),
+      do: throw({:scope, "call of #{f} has #{length(args)} arguments"})
 
     {largs, slots, st} =
       Enum.zip(args, sig.params)
@@ -1060,17 +1427,53 @@ defmodule Muro.Emit.AsmProto do
                 {ls ++ lb, st}
 
               _ ->
-                throw(:scope)
+                throw({:scope, "match on #{name} is not one constructor arm"})
             end
 
           _ ->
-            throw(:scope)
+            throw({:scope, "match on #{name} has no protocol layout"})
         end
 
-      _ ->
-        throw(:scope)
+      :nat ->
+        nat_match(s, arms, mode, st)
+
+      lay ->
+        throw({:scope, "match on #{AsmScope.layout_name(lay)} has no Cortex-M0 lowering"})
     end
   end
+
+  # zero, then suc. The nonzero arm decrements with a 64-bit borrow.
+  # `beq` only reaches a nearby label, so the zero arm is a join.
+  defp nat_match(scrut, [{:arm, "zero", [], zbody}, {:arm, "suc", [pred], sbody}], mode, st) do
+    {ls, st} = emit(scrut, st)
+    {pslot, st} = alloc(st, 2)
+    {lzero, st} = fresh(st)
+    {lsuc, st} = fresh(st)
+    {ljoin, st} = fresh(st)
+    env = st.env
+
+    pre =
+      ls ++
+        [
+          "  movs r2, r0",
+          "  orrs r2, r1",
+          "  bne #{lsuc}",
+          join_to(lzero),
+          "#{lsuc}:",
+          "  movs r2, #0",
+          "  subs r0, r0, #1",
+          "  sbcs r1, r1, r2"
+        ] ++ store_regs(st, pslot, 2)
+
+    {lb_suc, st} = arm_body(sbody, mode, bind(st, pred, pslot, :nat))
+    {lb_zero, st} = arm_body(zbody, mode, %{st | env: env})
+
+    {pre ++ lb_suc ++ [join_to(ljoin), "#{lzero}:"] ++ lb_zero ++ [join_to(ljoin), "#{ljoin}:"],
+     st}
+  end
+
+  defp nat_match(_scrut, _arms, _mode, _st),
+    do: throw({:scope, "match on Nat is not zero then suc"})
 
   defp opt_payload({:opt, :opaque}), do: :u8
   defp opt_payload({:opt, p}), do: p
@@ -1086,7 +1489,10 @@ defmodule Muro.Emit.AsmProto do
   defp join_to(label), do: "  #{AsmAlloc.join_marker()} #{label}"
 
   defp dispatch(pre, arms, idx, mode, st) do
-    Enum.each(arms, fn arm -> if idx.(arm) == nil, do: throw(:scope) end)
+    Enum.each(arms, fn arm ->
+      if idx.(arm) == nil, do: throw({:scope, "match arm is not a constructor of the scrutinee"})
+    end)
+
     {join, st} = fresh(st)
     {init, [last]} = Enum.split(arms, -1)
 
@@ -1113,9 +1519,11 @@ defmodule Muro.Emit.AsmProto do
 
   # -- word operations ----------------------------------------------------
 
-  # a in r0 (r1), b in r2 (r3).
+  # a in r0 (r1), b in r2 (r3). `I64` add, sub, mul, bitwise ops, and
+  # equality are the same bit patterns as `U64`. Signed order is
+  # `muro_slt64` / `muro_sle64`, not this sequence.
   defp word_op(k, op, st) do
-    w = if k == :u64, do: 2, else: 1
+    w = if k in [:u64, :i64], do: 2, else: 1
     narrow = if k == :u8, do: ["  uxtb r0, r0"], else: []
 
     case {op, w} do
@@ -1181,21 +1589,18 @@ defmodule Muro.Emit.AsmProto do
   defp is_zero, do: ["  negs r1, r0"] ++ carry()
   defp carry, do: ["  movs r0, #0", "  adcs r0, r0"]
 
+  defp shift(:i64, :shr, s), do: ashr64(s)
+  defp shift(k, op, s) when k in [:u64, :i64], do: shift64(op, s)
+
   defp shift(k, op, s) do
-    case {k, op} do
-      {:u64, _} ->
-        shift64(op, s)
+    bits = if k == :u8, do: 8, else: 32
+    narrow = if k == :u8 and op == :shl, do: ["  uxtb r0, r0"], else: []
 
-      {_, _} ->
-        bits = if k == :u8, do: 8, else: 32
-        narrow = if k == :u8 and op == :shl, do: ["  uxtb r0, r0"], else: []
-
-        cond do
-          s == 0 -> []
-          s >= bits -> ["  movs r0, #0"]
-          op == :shl -> ["  lsls r0, r0, ##{s}"] ++ narrow
-          true -> ["  lsrs r0, r0, ##{s}"]
-        end
+    cond do
+      s == 0 -> []
+      s >= bits -> ["  movs r0, #0"]
+      op == :shl -> ["  lsls r0, r0, ##{s}"] ++ narrow
+      true -> ["  lsrs r0, r0, ##{s}"]
     end
   end
 
@@ -1224,8 +1629,59 @@ defmodule Muro.Emit.AsmProto do
   defp shift64(:shr, 32), do: ["  movs r0, r1", "  movs r1, #0"]
   defp shift64(:shr, s), do: ["  lsrs r0, r1, ##{s - 32}", "  movs r1, #0"]
 
+  # Arithmetic shift of the `I64` in r0:r1. The amount is a closed
+  # numeral. At or past 64 the result is 0 when the sign bit is clear
+  # and all-ones when it is set, matching `Muro.Word.shr/3`.
+  @doc false
+  def ashr64(0), do: []
+
+  def ashr64(s) when s >= 64 do
+    ["  lsrs r2, r1, #31", "  negs r0, r2", "  movs r1, r0"]
+  end
+
+  def ashr64(32) do
+    ["  lsrs r2, r1, #31", "  movs r0, r1", "  negs r1, r2"]
+  end
+
+  def ashr64(s) when s < 32 do
+    [
+      "  lsrs r3, r1, #31",
+      "  lsrs r0, r0, ##{s}",
+      "  lsls r2, r1, ##{32 - s}",
+      "  orrs r0, r2",
+      "  lsrs r1, r1, ##{s}",
+      "  negs r3, r3",
+      "  movs r2, #1",
+      "  lsls r2, r2, ##{32 - s}",
+      "  negs r2, r2",
+      "  ands r2, r3",
+      "  orrs r1, r2"
+    ]
+  end
+
+  def ashr64(s) when s > 32 and s < 64 do
+    k = s - 32
+
+    [
+      "  lsrs r3, r1, #31",
+      "  lsrs r0, r1, ##{k}",
+      "  negs r1, r3",
+      "  negs r2, r3",
+      "  movs r3, #1",
+      "  lsls r3, r3, ##{32 - k}",
+      "  negs r3, r3",
+      "  ands r2, r3",
+      "  orrs r0, r2"
+    ]
+  end
+
   # -- layouts of terms ---------------------------------------------------
 
+  defp lay_of(:ze, _st), do: :nat
+  defp lay_of({:nat, n}, _st) when is_integer(n) and n >= 0, do: :nat
+  defp lay_of({:su, _}, _st), do: :nat
+  defp lay_of({:nchk, op, _, _}, _st) when op in [:plus, :times], do: :nat
+  defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
   defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
   defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
   defp lay_of({:wrd, _, {:lit, k, _}, []}, _st), do: k
@@ -1237,6 +1693,10 @@ defmodule Muro.Emit.AsmProto do
   defp lay_of({:wrd, k, op, _}, _st)
        when k in [:u8, :u32, :u64] and op in [:div, :rem],
        do: {:opt, k}
+
+  defp lay_of({:wrd, :i64, op, _}, _st)
+       when op in [:div, :rem, :cadd, :csub, :cmul],
+       do: {:opt, :i64}
 
   defp lay_of({:wrd, k, op, _}, _st)
        when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
@@ -1264,8 +1724,9 @@ defmodule Muro.Emit.AsmProto do
     end)
   end
 
-  defp lay_of(_tm, _st), do: throw(:scope)
+  defp lay_of(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
+  defp bind_arm(st, :nat, "suc", [b]), do: bind(st, b, -1, :nat)
   defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, -1, opt_payload(olay))
 
   defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do
@@ -1282,7 +1743,11 @@ defmodule Muro.Emit.AsmProto do
   # -- runtime ------------------------------------------------------------
 
   defp helper_texts(used) do
-    head = ~w(muro_umul64 muro_udiv64 muro_urem64)
+    used = expand_helpers(used)
+
+    head =
+      ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64)
+
     tail = ~w(muro_slice_eq muro_slice_until muro_slice_after)
     take = fn names -> for h <- names, MapSet.member?(used, h), do: String.trim(helper(h)) end
 
@@ -1292,6 +1757,24 @@ defmodule Muro.Emit.AsmProto do
         else: []
 
     AsmAlloc.resolve_joins(take.(head) ++ div ++ take.(tail))
+  end
+
+  # A signed helper calls the unsigned routine it wraps. Recording the
+  # wrapper is enough at the call site; the callee is emitted here.
+  defp expand_helpers(used) do
+    used
+    |> pull("muro_nmul64", ~w(muro_nmul_wide muro_trap))
+    |> pull("muro_scmul64", ~w(muro_umul64 muro_sdiv64))
+    |> pull("muro_sdiv64", ~w(muro_udiv64 muro_neg64))
+    |> pull("muro_srem64", ~w(muro_urem64 muro_neg64))
+  end
+
+  defp pull(used, name, deps) do
+    if MapSet.member?(used, name) do
+      Enum.reduce(deps, used, &MapSet.put(&2, &1))
+    else
+      used
+    end
   end
 
   defp rodata_text(st) do
@@ -1381,6 +1864,124 @@ defmodule Muro.Emit.AsmProto do
       adds r1, r1, r5
       pop {r4, r5, r6, r7, pc}
     .size muro_umul64, .-muro_umul64
+    """
+  end
+
+  # Checked (r0:r1) * (r2:r3) into r0:r1. A product that does not fit
+  # in 64 bits branches to muro_trap. Cortex-M0 has no widening
+  # multiply: muro_nmul_wide builds one 32x32 product from 16-bit
+  # partials. Both high halves nonzero is an overflow, and so is a
+  # carry out of the high word of the cross terms. (2^32-1)^2 fits.
+  defp helper("muro_nmul64") do
+    """
+    .text
+    .align 1
+    .type muro_nmul64, %function
+    .thumb_func
+    muro_nmul64:
+      push {r4, r5, r6, r7, lr}
+      sub sp, #20
+      str r0, [sp, #0]
+      str r1, [sp, #4]
+      str r2, [sp, #8]
+      str r3, [sp, #12]
+      cmp r1, #0
+      beq .Lnmul_lo
+      cmp r3, #0
+      beq .Lnmul_lo
+      bl muro_trap
+    .Lnmul_lo:
+      ldr r0, [sp, #0]
+      ldr r1, [sp, #8]
+      bl muro_nmul_wide
+      movs r4, r0
+      movs r5, r1
+      ldr r0, [sp, #4]
+      cmp r0, #0
+      beq .Lnmul_bhi
+      ldr r1, [sp, #8]
+      bl muro_nmul_wide
+      cmp r1, #0
+      beq .Lnmul_add_a
+      bl muro_trap
+    .Lnmul_add_a:
+      adds r5, r5, r0
+      bcc .Lnmul_bhi
+      bl muro_trap
+    .Lnmul_bhi:
+      ldr r1, [sp, #12]
+      cmp r1, #0
+      beq .Lnmul_done
+      ldr r0, [sp, #0]
+      bl muro_nmul_wide
+      cmp r1, #0
+      beq .Lnmul_add_b
+      bl muro_trap
+    .Lnmul_add_b:
+      adds r5, r5, r0
+      bcc .Lnmul_done
+      bl muro_trap
+    .Lnmul_done:
+      movs r0, r4
+      movs r1, r5
+      add sp, #20
+      pop {r4, r5, r6, r7, pc}
+    .size muro_nmul64, .-muro_nmul64
+    """
+  end
+
+  # (r0 * r1) as a 64-bit product in r0:r1. r4 and r5 are preserved.
+  defp helper("muro_nmul_wide") do
+    """
+    .text
+    .align 1
+    .type muro_nmul_wide, %function
+    .thumb_func
+    muro_nmul_wide:
+      push {r6, r7, lr}
+      uxth r2, r0
+      lsrs r3, r0, #16
+      uxth r6, r1
+      lsrs r7, r1, #16
+      movs r0, r2
+      muls r0, r6, r0
+      movs r1, r2
+      muls r1, r7, r1
+      movs r2, r3
+      muls r2, r6, r2
+      muls r3, r7, r3
+      lsrs r6, r0, #16
+      uxth r7, r1
+      adds r6, r6, r7
+      uxth r7, r2
+      adds r6, r6, r7
+      uxth r0, r0
+      lsls r7, r6, #16
+      orrs r0, r7
+      lsrs r6, r6, #16
+      lsrs r1, r1, #16
+      adds r6, r6, r1
+      lsrs r2, r2, #16
+      adds r6, r6, r2
+      adds r6, r6, r3
+      movs r1, r6
+      pop {r6, r7, pc}
+    .size muro_nmul_wide, .-muro_nmul_wide
+    """
+  end
+
+  # The breakpoint trap. A HardFault handler in the harness
+  # observes it. The body does not return.
+  defp helper("muro_trap") do
+    """
+    .text
+    .align 1
+    .type muro_trap, %function
+    .thumb_func
+    muro_trap:
+      bkpt #0
+      b muro_trap
+    .size muro_trap, .-muro_trap
     """
   end
 
@@ -1508,6 +2109,331 @@ defmodule Muro.Emit.AsmProto do
       bx lr
       .ltorg
     .size muro_slice_after, .-muro_slice_after
+    """
+  end
+
+  # r0:r1 = -r0:r1, wrapping. r2 and r3 are preserved. The minimum
+  # negates to itself.
+  defp helper("muro_neg64") do
+    """
+    .text
+    .align 1
+    .type muro_neg64, %function
+    .thumb_func
+    muro_neg64:
+      push {r2}
+      mvns r0, r0
+      mvns r1, r1
+      movs r2, #1
+      adds r0, r0, r2
+      movs r2, #0
+      adcs r1, r1, r2
+      pop {r2}
+      bx lr
+    .size muro_neg64, .-muro_neg64
+    """
+  end
+
+  # Signed less-than of r0:r1 and r2:r3 into r0. High words are compared
+  # as signed; equal high words compare the low words as unsigned.
+  defp helper("muro_slt64") do
+    """
+    .text
+    .align 1
+    .type muro_slt64, %function
+    .thumb_func
+    muro_slt64:
+      cmp r1, r3
+      blt .Lslt64_yes
+      bgt .Lslt64_no
+      cmp r0, r2
+      blo .Lslt64_yes
+    .Lslt64_no:
+      movs r0, #0
+      bx lr
+    .Lslt64_yes:
+      movs r0, #1
+      bx lr
+    .size muro_slt64, .-muro_slt64
+    """
+  end
+
+  defp helper("muro_sle64") do
+    """
+    .text
+    .align 1
+    .type muro_sle64, %function
+    .thumb_func
+    muro_sle64:
+      cmp r1, r3
+      blt .Lsle64_yes
+      bgt .Lsle64_no
+      cmp r0, r2
+      bls .Lsle64_yes
+    .Lsle64_no:
+      movs r0, #0
+      bx lr
+    .Lsle64_yes:
+      movs r0, #1
+      bx lr
+    .size muro_sle64, .-muro_sle64
+    """
+  end
+
+  # (r0:r1) / (r2:r3) into r0 = tag, r1 = low, r2 = high. Tag 0 is a
+  # zero divisor or the minimum over -1. The quotient is truncated
+  # toward zero.
+  defp helper("muro_sdiv64") do
+    """
+    .text
+    .align 1
+    .type muro_sdiv64, %function
+    .thumb_func
+    muro_sdiv64:
+      push {r4, r5, r6, lr}
+      lsrs r4, r1, #31
+      lsrs r5, r3, #31
+      movs r6, r2
+      orrs r6, r3
+      beq .Lsdiv64_bad
+      movs r6, r2
+      adds r6, #1
+      bne .Lsdiv64_abs
+      movs r6, r3
+      adds r6, #1
+      bne .Lsdiv64_abs
+      cmp r0, #0
+      bne .Lsdiv64_abs
+      lsrs r6, r1, #31
+      beq .Lsdiv64_abs
+      lsls r6, r1, #1
+      bne .Lsdiv64_abs
+      b .Lsdiv64_bad
+    .Lsdiv64_abs:
+      movs r6, r4
+      eors r6, r5
+      cmp r5, #0
+      beq .Lsdiv64_an
+      push {r0, r1}
+      movs r0, r2
+      movs r1, r3
+      bl muro_neg64
+      movs r2, r0
+      movs r3, r1
+      pop {r0, r1}
+    .Lsdiv64_an:
+      cmp r4, #0
+      beq .Lsdiv64_go
+      bl muro_neg64
+    .Lsdiv64_go:
+      bl muro_udiv64
+      cmp r6, #0
+      beq .Lsdiv64_out
+      push {r0, r3}
+      movs r0, r1
+      movs r1, r2
+      bl muro_neg64
+      movs r2, r1
+      movs r1, r0
+      pop {r0, r3}
+    .Lsdiv64_out:
+      pop {r4, r5, r6, pc}
+    .Lsdiv64_bad:
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+      pop {r4, r5, r6, pc}
+    .size muro_sdiv64, .-muro_sdiv64
+    """
+  end
+
+  # Same calling convention as `muro_sdiv64`. The remainder takes the
+  # sign of the dividend.
+  defp helper("muro_srem64") do
+    """
+    .text
+    .align 1
+    .type muro_srem64, %function
+    .thumb_func
+    muro_srem64:
+      push {r4, r5, r6, lr}
+      lsrs r4, r1, #31
+      lsrs r5, r3, #31
+      movs r6, r2
+      orrs r6, r3
+      beq .Lsrem64_bad
+      movs r6, r2
+      adds r6, #1
+      bne .Lsrem64_abs
+      movs r6, r3
+      adds r6, #1
+      bne .Lsrem64_abs
+      cmp r0, #0
+      bne .Lsrem64_abs
+      lsrs r6, r1, #31
+      beq .Lsrem64_abs
+      lsls r6, r1, #1
+      bne .Lsrem64_abs
+      b .Lsrem64_bad
+    .Lsrem64_abs:
+      cmp r5, #0
+      beq .Lsrem64_an
+      push {r0, r1}
+      movs r0, r2
+      movs r1, r3
+      bl muro_neg64
+      movs r2, r0
+      movs r3, r1
+      pop {r0, r1}
+    .Lsrem64_an:
+      cmp r4, #0
+      beq .Lsrem64_go
+      bl muro_neg64
+    .Lsrem64_go:
+      bl muro_urem64
+      cmp r4, #0
+      beq .Lsrem64_out
+      push {r0, r3}
+      movs r0, r1
+      movs r1, r2
+      bl muro_neg64
+      movs r2, r1
+      movs r1, r0
+      pop {r0, r3}
+    .Lsrem64_out:
+      pop {r4, r5, r6, pc}
+    .Lsrem64_bad:
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+      pop {r4, r5, r6, pc}
+    .size muro_srem64, .-muro_srem64
+    """
+  end
+
+  # r0:r1 + r2:r3 into tag r0, low r1, high r2. Tag 0 when the signed
+  # sum is outside [-2^63, 2^63-1]: the operand signs match and the
+  # result sign does not.
+  defp helper("muro_scadd64") do
+    """
+    .text
+    .align 1
+    .type muro_scadd64, %function
+    .thumb_func
+    muro_scadd64:
+      push {r4, r5}
+      lsrs r4, r1, #31
+      lsrs r5, r3, #31
+      adds r0, r0, r2
+      adcs r1, r1, r3
+      lsrs r2, r1, #31
+      cmp r4, r5
+      bne .Lscadd64_ok
+      cmp r4, r2
+      beq .Lscadd64_ok
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+      pop {r4, r5}
+      bx lr
+    .Lscadd64_ok:
+      movs r2, r1
+      movs r1, r0
+      movs r0, #1
+      pop {r4, r5}
+      bx lr
+    .size muro_scadd64, .-muro_scadd64
+    """
+  end
+
+  # Overflow when the operand signs differ and the result sign differs
+  # from the minuend.
+  defp helper("muro_scsub64") do
+    """
+    .text
+    .align 1
+    .type muro_scsub64, %function
+    .thumb_func
+    muro_scsub64:
+      push {r4, r5}
+      lsrs r4, r1, #31
+      lsrs r5, r3, #31
+      subs r0, r0, r2
+      sbcs r1, r1, r3
+      lsrs r2, r1, #31
+      cmp r4, r5
+      beq .Lscsub64_ok
+      cmp r4, r2
+      beq .Lscsub64_ok
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+      pop {r4, r5}
+      bx lr
+    .Lscsub64_ok:
+      movs r2, r1
+      movs r1, r0
+      movs r0, #1
+      pop {r4, r5}
+      bx lr
+    .size muro_scsub64, .-muro_scsub64
+    """
+  end
+
+  # The low 64 bits of the product fit the signed range exactly when
+  # dividing that product by the second operand returns the first.
+  # A zero second operand is `wsome` of zero. `muro_sdiv64` reports the
+  # minimum over -1 as empty, which is the one product that does not fit.
+  defp helper("muro_scmul64") do
+    """
+    .text
+    .align 1
+    .type muro_scmul64, %function
+    .thumb_func
+    muro_scmul64:
+      push {r4, r5, r6, lr}
+      movs r4, r2
+      orrs r4, r3
+      beq .Lscmul64_zero
+      sub sp, #16
+      str r0, [sp, #0]
+      str r1, [sp, #4]
+      str r2, [sp, #8]
+      str r3, [sp, #12]
+      bl muro_umul64
+      movs r4, r0
+      movs r5, r1
+      ldr r2, [sp, #8]
+      ldr r3, [sp, #12]
+      movs r0, r4
+      movs r1, r5
+      bl muro_sdiv64
+      cmp r0, #0
+      beq .Lscmul64_bad
+      ldr r3, [sp, #0]
+      cmp r1, r3
+      bne .Lscmul64_bad
+      ldr r3, [sp, #4]
+      cmp r2, r3
+      bne .Lscmul64_bad
+      movs r0, #1
+      movs r1, r4
+      movs r2, r5
+      add sp, #16
+      b .Lscmul64_out
+    .Lscmul64_bad:
+      movs r0, #0
+      movs r1, #0
+      movs r2, #0
+      add sp, #16
+      b .Lscmul64_out
+    .Lscmul64_zero:
+      movs r0, #1
+      movs r1, #0
+      movs r2, #0
+    .Lscmul64_out:
+      pop {r4, r5, r6, pc}
+    .size muro_scmul64, .-muro_scmul64
     """
   end
 

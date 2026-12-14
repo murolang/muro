@@ -28,7 +28,7 @@ defmodule Muro.ArchiveTest do
       |> Muro.Test.MixOutput.drop_project_headers()
 
     assert out ==
-             "Muro v#{version}\nmix muro.check  mix muro.mutate  mix muro.synth  mix muro.fill  mix muro.emit  mix muro.gen  mix muro.init  mix muro.deps.get\n"
+             "Muro v#{version}\nmix muro.check  mix muro.mutate  mix muro.synth  mix muro.fill  mix muro.trace  mix muro.emit  mix muro.gen  mix muro.init  mix muro.deps.get  mix muro.agree\n"
   end
 
   test "mix muro rejects unknown arguments" do
@@ -47,7 +47,8 @@ defmodule Muro.ArchiveTest do
       capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
       |> Muro.Test.MixOutput.drop_project_headers()
 
-    assert out =~ "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
+    assert out =~
+             "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n"
   end
 
   test "mix muro.check prints exactly two lines for a book without packages" do
@@ -60,7 +61,8 @@ defmodule Muro.ArchiveTest do
       capture_io(fn -> assert Mix.Tasks.Muro.Check.run([path]) == :ok end)
       |> Muro.Test.MixOutput.drop_project_headers()
 
-    assert out == "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
+    assert out ==
+             "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n"
   end
 
   test "mix muro.check with no path prints exactly two lines" do
@@ -70,7 +72,8 @@ defmodule Muro.ArchiveTest do
       capture_io(fn -> assert Mix.Tasks.Muro.Check.run([]) == :ok end)
       |> Muro.Test.MixOutput.drop_project_headers()
 
-    assert out == "Muro v#{version}\nAll terms check. Evidence never becomes a run.\n"
+    assert out ==
+             "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n"
   end
 
   test "mix muro.check prints the version when the book is refused" do

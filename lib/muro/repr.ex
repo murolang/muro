@@ -17,14 +17,27 @@ defmodule Muro.Repr do
 
   An ambiguous repr is refused here, at check time, and the message names
   both constructors. A `Nat` is a non-negative integer on both sides, so
-  `integer` decodes to the same integer. `@muro_repr_nat_max` (1_000_000)
-  bounds how many interned names a table may hold.
+  `integer` decodes to the same integer. `timestamp`, `timestamp minutes`,
+  and `integer string` are the other `Nat` shapes. `@muro_repr_nat_max`
+  (1_000_000) bounds how many interned names a table may hold. It does not
+  bound `timestamp`, and it does not bound `integer` or `integer string`.
+  `integer wide`, `integer to N`, `decimal`, and `signed` carry their own
+  bound. That bound is 1_000_000 unless the shape says `wide` or `to N`.
+
+  A constructor field of type `Le a b` from `std:le.muro`, where `a` and
+  `b` are numerals or earlier `Nat` fields of that constructor, binds no
+  host key. A numeral is a closed `0`, a closed decimal, or a closed
+  chain of `suc` over a numeral. A chain of `suc` over an earlier `Nat`
+  field is that field plus one for each `suc`. Decode computes the
+  inequality and refuses the value when it does not hold. Encode drops
+  the field.
   """
 
-  alias Muro.{Emit, Print}
+  alias Muro.{Emit, Print, Std}
 
-  @shape_words ~w(boolean integer nil list optional nullable tuple map open interned map_of else)
+  @shape_words ~w(boolean integer nil list optional nullable tuple map open interned map_of else timestamp minutes decimal signed)
   @nat_max 1_000_000
+  @decimal_scale_max 18
 
   @helper_names %{
     nat: ~w(muro_repr_decode_nat muro_repr_encode_nat),
@@ -46,7 +59,16 @@ defmodule Muro.Repr do
       ~w(muro_repr_bin_from muro_repr_bin_digits muro_repr_bin_build muro_repr_bin_index muro_repr_bin_collect muro_repr_bin_fold),
     map_of:
       ~w(muro_repr_map_of_decode muro_repr_map_of_walk muro_repr_map_pack muro_repr_map_of_encode muro_repr_map_of_walk_enc muro_repr_map_put muro_repr_wire_order),
-    fallback: ~w(muro_repr_else)
+    fallback: ~w(muro_repr_else),
+    timestamp:
+      ~w(muro_repr_decode_timestamp muro_repr_encode_timestamp muro_repr_parse_timestamp muro_repr_timestamp_parts muro_repr_format_timestamp muro_repr_exact_fraction? muro_repr_offset_seconds muro_repr_civil_seconds muro_repr_pad),
+    timestamp_minutes: ~w(muro_repr_decode_timestamp_minutes muro_repr_encode_timestamp_minutes),
+    integer_string:
+      ~w(muro_repr_decode_integer_string muro_repr_encode_integer_string muro_repr_digits? muro_repr_digits_rest?),
+    number:
+      ~w(muro_repr_decode_num muro_repr_encode_num muro_repr_take muro_repr_take_int muro_repr_take_int_string muro_repr_take_dec muro_repr_take_float muro_repr_split_sign muro_repr_sign_of muro_repr_num_digits? muro_repr_user_dec muro_repr_dec_body muro_repr_take_digits muro_repr_scaled muro_repr_pow10 muro_repr_host_dec muro_repr_parse_host muro_repr_split_exp muro_repr_exp_int muro_repr_shift_point muro_repr_trim_dec muro_repr_exact_dec? muro_repr_norm_text muro_repr_shortest_text muro_repr_fixed_text muro_repr_signed_int muro_repr_signed_text),
+    signed_num: ~w(muro_repr_encode_signed_value),
+    le: ~w(muro_repr_le)
   }
 
   @doc """
@@ -151,7 +173,9 @@ defmodule Muro.Repr do
           snake(Map.get(e, :name, "")) == fun
       end)
 
-    hit = Enum.find(runs, fn {_src, em} -> em == dec or em == enc end)
+    hosts = le_host_names(codec, dec, enc)
+
+    hit = Enum.find(runs, fn {_src, em} -> em == dec or em == enc or em in hosts end)
     helper = helper_hit(feats, runs)
 
     cond do
@@ -207,10 +231,13 @@ defmodule Muro.Repr do
         {:error, blame(d, "#{d.name} has indices")}
 
       :nat ->
-        if d.body == {:integer} do
-          {:ok, {:nat}}
-        else
-          {:error, blame(d, "Nat is represented by integer")}
+        case d.body do
+          {:integer} -> {:ok, {:nat}}
+          {:timestamp} -> {:ok, {:timestamp}}
+          {:timestamp_minutes} -> {:ok, {:timestamp_minutes}}
+          {:integer_string} -> {:ok, {:integer_string}}
+          {:signed, _} -> {:error, blame(d, signed_only_msg())}
+          other -> compile_nat_number(other, d)
         end
 
       {:data, data} ->
@@ -240,6 +267,14 @@ defmodule Muro.Repr do
 
   defp consumes?({:boolean}, _ctx, _seen), do: true
   defp consumes?({:integer}, _ctx, _seen), do: true
+  defp consumes?({:timestamp}, _ctx, _seen), do: true
+  defp consumes?({:timestamp_minutes}, _ctx, _seen), do: true
+  defp consumes?({:integer_string}, _ctx, _seen), do: true
+  defp consumes?({:integer, _}, _ctx, _seen), do: true
+  defp consumes?({:integer_string, _}, _ctx, _seen), do: true
+  defp consumes?({:decimal, _, _}, _ctx, _seen), do: true
+  defp consumes?({:decimal_string, _, _}, _ctx, _seen), do: true
+  defp consumes?({:signed, _}, _ctx, _seen), do: true
   defp consumes?({nil}, _ctx, _seen), do: true
   defp consumes?({:atom, _}, _ctx, _seen), do: true
   defp consumes?({:string, _}, _ctx, _seen), do: true
@@ -273,6 +308,20 @@ defmodule Muro.Repr do
   end
 
   defp consumes?(_shape, _ctx, _seen), do: true
+
+  defp compile_body({:signed, inner}, data, ctx) do
+    case sign_data(data, ctx) do
+      {:ok, neg, pos} ->
+        case num_shape(inner) do
+          {:ok, codec} -> {:ok, {:signed_num, neg, pos, codec}}
+          {:error, msg} -> {:error, blame(ctx, msg)}
+          :no -> {:error, blame(ctx, "signed is followed by integer or decimal")}
+        end
+
+      :no ->
+        {:error, blame(ctx, signed_only_msg())}
+    end
+  end
 
   defp compile_body({:boolean}, data, ctx) do
     if bool_data?(data, ctx) do
@@ -348,6 +397,10 @@ defmodule Muro.Repr do
     {:unwrap, ctor, {:interned, kind, reserved}}
   end
 
+  defp reserve_arm({:with_le, inner, layout}, reserved) do
+    {:with_le, reserve_arm(inner, reserved), layout}
+  end
+
   defp reserve_arm(arm, _reserved), do: arm
 
   defp interned_body_msg(name, n) do
@@ -368,24 +421,29 @@ defmodule Muro.Repr do
   end
 
   defp compile_single(ctor, shape, ctx) do
-    fields = ctor_fields(ctx.data, ctor, ctx)
+    {host, layout} = field_layout(ctx.data, ctor, ctx)
 
-    cond do
-      match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
-        compile_ctor_shape(ctor, shape, ctx, :single)
+    result =
+      cond do
+        match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
+          compile_ctor_shape(ctor, shape, ctx, :single)
 
-      fields == [] ->
-        compile_const_ctor(ctor, shape, ctx)
+        host == [] ->
+          compile_const_ctor(ctor, shape, ctx)
 
-      length(fields) == 1 and not const_shape?(shape) ->
-        case compile_field(shape, hd_field(fields), 0, %{ctx | in_map: false, ctor: ctor.name}) do
-          {:ok, inner} -> {:ok, {:wrap, ctor_atom(ctor.name), inner}}
-          {:error, _} = err -> err
-        end
+        length(host) == 1 and not const_shape?(shape) ->
+          {ty, idx} = hd(host)
 
-      true ->
-        {:error, count_msg(ctx, ctor.name, length(fields), bind_count(components_of(shape)))}
-    end
+          case compile_field(shape, ty, idx, %{ctx | in_map: false, ctor: ctor.name}) do
+            {:ok, inner} -> {:ok, {:wrap, ctor_atom(ctor.name), inner}}
+            {:error, _} = err -> err
+          end
+
+        true ->
+          {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
+      end
+
+    attach_le(result, layout)
   end
 
   defp compile_ctor_shape(ctor, {:else, _, _}, ctx, _where) do
@@ -396,26 +454,33 @@ defmodule Muro.Repr do
      )}
   end
 
-  defp compile_ctor_shape(ctor, shape, ctx, _where) do
-    fields = ctor_fields(ctx.data, ctor, ctx)
+  defp compile_ctor_shape(ctor, shape, ctx, where) do
+    {host, layout} = field_layout(ctx.data, ctor, ctx)
     ctx = %{ctx | ctor: ctor.name, in_map: false}
 
-    cond do
-      fields == [] ->
-        compile_const_ctor(ctor, shape, ctx)
+    result =
+      cond do
+        match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
+          compile_wrap(ctor, shape, host, ctx)
 
-      match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
-        compile_wrap(ctor, shape, fields, ctx)
+        host == [] ->
+          compile_const_ctor(ctor, shape, ctx)
 
-      length(fields) == 1 and not const_shape?(shape) ->
-        case compile_field(shape, hd_field(fields), 0, ctx) do
-          {:ok, inner} -> {:ok, {:unwrap, ctor_atom(ctor.name), inner}}
-          {:error, _} = err -> err
-        end
+        length(host) == 1 and not const_shape?(shape) ->
+          {ty, idx} = hd(host)
 
-      true ->
-        {:error, count_msg(ctx, ctor.name, length(fields), bind_count(components_of(shape)))}
-    end
+          case compile_field(shape, ty, idx, ctx) do
+            {:ok, inner} -> {:ok, {:unwrap, ctor_atom(ctor.name), inner}}
+            {:error, _} = err -> err
+          end
+
+        true ->
+          {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
+      end
+
+    # `compile_single` attaches the evidence once. A choice arm attaches
+    # its own. Doing both would wrap the codec twice.
+    if where == :choice, do: attach_le(result, layout), else: result
   end
 
   defp compile_const_ctor(ctor, shape, ctx) do
@@ -458,20 +523,20 @@ defmodule Muro.Repr do
     if got != length(fields) do
       {:error, count_msg(ctx, ctor, length(fields), got)}
     else
-      bind_comp(shapes, fields, 0, [], %{ctx | ctor: ctor, in_map: false})
+      bind_comp(shapes, fields, [], %{ctx | ctor: ctor, in_map: false})
     end
   end
 
-  defp bind_comp([], [], _i, acc, _ctx), do: {:ok, Enum.reverse(acc)}
+  defp bind_comp([], [], acc, _ctx), do: {:ok, Enum.reverse(acc)}
 
-  defp bind_comp([shape | shapes], fields, i, acc, ctx) do
+  defp bind_comp([shape | shapes], fields, acc, ctx) do
     if const_shape?(shape) do
-      bind_comp(shapes, fields, i, [{:tag, const_literal(shape)} | acc], ctx)
+      bind_comp(shapes, fields, [{:tag, const_literal(shape)} | acc], ctx)
     else
-      [ty | rest] = fields
+      [{ty, idx} | rest] = fields
 
-      case compile_field(shape, ty, i, ctx) do
-        {:ok, codec} -> bind_comp(shapes, rest, i + 1, [{:field, codec} | acc], ctx)
+      case compile_field(shape, ty, idx, ctx) do
+        {:ok, codec} -> bind_comp(shapes, rest, [{:field, codec} | acc], ctx)
         {:error, _} = err -> err
       end
     end
@@ -493,7 +558,7 @@ defmodule Muro.Repr do
         if got != length(fields) do
           {:error, count_msg(ctx, ctor, length(fields), got)}
         else
-          bind_map_entries(entries, fields, 0, [], %{ctx | ctor: ctor})
+          bind_map_entries(entries, fields, [], %{ctx | ctor: ctor})
         end
 
       key ->
@@ -501,30 +566,30 @@ defmodule Muro.Repr do
     end
   end
 
-  defp bind_map_entries([], [], _i, acc, _ctx), do: {:ok, Enum.reverse(acc)}
+  defp bind_map_entries([], [], acc, _ctx), do: {:ok, Enum.reverse(acc)}
 
-  defp bind_map_entries([{key, shape} | entries], fields, i, acc, ctx) do
+  defp bind_map_entries([{key, shape} | entries], fields, acc, ctx) do
     cond do
       const_shape?(shape) ->
-        bind_map_entries(entries, fields, i, [{:tag, key, const_literal(shape)} | acc], ctx)
+        bind_map_entries(entries, fields, [{:tag, key, const_literal(shape)} | acc], ctx)
 
       match?({:optional, _}, shape) ->
-        [ty | rest] = fields
+        [{ty, idx} | rest] = fields
 
-        case compile_field(shape, ty, i, %{ctx | in_map: true}) do
+        case compile_field(shape, ty, idx, %{ctx | in_map: true}) do
           {:ok, codec} ->
-            bind_map_entries(entries, rest, i + 1, [put_key(codec, key) | acc], ctx)
+            bind_map_entries(entries, rest, [put_key(codec, key) | acc], ctx)
 
           {:error, _} = err ->
             err
         end
 
       true ->
-        [ty | rest] = fields
+        [{ty, idx} | rest] = fields
 
-        case compile_field(shape, ty, i, %{ctx | in_map: false}) do
+        case compile_field(shape, ty, idx, %{ctx | in_map: false}) do
           {:ok, codec} ->
-            bind_map_entries(entries, rest, i + 1, [{:field, key, codec} | acc], ctx)
+            bind_map_entries(entries, rest, [{:field, key, codec} | acc], ctx)
 
           {:error, _} = err ->
             err
@@ -552,6 +617,65 @@ defmodule Muro.Repr do
 
   defp suit({:integer}, :nat, _i, _ctx), do: {:ok, {:nat}}
   defp suit({:integer}, ty, i, ctx), do: outside(ctx, i, ty, "integer")
+
+  defp suit({:timestamp}, :nat, _i, _ctx), do: {:ok, {:timestamp}}
+  defp suit({:timestamp}, ty, i, ctx), do: outside(ctx, i, ty, "timestamp")
+
+  defp suit({:timestamp_minutes}, :nat, _i, _ctx), do: {:ok, {:timestamp_minutes}}
+  defp suit({:timestamp_minutes}, ty, i, ctx), do: outside(ctx, i, ty, "timestamp minutes")
+
+  defp suit({:integer_string}, :nat, _i, _ctx), do: {:ok, {:integer_string}}
+  defp suit({:integer_string}, ty, i, ctx), do: outside(ctx, i, ty, "integer string")
+
+  defp suit({:integer, _} = shape, :nat, _i, ctx) do
+    case num_shape(shape) do
+      {:ok, codec} -> {:ok, codec}
+      {:error, msg} -> {:error, blame(ctx, msg)}
+    end
+  end
+
+  defp suit({:integer, _} = shape, ty, i, ctx),
+    do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
+
+  defp suit({:integer_string, _} = shape, :nat, _i, ctx) do
+    case num_shape(shape) do
+      {:ok, codec} -> {:ok, codec}
+      {:error, msg} -> {:error, blame(ctx, msg)}
+    end
+  end
+
+  defp suit({:integer_string, _} = shape, ty, i, ctx),
+    do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
+
+  defp suit({:decimal, _, _} = shape, :nat, _i, ctx), do: suit_number(shape, ctx)
+
+  defp suit({:decimal, _, _} = shape, ty, i, ctx),
+    do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
+
+  defp suit({:decimal_string, _, _} = shape, :nat, _i, ctx), do: suit_number(shape, ctx)
+
+  defp suit({:decimal_string, _, _} = shape, ty, i, ctx),
+    do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
+
+  defp suit({:signed, inner}, ty, i, ctx) do
+    case sign_view(ty, ctx) do
+      {:ok, neg, pos} ->
+        case num_shape(inner) do
+          {:ok, codec} ->
+            {:ok, {:signed_num, neg, pos, codec}}
+
+          {:error, msg} ->
+            {:error, blame(ctx, field_prefix(ctx, i) <> msg)}
+
+          :no ->
+            {:error,
+             blame(ctx, field_prefix(ctx, i) <> "signed is followed by integer or decimal")}
+        end
+
+      :no ->
+        {:error, blame(ctx, signed_field_msg(ctx, i, ty))}
+    end
+  end
 
   defp suit({:interned}, ty, i, ctx) do
     cond do
@@ -689,7 +813,7 @@ defmodule Muro.Repr do
 
   defp vocabulary?(ty, ctx) do
     ty == :nat or bare_bool?(ty, ctx) or bare_type?(ty) or list_view(ty, ctx) != :no or
-      maybe_view(ty, ctx) != :no
+      maybe_view(ty, ctx) != :no or sign_view(ty, ctx) != :no
   end
 
   defp suit_msg(ctx, i, ty, what) do
@@ -750,6 +874,16 @@ defmodule Muro.Repr do
   defp else_what({:map, _, _}), do: "map"
   defp else_what({:map_of, _, _}), do: "map_of"
   defp else_what({:interned}), do: "interned string"
+  defp else_what({:timestamp}), do: "timestamp"
+  defp else_what({:timestamp_minutes}), do: "timestamp minutes"
+  defp else_what({:integer_string}), do: "integer string"
+  defp else_what({:integer, :wide}), do: "integer wide"
+  defp else_what({:integer, {:to, n}}), do: "integer to #{n}"
+  defp else_what({:integer_string, :wide}), do: "integer string wide"
+  defp else_what({:integer_string, {:to, n}}), do: "integer string to #{n}"
+  defp else_what({:decimal, _, _}), do: "decimal"
+  defp else_what({:decimal_string, _, _}), do: "decimal string"
+  defp else_what({:signed, _}), do: "signed"
   defp else_what({:choice, _}), do: "a choice"
   defp else_what({:else, _, _}), do: "else"
   defp else_what(_), do: "that shape"
@@ -1009,6 +1143,89 @@ defmodule Muro.Repr do
     end)
   end
 
+  # Two constructors, declaration order, each with one host Nat field.
+  # The first is negative and the second is non-negative. An erased
+  # field is not a host field. A parameter or an index is not this shape.
+  defp sign_data(data, ctx) do
+    if data.params == [] and Map.get(data, :indices, []) == [] and length(data.ctors) == 2 do
+      case ctor_infos(data, ctx) do
+        [%{name: neg, fields: [:nat]}, %{name: pos, fields: [:nat]}] ->
+          {:ok, ctor_atom(neg), ctor_atom(pos)}
+
+        _ ->
+          :no
+      end
+    else
+      :no
+    end
+  end
+
+  defp sign_view({:ty, name}, ctx) do
+    case find_data(ctx.book, name) do
+      nil -> :no
+      data -> sign_data(data, ctx)
+    end
+  end
+
+  defp sign_view(_, _), do: :no
+
+  defp signed_only_msg do
+    "signed is only for a type with two constructors that each take one Nat; the first is negative and the second is non-negative"
+  end
+
+  defp signed_field_msg(ctx, i, ty) do
+    field_prefix(ctx, i) <>
+      "has type #{show_ty(ty)}, which does not suit signed; " <> signed_only_msg()
+  end
+
+  defp field_prefix(ctx, i), do: "constructor #{ctx.ctor} field #{i} "
+
+  defp compile_nat_number(shape, d) do
+    case num_shape(shape) do
+      {:ok, codec} -> {:ok, codec}
+      {:error, msg} -> {:error, blame(d, msg)}
+      :no -> {:error, blame(d, "Nat is represented by integer")}
+    end
+  end
+
+  defp suit_number(shape, ctx) do
+    case num_shape(shape) do
+      {:ok, codec} -> {:ok, codec}
+      {:error, msg} -> {:error, blame(ctx, msg)}
+    end
+  end
+
+  # Plain `integer` and `integer string` are not this codec. They keep
+  # the shapes the hosts already emit. A new number shape carries the
+  # bound every host applies: 1_000_000, `wide`, or `to N`.
+  defp num_shape({:integer}), do: {:ok, {:num, :int, 0, @nat_max}}
+  defp num_shape({:integer_string}), do: {:ok, {:num, :str, 0, @nat_max}}
+  defp num_shape({:integer, bound}), do: bound_num(:int, 0, bound)
+  defp num_shape({:integer_string, bound}), do: bound_num(:str, 0, bound)
+  defp num_shape({:decimal, scale, bound}), do: scale_num(:dec, scale, bound)
+  defp num_shape({:decimal_string, scale, bound}), do: scale_num(:dec_str, scale, bound)
+  defp num_shape(_), do: :no
+
+  defp scale_num(wire, scale, bound)
+       when is_integer(scale) and scale >= 1 and scale <= @decimal_scale_max do
+    case bound do
+      :cap -> {:ok, {:num, wire, scale, @nat_max}}
+      other -> bound_num(wire, scale, other)
+    end
+  end
+
+  defp scale_num(_wire, 0, _bound), do: {:error, "decimal scale is 0; a whole number is integer"}
+
+  defp scale_num(_wire, scale, _bound),
+    do: {:error, "decimal scale is #{scale}; the scale is 1 through #{@decimal_scale_max}"}
+
+  defp bound_num(wire, scale, :wide), do: {:ok, {:num, wire, scale, :wide}}
+
+  defp bound_num(wire, scale, {:to, n}) when is_integer(n) and n >= 1,
+    do: {:ok, {:num, wire, scale, n}}
+
+  defp bound_num(_wire, _scale, {:to, n}), do: {:error, "bound is #{n}; the bound is at least 1"}
+
   defp bool_data?(data, ctx) do
     names = data.ctors |> Enum.map(& &1.name) |> Enum.sort()
 
@@ -1139,6 +1356,10 @@ defmodule Muro.Repr do
   defp alt_class({:atom, _}), do: :atom
   defp alt_class({:string, _}), do: :string
   defp alt_class({:interned, _}), do: :string
+  defp alt_class(:timestamp), do: :string
+  defp alt_class(:timestamp_minutes), do: :string
+  defp alt_class(:integer_string), do: :string
+  defp alt_class(:decimal_text), do: :string
   defp alt_class(:integer), do: :integer
   defp alt_class(:list), do: :list
   defp alt_class({:tuple, _}), do: :tuple
@@ -1148,6 +1369,15 @@ defmodule Muro.Repr do
 
   defp alts({:boolean}, _ctx, seen), do: {:ok, [{:atom, "true"}, {:atom, "false"}], seen}
   defp alts({:integer}, _ctx, seen), do: {:ok, [:integer], seen}
+  defp alts({:timestamp}, _ctx, seen), do: {:ok, [:timestamp], seen}
+  defp alts({:timestamp_minutes}, _ctx, seen), do: {:ok, [:timestamp_minutes], seen}
+  defp alts({:integer_string}, _ctx, seen), do: {:ok, [:integer_string], seen}
+  defp alts({:integer, _}, _ctx, seen), do: {:ok, [:integer], seen}
+  defp alts({:integer_string, _}, _ctx, seen), do: {:ok, [:integer_string], seen}
+  # A decimal number is an integer or a decimal string, so it overlaps both classes.
+  defp alts({:decimal, _, _}, _ctx, seen), do: {:ok, [:integer, :decimal_text], seen}
+  defp alts({:decimal_string, _, _}, _ctx, seen), do: {:ok, [:decimal_text], seen}
+  defp alts({:signed, inner}, ctx, seen), do: alts(inner, ctx, seen)
   defp alts({nil}, _ctx, seen), do: {:ok, [nil], seen}
   defp alts({:atom, n}, _ctx, seen), do: {:ok, [{:atom, n}], seen}
   defp alts({:string, s}, _ctx, seen), do: {:ok, [{:string, s}], seen}
@@ -1266,6 +1496,36 @@ defmodule Muro.Repr do
       {:integer} ->
         "integer"
 
+      {:timestamp} ->
+        "timestamp"
+
+      {:timestamp_minutes} ->
+        "timestamp minutes"
+
+      {:integer_string} ->
+        "integer string"
+
+      {:integer, :wide} ->
+        "integer wide"
+
+      {:integer, {:to, n}} ->
+        "integer to #{n}"
+
+      {:integer_string, :wide} ->
+        "integer string wide"
+
+      {:integer_string, {:to, n}} ->
+        "integer string to #{n}"
+
+      {:decimal, scale, bound} ->
+        decimal_name("decimal", scale, bound)
+
+      {:decimal_string, scale, bound} ->
+        decimal_name("decimal string", scale, bound)
+
+      {:signed, inner} ->
+        signed_name(inner)
+
       {:boolean} ->
         "boolean"
 
@@ -1370,6 +1630,12 @@ defmodule Muro.Repr do
   defp db_node?(_), do: false
 
   defp ctor_fields(data, ctor, ctx) do
+    Enum.map(ctor_slots(data, ctor, ctx), fn {_name, ty} -> ty end)
+  end
+
+  # `{binder, type}` in telescope order. A named book records an earlier
+  # field as `{:binder, name}`, the way the de Bruijn book already does.
+  defp ctor_slots(data, ctor, ctx) do
     case ctx.form do
       :db ->
         n = length(data.params)
@@ -1380,10 +1646,114 @@ defmodule Muro.Repr do
 
       :named ->
         pnames = Enum.map(data.params, fn {_, x, _} -> x end)
-        {fields, _} = split_named(ctor.type, pnames)
+        {fields, _} = split_named(ctor.type, pnames, [])
         fields
     end
   end
+
+  # Host fields are what the shape binds. A field `Le a b` from
+  # `std:le.muro` binds nothing when `a` and `b` are numerals or earlier
+  # `Nat` fields of this constructor. A closed chain of `suc` is a
+  # numeral. A chain of `suc` over an earlier `Nat` field is that field
+  # plus one for each `suc`.
+  defp field_layout(data, ctor, ctx) do
+    {host, layout, _} =
+      ctor_slots(data, ctor, ctx)
+      |> Enum.with_index()
+      |> Enum.reduce({[], [], %{}}, fn {{name, ty}, decl}, {host, layout, env} ->
+        case le_ends(ty, env, ctx.book) do
+          {:ok, left, right} ->
+            {host, layout ++ [{:le, decl, left, right}], env}
+
+          :no ->
+            i = length(host)
+
+            env =
+              cond do
+                not is_binary(name) -> env
+                ty == :nat -> Map.put(env, name, i)
+                true -> Map.delete(env, name)
+              end
+
+            {host ++ [{ty, decl}], layout ++ [{:host, i}], env}
+        end
+      end)
+
+    {host, layout}
+  end
+
+  # The loader stamps each definition with the file that declared it.
+  # `std:le.muro` is that stamp for the library `Le`. A definition of
+  # the same name in another file is a different spec.
+  defp le_ends({:app, {:app, {:ty, "Le"}, a}, b}, env, book) do
+    if std_le?(book) do
+      with {:ok, left} <- nat_end(a, env),
+           {:ok, right} <- nat_end(b, env) do
+        {:ok, left, right}
+      else
+        _ -> :no
+      end
+    else
+      :no
+    end
+  end
+
+  defp le_ends(_, _, _), do: :no
+
+  defp std_le?(book) when is_list(book) do
+    file = Std.id("le.muro")
+
+    Enum.any?(book, fn d ->
+      Map.get(d, :name) == "Le" and Map.get(d, :mode) == :spec and Map.get(d, :file) == file
+    end)
+  end
+
+  # A closed `0` is `:ze`. A closed decimal is `{:nat, n}`. A closed
+  # chain of `suc` over either is that value plus one per `suc`. The
+  # same chain over an earlier `Nat` field is that field plus one per
+  # `suc`. Anything else, a defined name or a computed term included,
+  # is not an endpoint.
+  defp nat_end(t, env), do: nat_spine(t, env, 0)
+
+  defp nat_spine({:su, t}, env, k), do: nat_spine(t, env, k + 1)
+  defp nat_spine(:ze, _env, k), do: {:ok, {:n, k}}
+
+  defp nat_spine({:nat, n}, _env, k) when is_integer(n) and n >= 0, do: {:ok, {:n, n + k}}
+
+  defp nat_spine({:binder, name}, env, k) when is_binary(name) do
+    case Map.fetch(env, name) do
+      {:ok, i} -> {:ok, field_end(i, k)}
+      :error -> :no
+    end
+  end
+
+  defp nat_spine(_, _, _), do: :no
+
+  defp field_end(i, 0), do: {:f, i}
+  defp field_end(i, k) when is_integer(k) and k > 0, do: {:f, i, k}
+
+  defp attach_le({:ok, codec}, layout) do
+    if Enum.any?(layout, &match?({:le, _, _, _}, &1)) do
+      {:ok, {:with_le, codec, layout}}
+    else
+      {:ok, codec}
+    end
+  end
+
+  defp attach_le(other, _layout), do: other
+
+  defp le_host_names(codec, dec, enc) do
+    codec
+    |> le_ctors([])
+    |> Enum.flat_map(fn ctor ->
+      suffix = Atom.to_string(ctor)
+      ["muro_repr_host_#{dec}_#{suffix}", "muro_repr_host_#{enc}_value_#{suffix}"]
+    end)
+  end
+
+  defp le_ctors({:with_le, inner, _}, acc), do: [codec_ctor(inner) | acc]
+  defp le_ctors({:choice, arms}, acc), do: Enum.reduce(arms, acc, &le_ctors/2)
+  defp le_ctors(_, acc), do: acc
 
   defp drop_pi(ty, 0), do: ty
   defp drop_pi({:pi, _, _, _, b}, n) when n > 0, do: drop_pi(b, n - 1)
@@ -1392,22 +1762,40 @@ defmodule Muro.Repr do
 
   defp split_db({:ann, t, _}, env), do: split_db(t, env)
 
-  defp split_db({:pi, _, a, x, b}, env) do
+  # An erased field is not a host value. The binder stays in `env` so a
+  # later field's type still names it. Emit drops the same `:erased`
+  # positions (`q == :erased`). A grade pair is affine by the time a
+  # value is built, so it stays a field.
+  defp split_db({:pi, q, a, x, b}, env) do
     a1 = norm_db(a, env)
     {fs, ret} = split_db(b, [{:binder, x} | env])
-    {[a1 | fs], ret}
+
+    if q == :erased do
+      {fs, ret}
+    else
+      {[{binder_name(x), a1} | fs], ret}
+    end
   end
 
   defp split_db(ret, env), do: {[], norm_db(ret, env)}
 
-  defp split_named({:ann, t, _}, pnames), do: split_named(t, pnames)
+  defp split_named({:ann, t, _}, pnames, binders), do: split_named(t, pnames, binders)
 
-  defp split_named({:pi, _, a, _, b}, pnames) do
-    {fs, ret} = split_named(b, pnames)
-    {[norm_named(a, pnames) | fs], ret}
+  defp split_named({:pi, q, a, x, b}, pnames, binders) do
+    a1 = norm_named(a, pnames, binders)
+    {fs, ret} = split_named(b, pnames, [x | binders])
+
+    if q == :erased do
+      {fs, ret}
+    else
+      {[{binder_name(x), a1} | fs], ret}
+    end
   end
 
-  defp split_named(ret, pnames), do: {[], norm_named(ret, pnames)}
+  defp split_named(ret, pnames, binders), do: {[], norm_named(ret, pnames, binders)}
+
+  defp binder_name(name) when is_binary(name), do: name
+  defp binder_name(_), do: nil
 
   defp norm_db({:var, i}, env) when is_integer(i) do
     case Enum.at(env, i) do
@@ -1427,27 +1815,34 @@ defmodule Muro.Repr do
     do: {:pi, q, norm_db(a, env), x, norm_db(b, [{:binder, x} | env])}
 
   defp norm_db({:ann, t, _}, env), do: norm_db(t, env)
+  defp norm_db({:su, t}, env), do: {:su, norm_db(t, env)}
   defp norm_db(other, _env), do: other
 
-  defp norm_named({:var, n}, pnames) when is_binary(n) do
-    if n in pnames, do: {:param, n}, else: {:ty, n}
+  defp norm_named({:var, n}, pnames, binders) when is_binary(n) do
+    cond do
+      n in binders -> {:binder, n}
+      n in pnames -> {:param, n}
+      true -> {:ty, n}
+    end
   end
 
-  defp norm_named({:app, f, a}, pnames), do: {:app, norm_named(f, pnames), norm_named(a, pnames)}
+  defp norm_named({:app, f, a}, pnames, binders),
+    do: {:app, norm_named(f, pnames, binders), norm_named(a, pnames, binders)}
 
-  defp norm_named({:prod, a, b}, pnames),
-    do: {:prod, norm_named(a, pnames), norm_named(b, pnames)}
+  defp norm_named({:prod, a, b}, pnames, binders),
+    do: {:prod, norm_named(a, pnames, binders), norm_named(b, pnames, binders)}
 
-  defp norm_named({:stream, a}, pnames), do: {:stream, norm_named(a, pnames)}
+  defp norm_named({:stream, a}, pnames, binders), do: {:stream, norm_named(a, pnames, binders)}
 
-  defp norm_named({:tensor, a, b}, pnames),
-    do: {:tensor, norm_named(a, pnames), norm_named(b, pnames)}
+  defp norm_named({:tensor, a, b}, pnames, binders),
+    do: {:tensor, norm_named(a, pnames, binders), norm_named(b, pnames, binders)}
 
-  defp norm_named({:pi, q, a, x, b}, pnames),
-    do: {:pi, q, norm_named(a, pnames), x, norm_named(b, pnames)}
+  defp norm_named({:pi, q, a, x, b}, pnames, binders),
+    do: {:pi, q, norm_named(a, pnames, binders), x, norm_named(b, pnames, [x | binders])}
 
-  defp norm_named({:ann, t, _}, pnames), do: norm_named(t, pnames)
-  defp norm_named(other, _pnames), do: other
+  defp norm_named({:ann, t, _}, pnames, binders), do: norm_named(t, pnames, binders)
+  defp norm_named({:su, t}, pnames, binders), do: {:su, norm_named(t, pnames, binders)}
+  defp norm_named(other, _pnames, _binders), do: other
 
   defp type_name({:ty, name}), do: name
   defp type_name(_), do: nil
@@ -1484,6 +1879,25 @@ defmodule Muro.Repr do
 
   defp show_ty(other), do: inspect(other)
 
+  defp decimal_name(word, scale, :cap), do: "#{word} #{scale}"
+  defp decimal_name(word, scale, :wide), do: "#{word} #{scale} wide"
+  defp decimal_name(word, scale, {:to, n}), do: "#{word} #{scale} to #{n}"
+
+  defp signed_name({:integer}), do: "signed"
+  defp signed_name({:integer, :wide}), do: "signed wide"
+  defp signed_name({:integer, {:to, n}}), do: "signed to #{n}"
+  defp signed_name({:integer_string}), do: "signed string"
+  defp signed_name({:integer_string, :wide}), do: "signed string wide"
+  defp signed_name({:integer_string, {:to, n}}), do: "signed string to #{n}"
+
+  defp signed_name({:decimal, scale, bound}),
+    do: "signed " <> decimal_name("decimal", scale, bound)
+
+  defp signed_name({:decimal_string, scale, bound}),
+    do: "signed " <> decimal_name("decimal string", scale, bound)
+
+  defp signed_name(_), do: "signed"
+
   # -- shapes ----------------------------------------------------------------
 
   defp const_shape?({nil}), do: true
@@ -1498,8 +1912,6 @@ defmodule Muro.Repr do
   defp components_of(shape), do: [shape]
 
   defp bind_count(shapes), do: Enum.count(shapes, &(not const_shape?(&1)))
-
-  defp hd_field([ty | _]), do: ty
 
   defp ctor_atom(name), do: String.to_atom(Emit.elixir_atom_name(name))
 
@@ -1536,6 +1948,24 @@ defmodule Muro.Repr do
     case codec do
       {:nat} ->
         acc |> MapSet.put(:nat) |> MapSet.put(:decode_nat)
+
+      {:timestamp} ->
+        MapSet.put(acc, :timestamp)
+
+      {:timestamp_minutes} ->
+        acc |> MapSet.put(:timestamp) |> MapSet.put(:timestamp_minutes)
+
+      {:integer_string} ->
+        MapSet.put(acc, :integer_string)
+
+      {:num, _, _, _} ->
+        MapSet.put(acc, :number)
+
+      {:signed_num, _, _, inner} ->
+        features(inner, MapSet.put(acc, :signed_num))
+
+      {:with_le, inner, _} ->
+        features(inner, MapSet.put(acc, :le))
 
       {:bool} ->
         MapSet.put(acc, :bool)
@@ -1674,6 +2104,53 @@ defmodule Muro.Repr do
     "defp #{name}(value, path, table), do: muro_repr_decode_nat(value, path, table)"
   end
 
+  defp render_decode(name, {:timestamp}, _plans) do
+    "defp #{name}(value, path, table), do: muro_repr_decode_timestamp(value, path, table)"
+  end
+
+  defp render_decode(name, {:timestamp_minutes}, _plans) do
+    "defp #{name}(value, path, table), do: muro_repr_decode_timestamp_minutes(value, path, table)"
+  end
+
+  defp render_decode(name, {:integer_string}, _plans) do
+    "defp #{name}(value, path, table), do: muro_repr_decode_integer_string(value, path, table)"
+  end
+
+  defp render_decode(name, {:num, wire, scale, max}, _plans) do
+    "defp #{name}(value, path, table), do: muro_repr_decode_num(value, path, table, #{inspect(wire)}, #{scale}, #{max_src(max)}, false)"
+  end
+
+  defp render_decode(name, {:signed_num, neg, pos, {:num, wire, scale, max}}, _plans) do
+    """
+    defp #{name}(value, path, table) do
+      case muro_repr_decode_num(value, path, table, #{inspect(wire)}, #{scale}, #{max_src(max)}, true) do
+        {:ok, :neg, mag, table} -> {:ok, {#{atom_src(neg)}, mag}, table}
+        {:ok, :pos, mag, table} -> {:ok, {#{atom_src(pos)}, mag}, table}
+        {:error, _} = err -> err
+      end
+    end
+    """
+    |> String.trim()
+  end
+
+  defp render_decode(name, {:with_le, inner, layout}, plans) do
+    host = le_host(name, inner)
+
+    """
+    #{render_decode(host, inner, plans)}
+
+    defp #{name}(value, path, table) do
+      case #{host}(value, path, table) do
+        {:ok, got, table} ->
+          #{le_case(inner, layout)}
+        {:error, _} = err ->
+          err
+      end
+    end
+    """
+    |> String.trim()
+  end
+
   defp render_decode(name, {:const, lit, ctor}, _plans) do
     """
     defp #{name}(#{inspect(lit)}, _path, table), do: {:ok, #{atom_src(ctor)}, table}
@@ -1765,6 +2242,18 @@ defmodule Muro.Repr do
     with_block(map_lines(entries, open?, plans), ctor_term(ctor, entries))
   end
 
+  defp arm_body({:with_le, inner, layout}, plans) do
+    """
+    case (#{arm_body(inner, plans)}) do
+      {:ok, got, table} ->
+        #{le_case(inner, layout)}
+      {:error, _} = err ->
+        err
+    end
+    """
+    |> String.trim()
+  end
+
   defp arm_guard(arm, plans, seen), do: class_guard(arm, plans, seen)
 
   defp class_guard(codec, plans, seen) do
@@ -1774,6 +2263,24 @@ defmodule Muro.Repr do
 
       {:nat} ->
         "is_integer(value)"
+
+      {:timestamp} ->
+        "is_binary(value)"
+
+      {:timestamp_minutes} ->
+        "is_binary(value)"
+
+      {:integer_string} ->
+        "is_binary(value)"
+
+      {:num, wire, _, _} ->
+        num_guard(wire)
+
+      {:signed_num, _, _, inner} ->
+        class_guard(inner, plans, seen)
+
+      {:with_le, inner, _} ->
+        class_guard(inner, plans, seen)
 
       {:const, lit, _} ->
         "value == #{inspect(lit)}"
@@ -1948,6 +2455,30 @@ defmodule Muro.Repr do
   defp dec_expr({:nat}, src, path, table, _plans),
     do: "muro_repr_decode_nat(#{src}, #{path}, #{table})"
 
+  defp dec_expr({:timestamp}, src, path, table, _plans),
+    do: "muro_repr_decode_timestamp(#{src}, #{path}, #{table})"
+
+  defp dec_expr({:timestamp_minutes}, src, path, table, _plans),
+    do: "muro_repr_decode_timestamp_minutes(#{src}, #{path}, #{table})"
+
+  defp dec_expr({:integer_string}, src, path, table, _plans),
+    do: "muro_repr_decode_integer_string(#{src}, #{path}, #{table})"
+
+  defp dec_expr({:num, wire, scale, max}, src, path, table, _plans) do
+    "muro_repr_decode_num(#{src}, #{path}, #{table}, #{inspect(wire)}, #{scale}, #{max_src(max)}, false)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, wire, scale, max}}, src, path, table, _plans) do
+    """
+    (case muro_repr_decode_num(#{src}, #{path}, #{table}, #{inspect(wire)}, #{scale}, #{max_src(max)}, true) do
+      {:ok, :neg, mag, table} -> {:ok, {#{atom_src(neg)}, mag}, table}
+      {:ok, :pos, mag, table} -> {:ok, {#{atom_src(pos)}, mag}, table}
+      {:error, _} = err -> err
+    end)
+    """
+    |> String.trim()
+  end
+
   defp dec_expr({:bool}, src, path, table, _plans),
     do: "muro_repr_decode_bool(#{src}, #{path}, #{table})"
 
@@ -1981,6 +2512,9 @@ defmodule Muro.Repr do
   defp fun3(codec, plans) do
     case codec do
       {:nat} -> "&muro_repr_decode_nat/3"
+      {:timestamp} -> "&muro_repr_decode_timestamp/3"
+      {:timestamp_minutes} -> "&muro_repr_decode_timestamp_minutes/3"
+      {:integer_string} -> "&muro_repr_decode_integer_string/3"
       {:bool} -> "&muro_repr_decode_bool/3"
       {:call, fun} -> "&decode_#{fun}/3"
       _ -> "fn el, p, t -> #{dec_expr(codec, "el", "p", "t", plans)} end"
@@ -2026,6 +2560,46 @@ defmodule Muro.Repr do
     "defp #{name}(value, _table), do: muro_repr_encode_nat(value)"
   end
 
+  defp render_encode(name, {:timestamp}, _pub) do
+    "defp #{name}(value, _table), do: muro_repr_encode_timestamp(value)"
+  end
+
+  defp render_encode(name, {:timestamp_minutes}, _pub) do
+    "defp #{name}(value, _table), do: muro_repr_encode_timestamp_minutes(value)"
+  end
+
+  defp render_encode(name, {:integer_string}, _pub) do
+    "defp #{name}(value, _table), do: muro_repr_encode_integer_string(value)"
+  end
+
+  defp render_encode(name, {:num, wire, scale, _max}, _pub) do
+    "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_num(:pos, value, #{inspect(wire)}, #{scale})"
+  end
+
+  defp render_encode(name, {:signed_num, neg, pos, {:num, wire, scale, _max}}, _pub) do
+    """
+    defp #{name}({#{atom_src(neg)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_value({#{atom_src(neg)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})
+    end
+
+    defp #{name}({#{atom_src(pos)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_value({#{atom_src(pos)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})
+    end
+    """
+    |> String.trim()
+  end
+
+  defp render_encode(name, {:with_le, inner, layout}, pub) do
+    host = le_host(name, inner)
+
+    """
+    #{render_encode(host, inner, pub)}
+
+    defp #{name}(#{le_head(inner, layout)}, table), do: #{host}(#{host_call(inner, layout)}, table)
+    """
+    |> String.trim()
+  end
+
   defp render_encode(name, {:const, lit, ctor}, _pub) do
     "defp #{name}(#{atom_src(ctor)}, _table), do: #{inspect(lit)}"
   end
@@ -2051,9 +2625,14 @@ defmodule Muro.Repr do
   end
 
   defp render_encode(name, {:choice, arms}, pub) do
-    Enum.map_join(arms, "\n\n", fn arm ->
-      render_encode_arm(name, arm, pub)
-    end)
+    extras =
+      arms
+      |> Enum.map(&encode_extra(&1, name, pub))
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n\n")
+
+    clauses = Enum.map_join(arms, "\n\n", &render_encode_arm(name, &1, pub))
+    if extras == "", do: clauses, else: extras <> "\n\n" <> clauses
   end
 
   defp render_encode_arm(name, {:const, lit, ctor}, _pub) do
@@ -2072,6 +2651,18 @@ defmodule Muro.Repr do
     render_encode(name, {:map, open?, ctor, entries}, pub)
   end
 
+  defp render_encode_arm(name, {:with_le, inner, layout}, _pub) do
+    host = le_host(name, inner)
+
+    "defp #{name}(#{le_head(inner, layout)}, table), do: #{host}(#{host_call(inner, layout)}, table)"
+  end
+
+  defp encode_extra({:with_le, inner, _}, name, pub) do
+    render_encode(le_host(name, inner), inner, pub)
+  end
+
+  defp encode_extra(_, _, _), do: ""
+
   defp table_var(codec) do
     if reads_table?(codec), do: "table", else: "_table"
   end
@@ -2087,6 +2678,7 @@ defmodule Muro.Repr do
   defp reads_table?({:tuple, _, comps}), do: Enum.any?(comps, &reads_part?/1)
   defp reads_table?({:map, _, _, entries}), do: Enum.any?(entries, &reads_part?/1)
   defp reads_table?({:choice, arms}), do: Enum.any?(arms, &reads_table?/1)
+  defp reads_table?({:with_le, inner, _}), do: reads_table?(inner)
   defp reads_table?(_), do: false
 
   defp reads_part?({:field, codec}), do: reads_table?(codec)
@@ -2144,6 +2736,17 @@ defmodule Muro.Repr do
   end
 
   defp enc_expr({:nat}, src, _pub), do: "muro_repr_encode_nat(#{src})"
+  defp enc_expr({:timestamp}, src, _pub), do: "muro_repr_encode_timestamp(#{src})"
+  defp enc_expr({:timestamp_minutes}, src, _pub), do: "muro_repr_encode_timestamp_minutes(#{src})"
+  defp enc_expr({:integer_string}, src, _pub), do: "muro_repr_encode_integer_string(#{src})"
+
+  defp enc_expr({:num, wire, scale, _max}, src, _pub),
+    do: "muro_repr_encode_num(:pos, #{src}, #{inspect(wire)}, #{scale})"
+
+  defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, src, _pub) do
+    "muro_repr_encode_signed_value(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})"
+  end
+
   defp enc_expr({:bool}, src, _pub), do: "muro_repr_encode_bool(#{src})"
   defp enc_expr({:call, fun}, src, _pub), do: "encode_#{fun}(#{src}, table)"
 
@@ -2173,14 +2776,91 @@ defmodule Muro.Repr do
   end
 
   defp enc_fun1({:nat}, _pub), do: "&muro_repr_encode_nat/1"
+  defp enc_fun1({:timestamp}, _pub), do: "&muro_repr_encode_timestamp/1"
+  defp enc_fun1({:timestamp_minutes}, _pub), do: "&muro_repr_encode_timestamp_minutes/1"
+  defp enc_fun1({:integer_string}, _pub), do: "&muro_repr_encode_integer_string/1"
   defp enc_fun1({:bool}, _pub), do: "&muro_repr_encode_bool/1"
   defp enc_fun1({:call, fun}, _pub), do: "fn el -> encode_#{fun}(el, table) end"
   defp enc_fun1(codec, pub), do: "fn el -> #{enc_expr(codec, "el", pub)} end"
 
   defp arm_ctor({:const, _, ctor}), do: ctor
   defp arm_ctor({:unwrap, ctor, _}), do: ctor
+  defp arm_ctor({:wrap, ctor, _}), do: ctor
   defp arm_ctor({:tuple, ctor, _}), do: ctor
   defp arm_ctor({:map, _, ctor, _}), do: ctor
+  defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
+
+  defp codec_ctor(codec), do: arm_ctor(codec)
+
+  defp le_host(fun, inner), do: "muro_repr_host_#{fun}_#{codec_ctor(inner)}"
+
+  defp le_head(inner, layout) do
+    ctor = codec_ctor(inner)
+
+    slots =
+      Enum.map(layout, fn
+        {:host, i} -> "f#{i}"
+        {:le, _, _, _} -> "_"
+      end)
+
+    "{#{atom_src(ctor)}, #{Enum.join(slots, ", ")}}"
+  end
+
+  defp host_call(inner, layout) do
+    ctor = codec_ctor(inner)
+    n = Enum.count(layout, &match?({:host, _}, &1))
+
+    if n == 0 do
+      atom_src(ctor)
+    else
+      vars = Enum.map_join(0..(n - 1), ", ", &"f#{&1}")
+      "{#{atom_src(ctor)}, #{vars}}"
+    end
+  end
+
+  defp le_case(inner, layout) do
+    ctor = codec_ctor(inner)
+    n = Enum.count(layout, &match?({:host, _}, &1))
+
+    pat =
+      if n == 0 do
+        atom_src(ctor)
+      else
+        vars = Enum.map_join(0..(n - 1), ", ", &"f#{&1}")
+        "{#{atom_src(ctor)}, #{vars}}"
+      end
+
+    checks =
+      Enum.flat_map(layout, fn
+        {:le, idx, left, right} ->
+          [
+            ":ok <- muro_repr_le(path, #{atom_src(ctor)}, #{idx}, #{le_arg(left)}, #{le_arg(right)})"
+          ]
+
+        _ ->
+          []
+      end)
+
+    slots =
+      Enum.map(layout, fn
+        {:host, i} -> "f#{i}"
+        {:le, _, _, _} -> ":tt"
+      end)
+
+    term = "{#{atom_src(ctor)}, #{Enum.join(slots, ", ")}}"
+
+    """
+    case got do
+      #{pat} ->
+        #{with_block(checks, term)}
+    end
+    """
+    |> String.trim()
+  end
+
+  defp le_arg({:n, n}) when is_integer(n), do: Integer.to_string(n)
+  defp le_arg({:f, i}) when is_integer(i), do: "f#{i}"
+  defp le_arg({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0, do: "(f#{i} + #{k})"
 
   defp atom_src(true), do: "true"
   defp atom_src(false), do: "false"
@@ -2195,6 +2875,14 @@ defmodule Muro.Repr do
       ":" <> name
     end
   end
+
+  defp max_src(:wide), do: ":wide"
+  defp max_src(n) when is_integer(n), do: Integer.to_string(n)
+
+  defp num_guard(:int), do: "(is_integer(value) or (is_float(value) and value == 0.0))"
+  defp num_guard(:str), do: "is_binary(value)"
+  defp num_guard(:dec), do: "(is_integer(value) or is_float(value) or is_binary(value))"
+  defp num_guard(:dec_str), do: "is_binary(value)"
 
   defp indent_block(text, n) do
     pad = String.duplicate(" ", n)
@@ -2220,6 +2908,12 @@ defmodule Muro.Repr do
       |> maybe(:bin, feats, bin_helpers())
       |> maybe(:map_of, feats, map_of_helpers())
       |> maybe(:fallback, feats, else_helpers())
+      |> maybe(:timestamp, feats, timestamp_helpers())
+      |> maybe(:timestamp_minutes, feats, timestamp_minutes_helpers())
+      |> maybe(:integer_string, feats, integer_string_helpers())
+      |> maybe(:number, feats, number_helpers())
+      |> maybe(:signed_num, feats, signed_helpers())
+      |> maybe(:le, feats, le_helpers())
 
     Enum.join(parts, "\n\n")
   end
@@ -2243,6 +2937,502 @@ defmodule Muro.Repr do
 
   defp maybe(acc, feat, feats, src) do
     if MapSet.member?(feats, feat), do: acc ++ [String.trim(src)], else: acc
+  end
+
+  # 253402300799 is the second of 9999-12-31T23:59:59Z. A later instant, and
+  # any instant before the Unix epoch, is refused. A fraction is kept only
+  # when every digit is 0.
+  defp timestamp_helpers do
+    """
+    @muro_repr_timestamp_max 253402300799
+
+    defp muro_repr_decode_timestamp(value, path, table) when is_binary(value) do
+      case muro_repr_parse_timestamp(value) do
+        {:ok, n} -> {:ok, n, table}
+        :error -> {:error, {path, {:not_timestamp, value}}}
+      end
+    end
+
+    defp muro_repr_decode_timestamp(value, path, _table) do
+      {:error, {path, {:not_timestamp, value}}}
+    end
+
+    defp muro_repr_encode_timestamp(n)
+         when is_integer(n) and n >= 0 and n <= @muro_repr_timestamp_max do
+      muro_repr_format_timestamp(n)
+    end
+
+    defp muro_repr_parse_timestamp(text) do
+      case Regex.run(
+             ~r/^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(\\.\\d+)?(Z|z|[+-]\\d{2}:\\d{2})$/,
+             text
+           ) do
+        [_, y, m, d, h, min, s, frac, off] ->
+          muro_repr_timestamp_parts(y, m, d, h, min, s, frac, off)
+
+        _ ->
+          :error
+      end
+    end
+
+    defp muro_repr_timestamp_parts(ys, ms, ds, hs, mins, ss, frac, off) do
+      y = String.to_integer(ys)
+      m = String.to_integer(ms)
+      d = String.to_integer(ds)
+      h = String.to_integer(hs)
+      min = String.to_integer(mins)
+      s = String.to_integer(ss)
+
+      with true <- muro_repr_exact_fraction?(frac),
+           true <- h in 0..23 and min in 0..59 and s in 0..59,
+           true <- :calendar.valid_date(y, m, d),
+           {:ok, delta} <- muro_repr_offset_seconds(off),
+           utc <- muro_repr_civil_seconds(y, m, d, h, min, s) - delta,
+           true <- utc >= 0 and utc <= @muro_repr_timestamp_max do
+        {:ok, utc}
+      else
+        _ -> :error
+      end
+    end
+
+    defp muro_repr_exact_fraction?(""), do: true
+    defp muro_repr_exact_fraction?(nil), do: true
+
+    defp muro_repr_exact_fraction?(<<".", digits::binary>>) when digits != "" do
+      String.trim(digits, "0") == ""
+    end
+
+    defp muro_repr_exact_fraction?(_), do: false
+
+    defp muro_repr_offset_seconds("Z"), do: {:ok, 0}
+    defp muro_repr_offset_seconds("z"), do: {:ok, 0}
+
+    defp muro_repr_offset_seconds(<<sign, hh::binary-size(2), ":", mm::binary-size(2)>>)
+         when sign in [?+, ?-] do
+      h = String.to_integer(hh)
+      m = String.to_integer(mm)
+
+      if h in 0..23 and m in 0..59 do
+        secs = h * 3600 + m * 60
+        {:ok, if(sign == ?+, do: secs, else: -secs)}
+      else
+        :error
+      end
+    end
+
+    defp muro_repr_offset_seconds(_), do: :error
+
+    defp muro_repr_civil_seconds(y, m, d, h, min, s) do
+      :calendar.datetime_to_gregorian_seconds({{y, m, d}, {h, min, s}}) -
+        :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
+    end
+
+    defp muro_repr_format_timestamp(utc) do
+      epoch = :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
+      {{y, m, d}, {h, min, s}} = :calendar.gregorian_seconds_to_datetime(epoch + utc)
+
+      muro_repr_pad(y, 4) <>
+        "-" <>
+        muro_repr_pad(m, 2) <>
+        "-" <>
+        muro_repr_pad(d, 2) <>
+        "T" <>
+        muro_repr_pad(h, 2) <>
+        ":" <>
+        muro_repr_pad(min, 2) <>
+        ":" <>
+        muro_repr_pad(s, 2) <>
+        "Z"
+    end
+
+    defp muro_repr_pad(n, w), do: n |> Integer.to_string() |> String.pad_leading(w, "0")
+    """
+  end
+
+  defp timestamp_minutes_helpers do
+    """
+    defp muro_repr_decode_timestamp_minutes(value, path, table) do
+      case muro_repr_decode_timestamp(value, path, table) do
+        {:ok, n, table} when rem(n, 60) == 0 -> {:ok, div(n, 60), table}
+        {:ok, _, _} -> {:error, {path, {:not_timestamp, value}}}
+        {:error, _} = err -> err
+      end
+    end
+
+    defp muro_repr_encode_timestamp_minutes(n) when is_integer(n) and n >= 0 do
+      muro_repr_encode_timestamp(n * 60)
+    end
+    """
+  end
+
+  defp number_helpers do
+    """
+    defp muro_repr_decode_num(value, path, table, wire, scale, maxn, signed) do
+      case muro_repr_take(value, wire, scale) do
+        {:ok, sign, mag} ->
+          cond do
+            sign == :neg and not signed ->
+              {:error, {path, {:negative_integer, value}}}
+
+            maxn != :wide and mag > maxn ->
+              {:error, {path, {:nat_too_large, value}}}
+
+            wire == :dec and not muro_repr_exact_dec?(mag, scale) ->
+              {:error, {path, {:not_exact_decimal, value}}}
+
+            signed ->
+              {:ok, sign, mag, table}
+
+            true ->
+              {:ok, mag, table}
+          end
+
+        {:error, reason} ->
+          {:error, {path, {reason, value}}}
+      end
+    end
+
+    defp muro_repr_encode_num(sign, mag, wire, scale) when is_integer(mag) and mag >= 0 do
+      sign = if mag == 0, do: :pos, else: sign
+
+      case wire do
+        :int ->
+          muro_repr_signed_int(sign, mag)
+
+        :str ->
+          muro_repr_signed_text(sign, Integer.to_string(mag))
+
+        :dec_str ->
+          muro_repr_signed_text(sign, muro_repr_fixed_text(mag, scale))
+
+        :dec ->
+          text = muro_repr_shortest_text(mag, scale)
+
+          if String.contains?(text, ".") do
+            if muro_repr_exact_dec?(mag, scale) do
+              {f, ""} = Float.parse(muro_repr_signed_text(sign, text))
+              f
+            else
+              raise ArgumentError, "not_exact_decimal"
+            end
+          else
+            muro_repr_signed_int(sign, String.to_integer(text))
+          end
+      end
+    end
+
+    defp muro_repr_take(value, :int, 0), do: muro_repr_take_int(value)
+    defp muro_repr_take(value, :str, 0), do: muro_repr_take_int_string(value)
+
+    defp muro_repr_take(value, wire, scale) when wire in [:dec, :dec_str] do
+      muro_repr_take_dec(value, wire, scale)
+    end
+
+    defp muro_repr_take_int(value) when is_integer(value) and value < 0, do: {:ok, :neg, -value}
+    defp muro_repr_take_int(value) when is_integer(value), do: {:ok, :pos, value}
+    defp muro_repr_take_int(value) when is_float(value) and value == 0.0, do: {:ok, :pos, 0}
+    defp muro_repr_take_int(_value), do: {:error, :not_integer}
+
+    defp muro_repr_take_int_string(value) when is_binary(value) do
+      case muro_repr_split_sign(value) do
+        {:ok, sign, digits} ->
+          if digits != "" and muro_repr_num_digits?(digits) do
+            mag = String.to_integer(digits)
+            {:ok, muro_repr_sign_of(sign, mag), mag}
+          else
+            {:error, :not_integer_string}
+          end
+
+        :error ->
+          {:error, :not_integer_string}
+      end
+    end
+
+    defp muro_repr_take_int_string(_value), do: {:error, :not_integer_string}
+
+    defp muro_repr_take_dec(value, _wire, scale) when is_binary(value) do
+      muro_repr_user_dec(value, scale)
+    end
+
+    defp muro_repr_take_dec(value, :dec, scale) when is_integer(value) do
+      sign = if value < 0, do: :neg, else: :pos
+      mag = abs(value) * muro_repr_pow10(scale)
+      {:ok, muro_repr_sign_of(sign, mag), mag}
+    end
+
+    defp muro_repr_take_dec(value, :dec, scale) when is_float(value) do
+      muro_repr_take_float(value, scale)
+    end
+
+    defp muro_repr_take_dec(_value, _wire, _scale), do: {:error, :not_decimal}
+
+    defp muro_repr_take_float(f, scale) do
+      if f != f do
+        {:error, :not_decimal}
+      else
+        text = :erlang.float_to_binary(f, [:short])
+
+        case muro_repr_host_dec(text, scale) do
+          {:ok, _, _} = ok -> ok
+          {:error, reason} -> {:error, reason}
+          :error -> {:error, :not_decimal}
+        end
+      end
+    end
+
+    defp muro_repr_split_sign("-"), do: :error
+    defp muro_repr_split_sign(<<"-", rest::binary>>), do: {:ok, :neg, rest}
+    defp muro_repr_split_sign(<<"+", _rest::binary>>), do: :error
+    defp muro_repr_split_sign(""), do: :error
+    defp muro_repr_split_sign(text), do: {:ok, :pos, text}
+
+    defp muro_repr_sign_of(_sign, 0), do: :pos
+    defp muro_repr_sign_of(:neg, _mag), do: :neg
+    defp muro_repr_sign_of(:pos, _mag), do: :pos
+
+    defp muro_repr_num_digits?(<<c, rest::binary>>) when c in ?0..?9, do: muro_repr_num_digits?(rest)
+    defp muro_repr_num_digits?(<<>>), do: true
+    defp muro_repr_num_digits?(_text), do: false
+
+    defp muro_repr_user_dec(text, scale) do
+      case muro_repr_split_sign(text) do
+        {:ok, sign, body} ->
+          case muro_repr_dec_body(body) do
+            {:ok, int_digits, frac_digits} ->
+              if byte_size(frac_digits) > scale do
+                {:error, :too_many_decimal_places}
+              else
+                mag = muro_repr_scaled(int_digits, frac_digits, scale)
+                {:ok, muro_repr_sign_of(sign, mag), mag}
+              end
+
+            :error ->
+              {:error, :not_decimal}
+          end
+
+        :error ->
+          {:error, :not_decimal}
+      end
+    end
+
+    defp muro_repr_dec_body(body) do
+      case muro_repr_take_digits(body, "") do
+        {:ok, int_digits, rest} when int_digits != "" ->
+          case rest do
+            "" ->
+              {:ok, int_digits, ""}
+
+            <<".", frac::binary>> ->
+              case muro_repr_take_digits(frac, "") do
+                {:ok, frac_digits, ""} when frac_digits != "" -> {:ok, int_digits, frac_digits}
+                _ -> :error
+              end
+
+            _ ->
+              :error
+          end
+
+        _ ->
+          :error
+      end
+    end
+
+    defp muro_repr_take_digits(<<c, rest::binary>>, acc) when c in ?0..?9 do
+      muro_repr_take_digits(rest, acc <> <<c>>)
+    end
+
+    defp muro_repr_take_digits(rest, acc), do: {:ok, acc, rest}
+
+    defp muro_repr_scaled(int_digits, frac_digits, scale) do
+      pad = scale - byte_size(frac_digits)
+      String.to_integer(int_digits <> frac_digits <> String.duplicate("0", pad))
+    end
+
+    defp muro_repr_pow10(0), do: 1
+    defp muro_repr_pow10(n) when n > 0, do: 10 * muro_repr_pow10(n - 1)
+
+    defp muro_repr_host_dec(text, scale) do
+      case muro_repr_parse_host(text) do
+        {:ok, sign, int_digits, frac_digits} ->
+          if byte_size(frac_digits) > scale do
+            {:error, :too_many_decimal_places}
+          else
+            mag = muro_repr_scaled(int_digits, frac_digits, scale)
+            {:ok, muro_repr_sign_of(sign, mag), mag}
+          end
+
+        :error ->
+          :error
+      end
+    end
+
+    defp muro_repr_parse_host(text) do
+      case muro_repr_split_sign(text) do
+        {:ok, sign, body} ->
+          {sig, exp} = muro_repr_split_exp(body)
+
+          with {:ok, int_digits, frac_digits} <- muro_repr_dec_body(sig),
+               {:ok, expn} <- muro_repr_exp_int(exp) do
+            {int2, frac2} = muro_repr_shift_point(int_digits, frac_digits, expn)
+            {int3, frac3} = muro_repr_trim_dec(int2, frac2)
+            sign = if int3 == "0" and frac3 == "", do: :pos, else: sign
+            {:ok, sign, int3, frac3}
+          else
+            _ -> :error
+          end
+
+        :error ->
+          :error
+      end
+    end
+
+    defp muro_repr_split_exp(body) do
+      case :binary.match(body, ["e", "E"]) do
+        :nomatch ->
+          {body, ""}
+
+        {index, 1} ->
+          {sig, rest} = String.split_at(body, index)
+          {_, exp} = String.split_at(rest, 1)
+          {sig, exp}
+      end
+    end
+
+    defp muro_repr_exp_int(""), do: {:ok, 0}
+
+    defp muro_repr_exp_int(<<sign, rest::binary>>) when sign in [?+, ?-] do
+      if rest != "" and muro_repr_num_digits?(rest) do
+        n = String.to_integer(rest)
+        {:ok, if(sign == ?-, do: -n, else: n)}
+      else
+        :error
+      end
+    end
+
+    defp muro_repr_exp_int(rest) do
+      if rest != "" and muro_repr_num_digits?(rest), do: {:ok, String.to_integer(rest)}, else: :error
+    end
+
+    defp muro_repr_shift_point(int_digits, frac_digits, expn) do
+      digits = int_digits <> frac_digits
+      point = byte_size(int_digits) + expn
+
+      cond do
+        point >= byte_size(digits) ->
+          {digits <> String.duplicate("0", point - byte_size(digits)), ""}
+
+        point <= 0 ->
+          {"0", String.duplicate("0", -point) <> digits}
+
+        true ->
+          String.split_at(digits, point)
+      end
+    end
+
+    defp muro_repr_trim_dec(int_digits, frac_digits) do
+      int_digits = String.trim_leading(int_digits, "0")
+      int_digits = if int_digits == "", do: "0", else: int_digits
+      {int_digits, String.trim_trailing(frac_digits, "0")}
+    end
+
+    defp muro_repr_exact_dec?(mag, scale) do
+      text = muro_repr_shortest_text(mag, scale)
+
+      if String.contains?(text, ".") do
+        case Float.parse(text) do
+          {f, ""} ->
+            short = :erlang.float_to_binary(f, [:short])
+            muro_repr_norm_text(text) == muro_repr_norm_text(short)
+
+          _ ->
+            false
+        end
+      else
+        true
+      end
+    end
+
+    defp muro_repr_norm_text(text) do
+      case muro_repr_parse_host(text) do
+        {:ok, _sign, int_digits, ""} -> int_digits
+        {:ok, _sign, int_digits, frac_digits} -> int_digits <> "." <> frac_digits
+        :error -> text
+      end
+    end
+
+    defp muro_repr_shortest_text(mag, 0), do: Integer.to_string(mag)
+
+    defp muro_repr_shortest_text(mag, scale) do
+      [int_digits, frac_digits] = String.split(muro_repr_fixed_text(mag, scale), ".")
+      frac_digits = String.trim_trailing(frac_digits, "0")
+      if frac_digits == "", do: int_digits, else: int_digits <> "." <> frac_digits
+    end
+
+    defp muro_repr_fixed_text(mag, scale) do
+      digits = mag |> Integer.to_string() |> String.pad_leading(scale + 1, "0")
+      {int_digits, frac_digits} = String.split_at(digits, -scale)
+      int_digits <> "." <> frac_digits
+    end
+
+    defp muro_repr_signed_int(:neg, mag), do: -mag
+    defp muro_repr_signed_int(:pos, mag), do: mag
+
+    defp muro_repr_signed_text(:neg, text), do: "-" <> text
+    defp muro_repr_signed_text(:pos, text), do: text
+    """
+  end
+
+  defp signed_helpers do
+    """
+    defp muro_repr_encode_signed_value({ctor, mag}, neg, _pos, wire, scale)
+         when ctor == neg and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_num(:neg, mag, wire, scale)
+    end
+
+    defp muro_repr_encode_signed_value({ctor, mag}, _neg, pos, wire, scale)
+         when ctor == pos and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_num(:pos, mag, wire, scale)
+    end
+    """
+  end
+
+  defp integer_string_helpers do
+    """
+    defp muro_repr_decode_integer_string(value, path, table) when is_binary(value) do
+      if muro_repr_digits?(value) do
+        {:ok, String.to_integer(value), table}
+      else
+        {:error, {path, {:not_integer_string, value}}}
+      end
+    end
+
+    defp muro_repr_decode_integer_string(value, path, _table) do
+      {:error, {path, {:not_integer_string, value}}}
+    end
+
+    defp muro_repr_encode_integer_string(n) when is_integer(n) and n >= 0 do
+      Integer.to_string(n)
+    end
+
+    defp muro_repr_digits?(<<c, rest::binary>>) when c in ?0..?9, do: muro_repr_digits_rest?(rest)
+    defp muro_repr_digits?(_), do: false
+    defp muro_repr_digits_rest?(<<>>), do: true
+    defp muro_repr_digits_rest?(<<c, rest::binary>>) when c in ?0..?9, do: muro_repr_digits_rest?(rest)
+    defp muro_repr_digits_rest?(_), do: false
+    """
+  end
+
+  # The comparison stays in this function. A constant `5 <= 3` in the caller
+  # would be a warning, and the guard here is on the arguments.
+  defp le_helpers do
+    """
+    defp muro_repr_le(_path, _ctor, _index, a, b) when is_integer(a) and is_integer(b) and a <= b,
+      do: :ok
+
+    defp muro_repr_le(path, ctor, index, _, _) do
+      {:error, {path, {:constraint, ctor, index}}}
+    end
+    """
   end
 
   defp table_helpers do

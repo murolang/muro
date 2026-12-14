@@ -1,0 +1,57 @@
+def addandl : run Π (n : U32) → U32 := λ (n : U32) → andi (addi n (toU32 1)) (toU32 7)
+def addandl-ok : evidence Π (n : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {addandl n ≡ andi (addi n (toU32 1)) (toU32 7) : U32} :=
+  λ (n : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+def addorr : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → ori n (addi m (toU32 1))
+def addorr-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → {addorr n m ≡ ori n (addi m (toU32 1)) : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → refl
+def mulandr : run Π (a : U32) → Π (b : U32) → U32 := λ (a : U32) → λ (b : U32) → andi a (muli b (toU32 2))
+def mulandr-ok : evidence Π (a : U32) → Π (b : U32) → Π (h : {lei b (toU32 2147483647) ≡ wtrue : WBool}) → {mulandr a b ≡ andi a (muli b (toU32 2)) : U32} :=
+  λ (a : U32) → λ (b : U32) → λ (h : {lei b (toU32 2147483647) ≡ wtrue : WBool}) → refl
+def addxorr : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → xori n (addi m (toU32 1))
+def addxorr-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → {addxorr n m ≡ xori n (addi m (toU32 1)) : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → refl
+def mulxorl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → xori (muli n (toU32 2)) m
+def mulxorl-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → {mulxorl n m ≡ xori (muli n (toU32 2)) m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → refl
+def addorl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → ori (addi n (toU32 1)) m
+def addorl-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → {addorl n m ≡ ori (addi n (toU32 1)) m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → refl
+def mulandl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi (muli n (toU32 2)) m
+def mulandl-ok : evidence Π (n : U32) → Π (m : U32) → Π (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → {mulandl n m ≡ andi (muli n (toU32 2)) m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → refl
+def orxorl : run Π (a : U32) → Π (b : U32) → Π (c : U32) → U32 := λ (a : U32) → λ (b : U32) → λ (c : U32) → xori (ori a b) c
+def orxorl-ok : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) → {orxorl a b c ≡ xori (ori a b) c : U32} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → refl
+def xororr : run Π (a : U32) → Π (b : U32) → Π (c : U32) → U32 := λ (a : U32) → λ (b : U32) → λ (c : U32) → ori a (xori b c)
+def xororr-ok : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) → {xororr a b c ≡ ori a (xori b c) : U32} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → refl
+def andandl : run Π (a : U32) → Π (b : U32) → Π (c : U32) → U32 := λ (a : U32) → λ (b : U32) → λ (c : U32) → andi (andi a b) c
+def andandl-ok : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) → {andandl a b c ≡ andi (andi a b) c : U32} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → refl
+def andandr : run Π (a : U32) → Π (b : U32) → Π (c : U32) → U32 := λ (a : U32) → λ (b : U32) → λ (c : U32) → andi a (andi b c)
+def andandr-ok : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) → {andandr a b c ≡ andi a (andi b c) : U32} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → refl
+def reqsuband : run Π (n : U32) → U32 := λ (n : U32) → andi n (toU32 7)
+def reqsuband-ok : evidence Π (n : U32) → Π (h1 : {lei (toU32 1) n ≡ wtrue : WBool}) → Π (h2 : {eqi (andi (subi n (toU32 1)) (toU32 7)) (toU32 0) ≡ wtrue : WBool}) → {reqsuband n ≡ andi n (toU32 7) : U32} :=
+  λ (n : U32) → λ (h1 : {lei (toU32 1) n ≡ wtrue : WBool}) → λ (h2 : {eqi (andi (subi n (toU32 1)) (toU32 7)) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqsubor : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → ori n m
+def reqsubor-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lei (toU32 1) m ≡ wtrue : WBool}) → Π (h2 : {eqi (ori n (subi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → {reqsubor n m ≡ ori n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lei (toU32 1) m ≡ wtrue : WBool}) → λ (h2 : {eqi (ori n (subi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqsubxorl : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → xori n m
+def reqsubxorl-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lei (toU32 1) n ≡ wtrue : WBool}) → Π (h2 : {eqi (xori (subi n (toU32 1)) m) (toU32 0) ≡ wtrue : WBool}) → {reqsubxorl n m ≡ xori n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lei (toU32 1) n ≡ wtrue : WBool}) → λ (h2 : {eqi (xori (subi n (toU32 1)) m) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqsubxorr : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → xori n m
+def reqsubxorr-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lei (toU32 1) m ≡ wtrue : WBool}) → Π (h2 : {eqi (xori n (subi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → {reqsubxorr n m ≡ xori n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lei (toU32 1) m ≡ wtrue : WBool}) → λ (h2 : {eqi (xori n (subi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqmuland : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi n m
+def reqmuland-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → Π (h2 : {eqi (andi (muli n (toU32 2)) m) (toU32 0) ≡ wtrue : WBool}) → {reqmuland n m ≡ andi n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lei n (toU32 2147483647) ≡ wtrue : WBool}) → λ (h2 : {eqi (andi (muli n (toU32 2)) m) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqmulor : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → ori n m
+def reqmulor-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lei m (toU32 2147483647) ≡ wtrue : WBool}) → Π (h2 : {eqi (ori n (muli m (toU32 2))) (toU32 0) ≡ wtrue : WBool}) → {reqmulor n m ≡ ori n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lei m (toU32 2147483647) ≡ wtrue : WBool}) → λ (h2 : {eqi (ori n (muli m (toU32 2))) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqaddxor : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → xori n m
+def reqaddxor-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → Π (h2 : {eqi (xori (addi n (toU32 1)) m) (toU32 0) ≡ wtrue : WBool}) → {reqaddxor n m ≡ xori n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) → λ (h2 : {eqi (xori (addi n (toU32 1)) m) (toU32 0) ≡ wtrue : WBool}) → refl
+def reqaddand : run Π (n : U32) → Π (m : U32) → U32 := λ (n : U32) → λ (m : U32) → andi n m
+def reqaddand-ok : evidence Π (n : U32) → Π (m : U32) → Π (h1 : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → Π (h2 : {eqi (andi n (addi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → {reqaddand n m ≡ andi n m : U32} :=
+  λ (n : U32) → λ (m : U32) → λ (h1 : {lti m (toU32 4294967295) ≡ wtrue : WBool}) → λ (h2 : {eqi (andi n (addi m (toU32 1))) (toU32 0) ≡ wtrue : WBool}) → refl

@@ -9,7 +9,7 @@ summary: A global type, projected to the binary session each pair of roles follo
 
 A `choreography` declaration names a set of roles and one global type for their whole interaction. Projection gives each ordered pair of roles a binary session. The choreography is spec. It adds nothing to a term, and the term emitters skip it. A local session names one of those projections, and a process conforms to that session the way it conforms to any other.
 
-The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and `--backend fsm` emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
+The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and `--backend fsm` emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). `muro trace` steps a recorded run of the choreography in that same order. The page is [Traces](trace.md). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
 
 ```
 choreography <name>
@@ -63,7 +63,7 @@ A role that is not the chooser, and is not the other end of that choice, must pr
 
 A pair that never interacts projects to `end`.
 
-`project` decides the judgment. It is sound and complete: the function returns a session exactly when `g ↾ r / s ≡ L` derives it (`project-sound`, `project-complete` in `agda/Muro/Choreo.agda`). For every pair of roles, when the projection of `g` onto `r` with `s` is `S`, the projection onto `s` with `r` is `dual S` (`pairwise-dual`). The pair that never interacts is the case where both sides are `end`. The module is checked under `--safe --without-K`. The Elixir checker follows that function (`lib/muro/choreo.ex`).
+`project` decides the judgment. It is sound and complete: the function returns a session exactly when `g ↾ r / s ≡ L` derives it (`project-sound`, `project-complete` in `agda/Muro/Choreo.agda`). For every pair of roles, when the projection of `g` onto `r` with `s` is `S`, the projection onto `s` with `r` is `dual S` (`pairwise-dual`). The pair that never interacts is the case where both sides are `end`. The module is checked under `--safe --without-K`. The Elixir module `lib/muro/choreo.ex` is a mirror of `project`, tested, not proved equal.
 
 `session name := seen role with role in choreography` is that projection. The form is the one a talk already uses. The name may be written before the choreography. A name that is neither a talk nor a choreography is `unknown talk <name>`.
 
@@ -152,7 +152,7 @@ prefix front-first : plan :=
 
 A message is written as the choreography writes it: `a -> b : label`, then the payload type when it is not `Unit`. A message written without a payload is `Unit`, so `release -> worker : deploy` and `release -> worker : deploy Nat` are different moves. A choice is `p chooses label`. The empty list is a legal prefix. The position is the start: `at start` is accepted, and any other position is `at <pos> is not a position of <choreography>`. A name that is a session stays a session, and a choreography move against a session is `<session> is not a choreography`.
 
-The judgment is `GLeg` in `agda/Muro/ChoreoPrefix.agda`. `accept` decides it, and it is sound and complete. The Elixir checker follows that function.
+The judgment is `GLeg` in `agda/Muro/ChoreoPrefix.agda`. `accept` decides it, and it is sound and complete. The Elixir module `lib/muro/choreo.ex` is a mirror of `accept`, tested, not proved equal.
 
 A refusal names the prefix and the move. The line and column are the move. From the second move on, the sentence is wrapped as on a session: `move N is not a legal continuation of <choreography> at start: …`.
 
@@ -259,7 +259,7 @@ The coordinator's session with alice is `choose end end`. The chooser is an end 
 
 ## What the checker prints
 
-After `Muro v…`, after any temporal lines, and before any axiom-dependency line and `All terms check. Evidence never becomes a run.`, one line per ordered pair of distinct roles, in the order the roles were written:
+After `Muro v…`, after any temporal lines, and before any axiom-dependency line and `All terms check. Design rule: evidence never becomes a run.`, one line per ordered pair of distinct roles, in the order the roles were written:
 
 ```
 choreography ping: a with b = send Nat end

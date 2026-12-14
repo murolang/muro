@@ -96,8 +96,8 @@ defmodule Muro.IRTest do
     refute Enum.any?(funs, &(&1.name == "sort-two"))
   end
 
-  test "nx_add is c:machine" do
-    assert {:error, "c:machine"} = Muro.IR.elaborate_file("examples/nx_add.muro")
+  test "nx_add is c:machine and names addT" do
+    assert {:error, "c:machine: run addT"} = Muro.IR.elaborate_file("examples/nx_add.muro")
   end
 
   test "a bare lambda is c:lambda" do
@@ -110,7 +110,7 @@ defmodule Muro.IRTest do
       }
     ]
 
-    assert {:error, "c:lambda"} = Muro.IR.elaborate(book)
+    assert {:error, "c:lambda: run bad"} = Muro.IR.elaborate(book)
   end
 
   test "an erased argument is not elaborated" do
@@ -136,7 +136,7 @@ defmodule Muro.IRTest do
       }
     ]
 
-    assert {:error, "c:erased"} = Muro.IR.elaborate(used)
+    assert {:error, "c:erased: run use"} = Muro.IR.elaborate(used)
   end
 
   test "a zero-graded pair binder is dropped and is not a live parameter" do
@@ -162,7 +162,7 @@ defmodule Muro.IRTest do
       }
     ]
 
-    assert {:error, "c:erased"} = Muro.IR.elaborate(used)
+    assert {:error, "c:erased: run use"} = Muro.IR.elaborate(used)
   end
 
   test "a raw nu is c:stream and a name outside the book is c:unsupported" do
@@ -175,7 +175,7 @@ defmodule Muro.IRTest do
       }
     ]
 
-    assert {:error, "c:stream"} = Muro.IR.elaborate(nu)
+    assert {:error, "c:stream: run bad"} = Muro.IR.elaborate(nu)
 
     missing = [
       %{
@@ -186,7 +186,7 @@ defmodule Muro.IRTest do
       }
     ]
 
-    assert {:error, "c:unsupported"} = Muro.IR.elaborate(missing)
+    assert {:error, "c:unsupported: run bad"} = Muro.IR.elaborate(missing)
   end
 
   test "an atom literal is a nullary constructor of Atom" do
@@ -376,7 +376,7 @@ defmodule Muro.IRTest do
 
     {:ok, book} = Muro.Load.file(path)
     book = Muro.Prelude.for_emit(book)
-    assert {:error, "c:lambda"} = Muro.IR.elaborate(book)
+    assert {:error, "c:lambda: run lead"} = Muro.IR.elaborate(book)
   end
 
   defp closure_funs(src) do

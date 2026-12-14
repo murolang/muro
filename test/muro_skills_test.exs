@@ -19,7 +19,7 @@ defmodule Muro.SkillsTest do
     assert text =~ "Muro has two jobs: spec and evidence. `run` is what is emitted."
 
     assert text =~
-             "The wall: in the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved."
+             "The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved."
 
     assert text =~ "muro check\n"
     assert text =~ "muro emit path.muro\n"
@@ -28,6 +28,7 @@ defmodule Muro.SkillsTest do
     assert text =~ "muro gen --check\n"
     assert text =~ "muro synth path.muro\n"
     assert text =~ "muro fill path.muro --def name\n"
+    assert text =~ "muro trace SPEC.muro TRACE.ndjson\n"
     assert text =~ "muro mutate path.muro\n"
     assert text =~ "muro deps.get\n"
     assert text =~ "muro check --fuel 20000 path.muro\n"

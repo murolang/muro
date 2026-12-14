@@ -13,7 +13,23 @@ defmodule Muro.CLI.Check do
         value: "N",
         default: Integer.to_string(Muro.Check.default_fuel()),
         doc:
-          "How far the checker reduces, for each definition. Running out is reported as out of fuel. That is not acceptance and it is not a type error. Raise N and check again. A cannot convert failure is definite at every fuel."
+          "How far the checker reduces, for each definition. When several files are named, this same N is the bound for every file. Running out is reported as out of fuel. That is not acceptance and it is not a type error. Raise N and check again. A cannot convert failure is definite at every fuel."
+      },
+      %{
+        name: :expect_refused,
+        type: :keep,
+        value: "NAME",
+        default: "none",
+        doc:
+          "Name a requirement that must fail. Repeat the flag for each requirement. The book must parse. Every declaration other than those names must check. Each named requirement must fail. Success prints one line, refused as expected: <path> (<names>), and does not print All terms check. The book checks, a parse error, another declaration failing, a name that is not a requirement, or a named requirement that holds, is an error. One book."
+      },
+      %{
+        name: :against,
+        type: :string,
+        value: "PATH",
+        default: "none",
+        doc:
+          "A book whose formula for each --expect-refused name must be the same, after parsing. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement, or a formula that differs, is an error. The book is not type-checked. Needs --expect-refused."
       }
     ]
   end
@@ -22,16 +38,24 @@ defmodule Muro.CLI.Check do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro check type-checks one .muro file, or the built-in book when no path is given. It reads that file and the prelude. It writes nothing. On success it prints the version, then one line per keyed family and one line per temporal declaration that holds, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom and is not a run, then "All terms check. Evidence never becomes a run." A family marked may redeliver names that mark on its line. A family marked may revert names that mark after it. The printed order is fixed. A formula that says relies and a closed-list entry (idempotent init, in order, or dense), and holds, prints a following line naming that contract. may redeliver and may revert are not that line. The entry file reaches every definition it declares, and every definition mentioned from one it reaches. An imported definition that chain does not mention is not printed. Several axioms on one line are separated by a comma and a space, in the order the axioms are declared. A spec or evidence definition that is reached is printed and the check still succeeds. A book with no keyed family, no temporal declaration, no choreography, and no reached definition that depends on an axiom prints the success sentence immediately after the version. A book that imports packages then prints one "conforms to" line per package. A refusal prints the version and every failing definition, in book order. A run that depends on an axiom is refused, including a run in an imported book, and it is not emitted. out of fuel means the checker stopped reducing. It is not acceptance. Copy syntax from the examples rather than writing it from memory.
+      muro check type-checks one or more .muro files, or the built-in book when no path is given. It reads each file and the prelude. It writes nothing. On success it prints the version, then one line per keyed family and one line per temporal declaration that holds, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom and is not a run, then "All terms check. Design rule: evidence never becomes a run." A family marked may redeliver names that mark on its line. A family marked may revert names that mark after it. The printed order is fixed. A formula that says relies and a closed-list entry (idempotent init, in order, or dense), and holds, prints a following line naming that contract. may redeliver and may revert are not that line. The entry file reaches every definition it declares, and every definition mentioned from one it reaches. An imported definition that chain does not mention is not printed. Several axioms on one line are separated by a comma and a space, in the order the axioms are declared. A spec or evidence definition that is reached is printed and the check still succeeds. A book with no keyed family, no temporal declaration, no choreography, and no reached definition that depends on an axiom prints the success sentence immediately after the version. A book that imports packages then prints one "conforms to" line per package. A refusal of one file prints the version on standard output and every failing definition on standard error, in book order. A run that depends on an axiom is refused, including a run in an imported book, and it is not emitted. out of fuel means the checker stopped reducing. It is not acceptance. Copy syntax from the examples rather than writing it from memory.
+
+      Several paths are checked at the same time, no more books at once than the machine has schedulers, and the results are printed in the order given. Each result is the report that path would print alone, under a header line that is "# " and the path as given. One path, and no path, print that report with no header. Every result of a multi-file check is printed on standard output, including every refusal, and standard error stays empty. The exit code is 1 when any book is refused. --fuel is the bound for every file. The self-contained executable runs this check and skips Mix startup. mix muro.check is the same check inside Mix.
+
+      --expect-refused NAME checks one book that must be refused. Repeat the flag for each requirement. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and one line, refused as expected: <path> (<names>). It does not print All terms check. --against PATH parses that book and requires each named requirement to be the same formula in both. Comments, whitespace, and line numbers are ignored. Any other outcome is an error, and the exit code is 1.
       """),
       Muro.CLI.Text.section(
         "USAGE",
-        Muro.CLI.Text.pre(["muro check [path.muro] [--fuel N]"])
+        Muro.CLI.Text.pre([
+          "muro check [path.muro ...] [--fuel N]",
+          "muro check --expect-refused NAME [--against PATH] path.muro"
+        ])
       ),
       Muro.CLI.Text.section(
         "ARGUMENTS",
         Muro.CLI.Text.arguments([
-          {"path.muro", "Optional. One book. When it is omitted, the built-in book is checked."}
+          {"path.muro",
+           "Optional, and repeatable. One path checks that book and prints no header. Several paths check those books and print each result under a header, in the order given. When every path is omitted, the built-in book is checked."}
         ])
       ),
       Muro.CLI.Text.section("OPTIONS", Muro.CLI.Text.options(options())),
@@ -46,8 +70,16 @@ defmodule Muro.CLI.Check do
         Muro.CLI.Text.examples(
           [
             {"muro check", "Check the built-in book."},
-            {"muro check book.muro", "Check one file."},
-            {"muro check book.muro --fuel 4000", "Give the checker a larger bound."}
+            {"muro check examples/half_ok.muro", "Check one file. The output has no header."},
+            {"muro check examples/half_ok.muro examples/nats.muro examples/meet.muro",
+             "Check three files. The results stay in this order."},
+            {"muro check examples/half_ok.muro --fuel 4000", "Give that file a larger bound."},
+            {"muro check examples/half_ok.muro examples/nats.muro --fuel 4000",
+             "The same bound applies to both files."},
+            {"muro check --expect-refused NAME bad.muro",
+             "Exit 0 when NAME fails and the rest of that book checks."},
+            {"muro check --expect-refused NAME --against main.muro bad.muro",
+             "Also require that formula to match main.muro."}
           ],
           "\n\n"
         )
@@ -55,9 +87,10 @@ defmodule Muro.CLI.Check do
       Muro.CLI.Text.section(
         "EXIT CODES",
         Muro.CLI.Text.exits([
-          {"0", "The book checks."},
+          {"0",
+           "Every named book checks. With no path, the built-in book checks. With --expect-refused, the named requirements fail and the rest of that one book checks."},
           {"1",
-           "The book does not check, --fuel is not a positive integer, more than one path was given, or a flag is unknown."}
+           "A book does not check, --expect-refused does not get that refusal, --fuel is not a positive integer, or a flag is unknown."}
         ])
       ),
       Muro.CLI.Text.section(
@@ -67,7 +100,8 @@ defmodule Muro.CLI.Check do
           "https://muro-lang.dev/docs/language",
           "https://muro-lang.dev/docs/library",
           "https://muro-lang.dev/docs/packages",
-          "https://muro-lang.dev/docs/grammar"
+          "https://muro-lang.dev/docs/grammar",
+          "https://muro-lang.dev/docs/binary"
         ])
       )
     ])
@@ -77,6 +111,8 @@ defmodule Muro.CLI.Check do
   def run(args) do
     version = "Muro v#{Mix.Tasks.Muro.version()}\n"
     {opts, paths, invalid} = OptionParser.parse(args, strict: switches())
+    names = Keyword.get_values(opts, :expect_refused)
+    against = Keyword.get(opts, :against)
 
     cond do
       invalid != [] ->
@@ -85,10 +121,66 @@ defmodule Muro.CLI.Check do
       Keyword.get(opts, :fuel, Muro.Check.default_fuel()) <= 0 ->
         {:raise, version, "--fuel must be a positive integer"}
 
+      names == [] and against != nil ->
+        {:raise, version, "--against needs --expect-refused"}
+
+      names == [] ->
+        check(paths, Keyword.get(opts, :fuel, Muro.Check.default_fuel()), version)
+
+      Enum.any?(names, &(&1 == "")) ->
+        {:raise, version, "--expect-refused needs a name"}
+
+      paths == [] ->
+        {:raise, version, "--expect-refused needs a book"}
+
+      length(paths) != 1 ->
+        {:raise, version, "--expect-refused checks one book"}
+
+      name = repeated_name(names) ->
+        {:raise, version, "--expect-refused repeats #{name}"}
+
       true ->
-        fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
-        check(paths, fuel, version)
+        expect_refused(hd(paths), names, against, opts, version)
     end
+  end
+
+  defp repeated_name(names) do
+    names
+    |> Enum.frequencies()
+    |> Enum.find_value(fn {name, count} -> if count > 1, do: name end)
+  end
+
+  defp expect_refused(path, names, against, opts, version) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+
+    result =
+      Muro.Refused.judge(Path.expand(path), names,
+        fuel: fuel,
+        root: Muro.Manifest.root(),
+        against: if(against, do: Path.expand(against)),
+        against_name: against,
+        book_name: path,
+        label: path
+      )
+
+    case result do
+      {:ok, line} -> {:ok, version <> line <> "\n", ""}
+      {:error, message} -> {:raise, version, message}
+    end
+  end
+
+  # A test records the start and the end of one book's check. Production
+  # leaves this unset. The dictionary that holds the success lines is
+  # per process, so the hook runs on the process that checks that book.
+  @doc false
+  def pace(fun) when is_function(fun, 2) do
+    :persistent_term.put({__MODULE__, :pace}, fun)
+    :ok
+  end
+
+  def pace(nil) do
+    :persistent_term.erase({__MODULE__, :pace})
+    :ok
   end
 
   defp check([], fuel, version) do
@@ -99,8 +191,76 @@ defmodule Muro.CLI.Check do
     finish(Muro.conforms(path, fuel: fuel), version)
   end
 
-  defp check(_paths, _fuel, version) do
-    {:raise, version, "expected at most one path"}
+  # Each book runs on its own process, because the success lines are
+  # stored in the process dictionary of the process that checks it.
+  # `ordered: true` yields argument order after the books finish.
+  # Fuel is the only bound, so the task timeout is infinity. The
+  # concurrency is the number of schedulers online.
+  defp check(paths, fuel, version) when is_list(paths) do
+    sections =
+      paths
+      |> Task.async_stream(
+        fn path -> section(path, fuel, version) end,
+        ordered: true,
+        max_concurrency: System.schedulers_online(),
+        timeout: :infinity
+      )
+      |> Enum.zip(paths)
+      |> Enum.map(fn
+        {{:ok, section}, _path} ->
+          section
+
+        {{:exit, reason}, path} ->
+          %{
+            path: path,
+            refused: true,
+            body: version <> Muro.CLI.ensure_nl("#{path}: check failed: #{inspect(reason)}")
+          }
+      end)
+
+    text =
+      Enum.map_join(sections, "\n", fn %{path: path, body: body} ->
+        "# " <> path <> "\n" <> Muro.CLI.ensure_nl(String.trim_trailing(body, "\n"))
+      end)
+
+    if Enum.any?(sections, & &1.refused) do
+      {:exit, 1, text, []}
+    else
+      {:ok, text, ""}
+    end
+  end
+
+  defp section(path, fuel, version) do
+    pace(path, :start)
+
+    try do
+      {refused, body} =
+        try do
+          case finish(Muro.conforms(path, fuel: fuel), version) do
+            {:ok, stdout, stderr} ->
+              {false, stdout <> stderr}
+
+            {:raise, stdout, message} ->
+              {true, stdout <> Muro.CLI.ensure_nl(message)}
+          end
+        catch
+          kind, reason ->
+            {true,
+             version <>
+               Muro.CLI.ensure_nl("#{path}: check failed (#{kind}): #{inspect(reason)}")}
+        end
+
+      %{path: path, refused: refused, body: body}
+    after
+      pace(path, :done)
+    end
+  end
+
+  defp pace(path, phase) do
+    case :persistent_term.get({__MODULE__, :pace}, nil) do
+      fun when is_function(fun, 2) -> fun.(path, phase)
+      _ -> :ok
+    end
   end
 
   defp finish(:ok, version) do
@@ -116,7 +276,7 @@ defmodule Muro.CLI.Check do
     {:raise, version, message}
   end
 
-  defp success, do: "All terms check. Evidence never becomes a run.\n"
+  defp success, do: "All terms check. Design rule: evidence never becomes a run.\n"
 
   # Muro.Temporal lines, in book order. Empty when the book has none.
   defp temporal do

@@ -3,10 +3,13 @@ defmodule Muro.Emit.Zig do
   Emit a closed run book to Zig 0.15. Specs and evidence are omitted.
   Run bodies are the image from `Muro.IR`.
 
-  The text is what `zig` translates. A refusal is the elaboration's:
-  `c:lambda`, `c:machine`, `c:stream`, `c:erased`,
-  `c:unboxed`, `c:unsupported`. A string is `muro__str`, an `extern struct`
-  of a pointer and an octet length. An `Opt` of unboxed data is `c:unboxed`.
+  The text is what `zig` translates. A refusal is the elaboration's,
+  and the line names the run: `c:lambda: run <name>`, and the same
+  shape for `c:machine`, `c:stream`, `c:erased`, `c:unboxed`, and
+  `c:unsupported`. A detail after the name is the construct.
+  A string is `muro__str`, an `extern struct`
+  of a pointer and an octet length. An `Opt` of unboxed data is
+  `c:unboxed: run <name>: Opt of unboxed data`.
 
   A function takes `muro__allocator` first only if it allocates,
   directly or through a call; a function without it returns a plain
@@ -40,6 +43,7 @@ defmodule Muro.Emit.Zig do
   """
 
   alias Muro.{Ast, Emit, IR}
+  alias Muro.IR.Rep
   alias Muro.Emit.Name
 
   # Zig 0.15 keywords (`std.zig.tokenizer`). `true` and `false` are
@@ -128,7 +132,7 @@ defmodule Muro.Emit.Zig do
     case IR.elaborate(book, refuse_f32: true) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
-             :ok <- Emit.refuse_unboxed_opt(book, funs) do
+             :ok <- Rep.check(funs, book) do
           compile(book, Muro.IR.Share.funs(funs, Muro.IR.Share.opts(opts)), stem)
         end
 
@@ -159,7 +163,7 @@ defmodule Muro.Emit.Zig do
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
         with :ok <- Emit.refuse_may_fail(book),
-             :ok <- Emit.refuse_unboxed_opt(book, funs),
+             :ok <- Rep.check(funs, book),
              {:ok, st, groups, _scan, _flags, steps, _step_info} <- image(book, funs) do
           user = Enum.map(groups, fn {fun, _} -> fun end)
           step_funs = Enum.flat_map(groups, fn {_fun, ss} -> ss end)
@@ -276,6 +280,7 @@ defmodule Muro.Emit.Zig do
     Enum.reduce_while(funs, {:ok, []}, fn fun, {:ok, acc} ->
       case emit_fun(fun, st) do
         {:ok, text} -> {:cont, {:ok, acc ++ [text]}}
+        {:error, msg} when is_binary(msg) -> {:halt, {:error, IR.attach_run(msg, fun.name)}}
         {:error, _} = err -> {:halt, err}
       end
     end)
@@ -420,7 +425,7 @@ defmodule Muro.Emit.Zig do
     seed_params = Enum.drop(fun.params, info.cap_count)
 
     if length(seed_params) > 1 do
-      {:error, "c:unsupported"}
+      {:error, "c:unsupported: stream step has more than one seed"}
     else
       scope0 =
         st0.globals
@@ -509,7 +514,7 @@ defmodule Muro.Emit.Zig do
   defp emit_tm({:var, name}, env, st) do
     case lookup(env, name) do
       {rn, lay} -> {:ok, {[], rn, lay, :pure, st}}
-      nil -> {:error, "c:unsupported"}
+      nil -> {:error, "c:unsupported: unbound variable"}
     end
   end
 
@@ -535,14 +540,14 @@ defmodule Muro.Emit.Zig do
   defp emit_tm({:call, name, args}, env, st) do
     case Map.fetch(st.funs, name) do
       :error ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: call of an unknown run"}
 
       {:ok, fun} ->
         with {:ok, {lines, exprs, lays, effs, st}} <- emit_list(args, env, st) do
           params = Enum.map(fun.params, &Muro.IR.param_lay/1)
 
           if length(params) != length(exprs) do
-            {:error, "c:unsupported"}
+            {:error, "c:unsupported: call has the wrong number of arguments"}
           else
             coerced =
               [exprs, lays, effs, params]
@@ -562,7 +567,7 @@ defmodule Muro.Emit.Zig do
   defp emit_tm({:con, "Atom", name, []}, _env, st) do
     case Map.fetch(st.atom_vals, name) do
       {:ok, val} -> {:ok, {[], "&#{val}", {:data, "Atom"}, :pure, st}}
-      :error -> {:error, "c:unsupported"}
+      :error -> {:error, "c:unsupported: atom is not in the book"}
     end
   end
 
@@ -572,12 +577,12 @@ defmodule Muro.Emit.Zig do
 
       case ctor_fields(st.book, dname, cname) do
         :error ->
-          {:error, "c:unsupported"}
+          {:error, "c:unsupported: constructor is not of the data type"}
 
         {:ok, fields} ->
           cond do
             fn_name == nil or length(fields) != length(exprs) ->
-              {:error, "c:unsupported"}
+              {:error, "c:unsupported: constructor has the wrong number of arguments"}
 
             fields == [] ->
               {:ok, {lines, "#{fn_name}()", {:data, dname}, :pure, st}}
@@ -648,7 +653,7 @@ defmodule Muro.Emit.Zig do
       {bl, be, beff, st} = materialize(bl, be, beff, st)
 
       if unboxed_lay?(st.book, alay) or unboxed_lay?(st.book, blay) do
-        {:error, "c:unboxed"}
+        {:error, "c:unboxed: unboxed value in a pair"}
       else
         expr =
           "#{g("pair")}(#{al()}, #{coerce(force(ae, aeff), alay, :opaque, st)}, #{coerce(force(be, beff), blay, :opaque, st)})"
@@ -703,7 +708,7 @@ defmodule Muro.Emit.Zig do
   defp emit_tm({:stream, seed, caps, step_name}, env, st) do
     case Map.fetch(st.steps, step_name) do
       :error ->
-        {:error, "c:unsupported"}
+        {:error, "c:unsupported: stream step has no lowering"}
 
       {:ok, step} ->
         info = Map.get(st.step_info, step_name)
@@ -717,10 +722,10 @@ defmodule Muro.Emit.Zig do
 
           cond do
             length(cap_lays) != length(cexs) ->
-              {:error, "c:unsupported"}
+              {:error, "c:unsupported: stream captures do not match the step"}
 
             unboxed_lay?(st.book, slay) or Enum.any?(clays, &unboxed_lay?(st.book, &1)) ->
-              {:error, "c:unboxed"}
+              {:error, "c:unboxed: unboxed value in a stream"}
 
             true ->
               {elines, env_ex, st} =
@@ -739,7 +744,7 @@ defmodule Muro.Emit.Zig do
               {:ok, {slines ++ clines ++ elines, expr, lay, :fail, st}}
           end
         else
-          _ -> {:error, "c:unsupported"}
+          _ -> {:error, "c:unsupported: stream step has no lowering"}
         end
     end
   end
@@ -861,7 +866,7 @@ defmodule Muro.Emit.Zig do
     just = Map.get(st.ctor_fns, {"Maybe", "just"})
 
     if nothing == nil or just == nil do
-      {:error, "c:unsupported"}
+      {:error, "c:unsupported: sliceUncons needs the Maybe constructors"}
     else
       with {:ok, {lines, ex, _, eff, st}} <- emit_tm(s, env, st) do
         {cur, st} = local(st, nil)
@@ -977,7 +982,11 @@ defmodule Muro.Emit.Zig do
     end
   end
 
-  defp emit_tm(_other, _env, _st), do: {:error, "c:unsupported"}
+  defp emit_tm(other, _env, _st), do: {:error, no_zig(other)}
+
+  defp no_zig(tm) when is_tuple(tm), do: "c:unsupported: #{elem(tm, 0)} has no Zig lowering"
+  defp no_zig(tm) when is_atom(tm), do: "c:unsupported: #{tm} has no Zig lowering"
+  defp no_zig(_tm), do: "c:unsupported: term has no Zig lowering"
 
   defp as_str(ex, :string, _st), do: ex
   defp as_str(ex, _lay, st), do: "#{g("reveal")}(#{zty(:string, st)}, #{ex}).*"
@@ -1054,7 +1063,7 @@ defmodule Muro.Emit.Zig do
                  end
 
                :error ->
-                 {:error, "c:unsupported"}
+                 {:error, "c:unsupported: atom is not in the book"}
              end
            end) do
       {expr, lay, st} = finish_match(ex, rendered, st)
@@ -1077,7 +1086,7 @@ defmodule Muro.Emit.Zig do
                  end
 
                _ ->
-                 {:error, "c:unsupported"}
+                 {:error, "c:unsupported: match arm does not bind the constructor"}
              end
            end) do
       deref? = not unboxed_name?(st.book, dname)
@@ -1116,7 +1125,8 @@ defmodule Muro.Emit.Zig do
     end
   end
 
-  defp emit_match(_lay, _ex, _arms, _env, _st), do: {:error, "c:unsupported"}
+  defp emit_match(_lay, _ex, _arms, _env, _st),
+    do: {:error, "c:unsupported: match has no Zig lowering"}
 
   # An alias is :opaque. The arms still say Nat, Atom, or a data type,
   # the same way the C emitter's match_kind does. Reveal before the switch.
@@ -1406,7 +1416,8 @@ defmodule Muro.Emit.Zig do
     {:ok, {[], "@as(?#{pty(k, st)}, #{x})", {:opt, k}, :pure, st}}
   end
 
-  defp word_zig(_k, _op, _args, _lays, _st), do: {:error, "c:unsupported"}
+  defp word_zig(_k, _op, _args, _lays, _st),
+    do: {:error, "c:unsupported: word operation has no Zig lowering"}
 
   defp z_lit(:i64, n) do
     n = rem(n, 18_446_744_073_709_551_616)

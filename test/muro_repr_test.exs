@@ -116,6 +116,43 @@ defmodule Muro.ReprTest do
     assert plain.body == paren.body
   end
 
+  test "timestamp, timestamp minutes, and integer string parse" do
+    assert {:ok, [repr]} =
+             Parser.parse("""
+             repr Event := map { "when" => timestamp, "mins" => timestamp minutes, "qty" => integer string }
+             """)
+
+    assert repr.body ==
+             {:map, false,
+              [
+                {"when", {:timestamp}},
+                {"mins", {:timestamp_minutes}},
+                {"qty", {:integer_string}}
+              ]}
+
+    assert {:ok, [whole]} = Parser.parse("repr Nat := timestamp minutes\n")
+    assert whole.body == {:timestamp_minutes}
+  end
+
+  test "timestamp and minutes stay names outside a repr" do
+    assert {:ok, [defn]} = Parser.parse("def timestamp : run Nat := 0\n")
+    assert defn.name == "timestamp"
+    assert :ok = Check.check_sig([defn])
+
+    assert {:ok, [data]} =
+             Parser.parse("""
+             data timestamp : Type where
+               stamp : timestamp
+             """)
+
+    assert data.name == "timestamp"
+    assert :ok = Check.check_sig([data])
+
+    assert {:ok, [mins]} = Parser.parse("def minutes : run Nat := 0\n")
+    assert mins.name == "minutes"
+    assert :ok = Check.check_sig([mins])
+  end
+
   test "interned, map_of, and else stay names outside a repr" do
     assert {:ok, [defn]} = Parser.parse("def else : run Nat := 0\n")
     assert defn.name == "else"
@@ -315,6 +352,276 @@ defmodule Muro.ReprTest do
 
   test "Nat is represented by integer" do
     assert error("repr Nat := nil\n") == "1:1: repr Nat: Nat is represented by integer"
+
+    assert error("repr Nat := interned string\n") ==
+             "1:1: repr Nat: Nat is represented by integer"
+
+    assert error("repr Nat := timestamp else 0\n") ==
+             "1:1: repr Nat: Nat is represented by integer"
+  end
+
+  test "the new shapes suit Nat, and else does not follow them" do
+    assert :ok =
+             Check.check_sig(
+               ok!("""
+               data Event : Type where
+                 event : Nat → Nat → Nat → Event
+               repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+               repr Nat := timestamp
+               """)
+             )
+
+    assert error("""
+           data Box : Type where
+             box : Nat → Box
+           repr Box := tuple { timestamp else 0 }
+           """) ==
+             "3:1: repr Box: constructor box field 0: else follows boolean, integer, or a type with its own repr, not timestamp"
+
+    assert error("""
+           data Bool : Type where
+             true : Bool
+             false : Bool
+           repr Bool := timestamp
+           """) == "4:1: repr Bool: Bool has 2 constructors; write a choice"
+
+    assert error("""
+           data Box : Type where
+             box : Bool → Box
+           data Bool : Type where
+             true : Bool
+             false : Bool
+           repr Bool := boolean
+           repr Box := timestamp
+           """) ==
+             "7:1: repr Box: constructor box field 0 has type Bool, which does not suit timestamp"
+  end
+
+  test "a timestamp arm is a string, and an integer arm is disjoint" do
+    assert error("""
+           data Box : Type where
+             box : Nat → Box
+             tag : Box
+           repr Box := box => timestamp | tag => "stamp"
+           """) == "4:1: repr Box: constructors box and tag share a host shape (timestamp)"
+
+    assert :ok =
+             Check.check_sig(
+               ok!("""
+               data Box : Type where
+                 num : Nat → Box
+                 when : Nat → Box
+               repr Box := num => integer | when => timestamp
+               """)
+             )
+  end
+
+  test "minutes is a shape word inside a repr" do
+    assert error("""
+           data Box : Type where
+             box : Nat → Box
+           data minutes : Type where
+             m : minutes
+           repr minutes := nil
+           repr Box := minutes
+           """) == "6:1: repr Box: minutes is a shape word and cannot name a type"
+  end
+
+  test "a local Le stays a host field" do
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Le 1 n) → Box
+           repr Box := map { "n" => integer }
+           """) == "5:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Empty
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Le 1 n) → Box
+           repr Box := map { "n" => integer }
+           """) == "5:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (pad : Nat) → Span
+           repr Span := map { "lo" => integer, "hi" => integer, "pad" => integer }
+           """) == "5:1: repr Span: constructor span has 4 fields but the shape binds 3"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Le (suc 0) n) → Box
+           repr Box := map { "n" => integer }
+           """) == "5:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    assert error("""
+           def Same : spec Π (n : Nat) → Type := λ (n : Nat) → Unit
+           data Box : Type where
+             box : Π (n : Nat) → Π (p : Same n) → Box
+           repr Box := map { "n" => integer }
+           """) == "4:1: repr Box: constructor box has 2 fields but the shape binds 1"
+
+    # The loader stamps the declaring file. A local `Le` is that file,
+    # so it is not the `Le` of `std:le.muro`.
+    for body <- ["Unit", "Empty"] do
+      msg =
+        file_msg("""
+        def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+          λ (m : Nat) → λ (n : Nat) → #{body}
+        data Box : Type where
+          box : Π (n : Nat) → Π (p : Le 1 n) → Box
+        repr Box := map { "n" => integer }
+        """)
+
+      assert msg =~ "repr Box: constructor box has 2 fields but the shape binds 1"
+    end
+  end
+
+  test "importing std:le and defining Le locally is a duplicate name" do
+    msg =
+      file_msg("""
+      import "std:le.muro"
+      def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+        λ (m : Nat) → λ (n : Nat) → Unit
+      data Box : Type where
+        box : Π (n : Nat) → Π (p : Le 1 n) → Box
+      repr Box := map { "n" => integer }
+      """)
+
+    assert msg =~ "duplicate name Le"
+  end
+
+  test "a suc chain over an earlier Nat field beside another earlier field is evidence" do
+    mod =
+      compile_text(
+        """
+        import "std:le.muro"
+        data Gap : Type where
+          gap : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le (suc lo) hi) → Gap
+        data Room : Type where
+          room : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo (suc hi)) → Room
+        repr Gap := map { "lo" => integer, "hi" => integer }
+        repr Room := map { "lo" => integer, "hi" => integer }
+        """,
+        ReprSucSpan
+      )
+
+    assert {:ok, {:gap, 1, 2, :tt}, table} = mod.decode_gap(%{"lo" => 1, "hi" => 2})
+    assert mod.encode_gap({:gap, 1, 2, :tt}, table) == %{"lo" => 1, "hi" => 2}
+    assert mod.decode_gap(%{"lo" => 2, "hi" => 2}) == {:error, {[], {:constraint, :gap, 2}}}
+
+    assert {:ok, {:room, 3, 2, :tt}, _} = mod.decode_room(%{"lo" => 3, "hi" => 2})
+    assert mod.decode_room(%{"lo" => 4, "hi" => 2}) == {:error, {[], {:constraint, :room, 2}}}
+  end
+
+  test "std Le of two earlier Nat fields is evidence" do
+    mod = compile_text(span_le_book(), ReprSpanLe)
+
+    assert {:ok, {:span, 1, 4, :tt}, table} = mod.decode_span(%{"lo" => 1, "hi" => 4})
+    wire = mod.encode_span({:span, 1, 4, :tt}, table)
+    assert wire == %{"lo" => 1, "hi" => 4}
+    refute Map.has_key?(wire, "ord")
+    assert {:ok, {:span, 1, 4, :tt}, _} = mod.decode_span(wire)
+
+    assert mod.decode_span(%{"lo" => 5, "hi" => 2}) ==
+             {:error, {[], {:constraint, :span, 2}}}
+
+    assert mod.decode_span(%{"lo" => "x", "hi" => 4}) ==
+             {:error, {["lo"], {:not_integer, "x"}}}
+
+    assert {:ok, {:span, 3, 3, :tt}, _} = mod.decode_span(%{"lo" => 3, "hi" => 3})
+
+    assert {:ok, {:rev, 4, 1, :tt}, table} = mod.decode_rev(%{"lo" => 4, "hi" => 1})
+    assert mod.encode_rev({:rev, 4, 1, :tt}, table) == %{"lo" => 4, "hi" => 1}
+    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) == {:error, {[], {:constraint, :rev, 2}}}
+
+    assert {:ok, {:same, 0, :tt}, table} = mod.decode_same(0)
+    assert mod.encode_same({:same, 0, :tt}, table) == 0
+    assert {:ok, {:same, 7, :tt}, table} = mod.decode_same(7)
+    assert mod.encode_same({:same, 7, :tt}, table) == 7
+
+    assert {:ok, {:pad, 1, 4, :tt, 9}, table} =
+             mod.decode_pad(%{"lo" => 1, "hi" => 4, "k" => 9})
+
+    assert mod.encode_pad({:pad, 1, 4, :tt, 9}, table) == %{"lo" => 1, "hi" => 4, "k" => 9}
+
+    assert mod.decode_pad(%{"lo" => 5, "hi" => 2, "k" => 9}) ==
+             {:error, {[], {:constraint, :pad, 2}}}
+
+    assert {:ok, {:chain, 1, 2, 3, :tt, :tt}, table} =
+             mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 3})
+
+    assert mod.encode_chain({:chain, 1, 2, 3, :tt, :tt}, table) ==
+             %{"a" => 1, "b" => 2, "c" => 3}
+
+    assert mod.decode_chain(%{"a" => 2, "b" => 1, "c" => 0}) ==
+             {:error, {[], {:constraint, :chain, 3}}}
+
+    assert mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 0}) ==
+             {:error, {[], {:constraint, :chain, 4}}}
+
+    assert {:ok, {:tup, 1, 4, :tt}, table} = mod.decode_tup({1, 4})
+    assert mod.encode_tup({:tup, 1, 4, :tt}, table) == {1, 4}
+    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2}}}
+
+    assert {:ok, {:band, 1, 4, :tt}, table} = mod.decode_pick(%{"lo" => 1, "hi" => 4})
+    assert mod.encode_pick({:band, 1, 4, :tt}, table) == %{"lo" => 1, "hi" => 4}
+    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) == {:error, {[], {:constraint, :band, 2}}}
+    assert {:ok, :none, _} = mod.decode_pick(nil)
+  end
+
+  test "an end that is not a numeral or an earlier Nat field stays a host field" do
+    for {label, src, msg} <- [
+          {"plus",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le (plus lo hi) hi) → Span
+           repr Span := map { "lo" => integer, "hi" => integer }
+           """, "constructor span has 3 fields but the shape binds 2"},
+          {"a product",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (lo : Nat) → Π (hi : Nat) → Π (p : (Le lo hi) × Nat) → Span
+           repr Span := map { "lo" => integer, "hi" => integer }
+           """, "constructor span has 3 fields but the shape binds 2"},
+          {"an erased Nat field",
+           """
+           import "std:le.muro"
+           data Span : Type where
+             span : Π (- lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+           repr Span := map { "hi" => integer }
+           """, "constructor span has 2 fields but the shape binds 1"}
+        ] do
+      got = file_msg(src)
+      assert got =~ msg, label
+      refute got =~ "strictly positive", label
+    end
+
+    local = """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) →
+        match m motive (λ _ → Type)
+          | 0 => Unit
+          | suc m1 =>
+              (match n motive (λ _ → Type)
+                | 0 => Empty
+                | suc n1 => Le m1 n1)
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    repr Span := map { "lo" => integer, "hi" => integer }
+    """
+
+    got = file_msg(local)
+    assert got =~ "constructor span has 3 fields but the shape binds 2"
+    refute got =~ "strictly positive"
   end
 
   test "a shape word cannot name a type" do
@@ -1918,6 +2225,478 @@ defmodule Muro.ReprTest do
     """
   end
 
+  test "a book that does not use the new codecs emits none of their helpers" do
+    src =
+      Emit.emit_module(
+        ReprQuiet,
+        ok!("""
+        data Bool : Type where
+          true : Bool
+          false : Bool
+        repr Bool := boolean
+        """)
+      )
+
+    refute src =~ "muro_repr_le"
+    refute src =~ "muro_repr_decode_timestamp"
+    refute src =~ "muro_repr_decode_integer_string"
+  end
+
+  test "Le evidence is computed by decode and dropped by encode" do
+    mod =
+      compile_text(
+        """
+        import "std:le.muro"
+        data Recipe : Type where
+          recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+        data Wrap : Type where
+          wrap : Π (r : Recipe) → Wrap
+        data Qty : Type where
+          qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+        data Trip : Type where
+          trip : Π (a : Nat) → Π (ok : Le 0 a) → Π (b : Nat) → Trip
+        data Z : Type where
+          z : Π (n : Nat) → Π (ok : Le 0 n) → Z
+        data Sure : Type where
+          yes : Π (ok : Le 0 1) → Sure
+        data Never : Type where
+          never : Π (n : Nat) → Π (no : Le 5 3) → Never
+        data Ok : Type where
+          kept : Π (n : Nat) → Π (yes : Le 3 5) → Ok
+        data Shape : Type where
+          box : Π (n : Nat) → Π (ok : Le 1 n) → Shape
+          none : Shape
+        repr Recipe := map { "baseQuantity" => integer }
+        repr Wrap := map { "item" => Recipe }
+        repr Qty := integer
+        repr Trip := tuple { integer, integer }
+        repr Z := integer
+        repr Sure := nil
+        repr Never := map { "n" => integer }
+        repr Ok := map { "n" => integer }
+        repr Shape := box => map { "n" => integer } | none => nil
+        """,
+        ReprLe
+      )
+
+    assert mod.decode_recipe(%{"baseQuantity" => 0}) ==
+             {:error, {[], {:constraint, :recipe, 1}}}
+
+    assert mod.decode_recipe(%{"baseQuantity" => "x"}) ==
+             {:error, {["baseQuantity"], {:not_integer, "x"}}}
+
+    assert {:ok, {:recipe, 360, :tt}, table} = mod.decode_recipe(%{"baseQuantity" => 360})
+    assert mod.encode_recipe({:recipe, 360, :tt}, table) == %{"baseQuantity" => 360}
+    wire = mod.encode_recipe({:recipe, 360, :tt}, table)
+    assert {:ok, {:recipe, 360, :tt}, _} = mod.decode_recipe(wire)
+    refute Map.has_key?(wire, "pos")
+
+    assert mod.decode_wrap(%{"item" => %{"baseQuantity" => 0}}) ==
+             {:error, {["item"], {:constraint, :recipe, 1}}}
+
+    assert mod.decode_wrap(%{"item" => %{"baseQuantity" => "x"}}) ==
+             {:error, {["item", "baseQuantity"], {:not_integer, "x"}}}
+
+    assert {:ok, {:wrap, {:recipe, 360, :tt}}, table} =
+             mod.decode_wrap(%{"item" => %{"baseQuantity" => 360}})
+
+    assert mod.encode_wrap({:wrap, {:recipe, 360, :tt}}, table) ==
+             %{"item" => %{"baseQuantity" => 360}}
+
+    assert mod.decode_qty(0) == {:error, {[], {:constraint, :qty, 1}}}
+    assert {:ok, {:qty, 4, :tt}, table} = mod.decode_qty(4)
+    assert mod.encode_qty({:qty, 4, :tt}, table) == 4
+
+    assert {:ok, {:trip, 5, :tt, 7}, table} = mod.decode_trip({5, 7})
+    assert mod.encode_trip({:trip, 5, :tt, 7}, table) == {5, 7}
+
+    assert {:ok, {:z, 0, :tt}, table} = mod.decode_z(0)
+    assert mod.encode_z({:z, 0, :tt}, table) == 0
+    assert {:ok, {:z, 4, :tt}, _} = mod.decode_z(4)
+
+    assert {:ok, {:yes, :tt}, table} = mod.decode_sure(nil)
+    assert mod.encode_sure({:yes, :tt}, table) == nil
+    assert mod.decode_sure(%{}) == {:error, {[], {:expected, nil, %{}}}}
+
+    assert mod.decode_never(%{"n" => 9}) == {:error, {[], {:constraint, :never, 1}}}
+
+    assert {:ok, {:kept, 9, :tt}, table} = mod.decode_ok(%{"n" => 9})
+    assert mod.encode_ok({:kept, 9, :tt}, table) == %{"n" => 9}
+    refute Map.has_key?(mod.encode_ok({:kept, 9, :tt}, table), "yes")
+
+    assert mod.decode_shape(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1}}}
+    assert {:ok, {:box, 3, :tt}, table} = mod.decode_shape(%{"n" => 3})
+    assert mod.encode_shape({:box, 3, :tt}, table) == %{"n" => 3}
+    assert {:ok, :none, _} = mod.decode_shape(nil)
+  end
+
+  test "a closed suc chain and a suc over an earlier field are Le evidence" do
+    src = """
+    import "std:le.muro"
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le (suc 0) n) → Box
+    data Deep : Type where
+      deep : Π (n : Nat) → Π (p : Le (suc (suc (suc (suc 0)))) n) → Deep
+    data Bare : Type where
+      bare : Π (n : Nat) → Π (p : Le (suc suc 0) n) → Bare
+    data Dec : Type where
+      dec : Π (n : Nat) → Π (p : Le (suc 5) n) → Dec
+    data ZeroDec : Type where
+      zd : Π (n : Nat) → Π (p : Le (suc 00) n) → ZeroDec
+    data Gate : Type where
+      gate : Π (n : Nat) → Π (p : Le (suc n) 4) → Gate
+    data Right : Type where
+      right : Π (n : Nat) → Π (p : Le n (suc (suc 0))) → Right
+    data Both : Type where
+      both : Π (n : Nat) → Π (p : Le (suc n) (suc 5)) → Both
+    data Shift : Type where
+      shift : Π (n : Nat) → Π (p : Le (suc (suc n)) (suc (suc (suc 0)))) → Shift
+    data Lead : Type where
+      lead : Π (bad : Le (suc (suc 0)) (suc 0)) → Π (n : Nat) → Lead
+    data Yes : Type where
+      yes : Π (ok : Le (suc 0) (suc (suc 0))) → Yes
+    data Er : Type where
+      er : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le (suc (suc n)) 4) → Er
+    data Two : Type where
+      two : Π (n : Nat) → Π (lo : Le (suc 0) n) → Π (hi : Le n (suc (suc 5))) → Two
+    data Mid : Type where
+      mid : Π (a : Nat) → Π (b : Nat) → Π (p : Le (suc a) (suc (suc 1))) → Π (c : Nat) → Mid
+    data Later : Type where
+      lh : Π (a : Nat) → Π (b : Nat) → Π (p : Le (suc b) 3) → Later
+    data RightLater : Type where
+      rl : Π (a : Nat) → Π (b : Nat) → Π (p : Le 4 (suc b)) → RightLater
+    data Wrap : Type where
+      wrap : Π (g : Gate) → Wrap
+    data Shape : Type where
+      sbox : Π (n : Nat) → Π (ok : Le (suc n) 2) → Shape
+      none : Shape
+    repr Box := map { "n" => integer }
+    repr Deep := integer
+    repr Bare := integer
+    repr Dec := integer
+    repr ZeroDec := integer
+    repr Gate := map { "n" => integer }
+    repr Right := map { "n" => integer }
+    repr Both := tuple { integer }
+    repr Shift := integer
+    repr Lead := map { "n" => integer }
+    repr Yes := nil
+    repr Er := integer
+    repr Two := map { "n" => integer }
+    repr Mid := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Later := map { "a" => integer, "b" => integer }
+    repr RightLater := map { "a" => integer, "b" => integer }
+    repr Wrap := map { "item" => Gate }
+    repr Shape := sbox => integer | none => nil
+    """
+
+    dir = Path.join(System.tmp_dir!(), "muro_repr_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "book.muro")
+    File.write!(path, src)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    assert {:ok, ex} = Muro.emit_file(path, ReprSuc)
+    assert ex =~ "muro_repr_le(path, :box, 1, 1, f0)"
+    assert ex =~ "muro_repr_le(path, :deep, 1, 4, f0)"
+    assert ex =~ "muro_repr_le(path, :bare, 1, 2, f0)"
+    assert ex =~ "muro_repr_le(path, :dec, 1, 6, f0)"
+    assert ex =~ "muro_repr_le(path, :zd, 1, 1, f0)"
+    assert ex =~ "muro_repr_le(path, :gate, 1, f0 + 1, 4)"
+    assert ex =~ "muro_repr_le(path, :right, 1, f0, 2)"
+    assert ex =~ "muro_repr_le(path, :both, 1, f0 + 1, 6)"
+    assert ex =~ "muro_repr_le(path, :shift, 1, f0 + 2, 3)"
+    assert ex =~ "muro_repr_le(path, :lead, 0, 2, 1)"
+    assert ex =~ "muro_repr_le(path, :yes, 0, 1, 2)"
+    assert ex =~ "muro_repr_le(path, :er, 1, f0 + 2, 4)"
+    assert ex =~ "muro_repr_le(path, :two, 1, 1, f0)"
+    assert ex =~ "muro_repr_le(path, :two, 2, f0, 7)"
+    assert ex =~ "muro_repr_le(path, :mid, 2, f0 + 1, 3)"
+    assert ex =~ "muro_repr_le(path, :lh, 2, f1 + 1, 3)"
+    assert ex =~ "muro_repr_le(path, :rl, 2, 4, f1 + 1)"
+
+    mod = compile_source(ex, ReprSuc)
+
+    assert mod.decode_box(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1}}}
+    assert mod.decode_box(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
+    assert {:ok, {:box, 1, :tt}, table} = mod.decode_box(%{"n" => 1})
+    wire = mod.encode_box({:box, 1, :tt}, table)
+    assert wire == %{"n" => 1}
+    refute Map.has_key?(wire, "p")
+    assert {:ok, {:box, 1, :tt}, _} = mod.decode_box(wire)
+    assert {:ok, {:box, 8, :tt}, _} = mod.decode_box(%{"n" => 8})
+
+    assert mod.decode_deep(3) == {:error, {[], {:constraint, :deep, 1}}}
+    assert {:ok, {:deep, 4, :tt}, table} = mod.decode_deep(4)
+    assert mod.encode_deep({:deep, 4, :tt}, table) == 4
+
+    assert mod.decode_bare(1) == {:error, {[], {:constraint, :bare, 1}}}
+    assert {:ok, {:bare, 2, :tt}, table} = mod.decode_bare(2)
+    assert mod.encode_bare({:bare, 2, :tt}, table) == 2
+
+    assert mod.decode_dec(5) == {:error, {[], {:constraint, :dec, 1}}}
+    assert {:ok, {:dec, 6, :tt}, table} = mod.decode_dec(6)
+    assert mod.encode_dec({:dec, 6, :tt}, table) == 6
+
+    assert mod.decode_zero_dec(0) == {:error, {[], {:constraint, :zd, 1}}}
+    assert {:ok, {:zd, 1, :tt}, _} = mod.decode_zero_dec(1)
+
+    assert mod.decode_gate(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
+    assert mod.decode_gate(%{"n" => 4}) == {:error, {[], {:constraint, :gate, 1}}}
+    assert {:ok, {:gate, 3, :tt}, table} = mod.decode_gate(%{"n" => 3})
+    assert mod.encode_gate({:gate, 3, :tt}, table) == %{"n" => 3}
+    assert {:ok, {:gate, 0, :tt}, _} = mod.decode_gate(%{"n" => 0})
+
+    assert mod.decode_right(%{"n" => 3}) == {:error, {[], {:constraint, :right, 1}}}
+    assert {:ok, {:right, 2, :tt}, table} = mod.decode_right(%{"n" => 2})
+    assert mod.encode_right({:right, 2, :tt}, table) == %{"n" => 2}
+
+    assert mod.decode_both({6}) == {:error, {[], {:constraint, :both, 1}}}
+    assert {:ok, {:both, 5, :tt}, table} = mod.decode_both({5})
+    assert mod.encode_both({:both, 5, :tt}, table) == {5}
+
+    assert mod.decode_shift(2) == {:error, {[], {:constraint, :shift, 1}}}
+    assert {:ok, {:shift, 1, :tt}, table} = mod.decode_shift(1)
+    assert mod.encode_shift({:shift, 1, :tt}, table) == 1
+
+    assert mod.decode_lead(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
+    assert mod.decode_lead(%{"n" => 9}) == {:error, {[], {:constraint, :lead, 0}}}
+
+    assert {:ok, {:yes, :tt}, table} = mod.decode_yes(nil)
+    assert mod.encode_yes({:yes, :tt}, table) == nil
+
+    assert mod.decode_er(3) == {:error, {[], {:constraint, :er, 1}}}
+    assert {:ok, {:er, 2, :tt}, table} = mod.decode_er(2)
+    assert mod.encode_er({:er, 2, :tt}, table) == 2
+    assert {:ok, {:er, 0, :tt}, _} = mod.decode_er(0)
+
+    assert mod.decode_two(%{"n" => 0}) == {:error, {[], {:constraint, :two, 1}}}
+    assert mod.decode_two(%{"n" => 8}) == {:error, {[], {:constraint, :two, 2}}}
+    assert {:ok, {:two, 3, :tt, :tt}, table} = mod.decode_two(%{"n" => 3})
+    two = mod.encode_two({:two, 3, :tt, :tt}, table)
+    assert two == %{"n" => 3}
+    refute Map.has_key?(two, "lo")
+    refute Map.has_key?(two, "hi")
+    assert {:ok, {:two, 3, :tt, :tt}, _} = mod.decode_two(two)
+
+    assert mod.decode_mid(%{"a" => "x", "b" => 0, "c" => 0}) ==
+             {:error, {["a"], {:not_integer, "x"}}}
+
+    assert mod.decode_mid(%{"a" => 3, "b" => 0, "c" => 9}) ==
+             {:error, {[], {:constraint, :mid, 2}}}
+
+    assert {:ok, {:mid, 2, 0, :tt, 9}, table} = mod.decode_mid(%{"a" => 2, "b" => 0, "c" => 9})
+    assert mod.encode_mid({:mid, 2, 0, :tt, 9}, table) == %{"a" => 2, "b" => 0, "c" => 9}
+
+    assert mod.decode_later(%{"a" => 0, "b" => 3}) == {:error, {[], {:constraint, :lh, 2}}}
+    assert {:ok, {:lh, 7, 2, :tt}, table} = mod.decode_later(%{"a" => 7, "b" => 2})
+    assert mod.encode_later({:lh, 7, 2, :tt}, table) == %{"a" => 7, "b" => 2}
+
+    assert mod.decode_right_later(%{"a" => 0, "b" => 2}) ==
+             {:error, {[], {:constraint, :rl, 2}}}
+
+    assert {:ok, {:rl, 0, 3, :tt}, table} = mod.decode_right_later(%{"a" => 0, "b" => 3})
+    assert mod.encode_right_later({:rl, 0, 3, :tt}, table) == %{"a" => 0, "b" => 3}
+
+    assert mod.decode_wrap(%{"item" => %{"n" => 4}}) ==
+             {:error, {["item"], {:constraint, :gate, 1}}}
+
+    assert mod.decode_wrap(%{"item" => %{"n" => "x"}}) ==
+             {:error, {["item", "n"], {:not_integer, "x"}}}
+
+    assert {:ok, {:wrap, {:gate, 3, :tt}}, table} = mod.decode_wrap(%{"item" => %{"n" => 3}})
+
+    assert mod.encode_wrap({:wrap, {:gate, 3, :tt}}, table) == %{"item" => %{"n" => 3}}
+
+    assert mod.decode_shape(2) == {:error, {[], {:constraint, :sbox, 1}}}
+    assert {:ok, {:sbox, 1, :tt}, table} = mod.decode_shape(1)
+    assert mod.encode_shape({:sbox, 1, :tt}, table) == 1
+    assert {:ok, {:sbox, 0, :tt}, _} = mod.decode_shape(0)
+    assert {:ok, :none, _} = mod.decode_shape(nil)
+  end
+
+  test "a suc chain over a name or a computation is not evidence" do
+    msg =
+      file_msg("""
+      import "std:le.muro"
+      def k : run Nat := 1
+      data Named : Type where
+        named : Π (n : Nat) → Π (p : Le (suc k) n) → Named
+      repr Named := map { "n" => integer }
+      data Comp : Type where
+        comp : Π (n : Nat) → Π (p : Le (suc (suc (plus 0 n))) 5) → Comp
+      repr Comp := integer
+      data Comp0 : Type where
+        comp0 : Π (n : Nat) → Π (p : Le (suc (plus 0 n)) 5) → Comp0
+      repr Comp0 := integer
+      data Hi : Type where
+        hi : Π (n : Nat) → Π (m : Nat) → Π (p : Le (suc n) m) → Hi
+      data Lo : Type where
+        lo : Π (lo : Nat) → Π (hi : Nat) → Π (p : Le lo (suc (suc hi))) → Lo
+      data Both : Type where
+        both : Π (n : Nat) → Π (m : Nat) → Π (p : Le (suc n) (suc m)) → Both
+      data Same : Type where
+        same : Π (n : Nat) → Π (p : Le (suc n) n) → Same
+      data Step : Type where
+        step : Π (n : Nat) → Π (p : Le (suc n) (suc n)) → Step
+      data Grow : Type where
+        grow : Π (n : Nat) → Π (p : Le (suc n) (suc (suc n))) → Grow
+      data Later : Type where
+        later : Π (n : Nat) → Π (p : Le (suc m) 5) → Π (m : Nat) → Later
+      repr Later := map { "n" => integer, "m" => integer }
+      """)
+
+    assert msg =~ "repr Named: constructor named has 2 fields but the shape binds 1"
+    assert msg =~ "repr Comp: constructor comp has 2 fields but the shape binds 1"
+    assert msg =~ "repr Comp0: constructor comp0 has 2 fields but the shape binds 1"
+    refute msg =~ "strictly positive"
+    assert msg =~ "unknown constructor m"
+    assert msg =~ "repr Later: constructor later has 3 fields but the shape binds 2"
+    refute msg =~ "Hi hi type: repr"
+
+    assert error("""
+           def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+             λ (m : Nat) → λ (n : Nat) → Unit
+           data Box : Type where
+             box : Π (n : Nat) → Π (m : Nat) → Π (p : Le (suc n) m) → Box
+           repr Box := map { "n" => integer, "m" => integer }
+           """) == "5:1: repr Box: constructor box has 3 fields but the shape binds 2"
+  end
+
+  test "timestamp, timestamp minutes, and integer string round-trip" do
+    mod =
+      compile_text(
+        """
+        data Event : Type where
+          event : Π (when : Nat) → Π (qty : Nat) → Π (mins : Nat) → Event
+        repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+        """,
+        ReprEvent
+      )
+
+    epoch = :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
+
+    sec = fn y, m, d, h, min, s ->
+      :calendar.datetime_to_gregorian_seconds({{y, m, d}, {h, min, s}}) - epoch
+    end
+
+    at = sec.(2026, 12, 9, 23, 0, 0)
+    assert at == 1_796_857_200
+    assert sec.(2025, 12, 9, 23, 0, 0) == 1_765_321_200
+    assert sec.(9999, 12, 31, 23, 59, 59) == 253_402_300_799
+
+    stamp = "2026-12-09T23:00:00Z"
+    wire = %{"when" => stamp, "qty" => "000360", "mins" => stamp}
+
+    assert {:ok, {:event, ^at, 360, 29_947_620}, table} = mod.decode_event(wire)
+    encoded = mod.encode_event({:event, at, 360, 29_947_620}, table)
+    assert encoded == %{"mins" => stamp, "qty" => "360", "when" => stamp}
+    assert {:ok, {:event, ^at, 360, 29_947_620}, _} = mod.decode_event(encoded)
+
+    assert {:ok, {:event, ^at, 0, 29_947_620}, _} =
+             mod.decode_event(%{
+               "when" => "2026-12-09T23:00:00.000Z",
+               "qty" => "00",
+               "mins" => "2026-12-09T23:00:00.0Z"
+             })
+
+    assert mod.decode_event(%{
+             "when" => "2026-12-09T23:00:00.500Z",
+             "qty" => "1",
+             "mins" => stamp
+           }) ==
+             {:error, {["when"], {:not_timestamp, "2026-12-09T23:00:00.500Z"}}}
+
+    assert mod.decode_event(%{"when" => stamp, "qty" => "360.000 ", "mins" => stamp}) ==
+             {:error, {["qty"], {:not_integer_string, "360.000 "}}}
+
+    assert mod.decode_event(%{"when" => "2026-12-09T23:00:00", "qty" => "1", "mins" => stamp}) ==
+             {:error, {["when"], {:not_timestamp, "2026-12-09T23:00:00"}}}
+
+    assert mod.decode_event(%{"when" => "2026-12-09", "qty" => "1", "mins" => stamp}) ==
+             {:error, {["when"], {:not_timestamp, "2026-12-09"}}}
+
+    assert mod.decode_event(%{"when" => "1969-12-31T23:59:59Z", "qty" => "1", "mins" => stamp}) ==
+             {:error, {["when"], {:not_timestamp, "1969-12-31T23:59:59Z"}}}
+
+    assert mod.decode_event(%{
+             "when" => "1970-01-01T00:00:00+01:00",
+             "qty" => "1",
+             "mins" => stamp
+           }) ==
+             {:error, {["when"], {:not_timestamp, "1970-01-01T00:00:00+01:00"}}}
+
+    plus = "2026-12-09T23:00:00+02:00"
+    plus_sec = at - 7200
+
+    assert {:ok, {:event, ^plus_sec, 1, 29_947_500}, table} =
+             mod.decode_event(%{"when" => plus, "qty" => "1", "mins" => "2026-12-09T21:00:00Z"})
+
+    assert mod.encode_event({:event, plus_sec, 1, 29_947_500}, table)["when"] ==
+             "2026-12-09T21:00:00Z"
+
+    minus = "2026-12-09T23:00:00-06:00"
+    minus_sec = at + 21_600
+
+    assert {:ok, {:event, ^minus_sec, 1, _}, _} =
+             mod.decode_event(%{"when" => minus, "qty" => "1", "mins" => "2026-12-10T05:00:00Z"})
+
+    assert mod.decode_event(%{"when" => stamp, "qty" => "1", "mins" => "2026-12-09T23:00:30Z"}) ==
+             {:error, {["mins"], {:not_timestamp, "2026-12-09T23:00:30Z"}}}
+
+    leap = sec.(2024, 2, 29, 0, 0, 0)
+    assert leap == 1_709_164_800
+    leap_min = div(leap, 60)
+
+    assert {:ok, {:event, ^leap, 1, ^leap_min}, _} =
+             mod.decode_event(%{
+               "when" => "2024-02-29T00:00:00Z",
+               "qty" => "1",
+               "mins" => "2024-02-29T00:00:00Z"
+             })
+
+    assert {:ok, _, _} =
+             mod.decode_event(%{
+               "when" => "2000-02-29T00:00:00Z",
+               "qty" => "1",
+               "mins" => "2000-02-29T00:00:00Z"
+             })
+
+    for bad <- [
+          "2025-02-29T00:00:00Z",
+          "1900-02-29T00:00:00Z",
+          "2024-02-29T00:00:60Z",
+          "2026-12-09t23:00:00Z"
+        ] do
+      assert mod.decode_event(%{"when" => bad, "qty" => "1", "mins" => stamp}) ==
+               {:error, {["when"], {:not_timestamp, bad}}}
+    end
+
+    nat = compile_text("repr Nat := timestamp\n", ReprNatStamp)
+    assert {:ok, 3600, table} = nat.decode_nat("1969-12-31T23:00:00-02:00")
+    assert nat.encode_nat(3600, table) == "1970-01-01T01:00:00Z"
+    assert {:ok, 0, table} = nat.decode_nat("1970-01-01T00:00:00Z")
+    assert nat.encode_nat(0, table) == "1970-01-01T00:00:00Z"
+    assert {:ok, ^at, table} = nat.decode_nat(stamp)
+    assert nat.encode_nat(at, table) == stamp
+    max = 253_402_300_799
+    assert {:ok, ^max, table} = nat.decode_nat("9999-12-31T23:59:59Z")
+    assert nat.encode_nat(max, table) == "9999-12-31T23:59:59Z"
+
+    mins = compile_text("repr Nat := timestamp minutes\n", ReprNatMin)
+    assert {:ok, 29_947_620, table} = mins.decode_nat(stamp)
+    assert mins.encode_nat(29_947_620, table) == stamp
+
+    digs = compile_text("repr Nat := integer string\n", ReprNatStr)
+    assert {:ok, 360, table} = digs.decode_nat("000360")
+    assert digs.encode_nat(360, table) == "360"
+    assert {:ok, 0, table} = digs.decode_nat("00")
+    assert digs.encode_nat(0, table) == "0"
+    assert digs.decode_nat("360.000 ") == {:error, {[], {:not_integer_string, "360.000 "}}}
+    assert digs.decode_nat("") == {:error, {[], {:not_integer_string, ""}}}
+    assert digs.decode_nat("+360") == {:error, {[], {:not_integer_string, "+360"}}}
+  end
+
   defp example do
     compile_file("examples/repr.muro", HostReprEx)
   end
@@ -2007,6 +2786,25 @@ defmodule Muro.ReprTest do
     compile_source(source, mod)
   end
 
+  defp compile_text(src, mod) do
+    dir = Path.join(System.tmp_dir!(), "muro_repr_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "book.muro")
+    File.write!(path, src)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    compile_file(path, mod)
+  end
+
+  defp file_msg(src) do
+    dir = Path.join(System.tmp_dir!(), "muro_repr_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "book.muro")
+    File.write!(path, src)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    assert {:error, msg} = Muro.Load.file(path)
+    msg
+  end
+
   defp compile_book(book, mod) do
     compile_source(Emit.emit_module(mod, book), mod)
   end
@@ -2039,6 +2837,34 @@ defmodule Muro.ReprTest do
   defp entry_tag(%{kind: kind}), do: kind
   defp entry_tag(%{mode: :run}), do: :def
   defp entry_tag(%{mode: mode}), do: mode
+
+  defp span_le_book do
+    """
+    import "std:le.muro"
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    data Rev : Type where
+      rev : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le hi lo) → Rev
+    data Same : Type where
+      same : Π (n : Nat) → Π (ord : Le n n) → Same
+    data Pad : Type where
+      pad : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Π (k : Nat) → Pad
+    data Chain : Type where
+      chain : Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (ab : Le a b) → Π (bc : Le b c) → Chain
+    data Tup : Type where
+      tup : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Tup
+    data Pick : Type where
+      band : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Pick
+      none : Pick
+    repr Span := map { "lo" => integer, "hi" => integer }
+    repr Rev := map { "lo" => integer, "hi" => integer }
+    repr Same := integer
+    repr Pad := map { "lo" => integer, "hi" => integer, "k" => integer }
+    repr Chain := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := band => map { "lo" => integer, "hi" => integer } | none => nil
+    """
+  end
 
   defp error(src) do
     assert {:ok, book} = Parser.parse(src)

@@ -3,10 +3,24 @@ defmodule Muro.Load do
   Resolve `import` for a file.
 
   The string is the file. A relative path is relative to the importing
-  file. There is no load path. The imported file is checked, and its
-  data, constructors, and definitions join the importer, once each when
-  the file is reached by more than one import. Evidence stays in that
-  book; emit drops it, as it drops any evidence.
+  file. There is no load path. The imported file is checked once in
+  this load: a file reached by two imports is joined once and checked
+  once. That check is of the file and what it imports, the same check
+  the file gets alone, so a later import of the same bytes returns the
+  book already checked. The importer is then checked over the whole
+  joined book, imported definitions included, so a name that means one
+  thing inside the imported file and another in the importer, such as a
+  prelude name the importer redefines, is judged in the importer's scope.
+  A book that still has a param is not stored: it is checked where an
+  importer supplies the param.
+  Evidence stays in that book; emit drops it, as it drops any evidence.
+
+  Imports written in one file are loaded concurrently. Their books are
+  joined in the order the imports are written, and the first error in
+  that order is the one reported. A file reached by two of those imports
+  is still checked once. When two imports need each other, that list is
+  walked in order instead, so the cycle is the cycle the ordered walk
+  finds.
 
   `import "pkg:name/file.muro"` loads `<root>/muro_deps/name/file.muro`.
   The root is the `root:` option, or the nearest ancestor of the entry
@@ -63,16 +77,83 @@ defmodule Muro.Load do
     path = Path.expand(path)
     ctx = new_ctx(opts, path)
 
-    case resolve(path, [], opts, ctx) do
-      {:ok, flat, ctx} ->
-        case all_supplied(flat, path, opts, ctx) do
-          {:ok, flat} -> {:ok, flat, conform_lines(ctx)}
-          {:error, msg} -> {:error, note_packages(msg)}
-        end
+    try do
+      case resolve(path, [], opts, ctx) do
+        {:ok, flat, ctx} ->
+          case all_supplied(flat, path, opts, ctx) do
+            {:ok, flat} -> {:ok, flat, conform_lines(ctx)}
+            {:error, msg} -> {:error, note_packages(msg)}
+          end
 
-      {:error, msg} ->
-        {:error, note_packages(msg)}
+        {:error, msg} ->
+          {:error, note_packages(msg)}
+
+        {:conflict, _} ->
+          # A conflict between parallel imports is settled by the ordered
+          # walk before it leaves `load_all`. Should one still arrive, the
+          # book is loaded again with no shared cache, which is one walk
+          # in declaration order and reports what that walk reports.
+          case resolve(path, [], opts, %{ctx | cache: nil}) do
+            {:ok, flat, fresh} ->
+              case all_supplied(flat, path, opts, fresh) do
+                {:ok, flat} -> {:ok, flat, conform_lines(fresh)}
+                {:error, msg} -> {:error, note_packages(msg)}
+              end
+
+            {:error, msg} ->
+              {:error, note_packages(msg)}
+          end
+      end
+    after
+      stop_cache(ctx)
     end
+  end
+
+  # Every declaration that fails, not the first one. `diagnose: true`
+  # is removed before an import is loaded, so that import is checked
+  # the ordinary way. The entry is still judged as one flat book.
+  # A waiter that arrives while this walk holds the cache retries once,
+  # the same way `open/2` retries a conflict.
+  @doc false
+  def diagnose(path, opts \\ []) when is_binary(path) do
+    path = Path.expand(path)
+    opts = Keyword.put(opts, :diagnose, true)
+    ctx = new_ctx(opts, path)
+
+    try do
+      diagnose_once(resolve(path, [], opts, ctx), path, opts, ctx, true)
+    after
+      stop_cache(ctx)
+    end
+  end
+
+  defp diagnose_once({:conflict, _}, path, opts, ctx, true) do
+    fresh = %{ctx | cache: nil}
+    diagnose_once(resolve(path, [], opts, fresh), path, opts, fresh, false)
+  end
+
+  defp diagnose_once({:conflict, _}, _path, _opts, _ctx, false) do
+    {:error, "does not check"}
+  end
+
+  defp diagnose_once({:ok, flat, ctx}, path, opts, _start, _retry?) do
+    case all_supplied(flat, path, opts, ctx) do
+      {:ok, _flat} -> :ok
+      {:error, msg} -> {:error, note_packages(msg)}
+      {:failures, items} -> {:failures, note_items(items)}
+    end
+  end
+
+  defp diagnose_once({:error, msg}, _path, _opts, _start, _retry?) do
+    {:error, note_packages(msg)}
+  end
+
+  defp diagnose_once({:failures, items}, _path, _opts, _start, _retry?) do
+    {:failures, note_items(items)}
+  end
+
+  defp note_items(items) do
+    Enum.map(items, fn item -> %{item | message: note_packages(item.message)} end)
   end
 
   @doc """
@@ -87,6 +168,14 @@ defmodule Muro.Load do
     path = Path.expand(path)
     ctx = new_ctx(opts, path)
 
+    try do
+      direct_imports_in(path, ctx)
+    after
+      stop_cache(ctx)
+    end
+  end
+
+  defp direct_imports_in(path, ctx) do
     with {:ok, src} <- read(path, ctx),
          {:ok, parsed} <- parse(src, path, ctx) do
       paths =
@@ -134,7 +223,16 @@ defmodule Muro.Load do
         _ -> Muro.Manifest.find_root(path)
       end
 
-    %{root: root, looked: looked, deps: :unset, lock: :unset, manifest: nil, packages: %{}}
+    %{
+      root: root,
+      looked: looked,
+      deps: :unset,
+      lock: :unset,
+      manifest: nil,
+      packages: %{},
+      checked: %{},
+      cache: spawn_link(fn -> cache_loop(%{}, %{}) end)
+    }
   end
 
   defp resolve(path, stack, opts, ctx) do
@@ -151,12 +249,8 @@ defmodule Muro.Load do
 
   defp resolve_ordinary(path, stack, opts, ctx) do
     if File.regular?(path) do
-      with {:ok, src} <- read(path, ctx),
-           {:ok, parsed} <- parse(src, path, ctx),
-           {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-           {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-           {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
-        {:ok, Check.stamp_meeting_graphs(flat, graphs), ctx}
+      with {:ok, src} <- read(path, ctx) do
+        load_source(path, src, stack, opts, ctx)
       end
     else
       {:error, "missing file #{display(path, ctx)}"}
@@ -169,11 +263,8 @@ defmodule Muro.Load do
          {:ok, expected} <- require_locked(ctx, name, rel),
          {:ok, bytes} <- read_locked(path, name, rel),
          :ok <- require_hash(name, rel, bytes, expected),
-         {:ok, parsed} <- parse(bytes, path, ctx),
-         {:ok, flat, ctx} <- inline(parsed, path, stack, opts, ctx),
-         {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-         {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
-      {:ok, Check.stamp_meeting_graphs(flat, graphs), remember(ctx, path, name, rel, bytes)}
+         {:ok, book, ctx} <- load_source(path, bytes, stack, opts, ctx) do
+      {:ok, book, remember(ctx, path, name, rel, bytes)}
     end
   end
 
@@ -305,6 +396,7 @@ defmodule Muro.Load do
             case check(flat, path, opts, ctx) do
               {:ok, graphs} -> {:ok, Check.stamp_meeting_graphs(flat, graphs)}
               {:error, _} = err -> err
+              {:failures, _} = failures -> failures
             end
 
           true ->
@@ -371,7 +463,29 @@ defmodule Muro.Load do
     book = Enum.map(book, &relocate(&1, path, ctx))
     Check.begin_meeting_graphs()
 
-    case Check.check_sig(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
+    if Keyword.get(opts, :diagnose, false) do
+      diagnose_check(book, path, opts, ctx)
+    else
+      case Check.check_sig(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
+        :ok ->
+          case Muro.Emit.elixir_clash(book) do
+            :ok ->
+              {:ok, Check.take_meeting_graphs()}
+
+            {:error, msg} ->
+              Check.take_meeting_graphs()
+              {:error, prefix_locs(msg, path, ctx)}
+          end
+
+        {:error, msg} ->
+          Check.take_meeting_graphs()
+          {:error, prefix_locs(msg, path, ctx)}
+      end
+    end
+  end
+
+  defp diagnose_check(book, path, opts, ctx) do
+    case Check.failure_report(Prelude.for_check(book), Keyword.put(opts, :entry, path)) do
       :ok ->
         case Muro.Emit.elixir_clash(book) do
           :ok ->
@@ -379,12 +493,18 @@ defmodule Muro.Load do
 
           {:error, msg} ->
             Check.take_meeting_graphs()
-            {:error, prefix_locs(msg, path, ctx)}
+            {:failures, [%{name: nil, kind: nil, message: prefix_locs(msg, path, ctx)}]}
         end
 
       {:error, msg} ->
         Check.take_meeting_graphs()
         {:error, prefix_locs(msg, path, ctx)}
+
+      {:failures, items} ->
+        Check.take_meeting_graphs()
+
+        {:failures,
+         Enum.map(items, fn item -> %{item | message: prefix_locs(item.message, path, ctx)} end)}
     end
   end
 
@@ -437,13 +557,318 @@ defmodule Muro.Load do
   # A file reached by two imports brings the same entries twice.
   defp origin(d), do: {Map.get(d, :file), Map.get(d, :loc)}
 
+  # One import stays on this process. Two or more run at the same time.
+  # `ordered: true` joins their books in the order the imports are
+  # written, not in the order the loads finish. A file still in this
+  # load is taken from the shared cache, so a diamond checks it once.
+  # If one import is waiting on a file the other is loading, and that
+  # other import is waiting back, the ordered walk below runs instead.
+  # The cycle it reports is the cycle a single walk finds.
+  defp load_all([], _stack, _opts, ctx), do: {:ok, [], ctx}
+
+  defp load_all([imp], stack, opts, ctx) do
+    case resolve_import(imp, stack, opts, ctx) do
+      {:ok, book, ctx} -> {:ok, [book], ctx}
+      other -> other
+    end
+  end
+
+  # With no shared cache the imports load one after another, so a walk
+  # that settles a conflict never starts parallel loads of its own.
+  defp load_all(imps, stack, opts, %{cache: nil} = ctx), do: load_all_seq(imps, stack, opts, ctx)
+
   defp load_all(imps, stack, opts, ctx) do
+    watch = watch_flags()
+
+    results =
+      imps
+      |> Task.async_stream(
+        fn imp ->
+          put_watch(watch)
+          resolve_import(imp, stack, opts, ctx)
+        end,
+        ordered: true,
+        timeout: :infinity,
+        max_concurrency: max(System.schedulers_online(), 1)
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, reason} -> exit(reason)
+      end)
+
+    if Enum.any?(results, &match?({:conflict, _}, &1)) do
+      # The ordered walk runs with no shared cache. A key the parallel
+      # loads left conflicted, or still held by a load that has not
+      # returned, is then checked by this walk itself, and no conflict
+      # can come back from it.
+      case load_all_seq(imps, stack, opts, %{ctx | cache: nil}) do
+        {:ok, books, seq_ctx} -> {:ok, books, %{seq_ctx | cache: ctx.cache}}
+        other -> other
+      end
+    else
+      join_loaded(results, ctx)
+    end
+  end
+
+  defp load_all_seq(imps, stack, opts, ctx) do
     Enum.reduce_while(imps, {:ok, [], ctx}, fn imp, {:ok, acc, ctx} ->
       case resolve_import(imp, stack, opts, ctx) do
         {:ok, book, ctx} -> {:cont, {:ok, acc ++ [book], ctx}}
         {:error, _} = err -> {:halt, err}
+        {:conflict, _} = conflict -> {:halt, conflict}
       end
     end)
+  end
+
+  defp join_loaded(results, ctx) do
+    Enum.reduce_while(results, {:ok, [], ctx}, fn
+      {:ok, book, child}, {:ok, books, ctx} ->
+        {:cont, {:ok, books ++ [book], merge_ctx(ctx, child)}}
+
+      {:error, _} = err, _acc ->
+        {:halt, err}
+
+      {:conflict, _} = conflict, _acc ->
+        {:halt, conflict}
+    end)
+  end
+
+  # The earlier import wins a key both sides stored. A key only the
+  # later import stored is kept. `:unset` lock and dep state takes a
+  # side that loaded them. The cache process stays the one this load
+  # started with.
+  defp merge_ctx(acc, child) do
+    %{
+      acc
+      | deps: prefer_set(acc.deps, child.deps),
+        lock: prefer_set(acc.lock, child.lock),
+        manifest: acc.manifest || child.manifest,
+        packages: Map.merge(child.packages, acc.packages),
+        checked: Map.merge(child.checked, acc.checked)
+    }
+  end
+
+  defp prefer_set(:unset, other), do: other
+  defp prefer_set(value, _other), do: value
+
+  # Tests count checks on the process that set the flag. A task does
+  # not see that process dictionary, so the flag is copied in.
+  @watch_keys [:muro_load_watch, :muro_check_watch, :muro_gen_watch]
+
+  defp watch_flags do
+    Enum.flat_map(@watch_keys, fn key ->
+      case Process.get(key) do
+        nil -> []
+        value -> [{key, value}]
+      end
+    end)
+  end
+
+  defp put_watch(flags) do
+    Enum.each(flags, fn {key, value} -> Process.put(key, value) end)
+  end
+
+  defp stop_cache(%{cache: pid}) when is_pid(pid) do
+    if Process.alive?(pid) do
+      send(pid, {:stop, self()})
+
+      receive do
+        :cache_stopped -> :ok
+      after
+        5_000 ->
+          Process.unlink(pid)
+          Process.exit(pid, :kill)
+          :ok
+      end
+    else
+      :ok
+    end
+  end
+
+  defp cache_claim(%{cache: nil}, _key), do: :go
+
+  defp cache_claim(ctx, key) do
+    send(ctx.cache, {:claim, key, self()})
+
+    receive do
+      {:cache, ^key, msg} -> msg
+    end
+  end
+
+  defp cache_finish(%{cache: nil}, _key, _result), do: :ok
+
+  defp cache_finish(ctx, key, result) do
+    send(ctx.cache, {:finish, key, self(), finish_outcome(key, result)})
+
+    receive do
+      {:cache_finished, ^key} -> :ok
+    end
+  end
+
+  defp finish_outcome(key, {:ok, book, new_ctx}) do
+    case Map.fetch(new_ctx.checked, key) do
+      {:ok, stored} -> {:ready, stored}
+      :error -> {:transient, book}
+    end
+  end
+
+  defp finish_outcome(_key, {:error, msg}), do: {:error, msg}
+  defp finish_outcome(_key, {:conflict, _}), do: :conflict
+  # The caller of `load_fresh` already holds the failures. A waiter
+  # retries once, as it does for a cross-import conflict.
+  defp finish_outcome(_key, {:failures, _items}), do: :conflict
+  defp finish_outcome(_key, _other), do: :conflict
+
+  # `table` holds ready books and claims in progress. `waits` is who is
+  # blocked on whose claim. `mons` watches a process that holds a claim.
+  defp cache_loop(table, waits, mons \\ %{}) do
+    receive do
+      {:claim, key, from} ->
+        claim_key(table, waits, mons, key, from)
+
+      {:finish, key, from, outcome} ->
+        finish_key(table, waits, mons, key, from, outcome)
+
+      {:DOWN, _ref, :process, pid, _reason} ->
+        owner_down(table, waits, mons, pid)
+
+      {:stop, from} ->
+        send(from, :cache_stopped)
+    end
+  end
+
+  defp claim_key(table, waits, mons, key, from) do
+    case Map.get(table, key) do
+      nil ->
+        send(from, {:cache, key, :go})
+        table = Map.put(table, key, {:pending, from, []})
+        cache_loop(table, waits, monitor_owner(mons, from))
+
+      {:ready, book} ->
+        send(from, {:cache, key, {:ready, book}})
+        cache_loop(table, waits, mons)
+
+      {:conflict, :cross} ->
+        send(from, {:cache, key, {:conflict, :cross}})
+        cache_loop(table, waits, mons)
+
+      {:pending, owner, waiters} ->
+        if owner == from or waits_for?(owner, from, waits, MapSet.new()) do
+          break_cycle(table, waits, mons, key, from, owner)
+        else
+          waits = Map.put(waits, from, owner)
+          table = Map.put(table, key, {:pending, owner, [from | waiters]})
+          cache_loop(table, waits, mons)
+        end
+    end
+  end
+
+  defp monitor_owner(mons, pid) do
+    if Map.has_key?(mons, pid), do: mons, else: Map.put(mons, pid, Process.monitor(pid))
+  end
+
+  defp waits_for?(pid, target, waits, seen) do
+    cond do
+      MapSet.member?(seen, pid) ->
+        false
+
+      true ->
+        case Map.get(waits, pid) do
+          nil -> false
+          ^target -> true
+          next -> waits_for?(next, target, waits, MapSet.put(seen, pid))
+        end
+    end
+  end
+
+  defp break_cycle(table, waits, mons, key, from, owner) do
+    pids = MapSet.new(cycle_members(from, owner, waits))
+
+    # A broken key stays in the table as conflicted. Its owner may still
+    # be checking it, so the key is not freed for a new claim: a later
+    # claim on it gets the conflict, and the ordered walk checks it.
+    {table, notes} =
+      Enum.reduce(table, {table, []}, fn
+        {k, {:pending, owner_pid, waiters}}, {table, notes} ->
+          if MapSet.member?(pids, owner_pid) do
+            {Map.put(table, k, {:conflict, :cross}), [{k, waiters} | notes]}
+          else
+            {table, notes}
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    notified =
+      Enum.reduce(notes, MapSet.new(), fn {k, waiters}, notified ->
+        Enum.reduce(waiters, notified, fn waiter, notified ->
+          send(waiter, {:cache, k, {:conflict, :cross}})
+          MapSet.put(notified, waiter)
+        end)
+      end)
+
+    unless MapSet.member?(notified, from) do
+      send(from, {:cache, key, {:conflict, :cross}})
+    end
+
+    waits = Map.drop(waits, MapSet.to_list(MapSet.put(notified, from)) ++ MapSet.to_list(pids))
+    cache_loop(table, waits, mons)
+  end
+
+  defp cycle_members(from, owner, waits) do
+    walk_cycle(owner, from, waits, [from])
+  end
+
+  defp walk_cycle(current, target, waits, acc) do
+    acc = [current | acc]
+
+    if current == target do
+      acc
+    else
+      walk_cycle(Map.fetch!(waits, current), target, waits, acc)
+    end
+  end
+
+  defp finish_key(table, waits, mons, key, from, outcome) do
+    case Map.get(table, key) do
+      {:pending, ^from, waiters} ->
+        {table, msg} =
+          case outcome do
+            {:ready, book} -> {Map.put(table, key, {:ready, book}), {:ready, book}}
+            {:transient, book} -> {Map.delete(table, key), {:transient, book}}
+            {:error, err} -> {Map.delete(table, key), {:error, err}}
+            :conflict -> {Map.delete(table, key), {:conflict, :cross}}
+          end
+
+        Enum.each(waiters, fn waiter -> send(waiter, {:cache, key, msg}) end)
+        send(from, {:cache_finished, key})
+        cache_loop(table, Map.delete(waits, from), mons)
+
+      _other ->
+        send(from, {:cache_finished, key})
+        cache_loop(table, waits, mons)
+    end
+  end
+
+  defp owner_down(table, waits, mons, pid) do
+    mons = Map.delete(mons, pid)
+    waits = Map.delete(waits, pid)
+
+    {table, woken} =
+      Enum.reduce(table, {table, []}, fn
+        {key, {:pending, ^pid, waiters}}, {table, woken} ->
+          {Map.delete(table, key), [{key, waiters} | woken]}
+
+        _, acc ->
+          acc
+      end)
+
+    Enum.each(woken, fn {key, waiters} ->
+      Enum.each(waiters, fn waiter -> send(waiter, {:cache, key, {:conflict, :cross}}) end)
+    end)
+
+    cache_loop(table, waits, mons)
   end
 
   defp resolve_import(imp, stack, opts, ctx) do
@@ -498,11 +923,82 @@ defmodule Muro.Load do
   end
 
   defp load_embedded(id, bytes, stack, opts, ctx) do
-    with {:ok, parsed} <- parse(bytes, id, ctx),
-         {:ok, flat, ctx} <- inline(parsed, id, stack, opts, ctx),
+    load_source(id, bytes, stack, opts, ctx)
+  end
+
+  # One check per file content in this load. The key is the path, the
+  # bytes, and the options that change the verdict. The check is of the
+  # file and what it imports, which is the check the file gets alone, so
+  # a second import of the same file returns the book already checked.
+  # A file that still has a param is not stored: it is checked when an
+  # importer supplies the param. `check: false` does not store a verdict
+  # either, and a refused book is not stored. The importer's own check
+  # still covers every imported definition, so nothing is skipped there.
+  defp load_source(path, src, stack, opts, ctx) do
+    key = cache_key(path, src, opts)
+
+    case Map.fetch(ctx.checked, key) do
+      {:ok, book} ->
+        {:ok, book, ctx}
+
+      :error ->
+        case cache_claim(ctx, key) do
+          {:ready, book} ->
+            {:ok, book, %{ctx | checked: Map.put(ctx.checked, key, book)}}
+
+          {:transient, book} ->
+            {:ok, book, ctx}
+
+          {:error, msg} ->
+            {:error, msg}
+
+          {:conflict, _} = conflict ->
+            conflict
+
+          :go ->
+            try do
+              load_fresh(path, src, stack, opts, ctx, key)
+            else
+              result ->
+                cache_finish(ctx, key, result)
+                result
+            catch
+              kind, reason ->
+                cache_finish(ctx, key, :conflict)
+                :erlang.raise(kind, reason, __STACKTRACE__)
+            end
+        end
+    end
+  end
+
+  defp load_fresh(path, src, stack, opts, ctx, key) do
+    # Drop `diagnose` before the imports. The entry check below still
+    # sees it, and judges the flat book once.
+    with {:ok, parsed} <- parse(src, path, ctx),
+         {:ok, flat, ctx} <- inline(parsed, path, stack, Keyword.delete(opts, :diagnose), ctx),
          {:ok, {flat, checks}, ctx} <- supply(flat, ctx),
-         {:ok, graphs} <- check_supplied(flat, checks, id, opts, ctx) do
-      {:ok, Check.stamp_meeting_graphs(flat, graphs), ctx}
+         {:ok, graphs} <- check_supplied(flat, checks, path, opts, ctx) do
+      book = Check.stamp_meeting_graphs(flat, graphs)
+      {:ok, book, store_checked(ctx, key, book, flat, opts)}
+    end
+  end
+
+  @doc false
+  def cache_key(path, src, opts) do
+    {
+      path,
+      Muro.Hash.sha256(src),
+      Keyword.get(opts, :fuel, Check.default_fuel()),
+      Keyword.get(opts, :params) == :open,
+      Keyword.get(opts, :judge, true) != false
+    }
+  end
+
+  defp store_checked(ctx, key, book, flat, opts) do
+    if Keyword.get(opts, :check) == false or Enum.any?(flat, &param?/1) do
+      ctx
+    else
+      %{ctx | checked: Map.put(ctx.checked, key, book)}
     end
   end
 

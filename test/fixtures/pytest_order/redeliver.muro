@@ -1,0 +1,20 @@
+data Event : Type where
+  init : Event
+
+data Report : Type where
+  ok : Report
+
+session task-work := send Report end
+session server-wait := recv Report end
+
+conform task : task-work := put ok done
+
+conform server : server-wait :=
+  get (r : Report) done
+
+meet slot : server with task buffer 1
+
+family slots : slot per key of Event may redeliver
+  init never held
+
+def book : run Nat := 0

@@ -97,25 +97,31 @@ defmodule Muro.UnboxedTest do
     dir = tmp("pair")
     path = Path.join(dir, "pair.muro")
     File.write!(path, pair_book())
-    assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
+
+    assert {:error, "c:unboxed: run both: unboxed value in a pair"} =
+             Muro.emit_c(path, nif: false)
+
     assert {:ok, [rs]} = Muro.emit_rust(path)
     source = File.read!(rs)
     refute source =~ "unsafe"
     refute source =~ "::std::rc::Rc"
     assert source =~ "pub fn both(n: u64) -> muro__Pair"
     assert rustc_lib!(dir, "pair") == :ok
-    assert {:error, "c:unboxed"} = Muro.emit_zig(path)
+    assert {:error, "c:unboxed: run both: unboxed value in a pair"} = Muro.emit_zig(path)
 
     stream = Path.join(dir, "stream.muro")
     File.write!(stream, stream_book())
     assert Muro.check_file(stream) == :ok
-    assert {:error, "c:unboxed"} = Muro.emit_c(stream, nif: false)
+
+    assert {:error, "c:unboxed: run zs: unboxed value in a stream"} =
+             Muro.emit_c(stream, nif: false)
+
     assert {:ok, [srs]} = Muro.emit_rust(stream)
     ssrc = File.read!(srs)
     refute ssrc =~ "unsafe"
     refute ssrc =~ "::std::rc::Rc"
     assert rustc_lib!(dir, "stream") == :ok
-    assert {:error, "c:unboxed"} = Muro.emit_zig(stream)
+    assert {:error, "c:unboxed: run zs: unboxed value in a stream"} = Muro.emit_zig(stream)
   end
 
   test "an unboxed field embeds by value, and Opt of a word stays by value" do
@@ -249,7 +255,9 @@ defmodule Muro.UnboxedTest do
     File.write!(Path.join(dir, "main.c"), main)
     assert gcc!(dir, "main.c", "cell") == :ok
     assert run!(dir, "cell") == "OK\n"
-    assert {:error, "asm:scope"} = Muro.emit_asm(path)
+
+    assert {:error, "asm:scope: run miss: result has Opt of Cell, which has no protocol layout"} =
+             Muro.emit_asm(path)
   end
 
   test "wsome of a data constructor checks, and a wrong payload is refused" do
@@ -345,7 +353,7 @@ defmodule Muro.UnboxedTest do
     path = Path.join(dir, "optw.muro")
     File.write!(path, opt_unboxed_run())
     assert Muro.check_file(path) == :ok
-    assert {:error, "c:unboxed"} = Muro.emit_c(path, nif: false)
+    assert {:error, "c:unboxed: run o: Opt of unboxed data"} = Muro.emit_c(path, nif: false)
     assert {:ok, [rs]} = Muro.emit_rust(path)
     source = File.read!(rs)
     refute source =~ "unsafe"
@@ -353,7 +361,7 @@ defmodule Muro.UnboxedTest do
     assert source =~ "pub fn o() -> ::std::option::Option<W>"
     assert source =~ "::std::option::Option::<W>::None"
     assert rustc_lib!(dir, "optw") == :ok
-    assert {:error, "c:unboxed"} = Muro.emit_zig(path)
+    assert {:error, "c:unboxed: run o: Opt of unboxed data"} = Muro.emit_zig(path)
   end
 
   test "a nullary unboxed constructor does not allocate, and both arms run" do

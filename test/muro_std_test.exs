@@ -55,7 +55,7 @@ defmodule Muro.StdTest do
     assert msg =~ "unknown standard library book \"nope.muro\""
 
     assert msg =~
-             "available books: bool.muro, classical.muro, gpu.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro"
+             "available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro"
 
     assert msg =~ "missing.muro:1:1:"
 
@@ -126,6 +126,20 @@ defmodule Muro.StdTest do
              "from_neg: depends on classical.LEM",
              "dne: depends on classical.LEM"
            ]
+  end
+
+  test "le-plus-left is used in a closed proof" do
+    dir = tmp()
+    path = Path.join(dir, "use.muro")
+
+    File.write!(path, """
+    import "std:le.muro"
+
+    def use-le-plus-left : evidence Π (n : Nat) → Le n (plus n 0) :=
+      λ (n : Nat) → le-plus-left n 0
+    """)
+
+    assert Muro.check_file(path) == :ok
   end
 
   defp tmp do

@@ -11,7 +11,7 @@ summary: What Muro is, how to read this book, and the words on the front pages.
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. See [The wall](wall.md).
+Every definition is tagged `spec`, `evidence`, or `run`. In the inductive judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say that a `run` or `evidence` derivation, inferred or checked, has no subject whose outermost former belongs to spec, such as `Type` or Π. The declarative judgment states the same facts (`no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, `no-erased-var-⊨`, `at-mode-⊨`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. See [The wall](wall.md).
 
 ## How to read this
 
@@ -19,7 +19,9 @@ People who want a program today: [Start](start.md), then [Marks](marks.md), [The
 
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
-A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`.
+Order tests for a session, a choreography, or a keyed family, in the pytest module: [Pytest](pytest.md).
+
+A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`. `std:kernel.muro` and `examples/gpu_kernel_logic.muro` are the memory spaces and the showcase on that fragment.
 
 To change the calculus, stop. That is [Extending the kernel](extending.md).
 
@@ -41,7 +43,7 @@ To change the calculus, stop. That is [Extending the kernel](extending.md).
 
 ## How we know the checker is right
 
-The checker is the Elixir program `muro check` runs. The same rules are also a formal model, machine-checked in Agda under `agda/`, for a core fragment. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
+The checker is the Elixir program `muro check` runs. Agda models a fragment of the same design. The Elixir checker is not proved to be that model. You do not install Agda to write a program. The plain account is [How we know the checker is right](proofs.md). What is outside that proof is [Limits](limits.md). Fractional buffer permissions beside the closed-run image are [Ownership](ownership.md).
 
 This manual is the language book. Elixir API docs, when published, are `@moduledoc` and `mix docs`, not this folder.
 

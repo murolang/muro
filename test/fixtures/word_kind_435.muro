@@ -1,0 +1,203 @@
+-- Constructor fields of every fixed-width word, matched and compared.
+-- An erased field stays in the telescope and drops out of the host value.
+
+data Bool : Type where
+  true : Bool
+  false : Bool
+
+data R : Type where
+  valor : Π (+ x : U64) → R
+  nada  : R
+
+def mismo : run Π (+ a : R) → Π (+ b : R) → Bool :=
+  λ (+ a : R) → λ (+ b : R) →
+    match a motive (λ _ → Bool)
+      | valor x =>
+        (match b motive (λ _ → Bool)
+          | valor y =>
+            (match (eqi x y) motive (λ _ → Bool)
+              | wtrue => true
+              | wfalse => false)
+          | nada => false)
+      | nada => false
+
+def bit : run Π (+ w : WBool) → U64 :=
+  λ (+ w : WBool) →
+    match w motive (λ _ → U64)
+      | wtrue => toU64 1
+      | wfalse => toU64 0
+
+def onR : run Π (+ a : R) → Π (+ b : R) → U64 :=
+  λ (+ a : R) → λ (+ b : R) →
+    match a motive (λ _ → U64)
+      | valor x =>
+        (match b motive (λ _ → U64)
+          | valor y => bit (eqi x y)
+          | nada => toU64 0)
+      | nada => toU64 0
+
+def yes64 : run U64 := onR (valor (toU64 7)) (valor (toU64 7))
+
+def no64 : run U64 := onR (valor (toU64 7)) (valor (toU64 8))
+
+def nadaL : run U64 := onR nada (valor (toU64 1))
+
+def nadaR : run U64 := onR (valor (toU64 1)) nada
+
+data B8 : Type where
+  b8 : Π (+ x : U8) → B8
+
+def word8 : run Π (+ x : U8) → U64 :=
+  λ (+ x : U8) → toU64 (toNat x)
+
+def less8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => bit (lti x (toU8 2))
+
+def less8 : run U64 := less8of (b8 (toU8 1))
+
+def notLess8 : run U64 := less8of (b8 (toU8 2))
+
+def add8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (addi x (toU8 1))
+
+def add8 : run U64 := add8of (b8 (toU8 3))
+
+def sub8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (subi x (toU8 1))
+
+def sub8 : run U64 := sub8of (b8 (toU8 5))
+
+def mul8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (muli x (toU8 2))
+
+def mul8 : run U64 := mul8of (b8 (toU8 3))
+
+def and8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (andi x (toU8 3))
+
+def and8 : run U64 := and8of (b8 (toU8 7))
+
+def not8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (noti x)
+
+def not8 : run U64 := not8of (b8 (toU8 0))
+
+def shl8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (shli x 1)
+
+def shl8 : run U64 := shl8of (b8 (toU8 1))
+
+def shr8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x => word8 (shri x 1)
+
+def shr8 : run U64 := shr8of (b8 (toU8 4))
+
+def div8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x =>
+        (match (divi x (toU8 2)) motive (λ _ → U64)
+          | wsome s => word8 s
+          | wnone => toU64 0)
+
+def div8 : run U64 := div8of (b8 (toU8 8))
+
+def rem8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x =>
+        (match (remi x (toU8 3)) motive (λ _ → U64)
+          | wsome s => word8 s
+          | wnone => toU64 0)
+
+def rem8 : run U64 := rem8of (b8 (toU8 8))
+
+def cadd8of : run Π (+ r : B8) → U64 :=
+  λ (+ r : B8) →
+    match r motive (λ _ → U64)
+      | b8 x =>
+        (match (addc x (toU8 1)) motive (λ _ → U64)
+          | wsome s => word8 s
+          | wnone => toU64 0)
+
+def cadd8 : run U64 := cadd8of (b8 (toU8 3))
+
+data P32 : Type where
+  p32 : Π (+ x : U32) → Π (+ y : U32) → P32
+
+def on32 : run Π (+ p : P32) → U64 :=
+  λ (+ p : P32) →
+    match p motive (λ _ → U64)
+      | p32 x y => bit (lei x y)
+
+def le32 : run U64 := on32 (p32 (toU32 5) (toU32 5))
+
+def gt32 : run U64 := on32 (p32 (toU32 6) (toU32 5))
+
+data S64 : Type where
+  s64 : Π (+ x : I64) → S64
+
+def onI : run Π (+ s : S64) → Π (+ y : I64) → U64 :=
+  λ (+ s : S64) → λ (+ y : I64) →
+    match s motive (λ _ → U64)
+      | s64 x => bit (eqi x y)
+
+def eqI : run U64 := onI (s64 (toI64 3)) (toI64 3)
+
+def neI : run U64 := onI (s64 (toI64 3)) (toI64 4)
+
+data Gap : Type where
+  gap : Π (+ x : U64) → Π (- n : Nat) → Π (+ y : U64) → Gap
+
+def onGap : run Π (+ g : Gap) → U64 :=
+  λ (+ g : Gap) →
+    match g motive (λ _ → U64)
+      | gap x _ y => bit (eqi x y)
+
+def gapYes : run U64 := onGap (gap (toU64 8) 0 (toU64 8))
+
+def gapNo : run U64 := onGap (gap (toU64 8) 0 (toU64 9))
+
+data Mix : Type where
+  mix : Π (+ a : U8) → Π (+ b : U64) → Mix
+
+def onMix : run Π (+ m : Mix) → U64 :=
+  λ (+ m : Mix) →
+    match m motive (λ _ → U64)
+      | mix a b =>
+        (match (eqi a (toU8 1)) motive (λ _ → U64)
+          | wtrue => bit (eqi b (toU64 9))
+          | wfalse => toU64 0)
+
+def mixEq : run U64 := onMix (mix (toU8 1) (toU64 9))
+
+def onOpt : run Π (+ o : Opt R) → U64 :=
+  λ (+ o : Opt R) →
+    match o motive (λ _ → U64)
+      | wsome r =>
+        (match r motive (λ _ → U64)
+          | valor x => bit (eqi x (toU64 1))
+          | nada => toU64 0)
+      | wnone => toU64 1
+
+def optEq : run U64 := onOpt (wsome (valor (toU64 1)))
+
+def optNo : run U64 := onOpt (wsome nada)
+
+def optNone64 : run U64 := onOpt wnone

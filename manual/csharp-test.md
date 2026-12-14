@@ -40,7 +40,7 @@ The class is `public`. Each fact is a public instance method. The file does not 
 
 A book with no closed equations prints the class and `MURO_BOOK`, and no facts. The count line is `0 tests, 0 skipped`.
 
-A meeting that marks a party that may fail is refused, as the ExUnit, pytest, and Rust suites refuse it.
+A meeting that marks a party that may fail is refused, as the ExUnit and Rust suites refuse it. `--backend pytest` emits that book, and its order checker has `down`. See [Pytest](pytest.md).
 
 ## Names
 

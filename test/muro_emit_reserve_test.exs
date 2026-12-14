@@ -96,7 +96,12 @@ defmodule Muro.EmitReserveTest do
              "muro_fsm_done?",
              "muro_fsm_g_done?",
              "muro_fsm_g_node?",
-             "muro_fsm_payload?"
+             "muro_fsm_payload?",
+             "muro_repr_digits?",
+             "muro_repr_digits_rest?",
+             "muro_repr_exact_dec?",
+             "muro_repr_exact_fraction?",
+             "muro_repr_num_digits?"
            ]
 
     names = helpers ++ ["ctor_atoms", "step", "send", "init"]

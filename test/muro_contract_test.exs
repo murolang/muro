@@ -406,7 +406,7 @@ defmodule Muro.ContractTest do
     assert out =~ "Muro v#{version}\n"
     assert out =~ "family slots: wire per key of Event\n"
     assert out =~ "waived: depends on contract idempotent init\n"
-    assert out =~ "All terms check. Evidence never becomes a run.\n"
+    assert out =~ "All terms check. Design rule: evidence never becomes a run.\n"
     refute out =~ "may redeliver"
   end
 
@@ -726,7 +726,7 @@ defmodule Muro.ContractTest do
     assert out =~ "Muro v#{version}\n"
     assert out =~ "ordered: depends on contract in order\n"
     assert out =~ "packed: depends on contract dense\n"
-    assert out =~ "All terms check. Evidence never becomes a run.\n"
+    assert out =~ "All terms check. Design rule: evidence never becomes a run.\n"
     refute out =~ "depends on contract plain"
     refute out =~ "may redeliver"
   end

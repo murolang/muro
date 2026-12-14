@@ -62,7 +62,7 @@ defmodule Muro.Skills do
   @begin "<!-- muro:begin -->"
   @close "<!-- muro:end -->"
 
-  @backends ~w(elixir c rust zig asm otp js go v haskell mbi fsm exunit pytest rust-test csharp-test family-json mermaid wgsl)
+  @backends ~w(elixir c rust zig asm otp js python go v haskell mbi fsm exunit pytest rust-test csharp-test family-json mermaid wgsl)
 
   @skill_order [:book, :check, :emit, :gen, :synth, :contracts]
 
@@ -80,7 +80,7 @@ defmodule Muro.Skills do
     emit: %{
       source: :for_agents,
       description:
-        "Emit a checked Muro book to elixir, c, rust, zig, asm, otp, js, go, v, haskell, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
+        "Emit a checked Muro book to elixir, c, rust, zig, asm, otp, js, python, go, v, haskell, mbi, fsm, exunit, pytest, rust-test, csharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
     },
     gen: %{
       source: :gen,
@@ -271,6 +271,7 @@ defmodule Muro.Skills do
   defp commands(nil) do
     """
     muro check
+    muro check a.muro b.muro
     muro check --fuel 20000 path.muro
     muro emit path.muro
     muro gen
@@ -278,6 +279,7 @@ defmodule Muro.Skills do
     muro gen --skip-check
     muro synth path.muro
     muro fill path.muro --def name
+    muro trace SPEC.muro TRACE.ndjson
     muro mutate path.muro
     muro deps.get
     """
@@ -287,6 +289,7 @@ defmodule Muro.Skills do
   defp commands(backend) do
     """
     muro check
+    muro check a.muro b.muro
     muro check --fuel 20000 path.muro
     muro emit path.muro --backend #{backend_cli(backend)}
     muro gen
@@ -294,6 +297,7 @@ defmodule Muro.Skills do
     muro gen --skip-check
     muro synth path.muro
     muro fill path.muro --def name
+    muro trace SPEC.muro TRACE.ndjson
     muro mutate path.muro
     muro deps.get
     """

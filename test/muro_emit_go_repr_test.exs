@@ -131,6 +131,106 @@ defmodule Muro.EmitGoReprTest do
     assert again == src
   end
 
+  test "timestamp and evidence helpers are emitted only when a shape uses them" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    refute src =~ "muroReprParseTimestamp"
+    refute src =~ "muroReprLe"
+    refute src =~ "\"time\""
+
+    {ev, _} = go_src!("event.muro", event_book())
+    assert ev =~ "func muroReprParseTimestamp"
+    refute ev =~ "\"time\""
+
+    {le, _} = go_src!("le.muro", le_book())
+    assert le =~ "func muroReprLe("
+    refute le =~ "\"time\""
+  end
+
+  test "number helpers are emitted only when a shape uses them" do
+    {src, _} = go_src!("shapes.muro", @shapes)
+    refute src =~ "muroReprDecNum"
+
+    {ev, _} = go_src!("event.muro", event_book())
+    refute ev =~ "muroReprDecNum"
+
+    for path <- ["examples/repr.muro", "examples/repr_names.muro"] do
+      refute render!(path) =~ "muroReprDecNum"
+    end
+
+    {num, _} = go_src!("num.muro", number_book())
+    assert num =~ "func muroReprDecNum"
+    assert num =~ "func DecodeQty"
+  end
+
+  test "a local Le is refused before a Go codec is written" do
+    dir = fresh!()
+
+    for {name, body} <- [{"unit.muro", "Unit"}, {"empty.muro", "Empty"}] do
+      path = Path.join(dir, name)
+      File.write!(path, local_le(body))
+      assert {:error, msg} = Muro.Load.file(path)
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+
+      assert {:ok, book} = Muro.Parser.parse(local_le(body))
+      book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+      assert {:error, msg} = Emit.Go.render(book, name, [])
+      assert msg =~ "constructor box has 2 fields but the shape binds 1"
+    end
+  end
+
+  test "a suc chain is added before the Le comparison" do
+    {src, _} = go_src!("suc.muro", suc_le_book())
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("box"\), 1, big\.NewInt\(1\), v\d+\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("right"\), 1, v\d+, big\.NewInt\(2\)\)/
+
+    assert src =~
+             ~s|muroReprLe(path, ReprAtom("lead"), 0, big.NewInt(2), big.NewInt(1))|
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 1, big\.NewInt\(1\), v\d+\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 2, v\d+, big\.NewInt\(7\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("gate"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(4\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("both"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(6\)\)/
+
+    assert src =~
+             ~r/muroReprLe\(path, ReprAtom\("lh"\), 2, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(3\)\)/
+  end
+
+  test "std Le of two earlier Nat fields is evidence in the Go codec" do
+    {src, _} = go_src!("span.muro", span_le_book())
+    assert src =~ ~s|muroReprLe(path, ReprAtom("span"), 2, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rev"), 2, v4, v2)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("same"), 1, v0, v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 3, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 4, v4, v6)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 2, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("band"), 2, v2, v4)|
+    assert src =~ "SpanSpan{Lo: v2, Hi: v4, Ord: nil}"
+    assert src =~ ~s|map[string]any{"lo": w0, "hi": w1}|
+  end
+
+  test "an erased field beside Le evidence emits with non-erased slot positions" do
+    {src, _} = go_src!("le_erased.muro", erased_le_book())
+
+    assert src =~ "return BoxMk{N: v0, Ok: nil}, nil"
+    assert src =~ "return RecRec{N: v2, M: v4, Ok: nil}, nil"
+    assert src =~ "return TupTup{X: v2, Ok: nil, Y: v4}, nil"
+    assert src =~ ~s|muroReprLe(path, ReprAtom("mk"), 1, big.NewInt(1), v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rec"), 2, big.NewInt(1), v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 1, v2, big.NewInt(5))|
+    assert src =~ "w0, e0 := muroReprEncNat(x.N)"
+  end
+
   test "a book with no repr emits no codec" do
     src = render!("examples/half_ok.muro")
     refute src =~ "ReprError"
@@ -161,6 +261,34 @@ defmodule Muro.EmitGoReprTest do
 
   describe "against the Elixir codec" do
     @describetag skip: if(@have_go, do: false, else: "go is not available")
+
+    test "suc chains in Le evidence agree with the Elixir codec" do
+      check(
+        {"suc.muro", suc_le_book()},
+        [
+          dec("box", "Box", %{"n" => 0}),
+          dec("box", "Box", %{"n" => "x"}),
+          dec("box", "Box", %{"n" => 1}),
+          dec("box", "Box", %{"n" => 8}),
+          dec("gate", "Gate", %{"n" => "x"}),
+          dec("gate", "Gate", %{"n" => 4}),
+          dec("gate", "Gate", %{"n" => 3}),
+          dec("gate", "Gate", %{"n" => 0}),
+          dec("right", "Right", %{"n" => 3}),
+          dec("right", "Right", %{"n" => 2}),
+          dec("both", "Both", {6}),
+          dec("both", "Both", {5}),
+          dec("lead", "Lead", %{"n" => "x"}),
+          dec("lead", "Lead", %{"n" => 9}),
+          dec("two", "Two", %{"n" => 0}),
+          dec("two", "Two", %{"n" => 8}),
+          dec("two", "Two", %{"n" => 3}),
+          dec("later", "Later", %{"a" => 0, "b" => 3}),
+          dec("later", "Later", %{"a" => 7, "b" => 2})
+        ],
+        ""
+      )
+    end
 
     test "examples/repr.muro: shapes, errors, and decode, run, encode" do
       a = {"examples/repr.muro", File.read!("examples/repr.muro")}
@@ -559,6 +687,425 @@ defmodule Muro.EmitGoReprTest do
 
       check({"shapes.muro", @shapes}, [], extra)
     end
+
+    test "an erased field beside Le evidence matches the Elixir codec" do
+      check(
+        {"le_erased.muro", erased_le_book()},
+        [
+          dec("box", "Box", 0),
+          dec("box", "Box", 3),
+          dec("box", "Box", "x"),
+          dec("rec", "Rec", %{"n" => 4, "m" => 0}),
+          dec("rec", "Rec", %{"n" => 4, "m" => 2}),
+          dec("tup", "Tup", {6, 1}),
+          dec("tup", "Tup", {5, 1}),
+          dec("pick", "Pick", 0),
+          dec("pick", "Pick", 2),
+          dec("pick", "Pick", {1, 1}),
+          dec("pick", "Pick", {1, 2}),
+          dec("pick", "Pick", nil),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", 0)
+        ],
+        ""
+      )
+    end
+
+    test "Le of two earlier Nat fields matches the Elixir codec" do
+      check(
+        {"span.muro", span_le_book()},
+        [
+          dec("span", "Span", %{"lo" => 1, "hi" => 4}),
+          dec("span", "Span", %{"lo" => 5, "hi" => 2}),
+          dec("span", "Span", %{"lo" => "x", "hi" => 4}),
+          dec("rev", "Rev", %{"lo" => 4, "hi" => 1}),
+          dec("rev", "Rev", %{"lo" => 1, "hi" => 4}),
+          dec("same", "Same", 0),
+          dec("same", "Same", 7),
+          dec("chain", "Chain", %{"a" => 1, "b" => 2, "c" => 3}),
+          dec("chain", "Chain", %{"a" => 2, "b" => 1, "c" => 0}),
+          dec("chain", "Chain", %{"a" => 1, "b" => 2, "c" => 0}),
+          dec("tup", "Tup", {1, 4}),
+          dec("tup", "Tup", {5, 2}),
+          dec("pick", "Pick", %{"lo" => 1, "hi" => 4}),
+          dec("pick", "Pick", %{"lo" => 5, "hi" => 1}),
+          dec("pick", "Pick", nil)
+        ],
+        ""
+      )
+    end
+
+    test "Le evidence and the new shapes match the Elixir codec" do
+      check(
+        {"le.muro", le_book()},
+        [
+          dec("recipe", "Recipe", %{"baseQuantity" => 0}),
+          dec("recipe", "Recipe", %{"baseQuantity" => 360}),
+          dec("recipe", "Recipe", %{"baseQuantity" => "x"}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 0}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => "x"}}),
+          dec("wrap", "Wrap", %{"item" => %{"baseQuantity" => 360}}),
+          dec("qty", "Qty", 0),
+          dec("qty", "Qty", 4),
+          dec("trip", "Trip", {5, 7}),
+          dec("z", "Z", 0),
+          dec("z", "Z", 4),
+          dec("sure", "Sure", nil),
+          dec("sure", "Sure", %{}),
+          dec("never", "Never", %{"n" => 9}),
+          dec("ok", "Ok", %{"n" => 9}),
+          dec("shape", "Shape", %{"n" => 0}),
+          dec("shape", "Shape", %{"n" => 3}),
+          dec("shape", "Shape", nil)
+        ],
+        ""
+      )
+
+      stamp = "2026-12-09T23:00:00Z"
+
+      check(
+        {"event.muro", event_book()},
+        [
+          dec("event", "Event", %{"when" => stamp, "qty" => "000360", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.000Z",
+            "qty" => "00",
+            "mins" => "2026-12-09T23:00:00.0Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00.500Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "360.000 ", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09T23:00:00", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "2026-12-09", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{"when" => "1969-12-31T23:59:59Z", "qty" => "1", "mins" => stamp}),
+          dec("event", "Event", %{
+            "when" => "1970-01-01T00:00:00+01:00",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00+02:00",
+            "qty" => "1",
+            "mins" => "2026-12-09T21:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2026-12-09T23:00:00-06:00",
+            "qty" => "1",
+            "mins" => "2026-12-10T05:00:00Z"
+          }),
+          dec("event", "Event", %{"when" => stamp, "qty" => "1", "mins" => "2026-12-09T23:00:30Z"}),
+          dec("event", "Event", %{
+            "when" => "2024-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => "2024-02-29T00:00:00Z"
+          }),
+          dec("event", "Event", %{
+            "when" => "2025-02-29T00:00:00Z",
+            "qty" => "1",
+            "mins" => stamp
+          }),
+          dec("nat", "Nat", stamp),
+          dec("nat", "Nat", "2026-12-09T23:00:00+02:00"),
+          dec("nat", "Nat", "2026-12-09T23:00:00-06:00"),
+          dec("nat", "Nat", "1969-12-31T23:00:00-02:00"),
+          dec("nat", "Nat", "1970-01-01T00:00:00Z"),
+          dec("nat", "Nat", "9999-12-31T23:59:59Z"),
+          dec("nat", "Nat", "2026-12-09T23:00:00"),
+          dec("mins", "Mins", stamp),
+          dec("mins", "Mins", "2026-12-09T23:00:30Z"),
+          dec("digits", "Digits", "000360"),
+          dec("digits", "Digits", "00"),
+          dec("digits", "Digits", "360"),
+          dec("digits", "Digits", "360.000 ")
+        ],
+        ""
+      )
+    end
+
+    test "wide, decimal, and signed numbers agree with the Elixir codec" do
+      check(
+        {"num.muro", number_book()},
+        [
+          dec("plain", "Plain", 1_000_001),
+          dec("plain", "Plain", 0),
+          dec("wide", "Wide", 1_200_000),
+          dec("wide", "Wide", 100_000_000_000_000_000_000),
+          dec("wide", "Wide", "x"),
+          dec("capped", "Capped", 10),
+          dec("capped", "Capped", 11),
+          dec("bound", "Bound", 1_000_001),
+          dec("bound", "Bound", 1_000_002),
+          dec("item", "Item", "48123456"),
+          dec("item", "Item", "00"),
+          dec("item", "Item", "-3"),
+          dec("item", "Item", "-0"),
+          dec("old_text", "OldText", "-1"),
+          dec("old_text", "OldText", "1000001"),
+          dec("qty", "Qty", 0.35),
+          dec("qty", "Qty", "0.350"),
+          dec("qty", "Qty", "0.3500"),
+          dec("qty", "Qty", "0.3501"),
+          dec("qty", "Qty", 0.3501),
+          dec("qty", "Qty", 2),
+          dec("qty", "Qty", "2"),
+          dec("qty", "Qty", 1.0),
+          dec("qty", "Qty", 1200),
+          dec("qty", "Qty", "1e-7"),
+          dec("qty", "Qty", " 1"),
+          dec("qty", "Qty", "+1"),
+          dec("qty", "Qty", "1."),
+          dec("qty", "Qty", -1),
+          dec("wide_qty", "WideQty", 1200),
+          dec("text", "Text", "0.350"),
+          dec("text", "Text", "2"),
+          dec("text", "Text", "-1"),
+          dec("text", "Text", "0.3500"),
+          dec("text_only", "TextOnly", 12),
+          dec("cents", "Cents", "12.5"),
+          dec("sign", "Sign", -3),
+          dec("sign", "Sign", 3),
+          dec("sign", "Sign", 0),
+          dec("sign", "Sign", -0.0),
+          dec("sign", "Sign", "-0"),
+          dec("sign", "Sign", 1_000_001),
+          dec("sign_text", "SignText", "-0"),
+          dec("sign_text", "SignText", "-3"),
+          dec("sign_text", "SignText", "3"),
+          dec("money", "Money", "-12.50"),
+          dec("money", "Money", "12.50"),
+          dec("money", "Money", "-0.00"),
+          dec("money", "Money", -0.0),
+          dec("money", "Money", -12.5),
+          dec("money", "Money", "-0.000"),
+          dec("money_text", "MoneyText", "-12.50"),
+          dec("money_text", "MoneyText", "12.5"),
+          dec("wide_dec", "WideDec", "900719925474099.3"),
+          dec("wide_text", "WideText", "900719925474099.3"),
+          dec("signed_wide", "SignedWide", -1_200_000),
+          dec("signed_wide", "SignedWide", 1_200_000),
+          dec("signed_to", "SignedTo", 12),
+          dec("signed_to", "SignedTo", -13),
+          dec("cap_qty", "CapQty", 2),
+          dec("cap_qty", "CapQty", 3)
+        ],
+        """
+        tiny, _, terr := DecodeTiny(1e-7, nil)
+        if terr != nil {
+        \tt.Fatal(terr)
+        }
+        if tiny.(TinyTiny).F0.Cmp(big.NewInt(1)) != 0 {
+        \tt.Fatalf("mag %s", tiny.(TinyTiny).F0)
+        }
+        tw, terr := EncodeTiny(tiny, nil)
+        if terr != nil {
+        \tt.Fatal(terr)
+        }
+        tf, tok := tw.(float64)
+        if !tok || tf != 1e-7 {
+        \tt.Fatalf("wire %v %T", tw, tw)
+        }
+        back, berr := EncodeSign(SignNeg{F0: big.NewInt(0)}, nil)
+        if berr != nil {
+        \tt.Fatal(berr)
+        }
+        if back != int64(0) {
+        \tt.Fatalf("enc0 %v %T", back, back)
+        }
+        _, eerr := EncodeWideDec(WideDecWideDec{F0: mustBig("9007199254740993")}, nil)
+        if eerr == nil || !strings.Contains(eerr.Error(), "not_exact_decimal") {
+        \tt.Fatalf("exact %v", eerr)
+        }
+        """
+      )
+    end
+  end
+
+  defp span_le_book do
+    """
+    import "std:le.muro"
+    data Span : Type where
+      span : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Span
+    data Rev : Type where
+      rev : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le hi lo) → Rev
+    data Same : Type where
+      same : Π (n : Nat) → Π (ord : Le n n) → Same
+    data Chain : Type where
+      chain : Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Π (ab : Le a b) → Π (bc : Le b c) → Chain
+    data Tup : Type where
+      tup : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Tup
+    data Pick : Type where
+      band : Π (lo : Nat) → Π (hi : Nat) → Π (ord : Le lo hi) → Pick
+      none : Pick
+    repr Span := map { "lo" => integer, "hi" => integer }
+    repr Rev := map { "lo" => integer, "hi" => integer }
+    repr Same := integer
+    repr Chain := map { "a" => integer, "b" => integer, "c" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := band => map { "lo" => integer, "hi" => integer } | none => nil
+    """
+  end
+
+  defp local_le(body) do
+    """
+    def Le : spec Π (m : Nat) → Π (n : Nat) → Type :=
+      λ (m : Nat) → λ (n : Nat) → #{body}
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le 1 n) → Box
+    repr Box := map { "n" => integer }
+    """
+  end
+
+  defp suc_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      box : Π (n : Nat) → Π (p : Le (suc 0) n) → Box
+    data Gate : Type where
+      gate : Π (n : Nat) → Π (p : Le (suc n) 4) → Gate
+    data Right : Type where
+      right : Π (n : Nat) → Π (p : Le n (suc (suc 0))) → Right
+    data Both : Type where
+      both : Π (n : Nat) → Π (p : Le (suc n) (suc 5)) → Both
+    data Lead : Type where
+      lead : Π (bad : Le (suc (suc 0)) (suc 0)) → Π (n : Nat) → Lead
+    data Two : Type where
+      two : Π (n : Nat) → Π (lo : Le (suc 0) n) → Π (hi : Le n (suc (suc 5))) → Two
+    data Later : Type where
+      lh : Π (a : Nat) → Π (b : Nat) → Π (p : Le (suc b) 3) → Later
+    repr Box := map { "n" => integer }
+    repr Gate := map { "n" => integer }
+    repr Right := map { "n" => integer }
+    repr Both := tuple { integer }
+    repr Lead := map { "n" => integer }
+    repr Two := map { "n" => integer }
+    repr Later := map { "a" => integer, "b" => integer }
+    """
+  end
+
+  defp le_book do
+    """
+    import "std:le.muro"
+    data Recipe : Type where
+      recipe : Π (base : Nat) → Π (pos : Le 1 base) → Recipe
+    data Wrap : Type where
+      wrap : Π (r : Recipe) → Wrap
+    data Qty : Type where
+      qty : Π (n : Nat) → Π (ok : Le 1 n) → Qty
+    data Trip : Type where
+      trip : Π (a : Nat) → Π (ok : Le 0 a) → Π (b : Nat) → Trip
+    data Z : Type where
+      z : Π (n : Nat) → Π (ok : Le 0 n) → Z
+    data Sure : Type where
+      yes : Π (ok : Le 0 1) → Sure
+    data Never : Type where
+      never : Π (n : Nat) → Π (no : Le 5 3) → Never
+    data Ok : Type where
+      kept : Π (n : Nat) → Π (yes : Le 3 5) → Ok
+    data Shape : Type where
+      box : Π (n : Nat) → Π (ok : Le 1 n) → Shape
+      none : Shape
+    repr Recipe := map { "baseQuantity" => integer }
+    repr Wrap := map { "item" => Recipe }
+    repr Qty := integer
+    repr Trip := tuple { integer, integer }
+    repr Z := integer
+    repr Sure := nil
+    repr Never := map { "n" => integer }
+    repr Ok := map { "n" => integer }
+    repr Shape := box => map { "n" => integer } | none => nil
+    """
+  end
+
+  defp event_book do
+    """
+    data Event : Type where
+      event : Π (when : Nat) → Π (qty : Nat) → Π (mins : Nat) → Event
+    data Mins : Type where
+      mins : Nat → Mins
+    data Digits : Type where
+      digits : Nat → Digits
+    repr Event := map { "when" => timestamp, "qty" => integer string, "mins" => timestamp minutes }
+    repr Mins := timestamp minutes
+    repr Digits := integer string
+    repr Nat := timestamp
+    """
+  end
+
+  defp number_book do
+    """
+    data Sign : Type where
+      neg : Nat → Sign
+      pos : Nat → Sign
+    data SignText : Type where
+      neg_text : Nat → SignText
+      pos_text : Nat → SignText
+    data Plain : Type where
+      plain : Nat → Plain
+    data Wide : Type where
+      wide_n : Nat → Wide
+    data Capped : Type where
+      capped : Nat → Capped
+    data Bound : Type where
+      bound : Nat → Bound
+    data Item : Type where
+      item : Nat → Item
+    data OldText : Type where
+      old_text : Nat → OldText
+    data Text : Type where
+      text : Nat → Text
+    data TextOnly : Type where
+      text_only : Nat → TextOnly
+    data Qty : Type where
+      qty : Nat → Qty
+    data WideQty : Type where
+      wide_qty : Nat → WideQty
+    data Cents : Type where
+      cents : Nat → Cents
+    data Tiny : Type where
+      tiny : Nat → Tiny
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data MoneyText : Type where
+      owe_text : Nat → MoneyText
+      have_text : Nat → MoneyText
+    data WideDec : Type where
+      wide_dec : Nat → WideDec
+    data WideText : Type where
+      wide_text : Nat → WideText
+    data SignedWide : Type where
+      neg_wide : Nat → SignedWide
+      pos_wide : Nat → SignedWide
+    data SignedTo : Type where
+      neg_to : Nat → SignedTo
+      pos_to : Nat → SignedTo
+    data CapQty : Type where
+      cap_qty : Nat → CapQty
+    repr Plain := integer
+    repr Wide := integer wide
+    repr Capped := integer to 10
+    repr Bound := integer to 1000001
+    repr Item := integer string wide
+    repr OldText := integer string
+    repr Text := decimal string 3
+    repr TextOnly := decimal string 3
+    repr Qty := decimal 3
+    repr WideQty := decimal 3 wide
+    repr Cents := decimal string 2
+    repr Tiny := decimal 7
+    repr Sign := signed
+    repr SignText := signed string
+    repr Money := signed decimal 2
+    repr MoneyText := signed decimal string 2
+    repr WideDec := decimal 1 wide
+    repr WideText := decimal string 1 wide
+    repr SignedWide := signed wide
+    repr SignedTo := signed to 12
+    repr CapQty := decimal 3 to 2000
+    """
   end
 
   # -- cases ------------------------------------------------------------------
@@ -673,6 +1220,29 @@ defmodule Muro.EmitGoReprTest do
   defp go_lit(m) when is_map(m) do
     "map[any]any{" <>
       Enum.map_join(m, ", ", fn {k, v} -> go_lit(k) <> ": " <> go_lit(v) end) <> "}"
+  end
+
+  defp erased_le_book do
+    """
+    import "std:le.muro"
+    data Box : Type where
+      mk : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Box
+    data Rec : Type where
+      rec : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 1 m) → Rec
+    data Tup : Type where
+      tup : Π (- a : Nat) → Π (x : Nat) → Π (- b : Nat) → Π (ok : Le x 5) → Π (y : Nat) → Π (- c : Nat) → Tup
+    data Pick : Type where
+      some : Π (- p : Nat) → Π (n : Nat) → Π (ok : Le 1 n) → Pick
+      pair : Π (n : Nat) → Π (- p : Nat) → Π (m : Nat) → Π (ok : Le 2 m) → Pick
+      none : Pick
+    data Sure : Type where
+      yes : Π (- p : Nat) → Π (ok : Le 0 1) → Sure
+    repr Box := integer
+    repr Rec := map { "n" => integer, "m" => integer }
+    repr Tup := tuple { integer, integer }
+    repr Pick := some => integer | pair => tuple { integer, integer } | none => nil
+    repr Sure := nil
+    """
   end
 
   defp test_src(rows, extra) do

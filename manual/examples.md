@@ -512,7 +512,7 @@ temporal freed : free := (server at first get) leads_to (server done)
 
 The failure arm is `done`, so the slot is released on the report and on the run where the task stops. `mix muro.check` prints `temporal freed: holds in 5 reachable states, 6 transitions`. A party that has reached `done` or `stop` does not stop again. `may-fail-hold.muro` writes `fail stop`. The meeting checks, and the same formula fails after `task died, server fail`. `may-fail-missing.muro` has no failure arm, and the meeting is refused at that receive. `may-fail-control.muro` does not mark the task. The formula holds in 3 reachable states, 3 transitions. `may-fail-send.muro` sends before the receive. The send has no failure arm, and the formula holds in 12 reachable states, 16 transitions.
 
-OTP monitors the marked task. Killing that task before it reports runs the failure arm and releases the slot. The report path still finishes. The state machine takes the same arm with `down`, and `recv` of the report takes the report arm. C, Rust, Zig, JavaScript, assembly, `--node`, the ExUnit backend, and the pytest backend still refuse the book with `c:mayfail`. See [Sessions](sessions.md#a-party-may-stop) and [Temporal](temporal.md#a-party-may-stop).
+OTP monitors the marked task. Killing that task before it reports runs the failure arm and releases the slot. The report path still finishes. The state machine takes the same arm with `down`, and the pytest order checker has `down`. `recv` of the report takes the report arm. C, Rust, Zig, JavaScript, assembly, `--node`, and the ExUnit backend still refuse the book with `c:mayfail`. See [Sessions](sessions.md#a-party-may-stop) and [Temporal](temporal.md#a-party-may-stop).
 
 ## keyed-slots.muro
 
@@ -660,7 +660,7 @@ A productive `run` Stream of zeros. `head-zeros` is `{head zeros ≡ 0 : Nat}` b
 
 ## higher_order.muro
 
-A `run` definition as a value. It imports `std:list.muro`. `map` and `tabulate` take a `+` function; `tabulate ident` passes a definition, `map (plus 2)` a partial application, and `measure (length Nat)` a partial application of the library `length` whose given argument is erased. Elixir passes curried closures ([Emit](emit.md#functions-as-values)). JavaScript passes `ident` and `length` as those functions, and keeps `(m) => plus(n, m)` for the partial of `plus`. C emit refuses the book (`c:lambda`).
+A `run` definition as a value. It imports `std:list.muro`. `map` and `tabulate` take a `+` function; `tabulate ident` passes a definition, `map (plus 2)` a partial application, and `measure (length Nat)` a partial application of the library `length` whose given argument is erased. Elixir passes curried closures ([Emit](emit.md#functions-as-values)). JavaScript passes `ident` and `length` as those functions, and keeps `(m) => plus(n, m)` for the partial of `plus`. C emit refuses the book (`c:lambda: run <name>`). Rust and Zig refuse it the same way.
 
 ## sort.muro
 
@@ -829,6 +829,12 @@ Imports `std:gpu.muro`. `saxpy` is a zip of `fmul` and `fadd`. `clamp` is `fmin`
 
 See [GPU](gpu.md) and [Machine numbers](machine.md).
 
+## gpu_kernel_logic.muro
+
+Imports `std:kernel.muro`. `matvec-11` is `kmatvec2` of `(2, 1)` on `[3, 4]` and `[5, 6]`, equal to `[11, 14]`. `dot-23` is `kdot` of `[2, 3]` and `[4, 5]`, equal to `23`. `swiglu-8` is the `U32` product of those vectors, `[8, 15]`. `prefixes-1` is the inclusive scan of `[1, 2]`, equal to `[1, 3]`. `sq-all` says `ksq` equals the sequential `refSq` at every length. `fuse-eq` says the one-map `fusedRms` equals the two-map `krms` at every scale and every vector. `fuse-18` is `[18]`. `sumBlocks-is-ksum` is `refl` under an erased `Div 64` witness, and `sum-empty` is `0`. `lane0`, `lane1`, `write0`, `write1`, `cell-lane0`, and `cell-lane1` are the length-2 bounds and the write map. `rmsSquare`, `rmsScale`, and `swiglu` are the `F32` square, scale, and gate product. They emit and are not equated. `kdot`, `krms`, `refSq`, and the two-map forms are not shaders. `mix muro.emit examples/gpu_kernel_logic.muro --backend wgsl --out DIR` writes the kernels and a wgpu crate.
+
+See [GPU](gpu.md).
+
 ## using_prelude.muro
 
 Uses `sym`, `cong`, and `pred` from the prelude and defines none of them. `before` is `pred (suc (suc 0))`. There is no Agda twin: the prelude is an Elixir book, not a kernel rule. See [Terms](language.md#prelude).
@@ -912,7 +918,7 @@ nice mix muro.synth examples/cshrl/envs/queens8.muro
 
 ### string.muro
 
-A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and `:hello` stay distinct. `strCat` joins two strings, `strLen` counts scalars, and `strEq` compares them. `"é"` has length one. `"e\u{0301}"` has length two. Elixir emits a binary. JavaScript emits `{ string: "…" }` and leaves the atom as a string. C, Rust, and Zig emit a pointer and an octet length. Assembly refuses the book (`c:string`).
+A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and `:hello` stay distinct. `strCat` joins two strings, `strLen` counts scalars, and `strEq` compares them. `"é"` has length one. `"e\u{0301}"` has length two. Elixir emits a binary. JavaScript emits `{ string: "…" }` and leaves the atom as a string. C, Rust, and Zig emit a pointer and an octet length. Assembly refuses the book (`c:string: run <name>`).
 
 ```
 mix muro.check examples/string.muro

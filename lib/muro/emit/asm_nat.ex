@@ -1,7 +1,7 @@
 defmodule Muro.Emit.AsmNat do
   @moduledoc false
 
-  alias Muro.Emit.AsmAlloc
+  alias Muro.Emit.{AsmAlloc, AsmScope}
 
   @doc """
   The Nat-fragment text of `funs`. `names` maps each run to its label.
@@ -12,13 +12,22 @@ defmodule Muro.Emit.AsmNat do
         funs
         |> Enum.with_index()
         |> Enum.map(fn {fun, i} ->
-          {:ok, text} = AsmAlloc.lower(spec(fun, names, i))
-          text
+          try do
+            {:ok, text} = AsmAlloc.lower(spec(fun, names, i))
+            text
+          catch
+            kind, reason ->
+              case AsmScope.scope_throw(kind, reason) do
+                {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+                :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+              end
+          end
         end)
 
       {:ok, texts}
     catch
-      :scope -> {:error, "asm:scope"}
+      {:asm_named, name, thrown} ->
+        {:error, AsmScope.line(name, AsmScope.reason(thrown))}
     end
   end
 
@@ -49,7 +58,7 @@ defmodule Muro.Emit.AsmNat do
   defp go({:var, name}, st) do
     case Map.fetch(st.env, name) do
       {:ok, v} -> {v, st}
-      :error -> throw(:scope)
+      :error -> throw({:scope, "unbound variable #{name}"})
     end
   end
 
@@ -80,7 +89,7 @@ defmodule Muro.Emit.AsmNat do
 
     case Map.fetch(st.names, name) do
       :error ->
-        throw(:scope)
+        throw({:scope, {:call, name}})
 
       {:ok, fname} ->
         {vd, st} = fresh(st)
@@ -127,7 +136,7 @@ defmodule Muro.Emit.AsmNat do
     {vjoin, %{st | env: outer}}
   end
 
-  defp go(_other, _st), do: throw(:scope)
+  defp go(other, _st), do: throw({:scope, AsmScope.term(other)})
 
   defp copy(st, dst, src) do
     push(

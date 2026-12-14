@@ -334,7 +334,8 @@ defmodule Muro.EmitCSessionTest do
       %{kind: :session, name: "s"}
     ]
 
-    assert {:error, "c:lambda"} = Muro.Emit.C.prepare(book, "bare-lam", path: "bare-lam.muro")
+    assert {:error, "c:lambda: run bad"} =
+             Muro.Emit.C.prepare(book, "bare-lam", path: "bare-lam.muro")
   end
 
   test "emitted C for the session examples matches the goldens" do

@@ -32,7 +32,7 @@ mix archive.install hex muro
 
 A pinned version: `mix archive.install hex muro 0.28.0`. From a checkout of this version: `mix archive.build && mix archive.install muro-0.28.0.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`. `mix archive.install` asks before it writes. `--force` skips the question.
 
-The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+The archive installs `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 
 **Hex dependency**, inside a Mix project:
 
@@ -54,7 +54,7 @@ A `repr` makes emit also write `decode_<type>/1`, `decode_<type>/2`, and `encode
 
 ## Check, break, emit
 
-The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
+The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
 
 ```
 curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
@@ -63,7 +63,7 @@ muro check half_ok.muro
 
 ```
 Muro v0.22.64
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 `examples/half_ok.muro` in this repository is that file. `IsEven` is a spec. `half` is the program. `half_ok` is the proof that twice `half n` is `n` when `n` is even.
@@ -92,6 +92,18 @@ node -e 'import("./half_ok.mjs").then(m => console.log(m.half(8n)))'
 The proof is gone from the output. The program is what runs. Node on the machine that recorded this was v26.8.2.
 
 From a Mix checkout the same check is `mix muro.check examples/half_ok.muro`. With no path, `mix muro.check` checks the built-in book (`Muro.Example.book/0`), the same book as `examples/half_ok.muro`.
+
+Several paths are one check:
+
+```
+muro check examples/half_ok.muro examples/may-fail-free.muro
+```
+
+The results are printed in that order. Each path is under a header `# ` and the path, as given. A single path has no header, and that report is the report of the path alone. The exit code is 1 when any book is refused, and every refusal is printed. `--fuel` is the reduction bound for every file.
+
+`muro check --expect-refused NAME path.muro` checks one book that must fail that requirement, and whose other declarations check. Repeat the flag for each name. `--against PATH` requires the same formula in both books. Success prints `refused as expected: <path> (<names>)` and does not print `All terms check`. The page is [Committed modules](gen.md).
+
+The self-contained executable runs this check and skips Mix startup. `mix muro.check` is the same check inside Mix. Install it as above, or see [The executable](binary.md).
 
 ## Protocols in 15 lines
 
@@ -123,7 +135,7 @@ muro check may-fail-free.muro
 ```
 Muro v0.22.64
 temporal freed: holds in 5 reachable states, 6 transitions
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.

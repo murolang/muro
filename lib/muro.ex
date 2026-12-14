@@ -3,8 +3,10 @@ defmodule Muro do
   Muro is an explicit affine dependent type theory: Elixir checks it, Agda specifies
   it, only run terms run.
 
-  In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`)
-  forbid a spec becoming evidence and evidence becoming a run. Emit's omission of
+  In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence
+  and `no-evid-def-in-run` forbids an evidence definition in a run.
+  `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no
+  spec-headed subject. Emit's omission of
   spec and evidence is by construction and tests, trusted rather than proved.
   """
 
@@ -52,7 +54,11 @@ defmodule Muro do
     with {:ok, book} <- checked_book(path, opts),
          :ok <- Emit.refuse_may_fail(book),
          :ok <- refuse_elixir_f32(book) do
-      {:ok, Emit.emit_module(module, book)}
+      try do
+        {:ok, Emit.emit_module(module, book)}
+      rescue
+        e in [Emit.WordKindError] -> {:error, Exception.message(e)}
+      end
     end
   end
 
@@ -109,9 +115,14 @@ defmodule Muro do
   `rounding.round`), unless `opts` sets `impl:` to a Python module
   name. `opts` also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
-  Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
-  are the equations the suite lists and does not run. A book that does
-  not check returns `{:error, message}` and no module.
+  Returns `{:ok, %{source: source, skips: skips, tests: n, order: order, checker: nil}}`.
+  `skips` are the equations the suite lists and does not run. `tests`
+  counts those equations and, when the book has a session, a
+  choreography, or a keyed family, one order test per protocol.
+  `order` is `:none`, `:emitted`, or `{:skipped, message}`. `checker`
+  is nil: this function keeps the checker in `source` when it emits
+  one. `emit_pytest_checker/2` returns that module alone. A book
+  that does not check returns `{:error, message}` and no module.
 
   This loads with `params: :open`, the same way `emit_exunit/3` does.
   `imports: true` also collects closed equations from the files this
@@ -126,6 +137,43 @@ defmodule Muro do
 
     with {:ok, book} <- Load.file(path, load_opts) do
       Emit.Pytest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
+    end
+  end
+
+  @doc """
+  Emit the order checker of `path` as one Python module.
+
+  The module imports only the standard library. `trace`, `g_trace`,
+  `cf_trace`, and `f_trace` are the functions the pytest module calls.
+  `opts` accepts `fuel:`, `root:`, and `book:`. `imports:` and `impl:`
+  do not change the module.
+
+  Returns `{:ok, source}` when the book has a session, a choreography,
+  or a keyed family and the checker can be prepared. A book with none
+  of those returns `{:error, message}` and no module. A graph the
+  checker cannot prepare returns `{:error, message}` and no module.
+  A book that does not check returns `{:error, message}`.
+
+  This loads with `params: :open`, the same way `emit_pytest/2` does.
+  """
+  def emit_pytest_checker(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    load_opts = [fuel: fuel, root: Keyword.get(opts, :root), params: :open]
+
+    with {:ok, book} <- Load.file(path, load_opts) do
+      book = Grade.erase_book(book)
+
+      if Emit.Pytest.protocol?(book) do
+        case Emit.PytestOrder.render(book, path, Keyword.put(opts, :fuel, fuel)) do
+          {:ok, src, _protocols} -> {:ok, src}
+          {:error, message} -> {:error, message}
+        end
+      else
+        label = Keyword.get(opts, :book, path)
+
+        {:error,
+         "pytest: no order checker: #{label} has no session, choreography, or keyed family"}
+      end
     end
   end
 
@@ -369,7 +417,13 @@ defmodule Muro do
   Write `<name>.v` next to `path`: one V module. Data, runs, and a
   session stepper are emitted. `Nat` is a checked `u64`. A slice shares
   its bytes. A run that builds bytes appends to a caller `mut []u8`.
-  `opts` may set `module:`; absent, it is the file stem. A choreography,
+  `opts` may set `module:`; absent, it is the file stem. `contracts: true`
+  adds `requires` and `ensures` from proved evidence when the emitted
+  body is a straight return that `v verify` checks. A bounded search
+  keeps the requires lines only when a concrete assignment of the
+  parameters makes every one true. When it finds none, that run is
+  emitted without a contract. A `noti` of a `U8` is omitted: V promotes
+  `~` of a `u8` or a `u16` to a signed int. A choreography,
   a keyed family, or a temporal formula is refused.
   """
   def emit_v(path, opts \\ []) do
@@ -379,7 +433,8 @@ defmodule Muro do
 
     with :ok <- Emit.V.check_module(module),
          {:ok, book} <- checked_book(path, opts),
-         {:ok, source} <- Emit.V.render(book, path, module: module) do
+         {:ok, render_opts} <- v_render_opts(path, opts, module),
+         {:ok, source} <- Emit.V.render(book, path, render_opts) do
       file = Path.join(dir, stem <> ".v")
       File.write!(file, source)
       {:ok, [file]}
@@ -433,16 +488,46 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<module>.py` and `<module>.pyi` next to `path`.
+
+  The file name is the stem folded the way pytest imports it
+  (`word-kind.muro` is `word_kind.py`). A hard keyword, or a folded
+  name that is a standard-library module, is `<name>_muro`
+  (`string.muro` is `string_muro.py`, `class.muro` is `class_muro.py`).
+  Each run is a function. Values
+  match the pytest literals. A `repr` writes `decode_<type>` and
+  `encode_<type>`. The `.pyi` names the same functions. A dataclass
+  there records field order. The running value stays a tuple. The
+  module imports only the standard library.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
+  """
+  def emit_python(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source, stub} <- Emit.Python.render(book, stem) do
+      file = Path.join(dir, Emit.Pytest.python_module(path) <> ".py")
+      pyi = Path.rootname(file) <> ".pyi"
+      File.write!(file, source)
+      File.write!(pyi, stub)
+      {:ok, [file, pyi]}
+    end
+  end
+
+  @doc """
   Write `<name>.s` next to `path` for a closed Nat run or a zero-heap protocol run.
 
   `skip_unsupported: true` omits each run outside that fragment.
+  `explain: true` lists every run outside that fragment. The refusal
+  names the first such run without the flag.
   `prefix:` is prepended to every symbol that file defines.
   The assembler translates that file. There is no verified compilation. After the proved fragment, tests and trust take over.
   """
   def emit_asm(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
-    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering])
+    render_opts = Keyword.take(opts, [:skip_unsupported, :prefix, :lowering, :explain])
 
     with {:ok, book} <- checked_book(path, opts),
          {:ok, source} <- Emit.Asm.render(book, stem, render_opts) do
@@ -636,6 +721,21 @@ defmodule Muro do
   defp checked_book(path, opts) do
     with {:ok, book} <- Load.file(path, opts) do
       {:ok, book |> Prelude.for_emit() |> Grade.erase_book()}
+    end
+  end
+
+  # The default call stays `[module: module]`, including `module: nil`.
+  # Contracts are collected from the named book, before grades are erased.
+  defp v_render_opts(path, opts, module) do
+    base = [module: module]
+
+    if Keyword.get(opts, :contracts) == true do
+      case Load.file(path, opts) do
+        {:ok, raw} -> {:ok, Keyword.put(base, :contracts, Emit.V.Contracts.collect(raw))}
+        {:error, _} = err -> err
+      end
+    else
+      {:ok, base}
     end
   end
 

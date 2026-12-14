@@ -1,0 +1,54 @@
+-- A field whose type is a data parameter, and a word field beside an
+-- index that is itself a word. The match variable gets its kind from
+-- the constructor after that parameter or index is filled in.
+
+def bit : run Π (+ w : WBool) → U64 :=
+  λ (+ w : WBool) →
+    match w motive (λ _ → U64)
+      | wtrue => toU64 1
+      | wfalse => toU64 0
+
+data Wrap (A : Type) : Type where
+  w : Π (+ n : U8) → Π (x : A) → Wrap A
+
+def wrapHit : run Π (+ b : Wrap U64) → U64 :=
+  λ (+ b : Wrap U64) →
+    match b motive (λ _ → U64)
+      | w n x =>
+        (match (eqi n (toU8 2)) motive (λ _ → U64)
+          | wtrue => bit (eqi x (toU64 6))
+          | wfalse => toU64 0)
+
+def wrapYes : run U64 := wrapHit (w (toU8 2) (toU64 6))
+
+def wrapNo : run U64 := wrapHit (w (toU8 2) (toU64 7))
+
+data Fam : U64 → Type where
+  node : Π (+ k : U64) → Π (+ x : U64) → Fam k
+
+def famHit : run Π (+ b : Fam (toU64 4)) → U64 :=
+  λ (+ b : Fam (toU64 4)) →
+    match b motive (λ (k : U64) → λ (_ : Fam k) → U64)
+      | node k x => bit (eqi k x)
+
+def famYes : run U64 := famHit (node (toU64 4) (toU64 4))
+
+def famNo : run U64 := famHit (node (toU64 4) (toU64 5))
+
+data Tok : Nat → Type where
+  tok : Π (n : Nat) → Π (+ x : U64) → Tok n
+
+def tokHit : run Π (- k : Nat) → Π (+ t : Tok k) → U64 :=
+  λ (- k : Nat) → λ (+ t : Tok k) →
+    match t motive (λ (n : Nat) → λ (_ : Tok n) → U64)
+      | tok _ x => bit (eqi x (toU64 5))
+
+def tokYes : run U64 := tokHit 3 (tok 3 (toU64 5))
+
+def tokNo : run U64 := tokHit 3 (tok 3 (toU64 4))
+
+def pairEq : run U64 :=
+  let (a, b) = (toU64 2, toU64 2) in bit (eqi a b)
+
+def pairNo : run U64 :=
+  let (a, b) = (toU64 2, toU64 3) in bit (eqi a b)

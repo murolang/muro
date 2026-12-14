@@ -2,7 +2,7 @@
   <a href="https://muro-lang.dev"><img src="https://raw.githubusercontent.com/murolang/muro/main/assets/muro-logo.png" alt="Muro" width="180"></a>
 </p>
 
-<h1 align="center">Formally verified code. Zero runtime overhead.</h1>
+<h1 align="center">Proof-checked code. Zero runtime overhead.</h1>
 
 <p align="center">
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
@@ -22,7 +22,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 
 ## Why muro
 
-- **Proofs, not only samples.** A test checks inputs you thought of. A proof covers every input, checked at compile time and gone at run time.
+- **Proofs, not only samples.** A test checks inputs you thought of. A checked evidence term is accepted by the checker, at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-⇐`: no closed normal evidence term has type Empty, and closed evidence makes progress, for every signature. `Empty-evid` is open. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate.
 - **Protocols, not only functions.** Sessions for two processes, choreographies for several, `may fail` when a party may crash, and `leads_to` for "this state is always followed by that one."
 - **Built for agents.** Every step is written out. An error names the definition, the `line:col`, and the expected term.
 - **Keep your stack.** Elixir or a GenServer, C or a NIF, Rust, Zig, Go, or an ES module with TypeScript types. Book equations become ExUnit, pytest, Rust, or C# tests for code you already have.
@@ -36,7 +36,7 @@ The self-contained binary carries its own Erlang runtime. This page names the ve
 mise use -g github:murolang/muro@0.28.0
 ```
 
-The transcript below was run with muro 0.22.64. The acceptance line is the same. The first line of `muro check` is the version that ran.
+The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
 
 ```
 curl -fsSL -o half_ok.muro https://raw.githubusercontent.com/murolang/muro/main/examples/half_ok.muro
@@ -45,7 +45,7 @@ muro check half_ok.muro
 
 ```
 Muro v0.22.64
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Three definitions, trimmed. `IsEven` is the spec, `half` is the program, `half_ok` is the proof that twice `half n` is `n` when `n` is even. The file also defines `plus` and `plus_suc`.
@@ -122,7 +122,7 @@ muro check may-fail-free.muro
 ```
 Muro v0.22.64
 temporal freed: holds in 5 reachable states, 6 transitions
-All terms check. Evidence never becomes a run.
+All terms check. Design rule: evidence never becomes a run.
 ```
 
 Both arms are `done`, so the server finishes on the report and on the crash. `leads_to` says that waiting is followed by done.
@@ -143,17 +143,18 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
+| Python | `--backend python` | `.py` and `.pyi`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. A standard-library module or a hard keyword is `<name>_muro`. A repr writes decode and encode, including evidence fields, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, and `integer string`. |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |
 | MBI | `--backend mbi` | one graded `.mbi` run, for [muro-beam](https://github.com/doctorcorral/muro-beam) |
 | WGSL | `--backend wgsl` | U32 and U8 compute kernels, F32 element kernels, and a wgpu crate in `--out DIR`. See [GPU](manual/gpu.md). |
 | ExUnit | `--backend exunit` | closed equations as ExUnit |
-| pytest | `--backend pytest` | the same equations as pytest |
+| pytest | `--backend pytest` | the same equations as ExUnit, plus order tests for sessions, choreographies, and keyed families. `--checker-only` prints the order checker, which imports only the standard library |
 | Rust tests | `--backend rust-test` | the same equations as Rust tests |
 | C# tests | `--backend csharp-test` | the same equations as C# xUnit |
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, assembly, Haskell, and the four test backends refuse that book with `c:mayfail`.
+`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, and the ExUnit, Rust test, and C# test backends refuse that book with `c:mayfail`.
 
 ## Install
 
@@ -195,7 +196,7 @@ end
 
 What is proved is a fragment of Agda Check. The program you run is the Elixir checker, an unproved mirror of that procedure. You never install Agda. `muro check` is the whole interface.
 
-For that fragment (functions, data, pairs, equality, streams), Agda Check acceptance means the rules derive the definition. In the core fragment, evidence never becomes a run (`Muro.Wall`, `no-spec-head-⇒`, `no-spec-head-⇐`). Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
+For that fragment (functions, data, pairs, equality, streams), `check-sound` says `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of a different term; the only constructor is the image of `inf′` under `⇐-conv`, and `infer-sound` builds no `inf′`), or `miss` (a premise is not at the type its rule requires). In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `def-allowed-⊨`, `no-erased-var-⊨`, and `at-mode-⊨`. On `Muro.Frag`, `infer-frag` and `check-frag` say the checker refuses a spec head outside spec. Emit omits spec and evidence by construction and by emit tests. That omission is trusted, and it is separate from the wall.
 
 Consistency is `Empty-nf` (and `Empty-nf⊨` for `⊨`): no closed normal evidence term has type Empty. Closed evidence makes progress (`progress-⇐`). Both hold for every signature. A reduction step keeps the type of closed evidence of Empty when the signature is `WfSig` (`preservation-σ`). The checker refuses a λ unfold at a declared family. `Muro.FamilyGap` records that refusal (`checker-rejects-familyBook`) and that the λ `three-zeros` has no `⊨` derivation (`three-zeros-untyped`). `uncons` of that λ is untyped (`wrap-tail-untyped`). The accepted step is the source pair (`⇐-unfS`). `WfSig` still needs `Real` (every body is `chk`), because `check-sound` can still return `miss`. `FragSig` is a trusted hypothesis of `WfData` (`checkDatas-sound`). `checkSig` does not derive `FragSig`. `GoodSig` is the hypothesis `Muro.Soundness` uses. The checker does not compare names. Index types are never `⊢`-checked. `Empty-evid` is not proved. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate. Do not cite `Empty-evid`.
 
@@ -241,6 +242,6 @@ git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor
 make agda
 ```
 
-`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order, each on its own process. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
+`Muro.Lexer.tokenize/1` returns `{kind, start, stop}` spans. A rejected snippet still yields spans, and joining them gives the source back. `Muro.MakeupLexer` maps them to Makeup tags (`"muro"`, `.muro`) when the app starts. `Muro.Check.check_sig/2` returns `:ok` or every definition error, in book order. Names: Muro, theory MuroTT, files `.muro`, Elixir `Muro.Check` / `Muro.Emit` / `Muro.Parser`, Agda `Muro.*`.
 
 Agents follow [`manual/for-agents.md`](manual/for-agents.md). If this file and that page disagree, that page wins.

@@ -248,7 +248,7 @@ defmodule Muro.MayFailTest do
            """) == :ok
   end
 
-  test "every backend refuses may fail, and a meeting without the mark still emits" do
+  test "pytest emits down for may fail, and the other backends refuse it" do
     assert {:ok, src} = Muro.emit_file("examples/may-fail-control.muro", MayFailControl)
     refute src =~ "c:mayfail"
 
@@ -263,7 +263,9 @@ defmodule Muro.MayFailTest do
 
     assert {:error, @refuse} = Muro.emit_file(path, MayFail)
     assert {:error, @refuse} = Muro.emit_exunit(path, MayFailEmitTest)
-    assert {:error, @refuse} = Muro.emit_pytest(path, [])
+    assert {:ok, %{source: py, order: :emitted}} = Muro.emit_pytest(path, [])
+    assert py =~ "def down("
+    refute py =~ "c:mayfail"
     assert {:error, @refuse} = Muro.emit_c(path, nif: false)
     assert {:error, @refuse} = Muro.emit_rust(path)
     assert {:error, @refuse} = Muro.emit_rust_test(path)

@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|ui> ..."
+  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -43,7 +43,7 @@ defmodule Muro.CLI do
     Muro.CLI.Text.page([
       "muro #{version}, an explicit affine dependent type theory\n\n" <>
         Muro.CLI.Text.prose("""
-        muro checks a book of definitions, then emits run definitions to Elixir/OTP, C, Rust, Zig, or Cortex-M assembly from one source. There is no verified compilation. In the core fragment the wall theorems (`no-spec-head-⇒`, `no-spec-head-⇐`) forbid a spec becoming evidence and evidence becoming a run. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. The executable carries its own Erlang runtime and does not compile or start a host application.
+        muro checks a book of definitions, then emits run definitions to Elixir/OTP, C, Rust, Zig, or Cortex-M assembly from one source. There is no verified compilation. In the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved. The executable carries its own Erlang runtime and does not compile or start a host application.
         """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -55,12 +55,12 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "COMMANDS",
         Muro.CLI.Text.stack([
-          {"check [path.muro] [--fuel N]",
-           "Type-check a book, or the built-in book when the path is omitted."},
+          {"check [path.muro ...] [--fuel N]",
+           "Type-check one or more books, or the built-in book when no path is given. --expect-refused NAME requires that requirement to fail."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder."},
+           "Emit elixir, c, rust, zig, asm, js, python, go, v, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
-           "Write the modules the manifest names. --check only compares. Each book is type-checked once. --skip-check does not type-check."},
+           "Write the modules. --check compares. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",
            "Write the one manifest this directory calls for."},
           {"skills add", "Write the agent guidance into AGENTS.md and .agents/skills/."},
@@ -75,6 +75,7 @@ defmodule Muro.CLI do
            ], "Search a version space. Exit 0 is a checked homomorphism."},
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
+          {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
           {"ui path.muro",
            "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
         ])
@@ -102,7 +103,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A Mix project uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book that must fail the requirements in breaks. Nothing is emitted for it. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(
@@ -148,6 +149,7 @@ defmodule Muro.CLI do
       Muro.CLI.Mutate.help(),
       Muro.CLI.Synth.help(),
       Muro.CLI.Fill.help(),
+      Muro.CLI.Trace.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -168,6 +170,7 @@ defmodule Muro.CLI do
   defp dispatch(["mutate" | rest]), do: command(rest, Muro.CLI.Mutate)
   defp dispatch(["synth" | rest]), do: command(rest, Muro.CLI.Synth)
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
+  defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -185,7 +188,18 @@ defmodule Muro.CLI do
   defp help_command(["skills", "add"]), do: shown(Muro.CLI.Skills.help())
 
   defp help_command([name])
-       when name in ["check", "emit", "gen", "init", "deps.get", "mutate", "synth", "fill", "ui"] do
+       when name in [
+              "check",
+              "emit",
+              "gen",
+              "init",
+              "deps.get",
+              "mutate",
+              "synth",
+              "fill",
+              "trace",
+              "ui"
+            ] do
     shown(module(name).help())
   end
 
@@ -201,6 +215,7 @@ defmodule Muro.CLI do
   defp module("mutate"), do: Muro.CLI.Mutate
   defp module("synth"), do: Muro.CLI.Synth
   defp module("fill"), do: Muro.CLI.Fill
+  defp module("trace"), do: Muro.CLI.Trace
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -241,7 +256,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill|trace)\b/,
       message,
       "muro \\1"
     )

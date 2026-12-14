@@ -79,17 +79,24 @@ defmodule Muro.IRRepTest do
   end
 
   test "c:unboxed is refused in one place, as C refuses it" do
-    for src <- [pair_src(), stream_src(), opt_src()] do
+    cases = [
+      {pair_src(), "c:unboxed: run both: unboxed value in a pair"},
+      {stream_src(), "c:unboxed: run zs: unboxed value in a stream"},
+      {opt_src(), "c:unboxed: run o: Opt of unboxed data"}
+    ]
+
+    for {src, msg} <- cases do
       book = book!(src)
       {:ok, funs} = IR.elaborate(book)
-      assert Rep.check(funs, book) == {:error, "c:unboxed"}
-      assert C.prepare(book, "b") == {:error, "c:unboxed"}
+      assert Rep.check(funs, book) == {:error, msg}
+      assert C.prepare(book, "b") == {:error, msg}
     end
 
     opt = book!(opt_src())
     {:ok, opt_funs} = IR.elaborate(opt)
-    assert Rep.refuse_unboxed_opt(opt, opt_funs) == {:error, "c:unboxed"}
-    assert Muro.Emit.refuse_unboxed_opt(opt, opt_funs) == {:error, "c:unboxed"}
+    opt_msg = "c:unboxed: run o: Opt of unboxed data"
+    assert Rep.refuse_unboxed_opt(opt, opt_funs) == {:error, opt_msg}
+    assert Muro.Emit.refuse_unboxed_opt(opt, opt_funs) == {:error, opt_msg}
     assert Rep.refuse_unboxed_opt(book!(nest_src()), []) == :ok
 
     # An unboxed field embeds by value, and an enum is a word in a pair.
@@ -122,8 +129,9 @@ defmodule Muro.IRRepTest do
     assert length(emitted) >= 60
     assert Enum.reject(emitted, fn {_p, rep} -> rep == :ok end) == []
 
-    for {p, {:error, "c:unboxed"}, rep} <- results,
-        do: assert({p, rep} == {p, {:error, "c:unboxed"}})
+    for {p, {:error, msg}, rep} <- results,
+        String.starts_with?(msg, "c:unboxed"),
+        do: assert({p, rep} == {p, {:error, msg}})
   end
 
   defp c_verdict({:ok, _, _, _}), do: :ok

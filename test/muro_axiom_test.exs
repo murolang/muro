@@ -21,7 +21,7 @@ defmodule Muro.AxiomTest do
              """
              Muro v#{version}
              dne: depends on classical.LEM
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
 
     quiet = write!("quiet.muro", "def n : run Nat := 0\n")
@@ -31,7 +31,7 @@ defmodule Muro.AxiomTest do
     assert check_out(quiet) ==
              """
              Muro v#{version}
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
   end
 
@@ -161,7 +161,7 @@ defmodule Muro.AxiomTest do
              counterexample: depends on classical.LEM
              drinker: depends on classical.LEM
              dne: depends on classical.LEM
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
 
     assert {:ok, src} = Muro.emit_file(path, DrinkerEx)
@@ -226,7 +226,7 @@ defmodule Muro.AxiomTest do
     assert check_out(quiet) ==
              """
              Muro v#{version}
-             All terms check. Evidence never becomes a run.
+             All terms check. Design rule: evidence never becomes a run.
              """
 
     reached =

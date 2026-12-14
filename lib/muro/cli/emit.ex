@@ -20,6 +20,7 @@ defmodule Muro.CLI.Emit do
           "rust    <stem>.rs beside the book",
           "zig     <stem>.zig beside the book",
           "js      <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book",
+          "python  <module>.py beside the book; the stem folds as pytest imports it",
           "go      <stem>.go beside the book",
           "lean    <stem>.lean beside the book, Lean 4 core only",
           "haskell <stem>.hs beside the book, one Safe module",
@@ -28,7 +29,7 @@ defmodule Muro.CLI.Emit do
           "otp     <stem>_otp.ex, a GenServer per process",
           "fsm     one state machine per session, plus a family dispatcher",
           "exunit    one ExUnit module for the closed equations",
-          "pytest    one pytest module for the closed equations",
+          "pytest    equations and order tests; --checker-only prints the checker",
           "rust-test one Rust test file for the closed equations",
           "csharp-test one C# xUnit file for the closed equations",
           "family-json the hold graph of each family, as JSON, on standard output",
@@ -54,6 +55,13 @@ defmodule Muro.CLI.Emit do
           "With the elixir backend, write <stem>_node.ex beside the book: one call for each cross, registered on that node. A stay emits no call. Other backends refuse the flag."
       },
       %{
+        name: :checker_only,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend pytest, print only the order checker. The module imports the standard library and nothing else. trace, g_trace, cf_trace, and f_trace are the same functions the pytest module calls. A book with no session, choreography, or keyed family is refused: pytest: no order checker: <path> has no session, choreography, or keyed family. A graph the checker cannot prepare is refused with that graph's message. The equation module is not printed, and nothing is written. --impl and --imports do not change the checker. Other backends refuse the flag. Absent, the pytest module keeps the checker inline."
+      },
+      %{
         name: :imports,
         type: :boolean,
         default: "false",
@@ -66,7 +74,7 @@ defmodule Muro.CLI.Emit do
         value: "MODULE",
         default: "the file stem",
         doc:
-          "With --backend pytest, the Python module the tests import. Each segment is an identifier and not a keyword. Absent, the module is the file stem. MURO_IMPL_<STEM> overrides it when the tests run, and that does not change the file. With --backend rust-test, a Rust path the tests call. Each segment is an identifier, a path keyword (crate, self, super, Self), or r# plus an identifier. Absent, the tests call the emitted <stem>.rs beside the test file. The Rust path is fixed in the file. With --backend csharp-test, a C# type the tests call. Each segment is an identifier that is not a keyword, or @ plus an identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The type is fixed in the file. Other backends refuse the flag."
+          "With --backend pytest, the Python module the tests import. Each segment is an identifier and not a keyword. Absent, the module is the file stem folded to an identifier, or <name>_muro when that name is a standard-library module or a hard keyword. MURO_IMPL_<STEM> overrides it when the tests run, and that does not change the file. The variable is the book stem, so string.muro is MURO_IMPL_STRING. With --backend rust-test, a Rust path the tests call. Each segment is an identifier, a path keyword (crate, self, super, Self), or r# plus an identifier. Absent, the tests call the emitted <stem>.rs beside the test file. The Rust path is fixed in the file. With --backend csharp-test, a C# type the tests call. Each segment is an identifier that is not a keyword, or @ plus an identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The type is fixed in the file. Other backends refuse the flag."
       },
       %{
         name: :prefix,
@@ -131,6 +139,13 @@ defmodule Muro.CLI.Emit do
           "With --backend v, the module clause. NAME matches ^[a-z][a-z0-9_]*$ and is neither a V keyword nor a primitive type name. Other backends refuse the flag. Absent, the module is the book stem: lowercased, with a character outside that set replaced by an underscore."
       },
       %{
+        name: :contracts,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend v, write requires and ensures on a pub fn from proved evidence about that run. The evidence is axiom-free and has no hole. Its binders are the run's parameters, then zero or more hypotheses, then an identity whose left side is that run applied to those parameters, once. A hypothesis is a WBool fact, c ≡ wtrue or c ≡ wfalse. wtrue is a requires line. wfalse is requires !(c). The conclusion is ensures result == rhs for U8, U32, U64, I64, or Nat, and ensures result or ensures !result when the result is WBool and the right side is wtrue or wfalse. The right side uses parameters, word literals, addi, subi, muli, eqi, lti, lei, andi, ori, xori, and noti on U8, U32, and U64, a shift by a literal count below the width, sliceLen, and a widening cast among U8, U32, and U64. Proofs with the same hypothesis list share one requires block, and their ensures lines stay in book order. When the lists differ, the unique longest list is the one written. Two different lists of that length write no contract for that run. A shorter list is not copied under the longer requires. An evidence that reaches an axiom, a hypothesis that is not one of those WBool facts, a conclusion outside that table, a run that builds bytes, and a parameter that is not a word, Nat, or Slice, is emitted without a contract. A contract is attached when the emitted body is a straight return that v verify checks under the clauses. Casts in that body are in range once the requires lines are assumed, and each arithmetic operator stays inside its result type. A bounded search keeps the requires lines only when a concrete assignment of the parameters makes every one true, under the width, signedness, and overflow rules of the V types. A slice length is at least 0. When that search finds no such assignment, the run is emitted without a contract. A noti of a U8 drops the contract the same way. V promotes ~ of a u8 or a u16 to a signed int, and those bits are not the unsigned residue. noti of a U32 or a U64 stays. A run whose body calls another function, including a wrapping helper or a shift helper, is emitted without a contract. A run whose body casts a value outside the result type is emitted without a contract. An I64 literal in a clause is its signed value, from i64(-9223372036854775808) through i64(9223372036854775807). A skipped run is the same text as without the flag. The clauses sit between the return type and the body. The file then needs a V that accepts requires and ensures. v verify checks the clauses and the arithmetic obligations. That solver, and this translation, are independent of muro's proof check. A requires is also checked when the program runs, and a caller that violates it stops. Passing -prod erases the clauses. Without this flag the file is unchanged. When no run gains a clause, the bytes match the file without the flag, and that file is the one V 0.5.2 accepts. Other backends refuse the flag."
+      },
+      %{
         name: :haskell_linear,
         type: :boolean,
         default: "false",
@@ -142,7 +157,7 @@ defmodule Muro.CLI.Emit do
         type: :boolean,
         default: "false",
         doc:
-          "With --backend asm, emit the runs that fit the Cortex-M0 fragment and skip each run that does not. A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`, in book order. Use it when a protocol book also carries a Nat wrapper that only a closed test equation calls, and you are linking several books into one firmware image. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. An emitted run, a fold step, a stream step, or a session that calls a skipped run refuses the book. The message names the caller, the callee, and the reason, and nothing is written. A book whose every run is skipped is refused. Proofs are unchanged: spec and evidence are still omitted. Absent, one run outside the fragment refuses the whole book, as before. Other backends refuse the flag."
+          "With --backend asm, emit the runs that fit the Cortex-M0 fragment and skip each run that does not. A skipped run is one comment in the assembly file, `@ skipped: <name>: <reason>`, and one line on standard error, `asm: skipped <name>: <reason>`, in book order. The reason is `asm:scope: run <name>: <detail>`, naming the construct that is outside the fragment, or `c:string: run <name>` or `c:lambda: run <name>` when that is the refusal. Use it when a protocol book also carries a run outside the fragment, such as a run whose result has layout `Unit`, and you are linking several books into one firmware image. The instructions of an emitted run are the ones a strict emit writes for that run. Nothing is emitted for a skipped run, not a label and not a symbol. Its name stays reserved for generated-step numbering, so a generated step never takes it. An emitted run, a fold step, a stream step, or a session that calls a skipped run refuses the book. The message names the caller, the callee, and the reason, and nothing is written. A book whose every run is skipped is refused. Proofs are unchanged: spec and evidence are still omitted. Absent, one run outside the fragment refuses the whole book. The message names the first such run in book order. Other backends refuse the flag."
       },
       %{
         name: :asm_prefix,
@@ -151,6 +166,13 @@ defmodule Muro.CLI.Emit do
         default: "none",
         doc:
           "With --backend asm, prepend TEXT to every symbol this file defines, including the Nat runtime, the protocol helpers, and session labels. TEXT is joined as written, with no extra character: pass ws_ to get ws_has. It must match ^[A-Za-z_][A-Za-z0-9_]*$. A local label .Lname becomes .LTEXTname, so it stays out of the symbol table. A symbol is renamed only where a symbol stands: a label, a .global, .type, .size or .word operand, a .section name or comdat group, a branch target, a term after =, and the label of ldr or adr. A mnemonic, a register, and any other directive operand (unified, cortex-m0, %progbits, comdat) are never renamed, so a run may be named after one. The weak COMDAT literals keep their names so books with the same bytes share one copy: muro_b_<64 hex digits of the SHA-256 of the bytes>, and muro_empty_bytes. The file defines every symbol it mentions, so it imports nothing for the host to provide. Reset_Handler and the vector table stay in the host file under those names. Use a different TEXT for each book so two images can be assembled separately and linked, even when both define has, hasToken, or lower. Absent, the names are unchanged and the file is the same bytes as before. Other backends refuse the flag."
+      },
+      %{
+        name: :explain,
+        type: :boolean,
+        default: "false",
+        doc:
+          "With --backend asm, and without --asm-skip-unsupported, a book outside the Cortex-M0 fragment is refused with one line per such run, in book order. Each line is `asm:scope: run <name>: <detail>`. The detail is the check that failed: a parameter or result layout, a data type, or a construct in the body such as bytesCat. Absent, the refusal is only the first of those lines. A book inside the fragment emits the same file either way, and nothing is written on a refusal. With --asm-skip-unsupported the skipped runs are already listed, and this flag does not change that file. Other backends refuse the flag."
       }
     ]
   end
@@ -159,16 +181,19 @@ defmodule Muro.CLI.Emit do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. In Zig, a function takes `muro__allocator` first only if it allocates, directly or through a call; a Zig function without it returns a plain type, and a Zig function with it returns an error union. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as rfl, which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail. A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. v writes <stem>.v beside the book and prints that path: one module, data as enums and structs, runs as functions, Nat as a checked u64, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. A slice shares its bytes. A run that builds bytes appends to a caller buffer. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32, U8, and F32 element kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. The WGSL backend is trusted generated code, covered by emit tests. --asm-skip-unsupported, with --backend asm, writes the runs that fit the Cortex-M0 fragment and skips the rest: one comment in the file and one line on standard error per skipped run. An emitted run or session that calls a skipped run refuses the book and names both, and a book whose every run is skipped is refused. --asm-prefix TEXT prepends TEXT to every symbol that file defines (a local .Lname becomes .LTEXTname, and the weak COMDAT literals muro_b_<digest> and muro_empty_bytes keep their names), joined as written, so http_has and ws_has can be linked into one image. The assembly file imports no host symbol. Nothing here is a proof that the host translation is the book. There is no verified compilation. After the proved fragment, tests and trust take over.
+      muro emit reads one .muro file, checks it, and emits run definitions. Spec and evidence are omitted. elixir, the default, prints one module on standard output and writes no file. c, rust, zig, and asm write a file beside the book and print that path. In Zig, a function takes `muro__allocator` first only if it allocates, directly or through a call; a Zig function without it returns a plain type, and a Zig function with it returns an error union. js writes <stem>.mjs, <stem>.d.ts, and <stem>.d.mts beside the book and prints those paths. The two declaration files carry the same text. .d.mts is the file TypeScript attaches to an import of the .mjs. .d.ts is the file an extensionless import reads. python writes <module>.py beside the book and prints that path. The module name is the file stem folded the way pytest imports it, so word-kind.muro is word_kind.py. A hard keyword, or a folded name that is a standard-library module, is <name>_muro, so string.muro is string_muro.py and class.muro is class_muro.py. MURO_IMPL_<STEM> overrides the pytest import and is the book stem. Each run is a function. Values match the pytest literals. A self-tail call is a loop, and other named recursion is trampolined. A repr writes decode_<type> and encode_<type>. A session, a choreography, a keyed family, a temporal formula, a stream, and an F32 or machine run are refused. The file imports only the standard library. go writes <stem>.go beside the book and prints that path: one package for the sessions, the choreography monitors, the keyed families, and the run functions. lean writes <stem>.lean beside the book and prints that path: Lean 4 core only, data as inductive types, runs as total defs, each closed evidence equation as rfl, which Lean's kernel checks. That check is the host kernel, not a proof that Muro emit is correct. The same file also emits a session, a choreography monitor, and a keyed family as a total step that returns Except. A small finite machine has a decide theorem. lean refuses a stream. haskell writes <stem>.hs beside the book and prints that path: one Safe module, data as strict algebraic types, runs as strict functions, Nat as Natural, and a guarded stream as a lazy tail.
+
+      A session in the supported fragment is a phantom channel indexed by a promoted protocol. The host drives an in-memory pair of endpoints. A recursive session unfolds one step. --haskell-linear emits a %1 arrow for a binder muro grades as linear. An affine or graded binder stays an ordinary arrow. The muro checker remains the enforcement. It refuses a choreography, a keyed family, a temporal formula, a conformance, a meeting, an F32 or machine run, and a session outside that fragment. v writes <stem>.v beside the book and prints that path: one module, data as enums and structs, runs as functions, Nat as a checked u64, and a session as a step function. A choreography, a keyed family, and a temporal formula are refused. A slice shares its bytes. A run that builds bytes appends to a caller buffer. --contracts, with --backend v, writes requires and ensures from proved evidence about a run when the emitted body is a straight return that v verify checks. Casts in that body stay in range under the requires lines, and arithmetic stays inside each result type. A bounded search keeps the requires lines only when a concrete assignment of the parameters makes every one true, under the width, signedness, and overflow rules of the V types. A slice length is at least 0. When that search finds no such assignment, the run is emitted without a contract. A noti of a U8 drops the contract the same way. V promotes ~ of a u8 or a u16 to a signed int, and those bits are not the unsigned residue. noti of a U32 or a U64 stays. A call, including a wrapping helper or a shift helper, and a cast outside the result type, leave that run as it is without the flag. An I64 literal in a clause is its signed value, and the minimum is i64(-9223372036854775808). The file then needs a V that accepts those clauses. v verify checks them. V's solver and this translation are independent of muro's proof check. A requires is also checked when the program runs, and a caller that violates it stops. Passing -prod erases the clauses. Without the flag the file is unchanged. When no run gains a clause, the bytes are the same as without the flag. Other backends refuse the flag. The executable does not load a Mix project, so c writes the .h and the .c only and does not build a NIF. otp writes a GenServer for each conforming process. fsm prints a state machine and, for a keyed family that checks, one dispatcher, and leaves the transport with the host. exunit prints one ExUnit module for the book's closed equations. pytest prints one pytest module for those same equations. A book with a session, a choreography, or a keyed family also gets the order checker and one order test per protocol in that same module. --checker-only prints that checker alone. The module imports only the standard library, and nothing is written. A book with no such protocol is refused, and a graph the checker cannot prepare is refused. The equation module is not printed. rust-test prints one Rust test file for those same equations. csharp-test prints one C# xUnit file for those same equations. family-json prints the hold graph of each family as JSON on standard output, with each temporal formula over that family and the verdict muro check prints. With --no-judge, no family graph is searched and each formula is "not judged". mermaid prints that graph as Mermaid: one flowchart per keyed family, and one sequence diagram per family of a choreography. mbi writes <stem>.mbi beside the book only when exactly one exported run erases, and prints that path. The binder grades stay. A refusal writes nothing and prints no path. An image already beside the book stays byte for byte, including when the book has no exported run and when it has more than one. muro-beam loads that file. It is not Erlang BEAM bytecode. Data, a pair, a word, or a stream is refused. A run the entry calls is a definition in the image. A name that is not a run, and two definitions that call each other, are refused. Zero exported runs, and more than one, are refused. muro-beam checks the image again. Writing the file is not that check. wgsl prints the U32, U8, and F32 element kernels and the Rust session image. With --out DIR it writes DIR/kernels and a wgpu crate and prints those paths. A run outside that fragment is a comment that names the definition. It is not approximated. The WGSL backend is trusted generated code, covered by emit tests. --asm-skip-unsupported, with --backend asm, writes the runs that fit the Cortex-M0 fragment and skips the rest: one comment in the file and one line on standard error per skipped run. The reason names the run and the construct. An emitted run or session that calls a skipped run refuses the book and names both, and a book whose every run is skipped is refused. --explain, with --backend asm, prints one asm:scope line per run outside the fragment, in book order, and writes no file. Absent, the refusal names only the first such run. A book inside the fragment emits the same file either way. --asm-prefix TEXT prepends TEXT to every symbol that file defines (a local .Lname becomes .LTEXTname, and the weak COMDAT literals muro_b_<digest> and muro_empty_bytes keep their names), joined as written, so http_has and ws_has can be linked into one image. The assembly file imports no host symbol. Nothing here is a proof that the host translation is the book. There is no verified compilation. After the proved fragment, tests and trust take over.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
           "muro emit path.muro [--backend NAME] [--node NAME] [--imports]",
           "    [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME]",
-          "    [--v-module NAME] [--fuel N] [--runtime-module PATH]",
+          "    [--v-module NAME] [--contracts] [--fuel N] [--runtime-module PATH]",
           "    [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear]",
-          "    [--asm-skip-unsupported] [--asm-prefix TEXT]"
+          "    [--asm-skip-unsupported] [--asm-prefix TEXT] [--explain]",
+          "    [--checker-only]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -189,15 +214,22 @@ defmodule Muro.CLI.Emit do
              "Write book.rs as use crate::rt::*; add --emit-runtime to write rt.rs."},
             {"muro emit book.muro --backend zig", "Write book.zig beside the book."},
             {"muro emit book.muro --backend js", "Write book.mjs, book.d.ts, and book.d.mts."},
+            {"muro emit book.muro --backend python",
+             "Write book.py beside the book. A stdlib or keyword stem is <stem>_muro.py."},
             {"muro emit book.muro --backend go", "Write book.go beside the book."},
             {"muro emit book.muro --backend lean", "Write book.lean beside the book."},
             {"muro emit book.muro --backend haskell", "Write book.hs beside the book."},
             {"muro emit book.muro --backend v", "Write book.v beside the book."},
+            {"muro emit book.muro --backend v --contracts",
+             "Write book.v with requires and ensures from proved evidence."},
             {"muro emit book.muro --backend haskell --haskell-linear",
              "Write book.hs with a %1 arrow for each linear binder."},
             {"muro emit book.muro --backend c", "Write book.h and book.c. No NIF."},
             {"muro emit book.muro --backend exunit", "Print an ExUnit module."},
-            {"muro emit book.muro --backend pytest", "Print a pytest module."},
+            {"muro emit book.muro --backend pytest",
+             "Print equation tests, and order tests when the book has a protocol."},
+            {"muro emit book.muro --backend pytest --checker-only",
+             "Print the order checker. The module imports only the standard library."},
             {"muro emit book.muro --backend rust-test", "Print a Rust test file."},
             {"muro emit book.muro --backend csharp-test", "Print a C# xUnit file."},
             {"muro emit book.muro --backend family-json", "Print the hold graph as JSON."},
@@ -210,7 +242,9 @@ defmodule Muro.CLI.Emit do
             {"muro emit http.muro --backend asm --asm-prefix http_",
              "Prefix every symbol so this book can be linked beside another."},
             {"muro emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_",
-             "Skip a Nat wrapper, prefix the rest, and link ws_has beside http_has."}
+             "Skip a run outside the fragment, prefix the rest, and link ws_has beside http_has."},
+            {"muro emit book.muro --backend asm --explain",
+             "Name every run outside the Cortex-M0 fragment."}
           ],
           "\n\n"
         )
@@ -228,6 +262,8 @@ defmodule Muro.CLI.Emit do
         "LEARN MORE",
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/emit",
+          "https://muro-lang.dev/docs/python",
+          "https://muro-lang.dev/docs/pytest",
           "https://muro-lang.dev/docs/gpu",
           "https://muro-lang.dev/docs/haskell",
           "https://muro-lang.dev/docs/v"
@@ -253,6 +289,7 @@ defmodule Muro.CLI.Emit do
         impl = Keyword.get(parsed, :impl)
         package = Keyword.get(parsed, :package)
         v_module = Keyword.get(parsed, :v_module)
+        contracts? = Keyword.get(parsed, :contracts, false)
         namespace = Keyword.get(parsed, :namespace)
         runtime = Keyword.get(parsed, :runtime_module)
         emit_runtime? = Keyword.get(parsed, :emit_runtime, false)
@@ -262,6 +299,8 @@ defmodule Muro.CLI.Emit do
         linear? = Keyword.get(parsed, :haskell_linear, false)
         asm_skip? = Keyword.get(parsed, :asm_skip_unsupported, false)
         asm_prefix = Keyword.get(parsed, :asm_prefix)
+        checker_only? = Keyword.get(parsed, :checker_only, false)
+        explain? = Keyword.get(parsed, :explain, false)
 
         cond do
           fuel != nil and fuel <= 0 ->
@@ -283,6 +322,9 @@ defmodule Muro.CLI.Emit do
           asm_prefix != nil and backend != "asm" ->
             {:raise, "", "--asm-prefix is only valid with --backend asm"}
 
+          explain? and backend != "asm" ->
+            {:raise, "", "--explain is only valid with --backend asm"}
+
           asm_prefix != nil && Muro.Emit.Asm.prefix_error(asm_prefix) != :ok ->
             {:error, message} = Muro.Emit.Asm.prefix_error(asm_prefix)
             {:raise, "", message}
@@ -302,6 +344,12 @@ defmodule Muro.CLI.Emit do
           v_module not in [nil, ""] and backend != "v" ->
             {:raise, "", "--v-module is only valid with --backend v"}
 
+          contracts? and backend != "v" ->
+            {:raise, "", "--contracts is only valid with --backend v"}
+
+          checker_only? and backend != "pytest" ->
+            {:raise, "", "--checker-only is only valid with --backend pytest"}
+
           true ->
             fo =
               if(fuel, do: [fuel: fuel], else: []) ++
@@ -309,13 +357,27 @@ defmodule Muro.CLI.Emit do
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: []) ++
                 if(v_module not in [nil, ""], do: [module: v_module], else: []) ++
+                if(contracts?, do: [contracts: true], else: []) ++
                 if(linear?, do: [linear: true], else: []) ++
                 if(asm_skip?, do: [skip_unsupported: true], else: []) ++
+                if(explain?, do: [explain: true], else: []) ++
                 if(is_binary(asm_prefix), do: [prefix: asm_prefix], else: [])
 
             case paths do
               [path] ->
-                emit(path, backend, node, imports?, nif, prefix, impl, package, out, fo)
+                emit(
+                  path,
+                  backend,
+                  node,
+                  imports?,
+                  nif,
+                  prefix,
+                  impl,
+                  package,
+                  out,
+                  checker_only?,
+                  fo
+                )
 
               _other ->
                 {:raise, "", "expected one path"}
@@ -324,7 +386,7 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp emit(path, backend, node, imports?, nif, prefix, impl, package, out, fo) do
+  defp emit(path, backend, node, imports?, nif, prefix, impl, package, out, checker_only?, fo) do
     cond do
       backend == "beam" ->
         {:raise, "",
@@ -351,7 +413,7 @@ defmodule Muro.CLI.Emit do
         emit_exunit(path, imports?, fo)
 
       backend == "pytest" and is_nil(node) ->
-        emit_pytest(path, imports?, impl, fo)
+        emit_pytest(path, imports?, impl, checker_only?, fo)
 
       backend == "rust-test" and is_nil(node) ->
         emit_rust_test(path, imports?, impl, fo)
@@ -370,6 +432,9 @@ defmodule Muro.CLI.Emit do
 
       backend == "haskell" and is_nil(node) ->
         files(Muro.emit_haskell(path, fo))
+
+      backend == "python" and is_nil(node) ->
+        files(Muro.emit_python(path, fo))
 
       backend == "wgsl" and is_nil(node) ->
         emit_wgsl(path, out, fo)
@@ -417,21 +482,37 @@ defmodule Muro.CLI.Emit do
     end
   end
 
-  defp emit_pytest(path, imports?, impl, fo) do
+  defp emit_pytest(path, imports?, impl, checker_only?, fo) do
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.Pytest.module_name?(impl) ->
         {:raise, "", "--impl must be a Python module name, got: #{inspect(impl)}"}
+
+      checker_only? ->
+        case Muro.emit_pytest_checker(path, fo) do
+          {:ok, src} ->
+            nl = if String.ends_with?(src, "\n"), do: "", else: "\n"
+            {:ok, src <> nl, ""}
+
+          {:error, message} ->
+            {:raise, "", message}
+        end
 
       true ->
         opts = fo ++ if(imports?, do: [imports: true], else: [])
         opts = if is_binary(impl) and impl != "", do: Keyword.put(opts, :impl, impl), else: opts
 
         case Muro.emit_pytest(path, opts) do
-          {:ok, %{source: src, skips: skips, tests: n}} ->
+          {:ok, %{source: src, skips: skips, tests: n, order: order}} ->
+            note =
+              case order do
+                {:skipped, message} -> "pytest: order checks not emitted: #{message}\n"
+                _other -> ""
+              end
+
             stderr =
               Enum.map_join(skips, fn skip ->
                 "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
-              end) <> "#{n} tests, #{length(skips)} skipped\n"
+              end) <> note <> "#{n} tests, #{length(skips)} skipped\n"
 
             {:ok, src <> "\n", stderr}
 

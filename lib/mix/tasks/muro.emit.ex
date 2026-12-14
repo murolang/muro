@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -16,6 +16,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend haskell --haskell-linear
       mix muro.emit path.muro --backend v
       mix muro.emit path.muro --backend js
+      mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend go
       mix muro.emit path.muro --backend asm
       mix muro.emit http.muro --backend asm --asm-prefix http_
@@ -24,6 +25,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend fsm
       mix muro.emit path.muro --backend exunit
       mix muro.emit path.muro --backend pytest
+      mix muro.emit path.muro --backend pytest --checker-only
       mix muro.emit path.muro --backend rust-test
       mix muro.emit path.muro --backend csharp-test
       mix muro.emit path.muro --backend family-json
@@ -59,9 +61,20 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend pytest` prints one pytest module for those same equations.
   The implementation it calls by default is the file stem (`rounding`).
   `--impl` bakes another Python module into the file. `MURO_IMPL_<STEM>`
-  selects a module when the tests run. Skipped equations are listed on
-  standard error, then a line `N tests, M skipped`. Standard output is
-  only the module. `--node` with this backend is refused.
+  selects a module when the tests run. A book with a session, a
+  choreography, or a keyed family also carries the order checker and
+  one order test per protocol in that module. `--checker-only` prints
+  that checker alone. The module imports only the standard library,
+  and nothing is written. A book with no session, choreography, or
+  keyed family is refused, and a graph the checker cannot prepare is
+  refused. The equation module is not printed. `--impl` and
+  `--imports` do not change the checker. Without the flag, a graph the checker
+  cannot prepare leaves the equation module and prints
+  `pytest: order checks not emitted:` on standard error. Skipped
+  equations are listed on standard error, then a line
+  `N tests, M skipped`. `N` counts the order tests with the equation
+  tests. Standard output is only the module. `--node` with this
+  backend is refused.
 
   `--backend rust-test` prints one Rust test file for those same
   equations. The tests call the emitted `<stem>.rs` beside that file.
@@ -144,6 +157,18 @@ defmodule Mix.Tasks.Muro.Emit do
   recursion is trampolined. At the host boundary `I64` is a signed
   bigint. There is no verified compilation. After the proved fragment, tests and trust take over.
 
+  `--backend python` writes `<module>.py` next to the file and prints
+  that path. The module name is the file stem folded the way pytest
+  imports it (`word-kind.muro` is `word_kind.py`). A hard keyword, or a
+  folded name that is a standard-library module, is `<name>_muro`
+  (`string.muro` is `string_muro.py`, `class.muro` is `class_muro.py`).
+  `MURO_IMPL_<STEM>` overrides the pytest import and is the book stem.
+  Each run is a function. Values match the pytest literals. A self-tail
+  call is a loop, and other named recursion is trampolined. A `repr`
+  writes `decode_<type>` and `encode_<type>`. The file imports only the
+  standard library. There is no verified compilation. After the proved
+  fragment, tests and trust take over.
+
   `--backend go` writes `<name>.go` next to the file and prints that
   path. The file is one package for the sessions, the choreography
   monitors, the keyed families, and the run functions. `--package`
@@ -159,6 +184,28 @@ defmodule Mix.Tasks.Muro.Emit do
   `--v-module` sets the module clause. Absent, the name comes from
   the book stem. A session is a step function. A choreography, a
   keyed family, and a temporal formula are refused. `v test` runs it.
+  `--contracts` writes `requires` and `ensures` from proved evidence
+  about a run when the emitted body is a straight return that
+  `v verify` checks. Casts in that body stay in range under the
+  `requires` lines, and arithmetic stays inside each result type.
+  A bounded search keeps the requires lines only when a concrete
+  assignment of the parameters makes every one true, under the width,
+  signedness, and overflow rules of the V types. A slice length is at
+  least 0. When that search finds no such assignment, the run is
+  emitted without a contract.
+  A `noti` of a `U8` drops the contract the same way. V promotes `~`
+  of a `u8` or a `u16` to a signed int, and those bits are not the
+  unsigned residue. `noti` of a `U32` or a `U64` stays.
+  A call, including a wrapping helper or a shift helper, and a cast
+  outside the result type, leave that run as it is without the flag.
+  An `I64` literal in a clause is its signed value, and the minimum
+  is `i64(-9223372036854775808)`. The file then needs a V that accepts
+  those clauses. `v verify` checks them. That solver, and the
+  translation, are independent of muro's proof check. A `requires`
+  is also checked when the program runs, and a caller that violates
+  it stops. Passing `-prod` erases the clauses. Without the flag the
+  file is unchanged. When no run gains a clause, the bytes match that
+  file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
@@ -173,8 +220,8 @@ defmodule Mix.Tasks.Muro.Emit do
   skips each run that does not. A skipped run is a comment,
   `@ skipped: <name>: <reason>`, and one line on standard error,
   `asm: skipped <name>: <reason>`, in book order. Use it when a
-  protocol book also has a Nat wrapper that only a closed test
-  equation calls. The instructions of an emitted run are the ones a
+  protocol book also has a run outside the fragment, such as a run
+  whose result has layout Unit. The instructions of an emitted run are the ones a
   strict emit writes for that run. Nothing is emitted for a skipped
   run, not a label and not a symbol. Its name stays reserved for
   generated-step numbering, so a generated step never takes it. An emitted run, a fold
@@ -182,7 +229,15 @@ defmodule Mix.Tasks.Muro.Emit do
   book and names the caller, the callee, and the reason. Nothing is
   written. A book whose every run is skipped is refused. Without the
   flag, one run outside the fragment still refuses the whole book.
+  The message is `asm:scope: run <name>: <reason>`, the first such
+  run in book order, and the reason is the check that failed.
   Spec and evidence stay omitted. Proofs are unchanged.
+
+  `--explain` prints one such line per run outside the fragment, in
+  book order, and writes no file. Absent, only the first line is
+  printed. A book inside the fragment emits the same file either way.
+  With `--asm-skip-unsupported` each skipped run is already named,
+  and `--explain` does not change that file.
 
   `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
   including the Nat runtime, protocol helpers, and session labels.

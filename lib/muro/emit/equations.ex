@@ -55,7 +55,7 @@ defmodule Muro.Emit.Equations do
 
     print = Keyword.get(opts, :print, &Emit.emit_closed/2)
 
-    with :ok <- Emit.refuse_may_fail(book),
+    with :ok <- maybe_may_fail(book, opts),
          {:ok, files} <- candidate_files(path, opts),
          {:ok, db_book} <- Ast.book_to_db(scope, params: :open) do
       ctx = %{
@@ -115,6 +115,12 @@ defmodule Muro.Emit.Equations do
     else
       {:ok, [own]}
     end
+  end
+
+  # Pytest emits the order checker for a book that marks a party.
+  # The other suites still refuse that book.
+  defp maybe_may_fail(book, opts) do
+    if Keyword.get(opts, :allow_may_fail, false), do: :ok, else: Emit.refuse_may_fail(book)
   end
 
   @doc false

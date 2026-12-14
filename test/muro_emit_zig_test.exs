@@ -205,7 +205,7 @@ defmodule Muro.EmitZigTest do
     nx = Path.join(dir, "nx_add.muro")
     File.cp!("examples/nx_add.muro", nx)
 
-    assert_raise Mix.Error, ~r/\Ac:machine\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:machine: run addT\z/, fn ->
       Mix.Tasks.Muro.Emit.run([nx, "--backend", "zig"])
     end
 
@@ -218,7 +218,7 @@ defmodule Muro.EmitZigTest do
       λ (f : Π (x : Nat) → Nat) → f 0
     """)
 
-    assert_raise Mix.Error, ~r/\Ac:lambda\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:lambda: run bad\z/, fn ->
       Mix.Tasks.Muro.Emit.run([lam, "--backend", "zig"])
     end
 
@@ -227,7 +227,7 @@ defmodule Muro.EmitZigTest do
     vec = Path.join(dir, "vec.muro")
     File.cp!("examples/vec.muro", vec)
 
-    assert_raise Mix.Error, ~r/\Ac:lambda\z/, fn ->
+    assert_raise Mix.Error, ~r/\Ac:lambda: run lookup\z/, fn ->
       Mix.Tasks.Muro.Emit.run([vec, "--backend", "zig"])
     end
 
@@ -236,7 +236,7 @@ defmodule Muro.EmitZigTest do
     {:ok, machine_book} = Muro.Load.file("examples/nx_add.muro")
 
     books = [
-      {"c:lambda",
+      {"c:lambda", "bad",
        [
          %{
            name: "bad",
@@ -245,7 +245,7 @@ defmodule Muro.EmitZigTest do
            body: {:lam, :affine, :nat, "n", :ze}
          }
        ]},
-      {"c:erased",
+      {"c:erased", "use",
        [
          %{
            name: "use",
@@ -254,7 +254,7 @@ defmodule Muro.EmitZigTest do
            body: {:lam, :erased, :nat, "n", {:var, "n"}}
          }
        ]},
-      {"c:stream",
+      {"c:stream", "bad",
        [
          %{
            name: "bad",
@@ -263,7 +263,7 @@ defmodule Muro.EmitZigTest do
            body: {:nu, "X", :nat}
          }
        ]},
-      {"c:unsupported",
+      {"c:unsupported", "bad",
        [
          %{
            name: "bad",
@@ -272,14 +272,15 @@ defmodule Muro.EmitZigTest do
            body: {:var, "missing"}
          }
        ]},
-      {"c:machine", Muro.Prelude.for_emit(machine_book)}
+      {"c:machine", "addT", Muro.Prelude.for_emit(machine_book)}
     ]
 
-    for {reason, book} <- books do
-      assert {:error, ^reason} = Muro.IR.elaborate(book)
-      assert {:error, ^reason} = Muro.Emit.Zig.render(book, "x")
-      assert {:error, ^reason} = Muro.Emit.Rust.render(book, "x")
-      assert {:error, ^reason} = Muro.Emit.C.prepare(book, "x")
+    for {reason, name, book} <- books do
+      line = "#{reason}: run #{name}"
+      assert {:error, ^line} = Muro.IR.elaborate(book)
+      assert {:error, ^line} = Muro.Emit.Zig.render(book, "x")
+      assert {:error, ^line} = Muro.Emit.Rust.render(book, "x")
+      assert {:error, ^line} = Muro.Emit.C.prepare(book, "x")
     end
   end
 

@@ -987,3 +987,664 @@ func muroReprShowTo(b *strings.Builder, v any, seen map[uintptr]bool) {
 	}
 	fmt.Fprintf(b, "%T", v)
 }
+
+// muro:repr-extra
+func muroReprFloorDiv(a, b int64) int64 {
+	q := a / b
+	r := a % b
+	if r != 0 && ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+		q--
+	}
+	return q
+}
+
+func muroReprDaysFromCivil(y, m, d int64) int64 {
+	if m <= 2 {
+		y--
+	}
+	era := muroReprFloorDiv(y, 400)
+	yoe := y - era*400
+	var mp int64
+	if m > 2 {
+		mp = m - 3
+	} else {
+		mp = m + 9
+	}
+	doy := muroReprFloorDiv(153*mp+2, 5) + d - 1
+	doe := yoe*365 + muroReprFloorDiv(yoe, 4) - muroReprFloorDiv(yoe, 100) + doy
+	return era*146097 + doe - 719468
+}
+
+func muroReprCivilFromDays(days int64) (int64, int64, int64) {
+	z := days + 719468
+	era := muroReprFloorDiv(z, 146097)
+	doe := z - era*146097
+	yoe := muroReprFloorDiv(doe-muroReprFloorDiv(doe, 1460)+muroReprFloorDiv(doe, 36524)-muroReprFloorDiv(doe, 146096), 365)
+	y := yoe + era*400
+	doy := doe - (365*yoe + muroReprFloorDiv(yoe, 4) - muroReprFloorDiv(yoe, 100))
+	mp := muroReprFloorDiv(5*doy+2, 153)
+	d := doy - muroReprFloorDiv(153*mp+2, 5) + 1
+	var m int64
+	if mp < 10 {
+		m = mp + 3
+	} else {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y++
+	}
+	return y, m, d
+}
+
+func muroReprValidDate(y, m, d int) bool {
+	if m < 1 || m > 12 || d < 1 {
+		return false
+	}
+	leap := (y%4 == 0 && y%100 != 0) || y%400 == 0
+	md := [...]int{0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+	if m == 2 && leap {
+		return d <= 29
+	}
+	return d <= md[m]
+}
+
+func muroReprFixedDigits(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
+func muroReprOffset(s string) (int64, bool) {
+	if s == "Z" || s == "z" {
+		return 0, true
+	}
+	if len(s) != 6 || (s[0] != '+' && s[0] != '-') || s[3] != ':' {
+		return 0, false
+	}
+	h, ok1 := muroReprFixedDigits(s[1:3])
+	mi, ok2 := muroReprFixedDigits(s[4:6])
+	if !ok1 || !ok2 || h > 23 || mi > 59 {
+		return 0, false
+	}
+	secs := int64(h)*3600 + int64(mi)*60
+	if s[0] == '-' {
+		secs = -secs
+	}
+	return secs, true
+}
+
+func muroReprCivilSeconds(y, m, d, h, mi, s int) int64 {
+	days := muroReprDaysFromCivil(int64(y), int64(m), int64(d))
+	return days*86400 + int64(h)*3600 + int64(mi)*60 + int64(s)
+}
+
+func muroReprTimestampMax() int64 {
+	return muroReprCivilSeconds(9999, 12, 31, 23, 59, 59)
+}
+
+func muroReprParseTimestamp(s string) (int64, bool) {
+	if len(s) < 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' {
+		return 0, false
+	}
+	y, okY := muroReprFixedDigits(s[0:4])
+	mo, okMo := muroReprFixedDigits(s[5:7])
+	d, okD := muroReprFixedDigits(s[8:10])
+	h, okH := muroReprFixedDigits(s[11:13])
+	mi, okMi := muroReprFixedDigits(s[14:16])
+	sec, okS := muroReprFixedDigits(s[17:19])
+	if !okY || !okMo || !okD || !okH || !okMi || !okS {
+		return 0, false
+	}
+	rest := s[19:]
+	if len(rest) > 0 && rest[0] == '.' {
+		i := 1
+		if i >= len(rest) {
+			return 0, false
+		}
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			if rest[i] != '0' {
+				return 0, false
+			}
+			i++
+		}
+		if i == 1 {
+			return 0, false
+		}
+		rest = rest[i:]
+	}
+	off, ok := muroReprOffset(rest)
+	if !ok || h > 23 || mi > 59 || sec > 59 || !muroReprValidDate(y, mo, d) {
+		return 0, false
+	}
+	utc := muroReprCivilSeconds(y, mo, d, h, mi, sec) - off
+	if utc < 0 || utc > muroReprTimestampMax() {
+		return 0, false
+	}
+	return utc, true
+}
+
+func muroReprFormatTimestamp(utc int64) string {
+	days := utc / 86400
+	rem := utc % 86400
+	h := rem / 3600
+	rem = rem % 3600
+	mi := rem / 60
+	s := rem % 60
+	y, m, d := muroReprCivilFromDays(days)
+	return fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, h, mi, s)
+}
+
+func muroReprDecTimestamp(value any, path []any) (*big.Int, *ReprError) {
+	value = muroReprNorm(value)
+	s, ok := value.(string)
+	if !ok {
+		return nil, muroReprFail(path, "not_timestamp", value)
+	}
+	n, ok := muroReprParseTimestamp(s)
+	if !ok {
+		return nil, muroReprFail(path, "not_timestamp", value)
+	}
+	return big.NewInt(n), nil
+}
+
+func muroReprEncTimestamp(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 || !n.IsInt64() {
+		return nil, muroReprBad()
+	}
+	v := n.Int64()
+	if v > muroReprTimestampMax() {
+		return nil, muroReprBad()
+	}
+	return muroReprFormatTimestamp(v), nil
+}
+
+func muroReprDecTimestampMinutes(value any, path []any) (*big.Int, *ReprError) {
+	n, e := muroReprDecTimestamp(value, path)
+	if e != nil {
+		return nil, e
+	}
+	if new(big.Int).Mod(n, big.NewInt(60)).Sign() != 0 {
+		return nil, muroReprFail(path, "not_timestamp", muroReprNorm(value))
+	}
+	return new(big.Int).Quo(n, big.NewInt(60)), nil
+}
+
+func muroReprEncTimestampMinutes(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	return muroReprEncTimestamp(new(big.Int).Mul(n, big.NewInt(60)))
+}
+
+func muroReprDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func muroReprDecIntegerString(value any, path []any) (*big.Int, *ReprError) {
+	value = muroReprNorm(value)
+	s, ok := value.(string)
+	if !ok || !muroReprDigits(s) {
+		return nil, muroReprFail(path, "not_integer_string", value)
+	}
+	n := new(big.Int)
+	if _, ok := n.SetString(s, 10); !ok {
+		return nil, muroReprFail(path, "not_integer_string", value)
+	}
+	return n, nil
+}
+
+func muroReprEncIntegerString(n *big.Int) (any, *ReprError) {
+	if n == nil || n.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	return n.String(), nil
+}
+
+func muroReprLe(path []any, ctor ReprAtom, index int, a, b *big.Int) *ReprError {
+	if a != nil && b != nil && a.Cmp(b) <= 0 {
+		return nil
+	}
+	return muroReprFail(path, "constraint", ctor, index)
+}
+
+// muro:repr-number
+
+// muroReprDecNum reads one whole number or one decimal at scale.
+// max nil means there is no cap. signed reports the sign; a magnitude of
+// zero is never negative. The magnitude is units of 10^-scale.
+func muroReprDecNum(value any, path []any, wire string, scale int, max *big.Int, signed bool) (*big.Int, bool, *ReprError) {
+	mag, neg, reason := muroReprTakeNum(value, wire, scale)
+	if reason != "" {
+		return nil, false, muroReprFail(path, reason, value)
+	}
+	if neg && !signed {
+		return nil, false, muroReprFail(path, "negative_integer", value)
+	}
+	if max != nil && mag.Cmp(max) > 0 {
+		return nil, false, muroReprFail(path, "nat_too_large", value)
+	}
+	if wire == "dec" && !muroReprExactDec(mag, scale) {
+		return nil, false, muroReprFail(path, "not_exact_decimal", value)
+	}
+	return mag, neg, nil
+}
+
+func muroReprEncNum(neg bool, mag *big.Int, wire string, scale int) (any, *ReprError) {
+	if mag == nil || mag.Sign() < 0 {
+		return nil, muroReprBad()
+	}
+	if mag.Sign() == 0 {
+		neg = false
+	}
+	switch wire {
+	case "int":
+		return muroReprSignedInt(neg, mag), nil
+	case "str":
+		return muroReprSignedText(neg, mag.String()), nil
+	case "dec_str":
+		return muroReprSignedText(neg, muroReprFixedText(mag, scale)), nil
+	case "dec":
+		text := muroReprShortestText(mag, scale)
+		if strings.Contains(text, ".") {
+			if !muroReprExactDec(mag, scale) {
+				return nil, muroReprFail(nil, "not_exact_decimal", mag)
+			}
+			f, err := strconv.ParseFloat(muroReprSignedText(neg, text), 64)
+			if err != nil || !muroReprFinite(f) {
+				return nil, muroReprFail(nil, "not_exact_decimal", mag)
+			}
+			return f, nil
+		}
+		n := new(big.Int)
+		if _, ok := n.SetString(text, 10); !ok {
+			return nil, muroReprBad()
+		}
+		return muroReprSignedInt(neg, n), nil
+	default:
+		return nil, muroReprBad()
+	}
+}
+
+func muroReprTakeNum(value any, wire string, scale int) (*big.Int, bool, string) {
+	switch wire {
+	case "int":
+		return muroReprTakeInt(value)
+	case "str":
+		return muroReprTakeIntString(value)
+	case "dec", "dec_str":
+		return muroReprTakeDec(value, wire, scale)
+	default:
+		return nil, false, "not_integer"
+	}
+}
+
+func muroReprTakeInt(value any) (*big.Int, bool, string) {
+	if n, ok := muroReprInt(value); ok {
+		if n.Sign() < 0 {
+			return new(big.Int).Neg(n), true, ""
+		}
+		return n, false, ""
+	}
+	switch x := muroReprNorm(value).(type) {
+	case float32:
+		if x == 0 {
+			return big.NewInt(0), false, ""
+		}
+	case float64:
+		if x == 0 {
+			return big.NewInt(0), false, ""
+		}
+	case json.Number:
+		if f, err := x.Float64(); err == nil && f == 0 {
+			return big.NewInt(0), false, ""
+		}
+	}
+	return nil, false, "not_integer"
+}
+
+func muroReprTakeIntString(value any) (*big.Int, bool, string) {
+	s, ok := value.(string)
+	if !ok {
+		return nil, false, "not_integer_string"
+	}
+	neg, digits, ok := muroReprSplitSign(s)
+	if !ok || digits == "" || !muroReprNumDigits(digits) {
+		return nil, false, "not_integer_string"
+	}
+	mag := new(big.Int)
+	if _, ok := mag.SetString(digits, 10); !ok {
+		return nil, false, "not_integer_string"
+	}
+	if mag.Sign() == 0 {
+		neg = false
+	}
+	return mag, neg, ""
+}
+
+func muroReprTakeDec(value any, wire string, scale int) (*big.Int, bool, string) {
+	if s, ok := value.(string); ok {
+		return muroReprUserDec(s, scale)
+	}
+	if wire == "dec_str" {
+		return nil, false, "not_decimal"
+	}
+	if n, ok := muroReprInt(value); ok {
+		neg := n.Sign() < 0
+		mag := new(big.Int).Mul(new(big.Int).Abs(n), muroReprPow10(scale))
+		if mag.Sign() == 0 {
+			neg = false
+		}
+		return mag, neg, ""
+	}
+	switch x := muroReprNorm(value).(type) {
+	case float32:
+		return muroReprTakeFloat(float64(x), scale)
+	case float64:
+		return muroReprTakeFloat(x, scale)
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil {
+			return nil, false, "not_decimal"
+		}
+		return muroReprTakeFloat(f, scale)
+	}
+	return nil, false, "not_decimal"
+}
+
+func muroReprTakeFloat(f float64, scale int) (*big.Int, bool, string) {
+	if !muroReprFinite(f) {
+		return nil, false, "not_decimal"
+	}
+	neg, intDigits, fracDigits, ok := muroReprParseHost(strconv.FormatFloat(f, 'g', -1, 64))
+	if !ok {
+		return nil, false, "not_decimal"
+	}
+	if len(fracDigits) > scale {
+		return nil, false, "too_many_decimal_places"
+	}
+	mag := muroReprScaled(intDigits, fracDigits, scale)
+	if mag.Sign() == 0 {
+		neg = false
+	}
+	return mag, neg, ""
+}
+
+func muroReprIsExactInt(v any) bool {
+	if muroReprIsInt(v) {
+		return true
+	}
+	switch x := muroReprNorm(v).(type) {
+	case float32:
+		return x == 0
+	case float64:
+		return x == 0
+	case json.Number:
+		if _, ok := new(big.Int).SetString(string(x), 10); ok {
+			return true
+		}
+		f, err := x.Float64()
+		return err == nil && f == 0
+	}
+	return false
+}
+
+func muroReprIsDecimal(v any) bool {
+	if muroReprIsInt(v) || muroReprIsExactInt(v) {
+		return true
+	}
+	switch x := muroReprNorm(v).(type) {
+	case string:
+		return true
+	case float32:
+		return muroReprFinite(float64(x))
+	case float64:
+		return muroReprFinite(x)
+	case json.Number:
+		_, err := x.Float64()
+		return err == nil
+	}
+	return false
+}
+
+func muroReprFinite(f float64) bool {
+	if f != f {
+		return false
+	}
+	return f <= 1.7976931348623157e+308 && f >= -1.7976931348623157e+308
+}
+
+func muroReprSplitSign(text string) (bool, string, bool) {
+	if text == "" || text == "-" || strings.HasPrefix(text, "+") {
+		return false, "", false
+	}
+	if strings.HasPrefix(text, "-") {
+		return true, text[1:], true
+	}
+	return false, text, true
+}
+
+func muroReprNumDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func muroReprUserDec(text string, scale int) (*big.Int, bool, string) {
+	neg, body, ok := muroReprSplitSign(text)
+	if !ok {
+		return nil, false, "not_decimal"
+	}
+	intDigits, fracDigits, ok := muroReprDecBody(body)
+	if !ok {
+		return nil, false, "not_decimal"
+	}
+	if len(fracDigits) > scale {
+		return nil, false, "too_many_decimal_places"
+	}
+	mag := muroReprScaled(intDigits, fracDigits, scale)
+	if mag.Sign() == 0 {
+		neg = false
+	}
+	return mag, neg, ""
+}
+
+func muroReprDecBody(body string) (string, string, bool) {
+	i := 0
+	for i < len(body) && body[i] >= '0' && body[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return "", "", false
+	}
+	intDigits := body[:i]
+	rest := body[i:]
+	if rest == "" {
+		return intDigits, "", true
+	}
+	if len(rest) < 2 || rest[0] != '.' {
+		return "", "", false
+	}
+	frac := rest[1:]
+	if !muroReprNumDigits(frac) {
+		return "", "", false
+	}
+	return intDigits, frac, true
+}
+
+func muroReprScaled(intDigits, fracDigits string, scale int) *big.Int {
+	pad := scale - len(fracDigits)
+	if pad < 0 {
+		pad = 0
+	}
+	n := new(big.Int)
+	n.SetString(intDigits+fracDigits+strings.Repeat("0", pad), 10)
+	return n
+}
+
+func muroReprPow10(n int) *big.Int {
+	p := big.NewInt(1)
+	ten := big.NewInt(10)
+	for i := 0; i < n; i++ {
+		p.Mul(p, ten)
+	}
+	return p
+}
+
+func muroReprParseHost(text string) (bool, string, string, bool) {
+	neg, body, ok := muroReprSplitSign(text)
+	if !ok {
+		return false, "", "", false
+	}
+	sig, expText := muroReprSplitExp(body)
+	intDigits, fracDigits, ok := muroReprDecBody(sig)
+	if !ok {
+		return false, "", "", false
+	}
+	exp, ok := muroReprExpInt(expText)
+	if !ok {
+		return false, "", "", false
+	}
+	intDigits, fracDigits = muroReprShiftPoint(intDigits, fracDigits, exp)
+	intDigits, fracDigits = muroReprTrimDec(intDigits, fracDigits)
+	if intDigits == "0" && fracDigits == "" {
+		neg = false
+	}
+	return neg, intDigits, fracDigits, true
+}
+
+func muroReprSplitExp(body string) (string, string) {
+	i := strings.IndexAny(body, "eE")
+	if i < 0 {
+		return body, ""
+	}
+	return body[:i], body[i+1:]
+}
+
+func muroReprExpInt(exp string) (int, bool) {
+	if exp == "" {
+		return 0, true
+	}
+	sign := 1
+	rest := exp
+	if exp[0] == '+' || exp[0] == '-' {
+		if exp[0] == '-' {
+			sign = -1
+		}
+		rest = exp[1:]
+	}
+	if !muroReprNumDigits(rest) {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(rest); i++ {
+		n = n*10 + int(rest[i]-'0')
+	}
+	return sign * n, true
+}
+
+func muroReprShiftPoint(intDigits, fracDigits string, exp int) (string, string) {
+	digits := intDigits + fracDigits
+	point := len(intDigits) + exp
+	if point >= len(digits) {
+		return digits + strings.Repeat("0", point-len(digits)), ""
+	}
+	if point <= 0 {
+		return "0", strings.Repeat("0", -point) + digits
+	}
+	return digits[:point], digits[point:]
+}
+
+func muroReprTrimDec(intDigits, fracDigits string) (string, string) {
+	intDigits = strings.TrimLeft(intDigits, "0")
+	if intDigits == "" {
+		intDigits = "0"
+	}
+	return intDigits, strings.TrimRight(fracDigits, "0")
+}
+
+func muroReprExactDec(mag *big.Int, scale int) bool {
+	text := muroReprShortestText(mag, scale)
+	if !strings.Contains(text, ".") {
+		return true
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil || !muroReprFinite(f) {
+		return false
+	}
+	short := strconv.FormatFloat(f, 'g', -1, 64)
+	return muroReprNormText(text) == muroReprNormText(short)
+}
+
+func muroReprNormText(text string) string {
+	_, intDigits, fracDigits, ok := muroReprParseHost(text)
+	if !ok {
+		return text
+	}
+	if fracDigits == "" {
+		return intDigits
+	}
+	return intDigits + "." + fracDigits
+}
+
+func muroReprShortestText(mag *big.Int, scale int) string {
+	if scale == 0 {
+		return mag.String()
+	}
+	fixed := muroReprFixedText(mag, scale)
+	dot := strings.LastIndex(fixed, ".")
+	intDigits := fixed[:dot]
+	fracDigits := strings.TrimRight(fixed[dot+1:], "0")
+	if fracDigits == "" {
+		return intDigits
+	}
+	return intDigits + "." + fracDigits
+}
+
+func muroReprFixedText(mag *big.Int, scale int) string {
+	digits := mag.String()
+	if len(digits) < scale+1 {
+		digits = strings.Repeat("0", scale+1-len(digits)) + digits
+	}
+	cut := len(digits) - scale
+	return digits[:cut] + "." + digits[cut:]
+}
+
+func muroReprSignedInt(neg bool, mag *big.Int) any {
+	n := new(big.Int).Set(mag)
+	if neg {
+		n.Neg(n)
+	}
+	if n.IsInt64() {
+		return n.Int64()
+	}
+	return n
+}
+
+func muroReprSignedText(neg bool, text string) string {
+	if neg {
+		return "-" + text
+	}
+	return text
+}

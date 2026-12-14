@@ -13,6 +13,398 @@ The accepted step is that source pair (`⇐-unfS`). `forget-⇐` sends it to `t-
 - `muro_visor` depends on `{:muro, "~> 0.28.0"}`.
 - Version 0.28.0.
 
+## 0.27.39
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. Grades, the checker, and the emitters are unchanged.
+
+`step` in `agda/Muro/Own/Run` refuses a write or a free when the complementary share at that address is positive (`0 < lookup held a`), and leaves the heap unchanged. `held-refuses-write` and `held-refuses-free` are the step. `held-refuses-exec` and `held-refuses-exec-free` are a program that starts with that action. `overlap-step-refused` and `overlap-exec-refused` are `wr 0 0 7` at whole 2, with held `1 ∷ []` and local `2 ∷ []`, on a live cell. An `Auth` write has an empty complementary share (`auth-write-clear`), so `safe` still holds.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.39.
+- `muro_visor` depends on `{:muro, "~> 0.27.39"}`.
+- Version 0.27.39.
+
+## 0.27.38
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files. `--backend v` without `--contracts` writes the same file as before.
+
+`--backend v --contracts` writes `requires` and `ensures` on a run that has proved, axiom-free evidence of the form the V section of [Emit](manual/emit.md) describes. A contract is attached when the emitted body is a straight return that `v verify` checks under the clauses. Casts in that body are in range once the `requires` lines are assumed, and arithmetic stays inside each result type. A bounded search keeps the requires lines only when a concrete assignment of the parameters makes every one true, under the width, signedness, and overflow rules of the V types. A slice length is at least 0. When that search finds no such assignment, the run is emitted without a contract. A `noti` of a `U8` drops the contract the same way. V promotes `~` of a `u8` or a `u16` to a signed int, and those bits are not the unsigned residue. `noti` of a `U32` or a `U64` stays. A run whose body calls a wrapping helper or a shift helper, or whose body casts a value outside the result type, is emitted as it is without the flag. An `I64` literal in a clause is its signed value, from `i64(-9223372036854775808)` through `i64(9223372036854775807)`. Infix operators in a clause use V's precedence. `*`, `/`, `%`, `<<`, `>>`, and `&` share one level, and `+`, `-`, `|`, and `^` share the next. Both levels are left-associative, and comparisons are looser. A mix of bitwise and arithmetic, or two different operators at one level, is parenthesized. The file then needs a V that accepts those clauses. `v verify` checks the generated V. That check is V's solver, independent of muro's proof check. A run with no such evidence is emitted as before. When no run gains a clause, the file is the same bytes as without the flag.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.38, with one line for `examples/v_contracts.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.38"}`.
+- Version 0.27.38.
+
+## 0.27.37
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend asm` lowers `I64` in the zero-heap protocol image (#398), in both the register-allocated image and the slot image. An `I64` has the `U64` layout: two words, low then high, 8-byte aligned, returned in `r0`/`r1`. A two-word argument starts in an even register pair, and a stack spill is 8-byte aligned. `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `eqi`, and `shli` are the bit-pattern operations. `lti` and `lei` are signed. `shri` is an arithmetic shift: an amount of 64 or more is 0 when the sign bit is clear and all-ones when it is set. `divi` and `remi` are `wnone` for a zero divisor and for the minimum over -1. The quotient truncates toward zero and the remainder takes the sign of the dividend. `subi` of zero negates, and the minimum negates to itself. `addc`, `subc`, and `mulc` are `Opt I64` and are `wnone` when the signed result lies outside [-2^63, 2^63-1]. A cast between `U64` and `I64` keeps the bits. `asU8` and `asU32` keep the low bits. `asI64` of `U8` or `U32` zero-extends. `toI64` of a closed `Nat` is the low 64 bits. The helpers are Thumb-1. A book that does not use `I64` emits the same file.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.37.
+- `muro_visor` depends on `{:muro, "~> 0.27.37"}`.
+- Version 0.27.37.
+
+## 0.27.36
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` checks an evidence field `Le a b` on decode and omits it on encode, and it reads and writes `map_of` as a dict (#491). The decoded tuple carries `None` in an evidence position. The same backend writes a `.pyi` stub beside the module. That stub types the wire and the tuple, including the shapes from 0.27.35: `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string`. A `map_of` whose key or value is one of those shapes uses that codec. `examples/repr_names.muro` emits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.36.
+- `muro_visor` depends on `{:muro, "~> 0.27.36"}`.
+- Version 0.27.36.
+
+## 0.27.35
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines. The other emit backends write the same files.
+
+`--backend python` decodes and encodes `interned string`, `timestamp`, `timestamp minutes`, and a plain `integer string` (#486). Before, one such field anywhere in a book refused the whole Python module. `interned string` keeps the name in the table passed through decode and encode, the same way JavaScript does: `by_name` maps the string to an `int` index, and `by_index` maps the decimal text of that index to the string. A new name is added to a copy of the table, and the table passed in is left as it was. `timestamp` reads an ISO-8601 string with an offset as an `int` of seconds since the Unix epoch and writes UTC with `Z` and no fraction. `timestamp minutes` is that instant in minutes. A plain `integer string` reads one or more digits, and decode of a value above 1_000_000 is `nat_too_large`, as in JavaScript. The new helpers are written only for a book that uses one of these shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.35.
+- `muro_visor` depends on `{:muro, "~> 0.27.35"}`.
+- Version 0.27.35.
+
+## 0.27.34
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`std:kernel.muro` adds memory spaces, execution ranks, tile divisibility, and kernel combinators over `std:gpu.muro`. `examples/gpu_kernel_logic.muro` checks a width-2 matvec, a U32 square and fused scale, a product, a scan, and the bounds and write map, and emits the WGSL kernels those runs are. F32 square, scale, and gate product emit and are not equated. There is no F32 reduce and no exp. The emitter is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.34, with one line for `examples/gpu_kernel_logic.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.27.34"}`.
+- Version 0.27.34.
+
+## 0.27.33
+
+`--backend asm` gives `Nat` a layout in the zero-heap protocol image. It is a checked 64-bit word, two registers, placed like `U64`. `suc`, the library `plus`, and the standard `times` trap when the result does not fit in that word (`muro_trap`: `bkpt`, then a tight loop). A `match` on `zero` and `suc` compares the word with 0 and decrements it. `toU64` of a `Nat` and `toNat` of a `U64` are moves. A book that stays in the Nat fragment is still the Peano arena. A numeral that does not fit in a `u64` is still refused. Proofs are unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.33.
+- `muro_visor` depends on `{:muro, "~> 0.27.33"}`.
+- Version 0.27.33.
+
+## 0.27.32
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A `repr` reads the numbers a database row holds. `decimal 3` decodes `0.35` and `"0.350"` as the `Nat` 350. `integer wide` and `integer to N` read a whole number past 1_000_000. `signed` reads a negative value into the first of two constructors that each take one `Nat`. The Elixir, JavaScript, Go, and Python backends read and write the same shapes.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.32.
+- `muro_visor` depends on `{:muro, "~> 0.27.32"}`.
+- Version 0.27.32.
+
+## 0.27.31
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+A line and column come from an index of line starts, built once for a source. The index stayed on the process and was reused whenever the bytes were equal. The next check of the same file reads those bytes into a new binary, and the reuse compared the whole source at every token, so a warm process took about twice as long as a fresh one on a large book. The index is now reused only when the source is that same binary. A new binary builds the index once. When a parse returns, the previous index is put back, which covers a parse of an import, a package file, or the prelude inside another parse. The finished parse does not leave its source on the process.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.31.
+- `muro_visor` depends on `{:muro, "~> 0.27.31"}`.
+- Version 0.27.31.
+
+## 0.27.30
+
+This is additive. `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces. The checker, the emitters, and the other commands are unchanged.
+
+`muro trace SPEC.muro TRACE.ndjson` steps the session or the choreography in the order the book already uses. A session steps the elaborated protocol. A choreography steps `Muro.Choreo.advance/2`. `--protocol NAME` selects the declaration when the book has more than one. `--complete` requires every instance to reach end. `--require-all-actions` and `--require-all-branches` fail when a static action or branch was not observed. `--json` prints one object.
+
+`muro trace --generate SPEC.muro` writes NDJSON. `--limit` defaults to 16 and `--max-steps` defaults to 32. The same book and the same bounds write the same text. Each trace is one instance, with id `1`, `2`, and so on. A line that starts with `#` is a comment.
+
+The page is [Traces](manual/trace.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.30.
+- `muro_visor` depends on `{:muro, "~> 0.27.30"}`.
+- Version 0.27.30.
+
+## 0.27.29
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend python` writes one Python module beside the book (#478). Each run is a function. Values match the pytest literals. A `repr` writes `decode_<type>` and `encode_<type>`. The file imports only the standard library. A session, a choreography, a keyed family, a temporal formula, a stream, and an F32 or machine run are refused.
+
+The file name is the stem folded the way pytest imports it. `rounding.muro` is `rounding.py`. `word-kind.muro` is `word_kind.py`. A hard keyword, or a folded name that is a standard-library module, is `<name>_muro`, so `string.muro` is `string_muro.py` and `class.muro` is `class_muro.py`. A file named `string.py` would be imported in place of the standard library, and pytest would fail before any test. `MURO_IMPL_<STEM>` overrides the module pytest imports. The variable is the book stem, so `string.muro` is `MURO_IMPL_STRING`. A run named `class` is still the function `class_`.
+
+`muro gen` writes that module when an entry sets `kind: :python`. The target is the path in the manifest. A pytest entry imports the same default module name.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.29.
+- `muro_visor` depends on `{:muro, "~> 0.27.29"}`.
+- Version 0.27.29.
+
+## 0.27.28
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`Muro.Check.check_sig/2` checks a book faster, and its time grows close to linearly with the number of independent definitions instead of roughly quadratically. The definitions other than temporal declarations and keyed families are split into one group per scheduler that has work. Each group receives the book once and checks its definitions in book order, where before each definition ran on its own process and received its own copy of the whole book. The descent check reads the members of a block and their book positions from an index of the book, built once per book and kept for the process that checks it, where before each definition filtered the whole book. `book_to_db` collects the converted entries in a reversed accumulator and reverses it once, instead of appending each entry to the end of the list. `test/muro_check_scale_test.exs` checks that the reductions spent on a book of independent definitions grow in proportion to the book.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.28.
+- `muro_visor` depends on `{:muro, "~> 0.27.28"}`.
+- Version 0.27.28.
+
+## 0.27.27
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+`make agda-agree` compiles the Agda checker `checkSig` and compares its accept or refuse verdict with `Muro.Check.check_sig` on each book under `examples/`, `lib/muro/std/`, and `test/`. The book is elaborated to a signature in the term language `checkSig` decides. A book outside that language is reported with a reason, and the two verdicts are not compared. `mix muro.agree` runs the comparison with a checker compiled earlier. A new mismatch, a stale entry in `scripts/agda-agree/allow.txt`, or a signature the compiled checker cannot read fails the gate. CI runs the gate in a separate `Agda agreement` job. This comparison is a test of agreement on the covered books. The Elixir checker remains an unproved mirror of the Agda procedure, and the comparison does not extend `check-sound`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.27.
+- `muro_visor` depends on `{:muro, "~> 0.27.27"}`.
+- Version 0.27.27.
+
+## 0.27.26
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### Session progress
+
+`rec-progress` in `agda/Muro/RecStep.agda` (`--safe --without-K --guardedness`) says a `Meets∞` derivation gives `Finished∞` or a `_⇄∞_` step from every configuration a finite chain of those steps reaches. The hypothesis is `Meets∞`, the coinductive meeting of `agda/Muro/Rec.agda`. `_⇄∞_` is one matched pair of observations, defined without a `Meets∞` premise. The actions are both done, both stopped, `put` against `get` when `sent` holds, `pick` against `cover`, and a literal bit against `iget`. `Finished∞` is both done, or both stopped.
+
+`meet-fail-direct` in `agda/Muro/FailDirect.agda` (`--safe --without-K`) is rendezvous crash-stop progress on the original processes. It takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `MeetsF none none P Q`, and says every configuration reachable by `_↣_` from `initS mL₀ mR₀ P Q` is `FinalS` or takes a step. `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if `Meetsρ σ τ (erase P) (erase Q)`. The buffered crash-stop theorem stays `fail-nostuck`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.26.
+- `muro_visor` depends on `{:muro, "~> 0.27.26"}`.
+- Version 0.27.26.
+
+## 0.27.25
+
+This is additive. A manifest without a `refused` entry behaves as before, and `muro gen --check` still prints only `ok`.
+
+A manifest may list a book that must be refused. `muro.toml` uses `[[refused]]`, and `muro.exs` and `[package.metadata.muro]` use the same `refused` list. Each entry has `book`, `breaks` (one requirement name, or a non-empty list), and optionally `against`. `muro gen` and `muro gen --check` accept the entry only when the book parses, every declaration other than the named requirements checks, and each named requirement fails. They print `refused as expected: <book> (<names>)`, with the names in `breaks` order, and write nothing for the entry. Any other outcome is an error that names the entry: the book checks, another declaration fails, the book does not parse, or a named requirement is not a requirement of the book. `--skip-check` still checks a `refused` entry. An unknown key, a missing `book` or `breaks`, an empty `breaks`, a blank or repeated name, a path outside the project, and a missing file are manifest errors that name the entry. The TOML reader now accepts an array of basic strings, which `breaks` may use.
+
+`against` names another book and compares, for each name in `breaks`, the parsed formula in both books. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement or a formula that differs is an error.
+
+`muro check --expect-refused NAME [--against PATH] path.muro` applies the same rules to one book. Repeat `--expect-refused` for each requirement. Success prints the version and `refused as expected: <path> (<names>)` and exits 0. Any other outcome exits 1.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.25.
+- `muro_visor` depends on `{:muro, "~> 0.27.25"}`.
+- Version 0.27.25.
+
+## 0.27.24
+
+This is additive. A pytest entry without `checker` writes the same file as before.
+
+A `pytest` manifest entry may set `checker` to a relative `.py` path. `muro gen` then writes the order checker to that path as a module that imports only the standard library, and writes the test file at `target`. The test file adds the project root to `sys.path` and imports `cf_trace`, `f_trace`, `g_trace`, and `trace` from the checker, so a host without pytest can import the checker and check its own run as it happens. `muro gen --check` compares both files. A checker path that is not a Python module, equals `target`, is a directory, leaves the project, or collides with another target is a manifest error. A book with no session, choreography, or keyed family, and a graph the checker cannot prepare, write nothing when `checker` is set. Without `checker`, the checker stays in the test file.
+
+`muro emit --backend pytest --checker-only` prints that checker on stdout and writes no file. Another backend refuses the flag. `--impl` and `--imports` do not change the checker. A book with no protocol is refused with `pytest: no order checker: <path> has no session, choreography, or keyed family`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.24.
+- `muro_visor` depends on `{:muro, "~> 0.27.24"}`.
+- Version 0.27.24.
+
+## 0.27.23
+
+This is additive. A book that emitted before still emits, with the same files. Refusal code prefixes are unchanged, and exit codes are unchanged. The text of a refusal now names the run, so a caller that matched a refusal message exactly, rather than by its code prefix, sees the new text.
+
+When `--backend asm` refuses a book outside the Cortex-M0 fragment, the message is `asm:scope: run <name>: <reason>`. `<name>` is the first such run in book order, and `<reason>` is the check that failed, such as `result has layout Nat`, `bytesCat allocates`, or `toNat has no Cortex-M0 lowering`. `--explain`, with `--backend asm`, prints one such line for every run outside the fragment, in book order, and writes no file. A book inside the fragment emits the same file with or without `--explain`. Other backends refuse `--explain`. With `--asm-skip-unsupported`, the reason in each `asm: skipped <name>: <reason>` line and `@ skipped: <name>: <reason>` comment is that same text.
+
+On the default image (C, Rust, Zig, assembly, and `Muro.IR.elaborate/1`), a refusal `c:lambda`, `c:machine`, `c:stream`, `c:erased`, `c:unsupported`, `c:unboxed`, or `c:string` names the run: `c:lambda: run <name>`, or `c:unboxed: run <name>: <rule>` when the check has a detail. An `Opt` of unboxed data that only a data field carries is `c:unboxed: type <name>: Opt of unboxed data`. `c:machine in <def> (<op>)` and `c:mayfail` are unchanged. The closures backends (JavaScript, Go, Lean, Haskell, and V) keep their messages.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.23.
+- `muro_visor` depends on `{:muro, "~> 0.27.23"}`.
+- Version 0.27.23.
+
+## 0.27.22
+
+This is additive. The Elixir checker is unchanged: a book that checked before still checks, with the same diagnostics and the same printed lines.
+
+### The wall
+
+The spec-to-evidence wall is proved on the declarative judgment `⊨` (`agda/Muro/Wall/Mode.agda`), for every rule of `⊨⁰`. `no-spec-head-⊨` says a derivation whose mode is not `spec` has no spec-headed subject, where a spec head is `Type`, Π, `Nat`, `Unit`, `Empty`, an identity type, a data type, a product type, ν, `F32`, or nullary `WBool`, through application and annotation. `def-allowed-⊨` says a derivation of a definition, at a successful lookup, obeys the mode table, so `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, and `no-evid-def-in-run-⊨` forbid a spec definition in evidence or a run and an evidence definition in a run. `no-erased-var-⊨` says an erased variable has no derivation outside spec. `at-mode-⊨` says a spec head in a position listed by `AtMode`, such as the body of a λ, the predecessor of `suc`, or a component of a pair, has no derivation outside spec.
+
+On the checker (`agda/Muro/Wall/Frag.agda`), for the fragment `check-sound` covers (`Muro.Frag`), `infer-frag` and `check-frag` say `infer′` and `check′` of a spec head return `fail` outside spec. `infer-def-wall` and `check-def-wall` are the refusal of a definition the mode table forbids, `infer-erased` and `check-erased` the refusal of an erased variable, and `infer-lam-shape`, `infer-su-shape`, `infer-pair-left`, and `check-su-shape` one step into a λ, a successor, or the left of a pair whose immediate subterm is a spec head. `infer-i64`, `check-i64`, `infer-tensor`, and `check-tensor` are the head refusal for `I64` and `Tensor`, which sit outside `Muro.Frag`. These are the `fail` of the clause. They do not pass through `check-sound`, and `chk′` and `miss` are not derivations of the source term.
+
+The manual states these theorems with that scope. Emit's omission of spec and evidence stays trusted and tested, separate from the wall.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.22.
+- `muro_visor` depends on `{:muro, "~> 0.27.22"}`.
+- Version 0.27.22.
+
+## 0.27.21
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A constructor field whose type is a definition that recurses on a variable, such as `Le lo hi` from `std:le.muro` where both ends are earlier `Nat` fields of that constructor, is accepted when no unfolding of that definition can mention the data type being declared. Before, the positivity check ran out of fuel on such a field and refused the constructor as not strictly positive. A field that can mention the data type negatively, directly or through such a definition, is still refused with `constructor is not strictly positive`. With the declaration accepted, a `repr` treats `Le lo hi` as an evidence field: decode computes `lo <= hi` and refuses the value with `{:constraint, ctor, index}` when it does not hold, and encode drops the field.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.21.
+- `muro_visor` depends on `{:muro, "~> 0.27.21"}`.
+- Version 0.27.21.
+
+## 0.27.20
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A `repr` evidence field `Le a b` from `std:le.muro` also accepts an endpoint that is a closed chain of `suc` over a numeral, or a chain of `suc` over an earlier `Nat` field of the same constructor. Each `suc` adds one. So `Le (suc 0) n` is an evidence field like `Le 1 n`: decode computes the inequality and refuses the value with `{:constraint, ctor, index}` when it does not hold, and encode drops the field. The Elixir, JavaScript, and Go codecs do the same. A chain of `suc` over a defined name or a computed term stays a host field.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.20.
+- `muro_visor` depends on `{:muro, "~> 0.27.20"}`.
+- Version 0.27.20.
+
+## 0.27.19
+
+This is additive. `muro check` with no path or one path prints the same report, with the same exit code, as before.
+
+`muro check` and `mix muro.check` accept several paths. The books are checked at the same time, and each report is printed in the order the paths were given, under a `# <path>` header, with a blank line between reports. The whole report, refusals included, goes to stdout. The exit code is 1 when any book is refused, and 0 when every book checks. `--fuel` is the bound for every book. A bad `--fuel` value or an unknown option still fails before any file is checked.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.19.
+- `muro_visor` depends on `{:muro, "~> 0.27.19"}`.
+- Version 0.27.19.
+
+## 0.27.18
+
+This is additive. `make agda` with no `-j` runs the same commands in the same order as before.
+
+`make -j N agda` checks independent Agda modules at the same time, following the import graph. The Soundness modules run one at a time, so two of the large heaps never run together, while smaller modules run beside them. Before any module starts, one generated module checks every standard library module the project imports, so two jobs never compile the same library file at once. Every module under `agda/` is checked once. A new `.agda` file that the default build does not reach makes `make` fail before Agda starts, with a message saying to import it from a checked module or add it to `agda-safe` or `agda-all`. The parallel build reads the import graph with `python3` (`PYTHON` overrides it). Put a heap cap on `AGDA` and pick `N` so the jobs fit in memory, for example `make -j3 agda AGDA="agda +RTS -M12G -A64M -RTS"`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.18.
+- `muro_visor` depends on `{:muro, "~> 0.27.18"}`.
+- Version 0.27.18.
+
+## 0.27.17
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines.
+
+A check parses the prelude once per VM and reuses it for every later load. The imports written in one file load at the same time, and their books are joined in the order those imports are written, so the flat book is the same as before. A file reached by two imports is still checked once. When two imports fail, the error reported is the one from the import written first. A cycle between two imports of one file is reported with the same import chain as before.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.17.
+- `muro_visor` depends on `{:muro, "~> 0.27.17"}`.
+- Version 0.27.17.
+
+## 0.27.16
+
+A `repr` constructor may carry evidence fields of type `Le a b` from `std:le.muro`, where each of `a` and `b` is a numeral or an earlier `Nat` field of that constructor and at least one of them is a numeral. The shape binds the other fields. Decode computes the inequality and refuses the value when it does not hold. Encode drops the evidence field.
+
+`timestamp` reads an ISO-8601 string with an offset as `Nat` seconds since the Unix epoch, and writes UTC with `Z`. A fractional second is accepted only when every digit is `0`. `timestamp minutes` is the same instant in minutes, and refuses a time whose seconds are not zero. `integer string` reads a string of decimal digits as `Nat`, including leading zeros, and writes the canonical digits.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.16.
+- `muro_visor` depends on `{:muro, "~> 0.27.16"}`.
+- Version 0.27.16.
+
+## 0.27.15
+
+`--backend pytest` emits order checks and one order test per session, choreography, and keyed family, in the same module as the closed equations. The host module exports `<name>_events()` with no arguments, and the test asserts that recorded trace is `"ok"`. A book with no protocol is unchanged. A graph the checker cannot prepare keeps the equation tests and prints `pytest: order checks not emitted:` on standard error. Other backends are unchanged. `--backend pytest` now emits a book that marks a party, and the order checker has `down`, while `--backend exunit`, `--backend rust-test`, and `--backend csharp-test` still refuse it.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.15.
+- `muro_visor` depends on `{:muro, "~> 0.27.15"}`.
+- Version 0.27.15.
+
+## 0.27.14
+
+This is additive. A book that checked before still checks, with the same diagnostics, in the same book order, and with the same printed lines.
+
+`muro check` accepts a `match` whose scrutinee is a bare constructor of a data type with no parameters and no indices, when that constructor has no fields and its declared type converts to the data type. `true` and `false` of `Bool` are that case, including when unfolding puts the constructor into a data parameter. A constructor that still needs an expected type stays refused with `constructor requires an expected data type`. That includes `left` of `Either`, a constructor of a parameterized type, and a constructor with a field such as `mk : Π (n : Nat) → Cell`. `muro mutate` counts a mutant that puts such a constructor in a scrutinee as well-typed. If the book's evidence does not kill it, the report counts it as surviving.
+
+`--backend js` emits a closed `Nat` numeral as a BigInt literal, so `2880` is `2880n`. A numeral written with `suc` stays a chain of `muro__suc` calls. Assembly, including the Cortex-M image, and the MBI image keep the successor chain, because those representations are Peano. The other backends already emitted the host integer.
+
+`std:le.muro` adds four evidence lemmas: `le-plus-left`, `le-plus-right`, `plus-mono-left`, and `plus-mono-right`. Each is structural recursion on `Nat`.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the JavaScript Nat literals and the headers carrying 0.27.14.
+- `muro_visor` depends on `{:muro, "~> 0.27.14"}`.
+- Version 0.27.14.
+
+## 0.27.13
+
+`mix muro.emit` to Elixir records the word kind of a variable bound by a `match` on a constructor field. The kind comes from that field's type in the constructor, after data parameters and indices are taken from the scrutinee. `eqi`, `lti`, `lei`, and the other word primitives accept a field of type `U8`, `U32`, `U64`, or `I64`, including a field reached through a nested match, an erased field, or a type that depends on an earlier field. An operand that is not a fixed-width word is reported with its source position.
+
+`repr` skips an erased constructor field. The field lists used by the Elixir, JavaScript, and Go codecs, and the JavaScript host-list classifier, skip a field whose quantity is erased. A later field whose type names that erased field still shows the name. A grade pair stays a field, because the host value keeps it.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.13.
+- `muro_visor` depends on `{:muro, "~> 0.27.13"}`.
+- Version 0.27.13.
+
+## 0.27.12
+
+Callers change nothing. This release is faster to check, and diagnostics and emitted output are unchanged.
+
+The parser is now near-linear on deeply nested books. `push_span/2` took the length of the span stack and split it on every node, and the stack is as deep as a right-nested term, so a book such as `examples/cshrl/envs/queens8.muro` (a `cons` nested about two thousand deep) paid quadratic time there. It now pops exactly its children in one walk. `parse_atom/1` also tried every keyword at every atom, about a hundred prefix probes per atom. It now scans the word once and looks it up in a map. `Π` and `λ` stay on the old keyword test.
+
+An imported book is checked once per load. `Muro.Load` keeps, on the context of one load, the books it has checked, keyed by path, the SHA-256 of the bytes, the fuel, and the `params: :open` and `judge` flags. A file reached by two imports is parsed, joined, and checked once, and a second import of the same bytes returns that book. The check of a file is the check it gets alone: the file and what it imports. The importer is then checked over the whole joined book, imported definitions included, so nothing is skipped there. A name that means one thing inside the imported file and another in the importer, such as a prelude name the importer redefines, is judged in the importer's scope, as it was before this release. A book that still has an unsupplied param is not stored, since it is checked where an importer supplies the param. A book checked with `check: false` and a refused book are not stored. The cache ends with the load.
+
+Before and after, prod build, median of five runs after one warm-up, in milliseconds:
+
+| book | before conforms | before parse | after conforms | after parse |
+| --- | ---: | ---: | ---: | ---: |
+| queens8 | 448.4 | 332.7 | 138.7 | 56.2 |
+| step | 267.0 | 16.2 | 241.7 | 7.4 |
+| request | 78.7 | 22.1 | 68.0 | 9.9 |
+| hechos | 204.3 | 17.3 | 181.3 | 7.0 |
+| word | 13.8 | 3.5 | 10.0 | 1.3 |
+| gpu | 12.0 | 4.9 | 9.1 | 2.2 |
+| le | 4.1 | 2.4 | 2.4 | 0.9 |
+| gpu_kernels | 28.8 | 2.8 | 23.3 | 1.0 |
+
+`Muro.Parser.parse/1` on the 159 `.muro` files under `examples/`, `test/`, and `lib/muro/std/` returns the same terms as before. `mix muro.check` on the same 159 files gives the same stdout (apart from the version line), stderr, and exit code.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.12.
+- `muro_visor` depends on `{:muro, "~> 0.27.12"}`.
+- Version 0.27.12.
+## 0.27.11
+
+The `muro check` success line now reads `All terms check. Design rule: evidence never becomes a run.` A script that matches the full old line, `All terms check. Evidence never becomes a run.`, must match the new one. The prefix `All terms check.` is unchanged. Generated code is unchanged apart from the usual version line.
+
+The README headline is `Proof-checked code. Zero runtime overhead.` It was reworded in this release. It had said `Formally verified code. Zero runtime overhead.`
+
+`check-sound` is `ok`, on a fragment term, over a `GoodSig`, yields `Chk`: `chk` (a derivation of the checked term), `chk′` (a derivation of the instantiated pair of a family unfold), or `miss` (a premise is not at the type its rule requires). The Elixir checker is an unproved mirror. The twin `half_ok-checks` shows Agda Check accepts the Agda encoding of `half_ok`. Definition promotion in the judgment is `no-spec-def-in-evid` and `no-evid-def-in-run`. The head theorems say a non-spec derivation has no spec-headed subject. The success line is `All terms check. Design rule: evidence never becomes a run.` The generated header is unchanged.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.11.
+- `muro_visor` depends on `{:muro, "~> 0.27.11"}`.
+- Version 0.27.11.
+
 ## 0.27.10
 
 The Agda library is checked with `--without-K` again. This restores the flag that 0.20.31 had dropped. The flag is in `agda/muro.agda-lib` and in the Makefile `AFLAGS`. `make agda` runs Agda with `--no-libraries`, and that command line is where the flag takes effect.
@@ -331,7 +723,7 @@ Callers change nothing. This is additive.
 
 Callers change nothing. This is additive.
 
-`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves every accepted statement under `--safe`. The Elixir mirror is `lib/muro/word_law.ex`.
+`wlaw` is evidence for associativity, commutativity, and left and right identity of wrapping `addi`, `muli`, `andi`, `ori`, and `xori` at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. Anything else is refused, and the message names the accepted shapes. `wlaw` in a `run` term is refused (`no promotion: wlaw in run mode`). `agda/Muro/WordLaw.agda` proves those residue laws under `--safe`. The Elixir `wlaw` check matches the same shapes and is not that proof. The Elixir mirror is `lib/muro/word_law.ex`.
 
 `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, and `gscan8`, the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32` and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, each built from `wlaw`, and the device session. `gscatter` is not in the book: an injective write does not fill every slot. `examples/gpu_kernels.muro` is a zip, a map, a gather, a reduce, a scan, and a generate, plus capture, `U8`, and shift kernels.
 
@@ -383,7 +775,7 @@ A `run internal` with no parameters whose body is a closed word, including `toU6
 
 Callers change nothing. This is additive.
 
-The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when each definition's body is the term the checker derived. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
+The consistency proof now covers any signature, not only the empty one. No closed normal evidence term has type Empty, and closed evidence makes progress. A reduction step keeps that type when the signature is `WfSig`. `checkSig-wf` needs `GoodSig` and `Real` (every body is `chk`). `checkSig` does not derive `Real`. A family unfold is `chk′`, a derivation of a different term. For a book in the fragment, acceptance gives the constructor telescopes and the strict positivity the data rules use. Normalisation of closed evidence is still the open hypothesis. The manual pages say which fact needs which hypothesis.
 
 ### Files
 
@@ -411,12 +803,7 @@ the module to check. ν (`Stream`, `Always`, `~`, and declared families)
 had no lemma before; `no-run-nu` and `no-evid-nu` are new. The existing
 per-former lemmas are now instances of the class theorem.
 
-The README headline no longer says "Formally verified code". It says
-the code is proof-checked, and the README states what is proved: the
-checker and the language in Agda, elaboration into the IR for a closed
-fragment, and no emit backend proved: the IR backends are
-differential-tested, and the source-walking emitters, including the
-default Elixir backend, are trusted and emit-tested.
+The README headline in this release still said "Formally verified code. Zero runtime overhead." The headline was reworded in 0.27.11 to "Proof-checked code. Zero runtime overhead."
 
 ### Files
 
@@ -2064,7 +2451,7 @@ Only C changed. Every Rust, Zig, JavaScript, assembly, Elixir, OTP, MBI, and C o
 
 A choreography keeps the order between pairs that projection drops, and a run of the whole choreography can be checked against it (#308). The order is the written order: the next legal interaction is the next one written in the global type, or one label of the choice written next, and two interactions that share no role are still taken in the order they are written. `expected` therefore names one next interaction, and a prefix and a monitor agree on one list.
 
-`prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` with the payload type when it is not `Unit`, and `p chooses label`, and says the list is a legal prefix from the start. `Muro.Choreo.prefix/3` decides it. A refusal is `not enabled at start, expected <interaction>, wrote <move>`, wrapped from the second move on as `move N is not a legal continuation of <choreography> at start: …`. A position other than the start is `at <pos> is not a position of <choreography>`, and a choreography move on a session is `<session> is not a choreography`. `agda/Muro/ChoreoPrefix.agda` (`--safe`) defines the judgment `GLeg` and `accept`, proved sound and complete; the checker follows that function.
+`prefix name : <choreography> :=` lists interactions in the choreography's own syntax, `a -> b : label` with the payload type when it is not `Unit`, and `p chooses label`, and says the list is a legal prefix from the start. `Muro.Choreo.prefix/3` decides it. A refusal is `not enabled at start, expected <interaction>, wrote <move>`, wrapped from the second move on as `move N is not a legal continuation of <choreography> at start: …`. A position other than the start is `at <pos> is not a position of <choreography>`, and a choreography move on a session is `<session> is not a choreography`. `agda/Muro/ChoreoPrefix.agda` (`--safe`) defines the judgment `GLeg` and `accept`, proved sound and complete; the Elixir module is a mirror of `accept`, tested, not proved equal.
 
 `--backend fsm` emits one monitor child per choreography that checks. `init/0`; `step(state, from, to, label)` for a `Unit` message and `step(state, from, to, label, value)` for any message; `choose(state, role, label)` for a choice; `expected/1` (`{:message, from, to, label, type}`, `{:choose, role, [label, ...]}`, or `:done`); `done?/1`; and `check_trace/1` and `check_trace(trace, complete: true)` over `{from, to, label}`, `{from, to, label, value}`, and `{role, label}` events. A wrong event, a bad state, or a trace that is not a list is `{:error, …}`, with `{:unexpected, step, expected, event}` naming `<file>:<line> choreography <name>: <ordinal> <interaction>`; nothing raises. A book with a choreography and no session emits the monitor alone. `session name := seen role with role in <choreography>` is emitted as a session child by `--backend fsm`, and its C and JavaScript session images step it the same way. A `seen` of a talk is still `seen is not a state machine`. A book with no choreography emits the same bytes as before. A book with a choreography and ordinary sessions gains the monitor child, so `mix muro.gen --check` reports its `kind: :fsm` target after upgrading; regenerate it with `mix muro.gen`.
 

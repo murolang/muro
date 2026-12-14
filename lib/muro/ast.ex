@@ -698,10 +698,14 @@ defmodule Muro.Ast do
         end
 
       case result do
-        {:ok, d1} -> {:cont, {:ok, acc ++ [d1]}}
+        {:ok, d1} -> {:cont, {:ok, [d1 | acc]}}
         err -> {:halt, err}
       end
     end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      err -> err
+    end
   end
 
   defp unique_names(book) do

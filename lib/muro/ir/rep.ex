@@ -26,10 +26,14 @@ defmodule Muro.IR.Rep do
     * `value_lay?/2` — a pair half, a stream seed, or a stream capture
       of this layout is `c:unboxed`. The C emitter checks it where it
       emits the pair or the stream. Zig still makes its own pair and
-      stream checks. Rust emits those values.
+      stream checks. Rust emits those values. The line is
+      `c:unboxed: run <name>: unboxed value in a pair` or
+      `c:unboxed: run <name>: unboxed value in a stream`.
     * `refuse_unboxed_opt/2` — any `Opt` of declared `unboxed data`,
       enum or not, in a run's layouts, body, or a data field, is
-      `c:unboxed`. C and Zig refuse through it
+      `c:unboxed`. The line is `c:unboxed: run <name>: Opt of unboxed data`,
+      or `c:unboxed: type <name>: Opt of unboxed data` when only a
+      data field carries it. C and Zig refuse through it
       (`Muro.Emit.refuse_unboxed_opt/2` is this function). Rust does
       not call it.
     * `value_opt_payload?/2` — whether the C option typedef of a payload
@@ -227,61 +231,107 @@ defmodule Muro.IR.Rep do
   # -- c:unboxed ------------------------------------------------------------
 
   @doc """
-  `{:error, "c:unboxed"}` when a run or a data field carries `Opt` of
-  unboxed data. The option struct is emitted before the data structs,
+  `{:error, "c:unboxed: run <name>: Opt of unboxed data"}` when a run
+  carries `Opt` of unboxed data, or
+  `{:error, "c:unboxed: type <name>: Opt of unboxed data"}` when only a
+  data field does. The option struct is emitted before the data structs,
   so C and Zig refuse it. Rust, Elixir, and JavaScript do not call this.
+  The first such run, in image order, is the one named. A data field is
+  named only when no run carries the option.
   """
   def refuse_unboxed_opt(book, funs) when is_list(book) and is_list(funs) do
-    if unboxed_opt_image?(book, funs), do: {:error, "c:unboxed"}, else: :ok
+    case opt_fault(book, funs) do
+      nil -> :ok
+      msg -> {:error, msg}
+    end
   end
 
   @doc """
   Every `c:unboxed` rule over the image `funs` of `book`, without
   emitting: an unboxed `Opt` (`refuse_unboxed_opt/2`), a by-value
   struct as a pair half, and a by-value struct as a stream seed or a
-  stream capture. `:ok` or `{:error, "c:unboxed"}`. Layouts are the
-  ones `Muro.IR.Check` infers.
+  stream capture. `:ok`, or `{:error, msg}` where `msg` names the first
+  run in image order and the rule that failed. Layouts are the ones
+  `Muro.IR.Check` infers.
   """
   def check(funs, book) when is_list(funs) and is_list(book) do
     funs = Enum.map(funs, &IR.normalize_fun/1)
-    ctx = Check.layout_ctx(funs, book: book)
 
-    with :ok <- refuse_unboxed_opt(book, funs) do
-      if Enum.any?(funs, &fun_bad?(&1, book, ctx)), do: {:error, "c:unboxed"}, else: :ok
+    case opt_fault(book, funs) || value_fault(funs, book) do
+      nil -> :ok
+      msg -> {:error, msg}
     end
   end
 
-  defp fun_bad?(fun, book, ctx) do
+  defp opt_fault(book, funs) do
+    Enum.find_value(funs, fn fun ->
+      if contains_unboxed_opt?(book, fun.ret) or contains_unboxed_opt?(book, fun.params) or
+           contains_unboxed_opt?(book, fun.body) do
+        IR.attach_run("c:unboxed: Opt of unboxed data", fun.name)
+      end
+    end) || data_opt_fault(book)
+  end
+
+  defp data_opt_fault(book) do
+    Enum.find_value(book, fn
+      %{kind: :data, name: name} = decl ->
+        if unboxed_opt_fields?(book, decl), do: "c:unboxed: type #{name}: Opt of unboxed data"
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp value_fault(funs, book) do
+    ctx = Check.layout_ctx(funs, book: book)
+
+    Enum.find_value(funs, fn fun ->
+      case fun_fault(fun, book, ctx) do
+        nil -> nil
+        detail -> IR.attach_run("c:unboxed: #{detail}", fun.name)
+      end
+    end)
+  end
+
+  defp fun_fault(fun, book, ctx) do
     env =
       Map.new(fun.params, fn p ->
         {IR.param_name(p), %{grade: IR.param_grade(p), lay: IR.param_lay(p)}}
       end)
 
-    bad?(fun.body, env, book, ctx)
+    fault(fun.body, env, book, ctx)
   end
 
-  defp bad?({:pair, a, b} = t, env, book, ctx) do
-    value_lay?(book, Check.infer_layout(a, env, ctx)) or
-      value_lay?(book, Check.infer_layout(b, env, ctx)) or
-      children_bad?(t, env, book, ctx)
+  defp fault({:pair, a, b} = t, env, book, ctx) do
+    cond do
+      value_lay?(book, Check.infer_layout(a, env, ctx)) or
+          value_lay?(book, Check.infer_layout(b, env, ctx)) ->
+        "unboxed value in a pair"
+
+      true ->
+        children_fault(t, env, book, ctx)
+    end
   end
 
-  defp bad?({:stream, seed, caps, step} = t, env, book, ctx) do
+  defp fault({:stream, seed, caps, step} = t, env, book, ctx) do
     cap_lays =
       case Map.fetch(ctx.by_name, step) do
         {:ok, f} -> f.params |> Enum.take(length(caps)) |> Enum.map(&IR.param_lay/1)
         :error -> []
       end
 
-    Enum.any?([Check.infer_layout(seed, env, ctx) | cap_lays], &value_lay?(book, &1)) or
-      children_bad?(t, env, book, ctx)
+    if Enum.any?([Check.infer_layout(seed, env, ctx) | cap_lays], &value_lay?(book, &1)) do
+      "unboxed value in a stream"
+    else
+      children_fault(t, env, book, ctx)
+    end
   end
 
-  defp bad?({:let, x, lay, g, v, b}, env, book, ctx) do
-    bad?(v, env, book, ctx) or bad?(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+  defp fault({:let, x, lay, g, v, b}, env, book, ctx) do
+    fault(v, env, book, ctx) || fault(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
   end
 
-  defp bad?({:letp, a, b, e, body}, env, book, ctx) do
+  defp fault({:letp, a, b, e, body}, env, book, ctx) do
     {la, lb} =
       case Check.infer_layout(e, env, ctx) do
         {:pair, x, y} -> {x, y}
@@ -289,40 +339,33 @@ defmodule Muro.IR.Rep do
       end
 
     env1 = env |> Map.put(a, %{grade: :affine, lay: la}) |> Map.put(b, %{grade: :affine, lay: lb})
-    bad?(e, env, book, ctx) or bad?(body, env1, book, ctx)
+    fault(e, env, book, ctx) || fault(body, env1, book, ctx)
   end
 
-  defp bad?({:lam, x, lay, g, body}, env, book, ctx) when is_binary(x),
-    do: bad?(body, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+  defp fault({:lam, x, lay, g, body}, env, book, ctx) when is_binary(x),
+    do: fault(body, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
 
-  defp bad?({:match, s, arms}, env, book, ctx) when is_list(arms),
-    do: match_bad?(s, Check.infer_layout(s, env, ctx), arms, env, book, ctx)
+  defp fault({:match, s, arms}, env, book, ctx) when is_list(arms),
+    do: match_fault(s, Check.infer_layout(s, env, ctx), arms, env, book, ctx)
 
-  defp bad?({:match, s, lay, arms}, env, book, ctx) when is_list(arms),
-    do: match_bad?(s, lay, arms, env, book, ctx)
+  defp fault({:match, s, lay, arms}, env, book, ctx) when is_list(arms),
+    do: match_fault(s, lay, arms, env, book, ctx)
 
-  defp bad?(t, env, book, ctx) when is_tuple(t), do: children_bad?(t, env, book, ctx)
-  defp bad?(_t, _env, _book, _ctx), do: false
+  defp fault(t, env, book, ctx) when is_tuple(t), do: children_fault(t, env, book, ctx)
+  defp fault(_t, _env, _book, _ctx), do: nil
 
-  defp match_bad?(s, slay, arms, env, book, ctx) do
-    bad?(s, env, book, ctx) or
-      Enum.any?(arms, fn {:arm, _tag, _names, tm} = arm ->
-        bad?(tm, Check.arm_env(s, slay, arm, env, ctx), book, ctx)
+  defp match_fault(s, slay, arms, env, book, ctx) do
+    fault(s, env, book, ctx) ||
+      Enum.find_value(arms, fn {:arm, _tag, _names, tm} = arm ->
+        fault(tm, Check.arm_env(s, slay, arm, env, ctx), book, ctx)
       end)
   end
 
-  defp children_bad?(t, env, book, ctx) do
-    t |> IR.Anf.operands() |> Enum.any?(&bad?(&1, env, book, ctx))
+  defp children_fault(t, env, book, ctx) do
+    t |> IR.Anf.operands() |> Enum.find_value(&fault(&1, env, book, ctx))
   end
 
   # -- helpers --------------------------------------------------------------
-
-  defp unboxed_opt_image?(book, funs) do
-    Enum.any?(funs, fn fun ->
-      contains_unboxed_opt?(book, fun.ret) or contains_unboxed_opt?(book, fun.params) or
-        contains_unboxed_opt?(book, fun.body)
-    end) or Enum.any?(book, &unboxed_opt_fields?(book, &1))
-  end
 
   defp unboxed_opt_fields?(book, %{kind: :data, ctors: ctors}) do
     Enum.any?(ctors, fn ctor -> unboxed_opt_type?(book, ctor.type) end)

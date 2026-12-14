@@ -2,11 +2,13 @@
 -- Footprint runs over the buffer heap.
 --
 -- `exec` is the machine. It threads the whole `w`, the complementary
--- map `held`, the local map `p`, and the heap. A write or a free whose
--- local share is not the whole stops with `refused` and returns the
--- heap it was given. A read of an empty local share, a split or a join
--- whose shares do not match, a drop that is not `Drop`, and an
--- allocation into a share that is already held, stop the same way.
+-- map `held`, the local map `p`, and the heap. A write or a free stops
+-- with `refused` and returns the heap it was given when the local share
+-- is not the whole, and also when the complementary share at that
+-- address is positive (`0 < lookup held a`), even if the local share is
+-- the whole. A read of an empty local share, a split or a join whose
+-- shares do not match, a drop that is not `Drop`, and an allocation
+-- into a share that is already held, stop the same way.
 -- `missing` is a heap failure: the cell is not live, the index is out
 -- of range, or the allocation address is not the old length. That stop
 -- also returns the heap it was given. Ghost steps (`spl`, `jn`, `drp`)
@@ -17,6 +19,12 @@
 -- class is read, write, alloc, free, split, join, and drop.
 -- `unauth-write` is the stuck case: a live in-range cell whose local
 -- share is not the whole is `halt refused` of the starting heap.
+-- `held-refuses-write` and `held-refuses-free` are the stuck case for a
+-- positive complementary share. `held-refuses-exec` and
+-- `held-refuses-exec-free` are that fact for a program that starts with
+-- the write or the free. `overlap-step-refused` is the closed program
+-- `overlap-refuted` rules out, on a live cell. An `Auth` write has
+-- `lookup held a ≡ 0` (`auth-write-clear`), so `safe` still holds.
 --
 -- `frame` extends an authorized program by a disjoint frame map `f`
 -- with `p ⋆[ w ] f` defined and `held ⋆[ w ] pf` defined. The second
@@ -216,12 +224,16 @@ step w (rd a i) held p h with 0 <? lookup p a
 ... | just v = go held p h (just (saw v))
 step w (wr a i v) held p h with writable? w p a
 ... | no _ = halt refused h
-... | yes _ with writeCell a i v h
+... | yes _ with 0 <? lookup held a
+... | yes _ = halt refused h
+... | no _ with writeCell a i v h
 ... | nothing = halt missing h
 ... | just h1 = go held p h1 (just (wrote a i v))
 step w (fre a) held p h with writable? w p a
 ... | no _ = halt refused h
-... | yes _ with freeCell a h
+... | yes _ with 0 <? lookup held a
+... | yes _ = halt refused h
+... | no _ with freeCell a h
 ... | nothing = halt missing h
 ... | just h1 = go held (set p a 0) h1 (just (freed a))
 step w (alc a buf) held p h with fresh? held p a
@@ -326,63 +338,6 @@ data Auth (w : ℕ) : Perm → Perm → List Act → Perm → Perm → Set where
     Auth w held p (drp r ∷ acts) held' p'
 
 ------------------------------------------------------------------------
--- An authorized program does not stop on ownership. `safe-done` is the
--- maps `Auth` already named. `safe-miss` is a heap stop.
-------------------------------------------------------------------------
-
-data Safe (held' p' : Perm) : Out → Set where
-  safe-done : ∀ {h os} → Safe held' p' (done held' p' h os)
-  safe-miss : ∀ {h} → Safe held' p' (stop missing h)
-
-safe-cons : ∀ {held' p' o out} → Safe held' p' out → Safe held' p' (cons o out)
-safe-cons safe-done = safe-done
-safe-cons safe-miss = safe-miss
-
-safe : ∀ {w held p acts held' p'} →
-  Auth w held p acts held' p' →
-  ∀ h → Safe held' p' (exec w acts held p h)
-safe (done _ _ _) _ = safe-done
-safe {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
-  with 0 <? lookup p a
-... | no ¬p = ⊥-elim (¬p pos)
-... | yes _ with readCell a i h
-... | nothing = safe-miss
-... | just _ = safe-cons (safe later h)
-safe {w = w} {p = p} (do-wr {a = a} {i = i} {v = v} w>0 full later) h
-  with writable? w p a
-... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with writeCell a i v h
-... | nothing = safe-miss
-... | just h1 = safe-cons (safe later h1)
-safe {w = w} {held = held} {p = p}
-     (do-alc {a = b} {buf = buf} zp zh later) h
-  with fresh? held p b
-... | no ¬f = ⊥-elim (¬f (zp , zh))
-... | yes _ with b ≟ length h
-... | no _ = safe-miss
-... | yes _ = safe-cons (safe later (proj₁ (allocBuf buf h)))
-safe {w = w} {p = p} (do-fre {a = a} w>0 full _ later) h
-  with writable? w p a
-... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with freeCell a h
-... | nothing = safe-miss
-... | just h1 = safe-cons (safe later h1)
-safe {w = w} {held = held} {p = p}
-     (do-spl {a = a} {k = k} {m = m} full eqh sum later) h
-  with split? w held p a k m
-... | no ¬s = ⊥-elim (¬s (full , eqh , sum))
-... | yes _ = safe later h
-safe {w = w} {held = held} {p = p}
-     (do-jn {a = a} {k = k} {m = m} eqp eqh sum w>0 later) h
-  with join? w held p a k m
-... | no ¬j = ⊥-elim (¬j (eqp , eqh , sum , w>0))
-... | yes _ = safe later h
-safe {w = w} {p = p} (do-drp {r = r} d _ later) h
-  with dropAll? w p r
-... | no ¬d = ⊥-elim (¬d d)
-... | yes _ = safe later h
-
-------------------------------------------------------------------------
 -- A live in-range write without the whole local share does not run.
 -- `writeCell` would return the updated heap. `step` and `exec` return
 -- `refused` and the heap they were given.
@@ -411,6 +366,51 @@ unauth-free : ∀ {w held p a h h'} →
 unauth-free {w = w} {p = p} {a = a} _ ¬own with writable? w p a
 ... | yes own = ⊥-elim (¬own own)
 ... | no _ = refl
+
+------------------------------------------------------------------------
+-- A positive complementary share refuses a write or a free, including
+-- when the local share is the whole. The heap is the one passed in.
+-- `exec` of a program that starts with that action stops the same way,
+-- whatever follows the action.
+------------------------------------------------------------------------
+
+held-refuses-write : ∀ {w held p h a i v} →
+  0 < lookup held a →
+  step w (wr a i v) held p h ≡ halt refused h
+held-refuses-write {w = w} {held = held} {p = p} {a = a} pos
+  with writable? w p a
+... | no _ = refl
+... | yes _ with 0 <? lookup held a
+... | yes _ = refl
+... | no ¬pos = ⊥-elim (¬pos pos)
+
+held-refuses-free : ∀ {w held p h a} →
+  0 < lookup held a →
+  step w (fre a) held p h ≡ halt refused h
+held-refuses-free {w = w} {held = held} {p = p} {a = a} pos
+  with writable? w p a
+... | no _ = refl
+... | yes _ with 0 <? lookup held a
+... | yes _ = refl
+... | no ¬pos = ⊥-elim (¬pos pos)
+
+held-refuses-exec : ∀ {w held p h a i v xs} →
+  0 < lookup held a →
+  exec w (wr a i v ∷ xs) held p h ≡ stop refused h
+held-refuses-exec {w = w} {held = held} {p = p} {h = h} {a = a} {i = i} {v = v}
+    pos
+  with step w (wr a i v) held p h
+     | held-refuses-write {w = w} {held = held} {p = p} {h = h} {a = a}
+         {i = i} {v = v} pos
+... | halt refused .h | refl = refl
+
+held-refuses-exec-free : ∀ {w held p h a xs} →
+  0 < lookup held a →
+  exec w (fre a ∷ xs) held p h ≡ stop refused h
+held-refuses-exec-free {w = w} {held = held} {p = p} {h = h} {a = a} pos
+  with step w (fre a) held p h
+     | held-refuses-free {w = w} {held = held} {p = p} {h = h} {a = a} pos
+... | halt refused .h | refl = refl
 
 ------------------------------------------------------------------------
 -- Algebra on a step: split and join do not change the sum of the two
@@ -860,6 +860,79 @@ reader-excludes-write-end {w = w} {held' = held'} {p' = p'} {a = a} auth held>0
        (trans (sym (⋆-comm w held' p')) eq)
        full
 
+-- An `Auth` write does not store `lookup held a ≡ 0`. Composition and
+-- `reader-excludes-write` give it. `do-fre` stores the same equation.
+auth-write-clear : ∀ {w held p acts held' p' a i v} →
+  Auth w held p (wr a i v ∷ acts) held' p' →
+  lookup held a ≡ 0
+auth-write-clear auth@(do-wr w>0 full _) =
+  n≤0⇒n≡0 (≮⇒≥ (λ pos →
+    reader-excludes-write auth pos (writable w>0 full)))
+
+------------------------------------------------------------------------
+-- An authorized program does not stop on ownership. `safe-done` is the
+-- maps `Auth` already named. `safe-miss` is a heap stop. The write
+-- clause sits here because it needs `auth-write-clear`. A free uses
+-- the empty complementary share `do-fre` stores.
+------------------------------------------------------------------------
+
+data Safe (held' p' : Perm) : Out → Set where
+  safe-done : ∀ {h os} → Safe held' p' (done held' p' h os)
+  safe-miss : ∀ {h} → Safe held' p' (stop missing h)
+
+safe-cons : ∀ {held' p' o out} → Safe held' p' out → Safe held' p' (cons o out)
+safe-cons safe-done = safe-done
+safe-cons safe-miss = safe-miss
+
+safe : ∀ {w held p acts held' p'} →
+  Auth w held p acts held' p' →
+  ∀ h → Safe held' p' (exec w acts held p h)
+safe (done _ _ _) _ = safe-done
+safe {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
+  with 0 <? lookup p a
+... | no ¬p = ⊥-elim (¬p pos)
+... | yes _ with readCell a i h
+... | nothing = safe-miss
+... | just _ = safe-cons (safe later h)
+safe {w = w} {held = held} {p = p}
+     (auth@(do-wr {a = a} {i = i} {v = v} w>0 full later)) h
+  with writable? w p a
+... | no ¬w = ⊥-elim (¬w (w>0 , full))
+... | yes _ with 0 <? lookup held a
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos (auth-write-clear auth))
+... | no _ with writeCell a i v h
+... | nothing = safe-miss
+... | just h1 = safe-cons (safe later h1)
+safe {w = w} {held = held} {p = p}
+     (do-alc {a = b} {buf = buf} zp zh later) h
+  with fresh? held p b
+... | no ¬f = ⊥-elim (¬f (zp , zh))
+... | yes _ with b ≟ length h
+... | no _ = safe-miss
+... | yes _ = safe-cons (safe later (proj₁ (allocBuf buf h)))
+safe {w = w} {held = held} {p = p} (do-fre {a = a} w>0 full hz later) h
+  with writable? w p a
+... | no ¬w = ⊥-elim (¬w (w>0 , full))
+... | yes _ with 0 <? lookup held a
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos hz)
+... | no _ with freeCell a h
+... | nothing = safe-miss
+... | just h1 = safe-cons (safe later h1)
+safe {w = w} {held = held} {p = p}
+     (do-spl {a = a} {k = k} {m = m} full eqh sum later) h
+  with split? w held p a k m
+... | no ¬s = ⊥-elim (¬s (full , eqh , sum))
+... | yes _ = safe later h
+safe {w = w} {held = held} {p = p}
+     (do-jn {a = a} {k = k} {m = m} eqp eqh sum w>0 later) h
+  with join? w held p a k m
+... | no ¬j = ⊥-elim (¬j (eqp , eqh , sum , w>0))
+... | yes _ = safe later h
+safe {w = w} {p = p} (do-drp {r = r} d _ later) h
+  with dropAll? w p r
+... | no ¬d = ⊥-elim (¬d d)
+... | yes _ = safe later h
+
 held-blocks-write : ∀ {w held p acts held' p' a i v} →
   0 < lookup held a →
   ¬ Auth w held p (wr a i v ∷ acts) held' p'
@@ -903,6 +976,43 @@ overlap-no-auth (do-wr _ _ later) =
 overlap-refuted :
   ¬ Auth 2 (1 ∷ []) (2 ∷ []) (wr 0 0 7 ∷ []) (1 ∷ []) (2 ∷ [])
 overlap-refuted = held-blocks-write (s≤s z≤n)
+
+-- The same program on a live cell. The local share is the whole, so
+-- `writeCell` would store 7. The complementary share is positive, so
+-- `step` and `exec` refuse and leave that heap unchanged. A free of
+-- the same address is refused the same way.
+overlap-live : Heap
+overlap-live = live (0 ∷ []) ∷ []
+
+overlap-would-write :
+  writeCell 0 0 7 overlap-live ≡ just (live (7 ∷ []) ∷ [])
+overlap-would-write = refl
+
+overlap-step-refused :
+  step 2 (wr 0 0 7) (1 ∷ []) (2 ∷ []) overlap-live
+    ≡ halt refused overlap-live
+overlap-step-refused =
+  held-refuses-write {w = 2} {held = 1 ∷ []} {p = 2 ∷ []}
+    {h = overlap-live} {a = 0} {i = 0} {v = 7} (s≤s z≤n)
+
+overlap-exec-refused :
+  exec 2 (wr 0 0 7 ∷ []) (1 ∷ []) (2 ∷ []) overlap-live
+    ≡ stop refused overlap-live
+overlap-exec-refused =
+  held-refuses-exec {w = 2} {held = 1 ∷ []} {p = 2 ∷ []}
+    {h = overlap-live} {a = 0} {i = 0} {v = 7} {xs = []} (s≤s z≤n)
+
+overlap-free-step-refused :
+  step 2 (fre 0) (1 ∷ []) (2 ∷ []) overlap-live ≡ halt refused overlap-live
+overlap-free-step-refused =
+  held-refuses-free {w = 2} {held = 1 ∷ []} {p = 2 ∷ []}
+    {h = overlap-live} {a = 0} (s≤s z≤n)
+
+overlap-free-exec-refused :
+  exec 2 (fre 0 ∷ []) (1 ∷ []) (2 ∷ []) overlap-live ≡ stop refused overlap-live
+overlap-free-exec-refused =
+  held-refuses-exec-free {w = 2} {held = 1 ∷ []} {p = 2 ∷ []}
+    {h = overlap-live} {a = 0} {xs = []} (s≤s z≤n)
 
 ------------------------------------------------------------------------
 -- Read/write programs. The maps do not change.
@@ -1309,10 +1419,13 @@ frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
            {out = exec w acts held p h} refl
            (frame-slot {held = held} {p = p} {h = h} {a = a} later eq d fpos)
 frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
-           (do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later) eq (disj-wr d) fpos
+           (auth@(do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later))
+           eq (disj-wr d) fpos
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with writeCell b i v h in weq
+... | yes _ with 0 <? lookup held b
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos (auth-write-clear auth))
+... | no _ with writeCell b i v h in weq
 ... | nothing = refl
 ... | just h1 =
   carry-eq {h = h} {h1 = h1} {a = a} {o = wrote b i v}
@@ -1323,10 +1436,12 @@ frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
              weq)
            (frame-slot {held = held} {p = p} {h = h1} {a = a} later eq d fpos)
 frame-slot {w = w} {held = held} {p = p} {f = f} {pf = pf} {h = h} {a = a}
-           (do-fre {acts = acts} {a = b} w>0 full _ later) eq (disj-fre d) fpos
+           (do-fre {acts = acts} {a = b} w>0 full hz later) eq (disj-fre d) fpos
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _
+... | yes _ with 0 <? lookup held b
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos hz)
+... | no _
   with owned-excludes {w = w} {p = p} {f = f} {pf = pf} {a = b} full eq
 ... | eq0
   with ⋆-set {w = w} {p = p} {f = f} {pf = pf} {a = b} {k' = 0} eq eq0 z≤n
@@ -1414,10 +1529,13 @@ rw-stable {w = w} {held = held} {p = p} {h = h} {a = a}
            {out = exec w acts held p h} refl
            (rw-stable {held = held} {p = p} {h = h} {a = a} later orw neq)
 rw-stable {w = w} {held = held} {p = p} {h = h} {a = a}
-          (do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later) (orw-wr orw) neq
+          (auth@(do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later))
+          (orw-wr orw) neq
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with writeCell b i v h in weq
+... | yes _ with 0 <? lookup held b
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos (auth-write-clear auth))
+... | no _ with writeCell b i v h in weq
 ... | nothing = refl
 ... | just h1 =
   carry-eq {h = h} {h1 = h1} {a = a} {o = wrote b i v}
@@ -1514,10 +1632,13 @@ covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
       (carry-diff {h = h} {h1 = h} {a = a} {o = saw v}
          {out = exec w acts held p h} refl diff))
 covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
-             (do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later) a< diff
+             (auth@(do-wr {acts = acts} {a = b} {i = i} {v = v} w>0 full later))
+             a< diff
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with writeCell b i v h in weq
+... | yes _ with 0 <? lookup held b
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos (auth-write-clear auth))
+... | no _ with writeCell b i v h in weq
 ... | nothing = ⊥-elim (diff refl)
 ... | just h1 with a ≟ b
 ... | yes refl = wr-here w>0 full
@@ -1529,10 +1650,12 @@ covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
          {out = exec w acts held p h1}
          (write-other b a i v h h1 (λ z → neq (sym z)) weq) diff))
 covered-safe {w = w} {held = held} {p = p} {h = h} {a = a}
-             (do-fre {acts = acts} {a = b} w>0 full _ later) a< diff
+             (do-fre {acts = acts} {a = b} w>0 full hz later) a< diff
   with writable? w p b
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with freeCell b h in feq
+... | yes _ with 0 <? lookup held b
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos hz)
+... | no _ with freeCell b h in feq
 ... | nothing = ⊥-elim (diff refl)
 ... | just h1 with a ≟ b
 ... | yes refl = fre-here w>0 full
@@ -1658,10 +1781,13 @@ erase-agrees {w = w} {p = p} (do-rd {a = a} {i = i} pos later) h
 ... | yes _ with readCell a i h
 ... | nothing = agree-miss
 ... | just _  = agree0-cons (erase-agrees later h)
-erase-agrees {w = w} {p = p} (do-wr {a = a} {i = i} {v = v} w>0 full later) h
+erase-agrees {w = w} {held = held} {p = p}
+             (auth@(do-wr {a = a} {i = i} {v = v} w>0 full later)) h
   with writable? w p a
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with writeCell a i v h
+... | yes _ with 0 <? lookup held a
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos (auth-write-clear auth))
+... | no _ with writeCell a i v h
 ... | nothing = agree-miss
 ... | just h1 = agree0-cons (erase-agrees later h1)
 erase-agrees {w = w} {held = held} {p = p}
@@ -1671,10 +1797,13 @@ erase-agrees {w = w} {held = held} {p = p}
 ... | yes _ with b ≟ length h
 ... | no _  = agree-miss
 ... | yes _ = agree0-cons (erase-agrees later (proj₁ (allocBuf buf h)))
-erase-agrees {w = w} {p = p} (do-fre {a = a} w>0 full _ later) h
+erase-agrees {w = w} {held = held} {p = p}
+             (do-fre {a = a} w>0 full hz later) h
   with writable? w p a
 ... | no ¬w = ⊥-elim (¬w (w>0 , full))
-... | yes _ with freeCell a h
+... | yes _ with 0 <? lookup held a
+... | yes pos = ⊥-elim (n>0⇒n≢0 pos hz)
+... | no _ with freeCell a h
 ... | nothing = agree-miss
 ... | just h1 = agree0-cons (erase-agrees later h1)
 erase-agrees {w = w} {held = held} {p = p}

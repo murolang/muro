@@ -148,3 +148,44 @@ def minus-le-zero : evidence Π (m : Nat) → Π (n : Nat) → Π (mn : Le m n) 
             | 0 => λ (mn : Empty) →
                 matchEmpty mn motive (λ _ → {minus (suc p) 0 ≡ 0 : Nat})
             | suc q => λ (mn : Le p q) → minus-le-zero p q mn
+
+-- a ≤ a + b, by recursion on a. plus (suc a) b is suc (plus a b).
+def le-plus-left : evidence Π (a : Nat) → Π (b : Nat) → Le a (plus a b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Le x (plus x b))
+      | 0 => λ (b : Nat) → tt
+      | suc a1 => λ (b : Nat) → le-plus-left a1 b
+
+-- b ≤ a + b. The zero case is Unit. The successor case rewrites
+-- plus a (suc b) to suc (plus a b), and Le peels that suc.
+def le-plus-right : evidence Π (a : Nat) → Π (b : Nat) → Le b (plus a b) :=
+  λ (a : Nat) → λ (b : Nat) →
+    match b motive (λ (y : Nat) → Le y (plus a y))
+      | 0 => tt
+      | suc b1 =>
+          rewrite plus_suc a b1 motive (λ z → Le (suc b1) z) in
+          le-plus-right a b1
+
+-- a ≤ b implies a + c ≤ b + c, by recursion on a and then b.
+def plus-mono-left : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                              Le a b → Le (plus a c) (plus b c) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (c : Nat) →
+                                  Π (ab : Le x b) → Le (plus x c) (plus b c))
+      | 0 => λ (b : Nat) → λ (c : Nat) → λ (ab : Le 0 b) → le-plus-right b c
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (c : Nat) → Π (ab : Le (suc a1) y) →
+                                        Le (plus (suc a1) c) (plus y c))
+            | 0 => λ (c : Nat) → λ (ab : Empty) →
+                matchEmpty ab motive (λ _ → Le (plus (suc a1) c) (plus 0 c))
+            | suc b1 => λ (c : Nat) → λ (ab : Le a1 b1) →
+                plus-mono-left a1 b1 c ab
+
+-- a ≤ b implies c + a ≤ c + b, by recursion on c.
+-- plus (suc c) a is suc (plus c a), so the successor case peels.
+def plus-mono-right : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                               Le a b → Le (plus c a) (plus c b) :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → λ (ab : Le a b) →
+    match c motive (λ (z : Nat) → Le (plus z a) (plus z b))
+      | 0 => ab
+      | suc c1 => plus-mono-right a b c1 ab

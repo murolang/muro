@@ -89,7 +89,7 @@ defmodule Muro.ReleaseTest do
         echo "Muro stub"
         ;;
       check)
-        echo "All terms check. Evidence never becomes a run."
+        echo "All terms check. Design rule: evidence never becomes a run."
         ;;
       emit)
         book=$2
@@ -131,7 +131,7 @@ defmodule Muro.ReleaseTest do
     shim = checker_shim(dir)
 
     {out, 0} = System.cmd("bash", [script, shim], stderr_to_stdout: true)
-    assert out =~ "All terms check. Evidence never becomes a run."
+    assert out =~ "All terms check. Design rule: evidence never becomes a run."
 
     broken = Path.join(dir, "broken.muro")
 
@@ -144,7 +144,7 @@ defmodule Muro.ReleaseTest do
       System.cmd("bash", [script, shim, "--book", broken], stderr_to_stdout: true)
 
     assert bad_status != 0
-    refute bad_out =~ "All terms check. Evidence never becomes a run."
+    refute bad_out =~ "All terms check. Design rule: evidence never becomes a run."
 
     missing = Path.join(dir, "no-such-use-std.muro")
 
@@ -193,7 +193,7 @@ defmodule Muro.ReleaseTest do
       vsn = :muro |> Application.spec(:vsn) |> to_string()
       case Muro.check_file(book) do
         :ok ->
-          IO.write("Muro v" <> vsn <> "\\nAll terms check. Evidence never becomes a run.\\n")
+          IO.write("Muro v" <> vsn <> "\\nAll terms check. Design rule: evidence never becomes a run.\\n")
         {:error, msg} ->
           IO.write(:stderr, msg)
           System.halt(1)

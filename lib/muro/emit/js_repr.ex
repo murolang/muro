@@ -81,6 +81,50 @@ defmodule Muro.Emit.JS.Repr do
     muro_repr_path_eq
     muro_repr_seg_eq
     muro_repr_else
+    muro_repr_floor_div
+    muro_repr_days_from_civil
+    muro_repr_civil_from_days
+    muro_repr_civil_seconds
+    muro_repr_timestamp_max
+    muro_repr_valid_date
+    muro_repr_offset
+    muro_repr_parse_timestamp
+    muro_repr_format_timestamp
+    muro_repr_decode_timestamp
+    muro_repr_encode_timestamp
+    muro_repr_decode_timestamp_minutes
+    muro_repr_encode_timestamp_minutes
+    muro_repr_decode_integer_string
+    muro_repr_encode_integer_string
+    muro_repr_le
+    muro_repr_decode_num
+    muro_repr_encode_num
+    muro_repr_encode_signed_value
+    muro_repr_take_num
+    muro_repr_take_int
+    muro_repr_take_int_string
+    muro_repr_take_dec
+    muro_repr_take_float
+    muro_repr_is_exact_int
+    muro_repr_is_decimal
+    muro_repr_split_sign
+    muro_repr_sign_of
+    muro_repr_num_digits
+    muro_repr_user_dec
+    muro_repr_dec_body
+    muro_repr_scaled
+    muro_repr_pow10
+    muro_repr_parse_host
+    muro_repr_split_exp
+    muro_repr_exp_int
+    muro_repr_shift_point
+    muro_repr_trim_dec
+    muro_repr_exact_dec
+    muro_repr_norm_text
+    muro_repr_shortest_text
+    muro_repr_fixed_text
+    muro_repr_host_int
+    muro_repr_signed_text
   )
 
   @doc false
@@ -164,6 +208,17 @@ defmodule Muro.Emit.JS.Repr do
 
   defp dec_stmts({:bool}, _plans), do: "return muro_repr_decode_bool(value, path, table);"
   defp dec_stmts({:nat}, _plans), do: "return muro_repr_decode_nat(value, path, table);"
+
+  defp dec_stmts({:timestamp}, _plans),
+    do: "return muro_repr_decode_timestamp(value, path, table);"
+
+  defp dec_stmts({:timestamp_minutes}, _plans),
+    do: "return muro_repr_decode_timestamp_minutes(value, path, table);"
+
+  defp dec_stmts({:integer_string}, _plans),
+    do: "return muro_repr_decode_integer_string(value, path, table);"
+
+  defp dec_stmts({:with_le, inner, layout}, plans), do: le_dec(inner, layout, plans)
   defp dec_stmts({:const, lit, ctor}, _plans), do: const_dec(lit, ctor)
   defp dec_stmts({:wrap, ctor, inner}, plans), do: wrap_dec(ctor, inner, plans)
   defp dec_stmts({:unwrap, ctor, inner}, plans), do: wrap_dec(ctor, inner, plans)
@@ -307,8 +362,25 @@ defmodule Muro.Emit.JS.Repr do
   defp arm_dec({:unwrap, ctor, inner}, plans), do: wrap_dec(ctor, inner, plans)
   defp arm_dec({:tuple, ctor, comps}, plans), do: tuple_dec(ctor, comps, plans)
   defp arm_dec({:map, open?, ctor, entries}, plans), do: map_dec(open?, ctor, entries, plans)
+  defp arm_dec({:with_le, inner, layout}, plans), do: le_dec(inner, layout, plans)
 
   defp dec_expr({:nat}, v, p, t, _plans), do: "muro_repr_decode_nat(#{v}, #{p}, #{t})"
+  defp dec_expr({:timestamp}, v, p, t, _plans), do: "muro_repr_decode_timestamp(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:timestamp_minutes}, v, p, t, _plans),
+    do: "muro_repr_decode_timestamp_minutes(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:integer_string}, v, p, t, _plans),
+    do: "muro_repr_decode_integer_string(#{v}, #{p}, #{t})"
+
+  defp dec_expr({:num, wire, scale, max}, v, p, t, _plans) do
+    "muro_repr_decode_num(#{v}, #{p}, #{t}, \"#{wire}\", #{scale}, #{max_js(max)}, false)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, wire, scale, max}}, v, p, t, _plans) do
+    "(() => { const step = muro_repr_decode_num(#{v}, #{p}, #{t}, \"#{wire}\", #{scale}, #{max_js(max)}, true); if (step.error) return step; const tag = step.ok.sign === \"neg\" ? \"#{tag(neg)}\" : \"#{tag(pos)}\"; return { ok: { value: { tag, fields: [step.ok.mag] }, table: step.ok.table } }; })()"
+  end
+
   defp dec_expr({:bool}, v, p, t, _plans), do: "muro_repr_decode_bool(#{v}, #{p}, #{t})"
   defp dec_expr({:call, fun}, v, p, t, _plans), do: "muro_repr_dec_#{fun}(#{v}, #{p}, #{t})"
 
@@ -344,6 +416,15 @@ defmodule Muro.Emit.JS.Repr do
 
   defp enc_stmts({:bool}, _pub, _plans), do: "return muro_repr_encode_bool(value);"
   defp enc_stmts({:nat}, _pub, _plans), do: "return muro_repr_encode_nat(value);"
+  defp enc_stmts({:timestamp}, _pub, _plans), do: "return muro_repr_encode_timestamp(value);"
+
+  defp enc_stmts({:timestamp_minutes}, _pub, _plans),
+    do: "return muro_repr_encode_timestamp_minutes(value);"
+
+  defp enc_stmts({:integer_string}, _pub, _plans),
+    do: "return muro_repr_encode_integer_string(value);"
+
+  defp enc_stmts({:with_le, inner, layout}, pub, plans), do: le_enc(inner, layout, pub, plans)
 
   defp enc_stmts({:const, lit, ctor}, _pub, _plans) do
     """
@@ -399,6 +480,8 @@ defmodule Muro.Emit.JS.Repr do
     """
     |> String.trim()
   end
+
+  defp enc_arm({:with_le, inner, layout}, pub, plans), do: le_enc_arm(inner, layout, pub, plans)
 
   defp enc_arm({:const, lit, ctor}, _pub, _plans) do
     "if (muro_repr_is_ctor(value, \"#{tag(ctor)}\", 0)) return { ok: #{lit_host(lit)} };"
@@ -489,6 +572,22 @@ defmodule Muro.Emit.JS.Repr do
   end
 
   defp enc_expr({:nat}, v, _t, _pub, _plans), do: "muro_repr_encode_nat(#{v})"
+  defp enc_expr({:timestamp}, v, _t, _pub, _plans), do: "muro_repr_encode_timestamp(#{v})"
+
+  defp enc_expr({:timestamp_minutes}, v, _t, _pub, _plans),
+    do: "muro_repr_encode_timestamp_minutes(#{v})"
+
+  defp enc_expr({:integer_string}, v, _t, _pub, _plans),
+    do: "muro_repr_encode_integer_string(#{v})"
+
+  defp enc_expr({:num, wire, scale, _max}, v, _t, _pub, _plans) do
+    "muro_repr_encode_num(\"pos\", #{v}, \"#{wire}\", #{scale})"
+  end
+
+  defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _pub, _plans) do
+    "muro_repr_encode_signed_value(#{v}, \"#{tag(neg)}\", \"#{tag(pos)}\", \"#{wire}\", #{scale})"
+  end
+
   defp enc_expr({:bool}, v, _t, _pub, _plans), do: "muro_repr_encode_bool(#{v})"
   defp enc_expr({:call, fun}, v, t, _pub, _plans), do: "muro_repr_enc_#{fun}(#{v}, #{t})"
   defp enc_expr({:else, inner, _}, v, t, pub, plans), do: enc_expr(inner, v, t, pub, plans)
@@ -519,6 +618,12 @@ defmodule Muro.Emit.JS.Repr do
 
   defp class_guard({:bool}, _plans, _seen), do: "(value === true || value === false)"
   defp class_guard({:nat}, _plans, _seen), do: "muro_repr_is_int(value)"
+  defp class_guard({:timestamp}, _plans, _seen), do: "typeof value === \"string\""
+  defp class_guard({:timestamp_minutes}, _plans, _seen), do: "typeof value === \"string\""
+  defp class_guard({:integer_string}, _plans, _seen), do: "typeof value === \"string\""
+  defp class_guard({:num, wire, _, _}, _plans, _seen), do: num_guard(wire)
+  defp class_guard({:signed_num, _, _, inner}, plans, seen), do: class_guard(inner, plans, seen)
+  defp class_guard({:with_le, inner, _}, plans, seen), do: class_guard(inner, plans, seen)
   defp class_guard({:const, lit, _}, _plans, _seen), do: lit_guard(lit)
 
   defp class_guard({:interned, _, reserved}, _plans, _seen) do
@@ -642,8 +747,10 @@ defmodule Muro.Emit.JS.Repr do
 
   defp arm_ctor({:const, _, ctor}), do: ctor
   defp arm_ctor({:unwrap, ctor, _}), do: ctor
+  defp arm_ctor({:wrap, ctor, _}), do: ctor
   defp arm_ctor({:tuple, ctor, _}), do: ctor
   defp arm_ctor({:map, _, ctor, _}), do: ctor
+  defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
 
   defp field_slots(parts) do
     Enum.count(parts, fn
@@ -673,6 +780,106 @@ defmodule Muro.Emit.JS.Repr do
   end
 
   defp tag(atom), do: js(Atom.to_string(atom))
+
+  defp le_dec(inner, layout, plans) do
+    ctor = arm_ctor(inner)
+    host_n = Enum.count(layout, &match?({:host, _}, &1))
+
+    binds =
+      if host_n == 0 do
+        ""
+      else
+        Enum.map_join(0..(host_n - 1), "\n", fn i ->
+          "const f#{i} = host.ok.value.fields[#{i}];"
+        end)
+      end
+
+    checks =
+      layout
+      |> Enum.flat_map(fn
+        {:le, idx, left, right} ->
+          [
+            """
+            {
+              const denied = muro_repr_le(path, "#{tag(ctor)}", #{idx}, #{js_le(left)}, #{js_le(right)});
+              if (denied) return denied;
+            }
+            """
+            |> String.trim()
+          ]
+
+        _ ->
+          []
+      end)
+      |> Enum.join("\n")
+
+    fields =
+      Enum.map(layout, fn
+        {:host, i} -> "f#{i}"
+        {:le, _, _, _} -> "null"
+      end)
+
+    """
+    const host = (() => {
+    #{ind(dec_stmts(inner, plans))}
+    })();
+    if (host.error) return host;
+    #{binds}
+    #{checks}
+    return { ok: { value: #{data(ctor, fields)}, table: host.ok.table } };
+    """
+    |> String.trim()
+  end
+
+  defp le_enc(inner, layout, pub, plans) do
+    ctor = arm_ctor(inner)
+
+    """
+    if (!muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(layout)})) return #{bad()};
+    #{le_enc_body(inner, layout, pub, plans)}
+    """
+    |> String.trim()
+  end
+
+  defp le_enc_arm(inner, layout, pub, plans) do
+    ctor = arm_ctor(inner)
+
+    """
+    if (muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(layout)})) {
+    #{ind(le_enc_body(inner, layout, pub, plans))}
+    }
+    """
+    |> String.trim()
+  end
+
+  # `value.fields` here is the full constructor. The inner encoder sees only
+  # the host fields, under a fresh `value`.
+  defp le_enc_body(inner, layout, pub, plans) do
+    ctor = arm_ctor(inner)
+
+    host_fields =
+      layout
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {{:host, _}, decl} -> ["value.fields[#{decl}]"]
+        _ -> []
+      end)
+
+    """
+    const hostValue = { tag: "#{tag(ctor)}", fields: [#{Enum.join(host_fields, ", ")}] };
+    return (() => {
+      const value = hostValue;
+    #{ind(enc_stmts(inner, pub, plans))}
+    })();
+    """
+    |> String.trim()
+  end
+
+  defp js_le({:n, n}) when is_integer(n), do: Integer.to_string(n) <> "n"
+  defp js_le({:f, i}) when is_integer(i), do: "f#{i}"
+
+  defp js_le({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0,
+    do: "(f#{i} + #{k}n)"
 
   defp bad, do: "{ error: { path: [], reason: { k: \"bad_value\", value } } }"
   defp bad_of(v), do: "{ error: { path: [], reason: { k: \"bad_value\", value: #{v} } } }"
@@ -778,7 +985,82 @@ defmodule Muro.Emit.JS.Repr do
       |> Enum.reject(&is_nil/1)
       |> Enum.join("\n")
 
-    String.trim(dts_types() <> "\n\n" <> sigs <> "\n" <> helpers)
+    String.trim(reason_types(plans) <> "\n\n" <> sigs <> "\n" <> helpers)
+  end
+
+  # Extra reasons are added only when the book uses them, so a book that
+  # does not stays byte-identical.
+  defp reason_types(plans) do
+    text = dts_types()
+    extra = reason_lines(plans)
+
+    if extra == "" do
+      text
+    else
+      String.replace(
+        text,
+        ~s(| { readonly k: "duplicate_key"; readonly key: unknown; readonly message: string };),
+        ~s(| { readonly k: "duplicate_key"; readonly key: unknown; readonly message: string }\n) <>
+          extra <> ";"
+      )
+    end
+  end
+
+  defp reason_lines(plans) do
+    used =
+      Enum.reduce(plans, MapSet.new(), fn {_, codec}, acc ->
+        walk(codec, acc, fn
+          {:with_le, _, _}, a ->
+            MapSet.put(a, :constraint)
+
+          {:timestamp}, a ->
+            MapSet.put(a, :not_timestamp)
+
+          {:timestamp_minutes}, a ->
+            MapSet.put(a, :not_timestamp)
+
+          {:integer_string}, a ->
+            MapSet.put(a, :not_integer_string)
+
+          {:num, :str, _, _}, a ->
+            MapSet.put(a, :not_integer_string)
+
+          {:num, :dec, _, _}, a ->
+            a
+            |> MapSet.put(:not_decimal)
+            |> MapSet.put(:too_many_decimal_places)
+            |> MapSet.put(:not_exact_decimal)
+
+          {:num, :dec_str, _, _}, a ->
+            a |> MapSet.put(:not_decimal) |> MapSet.put(:too_many_decimal_places)
+
+          _, a ->
+            a
+        end)
+      end)
+
+    [
+      if(MapSet.member?(used, :constraint),
+        do: ~s(| { readonly k: "constraint"; readonly ctor: string; readonly field: number })
+      ),
+      if(MapSet.member?(used, :not_timestamp),
+        do: ~s(| { readonly k: "not_timestamp"; readonly value: unknown })
+      ),
+      if(MapSet.member?(used, :not_integer_string),
+        do: ~s(| { readonly k: "not_integer_string"; readonly value: unknown })
+      ),
+      if(MapSet.member?(used, :not_decimal),
+        do: ~s(| { readonly k: "not_decimal"; readonly value: unknown })
+      ),
+      if(MapSet.member?(used, :too_many_decimal_places),
+        do: ~s(| { readonly k: "too_many_decimal_places"; readonly value: unknown })
+      ),
+      if(MapSet.member?(used, :not_exact_decimal),
+        do: ~s(| { readonly k: "not_exact_decimal"; readonly value: unknown })
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
   end
 
   @doc false
@@ -922,6 +1204,8 @@ defmodule Muro.Emit.JS.Repr do
       {:tuple, _, comps} -> Enum.reduce(comps, acc, &walk_part(&1, &2, fun))
       {:map, _, _, entries} -> Enum.reduce(entries, acc, &walk_part(&1, &2, fun))
       {:choice, arms} -> Enum.reduce(arms, acc, &walk(&1, &2, fun))
+      {:with_le, inner, _} -> walk(inner, acc, fun)
+      {:signed_num, _, _, inner} -> walk(inner, acc, fun)
       _ -> acc
     end
   end
@@ -1005,7 +1289,291 @@ defmodule Muro.Emit.JS.Repr do
       "muro_repr_map_of_encode" => map_of_enc_src(),
       "muro_repr_path_eq" => path_eq_src(),
       "muro_repr_seg_eq" => seg_eq_src(),
-      "muro_repr_else" => else_src(keep_nat)
+      "muro_repr_else" => else_src(keep_nat),
+      "muro_repr_floor_div" => floor_div_src(),
+      "muro_repr_days_from_civil" => days_from_civil_src(),
+      "muro_repr_civil_from_days" => civil_from_days_src(),
+      "muro_repr_civil_seconds" => civil_seconds_src(),
+      "muro_repr_timestamp_max" => timestamp_max_src(),
+      "muro_repr_valid_date" => valid_date_src(),
+      "muro_repr_offset" => offset_src(),
+      "muro_repr_parse_timestamp" => parse_timestamp_src(),
+      "muro_repr_format_timestamp" => format_timestamp_src(),
+      "muro_repr_decode_timestamp" => decode_timestamp_src(),
+      "muro_repr_encode_timestamp" => encode_timestamp_src(),
+      "muro_repr_decode_timestamp_minutes" => decode_minutes_src(),
+      "muro_repr_encode_timestamp_minutes" => encode_minutes_src(),
+      "muro_repr_decode_integer_string" => decode_integer_string_src(),
+      "muro_repr_encode_integer_string" => encode_integer_string_src(),
+      "muro_repr_le" => le_src()
+    }
+    |> Map.merge(number_helper_sources())
+  end
+
+  defp max_js(:wide), do: "null"
+  defp max_js(n) when is_integer(n), do: Integer.to_string(n) <> "n"
+
+  defp num_guard(:int), do: "muro_repr_is_exact_int(value)"
+  defp num_guard(:str), do: "typeof value === \"string\""
+  defp num_guard(:dec), do: "muro_repr_is_decimal(value)"
+  defp num_guard(:dec_str), do: "typeof value === \"string\""
+
+  defp number_helper_sources do
+    %{
+      "muro_repr_decode_num" => """
+      function muro_repr_decode_num(value, path, table, wire, scale, maxn, signed) {
+        const got = muro_repr_take_num(value, wire, scale);
+        if (got.error) return { error: { path, reason: { k: got.error, value } } };
+        if (got.sign === "neg" && !signed) return { error: { path, reason: { k: "negative_integer", value } } };
+        if (maxn !== null && got.mag > maxn) return { error: { path, reason: { k: "nat_too_large", value } } };
+        if (wire === "dec" && !muro_repr_exact_dec(got.mag, scale)) return { error: { path, reason: { k: "not_exact_decimal", value } } };
+        if (signed) return { ok: { sign: got.sign, mag: got.mag, table } };
+        return { ok: { value: got.mag, table } };
+      }
+      """,
+      "muro_repr_encode_num" => """
+      function muro_repr_encode_num(sign, mag, wire, scale) {
+        if (typeof mag !== "bigint" || mag < 0n) return { error: { path: [], reason: { k: "bad_value", value: mag } } };
+        if (mag === 0n) sign = "pos";
+        if (wire === "int") return { ok: muro_repr_host_int(sign, mag) };
+        if (wire === "str") return { ok: muro_repr_signed_text(sign, mag.toString()) };
+        if (wire === "dec_str") return { ok: muro_repr_signed_text(sign, muro_repr_fixed_text(mag, scale)) };
+        const text = muro_repr_shortest_text(mag, scale);
+        if (text.includes(".")) {
+          if (!muro_repr_exact_dec(mag, scale)) return { error: { path: [], reason: { k: "not_exact_decimal", value: mag } } };
+          return { ok: Number(muro_repr_signed_text(sign, text)) };
+        }
+        return { ok: muro_repr_host_int(sign, BigInt(text)) };
+      }
+      """,
+      "muro_repr_encode_signed_value" => """
+      function muro_repr_encode_signed_value(value, neg, pos, wire, scale) {
+        if (muro_repr_is_ctor(value, neg, 1) && typeof value.fields[0] === "bigint" && value.fields[0] >= 0n) {
+          return muro_repr_encode_num("neg", value.fields[0], wire, scale);
+        }
+        if (muro_repr_is_ctor(value, pos, 1) && typeof value.fields[0] === "bigint" && value.fields[0] >= 0n) {
+          return muro_repr_encode_num("pos", value.fields[0], wire, scale);
+        }
+        return { error: { path: [], reason: { k: "bad_value", value } } };
+      }
+      """,
+      "muro_repr_take_num" => """
+      function muro_repr_take_num(value, wire, scale) {
+        if (wire === "int") return muro_repr_take_int(value);
+        if (wire === "str") return muro_repr_take_int_string(value);
+        if (wire === "dec" || wire === "dec_str") return muro_repr_take_dec(value, wire, scale);
+        return { error: "not_integer" };
+      }
+      """,
+      "muro_repr_take_int" => """
+      function muro_repr_take_int(value) {
+        if (!muro_repr_is_exact_int(value)) return { error: "not_integer" };
+        if (typeof value === "bigint") {
+          if (value < 0n) return { sign: "neg", mag: -value };
+          return { sign: "pos", mag: value };
+        }
+        if (Object.is(value, -0) || value === 0) return { sign: "pos", mag: 0n };
+        if (value < 0) return { sign: "neg", mag: BigInt(-value) };
+        return { sign: "pos", mag: BigInt(value) };
+      }
+      """,
+      "muro_repr_take_int_string" => """
+      function muro_repr_take_int_string(value) {
+        if (typeof value !== "string") return { error: "not_integer_string" };
+        const parts = muro_repr_split_sign(value);
+        if (!parts || parts.body === "" || !muro_repr_num_digits(parts.body)) return { error: "not_integer_string" };
+        const mag = BigInt(parts.body);
+        return { sign: muro_repr_sign_of(parts.sign, mag), mag };
+      }
+      """,
+      "muro_repr_take_dec" => """
+      function muro_repr_take_dec(value, wire, scale) {
+        if (typeof value === "string") return muro_repr_user_dec(value, scale);
+        if (wire === "dec_str") return { error: "not_decimal" };
+        if (typeof value === "bigint" || (typeof value === "number" && Number.isSafeInteger(value))) {
+          const n = typeof value === "bigint" ? value : BigInt(value);
+          const neg = n < 0n;
+          const mag = (neg ? -n : n) * muro_repr_pow10(scale);
+          return { sign: muro_repr_sign_of(neg ? "neg" : "pos", mag), mag };
+        }
+        if (typeof value === "number") return muro_repr_take_float(value, scale);
+        return { error: "not_decimal" };
+      }
+      """,
+      "muro_repr_take_float" => """
+      function muro_repr_take_float(f, scale) {
+        if (typeof f !== "number" || !Number.isFinite(f)) return { error: "not_decimal" };
+        const parsed = muro_repr_parse_host(String(f));
+        if (!parsed) return { error: "not_decimal" };
+        if (parsed.frac.length > scale) return { error: "too_many_decimal_places" };
+        const mag = muro_repr_scaled(parsed.intDigits, parsed.frac, scale);
+        return { sign: muro_repr_sign_of(parsed.sign, mag), mag };
+      }
+      """,
+      "muro_repr_is_exact_int" => """
+      function muro_repr_is_exact_int(value) {
+        if (typeof value === "bigint") return true;
+        if (typeof value !== "number" || !Number.isFinite(value)) return false;
+        return Number.isSafeInteger(value) || value === 0;
+      }
+      """,
+      "muro_repr_is_decimal" => """
+      function muro_repr_is_decimal(value) {
+        if (typeof value === "string" || typeof value === "bigint") return true;
+        return typeof value === "number" && Number.isFinite(value);
+      }
+      """,
+      "muro_repr_split_sign" => """
+      function muro_repr_split_sign(text) {
+        if (text === "" || text === "-" || text.startsWith("+")) return null;
+        if (text.startsWith("-")) return { sign: "neg", body: text.slice(1) };
+        return { sign: "pos", body: text };
+      }
+      """,
+      "muro_repr_sign_of" => """
+      function muro_repr_sign_of(sign, mag) {
+        if (mag === 0n) return "pos";
+        return sign;
+      }
+      """,
+      "muro_repr_num_digits" => """
+      function muro_repr_num_digits(text) {
+        return text.length > 0 && /^[0-9]+$/.test(text);
+      }
+      """,
+      "muro_repr_user_dec" => """
+      function muro_repr_user_dec(text, scale) {
+        const parts = muro_repr_split_sign(text);
+        if (!parts) return { error: "not_decimal" };
+        const body = muro_repr_dec_body(parts.body);
+        if (!body) return { error: "not_decimal" };
+        if (body.frac.length > scale) return { error: "too_many_decimal_places" };
+        const mag = muro_repr_scaled(body.intDigits, body.frac, scale);
+        return { sign: muro_repr_sign_of(parts.sign, mag), mag };
+      }
+      """,
+      "muro_repr_dec_body" => """
+      function muro_repr_dec_body(body) {
+        const m = /^([0-9]+)(?:\\.([0-9]+))?$/.exec(body);
+        if (!m) return null;
+        if (m[2] === undefined) return { intDigits: m[1], frac: "" };
+        if (m[2] === "") return null;
+        return { intDigits: m[1], frac: m[2] };
+      }
+      """,
+      "muro_repr_scaled" => """
+      function muro_repr_scaled(intDigits, fracDigits, scale) {
+        const pad = scale - fracDigits.length;
+        return BigInt(intDigits + fracDigits + "0".repeat(pad < 0 ? 0 : pad));
+      }
+      """,
+      "muro_repr_pow10" => """
+      function muro_repr_pow10(n) {
+        let p = 1n;
+        for (let i = 0; i < n; i++) p *= 10n;
+        return p;
+      }
+      """,
+      "muro_repr_parse_host" => """
+      function muro_repr_parse_host(text) {
+        const parts = muro_repr_split_sign(text);
+        if (!parts) return null;
+        const split = muro_repr_split_exp(parts.body);
+        const body = muro_repr_dec_body(split.sig);
+        if (!body) return null;
+        const exp = muro_repr_exp_int(split.exp);
+        if (exp === null) return null;
+        let shifted = muro_repr_shift_point(body.intDigits, body.frac, exp);
+        shifted = muro_repr_trim_dec(shifted.intDigits, shifted.frac);
+        let sign = parts.sign;
+        if (shifted.intDigits === "0" && shifted.frac === "") sign = "pos";
+        return { sign, intDigits: shifted.intDigits, frac: shifted.frac };
+      }
+      """,
+      "muro_repr_split_exp" => """
+      function muro_repr_split_exp(body) {
+        const i = body.search(/[eE]/);
+        if (i < 0) return { sig: body, exp: "" };
+        return { sig: body.slice(0, i), exp: body.slice(i + 1) };
+      }
+      """,
+      "muro_repr_exp_int" => """
+      function muro_repr_exp_int(exp) {
+        if (exp === "") return 0;
+        let sign = 1;
+        let rest = exp;
+        if (exp[0] === "+" || exp[0] === "-") {
+          if (exp[0] === "-") sign = -1;
+          rest = exp.slice(1);
+        }
+        if (!muro_repr_num_digits(rest)) return null;
+        return sign * Number(rest);
+      }
+      """,
+      "muro_repr_shift_point" => """
+      function muro_repr_shift_point(intDigits, fracDigits, exp) {
+        const digits = intDigits + fracDigits;
+        const point = intDigits.length + exp;
+        if (point >= digits.length) return { intDigits: digits + "0".repeat(point - digits.length), frac: "" };
+        if (point <= 0) return { intDigits: "0", frac: "0".repeat(-point) + digits };
+        return { intDigits: digits.slice(0, point), frac: digits.slice(point) };
+      }
+      """,
+      "muro_repr_trim_dec" => """
+      function muro_repr_trim_dec(intDigits, fracDigits) {
+        intDigits = intDigits.replace(/^0+/, "");
+        if (intDigits === "") intDigits = "0";
+        return { intDigits, frac: fracDigits.replace(/0+$/, "") };
+      }
+      """,
+      "muro_repr_exact_dec" => """
+      function muro_repr_exact_dec(mag, scale) {
+        const text = muro_repr_shortest_text(mag, scale);
+        if (!text.includes(".")) return true;
+        const f = Number(text);
+        if (!Number.isFinite(f)) return false;
+        return muro_repr_norm_text(text) === muro_repr_norm_text(String(f));
+      }
+      """,
+      "muro_repr_norm_text" => """
+      function muro_repr_norm_text(text) {
+        const parsed = muro_repr_parse_host(text);
+        if (!parsed) return text;
+        if (parsed.frac === "") return parsed.intDigits;
+        return parsed.intDigits + "." + parsed.frac;
+      }
+      """,
+      "muro_repr_shortest_text" => """
+      function muro_repr_shortest_text(mag, scale) {
+        if (scale === 0) return mag.toString();
+        const fixed = muro_repr_fixed_text(mag, scale);
+        const dot = fixed.indexOf(".");
+        const frac = fixed.slice(dot + 1).replace(/0+$/, "");
+        if (frac === "") return fixed.slice(0, dot);
+        return fixed.slice(0, dot) + "." + frac;
+      }
+      """,
+      "muro_repr_fixed_text" => """
+      function muro_repr_fixed_text(mag, scale) {
+        let digits = mag.toString();
+        while (digits.length < scale + 1) digits = "0" + digits;
+        const cut = digits.length - scale;
+        return digits.slice(0, cut) + "." + digits.slice(cut);
+      }
+      """,
+      "muro_repr_host_int" => """
+      function muro_repr_host_int(sign, mag) {
+        const n = sign === "neg" ? -mag : mag;
+        if (mag <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(n);
+        return n;
+      }
+      """,
+      "muro_repr_signed_text" => """
+      function muro_repr_signed_text(sign, text) {
+        if (sign === "neg") return "-" + text;
+        return text;
+      }
+      """
     }
   end
 
@@ -1888,6 +2456,211 @@ defmodule Muro.Emit.JS.Repr do
       #{nat}
       if (muro_repr_path_eq(step.error.path, at)) return { ok: { value: fallback, table: incoming } };
       return step;
+    }
+    """
+  end
+
+  defp floor_div_src do
+    """
+    function muro_repr_floor_div(a, b) {
+      let q = a / b;
+      if (a < 0n && a % b !== 0n) q -= 1n;
+      return q;
+    }
+    """
+  end
+
+  defp days_from_civil_src do
+    """
+    function muro_repr_days_from_civil(y, m, d) {
+      let yy = y;
+      if (m <= 2n) yy -= 1n;
+      const era = muro_repr_floor_div(yy, 400n);
+      const yoe = yy - era * 400n;
+      const mp = m + (m > 2n ? -3n : 9n);
+      const doy = muro_repr_floor_div(153n * mp + 2n, 5n) + d - 1n;
+      const doe = yoe * 365n + muro_repr_floor_div(yoe, 4n) - muro_repr_floor_div(yoe, 100n) + doy;
+      return era * 146097n + doe - 719468n;
+    }
+    """
+  end
+
+  defp civil_from_days_src do
+    """
+    function muro_repr_civil_from_days(days) {
+      const z = days + 719468n;
+      const era = muro_repr_floor_div(z, 146097n);
+      const doe = z - era * 146097n;
+      const yoe = muro_repr_floor_div(doe - muro_repr_floor_div(doe, 1460n) + muro_repr_floor_div(doe, 36524n) - muro_repr_floor_div(doe, 146096n), 365n);
+      let y = yoe + era * 400n;
+      const doy = doe - (365n * yoe + muro_repr_floor_div(yoe, 4n) - muro_repr_floor_div(yoe, 100n));
+      const mp = muro_repr_floor_div(5n * doy + 2n, 153n);
+      const d = doy - muro_repr_floor_div(153n * mp + 2n, 5n) + 1n;
+      let m = mp + (mp < 10n ? 3n : -9n);
+      if (m <= 2n) y += 1n;
+      return [y, m, d];
+    }
+    """
+  end
+
+  defp civil_seconds_src do
+    """
+    function muro_repr_civil_seconds(y, m, d, h, mi, s) {
+      const days = muro_repr_days_from_civil(BigInt(y), BigInt(m), BigInt(d));
+      return days * 86400n + BigInt(h) * 3600n + BigInt(mi) * 60n + BigInt(s);
+    }
+    """
+  end
+
+  defp timestamp_max_src do
+    """
+    function muro_repr_timestamp_max() {
+      return muro_repr_civil_seconds(9999, 12, 31, 23, 59, 59);
+    }
+    """
+  end
+
+  defp valid_date_src do
+    """
+    function muro_repr_valid_date(y, m, d) {
+      if (m < 1 || m > 12 || d < 1) return false;
+      const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      const md = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      return d <= md[m];
+    }
+    """
+  end
+
+  defp offset_src do
+    """
+    function muro_repr_offset(text) {
+      if (text === "Z" || text === "z") return 0n;
+      const m = /^([+-])(\\d{2}):(\\d{2})$/.exec(text);
+      if (!m) return null;
+      const h = Number(m[2]);
+      const mi = Number(m[3]);
+      if (h > 23 || mi > 59) return null;
+      const secs = BigInt(h * 3600 + mi * 60);
+      return m[1] === "+" ? secs : -secs;
+    }
+    """
+  end
+
+  defp parse_timestamp_src do
+    """
+    function muro_repr_parse_timestamp(text) {
+      const m = /^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(\\.\\d+)?(Z|z|[+-]\\d{2}:\\d{2})$/.exec(text);
+      if (!m) return null;
+      const frac = m[7];
+      if (frac !== undefined && !/^\\.0+$/.test(frac)) return null;
+      const y = Number(m[1]);
+      const mo = Number(m[2]);
+      const d = Number(m[3]);
+      const h = Number(m[4]);
+      const mi = Number(m[5]);
+      const s = Number(m[6]);
+      if (h > 23 || mi > 59 || s > 59) return null;
+      if (!muro_repr_valid_date(y, mo, d)) return null;
+      const off = muro_repr_offset(m[8]);
+      if (off === null) return null;
+      const utc = muro_repr_civil_seconds(y, mo, d, h, mi, s) - off;
+      if (utc < 0n || utc > muro_repr_timestamp_max()) return null;
+      return utc;
+    }
+    """
+  end
+
+  defp format_timestamp_src do
+    """
+    function muro_repr_format_timestamp(utc) {
+      const days = utc / 86400n;
+      let rem = utc % 86400n;
+      const h = rem / 3600n;
+      rem = rem % 3600n;
+      const mi = rem / 60n;
+      const s = rem % 60n;
+      const ymd = muro_repr_civil_from_days(days);
+      const p = (n) => n.toString().padStart(2, "0");
+      return ymd[0].toString().padStart(4, "0") + "-" + p(ymd[1]) + "-" + p(ymd[2]) + "T" + p(h) + ":" + p(mi) + ":" + p(s) + "Z";
+    }
+    """
+  end
+
+  defp decode_timestamp_src do
+    """
+    function muro_repr_decode_timestamp(value, path, table) {
+      if (typeof value !== "string") return { error: { path, reason: { k: "not_timestamp", value } } };
+      const n = muro_repr_parse_timestamp(value);
+      if (n === null) return { error: { path, reason: { k: "not_timestamp", value } } };
+      return { ok: { value: n, table } };
+    }
+    """
+  end
+
+  defp encode_timestamp_src do
+    """
+    function muro_repr_encode_timestamp(value) {
+      if (typeof value !== "bigint" || value < 0n || value > muro_repr_timestamp_max()) {
+        return { error: { path: [], reason: { k: "bad_value", value } } };
+      }
+      return { ok: muro_repr_format_timestamp(value) };
+    }
+    """
+  end
+
+  defp decode_minutes_src do
+    """
+    function muro_repr_decode_timestamp_minutes(value, path, table) {
+      if (typeof value !== "string") return { error: { path, reason: { k: "not_timestamp", value } } };
+      const n = muro_repr_parse_timestamp(value);
+      if (n === null || n % 60n !== 0n) return { error: { path, reason: { k: "not_timestamp", value } } };
+      return { ok: { value: n / 60n, table } };
+    }
+    """
+  end
+
+  defp encode_minutes_src do
+    """
+    function muro_repr_encode_timestamp_minutes(value) {
+      if (typeof value !== "bigint" || value < 0n) {
+        return { error: { path: [], reason: { k: "bad_value", value } } };
+      }
+      return muro_repr_encode_timestamp(value * 60n);
+    }
+    """
+  end
+
+  defp decode_integer_string_src do
+    """
+    function muro_repr_decode_integer_string(value, path, table) {
+      if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+        return { error: { path, reason: { k: "not_integer_string", value } } };
+      }
+      const n = BigInt(value);
+      if (n > BigInt(muro_repr_nat_max)) return { error: { path, reason: { k: "nat_too_large", value } } };
+      return { ok: { value: n, table } };
+    }
+    """
+  end
+
+  defp encode_integer_string_src do
+    """
+    function muro_repr_encode_integer_string(value) {
+      if (typeof value !== "bigint" || value < 0n) {
+        return { error: { path: [], reason: { k: "bad_value", value } } };
+      }
+      return { ok: value.toString() };
+    }
+    """
+  end
+
+  defp le_src do
+    """
+    function muro_repr_le(path, ctor, index, a, b) {
+      const aa = typeof a === "bigint" ? a : BigInt(a);
+      const bb = typeof b === "bigint" ? b : BigInt(b);
+      if (aa <= bb) return null;
+      return { error: { path, reason: { k: "constraint", ctor, field: index } } };
     }
     """
   end

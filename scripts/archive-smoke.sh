@@ -65,7 +65,7 @@ have "$list" "mix muro.deps.get" "mix muro"
 
 check_out=$(mix muro.check half_ok.muro)
 have "$check_out" "Muro v${version}" "mix muro.check half_ok.muro"
-have "$check_out" "All terms check. Evidence never becomes a run." "mix muro.check half_ok.muro"
+have "$check_out" "All terms check. Design rule: evidence never becomes a run." "mix muro.check half_ok.muro"
 
 cat >"$work/use_std.muro" <<'EOF'
 import "std:bool.muro"
@@ -73,7 +73,7 @@ def n : run Bool := not false
 EOF
 std_out=$(mix muro.check use_std.muro)
 have "$std_out" "Muro v${version}" "mix muro.check use_std.muro"
-have "$std_out" "All terms check. Evidence never becomes a run." "mix muro.check use_std.muro"
+have "$std_out" "All terms check. Design rule: evidence never becomes a run." "mix muro.check use_std.muro"
 
 # The Elixir backend prints the module. Save that text and check it.
 mix muro.emit half_ok.muro > half_ok.ex
@@ -218,7 +218,7 @@ cp "$root/examples/half_ok.muro" "$host/half_ok.muro"
     exit 1
   fi
   have "$host_check" "Muro v${version}" "host mix muro.check"
-  have "$host_check" "All terms check. Evidence never becomes a run." "host mix muro.check"
+  have "$host_check" "All terms check. Design rule: evidence never becomes a run." "host mix muro.check"
   case "$host_check" in
     *"host application started"*)
       echo "mix muro.check started the host" >&2
@@ -1135,7 +1135,7 @@ def n : run Bool := not false
 EOF
   std_out=$(MIX_ARCHIVES="$hex_archives" mix muro.check use_std.muro)
   printf '%s\n' "$std_out"
-  have "$std_out" "All terms check. Evidence never becomes a run." "packaged archive std import"
+  have "$std_out" "All terms check. Design rule: evidence never becomes a run." "packaged archive std import"
 )
 
 echo "archive smoke passed (${version})"
