@@ -80,6 +80,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/dominance.muro" => "bend: unsupported stream in zeros",
     "examples/dual.muro" => "bend: session in ping",
     "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
+    "examples/exact_reals.muro" => "bend: unsupported F32 in hold",
     "examples/field-bindings.muro" => "bend: session in ask",
     "examples/field-choice.muro" => "bend: session in gate",
     "examples/fnv.muro" => "bend: unsupported U8 in ByteList",
