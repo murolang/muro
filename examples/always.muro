@@ -6,7 +6,7 @@ def zeros : run Stream Nat :=
   unfold 0 (λ (_ : Nat) → (0, 0))
 
 def zeros-always-zero : evidence Always Nat (λ (_ : Nat) → {0 ≡ 0 : Nat}) zeros :=
-  unfold tt (λ (_ : Unit) → (refl, zeros-always-zero))
+  unfold tt (refl, zeros-always-zero)
 
 def zero-opened : evidence {0 ≡ 0 : Nat} × Always Nat (λ (_ : Nat) → {0 ≡ 0 : Nat}) (tail zeros) :=
   uncons zeros-always-zero

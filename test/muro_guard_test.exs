@@ -13,7 +13,7 @@ defmodule Muro.GuardTest do
     def P : spec Π (_ : Nat) → Type := λ (_ : Nat) → Fact
     def bad : evidence Π (h : Always Nat P zeros → Fact) → Always Nat P zeros :=
       λ (h : Always Nat P zeros → Fact) →
-        unfold tt (λ (_ : Unit) → (#{head}, bad h))
+        unfold tt (#{head}, bad h)
     """
 
     assert {:ok, book} = Parser.parse(src)
@@ -62,8 +62,8 @@ defmodule Muro.GuardTest do
 
   defp wrap_head(book, wrap) do
     Enum.map(book, fn
-      %{name: "bad", body: {:lam, q, a, x, {:unf, seed, {:lam, q1, s, y, {:pair, h, t}}}}} = d ->
-        %{d | body: {:lam, q, a, x, {:unf, seed, {:lam, q1, s, y, {:pair, wrap.(h), t}}}}}
+      %{name: "bad", body: {:lam, q, a, x, {:unf, seed, {:pair, h, t}}}} = d ->
+        %{d | body: {:lam, q, a, x, {:unf, seed, {:pair, wrap.(h), t}}}}
 
       d ->
         d

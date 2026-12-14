@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -15,6 +15,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend haskell
       mix muro.emit path.muro --backend haskell --haskell-linear
       mix muro.emit path.muro --backend v
+      mix muro.emit path.muro --backend bend
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend go
@@ -207,6 +208,16 @@ defmodule Mix.Tasks.Muro.Emit do
   file is unchanged. When no run gains a clause, the bytes match that
   file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
+
+  `--backend bend` writes `<name>.bend` next to the file and prints that
+  path: one Bend 2 file, data as Data types, runs as total defs, `Nat`
+  as `Nat`, and `U32` as `U32`. A closed Nat above 4294967295 is
+  refused. A binder used twice on one path is marked `+` when its type
+  is Data. `bend --check-only` accepting the file is Bend's checker,
+  not a proof that Muro emit is correct. A stream, a session, a
+  choreography, a keyed family, a temporal formula, a conformance, a
+  meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This
+  backend is not a `muro gen` kind.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a

@@ -26,7 +26,7 @@ def dom-refl : evidence Π (- R : Type) → Π (- le : R → R → Type) →
                         Π (+ le-refl : Π (r : R) → le r r) → Π (s : Stream R) → Dom R le s s :=
   λ (- R : Type) → λ (- le : R → R → Type) →
   λ (+ le-refl : Π (r : R) → le r r) → λ (s : Stream R) →
-    unfold tt (λ (_ : Unit) → (le-refl (head s), dom-refl R le le-refl (tail s)))
+    unfold tt (le-refl (head s), dom-refl R le le-refl (tail s))
 
 -- Pointwise below at every position from k gives Dom of the tabulations.
 def tabulate-dom : evidence Π (- R : Type) → Π (- le : R → R → Type) →
@@ -36,7 +36,7 @@ def tabulate-dom : evidence Π (- R : Type) → Π (- le : R → R → Type) →
   λ (- R : Type) → λ (- le : R → R → Type) →
   λ (- f : Nat → R) → λ (- g : Nat → R) →
   λ (+ pw : Π (n : Nat) → le (f n) (g n)) → λ (k : Nat) →
-    unfold tt (λ (_ : Unit) → (pw k, tabulate-dom R le f g pw (suc k)))
+    unfold tt (pw k, tabulate-dom R le f g pw (suc k))
 
 -- Dom gives the order at every position.
 def dom-at : evidence Π (- R : Type) → Π (- le : R → R → Type) → Π (n : Nat) →
@@ -56,7 +56,7 @@ def dom-shift : evidence Π (- R : Type) → Π (- le : R → R → Type) →
   λ (- R : Type) → λ (- le : R → R → Type) →
   λ (- f : Nat → R) → λ (- g : Nat → R) → λ (- k : Nat) →
   λ (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
-    unfold tt (λ (_ : Unit) → (head d, dom-shift R le f g (suc k) (tail d)))
+    unfold tt (head d, dom-shift R le f g (suc k) (tail d))
 
 -- The converse shift.
 def dom-unshift : evidence Π (- R : Type) → Π (- le : R → R → Type) →
@@ -66,4 +66,4 @@ def dom-unshift : evidence Π (- R : Type) → Π (- le : R → R → Type) →
   λ (- R : Type) → λ (- le : R → R → Type) →
   λ (- f : Nat → R) → λ (- g : Nat → R) → λ (- k : Nat) →
   λ (d : Dom R le (tabulate R (λ (j : Nat) → f (suc j)) k) (tabulate R (λ (j : Nat) → g (suc j)) k)) →
-    unfold tt (λ (_ : Unit) → (head d, dom-unshift R le f g (suc k) (tail d)))
+    unfold tt (head d, dom-unshift R le f g (suc k) (tail d))

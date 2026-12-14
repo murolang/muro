@@ -7,7 +7,8 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
-# checkDatas), SigWf (WfSig when every body is chk), the
+# checkDatas), SigWf (WfSig when every body is chk), FamilyGap
+# (acceptance and FragSig do not give WfSig), the
 # session IR model IR.Session (Machine, Choreo, Examples),
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
@@ -226,6 +227,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Productive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/SigWf.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/FamilyGap.agda
 
 agda-soundness:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Soundness.agda

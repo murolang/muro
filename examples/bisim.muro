@@ -11,7 +11,7 @@ def zeros' : run Stream Nat :=
   unfold 0 (λ (_ : Nat) → (0, 0))
 
 def zeros-bisim : evidence zeros ~ zeros' :=
-  unfold tt (λ (_ : Unit) → (refl, zeros-bisim))
+  unfold tt (refl, zeros-bisim)
 
 def zeros-step : evidence {head zeros ≡ head zeros' : Nat} × (tail zeros ~ tail zeros') :=
   uncons zeros-bisim
@@ -22,4 +22,4 @@ def natsFrom : run Π (n : Nat) → Stream Nat :=
 
 def nats-tail-bisim : evidence Π (n : Nat) → tail (natsFrom n) ~ natsFrom (suc n) :=
   λ (n : Nat) →
-    unfold tt (λ (_ : Unit) → (refl, nats-tail-bisim (suc n)))
+    unfold tt (refl, nats-tail-bisim (suc n))

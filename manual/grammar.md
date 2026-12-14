@@ -182,7 +182,7 @@ exp        ::= ("e" | "E") sign? digits
 numeral    ::= digit+                 -- the token "0" is zero; any other digit string is a closed numeral
 suc        ::= "suc" "(" term ")" | "suc" atom
 stream     ::= "Stream" atom
-unfold     ::= "unfold" atom atom         -- seed, λ s → (head, next_seed)
+unfold     ::= "unfold" atom atom         -- seed, then a stream λ or a family pair
 uncons     ::= "uncons" atom
 qty        ::= "+" | "-" | "%0" | "%1" | ε  -- ε = %0 = affine (default); %1 must be used
 grade      ::= "0" | numeral | "ω" | "omega" | "[" point "," point "]"

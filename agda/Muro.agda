@@ -121,6 +121,7 @@ import Muro.ExampleEither
 import Muro.ExampleAlways
 import Muro.ExampleBisim
 import Muro.ExampleFamily
+import Muro.FamilyGap
 import Muro.ExampleList
 import Muro.ExampleVec
 import Muro.ExampleNx
