@@ -6,8 +6,10 @@
 -- arguments. The test emits this book and evaluates ramanujanAt 120 16
 -- 160. A stored rq posS n d denotes n / (suc d). sqrt-sand is the square
 -- sandwich for the square-root factor. piAt is the Machin bracket of the
--- partial sums. expBox takes the partial sum of the low end and the loose
--- upper of the high end. denote of sqrtE, expE, and piE is zeroR.
+-- partial sums. expAt raises the step count to the ceiling of that end
+-- when the request is smaller. expBox takes the partial sum of the low
+-- end and the loose upper of the high end. denote of sqrtE, expE, and
+-- piE is zeroR.
 
 import "exact_reals.muro"
 

@@ -25,10 +25,14 @@
 -- says that width is 1/2^p. sqrt-sand is the square sandwich of that
 -- interval against the radicand. sqrt-shrink says 1/2^(p+1) ≤ 1/2^p.
 -- expE builds expBox of the argument enclosure at the same precision.
--- On a nonnegative end the interval is the partial sum and the one-step
--- loose tail. loose-drop is that step when xn ≤ k * xd. exp-above says
--- a later partial sum is at least the starting sum. A negative end is
--- the reciprocal of the positive bracket. piE is piAt, the Machin
+-- expAt sums through expCount steps: the max of the requested count and
+-- the ceiling of the ratio. exp-cover says xn ≤ expCount * xd when the
+-- denominator is positive. That is the hypothesis of loose-drop, and
+-- exp-loose-ready is loose-drop at that index. On a nonnegative end the
+-- interval is the partial sum and that one-step loose tail. A negative
+-- end is the reciprocal of the positive bracket. The geometric majorant
+-- of the tail is not a theorem. exp-above says a later partial sum is
+-- at least the starting sum. piE is piAt, the Machin
 -- bracket of the partial sums. atan-above-0 and atan-below-0 pin the
 -- first brackets. refineCmp scans a budget downward and returns the
 -- first separation. pure-below says a pure strict inequality is belowS
@@ -2696,7 +2700,8 @@ def sqrt-sand : evidence Π (+ p : Nat) → Π (+ n : Nat) → Π (+ d : Nat) �
     let (lo, hi) = sqrt-sq p n d in
     (sand-lo p n d lo, sand-hi p n d hi)
 
--- The stored denominator is 2^p, and the two numerators differ by 2^p,
+-- The stored numerators are a and suc a, so they differ by 1.
+-- width-one rewrites (suc a) * den - a * den to den, and den is 2^p,
 -- so the width is 1/2^p.
 def sqrt-width : evidence Π (+ p : Nat) → Π (+ n : Nat) → Π (+ d : Nat) →
                           {minus (times (suc (sqrtScale p n d)) (suc (pred (pow2 p))))
@@ -2765,12 +2770,122 @@ def expSer : run Π (steps : Nat) → Π (+ xn : Nat) → Π (+ xd : Nat) → Se
   λ (steps : Nat) → λ (+ xn : Nat) → λ (+ xd : Nat) →
     expGo steps 0 xn xd expStart
 
--- [s_steps, s_steps + last * x]. The second end is the loose tail bound
--- used once xn ≤ steps * xd. The stored denominators are pred of the
--- positive products, so suc of each index is the product itself.
+-- Le (suc a) (suc b) is Le a b. The successor on each side peels off.
+def le-suc : evidence Π (a : Nat) → Π (b : Nat) → Π (h : Le a b) →
+                      Le (suc a) (suc b) :=
+  λ (a : Nat) → λ (b : Nat) → λ (h : Le a b) → h
+
+-- Ceiling of xn / xd. A zero denominator is not a ratio, and the result
+-- is 0. On a positive denominator a zero numerator is 0, and a positive
+-- numerator is suc (quot of its predecessor). quot is the pinned integer
+-- quotient, so a closed pair does not walk the numerator.
+def ceilDiv : run Π (+ xn : Nat) → Π (+ xd : Nat) → Nat :=
+  λ (+ xn : Nat) → λ (+ xd : Nat) →
+    match xd motive (λ _ → Nat)
+      | 0 => 0
+      | suc d =>
+          (match xn motive (λ _ → Nat)
+            | 0 => 0
+            | suc n1 => suc (quot n1 (suc d)))
+
+def ceil-zero : evidence Π (+ d : Nat) → {ceilDiv 0 (suc d) ≡ 0 : Nat} :=
+  λ (+ d : Nat) → refl
+
+def ceil-pos : evidence Π (+ n1 : Nat) → Π (+ d : Nat) →
+                        {ceilDiv (suc n1) (suc d) ≡ suc (quot n1 (suc d)) : Nat} :=
+  λ (+ n1 : Nat) → λ (+ d : Nat) → refl
+
+-- n = q * d0 + r and suc r ≤ d0 give suc n ≤ (suc q) * d0.
+def ceil-step : evidence Π (+ n : Nat) → Π (+ q : Nat) → Π (+ r : Nat) → Π (+ d0 : Nat) →
+                         Π (hn : {plus (times q d0) r ≡ n : Nat}) →
+                         Π (hr : Le (suc r) d0) →
+                         Le (suc n) (times (suc q) d0) :=
+  λ (+ n : Nat) → λ (+ q : Nat) → λ (+ r : Nat) → λ (+ d0 : Nat) →
+  λ (hn : {plus (times q d0) r ≡ n : Nat}) →
+  λ (hr : Le (suc r) d0) →
+    le-cast-l (suc n)
+      (plus (times q d0) (suc r))
+      (times (suc q) d0)
+      (eq-trans Nat
+        (suc n)
+        (suc (plus (times q d0) r))
+        (plus (times q d0) (suc r))
+        (sym Nat (suc (plus (times q d0) r)) (suc n)
+          (cong Nat Nat (λ (z : Nat) → suc z) (plus (times q d0) r) n hn))
+        (sym Nat
+          (plus (times q d0) (suc r))
+          (suc (plus (times q d0) r))
+          (plus_suc (times q d0) r)))
+      (le-cast-r
+        (plus (times q d0) (suc r))
+        (plus (times q d0) d0)
+        (times (suc q) d0)
+        (sym Nat
+          (times (suc q) d0)
+          (plus (times q d0) d0)
+          (eq-trans Nat
+            (times (suc q) d0)
+            (plus d0 (times q d0))
+            (plus (times q d0) d0)
+            (times-suc-l q d0)
+            (plus-comm d0 (times q d0))))
+        (plus-mono-r (times q d0) (suc r) d0 hr))
+
+-- suc n1 ≤ ceil(suc n1 / suc d) * suc d, from the division identity.
+def ceil-suc : evidence Π (+ n1 : Nat) → Π (+ d : Nat) →
+                        Le (suc n1) (times (suc (quot n1 (suc d))) (suc d)) :=
+  λ (+ n1 : Nat) → λ (+ d : Nat) →
+    ceil-step n1 (quot n1 (suc d)) (rem n1 (suc d)) (suc d)
+      (div-mod n1 d)
+      (le-suc (rem n1 (suc d)) d (rem-bound n1 d))
+
+-- n ≤ ceil(n / suc d) * suc d.
+def ceil-mul : evidence Π (+ n : Nat) → Π (+ d : Nat) →
+                        Le n (times (ceilDiv n (suc d)) (suc d)) :=
+  λ (+ n : Nat) → λ (+ d : Nat) →
+    match n motive (λ (i : Nat) → Le i (times (ceilDiv i (suc d)) (suc d)))
+      | 0 => tt
+      | suc n1 => ceil-suc n1 d
+
+-- At least the requested count, and at least the ceiling of xn / xd.
+def expCount : run Π (steps : Nat) → Π (+ xn : Nat) → Π (+ xd : Nat) → Nat :=
+  λ (steps : Nat) → λ (+ xn : Nat) → λ (+ xd : Nat) →
+    max steps (ceilDiv xn xd)
+
+def exp-count-max : evidence Π (+ steps : Nat) → Π (+ xn : Nat) → Π (+ xd : Nat) →
+                             {expCount steps xn xd ≡ max steps (ceilDiv xn xd) : Nat} :=
+  λ (+ steps : Nat) → λ (+ xn : Nat) → λ (+ xd : Nat) → refl
+
+-- The chosen count satisfies xn ≤ count * xd on a positive denominator.
+-- That is the hypothesis of loose-drop, and of the classical tail estimate.
+-- The estimate itself is not a theorem in this book.
+def exp-cover : evidence Π (+ steps : Nat) → Π (+ xn : Nat) → Π (+ d : Nat) →
+                         Le xn (times (expCount steps xn (suc d)) (suc d)) :=
+  λ (+ steps : Nat) → λ (+ xn : Nat) → λ (+ d : Nat) →
+    le-trans xn
+      (times (ceilDiv xn (suc d)) (suc d))
+      (times (expCount steps xn (suc d)) (suc d))
+      (ceil-mul xn d)
+      (times-mono-l
+        (ceilDiv xn (suc d))
+        (expCount steps xn (suc d))
+        (suc d)
+        (le-max-right steps (ceilDiv xn (suc d))))
+
+def exp-cover-one : evidence Le 1 (times (expCount 0 1 1) 1) :=
+  exp-cover 0 1 0
+
+def exp-cover-two : evidence Le 2 (times (expCount 1 2 1) 1) :=
+  exp-cover 1 2 0
+
+-- [s_k, s_k + last * x] at k = expCount. The second end is the loose tail
+-- at an index that satisfies xn ≤ k * xd when xd is positive. No further
+-- margin is added: that inequality is the one the tail estimate uses.
+-- The stored denominators are pred of the positive products, so suc of
+-- each index is the product itself. A zero denominator is not a ratio.
 def expAt : run Π (steps : Nat) → Π (+ xn : Nat) → Π (+ xd : Nat) → Iv :=
   λ (steps : Nat) → λ (+ xn : Nat) → λ (+ xd : Nat) →
-    match (expSer steps xn xd) motive (λ _ → Iv)
+    match (expSer (expCount steps xn xd) xn xd) motive (λ _ → Iv)
       | ser num term den =>
           iv (rq posS num (pred den))
              (rq posS (plus (times num xd) (times term xn)) (pred (times den xd)))
@@ -2779,9 +2894,47 @@ def expAt : run Π (steps : Nat) → Π (+ xn : Nat) → Π (+ xd : Nat) → Iv 
 def exp-ser-4 : evidence {expSer 4 (suc 0) (suc 0) ≡ ser 65 (suc 0) 24 : Ser} :=
   refl
 
--- The loose upper at that point is 66/24.
+-- The loose upper at that point is 66/24. The request 4 is already
+-- above the ceiling of 1, so the count stays 4.
 def exp-at-4 : evidence
     {expAt 4 (suc 0) (suc 0) ≡ iv (rq posS 65 23) (rq posS 66 23) : Iv} :=
+  refl
+
+-- Requested count 0 or 1 at x = 1. The ceiling is 1, so both brackets
+-- are the partial sum through index 1 and its loose tail, [2, 3].
+def exp-one-at-0 : evidence
+    {expAt 0 1 1 ≡ iv (rq posS 2 0) (rq posS 3 0) : Iv} :=
+  refl
+
+def exp-one-at-1 : evidence
+    {expAt 1 1 1 ≡ iv (rq posS 2 0) (rq posS 3 0) : Iv} :=
+  refl
+
+-- Requested count 0 or 1 at x = 2. The ceiling is 2, so both brackets
+-- are the unreduced ends 10/2 and 18/2, the rationals 5 and 9.
+def exp-two-at-0 : evidence
+    {expAt 0 2 1 ≡ iv (rq posS 10 1) (rq posS 18 1) : Iv} :=
+  refl
+
+def exp-two-at-1 : evidence
+    {expAt 1 2 1 ≡ iv (rq posS 10 1) (rq posS 18 1) : Iv} :=
+  refl
+
+-- The same brackets through enclose of expE, at precision 0 and 1.
+def expE-one-0 : evidence
+    {enclose (expE (litE (rq posS 1 0))) 0 ≡ iv (rq posS 2 0) (rq posS 3 0) : Iv} :=
+  refl
+
+def expE-one-1 : evidence
+    {enclose (expE (litE (rq posS 1 0))) 1 ≡ iv (rq posS 2 0) (rq posS 3 0) : Iv} :=
+  refl
+
+def expE-two-0 : evidence
+    {enclose (expE (litE (rq posS 2 0))) 0 ≡ iv (rq posS 10 1) (rq posS 18 1) : Iv} :=
+  refl
+
+def expE-two-1 : evidence
+    {enclose (expE (litE (rq posS 2 0))) 1 ≡ iv (rq posS 10 1) (rq posS 18 1) : Iv} :=
   refl
 
 -- A positive fraction n/d. The denominator is the natural d, not an index.
@@ -2904,7 +3057,9 @@ def ivHi : run Π (+ i : Iv) → Rq :=
       | iv _ hi => hi
 
 -- Series bracket of one rational. A negative argument is the reciprocal
--- of the positive series, not an alternating sum.
+-- of the positive series, not an alternating sum. The positive series
+-- uses expCount, so the reciprocal is taken at a count that covers the
+-- absolute value.
 def expRq : run Π (+ steps : Nat) → Π (+ r : Rq) → Iv :=
   λ (+ steps : Nat) → λ (+ r : Rq) →
     match r motive (λ _ → Iv)
@@ -2913,7 +3068,26 @@ def expRq : run Π (+ steps : Nat) → Π (+ r : Rq) → Iv :=
             | posS => expAt steps n (suc d)
             | negS => recipIv (expAt steps n (suc d)))
 
+-- Requested count 0 or 1 at x = -1. The positive bracket is [2, 3],
+-- and the reciprocal is [1/3, 1/2].
+def exp-neg-at-0 : evidence
+    {expRq 0 (rq negS 1 0) ≡ iv (rq posS 1 2) (rq posS 1 1) : Iv} :=
+  refl
+
+def exp-neg-at-1 : evidence
+    {expRq 1 (rq negS 1 0) ≡ iv (rq posS 1 2) (rq posS 1 1) : Iv} :=
+  refl
+
+def expE-neg-0 : evidence
+    {enclose (expE (litE (rq negS 1 0))) 0 ≡ iv (rq posS 1 2) (rq posS 1 1) : Iv} :=
+  refl
+
+def expE-neg-1 : evidence
+    {enclose (expE (litE (rq negS 1 0))) 1 ≡ iv (rq posS 1 2) (rq posS 1 1) : Iv} :=
+  refl
+
 -- Low end from the low argument, high end from the high argument.
+-- Each end runs expCount on its own magnitude.
 def expBox : run Π (+ steps : Nat) → Π (+ i : Iv) → Iv :=
   λ (+ steps : Nat) → λ (+ i : Iv) →
     iv (ivLo (expRq steps (ivLo i))) (ivHi (expRq steps (ivHi i)))
@@ -2944,6 +3118,21 @@ def finishCmp : run Π (+ i : Iv) → Π (+ j : Iv) → Side :=
             | lt => unknownS
             | eq => unknownS
             | gt => aboveS)
+
+-- [2, 3] does not sit strictly below 2718/1000. [5, 9] does not sit
+-- strictly below 7389/1000. [1/3, 1/2] does not sit strictly above 2/5.
+-- These are comparisons of the brackets. They are not a reading of e.
+def exp-one-open : evidence
+    {finishCmp (expAt 0 1 1) (pt (rq posS 2718 999)) ≡ unknownS : Side} :=
+  refl
+
+def exp-two-open : evidence
+    {finishCmp (expAt 1 2 1) (pt (rq posS 7389 999)) ≡ unknownS : Side} :=
+  refl
+
+def exp-neg-open : evidence
+    {finishCmp (expRq 0 (rq negS 1 0)) (pt (rq posS 2 4)) ≡ unknownS : Side} :=
+  refl
 
 -- Budget b tries precision b, then b - 1, down to 0. The first separation
 -- is the result. The budget is reusable: each step reads it twice.
@@ -3298,6 +3487,21 @@ def loose-drop : evidence Π (+ num : Nat) → Π (+ term : Nat) →
         (plus (times (plus (times num (times xd (suc k))) (times term xn)) xd)
               (times (times term xn) xn))
         (times (times term xn) (minus (times k xd) xn)))
+
+-- loose-drop applies at the index expCount chooses. The hypothesis is
+-- exp-cover. This is one step: a later loose upper is not bounded here.
+def exp-loose-ready : evidence Π (+ steps : Nat) → Π (+ xn : Nat) → Π (+ d : Nat) →
+                               Π (+ num : Nat) → Π (+ term : Nat) →
+                               Le (plus (times (plus (times num (times (suc d) (suc (expCount steps xn (suc d)))))
+                                                     (times term xn))
+                                               (suc d))
+                                        (times (times term xn) xn))
+                                  (times (plus (times num (suc d)) (times term xn))
+                                         (times (suc d) (suc (expCount steps xn (suc d))))) :=
+  λ (+ steps : Nat) → λ (+ xn : Nat) → λ (+ d : Nat) →
+  λ (+ num : Nat) → λ (+ term : Nat) →
+    loose-drop num term xn (suc d) (expCount steps xn (suc d))
+      (exp-cover steps xn d)
 
 -- (n * d0) * m = (n * m) * d0.
 def rot-den : evidence Π (+ n : Nat) → Π (+ d0 : Nat) → Π (+ m : Nat) →
