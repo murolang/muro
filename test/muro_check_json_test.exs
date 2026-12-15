@@ -28,6 +28,7 @@ defmodule Muro.CheckJsonTest do
     file = file!(doc, path)
     assert file["status"] == "proved"
     assert file["diagnostics"] == []
+    assert file["docs"] == []
     assert file["version"] == version
 
     ok = defn!(file, "ok")
@@ -525,11 +526,325 @@ defmodule Muro.CheckJsonTest do
     assert cli.stdout =~ "\"schema\":\"muro.check/v1\""
   end
 
+  test "a doc on a local definition is that definition's doc" do
+    path = fixture("doc_term.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:ok,
+              "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n",
+              ""}
+
+    {0, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "proved"
+    assert file["diagnostics"] == []
+    assert file["docs"] == []
+
+    unit = defn!(file, "unit")
+    assert unit["status"] == "proved"
+    assert unit["doc"] == "a local definition"
+    refute Map.has_key?(unit, "equation")
+    refute Map.has_key?(unit, "refutes")
+
+    floor = defn!(file, "floor")
+    assert floor["kind"] == "spec"
+    assert floor["status"] == "proved"
+    refute Map.has_key?(floor, "doc")
+  end
+
+  test "a doc on an imported definition is a file doc" do
+    path = fixture("doc_catalogue.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:ok,
+              "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n",
+              ""}
+
+    {0, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "proved"
+    assert file["definitions"] == []
+
+    assert file["docs"] == [
+             %{
+               "name" => "floor",
+               "book" => "test/fixtures/check-json/doc_term.muro",
+               "text" => "the imported floor"
+             }
+           ]
+  end
+
+  test "an unknown doc name is refused and is not a docs entry" do
+    path = fixture("doc_unknown.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:raise, "Muro v#{version}\n", "#{path}:1:1: doc missing: not a definition in scope"}
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["definitions"] == []
+    assert file["docs"] == []
+
+    assert file["diagnostics"] == [
+             %{
+               "path" => nil,
+               "range" => point(1, 1),
+               "severity" => "error",
+               "text" => "doc missing: not a definition in scope"
+             }
+           ]
+  end
+
+  test "a second doc for one name refuses the book and keeps the first text" do
+    path = fixture("doc_twice.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:raise, "Muro v#{version}\n",
+              """
+              #{path}:2:1: doc unit: this name already has a doc
+
+              #{path}:3:1: doc unit: this name already has a doc\
+              """}
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["docs"] == []
+    assert file["diagnostics"] == []
+
+    unit = defn!(file, "unit")
+    assert unit["status"] == "failed"
+    assert unit["doc"] == "first"
+
+    assert unit["messages"] == [
+             %{
+               "range" => point(2, 1),
+               "severity" => "error",
+               "text" => "doc unit: this name already has a doc"
+             },
+             %{
+               "range" => point(3, 1),
+               "severity" => "error",
+               "text" => "doc unit: this name already has a doc"
+             }
+           ]
+  end
+
+  test "a doc that repeats one written in an import names both clauses" do
+    path = fixture("doc_again.muro")
+    version = version()
+    term = "test/fixtures/check-json/doc_term.muro"
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:raise, "Muro v#{version}\n",
+              """
+              #{path}:3:1: doc unit: this name already has a doc
+
+              #{term}:5:1: doc unit: this name already has a doc\
+              """}
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["definitions"] == []
+
+    assert file["docs"] == [
+             %{"name" => "unit", "book" => term, "text" => "another sentence"}
+           ]
+
+    assert file["diagnostics"] == [
+             %{
+               "path" => nil,
+               "range" => point(3, 1),
+               "severity" => "error",
+               "text" => "doc unit: this name already has a doc"
+             },
+             %{
+               "path" => term,
+               "range" => point(5, 1),
+               "severity" => "error",
+               "text" => "doc unit: this name already has a doc"
+             }
+           ]
+  end
+
+  test "a doc line break is a parse error" do
+    path = fixture("doc_break.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:raise, "Muro v#{version}\n", "#{path}:2:16: a doc is one line"}
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+    assert file["definitions"] == []
+    assert file["docs"] == []
+
+    assert file["diagnostics"] == [
+             %{
+               "path" => nil,
+               "range" => point(2, 16),
+               "severity" => "error",
+               "text" => "a doc is one line"
+             }
+           ]
+  end
+
+  test "equation is a literal refl fact, and refutes is a proved arrow to Empty" do
+    path = fixture("doc_eq.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:ok,
+              "Muro v#{version}\nAll terms check. Design rule: evidence never becomes a run.\n",
+              ""}
+
+    {0, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "proved"
+    assert file["docs"] == []
+    assert file["diagnostics"] == []
+
+    small = defn!(file, "g-small")
+    assert small["kind"] == "evidence"
+    assert small["status"] == "proved"
+    assert small["doc"] == "An order of 3 is refused"
+
+    assert small["equation"] == %{
+             "fn" => "verdict",
+             "args" => [3],
+             "is" => %{"con" => "refused", "args" => []}
+           }
+
+    refute Map.has_key?(small, "refutes")
+
+    assert defn!(file, "g-lim")["equation"] == %{
+             "fn" => "cap",
+             "args" => [3],
+             "is" => %{"con" => "limited", "args" => [3]}
+           }
+
+    assert defn!(file, "g-plus")["equation"] == %{"fn" => "plus", "args" => [1, 1], "is" => 2}
+
+    assert defn!(file, "g-pred")["equation"] == %{
+             "fn" => "pred",
+             "args" => [%{"con" => "suc", "args" => [0]}],
+             "is" => 0
+           }
+
+    assert defn!(file, "g-bool")["equation"] == %{
+             "fn" => "not",
+             "args" => [false],
+             "is" => true
+           }
+
+    plain = defn!(file, "not-literal")
+    assert plain["status"] == "proved"
+    refute Map.has_key?(plain, "equation")
+    refute Map.has_key?(plain, "doc")
+    refute Map.has_key?(plain, "refutes")
+
+    clash = defn!(file, "clash")
+    assert clash["status"] == "proved"
+    assert clash["refutes"] == true
+    refute Map.has_key?(clash, "equation")
+    refute Map.has_key?(clash, "doc")
+
+    for name <- ~w(Verdict verdict cap) do
+      defn = defn!(file, name)
+      refute Map.has_key?(defn, "doc")
+      refute Map.has_key?(defn, "equation")
+      refute Map.has_key?(defn, "refutes")
+    end
+  end
+
+  test "a refuted type that depends on an axiom has no refutes field" do
+    path = fixture("doc_axiom.muro")
+    version = version()
+
+    assert Muro.CLI.Check.run([path]) ==
+             {:ok,
+              """
+              Muro v#{version}
+              via-axiom: depends on doc_axiom.gap
+              All terms check. Design rule: evidence never becomes a run.
+              """, ""}
+
+    {0, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "unknown"
+    assert file["docs"] == []
+
+    gap = defn!(file, "gap")
+    assert gap["status"] == "unknown"
+    assert gap["reason"] == "axiom"
+    refute Map.has_key?(gap, "refutes")
+
+    via = defn!(file, "via-axiom")
+    assert via["status"] == "unknown"
+    assert via["reason"] == "via-axiom: depends on doc_axiom.gap"
+    refute Map.has_key?(via, "refutes")
+    refute Map.has_key?(via, "equation")
+
+    assert defn!(file, "unit")["status"] == "proved"
+  end
+
+  test "a doc of a prelude name is listed on the file and does not hide that name" do
+    path =
+      write!("plus.muro", """
+      def unit : run Nat := 0
+      doc plus "addition on Nat"
+      """)
+
+    {0, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "proved"
+    assert Enum.map(file["definitions"], & &1["name"]) == ["unit"]
+    refute Map.has_key?(defn!(file, "unit"), "doc")
+
+    assert file["docs"] == [
+             %{"name" => "plus", "book" => "prelude", "text" => "addition on Nat"}
+           ]
+
+    again =
+      write!("plus-twice.muro", """
+      def unit : run Nat := 0
+      doc plus "one"
+      doc plus "two"
+      """)
+
+    {1, _text, refused} = check(["--json", again])
+    refused_file = file!(refused, again)
+    assert defn!(refused_file, "unit")["status"] == "proved"
+
+    assert Enum.map(refused_file["diagnostics"], & &1["text"]) == [
+             "doc plus: this name already has a doc",
+             "doc plus: this name already has a doc"
+           ]
+
+    assert Enum.all?(refused_file["diagnostics"], &(&1["path"] == nil))
+  end
+
   test "the fixture readme names every book" do
     text = File.read!(Path.join(@dir, "README.md"))
 
-    for name <- ~w(proved.muro failed.muro hole.muro fuel.muro mismatch.muro parse.muro slow.muro) do
-      assert text =~ name
+    names =
+      @dir
+      |> File.ls!()
+      |> Enum.filter(&String.ends_with?(&1, ".muro"))
+      |> Enum.sort()
+
+    assert "proved.muro" in names
+    assert "doc_eq.muro" in names
+
+    for name <- names do
+      assert text =~ name, name
       assert File.exists?(Path.join(@dir, name))
     end
   end

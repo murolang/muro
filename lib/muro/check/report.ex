@@ -31,7 +31,8 @@ defmodule Muro.Check.Report do
   end
 
   defp file(survey, version) do
-    {defs, leftover} = definitions(survey)
+    {local, imported} = Muro.Doc.partition(survey.decls, survey.path)
+    {defs, leftover} = definitions(survey, local)
     diags = diagnostics(survey) ++ leftover
 
     %{
@@ -39,7 +40,8 @@ defmodule Muro.Check.Report do
       "version" => version,
       "status" => file_status(survey.outcome, defs, diags),
       "diagnostics" => diags,
-      "definitions" => defs
+      "definitions" => defs,
+      "docs" => imported
     }
   end
 
@@ -64,7 +66,7 @@ defmodule Muro.Check.Report do
     not (String.contains?(text, "out of fuel") or String.contains?(text, "unsolved hole"))
   end
 
-  defp definitions(survey) do
+  defp definitions(survey, local) do
     src = survey.src
     entry = survey.path
     {grouped, order} = group_failures(survey.failures, known_names(survey))
@@ -77,15 +79,19 @@ defmodule Muro.Check.Report do
         {status, reason, messages} = judge(decl, messages, survey)
         parties = parties(decl, messages, survey)
 
-        defn = %{
-          "name" => name,
-          "kind" => kind(decl),
-          "status" => status,
-          "range" => decl_range(decl, src, entry),
-          "messages" => messages,
-          "reason" => reason,
-          "parties" => parties
-        }
+        defn =
+          %{
+            "name" => name,
+            "kind" => kind(decl),
+            "status" => status,
+            "range" => decl_range(decl, src, entry),
+            "messages" => messages,
+            "reason" => reason,
+            "parties" => parties
+          }
+          |> put_present("doc", doc_text(local, name))
+          |> put_present("equation", Muro.Doc.equation(decl, survey.decls))
+          |> put_present("refutes", refutes(decl, status, survey))
 
         {defn, if(is_binary(name), do: MapSet.put(used, name), else: used)}
       end)
@@ -108,9 +114,25 @@ defmodule Muro.Check.Report do
     entry = survey.path
 
     Enum.filter(survey.decls, fn decl ->
-      Map.get(decl, :kind) != :import and (entry == nil or Map.get(decl, :file) in [nil, entry])
+      Map.get(decl, :kind) not in [:import, :doc] and
+        (entry == nil or Map.get(decl, :file) in [nil, entry])
     end)
   end
+
+  defp doc_text(_local, name) when not is_binary(name), do: nil
+  defp doc_text(local, name), do: Map.get(local, name)
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # The checker already withholds `proved` from an axiom dependence.
+  # The line is consulted again so a later change to that rule cannot
+  # mark a dependent proof as refuted.
+  defp refutes(decl, "proved", survey) do
+    if Muro.Doc.refuted?(Map.get(decl, :type)) and axiom_line(decl, survey) == nil, do: true
+  end
+
+  defp refutes(_decl, _status, _survey), do: nil
 
   defp kind(decl) do
     case Map.get(decl, :kind) do
@@ -405,19 +427,34 @@ defmodule Muro.Check.Report do
   # at the prelude's own line. That line is not a position in the
   # entry file. The range is the prelude declaration's extent.
   defp failure_diagnostic(name, item, survey) do
-    case prelude_decl(name) do
-      nil ->
-        diagnostic(item, survey, name)
+    # A doc refusal names the documented definition. That name may be a
+    # prelude definition, or a definition in another file. The point in
+    # the message is the clause, so the prelude extent is the wrong span.
+    if doc_refusal?(item.text) do
+      diagnostic(item, survey, nil)
+    else
+      case prelude_decl(name) do
+        nil ->
+          diagnostic(item, survey, name)
 
-      decl ->
-        %{
-          "severity" => "error",
-          "text" => item.text,
-          "range" => prelude_range(decl),
-          "path" => "prelude"
-        }
+        decl ->
+          %{
+            "severity" => "error",
+            "text" => item.text,
+            "range" => prelude_range(decl),
+            "path" => "prelude"
+          }
+      end
     end
   end
+
+  defp doc_refusal?(text) when is_binary(text) do
+    String.starts_with?(text, "doc ") and
+      (String.ends_with?(text, ": not a definition in scope") or
+         String.ends_with?(text, ": this name already has a doc"))
+  end
+
+  defp doc_refusal?(_), do: false
 
   defp prelude_decl(name) when is_binary(name) do
     Enum.find(Muro.Prelude.book(), &(Map.get(&1, :name) == name))

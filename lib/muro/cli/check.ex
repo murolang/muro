@@ -36,7 +36,7 @@ defmodule Muro.CLI.Check do
         type: :boolean,
         default: "false",
         doc:
-          "Write one JSON document on standard output and leave standard error empty. The schema is muro.check/v1. Each file has a path, a status, and the muro version. Each declaration has a status proved, failed, or unknown, and the source range the parser recorded. A hole is unknown. An axiom is unknown. Out of fuel is unknown. Exit codes are unchanged. This does not combine with --expect-refused or --against. --fuel does apply."
+          "Write one JSON document on standard output and leave standard error empty. The schema is muro.check/v1. Each file has a path, a status, docs, and the muro version. Each declaration has a status proved, failed, or unknown, and the source range the parser recorded. A definition may include doc, equation, and refutes. A hole is unknown. An axiom is unknown. Out of fuel is unknown. Exit codes are unchanged. This does not combine with --expect-refused or --against. --fuel does apply."
       }
     ]
   end
