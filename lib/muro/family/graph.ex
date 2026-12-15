@@ -1944,20 +1944,42 @@ defmodule Muro.Family.Graph do
   # Closure. A kept held once step keeps its `until` kind: dropping it
   # would leave the step held forever and remove behaviour.
   #
-  # This is a hand argument, checked against the full search by
-  # test/muro_family_cone_test.exs. It is not an Agda proof. A new step
-  # kind, or a guard whose result (not only whether its step is enabled)
-  # reads a dropped slot, has to be added to the case list above or
+  # Formal soundness proof. The simulation and soundness theorems are
+  # proved in `agda/Muro/Family/Cone.agda` (under `--safe --without-K`),
+  # over the unified keyed-family step relation in
+  # `agda/Muro/Family/Unified.agda`:
+  # - `Muro.Family.Cone.sim-init`, `sim-step`, `sim-reach`: every full
+  #   step maps to 0 or 1 step of the cone-reduced model (`cStep`,
+  #   `cArriveHeld`, `cGhost`, `cSeal`), preserving `Sim`.
+  # - `Muro.Family.Cone.sim-row-count`, `sim-shrink`: the cone state
+  #   keeps only rows of kept kinds (`length (rows c) ≤ length (rows s)`).
+  # - `Muro.Family.Cone.sim-sat`: every `ConeProp` (boolean connectives
+  #   and `opened`, `held`, `some_resolved`, `earlier_resolved`,
+  #   `opened_once`, `resolved_once`, `member`) agrees on related states.
+  # - `Muro.Family.Cone.cone-always-sound` (and `-unbounded`) and
+  #   `Muro.Family.Cone.cone-obligation-sound` (and `-unbounded`):
+  #   any `always` property over `ConeProp`, and any `for every key`
+  #   obligation, that holds on every reachable state of the cone model
+  #   holds on every reachable state of the full family.
+  #
+  # What remains trusted: that this Elixir search (`compose/9`,
+  # `prepare_smaller/3`, `holds/3`) mirrors `Muro.Family.Unified` and
+  # `Muro.Family.Cone` (plus the fixed instance script and meeting
+  # internals). A new step kind, or a guard whose result (not only
+  # whether its step is enabled) reads a dropped slot, must be added to
+  # `Muro.Family.Unified`/`Muro.Family.Cone` and checked there, or
   # decided on the full search.
 
   @doc """
   How `always` formulas over a keyed family are decided:
   `--family-search`, stored as the `:family_search` application value.
-  `:full` (the default) decides each on the one full search. `:cone`
-  decides each on a smaller model first and uses the full search only
-  when that model does not show it holds.
+  `:cone` (the default) decides each reducible `always` formula and
+  `for every key` obligation on a smaller model first and uses the full
+  search only when that model does not show it holds. `:full` decides
+  every formula on the one full search. `eventually` and `leads_to`
+  always use the full search.
   """
-  def search_mode, do: Application.get_env(:muro, :family_search, :full)
+  def search_mode, do: Application.get_env(:muro, :family_search, :cone)
 
   @doc false
   # A lazy family search for `:cone`. The full search is built at most

@@ -15,7 +15,7 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check --json path.muro
       mix muro.check --json --fuel 10000 path.muro
       mix muro.check --max-states 2000000 path.muro
-      mix muro.check --family-search cone path.muro
+      mix muro.check --family-search full path.muro
       mix muro.check --expect-refused NAME path.muro
       mix muro.check --expect-refused NAME --against main.muro path.muro
 
@@ -51,15 +51,16 @@ defmodule Mix.Tasks.Muro.Check do
   That is not acceptance.
 
   `--family-search full|cone` says how a keyed family's `always`
-  formulas are decided. `full`, the default, decides every formula on
-  one search of the fixed script. `cone` decides each `always` formula,
-  and each `for every key` step, on a smaller model that keeps only the
-  kinds and once steps it reads, and prints `holds in N reachable states
-  of its smaller model`. A formula that does not hold there, or that
-  cone does not reduce, is decided on the full search. Once a formula
-  falls back to the full search and that search fits under
-  `--max-states`, the family's later formulas and its `for every key`
-  obligation are decided on it too, without a smaller model. See
+  formulas are decided. `cone`, the default, decides each `always`
+  formula, and each `for every key` step, on a smaller model that keeps
+  only the kinds and once steps it reads, and prints `holds in N
+  reachable states of its smaller model`. A formula that does not hold
+  there, or that cone does not reduce, is decided on the full search.
+  Once a formula falls back to the full search and that search fits
+  under `--max-states`, the family's later formulas and its `for every
+  key` obligation are decided on it too, without a smaller model.
+  `full` decides every formula on one search of the fixed script.
+  `eventually` and `leads_to` always use the full search. See
   `manual/temporal.md`.
 
   `--expect-refused NAME` checks one book that must be refused. Repeat

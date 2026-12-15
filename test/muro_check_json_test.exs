@@ -522,8 +522,8 @@ defmodule Muro.CheckJsonTest do
     end)
 
     path = "examples/keyed-publish.muro"
-    {0, _, full} = check(["--json", path])
-    {0, _, cone} = check(["--json", "--family-search", "cone", path])
+    {0, _, full} = check(["--json", "--family-search", "full", path])
+    {0, _, cone} = check(["--json", path])
 
     statuses = fn doc ->
       Enum.map(file!(doc, path)["definitions"], &{&1["name"], &1["status"]})
@@ -566,7 +566,7 @@ defmodule Muro.CheckJsonTest do
 
     rollback = "examples/keyed-rollback.muro"
 
-    for flags <- [[], ["--family-search", "cone"]] do
+    for flags <- [[], ["--family-search", "full"]] do
       {1, _, doc} = check(["--json", "--max-states", "5"] ++ flags ++ [rollback])
       file = file!(doc, rollback)
       assert file["status"] == "failed"

@@ -137,13 +137,14 @@ defmodule Muro.FamilyConeTest do
         )
 
     for path <- books do
-      full = check(path, [])
-      cone = check(path, ["--family-search", "cone"])
+      full = check(path, ["--family-search", "full"])
+      cone = check(path, [])
       assert elem(full, 0) == :ok, path
       assert verdicts(full) == verdicts(cone), path
+      assert cone == check(path, ["--family-search", "cone"]), path
     end
 
-    {:ok, out, _} = check(three, ["--family-search", "cone"])
+    {:ok, out, _} = check(three, [])
 
     assert out =~
              "drop_legacy: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)\n"
@@ -160,8 +161,8 @@ defmodule Muro.FamilyConeTest do
 
   test "a false always is refuted under cone with the full search's counterexample", %{dir: dir} do
     path = write(dir, "false.muro", @three <> @false_formulas)
-    {:raise, _, full} = check(path, [])
-    {:raise, _, cone} = check(path, ["--family-search", "cone"])
+    {:raise, _, full} = check(path, ["--family-search", "full"])
+    {:raise, _, cone} = check(path, [])
     assert cone == full
     assert cone =~ "backfill-after-contract: always ((opened a backfill) implies"
     assert cone =~ "member-contracted: always ((member a) implies"
@@ -170,14 +171,14 @@ defmodule Muro.FamilyConeTest do
 
   test "a formula its smaller model does not show is decided on the full search", %{dir: dir} do
     path = write(dir, "through.muro", @three <> @through)
-    {:ok, full, _} = check(path, [])
-    {:ok, cone, _} = check(path, ["--family-search", "cone"])
+    {:ok, full, _} = check(path, ["--family-search", "full"])
+    {:ok, cone, _} = check(path, [])
     [line] = Regex.run(~r/temporal contract-after-expand: [^\n]*\n/, full)
     assert cone =~ line
     refute line =~ "smaller model"
   end
 
-  test "lemmas check the migration book with no search, and cone checks a non-lemma formula on it", %{
+  test "lemmas check the migration book with no search, and cone checks a non-lemma formula on it by default", %{
     dir: dir
   } do
     path = write(dir, "migration.muro", @migration)
@@ -211,25 +212,62 @@ defmodule Muro.FamilyConeTest do
     refute out =~ "reachable states"
 
     # Adding a compound non-lemma `always` formula exceeds `--max-states`
-    # under full search and succeeds on its smaller model under `cone`.
+    # under full search and succeeds on its smaller model by default (cone).
     with_compound = write(dir, "migration_compound.muro", @migration <> @compound)
-    {:raise, _, err} = check(with_compound, ["--max-states", "100000"])
+    {:raise, _, err} = check(with_compound, ["--family-search", "full", "--max-states", "100000"])
     assert err =~ "more than 100000 reachable states"
 
-    {:ok, cout, ""} =
-      check(with_compound, ["--family-search", "cone", "--max-states", "100000"])
+    {:ok, cout, ""} = check(with_compound, ["--max-states", "100000"])
 
     assert cout =~
              ~r/temporal compare-needs-both: holds in \d+ reachable states of its smaller model/
   end
 
-  test "the default is full, and its output has no smaller model line", %{dir: dir} do
+  test "the default is cone, --family-search full uses full search, and liveness stays on full", %{
+    dir: dir
+  } do
     path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
     default = check(path, [])
-    assert default == check(path, ["--family-search", "full"])
+    assert default == check(path, ["--family-search", "cone"])
     {:ok, out, ""} = default
-    refute out =~ "smaller model"
-    assert out =~ ~r/temporal backfill-and-not-held-expand: holds in \d+ reachable states, \d+ transitions\n/
+    assert out =~ "temporal backfill-and-not-held-expand: holds in 247 reachable states of its smaller model"
+
+    {:ok, full_out, ""} = check(path, ["--family-search", "full"])
+    refute full_out =~ "smaller model"
+    assert full_out =~ ~r/temporal backfill-and-not-held-expand: holds in \d+ reachable states, \d+ transitions\n/
+
+    # Liveness (`leads_to` / `eventually`) stays on the full search under default cone mode.
+    live_path =
+      write(
+        dir,
+        "three_live.muro",
+        """
+        data Step : Type where
+          expand : Step
+          backfill : Step
+          contract : Step
+
+        #{@meeting}
+        family migration : deploy per key of Step
+          expand never held
+          backfill held until expand resolved
+          contract held until backfill resolved
+
+        temporal expand-resolves : migration :=
+          forall (k : key). (opened k expand) leads_to (some_resolved k expand)
+        temporal expand-eventually : migration :=
+          forall (k : key). eventually (some_resolved k expand)
+        """
+      )
+
+    {:ok, live_out, ""} = check(live_path, [])
+    {:ok, live_full, ""} = check(live_path, ["--family-search", "full"])
+
+    for name <- ~w(expand-resolves expand-eventually) do
+      [live_line] = Regex.run(~r/temporal #{name}: [^\n]*\n/, live_out)
+      assert live_full =~ live_line
+      refute live_line =~ "smaller model"
+    end
   end
 
   test "--family-search takes full or cone" do
@@ -248,32 +286,32 @@ defmodule Muro.FamilyConeTest do
     {:raise, _, _} = check(path, ["--max-states", "5"])
     assert check(path, []) == {:ok, default, ""}
 
-    {:raise, _, _} = check(path, ["--family-search", "cone", "--fuel", "0"])
-    assert Muro.Family.Graph.search_mode() == :full
+    {:raise, _, _} = check(path, ["--family-search", "full", "--fuel", "0"])
+    assert Muro.Family.Graph.search_mode() == :cone
 
-    {:ok, cone, ""} = check(path, ["--family-search", "cone"])
-    assert cone =~ "smaller model"
+    {:ok, full, ""} = check(path, ["--family-search", "full"])
+    refute full =~ "smaller model"
     assert check(path, []) == {:ok, default, ""}
   end
 
   test "a run uses the configured values and gives them back", %{dir: dir} do
     path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
-    Application.put_env(:muro, :family_search, :cone)
+    Application.put_env(:muro, :family_search, :full)
     Application.put_env(:muro, :family_max_states, 5)
 
     {:raise, _, err} = check(path, [])
     assert err =~ "more than 5 reachable states"
-    assert Application.get_env(:muro, :family_search) == :cone
+    assert Application.get_env(:muro, :family_search) == :full
     assert Application.get_env(:muro, :family_max_states) == 5
 
-    {:ok, out, ""} = check(path, ["--family-search", "full", "--max-states", "100000"])
-    refute out =~ "smaller model"
-    assert Application.get_env(:muro, :family_search) == :cone
+    {:ok, out, ""} = check(path, ["--family-search", "cone", "--max-states", "100000"])
+    assert out =~ "smaller model"
+    assert Application.get_env(:muro, :family_search) == :full
     assert Application.get_env(:muro, :family_max_states) == 5
 
     Application.delete_env(:muro, :family_search)
     Application.delete_env(:muro, :family_max_states)
-    {:ok, _, ""} = check(path, ["--family-search", "cone", "--max-states", "5000"])
+    {:ok, _, ""} = check(path, ["--family-search", "full", "--max-states", "50000"])
     assert Application.fetch_env(:muro, :family_search) == :error
     assert Application.fetch_env(:muro, :family_max_states) == :error
   end

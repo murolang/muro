@@ -27,9 +27,9 @@ defmodule Muro.CLI.Check do
         name: :family_search,
         type: :string,
         value: "full|cone",
-        default: "full",
+        default: "cone",
         doc:
-          "How a keyed family's always formulas are decided. full builds one search of the fixed script and decides every formula on it. cone decides each always formula, and each for every key step, on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas and its for every key obligation are decided on it too, without a smaller model. eventually and leads_to always use the full search."
+          "How a keyed family's always formulas are decided. cone (the default) decides each always formula, and each for every key step, on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas and its for every key obligation are decided on it too, without a smaller model. full builds one search of the fixed script and decides every formula on it. eventually and leads_to always use the full search."
       },
       %{
         name: :expect_refused,
