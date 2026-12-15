@@ -136,6 +136,7 @@ defmodule Muro.FamilySharedSearchTest do
 
       {result, names} = searches(fn -> Check.check_sig(book) end)
       assert result == :ok
+
       # `slots` is discharged by lemmas with no search; `rollout` searches once for `cleanup-stays`.
       assert names == ["rollout"]
       printed = holds_lines()

@@ -4797,7 +4797,9 @@ defmodule Muro.Check do
 
       :ok ->
         case find_family(book, meeting) do
-          nil -> temporal_report(d, Muro.Temporal.judge(book, d, fuel))
+          nil ->
+            temporal_report(d, Muro.Temporal.judge(book, d, fuel))
+
           family ->
             verdict = Muro.Family.judge_formula(book, family, formula)
             temporal_report(d, verdict, family_extra_notes(book, family, d, verdict))
@@ -6560,6 +6562,7 @@ defmodule Muro.Check do
         if match?({:ok, _, _}, verdict) or match?({:lemma, _}, verdict),
           do: Map.put(found, d.name, verdict),
           else: found
+
       {{i, temporal_report(d, verdict, family_extra_notes(book, family, d, verdict))}, found}
     end)
   end

@@ -122,6 +122,7 @@ defmodule Muro.FamilyLemmasTest do
     lines = Check.temporal_lines()
     assert "temporal l1-open: holds by the hold rule (Muro.Family.Unified.until-open)" in lines
     assert "temporal l1-res: holds by the hold rule (Muro.Family.Unified.until-resolved)" in lines
+
     assert "temporal l2-open: holds by the hold rule (Muro.Family.Unified.until-once-open)" in lines
 
     assert "temporal l2-res: holds by the hold rule (Muro.Family.Unified.until-once-resolved)" in lines

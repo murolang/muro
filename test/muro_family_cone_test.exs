@@ -178,9 +178,10 @@ defmodule Muro.FamilyConeTest do
     refute line =~ "smaller model"
   end
 
-  test "lemmas check the migration book with no search, and cone checks a non-lemma formula on it by default", %{
-    dir: dir
-  } do
+  test "lemmas check the migration book with no search, and cone checks a non-lemma formula on it by default",
+       %{
+         dir: dir
+       } do
     path = write(dir, "migration.muro", @migration)
 
     # All 6 declarations and the `for every key` obligation are discharged
@@ -223,18 +224,23 @@ defmodule Muro.FamilyConeTest do
              ~r/temporal compare-needs-both: holds in \d+ reachable states of its smaller model/
   end
 
-  test "the default is cone, --family-search full uses full search, and liveness stays on full", %{
-    dir: dir
-  } do
+  test "the default is cone, --family-search full uses full search, and liveness stays on full",
+       %{
+         dir: dir
+       } do
     path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
     default = check(path, [])
     assert default == check(path, ["--family-search", "cone"])
     {:ok, out, ""} = default
-    assert out =~ "temporal backfill-and-not-held-expand: holds in 247 reachable states of its smaller model"
+
+    assert out =~
+             "temporal backfill-and-not-held-expand: holds in 247 reachable states of its smaller model"
 
     {:ok, full_out, ""} = check(path, ["--family-search", "full"])
     refute full_out =~ "smaller model"
-    assert full_out =~ ~r/temporal backfill-and-not-held-expand: holds in \d+ reachable states, \d+ transitions\n/
+
+    assert full_out =~
+             ~r/temporal backfill-and-not-held-expand: holds in \d+ reachable states, \d+ transitions\n/
 
     # Liveness (`leads_to` / `eventually`) stays on the full search under default cone mode.
     live_path =
