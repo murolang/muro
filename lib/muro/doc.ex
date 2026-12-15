@@ -23,36 +23,48 @@ defmodule Muro.Doc do
   in this book or in an import, reports both that clause and the first.
   """
   def failures(book) when is_list(book) do
+    book
+    |> failures_at()
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  @doc """
+  One {position, item} pair for each refused clause, position being the
+  clause's index in the book. Sorted by position.
+  """
+  def failures_at(book) when is_list(book) do
     defined = defined(book)
 
     {_, items} =
-      Enum.reduce(book, {%{}, []}, fn
-        %{kind: :doc, name: name} = d, {seen, acc} ->
+      book
+      |> Enum.with_index()
+      |> Enum.reduce({%{}, []}, fn
+        {%{kind: :doc, name: name} = d, at}, {seen, acc} ->
           cond do
             not MapSet.member?(defined, name) ->
-              {seen, acc ++ [item(d, "doc #{name}: not a definition in scope")]}
+              {seen, acc ++ [{at, item(d, "doc #{name}: not a definition in scope")}]}
 
             Map.has_key?(seen, name) ->
-              {first, reported?} = Map.fetch!(seen, name)
+              {first_at, first, reported?} = Map.fetch!(seen, name)
 
               acc =
                 if reported? do
-                  acc ++ [item(d, dup(name))]
+                  acc ++ [{at, item(d, dup(name))}]
                 else
-                  acc ++ [item(first, dup(name)), item(d, dup(name))]
+                  acc ++ [{first_at, item(first, dup(name))}, {at, item(d, dup(name))}]
                 end
 
-              {Map.put(seen, name, {first, true}), acc}
+              {Map.put(seen, name, {first_at, first, true}), acc}
 
             true ->
-              {Map.put(seen, name, {d, false}), acc}
+              {Map.put(seen, name, {at, d, false}), acc}
           end
 
         _, acc ->
           acc
       end)
 
-    items
+    Enum.sort_by(items, &elem(&1, 0))
   end
 
   @doc """
@@ -66,6 +78,7 @@ defmodule Muro.Doc do
   """
   def partition(decls, entry) when is_list(decls) do
     entry_names = entry_defined(decls, entry)
+    scoped = Muro.Prelude.for_check(decls)
 
     {local, imported, _} =
       Enum.reduce(decls, {%{}, [], MapSet.new()}, fn
@@ -78,7 +91,7 @@ defmodule Muro.Doc do
             if MapSet.member?(entry_names, name) do
               {Map.put(local, name, text), imported, seen}
             else
-              case book_of(name, decls) do
+              case book_of(name, scoped) do
                 nil -> {local, imported, seen}
                 book -> {local, imported ++ [doc_row(name, book, text)], seen}
               end
@@ -95,7 +108,7 @@ defmodule Muro.Doc do
   @doc """
   The equation a `refl` proof of `{f args ≡ c : T}` states, or nil.
 
-  `f` is a defined function applied to one or more closed literals, and
+  `f` is a defined run function applied to one or more closed literals, and
   `c` is a closed literal. A literal is a natural, `true`, `false`,
   `tt`, `suc` of a literal, or a data constructor applied to literals.
   Anything else is nil. The shape is the term as written.
@@ -104,7 +117,7 @@ defmodule Muro.Doc do
     with :rfl <- Map.get(decl, :body),
          {:idt, _ty, left, right} <- Map.get(decl, :type),
          {{:var, name}, [_ | _] = args} <- spine(left),
-         true <- function?(name, decls) do
+         true <- function?(name, Muro.Prelude.for_check(decls)) do
       ctors = constructors(decls)
 
       with {:ok, encoded} <- encode_all(args, ctors),
@@ -161,11 +174,8 @@ defmodule Muro.Doc do
 
   defp book_of(name, decls) do
     case Enum.find(decls, &(definition?(&1) and &1.name == name)) do
-      nil ->
-        if Enum.any?(Muro.Prelude.book(), &(Map.get(&1, :name) == name)), do: "prelude"
-
-      d ->
-        file_book(Map.get(d, :file))
+      nil -> nil
+      d -> if prelude?(d), do: "prelude", else: file_book(Map.get(d, :file))
     end
   end
 
@@ -182,19 +192,15 @@ defmodule Muro.Doc do
 
   defp function?(name, decls) do
     case Enum.find(decls, &(definition?(&1) and &1.name == name)) do
-      nil -> prelude_function?(name)
+      nil -> false
       d -> term_function?(d)
     end
-  end
-
-  defp prelude_function?(name) do
-    Enum.any?(Muro.Prelude.book(), &(term_function?(&1) and &1.name == name))
   end
 
   # An ordinary def. A data type, an axiom, and a session hide a prelude
   # function of the same name and are not themselves called in an equation.
   defp term_function?(d) do
-    Map.get(d, :kind) == nil and Map.get(d, :mode) in [:run, :spec, :evidence] and
+    Map.get(d, :kind) == nil and Map.get(d, :mode) == :run and
       Map.has_key?(d, :body)
   end
 

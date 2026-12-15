@@ -905,6 +905,90 @@ defmodule Muro.CheckJsonTest do
     assert Enum.all?(refused_file["diagnostics"], &(&1["path"] == nil))
   end
 
+  test "doc failures follow earlier type errors in plain and JSON reports" do
+    path =
+      write!(
+        "doc-order.muro",
+        "def bad : run Nat := tt\ndoc missing \"x\"\ndef bad2 : run Nat := tt\n"
+      )
+
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [1, 2, 3]
+
+    # JSON lists definitions in source order, each with its messages,
+    # and the doc refusal among the diagnostics. Each carries its line.
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert Enum.map(file["definitions"], & &1["name"]) == ["bad", "bad2"]
+    assert message_lines(defn!(file, "bad")) == [1]
+    assert message_lines(defn!(file, "bad2")) == [3]
+    assert diagnostic_lines(file) == [2]
+  end
+
+  test "duplicate docs of a prelude name print at their clauses, before a later error" do
+    path =
+      write!("doc-plus-twice.muro", "doc plus \"a\"\ndoc plus \"b\"\ndef bad : run Nat := tt\n")
+
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [1, 2, 3]
+
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert diagnostic_lines(file) == [1, 2]
+    assert message_lines(defn!(file, "bad")) == [3]
+  end
+
+  test "duplicate docs of a prelude name print at their clauses, around an earlier error" do
+    path =
+      write!("doc-plus-split.muro", "doc plus \"a\"\ndef bad : run Nat := tt\ndoc plus \"b\"\n")
+
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [1, 2, 3]
+    assert plain =~ ~r/1:1: doc plus.*\n\n.*2:1: bad body.*\n\n.*3:1: doc plus/s
+
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert diagnostic_lines(file) == [1, 3]
+    assert message_lines(defn!(file, "bad")) == [2]
+  end
+
+  defp plain_lines(plain) do
+    ~r/\.muro:(\d+):\d+: /
+    |> Regex.scan(plain)
+    |> Enum.map(fn [_, line] -> String.to_integer(line) end)
+  end
+
+  defp message_lines(defn) do
+    Enum.map(defn["messages"], &get_in(&1, ["range", "start", "line"]))
+  end
+
+  defp diagnostic_lines(file) do
+    Enum.map(file["diagnostics"], &get_in(&1, ["range", "start", "line"]))
+  end
+
+  test "metadata respects hidden prelude and only names run functions" do
+    path =
+      write!("doc-scope.muro", """
+      def plus : run Π (n : Nat) → Π (m : Nat) → Nat :=
+        λ (n : Nat) → λ (m : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => m
+            | suc np => suc(plus np m)
+      doc plus_suc "x"
+      def t : evidence {plus_suc 1 1 ≡ 2 : Nat} := refl
+      def h : evidence {sym 1 ≡ 1 : Nat} := refl
+      def own : spec Π (n : Nat) → Nat := λ (n : Nat) → n
+      def q : evidence {own 1 ≡ 1 : Nat} := refl
+      """)
+
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain =~ "doc plus_suc: not a definition in scope"
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert file["docs"] == []
+    for name <- ["t", "h", "q"], do: refute(Map.has_key?(defn!(file, name), "equation"))
+  end
+
   test "the fixture readme names every book" do
     text = File.read!(Path.join(@dir, "README.md"))
 

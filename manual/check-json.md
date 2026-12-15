@@ -67,11 +67,11 @@ A `run` that depends on an axiom is `failed`. The message contains `a run depend
 
 `docs` is an array on the file. It lists the `doc` clauses written in the entry file whose name is defined in another file, or in the prelude. Each object has `name`, `book`, and `text`, in that order when this Elixir version writes the object. `book` is `prelude` for a prelude name, the `std:` id for a standard-library file, or the defining file's path relative to the working directory. A clause written in an imported file is not an entry of the importer. It appears when that file is the one checked. The array is present when it is empty. A name that is not a definition is a diagnostic, and it is not an entry. A later clause for a name already listed does not replace the first text.
 
-The clause is erased. The plain command does not print it. Every code backend emits the book it would emit without the clause.
+The clause is erased. The plain command does not print it. Every code backend emits the same code without the clause, apart from the book hash in the headers of the equation test backends.
 
 ## Equation
 
-`equation` is present when the definition's type is `{f args ≡ c : T}` and the body is `refl`. `f` is a defined function. Each argument, and `c`, is a closed literal. A literal is a natural number, which is a JSON number, or `true` or `false`, which are JSON true and false, or `tt`, which is `{"con": "tt", "args": []}`, or `suc` of a literal, which is `{"con": "suc", "args": […]}`, or a data constructor applied to literals, which is `{"con": "<name>", "args": […]}`. A constructor with no arguments has `"args": []`. The object is `fn`, `args`, and `is`. `fn` is the function's name. `args` are the arguments in order. `is` is `c`.
+`equation` is present when the definition's type is `{f args ≡ c : T}` and the body is `refl`. `f` is a defined `run` function applied to at least one argument. Each argument, and `c`, is a closed literal. A literal is a natural number, which is a JSON number, or `true` or `false`, which are JSON true and false, or `tt`, which is `{"con": "tt", "args": []}`, or `suc` of a literal, which is `{"con": "suc", "args": […]}`, or a data constructor applied to literals, which is `{"con": "<name>", "args": […]}`. A constructor with no arguments has `"args": []`. The object is `fn`, `args`, and `is`. `fn` is the function's name. `args` are the arguments in order. `is` is `c`.
 
 The field is that term as written. It is not a value the checker computed. `{plus 1 1 ≡ 2 : Nat}` has `"is": 2`. `{plus 1 1 ≡ plus 0 2 : Nat}` has no `equation`: the right side is not a literal. A type that wraps the equation in an arrow has no `equation`. A body other than `refl` has no `equation`. Any other shape omits the key.
 

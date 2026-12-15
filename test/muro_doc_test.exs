@@ -338,6 +338,19 @@ defmodule Muro.DocTest do
     assert diagram =~ "go([\"go<br/>a#58;b #35;x\"])"
   end
 
+  test "conversion errors retain doc failures in book order" do
+    assert {:ok, book} =
+             Parser.parse("doc missing \"x\"\ndef a : run Nat := 0\ndef a : run Nat := 1\n")
+
+    assert {:failures, items} = Check.failure_report(Muro.Prelude.for_check(book))
+
+    assert Enum.map(items, & &1.message) == [
+             "1:1: doc missing: not a definition in scope",
+             "2:1: duplicate name a",
+             "3:1: duplicate name a"
+           ]
+  end
+
   test "a doc clause documents a name, and a constructor is not one" do
     assert {:ok, [%{name: "unit"}, %{kind: :doc, name: "unit", text: "kept"}]} =
              Parser.parse("def unit : run Nat := 0\ndoc unit \"kept\"\n")
