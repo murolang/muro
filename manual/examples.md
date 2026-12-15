@@ -571,7 +571,7 @@ temporal front-before-worker : rollout :=
   forall (k : key). always ((some_resolved k worker) implies (resolved k front))
 ```
 
-The book also states `always ((some_resolved k worker) implies (some_resolved k front))` and `always ((some_resolved k worker) implies (always (some_resolved k worker)))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then `front-before-worker` holding in 247 reachable states, 543 transitions with `front-before-worker: depends on script instance count (resolved front has 1 instance on key a)`, `some-front-before-worker` discharged by `Muro.Family.Unified.until-resolved`, and `worker-stays` holding in 247 reachable states, 543 transitions. See [Temporal](temporal.md#a-keyed-family).
+The book also states `always ((some_resolved k worker) implies (some_resolved k front))` and `always ((some_resolved k worker) implies (always (some_resolved k worker)))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then `front-before-worker` holding in 247 reachable states, 543 transitions with `front-before-worker: depends on script instance count (resolved front has 1 instance on key a and 1 instance on key b)`, `some-front-before-worker` discharged by `Muro.Family.Unified.until-resolved`, and `worker-stays` holding in 247 reachable states, 543 transitions. See [Temporal](temporal.md#a-keyed-family).
 
 ## keyed-publish.muro
 
