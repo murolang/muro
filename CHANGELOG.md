@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.6
 
 `examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
 
@@ -8,7 +8,9 @@
 
 ### Package
 
-- `test/fixtures/emit-examples.digest`: one line for `examples/tsort.muro`.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.6, with one line for `examples/tsort.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.28.6"}`.
+- Version 0.28.6.
 
 ## 0.28.3
 
