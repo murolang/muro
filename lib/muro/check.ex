@@ -236,6 +236,7 @@ defmodule Muro.Check do
               :relay,
               :import,
               :param,
+              :doc,
               :prefix
             ],
        do: false
@@ -6162,6 +6163,7 @@ defmodule Muro.Check do
     # refuses them. Only `Muro.Load` passes `:open`, and only when the
     # exunit entry points asked for it.
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
+    doc_items = Muro.Doc.failures(named_book)
 
     case Ast.book_to_db(named_book, db_opts) do
       {:error, message} ->
@@ -6212,7 +6214,7 @@ defmodule Muro.Check do
             {:error, items, lines} -> {items, lines}
           end
 
-        items = decl_items ++ axiom_items
+        items = doc_items ++ decl_items ++ axiom_items
 
         notes =
           Enum.flat_map(outcomes, fn

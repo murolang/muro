@@ -40,7 +40,7 @@ defmodule Muro.DocTest do
     refute Enum.any?(bare_view.nodes, &Map.has_key?(&1, :doc))
   end
 
-  test "doc stays an identifier except before a string in those two places" do
+  test "doc stays an identifier except in a doc string position" do
     assert {:ok, [defn]} = Parser.parse("def doc : run Nat := 0\n")
     assert defn.name == "doc"
 
@@ -336,6 +336,69 @@ defmodule Muro.DocTest do
     assert {:ok, diagram} = FamilyOutline.mermaid(book)
     assert diagram =~ "drained[\"drained<br/>say #34;hi#34; #38; #60;go#62;\"]"
     assert diagram =~ "go([\"go<br/>a#58;b #35;x\"])"
+  end
+
+  test "a doc clause documents a name, and a constructor is not one" do
+    assert {:ok, [%{name: "unit"}, %{kind: :doc, name: "unit", text: "kept"}]} =
+             Parser.parse("def unit : run Nat := 0\ndoc unit \"kept\"\n")
+
+    assert {:ok, book} = Parser.parse("def unit : run Nat := 0\ndoc unit \"kept\"\n")
+    assert :ok = Check.check_sig(Muro.Prelude.for_check(book))
+
+    assert {:ok, bare} = Parser.parse("def unit : run Nat := 0\n")
+    assert {:ok, db} = Ast.book_to_db(book)
+    assert {:ok, bare_db} = Ast.book_to_db(bare)
+    assert forget_span(db) == forget_span(bare_db)
+
+    assert {:ok, [session]} = Parser.parse("session box := send doc end\n")
+    assert session.kind == :session
+
+    color = "data Color : Type where\n  red : Color\ndoc red \"the warm one\"\n"
+    assert {:ok, [data, clause]} = Parser.parse(color)
+    assert data.kind == :data
+    assert clause.kind == :doc
+    assert clause.name == "red"
+    assert {:ok, db} = Ast.book_to_db([data, clause])
+    assert {:ok, bare_db} = Ast.book_to_db([data])
+    assert forget_span(db) == forget_span(bare_db)
+
+    assert {:failures, items} = Check.failure_report(Muro.Prelude.for_check([data, clause]))
+
+    assert Enum.map(items, & &1.message) == [
+             "3:1: doc red: not a definition in scope"
+           ]
+
+    assert {:error, msg} = Parser.parse(~S(doc unit "a\u{2028}b"))
+    assert msg =~ "a doc is one line"
+    assert {:error, msg} = Parser.parse(~S(doc unit "hello #{name}"))
+    assert msg =~ "a doc has no interpolation"
+
+    assert {:ok, [%{kind: :doc, text: "café"}]} = Parser.parse(~S(doc unit "caf\u{e9}"))
+  end
+
+  test "a doc clause is erased from the book every backend emits" do
+    dir = Path.join(System.tmp_dir!(), "muro-doc-clause-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "book.muro")
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    noted_src = """
+    def unit : run Nat := 0
+    doc unit "a local definition"
+    """
+
+    plain_src = """
+    def unit : run Nat := 0
+    """
+
+    File.write!(path, noted_src)
+    assert {:ok, loaded} = Muro.Load.file(path)
+    refute Enum.any?(loaded, &(Map.get(&1, :kind) == :doc))
+
+    noted = shot(path, noted_src)
+    plain = shot(path, plain_src)
+    assert_same_code(noted, plain)
+    refute code_text(noted) =~ "a local definition"
   end
 
   test "emitted code matches the same book without docs" do

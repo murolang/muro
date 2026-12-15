@@ -638,6 +638,8 @@ defmodule Muro.Ast do
   path passes `:open`.
   """
   def book_to_db(book, opts \\ []) when is_list(book) and is_list(opts) do
+    book = Muro.Doc.strip(book)
+
     with :ok <- unique_names(book) do
       book_to_db_entries(book, Keyword.get(opts, :params, :closed))
     end
@@ -654,6 +656,9 @@ defmodule Muro.Ast do
     Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
       result =
         cond do
+          Map.get(d, :kind) == :doc ->
+            :drop
+
           Map.get(d, :kind) == :import ->
             {:error, import_left(d)}
 
@@ -698,6 +703,7 @@ defmodule Muro.Ast do
         end
 
       case result do
+        :drop -> {:cont, {:ok, acc}}
         {:ok, d1} -> {:cont, {:ok, [d1 | acc]}}
         err -> {:halt, err}
       end
@@ -723,6 +729,7 @@ defmodule Muro.Ast do
   end
 
   defp entry_names(%{kind: :import}), do: []
+  defp entry_names(%{kind: :doc}), do: []
   defp entry_names(%{kind: :move}), do: []
   # A repr names the data type again. The data entry already owns that name.
   defp entry_names(%{kind: :repr}), do: []
