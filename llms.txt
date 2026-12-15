@@ -87,7 +87,7 @@ Current release: 0.28.3.
 - [Synthesis](https://muro-lang.dev/docs/synth): `mix muro.synth` searches a version space of predicate programs on a checked environment.
 - [Fill](https://muro-lang.dev/docs/fill): `mix muro.fill` writes one definition body by search. The checker decides.
 - [Traces](https://muro-lang.dev/docs/trace): `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces.
-- [Check JSON](https://muro-lang.dev/docs/check-json): `muro check --json` writes one JSON document. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded.
+- [Check JSON](https://muro-lang.dev/docs/check-json): `muro check --json` writes one JSON document. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A definition may include `doc`, `equation`, and `refutes`.
 - [Mutation](https://muro-lang.dev/docs/mutate): `mix muro.mutate` reports which evidence fails when a `run` definition changes.
 - [Visual explorer](https://muro-lang.dev/docs/explorer): `muro_visor` draws a checked book. The compiler does not start the explorer.
 - [Committed modules](https://muro-lang.dev/docs/gen): A manifest names each book and target. `mix muro.gen` writes them. `--check` fails when the file and the book disagree. A `[[refused]]` entry names a book that must fail the requirements in `breaks`. Nothing is emitted for it.

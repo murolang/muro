@@ -2,7 +2,7 @@
 title: Check JSON
 slug: check-json
 order: 38
-summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded.
+summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded. A definition may include doc, equation, and refutes.
 ---
 
 # Check JSON
@@ -29,7 +29,7 @@ The books in `test/fixtures/check-json/` are the ones an external adapter runs. 
 
 `schema` is `muro.check/v1`. `version` is the muro version that ran, the text `mix muro --version` prints after `Muro v`. `files` is one object per book.
 
-A file object has `path`, `version`, `status`, `diagnostics`, and `definitions`.
+A file object has `path`, `version`, `status`, `diagnostics`, `definitions`, and `docs`.
 
 `path` is the path as given on the command. The built-in book has `path` null. `version` is the same version as the document. `definitions` lists the entry book's declarations in source order. An `import` is omitted. Prelude definitions are omitted. `diagnostics` holds the messages that are not attached to one of those declarations.
 
@@ -37,7 +37,7 @@ A file object has `path`, `version`, `status`, `diagnostics`, and `definitions`.
 
 ## Definition
 
-A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`, and `parties`.
+A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`, and `parties`. It may also have `doc`, `equation`, and `refutes`. A key that does not apply is absent. It is not null.
 
 `name` is the declaration name, or null when the declaration has none. `kind` is `spec`, `run`, or `evidence` for a definition. `run internal` is `run`. Every other declaration uses the parser's kind atom: `data`, `session`, `conform`, `meet`, `choreography`, `family`, `axiom`, and the rest as recorded. A session is `session`.
 
@@ -60,6 +60,24 @@ A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`,
 - The checker recorded `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. The line is recorded for an accepted declaration even when another declaration fails. An accepted declaration that depends on an axiom is `unknown`. The plain command prints these lines only when the book is accepted.
 
 A `run` that depends on an axiom is `failed`. The message contains `a run depends on`.
+
+## Doc
+
+`doc` is the text of a `doc` clause in this file that names this definition. The clause is `doc <name> "<one line>"`. The string is one line and is not interpolated. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any `\u{…}` spelling. The page is [Terms](language.md#the-book). The key is absent when this file does not document the name. A second clause for the same name refuses the book. The definition still carries the first text, and both clauses are errors.
+
+`docs` is an array on the file. It lists the `doc` clauses written in the entry file whose name is defined in another file, or in the prelude. Each object has `name`, `book`, and `text`, in that order when this Elixir version writes the object. `book` is `prelude` for a prelude name, the `std:` id for a standard-library file, or the defining file's path relative to the working directory. A clause written in an imported file is not an entry of the importer. It appears when that file is the one checked. The array is present when it is empty. A name that is not a definition is a diagnostic, and it is not an entry. A later clause for a name already listed does not replace the first text.
+
+The clause is erased. The plain command does not print it. Every code backend emits the book it would emit without the clause.
+
+## Equation
+
+`equation` is present when the definition's type is `{f args ≡ c : T}` and the body is `refl`. `f` is a defined function. Each argument, and `c`, is a closed literal. A literal is a natural number, which is a JSON number, or `true` or `false`, which are JSON true and false, or `tt`, which is `{"con": "tt", "args": []}`, or `suc` of a literal, which is `{"con": "suc", "args": […]}`, or a data constructor applied to literals, which is `{"con": "<name>", "args": […]}`. A constructor with no arguments has `"args": []`. The object is `fn`, `args`, and `is`. `fn` is the function's name. `args` are the arguments in order. `is` is `c`.
+
+The field is that term as written. It is not a value the checker computed. `{plus 1 1 ≡ 2 : Nat}` has `"is": 2`. `{plus 1 1 ≡ plus 0 2 : Nat}` has no `equation`: the right side is not a literal. A type that wraps the equation in an arrow has no `equation`. A body other than `refl` has no `equation`. Any other shape omits the key.
+
+## Refutes
+
+`refutes` is true when the type has at least one arrow and its final codomain is `Empty`, the status is `proved`, and the checker did not record `<name>: depends on <File.axiom>` for this name. `Empty` on its own has no `refutes`. An axiom is `unknown`, so it has no `refutes`. A definition that depends on an axiom is `unknown`, so it has no `refutes`. Otherwise the key is absent.
 
 ## Range
 
@@ -100,3 +118,19 @@ After a check the checker accepted, a name clash in the Elixir image is a file d
 ## Fixtures
 
 `test/fixtures/check-json/README.md` names each book and the result. `proved.muro` exits 0 and `ok` is `proved`. `failed.muro` exits 1 and `bad` is `failed`. `hole.muro` exits 1 and `goal` is `unknown` with reason `unsolved hole`. `fuel.muro` exits 0 at the default fuel, and `muro check --json --fuel 1` exits 1 with both definitions `unknown`. `mismatch.muro` exits 1: `wire` names both conforms, and `untold` names `alice` and `bob` on the `roles` line. `parse.muro` exits 1 with one diagnostic and no definitions. `slow.muro` spends the default fuel on `slow` and exits 1 with that definition `unknown`. The fuel bound stops the walk, and the command then exits.
+
+`doc_term.muro` documents the local run `unit`. Exit 0. `unit` carries that `doc`. `floor` does not. `docs` is empty.
+
+`doc_catalogue.muro` imports that file and documents `floor`. Exit 0. `definitions` is empty. `docs` names `floor`, the defining book, and the text.
+
+`doc_unknown.muro` documents a name that is not in scope. Exit 1. One diagnostic, `doc missing: not a definition in scope`. `docs` is empty.
+
+`doc_twice.muro` documents `unit` twice. Exit 1. `unit` is `failed`, its `doc` is the first sentence, and both clauses are messages.
+
+`doc_again.muro` imports `doc_term.muro` and documents `unit`, which that file already documents. Exit 1. The two diagnostics name both clauses. `docs` carries this file's sentence and the defining book.
+
+`doc_break.muro` puts a newline in the string. Exit 1. One diagnostic, `a doc is one line`.
+
+`doc_eq.muro` exits 0. `g-small` has a `doc` and an `equation` whose `is` is the constructor `refused`. `g-lim` has an `equation` whose `is` is `limited` applied to `3`. `g-plus` has an `equation` whose `is` is `2`. `g-pred` has an `equation` whose argument is `suc` of `0`. `g-bool` has an `equation` whose argument is false and whose `is` is true. `not-literal` is `proved` and has no `equation`. `clash` is `proved` and has `refutes` true.
+
+`doc_axiom.muro` exits 0. `gap` is an axiom. `via-axiom` depends on it and is `unknown`. Neither has `refutes`. The file status is `unknown`.
