@@ -55,8 +55,8 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "COMMANDS",
         Muro.CLI.Text.stack([
-          {"check [path.muro ...] [--fuel N]",
-           "Type-check one or more books, or the built-in book when no path is given. --expect-refused NAME requires that requirement to fail."},
+          {"check [path.muro ...] [--fuel N] [--json]",
+           "Type-check books, or the built-in book. --json writes muro.check/v1. --expect-refused NAME requires that requirement to fail."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
            "Emit elixir, c, rust, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",

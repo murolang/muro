@@ -1,12 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.28.4
 
 A keyed family's search stops at `--max-states` reachable states (default 1,000,000) and the family is refused with `more than N reachable states; the search stopped before it ran out of memory`. Its temporal declarations print the same message. Before, the search kept every state until the machine ran out of memory: the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula), seven kinds and three once steps, has more than 1,000,000 reachable states, and with `--max-states 5000000` its search fills a 2.5 GB memory limit in about 11 seconds. At the default bound the check stops in about 5 seconds at about 1 GB. A family that checked under 1,000,000 states checks as before. `muro check --max-states N` raises or lowers the bound. The page is [Limits](manual/limits.md#a-keyed-family).
 
 `muro check` and `mix muro.check` set `--max-states` and `--family-search` for that run only. An absent flag keeps the `:family_max_states` or `:family_search` application value, and the previous values come back when the run ends.
 
 `muro check --family-search cone` decides each `always` formula over a keyed family, and each `for every key` obligation, on a smaller model that keeps the kinds and once steps it reads. A dropped instance's arrival stays as a step that makes its key a member. A formula that holds there holds on the full search by an argument written in `lib/muro/family/graph.ex` and tested against the full search. It is not an Agda proof. Its line is `holds in N reachable states of its smaller model, M transitions`. A formula that does not hold there is decided on the full search, and that verdict is printed. `eventually`, `leads_to`, `resolved k kind`, a nested `always`, and a family marked `in order` or `dense` use the full search. The default, `--family-search full`, prints what it printed before. One search is held in memory at a time, the last smaller model or the full search, so memory does not grow with the number of formulas. Once a formula of a family falls back to the full search and that search fits, the family's later formulas and its obligation are decided on it too. The schema migration book in that page, refused at 1,000,000 states by the full search, checks under `cone` in under a second at about 120 MB, each formula on at most 300 states. The page is [Temporal](manual/temporal.md#a-smaller-model-for-each-formula).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.4.
+- `muro_visor` depends on `{:muro, "~> 0.28.4"}`.
+- Version 0.28.4.
+
+## 0.28.3
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
+
+`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A declaration name is the name the checker recorded. A name may contain `'` or end in `-`. An accepted declaration that depends on an axiom is `unknown` when another declaration fails. A `run` that depends on an axiom is `failed` in that book. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line, and a role name may contain `'`. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
+
+### Package
+
+- `test/fixtures/check-json/` holds the books an external adapter can run.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.3.
+- `muro_visor` depends on `{:muro, "~> 0.28.3"}`.
+- Version 0.28.3.
 
 ## 0.28.2
 

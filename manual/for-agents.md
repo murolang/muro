@@ -210,7 +210,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.2`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.4`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -223,7 +223,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.28.2.ez
+mix archive.install muro-0.28.4.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -320,7 +320,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.28.2
+Muro v0.28.4
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -418,14 +418,19 @@ muro check --fuel 20000 path.muro
 muro check --fuel 20000 a.muro b.muro
 muro check --expect-refused NAME path.muro
 muro check --expect-refused NAME --against main.muro path.muro
+muro check --json path.muro
+muro check --json --fuel 1 path.muro
 muro check --max-states 2000000 path.muro
 muro check --family-search cone path.muro
 mix muro.check path.muro
+mix muro.check --json path.muro
 mix muro.check a.muro b.muro
 mix muro.check --fuel 20000 path.muro
 ```
 
 `--fuel` is the checker's reduction bound. The default is `Muro.Check.default_fuel/0` (2000). The same bound applies to every file named on the command.
+
+`--json` writes one JSON document on standard output and leaves standard error empty. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A hole is `unknown`. An axiom is `unknown`. Out of fuel is `unknown`. Exit codes are the same as without `--json`. `--json` does not combine with `--expect-refused` or `--against`. The page is [Check JSON](https://muro-lang.dev/docs/check-json). The books in `test/fixtures/check-json/` are the ones an external adapter runs.
 
 `--max-states N` is the most reachable states one keyed family's search keeps in memory. The default is 1000000. Past N the family is refused with `more than N reachable states`. That is not acceptance. `--family-search cone` decides each `always` formula over a keyed family, and each `for every key` step, on a smaller model that keeps what it reads. The default is `full`. A formula that does not hold on its smaller model is decided on the full search, and once a formula falls back to it, the family's later formulas use it too. The smaller model is argued in `lib/muro/family/graph.ex`. It is not an Agda proof. See [Temporal](https://muro-lang.dev/docs/temporal#a-smaller-model-for-each-formula).
 

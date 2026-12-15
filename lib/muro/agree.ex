@@ -11,6 +11,10 @@ defmodule Muro.Agree do
   @fuel_cap 2_000_000
   @fuel_mid 200_000
 
+  # Fixtures for `muro check --json`. slow.muro is built to run out of fuel,
+  # and raising the fuel only makes it slower, so these are not compared.
+  @not_books ["test/fixtures/check-json/"]
+
   @outside %{
     session: "session",
     conform: "conform",
@@ -133,6 +137,7 @@ defmodule Muro.Agree do
     ["examples/**/*.muro", "lib/muro/std/**/*.muro", "test/**/*.muro"]
     |> Enum.flat_map(fn glob -> Path.wildcard(Path.join(root, glob)) end)
     |> Enum.map(&normalize_path(root, &1))
+    |> Enum.reject(&String.starts_with?(&1, @not_books))
     |> Enum.uniq()
     |> Enum.sort()
   end

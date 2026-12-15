@@ -12,6 +12,8 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check a.muro b.muro
       mix muro.check --fuel 10000 path.muro
       mix muro.check --fuel 10000 a.muro b.muro
+      mix muro.check --json path.muro
+      mix muro.check --json --fuel 10000 path.muro
       mix muro.check --max-states 2000000 path.muro
       mix muro.check --family-search cone path.muro
       mix muro.check --expect-refused NAME path.muro
@@ -30,6 +32,11 @@ defmodule Mix.Tasks.Muro.Check do
   Running out is reported as an error, not as a type error; raise the
   fuel and check again. Every definition is checked, and every error is
   reported, in book order.
+
+  `--json` writes one JSON document on standard output and leaves
+  standard error empty. The schema is `muro.check/v1`. Exit codes are
+  unchanged. `--fuel` applies. `--json` does not combine with
+  `--expect-refused` or `--against`. See `manual/check-json.md`.
 
   `--max-states N` is the most reachable states one keyed family's
   search keeps in memory (default `Muro.Family.Graph.default_max_states/0`, which

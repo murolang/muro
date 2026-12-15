@@ -152,6 +152,167 @@ defmodule Muro.Load do
     {:failures, note_items(items)}
   end
 
+  @doc """
+  Check `path` and return the surface declarations with the outcome.
+
+  Always `{:ok, report}`. A refusal is a report whose `outcome` is
+  `:refused`, not an error tuple, so a caller can print one document
+  for a book that does not check. The report is not cached. Imports
+  are checked the ordinary way, and `:diagnose` is not passed to them.
+
+  `label` is the path a caller wants to show. It defaults to `path`.
+  `decls` is the surface book, including imports, with each
+  declaration's `:extent` still the parser's exclusive byte span.
+  Prelude definitions are not included. `checked` is false when the
+  book was refused before each declaration was judged. `axioms` is
+  the dependency lines of definitions the entry file reaches that are
+  not runs. The plain command prints those lines only when the book
+  is accepted. This report keeps them when another declaration fails.
+  """
+  def survey(path, opts \\ []) when is_binary(path) do
+    expanded = Path.expand(path)
+    ctx = new_ctx(opts, expanded)
+
+    try do
+      case survey_once(expanded, opts, ctx, true) do
+        {:ok, report} -> {:ok, report}
+        {:conflict, _} -> {:ok, survey_blank(expanded, opts, ctx, "does not check")}
+      end
+    after
+      stop_cache(ctx)
+    end
+  end
+
+  defp survey_once(path, opts, ctx, retry?) do
+    case survey_walk(path, opts, ctx) do
+      {:conflict, _} when retry? -> survey_once(path, opts, %{ctx | cache: nil}, false)
+      other -> other
+    end
+  end
+
+  defp survey_walk(path, opts, ctx) do
+    label = Keyword.get(opts, :label, path)
+    opts = Keyword.drop(opts, [:label, :diagnose, :report])
+    base = survey_blank(path, [{:label, label} | opts], ctx, nil)
+
+    case read(path, ctx) do
+      {:error, msg} ->
+        {:ok, %{base | error: note_packages(msg)}}
+
+      {:ok, src} ->
+        base = %{base | src: src}
+
+        case parse(src, path, ctx) do
+          {:error, msg} ->
+            {:ok, %{base | error: note_packages(msg)}}
+
+          {:ok, parsed} ->
+            own = Enum.map(parsed, &Map.put(&1, :file, path))
+
+            case inline(parsed, path, [], opts, ctx) do
+              {:conflict, _} = conflict ->
+                conflict
+
+              {:error, msg} ->
+                {:ok, %{base | decls: own, error: note_packages(msg)}}
+
+              {:ok, flat, ctx} ->
+                case supply(flat, ctx) do
+                  {:error, msg} ->
+                    {:ok, %{base | decls: flat, error: note_packages(msg)}}
+
+                  {:ok, {rest, checks}, ctx} ->
+                    survey_supplied(rest, checks, path, opts, ctx, %{base | decls: flat})
+                end
+            end
+        end
+    end
+  end
+
+  defp survey_blank(path, opts, ctx, error) do
+    %{
+      given: Keyword.get(opts, :label, path),
+      path: path,
+      display: display(path, ctx),
+      src: nil,
+      decls: [],
+      outcome: :refused,
+      checked: false,
+      error: error,
+      failures: [],
+      axioms: []
+    }
+  end
+
+  defp survey_supplied(flat, checks, path, opts, ctx, base) do
+    params = Enum.filter(flat, &param?/1)
+
+    cond do
+      params != [] and Keyword.get(opts, :params) != :open and Keyword.get(opts, :check) != false ->
+        msg =
+          Enum.map_join(params, "\n", fn p ->
+            "#{site(p, ctx)}param #{p.name} is supplied by a file that imports this one"
+          end)
+
+        {:ok, %{base | decls: flat, error: note_packages(msg)}}
+
+      Keyword.get(opts, :check) == false ->
+        {:ok, %{base | decls: flat, outcome: :accepted}}
+
+      true ->
+        survey_judge(flat ++ checks, path, opts, ctx, %{base | decls: flat})
+    end
+  end
+
+  defp survey_judge(book, path, opts, ctx, base) do
+    judged = Enum.map(book, &relocate(&1, path, ctx))
+    decls = Enum.map(base.decls, &relocate(&1, path, ctx))
+    Check.begin_meeting_graphs()
+
+    try do
+      case Check.failure_report(Prelude.for_check(judged), Keyword.put(opts, :entry, path)) do
+        :ok ->
+          axioms = Check.axiom_lines()
+
+          case Muro.Emit.elixir_clash(judged) do
+            :ok ->
+              {:ok, %{base | decls: decls, outcome: :accepted, checked: true, axioms: axioms}}
+
+            {:error, msg} ->
+              {:ok,
+               %{
+                 base
+                 | decls: decls,
+                   outcome: :refused,
+                   checked: true,
+                   error: note_packages(prefix_locs(msg, path, ctx)),
+                   axioms: axioms
+               }}
+          end
+
+        {:error, msg} ->
+          {:ok, %{base | decls: decls, error: note_packages(prefix_locs(msg, path, ctx))}}
+
+        {:failures, items} ->
+          items =
+            Enum.map(items, fn item ->
+              %{item | message: note_packages(prefix_locs(item.message, path, ctx))}
+            end)
+
+          {:ok,
+           %{
+             base
+             | decls: decls,
+               checked: true,
+               failures: items,
+               axioms: Check.kept_axiom_lines()
+           }}
+      end
+    after
+      _ = Check.take_meeting_graphs()
+    end
+  end
+
   defp note_items(items) do
     Enum.map(items, fn item -> %{item | message: note_packages(item.message)} end)
   end

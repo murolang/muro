@@ -26,6 +26,49 @@ defmodule Muro.Print do
     {idx + 1, n - :erlang.element(idx + 1, starts) + 1}
   end
 
+  @doc """
+  1-based `{line, column}` for a UTF-8 byte offset.
+
+  Column is the byte offset within the line, plus one, the same column
+  `offset_to_loc/2` prints. An offset equal to `byte_size(src)` is the
+  position after the last byte. When the file ends in a newline, that
+  position is column 1 of the following line. `offset_to_loc/2` reports
+  the end of a file that ends in a newline as the end of the last line.
+  This function does not: an exclusive end sits on the following line.
+  """
+  def byte_to_pos(src, offset) when is_binary(src) and is_integer(offset) do
+    n = min(max(offset, 0), byte_size(src))
+    starts = line_starts(src)
+    idx = line_index(starts, n)
+    {idx + 1, n - :erlang.element(idx + 1, starts) + 1}
+  end
+
+  @doc """
+  Byte offset of a 1-based `{line, column}`.
+
+  Column is a byte offset within the line, plus one. Returns `nil` when
+  the position is outside the file. The position just after the last
+  byte is that byte's offset, one past the end, and is accepted.
+  """
+  def pos_to_byte(src, line, col)
+      when is_binary(src) and is_integer(line) and line >= 1 and is_integer(col) and col >= 1 do
+    starts = line_starts(src)
+
+    if line > tuple_size(starts) do
+      nil
+    else
+      start = :erlang.element(line, starts)
+
+      next =
+        if line == tuple_size(starts),
+          do: byte_size(src) + 1,
+          else: :erlang.element(line + 1, starts)
+
+      off = start + col - 1
+      if off >= start and off < next and off <= byte_size(src), do: off, else: nil
+    end
+  end
+
   @line_key {__MODULE__, :line_starts}
 
   # A hit is the same binary, not equal bytes. `=:=` walks the bytes

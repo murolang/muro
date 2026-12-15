@@ -196,6 +196,11 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: check-json.md
+    slug: check-json
+    title: Check JSON
+    summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded.
+    section: Tools
   - file: mutate.md
     slug: mutate
     title: Mutation
