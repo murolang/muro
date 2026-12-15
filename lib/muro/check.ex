@@ -6141,6 +6141,10 @@ defmodule Muro.Check do
   `leads_to` explores the family graph once per family, after every
   formula of that family has been walked, and shares it. An ill-formed
   formula does not explore it.
+  Under `--family-search cone`, `family_prep/4` builds no shared graph.
+  It prepares a lazy search, and each cut builds its own smaller model
+  when a formula of that cut is decided, with the full search built
+  only when a property needs it.
   """
   def check_sig(named_book, opts \\ []) do
     case sig_work(named_book, opts) do

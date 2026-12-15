@@ -40,9 +40,11 @@ defmodule Mix.Tasks.Muro.Check do
 
   `--max-states N` is the most reachable states one keyed family's
   search keeps in memory (default `Muro.Family.Graph.default_max_states/0`, which
-  is 1,000,000). Past N the family is refused with `more than N
-  reachable states`, and each temporal declaration over that family gets
-  the same message. That is not acceptance.
+  is 1,000,000). Past N each temporal declaration over that family
+  whose search hits the bound fails with `more than N reachable states`.
+  When the family has a `for every key` obligation, the family
+  declaration fails with the same message; a family without one reports
+  only its temporal declarations. That is not acceptance.
 
   `--family-search full|cone` says how a keyed family's `always`
   formulas are decided. `full`, the default, decides every formula on
@@ -51,8 +53,8 @@ defmodule Mix.Tasks.Muro.Check do
   kinds and once steps it reads, and prints `holds in N reachable states
   of its smaller model`. A formula that does not hold there, or that
   cone does not reduce, is decided on the full search. Once a formula
-  falls back to the full search, the family's later formulas use it
-  too. See `manual/temporal.md`.
+  falls back to the full search and that search fits under
+  `--max-states`, the family's later formulas use it too. See `manual/temporal.md`.
 
   `--expect-refused NAME` checks one book that must be refused. Repeat
   the flag for each requirement. The book must parse, every other
