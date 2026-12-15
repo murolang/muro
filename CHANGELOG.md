@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.7
+
+`examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
+
+`examples/tsort_cli` is a Rust driver around that book. It reads standard input or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory`. It exits 0 on `sorted`, and 1 on `badOdd` or `looped`. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing when the driver writes to standard output. A cycle is reported on standard error in the same shape as GNU `tsort`, and standard output is empty. GNU `tsort` writes a broken order on standard output on a cycle, so a closed pipe there is signal 13. This driver writes nothing on standard output on a cycle, so a closed pipe does not raise the signal: it exits 1 and reports the cycle on standard error. The order on success is one token per line. A NUL ends a token before the book sees the bytes: the NUL and the bytes after it, up to the next space, tab, or newline, are dropped. The input `a`, NUL, `b`, space, `b` sorts as `a` then `b`. A token that starts with NUL is empty in GNU `tsort`, and this driver omits it. Lists are rebuilt cell by cell, so a large graph is slow.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.7, with one line for `examples/tsort.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.28.7"}`.
+- Version 0.28.7.
 ## 0.28.6
 
 `enclose` in `examples/exact_reals.muro` takes a precision. Precision 0 keeps the previous intervals: `sqrtE 2 0` is `[7/5, 3/2]`, the sum with the point `1` is `[12/5, 5/2]`, and `exp1` is `[2, 3]` at every precision. A positive precision encloses `sqrtE` by `sqrtAt`. `sqrt-width` says that width is `1/2^p`. `sqrt-sand` is the square sandwich. `sqrt-shrink` says `1/2^(p+1) ≤ 1/2^p`.

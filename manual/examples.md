@@ -681,6 +681,14 @@ def sort : run Π (d : Atom) → Π (xs : List Nat) → List Nat :=
 
 See [Marks](marks.md#atom) and [Library](library.md).
 
+## tsort.muro
+
+Topological order of a whitespace-separated list of tokens. A token is the list of its octets. Space (32), tab (9), and newline (10) separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. Duplicate pairs stay in the list and do not change the order.
+
+`tsort-perm` says that on `sorted`, each input token occurs once in the output and a token that does not occur in the input does not occur in the output. `tsort-ord` says that on `sorted`, each unequal input pair appears in that order. `tsort-cyc` says that on `looped`, the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first. `looped` and `badOdd` carry no order claim.
+
+`examples/tsort_cli` is a Rust driver around the emitted book. It reads standard input, or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory` and exits 1. It exits 0 on `sorted` and writes one token per line. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing when the driver writes to standard output. It exits 1 on `badOdd` or `looped`, with empty standard output. On `looped` GNU `tsort` writes a broken order on standard output, so a closed pipe there is signal 13. This driver writes nothing on standard output on `looped`, so a closed pipe does not raise the signal: it exits 1 and reports the cycle on standard error. On `badOdd` standard error is the odd-token message, `input contains an odd number of tokens`. On `looped` it reports the cycle on standard error in the same shape as GNU `tsort`: the program name, the file name (`-` for standard input), `input contains a loop:`, then one line per node. Before the book sees the bytes, a NUL ends a token, and the bytes after that NUL up to the next space, tab, or newline are dropped. That is the truncation GNU `tsort` gets from storing a token as a C string. The input `a`, NUL, `b`, space, `b`, newline sorts as `a` then `b`. A token whose first byte is NUL is an empty node in GNU `tsort`. This driver omits that token. The book still treats a NUL as an octet. Lists are rebuilt cell by cell, so a large graph is slow.
+
 ## dominance.muro
 
 A declared ν family, `Dom f g`: every element of `f` is at most the element of `g` at the same position. `dom-refl` proves `Dom s s`, `zeros-below` proves `Dom zeros (natsFrom n)` with the tail obligation at `natsFrom (suc n)`, and `dom-head` reads the head obligation back with `head`. Evidence only; `zeros` and `natsFrom` are emitted.
