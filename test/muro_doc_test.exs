@@ -338,7 +338,7 @@ defmodule Muro.DocTest do
     assert diagram =~ "go([\"go<br/>a#58;b #35;x\"])"
   end
 
-  test "conversion errors retain doc failures in book order" do
+  test "the checker keeps doc failures beside a conversion error, in book order" do
     assert {:ok, book} =
              Parser.parse("doc missing \"x\"\ndef a : run Nat := 0\ndef a : run Nat := 1\n")
 

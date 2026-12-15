@@ -952,6 +952,64 @@ defmodule Muro.CheckJsonTest do
     assert message_lines(defn!(file, "bad")) == [2]
   end
 
+  @axiom_gap """
+  axiom lem : evidence Π (n : Nat) → Nat
+  def via : evidence Π (n : Nat) → Nat := lem
+  def ignore : run Π (- _ : Π (n : Nat) → Nat) → Nat :=
+    λ (- _ : Π (n : Nat) → Nat) → 0
+  def go : run Nat := ignore via
+  """
+
+  test "an axiom failure prints at its own declaration, before a later error" do
+    path = write!("axiom-order.muro", @axiom_gap <> "def bad : run Nat := tt\n")
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [5, 6]
+    assert plain =~ ~r/5:1: go: a run depends on.*\n\n.*6:1: bad body/s
+  end
+
+  test "an axiom failure and a doc refusal print in book order with a later error" do
+    src = @axiom_gap <> "doc missing \"x\"\ndef bad : run Nat := tt\n"
+    path = write!("axiom-doc-order.muro", src)
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [5, 6, 7]
+
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert message_lines(defn!(file, "go")) == [5]
+    assert message_lines(defn!(file, "bad")) == [7]
+    assert diagnostic_lines(file) == [6]
+  end
+
+  test "duplicate docs of a prelude name print between an axiom failure and a later error" do
+    src = @axiom_gap <> "doc plus \"a\"\ndoc plus \"b\"\ndef bad : run Nat := tt\n"
+    path = write!("axiom-doc-plus.muro", src)
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [5, 6, 7, 8]
+
+    {1, _, json} = check(["--json", path])
+    file = file!(json, path)
+    assert message_lines(defn!(file, "go")) == [5]
+    assert message_lines(defn!(file, "bad")) == [8]
+    assert diagnostic_lines(file) == [6, 7]
+  end
+
+  test "a duplicate name stops the book before its doc clauses are judged" do
+    path =
+      write!(
+        "doc-dup-name.muro",
+        "def a : run Nat := 0\ndef a : run Nat := 1\ndoc missing \"x\"\n"
+      )
+
+    assert {:raise, _, plain} = Muro.CLI.Check.run([path])
+    assert plain_lines(plain) == [1, 2]
+    assert plain =~ "duplicate name a"
+    refute plain =~ "doc missing"
+
+    fixed = write!("doc-dup-fixed.muro", "def a : run Nat := 0\ndoc missing \"x\"\n")
+    assert {:raise, _, plain} = Muro.CLI.Check.run([fixed])
+    assert plain =~ "2:1: doc missing: not a definition in scope"
+  end
+
   defp plain_lines(plain) do
     ~r/\.muro:(\d+):\d+: /
     |> Regex.scan(plain)

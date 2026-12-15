@@ -6191,7 +6191,7 @@ defmodule Muro.Check do
           {:error, message}
         else
           errors = conversion_failures(message, named_book)
-          {:failures, merge_doc_failures(errors, doc_items)}
+          {:failures, order_failures(errors, doc_items)}
         end
 
       {:ok, book} ->
@@ -6239,10 +6239,11 @@ defmodule Muro.Check do
             {:error, items, lines} -> {items, lines}
           end
 
-        placed =
-          place_items(decl_items, slots, named_book) ++ place_axioms(axiom_items, named_book)
-
-        items = merge_doc_failures(placed, doc_items)
+        items =
+          order_failures(
+            place_items(decl_items, slots, named_book) ++ place_axioms(axiom_items, named_book),
+            doc_items
+          )
 
         notes =
           Enum.flat_map(outcomes, fn
@@ -6283,8 +6284,8 @@ defmodule Muro.Check do
     Enum.zip_with(decl_items, failed, fn item, i -> {Map.get(positions, i, i), item} end)
   end
 
-  # Axiom failures follow the declaration failures, as before doc
-  # clauses. Each carries the position of the run that reaches an axiom.
+  # An axiom failure carries the position of the run that reaches the
+  # axiom, so it sorts with the declarations, not after them.
   defp place_axioms(axiom_items, named_book) do
     Enum.map(axiom_items, fn item -> {decl_position(named_book, item.name), item} end)
   end
@@ -6348,19 +6349,15 @@ defmodule Muro.Check do
 
   defp conversion_prefix(d), do: Muro.Print.loc_prefix(Map.get(d, :loc))
 
-  # Each doc failure goes before the first failure whose declaration
-  # comes after the clause in the book, and after every failure before
-  # that one. The other failures keep their order. A clause after every
-  # failed declaration comes last, after the axiom failures that trail
-  # the declaration failures.
-  defp merge_doc_failures(placed, doc_items) do
-    {out, rest} =
-      Enum.reduce(placed, {[], doc_items}, fn {at, item}, {out, docs} ->
-        {before, later} = Enum.split_while(docs, fn {doc_at, _} -> doc_at < at end)
-        {out ++ Enum.map(before, &elem(&1, 1)) ++ [item], later}
-      end)
-
-    out ++ Enum.map(rest, &elem(&1, 1))
+  # One stable ordering for every failure of the user book: declaration
+  # failures, axiom failures, and doc refusals, each by the position of
+  # its own declaration or clause in the book. Failures of one
+  # declaration keep their order. Prelude definitions follow the user
+  # book, so their failures follow it too.
+  defp order_failures(placed, doc_items) do
+    (placed ++ doc_items)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   # One group per scheduler, and no empty group. Sending the book to a
