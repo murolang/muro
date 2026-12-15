@@ -557,7 +557,7 @@ temporal front-before-worker : rollout :=
   forall (k : key). always ((opened k worker) implies (some_resolved k front))
 ```
 
-The book also states the same implication for `schema`, and `always ((opened k cleanup) implies (some_resolved k worker))`. `mix muro.check` prints `family rollout: slot per key of Step`, then each formula holding in 8906 reachable states, 26423 transitions. `front` and `schema` are open together in that graph. `examples/keyed-release-front.json` is a recorded run of that family: `front`, `schema`, and `worker` arrive for the key `site`, and `front` resolves. The explorer opens it with `?family=rollout&trace=examples/keyed-release-front.json`. `worker` is held and waiting on `schema`. See [Temporal](temporal.md#a-keyed-family) and [Visual explorer](explorer.md).
+The book also states the same implication for `schema`, and `always ((opened k cleanup) implies (some_resolved k worker))`. `mix muro.check` prints `family rollout: slot per key of Step`, then discharges each formula directly by Lemma 1 (`holds by the hold rule (Muro.Family.Unified.until-open)`) without building a family graph. `examples/keyed-release-front.json` is a recorded run of that family: `front`, `schema`, and `worker` arrive for the key `site`, and `front` resolves. The explorer opens it with `?family=rollout&trace=examples/keyed-release-front.json`. `worker` is held and waiting on `schema`. See [Temporal](temporal.md#a-keyed-family) and [Visual explorer](explorer.md).
 
 ## keyed-rollback.muro
 
@@ -571,7 +571,7 @@ temporal front-before-worker : rollout :=
   forall (k : key). always ((some_resolved k worker) implies (resolved k front))
 ```
 
-The book also states `always ((some_resolved k worker) implies (some_resolved k front))` and `always ((some_resolved k worker) implies (always (some_resolved k worker)))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then each formula holding in 247 reachable states, 543 transitions. See [Temporal](temporal.md#a-keyed-family).
+The book also states `always ((some_resolved k worker) implies (some_resolved k front))` and `always ((some_resolved k worker) implies (always (some_resolved k worker)))`. `resolved k worker` is true when no worker counts, so it is not the antecedent. `mix muro.check` prints `family rollout: slot per key of Step may revert`, then `front-before-worker` holding in 247 reachable states, 543 transitions with `front-before-worker: depends on script instance count (resolved front has 1 instance on key a)`, `some-front-before-worker` discharged by `Muro.Family.Unified.until-resolved`, and `worker-stays` holding in 247 reachable states, 543 transitions. See [Temporal](temporal.md#a-keyed-family).
 
 ## keyed-publish.muro
 
@@ -586,7 +586,7 @@ temporal publish-after-drain : rollout :=
   forall (k : key). always (((opened publish) and (member k)) implies (some_resolved k drained))
 ```
 
-`drained` carries `doc "no run started before the release is still open"`, and `cleanup` carries `doc "the worker drops the old call"`. `mix muro.check` prints `family rollout: deploy per key of Step may revert`, then `publish: once, held until drained resolved for every key`, then `publish: an empty closed set opens it`, then the formula holding in 999 reachable states, 2711 transitions. The outline keeps the three strings. An empty closed set opens `publish`. There is no reopen. The same formula where `publish` is a constructor is refused, because `opened publish` then needs a key. See [Temporal](temporal.md#a-keyed-family) and [State machines](fsm.md#a-keyed-family).
+`drained` carries `doc "no run started before the release is still open"`, and `cleanup` carries `doc "the worker drops the old call"`. `mix muro.check` prints `family rollout: deploy per key of Step may revert`, then `publish: once, held until drained resolved for every key`, then `publish: an empty closed set opens it`, then `publish: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)`, and `temporal publish-after-drain: holds by the hold rule (Muro.Family.Unified.once-every-open)`. The outline keeps the three strings. An empty closed set opens `publish`. There is no reopen. The same formula where `publish` is a constructor is refused, because `opened publish` then needs a key. See [Temporal](temporal.md#a-keyed-family) and [State machines](fsm.md#a-keyed-family).
 
 ## place.muro
 
