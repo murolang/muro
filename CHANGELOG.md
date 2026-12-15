@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+A keyed family's search stops at `--max-states` reachable states (default 1,000,000) and the family is refused with `more than N reachable states; the search stopped before it ran out of memory`. Its temporal declarations print the same message. Before, the search kept every state until the machine ran out of memory: an expand and contract schema migration book of seven kinds and three once steps has more than 1,000,000 reachable states, and with `--max-states 5000000` its search fills a 2.5 GB memory limit in about 11 seconds. At the default bound the check stops in about 5 seconds at about 1 GB. A family that checked under 1,000,000 states checks as before. `muro check --max-states N` raises or lowers the bound. The page is [Limits](manual/limits.md#a-keyed-family).
+
 ## 0.28.2
 
 `--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).

@@ -16,6 +16,14 @@ defmodule Muro.CLI.Check do
           "How far the checker reduces, for each definition. When several files are named, this same N is the bound for every file. Running out is reported as out of fuel. That is not acceptance and it is not a type error. Raise N and check again. A cannot convert failure is definite at every fuel."
       },
       %{
+        name: :max_states,
+        type: :integer,
+        value: "N",
+        default: Integer.to_string(Muro.Family.Graph.max_states()),
+        doc:
+          "The most reachable states one keyed family's search keeps in memory. Past N the family is refused with more than N reachable states, and its temporal declarations are skipped. That is not acceptance. Split the family or raise N and check again."
+      },
+      %{
         name: :expect_refused,
         type: :keep,
         value: "NAME",
@@ -113,6 +121,7 @@ defmodule Muro.CLI.Check do
     {opts, paths, invalid} = OptionParser.parse(args, strict: switches())
     names = Keyword.get_values(opts, :expect_refused)
     against = Keyword.get(opts, :against)
+    if max = opts[:max_states], do: Application.put_env(:muro, :family_max_states, max)
 
     cond do
       invalid != [] ->
@@ -120,6 +129,9 @@ defmodule Muro.CLI.Check do
 
       Keyword.get(opts, :fuel, Muro.Check.default_fuel()) <= 0 ->
         {:raise, version, "--fuel must be a positive integer"}
+
+      Keyword.get(opts, :max_states, 1) <= 0 ->
+        {:raise, version, "--max-states must be a positive integer"}
 
       names == [] and against != nil ->
         {:raise, version, "--against needs --expect-refused"}

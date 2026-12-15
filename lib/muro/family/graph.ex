@@ -84,6 +84,22 @@ defmodule Muro.Family.Graph do
   @doc false
   def bound, do: @bound
 
+  # The search keeps every reachable state in memory. Past this many it
+  # stops and the family is refused, so a large product of instances
+  # fails as a message instead of taking the machine's memory.
+  @max_states 1_000_000
+
+  @doc """
+  The most reachable states one family search keeps: `--max-states`,
+  stored as the `:family_max_states` application value, or 1,000,000.
+  """
+  def max_states, do: Application.get_env(:muro, :family_max_states, @max_states)
+
+  defp too_many_msg(limit) do
+    "more than #{limit} reachable states; the search stopped before it ran out of memory. " <>
+      "That is not acceptance. Split the family or raise --max-states"
+  end
+
   @doc """
   `{:ok, search}` with the reachable states, the breadth-first parents,
   and the successor-table size. `{:error, message}` when the meeting
@@ -113,7 +129,7 @@ defmodule Muro.Family.Graph do
       with :ok <- script_gate(instances, narrow) do
         remember(
           {mg, instances, rules, one_way, family.name, Map.get(family, :redeliver, false), mode,
-           narrow.in_order, narrow.dense},
+           narrow.in_order, narrow.dense, max_states()},
           fn -> compose(family, mg, confs, instances, rules, one_way, narrow, mode) end
         )
       end
@@ -176,23 +192,28 @@ defmodule Muro.Family.Graph do
 
     g = attach_once(g, family)
     g = %{g | confs: Map.new(confs, &{&1, conf_facts(g, &1)})}
-    found = reachable(g)
+    found = bounded_reachable(g)
 
-    if narrowing?(g) and g.instances != [] and not found.moved do
-      {:error, empty_msg(g)}
-    else
-      ix = Ints.build(found.adj)
-      g = Map.merge(g, %{index: found.index, ix: ix})
+    cond do
+      match?({:error, _}, found) ->
+        found
 
-      {:ok,
-       %{
-         g: g,
-         states: found.states,
-         parents: found.parents,
-         transitions: found.transitions,
-         index: found.index,
-         ix: ix
-       }}
+      narrowing?(g) and g.instances != [] and not found.moved ->
+        {:error, empty_msg(g)}
+
+      true ->
+        ix = Ints.build(found.adj)
+        g = Map.merge(g, %{index: found.index, ix: ix})
+
+        {:ok,
+         %{
+           g: g,
+           states: found.states,
+           parents: found.parents,
+           transitions: found.transitions,
+           index: found.index,
+           ix: ix
+         }}
     end
   end
 
@@ -324,6 +345,10 @@ defmodule Muro.Family.Graph do
           end
       end
     end)
+  catch
+    # The unmarked graph `wide_premise?/2` searches can be larger than
+    # the narrowed one this search holds.
+    {:too_many_states, limit} -> {:error, too_many_msg(limit)}
   end
 
   @doc false
@@ -821,7 +846,14 @@ defmodule Muro.Family.Graph do
   # are `edges/2` of a state, rebuilt only for a counterexample.
   defp reachable(g) do
     start = g.start
+    g = Map.put(g, :max_states, max_states())
     drain(g, [start], [], %{start => {0, start}}, 1, 0, [-1], [], [], 0, false)
+  end
+
+  defp bounded_reachable(g) do
+    reachable(g)
+  catch
+    {:too_many_states, limit} -> {:error, too_many_msg(limit)}
   end
 
   # `cur` is the number of the state being expanded. `parent` lists the
@@ -840,6 +872,11 @@ defmodule Muro.Family.Graph do
       index: seen,
       adj: :erlang.list_to_tuple(:lists.reverse(adj_acc))
     }
+  end
+
+  defp drain(%{max_states: limit}, _front, _back, _seen, next, _cur, _parent, _acc, _adj, _t, _m)
+       when next > limit do
+    throw({:too_many_states, limit})
   end
 
   defp drain(g, [], back, seen, next, cur, parent, acc, adj_acc, trans, moved) do
