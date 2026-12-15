@@ -122,6 +122,40 @@ defmodule Muro.FamilyOneWayTest do
     assert {:ok, _, _} = Graph.decide(wwide, wform)
   end
 
+  test "opened signal implies resolved init under held while earlier unresolved reports the instance-count caveat" do
+    earlier =
+      kinds(~w(init signal)) <>
+        @meet <>
+        """
+        family rollout : slot per key of Step
+          init never held
+          signal held while earlier unresolved
+
+        temporal init-before-signal : rollout :=
+          forall (k : key). always ((opened k signal) implies (resolved k init))
+        """
+
+    assert check(earlier) == :ok
+
+    assert Enum.any?(
+             Check.temporal_lines(),
+             &(&1 =~ "init-before-signal: depends on script instance count (resolved init")
+           )
+
+    {:ok, ebook} = Parser.parse(earlier)
+    efam = Enum.find(ebook, &(&1.kind == :family))
+    eform = Enum.find(ebook, &(&1.kind == :temporal)).formula
+
+    three = [
+      %{id: 0, key: "a", kind: "init", index: 0},
+      %{id: 1, key: "a", kind: "signal", index: 1},
+      %{id: 2, key: "a", kind: "init", index: 2}
+    ]
+
+    assert {:ok, ewide} = Graph.prepare(ebook, efam, instances: three)
+    assert {:error, _} = Graph.decide(ewide, eform)
+  end
+
   test "revert of a one-way kind is refused before held_by, and front still reverts" do
     src = book("may revert", "worker held until front resolved, never reverted")
     {disp, rules} = compile!(src)

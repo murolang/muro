@@ -596,7 +596,7 @@ defmodule Muro.Family do
         counts = Enum.frequencies_by(script, &{&1.key, &1.kind})
 
         ctors_order = Enum.map(ctors, & &1.name)
-        guarded = guarded_resolved_kind(formula, rules, ctors_order)
+        guarded = guarded_resolved_kind(formula, rules)
 
         # A key with fewer than two instances of `B` cannot show a later
         # `B` of that key beside a resolved one. Key `b` has no instance
@@ -658,16 +658,13 @@ defmodule Muro.Family do
   defp pos_resolved({:resolved, _k, kind}, true, acc), do: MapSet.put(acc, kind)
   defp pos_resolved(_other, _pol, acc), do: acc
 
-  defp guarded_resolved_kind(formula, rules, ctors_order) do
+  defp guarded_resolved_kind(formula, rules) do
     case peel_key_foralls(formula, MapSet.new()) do
       {keys, {:always, {:imp, {:opened, k, a}, {:resolved, k, b}}}} ->
         if MapSet.member?(keys, k) do
           case Enum.find(rules, &(&1.ctor == a)) do
             %{hold: {:named, %{while: while}}} ->
               if b in while, do: b, else: nil
-
-            %{hold: :earlier} ->
-              if precedes?(ctors_order, b, a), do: b, else: nil
 
             _ ->
               nil
@@ -686,12 +683,6 @@ defmodule Muro.Family do
   end
 
   defp peel_key_foralls(body, keys), do: {keys, body}
-
-  defp precedes?(order, first, second) do
-    i = Enum.find_index(order, &(&1 == first))
-    j = Enum.find_index(order, &(&1 == second))
-    is_integer(i) and is_integer(j) and i < j
-  end
 
   @doc false
   # Exact syntactic matcher onto the proved safety lemmas in

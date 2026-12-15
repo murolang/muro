@@ -58,6 +58,7 @@ defmodule Muro.FamilyTest do
     assert Check.temporal_lines() == [
              "family slots: slot per key of Event",
              "temporal no-overtake: holds in 171649 reachable states, 729184 transitions",
+             "no-overtake: depends on script instance count (resolved init has 1 instance on key a and 1 instance on key b)",
              "temporal no-starve: holds in 171649 reachable states, 729184 transitions"
            ]
   end
@@ -215,8 +216,12 @@ defmodule Muro.FamilyTest do
              forall (k : key). always ((opened k signal) implies (resolved k init))
            """) == :ok
 
-    assert ["family slots: wire per key of Event", line] = Check.temporal_lines()
+    assert ["family slots: wire per key of Event", line, note] = Check.temporal_lines()
     assert line =~ ~r/^temporal named: holds in \d+ reachable states, \d+ transitions$/
+
+    assert note ==
+             "named: depends on script instance count (resolved init has 1 instance on key a and 1 instance on key b)"
+
     refute line =~ "ranges over an open type"
     refute line =~ "expects a key"
   end
@@ -335,7 +340,8 @@ defmodule Muro.FamilyTest do
 
     assert Check.temporal_lines() == [
              "family slots: slot per key of Event",
-             "temporal no-overtake: holds in 171649 reachable states, 729184 transitions"
+             "temporal no-overtake: holds in 171649 reachable states, 729184 transitions",
+             "no-overtake: depends on script instance count (resolved init has 1 instance on key a and 1 instance on key b)"
            ]
   end
 
