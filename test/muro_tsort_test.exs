@@ -160,6 +160,38 @@ defmodule Muro.TsortTest do
     assert theirs == {128 + 13, ""}
   end
 
+  # On a cycle this driver writes nothing to standard output, so a closed
+  # pipe does not raise signal 13: it exits 1 and reports the cycle. GNU
+  # tsort writes a broken order first, so the same pipe kills it.
+  @tag skip: @gnu_skip
+  test "a cycle on an open pipe and on a closed pipe", %{bin: bin} do
+    gnu = @gnu
+    input = "d a\na b\nb c\nc a\n"
+    cycle = "tsort: -: input contains a loop:\ntsort: a\ntsort: b\ntsort: c\n"
+
+    assert run(bin, [], input) == {1, "", cycle}
+    {gstatus, gout, gerr} = run(gnu, [], input)
+    assert gstatus == 1
+    gedges = MapSet.new([{"a", "b"}, {"b", "c"}, {"c", "a"}])
+    assert valid_cycles?(cycles_of(gerr, "gtsort", "-"), gedges)
+    glines = String.split(gout, "\n", trim: true)
+    assert Enum.sort(glines) == ["a", "b", "c", "d"]
+
+    assert closed_pipe(bin, [], input) == {1, cycle}
+    assert closed_pipe(gnu, [], input) == {128 + 13, ""}
+
+    # When the cycle is written before any node outside it, GNU reports the
+    # cycle before the closed pipe kills it.
+    pure = "a b\nb c\nc a\n"
+    pure_cycle = "tsort: -: input contains a loop:\ntsort: a\ntsort: b\ntsort: c\n"
+    assert run(bin, [], pure) == {1, "", pure_cycle}
+    assert closed_pipe(bin, [], pure) == {1, pure_cycle}
+
+    {pstatus, perr} = closed_pipe(gnu, [], pure)
+    assert pstatus == 128 + 13
+    assert valid_cycles?(cycles_of(perr, "gtsort", "-"), gedges)
+  end
+
   @tag skip: @gnu_skip
   test "output agrees with GNU tsort on validity and diagnostics", %{bin: bin} do
     gnu = @gnu

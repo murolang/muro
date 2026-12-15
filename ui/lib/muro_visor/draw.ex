@@ -18,6 +18,9 @@ defmodule MuroVisor.Draw do
   @header 22
   @char 7
   @label_h 14
+  # A segment is filed under the row or column it lies on. A long segment
+  # is one entry. The overlap test is the scan's.
+  @clash_cell 64
   @sweeps 8
   @label_px 12
   @min_label_px 11
@@ -742,45 +745,49 @@ defmodule MuroVisor.Draw do
 
   # Same shift as scanning 0..limit for the first k that leaves every port
   # at least @min_track from the previous rank. A port forbids a closed run
-  # of k, and the first gap is that k. A rank that never clears still takes
-  # the same bound the scan returned. The scan was the layout cost of the
-  # large term books.
+  # of k. Those runs are counted on a difference array, and the first zero
+  # is that k. A rank that never clears still takes the bound the scan
+  # returned. Walking the runs one zone at a time was the layout cost of
+  # the large term books.
   def disjoint_shift(ys, prev) do
     limit =
       max(Enum.max(prev) - Enum.min(ys) + @min_track * max(MapSet.size(prev), 1), @min_track)
 
-    span = @min_track - 1
-
-    blocked =
-      for y <- ys,
-          p <- prev,
-          lo = p - y - span,
-          hi = p - y + span,
-          hi >= 0 and lo <= limit,
-          do: {max(lo, 0), min(hi, limit)}
-
-    case first_open(blocked, limit) do
-      k when is_integer(k) and k <= limit -> k
-      _ -> limit
-    end
+    counts = :atomics.new(limit + 2, signed: true)
+    mark_ports(counts, Enum.uniq(ys), MapSet.to_list(prev), limit)
+    first_open(counts, limit)
   end
 
-  defp first_open(blocked, limit) do
-    blocked
-    |> Enum.sort()
-    |> Enum.reduce([], fn {lo, hi}, acc ->
-      case acc do
-        [{a, b} | rest] when lo <= b + 1 -> [{a, max(b, hi)} | rest]
-        _ -> [{lo, hi} | acc]
-      end
-    end)
-    |> Enum.reverse()
-    |> Enum.reduce_while(0, fn {lo, hi}, cursor ->
-      if cursor < lo, do: {:halt, cursor}, else: {:cont, hi + 1}
+  defp mark_ports(_counts, [], _prev, _limit), do: :ok
+
+  defp mark_ports(counts, [y | ys], prev, limit) do
+    mark_port(counts, y, prev, limit)
+    mark_ports(counts, ys, prev, limit)
+  end
+
+  defp mark_port(_counts, _y, [], _limit), do: :ok
+
+  defp mark_port(counts, y, [p | prev], limit) do
+    lo = p - y - (@min_track - 1)
+    hi = p - y + (@min_track - 1)
+
+    if hi >= 0 and lo <= limit do
+      :atomics.add(counts, max(lo, 0) + 1, 1)
+      :atomics.sub(counts, min(hi, limit) + 2, 1)
+    end
+
+    mark_port(counts, y, prev, limit)
+  end
+
+  defp first_open(counts, limit) do
+    0..limit
+    |> Enum.reduce_while(0, fn i, acc ->
+      acc = acc + :atomics.get(counts, i + 1)
+      if acc == 0, do: {:halt, {:open, i}}, else: {:cont, acc}
     end)
     |> case do
-      k when is_integer(k) and k <= limit -> k
-      _ -> nil
+      {:open, k} -> k
+      _covered -> limit
     end
   end
 
@@ -1149,14 +1156,24 @@ defmodule MuroVisor.Draw do
   end
 
   defp separate_labels(edges, nodes) do
-    Enum.reduce(edges, [], fn edge, placed ->
-      placed ++ [seat_label(edge, nodes, placed, edges)]
-    end)
+    world = %{
+      nodes: Enum.map(nodes, &%{x: &1.x, y: &1.y, w: &1.w, h: &1.h}),
+      segs: segment_index(edges),
+      labels: []
+    }
+
+    {rev, _world} =
+      Enum.reduce(edges, {[], world}, fn edge, {acc, world} ->
+        seated = seat_label(edge, world)
+        {[seated | acc], add_label(world, seated)}
+      end)
+
+    Enum.reverse(rev)
   end
 
-  defp seat_label(edge, nodes, placed, edges) do
+  defp seat_label(edge, world) do
     {x, y} = label_anchor(edge)
-    nudge_label(edge, x, y, nodes, placed, edges, 0)
+    nudge_label(edge, x, y, world, 0)
   end
 
   # The label sits on this edge's own track, beside the stroke, not on
@@ -1193,56 +1210,89 @@ defmodule MuroVisor.Draw do
     end
   end
 
-  defp nudge_label(edge, x, y, _nodes, _placed, _edges, n) when n > 48 do
+  defp nudge_label(edge, x, y, _world, n) when n > 48 do
     %{edge | lx: x, ly: max(y, 12)}
   end
 
-  defp nudge_label(edge, x, y, nodes, placed, edges, n) do
+  defp nudge_label(edge, x, y, world, n) do
     {dx, dy} = spiral_at(n)
     candidate = %{edge | lx: x + dx, ly: max(y + dy, 12)}
 
-    if label_clash?(candidate, nodes, placed, edges) do
-      nudge_label(edge, x, y, nodes, placed, edges, n + 1)
+    if label_clash?(candidate, world) do
+      nudge_label(edge, x, y, world, n + 1)
     else
       candidate
     end
   end
 
-  defp label_clash?(%{label: ""}, _nodes, _placed, _edges), do: false
+  defp label_clash?(%{label: ""}, _world), do: false
 
-  defp label_clash?(edge, nodes, placed, edges) do
+  defp label_clash?(edge, world) do
     box = label_box(edge)
 
-    Enum.any?(placed, fn other ->
-      other.label != "" and boxes_overlap?(label_box(other), box)
-    end) or Enum.any?(nodes, &boxes_overlap?(box, &1)) or hits_other?(box, edge, edges)
+    Enum.any?(world.labels, &boxes_overlap?(&1, box)) or
+      Enum.any?(world.nodes, &boxes_overlap?(box, &1)) or
+      axis_hit?(world.segs, box, edge.id)
   end
 
-  defp hits_other?(box, edge, edges) do
-    Enum.any?(edges, fn other ->
-      other.id != edge.id and hits_box?(box, other.d)
+  # Horizontal pieces share a row key and vertical pieces a column key,
+  # including a cubic's control points when those share an axis. A point
+  # is vertical, which is the branch the overlap test takes first.
+  defp segment_index(edges) do
+    Enum.reduce(edges, %{horiz: %{}, vert: %{}}, fn edge, idx ->
+      pts = path_pairs(edge.d)
+
+      pts
+      |> Enum.zip(tl_or(pts))
+      |> Enum.reduce(idx, fn {{x1, y1}, {x2, y2}}, idx ->
+        cond do
+          x1 == x2 ->
+            put_axis(idx, :vert, cell_of(x1), {edge.id, y1, y2, x1})
+
+          y1 == y2 ->
+            put_axis(idx, :horiz, cell_of(y1), {edge.id, x1, x2, y1})
+
+          true ->
+            idx
+        end
+      end)
     end)
   end
 
-  defp hits_box?(box, d) do
-    d
-    |> path_pairs()
-    |> then(fn pts -> Enum.zip(pts, tl(pts)) end)
-    |> Enum.any?(fn {{x1, y1}, {x2, y2}} ->
-      cond do
-        x1 == x2 ->
-          x1 >= box.x and x1 <= box.x + box.w and
-            ranges_overlap?(min(y1, y2), max(y1, y2), box.y, box.y + box.h)
+  defp put_axis(idx, key, cell, seg) do
+    Map.update!(idx, key, fn grid ->
+      Map.update(grid, cell, [seg], &[seg | &1])
+    end)
+  end
 
-        y1 == y2 ->
-          y1 >= box.y and y1 <= box.y + box.h and
+  defp add_label(world, %{label: ""}), do: world
+
+  defp add_label(world, edge) do
+    %{world | labels: [label_box(edge) | world.labels]}
+  end
+
+  defp axis_hit?(segs, box, self_id) do
+    horiz =
+      Enum.any?(cell_of(box.y)..cell_of(box.y + box.h), fn cy ->
+        Enum.any?(Map.get(segs.horiz, cy, []), fn {id, x1, x2, y} ->
+          id != self_id and y >= box.y and y <= box.y + box.h and
             ranges_overlap?(min(x1, x2), max(x1, x2), box.x, box.x + box.w)
+        end)
+      end)
 
-        true ->
-          false
-      end
-    end)
+    horiz or
+      Enum.any?(cell_of(box.x)..cell_of(box.x + box.w), fn cx ->
+        Enum.any?(Map.get(segs.vert, cx, []), fn {id, y1, y2, x} ->
+          id != self_id and x >= box.x and x <= box.x + box.w and
+            ranges_overlap?(min(y1, y2), max(y1, y2), box.y, box.y + box.h)
+        end)
+      end)
   end
+
+  defp cell_of(n), do: Integer.floor_div(n, @clash_cell)
+
+  defp tl_or([]), do: []
+  defp tl_or([_ | rest]), do: rest
 
   defp ranges_overlap?(a1, a2, b1, b2), do: max(a1, b1) < min(a2, b2)
 

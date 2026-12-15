@@ -4,13 +4,30 @@
 
 `examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
 
-`examples/tsort_cli` is a Rust driver around that book. It reads standard input or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory`. It exits 0 on `sorted`, and 1 on `badOdd` or `looped`. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing. A cycle is reported on standard error in the same shape as GNU `tsort`, and standard output is empty. The order on success is one token per line. A NUL ends a token before the book sees the bytes: the NUL and the bytes after it, up to the next space, tab, or newline, are dropped. The input `a`, NUL, `b`, space, `b` sorts as `a` then `b`. A token that starts with NUL is empty in GNU `tsort`, and this driver omits it. Lists are rebuilt cell by cell, so a large graph is slow.
+`examples/tsort_cli` is a Rust driver around that book. It reads standard input or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory`. It exits 0 on `sorted`, and 1 on `badOdd` or `looped`. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing when the driver writes to standard output. A cycle is reported on standard error in the same shape as GNU `tsort`, and standard output is empty. GNU `tsort` writes a broken order on standard output on a cycle, so a closed pipe there is signal 13. This driver writes nothing on standard output on a cycle, so a closed pipe does not raise the signal: it exits 1 and reports the cycle on standard error. The order on success is one token per line. A NUL ends a token before the book sees the bytes: the NUL and the bytes after it, up to the next space, tab, or newline, are dropped. The input `a`, NUL, `b`, space, `b` sorts as `a` then `b`. A token that starts with NUL is empty in GNU `tsort`, and this driver omits it. Lists are rebuilt cell by cell, so a large graph is slow.
 
 ### Package
 
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.7, with one line for `examples/tsort.muro`.
 - `muro_visor` depends on `{:muro, "~> 0.28.7"}`.
 - Version 0.28.7.
+## 0.28.6
+
+`enclose` in `examples/exact_reals.muro` takes a precision. Precision 0 keeps the previous intervals: `sqrtE 2 0` is `[7/5, 3/2]`, the sum with the point `1` is `[12/5, 5/2]`, and `exp1` is `[2, 3]` at every precision. A positive precision encloses `sqrtE` by `sqrtAt`. `sqrt-width` says that width is `1/2^p`. `sqrt-sand` is the square sandwich. `sqrt-shrink` says `1/2^(p+1) ≤ 1/2^p`.
+
+`expE` is `expBox` of the argument enclosure. `expAt` sums through `expCount`, the max of the requested count and `ceilDiv` of the ratio. On a positive denominator `ceilDiv` is the ceiling, by the pinned `quot`. A zero denominator is not a ratio, and `ceilDiv` is `0`. `exp-cover` says the numerator is at most `expCount * xd` for a positive denominator. That is the hypothesis of `loose-drop`, and `exp-loose-ready` is `loose-drop` at that index. On a nonnegative end the interval is the partial sum and the one-step loose tail at that count. A negative end is the reciprocal of the positive bracket. The geometric majorant of the tail is not a theorem. The count is the one that majorant asks for, and no extra step is added. At requested counts `0` and `1`, `x = 1` is `[2, 3]`, `x = 2` is stored as `[10/2, 18/2]` (the rationals `5` and `9`), and `x = -1` is `[1/3, 1/2]`. `exp-above` says a later partial sum is at least the starting sum. `piE` is `piAt`, the Machin bracket of the partial sums. `atan-above-0` and `atan-below-0` pin the first brackets. `refineCmp` scans a precision budget downward and returns the first separation. `pure-below` says a pure strict inequality is `belowS` at every budget. `denote` of `sqrtE`, `exp1`, `expE`, and `piE` stays `zeroR`.
+
+`examples/ramanujan.muro` defines `ramanujanAt`. The test evaluates `ramanujanAt 120 16 160`. Both ends begin `262537412640768743.99999999999925`, and the high end is strictly below `262537412640768744`. The page is [Refinable enclosures](manual/reals.md#refinable-enclosures).
+
+`--backend haskell` omits a `run internal`, a prelude run pulled in for emit, and a generated step that no exported run reaches. The graph is the emitted module. A pinned `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` is the host operator, so a helper that operator's source still names, such as `quotGo` or `remGo`, is not a use. GHC `-Wunused-top-binds` rejects a top-level binding that is neither exported nor used. A term this backend refuses is still refused when nothing exported reaches it. A `run internal` that an exported run reaches is still compiled and left out of the export list. The page is [Haskell](manual/haskell.md).
+
+`muro_visor` lays out a large book faster: the rank shift counts the blocked tracks on a difference array, and label placement looks up only the edge segments near the label. The layout is the same.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.6, and for `expCount` in `examples/exact_reals.muro` and `examples/ramanujan.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.28.6"}`.
+- Version 0.28.6.
 
 ## 0.28.5
 

@@ -110,6 +110,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/ping.muro" => "bend: session in ping",
     "examples/prefix.muro" => "bend: session in ack",
     "examples/real_proj.muro" => "bend: unsupported F32 in hold",
+    "examples/ramanujan.muro" => "bend: unsupported F32 in hold",
     "examples/real_proj_nx.muro" => "bend: unsupported tensor in addF",
     "examples/recursive.muro" => "bend: session in loop",
     "examples/release-plan.muro" => "bend: choreography in plan",

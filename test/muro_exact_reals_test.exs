@@ -13,7 +13,7 @@ defmodule Muro.ExactRealsTest do
     refute Enum.any?(book, &(&1[:kind] == :axiom))
 
     for name <-
-          ~w(cell-eq strict-cell pred-low tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie sub-tie-pick one-tie near-49 sqrt-plus-one) do
+          ~w(cell-eq strict-cell pred-low tie-eq cmpR-sound enclose-sing round-even round-odd exp-ge-two exp-le-three exp-decided exp-sign half-vs-two-thirds show-seventh sub-tie sub-tie-pick one-tie near-49 sqrt-plus-one sqrt-sand sqrt-width sqrt-shrink ceil-mul exp-cover exp-loose-ready loose-drop exp-above exp-one-at-0 exp-two-at-0 exp-neg-at-0 exp-one-open exp-two-open exp-neg-open refine-below pure-below sqrt-below) do
       defn = Enum.find(book, &(&1[:name] == name))
       assert defn.mode == :evidence, name
       assert is_map_key(defn, :body), name
@@ -40,9 +40,9 @@ defmodule Muro.ExactRealsTest do
     root = {:sqrtE, 2, 0}
     one = {:litE, {:rq, :posS, 1, 0}}
     summed = {:addE, root, one}
-    assert apply(mod, :enclose, [root]) == {:iv, {:rq, :posS, 7, 4}, {:rq, :posS, 3, 1}}
+    assert apply(mod, :enclose, [root, 0]) == {:iv, {:rq, :posS, 7, 4}, {:rq, :posS, 3, 1}}
     assert apply(mod, :denote, [summed]) == {:rq, :posS, 1, 0}
-    assert apply(mod, :enclose, [summed]) == {:iv, {:rq, :posS, 12, 4}, {:rq, :posS, 5, 1}}
+    assert apply(mod, :enclose, [summed, 0]) == {:iv, {:rq, :posS, 12, 4}, {:rq, :posS, 5, 1}}
 
     half = {:rq, :posS, 1, 1}
     two_thirds = {:rq, :posS, 2, 2}
@@ -52,6 +52,72 @@ defmodule Muro.ExactRealsTest do
     refute src =~ "enclose-sing"
     refute src =~ "exp-ge-two"
     refute src =~ "EvReal"
+  end
+
+  # The brackets are the corrected series intervals. The decimal bounds are
+  # external: 2718/1000 < e < 2719/1000, 7389/1000 < exp(2) < 7390/1000,
+  # and 367/1000 < exp(-1) < 368/1000. The book does not derive those
+  # readings. A stored rq posS n d denotes n / (d + 1).
+  test "exponential brackets surround the decimal bounds" do
+    mod = Module.concat(Muro, "ExactRealsExp#{System.unique_integer([:positive])}")
+    assert {:ok, src} = Muro.emit_file(@book, mod)
+    Code.eval_string(src)
+
+    assert mod.expCount(0, 1, 1) == 1
+    assert mod.expCount(1, 1, 1) == 1
+    assert mod.expCount(0, 2, 1) == 2
+    assert mod.expCount(1, 2, 1) == 2
+    assert mod.expCount(4, 1, 1) == 4
+    assert mod.expCount(160, 41, 1) == 160
+
+    one = {:iv, {:rq, :posS, 2, 0}, {:rq, :posS, 3, 0}}
+    # 10/2 and 18/2, the rationals 5 and 9.
+    two = {:iv, {:rq, :posS, 10, 1}, {:rq, :posS, 18, 1}}
+    neg = {:iv, {:rq, :posS, 1, 2}, {:rq, :posS, 1, 1}}
+
+    assert mod.expAt(0, 1, 1) == one
+    assert mod.expAt(1, 1, 1) == one
+    assert mod.expAt(0, 2, 1) == two
+    assert mod.expAt(1, 2, 1) == two
+
+    neg_one = {:rq, :negS, 1, 0}
+    assert mod.expRq(0, neg_one) == neg
+    assert mod.expRq(1, neg_one) == neg
+
+    exp_one = {:expE, {:litE, {:rq, :posS, 1, 0}}}
+    exp_two = {:expE, {:litE, {:rq, :posS, 2, 0}}}
+    exp_neg = {:expE, {:litE, neg_one}}
+    assert mod.enclose(exp_one, 0) == one
+    assert mod.enclose(exp_one, 1) == one
+    assert mod.enclose(exp_two, 0) == two
+    assert mod.enclose(exp_two, 1) == two
+    assert mod.enclose(exp_neg, 0) == neg
+    assert mod.enclose(exp_neg, 1) == neg
+
+    assert rq_lt?(2, 0, 2718, 999)
+    assert rq_lt?(2719, 999, 3, 0)
+    assert rq_lt?(10, 1, 7389, 999)
+    assert rq_lt?(7390, 999, 18, 1)
+    assert rq_lt?(1, 2, 367, 999)
+    assert rq_lt?(368, 999, 1, 1)
+
+    e_lo = {:pt, {:rq, :posS, 2718, 999}}
+    exp2_lo = {:pt, {:rq, :posS, 7389, 999}}
+    # 2/5 sits between exp(-1) and the old low end 1/2.
+    neg_mid = {:pt, {:rq, :posS, 2, 4}}
+    assert mod.finishCmp(one, e_lo) == :unknownS
+    assert mod.finishCmp(two, exp2_lo) == :unknownS
+    assert mod.finishCmp(neg, neg_mid) == :unknownS
+    assert mod.finishCmp(two, {:pt, {:rq, :posS, 10, 0}}) == :belowS
+    assert mod.finishCmp(neg, {:pt, {:rq, :posS, 1, 4}}) == :aboveS
+
+    refute src =~ "exp-cover"
+    refute src =~ "exp-loose-ready"
+  end
+
+  # n1 / (d1 + 1) < n2 / (d2 + 1).
+  defp rq_lt?(n1, d1, n2, d2) do
+    n1 * (d2 + 1) < n2 * (d1 + 1)
   end
 
   test "a run that uses an EvReal argument is refused" do
