@@ -69,7 +69,11 @@ defmodule Muro.IRDiffTest do
   # skipped. `identf` is `ggatherf`. `hold` is the identity at `F32`
   # in the real-projection books, and the same gap skips every input.
   # `exact_reals.muro` imports `real_proj.muro`, so that `hold` is
-  # present there too.
+  # present there too. `ramanujan.muro` imports `exact_reals.muro`,
+  # and the same `hold` is present in that book.
+  # `piAt` multiplies by 239 on every input. Eval spends its fuel on
+  # that product, so every input is skipped. `ramanujanAt` calls
+  # `piAt`, and the imported `piAt` is skipped the same way.
   # `test/fixtures/f32_greduce.muro` imports the same monoid runs.
   # `sumf` takes `Monoid F32`, so every input is skipped the same way.
   # `kernel.muro` and `gpu_kernel_logic.muro` import those monoid runs.
@@ -134,6 +138,10 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_kernel_logic.muro", "xor32"},
     {"examples/gpu_kernel_logic.muro", "xor8"},
     {"examples/exact_reals.muro", "hold"},
+    {"examples/exact_reals.muro", "piAt"},
+    {"examples/ramanujan.muro", "hold"},
+    {"examples/ramanujan.muro", "piAt"},
+    {"examples/ramanujan.muro", "ramanujanAt"},
     {"examples/real_proj.muro", "hold"},
     {"examples/real_proj_nx.muro", "hold"},
     {"examples/vec.muro", "lookup"},

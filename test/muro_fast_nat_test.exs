@@ -54,7 +54,7 @@ defmodule Muro.FastNatTest do
     [{^mod, _}] = Code.compile_string(src)
 
     arg = {:powE, {:litE, {:rq, :posS, 33096, 0}}, 8}
-    {us, v} = :timer.tc(fn -> mod.enclose(arg) end)
+    {us, v} = :timer.tc(fn -> mod.enclose(arg, 0) end)
     assert v == {:pt, {:rq, :posS, @pow8, 0}}
     assert us < 5_000_000, "enclose took #{us} µs"
   end
