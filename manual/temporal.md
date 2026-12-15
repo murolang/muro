@@ -166,6 +166,7 @@ The worked book is `examples/keyed-slots.muro`. It writes `no-overtake` and `no-
 ```
 family slots: slot per key of Event
 temporal no-overtake: holds in 171649 reachable states, 729184 transitions
+no-overtake: depends on script instance count (resolved init has 1 instance on key a and 1 instance on key b)
 temporal no-starve: holds in 171649 reachable states, 729184 transitions
 ```
 
