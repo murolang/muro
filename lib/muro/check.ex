@@ -4905,6 +4905,19 @@ defmodule Muro.Check do
             {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
         end
 
+      # `--family-search cone`: the formula held on a smaller model of
+      # the family. The line says so, since that count is not the full
+      # search.
+      {:smaller, n, m} ->
+        holds =
+          "temporal #{name}: holds in #{n} reachable states of its smaller model, " <>
+            transitions(m)
+
+        case Map.get(d, :relies) do
+          nil -> {:note, holds}
+          entry -> {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
+        end
+
       # `judge: false`: the formula was walked and not decided, so the
       # check prints no count for it.
       :not_judged ->
@@ -6129,6 +6142,13 @@ defmodule Muro.Check do
   `leads_to` explores the family graph once per family, after every
   formula of that family has been walked, and shares it. An ill-formed
   formula does not explore it.
+  Under `--family-search cone`, `family_prep/4` builds no shared graph.
+  It prepares a lazy search, and each cut builds its own smaller model
+  when a property of that cut is decided, with the full search built
+  only when a property needs it. Once the full search is built and
+  fits, every later property of the family, its formulas and its
+  `for every key` obligation, is decided on it, and later cuts build
+  no smaller model.
   """
   def check_sig(named_book, opts \\ []) do
     case sig_work(named_book, opts) do
@@ -6338,6 +6358,16 @@ defmodule Muro.Check do
   # formulas are walked first. An ill-formed formula does not build
   # the graph. `eventually` and `leads_to` read the same search.
   defp family_prep(book, family, :ok, decls) do
+    if Muro.Family.Graph.search_mode() == :cone do
+      Muro.Family.Graph.cone_prep(book, family)
+    else
+      full_prep(book, family, decls)
+    end
+  end
+
+  defp family_prep(_book, _family, _status, _decls), do: :skip
+
+  defp full_prep(book, family, decls) do
     formulas =
       for {%{meeting: name, formula: formula} = d, _i} <- decls,
           name == family.name,
@@ -6350,8 +6380,6 @@ defmodule Muro.Check do
       :skip
     end
   end
-
-  defp family_prep(_book, _family, _status, _decls), do: :skip
 
   # One family at a time: its check, one search for every well-formed
   # formula on it, each formula, then the `for every key` obligation on
@@ -6384,7 +6412,8 @@ defmodule Muro.Check do
         {formula_slots, found} = formula_slots(book, d, status, prep, decls)
         result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
         slot = {i, family_report(d, result)}
-        if match?({:ok, _}, prep), do: :erlang.garbage_collect()
+        if match?({:cone, _}, prep), do: Muro.Family.Graph.cone_release(prep)
+        if match?({:ok, _}, prep) or match?({:cone, _}, prep), do: :erlang.garbage_collect()
 
         {[slot | Enum.reverse(formula_slots, slots)], Map.merge(verdicts, found),
          MapSet.put(done, d.name)}

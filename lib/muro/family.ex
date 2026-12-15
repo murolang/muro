@@ -541,6 +541,10 @@ defmodule Muro.Family do
     end
   end
 
+  defp decide(_book, _family, formula, {:cone, _} = cone) do
+    Muro.Family.Graph.decide_cone(cone, formula)
+  end
+
   defp decide(_book, _family, formula, {:ok, search}) do
     Muro.Family.Graph.decide(search, formula)
   end
@@ -618,6 +622,21 @@ defmodule Muro.Family do
 
   defp held_discharge(_book, _family, lines, {:ok, search}), do: obligation(search, lines)
   defp held_discharge(_book, _family, _lines, {:error, msg}), do: {:error, msg}
+
+  # `--family-search cone`: each `for every key` step on its smaller
+  # model, then the full search when one of them does not hold there.
+  defp held_discharge(_book, _family, lines, {:cone, _} = cone) do
+    case Muro.Family.Graph.obligation_cone(cone) do
+      {:ok, more} ->
+        {:notes, lines ++ more}
+
+      :full ->
+        case Muro.Family.Graph.cone_full(cone) do
+          {:ok, search} -> obligation(search, lines)
+          {:error, msg} -> {:error, msg}
+        end
+    end
+  end
 
   defp held_discharge(book, family, lines, _prep) do
     case Muro.Family.Graph.prepare(book, family) do

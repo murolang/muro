@@ -420,6 +420,8 @@ muro check --expect-refused NAME path.muro
 muro check --expect-refused NAME --against main.muro path.muro
 muro check --json path.muro
 muro check --json --fuel 1 path.muro
+muro check --max-states 2000000 path.muro
+muro check --family-search cone path.muro
 mix muro.check path.muro
 mix muro.check --json path.muro
 mix muro.check a.muro b.muro
@@ -430,9 +432,11 @@ mix muro.check --fuel 20000 path.muro
 
 `--json` writes one JSON document on standard output and leaves standard error empty. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A definition may include `doc`, `equation`, and `refutes`. The file includes `docs` for a clause that names an imported definition. A hole is `unknown`. An axiom is `unknown`. Out of fuel is `unknown`. Exit codes are the same as without `--json`. `--json` does not combine with `--expect-refused` or `--against`. The page is [Check JSON](https://muro-lang.dev/docs/check-json). The books in `test/fixtures/check-json/` are the ones an external adapter runs.
 
+`--max-states N` is the most reachable states one keyed family's search keeps in memory. The default is 1000000. Past N each temporal declaration over that family whose search hits the bound fails with `more than N reachable states`. When the family has a `for every key` obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a `for every key` obligation reports only its temporal declarations. That is not acceptance. `--family-search cone` decides each `always` formula over a keyed family, and each `for every key` step, on a smaller model that keeps what it reads. The default is `full`. A formula that does not hold on its smaller model is decided on the full search, and once a formula falls back to it and that search fits under `--max-states`, the family's later formulas and its `for every key` obligation are decided on it too, without a smaller model. The smaller model is argued in `lib/muro/family/graph.ex`. It is not an Agda proof. See [Temporal](https://muro-lang.dev/docs/temporal#a-smaller-model-for-each-formula).
+
 ## Success and errors
 
-Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
+Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. Under `--family-search cone`, a formula decided on its smaller model prints `temporal <name>: holds in N reachable states of its smaller model, M transitions`, and each `for every key` step prints `<step>: for every key holds in N reachable states of its smaller model, M transitions`. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
 
 `--expect-refused NAME` checks one book that must fail that requirement. Repeat the flag for each name. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and `refused as expected: <path> (<names>)`. It does not print `All terms check`. `--against PATH` requires the same formula in both books after parsing. Comments, whitespace, and line numbers are ignored.
 
