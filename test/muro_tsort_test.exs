@@ -173,7 +173,7 @@ defmodule Muro.TsortTest do
     {gstatus, gout, gerr} = run(gnu, [], input)
     assert gstatus == 1
     gedges = MapSet.new([{"a", "b"}, {"b", "c"}, {"c", "a"}])
-    assert valid_cycles?(cycles_of(gerr, "gtsort", "-"), gedges)
+    assert valid_cycles?(cycles_of(gerr, gnu, "-"), gedges)
     glines = String.split(gout, "\n", trim: true)
     assert Enum.sort(glines) == ["a", "b", "c", "d"]
 
@@ -189,7 +189,7 @@ defmodule Muro.TsortTest do
 
     {pstatus, perr} = closed_pipe(gnu, [], pure)
     assert pstatus == 128 + 13
-    assert valid_cycles?(cycles_of(perr, "gtsort", "-"), gedges)
+    assert valid_cycles?(cycles_of(perr, gnu, "-"), gedges)
   end
 
   @tag skip: @gnu_skip
@@ -402,7 +402,16 @@ defmodule Muro.TsortTest do
       end)
   end
 
+  # The program name may be printed as the invoked path or as its basename.
+  # Fold both to PROG, as normalize/2 does, before reading the cycles.
   defp cycles_of(err, prog, file) do
+    names =
+      [prog, prog_name(prog)]
+      |> Enum.uniq()
+      |> Enum.sort_by(&byte_size/1, :desc)
+
+    err = strip_prog_lines(err, names)
+    prog = "PROG"
     header = "#{prog}: #{file}: input contains a loop:"
     prefix = "#{prog}: "
     walk_loops(lines(err), header, prefix, [])
