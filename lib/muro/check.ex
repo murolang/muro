@@ -4798,7 +4798,9 @@ defmodule Muro.Check do
       :ok ->
         case find_family(book, meeting) do
           nil -> temporal_report(d, Muro.Temporal.judge(book, d, fuel))
-          family -> temporal_report(d, Muro.Family.judge_formula(book, family, formula))
+          family ->
+            verdict = Muro.Family.judge_formula(book, family, formula)
+            temporal_report(d, verdict, family_extra_notes(book, family, d, verdict))
         end
     end
   end
@@ -4886,7 +4888,9 @@ defmodule Muro.Check do
     Enum.find(book, &match?(%{kind: :family, name: ^name}, &1))
   end
 
-  defp temporal_report(%{name: name} = d, result) do
+  defp temporal_report(d, result, extra_notes \\ [])
+
+  defp temporal_report(%{name: name} = d, result, extra_notes) do
     loc = Print.loc_prefix(Map.get(d, :loc))
 
     case result do
@@ -4896,14 +4900,7 @@ defmodule Muro.Check do
       # uses this same line, and that count is the proved graph.
       {:ok, n, m} ->
         holds = "temporal #{name}: holds in #{n} reachable states, #{transitions(m)}"
-
-        case Map.get(d, :relies) do
-          nil ->
-            {:note, holds}
-
-          entry ->
-            {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
-        end
+        report_notes(d, holds, extra_notes)
 
       # `--family-search cone`: the formula held on a smaller model of
       # the family. The line says so, since that count is not the full
@@ -4913,10 +4910,7 @@ defmodule Muro.Check do
           "temporal #{name}: holds in #{n} reachable states of its smaller model, " <>
             transitions(m)
 
-        case Map.get(d, :relies) do
-          nil -> {:note, holds}
-          entry -> {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
-        end
+        report_notes(d, holds, extra_notes)
 
       # `judge: false`: the formula was walked and not decided, so the
       # check prints no count for it.
@@ -4925,6 +4919,38 @@ defmodule Muro.Check do
 
       {:error, msg} ->
         {:error, "#{loc}#{name}: #{msg}"}
+    end
+  end
+
+  defp report_notes(%{name: name} = d, holds, extra_notes) do
+    relies =
+      case Map.get(d, :relies) do
+        nil -> []
+        entry -> ["#{name}: depends on contract #{Muro.Contract.spell(entry)}"]
+      end
+
+    case relies ++ extra_notes do
+      [] -> {:note, holds}
+      more -> {:notes, [holds | more]}
+    end
+  end
+
+  defp family_extra_notes(book, family, d, verdict) do
+    case verdict do
+      {:ok, _, _} ->
+        case Muro.Family.instance_count_note(book, family, d) do
+          nil -> []
+          note -> [note]
+        end
+
+      {:smaller, _, _} ->
+        case Muro.Family.instance_count_note(book, family, d) do
+          nil -> []
+          note -> [note]
+        end
+
+      _ ->
+        []
     end
   end
 
@@ -6524,7 +6550,7 @@ defmodule Muro.Check do
         end
 
       found = if match?({:ok, _, _}, verdict), do: Map.put(found, d.name, verdict), else: found
-      {{i, temporal_report(d, verdict)}, found}
+      {{i, temporal_report(d, verdict, family_extra_notes(book, family, d, verdict))}, found}
     end)
   end
 

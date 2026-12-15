@@ -568,6 +568,119 @@ defmodule Muro.Family do
   defp leads_to?(_), do: false
 
   @doc false
+  # Universal `resolved k B` reads every counting instance of `B`. On a
+  # fixed script where key `a` has only one instance of `B`, a formula
+  # that holds without a matching `while` rule can fail as soon as a
+  # second instance of `B` arrives (such as `front-before-worker` in
+  # `examples/keyed-rollback.muro`). Return a note naming those kinds,
+  # or `nil` when no unguarded single-instance universal `resolved`
+  # occurs.
+  def instance_count_note(_book, %{key: nil}, _decl), do: nil
+
+  def instance_count_note(book, %{key: key, rules: rules} = family, %{
+        name: name,
+        formula: formula
+      })
+      when is_list(book) do
+    with {:ok, %{ctors: ctors}} <- closed_kind(book, key) do
+      kinds = positive_resolved_kinds(formula)
+
+      if MapSet.size(kinds) == 0 do
+        nil
+      else
+        counts =
+          book
+          |> Muro.Family.Graph.instances(family)
+          |> Enum.filter(&(&1.key == "a"))
+          |> Enum.frequencies_by(& &1.kind)
+
+        ctors_order = Enum.map(ctors, & &1.name)
+        guarded = guarded_resolved_kind(formula, rules, ctors_order)
+
+        single =
+          Enum.filter(ctors_order, fn ctor ->
+            MapSet.member?(kinds, ctor) and Map.get(counts, ctor, 0) == 1 and ctor != guarded
+          end)
+
+        case single do
+          [] ->
+            nil
+
+          [only] ->
+            "#{name}: depends on script instance count (resolved #{only} has 1 instance on key a)"
+
+          many ->
+            "#{name}: depends on script instance count (resolved #{Enum.join(many, ", ")} each have 1 instance on key a)"
+        end
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  def instance_count_note(_book, _family, _decl), do: nil
+
+  defp positive_resolved_kinds({:forall, _, _, body}), do: positive_resolved_kinds(body)
+  defp positive_resolved_kinds({:always, prop}), do: pos_resolved(prop, true, MapSet.new())
+  defp positive_resolved_kinds({:eventually, prop}), do: pos_resolved(prop, true, MapSet.new())
+
+  defp positive_resolved_kinds({:leads_to, p, q}) do
+    acc = pos_resolved(p, false, MapSet.new())
+    pos_resolved(q, true, acc)
+  end
+
+  defp positive_resolved_kinds(_), do: MapSet.new()
+
+  defp pos_resolved({:always, p}, pol, acc), do: pos_resolved(p, pol, acc)
+  defp pos_resolved({:not, p}, pol, acc), do: pos_resolved(p, not pol, acc)
+
+  defp pos_resolved({op, p, q}, pol, acc) when op in [:and, :or] do
+    pos_resolved(q, pol, pos_resolved(p, pol, acc))
+  end
+
+  defp pos_resolved({:imp, p, q}, pol, acc) do
+    pos_resolved(q, pol, pos_resolved(p, not pol, acc))
+  end
+
+  defp pos_resolved({:resolved, _k, kind}, true, acc), do: MapSet.put(acc, kind)
+  defp pos_resolved(_other, _pol, acc), do: acc
+
+  defp guarded_resolved_kind(formula, rules, ctors_order) do
+    case peel_key_foralls(formula, MapSet.new()) do
+      {keys, {:always, {:imp, {:opened, k, a}, {:resolved, k, b}}}} ->
+        if MapSet.member?(keys, k) do
+          case Enum.find(rules, &(&1.ctor == a)) do
+            %{hold: {:named, %{while: while}}} ->
+              if b in while, do: b, else: nil
+
+            %{hold: :earlier} ->
+              if precedes?(ctors_order, b, a), do: b, else: nil
+
+            _ ->
+              nil
+          end
+        else
+          nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp peel_key_foralls({:forall, var, {:dat, "key", []}, body}, keys) do
+    peel_key_foralls(body, MapSet.put(keys, var))
+  end
+
+  defp peel_key_foralls(body, keys), do: {keys, body}
+
+  defp precedes?(order, first, second) do
+    i = Enum.find_index(order, &(&1 == first))
+    j = Enum.find_index(order, &(&1 == second))
+    is_integer(i) and is_integer(j) and i < j
+  end
+
+  @doc false
   def needs_graph?(book, %{key: nil}, formulas) when is_list(book) and is_list(formulas),
     do: false
 

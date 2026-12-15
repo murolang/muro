@@ -515,6 +515,7 @@ defmodule Muro.FamilyRevertTest do
     assert Check.temporal_lines() == [
              "family rollout: slot per key of Step may revert",
              "temporal front-before-worker: holds in 247 reachable states, 557 transitions",
+             "front-before-worker: depends on script instance count (resolved front has 1 instance on key a)",
              "temporal some-front-before-worker: holds in 247 reachable states, 557 transitions"
            ]
 
