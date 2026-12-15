@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.9
+
+`--backend c` and `--backend js` no longer refuse a book whose `run internal` closed word is folded away. Elaboration substitutes a `run internal` with no parameters whose body is a closed word at each call and drops it when nothing still calls it. The C and JavaScript emitters still listed the dropped run and refused the book with `c:unsupported`. They now skip a run that has no elaborated function. A book that imports such a run, for example a limits file of `run internal U64` constants, emits again. The folded run is not in the header or the source.
+
 ## 0.28.7
 
 `examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
