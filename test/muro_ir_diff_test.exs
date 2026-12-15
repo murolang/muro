@@ -27,7 +27,9 @@ defmodule Muro.IRDiffTest do
     examples/cshrl/lib/successor.muro examples/cshrl/lib/successor_sum.muro
     examples/cshrl/lib/synth.muro examples/cycle_empty.muro
     examples/fill/add1.muro examples/may-fail-hold.muro
-    examples/may-fail-missing.muro test/fixtures/check-json/failed.muro
+    examples/may-fail-missing.muro test/fixtures/check-json/doc_again.muro
+    test/fixtures/check-json/doc_break.muro test/fixtures/check-json/doc_twice.muro
+    test/fixtures/check-json/doc_unknown.muro test/fixtures/check-json/failed.muro
     test/fixtures/check-json/hole.muro test/fixtures/check-json/mismatch.muro
     test/fixtures/check-json/parse.muro test/fixtures/check-json/slow.muro
     test/fixtures/choreo_untold.muro test/fixtures/once_not_every_key.muro

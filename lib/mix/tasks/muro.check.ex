@@ -14,6 +14,8 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check --fuel 10000 a.muro b.muro
       mix muro.check --json path.muro
       mix muro.check --json --fuel 10000 path.muro
+      mix muro.check --max-states 2000000 path.muro
+      mix muro.check --family-search cone path.muro
       mix muro.check --expect-refused NAME path.muro
       mix muro.check --expect-refused NAME --against main.muro path.muro
 
@@ -33,8 +35,32 @@ defmodule Mix.Tasks.Muro.Check do
 
   `--json` writes one JSON document on standard output and leaves
   standard error empty. The schema is `muro.check/v1`. Exit codes are
-  unchanged. `--fuel` applies. `--json` does not combine with
+  unchanged. A definition may include `doc`, `equation`, and `refutes`;
+  each file has a `docs` list. `--fuel` applies. `--json` does not combine with
   `--expect-refused` or `--against`. See `manual/check-json.md`.
+
+  `--max-states N` is the most reachable states one keyed family's
+  search keeps in memory (default `Muro.Family.Graph.default_max_states/0`, which
+  is 1,000,000). Past N each temporal declaration over that family
+  whose search hits the bound fails with `more than N reachable states`.
+  When the family has a `for every key` obligation and the search
+  that decides that obligation hits the bound, the family declaration
+  fails with the same message. A formula whose own search hits the
+  bound does not fail the family by itself; a family without a
+  `for every key` obligation reports only its temporal declarations.
+  That is not acceptance.
+
+  `--family-search full|cone` says how a keyed family's `always`
+  formulas are decided. `full`, the default, decides every formula on
+  one search of the fixed script. `cone` decides each `always` formula,
+  and each `for every key` step, on a smaller model that keeps only the
+  kinds and once steps it reads, and prints `holds in N reachable states
+  of its smaller model`. A formula that does not hold there, or that
+  cone does not reduce, is decided on the full search. Once a formula
+  falls back to the full search and that search fits under
+  `--max-states`, the family's later formulas and its `for every key`
+  obligation are decided on it too, without a smaller model. See
+  `manual/temporal.md`.
 
   `--expect-refused NAME` checks one book that must be refused. Repeat
   the flag for each requirement. The book must parse, every other

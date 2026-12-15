@@ -198,6 +198,52 @@ The same book with `signal never held` in place of `signal held while earlier un
 
 The script is fixed. For each constructor, in declaration order, key `a` has one instance, or two when its rule is `held while earlier unresolved` or `held while any unresolved`, and also when a formula names `earlier_resolved` of that constructor. One instance would make that atom vacuous. Key `b` has one instance of the first constructor. On this book key `a` is `init`, then `signal`, then `signal`, and key `b` is `init`. The creation index is the position in that key's script. Keys are interchangeable, and a rule reads only whether two instances have the same key. The meeting steps, the one retry, and give-up are a model of this script, stated in [Limits](limits.md#a-keyed-family). A violation of the known-at-open reading of `held while earlier unresolved`, at any size, is already a violation on one key and two instances of the script. `held while any unresolved` and `withdraw` shrink to one key and two instances as well, and that pair is not always this script. The bound is [The hold rule](#the-hold-rule). The script is not in the book. The check of the book formulas is the Elixir graph. It is not a theorem of `agda/Muro/Temporal.agda`, and that module is unchanged.
 
+### A smaller model for each formula
+
+`muro check --family-search cone` decides each `always` formula over a keyed family on a smaller model built for that formula. The default is `--family-search full`: one search of the whole script, and the output above. The model keeps the constructors and once steps the formula names. It keeps the kind a kept `for every key` step waits on, and when the formula says `member k`, it keeps every `for every key` step. The other instances are dropped. A kept rule that names a dropped kind or step in `while` or `until` stops naming it, so a kept instance can open earlier than in the full search. Such an instance may also arrive held, as it may in the full search. `earlier` and `any` on a key with a dropped instance are read the same way. A dropped instance's arrival is kept as one step that makes its key a member while the key set is open. A dropped instance does not keep its key from being dropped. Each step of the full search is a step of the smaller model, or it changes nothing the formula reads, so a formula that holds on the smaller model holds on the full search. That argument is a comment on `search_mode/0` in `lib/muro/family/graph.ex`, checked against the full search by tests. It is not a theorem of `agda/Muro/Temporal.agda` or `agda/Muro/Family.agda`, and `--family-search full` stays the default for that reason. The line is `temporal <name>: holds in N reachable states of its smaller model, M transitions`. That count is the smaller model, not the script.
+
+A formula that does not hold on its smaller model may still hold: the model has more runs. Its counterexample is not printed. The formula is decided on the full search, which `--max-states` still bounds, and that verdict and that count are printed. A formula is decided on the full search, without a smaller model, when it names `resolved k kind`, which reads every kind of the key, when it nests `always`, when it says `member k` on a family with no `for every key` step, when the family is narrowed by `in order` or `dense`, and when the smaller model would keep the whole script. `eventually` and `leads_to` always use the full search. The obligation of each `for every key` step is decided the same way, on a model with that step and its kind, and prints `<step>: for every key holds in N reachable states of its smaller model, M transitions`. A book with many formulas, each on a different smaller model, can take longer than one full search. One search is kept in memory at a time: building the next smaller model, or the full search, drops the one before. Once the full search of a family is built and fits under `--max-states`, the later formulas and the obligation of that family are decided on it, without another smaller model. A smaller model that did not show its formula is not built again for a later formula.
+
+An expand and contract schema migration, one key per shard, is a family whose full search passes 1,000,000 states. `expand` waits for the migration tool, `dual_write` and `backfill` both wait for `expand`, `compare` joins them, and the chain runs on to `contract`. `drop_legacy` runs once every shard has contracted. With the `deploy` meeting of `examples/keyed-publish.muro`:
+
+```
+data Step : Type where
+  expand : Step
+  dual_write : Step
+  backfill : Step
+  compare : Step
+  read_new : Step
+  stop_old_writes : Step
+  contract : Step
+
+family migration : deploy per key of Step may revert
+  migrator_shipped once, never reverted
+  reader_shipped once, never reverted
+  expand held until migrator_shipped resolved
+  dual_write held until expand resolved
+  backfill held until expand resolved
+  compare held until backfill resolved, dual_write resolved
+  read_new held until compare resolved, reader_shipped resolved
+  stop_old_writes held until read_new resolved
+  contract held until stop_old_writes resolved
+  drop_legacy once, held until contract resolved for every key
+
+temporal expand-after-migrator : migration :=
+  forall (k : key). always ((opened k expand) implies (resolved migrator_shipped))
+temporal backfill-after-expand : migration :=
+  forall (k : key). always ((opened k backfill) implies (some_resolved k expand))
+temporal compare-after-dual-write : migration :=
+  forall (k : key). always ((opened k compare) implies (some_resolved k dual_write))
+temporal read-new-after-reader : migration :=
+  forall (k : key). always ((opened k read_new) implies (resolved reader_shipped))
+temporal contract-after-stop : migration :=
+  forall (k : key). always ((opened k contract) implies (some_resolved k stop_old_writes))
+temporal drop-legacy-after-every-contract : migration :=
+  forall (k : key). always (((opened drop_legacy) and (member k)) implies (some_resolved k contract))
+```
+
+`muro check` refuses the family and every formula with `more than 1000000 reachable states`, after about 5 seconds at about 1 GB. `muro check --family-search cone` decides the obligation on 50 states and the six formulas on 64, 300, 19, 8, 19, and 50 states, in under a second at about 120 MB.
+
 ## The hold rule
 
 `agda/Muro/Family.agda` (`--safe --without-K`) is the hold rule, for any number of keys and any number of instances. The first half is `held while earlier unresolved`. `init` opens on arrival. `signal` is held while an earlier instance of its key is still in the state. A resolved instance leaves. Arrival opens or holds. Resolve drops an opened instance and opens every held `signal` of that key which no longer has an earlier live instance. Rerun leaves an opened instance as it is. There is no bound on reruns.
