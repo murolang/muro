@@ -591,29 +591,30 @@ defmodule Muro.Family do
       if MapSet.size(kinds) == 0 do
         nil
       else
-        counts =
-          book
-          |> Muro.Family.Graph.instances(family)
-          |> Enum.filter(&(&1.key == "a"))
-          |> Enum.frequencies_by(& &1.kind)
+        script = Muro.Family.Graph.instances(book, family)
+        keys = script |> Enum.map(& &1.key) |> Enum.uniq()
+        counts = Enum.frequencies_by(script, &{&1.key, &1.kind})
 
         ctors_order = Enum.map(ctors, & &1.name)
         guarded = guarded_resolved_kind(formula, rules, ctors_order)
 
-        single =
-          Enum.filter(ctors_order, fn ctor ->
-            MapSet.member?(kinds, ctor) and Map.get(counts, ctor, 0) == 1 and ctor != guarded
-          end)
+        # A key with fewer than two instances of `B` cannot show a later
+        # `B` of that key beside a resolved one. Key `b` has no instance
+        # of a constructor other than the first, so it counts too.
+        thin =
+          for ctor <- ctors_order,
+              MapSet.member?(kinds, ctor) and ctor != guarded,
+              few = Enum.filter(keys, &(Map.get(counts, {&1, ctor}, 0) < 2)),
+              few != [],
+              do: {ctor, Enum.map(few, &{&1, Map.get(counts, {&1, ctor}, 0)})}
 
-        case single do
+        case thin do
           [] ->
             nil
 
-          [only] ->
-            "#{name}: depends on script instance count (resolved #{only} has 1 instance on key a)"
-
-          many ->
-            "#{name}: depends on script instance count (resolved #{Enum.join(many, ", ")} each have 1 instance on key a)"
+          list ->
+            parts = Enum.map(list, fn {ctor, few} -> "resolved #{ctor} has #{few_text(few)}" end)
+            "#{name}: depends on script instance count (#{Enum.join(parts, "; ")})"
         end
       end
     else
@@ -622,6 +623,15 @@ defmodule Muro.Family do
   end
 
   def instance_count_note(_book, _family, _decl), do: nil
+
+  defp few_text(few) do
+    few
+    |> Enum.map(fn
+      {key, 0} -> "no instance on key #{key}"
+      {key, 1} -> "1 instance on key #{key}"
+    end)
+    |> Enum.join(" and ")
+  end
 
   defp positive_resolved_kinds({:forall, _, _, body}), do: positive_resolved_kinds(body)
   defp positive_resolved_kinds({:always, prop}), do: pos_resolved(prop, true, MapSet.new())

@@ -33,7 +33,7 @@ defmodule Muro.FamilyOneWayTest do
     assert Check.temporal_lines() == [
              "family rollout: slot per key of Step may revert",
              "temporal front-before-worker: holds in 247 reachable states, 543 transitions",
-             "front-before-worker: depends on script instance count (resolved front has 1 instance on key a)",
+             "front-before-worker: depends on script instance count (resolved front has 1 instance on key a and 1 instance on key b)",
              "temporal some-front-before-worker: holds by the hold rule (Muro.Family.Unified.until-resolved)",
              "temporal worker-stays: holds in 247 reachable states, 543 transitions"
            ]
@@ -93,7 +93,7 @@ defmodule Muro.FamilyOneWayTest do
 
     assert check(until_only) == :ok
 
-    assert "open-needs-all-fronts: depends on script instance count (resolved front has 1 instance on key a)" in Check.temporal_lines()
+    assert "open-needs-all-fronts: depends on script instance count (resolved front has 1 instance on key a and 1 instance on key b)" in Check.temporal_lines()
 
     {:ok, ubook} = Parser.parse(until_only)
     ufam = Enum.find(ubook, &(&1.kind == :family))
