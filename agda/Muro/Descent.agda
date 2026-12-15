@@ -42,12 +42,17 @@
 --
 -- The Descends and At walks describe subterms. Muro.DescentAccept
 -- builds them from an accepting check of a term in InWalk, by
--- structural recursion on that witness, outside this module and
--- outside Check's mutual infer/check block. InWalk is the fragment
--- without data elimination, a ν, an unfold, or an uncons, and without
--- a constructor head, so a constructor-application check is not this
--- walk. Fuel is operational around whnf and conv and is not part of
--- either walk. Fuel exhaustion is not a descent failure.
+-- structural recursion on that witness (and InWalkL on match arms),
+-- outside this module and outside Check's mutual infer/check block.
+-- InWalk covers the inductive fragment: Nat/Unit/Empty and their
+-- recursors, Type, Π, λ, application, annotation, def, declared data
+-- types, constructors and constructor spines, match on declared data
+-- (tracking recursive constructor fields in RecSt.smaller), products,
+-- pairs, let-pair, identity, rfl, and rewrite. Coinductive forms
+-- (ν, unfold, uncons) stay with Muro.Productive, and machine words
+-- and F32 scalars stay outside InWalk. Fuel is operational around
+-- whnf and conv and is not part of either walk. Fuel exhaustion is
+-- not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
 -- caller already has. The certificate is DefDescends and CallsA.
