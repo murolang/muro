@@ -43,23 +43,24 @@ defmodule Mix.Tasks.Muro.Check do
   search keeps in memory (default `Muro.Family.Graph.default_max_states/0`, which
   is 1,000,000). Past N each temporal declaration over that family
   whose search hits the bound fails with `more than N reachable states`.
-  When the family has a `for every key` obligation and the search
-  that decides that obligation hits the bound, the family declaration
-  fails with the same message. A formula whose own search hits the
-  bound does not fail the family by itself; a family without a
-  `for every key` obligation reports only its temporal declarations.
-  That is not acceptance.
+  A formula whose own search hits the bound does not fail the family
+  declaration. That is not acceptance. Every held `for every key`
+  obligation is discharged by `Muro.Family.Unified.once-every-obligation`
+  without a search, under either `--family-search`, so `--max-states`
+  bounds only the formulas that still search.
 
   `--family-search full|cone` says how a keyed family's `always`
   formulas are decided. `cone`, the default, decides each `always`
-  formula, and each `for every key` step, on a smaller model that keeps
-  only the kinds and once steps it reads, and prints `holds in N
+  formula that no hold-rule lemma discharges on a smaller model that
+  keeps only the kinds and once steps it reads, and prints `holds in N
   reachable states of its smaller model`. A formula that does not hold
   there, or that cone does not reduce, is decided on the full search.
   Once a formula falls back to the full search and that search fits
-  under `--max-states`, the family's later formulas and its `for every
-  key` obligation are decided on it too, without a smaller model.
-  `full` decides every formula on one search of the fixed script.
+  under `--max-states`, the family's later formulas are decided on it
+  too, without a smaller model. `full` decides every non-lemma formula
+  on one search of the fixed script. Every held `for every key`
+  obligation is discharged by `Muro.Family.Unified.once-every-obligation`
+  without a search.
   `eventually` and `leads_to` always use the full search. See
   `manual/temporal.md`.
 

@@ -822,9 +822,9 @@ defmodule Muro.Family do
   # script never closes an empty set. A once step with no hold has no
   # obligation and one line, `<name>: once, open from the start`.
   #
-  # `prep` is the search `Muro.Check` already built for this family's
-  # formulas, `{:ok, search}`, so the obligation reads that graph and
-  # does not build it again. `:auto` builds it here. `:unjudged` is
+  # A held obligation is discharged by
+  # `Muro.Family.Unified.once-every-obligation` and reads no search.
+  # `:unjudged` is
   # `muro emit --backend family-json --no-judge`: the lines are kept and
   # the obligation is not searched.
   def discharge(book, family, prep \\ :auto)

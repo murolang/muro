@@ -87,8 +87,8 @@ defmodule Muro.Family.Graph do
   # The search keeps every reachable state in memory. Past this many it
   # stops, and each declaration decided on it fails with a message, so a
   # large product of instances fails instead of taking the machine's
-  # memory. The family declaration fails that way only when the search
-  # of its `for every key` obligation stops.
+  # memory. A `for every key` obligation is not searched: it is
+  # discharged by `Muro.Family.Unified.once-every-obligation`.
   @max_states 1_000_000
 
   @doc """
@@ -1851,8 +1851,9 @@ defmodule Muro.Family.Graph do
   # ---------------------------------------------------------------------
   # Smaller models: `muro check --family-search cone`.
   #
-  # Under `:cone` each `always` instance over a family, and each `for
-  # every key` obligation, is decided on a smaller model built for it.
+  # Under `:cone` each `always` instance over a family that no hold-rule
+  # lemma discharges is decided on a smaller model built for it. A `for
+  # every key` obligation is not searched.
   # The model keeps the per-key kinds and once steps the property reads
   # and drops the rest of the script. A property that holds there holds
   # on the full search. A property that does not hold there, or that
@@ -1973,10 +1974,12 @@ defmodule Muro.Family.Graph do
   @doc """
   How `always` formulas over a keyed family are decided:
   `--family-search`, stored as the `:family_search` application value.
-  `:cone` (the default) decides each reducible `always` formula and
-  `for every key` obligation on a smaller model first and uses the full
+  `:cone` (the default) decides each reducible `always` formula that no
+  hold-rule lemma discharges on a smaller model first and uses the full
   search only when that model does not show it holds. `:full` decides
-  every formula on the one full search. `eventually` and `leads_to`
+  every non-lemma formula on the one full search. A `for every key`
+  obligation is discharged by
+  `Muro.Family.Unified.once-every-obligation` without a search. `eventually` and `leads_to`
   always use the full search.
   """
   def search_mode, do: Application.get_env(:muro, :family_search, :cone)

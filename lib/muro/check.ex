@@ -6181,8 +6181,8 @@ defmodule Muro.Check do
   It prepares a lazy search, and each cut builds its own smaller model
   when a property of that cut is decided, with the full search built
   only when a property needs it. Once the full search is built and
-  fits, every later property of the family, its formulas and its
-  `for every key` obligation, is decided on it, and later cuts build
+  fits, every later formula of the family is decided on it, and later
+  cuts build
   no smaller model.
   """
   def check_sig(named_book, opts \\ []) do
