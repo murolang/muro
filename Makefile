@@ -200,6 +200,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Linear.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Place.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Unified.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Mode.agda
