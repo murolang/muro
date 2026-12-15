@@ -1,0 +1,9 @@
+[package]
+name = "tsort"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "tsort"
+path = "src/main.rs"
