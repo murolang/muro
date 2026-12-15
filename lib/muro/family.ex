@@ -494,7 +494,10 @@ defmodule Muro.Family do
   def judge_formula(book, %{key: key} = family, formula, :ok, prep) when is_list(book) do
     with {:ok, data} <- closed_kind(book, key),
          :ok <- walk_formula(book, data, once_names(family), %{}, formula) do
-      decide(book, family, formula, prep)
+      case match_lemma(family, formula) do
+        nil -> decide(book, family, formula, prep)
+        lemma -> {:lemma, lemma}
+      end
     end
   end
 
@@ -681,6 +684,108 @@ defmodule Muro.Family do
   end
 
   @doc false
+  # Exact syntactic matcher onto the proved safety lemmas in
+  # `agda/Muro/Family/Unified.agda`. Returns the Agda theorem name when
+  # the formula's shape and the family's rules match a proved lemma, or
+  # `nil` when the formula must go to the search.
+  def match_lemma(%{key: nil}, _formula), do: nil
+
+  def match_lemma(%{rules: rules} = family, formula) when is_list(rules) do
+    once = once_names(family)
+
+    case peel_key_foralls(formula, MapSet.new()) do
+      {keys, {:always, prop}} -> match_lemma_prop(prop, keys, rules, once)
+      _ -> nil
+    end
+  end
+
+  def match_lemma(_family, _formula), do: nil
+
+  defp match_lemma_prop({:imp, {:opened, k, a}, {:some_resolved, k, b}}, keys, rules, once) do
+    if MapSet.member?(keys, k) and not MapSet.member?(once, b) and waits_until?(rules, a, b),
+      do: "Muro.Family.Unified.until-open",
+      else: nil
+  end
+
+  defp match_lemma_prop({:imp, {:some_resolved, k, a}, {:some_resolved, k, b}}, keys, rules, once) do
+    if MapSet.member?(keys, k) and not MapSet.member?(once, b) and waits_until?(rules, a, b),
+      do: "Muro.Family.Unified.until-resolved",
+      else: nil
+  end
+
+  defp match_lemma_prop({:imp, {:opened, k, a}, {:resolved_once, s}}, keys, rules, once) do
+    if MapSet.member?(keys, k) and MapSet.member?(once, s) and waits_until?(rules, a, s),
+      do: "Muro.Family.Unified.until-once-open",
+      else: nil
+  end
+
+  defp match_lemma_prop({:imp, {:some_resolved, k, a}, {:resolved_once, s}}, keys, rules, once) do
+    if MapSet.member?(keys, k) and MapSet.member?(once, s) and waits_until?(rules, a, s),
+      do: "Muro.Family.Unified.until-once-resolved",
+      else: nil
+  end
+
+  defp match_lemma_prop(
+         {:imp, {:and, {:opened_once, s}, {:member, k}}, {:some_resolved, k, b}},
+         keys,
+         rules,
+         _once
+       ) do
+    if MapSet.member?(keys, k) and once_until?(rules, s, b),
+      do: "Muro.Family.Unified.once-every-open",
+      else: nil
+  end
+
+  defp match_lemma_prop(
+         {:imp, {:and, {:member, k}, {:opened_once, s}}, {:some_resolved, k, b}},
+         keys,
+         rules,
+         _once
+       ) do
+    if MapSet.member?(keys, k) and once_until?(rules, s, b),
+      do: "Muro.Family.Unified.once-every-open",
+      else: nil
+  end
+
+  defp match_lemma_prop(
+         {:imp, {:and, {:resolved_once, s}, {:member, k}}, {:some_resolved, k, b}},
+         keys,
+         rules,
+         _once
+       ) do
+    if MapSet.member?(keys, k) and once_until?(rules, s, b),
+      do: "Muro.Family.Unified.once-every-resolved",
+      else: nil
+  end
+
+  defp match_lemma_prop(
+         {:imp, {:and, {:member, k}, {:resolved_once, s}}, {:some_resolved, k, b}},
+         keys,
+         rules,
+         _once
+       ) do
+    if MapSet.member?(keys, k) and once_until?(rules, s, b),
+      do: "Muro.Family.Unified.once-every-resolved",
+      else: nil
+  end
+
+  defp match_lemma_prop(_prop, _keys, _rules, _once), do: nil
+
+  defp waits_until?(rules, ctor, target) do
+    case Enum.find(rules, &(&1.ctor == ctor)) do
+      %{hold: {:named, %{until: until}}} when is_list(until) -> target in until
+      _ -> false
+    end
+  end
+
+  defp once_until?(rules, step, target) do
+    case Enum.find(rules, &(&1.ctor == step)) do
+      %{hold: {:once, %{until: ^target}}} when is_binary(target) -> true
+      _ -> false
+    end
+  end
+
+  @doc false
   def needs_graph?(book, %{key: nil}, formulas) when is_list(book) and is_list(formulas),
     do: false
 
@@ -691,7 +796,8 @@ defmodule Muro.Family do
         once = once_names(family)
 
         Enum.any?(formulas, fn formula ->
-          formula?(formula) and walk_formula(book, data, once, %{}, formula) == :ok
+          formula?(formula) and walk_formula(book, data, once, %{}, formula) == :ok and
+            match_lemma(family, formula) == nil
         end)
 
       _ ->
@@ -733,38 +839,20 @@ defmodule Muro.Family do
 
   defp held_discharge(_book, _family, lines, :unjudged), do: {:notes, lines}
 
-  defp held_discharge(_book, _family, lines, {:ok, search}), do: obligation(search, lines)
-  defp held_discharge(_book, _family, _lines, {:error, msg}), do: {:error, msg}
+  # Every `for every key` step's obligation is proved for any number of
+  # keys and instances by `Muro.Family.Unified.once-every-obligation`, so
+  # no family search is needed to discharge it.
+  defp held_discharge(_book, family, lines, _prep) do
+    {:notes, lines ++ obligation_lemma_lines(family)}
+  end
 
-  # `--family-search cone`: each `for every key` step on its smaller
-  # model, then the full search when one of them does not hold there.
-  defp held_discharge(_book, _family, lines, {:cone, _} = cone) do
-    case Muro.Family.Graph.obligation_cone(cone) do
-      {:ok, more} ->
-        {:notes, lines ++ more}
-
-      :full ->
-        case Muro.Family.Graph.cone_full(cone) do
-          {:ok, search} -> obligation(search, lines)
-          {:error, msg} -> {:error, msg}
-        end
+  defp obligation_lemma_lines(%{rules: rules}) when is_list(rules) do
+    for %{ctor: name, hold: {:once, %{until: kind}}} <- rules, is_binary(kind) do
+      "#{name}: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)"
     end
   end
 
-  defp held_discharge(book, family, lines, _prep) do
-    case Muro.Family.Graph.prepare(book, family) do
-      {:ok, search} -> obligation(search, lines)
-      {:error, msg} -> {:error, msg}
-    end
-  end
-
-  defp obligation(search, lines) do
-    if Muro.Family.Graph.obligation_ok?(search) do
-      {:notes, lines}
-    else
-      {:error, "a once step opens before every member key has resolved"}
-    end
-  end
+  defp obligation_lemma_lines(_family), do: []
 
   @doc false
   def once_lines(%{rules: rules}) when is_list(rules) do

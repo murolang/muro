@@ -111,8 +111,23 @@ defmodule Muro.FamilyConeTest do
     forall (k : key). always ((opened k expand) implies (resolved drop_legacy))
   """
 
+  # A compound always formula over two `until` dependencies: does not match
+  # a single rule lemma, so it goes through cone/full search.
+  @compound """
+  temporal compare-needs-both : migration :=
+    forall (k : key). always ((opened k compare) implies ((some_resolved k backfill) and (some_resolved k dual_write)))
+  """
+
+  # Non-lemma always formula on `@three`: `expand` and `backfill` cannot both
+  # be held (since `expand` is never held), so its smaller model keeps only
+  # `expand` and `backfill` and decides it in 247 states.
+  @three_cone_formula """
+  temporal backfill-and-not-held-expand : migration :=
+    forall (k : key). always ((opened k backfill) implies ((some_resolved k expand) and (not (held k expand))))
+  """
+
   test "cone and full agree on the keyed examples and a three-kind migration", %{dir: dir} do
-    three = write(dir, "three.muro", @three)
+    three = write(dir, "three.muro", @three <> @three_cone_formula)
 
     books =
       [three] ++
@@ -131,13 +146,16 @@ defmodule Muro.FamilyConeTest do
     {:ok, out, _} = check(three, ["--family-search", "cone"])
 
     assert out =~
-             "drop_legacy: for every key holds in 50 reachable states of its smaller model, 130 transitions\n"
+             "drop_legacy: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)\n"
 
     assert out =~
-             "temporal backfill-after-expand: holds in 247 reachable states of its smaller model"
+             "temporal backfill-after-expand: holds by the hold rule (Muro.Family.Unified.until-open)"
 
     assert out =~
-             "temporal contract-after-backfill: holds in 19 reachable states of its smaller model"
+             "temporal contract-after-backfill: holds by the hold rule (Muro.Family.Unified.until-open)"
+
+    assert out =~
+             "temporal backfill-and-not-held-expand: holds in 247 reachable states of its smaller model"
   end
 
   test "a false always is refuted under cone with the full search's counterexample", %{dir: dir} do
@@ -159,32 +177,59 @@ defmodule Muro.FamilyConeTest do
     refute line =~ "smaller model"
   end
 
-  test "cone checks a family whose full search passes --max-states", %{dir: dir} do
+  test "lemmas check the migration book with no search, and cone checks a non-lemma formula on it", %{
+    dir: dir
+  } do
     path = write(dir, "migration.muro", @migration)
-    {:raise, _, err} = check(path, ["--max-states", "100000"])
-    assert err =~ "more than 100000 reachable states"
 
-    {:ok, out, ""} = check(path, ["--family-search", "cone", "--max-states", "100000"])
+    # All 6 declarations and the `for every key` obligation are discharged
+    # by the proved Agda lemmas with zero family search, even under full and
+    # `--max-states 1`.
+    {:ok, out, ""} = check(path, ["--family-search", "full", "--max-states", "1"])
 
     assert out =~
-             "drop_legacy: for every key holds in 50 reachable states of its smaller model, 130 transitions\n"
+             "drop_legacy: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)\n"
 
-    assert length(Regex.scan(~r/holds in \d+ reachable states of its smaller model/, out)) == 7
+    assert out =~
+             "temporal expand-after-migrator: holds by the hold rule (Muro.Family.Unified.until-once-open)\n"
+
+    assert out =~
+             "temporal backfill-after-expand: holds by the hold rule (Muro.Family.Unified.until-open)\n"
+
+    assert out =~
+             "temporal compare-after-dual-write: holds by the hold rule (Muro.Family.Unified.until-open)\n"
+
+    assert out =~
+             "temporal read-new-after-reader: holds by the hold rule (Muro.Family.Unified.until-once-open)\n"
+
+    assert out =~
+             "temporal contract-after-stop: holds by the hold rule (Muro.Family.Unified.until-open)\n"
+
+    assert out =~
+             "temporal drop-legacy-after-every-contract: holds by the hold rule (Muro.Family.Unified.once-every-open)\n"
+
+    refute out =~ "reachable states"
+
+    # Adding a compound non-lemma `always` formula exceeds `--max-states`
+    # under full search and succeeds on its smaller model under `cone`.
+    with_compound = write(dir, "migration_compound.muro", @migration <> @compound)
+    {:raise, _, err} = check(with_compound, ["--max-states", "100000"])
+    assert err =~ "more than 100000 reachable states"
+
+    {:ok, cout, ""} =
+      check(with_compound, ["--family-search", "cone", "--max-states", "100000"])
+
+    assert cout =~
+             ~r/temporal compare-needs-both: holds in \d+ reachable states of its smaller model/
   end
 
-  test "the default is full, and its output has no smaller model line" do
-    path = "examples/keyed-publish.muro"
+  test "the default is full, and its output has no smaller model line", %{dir: dir} do
+    path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
     default = check(path, [])
     assert default == check(path, ["--family-search", "full"])
     {:ok, out, ""} = default
-
-    assert out ==
-             "Muro v#{Mix.Tasks.Muro.version()}\n" <>
-               "family rollout: deploy per key of Step may revert\n" <>
-               "publish: once, held until drained resolved for every key\n" <>
-               "publish: an empty closed set opens it\n" <>
-               "temporal publish-after-drain: holds in 999 reachable states, 2711 transitions\n" <>
-               "All terms check. Design rule: evidence never becomes a run.\n"
+    refute out =~ "smaller model"
+    assert out =~ ~r/temporal backfill-and-not-held-expand: holds in \d+ reachable states, \d+ transitions\n/
   end
 
   test "--family-search takes full or cone" do
@@ -192,8 +237,8 @@ defmodule Muro.FamilyConeTest do
     assert err =~ "--family-search must be full or cone"
   end
 
-  test "a run without a flag does not keep the flag of an earlier run" do
-    path = "examples/keyed-publish.muro"
+  test "a run without a flag does not keep the flag of an earlier run", %{dir: dir} do
+    path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
     {:ok, default, ""} = check(path, [])
 
     {:raise, _, err} = check(path, ["--max-states", "0"])
@@ -212,11 +257,11 @@ defmodule Muro.FamilyConeTest do
   end
 
   test "a run uses the configured values and gives them back", %{dir: dir} do
-    path = write(dir, "three.muro", @three)
+    path = write(dir, "three_cone.muro", @three <> @three_cone_formula)
     Application.put_env(:muro, :family_search, :cone)
     Application.put_env(:muro, :family_max_states, 5)
 
-    {:raise, _, err} = check("examples/keyed-publish.muro", [])
+    {:raise, _, err} = check(path, [])
     assert err =~ "more than 5 reachable states"
     assert Application.get_env(:muro, :family_search) == :cone
     assert Application.get_env(:muro, :family_max_states) == 5
@@ -234,7 +279,7 @@ defmodule Muro.FamilyConeTest do
   end
 
   test "the help default for --max-states does not follow a run's flag" do
-    {:raise, _, _} = check("examples/keyed-publish.muro", ["--max-states", "5"])
+    {:raise, _, _} = check("examples/keyed-commands.muro", ["--max-states", "5"])
     Application.put_env(:muro, :family_max_states, 5)
     max = Enum.find(Muro.CLI.Check.options(), &(&1.name == :max_states))
     assert max.default == "1000000"

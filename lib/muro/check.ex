@@ -4912,6 +4912,13 @@ defmodule Muro.Check do
 
         report_notes(d, holds, extra_notes)
 
+      # Discharged by a proved Agda lemma over the unified family step
+      # relation (`agda/Muro/Family/Unified.agda`), for any number of
+      # keys and instances, with no family graph search.
+      {:lemma, lemma} ->
+        holds = "temporal #{name}: holds by the hold rule (#{lemma})"
+        report_notes(d, holds, extra_notes)
+
       # `judge: false`: the formula was walked and not decided, so the
       # check prints no count for it.
       :not_judged ->
@@ -6549,7 +6556,10 @@ defmodule Muro.Check do
           {:error, msg} -> {:error, msg}
         end
 
-      found = if match?({:ok, _, _}, verdict), do: Map.put(found, d.name, verdict), else: found
+      found =
+        if match?({:ok, _, _}, verdict) or match?({:lemma, _}, verdict),
+          do: Map.put(found, d.name, verdict),
+          else: found
       {{i, temporal_report(d, verdict, family_extra_notes(book, family, d, verdict))}, found}
     end)
   end

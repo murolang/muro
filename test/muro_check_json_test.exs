@@ -547,44 +547,37 @@ defmodule Muro.CheckJsonTest do
       ": more than 5 reachable states; the search stopped before it ran out of memory. " <>
         "That is not acceptance. Split the family or raise --max-states"
 
-    release = "examples/keyed-release.muro"
-    {1, _, doc} = check(["--json", "--max-states", "5", release])
-    file = file!(doc, release)
-    assert file["status"] == "failed"
-    assert defn!(file, "rollout")["status"] == "proved"
-
-    for name <- ~w(front-before-worker schema-before-worker worker-before-cleanup) do
-      defn = defn!(file, name)
-      assert defn["status"] == "failed"
-      assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
+    # Lemma-discharged books build no graph and succeed even at `--max-states 5`.
+    for path <- ["examples/keyed-release.muro", "examples/keyed-publish.muro"] do
+      {0, _, doc} = check(["--json", "--max-states", "5", path])
+      assert file!(doc, path)["status"] == "proved"
     end
 
-    publish = "examples/keyed-publish.muro"
+    # Non-lemma formulas hit the bound under full search and under cone when
+    # their smaller models also exceed 5 states.
+    commands = "examples/keyed-commands.muro"
+    {1, _, doc} = check(["--json", "--max-states", "5", commands])
+    file = file!(doc, commands)
+    assert file["status"] == "failed"
+    assert defn!(file, "commands")["status"] == "proved"
+    defn = defn!(file, "earlier-first")
+    assert defn["status"] == "failed"
+    assert Enum.map(defn["messages"], & &1["text"]) == ["earlier-first" <> cap]
+
+    rollback = "examples/keyed-rollback.muro"
 
     for flags <- [[], ["--family-search", "cone"]] do
-      {1, _, doc} = check(["--json", "--max-states", "5"] ++ flags ++ [publish])
-      file = file!(doc, publish)
+      {1, _, doc} = check(["--json", "--max-states", "5"] ++ flags ++ [rollback])
+      file = file!(doc, rollback)
       assert file["status"] == "failed"
+      assert defn!(file, "rollout")["status"] == "proved"
+      assert defn!(file, "some-front-before-worker")["status"] == "proved"
 
-      for name <- ~w(rollout publish-after-drain) do
+      for name <- ~w(front-before-worker worker-stays) do
         defn = defn!(file, name)
         assert defn["status"] == "failed"
         assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
       end
-    end
-
-    # At 5 states each smaller model of this book (202, 17, and 19 states
-    # at the default bound) hits the bound, and the full search each
-    # formula then falls back to hits it too, so the formulas fail.
-    {1, _, doc} = check(["--json", "--family-search", "cone", "--max-states", "5", release])
-    file = file!(doc, release)
-    assert file["status"] == "failed"
-    assert defn!(file, "rollout")["status"] == "proved"
-
-    for name <- ~w(front-before-worker schema-before-worker worker-before-cleanup) do
-      defn = defn!(file, name)
-      assert defn["status"] == "failed"
-      assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
     end
   end
 

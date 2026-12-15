@@ -102,16 +102,23 @@ defmodule Muro.FamilySharedSearchTest do
   end
 
   defp holds_lines do
-    for line <- Check.temporal_lines(),
-        [_, name, n, m] <-
-          [
-            Regex.run(
-              ~r/^temporal (\S+): holds in (\d+) reachable states, (\d+) transition/,
-              line
-            )
-          ],
-        into: %{},
-        do: {name, {String.to_integer(n), String.to_integer(m)}}
+    Check.temporal_lines()
+    |> Enum.flat_map(fn line ->
+      case Regex.run(
+             ~r/^temporal (\S+): holds in (\d+) reachable states, (\d+) transition/,
+             line
+           ) do
+        [_, name, n, m] ->
+          [{name, {:ok, String.to_integer(n), String.to_integer(m)}}]
+
+        nil ->
+          case Regex.run(~r/^temporal (\S+): holds by the hold rule \(([^)]+)\)$/, line) do
+            [_, name, lemma] -> [{name, {:lemma, lemma}}]
+            nil -> []
+          end
+      end
+    end)
+    |> Map.new()
   end
 
   defp write_book(src) do
@@ -129,18 +136,18 @@ defmodule Muro.FamilySharedSearchTest do
 
       {result, names} = searches(fn -> Check.check_sig(book) end)
       assert result == :ok
-      # The `for every key` obligation reads the formulas' search.
-      assert names == ["rollout", "slots"]
+      # `slots` is discharged by lemmas with no search; `rollout` searches once for `cleanup-stays`.
+      assert names == ["rollout"]
       printed = holds_lines()
       verdicts = Check.family_verdicts()
       assert map_size(printed) == 5
 
-      for {name, {n, m}} <- printed do
-        assert verdicts[name] == {:ok, n, m}
+      for {name, expected} <- printed do
+        assert verdicts[name] == expected
       end
 
       {{:ok, json}, names} = searches(fn -> FamilyOutline.json(book) end)
-      assert names == ["rollout", "slots"]
+      assert names == ["rollout"]
 
       entries = temporals(json)
       assert length(entries) == 5
@@ -148,7 +155,16 @@ defmodule Muro.FamilySharedSearchTest do
       for {_family, entry} <- entries do
         assert entry["result"] == "holds"
         assert entry["detail"] == nil
-        assert printed[entry["name"]] == {entry["states"], entry["transitions"]}
+
+        case printed[entry["name"]] do
+          {:ok, n, m} ->
+            assert {entry["states"], entry["transitions"]} == {n, m}
+
+          {:lemma, lemma} ->
+            assert entry["states"] == nil
+            assert entry["transitions"] == nil
+            assert entry["lemma"] == lemma
+        end
       end
 
       assert Enum.map(entries, fn {family, entry} -> {family, entry["name"]} end) == [
@@ -170,25 +186,25 @@ defmodule Muro.FamilySharedSearchTest do
       assert names == []
       assert reused == judged
 
-      # A family whose formulas are partly known searches once for the rest.
-      partial = Map.delete(verdicts, "second-keeps-first")
+      # A family whose non-lemma formula is missing searches once for it.
+      partial = Map.delete(verdicts, "cleanup-stays")
       {{:ok, mixed}, names} = searches(fn -> FamilyOutline.json(book, verdicts: partial) end)
-      assert names == ["slots"]
+      assert names == ["rollout"]
       assert mixed == judged
     end
 
     test "the checked emit reuses the check's verdicts" do
       path = write_book(@two_families)
       {{:ok, json}, names} = searches(fn -> Muro.emit_family_json(path) end)
-      # One search per family, all inside the check.
-      assert names == ["rollout", "slots"]
+      # One search for rollout (nested always), zero for slots (lemmas).
+      assert names == ["rollout"]
       assert {:ok, ^json} = FamilyOutline.json(parse(@two_families))
     end
 
     test "a failing formula fails in the JSON and refuses the check, the rest still hold" do
       book = parse(@two_families <> @failing)
       {{:ok, json}, names} = searches(fn -> FamilyOutline.json(book) end)
-      assert names == ["rollout", "slots"]
+      assert names == ["rollout"]
 
       by_name = Map.new(temporals(json), fn {_f, e} -> {e["name"], e} end)
       failed = by_name["drained-after-publish"]

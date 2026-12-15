@@ -516,7 +516,7 @@ defmodule Muro.FamilyRevertTest do
              "family rollout: slot per key of Step may revert",
              "temporal front-before-worker: holds in 247 reachable states, 557 transitions",
              "front-before-worker: depends on script instance count (resolved front has 1 instance on key a)",
-             "temporal some-front-before-worker: holds in 247 reachable states, 557 transitions"
+             "temporal some-front-before-worker: holds by the hold rule (Muro.Family.Unified.until-resolved)"
            ]
 
     assert {:ok, book} = Parser.parse(File.read!(@rollback))
