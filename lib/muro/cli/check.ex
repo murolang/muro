@@ -16,6 +16,22 @@ defmodule Muro.CLI.Check do
           "How far the checker reduces, for each definition. When several files are named, this same N is the bound for every file. Running out is reported as out of fuel. That is not acceptance and it is not a type error. Raise N and check again. A cannot convert failure is definite at every fuel."
       },
       %{
+        name: :max_states,
+        type: :integer,
+        value: "N",
+        default: Integer.to_string(Muro.Family.Graph.default_max_states()),
+        doc:
+          "The most reachable states one keyed family's search keeps in memory. Past N each temporal declaration over that family whose search hits the bound fails with more than N reachable states. When the family has a for every key obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a for every key obligation reports only its temporal declarations. That is not acceptance. Split the family or raise N and check again."
+      },
+      %{
+        name: :family_search,
+        type: :string,
+        value: "full|cone",
+        default: "full",
+        doc:
+          "How a keyed family's always formulas are decided. full builds one search of the fixed script and decides every formula on it. cone decides each always formula, and each for every key step, on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas and its for every key obligation are decided on it too, without a smaller model. eventually and leads_to always use the full search."
+      },
+      %{
         name: :expect_refused,
         type: :keep,
         value: "NAME",
@@ -30,6 +46,13 @@ defmodule Muro.CLI.Check do
         default: "none",
         doc:
           "A book whose formula for each --expect-refused name must be the same, after parsing. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement, or a formula that differs, is an error. The book is not type-checked. Needs --expect-refused."
+      },
+      %{
+        name: :json,
+        type: :boolean,
+        default: "false",
+        doc:
+          "Write one JSON document on standard output and leave standard error empty. The schema is muro.check/v1. Each file has a path, a status, docs, and the muro version. Each declaration has a status proved, failed, or unknown, and the source range the parser recorded. A definition may include doc, equation, and refutes. A hole is unknown. An axiom is unknown. Out of fuel is unknown. Exit codes are unchanged. This does not combine with --expect-refused or --against. --fuel does apply."
       }
     ]
   end
@@ -43,11 +66,13 @@ defmodule Muro.CLI.Check do
       Several paths are checked at the same time, no more books at once than the machine has schedulers, and the results are printed in the order given. Each result is the report that path would print alone, under a header line that is "# " and the path as given. One path, and no path, print that report with no header. Every result of a multi-file check is printed on standard output, including every refusal, and standard error stays empty. The exit code is 1 when any book is refused. --fuel is the bound for every file. The self-contained executable runs this check and skips Mix startup. mix muro.check is the same check inside Mix.
 
       --expect-refused NAME checks one book that must be refused. Repeat the flag for each requirement. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and one line, refused as expected: <path> (<names>). It does not print All terms check. --against PATH parses that book and requires each named requirement to be the same formula in both. Comments, whitespace, and line numbers are ignored. Any other outcome is an error, and the exit code is 1.
+
+      --json writes that same check as one JSON document on standard output. Standard error stays empty, including when a book is refused. The version is a field of the document. The schema is muro.check/v1. Exit codes are the same as without --json. A book the checker accepts can still have status unknown, when a declaration is an axiom or depends on one. A book the checker refuses can have status failed or unknown. A hole and out of fuel are unknown. --fuel applies. --json does not combine with --expect-refused or --against, and that misuse prints the same usage error as any other refused flag.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
-          "muro check [path.muro ...] [--fuel N]",
+          "muro check [path.muro ...] [--fuel N] [--json]",
           "muro check --expect-refused NAME [--against PATH] path.muro"
         ])
       ),
@@ -73,6 +98,8 @@ defmodule Muro.CLI.Check do
             {"muro check examples/half_ok.muro", "Check one file. The output has no header."},
             {"muro check examples/half_ok.muro examples/nats.muro examples/meet.muro",
              "Check three files. The results stay in this order."},
+            {"muro check examples/half_ok.muro --json",
+             "Write one JSON document. The schema is muro.check/v1."},
             {"muro check examples/half_ok.muro --fuel 4000", "Give that file a larger bound."},
             {"muro check examples/half_ok.muro examples/nats.muro --fuel 4000",
              "The same bound applies to both files."},
@@ -90,13 +117,14 @@ defmodule Muro.CLI.Check do
           {"0",
            "Every named book checks. With no path, the built-in book checks. With --expect-refused, the named requirements fail and the rest of that one book checks."},
           {"1",
-           "A book does not check, --expect-refused does not get that refusal, --fuel is not a positive integer, or a flag is unknown."}
+           "A book does not check, --expect-refused does not get that refusal, --fuel or --max-states is not a positive integer, --family-search is not full or cone, or a flag is unknown."}
         ])
       ),
       Muro.CLI.Text.section(
         "LEARN MORE",
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/start",
+          "https://muro-lang.dev/docs/check-json",
           "https://muro-lang.dev/docs/language",
           "https://muro-lang.dev/docs/library",
           "https://muro-lang.dev/docs/packages",
@@ -113,19 +141,38 @@ defmodule Muro.CLI.Check do
     {opts, paths, invalid} = OptionParser.parse(args, strict: switches())
     names = Keyword.get_values(opts, :expect_refused)
     against = Keyword.get(opts, :against)
+    search = opts[:family_search]
+    json? = Keyword.get(opts, :json, false)
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
 
     cond do
       invalid != [] ->
         {:raise, version, "unknown option: #{inspect(invalid)}"}
 
-      Keyword.get(opts, :fuel, Muro.Check.default_fuel()) <= 0 ->
+      fuel <= 0 ->
         {:raise, version, "--fuel must be a positive integer"}
+
+      Keyword.get(opts, :max_states, 1) <= 0 ->
+        {:raise, version, "--max-states must be a positive integer"}
+
+      search not in [nil, "full", "cone"] ->
+        {:raise, version, "--family-search must be full or cone"}
+
+      json? and (names != [] or against != nil) ->
+        {:raise, version, "--json does not combine with --expect-refused or --against"}
 
       names == [] and against != nil ->
         {:raise, version, "--against needs --expect-refused"}
 
+      names == [] and json? ->
+        with_family_search(opts, fn ->
+          check_json(paths, fuel, version)
+        end)
+
       names == [] ->
-        check(paths, Keyword.get(opts, :fuel, Muro.Check.default_fuel()), version)
+        with_family_search(opts, fn ->
+          check(paths, fuel, version)
+        end)
 
       Enum.any?(names, &(&1 == "")) ->
         {:raise, version, "--expect-refused needs a name"}
@@ -140,9 +187,35 @@ defmodule Muro.CLI.Check do
         {:raise, version, "--expect-refused repeats #{name}"}
 
       true ->
-        expect_refused(hd(paths), names, against, opts, version)
+        with_family_search(opts, fn ->
+          expect_refused(hd(paths), names, against, opts, version)
+        end)
     end
   end
+
+  # The family search reads application values, so that every book of a
+  # multi-file check sees them. A flag sets its value for this run only.
+  # An absent flag keeps whatever the host configured, and the previous
+  # values come back when the run ends, so one run in a VM does not carry
+  # its flags into later work.
+  defp with_family_search(opts, run) do
+    flags = [
+      family_max_states: opts[:max_states],
+      family_search: opts[:family_search] && String.to_existing_atom(opts[:family_search])
+    ]
+
+    saved = for {key, _} <- flags, do: {key, Application.fetch_env(:muro, key)}
+    for {key, value} <- flags, value != nil, do: Application.put_env(:muro, key, value)
+
+    try do
+      run.()
+    after
+      Enum.each(saved, &restore_env/1)
+    end
+  end
+
+  defp restore_env({key, {:ok, value}}), do: Application.put_env(:muro, key, value)
+  defp restore_env({key, :error}), do: Application.delete_env(:muro, key)
 
   defp repeated_name(names) do
     names
@@ -182,6 +255,112 @@ defmodule Muro.CLI.Check do
     :persistent_term.erase({__MODULE__, :pace})
     :ok
   end
+
+  defp check_json([], fuel, version) do
+    finish_json([builtin_survey(fuel)], version_of(version))
+  end
+
+  defp check_json([path], fuel, version) do
+    finish_json([json_section(path, fuel)], version_of(version))
+  end
+
+  defp check_json(paths, fuel, version) when is_list(paths) do
+    surveys =
+      paths
+      |> Task.async_stream(
+        fn path -> json_section(path, fuel) end,
+        ordered: true,
+        max_concurrency: System.schedulers_online(),
+        timeout: :infinity
+      )
+      |> Enum.zip(paths)
+      |> Enum.map(fn
+        {{:ok, survey}, _path} ->
+          survey
+
+        {{:exit, reason}, path} ->
+          %{crash_survey(path, nil, reason) | error: "#{path}: check failed: #{inspect(reason)}"}
+      end)
+
+    finish_json(surveys, version_of(version))
+  end
+
+  defp json_section(path, fuel) do
+    pace(path, :start)
+
+    try do
+      case Muro.Load.survey(path, fuel: fuel, label: path) do
+        {:ok, survey} -> survey
+      end
+    catch
+      kind, reason -> crash_survey(path, kind, reason)
+    after
+      pace(path, :done)
+    end
+  end
+
+  defp builtin_survey(fuel) do
+    Muro.Check.begin_meeting_graphs()
+
+    try do
+      base = %{
+        given: nil,
+        path: nil,
+        display: nil,
+        src: nil,
+        decls: Muro.Example.book(),
+        outcome: :refused,
+        checked: false,
+        error: nil,
+        failures: [],
+        axioms: []
+      }
+
+      case Muro.Check.failure_report(Muro.Example.book(), fuel: fuel) do
+        :ok ->
+          %{base | outcome: :accepted, checked: true, axioms: Muro.Check.axiom_lines()}
+
+        {:error, msg} ->
+          %{base | error: msg}
+
+        {:failures, items} ->
+          %{base | checked: true, failures: items, axioms: Muro.Check.kept_axiom_lines()}
+      end
+    after
+      _ = Muro.Check.take_meeting_graphs()
+    end
+  end
+
+  defp crash_survey(path, nil, reason) do
+    crash_survey(path, "exit", reason)
+  end
+
+  defp crash_survey(path, kind, reason) do
+    %{
+      given: path,
+      path: path,
+      display: path,
+      src: nil,
+      decls: [],
+      outcome: :refused,
+      checked: false,
+      error: "#{path}: check failed (#{kind}): #{inspect(reason)}",
+      failures: [],
+      axioms: []
+    }
+  end
+
+  defp finish_json(surveys, version) do
+    text = surveys |> Muro.Check.Report.document(version) |> Muro.Check.Report.encode()
+
+    if Enum.any?(surveys, &(&1.outcome != :accepted)) do
+      {:exit, 1, text, []}
+    else
+      {:ok, text, ""}
+    end
+  end
+
+  defp version_of("Muro v" <> rest), do: String.trim_trailing(rest, "\n")
 
   defp check([], fuel, version) do
     finish(Muro.Check.check_sig(Muro.Example.book(), fuel: fuel), version)

@@ -1509,24 +1509,130 @@ defmodule Muro.Emit.Haskell do
 
   # -- runs ------------------------------------------------------------------
 
+  # GHC's `-Wunused-top-binds` rejects a top-level binding that is neither
+  # exported nor used by a binding that is. A `run internal`, a prelude
+  # run pulled in for emit, and a generated step are not exported. The
+  # call graph is the one the module actually contains: a library `Nat`
+  # operation lowers to a host operator and does not call the helper the
+  # source still names, so that helper is not a use. A binding this graph
+  # does not reach is omitted. It is still lowered, so a term this backend
+  # refuses is still refused when nothing exported reaches it.
   defp runs_source(env) do
-    {result, funs_needs} =
-      collect_needs(fn ->
-        Enum.reduce_while(env.funs, {:ok, [], []}, fn fun, {:ok, srcs, exp} ->
-          case fun_src(env, fun) do
-            {:ok, src, export?} ->
-              exp = if export?, do: exp ++ [Map.fetch!(env.fun_hs, fun_key(fun))], else: exp
-              {:cont, {:ok, srcs ++ [src], exp}}
+    live = live_keys(env)
 
-            {:error, _} = err ->
-              {:halt, err}
-          end
-        end)
-      end)
+    case lower_dropped(env, live) do
+      {:error, _} = err ->
+        err
 
-    case result do
-      {:ok, srcs, exp} -> {:ok, Enum.join(srcs, "\n"), exp, funs_needs}
-      err -> err
+      :ok ->
+        {result, funs_needs} =
+          collect_needs(fn ->
+            Enum.reduce_while(env.funs, {:ok, [], []}, fn fun, {:ok, srcs, exp} ->
+              if MapSet.member?(live, fun_key(fun)) do
+                case fun_src(env, fun) do
+                  {:ok, src, export?} ->
+                    exp =
+                      if export?, do: exp ++ [Map.fetch!(env.fun_hs, fun_key(fun))], else: exp
+
+                    {:cont, {:ok, srcs ++ [src], exp}}
+
+                  {:error, _} = err ->
+                    {:halt, err}
+                end
+              else
+                {:cont, {:ok, srcs, exp}}
+              end
+            end)
+          end)
+
+        case result do
+          {:ok, srcs, exp} -> {:ok, Enum.join(srcs, "\n"), exp, funs_needs}
+          err -> err
+        end
+    end
+  end
+
+  defp lower_dropped(env, live) do
+    Enum.reduce_while(env.funs, :ok, fn fun, :ok ->
+      if MapSet.member?(live, fun_key(fun)) do
+        {:cont, :ok}
+      else
+        {result, _needs} = collect_needs(fn -> fun_src(env, fun) end)
+
+        case result do
+          {:ok, _src, _export?} -> {:cont, :ok}
+          {:error, _} = err -> {:halt, err}
+        end
+      end
+    end)
+  end
+
+  defp live_keys(env) do
+    calls = Map.new(env.funs, fn fun -> {fun_key(fun), emitted_calls(env, fun)} end)
+
+    roots =
+      for fun <- env.funs,
+          not generated?(fun) and Map.get(fun, :export, true) != false,
+          do: fun_key(fun)
+
+    close_live(roots, calls, MapSet.new())
+  end
+
+  defp close_live([], _calls, acc), do: acc
+
+  defp close_live([key | rest], calls, acc) do
+    if MapSet.member?(acc, key) do
+      close_live(rest, calls, acc)
+    else
+      close_live(Map.get(calls, key, []) ++ rest, calls, MapSet.put(acc, key))
+    end
+  end
+
+  # A pinned library operation's emitted body names no muro function.
+  # `NatPrim.op_of/2` is the same pin `nat_body/3` lowers.
+  defp emitted_calls(env, fun) do
+    if not generated?(fun) and match?({:ok, _}, NatPrim.op_of(fun.name, env.book)) do
+      []
+    else
+      calls_in(env, fun.body)
+    end
+  end
+
+  defp calls_in(env, tm), do: calls_in(env, tm, [])
+
+  defp calls_in(env, {:call, name, args}, acc) when is_binary(name) do
+    acc = if Map.has_key?(env.fun_by, name), do: [name | acc], else: acc
+    Enum.reduce(args, acc, &calls_in(env, &1, &2))
+  end
+
+  defp calls_in(env, {:stream, seed, caps, step}, acc) do
+    acc = add_step(env, step, acc)
+    acc = calls_in(env, seed, acc)
+    Enum.reduce(caps, acc, fn {_name, tm}, acc -> calls_in(env, tm, acc) end)
+  end
+
+  defp calls_in(env, {:bfold, step, caps, z, s}, acc) do
+    acc = add_step(env, step, acc)
+    acc = Enum.reduce(caps, acc, fn {_name, tm}, acc -> calls_in(env, tm, acc) end)
+    acc = calls_in(env, z, acc)
+    calls_in(env, s, acc)
+  end
+
+  defp calls_in(env, tm, acc) when is_tuple(tm) do
+    Enum.reduce(Tuple.to_list(tm), acc, &calls_in(env, &1, &2))
+  end
+
+  defp calls_in(env, tm, acc) when is_list(tm), do: Enum.reduce(tm, acc, &calls_in(env, &1, &2))
+  defp calls_in(_env, _tm, acc), do: acc
+
+  # A stream or fold step is the generated function when one was split
+  # out, and the source function otherwise. `lower_stream/4` looks up
+  # the same two keys, in this order.
+  defp add_step(env, step, acc) do
+    cond do
+      Map.has_key?(env.fun_by, {:gen, step}) -> [{:gen, step} | acc]
+      is_binary(step) and Map.has_key?(env.fun_by, step) -> [step | acc]
+      true -> acc
     end
   end
 

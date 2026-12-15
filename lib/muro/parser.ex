@@ -510,11 +510,55 @@ defmodule Muro.Parser do
       may_fail_mark?(s) ->
         {:error, err(s, may_fail_only())}
 
+      word_kw?(s, "doc") ->
+        case parse_doc_clause(s) do
+          {:ok, d, rest} -> noted(s, d, rest, acc)
+          err -> err
+        end
+
       true ->
         case parse_def(s) do
           {:ok, d, rest} -> noted(s, d, rest, acc)
           err -> err
         end
+    end
+  end
+
+  # `doc name "…"`. The string is the constructor doc's string.
+  # `def doc` is still a definition: it starts with `def`.
+  defp parse_doc_clause(s) do
+    loc = here(s)
+
+    with {:ok, rest} <- kw(s, "doc"),
+         {:ok, name, rest} <- ident(rest),
+         {:ok, text, rest} <- doc_clause_string(skip(rest)) do
+      {:ok, %{kind: :doc, name: name, text: text, loc: loc}, rest}
+    end
+  end
+
+  defp doc_clause_string("\"" <> body) do
+    case read_doc_string(body, []) do
+      {:ok, bin, rest} -> {:ok, bin, rest}
+      {:error, msg, here} -> {:error, err(here, msg)}
+    end
+  end
+
+  defp doc_clause_string(s), do: {:error, err(s, "expected string")}
+
+  # `doc name "…"`, and not `doc "…"` (a constructor or once-step doc)
+  # and not `doc` followed by a payload word (`send doc end`).
+  defp doc_clause_start?(s) do
+    s = skip(s)
+
+    if word_kw?(s, "doc") do
+      rest = s |> after_kw("doc") |> skip()
+
+      case ident(rest) do
+        {:ok, _name, rest} -> has_prefix?(skip(rest), "\"")
+        _ -> false
+      end
+    else
+      false
     end
   end
 
@@ -3040,12 +3084,12 @@ defmodule Muro.Parser do
   defp repr_boundary?(s) do
     s = skip(s)
 
-    unboxed_data?(s) or word_kw?(s, "def") or word_kw?(s, "data") or word_kw?(s, "param") or
-      word_kw?(s, "import") or word_kw?(s, "session") or word_kw?(s, "conform") or
-      nu_start?(s) or place_entry?(s) or scheme_entry?(s) or move_entry?(s) or
-      endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or temporal_entry?(s) or
-      family_entry?(s) or contract_entry?(s) or talk_start?(s) or choreography_start?(s) or
-      seat_start?(s) or link_start?(s) or repr_start?(s)
+    unboxed_data?(s) or doc_clause_start?(s) or word_kw?(s, "def") or word_kw?(s, "data") or
+      word_kw?(s, "param") or word_kw?(s, "import") or word_kw?(s, "session") or
+      word_kw?(s, "conform") or nu_start?(s) or place_entry?(s) or scheme_entry?(s) or
+      move_entry?(s) or endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or
+      temporal_entry?(s) or family_entry?(s) or contract_entry?(s) or talk_start?(s) or
+      choreography_start?(s) or seat_start?(s) or link_start?(s) or repr_start?(s)
   end
 
   defp parse_talk(s) do
@@ -3068,7 +3112,7 @@ defmodule Muro.Parser do
 
     with {:ok, rest} <- kw(s, "choreography"),
          {:ok, name, rest} <- ident(skip(rest)),
-         {:ok, {roles, shared}, rest} <- parse_roles(skip(rest)),
+         {:ok, {roles, shared, role_at}, rest} <- parse_roles(skip(rest)),
          {:ok, body, rest} <- parse_global(skip(rest)) do
       {:ok,
        %{
@@ -3077,6 +3121,7 @@ defmodule Muro.Parser do
          mode: :spec,
          roles: roles,
          shared: shared,
+         role_at: role_at,
          body: body,
          loc: loc
        }, rest}
@@ -3086,26 +3131,40 @@ defmodule Muro.Parser do
   # `roles release shared, front, worker`. `shared` after a role marks
   # it as one party for every key of a family. It is a mark only there:
   # `shared -> a : x` is a role named shared sending.
+  # `role_at` is each role name's byte extent. The name is the token
+  # `ident/1` consumed. A role name has no escapes, so the extent is
+  # that token and not the shared mark or the comma.
   defp parse_roles(s) do
     with {:ok, rest} <- kw(s, "roles"),
-         {:ok, name, rest} <- ident(skip(rest)),
+         {:ok, name, at, rest} <- ident_span(skip(rest)),
          {:ok, shared, rest} <- parse_shared_mark(skip(rest), name, []),
-         {:ok, names, shared, rest} <- parse_role_tail(skip(rest), [name], shared) do
-      {:ok, {names, shared}, rest}
+         {:ok, names, shared, ats, rest} <- parse_role_tail(skip(rest), [name], shared, [at]) do
+      {:ok, {names, shared, ats}, rest}
     end
   end
 
-  defp parse_role_tail(s, acc, shared) do
+  defp parse_role_tail(s, acc, shared, ats) do
     s = skip(s)
 
     if has_prefix?(s, ",") do
       with {:ok, rest} <- tok(s, ","),
-           {:ok, name, rest} <- ident(skip(rest)),
+           {:ok, name, at, rest} <- ident_span(skip(rest)),
            {:ok, shared, rest} <- parse_shared_mark(skip(rest), name, shared) do
-        parse_role_tail(rest, acc ++ [name], shared)
+        parse_role_tail(rest, acc ++ [name], shared, ats ++ [at])
       end
     else
-      {:ok, acc, shared, s}
+      {:ok, acc, shared, ats, s}
+    end
+  end
+
+  defp ident_span(s) do
+    case ident(s) do
+      {:ok, name, rest} ->
+        stop = byte_off(rest)
+        {:ok, name, %{name: name, extent: {stop - byte_size(name), stop}}, rest}
+
+      err ->
+        err
     end
   end
 
@@ -3295,12 +3354,11 @@ defmodule Muro.Parser do
   defp choreo_boundary?(s) do
     s = skip(s)
 
-    unboxed_data?(s) or Enum.any?(Words.book_words(), &word_kw?(s, &1)) or nu_start?(s) or
-      place_entry?(s) or
-      scheme_entry?(s) or move_entry?(s) or endpoint_entry?(s) or read_entry?(s) or
-      meet_entry?(s) or temporal_entry?(s) or family_entry?(s) or contract_entry?(s) or
-      talk_start?(s) or choreography_start?(s) or seat_start?(s) or link_start?(s) or
-      repr_start?(s)
+    unboxed_data?(s) or doc_clause_start?(s) or Enum.any?(Words.book_words(), &word_kw?(s, &1)) or
+      nu_start?(s) or place_entry?(s) or scheme_entry?(s) or move_entry?(s) or
+      endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or temporal_entry?(s) or
+      family_entry?(s) or contract_entry?(s) or talk_start?(s) or choreography_start?(s) or
+      seat_start?(s) or link_start?(s) or repr_start?(s)
   end
 
   defp parse_talk_term(s) do
@@ -5749,7 +5807,7 @@ defmodule Muro.Parser do
   # These words end a term. They are not arguments of the term before them.
   defp term_boundary?(s) do
     word_kw?(s, "motive") or word_kw?(s, "in") or word_kw?(s, "def") or word_kw?(s, "where") or
-      word_kw?(s, "data") or word_kw?(s, "param")
+      word_kw?(s, "data") or word_kw?(s, "param") or doc_clause_start?(s)
   end
 
   # A closer is not an operator and not an argument.

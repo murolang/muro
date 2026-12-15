@@ -15,7 +15,8 @@ defmodule Muro.IRDiffTest do
   @corpus ["examples/**/*.muro", "test/fixtures/**/*.muro", "lib/muro/std/*.muro"]
 
   # Books that do not check on their own: negative examples, library
-  # fragments that are only imported, and books with unsupplied params.
+  # fragments that are only imported, books with unsupplied params,
+  # and the check-json fixtures whose refusal is the point of the file.
   @not_books ~w(
     examples/bad_alias.muro examples/bad_cons.muro examples/bad_dup.muro
     examples/bad_field_choice.muro examples/bad_pair_bindings.muro
@@ -26,8 +27,12 @@ defmodule Muro.IRDiffTest do
     examples/cshrl/lib/successor.muro examples/cshrl/lib/successor_sum.muro
     examples/cshrl/lib/synth.muro examples/cycle_empty.muro
     examples/fill/add1.muro examples/may-fail-hold.muro
-    examples/may-fail-missing.muro test/fixtures/choreo_untold.muro
-    test/fixtures/once_not_every_key.muro
+    examples/may-fail-missing.muro test/fixtures/check-json/doc_again.muro
+    test/fixtures/check-json/doc_break.muro test/fixtures/check-json/doc_twice.muro
+    test/fixtures/check-json/doc_unknown.muro test/fixtures/check-json/failed.muro
+    test/fixtures/check-json/hole.muro test/fixtures/check-json/mismatch.muro
+    test/fixtures/check-json/parse.muro test/fixtures/check-json/slow.muro
+    test/fixtures/choreo_untold.muro test/fixtures/once_not_every_key.muro
   )
 
   # Books with no run either image elaborates: sessions, families,

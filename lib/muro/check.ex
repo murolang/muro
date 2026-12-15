@@ -236,6 +236,7 @@ defmodule Muro.Check do
               :relay,
               :import,
               :param,
+              :doc,
               :prefix
             ],
        do: false
@@ -4904,6 +4905,19 @@ defmodule Muro.Check do
             {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
         end
 
+      # `--family-search cone`: the formula held on a smaller model of
+      # the family. The line says so, since that count is not the full
+      # search.
+      {:smaller, n, m} ->
+        holds =
+          "temporal #{name}: holds in #{n} reachable states of its smaller model, " <>
+            transitions(m)
+
+        case Map.get(d, :relies) do
+          nil -> {:note, holds}
+          entry -> {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
+        end
+
       # `judge: false`: the formula was walked and not decided, so the
       # check prints no count for it.
       :not_judged ->
@@ -5980,6 +5994,10 @@ defmodule Muro.Check do
   @temporal_key {__MODULE__, :temporal_lines}
   @choreo_key {__MODULE__, :choreo_lines}
   @axiom_key {__MODULE__, :axiom_lines}
+  # Dependency lines of a refused book. `axiom_lines/0` stays empty so
+  # the plain command does not print them. The JSON report reads these
+  # so an accepted declaration that depends on an axiom is not `proved`.
+  @axiom_kept_key {__MODULE__, :axiom_lines_kept}
   @verdict_key {__MODULE__, :family_verdicts}
 
   # A public table, deleted in `after` even when `fun` raises or exits.
@@ -6084,9 +6102,19 @@ defmodule Muro.Check do
   definitions the entry file reaches. Empty when that check was
   refused, or when none of those definitions depend on an axiom. An
   axiom is not listed as depending on itself. An imported definition
-  the entry file does not reach is absent.
+  the entry file does not reach is absent. A refused book still keeps
+  those lines for the JSON report, in `kept_axiom_lines/0`.
   """
   def axiom_lines, do: Process.get(@axiom_key, [])
+
+  # Lines `axiom_lines/0` would have returned for a book the checker
+  # refused. Reading them clears the slot.
+  @doc false
+  def kept_axiom_lines do
+    lines = Process.get(@axiom_kept_key, [])
+    Process.delete(@axiom_kept_key)
+    lines
+  end
 
   @doc """
   Check a named book. Options: `fuel: n` (default `default_fuel/0`).
@@ -6114,6 +6142,13 @@ defmodule Muro.Check do
   `leads_to` explores the family graph once per family, after every
   formula of that family has been walked, and shares it. An ill-formed
   formula does not explore it.
+  Under `--family-search cone`, `family_prep/4` builds no shared graph.
+  It prepares a lazy search, and each cut builds its own smaller model
+  when a property of that cut is decided, with the full search built
+  only when a property needs it. Once the full search is built and
+  fits, every later property of the family, its formulas and its
+  `for every key` obligation, is decided on it, and later cuts build
+  no smaller model.
   """
   def check_sig(named_book, opts \\ []) do
     case sig_work(named_book, opts) do
@@ -6141,16 +6176,23 @@ defmodule Muro.Check do
     Process.delete(@temporal_key)
     Process.delete(@choreo_key)
     Process.delete(@axiom_key)
+    Process.delete(@axiom_kept_key)
     Process.delete(@verdict_key)
     fuel = Keyword.get(opts, :fuel, @fuel)
     # `params: :open` keeps unsupplied params as assumptions. The default
     # refuses them. Only `Muro.Load` passes `:open`, and only when the
     # exunit entry points asked for it.
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
+    doc_items = Muro.Doc.failures_at(named_book)
 
     case Ast.book_to_db(named_book, db_opts) do
       {:error, message} ->
-        {:error, message}
+        if doc_items == [] do
+          {:error, message}
+        else
+          errors = conversion_failures(message, named_book)
+          {:failures, order_failures(errors, doc_items)}
+        end
 
       {:ok, book} ->
         indexed = Enum.with_index(book)
@@ -6192,12 +6234,16 @@ defmodule Muro.Check do
           end)
 
         {axiom_items, axiom_lines} =
-          case Muro.Axiom.report(book, entry: Keyword.get(opts, :entry)) do
+          case Muro.Axiom.classify(book, entry: Keyword.get(opts, :entry)) do
             {:ok, lines} -> {[], lines}
-            {:error, msg} -> {[%{name: nil, kind: nil, message: msg}], []}
+            {:error, items, lines} -> {items, lines}
           end
 
-        items = decl_items ++ axiom_items
+        items =
+          order_failures(
+            place_items(decl_items, slots, named_book) ++ place_axioms(axiom_items, named_book),
+            doc_items
+          )
 
         notes =
           Enum.flat_map(outcomes, fn
@@ -6221,9 +6267,97 @@ defmodule Muro.Check do
           if verdicts != %{}, do: Process.put(@verdict_key, verdicts)
           :ok
         else
+          # Keep the lines. A run that reaches an axiom is a failure.
+          # An accepted declaration that reaches one must stay unknown
+          # in the JSON report when this book is refused for any reason.
+          if axiom_lines != [], do: Process.put(@axiom_kept_key, axiom_lines)
           {:failures, items}
         end
     end
+  end
+
+  # Declaration failures in book order, each with the position of its
+  # declaration in the book that still has its doc clauses.
+  defp place_items(decl_items, slots, named_book) do
+    positions = stripped_positions(named_book)
+    failed = for {i, {:error, _}} <- slots, do: i
+    Enum.zip_with(decl_items, failed, fn item, i -> {Map.get(positions, i, i), item} end)
+  end
+
+  # An axiom failure carries the position of the run that reaches the
+  # axiom, so it sorts with the declarations, not after them.
+  defp place_axioms(axiom_items, named_book) do
+    Enum.map(axiom_items, fn item -> {decl_position(named_book, item.name), item} end)
+  end
+
+  # Index in the book with doc clauses of each declaration of the book
+  # without them, by the latter's index.
+  defp stripped_positions(named_book) do
+    named_book
+    |> Enum.with_index()
+    |> Enum.reject(fn {d, _} -> Map.get(d, :kind) == :doc end)
+    |> Enum.with_index()
+    |> Map.new(fn {{_, at}, i} -> {i, at} end)
+  end
+
+  defp decl_position(named_book, name) do
+    named_book
+    |> Enum.with_index()
+    |> Enum.find_value(length(named_book), fn {d, at} ->
+      if Map.get(d, :kind) != :doc and is_binary(name) and Map.get(d, :name) == name, do: at
+    end)
+  end
+
+  # A conversion error stops at its first cause. Each line of the
+  # message is placed at the first declaration whose location prefix
+  # starts that line and that no earlier line took. A line that names
+  # no declaration keeps the position of the line before it.
+  defp conversion_failures(message, named_book) do
+    prefixes =
+      named_book
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {d, at} ->
+        case conversion_prefix(d) do
+          "" -> []
+          prefix -> [{prefix, at}]
+        end
+      end)
+
+    {placed, _} =
+      message
+      |> String.split("\n")
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map_reduce({prefixes, 0}, fn line, {left, prev} ->
+        found = Enum.find_index(left, fn {prefix, _} -> String.starts_with?(line, prefix) end)
+
+        case found do
+          nil ->
+            {{prev, %{name: nil, kind: nil, message: line}}, {left, prev}}
+
+          k ->
+            {_, at} = Enum.at(left, k)
+            {{at, %{name: nil, kind: nil, message: line}}, {Enum.drop(left, k + 1), at}}
+        end
+      end)
+
+    placed
+  end
+
+  defp conversion_prefix(%{prelude: true, loc: {line, col}})
+       when is_integer(line) and is_integer(col),
+       do: "prelude:#{line}:#{col}: "
+
+  defp conversion_prefix(d), do: Muro.Print.loc_prefix(Map.get(d, :loc))
+
+  # One stable ordering for every failure of the user book: declaration
+  # failures, axiom failures, and doc refusals, each by the position of
+  # its own declaration or clause in the book. Failures of one
+  # declaration keep their order. Prelude definitions follow the user
+  # book, so their failures follow it too.
+  defp order_failures(placed, doc_items) do
+    (placed ++ doc_items)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   # One group per scheduler, and no empty group. Sending the book to a
@@ -6317,6 +6451,16 @@ defmodule Muro.Check do
   # formulas are walked first. An ill-formed formula does not build
   # the graph. `eventually` and `leads_to` read the same search.
   defp family_prep(book, family, :ok, decls) do
+    if Muro.Family.Graph.search_mode() == :cone do
+      Muro.Family.Graph.cone_prep(book, family)
+    else
+      full_prep(book, family, decls)
+    end
+  end
+
+  defp family_prep(_book, _family, _status, _decls), do: :skip
+
+  defp full_prep(book, family, decls) do
     formulas =
       for {%{meeting: name, formula: formula} = d, _i} <- decls,
           name == family.name,
@@ -6329,8 +6473,6 @@ defmodule Muro.Check do
       :skip
     end
   end
-
-  defp family_prep(_book, _family, _status, _decls), do: :skip
 
   # One family at a time: its check, one search for every well-formed
   # formula on it, each formula, then the `for every key` obligation on
@@ -6363,7 +6505,8 @@ defmodule Muro.Check do
         {formula_slots, found} = formula_slots(book, d, status, prep, decls)
         result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
         slot = {i, family_report(d, result)}
-        if match?({:ok, _}, prep), do: :erlang.garbage_collect()
+        if match?({:cone, _}, prep), do: Muro.Family.Graph.cone_release(prep)
+        if match?({:ok, _}, prep) or match?({:cone, _}, prep), do: :erlang.garbage_collect()
 
         {[slot | Enum.reverse(formula_slots, slots)], Map.merge(verdicts, found),
          MapSet.put(done, d.name)}
