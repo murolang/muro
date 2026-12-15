@@ -122,6 +122,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/sort.muro" => "bend: unsupported opaque in length",
     "examples/talk.muro" => "bend: session in ping",
     "examples/temporal.muro" => "bend: session in out-frames",
+    "examples/tsort.muro" => "bend: unsupported opaque in keep",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
