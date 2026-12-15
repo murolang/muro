@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.28.5
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text. Every code backend emits the same files. There is no 0.28.4.
+
+A book may name a definition with `doc <name> "<one line>"`. The string is the constructor doc's string: one line, no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any `\u{…}` spelling. The name is a definition in scope. An import counts, and so does a prelude definition. A constructor is not a definition on its own. A missing name is `doc <name>: not a definition in scope`. A second clause for that name, in this book or anywhere in the import graph, is `doc <name>: this name already has a doc`, at both clauses. The clause is erased. The checker and every code backend ignore it. `def doc` is still a definition, and `send doc end` still sends the name `doc`.
+
+`muro check --json` keeps the schema `muro.check/v1`. A definition may include `doc`, the text of a clause in this file that names it. The file includes `docs`. Each entry has `name`, `book`, and `text`, and names a definition from another file or from the prelude. `equation` is present when the type is `{f args ≡ c : T}` and the body is `refl`, `f` is a defined function applied to closed literals, and `c` is a closed literal. A natural is a JSON number. `true` and `false` are JSON true and false. A constructor applied to literals is `{"con": "<name>", "args": […]}`. Any other shape omits the key. `refutes` is true when the type has at least one arrow and ends at `Empty`, the status is `proved`, and the definition does not rely on an axiom. Otherwise that key is absent.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.5.
+- `muro_visor` depends on `{:muro, "~> 0.28.5"}`.
+- Version 0.28.5.
+
 ## 0.28.3
 
 This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
