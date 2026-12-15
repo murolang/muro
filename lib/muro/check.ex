@@ -236,6 +236,7 @@ defmodule Muro.Check do
               :relay,
               :import,
               :param,
+              :doc,
               :prefix
             ],
        do: false
@@ -6182,10 +6183,16 @@ defmodule Muro.Check do
     # refuses them. Only `Muro.Load` passes `:open`, and only when the
     # exunit entry points asked for it.
     db_opts = if Keyword.get(opts, :params) == :open, do: [params: :open], else: []
+    doc_items = Muro.Doc.failures_at(named_book)
 
     case Ast.book_to_db(named_book, db_opts) do
       {:error, message} ->
-        {:error, message}
+        if doc_items == [] do
+          {:error, message}
+        else
+          errors = conversion_failures(message, named_book)
+          {:failures, order_failures(errors, doc_items)}
+        end
 
       {:ok, book} ->
         indexed = Enum.with_index(book)
@@ -6232,7 +6239,11 @@ defmodule Muro.Check do
             {:error, items, lines} -> {items, lines}
           end
 
-        items = decl_items ++ axiom_items
+        items =
+          order_failures(
+            place_items(decl_items, slots, named_book) ++ place_axioms(axiom_items, named_book),
+            doc_items
+          )
 
         notes =
           Enum.flat_map(outcomes, fn
@@ -6263,6 +6274,90 @@ defmodule Muro.Check do
           {:failures, items}
         end
     end
+  end
+
+  # Declaration failures in book order, each with the position of its
+  # declaration in the book that still has its doc clauses.
+  defp place_items(decl_items, slots, named_book) do
+    positions = stripped_positions(named_book)
+    failed = for {i, {:error, _}} <- slots, do: i
+    Enum.zip_with(decl_items, failed, fn item, i -> {Map.get(positions, i, i), item} end)
+  end
+
+  # An axiom failure carries the position of the run that reaches the
+  # axiom, so it sorts with the declarations, not after them.
+  defp place_axioms(axiom_items, named_book) do
+    Enum.map(axiom_items, fn item -> {decl_position(named_book, item.name), item} end)
+  end
+
+  # Index in the book with doc clauses of each declaration of the book
+  # without them, by the latter's index.
+  defp stripped_positions(named_book) do
+    named_book
+    |> Enum.with_index()
+    |> Enum.reject(fn {d, _} -> Map.get(d, :kind) == :doc end)
+    |> Enum.with_index()
+    |> Map.new(fn {{_, at}, i} -> {i, at} end)
+  end
+
+  defp decl_position(named_book, name) do
+    named_book
+    |> Enum.with_index()
+    |> Enum.find_value(length(named_book), fn {d, at} ->
+      if Map.get(d, :kind) != :doc and is_binary(name) and Map.get(d, :name) == name, do: at
+    end)
+  end
+
+  # A conversion error stops at its first cause. Each line of the
+  # message is placed at the first declaration whose location prefix
+  # starts that line and that no earlier line took. A line that names
+  # no declaration keeps the position of the line before it.
+  defp conversion_failures(message, named_book) do
+    prefixes =
+      named_book
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {d, at} ->
+        case conversion_prefix(d) do
+          "" -> []
+          prefix -> [{prefix, at}]
+        end
+      end)
+
+    {placed, _} =
+      message
+      |> String.split("\n")
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map_reduce({prefixes, 0}, fn line, {left, prev} ->
+        found = Enum.find_index(left, fn {prefix, _} -> String.starts_with?(line, prefix) end)
+
+        case found do
+          nil ->
+            {{prev, %{name: nil, kind: nil, message: line}}, {left, prev}}
+
+          k ->
+            {_, at} = Enum.at(left, k)
+            {{at, %{name: nil, kind: nil, message: line}}, {Enum.drop(left, k + 1), at}}
+        end
+      end)
+
+    placed
+  end
+
+  defp conversion_prefix(%{prelude: true, loc: {line, col}})
+       when is_integer(line) and is_integer(col),
+       do: "prelude:#{line}:#{col}: "
+
+  defp conversion_prefix(d), do: Muro.Print.loc_prefix(Map.get(d, :loc))
+
+  # One stable ordering for every failure of the user book: declaration
+  # failures, axiom failures, and doc refusals, each by the position of
+  # its own declaration or clause in the book. Failures of one
+  # declaration keep their order. Prelude definitions follow the user
+  # book, so their failures follow it too.
+  defp order_failures(placed, doc_items) do
+    (placed ++ doc_items)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   # One group per scheduler, and no empty group. Sending the book to a

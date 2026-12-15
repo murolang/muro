@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.28.5
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text. Every code backend emits the same code, apart from the book hash in the headers of the equation test backends.
+
+A book may name a definition with `doc <name> "<one line>"`. The string is the constructor doc's string: one line, no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any `\u{…}` spelling. The name is a definition in scope. An import counts, and so does a prelude definition. A constructor is not a definition on its own. A missing name is `doc <name>: not a definition in scope`. A second clause for that name, in this book or anywhere in the import graph, is `doc <name>: this name already has a doc`, at both clauses. The clause is erased. The checker ignores it, and every code backend emits the same code as without it. Only the book hash in the header of the `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test` output differs. `def doc` is still a definition, and `send doc end` still sends the name `doc`.
+
+`muro check --json` keeps the schema `muro.check/v1`. A definition may include `doc`, the text of a clause in this file that names it. The file includes `docs`. Each entry has `name`, `book`, and `text`, and names a definition from another file or from the prelude. `equation` is present when the type is `{f args ≡ c : T}` and the body is `refl`, `f` is a defined `run` function applied to one or more closed literals, and `c` is a closed literal. A natural is a JSON number. `true` and `false` are JSON true and false. A constructor applied to literals is `{"con": "<name>", "args": […]}`. Any other shape omits the key. `refutes` is true when the type has at least one arrow and ends at `Empty`, the status is `proved`, and the definition does not rely on an axiom. Otherwise that key is absent.
+
+`muro check` prints every failure in book order, doc refusals included. This also fixes an older mistake: a `run` that reaches an axiom used to print after the failures of every later declaration, and now prints at its own declaration.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.5.
+- `muro_visor` depends on `{:muro, "~> 0.28.5"}`.
+- Version 0.28.5.
+
 ## 0.28.4
 
 A keyed family's search stops at `--max-states` reachable states (default 1,000,000) and each temporal declaration over that family whose search hits the bound fails with `more than N reachable states; the search stopped before it ran out of memory`. When the family has a `for every key` obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a `for every key` obligation, such as `examples/keyed-release.muro` at `--max-states 5`, reports only its temporal declarations. Before, the search kept every state until the machine ran out of memory: the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula), seven kinds and three once steps, has more than 1,000,000 reachable states, and with `--max-states 5000000` its search fills a 2.5 GB memory limit in about 11 seconds. At the default bound the check stops in about 5 seconds at about 1 GB. A family that checked under 1,000,000 states checks as before. `muro check --max-states N` raises or lowers the bound. The page is [Limits](manual/limits.md#a-keyed-family).

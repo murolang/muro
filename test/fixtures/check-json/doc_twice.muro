@@ -1,0 +1,3 @@
+def unit : run Nat := 0
+doc unit "first"
+doc unit "second"

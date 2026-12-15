@@ -11,7 +11,7 @@ In brief: one sort `Type`. Binders are written. Application is juxtaposition. `m
 
 ## The book
 
-A `.muro` file is a **book**: a sequence of `import`, `param`, `axiom`, `ν`, `data`, `talk`, `choreography`, `session`, `conform`, `place`, `scheme`, `move`, `endpoint`, `read`, `meet`, `seat`, `link`, and `def` entries.
+A `.muro` file is a **book**: a sequence of `import`, `param`, `axiom`, `ν`, `data`, `talk`, `choreography`, `session`, `conform`, `place`, `scheme`, `move`, `endpoint`, `read`, `meet`, `seat`, `link`, `doc`, and `def` entries.
 
 ```
 def name : tag type := body
@@ -24,6 +24,14 @@ Forward references are allowed. The checker sees every definition when it checks
 Check the book with `muro check path.muro`. The self-contained executable runs that check and skips Mix startup. `mix muro.check` is the same check inside Mix. Several paths are checked in one command and printed in the order given, each under a header `# ` and the path. A single path has no header. `--fuel` applies to every path. See [Start](start.md) and [The executable](binary.md).
 
 Definitions, data types, constructors, sessions, conformances, places, schemes, meetings, talks, choreographies, seats, and links share one set of names. Each name is declared once.
+
+A doc clause names one of those definitions and gives it one line of text:
+
+```
+doc name "one line"
+```
+
+The string is the string a constructor doc uses. It is one line, with no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, written raw or as `\u{…}` of any spelling. The clause may sit anywhere among the other entries. The name is a definition in scope. An import counts, and so does a definition from the prelude. A constructor is not a definition on its own: the data declaration is the definition. A missing name is refused, and the message is `doc <name>: not a definition in scope`. A second clause for that name, in this book or in any book the import graph reaches, is refused. The message is `doc <name>: this name already has a doc`, at the first clause and at the later one. The clause is erased. The checker ignores it, and every code backend emits the same code as without it. Only the book hash in the header of the `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test` output differs. It is not the doc on a constructor or on a family `once` step. Those two stay on the family JSON outline and the Mermaid diagram. `def doc` is still a definition, and `send doc end` still sends the name `doc`.
 
 ## Session
 

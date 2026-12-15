@@ -1,0 +1,5 @@
+axiom gap : evidence Π (n : Nat) → Empty
+
+def via-axiom : evidence Π (n : Nat) → Empty := gap
+
+def unit : run Nat := 0

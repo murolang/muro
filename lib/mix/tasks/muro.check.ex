@@ -35,7 +35,8 @@ defmodule Mix.Tasks.Muro.Check do
 
   `--json` writes one JSON document on standard output and leaves
   standard error empty. The schema is `muro.check/v1`. Exit codes are
-  unchanged. `--fuel` applies. `--json` does not combine with
+  unchanged. A definition may include `doc`, `equation`, and `refutes`;
+  each file has a `docs` list. `--fuel` applies. `--json` does not combine with
   `--expect-refused` or `--against`. See `manual/check-json.md`.
 
   `--max-states N` is the most reachable states one keyed family's
