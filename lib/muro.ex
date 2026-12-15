@@ -83,10 +83,10 @@ defmodule Muro do
   are the equations the suite lists and does not run. A book that does
   not check returns `{:error, message}` and no module.
 
-  This entry point, `emit_pytest/2`, `emit_rust_test/2`, and
-  `emit_csharp_test/2` load with `params: :open`. A `param` nobody
-  supplied is an assumption, so a library of params can be the suite.
-  Every other backend still refuses that library.
+  This entry point, `emit_pytest/2`, `emit_rust_test/2`,
+  `emit_csharp_test/2`, and `emit_fsharp_test/2` load with `params: :open`.
+  A `param` nobody supplied is an assumption, so a library of params can
+  be the suite. Every other backend still refuses that library.
   `imports: true` also collects closed equations from the files this
   book imports directly. The default is `false`.
 
@@ -232,6 +232,37 @@ defmodule Muro do
 
     with {:ok, book} <- Load.file(path, load_opts) do
       Emit.CSharpTest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
+    end
+  end
+
+  @doc """
+  Emit the closed equations of `path` as an F# xUnit file.
+
+  With no `impl:`, a fact that reduces on both sides compares the two
+  normal forms, and that file names no host module. A param equation,
+  or a side that does not reduce to a value, still names a host module
+  (the file stem, unless `impl:` names one). A simple module name is
+  written `global.T`. `impl:` names an F# module and the left-hand
+  side is a call of that module. `opts` also accepts `fuel:`, `root:`,
+  `book:`, and `imports:`.
+
+  Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
+  are the equations the suite lists and does not run. A book that does
+  not check returns `{:error, message}` and no file.
+
+  This loads with `params: :open`, the same way `emit_csharp_test/2` does.
+  `imports: true` also collects closed equations from the files this
+  book imports directly. The default is `false`.
+
+  Values are the expressions `Muro.Emit.FSharpTest.print_value/2` prints.
+  """
+  def emit_fsharp_test(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+
+    load_opts = [fuel: fuel, root: Keyword.get(opts, :root), params: :open]
+
+    with {:ok, book} <- Load.file(path, load_opts) do
+      Emit.FSharpTest.render(path, Grade.erase_book(book), Keyword.put(opts, :fuel, fuel))
     end
   end
 
@@ -436,6 +467,31 @@ defmodule Muro do
          {:ok, render_opts} <- v_render_opts(path, opts, module),
          {:ok, source} <- Emit.V.render(book, path, render_opts) do
       file = Path.join(dir, stem <> ".v")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
+  Write `<name>.bend` next to `path`: one Bend 2 file. Data types are
+  `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat`
+  and `U32` is Bend's `U32`. A closed literal is `0n` through
+  `4294967295n`. A literal above that, and `suc` of a literal that
+  would pass it, is refused. A binder used twice on one path is marked
+  `+` when its type is Data. A stream, a session, a choreography, a
+  keyed family, a temporal formula, a conformance, a meeting, `U8`,
+  `U64`, `I64`, `F32`, and bytes are refused.
+
+  `bend --check-only` accepting the file is Bend's checker. It is not a
+  proof that Muro emit is correct.
+  """
+  def emit_bend(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- bend_book(path, opts),
+         {:ok, source} <- Emit.Bend.render(book, path) do
+      file = Path.join(dir, stem <> ".bend")
       File.write!(file, source)
       {:ok, [file]}
     end
@@ -750,4 +806,12 @@ defmodule Muro do
   end
 
   defp haskell_book(path, opts, false), do: checked_book(path, opts)
+
+  # Grades stay on the book. `render/2` calls `for_emit` again, which
+  # is idempotent, and reads `:reuse` against `:linear` and `:affine`.
+  defp bend_book(path, opts) do
+    with {:ok, book} <- Load.file(path, opts) do
+      {:ok, Prelude.for_emit(book)}
+    end
+  end
 end

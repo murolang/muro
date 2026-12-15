@@ -55,6 +55,7 @@ defmodule Muro.Emit.JS do
   alias Muro.Emit.JS.Repr
   alias Muro.Emit.JS.Session
   alias Muro.Emit.Name
+  alias Muro.Emit.NatPrim
   alias Muro.IR
 
   @js_keywords ~w(
@@ -236,7 +237,12 @@ defmodule Muro.Emit.JS do
 
       visible = Name.open(used)
 
-      rec = recursive_names(funs)
+      # A library Nat run is one bigint operation, so it is not a
+      # trampoline. A caller uses the plain name. `plus__w` is not defined.
+      rec =
+        funs
+        |> recursive_names()
+        |> MapSet.reject(&host_nat?(&1, funs, book))
 
       st = %{
         h: h,
@@ -247,6 +253,7 @@ defmodule Muro.Emit.JS do
         scope: visible,
         vars: %{},
         targets: build_targets(funs, names, step_names, rec),
+        book: book,
         rec: rec,
         k: 0,
         self: nil,
@@ -554,6 +561,13 @@ defmodule Muro.Emit.JS do
     end
   end
 
+  defp host_nat?(name, funs, book) do
+    Enum.any?(funs, fn fun ->
+      fun.name == name and not generated_fun?(fun) and
+        match?({:ok, _}, NatPrim.op_of(fun.name, book))
+    end)
+  end
+
   defp recursive_names(funs) do
     graph = Map.new(funs, fn fun -> {fun.name, calls_of(fun.body)} end)
 
@@ -665,12 +679,64 @@ defmodule Muro.Emit.JS do
     info = Map.fetch!(st.targets, fun.name)
     base = %{st | scope: st.file_scope, vars: %{}, k: 0, self: nil, params: []}
 
+    case js_nat_op(fun, st) do
+      nil -> emit_fun_shape(fun, base, info)
+      op -> emit_nat_fun(fun, base, info, op)
+    end
+  end
+
+  defp emit_fun_shape(fun, base, info) do
     cond do
       info.recursive -> emit_worker(fun, base, info)
       info.boundary -> emit_boundary(fun, base, info)
       true -> emit_plain(fun, base)
     end
   end
+
+  defp js_nat_op(fun, st) do
+    if generated_fun?(fun) do
+      nil
+    else
+      case NatPrim.op_of(fun.name, st.book) do
+        {:ok, op} -> op
+        :error -> nil
+      end
+    end
+  end
+
+  # Library Nat arithmetic is one bigint operation. The trampoline stays
+  # for every other recursive run. A zero divisor is 0, which is what
+  # `quot` and `rem` return.
+  defp emit_nat_fun(fun, st, info, op) do
+    {fst, name, kw, params} = open_fun(fun, st)
+    names = Enum.map(params, fn {_src, rn, _lay} -> rn end)
+
+    case js_nat_body(fst, op, names) do
+      {:ok, expr} ->
+        head = "#{kw} #{name}(#{arg_names(params)})"
+        {:ok, compiled(fun, name, kw, params, head, block(head, ["return #{expr};"]))}
+
+      :error ->
+        emit_fun_shape(fun, st, info)
+    end
+  end
+
+  defp js_nat_body(_st, :pred, [x]), do: {:ok, "(#{x} === 0n ? 0n : #{x} - 1n)"}
+  defp js_nat_body(_st, :plus, [x, y]), do: {:ok, "(#{x} + #{y})"}
+  defp js_nat_body(_st, :times, [x, y]), do: {:ok, "(#{x} * #{y})"}
+  defp js_nat_body(_st, :max, [x, y]), do: {:ok, "(#{x} > #{y} ? #{x} : #{y})"}
+  defp js_nat_body(_st, :min, [x, y]), do: {:ok, "(#{x} < #{y} ? #{x} : #{y})"}
+  defp js_nat_body(_st, :minus, [x, y]), do: {:ok, "(#{x} > #{y} ? #{x} - #{y} : 0n)"}
+  defp js_nat_body(_st, :quot, [x, y]), do: {:ok, "(#{y} === 0n ? 0n : #{x} / #{y})"}
+  defp js_nat_body(_st, :rem, [x, y]), do: {:ok, "(#{y} === 0n ? 0n : #{x} % #{y})"}
+
+  defp js_nat_body(st, :compare, [x, y]) do
+    d = st.h.data
+
+    {:ok, "(#{x} < #{y} ? #{d}(\"lt\") : #{x} === #{y} ? #{d}(\"eq\") : #{d}(\"gt\"))"}
+  end
+
+  defp js_nat_body(_st, _op, _names), do: :error
 
   defp emit_plain(fun, st) do
     {fst, name, kw, params} = open_fun(fun, st)

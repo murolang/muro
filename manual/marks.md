@@ -44,7 +44,7 @@ In Muro, Π is the dependent function type. The binder is a name the result may 
 
 ## ν
 
-A stream does not end. `unfold` builds it: `zeros` in `examples/zeros.muro` is `unfold 0 (λ (_ : Nat) → (0, 0))`. `uncons` is one step: the head, and the same stream at the tail. `Always` and `~` are that step for a proof: `zeros-always-zero` in `examples/always.muro`, and `zeros-bisim` in `examples/bisim.muro`.
+A stream does not end. `unfold` builds it: `zeros` in `examples/zeros.muro` is `unfold 0 (λ (_ : Nat) → (0, 0))`. `uncons` is one step: the head, and the same stream at the tail. `Always` and `~` take the pair: `zeros-always-zero` in `examples/always.muro`, and `zeros-bisim` in `examples/bisim.muro`.
 
 The checker is Elixir.
 The specification is Agda.

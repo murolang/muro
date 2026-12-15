@@ -242,22 +242,8 @@ function muro__qbyt(a) {
 }
 
 
-function plus__w(n, m, muro__stack) {
-  while (true) {
-    const muro__hole0 = (n);
-    if (muro__hole0 === 0n) {
-      return (m);
-    } else {
-      const np = muro__pred(muro__hole0);
-      muro__stack.push((muro__hole1) => {
-        return (muro__suc(muro__hole1));
-      });
-      return muro__go(() => plus__w(np, m, muro__stack));
-    }
-  }
-}
 export function plus(n, m) {
-  return muro__bounce((muro__stack) => plus__w(n, m, muro__stack));
+  return (n + m);
 }
 
 function half__w(n, muro__stack) {

@@ -376,6 +376,10 @@ conv-≈ (conv D c) c′ = conv D (≈-trans c c′)
   → A ≡ B → σ , Γ ⊨⁰[ m ] e ∶ A → σ , Γ ⊨⁰[ m ] e ∶ B
 ⊨⁰-≡ refl D = D
 
+⊨⁰-subj : ∀ {σ n} {Γ : Ctx n} {m e e′ A}
+  → e ≡ e′ → σ , Γ ⊨⁰[ m ] e ∶ A → σ , Γ ⊨⁰[ m ] e′ ∶ A
+⊨⁰-subj refl D = D
+
 ⊨-ctx : ∀ {σ n} {Γ Γ′ : Ctx n} {m e A}
   → Γ ≡ Γ′ → σ , Γ ⊨[ m ] e ∶ A → σ , Γ′ ⊨[ m ] e ∶ A
 ⊨-ctx refl D = D
@@ -394,129 +398,6 @@ app-q : ∀ {σ n} {Γ : Ctx n} {m f a A B} q
 app-q affine Df _   Da = conv (t-app-aff Df Da) ≈-refl
 app-q erased Df _   Da = conv (t-app-era Df Da) ≈-refl
 app-q reuse  Df isd Da = conv (t-app-reuse Df isd Da) ≈-refl
-
-------------------------------------------------------------------------
--- ⊢ is sound for ⊨: forget the uses.
-------------------------------------------------------------------------
-
--- The residual of ▹ may be converted.
-▹-R : ∀ {σ n} {Γ : Ctx n} {m T as R R′}
-  → σ ⊢[ spec ] R ≈ R′ → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ , Γ ⊨[ m ] T ▹ as ⇝ R′
-▹-R c (a-[] c′) = a-[] (≈-trans c′ c)
-▹-R c (a-∷ c′ Da ar) = a-∷ c′ Da (▹-R c ar)
-
--- One more argument at the end of ▹.
-▹-snoc : ∀ {σ n} {Γ : Ctx n} {m T as R q A B a}
-  → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ ⊢[ spec ] R ≈ pi q A B
-  → σ , Γ ⊨[ fieldMode q m ] a ∶ A
-  → σ , Γ ⊨[ m ] T ▹ (as ++ (a ∷ [])) ⇝ inst B a
-▹-snoc (a-[] c′) c Da = a-∷ (≈-trans c′ c) Da (a-[] ≈-refl)
-▹-snoc (a-∷ c′ Db ar) c Da = a-∷ c′ Db (▹-snoc ar c Da)
-
-forget-⇒ : ∀ {σ n} {Γ : Ctx n} {m e A u}
-  → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
-forget-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u}
-  → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
-forget-wf : ∀ {σ n} {Γ : Ctx n} {A}
-  → σ , Γ ⊢ A wf → σ , Γ ⊨ A wf
-forget-args : ∀ {σ n} {Γ : Ctx n} {m T as R u}
-  → σ , Γ ⊢[ m ] T ▹ as ⇝ R ⊣ u → σ , Γ ⊨[ m ] T ▹ as ⇝ R
-forget-brs : ∀ {σ n} {Γ : Ctx n} {m bs di ps is P ci cs u}
-  → σ , Γ ⊢[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs ⊣ u
-  → σ , Γ ⊨[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs
-forget-mot : ∀ {σ n} {Γ : Ctx n} {di ps ixs P}
-  → MotiveOk σ Γ di ps ixs P → Mot⊨ σ Γ di ps ixs P
-
-forget-⇒ (⇒-var-run h) = conv (t-var (v-run h)) ≈-refl
-forget-⇒ (⇒-var-evid h) = conv (t-var (v-evid h)) ≈-refl
-forget-⇒ ⇒-var-spec = conv (t-var v-spec) ≈-refl
-forget-⇒ ⇒-ze = conv t-ze ≈-refl
-forget-⇒ (⇒-su D) = conv (t-su (forget-⇐ D)) ≈-refl
-forget-⇒ ⇒-one = conv t-one ≈-refl
-forget-⇒ ⇒-nat = conv t-nat ≈-refl
-forget-⇒ ⇒-unit = conv t-unit ≈-refl
-forget-⇒ ⇒-empty = conv t-empty ≈-refl
-forget-⇒ (⇒-pi W D) = conv (t-pi (forget-wf W) (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-lam W rok D _) =
-  conv (t-lam (forget-wf W) ≈-refl rok (forget-⇒ D)) ≈-refl
-forget-⇒ (⇒-app-aff Df c Da _) =
-  conv (t-app-aff (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-era Df c Da) =
-  conv (t-app-era (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-reuse Df c isd Da _) =
-  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) (c-data isd) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-copy Df c isc Da _) =
-  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) isc (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-idt W Da Db) =
-  conv (t-idt (forget-wf W) (forget-⇐ Da) (forget-⇐ Db)) ≈-refl
-forget-⇒ (⇒-rwt Deq c W Dt) =
-  conv (t-rwt (conv-≈ (forget-⇒ Deq) c) (forget-wf W) (forget-⇐ Dt)) ≈-refl
-forget-⇒ (⇒-mNat De W Dz Ds _ _) =
-  conv (t-mNat (forget-⇐ De) (forget-wf W) (forget-⇐ Dz) (forget-⇐ Ds)) ≈-refl
-forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-refl
-forget-⇒ (⇒-mUnit De W Du _) =
-  conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
-forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
-forget-⇒ (⇒-ctor lk np0 ni0 kc cv) =
-  conv (t-ctor sp-[] (ca {ps = []} {idxs = []} lk kc (sym np0) (sym ni0) ip-[] (a-[] cv))) ≈-refl
--- MotiveOk reduces once the index list is a constructor. Match the
--- declaration so the motive is a subterm of this derivation.
-forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =
-  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-wf M) (forget-brs Bs)) ≈-refl
-forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M) Bs _) =
-  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-⇐ M) (forget-brs Bs)) ≈-refl
-forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
-forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
-forget-⇒ (⇒-pair Da Db _) = conv (t-pair (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
-forget-⇒ (⇒-letp De c Dt cT _ _ _) =
-  conv (t-letp (conv-≈ (forget-⇒ De) c) (conv-≈ (forget-⇒ Dt) cT)) ≈-refl
-forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-unf Ds Df c _ _) =
-  conv (t-unf (forget-⇒ Ds) (conv-≈ (forget-⇒ Df) c)) ≈-refl
-forget-⇒ (⇒-ucons Ds c st) = conv (t-ucons (forget-⇒ Ds) c st) ≈-refl
-forget-⇒ ⇒-f32ty = conv t-f32ty ≈-refl
-forget-⇒ ⇒-wboolty = conv t-wbool ≈-refl
-forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
-  where
-  forget-f32 : ∀ {m op ts R u} → F32Shape _ _ m op ts R u → F32Shape⊨ _ _ m op ts R
-  forget-f32 (f32-lit p) = fs-lit p
-  forget-f32 (f32-un k D) = fs-un k (forget-⇐ D)
-  forget-f32 (f32-bin k Dx Dy _) = fs-bin k (forget-⇐ Dx) (forget-⇐ Dy)
-  forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
-
-forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
-forget-⇐ (⇐-lam W cT c rok D _) =
-  conv (t-lam (forget-wf W) c rok (forget-⇐ D)) (≈-sym cT)
-forget-⇐ (⇐-refl cT c _) = conv (t-rfl c) (≈-sym cT)
-forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
-  conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
-forget-⇐ (⇐-pair cT Da Db _) = conv (t-pair (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
-forget-⇐ (⇐-letp De c Dt _ _ _) =
-  conv (t-letp (conv-≈ (forget-⇒ De) c) (forget-⇐ Dt)) ≈-refl
-forget-⇐ (⇐-unf Ds cA c st sh Dp _ _) =
-  conv (t-unfG (forget-⇒ Ds) cA st sh (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfR Ds cA c st nf Dp _ _) =
-  conv (t-unfR (forget-⇒ Ds) cA st nf (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfA Ds c st sh Dp _ _) =
-  conv (t-unfG (forget-⇐ Ds) ≈-refl st sh (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfRA Ds c st nf Dp _ _) =
-  conv (t-unfR (forget-⇐ Ds) ≈-refl st nf (forget-⇐ Dp)) (≈-sym c)
-
-forget-args args-[] = a-[] ≈-refl
-forget-args (args-snoc Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
-forget-args (args-snoc-copy Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
-
-forget-brs brs-[] = b-[]
-forget-brs (brs-∷ ip bt Db Bs) = b-∷ ip bt (forget-⇐ Db) (forget-brs Bs)
-forget-brs (brs-skip ip cl Bs) = b-skip ip cl (forget-brs Bs)
-
-forget-mot {ixs = []} W = forget-wf W
-forget-mot {ixs = (q , T) ∷ ixs} (_ , D) = forget-⇐ D
-
-forget-wf type-Type = wf-typ
-forget-wf (type-pi WA WB) = wf-pi (forget-wf WA) (forget-wf WB)
-forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
 
 ------------------------------------------------------------------------
 -- Mode weakening.
@@ -992,6 +873,151 @@ mot-ren {ρ = ρ} {di = di} {ps = ps} {ixs = (q , T) ∷ ixs} r D =
 wf-ren r wf-typ = wf-typ
 wf-ren r (wf-pi WA WB) = wf-pi (wf-ren r WA) (wf-ren (Ren-lift r _ _) WB)
 wf-ren r (wf-el D) = wf-el (⊨-ren r D)
+
+------------------------------------------------------------------------
+-- ⊢ is sound for ⊨: forget the uses.
+------------------------------------------------------------------------
+
+-- The residual of ▹ may be converted.
+▹-R : ∀ {σ n} {Γ : Ctx n} {m T as R R′}
+  → σ ⊢[ spec ] R ≈ R′ → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ , Γ ⊨[ m ] T ▹ as ⇝ R′
+▹-R c (a-[] c′) = a-[] (≈-trans c′ c)
+▹-R c (a-∷ c′ Da ar) = a-∷ c′ Da (▹-R c ar)
+
+-- One more argument at the end of ▹.
+▹-snoc : ∀ {σ n} {Γ : Ctx n} {m T as R q A B a}
+  → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ ⊢[ spec ] R ≈ pi q A B
+  → σ , Γ ⊨[ fieldMode q m ] a ∶ A
+  → σ , Γ ⊨[ m ] T ▹ (as ++ (a ∷ [])) ⇝ inst B a
+▹-snoc (a-[] c′) c Da = a-∷ (≈-trans c′ c) Da (a-[] ≈-refl)
+▹-snoc (a-∷ c′ Db ar) c Da = a-∷ c′ Db (▹-snoc ar c Da)
+
+forget-⇒ : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
+forget-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
+forget-wf : ∀ {σ n} {Γ : Ctx n} {A}
+  → σ , Γ ⊢ A wf → σ , Γ ⊨ A wf
+forget-args : ∀ {σ n} {Γ : Ctx n} {m T as R u}
+  → σ , Γ ⊢[ m ] T ▹ as ⇝ R ⊣ u → σ , Γ ⊨[ m ] T ▹ as ⇝ R
+forget-brs : ∀ {σ n} {Γ : Ctx n} {m bs di ps is P ci cs u}
+  → σ , Γ ⊢[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs ⊣ u
+  → σ , Γ ⊨[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs
+forget-mot : ∀ {σ n} {Γ : Ctx n} {di ps ixs P}
+  → MotiveOk σ Γ di ps ixs P → Mot⊨ σ Γ di ps ixs P
+
+forget-⇒ (⇒-var-run h) = conv (t-var (v-run h)) ≈-refl
+forget-⇒ (⇒-var-evid h) = conv (t-var (v-evid h)) ≈-refl
+forget-⇒ ⇒-var-spec = conv (t-var v-spec) ≈-refl
+forget-⇒ ⇒-ze = conv t-ze ≈-refl
+forget-⇒ (⇒-su D) = conv (t-su (forget-⇐ D)) ≈-refl
+forget-⇒ ⇒-one = conv t-one ≈-refl
+forget-⇒ ⇒-nat = conv t-nat ≈-refl
+forget-⇒ ⇒-unit = conv t-unit ≈-refl
+forget-⇒ ⇒-empty = conv t-empty ≈-refl
+forget-⇒ (⇒-pi W D) = conv (t-pi (forget-wf W) (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-lam W rok D _) =
+  conv (t-lam (forget-wf W) ≈-refl rok (forget-⇒ D)) ≈-refl
+forget-⇒ (⇒-app-aff Df c Da _) =
+  conv (t-app-aff (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-era Df c Da) =
+  conv (t-app-era (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-reuse Df c isd Da _) =
+  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) (c-data isd) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-copy Df c isc Da _) =
+  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) isc (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-idt W Da Db) =
+  conv (t-idt (forget-wf W) (forget-⇐ Da) (forget-⇐ Db)) ≈-refl
+forget-⇒ (⇒-rwt Deq c W Dt) =
+  conv (t-rwt (conv-≈ (forget-⇒ Deq) c) (forget-wf W) (forget-⇐ Dt)) ≈-refl
+forget-⇒ (⇒-mNat De W Dz Ds _ _) =
+  conv (t-mNat (forget-⇐ De) (forget-wf W) (forget-⇐ Dz) (forget-⇐ Ds)) ≈-refl
+forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-refl
+forget-⇒ (⇒-mUnit De W Du _) =
+  conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
+forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
+forget-⇒ (⇒-ctor lk np0 ni0 kc cv) =
+  conv (t-ctor sp-[] (ca {ps = []} {idxs = []} lk kc (sym np0) (sym ni0) ip-[] (a-[] cv))) ≈-refl
+-- MotiveOk reduces once the index list is a constructor. Match the
+-- declaration so the motive is a subterm of this derivation.
+forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-wf M) (forget-brs Bs)) ≈-refl
+forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M) Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-⇐ M) (forget-brs Bs)) ≈-refl
+forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
+forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
+forget-⇒ (⇒-pair Da Db _) = conv (t-pair (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
+forget-⇒ (⇒-letp De c Dt cT _ _ _) =
+  conv (t-letp (conv-≈ (forget-⇒ De) c) (conv-≈ (forget-⇒ Dt) cT)) ≈-refl
+forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-unf Ds Df c _ _) =
+  conv (t-unf (forget-⇒ Ds) (conv-≈ (forget-⇒ Df) c)) ≈-refl
+forget-⇒ (⇒-ucons Ds c st) = conv (t-ucons (forget-⇒ Ds) c st) ≈-refl
+forget-⇒ ⇒-f32ty = conv t-f32ty ≈-refl
+forget-⇒ ⇒-wboolty = conv t-wbool ≈-refl
+forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
+  where
+  forget-f32 : ∀ {m op ts R u} → F32Shape _ _ m op ts R u → F32Shape⊨ _ _ m op ts R
+  forget-f32 (f32-lit p) = fs-lit p
+  forget-f32 (f32-un k D) = fs-un k (forget-⇐ D)
+  forget-f32 (f32-bin k Dx Dy _) = fs-bin k (forget-⇐ Dx) (forget-⇐ Dy)
+  forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
+
+forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
+forget-⇐ (⇐-lam W cT c rok D _) =
+  conv (t-lam (forget-wf W) c rok (forget-⇐ D)) (≈-sym cT)
+forget-⇐ (⇐-refl cT c _) = conv (t-rfl c) (≈-sym cT)
+forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
+  conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
+forget-⇐ (⇐-pair cT Da Db _) = conv (t-pair (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
+forget-⇐ (⇐-letp De c Dt _ _ _) =
+  conv (t-letp (conv-≈ (forget-⇒ De) c) (forget-⇐ Dt)) ≈-refl
+forget-⇐ (⇐-unf Ds cA c st sh Dp _ _) =
+  conv (t-unfG (forget-⇒ Ds) cA st sh (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfR Ds cA c st nf Dp _ _) =
+  conv (t-unfR (forget-⇒ Ds) cA st nf (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfA Ds c st sh Dp _ _) =
+  conv (t-unfG (forget-⇐ Ds) ≈-refl st sh (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfRA Ds c st nf Dp _ _) =
+  conv (t-unfR (forget-⇐ Ds) ≈-refl st nf (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ {Γ = Γ}
+    (⇐-unfS {seed = seed} {S = S} {h = h} {t = t} {T′ = T′} {G = G} Ds c st Dp _) =
+  conv
+    (⊨⁰-subj
+      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
+      (t-unfR {q = affine} {seed = seed} {S = S} {A = S} {h = wk h} {t = wk t}
+              {T = T′} {G = G} {fam = true}
+        (forget-⇒ Ds) ≈-refl st refl
+        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine S} {e = pair h t} {A = G}
+          (Ren-wk Γ affine S) (forget-⇐ Dp))))
+    (≈-sym c)
+forget-⇐ {Γ = Γ}
+    (⇐-unfC {seed = seed} {A = A} {h = h} {t = t} {T′ = T′} {G = G} Ds c st _ Dp _) =
+  conv
+    (⊨⁰-subj
+      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
+      (t-unfR {q = affine} {seed = seed} {S = A} {A = A} {h = wk h} {t = wk t}
+              {T = T′} {G = G} {fam = true}
+        (forget-⇐ Ds) ≈-refl st refl
+        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine A} {e = pair h t} {A = G}
+          (Ren-wk Γ affine A) (forget-⇐ Dp))))
+    (≈-sym c)
+
+forget-args args-[] = a-[] ≈-refl
+forget-args (args-snoc Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
+forget-args (args-snoc-copy Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
+
+forget-brs brs-[] = b-[]
+forget-brs (brs-∷ ip bt Db Bs) = b-∷ ip bt (forget-⇐ Db) (forget-brs Bs)
+forget-brs (brs-skip ip cl Bs) = b-skip ip cl (forget-brs Bs)
+
+forget-mot {ixs = []} W = forget-wf W
+forget-mot {ixs = (q , T) ∷ ixs} (_ , D) = forget-⇐ D
+
+forget-wf type-Type = wf-typ
+forget-wf (type-pi WA WB) = wf-pi (forget-wf WA) (forget-wf WB)
+forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
 
 -- A closed derivation holds in any context.
 closed-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A}

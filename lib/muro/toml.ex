@@ -26,7 +26,7 @@ defmodule Muro.Toml do
   use dots (`[muro_deps.name]`, `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust rust-runtime zig asm otp js python go v mbi fsm exunit pytest rust-test csharp-test family-json mermaid)
+  @backends ~w(elixir c rust rust-runtime zig asm otp js python go v mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """
@@ -1219,8 +1219,8 @@ defmodule Muro.Toml do
   end
 
   # An ExUnit `impl` names an Elixir module, read as `module` is (#300).
-  # pytest, rust-test, and csharp-test keep the string: a Python module,
-  # a Rust path, or a C# type name.
+  # pytest, rust-test, csharp-test, and fsharp-test keep the string: a
+  # Python module, a Rust path, a C# type name, or an F# module name.
   defp field_impl(table, index, path, kind) do
     case Map.get(table, "impl") do
       nil ->
@@ -1383,6 +1383,7 @@ defmodule Muro.Toml do
   defp backend_atom("rust-runtime"), do: {:ok, :rust_runtime}
   defp backend_atom("rust-test"), do: {:ok, :rust_test}
   defp backend_atom("csharp-test"), do: {:ok, :csharp_test}
+  defp backend_atom("fsharp-test"), do: {:ok, :fsharp_test}
   defp backend_atom("family-json"), do: {:ok, :family_json}
   defp backend_atom(value) when value in @backends, do: {:ok, String.to_atom(value)}
   defp backend_atom(_value), do: :error

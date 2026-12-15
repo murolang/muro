@@ -34,6 +34,19 @@ defmodule Muro.Axiom do
   book handed to `Muro.Check.check_sig/2` when no file was loaded.
   """
   def report(book, opts \\ []) when is_list(book) and is_list(opts) do
+    case classify(book, opts) do
+      {:ok, lines} -> {:ok, lines}
+      {:error, items, _lines} -> {:error, Enum.map_join(items, "\n\n", & &1.message)}
+    end
+  end
+
+  # `{:ok, lines}` is the dependency lines. `{:error, items, lines}` is
+  # one item per `run` that reaches an axiom, in book order, plus those
+  # same lines for definitions that are not runs. Each item carries the
+  # declaration name. The lines stay even when a run is refused, so a
+  # caller can mark an accepted declaration that depends on an axiom.
+  @doc false
+  def classify(book, opts \\ []) when is_list(book) and is_list(opts) do
     axioms = for %{kind: :axiom, name: name} = d <- book, is_binary(name), do: d
 
     case axioms do
@@ -89,7 +102,8 @@ defmodule Muro.Axiom do
             msg =
               "#{Print.loc_prefix(Map.get(d, :loc))}#{d.name}: a run depends on #{show(names, labels)}"
 
-            {errors ++ [msg], lines}
+            item = %{name: d.name, kind: Map.get(d, :kind), message: msg}
+            {errors ++ [item], lines}
 
           MapSet.member?(scope, d.name) ->
             {errors, lines ++ ["#{d.name}: depends on #{show(names, labels)}"]}
@@ -101,7 +115,7 @@ defmodule Muro.Axiom do
 
     case errors do
       [] -> {:ok, lines}
-      msgs -> {:error, Enum.join(msgs, "\n\n")}
+      items -> {:error, items, lines}
     end
   end
 

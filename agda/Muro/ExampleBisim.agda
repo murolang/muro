@@ -29,7 +29,7 @@ zerosBisimTy : Tm 0
 zerosBisimTy = bisim nat (def 0) (def 1)
 
 zerosBisimTm : Tm 0
-zerosBisimTm = unf one (lam affine unit (pair rfl (def 2)))
+zerosBisimTm = unf one (pair rfl (def 2))
 
 zerosBook : Sig
 zerosBook = fromDefs (
@@ -60,8 +60,7 @@ natsTailTm : Tm 0
 natsTailTm =
   lam affine nat
     (unf one
-      (lam affine unit
-        (pair rfl (app (def 1) (su (var (suc zero)))))))
+      (pair rfl (app (def 1) (su (var zero)))))
 
 natsBook : Sig
 natsBook = fromDefs (

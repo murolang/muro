@@ -567,6 +567,15 @@ defmodule Muro.Emit.V.Pure do
   defp nat_text(:minus, [x, y], st),
     do: {"if #{x} > #{y} { #{x} - #{y} } else { u64(0) }", st}
 
+  defp nat_text(:times, [x, y], st),
+    do: {"muro__nat_mul(#{x}, #{y})", need(st, :nat_mul)}
+
+  defp nat_text(:quot, [x, y], st),
+    do: {"if #{y} == u64(0) { u64(0) } else { #{x} / #{y} }", st}
+
+  defp nat_text(:rem, [x, y], st),
+    do: {"if #{y} == u64(0) { u64(0) } else { #{x} % #{y} }", st}
+
   defp nat_text(:compare, [x, y], st) do
     with {:ok, lt} <- ctor_value(st, "Ordering", "lt"),
          {:ok, eq} <- ctor_value(st, "Ordering", "eq"),
@@ -1913,6 +1922,7 @@ defmodule Muro.Emit.V.Pure do
   defp helpers_src(needs) do
     parts = []
     parts = if MapSet.member?(needs, :nat_add), do: parts ++ [nat_add_src()], else: parts
+    parts = if MapSet.member?(needs, :nat_mul), do: parts ++ [nat_mul_src()], else: parts
     parts = if MapSet.member?(needs, :str_len), do: parts ++ [str_len_src()], else: parts
     parts = if MapSet.member?(needs, :bsub), do: parts ++ [bsub_src()], else: parts
     parts = if MapSet.member?(needs, :bget), do: parts ++ [bget_src()], else: parts
@@ -1940,6 +1950,20 @@ defmodule Muro.Emit.V.Pure do
     \t\tpanic('muro Nat overflow')
     \t}
     \treturn a + b
+    }
+    """
+    |> String.trim()
+  end
+
+  defp nat_mul_src do
+    """
+    fn muro__nat_mul(a u64, b u64) u64 {
+    \tif a != u64(0) {
+    \t\tif b > u64(18446744073709551615) / a {
+    \t\t\tpanic('muro Nat overflow')
+    \t\t}
+    \t}
+    \treturn a * b
     }
     """
     |> String.trim()

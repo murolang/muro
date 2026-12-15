@@ -46,11 +46,13 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/python",
     "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
+    "https://muro-lang.dev/docs/bend",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
+    "https://muro-lang.dev/docs/check-json",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",
@@ -271,12 +273,14 @@ defmodule Muro.CliHelpTest do
           "v",
           "lean",
           "haskell",
+          "bend",
           "otp",
           "fsm",
           "exunit",
           "pytest",
           "rust-test",
           "csharp-test",
+          "fsharp-test",
           "family-json",
           "mermaid",
           "mbi",
@@ -299,7 +303,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"
@@ -614,7 +618,7 @@ defmodule Muro.CliHelpTest do
 
   defp run_only_backend?(argv) do
     case Enum.split_while(argv, &(&1 != "--backend")) do
-      {_, ["--backend", backend | _]} -> backend in ["lean", "haskell", "python"]
+      {_, ["--backend", backend | _]} -> backend in ["lean", "haskell", "python", "bend"]
       _ -> false
     end
   end

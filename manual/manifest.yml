@@ -141,6 +141,11 @@ pages:
     title: V
     summary: Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
     section: Backends
+  - file: bend.md
+    slug: bend
+    title: Bend
+    summary: Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
+    section: Backends
   - file: mbi.md
     slug: mbi
     title: MBI images
@@ -171,6 +176,11 @@ pages:
     title: C# tests
     summary: A book's closed equations become one C# xUnit file. Each fact compares the two normal forms, or calls the file stem or a type named with --impl. A skip is a skipped fact and is recorded.
     section: Backends
+  - file: fsharp-test.md
+    slug: fsharp-test
+    title: F# tests
+    summary: A book's closed equations become one F# xUnit file. Each fact compares the two normal forms, or calls the file stem or a module named with --impl. A skip is a skipped fact and is recorded.
+    section: Backends
   - file: synth.md
     slug: synth
     title: Synthesis
@@ -185,6 +195,11 @@ pages:
     slug: trace
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
+    section: Tools
+  - file: check-json.md
+    slug: check-json
+    title: Check JSON
+    summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded.
     section: Tools
   - file: mutate.md
     slug: mutate

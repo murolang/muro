@@ -227,11 +227,11 @@ defmodule Muro.EmitPytestTest do
              Muro.CLI.Emit.run([path, "--backend", "pytest", "--impl", "class"])
 
     assert {:raise, "",
-            "--impl is only valid with --backend pytest, --backend rust-test, or --backend csharp-test"} =
+            "--impl is only valid with --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test"} =
              Muro.CLI.Emit.run([path, "--backend", "exunit", "--impl", "rounding"])
 
     assert_raise Mix.Error,
-                 ~r/--impl is only valid with --backend pytest, --backend rust-test, or --backend csharp-test/,
+                 ~r/--impl is only valid with --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test/,
                  fn ->
                    Mix.Tasks.Muro.Emit.run([path, "--impl", "rounding"])
                  end

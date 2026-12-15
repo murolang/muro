@@ -5,90 +5,13 @@ defmodule Muro.EmitCSharpSuiteTest do
 
   alias Muro.Emit.CSharpTest
 
-  # Resolved when this file is compiled. MURO_DOTNET names the executable
-  # when it is set. Otherwise this is ~/.dotnet/dotnet, then dotnet on PATH.
-  # The live test is skipped when none of those is a file, when
-  # `dotnet --list-sdks` does not exit 0 with an SDK line on stdout,
-  # or when the probe fails or does not finish, including in CI. The
-  # list is read from stdout only; a line that starts with a digit is
-  # an SDK entry. GNU `timeout` is used when it is on PATH so a hung
-  # probe is reaped. Task.shutdown alone can leave that OS process.
-  # The workflow files are not the place that installs the SDK.
-  @dotnet (
-            env = System.get_env("MURO_DOTNET")
-            home = Path.expand("~/.dotnet/dotnet")
-
-            cond do
-              is_binary(env) and env != "" and File.regular?(env) ->
-                env
-
-              is_binary(env) and env != "" ->
-                System.find_executable(env)
-
-              File.regular?(home) ->
-                home
-
-              true ->
-                System.find_executable("dotnet")
-            end
-          )
-
-  @have_dotnet_sdk (case @dotnet do
-                      exe when is_binary(exe) ->
-                        env = [
-                          {"DOTNET_CLI_TELEMETRY_OPTOUT", "1"},
-                          {"DOTNET_NOLOGO", "1"},
-                          {"DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1"}
-                        ]
-
-                        try do
-                          {cmd, args} =
-                            case System.find_executable("timeout") do
-                              bin when is_binary(bin) ->
-                                case System.cmd(bin, ["--version"], stderr_to_stdout: true) do
-                                  {out, 0} ->
-                                    if String.contains?(out, "GNU coreutils") do
-                                      {bin, ["--kill-after=1", "5", exe, "--list-sdks"]}
-                                    else
-                                      {exe, ["--list-sdks"]}
-                                    end
-
-                                  _ ->
-                                    {exe, ["--list-sdks"]}
-                                end
-
-                              _ ->
-                                {exe, ["--list-sdks"]}
-                            end
-
-                          task =
-                            Task.async(fn ->
-                              System.cmd(cmd, args, env: env)
-                            end)
-
-                          case Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill) do
-                            {:ok, {out, 0}} ->
-                              out
-                              |> String.split("\n", trim: true)
-                              |> Enum.any?(fn line ->
-                                case String.trim_leading(line) do
-                                  <<c, _::binary>> when c in ?0..?9 -> true
-                                  _ -> false
-                                end
-                              end)
-
-                            _ ->
-                              false
-                          end
-                        rescue
-                          _ -> false
-                        end
-
-                      _ ->
-                        false
-                    end)
-
-  @dotnet_skip if(@have_dotnet_sdk, do: false, else: "dotnet SDK is not available")
+  # The same probe as `Muro.Test.Dotnet`. The framework comes from the
+  # installed SDK (`net10.0` when `dotnet --version` is 10.0), not a
+  # hardcoded target.
+  @dotnet_skip if(Muro.Test.Dotnet.sdk_available?(),
+                 do: false,
+                 else: "dotnet SDK is not available"
+               )
 
   @book """
   data Color : Type where
@@ -718,7 +641,16 @@ defmodule Muro.EmitCSharpSuiteTest do
     proj = Path.join(dir, "proj")
 
     {new_out, new_code} =
-      dotnet(["new", "xunit", "-n", "Probe", "--framework", "net8.0", "-o", proj])
+      dotnet([
+        "new",
+        "xunit",
+        "-n",
+        "Probe",
+        "--framework",
+        Muro.Test.Dotnet.target_framework(),
+        "-o",
+        proj
+      ])
 
     assert new_code == 0, new_out
 
@@ -838,41 +770,5 @@ defmodule Muro.EmitCSharpSuiteTest do
     dir
   end
 
-  defp dotnet(args) do
-    case find_dotnet() do
-      bin when is_binary(bin) ->
-        System.cmd(bin, args,
-          stderr_to_stdout: true,
-          env: [
-            {"DOTNET_CLI_TELEMETRY_OPTOUT", "1"},
-            {"DOTNET_NOLOGO", "1"},
-            {"DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1"}
-          ]
-        )
-
-      nil ->
-        flunk("dotnet is not available")
-    end
-  end
-
-  # Looked up at call time so Elixir 1.20 does not narrow a compile-time
-  # `@dotnet` nil or binary and warn in System.cmd/3 on either machine.
-  defp find_dotnet do
-    env = System.get_env("MURO_DOTNET")
-    home = Path.expand("~/.dotnet/dotnet")
-
-    cond do
-      is_binary(env) and env != "" and File.regular?(env) ->
-        env
-
-      is_binary(env) and env != "" ->
-        System.find_executable(env)
-
-      File.regular?(home) ->
-        home
-
-      true ->
-        System.find_executable("dotnet")
-    end
-  end
+  defp dotnet(args), do: Muro.Test.Dotnet.cmd(args)
 end

@@ -1,0 +1,19 @@
+data T : Type where
+  z : T
+  s : T → T → T
+
+def nest : run Π (+ n : Nat) → Π (+ x : T) → T :=
+  λ (+ n : Nat) →
+    λ (+ x : T) →
+      match n motive (λ _ → T)
+        | 0 => x
+        | suc k => nest k (s (nest k x) (nest k x))
+
+def size : run Π (+ t : T) → Nat :=
+  λ (+ t : T) →
+    match t motive (λ _ → Nat)
+      | z => 0
+      | s a b => suc (plus (size a) (size b))
+
+def slow : evidence {size (nest 12 z) ≡ plus (size (nest 12 z)) 0 : Nat} :=
+  refl

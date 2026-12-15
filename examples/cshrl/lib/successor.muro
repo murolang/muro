@@ -39,7 +39,6 @@ def successor-head-coindHomo : evidence Π (- rank : State → Action → Action
   λ (- rank : State → Action → Action → Type) →
   λ (ch : CoinductiveHomomorphism rank) → λ (hc : HeadCompatible rank) →
   λ (a : Action) → λ (b : Action) → λ (s : State) → λ (r : rank s a b) →
-    unfold tt (λ (_ : Unit) →
-      (hc a b s r,
+    unfold tt (hc a b s r,
        dom-unshift Reward le (λ (n : Nat) → action-at s a n) (λ (n : Nat) → action-at s b n) 0
-         (ch a b s r)))
+         (ch a b s r))

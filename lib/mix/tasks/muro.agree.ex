@@ -12,8 +12,9 @@ defmodule Mix.Tasks.Muro.Agree do
       mix muro.agree --allow scripts/agda-agree/allow.txt
 
   With no path, the books are every `.muro` file under `examples/`,
-  `lib/muro/std/`, and `test/`. `make agda-agree` compiles the checker,
-  then runs this task.
+  `lib/muro/std/`, and `test/`, except the `muro check --json` fixtures
+  under `test/fixtures/check-json/`, which are built to run out of fuel.
+  `make agda-agree` compiles the checker, then runs this task.
 
   A book in the term language `checkSig` decides is accepted or refused
   by both. A book outside that language is reported, and the two verdicts

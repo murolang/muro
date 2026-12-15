@@ -92,7 +92,13 @@ defmodule Muro.Check do
   end
 
   defp build_index(book) do
-    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}}, fn d, %{defs: defs} = acc ->
+    # One pass over the book. `op_table/1` indexes the pin targets once,
+    # so a book of unrelated definitions stays linear in its length.
+    nat_ops = Muro.Emit.NatPrim.op_table(book)
+
+    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: nat_ops}, fn d,
+                                                                                 %{defs: defs} =
+                                                                                   acc ->
       name = Map.get(d, :name)
 
       if Map.get(d, :kind, :def) == :data do
@@ -535,6 +541,168 @@ defmodule Muro.Check do
 
   defp arg_positions(_, _), do: []
 
+  defp whnf_call(k, book, {:app, f, a}, unfold) do
+    case whnf(k - 1, book, f, unfold) do
+      {:ok, {:lam, q, _, _, t}} -> whnf_app(k - 1, book, q, t, a, unfold)
+      {:ok, f1} -> {:ok, {:app, f1, a}}
+      err -> err
+    end
+  end
+
+  # A saturated library Nat run on values this walk can close is the
+  # integer `agda/Muro/NatPrim.agda` equates with that run. The run is
+  # in `nat_ops` only when it is a `run` and every global it reaches is
+  # pinned in this book. Closing does not call `whnf`. `times`, `quot`,
+  # and `rem` of a closed zero do not force the other argument, and an
+  # argument that does not close is `:miss`, so the clauses still run.
+  # A fuel miss inside this walk is `:miss` too: the ordinary unfolding
+  # keeps the fuel it was given.
+  defp nat_fast(k, book, t, unfold) do
+    case nat_spine(t, []) do
+      {:ok, name, args} ->
+        case Map.get(book_index(book).nat_ops, name) do
+          nil -> :miss
+          op -> nat_apply(k, book, op, args, unfold)
+        end
+
+      :error ->
+        :miss
+    end
+  end
+
+  defp nat_spine({:app, f, a}, args), do: nat_spine(f, [a | args])
+  defp nat_spine({:def, name}, args) when is_binary(name), do: {:ok, name, args}
+  defp nat_spine(_, _), do: :error
+
+  defp nat_apply(k, book, :pred, [n], unfold), do: eval_pred(k, book, n, unfold)
+  defp nat_apply(k, book, :times, [n, m], unfold), do: eval_times(k, book, n, m, unfold)
+  defp nat_apply(k, book, :quot, [n, d], unfold), do: eval_div(k, book, :quot, n, d, unfold)
+  defp nat_apply(k, book, :rem, [n, d], unfold), do: eval_div(k, book, :rem, n, d, unfold)
+  defp nat_apply(k, book, :compare, [n, m], unfold), do: eval_compare(k, book, n, m, unfold)
+
+  defp nat_apply(k, book, op, [n, m], unfold) when op in [:plus, :max, :min, :minus],
+    do: eval_bin(k, book, op, n, m, unfold)
+
+  defp nat_apply(_, _, _, _, _), do: :miss
+
+  defp eval_pred(k, book, n, unfold) do
+    case close_nat(k, book, n, unfold) do
+      {:ok, v} -> {:ok, nat_nf(max(v - 1, 0))}
+      _ -> :miss
+    end
+  end
+
+  defp eval_times(k, book, n, m, unfold) do
+    case close_nat(k, book, m, unfold) do
+      {:ok, 0} ->
+        {:ok, nat_nf(0)}
+
+      {:ok, mv} ->
+        case close_nat(k, book, n, unfold) do
+          {:ok, nv} -> {:ok, nat_nf(nv * mv)}
+          _ -> :miss
+        end
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp eval_div(k, book, op, n, d, unfold) do
+    case close_nat(k, book, d, unfold) do
+      {:ok, 0} ->
+        {:ok, nat_nf(0)}
+
+      {:ok, dv} ->
+        case close_nat(k, book, n, unfold) do
+          {:ok, nv} -> {:ok, nat_nf(div_nat(op, nv, dv))}
+          _ -> :miss
+        end
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp div_nat(:quot, n, d), do: div(n, d)
+  defp div_nat(:rem, n, d), do: rem(n, d)
+
+  defp eval_bin(k, book, op, n, m, unfold) do
+    case {close_nat(k, book, n, unfold), close_nat(k, book, m, unfold)} do
+      {{:ok, nv}, {:ok, mv}} -> {:ok, nat_nf(bin_nat(op, nv, mv))}
+      _ -> :miss
+    end
+  end
+
+  # A literal `0` is `:ze`. A positive literal is `{:nat, n}`. The host
+  # result uses those same constructors, so a closed zero and the literal
+  # `0` are one normal form.
+  defp nat_nf(0), do: :ze
+  defp nat_nf(n) when is_integer(n) and n > 0, do: {:nat, n}
+
+  defp bin_nat(:plus, a, b), do: a + b
+  defp bin_nat(:max, a, b), do: max(a, b)
+  defp bin_nat(:min, a, b), do: min(a, b)
+  defp bin_nat(:minus, a, b), do: max(a - b, 0)
+
+  defp eval_compare(k, book, n, m, unfold) do
+    case {close_nat(k, book, n, unfold), close_nat(k, book, m, unfold)} do
+      {{:ok, nv}, {:ok, mv}} -> {:ok, {:def, cmp_ctor(nv, mv)}}
+      _ -> :miss
+    end
+  end
+
+  defp cmp_ctor(a, b) when a < b, do: "lt"
+  defp cmp_ctor(a, b) when a > b, do: "gt"
+  defp cmp_ctor(_, _), do: "eq"
+
+  # Already a numeral or a successor spine: no fuel. Anything else spends
+  # one step. An application is only a library Nat run, not a general
+  # reduction. A definition unfolds once when its mode allows it.
+  defp close_nat(k, book, t, unfold) do
+    case Word.nat_closed(t) do
+      {:ok, n} -> {:ok, n}
+      :error -> close_open(k, book, t, unfold)
+    end
+  end
+
+  defp close_open(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
+
+  defp close_open(k, book, {:su, u}, unfold) do
+    case close_nat(k - 1, book, u, unfold) do
+      {:ok, n} -> {:ok, n + 1}
+      other -> other
+    end
+  end
+
+  defp close_open(k, book, {:ann, e, _}, unfold), do: close_nat(k - 1, book, e, unfold)
+
+  defp close_open(k, book, {:app, _, _} = t, unfold) do
+    case nat_fast(k - 1, book, t, unfold) do
+      {:ok, :ze} -> {:ok, 0}
+      {:ok, {:nat, n}} when is_integer(n) and n >= 0 -> {:ok, n}
+      _ -> :miss
+    end
+  end
+
+  defp close_open(k, book, {:def, name}, unfold) do
+    case lookup_def(book, name) do
+      {:ok, %{kind: kind}} when kind in [:param, :axiom] ->
+        :miss
+
+      {:ok, %{mode: :run, body: body}} ->
+        close_nat(k - 1, book, body, unfold)
+
+      {:ok, %{body: body}} when unfold == :all ->
+        close_nat(k - 1, book, body, unfold)
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp close_open(_k, _book, _t, _unfold), do: :miss
+
   # -- whnf ------------------------------------------------------------------
 
   # Weak-head normalisation, fuelled. `{:ok, t}` is a weak-head normal form
@@ -545,11 +713,10 @@ defmodule Muro.Check do
 
   defp whnf(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
 
-  defp whnf(k, book, {:app, f, a}, unfold) do
-    case whnf(k - 1, book, f, unfold) do
-      {:ok, {:lam, q, _, _, t}} -> whnf_app(k - 1, book, q, t, a, unfold)
-      {:ok, f1} -> {:ok, {:app, f1, a}}
-      err -> err
+  defp whnf(k, book, {:app, _, _} = t, unfold) do
+    case nat_fast(k, book, t, unfold) do
+      {:ok, v} -> {:ok, v}
+      :miss -> whnf_call(k, book, t, unfold)
     end
   end
 
@@ -2209,6 +2376,30 @@ defmodule Muro.Check do
   defp apply_fam({:lam, _, _, _, b}, [i | is]), do: apply_fam(Subst.inst(b, i), is)
   defp apply_fam(t, [i | is]), do: apply_fam({:app, t, i}, is)
 
+  # A λ unfold at a declared family has no typing rule. The step is the
+  # instantiated pair.
+  @fam_lam "a λ unfold at a declared family is refused; write the instantiated pair"
+
+  defp refuse_fam_lam(true), do: {:error, @fam_lam}
+  defp refuse_fam_lam(false), do: :ok
+
+  # The family product is the goal. A stream step is a function of the seed.
+  defp check_unf_step(k, book, rs, gamma, mode, f, _s_ty, goal, true) do
+    check(k, book, step_rec(rs, true), gamma, mode, f, goal)
+  end
+
+  defp check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, false) do
+    check(
+      k,
+      book,
+      step_rec(rs, false),
+      gamma,
+      mode,
+      f,
+      {:pi, :affine, s_ty, "_", Subst.wk(goal)}
+    )
+  end
+
   # A bare ν unfold is a stream: ν X. A × X with A free of X. A declared
   # family (fam) is the pair the body checked, not this shape.
   defp bare_stream(_k, _book, true, _ty), do: :ok
@@ -2255,6 +2446,36 @@ defmodule Muro.Check do
 
       _ ->
         {:error, "expected ν, got #{Print.term(t, names)}"}
+    end
+  end
+
+  # The instantiated uncons body of a declared family. The seed is not
+  # an input: an applied λ body ignores it, and a bisimulation rebuilds
+  # the surface relation as the tail. A bare ν and any other head fail,
+  # so the caller keeps the seed's inference error.
+  defp fam_goal(k, book, rs, gamma, ty) do
+    case whnf(k, book, ty) do
+      {:ok, t1} -> fam_goal_of(k, book, rs, gamma, t1)
+      _ -> :error
+    end
+  end
+
+  defp fam_goal_of(k, book, rs, gamma, {:bisim, s, u}) do
+    with {:ok, expanded} <- expand_bisim(k, book, rs, gamma, s, u),
+         {:ok, {:prod, head, _tail}} <- fam_goal(k, book, rs, gamma, expanded) do
+      {:ok, {:prod, head, {:bisim, Subst.tail(s), Subst.tail(u)}}}
+    else
+      _ -> :error
+    end
+  end
+
+  defp fam_goal_of(_k, _book, _rs, _gamma, t) do
+    case apps(t) do
+      {{:nu, {:lam, _, _, _, _} = f}, [_ | _] = idxs} ->
+        {:ok, apply_fam(Subst.inst(f, {:nu, f}), idxs)}
+
+      _ ->
+        :error
     end
   end
 
@@ -2612,9 +2833,11 @@ defmodule Muro.Check do
 
   # The tail may mention the block only as a call: a block member applied
   # to arguments that do not mention the block, a pair of such tails, or a
-  # nested unfold whose seed, binder type and head do not mention the block
-  # and whose own tail is guarded. head, tail, uncons, let, match, and
-  # rewrite over the block force it instead of continuing it.
+  # nested unfold. A λ step is guarded when its seed, binder type and head
+  # do not mention the block and its own tail is guarded. A pair step is
+  # guarded when its seed and head do not mention the block and its own
+  # tail is guarded. head, tail, uncons, let, match, and rewrite over the
+  # block force it instead of continuing it.
   defp guarded_tail?(self, t) do
     not has_self?(self, t) or guarded_call?(self, t)
   end
@@ -2630,6 +2853,10 @@ defmodule Muro.Check do
   defp guarded_call?(self, {:unf, s, {:lam, _, a, _, {:pair, h, t}}}) do
     not (has_self?(self, s) or has_self?(self, a) or has_self?(self, h)) and
       guarded_tail?(self, t)
+  end
+
+  defp guarded_call?(self, {:unf, s, {:pair, h, t}}) do
+    not (has_self?(self, s) or has_self?(self, h)) and guarded_tail?(self, t)
   end
 
   defp guarded_call?(_, _), do: false
@@ -4075,14 +4302,16 @@ defmodule Muro.Check do
 
       # ⇐-unf. Bare ν substitutes the seed for Y (Stream). An applied
       # family substitutes ν F for Y and applies the indices, so the
-      # recursive component is the predicate at the tail. A seed that
-      # infers is ⇐-unf / ⇐-unfR. A seed that does not infer is checked
-      # at the annotation (⇐-unfA / ⇐-unfRA).
+      # recursive component is the predicate at the tail. A λ step at a
+      # declared family is refused: write the instantiated pair. At a bare
+      # stream, a seed that infers is ⇐-unf, and a seed that does not
+      # infer is checked at the annotation (⇐-unfA).
       {:unf, seed, {:lam, q, a_ann, x, t}} ->
         case infer(k, book, rs, gamma, mode, seed) do
           {:ok, {s_ty, seed_u}} ->
             with :ok <- conv(k, book, names_of(rs, gamma), a_ann, s_ty),
                  {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, s_ty),
+                 :ok <- refuse_fam_lam(fam),
                  :ok <- bare_stream(k, book, fam, a),
                  :ok <-
                    if(Grade.kernel_qty(q) == :reuse, do: guard_copy(k, book, s_ty), else: :ok),
@@ -4103,6 +4332,7 @@ defmodule Muro.Check do
           {:error, _} ->
             with {:ok, seed_u} <- check(k, book, rs, gamma, mode, seed, a_ann),
                  {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, a_ann),
+                 :ok <- refuse_fam_lam(fam),
                  :ok <- bare_stream(k, book, fam, a),
                  :ok <-
                    if(Grade.kernel_qty(q) == :reuse, do: guard_copy(k, book, a_ann), else: :ok),
@@ -4121,22 +4351,35 @@ defmodule Muro.Check do
                  do: combine(mode, seed_u, us)
         end
 
+      # A declared family takes the instantiated pair, checked at the
+      # family product (⇐-unfS when the seed infers). A seed that does
+      # not infer is checked at the head of that product (⇐-unfC). A
+      # bare stream still takes a step at the Π, and a seed that does
+      # not infer there keeps the inference error.
       {:unf, seed, f} ->
-        with {:ok, {s_ty, seed_u}} <- infer(k, book, rs, gamma, mode, seed),
-             {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, s_ty),
-             :ok <- bare_stream(k, book, fam, a),
-             {:ok, fu} <-
-               check(
-                 k,
-                 book,
-                 step_rec(rs, fam),
-                 gamma,
-                 mode,
-                 f,
-                 {:pi, :affine, s_ty, "_", Subst.wk(goal)}
-               ),
-             :ok <- check_unfold(k, book, mode, rs, f),
-             do: combine(mode, seed_u, fu)
+        case infer(k, book, rs, gamma, mode, seed) do
+          {:ok, {s_ty, seed_u}} ->
+            with {:ok, {goal, fam}} <- unf_step(k, book, rs, gamma, a, s_ty),
+                 :ok <- bare_stream(k, book, fam, a),
+                 {:ok, fu} <- check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, fam),
+                 :ok <- check_unfold(k, book, mode, rs, f),
+                 do: combine(mode, seed_u, fu)
+
+          {:error, infer_err} ->
+            case fam_goal(k, book, rs, gamma, a) do
+              {:ok, goal} ->
+                with {:ok, {head_ty, _tail}} <-
+                       view_prod(k, book, goal, names_of(rs, gamma)),
+                     {:ok, seed_u} <- check(k, book, rs, gamma, mode, seed, head_ty),
+                     {:ok, fu} <-
+                       check_unf_step(k, book, rs, gamma, mode, f, head_ty, goal, true),
+                     :ok <- check_unfold(k, book, mode, rs, f),
+                     do: combine(mode, seed_u, fu)
+
+              _ ->
+                {:error, infer_err}
+            end
+        end
 
       # ⇐-wnone. The expected type is Opt, after whnf.
       {:word, :none, []} ->
@@ -5737,6 +5980,10 @@ defmodule Muro.Check do
   @temporal_key {__MODULE__, :temporal_lines}
   @choreo_key {__MODULE__, :choreo_lines}
   @axiom_key {__MODULE__, :axiom_lines}
+  # Dependency lines of a refused book. `axiom_lines/0` stays empty so
+  # the plain command does not print them. The JSON report reads these
+  # so an accepted declaration that depends on an axiom is not `proved`.
+  @axiom_kept_key {__MODULE__, :axiom_lines_kept}
   @verdict_key {__MODULE__, :family_verdicts}
 
   # A public table, deleted in `after` even when `fun` raises or exits.
@@ -5841,9 +6088,19 @@ defmodule Muro.Check do
   definitions the entry file reaches. Empty when that check was
   refused, or when none of those definitions depend on an axiom. An
   axiom is not listed as depending on itself. An imported definition
-  the entry file does not reach is absent.
+  the entry file does not reach is absent. A refused book still keeps
+  those lines for the JSON report, in `kept_axiom_lines/0`.
   """
   def axiom_lines, do: Process.get(@axiom_key, [])
+
+  # Lines `axiom_lines/0` would have returned for a book the checker
+  # refused. Reading them clears the slot.
+  @doc false
+  def kept_axiom_lines do
+    lines = Process.get(@axiom_kept_key, [])
+    Process.delete(@axiom_kept_key)
+    lines
+  end
 
   @doc """
   Check a named book. Options: `fuel: n` (default `default_fuel/0`).
@@ -5898,6 +6155,7 @@ defmodule Muro.Check do
     Process.delete(@temporal_key)
     Process.delete(@choreo_key)
     Process.delete(@axiom_key)
+    Process.delete(@axiom_kept_key)
     Process.delete(@verdict_key)
     fuel = Keyword.get(opts, :fuel, @fuel)
     # `params: :open` keeps unsupplied params as assumptions. The default
@@ -5949,9 +6207,9 @@ defmodule Muro.Check do
           end)
 
         {axiom_items, axiom_lines} =
-          case Muro.Axiom.report(book, entry: Keyword.get(opts, :entry)) do
+          case Muro.Axiom.classify(book, entry: Keyword.get(opts, :entry)) do
             {:ok, lines} -> {[], lines}
-            {:error, msg} -> {[%{name: nil, kind: nil, message: msg}], []}
+            {:error, items, lines} -> {items, lines}
           end
 
         items = decl_items ++ axiom_items
@@ -5978,6 +6236,10 @@ defmodule Muro.Check do
           if verdicts != %{}, do: Process.put(@verdict_key, verdicts)
           :ok
         else
+          # Keep the lines. A run that reaches an axiom is a failure.
+          # An accepted declaration that reaches one must stay unknown
+          # in the JSON report when this book is refused for any reason.
+          if axiom_lines != [], do: Process.put(@axiom_kept_key, axiom_lines)
           {:failures, items}
         end
     end

@@ -1,0 +1,7 @@
+def id : run Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc k => suc (id k)
+
+def three : run Nat := id 3

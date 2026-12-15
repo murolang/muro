@@ -115,6 +115,8 @@ ctor-no-⇐ () _ (⇐-unf _ _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unfR _ _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unfA _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unfRA _ _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unfS _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-unfC _ _ _ _ _ _)
 
 dty-no-⇒ : ∀ {σ n} {Γ : Ctx n} {i as e B u}
   → Spine (dty i) as e → σ , Γ ⊢[ evid ] e ⇒ B ⊣ u → ⊥
@@ -137,6 +139,8 @@ dty-no-⇐ () (⇐-unf _ _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfR _ _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfA _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfRA _ _ _ _ _ _ _)
+dty-no-⇐ () (⇐-unfS _ _ _ _ _)
+dty-no-⇐ () (⇐-unfC _ _ _ _ _ _)
 
 ctor-no⊨ : ∀ {σ n} {Γ : Ctx n} {m i j as e A s}
   → Spine (ctor i j) as e → HasShape A s → σ , Γ ⊨⁰[ m ] e ∶ A → ⊥
@@ -256,6 +260,8 @@ ne-untyped-⇐ (ne-foreign ()) (⇐-unf _ _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-unfR _ _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-unfA _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-unfRA _ _ _ _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-unfS _ _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-unfC _ _ _ _ _ _)
 
 -- unfStepOf on an application succeeds only when the head is ν, so the
 -- application is a ν spine and stays one under reduction.
@@ -419,6 +425,10 @@ Empty-nf nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
 Empty-nf nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-empty h-nu c
 ... | ()
 Empty-nf nf-unf (⇐-unfRA _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-empty (λ ()) st cT)
+Empty-nf nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-empty (λ ()) st cT)
+Empty-nf nf-unf (⇐-unfC _ cT st _ _ _) =
   ⊥-elim (rigid-spine h-empty (λ ()) st cT)
 Empty-nf nf-f32ty (⇐-conv () _)
 Empty-nf nf-wbool (⇐-conv () _)
@@ -618,6 +628,10 @@ nf-nat-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-nat h-nu c
 ... | ()
 nf-nat-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
   ⊥-elim (rigid-spine h-nat (λ ()) st cT)
+nf-nat-prog nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-nat (λ ()) st cT)
+nf-nat-prog nf-unf (⇐-unfC _ cT st _ _ _) =
+  ⊥-elim (rigid-spine h-nat (λ ()) st cT)
 nf-nat-prog nf-f32ty (⇐-conv () _)
 nf-nat-prog nf-wbool (⇐-conv () _)
 nf-nat-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
@@ -663,6 +677,10 @@ nf-unit-prog nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
 nf-unit-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-unit h-nu c
 ... | ()
 nf-unit-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-unit (λ ()) st cT)
+nf-unit-prog nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-unit (λ ()) st cT)
+nf-unit-prog nf-unf (⇐-unfC _ cT st _ _ _) =
   ⊥-elim (rigid-spine h-unit (λ ()) st cT)
 nf-unit-prog nf-f32ty (⇐-conv () _)
 nf-unit-prog nf-wbool (⇐-conv () _)
@@ -823,6 +841,8 @@ progress-⇐ (⇐-unf _ _ _ _ _ _ _ _) = inj₁ nf-unf
 progress-⇐ (⇐-unfR _ _ _ _ _ _ _ _) = inj₁ nf-unf
 progress-⇐ (⇐-unfA _ _ _ _ _ _ _) = inj₁ nf-unf
 progress-⇐ (⇐-unfRA _ _ _ _ _ _ _) = inj₁ nf-unf
+progress-⇐ (⇐-unfS _ _ _ _ _) = inj₁ nf-unf
+progress-⇐ (⇐-unfC _ _ _ _ _ _) = inj₁ nf-unf
 
 progress-⇒ (⇒-var-evid {x = ()} _)
 progress-⇒ ⇒-ze = inj₁ nf-ze

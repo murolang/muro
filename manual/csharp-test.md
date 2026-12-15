@@ -64,7 +64,7 @@ With no `--impl`, each fact that reduces on both sides compares the two normal f
 
 `--impl` and `impl:` name a C# type. Each segment is an identifier that is not a keyword, or `@` plus an identifier. `Host.Rounding` and `@class` are accepted. `class`, `int`, `1bad`, `.Rounding`, and `Rounding.` are refused: `impl must be a C# type name`. The type is baked into the file. There is no environment override. The left-hand side is a call of that type, and the right-hand side is the normal form.
 
-`--impl` with any backend other than `pytest`, `rust-test`, and `csharp-test` is `--impl is only valid with --backend pytest, --backend rust-test, or --backend csharp-test`.
+`--impl` with any backend other than `pytest`, `rust-test`, `csharp-test`, and `fsharp-test` is `--impl is only valid with --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`.
 
 The class defines `MURO_BOOK`, the book sha256, the same hash an ExUnit suite stores in `@muro_book`.
 
@@ -105,9 +105,9 @@ A function, a stream, an open name, `F32`, `Tensor`, and a word operation that d
 
 ## Param libraries
 
-`Muro.emit_csharp_test/2`, `mix muro.emit --backend csharp-test`, and a `kind: :csharp_test` entry check a library of unsupplied `param`s as assumptions (`params: :open`). `mix muro.check`, and every backend other than `exunit`, `pytest`, `rust-test`, and `csharp-test`, still refuse the file. A `run` param at the head of a side is a call of the entry file's type, `global::lib.p()` for `lib.muro`. An `evidence` param is not a call and not a candidate.
+`Muro.emit_csharp_test/2`, `mix muro.emit --backend csharp-test`, and a `kind: :csharp_test` entry check a library of unsupplied `param`s as assumptions (`params: :open`). `mix muro.check`, and every backend other than `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`, still refuse the file. A `run` param at the head of a side is a call of the entry file's type, `global::lib.p()` for `lib.muro`. An `evidence` param is not a call and not a candidate.
 
-`--imports` collects the same files the ExUnit flag collects. Every call in that file names the entry file's type. It is an error with any backend other than `exunit`, `pytest`, `rust-test`, and `csharp-test`: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, or --backend csharp-test`.
+`--imports` collects the same files the ExUnit flag collects. Every call in that file names the entry file's type. It is an error with any backend other than `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`.
 
 ## Manifest
 
@@ -115,7 +115,7 @@ A C# test entry may omit the module. The target ends with `.cs`. `impl:` is a C#
 
 ```elixir
 [
-  muro: "0.27.40",
+  muro: "0.28.3",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.cs",
      [kind: :csharp_test, impl: "Host.Rounding"]}

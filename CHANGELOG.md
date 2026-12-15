@@ -10,6 +10,73 @@
 
 - `test/fixtures/emit-examples.digest`: one line for `examples/tsort.muro`.
 
+## 0.28.3
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
+
+`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A declaration name is the name the checker recorded. A name may contain `'` or end in `-`. An accepted declaration that depends on an axiom is `unknown` when another declaration fails. A `run` that depends on an axiom is `failed` in that book. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line, and a role name may contain `'`. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
+
+### Package
+
+- `test/fixtures/check-json/` holds the books an external adapter can run.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.3.
+- `muro_visor` depends on `{:muro, "~> 0.28.3"}`.
+- Version 0.28.3.
+
+## 0.28.2
+
+`--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.2.
+- `muro_visor` depends on `{:muro, "~> 0.28.2"}`.
+- Version 0.28.2.
+
+## 0.28.1
+
+This is additive. A book that checked before still checks. A closed application of `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` now reduces as an integer, so a book that ran out of fuel on a large closed product may now check. An open argument stays on the fuelled walk except where the library clause already decides from a closed zero second argument (`times`, `quot`, and `rem` are `0`, and the first argument stays unread).
+
+`std:word.muro` adds `quot`, `rem`, `quotGo`, and `remGo`. `times` is unchanged. `quot n 0` and `rem n 0` are `0`. On a positive divisor they are the natural quotient and the remainder. `agda/Muro/NatPrim.agda` proves, under `--safe --without-K`, that each host operation equals the library clauses at every natural. `times` is multiplication. `quot` and `rem` on a positive divisor are that quotient and remainder. The non-negative guard, and host arithmetic on those integers, remain the trust. That proof is not a proof that emit is correct.
+
+Elixir, JavaScript, Go, Lean, Haskell, and Python keep the full integer. C, Rust, Zig, and V trap when `times` does not fit in 64 bits. `quot` and `rem` of two values that fit stay inside 64 bits. Assembly already lowers the standard `times` and is unchanged there. An image that used to print the recursion for one of these library runs now prints the host operation.
+
+A library run is that host operation only when its erased type and body match the pin and every global it reaches resolves, in the book, to a pinned definition. `quotGo` and `remGo` are pinned helpers. A data type or constructor counts only when it is the library declaration. Redefining `plus`, `quotGo`, or `remGo`, or a definition one of those calls, makes `times`, `quot`, or `rem` reduce and emit by its own clauses.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the host operations above and for the headers carrying 0.28.1.
+- `test/fixtures/js-main/half_ok.mjs` and `test/fixtures/native-main/half_ok/half_ok.mjs`: `plus` is one bigint addition. `half` stays a trampoline.
+- `muro_visor` depends on `{:muro, "~> 0.28.1"}`.
+- Version 0.28.1.
+
+## 0.28.0
+
+Breaking: replace `unfold s (λ (q : A) → (h, t))` by `unfold s (h, t)` at a declared family (`Always`, `~`, and any `ν` family with indices). A bare stream is unchanged and still takes the λ. The pair is checked at the uncons body instantiated at the indices. A seed that does not infer is checked at the head of that body, so `unfold refl (refl, p)` checks when the head is an identity. A step that is not a pair and not a λ, checked at a declared family, is checked at that body, so a function step there is refused. The checker reports `<name> body: a λ unfold at a declared family is refused; write the instantiated pair`.
+
+The accepted step is that source pair: `⇐-unfS` when the seed infers, `⇐-unfC` when the seed is checked at the head of the family product. `forget-⇐` sends either one to `t-unfR` of the pair weakened under an affine binder. `familyBook` is refused (`family-refused`, `checker-rejects-familyBook`). `three-zeros-untyped` and `wrap-tail-untyped` say why the λ has no `⊨` derivation and why `uncons` of it is untyped. `Real` stays the hypothesis of `checkSig-wf`: `check-sound` can still return `miss` when a premise is off the type its rule requires. `chk′` is only constructed as `chk′ (⇐-conv D ≈-refl)` in `inferConv-sound`, the image of an `inf′`. `infer-sound` does build `inf′`, and only for a pair whose component is `inf′`. `Normalisingσ` stays a hypothesis.
+
+### Package
+
+- The checker refuses a λ unfold at a declared family and accepts the instantiated pair. `Muro.FamilyGap` records the refusal. The examples and the manual snippets of `Always`, `~`, and `Dom` use the pair.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.0.
+- `muro_visor` depends on `{:muro, "~> 0.28.0"}`.
+- Version 0.28.0.
+
+## 0.27.41
+
+This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The other emit backends write the same files.
+
+`--backend bend` writes `<stem>.bend` beside the book and prints that path. The file is one Bend 2 module. Data types are `type` declarations and runs are total `def`s. `Nat` is Bend's `Nat` and `U32` is Bend's `U32`. A closed Nat literal is `0n` through `4294967295n`. A literal above that, and `suc` of a literal that would pass it, is refused and is not rewritten as `Nat.add`. A match on a computed value becomes a helper whose first parameter is that value. Floating a match renames an arm binder that a moved term, an inlined let alias, or a let placed under the arm would capture. A `let` that opens a computed pair becomes a helper whose parameter is that pair. A lambda is a helper `def`, and the lambda is `(x: T) => helper(x)`, with a captured variable as a further argument. A binder used twice on one path is marked `+` when its type is Data. Spec and evidence are omitted. `bend --check-only` accepting the file is Bend's checker. It is not a proof that Muro emit is correct. This backend is not a `muro gen` kind.
+
+A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. A closed Nat above 4294967295 is refused. A second use of a linear binder, an affine binder, or a function is refused. Mutual recursion is refused. A recursion that is not structural is refused.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.27.41.
+- `muro_visor` depends on `{:muro, "~> 0.27.41"}`.
+- Version 0.27.41.
+
 ## 0.27.40
 
 This is additive. A book that checked before still checks, with the same diagnostics and the same printed lines. The emit backends write the same files. The checker and the library are unchanged.

@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, or C# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -15,6 +15,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend haskell
       mix muro.emit path.muro --backend haskell --haskell-linear
       mix muro.emit path.muro --backend v
+      mix muro.emit path.muro --backend bend
       mix muro.emit path.muro --backend js
       mix muro.emit path.muro --backend python
       mix muro.emit path.muro --backend go
@@ -28,6 +29,7 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend pytest --checker-only
       mix muro.emit path.muro --backend rust-test
       mix muro.emit path.muro --backend csharp-test
+      mix muro.emit path.muro --backend fsharp-test
       mix muro.emit path.muro --backend family-json
       mix muro.emit path.muro --backend family-json --no-judge
       mix muro.emit path.muro --backend mermaid
@@ -93,6 +95,15 @@ defmodule Mix.Tasks.Muro.Emit do
   Standard output is only the test file. `--node` with this backend is
   refused.
 
+  `--backend fsharp-test` prints one F# xUnit file for those same
+  equations. With no `--impl`, a fact that reduces on both sides
+  compares the two normal forms, and a param or a side that does not
+  reduce is a call of the file stem. `--impl` names an F# module and
+  the left-hand side is a call of that module. The module is fixed
+  when the file is written. Skipped equations are listed on standard
+  error, then a line `N tests, M skipped`. Standard output is only the
+  test file. `--node` with this backend is refused.
+
   `--fuel N` is how far the checker reduces each definition before the
   book is emitted, as for `muro check --fuel`. N is a positive integer.
   A book that runs out of fuel is refused and nothing is written. Every
@@ -110,11 +121,11 @@ defmodule Mix.Tasks.Muro.Emit do
   self-contained, as before. Another backend refuses both flags.
 
   A file with `param`s is refused by every backend except `exunit`,
-  `pytest`, `rust-test`, and `csharp-test`. Those four check the params
-  as assumptions and emit the closed equations. `--imports` with any of
-  them also collects the closed equations of the files this book imports
-  directly. It is an error with any other backend. Absent, the suite is
-  this file only.
+  `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`. Those five
+  check the params as assumptions and emit the closed equations.
+  `--imports` with any of them also collects the closed equations of
+  the files this book imports directly. It is an error with any other
+  backend. Absent, the suite is this file only.
 
   `--backend c` writes `<name>.h` and `<name>.c` next to the file and
   prints those paths. A `run` stream is emitted. Tensors are refused.
@@ -207,6 +218,16 @@ defmodule Mix.Tasks.Muro.Emit do
   file is unchanged. When no run gains a clause, the bytes match that
   file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
+
+  `--backend bend` writes `<name>.bend` next to the file and prints that
+  path: one Bend 2 file, data as Data types, runs as total defs, `Nat`
+  as `Nat`, and `U32` as `U32`. A closed Nat above 4294967295 is
+  refused. A binder used twice on one path is marked `+` when its type
+  is Data. `bend --check-only` accepting the file is Bend's checker,
+  not a proof that Muro emit is correct. A stream, a session, a
+  choreography, a keyed family, a temporal formula, a conformance, a
+  meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This
+  backend is not a `muro gen` kind.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a

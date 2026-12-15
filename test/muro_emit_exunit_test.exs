@@ -494,12 +494,18 @@ defmodule Muro.EmitExunitTest do
   end
 
   test "fuel exhaustion is a skip, and the same book is a test with more fuel" do
+    # `walk` is not a library Nat run, so each successor still spends fuel.
     tower = Enum.reduce(1..40, "0", fn _, acc -> "suc(#{acc})" end)
 
     source = """
+    def walk : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc p => suc (walk p)
     def idn : run Π (n : Nat) → Nat :=
       λ (n : Nat) → n
-    def fuel-eq : evidence {idn (plus #{tower} 0) ≡ plus #{tower} 0 : Nat} := refl
+    def fuel-eq : evidence {idn (walk #{tower}) ≡ walk #{tower} : Nat} := refl
     """
 
     {dir, path} = book("fuel.muro", source)
