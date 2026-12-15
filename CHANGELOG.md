@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.28.3
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.
+
+`muro check --json` writes one JSON document on standard output. The schema is `muro.check/v1`, in [Check JSON](manual/check-json.md). Each file has a status and each declaration has a status `proved`, `failed`, or `unknown`, with the source range the parser recorded. A hole and an axiom are `unknown`. Out of fuel is `unknown`. A declaration name is the name the checker recorded. A name may contain `'` or end in `-`. An accepted declaration that depends on an axiom is `unknown` when another declaration fails. A `run` that depends on an axiom is `failed` in that book. A meeting that diverges names both process declarations. A choreography whose branches disagree names the role tokens on the `roles` line, and a role name may contain `'`. Exit codes are unchanged. `--json` does not combine with `--expect-refused` or `--against`.
+
+### Package
+
+- `test/fixtures/check-json/` holds the books an external adapter can run.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.3.
+- `muro_visor` depends on `{:muro, "~> 0.28.3"}`.
+- Version 0.28.3.
+
 ## 0.28.2
 
 `--backend fsharp-test` prints one F# xUnit file for the book's closed equations, the same equations `--backend exunit`, `--backend pytest`, `--backend rust-test`, and `--backend csharp-test` collect. `mix muro.gen` writes it when an entry sets `kind: :fsharp_test`. Each equation is one `[<Fact>]`. The comment above the fact and `DisplayName` are `"<file>:<line> <def-name>"`. A skip is a `[<Fact>]` with `Skip` set and the reason in that argument. A file of unsupplied `param`s is a suite. A meeting that marks a party that may fail is refused, as the ExUnit, Rust test, and C# test suites refuse it. The page is [F# tests](manual/fsharp-test.md).

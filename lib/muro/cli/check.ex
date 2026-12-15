@@ -30,6 +30,13 @@ defmodule Muro.CLI.Check do
         default: "none",
         doc:
           "A book whose formula for each --expect-refused name must be the same, after parsing. Comments, whitespace, and line numbers are not part of that comparison. A missing requirement, or a formula that differs, is an error. The book is not type-checked. Needs --expect-refused."
+      },
+      %{
+        name: :json,
+        type: :boolean,
+        default: "false",
+        doc:
+          "Write one JSON document on standard output and leave standard error empty. The schema is muro.check/v1. Each file has a path, a status, and the muro version. Each declaration has a status proved, failed, or unknown, and the source range the parser recorded. A hole is unknown. An axiom is unknown. Out of fuel is unknown. Exit codes are unchanged. This does not combine with --expect-refused or --against. --fuel does apply."
       }
     ]
   end
@@ -43,11 +50,13 @@ defmodule Muro.CLI.Check do
       Several paths are checked at the same time, no more books at once than the machine has schedulers, and the results are printed in the order given. Each result is the report that path would print alone, under a header line that is "# " and the path as given. One path, and no path, print that report with no header. Every result of a multi-file check is printed on standard output, including every refusal, and standard error stays empty. The exit code is 1 when any book is refused. --fuel is the bound for every file. The self-contained executable runs this check and skips Mix startup. mix muro.check is the same check inside Mix.
 
       --expect-refused NAME checks one book that must be refused. Repeat the flag for each requirement. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and one line, refused as expected: <path> (<names>). It does not print All terms check. --against PATH parses that book and requires each named requirement to be the same formula in both. Comments, whitespace, and line numbers are ignored. Any other outcome is an error, and the exit code is 1.
+
+      --json writes that same check as one JSON document on standard output. Standard error stays empty, including when a book is refused. The version is a field of the document. The schema is muro.check/v1. Exit codes are the same as without --json. A book the checker accepts can still have status unknown, when a declaration is an axiom or depends on one. A book the checker refuses can have status failed or unknown. A hole and out of fuel are unknown. --fuel applies. --json does not combine with --expect-refused or --against, and that misuse prints the same usage error as any other refused flag.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
-          "muro check [path.muro ...] [--fuel N]",
+          "muro check [path.muro ...] [--fuel N] [--json]",
           "muro check --expect-refused NAME [--against PATH] path.muro"
         ])
       ),
@@ -73,6 +82,8 @@ defmodule Muro.CLI.Check do
             {"muro check examples/half_ok.muro", "Check one file. The output has no header."},
             {"muro check examples/half_ok.muro examples/nats.muro examples/meet.muro",
              "Check three files. The results stay in this order."},
+            {"muro check examples/half_ok.muro --json",
+             "Write one JSON document. The schema is muro.check/v1."},
             {"muro check examples/half_ok.muro --fuel 4000", "Give that file a larger bound."},
             {"muro check examples/half_ok.muro examples/nats.muro --fuel 4000",
              "The same bound applies to both files."},
@@ -97,6 +108,7 @@ defmodule Muro.CLI.Check do
         "LEARN MORE",
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/start",
+          "https://muro-lang.dev/docs/check-json",
           "https://muro-lang.dev/docs/language",
           "https://muro-lang.dev/docs/library",
           "https://muro-lang.dev/docs/packages",
@@ -113,19 +125,27 @@ defmodule Muro.CLI.Check do
     {opts, paths, invalid} = OptionParser.parse(args, strict: switches())
     names = Keyword.get_values(opts, :expect_refused)
     against = Keyword.get(opts, :against)
+    json? = Keyword.get(opts, :json, false)
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
 
     cond do
       invalid != [] ->
         {:raise, version, "unknown option: #{inspect(invalid)}"}
 
-      Keyword.get(opts, :fuel, Muro.Check.default_fuel()) <= 0 ->
+      fuel <= 0 ->
         {:raise, version, "--fuel must be a positive integer"}
+
+      json? and (names != [] or against != nil) ->
+        {:raise, version, "--json does not combine with --expect-refused or --against"}
 
       names == [] and against != nil ->
         {:raise, version, "--against needs --expect-refused"}
 
+      names == [] and json? ->
+        check_json(paths, fuel, version)
+
       names == [] ->
-        check(paths, Keyword.get(opts, :fuel, Muro.Check.default_fuel()), version)
+        check(paths, fuel, version)
 
       Enum.any?(names, &(&1 == "")) ->
         {:raise, version, "--expect-refused needs a name"}
@@ -182,6 +202,112 @@ defmodule Muro.CLI.Check do
     :persistent_term.erase({__MODULE__, :pace})
     :ok
   end
+
+  defp check_json([], fuel, version) do
+    finish_json([builtin_survey(fuel)], version_of(version))
+  end
+
+  defp check_json([path], fuel, version) do
+    finish_json([json_section(path, fuel)], version_of(version))
+  end
+
+  defp check_json(paths, fuel, version) when is_list(paths) do
+    surveys =
+      paths
+      |> Task.async_stream(
+        fn path -> json_section(path, fuel) end,
+        ordered: true,
+        max_concurrency: System.schedulers_online(),
+        timeout: :infinity
+      )
+      |> Enum.zip(paths)
+      |> Enum.map(fn
+        {{:ok, survey}, _path} ->
+          survey
+
+        {{:exit, reason}, path} ->
+          %{crash_survey(path, nil, reason) | error: "#{path}: check failed: #{inspect(reason)}"}
+      end)
+
+    finish_json(surveys, version_of(version))
+  end
+
+  defp json_section(path, fuel) do
+    pace(path, :start)
+
+    try do
+      case Muro.Load.survey(path, fuel: fuel, label: path) do
+        {:ok, survey} -> survey
+      end
+    catch
+      kind, reason -> crash_survey(path, kind, reason)
+    after
+      pace(path, :done)
+    end
+  end
+
+  defp builtin_survey(fuel) do
+    Muro.Check.begin_meeting_graphs()
+
+    try do
+      base = %{
+        given: nil,
+        path: nil,
+        display: nil,
+        src: nil,
+        decls: Muro.Example.book(),
+        outcome: :refused,
+        checked: false,
+        error: nil,
+        failures: [],
+        axioms: []
+      }
+
+      case Muro.Check.failure_report(Muro.Example.book(), fuel: fuel) do
+        :ok ->
+          %{base | outcome: :accepted, checked: true, axioms: Muro.Check.axiom_lines()}
+
+        {:error, msg} ->
+          %{base | error: msg}
+
+        {:failures, items} ->
+          %{base | checked: true, failures: items, axioms: Muro.Check.kept_axiom_lines()}
+      end
+    after
+      _ = Muro.Check.take_meeting_graphs()
+    end
+  end
+
+  defp crash_survey(path, nil, reason) do
+    crash_survey(path, "exit", reason)
+  end
+
+  defp crash_survey(path, kind, reason) do
+    %{
+      given: path,
+      path: path,
+      display: path,
+      src: nil,
+      decls: [],
+      outcome: :refused,
+      checked: false,
+      error: "#{path}: check failed (#{kind}): #{inspect(reason)}",
+      failures: [],
+      axioms: []
+    }
+  end
+
+  defp finish_json(surveys, version) do
+    text = surveys |> Muro.Check.Report.document(version) |> Muro.Check.Report.encode()
+
+    if Enum.any?(surveys, &(&1.outcome != :accepted)) do
+      {:exit, 1, text, []}
+    else
+      {:ok, text, ""}
+    end
+  end
+
+  defp version_of("Muro v" <> rest), do: String.trim_trailing(rest, "\n")
 
   defp check([], fuel, version) do
     finish(Muro.Check.check_sig(Muro.Example.book(), fuel: fuel), version)

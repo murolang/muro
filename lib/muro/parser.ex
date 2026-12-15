@@ -3068,7 +3068,7 @@ defmodule Muro.Parser do
 
     with {:ok, rest} <- kw(s, "choreography"),
          {:ok, name, rest} <- ident(skip(rest)),
-         {:ok, {roles, shared}, rest} <- parse_roles(skip(rest)),
+         {:ok, {roles, shared, role_at}, rest} <- parse_roles(skip(rest)),
          {:ok, body, rest} <- parse_global(skip(rest)) do
       {:ok,
        %{
@@ -3077,6 +3077,7 @@ defmodule Muro.Parser do
          mode: :spec,
          roles: roles,
          shared: shared,
+         role_at: role_at,
          body: body,
          loc: loc
        }, rest}
@@ -3086,26 +3087,40 @@ defmodule Muro.Parser do
   # `roles release shared, front, worker`. `shared` after a role marks
   # it as one party for every key of a family. It is a mark only there:
   # `shared -> a : x` is a role named shared sending.
+  # `role_at` is each role name's byte extent. The name is the token
+  # `ident/1` consumed. A role name has no escapes, so the extent is
+  # that token and not the shared mark or the comma.
   defp parse_roles(s) do
     with {:ok, rest} <- kw(s, "roles"),
-         {:ok, name, rest} <- ident(skip(rest)),
+         {:ok, name, at, rest} <- ident_span(skip(rest)),
          {:ok, shared, rest} <- parse_shared_mark(skip(rest), name, []),
-         {:ok, names, shared, rest} <- parse_role_tail(skip(rest), [name], shared) do
-      {:ok, {names, shared}, rest}
+         {:ok, names, shared, ats, rest} <- parse_role_tail(skip(rest), [name], shared, [at]) do
+      {:ok, {names, shared, ats}, rest}
     end
   end
 
-  defp parse_role_tail(s, acc, shared) do
+  defp parse_role_tail(s, acc, shared, ats) do
     s = skip(s)
 
     if has_prefix?(s, ",") do
       with {:ok, rest} <- tok(s, ","),
-           {:ok, name, rest} <- ident(skip(rest)),
+           {:ok, name, at, rest} <- ident_span(skip(rest)),
            {:ok, shared, rest} <- parse_shared_mark(skip(rest), name, shared) do
-        parse_role_tail(rest, acc ++ [name], shared)
+        parse_role_tail(rest, acc ++ [name], shared, ats ++ [at])
       end
     else
-      {:ok, acc, shared, s}
+      {:ok, acc, shared, ats, s}
+    end
+  end
+
+  defp ident_span(s) do
+    case ident(s) do
+      {:ok, name, rest} ->
+        stop = byte_off(rest)
+        {:ok, name, %{name: name, extent: {stop - byte_size(name), stop}}, rest}
+
+      err ->
+        err
     end
   end
 

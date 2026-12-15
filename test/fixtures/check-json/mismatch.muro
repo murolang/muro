@@ -1,0 +1,15 @@
+session open := send Nat end
+
+session closed := dual open
+
+conform left : open := put 0 stop
+
+conform right : closed := get Nat done
+
+meet wire : left with right
+
+choreography untold
+  roles coordinator, alice, bob
+  coordinator chooses
+    commit: alice -> bob : go
+    abort: bob -> alice : stop

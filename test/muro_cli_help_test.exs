@@ -52,6 +52,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
+    "https://muro-lang.dev/docs/check-json",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",

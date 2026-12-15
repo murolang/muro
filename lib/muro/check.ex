@@ -5980,6 +5980,10 @@ defmodule Muro.Check do
   @temporal_key {__MODULE__, :temporal_lines}
   @choreo_key {__MODULE__, :choreo_lines}
   @axiom_key {__MODULE__, :axiom_lines}
+  # Dependency lines of a refused book. `axiom_lines/0` stays empty so
+  # the plain command does not print them. The JSON report reads these
+  # so an accepted declaration that depends on an axiom is not `proved`.
+  @axiom_kept_key {__MODULE__, :axiom_lines_kept}
   @verdict_key {__MODULE__, :family_verdicts}
 
   # A public table, deleted in `after` even when `fun` raises or exits.
@@ -6084,9 +6088,19 @@ defmodule Muro.Check do
   definitions the entry file reaches. Empty when that check was
   refused, or when none of those definitions depend on an axiom. An
   axiom is not listed as depending on itself. An imported definition
-  the entry file does not reach is absent.
+  the entry file does not reach is absent. A refused book still keeps
+  those lines for the JSON report, in `kept_axiom_lines/0`.
   """
   def axiom_lines, do: Process.get(@axiom_key, [])
+
+  # Lines `axiom_lines/0` would have returned for a book the checker
+  # refused. Reading them clears the slot.
+  @doc false
+  def kept_axiom_lines do
+    lines = Process.get(@axiom_kept_key, [])
+    Process.delete(@axiom_kept_key)
+    lines
+  end
 
   @doc """
   Check a named book. Options: `fuel: n` (default `default_fuel/0`).
@@ -6141,6 +6155,7 @@ defmodule Muro.Check do
     Process.delete(@temporal_key)
     Process.delete(@choreo_key)
     Process.delete(@axiom_key)
+    Process.delete(@axiom_kept_key)
     Process.delete(@verdict_key)
     fuel = Keyword.get(opts, :fuel, @fuel)
     # `params: :open` keeps unsupplied params as assumptions. The default
@@ -6192,9 +6207,9 @@ defmodule Muro.Check do
           end)
 
         {axiom_items, axiom_lines} =
-          case Muro.Axiom.report(book, entry: Keyword.get(opts, :entry)) do
+          case Muro.Axiom.classify(book, entry: Keyword.get(opts, :entry)) do
             {:ok, lines} -> {[], lines}
-            {:error, msg} -> {[%{name: nil, kind: nil, message: msg}], []}
+            {:error, items, lines} -> {items, lines}
           end
 
         items = decl_items ++ axiom_items
@@ -6221,6 +6236,10 @@ defmodule Muro.Check do
           if verdicts != %{}, do: Process.put(@verdict_key, verdicts)
           :ok
         else
+          # Keep the lines. A run that reaches an axiom is a failure.
+          # An accepted declaration that reaches one must stay unknown
+          # in the JSON report when this book is refused for any reason.
+          if axiom_lines != [], do: Process.put(@axiom_kept_key, axiom_lines)
           {:failures, items}
         end
     end
