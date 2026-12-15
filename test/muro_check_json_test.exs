@@ -513,6 +513,80 @@ defmodule Muro.CheckJsonTest do
     assert Enum.map(named["parties"], &slice(path, &1["range"])) == ["al'ice", "bob"]
   end
 
+  # `--family-search` and `--max-states` are application values, so these run alone.
+  test "--json with --family-search cone reports the same statuses as the full search" do
+    on_exit(fn ->
+      Application.delete_env(:muro, :family_search)
+      Application.delete_env(:muro, :family_max_states)
+    end)
+
+    path = "examples/keyed-publish.muro"
+    {0, _, full} = check(["--json", path])
+    {0, _, cone} = check(["--json", "--family-search", "cone", path])
+
+    statuses = fn doc ->
+      Enum.map(file!(doc, path)["definitions"], &{&1["name"], &1["status"]})
+    end
+
+    assert statuses.(cone) == statuses.(full)
+    assert defn!(file!(cone, path), "rollout")["status"] == "proved"
+    assert defn!(file!(cone, path), "publish-after-drain")["status"] == "proved"
+
+    assert elem(check(["--json", "--family-search", "cone", "examples/keyed-release.muro"]), 0) ==
+             0
+  end
+
+  test "--json with --max-states fails each declaration whose search hits the bound" do
+    on_exit(fn ->
+      Application.delete_env(:muro, :family_search)
+      Application.delete_env(:muro, :family_max_states)
+    end)
+
+    cap =
+      ": more than 5 reachable states; the search stopped before it ran out of memory. " <>
+        "That is not acceptance. Split the family or raise --max-states"
+
+    release = "examples/keyed-release.muro"
+    {1, _, doc} = check(["--json", "--max-states", "5", release])
+    file = file!(doc, release)
+    assert file["status"] == "failed"
+    assert defn!(file, "rollout")["status"] == "proved"
+
+    for name <- ~w(front-before-worker schema-before-worker worker-before-cleanup) do
+      defn = defn!(file, name)
+      assert defn["status"] == "failed"
+      assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
+    end
+
+    publish = "examples/keyed-publish.muro"
+
+    for flags <- [[], ["--family-search", "cone"]] do
+      {1, _, doc} = check(["--json", "--max-states", "5"] ++ flags ++ [publish])
+      file = file!(doc, publish)
+      assert file["status"] == "failed"
+
+      for name <- ~w(rollout publish-after-drain) do
+        defn = defn!(file, name)
+        assert defn["status"] == "failed"
+        assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
+      end
+    end
+
+    # At 5 states each smaller model of this book (202, 17, and 19 states
+    # at the default bound) hits the bound, and the full search each
+    # formula then falls back to hits it too, so the formulas fail.
+    {1, _, doc} = check(["--json", "--family-search", "cone", "--max-states", "5", release])
+    file = file!(doc, release)
+    assert file["status"] == "failed"
+    assert defn!(file, "rollout")["status"] == "proved"
+
+    for name <- ~w(front-before-worker schema-before-worker worker-before-cleanup) do
+      defn = defn!(file, name)
+      assert defn["status"] == "failed"
+      assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
+    end
+  end
+
   test "mix muro.check --json and the executable print the same document" do
     path = fixture("proved.muro")
     mix = capture_task(fn -> Mix.Tasks.Muro.Check.run(["--json", path]) end)

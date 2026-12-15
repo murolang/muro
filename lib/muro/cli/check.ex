@@ -16,6 +16,22 @@ defmodule Muro.CLI.Check do
           "How far the checker reduces, for each definition. When several files are named, this same N is the bound for every file. Running out is reported as out of fuel. That is not acceptance and it is not a type error. Raise N and check again. A cannot convert failure is definite at every fuel."
       },
       %{
+        name: :max_states,
+        type: :integer,
+        value: "N",
+        default: Integer.to_string(Muro.Family.Graph.default_max_states()),
+        doc:
+          "The most reachable states one keyed family's search keeps in memory. Past N each temporal declaration over that family whose search hits the bound fails with more than N reachable states. When the family has a for every key obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a for every key obligation reports only its temporal declarations. That is not acceptance. Split the family or raise N and check again."
+      },
+      %{
+        name: :family_search,
+        type: :string,
+        value: "full|cone",
+        default: "full",
+        doc:
+          "How a keyed family's always formulas are decided. full builds one search of the fixed script and decides every formula on it. cone decides each always formula, and each for every key step, on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas and its for every key obligation are decided on it too, without a smaller model. eventually and leads_to always use the full search."
+      },
+      %{
         name: :expect_refused,
         type: :keep,
         value: "NAME",
@@ -101,7 +117,7 @@ defmodule Muro.CLI.Check do
           {"0",
            "Every named book checks. With no path, the built-in book checks. With --expect-refused, the named requirements fail and the rest of that one book checks."},
           {"1",
-           "A book does not check, --expect-refused does not get that refusal, --fuel is not a positive integer, or a flag is unknown."}
+           "A book does not check, --expect-refused does not get that refusal, --fuel or --max-states is not a positive integer, --family-search is not full or cone, or a flag is unknown."}
         ])
       ),
       Muro.CLI.Text.section(
@@ -125,6 +141,7 @@ defmodule Muro.CLI.Check do
     {opts, paths, invalid} = OptionParser.parse(args, strict: switches())
     names = Keyword.get_values(opts, :expect_refused)
     against = Keyword.get(opts, :against)
+    search = opts[:family_search]
     json? = Keyword.get(opts, :json, false)
     fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
 
@@ -135,6 +152,12 @@ defmodule Muro.CLI.Check do
       fuel <= 0 ->
         {:raise, version, "--fuel must be a positive integer"}
 
+      Keyword.get(opts, :max_states, 1) <= 0 ->
+        {:raise, version, "--max-states must be a positive integer"}
+
+      search not in [nil, "full", "cone"] ->
+        {:raise, version, "--family-search must be full or cone"}
+
       json? and (names != [] or against != nil) ->
         {:raise, version, "--json does not combine with --expect-refused or --against"}
 
@@ -142,10 +165,14 @@ defmodule Muro.CLI.Check do
         {:raise, version, "--against needs --expect-refused"}
 
       names == [] and json? ->
-        check_json(paths, fuel, version)
+        with_family_search(opts, fn ->
+          check_json(paths, fuel, version)
+        end)
 
       names == [] ->
-        check(paths, fuel, version)
+        with_family_search(opts, fn ->
+          check(paths, fuel, version)
+        end)
 
       Enum.any?(names, &(&1 == "")) ->
         {:raise, version, "--expect-refused needs a name"}
@@ -160,9 +187,35 @@ defmodule Muro.CLI.Check do
         {:raise, version, "--expect-refused repeats #{name}"}
 
       true ->
-        expect_refused(hd(paths), names, against, opts, version)
+        with_family_search(opts, fn ->
+          expect_refused(hd(paths), names, against, opts, version)
+        end)
     end
   end
+
+  # The family search reads application values, so that every book of a
+  # multi-file check sees them. A flag sets its value for this run only.
+  # An absent flag keeps whatever the host configured, and the previous
+  # values come back when the run ends, so one run in a VM does not carry
+  # its flags into later work.
+  defp with_family_search(opts, run) do
+    flags = [
+      family_max_states: opts[:max_states],
+      family_search: opts[:family_search] && String.to_existing_atom(opts[:family_search])
+    ]
+
+    saved = for {key, _} <- flags, do: {key, Application.fetch_env(:muro, key)}
+    for {key, value} <- flags, value != nil, do: Application.put_env(:muro, key, value)
+
+    try do
+      run.()
+    after
+      Enum.each(saved, &restore_env/1)
+    end
+  end
+
+  defp restore_env({key, {:ok, value}}), do: Application.put_env(:muro, key, value)
+  defp restore_env({key, :error}), do: Application.delete_env(:muro, key)
 
   defp repeated_name(names) do
     names
