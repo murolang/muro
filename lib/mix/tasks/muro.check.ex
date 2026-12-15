@@ -12,6 +12,8 @@ defmodule Mix.Tasks.Muro.Check do
       mix muro.check a.muro b.muro
       mix muro.check --fuel 10000 path.muro
       mix muro.check --fuel 10000 a.muro b.muro
+      mix muro.check --max-states 2000000 path.muro
+      mix muro.check --family-search cone path.muro
       mix muro.check --expect-refused NAME path.muro
       mix muro.check --expect-refused NAME --against main.muro path.muro
 
@@ -28,6 +30,22 @@ defmodule Mix.Tasks.Muro.Check do
   Running out is reported as an error, not as a type error; raise the
   fuel and check again. Every definition is checked, and every error is
   reported, in book order.
+
+  `--max-states N` is the most reachable states one keyed family's
+  search keeps in memory (default `Muro.Family.Graph.default_max_states/0`, which
+  is 1,000,000). Past N the family is refused with `more than N
+  reachable states`, and each temporal declaration over that family gets
+  the same message. That is not acceptance.
+
+  `--family-search full|cone` says how a keyed family's `always`
+  formulas are decided. `full`, the default, decides every formula on
+  one search of the fixed script. `cone` decides each `always` formula,
+  and each `for every key` step, on a smaller model that keeps only the
+  kinds and once steps it reads, and prints `holds in N reachable states
+  of its smaller model`. A formula that does not hold there, or that
+  cone does not reduce, is decided on the full search. Once a formula
+  falls back to the full search, the family's later formulas use it
+  too. See `manual/temporal.md`.
 
   `--expect-refused NAME` checks one book that must be refused. Repeat
   the flag for each requirement. The book must parse, every other

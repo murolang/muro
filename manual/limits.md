@@ -130,6 +130,8 @@ The script is fixed. For each constructor, in declaration order, key `a` has one
 
 The search keeps every reachable state of the script in memory. Past `--max-states` (default 1,000,000) it stops, and the family is refused with `more than N reachable states; the search stopped before it ran out of memory`. Each temporal declaration over that family gets the same message. That is not acceptance and it is not a counterexample. Split the family or raise `--max-states` and check again. A search of 1,000,000 states takes about 1 GB.
 
+`--family-search cone` decides each `always` formula, and each `for every key` obligation, on a smaller model that keeps only what it reads. A formula that holds there holds on the full search by an argument in `lib/muro/family/graph.ex`. That argument is not an Agda proof. One that does not is decided on the full search, which this bound still stops. Once a formula falls back to the full search, the family's later formulas use that search too. The page is [Temporal](temporal.md#a-smaller-model-for-each-formula).
+
 ## A choreography
 
 The surface is [Choreography](choreography.md). These are the refusals.

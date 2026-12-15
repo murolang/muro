@@ -418,6 +418,8 @@ muro check --fuel 20000 path.muro
 muro check --fuel 20000 a.muro b.muro
 muro check --expect-refused NAME path.muro
 muro check --expect-refused NAME --against main.muro path.muro
+muro check --max-states 2000000 path.muro
+muro check --family-search cone path.muro
 mix muro.check path.muro
 mix muro.check a.muro b.muro
 mix muro.check --fuel 20000 path.muro
@@ -425,9 +427,11 @@ mix muro.check --fuel 20000 path.muro
 
 `--fuel` is the checker's reduction bound. The default is `Muro.Check.default_fuel/0` (2000). The same bound applies to every file named on the command.
 
+`--max-states N` is the most reachable states one keyed family's search keeps in memory. The default is 1000000. Past N the family is refused with `more than N reachable states`. That is not acceptance. `--family-search cone` decides each `always` formula over a keyed family, and each `for every key` step, on a smaller model that keeps what it reads. The default is `full`. A formula that does not hold on its smaller model is decided on the full search, and once a formula falls back to it, the family's later formulas use it too. The smaller model is argued in `lib/muro/family/graph.ex`. It is not an Agda proof. See [Temporal](https://muro-lang.dev/docs/temporal#a-smaller-model-for-each-formula).
+
 ## Success and errors
 
-Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
+Success is a `Muro v…` line, then `All terms check. Design rule: evidence never becomes a run.` A keyed family, a temporal declaration, a choreography, an axiom a reached definition depends on, and a package conformance may print lines between the version and that sentence, in book order. Under `--family-search cone`, a formula decided on its smaller model prints `temporal <name>: holds in N reachable states of its smaller model, M transitions`, and each `for every key` step prints `<step>: for every key holds in N reachable states of its smaller model, M transitions`. A book with none of them prints the two lines. See [State machines](https://muro-lang.dev/docs/fsm#an-external-contract) and [Packages](https://muro-lang.dev/docs/packages).
 
 `--expect-refused NAME` checks one book that must fail that requirement. Repeat the flag for each name. The book must parse, every other declaration must check, and each named requirement must fail. Success prints the version and `refused as expected: <path> (<names>)`. It does not print `All terms check`. `--against PATH` requires the same formula in both books after parsing. Comments, whitespace, and line numbers are ignored.
 

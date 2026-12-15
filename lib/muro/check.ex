@@ -4904,6 +4904,19 @@ defmodule Muro.Check do
             {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
         end
 
+      # `--family-search cone`: the formula held on a smaller model of
+      # the family. The line says so, since that count is not the full
+      # search.
+      {:smaller, n, m} ->
+        holds =
+          "temporal #{name}: holds in #{n} reachable states of its smaller model, " <>
+            transitions(m)
+
+        case Map.get(d, :relies) do
+          nil -> {:note, holds}
+          entry -> {:notes, [holds, "#{name}: depends on contract #{Muro.Contract.spell(entry)}"]}
+        end
+
       # `judge: false`: the formula was walked and not decided, so the
       # check prints no count for it.
       :not_judged ->
@@ -6317,6 +6330,16 @@ defmodule Muro.Check do
   # formulas are walked first. An ill-formed formula does not build
   # the graph. `eventually` and `leads_to` read the same search.
   defp family_prep(book, family, :ok, decls) do
+    if Muro.Family.Graph.search_mode() == :cone do
+      Muro.Family.Graph.cone_prep(book, family)
+    else
+      full_prep(book, family, decls)
+    end
+  end
+
+  defp family_prep(_book, _family, _status, _decls), do: :skip
+
+  defp full_prep(book, family, decls) do
     formulas =
       for {%{meeting: name, formula: formula} = d, _i} <- decls,
           name == family.name,
@@ -6329,8 +6352,6 @@ defmodule Muro.Check do
       :skip
     end
   end
-
-  defp family_prep(_book, _family, _status, _decls), do: :skip
 
   # One family at a time: its check, one search for every well-formed
   # formula on it, each formula, then the `for every key` obligation on
@@ -6363,7 +6384,8 @@ defmodule Muro.Check do
         {formula_slots, found} = formula_slots(book, d, status, prep, decls)
         result = if status == :ok, do: Muro.Family.discharge(book, d, prep), else: status
         slot = {i, family_report(d, result)}
-        if match?({:ok, _}, prep), do: :erlang.garbage_collect()
+        if match?({:cone, _}, prep), do: Muro.Family.Graph.cone_release(prep)
+        if match?({:ok, _}, prep) or match?({:cone, _}, prep), do: :erlang.garbage_collect()
 
         {[slot | Enum.reverse(formula_slots, slots)], Map.merge(verdicts, found),
          MapSet.put(done, d.name)}
