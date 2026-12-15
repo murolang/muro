@@ -85,8 +85,10 @@ defmodule Muro.Family.Graph do
   def bound, do: @bound
 
   # The search keeps every reachable state in memory. Past this many it
-  # stops and the family is refused, so a large product of instances
-  # fails as a message instead of taking the machine's memory.
+  # stops, and each declaration decided on it fails with a message, so a
+  # large product of instances fails instead of taking the machine's
+  # memory. The family declaration fails that way only when the search
+  # of its `for every key` obligation stops.
   @max_states 1_000_000
 
   @doc """

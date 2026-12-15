@@ -6143,8 +6143,11 @@ defmodule Muro.Check do
   formula does not explore it.
   Under `--family-search cone`, `family_prep/4` builds no shared graph.
   It prepares a lazy search, and each cut builds its own smaller model
-  when a formula of that cut is decided, with the full search built
-  only when a property needs it.
+  when a property of that cut is decided, with the full search built
+  only when a property needs it. Once the full search is built and
+  fits, every later property of the family, its formulas and its
+  `for every key` obligation, is decided on it, and later cuts build
+  no smaller model.
   """
   def check_sig(named_book, opts \\ []) do
     case sig_work(named_book, opts) do

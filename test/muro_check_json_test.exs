@@ -572,8 +572,9 @@ defmodule Muro.CheckJsonTest do
       end
     end
 
-    # Under cone each smaller model of this book fits in 5 states, and the
-    # full search it falls back to does not, so the formulas fail the same way.
+    # At 5 states each smaller model of this book (202, 17, and 19 states
+    # at the default bound) hits the bound, and the full search each
+    # formula then falls back to hits it too, so the formulas fail.
     {1, _, doc} = check(["--json", "--family-search", "cone", "--max-states", "5", release])
     file = file!(doc, release)
     assert file["status"] == "failed"
