@@ -89,7 +89,7 @@ defmodule Muro.CliHelpTest do
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..95
+    assert length(lines) in 50..90
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"

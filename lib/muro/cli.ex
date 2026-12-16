@@ -78,8 +78,7 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
-          {"ui path.muro",
-           "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
+          {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
         ])
       ),
       Muro.CLI.Text.section(
@@ -105,7 +104,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book that must fail the requirements in breaks. Nothing is emitted for it. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, backend, and target. [[refused]] names a book that must fail breaks and emits nothing. A pytest entry may set checker to a .py order checker that the test file imports. Mix uses muro.exs. More than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(
