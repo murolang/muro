@@ -81,10 +81,15 @@ defmodule Muro.Emit do
   A generated step has `generated: true`. It follows the run that
   closed it. A source name, including `step0`, and a parameter list
   that matches the step are still that run. The two are not told
-  apart by spelling.
+  apart by spelling. A run with no elaborated function, such as a
+  folded `run internal` closed word, is skipped.
   """
   def partition_funs(funs, runs) when is_list(funs) and is_list(runs) do
-    partition_funs(funs, runs, [], %{})
+    # `Muro.IR.elaborate/2` drops a `run internal` closed word once
+    # every call to it is substituted. That run has no elaborated
+    # function, so it has no group.
+    present = MapSet.new(funs, & &1.name)
+    partition_funs(funs, Enum.filter(runs, &MapSet.member?(present, &1.name)), [], %{})
   end
 
   defp partition_funs([], [], groups, map), do: {:ok, Enum.reverse(groups), map}
