@@ -3,14 +3,14 @@
 -- non-mutual definition.
 --
 -- The walker is structural on InWalk (and InWalkL for data-match
--- branches). InWalk covers the inductive fragment: variables, Nat and
--- its recursor, Unit and its recursor, Empty and its recursor, Type,
--- Π, λ, application, annotation, def, declared data types,
--- constructors and constructor spines, match on declared data (using
--- RecSt.smaller on recursive constructor fields), products, pairs,
--- let-pair, identity, rfl, and rewrite. Coinductive forms (ν, unfold,
--- uncons) stay with Muro.Productive. Machine words and F32 scalars
--- stay outside this walk.
+-- branches). InWalk covers every inductive former of Muro.Frag:
+-- variables, Nat and its recursor, Unit and its recursor, Empty and its
+-- recursor, Type, Π, λ, application, annotation, def, declared data
+-- types, constructors and constructor spines, match on declared data
+-- (using RecSt.smaller on recursive constructor fields), products,
+-- pairs, let (letp), identity, rfl, and rewrite. Coinductive forms (ν,
+-- unfold, uncons) stay with Muro.Productive. Machine words, I64, F32
+-- scalars, and Tensor stay outside this walk.
 --
 -- check of a non-check-form reduces to checkAgainst on viewData and
 -- ctorSpine: a constructor spine against its own data type is walked
@@ -32,23 +32,28 @@
 -- accepted-single is the descent certificate for one definition whose
 -- block is exactly [self] and whose signature is GoodSig (FragSig plus
 -- constructor telescopes GoodSig.tel, which checkDatas-sound derives
--- from checkSig and FragSig). GoodSig.tel is needed for match on
--- declared data so instParams agrees with instTel, clashes yields
--- Clash, and checkBr agrees with Arm. ⊢ is not changed. Fuel is the
--- checker's bound and is not part of Descends or At. A run that stops
--- for lack of fuel does not satisfy the equation. The certificate is
--- DefDescends and CallsA. CallsA uses Clear from the [self] block: the
--- callee argument is a smaller variable. callBelowA and calls-wf hold
--- for every walk. They do not use the lookup, the block, or acceptance,
--- and the certificate does not return them. This is not accessibility
--- of a number. This is not evaluation, not normalisation, and not
--- Empty-evid.
+-- from checkSig and FragSig). GoodSig.tel is needed only for match on
+-- declared data (mData), so instParams agrees with instTel, clashes
+-- yields Clash, and checkBr agrees with Arm; mData-needs-tel exhibits
+-- a FragSig book accepted by check at [self] whose mData body has no
+-- At derivation. Outside mData (hasMData iw ≡ false, covering #417's
+-- fragment together with constructor spines, dty, ctor, mEmp, mUnit,
+-- products, pairs, letp, identity, and rewrite), accepted-single-frag
+-- derives the same certificate from FragSig alone. ⊢ is not changed.
+-- Fuel is the checker's bound and is not part of Descends or At. A run
+-- that stops for lack of fuel does not satisfy the equation. The
+-- certificate is DefDescends and CallsA. CallsA uses Clear from the
+-- [self] block: the callee argument is a smaller variable. callBelowA
+-- and calls-wf hold for every walk. They do not use the lookup, the
+-- block, or acceptance, and the certificate does not return them. This
+-- is not accessibility of a number. This is not evaluation, not
+-- normalisation, and not Empty-evid.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
 module Muro.DescentAccept where
 
-open import Data.Bool.Base using (Bool; true; false; _∧_; if_then_else_)
+open import Data.Bool.Base using (Bool; true; false; _∧_; _∨_; if_then_else_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin) renaming (zero to fzero; suc to fsuc)
 open import Data.List.Base using (List; []; _∷_; _++_; drop)
@@ -64,11 +69,14 @@ open import Muro.Base
 open import Muro.Syntax
 open import Muro.Subst
 open import Muro.SubstLemmas using (strengthen₂-sound; renList-id)
+open import Muro.Env using (mkDef; mkCtor; mkData; mkSig)
 open import Muro.Spine
 open import Muro.Frag
 open import Muro.Check
-open import Muro.Convert using (_⊢[_]_≈_)
-open import Muro.Data using (Clash)
+open import Muro.Convert
+  using (_⊢[_]_≈_; _⊢[_]_≈L_; ≈-step; ≈-sym; ≈-pi-inj; ≈-Spine-shape; ≈-dty-inj; h-pi)
+open import Muro.Reduction using (⇛-δ; dh-dty)
+open import Muro.Data using (Clash; cl-pi; cl-end; Clash-≈)
 open import Muro.Descent
 open import Muro.Soundness.Conv using (whnf-≈; whnf-Frag)
 open import Muro.Soundness.Views
@@ -155,6 +163,70 @@ inWalk-Frag (iw-letp iwe iwt) = f-letp (inWalk-Frag iwe) (inWalk-Frag iwt)
 inWalkL-Frag iwl-[] = fl-[]
 inWalkL-Frag (iwl-∷ iw iws) = fl-∷ (inWalk-Frag iw) (inWalkL-Frag iws)
 
+-- Whether a walked term uses match on declared data (mData). Only
+-- mData needs constructor telescopes GoodSig.tel; every other former in
+-- InWalk (including constructor spines) walks under FragSig alone.
+hasMData : ∀ {n} {t : Tm n} → InWalk t → Bool
+hasMData iw-var = false
+hasMData iw-ze = false
+hasMData (iw-su iw) = hasMData iw
+hasMData iw-nat = false
+hasMData iw-one = false
+hasMData iw-unit = false
+hasMData iw-empty = false
+hasMData iw-typ = false
+hasMData (iw-pi iwA iwB) = hasMData iwA ∨ hasMData iwB
+hasMData (iw-lam iwA iwt) = hasMData iwA ∨ hasMData iwt
+hasMData (iw-app iwf iwa) = hasMData iwf ∨ hasMData iwa
+hasMData (iw-ann iwe iwA) = hasMData iwe ∨ hasMData iwA
+hasMData iw-def = false
+hasMData (iw-mNat iwe iwP iwz iws) =
+  hasMData iwe ∨ hasMData iwP ∨ hasMData iwz ∨ hasMData iws
+hasMData (iw-mEmp iwe iwP) = hasMData iwe ∨ hasMData iwP
+hasMData (iw-mUnit iwe iwP iwu) = hasMData iwe ∨ hasMData iwP ∨ hasMData iwu
+hasMData iw-dty = false
+hasMData iw-ctor = false
+hasMData (iw-mData _ _ _) = true
+hasMData (iw-idt iwA iwa iwb) = hasMData iwA ∨ hasMData iwa ∨ hasMData iwb
+hasMData iw-rfl = false
+hasMData (iw-rwt iweq iwP iwt) = hasMData iweq ∨ hasMData iwP ∨ hasMData iwt
+hasMData (iw-prod iwA iwB) = hasMData iwA ∨ hasMData iwB
+hasMData (iw-pair iwa iwb) = hasMData iwa ∨ hasMData iwb
+hasMData (iw-letp iwe iwt) = hasMData iwe ∨ hasMData iwt
+
+CtorTels : Sig → Set
+CtorTels σ =
+  ∀ i d → lookupData σ i ≡ ok d → ∀ j c → lookupCtor d j ≡ ok c
+  → Tel i (nparams d + nidxs d) (Ctor.ctype c)
+
+∨-left : ∀ {a b} → a ≡ true → (a ∨ b) ≡ true
+∨-left refl = refl
+
+∨-right : ∀ {a b} → b ≡ true → (a ∨ b) ≡ true
+∨-right {false} refl = refl
+∨-right {true}  refl = refl
+
+tl₁ : ∀ {a b} {X : Set} → ((a ∨ b) ≡ true → X) → a ≡ true → X
+tl₁ h p = h (∨-left p)
+
+tl₂ : ∀ {a b} {X : Set} → ((a ∨ b) ≡ true → X) → b ≡ true → X
+tl₂ h p = h (∨-right p)
+
+tl₃₂ : ∀ {a b c} {X : Set} → ((a ∨ b ∨ c) ≡ true → X) → b ≡ true → X
+tl₃₂ {a} h p = h (∨-right {a = a} (∨-left p))
+
+tl₃₃ : ∀ {a b c} {X : Set} → ((a ∨ b ∨ c) ≡ true → X) → c ≡ true → X
+tl₃₃ {a} {b} h p = h (∨-right {a = a} (∨-right {a = b} p))
+
+tl₄₂ : ∀ {a b c d} {X : Set} → ((a ∨ b ∨ c ∨ d) ≡ true → X) → b ≡ true → X
+tl₄₂ {a} h p = h (∨-right {a = a} (∨-left p))
+
+tl₄₃ : ∀ {a b c d} {X : Set} → ((a ∨ b ∨ c ∨ d) ≡ true → X) → c ≡ true → X
+tl₄₃ {a} {b} h p = h (∨-right {a = a} (∨-right {a = b} (∨-left p)))
+
+tl₄₄ : ∀ {a b c d} {X : Set} → ((a ∨ b ∨ c ∨ d) ≡ true → X) → d ≡ true → X
+tl₄₄ {a} {b} {c} h p = h (∨-right {a = a} (∨-right {a = b} (∨-right {a = c} p)))
+
 nilCtx : FragCtx Vec.[]
 nilCtx ()
 
@@ -184,6 +256,47 @@ viewProd-Frag : ∀ k σ {n} {T : Tm n} {A B} → FragSig σ → Frag T
   → viewProd k σ T ≡ ok (A , B) → Frag A × Frag B
 viewProd-Frag k σ fs FT eq with whnf-Frag k σ fs FT (viewProd-sound k σ eq)
 ... | f-prod FA FB = FA , FB
+
+-- Under FragSig alone, instParams preserves Frag without Tel: every
+-- non-Π whnf result fails before recursing.
+instParams-Frag : ∀ k σ {n} {T : Tm n} {ps R} → FragSig σ → Frag T → FragL ps
+  → instParams k σ T ps ≡ ok R
+  → Frag R
+instParams-Frag k σ fs FT fl-[] refl = FT
+instParams-Frag k σ {T = T} fs FT (fl-∷ Fp Fps) eq with whnf k σ T in weq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok T′ with whnf-Frag k σ fs FT weq
+...   | f-pi _ FB = instParams-Frag k σ fs (Frag-inst FB Fp) Fps eq
+...   | f-var = ⊥-elim (fail≢ok eq)
+...   | f-typ = ⊥-elim (fail≢ok eq)
+...   | f-lam _ _ = ⊥-elim (fail≢ok eq)
+...   | f-app _ _ = ⊥-elim (fail≢ok eq)
+...   | f-nat = ⊥-elim (fail≢ok eq)
+...   | f-ze = ⊥-elim (fail≢ok eq)
+...   | f-su _ = ⊥-elim (fail≢ok eq)
+...   | f-unit = ⊥-elim (fail≢ok eq)
+...   | f-one = ⊥-elim (fail≢ok eq)
+...   | f-empty = ⊥-elim (fail≢ok eq)
+...   | f-dty = ⊥-elim (fail≢ok eq)
+...   | f-ctor = ⊥-elim (fail≢ok eq)
+...   | f-mData _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-mNat _ _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-mEmp _ _ = ⊥-elim (fail≢ok eq)
+...   | f-mUnit _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-idt _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-rfl = ⊥-elim (fail≢ok eq)
+...   | f-rwt _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-def = ⊥-elim (fail≢ok eq)
+...   | f-ann _ _ = ⊥-elim (fail≢ok eq)
+...   | f-prod _ _ = ⊥-elim (fail≢ok eq)
+...   | f-pair _ _ = ⊥-elim (fail≢ok eq)
+...   | f-letp _ _ = ⊥-elim (fail≢ok eq)
+...   | f-nu _ = ⊥-elim (fail≢ok eq)
+...   | f-unf _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-ucons _ = ⊥-elim (fail≢ok eq)
+...   | f-f32ty = ⊥-elim (fail≢ok eq)
+...   | f-wbool = ⊥-elim (fail≢ok eq)
+...   | f-f32 _ = ⊥-elim (fail≢ok eq)
 
 -- Under a constructor telescope, whnf is the identity (Tel-whnf), so
 -- instParams agrees with instTel and preserves Frag and Tel.
@@ -904,38 +1017,65 @@ ctorApp-head k σ rs Γ m di params f a eq
 ... | ok (ty , fu) = record { ty = ty ; fu = fu ; fEq = feq }
 
 record CtorPiGo {n} (k : ℕ) (σ : Sig) (rs : RecSt n) (Γ : Ctx n) (m : Mode)
-                (di ar : ℕ) (a R : Tm n) : Set where
+                (a R : Tm n) : Set where
   field
     qty : Qty
     dom : Tm n
     cod : Tm (suc n)
     domF : Frag dom
     codF : Frag cod
-    codTel : Tel di ar cod
     au : UseVec n
     argEq : check k σ rs Γ (fieldMode qty m) a dom ≡ ok au
     rEq : R ≡ inst cod a
 
-ctorApp-pi : ∀ {n R u} k σ (rs : RecSt n) (Γ : Ctx n) m di ar params f a ty fu
+ctorApp-pi : ∀ {n R u} k σ (rs : RecSt n) (Γ : Ctx n) m di params f a ty fu
+  → FragSig σ
   → inferCtorSpine k σ rs Γ m di params f ≡ ok (ty , fu)
-  → Tel di ar ty → Frag ty
+  → Frag ty
   → inferCtorSpine k σ rs Γ m di params (app f a) ≡ ok (R , u)
-  → CtorPiGo k σ rs Γ m di ar a R
-ctorApp-pi k σ rs Γ m di ar params f a ty fu feq tl Fty eq rewrite feq with whnf k σ ty in weq
+  → CtorPiGo k σ rs Γ m a R
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq rewrite feq with whnf k σ ty in weq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok ty′ with Tel-whnf k σ tl weq
-...   | refl with tl | Fty
-...     | tel-end sp-[] _ | _ = ⊥-elim (fail≢ok eq)
-...     | tel-end (sp-snoc _) _ | _ = ⊥-elim (fail≢ok eq)
-...     | tel-pi {q = q} {A = A} {B = B} tl′ | f-pi FA FB
-          with check k σ rs Γ (fieldMode q m) a A in aeq
+... | ok ty′ with whnf-Frag k σ fs Fty weq
+...   | f-pi {q = q} {A = A} {B = B} FA FB
+        with check k σ rs Γ (fieldMode q m) a A in aeq
+...     | fail _ = ⊥-elim (fail≢ok eq)
+...     | ok au with fieldUses k σ q m A au fu
 ...       | fail _ = ⊥-elim (fail≢ok eq)
-...       | ok au with fieldUses k σ q m A au fu
-...         | fail _ = ⊥-elim (fail≢ok eq)
-...         | ok uses with ok-inj eq
-...           | refl = record
-                { qty = q ; dom = A ; cod = B ; domF = FA ; codF = FB
-                ; codTel = tl′ ; au = au ; argEq = aeq ; rEq = refl }
+...       | ok uses with ok-inj eq
+...         | refl = record
+              { qty = q ; dom = A ; cod = B ; domF = FA ; codF = FB
+              ; au = au ; argEq = aeq ; rEq = refl }
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-var = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-typ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-lam _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-app _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-nat = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ze = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-su _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-unit = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-one = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-empty = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-dty = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ctor = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-mData _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-mNat _ _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-mEmp _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-mUnit _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-idt _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-rfl = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-rwt _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-def = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ann _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-prod _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-pair _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-letp _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-nu _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-unf _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ucons _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32ty = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-wbool = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32 _ = ⊥-elim (fail≢ok eq)
 
 -- check′ on any non-check-form is checkAgainst on viewData and ctorSpine:
 -- either a matching constructor spine checked by inferCtorSpine, or inferConv.
@@ -1139,37 +1279,42 @@ chainTy {t = t} k σ rs Γ p iw eq =
 
 mutual
   fromInf : ∀ {n} {t : Tm n} {T u} k σ (rs : RecSt n) (Γ : Ctx n) m hd
-    → GoodSig σ → FragCtx Γ → (iw : InWalk t) → Frag t
+    → FragSig σ → FragCtx Γ → (iw : InWalk t)
+    → (hasMData iw ≡ true → CtorTels σ) → Frag t
     → infer′ k σ rs Γ t m hd ≡ ok (T , u)
     → Descends σ m hd rs t × Frag T
 
   fromAt : ∀ {n} {e : Tm n} {T u} k σ (rs : RecSt n) (Γ : Ctx n) m
-    → GoodSig σ → FragCtx Γ → (iw : InWalk e) → Frag e → Frag T
+    → FragSig σ → FragCtx Γ → (iw : InWalk e)
+    → (hasMData iw ≡ true → CtorTels σ) → Frag e → Frag T
     → check k σ rs Γ m e T ≡ ok u
     → At σ m rs e T
 
   fromTy : ∀ {n} {t : Tm n} k σ (rs : RecSt n) (Γ : Ctx n)
-    → GoodSig σ → FragCtx Γ → (iw : InWalk t) → Frag t
+    → FragSig σ → FragCtx Γ → (iw : InWalk t)
+    → (hasMData iw ≡ true → CtorTels σ) → Frag t
     → checkTy k σ rs Γ t ≡ ok tt
     → Descends σ spec false rs t
 
   fromLam : ∀ {n} {q A t T u} k σ (rs : RecSt n) (Γ : Ctx n) m
-    → GoodSig σ → FragCtx Γ
-    → (iw : InWalk (lam q A t)) → Frag (lam q A t) → Frag T
+    → FragSig σ → FragCtx Γ
+    → (iw : InWalk (lam q A t))
+    → (hasMData iw ≡ true → CtorTels σ) → Frag (lam q A t) → Frag T
     → LamPath k σ rs Γ m q A t T u
     → At σ m rs (lam q A t) T
 
   fromAgainst : ∀ {n} {e : Tm n} {T u} k σ (rs : RecSt n) (Γ : Ctx n) m
-    → GoodSig σ → FragCtx Γ → (iw : InWalk e) → Frag e → Frag T
+    → FragSig σ → FragCtx Γ → (iw : InWalk e)
+    → (hasMData iw ≡ true → CtorTels σ) → Frag e → Frag T
     → isCheckForm e ≡ false
     → AgainstPath k σ rs Γ m e T u
     → At σ m rs e T
 
   fromCtorSpine : ∀ {n} {e : Tm n} {di params R u} k σ (rs : RecSt n) (Γ : Ctx n) m hd d
-    → GoodSig σ → FragCtx Γ → FragL params → lookupData σ di ≡ ok d
-    → (iw : InWalk e) → Frag e
+    → FragSig σ → FragCtx Γ → FragL params → lookupData σ di ≡ ok d
+    → (iw : InWalk e) → (hasMData iw ≡ true → CtorTels σ) → Frag e
     → inferCtorSpine k σ rs Γ m di params e ≡ ok (R , u)
-    → Descends σ m hd rs e × Frag R × Tel di (nparams d + nidxs d) R
+    → Descends σ m hd rs e × Frag R
       × (∃ λ ci → ∃ λ as → Spine (ctor di ci) as e)
 
   fromMot : ∀ {n} {di ixs params P} k σ (rs : RecSt n) (Γ : Ctx n)
@@ -1216,86 +1361,86 @@ mutual
     → checkBrPi k σ rs Γ m di ci sm q A B br mot args ≡ ok u
     → Arm σ m rs di sm (nparams d) ci mot (pi q A B) br args
 
-  fromInf {t = var x} k σ rs Γ m hd G FΓ (iw-var {x = x}) f-var eq =
+  fromInf {t = var x} k σ rs Γ m hd fs FΓ (iw-var {x = x}) _ f-var eq =
     var-done k σ rs Γ m hd FΓ eq
-  fromInf {t = ze} {T = T} {u = u} k σ rs Γ m hd G FΓ iw-ze f-ze eq =
+  fromInf {t = ze} {T = T} {u = u} k σ rs Γ m hd fs FΓ iw-ze _ f-ze eq =
     ze-done {k = k} {σ = σ} {Γ = Γ} {m = m} {hd = hd} {T = T} {u = u} rs eq
-  fromInf {t = su t} k σ rs Γ m hd G FΓ (iw-su iw) (f-su Ft) eq =
+  fromInf {t = su t} k σ rs Γ m hd fs FΓ (iw-su iw) tels (f-su Ft) eq =
     let o = su-open {hd = hd} k σ rs Γ m t eq
-    in d-su (fromAt k σ rs Γ m G FΓ iw Ft f-nat (SuGo.cEq o))
+    in d-su (fromAt k σ rs Γ m fs FΓ iw tels Ft f-nat (SuGo.cEq o))
      , subst Frag (sym (SuGo.tyEq o)) f-nat
-  fromInf {t = nat} {T = T} {u = u} k σ rs Γ m hd G FΓ iw-nat f-nat eq =
+  fromInf {t = nat} {T = T} {u = u} k σ rs Γ m hd fs FΓ iw-nat _ f-nat eq =
     nat-done {k = k} {σ = σ} {Γ = Γ} {hd = hd} {T = T} {u = u} m rs eq
-  fromInf {t = one} {T = T} {u = u} k σ rs Γ m hd G FΓ iw-one f-one eq =
+  fromInf {t = one} {T = T} {u = u} k σ rs Γ m hd fs FΓ iw-one _ f-one eq =
     one-done {k = k} {σ = σ} {Γ = Γ} {m = m} {hd = hd} {T = T} {u = u} rs eq
-  fromInf k σ rs Γ m hd G FΓ iw-unit f-unit eq = unit-done m rs eq
-  fromInf k σ rs Γ m hd G FΓ iw-empty f-empty eq = empty-done m rs eq
-  fromInf k σ rs Γ m hd G FΓ iw-typ f-typ eq = typ-done m rs eq
-  fromInf k σ rs Γ run hd G FΓ (iw-pi _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf k σ rs Γ evid hd G FΓ (iw-pi _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf {t = pi q A B} k σ rs Γ spec hd G FΓ (iw-pi iwA iwB) (f-pi FA FB) eq =
+  fromInf k σ rs Γ m hd fs FΓ iw-unit _ f-unit eq = unit-done m rs eq
+  fromInf k σ rs Γ m hd fs FΓ iw-empty _ f-empty eq = empty-done m rs eq
+  fromInf k σ rs Γ m hd fs FΓ iw-typ _ f-typ eq = typ-done m rs eq
+  fromInf k σ rs Γ run hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf k σ rs Γ evid hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf {t = pi q A B} k σ rs Γ spec hd fs FΓ (iw-pi iwA iwB) tels (f-pi FA FB) eq =
     let o = pi-open k σ rs Γ q A B hd eq
-    in d-pi (fromTy k σ rs Γ G FΓ iwA FA (PiGo.tyA o))
-            (fromAt k σ (extRec rs false false) (ext Γ q A) spec G (FragCtx-ext FΓ FA)
-                    iwB FB f-typ (PiGo.bdB o))
+    in d-pi (fromTy k σ rs Γ fs FΓ iwA (tl₁ tels) FA (PiGo.tyA o))
+            (fromAt k σ (extRec rs false false) (ext Γ q A) spec fs (FragCtx-ext FΓ FA)
+                    iwB (tl₂ tels) FB f-typ (PiGo.bdB o))
      , subst Frag (sym (PiGo.tyEq o)) f-typ
-  fromInf {t = lam q A t} k σ rs Γ m hd G FΓ (iw-lam iwA iwt) (f-lam FA Ft) eq =
+  fromInf {t = lam q A t} k σ rs Γ m hd fs FΓ (iw-lam iwA iwt) tels (f-lam FA Ft) eq =
     let o = lam-open k σ rs Γ m q A t hd eq
-        body = fromInf k σ (lamRec rs) (ext Γ q A) m false G (FragCtx-ext FΓ FA)
-                      iwt Ft (LamInf.infEq o)
-    in d-lam (fromTy k σ rs Γ G FΓ iwA FA (LamInf.tyA o)) (proj₁ body)
+        body = fromInf k σ (lamRec rs) (ext Γ q A) m false fs (FragCtx-ext FΓ FA)
+                       iwt (tl₂ tels) Ft (LamInf.infEq o)
+    in d-lam (fromTy k σ rs Γ fs FΓ iwA (tl₁ tels) FA (LamInf.tyA o)) (proj₁ body)
      , subst Frag (sym (LamInf.tyEq o)) (f-pi FA (proj₂ body))
-  fromInf {t = app f a} k σ rs Γ m hd G FΓ (iw-app iwf iwa) (f-app Ff Fa) eq =
+  fromInf {t = app f a} k σ rs Γ m hd fs FΓ (iw-app iwf iwa) tels (f-app Ff Fa) eq =
     let o = app-open k σ rs Γ m hd f a eq
-        fs = GoodSig.frag G
-        head = fromInf k σ rs Γ m true G FΓ iwf Ff (AppGo.hdEq o)
+        head = fromInf k σ rs Γ m true fs FΓ iwf (tl₁ tels) Ff (AppGo.hdEq o)
         domF = proj₁ (viewPi-Frag k σ fs (proj₂ head) (AppGo.piEq o))
         codF = proj₂ (viewPi-Frag k σ fs (proj₂ head) (AppGo.piEq o))
     in d-app (checkRec-sound m hd rs (app f a) (AppGo.recEq o))
              (proj₁ head)
-             (fromAt k σ rs Γ (fieldMode (AppGo.qty o) m) G FΓ iwa Fa domF (AppGo.argEq o))
+             (fromAt k σ rs Γ (fieldMode (AppGo.qty o) m) fs FΓ iwa (tl₂ tels) Fa domF (AppGo.argEq o))
      , subst Frag (sym (AppGo.tyEq o)) (Frag-inst codF Fa)
-  fromInf {t = ann e A} k σ rs Γ m hd G FΓ (iw-ann iwe iwA) (f-ann Fe FA) eq =
+  fromInf {t = ann e A} k σ rs Γ m hd fs FΓ (iw-ann iwe iwA) tels (f-ann Fe FA) eq =
     let o = ann-open k σ rs Γ m e A hd eq
-    in d-ann (fromTy k σ rs Γ G FΓ iwA FA (AnnGo.tyA o))
-             (fromAt k σ rs Γ m G FΓ iwe Fe FA (AnnGo.bdE o))
+    in d-ann (fromTy k σ rs Γ fs FΓ iwA (tl₂ tels) FA (AnnGo.tyA o))
+             (fromAt k σ rs Γ m fs FΓ iwe (tl₁ tels) Fe FA (AnnGo.bdE o))
      , subst Frag (sym (AnnGo.tyEq o)) FA
-  fromInf {n} {t = def i} k σ rs Γ m hd G FΓ iw-def f-def eq =
+  fromInf {n} {t = def i} k σ rs Γ m hd fs FΓ iw-def _ f-def eq =
     let o = def-open k σ rs Γ m hd i eq
     in d-def (selfApplied-sound m hd rs i (DefGo.selfEq o))
      , subst Frag (sym (DefGo.tyEq o))
-         (Frag-closed (proj₁ (FragSig.defs (GoodSig.frag G) i (DefGo.d o) (DefGo.lk o))))
-  fromInf {t = mNat e P z s} k σ rs Γ m hd G FΓ (iw-mNat iwe iwP iwz iws) (f-mNat Fe FP Fz Fs) eq =
+         (Frag-closed (proj₁ (FragSig.defs fs i (DefGo.d o) (DefGo.lk o))))
+  fromInf {t = mNat e P z s} k σ rs Γ m hd fs FΓ (iw-mNat iwe iwP iwz iws) tels (f-mNat Fe FP Fz Fs) eq =
     let o = nat-open k σ rs Γ m e P z s hd eq
-    in d-mNat (fromAt k σ rs Γ m G FΓ iwe Fe f-nat (NatGo.eEq o))
-              (fromTy k σ (extRec rs false false) (ext Γ affine nat) G (FragCtx-ext FΓ f-nat)
-                      iwP FP (NatGo.pEq o))
-              (fromAt k σ rs Γ m G FΓ iwz Fz (Frag-inst FP f-ze) (NatGo.zEq o))
+    in d-mNat (fromAt k σ rs Γ m fs FΓ iwe (tl₁ tels) Fe f-nat (NatGo.eEq o))
+              (fromTy k σ (extRec rs false false) (ext Γ affine nat) fs (FragCtx-ext FΓ f-nat)
+                      iwP (tl₄₂ {a = hasMData iwe} {c = hasMData iwz} {d = hasMData iws} tels) FP (NatGo.pEq o))
+              (fromAt k σ rs Γ m fs FΓ iwz (tl₄₃ {a = hasMData iwe} {b = hasMData iwP} {d = hasMData iws} tels) Fz (Frag-inst FP f-ze) (NatGo.zEq o))
               (fromAt k σ (extRec rs (scrutOk rs e) (scrutOk rs e))
-                      (ext Γ (predQty Γ e) nat) m G (FragCtx-ext FΓ f-nat)
-                      iws Fs (Frag-motSuc FP) (NatGo.sEq o))
+                      (ext Γ (predQty Γ e) nat) m fs (FragCtx-ext FΓ f-nat)
+                      iws (tl₄₄ {a = hasMData iwe} {b = hasMData iwP} {c = hasMData iwz} tels) Fs (Frag-motSuc FP) (NatGo.sEq o))
      , subst Frag (sym (NatGo.tyEq o)) (Frag-inst FP Fe)
-  fromInf {t = mEmp e P} k σ rs Γ m hd G FΓ (iw-mEmp iwe iwP) (f-mEmp Fe FP) eq =
+  fromInf {t = mEmp e P} k σ rs Γ m hd fs FΓ (iw-mEmp iwe iwP) tels (f-mEmp Fe FP) eq =
     let o = mEmp-open k σ rs Γ m e P hd eq
-    in d-mEmp (fromAt k σ rs Γ m G FΓ iwe Fe f-empty (EmpGo.eEq o))
-              (fromTy k σ (extRec rs false false) (ext Γ affine empty) G (FragCtx-ext FΓ f-empty)
-                      iwP FP (EmpGo.pEq o))
+    in d-mEmp (fromAt k σ rs Γ m fs FΓ iwe (tl₁ tels) Fe f-empty (EmpGo.eEq o))
+              (fromTy k σ (extRec rs false false) (ext Γ affine empty) fs (FragCtx-ext FΓ f-empty)
+                      iwP (tl₂ {a = hasMData iwe} tels) FP (EmpGo.pEq o))
      , subst Frag (sym (EmpGo.tyEq o)) (Frag-inst FP Fe)
-  fromInf {t = mUnit e P v} k σ rs Γ m hd G FΓ (iw-mUnit iwe iwP iwv) (f-mUnit Fe FP Fv) eq =
+  fromInf {t = mUnit e P v} k σ rs Γ m hd fs FΓ (iw-mUnit iwe iwP iwv) tels (f-mUnit Fe FP Fv) eq =
     let o = mUnit-open k σ rs Γ m e P v hd eq
-    in d-mUnit (fromAt k σ rs Γ m G FΓ iwe Fe f-unit (UnitGo.eEq o))
-               (fromTy k σ (extRec rs false false) (ext Γ affine unit) G (FragCtx-ext FΓ f-unit)
-                       iwP FP (UnitGo.pEq o))
-               (fromAt k σ rs Γ m G FΓ iwv Fv (Frag-inst FP f-one) (UnitGo.vEq o))
+    in d-mUnit (fromAt k σ rs Γ m fs FΓ iwe (tl₁ tels) Fe f-unit (UnitGo.eEq o))
+               (fromTy k σ (extRec rs false false) (ext Γ affine unit) fs (FragCtx-ext FΓ f-unit)
+                       iwP (tl₃₂ {a = hasMData iwe} {c = hasMData iwv} tels) FP (UnitGo.pEq o))
+               (fromAt k σ rs Γ m fs FΓ iwv (tl₃₃ {a = hasMData iwe} {b = hasMData iwP} tels) Fv (Frag-inst FP f-one) (UnitGo.vEq o))
      , subst Frag (sym (UnitGo.tyEq o)) (Frag-inst FP Fe)
-  fromInf {t = dty i} k σ rs Γ m hd G FΓ iw-dty f-dty eq =
-    dty-done m rs i (GoodSig.frag G) eq
-  fromInf {t = ctor di ci} {T = T} {u = u} k σ rs Γ m hd G FΓ iw-ctor f-ctor eq =
+  fromInf {t = dty i} k σ rs Γ m hd fs FΓ iw-dty _ f-dty eq =
+    dty-done m rs i fs eq
+  fromInf {t = ctor di ci} {T = T} {u = u} k σ rs Γ m hd fs FΓ iw-ctor _ f-ctor eq =
     ctor-done {k = k} {σ = σ} {Γ = Γ} {m = m} {hd = hd} {T = T} {u = u} rs di ci eq
-  fromInf {t = mData e P ars bs} k σ rs Γ m hd G FΓ (iw-mData iwe iwP iwbs) (f-mData Fe FP Fbs) eq =
+  fromInf {t = mData e P ars bs} k σ rs Γ m hd fs FΓ (iw-mData iwe iwP iwbs) tels (f-mData Fe FP Fbs) eq =
     let o = mdata-open k σ rs Γ m e P ars bs hd eq
-        fs = GoodSig.frag G
-        er = fromInf k σ rs Γ m false G FΓ iwe Fe (DataGo.eEq o)
+        ct = tels refl
+        G = record { frag = fs ; tel = ct }
+        er = fromInf k σ rs Γ m false fs FΓ iwe (λ _ → ct) Fe (DataGo.eEq o)
         T′ , d′ , args , wheq , _ , sp , _ , peq , ieq = viewData-sound k σ (DataGo.vdEq o)
         Fargs = proj₂ (Frag-Spine sp (whnf-Frag k σ fs (proj₂ er) wheq))
         Fps   = subst FragL (sym peq) (FragL-take (nparams d′) Fargs)
@@ -1308,264 +1453,255 @@ mutual
                (fromBrs k σ rs Γ m (DataGo.d o) G FΓ (DataGo.lkEq o) Fps Fis Fmot
                         (ctorsOk G (DataGo.lkEq o)) iwbs Fbs (DataGo.brsEq o))
      , subst Frag (sym (DataGo.tyEq o)) (Frag-appsFrom Fmot (FragL-++ Fis (fl-∷ Fe fl-[])))
-  fromInf k σ rs Γ run hd G FΓ (iw-idt _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf k σ rs Γ evid hd G FΓ (iw-idt _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf {t = idt A a b} k σ rs Γ spec hd G FΓ (iw-idt iwA iwa iwb) (f-idt FA Fa Fb) eq =
+  fromInf k σ rs Γ run hd fs FΓ (iw-idt _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf k σ rs Γ evid hd fs FΓ (iw-idt _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf {t = idt A a b} k σ rs Γ spec hd fs FΓ (iw-idt iwA iwa iwb) tels (f-idt FA Fa Fb) eq =
     let o = idt-open k σ rs Γ A a b hd eq
-    in d-idt (fromTy k σ rs Γ G FΓ iwA FA (IdtGo.tyA o))
-             (fromAt k σ rs Γ spec G FΓ iwa Fa FA (IdtGo.aEq o))
-             (fromAt k σ rs Γ spec G FΓ iwb Fb FA (IdtGo.bEq o))
+    in d-idt (fromTy k σ rs Γ fs FΓ iwA (tl₁ tels) FA (IdtGo.tyA o))
+             (fromAt k σ rs Γ spec fs FΓ iwa (tl₃₂ {a = hasMData iwA} {c = hasMData iwb} tels) Fa FA (IdtGo.aEq o))
+             (fromAt k σ rs Γ spec fs FΓ iwb (tl₃₃ {a = hasMData iwA} {b = hasMData iwa} tels) Fb FA (IdtGo.bEq o))
      , subst Frag (sym (IdtGo.tyEq o)) f-typ
-  fromInf k σ rs Γ m hd G FΓ iw-rfl f-rfl eq = ⊥-elim (fail≢ok eq)
-  fromInf {t = rwt e P t} k σ rs Γ m hd G FΓ (iw-rwt iwe iwP iwt) (f-rwt Fe FP Ft) eq =
+  fromInf k σ rs Γ m hd fs FΓ iw-rfl _ f-rfl eq = ⊥-elim (fail≢ok eq)
+  fromInf {t = rwt e P t} k σ rs Γ m hd fs FΓ (iw-rwt iwe iwP iwt) tels (f-rwt Fe FP Ft) eq =
     let o = rwt-open k σ rs Γ m e P t hd eq
-        fs = GoodSig.frag G
-        er = fromInf k σ rs Γ (rwtMode m) false G FΓ iwe Fe (RwtGo.eEq o)
+        er = fromInf k σ rs Γ (rwtMode m) false fs FΓ iwe (tl₁ tels) Fe (RwtGo.eEq o)
         FA , Fl , Fr = viewId-Frag k σ fs (proj₂ er) (RwtGo.idEq o)
     in d-rwt (proj₁ er)
-             (fromTy k σ (extRec rs false false) (ext Γ affine (RwtGo.A o)) G (FragCtx-ext FΓ FA)
-                     iwP FP (RwtGo.pEq o))
-             (fromAt k σ rs Γ m G FΓ iwt Ft (Frag-inst FP Fr) (RwtGo.tEq o))
+             (fromTy k σ (extRec rs false false) (ext Γ affine (RwtGo.A o)) fs (FragCtx-ext FΓ FA)
+                     iwP (tl₃₂ {a = hasMData iwe} {c = hasMData iwt} tels) FP (RwtGo.pEq o))
+             (fromAt k σ rs Γ m fs FΓ iwt (tl₃₃ {a = hasMData iwe} {b = hasMData iwP} tels) Ft (Frag-inst FP Fr) (RwtGo.tEq o))
      , subst Frag (sym (RwtGo.tyEq o)) (Frag-inst FP Fl)
-  fromInf k σ rs Γ run hd G FΓ (iw-prod _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf k σ rs Γ evid hd G FΓ (iw-prod _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromInf {t = prod A B} k σ rs Γ spec hd G FΓ (iw-prod iwA iwB) (f-prod FA FB) eq =
+  fromInf k σ rs Γ run hd fs FΓ (iw-prod _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf k σ rs Γ evid hd fs FΓ (iw-prod _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromInf {t = prod A B} k σ rs Γ spec hd fs FΓ (iw-prod iwA iwB) tels (f-prod FA FB) eq =
     let o = prod-open k σ rs Γ A B hd eq
-    in d-prod (fromAt k σ rs Γ spec G FΓ iwA FA f-typ (ProdGo.aEq o))
-              (fromAt k σ rs Γ spec G FΓ iwB FB f-typ (ProdGo.bEq o))
+    in d-prod (fromAt k σ rs Γ spec fs FΓ iwA (tl₁ tels) FA f-typ (ProdGo.aEq o))
+              (fromAt k σ rs Γ spec fs FΓ iwB (tl₂ tels) FB f-typ (ProdGo.bEq o))
      , subst Frag (sym (ProdGo.tyEq o)) f-typ
-  fromInf {t = pair a b} k σ rs Γ m hd G FΓ (iw-pair iwa iwb) (f-pair Fa Fb) eq =
+  fromInf {t = pair a b} k σ rs Γ m hd fs FΓ (iw-pair iwa iwb) tels (f-pair Fa Fb) eq =
     let o = pair-inf-open k σ rs Γ m a b hd eq
-        ar = fromInf k σ rs Γ m false G FΓ iwa Fa (PairInfGo.aEq o)
-        br = fromInf k σ rs Γ m false G FΓ iwb Fb (PairInfGo.bEq o)
+        ar = fromInf k σ rs Γ m false fs FΓ iwa (tl₁ tels) Fa (PairInfGo.aEq o)
+        br = fromInf k σ rs Γ m false fs FΓ iwb (tl₂ tels) Fb (PairInfGo.bEq o)
     in d-pair (proj₁ ar) (proj₁ br)
      , subst Frag (sym (PairInfGo.tyEq o)) (f-prod (proj₂ ar) (proj₂ br))
-  fromInf {t = letp e t} k σ rs Γ m hd G FΓ (iw-letp iwe iwt) (f-letp Fe Ft) eq =
+  fromInf {t = letp e t} k σ rs Γ m hd fs FΓ (iw-letp iwe iwt) tels (f-letp Fe Ft) eq =
     let o = letp-inf-open k σ rs Γ m e t hd eq
-        fs = GoodSig.frag G
-        er = fromInf k σ rs Γ m false G FΓ iwe Fe (LetpInfGo.eEq o)
+        er = fromInf k σ rs Γ m false fs FΓ iwe (tl₁ tels) Fe (LetpInfGo.eEq o)
         FA , FB = viewProd-Frag k σ fs (proj₂ er) (LetpInfGo.vpEq o)
         FΓ′ = FragCtx-ext (FragCtx-ext FΓ FA) (Frag-wk FB)
         tr = fromInf k σ (extRec (extRec rs false false) false false)
                      (ext (ext Γ affine (LetpInfGo.A o)) affine (wk (LetpInfGo.B o)))
-                     m false G FΓ′ iwt Ft (LetpInfGo.tEq o)
+                     m false fs FΓ′ iwt (tl₂ tels) Ft (LetpInfGo.tEq o)
         FC = Frag-unren fsuc (LetpInfGo.C o)
                (Frag-unren fsuc (wk (LetpInfGo.C o))
                  (subst Frag (strengthen₂-sound (LetpInfGo.T′ o) (LetpInfGo.stEq o)) (proj₂ tr)))
     in d-letp (proj₁ er) (proj₁ tr)
      , subst Frag (sym (LetpInfGo.tyEq o)) FC
 
-  fromAt {e = lam q A t} {T = T} k σ rs Γ m G FΓ iw@(iw-lam _ _) Fe FT eq =
-    fromLam k σ rs Γ m G FΓ iw Fe FT (lam-path k σ rs Γ m q A t T eq)
-  fromAt k σ rs Γ m G FΓ iw-rfl _ _ _ = at-rfl
-  fromAt {e = pair a b} {T = T} k σ rs Γ m G FΓ (iw-pair iwa iwb) (f-pair Fa Fb) FT eq =
+  fromAt {e = lam q A t} {T = T} k σ rs Γ m fs FΓ iw@(iw-lam _ _) tels Fe FT eq =
+    fromLam k σ rs Γ m fs FΓ iw tels Fe FT (lam-path k σ rs Γ m q A t T eq)
+  fromAt k σ rs Γ m fs FΓ iw-rfl _ _ _ _ = at-rfl
+  fromAt {e = pair a b} {T = T} k σ rs Γ m fs FΓ (iw-pair iwa iwb) tels (f-pair Fa Fb) FT eq =
     let o = pair-chk-open k σ rs Γ m a b T eq
-        fs = GoodSig.frag G
         FA , FB = viewProd-Frag k σ fs FT (PairChkGo.vpEq o)
     in at-pair (viewProd-≈ k σ fs FT (PairChkGo.vpEq o))
-               (fromAt k σ rs Γ m G FΓ iwa Fa FA (PairChkGo.aEq o))
-               (fromAt k σ rs Γ m G FΓ iwb Fb FB (PairChkGo.bEq o))
-  fromAt {e = letp e t} {T = T} k σ rs Γ m G FΓ (iw-letp iwe iwt) (f-letp Fe Ft) FT eq =
+               (fromAt k σ rs Γ m fs FΓ iwa (tl₁ tels) Fa FA (PairChkGo.aEq o))
+               (fromAt k σ rs Γ m fs FΓ iwb (tl₂ tels) Fb FB (PairChkGo.bEq o))
+  fromAt {e = letp e t} {T = T} k σ rs Γ m fs FΓ (iw-letp iwe iwt) tels (f-letp Fe Ft) FT eq =
     let o = letp-chk-open k σ rs Γ m e t T eq
-        fs = GoodSig.frag G
-        er = fromInf k σ rs Γ m false G FΓ iwe Fe (LetpChkGo.eEq o)
+        er = fromInf k σ rs Γ m false fs FΓ iwe (tl₁ tels) Fe (LetpChkGo.eEq o)
         FA , FB = viewProd-Frag k σ fs (proj₂ er) (LetpChkGo.vpEq o)
         FΓ′ = FragCtx-ext (FragCtx-ext FΓ FA) (Frag-wk FB)
     in at-letp (proj₁ er)
                (fromAt k σ (extRec (extRec rs false false) false false)
                        (ext (ext Γ affine (LetpChkGo.A o)) affine (wk (LetpChkGo.B o)))
-                       m G FΓ′ iwt Ft (Frag-wk (Frag-wk FT)) (LetpChkGo.tEq o))
-  fromAt k σ rs Γ m G FΓ iw@iw-var Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-ze Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-su _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-nat Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-one Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-unit Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-empty Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-typ Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-pi _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-app _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-ann _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-def Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-mNat _ _ _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-mEmp _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-mUnit _ _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-dty Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@iw-ctor Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-mData _ _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-idt _ _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-rwt _ _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m G FΓ iw@(iw-prod _ _) Fe FT eq =
-    fromAgainst k σ rs Γ m G FΓ iw Fe FT refl (against-path k σ rs Γ m _ _ eq)
+                       m fs FΓ′ iwt (tl₂ tels) Ft (Frag-wk (Frag-wk FT)) (LetpChkGo.tEq o))
+  fromAt k σ rs Γ m fs FΓ iw@iw-var tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-ze tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-su _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-nat tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-one tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-unit tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-empty tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-typ tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-pi _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-app _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-ann _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-def tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-mNat _ _ _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-mEmp _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-mUnit _ _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-dty tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-ctor tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-mData _ _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-idt _ _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-rwt _ _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@(iw-prod _ _) tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
 
-  fromTy k σ rs Γ G FΓ iw-typ _ _ = d-typ
-  fromTy {t = pi q A B} k σ rs Γ G FΓ (iw-pi iwA iwB) (f-pi FA FB) eq =
+  fromTy k σ rs Γ fs FΓ iw-typ _ _ _ = d-typ
+  fromTy {t = pi q A B} k σ rs Γ fs FΓ (iw-pi iwA iwB) tels (f-pi FA FB) eq =
     let o = ty-open k σ rs Γ q A B eq
-    in d-knd (fromTy k σ rs Γ G FΓ iwA FA (TyGo.dom o))
-             (fromTy k σ (extRec rs false false) (ext Γ q A) G (FragCtx-ext FΓ FA)
-                     iwB FB (TyGo.cod o))
-  fromTy k σ rs Γ G FΓ iw@iw-var ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+    in d-knd (fromTy k σ rs Γ fs FΓ iwA (tl₁ tels) FA (TyGo.dom o))
+             (fromTy k σ (extRec rs false false) (ext Γ q A) fs (FragCtx-ext FΓ FA)
+                     iwB (tl₂ tels) FB (TyGo.cod o))
+  fromTy k σ rs Γ fs FΓ iw@iw-var tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-ze ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-ze tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-su _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-su _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-nat ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-nat tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-one ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-one tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-unit ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-unit tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-empty ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-empty tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-lam _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-lam _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-app _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-app _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-ann _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-ann _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-def ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-def tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-mNat _ _ _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-mNat _ _ _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-mEmp _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-mEmp _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-mUnit _ _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-mUnit _ _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-dty ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-dty tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-ctor ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-ctor tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-mData _ _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-mData _ _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-idt _ _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-idt _ _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@iw-rfl ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@iw-rfl tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-rwt _ _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-rwt _ _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-prod _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-prod _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-pair _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-pair _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ G FΓ iw@(iw-letp _ _) ft eq =
-    proj₁ (fromInf k σ rs Γ spec false G FΓ iw ft
+  fromTy k σ rs Γ fs FΓ iw@(iw-letp _ _) tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
 
-  fromLam {q = q} {A = A} {t = t} {T = T} k σ rs Γ m G FΓ iw@(iw-lam _ _) Fe FT (lp-inf cv) =
-    at-lam-conv (proj₁ (fromInf k σ rs Γ m false G FΓ iw Fe
+  fromLam {q = q} {A = A} {t = t} {T = T} k σ rs Γ m fs FΓ iw@(iw-lam _ _) tels Fe FT (lp-inf cv) =
+    at-lam-conv (proj₁ (fromInf k σ rs Γ m false fs FΓ iw tels Fe
                           (InfEq.ieq (inferEq k σ rs Γ m (lam q A t) T cv))))
-  fromLam {q = q} k σ rs Γ m G FΓ (iw-lam iwA iwt) (f-lam FA Ft) FT (lp-chk {A′ = A′} {B = B} veq teq beq) =
-    let fs  = GoodSig.frag G
-        FA′ = proj₁ (viewPi-Frag k σ fs FT veq)
+  fromLam {q = q} k σ rs Γ m fs FΓ (iw-lam iwA iwt) tels (f-lam FA Ft) FT (lp-chk {A′ = A′} {B = B} veq teq beq) =
+    let FA′ = proj₁ (viewPi-Frag k σ fs FT veq)
         FB  = proj₂ (viewPi-Frag k σ fs FT veq)
     in at-lam (viewPi-≈ k σ fs FT veq)
-              (fromTy k σ rs Γ G FΓ iwA FA teq)
-              (fromAt k σ (lamRec rs) (ext Γ q A′) m G (FragCtx-ext FΓ FA′) iwt Ft FB beq)
+              (fromTy k σ rs Γ fs FΓ iwA (tl₁ tels) FA teq)
+              (fromAt k σ (lamRec rs) (ext Γ q A′) m fs (FragCtx-ext FΓ FA′) iwt (tl₂ tels) Ft FB beq)
 
-  fromAgainst {e = e} {T = T} k σ rs Γ m G FΓ iw Fe FT p (ap-inf cv) =
-    at-else p (proj₁ (fromInf k σ rs Γ m false G FΓ iw Fe
+  fromAgainst {e = e} {T = T} k σ rs Γ m fs FΓ iw tels Fe FT p (ap-inf cv) =
+    at-else p (proj₁ (fromInf k σ rs Γ m false fs FΓ iw tels Fe
                         (InfEq.ieq (inferEq k σ rs Γ m e T cv))))
-  fromAgainst k σ rs Γ m G FΓ iw Fe FT p (ap-ctor veq seq) =
-    let fs = GoodSig.frag G
-        T′ , d , args , wheq , lk , sp , _ , peq , _ = viewData-sound k σ veq
+  fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT p (ap-ctor veq seq) =
+    let T′ , d , args , wheq , lk , sp , _ , peq , _ = viewData-sound k σ veq
         Fargs = proj₂ (Frag-Spine sp (whnf-Frag k σ fs FT wheq))
         Fps   = subst FragL (sym peq) (FragL-take (nparams d) Fargs)
-    in at-else p (proj₁ (fromCtorSpine k σ rs Γ m false d G FΓ Fps lk iw Fe seq))
+    in at-else p (proj₁ (fromCtorSpine k σ rs Γ m false d fs FΓ Fps lk iw tels Fe seq))
 
-  fromCtorSpine {di = di} {params = params} k σ rs Γ m hd d G FΓ Fps lk (iw-ctor {di = di′} {ci = ci}) f-ctor eq
+  fromCtorSpine {di = di} {params = params} k σ rs Γ m hd d fs FΓ Fps lk (iw-ctor {di = di′} {ci = ci}) _ f-ctor eq
     with ctorHead-open k σ rs Γ m di d params di′ ci lk eq
   ... | record { diEq = refl ; c = c ; keq = keq ; ipEq = ipeq } =
-    let fs = GoodSig.frag G
-        Fc = Frag-closed (FragCtors-lookup (proj₂ (FragSig.datas fs di d lk)) keq)
-        tl = Tel-ren fromZero (GoodSig.tel G di d lk ci c keq)
-        _ , Frest , tlR = instParams-tel k σ fs Fc Fps tl ipeq
-    in d-ctor , Frest , tlR , ci , [] , sp-[]
-  fromCtorSpine {di = di} {params = params} k σ rs Γ m hd d G FΓ Fps lk (iw-app {f = f} {a = a} iwf iwa) (f-app Ff Fa) eq =
+    let Fc = Frag-closed (FragCtors-lookup (proj₂ (FragSig.datas fs di d lk)) keq)
+        Frest = instParams-Frag k σ fs Fc Fps ipeq
+    in d-ctor , Frest , ci , [] , sp-[]
+  fromCtorSpine {di = di} {params = params} k σ rs Γ m hd d fs FΓ Fps lk (iw-app {f = f} {a = a} iwf iwa) tels (f-app Ff Fa) eq =
     let h = ctorApp-head k σ rs Γ m di params f a eq
-        df , Fty , tl , ci , as , sp =
-          fromCtorSpine k σ rs Γ m true d G FΓ Fps lk iwf Ff (CtorAppHead.fEq h)
-        p = ctorApp-pi k σ rs Γ m di (nparams d + nidxs d) params f a
-                       (CtorAppHead.ty h) (CtorAppHead.fu h) (CtorAppHead.fEq h) tl Fty eq
+        df , Fty , ci , as , sp =
+          fromCtorSpine k σ rs Γ m true d fs FΓ Fps lk iwf (tl₁ tels) Ff (CtorAppHead.fEq h)
+        p = ctorApp-pi k σ rs Γ m di params f a
+                       (CtorAppHead.ty h) (CtorAppHead.fu h) fs (CtorAppHead.fEq h) Fty eq
         sp′ = sp-snoc sp
-        da = fromAt k σ rs Γ (fieldMode (CtorPiGo.qty p) m) G FΓ iwa Fa (CtorPiGo.domF p) (CtorPiGo.argEq p)
+        da = fromAt k σ rs Γ (fieldMode (CtorPiGo.qty p) m) fs FΓ iwa (tl₂ tels) Fa (CtorPiGo.domF p) (CtorPiGo.argEq p)
     in d-app (ctorCallOk m hd rs sp′) df da
      , subst Frag (sym (CtorPiGo.rEq p)) (Frag-inst (CtorPiGo.codF p) Fa)
-     , subst (Tel di (nparams d + nidxs d)) (sym (CtorPiGo.rEq p)) (Tel-sub _ (CtorPiGo.codTel p))
      , ci , as ++ (a ∷ []) , sp′
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-var _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-ze _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-su _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-nat _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-one _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-unit _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-empty _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-typ _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-pi _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-lam _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-ann _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-def _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-mNat _ _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-mEmp _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-mUnit _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-dty _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-mData _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-idt _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk iw-rfl _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-rwt _ _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-prod _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-pair _ _) _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d G FΓ Fps lk (iw-letp _ _) _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-var _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-ze _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-su _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-nat _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-one _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-unit _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-empty _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-typ _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-lam _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-ann _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-def _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-mNat _ _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-mEmp _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-mUnit _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-dty _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-mData _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-idt _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-rfl _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-rwt _ _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-prod _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-pair _ _) _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-letp _ _) _ _ eq = ⊥-elim (fail≢ok eq)
 
   fromMot {di = di} {params = params} k σ rs Γ G FΓ Fps fi-[] iwP FP eq =
     mot-[] (fromTy k σ (extRec rs false false) (ext Γ affine (appsFrom (dty di) params))
-                   G (FragCtx-ext FΓ (Frag-appsFrom f-dty Fps)) iwP FP eq)
+                   (GoodSig.frag G) (FragCtx-ext FΓ (Frag-appsFrom f-dty Fps)) iwP (λ _ → GoodSig.tel G) FP eq)
   fromMot {di = di} {params = params} {P = P} k σ rs Γ G FΓ Fps (fi-∷ {q = q} {T = T} {ixs = rest} FT Frest) iwP FP eq =
     let o = mot-open k σ rs Γ di q T rest params P eq
     in mot-∷ (fromAt k σ (extRec rs false false) (ext Γ q (closed T)) spec
-                     G (FragCtx-ext FΓ (Frag-closed FT)) iwP FP
+                     (GoodSig.frag G) (FragCtx-ext FΓ (Frag-closed FT)) iwP (λ _ → GoodSig.tel G) FP
                      (Frag-motiveTail di (FragL-++ (FragL-ren fsuc Fps) (fl-∷ f-var fl-[])) Frest)
                      (MotGo.cEq o))
 
@@ -1599,14 +1735,15 @@ mutual
       (br-case k σ rs Γ m di ci sm tl Fty (nparamsOf-ok {σ = σ} {i = di} lk) eq)
 
   fromArmCase {di = di} {ci = ci} k σ rs Γ m d G FΓ lk Fty Fmot Fargs iwb Fb (bc-end sp ip ceq) =
-    aw-end ip (fromAt k σ rs Γ m G FΓ iwb Fb (Frag-armGoal {di = di} {np = nparams d} {ci = ci} sp Fty Fmot Fargs) ceq)
+    aw-end ip (fromAt k σ rs Γ m (GoodSig.frag G) FΓ iwb (λ _ → GoodSig.tel G) Fb
+                      (Frag-armGoal {di = di} {np = nparams d} {ci = ci} sp Fty Fmot Fargs) ceq)
   fromArmCase k σ rs Γ m d G FΓ lk Fty Fmot Fargs iwb Fb (bc-pi refl FA FB tl′ peq) =
     fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iwb Fb peq
 
   fromArmPi {di = di} {ci = ci} {sm = sm} {q = q} {A = A} {B = B} {mot = mot} {args = args}
             k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs (iw-lam {q = q′} {A = A′} {t = t} iwA′ iwt) (f-lam FA′ Ft) eq =
     let o = brPi-open k σ rs Γ m di ci sm q A B q′ A′ t mot args eq
-    in aw-pi (fromTy k σ rs Γ G FΓ iwA′ FA′ (BrPiGo.tyEq o))
+    in aw-pi (fromTy k σ rs Γ (GoodSig.frag G) FΓ iwA′ (λ _ → GoodSig.tel G) FA′ (BrPiGo.tyEq o))
              (fromArm k σ (extRec rs (sm ∧ isDType di A) (sm ∧ isDType di A)) (ext Γ q A)
                       m d G (FragCtx-ext FΓ FA) lk tl′ FB (Frag-wk Fmot)
                       (FragL-++ (FragL-ren fsuc Fargs) (fl-∷ f-var fl-[]))
@@ -1655,4 +1792,143 @@ accepted-single k σ i d ps u lk blk G iw eq =
   δ , single-descends σ i d ps lk blk δ
   where
   FT = proj₁ (FragSig.defs (GoodSig.frag G) i d lk)
-  δ  = fromAt k σ (defRec σ i ps) Vec.[] (Def.dmode d) G nilCtx iw (inWalk-Frag iw) FT eq
+  δ  = fromAt k σ (defRec σ i ps) Vec.[] (Def.dmode d)
+         (GoodSig.frag G) nilCtx iw (λ _ → GoodSig.tel G) (inWalk-Frag iw) FT eq
+
+-- Outside mData (hasMData iw ≡ false, covering #417's fragment plus
+-- constructor spines, dty, ctor, mEmp, mUnit, products, pairs, letp,
+-- identity, and rewrite), FragSig alone suffices: GoodSig.tel is not
+-- consulted.
+accepted-single-frag : ∀ k σ i (d : Def) ps (u : UseVec 0)
+  → (lk : lookupDef σ i ≡ ok d)
+  → component σ i ≡ i ∷ []
+  → (fs : FragSig σ)
+  → (iw : InWalk (Def.dbody d))
+  → hasMData iw ≡ false
+  → check k σ (defRec σ i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → Σ (At σ (Def.dmode d) (defRec σ i ps) (Def.dbody d) (Def.dtype d)) λ δ →
+      DefDescends σ i × CallsA δ
+accepted-single-frag k σ i d ps u lk blk fs iw noMD eq =
+  δ , single-descends σ i d ps lk blk δ
+  where
+  FT = proj₁ (FragSig.defs fs i d lk)
+  δ  = fromAt k σ (defRec σ i ps) Vec.[] (Def.dmode d)
+         fs nilCtx iw (λ md → ⊥-elim (false≢true (trans (sym noMD) md))) (inWalk-Frag iw) FT eq
+
+------------------------------------------------------------------------
+-- GoodSig.tel is necessary once mData is in InWalk. In nonTelSig, Data 0
+-- has one constructor whose type is def 1, and def 1 unfolds in whnf to
+-- Π (_ : D0) → D0 (checkDatas rejects Data 0, so GoodSig fails, while
+-- FragSig holds). check at defRec accepts def 0 with component [0],
+-- unfolding def 1 in checkBr and marking the field variable in
+-- RecSt.smaller, whereas Arm on def 1 can only take aw-end (whose At
+-- enters lam via lamRec, leaving smaller false on the recursive call).
+------------------------------------------------------------------------
+
+private
+  nonTelBody : Tm 0
+  nonTelBody =
+    lam affine (dty 0)
+      (mData (var fzero) nat (0 ∷ [])
+        (lam affine (dty 0) (app (def 0) (var fzero)) ∷ []))
+
+  nonTelDef0 : Def
+  nonTelDef0 = mkDef "step" run (pi affine (dty 0) nat) nonTelBody
+
+  nonTelDef1 : Def
+  nonTelDef1 = mkDef "WrapTy" spec typ (pi affine (dty 0) (dty 0))
+
+  nonTelData : DataDecl
+  nonTelData = mkData "Box" [] [] (mkCtor "wrap" (def 1) ∷ [])
+
+  nonTelSig : Sig
+  nonTelSig = mkSig (nonTelData ∷ []) (nonTelDef0 ∷ nonTelDef1 ∷ [])
+
+  nonTel-frag : FragSig nonTelSig
+  FragSig.defs nonTel-frag zero .nonTelDef0 refl =
+    f-pi f-dty f-nat
+    , f-lam f-dty (f-mData f-var f-nat (fl-∷ (f-lam f-dty (f-app f-def f-var)) fl-[]))
+  FragSig.defs nonTel-frag (suc zero) .nonTelDef1 refl = f-typ , f-pi f-dty f-dty
+  FragSig.defs nonTel-frag (suc (suc _)) _ ()
+  FragSig.datas nonTel-frag zero .nonTelData refl = fi-[] , fc-∷ f-def fc-[]
+  FragSig.datas nonTel-frag (suc _) _ ()
+
+  nil-not-snoc : ∀ {σ m n} (as : List (Tm n)) {a} → σ ⊢[ m ] [] ≈L (as ++ (a ∷ [])) → ⊥
+  nil-not-snoc [] ()
+  nil-not-snoc (_ ∷ _) ()
+
+  no-clash-dty : ∀ {n} {is : List (Tm n)} → Clash nonTelSig 0 is (dty 0) → ⊥
+  no-clash-dty (cl-pi c _) = ≈-Spine-shape dh-dty sp-[] h-pi c
+  no-clash-dty (cl-end sp-[] _ ())
+  no-clash-dty (cl-end (sp-snoc {as = as} sp) c _) =
+    nil-not-snoc as (proj₂ (≈-dty-inj sp-[] (sp-snoc sp) c))
+
+  no-clash-def1 : ∀ {n} {is : List (Tm n)} → Clash nonTelSig 0 is (def 1) → ⊥
+  no-clash-def1 cl with Clash-≈ (≈-step (⇛-δ {d = nonTelDef1} refl refl)) cl
+  ... | cl-end sp c _ = ≈-Spine-shape dh-dty sp h-pi (≈-sym c)
+  ... | cl-pi c cl′ = no-clash-dty (Clash-≈ (≈-sym (proj₂ (proj₂ (≈-pi-inj c)))) cl′)
+
+  no-call-lam2 :
+    let rs₂ = lamRec (lamRec (defRec nonTelSig 0 (0 ∷ [])))
+    in CallOk run false rs₂ (app (def 0) (var fzero)) → ⊥
+  no-call-lam2 (co-hd ())
+  no-call-lam2 (co-coind () _)
+  no-call-lam2 (co-go (hk-out ()))
+  no-call-lam2 (co-go (hk-ndef ()))
+  no-call-lam2 (co-go (hk-in _ refl refl (ps-small ())))
+  no-call-lam2 (co-go (hk-in _ refl refl (ps-early _ ())))
+
+  no-desc-body :
+    let rs₂ = lamRec (lamRec (defRec nonTelSig 0 (0 ∷ [])))
+    in Descends nonTelSig run false rs₂ (app (def 0) (var fzero)) → ⊥
+  no-desc-body (d-app cok _ _) = no-call-lam2 cok
+
+  no-at-arm :
+    let rs₁ = lamRec (defRec nonTelSig 0 (0 ∷ []))
+    in ∀ {T} → At nonTelSig run rs₁ (lam affine (dty 0) (app (def 0) (var fzero))) T → ⊥
+  no-at-arm (at-else () _)
+  no-at-arm (at-lam _ _ (at-else _ d)) = no-desc-body d
+  no-at-arm (at-lam-conv (d-lam _ d)) = no-desc-body d
+
+  no-brs :
+    let rs₁ = lamRec (defRec nonTelSig 0 (0 ∷ []))
+    in ∀ {params is mot}
+       → Brs nonTelSig run rs₁ 0 true 0 params is mot 0
+             (DataDecl.ctors nonTelData)
+             (lam affine (dty 0) (app (def 0) (var fzero)) ∷ [])
+       → ⊥
+  no-brs {params = _ ∷ _} (brs-clash () _ _ _)
+  no-brs {params = []} (brs-clash refl cl _ _) = no-clash-def1 cl
+  no-brs {params = _ ∷ _} (brs-live () _ _)
+  no-brs {params = []} (brs-live refl (aw-end _ at) _) = no-at-arm at
+
+  no-desc-mdata :
+    let rs₁ = lamRec (defRec nonTelSig 0 (0 ∷ []))
+    in Descends nonTelSig run false rs₁
+         (mData (var fzero) nat (0 ∷ [])
+           (lam affine (dty 0) (app (def 0) (var fzero)) ∷ []))
+       → ⊥
+  no-desc-mdata (d-mData {di = zero} refl _ _ brs) = no-brs brs
+  no-desc-mdata (d-mData {di = suc _} () _ _ _)
+
+mData-needs-tel :
+  ∃ λ σ → ∃ λ (d : Def) →
+    (lookupDef σ 0 ≡ ok d)
+    × (component σ 0 ≡ 0 ∷ [])
+    × FragSig σ
+    × InWalk (Def.dbody d)
+    × (check 20 σ (defRec σ 0 (0 ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok Vec.[])
+    × (At σ (Def.dmode d) (defRec σ 0 (0 ∷ [])) (Def.dbody d) (Def.dtype d) → ⊥)
+mData-needs-tel =
+  nonTelSig , nonTelDef0
+  , refl
+  , refl
+  , nonTel-frag
+  , iw-lam iw-dty (iw-mData iw-var iw-nat (iwl-∷ (iw-lam iw-dty (iw-app iw-def iw-var)) iwl-[]))
+  , refl
+  , no-top
+  where
+  no-top : At nonTelSig run (defRec nonTelSig 0 (0 ∷ [])) nonTelBody (pi affine (dty 0) nat) → ⊥
+  no-top (at-else () _)
+  no-top (at-lam _ _ (at-else _ d)) = no-desc-mdata d
+  no-top (at-lam-conv (d-lam _ d)) = no-desc-mdata d
