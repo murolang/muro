@@ -37,12 +37,12 @@ defmodule Muro.Emit.AsmBcat do
   Build the byte-concatenation plan for `funs`.
 
   Returns a map with:
-    * `:funs` — `MapSet` of function names that use a buffer (`valid_bcat`)
-    * `:refused` — `MapSet` of exported non-`:slice` functions that reach `:bcat`
-    * `:called` — `MapSet` of functions called internally (by `:call` or `:bfold`)
-    * `:stream` — `MapSet` of direct-streaming `:slice` builders
-    * `:buf_labels` — map from function name in `:funs` to its internal `cur_ptr` label
-    * `:bounds` — map from exported builder name to `%{len: n, buf: m}` when bounded
+    * `:funs`: `MapSet` of function names that use a buffer (`valid_bcat`)
+    * `:refused`: `MapSet` of exported non-`:slice` functions that reach `:bcat`
+    * `:called`: `MapSet` of functions called internally (by `:call` or `:bfold`)
+    * `:stream`: `MapSet` of direct-streaming `:slice` builders
+    * `:buf_labels`: map from function name in `:funs` to its internal `cur_ptr` label
+    * `:bounds`: map from exported builder name to `%{len: n, buf: m}` when bounded
   """
   def plan(funs, names, reserved, reps)
       when is_list(funs) and is_map(names) and is_list(reserved) and is_map(reps) do
