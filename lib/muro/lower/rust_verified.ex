@@ -1,0 +1,952 @@
+defmodule Muro.Lower.RustVerified do
+  @moduledoc """
+  Untrusted Elixir adapter and target-term printer around the verified Muro
+  Rust-lowering core (`Muro.Lower.RustVerified.RustCore`, emitted from
+  `examples/lower-rust-verified/rust-core.muro`).
+
+  Trust boundary:
+  - `Muro.Lower.Rust.Lexer` and `Muro.Lower.Rust.Parser` (Rust text -> syntax tree): untrusted.
+  - `adapt_items/1` (parser syntax tree -> Muro `PProg` data value): untrusted.
+  - `Muro.Lower.RustVerified.RustCore` (`resolve_pexpr`, `infer_rust`, `translate_expr`,
+    `translate_fn`, `lower_pexpr`, `lower_pfn`, `lower_pprog`): emitted from Muro `run`
+    definitions whose core translation `translate-expr` / `translate-fn` is proved
+    semantics-preserving in `examples/lower-rust-verified/rust-core.muro`.
+  - `print_tprog/3` (target `TProg` data value -> Muro `.muro` source text): untrusted.
+  """
+
+  alias Muro.Lower.Rust.{Names, Parser}
+  alias Muro.Lower.RustVerified.RustCore
+
+  @u64_max 18_446_744_073_709_551_615
+  @i64_min_abs 9_223_372_036_854_775_808
+  @unsupported_int_suffixes MapSet.new(~w(i8 i16 i32 i128 isize u16 u128 usize))
+
+  @wrapping_bin_ops %{
+    "wrapping_add" => :rwAdd,
+    "wrapping_sub" => :rwSub,
+    "wrapping_mul" => :rwMul
+  }
+
+  @checked_bin_ops %{
+    "checked_add" => :rcAdd,
+    "checked_sub" => :rcSub,
+    "checked_mul" => :rcMul,
+    "checked_div" => :rcDiv,
+    "checked_rem" => :rcRem
+  }
+
+  @bit_bin_ops %{
+    bitand: :rbAnd,
+    bitor: :rbOr,
+    bitxor: :rbXor
+  }
+
+  @cmp_ops %{
+    eq: :rcmpEq,
+    ne: :rcmpNe,
+    lt: :rcmpLt,
+    le: :rcmpLe,
+    gt: :rcmpGt,
+    ge: :rcmpGe
+  }
+
+  @doc """
+  Parse Rust source with the PR #544 parser, adapt first-slice items to Muro's
+  `PProg`, run the emitted verified translator `RustCore.lower_pprog/1`, and
+  print Muro `.muro` source text.
+  """
+  @spec lower(String.t(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def lower(source, opts \\ []) when is_binary(source) do
+    with {:ok, items} <- Parser.parse(source) do
+      lower_items(items, opts)
+    end
+  end
+
+  @doc """
+  Lower already-parsed PR #544 syntax-tree items through `RustCore.lower_pprog/1`
+  and print Muro `.muro` source text.
+  """
+  @spec lower_items([term()], keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def lower_items(items, opts \\ []) when is_list(items) do
+    with {:ok, {pprog, top_names}} <- adapt_items(items),
+         {:ok, tprog} <- run_verified_lowerer(pprog) do
+      {:ok, print_tprog(tprog, top_names, opts)}
+    end
+  end
+
+  defp run_verified_lowerer(pprog) do
+    case RustCore.lower_pprog(pprog) do
+      {:someTProg, tprog} -> {:ok, tprog}
+      :noTProg -> {:error, "verified Muro type-checker/elaborator rejected program"}
+    end
+  end
+
+  # -- Untrusted Adapter: PR #544 Parser AST -> Muro PProg --------------------
+
+  @doc """
+  Convert first-slice PR #544 parser AST items (`:const` and `:fn`) into a Muro
+  `PProg` data value and the set of claimed top-level Muro definition names.
+  """
+  @spec adapt_items([term()]) :: {:ok, {term(), MapSet.t(String.t())}} | {:error, String.t()}
+  def adapt_items(items) when is_list(items) do
+    with {:ok, raw} <- collect_first_slice_items(items),
+         {const_names, fn_names, top_names} <- assign_top_names(raw),
+         {:ok, const_pfns} <- adapt_consts(raw, const_names),
+         {:ok, fn_pfns} <- adapt_fns(raw, fn_names) do
+      pprog = list_to_pprog(const_pfns ++ fn_pfns)
+      {:ok, {pprog, top_names}}
+    end
+  end
+
+  defp collect_first_slice_items(items) do
+    init = %{const_order: [], consts: %{}, fn_order: [], fns: %{}}
+
+    Enum.reduce_while(items, {:ok, init}, fn item, {:ok, acc} ->
+      case item do
+        {:struct, %{name: name, span: span}} ->
+          {:halt, err(span, "struct '#{name}' is outside the first verified slice")}
+
+        {:enum, %{name: name, span: span}} ->
+          {:halt, err(span, "enum '#{name}' is outside the first verified slice")}
+
+        {:const, %{name: name, span: span} = decl} ->
+          if Map.has_key?(acc.consts, name) or Map.has_key?(acc.fns, name) do
+            {:halt, err(span, "duplicate declaration '#{name}'")}
+          else
+            {:cont,
+             {:ok,
+              %{
+                acc
+                | const_order: acc.const_order ++ [name],
+                  consts: Map.put(acc.consts, name, decl)
+              }}}
+          end
+
+        {:fn, %{name: name, span: span} = decl} ->
+          if Map.has_key?(acc.consts, name) or Map.has_key?(acc.fns, name) do
+            {:halt, err(span, "duplicate declaration '#{name}'")}
+          else
+            {:cont,
+             {:ok,
+              %{
+                acc
+                | fn_order: acc.fn_order ++ [name],
+                  fns: Map.put(acc.fns, name, decl)
+              }}}
+          end
+      end
+    end)
+  end
+
+  defp assign_top_names(raw) do
+    taken = MapSet.new()
+
+    {const_names, taken} =
+      Enum.reduce(raw.const_order, {%{}, taken}, fn name, {map, tk} ->
+        {mname, tk} = Names.claim(Names.def_base(name), tk)
+        {Map.put(map, name, mname), tk}
+      end)
+
+    {fn_names, taken} =
+      Enum.reduce(raw.fn_order, {%{}, taken}, fn name, {map, tk} ->
+        {mname, tk} = Names.claim(Names.def_base(name), tk)
+        {Map.put(map, name, mname), tk}
+      end)
+
+    {const_names, fn_names, taken}
+  end
+
+  defp adapt_consts(raw, const_names) do
+    top_decls = MapSet.new(raw.const_order ++ raw.fn_order)
+
+    Enum.reduce_while(raw.const_order, {:ok, []}, fn name, {:ok, acc} ->
+      decl = Map.fetch!(raw.consts, name)
+      mname = Map.fetch!(const_names, name)
+
+      with {:ok, rty} <- adapt_type(decl.type),
+           env = %{stack: [], tail?: false, top_decls: top_decls},
+           {:ok, body_p} <- adapt_expr(env, decl.value) do
+        pfn = {:mkPFn, true, mname, :paramNil, rty, body_p}
+        {:cont, {:ok, [pfn | acc]}}
+      else
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      err -> err
+    end
+  end
+
+  defp adapt_fns(raw, fn_names) do
+    top_decls = MapSet.new(raw.const_order ++ raw.fn_order)
+
+    Enum.reduce_while(raw.fn_order, {:ok, []}, fn name, {:ok, acc} ->
+      decl = Map.fetch!(raw.fns, name)
+      mname = Map.fetch!(fn_names, name)
+
+      with :ok <- check_unique_params(decl.params, name),
+           {:ok, {rparams, stack}} <- adapt_params(decl.params),
+           {:ok, ret_rty} <- adapt_type(decl.ret),
+           env = %{stack: stack, tail?: true, top_decls: top_decls},
+           {:ok, body_p} <- adapt_expr(env, decl.body) do
+        pfn = {:mkPFn, false, mname, list_to_param_list(rparams), ret_rty, body_p}
+        {:cont, {:ok, [pfn | acc]}}
+      else
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      err -> err
+    end
+  end
+
+  defp check_unique_params(params, fn_name) do
+    Enum.reduce_while(params, MapSet.new(), fn %{name: pname, span: span}, seen ->
+      cond do
+        pname == "_" ->
+          {:cont, seen}
+
+        MapSet.member?(seen, pname) ->
+          {:halt, err(span, "duplicate parameter '#{pname}' in function '#{fn_name}'")}
+
+        true ->
+          {:cont, MapSet.put(seen, pname)}
+      end
+    end)
+    |> case do
+      {:error, _} = e -> e
+      _ -> :ok
+    end
+  end
+
+  # Note: `params-to-ctx` pushes parameters left-to-right onto an accumulator,
+  # so the last parameter is at de Bruijn index 0.
+  defp adapt_params(params) do
+    Enum.reduce_while(params, {:ok, {[], []}}, fn %{name: pname, type: pty},
+                                                  {:ok, {acc_ps, stack}} ->
+      case adapt_type(pty) do
+        {:ok, rty} ->
+          if pname == "_" do
+            {:cont, {:ok, {[{:mkRParam, false, "_", rty} | acc_ps], [:anon | stack]}}}
+          else
+            {:cont, {:ok, {[{:mkRParam, true, pname, rty} | acc_ps], [{:var, pname} | stack]}}}
+          end
+
+        {:error, _} = e ->
+          {:halt, e}
+      end
+    end)
+    |> case do
+      {:ok, {rev_ps, stack}} -> {:ok, {Enum.reverse(rev_ps), stack}}
+      err -> err
+    end
+  end
+
+  defp adapt_type({:u8, _}), do: {:ok, {:rtyInt, :wU8}}
+  defp adapt_type({:u32, _}), do: {:ok, {:rtyInt, :wU32}}
+  defp adapt_type({:u64, _}), do: {:ok, {:rtyInt, :wU64}}
+  defp adapt_type({:i64, _}), do: {:ok, {:rtyInt, :wI64}}
+  defp adapt_type({:bool, _}), do: {:ok, :rtyBool}
+  defp adapt_type({:unit, _}), do: {:ok, :rtyUnit}
+
+  defp adapt_type({:option, inner, span}) do
+    case adapt_type(inner) do
+      {:ok, {:rtyInt, w}} ->
+        {:ok, {:rtyOpt, w}}
+
+      {:ok, _} ->
+        err(
+          span,
+          "only Option<u8>, Option<u32>, Option<u64>, and Option<i64> are in the first verified slice"
+        )
+
+      {:error, _} = e ->
+        e
+    end
+  end
+
+  defp adapt_type({:box, _, span}),
+    do: err(span, "Box<T> is outside the first verified slice")
+
+  defp adapt_type({:tuple, _, span}),
+    do: err(span, "tuple types are outside the first verified slice")
+
+  defp adapt_type({:named, name, span}),
+    do: err(span, "user-defined type '#{name}' is outside the first verified slice")
+
+  defp adapt_expr(env, {:paren, inner, _}), do: adapt_expr(env, inner)
+  defp adapt_expr(_env, {:bool_lit, b, _}), do: {:ok, {:pBool, b}}
+  defp adapt_expr(_env, {:unit_lit, _}), do: {:ok, :pUnit}
+
+  defp adapt_expr(_env, {:int_lit, n, suf, span}) do
+    with {:ok, opt_w} <- adapt_pos_suffix(suf, span) do
+      if n >= 0 and n <= @u64_max do
+        {:ok, {:pPosLit, opt_w, n}}
+      else
+        err(span, "integer literal '#{n}' exceeds 64-bit unsigned range")
+      end
+    end
+  end
+
+  defp adapt_expr(_env, {:neg_lit, n, suf, span}) do
+    with {:ok, opt_w} <- adapt_neg_suffix(suf, span) do
+      if n >= 0 and n <= @i64_min_abs do
+        {:ok, {:pNegLit, opt_w, n}}
+      else
+        err(span, "integer literal '-#{n}' is out of range for i64")
+      end
+    end
+  end
+
+  defp adapt_expr(_env, {:var, "None", _}), do: {:ok, :pNone}
+  defp adapt_expr(_env, {:path, "Option", "None", _}), do: {:ok, :pNone}
+
+  defp adapt_expr(env, {:var, name, span}) do
+    case lookup_de_bruijn(env.stack, name, 0) do
+      {:ok, idx} ->
+        {:ok, {:pVar, idx}}
+
+      :none ->
+        if MapSet.member?(env.top_decls, name) do
+          err(
+            span,
+            "references/calls between top-level items ('#{name}') are outside the first verified slice"
+          )
+        else
+          err(span, "unknown variable '#{name}'")
+        end
+    end
+  end
+
+  defp adapt_expr(env, {:call, "Some", args, span}) do
+    adapt_some_call(%{env | tail?: false}, args, span)
+  end
+
+  defp adapt_expr(env, {:path_call, "Option", "Some", args, span}) do
+    adapt_some_call(%{env | tail?: false}, args, span)
+  end
+
+  defp adapt_expr(_env, {:call, name, _args, span}) do
+    err(span, "calls between functions ('#{name}(...)') are outside the first verified slice")
+  end
+
+  defp adapt_expr(_env, {:path_call, left, right, _args, span}) do
+    err(span, "'#{left}::#{right}(...)' is outside the first verified slice")
+  end
+
+  defp adapt_expr(_env, {:path, left, right, span}) do
+    err(span, "'#{left}::#{right}' is outside the first verified slice")
+  end
+
+  defp adapt_expr(env, {:not, inner, _}) do
+    with {:ok, p_inner} <- adapt_expr(%{env | tail?: false}, inner) do
+      {:ok, {:pNot, p_inner}}
+    end
+  end
+
+  defp adapt_expr(env, {:bin, op, lhs, rhs, _}) when op in [:and, :or] do
+    arg_env = %{env | tail?: false}
+    rop = if op == :and, do: :rboolAnd, else: :rboolOr
+
+    with {:ok, pl} <- adapt_expr(arg_env, lhs),
+         {:ok, pr} <- adapt_expr(arg_env, rhs) do
+      {:ok, {:pBoolBin, rop, pl, pr}}
+    end
+  end
+
+  defp adapt_expr(env, {:bin, op, lhs, rhs, _}) when is_map_key(@bit_bin_ops, op) do
+    arg_env = %{env | tail?: false}
+    rop = Map.fetch!(@bit_bin_ops, op)
+
+    with {:ok, pl} <- adapt_expr(arg_env, lhs),
+         {:ok, pr} <- adapt_expr(arg_env, rhs) do
+      {:ok, {:pBitBin, rop, pl, pr}}
+    end
+  end
+
+  defp adapt_expr(env, {:bin, op, lhs, rhs, _}) when is_map_key(@cmp_ops, op) do
+    arg_env = %{env | tail?: false}
+    rop = Map.fetch!(@cmp_ops, op)
+
+    with {:ok, pl} <- adapt_expr(arg_env, lhs),
+         {:ok, pr} <- adapt_expr(arg_env, rhs) do
+      {:ok, {:pCmp, rop, pl, pr}}
+    end
+  end
+
+  defp adapt_expr(env, {:method_call, recv, mname, args, span}) do
+    arg_env = %{env | tail?: false}
+
+    cond do
+      mname == "wrapping_neg" ->
+        if args != [] do
+          err(span, "method 'wrapping_neg' expects 0 arguments, got #{length(args)}")
+        else
+          with {:ok, precv} <- adapt_expr(arg_env, recv) do
+            {:ok, {:pWrapNeg, precv}}
+          end
+        end
+
+      Map.has_key?(@wrapping_bin_ops, mname) ->
+        if length(args) != 1 do
+          err(span, "method '#{mname}' expects 1 argument, got #{length(args)}")
+        else
+          [arg] = args
+          rop = Map.fetch!(@wrapping_bin_ops, mname)
+
+          with {:ok, pl} <- adapt_expr(arg_env, recv),
+               {:ok, pr} <- adapt_expr(arg_env, arg) do
+            {:ok, {:pWrapBin, rop, pl, pr}}
+          end
+        end
+
+      Map.has_key?(@checked_bin_ops, mname) ->
+        if length(args) != 1 do
+          err(span, "method '#{mname}' expects 1 argument, got #{length(args)}")
+        else
+          [arg] = args
+          rop = Map.fetch!(@checked_bin_ops, mname)
+
+          with {:ok, pl} <- adapt_expr(arg_env, recv),
+               {:ok, pr} <- adapt_expr(arg_env, arg) do
+            {:ok, {:pCheckBin, rop, pl, pr}}
+          end
+        end
+
+      true ->
+        err(
+          span,
+          "method call '.#{mname}(...)' is not supported (only integer wrapping_{add,sub,mul,neg} and checked_{add,sub,mul,div,rem} are supported)"
+        )
+    end
+  end
+
+  defp adapt_expr(env, {:return, expr_or_nil, span}) do
+    if not env.tail? do
+      err(span, "non-tail 'return' is not supported")
+    else
+      case expr_or_nil do
+        nil -> {:ok, :pUnit}
+        expr -> adapt_expr(%{env | tail?: false}, expr)
+      end
+    end
+  end
+
+  defp adapt_expr(env, {:if, cond_e, then_b, else_b, _}) do
+    with {:ok, pc} <- adapt_expr(%{env | tail?: false}, cond_e),
+         {:ok, pt} <- adapt_expr(env, then_b),
+         {:ok, pe} <-
+           (case else_b do
+              nil -> {:ok, :pUnit}
+              other -> adapt_expr(env, other)
+            end) do
+      {:ok, {:pIf, pc, pt, pe}}
+    end
+  end
+
+  defp adapt_expr(env, {:block, stmts, tail_expr, span}) do
+    {stmts, tail_expr} = promote_trailing_return(stmts, tail_expr)
+    adapt_block_stmts(env, stmts, tail_expr, span)
+  end
+
+  defp adapt_expr(env, {:match, scrut, arms, span}) do
+    with {:ok, p_scrut} <- adapt_expr(%{env | tail?: false}, scrut) do
+      adapt_match(env, p_scrut, arms, span)
+    end
+  end
+
+  defp adapt_expr(_env, {tag, _, span}) when tag in [:deref, :tuple_lit],
+    do: err(span, "'#{tag}' is outside the first verified slice")
+
+  defp adapt_expr(_env, {tag, _, _, span}) when tag in [:field, :tuple_index],
+    do: err(span, "'#{tag}' is outside the first verified slice")
+
+  defp adapt_expr(_env, {tag, _, _, _, span}) when tag in [:struct_lit, :variant_struct_lit],
+    do: err(span, "'#{tag}' is outside the first verified slice")
+
+  defp adapt_some_call(env, [arg], _span) do
+    with {:ok, p_arg} <- adapt_expr(env, arg) do
+      {:ok, {:pSome, p_arg}}
+    end
+  end
+
+  defp adapt_some_call(_env, args, span) do
+    err(span, "Some expects 1 argument, got #{length(args)}")
+  end
+
+  defp promote_trailing_return(stmts, nil) when stmts != [] do
+    case List.last(stmts) do
+      {:expr_stmt, {:return, _, _} = ret_e, _} -> {Enum.drop(stmts, -1), ret_e}
+      _ -> {stmts, nil}
+    end
+  end
+
+  defp promote_trailing_return(stmts, tail_expr), do: {stmts, tail_expr}
+
+  defp adapt_block_stmts(_env, [], nil, _span), do: {:ok, :pUnit}
+  defp adapt_block_stmts(env, [], tail_expr, _span), do: adapt_expr(env, tail_expr)
+
+  defp adapt_block_stmts(_env, [{:expr_stmt, {:return, _, rspan}, _} | _], _tail, _bspan) do
+    err(rspan, "non-tail 'return' is not supported")
+  end
+
+  defp adapt_block_stmts(env, [{:expr_stmt, expr, _} | rest], tail_expr, bspan) do
+    with {:ok, p_rhs} <- adapt_expr(%{env | tail?: false}, expr),
+         env2 = %{env | stack: [:anon | env.stack]},
+         {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
+      {:ok, {:pLet, false, "_", :noRTy, p_rhs, p_body}}
+    end
+  end
+
+  defp adapt_block_stmts(env, [{:let, pat, ann_ast, rhs, lspan} | rest], tail_expr, bspan) do
+    ann_res =
+      case ann_ast do
+        nil -> {:ok, :noRTy}
+        ast -> with {:ok, rty} <- adapt_type(ast), do: {:ok, {:someRTy, rty}}
+      end
+
+    with {:ok, opt_ann} <- ann_res,
+         {:ok, p_rhs} <- adapt_expr(%{env | tail?: false}, rhs) do
+      case pat do
+        {:ident_pat, "None", pspan} ->
+          err(pspan, "refutable pattern 'None' in 'let' is not supported")
+
+        {:ident_pat, name, _} ->
+          env2 = %{env | stack: [{:var, name} | env.stack]}
+
+          with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
+            {:ok, {:pLet, true, name, opt_ann, p_rhs, p_body}}
+          end
+
+        {:wild, _} ->
+          env2 = %{env | stack: [:anon | env.stack]}
+
+          with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
+            {:ok, {:pLet, false, "_", opt_ann, p_rhs, p_body}}
+          end
+
+        {:unit_pat, _} ->
+          env2 = %{env | stack: [:anon | env.stack]}
+
+          with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
+            {:ok, {:pLet, false, "_", opt_ann, p_rhs, p_body}}
+          end
+
+        _ ->
+          err(lspan, "destructuring patterns in 'let' are outside the first verified slice")
+      end
+    end
+  end
+
+  defp adapt_match(env, p_scrut, arms, span) do
+    expanded = expand_top_or_arms(arms)
+
+    if option_arms?(expanded) do
+      adapt_opt_match(env, p_scrut, expanded, span)
+    else
+      adapt_int_match(env, p_scrut, expanded, span)
+    end
+  end
+
+  defp expand_top_or_arms(arms) do
+    Enum.flat_map(arms, fn %{pat: pat, body: body, span: span} = arm ->
+      case pat do
+        {:or_pat, subpats, _} ->
+          Enum.map(subpats, fn sp -> %{pat: sp, body: body, span: span} end)
+
+        _ ->
+          [arm]
+      end
+    end)
+  end
+
+  defp option_arms?(arms) do
+    Enum.any?(arms, fn %{pat: pat} -> opt_some_pat?(pat) or opt_none_pat?(pat) end)
+  end
+
+  defp opt_some_pat?({:tuple_struct_pat, "Some", _, _}), do: true
+  defp opt_some_pat?({:variant_tuple_pat, "Option", "Some", _, _}), do: true
+  defp opt_some_pat?(_), do: false
+
+  defp opt_none_pat?({:ident_pat, "None", _}), do: true
+  defp opt_none_pat?({:variant_unit_pat, "Option", "None", _}), do: true
+  defp opt_none_pat?(_), do: false
+
+  defp adapt_opt_match(env, p_scrut, [arm1, arm2 | _], span) do
+    cond do
+      opt_some_pat?(arm1.pat) and (opt_none_pat?(arm2.pat) or match?({:wild, _}, arm2.pat)) ->
+        with {:ok, {has_var, vname, some_env}} <- extract_some_binder(env, arm1.pat, arm1.span),
+             {:ok, p_some} <- adapt_expr(some_env, arm1.body),
+             {:ok, p_none} <- adapt_expr(env, arm2.body) do
+          {:ok, {:pMatchOpt, p_scrut, has_var, vname, p_some, p_none}}
+        end
+
+      opt_none_pat?(arm1.pat) and opt_some_pat?(arm2.pat) ->
+        with {:ok, p_none} <- adapt_expr(env, arm1.body),
+             {:ok, {has_var, vname, some_env}} <- extract_some_binder(env, arm2.pat, arm2.span),
+             {:ok, p_some} <- adapt_expr(some_env, arm2.body) do
+          {:ok, {:pMatchOptRev, p_scrut, p_none, has_var, vname, p_some}}
+        end
+
+      opt_none_pat?(arm1.pat) and match?({:wild, _}, arm2.pat) ->
+        with {:ok, p_none} <- adapt_expr(env, arm1.body),
+             {:ok, p_some} <- adapt_expr(env, arm2.body) do
+          {:ok, {:pMatchOptRev, p_scrut, p_none, false, "v", p_some}}
+        end
+
+      true ->
+        err(
+          span,
+          "first-slice Option match requires exhaustive Some(x)/Some(_) and None/_ arms without nested sub-patterns"
+        )
+    end
+  end
+
+  defp adapt_opt_match(_env, _p_scrut, _arms, span) do
+    err(span, "non-exhaustive match on Option; provide both Some(...) and None arms")
+  end
+
+  defp extract_some_binder(env, pat, span) do
+    subpats =
+      case pat do
+        {:tuple_struct_pat, "Some", ps, _} -> ps
+        {:variant_tuple_pat, "Option", "Some", ps, _} -> ps
+      end
+
+    case subpats do
+      [{:wild, _}] ->
+        {:ok, {false, "v", env}}
+
+      [{:ident_pat, "None", pspan}] ->
+        err(pspan, "nested Option pattern 'Some(None)' is outside the first verified slice")
+
+      [{:ident_pat, name, _}] ->
+        {:ok, {true, name, %{env | stack: [{:var, name} | env.stack]}}}
+
+      [_] ->
+        err(span, "nested patterns inside Some(...) are outside the first verified slice")
+
+      _ ->
+        err(span, "Some pattern expects 1 sub-pattern, got #{length(subpats)}")
+    end
+  end
+
+  defp adapt_int_match(env, p_scrut, arms, span) do
+    with {:ok, p_arms} <- build_int_arms(env, arms, MapSet.new(), span) do
+      {:ok, {:pMatchInt, p_scrut, p_arms}}
+    end
+  end
+
+  defp build_int_arms(_env, [], _seen, span) do
+    err(span, "non-exhaustive match on integer; add a wildcard '_' or variable catch-all arm")
+  end
+
+  defp build_int_arms(env, [%{pat: pat, body: body, span: aspan} | rest], seen, mspan) do
+    case pat do
+      {:wild, _} ->
+        with {:ok, p_def} <- adapt_expr(env, body) do
+          {:ok, {:pIntWild, p_def}}
+        end
+
+      {:ident_pat, name, _} ->
+        env2 = %{env | stack: [{:var, name} | env.stack]}
+
+        with {:ok, p_def} <- adapt_expr(env2, body) do
+          {:ok, {:pIntBind, name, p_def}}
+        end
+
+      {:int_pat, n, suf, pspan} ->
+        with {:ok, opt_w} <- adapt_pos_suffix(suf, pspan),
+             :ok <-
+               if(n >= 0 and n <= @u64_max,
+                 do: :ok,
+                 else: err(pspan, "integer pattern '#{n}' exceeds 64-bit unsigned range")
+               ) do
+          key = {:pos, n}
+
+          if MapSet.member?(seen, key) do
+            build_int_arms(env, rest, seen, mspan)
+          else
+            with {:ok, p_arm} <- adapt_expr(env, body),
+                 {:ok, p_rest} <- build_int_arms(env, rest, MapSet.put(seen, key), mspan) do
+              {:ok, {:pIntArmPos, opt_w, n, p_arm, p_rest}}
+            end
+          end
+        end
+
+      {:neg_int_pat, n, suf, pspan} ->
+        with {:ok, opt_w} <- adapt_neg_suffix(suf, pspan),
+             :ok <-
+               if(n >= 0 and n <= @i64_min_abs,
+                 do: :ok,
+                 else: err(pspan, "integer pattern '-#{n}' is out of range for i64")
+               ) do
+          key = if n == 0, do: {:pos, 0}, else: {:neg, n}
+
+          if MapSet.member?(seen, key) do
+            build_int_arms(env, rest, seen, mspan)
+          else
+            with {:ok, p_arm} <- adapt_expr(env, body),
+                 {:ok, p_rest} <- build_int_arms(env, rest, MapSet.put(seen, key), mspan) do
+              {:ok, {:pIntArmNeg, opt_w, n, p_arm, p_rest}}
+            end
+          end
+        end
+
+      _ ->
+        err(aspan, "pattern in match is outside the first verified slice")
+    end
+  end
+
+  defp adapt_pos_suffix(nil, _span), do: {:ok, :noWidth}
+  defp adapt_pos_suffix("u8", _span), do: {:ok, {:someWidth, :wU8}}
+  defp adapt_pos_suffix("u32", _span), do: {:ok, {:someWidth, :wU32}}
+  defp adapt_pos_suffix("u64", _span), do: {:ok, {:someWidth, :wU64}}
+  defp adapt_pos_suffix("i64", _span), do: {:ok, {:someWidth, :wI64}}
+
+  defp adapt_pos_suffix(suf, span) when is_binary(suf) do
+    if MapSet.member?(@unsupported_int_suffixes, suf) do
+      err(span, "integer type '#{suf}' is not supported (supported: u8, u32, u64, i64)")
+    else
+      err(span, "unsupported integer literal suffix '#{suf}'")
+    end
+  end
+
+  defp adapt_neg_suffix(nil, _span), do: {:ok, :noWidth}
+  defp adapt_neg_suffix("i64", _span), do: {:ok, {:someWidth, :wI64}}
+
+  defp adapt_neg_suffix(suf, span) when suf in ["u8", "u32", "u64"],
+    do: err(span, "cannot negate unsigned integer literal '#{suf}'")
+
+  defp adapt_neg_suffix(suf, span) when is_binary(suf) do
+    if MapSet.member?(@unsupported_int_suffixes, suf) do
+      err(span, "integer type '#{suf}' is not supported (supported: u8, u32, u64, i64)")
+    else
+      err(span, "unsupported integer literal suffix '#{suf}'")
+    end
+  end
+
+  defp lookup_de_bruijn([], _name, _idx), do: :none
+  defp lookup_de_bruijn([{:var, name} | _], name, idx), do: {:ok, idx}
+  defp lookup_de_bruijn([_ | rest], name, idx), do: lookup_de_bruijn(rest, name, idx + 1)
+
+  defp list_to_param_list(list) do
+    List.foldr(list, :paramNil, fn p, acc -> {:paramCons, p, acc} end)
+  end
+
+  defp list_to_pprog(list) do
+    List.foldr(list, :pprogNil, fn item, acc -> {:pprogCons, item, acc} end)
+  end
+
+  # -- Untrusted Printer: Muro TProg -> Muro `.muro` source text --------------
+
+  @doc """
+  Print an emitted `TProg` value to `.muro` source text using PR #544's
+  identifier folding and expression formatting conventions.
+  """
+  @spec print_tprog(term(), MapSet.t(String.t()), keyword()) :: String.t()
+  def print_tprog(tprog, top_names \\ MapSet.new(), opts \\ []) do
+    tfns = tprog_to_list(tprog)
+    def_blocks = Enum.map(tfns, &print_tfn(&1, top_names))
+    header = build_header(opts)
+    body = Enum.join([header | def_blocks], "\n\n") <> "\n"
+    append_laws(body, Keyword.get(opts, :laws))
+  end
+
+  defp build_header(opts) do
+    label =
+      case Keyword.get(opts, :file) do
+        name when is_binary(name) and name != "" -> " (#{name})"
+        _ -> ""
+      end
+
+    """
+    -- Lowered from Rust#{label} by muro lower --from rust.
+    -- Semantics: pure total subset with explicit wrapping/checked integer ops.
+    """
+    |> String.trim_trailing("\n")
+  end
+
+  defp append_laws(body, nil), do: body
+
+  defp append_laws(body, {label, laws_text}) when is_binary(laws_text) do
+    trimmed = String.trim(laws_text)
+
+    if trimmed == "" do
+      body
+    else
+      body <> "\n-- Laws from #{label}\n\n" <> trimmed <> "\n"
+    end
+  end
+
+  defp tprog_to_list(:tprogNil), do: []
+  defp tprog_to_list({:tprogCons, head, tail}), do: [head | tprog_to_list(tail)]
+
+  defp tparams_to_list(:tparamNil), do: []
+  defp tparams_to_list({:tparamCons, head, tail}), do: [head | tparams_to_list(tail)]
+
+  defp print_tfn({:mkTFn, true, mname, :tparamNil, ret_tty, body}, top_names) do
+    env = %{stack: [], taken: top_names}
+    tm = print_texpr(body, env)
+    "def #{mname} : run #{print_tty(ret_tty)} :=\n  #{term_text(tm)}"
+  end
+
+  defp print_tfn({:mkTFn, _is_const, mname, tparams, ret_tty, body}, top_names) do
+    params = tparams_to_list(tparams)
+
+    {param_specs, stack, taken} =
+      Enum.reduce(params, {[], [], top_names}, fn {:mkTParam, used, raw_name, tty},
+                                                  {specs, st, tk} ->
+        if not used or raw_name == "_" do
+          {[{:wild, tty} | specs], ["_" | st], tk}
+        else
+          {mv, tk2} = Names.claim_var(raw_name, tk)
+          {[{:named, mv, tty} | specs], [mv | st], tk2}
+        end
+      end)
+
+    param_specs = Enum.reverse(param_specs)
+    env = %{stack: stack, taken: taken}
+    body_tm = print_texpr(body, env)
+    ret_str = print_tty(ret_tty)
+
+    case param_specs do
+      [] ->
+        "def #{mname} : run #{ret_str} :=\n#{indent(term_text(body_tm), 2)}"
+
+      _ ->
+        pi_prefix =
+          Enum.map_join(param_specs, "", fn
+            {:wild, tty} -> "Π (_ : #{print_tty(tty)}) → "
+            {:named, mv, tty} -> "Π (+ #{mv} : #{print_tty(tty)}) → "
+          end)
+
+        lam_prefix =
+          Enum.map_join(param_specs, " ", fn
+            {:wild, tty} -> "λ (_ : #{print_tty(tty)}) →"
+            {:named, mv, tty} -> "λ (+ #{mv} : #{print_tty(tty)}) →"
+          end)
+
+        "def #{mname} : run #{pi_prefix}#{ret_str} :=\n  #{lam_prefix}\n#{indent(term_text(body_tm), 4)}"
+    end
+  end
+
+  defp print_texpr({:tVar, idx}, env) do
+    {:atom, Enum.fetch!(env.stack, idx)}
+  end
+
+  defp print_texpr({:tWord, wv}, _env) do
+    case wv do
+      {:wvU8, x} -> {:expr, "toU8 #{x}"}
+      {:wvU32, x} -> {:expr, "toU32 #{x}"}
+      {:wvU64, x} -> {:expr, "toU64 #{x}"}
+      {:wvI64, x} -> {:expr, "toI64 #{x}"}
+    end
+  end
+
+  defp print_texpr({:tBool, true}, _env), do: {:atom, "wtrue"}
+  defp print_texpr({:tBool, false}, _env), do: {:atom, "wfalse"}
+  defp print_texpr(:tUnit, _env), do: {:atom, "tt"}
+
+  defp print_texpr({:tSome, _w, inner}, env) do
+    tm = print_texpr(inner, env)
+    {:expr, "wsome #{as_atom(tm)}"}
+  end
+
+  defp print_texpr({:tNone, w}, env) do
+    {ov, _} = Names.claim("o", env.taken)
+    {:atom, "((λ (+ #{ov} : Opt #{print_width_ty(w)}) → #{ov}) wnone)"}
+  end
+
+  defp print_texpr({:tNoti, inner}, env) do
+    tm = print_texpr(inner, env)
+    {:expr, "noti #{as_atom(tm)}"}
+  end
+
+  defp print_texpr({:tBinWord, op, lhs, rhs}, env) do
+    ltm = print_texpr(lhs, env)
+    rtm = print_texpr(rhs, env)
+    {:expr, "#{print_tword_op(op)} #{as_atom(ltm)} #{as_atom(rtm)}"}
+  end
+
+  defp print_texpr({:tLet, false, _name, tty, rhs, body}, env) do
+    rhs_tm = print_texpr(rhs, env)
+    body_tm = print_texpr(body, %{env | stack: ["_" | env.stack]})
+    {:atom, "((λ (_ : #{print_tty(tty)}) → #{term_text(body_tm)}) #{as_atom(rhs_tm)})"}
+  end
+
+  defp print_texpr({:tLet, true, name, tty, rhs, body}, env) do
+    rhs_tm = print_texpr(rhs, env)
+    {mv, taken2} = Names.claim_var(name, env.taken)
+    body_tm = print_texpr(body, %{env | stack: [mv | env.stack], taken: taken2})
+    {:atom, "((λ (+ #{mv} : #{print_tty(tty)}) → #{term_text(body_tm)}) #{as_atom(rhs_tm)})"}
+  end
+
+  defp print_texpr({:tMatchBool, mot, scrut, true_br, false_br}, env) do
+    s_tm = print_texpr(scrut, env)
+    t_tm = print_texpr(true_br, env)
+    f_tm = print_texpr(false_br, env)
+
+    {:match,
+     "match #{as_atom(s_tm)} motive (λ _ → #{print_tty(mot)})\n  | wtrue => #{arm_text(t_tm)}\n  | wfalse => #{arm_text(f_tm)}"}
+  end
+
+  defp print_texpr({:tMatchOpt, _w, mot, scrut, used, name, some_br, none_br}, env) do
+    s_tm = print_texpr(scrut, env)
+    some_base = if used and name != "_", do: name, else: "v"
+    {some_var, taken2} = Names.claim_var(some_base, env.taken)
+    some_tm = print_texpr(some_br, %{env | stack: [some_var | env.stack], taken: taken2})
+    none_tm = print_texpr(none_br, env)
+
+    {:match,
+     "match #{as_atom(s_tm)} motive (λ _ → #{print_tty(mot)})\n  | wsome #{some_var} => #{arm_text(some_tm)}\n  | wnone => #{arm_text(none_tm)}"}
+  end
+
+  defp print_width_ty(:wU8), do: "U8"
+  defp print_width_ty(:wU32), do: "U32"
+  defp print_width_ty(:wU64), do: "U64"
+  defp print_width_ty(:wI64), do: "I64"
+
+  defp print_tty(:ttyU8), do: "U8"
+  defp print_tty(:ttyU32), do: "U32"
+  defp print_tty(:ttyU64), do: "U64"
+  defp print_tty(:ttyI64), do: "I64"
+  defp print_tty(:ttyBool), do: "WBool"
+  defp print_tty(:ttyUnit), do: "Unit"
+  defp print_tty({:ttyOpt, w}), do: "Opt #{print_width_ty(w)}"
+
+  defp print_tword_op(:twAddi), do: "addi"
+  defp print_tword_op(:twSubi), do: "subi"
+  defp print_tword_op(:twMuli), do: "muli"
+  defp print_tword_op(:twAddc), do: "addc"
+  defp print_tword_op(:twSubc), do: "subc"
+  defp print_tword_op(:twMulc), do: "mulc"
+  defp print_tword_op(:twDivi), do: "divi"
+  defp print_tword_op(:twRemi), do: "remi"
+  defp print_tword_op(:twAndi), do: "andi"
+  defp print_tword_op(:twOri), do: "ori"
+  defp print_tword_op(:twXori), do: "xori"
+  defp print_tword_op(:twEqi), do: "eqi"
+  defp print_tword_op(:twLti), do: "lti"
+  defp print_tword_op(:twLei), do: "lei"
+
+  defp term_text({_tag, text}), do: text
+
+  defp as_atom({:atom, text}), do: text
+  defp as_atom({_tag, text}), do: "(#{text})"
+
+  defp arm_text({:match, text}), do: "(\n#{indent(text, 4)})"
+  defp arm_text({_tag, text}), do: text
+
+  defp indent(text, spaces) do
+    pad = String.duplicate(" ", spaces)
+
+    text
+    |> String.split("\n")
+    |> Enum.map_join("\n", &(pad <> &1))
+  end
+
+  defp err({line, col}, msg), do: {:error, "#{line}:#{col}: #{msg}"}
+end

@@ -1,0 +1,309 @@
+defmodule Muro.LowerRustVerifiedTest do
+  use ExUnit.Case, async: true
+
+  alias Muro.Lower.Rust.Parser
+  alias Muro.Lower.Rust544Reference
+  alias Muro.Lower.RustVerified
+  alias Muro.Lower.RustVerified.RustCore
+
+  @book_path "examples/lower-rust-verified/rust-core.muro"
+  @committed_module_path "lib/muro/lower/rust_verified/rust_core.ex"
+
+  defp check_muro_source!(source) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "rust_verified_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "lowered.muro")
+    File.write!(path, source)
+
+    try do
+      assert :ok == Muro.check_file(path)
+    after
+      File.rm_rf(dir)
+    end
+  end
+
+  test "rust-core.muro type-checks and matches the committed emitted Elixir module" do
+    assert :ok == Muro.check_file(@book_path)
+
+    assert {:ok, raw_src} = Muro.emit_file(@book_path, Muro.Lower.RustVerified.RustCore)
+    {_formatter, opts} = Mix.Tasks.Format.formatter_for_file(@committed_module_path)
+    expected = IO.iodata_to_binary([Code.format_string!(raw_src, opts), "\n"])
+    committed = File.read!(@committed_module_path)
+
+    assert committed == expected
+  end
+
+  test "agrees byte-for-byte with PR #544 lowering and golden point.muro on first-slice items of point.rs" do
+    point_first_slice_rs = """
+    pub const ORIGIN_X: i64 = 0;
+
+    pub fn add_wrap_u64(a: u64, b: u64) -> u64 {
+        a.wrapping_add(b)
+    }
+
+    pub fn neg_wrap_i64(x: i64) -> i64 {
+        x.wrapping_neg()
+    }
+
+    pub fn add_checked_u64(a: u64, b: u64) -> Option<u64> {
+        a.checked_add(b)
+    }
+
+    pub fn safe_div_i64(a: i64, b: i64) -> Option<i64> {
+        a.checked_div(b)
+    }
+
+    pub fn tag_code(code: u8) -> u8 {
+        match code {
+            0 => 10,
+            1 => 20,
+            _ => code.wrapping_add(1),
+        }
+    }
+    """
+
+    point_first_slice_laws = """
+    def wrap-u64-overflow : evidence {add-wrap-u64 (toU64 18446744073709551615) (toU64 1) ≡ toU64 0 : U64} := refl
+
+    def neg-i64-min-wraps : evidence {neg-wrap-i64 (toI64 9223372036854775808) ≡ toI64 9223372036854775808 : I64} := refl
+
+    def checked-u64-overflow : evidence {add-checked-u64 (toU64 18446744073709551615) (toU64 1) ≡ wnone : Opt U64} := refl
+
+    def checked-u64-fits : evidence {add-checked-u64 (toU64 40) (toU64 2) ≡ wsome (toU64 42) : Opt U64} := refl
+
+    def div-by-zero-none : evidence {safe-div-i64 (toI64 10) (toI64 0) ≡ wnone : Opt I64} := refl
+
+    def div-min-by-neg1-none : evidence {safe-div-i64 (toI64 9223372036854775808) (toI64 18446744073709551615) ≡ wnone : Opt I64} := refl
+
+    def tag-code-zero : evidence {tag-code (toU8 0) ≡ toU8 10 : U8} := refl
+
+    def tag-code-wrap : evidence {tag-code (toU8 255) ≡ toU8 0 : U8} := refl
+    """
+
+    expected_golden = """
+    -- Lowered from Rust (point.rs) by muro lower --from rust.
+    -- Semantics: pure total subset with explicit wrapping/checked integer ops.
+
+    def origin-x : run I64 :=
+      toI64 0
+
+    def add-wrap-u64 : run Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (+ a : U64) → λ (+ b : U64) →
+        addi a b
+
+    def neg-wrap-i64 : run Π (+ x : I64) → I64 :=
+      λ (+ x : I64) →
+        subi (toI64 0) x
+
+    def add-checked-u64 : run Π (+ a : U64) → Π (+ b : U64) → Opt U64 :=
+      λ (+ a : U64) → λ (+ b : U64) →
+        addc a b
+
+    def safe-div-i64 : run Π (+ a : I64) → Π (+ b : I64) → Opt I64 :=
+      λ (+ a : I64) → λ (+ b : I64) →
+        divi a b
+
+    def tag-code : run Π (+ code : U8) → U8 :=
+      λ (+ code : U8) →
+        match (eqi code (toU8 0)) motive (λ _ → U8)
+          | wtrue => toU8 10
+          | wfalse => (
+            match (eqi code (toU8 1)) motive (λ _ → U8)
+              | wtrue => toU8 20
+              | wfalse => addi code (toU8 1))
+
+    -- Laws from point.laws
+
+    #{String.trim(point_first_slice_laws)}
+    """
+
+    opts = [file: "point.rs", laws: {"point.laws", point_first_slice_laws}]
+    assert {:ok, items} = Parser.parse(point_first_slice_rs)
+    assert {:ok, pr544_muro} = Rust544Reference.lower(items, opts)
+    assert {:ok, verified_muro} = RustVerified.lower(point_first_slice_rs, opts)
+
+    assert verified_muro == pr544_muro
+    assert verified_muro == expected_golden
+    check_muro_source!(verified_muro)
+  end
+
+  test "agrees byte-for-byte with PR #544 lowering across all first-slice widths, ops, let/if, and matches" do
+    rust_src = """
+    pub const MAX_U64: u64 = 18_446_744_073_709_551_615;
+    pub const MIN_I64: i64 = -9_223_372_036_854_775_808;
+
+    pub fn wrapping_suite(a: u32, b: u32, c: u8) -> u32 {
+        let sum = a.wrapping_add(b);
+        let diff: u32 = sum.wrapping_sub(1);
+        let _ = c.wrapping_neg();
+        diff.wrapping_mul(3u32).wrapping_neg()
+    }
+
+    pub fn checked_suite(a: i64, b: i64) -> Option<i64> {
+        match a.checked_add(b) {
+            Some(s) => match s.checked_sub(1) {
+                Some(d) => match d.checked_mul(-2) {
+                    Some(p) => match p.checked_div(b) {
+                        Some(q) => q.checked_rem(3),
+                        None => None,
+                    },
+                    None => Option::None,
+                },
+                None => Some(0),
+            },
+            None => Option::Some(-1),
+        }
+    }
+
+    pub fn option_reversed_and_wild(opt: Option<u8>, fallback: u8) -> u8 {
+        let first = match opt {
+            None => fallback,
+            Some(v) => v.wrapping_add(1),
+        };
+        match Some(first) {
+            Some(_) => first,
+            None => 0,
+        }
+    }
+
+    pub fn bool_and_bitwise(x: u64, y: u64, flag: bool) -> bool {
+        let masked = (!x & y) | (x ^ 255);
+        let ord = (masked == y) || (x != y && x < y) || (x <= y && y > 0 && y >= 1);
+        if !flag {
+            ord == true
+        } else if flag != false {
+            ord
+        } else {
+            false
+        }
+    }
+
+    pub fn int_match_suite(x: i64, _: u8) -> i64 {
+        let direct = match x {
+            -1 | 0 => 100,
+            -9_223_372_036_854_775_808 => 200,
+            7 => 300,
+            _ => x.wrapping_add(1),
+        };
+        match direct.wrapping_sub(1) {
+            0 => 0,
+            99 => 1,
+            k => k.wrapping_mul(2),
+        }
+    }
+
+    pub fn unit_and_reserved(def: u64, plus: u64) -> () {
+        let data = def.wrapping_add(plus);
+        data;
+        if data > 10 {
+            ()
+        }
+        return;
+    }
+    """
+
+    assert {:ok, items} = Parser.parse(rust_src)
+    assert {:ok, pr544_muro} = Rust544Reference.lower(items, file: "suite.rs")
+    assert {:ok, verified_muro} = RustVerified.lower_items(items, file: "suite.rs")
+
+    assert verified_muro == pr544_muro
+    check_muro_source!(verified_muro)
+  end
+
+  test "direct-variable integer match with variable catch-all is definitionally equal to PR #544 output" do
+    # Documented convention difference: when matching a direct local variable
+    # with a variable catch-all arm (`other => ...`), `translate-int-arms-var`
+    # binds `other` via `tLet` (`((λ (+ other : U64) → ...) x)`) whereas PR #544
+    # aliases `other` to `x` in its compile-time map. Both terms β-reduce to the
+    # exact same normal form for every `x : U64`.
+    rust_src = """
+    pub fn classify_var(x: u64) -> u64 {
+        match x {
+            0 => 42,
+            other => other.wrapping_add(1),
+        }
+    }
+    """
+
+    assert {:ok, items} = Parser.parse(rust_src)
+    assert {:ok, pr544_muro} = Rust544Reference.lower(items)
+    assert {:ok, verified_muro} = RustVerified.lower_items(items)
+
+    renamed_544 = String.replace(pr544_muro, "def classify-var :", "def classify-var-544 :")
+
+    equivalence_book = """
+    #{verified_muro}
+
+    #{renamed_544}
+
+    def classify-var-agrees : evidence
+      Π (+ x : U64) → {classify-var x ≡ classify-var-544 x : U64} :=
+      λ (+ x : U64) → refl
+    """
+
+    check_muro_source!(equivalence_book)
+  end
+
+  test "deep-embedded RustCore.eval_rfn and RustCore.eval_tfn agree on boundary inputs" do
+    rust_src = """
+    pub fn safe_step(a: i64, b: i64) -> i64 {
+        match a.checked_div(b) {
+            Some(q) => q.wrapping_add(1),
+            None => a.wrapping_neg(),
+        }
+    }
+    """
+
+    assert {:ok, items} = Parser.parse(rust_src)
+
+    assert {:ok, {{:pprogCons, {:mkPFn, is_c, name, params, ret, pbody}, :pprogNil}, _}} =
+             RustVerified.adapt_items(items)
+
+    ctx = RustCore.params_to_ctx(params)
+    assert {:someRExpr, rbody} = RustCore.resolve_pexpr(pbody, ctx, {:someRTy, ret})
+
+    rfn = {:mkRFn, is_c, name, params, ret, rbody}
+    assert RustCore.check_rfn(rfn) == true
+    tfn = RustCore.translate_fn(rfn)
+
+    i64_min = Muro.Word.of(:i64, -9_223_372_036_854_775_808)
+    i64_neg1 = Muro.Word.of(:i64, -1)
+
+    vectors = [
+      {20, 4, {:okVal, {:valI64, 6}}},
+      {10, 0, {:okVal, {:valI64, Muro.Word.of(:i64, -10)}}},
+      {i64_min, i64_neg1, {:okVal, {:valI64, i64_min}}},
+      {i64_min, 1, {:okVal, {:valI64, Muro.Word.of(:i64, -9_223_372_036_854_775_807)}}}
+    ]
+
+    for {a, b, expected} <- vectors do
+      args = {:vlistCons, {:valI64, a}, {:vlistCons, {:valI64, b}, :vlistNil}}
+      assert RustCore.eval_rfn(rfn, args) == expected
+      assert RustCore.eval_tfn(tfn, args) == expected
+    end
+  end
+
+  test "rejects ill-typed, out-of-range, non-exhaustive, and out-of-slice Rust programs" do
+    bad_cases = [
+      "pub fn over_u8() -> u8 { 256u8 }",
+      "pub fn under_i64() -> i64 { -9_223_372_036_854_775_809i64 }",
+      "pub fn width_mismatch(a: u32, b: u64) -> u64 { a.wrapping_add(b) }",
+      "pub fn bool_ord(a: bool, b: bool) -> bool { a < b }",
+      "pub fn unannotated_none() -> u64 { let x = None; 0 }",
+      "pub fn non_exhaustive_int(x: u8) -> u8 { match x { 0 => 1, 1 => 2 } }",
+      "pub fn non_exhaustive_opt(x: Option<u8>) -> u8 { match x { Some(v) => v } }",
+      "pub struct Point { pub x: i64 }",
+      "pub enum Color { Red, Blue }",
+      "pub fn a() -> u64 { 1 } pub fn b() -> u64 { a() }"
+    ]
+
+    for src <- bad_cases do
+      assert {:error, _msg} = RustVerified.lower(src)
+    end
+  end
+end

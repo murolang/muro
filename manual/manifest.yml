@@ -236,6 +236,11 @@ pages:
     title: CSHRL
     summary: Coinductive symmetric homomorphisms for RL, as a library on params, with environments, their agents, and evidence for a predicate program.
     section: Tools
+  - file: lower-rust-verified.md
+    slug: lower-rust-verified
+    title: Verified Rust lowering core
+    summary: Syntax-tree to Muro-term translation for the integer and Option Rust subset, written in Muro, proved semantics-preserving against written big-step models, and emitted to Elixir.
+    section: Tools
   - file: proofs.md
     slug: proofs
     title: How we know the checker is right

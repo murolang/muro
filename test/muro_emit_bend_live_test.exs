@@ -101,6 +101,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/keyed-slots.muro" => @mayfail,
     "examples/linear.muro" => "bend: session in ping",
     "examples/located.muro" => "bend: session in ping",
+    "examples/lower-rust-verified/rust-core.muro" => "bend: unsupported U8 in WordVal",
     "examples/may-fail-control.muro" => "bend: session in task-work",
     "examples/may-fail-free.muro" => @mayfail,
     "examples/may-fail-send.muro" => @mayfail,
