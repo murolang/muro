@@ -275,7 +275,13 @@ defmodule Muro.Emit.FamilyOutline do
     verdicts
   end
 
-  defp known?(known, %{name: name}), do: match?({:ok, _, _}, Map.get(known, name))
+  defp known?(known, %{name: name}) do
+    case Map.get(known, name) do
+      {:ok, _, _} -> true
+      {:lemma, _} -> true
+      _ -> false
+    end
+  end
 
   # The search `muro check` builds for a family: once, and only when a
   # well-formed formula needs the graph. `:skip` lets each formula refuse
@@ -313,6 +319,15 @@ defmodule Muro.Emit.FamilyOutline do
             {"detail", nil},
             {"states", states},
             {"transitions", transitions}
+          ]
+
+        {:lemma, lemma} when is_binary(lemma) ->
+          [
+            {"result", "holds"},
+            {"detail", nil},
+            {"states", nil},
+            {"transitions", nil},
+            {"lemma", lemma}
           ]
 
         {:error, message} ->

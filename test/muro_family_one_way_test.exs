@@ -33,7 +33,8 @@ defmodule Muro.FamilyOneWayTest do
     assert Check.temporal_lines() == [
              "family rollout: slot per key of Step may revert",
              "temporal front-before-worker: holds in 247 reachable states, 543 transitions",
-             "temporal some-front-before-worker: holds in 247 reachable states, 543 transitions",
+             "front-before-worker: depends on script instance count (resolved front has 1 instance on key a and 1 instance on key b)",
+             "temporal some-front-before-worker: holds by the hold rule (Muro.Family.Unified.until-resolved)",
              "temporal worker-stays: holds in 247 reachable states, 543 transitions"
            ]
 
@@ -55,6 +56,104 @@ defmodule Muro.FamilyOneWayTest do
     assert msg =~ "worker-stays:"
     assert msg =~ "a worker 1 reverts"
     assert msg =~ "always ((some_resolved a worker) implies (always (some_resolved a worker)))"
+  end
+
+  test "front-before-worker fails on a two-front script and is reported as depending on script instance count" do
+    {:ok, book} = Parser.parse(File.read!(@example))
+    family = Enum.find(book, &(&1.kind == :family))
+
+    front_formula =
+      Enum.find(book, &(&1.kind == :temporal and &1.name == "front-before-worker")).formula
+
+    some_formula =
+      Enum.find(book, &(&1.kind == :temporal and &1.name == "some-front-before-worker")).formula
+
+    four = [
+      %{id: 0, key: "a", kind: "front", index: 0},
+      %{id: 1, key: "a", kind: "worker", index: 1},
+      %{id: 2, key: "a", kind: "front", index: 2},
+      %{id: 3, key: "b", kind: "front", index: 0}
+    ]
+
+    assert {:ok, wide} = Graph.prepare(book, family, instances: four)
+    assert {:error, msg} = Graph.decide(wide, front_formula)
+    assert msg =~ "a front 2 opens"
+    assert msg =~ "a worker 1: resolved"
+    assert msg =~ "a front 2: running"
+    assert {:ok, _, _} = Graph.decide(wide, some_formula)
+
+    # `opened k worker implies resolved k front` under `until` only (no `while`)
+    # also misses a second `front` on the default script and reports the caveat.
+    until_only =
+      book("may revert", "worker held until front resolved") <>
+        """
+        temporal open-needs-all-fronts : rollout :=
+          forall (k : key). always ((opened k worker) implies (resolved k front))
+        """
+
+    assert check(until_only) == :ok
+
+    assert "open-needs-all-fronts: depends on script instance count (resolved front has 1 instance on key a and 1 instance on key b)" in Check.temporal_lines()
+
+    {:ok, ubook} = Parser.parse(until_only)
+    ufam = Enum.find(ubook, &(&1.kind == :family))
+    uform = Enum.find(ubook, &(&1.kind == :temporal)).formula
+    assert {:ok, uwide} = Graph.prepare(ubook, ufam, instances: four)
+    assert {:error, _} = Graph.decide(uwide, uform)
+
+    # With `while front unresolved` (and no revert of worker), `opened k worker
+    # implies resolved k front` holds even on the four-instance script and
+    # carries no instance-count caveat.
+    while_guarded =
+      book("may revert", "worker held while front unresolved, never reverted") <>
+        """
+        temporal open-sees-all-fronts : rollout :=
+          forall (k : key). always ((opened k worker) implies (resolved k front))
+        """
+
+    assert check(while_guarded) == :ok
+
+    refute Enum.any?(Check.temporal_lines(), &(&1 =~ "depends on script instance count"))
+
+    {:ok, wbook} = Parser.parse(while_guarded)
+    wfam = Enum.find(wbook, &(&1.kind == :family))
+    wform = Enum.find(wbook, &(&1.kind == :temporal)).formula
+    assert {:ok, wwide} = Graph.prepare(wbook, wfam, instances: four)
+    assert {:ok, _, _} = Graph.decide(wwide, wform)
+  end
+
+  test "opened signal implies resolved init under held while earlier unresolved reports the instance-count caveat" do
+    earlier =
+      kinds(~w(init signal)) <>
+        @meet <>
+        """
+        family rollout : slot per key of Step
+          init never held
+          signal held while earlier unresolved
+
+        temporal init-before-signal : rollout :=
+          forall (k : key). always ((opened k signal) implies (resolved k init))
+        """
+
+    assert check(earlier) == :ok
+
+    assert Enum.any?(
+             Check.temporal_lines(),
+             &(&1 =~ "init-before-signal: depends on script instance count (resolved init")
+           )
+
+    {:ok, ebook} = Parser.parse(earlier)
+    efam = Enum.find(ebook, &(&1.kind == :family))
+    eform = Enum.find(ebook, &(&1.kind == :temporal)).formula
+
+    three = [
+      %{id: 0, key: "a", kind: "init", index: 0},
+      %{id: 1, key: "a", kind: "signal", index: 1},
+      %{id: 2, key: "a", kind: "init", index: 2}
+    ]
+
+    assert {:ok, ewide} = Graph.prepare(ebook, efam, instances: three)
+    assert {:error, _} = Graph.decide(ewide, eform)
   end
 
   test "revert of a one-way kind is refused before held_by, and front still reverts" do

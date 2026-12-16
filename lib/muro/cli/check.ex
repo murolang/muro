@@ -21,15 +21,15 @@ defmodule Muro.CLI.Check do
         value: "N",
         default: Integer.to_string(Muro.Family.Graph.default_max_states()),
         doc:
-          "The most reachable states one keyed family's search keeps in memory. Past N each temporal declaration over that family whose search hits the bound fails with more than N reachable states. When the family has a for every key obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a for every key obligation reports only its temporal declarations. That is not acceptance. Split the family or raise N and check again."
+          "The most reachable states one keyed family's search keeps in memory. Past N each temporal declaration over that family whose search hits the bound fails with more than N reachable states. A formula whose own search hits the bound does not fail the family declaration. That is not acceptance. Every held for every key obligation is discharged by Muro.Family.Unified.once-every-obligation without a search, under either --family-search, so --max-states bounds only the formulas that still search. Split the family or raise N and check again."
       },
       %{
         name: :family_search,
         type: :string,
         value: "full|cone",
-        default: "full",
+        default: "cone",
         doc:
-          "How a keyed family's always formulas are decided. full builds one search of the fixed script and decides every formula on it. cone decides each always formula, and each for every key step, on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas and its for every key obligation are decided on it too, without a smaller model. eventually and leads_to always use the full search."
+          "How a keyed family's always formulas are decided. cone (the default) decides each always formula that no hold-rule lemma discharges on a smaller model that keeps only the kinds and once steps it reads. Its line says holds in N reachable states of its smaller model. A formula that does not hold there, or that cone does not reduce, is decided on the full search, which is still bounded by --max-states, and that verdict is printed. Once a formula falls back to the full search and that search fits under --max-states, the family's later formulas are decided on it too, without a smaller model. full builds one search of the fixed script and decides every non-lemma formula on it. Every held for every key obligation is discharged by Muro.Family.Unified.once-every-obligation without a search. eventually and leads_to always use the full search."
       },
       %{
         name: :expect_refused,

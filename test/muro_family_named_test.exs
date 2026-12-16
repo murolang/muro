@@ -31,9 +31,9 @@ defmodule Muro.FamilyNamedTest do
 
     assert Check.temporal_lines() == [
              "family rollout: slot per key of Step",
-             "temporal front-before-worker: holds in 8906 reachable states, 26423 transitions",
-             "temporal schema-before-worker: holds in 8906 reachable states, 26423 transitions",
-             "temporal worker-before-cleanup: holds in 8906 reachable states, 26423 transitions"
+             "temporal front-before-worker: holds by the hold rule (Muro.Family.Unified.until-open)",
+             "temporal schema-before-worker: holds by the hold rule (Muro.Family.Unified.until-open)",
+             "temporal worker-before-cleanup: holds by the hold rule (Muro.Family.Unified.until-open)"
            ]
 
     assert {:ok, book} = Parser.parse(File.read!(@release))

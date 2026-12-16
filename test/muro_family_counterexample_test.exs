@@ -109,8 +109,8 @@ defmodule Muro.FamilyCounterexampleTest do
     assert check(src) == :ok
 
     assert Enum.any?(Check.temporal_lines(), fn line ->
-             line =~
-               ~r/^temporal release-after-second: holds in \d+ reachable states, \d+ transitions$/
+             line ==
+               "temporal release-after-second: holds by the hold rule (Muro.Family.Unified.once-every-open)"
            end)
   end
 

@@ -22,7 +22,7 @@ defmodule Muro.CliTest do
 
   test "check --max-states refuses a family whose search passes N states" do
     on_exit(fn -> Application.delete_env(:muro, :family_max_states) end)
-    path = "examples/keyed-release.muro"
+    path = "examples/keyed-commands.muro"
 
     {_out, _err, code} = cli(["check", path])
     assert code == 0
