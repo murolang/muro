@@ -47,7 +47,7 @@ meet wire : pong with peer
 
 The meeting is evidence. It is not a run term. A run definition has no seat. The OTP image is the only runtime that can produce the event of exchanging the payload and stopping `:normal` when the parties sit at different places. Other emitters do not implement the meeting.
 
-`mix muro.emit path.muro --backend fsm` prints each end as a state machine the host steps itself. The transport stays with the host. See [State machines](fsm.md).
+`mix muro.emit path.muro` prints each end as a state machine the host steps itself, in the default Elixir module. `--backend fsm` is the deprecated legacy alias for the standalone module. The transport stays with the host. See [State machines](fsm.md).
 
 `mix muro.emit path.muro --backend go` writes those machines, the choreography monitors, the keyed-family dispatchers, and the run functions as one Go file. See [Go](go.md).
 

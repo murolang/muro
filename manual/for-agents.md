@@ -537,6 +537,8 @@ muro emit path.muro --backend c --prefix TEXT
 mix muro.emit path.muro --backend fsm
 ```
 
+`--backend fsm` is the deprecated legacy alias for the standalone state-machine module; the default Elixir emit prints the order checks in the same module.
+
 A file of unsupplied `param`s is accepted only by `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`.
 
 ## C, Rust, Zig, and assembly refusals

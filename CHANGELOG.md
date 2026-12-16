@@ -13,7 +13,7 @@ User `run` definitions keep their names (`Muro.Emit.elixir_names/1`). If a book'
 
 `--backend fsm` is deprecated and kept for this release as an alias: it prints a deprecation notice to standard error and continues to print the legacy standalone `<Stem>Fsm` module with `muro_fsm_*` names on standard output, so existing callers do not break in this release. It will be removed in the next release.
 
-Regenerated `test/fixtures/emit-examples.digest` (only the 23 protocol books with emittable order checks changed hashes), `test/fixtures/unmarked/{ping,meet,indexed}.ex.golden`, and `test/fixtures/native-main/ping/ping.ex.golden`. The pages are [Emit](manual/emit.md) and [State machines](manual/fsm.md).
+Regenerated `test/fixtures/emit-examples.digest` (24 books changed hashes: the protocol books with emittable order checks, and gpu_kernels.muro and gpu_f32_kernels.muro, which import session device from lib/muro/std/gpu.muro), `test/fixtures/unmarked/{ping,meet,indexed}.ex.golden`, and `test/fixtures/native-main/ping/ping.ex.golden`. The pages are [Emit](manual/emit.md) and [State machines](manual/fsm.md).
 
 
 ## 0.28.9
