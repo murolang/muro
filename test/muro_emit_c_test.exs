@@ -24,6 +24,34 @@ defmodule Muro.EmitCTest do
     assert String.trim_trailing(out) == String.trim_trailing(src)
   end
 
+  test "mix muro.emit --backend c omits a folded run internal closed word" do
+    dir = tmp_dir()
+    path = Path.join(dir, "lim.muro")
+
+    File.write!(path, """
+    def lim : run internal U64 := toU64 4096
+    def mid : run internal U64 := lim
+    def useLim : run U64 := mid
+    def addLim : run Π (n : U64) → U64 := λ (n : U64) → addi lim n
+    """)
+
+    out = capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "c"]) end)
+    h = Path.join(dir, "lim.h")
+    c = Path.join(dir, "lim.c")
+    assert out =~ h
+    assert out =~ c
+
+    header = File.read!(h)
+    source = File.read!(c)
+    assert header =~ "useLim("
+    assert header =~ "addLim("
+    refute source =~ ~r/\blim\(/
+    refute source =~ ~r/\bmid\(/
+    assert source =~ "4096"
+
+    cc!(dir, "lim.c", "lim.o")
+  end
+
   test "mix muro.emit --backend c compiles half_ok" do
     dir = tmp_dir()
     path = Path.join(dir, "half_ok.muro")
