@@ -463,7 +463,41 @@ defmodule Muro.EmitBendLiveTest do
       nat.("poly", "def main() -> Nat:\n  unwrapNat(Maybe_k_nothing{})", "unwrapNat", [
         {:con, "Maybe", "nothing", []}
       ]),
-      nat.("poly", "def main() -> Nat:\n  useConst()", "useConst", [])
+      nat.("poly", "def main() -> Nat:\n  useConst()", "useConst", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  emptyB(Nat)", "emptyB", []),
+      nat.("poly", "def main() -> Maybe_k<Nat>:\n  nothingB(Nat)", "nothingB", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useNilInLamB()", "useNilInLamB", []),
+      nat.("poly", "def main() -> Maybe_k<Nat>:\n  useNothingInLamB()", "useNothingInLamB", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useNilInLamAB()", "useNilInLamAB", []),
+      nat.("poly", "def main() -> Or_k<Nat, Bool_k>:\n  useOrInLam()", "useOrInLam", []),
+      nat.(
+        "poly",
+        "def main() -> List_k<List_k<Nat>>:\n  useNestedNilInLam()",
+        "useNestedNilInLam",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Maybe<&2, List_k<Nat>>:\n  useOptNoneInLam()",
+        "useOptNoneInLam",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Maybe<&2, List_k<Nat>>:\n  useOptSomeNilInLam()",
+        "useOptSomeNilInLam",
+        []
+      ),
+      nat.("poly", "def main() -> List_k<Nat>:\n  applyNil(Nat)", "applyNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  letLamNil(Nat)", "letLamNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useCtorLamNil()", "useCtorLamNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useMatchLamNil()", "useMatchLamNil", []),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  useMatchInsideLamNil()",
+        "useMatchInsideLamNil",
+        []
+      )
     ]
 
     for {stem, main, name, args} <- rows do
@@ -621,6 +655,14 @@ defmodule Muro.EmitBendLiveTest do
 
   defp show({:con, "List", "cons", [h, t]}) do
     with {:ok, eh} <- show(h), {:ok, et} <- show(t), do: {:ok, "List_k_cons{#{eh}, #{et}}"}
+  end
+
+  defp show({:con, "Or", "yes", [v]}) do
+    with {:ok, ev} <- show(v), do: {:ok, "Or_k_yes{#{ev}}"}
+  end
+
+  defp show({:con, "Or", "no", [v]}) do
+    with {:ok, ev} <- show(v), do: {:ok, "Or_k_no{#{ev}}"}
   end
 
   defp show(_), do: :error
@@ -793,6 +835,92 @@ defmodule Muro.EmitBendLiveTest do
 
     def useConst : run Nat :=
       let (_, f) = mkConst Nat Bool 6 in f true
+
+    data FnBox (A : Type) : Type where
+      mkFn : (Nat → A) → FnBox A
+
+    def emptyB : run Π (-B : Type) → List B :=
+      λ (-B : Type) → nil
+
+    def nothingB : run Π (-B : Type) → Maybe B :=
+      λ (-B : Type) → nothing
+
+    def nilInLamB : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nil)
+
+    def useNilInLamB : run List Nat :=
+      let (_, f) = nilInLamB Nat in f 0
+
+    def nothingInLamB : run Π (-B : Type) → (Nat × (Nat → Maybe B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nothing)
+
+    def useNothingInLamB : run Maybe Nat :=
+      let (_, f) = nothingInLamB Nat in f 0
+
+    def nilInLamAB : run Π (-A : Type) → Π (-B : Type) → (Nat × (A → List B)) :=
+      λ (-A : Type) → λ (-B : Type) → (0, λ (_ : A) → nil)
+
+    def useNilInLamAB : run List Nat :=
+      let (_, f) = nilInLamAB (Nat × Nat) Nat in f (1, 2)
+
+    def orInLam : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (Nat → Or A B)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (_ : Nat) → yes x)
+
+    def useOrInLam : run Or Nat Bool :=
+      let (_, f) = orInLam Nat Bool 3 in f 0
+
+    def nestedNilInLam : run Π (-B : Type) → (Nat × (Nat → List (List B))) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → cons nil nil)
+
+    def useNestedNilInLam : run List (List Nat) :=
+      let (_, f) = nestedNilInLam Nat in f 0
+
+    def optNoneInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wnone)
+
+    def useOptNoneInLam : run Opt (List Nat) :=
+      let (_, f) = optNoneInLam (Nat × Nat) in f (1, 2)
+
+    def optSomeNilInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wsome nil)
+
+    def useOptSomeNilInLam : run Opt (List Nat) :=
+      let (_, f) = optSomeNilInLam (Nat × Nat) in f (1, 2)
+
+    def applyNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → apply1 Nat (List B) (λ (_ : Nat) → nil) 0
+
+    def localAppNil : run Π (-B : Type) → Π (h : (Nat → List B) → Nat) → Nat :=
+      λ (-B : Type) → λ (h : (Nat → List B) → Nat) → h (λ (_ : Nat) → nil)
+
+    def letLamNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → (λ (k : Nat → List B) → k 0) (λ (_ : Nat) → nil)
+
+    def ctorLamNil : run Π (-B : Type) → FnBox (List B) :=
+      λ (-B : Type) → mkFn (λ (_ : Nat) → nil)
+
+    def useCtorLamNil : run List Nat :=
+      match (ctorLamNil Nat) motive (λ _ → List Nat)
+        | mkFn f => f 0
+
+    def matchLamNil : run Π (-B : Type) → Π (n : Nat) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → λ (n : Nat) →
+        match n motive (λ _ → Nat × (Nat → List B))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil)
+
+    def useMatchLamNil : run List Nat :=
+      let (_, f) = matchLamNil Nat 1 in f 0
+
+    def matchInsideLamNil : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) →
+        (0, λ (n : Nat) →
+          match n motive (λ _ → List B)
+            | 0 => nil
+            | suc _ => nil)
+
+    def useMatchInsideLamNil : run List Nat :=
+      let (_, f) = matchInsideLamNil Nat in f 1
     """
   end
 

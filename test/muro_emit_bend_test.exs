@@ -368,9 +368,95 @@ defmodule Muro.EmitBendTest do
     refute poly =~ "@unsafe"
   end
 
+  test "polymorphic constructors in value lambdas and calls use their checked type" do
+    src = render_text!("checked_ctor.muro", checked_ctor_src())
+
+    assert src =~ "def emptyB(-B: Data) -> List_k<B>:\n  List_k_nil{}\n"
+    assert src =~ "def nothingB(-B: Data) -> Maybe_k<B>:\n  Maybe_k_nothing{}\n"
+
+    assert src =~ "def muro__nilInLamB_m1(-B_2: Data, zu: Nat) -> List_k<B_2>:\n  List_k_nil{}\n"
+    assert src =~ "def nilInLamB(-B: Data) -> (Nat & (Nat -> List_k<B>)):\n"
+    assert src =~ "muro__nilInLamB_m1(B, "
+
+    assert src =~
+             "def muro__nothingInLamB_m1(-B_2: Data, zu: Nat) -> Maybe_k<B_2>:\n  Maybe_k_nothing{}\n"
+
+    assert src =~ "def nothingInLamB(-B: Data) -> (Nat & (Nat -> Maybe_k<B>)):\n"
+    assert src =~ "muro__nothingInLamB_m1(B, "
+
+    nil_ab_helper = fun_text(src, "muro__nilInLamAB_m1")
+
+    assert nil_ab_helper =~
+             ~r/def muro__nilInLamAB_m1\(-A_\d+: Type, -B_\d+: Data, \w+: A_\d+\) -> List_k<B_\d+>:/
+
+    refute nil_ab_helper =~ ~r/-> List_k<A/
+
+    nil_ab = fun_text(src, "nilInLamAB")
+    assert nil_ab =~ "def nilInLamAB(-A: Type, -B: Data) -> (Nat & (A -> List_k<B>)):"
+    assert nil_ab =~ "muro__nilInLamAB_m1(A, B, "
+
+    or_helper = fun_text(src, "muro__orInLam_m1")
+
+    assert or_helper =~
+             ~r/def muro__orInLam_m1\(-A_\d+: Data, -B_\d+: Data, \w+: Nat, x_\d+: A_\d+\) -> Or_k<A_\d+, B_\d+>:/
+
+    nested_helper = fun_text(src, "muro__nestedNilInLam_m1")
+
+    assert nested_helper =~
+             ~r/def muro__nestedNilInLam_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<List_k<B_\d+>>:/
+
+    opt_helper = fun_text(src, "muro__optNoneInLam_m1")
+
+    assert opt_helper =~
+             ~r/def muro__optNoneInLam_m1\(-A_\d+: Type, \w+: A_\d+\) -> Maybe<&2, List_k<Nat>>:/
+
+    opt_some_helper = fun_text(src, "muro__optSomeNilInLam_m1")
+
+    assert opt_some_helper =~
+             ~r/def muro__optSomeNilInLam_m1\(-A_\d+: Type, \w+: A_\d+\) -> Maybe<&2, List_k<Nat>>:/
+
+    refute opt_some_helper =~ "List_k<A"
+
+    apply_helper = fun_text(src, "muro__applyNil_m1")
+    assert apply_helper =~ ~r/def muro__applyNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    local_helper = fun_text(src, "muro__localAppNil_m1")
+
+    assert local_helper =~
+             ~r/def muro__localAppNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    let_helper = fun_text(src, "muro__letLamNil_m1")
+    assert let_helper =~ ~r/def muro__letLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    ctor_helper = fun_text(src, "muro__ctorLamNil_m1")
+    assert ctor_helper =~ ~r/def muro__ctorLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    match_helper = fun_text(src, "muro__matchLamNil_m1")
+
+    assert match_helper =~
+             ~r/def muro__matchLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    match_in_lam_helper = fun_text(src, "muro__matchInsideLamNil_m1")
+
+    assert match_in_lam_helper =~
+             ~r/def muro__matchInsideLamNil_m1\(-B_\d+: Data, n: Nat\) -> List_k<B_\d+>:/
+
+    refute src =~ "in a type"
+    refute src =~ "@unsafe"
+  end
+
   test "unsupported polymorphic shapes are refused cleanly" do
     assert render_text("opaque.muro", opaque_src()) ==
              {:error, "bend: unsupported opaque in f"}
+
+    assert render_text("opaque_ctor.muro", opaque_ctor_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("opaque_ctor_in_scope.muro", opaque_ctor_in_scope_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("opaque_letp_lam.muro", opaque_letp_lam_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
 
     assert render_text("higher_rank.muro", higher_rank_src()) ==
              {:error, "bend: unsupported higher-rank polymorphism in bad"}
@@ -752,6 +838,106 @@ defmodule Muro.EmitBendTest do
 
     def f : run Π (x : MyNat) → MyNat :=
       λ (x : MyNat) → x
+    """
+  end
+
+  defp checked_ctor_src do
+    """
+    import "std:list.muro"
+
+    data FnBox (A : Type) : Type where
+      mkFn : (Nat → A) → FnBox A
+
+    def apply1 : run Π (-A : Type) → Π (-B : Type) → Π (f : A → B) → Π (x : A) → B :=
+      λ (-A : Type) → λ (-B : Type) → λ (f : A → B) → λ (x : A) → f x
+
+    def emptyB : run Π (-B : Type) → List B :=
+      λ (-B : Type) → nil
+
+    def nothingB : run Π (-B : Type) → Maybe B :=
+      λ (-B : Type) → nothing
+
+    def nilInLamB : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nil)
+
+    def nothingInLamB : run Π (-B : Type) → (Nat × (Nat → Maybe B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nothing)
+
+    def nilInLamAB : run Π (-A : Type) → Π (-B : Type) → (Nat × (A → List B)) :=
+      λ (-A : Type) → λ (-B : Type) → (0, λ (_ : A) → nil)
+
+    def orInLam : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (Nat → Or A B)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (_ : Nat) → yes x)
+
+    def nestedNilInLam : run Π (-B : Type) → (Nat × (Nat → List (List B))) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → cons nil nil)
+
+    def optNoneInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wnone)
+
+    def optSomeNilInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wsome nil)
+
+    def applyNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → apply1 Nat (List B) (λ (_ : Nat) → nil) 0
+
+    def localAppNil : run Π (-B : Type) → Π (h : (Nat → List B) → Nat) → Nat :=
+      λ (-B : Type) → λ (h : (Nat → List B) → Nat) → h (λ (_ : Nat) → nil)
+
+    def letLamNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → (λ (k : Nat → List B) → k 0) (λ (_ : Nat) → nil)
+
+    def ctorLamNil : run Π (-B : Type) → FnBox (List B) :=
+      λ (-B : Type) → mkFn (λ (_ : Nat) → nil)
+
+    def matchLamNil : run Π (-B : Type) → Π (n : Nat) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → λ (n : Nat) →
+        match n motive (λ _ → Nat × (Nat → List B))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil)
+
+    def matchInsideLamNil : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) →
+        (0, λ (n : Nat) →
+          match n motive (λ _ → List B)
+            | 0 => nil
+            | suc _ => nil)
+    """
+  end
+
+  defp opaque_ctor_src do
+    """
+    import "std:list.muro"
+
+    def MyList : spec Type := List Nat
+
+    def bad : run Nat :=
+      (λ (xs : MyList) → 0) nil
+    """
+  end
+
+  defp opaque_ctor_in_scope_src do
+    """
+    import "std:list.muro"
+
+    def MyList : spec Type := List Nat
+
+    def bad : run Π (-A : Type) → Nat :=
+      λ (-A : Type) → (λ (xs : MyList) → 0) nil
+    """
+  end
+
+  defp opaque_letp_lam_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in a
     """
   end
 
