@@ -36,11 +36,14 @@ defmodule Muro.EmitBendLiveTest do
     "examples/grades.muro",
     "examples/half_ok.muro",
     "examples/internal_ok.muro",
+    "examples/list.muro",
+    "examples/maybe.muro",
     "examples/pair.muro",
     "examples/place.muro",
     "examples/repr.muro",
     "examples/repr_names.muro",
     "examples/result.muro",
+    "examples/second_field.muro",
     "examples/string.muro",
     "examples/tree.muro",
     "examples/using_prelude.muro"
@@ -76,8 +79,8 @@ defmodule Muro.EmitBendLiveTest do
     "examples/cshrl/envs/tip_suc.muro" => "bend: unsupported term in trace-le",
     "examples/cshrl/envs/tree_cover.muro" => "bend: unsupported term in trace-le",
     "examples/cshrl/envs/two_state.muro" => "bend: unsupported term in trace-le",
-    "examples/cshrl/std/list.muro" => "bend: unsupported opaque in map",
-    "examples/cshrl/std/stream.muro" => "bend: unsupported opaque in tabulate",
+    "examples/cshrl/std/list.muro" => "bend: function f used more than once in map",
+    "examples/cshrl/std/stream.muro" => "bend: unsupported stream in tabulate",
     "examples/dominance.muro" => "bend: unsupported stream in zeros",
     "examples/dual.muro" => "bend: session in ping",
     "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
@@ -97,12 +100,10 @@ defmodule Muro.EmitBendLiveTest do
     "examples/keyed-rollback.muro" => "bend: session in task-work",
     "examples/keyed-slots.muro" => @mayfail,
     "examples/linear.muro" => "bend: session in ping",
-    "examples/list.muro" => "bend: unsupported opaque in length",
     "examples/located.muro" => "bend: session in ping",
     "examples/may-fail-control.muro" => "bend: session in task-work",
     "examples/may-fail-free.muro" => @mayfail,
     "examples/may-fail-send.muro" => @mayfail,
-    "examples/maybe.muro" => "bend: unsupported opaque in fromMaybe",
     "examples/meet.muro" => "bend: session in ping",
     "examples/nats.muro" => "bend: unsupported stream in natsFrom",
     "examples/nx_add.muro" => "bend: unsupported tensor in addT",
@@ -117,17 +118,17 @@ defmodule Muro.EmitBendLiveTest do
     "examples/release-rollout.muro" => "bend: choreography in plan",
     "examples/request-line.muro" => "bend: unsupported bytes in method",
     "examples/seated.muro" => "bend: session in ping",
-    "examples/second_field.muro" => "bend: unsupported opaque in length",
     "examples/session-calls.muro" => "bend: session in ack",
-    "examples/sort.muro" => "bend: unsupported opaque in length",
+    "examples/sort.muro" => "bend: recursion in insert is not structural",
     "examples/talk.muro" => "bend: session in ping",
     "examples/temporal.muro" => "bend: session in out-frames",
-    "examples/tsort.muro" => "bend: unsupported opaque in keep",
+    "examples/tsort.muro" =>
+      "bend: mutual recursion in extract, extractCons, kahn, stepOf, afterExtract, sortTokens, tsort",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
     "examples/value-protocols.muro" => "bend: session in server",
-    "examples/vec.muro" => "bend: unsupported opaque in vhead",
+    "examples/vec.muro" => "bend: unsupported indexed match in vhead",
     "examples/word_kind.muro" => "bend: unsupported bytes in nested",
     "examples/word_match.muro" => "bend: unsupported U64 in unwrap",
     "examples/zeros.muro" => "bend: unsupported stream in zeros"
@@ -194,15 +195,20 @@ defmodule Muro.EmitBendLiveTest do
       "grades" => emit!("examples/grades.muro"),
       "string" => emit!("examples/string.muro"),
       "result" => emit!("examples/result.muro"),
+      "maybe" => emit!("examples/maybe.muro"),
+      "list" => emit!("examples/list.muro"),
+      "second" => emit!("examples/second_field.muro"),
       "add1" => emit!("examples/fill/add1.filled.muro"),
       "words" => emit_text!(dir, "words.muro", words_src()),
       "reorder" => emit_text!(dir, "reorder.muro", reorder_src()),
       "peel" => emit_text!(dir, "peel.muro", peel_src()),
-      "left" => emit_text!(dir, "left.muro", left_src())
+      "left" => emit_text!(dir, "left.muro", left_src()),
+      "poly" => emit_text!(dir, "poly.muro", poly_src())
     }
 
     check_only!(dir, "peel.muro", books["peel"])
     check_only!(dir, "left.muro", books["left"])
+    check_only!(dir, "poly.muro", books["poly"])
 
     funs = %{
       "half" => open!("examples/half_ok.muro"),
@@ -214,11 +220,15 @@ defmodule Muro.EmitBendLiveTest do
       "grades" => open!("examples/grades.muro"),
       "string" => open!("examples/string.muro"),
       "result" => open!("examples/result.muro"),
+      "maybe" => open!("examples/maybe.muro"),
+      "list" => open!("examples/list.muro"),
+      "second" => open!("examples/second_field.muro"),
       "add1" => open!("examples/fill/add1.filled.muro"),
       "words" => open!(Path.join(dir, "words.muro")),
       "reorder" => open!(Path.join(dir, "reorder.muro")),
       "peel" => open!(Path.join(dir, "peel.muro")),
-      "left" => open!(Path.join(dir, "left.muro"))
+      "left" => open!(Path.join(dir, "left.muro")),
+      "poly" => open!(Path.join(dir, "poly.muro"))
     }
 
     nat = fn stem, main, name, args -> {stem, main, name, args} end
@@ -312,7 +322,182 @@ defmodule Muro.EmitBendLiveTest do
       ]),
       nat.("result", "def main() -> Nat:\n  orZero(pred(2n))", "orZero", [
         ev!(funs["result"], "pred", [{:nat, 2}])
-      ])
+      ]),
+      nat.("maybe", "def main() -> Nat:\n  fromMaybe(Nat, 0n, Maybe_k_nothing{})", "fromMaybe", [
+        {:nat, 0},
+        {:con, "Maybe", "nothing", []}
+      ]),
+      nat.("maybe", "def main() -> Nat:\n  fromMaybe(Nat, 0n, Maybe_k_just{5n})", "fromMaybe", [
+        {:nat, 0},
+        {:con, "Maybe", "just", [{:nat, 5}]}
+      ]),
+      nat.("maybe", "def main() -> Bool_k:\n  isJust(Nat, Maybe_k_nothing{})", "isJust", [
+        {:con, "Maybe", "nothing", []}
+      ]),
+      nat.("maybe", "def main() -> Bool_k:\n  isJust(Nat, Maybe_k_just{5n})", "isJust", [
+        {:con, "Maybe", "just", [{:nat, 5}]}
+      ]),
+      nat.("maybe", "def main() -> Bool_k:\n  isNothing(Nat, Maybe_k_nothing{})", "isNothing", [
+        {:con, "Maybe", "nothing", []}
+      ]),
+      nat.("maybe", "def main() -> Bool_k:\n  isNothing(Nat, Maybe_k_just{5n})", "isNothing", [
+        {:con, "Maybe", "just", [{:nat, 5}]}
+      ]),
+      nat.("list", "def main() -> Nat:\n  length(Nat, List_k_nil{})", "length", [
+        {:con, "List", "nil", []}
+      ]),
+      nat.("list", "def main() -> Nat:\n  length(Nat, ones2())", "length", [
+        ev!(funs["list"], "ones2", [])
+      ]),
+      nat.(
+        "list",
+        "def main() -> Maybe_k<Nat>:\n  lookup(Nat, 0n, List_k_nil{})",
+        "lookup",
+        [{:nat, 0}, {:con, "List", "nil", []}]
+      ),
+      nat.(
+        "list",
+        "def main() -> Maybe_k<Nat>:\n  lookup(Nat, 0n, List_k_cons{10n, List_k_cons{20n, List_k_nil{}}})",
+        "lookup",
+        [
+          {:nat, 0},
+          {:con, "List", "cons",
+           [{:nat, 10}, {:con, "List", "cons", [{:nat, 20}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.(
+        "list",
+        "def main() -> Maybe_k<Nat>:\n  lookup(Nat, 1n, List_k_cons{10n, List_k_cons{20n, List_k_nil{}}})",
+        "lookup",
+        [
+          {:nat, 1},
+          {:con, "List", "cons",
+           [{:nat, 10}, {:con, "List", "cons", [{:nat, 20}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.(
+        "list",
+        "def main() -> Maybe_k<Nat>:\n  lookup(Nat, 2n, List_k_cons{10n, List_k_cons{20n, List_k_nil{}}})",
+        "lookup",
+        [
+          {:nat, 2},
+          {:con, "List", "cons",
+           [{:nat, 10}, {:con, "List", "cons", [{:nat, 20}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.("list", "def main() -> List_k<Nat>:\n  ones2()", "ones2", []),
+      nat.("second", "def main() -> List_k<Nat>:\n  drop1(List_k_nil{})", "drop1", [
+        {:con, "List", "nil", []}
+      ]),
+      nat.(
+        "second",
+        "def main() -> List_k<Nat>:\n  drop1(List_k_cons{3n, List_k_cons{4n, List_k_nil{}}})",
+        "drop1",
+        [
+          {:con, "List", "cons",
+           [{:nat, 3}, {:con, "List", "cons", [{:nat, 4}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.("poly", "def main() -> Nat:\n  keep(Nat, 7n)", "keep", [{:nat, 7}]),
+      nat.("poly", "def main() -> (Nat & Nat):\n  keep((Nat & Nat), (1n, 2n))", "keep", [
+        {:pair, {:nat, 1}, {:nat, 2}}
+      ]),
+      nat.("poly", "def main() -> List_k<Nat>:\n  keep(List_k<Nat>, ones2())", "keep", [
+        ev!(funs["poly"], "ones2", [])
+      ]),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  rev(Nat, List_k_cons{1n, List_k_cons{2n, List_k_cons{3n, List_k_nil{}}}})",
+        "rev",
+        [
+          {:con, "List", "cons",
+           [
+             {:nat, 1},
+             {:con, "List", "cons",
+              [{:nat, 2}, {:con, "List", "cons", [{:nat, 3}, {:con, "List", "nil", []}]}]}
+           ]}
+        ]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  append(Nat, List_k_cons{1n, List_k_nil{}}, List_k_cons{2n, List_k_cons{3n, List_k_nil{}}})",
+        "append",
+        [
+          {:con, "List", "cons", [{:nat, 1}, {:con, "List", "nil", []}]},
+          {:con, "List", "cons",
+           [{:nat, 2}, {:con, "List", "cons", [{:nat, 3}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.("poly", "def main() -> Nat:\n  keepOver()", "keepOver", []),
+      nat.("poly", "def main() -> Nat:\n  keepPartial()", "keepPartial", []),
+      nat.("poly", "def main() -> (Nat & List_k<Nat>):\n  keepPair()", "keepPair", []),
+      nat.(
+        "poly",
+        "def main() -> (Bool_k & Nat):\n  swap(Nat, Bool_k, (3n, Bool_k_true_k{}))",
+        "swap",
+        [
+          {:pair, {:nat, 3}, {:con, "Bool", "true", []}}
+        ]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  firstComputed(Nat, Bool_k, (9n, Bool_k_false_k{}))",
+        "firstComputed",
+        [
+          {:pair, {:nat, 9}, {:con, "Bool", "false", []}}
+        ]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  revAccReorder(Nat, List_k_nil{}, List_k_cons{1n, List_k_cons{2n, List_k_nil{}}})",
+        "revAccReorder",
+        [
+          {:con, "List", "nil", []},
+          {:con, "List", "cons",
+           [{:nat, 1}, {:con, "List", "cons", [{:nat, 2}, {:con, "List", "nil", []}]}]}
+        ]
+      ),
+      nat.("poly", "def main() -> Nat:\n  unwrapNat(Maybe_k_just{8n})", "unwrapNat", [
+        {:con, "Maybe", "just", [{:nat, 8}]}
+      ]),
+      nat.("poly", "def main() -> Nat:\n  unwrapNat(Maybe_k_nothing{})", "unwrapNat", [
+        {:con, "Maybe", "nothing", []}
+      ]),
+      nat.("poly", "def main() -> Nat:\n  useConst()", "useConst", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  emptyB(Nat)", "emptyB", []),
+      nat.("poly", "def main() -> Maybe_k<Nat>:\n  nothingB(Nat)", "nothingB", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useNilInLamB()", "useNilInLamB", []),
+      nat.("poly", "def main() -> Maybe_k<Nat>:\n  useNothingInLamB()", "useNothingInLamB", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useNilInLamAB()", "useNilInLamAB", []),
+      nat.("poly", "def main() -> Or_k<Nat, Bool_k>:\n  useOrInLam()", "useOrInLam", []),
+      nat.(
+        "poly",
+        "def main() -> List_k<List_k<Nat>>:\n  useNestedNilInLam()",
+        "useNestedNilInLam",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Maybe<&2, List_k<Nat>>:\n  useOptNoneInLam()",
+        "useOptNoneInLam",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Maybe<&2, List_k<Nat>>:\n  useOptSomeNilInLam()",
+        "useOptSomeNilInLam",
+        []
+      ),
+      nat.("poly", "def main() -> List_k<Nat>:\n  applyNil(Nat)", "applyNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  letLamNil(Nat)", "letLamNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useCtorLamNil()", "useCtorLamNil", []),
+      nat.("poly", "def main() -> List_k<Nat>:\n  useMatchLamNil()", "useMatchLamNil", []),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  useMatchInsideLamNil()",
+        "useMatchInsideLamNil",
+        []
+      )
     ]
 
     for {stem, main, name, args} <- rows do
@@ -420,7 +605,10 @@ defmodule Muro.EmitBendLiveTest do
     File.write!(file, src <> "\n" <> main <> "\n")
     {out, code} = System.cmd(bend_bin!(), [Path.basename(file)], cd: dir, stderr_to_stdout: true)
     assert code == 0, "#{stem}\n#{main}\n#{out}"
-    String.trim(out)
+
+    out
+    |> String.replace(~r/(?:^|\n)bend [0-9.]+ is available: run bend update\s*\z/, "")
+    |> String.trim()
   end
 
   defp slug(path) do
@@ -453,6 +641,28 @@ defmodule Muro.EmitBendLiveTest do
 
   defp show({:pair, a, b}) do
     with {:ok, ea} <- show(a), {:ok, eb} <- show(b), do: {:ok, "(#{ea}, #{eb})"}
+  end
+
+  defp show({:con, "Bool", "true", []}), do: {:ok, "Bool_k_true_k{}"}
+  defp show({:con, "Bool", "false", []}), do: {:ok, "Bool_k_false_k{}"}
+  defp show({:con, "Maybe", "nothing", []}), do: {:ok, "Maybe_k_nothing{}"}
+
+  defp show({:con, "Maybe", "just", [v]}) do
+    with {:ok, ev} <- show(v), do: {:ok, "Maybe_k_just{#{ev}}"}
+  end
+
+  defp show({:con, "List", "nil", []}), do: {:ok, "List_k_nil{}"}
+
+  defp show({:con, "List", "cons", [h, t]}) do
+    with {:ok, eh} <- show(h), {:ok, et} <- show(t), do: {:ok, "List_k_cons{#{eh}, #{et}}"}
+  end
+
+  defp show({:con, "Or", "yes", [v]}) do
+    with {:ok, ev} <- show(v), do: {:ok, "Or_k_yes{#{ev}}"}
+  end
+
+  defp show({:con, "Or", "no", [v]}) do
+    with {:ok, ev} <- show(v), do: {:ok, "Or_k_no{#{ev}}"}
   end
 
   defp show(_), do: :error
@@ -563,6 +773,154 @@ defmodule Muro.EmitBendLiveTest do
 
     def six : run Nat :=
       add 1 5
+    """
+  end
+
+  defp poly_src do
+    """
+    import "std:list.muro"
+
+    def keep : run Π (-A : Type) → Π (x : A) → A :=
+      λ (-A : Type) → λ (x : A) → x
+
+    def revAcc : run Π (-A : Type) → Π (xs : List A) → Π (acc : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → λ (acc : List A) →
+        match xs motive (λ _ → List A)
+          | nil => acc
+          | cons z zs => revAcc A zs (cons z acc)
+
+    def revAccReorder : run Π (-A : Type) → Π (acc : List A) → Π (xs : List A) → List A :=
+      λ (-A : Type) → λ (acc : List A) → λ (xs : List A) →
+        match xs motive (λ _ → List A)
+          | nil => acc
+          | cons z zs => revAccReorder A (cons z acc) zs
+
+    def rev : run Π (-A : Type) → Π (xs : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → revAcc A xs nil
+
+    def append : run Π (-A : Type) → Π (xs : List A) → Π (ys : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → λ (ys : List A) →
+        match xs motive (λ _ → List A)
+          | nil => ys
+          | cons z zs => cons z (append A zs ys)
+
+    def swap : run Π (-A : Type) → Π (-B : Type) → Π (p : A × B) → (B × A) :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : A × B) →
+        let (a, b) = p in (b, a)
+
+    def firstComputed : run Π (-A : Type) → Π (-B : Type) → Π (p : A × B) → A :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : A × B) →
+        let (a, b) = swap B A (swap A B p) in a
+
+    def apply1 : run Π (-A : Type) → Π (-B : Type) → Π (f : A → B) → Π (x : A) → B :=
+      λ (-A : Type) → λ (-B : Type) → λ (f : A → B) → λ (x : A) → f x
+
+    def keepOver : run Nat :=
+      keep (Nat → Nat) (λ (n : Nat) → suc n) 4
+
+    def keepPartial : run Nat :=
+      apply1 Nat Nat (keep Nat) 7
+
+    def keepPair : run (Nat × List Nat) :=
+      keep (Nat × List Nat) (length Nat ones2, keep (List Nat) ones2)
+
+    def unwrapNat : run Π (m : Maybe Nat) → Nat :=
+      λ (m : Maybe Nat) →
+        match (fromMaybe Nat 0 m) motive (λ _ → Nat)
+          | 0 => 1
+          | suc p => p
+
+    def mkConst : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (B → A)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (y : B) → x)
+
+    def useConst : run Nat :=
+      let (_, f) = mkConst Nat Bool 6 in f true
+
+    data FnBox (A : Type) : Type where
+      mkFn : (Nat → A) → FnBox A
+
+    def emptyB : run Π (-B : Type) → List B :=
+      λ (-B : Type) → nil
+
+    def nothingB : run Π (-B : Type) → Maybe B :=
+      λ (-B : Type) → nothing
+
+    def nilInLamB : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nil)
+
+    def useNilInLamB : run List Nat :=
+      let (_, f) = nilInLamB Nat in f 0
+
+    def nothingInLamB : run Π (-B : Type) → (Nat × (Nat → Maybe B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nothing)
+
+    def useNothingInLamB : run Maybe Nat :=
+      let (_, f) = nothingInLamB Nat in f 0
+
+    def nilInLamAB : run Π (-A : Type) → Π (-B : Type) → (Nat × (A → List B)) :=
+      λ (-A : Type) → λ (-B : Type) → (0, λ (_ : A) → nil)
+
+    def useNilInLamAB : run List Nat :=
+      let (_, f) = nilInLamAB (Nat × Nat) Nat in f (1, 2)
+
+    def orInLam : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (Nat → Or A B)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (_ : Nat) → yes x)
+
+    def useOrInLam : run Or Nat Bool :=
+      let (_, f) = orInLam Nat Bool 3 in f 0
+
+    def nestedNilInLam : run Π (-B : Type) → (Nat × (Nat → List (List B))) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → cons nil nil)
+
+    def useNestedNilInLam : run List (List Nat) :=
+      let (_, f) = nestedNilInLam Nat in f 0
+
+    def optNoneInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wnone)
+
+    def useOptNoneInLam : run Opt (List Nat) :=
+      let (_, f) = optNoneInLam (Nat × Nat) in f (1, 2)
+
+    def optSomeNilInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wsome nil)
+
+    def useOptSomeNilInLam : run Opt (List Nat) :=
+      let (_, f) = optSomeNilInLam (Nat × Nat) in f (1, 2)
+
+    def applyNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → apply1 Nat (List B) (λ (_ : Nat) → nil) 0
+
+    def localAppNil : run Π (-B : Type) → Π (h : (Nat → List B) → Nat) → Nat :=
+      λ (-B : Type) → λ (h : (Nat → List B) → Nat) → h (λ (_ : Nat) → nil)
+
+    def letLamNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → (λ (k : Nat → List B) → k 0) (λ (_ : Nat) → nil)
+
+    def ctorLamNil : run Π (-B : Type) → FnBox (List B) :=
+      λ (-B : Type) → mkFn (λ (_ : Nat) → nil)
+
+    def useCtorLamNil : run List Nat :=
+      match (ctorLamNil Nat) motive (λ _ → List Nat)
+        | mkFn f => f 0
+
+    def matchLamNil : run Π (-B : Type) → Π (n : Nat) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → λ (n : Nat) →
+        match n motive (λ _ → Nat × (Nat → List B))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil)
+
+    def useMatchLamNil : run List Nat :=
+      let (_, f) = matchLamNil Nat 1 in f 0
+
+    def matchInsideLamNil : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) →
+        (0, λ (n : Nat) →
+          match n motive (λ _ → List B)
+            | 0 => nil
+            | suc _ => nil)
+
+    def useMatchInsideLamNil : run List Nat :=
+      let (_, f) = matchInsideLamNil Nat in f 1
     """
   end
 
