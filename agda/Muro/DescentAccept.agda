@@ -3,13 +3,14 @@
 -- non-mutual definition.
 --
 -- The walker is structural on InWalk (and InWalkL for data-match
--- branches). InWalk covers every inductive former of Muro.Frag:
+-- branches). InWalk covers every inductive former of Muro.Frag except nullary WBool
+-- (f-wbool) and the F32 scalars (f-f32ty, f-f32):
 -- variables, Nat and its recursor, Unit and its recursor, Empty and its
 -- recursor, Type, Π, λ, application, annotation, def, declared data
 -- types, constructors and constructor spines, match on declared data
 -- (using RecSt.smaller on recursive constructor fields), products,
 -- pairs, let (letp), identity, rfl, and rewrite. Coinductive forms (ν,
--- unfold, uncons) stay with Muro.Productive. Machine words, I64, F32
+-- unfold, uncons) stay with Muro.Productive. Nullary WBool, other machine words, I64, F32
 -- scalars, and Tensor stay outside this walk.
 --
 -- check of a non-check-form reduces to checkAgainst on viewData and
