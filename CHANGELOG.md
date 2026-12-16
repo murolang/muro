@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.28.9
+
+`--backend c` and `--backend js` no longer refuse a book whose `run internal` closed word is folded away. Elaboration substitutes a `run internal` with no parameters whose body is a closed word at each call and drops it when nothing still calls it. The C and JavaScript emitters still listed the dropped run and refused the book with `c:unsupported`. They now skip a run that has no elaborated function. A book that imports such a run, for example a limits file of `run internal U64` constants, emits again. The folded run is not in the header or the source.
+## 0.28.8
+
+`agda/Muro/Family/Unified.agda` (`--safe --without-K`) proves rule-implied keyed-family safety lemmas over one unified step relation covering `arrive`, `open`, `meet`, `resolve`, `give-up`, `withdraw`, `revert` (both restamping and non-restamping), `close_keys`, `drop_key`/`drop_member`, `resolve_once`, `revert_once`, `redeliver`, and `stay`, for any number of keys, kinds, once steps, and instances, with or without `may revert` and `never reverted`. `reach-inv` preserves `UnifiedInv`, giving `fact-exact→`/`fact-exact←` (`FactExact`), `once-fact-exact→`/`once-fact-exact←` (`OnceFactExact`), Lemma 1 (`until-open`, `until-resolved`), Lemma 2 (`until-once-open`, `until-once-resolved`), and Lemma 4 (`once-every-obligation`, `once-every-open`, `once-every-resolved`). `muro check` matches those shapes directly from a family's hold rules (`Muro.Family.match_lemma/2`) and discharges them without building a family graph, printing `temporal <name>: holds by the hold rule (<lemma>)` and `<step>: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)`. All six declarations and the `for every key` obligation of the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula) now check with zero family search, even under `--family-search full` and `--max-states 1`. Formulas matching no lemma stay on the search.
+
+`agda/Muro/Family/Cone.agda` (`--safe --without-K`) proves soundness of the cone-of-influence smaller-model reduction over `Muro.Family.Unified`: `sim-init`, `sim-step`, and `sim-reach` establish a forward simulation `Sim` from every full run to a cone run (`cStep`, `cArriveHeld`, `cGhost`, `cSeal`) with `length (rows c) ≤ length (rows s)` (`sim-row-count`, `sim-shrink`), `sim-sat` shows every `ConeProp` agrees on related states, and `cone-always-sound` (`cone-always-sound-unbounded`) and `cone-obligation-sound` (`cone-obligation-sound-unbounded`) transfer `always` formulas and `for every key` obligations from the cone model to the full family. With that proof checked, `--family-search cone` is now the default for keyed-family `always` formulas. Every held `for every key` obligation is discharged by `once-every-obligation` without a search, under either `--family-search`. `eventually`, `leads_to`, `resolved k kind`, nested `always`, `member k` without a `for every key` step, and `in order`/`dense` families stay on the full search, and `--family-search full` selects the full search explicitly.
+
+A searched keyed-family formula that holds on the fixed script with an unguarded positive-polarity universal `resolved k B` atom where some key of the script has fewer than two instances of `B` (such as `front-before-worker` in `examples/keyed-rollback.muro`, which fails on a 4-instance script with a second `front`) now prints `<name>: depends on script instance count (...)`, naming `B` and each such key with its count, instead of reporting the verdict as unconditional. `front-before-worker` is not discharged by a lemma and stays on the search. The pages are [Temporal](manual/temporal.md#the-hold-rule) and [Limits](manual/limits.md#a-keyed-family).
+
+
+## 0.28.7
+
+`examples/tsort.muro` reads a whitespace-separated list of tokens and returns a topological order. Space, tab, and newline separate tokens. A pair of equal tokens names a node and adds no edge. An odd token count is `badOdd`. On `sorted`, `tsort-perm` says each input token occurs once in the output and no other token occurs, and `tsort-ord` says each unequal input pair appears in that order. On `looped`, `tsort-cyc` says the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first.
+
+`examples/tsort_cli` is a Rust driver around that book. It reads standard input or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory`. It exits 0 on `sorted`, and 1 on `badOdd` or `looped`. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing when the driver writes to standard output. A cycle is reported on standard error in the same shape as GNU `tsort`, and standard output is empty. GNU `tsort` writes a broken order on standard output on a cycle, so a closed pipe there is signal 13. This driver writes nothing on standard output on a cycle, so a closed pipe does not raise the signal: it exits 1 and reports the cycle on standard error. The order on success is one token per line. A NUL ends a token before the book sees the bytes: the NUL and the bytes after it, up to the next space, tab, or newline, are dropped. The input `a`, NUL, `b`, space, `b` sorts as `a` then `b`. A token that starts with NUL is empty in GNU `tsort`, and this driver omits it. Lists are rebuilt cell by cell, so a large graph is slow.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.7, with one line for `examples/tsort.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.28.7"}`.
+- Version 0.28.7.
+## 0.28.6
+
+`enclose` in `examples/exact_reals.muro` takes a precision. Precision 0 keeps the previous intervals: `sqrtE 2 0` is `[7/5, 3/2]`, the sum with the point `1` is `[12/5, 5/2]`, and `exp1` is `[2, 3]` at every precision. A positive precision encloses `sqrtE` by `sqrtAt`. `sqrt-width` says that width is `1/2^p`. `sqrt-sand` is the square sandwich. `sqrt-shrink` says `1/2^(p+1) ≤ 1/2^p`.
+
+`expE` is `expBox` of the argument enclosure. `expAt` sums through `expCount`, the max of the requested count and `ceilDiv` of the ratio. On a positive denominator `ceilDiv` is the ceiling, by the pinned `quot`. A zero denominator is not a ratio, and `ceilDiv` is `0`. `exp-cover` says the numerator is at most `expCount * xd` for a positive denominator. That is the hypothesis of `loose-drop`, and `exp-loose-ready` is `loose-drop` at that index. On a nonnegative end the interval is the partial sum and the one-step loose tail at that count. A negative end is the reciprocal of the positive bracket. The geometric majorant of the tail is not a theorem. The count is the one that majorant asks for, and no extra step is added. At requested counts `0` and `1`, `x = 1` is `[2, 3]`, `x = 2` is stored as `[10/2, 18/2]` (the rationals `5` and `9`), and `x = -1` is `[1/3, 1/2]`. `exp-above` says a later partial sum is at least the starting sum. `piE` is `piAt`, the Machin bracket of the partial sums. `atan-above-0` and `atan-below-0` pin the first brackets. `refineCmp` scans a precision budget downward and returns the first separation. `pure-below` says a pure strict inequality is `belowS` at every budget. `denote` of `sqrtE`, `exp1`, `expE`, and `piE` stays `zeroR`.
+
+`examples/ramanujan.muro` defines `ramanujanAt`. The test evaluates `ramanujanAt 120 16 160`. Both ends begin `262537412640768743.99999999999925`, and the high end is strictly below `262537412640768744`. The page is [Refinable enclosures](manual/reals.md#refinable-enclosures).
+
+`--backend haskell` omits a `run internal`, a prelude run pulled in for emit, and a generated step that no exported run reaches. The graph is the emitted module. A pinned `pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, or `compare` is the host operator, so a helper that operator's source still names, such as `quotGo` or `remGo`, is not a use. GHC `-Wunused-top-binds` rejects a top-level binding that is neither exported nor used. A term this backend refuses is still refused when nothing exported reaches it. A `run internal` that an exported run reaches is still compiled and left out of the export list. The page is [Haskell](manual/haskell.md).
+
+`muro_visor` lays out a large book faster: the rank shift counts the blocked tracks on a difference array, and label placement looks up only the edge segments near the label. The layout is the same.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.6, and for `expCount` in `examples/exact_reals.muro` and `examples/ramanujan.muro`.
+- `muro_visor` depends on `{:muro, "~> 0.28.6"}`.
+- Version 0.28.6.
+
+## 0.28.5
+
+This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text. Every code backend emits the same code, apart from the book hash in the headers of the equation test backends.
+
+A book may name a definition with `doc <name> "<one line>"`. The string is the constructor doc's string: one line, no interpolation. A line break is LF, CR, U+0085, U+2028, or U+2029, raw or as any `\u{…}` spelling. The name is a definition in scope. An import counts, and so does a prelude definition. A constructor is not a definition on its own. A missing name is `doc <name>: not a definition in scope`. A second clause for that name, in this book or anywhere in the import graph, is `doc <name>: this name already has a doc`, at both clauses. The clause is erased. The checker ignores it, and every code backend emits the same code as without it. Only the book hash in the header of the `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test` output differs. `def doc` is still a definition, and `send doc end` still sends the name `doc`.
+
+`muro check --json` keeps the schema `muro.check/v1`. A definition may include `doc`, the text of a clause in this file that names it. The file includes `docs`. Each entry has `name`, `book`, and `text`, and names a definition from another file or from the prelude. `equation` is present when the type is `{f args ≡ c : T}` and the body is `refl`, `f` is a defined `run` function applied to one or more closed literals, and `c` is a closed literal. A natural is a JSON number. `true` and `false` are JSON true and false. A constructor applied to literals is `{"con": "<name>", "args": […]}`. Any other shape omits the key. `refutes` is true when the type has at least one arrow and ends at `Empty`, the status is `proved`, and the definition does not rely on an axiom. Otherwise that key is absent.
+
+`muro check` prints every failure in book order, doc refusals included. This also fixes an older mistake: a `run` that reaches an axiom used to print after the failures of every later declaration, and now prints at its own declaration.
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.5.
+- `muro_visor` depends on `{:muro, "~> 0.28.5"}`.
+- Version 0.28.5.
+
+## 0.28.4
+
+A keyed family's search stops at `--max-states` reachable states (default 1,000,000) and each temporal declaration over that family whose search hits the bound fails with `more than N reachable states; the search stopped before it ran out of memory`. When the family has a `for every key` obligation and the search that decides that obligation hits the bound, the family declaration fails with the same message. A formula whose own search hits the bound does not fail the family by itself; a family without a `for every key` obligation, such as `examples/keyed-release.muro` at `--max-states 5`, reports only its temporal declarations. Before, the search kept every state until the machine ran out of memory: the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula), seven kinds and three once steps, has more than 1,000,000 reachable states, and with `--max-states 5000000` its search fills a 2.5 GB memory limit in about 11 seconds. At the default bound the check stops in about 5 seconds at about 1 GB. A family that checked under 1,000,000 states checks as before. `muro check --max-states N` raises or lowers the bound. The page is [Limits](manual/limits.md#a-keyed-family).
+
+`muro check` and `mix muro.check` set `--max-states` and `--family-search` for that run only. An absent flag keeps the `:family_max_states` or `:family_search` application value, and the previous values come back when the run ends.
+
+`muro check --family-search cone` decides each `always` formula over a keyed family, and each `for every key` obligation, on a smaller model that keeps the kinds and once steps it reads. A dropped instance's arrival stays as a step that makes its key a member. A formula that holds there holds on the full search by an argument written in `lib/muro/family/graph.ex` and tested against the full search. It is not an Agda proof. Its line is `holds in N reachable states of its smaller model, M transitions`. A formula that does not hold there is decided on the full search, and that verdict is printed. `eventually`, `leads_to`, `resolved k kind`, a nested `always`, and a family marked `in order` or `dense` use the full search. The default, `--family-search full`, prints what it printed before. One search is held in memory at a time, the last smaller model or the full search, so memory does not grow with the number of formulas. Once a formula of a family falls back to the full search and that search fits, the family's later formulas and its obligation are decided on it too. The schema migration book in that page, refused at 1,000,000 states by the full search, checks under `cone` in under a second at about 120 MB, each formula on at most 300 states. The page is [Temporal](manual/temporal.md#a-smaller-model-for-each-formula).
+
+### Package
+
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.4.
+- `muro_visor` depends on `{:muro, "~> 0.28.4"}`.
+- Version 0.28.4.
+
 ## 0.28.3
 
 This is additive. A book that checked before still checks, and `muro check` without `--json` prints the same text.

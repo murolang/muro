@@ -81,7 +81,7 @@ defmodule Muro.Load do
       case resolve(path, [], opts, ctx) do
         {:ok, flat, ctx} ->
           case all_supplied(flat, path, opts, ctx) do
-            {:ok, flat} -> {:ok, flat, conform_lines(ctx)}
+            {:ok, flat} -> {:ok, Muro.Doc.strip(flat), conform_lines(ctx)}
             {:error, msg} -> {:error, note_packages(msg)}
           end
 
@@ -96,7 +96,7 @@ defmodule Muro.Load do
           case resolve(path, [], opts, %{ctx | cache: nil}) do
             {:ok, flat, fresh} ->
               case all_supplied(flat, path, opts, fresh) do
-                {:ok, flat} -> {:ok, flat, conform_lines(fresh)}
+                {:ok, flat} -> {:ok, Muro.Doc.strip(flat), conform_lines(fresh)}
                 {:error, msg} -> {:error, note_packages(msg)}
               end
 
@@ -1267,6 +1267,7 @@ defmodule Muro.Load do
   end
 
   defp decl_names(%{kind: :import}), do: []
+  defp decl_names(%{kind: :doc}), do: []
   defp decl_names(%{kind: :param}), do: []
   defp decl_names(%{kind: :move}), do: []
   # Same name as the data type. Duplicate reprs are the checker's refusal.

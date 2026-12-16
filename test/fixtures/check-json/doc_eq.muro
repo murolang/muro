@@ -1,0 +1,28 @@
+import "std:bool.muro"
+
+data Verdict : Type where
+  refused : Verdict
+  limited : Nat → Verdict
+
+def verdict : run Π (q : Nat) → Verdict :=
+  λ (q : Nat) → refused
+
+def cap : run Π (q : Nat) → Verdict :=
+  λ (q : Nat) → limited q
+
+def g-small : evidence {verdict 3 ≡ refused : Verdict} := refl
+
+doc g-small "An order of 3 is refused"
+
+def g-lim : evidence {cap 3 ≡ limited 3 : Verdict} := refl
+
+def g-plus : evidence {plus 1 1 ≡ 2 : Nat} := refl
+
+def g-pred : evidence {pred (suc 0) ≡ 0 : Nat} := refl
+
+def g-bool : evidence {not false ≡ true : Bool} := refl
+
+def not-literal : evidence {plus 1 1 ≡ plus 0 2 : Nat} := refl
+
+def clash : evidence Π (p : Empty) → Empty :=
+  λ (p : Empty) → matchEmpty p motive (λ _ → Empty)

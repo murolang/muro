@@ -210,8 +210,8 @@ defmodule Muro.Family.GraphTest do
     meet wire : a with b buffer 1
     family slots : wire per key of Event
       init never held
-    temporal one : slots := forall (k : key). always true
-    temporal two : slots := forall (k : key). always true
+    temporal one : slots := forall (k : key). always ((opened k init) or (not (opened k init)))
+    temporal two : slots := forall (k : key). always ((opened k init) or (not (opened k init)))
     """
 
     assert check(src) == :ok

@@ -90,6 +90,30 @@ defmodule Muro.EmitHaskellTest do
     assert src =~ "if m MuroP.>= n then (m MuroP.- n) else 0"
   end
 
+  # GHC -Wunused-top-binds rejects a binding that is neither exported nor
+  # used. A pinned quot is the host operator, so quotGo is not a use.
+  test "an unreached internal run is omitted, and a pinned quotient does not keep its helper" do
+    reached = render_text!("reached.muro", reached_src())
+    assert reached =~ "\ngo ::"
+    assert reached =~ "\nstep ::"
+    assert reached =~ "\ndeeper ::"
+    assert reached =~ "\nspare ::"
+    refute reached =~ "\nidle ::"
+    refute reached =~ "idle "
+
+    pinned = render_text!("pinned.muro", pinned_src())
+    assert pinned =~ "\nuseQ ::"
+    assert pinned =~ "\nquot ::"
+    assert pinned =~ "MuroP.quot"
+    refute pinned =~ "\nquotGo ::"
+    refute pinned =~ "\nremGo ::"
+    refute pinned =~ "\nrem ::"
+    refute pinned =~ "\ntimes ::"
+
+    assert {:error, msg} = render_text("dead_f32.muro", dead_f32_src())
+    assert msg =~ "haskell: machine in bad"
+  end
+
   test "sessions, choreographies, and may-fail are refused" do
     assert {:error, ping} = render("examples/ping.muro")
     assert ping =~ "examples/ping.muro:7:1: haskell: conform pong is not emitted"
@@ -552,6 +576,43 @@ defmodule Muro.EmitHaskellTest do
 
     def touch : run Π (xs : List Nat) → Nat :=
       λ (xs : List Nat) → 0
+    """
+  end
+
+  defp reached_src do
+    """
+    def idle : run internal Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def deeper : run internal Π (n : Nat) → Nat :=
+      λ (n : Nat) → suc n
+
+    def step : run internal Π (n : Nat) → Nat :=
+      λ (n : Nat) → deeper n
+
+    def go : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → step n
+
+    def spare : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+    """
+  end
+
+  defp pinned_src do
+    """
+    import "std:word.muro"
+
+    def useQ : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → quot n (suc (suc 0))
+    """
+  end
+
+  defp dead_f32_src do
+    """
+    def bad : run internal Π (x : F32) → Nat :=
+      λ (x : F32) → 0
+
+    def ok : run Nat := 0
     """
   end
 

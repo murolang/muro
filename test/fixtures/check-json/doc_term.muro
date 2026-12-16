@@ -1,0 +1,5 @@
+def unit : run Nat := 0
+
+def floor : spec Nat := 0
+
+doc unit "a local definition"

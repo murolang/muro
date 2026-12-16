@@ -20,6 +20,23 @@ defmodule Muro.CliTest do
     assert bare =~ "muro #{version}, an explicit affine dependent type theory\n"
   end
 
+  test "check --max-states refuses a family whose search passes N states" do
+    on_exit(fn -> Application.delete_env(:muro, :family_max_states) end)
+    path = "examples/keyed-commands.muro"
+
+    {_out, _err, code} = cli(["check", path])
+    assert code == 0
+
+    {_out, err, code} = cli(["check", path, "--max-states", "5"])
+    assert code == 1
+    assert err =~ "more than 5 reachable states"
+    assert err =~ "That is not acceptance"
+
+    {_out, err, code} = cli(["check", path, "--max-states", "0"])
+    assert code == 1
+    assert err =~ "--max-states must be a positive integer"
+  end
+
   test "an unknown command exits 1" do
     {out, err, code} = cli(["nope"])
     assert code == 1

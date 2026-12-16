@@ -84,6 +84,27 @@ defmodule Muro.Family.Graph do
   @doc false
   def bound, do: @bound
 
+  # The search keeps every reachable state in memory. Past this many it
+  # stops, and each declaration decided on it fails with a message, so a
+  # large product of instances fails instead of taking the machine's
+  # memory. A `for every key` obligation is not searched: it is
+  # discharged by `Muro.Family.Unified.once-every-obligation`.
+  @max_states 1_000_000
+
+  @doc """
+  The most reachable states one family search keeps: `--max-states`,
+  stored as the `:family_max_states` application value, or 1,000,000.
+  """
+  def max_states, do: Application.get_env(:muro, :family_max_states, @max_states)
+
+  @doc "The bound used when no `--max-states` and no application value is given."
+  def default_max_states, do: @max_states
+
+  defp too_many_msg(limit) do
+    "more than #{limit} reachable states; the search stopped before it ran out of memory. " <>
+      "That is not acceptance. Split the family or raise --max-states"
+  end
+
   @doc """
   `{:ok, search}` with the reachable states, the breadth-first parents,
   and the successor-table size. `{:error, message}` when the meeting
@@ -113,7 +134,7 @@ defmodule Muro.Family.Graph do
       with :ok <- script_gate(instances, narrow) do
         remember(
           {mg, instances, rules, one_way, family.name, Map.get(family, :redeliver, false), mode,
-           narrow.in_order, narrow.dense},
+           narrow.in_order, narrow.dense, max_states()},
           fn -> compose(family, mg, confs, instances, rules, one_way, narrow, mode) end
         )
       end
@@ -150,7 +171,10 @@ defmodule Muro.Family.Graph do
 
   defp one_way_set(_family), do: MapSet.new()
 
-  defp compose(family, mg, confs, instances, rules, one_way, narrow, mode) do
+  # `extra` is merged into the graph before the once steps are attached.
+  # A smaller model (`prepare_smaller/3`) passes the full script's keys
+  # and the keys whose dropped instances stand in as ghost arrivals.
+  defp compose(family, mg, confs, instances, rules, one_way, narrow, mode, extra \\ %{}) do
     {server, task} = roles(mg)
 
     g = %{
@@ -174,25 +198,30 @@ defmodule Muro.Family.Graph do
       start: Tuple.duplicate(:absent, length(instances))
     }
 
-    g = attach_once(g, family)
+    g = g |> Map.merge(extra) |> attach_once(family)
     g = %{g | confs: Map.new(confs, &{&1, conf_facts(g, &1)})}
-    found = reachable(g)
+    found = bounded_reachable(g)
 
-    if narrowing?(g) and g.instances != [] and not found.moved do
-      {:error, empty_msg(g)}
-    else
-      ix = Ints.build(found.adj)
-      g = Map.merge(g, %{index: found.index, ix: ix})
+    cond do
+      match?({:error, _}, found) ->
+        found
 
-      {:ok,
-       %{
-         g: g,
-         states: found.states,
-         parents: found.parents,
-         transitions: found.transitions,
-         index: found.index,
-         ix: ix
-       }}
+      narrowing?(g) and g.instances != [] and not found.moved ->
+        {:error, empty_msg(g)}
+
+      true ->
+        ix = Ints.build(found.adj)
+        g = Map.merge(g, %{index: found.index, ix: ix})
+
+        {:ok,
+         %{
+           g: g,
+           states: found.states,
+           parents: found.parents,
+           transitions: found.transitions,
+           index: found.index,
+           ix: ix
+         }}
     end
   end
 
@@ -324,6 +353,10 @@ defmodule Muro.Family.Graph do
           end
       end
     end)
+  catch
+    # The unmarked graph `wide_premise?/2` searches can be larger than
+    # the narrowed one this search holds.
+    {:too_many_states, limit} -> {:error, too_many_msg(limit)}
   end
 
   @doc false
@@ -821,7 +854,14 @@ defmodule Muro.Family.Graph do
   # are `edges/2` of a state, rebuilt only for a counterexample.
   defp reachable(g) do
     start = g.start
+    g = Map.put(g, :max_states, max_states())
     drain(g, [start], [], %{start => {0, start}}, 1, 0, [-1], [], [], 0, false)
+  end
+
+  defp bounded_reachable(g) do
+    reachable(g)
+  catch
+    {:too_many_states, limit} -> {:error, too_many_msg(limit)}
   end
 
   # `cur` is the number of the state being expanded. `parent` lists the
@@ -840,6 +880,11 @@ defmodule Muro.Family.Graph do
       index: seen,
       adj: :erlang.list_to_tuple(:lists.reverse(adj_acc))
     }
+  end
+
+  defp drain(%{max_states: limit}, _front, _back, _seen, next, _cur, _parent, _acc, _adj, _t, _m)
+       when next > limit do
+    throw({:too_many_states, limit})
   end
 
   defp drain(g, [], back, seen, next, cur, parent, acc, adj_acc, trans, moved) do
@@ -995,7 +1040,7 @@ defmodule Muro.Family.Graph do
   defp instance_steps(g, state, inst) do
     case phase(state, inst.id) do
       :absent ->
-        if arrival_ok?(g, state, inst), do: [arrival(g, state, inst)], else: []
+        if arrival_ok?(g, state, inst), do: arrivals(g, state, inst), else: []
 
       :held ->
         if opens?(g, state, inst) do
@@ -1036,6 +1081,19 @@ defmodule Muro.Family.Graph do
     Enum.any?(of_key(g, inst.key), fn other ->
       other.index < inst.index and phase(state, other.id) == :absent
     end)
+  end
+
+  # A smaller model's instance whose guard lost a dropped blocker may
+  # also arrive held, as the full search may hold it. `loose` is empty
+  # on the full search, so that list is today's one arrival.
+  defp arrivals(g, state, inst) do
+    step = arrival(g, state, inst)
+
+    if MapSet.member?(Map.get(g, :loose, MapSet.new()), inst.id) and match?({{:open, _}, _}, step) do
+      [step, {{:hold, inst.id}, put_phase(note_member(g, state, inst.key), inst.id, :held)}]
+    else
+      [step]
+    end
   end
 
   defp arrival(g, state, inst) do
@@ -1433,6 +1491,8 @@ defmodule Muro.Family.Graph do
   def step_name(g, _src, _dest, {:revert, id}), do: "#{who(g, id)} reverts"
   def step_name(_g, _src, _dest, {:close_keys}), do: "the key set closes"
   def step_name(_g, _src, _dest, {:drop_key, key}), do: "#{key} leaves the key set"
+  def step_name(_g, _src, _dest, {:ghost, key}), do: "a dropped instance of #{key} arrives"
+  def step_name(_g, _src, _dest, {:seal}), do: "a dropped instance resolves"
   def step_name(_g, _src, _dest, {:resolve_once, name}), do: "#{name} resolves"
   def step_name(_g, _src, _dest, {:revert_once, name}), do: "#{name} reverts"
   def step_name(_g, _src, _dest, :stay), do: "the family has finished"
@@ -1745,7 +1805,7 @@ defmodule Muro.Family.Graph do
   # Closing and dropping keys exist only for a `for every key` step.
   defp held_once_edges(g, state) do
     if key_set?(g) do
-      close_edges(g, state) ++ drop_edges(g, state)
+      close_edges(g, state) ++ drop_edges(g, state) ++ ghost_edges(g, state)
     else
       []
     end
@@ -1786,5 +1846,480 @@ defmodule Muro.Family.Graph do
         []
       end
     end)
+  end
+
+  # ---------------------------------------------------------------------
+  # Smaller models: `muro check --family-search cone`.
+  #
+  # Under `:cone` each `always` instance over a family that no hold-rule
+  # lemma discharges is decided on a smaller model built for it. A `for
+  # every key` obligation is not searched.
+  # The model keeps the per-key kinds and once steps the property reads
+  # and drops the rest of the script. A property that holds there holds
+  # on the full search. A property that does not hold there, or that
+  # this section cannot reduce, is decided on the full search, and that
+  # verdict is the one printed. A counterexample of a smaller model is
+  # never printed.
+  #
+  # Soundness. Write `proj(s)` for a full state with the dropped
+  # instances and dropped once steps removed: the kept phases, with each
+  # opening mask restricted to kept instances, the closed flag and the
+  # member word when the smaller model has a `for every key` step, and
+  # the kept once phases. `proj(start)` is the smaller model's start.
+  # Every full step `s -> t` is either a stutter (`proj(s) == proj(t)`)
+  # or a step of the smaller model from `proj(s)` to `proj(t)`:
+  #
+  # - A step of a dropped instance or a dropped once step changes only
+  #   dropped slots, except that an arrival sets its key's member bit.
+  #   That bit is the ghost step below. A resolve or give-up of a dropped
+  #   instance also runs `seal/2`, and so does the smaller model's seal
+  #   step below, at any time. On today's steps that full seal opens no
+  #   kept step anyway: a kept held step keeps its `until` kind (the
+  #   closure below), every event that can make "closed and every member
+  #   key resolved" true (a close, a drop, a resolve or give-up of that
+  #   kind) already ran `seal/2` on its own state, and a held once step
+  #   has no revert. The seal step keeps the argument from resting on
+  #   that invariant, so a later step kind that changes member bits or
+  #   phases of an `until` kind without running `seal/2` does not break
+  #   it.
+  # - A step of a kept instance reads its own phase and the meeting,
+  #   which are the same, and the guards below. Every guard of the
+  #   smaller model is implied by the full one, so the step is enabled
+  #   there, and it writes the same kept slots. `opens?/3`: `earlier` and
+  #   `any` read fewer instances; a named rule's `while` and `until` keep
+  #   only kept names (`smaller_rules/3`). Dropping a `while` name drops
+  #   a blocker. Dropping an `until` name drops a wait. Both add
+  #   behaviour. The revert mirror and `once_locks?/3` read fewer
+  #   blockers. `closed_out?/3` reads the same member bit when the
+  #   smaller model has a `for every key` step. When it has none, the
+  #   smaller model has no key set, and the full model's refusal of a
+  #   closed-out arrival is a guard it lacks, which only adds behaviour.
+  # - An arrival is the one step whose result, not only whether it is
+  #   enabled, reads a guard: it opens when `opens?/3` holds and is held
+  #   otherwise. Where a dropped name or a dropped instance loosens that
+  #   guard, the full search may hold an instance the smaller model would
+  #   open. Such an instance may arrive held in the smaller model as well
+  #   (`loose/4`, `arrivals/3`), and its held phase opens under the
+  #   looser guard.
+  # - `close_keys` is the same step. `drop_key` reads idleness of the
+  #   kept instances only, and `once_frozen?/2` of the kept held steps
+  #   only, so it is enabled whenever the full one is.
+  # - A kept once step's resolve is the same step. Its revert reads the
+  #   waiters among the kept instances only.
+  #
+  # Membership. A dropped instance's arrival sets its key's member bit,
+  # and the full model refuses it when the key set is closed and the key
+  # is not a member. Each key with a dropped instance gets one ghost
+  # step that sets that bit under the same condition, at any time, any
+  # number of times. Its idleness is unknown, so `drop_key` does not
+  # wait for it. The member word of the smaller model is therefore every
+  # member word the full model reaches, and more.
+  #
+  # Seal. A dropped instance's resolve or give-up runs `seal/2` on the
+  # full search. The smaller model has a seal step that runs `seal/2` on
+  # the kept slots whenever that changes them, so it matches that step
+  # whatever the kept state is.
+  #
+  # So every full reachable state projects onto a reachable state of the
+  # smaller model. An instance of the formula reads only kept slots: the
+  # atoms `opened`, `held`, `some_resolved`, `earlier_resolved` of a kept
+  # kind, `opened` and `resolved` of a kept once step, and `member` when
+  # every `for every key` step is kept. It has the same value on `s` and
+  # `proj(s)`, so `always` on the smaller model is `always` on the full
+  # one. The obligation reads the step, its `until` kind, the closed
+  # flag and the member word, the same way.
+  #
+  # Not reduced, decided on the full search instead:
+  # - `resolved k kind`: it reads the running instances of every kind of
+  #   that key.
+  # - a nested `always`: it is reachability from a state, which the
+  #   smaller model over-approximates, and a negation would flip it.
+  # - `member k` on a family with no `for every key` step: membership is
+  #   then any arrival of the key.
+  # - a family marked `in order` or `dense`: those guards read arrivals
+  #   of every instance of a key.
+  # - `eventually` and `leads_to`: a stutter of a dropped instance is not
+  #   a step the smaller model has to take, so a lasso there says nothing.
+  # - a property whose cone is the whole script.
+  #
+  # Closure. A kept held once step keeps its `until` kind: dropping it
+  # would leave the step held forever and remove behaviour.
+  #
+  # Formal soundness proof. The simulation and soundness theorems are
+  # proved in `agda/Muro/Family/Cone.agda` (under `--safe --without-K`),
+  # over the unified keyed-family step relation in
+  # `agda/Muro/Family/Unified.agda`:
+  # - `Muro.Family.Cone.sim-init`, `sim-step`, `sim-reach`: every full
+  #   step maps to 0 or 1 step of the cone-reduced model (`cStep`,
+  #   `cArriveHeld`, `cGhost`, `cSeal`), preserving `Sim`.
+  # - `Muro.Family.Cone.sim-row-count`, `sim-shrink`: the cone state
+  #   keeps only rows of kept kinds (`length (rows c) ≤ length (rows s)`).
+  # - `Muro.Family.Cone.sim-sat`: every `ConeProp` (boolean connectives
+  #   and `opened`, `held`, `some_resolved`, `earlier_resolved`,
+  #   `opened_once`, `resolved_once`, `member`) agrees on related states.
+  # - `Muro.Family.Cone.cone-always-sound` (and `-unbounded`) and
+  #   `Muro.Family.Cone.cone-obligation-sound` (and `-unbounded`):
+  #   any `always` property over `ConeProp`, and any `for every key`
+  #   obligation, that holds on every reachable state of the cone model
+  #   holds on every reachable state of the full family.
+  #
+  # What remains trusted: that this Elixir search (`compose/9`,
+  # `prepare_smaller/3`, `holds/3`) mirrors `Muro.Family.Unified` and
+  # `Muro.Family.Cone` (plus the fixed instance script and meeting
+  # internals). A new step kind, or a guard whose result (not only
+  # whether its step is enabled) reads a dropped slot, must be added to
+  # `Muro.Family.Unified`/`Muro.Family.Cone` and checked there, or
+  # decided on the full search.
+
+  @doc """
+  How `always` formulas over a keyed family are decided:
+  `--family-search`, stored as the `:family_search` application value.
+  `:cone` (the default) decides each reducible `always` formula that no
+  hold-rule lemma discharges on a smaller model first and uses the full
+  search only when that model does not show it holds. `:full` decides
+  every non-lemma formula on the one full search. A `for every key`
+  obligation is discharged by
+  `Muro.Family.Unified.once-every-obligation` without a search. `eventually` and `leads_to`
+  always use the full search.
+  """
+  def search_mode, do: Application.get_env(:muro, :family_search, :cone)
+
+  @doc false
+  # A lazy family search for `:cone`. The full search is built at most
+  # once, when a property needs it, and dropped by `cone_release/1`.
+  def cone_prep(book, family), do: {:cone, %{book: book, family: family, ref: make_ref()}}
+
+  # Memory. `--max-states` bounds each search, not their sum, so the
+  # family holds one search at a time: the last smaller model built, or
+  # the full search. Building the full search drops the smaller model,
+  # and once the full search fits, every later property of the family is
+  # decided on it instead of on a new smaller model. A cut whose smaller
+  # model did not show its property, or passed `--max-states`, is
+  # recorded and goes straight to the full search, so it is not built
+  # again. Formulas that share a cut usually sit next to each other, and
+  # a model built twice costs time, not memory.
+  @doc false
+  def cone_full({:cone, %{book: book, family: family, ref: ref}}) do
+    key = cone_key(ref, :full)
+
+    case Process.get(key) do
+      nil ->
+        drop_smaller(ref)
+        result = prepare(book, family)
+        Process.put(key, result)
+        result
+
+      result ->
+        result
+    end
+  end
+
+  # `{:ok, search}` for the cut, or `:full` when the property goes to
+  # the full search.
+  defp smaller_search({:cone, %{book: book, family: family, ref: ref}}, cut) do
+    key = cone_key(ref, :smaller)
+
+    cond do
+      match?({:ok, _}, Process.get(cone_key(ref, :full))) ->
+        :full
+
+      MapSet.member?(Process.get(cone_key(ref, :failed), MapSet.new()), cut) ->
+        :full
+
+      true ->
+        case Process.get(key) do
+          {^cut, search} ->
+            {:ok, search}
+
+          _ ->
+            drop_smaller(ref)
+
+            case prepare_smaller(book, family, cut) do
+              {:ok, search} ->
+                Process.put(key, {cut, search})
+                {:ok, search}
+
+              {:error, _} ->
+                fail_cut(ref, cut)
+            end
+        end
+    end
+  end
+
+  defp fail_cut(ref, cut) do
+    key = cone_key(ref, :failed)
+    Process.put(key, MapSet.put(Process.get(key, MapSet.new()), cut))
+    :full
+  end
+
+  defp drop_smaller(ref) do
+    if Process.delete(cone_key(ref, :smaller)), do: :erlang.garbage_collect()
+  end
+
+  defp cone_key(ref, what), do: {__MODULE__, :cone, ref, what}
+
+  @doc false
+  def cone_release({:cone, %{ref: ref}}) do
+    for what <- [:full, :smaller, :failed], do: Process.delete(cone_key(ref, what))
+    :ok
+  end
+
+  @doc false
+  # `{:smaller, states, transitions}` when every instance of an `always`
+  # formula holds on the smaller model of its cut. `prop_cone/3` reads
+  # kinds and once steps, not keys, so every instance has the same cut.
+  # Otherwise the full search's verdict, the same `decide/2` returns.
+  def decide_cone({:cone, %{book: book, family: family}} = cone, formula) do
+    case peel(formula, []) do
+      {:error, _} = err ->
+        err
+
+      {:ok, {binders, {:always, prop}}} ->
+        props = instantiate(prop, binders, script_keys(book, family))
+
+        case smaller_verdict(cone, prop_cone(book, family, prop), props) do
+          {:ok, n, m} -> {:smaller, n, m}
+          :full -> full_decide(cone, formula)
+        end
+
+      {:ok, {_binders, body}} when elem(body, 0) in [:eventually, :leads_to] ->
+        full_decide(cone, formula)
+
+      {:ok, _} ->
+        {:error, @shape_msg}
+    end
+  end
+
+  defp full_decide(cone, formula) do
+    case cone_full(cone) do
+      {:ok, search} -> decide(search, formula)
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc false
+  # `{:ok, lines}` when the obligation of every `for every key` step
+  # holds on that step's smaller model, one line per step. `:full` when
+  # one does not, or cannot be reduced: the caller reads the full search.
+  def obligation_cone({:cone, %{family: family}} = cone) do
+    Enum.reduce_while(held_steps(family), {:ok, []}, fn name, {:ok, lines} ->
+      case obligation_line(cone, name) do
+        {:ok, line} -> {:cont, {:ok, lines ++ [line]}}
+        :full -> {:halt, :full}
+      end
+    end)
+  end
+
+  defp obligation_line({:cone, %{book: book, family: family, ref: ref}} = cone, name) do
+    with {:ok, cut} <- cone_of(book, family, MapSet.new(), MapSet.new([name])),
+         {:ok, search} <- smaller_search(cone, cut) do
+      if obligation_ok?(search) do
+        {:ok,
+         "#{name}: for every key holds in #{length(search.states)} reachable states " <>
+           "of its smaller model, " <> transitions_text(search.transitions)}
+      else
+        fail_cut(ref, cut)
+      end
+    end
+  end
+
+  defp transitions_text(1), do: "1 transition"
+  defp transitions_text(m), do: "#{m} transitions"
+
+  defp script_keys(book, family) do
+    book |> instances(family) |> Enum.map(& &1.key) |> Enum.uniq()
+  end
+
+  # Every instance on the smaller model of the cut. A cut that does not
+  # show them is recorded, so the next property on it goes to the full
+  # search.
+  defp smaller_verdict(_cone, :full, _props), do: :full
+
+  defp smaller_verdict({:cone, %{ref: ref}} = cone, {:ok, cut}, props) do
+    with {:ok, %{g: g, states: states, transitions: m}} <- smaller_search(cone, cut) do
+      if every_state_holds?(g, states, props) do
+        {:ok, length(states), m}
+      else
+        fail_cut(ref, cut)
+      end
+    end
+  end
+
+  defp every_state_holds?(g, states, props) do
+    with_always_memo(fn ->
+      Enum.all?(props, fn prop -> Enum.all?(states, &holds(g, &1, prop)) end)
+    end)
+  end
+
+  defp prop_cone(book, family, prop) do
+    case prop_reads(prop) do
+      :full ->
+        :full
+
+      reads ->
+        kinds = for {:kind, kind} <- reads, into: MapSet.new(), do: kind
+        onces = for {:once, name} <- reads, into: MapSet.new(), do: name
+
+        onces =
+          if :member in reads do
+            if held_steps(family) == [],
+              do: :none,
+              else: MapSet.union(onces, MapSet.new(held_steps(family)))
+          else
+            onces
+          end
+
+        if onces == :none, do: :full, else: cone_of(book, family, kinds, onces)
+    end
+  end
+
+  defp held_steps(family) do
+    for %{ctor: name, hold: {:once, %{until: kind}}} <- family.rules, kind != nil, do: name
+  end
+
+  # What one prop reads: `{:kind, kind}`, `{:once, name}`, `:member`, or
+  # `:full` when the prop is not reduced.
+  defp prop_reads(prop) do
+    reads = collect_reads(prop, [])
+    if :full in reads, do: :full, else: reads
+  end
+
+  defp collect_reads(b, acc) when is_boolean(b), do: acc
+  defp collect_reads({:not, p}, acc), do: collect_reads(p, acc)
+
+  defp collect_reads({op, p, q}, acc) when op in [:and, :or, :imp],
+    do: collect_reads(q, collect_reads(p, acc))
+
+  defp collect_reads({atom, _key, kind}, acc)
+       when atom in [:opened, :held, :some_resolved, :earlier_resolved],
+       do: [{:kind, kind} | acc]
+
+  defp collect_reads({:member, _key}, acc), do: [:member | acc]
+  defp collect_reads({:opened_once, name}, acc), do: [{:once, name} | acc]
+  defp collect_reads({:resolved_once, name}, acc), do: [{:once, name} | acc]
+  defp collect_reads(_other, acc), do: [:full | acc]
+
+  # The kept kinds and once steps, closed over `until` of each kept held
+  # once step. `:full` when the family is narrowed, or when nothing is
+  # dropped.
+  defp cone_of(book, family, kinds, onces) do
+    once_rules =
+      for %{ctor: name, hold: {:once, %{until: until}}} <- family.rules,
+          into: %{},
+          do: {name, until}
+
+    onces = MapSet.filter(onces, &Map.has_key?(once_rules, &1))
+
+    kinds =
+      Enum.reduce(onces, kinds, fn name, acc ->
+        case once_rules[name] do
+          nil -> acc
+          kind -> MapSet.put(acc, kind)
+        end
+      end)
+
+    narrow = Muro.Contract.narrowing(book, family.name)
+    all_kinds = book |> instances(family) |> MapSet.new(& &1.kind)
+
+    cond do
+      narrow.in_order or narrow.dense -> :full
+      MapSet.subset?(all_kinds, kinds) and map_size(once_rules) == MapSet.size(onces) -> :full
+      true -> {:ok, %{kinds: kinds, onces: onces}}
+    end
+  end
+
+  # The kept instances keep their key, kind and creation index, and are
+  # numbered again from 0. The kept rules keep only kept names.
+  defp prepare_smaller(book, family, %{kinds: kinds, onces: onces}) do
+    with {:ok, meet} <- fetch_meet(book, family.meeting),
+         {:ok, %{g: mg, cs: confs}} <- Muro.Temporal.prepare(book, meet.name, :ok) do
+      all = instances(book, family)
+      {kept, dropped} = Enum.split_with(all, &MapSet.member?(kinds, &1.kind))
+      kept = Enum.with_index(kept, fn inst, id -> %{inst | id: id} end)
+      small = %{family | rules: smaller_rules(family.rules, kinds, onces)}
+      rules = Map.new(small.rules, &{&1.ctor, &1.hold})
+      one_way = one_way_set(small)
+      mode = revert_mode(family, [])
+      narrow = %{in_order: false, dense: false}
+
+      ghosts = dropped |> Enum.map(& &1.key) |> Enum.uniq()
+
+      extra = %{
+        keys: all |> Enum.map(& &1.key) |> Enum.uniq(),
+        ghosts: ghosts,
+        loose: loose(kept, family.rules, MapSet.union(kinds, onces), ghosts)
+      }
+
+      remember(
+        {:smaller, mg, kept, rules, one_way, family.name, Map.get(family, :redeliver, false),
+         mode, extra, max_states()},
+        fn -> compose(small, mg, confs, kept, rules, one_way, narrow, mode, extra) end
+      )
+    end
+  end
+
+  # The kept instances whose `opens?/3` reads something dropped: a named
+  # rule that names a dropped kind or step, and `earlier` or `any` on a
+  # key with a dropped instance. On the full search such an instance may
+  # arrive held where the smaller model would open it, so the smaller
+  # model may hold it too (`arrivals/3`).
+  defp loose(kept, rules, names, ghosts) do
+    holds = Map.new(rules, &{&1.ctor, &1.hold})
+
+    for inst <- kept,
+        loose_rule?(holds[inst.kind], inst.key, names, ghosts),
+        into: MapSet.new(),
+        do: inst.id
+  end
+
+  defp loose_rule?({:named, %{while: while, until: until}}, _key, names, _ghosts) do
+    Enum.any?(while ++ until, &(not MapSet.member?(names, &1)))
+  end
+
+  defp loose_rule?(hold, key, _names, ghosts) when hold in [:earlier, :any], do: key in ghosts
+  defp loose_rule?(_hold, _key, _names, _ghosts), do: false
+
+  defp smaller_rules(rules, kinds, onces) do
+    kept = MapSet.union(kinds, onces)
+
+    for rule <- rules, MapSet.member?(kept, rule.ctor) do
+      case rule.hold do
+        {:named, %{while: while, until: until} = spec} ->
+          %{
+            rule
+            | hold:
+                {:named,
+                 %{
+                   spec
+                   | while: Enum.filter(while, &MapSet.member?(kept, &1)),
+                     until: Enum.filter(until, &MapSet.member?(kept, &1))
+                 }}
+          }
+
+        _ ->
+          rule
+      end
+    end
+  end
+
+  # A dropped instance arrives: its key becomes a member, unless the key
+  # set is closed and the key is not one already (`closed_out?/3`). A
+  # dropped instance resolves or gives up: `seal/2` runs, as it does on
+  # the full search.
+  defp ghost_edges(g, state) do
+    ghosts = Map.get(g, :ghosts, [])
+    sealed = if ghosts == [], do: state, else: seal(g, state)
+    seals = if sealed == state, do: [], else: [{{:seal}, sealed}]
+
+    if closed?(g, state) do
+      seals
+    else
+      arrivals =
+        for key <- ghosts,
+            not member?(g, state, key),
+            do: {{:ghost, key}, set_member(g, state, key)}
+
+      arrivals ++ seals
+    end
   end
 end

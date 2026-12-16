@@ -44,7 +44,8 @@ defmodule Muro.FamilyOnceTest do
              "family rollout: deploy per key of Step may revert",
              "publish: once, held until drained resolved for every key",
              "publish: an empty closed set opens it",
-             "temporal publish-after-drain: holds in 999 reachable states, 2711 transitions"
+             "publish: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)",
+             "temporal publish-after-drain: holds by the hold rule (Muro.Family.Unified.once-every-open)"
            ]
   end
 
@@ -185,8 +186,9 @@ defmodule Muro.FamilyOnceTest do
     [temporal] = family["temporals"]
     assert temporal["name"] == "publish-after-drain"
     assert temporal["result"] == "holds"
-    assert temporal["states"] == 999
-    assert temporal["transitions"] == 2711
+    assert temporal["states"] == nil
+    assert temporal["transitions"] == nil
+    assert temporal["lemma"] == "Muro.Family.Unified.once-every-open"
 
     assert {:ok, text} = Muro.emit_mermaid("examples/keyed-publish.muro")
 
@@ -354,7 +356,8 @@ defmodule Muro.FamilyOnceTest do
 
     assert Enum.any?(
              Check.temporal_lines(),
-             &(&1 =~ "temporal publish-after-drain: holds in")
+             &(&1 ==
+                 "temporal publish-after-drain: holds by the hold rule (Muro.Family.Unified.once-every-open)")
            )
 
     parent = Module.concat(["OncePlain#{System.unique_integer([:positive])}"])

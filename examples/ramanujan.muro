@@ -1,0 +1,24 @@
+-- ramanujan.muro: expBox of piAt times sqrtAt of 163.
+--
+-- ramanujanAt takes the square-root scale, the Machin pair count, and
+-- the exponential step count. ramSqrtPrec, ramPiPairs, and ramExpSteps
+-- are 120, 16, and 160. ramanujanAt leaves those three counts as
+-- arguments. The test emits this book and evaluates ramanujanAt 120 16
+-- 160. A stored rq posS n d denotes n / (suc d). sqrt-sand is the square
+-- sandwich for the square-root factor. piAt is the Machin bracket of the
+-- partial sums. expAt raises the step count to the ceiling of that end
+-- when the request is smaller. expBox takes the partial sum of the low
+-- end and the loose upper of the high end. denote of sqrtE, expE, and
+-- piE is zeroR.
+
+import "exact_reals.muro"
+
+def ramSqrtPrec : run Nat := 120
+
+def ramPiPairs : run Nat := 16
+
+def ramExpSteps : run Nat := 160
+
+def ramanujanAt : run Π (+ sqrtP : Nat) → Π (+ piT : Nat) → Π (+ steps : Nat) → Iv :=
+  λ (+ sqrtP : Nat) → λ (+ piT : Nat) → λ (+ steps : Nat) →
+    expBox steps (mulIv (piAt piT) (sqrtAt sqrtP 163 0))

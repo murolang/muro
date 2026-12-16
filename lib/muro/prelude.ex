@@ -142,7 +142,9 @@ defmodule Muro.Prelude do
     |> Enum.map(&Map.put(&1, :prelude, true))
   end
 
-  defp names(book), do: MapSet.new(for %{name: name} <- book, do: name)
+  defp names(book) do
+    MapSet.new(for %{name: name} = d <- book, Map.get(d, :kind) != :doc, do: name)
+  end
 
   # User names, plus any prelude definition that refers to one of them.
   defp hidden(prelude, user_names) do

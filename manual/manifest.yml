@@ -199,7 +199,7 @@ pages:
   - file: check-json.md
     slug: check-json
     title: Check JSON
-    summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded.
+    summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded. A definition may include doc, equation, and refutes.
     section: Tools
   - file: mutate.md
     slug: mutate

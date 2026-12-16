@@ -33,9 +33,11 @@ defmodule Muro.Words do
   # is a keyword only in `held until <kind> resolved`. `once`, `for`,
   # and `every` are keywords only in `<name> once, held until <kind>
   # resolved for every key`. `reverted` is a keyword only in the rule
-  # trailer `, never reverted`. `doc` is a keyword only in `doc "` after a
-  # constructor type and after `once` on that step. `def doc` is a
-  # definition, and so is a constructor named `doc`.
+  # trailer `, never reverted`. `doc` is a keyword in `doc "` after a
+  # constructor type and after `once` on that step, and in the book
+  # clause `doc name "…"`. `def doc` is a definition, and so is a
+  # constructor named `doc`. `doc` is not a declaration word: `send doc end`
+  # still sends the name `doc`.
   @family ~w(per key of never held while earlier unresolved any until earlier_resolved opened resolved some_resolved once for every member reverted doc)
   # `decimal`, `signed`, `wide`, and `to` are keywords only in a number
   # shape. `def decimal`, `def signed`, `def wide`, and `def to` are names.

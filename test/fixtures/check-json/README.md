@@ -66,6 +66,68 @@ At the default fuel the file status is `unknown` and the command exits 1. `T`, `
 
 `muro check --json --fuel 1` also exits 1. Every declaration is `unknown` with an `out of fuel` reason, and prelude diagnostics use path `prelude`.
 
+## doc_term.muro
+
+`unit` is a run and `floor` is a spec. `doc unit "a local definition"` documents `unit`.
+
+Exit 0. The file status is `proved`. `docs` is empty. `unit` carries `doc` `a local definition`. `floor` has no `doc`. The plain command does not print the sentence.
+
+## doc_catalogue.muro
+
+The file imports `doc_term.muro` and documents `floor`, which that file defines.
+
+Exit 0. `definitions` is empty: the imported names are not declarations of this file. `docs` has one entry, `name` `floor`, `book` `test/fixtures/check-json/doc_term.muro`, `text` `the imported floor`.
+
+## doc_unknown.muro
+
+```
+doc missing "no such definition"
+```
+
+Exit 1. The file status is `failed`. `definitions` is empty. `docs` is empty. One diagnostic, path null, text `doc missing: not a definition in scope`, at line 1 column 1.
+
+## doc_twice.muro
+
+`unit` is documented twice.
+
+Exit 1. `unit` is `failed` and its `doc` is the first sentence, `first`. Two messages, both `doc unit: this name already has a doc`, at line 2 column 1 and line 3 column 1. `docs` is empty.
+
+## doc_again.muro
+
+The file imports `doc_term.muro`, which already documents `unit`, and documents `unit` again.
+
+Exit 1. `definitions` is empty. `docs` has one entry, `name` `unit`, `book` `test/fixtures/check-json/doc_term.muro`, `text` `another sentence`. Two diagnostics, both `doc unit: this name already has a doc`. The first has path null and is line 3 column 1 of this file. The second has path `test/fixtures/check-json/doc_term.muro` and is line 5 column 1 of that file.
+
+## doc_break.muro
+
+The doc string contains a newline.
+
+Exit 1. The file status is `failed`. `definitions` is empty. One diagnostic, path null, text `a doc is one line`, at line 2 column 16.
+
+## doc_eq.muro
+
+`verdict` and `cap` are runs. `g-small` proves `verdict 3 ≡ refused` by `refl` and is documented. `g-lim` proves `cap 3 ≡ limited 3`. `g-plus` proves `plus 1 1 ≡ 2`. `g-pred` proves `pred (suc 0) ≡ 0`. `g-bool` imports `std:bool.muro` and proves `not false ≡ true`. `not-literal` proves `plus 1 1 ≡ plus 0 2`. `clash` is `Π (p : Empty) → Empty`.
+
+Exit 0. The file status is `proved`. `docs` is empty.
+
+`g-small` has `doc` `An order of 3 is refused` and `equation` `{"fn": "verdict", "args": [3], "is": {"con": "refused", "args": []}}`.
+
+`g-lim` has `equation` `{"fn": "cap", "args": [3], "is": {"con": "limited", "args": [3]}}`.
+
+`g-plus` has `equation` `{"fn": "plus", "args": [1, 1], "is": 2}`.
+
+`g-pred` has `equation` `{"fn": "pred", "args": [{"con": "suc", "args": [0]}], "is": 0}`.
+
+`g-bool` has `equation` `{"fn": "not", "args": [false], "is": true}`.
+
+`not-literal` is `proved` and has no `equation`. `clash` is `proved` and has `refutes` `true`. `Verdict`, `verdict`, and `cap` have none of `doc`, `equation`, or `refutes`.
+
+## doc_axiom.muro
+
+`gap` is an axiom of `Π (n : Nat) → Empty`. `via-axiom` is that same type, defined as `gap`. `unit` is a run.
+
+Exit 0. The file status is `unknown`. The plain command prints `via-axiom: depends on doc_axiom.gap`. `gap` is `unknown` with reason `axiom`. `via-axiom` is `unknown` and its reason is that line. Neither has `refutes`. `unit` is `proved`.
+
 ## A missing path
 
 `muro check --json no-such.muro` exits 1. `definitions` is empty. One diagnostic, path null, range null, text `missing file` and the path as given.
