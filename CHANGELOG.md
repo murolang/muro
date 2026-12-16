@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.12
 
 **Breaking:** The default Elixir emit (`muro emit`, `mix muro.emit`, `Muro.emit_file/3`, `Muro.Emit.emit_module/3`, and `muro gen` `:elixir` entries) now writes a book's order checks—session steppers, choreography monitors, choreography-family dispatchers, and keyed-family dispatchers—into the same emitted Elixir module as the `run` functions and `repr` codecs whenever the book has protocols the order checker can prepare. Because the output of the Elixir emit grows by those checks for protocol books (and books with a `may fail` meeting are now emitted with `down` instead of refusing with `c:mayfail` when the order checks prepare), committed Elixir targets for protocol books change on the next `muro gen`. Books without protocols, or whose protocols the order checker cannot prepare (such as `seen` of a talk), keep their prior Elixir output unchanged.
 
