@@ -1818,6 +1818,25 @@ defmodule Muro.Beam.Reader do
     end
   end
 
+  # Record field access and record update compile to a case whose fallback is
+  # primop 'match_fail'({'badrecord', S}). Record patterns compile to tuple
+  # patterns instead and do not reach this point.
+  defp badrecord_match_fail?(node, :match_fail) do
+    case :cerl.primop_args(node) do
+      [arg] ->
+        :cerl.type(arg) == :tuple and
+          case :cerl.tuple_es(arg) do
+            [tag | _] -> literal_atom?(tag, :badrecord)
+            _ -> false
+          end
+
+      _ ->
+        false
+    end
+  end
+
+  defp badrecord_match_fail?(_node, _op_name), do: false
+
   defp validate_standalone_primop(node, ctx) do
     op_name =
       case :cerl.primop_name(node) do
@@ -1826,10 +1845,21 @@ defmodule Muro.Beam.Reader do
 
     arity = length(:cerl.primop_args(node))
 
-    if op_name in [:recv_peek_message, :recv_next, :remove_message, :recv_wait_timeout] do
-      {:error, refusal(ctx, ctx.loc, "receive expression is not supported")}
-    else
-      {:error, refusal(ctx, ctx.loc, "primitive operation #{op_name}/#{arity} is not supported")}
+    cond do
+      op_name in [:recv_peek_message, :recv_next, :remove_message, :recv_wait_timeout] ->
+        {:error, refusal(ctx, ctx.loc, "receive expression is not supported")}
+
+      badrecord_match_fail?(node, op_name) ->
+        {:error,
+         refusal(
+           ctx,
+           ctx.loc,
+           "Erlang record field access or update (badrecord) is not supported"
+         )}
+
+      true ->
+        {:error,
+         refusal(ctx, ctx.loc, "primitive operation #{op_name}/#{arity} is not supported")}
     end
   end
 

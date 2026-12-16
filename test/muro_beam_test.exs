@@ -1277,6 +1277,30 @@ defmodule Muro.BeamTest do
     assert bad_try_msg =~ "bad_guard.erl:5"
   end
 
+  test "record constructor is accepted, record patterns are accepted as tuples, and record update or field access is refused naming records",
+       %{tmp: tmp} do
+    assert {:ok, ctor} = Reader.read_file(Path.join(tmp, "record_ctor.beam"))
+    assert ctor.module == :record_ctor
+
+    assert {:ok, matched} = Reader.read_file(Path.join(tmp, "record_match.beam"))
+    assert matched.module == :record_match
+
+    assert {:error, upd} = Reader.read_file(Path.join(tmp, "refuse_record_update.beam"))
+    assert upd =~ "refuse_record_update.erl:8"
+    assert upd =~ "refuse_record_update:handle_call/3"
+    assert upd =~ "Erlang record field access or update (badrecord) is not supported"
+
+    assert {:error, field} = Reader.read_file(Path.join(tmp, "refuse_record_field.beam"))
+    assert field =~ "refuse_record_field.erl:8"
+    assert field =~ "Erlang record field access or update (badrecord) is not supported"
+  end
+
+  test "integer literals outside the signed 64-bit range are refused", %{tmp: tmp} do
+    assert {:error, msg} = Reader.read_file(Path.join(tmp, "refuse_big_int.beam"))
+    assert msg =~ "refuse_big_int.erl:"
+    assert msg =~ "outside signed 64-bit range"
+  end
+
   defp replay_on_beam!(mod, trace) do
     Enum.reduce(trace, nil, fn
       %{kind: :init, arg: arg, state: expected_state}, _ ->
