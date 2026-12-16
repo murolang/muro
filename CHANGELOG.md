@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+`std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
+
+Checked evidence in `std:pq.muro` proves:
+
+- Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property: `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+
+The page is [Library](manual/library.md#pqmuro).
+
 ## 0.28.8
 
 `agda/Muro/Family/Unified.agda` (`--safe --without-K`) proves rule-implied keyed-family safety lemmas over one unified step relation covering `arrive`, `open`, `meet`, `resolve`, `give-up`, `withdraw`, `revert` (both restamping and non-restamping), `close_keys`, `drop_key`/`drop_member`, `resolve_once`, `revert_once`, `redeliver`, and `stay`, for any number of keys, kinds, once steps, and instances, with or without `may revert` and `never reverted`. `reach-inv` preserves `UnifiedInv`, giving `fact-exact→`/`fact-exact←` (`FactExact`), `once-fact-exact→`/`once-fact-exact←` (`OnceFactExact`), Lemma 1 (`until-open`, `until-resolved`), Lemma 2 (`until-once-open`, `until-once-resolved`), and Lemma 4 (`once-every-obligation`, `once-every-open`, `once-every-resolved`). `muro check` matches those shapes directly from a family's hold rules (`Muro.Family.match_lemma/2`) and discharges them without building a family graph, printing `temporal <name>: holds by the hold rule (<lemma>)` and `<step>: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)`. All six declarations and the `for every key` obligation of the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula) now check with zero family search, even under `--family-search full` and `--max-states 1`. Formulas matching no lemma stay on the search.
