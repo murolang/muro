@@ -63,9 +63,9 @@ def isEmpty : run Π (-A : Type) → Π (q : PQ A) → Bool :=
       | pqEmpty => true
       | pqNode _ _ _ _ => false
 
-def pq-append : run internal Π (-A : Type) → Π (xs : List A) → Π (ys : List A) → List A :=
-  λ (-A : Type) → λ (xs : List A) → λ (ys : List A) →
-    match xs motive (λ _ → List A)
+def pq-append : run internal Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) → List (Entry A) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ _ → List (Entry A))
       | nil => ys
       | cons x rest => cons x (pq-append A rest ys)
 
@@ -134,7 +134,7 @@ def toList : run Π (-A : Type) → Π (q : PQ A) → List (Entry A) :=
     match q motive (λ _ → List (Entry A))
       | pqEmpty => nil
       | pqNode k v c s =>
-          cons (entry k v) (pq-append (Entry A) (toList A c) (toList A s))
+          cons (entry k v) (pq-append A (toList A c) (toList A s))
 
 -- ---------------------------------------------------------------------------
 -- Specifications
@@ -308,46 +308,46 @@ def isEmpty-spec : evidence Π (-A : Type) → Π (q : PQ A) →
           pq-nothing-not-just (Entry A) (entry k v)
             (sym (Maybe (Entry A)) (just (entry k v)) nothing eq)
 
-def pq-append-nil : evidence Π (-A : Type) → Π (xs : List A) →
-                             {pq-append A xs nil ≡ xs : List A} :=
-  λ (-A : Type) → λ (xs : List A) →
-    match xs motive (λ (zs : List A) → {pq-append A zs nil ≡ zs : List A})
+def pq-append-nil : evidence Π (-A : Type) → Π (xs : List (Entry A)) →
+                             {pq-append A xs nil ≡ xs : List (Entry A)} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) →
+    match xs motive (λ (zs : List (Entry A)) → {pq-append A zs nil ≡ zs : List (Entry A)})
       | nil => refl
       | cons x rest =>
-          rewrite (pq-append-nil A rest) motive (λ w → {cons x w ≡ cons x rest : List A}) in
+          rewrite (pq-append-nil A rest) motive (λ w → {cons x w ≡ cons x rest : List (Entry A)}) in
           refl
 
-def pq-append-assoc : evidence Π (-A : Type) → Π (xs : List A) → Π (ys : List A) → Π (zs : List A) →
-                               {pq-append A (pq-append A xs ys) zs ≡ pq-append A xs (pq-append A ys zs) : List A} :=
-  λ (-A : Type) → λ (xs : List A) → λ (ys : List A) → λ (zs : List A) →
-    match xs motive (λ (ws : List A) → {pq-append A (pq-append A ws ys) zs ≡ pq-append A ws (pq-append A ys zs) : List A})
+def pq-append-assoc : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) → Π (zs : List (Entry A)) →
+                               {pq-append A (pq-append A xs ys) zs ≡ pq-append A xs (pq-append A ys zs) : List (Entry A)} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) → λ (zs : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → {pq-append A (pq-append A ws ys) zs ≡ pq-append A ws (pq-append A ys zs) : List (Entry A)})
       | nil => refl
       | cons x rest =>
           rewrite (pq-append-assoc A rest ys zs)
-            motive (λ w → {cons x w ≡ cons x (pq-append A rest (pq-append A ys zs)) : List A}) in
+            motive (λ w → {cons x w ≡ cons x (pq-append A rest (pq-append A ys zs)) : List (Entry A)}) in
           refl
 
-def pq-length-append : evidence Π (-A : Type) → Π (xs : List A) → Π (ys : List A) →
-                                {length A (pq-append A xs ys) ≡ plus (length A xs) (length A ys) : Nat} :=
-  λ (-A : Type) → λ (xs : List A) → λ (ys : List A) →
-    match xs motive (λ (ws : List A) → {length A (pq-append A ws ys) ≡ plus (length A ws) (length A ys) : Nat})
+def pq-length-append : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                {length (Entry A) (pq-append A xs ys) ≡ plus (length (Entry A) xs) (length (Entry A) ys) : Nat} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → {length (Entry A) (pq-append A ws ys) ≡ plus (length (Entry A) ws) (length (Entry A) ys) : Nat})
       | nil => refl
       | cons _ rest =>
           rewrite (pq-length-append A rest ys)
-            motive (λ w → {suc w ≡ suc (plus (length A rest) (length A ys)) : Nat}) in
+            motive (λ w → {suc w ≡ suc (plus (length (Entry A) rest) (length (Entry A) ys)) : Nat}) in
           refl
 
-def elem-append-split : evidence Π (-A : Type) → Π (x : A) → Π (xs : List A) → Π (ys : List A) →
-                                 Π (_ : Elem A x (pq-append A xs ys)) →
-                                 Or (Elem A x xs) (Elem A x ys) :=
-  λ (-A : Type) → λ (x : A) → λ (xs : List A) → λ (ys : List A) →
-    match xs motive (λ (ws : List A) → Π (_ : Elem A x (pq-append A ws ys)) → Or (Elem A x ws) (Elem A x ys))
-      | nil => λ (e : Elem A x ys) → no e
-      | cons z zs => λ (e : Or {x ≡ z : A} (Elem A x (pq-append A zs ys))) →
-          (match e motive (λ _ → Or (Elem A x (cons z zs)) (Elem A x ys))
+def elem-append-split : evidence Π (-A : Type) → Π (x : Entry A) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                 Π (_ : Elem (Entry A) x (pq-append A xs ys)) →
+                                 Or (Elem (Entry A) x xs) (Elem (Entry A) x ys) :=
+  λ (-A : Type) → λ (x : Entry A) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Π (_ : Elem (Entry A) x (pq-append A ws ys)) → Or (Elem (Entry A) x ws) (Elem (Entry A) x ys))
+      | nil => λ (e : Elem (Entry A) x ys) → no e
+      | cons z zs => λ (e : Or {x ≡ z : Entry A} (Elem (Entry A) x (pq-append A zs ys))) →
+          (match e motive (λ _ → Or (Elem (Entry A) x (cons z zs)) (Elem (Entry A) x ys))
             | yes eq => yes (yes eq)
             | no tl =>
-                (match (elem-append-split A x zs ys tl) motive (λ _ → Or (Elem A x (cons z zs)) (Elem A x ys))
+                (match (elem-append-split A x zs ys tl) motive (λ _ → Or (Elem (Entry A) x (cons z zs)) (Elem (Entry A) x ys))
                   | yes inL => yes (no inL)
                   | no inR => no inR))
 
@@ -457,11 +457,11 @@ def allGe-elem : evidence Π (-A : Type) → Π (+b : Nat) → Π (h : PQ A) →
       | pqNode k v c s => λ (g : Le b k × (AllGe A b c × AllGe A b s)) →
           let (bk, gcs) = g in
           let (gc, gs) = gcs in
-          λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append (Entry A) (toList A c) (toList A s)))) →
+          λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append A (toList A c) (toList A s)))) →
             (match el motive (λ _ → Le b (entryKey A e))
               | yes eq => rewrite eq motive (λ z → Le b (entryKey A z)) in bk
               | no tl =>
-                  (match (elem-append-split (Entry A) e (toList A c) (toList A s) tl) motive (λ _ → Le b (entryKey A e))
+                  (match (elem-append-split A e (toList A c) (toList A s) tl) motive (λ _ → Le b (entryKey A e))
                     | yes inC => allGe-elem A b c e gc inC
                     | no inS => allGe-elem A b s e gs inS))
 
@@ -475,11 +475,11 @@ def findMin-min : evidence Π (-A : Type) → Π (q : PQ A) →
           let (gc, _) = gf in
           (yes refl,
            λ (e : Entry A) →
-           λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append (Entry A) (toList A c) (toList A s)))) →
+           λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append A (toList A c) (toList A s)))) →
              (match el motive (λ _ → Le k (entryKey A e))
                | yes eq => rewrite eq motive (λ z → Le k (entryKey A z)) in le-refl k
                | no tl =>
-                   (match (elem-append-split (Entry A) e (toList A c) (toList A s) tl) motive (λ _ → Le k (entryKey A e))
+                   (match (elem-append-split A e (toList A c) (toList A s) tl) motive (λ _ → Le k (entryKey A e))
                      | yes inC => allGe-elem A k c e gc inC
                      | no inS =>
                          matchEmpty (rewrite (sym (PQ A) s pqEmpty se) motive (λ u → Elem (Entry A) e (toList A u)) in inS)
@@ -604,73 +604,73 @@ def perm-length : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : Li
         λ (ih1 : {length B as ≡ length B bs : Nat}) → λ (ih2 : {length B bs ≡ length B cs : Nat}) →
         rewrite ih1 motive (λ n → {n ≡ length B cs : Nat}) in ih2)
 
-def perm-append-left : evidence Π (-B : Type) → Π (xs : List B) → Π (-ys : List B) → Π (-zs : List B) →
-                                Π (_ : Perm B ys zs) → Perm B (pq-append B xs ys) (pq-append B xs zs) :=
-  λ (-B : Type) → λ (xs : List B) → λ (-ys : List B) → λ (-zs : List B) → λ (p : Perm B ys zs) →
-    match xs motive (λ (ws : List B) → Perm B (pq-append B ws ys) (pq-append B ws zs))
+def perm-append-left : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (-ys : List (Entry A)) → Π (-zs : List (Entry A)) →
+                                Π (_ : Perm (Entry A) ys zs) → Perm (Entry A) (pq-append A xs ys) (pq-append A xs zs) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (-ys : List (Entry A)) → λ (-zs : List (Entry A)) → λ (p : Perm (Entry A) ys zs) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (pq-append A ws ys) (pq-append A ws zs))
       | nil => p
       | cons x rest =>
-          perm-skip B x (pq-append B rest ys) (pq-append B rest zs)
-            (perm-append-left B rest ys zs p)
+          perm-skip (Entry A) x (pq-append A rest ys) (pq-append A rest zs)
+            (perm-append-left A rest ys zs p)
 
-def perm-append-right : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) → Π (zs : List B) →
-                                 Π (_ : Perm B xs ys) → Perm B (pq-append B xs zs) (pq-append B ys zs) :=
-  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (zs : List B) → λ (p : Perm B xs ys) →
-    (p (λ (us : List B) → λ (vs : List B) → Π (ws : List B) → Perm B (pq-append B us ws) (pq-append B vs ws))
-      (λ (_ : Unit) → λ (ws : List B) → perm-refl B ws)
-      (λ (a : B) → λ (-as : List B) → λ (-bs : List B) →
-        λ (ih : Π (ws : List B) → Perm B (pq-append B as ws) (pq-append B bs ws)) →
-        λ (ws : List B) → perm-skip B a (pq-append B as ws) (pq-append B bs ws) (ih ws))
-      (λ (a : B) → λ (b : B) → λ (-as : List B) →
-        λ (ws : List B) → perm-swap B a b (pq-append B as ws))
-      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
-        λ (ih1 : Π (ws : List B) → Perm B (pq-append B as ws) (pq-append B bs ws)) →
-        λ (ih2 : Π (ws : List B) → Perm B (pq-append B bs ws) (pq-append B cs ws)) →
-        λ (ws : List B) →
-          perm-trans B (pq-append B as ws) (pq-append B bs ws) (pq-append B cs ws) (ih1 ws) (ih2 ws))) zs
+def perm-append-right : evidence Π (-A : Type) → Π (-xs : List (Entry A)) → Π (-ys : List (Entry A)) → Π (zs : List (Entry A)) →
+                                 Π (_ : Perm (Entry A) xs ys) → Perm (Entry A) (pq-append A xs zs) (pq-append A ys zs) :=
+  λ (-A : Type) → λ (-xs : List (Entry A)) → λ (-ys : List (Entry A)) → λ (zs : List (Entry A)) → λ (p : Perm (Entry A) xs ys) →
+    (p (λ (us : List (Entry A)) → λ (vs : List (Entry A)) → Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A us ws) (pq-append A vs ws))
+      (λ (_ : Unit) → λ (ws : List (Entry A)) → perm-refl (Entry A) ws)
+      (λ (a : Entry A) → λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) →
+        λ (ih : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A as ws) (pq-append A bs ws)) →
+        λ (ws : List (Entry A)) → perm-skip (Entry A) a (pq-append A as ws) (pq-append A bs ws) (ih ws))
+      (λ (a : Entry A) → λ (b : Entry A) → λ (-as : List (Entry A)) →
+        λ (ws : List (Entry A)) → perm-swap (Entry A) a b (pq-append A as ws))
+      (λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) → λ (-cs : List (Entry A)) →
+        λ (ih1 : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A as ws) (pq-append A bs ws)) →
+        λ (ih2 : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A bs ws) (pq-append A cs ws)) →
+        λ (ws : List (Entry A)) →
+          perm-trans (Entry A) (pq-append A as ws) (pq-append A bs ws) (pq-append A cs ws) (ih1 ws) (ih2 ws))) zs
 
-def perm-append : evidence Π (-B : Type) →
-                           Π (-xs1 : List B) → Π (ys1 : List B) →
-                           Π (xs2 : List B) → Π (-ys2 : List B) →
-                           Π (_ : Perm B xs1 ys1) → Π (_ : Perm B xs2 ys2) →
-                           Perm B (pq-append B xs1 xs2) (pq-append B ys1 ys2) :=
-  λ (-B : Type) →
-  λ (-xs1 : List B) → λ (ys1 : List B) →
-  λ (xs2 : List B) → λ (-ys2 : List B) →
-  λ (p1 : Perm B xs1 ys1) → λ (p2 : Perm B xs2 ys2) →
-    perm-trans B (pq-append B xs1 xs2) (pq-append B ys1 xs2) (pq-append B ys1 ys2)
-      (perm-append-right B xs1 ys1 xs2 p1)
-      (perm-append-left B ys1 xs2 ys2 p2)
+def perm-append : evidence Π (-A : Type) →
+                           Π (-xs1 : List (Entry A)) → Π (ys1 : List (Entry A)) →
+                           Π (xs2 : List (Entry A)) → Π (-ys2 : List (Entry A)) →
+                           Π (_ : Perm (Entry A) xs1 ys1) → Π (_ : Perm (Entry A) xs2 ys2) →
+                           Perm (Entry A) (pq-append A xs1 xs2) (pq-append A ys1 ys2) :=
+  λ (-A : Type) →
+  λ (-xs1 : List (Entry A)) → λ (ys1 : List (Entry A)) →
+  λ (xs2 : List (Entry A)) → λ (-ys2 : List (Entry A)) →
+  λ (p1 : Perm (Entry A) xs1 ys1) → λ (p2 : Perm (Entry A) xs2 ys2) →
+    perm-trans (Entry A) (pq-append A xs1 xs2) (pq-append A ys1 xs2) (pq-append A ys1 ys2)
+      (perm-append-right A xs1 ys1 xs2 p1)
+      (perm-append-left A ys1 xs2 ys2 p2)
 
-def perm-middle : evidence Π (-B : Type) → Π (x : B) → Π (xs : List B) → Π (ys : List B) →
-                           Perm B (cons x (pq-append B xs ys)) (pq-append B xs (cons x ys)) :=
-  λ (-B : Type) → λ (x : B) → λ (xs : List B) → λ (ys : List B) →
-    match xs motive (λ (ws : List B) → Perm B (cons x (pq-append B ws ys)) (pq-append B ws (cons x ys)))
-      | nil => perm-refl B (cons x ys)
+def perm-middle : evidence Π (-A : Type) → Π (x : Entry A) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                           Perm (Entry A) (cons x (pq-append A xs ys)) (pq-append A xs (cons x ys)) :=
+  λ (-A : Type) → λ (x : Entry A) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (cons x (pq-append A ws ys)) (pq-append A ws (cons x ys)))
+      | nil => perm-refl (Entry A) (cons x ys)
       | cons a as =>
-          perm-trans B
-            (cons x (cons a (pq-append B as ys)))
-            (cons a (cons x (pq-append B as ys)))
-            (cons a (pq-append B as (cons x ys)))
-            (perm-swap B a x (pq-append B as ys))
-            (perm-skip B a (cons x (pq-append B as ys)) (pq-append B as (cons x ys))
-              (perm-middle B x as ys))
+          perm-trans (Entry A)
+            (cons x (cons a (pq-append A as ys)))
+            (cons a (cons x (pq-append A as ys)))
+            (cons a (pq-append A as (cons x ys)))
+            (perm-swap (Entry A) a x (pq-append A as ys))
+            (perm-skip (Entry A) a (cons x (pq-append A as ys)) (pq-append A as (cons x ys))
+              (perm-middle A x as ys))
 
-def perm-append-comm : evidence Π (-B : Type) → Π (xs : List B) → Π (ys : List B) →
-                                Perm B (pq-append B xs ys) (pq-append B ys xs) :=
-  λ (-B : Type) → λ (xs : List B) → λ (ys : List B) →
-    match xs motive (λ (ws : List B) → Perm B (pq-append B ws ys) (pq-append B ys ws))
+def perm-append-comm : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                Perm (Entry A) (pq-append A xs ys) (pq-append A ys xs) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (pq-append A ws ys) (pq-append A ys ws))
       | nil =>
-          rewrite (pq-append-nil B ys)
-            motive (λ w → Perm B ys w) in
-          perm-refl B ys
+          rewrite (pq-append-nil A ys)
+            motive (λ w → Perm (Entry A) ys w) in
+          perm-refl (Entry A) ys
       | cons x rest =>
-          perm-trans B
-            (cons x (pq-append B rest ys))
-            (cons x (pq-append B ys rest))
-            (pq-append B ys (cons x rest))
-            (perm-skip B x (pq-append B rest ys) (pq-append B ys rest) (perm-append-comm B rest ys))
-            (perm-middle B x ys rest)
+          perm-trans (Entry A)
+            (cons x (pq-append A rest ys))
+            (cons x (pq-append A ys rest))
+            (pq-append A ys (cons x rest))
+            (perm-skip (Entry A) x (pq-append A rest ys) (pq-append A ys rest) (perm-append-comm A rest ys))
+            (perm-middle A x ys rest)
 
 -- Proof-only key multiplicity on entry lists, connected to Perm.
 def countKeyStep : evidence Π (o : Ordering) → Π (n : Nat) → Nat :=
@@ -734,7 +734,7 @@ def linkNodes-perm : evidence Π (-A : Type) →
                               Π (+k2 : Nat) → Π (v2 : A) → Π (c2 : PQ A) →
                               Perm (Entry A)
                                 (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                                (pq-append (Entry A)
+                                (pq-append A
                                   (cons (entry k1 v1) (toList A c1))
                                   (cons (entry k2 v2) (toList A c2))) :=
   λ (-A : Type) →
@@ -746,77 +746,77 @@ def linkNodes-perm : evidence Π (-A : Type) →
            | lt => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
            | eq => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
            | gt => pqNode k2 v2 (pqNode k1 v1 c1 c2) pqEmpty))
-         (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))))
+         (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))))
       | lt =>
-          rewrite (pq-append-nil (Entry A) (pq-append (Entry A) (toList A c2) (toList A c1)))
+          rewrite (pq-append-nil A (pq-append A (toList A c2) (toList A c1)))
             motive (λ w → Perm (Entry A)
               (cons (entry k1 v1) (cons (entry k2 v2) w))
-              (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
           perm-skip (Entry A) (entry k1 v1)
-            (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A c1)))
-            (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))
+            (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+            (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
             (perm-trans (Entry A)
-              (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A c1)))
-              (cons (entry k2 v2) (pq-append (Entry A) (toList A c1) (toList A c2)))
-              (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
               (perm-skip (Entry A) (entry k2 v2)
-                (pq-append (Entry A) (toList A c2) (toList A c1))
-                (pq-append (Entry A) (toList A c1) (toList A c2))
-                (perm-append-comm (Entry A) (toList A c2) (toList A c1)))
-              (perm-middle (Entry A) (entry k2 v2) (toList A c1) (toList A c2)))
+                (pq-append A (toList A c2) (toList A c1))
+                (pq-append A (toList A c1) (toList A c2))
+                (perm-append-comm A (toList A c2) (toList A c1)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
       | eq =>
-          rewrite (pq-append-nil (Entry A) (pq-append (Entry A) (toList A c2) (toList A c1)))
+          rewrite (pq-append-nil A (pq-append A (toList A c2) (toList A c1)))
             motive (λ w → Perm (Entry A)
               (cons (entry k1 v1) (cons (entry k2 v2) w))
-              (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
           perm-skip (Entry A) (entry k1 v1)
-            (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A c1)))
-            (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))
+            (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+            (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
             (perm-trans (Entry A)
-              (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A c1)))
-              (cons (entry k2 v2) (pq-append (Entry A) (toList A c1) (toList A c2)))
-              (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
               (perm-skip (Entry A) (entry k2 v2)
-                (pq-append (Entry A) (toList A c2) (toList A c1))
-                (pq-append (Entry A) (toList A c1) (toList A c2))
-                (perm-append-comm (Entry A) (toList A c2) (toList A c1)))
-              (perm-middle (Entry A) (entry k2 v2) (toList A c1) (toList A c2)))
+                (pq-append A (toList A c2) (toList A c1))
+                (pq-append A (toList A c1) (toList A c2))
+                (perm-append-comm A (toList A c2) (toList A c1)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
       | gt =>
-          rewrite (pq-append-nil (Entry A) (pq-append (Entry A) (toList A c1) (toList A c2)))
+          rewrite (pq-append-nil A (pq-append A (toList A c1) (toList A c2)))
             motive (λ w → Perm (Entry A)
               (cons (entry k2 v2) (cons (entry k1 v1) w))
-              (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
           perm-trans (Entry A)
-            (cons (entry k2 v2) (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (toList A c2))))
-            (cons (entry k1 v1) (cons (entry k2 v2) (pq-append (Entry A) (toList A c1) (toList A c2))))
-            (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2))))
-            (perm-swap (Entry A) (entry k1 v1) (entry k2 v2) (pq-append (Entry A) (toList A c1) (toList A c2)))
+            (cons (entry k2 v2) (cons (entry k1 v1) (pq-append A (toList A c1) (toList A c2))))
+            (cons (entry k1 v1) (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2))))
+            (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))
+            (perm-swap (Entry A) (entry k1 v1) (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
             (perm-skip (Entry A) (entry k1 v1)
-              (cons (entry k2 v2) (pq-append (Entry A) (toList A c1) (toList A c2)))
-              (pq-append (Entry A) (toList A c1) (cons (entry k2 v2) (toList A c2)))
-              (perm-middle (Entry A) (entry k2 v2) (toList A c1) (toList A c2)))
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
 
 def merge-perm : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) →
                           Π (_ : PQInv A q1) → Π (_ : PQInv A q2) →
                           Perm (Entry A) (toList A (merge A q1 q2))
-                            (pq-append (Entry A) (toList A q1) (toList A q2)) :=
+                            (pq-append A (toList A q1) (toList A q2)) :=
   λ (-A : Type) → λ (q1 : PQ A) → λ (q2 : PQ A) →
     match q1 motive (λ (t1 : PQ A) → Π (_ : PQInv A t1) → Π (_ : PQInv A q2) →
-       Perm (Entry A) (toList A (merge A t1 q2)) (pq-append (Entry A) (toList A t1) (toList A q2)))
+       Perm (Entry A) (toList A (merge A t1 q2)) (pq-append A (toList A t1) (toList A q2)))
       | pqEmpty => λ (_ : Unit) → λ (_ : PQInv A q2) → perm-refl (Entry A) (toList A q2)
       | pqNode k1 v1 c1 s1 => λ (i1 : {s1 ≡ pqEmpty : PQ A} × (AllGe A k1 c1 × ForestInv A c1)) →
           let (se1, _) = i1 in
           (match q2 motive (λ (t2 : PQ A) → Π (_ : PQInv A t2) →
              Perm (Entry A) (toList A (merge A (pqNode k1 v1 c1 s1) t2))
-               (pq-append (Entry A) (toList A (pqNode k1 v1 c1 s1)) (toList A t2)))
+               (pq-append A (toList A (pqNode k1 v1 c1 s1)) (toList A t2)))
             | pqEmpty => λ (_ : Unit) →
                 rewrite se1 motive (λ u →
                   Perm (Entry A)
-                    (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) nil))
-                    (cons (entry k1 v1) (pq-append (Entry A) (pq-append (Entry A) (toList A c1) (toList A u)) nil))) in
-                rewrite (pq-append-nil (Entry A) (toList A c1)) motive (λ w →
-                  Perm (Entry A) (cons (entry k1 v1) w) (cons (entry k1 v1) (pq-append (Entry A) w nil))) in
-                rewrite (pq-append-nil (Entry A) (toList A c1)) motive (λ w →
+                    (cons (entry k1 v1) (pq-append A (toList A c1) nil))
+                    (cons (entry k1 v1) (pq-append A (pq-append A (toList A c1) (toList A u)) nil))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w →
+                  Perm (Entry A) (cons (entry k1 v1) w) (cons (entry k1 v1) (pq-append A w nil))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w →
                   Perm (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k1 v1) w)) in
                 perm-refl (Entry A) (cons (entry k1 v1) (toList A c1))
             | pqNode k2 v2 c2 s2 => λ (i2 : {s2 ≡ pqEmpty : PQ A} × (AllGe A k2 c2 × ForestInv A c2)) →
@@ -824,25 +824,25 @@ def merge-perm : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) �
                 rewrite se1 motive (λ u1 →
                   Perm (Entry A)
                     (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                    (pq-append (Entry A)
-                      (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) (toList A u1)))
-                      (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A s2))))) in
+                    (pq-append A
+                      (cons (entry k1 v1) (pq-append A (toList A c1) (toList A u1)))
+                      (cons (entry k2 v2) (pq-append A (toList A c2) (toList A s2))))) in
                 rewrite se2 motive (λ u2 →
                   Perm (Entry A)
                     (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                    (pq-append (Entry A)
-                      (cons (entry k1 v1) (pq-append (Entry A) (toList A c1) nil))
-                      (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A u2))))) in
-                rewrite (pq-append-nil (Entry A) (toList A c1)) motive (λ w1 →
+                    (pq-append A
+                      (cons (entry k1 v1) (pq-append A (toList A c1) nil))
+                      (cons (entry k2 v2) (pq-append A (toList A c2) (toList A u2))))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w1 →
                   Perm (Entry A)
                     (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                    (pq-append (Entry A)
+                    (pq-append A
                       (cons (entry k1 v1) w1)
-                      (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) nil)))) in
-                rewrite (pq-append-nil (Entry A) (toList A c2)) motive (λ w2 →
+                      (cons (entry k2 v2) (pq-append A (toList A c2) nil)))) in
+                rewrite (pq-append-nil A (toList A c2)) motive (λ w2 →
                   Perm (Entry A)
                     (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                    (pq-append (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) w2))) in
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) w2))) in
                 linkNodes-perm A k1 v1 c1 k2 v2 c2)
 
 def insert-perm : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
@@ -867,26 +867,26 @@ def mergePairs-perm : evidence Π (-A : Type) → Π (fs : PQ A) →
                 let (g2, fc2r) = fr2 in
                 let (fc2, frest2) = fc2r in
                 rewrite (sym (List (Entry A))
-                  (pq-append (Entry A)
-                    (pq-append (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                  (pq-append A
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
                     (toList A rest2))
-                  (cons (entry k1 v1) (pq-append (Entry A) (toList A c1)
-                    (cons (entry k2 v2) (pq-append (Entry A) (toList A c2) (toList A rest2)))))
-                  (pq-append-assoc (Entry A) (cons (entry k1 v1) (toList A c1))
+                  (cons (entry k1 v1) (pq-append A (toList A c1)
+                    (cons (entry k2 v2) (pq-append A (toList A c2) (toList A rest2)))))
+                  (pq-append-assoc A (cons (entry k1 v1) (toList A c1))
                     (cons (entry k2 v2) (toList A c2)) (toList A rest2)))
                   motive (λ w → Perm (Entry A) (toList A (merge A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2))) w) in
                 perm-trans (Entry A)
                   (toList A (merge A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2)))
-                  (pq-append (Entry A) (toList A (linkNodes A k1 v1 c1 k2 v2 c2)) (toList A (mergePairs A rest2)))
-                  (pq-append (Entry A)
-                    (pq-append (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                  (pq-append A (toList A (linkNodes A k1 v1 c1 k2 v2 c2)) (toList A (mergePairs A rest2)))
+                  (pq-append A
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
                     (toList A rest2))
                   (merge-perm A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2)
                     (linkNodes-inv A k1 v1 c1 k2 v2 c2 g1 fc1 g2 fc2)
                     (mergePairs-inv A rest2 frest2))
-                  (perm-append (Entry A)
+                  (perm-append A
                     (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
-                    (pq-append (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
                     (toList A (mergePairs A rest2))
                     (toList A rest2)
                     (linkNodes-perm A k1 v1 c1 k2 v2 c2)
@@ -903,8 +903,8 @@ def deleteMin-perm : evidence Π (-A : Type) → Π (q : PQ A) →
           rewrite se motive (λ u →
             Perm (Entry A)
               (cons (entry k v) (toList A (mergePairs A c)))
-              (cons (entry k v) (pq-append (Entry A) (toList A c) (toList A u)))) in
-          rewrite (pq-append-nil (Entry A) (toList A c)) motive (λ w →
+              (cons (entry k v) (pq-append A (toList A c) (toList A u)))) in
+          rewrite (pq-append-nil A (toList A c)) motive (λ w →
             Perm (Entry A) (cons (entry k v) (toList A (mergePairs A c))) (cons (entry k v) w)) in
           perm-skip (Entry A) (entry k v) (toList A (mergePairs A c)) (toList A c)
             (mergePairs-perm A c fc)
@@ -1035,10 +1035,10 @@ def size-toList : evidence Π (-A : Type) → Π (q : PQ A) →
       | pqEmpty => refl
       | pqNode _ _ c s =>
           rewrite (size-toList A c)
-            motive (λ n → {suc (plus n (size A s)) ≡ suc (length (Entry A) (pq-append (Entry A) (toList A c) (toList A s))) : Nat}) in
+            motive (λ n → {suc (plus n (size A s)) ≡ suc (length (Entry A) (pq-append A (toList A c) (toList A s))) : Nat}) in
           rewrite (size-toList A s)
-            motive (λ m → {suc (plus (length (Entry A) (toList A c)) m) ≡ suc (length (Entry A) (pq-append (Entry A) (toList A c) (toList A s))) : Nat}) in
-          rewrite (pq-length-append (Entry A) (toList A c) (toList A s))
+            motive (λ m → {suc (plus (length (Entry A) (toList A c)) m) ≡ suc (length (Entry A) (pq-append A (toList A c) (toList A s))) : Nat}) in
+          rewrite (pq-length-append A (toList A c) (toList A s))
             motive (λ w → {suc (plus (length (Entry A) (toList A c)) (length (Entry A) (toList A s))) ≡ suc w : Nat}) in
           refl
 
@@ -1058,11 +1058,11 @@ def merge-size : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) �
     rewrite (size-toList A (merge A q1 q2)) motive (λ n → {n ≡ plus (size A q1) (size A q2) : Nat}) in
     rewrite (size-toList A q1) motive (λ a → {length (Entry A) (toList A (merge A q1 q2)) ≡ plus a (size A q2) : Nat}) in
     rewrite (size-toList A q2) motive (λ b → {length (Entry A) (toList A (merge A q1 q2)) ≡ plus (length (Entry A) (toList A q1)) b : Nat}) in
-    rewrite (sym Nat (length (Entry A) (pq-append (Entry A) (toList A q1) (toList A q2)))
+    rewrite (sym Nat (length (Entry A) (pq-append A (toList A q1) (toList A q2)))
                (plus (length (Entry A) (toList A q1)) (length (Entry A) (toList A q2)))
-               (pq-length-append (Entry A) (toList A q1) (toList A q2)))
+               (pq-length-append A (toList A q1) (toList A q2)))
       motive (λ w → {length (Entry A) (toList A (merge A q1 q2)) ≡ w : Nat}) in
-    perm-length (Entry A) (toList A (merge A q1 q2)) (pq-append (Entry A) (toList A q1) (toList A q2))
+    perm-length (Entry A) (toList A (merge A q1 q2)) (pq-append A (toList A q1) (toList A q2))
       (merge-perm A q1 q2 i1 i2)
 
 def deleteMin-size : evidence Π (-A : Type) → Π (q : PQ A) →
@@ -1104,7 +1104,7 @@ def insert-deleteMin-size : evidence Π (-A : Type) → Π (+k : Nat) → Π (v 
 -- Closed computational equations
 -- ---------------------------------------------------------------------------
 
-def pq-sample : run PQ Nat :=
+def pq-sample : evidence PQ Nat :=
   insert Nat 2 20 (insert Nat 1 10 (insert Nat 3 30 (insert Nat 1 11 (empty Nat))))
 
 def pq-empty-findMin : evidence {findMin Nat (empty Nat) ≡ nothing : Maybe (Entry Nat)} :=
