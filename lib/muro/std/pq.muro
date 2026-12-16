@@ -1,17 +1,35 @@
--- pq.muro — a proved min-priority queue (left-child right-sibling pairing heap).
+-- pq.muro: a proved min-priority queue (left-child right-sibling pairing heap).
 -- Keys are Nat, ordered by Le / compare from std:ord.muro, paired with a
 -- polymorphic payload A.
 --
 -- Operations: empty, isEmpty, merge, insert, findMin, deleteMin, popMin,
--- size, toList, entryKey, entryVal.
+-- size, toList, entryKey, entryVal (pq-append, linkNodes, and mergePairs are
+-- run internal).
 --
 -- Proved properties (checked evidence, no axioms or holes):
---   - Heap invariant (PQInv): empty-inv, merge-inv, insert-inv, deleteMin-inv.
---   - Minimum: findMin-min and findMin-le (the key returned by findMin is Le
---     every entry key in the queue, and findMin returns nothing only when empty).
---   - Permutation / multiset preservation (Perm and countKey):
---     merge-perm, insert-perm, deleteMin-perm, insert-deleteMin-perm,
---     insert-deleteMin-countKey, popMin-spec, and size lemmas.
+--   - Heap invariant preservation (PQInv): empty-inv, linkNodes-inv,
+--     merge-inv, insert-inv, mergePairs-inv, and deleteMin-inv.
+--   - Minimum property (for a queue satisfying PQInv): findMin-min,
+--     findMin-le, findMin-insert-le, and findMin-le-deleteMin (the key
+--     returned by findMin is Le every entry key in the queue, findMin returns
+--     nothing only when empty, findMin after insert is just minE with key Le
+--     the inserted key and every key already in the queue, and every entry
+--     remaining after deleteMin has key at least the removed minimum).
+--   - Permutation and multiset preservation (Perm and countKey): perm-refl,
+--     perm-sym, perm-elem, perm-length, perm-countKey, linkNodes-perm,
+--     merge-perm, insert-perm, mergePairs-perm, deleteMin-perm,
+--     insert-deleteMin-perm, insert-deleteMin-countKey, and popMin-spec
+--     (merge-perm, insert-perm, deleteMin-perm, insert-deleteMin-perm,
+--     insert-deleteMin-countKey, and popMin-spec assume PQInv;
+--     mergePairs-perm assumes ForestInv).
+--   - Size and emptiness: size-toList, insert-size, merge-size,
+--     deleteMin-size, insert-deleteMin-size (insert-size, merge-size,
+--     deleteMin-size, and insert-deleteMin-size assume PQInv), isEmpty-empty,
+--     isEmpty-insert, isEmpty-spec, entryKey-entry, and entryVal-entry.
+--   - Closed equations on pq-sample: pq-empty-findMin, pq-empty-deleteMin,
+--     pq-sample-size, pq-sample-countKey1, pq-sample-min1 through
+--     pq-sample-min4, pq-sample-done, pq-sample-isEmpty-false,
+--     pq-sample-isEmpty-true, and pq-sample-merge.
 
 import "list.muro"
 import "ord.muro"
@@ -1114,6 +1132,9 @@ def pq-empty-deleteMin : evidence {deleteMin Nat (empty Nat) ≡ empty Nat : PQ 
   refl
 
 def pq-sample-size : evidence {size Nat pq-sample ≡ 4 : Nat} :=
+  refl
+
+def pq-sample-countKey1 : evidence {countKey Nat 1 (toList Nat pq-sample) ≡ 2 : Nat} :=
   refl
 
 def pq-sample-min1 : evidence {findMin Nat pq-sample ≡ just (entry 1 10) : Maybe (Entry Nat)} :=

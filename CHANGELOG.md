@@ -7,7 +7,7 @@
 Checked evidence in `std:pq.muro` proves:
 
 - Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
-- Minimum property: `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, `findMin` after `insert` is `just minE` with key `Le` the inserted key and every key already in the queue, and every entry remaining after `deleteMin` has key at least the removed minimum).
 - Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
 - Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
 

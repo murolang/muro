@@ -83,10 +83,10 @@ A proved min-priority queue, represented as a left-child right-sibling pairing h
 Evidence checked by `muro check`:
 
 - Heap invariant preservation: `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
-- Minimum property: `findMin-min` (on `nothing`, `toList A q ≡ nil`; on `just minE`, `minE` is an `Elem` of `toList A q` and `Le (entryKey A minE) (entryKey A e)` for every `e` in `toList A q`), `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (every entry remaining after `deleteMin` has key at least the removed minimum).
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min` (on `nothing`, `toList A q ≡ nil`; on `just minE`, `minE` is an `Elem` of `toList A q` and `Le (entryKey A minE) (entryKey A e)` for every `e` in `toList A q`), `findMin-le`, `findMin-insert-le` (after `insert`, `findMin` is `just minE` with key `Le` the inserted key and every key already in `q`), and `findMin-le-deleteMin` (every entry remaining after `deleteMin` has key at least the removed minimum).
 - Permutation and multiset preservation: `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm` (after `insert`, `findMin` is `just minE` and `cons minE (toList A (deleteMin A (insert A k v q)))` is a `Perm` of `cons (entry k v) (toList A q)`), `insert-deleteMin-countKey` (key-multiplicity equality for every probed key `x`), and `popMin-spec` (combining `PQInv`, `Perm`, `Elem`, and minimum `Le` for `popMin`).
 - Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
-- Closed equations on `pq-sample` (containing duplicate keys with distinct payloads): `pq-empty-findMin`, `pq-empty-deleteMin`, `pq-sample-size`, `pq-sample-min1` through `pq-sample-min4`, `pq-sample-done`, `pq-sample-isEmpty-false`, `pq-sample-isEmpty-true`, and `pq-sample-merge`.
+- Closed equations on `pq-sample` (containing duplicate keys with distinct payloads): `pq-empty-findMin`, `pq-empty-deleteMin`, `pq-sample-size`, `pq-sample-countKey1`, `pq-sample-min1` through `pq-sample-min4`, `pq-sample-done`, `pq-sample-isEmpty-false`, `pq-sample-isEmpty-true`, and `pq-sample-merge`.
 
 Amortized running time is not proved; only the heap invariant, minimum, permutation, key-count, size, and emptiness properties above are proved.
 
