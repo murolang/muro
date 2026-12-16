@@ -74,7 +74,9 @@ defmodule Muro.Emit.AsmScope do
   def cast_reason(src, k),
     do: "#{word(k)} cast from #{layout_name(src)} has no Cortex-M0 lowering"
 
-  def term({:bcat, _, _}), do: "bytesCat allocates"
+  def bcat_non_bytes, do: "bytesCat requires a Bytes or Slice result"
+
+  def term({:bcat, _, _}), do: bcat_non_bytes()
   def term({:bunc, _}), do: "sliceUncons has no Cortex-M0 lowering"
   def term({:sbytes, _}), do: "strBytes of an open string has no Cortex-M0 lowering"
   def term({:wrd, _, :ton, _}), do: "toNat has no Cortex-M0 lowering"

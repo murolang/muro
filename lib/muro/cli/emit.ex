@@ -643,7 +643,18 @@ defmodule Muro.CLI.Emit do
   end
 
   defp dispatch(path, "asm", nil, _nif, fo) do
-    files(Muro.emit_asm(path, fo))
+    case Muro.emit_asm(path, fo) do
+      {:ok, paths} ->
+        stderr =
+          paths
+          |> Enum.flat_map(fn p -> p |> File.read!() |> Muro.Emit.Asm.buffer_notes() end)
+          |> Muro.CLI.join_lines()
+
+        {:ok, Muro.CLI.join_lines(paths), stderr}
+
+      {:error, message} ->
+        {:raise, "", message}
+    end
   end
 
   defp dispatch(path, "otp", nil, _nif, fo) do

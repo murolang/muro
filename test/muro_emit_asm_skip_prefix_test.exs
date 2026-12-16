@@ -92,10 +92,10 @@ defmodule Muro.EmitAsmSkipPrefixTest do
   test "a caller of a skipped run is refused, and a book of only skipped runs is refused" do
     caller =
       book!("""
-      def cat : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
-        λ (+ a : Bytes) → λ (+ b : Bytes) → bytesCat a b
+      def cat : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
+        λ (+ a : Bytes) → λ (+ b : Bytes) → bytesLen (bytesCat a b)
 
-      def use : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+      def use : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
         λ (+ a : Bytes) → λ (+ b : Bytes) → cat a b
 
       def has : run Π (n : U8) → U8 :=
@@ -103,7 +103,10 @@ defmodule Muro.EmitAsmSkipPrefixTest do
       """)
 
     {{:error, message}, err} = render_io(caller, "caller", skip_unsupported: true)
-    assert message == "asm: use uses cat, skipped: asm:scope: run cat: bytesCat allocates"
+
+    assert message ==
+             "asm: use uses cat, skipped: asm:scope: run cat: bytesCat requires a Bytes or Slice result"
+
     assert err == ""
 
     lambda =
@@ -500,15 +503,15 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     caller = Path.join(dir, "caller.muro")
 
     File.write!(caller, """
-    def cat : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
-      λ (+ a : Bytes) → λ (+ b : Bytes) → bytesCat a b
+    def cat : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) → bytesLen (bytesCat a b)
 
-    def use : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+    def use : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
       λ (+ a : Bytes) → λ (+ b : Bytes) → cat a b
     """)
 
     assert_raise Mix.Error,
-                 ~r/asm: use uses cat, skipped: asm:scope: run cat: bytesCat allocates/,
+                 ~r/asm: use uses cat, skipped: asm:scope: run cat: bytesCat requires a Bytes or Slice result/,
                  fn ->
                    Mix.Tasks.Muro.Emit.run([caller, "--backend", "asm", "--asm-skip-unsupported"])
                  end
