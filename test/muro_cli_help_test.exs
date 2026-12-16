@@ -14,6 +14,7 @@ defmodule Muro.CliHelpTest do
     Muro.CLI.Synth,
     Muro.CLI.Fill,
     Muro.CLI.Trace,
+    Muro.CLI.Lower,
     Muro.CLI.Ui
   ]
 
@@ -28,6 +29,7 @@ defmodule Muro.CliHelpTest do
     "synth",
     "fill",
     "trace",
+    "lower",
     "ui"
   ]
 
@@ -52,6 +54,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
+    "https://muro-lang.dev/docs/lower-rust",
     "https://muro-lang.dev/docs/check-json",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
@@ -107,6 +110,7 @@ defmodule Muro.CliHelpTest do
           "synth",
           "fill",
           "trace",
+          "lower",
           "ui"
         ] do
       assert text =~ command
@@ -334,6 +338,12 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-actions"
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
+
+    lower = Muro.CLI.Lower.help()
+    assert lower =~ "https://muro-lang.dev/docs/lower-rust"
+    assert lower =~ "--from"
+    assert lower =~ "-o, --out"
+    assert lower =~ "--laws"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
@@ -358,6 +368,7 @@ defmodule Muro.CliHelpTest do
           {["synth", "--nope"], "--nope"},
           {["fill", "--nope"], "--nope"},
           {["trace", "--nope"], "--nope"},
+          {["lower", "--nope"], "--nope"},
           {["ui", "--nope"], "--nope"},
           {["check", "--fuel"], "--fuel"}
         ] do
@@ -587,6 +598,14 @@ defmodule Muro.CliHelpTest do
       dest = Path.join(dir, path)
       File.mkdir_p!(Path.dirname(dest))
       File.cp!("examples/fill/add1.muro", dest)
+    end
+  end
+
+  defp prepare(dir, ["lower" | rest]) do
+    for path <- rest, String.ends_with?(path, ".rs") do
+      dest = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, "pub fn id(x: u64) -> u64 { x }\n")
     end
   end
 

@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|ui> ..."
+  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -76,8 +76,9 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
-          {"ui path.muro",
-           "Print how to install muro_visor and open this book. The compiler does not start the explorer."}
+          {"lower --from rust FILE.rs [-o out.muro]",
+           "Lower pure Rust into a Muro book. Refuses out-of-subset code."},
+          {"ui path.muro", "Print muro_visor install and open steps; does not start it."}
         ])
       ),
       Muro.CLI.Text.section(
@@ -103,7 +104,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book that must fail the requirements in breaks. Nothing is emitted for it. A pytest entry may set checker to a .py path. That file is the order checker, and the test file imports it. A Mix project uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book whose breaks must fail; nothing is emitted. A pytest entry may set checker to a .py path, and the test file imports it. Mix uses muro.exs. Loading more than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(
@@ -150,6 +151,7 @@ defmodule Muro.CLI do
       Muro.CLI.Synth.help(),
       Muro.CLI.Fill.help(),
       Muro.CLI.Trace.help(),
+      Muro.CLI.Lower.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -171,6 +173,7 @@ defmodule Muro.CLI do
   defp dispatch(["synth" | rest]), do: command(rest, Muro.CLI.Synth)
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
   defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
+  defp dispatch(["lower" | rest]), do: command(rest, Muro.CLI.Lower)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -198,6 +201,7 @@ defmodule Muro.CLI do
               "synth",
               "fill",
               "trace",
+              "lower",
               "ui"
             ] do
     shown(module(name).help())
@@ -216,6 +220,7 @@ defmodule Muro.CLI do
   defp module("synth"), do: Muro.CLI.Synth
   defp module("fill"), do: Muro.CLI.Fill
   defp module("trace"), do: Muro.CLI.Trace
+  defp module("lower"), do: Muro.CLI.Lower
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -236,13 +241,21 @@ defmodule Muro.CLI do
   defp help_flag?(args), do: "--help" in args or "-h" in args
 
   defp bad_flag?(args, module) do
-    {_, _, invalid} = OptionParser.parse(args, strict: module.switches())
+    {_, _, invalid} =
+      OptionParser.parse(args, strict: module.switches(), aliases: aliases(module))
+
     invalid != []
   end
 
   defp flag_names(args, module) do
-    {_, _, invalid} = OptionParser.parse(args, strict: module.switches())
+    {_, _, invalid} =
+      OptionParser.parse(args, strict: module.switches(), aliases: aliases(module))
+
     Enum.map_join(invalid, ", ", &flag_name/1)
+  end
+
+  defp aliases(module) do
+    if function_exported?(module, :aliases, 0), do: module.aliases(), else: []
   end
 
   defp flag_name({name, _value}) when is_binary(name), do: name
@@ -256,7 +269,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill|trace)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill|trace|lower)\b/,
       message,
       "muro \\1"
     )
