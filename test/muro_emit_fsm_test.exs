@@ -169,11 +169,12 @@ defmodule Muro.EmitFsmTest do
              {:error, "ill.muro:1 session s: ill-formed protocol"}
   end
 
-  test "mix muro.emit --backend fsm prints the module and refuses node and imports" do
+  test "mix muro.emit --backend fsm prints the module with a stderr deprecation notice and refuses node and imports" do
     {:ok, src} = Muro.emit_fsm("examples/meet.muro", MeetFsm)
-    out = capture_emit(["examples/meet.muro", "--backend", "fsm"])
+    {out, err} = capture_emit_streams(["examples/meet.muro", "--backend", "fsm"])
     assert String.trim_trailing(out) == String.trim_trailing(src)
     assert String.starts_with?(String.trim_leading(out), "defmodule MeetFsm do\n")
+    assert err == Muro.CLI.Emit.fsm_deprecation_notice()
 
     assert_raise Mix.Error, ~r/--node writes the placement calls/, fn ->
       Mix.Tasks.Muro.Emit.run(["examples/meet.muro", "--backend", "fsm", "--node", "a"])
@@ -733,9 +734,26 @@ defmodule Muro.EmitFsmTest do
     Emit.Fsm.render(book, name <> ".muro", FsmProbe)
   end
 
-  defp capture_emit(args) do
-    ExUnit.CaptureIO.capture_io(fn -> Mix.Tasks.Muro.Emit.run(args) end)
-    |> Muro.Test.MixOutput.drop_project_headers()
+  defp capture_emit_streams(args) do
+    parent = self()
+
+    stdout =
+      ExUnit.CaptureIO.capture_io(fn ->
+        stderr =
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            Mix.Tasks.Muro.Emit.run(args)
+          end)
+
+        send(parent, {:emit_stderr, stderr})
+      end)
+      |> Muro.Test.MixOutput.drop_project_headers()
+
+    stderr =
+      receive do
+        {:emit_stderr, text} -> text
+      end
+
+    {stdout, stderr}
   end
 
   defp trace_book(path, stats) do

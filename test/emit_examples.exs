@@ -102,8 +102,8 @@ defmodule Muro.EmitExamples do
   defp elixir({:error, msg}, _path), do: {:error, msg}
 
   defp elixir({:ok, book}, path) do
-    case Muro.Emit.refuse_may_fail(book) do
-      :ok -> {:ok, Muro.Emit.emit_module(Muro.Emit.elixir_module(path), book)}
+    case Muro.Emit.refuse_elixir_may_fail(book, path) do
+      :ok -> {:ok, Muro.Emit.emit_module(Muro.Emit.elixir_module(path), book, path: path)}
       other -> other
     end
   end

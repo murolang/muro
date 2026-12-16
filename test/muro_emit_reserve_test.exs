@@ -30,6 +30,10 @@ defmodule Muro.EmitReserveTest do
     assert "muro_fsm_tag" in Helpers.runs()
     assert "muro_fsm_safe_to_source" in Helpers.runs()
     assert "muro_fsm_source_to_safe" in Helpers.runs()
+    assert "muro_order_act" in Helpers.runs()
+    assert "muro_order_walk" in Helpers.runs()
+    assert "muro_order_source_tag" in Helpers.runs()
+    refute "g_trace" in Helpers.runs()
     refute "muro_nat_to_int" in Helpers.runs()
     assert "muro_repr_decode_nat" in Helpers.runs()
     assert "muro_repr_nat_max" in Helpers.runs()
@@ -97,6 +101,10 @@ defmodule Muro.EmitReserveTest do
              "muro_fsm_g_done?",
              "muro_fsm_g_node?",
              "muro_fsm_payload?",
+             "muro_order_cf_pre?",
+             "muro_order_dat?",
+             "muro_order_g_node?",
+             "muro_order_payload?",
              "muro_repr_digits?",
              "muro_repr_digits_rest?",
              "muro_repr_exact_dec?",

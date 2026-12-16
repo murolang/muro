@@ -716,25 +716,26 @@ defmodule Muro.TemporalTest do
 
   @mayfail "c:mayfail\nmay fail is checked and not emitted"
 
-  # A book that marks a party keeps the refusal when a declaration is
-  # appended. Every other buffered example keeps the emitted image.
+  # A book that marks a party keeps the refusal on the backends that do
+  # not emit `down`, and keeps the same Elixir and fsm images when a
+  # temporal declaration is appended.
   defp emit_image(path) do
-    case Muro.emit_file(path, :Book) do
+    case Muro.emit_exunit(path, :BookTest) do
       {:error, @mayfail} = err ->
-        assert Muro.emit_exunit(path, :BookTest) == err
-        assert {:ok, _fsm} = Muro.emit_fsm(path, :BookFsm)
+        assert {:ok, elixir} = Muro.emit_file(path, :Book)
+        assert {:ok, fsm} = Muro.emit_fsm(path, :BookFsm)
         assert Muro.emit_c(path) == err
         assert Muro.emit_rust(path) == err
         assert Muro.emit_zig(path) == err
         assert Muro.emit_asm(path) == err
-        err
+        {:mayfail, elixir, fsm}
 
       {:ok, _} ->
         emit_all(path)
     end
   end
 
-  defp image_key({:error, _} = err), do: err
+  defp image_key({:mayfail, _elixir, _fsm} = res), do: res
   defp image_key(emitted), do: comparable(emitted)
 
   defp emit_all(path) do
