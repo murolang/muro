@@ -65,6 +65,18 @@ def b_is_true : run Π (+ v : BVal) → WBool :=
       | b_kv _ _ _ => wfalse
       | b_err _ => wfalse
 
+def b_catch_false : run Π (+ v : BVal) → BVal :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BVal)
+      | b_int _ => v
+      | b_atom _ => v
+      | b_nil => v
+      | b_cons _ _ => v
+      | b_tuple _ => v
+      | b_map _ => v
+      | b_kv _ _ _ => v
+      | b_err _ => b_atom "false"
+
 def b_neg1 : run I64 :=
   subi (toI64 0) (toI64 1)
 

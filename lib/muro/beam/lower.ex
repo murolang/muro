@@ -1,8 +1,8 @@
 defmodule Muro.Beam.Lower do
   @moduledoc """
-  Lower a validated BEAM `gen_server` / `GenServer` module (`Muro.Beam.Reader`)
-  into Muro terms (`Muro.Ast`), verify the resulting book with
-  `Muro.Check.check_sig/2`, evaluate lowered transitions with
+  Lower a validated Core Erlang `gen_server` / `GenServer` module
+  (`Muro.Beam.Reader`) into Muro terms (`Muro.Ast`), verify the resulting book
+  with `Muro.Check.check_sig/2`, evaluate lowered transitions with
   `Muro.Check.normalize/3`, and print the lowered book as `.muro` source.
   """
 
@@ -56,8 +56,8 @@ defmodule Muro.Beam.Lower do
   end
 
   @doc """
-  Lower a validated BEAM module map (from `Muro.Beam.Reader`) into a checked
-  Muro book and clause-location table.
+  Lower a validated Core Erlang module map (from `Muro.Beam.Reader`) into a
+  checked Muro book and clause-location table.
 
   Options:
   - `:fuel` - fuel bound for `Muro.Check.check_sig/2` (default `#{20_000}`).
@@ -79,6 +79,8 @@ defmodule Muro.Beam.Lower do
        %{
          module: mod_ir.module,
          file: mod_ir.file,
+         input_format: Map.get(mod_ir, :input_format, :core_v1),
+         input_ast: Map.get(mod_ir, :input_ast, :c_module),
          named_book: named_book,
          user_defs: user_defs,
          db_book: db_book,
@@ -125,7 +127,7 @@ defmodule Muro.Beam.Lower do
   def format_muro(lowered) when is_map(lowered) do
     header =
       [
-        "-- Lowered from BEAM module #{Reader.format_module(lowered.module)} (#{lowered.file})",
+        "-- Lowered from BEAM module #{Reader.format_module(lowered.module)} (#{lowered.file}) via Core Erlang (core_v1)",
         format_clause_comments(lowered.clauses),
         ""
       ]
@@ -323,12 +325,13 @@ defmodule Muro.Beam.Lower do
   defp lower_helper(fn_ir) do
     name = helper_def_name(fn_ir.name, fn_ir.arity)
     arg_vars = for i <- 0..(fn_ir.arity - 1)//1, do: "arg#{i}"
+    init_env = Map.new(Enum.zip(fn_ir.params, arg_vars))
 
     {body, _ctr} =
       compile_clauses(
         fn_ir.clauses,
         arg_vars,
-        %{},
+        init_env,
         @bval_ty,
         :helper,
         "function_clause",
@@ -345,12 +348,13 @@ defmodule Muro.Beam.Lower do
 
   defp lower_callback(fn_ir, def_name, lowered_arity) do
     arg_vars = for i <- 0..(lowered_arity - 1)//1, do: "arg#{i}"
+    init_env = Map.new(Enum.zip(fn_ir.params, arg_vars))
 
     {body, _ctr} =
       compile_clauses(
         fn_ir.clauses,
         arg_vars,
-        %{},
+        init_env,
         @bstep_ty,
         :callback,
         "function_clause",
@@ -404,42 +408,61 @@ defmodule Muro.Beam.Lower do
   end
 
   defp compile_clauses([clause | rest], arg_vars, env, ret_ty, kind, default_err, ctr) do
-    {fallback, ctr} =
-      compile_clauses(rest, arg_vars, env, ret_ty, kind, default_err, ctr)
+    if rest == [] and unconditional_var_clause?(clause) do
+      env1 =
+        Enum.zip(clause.patterns, arg_vars)
+        |> Enum.reduce(env, fn {{:var, _, name}, scrut}, acc -> Map.put(acc, name, scrut) end)
 
-    {next_var, ctr} = fresh("next", ctr)
-    next_ty = {:pi, :affine, @unit_ty, "_", ret_ty}
-    try_fn = if ret_ty == @bstep_ty, do: "b_try_step", else: "b_try_val"
+      {body_tm, ctr1} = lower_expr(clause.body, env1, ctr)
 
-    {attempt, ctr} =
-      compile_pat_list(
-        clause.patterns,
-        arg_vars,
-        env,
-        next_var,
-        ret_ty,
-        ctr,
-        fn env1, ctr1 ->
-          compile_guard_seq(clause.guards, env1, next_var, ret_ty, ctr1, fn ctr2 ->
-            {body_tm, ctr3} = lower_seq(clause.body, env1, ctr2)
+      case kind do
+        :callback -> {step_term(clause.index, body_tm), ctr1}
+        _ -> {body_tm, ctr1}
+      end
+    else
+      {fallback, ctr} =
+        compile_clauses(rest, arg_vars, env, ret_ty, kind, default_err, ctr)
 
-            case kind do
-              :callback -> {step_term(clause.index, body_tm), ctr3}
-              _ -> {body_tm, ctr3}
-            end
-          end)
-        end
-      )
+      {next_var, ctr} = fresh("next", ctr)
+      next_ty = {:pi, :affine, @unit_ty, "_", ret_ty}
+      try_fn = if ret_ty == @bstep_ty, do: "b_try_step", else: "b_try_val"
 
-    term =
-      app2(
-        {:def, try_fn},
-        {:lam, :affine, @unit_ty, "_u", fallback},
-        {:lam, :reuse, next_ty, next_var, attempt}
-      )
+      {attempt, ctr} =
+        compile_pat_list(
+          clause.patterns,
+          arg_vars,
+          env,
+          next_var,
+          ret_ty,
+          ctr,
+          fn env1, ctr1 ->
+            compile_guard(clause.guard, env1, next_var, ret_ty, ctr1, fn ctr2 ->
+              {body_tm, ctr3} = lower_expr(clause.body, env1, ctr2)
 
-    {term, ctr}
+              case kind do
+                :callback -> {step_term(clause.index, body_tm), ctr3}
+                _ -> {body_tm, ctr3}
+              end
+            end)
+          end
+        )
+
+      term =
+        app2(
+          {:def, try_fn},
+          {:lam, :affine, @unit_ty, "_u", fallback},
+          {:lam, :reuse, next_ty, next_var, attempt}
+        )
+
+      {term, ctr}
+    end
   end
+
+  defp unconditional_var_clause?(%{patterns: pats, guard: {:atom, _, true}}) do
+    Enum.all?(pats, &match?({:var, _, _}, &1))
+  end
+
+  defp unconditional_var_clause?(_), do: false
 
   defp compile_pat_list([], [], env, _next_var, _ret_ty, ctr, on_ok) do
     on_ok.(env, ctr)
@@ -451,20 +474,17 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp compile_pat({:var, _, :_}, _scrut, env, _next_var, _ret_ty, ctr, on_ok) do
-    on_ok.(env, ctr)
+  # In Core Erlang, every pattern variable introduces a fresh binding (shadowing
+  # any outer binding); non-linear and pinned matches are already compiled into
+  # `call 'erlang':'=:='` guards.
+  defp compile_pat({:var, _, name}, scrut, env, _next_var, _ret_ty, ctr, on_ok) do
+    on_ok.(Map.put(env, name, scrut), ctr)
   end
 
-  defp compile_pat({:var, _, name}, scrut, env, next_var, ret_ty, ctr, on_ok) do
-    case Map.fetch(env, name) do
-      {:ok, existing} ->
-        {ok_tm, ctr1} = on_ok.(env, ctr)
-        cond_tm = app2({:def, "b_eq"}, {:var, scrut}, {:var, existing})
-        {match_wbool(cond_tm, ret_ty, ok_tm, call_next(next_var)), ctr1}
-
-      :error ->
-        on_ok.(Map.put(env, name, scrut), ctr)
-    end
+  defp compile_pat({:alias, _, v_pat, inner_pat}, scrut, env, next_var, ret_ty, ctr, on_ok) do
+    compile_pat(v_pat, scrut, env, next_var, ret_ty, ctr, fn env1, ctr1 ->
+      compile_pat(inner_pat, scrut, env1, next_var, ret_ty, ctr1, on_ok)
+    end)
   end
 
   defp compile_pat({:integer, _, n}, scrut, env, next_var, ret_ty, ctr, on_ok) do
@@ -513,12 +533,6 @@ defmodule Muro.Beam.Lower do
       compile_map_fields(fields, es_var, env, next_var, ret_ty, ctr, on_ok)
 
     {match_bval_one({:var, scrut}, ret_ty, "b_map", [es_var], inner, call_next(next_var)), ctr}
-  end
-
-  defp compile_pat({:match, _, p1, p2}, scrut, env, next_var, ret_ty, ctr, on_ok) do
-    compile_pat(p1, scrut, env, next_var, ret_ty, ctr, fn env1, ctr1 ->
-      compile_pat(p2, scrut, env1, next_var, ret_ty, ctr1, on_ok)
-    end)
   end
 
   defp compile_tuple_elems([], xs_var, env, next_var, ret_ty, ctr, on_ok) do
@@ -578,140 +592,18 @@ defmodule Muro.Beam.Lower do
     {term, ctr}
   end
 
-  defp compile_guard_seq([], _env, _next_var, _ret_ty, ctr, on_ok) do
+  defp compile_guard({:atom, _, true}, _env, _next_var, _ret_ty, ctr, on_ok) do
     on_ok.(ctr)
   end
 
-  defp compile_guard_seq(guards, env, next_var, ret_ty, ctr, on_ok) do
-    {guard_wbool, ctr} = lower_guard_seq(guards, env, ctr)
+  defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok) do
+    {guard_val, ctr} = lower_expr(guard, env, ctr)
+    guard_wbool = app1({:def, "b_is_true"}, guard_val)
     {ok_tm, ctr} = on_ok.(ctr)
     {match_wbool(guard_wbool, ret_ty, ok_tm, call_next(next_var)), ctr}
   end
 
-  defp lower_guard_seq([], _env, ctr), do: {{:word, false, []}, ctr}
-
-  defp lower_guard_seq([conj | rest], env, ctr) do
-    {c_tm, ctr} = lower_guard_conj(conj, env, ctr)
-
-    case rest do
-      [] ->
-        {c_tm, ctr}
-
-      _ ->
-        {r_tm, ctr} = lower_guard_seq(rest, env, ctr)
-        {match_wbool(c_tm, {:word, :bool, []}, {:word, true, []}, r_tm), ctr}
-    end
-  end
-
-  defp lower_guard_conj([], _env, ctr), do: {{:word, true, []}, ctr}
-
-  defp lower_guard_conj([g | rest], env, ctr) do
-    {g_val, ctr} = lower_expr(g, env, ctr)
-    g_bool = app1({:def, "b_is_true"}, g_val)
-
-    case rest do
-      [] ->
-        {g_bool, ctr}
-
-      _ ->
-        {r_tm, ctr} = lower_guard_conj(rest, env, ctr)
-        {match_wbool(g_bool, {:word, :bool, []}, r_tm, {:word, false, []}), ctr}
-    end
-  end
-
-  # -- Private: expressions & sequences ---------------------------------------
-
-  defp lower_seq([last], env, ctr) do
-    lower_expr(last, env, ctr)
-  end
-
-  defp lower_seq([{:block, _, inner} | rest], env, ctr) do
-    lower_seq(inner ++ rest, env, ctr)
-  end
-
-  defp lower_seq([{:match, _, pat, rhs} | rest], env, ctr) do
-    {rhs_tm, ctr} = lower_expr(rhs, env, ctr)
-    {tmp, ctr} = fresh("m", ctr)
-    {fail_k, ctr} = fresh("bm", ctr)
-    fail_ty = {:pi, :affine, @unit_ty, "_", @bval_ty}
-
-    {body_tm, ctr} =
-      compile_pat(pat, tmp, env, fail_k, @bval_ty, ctr, fn env1, ctr1 ->
-        lower_seq(rest, env1, ctr1)
-      end)
-
-    wrapped =
-      app2(
-        {:def, "b_try_val"},
-        {:lam, :affine, @unit_ty, "_u", err_term("badmatch")},
-        {:lam, :reuse, fail_ty, fail_k, body_tm}
-      )
-
-    {bind_val(rhs_tm, tmp, wrapped), ctr}
-  end
-
-  defp lower_seq([expr | rest], env, ctr) do
-    exported = exported_new_vars(expr, env, rest)
-
-    if exported == [] do
-      {e_tm, ctr} = lower_expr(expr, env, ctr)
-      {unused, ctr} = fresh("seq", ctr)
-      {r_tm, ctr} = lower_seq(rest, env, ctr)
-      {bind_val(e_tm, unused, r_tm), ctr}
-    else
-      # Erlang case/if exporting newly bound variables into subsequent statements.
-      {packed_tm, ctr} = lower_exporting_expr(expr, exported, env, ctr)
-      {pack_var, ctr} = fresh("exp", ctr)
-      {fail_k, ctr} = fresh("exf", ctr)
-      fail_ty = {:pi, :affine, @unit_ty, "_", @bval_ty}
-
-      pats = [{:var, 0, :_} | Enum.map(exported, &{:var, 0, &1})]
-
-      {cont_tm, ctr} =
-        compile_pat({:tuple, 0, pats}, pack_var, env, fail_k, @bval_ty, ctr, fn env1, ctr1 ->
-          lower_seq(rest, env1, ctr1)
-        end)
-
-      wrapped =
-        app2(
-          {:def, "b_try_val"},
-          {:lam, :affine, @unit_ty, "_u", err_term("badmatch")},
-          {:lam, :reuse, fail_ty, fail_k, cont_tm}
-        )
-
-      {bind_val(packed_tm, pack_var, wrapped), ctr}
-    end
-  end
-
-  defp lower_exporting_expr({:case, _, scrut, clauses}, exported, env, ctr) do
-    {scrut_tm, ctr} = lower_expr(scrut, env, ctr)
-    {s_var, ctr} = fresh("cs", ctr)
-
-    packed_clauses =
-      Enum.map(clauses, fn c ->
-        %{c | body: pack_clause_body(c.body, exported)}
-      end)
-
-    {case_tm, ctr} =
-      compile_clauses(packed_clauses, [s_var], env, @bval_ty, :expr, "case_clause", ctr)
-
-    {bind_val(scrut_tm, s_var, case_tm), ctr}
-  end
-
-  defp lower_exporting_expr({:if, _, clauses}, exported, env, ctr) do
-    packed_clauses =
-      Enum.map(clauses, fn c ->
-        %{c | body: pack_clause_body(c.body, exported)}
-      end)
-
-    compile_clauses(packed_clauses, [], env, @bval_ty, :expr, "if_clause", ctr)
-  end
-
-  defp pack_clause_body(body, exported) do
-    {init, [last]} = Enum.split(body, length(body) - 1)
-    tuple_expr = {:tuple, 0, [last | Enum.map(exported, &{:var, 0, &1})]}
-    init ++ [tuple_expr]
-  end
+  # -- Private: Core Erlang expressions ---------------------------------------
 
   defp lower_expr({:var, _, name}, env, ctr) do
     case Map.fetch(env, name) do
@@ -724,6 +616,14 @@ defmodule Muro.Beam.Lower do
   defp lower_expr({:atom, _, a}, _env, ctr), do: {atom_term(a), ctr}
   defp lower_expr({nil, _}, _env, ctr), do: {{:def, "b_nil"}, ctr}
   defp lower_expr({:runtime_err, _, msg}, _env, ctr), do: {err_term(msg), ctr}
+
+  defp lower_expr({:values, _, []}, _env, ctr), do: {{:def, "b_nil"}, ctr}
+  defp lower_expr({:values, _, [single]}, env, ctr), do: lower_expr(single, env, ctr)
+
+  defp lower_expr({:values, _, elems}, env, ctr) do
+    {list_tm, ctr} = lower_list_spine(elems, env, ctr)
+    {app1({:def, "b_mk_tuple"}, list_tm), ctr}
+  end
 
   defp lower_expr({:cons, _, h, t}, env, ctr) do
     {h_tm, ctr} = lower_expr(h, env, ctr)
@@ -745,83 +645,74 @@ defmodule Muro.Beam.Lower do
     lower_map_updates(base_tm, fields, env, ctr)
   end
 
-  defp lower_expr({:block, _, exprs}, env, ctr) do
-    lower_seq(exprs, env, ctr)
+  defp lower_expr({:let, _, [v], {:var, _, src}, body}, env, ctr) do
+    case Map.fetch(env, src) do
+      {:ok, mvar} ->
+        lower_expr(body, Map.put(env, v, mvar), ctr)
+
+      :error ->
+        {arg_tm, ctr} = {err_term("unbound_var_#{src}"), ctr}
+        {mvar, ctr} = fresh("let", ctr)
+        {body_tm, ctr} = lower_expr(body, Map.put(env, v, mvar), ctr)
+        {bind_val(arg_tm, mvar, body_tm), ctr}
+    end
   end
 
-  defp lower_expr({:match, _, pat, rhs}, env, ctr) do
-    {rhs_tm, ctr} = lower_expr(rhs, env, ctr)
-    {tmp, ctr} = fresh("m", ctr)
-    {fail_k, ctr} = fresh("bm", ctr)
+  defp lower_expr({:let, _, [v], arg, body}, env, ctr) do
+    {arg_tm, ctr} = lower_expr(arg, env, ctr)
+    {mvar, ctr} = fresh("let", ctr)
+    {body_tm, ctr} = lower_expr(body, Map.put(env, v, mvar), ctr)
+    {bind_val(arg_tm, mvar, body_tm), ctr}
+  end
+
+  defp lower_expr({:let, _, [], arg, body}, env, ctr) do
+    {arg_tm, ctr} = lower_expr(arg, env, ctr)
+    {unused, ctr} = fresh("let0", ctr)
+    {body_tm, ctr} = lower_expr(body, env, ctr)
+    {bind_val(arg_tm, unused, body_tm), ctr}
+  end
+
+  defp lower_expr({:let, loc, vars, arg, body}, env, ctr) when length(vars) >= 2 do
+    {arg_tm, ctr} = lower_expr(arg, env, ctr)
+    {pack_var, ctr} = fresh("mv", ctr)
+    {fail_k, ctr} = fresh("mvf", ctr)
     fail_ty = {:pi, :affine, @unit_ty, "_", @bval_ty}
 
-    {body_tm, ctr} =
-      compile_pat(pat, tmp, env, fail_k, @bval_ty, ctr, fn _env1, ctr1 ->
-        {{:var, tmp}, ctr1}
+    tuple_pat = {:tuple, loc, Enum.map(vars, &{:var, loc, &1})}
+
+    {cont_tm, ctr} =
+      compile_pat(tuple_pat, pack_var, env, fail_k, @bval_ty, ctr, fn env1, ctr1 ->
+        lower_expr(body, env1, ctr1)
       end)
 
     wrapped =
       app2(
         {:def, "b_try_val"},
         {:lam, :affine, @unit_ty, "_u", err_term("badmatch")},
-        {:lam, :reuse, fail_ty, fail_k, body_tm}
+        {:lam, :reuse, fail_ty, fail_k, cont_tm}
       )
 
-    {bind_val(rhs_tm, tmp, wrapped), ctr}
+    {bind_val(arg_tm, pack_var, wrapped), ctr}
   end
 
-  defp lower_expr({:op, _, :+, a}, env, ctr), do: lower_unop("b_pos", a, env, ctr)
-  defp lower_expr({:op, _, :-, a}, env, ctr), do: lower_unop("b_neg", a, env, ctr)
-  defp lower_expr({:op, _, :not, a}, env, ctr), do: lower_unop("b_not", a, env, ctr)
-
-  defp lower_expr({:op, _, :andalso, a, b}, env, ctr) do
-    {a_tm, ctr} = lower_expr(a, env, ctr)
-    {b_tm, ctr} = lower_expr(b, env, ctr)
-    {app2({:def, "b_andalso"}, a_tm, {:lam, :affine, @unit_ty, "_u", b_tm}), ctr}
+  defp lower_expr({:seq, _, e1, e2}, env, ctr) do
+    {e1_tm, ctr} = lower_expr(e1, env, ctr)
+    {unused, ctr} = fresh("seq", ctr)
+    {e2_tm, ctr} = lower_expr(e2, env, ctr)
+    {bind_val(e1_tm, unused, e2_tm), ctr}
   end
 
-  defp lower_expr({:op, _, :orelse, a, b}, env, ctr) do
-    {a_tm, ctr} = lower_expr(a, env, ctr)
-    {b_tm, ctr} = lower_expr(b, env, ctr)
-    {app2({:def, "b_orelse"}, a_tm, {:lam, :affine, @unit_ty, "_u", b_tm}), ctr}
+  defp lower_expr({:try_guard, _, inner}, env, ctr) do
+    {inner_tm, ctr} = lower_expr(inner, env, ctr)
+    {app1({:def, "b_catch_false"}, inner_tm), ctr}
   end
 
-  defp lower_expr({:op, _, op, a, b}, env, ctr) do
-    helper =
-      case op do
-        :+ -> "b_add"
-        :- -> "b_sub"
-        :* -> "b_mul"
-        :div -> "b_div"
-        :rem -> "b_rem"
-        :== -> "b_op_eq"
-        :"=:=" -> "b_op_eq"
-        :"/=" -> "b_op_neq"
-        :"=/=" -> "b_op_neq"
-        :< -> "b_op_lt"
-        :"=<" -> "b_op_le"
-        :> -> "b_op_gt"
-        :>= -> "b_op_ge"
-        :and -> "b_and"
-        :or -> "b_or"
-        :xor -> "b_xor"
-      end
+  defp lower_expr({:case, _, scruts, clauses}, env, ctr) do
+    default_err = if scruts == [], do: "if_clause", else: "case_clause"
 
-    lower_binop(helper, a, b, env, ctr)
-  end
-
-  defp lower_expr({:case, _, scrut, clauses}, env, ctr) do
-    {scrut_tm, ctr} = lower_expr(scrut, env, ctr)
-    {s_var, ctr} = fresh("cs", ctr)
-
-    {case_tm, ctr} =
-      compile_clauses(clauses, [s_var], env, @bval_ty, :expr, "case_clause", ctr)
-
-    {bind_val(scrut_tm, s_var, case_tm), ctr}
-  end
-
-  defp lower_expr({:if, _, clauses}, env, ctr) do
-    compile_clauses(clauses, [], env, @bval_ty, :expr, "if_clause", ctr)
+    bind_scruts(scruts, env, [], ctr, fn scrut_vars, ctr1 ->
+      compile_clauses(clauses, scrut_vars, env, @bval_ty, :expr, default_err, ctr1)
+    end)
   end
 
   defp lower_expr({:local_call, _, name, args}, env, ctr) do
@@ -839,6 +730,29 @@ defmodule Muro.Beam.Lower do
 
   defp lower_expr({:bif_call, _, Map, fun, args}, env, ctr) do
     lower_elixir_map_bif(fun, args, env, ctr)
+  end
+
+  defp bind_scruts([], _env, acc, ctr, finish) do
+    finish.(Enum.reverse(acc), ctr)
+  end
+
+  defp bind_scruts([{:var, _, name} | rest], env, acc, ctr, finish) do
+    case Map.fetch(env, name) do
+      {:ok, mvar} ->
+        bind_scruts(rest, env, [mvar | acc], ctr, finish)
+
+      :error ->
+        {s_var, ctr} = fresh("cs", ctr)
+        {body, ctr} = bind_scruts(rest, env, [s_var | acc], ctr, finish)
+        {bind_val(err_term("unbound_var_#{name}"), s_var, body), ctr}
+    end
+  end
+
+  defp bind_scruts([scrut | rest], env, acc, ctr, finish) do
+    {scrut_tm, ctr} = lower_expr(scrut, env, ctr)
+    {s_var, ctr} = fresh("cs", ctr)
+    {body, ctr} = bind_scruts(rest, env, [s_var | acc], ctr, finish)
+    {bind_val(scrut_tm, s_var, body), ctr}
   end
 
   defp lower_erlang_bif(:+, [a], env, ctr), do: lower_unop("b_pos", a, env, ctr)
@@ -977,74 +891,6 @@ defmodule Muro.Beam.Lower do
     {inner, ctr} = bind_non_var_args(rest, [{:var, av} | acc], ctr, finish)
     {bind_val(arg, av, inner), ctr}
   end
-
-  # -- Private: exported variable analysis for Erlang case/if -----------------
-
-  defp exported_new_vars({tag, _, _scrut, clauses}, env, rest) when tag == :case do
-    exported_from_clauses(clauses, env, rest)
-  end
-
-  defp exported_new_vars({:if, _, clauses}, env, rest) do
-    exported_from_clauses(clauses, env, rest)
-  end
-
-  defp exported_new_vars(_, _env, _rest), do: []
-
-  defp exported_from_clauses([], _env, _rest), do: []
-
-  defp exported_from_clauses(clauses, env, rest) do
-    bound_in_all =
-      clauses
-      |> Enum.map(fn c -> seq_bound_vars(c.body) end)
-      |> Enum.reduce(&MapSet.intersection/2)
-
-    used_in_rest = expr_vars(rest)
-
-    bound_in_all
-    |> MapSet.intersection(used_in_rest)
-    |> Enum.reject(&Map.has_key?(env, &1))
-    |> Enum.sort()
-  end
-
-  defp seq_bound_vars(exprs) do
-    Enum.reduce(exprs, MapSet.new(), fn
-      {:match, _, pat, _rhs}, acc -> MapSet.union(acc, pat_vars(pat))
-      {:block, _, inner}, acc -> MapSet.union(acc, seq_bound_vars(inner))
-      _, acc -> acc
-    end)
-  end
-
-  defp pat_vars({:var, _, :_}), do: MapSet.new()
-  defp pat_vars({:var, _, name}), do: MapSet.new([name])
-  defp pat_vars({:cons, _, h, t}), do: MapSet.union(pat_vars(h), pat_vars(t))
-
-  defp pat_vars({:tuple, _, elems}),
-    do: Enum.reduce(elems, MapSet.new(), &MapSet.union(&2, pat_vars(&1)))
-
-  defp pat_vars({:map, _, fields}),
-    do:
-      Enum.reduce(fields, MapSet.new(), fn {:map_field_exact, _, _, v}, acc ->
-        MapSet.union(acc, pat_vars(v))
-      end)
-
-  defp pat_vars({:match, _, p1, p2}), do: MapSet.union(pat_vars(p1), pat_vars(p2))
-  defp pat_vars(_), do: MapSet.new()
-
-  defp expr_vars({:var, _, :_}), do: MapSet.new()
-  defp expr_vars({:var, _, name}), do: MapSet.new([name])
-
-  defp expr_vars(list) when is_list(list),
-    do: Enum.reduce(list, MapSet.new(), &MapSet.union(&2, expr_vars(&1)))
-
-  defp expr_vars(map) when is_map(map) do
-    map |> Map.values() |> expr_vars()
-  end
-
-  defp expr_vars(tuple) when is_tuple(tuple) do
-    tuple |> Tuple.to_list() |> expr_vars()
-  end
-
-  defp expr_vars(_), do: MapSet.new()
 
   # -- Private: Muro AST builders ---------------------------------------------
 

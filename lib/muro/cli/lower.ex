@@ -62,7 +62,7 @@ defmodule Muro.CLI.Lower do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro lower lowers external compiled or source artifacts into Muro terms. With --from beam it reads compiled .beam files through the erlang_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the pure subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either prints the lowered Muro (--print-muro) or checks every bounded interleaving of the client spec under OTP per-sender FIFO semantics.
+      muro lower lowers external compiled or source artifacts into Muro terms. With --from beam it reads compiled .beam files as Core Erlang through the core_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the pure subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either prints the lowered Muro (--print-muro) or checks every bounded interleaving of the client spec under OTP per-sender FIFO semantics.
       """),
       Muro.CLI.Text.prose("""
       The explorer is a finite model check over the lowered terms for the stated client scripts and bounds. It is not a proof for unbounded clients or turns, and the lowering itself is not proved.
