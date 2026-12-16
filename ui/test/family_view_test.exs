@@ -171,7 +171,7 @@ defmodule MuroVisor.FamilyViewTest do
 
     for name <- ~w(front-before-worker schema-before-worker worker-before-cleanup) do
       id = "#temporal-" <> Muro.Emit.Name.encode(name)
-      assert text_of(html, id) =~ "holds in 8906 reachable states, 26423 transitions"
+      assert text_of(html, id) =~ "holds by the hold rule (Muro.Family.Unified.until-open)"
     end
 
     before = File.read!(@release)
@@ -205,7 +205,7 @@ defmodule MuroVisor.FamilyViewTest do
     assert text_of(html, "#family-temporals-summary") == "3 temporals hold"
 
     assert text_of(html, "#temporal-" <> Muro.Emit.Name.encode("front-before-worker")) =~
-             "holds in"
+             "holds by the hold rule (Muro.Family.Unified.until-open)"
 
     refute html =~ "id=\"trace-refusal\""
 

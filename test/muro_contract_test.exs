@@ -175,8 +175,8 @@ defmodule Muro.ContractTest do
   test "a formula relies on idempotent init only when it says so" do
     src = """
     #{slots(contract: :assert, redeliver: true)}
-    temporal plain : slots := always true
-    temporal waived : slots := always true relies idempotent init
+    temporal plain : slots := forall (k : key). always ((opened k init) or (opened k signal) or true)
+    temporal waived : slots := forall (k : key). always ((opened k init) or (opened k signal) or true) relies idempotent init
     """
 
     assert check(src) == :ok
@@ -242,7 +242,7 @@ defmodule Muro.ContractTest do
   test "may redeliver widens the family graph and leaves the state count" do
     assert check("""
            #{once()}
-           temporal safe : slots := always true
+           temporal safe : slots := forall (k : key). always ((opened k init) or (not (opened k init)))
            temporal opens : slots := forall (k : key). eventually (opened k init)
            """) == :ok
 
@@ -253,7 +253,7 @@ defmodule Muro.ContractTest do
 
     assert check("""
            #{once(" may redeliver")}
-           temporal safe : slots := always true
+           temporal safe : slots := forall (k : key). always ((opened k init) or (not (opened k init)))
            """) == :ok
 
     [marked, marked_safe] = Check.temporal_lines()

@@ -87,7 +87,8 @@ defmodule Muro.FamilyUnheldOnceTest do
              "released: once, open from the start",
              "publish: once, held until worker resolved for every key",
              "publish: an empty closed set opens it",
-             "temporal worker-after-release: holds in " <> _
+             "publish: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)",
+             "temporal worker-after-release: holds by the hold rule (Muro.Family.Unified.until-once-open)"
            ] = Check.temporal_lines()
   end
 
