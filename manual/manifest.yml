@@ -196,6 +196,11 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: lower-rust.md
+    slug: lower-rust
+    title: Lowering Rust
+    summary: Lower a pure total subset of Rust into Muro source so laws about the lowered terms are checked by muro check and optionally emitted as Rust tests.
+    section: Tools
   - file: check-json.md
     slug: check-json
     title: Check JSON
