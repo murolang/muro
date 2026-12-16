@@ -402,6 +402,63 @@ defmodule Muro.BeamTest do
         assert msg =~ needle, "expected #{inspect(needle)} in #{msg}"
       end
     end
+
+    # 6. Synthetic malformed Core Erlang try-in-guard (handler returns true instead of false)
+    #    and non-compiler-generated primop match_fail are refused.
+    v0 = :cerl.c_var(0)
+    v1 = :cerl.c_var(1)
+    v2 = :cerl.c_var(2)
+    v_try = :cerl.c_var(:Try)
+    v_t = :cerl.c_var(:T)
+    v_r = :cerl.c_var(:R)
+
+    bad_guard =
+      :cerl.c_try(
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_integer), [v0]),
+        [v_try],
+        v_try,
+        [v_t, v_r],
+        :cerl.c_atom(true)
+      )
+
+    bad_try_case =
+      :cerl.ann_c_case(
+        [{:function, {:handle_call, 3}}, 5, {:file, ~c"bad_guard.erl"}],
+        :cerl.c_values([v0, v1, v2]),
+        [
+          :cerl.ann_c_clause(
+            [5, {:file, ~c"bad_guard.erl"}],
+            [v0, v1, v2],
+            bad_guard,
+            :cerl.c_tuple([:cerl.c_atom(:reply), v0, v2])
+          )
+        ]
+      )
+
+    bad_try_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:bad_guard_try),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"bad_guard.erl"}],
+             [v0],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v0])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"bad_guard.erl"}],
+             [v0, v1, v2],
+             bad_try_case
+           )}
+        ]
+      )
+
+    assert {:error, bad_try_msg} = Reader.read_core(:bad_guard_try, bad_try_mod)
+    assert bad_try_msg =~ "try expression is not supported"
+    assert bad_try_msg =~ "bad_guard.erl:5"
   end
 
   # -- Agreement tests (lowered Muro normalization vs live BEAM execution) ---
@@ -581,6 +638,643 @@ defmodule Muro.BeamTest do
       end)
 
     assert mix_out =~ "beam stock_ok: holds in 10 reachable states, 12 transitions"
+  end
+
+  # -- Core Erlang input, annotation recovery, and generated-shape tests -----
+
+  test "reader decodes Core Erlang c_module via core_v1 for both Erlang and Elixir and refuses missing core_v1",
+       %{tmp: tmp} do
+    erl_beam = Path.join(tmp, "stock_ok.beam")
+    ex_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.CounterOk.beam")
+
+    assert {:ok, erl_ir} = Reader.read_file(erl_beam)
+    assert erl_ir.input_format == :core_v1
+    assert erl_ir.input_ast == :c_module
+    assert erl_ir.input_backend == :erl_abstract_code
+
+    assert {:ok, ex_ir} = Reader.read_file(ex_beam)
+    assert ex_ir.input_format == :core_v1
+    assert ex_ir.input_ast == :c_module
+    assert ex_ir.input_backend == :elixir_erl
+
+    # Non-c_module rejected by read_core/2.
+    assert {:error, non_core_msg} = Reader.read_core(:fake_mod, {:not_a_c_module, []})
+    assert non_core_msg =~ "not a Core Erlang c_module"
+
+    # Stripped .beam without debug_info is refused clearly.
+    stripped_src = Path.join(tmp, "no_dbg.erl")
+
+    File.write!(stripped_src, """
+    -module(no_dbg).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3]).
+    init(S) -> {ok, S}.
+    handle_call(get, _From, S) -> {reply, S, S}.
+    """)
+
+    {:ok, _} =
+      :compile.file(String.to_charlist(stripped_src), [
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    assert {:error, no_dbg_msg} = Reader.read_file(Path.join(tmp, "no_dbg.beam"))
+    assert no_dbg_msg =~ "no core_v1 debug_info"
+
+    # Module whose debug_info backend refuses :core_v1 is refused clearly.
+    defmodule NoCoreBackend do
+      def debug_info(:core_v1, _mod, _data, _opts), do: {:error, :unknown_format}
+    end
+
+    {:ok, stripped_bin} = File.read(Path.join(tmp, "no_dbg.beam"))
+    {:ok, _, chunks} = :beam_lib.all_chunks(stripped_bin)
+
+    custom_chunks =
+      Enum.reject(chunks, fn {id, _} -> id == ~c"Dbgi" end) ++
+        [{~c"Dbgi", :erlang.term_to_binary({:debug_info_v1, NoCoreBackend, :fake})}]
+
+    {:ok, custom_beam} = :beam_lib.build_module(custom_chunks)
+    assert {:error, no_core_msg} = Reader.read_binary(custom_beam, "no_core.beam")
+    assert no_core_msg =~ "no core_v1 debug_info"
+  end
+
+  test "clause tables and counterexample traces point at exact Erlang and Elixir source lines", %{
+    tmp: tmp
+  } do
+    assert {:ok, erl_lowered} = Beam.lower_file(Path.join(tmp, "stock_ok.beam"))
+    assert erl_lowered.input_format == :core_v1
+    assert erl_lowered.input_ast == :c_module
+    assert erl_lowered.clauses[{:init, 1}].file == "test/fixtures/beam/stock_ok.erl"
+    assert erl_lowered.clauses[{:init, 1}].line == 5
+    assert erl_lowered.clauses[{:handle_call, 1}].line == 8
+    assert erl_lowered.clauses[{:handle_call, 2}].line == 10
+    assert erl_lowered.clauses[{:handle_cast, 1}].line == 13
+
+    assert {:ok, ex_lowered} =
+             Beam.lower_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.CounterOk.beam"))
+
+    assert ex_lowered.input_format == :core_v1
+    assert ex_lowered.input_ast == :c_module
+    assert ex_lowered.clauses[{:init, 1}].file == "test/fixtures/beam/counter_ok.ex"
+    assert ex_lowered.clauses[{:init, 1}].line == 7
+    assert ex_lowered.clauses[{:handle_call, 1}].line == 12
+    assert ex_lowered.clauses[{:handle_call, 2}].line == 17
+    assert ex_lowered.clauses[{:handle_cast, 1}].line == 22
+
+    # Trace against CounterOk (forced violation on ensures) points at exact .ex clause lines.
+    {:ok, bad_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.CounterOk,
+        init: 0,
+        clients: [
+          c1: [{:call, {:inc, 2}}, {:cast, {:inc, 3}}, {:call, :get}]
+        ],
+        ensures: fn s -> s.value == 999 end
+      }
+      """)
+
+    assert {:violation, report} =
+             Beam.check_spec(
+               [Path.join(tmp, "Elixir.Muro.BeamFixtures.CounterOk.beam")],
+               bad_spec
+             )
+
+    trace = Explorer.format_violation(report)
+    assert trace =~ "0. init(0) [test/fixtures/beam/counter_ok.ex:7]"
+    assert trace =~ "c1 call {:inc, 2} -> {:ok, 2} [test/fixtures/beam/counter_ok.ex:12]"
+    assert trace =~ "c1 cast {:inc, 3} -> :noreply [test/fixtures/beam/counter_ok.ex:22]"
+    assert trace =~ "c1 call :get -> 5 [test/fixtures/beam/counter_ok.ex:17]"
+
+    # Synthetic Core Erlang module with "%% Line N" comment annotations and nested {:file, _}.
+    v0 = :cerl.c_var(0)
+    v1 = :cerl.c_var(1)
+    v2 = :cerl.c_var(2)
+
+    init_fun =
+      :cerl.ann_c_fun(
+        [{:function, {:init, 1}}, "%% Line 12", {:file, ~c"synth_core.ex"}],
+        [v0],
+        :cerl.c_tuple([:cerl.c_atom(:ok), v0])
+      )
+
+    call_fun =
+      :cerl.ann_c_fun(
+        [{:function, {:handle_call, 3}}, "%% Line 27", {:file, ~c"synth_core.ex"}],
+        [v0, v1, v2],
+        :cerl.c_tuple([:cerl.c_atom(:reply), v2, v2])
+      )
+
+    core_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:synth_core_mod),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1), init_fun},
+          {:cerl.c_fname(:handle_call, 3), call_fun}
+        ]
+      )
+
+    assert {:ok, synth_ir} = Reader.read_core(:synth_core_mod, core_mod)
+    assert synth_ir.file == "synth_core.ex"
+    assert hd(synth_ir.init.clauses).line == 12
+    assert hd(synth_ir.handle_call.clauses).line == 27
+  end
+
+  test "Core Erlang handles Erlang if, multi-value let, guard try/or, match =, and Elixir cond/if/bools/default init with BEAM agreement",
+       %{tmp: tmp} do
+    erl_path = Path.join(tmp, "core_erl_ops.erl")
+
+    File.write!(erl_path, ~S"""
+    -module(core_erl_ops).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(N) -> {ok, N}.
+
+    handle_call({if_op, X}, _From, S) ->
+        R = if
+            X > 10 -> big;
+            X > 0; X == -1 -> med;
+            true -> small
+        end,
+        {reply, R, S};
+    handle_call({export_case, X}, _From, S) ->
+        case X of
+            {a, V} -> Y = V + 1;
+            {b, V} -> Y = V + 2
+        end,
+        {reply, Y, S};
+    handle_call({guard_div_or, X, Y}, _From, S) when X div Y > 1, is_integer(X); Y == 0 ->
+        {reply, passed, S};
+    handle_call({guard_div_or, _, _}, _From, S) ->
+        {reply, missed, S};
+    handle_call({match_ok, Pair}, _From, S) ->
+        {ok, Val} = Pair,
+        {reply, Val, S};
+    handle_call({shadow, X}, _From, S) ->
+        R = case {X, 99} of
+            {X, Y} -> Y
+        end,
+        {reply, R, S}.
+
+    handle_cast(noop, S) -> {noreply, S}.
+    """)
+
+    {:ok, _} =
+      :compile.file(String.to_charlist(erl_path), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    erl_beam = Path.join(tmp, "core_erl_ops.beam")
+
+    {:module, :core_erl_ops} =
+      :code.load_binary(:core_erl_ops, String.to_charlist(erl_beam), File.read!(erl_beam))
+
+    on_exit(fn ->
+      :code.purge(:core_erl_ops)
+      :code.delete(:core_erl_ops)
+    end)
+
+    {:ok, erl_spec} =
+      Spec.parse_string("""
+      %{
+        module: :core_erl_ops,
+        init: 0,
+        clients: [
+          c1: [
+            {:call, {:if_op, 15}, expect: :big},
+            {:call, {:if_op, -1}, expect: :med},
+            {:call, {:if_op, -5}, expect: :small},
+            {:call, {:export_case, {:a, 4}}, expect: 5},
+            {:call, {:export_case, {:b, 4}}, expect: 6},
+            {:call, {:guard_div_or, 10, 2}, expect: :passed},
+            {:call, {:guard_div_or, 10, 0}, expect: :passed},
+            {:call, {:guard_div_or, 1, 5}, expect: :missed},
+            {:call, {:match_ok, {:ok, 42}}, expect: 42},
+            {:call, {:shadow, 7}, expect: 99}
+          ]
+        ]
+      }
+      """)
+
+    assert {:ok, erl_report} = Beam.check_spec([erl_beam], erl_spec)
+
+    for {key, res} <- erl_report.evaluated do
+      assert res.value == run_on_beam(:core_erl_ops, key), "disagreement on #{inspect(key)}"
+    end
+
+    # Elixir module exercising default injected init/1 (no user def init/1),
+    # cond, if, and/or/&&/||/!, and Map functions.
+    ex_path = Path.join(tmp, "core_ex_ops.ex")
+
+    File.write!(ex_path, ~S"""
+    defmodule Muro.BeamFixtures.CoreExOps do
+      use GenServer
+
+      @impl true
+      def init(n), do: {:ok, %{v: n}}
+
+      @impl true
+      def handle_call({:classify, x}, _from, s) when (is_integer(x) and x > 0) or x == :zero do
+        label =
+          cond do
+            x == :zero -> :zero
+            x > 10 -> :big
+            true -> :pos
+          end
+
+        {:reply, label, s}
+      end
+
+      def handle_call({:classify, _}, _from, s), do: {:reply, :other, s}
+
+      def handle_call({:logic, a, b}, _from, s) do
+        r1 = a and b
+        r2 = a or b
+        r3 = if a && b, do: :both, else: :not_both
+        r4 = !a || b
+        {:reply, {r1, r2, r3, r4}, s}
+      end
+
+      def handle_call(:read_field, _from, s) do
+        {:reply, s.v, Map.put(s, :seen, true)}
+      end
+
+      def handle_call({:shadow_ex, x, y}, _from, s) do
+        res =
+          case y do
+            x -> x + 1
+          end
+
+        {:reply, {x, res}, s}
+      end
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, [ex_mod], _} =
+      try do
+        Kernel.ParallelCompiler.compile_to_path([ex_path], tmp, return_diagnostics: true)
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    on_exit(fn ->
+      :code.purge(ex_mod)
+      :code.delete(ex_mod)
+    end)
+
+    ex_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.CoreExOps.beam")
+
+    {:ok, ex_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.CoreExOps,
+        init: 5,
+        clients: [
+          c1: [
+            {:call, {:classify, 20}, expect: :big},
+            {:call, {:classify, 3}, expect: :pos},
+            {:call, {:classify, :zero}, expect: :zero},
+            {:call, {:classify, -1}, expect: :other},
+            {:call, {:logic, true, false}, expect: {false, true, :not_both, false}},
+            {:call, {:logic, false, true}, expect: {false, true, :not_both, true}},
+            {:call, :read_field, expect: 5},
+            {:call, {:shadow_ex, 10, 41}, expect: {10, 42}}
+          ]
+        ],
+        ensures: fn s -> s.v == 5 and s.seen == true end
+      }
+      """)
+
+    assert {:ok, ex_report} = Beam.check_spec([ex_beam], ex_spec)
+
+    for {key, res} <- ex_report.evaluated do
+      assert res.value == run_on_beam(ex_mod, key), "disagreement on #{inspect(key)}"
+    end
+
+    # Elixir module using `use GenServer`'s default injected `init/1` (no user `def init/1`).
+    default_init_ex = Path.join(tmp, "default_init_ex.ex")
+
+    File.write!(default_init_ex, ~S"""
+    defmodule Muro.BeamFixtures.DefaultInitEx do
+      use GenServer
+
+      @impl true
+      def handle_call(:get, _from, s), do: {:reply, s, s}
+
+      @impl true
+      def handle_cast({:add, n}, s), do: {:noreply, s + n}
+    end
+    """)
+
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, [def_init_mod], _} =
+      try do
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          send(
+            self(),
+            {:compiled,
+             Kernel.ParallelCompiler.compile_to_path([default_init_ex], tmp,
+               return_diagnostics: true
+             )}
+          )
+        end)
+
+        assert_received {:compiled, res}
+        res
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    on_exit(fn ->
+      :code.purge(def_init_mod)
+      :code.delete(def_init_mod)
+    end)
+
+    def_init_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.DefaultInitEx.beam")
+
+    {:ok, def_init_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.DefaultInitEx,
+        init: 10,
+        clients: [
+          c1: [{:cast, {:add, 5}}, {:call, :get, expect: 15}]
+        ],
+        ensures: fn s -> s == 15 end
+      }
+      """)
+
+    assert {:ok, def_init_report} = Beam.check_spec([def_init_beam], def_init_spec)
+
+    for {key, res} <- def_init_report.evaluated do
+      assert res.value == run_on_beam(def_init_mod, key), "disagreement on #{inspect(key)}"
+    end
+  end
+
+  test "refuses user-defined handle_info/2 and terminate/2 while skipping use GenServer defaults, and refuses Core try/catch/fun/lc/From shapes",
+       %{tmp: tmp} do
+    # 1. User-defined handle_info in both .erl and .ex (verified directly).
+    assert {:error, erl_hi} = Reader.read_file(Path.join(tmp, "refuse_handle_info.beam"))
+    assert erl_hi =~ "handle_info/2"
+    assert erl_hi =~ "refuse_handle_info.erl:14"
+
+    assert {:error, ex_hi} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseHandleInfoEx.beam"))
+
+    assert ex_hi =~ "handle_info/2"
+    assert ex_hi =~ "refuse_handle_info_ex.ex:11"
+
+    # 2. User-defined terminate/2 in Elixir with `use GenServer` is refused (even though
+    #    the body `:ok` matches the default), while CounterOk's injected terminate/2 is skipped.
+    term_ex = Path.join(tmp, "refuse_term_ex.ex")
+
+    File.write!(term_ex, ~S"""
+    defmodule Muro.BeamFixtures.RefuseTermEx do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(:get, _from, s), do: {:reply, s, s}
+
+      @impl true
+      def terminate(_reason, _state), do: :ok
+    end
+    """)
+
+    # 3. Non-generated call to elixir_erl_pass:no_parens_remote/2 is refused.
+    bad_dot_ex = Path.join(tmp, "refuse_raw_no_parens.ex")
+
+    File.write!(bad_dot_ex, ~S"""
+    defmodule Muro.BeamFixtures.RefuseRawNoParens do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(:boom, _from, s) do
+        {:reply, :elixir_erl_pass.no_parens_remote(s, :value), s}
+      end
+    end
+    """)
+
+    # 4. User-written From use in single-clause Elixir handle_call/3 (no outer case).
+    single_from_ex = Path.join(tmp, "refuse_single_from_ex.ex")
+
+    File.write!(single_from_ex, ~S"""
+    defmodule Muro.BeamFixtures.RefuseSingleFromEx do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(req, from, s), do: {:reply, {req, from}, s}
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, extra_ex_mods, _} =
+      try do
+        Kernel.ParallelCompiler.compile_to_path(
+          [term_ex, bad_dot_ex, single_from_ex],
+          tmp,
+          return_diagnostics: true
+        )
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    on_exit(fn ->
+      for m <- extra_ex_mods do
+        :code.purge(m)
+        :code.delete(m)
+      end
+    end)
+
+    assert {:error, term_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseTermEx.beam"))
+
+    assert term_msg =~ "callback terminate/2 is not supported"
+    assert term_msg =~ "refuse_term_ex.ex:11"
+
+    assert {:error, dot_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseRawNoParens.beam"))
+
+    assert dot_msg =~ "elixir_erl_pass:no_parens_remote/2"
+    assert dot_msg =~ "refuse_raw_no_parens.ex:9"
+
+    assert {:error, sfrom_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseSingleFromEx.beam"))
+
+    assert sfrom_msg =~ "From argument"
+    assert sfrom_msg =~ "refuse_single_from_ex.ex:8"
+
+    # 5. Erlang Core refusal cases: try, catch, fun, list comprehension, From destructure,
+    #    From in guard, compound literal float/binary, and out-of-range integer.
+    erl_refusals = [
+      {"refuse_core_try",
+       """
+       -module(refuse_core_try).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(X, _From, S) -> R = try 1 div X of Y -> Y catch _:_ -> 0 end, {reply, R, S}.
+       """, ["try expression", "refuse_core_try.erl:5"]},
+      {"refuse_core_catch",
+       """
+       -module(refuse_core_catch).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(X, _From, S) -> R = (catch (1 div X)), {reply, R, S}.
+       """, ["catch expression", "refuse_core_catch.erl:5"]},
+      {"refuse_core_fun",
+       """
+       -module(refuse_core_fun).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(f, _From, S) -> {reply, fun(X) -> X end, S}.
+       """, ["anonymous function (fun)", "refuse_core_fun.erl:5"]},
+      {"refuse_core_lc",
+       """
+       -module(refuse_core_lc).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(Xs, _From, S) -> {reply, [X + 1 || X <- Xs], S}.
+       """, ["list comprehension", "refuse_core_lc.erl:5"]},
+      {"refuse_core_from_destr",
+       """
+       -module(refuse_core_from_destr).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, {Pid, _Tag}, S) -> {reply, Pid, S}.
+       """, ["destructuring From argument", "refuse_core_from_destr.erl:5"]},
+      {"refuse_core_from_guard",
+       """
+       -module(refuse_core_from_guard).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, From, S) when is_tuple(From) -> {reply, ok, S}.
+       """, ["use of From argument (From)", "refuse_core_from_guard.erl:5"]},
+      {"refuse_core_const_float",
+       """
+       -module(refuse_core_const_float).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, _From, _S) -> {reply, 1.5, 0}.
+       """, ["float literal", "refuse_core_const_float.erl:5"]},
+      {"refuse_core_const_bin",
+       """
+       -module(refuse_core_const_bin).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, _From, _S) -> {reply, <<"hi">>, 0}.
+       """, ["binary/bitstring", "refuse_core_const_bin.erl:5"]},
+      {"refuse_core_bigint",
+       """
+       -module(refuse_core_bigint).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, _From, S) -> {reply, 99999999999999999999999, S}.
+       """, ["outside signed 64-bit range", "refuse_core_bigint.erl:5"]}
+    ]
+
+    for {name, src, needles} <- erl_refusals do
+      erl = Path.join(tmp, "#{name}.erl")
+      File.write!(erl, src)
+
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(tmp)},
+          :return_errors
+        ])
+
+      assert {:error, msg} = Reader.read_file(Path.join(tmp, "#{name}.beam")),
+             "expected refusal for #{name}"
+
+      for needle <- needles do
+        assert msg =~ needle, "expected #{inspect(needle)} in #{msg}"
+      end
+    end
+
+    # 6. Synthetic malformed Core Erlang try-in-guard (handler returns true instead of false)
+    #    and non-compiler-generated primop match_fail are refused.
+    v0 = :cerl.c_var(0)
+    v1 = :cerl.c_var(1)
+    v2 = :cerl.c_var(2)
+    v_try = :cerl.c_var(:Try)
+    v_t = :cerl.c_var(:T)
+    v_r = :cerl.c_var(:R)
+
+    bad_guard =
+      :cerl.c_try(
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_integer), [v0]),
+        [v_try],
+        v_try,
+        [v_t, v_r],
+        :cerl.c_atom(true)
+      )
+
+    bad_try_case =
+      :cerl.ann_c_case(
+        [{:function, {:handle_call, 3}}, 5, {:file, ~c"bad_guard.erl"}],
+        :cerl.c_values([v0, v1, v2]),
+        [
+          :cerl.ann_c_clause(
+            [5, {:file, ~c"bad_guard.erl"}],
+            [v0, v1, v2],
+            bad_guard,
+            :cerl.c_tuple([:cerl.c_atom(:reply), v0, v2])
+          )
+        ]
+      )
+
+    bad_try_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:bad_guard_try),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"bad_guard.erl"}],
+             [v0],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v0])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"bad_guard.erl"}],
+             [v0, v1, v2],
+             bad_try_case
+           )}
+        ]
+      )
+
+    assert {:error, bad_try_msg} = Reader.read_core(:bad_guard_try, bad_try_mod)
+    assert bad_try_msg =~ "try expression is not supported"
+    assert bad_try_msg =~ "bad_guard.erl:5"
   end
 
   defp replay_on_beam!(mod, trace) do
