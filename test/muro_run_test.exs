@@ -1,0 +1,666 @@
+defmodule Muro.RunTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+
+  @moduletag timeout: 180_000
+
+  @ramanujan_book "examples/ramanujan.muro"
+  @ramanujan_prefix "262537412640768743.99999999999925"
+  @ramanujan_lo_40 "262537412640768743.9999999999992500720049825225599919528261"
+  @ramanujan_hi_40_outward "262537412640768743.9999999999992500726254822511329652764645"
+
+  describe "acceptance: ramanujanAt 120 16 160 --decimal 40" do
+    test "muro run prints outward-rounded bounds matching the Ramanujan test" do
+      args = ["run", @ramanujan_book, "ramanujanAt", "120", "16", "160", "--decimal", "40"]
+      {out, err, code} = cli(args)
+
+      assert code == 0
+      assert err == ""
+      assert out == "[#{@ramanujan_lo_40}, #{@ramanujan_hi_40_outward}]\n"
+
+      assert [_, lo_str, hi_str] = Regex.run(~r/\A\[([^,]+), ([^\]]+)\]\n\z/, out)
+      assert String.starts_with?(lo_str, @ramanujan_prefix)
+      assert String.starts_with?(hi_str, @ramanujan_prefix)
+      assert String.starts_with?(hi_str, "262537412640768743.")
+      assert lo_str < hi_str
+
+      # Verify outward rounding explicitly against the exact stored endpoints:
+      # lo_rounded <= lo_exact < lo_rounded + 10^-40
+      # hi_rounded - 10^-40 < hi_exact <= hi_rounded
+      mod = Module.concat(Muro, "RamVerify#{System.unique_integer([:positive])}")
+      assert {:ok, src} = Muro.emit_file(@ramanujan_book, mod)
+
+      try do
+        {[{^mod, _}], _} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
+
+        assert {:iv, {:rq, :posS, lo_n, lo_d}, {:rq, :posS, hi_n, hi_d}} =
+                 mod.ramanujanAt(120, 16, 160)
+
+        lo_den = lo_d + 1
+        hi_den = hi_d + 1
+        scale = Integer.pow(10, 40)
+
+        lo_scaled = parse_decimal_scaled(lo_str, 40)
+        hi_scaled = parse_decimal_scaled(hi_str, 40)
+
+        # Remainder is nonzero at 40 places, so strict inequalities hold on both sides.
+        assert rem(lo_n * scale, lo_den) != 0
+        assert rem(hi_n * scale, hi_den) != 0
+
+        assert lo_scaled * lo_den < lo_n * scale
+        assert lo_n * scale < (lo_scaled + 1) * lo_den
+
+        assert (hi_scaled - 1) * hi_den < hi_n * scale
+        assert hi_n * scale < hi_scaled * hi_den
+      after
+        :code.purge(mod)
+        :code.delete(mod)
+        :code.purge(mod)
+      end
+
+      # Mix task agrees byte for byte.
+      {mix_out, mix_err} =
+        capture_mix(fn ->
+          Mix.Tasks.Muro.Run.run([
+            @ramanujan_book,
+            "ramanujanAt",
+            "120",
+            "16",
+            "160",
+            "--decimal",
+            "40"
+          ])
+        end)
+
+      assert mix_out == out
+      assert mix_err == ""
+    end
+  end
+
+  describe "Muro.Run.format_decimal/4 exact rounding" do
+    test "outward rounding (:down and :up) on positive, negative, zero, and carry cases" do
+      # Positive inexact
+      assert Muro.Run.format_decimal(1, 3, 2, :down) == "0.33"
+      assert Muro.Run.format_decimal(1, 3, 2, :up) == "0.34"
+      assert Muro.Run.format_decimal(2, 3, 2, :down) == "0.66"
+      assert Muro.Run.format_decimal(2, 3, 2, :up) == "0.67"
+
+      # Negative inexact: down goes further negative, up goes toward zero
+      assert Muro.Run.format_decimal(-1, 3, 2, :down) == "-0.34"
+      assert Muro.Run.format_decimal(-1, 3, 2, :up) == "-0.33"
+      assert Muro.Run.format_decimal(-2, 3, 2, :down) == "-0.67"
+      assert Muro.Run.format_decimal(-2, 3, 2, :up) == "-0.66"
+
+      # Exact endpoints are unchanged by :down and :up
+      assert Muro.Run.format_decimal(1, 4, 2, :down) == "0.25"
+      assert Muro.Run.format_decimal(1, 4, 2, :up) == "0.25"
+      assert Muro.Run.format_decimal(-3, 4, 2, :down) == "-0.75"
+      assert Muro.Run.format_decimal(-3, 4, 2, :up) == "-0.75"
+
+      # Tiny values near zero never print -0.00
+      assert Muro.Run.format_decimal(1, 1000, 2, :down) == "0.00"
+      assert Muro.Run.format_decimal(1, 1000, 2, :up) == "0.01"
+      assert Muro.Run.format_decimal(-1, 1000, 2, :down) == "-0.01"
+      assert Muro.Run.format_decimal(-1, 1000, 2, :up) == "0.00"
+      assert Muro.Run.format_decimal(0, 7, 3, :down) == "0.000"
+      assert Muro.Run.format_decimal(0, 7, 3, :up) == "0.000"
+
+      # Zero decimal places
+      assert Muro.Run.format_decimal(1, 3, 0, :down) == "0"
+      assert Muro.Run.format_decimal(1, 3, 0, :up) == "1"
+      assert Muro.Run.format_decimal(-1, 3, 0, :down) == "-1"
+      assert Muro.Run.format_decimal(-1, 3, 0, :up) == "0"
+      assert Muro.Run.format_decimal(-3, 3, 0, :down) == "-1"
+      assert Muro.Run.format_decimal(-3, 3, 0, :up) == "-1"
+      assert Muro.Run.format_decimal(0, 1, 0, :down) == "0"
+
+      # Carry across the decimal point
+      assert Muro.Run.format_decimal(999, 1000, 2, :down) == "0.99"
+      assert Muro.Run.format_decimal(999, 1000, 2, :up) == "1.00"
+      assert Muro.Run.format_decimal(-999, 1000, 2, :down) == "-1.00"
+      assert Muro.Run.format_decimal(-999, 1000, 2, :up) == "-0.99"
+    end
+
+    test "round half to even (:nearest_even) on ties and large numbers" do
+      assert Muro.Run.format_decimal(1, 2, 0, :nearest_even) == "0"
+      assert Muro.Run.format_decimal(3, 2, 0, :nearest_even) == "2"
+      assert Muro.Run.format_decimal(5, 2, 0, :nearest_even) == "2"
+      assert Muro.Run.format_decimal(7, 2, 0, :nearest_even) == "4"
+      assert Muro.Run.format_decimal(-1, 2, 0, :nearest_even) == "0"
+      assert Muro.Run.format_decimal(-3, 2, 0, :nearest_even) == "-2"
+      assert Muro.Run.format_decimal(-5, 2, 0, :nearest_even) == "-2"
+
+      assert Muro.Run.format_decimal(1, 20, 1, :nearest_even) == "0.0"
+      assert Muro.Run.format_decimal(3, 20, 1, :nearest_even) == "0.2"
+      assert Muro.Run.format_decimal(25, 100, 1, :nearest_even) == "0.2"
+      assert Muro.Run.format_decimal(35, 100, 1, :nearest_even) == "0.4"
+      assert Muro.Run.format_decimal(-1, 1000, 2, :nearest_even) == "0.00"
+
+      # Exact big-integer arithmetic (100+ digits)
+      big = Integer.pow(10, 100) + 1
+      assert Muro.Run.format_decimal(big, 3, 5, :down) == String.duplicate("3", 100) <> ".66666"
+      assert Muro.Run.format_decimal(big, 3, 5, :up) == String.duplicate("3", 100) <> ".66667"
+    end
+  end
+
+  describe "evaluating run definitions across types" do
+    test "evaluates Nat, pairs, strings, bytes, slices, and machine words" do
+      assert {"4\n", "", 0} == cli(["run", "examples/half_ok.muro", "half", "8"])
+      assert {"0\n", "", 0} == cli(["run", "examples/half_ok.muro", "half", "0"])
+      assert {"2166136261\n", "", 0} == cli(["run", "examples/fnv.muro", "hashEmpty"])
+      assert {"3826002220\n", "", 0} == cli(["run", "examples/fnv_slice.muro", "hash", ~s(b"a")])
+      assert {"-2\n", "", 0} == cli(["run", "examples/nx_add.muro", "addI", "-5", "3"])
+      assert {"\"hihi\"\n", "", 0} == cli(["run", "examples/string.muro", "twice", "hi"])
+      assert {"just (97, b\"b\")\n", "", 0} == cli(["run", "examples/bytes-uncons.muro", "one"])
+      assert {"b\"a\"\n", "", 0} == cli(["run", "examples/word_match.muro", "pickBytes", "wtrue"])
+
+      assert {"b\"b\"\n", "", 0} ==
+               cli(["run", "examples/word_match.muro", "pickBytes", "wfalse"])
+    end
+
+    test "evaluates rationals, intervals, dyadics, and outward decimal rounding" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "rats.muro", """
+        data Sign : Type where
+          posS : Sign
+          negS : Sign
+
+        data Rq : Type where
+          rq : Π (s : Sign) → Π (n : Nat) → Π (d : Nat) → Rq
+
+        data Iv : Type where
+          pt : Π (r : Rq) → Iv
+          iv : Π (lo : Rq) → Π (hi : Rq) → Iv
+
+        data Q : Type where
+          dyad : Π (n : Nat) → Π (e : Nat) → Q
+
+        def idRq : run Π (r : Rq) → Rq := λ (r : Rq) → r
+        def idIv : run Π (i : Iv) → Iv := λ (i : Iv) → i
+        def unreduced : run Rq := rq posS 6 3
+        def zeroNeg : run Rq := rq negS 0 4
+        def twoInt : run Rq := rq posS 2 0
+        def posBox : run Iv := iv (rq posS 1 2) (rq posS 2 2)
+        def negBox : run Iv := iv (rq negS 2 2) (rq negS 1 2)
+        def crossBox : run Iv := iv (rq negS 1 2) (rq posS 1 2)
+        def carryBox : run Iv := iv (rq posS 0 0) (rq posS 999 999)
+        def ptThird : run Iv := pt (rq posS 1 2)
+        def ptHalf : run Iv := pt (rq posS 1 1)
+        def dyadVal : run Q := dyad 3 2
+        """)
+
+      # Reduced rational printing
+      assert {"3/2\n", "", 0} == cli(["run", book, "unreduced"])
+      assert {"0\n", "", 0} == cli(["run", book, "zeroNeg"])
+      assert {"2\n", "", 0} == cli(["run", book, "twoInt"])
+      assert {"3/4\n", "", 0} == cli(["run", book, "dyadVal"])
+
+      # Rational argument forms (integer, fraction, negative, decimal)
+      assert {"-3/4\n", "", 0} == cli(["run", book, "idRq", "-3/4"])
+      assert {"3/2\n", "", 0} == cli(["run", book, "idRq", "1.5"])
+      assert {"-1/4\n", "", 0} == cli(["run", book, "idRq", "-0.25"])
+      assert {"-5\n", "", 0} == cli(["run", book, "idRq", "-5"])
+      assert {"0\n", "", 0} == cli(["run", book, "idRq", "0/5"])
+
+      # Interval printing and argument forms
+      assert {"[1/3, 2/3]\n", "", 0} == cli(["run", book, "posBox"])
+      assert {"[-2/3, -1/3]\n", "", 0} == cli(["run", book, "negBox"])
+      assert {"[1/3, 1/3]\n", "", 0} == cli(["run", book, "ptThird"])
+      assert {"[-1/2, 3/4]\n", "", 0} == cli(["run", book, "idIv", "[-1/2, 3/4]"])
+      assert {"[3/2, 3/2]\n", "", 0} == cli(["run", book, "idIv", "1.5"])
+
+      # --decimal on single rationals and dyadics (round half to even)
+      assert {"1.50\n", "", 0} == cli(["run", book, "unreduced", "--decimal", "2"])
+      assert {"2\n", "", 0} == cli(["run", book, "unreduced", "--decimal", "0"])
+      assert {"0.000\n", "", 0} == cli(["run", book, "zeroNeg", "--decimal", "3"])
+      assert {"0.75\n", "", 0} == cli(["run", book, "dyadVal", "--decimal", "2"])
+      assert {"0.8\n", "", 0} == cli(["run", book, "dyadVal", "--decimal", "1"])
+
+      # --decimal on intervals (outward rounding)
+      assert {"[0.33, 0.67]\n", "", 0} == cli(["run", book, "posBox", "--decimal", "2"])
+      assert {"[0, 1]\n", "", 0} == cli(["run", book, "posBox", "--decimal", "0"])
+      assert {"[-0.67, -0.33]\n", "", 0} == cli(["run", book, "negBox", "--decimal", "2"])
+      assert {"[-1, 0]\n", "", 0} == cli(["run", book, "negBox", "--decimal", "0"])
+      assert {"[-0.34, 0.34]\n", "", 0} == cli(["run", book, "crossBox", "--decimal", "2"])
+      assert {"[0.00, 1.00]\n", "", 0} == cli(["run", book, "carryBox", "--decimal", "2"])
+      assert {"[0.33, 0.34]\n", "", 0} == cli(["run", book, "ptThird", "--decimal", "2"])
+      assert {"[0.50, 0.50]\n", "", 0} == cli(["run", book, "ptHalf", "--decimal", "2"])
+
+      # Flag before positional args works too
+      assert {"[0.33, 0.67]\n", "", 0} == cli(["run", "--decimal", "2", book, "posBox"])
+    end
+
+    test "evaluates lists, constructors, words, atoms, unit, aliases, and reserved names" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "all.muro", """
+        import "std:bool.muro"
+        import "std:list.muro"
+
+        data Tree : Type where
+          leaf : Nat → Tree
+          node : Tree → Tree → Tree
+
+        data State : Type where
+          is-on : State
+          is-off : State
+
+        def Count : spec Type := Nat
+        def Fn : spec Type := Π (n : Nat) → Nat
+
+        def flip-state : run Π (s : State) → State :=
+          λ (s : State) →
+            match s motive (λ _ → State)
+              | is-on => is-off
+              | is-off => is-on
+
+        def nums : run List Nat := cons 1 (cons 2 (cons 3 nil))
+        def emptyList : run List Nat := nil
+        def nested : run List (List Nat) := cons (cons 1 nil) (cons nil nil)
+        def sampleTree : run Tree := node (leaf 1) (node (leaf 2) (leaf 3))
+        def maybeJust : run Maybe (Maybe Nat) := just (just 7)
+        def maybeNothing : run Maybe Nat := nothing
+        def addU8 : run Π (a : U8) → Π (b : U8) → U8 := λ (a : U8) → λ (b : U8) → addi a b
+        def addU32 : run Π (a : U32) → Π (b : U32) → U32 := λ (a : U32) → λ (b : U32) → addi a b
+        def addU64 : run Π (a : U64) → Π (b : U64) → U64 := λ (a : U64) → λ (b : U64) → addi a b
+        def divU8 : run Π (a : U8) → Π (b : U8) → Opt U8 := λ (a : U8) → λ (b : U8) → divi a b
+        def isNoneU8 : run Π (x : Opt U8) → WBool :=
+          λ (x : Opt U8) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def isNoneI64 : run Π (x : Opt I64) → WBool :=
+          λ (x : Opt I64) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def isNoneBool : run Π (x : Opt Bool) → WBool :=
+          λ (x : Opt Bool) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def idI64 : run Π (x : I64) → I64 := λ (x : I64) → x
+        def idUnit : run Π (u : Unit) → Unit := λ (u : Unit) → u
+        def idAtom : run Π (a : Atom) → Atom := λ (a : Atom) → a
+        def idCount : run Π (c : Count) → Count := λ (c : Count) → c
+        def incFn : run Fn := λ (n : Nat) → suc n
+        def isNilNat : run Π (xs : List Nat) → Bool :=
+          λ (xs : List Nat) →
+            match xs motive (λ _ → Bool)
+              | nil => true
+              | cons _ _ => false
+        """)
+
+      # Lists and constructors
+      assert {"[1, 2, 3]\n", "", 0} == cli(["run", book, "nums"])
+      assert {"[]\n", "", 0} == cli(["run", book, "emptyList"])
+      assert {"[[1], []]\n", "", 0} == cli(["run", book, "nested"])
+
+      assert {"node (leaf 1) (node (leaf 2) (leaf 3))\n", "", 0} ==
+               cli(["run", book, "sampleTree"])
+
+      assert {"just (just 7)\n", "", 0} == cli(["run", book, "maybeJust"])
+      assert {"nothing\n", "", 0} == cli(["run", book, "maybeNothing"])
+
+      # Hyphenated names and constructors
+      assert {"is-off\n", "", 0} == cli(["run", book, "flip-state", "is-on"])
+      assert {"is-on\n", "", 0} == cli(["run", book, "flip-state", "is-off"])
+
+      # Imported Elixir-reserved run names (not, and, or from std:bool.muro)
+      assert {"false\n", "", 0} == cli(["run", book, "not", "true"])
+      assert {"true\n", "", 0} == cli(["run", book, "not", "false"])
+      assert {"false\n", "", 0} == cli(["run", book, "and", "true", "false"])
+      assert {"true\n", "", 0} == cli(["run", book, "or", "false", "true"])
+
+      # Machine words (plain and prefixed) and Opt
+      assert {"0\n", "", 0} == cli(["run", book, "addU8", "255", "1"])
+      assert {"42\n", "", 0} == cli(["run", book, "addU8", "U8#40", "U8#2"])
+      assert {"0\n", "", 0} == cli(["run", book, "addU32", "4294967295", "1"])
+      assert {"0\n", "", 0} == cli(["run", book, "addU64", "18446744073709551615", "1"])
+      assert {"wsome 2\n", "", 0} == cli(["run", book, "divU8", "5", "2"])
+      assert {"wnone\n", "", 0} == cli(["run", book, "divU8", "5", "0"])
+      assert {"wtrue\n", "", 0} == cli(["run", book, "isNoneU8", "wnone"])
+      assert {"wtrue\n", "", 0} == cli(["run", book, "isNoneI64", "wnone"])
+
+      # I64#n signed boundary values
+      assert {"9223372036854775807\n", "", 0} ==
+               cli(["run", book, "idI64", "I64#9223372036854775807"])
+
+      assert {"-1\n", "", 0} == cli(["run", book, "idI64", "I64#-1"])
+
+      assert {"-9223372036854775808\n", "", 0} ==
+               cli(["run", book, "idI64", "I64#-9223372036854775808"])
+
+      # Word Opt refuses wsome and non-word Opt is unsupported as a literal argument
+      assert {"", err, 1} = cli(["run", book, "isNoneI64", "wsome 1"])
+      assert err =~ "expected Opt I64 literal (wnone)"
+
+      assert {"", err, 1} = cli(["run", book, "isNoneBool", "wnone"])
+      assert err =~ "unsupported literal argument"
+
+      # Unit, Atom, spec type aliases, curried alias, empty list input
+      assert {"tt\n", "", 0} == cli(["run", book, "idUnit", "tt"])
+      assert {":ok\n", "", 0} == cli(["run", book, "idAtom", ":ok"])
+      assert {":foo-bar\n", "", 0} == cli(["run", book, "idAtom", ":foo-bar"])
+      assert {"9\n", "", 0} == cli(["run", book, "idCount", "9"])
+      assert {"5\n", "", 0} == cli(["run", book, "incFn", "4"])
+      assert {"true\n", "", 0} == cli(["run", book, "isNilNat", "[]"])
+      assert {"true\n", "", 0} == cli(["run", book, "isNilNat", "nil"])
+    end
+
+    test "evaluates indexed data (Vec) return values cleanly" do
+      assert {"vcons 0 1 vnil\n", "", 0} ==
+               cli(["run", "examples/vec.muro", "ones1"])
+
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "erased_vec.muro", """
+        data EVec (A : Type) : Nat → Type where
+          evnil  : EVec A 0
+          evcons : Π (-n : Nat) → A → EVec A n → EVec A suc(n)
+
+        def pairVec : run EVec Nat 2 := evcons 1 10 (evcons 0 20 evnil)
+        def takeEmpty : run Π (v : EVec Nat 0) → Nat := λ (v : EVec Nat 0) → 0
+        """)
+
+      assert {"evcons 10 (evcons 20 evnil)\n", "", 0} == cli(["run", book, "pairVec"])
+
+      # Nullary constructors of indexed data types are not accepted as literal arguments.
+      assert {"", err, 1} = cli(["run", book, "takeEmpty", "evnil"])
+      assert err =~ "unsupported literal argument"
+    end
+  end
+
+  describe "error handling" do
+    test "refuses books that do not check with the checker's diagnostics" do
+      {out, err, code} = cli(["run", "examples/bad_dup.muro", "Foo"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "duplicate name Foo"
+
+      dir = tmp_dir()
+      bad = write_book(dir, "bad.muro", "def x : run Nat := true\n")
+      {out, err, code} = cli(["run", bad, "x"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "1:"
+
+      missing = Path.join(dir, "missing.muro")
+      {out, err, code} = cli(["run", missing, "x"])
+      assert code == 1
+      assert out == ""
+      assert err != ""
+    end
+
+    test "refuses unknown definitions, non-run definitions, run internal, and erased args" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "modes.muro", """
+        import "std:bool.muro"
+        import "std:list.muro"
+
+        data Color : Type where
+          red : Color
+          blue : Color
+
+        session ping := recv Nat end
+
+        def S : spec Nat := 1
+        def E : evidence {0 ≡ 0 : Nat} := refl
+        def priv : run internal Nat := 1
+        def pub : run Nat := priv
+        def higher : run Π (f : Nat → Nat) → Nat := λ (f : Nat → Nat) → f 0
+        def s : run Stream Nat := unfold 0 (λ (+ n : Nat) → (n, suc n))
+        def sPair : run Nat × Stream Nat := (1, unfold 0 (λ (+ n : Nat) → (n, suc n)))
+        def fnPair : run Nat × (Nat → Nat) := (1, λ (n : Nat) → n)
+        def matchAtom : run Π (a : Atom) → Nat :=
+          λ (a : Atom) →
+            match a motive (λ _ → Nat)
+              | :yes => 1
+              | :no => 0
+        """)
+
+      for {def_name, needle} <- [
+            {"nope", "unknown definition: nope"},
+            {"S", "S is spec, not a run definition"},
+            {"E", "E is evidence, not a run definition"},
+            {"Color", "Color is a data type, not a run definition"},
+            {"red", "red is a constructor, not a run definition"},
+            {"ping", "ping is session, not a run definition"},
+            {"priv", "priv is run internal"},
+            {"plus", "plus is run internal"},
+            {"sym", "sym is evidence, not a run definition"},
+            {"length", "length takes an erased argument"},
+            {"s", "s returns a stream"},
+            {"sPair", "cannot print stream value"},
+            {"fnPair", "cannot print function value"}
+          ] do
+        {out, err, code} = cli(["run", book, def_name])
+        assert code == 1, "expected exit 1 for #{def_name}, got #{code} (#{out} / #{err})"
+        assert out == ""
+        assert err =~ needle, "for #{def_name}: expected #{inspect(needle)} in #{inspect(err)}"
+      end
+
+      assert {"1\n", "", 0} == cli(["run", book, "pub"])
+
+      {out, err, code} = cli(["run", book, "higher", "x"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "unsupported literal argument"
+
+      # Unhandled atom triggers a runtime exception and exits 1 with "evaluation failed".
+      assert {"1\n", "", 0} == cli(["run", book, "matchAtom", ":yes"])
+      assert {"", err, 1} = cli(["run", book, "matchAtom", ":other"])
+      assert err =~ "evaluation failed:"
+    end
+
+    test "refuses wrong arity, non-literal arguments, out-of-range words, and bad flags" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "args.muro", """
+        import "std:bool.muro"
+
+        data Sign : Type where
+          posS : Sign
+          negS : Sign
+
+        data Rq : Type where
+          rq : Π (s : Sign) → Π (n : Nat) → Π (d : Nat) → Rq
+
+        data Iv : Type where
+          pt : Π (r : Rq) → Iv
+          iv : Π (lo : Rq) → Π (hi : Rq) → Iv
+
+        def zero : run Nat := 0
+        def f1 : run Π (n : Nat) → Nat := λ (n : Nat) → n
+        def f2 : run Π (a : Nat) → Π (b : Nat) → Nat := λ (a : Nat) → λ (b : Nat) → plus a b
+        def u8f : run Π (x : U8) → U8 := λ (x : U8) → x
+        def i64f : run Π (x : I64) → I64 := λ (x : I64) → x
+        def wbf : run Π (b : WBool) → WBool := λ (b : WBool) → b
+        def uf : run Π (u : Unit) → Unit := λ (u : Unit) → u
+        def af : run Π (a : Atom) → Atom := λ (a : Atom) → a
+        def bf : run Π (b : Bytes) → Bytes := λ (b : Bytes) → b
+        def rqf : run Π (r : Rq) → Rq := λ (r : Rq) → r
+        def ivf : run Π (i : Iv) → Iv := λ (i : Iv) → i
+        """)
+
+      # Arity errors
+      assert {_, err, 1} = cli(["run", book, "zero", "1"])
+      assert err =~ "zero expects 0 arguments, got 1"
+
+      assert {_, err, 1} = cli(["run", book, "f1"])
+      assert err =~ "f1 expects 1 argument, got 0"
+
+      assert {_, err, 1} = cli(["run", book, "f2", "1"])
+      assert err =~ "f2 expects 2 arguments, got 1"
+
+      assert {_, err, 1} = cli(["run", book, "f2", "1", "2", "3"])
+      assert err =~ "f2 expects 2 arguments, got 3"
+
+      # Non-literal / out-of-range arguments
+      for {args, needle} <- [
+            {["f1", "abc"], "expected Nat literal"},
+            {["f1", "-1"], "expected Nat literal"},
+            {["f1", "1.5"], "expected Nat literal"},
+            {["f1", "suc 0"], "expected Nat literal"},
+            {["u8f", "256"], "U8 literal out of range"},
+            {["u8f", "-1"], "expected U8 literal"},
+            {["u8f", "U32#1"], "expected U8 literal"},
+            {["i64f", "9223372036854775808"], "I64 literal out of range"},
+            {["i64f", "-9223372036854775809"], "I64 literal out of range"},
+            {["i64f", "I64#9223372036854775808"], "I64 literal out of range"},
+            {["i64f", "I64#18446744073709551615"], "I64 literal out of range"},
+            {["i64f", "I64#-9223372036854775809"], "I64 literal out of range"},
+            {["i64f", "nope"], "expected I64 literal"},
+            {["wbf", "true"], "expected WBool literal"},
+            {["uf", "0"], "expected Unit literal"},
+            {["af", "ok"], "expected Atom literal"},
+            {["bf", "hello"], "expected Bytes literal"},
+            {["bf", ~S(b"\xGG")], "expected Bytes literal"},
+            {["not", "maybe"], "expected Bool literal"},
+            {["rqf", "1/0"], "denominator cannot be zero"},
+            {["rqf", "abc"], "expected rational literal"},
+            {["rqf", ".5"], "expected rational literal"},
+            {["rqf", "5."], "expected rational literal"},
+            {["ivf", "[1/0, 2]"], "denominator cannot be zero"},
+            {["ivf", "[1, 2, 3]"], "expected interval literal"},
+            {["ivf", "abc"], "expected interval literal"}
+          ] do
+        {out, err, code} = cli(["run", book | args])
+        assert code == 1, "expected exit 1 for #{inspect(args)}, got #{code}"
+        assert out == ""
+
+        assert err =~ needle,
+               "for #{inspect(args)}: expected #{inspect(needle)} in #{inspect(err)}"
+      end
+
+      # --decimal errors
+      {out, err, code} = cli(["run", book, "zero", "--decimal", "2"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "--decimal applies only to rational or interval values"
+
+      {out, err, code} = cli(["run", book, "zero", "--decimal", "-1"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "--decimal must be a non-negative integer"
+
+      # --fuel errors
+      {out, err, code} = cli(["run", book, "zero", "--fuel", "0"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "--fuel must be a positive integer"
+
+      # Usage errors name `muro run` in executable and `mix muro.run` in Mix
+      {out, err, code} = cli(["run"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "usage: muro run path.muro DEF"
+      refute err =~ "mix muro"
+
+      {out, err, code} = cli(["run", book])
+      assert code == 1
+      assert out == ""
+      assert err =~ "usage: muro run path.muro DEF"
+
+      assert_raise Mix.Error, ~r/usage: mix muro\.run path\.muro DEF/, fn ->
+        Mix.Tasks.Muro.Run.run([book])
+      end
+    end
+
+    test "refuses F32 operator runs cleanly" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "f32op.muro", """
+        def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+        """)
+
+      {out, err, code} = cli(["run", book, "addf"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "c:machine in addf"
+
+      caller_book =
+        write_book(dir, "f32caller.muro", """
+        def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+        def usef : run F32 := addf
+        """)
+
+      {out, err, code} = cli(["run", caller_book, "usef"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "c:machine in usef"
+    end
+
+    test "out of fuel from checker is refused" do
+      {out, err, code} = cli(["run", "examples/half_ok.muro", "half", "8", "--fuel", "1"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "out of fuel"
+    end
+  end
+
+  # -- helpers ----------------------------------------------------------------
+
+  defp parse_decimal_scaled(str, places) do
+    [int_s, frac_s] = String.split(str, ".")
+    assert byte_size(frac_s) == places
+    String.to_integer(int_s <> frac_s)
+  end
+
+  defp cli(argv) do
+    parent = self()
+
+    stdout =
+      capture_io(fn ->
+        stderr =
+          capture_io(:stderr, fn ->
+            send(parent, {:code, Muro.CLI.main(argv)})
+          end)
+
+        send(parent, {:stderr, stderr})
+      end)
+
+    assert_received {:stderr, stderr}
+    assert_received {:code, code}
+    {stdout, stderr, code}
+  end
+
+  defp capture_mix(fun) do
+    parent = self()
+
+    stdout =
+      capture_io(fn ->
+        stderr =
+          capture_io(:stderr, fn ->
+            fun.()
+          end)
+
+        send(parent, {:stderr, stderr})
+      end)
+
+    assert_received {:stderr, stderr}
+    {Muro.Test.MixOutput.drop_project_headers(stdout), stderr}
+  end
+
+  defp tmp_dir do
+    dir = Path.join(System.tmp_dir!(), "muro_run_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+
+  defp write_book(dir, name, content) do
+    path = Path.join(dir, name)
+    File.write!(path, content)
+    path
+  end
+end

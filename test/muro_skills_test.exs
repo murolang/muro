@@ -22,6 +22,7 @@ defmodule Muro.SkillsTest do
              "The wall: in the judgment, `no-spec-def-in-evid` forbids a spec definition in evidence, `no-spec-def-in-run` forbids a spec definition in a run, and `no-evid-def-in-run` forbids an evidence definition in a run. `no-spec-head-⇒` and `no-spec-head-⇐` say a non-spec derivation has no spec-headed subject. On the declarative judgment the same facts are `no-spec-head-⊨`, `no-spec-def-in-evid-⊨`, `no-spec-def-in-run-⊨`, `no-evid-def-in-run-⊨`, and `no-erased-var-⊨`, and `at-mode-⊨` is a spec head in a position listed by `AtMode` (`Muro.Wall.Mode`). On the fragment `check-sound` covers, `infer-frag` and `check-frag` (`Muro.Wall.Frag`) say the checker refuses a spec head outside spec. Emit's omission of spec and evidence is by construction and tests, trusted rather than proved."
 
     assert text =~ "muro check\n"
+    assert text =~ "muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]\n"
     assert text =~ "muro emit path.muro\n"
     refute text =~ "muro emit path.muro --backend"
     assert text =~ "muro gen\n"
@@ -275,6 +276,7 @@ defmodule Muro.SkillsTest do
 
     assert {:ok, _} = Muro.Skills.add(dir)
     text = File.read!(Path.join(dir, "AGENTS.md"))
+    assert text =~ "muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]\n"
     assert text =~ "muro emit path.muro --backend rust\n"
     assert text =~ ".agents/skills/muro-book/examples/nats.muro"
 
