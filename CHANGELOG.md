@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Breaking:** The default Elixir emit (`muro emit`, `mix muro.emit`, `Muro.emit_file/3`, `Muro.Emit.emit_module/3`, and `muro gen` `:elixir` entries) now writes a book's order checks—session steppers, choreography monitors, choreography-family dispatchers, and keyed-family dispatchers—into the same emitted Elixir module as the `run` functions and `repr` codecs whenever the book has protocols the order checker can prepare. Because the output of the Elixir emit grows by those checks for protocol books (and books with a `may fail` meeting are now emitted with `down` instead of refusing with `c:mayfail` when the order checks prepare), committed Elixir targets for protocol books change on the next `muro gen`. Books without protocols, or whose protocols the order checker cannot prepare (such as `seen` of a talk), keep their prior Elixir output unchanged.
+
+Callers migrating from `--backend fsm` to the default Elixir module rename:
+
+- the module name from `<Stem>Fsm` to `<Stem>` (for example `MeetFsm.Ping` to `Meet.Ping`, `ReleasePlanFsm.Plan` to `ReleasePlan.Plan`, `ReleaseRolloutFsm.Rollout` to `ReleaseRollout.Rollout`, `KeyedSlotsFsm.Slots` to `KeyedSlots.Slots`);
+- parent-module order-check functions by dropping the `muro_fsm_` prefix, keeping identical events, results, and refusals: `init/2`, `step/4`, `down/3` (only when a meeting marks a party `may fail`), `done?/2`, `expected/2`, `trace/4`, `g_init/1`, `g_step/3`, `g_done?/2`, `g_expected/2`, `g_trace/3`, `cf_init/1`, `cf_shared/3`, `cf_step/4`, `cf_expected_shared/2`, `cf_expected/3`, `cf_done?/3`, `cf_keys/2`, and `cf_trace/3`.
+
+User `run` definitions keep their names (`Muro.Emit.elixir_names/1`). If a book's `run` functions, `repr` codecs, or module helpers already use one of the order-check function names, each active order-check function is claimed in the fixed order above and takes `_2`, `_3`, ... deterministically (`done_2?` for a `?` predicate); child modules keep their exact API and call the claimed parent function names. Private order-check helpers use the `muro_order_` prefix and are reserved in `Muro.Emit.Helpers.runs/0`.
+
+`--backend fsm` is deprecated and kept for this release as an alias: it prints a deprecation notice to standard error and continues to print the legacy standalone `<Stem>Fsm` module with `muro_fsm_*` names on standard output, so existing callers do not break in this release. It will be removed in the next release.
+
+Regenerated `test/fixtures/emit-examples.digest` (only the 23 protocol books with emittable order checks changed hashes), `test/fixtures/unmarked/{ping,meet,indexed}.ex.golden`, and `test/fixtures/native-main/ping/ping.ex.golden`. The pages are [Emit](manual/emit.md) and [State machines](manual/fsm.md).
+
 ## 0.28.8
 
 `agda/Muro/Family/Unified.agda` (`--safe --without-K`) proves rule-implied keyed-family safety lemmas over one unified step relation covering `arrive`, `open`, `meet`, `resolve`, `give-up`, `withdraw`, `revert` (both restamping and non-restamping), `close_keys`, `drop_key`/`drop_member`, `resolve_once`, `revert_once`, `redeliver`, and `stay`, for any number of keys, kinds, once steps, and instances, with or without `may revert` and `never reverted`. `reach-inv` preserves `UnifiedInv`, giving `fact-exact→`/`fact-exact←` (`FactExact`), `once-fact-exact→`/`once-fact-exact←` (`OnceFactExact`), Lemma 1 (`until-open`, `until-resolved`), Lemma 2 (`until-once-open`, `until-once-resolved`), and Lemma 4 (`once-every-obligation`, `once-every-open`, `once-every-resolved`). `muro check` matches those shapes directly from a family's hold rules (`Muro.Family.match_lemma/2`) and discharges them without building a family graph, printing `temporal <name>: holds by the hold rule (<lemma>)` and `<step>: for every key holds by the hold rule (Muro.Family.Unified.once-every-obligation)`. All six declarations and the `for every key` obligation of the schema migration book in [Temporal](manual/temporal.md#a-smaller-model-for-each-formula) now check with zero family search, even under `--family-search full` and `--max-states 1`. Formulas matching no lemma stay on the search.

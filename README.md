@@ -133,9 +133,9 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 
 | Target | Flag | What it writes |
 | --- | --- | --- |
-| Elixir | (default) | module on stdout; public `run` is `def` |
+| Elixir | (default) | module on stdout; public `run` is `def`, plus `repr` codecs and order checks (sessions, choreographies, keyed families) |
 | OTP | `--backend otp` | a GenServer per session |
-| State machine | `--backend fsm` | machines, dispatchers, monitors, on stdout |
+| State machine | `--backend fsm` | deprecated alias for the legacy `<Stem>Fsm` order-check module on stdout (notice on stderr) |
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
 | Zig | `--backend zig` | `.zig` |
@@ -156,7 +156,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-`--backend otp` and `--backend fsm` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. Elixir, C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends refuse that book with `c:mayfail`.
+The default Elixir emit (when order checks prepare), `--backend otp`, and the deprecated `--backend fsm` alias run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
 
 ## Install
 
