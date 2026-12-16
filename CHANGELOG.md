@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.15
 
 `agda/Muro/DescentAccept.agda` (`--safe --without-K`) extends `InWalk` (with `InWalkL` on branch lists) across every inductive former of `Muro.Frag` except nullary `WBool` (`f-wbool`) and the `F32` scalars (`f-f32ty`, `f-f32`): `match` on Unit and Empty, declared data types, constructors and constructor spines (`fromCtorSpine`), `match` on declared data (`fromMot`, `fromBrs`, `fromArm`, tracking recursive constructor fields in `RecSt.smaller`), products, pairs, `let` (`letp`), identity, and `rewrite`. `accepted-single` takes `GoodSig σ` (`FragSig σ` plus constructor telescopes `GoodSig.tel`, proved from `checkSig` and `FragSig` by `Muro.WfData.checkDatas-sound`), because `mData` needs constructor telescopes for `instParams` to agree with `instTel`, `clashes` to yield `Clash`, and `checkBr` to agree with `Arm` (`mData-needs-tel`). Outside `mData` (`hasMData iw ≡ false`, including constructor spines, pairs, `letp`, identity, `rewrite`, and the previously covered fragment), `accepted-single-frag` proves the same `DefDescends` and `CallsA` certificate from `FragSig σ` alone. Coinductive forms (`ν`, `unfold`, `uncons`) stay with `Muro.Productive`; nullary `WBool`, other machine words, `I64`, `F32`, and `Tensor` stay outside `InWalk`. Descent-implies-termination, mutual blocks, `[self]` component derivation, evaluation termination, normalisation, and `Empty-evid` remain open.
 
