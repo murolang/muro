@@ -196,6 +196,11 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: run.md
+    slug: run
+    title: Run
+    summary: muro run checks a book, evaluates one public run definition on literal arguments, and prints its value.
+    section: Tools
   - file: beam.md
     slug: beam
     title: BEAM lowering

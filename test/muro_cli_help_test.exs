@@ -5,6 +5,7 @@ defmodule Muro.CliHelpTest do
 
   @modules [
     Muro.CLI.Check,
+    Muro.CLI.Run,
     Muro.CLI.Emit,
     Muro.CLI.Gen,
     Muro.CLI.Init,
@@ -20,6 +21,7 @@ defmodule Muro.CliHelpTest do
 
   @commands [
     "check",
+    "run",
     "emit",
     "gen",
     "init",
@@ -39,6 +41,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/start",
     "https://muro-lang.dev/docs/for-agents",
     "https://muro-lang.dev/docs/binary",
+    "https://muro-lang.dev/docs/run",
     "https://muro-lang.dev/docs/language",
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
@@ -101,6 +104,7 @@ defmodule Muro.CliHelpTest do
 
     for command <- [
           "check",
+          "run",
           "emit",
           "gen",
           "init",
@@ -339,6 +343,16 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
 
+    run_help = Muro.CLI.Run.help()
+    run_plain = String.replace(run_help, ~r/\s+/, " ")
+    assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
+    assert run_help =~ "https://muro-lang.dev/docs/run"
+    assert run_help =~ "--decimal"
+    assert run_help =~ "--fuel"
+    assert run_plain =~ "F32 refusal"
+    assert run_plain =~ "stream or function that cannot be printed"
+    assert run_plain =~ "evaluation failed"
+
     lower = Muro.CLI.Lower.help()
     assert lower =~ "Default: #{Muro.Beam.default_fuel()}."
     assert lower =~ "Default: #{Muro.Beam.default_max_states()}."
@@ -362,6 +376,7 @@ defmodule Muro.CliHelpTest do
 
     for {args, name} <- [
           {["check", "--nope"], "--nope"},
+          {["run", "--nope"], "--nope"},
           {["emit", "--nope"], "--nope"},
           {["gen", "--nope"], "--nope"},
           {["init", "--nope"], "--nope"},
@@ -386,6 +401,7 @@ defmodule Muro.CliHelpTest do
     for {args, usage} <- [
           {["init", "extra"],
            "usage: muro init [--ci github] [--backend NAME] [--cargo-metadata]"},
+          {["run"], "usage: muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]"},
           {["gen", "extra"], "usage: muro gen [--check]"},
           {["deps.get", "extra"], "usage: muro deps.get"}
         ] do
