@@ -1,13 +1,13 @@
 ---
 title: BEAM lowering
 slug: beam
-order: 37
-summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
+order: 38
+summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules from Core Erlang into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
 ---
 
 # BEAM lowering
 
-`muro lower --from beam` reads compiled `.beam` files (Erlang `gen_server` or Elixir `GenServer`), lowers their pure state-transition callbacks into Muro terms, checks the lowered book with `Muro.Check.check_sig/2`, and checks every bounded interleaving of a client-behaviour spec under OTP mailbox semantics.
+`muro lower --from beam` reads compiled `.beam` files (Erlang `gen_server` or Elixir `GenServer`) as Core Erlang, lowers their pure state-transition callbacks into Muro terms, checks the lowered book with `Muro.Check.check_sig/2`, and checks every bounded interleaving of a client-behaviour spec under OTP mailbox semantics.
 
 ```
 muro lower --from beam FILE.beam ... --spec SPEC.exs [--check]
@@ -15,19 +15,70 @@ muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs]
 mix muro.lower --from beam FILE.beam ... --spec SPEC.exs
 ```
 
-This page is both the reference and the design memo for the first slice: input format choice, supported subset, term mapping, client spec format, explorer semantics, refusal rules, trust boundary, and out-of-scope follow-ups.
+This page is both the reference and the design memo for the BEAM front: input format, ELTE Core Erlang Formalization mapping, supported subset, accepted compiler-generated shapes, term mapping, client spec format, explorer semantics, refusal rules, trust boundary, and out-of-scope follow-ups.
 
 ## Input format
 
-The front reads compiled `.beam` files through `:beam_lib.chunks(Beam, [:debug_info])`, then calls `Backend.debug_info(:erlang_v1, Module, Data, [])`.
+The front reads compiled `.beam` files through `:beam_lib.chunks(Beam, [:debug_info])` (passing the `.beam` path as a charlist), then calls `Backend.debug_info(:core_v1, Module, Data, [])` and verifies that the returned AST is a Core Erlang `c_module` (`:cerl.is_c_module/1`). All AST inspection uses the OTP `:cerl` API rather than matching raw AST tuples.
 
-This single path handles both Erlang (`erl_abstract_code`, compiled with `erlc +debug_info`) and Elixir (`elixir_erl`, compiled with `debug_info: true`):
+If `core_v1` is unavailable for a module (for example a stripped `.beam`, a legacy `raw_abstract_v1` chunk, or a backend returning `{:error, reason}`), the front refuses with a clear error naming the file and module. There is no fallback to `erlang_v1`.
 
-- Macros (`use GenServer`, `defstruct`, pipes, `if`, `cond`, `and`, `or`) are already expanded by the Elixir compiler before the abstract forms are produced.
-- Line (and column, when present) annotations stay directly attached to every clause and expression through `:erl_anno`, so counterexample traces and refusals point back to the original `.erl` or `.ex` file and line.
-- `:file` attributes interleaved in the form list distinguish Elixir's `use GenServer` boilerplate (`lib/elixir/lib/gen_server.ex` defaults for `child_spec/1`, `code_change/3`, `terminate/2`, and `handle_info/2`) from callbacks written in the user's source file. A user-defined `handle_info/2` in either `.erl` or `.ex` is refused; the default `use GenServer` injection is skipped.
+This single Core Erlang path handles both Erlang (`erl_abstract_code`, compiled with `erlc +debug_info`) and Elixir (`elixir_erl`, compiled with `debug_info: true`):
 
-Core Erlang was considered as the alternative. Erlang abstract format (`erlang_v1`) was chosen for this slice because it keeps direct source clause boundaries, line annotations, and `:file` markers intact across both `erlc` and `elixir_erl` without adding a Core Erlang normalizer. Core Erlang remains a fallback option if a later slice needs constructs that are cleaner after Erlang's Core lowering.
+- **Intended reference semantics:** the ELTE Core Erlang Formalization ([github.com/harp-project/Core-Erlang-Formalization](https://github.com/harp-project/Core-Erlang-Formalization), Rocq; Bereczky, Horpácsi, Thompson) defines a machine-checked semantics for a subset of Core Erlang. Reading the same Core Erlang syntax means a future proof can state that the lowering preserves meaning under that formalization. No proof relates this lowering to the ELTE formalization yet.
+- **Desugared control flow:** Erlang macros, records, `if`, non-linear patterns, variable-exporting `case`, and Elixir macros (`use GenServer`, `defstruct`, pipes, `if`, `cond`, `and`, `or`, `&&`, `||`, `!`) are already lowered into Core Erlang `case`, `let`, `seq`, `values`, `call`, and `apply` forms before `core_v1` is read.
+- **Source locations (`file:line`):** Core Erlang annotations carry `{:file, File}`, line numbers (`N`, `{N, Col}`, `{:line, N}`), and line comments (`"%% Line N"` when present). The front resolves the current source file from the nearest `{:file, _}` annotation (falling back to the module's `'file'` attribute) and carries `file:line` into the clause table, refusals, and counterexample traces.
+- **Skipping `use GenServer` defaults:** Elixir's `use GenServer` injects default implementations for `child_spec/1`, `code_change/3`, `terminate/2`, `handle_info/2`, `handle_cast/2`, and `handle_call/3` whose `c_fun` definition carries `{:file, ".../lib/elixir/lib/gen_server.ex"}` in its Core annotations, and injects a default `init/1` marked `:compiler_generated`. User-defined callbacks carry the user's own source file without `:compiler_generated`. The front skips injected boilerplate defaults while still refusing any user-defined `handle_info/2`, `terminate/2`, `code_change/3`, `handle_continue/2`, or `format_status/1,2` in both `.erl` and `.ex` modules.
+
+## ELTE Core Erlang Formalization mapping
+
+The ELTE Core Erlang Formalization (`src/BigStep/Syntax.v` and `src/Syntax.v`) is the intended reference semantics for this front. No proof relates the lowering to it yet.
+
+### Core Erlang syntax accepted by this front
+
+| Core Erlang (`cerl`) construct | Accepted form in this front | ELTE constructor (`src/BigStep/Syntax.v`) | Status relative to ELTE |
+| --- | --- | --- | --- |
+| `c_literal` (atom) | Atom literal (in patterns, guards, expressions) | `Atom` / `PLit` / `ELit` | In syntax and semantics |
+| `c_literal` (integer) | Signed 64-bit integer literal | `Integer` / `PLit` / `ELit` | In syntax (`Z`); checked `I64` range is tested only |
+| `c_literal` (`[]`) | Empty list | `PNil` / `ENil` | In syntax and semantics |
+| `c_literal` (compound list, tuple, map) | Closed constant list, tuple, or map decomposed recursively | `ECons`/`ETuple`/`EMap` (`PCons`/`PTuple`/`PMap`) | In syntax; map subset-pattern gap noted below |
+| `c_var` (pattern) | Linear pattern variable | `PVar` | In syntax and semantics |
+| `c_var` (expression) | Bound variable reference | `EVar` | In syntax and semantics |
+| `c_var` (`c_fname`, callee of `c_apply`) | Local module function identifier `'f'/n` | `EFunId` | In syntax and semantics |
+| `c_fun` (top-level module def only) | Callback or reachable local helper definition (nested `fun` refused) | `EFun` / `TopLevelFunction` | In syntax and semantics |
+| `c_cons` | List cell `[H \| T]` (pattern, guard, expression) | `PCons` / `ECons` | In syntax and semantics |
+| `c_tuple` | Tuple `{E1, ..., En}` (pattern, guard, expression) | `PTuple` / `ETuple` | In syntax and semantics |
+| `c_map` (empty base, literal) | Map literal `~{K1 => V1, ...}~` with literal keys | `EMap` | In syntax and semantics |
+| `c_map` (pattern `:=`) | Map pattern `~{K1 := P1, ...}~` with literal keys | `PMap` | Tested only (ELTE `PMap` matches the full entry list pairwise rather than subset lookup) |
+| `c_map` (update with base `M`) | Map update `~{K => V \| M}~` and `~{K := V \| M}~` with literal keys | None | Tested only (not in ELTE `EMap`) |
+| `c_alias` (`Var = Pat`) | Pattern alias | None | Tested only (not in ELTE `Pattern`) |
+| `c_values` | Value sequence `<E1, ..., En>` (case scrutinee or multi-var `let` RHS) | `EValues` | In syntax and semantics |
+| `c_let` | Single- and multi-variable `let <V1, ...> = E1 in E2` | `ELet` | In syntax and semantics |
+| `c_seq` | Sequencing `do E1 E2` | `ESeq` | In syntax and semantics |
+| `c_case` | Pattern-matching `case E of <Pats> when G -> B ... end` | `ECase` | In syntax and semantics |
+| `c_apply` (local `EFunId` only) | Local module helper call `apply 'f'/n(args)` (higher-order `apply` refused) | `EApp` | In syntax and semantics |
+| `c_call` (pure allowlist) | Inter-module BIF / pure remote call `call M:F(args)` | `ECall` | In syntax; per-BIF coverage listed below |
+| `c_primop` (`'match_fail'` only) | Compiler-generated `primop 'match_fail'(Reason)` catch-all only | `EPrimOp` (`PMatchFail`) | In syntax and semantics (`src/BigStep/Auxiliaries.v`, `src/Auxiliaries.v`) |
+| `c_try` (guard wrapper only) | Compiler-generated `try G of <Try> -> Try catch <T, R> -> 'false'` in guards only | `ETry` | In syntax and semantics (general `try` in expressions is refused) |
+| `c_letrec` | Always refused (`receive`, comprehensions, general `letrec`) | `ELetRec` | Refused by this front |
+
+### BIFs and constructs that are tested only
+
+Checking ELTE's `src/BigStep/Auxiliaries.v`, `src/BigStep/ModuleAuxiliaries.v`, `src/BigStep/Helpers.v`, `src/Auxiliaries.v`, `src/Matching.v`, `src/SideEffects.v`, and `src/Interpreter/StepFunctions.v`:
+
+- **BIFs covered by both `src/BigStep/Auxiliaries.v` and `src/Auxiliaries.v`:** `erlang`: `+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `and`/2, `or`/2, `not`/1, `==`/2, `=:=`/2, `/=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_number`/1, `is_integer`/1, `is_atom`/1, `is_boolean`/1, `length`/1, `tuple_size`/1, `hd`/1, `tl`/1, `element`/2, `setelement`/3, and `error`/1 (accepted here only inside recognized compiler-generated error branches), plus primop `match_fail`/1.
+- **BIFs covered in `src/Auxiliaries.v` (FrameStack/Concurrent) only, not in `src/BigStep/Auxiliaries.v`:** `maps:get/2`, `maps:get/3`, `maps:put/3`. Treated as **tested only** with respect to `BigStep`.
+- **Accepted BIFs outside ELTE (tested only):**
+  - `erlang`: `min`/2, `max`/2, `xor`/2, `is_tuple`/1, `is_list`/1, `is_map`/1, `map_size`/1, `is_map_key`/2, `map_get`/2.
+  - `maps`: `is_key`/2, `remove`/2, `size`/1.
+  - `Map` (`Elixir.Map`): `get`/2, `get`/3, `put`/3, `has_key?`/2, `delete`/2.
+- **Accepted syntax and semantic differences outside ELTE (tested only):**
+  - Pattern aliases (`c_alias`: `Var = Pat`), absent from ELTE `Pattern`.
+  - Subset map pattern matching (`~{K := P}~` matching maps with extra keys); ELTE's `PMap` in `src/BigStep/Helpers.v` and `src/Matching.v` matches the full map entry list pairwise in order.
+  - Map update expressions (`~{K => V | M}~` and `~{K := V | M}~`, with base map `M` and `:exact` key existence check); ELTE's `EMap` models only fresh map literals.
+  - Compiler-generated Elixir dot/struct field access (`elixir_erl_pass:no_parens_remote/2` fallback), lowered as `maps:get(field, target)`.
+  - Checked signed 64-bit integer arithmetic (`I64`, returning `b_err "overflow"` on overflow) versus arbitrary-precision `Z` in ELTE.
+  - OTP `gen_server` / `GenServer` callback dispatch and the bounded BFS client interleaving explorer (ELTE models raw concurrent processes in `src/Concurrent/`, not OTP `gen_server` behaviour conventions).
 
 ## Supported subset
 
@@ -36,38 +87,50 @@ Any construct outside the subset below is refused before lowering or exploration
 ### Module and callbacks
 
 - Required: `init/1`, plus at least one of `handle_call/3` or `handle_cast/2`.
-- Return shapes (validated statically across every tail path, including branches of `case` and `if` and tail calls into local helpers):
+- Return shapes (validated statically across every tail path, including `let`, `seq`, branches of `case`, and tail calls into local helpers):
   - `init/1` must return `{ok, State}`.
   - `handle_call/3` must return `{reply, Reply, State}`.
   - `handle_cast/2` must return `{noreply, State}`.
   - Any other return shape (such as `ignore`, `{stop, ...}`, `{noreply, State}` from `handle_call/3`, timeout tuples `{reply, R, S, Timeout}`, or `{continue, ...}`) is refused.
-- The `From` argument of `handle_call/3` may only be `_` or an unused variable. Destructuring `From` or referencing it in any guard, pattern, or body expression (including `gen_server:reply/2` or returning `From`) is refused.
+- The `From` argument of `handle_call/3` may only be an unused variable. Destructuring `From` or referencing it free in any guard, pattern, or body expression (including `gen_server:reply/2` or returning `From`) is refused.
 - User-defined `handle_info/2`, `handle_continue/2`, `terminate/2`, `code_change/3`, `format_status/1`, and `format_status/2` are refused.
-- Local helper functions in the same module that are transitively called by `init/1`, `handle_call/3`, or `handle_cast/2` are validated and lowered into the Muro book. Unreachable non-callback functions (such as `start_link/1`) are ignored.
+- Local helper functions in the same module that are transitively called via `apply 'f'/n(...)` by `init/1`, `handle_call/3`, or `handle_cast/2` are validated and lowered into the Muro book. Unreachable non-callback functions (such as `start_link/1`, `__info__/1`, `__struct__/0,1`, `module_info/0,1`) are ignored.
 
 ### Data
 
 - Signed 64-bit integers (`-9223372036854775808` through `9223372036854775807`). Integer literals outside this range are refused.
 - Atoms (including `true`, `false`, `nil`, and Elixir module atoms).
 - Tuples of arbitrary arity.
-- Proper and improper lists (`[]`, `[H | T]`).
-- Maps with literal keys (atoms, integers, `[]`, and tuples or lists of literals) in map literals, map updates (`=>` and `:=`), and map patterns (`:=`).
+- Proper and improper lists (`[]`, `[H | T]`; note that Erlang charlists compile to integer lists in Core Erlang).
+- Maps with literal keys (atoms, integers, `[]`, and tuples, lists, or maps of literals) in map literals, map updates (`=>` and `:=`), and map patterns (`:=`).
 - Plain Elixir structs (`defstruct`), which compile to maps carrying the `:__struct__` atom key.
 
-Floats, binaries/bitstrings, charlist string literals, raw Erlang records, PIDs, references, ports, and funs are refused.
+Floats, binaries/bitstrings, PIDs, references, ports, and funs are refused.
+
+### Accepted compiler-generated Core Erlang shapes
+
+OTP's Core compiler and Elixir's compiler emit specific compiler-generated shapes (marked with `:compiler_generated` annotations on clauses or terms). This front accepts only the exact shapes below when they have the same meaning as a supported subset construct, and refuses all other `try`, `primop`, `erlang:error`, and `elixir_erl_pass` uses:
+
+1. **Function clause dispatch `case`:** a top-level `case` over the function's formal parameters annotated `{:function, {Name, Arity}}`, optionally ending with a `:compiler_generated` catch-all clause calling `primop 'match_fail'({'function_clause', ...})`.
+2. **Compiler-generated `match_fail` fallbacks:** a `:compiler_generated` clause inside `case` with guard `'true'` whose body is `primop 'match_fail'` (optionally preceded by pure term-reconstructing `let` bindings for unboxed tuple scrutinees) with tag `case_clause`, `badmatch`, `if_clause`, `function_clause`, `badmap`, or `badkey`.
+3. **Compiler-generated map update guard:** `case <> of (<> when call 'erlang':'is_map'(M) -> ~{... | M}~ -| ['compiler_generated']); (<> when 'true' -> primop 'match_fail'({'badmap', M}) -| ['compiler_generated']) end`, collapsed directly to a map update on `M` (which yields `b_err "badmap"` if `M` is not a map).
+4. **Compiler-generated guard error trap (guards only):** `try Arg of <Try> -> Try catch <T, R> -> 'false'` inside a `when` guard, lowered via `b_catch_false` so any guard exception evaluates to `'false'`. Any `try` in expression position or with a different handler is refused.
+5. **Compiler-generated guard short-circuit `case` (guards only):** a 2- or 3-clause `:compiler_generated` boolean `case` inside a `when` guard (compiled from Elixir `and`/`or`/`&&`/`||`/`!` or Erlang `andalso`/`orelse`) matching `<'true'>`, `<'false'>`, and optionally `<V> -> call 'erlang':'error'({'badarg', V})`.
+6. **Compiler-generated Elixir struct/map field read (`target.field`):** a 2-clause `:compiler_generated` `case` whose first clause matches `~{'field' := V1}~ -> V1` and whose second clause matches `V2` and runs a `:compiler_generated` `case` on `call 'elixir_erl_pass':'no_parens_remote'(V2, 'field')` handling `{ok, V3} -> V3`, `{error, V4} -> call 'erlang':'error'(V4)`, and `case_clause`. Accepted strictly as map/struct field lookup (`maps:get(field, target)`); non-map targets yield `b_err "badmap"` rather than dispatching a dynamic 0-arity remote call on an atom.
+7. **Compiler-generated Elixir `badbool` and `cond_clause` fallbacks:** a `:compiler_generated` clause `<V> -> call 'erlang':'error'({'badbool', Op, V})` (`Op` in `and`, `or`), and the final fallback `call 'erlang':'error'('cond_clause')` of a 2-clause boolean or truthy-guard Elixir `cond` `case` (or marked `:compiler_generated`).
 
 ### Expressions, patterns, guards, and pure BIFs
 
-- Patterns: wildcards (`_`), variables (including non-linear equality patterns such as `{X, X}` and matching already-bound variables), integer literals (including unary `-N`), atom literals, `[]`, `[H | T]`, tuples, maps (`:=`), plain structs, and match aliases (`Pat = Var`).
-- Guards: disjunctions (`;`) and conjunctions (`,`) over comparisons (`==`, `/=`, `=:=`, `=/=`, `<`, `=<`, `>`, `>=`), arithmetic (`+`, `-`, `*`, `div`, `rem`, unary `+`/`-`), booleans (`not`, `and`, `or`, `xor`, `andalso`, `orelse`), type tests (`is_integer/1`, `is_number/1`, `is_atom/1`, `is_boolean/1`, `is_tuple/1`, `is_list/1`, `is_map/1`), and pure guard BIFs (`abs/1`, `min/2`, `max/2`, `length/1`, `hd/1`, `tl/1`, `tuple_size/1`, `map_size/1`, `element/2`, `is_map_key/2`, `map_get/2`). A failing guard expression evaluates to false for that clause, matching Erlang guard semantics.
-- Control flow: multi-clause function heads, `case`, Erlang `if`, Elixir `if` and `cond`, sequential `=` pattern matching, `begin ... end` blocks, and Elixir map/struct field access (`state.field`).
-- Local calls to pure functions of the same module (subject to Muro's structural recursion checker).
+- Patterns: variables, pattern aliases (`Var = Pat`), integer literals, atom literals, `[]`, `[H | T]`, tuples, maps (`:=`), and plain structs. (Non-linear and pinned patterns are already lowered to linear Core patterns plus `erlang:'=:='/2` guards.)
+- Guards: Core `let`, `try` (guard wrapper), compiler-generated boolean short-circuit `case`, literals, variables, data constructors, and pure `:erlang` guard BIFs (`+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `min`/2, `max`/2, `not`/1, `and`/2, `or`/2, `xor`/2, `==`/2, `/=`/2, `=:=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_integer`/1, `is_number`/1, `is_atom`/1, `is_boolean`/1, `is_tuple`/1, `is_list`/1, `is_map`/1, `length`/1, `hd`/1, `tl`/1, `tuple_size`/1, `map_size`/1, `element`/2, `is_map_key`/2, `map_get`/2). A failing guard expression evaluates to false for that clause.
+- Control flow: multi-clause function heads, `case` (including 0-arity `case <>` for Erlang `if`, multi-value `case <e1, ...>`, Elixir `if` and `cond`, and `=` pattern matching), single- and multi-variable `let`, `do` sequencing (`seq`), and Elixir map/struct field access (`state.field`).
+- Local calls (`apply 'f'/n(...)`) to pure functions of the same module (subject to Muro's structural recursion checker).
 - Pure BIF and remote call allowlist:
-  - `:erlang` (qualified or auto-imported): `+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `min`/2, `max`/2, `not`/1, `and`/2, `or`/2, `xor`/2, `==`/2, `/=`/2, `=:=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_integer`/1, `is_number`/1, `is_atom`/1, `is_boolean`/1, `is_tuple`/1, `is_list`/1, `is_map`/1, `element`/2, `setelement`/3, `tuple_size`/1, `length`/1, `hd`/1, `tl`/1, `map_size`/1, `is_map_key`/2, `map_get`/2.
+  - `:erlang`: `+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `min`/2, `max`/2, `not`/1, `and`/2, `or`/2, `xor`/2, `==`/2, `/=`/2, `=:=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_integer`/1, `is_number`/1, `is_atom`/1, `is_boolean`/1, `is_tuple`/1, `is_list`/1, `is_map`/1, `element`/2, `setelement`/3, `tuple_size`/1, `length`/1, `hd`/1, `tl`/1, `map_size`/1, `is_map_key`/2, `map_get`/2.
   - `:maps`: `get`/2, `get`/3, `put`/3, `is_key`/2, `remove`/2, `size`/1.
   - `Map` (`Elixir.Map`): `get`/2, `get`/3, `put`/3, `has_key?`/2, `delete`/2.
 
-Everything else (`!`, `receive`, `spawn*`, `monitor`, `link`, `ets:*`, `gen_server:*`, `GenServer.*`, `IO.*`, process dictionary `put`/`get`/`erase`, `try`/`catch`, `fun`, comprehensions, `maybe`, dynamic or higher-order calls, and any other remote call) is refused.
+Everything else (`erlang:'!'/2`, `receive` / `letrec` receive loops, `spawn*`, `monitor`, `link`, `ets:*`, `gen_server:*`, `GenServer.*`, `IO.*`, process dictionary `put`/`get`/`erase`, `try`/`catch` in expressions, `fun`, comprehensions / `letrec`, arbitrary `primop`, dynamic or higher-order calls, and any other remote call) is refused.
 
 ## Refusal format
 
@@ -108,7 +171,7 @@ data BStep : Type where
 - Integers use Muro's `I64` word type. Arithmetic uses checked operations (`addc`, `subc`, `mulc`, `divi`, `remi`); signed 64-bit overflow returns `b_err "overflow"` and division by zero or `INT64_MIN div -1` returns `b_err "badarith"`, rather than wrapping silently.
 - Atoms use `String` with `strEq` and a `bytesFold` lexicographical comparison (`b_str_cmp`), covering arbitrary Erlang and Elixir atom spellings including module names.
 - Maps are stored as canonical `b_kv` chains sorted in Erlang term order (`number < atom < tuple < map < nil < list`, with equal-size tuples compared elementwise and equal-size maps compared by keys then values). Canonical ordering makes map equality structural and gives every state a unique representation for visited-state caching.
-- Strict evaluation and error propagation go through `b_bind`. Pattern-match fallbacks use continuation thunks (`b_try_val` and `b_try_step`) so multi-clause functions stay linear in term size while preserving Muro's structural recursion check for recursive local helpers.
+- Strict evaluation and error propagation go through `b_bind`. Guard error traps (`try ... catch -> 'false'`) use `b_catch_false` so guard errors yield `b_atom "false"`. Pattern-match fallbacks use continuation thunks (`b_try_val` and `b_try_step`) so multi-clause functions stay linear in term size while preserving Muro's structural recursion check for recursive local helpers.
 - Each lowered callback (`beam_init`, `beam_handle_call`, `beam_handle_cast`) returns `b_step clause_index result_val`. `Muro.Beam.Lower` keeps a table mapping `{callback, clause_index}` to `{module, arity, file, line, col}`. When `Muro.Check.normalize/3` reduces a transition, the returned `clause_index` identifies the exact source clause that fired.
 - `--print-muro` writes the complete lowered book (with clause-to-`file:line` header comments) as valid Muro source that parses back with `Muro.Parser.parse/1` and passes `Muro.Check.check_sig/2`.
 
@@ -143,7 +206,7 @@ The client spec is a standalone `.exs` file containing a single Elixir map liter
 }
 ```
 
-A standalone Elixir term file was chosen over a new `.muro` book section for this first slice so that client scripts can write Erlang/Elixir literals, struct patterns, and state predicates directly without changing Muro's surface grammar (`manual/grammar.md`) or conflicting with other lowering fronts.
+A standalone Elixir term file was chosen over a new `.muro` book section so that client scripts can write Erlang/Elixir literals, struct patterns, and state predicates directly without changing Muro's surface grammar (`manual/grammar.md`) or conflicting with other lowering fronts.
 
 Fields:
 
@@ -154,7 +217,7 @@ Fields:
   - `{:cast, msg}`: asynchronous cast with literal `msg`.
   - `{:branch, left_steps, right_steps}`: nondeterministic choice; the explorer searches both branches.
   - `{:if_reply, pattern, then_steps, else_steps}`: branch based on whether the most recent call's reply matches `pattern`.
-  - `{:case_reply, [{pattern, steps}, ...]}`: multi-way branch based on the most recent call's reply; first matching pattern wins, and an unmatched reply is a violation.
+  - `{:case_reply, [{pattern, steps}, ...]}`: multi-way branch based on whether the most recent call's reply matches each pattern; first matching pattern wins, and an unmatched reply is a violation.
 - `invariant` (optional): 1-argument pure predicate `fn state -> ... end` over the server state, checked after `init/1` and after every callback.
 - `ensures` (optional): 1-argument pure predicate `fn state -> ... end` checked at the end of every complete run (empty mailbox and all clients finished).
 
@@ -186,7 +249,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run:
 
 ```
-Muro v0.28.10
+Muro v0.28.11
 beam stock_ok: holds in 10 reachable states, 12 transitions
 ```
 
@@ -214,17 +277,18 @@ violation: invariant failed: state.stock >= 0
 
 - **What is checked:** the stated `invariant`, call `expect` patterns, and `ensures` condition, over all interleavings of the given client scripts within `--max-states` and `--fuel`, for the lowered Muro terms under the documented subset semantics.
 - **Elixir model checking, not a proof:** like the temporal and keyed-family searches in [Temporal](temporal.md), this explorer is finite model checking in Elixir. It does not prove safety or liveness for unbounded clients, arbitrary init arguments, or unbounded turns.
-- **Unproved lowering:** the lowering from `erlang_v1` abstract format to `BVal` Muro terms is not proved sound in Agda. Its semantics is documented on this page, the lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's compiled callbacks directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`.
-- **Integer width:** BEAM integers are arbitrary precision; lowered integers are checked signed 64-bit (`I64`). Literals outside `[-2^63, 2^63 - 1]` are refused, and arithmetic overflow yields `b_err "overflow"` rather than silent wraparound.
+- **Unproved lowering:** the ELTE Core Erlang Formalization is the intended reference semantics, and reading `core_v1` aligns the front end with its Core Erlang syntax, but no proof relates this lowering to ELTE or to BEAM execution yet. The lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's compiled callbacks directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`.
+- **Integer width:** BEAM integers (and ELTE's `Integer`) are arbitrary precision; lowered integers are checked signed 64-bit (`I64`). Literals outside `[-2^63, 2^63 - 1]` are refused, and arithmetic overflow yields `b_err "overflow"` rather than silent wraparound.
 
 ## Out of scope (follow-ups)
 
 The following constructs and features are outside this slice and are refused or unimplemented:
 
 - `handle_info/2`, `handle_continue/2`, `terminate/2`, `code_change/3`, `format_status/1,2`
-- Monitors, links, process crashes, exceptions (`try`/`catch`/`throw`/`exit`), and timeouts
+- Monitors, links, process crashes, general exceptions (`try`/`catch`/`throw`/`exit` in expressions), and timeouts
 - Spawning processes, `send` (`!`), `receive`, and several servers talking to each other
 - Side effects: ETS, process dictionary, I/O, and remote calls outside the pure allowlist
-- Floats, binaries/bitstrings, anonymous functions (`fun`), comprehensions, and non-structural recursion
+- Floats, binaries/bitstrings, anonymous functions (`fun`), comprehensions / `letrec`, and non-structural recursion
 - Unbounded clients or turns, and partial-order or symmetry state-space reduction
 - Emitting checked properties back as ExUnit or Common Test suites
+- A machine-checked proof relating the Core Erlang lowering to the ELTE Core Erlang Formalization
