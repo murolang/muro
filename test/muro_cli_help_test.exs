@@ -5,6 +5,7 @@ defmodule Muro.CliHelpTest do
 
   @modules [
     Muro.CLI.Check,
+    Muro.CLI.Run,
     Muro.CLI.Emit,
     Muro.CLI.Gen,
     Muro.CLI.Init,
@@ -19,6 +20,7 @@ defmodule Muro.CliHelpTest do
 
   @commands [
     "check",
+    "run",
     "emit",
     "gen",
     "init",
@@ -37,6 +39,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/start",
     "https://muro-lang.dev/docs/for-agents",
     "https://muro-lang.dev/docs/binary",
+    "https://muro-lang.dev/docs/run",
     "https://muro-lang.dev/docs/language",
     "https://muro-lang.dev/docs/grammar",
     "https://muro-lang.dev/docs/wall",
@@ -86,7 +89,7 @@ defmodule Muro.CliHelpTest do
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..90
+    assert length(lines) in 50..95
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"
@@ -98,6 +101,7 @@ defmodule Muro.CliHelpTest do
 
     for command <- [
           "check",
+          "run",
           "emit",
           "gen",
           "init",
@@ -334,6 +338,12 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-actions"
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
+
+    run_help = Muro.CLI.Run.help()
+    assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
+    assert run_help =~ "https://muro-lang.dev/docs/run"
+    assert run_help =~ "--decimal"
+    assert run_help =~ "--fuel"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
@@ -349,6 +359,7 @@ defmodule Muro.CliHelpTest do
 
     for {args, name} <- [
           {["check", "--nope"], "--nope"},
+          {["run", "--nope"], "--nope"},
           {["emit", "--nope"], "--nope"},
           {["gen", "--nope"], "--nope"},
           {["init", "--nope"], "--nope"},
@@ -372,6 +383,7 @@ defmodule Muro.CliHelpTest do
     for {args, usage} <- [
           {["init", "extra"],
            "usage: muro init [--ci github] [--backend NAME] [--cargo-metadata]"},
+          {["run"], "usage: muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]"},
           {["gen", "extra"], "usage: muro gen [--check]"},
           {["deps.get", "extra"], "usage: muro deps.get"}
         ] do
