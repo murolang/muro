@@ -43,19 +43,29 @@ defmodule Muro do
   @doc """
   Emit the `run` definitions of `path` as an Elixir module named `module`.
 
+  When the book has a session, a choreography, a choreography family,
+  or a keyed family that the order checker can prepare, the same module
+  also carries those order checks beside the runs and `repr` codecs
+  (and `down` for a `may fail` meeting). Public order-check functions
+  drop the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
+  `expected/2`, `trace/4`, `g_*`, `cf_*`), and take `_2`, `_3`, ...
+  deterministically if a run already uses a name. Books without
+  emittable protocols keep their run-only output.
+
   `module` is the name in the source (`MyApp.Billing.Rounding` is
   `defmodule MyApp.Billing.Rounding`). It is not taken from the file
-  stem. `opts` is `fuel: n`, as in `check_file/2`. A book that does
-  not check returns `{:error, message}` and no module.
+  stem. `opts` accepts `fuel: n`, `root:`, and `book:` (the label
+  printed in an order-check step). A book that does not check returns
+  `{:error, message}` and no module.
   Definitions imported from a package are inlined the same way as
   definitions imported from a file.
   """
   def emit_file(path, module, opts \\ []) when is_atom(module) do
     with {:ok, book} <- checked_book(path, opts),
-         :ok <- Emit.refuse_may_fail(book),
+         :ok <- Emit.refuse_elixir_may_fail(book, path, opts),
          :ok <- refuse_elixir_f32(book) do
       try do
-        {:ok, Emit.emit_module(module, book)}
+        {:ok, Emit.emit_module(module, book, Keyword.put(opts, :path, path))}
       rescue
         e in [Emit.WordKindError] -> {:error, Exception.message(e)}
       end
@@ -594,15 +604,17 @@ defmodule Muro do
   end
 
   @doc """
-  Elixir source for each session of `path`, as a pure state machine.
+  Legacy standalone Elixir order-check module for `path` (`--backend fsm`,
+  deprecated for this release in favour of `emit_file/3`).
 
-  `module` is the parent (`MeetFsm`). One child module per session is
-  the API. A keyed family that checks is one more child: `new/0`,
-  `arrive/4`, `resolved/2`, `finish`, and `check_trace/1`. `resolved`
-  drops the instance. `finish` takes `:resolve` or `:rerun`. `:rerun`
-  keeps the row. Each end of the meeting has `finish`. When one family
-  uses that end, the outcome is the same. When two families share it,
-  the call names `finish` on the family child.
+  `module` is the parent (`MeetFsm`), with legacy `muro_fsm_*` names.
+  One child module per session is the API. A keyed family that checks
+  is one more child: `new/0`, `arrive/4`, `resolved/2`, `finish`, and
+  `check_trace/1`. `resolved` drops the instance. `finish` takes
+  `:resolve` or `:rerun`. `:rerun` keeps the row. Each end of the
+  meeting has `finish`. When one family uses that end, the outcome is
+  the same. When two families share it, the call names `finish` on the
+  family child.
   Nothing is written
   next to the book: a manifest entry needs the source as a string.
   `opts` is `fuel:`, `root:`, and `book:` (the label printed in a step).

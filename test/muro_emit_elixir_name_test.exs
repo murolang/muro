@@ -177,11 +177,17 @@ defmodule Muro.EmitElixirNameTest do
     assert suite =~ "impl.see()"
     refute suite =~ "impl.muro__goldenzdsilence"
 
-    assert [{HostsImpl, _}] = Code.compile_string(elixir)
+    assert HostsImpl in Enum.map(Code.compile_string(elixir), &elem(&1, 0))
     assert apply(HostsImpl, :golden_silence, []) == 1
     assert apply(HostsImpl, :muro__Bit, []) == 2
     assert apply(HostsImpl, :bit, []) == 3
     assert apply(HostsImpl, :see, []) == 0
+
+    elx_ping = Module.concat(HostsImpl, Emit.elixir_alias("ping"))
+    elx_st = elx_ping.init()
+    assert {:ok, elx_st} = elx_ping.recv(elx_st, 1)
+    assert {:ok, elx_st} = elx_ping.send(elx_st, 1)
+    assert elx_ping.done?(elx_st)
 
     Code.compile_file(Path.join(dir, "hosts.ex"))
     nif = fn name -> apply(Hosts, name, []) end
