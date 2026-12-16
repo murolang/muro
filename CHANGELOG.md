@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`agda/Muro/DescentAccept.agda` (`--safe --without-K`) extends `InWalk` (with `InWalkL` on branch lists) across every inductive former of `Muro.Frag`: `match` on Unit and Empty, declared data types, constructors and constructor spines (`fromCtorSpine`), `match` on declared data (`fromMot`, `fromBrs`, `fromArm`, tracking recursive constructor fields in `RecSt.smaller`), products, pairs, `let` (`letp`), identity, and `rewrite`. `accepted-single` takes `GoodSig σ` (`FragSig σ` plus constructor telescopes `GoodSig.tel`, proved from `checkSig` and `FragSig` by `Muro.WfData.checkDatas-sound`), because `mData` needs constructor telescopes for `instParams` to agree with `instTel`, `clashes` to yield `Clash`, and `checkBr` to agree with `Arm` (`mData-needs-tel`). Outside `mData` (`hasMData iw ≡ false`, including constructor spines, pairs, `letp`, identity, `rewrite`, and the previously covered fragment), `accepted-single-frag` proves the same `DefDescends` and `CallsA` certificate from `FragSig σ` alone. Coinductive forms (`ν`, `unfold`, `uncons`) stay with `Muro.Productive`; machine words, `I64`, `F32`, and `Tensor` stay outside `InWalk`. Descent-implies-termination, mutual blocks, `[self]` component derivation, evaluation termination, normalisation, and `Empty-evid` remain open.
+
 ## 0.28.9
 
 `--backend c` and `--backend js` no longer refuse a book whose `run internal` closed word is folded away. Elaboration substitutes a `run internal` with no parameters whose body is a closed word at each call and drops it when nothing still calls it. The C and JavaScript emitters still listed the dropped run and refused the book with `c:unsupported`. They now skip a run that has no elaborated function. A book that imports such a run, for example a limits file of `run internal U64` constants, emits again. The folded run is not in the header or the source.
