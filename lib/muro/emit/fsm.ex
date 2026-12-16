@@ -577,7 +577,9 @@ defmodule Muro.Emit.Fsm do
   defp global_children(parent, st, api) do
     st
     |> global_mods()
-    |> Enum.map_join("\n\n", fn {global, camel} -> global_child(parent, camel, global.name, api) end)
+    |> Enum.map_join("\n\n", fn {global, camel} ->
+      global_child(parent, camel, global.name, api)
+    end)
   end
 
   defp global_child(parent, camel, key, api) do
@@ -4464,6 +4466,7 @@ defmodule Muro.Emit.Fsm do
     step = Map.fetch!(api, "step")
     down = Map.get(api, "down", "down")
     done = Map.fetch!(api, "done?")
+
     rules =
       family.rules
       |> Enum.flat_map(fn

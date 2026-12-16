@@ -43,7 +43,8 @@ defmodule Muro.EmitElixirOrderTest do
                [{:recv, 0}, {:send, 1}, {:recv, 2}]
              ]},
             {"back", [[{:send, 1}, {:recv, 0}], [{:recv, 0}], [{:send, 1}]]},
-            {"choice", [[{:send, {:pick, :b0}}], [{:send, {:pick, :b1}}, {:send, 3}], [{:send, :b0}]]},
+            {"choice",
+             [[{:send, {:pick, :b0}}], [{:send, {:pick, :b1}}, {:send, 3}], [{:send, :b0}]]},
             {"offered", [[{:recv, {:pick, :b1}}, {:recv, 2}], [{:recv, {:pick, :b0}}]]},
             {"box", [[{:send, {:b0, %{"x" => 1, "y" => 2}}}], [{:send, %{}}]]},
             {"sized", [[{:recv, 2}, {:send, [0, 1]}], [{:recv, 2}, {:send, [0]}]]},
@@ -474,7 +475,11 @@ defmodule Muro.EmitElixirOrderTest do
       assert function_exported?(new_mod, :cf_trace_2, 3)
 
       # Direct renamed parent API and child modules behave identically to legacy fsm.
-      assert new_mod.g_trace_2("plan", [{:release, :registry, :publish}, {:release, :front, :deploy}], true) ==
+      assert new_mod.g_trace_2(
+               "plan",
+               [{:release, :registry, :publish}, {:release, :front, :deploy}],
+               true
+             ) ==
                :ok
 
       assert child(new_mod, "ab").check_trace([{:send, :tt}], complete: true) ==
@@ -490,11 +495,17 @@ defmodule Muro.EmitElixirOrderTest do
                )
 
       assert child(new_mod, "rollout").check_trace(
-               [{:shared, {:release, :registry, :publish}}, {:key, "eu", {:release, :front, :deploy}}],
+               [
+                 {:shared, {:release, :registry, :publish}},
+                 {:key, "eu", {:release, :front, :deploy}}
+               ],
                complete: true
              ) ==
                child(old_mod, "rollout").check_trace(
-                 [{:shared, {:release, :registry, :publish}}, {:key, "eu", {:release, :front, :deploy}}],
+                 [
+                   {:shared, {:release, :registry, :publish}},
+                   {:key, "eu", {:release, :front, :deploy}}
+                 ],
                  complete: true
                )
     end
@@ -704,8 +715,11 @@ defmodule Muro.EmitElixirOrderTest do
         end
 
       case res do
-        {:ok, next} -> {:cont, {:ok, next, acc ++ [{exp, done, :ok, mod.expected(next), mod.done?(next)}]}}
-        {:error, reason} -> {:halt, {:error, acc ++ [{exp, done, {:error, reason}}]}}
+        {:ok, next} ->
+          {:cont, {:ok, next, acc ++ [{exp, done, :ok, mod.expected(next), mod.done?(next)}]}}
+
+        {:error, reason} ->
+          {:halt, {:error, acc ++ [{exp, done, {:error, reason}}]}}
       end
     end)
     |> case do
