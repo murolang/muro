@@ -205,8 +205,20 @@ defmodule Muro.EmitBendTest do
     assert render("examples/ping.muro") == {:error, "bend: session in ping"}
     assert render("examples/even_odd.muro") == {:error, "bend: mutual recursion in even, odd"}
     assert render("examples/nats.muro") == {:error, "bend: unsupported stream in natsFrom"}
-    assert render("examples/list.muro") == {:error, "bend: unsupported opaque in length"}
-    assert render("examples/maybe.muro") == {:error, "bend: unsupported opaque in fromMaybe"}
+    assert render("examples/vec.muro") == {:error, "bend: unsupported indexed match in vhead"}
+    assert render("examples/sort.muro") == {:error, "bend: recursion in insert is not structural"}
+
+    assert render("examples/tsort.muro") ==
+             {:error,
+              "bend: mutual recursion in extract, extractCons, kahn, stepOf, afterExtract, sortTokens, tsort"}
+
+    assert render("examples/cshrl/std/list.muro") ==
+             {:error, "bend: function f used more than once in map"}
+
+    assert render("examples/cshrl/std/stream.muro") ==
+             {:error, "bend: unsupported stream in tabulate"}
+
+    assert render_text("opaque.muro", opaque_src()) == {:error, "bend: unsupported opaque in f"}
     assert render("examples/word_match.muro") == {:error, "bend: unsupported U64 in unwrap"}
     assert render("examples/bytes.muro") == {:error, "bend: unsupported bytes in hello"}
     assert render("examples/real_proj.muro") == {:error, "bend: unsupported F32 in hold"}
@@ -296,18 +308,173 @@ defmodule Muro.EmitBendTest do
     assert shadowed =~ "Nat.add(1n, z)"
     refute shadowed =~ "1n+y:"
 
-    # Bend rejects a pair open inside a case, so this shape is checked
-    # here and is not in the live differential. The suc arm returns the
-    # pattern binder.
-    opened = fun_text(src, "opened")
+    # Opening `p` inside `match n` reorders `n` ahead of `p` so Bend's
+    # scrutinee binder order holds. The suc arm returns the pattern binder.
+    opened = fun_text(src, "opened_rec")
     {open_pat, open_result} = suc_result(opened)
     assert open_pat == open_result, opened
     refute opened =~ "1n+a:"
+    assert fun_text(src, "opened") =~ "opened_rec(n, p)"
 
     later = fun_text(src, "later")
     assert later =~ "1n+k:"
     assert suc_result(later) == {"k", "y"}, later
     refute later =~ "1n+y:"
+  end
+
+  test "polymorphic runs carry erased type parameters and infer Data or Type kinds" do
+    maybe = render!("examples/maybe.muro")
+    assert maybe =~ "def fromMaybe(-A: Data, d: A, m: Maybe_k<A>) -> A:"
+    assert maybe =~ "def isJust(-A: Data, m: Maybe_k<A>) -> Bool_k:"
+    assert maybe =~ "def isNothing(-A: Data, m: Maybe_k<A>) -> Bool_k:\n  not_k(isJust(A, m))\n"
+    refute maybe =~ "@unsafe"
+
+    list = render!("examples/list.muro")
+    assert list =~ "type Or_k<-A: Data, -B: Data> is Data:"
+    assert list =~ "def length(-A: Data, xs: List_k<A>) -> Nat:"
+    assert list =~ "Nat.add(1n, length(A, as_k))"
+    assert list =~ "def lookup_rec(-A: Data, xs: List_k<A>, n: Nat) -> Maybe_k<A>:"
+
+    assert list =~
+             "def lookup(-A: Data, n: Nat, xs: List_k<A>) -> Maybe_k<A>:\n  lookup_rec(A, xs, n)\n"
+
+    refute list =~ "@unsafe"
+
+    second = render!("examples/second_field.muro")
+    assert second =~ "def drop1(xs: List_k<Nat>) -> List_k<Nat>:"
+    refute second =~ "@unsafe"
+
+    poly = render_text!("poly.muro", poly_src())
+    assert poly =~ "def keep(-A: Type, x: A) -> A:\n  x\n"
+    assert poly =~ "def keepReserved(-List_k_2: Type, x: List_k_2) -> List_k_2:\n  x\n"
+    assert poly =~ "def revAcc(-A: Data, xs: List_k<A>, acc: List_k<A>) -> List_k<A>:"
+    assert poly =~ "def revAccReorder_rec(-A: Data, xs: List_k<A>, acc: List_k<A>) -> List_k<A>:"
+
+    assert poly =~
+             "def revAccReorder(-A: Data, acc: List_k<A>, xs: List_k<A>) -> List_k<A>:\n  revAccReorder_rec(A, xs, acc)\n"
+
+    assert poly =~
+             "def rev(-A: Data, xs: List_k<A>) -> List_k<A>:\n  revAcc(A, xs, List_k_nil{})\n"
+
+    assert poly =~ "def append(-A: Data, xs: List_k<A>, ys: List_k<A>) -> List_k<A>:"
+    assert poly =~ "def swap(-A: Type, -B: Type, p: (A & B)) -> (B & A):"
+    assert poly =~ "def muro__firstComputed_m1(-A_2: Type, -B_2: Type, s: (A_2 & B_2)) -> A_2:"
+    assert poly =~ "muro__firstComputed_m1(A, B, swap(B, A, swap(A, B, p)))"
+    assert poly =~ "def muro__unwrapComputed_m1(-A_2: Data, s: Maybe_k<A_2>, d_2: A_2) -> A_2:"
+    assert poly =~ "muro__unwrapComputed_m1(A, keep(Maybe_k<A>, m), d)"
+    assert poly =~ "def muro__mkConst_m1(-A_2: Type, -B_2: Type, y: B_2, x_2: A_2) -> A_2:"
+    assert poly =~ "(y_2: B) => muro__mkConst_m1(A, B, y_2, x)"
+    assert poly =~ "keep((Nat & List_k<Nat>), (length(Nat, ones2()), keep(List_k<Nat>, ones2())))"
+    refute poly =~ "@unsafe"
+  end
+
+  test "polymorphic constructors in value lambdas and calls use their checked type" do
+    src = render_text!("checked_ctor.muro", checked_ctor_src())
+
+    assert src =~ "def emptyB(-B: Data) -> List_k<B>:\n  List_k_nil{}\n"
+    assert src =~ "def nothingB(-B: Data) -> Maybe_k<B>:\n  Maybe_k_nothing{}\n"
+
+    assert src =~ "def muro__nilInLamB_m1(-B_2: Data, zu: Nat) -> List_k<B_2>:\n  List_k_nil{}\n"
+    assert src =~ "def nilInLamB(-B: Data) -> (Nat & (Nat -> List_k<B>)):\n"
+    assert src =~ "muro__nilInLamB_m1(B, "
+
+    assert src =~
+             "def muro__nothingInLamB_m1(-B_2: Data, zu: Nat) -> Maybe_k<B_2>:\n  Maybe_k_nothing{}\n"
+
+    assert src =~ "def nothingInLamB(-B: Data) -> (Nat & (Nat -> Maybe_k<B>)):\n"
+    assert src =~ "muro__nothingInLamB_m1(B, "
+
+    nil_ab_helper = fun_text(src, "muro__nilInLamAB_m1")
+
+    assert nil_ab_helper =~
+             ~r/def muro__nilInLamAB_m1\(-A_\d+: Type, -B_\d+: Data, \w+: A_\d+\) -> List_k<B_\d+>:/
+
+    refute nil_ab_helper =~ ~r/-> List_k<A/
+
+    nil_ab = fun_text(src, "nilInLamAB")
+    assert nil_ab =~ "def nilInLamAB(-A: Type, -B: Data) -> (Nat & (A -> List_k<B>)):"
+    assert nil_ab =~ "muro__nilInLamAB_m1(A, B, "
+
+    or_helper = fun_text(src, "muro__orInLam_m1")
+
+    assert or_helper =~
+             ~r/def muro__orInLam_m1\(-A_\d+: Data, -B_\d+: Data, \w+: Nat, x_\d+: A_\d+\) -> Or_k<A_\d+, B_\d+>:/
+
+    nested_helper = fun_text(src, "muro__nestedNilInLam_m1")
+
+    assert nested_helper =~
+             ~r/def muro__nestedNilInLam_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<List_k<B_\d+>>:/
+
+    opt_helper = fun_text(src, "muro__optNoneInLam_m1")
+
+    assert opt_helper =~
+             ~r/def muro__optNoneInLam_m1\(-A_\d+: Type, \w+: A_\d+\) -> Maybe<&2, List_k<Nat>>:/
+
+    opt_some_helper = fun_text(src, "muro__optSomeNilInLam_m1")
+
+    assert opt_some_helper =~
+             ~r/def muro__optSomeNilInLam_m1\(-A_\d+: Type, \w+: A_\d+\) -> Maybe<&2, List_k<Nat>>:/
+
+    refute opt_some_helper =~ "List_k<A"
+
+    apply_helper = fun_text(src, "muro__applyNil_m1")
+    assert apply_helper =~ ~r/def muro__applyNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    local_helper = fun_text(src, "muro__localAppNil_m1")
+
+    assert local_helper =~
+             ~r/def muro__localAppNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    let_helper = fun_text(src, "muro__letLamNil_m1")
+    assert let_helper =~ ~r/def muro__letLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    ctor_helper = fun_text(src, "muro__ctorLamNil_m1")
+    assert ctor_helper =~ ~r/def muro__ctorLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    match_helper = fun_text(src, "muro__matchLamNil_m1")
+
+    assert match_helper =~
+             ~r/def muro__matchLamNil_m1\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:/
+
+    match_in_lam_helper = fun_text(src, "muro__matchInsideLamNil_m1")
+
+    assert match_in_lam_helper =~
+             ~r/def muro__matchInsideLamNil_m1\(-B_\d+: Data, n: Nat\) -> List_k<B_\d+>:/
+
+    refute src =~ "in a type"
+    refute src =~ "@unsafe"
+  end
+
+  test "unsupported polymorphic shapes are refused cleanly" do
+    assert render_text("opaque.muro", opaque_src()) ==
+             {:error, "bend: unsupported opaque in f"}
+
+    assert render_text("opaque_ctor.muro", opaque_ctor_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("opaque_let_ctor.muro", opaque_let_ctor_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("opaque_ctor_in_scope.muro", opaque_ctor_in_scope_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("opaque_letp_lam.muro", opaque_letp_lam_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("higher_rank.muro", higher_rank_src()) ==
+             {:error, "bend: unsupported higher-rank polymorphism in bad"}
+
+    assert render_text("non_data_pair.muro", non_data_pair_src()) ==
+             {:error, "bend: unsupported non-Data type argument in bad"}
+
+    assert render_text("non_data_fn.muro", non_data_fn_src()) ==
+             {:error, "bend: unsupported non-Data type argument in bad"}
+
+    assert render_text("u8_targ.muro", u8_targ_src()) ==
+             {:error, "bend: unsupported U8 in bad"}
+
+    assert render("examples/vec.muro") ==
+             {:error, "bend: unsupported indexed match in vhead"}
   end
 
   test "emit_bend and the CLI write stem.bend" do
@@ -612,6 +779,214 @@ defmodule Muro.EmitBendTest do
         match n motive (λ _ → Nat)
           | 0 => (λ (y : Nat) → y) (suc 0)
           | suc k => y
+    """
+  end
+
+  defp poly_src do
+    """
+    import "std:list.muro"
+
+    def keep : run Π (-A : Type) → Π (x : A) → A :=
+      λ (-A : Type) → λ (x : A) → x
+
+    def keepReserved : run Π (-List : Type) → Π (x : List) → List :=
+      λ (-List : Type) → λ (x : List) → x
+
+    def revAcc : run Π (-A : Type) → Π (xs : List A) → Π (acc : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → λ (acc : List A) →
+        match xs motive (λ _ → List A)
+          | nil => acc
+          | cons z zs => revAcc A zs (cons z acc)
+
+    def revAccReorder : run Π (-A : Type) → Π (acc : List A) → Π (xs : List A) → List A :=
+      λ (-A : Type) → λ (acc : List A) → λ (xs : List A) →
+        match xs motive (λ _ → List A)
+          | nil => acc
+          | cons z zs => revAccReorder A (cons z acc) zs
+
+    def rev : run Π (-A : Type) → Π (xs : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → revAcc A xs nil
+
+    def append : run Π (-A : Type) → Π (xs : List A) → Π (ys : List A) → List A :=
+      λ (-A : Type) → λ (xs : List A) → λ (ys : List A) →
+        match xs motive (λ _ → List A)
+          | nil => ys
+          | cons z zs => cons z (append A zs ys)
+
+    def swap : run Π (-A : Type) → Π (-B : Type) → Π (p : A × B) → (B × A) :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : A × B) →
+        let (a, b) = p in (b, a)
+
+    def firstComputed : run Π (-A : Type) → Π (-B : Type) → Π (p : A × B) → A :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : A × B) →
+        let (a, b) = swap B A (swap A B p) in a
+
+    def unwrapComputed : run Π (-A : Type) → Π (d : A) → Π (m : Maybe A) → A :=
+      λ (-A : Type) → λ (d : A) → λ (m : Maybe A) →
+        match (keep (Maybe A) m) motive (λ _ → A)
+          | nothing => d
+          | just x => x
+
+    def mkConst : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (B → A)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (y : B) → x)
+
+    def keepPair : run (Nat × List Nat) :=
+      keep (Nat × List Nat) (length Nat ones2, keep (List Nat) ones2)
+    """
+  end
+
+  defp opaque_src do
+    """
+    def MyNat : spec Type := Nat
+
+    def f : run Π (x : MyNat) → MyNat :=
+      λ (x : MyNat) → x
+    """
+  end
+
+  defp checked_ctor_src do
+    """
+    import "std:list.muro"
+
+    data FnBox (A : Type) : Type where
+      mkFn : (Nat → A) → FnBox A
+
+    def apply1 : run Π (-A : Type) → Π (-B : Type) → Π (f : A → B) → Π (x : A) → B :=
+      λ (-A : Type) → λ (-B : Type) → λ (f : A → B) → λ (x : A) → f x
+
+    def emptyB : run Π (-B : Type) → List B :=
+      λ (-B : Type) → nil
+
+    def nothingB : run Π (-B : Type) → Maybe B :=
+      λ (-B : Type) → nothing
+
+    def nilInLamB : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nil)
+
+    def nothingInLamB : run Π (-B : Type) → (Nat × (Nat → Maybe B)) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → nothing)
+
+    def nilInLamAB : run Π (-A : Type) → Π (-B : Type) → (Nat × (A → List B)) :=
+      λ (-A : Type) → λ (-B : Type) → (0, λ (_ : A) → nil)
+
+    def orInLam : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → (Nat × (Nat → Or A B)) :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → (0, λ (_ : Nat) → yes x)
+
+    def nestedNilInLam : run Π (-B : Type) → (Nat × (Nat → List (List B))) :=
+      λ (-B : Type) → (0, λ (_ : Nat) → cons nil nil)
+
+    def optNoneInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wnone)
+
+    def optSomeNilInLam : run Π (-A : Type) → (Nat × (A → Opt (List Nat))) :=
+      λ (-A : Type) → (0, λ (_ : A) → wsome nil)
+
+    def applyNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → apply1 Nat (List B) (λ (_ : Nat) → nil) 0
+
+    def localAppNil : run Π (-B : Type) → Π (h : (Nat → List B) → Nat) → Nat :=
+      λ (-B : Type) → λ (h : (Nat → List B) → Nat) → h (λ (_ : Nat) → nil)
+
+    def letLamNil : run Π (-B : Type) → List B :=
+      λ (-B : Type) → (λ (k : Nat → List B) → k 0) (λ (_ : Nat) → nil)
+
+    def ctorLamNil : run Π (-B : Type) → FnBox (List B) :=
+      λ (-B : Type) → mkFn (λ (_ : Nat) → nil)
+
+    def matchLamNil : run Π (-B : Type) → Π (n : Nat) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) → λ (n : Nat) →
+        match n motive (λ _ → Nat × (Nat → List B))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil)
+
+    def matchInsideLamNil : run Π (-B : Type) → (Nat × (Nat → List B)) :=
+      λ (-B : Type) →
+        (0, λ (n : Nat) →
+          match n motive (λ _ → List B)
+            | 0 => nil
+            | suc _ => nil)
+    """
+  end
+
+  defp opaque_ctor_src do
+    """
+    import "std:list.muro"
+
+    def MyList : spec Type := List Nat
+
+    def bad : run Nat :=
+      (λ (xs : MyList) → 0) nil
+    """
+  end
+
+  defp opaque_let_ctor_src do
+    """
+    import "std:list.muro"
+
+    def MyOr : spec Type := Or Nat Bool
+
+    def bad : run Nat :=
+      (λ (o : MyOr) → 0) (yes 0)
+    """
+  end
+
+  defp opaque_ctor_in_scope_src do
+    """
+    import "std:list.muro"
+
+    def MyList : spec Type := List Nat
+
+    def bad : run Π (-A : Type) → Nat :=
+      λ (-A : Type) → (λ (xs : MyList) → 0) nil
+    """
+  end
+
+  defp opaque_letp_lam_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in a
+    """
+  end
+
+  defp higher_rank_src do
+    """
+    def bad : run Π (f : Π (-A : Type) → A → A) → Nat :=
+      λ (f : Π (-A : Type) → A → A) → f Nat 0
+    """
+  end
+
+  defp non_data_pair_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Nat :=
+      length (Nat × Nat) nil
+    """
+  end
+
+  defp non_data_fn_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Nat :=
+      length (Nat → Nat) nil
+    """
+  end
+
+  defp u8_targ_src do
+    """
+    def keep : run Π (-A : Type) → Π (x : A) → A :=
+      λ (-A : Type) → λ (x : A) → x
+
+    def bad : run U8 :=
+      keep U8 (toU8 1)
     """
   end
 

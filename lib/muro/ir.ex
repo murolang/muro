@@ -81,7 +81,8 @@ defmodule Muro.IR do
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
-      machine_detail: Keyword.get(opts, :machine_detail, false)
+      machine_detail: Keyword.get(opts, :machine_detail, false),
+      type_params: Keyword.get(opts, :type_params, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -103,7 +104,8 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
-      machine_detail: Keyword.get(opts, :machine_detail, false)
+      machine_detail: Keyword.get(opts, :machine_detail, false),
+      type_params: Keyword.get(opts, :type_params, false)
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -324,27 +326,48 @@ defmodule Muro.IR do
     end
   end
 
-  defp peel(st, ctx, acc, {:pi, q, a, _x, b}, {:lam, q2, _dom, name, body}) do
+  defp peel(st, ctx, acc, {:pi, q, a, x, b}, {:lam, q2, _dom, name, body}) do
     if erased_qty?(q) or erased_qty?(q2) do
-      peel(st, [{:gone, name} | ctx], acc, b, body)
+      if st.type_params and type_type?(a) do
+        tp = pick_tparam_name(name, x, acc)
+        st2 = put_subst(st, x, {:tparam, tp})
+        ctx2 = [{:tparam, name, {:tparam, tp}} | ctx]
+        peel(st2, ctx2, acc ++ [{tp, :type, :erased}], b, body)
+      else
+        st2 = del_subst(st, x)
+        peel(st2, [{:gone, name} | ctx], acc, b, body)
+      end
     else
       with {:ok, lay} <- layout_of(st, a) do
-        peel(st, [live(st, name, lay, a) | ctx], acc ++ [{name, lay, live_grade(q)}], b, body)
+        st2 = del_subst(st, x)
+        peel(st2, [live(st, name, lay, a) | ctx], acc ++ [{name, lay, live_grade(q)}], b, body)
       end
     end
   end
 
   defp peel(%{closures: true} = st, ctx, acc, {:pi, q, a, name, b}, body) do
     if erased_qty?(q) do
-      peel(st, [{:gone, name} | ctx], acc, b, {:app, body, {:var, name}})
+      if st.type_params and type_type?(a) do
+        tp = pick_tparam_name(name, name, acc)
+        bind = fresh_in(tp, ctx)
+        st2 = put_subst(st, name, {:tparam, tp})
+        ctx2 = [{:tparam, bind, {:tparam, tp}} | ctx]
+        peel(st2, ctx2, acc ++ [{tp, :type, :erased}], b, {:app, body, {:var, bind}})
+      else
+        st2 = del_subst(st, name)
+        peel(st2, [{:gone, name} | ctx], acc, b, {:app, body, {:var, name}})
+      end
     else
       with {:ok, lay} <- layout_of(st, a) do
+        bind = if st.type_params, do: fresh_in(name, ctx), else: name
+        st2 = del_subst(st, name)
+
         peel(
-          st,
-          [live(st, name, lay, a) | ctx],
-          acc ++ [{name, lay, live_grade(q)}],
+          st2,
+          [live(st, bind, lay, a) | ctx],
+          acc ++ [{bind, lay, live_grade(q)}],
           b,
-          {:app, body, {:var, name}}
+          {:app, body, {:var, bind}}
         )
       end
     end
@@ -357,6 +380,63 @@ defmodule Muro.IR do
       {:ok, {acc, ctx, body, lay}}
     end
   end
+
+  defp pick_tparam_name(name, x, acc) do
+    base =
+      cond do
+        is_binary(name) and name not in ["", "_"] -> name
+        is_binary(x) and x not in ["", "_"] -> x
+        true -> "T"
+      end
+
+    taken = MapSet.new(acc, &param_name/1)
+    fresh_param(base, taken)
+  end
+
+  defp fresh_param(base, taken) do
+    if MapSet.member?(taken, base), do: fresh_param_n(base, 2, taken), else: base
+  end
+
+  defp fresh_param_n(base, n, taken) do
+    cand = "#{base}_#{n}"
+    if MapSet.member?(taken, cand), do: fresh_param_n(base, n + 1, taken), else: cand
+  end
+
+  defp fresh_in(name, ctx) do
+    base = if is_binary(name) and name not in ["", "_"], do: name, else: "x"
+    fresh(base, ctx)
+  end
+
+  defp put_subst(st, name, lay) when is_binary(name) do
+    Map.put(st, :subst, Map.put(Map.get(st, :subst, %{}), name, lay))
+  end
+
+  defp put_subst(st, _name, _lay), do: st
+
+  defp del_subst(%{subst: subst} = st, name) when is_binary(name) do
+    %{st | subst: Map.delete(subst, name)}
+  end
+
+  defp del_subst(st, _name), do: st
+
+  defp st_for_ctx(%{type_params: true} = st, ctx), do: Map.put(st, :subst, ctx_subst(ctx))
+  defp st_for_ctx(st, _ctx), do: st
+
+  defp ctx_subst(ctx) do
+    ctx
+    |> Enum.reverse()
+    |> Enum.reduce(%{}, fn
+      {:tparam, name, lay}, acc when is_binary(name) -> Map.put(acc, name, lay)
+      {:live, name, _}, acc -> Map.delete(acc, name)
+      {:live, name, _, _}, acc -> Map.delete(acc, name)
+      {:gone, name}, acc -> Map.delete(acc, name)
+      _, acc -> acc
+    end)
+  end
+
+  defp type_type?(:typ), do: true
+  defp type_type?({:ann, t, _}), do: type_type?(t)
+  defp type_type?(_), do: false
 
   defp elab(st, t, ctx, k), do: apply(st, t, [], ctx, k)
 
@@ -373,9 +453,15 @@ defmodule Muro.IR do
 
   defp apply(st, {:lam, q, dom, name, body}, [{arg, actx} | rest], ctx, k) do
     if erased_qty?(q) do
-      apply(st, body, rest, [{:gone, name} | ctx], k)
+      if st.type_params and type_type?(dom) do
+        with {:ok, arg_lay} <- layout_of(st_for_ctx(st, actx), arg) do
+          apply(st, body, rest, [{:tparam, name, arg_lay} | ctx], k)
+        end
+      else
+        apply(st, body, rest, [{:gone, name} | ctx], k)
+      end
     else
-      with {:ok, lay} <- layout_of(st, dom),
+      with {:ok, lay} <- layout_of(st_for_ctx(st, ctx), dom),
            {:ok, ae} <- elab(st, arg, actx, k) do
         # A spec alias is opaque here. The argument keeps its own layout,
         # so a zero is a Nat and not the erased-field placeholder.
@@ -461,7 +547,9 @@ defmodule Muro.IR do
   end
 
   defp finish_def(%{closures: true} = st, %{mode: :run, name: name, type: ty}, args, k) do
-    finish_closure(st, ty, args, k, fn ts, lay -> {{:call, name, ts}, lay} end)
+    finish_closure(st, ty, args, k, st.type_params, fn ts, _ls, lay ->
+      {{:call, name, ts}, lay}
+    end)
   end
 
   defp finish_def(st, %{mode: :run, name: name, type: ty}, args, k) do
@@ -473,8 +561,13 @@ defmodule Muro.IR do
   defp finish_def(_st, _d, _args, _k), do: {:error, "c:unsupported"}
 
   defp finish_ctor(%{closures: true} = st, data, ctor, args, k) do
-    finish_closure(st, ctor.type, args, k, fn ts, _lay ->
-      {{:con, data.name, ctor.name, ts}, {:data, data.name}}
+    finish_closure(st, ctor.type, args, k, false, fn ts, ls, _lay ->
+      lay =
+        if st.type_params,
+          do: ctor_result_lay(st, data, ctor, ls),
+          else: {:data, data.name}
+
+      {{:con, data.name, ctor.name, ts}, lay}
     end)
   end
 
@@ -484,25 +577,108 @@ defmodule Muro.IR do
     end
   end
 
+  defp ctor_result_lay(st, data, ctor, arg_lays) do
+    tparams =
+      Enum.flat_map(Map.get(data, :params, []), fn
+        {_q, x, a} when is_binary(x) -> if type_type?(a), do: [x], else: []
+        _ -> []
+      end)
+
+    if tparams == [] or arg_lays == [] do
+      {:data, data.name}
+    else
+      tp_set = MapSet.new(tparams)
+
+      field_asts =
+        ctor.type
+        |> telescope()
+        |> Enum.reject(fn {q, _a, _x} -> erased_qty?(q) end)
+        |> Enum.map(fn {_q, a, _x} -> a end)
+
+      subst =
+        field_asts
+        |> Enum.zip(arg_lays)
+        |> Enum.reduce(%{}, fn {ast, lay}, acc -> unify_ctor_arg(st, ast, lay, tp_set, acc) end)
+
+      if map_size(subst) == length(tparams) do
+        full_args =
+          Enum.map(Map.get(data, :params, []), fn
+            {_q, x, a} when is_binary(x) ->
+              if type_type?(a), do: Map.fetch!(subst, x), else: :opaque
+
+            _ ->
+              :opaque
+          end)
+
+        {:data, data.name, full_args}
+      else
+        {:data, data.name}
+      end
+    end
+  end
+
+  defp unify_ctor_arg(_st, {:var, x}, lay, tp_set, acc) do
+    if MapSet.member?(tp_set, x) and lay not in [:opaque, nil],
+      do: Map.put_new(acc, x, lay),
+      else: acc
+  end
+
+  defp unify_ctor_arg(st, {:ann, t, _}, lay, tp_set, acc),
+    do: unify_ctor_arg(st, t, lay, tp_set, acc)
+
+  defp unify_ctor_arg(st, {:prod, a, b}, {:pair, la, lb}, tp_set, acc) do
+    acc = unify_ctor_arg(st, a, la, tp_set, acc)
+    unify_ctor_arg(st, b, lb, tp_set, acc)
+  end
+
+  defp unify_ctor_arg(st, {:word, :opt, [a]}, {:opt, la}, tp_set, acc),
+    do: unify_ctor_arg(st, a, la, tp_set, acc)
+
+  defp unify_ctor_arg(st, {:pi, q, a, _, b}, {:fn, la, lb}, tp_set, acc) do
+    if erased_qty?(q) do
+      acc
+    else
+      acc = unify_ctor_arg(st, a, la, tp_set, acc)
+      unify_ctor_arg(st, b, lb, tp_set, acc)
+    end
+  end
+
+  defp unify_ctor_arg(st, {:app, _, _} = t, {:data, dname, lays}, tp_set, acc)
+       when is_list(lays) do
+    {head, args} = app_spine(t, [])
+
+    case head do
+      {:var, ^dname} ->
+        args
+        |> Enum.zip(lays)
+        |> Enum.reduce(acc, fn {a, l}, acc -> unify_ctor_arg(st, a, l, tp_set, acc) end)
+
+      _ ->
+        acc
+    end
+  end
+
+  defp unify_ctor_arg(_st, _ast, _lay, _tp_set, acc), do: acc
+
   # A saturated call stays `{:call, ...}` or `{:con, ...}`. Fewer live
   # arguments become nested `{:lam, ...}` whose body is that call. Extra
   # arguments apply the result. `consume` already stores arguments in
   # source order. A binder is freshened when it would capture a name
   # already stored in the argument list.
-  defp finish_closure(st, ty, args, k, pack) do
-    with {:ok, consumed} <- consume(st, ty, args, k) do
+  defp finish_closure(st, ty, args, k, keep_targs, pack) do
+    with {:ok, consumed} <- consume(st, ty, args, keep_targs, k) do
       case consumed do
-        {:done, ts, steps, k1, lay} ->
-          {tm, lay} = pack.(ts, lay)
+        {:done, ts, ls, steps, k1, lay} ->
+          {tm, lay} = pack.(ts, ls, lay)
           ok(tm, lay, steps, k1)
 
-        {:partial, ts, steps, k1, rest} ->
-          with {:ok, {tm, lay}} <- wrap_inner(st, ts, rest, pack) do
+        {:partial, ts, ls, steps, k1, rest, tenv} ->
+          with {:ok, {tm, lay}} <- wrap_inner(st, ts, ls, rest, tenv, pack) do
             ok(tm, lay, steps, k1)
           end
 
-        {:over, ts, steps, k1, lay, ty, extra} ->
-          {tm, lay} = pack.(ts, lay)
+        {:over, ts, ls, steps, k1, lay, ty, extra} ->
+          {tm, lay} = pack.(ts, ls, lay)
 
           with {:ok, be} <- apply_value(st, tm, lay, ty, extra, k1) do
             {:ok, %{be | steps: steps ++ be.steps}}
@@ -513,59 +689,101 @@ defmodule Muro.IR do
 
   # `env` maps each consumed Π binder to its argument, so the type left
   # over for extra arguments sees them (`apply_value/6`).
-  defp consume(st, ty, args, k), do: consume(st, ty, args, %{}, k)
+  defp consume(st, ty, args, keep_targs, k), do: consume(st, ty, args, %{}, %{}, keep_targs, k)
 
-  defp consume(st, {:pi, q, _, x, b}, [{arg, actx} | rest], env, k) do
+  defp consume(st, {:pi, q, a, x, b}, [{arg, actx} | rest], env, tenv, keep_targs, k) do
     if erased_qty?(q) do
-      consume(st, b, rest, Map.put(env, x, arg), k)
+      if st.type_params and type_type?(a) do
+        with {:ok, arg_lay} <- layout_of(st_for_ctx(st, actx), arg),
+             {:ok, consumed} <-
+               consume(
+                 st,
+                 b,
+                 rest,
+                 Map.put(env, x, arg),
+                 Map.put(tenv, x, arg_lay),
+                 keep_targs,
+                 k
+               ) do
+          if keep_targs,
+            do: {:ok, push_targ(consumed, {:targ, arg_lay})},
+            else: {:ok, consumed}
+        end
+      else
+        consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, k)
+      end
     else
       with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, consumed} <- consume(st, b, rest, Map.put(env, x, arg), e.k) do
-        {:ok, push_arg(consumed, e.tm, e.steps)}
+           {:ok, consumed} <-
+             consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, e.k) do
+        {:ok, push_arg(consumed, e.tm, e.lay, e.steps)}
       end
     end
   end
 
-  defp consume(_st, {:pi, _, _, _, _} = ty, [], _env, k), do: {:ok, {:partial, [], [], k, ty}}
+  defp consume(_st, {:pi, _, _, _, _} = ty, [], _env, tenv, _keep_targs, k),
+    do: {:ok, {:partial, [], [], [], k, ty, tenv}}
 
-  defp consume(st, ty, [], _env, k) do
-    with {:ok, lay} <- layout_of(st, ty) do
-      {:ok, {:done, [], [], k, lay}}
+  defp consume(st, ty, [], _env, tenv, _keep_targs, k) do
+    lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
+
+    with {:ok, lay} <- layout_of(lay_st, ty) do
+      {:ok, {:done, [], [], [], k, lay}}
     end
   end
 
-  defp consume(st, ty, args, env, k) when args != [] do
-    with {:ok, lay} <- layout_of(st, ty) do
-      {:ok, {:over, [], [], k, lay, {ty, env}, args}}
+  defp consume(st, ty, args, env, tenv, _keep_targs, k) when args != [] do
+    lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
+
+    with {:ok, lay} <- layout_of(lay_st, ty) do
+      {:ok, {:over, [], [], [], k, lay, {ty, env}, args}}
     end
   end
 
-  defp push_arg({:done, ts, steps, k, lay}, tm, more),
-    do: {:done, [tm | ts], more ++ steps, k, lay}
+  defp push_arg({:done, ts, ls, steps, k, lay}, tm, alay, more),
+    do: {:done, [tm | ts], [alay | ls], more ++ steps, k, lay}
 
-  defp push_arg({:partial, ts, steps, k, rest}, tm, more),
-    do: {:partial, [tm | ts], more ++ steps, k, rest}
+  defp push_arg({:partial, ts, ls, steps, k, rest, tenv}, tm, alay, more),
+    do: {:partial, [tm | ts], [alay | ls], more ++ steps, k, rest, tenv}
 
-  defp push_arg({:over, ts, steps, k, lay, ty, extra}, tm, more),
-    do: {:over, [tm | ts], more ++ steps, k, lay, ty, extra}
+  defp push_arg({:over, ts, ls, steps, k, lay, ty, extra}, tm, alay, more),
+    do: {:over, [tm | ts], [alay | ls], more ++ steps, k, lay, ty, extra}
 
-  defp wrap_inner(st, ts, {:pi, q, a, name, b}, pack) do
+  defp push_targ({:done, ts, ls, steps, k, lay}, tm),
+    do: {:done, [tm | ts], ls, steps, k, lay}
+
+  defp push_targ({:partial, ts, ls, steps, k, rest, tenv}, tm),
+    do: {:partial, [tm | ts], ls, steps, k, rest, tenv}
+
+  defp push_targ({:over, ts, ls, steps, k, lay, ty, extra}, tm),
+    do: {:over, [tm | ts], ls, steps, k, lay, ty, extra}
+
+  defp wrap_inner(st, ts, ls, {:pi, q, a, name, b}, tenv, pack) do
     if erased_qty?(q) do
-      wrap_inner(st, ts, b, pack)
+      if st.type_params and type_type?(a) do
+        {:error, "c:poly_partial"}
+      else
+        wrap_inner(st, ts, ls, b, tenv, pack)
+      end
     else
-      with {:ok, lay} <- layout_of(st, a) do
+      lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
+
+      with {:ok, lay} <- layout_of(lay_st, a) do
         fresh = freshen(name, ts)
 
-        with {:ok, {body, ret}} <- wrap_inner(st, ts ++ [{:var, fresh}], b, pack) do
+        with {:ok, {body, ret}} <-
+               wrap_inner(st, ts ++ [{:var, fresh}], ls ++ [lay], b, tenv, pack) do
           {:ok, {{:lam, fresh, lay, live_grade(q), body}, {:fn, lay, ret}}}
         end
       end
     end
   end
 
-  defp wrap_inner(st, ts, ty, pack) do
-    with {:ok, lay} <- layout_of(st, ty) do
-      {tm, lay} = pack.(ts, lay)
+  defp wrap_inner(st, ts, ls, ty, tenv, pack) do
+    lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
+
+    with {:ok, lay} <- layout_of(lay_st, ty) do
+      {tm, lay} = pack.(ts, ls, lay)
       {:ok, {tm, lay}}
     end
   end
@@ -588,12 +806,19 @@ defmodule Muro.IR do
 
   defp apply_value(st, fun, lay, ty, [{arg, _} = a | rest], k) do
     case pi_view(ty) do
-      {:pi, q, x, b, env} ->
+      {:pi, q, dom, x, b, env} ->
         next = {b, Map.put(env, x, arg)}
 
-        if erased_qty?(q),
-          do: apply_value(st, fun, lay, next, rest, k),
-          else: apply_live(st, fun, lay, next, a, rest, k)
+        cond do
+          erased_qty?(q) and st.type_params and type_type?(dom) ->
+            {:error, "c:poly_partial"}
+
+          erased_qty?(q) ->
+            apply_value(st, fun, lay, next, rest, k)
+
+          true ->
+            apply_live(st, fun, lay, next, a, rest, k)
+        end
 
       :none ->
         apply_live(st, fun, lay, nil, a, rest, k)
@@ -622,7 +847,7 @@ defmodule Muro.IR do
   defp pi_view(nil), do: :none
   defp pi_view({t, env}), do: pi_view(t, env)
 
-  defp pi_view({:pi, q, _a, x, b}, env), do: {:pi, q, x, b, env}
+  defp pi_view({:pi, q, a, x, b}, env), do: {:pi, q, a, x, b, env}
   defp pi_view({:ann, e, _}, env), do: pi_view(e, env)
 
   defp pi_view({:var, x}, env) do
@@ -710,7 +935,7 @@ defmodule Muro.IR do
     with {:ok, ee} <- elab(st, e, ctx, k),
          {:ok, ze} <- elab(st, z, ctx, ee.k),
          {:ok, se} <- elab(st, s, [{:live, y, :nat} | ctx], ze.k),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
       arms = [
         {:arm, "zero", [], ze.tm},
         {:arm, "suc", [y], se.tm}
@@ -727,8 +952,13 @@ defmodule Muro.IR do
          :ok <- branch_count(data.ctors, bs),
          {:ok, {arms, steps, k1}} <-
            elab_arms(st, data.ctors, bs, ctx, ee.k, field_subst(st, data, ee.lay)),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
-      ok(match_tm(st, ee.tm, {:data, dname}, arms), rlay, ee.steps ++ steps, k1)
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
+      ok(
+        match_tm(st, ee.tm, match_data_kind(st, dname, ee.lay), arms),
+        rlay,
+        ee.steps ++ steps,
+        k1
+      )
     end
   end
 
@@ -737,14 +967,14 @@ defmodule Muro.IR do
          :ok <- atom_key(ee.lay),
          :ok <- atom_cover(st.atoms, bs),
          {:ok, {arms, steps, k1}} <- elab_atom_arms(st, st.atoms, bs, ctx, ee.k),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
       ok(match_tm(st, ee.tm, :atom, arms), rlay, ee.steps ++ steps, k1)
     end
   end
 
   defp elab_form(st, {:memp, e, mx, mot}, ctx, k) do
     with {:ok, ee} <- elab(st, e, ctx, k),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
       ok({:let, fresh(ctx), ee.lay, :affine, ee.tm, :abort}, rlay, ee.steps, ee.k)
     end
   end
@@ -761,7 +991,7 @@ defmodule Muro.IR do
     with {:ok, ee} <- elab(st, e, ctx, k),
          :ok <- wbool_arms(bs),
          {:ok, {arms, steps, k1}} <- elab_wbool_arms(st, bs, ctx, ee.k),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
       ok(match_tm(st, ee.tm, :wbool, arms), rlay, ee.steps ++ steps, k1)
     end
   end
@@ -772,14 +1002,14 @@ defmodule Muro.IR do
          :ok <- opt_arms(bs),
          pay = opt_payload_lay(ee.lay),
          {:ok, {arms, steps, k1}} <- elab_opt_arms(st, bs, pay, ctx, ee.k),
-         {:ok, rlay} <- motive_lay(st, mot, ee.lay, mx) do
+         {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
       ok(match_tm(st, ee.tm, {:opt, pay}, arms), rlay, ee.steps ++ steps, k1)
     end
   end
 
   defp elab_form(st, {:unf, seed, {:lam, q, dom, name, body}}, ctx, k) do
     with {:ok, ee} <- elab(st, seed, ctx, k),
-         {:ok, dlay} <- layout_of(st, dom) do
+         {:ok, dlay} <- layout_of(st_for_ctx(st, ctx), dom) do
       caps = captures(body, name, ctx)
       id = ee.k
 
@@ -809,9 +1039,13 @@ defmodule Muro.IR do
 
   defp elab_form(%{closures: true} = st, {:lam, q, dom, name, body}, ctx, k) do
     if erased_qty?(q) do
-      elab(st, body, [{:gone, name} | ctx], k)
+      if st.type_params and type_type?(dom) do
+        {:error, "c:poly_partial"}
+      else
+        elab(st, body, [{:gone, name} | ctx], k)
+      end
     else
-      with {:ok, lay} <- layout_of(st, dom),
+      with {:ok, lay} <- layout_of(st_for_ctx(st, ctx), dom),
            {:ok, be} <- elab(st, body, [live(st, name, lay, dom) | ctx], k) do
         ok({:lam, name, lay, live_grade(q), be.tm}, {:fn, lay, be.lay}, be.steps, be.k)
       end
@@ -837,7 +1071,7 @@ defmodule Muro.IR do
               end
 
             :stuck ->
-              case word_image(op, tms, lays) do
+              case word_image(st, op, tms, lays) do
                 {:ok, {tm, lay}} -> ok(tm, lay, steps, k1)
                 {:error, _} = err -> err
               end
@@ -1132,7 +1366,11 @@ defmodule Muro.IR do
 
   defp layout_of(%{closures: true} = st, {:pi, q, a, _, b}) do
     if erased_qty?(q) do
-      layout_of(st, b)
+      if st.type_params and type_type?(a) do
+        {:error, "c:poly_partial"}
+      else
+        layout_of(st, b)
+      end
     else
       with {:ok, la} <- layout_of(st, a),
            {:ok, lb} <- layout_of(st, b) do
@@ -1231,13 +1469,16 @@ defmodule Muro.IR do
   defp arg_lay(st, t) do
     case layout_of(st, t) do
       {:ok, lay} -> lay
+      {:error, "c:machine"} when st.type_params -> :f32
       {:error, _} -> :opaque
     end
   end
 
-  defp motive_lay(st, {:lam, _, _, x, body}, scr, _binder), do: motive_lay(st, body, scr, x)
+  defp motive_lay(st, {:lam, _, _, x, body}, scr, _binder),
+    do: motive_lay(del_subst(st, x), body, scr, x)
+
   defp motive_lay(_st, {:var, x}, scr, x), do: {:ok, scr}
-  defp motive_lay(st, t, _scr, _binder), do: layout_of(st, t)
+  defp motive_lay(st, t, _scr, binder), do: layout_of(del_subst(st, binder), t)
 
   defp head_refusal(t) do
     case bad_head(t) do
@@ -1321,6 +1562,52 @@ defmodule Muro.IR do
   defp word_value({:wrd, _, true, []}), do: {:word, true, []}
   defp word_value({:wrd, _, false, []}), do: {:word, false, []}
   defp word_value(_), do: nil
+
+  defp word_image(st, op, ts, ls) do
+    case op do
+      :some ->
+        word_some_image(st, ts, ls)
+
+      _ ->
+        word_image(op, ts, ls)
+    end
+  end
+
+  defp word_some_image(%{type_params: true}, [t], [lay]) do
+    case lay_kind(lay) do
+      nil ->
+        case lay do
+          {:data, name} when is_binary(name) ->
+            {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+
+          {:data, name, _args} when is_binary(name) ->
+            {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+
+          {:tparam, _} ->
+            {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+
+          :string ->
+            {:ok, {{:wrd, :string, :some, [t]}, {:opt, :string}}}
+
+          other when other in [:nat, :unit, :wbool] ->
+            {:ok, {{:wrd, other, :some, [t]}, {:opt, other}}}
+
+          {:pair, _, _} ->
+            {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+
+          {:opt, _} ->
+            {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+
+          _ ->
+            {:error, "c:unsupported"}
+        end
+
+      k ->
+        {:ok, {{:wrd, k, :some, [t]}, {:opt, word_lay(k)}}}
+    end
+  end
+
+  defp word_some_image(_st, ts, ls), do: word_image(:some, ts, ls)
 
   defp word_image({:lit, k, n}, [], []), do: {:ok, {{:wrd, k, {:lit, k, n}, []}, word_lay(k)}}
   defp word_image({:of, k}, [t], [:nat]), do: {:ok, {{:wrd, k, {:of, k}, [t]}, word_lay(k)}}
@@ -1568,6 +1855,7 @@ defmodule Muro.IR do
   defp lookup([{:live, name, lay} | _], name), do: {:live, lay}
   defp lookup([{:live, name, lay, _ty} | _], name), do: {:live, lay}
   defp lookup([{:gone, name} | _], name), do: :gone
+  defp lookup([{:tparam, name, _lay} | _], name), do: :gone
   defp lookup([_ | rest], name), do: lookup(rest, name)
   defp lookup([], _name), do: :miss
 
@@ -1575,6 +1863,7 @@ defmodule Muro.IR do
   defp lookup_ty([{:live, name, _lay, ty} | _], name), do: {ty, %{}}
   defp lookup_ty([{:live, name, _lay} | _], name), do: nil
   defp lookup_ty([{:gone, name} | _], name), do: nil
+  defp lookup_ty([{:tparam, name, _lay} | _], name), do: nil
   defp lookup_ty([_ | rest], name), do: lookup_ty(rest, name)
   defp lookup_ty([], _name), do: nil
 
@@ -1589,6 +1878,7 @@ defmodule Muro.IR do
          {:live, ^name, _} -> true
          {:live, ^name, _, _} -> true
          {:gone, ^name} -> true
+         {:tparam, ^name, _} -> true
          _ -> false
        end) do
       fresh(name <> "_", ctx)
@@ -1601,6 +1891,11 @@ defmodule Muro.IR do
   # `{:match, scrut, arms}` and must keep seeing that tuple.
   defp match_tm(%{closures: true}, scrut, kind, arms), do: {:match, scrut, kind, arms}
   defp match_tm(_st, scrut, _kind, arms), do: {:match, scrut, arms}
+
+  defp match_data_kind(%{type_params: true}, dname, {:data, dname, args}) when is_list(args),
+    do: {:data, dname, args}
+
+  defp match_data_kind(_st, dname, _lay), do: {:data, dname}
 
   defp wbool_arms([{"wtrue", [], _}, {"wfalse", [], _}]), do: :ok
   defp wbool_arms(_), do: {:error, "c:unsupported"}
