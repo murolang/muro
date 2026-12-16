@@ -3,7 +3,7 @@ defmodule Muro.SessionTest do
 
   alias Muro.{Check, Emit, IR, Parser, Session}
 
-  test "ping.muro checks, and emit keeps no session" do
+  test "ping.muro checks, and emit writes the session order checks without conform processes" do
     path = "examples/ping.muro"
     src = File.read!(path)
     assert {:ok, book} = Parser.parse(src)
@@ -11,9 +11,10 @@ defmodule Muro.SessionTest do
     assert Muro.check_file(path) == :ok
 
     assert {:ok, out} = Muro.emit_file(path, Ping)
+    assert out =~ "defmodule Ping do"
+    assert out =~ "def init(key, args) do"
     refute out =~ "pong"
-    refute out =~ "put"
-    refute out =~ "session"
+    refute out =~ "GenServer"
 
     assert {:ok, []} = IR.elaborate_file(path)
   end
@@ -161,7 +162,7 @@ defmodule Muro.SessionTest do
     assert Enum.any?(book, &match?(%{name: "n"}, &1))
   end
 
-  test "a run beside a session is what emit keeps" do
+  test "a run beside a session emits the run and the session order check" do
     src = """
     session ping := recv Nat (send Nat end)
     conform pong : ping := get Nat (put 1 done)
@@ -172,8 +173,9 @@ defmodule Muro.SessionTest do
     assert Check.check_sig(book) == :ok
     out = Emit.emit_module(PingRun, book)
     assert out =~ ~r/\bdef z\b/
+    assert out =~ "defmodule Ping do"
     refute out =~ "pong"
-    refute out =~ "put"
+    refute out =~ "GenServer"
   end
 
   test "a value of the wrong type is refused" do
@@ -675,23 +677,24 @@ defmodule Muro.SessionTest do
            """) == :ok
   end
 
-  test "computed.muro checks, and emit keeps the runs" do
+  test "computed.muro checks, and emit keeps the runs and session order checks" do
     path = "examples/computed.muro"
     assert Muro.check_file(path) == :ok
 
     assert {:ok, out} = Muro.emit_file(path, ComputedRun)
     assert out =~ ~r/\bdef effective\b/
     assert out =~ ~r/\bdef kept\b/
+    assert out =~ "defmodule Answer do"
     refute out =~ "reply"
     refute out =~ "taker"
-    refute out =~ "pass"
+    refute out =~ ~r/\bdefp? pass\b/
     refute out =~ "⊸"
 
     assert {:ok, funs} = IR.elaborate_file(path)
     assert Enum.map(funs, & &1.name) == ["mark", "effective", "kept"]
   end
 
-  test "indexed.muro checks, and emit keeps the runs" do
+  test "indexed.muro checks, and emit keeps the runs and session order checks" do
     path = "examples/indexed.muro"
     assert {:ok, book} = Parser.parse(File.read!(path))
     assert Check.check_sig(book) == :ok
@@ -700,7 +703,8 @@ defmodule Muro.SessionTest do
     assert {:ok, out} = Muro.emit_file(path, IndexedRun)
     assert out =~ ~r/\bdef on\b/
     assert out =~ ~r/\bdef kept\b/
-    refute out =~ "wire"
+    assert out =~ "defmodule Route do"
+    refute out =~ "meet wire"
     refute out =~ "GenServer"
 
     assert {:ok, funs} = IR.elaborate_file(path)
@@ -1547,7 +1551,7 @@ defmodule Muro.SessionTest do
     assert meet =~ "diverged after get b, arm b0: left: done; right: stop"
   end
 
-  test "session-calls.muro checks, and emit keeps the runs" do
+  test "session-calls.muro checks, and emit keeps the runs and session order checks" do
     path = "examples/session-calls.muro"
     src = File.read!(path)
     assert {:ok, book} = Parser.parse(src)
@@ -1555,9 +1559,9 @@ defmodule Muro.SessionTest do
     assert Muro.check_file(path) == :ok
 
     assert {:ok, out} = Muro.emit_file(path, Calls)
-    assert out =~ "kept"
-    refute out =~ "session"
-    refute out =~ "stream"
+    assert out =~ ~r/\bdef kept\b/
+    assert out =~ "defmodule Stream do"
+    refute out =~ "GenServer"
   end
 
   test "a session call opens as its body, and a guarded self-call is a jump" do
