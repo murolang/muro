@@ -693,7 +693,7 @@ defmodule Muro.Lower.Rust.Lowerer do
         with :ok <- expect_ty(expected, ty, span), do: {:ok, {{:atom, s.ctor_muro}, ty}}
 
       name == "None" and not Map.has_key?(env.ctx.types, "Option") ->
-        lower_none(expected, span)
+        lower_none(env, expected, span)
 
       Map.has_key?(env.ctx.fns, name) ->
         err(
@@ -710,7 +710,7 @@ defmodule Muro.Lower.Rust.Lowerer do
     if Map.has_key?(env.ctx.types, "Option") do
       lower_enum_unit_path(env, "Option", "None", expected, span)
     else
-      lower_none(expected, span)
+      lower_none(env, expected, span)
     end
   end
 
@@ -1122,8 +1122,7 @@ defmodule Muro.Lower.Rust.Lowerer do
           end
 
         _ ->
-          with {:ok, {ttm, res_ty}} <- lower_expr(env, then_b, expected),
-               {:ok, {etm, _}} <- lower_expr(env, else_b, res_ty) do
+          with {:ok, {ttm, etm, res_ty}} <- lower_if_branches(env, then_b, else_b, expected) do
             mot = muro_ty(env.ctx, res_ty)
 
             out =
@@ -1143,6 +1142,33 @@ defmodule Muro.Lower.Rust.Lowerer do
 
   defp lower_expr(env, {:match, scrut, arms, span}, expected) do
     lower_match(env, scrut, arms, expected, span)
+  end
+
+  defp lower_if_branches(env, then_b, else_b, nil) do
+    case lower_expr(env, then_b, nil) do
+      {:ok, {ttm, res_ty}} ->
+        with {:ok, {etm, _}} <- lower_expr(env, else_b, res_ty) do
+          {:ok, {ttm, etm, res_ty}}
+        end
+
+      {:error, _} = err1 ->
+        case lower_expr(env, else_b, nil) do
+          {:ok, {etm, res_ty}} ->
+            with {:ok, {ttm, _}} <- lower_expr(env, then_b, res_ty) do
+              {:ok, {ttm, etm, res_ty}}
+            end
+
+          {:error, _} ->
+            err1
+        end
+    end
+  end
+
+  defp lower_if_branches(env, then_b, else_b, expected) do
+    with {:ok, {ttm, res_ty}} <- lower_expr(env, then_b, expected),
+         {:ok, {etm, _}} <- lower_expr(env, else_b, res_ty) do
+      {:ok, {ttm, etm, res_ty}}
+    end
   end
 
   # -- Block statement lowering -----------------------------------------------
@@ -2202,12 +2228,17 @@ defmodule Muro.Lower.Rust.Lowerer do
 
   # -- Helpers for Option, Structs, Enums, Ints, Comparisons ------------------
 
-  defp lower_none({:option, _} = ty, _span), do: {:ok, {{:check, "wnone"}, ty}}
+  # Bind `wnone` at its concrete `Opt T` type so it is inferrable in Muro and
+  # carries a concrete `Option::<T>::None` layout in `Muro.Emit.Rust`.
+  defp lower_none(env, {:option, _} = ty, _span) do
+    {ov, _} = Names.claim("o", env.taken)
+    {:ok, {{:atom, "((λ (+ #{ov} : #{muro_ty(env.ctx, ty)}) → #{ov}) wnone)"}, ty}}
+  end
 
-  defp lower_none(nil, span),
+  defp lower_none(_env, nil, span),
     do: err(span, "cannot infer type of 'None'; add a type annotation")
 
-  defp lower_none(other, span),
+  defp lower_none(_env, other, span),
     do: err(span, "type mismatch: expected #{format_ty(other)}, got Option<...>")
 
   defp lower_some(env, args, expected, span) do
