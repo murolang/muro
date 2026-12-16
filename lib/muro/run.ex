@@ -469,13 +469,8 @@ defmodule Muro.Run do
   end
 
   defp parse_literal(raw, :i64, name, idx, _env) do
-    case raw do
-      "I64#" <> rest ->
-        parse_i64_prefixed(raw, rest, name, idx)
-
-      _ ->
-        parse_i64_plain(raw, name, idx)
-    end
+    digits = String.replace_prefix(raw, "I64#", "")
+    parse_i64_digits(raw, digits, name, idx)
   end
 
   defp parse_literal(raw, {:word, :bool, []}, name, idx, _env) do
@@ -572,27 +567,11 @@ defmodule Muro.Run do
     end
   end
 
-  defp parse_i64_plain(raw, name, idx) do
-    if String.match?(raw, ~r/\A[+-]?[0-9]+\z/) do
-      z = String.to_integer(raw)
+  defp parse_i64_digits(raw, digits, name, idx) do
+    if String.match?(digits, ~r/\A[+-]?[0-9]+\z/) do
+      z = String.to_integer(digits)
 
       if z >= @i64_min and z <= @i64_max do
-        r = Word.residue(:i64, z)
-        {:ok, r, {:word, {:lit, :i64, r}, []}}
-      else
-        {:error,
-         "argument #{idx} of #{name}: I64 literal out of range (#{@i64_min}..#{@i64_max}), got #{inspect(raw)}"}
-      end
-    else
-      {:error, "argument #{idx} of #{name}: expected I64 literal, got #{inspect(raw)}"}
-    end
-  end
-
-  defp parse_i64_prefixed(raw, rest, name, idx) do
-    if String.match?(rest, ~r/\A[+-]?[0-9]+\z/) do
-      z = String.to_integer(rest)
-
-      if z >= @i64_min and z < @i64_mod do
         r = Word.residue(:i64, z)
         {:ok, r, {:word, {:lit, :i64, r}, []}}
       else
@@ -1307,4 +1286,5 @@ defmodule Muro.Run do
   defp word_label(:u8), do: "U8"
   defp word_label(:u32), do: "U32"
   defp word_label(:u64), do: "U64"
+  defp word_label(:i64), do: "I64"
 end

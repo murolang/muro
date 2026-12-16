@@ -273,6 +273,17 @@ defmodule Muro.RunTest do
             match x motive (λ _ → WBool)
               | wsome _ => wfalse
               | wnone => wtrue
+        def isNoneI64 : run Π (x : Opt I64) → WBool :=
+          λ (x : Opt I64) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def isNoneBool : run Π (x : Opt Bool) → WBool :=
+          λ (x : Opt Bool) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def idI64 : run Π (x : I64) → I64 := λ (x : I64) → x
         def idUnit : run Π (u : Unit) → Unit := λ (u : Unit) → u
         def idAtom : run Π (a : Atom) → Atom := λ (a : Atom) → a
         def idCount : run Π (c : Count) → Count := λ (c : Count) → c
@@ -313,6 +324,23 @@ defmodule Muro.RunTest do
       assert {"wsome 2\n", "", 0} == cli(["run", book, "divU8", "5", "2"])
       assert {"wnone\n", "", 0} == cli(["run", book, "divU8", "5", "0"])
       assert {"wtrue\n", "", 0} == cli(["run", book, "isNoneU8", "wnone"])
+      assert {"wtrue\n", "", 0} == cli(["run", book, "isNoneI64", "wnone"])
+
+      # I64#n signed boundary values
+      assert {"9223372036854775807\n", "", 0} ==
+               cli(["run", book, "idI64", "I64#9223372036854775807"])
+
+      assert {"-1\n", "", 0} == cli(["run", book, "idI64", "I64#-1"])
+
+      assert {"-9223372036854775808\n", "", 0} ==
+               cli(["run", book, "idI64", "I64#-9223372036854775808"])
+
+      # Word Opt refuses wsome and non-word Opt is unsupported as a literal argument
+      assert {"", err, 1} = cli(["run", book, "isNoneI64", "wsome 1"])
+      assert err =~ "expected Opt I64 literal (wnone)"
+
+      assert {"", err, 1} = cli(["run", book, "isNoneBool", "wnone"])
+      assert err =~ "unsupported literal argument"
 
       # Unit, Atom, spec type aliases, curried alias, empty list input
       assert {"tt\n", "", 0} == cli(["run", book, "idUnit", "tt"])
@@ -337,9 +365,14 @@ defmodule Muro.RunTest do
           evcons : Π (-n : Nat) → A → EVec A n → EVec A suc(n)
 
         def pairVec : run EVec Nat 2 := evcons 1 10 (evcons 0 20 evnil)
+        def takeEmpty : run Π (v : EVec Nat 0) → Nat := λ (v : EVec Nat 0) → 0
         """)
 
       assert {"evcons 10 (evcons 20 evnil)\n", "", 0} == cli(["run", book, "pairVec"])
+
+      # Nullary constructors of indexed data types are not accepted as literal arguments.
+      assert {"", err, 1} = cli(["run", book, "takeEmpty", "evnil"])
+      assert err =~ "unsupported literal argument"
     end
   end
 
@@ -384,6 +417,13 @@ defmodule Muro.RunTest do
         def pub : run Nat := priv
         def higher : run Π (f : Nat → Nat) → Nat := λ (f : Nat → Nat) → f 0
         def s : run Stream Nat := unfold 0 (λ (+ n : Nat) → (n, suc n))
+        def sPair : run Nat × Stream Nat := (1, unfold 0 (λ (+ n : Nat) → (n, suc n)))
+        def fnPair : run Nat × (Nat → Nat) := (1, λ (n : Nat) → n)
+        def matchAtom : run Π (a : Atom) → Nat :=
+          λ (a : Atom) →
+            match a motive (λ _ → Nat)
+              | :yes => 1
+              | :no => 0
         """)
 
       for {def_name, needle} <- [
@@ -397,7 +437,9 @@ defmodule Muro.RunTest do
             {"plus", "plus is run internal"},
             {"sym", "sym is evidence, not a run definition"},
             {"length", "length takes an erased argument"},
-            {"s", "s returns a stream"}
+            {"s", "s returns a stream"},
+            {"sPair", "cannot print stream value"},
+            {"fnPair", "cannot print function value"}
           ] do
         {out, err, code} = cli(["run", book, def_name])
         assert code == 1, "expected exit 1 for #{def_name}, got #{code} (#{out} / #{err})"
@@ -411,6 +453,11 @@ defmodule Muro.RunTest do
       assert code == 1
       assert out == ""
       assert err =~ "unsupported literal argument"
+
+      # Unhandled atom triggers a runtime exception and exits 1 with "evaluation failed".
+      assert {"1\n", "", 0} == cli(["run", book, "matchAtom", ":yes"])
+      assert {"", err, 1} = cli(["run", book, "matchAtom", ":other"])
+      assert err =~ "evaluation failed:"
     end
 
     test "refuses wrong arity, non-literal arguments, out-of-range words, and bad flags" do
@@ -468,6 +515,9 @@ defmodule Muro.RunTest do
             {["u8f", "U32#1"], "expected U8 literal"},
             {["i64f", "9223372036854775808"], "I64 literal out of range"},
             {["i64f", "-9223372036854775809"], "I64 literal out of range"},
+            {["i64f", "I64#9223372036854775808"], "I64 literal out of range"},
+            {["i64f", "I64#18446744073709551615"], "I64 literal out of range"},
+            {["i64f", "I64#-9223372036854775809"], "I64 literal out of range"},
             {["i64f", "nope"], "expected I64 literal"},
             {["wbf", "true"], "expected WBool literal"},
             {["uf", "0"], "expected Unit literal"},
@@ -537,6 +587,17 @@ defmodule Muro.RunTest do
       assert code == 1
       assert out == ""
       assert err =~ "c:machine in addf"
+
+      caller_book =
+        write_book(dir, "f32caller.muro", """
+        def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+        def usef : run F32 := addf
+        """)
+
+      {out, err, code} = cli(["run", caller_book, "usef"])
+      assert code == 1
+      assert out == ""
+      assert err =~ "c:machine in usef"
     end
 
     test "out of fuel from checker is refused" do

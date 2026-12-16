@@ -44,7 +44,7 @@ defmodule Muro.CLI.Run do
           {"path.muro", "Required. The book to check before evaluating DEF."},
           {"DEF", "Required. The name of a public run definition in the book or its imports."},
           {"ARGS",
-           "Optional literal arguments matching DEF's parameters: Nat, U8, U32, U64, I64, WBool (wtrue/wfalse), Unit (tt), Atom (:name), String, Bytes or Slice (b\"...\"), nullary data constructors, rationals (p, p/q, or decimal for Rq), and intervals ([lo, hi] or rational for Iv)."}
+           "Optional literal arguments matching DEF's parameters: Nat, U8, U32, U64, I64, WBool (wtrue/wfalse), word Opt (wnone), Unit (tt), Atom (:name), String, Bytes or Slice (b\"...\"), nullary constructors of non-indexed data types, rationals (p, p/q, or decimal for Rq), and intervals ([lo, hi] or rational for Iv)."}
         ])
       ),
       Muro.CLI.Text.section("OPTIONS", Muro.CLI.Text.options(options())),
@@ -60,7 +60,7 @@ defmodule Muro.CLI.Run do
         Muro.CLI.Text.exits([
           {"0", "The book checked and DEF evaluated and printed its value."},
           {"1",
-           "The book did not check, DEF is unknown or not a public run, DEF takes an erased argument, arity does not match, an argument is not a valid literal, --decimal does not apply to the result, or a flag is invalid."}
+           "The book did not check, DEF is unknown or not a public run, DEF takes an erased argument, an F32 refusal applies, arity does not match, an argument is not a valid literal, the result is a stream or function that cannot be printed, --decimal does not apply to the result, evaluation fails (evaluation failed), or a flag is invalid."}
         ])
       ),
       Muro.CLI.Text.section(

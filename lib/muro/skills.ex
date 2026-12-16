@@ -273,7 +273,7 @@ defmodule Muro.Skills do
     muro check
     muro check a.muro b.muro
     muro check --fuel 20000 path.muro
-    muro run path.muro DEF [ARGS...]
+    muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
     muro emit path.muro
     muro gen
     muro gen --check
@@ -292,7 +292,7 @@ defmodule Muro.Skills do
     muro check
     muro check a.muro b.muro
     muro check --fuel 20000 path.muro
-    muro run path.muro DEF [ARGS...]
+    muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
     muro emit path.muro --backend #{backend_cli(backend)}
     muro gen
     muro gen --check

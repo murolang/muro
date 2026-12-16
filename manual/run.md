@@ -26,14 +26,14 @@ The number of arguments must match `DEF`'s arity. Each argument is parsed as a l
 
 - `Nat`: non-negative decimal integer (`0`, `120`).
 - `U8`, `U32`, `U64`: unsigned decimal integer in range (`0..255`, `0..4294967295`, `0..18446744073709551615`), or `U8#n`, `U32#n`, `U64#n`.
-- `I64`: signed decimal integer in `-9223372036854775808..9223372036854775807`, or `I64#n`.
+- `I64`: signed decimal integer in `-9223372036854775808..9223372036854775807`, or `I64#n` in the same signed range.
 - `WBool`: `wtrue` or `wfalse`.
-- `Opt T`: `wnone`.
+- Word `Opt` (`Opt U8`, `Opt U32`, `Opt U64`, `Opt I64`): `wnone` (`wsome` literal arguments and non-word `Opt` arguments are not accepted).
 - `Unit`: `tt`.
 - `Atom`: `:name`.
 - `String`: valid UTF-8 CLI argument.
 - `Bytes` and `Slice`: Muro bytes literal `b"..."` (with `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH` escapes).
-- Nullary constructors of a declared `data` type (such as `true` and `false` for `Bool`, `posS` and `negS` for `Sign`, `[]` or `nil` for `List`).
+- Nullary constructors of a non-indexed declared `data` type (such as `true` and `false` for `Bool`, `posS` and `negS` for `Sign`, `[]` or `nil` for `List`). Nullary constructors of indexed `data` types are not accepted.
 - Rational `Rq` (`rq : Sign → Nat → Nat → Rq`): signed integer (`-5`), fraction (`3/4`, `-1/2` with positive denominator), or decimal (`1.5`, `-0.25`).
 - Interval `Iv` (`pt : Rq → Iv`, `iv : Rq → Rq → Iv`): `[lo, hi]` or a single rational literal (as a point interval).
 
@@ -80,4 +80,4 @@ Both ends begin `262537412640768743.99999999999925`, the lower bound is rounded 
 ## Exit codes
 
 - `0`: The book checked, and `DEF` evaluated and printed its value.
-- `1`: The book did not check, `DEF` is missing or not a public `run`, `DEF` takes an erased argument, arity does not match, an argument is not a valid literal, `--decimal` does not apply, or a flag is invalid.
+- `1`: The book did not check, `DEF` is missing or not a public `run`, `DEF` takes an erased argument, an `F32` refusal applies, arity does not match, an argument is not a valid literal, the result is a stream or function that cannot be printed, `--decimal` does not apply, evaluation fails (`evaluation failed`), or a flag is invalid.

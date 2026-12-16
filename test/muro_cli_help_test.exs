@@ -340,10 +340,14 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--generate"
 
     run_help = Muro.CLI.Run.help()
+    run_plain = String.replace(run_help, ~r/\s+/, " ")
     assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
     assert run_help =~ "https://muro-lang.dev/docs/run"
     assert run_help =~ "--decimal"
     assert run_help =~ "--fuel"
+    assert run_plain =~ "F32 refusal"
+    assert run_plain =~ "stream or function that cannot be printed"
+    assert run_plain =~ "evaluation failed"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
