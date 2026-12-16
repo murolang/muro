@@ -7,7 +7,7 @@ summary: Syntax-tree to Muro-term translation for the integer and Option Rust su
 
 # Verified Rust lowering core
 
-In brief: `examples/lower-rust-verified/rust-core.muro` defines a core integer and `Option` subset of Rust, a fuel-free big-step evaluator for that subset, a deep embedding and evaluator for the target Muro terms, the syntax-tree translator, and a semantic preservation theorem checked by `muro check`. The translator is emitted to Elixir (`lib/muro/lower/rust_verified/rust_core.ex`), so the translation code that runs in `Muro.Lower.RustVerified` is the code that was checked.
+In brief: `examples/lower-rust-verified/rust-core.muro` defines a core integer and `Option` subset of Rust, a fuel-free big-step evaluator for that subset, a deep embedding and evaluator for the target Muro terms, the syntax-tree translator, and a semantic preservation theorem checked by `muro check`. The translator is emitted to Elixir (`lib/muro/lower/rust_verified/rust_core.ex`) and called by `Muro.Lower.RustVerified.lower/2`. This page does not wire the emitted translator into `muro lower --from rust`, which keeps the Elixir lowering of PR #544. `Muro.Lower.RustVerified` is a separate entry point, and tests compare its output with that Elixir lowering.
 
 ## Pipeline and trust boundary
 
@@ -118,6 +118,7 @@ The book contains no `axiom` declarations and no `?` holes.
 
 - **The Rust lexer and parser** (`lib/muro/lower/rust/lexer.ex`, `lib/muro/lower/rust/parser.ex`), which turn Rust text into Elixir AST values.
 - **The Elixir AST adapter** (`Muro.Lower.RustVerified.adapt_items/1`), which maps parser tuples and lexical scopes into `PProg` and de Bruijn indices.
+- **The gap between `eval-target` and the Muro kernel:** `eval-target` is a written big-step model of the target terms. That it agrees with how `muro check` and the emitted code evaluate those terms is not proved.
 - **The target-term printer** (`Muro.Lower.RustVerified.print_tprog/3`), which turns `TProg` values into `.muro` source text. Syntax or typing bugs in the printer are caught when `muro check` runs on the generated `.muro` file, but semantic fidelity of printing is not proved.
 - **The gap between `eval-rust` and `rustc`:** `eval-rust` is our written specification of the Rust subset, not `rustc` itself. Round-trip tests against `rustc` remain necessary to validate that our semantics matches the Rust compiler.
 - **Muro's checker and Elixir emitter:** checking `rust-core.muro` and emitting its `run` definitions to Elixir rely on Muro's standard trusted computing base; see [How we know the checker is right](proofs.md) and [Limits](limits.md).

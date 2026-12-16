@@ -1,4 +1,4 @@
--- rust-core.muro — Verified Rust-to-Muro lowering core (first slice: issue #545).
+-- rust-core.muro: Verified Rust-to-Muro lowering core (first slice: issue #545).
 --
 -- Contains:
 --   1. First-slice Rust syntax (RExpr, RFn, RProg) and raw parser syntax (PExpr, PFn, PProg)
