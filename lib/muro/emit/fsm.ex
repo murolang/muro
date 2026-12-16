@@ -134,9 +134,131 @@ defmodule Muro.Emit.Fsm do
   end
 
   # The dual of each session a protocol jumps to with `dual`. The
-  # The pytest order checker reads this. Emitting Elixir does not.
+  # pytest order checker reads this. Emitting Elixir does not.
   @doc false
   def dual_table(st) when is_map(st), do: dual_templates(st)
+
+  @choreo_api ~w(g_init g_step g_done? g_expected g_trace)
+  @cfam_api ~w(cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace)
+  @all_api ~w(
+    init step down done? expected trace
+    g_init g_step g_done? g_expected g_trace
+    cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace
+  )
+
+  defp fsm_api do
+    Map.new(@all_api, fn key -> {key, "muro_fsm_" <> key} end)
+  end
+
+  # Public order-check function names for the combined Elixir module.
+  # The base names drop the `muro_fsm_` prefix (`init`, `step`, `down`,
+  # `done?`, `expected`, `trace`, `g_*`, `cf_*`). Each active name is
+  # claimed against `used` (emitted runs, repr codecs, and helpers) in a
+  # fixed order, taking `_2`, `_3`, ... on a clash so runs keep their names.
+  @doc false
+  def order_api(book, st, used) when is_list(book) and is_map(st) do
+    marked? = Enum.any?(book, &Muro.Fail.marked?/1)
+
+    keys =
+      ["init", "step"] ++
+        if(marked?, do: ["down"], else: []) ++
+        ["done?", "expected", "trace"] ++
+        if(st.globals != [], do: @choreo_api, else: []) ++
+        if(st.cfams != [], do: @cfam_api, else: [])
+
+    {api, _used} =
+      Enum.reduce(keys, {%{}, used}, fn key, {map, used} ->
+        {chosen, used} = claim_order_name(key, used)
+        {Map.put(map, key, chosen), used}
+      end)
+
+    api
+  end
+
+  defp claim_order_name(base, used) do
+    if String.ends_with?(base, "?") do
+      if MapSet.member?(used, base) do
+        stem = String.trim_trailing(base, "?")
+        bump_pred(stem, 2, used)
+      else
+        {base, MapSet.put(used, base)}
+      end
+    else
+      Muro.Emit.Name.claim(base, used)
+    end
+  end
+
+  defp bump_pred(stem, i, used) do
+    candidate = stem <> "_" <> Integer.to_string(i) <> "?"
+
+    if MapSet.member?(used, candidate) do
+      bump_pred(stem, i + 1, used)
+    else
+      {candidate, MapSet.put(used, candidate)}
+    end
+  end
+
+  # Order checks (session stepper, choreography monitor, choreography
+  # family, keyed family dispatcher) rendered to live inside the combined
+  # Elixir module beside the book's runs and repr codecs.
+  @doc false
+  def order_checks(module, book, st, names, opts \\ [])
+      when is_atom(module) and is_list(book) and is_map(st) and is_map(names) and is_list(opts) do
+    used = Keyword.get(opts, :used, MapSet.new())
+    clashes = Keyword.get(opts, :kernel_clashes, [])
+    api = order_api(book, st, used)
+    duals = dual_templates(st)
+    reprs = repr_names(book)
+    parent = inspect(module)
+    marked? = Enum.any?(book, &Muro.Fail.marked?/1)
+
+    interp =
+      interpreter(module, st, names, reprs, duals,
+        mode: :elixir,
+        api: api,
+        priv: "muro_order_",
+        marked: marked?,
+        kernel_clashes: clashes
+      )
+
+    child_blocks =
+      [
+        children(module, st, api),
+        global_children(parent, st, api),
+        cfam_children(parent, st, api),
+        family_source(module, st, api)
+      ]
+      |> Enum.map(&restore_kernel(&1, clashes))
+
+    parts =
+      [
+        "# Order checks. The transport stays with the host.",
+        interp
+        | child_blocks
+      ]
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n\n")
+
+    parts
+    |> gate(marked?)
+    |> region("choreo", st.globals != [])
+    |> region("cfam", st.cfams != [])
+    |> region("fsm_host", false)
+    |> clean_spacing()
+  end
+
+  defp restore_kernel(src, []), do: src
+
+  defp restore_kernel(src, _clashes) do
+    Regex.replace(~r/^(defmodule [A-Za-z0-9_]+ do\n)/m, src, "\\1  import Kernel\n")
+  end
+
+  defp clean_spacing(src) do
+    src
+    |> String.replace(~r/[ \t]+$/m, "")
+    |> String.replace(~r/\n{3,}/, "\n\n")
+  end
 
   defp plan(book, path, opts) do
     with {:ok, st} <- plan_sessions(book, path, opts),
@@ -360,14 +482,22 @@ defmodule Muro.Emit.Fsm do
     end)
   end
 
-  defp cfam_children(parent, st) do
+  defp cfam_children(parent, st, api) do
     st
     |> cfam_mods()
-    |> Enum.map_join("\n\n", fn {cfam, camel} -> cfam_child(parent, camel, cfam) end)
+    |> Enum.map_join("\n\n", fn {cfam, camel} -> cfam_child(parent, camel, cfam, api) end)
   end
 
-  defp cfam_child(parent, camel, %{name: name, plan: plan}) do
+  defp cfam_child(parent, camel, %{name: name, plan: plan}, api) do
     key = inspect(name)
+    cf_init = Map.get(api, "cf_init", "cf_init")
+    cf_shared = Map.get(api, "cf_shared", "cf_shared")
+    cf_step = Map.get(api, "cf_step", "cf_step")
+    cf_expected_shared = Map.get(api, "cf_expected_shared", "cf_expected_shared")
+    cf_expected = Map.get(api, "cf_expected", "cf_expected")
+    cf_done = Map.get(api, "cf_done?", "cf_done?")
+    cf_keys = Map.get(api, "cf_keys", "cf_keys")
+    cf_trace = Map.get(api, "cf_trace", "cf_trace")
 
     """
     defmodule #{camel} do
@@ -380,46 +510,46 @@ defmodule Muro.Emit.Fsm do
       opaque: thread it, compare it with ==, and do not depend on its shape.
       \"\"\"
 
-      def init, do: #{parent}.muro_fsm_cf_init(#{key})
+      def init, do: #{parent}.#{cf_init}(#{key})
 
       def step_shared(state, from, to, label) do
-        #{parent}.muro_fsm_cf_shared(#{key}, state, {from, to, label})
+        #{parent}.#{cf_shared}(#{key}, state, {from, to, label})
       end
 
       def step_shared(state, from, to, label, value) do
-        #{parent}.muro_fsm_cf_shared(#{key}, state, {from, to, label, value})
+        #{parent}.#{cf_shared}(#{key}, state, {from, to, label, value})
       end
 
       def choose_shared(state, role, label) do
-        #{parent}.muro_fsm_cf_shared(#{key}, state, {role, label})
+        #{parent}.#{cf_shared}(#{key}, state, {role, label})
       end
 
       def step(state, key, from, to, label) do
-        #{parent}.muro_fsm_cf_step(#{key}, state, key, {from, to, label})
+        #{parent}.#{cf_step}(#{key}, state, key, {from, to, label})
       end
 
       def step(state, key, from, to, label, value) do
-        #{parent}.muro_fsm_cf_step(#{key}, state, key, {from, to, label, value})
+        #{parent}.#{cf_step}(#{key}, state, key, {from, to, label, value})
       end
 
       def choose(state, key, role, label) do
-        #{parent}.muro_fsm_cf_step(#{key}, state, key, {role, label})
+        #{parent}.#{cf_step}(#{key}, state, key, {role, label})
       end
 
-      def expected_shared(state), do: #{parent}.muro_fsm_cf_expected_shared(#{key}, state)
+      def expected_shared(state), do: #{parent}.#{cf_expected_shared}(#{key}, state)
 
       def shared_done?(state), do: expected_shared(state) == :done
 
-      def expected(state, key), do: #{parent}.muro_fsm_cf_expected(#{key}, state, key)
+      def expected(state, key), do: #{parent}.#{cf_expected}(#{key}, state, key)
 
-      def done?(state, key), do: #{parent}.muro_fsm_cf_done?(#{key}, state, key)
+      def done?(state, key), do: #{parent}.#{cf_done}(#{key}, state, key)
 
-      def keys(state), do: #{parent}.muro_fsm_cf_keys(#{key}, state)
+      def keys(state), do: #{parent}.#{cf_keys}(#{key}, state)
 
-      def check_trace(trace), do: #{parent}.muro_fsm_cf_trace(#{key}, trace, false)
+      def check_trace(trace), do: #{parent}.#{cf_trace}(#{key}, trace, false)
 
       def check_trace(trace, opts) when is_list(opts) do
-        #{parent}.muro_fsm_cf_trace(#{key}, trace, Keyword.get(opts, :complete) == true)
+        #{parent}.#{cf_trace}(#{key}, trace, Keyword.get(opts, :complete) == true)
       end
     end
     """
@@ -444,13 +574,19 @@ defmodule Muro.Emit.Fsm do
     end)
   end
 
-  defp global_children(parent, st) do
+  defp global_children(parent, st, api) do
     st
     |> global_mods()
-    |> Enum.map_join("\n\n", fn {global, camel} -> global_child(parent, camel, global.name) end)
+    |> Enum.map_join("\n\n", fn {global, camel} -> global_child(parent, camel, global.name, api) end)
   end
 
-  defp global_child(parent, camel, key) do
+  defp global_child(parent, camel, key, api) do
+    g_init = Map.get(api, "g_init", "g_init")
+    g_step = Map.get(api, "g_step", "g_step")
+    g_done = Map.get(api, "g_done?", "g_done?")
+    g_expected = Map.get(api, "g_expected", "g_expected")
+    g_trace = Map.get(api, "g_trace", "g_trace")
+
     """
     defmodule #{camel} do
       @moduledoc \"\"\"
@@ -460,28 +596,28 @@ defmodule Muro.Emit.Fsm do
       and do not depend on its shape.
       \"\"\"
 
-      def init, do: #{parent}.muro_fsm_g_init(#{inspect(key)})
+      def init, do: #{parent}.#{g_init}(#{inspect(key)})
 
       def step(state, from, to, label) do
-        #{parent}.muro_fsm_g_step(#{inspect(key)}, state, {from, to, label})
+        #{parent}.#{g_step}(#{inspect(key)}, state, {from, to, label})
       end
 
       def step(state, from, to, label, value) do
-        #{parent}.muro_fsm_g_step(#{inspect(key)}, state, {from, to, label, value})
+        #{parent}.#{g_step}(#{inspect(key)}, state, {from, to, label, value})
       end
 
       def choose(state, role, label) do
-        #{parent}.muro_fsm_g_step(#{inspect(key)}, state, {role, label})
+        #{parent}.#{g_step}(#{inspect(key)}, state, {role, label})
       end
 
-      def done?(state), do: #{parent}.muro_fsm_g_done?(#{inspect(key)}, state)
+      def done?(state), do: #{parent}.#{g_done}(#{inspect(key)}, state)
 
-      def expected(state), do: #{parent}.muro_fsm_g_expected(#{inspect(key)}, state)
+      def expected(state), do: #{parent}.#{g_expected}(#{inspect(key)}, state)
 
-      def check_trace(trace), do: #{parent}.muro_fsm_g_trace(#{inspect(key)}, trace, false)
+      def check_trace(trace), do: #{parent}.#{g_trace}(#{inspect(key)}, trace, false)
 
       def check_trace(trace, opts) when is_list(opts) do
-        #{parent}.muro_fsm_g_trace(#{inspect(key)}, trace, Keyword.get(opts, :complete) == true)
+        #{parent}.#{g_trace}(#{inspect(key)}, trace, Keyword.get(opts, :complete) == true)
       end
     end
     """
@@ -1584,6 +1720,8 @@ defmodule Muro.Emit.Fsm do
     run_src = Emit.emit_private_runs(book, MapSet.to_list(runs))
     codec = repr_source(book, names)
     reprs = repr_names(book)
+    api = fsm_api()
+    marked? = Enum.any?(book, &Muro.Fail.marked?/1)
 
     text =
       """
@@ -1595,20 +1733,20 @@ defmodule Muro.Emit.Fsm do
 
       #{indent(codec, 2)}
 
-      #{indent(interpreter(module, st, names, reprs, duals), 2)}
+      #{indent(interpreter(module, st, names, reprs, duals, mode: :fsm, api: api, priv: "muro_fsm_", marked: marked?), 2)}
 
       #{indent(hosts(book), 2)}
 
-      #{indent(children(module, st), 2)}
+      #{indent(children(module, st, api), 2)}
 
-      #{indent(global_children(inspect(module), st), 2)}
+      #{indent(global_children(inspect(module), st, api), 2)}
 
-      #{indent(cfam_children(inspect(module), st), 2)}
+      #{indent(cfam_children(inspect(module), st, api), 2)}
       end
       """
 
     text =
-      case family_source(module, st) do
+      case family_source(module, st, api) do
         "" ->
           text
 
@@ -1620,9 +1758,10 @@ defmodule Muro.Emit.Fsm do
       end
 
     text
-    |> gate(Enum.any?(book, &Muro.Fail.marked?/1))
+    |> gate(marked?)
     |> region("choreo", st.globals != [])
     |> region("cfam", st.cfams != [])
+    |> region("fsm_host", true)
     |> Code.format_string!()
     |> IO.iodata_to_binary()
     |> Kernel.<>("\n")
@@ -1759,7 +1898,13 @@ defmodule Muro.Emit.Fsm do
 
   defp dual_targets(_, acc), do: acc
 
-  defp interpreter(_module, st, names, reprs, duals) do
+  defp interpreter(_module, st, names, reprs, duals, opts) do
+    mode = Keyword.get(opts, :mode, :fsm)
+    api = Keyword.get(opts, :api, fsm_api())
+    priv = Keyword.get(opts, :priv, "muro_fsm_")
+    marked? = Keyword.get(opts, :marked, false)
+    clashes = Keyword.get(opts, :kernel_clashes, [])
+
     sessions =
       Enum.map(st.sessions, fn sess ->
         entry = Map.fetch!(st.opened, sess.name)
@@ -1778,10 +1923,12 @@ defmodule Muro.Emit.Fsm do
     g_ends = Enum.map(st.globals, &{&1.name, &1.end_step})
     cfams = Enum.map(st.cfams, &{&1.name, {&1.plan, &1.preamble}})
 
-    """
+    template = """
     @doc false
     def muro_fsm_init(key, args) do
+      #||fsm_host
       _ = muro_fsm_host(key)
+      #||/fsm_host
 
       case muro_fsm_nats(key, args) do
         :ok ->
@@ -2685,9 +2832,9 @@ defmodule Muro.Emit.Fsm do
       if "Nat" in muro_fsm_reprs(), do: {:repr, inner, "Nat"}, else: inner
     end
 
-    #{take_fun(reprs)}
+    __MURO_TAKE__
 
-    #{from_host(reprs)}
+    __MURO_FROM_HOST__
 
     defp muro_fsm_payload?(:nat, n) when is_integer(n) and n >= 0, do: true
     defp muro_fsm_payload?(:bit, bit) when bit in [:b0, :b1], do: true
@@ -2917,7 +3064,7 @@ defmodule Muro.Emit.Fsm do
       end
     end
 
-    #{from_emitted(reprs)}
+    __MURO_FROM_EMITTED__
 
     defp muro_fsm_tag(value) when is_atom(value), do: Atom.to_string(value)
 
@@ -3012,32 +3159,32 @@ defmodule Muro.Emit.Fsm do
       List.to_tuple([atom | fields])
     end
 
-    #{calls(st, names)}
+    __MURO_CALLS__
 
-    defp muro_fsm_templates, do: #{table(Map.new(sessions))}
+    defp muro_fsm_templates, do: __MURO_TEMPLATES__
 
     #||fail
     # An empty literal map makes Map.get always return nil.
-    defp muro_fsm_fails, do: :maps.from_list(#{lit(Enum.sort(Map.to_list(fail_tables(st.book, st))))})
+    defp muro_fsm_fails, do: :maps.from_list(__MURO_FAILS__)
 
     #||/fail
-    defp muro_fsm_duals, do: #{lit(duals)}
+    defp muro_fsm_duals, do: __MURO_DUALS__
 
-    defp muro_fsm_ends, do: #{table(ends)}
+    defp muro_fsm_ends, do: __MURO_ENDS__
 
     defp muro_fsm_end(key), do: Map.get(muro_fsm_ends(), key, "")
 
     # An empty literal map makes Map.get always return its default.
-    defp muro_fsm_decls, do: :maps.from_list(#{lit(Enum.sort(Map.to_list(decls)))})
+    defp muro_fsm_decls, do: :maps.from_list(__MURO_DECLS__)
 
-    defp muro_fsm_reprs, do: #{lit(reprs)}
+    defp muro_fsm_reprs, do: __MURO_REPRS__
 
     #||choreo
     # A choreography is one global tree. The state is the rest of it.
     # The next event is the next interaction in the written order.
-    defp muro_fsm_globals, do: :maps.from_list(#{lit(Enum.sort(globals))})
+    defp muro_fsm_globals, do: :maps.from_list(__MURO_GLOBALS__)
 
-    defp muro_fsm_g_ends, do: :maps.from_list(#{lit(Enum.sort(g_ends))})
+    defp muro_fsm_g_ends, do: :maps.from_list(__MURO_G_ENDS__)
 
     defp muro_fsm_g_end(key), do: Map.get(muro_fsm_g_ends(), key, "")
 
@@ -3144,7 +3291,7 @@ defmodule Muro.Emit.Fsm do
     # is stepped once, before any key. A key that has not stepped is at
     # the end of the preamble. The state is the rest of the preamble and
     # the rest of each key's tree.
-    defp muro_fsm_cfams, do: :maps.from_list(#{lit(Enum.sort(cfams))})
+    defp muro_fsm_cfams, do: :maps.from_list(__MURO_CFAMS__)
 
     defp muro_fsm_cf_plan(fam), do: elem(Map.fetch!(muro_fsm_cfams(), fam), 0)
 
@@ -3299,14 +3446,14 @@ defmodule Muro.Emit.Fsm do
 
     #||/cfam
 
-    defp muro_fsm_source_to_safe, do: :maps.from_list(#{lit(Enum.sort(Map.to_list(safe.to)))})
+    defp muro_fsm_source_to_safe, do: :maps.from_list(__MURO_SOURCE_TO_SAFE__)
 
-    defp muro_fsm_safe_to_source, do: :maps.from_list(#{lit(Enum.sort(Map.to_list(safe.from)))})
+    defp muro_fsm_safe_to_source, do: :maps.from_list(__MURO_SAFE_TO_SOURCE__)
 
     # One host decode, at this boundary. The result is a source tag.
     # `muro_fsm_payload?` and `muro_fsm_to_emitted` read that tag and do
     # not decode it again.
-    #{admit_nat(reprs)}
+    __MURO_ADMIT_NAT__
     defp muro_fsm_admit(:bit, bit) when bit in [:b0, :b1], do: {:ok, bit}
     defp muro_fsm_admit(:bit, _), do: :error
     defp muro_fsm_admit(:unit, :tt), do: {:ok, :tt}
@@ -3386,6 +3533,145 @@ defmodule Muro.Emit.Fsm do
       case muro_fsm_from_host(ty, got) do
         {:ok, wire} -> muro_fsm_host_fields(tmpl, fields, dname, args, tag, [wire | acc])
         :error -> :error
+      end
+    end
+    """
+
+    template =
+      template
+      |> gate(marked?)
+      |> region("choreo", st.globals != [])
+      |> region("cfam", st.cfams != [])
+      |> region("fsm_host", mode == :fsm)
+      |> rewrite_fixed(mode, api, priv, clashes)
+
+    replacements = [
+      {"__MURO_TAKE__", rewrite_fixed(take_fun(reprs), mode, api, priv, clashes)},
+      {"__MURO_FROM_HOST__", from_host_rendered(reprs, mode, api, priv, clashes)},
+      {"__MURO_FROM_EMITTED__", rewrite_fixed(from_emitted(reprs), mode, api, priv, clashes)},
+      {"__MURO_ADMIT_NAT__", rewrite_fixed(admit_nat(reprs), mode, api, priv, clashes)},
+      {"__MURO_CALLS__", calls(st, names, priv)},
+      {"__MURO_TEMPLATES__", table(Map.new(sessions))},
+      {"__MURO_FAILS__", lit(Enum.sort(Map.to_list(fail_tables(st.book, st))))},
+      {"__MURO_DUALS__", lit(duals)},
+      {"__MURO_ENDS__", table(ends)},
+      {"__MURO_DECLS__", lit(Enum.sort(Map.to_list(decls)))},
+      {"__MURO_REPRS__", lit(reprs)},
+      {"__MURO_GLOBALS__", lit(Enum.sort(globals))},
+      {"__MURO_G_ENDS__", lit(Enum.sort(g_ends))},
+      {"__MURO_CFAMS__", lit(Enum.sort(cfams))},
+      {"__MURO_SOURCE_TO_SAFE__", lit(Enum.sort(Map.to_list(safe.to)))},
+      {"__MURO_SAFE_TO_SOURCE__", lit(Enum.sort(Map.to_list(safe.from)))}
+    ]
+
+    Enum.reduce(replacements, template, fn {marker, value}, acc ->
+      String.replace(acc, marker, value)
+    end)
+  end
+
+  defp rewrite_fixed(src, :fsm, _api, _priv, _clashes), do: src
+
+  defp rewrite_fixed(src, :elixir, api, priv, clashes) do
+    src
+    |> rename_order_idents(api, priv)
+    |> qualify_kernel_clashes(clashes)
+  end
+
+  defp rename_order_idents(src, api, priv) do
+    Regex.replace(~r/\bmuro_fsm_([a-z0-9_]+[?!]?)/, src, fn _whole, rest ->
+      case Map.fetch(api, rest) do
+        {:ok, name} -> name
+        :error -> priv <> rest
+      end
+    end)
+  end
+
+  @kernel_guard_funs ~w(
+    elem is_atom is_binary is_integer is_list is_map is_nil is_tuple
+    length map_size tuple_size
+  )a
+
+  defp qualify_kernel_clashes(src, []), do: src
+
+  defp qualify_kernel_clashes(src, clashes) do
+    names = MapSet.new(clashes, &elem(&1, 0))
+
+    src =
+      Enum.reduce(@kernel_guard_funs, src, fn fun, acc ->
+        if MapSet.member?(names, fun) do
+          Regex.replace(~r/(?<!\.)\b#{fun}\(/, acc, "Kernel.#{fun}(")
+        else
+          acc
+        end
+      end)
+
+    src =
+      if MapSet.member?(names, :raise) do
+        Regex.replace(~r/(?<!\.)\braise ArgumentError, /, src, "Kernel.raise ArgumentError, ")
+      else
+        src
+      end
+
+    if {:if, 2} in clashes do
+      Regex.replace(~r/(?<!\.)\bif /, src, "Kernel.if ")
+    else
+      src
+    end
+  end
+
+  defp from_host_rendered(reprs, :fsm, _api, _priv, _clashes), do: from_host(reprs)
+
+  defp from_host_rendered([], :elixir, api, priv, clashes) do
+    rewrite_fixed(from_host([]), :elixir, api, priv, clashes)
+  end
+
+  defp from_host_rendered(reprs, :elixir, api, priv, clashes) do
+    clauses =
+      Enum.map(reprs, fn name ->
+        fun = "decode_" <> snake(name)
+
+        from_host_clause(name)
+        |> rewrite_fixed(:elixir, api, priv, clashes)
+        |> String.replace("__MURO_REPR_FUN__", fun)
+        |> String.replace("__MURO_REPR_NAME__", inspect(name))
+      end)
+
+    fallback = rewrite_fixed(from_host([]), :elixir, api, priv, clashes)
+
+    "# This is the only place that knows decode_<type>/1 returns {:ok, value, table}.\n" <>
+      "# A type with no repr is admitted below: one host decode, then a source tag.\n" <>
+      Enum.join(clauses, "\n") <> "\n" <> fallback
+  end
+
+  defp from_host_clause("Nat") do
+    """
+    defp muro_fsm_from_host(:nat, value) do
+      case __MURO_REPR_FUN__(value) do
+        {:ok, decoded, _table} ->
+          case muro_fsm_from_emitted(decoded, :nat) do
+            {:ok, wire} -> {:ok, wire}
+            _ -> :error
+          end
+
+        _ ->
+          :error
+      end
+    end
+    """
+  end
+
+  defp from_host_clause(_name) do
+    """
+    defp muro_fsm_from_host({:dat, __MURO_REPR_NAME__, []}, value) do
+      case __MURO_REPR_FUN__(value) do
+        {:ok, decoded, _table} ->
+          case muro_fsm_from_emitted(decoded, {:dat, __MURO_REPR_NAME__, []}) do
+            {:ok, wire} -> {:ok, wire}
+            _ -> :error
+          end
+
+        _ ->
+          :error
       end
     end
     """
@@ -3579,16 +3865,17 @@ defmodule Muro.Emit.Fsm do
     }
   end
 
-  defp calls(st, names) do
+  defp calls(st, names, priv) do
     clauses =
       st.results
       |> Enum.sort_by(fn {fname, _cod} -> fname end)
       |> Enum.map(fn {fname, _cod} ->
         fun = Map.fetch!(names, fname)
-        "defp muro_fsm_call(#{inspect(fname)}, arg), do: #{fun}(arg)"
+        "defp #{priv}call(#{inspect(fname)}, arg), do: #{fun}(arg)"
       end)
 
-    Enum.join(clauses ++ [call_fallback()], "\n")
+    fallback = String.replace(call_fallback(), "muro_fsm_call", "#{priv}call")
+    Enum.join(clauses ++ [fallback], "\n")
   end
 
   defp call_fallback do
@@ -3629,7 +3916,7 @@ defmodule Muro.Emit.Fsm do
   # emitted text the same in every VM.
   defp lit(term), do: Muro.Emit.Order.inspect(term)
 
-  defp children(module, st) do
+  defp children(module, st, api) do
     parent = inspect(module)
     aliases = Emit.elixir_modules(Enum.map(st.sessions, & &1.name))
     ends = session_dispatchers(st)
@@ -3638,13 +3925,18 @@ defmodule Muro.Emit.Fsm do
       Enum.map(st.sessions, fn sess ->
         camel = Map.fetch!(aliases, sess.name)
         entry = Map.fetch!(st.opened, sess.name)
-        child(module, parent, camel, sess.name, entry.params, Map.get(ends, sess.name))
+        child(module, parent, camel, sess.name, entry.params, Map.get(ends, sess.name), api)
       end)
 
     Enum.join(mods, "\n\n")
   end
 
-  defp child(module, parent, camel, key, params, finish) do
+  defp child(module, parent, camel, key, params, finish, api) do
+    step = Map.fetch!(api, "step")
+    down = Map.get(api, "down", "down")
+    done = Map.fetch!(api, "done?")
+    expected = Map.fetch!(api, "expected")
+
     """
     defmodule #{camel} do
       @moduledoc \"\"\"
@@ -3652,45 +3944,48 @@ defmodule Muro.Emit.Fsm do
       with ==, and do not depend on its shape.#{finish_blurb(finish)}
       \"\"\"
 
-      #{init_fun(parent, key, params)}
+    #{indent(init_fun(parent, key, params, api), 2)}
 
       def unquote(:send)(state, value) do
-        #{parent}.muro_fsm_step(#{inspect(key)}, :send, state, value)
+        #{parent}.#{step}(#{inspect(key)}, :send, state, value)
       end
 
       def recv(state, value) do
-        #{parent}.muro_fsm_step(#{inspect(key)}, :recv, state, value)
+        #{parent}.#{step}(#{inspect(key)}, :recv, state, value)
       end
 
       #||fail
       def down(state) do
-        #{parent}.muro_fsm_down(#{inspect(key)}, state, nil)
+        #{parent}.#{down}(#{inspect(key)}, state, nil)
       end
 
       def down(state, reason) do
-        #{parent}.muro_fsm_down(#{inspect(key)}, state, {:reason, reason})
+        #{parent}.#{down}(#{inspect(key)}, state, {:reason, reason})
       end
 
       #||/fail
-      def done?(state), do: #{parent}.muro_fsm_done?(#{inspect(key)}, state)
+      def done?(state), do: #{parent}.#{done}(#{inspect(key)}, state)
 
-      def expected(state), do: #{parent}.muro_fsm_expected(#{inspect(key)}, state)
+      def expected(state), do: #{parent}.#{expected}(#{inspect(key)}, state)
 
-      #{trace_fun(parent, key, params)}
+    #{indent(trace_fun(parent, key, params, api), 2)}
 
-      #{finish_src(module, parent, key, finish)}
+    #{indent(finish_src(module, parent, key, finish, api), 2)}
     end
     """
   end
 
-  defp init_fun(parent, key, []) do
+  defp init_fun(parent, key, [], api) do
+    init = Map.fetch!(api, "init")
+
     """
-    def init, do: #{parent}.muro_fsm_init(#{inspect(key)}, [])
+    def init, do: #{parent}.#{init}(#{inspect(key)}, [])
     """
     |> String.trim()
   end
 
-  defp init_fun(parent, key, params) do
+  defp init_fun(parent, key, params, api) do
+    init = Map.fetch!(api, "init")
     args = Enum.map(1..length(params), &"a#{&1}")
     guard = Enum.map_join(args, " and ", &"is_integer(#{&1}) and #{&1} >= 0")
 
@@ -3707,7 +4002,7 @@ defmodule Muro.Emit.Fsm do
 
     """
     def init(#{Enum.join(args, ", ")}) when #{guard} do
-      #{parent}.muro_fsm_init(#{inspect(key)}, [#{Enum.join(args, ", ")}])
+      #{parent}.#{init}(#{inspect(key)}, [#{Enum.join(args, ", ")}])
     end
 
     def init(#{Enum.join(args, ", ")}) do
@@ -3718,26 +4013,29 @@ defmodule Muro.Emit.Fsm do
     """
   end
 
-  defp trace_fun(parent, key, []) do
+  defp trace_fun(parent, key, [], api) do
+    trace = Map.fetch!(api, "trace")
+
     """
     def check_trace(trace) when is_list(trace) do
-      #{parent}.muro_fsm_trace(#{inspect(key)}, [], trace, false)
+      #{parent}.#{trace}(#{inspect(key)}, [], trace, false)
     end
 
     def check_trace(trace, opts) when is_list(trace) and is_list(opts) do
-      #{parent}.muro_fsm_trace(#{inspect(key)}, [], trace, Keyword.get(opts, :complete) == true)
+      #{parent}.#{trace}(#{inspect(key)}, [], trace, Keyword.get(opts, :complete) == true)
     end
     """
   end
 
-  defp trace_fun(parent, key, _params) do
+  defp trace_fun(parent, key, _params, api) do
+    trace = Map.fetch!(api, "trace")
     msg = "session #{key}: check_trace requires args: [...]"
 
     """
     def check_trace(trace, opts) when is_list(trace) and is_list(opts) do
       case Keyword.fetch(opts, :args) do
         {:ok, args} when is_list(args) ->
-          #{parent}.muro_fsm_trace(#{inspect(key)}, args, trace, Keyword.get(opts, :complete) == true)
+          #{parent}.#{trace}(#{inspect(key)}, args, trace, Keyword.get(opts, :complete) == true)
 
         _ ->
           raise ArgumentError, #{inspect(msg)}
@@ -3845,14 +4143,18 @@ defmodule Muro.Emit.Fsm do
     " Where more than one family uses this end, `finish` returns `{:error, {:family, names, form}}` once the session is at `done` and does not resolve. `form` is `finish(family_state, id, session_state, step)` on the family child."
   end
 
-  defp finish_src(_module, _parent, _key, nil), do: ""
+  defp finish_src(_module, _parent, _key, nil, _api), do: ""
 
   # `muro_fsm_step/4` and `muro_fsm_down/3` return `{:ok, _}` or
   # `{:error, _}`. `landed` and `stepped` match those two shapes. A
   # further clause is unused, and `mix compile --warnings-as-errors`
   # refuses it on Elixir 1.18 and 1.20.
-  defp finish_src(module, parent, key, camels) do
+  defp finish_src(module, parent, key, camels, api) do
     shown = inspect(key)
+    step = Map.fetch!(api, "step")
+    down = Map.get(api, "down", "down")
+    done = Map.fetch!(api, "done?")
+    expected = Map.fetch!(api, "expected")
 
     """
     def finish(session_state, family_state, id) do
@@ -3893,38 +4195,38 @@ defmodule Muro.Emit.Fsm do
 
     #{finish_commit(module, camels)}
     defp ended(session_state) do
-      if #{parent}.muro_fsm_done?(#{shown}, session_state) do
+      if #{parent}.#{done}(#{shown}, session_state) do
         {:ok, session_state}
       else
-        {:error, {:unfinished, #{parent}.muro_fsm_expected(#{shown}, session_state)}}
+        {:error, {:unfinished, #{parent}.#{expected}(#{shown}, session_state)}}
       end
     end
 
     defp land(session_state, {:send, value}) do
-      landed(#{parent}.muro_fsm_step(#{shown}, :send, session_state, value))
+      landed(#{parent}.#{step}(#{shown}, :send, session_state, value))
     end
 
     defp land(session_state, {:recv, value}) do
-      landed(#{parent}.muro_fsm_step(#{shown}, :recv, session_state, value))
+      landed(#{parent}.#{step}(#{shown}, :recv, session_state, value))
     end
 
     #||fail
     defp land(session_state, :down) do
-      landed(#{parent}.muro_fsm_down(#{shown}, session_state, nil))
+      landed(#{parent}.#{down}(#{shown}, session_state, nil))
     end
 
     defp land(session_state, {:down, reason}) do
-      landed(#{parent}.muro_fsm_down(#{shown}, session_state, {:reason, reason}))
+      landed(#{parent}.#{down}(#{shown}, session_state, {:reason, reason}))
     end
 
     #||/fail
     defp land(_session_state, other), do: {:error, {:step, other}}
 
     defp landed({:ok, next}) do
-      if #{parent}.muro_fsm_done?(#{shown}, next) do
+      if #{parent}.#{done}(#{shown}, next) do
         {:ok, next}
       else
-        {:error, {:unfinished, #{parent}.muro_fsm_expected(#{shown}, next)}}
+        {:error, {:unfinished, #{parent}.#{expected}(#{shown}, next)}}
       end
     end
 
@@ -3954,13 +4256,13 @@ defmodule Muro.Emit.Fsm do
     """
   end
 
-  defp family_source(module, st) do
+  defp family_source(module, st, api) do
     parent = inspect(module)
 
     st
     |> family_mods()
     |> Enum.map_join("\n\n", fn {fam, camel} ->
-      dispatcher(fam, camel, parent, family_parties(st, fam))
+      dispatcher(fam, camel, parent, family_parties(st, fam), api)
     end)
   end
 
@@ -4019,13 +4321,17 @@ defmodule Muro.Emit.Fsm do
   # `resolved`. `:rerun` reads that one open row and returns the same
   # state, so a held row of the key stays held. It does not call
   # `take_released`. The session key is the one this meeting's ends use.
-  defp family_finish(parent, parties) do
+  defp family_finish(parent, parties, api) do
     sessions =
       parties
       |> Enum.map(fn {_atom, session, _arity} -> session end)
       |> Enum.uniq()
 
     keys = Enum.map_join(sessions, ", ", &inspect/1)
+    step = Map.fetch!(api, "step")
+    down = Map.get(api, "down", "down")
+    done = Map.fetch!(api, "done?")
+    expected = Map.fetch!(api, "expected")
 
     """
     def finish(state, id, session_state) do
@@ -4093,10 +4399,10 @@ defmodule Muro.Emit.Fsm do
     defp ended(session_state) do
       case session_key(session_state) do
         key when key in [#{keys}] ->
-          if #{parent}.muro_fsm_done?(key, session_state) do
+          if #{parent}.#{done}(key, session_state) do
             {:ok, session_state}
           else
-            {:error, {:unfinished, #{parent}.muro_fsm_expected(key, session_state)}}
+            {:error, {:unfinished, #{parent}.#{expected}(key, session_state)}}
           end
 
         _ ->
@@ -4112,30 +4418,30 @@ defmodule Muro.Emit.Fsm do
     end
 
     defp land_at(key, session_state, {:send, value}) do
-      landed(key, #{parent}.muro_fsm_step(key, :send, session_state, value))
+      landed(key, #{parent}.#{step}(key, :send, session_state, value))
     end
 
     defp land_at(key, session_state, {:recv, value}) do
-      landed(key, #{parent}.muro_fsm_step(key, :recv, session_state, value))
+      landed(key, #{parent}.#{step}(key, :recv, session_state, value))
     end
 
     #||fail
     defp land_at(key, session_state, :down) do
-      landed(key, #{parent}.muro_fsm_down(key, session_state, nil))
+      landed(key, #{parent}.#{down}(key, session_state, nil))
     end
 
     defp land_at(key, session_state, {:down, reason}) do
-      landed(key, #{parent}.muro_fsm_down(key, session_state, {:reason, reason}))
+      landed(key, #{parent}.#{down}(key, session_state, {:reason, reason}))
     end
 
     #||/fail
     defp land_at(_key, _session_state, other), do: {:error, {:step, other}}
 
     defp landed(key, {:ok, next}) do
-      if #{parent}.muro_fsm_done?(key, next) do
+      if #{parent}.#{done}(key, next) do
         {:ok, next}
       else
-        {:error, {:unfinished, #{parent}.muro_fsm_expected(key, next)}}
+        {:error, {:unfinished, #{parent}.#{expected}(key, next)}}
       end
     end
 
@@ -4153,7 +4459,11 @@ defmodule Muro.Emit.Fsm do
   end
 
   # Same results as `finish_src`: no catch-all on `stepped`.
-  defp dispatcher(family, camel, parent, parties) do
+  defp dispatcher(family, camel, parent, parties, api) do
+    init = Map.fetch!(api, "init")
+    step = Map.fetch!(api, "step")
+    down = Map.get(api, "down", "down")
+    done = Map.fetch!(api, "done?")
     rules =
       family.rules
       |> Enum.flat_map(fn
@@ -4323,7 +4633,8 @@ defmodule Muro.Emit.Fsm do
         end
       end
 
-      #{family_finish(parent, parties)}
+    #{indent(family_finish(parent, parties, api), 2)}
+
       def check_trace(trace) when is_list(trace), do: walk(new(), %{}, trace, 0)
       def check_trace(other), do: {:error, {:trace, other}}
 
@@ -4734,7 +5045,7 @@ defmodule Muro.Emit.Fsm do
               true ->
                 state =
                   case prev do
-                    nil -> #{parent}.muro_fsm_init(session, [])
+                    nil -> #{parent}.#{init}(session, [])
                     {_session, stored} -> stored
                   end
 
@@ -4747,20 +5058,20 @@ defmodule Muro.Emit.Fsm do
       end
 
       defp apply_end(session, state, {:send, value}) do
-        stepped(#{parent}.muro_fsm_step(session, :send, state, value))
+        stepped(#{parent}.#{step}(session, :send, state, value))
       end
 
       defp apply_end(session, state, {:recv, value}) do
-        stepped(#{parent}.muro_fsm_step(session, :recv, state, value))
+        stepped(#{parent}.#{step}(session, :recv, state, value))
       end
 
       #||fail
       defp apply_end(session, state, :down) do
-        stepped(#{parent}.muro_fsm_down(session, state, nil))
+        stepped(#{parent}.#{down}(session, state, nil))
       end
 
       defp apply_end(session, state, {:down, reason}) do
-        stepped(#{parent}.muro_fsm_down(session, state, {:reason, reason}))
+        stepped(#{parent}.#{down}(session, state, {:reason, reason}))
       end
 
       #||/fail
@@ -4769,7 +5080,7 @@ defmodule Muro.Emit.Fsm do
       defp stepped({:ok, next}), do: {:ok, next}
       defp stepped({:error, reason}), do: {:error, reason}
 
-      defp at_done?({session, state}), do: #{parent}.muro_fsm_done?(session, state)
+      defp at_done?({session, state}), do: #{parent}.#{done}(session, state)
 
       defp live(disp, id) do
         case Map.fetch(disp.id, id) do
