@@ -196,6 +196,11 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: beam.md
+    slug: beam
+    title: BEAM lowering
+    summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
+    section: Tools
   - file: check-json.md
     slug: check-json
     title: Check JSON
