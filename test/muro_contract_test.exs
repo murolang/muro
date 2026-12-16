@@ -568,7 +568,7 @@ defmodule Muro.ContractTest do
     assert msg =~ "opens:"
   end
 
-  test "elixir and the other backends omit the contract" do
+  test "elixir emits the contract on its family dispatcher and the other backends omit it" do
     path =
       write!(
         slots(contract: :assert, redeliver: true) <>
@@ -576,9 +576,10 @@ defmodule Muro.ContractTest do
       )
 
     assert {:ok, elixir} = Muro.emit_file(path, Book)
-    refute elixir =~ "idempotent"
-    refute elixir =~ "in_order"
-    refute elixir =~ "defmodule Slots"
+    assert elixir =~ "defmodule Slots"
+    assert elixir =~ ":idempotent_init"
+    assert elixir =~ ":in_order"
+    assert elixir =~ ":dense"
 
     for emit <- [
           &Muro.emit_c/1,

@@ -76,6 +76,7 @@ Turn the check off with `MURO_NO_UPDATE_CHECK=1`. The same values turn `CI` off.
 ```
 muro check [path.muro ...] [--fuel N]
 muro check --expect-refused NAME [--against PATH] path.muro
+muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
 muro emit path.muro [--backend elixir|c|rust|zig|asm|otp|js|python|go|lean|haskell|bend|mbi|fsm|exunit|pytest|rust-test|csharp-test|fsharp-test|family-json|mermaid|wgsl] [--node NAME] [--imports] [--prefix TEXT] [--impl MODULE] [--package NAME] [--namespace NAME] [--fuel N] [--runtime-module PATH] [--emit-runtime] [--no-judge] [--out DIR] [--haskell-linear] [--asm-skip-unsupported] [--asm-prefix TEXT] [--checker-only]
 muro gen
 muro gen --check
@@ -99,6 +100,8 @@ Each command takes the same flags as its Mix task and prints the same lines. Whe
 `muro fill path.muro --def name` writes one definition body by search. The body starts as `?`. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`, and it certifies nothing beyond the checker. The page is [Fill](fill.md).
 
 `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. `--limit` defaults to 16 and `--max-steps` defaults to 32. The page is [Traces](trace.md).
+
+`muro run path.muro DEF [ARGS...]` checks the book first, then evaluates the named public `run` definition on literal arguments by compiling the emitted Elixir module in-process and prints its value. `--decimal N` formats rational (`Rq`, `Q`) and interval (`Iv`) results to `N` decimal places on the host with exact integer arithmetic, rounding interval bounds outward (lower bound down, upper bound up). The page is [Run](run.md).
 
 The executable never compiles a host application and never starts one. That holds outside a Mix project and inside one. A suite that calls an `impl:` keeps using `mix muro.*`, because that suite needs the host compiled. The executable does not load a Mix project, so a lone `:muro` key in `mix.exs` is not a manifest for it. Write `muro.exs` or `muro.toml`. `muro init` in a directory with `mix.exs` writes `muro.exs`.
 
