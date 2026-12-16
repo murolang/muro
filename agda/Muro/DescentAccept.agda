@@ -35,7 +35,7 @@
 -- from checkSig and FragSig). GoodSig.tel is needed only for match on
 -- declared data (mData), so instParams agrees with instTel, clashes
 -- yields Clash, and checkBr agrees with Arm; mData-needs-tel exhibits
--- a FragSig book accepted by check at [self] whose mData body has no
+-- a FragSig signature accepted by check at [self] whose mData body has no
 -- At derivation. Outside mData (hasMData iw ≡ false, covering #417's
 -- fragment together with constructor spines, dty, ctor, mEmp, mUnit,
 -- products, pairs, letp, identity, and rewrite), accepted-single-frag
