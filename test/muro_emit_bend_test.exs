@@ -452,6 +452,9 @@ defmodule Muro.EmitBendTest do
     assert render_text("opaque_ctor.muro", opaque_ctor_src()) ==
              {:error, "bend: unsupported opaque in bad"}
 
+    assert render_text("opaque_let_ctor.muro", opaque_let_ctor_src()) ==
+             {:error, "bend: unsupported opaque in bad"}
+
     assert render_text("opaque_ctor_in_scope.muro", opaque_ctor_in_scope_src()) ==
              {:error, "bend: unsupported opaque in bad"}
 
@@ -913,6 +916,17 @@ defmodule Muro.EmitBendTest do
 
     def bad : run Nat :=
       (λ (xs : MyList) → 0) nil
+    """
+  end
+
+  defp opaque_let_ctor_src do
+    """
+    import "std:list.muro"
+
+    def MyOr : spec Type := Or Nat Bool
+
+    def bad : run Nat :=
+      (λ (o : MyOr) → 0) (yes 0)
     """
   end
 

@@ -2247,6 +2247,10 @@ defmodule Muro.Emit.Bend do
     val_expected = if lay in [:opaque, nil], do: nil, else: lay
     {vstmts, vexpr, st} = emit_stmts(st, val, val_expected)
     lay = refine_lay(st.env, val_expected, result_lay(st, val, %{}))
+
+    if lay not in [:opaque, nil] and not complete_lay?(st.env, lay),
+      do: bend!("unsupported opaque in #{st.fun}")
+
     if lay not in [:opaque, nil], do: check_lay_kinds!(st.env, lay, st.fun)
     {mark, st} = plus_mark(st, name, grade, lay, body)
     {b, st} = bind_name(st, name)
