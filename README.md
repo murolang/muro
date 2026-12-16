@@ -168,6 +168,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 mise use -g github:murolang/muro@0.28.12
 muro check path.muro
 muro check --json path.muro
+muro run examples/half_ok.muro half 8
 ```
 
 **Mix archive**, in any directory:
@@ -219,7 +220,7 @@ The book is [`manual/`](manual/index.md). [muro-lang.dev/docs](https://muro-lang
 - **Language.** [Marks](https://muro-lang.dev/docs/marks) · [The wall](https://muro-lang.dev/docs/wall) · [Terms](https://muro-lang.dev/docs/language) · [Grammar](https://muro-lang.dev/docs/grammar) · [Library](https://muro-lang.dev/docs/library) · [Reals](https://muro-lang.dev/docs/reals) · [GPU](https://muro-lang.dev/docs/gpu)
 - **Protocols.** [Sessions](https://muro-lang.dev/docs/sessions) · [Temporal](https://muro-lang.dev/docs/temporal) · [Choreography](https://muro-lang.dev/docs/choreography) · [State machines](https://muro-lang.dev/docs/fsm)
 - **Backends.** [Emit](https://muro-lang.dev/docs/emit) · [GPU](https://muro-lang.dev/docs/gpu) · [Go](https://muro-lang.dev/docs/go) · [Haskell](https://muro-lang.dev/docs/haskell) · [V](https://muro-lang.dev/docs/v) · [Bend](https://muro-lang.dev/docs/bend) · [MBI](https://muro-lang.dev/docs/mbi)
-- **Reference.** [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs) · [Ownership](https://muro-lang.dev/docs/ownership)
+- **Reference.** [Run](https://muro-lang.dev/docs/run) · [Limits](https://muro-lang.dev/docs/limits) · [How we know](https://muro-lang.dev/docs/proofs) · [Ownership](https://muro-lang.dev/docs/ownership)
 
 ## Contributing
 
