@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
 
