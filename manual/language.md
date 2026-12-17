@@ -411,6 +411,8 @@ withBuf E n init R (λ (b : Buf E) → body)
 
 The buffer is affine. `+ (b : Buf E)` is refused, and so is `+` on a data type whose live constructor field holds a buffer. A `sliceFold`, `bytesFold`, or `unfold` step that captures a buffer is refused. Thread the buffer through the accumulator.
 
+A data type is `Data` only when every live constructor field is `Data`. A field whose type is a function is copyable, and `+` on a wrapper of that field is still refused. A `data` declaration that stores a `Stream` is accepted. Using that type where `Data` is required (`+`, a `:reuse` binder, or the payload of `Opt`) is refused.
+
 `Buf` written as a value is `no promotion: Buf is an erased term`. An element type other than those four words is `Buf element type must be U8, U32, U64, or I64`. A session payload of `Buf` is `ill-formed payload`. A `repr` of `Buf` is `repr: unsupported type Buf`.
 
 C lowers the buffer to a two-word value `{ T *p; size_t n; }` and frees it when `withBuf` returns. The other execution backends refuse a buffer term by name. The page is [Emit](emit.md). `examples/levenshtein_buf.muro` is Wagner-Fischer edit distance on one `Buf U32` row.

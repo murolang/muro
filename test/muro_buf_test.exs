@@ -667,6 +667,176 @@ defmodule Muro.BufTest do
       assert Enum.any?(errs, &String.contains?(&1, "capture b contains a buffer"))
     end
 
+    test "a polymorphic data type instantiated at Buf keeps the buffer in its layout" do
+      src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      data Wrap (A : Type) : Type where
+        wrap : Box A → Wrap A
+
+      data Hold (A : Type) : Type where
+        hold : A → Hold A
+
+      def idb : run Π (x : Box (Buf U32)) → Box (Buf U32) :=
+        λ (x : Box (Buf U32)) → x
+
+      def idn : run Π (x : Box Nat) → Box Nat :=
+        λ (x : Box Nat) → x
+
+      def mk : run Π (b : Buf U32) → Box (Buf U32) :=
+        λ (b : Buf U32) → box b
+
+      def nest : run Π (b : Buf U32) → Wrap (Buf U32) :=
+        λ (b : Buf U32) → wrap (box b)
+
+      def pass : run Π (x : Box (Buf U32)) → Hold (Box (Buf U32)) :=
+        λ (x : Box (Buf U32)) → hold x
+      """
+
+      {book, {:ok, funs}} = check_and_elab(src)
+      assert :ok = Muro.IR.Check.check(funs, book: book)
+
+      idb = Enum.find(funs, &(&1.name == "idb"))
+      idn = Enum.find(funs, &(&1.name == "idn"))
+      mk = Enum.find(funs, &(&1.name == "mk"))
+      nest = Enum.find(funs, &(&1.name == "nest"))
+      pass = Enum.find(funs, &(&1.name == "pass"))
+      box_buf = {:data, "Box", [{:buf, :u32}]}
+
+      assert [{"x", ^box_buf, :affine}] = idb.params
+      assert ^box_buf = idb.ret
+      assert [{"x", {:data, "Box"}, :affine}] = idn.params
+      assert {:data, "Box"} = idn.ret
+      assert {:data, "Wrap", [{:buf, :u32}]} = nest.ret
+      assert {:data, "Hold", [^box_buf]} = pass.ret
+
+      assert Muro.IR.Rep.type_layout(book, pi_dom(def_type(book, "idb"))) == box_buf
+      assert Muro.IR.Rep.type_layout(book, pi_dom(def_type(book, "idn"))) == {:data, "Box"}
+      assert Muro.IR.Check.contains_buf_lay?(box_buf, %{book: book})
+      refute Muro.IR.Check.contains_buf_lay?({:data, "Box"}, %{book: book})
+      refute Muro.IR.Check.contains_buf_lay?({:data, "List"}, %{book: book})
+
+      assert :ok = Muro.IR.Check.check(Muro.IR.Anf.funs(funs, book: book), book: book)
+
+      shared = Muro.IR.Share.funs(funs, book: book)
+      assert :ok = Muro.IR.Check.check(shared, book: book)
+      assert Enum.find(shared, &(&1.name == "idb")).body == idb.body
+
+      reuse_param = [
+        %{
+          name: "bad_param",
+          export: true,
+          params: [{"x", box_buf, :reuse}],
+          ret: :u64,
+          body: {:wrd, :u64, {:lit, :u64, 0}, []}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(reuse_param)
+      assert Enum.any?(errs, &String.contains?(&1, "buffer layout with :reuse grade"))
+
+      reuse_let = [
+        %{
+          name: "bad_let",
+          export: true,
+          params: [{"x", box_buf, :affine}],
+          ret: :u64,
+          body: {:let, "y", box_buf, :reuse, {:var, "x"}, {:wrd, :u64, {:lit, :u64, 0}, []}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(reuse_let)
+      assert Enum.any?(errs, &String.contains?(&1, "buffer layout with :reuse grade"))
+
+      escape = [
+        %{
+          name: "bad_escape",
+          export: true,
+          params: [],
+          ret: box_buf,
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine, {:con, "Box", "box", [{:var, "b"}]}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(escape, book: book)
+      assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+
+      escape_match = [
+        %{
+          name: "bad_match",
+          export: true,
+          params: [],
+          ret: {:buf, :u32},
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine,
+             {:match, {:con, "Box", "box", [{:var, "b"}]}, [{:arm, "box", ["p"], {:var, "p"}}]}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(escape_match, book: book)
+      assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+
+      caller = %{
+        name: "call_box",
+        export: true,
+        params: [{"x", box_buf, :affine}],
+        ret: :u64,
+        body: {:call, "use", [{:call, "idb", [{:var, "x"}]}]}
+      }
+
+      anf = Muro.IR.Anf.funs([idb, caller])
+      anf_caller = Enum.find(anf, &(&1.name == "call_box"))
+      assert {:let, _, ^box_buf, :affine, {:call, "idb", _}, _} = find_let(anf_caller.body)
+
+      assert mk.ret == box_buf
+
+      dir = Path.join(System.tmp_dir!(), "muro_buf_poly_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      path = Path.join(dir, "poly.muro")
+
+      File.write!(path, """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def idb : run Π (x : Box (Buf U32)) → Box (Buf U32) :=
+        λ (x : Box (Buf U32)) → x
+
+      def idn : run Π (x : Box Nat) → Box Nat :=
+        λ (x : Box Nat) → x
+      """)
+
+      assert {:ok, [header, cpath]} = Muro.emit_c(path, nif: false)
+      text = File.read!(header)
+      sig = text |> String.split("\n") |> Enum.filter(&(&1 =~ "idb")) |> Enum.join("\n")
+      assert sig =~ "Box"
+      refute sig =~ "void *"
+
+      {out, status} =
+        System.cmd("cc", ["-Wall", "-Wextra", "-Werror", "-std=c11", "-c", cpath],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+    end
+
+    defp def_type(book, name) do
+      Enum.find(book, &(Map.get(&1, :name) == name)).type
+    end
+
+    defp pi_dom({:pi, _, a, _, _}), do: a
+    defp pi_dom({:ann, t, _}), do: pi_dom(t)
+
+    defp find_let({:let, _, _, _, _, _} = t), do: t
+    defp find_let(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.find_value(&find_let/1)
+    defp find_let(t) when is_list(t), do: Enum.find_value(t, &find_let/1)
+    defp find_let(_), do: nil
+
     test "Muro.IR.Rep refuses Opt of buffer, buffer in a stream, and unfused buffer pairs" do
       unfused_pair = [
         %{

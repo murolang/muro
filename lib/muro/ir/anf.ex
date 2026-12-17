@@ -34,10 +34,11 @@ defmodule Muro.IR.Anf do
   none), so every use reads the layout the operand had. Its grade
   follows `Muro.IR.Check`: a scrutinee (`match`, `letp`) is `:affine`,
   as a non-variable scrutinee is there, so the predecessor of `suc` and
-  `wsome` keeps its grade. Any other operand is `:reuse` when its value
-  mentions no `:linear` or `:affine` variable and `:linear` otherwise:
-  it is used once on every path, and a `:reuse` position still refuses
-  it exactly when it refused the operand.
+  `wsome` keeps its grade. Any other operand is `:affine` when its
+  layout contains a buffer, `:reuse` when its value mentions no
+  `:linear` or `:affine` variable, and `:linear` otherwise: it is used
+  once on every path, and a `:reuse` position still refuses it exactly
+  when it refused the operand.
 
   `Muro.IR.Check` accepts the result of an image it accepts, and
   `Muro.IR.Eval` computes the same value on it. No emitter reads this

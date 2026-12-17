@@ -34,7 +34,9 @@ defmodule Muro.IR do
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
-  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image does not.
+  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image uses
+  `{:data, name, args}` only when an argument layout mentions a buffer.
+  Any other application stays `{:data, name}`.
 
   On `closures: true` a function layout has no slot for an erased Π, so a
   value is applied along its type as well as its layout. An argument at
@@ -508,6 +510,12 @@ defmodule Muro.IR do
   end
 
   defp bind_layout(:opaque, lay), do: lay
+
+  # The domain of a polymorphic constructor is the uninstantiated
+  # `{:data, name}` (`Box A`). The argument may know the instantiation
+  # (`Box (Buf U32)`). Keep that layout so the buffer is not dropped.
+  defp bind_layout({:data, name}, {:data, name, args} = lay) when is_list(args), do: lay
+
   defp bind_layout(lay, _arg), do: lay
 
   defp apply_name(st, name, [], ctx, k) do
@@ -554,7 +562,7 @@ defmodule Muro.IR do
   end
 
   defp finish_def(st, %{mode: :run, name: name, type: ty}, args, k) do
-    with {:ok, {ts, steps, k1, lay}} <- zip_live(st, ty, args, k) do
+    with {:ok, {ts, _lays, steps, k1, lay}} <- zip_live(st, ty, args, k) do
       ok({:call, name, ts}, lay, steps, k1)
     end
   end
@@ -573,8 +581,9 @@ defmodule Muro.IR do
   end
 
   defp finish_ctor(st, data, ctor, args, k) do
-    with {:ok, {ts, steps, k1, _lay}} <- zip_live(st, ctor.type, args, k) do
-      ok({:con, data.name, ctor.name, ts}, {:data, data.name}, steps, k1)
+    with {:ok, {ts, lays, steps, k1, _lay}} <- zip_live(st, ctor.type, args, k) do
+      lay = Muro.IR.Check.con_result_lay(st.book, data.name, ctor.name, lays)
+      ok({:con, data.name, ctor.name, ts}, lay, steps, k1)
     end
   end
 
@@ -875,8 +884,8 @@ defmodule Muro.IR do
       zip_live(st, b, rest, k)
     else
       with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, {ts, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
-        {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
+           {:ok, {ts, lays, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
+        {:ok, {[e.tm | ts], [e.lay | lays], e.steps ++ steps, k1, lay}}
       end
     end
   end
@@ -885,7 +894,7 @@ defmodule Muro.IR do
 
   defp zip_live(st, ty, [], k) do
     with {:ok, lay} <- layout_of(st, ty) do
-      {:ok, {[], [], k, lay}}
+      {:ok, {[], [], [], k, lay}}
     end
   end
 
@@ -1534,7 +1543,9 @@ defmodule Muro.IR do
   # scrutinee was built at (`Bool2`). The closure image substitutes that
   # parameter so a match on the element is a data match. An argument
   # with no layout (`suc m`) stays opaque and does not refuse the
-  # application. The default image still drops the arguments.
+  # application. The default image keeps those arguments only when one
+  # of them mentions a buffer (`Box (Buf U32)`). `List Nat` stays
+  # `{:data, "List"}`.
   defp layout_of(%{closures: true} = st, {:app, _, _} = t) do
     {head, args} = app_spine(t, [])
 
@@ -1549,7 +1560,26 @@ defmodule Muro.IR do
     end
   end
 
-  defp layout_of(st, {:app, f, _}), do: layout_of(st, f)
+  defp layout_of(st, {:app, _, _} = t) do
+    {head, args} = app_spine(t, [])
+
+    with {:ok, hl} <- layout_of(st, head) do
+      case hl do
+        {:data, name} when is_binary(name) ->
+          arg_lays = Enum.map(args, &arg_lay(st, &1))
+
+          if Enum.any?(arg_lays, &Muro.IR.Check.contains_buf_lay?(&1, %{book: st.book})) do
+            {:ok, {:data, name, arg_lays}}
+          else
+            {:ok, {:data, name}}
+          end
+
+        other ->
+          {:ok, other}
+      end
+    end
+  end
+
   defp layout_of(st, {:ann, e, _}), do: layout_of(st, e)
   defp layout_of(st, {:rwt, _, _, _, t}), do: layout_of(st, t)
   defp layout_of(st, {:rwt, _, _, t}), do: layout_of(st, t)

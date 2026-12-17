@@ -2683,7 +2683,9 @@ defmodule Muro.Emit.C do
   defp match_kind(:wbool, _arms, _book), do: :wbool
   defp match_kind({:opt, pay}, _arms, _book), do: {:opt, pay}
   defp match_kind({:data, "Atom"}, _arms, _book), do: :atom
+  defp match_kind({:data, "Atom", args}, _arms, _book) when is_list(args), do: :atom
   defp match_kind({:data, name}, _arms, _book), do: {:data, name}
+  defp match_kind({:data, name, args}, _arms, _book) when is_list(args), do: {:data, name}
   defp match_kind(_lay, [{:arm, "zero", [], _}, {:arm, "suc", [_], _}], _book), do: :nat
   defp match_kind(_lay, [{:arm, "wtrue", [], _}, {:arm, "wfalse", [], _}], _book), do: :wbool
 
@@ -3183,6 +3185,7 @@ defmodule Muro.Emit.C do
   defp lay_tag(:opaque), do: "opaque"
   defp lay_tag({:opt, p}), do: "opt_" <> lay_tag(p)
   defp lay_tag({:data, name}), do: "d_" <> to_string(name)
+  defp lay_tag({:data, name, _args}), do: "d_" <> to_string(name)
   defp lay_tag({:pair, a, b}), do: "pair_#{lay_tag(a)}_#{lay_tag(b)}"
   defp lay_tag({:stream, a}), do: "stream_#{lay_tag(a)}"
   defp lay_tag({:buf, k}), do: "buf_#{k}"
@@ -3227,6 +3230,9 @@ defmodule Muro.Emit.C do
       true -> struct_ptr(name, prefix)
     end
   end
+
+  defp ctype({:data, name, args}, book, prefix) when is_list(args),
+    do: ctype({:data, name}, book, prefix)
 
   defp ctype(:u8, _book, _prefix), do: "uint8_t "
   defp ctype(:u32, _book, _prefix), do: "uint32_t "
@@ -4022,6 +4028,7 @@ defmodule Muro.Emit.C do
   defp buf_kind_of({:pair, a, b}), do: buf_kind_of(a) ++ buf_kind_of(b)
   defp buf_kind_of({:opt, p}), do: buf_kind_of(p)
   defp buf_kind_of({:stream, a}), do: buf_kind_of(a)
+  defp buf_kind_of({:data, _, args}) when is_list(args), do: Enum.flat_map(args, &buf_kind_of/1)
   defp buf_kind_of(_), do: []
 
   defp term_buf_kinds({:with_buf, elem, len, init, _, _, body}) do

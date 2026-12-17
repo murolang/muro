@@ -137,6 +137,7 @@ defmodule Muro.IR.Rep do
 
   @doc "True when `lay` is `{:data, name}` of an enum type."
   def enum_lay?(book, {:data, name}), do: enum?(book, name)
+  def enum_lay?(book, {:data, name, args}) when is_list(args), do: enum?(book, name)
   def enum_lay?(_book, _lay), do: false
 
   @doc "True when the data type `name` is declared `unboxed data` (enum or not)."
@@ -157,6 +158,7 @@ defmodule Muro.IR.Rep do
   pair, a stream seed, or a stream capture (`c:unboxed`).
   """
   def value_lay?(book, {:data, name}), do: value?(book, name)
+  def value_lay?(book, {:data, name, args}) when is_list(args), do: value?(book, name)
   def value_lay?(_book, _lay), do: false
 
   @doc """
@@ -165,6 +167,10 @@ defmodule Muro.IR.Rep do
   """
   def value_opt_payload?(book, {:opt, {:data, name}}) when is_binary(name),
     do: value?(book, name)
+
+  def value_opt_payload?(book, {:opt, {:data, name, args}})
+      when is_binary(name) and is_list(args),
+      do: value?(book, name)
 
   def value_opt_payload?(book, {:opt, {:opt, _} = inner}), do: value_opt_payload?(book, inner)
   def value_opt_payload?(_book, _lay), do: false
@@ -181,6 +187,9 @@ defmodule Muro.IR.Rep do
           []
 
         {_x, {:data, name}, :live} ->
+          if name != d.name and value?(book, name), do: [name], else: []
+
+        {_x, {:data, name, _args}, :live} ->
           if name != d.name and value?(book, name), do: [name], else: []
 
         _ ->
@@ -209,7 +218,27 @@ defmodule Muro.IR.Rep do
   end
 
   def type_layout(book, {:def, name}), do: type_layout(book, {:var, name})
-  def type_layout(book, {:app, f, _}), do: type_layout(book, f)
+
+  # `List Nat` stays `{:data, "List"}`. An application keeps its arguments
+  # only when one of them mentions a buffer, so `Box (Buf U32)` is not
+  # the same layout as an uninstantiated `Box`.
+  def type_layout(book, {:app, _, _} = t) do
+    {head, args} = app_spine(t, [])
+
+    case type_layout(book, head) do
+      {:data, name} when is_binary(name) ->
+        arg_lays = Enum.map(args, &type_layout(book, &1))
+
+        if Enum.any?(arg_lays, &Check.contains_buf_lay?(&1, %{book: book})) do
+          {:data, name, arg_lays}
+        else
+          {:data, name}
+        end
+
+      other ->
+        other
+    end
+  end
 
   def type_layout(book, {:prod, a, b}) do
     {:pair, type_layout(book, a), type_layout(book, b)}
@@ -621,6 +650,9 @@ defmodule Muro.IR.Rep do
   end
 
   defp find_data(_book, _name), do: nil
+
+  defp app_spine({:app, f, a}, acc), do: app_spine(f, [a | acc])
+  defp app_spine(head, acc), do: {head, acc}
 
   defp data?(book, name) when is_list(book) do
     Enum.any?(book, &(Map.get(&1, :kind) == :data and &1.name == name))
