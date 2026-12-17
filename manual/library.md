@@ -2,25 +2,25 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: eleven ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: twelve ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `ct.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, pq.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, ct.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, pq.muro, suc_bin.muro, word.muro
 ```
 
-`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
+`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `ct.muro` imports nothing. `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
 
 The id of a loaded book is `std:list.muro`, not a path on disk. An error inside a library book is reported at that id. `mix muro.gen` hashes an imported library book as `std/<file>`. The prelude is not in that hash. The version pin covers the checker, the emitter, the prelude, and this library. Changing a library book changes the hash of every book that imports it.
 
@@ -121,6 +121,24 @@ A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295
 `coffee`, `tip`, and `tax` are `U64` amounts, 100, 25, and 10. `line` is the checked sum of coffee and tip, and `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the closed word 125. `bill` adds tax under the fit, and `bill-nat` cites `addc-val-u64` again.
 
 Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `import "std:word.muro"`. See [Machine numbers](machine.md).
+
+## ct.muro
+
+Branch-free compare-exchange on `U8`, `U32`, `U64`, and `I64`, and Batcher odd-even mergesort of 2, 4, and 8 `U32` lanes. It imports nothing. Every `run` is first-order. There are no axioms.
+
+The language has no `I16`, `U16`, `I32`, or `F64`. `fmin` and `fmax` exist for `F32`. This book does not wrap them. The C, Rust, Zig, and assembly emitters refuse an `F32` operator, and a wrapper here would refuse the whole book on those backends. `F32` has no float laws in the checker, and NaN is not specified.
+
+`ctGtBitU8`, `ctGtBitU32`, and `ctGtBitU64` return 1 when the first word is greater and 0 otherwise, including when the words are equal. `ctGtBitI64` flips the sign bit of each `I64` and uses `ctGtBitU64`, so the arithmetic right shift of `I64` is not used. `ctMaskU8`, `ctMaskU32`, and `ctMaskU64` are `subi` of zero and the condition. `ctMaskI64` reads that `U64` pattern as `I64`. Of 0 the mask is 0. Of 1 it is the all-ones word. `ctSelect` returns the first value when the condition is 1 and the second when it is 0. `ctMin` and `ctMax` are that select on the greater-than bit. `ctCswap` returns an unboxed pair ordered `(min, max)`. The condition is a boolean only when it is 0 or 1. Another word is not that mask.
+
+These runs are arithmetic and bitwise operations. They do not `match` on `WBool`. Each shift amount in the book is a closed numeral below the width. C, Rust, and Zig emit that shift as the host operator and do not emit a width test ([Machine numbers](machine.md)). Assembly already lowers a closed shift with no conditional branch. The test suite inspects the emitted text and compares values with ordinary host ordering on every `U8` pair, on boundary pairs of the wider words, and on these networks. It also runs a sample of those values from the assembly image. That inspection is not a theorem. The comparison is not a proof of the 0-1 principle. CPU time is not measured. The Elixir image calls the same word operations and is not claimed to be branch-free. There is no secret-tracking rule and no SIMD lowering.
+
+`SwapU8`, `SwapU32`, `SwapU64`, and `SwapI64` are the unboxed pairs. `V4` and `V8` are the unboxed lanes. `sort2` is `ctCswapU32`. `sort4` and `sort8` are 5 and 19 compare-exchanges. The steps are `run internal`. Each step swaps two named fields. There is no index expression, so there is no separate in-bounds lemma.
+
+`sort2-is-cswap` is `{sort2 a b ≡ ctCswapU32 a b}` for every `U32`. That equation is definitional. It does not say the result is sorted. `sort2-01-*`, `sort4-01-*`, and `sort8-01-*` are every input whose lanes are 0 or 1. The suffix lists the lanes from the left. Each equation is the sorted vector of those same bits, so for that input it is both sortedness and multiset preservation. `ctMinU32-3-1`, `ctMaxU32-3-1`, `ctMinU8-255-1`, `ctMinU64-hi`, `ctMinI64-neg`, `ctMinI64-min`, `ctMaxI64-min`, `ctCswapU32-3-1`, `ctCswapI64-1-neg`, and the mask, select, and greater-than equations beside them are closed examples. `sort4-rev`, `sort4-dup`, `sort8-rev`, and `sort8-bounds` are closed non-boolean vectors, including `U32` 0 and `U32` 4294967295.
+
+Not proved: the 0-1 principle, an open equation such as `ctMin a b` equals the mathematical minimum for every `a` and `b`, any other width or length, secret flow, and CPU timing. Word laws do not rewrite a variable under `shri`, so those open equations do not reduce.
+
+Check on disk with `mix muro.check lib/muro/std/ct.muro`. Import it with `import "std:ct.muro"`. See [Machine numbers](machine.md).
 
 ## gpu.muro
 

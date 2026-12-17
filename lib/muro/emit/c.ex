@@ -1288,14 +1288,22 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:wrd, k, op, args}, env, st, expect) do
-    with {:ok, {pres, exprs, st}} <- emit_word_args(args, env, st) do
-      case word_c(k, op, exprs, st, expect) do
-        {:ok, {more, expr, lay, st}} ->
-          {:ok, {squash(pres ++ [more]), expr, lay, st}}
+    case const_word_shift(k, op, args) do
+      {:ok, x, n} ->
+        with {:ok, {pre, ex, _lay, st}} <- emit_ir(x, env, st, "void *") do
+          {:ok, {pre, shift_const_c(k, op, ex, n), k, st}}
+        end
 
-        {:error, _} = err ->
-          err
-      end
+      :no ->
+        with {:ok, {pres, exprs, st}} <- emit_word_args(args, env, st) do
+          case word_c(k, op, exprs, st, expect) do
+            {:ok, {more, expr, lay, st}} ->
+              {:ok, {squash(pres ++ [more]), expr, lay, st}}
+
+            {:error, _} = err ->
+              err
+          end
+        end
     end
   end
 
@@ -2766,6 +2774,33 @@ defmodule Muro.Emit.C do
   defp checked_builtin(:csub), do: "__builtin_sub_overflow"
   defp checked_builtin(:cmul), do: "__builtin_mul_overflow"
 
+  # A constant I64 shift is an integer constant expression. `INT64_MIN / -1`
+  # written that way is the overflow gcc rejects, including in the arm the
+  # guard does not take. Binding the operands keeps `/` and `%` off that
+  # constant expression. The guard is the same test.
+  defp divrem_c(:i64, op, x, y, st) do
+    {a, st} = news(st)
+    {b, st} = news(st)
+    {out, st} = news(st)
+    name = opt_name(:i64)
+    sym = if op == :div, do: "/", else: "%"
+
+    pre = """
+    int64_t #{a} = (#{x});
+    int64_t #{b} = (#{y});
+    #{name} #{out};
+    if (#{div_guard(:i64, a, b)}) {
+      #{out}.tag = 0;
+      #{out}.val = 0;
+    } else {
+      #{out}.tag = 1;
+      #{out}.val = #{a} #{sym} #{b};
+    }
+    """
+
+    {:ok, {pre, out, {:opt, :i64}, st}}
+  end
+
   defp divrem_c(k, op, x, y, st) do
     {out, st} = news(st)
     name = opt_name(k)
@@ -2827,6 +2862,33 @@ defmodule Muro.Emit.C do
   defp shift_in(:i64, :shr, x, sh) do
     "((#{sh}) == 0) ? (#{x}) : (int64_t)(((uint64_t)(#{x}) >> #{sh}) | (((uint64_t)(#{x}) >= (UINT64_C(1) << 63)) ? (~((UINT64_C(1) << (64u - #{sh})) - 1u)) : 0u))"
   end
+
+  # A closed amount below the width is a host shift. The width test
+  # stays for an open amount and for an amount at or above the width.
+  # A constant I64 arithmetic shift is unsigned shifts and a sign mask.
+  # The variable path above still tests the sign bit.
+  defp const_word_shift(k, op, [x, amt])
+       when op in [:shl, :shr] and k in [:u8, :u32, :u64, :i64] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when is_integer(n) and n >= 0 ->
+        if n < c_width(k), do: {:ok, x, n}, else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp const_word_shift(_, _, _), do: :no
+
+  defp shift_const_c(:i64, :shr, x, 0), do: "(#{x})"
+
+  defp shift_const_c(:i64, :shr, x, n) when is_integer(n) and n > 0 and n < 64 do
+    fill = 64 - n
+
+    "(int64_t)(((uint64_t)(#{x}) >> #{n}) | ((UINT64_C(0) - ((uint64_t)(#{x}) >> 63)) << #{fill}))"
+  end
+
+  defp shift_const_c(k, op, x, n), do: shift_in(k, op, x, Integer.to_string(n))
 
   defp cast_c(:u8, x), do: "(uint8_t)(uint64_t)(#{x})"
   defp cast_c(:u32, x), do: "(uint32_t)(uint64_t)(#{x})"

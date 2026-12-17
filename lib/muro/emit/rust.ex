@@ -867,11 +867,19 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_tm({:wrd, k, op, args}, env, st) do
-    with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
-      case word_rust(k, op, exprs, lays, st) do
-        {:ok, {more, expr, lay, st}} -> {:ok, {lines ++ more, expr, lay, st}}
-        {:error, _} = err -> err
-      end
+    case const_word_shift(k, op, args) do
+      {:ok, x, n} ->
+        with {:ok, {lines, ex, _lay, st}} <- emit_tm(x, env, st) do
+          {:ok, {lines, r_shift_const(op, ex, n), k, st}}
+        end
+
+      :no ->
+        with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
+          case word_rust(k, op, exprs, lays, st) do
+            {:ok, {more, expr, lay, st}} -> {:ok, {lines ++ more, expr, lay, st}}
+            {:error, _} = err -> err
+          end
+        end
     end
   end
 
@@ -1774,6 +1782,25 @@ defmodule Muro.Emit.Rust do
 
   defp r_shift_in(:shl, x, sh), do: "#{x} << #{sh}"
   defp r_shift_in(:shr, x, sh), do: "#{x} >> #{sh}"
+
+  # `>>` on `i64` is arithmetic. A closed amount below the width needs
+  # no width test. An open amount, or one at or above the width, keeps
+  # `r_shift`.
+  defp const_word_shift(k, op, [x, amt])
+       when op in [:shl, :shr] and k in [:u8, :u32, :u64, :i64] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when is_integer(n) and n >= 0 ->
+        if n < r_width(k), do: {:ok, x, n}, else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp const_word_shift(_, _, _), do: :no
+
+  defp r_shift_const(:shl, x, n), do: "(#{x} << #{n})"
+  defp r_shift_const(:shr, x, n), do: "(#{x} >> #{n})"
 
   defp r_cast(k, src, x), do: r_from_u64(k, r_as_u64(src, x))
   defp r_as_u64(:u64, x), do: "(#{x})"
