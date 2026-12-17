@@ -30,7 +30,7 @@ defmodule Muro.Emit.Asm do
 
   @runtime ~w(
     muro_zero_obj muro_suc muro_reset muro_from_u64 muro_to_u64 muro_trap
-    arena arena_at arena_end main Reset_Handler
+    arena arena_at arena_lim arena_end main Reset_Handler
   ) ++ AsmProto.helpers()
 
   @reserved MapSet.new(
@@ -226,20 +226,23 @@ defmodule Muro.Emit.Asm do
     end
   end
 
-  # A run outside the Nat fragment is the zero-heap protocol image or
-  # asm:scope. That image has no arena and no Nat runtime.
-  defp compile_proto(book, funs, stem, :slots) do
+  # A run outside the Nat fragment is the protocol image (zero-heap when
+  # no boxed/pair/opaque values are used, or arena-backed otherwise) or
+  # asm:scope.
+  defp compile_proto(book, funs, stem, mode, opts \\ [])
+
+  defp compile_proto(book, funs, stem, :slots, opts) do
     names = names_of(book, funs)
 
-    with {:ok, texts} <- AsmProto.compile(book, funs, names) do
+    with {:ok, texts} <- AsmProto.compile(book, funs, names, opts) do
       finish(book, funs, names, stem, true, [header(stem) | texts])
     end
   end
 
-  defp compile_proto(book, funs, stem, :alloc) do
+  defp compile_proto(book, funs, stem, :alloc, opts) do
     names = names_of(book, funs)
 
-    with {:ok, texts} <- AsmSel.compile(book, funs, names) do
+    with {:ok, texts} <- AsmSel.compile(book, funs, names, opts) do
       finish(book, funs, names, stem, true, [header(stem) | texts])
     end
   end
@@ -776,8 +779,8 @@ defmodule Muro.Emit.Asm do
           other -> other
         end
 
-      {:ok, %{kept: kept, skips: skips, proto?: proto?}} ->
-        case compile_kept(book, kept, stem, mode, proto?) do
+      {:ok, %{kept: kept, skips: skips, proto?: proto?, heap?: heap?}} ->
+        case compile_kept(book, kept, stem, mode, proto?, heap?) do
           {:ok, source} ->
             source = source |> apply_prefix(prefix) |> insert_skips(skips)
             report_skips(skips)
@@ -821,11 +824,12 @@ defmodule Muro.Emit.Asm do
         funs = disambiguate_steps(funs, Enum.map(elab_skipped, &elem(&1, 0)))
         skipped = Map.new(elab_skipped)
         names = probe_names(funs, elab_skipped)
-        ctx = proto_ctx(book, funs, names)
+        ctx_zero = proto_ctx(book, funs, names, false)
+        ctx_heap = proto_ctx(book, funs, names, true)
 
-        {kept, more, proto?} =
+        {kept, more, proto?, heap?} =
           funs
-          |> Enum.map(&{&1, fun_class(&1, mode, names, ctx)})
+          |> Enum.map(&{&1, fun_class(&1, mode, names, ctx_zero, ctx_heap)})
           |> choose_image()
 
         skipped =
@@ -846,7 +850,13 @@ defmodule Muro.Emit.Asm do
                 err
 
               nil ->
-                {:ok, %{kept: kept, skips: ordered_skips(book, funs, skipped), proto?: proto?}}
+                {:ok,
+                 %{
+                   kept: kept,
+                   skips: ordered_skips(book, funs, skipped),
+                   proto?: proto?,
+                   heap?: heap?
+                 }}
             end
         end
     end
@@ -858,10 +868,18 @@ defmodule Muro.Emit.Asm do
   # is the run the comment names. A reached step that does not fit this
   # image is skipped, and the caller is refused.
   defp choose_image(tagged) do
-    proto? =
+    heap? =
       Enum.any?(tagged, fn {fun, class} ->
-        not generated_step?(fun) and match?({:proto, _}, class)
+        not generated_step?(fun) and match?({:proto_heap, _}, class)
       end)
+
+    proto? =
+      heap? or
+        Enum.any?(tagged, fn {fun, class} ->
+          not generated_step?(fun) and match?({:proto, _, _}, class)
+        end)
+
+    img = {proto?, heap?}
 
     {source_kept, source_skip} =
       Enum.reduce(tagged, {[], []}, fn {fun, class}, {kept, skips} ->
@@ -869,7 +887,7 @@ defmodule Muro.Emit.Asm do
           generated_step?(fun) ->
             {kept, skips}
 
-          image_fit?(proto?, class) ->
+          image_fit?(img, class) ->
             {kept ++ [fun], skips}
 
           true ->
@@ -878,17 +896,20 @@ defmodule Muro.Emit.Asm do
       end)
 
     generated = for {fun, class} <- tagged, generated_step?(fun), do: {fun, class}
-    {gen_kept, gen_skip} = reachable_generated(source_kept, generated, proto?)
+    {gen_kept, gen_skip} = reachable_generated(source_kept, generated, img)
     keep? = MapSet.new(source_kept ++ gen_kept, & &1.name)
     kept = for {fun, _} <- tagged, MapSet.member?(keep?, fun.name), do: fun
-    {kept, source_skip ++ gen_skip, proto?}
+    {kept, source_skip ++ gen_skip, proto?, heap?}
   end
 
-  defp image_fit?(true, {:proto, _}), do: true
-  defp image_fit?(true, {:both, _}), do: true
-  defp image_fit?(false, :nat), do: true
-  defp image_fit?(false, {:nat, reason}) when is_binary(reason), do: true
-  defp image_fit?(false, {:both, _}), do: true
+  defp image_fit?({true, true}, {:proto_heap, _}), do: true
+  defp image_fit?({true, true}, {:proto, _, true}), do: true
+  defp image_fit?({true, true}, {:both, _}), do: true
+  defp image_fit?({true, false}, {:proto, _, _}), do: true
+  defp image_fit?({true, false}, {:both, _}), do: true
+  defp image_fit?({false, _}, :nat), do: true
+  defp image_fit?({false, _}, {:nat, reason}) when is_binary(reason), do: true
+  defp image_fit?({false, _}, {:both, _}), do: true
   defp image_fit?(_, _), do: false
 
   defp class_reason({:skip, reason}) when is_binary(reason), do: reason
@@ -897,17 +918,17 @@ defmodule Muro.Emit.Asm do
 
   # `kept` is the generated steps a surviving run reaches, in discovery
   # order. `skipped` is a reached step that does not fit the image.
-  defp reachable_generated(roots, generated, proto?) do
+  defp reachable_generated(roots, generated, img) do
     by_name = Map.new(generated, fn {fun, class} -> {fun.name, {fun, class}} end)
     seen = MapSet.new(roots, & &1.name)
-    walk_generated(roots, by_name, proto?, seen, [], [])
+    walk_generated(roots, by_name, img, seen, [], [])
   end
 
-  defp walk_generated([], _by_name, _proto?, _seen, kept, skipped) do
+  defp walk_generated([], _by_name, _img, _seen, kept, skipped) do
     {Enum.reverse(kept), Enum.reverse(skipped)}
   end
 
-  defp walk_generated([fun | rest], by_name, proto?, seen, kept, skipped) do
+  defp walk_generated([fun | rest], by_name, img, seen, kept, skipped) do
     {rest, seen, kept, skipped} =
       Enum.reduce(term_refs(fun.body), {rest, seen, kept, skipped}, fn name, acc ->
         {rest, seen, kept, skipped} = acc
@@ -923,7 +944,7 @@ defmodule Muro.Emit.Asm do
             {gfun, class} = Map.fetch!(by_name, name)
             seen = MapSet.put(seen, name)
 
-            if image_fit?(proto?, class) do
+            if image_fit?(img, class) do
               {rest ++ [gfun], seen, [gfun | kept], skipped}
             else
               {rest, seen, kept, skipped ++ [{name, class_reason(class)}]}
@@ -931,16 +952,17 @@ defmodule Muro.Emit.Asm do
         end
       end)
 
-    walk_generated(rest, by_name, proto?, seen, kept, skipped)
+    walk_generated(rest, by_name, img, seen, kept, skipped)
   end
 
-  defp fun_class(fun, mode, names, ctx) do
+  defp fun_class(fun, mode, names, ctx_zero, ctx_heap) do
     cond do
       string_image?([fun]) ->
         {:skip, string_refusal([fun])}
 
       true ->
-        proto = proto_status(fun, mode, ctx)
+        zero = proto_status(fun, mode, ctx_zero)
+        heap = proto_status(fun, mode, ctx_heap)
 
         nat =
           if scope_ok?([fun]),
@@ -951,11 +973,24 @@ defmodule Muro.Emit.Asm do
           # A Nat run the protocol image can also lower stays `:both`.
           # A book of only those runs keeps the arena. One protocol run
           # keeps the Nat runs on the protocol image.
-          proto_keep?(proto) and nat == :ok -> {:both, proto}
-          proto_keep?(proto) -> {:proto, proto}
-          nat == :ok -> {:nat, error_reason(proto)}
-          scope_ok?([fun]) -> {:skip, error_reason(nat)}
-          true -> {:skip, error_reason(proto)}
+          proto_keep?(zero) and nat == :ok ->
+            {:both, zero}
+
+          proto_keep?(zero) ->
+            {:proto, zero, proto_keep?(heap)}
+
+          proto_keep?(heap) ->
+            {:proto_heap, heap}
+
+          nat == :ok ->
+            {:nat, error_reason(zero)}
+
+          scope_ok?([fun]) ->
+            {:skip, error_reason(nat)}
+
+          true ->
+            proto_err = if AsmProto.needs_heap?([fun], ctx_zero.reps), do: heap, else: zero
+            {:skip, error_reason(proto_err)}
         end
     end
   end
@@ -994,14 +1029,18 @@ defmodule Muro.Emit.Asm do
     end)
   end
 
-  defp proto_ctx(book, funs, names) do
+  defp proto_ctx(book, funs, names, heap? \\ :auto) do
     base = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
+    base = if is_boolean(heap?), do: Map.put(base, :heap?, heap?), else: base
     {ctx, _first} = AsmProto.bind_sigs(funs, base)
     ctx
   end
 
-  defp compile_kept(book, funs, stem, mode, true), do: compile_proto(book, funs, stem, mode)
-  defp compile_kept(book, funs, stem, mode, false), do: compile(book, funs, stem, mode)
+  defp compile_kept(book, funs, stem, mode, true, heap?),
+    do: compile_proto(book, funs, stem, mode, heap?: heap?)
+
+  defp compile_kept(book, funs, stem, mode, false, _heap?),
+    do: compile(book, funs, stem, mode)
 
   defp closure_error(kept, skipped) do
     Enum.find_value(kept, fn fun ->

@@ -239,6 +239,10 @@ defmodule Muro.Emit.AsmBcat do
     not term_uses_bcat?(val, valid) and pure_stream?(body, stream, valid)
   end
 
+  defp pure_stream?({:letp, _a, _b, e, body}, stream, valid) do
+    not term_uses_bcat?(e, valid) and pure_stream?(body, stream, valid)
+  end
+
   defp pure_stream?({:match, scrut, arms}, stream, valid) do
     not term_uses_bcat?(scrut, valid) and
       Enum.all?(arms, fn {:arm, _c, _bs, body} -> pure_stream?(body, stream, valid) end)
@@ -284,6 +288,8 @@ defmodule Muro.Emit.AsmBcat do
   end
 
   defp top_val(:slice, _reps), do: :unbounded
+
+  defp top_val({:pair, a, b}, reps), do: {:pair, top_val(a, reps), top_val(b, reps)}
 
   defp top_val({:data, name}, reps) do
     case Map.get(reps, name) do
@@ -445,6 +451,26 @@ defmodule Muro.Emit.AsmBcat do
     {vv, bv} = analyze(val, env, by, info, reps, vis, d)
     {vb, bb} = analyze(body, Map.put(env, x, vv), by, info, reps, vis, d)
     {vb, add_b(bv, bb)}
+  end
+
+  defp analyze({:pair, a, b}, env, by, info, reps, vis, d) do
+    {va, ba} = analyze(a, env, by, info, reps, vis, d)
+    {vb, bb} = analyze(b, env, by, info, reps, vis, d)
+    {{:pair, va, vb}, add_b(ba, bb)}
+  end
+
+  defp analyze({:letp, a, b, e, body}, env, by, info, reps, vis, d) do
+    {ve, be} = analyze(e, env, by, info, reps, vis, d)
+
+    {va, vb} =
+      case ve do
+        {:pair, x, y} -> {x, y}
+        _ -> {:other, :other}
+      end
+
+    env = env |> Map.put(a, va) |> Map.put(b, vb)
+    {vbody, bbody} = analyze(body, env, by, info, reps, vis, d)
+    {vbody, add_b(be, bbody)}
   end
 
   defp analyze({:match, scrut, []}, env, by, info, reps, vis, d) do
@@ -612,6 +638,10 @@ defmodule Muro.Emit.AsmBcat do
      Map.new(keys, fn k ->
        {k, join_val(Map.get(ma, k, :other), Map.get(mb, k, :other))}
      end)}
+  end
+
+  defp join_val({:pair, a1, b1}, {:pair, a2, b2}) do
+    {:pair, join_val(a1, a2), join_val(b1, b2)}
   end
 
   defp join_val(_, _), do: :other
