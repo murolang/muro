@@ -4,8 +4,7 @@
 
 // There is no verified compilation. After the proved fragment, tests and trust take over.
 
-const muro__mod = { u8: 256n, u32: 4294967296n, u64: 18446744073709551616n, i64: 18446744073709551616n };
-const muro__bits = { u8: 8n, u32: 32n, u64: 64n, i64: 64n };
+const muro__mod = 18446744073709551616n;
 const muro__half = 9223372036854775808n;
 
 function muro__abort() { throw new Error("Empty"); }
@@ -50,6 +49,7 @@ function muro__slen(a) { return BigInt(Array.from(a.string).length); }
 function muro__seq(a, b) { return a.string === b.string; }
 export function muro__canon(v) {
   if (typeof v === "bigint") return (v < 0n ? BigInt.asUintN(64, v) : v).toString();
+  if (typeof v === "number") return String(v);
   if (v === null) return "tt";
   if (typeof v === "boolean") return v ? "true" : "false";
   if (typeof v === "string") return v;
@@ -68,26 +68,31 @@ export function muro__canon(v) {
   }
   return "unknown";
 }
-function muro__res(k, n) {
-  const m = muro__mod[k];
-  let r = n % m;
-  if (r < 0n) r += m;
-  return r;
-}
-function muro__add(k, x, y) { return muro__res(k, muro__res(k, x) + muro__res(k, y)); }
-function muro__sub(k, x, y) {
-  x = muro__res(k, x);
-  y = muro__res(k, y);
-  return muro__res(k, x + (muro__mod[k] - y));
-}
-function muro__mul(k, x, y) { return muro__res(k, muro__res(k, x) * muro__res(k, y)); }
-function muro__band(k, x, y) { return muro__res(k, muro__res(k, x) & muro__res(k, y)); }
-function muro__bnot(k, x) { return muro__res(k, muro__mod[k] - 1n - muro__res(k, x)); }
-function muro__bor(k, x, y) { return muro__bnot(k, muro__band(k, muro__bnot(k, x), muro__bnot(k, y))); }
-function muro__bxor(k, x, y) {
-  return muro__bor(k, muro__band(k, x, muro__bnot(k, y)), muro__band(k, muro__bnot(k, x), y));
-}
-function muro__eq(k, x, y) { return muro__res(k, x) === muro__res(k, y); }
+function muro__some(v) { return { k: "some", v: v }; }
+function muro__none() { return { k: "none" }; }
+function muro__shl8(x, n) { return n < 0n || n >= 8n ? 0 : (x << Number(n)) & 255; }
+function muro__shr8(x, n) { return n < 0n || n >= 8n ? 0 : x >>> Number(n); }
+function muro__shl32(x, n) { return n < 0n || n >= 32n ? 0 : (x << Number(n)) >>> 0; }
+function muro__shr32(x, n) { return n < 0n || n >= 32n ? 0 : x >>> Number(n); }
+function muro__cadd8(x, y) { const s = x + y; return s < 256 ? muro__some(s) : muro__none(); }
+function muro__cmul8(x, y) { const s = x * y; return s < 256 ? muro__some(s) : muro__none(); }
+function muro__cadd32(x, y) { const s = x + y; return s < 4294967296 ? muro__some(s) : muro__none(); }
+function muro__cmul32(x, y) { const s = x * y; return s < 4294967296 ? muro__some(s) : muro__none(); }
+function muro__csubu(x, y) { return y <= x ? muro__some(x - y) : muro__none(); }
+function muro__divu(x, y) { return y === 0 ? muro__none() : muro__some((x / y) >>> 0); }
+function muro__remu(x, y) { return y === 0 ? muro__none() : muro__some(x % y); }
+function muro__cast8(x) { return typeof x === "bigint" ? Number(BigInt.asUintN(8, x)) : x & 255; }
+function muro__cast32(x) { return typeof x === "bigint" ? Number(BigInt.asUintN(32, x)) : x >>> 0; }
+function muro__cast64(x) { return typeof x === "bigint" ? BigInt.asUintN(64, x) : BigInt(x >>> 0); }
+function muro__res(k, n) { return BigInt.asUintN(64, n); }
+function muro__add(k, x, y) { return BigInt.asUintN(64, x + y); }
+function muro__sub(k, x, y) { return BigInt.asUintN(64, x - y); }
+function muro__mul(k, x, y) { return BigInt.asUintN(64, x * y); }
+function muro__band(k, x, y) { return BigInt.asUintN(64, x & y); }
+function muro__bnot(k, x) { return BigInt.asUintN(64, ~x); }
+function muro__bor(k, x, y) { return BigInt.asUintN(64, x | y); }
+function muro__bxor(k, x, y) { return BigInt.asUintN(64, x ^ y); }
+function muro__eq(k, x, y) { return BigInt.asUintN(64, x) === BigInt.asUintN(64, y); }
 function muro__slt(x, y) {
   const h = muro__half;
   if (x < h && y < h) return x < y;
@@ -95,54 +100,45 @@ function muro__slt(x, y) {
   return x >= h;
 }
 function muro__lt(k, x, y) {
-  x = muro__res(k, x);
-  y = muro__res(k, y);
+  x = BigInt.asUintN(64, x);
+  y = BigInt.asUintN(64, y);
   return k === "i64" ? muro__slt(x, y) : x < y;
 }
 function muro__le(k, x, y) { return muro__eq(k, x, y) || muro__lt(k, x, y); }
-function muro__pow2(n) { return 1n << n; }
 function muro__shl(k, x, n) {
-  x = muro__res(k, x);
-  if (n < 0n || n >= muro__bits[k]) return 0n;
-  return muro__res(k, x * muro__pow2(n));
+  x = BigInt.asUintN(64, x);
+  if (n < 0n || n >= 64n) return 0n;
+  return BigInt.asUintN(64, x << n);
 }
 function muro__ashr(x, n) {
-  const u = muro__mod.u64;
-  if (n >= 64n) return x < muro__half ? 0n : u - 1n;
-  const q = x / muro__pow2(n);
-  if (x < muro__half) return q;
-  return (q + (u - muro__pow2(64n - n))) % u;
+  if (n >= 64n) return x < muro__half ? 0n : muro__mod - 1n;
+  return BigInt.asUintN(64, BigInt.asIntN(64, x) >> n);
 }
 function muro__shr(k, x, n) {
-  x = muro__res(k, x);
+  x = BigInt.asUintN(64, x);
   if (n < 0n) return 0n;
   if (k === "i64") return muro__ashr(x, n);
-  if (n >= muro__bits[k]) return 0n;
-  return x / muro__pow2(n);
+  if (n >= 64n) return 0n;
+  return x >> n;
 }
-function muro__toZ(n) {
-  n = muro__res("i64", n);
-  return n < muro__half ? n : n - muro__mod.u64;
-}
-function muro__fromZ(z) { return z >= 0n ? z : z + muro__mod.u64; }
+function muro__toZ(n) { return BigInt.asIntN(64, n); }
+function muro__fromZ(z) { return BigInt.asUintN(64, z); }
 function muro__inRange(z) { return z >= -muro__half && z <= muro__half - 1n; }
-function muro__some(v) { return { k: "some", v: v }; }
-function muro__none() { return { k: "none" }; }
 function muro__cadd(k, x, y) {
   if (k === "i64") {
     const z = muro__toZ(x) + muro__toZ(y);
     return muro__inRange(z) ? muro__some(muro__fromZ(z)) : muro__none();
   }
-  const s = muro__res(k, x) + muro__res(k, y);
-  return s < muro__mod[k] ? muro__some(s) : muro__none();
+  const s = BigInt.asUintN(64, x) + BigInt.asUintN(64, y);
+  return s < muro__mod ? muro__some(s) : muro__none();
 }
 function muro__csub(k, x, y) {
   if (k === "i64") {
     const z = muro__toZ(x) - muro__toZ(y);
     return muro__inRange(z) ? muro__some(muro__fromZ(z)) : muro__none();
   }
-  x = muro__res(k, x);
-  y = muro__res(k, y);
+  x = BigInt.asUintN(64, x);
+  y = BigInt.asUintN(64, y);
   return y <= x ? muro__some(x - y) : muro__none();
 }
 function muro__cmul(k, x, y) {
@@ -150,39 +146,38 @@ function muro__cmul(k, x, y) {
     const z = muro__toZ(x) * muro__toZ(y);
     return muro__inRange(z) ? muro__some(muro__fromZ(z)) : muro__none();
   }
-  const s = muro__res(k, x) * muro__res(k, y);
-  return s < muro__mod[k] ? muro__some(s) : muro__none();
+  const s = BigInt.asUintN(64, x) * BigInt.asUintN(64, y);
+  return s < muro__mod ? muro__some(s) : muro__none();
 }
 function muro__badDiv(k, x, y) {
-  y = muro__res(k, y);
+  y = BigInt.asUintN(64, y);
   if (k === "i64") {
-    x = muro__res(k, x);
-    return y === 0n || (x === muro__half && y === muro__mod.u64 - 1n);
+    x = BigInt.asUintN(64, x);
+    return y === 0n || (x === muro__half && y === muro__mod - 1n);
   }
   return y === 0n;
 }
-function muro__negBits(n) { return n === 0n ? 0n : muro__mod.u64 - n; }
-function muro__absBits(n) { return n < muro__half ? n : muro__mod.u64 - n; }
+function muro__negBits(n) { return n === 0n ? 0n : muro__mod - n; }
+function muro__absBits(n) { return n < muro__half ? n : muro__mod - n; }
 function muro__div(k, x, y) {
   if (muro__badDiv(k, x, y)) return muro__none();
-  if (k !== "i64") return muro__some(muro__res(k, x) / muro__res(k, y));
-  x = muro__res(k, x);
-  y = muro__res(k, y);
+  if (k !== "i64") return muro__some(BigInt.asUintN(64, x) / BigInt.asUintN(64, y));
+  x = BigInt.asUintN(64, x);
+  y = BigInt.asUintN(64, y);
   const mag = muro__absBits(x) / muro__absBits(y);
   const neg = (x >= muro__half) !== (y >= muro__half);
   return muro__some(neg ? muro__negBits(mag) : mag);
 }
 function muro__rem(k, x, y) {
   if (muro__badDiv(k, x, y)) return muro__none();
-  if (k !== "i64") return muro__some(muro__res(k, x) % muro__res(k, y));
-  x = muro__res(k, x);
-  y = muro__res(k, y);
+  if (k !== "i64") return muro__some(BigInt.asUintN(64, x) % BigInt.asUintN(64, y));
+  x = BigInt.asUintN(64, x);
+  y = BigInt.asUintN(64, y);
   const mag = muro__absBits(x) % muro__absBits(y);
   return muro__some(x >= muro__half ? muro__negBits(mag) : mag);
 }
-function muro__of(k, n) { return muro__res(k, n); }
-function muro__ton(k, x) { return muro__res(k, x); }
-function muro__cast(k, n) { return muro__res(k, n); }
+function muro__of(k, n) { return BigInt.asUintN(64, n); }
+function muro__ton(k, x) { return BigInt.asUintN(64, x); }
 function muro__bcat(a, b) {
   if (a.length === 0) return b;
   if (b.length === 0) return a;
@@ -198,31 +193,29 @@ function muro__beq(a, b) {
   return true;
 }
 function muro__bsub(s, off, len) {
-  if (off < 0n || len < 0n) return new Uint8Array(0);
-  const n = BigInt(s.length);
-  if (off > n || len > n - off) return new Uint8Array(0);
+  if (off < 0n || len < 0n || off > s.length) return new Uint8Array(0);
   const o = Number(off);
+  if (len > s.length - o) return new Uint8Array(0);
   return s.subarray(o, o + Number(len));
 }
 function muro__bget(s, i) {
-  const n = BigInt(s.length);
-  if (i < 0n || i >= n) return muro__none();
-  return muro__some(BigInt(s[Number(i)]));
+  if (i < 0n || i >= s.length) return muro__none();
+  return muro__some(s[Number(i)]);
 }
 function muro__btil(s, b) {
-  const i = s.indexOf(Number(b));
+  const i = s.indexOf(b);
   if (i < 0) return s;
   return s.subarray(0, i);
 }
 function muro__baft(s, b) {
-  const i = s.indexOf(Number(b));
+  const i = s.indexOf(b);
   if (i < 0) return new Uint8Array(0);
   return s.subarray(i + 1);
 }
 function muro__sbytes(a) { return new TextEncoder().encode(a.string); }
 function muro__bunc(s) {
   if (s.length === 0) return muro__data("nothing");
-  return muro__data("just", [BigInt(s[0]), s.subarray(1)]);
+  return muro__data("just", [s[0], s.subarray(1)]);
 }
 function muro__qbyt(a) {
   const bs = String.fromCharCode(92);
@@ -243,7 +236,7 @@ function muro__qbyt(a) {
 
 
 function muro__step_0(b, rest, n) {
-  return (muro__add("u64", n, muro__cast("u64", b)));
+  return (muro__add("u64", n, BigInt(b)));
 }
 
 export function hello() {
@@ -367,7 +360,7 @@ function at0__r() {
 }
 export function at0() {
   const muro__ret = at0__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt.asUintN(8, (muro__ret).v) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
 }
 
 function at1__r() {
@@ -375,7 +368,7 @@ function at1__r() {
 }
 export function at1() {
   const muro__ret = at1__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt.asUintN(8, (muro__ret).v) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
 }
 
 function miss__r() {
@@ -383,23 +376,23 @@ function miss__r() {
 }
 export function miss() {
   const muro__ret = miss__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt.asUintN(8, (muro__ret).v) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
 }
 
 export function method() {
-  return (muro__btil(new Uint8Array([71, 69, 84, 32, 47, 120]), 32n));
+  return (muro__btil(new Uint8Array([71, 69, 84, 32, 47, 120]), 32));
 }
 
 export function whole() {
-  return (muro__btil(new Uint8Array([71, 69, 84]), 32n));
+  return (muro__btil(new Uint8Array([71, 69, 84]), 32));
 }
 
 export function path() {
-  return (muro__baft(new Uint8Array([71, 69, 84, 32, 47, 120]), 32n));
+  return (muro__baft(new Uint8Array([71, 69, 84, 32, 47, 120]), 32));
 }
 
 export function no_path() {
-  return (muro__baft(new Uint8Array([71, 69, 84]), 32n));
+  return (muro__baft(new Uint8Array([71, 69, 84]), 32));
 }
 
 function sum2__r() {
@@ -407,7 +400,7 @@ function sum2__r() {
   let muro__ba104355291 = (0n);
   let muro__bc104355291 = (new Uint8Array([1, 2]));
   while (muro__bc104355291.length > 0) {
-    const muro__bb104355291 = BigInt(muro__bc104355291[0]);
+    const muro__bb104355291 = muro__bc104355291[0];
     const muro__br104355291 = muro__bc104355291.subarray(1);
     muro__ba104355291 = muro__step_0(muro__bb104355291, muro__br104355291, muro__ba104355291);
     muro__bc104355291 = muro__br104355291;
