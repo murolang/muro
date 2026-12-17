@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|ui> ..."
+  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lsp|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -13,7 +13,7 @@ defmodule Muro.CLI do
     previous = unicode_on()
 
     try do
-      args |> dispatch() |> named() |> present() |> notified()
+      args |> dispatch() |> named() |> present() |> notified(args)
     rescue
       error in Mix.Error ->
         IO.write(:stderr, ensure_nl(executable_names(error.message)))
@@ -78,6 +78,7 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
+          {"lsp [--fuel N] [--debounce MS]", "Start the stdio Language Server Protocol server."},
           {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
         ])
       ),
@@ -152,6 +153,7 @@ defmodule Muro.CLI do
       Muro.CLI.Synth.help(),
       Muro.CLI.Fill.help(),
       Muro.CLI.Trace.help(),
+      Muro.CLI.Lsp.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -174,6 +176,7 @@ defmodule Muro.CLI do
   defp dispatch(["synth" | rest]), do: command(rest, Muro.CLI.Synth)
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
   defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
+  defp dispatch(["lsp" | rest]), do: command(rest, Muro.CLI.Lsp)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -202,6 +205,7 @@ defmodule Muro.CLI do
               "synth",
               "fill",
               "trace",
+              "lsp",
               "ui"
             ] do
     shown(module(name).help())
@@ -221,6 +225,7 @@ defmodule Muro.CLI do
   defp module("synth"), do: Muro.CLI.Synth
   defp module("fill"), do: Muro.CLI.Fill
   defp module("trace"), do: Muro.CLI.Trace
+  defp module("lsp"), do: Muro.CLI.Lsp
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -261,7 +266,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lsp)\b/,
       message,
       "muro \\1"
     )
@@ -272,8 +277,11 @@ defmodule Muro.CLI do
   defp version_result, do: {:ok, "Muro v#{Mix.Tasks.Muro.version()}\n", ""}
 
   # The update notice goes to stderr after the command has finished,
-  # and only in the executable. It never changes the status.
-  defp notified(status) do
+  # and only in the executable. It never changes the status. Skip it for
+  # `lsp` so server shutdown never stalls on a network request.
+  defp notified(status, ["lsp" | _]), do: status
+
+  defp notified(status, _args) do
     Muro.UpdateCheck.notify()
     status
   end

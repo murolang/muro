@@ -206,6 +206,11 @@ pages:
     title: Check JSON
     summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded. A definition may include doc, equation, and refutes.
     section: Tools
+  - file: lsp.md
+    slug: lsp
+    title: Language server
+    summary: muro lsp starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker, providing diagnostics, hover, document symbols, and go to definition.
+    section: Tools
   - file: mutate.md
     slug: mutate
     title: Mutation

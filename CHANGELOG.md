@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+`muro lsp [--fuel N] [--debounce MS]` (and `mix muro.lsp`) starts a stdio Language Server Protocol server implemented in Elixir with `Content-Length` framed JSON-RPC 2.0 transport and no new dependencies, backed by `Muro.Parser`, `Muro.Load`, `Muro.Check`, and `Muro.Print`.
+
+- **Diagnostics.** On `textDocument/didOpen`, `textDocument/didSave`, and debounced `textDocument/didChange`, checks in-memory buffers (including unsaved buffers and open imported files via `Muro.Load` `sources:` overlays) using the same path as `muro check`, publishing every failing declaration and parse error with UTF-16 (or negotiated UTF-8) ranges derived from `line:col` prefixes and declaration spans. Reports `out of fuel` as a warning (`severity: 2`, `code: "out-of-fuel"`) rather than a type error, reports unsolved holes (`?`) at the `?` span with expected type and context, and attaches `relatedInformation` for diverging `meet` parties, disagreeing `choreography` roles, duplicate declarations, axioms reached by a `run`, and imported or prelude errors.
+- **Hover, symbols, and navigation.** Answers `textDocument/hover` (declared types of definitions, constructors, and local binders printed with `Muro.Print`, open hole obligations, `doc` strings, axiom dependencies, and refusal explanations), `textDocument/documentSymbol` (hierarchical declarations, data constructors, and family rules), and `textDocument/definition` (local binders, local and imported declarations, `std:*` library books, `prelude`, and `import` targets). Unparseable documents do not crash the server, and `shutdown` / `exit` follow LSP exit codes.
+- **Documentation.** `muro help lsp` documents the command, and the manual adds [Language server](manual/lsp.md).
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.

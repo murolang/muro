@@ -384,9 +384,12 @@ defmodule Muro.Load do
         _ -> Muro.Manifest.find_root(path)
       end
 
+    sources = normalize_sources(Keyword.get(opts, :sources))
+
     %{
       root: root,
       looked: looked,
+      sources: sources,
       deps: :unset,
       lock: :unset,
       manifest: nil,
@@ -395,6 +398,25 @@ defmodule Muro.Load do
       cache: spawn_link(fn -> cache_loop(%{}, %{}) end)
     }
   end
+
+  defp normalize_sources(sources) when is_map(sources) do
+    Enum.reduce(sources, %{}, fn
+      {k, v}, acc when is_binary(k) and is_binary(v) ->
+        expanded = canon_target(k)
+        acc = Map.put(acc, expanded, v)
+
+        if Std.std_id?(expanded) do
+          acc
+        else
+          Map.put(acc, Muro.Manifest.canonical(expanded), v)
+        end
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp normalize_sources(_), do: %{}
 
   defp resolve(path, stack, opts, ctx) do
     if path in stack do
@@ -409,7 +431,7 @@ defmodule Muro.Load do
   end
 
   defp resolve_ordinary(path, stack, opts, ctx) do
-    if File.regular?(path) do
+    if Map.has_key?(ctx.sources, path) or File.regular?(path) do
       with {:ok, src} <- read(path, ctx) do
         load_source(path, src, stack, opts, ctx)
       end
@@ -600,9 +622,15 @@ defmodule Muro.Load do
   end
 
   defp read(path, ctx) do
-    case File.read(path) do
-      {:ok, src} -> {:ok, src}
-      {:error, _} -> {:error, "missing file #{display(path, ctx)}"}
+    case Map.fetch(ctx.sources, path) do
+      {:ok, src} ->
+        {:ok, src}
+
+      :error ->
+        case File.read(path) do
+          {:ok, src} -> {:ok, src}
+          {:error, _} -> {:error, "missing file #{display(path, ctx)}"}
+        end
     end
   end
 
