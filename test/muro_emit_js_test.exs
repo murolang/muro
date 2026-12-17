@@ -1256,6 +1256,365 @@ defmodule Muro.EmitJSTest do
   end
 
   @tag skip: @node_skip
+  test "U8 and U32 use Number arithmetic internally with exact boundary wraparound and mixed-width conversions" do
+    dir = tmp()
+
+    write_book(dir, "numwords", """
+    def add8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → addi x y
+    def sub8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → subi x y
+    def mul8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → muli x y
+    def and8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → andi x y
+    def or8  : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → ori x y
+    def xor8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → xori x y
+    def not8 : run Π (x : U8) → U8 := λ (x : U8) → noti x
+    def eq8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → eqi x y
+    def lt8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → lti x y
+    def le8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → lei x y
+    def shl8 : run Π (x : U8) → Π (n : Nat) → U8 := λ (x : U8) → λ (n : Nat) → shli x n
+    def shr8 : run Π (x : U8) → Π (n : Nat) → U8 := λ (x : U8) → λ (n : Nat) → shri x n
+    def shl8c : run Π (x : U8) → U8 := λ (x : U8) → shli x 7
+    def shr8c : run Π (x : U8) → U8 := λ (x : U8) → shri x 7
+    def cadd8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → addc x y
+    def csub8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → subc x y
+    def cmul8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → mulc x y
+    def div8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → divi x y
+    def rem8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → remi x y
+
+    def add32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → addi x y
+    def sub32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → subi x y
+    def mul32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → muli x y
+    def and32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → andi x y
+    def or32  : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → ori x y
+    def xor32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → xori x y
+    def not32 : run Π (x : U32) → U32 := λ (x : U32) → noti x
+    def eq32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → eqi x y
+    def lt32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → lti x y
+    def le32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → lei x y
+    def shl32 : run Π (x : U32) → Π (n : Nat) → U32 := λ (x : U32) → λ (n : Nat) → shli x n
+    def shr32 : run Π (x : U32) → Π (n : Nat) → U32 := λ (x : U32) → λ (n : Nat) → shri x n
+    def shl32c : run Π (x : U32) → U32 := λ (x : U32) → shli x 31
+    def shr32c : run Π (x : U32) → U32 := λ (x : U32) → shri x 31
+    def cadd32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → addc x y
+    def csub32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → subc x y
+    def cmul32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → mulc x y
+    def div32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → divi x y
+    def rem32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → remi x y
+
+    def lit8_0 : run U8 := toU8 0
+    def lit8_255 : run U8 := toU8 255
+    def lit8_256 : run U8 := toU8 256
+    def lit32_0 : run U32 := toU32 0
+    def lit32_max : run U32 := toU32 4294967295
+    def lit32_wrap : run U32 := toU32 4294967296
+
+    def natToU8 : run Π (n : Nat) → U8 := λ (n : Nat) → toU8 n
+    def natToU32 : run Π (n : Nat) → U32 := λ (n : Nat) → toU32 n
+    def u8ToNat : run Π (x : U8) → Nat := λ (x : U8) → toNat x
+    def u32ToNat : run Π (x : U32) → Nat := λ (x : U32) → toNat x
+
+    def u8ToU32 : run Π (x : U8) → U32 := λ (x : U8) → asU32 x
+    def u8ToU64 : run Π (x : U8) → U64 := λ (x : U8) → asU64 x
+    def u8ToI64 : run Π (x : U8) → I64 := λ (x : U8) → asI64 x
+    def u32ToU8 : run Π (x : U32) → U8 := λ (x : U32) → asU8 x
+    def u32ToU64 : run Π (x : U32) → U64 := λ (x : U32) → asU64 x
+    def u32ToI64 : run Π (x : U32) → I64 := λ (x : U32) → asI64 x
+    def u64ToU8 : run Π (x : U64) → U8 := λ (x : U64) → asU8 x
+    def u64ToU32 : run Π (x : U64) → U32 := λ (x : U64) → asU32 x
+    def i64ToU8 : run Π (x : I64) → U8 := λ (x : I64) → asU8 x
+    def i64ToU32 : run Π (x : I64) → U32 := λ (x : I64) → asU32 x
+
+    def pairCast : run Π (p : U32 × U64) → U8 × U32 :=
+      λ (p : U32 × U64) →
+        let (a, b) = p in
+        (asU8 a, asU32 b)
+
+    def pairCast64 : run Π (p : U32 × U8) → U64 × I64 :=
+      λ (p : U32 × U8) →
+        let (a, b) = p in
+        (asU64 a, asI64 b)
+    """)
+
+    path = Path.join(dir, "numwords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+
+    assert source =~ "Math.imul("
+    assert source =~ ">>> 0"
+    assert source =~ "& 255"
+    refute source =~ ~s|muro__add("u8"|
+    refute source =~ ~s|muro__add("u32"|
+    refute source =~ ~s|muro__mul("u32"|
+    refute source =~ ~s|muro__lt("u32"|
+    refute source =~ ~s|muro__eq("u8"|
+
+    File.write!(Path.join(dir, "_drv_numwords.mjs"), """
+    import * as M from "./numwords.mjs";
+    function eq(name, got, exp) {
+      if (typeof got !== typeof exp || got !== exp) {
+        console.log(name + ": got " + String(got) + " (" + typeof got + "), exp " + String(exp) + " (" + typeof exp + ")");
+        process.exit(1);
+      }
+    }
+    function eqOpt(name, got, exp) {
+      if (exp === null) {
+        if (got.k !== "none") { console.log(name + ": expected none, got " + JSON.stringify(got)); process.exit(1); }
+      } else {
+        if (got.k !== "some" || got.v !== exp || typeof got.v !== typeof exp) {
+          console.log(name + ": got " + JSON.stringify(got, (_, v) => typeof v === "bigint" ? v + "n" : v) + ", exp " + String(exp));
+          process.exit(1);
+        }
+      }
+    }
+
+    // Literals and boundary inputs
+    eq("lit8_0", M.lit8_0(), 0n);
+    eq("lit8_255", M.lit8_255(), 255n);
+    eq("lit8_256", M.lit8_256(), 0n);
+    eq("lit32_0", M.lit32_0(), 0n);
+    eq("lit32_max", M.lit32_max(), 4294967295n);
+    eq("lit32_wrap", M.lit32_wrap(), 0n);
+
+    // U8 wraparound and edge cases
+    eq("add8_wrap", M.add8(255n, 1n), 0n);
+    eq("add8_max", M.add8(255n, 255n), 254n);
+    eq("add8_host_wrap", M.add8(256n, -1n), 255n);
+    eq("sub8_wrap", M.sub8(0n, 1n), 255n);
+    eq("sub8_max", M.sub8(0n, 255n), 1n);
+    eq("sub8_same", M.sub8(255n, 255n), 0n);
+    eq("mul8_wrap", M.mul8(16n, 16n), 0n);
+    eq("mul8_max", M.mul8(255n, 255n), 1n);
+    eq("mul8_2", M.mul8(255n, 2n), 254n);
+    eq("and8", M.and8(255n, 170n), 170n);
+    eq("or8", M.or8(170n, 85n), 255n);
+    eq("xor8", M.xor8(255n, 170n), 85n);
+    eq("not8_0", M.not8(0n), 255n);
+    eq("not8_255", M.not8(255n), 0n);
+    eq("eq8_t", M.eq8(255n, 255n), true);
+    eq("eq8_f", M.eq8(255n, 0n), false);
+    eq("lt8_t", M.lt8(127n, 128n), true);
+    eq("lt8_f", M.lt8(255n, 0n), false);
+    eq("le8_eq", M.le8(255n, 255n), true);
+    eq("shl8_0", M.shl8(255n, 0n), 255n);
+    eq("shl8_7", M.shl8(1n, 7n), 128n);
+    eq("shl8_8", M.shl8(1n, 8n), 0n);
+    eq("shl8_huge", M.shl8(255n, 1n << 80n), 0n);
+    eq("shl8c", M.shl8c(1n), 128n);
+    eq("shr8_0", M.shr8(255n, 0n), 255n);
+    eq("shr8_7", M.shr8(255n, 7n), 1n);
+    eq("shr8_8", M.shr8(255n, 8n), 0n);
+    eq("shr8_huge", M.shr8(255n, 1n << 80n), 0n);
+    eq("shr8c", M.shr8c(255n), 1n);
+    eqOpt("cadd8_ok", M.cadd8(254n, 1n), 255n);
+    eqOpt("cadd8_ov", M.cadd8(255n, 1n), null);
+    eqOpt("csub8_ok", M.csub8(255n, 255n), 0n);
+    eqOpt("csub8_ov", M.csub8(0n, 1n), null);
+    eqOpt("cmul8_ok", M.cmul8(15n, 17n), 255n);
+    eqOpt("cmul8_ov", M.cmul8(16n, 16n), null);
+    eqOpt("div8_0", M.div8(10n, 0n), null);
+    eqOpt("div8_ok", M.div8(255n, 2n), 127n);
+    eqOpt("rem8_0", M.rem8(10n, 0n), null);
+    eqOpt("rem8_ok", M.rem8(255n, 2n), 1n);
+
+    // U32 wraparound, Math.imul exactness, unsigned high bit, shifts
+    const MAX32 = 4294967295n;
+    const SIGN32 = 2147483648n;
+    eq("add32_wrap", M.add32(MAX32, 1n), 0n);
+    eq("add32_max", M.add32(MAX32, MAX32), 4294967294n);
+    eq("add32_sign", M.add32(2147483647n, 1n), SIGN32);
+    eq("add32_host_wrap", M.add32(4294967296n, -1n), MAX32);
+    eq("sub32_wrap", M.sub32(0n, 1n), MAX32);
+    eq("sub32_max", M.sub32(0n, MAX32), 1n);
+    eq("sub32_sign", M.sub32(0n, SIGN32), SIGN32);
+    eq("mul32_max_max", M.mul32(MAX32, MAX32), 1n);
+    eq("mul32_65536", M.mul32(65536n, 65536n), 0n);
+    eq("mul32_65535_65537", M.mul32(65535n, 65537n), MAX32);
+    eq("mul32_max_2", M.mul32(MAX32, 2n), 4294967294n);
+    eq("mul32_large", M.mul32(0x12345678n, 0x9abcdef1n), BigInt.asUintN(32, 0x12345678n * 0x9abcdef1n));
+    eq("and32_hi", M.and32(MAX32, SIGN32), SIGN32);
+    eq("or32_hi", M.or32(SIGN32, 1n), 2147483649n);
+    eq("xor32_hi", M.xor32(MAX32, 1n), 4294967294n);
+    eq("not32_0", M.not32(0n), MAX32);
+    eq("not32_max", M.not32(MAX32), 0n);
+    eq("eq32_t", M.eq32(MAX32, MAX32), true);
+    eq("lt32_unsigned", M.lt32(2147483647n, SIGN32), true);
+    eq("lt32_unsigned2", M.lt32(SIGN32, 0n), false);
+    eq("le32_max", M.le32(MAX32, MAX32), true);
+    eq("shl32_0", M.shl32(MAX32, 0n), MAX32);
+    eq("shl32_31", M.shl32(1n, 31n), SIGN32);
+    eq("shl32_32", M.shl32(1n, 32n), 0n);
+    eq("shl32_huge", M.shl32(MAX32, 1n << 80n), 0n);
+    eq("shl32c", M.shl32c(1n), SIGN32);
+    eq("shr32_0", M.shr32(MAX32, 0n), MAX32);
+    eq("shr32_31", M.shr32(MAX32, 31n), 1n);
+    eq("shr32_32", M.shr32(MAX32, 32n), 0n);
+    eq("shr32_huge", M.shr32(MAX32, 1n << 80n), 0n);
+    eq("shr32c", M.shr32c(MAX32), 1n);
+    eqOpt("cadd32_ok", M.cadd32(MAX32 - 1n, 1n), MAX32);
+    eqOpt("cadd32_ov", M.cadd32(MAX32, 1n), null);
+    eqOpt("csub32_ok", M.csub32(MAX32, MAX32), 0n);
+    eqOpt("csub32_ov", M.csub32(0n, 1n), null);
+    eqOpt("cmul32_ok", M.cmul32(65535n, 65537n), MAX32);
+    eqOpt("cmul32_ov", M.cmul32(65536n, 65536n), null);
+    eqOpt("cmul32_ov_max", M.cmul32(MAX32, MAX32), null);
+    eqOpt("div32_0", M.div32(MAX32, 0n), null);
+    eqOpt("div32_1", M.div32(MAX32, 1n), MAX32);
+    eqOpt("div32_2", M.div32(MAX32, 2n), 2147483647n);
+    eqOpt("div32_lt", M.div32(MAX32 - 1n, MAX32), 0n);
+    eqOpt("rem32_0", M.rem32(MAX32, 0n), null);
+    eqOpt("rem32_2", M.rem32(MAX32, 2n), 1n);
+    eqOpt("rem32_lt", M.rem32(MAX32 - 1n, MAX32), MAX32 - 1n);
+
+    // Mixed U8 / U32 / U64 / I64 / Nat conversions
+    eq("natToU8_0", M.natToU8(0n), 0n);
+    eq("natToU8_255", M.natToU8(255n), 255n);
+    eq("natToU8_256", M.natToU8(256n), 0n);
+    eq("natToU8_huge", M.natToU8((1n << 100n) + 42n), 42n);
+    eq("natToU32_0", M.natToU32(0n), 0n);
+    eq("natToU32_max", M.natToU32(MAX32), MAX32);
+    eq("natToU32_wrap", M.natToU32(4294967296n), 0n);
+    eq("natToU32_huge", M.natToU32((1n << 100n) + 99n), 99n);
+    eq("u8ToNat_0", M.u8ToNat(0n), 0n);
+    eq("u8ToNat_255", M.u8ToNat(255n), 255n);
+    eq("u32ToNat_0", M.u32ToNat(0n), 0n);
+    eq("u32ToNat_max", M.u32ToNat(MAX32), MAX32);
+
+    eq("u8ToU32", M.u8ToU32(255n), 255n);
+    eq("u8ToU64", M.u8ToU64(255n), 255n);
+    eq("u8ToI64", M.u8ToI64(255n), 255n);
+    eq("u32ToU8_max", M.u32ToU8(MAX32), 255n);
+    eq("u32ToU8_256", M.u32ToU8(256n), 0n);
+    eq("u32ToU8_257", M.u32ToU8(257n), 1n);
+    eq("u32ToU64_max", M.u32ToU64(MAX32), MAX32);
+    eq("u32ToI64_max", M.u32ToI64(MAX32), MAX32);
+    eq("u64ToU8_max", M.u64ToU8((1n << 64n) - 1n), 255n);
+    eq("u64ToU8_hi", M.u64ToU8((1n << 40n) + 7n), 7n);
+    eq("u64ToU32_max", M.u64ToU32((1n << 64n) - 1n), MAX32);
+    eq("u64ToU32_hi", M.u64ToU32((1n << 32n) + 5n), 5n);
+    eq("i64ToU8_neg1", M.i64ToU8(-1n), 255n);
+    eq("i64ToU8_min", M.i64ToU8(-(1n << 63n)), 0n);
+    eq("i64ToU32_neg1", M.i64ToU32(-1n), MAX32);
+    eq("i64ToU32_min", M.i64ToU32(-(1n << 63n)), 0n);
+
+    const pc = M.pairCast([0x12345678n, (1n << 40n) + 0xdeadbeefn]);
+    eq("pairCast0", pc[0], 0x78n);
+    eq("pairCast1", pc[1], 0xdeadbeefn);
+    const pc64 = M.pairCast64([MAX32, 255n]);
+    eq("pairCast64_0", pc64[0], MAX32);
+    eq("pairCast64_1", pc64[1], 255n);
+
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_numwords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  test "U8 and U32 composite boundaries convert data, closures, streams, and byte indexing" do
+    dir = tmp()
+
+    write_book(dir, "compwords", """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data ByteList : Type where
+      bnil  : ByteList
+      bcons : U8 → ByteList → ByteList
+
+    data Maybe (A : Type) : Type where
+      nothing : Maybe A
+      just    : A → Maybe A
+
+    def sumBytes : run Π (xs : ByteList) → U32 :=
+      λ (xs : ByteList) →
+        match xs motive (λ _ → U32)
+          | bnil => toU32 0
+          | bcons b rest => addi (asU32 b) (sumBytes rest)
+
+    def makeBytes : run ByteList :=
+      bcons (toU8 255) (bcons (toU8 2) bnil)
+
+    def apply32 : run Π (f : U32 → U32) → Π (x : U32) → U32 :=
+      λ (f : U32 → U32) → λ (x : U32) → f (addi x (toU32 1))
+
+    def wrap32 : run Π (x : U32) → Maybe U32 :=
+      λ (x : U32) → just (addi x (toU32 1))
+
+    def getByte : run Π (s : Slice) → Π (i : U64) → Opt U8 :=
+      λ (s : Slice) → λ (i : U64) → sliceGet s i
+
+    def count32 : run Π (n : U32) → Stream U32 :=
+      λ (n : U32) →
+        unfold n (λ (+ k : U32) → (k, addi k (toU32 1)))
+
+    def headStream32 : run Π (s : Stream U32) → U32 :=
+      λ (s : Stream U32) →
+        let (h, _t) = uncons s in
+        h
+    """)
+
+    path = Path.join(dir, "compwords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [_mjs, _dts, _dmts]} = Muro.emit_js(path)
+
+    File.write!(Path.join(dir, "_drv_compwords.mjs"), """
+    import * as M from "./compwords.mjs";
+    function eq(name, got, exp) {
+      if (typeof got !== typeof exp || got !== exp) {
+        console.log(name + ": got " + String(got) + " (" + typeof got + "), exp " + String(exp) + " (" + typeof exp + ")");
+        process.exit(1);
+      }
+    }
+
+    const xs = M.makeBytes();
+    eq("makeBytes0", xs.fields[0], 255n);
+    eq("makeBytes1", xs.fields[1].fields[0], 2n);
+    eq("sumBytes_made", M.sumBytes(xs), 257n);
+    const hostList = M.muro__data("bcons", 200n, M.muro__data("bcons", 100n, M.muro__data("bnil")));
+    eq("sumBytes_host", M.sumBytes(hostList), 300n);
+    const hostWrap = M.muro__data("bcons", -1n, M.muro__data("bnil"));
+    eq("sumBytes_wrap", M.sumBytes(hostWrap), 255n);
+
+    eq("apply32", M.apply32((x) => {
+      if (typeof x !== "bigint") throw new Error("callback arg not bigint");
+      return x * 2n;
+    }, 4294967294n), 4294967294n);
+
+    const w = M.wrap32(4294967295n);
+    eq("wrap32_tag", w.tag, "just");
+    eq("wrap32_val", w.fields[0], 0n);
+
+    const raw = new Uint8Array([0, 255, 42]);
+    const g0 = M.getByte(raw, 0n);
+    const g1 = M.getByte(raw, 1n);
+    const g3 = M.getByte(raw, 3n);
+    const gBig = M.getByte(raw, (1n << 64n) - 1n);
+    eq("g0", g0.k === "some" ? g0.v : -1n, 0n);
+    eq("g1", g1.k === "some" ? g1.v : -1n, 255n);
+    eq("g3", g3.k, "none");
+    eq("gBig", gBig.k, "none");
+
+    const s0 = M.count32(4294967294n);
+    const [v0, s1] = M.muro__uncons(s0);
+    const [v1, s2] = M.muro__uncons(s1);
+    const [v2, _s3] = M.muro__uncons(s2);
+    eq("stream0", v0, 4294967294n);
+    eq("stream1", v1, 4294967295n);
+    eq("stream2", v2, 0n);
+    eq("headStream32", M.headStream32(s1), 4294967295n);
+    eq("headStream32_wrap", M.headStream32(s2), 0n);
+
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_compwords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
   @tag timeout: 180_000
   test "a million-step tail recursion agrees with Elixir" do
     dir = tmp()
