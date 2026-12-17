@@ -126,6 +126,28 @@ typedef struct { const uint8_t *p; size_t n; } muro__slice;
 
 The header declares that typedef only when a run uses octets, under `#ifndef MURO__SLICE`, and with it a one-byte static empty buffer. Two headers that use octets define the typedef once. The empty buffer is marked unused, so a translation unit that includes the header and does not mention the buffer still compiles with `-Wall -Wextra -Werror`. `n == 0` and `p` points at that byte. `p` is never null. A literal is a `static const uint8_t` array in the function, and the value is `{p, n}` of that array. An empty literal uses the static empty buffer. `slice` is pointer arithmetic: an in-range span, including a length of zero, is `{s.p + off, len}` and shares the buffer. A span that starts past the end, or that does not fit, is the static empty value. `bytesCat` allocates once, `muro__ALLOC` of the combined length, and copies both sides. A combined length that would wrap `size_t` is `abort`, the same as an allocation failure. An empty concatenation does not allocate. The image never frees the buffer. A host buffer stays the host's: `muro__slice_of(p, n)` wraps it without copying, and a null pointer or a length of zero is the static empty value. The slice is a view into that buffer, or into a buffer `muro__ALLOC` returned. Its lifetime is the host's: the view dangles if the buffer is freed, or if the arena is reset, while the slice is still held. Read or copy what a call returns, then reset the arena cursor. Evidence that only mentions octets is omitted, and the rest of the book is unchanged. Elixir emits a binary: length is `byte_size`, a view is `:binary.part`, and an octet is `:binary.at`. JavaScript emits a `Uint8Array`. A view is a `subarray` of the same buffer. Cortex-M lowers slices and byte concatenation into a caller-provided buffer in the zero-heap protocol image (see [Cortex-M](#cortex-m)).
 
+A `Buf` of `U8`, `U32`, `U64`, or `I64` is a two-word value, passed and returned by value. `p` is not const. `U32` is:
+
+```
+typedef struct { uint32_t *p; size_t n; } muro__buf_u32;
+```
+
+`muro__buf_u8`, `muro__buf_u64`, and `muro__buf_i64` are the same shape. The header declares a kind only when the book uses it, under `MURO__BUF_U32` and the matching guards, after `#include <stddef.h>` under `MURO__BUF`. Each kind has a one-element static empty buffer, marked unused. `n == 0` points at that element and nothing indexes it. `withBuf` allocates with `muro__ALLOC` when the length is greater than zero, fills every element with the initial word, and calls `muro__FREE` on that pointer after the callback's result is computed. The freed pointer is the one `withBuf` allocated, kept apart from the header the callback moves. A length that does not fit in `size_t`, or a null allocation, calls `abort`. A buffer image nests `muro__FREE` inside the `muro__ALLOC` guard:
+
+```
+#ifndef muro__ALLOC
+#define muro__ALLOC(n) malloc(n)
+#ifndef muro__FREE
+#define muro__FREE(p) free(p)
+#endif
+#endif
+#ifndef muro__FREE
+#define muro__FREE(p) ((void)(p))
+#endif
+```
+
+A host that defines `muro__ALLOC` and does not define `muro__FREE` gets a no-op free, so a bump arena is not passed to `free`. A book with no buffer keeps the single `muro__ALLOC` macro and does not declare `muro__FREE`. `let (a, b) = bufGet ...`, `bufLen`, and `bufSwap` are fused: the `Opt` (or the `U64` length) and the copied header are locals, and no pair is allocated. `bufSet` writes when the index is in range and the result is that header. An index past the end does not write. `bufGet` of an index past the end is `wnone`. A buffer pair that is not that fused `let`, an `Opt` of a buffer, and a buffer in a stream are `c:unboxed: run <name>: buffer in a pair`, `Opt of buffer`, or `buffer in a stream`. Rust, Zig, and JavaScript refuse with `c:unsupported: run <name>: Buf`. Go, Python, Lean, V, Elixir, and Bend refuse with `<backend>: unsupported Buf in <name>`. Haskell refuses with `haskell: unsupported in <name>`. Assembly refuses with `asm:scope: run <name>: Buf`. The MBI image refuses with `mbi:buf in <name>`. WGSL prints `Buf is outside the U32 fragment`. Equation backends, OTP, the node call, the state machine, family JSON, and Mermaid still accept a book whose buffer stays inside a run. The C text is trusted generated code, covered by differential tests against the checker and `Muro.IR.Eval`. There is no verified compilation.
+
 A string is a different C type, also passed and returned by value:
 
 ```

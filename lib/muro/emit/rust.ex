@@ -163,6 +163,16 @@ defmodule Muro.Emit.Rust do
   self-contained.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :rust) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :rust) do
       {:error, msg} ->
         {:error, msg}

@@ -99,6 +99,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/keyed-release.muro" => "bend: session in task-work",
     "examples/keyed-rollback.muro" => "bend: session in task-work",
     "examples/keyed-slots.muro" => @mayfail,
+    "examples/levenshtein_buf.muro" => "bend: unsupported Buf in InitState",
     "examples/linear.muro" => "bend: session in ping",
     "examples/located.muro" => "bend: session in ping",
     "examples/may-fail-control.muro" => "bend: session in task-work",

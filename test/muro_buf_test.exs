@@ -67,6 +67,17 @@ defmodule Muro.BufTest do
       assert {:error, errors} = IRCheck.check([bad], book: book)
       assert Enum.any?(errors, &(&1 =~ "uses b as reusable"))
     end
+
+    # `params: :open` already refused `+` on the abstract parameters
+    # Feature and Carrier. `feat` stores a Feature, so PredProg is not
+    # Data, and `+` on PredProg and on VersionSpace fails the same way.
+    # examples/cshrl/envs/synth_bit.muro supplies both as data and still checks.
+    @tag timeout: 120_000
+    test "open params of synth.muro refuse + on PredProg" do
+      assert {:error, msg} = Muro.Load.file("examples/cshrl/lib/synth.muro", params: :open)
+      assert msg =~ "PredProg feat type: + requires a copyable type"
+      assert msg =~ "VersionSpace vcons type: + requires a copyable type"
+    end
   end
 
   describe "Buf surface syntax, typing, grades, reduction, and aliasing" do
@@ -414,6 +425,593 @@ defmodule Muro.BufTest do
       """
 
       assert :ok = check_src(src)
+    end
+  end
+
+  describe "Buf IR pipeline (elaborate, Check, Eval, Anf, Rep, Share, Loop)" do
+    defp check_and_elab(src, opts \\ []) do
+      {:ok, book} = Parser.parse(src)
+      book_db = Muro.Prelude.for_check(book)
+      assert :ok = Check.check_sig(book_db)
+      emit_book = Muro.Prelude.for_emit(book)
+      {emit_book, Muro.IR.elaborate(emit_book, opts)}
+    end
+
+    @lev_src File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__))
+
+    test "all four element kinds and ops elaborate, check, ANF, and evaluate accurately" do
+      src = """
+      def test-u8 : run U8 :=
+        withBuf U8 (toU64 3) (toU8 7) U8 (λ (%1 b : Buf U8) →
+          let (old, b1) = bufSwap b (toU64 1) (toU8 42) in
+          let (now, _b2) = bufGet (bufSet b1 (toU64 99) (toU8 1)) (toU64 1) in
+          match old motive (λ _ → U8)
+            | wsome o =>
+                (match now motive (λ _ → U8)
+                  | wsome v => addi o v
+                  | wnone => toU8 0)
+            | wnone => toU8 0)
+
+      def test-u32-oob : run U32 :=
+        withBuf U32 (toU64 0) (toU32 5) U32 (λ (b : Buf U32) →
+          let (n, b1) = bufLen b in
+          let (v, _b2) = bufGet b1 n in
+          match v motive (λ _ → U32)
+            | wsome x => x
+            | wnone => toU32 99)
+
+      def test-u64-named-cb : run internal Π (b : Buf U64) → U64 :=
+        λ (b : Buf U64) →
+          let (n, b1) = bufLen (bufSet b (toU64 0) (toU64 123)) in
+          let (v, _b2) = bufGet b1 (toU64 0) in
+          match v motive (λ _ → U64)
+            | wsome x => addi x n
+            | wnone => toU64 0
+
+      def call-named : run U64 :=
+        withBuf U64 (toU64 4) (toU64 1) U64 test-u64-named-cb
+
+      def test-i64 : run I64 :=
+        withBuf I64 (toU64 2) (subi (toI64 0) (toI64 5)) I64 (λ (b : Buf I64) →
+          let (old, b1) = bufSwap b (toU64 1) (toI64 10) in
+          let (v, _b2) = bufGet b1 (toU64 1) in
+          match old motive (λ _ → I64)
+            | wsome o =>
+                (match v motive (λ _ → I64)
+                  | wsome x => addi o x
+                  | wnone => toI64 0)
+            | wnone => toI64 0)
+      """
+
+      {book, {:ok, funs}} = check_and_elab(src)
+      assert :ok = Muro.IR.Check.check(funs, book: book)
+      assert :ok = Muro.IR.Rep.check(funs, book)
+
+      shared = Muro.IR.Share.funs(funs, book: book)
+      assert :ok = Muro.IR.Check.check(shared, book: book)
+
+      anf = Muro.IR.Anf.funs(funs, book: book)
+      assert Muro.IR.Anf.anf?(anf)
+      assert Muro.IR.Anf.unique_binders?(anf)
+      assert :ok = Muro.IR.Check.check(anf, book: book)
+
+      looped = Muro.IR.Loop.funs(shared, book: book)
+      assert :ok = Muro.IR.Check.check(looped, book: book)
+
+      for img <- [funs, shared, anf, looped] do
+        assert {:ok, {:word, :u8, 49}} = Muro.IR.Eval.call(img, "test-u8", [])
+        assert {:ok, {:word, :u32, 99}} = Muro.IR.Eval.call(img, "test-u32-oob", [])
+        assert {:ok, {:word, :u64, 127}} = Muro.IR.Eval.call(img, "call-named", [])
+        assert {:ok, {:word, :i64, 5}} = Muro.IR.Eval.call(img, "test-i64", [])
+      end
+    end
+
+    test "withBuf non-lambda local function callback refuses c:lambda on default IR and works on closures IR" do
+      src = """
+      def run-cb : run Π (f : Π (b : Buf U32) → U64) → U64 :=
+        λ (f : Π (b : Buf U32) → U64) →
+          withBuf U32 (toU64 2) (toU32 0) U64 f
+      """
+
+      {book, res_default} = check_and_elab(src)
+      assert {:error, "c:lambda: run run-cb"} = res_default
+
+      {:ok, closures} = Muro.IR.elaborate(book, closures: true)
+      assert :ok = Muro.IR.Check.check(closures, book: book, closures: true)
+    end
+
+    test "withBuf out of fuel in Muro.IR.Eval on oversized length" do
+      src = """
+      def big : run U64 :=
+        withBuf U8 (toU64 10000000) (toU8 0) U64 (λ (b : Buf U8) →
+          let (n, _b1) = bufLen b in n)
+      """
+
+      {_book, {:ok, funs}} = check_and_elab(src)
+      assert {:error, :out_of_fuel} = Muro.IR.Eval.call(funs, "big", [], fuel: 100)
+    end
+
+    test "Levenshtein checks across all IR passes, marks inout, and evaluates identically" do
+      {book, {:ok, funs}} = check_and_elab(@lev_src)
+      {:ok, closures} = Muro.IR.elaborate(book, closures: true)
+      shared = Muro.IR.Share.funs(funs, book: book)
+      anf = Muro.IR.Anf.funs(funs, book: book)
+      looped = Muro.IR.Loop.funs(shared, book: book)
+
+      assert :ok = Muro.IR.Check.check(funs, book: book)
+      assert :ok = Muro.IR.Check.check(shared, book: book)
+      assert :ok = Muro.IR.Check.check(anf, book: book)
+      assert :ok = Muro.IR.Check.check(looped, book: book)
+      assert :ok = Muro.IR.Check.check(closures, book: book, closures: true)
+      assert :ok = Muro.IR.Rep.check(funs, book)
+      assert :ok = Muro.IR.Rep.check(looped, book)
+
+      assert Muro.IR.Anf.anf?(anf)
+      assert Muro.IR.Anf.unique_binders?(anf)
+
+      step_cell = Enum.find(looped, &(&1.name == "step-cell"))
+      step_row = Enum.find(looped, &(&1.name == "step-row"))
+      assert step_cell.inout == "st"
+      assert step_row.inout == "st"
+      assert not Muro.IR.Loop.bfold?(looped)
+
+      cases = [
+        {"kitten", "sitting", 3},
+        {"", "abc", 3},
+        {"abc", "", 3},
+        {"", "", 0},
+        {"muro", "muro", 0},
+        {"flaw", "lawn", 2},
+        {"intention", "execution", 5}
+      ]
+
+      for img <- [funs, shared, anf, looped, closures] do
+        for {a, b, expect} <- cases do
+          assert {:ok, {:word, :u32, ^expect}} =
+                   Muro.IR.Eval.call(img, "levenshtein", [{:bytes, a}, {:bytes, b}])
+        end
+      end
+    end
+
+    test "Muro.IR.Check rejects :reuse buffer binders, escaping with_buf, double use, and buffer fold captures" do
+      reuse_param = [
+        %{
+          name: "bad_param",
+          export: true,
+          params: [{"b", {:buf, :u32}, :reuse}],
+          ret: :u64,
+          body: {:letp, "n", "_b", {:buf_len, {:var, "b"}}, {:var, "n"}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(reuse_param)
+      assert Enum.any?(errs, &String.contains?(&1, "buffer layout with :reuse grade"))
+
+      reuse_let = [
+        %{
+          name: "bad_let",
+          export: true,
+          params: [{"b", {:buf, :u32}, :affine}],
+          ret: :u64,
+          body:
+            {:let, "b1", {:buf, :u32}, :reuse, {:var, "b"},
+             {:letp, "n", "_b", {:buf_len, {:var, "b1"}}, {:var, "n"}}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(reuse_let)
+      assert Enum.any?(errs, &String.contains?(&1, "buffer layout with :reuse grade"))
+
+      escape_withbuf = [
+        %{
+          name: "bad_escape",
+          export: true,
+          params: [],
+          ret: {:buf, :u32},
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine, {:var, "b"}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(escape_withbuf)
+      assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+
+      double_use = [
+        %{
+          name: "bad_dup",
+          export: true,
+          params: [],
+          ret: :u64,
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine,
+             {:letp, "n1", "_b1", {:buf_len, {:var, "b"}},
+              {:letp, "n2", "_b2", {:buf_len, {:var, "b"}},
+               {:wrd, :u64, :add, [{:var, "n1"}, {:var, "n2"}]}}}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(double_use)
+      assert Enum.any?(errs, &String.contains?(&1, "affine binder b used 2 times"))
+
+      fold_capture = [
+        %{
+          name: "step0",
+          export: false,
+          generated: true,
+          fold: true,
+          params: [
+            {"b", {:buf, :u32}, :affine},
+            {"c", :u8, :reuse},
+            {"r", :slice, :reuse},
+            {"acc", :u64, :reuse}
+          ],
+          ret: :u64,
+          body: {:letp, "n", "_b", {:buf_len, {:var, "b"}}, {:var, "n"}}
+        },
+        %{
+          name: "bad_fold",
+          export: true,
+          params: [{"s", :slice, :reuse}],
+          ret: :u64,
+          body:
+            {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []},
+             {:wrd, :u32, {:lit, :u32, 0}, []}, "b", :affine,
+             {:bfold, "step0", [{"b", {:var, "b"}}], {:wrd, :u64, {:lit, :u64, 0}, []},
+              {:var, "s"}}}
+        }
+      ]
+
+      assert {:error, errs} = Muro.IR.Check.check(fold_capture)
+      assert Enum.any?(errs, &String.contains?(&1, "capture b contains a buffer"))
+    end
+
+    test "Muro.IR.Rep refuses Opt of buffer, buffer in a stream, and unfused buffer pairs" do
+      unfused_pair = [
+        %{
+          name: "ret_pair",
+          export: true,
+          params: [{"b", {:buf, :u32}, :affine}],
+          ret: {:pair, :u64, {:buf, :u32}},
+          body: {:buf_len, {:var, "b"}}
+        }
+      ]
+
+      assert {:error, "c:unboxed: run ret_pair: buffer in a pair"} =
+               Muro.IR.Rep.check(unfused_pair, [])
+
+      opt_buf = [
+        %{
+          name: "opt_buf",
+          export: true,
+          params: [{"x", {:opt, {:buf, :u32}}, :affine}],
+          ret: :u64,
+          body: {:wrd, :u64, {:lit, :u64, 0}, []}
+        }
+      ]
+
+      assert {:error, "c:unboxed: run opt_buf: Opt of buffer"} = Muro.IR.Rep.check(opt_buf, [])
+
+      stream_buf = [
+        %{
+          name: "mk_stream",
+          export: true,
+          params: [{"b", {:buf, :u32}, :affine}],
+          ret: {:stream, {:buf, :u32}},
+          body: {:stream, {:var, "b"}, [], "step0"}
+        },
+        %{
+          name: "step0",
+          export: false,
+          generated: true,
+          params: [{"b", {:buf, :u32}, :affine}],
+          ret: {:pair, :u64, :u64},
+          body: {:pair, {:wrd, :u64, {:lit, :u64, 0}, []}, {:wrd, :u64, {:lit, :u64, 0}, []}}
+        }
+      ]
+
+      assert {:error, "c:unboxed: run mk_stream: buffer in a stream"} =
+               Muro.IR.Rep.check(stream_buf, [])
+    end
+
+    test "Muro.IR.Share never hoists, CSEs, or inlines buffer operations or buffer-carrying wrappers" do
+      # 1. Direct buffer parameter function called twice in a hand-built IR caller:
+      # Share must NOT hoist the call into a :reuse let or inline it.
+      buf_callee = %{
+        name: "touch_buf",
+        export: false,
+        params: [{"b", {:buf, :u32}, :affine}],
+        ret: :u64,
+        body: {:letp, "n", "_b", {:buf_len, {:var, "b"}}, {:var, "n"}}
+      }
+
+      buf_caller = %{
+        name: "call_twice_buf",
+        export: true,
+        params: [{"b", {:buf, :u32}, :affine}],
+        ret: :u64,
+        body:
+          {:wrd, :u64, :add,
+           [{:call, "touch_buf", [{:var, "b"}]}, {:call, "touch_buf", [{:var, "b"}]}]}
+      }
+
+      out1 = Muro.IR.Share.funs([buf_callee, buf_caller])
+      assert Enum.find(out1, &(&1.name == "call_twice_buf")).body == buf_caller.body
+
+      # 2. Wrapper data type holding Buf (without book: passed to Share!):
+      # Share infers Box carries a buffer from constructor sites and must neither
+      # hoist calls taking/returning Box nor inline functions touching Box.
+      mk_box = %{
+        name: "mk_box",
+        export: false,
+        params: [{"b", {:buf, :u32}, :affine}],
+        ret: {:data, "Box"},
+        body: {:con, "Box", "box", [{:var, "b"}]}
+      }
+
+      use_box = %{
+        name: "use_box",
+        export: false,
+        params: [{"bx", {:data, "Box"}, :affine}],
+        ret: :u64,
+        body: {:wrd, :u64, {:lit, :u64, 1}, []}
+      }
+
+      wrap_caller = %{
+        name: "wrap_caller",
+        export: true,
+        params: [{"bx", {:data, "Box"}, :affine}],
+        ret: :u64,
+        body:
+          {:wrd, :u64, :add,
+           [{:call, "use_box", [{:var, "bx"}]}, {:call, "use_box", [{:var, "bx"}]}]}
+      }
+
+      out2 = Muro.IR.Share.funs([mk_box, use_box, wrap_caller])
+      assert Enum.find(out2, &(&1.name == "wrap_caller")).body == wrap_caller.body
+
+      # 3. Linear Buf parameter with buffer op body must not crash relax_fun.
+      lin_fun = %{
+        name: "lin_buf",
+        export: true,
+        params: [{"b", {:buf, :u8}, :linear}],
+        ret: :u64,
+        body: {:letp, "n", "_b", {:buf_len, {:var, "b"}}, {:var, "n"}}
+      }
+
+      assert [lin_fun] == Muro.IR.Share.funs([lin_fun])
+      assert [lin_fun] == Muro.IR.Share.funs([lin_fun], share: false)
+    end
+  end
+
+  describe "C emission, normalize, and named refusals" do
+    @moduletag timeout: 180_000
+
+    @kinds_src """
+    def test-u8 : run U8 :=
+      withBuf U8 (toU64 3) (toU8 7) U8 (λ (%1 b : Buf U8) →
+        let (old, b1) = bufSwap b (toU64 1) (toU8 42) in
+        let (now, _b2) = bufGet (bufSet b1 (toU64 99) (toU8 1)) (toU64 1) in
+        match old motive (λ _ → U8)
+          | wsome o =>
+              (match now motive (λ _ → U8)
+                | wsome v => addi o v
+                | wnone => toU8 0)
+          | wnone => toU8 0)
+
+    def test-u32-oob : run U32 :=
+      withBuf U32 (toU64 0) (toU32 5) U32 (λ (b : Buf U32) →
+        let (n, b1) = bufLen b in
+        let (v, _b2) = bufGet b1 n in
+        match v motive (λ _ → U32)
+          | wsome x => x
+          | wnone => toU32 99)
+
+    def test-u64-named-cb : run internal Π (b : Buf U64) → U64 :=
+      λ (b : Buf U64) →
+        let (n, b1) = bufLen (bufSet b (toU64 0) (toU64 123)) in
+        let (v, _b2) = bufGet b1 (toU64 0) in
+        match v motive (λ _ → U64)
+          | wsome x => addi x n
+          | wnone => toU64 0
+
+    def call-named : run U64 :=
+      withBuf U64 (toU64 4) (toU64 1) U64 test-u64-named-cb
+
+    def test-i64 : run I64 :=
+      withBuf I64 (toU64 2) (subi (toI64 0) (toI64 5)) I64 (λ (b : Buf I64) →
+        let (old, b1) = bufSwap b (toU64 1) (toI64 10) in
+        let (v, _b2) = bufGet b1 (toU64 1) in
+        match old motive (λ _ → I64)
+          | wsome o =>
+              (match v motive (λ _ → I64)
+                | wsome x => addi o x
+                | wnone => toI64 0)
+          | wnone => toI64 0)
+    """
+
+    @touch_src """
+    def touch : run U32 :=
+      withBuf U32 (toU64 1) (toU32 7) U32 (λ (b : Buf U32) →
+        let (v, _b1) = bufGet b (toU64 0) in
+        match v motive (λ _ → U32)
+          | wsome x => x
+          | wnone => toU32 0)
+    """
+
+    @lev_cases [
+      {"kitten", "sitting", 3},
+      {"", "abc", 3},
+      {"abc", "", 3},
+      {"", "", 0},
+      {"muro", "muro", 0},
+      {"flaw", "lawn", 2},
+      {"intention", "execution", 5}
+    ]
+
+    defp tmp_dir(tag) do
+      dir = Path.join(System.tmp_dir!(), "muro_buf_#{tag}_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      dir
+    end
+
+    defp write_muro!(dir, name, src) do
+      path = Path.join(dir, name)
+      File.write!(path, src)
+      path
+    end
+
+    defp cc!(dir, sources, bin) do
+      {out, status} =
+        System.cmd("cc", ~w(-Wall -Wextra -Werror -std=c11) ++ sources ++ ["-o", bin],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      if status == 0, do: :ok, else: flunk(out)
+    end
+
+    defp run_bin!(dir, bin) do
+      {out, status} = System.cmd(Path.join(dir, bin), [], cd: dir, stderr_to_stdout: true)
+      if status == 0, do: out, else: flunk(out)
+    end
+
+    test "compiled C matches the four element kinds and the Levenshtein cases" do
+      dir = tmp_dir("c")
+      kinds = write_muro!(dir, "kinds.muro", @kinds_src)
+      assert :ok = Muro.check_file(kinds)
+      assert {:ok, [kh, kc]} = Muro.emit_c(kinds, nif: false)
+      kheader = File.read!(kh)
+      assert kheader =~ "muro__FREE"
+      assert kheader =~ "muro__buf_u8"
+      assert kheader =~ "muro__buf_u32"
+      assert kheader =~ "muro__buf_u64"
+      assert kheader =~ "muro__buf_i64"
+
+      for name <- ["testzdu8", "testzdu32zdoob", "callzdnamed", "testzdi64"] do
+        assert kheader =~ name
+      end
+
+      File.write!(Path.join(dir, "kinds_main.c"), """
+      #include <stdint.h>
+      #include "kinds.h"
+      int main(void) {
+        if (testzdu8() != 49) return 1;
+        if (testzdu32zdoob() != 99) return 2;
+        if (callzdnamed() != 127) return 3;
+        if (testzdi64() != 5) return 4;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [kc |> Path.basename(), "kinds_main.c"], "kinds_bin")
+      assert run_bin!(dir, "kinds_bin") == ""
+
+      lev_src = File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__))
+      lev = write_muro!(dir, "levenshtein_buf.muro", lev_src)
+      assert :ok = Muro.check_file(lev)
+      assert {:ok, [lh, lc]} = Muro.emit_c(lev, nif: false)
+      lheader = File.read!(lh)
+      assert lheader =~ "muro__FREE"
+      assert lheader =~ "muro__buf_u32"
+      assert lheader =~ "levenshtein"
+
+      checks =
+        Enum.map_join(@lev_cases, "\n", fn {a, b, expect} ->
+          ~s|  if (levenshtein(of("#{a}"), of("#{b}")) != #{expect}) return 1;|
+        end)
+
+      File.write!(Path.join(dir, "lev_main.c"), """
+      #include <stdint.h>
+      #include <string.h>
+      #include "levenshtein_buf.h"
+      static muro__slice of(const char *s) {
+        return muro__slice_of((const uint8_t *)s, strlen(s));
+      }
+      int main(void) {
+      #{checks}
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(lc), "lev_main.c"], "lev_bin")
+      assert run_bin!(dir, "lev_bin") == ""
+
+      plain =
+        write_muro!(dir, "plain.muro", """
+        def id : run Π (+ n : U32) → U32 := λ (+ n : U32) → n
+        """)
+
+      assert {:ok, [ph, _pc]} = Muro.emit_c(plain, nif: false)
+      pheader = File.read!(ph)
+      refute pheader =~ "muro__FREE"
+      refute pheader =~ "muro__buf_"
+    end
+
+    test "checker equations agree with the Levenshtein cases" do
+      eqs =
+        Enum.map_join(@lev_cases, "\n", fn {a, b, n} ->
+          name = "lev-#{:erlang.phash2({a, b})}"
+
+          """
+          def #{name} : evidence {levenshtein b"#{a}" b"#{b}" ≡ toU32 #{n} : U32} := refl
+          """
+        end)
+
+      src = File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__)) <> "\n" <> eqs
+      path = write_muro!(tmp_dir("nf"), "lev_eq.muro", src)
+      assert :ok = Muro.check_file(path, fuel: 5_000_000)
+    end
+
+    test "execution backends other than C name the buffer refusal" do
+      path = write_muro!(tmp_dir("refuse"), "touch.muro", @touch_src)
+      assert :ok = Muro.check_file(path)
+
+      assert {:error, "elixir: unsupported Buf in touch"} = Muro.emit_file(path, Touch)
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_rust(path)
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_zig(path)
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_js(path)
+      assert {:error, "go: unsupported Buf in touch"} = Muro.emit_go(path)
+      assert {:error, "python: unsupported Buf in touch"} = Muro.emit_python(path)
+      assert {:error, "lean: unsupported Buf in touch"} = Muro.emit_lean(path)
+      assert {:error, "v: unsupported Buf in touch"} = Muro.emit_v(path)
+      assert {:error, "haskell: unsupported in touch"} = Muro.emit_haskell(path)
+      assert {:error, "bend: unsupported Buf in touch"} = Muro.emit_bend(path)
+      assert {:error, "asm:scope: run touch: Buf"} = Muro.emit_asm(path)
+      assert {:error, "mbi:buf in touch"} = Muro.emit_mbi(path)
+
+      assert {:ok, wgsl} = Muro.emit_wgsl(path)
+      assert wgsl =~ "Buf is outside the U32 fragment"
+
+      assert {:ok, %{source: exunit}} = Muro.emit_exunit(path, TouchTest)
+      assert is_binary(exunit)
+      assert {:ok, json} = Muro.emit_family_json(path)
+      assert is_binary(json)
+      assert {:ok, mermaid} = Muro.emit_mermaid(path)
+      assert is_binary(mermaid)
+      assert {:ok, [_otp]} = Muro.emit_otp(path)
+      assert {:ok, [_node]} = Muro.emit_node(path, :a)
+
+      assert {:error, fsm} = Muro.emit_fsm(path, TouchFsm)
+      assert is_binary(fsm)
+      assert fsm =~ "has no session to emit"
+    end
+
+    test "asm skip keeps a Nat run beside a buffer run" do
+      src = """
+      def plain : run Nat := 0
+
+      #{@touch_src}
+      """
+
+      path = write_muro!(tmp_dir("asm"), "mixed.muro", src)
+      assert {:error, "asm:scope: run touch: Buf"} = Muro.emit_asm(path)
+      assert {:ok, [s]} = Muro.emit_asm(path, skip_unsupported: true)
+      text = File.read!(s)
+      assert text =~ "plain"
+      assert text =~ "Buf"
     end
   end
 end

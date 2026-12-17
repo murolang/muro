@@ -174,7 +174,28 @@ defmodule Muro.Emit.Mbi do
   def erase({:atom, _}, _env), do: {:error, "atom"}
   def erase({:matom, _, _, _}, _env), do: {:error, "atom"}
   def erase({:hole, _}, _env), do: {:error, "hole"}
+  def erase({:bufty, _}, _env), do: {:error, "buf"}
+  def erase({:withbuf, _, _, _, _, _}, _env), do: {:error, "buf"}
+  def erase({:buflen, _}, _env), do: {:error, "buf"}
+  def erase({:bufget, _, _}, _env), do: {:error, "buf"}
+  def erase({:bufset, _, _, _}, _env), do: {:error, "buf"}
+  def erase({:bufswap, _, _, _}, _env), do: {:error, "buf"}
+
+  # A `match` and the other forms this image does not erase still name
+  # `Buf` when the term contains one. A term with no buffer stays `term`.
+  def erase(t, _env) when is_tuple(t) do
+    if buf_nested?(t), do: {:error, "buf"}, else: {:error, "term"}
+  end
+
   def erase(_, _env), do: {:error, "term"}
+
+  defp buf_nested?(t) when is_tuple(t) do
+    elem(t, 0) in [:bufty, :withbuf, :buflen, :bufget, :bufset, :bufswap] or
+      t |> Tuple.to_list() |> Enum.any?(&buf_nested?/1)
+  end
+
+  defp buf_nested?(t) when is_list(t), do: Enum.any?(t, &buf_nested?/1)
+  defp buf_nested?(_), do: false
 
   @doc "One line, no trailing newline. The file writer adds the newline."
   def show_pure(gtm) do

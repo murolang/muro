@@ -455,7 +455,8 @@ defmodule Muro.Emit.Python do
   end
 
   defp compile(book) do
-    with :ok <- Emit.refuse_may_fail(book),
+    with :ok <- Muro.Emit.BufRefuse.prepare(book, :python),
+         :ok <- Emit.refuse_may_fail(book),
          :ok <- refuse_protocol(book),
          :ok <- refuse_host(book),
          {:ok, funs} <- elaborate_named(book),

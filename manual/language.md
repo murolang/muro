@@ -397,6 +397,24 @@ The escapes are `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is exactly two 
 
 Closed literals reduce. `bytesCat b"hel" b"lo" ≡ b"hello"`, `bytesLen b"\xFF" ≡ toU64 1`, `slice b"hello" (toU64 1) (toU64 3) ≡ b"ell"`, and `sliceGet b"ab" (toU64 0) ≡ wsome (toU8 97)` are `refl`. `examples/bytes.muro` is the worked book. `examples/request-line.muro` takes a request line as a `Slice` and returns the method and the path as views of that same buffer. `examples/fnv_slice.muro` is FNV-1a over a `Slice`. `examples/fnv.muro` is the same hash over a cons list, named `ByteList`, one cell per octet.
 
+## Buffers
+
+`Buf E` is a fixed-length buffer of machine words. `E` is `U8`, `U32`, `U64`, or `I64`. The index is a `U64`. The type is not indexed by its length.
+
+```
+withBuf E n init R (λ (b : Buf E) → body)
+```
+
+`withBuf` allocates `n` elements, each set to `init`, passes `b` to the callback, and frees the buffer when the callback returns. `n` of zero allocates nothing. `R` is the result type. It must be plain `Data`, so the buffer cannot be the result, a field of the result, or a function result. There is no `bufNew`, no `bufFree`, and no `bufToBytes`.
+
+`bufLen b` is `U64 × Buf E`, the length and the same buffer. `bufGet b i` is `Opt E × Buf E`: `wsome` of the element at `i`, or `wnone` when `i` is past the end. `bufSet b i v` is `Buf E`. An index past the end does not write. `bufSwap b i v` is `Opt E × Buf E`: the element that was there, then the write. An index past the end is `wnone` and does not write. Open each of those pairs with `let (a, b) = ... in`.
+
+The buffer is affine. `+ (b : Buf E)` is refused, and so is `+` on a data type whose live constructor field holds a buffer. A `sliceFold`, `bytesFold`, or `unfold` step that captures a buffer is refused. Thread the buffer through the accumulator.
+
+`Buf` written as a value is `no promotion: Buf is an erased term`. An element type other than those four words is `Buf element type must be U8, U32, U64, or I64`. A session payload of `Buf` is `ill-formed payload`. A `repr` of `Buf` is `repr: unsupported type Buf`.
+
+C lowers the buffer to a two-word value `{ T *p; size_t n; }` and frees it when `withBuf` returns. The other execution backends refuse a buffer term by name. The page is [Emit](emit.md). `examples/levenshtein_buf.muro` is Wagner-Fischer edit distance on one `Buf U32` row.
+
 ## Products
 
 `A × B` (ASCII `*`) is a pair type. `(a, b)` is a pair. A pair is opened with `let`:

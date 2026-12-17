@@ -269,6 +269,8 @@ In `lib/muro/ir.ex` (mirroring the `Bytes`/`Slice` pattern where type arguments 
 
 #### Runtime representation
 
+Decided for v1, and what Phase 1 emits: the two-word fat pointer below. The flexible-array header is not emitted.
+
 Two C representations are viable for `{:buf, elem}`:
 
 1. **Fat pointer by value (recommended, mirrors `muro__slice`):**
@@ -368,6 +370,8 @@ Notice that `t_raw` is saved separately from `row0`, so even if `body` moves `ro
 
 ### 7.2 Other backends
 
+Phase 1 lowers `Buf` on C only. Rust, Zig, Go, V, JavaScript, Elixir, Python, and Lean refuse a buffer term by name. The rows for those backends are the Phase 2 target. Haskell, assembly, Bend, MBI, and WGSL refuse a buffer term in v1, and that refusal is what Phase 1 emits.
+
 | Backend | Representation of `Buf E` | In-place update & memory management | Notes / v1 status |
 | --- | --- | --- | --- |
 | **Rust** (`Muro.Emit.Rust`) | `Box<[u8]>` / `Box<[u32]>` / `Box<[u64]>` / `Box<[i64]>` (or `Vec<T>`) | Owned by value, **zero `Arc`**, **zero `unsafe`**. Because `Buf` is affine, `read_var` moves the binder (`mut b`); `bufGet` calls `b.get(i as usize).copied()`; `bufSet` does `if let Some(s) = b.get_mut(i as usize) { *s = v; }`. RAII `Drop` frees automatically on `withBuf` exit or affine drop. | `unboxed data` holding `Buf` cannot derive `Copy` (same rule `lib/muro/emit/rust.ex` already uses for fields holding `muro__slice`). |
@@ -456,7 +460,9 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | Backend / Stage | Condition | Message |
 | --- | --- | --- |
 | `Muro.IR` (`closures: false`) | `withBuf` callback is neither a syntactic `λ` nor a named `run` def | `c:lambda: run <name>` |
-| `Muro.IR.Rep` / C / Zig | `Buf` in a stream seed/capture, `Opt (Buf E)`, or unfused first-class pair (if boxed pair support is omitted) | `c:unboxed: run <name>: buffer in a stream` / `c:unboxed: run <name>: Opt of buffer` / `c:unboxed: run <name>: buffer in a pair` |
+| `Muro.IR.Rep` / C | `Buf` in a stream, `Opt` of a buffer, or a buffer pair that is not fused with `let` | `c:unboxed: run <name>: buffer in a stream` / `c:unboxed: run <name>: Opt of buffer` / `c:unboxed: run <name>: buffer in a pair` |
+| Rust, Zig, JavaScript | Any buffer term in v1, before that backend lowers the book | `c:unsupported: run <name>: Buf` |
+| Go, Python, Lean, V, Elixir | Any buffer term in v1 | `<backend>: unsupported Buf in <name>` |
 | `Muro.Emit.Asm` | Any run touching `Buf` in v1 | `asm:scope: run <name>: Buf` |
 | `Muro.Emit.Haskell` | Any run touching `Buf` in v1 (under `Safe`) | `haskell: unsupported in <name>` |
 | `Muro.Emit.Bend` | Any run touching `Buf` in v1 | `bend: unsupported Buf in <name>` |
@@ -468,9 +474,10 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 ### 10.1 Full Wagner-Fischer edit distance (v1 proposal: `Buf U32` + `withBuf`)
 
 ```muro
--- levenshtein_buf.muro (proposed syntax; not yet accepted by muro check)
--- Wagner-Fischer edit distance over two Slice inputs using one flat Buf U32 row
--- updated in place. Zero heap allocation per cell on C, Rust, Zig, Go, V, and JS.
+-- Design sketch. The checked book is examples/levenshtein_buf.muro.
+-- That book names put-init, cell-write, cell-up, and step-row-go so each
+-- lambda stays data. C lowers the checked book. The other execution
+-- backends refuse a buffer term.
 
 unboxed data InitState : Type where
   ist : Π (+ j : U64) → Π (row : Buf U32) → InitState
@@ -600,6 +607,8 @@ while (cur.n > 0) {
 
 Every iteration performs zero heap allocations, keeps `j`, `diag`, `left`, `row1.p`, and `row1.n` in registers, and reads/writes `row1.p[j]` in place (and under `-O2`/`-O3`, the second `j < row1.n` check is dominated by `optUp.tag == 1` and eliminated).
 
+The sketch is the shape the inner step aims at: a fused `bufGet`, an in-range write, and no allocation inside the cell. Phase 1 frees the row when `withBuf` returns. The checked book is `examples/levenshtein_buf.muro`, and its C image is the text `Muro.Emit.C` writes for that file. When the accumulator is unboxed data, `sliceFold` may stay a call.
+
 ### 10.3 Comparison: inner step under Option 2 (length-indexed `Buf U32 n` + `Idx n` + `forIdx`)
 
 For comparison, if the maintainer chooses Option 2 (Section 5), `step-cell` eliminates `Opt U32` and the `wnone` branch:
@@ -622,31 +631,21 @@ def step-cell-idx :
 
 Notice that `RowStateIdx n` is indexed by `n : Nat`, which currently violates `unboxed data is indexed` (`lib/muro/check.ex:7614`) unless `unboxed data` is also relaxed to allow erased `Nat` indices (or `RowState` is packed into a non-indexed struct). That interaction is another concrete trade-off between Option 1 and Option 2.
 
-## 11. Open design decisions for the maintainer
+## 11. Decided v1 design
 
-Implementation was intentionally not started yet because the design touches ~25 modules across the parser, checker, IR, and emitters and depends on the following maintainer choices:
+The maintainer approved these choices for v1. Phase 1 follows them.
 
-1. **Bounds model (Section 5):**
-   - **Option 1 (recommended for v1):** Unindexed `Buf E` with `U64` indices and `Opt E` reads (matching `Bytes`/`Slice`, compatible with `unboxed data` without relaxing indexed `unboxed data`).
-   - **Option 2:** Length-indexed `Buf E n` (`n : Nat`) + kernel `Idx n` + `forIdx` (static bounds checking, zero runtime branch on `Buf` access, requires relaxing `unboxed data` for erased indices or a different loop state encoding).
-2. **Lifetime model (Section 3.3):**
-   - **Scoped `withBuf` only (recommended for v1):** Zero leaks and zero double-frees under existing affine binders, with no user-callable `bufFree`.
-   - **First-class `bufNew` + `bufFree` (or arena-only `bufNew`):** Allows functions to return a `Buf E` to callers/FFI, at the cost of either arena-only reclamation or mandatory `%1` linearity enforcement across `letp` and `match` arms.
-   - Optionally add `bufToBytes : Buf U8 → Bytes` if building immutable `Bytes` from a scratch buffer is needed in v1.
-3. **Scope of the `is_data` and fold-capture fixes (Section 4.3):**
-   - Tighten `is_data` in `Muro.Check` / `agda/Muro/Data.agda` / `Muro.IR.Check` for **all** live constructor fields (closing the pre-existing `Stream`-in-`data` hole too), or specifically forbid `Buf` inside `Data` wrappers?
-   - In `sliceFold` / `bytesFold` / `unfold`, refuse only `Buf`-containing captures (100% backwards-compatible with existing books that capture unmarked `Data` variables) or apply `scale_omega` to all step captures?
-4. **Agda kernel boundary (Section 8.2):**
-   - **Path A (recommended for v1, matching `Bytes`/`String`):** Add `agda/Muro/Buf.agda` outside `Tm` plus a follow-up IR store/uniqueness bridge to `agda/Muro/Own/`.
-   - **Path B:** Add `Buf` constructors directly to `Tm` in `agda/Muro/Syntax.agda` and extend `Judgement`, `Typing`, `Wall`, `Consistency`, and `Soundness` under `make agda` first (per `manual/extending.md`).
-5. **Element types and growability:**
-   - Start with fixed-length `U8`, `U32`, `U64`, `I64` only, or also include `F32` / `unboxed data` elements / growable `bufPush` in v1?
-6. **General counted loops:**
-   - Rely on `sliceFold` and tail-recursive `Nat` functions (plus optional C self-TCO `while` emission) in v1, or add a built-in `forU64` (or `forIdx`) loop combinator?
-7. **C runtime representation (Section 7.1):**
-   - Two-word fat pointer `{ T *p; size_t n; }` (matching `muro__slice`, keeping `n` in registers in loops) vs. one-word flexible-array header pointer `struct { size_t n; T data[]; } *` (fits directly in `muro__slot`).
+1. **Bounds.** Unindexed `Buf E` with `U64` indices. `bufGet` returns `Opt E`. An out-of-bounds `bufSet` is a no-op. There is no length-indexed `Buf E n`, no `Idx n`, and no `forIdx`.
+2. **Lifetime.** Scoped `withBuf` only. It allocates, passes the buffer to the callback, frees it when the callback returns, and requires the callback result to be plain `Data` so the buffer cannot escape. There is no first-class `bufNew` or `bufFree`, and no `bufToBytes`.
+3. **Aliasing.** `is_data` requires every live constructor field to be `Data`. That also closes the pre-existing hole of a `Stream` stored in `data`. `sliceFold`, `bytesFold`, and `unfold` refuse only a capture that contains a `Buf`. `scale_omega` is not applied to every step capture. Checked with its parameters left open, `examples/cshrl/lib/synth.muro` already refused `+` on the abstract parameters `Feature` and `Carrier`. The field walk also refuses `+` on `PredProg` and on data that stores it, including `VersionSpace`, because `feat` stores a `Feature`. `examples/cshrl/envs/synth_bit.muro` supplies those parameters as data and still checks.
+4. **Agda.** `agda/Muro/Buf.agda` stands outside `Tm`, the same way `Bytes` and `String` are modelled. `agda/Muro/Syntax.agda` has no `Buf` constructors. That file does not prove that the C image mutates in place.
+5. **Elements.** Fixed-length `U8`, `U32`, `U64`, and `I64` only. No `F32`, no `unboxed data` elements, and no growable `bufPush`.
+6. **Loops.** `sliceFold` and tail-recursive `Nat` functions. There is no built-in `forU64`.
+7. **C representation.** A two-word fat pointer `{ T *p; size_t n; }`, matching `muro__slice`. `p` is not const.
 
 ## 12. Proposed phased implementation plan (after sign-off)
+
+Phase 1 lowers buffers on C. The other execution backends refuse a buffer term by name. Rust, Zig, Go, V, JavaScript, Elixir, Python, and Lean lowering remain Phase 2.
 
 1. **Phase 1 (Core + C):**
    - Close the `is_data`, fold-capture, and `Muro.IR.Share` invariants with dedicated negative tests.

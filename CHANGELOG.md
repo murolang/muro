@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+`Buf E` is a fixed-length buffer of `U8`, `U32`, `U64`, or `I64`, indexed by `U64`. `withBuf` allocates the buffer, passes it to the callback, and frees it when the callback returns. The callback result must be plain `Data`. `bufGet` returns `Opt E`. An index past the end on `bufSet` or `bufSwap` does not write. `sliceFold`, `bytesFold`, and `unfold` refuse a step that captures a buffer. A data type is copyable only when every live constructor field is copyable, which also refuses a `Stream` stored in `data`.
+
+C lowers a buffer to `{ T *p; size_t n; }` and frees that allocation with `muro__FREE` when `withBuf` returns. A book with no buffer keeps the previous `muro__ALLOC` macro. Rust, Zig, JavaScript, Go, Python, Lean, V, Haskell, Bend, Elixir, assembly, and the MBI image refuse a buffer term by name. WGSL prints `Buf is outside the U32 fragment`. `examples/levenshtein_buf.muro` is Wagner-Fischer edit distance on one `Buf U32` row. The pages are [Terms](manual/language.md#buffers) and [Emit](manual/emit.md).
+
+`examples/cshrl/lib/synth.muro` checked with its parameters left open already refused `+` on the abstract parameters `Feature` and `Carrier`. A live field of `PredProg` stores a `Feature`, so that check also refuses `+` on `PredProg` and on data that stores it, including `VersionSpace`. `examples/cshrl/envs/synth_bit.muro` supplies those parameters as data and still checks. The exunit picture in `test/fixtures/emit-examples.digest` records the longer diagnostic.
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.

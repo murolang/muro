@@ -41,6 +41,7 @@ defmodule Muro.Emit.AsmScope do
   def layout({:stream, _}), do: "has layout stream"
   def layout({:fn, _, _}), do: "has layout function"
   def layout({:data, name}), do: "type #{name} has no protocol layout"
+  def layout({:buf, _}), do: "Buf"
   def layout(_), do: "has no protocol layout"
 
   def layout_name(:nat), do: "Nat"
@@ -94,6 +95,11 @@ defmodule Muro.Emit.AsmScope do
   def term({:lam, _, _, _, _}), do: "a lambda has no Cortex-M0 lowering"
   def term({:f32, op, _}), do: "F32 #{op} has no Cortex-M0 lowering"
   def term({:flit, _}), do: "an F32 literal has no Cortex-M0 lowering"
+  def term({:with_buf, _, _, _, _, _, _}), do: "Buf"
+  def term({:buf_len, _}), do: "Buf"
+  def term({:buf_get, _, _}), do: "Buf"
+  def term({:buf_set, _, _, _}), do: "Buf"
+  def term({:buf_swap, _, _, _}), do: "Buf"
   def term(tm) when is_tuple(tm), do: "#{elem(tm, 0)} has no Cortex-M0 lowering"
   def term(tm) when is_atom(tm), do: "#{tm} has no Cortex-M0 lowering"
   def term(_), do: @generic

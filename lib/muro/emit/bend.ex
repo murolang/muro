@@ -60,7 +60,8 @@ defmodule Muro.Emit.Bend do
   def render(book, path) when is_list(book) and is_binary(path) do
     book = Muro.Prelude.for_emit(book)
 
-    with :ok <- Muro.Fail.refuse_emit(book),
+    with :ok <- Muro.Emit.BufRefuse.prepare(book, :bend),
+         :ok <- Muro.Fail.refuse_emit(book),
          :ok <- refuse_kinds(book) do
       compile(book, path)
     end
