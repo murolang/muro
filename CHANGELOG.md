@@ -8,6 +8,19 @@
 - **Byte indexing and host boundaries.** `muro__bget`, `muro__bunc`, and `sliceFold` produce `U8` octets directly as `Number` without per-byte `BigInt` boxing, and `muro__bget` / `muro__bsub` avoid allocating `BigInt(s.length)` on bounds checks. Exported functions convert `U8` and `U32` between `BigInt` and `Number` at the module boundary (including inside `Opt`, pairs, data constructors, closures, and streams), keeping `name__js` wrappers and all existing host callers unchanged.
 - **Fixtures and measurements.** Regenerated `test/fixtures/emit-examples.digest` and the five JS golden `.mjs` fixtures (`test/fixtures/js-main/half_ok.mjs` and `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.mjs`); `.d.ts` and `.d.mts` fixtures are unchanged. Measured in Node on a 6,320-pair `Slice` / `U32` Levenshtein workload (median 551.1 ms before to 252.6 ms after) and on `examples/fnv_slice.muro` over 1,000,000 bytes (median 342.6 ms before to 37.9 ms after). See [Emit](manual/emit.md#javascript) and [JavaScript backend](docs/js-backend.md).
 
+## 0.28.14
+
+`std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
+
+Checked evidence in `std:pq.muro` proves:
+
+- Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, `findMin` after `insert` is `just minE` with key `Le` the inserted key and every key already in the queue, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+
+The page is [Library](manual/library.md#pqmuro).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.

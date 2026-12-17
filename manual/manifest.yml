@@ -69,7 +69,7 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals
