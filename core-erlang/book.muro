@@ -1,0 +1,3 @@
+-- Entry book for the Core Erlang semantics.
+-- mix muro.check of this file checks the fragment theorem and the evaluator.
+import "semantics.muro"

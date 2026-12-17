@@ -279,7 +279,7 @@ violation: invariant failed: state.stock >= 0
 
 - **What is checked:** the stated `invariant`, call `expect` patterns, and `ensures` condition, over all interleavings of the given client scripts within `--max-states` and `--fuel`, for the lowered Muro terms under the documented subset semantics.
 - **Elixir model checking, not a proof:** like the temporal and keyed-family searches in [Temporal](temporal.md), this explorer is finite model checking in Elixir. It does not prove safety or liveness for unbounded clients, arbitrary init arguments, or unbounded turns.
-- **Unproved lowering:** the ELTE Core Erlang Formalization is the intended reference semantics, and reading `core_v1` aligns the front end with its Core Erlang syntax, but no proof relates this lowering to ELTE or to BEAM execution yet. The lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's compiled callbacks directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`.
+- **Unproved lowering:** the ELTE Core Erlang Formalization is the intended reference semantics, and reading `core_v1` aligns the front end with its Core Erlang syntax, but no proof relates this lowering to ELTE or to BEAM execution yet. The lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's compiled callbacks directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`. A Muro semantics of this subset is [Core Erlang semantics](core-erlang.md). In that model, `lower_agrees` is the checked agreement of the pure expression fragment. The Elixir lowering function is a different definition, and the correspondence with it is stated on that page and is unchecked.
 - **Integer width:** BEAM integers (and ELTE's `Integer`) are arbitrary precision; lowered integers are checked signed 64-bit (`I64`). Literals outside `[-2^63, 2^63 - 1]` are refused, and arithmetic overflow yields `b_err "overflow"` rather than silent wraparound.
 
 ## Out of scope (follow-ups)
@@ -294,4 +294,4 @@ The following constructs and features are outside this slice and are refused or 
 - Erlang record field access and record update (#549)
 - Unbounded clients or turns, and partial-order or symmetry state-space reduction
 - Emitting checked properties back as ExUnit or Common Test suites
-- A machine-checked proof relating the Core Erlang lowering to the ELTE Core Erlang Formalization
+- A machine-checked proof relating the Core Erlang lowering to the ELTE Core Erlang Formalization. The subset semantics is [Core Erlang semantics](core-erlang.md). That page checks `lower_agrees` for the pure fragment inside the Muro model, and it leaves the correspondence with this Elixir lowering and with ELTE unchecked.
