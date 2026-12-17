@@ -56,7 +56,7 @@ defmodule Muro.CLI.Lsp do
         Muro.CLI.Text.exits([
           {"0", "The client sent shutdown followed by exit, or standard input reached EOF."},
           {"1",
-           "The client sent exit without a preceding shutdown, --fuel is not a positive integer, --debounce is negative, positional arguments were given, or a flag is unknown."}
+           "The client sent exit without a preceding shutdown, standard input framing was invalid, --fuel is not a positive integer, --debounce is negative, positional arguments were given, or a flag is unknown."}
         ])
       ),
       Muro.CLI.Text.section(

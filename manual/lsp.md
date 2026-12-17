@@ -49,4 +49,4 @@ The server runs Muro's real parser (`Muro.Parser`), import loader (`Muro.Load`),
 ## Exit codes
 
 - `0`: The client sent `shutdown` followed by `exit`, or standard input reached EOF.
-- `1`: The client sent `exit` without a preceding `shutdown`, or CLI flags/arguments were invalid.
+- `1`: The client sent `exit` without a preceding `shutdown`, standard input framing was invalid (a header that is not UTF-8, or a `Content-Length` that is missing or not a non-negative integer), or CLI flags or arguments were invalid.

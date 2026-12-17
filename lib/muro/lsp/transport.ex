@@ -53,27 +53,29 @@ defmodule Muro.Lsp.Transport do
 
   Returns `{:ok, map}`, `:eof`, `{:error, {:parse_error, reason}}`,
   or `{:error, reason}`.
+
+  A header that is not UTF-8, or a `Content-Length` that is missing or
+  not a non-negative integer, is an error. The caller must stop reading:
+  the body boundary is unknown, so continuing would desync the stream.
   """
   def read_message({mode, device, _prev}) when mode in [:binary, :text] do
-    case read_headers(mode, device, nil, false) do
-      :eof ->
-        :eof
+    try do
+      case read_headers(mode, device, nil, false) do
+        :eof ->
+          :eof
 
-      {:ok, len} ->
-        case read_body(mode, device, len) do
-          {:ok, body} ->
-            case JSON.decode(body) do
-              {:ok, msg} when is_map(msg) -> {:ok, msg}
-              {:ok, _other} -> {:error, {:parse_error, "JSON-RPC message must be an object"}}
-              {:error, reason} -> {:error, {:parse_error, inspect(reason)}}
-            end
+        {:ok, len} ->
+          case read_body(mode, device, len) do
+            {:ok, body} -> decode_body(body)
+            other -> other
+          end
 
-          other ->
-            other
-        end
-
-      {:error, _} = err ->
-        err
+        {:error, _} = err ->
+          err
+      end
+    rescue
+      e in [ArgumentError, UnicodeConversionError, ErlangError] ->
+        {:error, {:malformed_header, Exception.message(e)}}
     end
   end
 
@@ -83,6 +85,10 @@ defmodule Muro.Lsp.Transport do
   Returns `{messages, rest}` where `messages` is a list of decoded JSON
   values (or `{:error, reason}` tuples on malformed JSON) and `rest` is
   the unconsumed trailing bytes.
+
+  An invalid or non-UTF-8 header stops the decode. `messages` ends with
+  the error and `rest` is empty, so the following bytes are not parsed
+  as another frame.
   """
   def decode_stream(buffer) when is_binary(buffer) do
     decode_stream(buffer, [])
@@ -98,20 +104,13 @@ defmodule Muro.Lsp.Transport do
           {:ok, len} when byte_size(after_header) >= len ->
             body = binary_part(after_header, 0, len)
             rest = binary_part(after_header, len, byte_size(after_header) - len)
-
-            decoded =
-              case JSON.decode(body) do
-                {:ok, msg} -> msg
-                {:error, reason} -> {:error, reason}
-              end
-
-            decode_stream(rest, [decoded | acc])
+            decode_stream(rest, [decode_body_value(body) | acc])
 
           {:ok, _len} ->
             {Enum.reverse(acc), buffer}
 
-          :error ->
-            {Enum.reverse([{:error, :invalid_header} | acc]), after_header}
+          {:error, reason} ->
+            {Enum.reverse([{:error, reason} | acc]), <<>>}
         end
 
       :nomatch ->
@@ -119,64 +118,104 @@ defmodule Muro.Lsp.Transport do
     end
   end
 
+  defp decode_body(body) do
+    case decode_body_value(body) do
+      {:error, reason} -> {:error, {:parse_error, inspect(reason)}}
+      msg when is_map(msg) -> {:ok, msg}
+      _other -> {:error, {:parse_error, "JSON-RPC message must be an object"}}
+    end
+  end
+
+  defp decode_body_value(body) do
+    case JSON.decode(body) do
+      {:ok, msg} -> msg
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp parse_content_length(header) do
-    header
-    |> String.split("\r\n")
-    |> Enum.find_value(:error, fn line ->
-      case parse_header_line(line) do
-        {:content_length, n} -> {:ok, n}
-        _ -> nil
-      end
-    end)
+    if not String.valid?(header) do
+      {:error, :malformed_header}
+    else
+      header
+      |> String.split("\r\n")
+      |> Enum.reduce({:error, :missing_content_length}, fn line, acc ->
+        case {acc, parse_header_line(line)} do
+          {{:error, :invalid_content_length}, _} -> acc
+          {{:error, :malformed_header}, _} -> acc
+          {_acc, {:content_length, n}} -> {:ok, n}
+          {_acc, :invalid_content_length} -> {:error, :invalid_content_length}
+          {_acc, :malformed_header} -> {:error, :malformed_header}
+          {acc, :other} -> acc
+        end
+      end)
+    end
   end
 
   defp read_headers(mode, device, content_length, seen_any?) do
     case read_line(mode, device) do
       :eof ->
-        if seen_any?, do: :eof, else: :eof
+        :eof
 
       {:error, reason} ->
         {:error, reason}
 
       line when is_binary(line) ->
-        trimmed = String.trim_trailing(line, "\n") |> String.trim_trailing("\r")
+        case consume_header_line(line, content_length, seen_any?) do
+          {:continue, next_len, seen?} ->
+            read_headers(mode, device, next_len, seen?)
 
-        if trimmed == "" do
-          if is_integer(content_length) and content_length >= 0 do
-            {:ok, content_length}
-          else
-            if seen_any? do
-              {:error, :missing_content_length}
-            else
-              read_headers(mode, device, nil, false)
-            end
-          end
-        else
-          next_len =
-            case parse_header_line(trimmed) do
-              {:content_length, n} -> n
-              :other -> content_length
-            end
-
-          read_headers(mode, device, next_len, true)
+          other ->
+            other
         end
     end
   end
 
-  defp parse_header_line(line) do
-    case String.split(line, ":", parts: 2) do
-      [name, value] ->
-        if String.downcase(String.trim(name)) == "content-length" do
-          case Integer.parse(String.trim(value)) do
-            {n, ""} when n >= 0 -> {:content_length, n}
-            _ -> :other
-          end
-        else
-          :other
-        end
+  defp consume_header_line(line, content_length, seen_any?) do
+    if not String.valid?(line) do
+      {:error, :malformed_header}
+    else
+      trimmed = String.trim_trailing(line, "\n") |> String.trim_trailing("\r")
 
-      _ ->
-        :other
+      cond do
+        trimmed == "" and is_integer(content_length) and content_length >= 0 ->
+          {:ok, content_length}
+
+        trimmed == "" and seen_any? ->
+          {:error, :missing_content_length}
+
+        trimmed == "" ->
+          {:continue, nil, false}
+
+        true ->
+          case parse_header_line(trimmed) do
+            {:content_length, n} -> {:continue, n, true}
+            :invalid_content_length -> {:error, :invalid_content_length}
+            :malformed_header -> {:error, :malformed_header}
+            :other -> {:continue, content_length, true}
+          end
+      end
+    end
+  end
+
+  defp parse_header_line(line) do
+    if not String.valid?(line) do
+      :malformed_header
+    else
+      case String.split(line, ":", parts: 2) do
+        [name, value] ->
+          if String.downcase(String.trim(name)) == "content-length" do
+            case Integer.parse(String.trim(value)) do
+              {n, ""} when n >= 0 -> {:content_length, n}
+              _ -> :invalid_content_length
+            end
+          else
+            :other
+          end
+
+        _ ->
+          :other
+      end
     end
   end
 

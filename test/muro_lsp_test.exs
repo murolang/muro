@@ -912,6 +912,15 @@ defmodule Muro.LspTest do
     {part1, part2} = String.split_at(wire, 15)
     assert {[], ^part1} = Transport.decode_stream(part1)
     assert {[^m1, ^m2], <<>>} = Transport.decode_stream(part1 <> part2)
+
+    bad_len = "Content-Length: nope\r\n\r\n" <> Transport.encode(m1)
+    assert {[{:error, :invalid_content_length}], <<>>} = Transport.decode_stream(bad_len)
+
+    negative = "Content-Length: -3\r\n\r\n{}"
+    assert {[{:error, :invalid_content_length}], <<>>} = Transport.decode_stream(negative)
+
+    non_utf8 = <<0xFF, 0xFE, "\r\n\r\n{\"a\":1}">>
+    assert {[{:error, :malformed_header}], <<>>} = Transport.decode_stream(non_utf8)
   end
 
   test "CLI validates lsp options and rejects positional arguments" do
@@ -1295,5 +1304,23 @@ defmodule Muro.LspTest do
     assert hover["result"]["contents"]["value"] =~ "run Nat"
 
     assert shutdown_and_exit(client, 4) == 0
+  end
+
+  test "a non-UTF-8 header and an invalid Content-Length close the server" do
+    utf8 = start_stdio_server(["--debounce", "0"])
+    {_init, utf8} = initialize(utf8, 1)
+    Port.command(utf8.port, <<0xFF, 0xFE, "\r\n\r\n">>)
+    {utf8_err, utf8} = recv_msg(utf8, 5_000)
+    assert utf8_err["error"]["code"] == -32700
+    assert utf8_err["error"]["message"] =~ "Malformed header"
+    assert await_exit(utf8) == 1
+
+    bad_len = start_stdio_server(["--debounce", "0"])
+    {_init, bad_len} = initialize(bad_len, 1)
+    Port.command(bad_len.port, "Content-Length: nope\r\n\r\n{\"jsonrpc\":\"2.0\"}")
+    {len_err, bad_len} = recv_msg(bad_len, 5_000)
+    assert len_err["error"]["code"] == -32600
+    assert len_err["error"]["message"] =~ "Content-Length"
+    assert await_exit(bad_len) == 1
   end
 end
