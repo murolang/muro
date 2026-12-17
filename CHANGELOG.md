@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`muro run` (and `mix muro.run`) now accepts `wsome <literal>` and `wnone` literal arguments for any `Opt A` parameter, including nested forms such as `wsome (wsome 3)` and `wsome wnone`, applying the same range and format checks as a direct argument of type `A`. The page is [Run](manual/run.md).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
