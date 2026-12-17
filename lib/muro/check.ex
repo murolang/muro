@@ -1728,10 +1728,13 @@ defmodule Muro.Check do
   defp fuel_dec(_), do: 0
 
   # Fuelled, as Agda's isData: fuel also bounds the descent into data
-  # parameters (a spec definition may be recursive: X : Type := D X).
-  defp is_data(0, _book, _t), do: {:error, @out_of_fuel}
+  # parameters and live constructor fields (a spec definition may be
+  # recursive: X : Type := D X).
+  defp is_data(k, book, t), do: is_data(k, book, t, MapSet.new())
 
-  defp is_data(k, book, t) do
+  defp is_data(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp is_data(k, book, t, seen) do
     with {:ok, t1} <- whnf(k, book, t) do
       {h, as} = apps(t1)
       k = k - 1
@@ -1774,19 +1777,73 @@ defmodule Muro.Check do
           {:ok, as == []}
 
         {:word, :opt, [a]} when as == [] ->
-          is_data(k, book, a)
+          is_data(k, book, a, seen)
 
         {:def, n} ->
           case lookup_data(book, n) do
-            {:ok, d} -> all_data(k, book, Enum.take(as, length(d.params)))
-            _ -> {:ok, false}
+            {:ok, d} ->
+              np = length(d.params)
+
+              if length(as) < np do
+                {:ok, false}
+              else
+                params = Enum.take(as, np)
+
+                with {:ok, true} <- all_data(k, book, params, seen) do
+                  if MapSet.member?(seen, n) do
+                    {:ok, true}
+                  else
+                    data_ctors(k, book, d.ctors, params, MapSet.put(seen, n))
+                  end
+                end
+              end
+
+            _ ->
+              {:ok, false}
           end
 
         {:prod, a, b} when as == [] ->
-          all_data(k, book, [a, b])
+          all_data(k, book, [a, b], seen)
 
         _ ->
           {:ok, false}
+      end
+    end
+  end
+
+  defp data_ctors(_k, _book, [], _params, _seen), do: {:ok, true}
+
+  defp data_ctors(k, book, [c | cs], params, seen) do
+    case inst_params(k, book, c.type, params) do
+      {:ok, rest} ->
+        with {:ok, true} <- data_tel(k, book, rest, seen) do
+          data_ctors(k, book, cs, params, seen)
+        end
+
+      {:error, @out_of_fuel} = err ->
+        err
+
+      {:error, _} ->
+        {:ok, false}
+    end
+  end
+
+  defp data_tel(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp data_tel(k, book, t, seen) do
+    with {:ok, t1} <- whnf(k, book, t) do
+      case t1 do
+        {:pi, q, a, _x, b} ->
+          if Grade.kernel_qty(q) == :erased do
+            data_tel(k - 1, book, b, seen)
+          else
+            with {:ok, true} <- is_data(k - 1, book, a, seen) do
+              data_tel(k - 1, book, b, seen)
+            end
+          end
+
+        _ ->
+          {:ok, true}
       end
     end
   end
@@ -1842,11 +1899,11 @@ defmodule Muro.Check do
         u -> u
       end)
 
-  defp all_data(_k, _book, []), do: {:ok, true}
+  defp all_data(_k, _book, [], _seen), do: {:ok, true}
 
-  defp all_data(k, book, [a | as]) do
-    case is_data(k, book, a) do
-      {:ok, true} -> all_data(k, book, as)
+  defp all_data(k, book, [a | as], seen) do
+    case is_data(k, book, a, seen) do
+      {:ok, true} -> all_data(k, book, as, seen)
       other -> other
     end
   end
