@@ -1277,22 +1277,258 @@ defmodule Muro.BeamTest do
     assert bad_try_msg =~ "bad_guard.erl:5"
   end
 
-  test "record constructor is accepted, record patterns are accepted as tuples, and record update or field access is refused naming records",
+  test "tuple records agree with BEAM on construction, reads, updates, patterns, and is_record",
        %{tmp: tmp} do
-    assert {:ok, ctor} = Reader.read_file(Path.join(tmp, "record_ctor.beam"))
-    assert ctor.module == :record_ctor
+    ctor_beam = Path.join(tmp, "record_ctor.beam")
 
-    assert {:ok, matched} = Reader.read_file(Path.join(tmp, "record_match.beam"))
-    assert matched.module == :record_match
+    {:ok, ctor_spec} =
+      Spec.parse_string("""
+      %{
+        module: :record_ctor,
+        init: 4,
+        clients: [c1: [{:call, :get, expect: {:st, 4}}, {:cast, :reset}]]
+      }
+      """)
 
-    assert {:error, upd} = Reader.read_file(Path.join(tmp, "refuse_record_update.beam"))
-    assert upd =~ "refuse_record_update.erl:8"
-    assert upd =~ "refuse_record_update:handle_call/3"
-    assert upd =~ "Erlang record field access or update (badrecord) is not supported"
+    assert {:ok, ctor_report} = Beam.check_spec([ctor_beam], ctor_spec)
+    assert ctor_report.evaluated[{:init, 4}].value == {:ok, {:st, 4}}
+    assert ctor_report.evaluated[{:cast, :reset, {:st, 4}}].value == {:noreply, {:st, 0}}
+    assert_beam_agrees(:record_ctor, ctor_report)
 
-    assert {:error, field} = Reader.read_file(Path.join(tmp, "refuse_record_field.beam"))
-    assert field =~ "refuse_record_field.erl:8"
-    assert field =~ "Erlang record field access or update (badrecord) is not supported"
+    match_beam = Path.join(tmp, "record_match.beam")
+
+    {:ok, match_spec} =
+      Spec.parse_string("""
+      %{
+        module: :record_match,
+        init: 4,
+        clients: [c1: [{:call, :get, expect: 4}, {:cast, :reset}]]
+      }
+      """)
+
+    assert {:ok, match_report} = Beam.check_spec([match_beam], match_spec)
+    assert match_report.evaluated[{:call, :get, {:st, 4}}].value == {:reply, 4, {:st, 4}}
+    assert match_report.evaluated[{:cast, :reset, {:st, 4}}].value == {:noreply, {:st, 0}}
+    assert_beam_agrees(:record_match, match_report)
+
+    {:ok, match_lowered} = Beam.lower_file(match_beam)
+
+    assert {:ok, %{value: {:beam_error, "function_clause"}}} =
+             Muro.Beam.Lower.eval_call(match_lowered, :get, :not_a_record)
+
+    assert agree_beam(:record_match, {:call, :get, :not_a_record}) ==
+             {:beam_error, "function_clause"}
+
+    ops_beam = Path.join(tmp, "record_ops.beam")
+    full = {:st, 3, 0, :none}
+    short = {:st, 1}
+
+    steps = [
+      {:call, :read, expect: 3},
+      {:call, :name, expect: :none},
+      {:call, :fresh, expect: {:st, 0, 0, :none}},
+      {:call, {:build, 7}, expect: {:st, 7, 0, :widget}},
+      {:call, {:set, 4}, expect: 4},
+      {:call, {:set_both, 8, 2}, expect: {8, 2, :none}},
+      {:call, {:match, {:st, 1, 0, :widget}}, expect: {1, :widget}},
+      {:call, {:match, :nope}, expect: :missed},
+      {:call, {:case_match, {:st, 5, 0, :none}}, expect: 5},
+      {:call, {:case_match, :nope}, expect: :missed},
+      {:call, {:is2, full}, expect: true},
+      {:call, {:is2, short}, expect: false},
+      {:call, {:is2, :atom}, expect: false},
+      {:call, {:is2, 1}, expect: false},
+      {:call, {:is2, []}, expect: false},
+      {:call, {:is3, full}, expect: true},
+      {:call, {:is3, short}, expect: false},
+      {:call, {:is2_var, short, :st}, expect: true},
+      {:call, {:is2_var, {:other, 1}, :st}, expect: false},
+      {:call, {:is2_var, :st, :st}, expect: false},
+      {:call, {:is3_size, {:st, 1, 0, :none}, 4}, expect: true},
+      {:call, {:is3_size, {:st, 1, 0, :none}, 2}, expect: false},
+      {:call, {:is3_size, {:st, 1, 0, :none}, 0}, expect: false},
+      {:call, {:is3_size, {:st, 1, 0, :none}, -1}, expect: false},
+      {:call, {:is3_size, {:st, 1, 0, :none}, :st}, expect: false},
+      {:call, {:is3_var, {:st, 9}, :st, 2}, expect: true},
+      {:call, {:is3_var, {:st, 9}, :no, 2}, expect: false},
+      {:call, {:guard, full}, expect: :yes},
+      {:call, {:guard, {:st, 0, 0, :none}}, expect: :no},
+      {:call, {:guard, short}, expect: :no},
+      {:call, {:guard, 5}, expect: :no},
+      {:call, {:orelse_g, {:st, 1, 0, :none}}, expect: :yes},
+      {:call, {:orelse_g, 5}, expect: :yes},
+      {:call, {:orelse_g, :atom}, expect: :no},
+      {:call, {:sized, {:st, 1, 0, :none}}, expect: :yes},
+      {:call, {:sized, short}, expect: :no},
+      {:call, {:index, {:st, 9, 0, :none}}, expect: 9},
+      {:call, {:index, {:st, 9}}, expect: 9},
+      {:call, {:nested, {:outer, {:st, 8, 0, :none}, :ok}}, expect: 8},
+      {:cast, {:rename, :widget}}
+    ]
+
+    {:ok, ops_spec} =
+      Spec.parse_string("""
+      %{
+        module: :record_ops,
+        init: 3,
+        clients: [c1: #{inspect(steps, limit: :infinity)}],
+        invariant: fn state -> elem(state, 0) == :st and tuple_size(state) == 4 and elem(state, 1) >= 0 end
+      }
+      """)
+
+    assert {:ok, ops_report} = Beam.check_spec([ops_beam], ops_spec)
+
+    assert ops_report.evaluated[{:cast, {:rename, :widget}, {:st, 8, 2, :none}}].value ==
+             {:noreply, {:st, 8, 2, :widget}}
+
+    assert_beam_agrees(:record_ops, ops_report)
+
+    {:ok, native_spec} =
+      Spec.parse_string("""
+      %{
+        module: :record_native_query,
+        init: 0,
+        clients: [
+          c1: [
+            {:call, {:isn, 1}, expect: false},
+            {:call, {:isn, :st}, expect: false},
+            {:call, {:isn, {:st, 0}}, expect: false},
+            {:call, {:isn, []}, expect: false},
+            {:call, {:isn, %{}}, expect: false},
+            {:call, {:guard, 1}, expect: :no},
+            {:call, {:guard, {:st, 0}}, expect: :no},
+            {:call, {:guard, :st}, expect: :no}
+          ]
+        ]
+      }
+      """)
+
+    assert {:ok, native_report} =
+             Beam.check_spec([Path.join(tmp, "record_native_query.beam")], native_spec)
+
+    assert_beam_agrees(:record_native_query, native_report)
+  end
+
+  test "failed tuple-record matches agree with BEAM", %{tmp: tmp} do
+    beam = Path.join(tmp, "record_ops.beam")
+    state = {:st, 0, 0, :none}
+
+    faults = [
+      {{:read_of, :not_a_record}, "badrecord"},
+      {{:update_of, :not_a_record, 1}, "badrecord"},
+      {{:update_of, {:st, 1}, 9}, "badrecord"},
+      {{:nested, :not_outer}, "badrecord"},
+      {{:nested, {:outer, :not_inner, :ok}}, "badrecord"},
+      {{:head_only, :not_a_record}, "function_clause"},
+      {{:bare_case, :not_a_record}, "case_clause"},
+      {{:is2_var, {:st, 1}, 1}, "badarg"},
+      {{:is3_size, {:st, 1, 0, :none}, {1, 2}}, "badarg"},
+      {{:is3_var, 1, 2, 3}, "badarg"},
+      {{:index, {:only}}, "badarg"},
+      {{:index, :not_a_tuple}, "badarg"}
+    ]
+
+    for {msg, err} <- faults do
+      {:ok, spec} =
+        Spec.parse_string("""
+        %{
+          module: :record_ops,
+          init: 0,
+          clients: [c1: [{:call, #{inspect(msg)}}]]
+        }
+        """)
+
+      assert {:violation, report} = Beam.check_spec([beam], spec)
+      assert report.reason =~ err
+      assert report.reason =~ "handle_call/3"
+      assert report.evaluated[{:call, msg, state}].value == {:beam_error, err}
+      assert agree_beam(:record_ops, {:call, msg, state}) == {:beam_error, err}
+    end
+
+    {:ok, lowered} = Beam.lower_file(beam)
+
+    for {msg, err} <- [
+          {:read, "badrecord"},
+          {{:set, 1}, "badrecord"},
+          {{:set_both, 1, 2}, "badrecord"}
+        ] do
+      assert {:ok, %{value: {:beam_error, ^err}}} =
+               Muro.Beam.Lower.eval_call(lowered, msg, :not_a_record)
+
+      assert agree_beam(:record_ops, {:call, msg, :not_a_record}) == {:beam_error, err}
+    end
+  end
+
+  test "a record-backed gen_server holds under client interleaving", %{tmp: tmp} do
+    beam = Path.join(tmp, "record_stock.beam")
+    spec = Path.join(@fixture_dir, "record_stock.exs")
+
+    assert {:ok, report} = Beam.check([beam], spec)
+    assert report.module == :record_stock
+    assert report.states == 32
+    assert report.transitions == 42
+
+    assert Explorer.format_ok(report) ==
+             "beam record_stock: holds in 32 reachable states, 42 transitions"
+
+    assert_beam_agrees(:record_stock, report)
+  end
+
+  test "native records are refused with a message that names records", %{tmp: tmp} do
+    native = [
+      {"refuse_native_record.beam", "refuse_native_record.erl", "refuse_native_record:init/1",
+       "Erlang native record is not supported"},
+      {"refuse_native_field.beam", "refuse_native_field.erl", "refuse_native_field:handle_call/3",
+       "Erlang native record field access is not supported"},
+      {"refuse_native_pat.beam", "refuse_native_pat.erl", "refuse_native_pat:handle_call/3",
+       "Erlang native record pattern is not supported"},
+      {"refuse_native_update.beam", "refuse_native_update.erl",
+       "refuse_native_update:handle_call/3", "Erlang native record is not supported"}
+    ]
+
+    for {beam, file, fun_name, reason} <- native do
+      assert {:error, msg} = Reader.read_file(Path.join(tmp, beam))
+      assert msg =~ file
+      assert msg =~ fun_name
+      assert msg =~ reason
+      refute msg =~ "primitive operation match_fail/1 is not supported"
+      refute msg =~ "primitive operation record_field"
+      refute msg =~ "primitive operation is_native_record"
+    end
+
+    v0 = :cerl.c_var(0)
+    v1 = :cerl.c_var(1)
+    v2 = :cerl.c_var(2)
+
+    bare =
+      :cerl.c_primop(:cerl.c_atom(:match_fail), [
+        :cerl.c_tuple([:cerl.c_atom(:badrecord), v2])
+      ])
+
+    bare_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:bare_badrecord),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"bare_badrecord.erl"}],
+             [v0],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v0])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"bare_badrecord.erl"}],
+             [v0, v1, v2],
+             :cerl.c_tuple([:cerl.c_atom(:reply), bare, v2])
+           )}
+        ]
+      )
+
+    assert {:error, bare_msg} = Reader.read_core(:bare_badrecord, bare_mod)
+    assert bare_msg =~ "Erlang record field access or update (badrecord) is not supported"
+    refute bare_msg =~ "primitive operation match_fail/1 is not supported"
   end
 
   test "integer literals outside the signed 64-bit range are refused", %{tmp: tmp} do
@@ -1666,6 +1902,32 @@ defmodule Muro.BeamTest do
     do: apply(mod, :handle_call, [msg, {self(), make_ref()}, state])
 
   defp run_on_beam(mod, {:cast, msg, state}), do: apply(mod, :handle_cast, [msg, state])
+
+  defp agree_beam(mod, key) do
+    try do
+      run_on_beam(mod, key)
+    catch
+      :error, :function_clause -> {:beam_error, "function_clause"}
+      :error, :if_clause -> {:beam_error, "if_clause"}
+      :error, :badarg -> {:beam_error, "badarg"}
+      :error, {:badrecord, _} -> {:beam_error, "badrecord"}
+      :error, {:badmatch, _} -> {:beam_error, "badmatch"}
+      :error, {:case_clause, _} -> {:beam_error, "case_clause"}
+      :error, {:badmap, _} -> {:beam_error, "badmap"}
+      :error, {:badkey, _} -> {:beam_error, "badkey"}
+    end
+  end
+
+  defp assert_beam_agrees(mod, report) do
+    for {key, res} <- report.evaluated do
+      beam_val = agree_beam(mod, key)
+
+      assert res.value == beam_val,
+             "disagreement for #{inspect(mod)} on #{inspect(key)}:\n" <>
+               "  lowered Muro: #{inspect(res.value)}\n" <>
+               "  BEAM VM:      #{inspect(beam_val)}"
+    end
+  end
 
   defp cli(argv) do
     parent = self()

@@ -39,6 +39,8 @@ defmodule Muro.Beam.Reader do
                            {:is_list, 1},
                            {:is_map, 1},
                            {:is_number, 1},
+                           {:is_record, 2},
+                           {:is_record, 3},
                            {:element, 2},
                            {:setelement, 3},
                            {:tuple_size, 1},
@@ -986,6 +988,12 @@ defmodule Muro.Beam.Reader do
       :bitstr ->
         {:error, refusal(ctx, ctx.loc, "binary pattern is not supported")}
 
+      :record ->
+        refuse_native_record_pattern(ctx)
+
+      :record_pair ->
+        refuse_native_record_pattern(ctx)
+
       other ->
         {:error, refusal(ctx, ctx.loc, "unsupported pattern #{other}")}
     end
@@ -1228,6 +1236,15 @@ defmodule Muro.Beam.Reader do
       :call ->
         validate_guard_call(node, ctx)
 
+      :primop ->
+        validate_standalone_primop(node, ctx)
+
+      :record ->
+        refuse_native_record(ctx)
+
+      :record_pair ->
+        refuse_native_record(ctx)
+
       other ->
         {:error, refusal(ctx, ctx.loc, "unsupported guard expression #{other}")}
     end
@@ -1428,13 +1445,22 @@ defmodule Muro.Beam.Reader do
       mod = :cerl.concrete(mod_node)
       fun = :cerl.concrete(fun_node)
 
-      if mod == :erlang and MapSet.member?(@supported_guard_erlang_bifs, {fun, arity}) do
-        with {:ok, args_v} <- validate_guard_list(args, ctx) do
-          {:ok, {:bif_call, ctx.loc, :erlang, fun, args_v}}
-        end
-      else
-        {:error,
-         refusal(ctx, ctx.loc, "guard BIF #{format_module(mod)}:#{fun}/#{arity} is not supported")}
+      cond do
+        mod == :erlang and fun == :is_record and arity == 1 ->
+          refuse_native_record(ctx)
+
+        mod == :erlang and MapSet.member?(@supported_guard_erlang_bifs, {fun, arity}) ->
+          with {:ok, args_v} <- validate_guard_list(args, ctx) do
+            {:ok, {:bif_call, ctx.loc, :erlang, fun, args_v}}
+          end
+
+        true ->
+          {:error,
+           refusal(
+             ctx,
+             ctx.loc,
+             "guard BIF #{format_module(mod)}:#{fun}/#{arity} is not supported"
+           )}
       end
     else
       {:error, refusal(ctx, ctx.loc, "dynamic call in guard is not supported")}
@@ -1543,6 +1569,12 @@ defmodule Muro.Beam.Reader do
       :bitstr ->
         {:error, refusal(ctx, ctx.loc, "binary/bitstring is not supported")}
 
+      :record ->
+        refuse_native_record(ctx)
+
+      :record_pair ->
+        refuse_native_record(ctx)
+
       other ->
         {:error, refusal(ctx, ctx.loc, "unsupported expression #{other}")}
     end
@@ -1589,6 +1621,12 @@ defmodule Muro.Beam.Reader do
 
       :letrec ->
         refuse_letrec(node, ctx)
+
+      :record ->
+        refuse_native_record(ctx)
+
+      :record_pair ->
+        refuse_native_record(ctx)
 
       other ->
         {:error,
@@ -1749,6 +1787,9 @@ defmodule Muro.Beam.Reader do
         mod == :erlang and fun == :! and arity == 2 ->
           {:error, refusal(ctx, ctx.loc, "send operator (!) is not supported")}
 
+        mod == :erlang and fun == :is_record and arity == 1 ->
+          refuse_native_record(ctx)
+
         mod == :erlang and MapSet.member?(@supported_erlang_bifs, {fun, arity}) ->
           with {:ok, args_v, calls} <- validate_expr_list(args, ctx) do
             {:ok, {:bif_call, ctx.loc, :erlang, fun, args_v}, calls}
@@ -1819,24 +1860,47 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  # Record field access and record update compile to a case whose fallback is
-  # primop 'match_fail'({'badrecord', S}). Record patterns compile to tuple
-  # patterns instead and do not reach this point.
+  # A compiler-generated case clause whose body is
+  # primop 'match_fail'({'badrecord', _}) is accepted in match_fail_tag, the
+  # same way as case_clause and badmap. Tuple-record patterns are tuple
+  # patterns and do not reach this point. A match_fail tagged badrecord that
+  # is not that clause still names records.
   defp badrecord_match_fail?(node, :match_fail) do
     case :cerl.primop_args(node) do
-      [arg] ->
-        :cerl.type(arg) == :tuple and
-          case :cerl.tuple_es(arg) do
-            [tag | _] -> literal_atom?(tag, :badrecord)
-            _ -> false
-          end
-
-      _ ->
-        false
+      [arg] -> badrecord_arg?(arg)
+      _ -> false
     end
   end
 
   defp badrecord_match_fail?(_node, _op_name), do: false
+
+  defp badrecord_arg?(arg) do
+    cond do
+      :cerl.type(arg) == :tuple ->
+        case :cerl.tuple_es(arg) do
+          [tag | _] -> literal_atom?(tag, :badrecord)
+          _ -> false
+        end
+
+      :cerl.is_literal(arg) and is_tuple(:cerl.concrete(arg)) ->
+        match?([:badrecord | _], Tuple.to_list(:cerl.concrete(arg)))
+
+      true ->
+        false
+    end
+  end
+
+  defp refuse_native_record(ctx) do
+    {:error, refusal(ctx, ctx.loc, "Erlang native record is not supported")}
+  end
+
+  defp refuse_native_record_pattern(ctx) do
+    {:error, refusal(ctx, ctx.loc, "Erlang native record pattern is not supported")}
+  end
+
+  defp refuse_native_record_field(ctx) do
+    {:error, refusal(ctx, ctx.loc, "Erlang native record field access is not supported")}
+  end
 
   defp validate_standalone_primop(node, ctx) do
     op_name =
@@ -1849,6 +1913,12 @@ defmodule Muro.Beam.Reader do
     cond do
       op_name in [:recv_peek_message, :recv_next, :remove_message, :recv_wait_timeout] ->
         {:error, refusal(ctx, ctx.loc, "receive expression is not supported")}
+
+      op_name == :record_field ->
+        refuse_native_record_field(ctx)
+
+      op_name == :is_native_record ->
+        refuse_native_record(ctx)
 
       badrecord_match_fail?(node, op_name) ->
         {:error,
@@ -2222,7 +2292,8 @@ defmodule Muro.Beam.Reader do
                              :case_clause,
                              :badmatch,
                              :badmap,
-                             :badkey
+                             :badkey,
+                             :badrecord
                            ] do
                         {:ok, Atom.to_string(:cerl.concrete(tag))}
                       else
@@ -2236,7 +2307,14 @@ defmodule Muro.Beam.Reader do
                 :cerl.is_literal(arg) and is_tuple(:cerl.concrete(arg)) ->
                   case Tuple.to_list(:cerl.concrete(arg)) do
                     [tag | _]
-                    when tag in [:function_clause, :case_clause, :badmatch, :badmap, :badkey] ->
+                    when tag in [
+                           :function_clause,
+                           :case_clause,
+                           :badmatch,
+                           :badmap,
+                           :badkey,
+                           :badrecord
+                         ] ->
                       {:ok, Atom.to_string(tag)}
 
                     _ ->

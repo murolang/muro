@@ -977,6 +977,95 @@ def b_setelement : run Π (+ idx : BVal) → Π (+ tup : BVal) → Π (+ val : B
             | b_kv _ _ _ => b_err "badarg"
             | b_err e => b_err e)))
 
+-- Tuple records. erlang:is_record/2 is the weak tag test: a tuple of arity at
+-- least 1 whose first element is the tag. A tag that is not an atom is badarg.
+-- erlang:is_record/3 with an integer size is true when the tuple arity equals
+-- that size and the first element is the tag. A size of 0 or less is false.
+-- An atom size is the native-record test, which is false for every BVal. Any
+-- other size is badarg. A tag that is not an atom is badarg, and that check
+-- runs after the size value has been bound.
+
+def b_record_tag_is : run Π (+ xs : BVal) → Π (+ tag : String) → BVal :=
+  λ (+ xs : BVal) → λ (+ tag : String) →
+    b_bind (b_nth xs (toI64 1)) (λ (+ hd : BVal) →
+      match hd motive (λ _ → BVal)
+        | b_int _ => b_atom "false"
+        | b_atom s => b_bool (strEq s tag)
+        | b_nil => b_atom "false"
+        | b_cons _ _ => b_atom "false"
+        | b_tuple _ => b_atom "false"
+        | b_map _ => b_atom "false"
+        | b_kv _ _ _ => b_atom "false"
+        | b_err e => b_err e)
+
+def b_tuple_record : run Π (+ term : BVal) → Π (+ tag : String) → Π (+ size : I64) → BVal :=
+  λ (+ term : BVal) → λ (+ tag : String) → λ (+ size : I64) →
+    match term motive (λ _ → BVal)
+      | b_int _ => b_atom "false"
+      | b_atom _ => b_atom "false"
+      | b_nil => b_atom "false"
+      | b_cons _ _ => b_atom "false"
+      | b_tuple xs =>
+        (match eqi (b_seq_len xs) size motive (λ _ → BVal)
+          | wtrue =>
+            (match lti size (toI64 1) motive (λ _ → BVal)
+              | wtrue => b_atom "false"
+              | wfalse => b_record_tag_is xs tag)
+          | wfalse => b_atom "false")
+      | b_map _ => b_atom "false"
+      | b_kv _ _ _ => b_atom "false"
+      | b_err e => b_err e
+
+def b_is_record2 : run Π (+ term : BVal) → Π (+ tag : BVal) → BVal :=
+  λ (+ term : BVal) → λ (+ tag : BVal) →
+    b_bind term (λ (+ t1 : BVal) →
+      b_bind tag (λ (+ g1 : BVal) →
+        match g1 motive (λ _ → BVal)
+          | b_int _ => b_err "badarg"
+          | b_atom g =>
+            (match t1 motive (λ _ → BVal)
+              | b_int _ => b_atom "false"
+              | b_atom _ => b_atom "false"
+              | b_nil => b_atom "false"
+              | b_cons _ _ => b_atom "false"
+              | b_tuple xs =>
+                (match lti (b_seq_len xs) (toI64 1) motive (λ _ → BVal)
+                  | wtrue => b_atom "false"
+                  | wfalse => b_record_tag_is xs g)
+              | b_map _ => b_atom "false"
+              | b_kv _ _ _ => b_atom "false"
+              | b_err e => b_err e)
+          | b_nil => b_err "badarg"
+          | b_cons _ _ => b_err "badarg"
+          | b_tuple _ => b_err "badarg"
+          | b_map _ => b_err "badarg"
+          | b_kv _ _ _ => b_err "badarg"
+          | b_err e => b_err e))
+
+def b_is_record3 : run Π (+ term : BVal) → Π (+ tag : BVal) → Π (+ size : BVal) → BVal :=
+  λ (+ term : BVal) → λ (+ tag : BVal) → λ (+ size : BVal) →
+    b_bind term (λ (+ t1 : BVal) →
+      b_bind tag (λ (+ g1 : BVal) →
+        b_bind size (λ (+ n1 : BVal) →
+          match g1 motive (λ _ → BVal)
+            | b_int _ => b_err "badarg"
+            | b_atom g =>
+              (match n1 motive (λ _ → BVal)
+                | b_int n => b_tuple_record t1 g n
+                | b_atom _ => b_atom "false"
+                | b_nil => b_err "badarg"
+                | b_cons _ _ => b_err "badarg"
+                | b_tuple _ => b_err "badarg"
+                | b_map _ => b_err "badarg"
+                | b_kv _ _ _ => b_err "badarg"
+                | b_err e => b_err e)
+            | b_nil => b_err "badarg"
+            | b_cons _ _ => b_err "badarg"
+            | b_tuple _ => b_err "badarg"
+            | b_map _ => b_err "badarg"
+            | b_kv _ _ _ => b_err "badarg"
+            | b_err e => b_err e)))
+
 -- Maps (stored as sorted b_kv chains in Erlang term order)
 
 def b_kv_find : run Π (+ es : BVal) → Π (+ k : BVal) → BOpt :=
