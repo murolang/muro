@@ -1301,6 +1301,102 @@ defmodule Muro.BeamTest do
     assert msg =~ "outside signed 64-bit range"
   end
 
+  test "a user file ending in lib/gen_server.ex keeps handle_call, handle_cast, and handle_info",
+       %{tmp: tmp} do
+    kept_path = Path.expand(Path.join(tmp, "lib/gen_server.ex"))
+    info_path = Path.expand(Path.join(tmp, "mylib/gen_server.ex"))
+    File.mkdir_p!(Path.dirname(kept_path))
+    File.mkdir_p!(Path.dirname(info_path))
+
+    File.write!(kept_path, ~S"""
+    defmodule Muro.BeamFixtures.UserLibGenServer do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(:ping, _from, s), do: {:reply, :user_call, s}
+
+      @impl true
+      def handle_cast(:inc, n), do: {:noreply, n + 1}
+    end
+    """)
+
+    File.write!(info_path, ~S"""
+    defmodule Muro.BeamFixtures.UserMyLibGenServer do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(:ping, _from, s), do: {:reply, :user_call, s}
+
+      @impl true
+      def handle_cast(:inc, n), do: {:noreply, n + 1}
+
+      @impl true
+      def handle_info(:tick, s), do: {:noreply, s}
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, mods, _} =
+      try do
+        Kernel.ParallelCompiler.compile_to_path([kept_path, info_path], tmp,
+          return_diagnostics: true
+        )
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    on_exit(fn ->
+      for mod <- mods do
+        :code.purge(mod)
+        :code.delete(mod)
+      end
+    end)
+
+    kept_mod = Muro.BeamFixtures.UserLibGenServer
+    info_mod = Muro.BeamFixtures.UserMyLibGenServer
+    kept_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.UserLibGenServer.beam")
+    info_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.UserMyLibGenServer.beam")
+
+    assert core_file_annotation(kept_beam, kept_mod) =~ "lib/gen_server.ex"
+    assert core_file_annotation(info_beam, info_mod) =~ "mylib/gen_server.ex"
+
+    {:ok, kept_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.UserLibGenServer,
+        init: 0,
+        clients: [
+          c1: [
+            {:call, :ping, expect: :user_call},
+            {:cast, :inc},
+            {:call, :ping, expect: :user_call}
+          ]
+        ],
+        ensures: fn s -> s == 1 end
+      }
+      """)
+
+    assert {:ok, kept_report} = Beam.check_spec([kept_beam], kept_spec)
+
+    for {key, res} <- kept_report.evaluated do
+      assert res.value == run_on_beam(kept_mod, key),
+             "user lib/gen_server.ex callback was dropped: #{inspect(key)}"
+    end
+
+    assert {:error, info_msg} = Reader.read_file(info_beam)
+    assert info_msg =~ "handle_info/2"
+    assert info_msg =~ "UserMyLibGenServer"
+    assert info_msg =~ "gen_server.ex"
+  end
+
   test "map update in a spec is a line-numbered refusal" do
     predicate = """
     %{
@@ -1335,6 +1431,22 @@ defmodule Muro.BeamTest do
     assert {:error, pat_msg} = Spec.parse_string(pattern, "pat.exs")
     assert pat_msg =~ "pat.exs:3:"
     assert pat_msg =~ "map update is not supported"
+  end
+
+  defp core_file_annotation(beam_path, mod) do
+    {:ok, {^mod, [{:debug_info, {:debug_info_v1, backend, data}}]}} =
+      :beam_lib.chunks(String.to_charlist(beam_path), [:debug_info])
+
+    {:ok, core} = backend.debug_info(:core_v1, mod, data, [])
+
+    Enum.find_value(:cerl.module_attrs(core), fn {k, v} ->
+      if :cerl.is_literal(k) and :cerl.concrete(k) == :file and :cerl.is_literal(v) do
+        case :cerl.concrete(v) do
+          [{filename, _line} | _] -> to_string(filename)
+          _ -> nil
+        end
+      end
+    end)
   end
 
   defp replay_on_beam!(mod, trace) do

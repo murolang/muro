@@ -281,6 +281,7 @@ defmodule Muro.Beam.Reader do
   # carrying `{:file, ".../lib/elixir/lib/gen_server.ex"}` on the `c_fun`, and
   # injects a default `init/1` marked `:compiler_generated`. User-defined
   # callbacks carry the user's source file without `:compiler_generated`.
+  # A user file that merely ends in `lib/gen_server.ex` is not that stdlib file.
   defp boilerplate_def?(name, arity, ann, raw_file) do
     gen_server_boilerplate_file?(raw_file) or
       (compiler_generated?(ann) and MapSet.member?(@gen_server_default_funs, {name, arity}))
@@ -2435,12 +2436,25 @@ defmodule Muro.Beam.Reader do
   defp compiler_generated?(ann) when is_list(ann), do: :compiler_generated in ann
   defp compiler_generated?(_), do: false
 
+  # Stdlib `GenServer` source, not a user module whose path happens to end in
+  # `lib/gen_server.ex` or `mylib/gen_server.ex`.
   defp gen_server_boilerplate_file?(raw) when is_binary(raw) do
     String.ends_with?(raw, "/lib/elixir/lib/gen_server.ex") or
-      String.ends_with?(raw, "lib/gen_server.ex")
+      raw == "lib/elixir/lib/gen_server.ex" or
+      raw == installed_elixir_gen_server_source()
   end
 
   defp gen_server_boilerplate_file?(_), do: false
+
+  defp installed_elixir_gen_server_source do
+    source = GenServer.module_info(:compile)[:source]
+
+    cond do
+      is_list(source) -> List.to_string(source)
+      is_binary(source) -> source
+      true -> nil
+    end
+  end
 
   defp display_path(path) when is_binary(path) do
     cwd = File.cwd!()
