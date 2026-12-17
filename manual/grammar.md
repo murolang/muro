@@ -31,7 +31,8 @@ rtight     ::= "boolean" | rnumber | "nil" | ":" ident | string
              | "map" ["open"] "{" [rentry ("," rentry)*] "}"
              | "(" rshape ")"
 rnumber    ::= ("integer" | "signed") ["string"] rbound
-             | ("decimal" | "signed" "decimal") ["string"] rscale ["rounded"] rbound
+             | ("decimal" | "signed" "decimal") "string" rscale rbound
+             | ("decimal" | "signed" "decimal") rscale ["rounded"] rbound
 rbound     ::= ["wide" | "to" numeral]
 rscale     ::= numeral
 rentry     ::= (string | ":" ident) "=>" rshape

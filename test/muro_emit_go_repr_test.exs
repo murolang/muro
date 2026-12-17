@@ -161,6 +161,7 @@ defmodule Muro.EmitGoReprTest do
     assert num =~ "func muroReprDecNum"
     assert num =~ "func DecodeQty"
     refute num =~ "muroReprDecRounded"
+    refute num =~ "muroReprEncRounded"
     refute num =~ "\"math\""
   end
 
@@ -168,6 +169,7 @@ defmodule Muro.EmitGoReprTest do
     {round, _} = go_src!("round.muro", round_host_book())
     assert round =~ "func muroReprDecRounded"
     assert round =~ "func muroReprHalfEven"
+    assert round =~ "func muroReprEncRounded"
     assert round =~ "\"math\""
   end
 
@@ -323,6 +325,30 @@ defmodule Muro.EmitGoReprTest do
         }
         if tiny.(FineFine).F0.Cmp(mustBig("12345678901235")) != 0 {
         \tt.Fatalf("tiny %s", tiny.(FineFine).F0)
+        }
+        _, gerr := EncodeFine(FineFine{F0: mustBig("100000000000000000")}, nil)
+        var gre *ReprError
+        if !errors.As(gerr, &gre) || gre.Reason != "not_exact_decimal" {
+        \tt.Fatalf("grain %v", gerr)
+        }
+        drift, _, derr := DecodeFine(0.1, nil)
+        if derr != nil {
+        \tt.Fatal(derr)
+        }
+        if drift.(FineFine).F0.Cmp(mustBig("100000000000000006")) != 0 {
+        \tt.Fatalf("0.1 %s", drift.(FineFine).F0)
+        }
+        _, cerr := EncodeCoarse(CoarseCoarse{F0: mustBig("76700000000000000")}, nil)
+        var cre *ReprError
+        if !errors.As(cerr, &cre) || cre.Reason != "not_exact_decimal" {
+        \tt.Fatalf("coarse %v", cerr)
+        }
+        back, _, berr := DecodeCoarse(7.67, nil)
+        if berr != nil {
+        \tt.Fatal(berr)
+        }
+        if back.(CoarseCoarse).F0.Cmp(mustBig("76699999999999999")) != 0 {
+        \tt.Fatalf("7.67 %s", back.(CoarseCoarse).F0)
         }
         """
       )
@@ -1319,6 +1345,8 @@ defmodule Muro.EmitGoReprTest do
       room : Nat → Room
     data Wide : Type where
       wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
     repr Shift := decimal 2 rounded
     repr Fine := decimal 18 rounded wide
     repr Tie := decimal 1 rounded
@@ -1332,6 +1360,7 @@ defmodule Muro.EmitGoReprTest do
     repr Tight := decimal 2 rounded to 100
     repr Room := decimal 2 rounded to 760
     repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
     """
   end
 

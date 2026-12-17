@@ -94,6 +94,7 @@ defmodule Muro.EmitPythonReprNumberTest do
     source = File.read!(file)
     assert source =~ "def muro_repr_decode_num("
     refute source =~ "muro_repr_decode_rounded"
+    refute source =~ "muro_repr_encode_rounded"
     assert source =~ "_muro_float = float"
     assert source =~ "import json as "
     refute source =~ "import decimal"
@@ -184,6 +185,7 @@ defmodule Muro.EmitPythonReprNumberTest do
     source = File.read!(file)
     assert source =~ "def muro_repr_decode_rounded("
     assert source =~ "def muro_repr_half_even("
+    assert source =~ "def muro_repr_encode_rounded("
     refute source =~ "import math"
     refute source =~ "import decimal"
 
@@ -221,7 +223,9 @@ defmodule Muro.EmitPythonReprNumberTest do
       {:decode_tight, 7.5},
       {:decode_room, 7.5},
       {:decode_room, 23 / 3},
-      {:decode_wide, 10000.5}
+      {:decode_wide, 10000.5},
+      {:decode_fine, 0.1},
+      {:decode_coarse, 7.67}
     ]
 
     encodes = [
@@ -230,7 +234,9 @@ defmodule Muro.EmitPythonReprNumberTest do
       {:encode_shift, {:shift, 30}},
       {:encode_money, {:owe, 750}},
       {:encode_fine, {:fine, 12_345_678_901_235}},
-      {:encode_fine, {:fine, 300_000_000_000_000_044}}
+      {:encode_fine, {:fine, 300_000_000_000_000_044}},
+      {:encode_fine, {:fine, 100_000_000_000_000_000}},
+      {:encode_coarse, {:coarse, 76_700_000_000_000_000}}
     ]
 
     script =
@@ -252,12 +258,19 @@ defmodule Muro.EmitPythonReprNumberTest do
     Enum.each(encodes, fn {fun, value} ->
       id = id_of("e", fun, value)
 
-      if fun == :encode_fine and value == {:fine, 300_000_000_000_000_044} do
+      refused =
+        (fun == :encode_fine and value == {:fine, 300_000_000_000_000_044}) or
+          (fun == :encode_fine and value == {:fine, 100_000_000_000_000_000}) or
+          (fun == :encode_coarse and value == {:coarse, 76_700_000_000_000_000})
+
+      if refused do
         assert_raise ArgumentError, "not_exact_decimal", fn ->
           apply(mod, fun, [value, empty()])
         end
 
-        assert result_same?({:error, [], "not_exact_decimal", 300_000_000_000_000_044}, rows[id]),
+        {_, mag} = value
+
+        assert result_same?({:error, [], "not_exact_decimal", mag}, rows[id]),
                "encode not_exact: #{inspect(rows[id])}"
       else
         assert_agree(mod, fun, value, :encode, rows[id])
@@ -839,6 +852,8 @@ defmodule Muro.EmitPythonReprNumberTest do
       room : Nat → Room
     data Wide : Type where
       wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
     repr Shift := decimal 2 rounded
     repr Fine := decimal 18 rounded wide
     repr Tie := decimal 1 rounded
@@ -852,6 +867,7 @@ defmodule Muro.EmitPythonReprNumberTest do
     repr Tight := decimal 2 rounded to 100
     repr Room := decimal 2 rounded to 760
     repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
     """
   end
 

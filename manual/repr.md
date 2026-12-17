@@ -33,7 +33,8 @@ tight      ::= "boolean" | number | "nil" | atom-lit | string-lit
              | "map" ["open"] "{" [entry ("," entry)*] "}"
              | "(" shape ")"
 number     ::= ("integer" | "signed") ["string"] bound
-             | ("decimal" | "signed" "decimal") ["string"] scale ["rounded"] bound
+             | ("decimal" | "signed" "decimal") "string" scale bound
+             | ("decimal" | "signed" "decimal") scale ["rounded"] bound
 bound      ::= ["wide" | "to" numeral]
 scale      ::= numeral
 fallback   ::= numeral | ident
@@ -337,8 +338,9 @@ Elixir accounts the instant with `:calendar`. JavaScript and Go use the same civ
 
 ```
 integer-form ::= "integer" ["string"] bound
-decimal-form ::= "decimal" ["string"] scale ["rounded"] bound
-signed-form  ::= "signed" (["string"] bound | "decimal" ["string"] scale ["rounded"] bound)
+decimal-form ::= "decimal" "string" scale bound
+               | "decimal" scale ["rounded"] bound
+signed-form  ::= "signed" (["string"] bound | "decimal" "string" scale bound | "decimal" scale ["rounded"] bound)
 bound        ::= ["wide" | "to" numeral]
 scale        ::= numeral
 ```
@@ -353,7 +355,7 @@ A host number is the real value the float64 holds, an integer significand times 
 
 NaN and the infinities are `{:not_decimal, v}`, as they are for `decimal s`. A decimal string is not rounded. It keeps the exact reading, because the text states its own places. `"7.666"` at scale 2 is `{:too_many_decimal_places, v}`. `"0.30"` at scale 2 is 30. `"1e-7"` is `{:not_decimal, v}`. A rounded host number is not refused with `{:not_exact_decimal, v}`: the shape has already said the places are rounded. The cap still applies to the rounded magnitude, and `v` in that error is the wire value.
 
-Encode writes the rounded magnitude the way `decimal s` writes a magnitude. Decode of a successful encode is that magnitude, so decode after encode is the identity. Encode after decode is the rounded number, which may differ from the original host number: decode of `23 / 3` at scale 2 is 767, and encode of 767 is `7.67`. A magnitude whose shortest decimal is not a float64 is still `{:not_exact_decimal, v}` on encode. `300000000000000044` at scale 18 is that case. Elixir encode raises `ArgumentError` with the message `not_exact_decimal`. JavaScript, Go, and Python encode return the same reason they return for `decimal s`.
+Encode writes the rounded magnitude the way `decimal s` writes a magnitude. Decode of a successful encode is that magnitude, so decode after encode is the identity. Encode after decode is the rounded number, which may differ from the original host number: decode of `23 / 3` at scale 2 is 767, and encode of 767 is `7.67`. A magnitude whose shortest decimal is not a float64 is still `{:not_exact_decimal, v}` on encode. `300000000000000044` at scale 18 is that case. A float is written only when rounding that float half to even at the scale returns the same magnitude. `100000000000000000` at scale 18 would print as `0.1`, and that float rounds to `100000000000000006`, so encode is `{:not_exact_decimal, v}`. `76700000000000000` at scale 16 is the same refusal: its shortest float is `7.67`, which rounds to `76699999999999999`. Elixir encode raises `ArgumentError` with the message `not_exact_decimal`. JavaScript, Go, and Python encode return the same reason they return for `decimal s`.
 
 `decimal string s` reads only the decimal string. A number is `{:not_decimal, v}`. The string is digits, optionally a dot and one or more digits. No exponent, no leading `+`, no space, and no empty side of the dot. `"1e-7"`, `" 1"`, `"+1"`, and `"1."` are `{:not_decimal, v}`. `decimal s` accepts that same string, and it also accepts a host number.
 

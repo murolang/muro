@@ -1224,6 +1224,18 @@ defmodule Muro.Emit.Go.Repr do
   defp enc(_c, {:integer_string}, _lay, src, n),
     do: enc_call("muroReprEncIntegerString", src, n)
 
+  defp enc(_c, {:num, :dec_round, scale, _max}, _lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{w}, #{e} := muroReprEncRounded(false, #{src}, #{scale})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], w, n + 1}
+  end
+
   defp enc(_c, {:num, wire, scale, _max}, _lay, src, n) do
     w = "w#{n}"
     e = "e#{n}"
@@ -1232,6 +1244,32 @@ defmodule Muro.Emit.Go.Repr do
        "#{w}, #{e} := muroReprEncNum(false, #{src}, #{golit(encode_wire(wire))}, #{scale})",
        "if #{e} != nil {",
        "\treturn nil, #{e}",
+       "}"
+     ], w, n + 1}
+  end
+
+  defp enc(c, {:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+    [nf] = field_names(c, lay, neg)
+    [pf] = field_names(c, lay, pos)
+
+    {[
+       "var #{w} any",
+       "var #{e} *ReprError",
+       "switch x := #{src}.(type) {",
+       "case #{ctor_ty(c, lay, neg)}:",
+       "\t#{w}, #{e} = muroReprEncRounded(true, x.#{nf}, #{scale})",
+       "\tif #{e} != nil {",
+       "\t\treturn nil, #{e}",
+       "\t}",
+       "case #{ctor_ty(c, lay, pos)}:",
+       "\t#{w}, #{e} = muroReprEncRounded(false, x.#{pf}, #{scale})",
+       "\tif #{e} != nil {",
+       "\t\treturn nil, #{e}",
+       "\t}",
+       "default:",
+       "\treturn nil, muroReprBad()",
        "}"
      ], w, n + 1}
   end
@@ -1586,7 +1624,6 @@ defmodule Muro.Emit.Go.Repr do
   defp num_wire(:dec), do: "dec"
   defp num_wire(:dec_str), do: "dec_str"
 
-  defp encode_wire(:dec_round), do: "dec"
   defp encode_wire(wire), do: num_wire(wire)
 
   defp num_guard(:int), do: "muroReprIsExactInt(value)"

@@ -130,6 +130,8 @@ defmodule Muro.Emit.JS.Repr do
     muro_repr_round_float
     muro_repr_half_even
     muro_repr_float_ratio
+    muro_repr_encode_rounded
+    muro_repr_encode_signed_rounded
   )
 
   @doc false
@@ -593,8 +595,16 @@ defmodule Muro.Emit.JS.Repr do
   defp enc_expr({:integer_string}, v, _t, _pub, _plans),
     do: "muro_repr_encode_integer_string(#{v})"
 
+  defp enc_expr({:num, :dec_round, scale, _max}, v, _t, _pub, _plans) do
+    "muro_repr_encode_rounded(\"pos\", #{v}, #{scale})"
+  end
+
   defp enc_expr({:num, wire, scale, _max}, v, _t, _pub, _plans) do
     "muro_repr_encode_num(\"pos\", #{v}, \"#{encode_wire(wire)}\", #{scale})"
+  end
+
+  defp enc_expr({:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, v, _t, _pub, _plans) do
+    "muro_repr_encode_signed_rounded(#{v}, \"#{tag(neg)}\", \"#{tag(pos)}\", #{scale})"
   end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _pub, _plans) do
@@ -1331,7 +1341,6 @@ defmodule Muro.Emit.JS.Repr do
   defp num_guard(wire) when wire in [:dec, :dec_round], do: "muro_repr_is_decimal(value)"
   defp num_guard(:dec_str), do: "typeof value === \"string\""
 
-  defp encode_wire(:dec_round), do: "dec"
   defp encode_wire(wire), do: Atom.to_string(wire)
 
   defp number_helper_sources do
@@ -1641,6 +1650,28 @@ defmodule Muro.Emit.JS.Repr do
         if (twice > denom) return q + 1n;
         if ((q & 1n) === 0n) return q;
         return q + 1n;
+      }
+      """,
+      "muro_repr_encode_rounded" => """
+      function muro_repr_encode_rounded(sign, mag, scale) {
+        const got = muro_repr_encode_num(sign, mag, "dec", scale);
+        if (got.error || typeof got.ok !== "number") return got;
+        const rounded = muro_repr_round_float(got.ok, scale);
+        if (rounded.error || rounded.mag !== mag) {
+          return { error: { path: [], reason: { k: "not_exact_decimal", value: mag } } };
+        }
+        return got;
+      }
+      """,
+      "muro_repr_encode_signed_rounded" => """
+      function muro_repr_encode_signed_rounded(value, neg, pos, scale) {
+        if (muro_repr_is_ctor(value, neg, 1) && typeof value.fields[0] === "bigint" && value.fields[0] >= 0n) {
+          return muro_repr_encode_rounded("neg", value.fields[0], scale);
+        }
+        if (muro_repr_is_ctor(value, pos, 1) && typeof value.fields[0] === "bigint" && value.fields[0] >= 0n) {
+          return muro_repr_encode_rounded("pos", value.fields[0], scale);
+        }
+        return { error: { path: [], reason: { k: "bad_value", value } } };
       }
       """
     }

@@ -69,7 +69,7 @@ defmodule Muro.Repr do
     number:
       ~w(muro_repr_decode_num muro_repr_encode_num muro_repr_take muro_repr_take_int muro_repr_take_int_string muro_repr_take_dec muro_repr_take_float muro_repr_split_sign muro_repr_sign_of muro_repr_num_digits? muro_repr_user_dec muro_repr_dec_body muro_repr_take_digits muro_repr_scaled muro_repr_pow10 muro_repr_host_dec muro_repr_parse_host muro_repr_split_exp muro_repr_exp_int muro_repr_shift_point muro_repr_trim_dec muro_repr_exact_dec? muro_repr_norm_text muro_repr_shortest_text muro_repr_fixed_text muro_repr_signed_int muro_repr_signed_text),
     round:
-      ~w(muro_repr_decode_rounded muro_repr_round_float muro_repr_half_even muro_repr_finish_rounded),
+      ~w(muro_repr_decode_rounded muro_repr_round_float muro_repr_half_even muro_repr_finish_rounded muro_repr_encode_rounded muro_repr_encode_signed_rounded),
     signed_num: ~w(muro_repr_encode_signed_value),
     le: ~w(muro_repr_le)
   }
@@ -1987,6 +1987,9 @@ defmodule Muro.Repr do
       {:num, _, _, _} ->
         MapSet.put(acc, :number)
 
+      {:signed_num, _, _, {:num, :dec_round, _, _} = inner} ->
+        features(inner, acc)
+
       {:signed_num, _, _, inner} ->
         features(inner, MapSet.put(acc, :signed_num))
 
@@ -2614,8 +2617,25 @@ defmodule Muro.Repr do
     "defp #{name}(value, _table), do: muro_repr_encode_integer_string(value)"
   end
 
+  defp render_encode(name, {:num, :dec_round, scale, _max}, _pub) do
+    "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_rounded(:pos, value, #{scale})"
+  end
+
   defp render_encode(name, {:num, wire, scale, _max}, _pub) do
     "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_num(:pos, value, #{inspect(encode_wire(wire))}, #{scale})"
+  end
+
+  defp render_encode(name, {:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, _pub) do
+    """
+    defp #{name}({#{atom_src(neg)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_rounded({#{atom_src(neg)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})
+    end
+
+    defp #{name}({#{atom_src(pos)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_rounded({#{atom_src(pos)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})
+    end
+    """
+    |> String.trim()
   end
 
   defp render_encode(name, {:signed_num, neg, pos, {:num, wire, scale, _max}}, _pub) do
@@ -2782,8 +2802,15 @@ defmodule Muro.Repr do
   defp enc_expr({:timestamp_minutes}, src, _pub), do: "muro_repr_encode_timestamp_minutes(#{src})"
   defp enc_expr({:integer_string}, src, _pub), do: "muro_repr_encode_integer_string(#{src})"
 
+  defp enc_expr({:num, :dec_round, scale, _max}, src, _pub),
+    do: "muro_repr_encode_rounded(:pos, #{src}, #{scale})"
+
   defp enc_expr({:num, wire, scale, _max}, src, _pub),
     do: "muro_repr_encode_num(:pos, #{src}, #{inspect(encode_wire(wire))}, #{scale})"
+
+  defp enc_expr({:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, src, _pub) do
+    "muro_repr_encode_signed_rounded(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})"
+  end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, src, _pub) do
     "muro_repr_encode_signed_value(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(encode_wire(wire))}, #{scale})"
@@ -2929,9 +2956,8 @@ defmodule Muro.Repr do
 
   defp num_guard(:dec_str), do: "is_binary(value)"
 
-  # Encode of a rounded decimal is the same write as `decimal`: the magnitude
-  # is already at the scale. Decode of that write is the identity.
-  defp encode_wire(:dec_round), do: :dec
+  # A rounded magnitude uses `muro_repr_encode_rounded`, which keeps a float
+  # only when rounding that float returns the same magnitude.
   defp encode_wire(wire), do: wire
 
   defp signed_round_decode(name, neg, pos, scale, max) do
@@ -3141,7 +3167,8 @@ defmodule Muro.Repr do
   end
 
   # Host numbers round half to even. A decimal string stays on the exact
-  # reader. Encode still goes through `muro_repr_encode_num` with `:dec`.
+  # reader. Encode writes a float only when that float rounds back to the
+  # same magnitude.
   defp round_helpers do
     """
     defp muro_repr_decode_rounded(value, path, table, scale, maxn, signed) when is_float(value) do
@@ -3208,6 +3235,29 @@ defmodule Muro.Repr do
 
     defp muro_repr_float_sign(1, mag) when mag != 0, do: :neg
     defp muro_repr_float_sign(_sign, _mag), do: :pos
+
+    defp muro_repr_encode_rounded(sign, mag, scale) when is_integer(mag) and mag >= 0 do
+      wire = muro_repr_encode_num(sign, mag, :dec, scale)
+
+      if is_float(wire) do
+        case muro_repr_round_float(wire, scale) do
+          {:ok, _sign, rounded} when rounded == mag -> wire
+          _ -> raise ArgumentError, "not_exact_decimal"
+        end
+      else
+        wire
+      end
+    end
+
+    defp muro_repr_encode_signed_rounded({ctor, mag}, neg, _pos, scale)
+         when ctor == neg and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_rounded(:neg, mag, scale)
+    end
+
+    defp muro_repr_encode_signed_rounded({ctor, mag}, _neg, pos, scale)
+         when ctor == pos and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_rounded(:pos, mag, scale)
+    end
 
     defp muro_repr_half_even(numer, denom) when numer >= 0 and denom > 0 do
       q = div(numer, denom)

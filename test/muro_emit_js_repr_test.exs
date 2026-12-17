@@ -1410,6 +1410,7 @@ defmodule Muro.EmitJSReprTest do
 
     assert mjs =~ "function muro_repr_decode_num"
     refute mjs =~ "muro_repr_decode_rounded"
+    refute mjs =~ "muro_repr_encode_rounded"
     assert dts =~ "not_decimal"
     assert dts =~ "too_many_decimal_places"
     assert dts =~ "not_exact_decimal"
@@ -1433,6 +1434,7 @@ defmodule Muro.EmitJSReprTest do
 
     assert mjs =~ "function muro_repr_decode_rounded"
     assert mjs =~ "function muro_repr_half_even"
+    assert mjs =~ "function muro_repr_encode_rounded"
     assert dts =~ "echo__js(q: number | bigint | string): number | bigint | string"
 
     node!(dir, """
@@ -1460,6 +1462,11 @@ defmodule Muro.EmitJSReprTest do
     const tiny = decoded(num.decode_fine(1.2345678901234568e-5));
     check(same(tiny.value, T("fine", 12345678901235n)), dump(tiny.value));
     check(took(num.encode_fine(tiny.value, tiny.table)) === 1.2345678901235e-5, dump(tiny));
+
+    reason(num.encode_fine(T("fine", 100000000000000000n), table), [], "not_exact_decimal");
+    check(same(decoded(num.decode_fine(0.1)).value, T("fine", 100000000000000006n)), "0.1 scale 18");
+    reason(num.encode_coarse(T("coarse", 76700000000000000n), table), [], "not_exact_decimal");
+    check(same(decoded(num.decode_coarse(7.67)).value, T("coarse", 76699999999999999n)), "7.67 scale 16");
 
     check(same(decoded(num.decode_tie(1.25)).value, T("tie", 12n)), "1.25");
     check(same(decoded(num.decode_cents(1.375)).value, T("cents", 138n)), "1.375");
@@ -2236,6 +2243,8 @@ defmodule Muro.EmitJSReprTest do
       room : Nat → Room
     data Wide : Type where
       wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
     repr Shift := decimal 2 rounded
     repr Fine := decimal 18 rounded wide
     repr Tie := decimal 1 rounded
@@ -2249,6 +2258,7 @@ defmodule Muro.EmitJSReprTest do
     repr Tight := decimal 2 rounded to 100
     repr Room := decimal 2 rounded to 760
     repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
     """
   end
 

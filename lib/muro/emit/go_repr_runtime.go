@@ -1652,7 +1652,8 @@ func muroReprSignedText(neg bool, text string) string {
 // muro:repr-round
 
 // muroReprDecRounded reads a host number by rounding half to even, and a
-// decimal string exactly. Encode stays on the exact decimal writer.
+// decimal string exactly. Encode keeps a float only when rounding that
+// float at the scale returns the same magnitude.
 func muroReprDecRounded(value any, path []any, scale int, max *big.Int, signed bool) (*big.Int, bool, *ReprError) {
 	switch x := muroReprNorm(value).(type) {
 	case float32:
@@ -1716,6 +1717,22 @@ func muroReprRoundFloat(f float64, scale int) (*big.Int, bool, string) {
 	numer = new(big.Int).Mul(numer, muroReprPow10(scale))
 	mag := muroReprHalfEven(numer, denom)
 	return mag, sign == 1 && mag.Sign() != 0, ""
+}
+
+func muroReprEncRounded(neg bool, mag *big.Int, scale int) (any, *ReprError) {
+	wire, err := muroReprEncNum(neg, mag, "dec", scale)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := wire.(float64)
+	if !ok {
+		return wire, nil
+	}
+	rounded, _, reason := muroReprRoundFloat(f, scale)
+	if reason != "" || rounded.Cmp(mag) != 0 {
+		return nil, muroReprFail(nil, "not_exact_decimal", mag)
+	}
+	return f, nil
 }
 
 func muroReprHalfEven(numer, denom *big.Int) *big.Int {

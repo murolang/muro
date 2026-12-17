@@ -627,8 +627,16 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_wrap_enc(#{v}, #{tag_lit(ctor)}, lambda el: #{enc_expr(inner, "el", t, plans)})"
   end
 
+  defp enc_expr({:num, :dec_round, scale, _max}, v, _t, _plans) do
+    "muro_repr_encode_rounded(\"pos\", #{v}, #{scale})"
+  end
+
   defp enc_expr({:num, wire, scale, _max}, v, _t, _plans) do
     "muro_repr_encode_num(\"pos\", #{v}, #{wire_py(encode_wire(wire))}, #{scale})"
+  end
+
+  defp enc_expr({:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, v, _t, _plans) do
+    "muro_repr_encode_signed_rounded(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{scale})"
   end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _plans) do
@@ -749,7 +757,6 @@ defmodule Muro.Emit.Python.Repr do
 
   defp wire_py(wire) when wire in [:int, :str, :dec, :dec_str], do: py_str(Atom.to_string(wire))
 
-  defp encode_wire(:dec_round), do: :dec
   defp encode_wire(wire), do: wire
 
   defp kind_py(:nat), do: py_str("nat")
@@ -1923,8 +1930,10 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   # A host float rounds half to even. An int and a decimal string stay on
-  # the exact reader. `type is` rejects bool, the same way the exact reader does.
+  # the exact reader. Encode keeps a float only when that float rounds back
+  # to the same magnitude. `type is` rejects bool, the same way the exact reader does.
   defp round_helpers do
+    i = al("int")
     f = al("float")
 
     """
@@ -1974,6 +1983,26 @@ defmodule Muro.Emit.Python.Repr do
         if q % 2 == 0:
             return q
         return q + 1
+
+    def muro_repr_encode_rounded(sign, mag, scale):
+        got = muro_repr_encode_num(sign, mag, "dec", scale)
+        if "error" in got or #{ty()}(got["ok"]) is not #{f}:
+            return got
+        rounded = muro_repr_round_float(got["ok"], scale)
+        if "error" in rounded or rounded["mag"] != mag:
+            return {"error": {"path": [], "reason": {"k": "not_exact_decimal", "value": mag}}}
+        return got
+
+    def muro_repr_encode_signed_rounded(value, neg, pos, scale):
+        if muro_repr_is_ctor(value, neg, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_rounded("neg", mag, scale)
+        if muro_repr_is_ctor(value, pos, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_rounded("pos", mag, scale)
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
     """
   end
 

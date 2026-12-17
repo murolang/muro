@@ -350,6 +350,20 @@ defmodule Muro.ReprNumberTest do
       mod.encode_fine({:fine, 300_000_000_000_000_044}, empty())
     end
 
+    # 10^17 prints as 0.1, and that float rounds to a different magnitude.
+    assert_raise ArgumentError, "not_exact_decimal", fn ->
+      mod.encode_fine({:fine, 100_000_000_000_000_000}, empty())
+    end
+
+    assert {:ok, {:fine, 100_000_000_000_000_006}, _} = mod.decode_fine(0.1)
+
+    # 76700000000000000 prints as 7.67, which rounds one unit lower.
+    assert_raise ArgumentError, "not_exact_decimal", fn ->
+      mod.encode_coarse({:coarse, 76_700_000_000_000_000}, empty())
+    end
+
+    assert {:ok, {:coarse, 76_699_999_999_999_999}, _} = mod.decode_coarse(7.67)
+
     tiny_wire = mod.encode_fine({:fine, 12_345_678_901_235}, empty())
     assert tiny_wire == 1.2345678901235e-5
     assert {:ok, {:fine, 12_345_678_901_235}, _} = mod.decode_fine(tiny_wire)
@@ -364,11 +378,13 @@ defmodule Muro.ReprNumberTest do
     assert {:ok, source} = emit(round_book())
     assert source =~ "defp muro_repr_decode_rounded"
     assert source =~ "defp muro_repr_half_even"
+    assert source =~ "defp muro_repr_encode_rounded"
 
     assert {:ok, exact_src} = emit(exact_book())
     assert exact_src =~ "defp muro_repr_decode_num"
     refute exact_src =~ "muro_repr_decode_rounded"
     refute exact_src =~ "muro_repr_half_even"
+    refute exact_src =~ "muro_repr_encode_rounded"
   end
 
   test "a host float uses the shortest decimal, including an exponent" do
@@ -461,6 +477,8 @@ defmodule Muro.ReprNumberTest do
       room : Nat → Room
     data Wide : Type where
       wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
     repr Shift := decimal 2 rounded
     repr Fine := decimal 18 rounded wide
     repr Tie := decimal 1 rounded
@@ -474,6 +492,7 @@ defmodule Muro.ReprNumberTest do
     repr Tight := decimal 2 rounded to 100
     repr Room := decimal 2 rounded to 760
     repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
     """
   end
 
