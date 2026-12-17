@@ -100,7 +100,9 @@ defmodule Muro.Emit.Python.Repr do
   # Claimed with the codec helpers so `runtime_text/1` can bind the alias
   # before any run. `finish_names/3` only rewrites the codec text.
   defp number_claim(plans) do
-    if number_plans?(plans), do: [@float_alias | number_helper_idents()], else: []
+    base = if number_plans?(plans), do: [@float_alias | number_helper_idents()], else: []
+    round = if round_plans?(plans), do: round_helper_idents(), else: []
+    base ++ round
   end
 
   # Claimed before run binders. `finish_names/3` rewrites the codec text.
@@ -154,7 +156,12 @@ defmodule Muro.Emit.Python.Repr do
       feats = shape_feats(plans)
       funs = Enum.map_join(plans, "\n\n", &render_pair(&1, by_fun, feats))
       keep = num_fallback?(plans)
-      nums = if number_plans?(plans), do: number_helpers(), else: ""
+
+      nums =
+        [if(number_plans?(plans), do: number_helpers(), else: ""), round_text(plans)]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join("\n\n")
+
       extra = shape_helpers(feats)
 
       source =
@@ -410,6 +417,14 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_wrap_dec(#{dec_expr(inner, v, p, t, plans)}, #{tag_lit(ctor)})"
   end
 
+  defp dec_expr({:num, :dec_round, scale, max}, v, p, t, _plans) do
+    "muro_repr_decode_rounded(#{v}, #{p}, #{t}, #{scale}, #{max_py(max)}, False)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, :dec_round, scale, max}}, v, p, t, _plans) do
+    "muro_repr_decode_signed_rounded(#{v}, #{p}, #{t}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{scale}, #{max_py(max)})"
+  end
+
   defp dec_expr({:num, wire, scale, max}, v, p, t, _plans) do
     "muro_repr_decode_num(#{v}, #{p}, #{t}, #{wire_py(wire)}, #{scale}, #{max_py(max)}, False)"
   end
@@ -612,12 +627,20 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_wrap_enc(#{v}, #{tag_lit(ctor)}, lambda el: #{enc_expr(inner, "el", t, plans)})"
   end
 
+  defp enc_expr({:num, :dec_round, scale, _max}, v, _t, _plans) do
+    "muro_repr_encode_rounded(\"pos\", #{v}, #{scale})"
+  end
+
   defp enc_expr({:num, wire, scale, _max}, v, _t, _plans) do
-    "muro_repr_encode_num(\"pos\", #{v}, #{wire_py(wire)}, #{scale})"
+    "muro_repr_encode_num(\"pos\", #{v}, #{wire_py(encode_wire(wire))}, #{scale})"
+  end
+
+  defp enc_expr({:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, v, _t, _plans) do
+    "muro_repr_encode_signed_rounded(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{scale})"
   end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _plans) do
-    "muro_repr_encode_signed_value(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(wire)}, #{scale})"
+    "muro_repr_encode_signed_value(#{v}, #{tag_lit(neg)}, #{tag_lit(pos)}, #{wire_py(encode_wire(wire))}, #{scale})"
   end
 
   defp enc_expr({:map_of, key, val, mode}, v, t, plans) do
@@ -726,13 +749,15 @@ defmodule Muro.Emit.Python.Repr do
 
   defp num_guard(:str), do: "(#{ty()}(value) is #{al("str")})"
 
-  defp num_guard(:dec),
+  defp num_guard(wire) when wire in [:dec, :dec_round],
     do:
       "(#{ty()}(value) is #{al("int")} or #{ty()}(value) is #{al("float")} or #{ty()}(value) is #{al("str")})"
 
   defp num_guard(:dec_str), do: "(#{ty()}(value) is #{al("str")})"
 
   defp wire_py(wire) when wire in [:int, :str, :dec, :dec_str], do: py_str(Atom.to_string(wire))
+
+  defp encode_wire(wire), do: wire
 
   defp kind_py(:nat), do: py_str("nat")
 
@@ -1169,8 +1194,8 @@ defmodule Muro.Emit.Python.Repr do
   defp walk_bad({:else, _, _}), do: "repr form"
 
   defp walk_bad({:num, wire, scale, max})
-       when wire in [:int, :str, :dec, :dec_str] and is_integer(scale) and scale >= 0 and
-              (max == :wide or (is_integer(max) and max >= 1)),
+       when wire in [:int, :str, :dec, :dec_str, :dec_round] and is_integer(scale) and
+              scale >= 0 and (max == :wide or (is_integer(max) and max >= 1)),
        do: nil
 
   defp walk_bad({:signed_num, neg, pos, inner}) when is_atom(neg) and is_atom(pos),
@@ -1860,9 +1885,33 @@ defmodule Muro.Emit.Python.Repr do
     Enum.any?(plans, fn {_, codec} -> number_codec?(codec) end)
   end
 
+  defp round_plans?(plans) do
+    Enum.any?(plans, fn {_, codec} -> round_codec?(codec) end)
+  end
+
+  defp round_codec?({:num, :dec_round, _, _}), do: true
+  defp round_codec?({:signed_num, _, _, inner}), do: round_codec?(inner)
+  defp round_codec?(t) when is_tuple(t), do: round_codec?(Tuple.to_list(t))
+  defp round_codec?(t) when is_list(t), do: Enum.any?(t, &round_codec?/1)
+  defp round_codec?(_), do: false
+
+  defp round_text(plans) do
+    if round_plans?(plans), do: round_helpers(), else: ""
+  end
+
+  defp round_helper_idents do
+    Process.put(:py_repr_alias, @scan_aliases)
+
+    try do
+      scan_repr_idents(round_helpers())
+    after
+      Process.delete(:py_repr_alias)
+    end
+  end
+
   defp number_codec?({:num, wire, scale, max})
-       when wire in [:int, :str, :dec, :dec_str] and is_integer(scale) and scale >= 0 and
-              (max == :wide or (is_integer(max) and max >= 1)),
+       when wire in [:int, :str, :dec, :dec_str, :dec_round] and is_integer(scale) and
+              scale >= 0 and (max == :wide or (is_integer(max) and max >= 1)),
        do: true
 
   defp number_codec?({:signed_num, _, _, inner}), do: number_codec?(inner)
@@ -1878,6 +1927,83 @@ defmodule Muro.Emit.Python.Repr do
     after
       Process.delete(:py_repr_alias)
     end
+  end
+
+  # A host float rounds half to even. An int and a decimal string stay on
+  # the exact reader. Encode keeps a float only when that float rounds back
+  # to the same magnitude. `type is` rejects bool, the same way the exact reader does.
+  defp round_helpers do
+    i = al("int")
+    f = al("float")
+
+    """
+    def muro_repr_decode_rounded(value, path, table, scale, maxn, signed):
+        if #{ty()}(value) is #{f}:
+            got = muro_repr_round_float(value, scale)
+            if "error" in got:
+                return {"error": {"path": path, "reason": {"k": got["error"], "value": value}}}
+            if got["sign"] == "neg" and not signed:
+                return {"error": {"path": path, "reason": {"k": "negative_integer", "value": value}}}
+            if maxn is not None and got["mag"] > maxn:
+                return {"error": {"path": path, "reason": {"k": "nat_too_large", "value": value}}}
+            if signed:
+                return {"ok": {"sign": got["sign"], "mag": got["mag"], "table": table}}
+            return {"ok": {"value": got["mag"], "table": table}}
+        return muro_repr_decode_num(value, path, table, "dec", scale, maxn, signed)
+
+    def muro_repr_decode_signed_rounded(value, path, table, neg, pos, scale, maxn):
+        step = muro_repr_decode_rounded(value, path, table, scale, maxn, True)
+        if "error" in step:
+            return step
+        sign = step["ok"]["sign"]
+        mag = step["ok"]["mag"]
+        tag = neg if sign == "neg" else pos
+        return {"ok": {"value": (tag, mag), "table": step["ok"]["table"]}}
+
+    def muro_repr_round_float(value, scale):
+        if #{ty()}(value) is not #{f} or not muro_repr_finite(value):
+            return {"error": "not_decimal"}
+        num, den = value.as_integer_ratio()
+        neg = num < 0
+        if neg:
+            num = -num
+        mag = muro_repr_half_even(num * muro_repr_pow10(scale), den)
+        if mag == 0:
+            neg = False
+        return {"ok": True, "sign": "neg" if neg else "pos", "mag": mag}
+
+    def muro_repr_half_even(numer, denom):
+        q = numer // denom
+        r = numer - q * denom
+        twice = r * 2
+        if twice < denom:
+            return q
+        if twice > denom:
+            return q + 1
+        if q % 2 == 0:
+            return q
+        return q + 1
+
+    def muro_repr_encode_rounded(sign, mag, scale):
+        got = muro_repr_encode_num(sign, mag, "dec", scale)
+        if "error" in got or #{ty()}(got["ok"]) is not #{f}:
+            return got
+        rounded = muro_repr_round_float(got["ok"], scale)
+        if "error" in rounded or rounded["mag"] != mag:
+            return {"error": {"path": [], "reason": {"k": "not_exact_decimal", "value": mag}}}
+        return got
+
+    def muro_repr_encode_signed_rounded(value, neg, pos, scale):
+        if muro_repr_is_ctor(value, neg, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_rounded("neg", mag, scale)
+        if muro_repr_is_ctor(value, pos, 1):
+            mag = muro_repr_field(value, 0)
+            if #{ty()}(mag) is #{i} and mag >= 0:
+                return muro_repr_encode_rounded("pos", mag, scale)
+        return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+    """
   end
 
   # Exact integer arithmetic. `float` only reads a host float64 and checks
@@ -2617,7 +2743,7 @@ defmodule Muro.Emit.Python.Repr do
       {:num, :int, _, _} ->
         {"int", acc}
 
-      {:num, :dec, _, _} ->
+      {:num, wire, _, _} when wire in [:dec, :dec_round] ->
         {"int | float | str", acc}
 
       {:num, wire, _, _} when wire in [:str, :dec_str] ->

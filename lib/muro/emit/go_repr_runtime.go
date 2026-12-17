@@ -1648,3 +1648,105 @@ func muroReprSignedText(neg bool, text string) string {
 	}
 	return text
 }
+
+// muro:repr-round
+
+// muroReprDecRounded reads a host number by rounding half to even, and a
+// decimal string exactly. Encode keeps a float only when rounding that
+// float at the scale returns the same magnitude.
+func muroReprDecRounded(value any, path []any, scale int, max *big.Int, signed bool) (*big.Int, bool, *ReprError) {
+	switch x := muroReprNorm(value).(type) {
+	case float32:
+		return muroReprRoundedFloat(float64(x), value, path, scale, max, signed)
+	case float64:
+		return muroReprRoundedFloat(x, value, path, scale, max, signed)
+	case json.Number:
+		if _, ok := new(big.Int).SetString(string(x), 10); ok {
+			return muroReprDecNum(value, path, "dec", scale, max, signed)
+		}
+		f, err := x.Float64()
+		if err != nil || !muroReprFinite(f) {
+			return nil, false, muroReprFail(path, "not_decimal", value)
+		}
+		return muroReprRoundedFloat(f, value, path, scale, max, signed)
+	default:
+		return muroReprDecNum(value, path, "dec", scale, max, signed)
+	}
+}
+
+func muroReprRoundedFloat(f float64, value any, path []any, scale int, max *big.Int, signed bool) (*big.Int, bool, *ReprError) {
+	mag, neg, reason := muroReprRoundFloat(f, scale)
+	if reason != "" {
+		return nil, false, muroReprFail(path, reason, value)
+	}
+	if neg && !signed {
+		return nil, false, muroReprFail(path, "negative_integer", value)
+	}
+	if max != nil && mag.Cmp(max) > 0 {
+		return nil, false, muroReprFail(path, "nat_too_large", value)
+	}
+	return mag, neg, nil
+}
+
+func muroReprRoundFloat(f float64, scale int) (*big.Int, bool, string) {
+	if !muroReprFinite(f) {
+		return nil, false, "not_decimal"
+	}
+	bits := math.Float64bits(f)
+	sign := bits >> 63
+	exp := (bits >> 52) & 0x7ff
+	frac := bits & 0xfffffffffffff
+	if exp == 0 && frac == 0 {
+		return big.NewInt(0), false, ""
+	}
+	var numer, denom *big.Int
+	if exp == 0 {
+		numer = new(big.Int).SetUint64(frac)
+		denom = new(big.Int).Lsh(big.NewInt(1), 1074)
+	} else {
+		mant := new(big.Int).SetUint64(frac | (uint64(1) << 52))
+		e := int(exp) - 1075
+		if e >= 0 {
+			numer = new(big.Int).Lsh(mant, uint(e))
+			denom = big.NewInt(1)
+		} else {
+			numer = mant
+			denom = new(big.Int).Lsh(big.NewInt(1), uint(-e))
+		}
+	}
+	numer = new(big.Int).Mul(numer, muroReprPow10(scale))
+	mag := muroReprHalfEven(numer, denom)
+	return mag, sign == 1 && mag.Sign() != 0, ""
+}
+
+func muroReprEncRounded(neg bool, mag *big.Int, scale int) (any, *ReprError) {
+	wire, err := muroReprEncNum(neg, mag, "dec", scale)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := wire.(float64)
+	if !ok {
+		return wire, nil
+	}
+	rounded, _, reason := muroReprRoundFloat(f, scale)
+	if reason != "" || rounded.Cmp(mag) != 0 {
+		return nil, muroReprFail(nil, "not_exact_decimal", mag)
+	}
+	return f, nil
+}
+
+func muroReprHalfEven(numer, denom *big.Int) *big.Int {
+	q, r := new(big.Int).QuoRem(numer, denom, new(big.Int))
+	twice := new(big.Int).Lsh(r, 1)
+	cmp := twice.Cmp(denom)
+	if cmp < 0 {
+		return q
+	}
+	if cmp > 0 {
+		return q.Add(q, big.NewInt(1))
+	}
+	if q.Bit(0) == 0 {
+		return q
+	}
+	return q.Add(q, big.NewInt(1))
+}

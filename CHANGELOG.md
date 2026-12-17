@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.16
+
+`decimal s rounded` reads a host number by rounding half to even to `s` decimal places. The value rounded is the real number the float64 holds. A tie chooses the even integer. An integer host value is scaled exactly. A decimal string stays exact, including `too_many_decimal_places` when the text states more places than the scale. NaN and the infinities stay `not_decimal`. Encode writes the rounded magnitude, so decode after encode is the identity and encode after decode is the rounded number. A magnitude that is not a float64 is still `not_exact_decimal` on encode, and so is a float that does not round back to that magnitude. `100000000000000000` at scale 18 and `76700000000000000` at scale 16 are that second case. `signed`, `wide`, and `to N` compose as they do with `decimal`. Exact `decimal s` is unchanged. Elixir, JavaScript, Go, and Python share the rule. The page is [Host representations](manual/repr.md#decimals-wide-integers-and-signs).
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.

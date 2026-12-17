@@ -160,6 +160,17 @@ defmodule Muro.EmitGoReprTest do
     {num, _} = go_src!("num.muro", number_book())
     assert num =~ "func muroReprDecNum"
     assert num =~ "func DecodeQty"
+    refute num =~ "muroReprDecRounded"
+    refute num =~ "muroReprEncRounded"
+    refute num =~ "\"math\""
+  end
+
+  test "rounded helpers are emitted only for decimal rounded" do
+    {round, _} = go_src!("round.muro", round_host_book())
+    assert round =~ "func muroReprDecRounded"
+    assert round =~ "func muroReprHalfEven"
+    assert round =~ "func muroReprEncRounded"
+    assert round =~ "\"math\""
   end
 
   test "a local Le is refused before a Go codec is written" do
@@ -261,6 +272,87 @@ defmodule Muro.EmitGoReprTest do
 
   describe "against the Elixir codec" do
     @describetag skip: if(@have_go, do: false, else: "go is not available")
+
+    test "decimal rounded agrees with the Elixir codec" do
+      check(
+        {"round.muro", round_host_book()},
+        [
+          dec("shift", "Shift", 7.5),
+          dec("shift", "Shift", 23 / 3),
+          dec("shift", "Shift", 0.1 + 0.2),
+          dec("tie", "Tie", 1.25),
+          dec("cents", "Cents", 1.375),
+          dec("cents", "Cents", 1.125),
+          dec("whole", "Whole", 2.0),
+          dec("shift", "Shift", 2),
+          dec("shift", "Shift", "2"),
+          dec("shift", "Shift", -0.0),
+          dec("dust", "Dust", 1.2345678901234568e-5),
+          dec("loose", "Loose", 0.3501),
+          dec("money", "Money", -7.5),
+          dec("money", "Money", -(23 / 3)),
+          dec("sign", "Sign", -1.25),
+          dec("sign_cents", "SignCents", -1.375),
+          dec("money", "Money", -0.0),
+          dec("shift", "Shift", "7.666"),
+          dec("shift", "Shift", "0.30"),
+          dec("shift", "Shift", "7.50"),
+          dec("shift", "Shift", "1e-7"),
+          dec("shift", "Shift", true),
+          dec("shift", "Shift", -7.5),
+          dec("tight", "Tight", 7.5),
+          dec("room", "Room", 7.5),
+          dec("room", "Room", 23 / 3),
+          dec("wide", "Wide", 10000.5)
+        ],
+        """
+        // 0.30000000000000004 is the float64 value of 0.1 + 0.2.
+        // A Go constant addition of those two literals is folded to a different bit.
+        fine, tab, ferr := DecodeFine(0.30000000000000004, nil)
+        if ferr != nil {
+        \tt.Fatal(ferr)
+        }
+        if fine.(FineFine).F0.Cmp(mustBig("300000000000000044")) != 0 {
+        \tt.Fatalf("sum %s", fine.(FineFine).F0)
+        }
+        _, eerr := EncodeFine(fine, tab)
+        if eerr == nil {
+        \tt.Fatal("encode of the rounded sum should be not_exact_decimal")
+        }
+        tiny, _, terr := DecodeFine(1.2345678901234568e-5, nil)
+        if terr != nil {
+        \tt.Fatal(terr)
+        }
+        if tiny.(FineFine).F0.Cmp(mustBig("12345678901235")) != 0 {
+        \tt.Fatalf("tiny %s", tiny.(FineFine).F0)
+        }
+        _, gerr := EncodeFine(FineFine{F0: mustBig("100000000000000000")}, nil)
+        var gre *ReprError
+        if !errors.As(gerr, &gre) || gre.Reason != "not_exact_decimal" {
+        \tt.Fatalf("grain %v", gerr)
+        }
+        drift, _, derr := DecodeFine(0.1, nil)
+        if derr != nil {
+        \tt.Fatal(derr)
+        }
+        if drift.(FineFine).F0.Cmp(mustBig("100000000000000006")) != 0 {
+        \tt.Fatalf("0.1 %s", drift.(FineFine).F0)
+        }
+        _, cerr := EncodeCoarse(CoarseCoarse{F0: mustBig("76700000000000000")}, nil)
+        var cre *ReprError
+        if !errors.As(cerr, &cre) || cre.Reason != "not_exact_decimal" {
+        \tt.Fatalf("coarse %v", cerr)
+        }
+        back, _, berr := DecodeCoarse(7.67, nil)
+        if berr != nil {
+        \tt.Fatal(berr)
+        }
+        if back.(CoarseCoarse).F0.Cmp(mustBig("76699999999999999")) != 0 {
+        \tt.Fatalf("7.67 %s", back.(CoarseCoarse).F0)
+        }
+        """
+      )
+    end
 
     test "suc chains in Le evidence agree with the Elixir codec" do
       check(
@@ -1220,6 +1312,56 @@ defmodule Muro.EmitGoReprTest do
   defp go_lit(m) when is_map(m) do
     "map[any]any{" <>
       Enum.map_join(m, ", ", fn {k, v} -> go_lit(k) <> ": " <> go_lit(v) end) <> "}"
+  end
+
+  defp round_host_book do
+    """
+    data Shift : Type where
+      shift : Nat → Shift
+    data Fine : Type where
+      fine : Nat → Fine
+    data Tie : Type where
+      tie : Nat → Tie
+    data Cents : Type where
+      cents : Nat → Cents
+    data Whole : Type where
+      whole : Nat → Whole
+    data Dust : Type where
+      dust : Nat → Dust
+    data Loose : Type where
+      loose : Nat → Loose
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data Sign : Type where
+      down : Nat → Sign
+      up : Nat → Sign
+    data SignCents : Type where
+      owe_c : Nat → SignCents
+      have_c : Nat → SignCents
+    data Tight : Type where
+      tight : Nat → Tight
+    data Room : Type where
+      room : Nat → Room
+    data Wide : Type where
+      wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
+    repr Shift := decimal 2 rounded
+    repr Fine := decimal 18 rounded wide
+    repr Tie := decimal 1 rounded
+    repr Cents := decimal 2 rounded
+    repr Whole := decimal 3 rounded
+    repr Dust := decimal 2 rounded
+    repr Loose := decimal 3 rounded
+    repr Money := signed decimal 2 rounded
+    repr Sign := signed decimal 1 rounded
+    repr SignCents := signed decimal 2 rounded
+    repr Tight := decimal 2 rounded to 100
+    repr Room := decimal 2 rounded to 760
+    repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
+    """
   end
 
   defp erased_le_book do

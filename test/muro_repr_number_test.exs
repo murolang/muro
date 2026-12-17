@@ -62,6 +62,9 @@ defmodule Muro.ReprNumberTest do
 
     assert {:ok, [defn]} = Parser.parse("def to : run Nat := 0\n")
     assert defn.name == "to"
+
+    assert {:ok, [defn]} = Parser.parse("def rounded : run Nat := 0\n")
+    assert defn.name == "rounded"
   end
 
   test "wide and to are not combined, and string comes first" do
@@ -88,6 +91,21 @@ defmodule Muro.ReprNumberTest do
 
     assert {:error, "1:23: unexpected end of file, expected a numeral"} =
              Parser.parse("repr Nat := integer to\n")
+
+    assert {:error, "1:28: rounded comes before wide"} =
+             Parser.parse("repr Nat := decimal 2 wide rounded\n")
+
+    assert {:error, "1:29: rounded comes before to"} =
+             Parser.parse("repr Nat := decimal 2 to 10 rounded\n")
+
+    assert {:error, "1:31: rounded is written once, after the scale"} =
+             Parser.parse("repr Nat := decimal 2 rounded rounded\n")
+
+    assert {:error, "1:30: rounded is for a host number; a decimal string is exact"} =
+             Parser.parse("repr Nat := decimal string 2 rounded\n")
+
+    assert {:error, "1:35: rounded is for a host number; a decimal string is exact"} =
+             Parser.parse("repr Nat := decimal string 2 wide rounded\n")
   end
 
   test "the scale, the bound, and the signed type are refused at check time" do
@@ -121,6 +139,15 @@ defmodule Muro.ReprNumberTest do
              row : Nat → Row
            repr Row := map { "n" => decimal 3 else 0 }
            """) =~ "else follows boolean, integer, or a type with its own repr, not decimal"
+
+    assert file_msg("""
+           data Row : Type where
+             row : Nat → Row
+           repr Row := map { "n" => decimal 2 rounded else 0 }
+           """) =~ "not decimal rounded"
+
+    assert file_msg("repr Nat := decimal 19 rounded\n") ==
+             "1:1: repr Nat: decimal scale is 19; the scale is 1 through 18"
 
     assert file_msg("""
            data Row : Type where
@@ -240,6 +267,126 @@ defmodule Muro.ReprNumberTest do
     assert {:error, {[], {:nat_too_large, 13}}} = mod.decode_signed_to(13)
   end
 
+  test "decimal rounded parses after the scale and before the bound" do
+    assert {:ok, [repr]} =
+             Parser.parse("""
+             repr Demo := map {
+               "a" => decimal 2 rounded,
+               "b" => decimal 2 rounded wide,
+               "c" => decimal 2 rounded to 800,
+               "d" => signed decimal 2 rounded,
+               "e" => signed decimal 18 rounded wide,
+               "f" => signed decimal 2 rounded to 12
+             }
+             """)
+
+    assert repr.body ==
+             {:map, false,
+              [
+                {"a", {:decimal_rounded, 2, :cap}},
+                {"b", {:decimal_rounded, 2, :wide}},
+                {"c", {:decimal_rounded, 2, {:to, 800}}},
+                {"d", {:signed, {:decimal_rounded, 2, :cap}}},
+                {"e", {:signed, {:decimal_rounded, 18, :wide}}},
+                {"f", {:signed, {:decimal_rounded, 2, {:to, 12}}}}
+              ]}
+  end
+
+  test "decimal rounded reads a host number half to even and keeps a string exact" do
+    mod = compile_mod(round_book(), MuroReprRound)
+    third = 23 / 3
+    sum = 0.1 + 0.2
+    tiny = 1.2345678901234568e-5
+
+    assert {:ok, {:shift, 750}, _} = mod.decode_shift(7.5)
+    assert {:ok, {:shift, 767}, _} = mod.decode_shift(third)
+    assert {:ok, {:shift, 30}, _} = mod.decode_shift(sum)
+    assert {:ok, {:fine, 300_000_000_000_000_044}, _} = mod.decode_fine(sum)
+    assert {:ok, {:fine, 12_345_678_901_235}, _} = mod.decode_fine(tiny)
+    assert {:ok, {:tie, 12}, _} = mod.decode_tie(1.25)
+    assert {:ok, {:cents, 112}, _} = mod.decode_cents(1.125)
+    assert {:ok, {:cents, 138}, _} = mod.decode_cents(1.375)
+    assert {:ok, {:cents, 12}, _} = mod.decode_cents(0.125)
+    assert {:ok, {:cents, 38}, _} = mod.decode_cents(0.375)
+    assert {:ok, {:cents, 62}, _} = mod.decode_cents(0.625)
+    assert {:ok, {:cents, 88}, _} = mod.decode_cents(0.875)
+    assert {:ok, {:whole, 2000}, _} = mod.decode_whole(2.0)
+    assert {:ok, {:shift, 200}, _} = mod.decode_shift(2)
+    assert {:ok, {:shift, 200}, _} = mod.decode_shift("2")
+    assert {:ok, {:shift, 0}, _} = mod.decode_shift(-0.0)
+    assert {:ok, {:dust, 0}, _} = mod.decode_dust(tiny)
+    assert {:ok, {:loose, 350}, _} = mod.decode_loose(0.3501)
+
+    assert {:ok, {:owe, 750}, _} = mod.decode_money(-7.5)
+    assert {:ok, {:owe, 767}, _} = mod.decode_money(-third)
+    assert {:ok, {:down, 12}, _} = mod.decode_sign(-1.25)
+    assert {:ok, {:owe_c, 112}, _} = mod.decode_sign_cents(-1.125)
+    assert {:ok, {:owe_c, 138}, _} = mod.decode_sign_cents(-1.375)
+    assert {:ok, {:owe_c, 12}, _} = mod.decode_sign_cents(-0.125)
+    assert {:ok, {:owe_c, 88}, _} = mod.decode_sign_cents(-0.875)
+    assert {:ok, {:have, 0}, _} = mod.decode_money(-0.0)
+
+    assert {:error, {[], {:too_many_decimal_places, "7.666"}}} = mod.decode_shift("7.666")
+    assert {:ok, {:shift, 30}, _} = mod.decode_shift("0.30")
+    assert {:ok, {:shift, 750}, _} = mod.decode_shift("7.50")
+    assert {:error, {[], {:not_decimal, "1e-7"}}} = mod.decode_shift("1e-7")
+    assert {:error, {[], {:not_decimal, true}}} = mod.decode_shift(true)
+    assert {:error, {[], {:negative_integer, -7.5}}} = mod.decode_shift(-7.5)
+    assert {:error, {[], {:nat_too_large, 7.5}}} = mod.decode_tight(7.5)
+    assert {:ok, {:room, 750}, _} = mod.decode_room(7.5)
+    assert {:error, {[], {:nat_too_large, third}}} = mod.decode_room(third)
+    assert {:ok, {:wide, 1_000_050}, _} = mod.decode_wide(10000.5)
+    assert {:ok, {:shift, 0}, _} = mod.decode_shift(subnormal())
+
+    assert mod.encode_shift({:shift, 750}, empty()) == 7.5
+    assert mod.encode_shift({:shift, 767}, empty()) == 7.67
+    assert mod.encode_shift({:shift, 30}, empty()) == 0.3
+    assert {:ok, {:shift, 750}, _} = mod.decode_shift(mod.encode_shift({:shift, 750}, empty()))
+    assert {:ok, {:shift, 767}, _} = mod.decode_shift(mod.encode_shift({:shift, 767}, empty()))
+    assert {:ok, {:shift, 30}, _} = mod.decode_shift(mod.encode_shift({:shift, 30}, empty()))
+    assert mod.encode_money({:owe, 750}, empty()) == -7.5
+
+    assert_raise ArgumentError, "not_exact_decimal", fn ->
+      mod.encode_fine({:fine, 300_000_000_000_000_044}, empty())
+    end
+
+    # 10^17 prints as 0.1, and that float rounds to a different magnitude.
+    assert_raise ArgumentError, "not_exact_decimal", fn ->
+      mod.encode_fine({:fine, 100_000_000_000_000_000}, empty())
+    end
+
+    assert {:ok, {:fine, 100_000_000_000_000_006}, _} = mod.decode_fine(0.1)
+
+    # 76700000000000000 prints as 7.67, which rounds one unit lower.
+    assert_raise ArgumentError, "not_exact_decimal", fn ->
+      mod.encode_coarse({:coarse, 76_700_000_000_000_000}, empty())
+    end
+
+    assert {:ok, {:coarse, 76_699_999_999_999_999}, _} = mod.decode_coarse(7.67)
+
+    tiny_wire = mod.encode_fine({:fine, 12_345_678_901_235}, empty())
+    assert tiny_wire == 1.2345678901235e-5
+    assert {:ok, {:fine, 12_345_678_901_235}, _} = mod.decode_fine(tiny_wire)
+
+    exact = compile_mod(exact_book(), MuroReprExactDec)
+    assert {:ok, {:shift, 750}, _} = exact.decode_shift(7.5)
+    assert {:error, {[], {:too_many_decimal_places, ^third}}} = exact.decode_shift(third)
+    assert {:error, {[], {:too_many_decimal_places, ^sum}}} = exact.decode_shift(sum)
+    assert {:ok, {:fine, 300_000_000_000_000_040}, _} = exact.decode_fine(sum)
+    assert {:error, {[], {:too_many_decimal_places, ^tiny}}} = exact.decode_fine(tiny)
+
+    assert {:ok, source} = emit(round_book())
+    assert source =~ "defp muro_repr_decode_rounded"
+    assert source =~ "defp muro_repr_half_even"
+    assert source =~ "defp muro_repr_encode_rounded"
+
+    assert {:ok, exact_src} = emit(exact_book())
+    assert exact_src =~ "defp muro_repr_decode_num"
+    refute exact_src =~ "muro_repr_decode_rounded"
+    refute exact_src =~ "muro_repr_half_even"
+    refute exact_src =~ "muro_repr_encode_rounded"
+  end
+
   test "a host float uses the shortest decimal, including an exponent" do
     mod = compile(row_book())
     assert {:ok, {:tiny, 1}, _} = mod.decode_tiny(1.0e-7)
@@ -270,7 +417,10 @@ defmodule Muro.ReprNumberTest do
     File.write!(path, """
     data Qty : Type where
       qty : Nat → Qty
+    data Shift : Type where
+      shift : Nat → Shift
     repr Qty := decimal 3 wide
+    repr Shift := decimal 2 rounded
     def id : run Nat → Nat :=
       λ (n : Nat) → n
     """)
@@ -279,6 +429,7 @@ defmodule Muro.ReprNumberTest do
 
     assert {:ok, elixir} = Muro.emit_file(path, QtyIgnore)
     assert elixir =~ "defp muro_repr_decode_num"
+    assert elixir =~ "defp muro_repr_decode_rounded"
 
     for emit <- [
           &Muro.emit_c/1,
@@ -293,6 +444,79 @@ defmodule Muro.ReprNumberTest do
       refute body =~ "muro_repr_decode_num"
       refute body =~ "decimal"
     end
+  end
+
+  defp round_book do
+    """
+    data Shift : Type where
+      shift : Nat → Shift
+    data Fine : Type where
+      fine : Nat → Fine
+    data Tie : Type where
+      tie : Nat → Tie
+    data Cents : Type where
+      cents : Nat → Cents
+    data Whole : Type where
+      whole : Nat → Whole
+    data Dust : Type where
+      dust : Nat → Dust
+    data Loose : Type where
+      loose : Nat → Loose
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data Sign : Type where
+      down : Nat → Sign
+      up : Nat → Sign
+    data SignCents : Type where
+      owe_c : Nat → SignCents
+      have_c : Nat → SignCents
+    data Tight : Type where
+      tight : Nat → Tight
+    data Room : Type where
+      room : Nat → Room
+    data Wide : Type where
+      wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
+    repr Shift := decimal 2 rounded
+    repr Fine := decimal 18 rounded wide
+    repr Tie := decimal 1 rounded
+    repr Cents := decimal 2 rounded
+    repr Whole := decimal 3 rounded
+    repr Dust := decimal 2 rounded
+    repr Loose := decimal 3 rounded
+    repr Money := signed decimal 2 rounded
+    repr Sign := signed decimal 1 rounded
+    repr SignCents := signed decimal 2 rounded
+    repr Tight := decimal 2 rounded to 100
+    repr Room := decimal 2 rounded to 760
+    repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
+    """
+  end
+
+  defp exact_book do
+    """
+    data Shift : Type where
+      shift : Nat → Shift
+    data Fine : Type where
+      fine : Nat → Fine
+    repr Shift := decimal 2
+    repr Fine := decimal 18 wide
+    """
+  end
+
+  defp subnormal, do: float_bits(0, 0, 1)
+
+  defp float_bits(sign, exp, frac) do
+    <<f::float-64>> = <<sign::1, exp::11, frac::52>>
+    f
+  end
+
+  defp compile_mod(src, mod) do
+    book = ok!(src)
+    compile_source(Emit.emit_module(mod, book), mod)
   end
 
   defp row_book do

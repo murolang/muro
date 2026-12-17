@@ -21,8 +21,9 @@ defmodule Muro.Repr do
   and `integer string` are the other `Nat` shapes. `@muro_repr_nat_max`
   (1_000_000) bounds how many interned names a table may hold. It does not
   bound `timestamp`, and it does not bound `integer` or `integer string`.
-  `integer wide`, `integer to N`, `decimal`, and `signed` carry their own
-  bound. That bound is 1_000_000 unless the shape says `wide` or `to N`.
+  `integer wide`, `integer to N`, `decimal`, `decimal rounded`, and `signed`
+  carry their own bound. That bound is 1_000_000 unless the shape says
+  `wide` or `to N`.
 
   A constructor field of type `Le a b` from `std:le.muro`, where `a` and
   `b` are numerals or earlier `Nat` fields of that constructor, binds no
@@ -67,6 +68,8 @@ defmodule Muro.Repr do
       ~w(muro_repr_decode_integer_string muro_repr_encode_integer_string muro_repr_digits? muro_repr_digits_rest?),
     number:
       ~w(muro_repr_decode_num muro_repr_encode_num muro_repr_take muro_repr_take_int muro_repr_take_int_string muro_repr_take_dec muro_repr_take_float muro_repr_split_sign muro_repr_sign_of muro_repr_num_digits? muro_repr_user_dec muro_repr_dec_body muro_repr_take_digits muro_repr_scaled muro_repr_pow10 muro_repr_host_dec muro_repr_parse_host muro_repr_split_exp muro_repr_exp_int muro_repr_shift_point muro_repr_trim_dec muro_repr_exact_dec? muro_repr_norm_text muro_repr_shortest_text muro_repr_fixed_text muro_repr_signed_int muro_repr_signed_text),
+    round:
+      ~w(muro_repr_decode_rounded muro_repr_round_float muro_repr_half_even muro_repr_finish_rounded muro_repr_encode_rounded muro_repr_encode_signed_rounded),
     signed_num: ~w(muro_repr_encode_signed_value),
     le: ~w(muro_repr_le)
   }
@@ -273,6 +276,7 @@ defmodule Muro.Repr do
   defp consumes?({:integer, _}, _ctx, _seen), do: true
   defp consumes?({:integer_string, _}, _ctx, _seen), do: true
   defp consumes?({:decimal, _, _}, _ctx, _seen), do: true
+  defp consumes?({:decimal_rounded, _, _}, _ctx, _seen), do: true
   defp consumes?({:decimal_string, _, _}, _ctx, _seen), do: true
   defp consumes?({:signed, _}, _ctx, _seen), do: true
   defp consumes?({nil}, _ctx, _seen), do: true
@@ -652,6 +656,11 @@ defmodule Muro.Repr do
   defp suit({:decimal, _, _} = shape, ty, i, ctx),
     do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
 
+  defp suit({:decimal_rounded, _, _} = shape, :nat, _i, ctx), do: suit_number(shape, ctx)
+
+  defp suit({:decimal_rounded, _, _} = shape, ty, i, ctx),
+    do: outside(ctx, i, ty, describe(shape, ctx, MapSet.new()))
+
   defp suit({:decimal_string, _, _} = shape, :nat, _i, ctx), do: suit_number(shape, ctx)
 
   defp suit({:decimal_string, _, _} = shape, ty, i, ctx),
@@ -882,6 +891,7 @@ defmodule Muro.Repr do
   defp else_what({:integer_string, :wide}), do: "integer string wide"
   defp else_what({:integer_string, {:to, n}}), do: "integer string to #{n}"
   defp else_what({:decimal, _, _}), do: "decimal"
+  defp else_what({:decimal_rounded, _, _}), do: "decimal rounded"
   defp else_what({:decimal_string, _, _}), do: "decimal string"
   defp else_what({:signed, _}), do: "signed"
   defp else_what({:choice, _}), do: "a choice"
@@ -1203,6 +1213,7 @@ defmodule Muro.Repr do
   defp num_shape({:integer, bound}), do: bound_num(:int, 0, bound)
   defp num_shape({:integer_string, bound}), do: bound_num(:str, 0, bound)
   defp num_shape({:decimal, scale, bound}), do: scale_num(:dec, scale, bound)
+  defp num_shape({:decimal_rounded, scale, bound}), do: scale_num(:dec_round, scale, bound)
   defp num_shape({:decimal_string, scale, bound}), do: scale_num(:dec_str, scale, bound)
   defp num_shape(_), do: :no
 
@@ -1376,6 +1387,7 @@ defmodule Muro.Repr do
   defp alts({:integer_string, _}, _ctx, seen), do: {:ok, [:integer_string], seen}
   # A decimal number is an integer or a decimal string, so it overlaps both classes.
   defp alts({:decimal, _, _}, _ctx, seen), do: {:ok, [:integer, :decimal_text], seen}
+  defp alts({:decimal_rounded, _, _}, _ctx, seen), do: {:ok, [:integer, :decimal_text], seen}
   defp alts({:decimal_string, _, _}, _ctx, seen), do: {:ok, [:decimal_text], seen}
   defp alts({:signed, inner}, ctx, seen), do: alts(inner, ctx, seen)
   defp alts({nil}, _ctx, seen), do: {:ok, [nil], seen}
@@ -1518,10 +1530,13 @@ defmodule Muro.Repr do
         "integer string to #{n}"
 
       {:decimal, scale, bound} ->
-        decimal_name("decimal", scale, bound)
+        decimal_name("decimal", scale, bound, :exact)
+
+      {:decimal_rounded, scale, bound} ->
+        decimal_name("decimal", scale, bound, :rounded)
 
       {:decimal_string, scale, bound} ->
-        decimal_name("decimal string", scale, bound)
+        decimal_name("decimal string", scale, bound, :exact)
 
       {:signed, inner} ->
         signed_name(inner)
@@ -1879,9 +1894,14 @@ defmodule Muro.Repr do
 
   defp show_ty(other), do: inspect(other)
 
-  defp decimal_name(word, scale, :cap), do: "#{word} #{scale}"
-  defp decimal_name(word, scale, :wide), do: "#{word} #{scale} wide"
-  defp decimal_name(word, scale, {:to, n}), do: "#{word} #{scale} to #{n}"
+  defp decimal_name(word, scale, :cap, :exact), do: "#{word} #{scale}"
+  defp decimal_name(word, scale, :wide, :exact), do: "#{word} #{scale} wide"
+  defp decimal_name(word, scale, {:to, n}, :exact), do: "#{word} #{scale} to #{n}"
+  defp decimal_name(word, scale, :cap, :rounded), do: "#{word} #{scale} rounded"
+  defp decimal_name(word, scale, :wide, :rounded), do: "#{word} #{scale} rounded wide"
+
+  defp decimal_name(word, scale, {:to, n}, :rounded),
+    do: "#{word} #{scale} rounded to #{n}"
 
   defp signed_name({:integer}), do: "signed"
   defp signed_name({:integer, :wide}), do: "signed wide"
@@ -1891,10 +1911,13 @@ defmodule Muro.Repr do
   defp signed_name({:integer_string, {:to, n}}), do: "signed string to #{n}"
 
   defp signed_name({:decimal, scale, bound}),
-    do: "signed " <> decimal_name("decimal", scale, bound)
+    do: "signed " <> decimal_name("decimal", scale, bound, :exact)
+
+  defp signed_name({:decimal_rounded, scale, bound}),
+    do: "signed " <> decimal_name("decimal", scale, bound, :rounded)
 
   defp signed_name({:decimal_string, scale, bound}),
-    do: "signed " <> decimal_name("decimal string", scale, bound)
+    do: "signed " <> decimal_name("decimal string", scale, bound, :exact)
 
   defp signed_name(_), do: "signed"
 
@@ -1958,8 +1981,14 @@ defmodule Muro.Repr do
       {:integer_string} ->
         MapSet.put(acc, :integer_string)
 
+      {:num, :dec_round, _, _} ->
+        acc |> MapSet.put(:number) |> MapSet.put(:round)
+
       {:num, _, _, _} ->
         MapSet.put(acc, :number)
+
+      {:signed_num, _, _, {:num, :dec_round, _, _} = inner} ->
+        features(inner, acc)
 
       {:signed_num, _, _, inner} ->
         features(inner, MapSet.put(acc, :signed_num))
@@ -2114,6 +2143,14 @@ defmodule Muro.Repr do
 
   defp render_decode(name, {:integer_string}, _plans) do
     "defp #{name}(value, path, table), do: muro_repr_decode_integer_string(value, path, table)"
+  end
+
+  defp render_decode(name, {:num, :dec_round, scale, max}, _plans) do
+    "defp #{name}(value, path, table), do: muro_repr_decode_rounded(value, path, table, #{scale}, #{max_src(max)}, false)"
+  end
+
+  defp render_decode(name, {:signed_num, neg, pos, {:num, :dec_round, scale, max}}, _plans) do
+    signed_round_decode(name, neg, pos, scale, max)
   end
 
   defp render_decode(name, {:num, wire, scale, max}, _plans) do
@@ -2464,6 +2501,14 @@ defmodule Muro.Repr do
   defp dec_expr({:integer_string}, src, path, table, _plans),
     do: "muro_repr_decode_integer_string(#{src}, #{path}, #{table})"
 
+  defp dec_expr({:num, :dec_round, scale, max}, src, path, table, _plans) do
+    "muro_repr_decode_rounded(#{src}, #{path}, #{table}, #{scale}, #{max_src(max)}, false)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, :dec_round, scale, max}}, src, path, table, _plans) do
+    signed_round_expr(neg, pos, src, path, table, scale, max)
+  end
+
   defp dec_expr({:num, wire, scale, max}, src, path, table, _plans) do
     "muro_repr_decode_num(#{src}, #{path}, #{table}, #{inspect(wire)}, #{scale}, #{max_src(max)}, false)"
   end
@@ -2572,18 +2617,35 @@ defmodule Muro.Repr do
     "defp #{name}(value, _table), do: muro_repr_encode_integer_string(value)"
   end
 
+  defp render_encode(name, {:num, :dec_round, scale, _max}, _pub) do
+    "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_rounded(:pos, value, #{scale})"
+  end
+
   defp render_encode(name, {:num, wire, scale, _max}, _pub) do
-    "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_num(:pos, value, #{inspect(wire)}, #{scale})"
+    "defp #{name}(value, _table) when is_integer(value) and value >= 0, do: muro_repr_encode_num(:pos, value, #{inspect(encode_wire(wire))}, #{scale})"
+  end
+
+  defp render_encode(name, {:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, _pub) do
+    """
+    defp #{name}({#{atom_src(neg)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_rounded({#{atom_src(neg)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})
+    end
+
+    defp #{name}({#{atom_src(pos)}, mag}, _table) when is_integer(mag) and mag >= 0 do
+      muro_repr_encode_signed_rounded({#{atom_src(pos)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})
+    end
+    """
+    |> String.trim()
   end
 
   defp render_encode(name, {:signed_num, neg, pos, {:num, wire, scale, _max}}, _pub) do
     """
     defp #{name}({#{atom_src(neg)}, mag}, _table) when is_integer(mag) and mag >= 0 do
-      muro_repr_encode_signed_value({#{atom_src(neg)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})
+      muro_repr_encode_signed_value({#{atom_src(neg)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(encode_wire(wire))}, #{scale})
     end
 
     defp #{name}({#{atom_src(pos)}, mag}, _table) when is_integer(mag) and mag >= 0 do
-      muro_repr_encode_signed_value({#{atom_src(pos)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})
+      muro_repr_encode_signed_value({#{atom_src(pos)}, mag}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(encode_wire(wire))}, #{scale})
     end
     """
     |> String.trim()
@@ -2740,11 +2802,18 @@ defmodule Muro.Repr do
   defp enc_expr({:timestamp_minutes}, src, _pub), do: "muro_repr_encode_timestamp_minutes(#{src})"
   defp enc_expr({:integer_string}, src, _pub), do: "muro_repr_encode_integer_string(#{src})"
 
+  defp enc_expr({:num, :dec_round, scale, _max}, src, _pub),
+    do: "muro_repr_encode_rounded(:pos, #{src}, #{scale})"
+
   defp enc_expr({:num, wire, scale, _max}, src, _pub),
-    do: "muro_repr_encode_num(:pos, #{src}, #{inspect(wire)}, #{scale})"
+    do: "muro_repr_encode_num(:pos, #{src}, #{inspect(encode_wire(wire))}, #{scale})"
+
+  defp enc_expr({:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, src, _pub) do
+    "muro_repr_encode_signed_rounded(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{scale})"
+  end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, src, _pub) do
-    "muro_repr_encode_signed_value(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(wire)}, #{scale})"
+    "muro_repr_encode_signed_value(#{src}, #{atom_src(neg)}, #{atom_src(pos)}, #{inspect(encode_wire(wire))}, #{scale})"
   end
 
   defp enc_expr({:bool}, src, _pub), do: "muro_repr_encode_bool(#{src})"
@@ -2881,8 +2950,39 @@ defmodule Muro.Repr do
 
   defp num_guard(:int), do: "(is_integer(value) or (is_float(value) and value == 0.0))"
   defp num_guard(:str), do: "is_binary(value)"
-  defp num_guard(:dec), do: "(is_integer(value) or is_float(value) or is_binary(value))"
+
+  defp num_guard(wire) when wire in [:dec, :dec_round],
+    do: "(is_integer(value) or is_float(value) or is_binary(value))"
+
   defp num_guard(:dec_str), do: "is_binary(value)"
+
+  # A rounded magnitude uses `muro_repr_encode_rounded`, which keeps a float
+  # only when rounding that float returns the same magnitude.
+  defp encode_wire(wire), do: wire
+
+  defp signed_round_decode(name, neg, pos, scale, max) do
+    """
+    defp #{name}(value, path, table) do
+      case muro_repr_decode_rounded(value, path, table, #{scale}, #{max_src(max)}, true) do
+        {:ok, :neg, mag, table} -> {:ok, {#{atom_src(neg)}, mag}, table}
+        {:ok, :pos, mag, table} -> {:ok, {#{atom_src(pos)}, mag}, table}
+        {:error, _} = err -> err
+      end
+    end
+    """
+    |> String.trim()
+  end
+
+  defp signed_round_expr(neg, pos, src, path, table, scale, max) do
+    """
+    (case muro_repr_decode_rounded(#{src}, #{path}, #{table}, #{scale}, #{max_src(max)}, true) do
+      {:ok, :neg, mag, table} -> {:ok, {#{atom_src(neg)}, mag}, table}
+      {:ok, :pos, mag, table} -> {:ok, {#{atom_src(pos)}, mag}, table}
+      {:error, _} = err -> err
+    end)
+    """
+    |> String.trim()
+  end
 
   defp indent_block(text, n) do
     pad = String.duplicate(" ", n)
@@ -2912,6 +3012,7 @@ defmodule Muro.Repr do
       |> maybe(:timestamp_minutes, feats, timestamp_minutes_helpers())
       |> maybe(:integer_string, feats, integer_string_helpers())
       |> maybe(:number, feats, number_helpers())
+      |> maybe(:round, feats, round_helpers())
       |> maybe(:signed_num, feats, signed_helpers())
       |> maybe(:le, feats, le_helpers())
 
@@ -3061,6 +3162,113 @@ defmodule Muro.Repr do
 
     defp muro_repr_encode_timestamp_minutes(n) when is_integer(n) and n >= 0 do
       muro_repr_encode_timestamp(n * 60)
+    end
+    """
+  end
+
+  # Host numbers round half to even. A decimal string stays on the exact
+  # reader. Encode writes a float only when that float rounds back to the
+  # same magnitude.
+  defp round_helpers do
+    """
+    defp muro_repr_decode_rounded(value, path, table, scale, maxn, signed) when is_float(value) do
+      case muro_repr_round_float(value, scale) do
+        {:ok, sign, mag} ->
+          muro_repr_finish_rounded(sign, mag, value, path, table, maxn, signed)
+
+        {:error, reason} ->
+          {:error, {path, {reason, value}}}
+      end
+    end
+
+    defp muro_repr_decode_rounded(value, path, table, scale, maxn, signed) do
+      muro_repr_decode_num(value, path, table, :dec, scale, maxn, signed)
+    end
+
+    defp muro_repr_finish_rounded(sign, mag, value, path, table, maxn, signed) do
+      cond do
+        sign == :neg and not signed ->
+          {:error, {path, {:negative_integer, value}}}
+
+        maxn != :wide and mag > maxn ->
+          {:error, {path, {:nat_too_large, value}}}
+
+        signed ->
+          {:ok, sign, mag, table}
+
+        true ->
+          {:ok, mag, table}
+      end
+    end
+
+    defp muro_repr_round_float(f, _scale) when f != f, do: {:error, :not_decimal}
+
+    defp muro_repr_round_float(f, scale) do
+      <<sign::1, exp::11, frac::52>> = <<f::float-64>>
+
+      cond do
+        exp == 2047 ->
+          {:error, :not_decimal}
+
+        exp == 0 and frac == 0 ->
+          {:ok, :pos, 0}
+
+        true ->
+          {numer, denom} = muro_repr_float_ratio(exp, frac)
+          mag = muro_repr_half_even(numer * muro_repr_pow10(scale), denom)
+          {:ok, muro_repr_float_sign(sign, mag), mag}
+      end
+    end
+
+    defp muro_repr_float_ratio(0, frac), do: {frac, Bitwise.bsl(1, 1074)}
+
+    defp muro_repr_float_ratio(exp, frac) do
+      mant = Bitwise.bsl(1, 52) + frac
+      e = exp - 1075
+
+      if e >= 0 do
+        {Bitwise.bsl(mant, e), 1}
+      else
+        {mant, Bitwise.bsl(1, -e)}
+      end
+    end
+
+    defp muro_repr_float_sign(1, mag) when mag != 0, do: :neg
+    defp muro_repr_float_sign(_sign, _mag), do: :pos
+
+    defp muro_repr_encode_rounded(sign, mag, scale) when is_integer(mag) and mag >= 0 do
+      wire = muro_repr_encode_num(sign, mag, :dec, scale)
+
+      if is_float(wire) do
+        case muro_repr_round_float(wire, scale) do
+          {:ok, _sign, rounded} when rounded == mag -> wire
+          _ -> raise ArgumentError, "not_exact_decimal"
+        end
+      else
+        wire
+      end
+    end
+
+    defp muro_repr_encode_signed_rounded({ctor, mag}, neg, _pos, scale)
+         when ctor == neg and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_rounded(:neg, mag, scale)
+    end
+
+    defp muro_repr_encode_signed_rounded({ctor, mag}, _neg, pos, scale)
+         when ctor == pos and is_integer(mag) and mag >= 0 do
+      muro_repr_encode_rounded(:pos, mag, scale)
+    end
+
+    defp muro_repr_half_even(numer, denom) when numer >= 0 and denom > 0 do
+      q = div(numer, denom)
+      twice = rem(numer, denom) * 2
+
+      cond do
+        twice < denom -> q
+        twice > denom -> q + 1
+        rem(q, 2) == 0 -> q
+        true -> q + 1
+      end
     end
     """
   end
