@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.28.15
 
-`cup`, `lid`, `coffee`, `tip`, `tax`, and `subtotal` in `std:word.muro` are `run internal`. The closed fit checks (`cup-sum`, `line`, `bill`, and the Nat citations) still see them. `line` and `bill` are evidence. A book that imports `std:word.muro` to call `rem` or `quot` does not export those amounts from its generated module. Elixir emits them as `defp`. A backend that elaborates the run image drops a `run internal` closed word that no run calls, so the JavaScript module and its `.d.ts` omit them, including the `__js` wrappers. Public runs of an imported book stay in the module: `examples/list.muro` is only `import "std:list.muro"`, and `length` and `ones2` stay exports. A prelude `run` is still emitted only when a run calls it, as `defp`. `ones2` in `std:list.muro`, and `bits11`, `bits12`, and `eleven` in `std:suc_bin.muro`, stay public runs: the list example and the binary-successor emit test call them. The pages are [Library](manual/library.md#wordmuro) and [Import](manual/language.md#import).
+`cup`, `lid`, `coffee`, `tip`, `tax`, and `subtotal` in `std:word.muro` are now `run internal`. Importing `std:word.muro` for `rem` or `quot` no longer exports those worked amounts as public functions in the generated module: Elixir emits them as `defp`, and JavaScript (`.mjs` and `.d.ts`) and other elaborating backends omit unused internal runs altogether. The closed fit checks in `std:word.muro` (`cup-bound`, `cup-sum`, `line`, `line-nat`, `bill`, `bill-nat`) remain intact. Public runs from imported books stay exported, and prelude runs remain emitted only when called. See [Library](manual/library.md#wordmuro) and [Import](manual/language.md#import).
 
 ## 0.28.14
 
