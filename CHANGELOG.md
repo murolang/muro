@@ -9,6 +9,19 @@
 - **Iterative stack-safe traits.** Unshared recursive types emit iterative `Drop`, `Clone`, `PartialEq`, and `Debug` implementations (with `PartialEq` and `Debug` borrowing nodes directly without cloning and single-child linear lists dropping and comparing without allocating a work stack), preserving exact equality and 1024-byte capped `Debug` formatting on deep values.
 - **Verification and fixtures.** Added `test/muro_emit_rust_owned_cyclic_test.exs` covering zero-allocation `nil` and in-place reuse, nested match reuse, zero leaks, 100,000-node iterative `Clone`/`PartialEq`/`Debug`/`Drop` on a 256 KB stack, shared `Arc` DAGs, transitive container/erasure sharing, `sliceFold` capture sharing, two fieldless constructors, mutual recursion with pairs, `--runtime-module` compatibility, and `rust-test`. Updated `test/muro_emit_rust_arc_send_sync_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, and `test/fixtures/emit-examples.digest` (9 examples changed hashes: `field-bindings.muro`, `fnv.muro`, `list.muro`, `pair.muro`, `repr_names.muro`, `second_field.muro`, `sort.muro`, `tree.muro`, and `tsort.muro`). See [Emit](manual/emit.md#rust).
 
+## 0.28.14
+
+`std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
+
+Checked evidence in `std:pq.muro` proves:
+
+- Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, `findMin` after `insert` is `just minE` with key `Le` the inserted key and every key already in the queue, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+
+The page is [Library](manual/library.md#pqmuro).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
