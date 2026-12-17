@@ -498,6 +498,197 @@ defmodule Muro.EmitVTest do
              """)
   end
 
+  test "wnone uses the expected Opt payload, including a recursive payload and a boxed field" do
+    src =
+      render_text!("wnone.muro", """
+      data Row : Type where
+        rnil : Row
+        rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+      data List (A : Type) : Type where
+        lnil : List A
+        lcons : A → List A → List A
+
+      data Hold : Type where
+        hold : Opt Row → Hold
+
+      def missRow : run Opt Row := wnone
+      def hitRow : run Opt Row := wsome rnil
+      def missNat : run Opt Nat := wnone
+      def missList : run Opt (List Nat) := wnone
+      def hitList : run Opt (List Nat) := wsome lnil
+      def missU8 : run Opt U8 := wnone
+      def hitU8 : run Opt U8 := wsome (toU8 7)
+      def empty : run Hold := hold wnone
+      def nest : run Hold := hold (wsome rnil)
+      def pick : run Π (flag : WBool) → Opt Row :=
+        λ (flag : WBool) →
+          match flag motive (λ _ → Opt Row)
+            | wtrue => wsome rnil
+            | wfalse => wnone
+      def tag : run Π (h : Hold) → U32 :=
+        λ (h : Hold) →
+          match h motive (λ _ → U32)
+            | hold o =>
+                (match o motive (λ _ → U32)
+                  | wsome _ => toU32 2
+                  | wnone => toU32 1)
+      def emptyTag : run U32 := tag empty
+      def nestTag : run U32 := tag nest
+      """)
+
+    assert src =~ "pub struct Rcons {\npub:\n\tv u32\n\trest []Row\n}"
+    assert src =~ "pub struct Hold {\npub:\n\tmuro__f_0_2 MuroOpt[Row]\n}"
+    assert src =~ "pub fn miss_row() MuroOpt[Row] {\n\treturn MuroOpt[Row]{}\n}"
+
+    assert src =~
+             "pub fn hit_row() MuroOpt[Row] {\n\treturn MuroOpt[Row]{ok: true, val: Row(Rnil{})}\n}"
+
+    assert src =~ "pub fn miss_nat() MuroOpt[u64] {\n\treturn MuroOpt[u64]{}\n}"
+    assert src =~ "pub fn miss_list() MuroOpt[List[u64]] {\n\treturn MuroOpt[List[u64]]{}\n}"
+
+    assert src =~
+             "pub fn hit_list() MuroOpt[List[u64]] {\n\treturn MuroOpt[List[u64]]{ok: true, val: List[u64](Lnil[u64]{})}\n}"
+
+    assert src =~ "pub fn miss_u8() MuroOpt[u8] {\n\treturn MuroOpt[u8]{}\n}"
+    assert src =~ "pub fn hit_u8() MuroOpt[u8] {\n\treturn MuroOpt[u8]{ok: true, val: u8(7)}\n}"
+    assert src =~ "return Hold{muro__f_0_2: MuroOpt[Row]{}}"
+    assert src =~ "return Hold{muro__f_0_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}}"
+    refute src =~ "pub fn miss_row() MuroOpt[u8]"
+    refute src =~ "pub fn miss_nat() MuroOpt[u8]"
+    refute src =~ "pub fn miss_list() MuroOpt[u8]"
+    refute src =~ "Hold{muro__f_0_2: MuroOpt[u8]"
+
+    # Opt of the type being defined is not strictly positive, so the
+    # checker refuses it. The emitter still boxes that field, and wnone
+    # there keeps the Opt payload rather than the U8 placeholder.
+    optree = """
+    data OTree : Type where
+      oleaf : OTree
+      onode : Opt OTree → OTree
+
+    def bare : run OTree := oleaf
+    def empty : run OTree := onode wnone
+    def nest : run OTree := onode (wsome oleaf)
+
+    def kind : run Π (t : OTree) → Nat :=
+      λ (t : OTree) →
+        match t motive (λ _ → Nat)
+          | oleaf => 0
+          | onode o =>
+              (match o motive (λ _ → Nat)
+                | wsome _ => 2
+                | wnone => 1)
+
+    def emptyKind : run Nat := kind empty
+    def nestKind : run Nat := kind nest
+    """
+
+    assert {:error, msg} = load_text("optree.muro", optree)
+    assert msg =~ "constructor is not strictly positive"
+
+    boxed = render_parsed!("optree.muro", optree)
+    assert boxed =~ "pub struct Onode {\npub:\n\tmuro__f_0 []MuroOpt[OTree]\n}"
+    assert boxed =~ "muro__box(MuroOpt[OTree]{})"
+    assert boxed =~ "muro__box(MuroOpt[OTree]{ok: true, val: OTree(Oleaf{})})"
+    assert boxed =~ "o := t.muro__f_0[0]"
+    refute boxed =~ "MuroOpt[u8]"
+  end
+
+  test "a recursive field inside a generic argument, Opt, or Stream is a single-element slice" do
+    # List (Rose A), Opt of the type, and Stream of the type fail the
+    # positivity check. Parse and render still exercise those lay_reaches? arms.
+    rose = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Rose (A : Type) : Type where
+      rleaf : A → Rose A
+      rnode : List (Rose A) → Rose A
+
+    def sample : run Rose Nat :=
+      rnode (lcons (rleaf 1) (lcons (rleaf (suc 0)) lnil))
+
+    def sumRose : run Π (+ k : Nat) → Π (t : Rose Nat) → Nat :=
+      λ (+ k : Nat) → λ (t : Rose Nat) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match t motive (λ _ → Nat)
+                | rleaf n => n
+                | rnode xs => sumList k1 xs)
+
+    def sumList : run Π (+ k : Nat) → Π (xs : List (Rose Nat)) → Nat :=
+      λ (+ k : Nat) → λ (xs : List (Rose Nat)) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match xs motive (λ _ → Nat)
+                | lnil => 0
+                | lcons h t => plus (sumRose k1 h) (sumList k1 t))
+
+    def sampleSum : run Nat := sumRose 20 sample
+    """
+
+    assert {:error, rose_msg} = load_text("rose.muro", rose)
+    assert rose_msg =~ "constructor is not strictly positive"
+
+    rose_src = render_parsed!("rose.muro", rose)
+    assert rose_src =~ "pub struct Rnode[T] {\npub:\n\tmuro__f_0_3 []List[Rose[T]]\n}"
+    assert rose_src =~ "muro__box(List[Rose[u64]]("
+    assert rose_src =~ "xs := t.muro__f_0_3[0]"
+
+    optree = """
+    data OTree : Type where
+      oleaf : OTree
+      onode : Opt OTree → OTree
+
+    def empty : run OTree := onode wnone
+    """
+
+    assert {:error, opt_msg} = load_text("opt_field.muro", optree)
+    assert opt_msg =~ "constructor is not strictly positive"
+
+    opt_src = render_parsed!("opt_field.muro", optree)
+    assert opt_src =~ "muro__f_0 []MuroOpt[OTree]"
+    assert opt_src =~ "muro__box(MuroOpt[OTree]{})"
+    refute opt_src =~ "MuroOpt[u8]"
+
+    stree = """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data STree : Type where
+      sleaf : Nat → STree
+      snode : Stream STree → STree
+
+    def seeds : run Stream STree :=
+      unfold (sleaf 0) (λ (_ : STree) → (sleaf 0, sleaf 0))
+
+    def hold : run STree := snode seeds
+
+    def touch : run Π (s : Stream STree) → Nat :=
+      λ (s : Stream STree) → 0
+
+    def shape : run Π (t : STree) → Nat :=
+      λ (t : STree) →
+        match t motive (λ _ → Nat)
+          | sleaf n => n
+          | snode s => suc (touch s)
+
+    def held : run Nat := shape hold
+    """
+
+    assert {:error, stream_msg} = load_text("stree.muro", stree)
+    assert stream_msg =~ "constructor is not strictly positive"
+
+    stream_src = render_parsed!("stree.muro", stree)
+    assert stream_src =~ "pub struct Snode {\npub:\n\tmuro__f_0_2 []MuroStream[STree, STree]\n}"
+    assert stream_src =~ "STree(Snode{muro__f_0_2: muro__box(seeds())})"
+    assert stream_src =~ "s := t.muro__f_0_2[0]"
+  end
+
   test "non-recursive data keeps its unboxed emission and generic sum constructors keep type args" do
     unboxed = render!("examples/unboxed.muro")
     assert unboxed =~ "pub struct Acc {\npub:\n\tn u64\n\tmarks u64\n\tview []u8\n}"
@@ -569,9 +760,23 @@ defmodule Muro.EmitVTest do
     render_path(path)
   end
 
+  defp load_text(name, text) do
+    dir = fresh!()
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    Muro.Load.file(path)
+  end
+
   defp render_parsed(name, text) do
     assert {:ok, book} = Muro.Parser.parse(text)
     V.render(book, name, [])
+  end
+
+  defp render_parsed!(name, text) do
+    case render_parsed(name, text) do
+      {:ok, src} -> src
+      {:error, msg} -> flunk("emit #{name}: #{msg}")
+    end
   end
 
   defp render_path(path) do

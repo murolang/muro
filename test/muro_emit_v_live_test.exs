@@ -559,6 +559,198 @@ defmodule Muro.EmitVLiveTest do
     vtest!(udir, ["-cc", "gcc", "-gc", "none", "-prod", "test", "."])
   end
 
+  test "wnone at a non-U8 option type compiles and runs, including a boxed optional field" do
+    text = """
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Hold : Type where
+      hold : Opt Row → Hold
+
+    def missRow : run Opt Row := wnone
+    def hitRow : run Opt Row := wsome rnil
+    def missNat : run Opt Nat := wnone
+    def missList : run Opt (List Nat) := wnone
+    def hitList : run Opt (List Nat) := wsome lnil
+    def missU8 : run Opt U8 := wnone
+    def hitU8 : run Opt U8 := wsome (toU8 7)
+    def empty : run Hold := hold wnone
+    def nest : run Hold := hold (wsome rnil)
+    def pick : run Π (flag : WBool) → Opt Row :=
+      λ (flag : WBool) →
+        match flag motive (λ _ → Opt Row)
+          | wtrue => wsome rnil
+          | wfalse => wnone
+    def tag : run Π (h : Hold) → U32 :=
+      λ (h : Hold) →
+        match h motive (λ _ → U32)
+          | hold o =>
+              (match o motive (λ _ → U32)
+                | wsome _ => toU32 2
+                | wnone => toU32 1)
+    def emptyTag : run U32 := tag empty
+    def nestTag : run U32 := tag nest
+    """
+
+    dir = emit_text!("wnone.muro", text)
+
+    File.write!(Path.join(dir, "wnone_test.v"), """
+    module wnone
+
+    fn test_wnone() {
+    \tassert miss_row().ok == false
+    \tassert hit_row().ok
+    \tassert hit_row().val == Row(Rnil{})
+    \tassert miss_nat().ok == false
+    \tassert miss_list().ok == false
+    \tassert hit_list().ok
+    \tassert hit_list().val == List[u64](Lnil[u64]{})
+    \tassert miss_u8().ok == false
+    \tassert hit_u8().ok
+    \tassert hit_u8().val == u8(7)
+    \tassert empty_tag() == u32(1)
+    \tassert nest_tag() == u32(2)
+    \tassert pick(true).ok
+    \tassert pick(false).ok == false
+    \tassert empty() == Hold{muro__f_0_2: MuroOpt[Row]{}}
+    \tassert nest() == Hold{muro__f_0_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}}
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+
+    # Opt of the type being defined does not pass the positivity check.
+    # Render the parse and compile that image directly.
+    optree = """
+    data OTree : Type where
+      oleaf : OTree
+      onode : Opt OTree → OTree
+
+    def bare : run OTree := oleaf
+    def empty : run OTree := onode wnone
+    def nest : run OTree := onode (wsome oleaf)
+
+    def kind : run Π (t : OTree) → Nat :=
+      λ (t : OTree) →
+        match t motive (λ _ → Nat)
+          | oleaf => 0
+          | onode o =>
+              (match o motive (λ _ → Nat)
+                | wsome _ => 2
+                | wnone => 1)
+
+    def emptyKind : run Nat := kind empty
+    def nestKind : run Nat := kind nest
+    """
+
+    odir = emit_parsed!("optree.muro", optree)
+
+    File.write!(Path.join(odir, "optree_test.v"), """
+    module optree
+
+    fn test_optree() {
+    \tassert empty_kind() == u64(1)
+    \tassert nest_kind() == u64(2)
+    \tassert kind(bare()) == u64(0)
+    \tassert empty() == empty()
+    \tassert empty() != nest()
+    }
+    """)
+
+    vtest!(odir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
+  test "recursive fields through a generic argument and a Stream compile and run" do
+    rose = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Rose (A : Type) : Type where
+      rleaf : A → Rose A
+      rnode : List (Rose A) → Rose A
+
+    def sample : run Rose Nat :=
+      rnode (lcons (rleaf 1) (lcons (rleaf (suc 0)) lnil))
+
+    def sumRose : run Π (+ k : Nat) → Π (t : Rose Nat) → Nat :=
+      λ (+ k : Nat) → λ (t : Rose Nat) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match t motive (λ _ → Nat)
+                | rleaf n => n
+                | rnode xs => sumList k1 xs)
+
+    def sumList : run Π (+ k : Nat) → Π (xs : List (Rose Nat)) → Nat :=
+      λ (+ k : Nat) → λ (xs : List (Rose Nat)) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match xs motive (λ _ → Nat)
+                | lnil => 0
+                | lcons h t => plus (sumRose k1 h) (sumList k1 t))
+
+    def sampleSum : run Nat := sumRose 20 sample
+    """
+
+    rdir = emit_parsed!("rose.muro", rose)
+
+    File.write!(Path.join(rdir, "rose_test.v"), """
+    module rose
+
+    fn test_rose() {
+    \tassert sample_sum() == u64(2)
+    \tassert sample() == sample()
+    }
+    """)
+
+    vtest!(rdir, ["-cc", "gcc", "-prod", "test", "."])
+
+    stree = """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data STree : Type where
+      sleaf : Nat → STree
+      snode : Stream STree → STree
+
+    def seeds : run Stream STree :=
+      unfold (sleaf 0) (λ (_ : STree) → (sleaf 0, sleaf 0))
+
+    def hold : run STree := snode seeds
+
+    def touch : run Π (s : Stream STree) → Nat :=
+      λ (s : Stream STree) → 0
+
+    def shape : run Π (t : STree) → Nat :=
+      λ (t : STree) →
+        match t motive (λ _ → Nat)
+          | sleaf n => n
+          | snode s => suc (touch s)
+
+    def held : run Nat := shape hold
+    """
+
+    sdir = emit_parsed!("stree.muro", stree)
+
+    File.write!(Path.join(sdir, "stree_test.v"), """
+    module stree
+
+    fn test_stree() {
+    \tassert held() == u64(1)
+    \tassert shape(STree(Sleaf{muro__f_0: u64(4)})) == u64(4)
+    }
+    """)
+
+    vtest!(sdir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   test "tree, list, sort, bytes-uncons, and repr examples compile and agree with the evaluator" do
     tdir = emit_book!("examples/tree.muro", "tree.muro")
     tfuns = open_funs!("examples/tree.muro")
@@ -768,6 +960,16 @@ defmodule Muro.EmitVLiveTest do
     File.write!(path, text)
     assert {:ok, [file]} = Muro.emit_v(path)
     assert File.regular?(file)
+    dir
+  end
+
+  # Books that fail the positivity check never reach emit_v. Rendering
+  # the parse still emits the boxed field, which V can compile.
+  defp emit_parsed!(name, text) do
+    dir = fresh!()
+    assert {:ok, book} = Muro.Parser.parse(text)
+    assert {:ok, src} = Muro.Emit.V.render(book, name, [])
+    File.write!(Path.join(dir, Path.basename(name, ".muro") <> ".v"), src)
     dir
   end
 

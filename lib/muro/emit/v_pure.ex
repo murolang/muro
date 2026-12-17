@@ -1764,8 +1764,11 @@ defmodule Muro.Emit.V.Pure do
   defp wrd_expr(_k, true, [], st, _ind), do: {"true", :wbool, [], st}
   defp wrd_expr(_k, false, [], st, _ind), do: {"false", :wbool, [], st}
 
+  # wnone is elaborated as {:wrd, :u8, :none, []}. That :u8 is a
+  # placeholder, not the payload kind, so the expected Opt type names
+  # the payload. A real Opt U8 still names u8 from that expected type.
   defp wrd_expr(k, :none, [], st, _ind) do
-    inner = opt_inner_lay(k, st.expect)
+    inner = none_inner(k, st.expect)
     {ty, st} = typ(inner, need(st, :opt))
     {"MuroOpt[#{ty}]{}", {:opt, inner}, [], st}
   end
@@ -1838,6 +1841,9 @@ defmodule Muro.Emit.V.Pure do
 
   defp wrd_expr(k, {:cast, _}, [x], st, _ind), do: {"#{word_ty(k)}(#{x})", word_lay(k), [], st}
   defp wrd_expr(_k, _op, _args, st, _ind), do: {"panic('muro abort')", :never, [], st}
+
+  defp none_inner(_k, {:opt, inner}), do: inner
+  defp none_inner(k, expect), do: opt_inner_lay(k, expect)
 
   defp opt_inner_lay({:data, n}, {:opt, {:data, n, args}}), do: {:data, n, args}
   defp opt_inner_lay(:opaque, {:opt, inner}), do: inner
