@@ -604,6 +604,33 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.v` next to `path`: one combinational Verilog-2001 module per
+  exported `run` in the Slice 1 closed fragment.
+
+  Supported port and value types are `WBool`, `U8`, `U32`, `U64`, `I64`,
+  all-nullary `data`, `Opt` of those, pairs, non-recursive single-constructor
+  records and `unboxed data`, and statically sized inductive vectors folded
+  by unrolled structural recursion. Everything else is refused by name
+  (`verilog:scope: run <name>: <reason>`), and nothing is written.
+  `explain: true` lists every refused exported run in book order.
+
+  The Verilog backend is trusted generated code, covered by emit tests.
+  There is no verified compilation.
+  """
+  def emit_verilog(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    render_opts = Keyword.take(opts, [:explain]) |> Keyword.put(:entry, path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Verilog.render(book, stem, render_opts) do
+      file = Path.join(dir, stem <> ".v")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Legacy standalone Elixir order-check module for `path` (`--backend fsm`,
   deprecated for this release in favour of `emit_file/3`).
 
