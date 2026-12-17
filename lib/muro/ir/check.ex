@@ -1035,6 +1035,7 @@ defmodule Muro.IR.Check do
   defp type_lay(_book, :f32ty), do: :f32
   defp type_lay(_book, :wbool), do: :wbool
   defp type_lay(_book, :string), do: :string
+  defp type_lay(_book, :bytes), do: :slice
   defp type_lay(_book, :slice), do: :slice
   defp type_lay(_book, {:word, {:ty, k}, []}) when k in [:u8, :u32, :u64], do: k
   defp type_lay(_book, {:word, :bool, []}), do: :wbool
