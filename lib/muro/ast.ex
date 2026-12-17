@@ -70,6 +70,12 @@ defmodule Muro.Ast do
           | {:sbytes, named}
           | {:btil, named, named}
           | {:baft, named, named}
+          | {:bufty, named}
+          | {:withbuf, named, named, named, named, named}
+          | {:buflen, named}
+          | {:bufget, named, named}
+          | {:bufset, named, named, named}
+          | {:bufswap, named, named, named}
           | :i64
           | :f32ty
           | {:tensor, named, named}
@@ -140,6 +146,13 @@ defmodule Muro.Ast do
           | {:sbytes, db}
           | {:btil, db, db}
           | {:baft, db, db}
+          | {:bufty, db}
+          | {:buflit, word_kind(), tuple()}
+          | {:withbuf, db, db, db, db, db}
+          | {:buflen, db}
+          | {:bufget, db, db}
+          | {:bufset, db, db, db}
+          | {:bufswap, db, db, db}
           | :i64
           | :f32ty
           | {:tensor, db, db}
@@ -263,6 +276,12 @@ defmodule Muro.Ast do
       {:sbytes, a} -> [a]
       {:btil, a, b} -> [a, b]
       {:baft, a, b} -> [a, b]
+      {:bufty, e} -> [e]
+      {:withbuf, e, n, init, r, f} -> [e, n, init, r, f]
+      {:buflen, b} -> [b]
+      {:bufget, b, i} -> [b, i]
+      {:bufset, b, i, v} -> [b, i, v]
+      {:bufswap, b, i, v} -> [b, i, v]
       _ -> []
     end
   end
@@ -445,6 +464,15 @@ defmodule Muro.Ast do
 
   def to_db({:bfold, ty, z, f, s}, env), do: map4(ty, z, f, s, env, &{:bfold, &1, &2, &3, &4})
   def to_db({:afold, ty, z, f, s}, env), do: map4(ty, z, f, s, env, &{:afold, &1, &2, &3, &4})
+  def to_db({:bufty, e}, env), do: map1(e, env, &{:bufty, &1})
+
+  def to_db({:withbuf, e, n, init, r, f}, env),
+    do: map5(e, n, init, r, f, env, &{:withbuf, &1, &2, &3, &4, &5})
+
+  def to_db({:buflen, b}, env), do: map1(b, env, &{:buflen, &1})
+  def to_db({:bufget, b, i}, env), do: map2(b, i, env, &{:bufget, &1, &2})
+  def to_db({:bufset, b, i, v}, env), do: map3(b, i, v, env, &{:bufset, &1, &2, &3})
+  def to_db({:bufswap, b, i, v}, env), do: map3(b, i, v, env, &{:bufswap, &1, &2, &3})
 
   def to_db({:matom, e, x, p, bs}, env) do
     with {:ok, e1} <- to_db(e, env),
@@ -527,6 +555,15 @@ defmodule Muro.Ast do
          {:ok, c1} <- to_db(c, env),
          {:ok, d1} <- to_db(d, env),
          do: {:ok, f.(a1, b1, c1, d1)}
+  end
+
+  defp map5(a, b, c, d, e, env, f) do
+    with {:ok, a1} <- to_db(a, env),
+         {:ok, b1} <- to_db(b, env),
+         {:ok, c1} <- to_db(c, env),
+         {:ok, d1} <- to_db(d, env),
+         {:ok, e1} <- to_db(e, env),
+         do: {:ok, f.(a1, b1, c1, d1, e1)}
   end
 
   defp to_db_list(ts, env) do

@@ -237,6 +237,22 @@ defmodule Muro.Grade do
     end
   end
 
+  defp walk(_mode, gamma, {:bufty, e}), do: walk(:spec, gamma, e)
+  defp walk(_mode, _gamma, {:buflit, _, _}), do: {:ok, %{}}
+
+  defp walk(mode, gamma, {:withbuf, e, n, init, r, f}) do
+    with {:ok, eu} <- walk(:spec, gamma, e),
+         {:ok, ru} <- walk(:spec, gamma, r),
+         {:ok, tu} <- walk_add(mode, gamma, [n, init, f]) do
+      {:ok, add(add(eu, ru), tu)}
+    end
+  end
+
+  defp walk(mode, gamma, {:buflen, b}), do: walk(mode, gamma, b)
+  defp walk(mode, gamma, {:bufget, b, i}), do: walk_add(mode, gamma, [b, i])
+  defp walk(mode, gamma, {:bufset, b, i, v}), do: walk_add(mode, gamma, [b, i, v])
+  defp walk(mode, gamma, {:bufswap, b, i, v}), do: walk_add(mode, gamma, [b, i, v])
+
   defp walk(mode, gamma, {:tensor, a, b}), do: walk_add(mode, gamma, [a, b])
   defp walk(mode, gamma, {:addi, a, b}), do: walk_add(mode, gamma, [a, b])
   defp walk(mode, gamma, {:muli, a, b}), do: walk_add(mode, gamma, [a, b])

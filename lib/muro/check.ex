@@ -993,6 +993,57 @@ defmodule Muro.Check do
     end
   end
 
+  defp whnf(k, book, {:withbuf, e, len, init, r, f}, unfold) do
+    with {:ok, e1} <- whnf(k - 1, book, e, unfold),
+         {:ok, len1} <- whnf(k - 1, book, len, unfold),
+         {:ok, init1} <- whnf(k - 1, book, init, unfold) do
+      case {buf_elem_of(e1), Muro.Bytes.u64_of(len1), word_lit_of(init1)} do
+        {{:ok, ek}, {:ok, n}, {:ok, ek, v}} ->
+          if n >= k - 1 do
+            {:error, @out_of_fuel}
+          else
+            vs = List.duplicate(v, n) |> List.to_tuple()
+            whnf(k - n - 1, book, {:app, f, {:buflit, ek, vs}}, unfold)
+          end
+
+        _ ->
+          {:ok, {:withbuf, e1, len1, init1, r, f}}
+      end
+    end
+  end
+
+  defp whnf(k, book, {:buflen, b}, unfold) do
+    with {:ok, b1} <- whnf(k - 1, book, b, unfold) do
+      case b1 do
+        {:buflit, ek, vs} -> {:ok, {:pair, u64_lit(tuple_size(vs)), {:buflit, ek, vs}}}
+        _ -> {:ok, {:buflen, b1}}
+      end
+    end
+  end
+
+  defp whnf(k, book, {:bufget, b, i}, unfold) do
+    with {:ok, b1} <- whnf(k - 1, book, b, unfold),
+         {:ok, i1} <- whnf(k - 1, book, i, unfold) do
+      {:ok, bufget_step(b1, i1)}
+    end
+  end
+
+  defp whnf(k, book, {:bufset, b, i, v}, unfold) do
+    with {:ok, b1} <- whnf(k - 1, book, b, unfold),
+         {:ok, i1} <- whnf(k - 1, book, i, unfold),
+         {:ok, v1} <- whnf(k - 1, book, v, unfold) do
+      {:ok, bufset_step(b1, i1, v1)}
+    end
+  end
+
+  defp whnf(k, book, {:bufswap, b, i, v}, unfold) do
+    with {:ok, b1} <- whnf(k - 1, book, b, unfold),
+         {:ok, i1} <- whnf(k - 1, book, i, unfold),
+         {:ok, v1} <- whnf(k - 1, book, v, unfold) do
+      {:ok, bufswap_step(b1, i1, v1)}
+    end
+  end
+
   # An F32 operator does not step. whnf returns the node.
   defp whnf(_k, _book, {:f32, _, _} = t, _unfold), do: {:ok, t}
 
@@ -1096,6 +1147,16 @@ defmodule Muro.Check do
 
   defp var_uses(x, {tag, ty, z, f, s}, n) when tag in [:bfold, :afold],
     do: var_uses(x, s, var_uses(x, f, var_uses(x, z, var_uses(x, ty, n))))
+
+  defp var_uses(x, {:bufty, e}, n), do: var_uses(x, e, n)
+
+  defp var_uses(x, {:withbuf, e, len, init, r, f}, n),
+    do: var_uses(x, f, var_uses(x, r, var_uses(x, init, var_uses(x, len, var_uses(x, e, n)))))
+
+  defp var_uses(x, {:buflen, b}, n), do: var_uses(x, b, n)
+  defp var_uses(x, {:bufget, b, i}, n), do: var_uses(x, i, var_uses(x, b, n))
+  defp var_uses(x, {:bufset, b, i, v}, n), do: var_uses(x, v, var_uses(x, i, var_uses(x, b, n)))
+  defp var_uses(x, {:bufswap, b, i, v}, n), do: var_uses(x, v, var_uses(x, i, var_uses(x, b, n)))
 
   defp var_uses(_x, _t, n), do: n
 
@@ -1206,6 +1267,62 @@ defmodule Muro.Check do
 
   defp byte_opt({:some, b}), do: {:word, :some, [u8_lit(b)]}
   defp byte_opt(:none), do: {:word, :none, []}
+
+  defp buf_elem_of({:word, {:ty, k}, []}) when k in [:u8, :u32, :u64], do: {:ok, k}
+  defp buf_elem_of(:i64), do: {:ok, :i64}
+  defp buf_elem_of(_), do: :error
+
+  defp word_lit_of({:word, {:lit, k, v}, []})
+       when k in [:u8, :u32, :u64, :i64] and is_integer(v),
+       do: {:ok, k, v}
+
+  defp word_lit_of(_), do: :open
+
+  defp bufget_step({:buflit, ek, vs} = b, i) do
+    case Muro.Bytes.u64_of(i) do
+      {:ok, idx} when idx < tuple_size(vs) ->
+        {:pair, {:word, :some, [{:word, {:lit, ek, elem(vs, idx)}, []}]}, b}
+
+      {:ok, _} ->
+        {:pair, {:word, :none, []}, b}
+
+      :open ->
+        {:bufget, b, i}
+    end
+  end
+
+  defp bufget_step(b, i), do: {:bufget, b, i}
+
+  defp bufset_step({:buflit, ek, vs} = b, i, v) do
+    case {Muro.Bytes.u64_of(i), word_lit_of(v)} do
+      {{:ok, idx}, {:ok, ^ek, val}} when idx < tuple_size(vs) ->
+        {:buflit, ek, put_elem(vs, idx, val)}
+
+      {{:ok, _}, {:ok, ^ek, _}} ->
+        b
+
+      _ ->
+        {:bufset, b, i, v}
+    end
+  end
+
+  defp bufset_step(b, i, v), do: {:bufset, b, i, v}
+
+  defp bufswap_step({:buflit, ek, vs} = b, i, v) do
+    case {Muro.Bytes.u64_of(i), word_lit_of(v)} do
+      {{:ok, idx}, {:ok, ^ek, val}} when idx < tuple_size(vs) ->
+        old = {:word, :some, [{:word, {:lit, ek, elem(vs, idx)}, []}]}
+        {:pair, old, {:buflit, ek, put_elem(vs, idx, val)}}
+
+      {{:ok, _}, {:ok, ^ek, _}} ->
+        {:pair, {:word, :none, []}, b}
+
+      _ ->
+        {:bufswap, b, i, v}
+    end
+  end
+
+  defp bufswap_step(b, i, v), do: {:bufswap, b, i, v}
 
   # A fold over a long closed byte slice is the same computation each time
   # the same fold, at the same fuel, is reached: `fold_go` is a function of
@@ -1707,6 +1824,52 @@ defmodule Muro.Check do
     end
   end
 
+  defp deepen(k, book, {:bufty, e}, unfold) do
+    with {:ok, e1} <- nf(fuel_dec(k), book, e, unfold), do: {:ok, {:bufty, e1}}
+  end
+
+  defp deepen(k, book, {:withbuf, e, len, init, r, f}, unfold) do
+    with {:ok, e1} <- nf(fuel_dec(k), book, e, unfold),
+         {:ok, len1} <- nf(fuel_dec(k), book, len, unfold),
+         {:ok, init1} <- nf(fuel_dec(k), book, init, unfold),
+         {:ok, r1} <- nf(fuel_dec(k), book, r, unfold),
+         {:ok, f1} <- nf(fuel_dec(k), book, f, unfold) do
+      {:ok, {:withbuf, e1, len1, init1, r1, f1}}
+    end
+  end
+
+  defp deepen(k, book, {:buflen, b}, unfold) do
+    with {:ok, b1} <- nf(fuel_dec(k), book, b, unfold) do
+      case b1 do
+        {:buflit, _, _} -> whnf(k, book, {:buflen, b1}, unfold)
+        _ -> {:ok, {:buflen, b1}}
+      end
+    end
+  end
+
+  defp deepen(k, book, {:bufget, b, i}, unfold) do
+    with {:ok, b1} <- nf(fuel_dec(k), book, b, unfold),
+         {:ok, i1} <- nf(fuel_dec(k), book, i, unfold) do
+      {:ok, bufget_step(b1, i1)}
+    end
+  end
+
+  defp deepen(k, book, {:bufset, b, i, v}, unfold) do
+    with {:ok, b1} <- nf(fuel_dec(k), book, b, unfold),
+         {:ok, i1} <- nf(fuel_dec(k), book, i, unfold),
+         {:ok, v1} <- nf(fuel_dec(k), book, v, unfold) do
+      {:ok, bufset_step(b1, i1, v1)}
+    end
+  end
+
+  defp deepen(k, book, {:bufswap, b, i, v}, unfold) do
+    with {:ok, b1} <- nf(fuel_dec(k), book, b, unfold),
+         {:ok, i1} <- nf(fuel_dec(k), book, i, unfold),
+         {:ok, v1} <- nf(fuel_dec(k), book, v, unfold) do
+      {:ok, bufswap_step(b1, i1, v1)}
+    end
+  end
+
   # Congruence only. The operator does not step. This is ⇛-f32.
   defp deepen(k, book, {:f32, op, ts}, unfold) do
     with {:ok, ts1} <- deepen_words(k, book, ts, unfold) do
@@ -1937,6 +2100,7 @@ defmodule Muro.Check do
   defp run_ty_n(_book, :string), do: true
   defp run_ty_n(_book, :bytes), do: true
   defp run_ty_n(_book, :slice), do: true
+  defp run_ty_n(_book, {:bufty, _}), do: true
   defp run_ty_n(_book, :nat), do: true
   defp run_ty_n(_book, :unit), do: true
   defp run_ty_n(_book, :empty), do: true
@@ -2303,6 +2467,43 @@ defmodule Muro.Check do
       at(k, book, names, z, z1, seen),
       at(k, book, names, f, f1, seen),
       at(k, book, names, s, s1, seen)
+    ])
+  end
+
+  defp conv_n(k, book, names, {:bufty, e}, {:bufty, e1}, seen),
+    do: conv_f(k, book, names, e, e1, seen)
+
+  defp conv_n(k, _book, _names, {:buflit, ek, vs}, {:buflit, ek, vs}, _seen), do: {:ok, k}
+
+  defp conv_n(k, book, names, {:withbuf, e, n, i, r, f}, {:withbuf, e1, n1, i1, r1, f1}, seen) do
+    conv_all(k, [
+      at(k, book, names, e, e1, seen),
+      at(k, book, names, n, n1, seen),
+      at(k, book, names, i, i1, seen),
+      at(k, book, names, r, r1, seen),
+      at(k, book, names, f, f1, seen)
+    ])
+  end
+
+  defp conv_n(k, book, names, {:buflen, b}, {:buflen, b1}, seen),
+    do: conv_f(k, book, names, b, b1, seen)
+
+  defp conv_n(k, book, names, {:bufget, b, i}, {:bufget, b1, i1}, seen),
+    do: conv_pair(k, book, names, b, i, b1, i1, seen)
+
+  defp conv_n(k, book, names, {:bufset, b, i, v}, {:bufset, b1, i1, v1}, seen) do
+    conv_all(k, [
+      at(k, book, names, b, b1, seen),
+      at(k, book, names, i, i1, seen),
+      at(k, book, names, v, v1, seen)
+    ])
+  end
+
+  defp conv_n(k, book, names, {:bufswap, b, i, v}, {:bufswap, b1, i1, v1}, seen) do
+    conv_all(k, [
+      at(k, book, names, b, b1, seen),
+      at(k, book, names, i, i1, seen),
+      at(k, book, names, v, v1, seen)
     ])
   end
 
@@ -2717,6 +2918,22 @@ defmodule Muro.Check do
   defp has_self?(self, {tag, ty, z, f, s}) when tag in [:bfold, :afold],
     do: has_self?(self, ty) or has_self?(self, z) or has_self?(self, f) or has_self?(self, s)
 
+  defp has_self?(self, {:bufty, e}), do: has_self?(self, e)
+
+  defp has_self?(self, {:withbuf, e, n, i, r, f}),
+    do:
+      has_self?(self, e) or has_self?(self, n) or has_self?(self, i) or has_self?(self, r) or
+        has_self?(self, f)
+
+  defp has_self?(self, {:buflen, b}), do: has_self?(self, b)
+  defp has_self?(self, {:bufget, b, i}), do: has_self?(self, b) or has_self?(self, i)
+
+  defp has_self?(self, {:bufset, b, i, v}),
+    do: has_self?(self, b) or has_self?(self, i) or has_self?(self, v)
+
+  defp has_self?(self, {:bufswap, b, i, v}),
+    do: has_self?(self, b) or has_self?(self, i) or has_self?(self, v)
+
   defp has_self?(_, _), do: false
 
   # Same shifts as occℕ. A missing constructor is a clause error, not false.
@@ -2786,6 +3003,17 @@ defmodule Muro.Check do
 
   defp occurs?(x, {tag, ty, z, f, s}) when tag in [:bfold, :afold],
     do: occurs?(x, ty) or occurs?(x, z) or occurs?(x, f) or occurs?(x, s)
+
+  defp occurs?(x, {:bufty, e}), do: occurs?(x, e)
+  defp occurs?(_x, {:buflit, _, _}), do: false
+
+  defp occurs?(x, {:withbuf, e, n, i, r, f}),
+    do: occurs?(x, e) or occurs?(x, n) or occurs?(x, i) or occurs?(x, r) or occurs?(x, f)
+
+  defp occurs?(x, {:buflen, b}), do: occurs?(x, b)
+  defp occurs?(x, {:bufget, b, i}), do: occurs?(x, b) or occurs?(x, i)
+  defp occurs?(x, {:bufset, b, i, v}), do: occurs?(x, b) or occurs?(x, i) or occurs?(x, v)
+  defp occurs?(x, {:bufswap, b, i, v}), do: occurs?(x, b) or occurs?(x, i) or occurs?(x, v)
 
   defp occurs?(_x, :string), do: false
   defp occurs?(_x, {:slit, _}), do: false
@@ -3069,6 +3297,24 @@ defmodule Muro.Check do
 
   defp seed_walk(k, book, block, gamma, mode, {tag, ty, z, f, s}) when tag in [:bfold, :afold],
     do: seed_walk_list(k, book, block, gamma, mode, [ty, z, f, s])
+
+  defp seed_walk(k, book, block, gamma, mode, {:bufty, e}),
+    do: seed_walk(k, book, block, gamma, mode, e)
+
+  defp seed_walk(k, book, block, gamma, mode, {:withbuf, e, n, i, r, f}),
+    do: seed_walk_list(k, book, block, gamma, mode, [e, n, i, r, f])
+
+  defp seed_walk(k, book, block, gamma, mode, {:buflen, b}),
+    do: seed_walk(k, book, block, gamma, mode, b)
+
+  defp seed_walk(k, book, block, gamma, mode, {:bufget, b, i}),
+    do: with_both(k, book, block, gamma, mode, b, i)
+
+  defp seed_walk(k, book, block, gamma, mode, {:bufset, b, i, v}),
+    do: seed_walk_list(k, book, block, gamma, mode, [b, i, v])
+
+  defp seed_walk(k, book, block, gamma, mode, {:bufswap, b, i, v}),
+    do: seed_walk_list(k, book, block, gamma, mode, [b, i, v])
 
   defp seed_walk(k, book, block, gamma, mode, {:packi, x, y}),
     do: with_both(k, book, block, gamma, mode, x, y)
@@ -3540,10 +3786,70 @@ defmodule Muro.Check do
         with :ok <- check_ty(k, book, rs, gamma, ty),
              {:ok, zu} <- check(k, book, rs, gamma, m, z, ty),
              {:ok, fu} <- check(k, book, rs, gamma, m, f, fold_fun(ty)),
+             :ok <- check_step_captures(k, book, gamma, m, fu),
              {:ok, su} <- check(k, book, rs, gamma, m, s, held),
              {:ok, uses} <- combine(m, zu, fu),
              {:ok, uses} <- combine(m, uses, su) do
           {:ok, {ty, uses}}
+        end
+
+      {m, {:bufty, _}} when m in [:run, :evidence] ->
+        {:error, "no promotion: Buf is an erased term"}
+
+      {:spec, {:bufty, e}} ->
+        with :ok <- check_ty(k, book, rs, gamma, e),
+             {:ok, _ek} <- buf_elem_kind(k, book, e) do
+          {:ok, {:typ, u0s(n)}}
+        end
+
+      {m, {:withbuf, e, len, init, r, f}} ->
+        with :ok <- check_ty(k, book, rs, gamma, e),
+             {:ok, ek} <- buf_elem_kind(k, book, e),
+             ety = Word.word_ty(ek),
+             {:ok, lu} <- check(k, book, rs, gamma, m, len, len_ty()),
+             {:ok, iu} <- check(k, book, rs, gamma, m, init, ety),
+             :ok <- check_ty(k, book, rs, gamma, r),
+             :ok <- guard_withbuf_result(k, book, r),
+             fq = withbuf_fun_qty(k, book, f),
+             {:ok, fu} <-
+               check(k, book, rs, gamma, m, f, {:pi, fq, {:bufty, ety}, "_", Subst.wk(r)}),
+             {:ok, uses} <- combine(m, lu, iu),
+             {:ok, uses} <- combine(m, uses, fu) do
+          {:ok, {r, uses}}
+        end
+
+      {m, {:buflen, b}} ->
+        with {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             {:ok, _ek, ety} <- view_buf(k, book, tb, "bufLen") do
+          {:ok, {{:prod, len_ty(), {:bufty, ety}}, bu}}
+        end
+
+      {m, {:bufget, b, i}} ->
+        with {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             {:ok, _ek, ety} <- view_buf(k, book, tb, "bufGet"),
+             {:ok, iu} <- check(k, book, rs, gamma, m, i, len_ty()),
+             {:ok, uses} <- combine(m, bu, iu) do
+          {:ok, {{:prod, {:word, :opt, [ety]}, {:bufty, ety}}, uses}}
+        end
+
+      {m, {:bufset, b, i, v}} ->
+        with {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             {:ok, _ek, ety} <- view_buf(k, book, tb, "bufSet"),
+             {:ok, iu} <- check(k, book, rs, gamma, m, i, len_ty()),
+             {:ok, vu} <- check(k, book, rs, gamma, m, v, ety),
+             {:ok, uses} <- combine(m, bu, iu),
+             {:ok, uses} <- combine(m, uses, vu) do
+          {:ok, {{:bufty, ety}, uses}}
+        end
+
+      {m, {:bufswap, b, i, v}} ->
+        with {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             {:ok, _ek, ety} <- view_buf(k, book, tb, "bufSwap"),
+             {:ok, iu} <- check(k, book, rs, gamma, m, i, len_ty()),
+             {:ok, vu} <- check(k, book, rs, gamma, m, v, ety),
+             {:ok, uses} <- combine(m, bu, iu),
+             {:ok, uses} <- combine(m, uses, vu) do
+          {:ok, {{:prod, {:word, :opt, [ety]}, {:bufty, ety}}, uses}}
         end
 
       {m, {:matom, e, p, bs}} ->
@@ -3850,6 +4156,7 @@ defmodule Muro.Check do
              {:ok, {a, s2}} <- view_prod(k, book, Subst.inst(body, seed), names_of(rs, gamma)),
              :ok <- conv(k, book, names_of(rs, gamma), s2, s_ty),
              :ok <- check_unfold(k, book, m, rs, f),
+             :ok <- check_step_captures(k, book, gamma, m, fu),
              {:ok, uses} <- combine(m, seed_u, fu) do
           {:ok, {{:nu, {:prod, Subst.wk(a), {:var, 0}}}, uses}}
         end
@@ -4385,6 +4692,7 @@ defmodule Muro.Check do
                    ),
                  :ok <- check_bound(mode, q, u0),
                  :ok <- check_unfold(k, book, mode, rs, {:lam, q, a_ann, x, t}),
+                 :ok <- check_step_captures(k, book, gamma, mode, us),
                  do: combine(mode, seed_u, us)
 
           {:error, _} ->
@@ -4406,6 +4714,7 @@ defmodule Muro.Check do
                    ),
                  :ok <- check_bound(mode, q, u0),
                  :ok <- check_unfold(k, book, mode, rs, {:lam, q, a_ann, x, t}),
+                 :ok <- check_step_captures(k, book, gamma, mode, us),
                  do: combine(mode, seed_u, us)
         end
 
@@ -4421,6 +4730,7 @@ defmodule Muro.Check do
                  :ok <- bare_stream(k, book, fam, a),
                  {:ok, fu} <- check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, fam),
                  :ok <- check_unfold(k, book, mode, rs, f),
+                 :ok <- check_step_captures(k, book, gamma, mode, fu),
                  do: combine(mode, seed_u, fu)
 
           {:error, infer_err} ->
@@ -4432,6 +4742,7 @@ defmodule Muro.Check do
                      {:ok, fu} <-
                        check_unf_step(k, book, rs, gamma, mode, f, head_ty, goal, true),
                      :ok <- check_unfold(k, book, mode, rs, f),
+                     :ok <- check_step_captures(k, book, gamma, mode, fu),
                      do: combine(mode, seed_u, fu)
 
               _ ->
@@ -4616,6 +4927,187 @@ defmodule Muro.Check do
 
   defp fold_fun(ty) do
     {:pi, :affine, byte_ty(), "_", {:pi, :affine, :slice, "_", {:pi, :affine, ty, "_", ty}}}
+  end
+
+  defp buf_elem_kind(k, book, ty) do
+    with {:ok, t1} <- whnf(k, book, ty) do
+      case buf_elem_of(t1) do
+        {:ok, ek} -> {:ok, ek}
+        :error -> {:error, "Buf element type must be U8, U32, U64, or I64"}
+      end
+    end
+  end
+
+  defp view_buf(k, book, ty, op) do
+    with {:ok, t1} <- whnf(k, book, ty) do
+      case t1 do
+        {:bufty, e} ->
+          with {:ok, ek} <- buf_elem_kind(k - 1, book, e) do
+            {:ok, ek, Word.word_ty(ek)}
+          end
+
+        _ ->
+          {:error, "#{op} expects a Buf"}
+      end
+    end
+  end
+
+  defp guard_withbuf_result(k, book, r) do
+    case is_data(k, book, r) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:error, "withBuf result type must be Data (cannot contain a buffer)"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp withbuf_fun_qty(_k, _book, {:lam, q, _, _, _}) do
+    if Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine
+  end
+
+  defp withbuf_fun_qty(k, book, {:ann, t, _}), do: withbuf_fun_qty(k, book, t)
+
+  defp withbuf_fun_qty(k, book, {:def, name}) do
+    case lookup_def(book, name) do
+      {:ok, %{type: ty}} ->
+        case whnf(k, book, ty) do
+          {:ok, {:pi, q, _, _, _}} ->
+            if Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine
+
+          _ ->
+            :affine
+        end
+
+      _ ->
+        :affine
+    end
+  end
+
+  defp withbuf_fun_qty(_k, _book, _), do: :affine
+
+  defp check_step_captures(_k, _book, _gamma, :spec, _uses), do: :ok
+
+  defp check_step_captures(k, book, gamma, _mode, uses) do
+    Enum.zip(gamma, uses)
+    |> Enum.reduce_while(:ok, fn
+      {{_q, _ty}, :u0}, :ok ->
+        {:cont, :ok}
+
+      {{_q, ty}, _u}, :ok ->
+        case contains_buf_ty(k, book, ty, MapSet.new()) do
+          {:ok, true} ->
+            {:halt,
+             {:error,
+              "cannot capture a buffer inside a repeated step (thread it through the accumulator)"}}
+
+          {:ok, false} ->
+            {:cont, :ok}
+
+          {:error, _} = err ->
+            {:halt, err}
+        end
+    end)
+  end
+
+  defp contains_buf_ty(0, _book, _ty, _seen), do: {:error, @out_of_fuel}
+
+  defp contains_buf_ty(k, book, ty, seen) do
+    with {:ok, t1} <- whnf(k, book, ty) do
+      {h, as} = apps(t1)
+      k = k - 1
+
+      case h do
+        {:bufty, _} ->
+          {:ok, true}
+
+        {:prod, a, b} when as == [] ->
+          any_buf_ty(k, book, [a, b], seen)
+
+        {:word, :opt, [a]} when as == [] ->
+          contains_buf_ty(k, book, a, seen)
+
+        {:nu, f} when as == [] ->
+          contains_buf_ty(k, book, f, seen)
+
+        {:def, n} ->
+          case lookup_data(book, n) do
+            {:ok, d} ->
+              np = length(d.params)
+              params = Enum.take(as, np)
+
+              case any_buf_ty(k, book, params, seen) do
+                {:ok, true} ->
+                  {:ok, true}
+
+                {:ok, false} ->
+                  if MapSet.member?(seen, n) or length(as) < np do
+                    {:ok, false}
+                  else
+                    ctors_contain_buf(k, book, d.ctors, params, MapSet.put(seen, n))
+                  end
+
+                err ->
+                  err
+              end
+
+            _ ->
+              {:ok, false}
+          end
+
+        _ ->
+          {:ok, false}
+      end
+    end
+  end
+
+  defp any_buf_ty(_k, _book, [], _seen), do: {:ok, false}
+
+  defp any_buf_ty(k, book, [a | as], seen) do
+    case contains_buf_ty(k, book, a, seen) do
+      {:ok, true} -> {:ok, true}
+      {:ok, false} -> any_buf_ty(k, book, as, seen)
+      err -> err
+    end
+  end
+
+  defp ctors_contain_buf(_k, _book, [], _params, _seen), do: {:ok, false}
+
+  defp ctors_contain_buf(k, book, [c | cs], params, seen) do
+    case inst_params(k, book, c.type, params) do
+      {:ok, rest} ->
+        case tel_contains_buf(k, book, rest, seen) do
+          {:ok, true} -> {:ok, true}
+          {:ok, false} -> ctors_contain_buf(k, book, cs, params, seen)
+          err -> err
+        end
+
+      {:error, @out_of_fuel} = err ->
+        err
+
+      {:error, _} ->
+        {:ok, false}
+    end
+  end
+
+  defp tel_contains_buf(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp tel_contains_buf(k, book, t, seen) do
+    with {:ok, t1} <- whnf(k, book, t) do
+      case t1 do
+        {:pi, q, a, _x, b} ->
+          if Grade.kernel_qty(q) == :erased do
+            tel_contains_buf(k - 1, book, b, seen)
+          else
+            case contains_buf_ty(k - 1, book, a, seen) do
+              {:ok, true} -> {:ok, true}
+              {:ok, false} -> tel_contains_buf(k - 1, book, b, seen)
+              err -> err
+            end
+          end
+
+        _ ->
+          {:ok, false}
+      end
+    end
   end
 
   # -- signature -------------------------------------------------------------
@@ -5735,6 +6227,16 @@ defmodule Muro.Check do
 
   defp mentions({tag, ty, z, f, s}, acc) when tag in [:bfold, :afold],
     do: mentions(s, mentions(f, mentions(z, mentions(ty, acc))))
+
+  defp mentions({:bufty, e}, acc), do: mentions(e, acc)
+
+  defp mentions({:withbuf, e, n, i, r, f}, acc),
+    do: mentions(f, mentions(r, mentions(i, mentions(n, mentions(e, acc)))))
+
+  defp mentions({:buflen, b}, acc), do: mentions(b, acc)
+  defp mentions({:bufget, b, i}, acc), do: mentions(i, mentions(b, acc))
+  defp mentions({:bufset, b, i, v}, acc), do: mentions(v, mentions(i, mentions(b, acc)))
+  defp mentions({:bufswap, b, i, v}, acc), do: mentions(v, mentions(i, mentions(b, acc)))
 
   defp mentions({:matom, e, p, bs}, acc) do
     acc = mentions(p, mentions(e, acc))
@@ -7332,6 +7834,24 @@ defmodule Muro.Check do
   defp mentions_go?(k, book, dname, {tag, ty, z, f, s}, stack) when tag in [:bfold, :afold],
     do: mentions_any?(k, book, dname, stack, [ty, z, f, s])
 
+  defp mentions_go?(k, book, dname, {:bufty, e}, stack),
+    do: mentions_d?(k, book, dname, e, stack)
+
+  defp mentions_go?(k, book, dname, {:withbuf, e, n, i, r, f}, stack),
+    do: mentions_any?(k, book, dname, stack, [e, n, i, r, f])
+
+  defp mentions_go?(k, book, dname, {:buflen, b}, stack),
+    do: mentions_d?(k, book, dname, b, stack)
+
+  defp mentions_go?(k, book, dname, {:bufget, b, i}, stack),
+    do: mentions_any?(k, book, dname, stack, [b, i])
+
+  defp mentions_go?(k, book, dname, {:bufset, b, i, v}, stack),
+    do: mentions_any?(k, book, dname, stack, [b, i, v])
+
+  defp mentions_go?(k, book, dname, {:bufswap, b, i, v}, stack),
+    do: mentions_any?(k, book, dname, stack, [b, i, v])
+
   defp mentions_go?(k, book, dname, {:packi, a, b}, stack),
     do: mentions_any?(k, book, dname, stack, [a, b])
 
@@ -7524,6 +8044,29 @@ defmodule Muro.Check do
       absent?(k, book, dname, ty, seen) and absent?(k, book, dname, z, seen) and
         absent?(k, book, dname, f, seen) and absent?(k, book, dname, s, seen)
 
+  defp absent_go?(k, book, dname, {:bufty, e}, seen), do: absent?(k, book, dname, e, seen)
+
+  defp absent_go?(k, book, dname, {:withbuf, e, n, i, r, f}, seen),
+    do:
+      absent?(k, book, dname, e, seen) and absent?(k, book, dname, n, seen) and
+        absent?(k, book, dname, i, seen) and absent?(k, book, dname, r, seen) and
+        absent?(k, book, dname, f, seen)
+
+  defp absent_go?(k, book, dname, {:buflen, b}, seen), do: absent?(k, book, dname, b, seen)
+
+  defp absent_go?(k, book, dname, {:bufget, b, i}, seen),
+    do: absent?(k, book, dname, b, seen) and absent?(k, book, dname, i, seen)
+
+  defp absent_go?(k, book, dname, {:bufset, b, i, v}, seen),
+    do:
+      absent?(k, book, dname, b, seen) and absent?(k, book, dname, i, seen) and
+        absent?(k, book, dname, v, seen)
+
+  defp absent_go?(k, book, dname, {:bufswap, b, i, v}, seen),
+    do:
+      absent?(k, book, dname, b, seen) and absent?(k, book, dname, i, seen) and
+        absent?(k, book, dname, v, seen)
+
   defp absent_go?(k, book, dname, {:packi, a, b}, seen),
     do: absent?(k, book, dname, a, seen) and absent?(k, book, dname, b, seen)
 
@@ -7696,6 +8239,13 @@ defmodule Muro.Check do
   defp unboxed_type(_book, :i64, _stack), do: :ok
   defp unboxed_type(_book, {:word, :bool, []}, _stack), do: :ok
   defp unboxed_type(_book, :slice, _stack), do: :ok
+
+  defp unboxed_type(book, {:bufty, e}, _stack) do
+    case buf_elem_kind(@fuel, book, e) do
+      {:ok, _} -> :ok
+      _ -> {:error, unboxed_field_msg()}
+    end
+  end
 
   defp unboxed_type(_book, {:word, {:optk, k}, []}, _stack) when k in [:u8, :u32, :u64, :i64],
     do: :ok

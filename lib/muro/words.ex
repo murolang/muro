@@ -47,7 +47,7 @@ defmodule Muro.Words do
   # parser share the spelling. The parser reserves them only in that form.
   @prefix_move ~w(start pick)
 
-  @types ~w(Atom String Bytes Slice Type Nat I64 U8 U32 U64 WBool Opt F32 Tensor Unit Empty Stream Always Bit Vec run spec evidence internal)
+  @types ~w(Atom String Bytes Slice Buf Type Nat I64 U8 U32 U64 WBool Opt F32 Tensor Unit Empty Stream Always Bit Vec run spec evidence internal)
   @nu ["ν", "nu"]
   # Keywords of `contract name :`, of `relies` after a temporal formula,
   # and of the family marks `may redeliver` and `may revert`. The parser
@@ -61,7 +61,7 @@ defmodule Muro.Words do
   # `f32` introduces a literal when a decimal follows. The parser still
   # accepts a bare `f32` as a name. The other words are the operators.
   @f32_ops ~w(f32 fneg frsqrt fadd fsub fmul fdiv fmin fmax flt fle)
-  @term ~w(matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter) ++
+  @term ~w(matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter withBuf bufLen bufGet bufSet bufSwap) ++
           @f32_ops
 
   # `omega` is the ASCII spelling of the grade ω. It is an operator word,

@@ -129,6 +129,27 @@ defmodule Muro.Subst do
       {:baft, a, b} ->
         {:baft, ren(rho, a), ren(rho, b)}
 
+      {:bufty, e} ->
+        {:bufty, ren(rho, e)}
+
+      {:buflit, k, vs} ->
+        {:buflit, k, vs}
+
+      {:withbuf, e, n, init, r, f} ->
+        {:withbuf, ren(rho, e), ren(rho, n), ren(rho, init), ren(rho, r), ren(rho, f)}
+
+      {:buflen, b} ->
+        {:buflen, ren(rho, b)}
+
+      {:bufget, b, i} ->
+        {:bufget, ren(rho, b), ren(rho, i)}
+
+      {:bufset, b, i, v} ->
+        {:bufset, ren(rho, b), ren(rho, i), ren(rho, v)}
+
+      {:bufswap, b, i, v} ->
+        {:bufswap, ren(rho, b), ren(rho, i), ren(rho, v)}
+
       {:matom, e, p, bs} ->
         {:matom, ren(rho, e), ren(lift(rho), p), Enum.map(bs, fn {n, b} -> {n, ren(rho, b)} end)}
 
@@ -356,6 +377,27 @@ defmodule Muro.Subst do
 
       {:baft, a, b} ->
         {:baft, sub(sigma, a), sub(sigma, b)}
+
+      {:bufty, e} ->
+        {:bufty, sub(sigma, e)}
+
+      {:buflit, k, vs} ->
+        {:buflit, k, vs}
+
+      {:withbuf, e, n, init, r, f} ->
+        {:withbuf, sub(sigma, e), sub(sigma, n), sub(sigma, init), sub(sigma, r), sub(sigma, f)}
+
+      {:buflen, b} ->
+        {:buflen, sub(sigma, b)}
+
+      {:bufget, b, i} ->
+        {:bufget, sub(sigma, b), sub(sigma, i)}
+
+      {:bufset, b, i, v} ->
+        {:bufset, sub(sigma, b), sub(sigma, i), sub(sigma, v)}
+
+      {:bufswap, b, i, v} ->
+        {:bufswap, sub(sigma, b), sub(sigma, i), sub(sigma, v)}
 
       {:matom, e, p, bs} ->
         {:matom, sub(sigma, e), sub(lifts(sigma), p),

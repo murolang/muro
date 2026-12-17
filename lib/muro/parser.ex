@@ -39,6 +39,12 @@ defmodule Muro.Parser do
     "bytesFold" => {:fold, :afold},
     "sliceFold" => {:fold, :bfold},
     "slice" => {:tern, :bsub},
+    "Buf" => {:una, :bufty},
+    "withBuf" => :withbuf,
+    "bufLen" => {:una, :buflen},
+    "bufGet" => {:bin, :bufget},
+    "bufSet" => {:tern, :bufset},
+    "bufSwap" => {:tern, :bufswap},
     "Type" => {:leaf, :typ},
     "Nat" => {:leaf, :nat},
     "I64" => {:leaf, :i64},
@@ -5914,6 +5920,9 @@ defmodule Muro.Parser do
       {:fold, tag} ->
         parse_fold(s, name, tag)
 
+      :withbuf ->
+        parse_withbuf(s)
+
       {:wleaf, op} ->
         parse_word_leaf(s, name, op)
 
@@ -6200,6 +6209,19 @@ defmodule Muro.Parser do
          {:ok, f, rest} <- parse_atom(skip(rest)),
          {:ok, xs, rest} <- parse_atom(skip(rest)) do
       ok_node(loc, {tag, ty, z, f, xs}, 4, rest)
+    end
+  end
+
+  defp parse_withbuf(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "withBuf"),
+         {:ok, e, rest} <- parse_atom(skip(rest)),
+         {:ok, n, rest} <- parse_atom(skip(rest)),
+         {:ok, init, rest} <- parse_atom(skip(rest)),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, f, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:withbuf, e, n, init, r, f}, 5, rest)
     end
   end
 
