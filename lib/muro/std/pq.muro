@@ -1,0 +1,1164 @@
+-- pq.muro: a proved min-priority queue (left-child right-sibling pairing heap).
+-- Keys are Nat, ordered by Le / compare from std:ord.muro, paired with a
+-- polymorphic payload A.
+--
+-- Operations: empty, isEmpty, merge, insert, findMin, deleteMin, popMin,
+-- size, toList, entryKey, entryVal (pq-append, linkNodes, and mergePairs are
+-- run internal).
+--
+-- Proved properties (checked evidence, no axioms or holes):
+--   - Heap invariant preservation (PQInv): empty-inv, linkNodes-inv,
+--     merge-inv, insert-inv, mergePairs-inv, and deleteMin-inv.
+--   - Minimum property (for a queue satisfying PQInv): findMin-min,
+--     findMin-le, findMin-insert-le, and findMin-le-deleteMin (the key
+--     returned by findMin is Le every entry key in the queue, findMin returns
+--     nothing only when empty, findMin after insert is just minE with key Le
+--     the inserted key and every key already in the queue, and every entry
+--     remaining after deleteMin has key at least the removed minimum).
+--   - Permutation and multiset preservation (Perm and countKey): perm-refl,
+--     perm-sym, perm-elem, perm-length, perm-countKey, linkNodes-perm,
+--     merge-perm, insert-perm, mergePairs-perm, deleteMin-perm,
+--     insert-deleteMin-perm, insert-deleteMin-countKey, and popMin-spec
+--     (merge-perm, insert-perm, deleteMin-perm, insert-deleteMin-perm,
+--     insert-deleteMin-countKey, and popMin-spec assume PQInv;
+--     mergePairs-perm assumes ForestInv).
+--   - Size and emptiness: size-toList, insert-size, merge-size,
+--     deleteMin-size, insert-deleteMin-size (insert-size, merge-size,
+--     deleteMin-size, and insert-deleteMin-size assume PQInv), isEmpty-empty,
+--     isEmpty-insert, isEmpty-spec, entryKey-entry, and entryVal-entry.
+--   - Closed equations on pq-sample: pq-empty-findMin, pq-empty-deleteMin,
+--     pq-sample-size, pq-sample-countKey1, pq-sample-min1 through
+--     pq-sample-min4, pq-sample-done, pq-sample-isEmpty-false,
+--     pq-sample-isEmpty-true, and pq-sample-merge.
+
+import "list.muro"
+import "ord.muro"
+
+-- An entry pairs a reusable Nat priority key with an arbitrary payload.
+data Entry (A : Type) : Type where
+  entry : Π (+key : Nat) → A → Entry A
+
+-- Left-child right-sibling pairing heap.
+-- In pqNode k v child sibling, child is the sibling-linked forest of children
+-- of this node and sibling is the next sibling in a parent's child forest.
+-- A valid standalone priority queue has sibling = pqEmpty at the root (PQInv).
+data PQ (A : Type) : Type where
+  pqEmpty : PQ A
+  pqNode  : Π (+key : Nat) → A → PQ A → PQ A → PQ A
+
+-- Impredicative multiset equivalence (permutation) on lists: the smallest
+-- transitive relation closed under nil, cons-head skip, and adjacent swap.
+-- Works for any payload type B without requiring decidable equality or Data.
+def Perm : spec Π (-B : Type) → Π (xs : List B) → Π (ys : List B) → Type :=
+  λ (-B : Type) → λ (xs : List B) → λ (ys : List B) →
+    Π (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+    Π (+pNil : Π (_ : Unit) → R nil nil) →
+    Π (+pSkip : Π (x : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons x as) (cons x bs)) →
+    Π (+pSwap : Π (x : B) → Π (y : B) → Π (-as : List B) → R (cons y (cons x as)) (cons x (cons y as))) →
+    Π (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    R xs ys
+
+-- ---------------------------------------------------------------------------
+-- Run operations (all first-order and structurally recursive)
+-- ---------------------------------------------------------------------------
+
+def entryKey : run Π (-A : Type) → Π (e : Entry A) → Nat :=
+  λ (-A : Type) → λ (e : Entry A) →
+    match e motive (λ _ → Nat)
+      | entry k _ => k
+
+def entryVal : run Π (-A : Type) → Π (e : Entry A) → A :=
+  λ (-A : Type) → λ (e : Entry A) →
+    match e motive (λ _ → A)
+      | entry _ v => v
+
+def empty : run Π (-A : Type) → PQ A :=
+  λ (-A : Type) → pqEmpty
+
+def isEmpty : run Π (-A : Type) → Π (q : PQ A) → Bool :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → Bool)
+      | pqEmpty => true
+      | pqNode _ _ _ _ => false
+
+def pq-append : run internal Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) → List (Entry A) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ _ → List (Entry A))
+      | nil => ys
+      | cons x rest => cons x (pq-append A rest ys)
+
+-- Link two root trees (each with empty right sibling) into one root tree.
+def linkNodes : run internal Π (-A : Type) →
+                             Π (+k1 : Nat) → Π (v1 : A) → Π (c1 : PQ A) →
+                             Π (+k2 : Nat) → Π (v2 : A) → Π (c2 : PQ A) → PQ A :=
+  λ (-A : Type) →
+  λ (+k1 : Nat) → λ (v1 : A) → λ (c1 : PQ A) →
+  λ (+k2 : Nat) → λ (v2 : A) → λ (c2 : PQ A) →
+    match (compare k1 k2) motive (λ _ → PQ A)
+      | lt => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+      | eq => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+      | gt => pqNode k2 v2 (pqNode k1 v1 c1 c2) pqEmpty
+
+def merge : run Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) → PQ A :=
+  λ (-A : Type) → λ (q1 : PQ A) → λ (q2 : PQ A) →
+    match q1 motive (λ _ → PQ A)
+      | pqEmpty => q2
+      | pqNode k1 v1 c1 _ =>
+          (match q2 motive (λ _ → PQ A)
+            | pqEmpty => pqNode k1 v1 c1 pqEmpty
+            | pqNode k2 v2 c2 _ => linkNodes A k1 v1 c1 k2 v2 c2)
+
+def insert : run Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) → PQ A :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) →
+    merge A (pqNode k v pqEmpty pqEmpty) q
+
+def findMin : run Π (-A : Type) → Π (q : PQ A) → Maybe (Entry A) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → Maybe (Entry A))
+      | pqEmpty => nothing
+      | pqNode k v _ _ => just (entry k v)
+
+-- Two-pass pairing merge of a sibling-linked forest into one root tree.
+def mergePairs : run internal Π (-A : Type) → Π (fs : PQ A) → PQ A :=
+  λ (-A : Type) → λ (fs : PQ A) →
+    match fs motive (λ _ → PQ A)
+      | pqEmpty => pqEmpty
+      | pqNode k1 v1 c1 rest =>
+          (match rest motive (λ _ → PQ A)
+            | pqEmpty => pqNode k1 v1 c1 pqEmpty
+            | pqNode k2 v2 c2 rest2 =>
+                merge A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2))
+
+def deleteMin : run Π (-A : Type) → Π (q : PQ A) → PQ A :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → PQ A)
+      | pqEmpty => pqEmpty
+      | pqNode _ _ c _ => mergePairs A c
+
+def popMin : run Π (-A : Type) → Π (q : PQ A) → Maybe (Entry A × PQ A) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → Maybe (Entry A × PQ A))
+      | pqEmpty => nothing
+      | pqNode k v c _ => just (entry k v, mergePairs A c)
+
+def size : run Π (-A : Type) → Π (q : PQ A) → Nat :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → Nat)
+      | pqEmpty => 0
+      | pqNode _ _ c s => suc (plus (size A c) (size A s))
+
+def toList : run Π (-A : Type) → Π (q : PQ A) → List (Entry A) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → List (Entry A))
+      | pqEmpty => nil
+      | pqNode k v c s =>
+          cons (entry k v) (pq-append A (toList A c) (toList A s))
+
+-- ---------------------------------------------------------------------------
+-- Specifications
+-- ---------------------------------------------------------------------------
+
+-- Every key in the heap/forest h is at least b (b ≤ k).
+def AllGe : spec Π (-A : Type) → Π (+b : Nat) → Π (h : PQ A) → Type :=
+  λ (-A : Type) → λ (+b : Nat) → λ (h : PQ A) →
+    match h motive (λ _ → Type)
+      | pqEmpty => Unit
+      | pqNode k _ c s => Le b k × (AllGe A b c × AllGe A b s)
+
+-- Min-heap invariant on a sibling-linked forest: each node's key is at most
+-- every key in its child forest, recursively through children and siblings.
+def ForestInv : spec Π (-A : Type) → Π (h : PQ A) → Type :=
+  λ (-A : Type) → λ (h : PQ A) →
+    match h motive (λ _ → Type)
+      | pqEmpty => Unit
+      | pqNode k _ c s => AllGe A k c × (ForestInv A c × ForestInv A s)
+
+-- Priority queue invariant: either empty, or a single root tree (no right
+-- sibling) whose children are all ≥ the root key and satisfy ForestInv.
+def PQInv : spec Π (-A : Type) → Π (q : PQ A) → Type :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ _ → Type)
+      | pqEmpty => Unit
+      | pqNode k _ c s => {s ≡ pqEmpty : PQ A} × (AllGe A k c × ForestInv A c)
+
+-- What findMin guarantees on a valid queue:
+-- nothing means the queue has no entries; just minE means minE is in the
+-- queue and its key is ≤ every entry key in the queue.
+def FindMinMin : spec Π (-A : Type) → Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => {toList A q ≡ nil : List (Entry A)}
+      | just minE =>
+          Elem (Entry A) minE (toList A q) ×
+          (Π (e : Entry A) → Π (_ : Elem (Entry A) e (toList A q)) →
+            Le (entryKey A minE) (entryKey A e))
+
+-- What deleteMin guarantees on the multiset of entries.
+def DeleteMinPerm : spec Π (-A : Type) → Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => {deleteMin A q ≡ empty A : PQ A} × {toList A q ≡ nil : List (Entry A)}
+      | just minE => Perm (Entry A) (cons minE (toList A (deleteMin A q))) (toList A q)
+
+-- What insert followed by deleteMin guarantees: findMin is always just minE,
+-- and adding minE back to deleteMin (insert k v q) is a permutation of adding
+-- (entry k v) to q.
+def InsertDeleteMinPerm : spec Π (-A : Type) → Π (+k : Nat) → Π (v : A) →
+                               Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => Empty
+      | just minE =>
+          Perm (Entry A)
+            (cons minE (toList A (deleteMin A (insert A k v q))))
+            (cons (entry k v) (toList A q))
+
+-- Combined invariant, minimum, and permutation specification for popMin.
+def PopMinSpec : spec Π (-A : Type) → Π (q : PQ A) → Π (r : Maybe (Entry A × PQ A)) → Type :=
+  λ (-A : Type) → λ (q : PQ A) → λ (r : Maybe (Entry A × PQ A)) →
+    match r motive (λ _ → Type)
+      | nothing => {toList A q ≡ nil : List (Entry A)}
+      | just p =>
+          let (minE, rest) = p in
+          PQInv A rest ×
+          (Perm (Entry A) (cons minE (toList A rest)) (toList A q) ×
+           (Elem (Entry A) minE (toList A q) ×
+            (Π (e : Entry A) → Π (_ : Elem (Entry A) e (toList A q)) →
+              Le (entryKey A minE) (entryKey A e))))
+
+-- What isEmpty guarantees relative to findMin and toList.
+def IsEmptySpec : spec Π (-A : Type) → Π (q : PQ A) → Π (b : Bool) → Type :=
+  λ (-A : Type) → λ (q : PQ A) → λ (b : Bool) →
+    match b motive (λ _ → Type)
+      | true => {findMin A q ≡ nothing : Maybe (Entry A)} × {toList A q ≡ nil : List (Entry A)}
+      | false => Π (_ : {findMin A q ≡ nothing : Maybe (Entry A)}) → Empty
+
+-- What findMin guarantees after inserting (k, v): it is always just minE
+-- with minE's key ≤ k and ≤ every key already in q.
+def FindMinInsertLe : spec Π (-A : Type) → Π (+k : Nat) → Π (v : A) →
+                           Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => Empty
+      | just minE =>
+          Le (entryKey A minE) k ×
+          (Π (e : Entry A) → Π (_ : Elem (Entry A) e (toList A q)) →
+            Le (entryKey A minE) (entryKey A e))
+
+-- Size relationship for deleteMin.
+def DeleteMinSize : spec Π (-A : Type) → Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => {size A q ≡ 0 : Nat}
+      | just _ => {suc (size A (deleteMin A q)) ≡ size A q : Nat}
+
+def MaybeNothingTag : spec Π (-A : Type) → Π (m : Maybe A) → Type :=
+  λ (-A : Type) → λ (m : Maybe A) →
+    match m motive (λ _ → Type)
+      | nothing => Unit
+      | just _ => Empty
+
+def ZeroTag : spec Π (n : Nat) → Type :=
+  λ (n : Nat) →
+    match n motive (λ _ → Type)
+      | 0 => Unit
+      | suc _ => Empty
+
+-- ---------------------------------------------------------------------------
+-- Basic Nat / Maybe / List helper evidence
+-- ---------------------------------------------------------------------------
+
+def pq-le-weaken : evidence Π (a : Nat) → Π (b : Nat) → Π (h : Le (suc a) b) → Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (h : Le (suc x) b) → Le x b)
+      | 0 => λ (b : Nat) → λ (_ : Le (suc 0) b) → tt
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (h : Le (suc (suc a1)) y) → Le (suc a1) y)
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty)
+            | suc b1 => λ (h : Le (suc a1) b1) → pq-le-weaken a1 b1 h
+
+def pq-nothing-not-just : evidence Π (-A : Type) → Π (-x : A) →
+                                   Π (e : {nothing ≡ just x : Maybe A}) → Empty :=
+  λ (-A : Type) → λ (-x : A) → λ (e : {nothing ≡ just x : Maybe A}) →
+    rewrite (sym (Maybe A) nothing (just x) e) motive (λ m → MaybeNothingTag A m) in tt
+
+def pq-just-inj : evidence Π (-A : Type) → Π (x : A) → Π (y : A) →
+                           Π (e : {just x ≡ just y : Maybe A}) → {x ≡ y : A} :=
+  λ (-A : Type) → λ (x : A) → λ (y : A) → λ (e : {just x ≡ just y : Maybe A}) →
+    rewrite e motive (λ m → {fromMaybe A y m ≡ y : A}) in refl
+
+def pq-zero-not-suc : evidence Π (-n : Nat) → Π (e : {0 ≡ suc n : Nat}) → Empty :=
+  λ (-n : Nat) → λ (e : {0 ≡ suc n : Nat}) →
+    rewrite (sym Nat 0 (suc n) e) motive (λ z → ZeroTag z) in tt
+
+def entryKey-entry : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) →
+                              {entryKey A (entry k v) ≡ k : Nat} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → refl
+
+def entryVal-entry : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) →
+                              {entryVal A (entry k v) ≡ v : A} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → refl
+
+def isEmpty-empty : evidence Π (-A : Type) → {isEmpty A (empty A) ≡ true : Bool} :=
+  λ (-A : Type) → refl
+
+def isEmpty-insert : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                              {isEmpty A (insert A k v q) ≡ false : Bool} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → {isEmpty A (insert A k v t) ≡ false : Bool})
+      | pqEmpty => refl
+      | pqNode k2 v2 c2 _ =>
+          (match (compare k k2) motive (λ (o : Ordering) →
+             {isEmpty A (match o motive (λ _ → PQ A)
+               | lt => pqNode k v (pqNode k2 v2 c2 pqEmpty) pqEmpty
+               | eq => pqNode k v (pqNode k2 v2 c2 pqEmpty) pqEmpty
+               | gt => pqNode k2 v2 (pqNode k v pqEmpty c2) pqEmpty) ≡ false : Bool})
+            | lt => refl
+            | eq => refl
+            | gt => refl)
+
+def isEmpty-spec : evidence Π (-A : Type) → Π (q : PQ A) →
+                            IsEmptySpec A q (isEmpty A q) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → IsEmptySpec A t (isEmpty A t))
+      | pqEmpty => (refl, refl)
+      | pqNode k v _ _ => λ (eq : {just (entry k v) ≡ nothing : Maybe (Entry A)}) →
+          pq-nothing-not-just (Entry A) (entry k v)
+            (sym (Maybe (Entry A)) (just (entry k v)) nothing eq)
+
+def pq-append-nil : evidence Π (-A : Type) → Π (xs : List (Entry A)) →
+                             {pq-append A xs nil ≡ xs : List (Entry A)} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) →
+    match xs motive (λ (zs : List (Entry A)) → {pq-append A zs nil ≡ zs : List (Entry A)})
+      | nil => refl
+      | cons x rest =>
+          rewrite (pq-append-nil A rest) motive (λ w → {cons x w ≡ cons x rest : List (Entry A)}) in
+          refl
+
+def pq-append-assoc : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) → Π (zs : List (Entry A)) →
+                               {pq-append A (pq-append A xs ys) zs ≡ pq-append A xs (pq-append A ys zs) : List (Entry A)} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) → λ (zs : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → {pq-append A (pq-append A ws ys) zs ≡ pq-append A ws (pq-append A ys zs) : List (Entry A)})
+      | nil => refl
+      | cons x rest =>
+          rewrite (pq-append-assoc A rest ys zs)
+            motive (λ w → {cons x w ≡ cons x (pq-append A rest (pq-append A ys zs)) : List (Entry A)}) in
+          refl
+
+def pq-length-append : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                {length (Entry A) (pq-append A xs ys) ≡ plus (length (Entry A) xs) (length (Entry A) ys) : Nat} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → {length (Entry A) (pq-append A ws ys) ≡ plus (length (Entry A) ws) (length (Entry A) ys) : Nat})
+      | nil => refl
+      | cons _ rest =>
+          rewrite (pq-length-append A rest ys)
+            motive (λ w → {suc w ≡ suc (plus (length (Entry A) rest) (length (Entry A) ys)) : Nat}) in
+          refl
+
+def elem-append-split : evidence Π (-A : Type) → Π (x : Entry A) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                 Π (_ : Elem (Entry A) x (pq-append A xs ys)) →
+                                 Or (Elem (Entry A) x xs) (Elem (Entry A) x ys) :=
+  λ (-A : Type) → λ (x : Entry A) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Π (_ : Elem (Entry A) x (pq-append A ws ys)) → Or (Elem (Entry A) x ws) (Elem (Entry A) x ys))
+      | nil => λ (e : Elem (Entry A) x ys) → no e
+      | cons z zs => λ (e : Or {x ≡ z : Entry A} (Elem (Entry A) x (pq-append A zs ys))) →
+          (match e motive (λ _ → Or (Elem (Entry A) x (cons z zs)) (Elem (Entry A) x ys))
+            | yes eq => yes (yes eq)
+            | no tl =>
+                (match (elem-append-split A x zs ys tl) motive (λ _ → Or (Elem (Entry A) x (cons z zs)) (Elem (Entry A) x ys))
+                  | yes inL => yes (no inL)
+                  | no inR => no inR))
+
+-- ---------------------------------------------------------------------------
+-- Heap invariant proofs
+-- ---------------------------------------------------------------------------
+
+def allGe-mono : evidence Π (-A : Type) → Π (+a : Nat) → Π (+b : Nat) → Π (h : PQ A) →
+                          Π (_ : Le a b) → Π (_ : AllGe A b h) → AllGe A a h :=
+  λ (-A : Type) → λ (+a : Nat) → λ (+b : Nat) → λ (h : PQ A) →
+  λ (ab : Le a b) →
+    match h motive (λ (t : PQ A) → Π (_ : AllGe A b t) → AllGe A a t)
+      | pqEmpty => λ (_ : Unit) → tt
+      | pqNode k _ c s => λ (p : Le b k × (AllGe A b c × AllGe A b s)) →
+          let (bk, rest) = p in
+          let (gc, gs) = rest in
+          (le-trans a b k ab bk, (allGe-mono A a b c ab gc, allGe-mono A a b s ab gs))
+
+def empty-inv : evidence Π (-A : Type) → PQInv A (empty A) :=
+  λ (-A : Type) → tt
+
+def linkNodes-inv : evidence Π (-A : Type) →
+                             Π (+k1 : Nat) → Π (v1 : A) → Π (c1 : PQ A) →
+                             Π (+k2 : Nat) → Π (v2 : A) → Π (c2 : PQ A) →
+                             Π (_ : AllGe A k1 c1) → Π (_ : ForestInv A c1) →
+                             Π (_ : AllGe A k2 c2) → Π (_ : ForestInv A c2) →
+                             PQInv A (linkNodes A k1 v1 c1 k2 v2 c2) :=
+  λ (-A : Type) →
+  λ (+k1 : Nat) → λ (v1 : A) → λ (c1 : PQ A) →
+  λ (+k2 : Nat) → λ (v2 : A) → λ (c2 : PQ A) →
+  λ (g1 : AllGe A k1 c1) → λ (f1 : ForestInv A c1) →
+  λ (g2 : AllGe A k2 c2) → λ (f2 : ForestInv A c2) →
+    (match (compare k1 k2) motive (λ (o : Ordering) →
+       Π (_ : CompareAt k1 k2 o) →
+       PQInv A (match o motive (λ _ → PQ A)
+         | lt => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+         | eq => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+         | gt => pqNode k2 v2 (pqNode k1 v1 c1 c2) pqEmpty))
+      | lt => λ (h : Le (suc k1) k2) →
+          (refl, ((pq-le-weaken k1 k2 h, (allGe-mono A k1 k2 c2 (pq-le-weaken k1 k2 h) g2, g1)), (g2, (f2, f1))))
+      | eq => λ (h : {k1 ≡ k2 : Nat}) →
+          (refl, ((rewrite h motive (λ z → Le z k2) in le-refl k2,
+                   (allGe-mono A k1 k2 c2 (rewrite h motive (λ z → Le z k2) in le-refl k2) g2, g1)),
+                  (g2, (f2, f1))))
+      | gt => λ (h : Le (suc k2) k1) →
+          (refl, ((pq-le-weaken k2 k1 h, (allGe-mono A k2 k1 c1 (pq-le-weaken k2 k1 h) g1, g2)), (g1, (f1, f2)))))
+      (compare-sound k1 k2)
+
+def merge-inv : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) →
+                         Π (_ : PQInv A q1) → Π (_ : PQInv A q2) →
+                         PQInv A (merge A q1 q2) :=
+  λ (-A : Type) → λ (q1 : PQ A) → λ (q2 : PQ A) →
+    match q1 motive (λ (t1 : PQ A) → Π (_ : PQInv A t1) → Π (_ : PQInv A q2) → PQInv A (merge A t1 q2))
+      | pqEmpty => λ (_ : Unit) → λ (i2 : PQInv A q2) → i2
+      | pqNode k1 v1 c1 s1 => λ (i1 : {s1 ≡ pqEmpty : PQ A} × (AllGe A k1 c1 × ForestInv A c1)) →
+          let (_, gf1) = i1 in
+          let (g1, f1) = gf1 in
+          (match q2 motive (λ (t2 : PQ A) → Π (_ : PQInv A t2) → PQInv A (merge A (pqNode k1 v1 c1 s1) t2))
+            | pqEmpty => λ (_ : Unit) → (refl, (g1, f1))
+            | pqNode k2 v2 c2 s2 => λ (i2 : {s2 ≡ pqEmpty : PQ A} × (AllGe A k2 c2 × ForestInv A c2)) →
+                let (_, gf2) = i2 in
+                let (g2, f2) = gf2 in
+                linkNodes-inv A k1 v1 c1 k2 v2 c2 g1 f1 g2 f2)
+
+def insert-inv : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                          Π (_ : PQInv A q) → PQInv A (insert A k v q) :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    merge-inv A (pqNode k v pqEmpty pqEmpty) q (refl, (tt, tt)) iq
+
+def mergePairs-inv : evidence Π (-A : Type) → Π (fs : PQ A) →
+                              Π (_ : ForestInv A fs) → PQInv A (mergePairs A fs) :=
+  λ (-A : Type) → λ (fs : PQ A) →
+    match fs motive (λ (t : PQ A) → Π (_ : ForestInv A t) → PQInv A (mergePairs A t))
+      | pqEmpty => λ (_ : Unit) → tt
+      | pqNode k1 v1 c1 rest => λ (f : AllGe A k1 c1 × (ForestInv A c1 × ForestInv A rest)) →
+          let (g1, fr) = f in
+          let (fc1, frest) = fr in
+          (match rest motive (λ (r : PQ A) → Π (_ : ForestInv A r) → PQInv A (mergePairs A (pqNode k1 v1 c1 r)))
+            | pqEmpty => λ (_ : Unit) → (refl, (g1, fc1))
+            | pqNode k2 v2 c2 rest2 => λ (fr2 : AllGe A k2 c2 × (ForestInv A c2 × ForestInv A rest2)) →
+                let (g2, fc2r) = fr2 in
+                let (fc2, frest2) = fc2r in
+                merge-inv A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2)
+                  (linkNodes-inv A k1 v1 c1 k2 v2 c2 g1 fc1 g2 fc2)
+                  (mergePairs-inv A rest2 frest2)) frest
+
+def deleteMin-inv : evidence Π (-A : Type) → Π (q : PQ A) →
+                             Π (_ : PQInv A q) → PQInv A (deleteMin A q) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → Π (_ : PQInv A t) → PQInv A (deleteMin A t))
+      | pqEmpty => λ (_ : Unit) → tt
+      | pqNode k _ c s => λ (iq : {s ≡ pqEmpty : PQ A} × (AllGe A k c × ForestInv A c)) →
+          let (_, gf) = iq in
+          let (_, fc) = gf in
+          mergePairs-inv A c fc
+
+-- ---------------------------------------------------------------------------
+-- Minimum property proofs
+-- ---------------------------------------------------------------------------
+
+def allGe-elem : evidence Π (-A : Type) → Π (+b : Nat) → Π (h : PQ A) → Π (e : Entry A) →
+                          Π (_ : AllGe A b h) → Π (_ : Elem (Entry A) e (toList A h)) →
+                          Le b (entryKey A e) :=
+  λ (-A : Type) → λ (+b : Nat) → λ (h : PQ A) → λ (e : Entry A) →
+    match h motive (λ (t : PQ A) → Π (_ : AllGe A b t) → Π (_ : Elem (Entry A) e (toList A t)) → Le b (entryKey A e))
+      | pqEmpty => λ (_ : Unit) → λ (el : Empty) → matchEmpty el motive (λ _ → Le b (entryKey A e))
+      | pqNode k v c s => λ (g : Le b k × (AllGe A b c × AllGe A b s)) →
+          let (bk, gcs) = g in
+          let (gc, gs) = gcs in
+          λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append A (toList A c) (toList A s)))) →
+            (match el motive (λ _ → Le b (entryKey A e))
+              | yes eq => rewrite eq motive (λ z → Le b (entryKey A z)) in bk
+              | no tl =>
+                  (match (elem-append-split A e (toList A c) (toList A s) tl) motive (λ _ → Le b (entryKey A e))
+                    | yes inC => allGe-elem A b c e gc inC
+                    | no inS => allGe-elem A b s e gs inS))
+
+def findMin-min : evidence Π (-A : Type) → Π (q : PQ A) →
+                           Π (_ : PQInv A q) → FindMinMin A q (findMin A q) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → Π (_ : PQInv A t) → FindMinMin A t (findMin A t))
+      | pqEmpty => λ (_ : Unit) → refl
+      | pqNode k v c s => λ (iq : {s ≡ pqEmpty : PQ A} × (AllGe A k c × ForestInv A c)) →
+          let (se, gf) = iq in
+          let (gc, _) = gf in
+          (yes refl,
+           λ (e : Entry A) →
+           λ (el : Or {e ≡ entry k v : Entry A} (Elem (Entry A) e (pq-append A (toList A c) (toList A s)))) →
+             (match el motive (λ _ → Le k (entryKey A e))
+               | yes eq => rewrite eq motive (λ z → Le k (entryKey A z)) in le-refl k
+               | no tl =>
+                   (match (elem-append-split A e (toList A c) (toList A s) tl) motive (λ _ → Le k (entryKey A e))
+                     | yes inC => allGe-elem A k c e gc inC
+                     | no inS =>
+                         matchEmpty (rewrite (sym (PQ A) s pqEmpty se) motive (λ u → Elem (Entry A) e (toList A u)) in inS)
+                           motive (λ _ → Le k (entryKey A e)))))
+
+def findMin-le : evidence Π (-A : Type) → Π (q : PQ A) → Π (minE : Entry A) → Π (e : Entry A) →
+                          Π (_ : PQInv A q) →
+                          Π (_ : {findMin A q ≡ just minE : Maybe (Entry A)}) →
+                          Π (_ : Elem (Entry A) e (toList A q)) →
+                          Le (entryKey A minE) (entryKey A e) :=
+  λ (-A : Type) → λ (q : PQ A) → λ (minE : Entry A) → λ (e : Entry A) →
+  λ (iq : PQInv A q) → λ (eq : {findMin A q ≡ just minE : Maybe (Entry A)}) →
+  λ (el : Elem (Entry A) e (toList A q)) →
+    (match (findMin A q) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : FindMinMin A q m) → Π (_ : {m ≡ just minE : Maybe (Entry A)}) →
+       Le (entryKey A minE) (entryKey A e))
+      | nothing => λ (_ : {toList A q ≡ nil : List (Entry A)}) →
+          λ (h : {nothing ≡ just minE : Maybe (Entry A)}) →
+            matchEmpty (pq-nothing-not-just (Entry A) minE h) motive (λ _ → Le (entryKey A minE) (entryKey A e))
+      | just x => λ (fm : Elem (Entry A) x (toList A q) ×
+                          (Π (y : Entry A) → Π (_ : Elem (Entry A) y (toList A q)) →
+                            Le (entryKey A x) (entryKey A y))) →
+          λ (h : {just x ≡ just minE : Maybe (Entry A)}) →
+            let (_, leAll) = fm in
+            rewrite (sym (Entry A) x minE (pq-just-inj (Entry A) x minE h))
+              motive (λ z → Le (entryKey A z) (entryKey A e)) in
+            leAll e el)
+      (findMin-min A q iq) eq
+
+-- ---------------------------------------------------------------------------
+-- Permutation algebra
+-- ---------------------------------------------------------------------------
+
+def perm-nil : evidence Π (-B : Type) → Perm B nil nil :=
+  λ (-B : Type) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pNil tt
+
+def perm-skip : evidence Π (-B : Type) → Π (x : B) → Π (-xs : List B) → Π (-ys : List B) →
+                         Π (_ : Perm B xs ys) → Perm B (cons x xs) (cons x ys) :=
+  λ (-B : Type) → λ (x : B) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pSkip x xs ys (p R pNil pSkip pSwap pTrans)
+
+def perm-swap : evidence Π (-B : Type) → Π (x : B) → Π (y : B) → Π (-xs : List B) →
+                         Perm B (cons y (cons x xs)) (cons x (cons y xs)) :=
+  λ (-B : Type) → λ (x : B) → λ (y : B) → λ (-xs : List B) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pSwap x y xs
+
+def perm-trans : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) → Π (-zs : List B) →
+                          Π (_ : Perm B xs ys) → Π (_ : Perm B ys zs) → Perm B xs zs :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (-zs : List B) →
+  λ (p1 : Perm B xs ys) → λ (p2 : Perm B ys zs) →
+  λ (-R : Π (_ : List B) → Π (_ : List B) → Type) →
+  λ (+pNil : Π (_ : Unit) → R nil nil) →
+  λ (+pSkip : Π (a : B) → Π (-as : List B) → Π (-bs : List B) → R as bs → R (cons a as) (cons a bs)) →
+  λ (+pSwap : Π (a : B) → Π (b : B) → Π (-as : List B) → R (cons b (cons a as)) (cons a (cons b as))) →
+  λ (+pTrans : Π (-as : List B) → Π (-bs : List B) → Π (-cs : List B) → R as bs → R bs cs → R as cs) →
+    pTrans xs ys zs (p1 R pNil pSkip pSwap pTrans) (p2 R pNil pSkip pSwap pTrans)
+
+def perm-refl : evidence Π (-B : Type) → Π (xs : List B) → Perm B xs xs :=
+  λ (-B : Type) → λ (xs : List B) →
+    match xs motive (λ (zs : List B) → Perm B zs zs)
+      | nil => perm-nil B
+      | cons x rest => perm-skip B x rest rest (perm-refl B rest)
+
+def perm-sym : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) →
+                        Π (_ : Perm B xs ys) → Perm B ys xs :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → Perm B vs us)
+      (λ (_ : Unit) → perm-nil B)
+      (λ (a : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : Perm B bs as) → perm-skip B a bs as ih)
+      (λ (a : B) → λ (b : B) → λ (-as : List B) → perm-swap B b a as)
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) → λ (ih1 : Perm B bs as) → λ (ih2 : Perm B cs bs) →
+        perm-trans B cs bs as ih2 ih1)
+
+def perm-elem : evidence Π (-B : Type) → Π (-x : B) → Π (-xs : List B) → Π (-ys : List B) →
+                         Π (_ : Perm B xs ys) → Π (_ : Elem B x xs) → Elem B x ys :=
+  λ (-B : Type) → λ (-x : B) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → Π (_ : Elem B x us) → Elem B x vs)
+      (λ (_ : Unit) → λ (e : Empty) → e)
+      (λ (a : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : Π (_ : Elem B x as) → Elem B x bs) →
+        λ (e : Or {x ≡ a : B} (Elem B x as)) →
+          (match e motive (λ _ → Or {x ≡ a : B} (Elem B x bs))
+            | yes eq => yes eq
+            | no tl => no (ih tl)))
+      (λ (a : B) → λ (b : B) → λ (-as : List B) →
+        λ (e : Or {x ≡ b : B} (Or {x ≡ a : B} (Elem B x as))) →
+          (match e motive (λ _ → Or {x ≡ a : B} (Or {x ≡ b : B} (Elem B x as)))
+            | yes eb => no (yes eb)
+            | no rest =>
+                (match rest motive (λ _ → Or {x ≡ a : B} (Or {x ≡ b : B} (Elem B x as)))
+                  | yes ea => yes ea
+                  | no tl => no (no tl))))
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
+        λ (ih1 : Π (_ : Elem B x as) → Elem B x bs) →
+        λ (ih2 : Π (_ : Elem B x bs) → Elem B x cs) →
+        λ (e : Elem B x as) → ih2 (ih1 e))
+
+def perm-length : evidence Π (-B : Type) → Π (-xs : List B) → Π (-ys : List B) →
+                           Π (_ : Perm B xs ys) → {length B xs ≡ length B ys : Nat} :=
+  λ (-B : Type) → λ (-xs : List B) → λ (-ys : List B) → λ (p : Perm B xs ys) →
+    p (λ (us : List B) → λ (vs : List B) → {length B us ≡ length B vs : Nat})
+      (λ (_ : Unit) → refl)
+      (λ (_ : B) → λ (-as : List B) → λ (-bs : List B) → λ (ih : {length B as ≡ length B bs : Nat}) →
+        cong Nat Nat (λ (n : Nat) → suc n) (length B as) (length B bs) ih)
+      (λ (_ : B) → λ (_ : B) → λ (-as : List B) → refl)
+      (λ (-as : List B) → λ (-bs : List B) → λ (-cs : List B) →
+        λ (ih1 : {length B as ≡ length B bs : Nat}) → λ (ih2 : {length B bs ≡ length B cs : Nat}) →
+        rewrite ih1 motive (λ n → {n ≡ length B cs : Nat}) in ih2)
+
+def perm-append-left : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (-ys : List (Entry A)) → Π (-zs : List (Entry A)) →
+                                Π (_ : Perm (Entry A) ys zs) → Perm (Entry A) (pq-append A xs ys) (pq-append A xs zs) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (-ys : List (Entry A)) → λ (-zs : List (Entry A)) → λ (p : Perm (Entry A) ys zs) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (pq-append A ws ys) (pq-append A ws zs))
+      | nil => p
+      | cons x rest =>
+          perm-skip (Entry A) x (pq-append A rest ys) (pq-append A rest zs)
+            (perm-append-left A rest ys zs p)
+
+def perm-append-right : evidence Π (-A : Type) → Π (-xs : List (Entry A)) → Π (-ys : List (Entry A)) → Π (zs : List (Entry A)) →
+                                 Π (_ : Perm (Entry A) xs ys) → Perm (Entry A) (pq-append A xs zs) (pq-append A ys zs) :=
+  λ (-A : Type) → λ (-xs : List (Entry A)) → λ (-ys : List (Entry A)) → λ (zs : List (Entry A)) → λ (p : Perm (Entry A) xs ys) →
+    (p (λ (us : List (Entry A)) → λ (vs : List (Entry A)) → Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A us ws) (pq-append A vs ws))
+      (λ (_ : Unit) → λ (ws : List (Entry A)) → perm-refl (Entry A) ws)
+      (λ (a : Entry A) → λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) →
+        λ (ih : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A as ws) (pq-append A bs ws)) →
+        λ (ws : List (Entry A)) → perm-skip (Entry A) a (pq-append A as ws) (pq-append A bs ws) (ih ws))
+      (λ (a : Entry A) → λ (b : Entry A) → λ (-as : List (Entry A)) →
+        λ (ws : List (Entry A)) → perm-swap (Entry A) a b (pq-append A as ws))
+      (λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) → λ (-cs : List (Entry A)) →
+        λ (ih1 : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A as ws) (pq-append A bs ws)) →
+        λ (ih2 : Π (ws : List (Entry A)) → Perm (Entry A) (pq-append A bs ws) (pq-append A cs ws)) →
+        λ (ws : List (Entry A)) →
+          perm-trans (Entry A) (pq-append A as ws) (pq-append A bs ws) (pq-append A cs ws) (ih1 ws) (ih2 ws))) zs
+
+def perm-append : evidence Π (-A : Type) →
+                           Π (-xs1 : List (Entry A)) → Π (ys1 : List (Entry A)) →
+                           Π (xs2 : List (Entry A)) → Π (-ys2 : List (Entry A)) →
+                           Π (_ : Perm (Entry A) xs1 ys1) → Π (_ : Perm (Entry A) xs2 ys2) →
+                           Perm (Entry A) (pq-append A xs1 xs2) (pq-append A ys1 ys2) :=
+  λ (-A : Type) →
+  λ (-xs1 : List (Entry A)) → λ (ys1 : List (Entry A)) →
+  λ (xs2 : List (Entry A)) → λ (-ys2 : List (Entry A)) →
+  λ (p1 : Perm (Entry A) xs1 ys1) → λ (p2 : Perm (Entry A) xs2 ys2) →
+    perm-trans (Entry A) (pq-append A xs1 xs2) (pq-append A ys1 xs2) (pq-append A ys1 ys2)
+      (perm-append-right A xs1 ys1 xs2 p1)
+      (perm-append-left A ys1 xs2 ys2 p2)
+
+def perm-middle : evidence Π (-A : Type) → Π (x : Entry A) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                           Perm (Entry A) (cons x (pq-append A xs ys)) (pq-append A xs (cons x ys)) :=
+  λ (-A : Type) → λ (x : Entry A) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (cons x (pq-append A ws ys)) (pq-append A ws (cons x ys)))
+      | nil => perm-refl (Entry A) (cons x ys)
+      | cons a as =>
+          perm-trans (Entry A)
+            (cons x (cons a (pq-append A as ys)))
+            (cons a (cons x (pq-append A as ys)))
+            (cons a (pq-append A as (cons x ys)))
+            (perm-swap (Entry A) a x (pq-append A as ys))
+            (perm-skip (Entry A) a (cons x (pq-append A as ys)) (pq-append A as (cons x ys))
+              (perm-middle A x as ys))
+
+def perm-append-comm : evidence Π (-A : Type) → Π (xs : List (Entry A)) → Π (ys : List (Entry A)) →
+                                Perm (Entry A) (pq-append A xs ys) (pq-append A ys xs) :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+    match xs motive (λ (ws : List (Entry A)) → Perm (Entry A) (pq-append A ws ys) (pq-append A ys ws))
+      | nil =>
+          rewrite (pq-append-nil A ys)
+            motive (λ w → Perm (Entry A) ys w) in
+          perm-refl (Entry A) ys
+      | cons x rest =>
+          perm-trans (Entry A)
+            (cons x (pq-append A rest ys))
+            (cons x (pq-append A ys rest))
+            (pq-append A ys (cons x rest))
+            (perm-skip (Entry A) x (pq-append A rest ys) (pq-append A ys rest) (perm-append-comm A rest ys))
+            (perm-middle A x ys rest)
+
+-- Proof-only key multiplicity on entry lists, connected to Perm.
+def countKeyStep : evidence Π (o : Ordering) → Π (n : Nat) → Nat :=
+  λ (o : Ordering) → λ (n : Nat) →
+    match o motive (λ _ → Nat)
+      | lt => n
+      | eq => suc n
+      | gt => n
+
+def countKey : evidence Π (-A : Type) → Π (+k : Nat) → Π (xs : List (Entry A)) → Nat :=
+  λ (-A : Type) → λ (+k : Nat) → λ (xs : List (Entry A)) →
+    match xs motive (λ _ → Nat)
+      | nil => 0
+      | cons e rest => countKeyStep (compare k (entryKey A e)) (countKey A k rest)
+
+def countKeyStep-comm : evidence Π (o1 : Ordering) → Π (o2 : Ordering) → Π (-n : Nat) →
+                                 {countKeyStep o1 (countKeyStep o2 n) ≡ countKeyStep o2 (countKeyStep o1 n) : Nat} :=
+  λ (o1 : Ordering) → λ (o2 : Ordering) → λ (-n : Nat) →
+    match o1 motive (λ (a : Ordering) → {countKeyStep a (countKeyStep o2 n) ≡ countKeyStep o2 (countKeyStep a n) : Nat})
+      | lt =>
+          (match o2 motive (λ (b : Ordering) → {countKeyStep lt (countKeyStep b n) ≡ countKeyStep b (countKeyStep lt n) : Nat})
+            | lt => refl
+            | eq => refl
+            | gt => refl)
+      | eq =>
+          (match o2 motive (λ (b : Ordering) → {countKeyStep eq (countKeyStep b n) ≡ countKeyStep b (countKeyStep eq n) : Nat})
+            | lt => refl
+            | eq => refl
+            | gt => refl)
+      | gt =>
+          (match o2 motive (λ (b : Ordering) → {countKeyStep gt (countKeyStep b n) ≡ countKeyStep b (countKeyStep gt n) : Nat})
+            | lt => refl
+            | eq => refl
+            | gt => refl)
+
+def perm-countKey : evidence Π (-A : Type) → Π (+k : Nat) →
+                             Π (-xs : List (Entry A)) → Π (-ys : List (Entry A)) →
+                             Π (_ : Perm (Entry A) xs ys) →
+                             {countKey A k xs ≡ countKey A k ys : Nat} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (-xs : List (Entry A)) → λ (-ys : List (Entry A)) →
+  λ (p : Perm (Entry A) xs ys) →
+    p (λ (us : List (Entry A)) → λ (vs : List (Entry A)) → {countKey A k us ≡ countKey A k vs : Nat})
+      (λ (_ : Unit) → refl)
+      (λ (x : Entry A) → λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) →
+        λ (ih : {countKey A k as ≡ countKey A k bs : Nat}) →
+        cong Nat Nat (λ (n : Nat) → countKeyStep (compare k (entryKey A x)) n)
+          (countKey A k as) (countKey A k bs) ih)
+      (λ (x : Entry A) → λ (y : Entry A) → λ (-as : List (Entry A)) →
+        countKeyStep-comm (compare k (entryKey A y)) (compare k (entryKey A x)) (countKey A k as))
+      (λ (-as : List (Entry A)) → λ (-bs : List (Entry A)) → λ (-cs : List (Entry A)) →
+        λ (ih1 : {countKey A k as ≡ countKey A k bs : Nat}) →
+        λ (ih2 : {countKey A k bs ≡ countKey A k cs : Nat}) →
+        rewrite ih1 motive (λ n → {n ≡ countKey A k cs : Nat}) in ih2)
+
+-- ---------------------------------------------------------------------------
+-- Priority queue permutation proofs
+-- ---------------------------------------------------------------------------
+
+def linkNodes-perm : evidence Π (-A : Type) →
+                              Π (+k1 : Nat) → Π (v1 : A) → Π (c1 : PQ A) →
+                              Π (+k2 : Nat) → Π (v2 : A) → Π (c2 : PQ A) →
+                              Perm (Entry A)
+                                (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                                (pq-append A
+                                  (cons (entry k1 v1) (toList A c1))
+                                  (cons (entry k2 v2) (toList A c2))) :=
+  λ (-A : Type) →
+  λ (+k1 : Nat) → λ (v1 : A) → λ (c1 : PQ A) →
+  λ (+k2 : Nat) → λ (v2 : A) → λ (c2 : PQ A) →
+    match (compare k1 k2) motive (λ (o : Ordering) →
+       Perm (Entry A)
+         (toList A (match o motive (λ _ → PQ A)
+           | lt => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+           | eq => pqNode k1 v1 (pqNode k2 v2 c2 c1) pqEmpty
+           | gt => pqNode k2 v2 (pqNode k1 v1 c1 c2) pqEmpty))
+         (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))))
+      | lt =>
+          rewrite (pq-append-nil A (pq-append A (toList A c2) (toList A c1)))
+            motive (λ w → Perm (Entry A)
+              (cons (entry k1 v1) (cons (entry k2 v2) w))
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+          perm-skip (Entry A) (entry k1 v1)
+            (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+            (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+            (perm-trans (Entry A)
+              (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (perm-skip (Entry A) (entry k2 v2)
+                (pq-append A (toList A c2) (toList A c1))
+                (pq-append A (toList A c1) (toList A c2))
+                (perm-append-comm A (toList A c2) (toList A c1)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
+      | eq =>
+          rewrite (pq-append-nil A (pq-append A (toList A c2) (toList A c1)))
+            motive (λ w → Perm (Entry A)
+              (cons (entry k1 v1) (cons (entry k2 v2) w))
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+          perm-skip (Entry A) (entry k1 v1)
+            (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+            (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+            (perm-trans (Entry A)
+              (cons (entry k2 v2) (pq-append A (toList A c2) (toList A c1)))
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (perm-skip (Entry A) (entry k2 v2)
+                (pq-append A (toList A c2) (toList A c1))
+                (pq-append A (toList A c1) (toList A c2))
+                (perm-append-comm A (toList A c2) (toList A c1)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
+      | gt =>
+          rewrite (pq-append-nil A (pq-append A (toList A c1) (toList A c2)))
+            motive (λ w → Perm (Entry A)
+              (cons (entry k2 v2) (cons (entry k1 v1) w))
+              (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))) in
+          perm-trans (Entry A)
+            (cons (entry k2 v2) (cons (entry k1 v1) (pq-append A (toList A c1) (toList A c2))))
+            (cons (entry k1 v1) (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2))))
+            (cons (entry k1 v1) (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2))))
+            (perm-swap (Entry A) (entry k1 v1) (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+            (perm-skip (Entry A) (entry k1 v1)
+              (cons (entry k2 v2) (pq-append A (toList A c1) (toList A c2)))
+              (pq-append A (toList A c1) (cons (entry k2 v2) (toList A c2)))
+              (perm-middle A (entry k2 v2) (toList A c1) (toList A c2)))
+
+def merge-perm : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) →
+                          Π (_ : PQInv A q1) → Π (_ : PQInv A q2) →
+                          Perm (Entry A) (toList A (merge A q1 q2))
+                            (pq-append A (toList A q1) (toList A q2)) :=
+  λ (-A : Type) → λ (q1 : PQ A) → λ (q2 : PQ A) →
+    match q1 motive (λ (t1 : PQ A) → Π (_ : PQInv A t1) → Π (_ : PQInv A q2) →
+       Perm (Entry A) (toList A (merge A t1 q2)) (pq-append A (toList A t1) (toList A q2)))
+      | pqEmpty => λ (_ : Unit) → λ (_ : PQInv A q2) → perm-refl (Entry A) (toList A q2)
+      | pqNode k1 v1 c1 s1 => λ (i1 : {s1 ≡ pqEmpty : PQ A} × (AllGe A k1 c1 × ForestInv A c1)) →
+          let (se1, _) = i1 in
+          (match q2 motive (λ (t2 : PQ A) → Π (_ : PQInv A t2) →
+             Perm (Entry A) (toList A (merge A (pqNode k1 v1 c1 s1) t2))
+               (pq-append A (toList A (pqNode k1 v1 c1 s1)) (toList A t2)))
+            | pqEmpty => λ (_ : Unit) →
+                rewrite se1 motive (λ u →
+                  Perm (Entry A)
+                    (cons (entry k1 v1) (pq-append A (toList A c1) nil))
+                    (cons (entry k1 v1) (pq-append A (pq-append A (toList A c1) (toList A u)) nil))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w →
+                  Perm (Entry A) (cons (entry k1 v1) w) (cons (entry k1 v1) (pq-append A w nil))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w →
+                  Perm (Entry A) (cons (entry k1 v1) (toList A c1)) (cons (entry k1 v1) w)) in
+                perm-refl (Entry A) (cons (entry k1 v1) (toList A c1))
+            | pqNode k2 v2 c2 s2 => λ (i2 : {s2 ≡ pqEmpty : PQ A} × (AllGe A k2 c2 × ForestInv A c2)) →
+                let (se2, _) = i2 in
+                rewrite se1 motive (λ u1 →
+                  Perm (Entry A)
+                    (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                    (pq-append A
+                      (cons (entry k1 v1) (pq-append A (toList A c1) (toList A u1)))
+                      (cons (entry k2 v2) (pq-append A (toList A c2) (toList A s2))))) in
+                rewrite se2 motive (λ u2 →
+                  Perm (Entry A)
+                    (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                    (pq-append A
+                      (cons (entry k1 v1) (pq-append A (toList A c1) nil))
+                      (cons (entry k2 v2) (pq-append A (toList A c2) (toList A u2))))) in
+                rewrite (pq-append-nil A (toList A c1)) motive (λ w1 →
+                  Perm (Entry A)
+                    (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                    (pq-append A
+                      (cons (entry k1 v1) w1)
+                      (cons (entry k2 v2) (pq-append A (toList A c2) nil)))) in
+                rewrite (pq-append-nil A (toList A c2)) motive (λ w2 →
+                  Perm (Entry A)
+                    (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) w2))) in
+                linkNodes-perm A k1 v1 c1 k2 v2 c2)
+
+def insert-perm : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                           Π (_ : PQInv A q) →
+                           Perm (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q)) :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    merge-perm A (pqNode k v pqEmpty pqEmpty) q (refl, (tt, tt)) iq
+
+def mergePairs-perm : evidence Π (-A : Type) → Π (fs : PQ A) →
+                               Π (_ : ForestInv A fs) →
+                               Perm (Entry A) (toList A (mergePairs A fs)) (toList A fs) :=
+  λ (-A : Type) → λ (fs : PQ A) →
+    match fs motive (λ (t : PQ A) → Π (_ : ForestInv A t) → Perm (Entry A) (toList A (mergePairs A t)) (toList A t))
+      | pqEmpty => λ (_ : Unit) → perm-nil (Entry A)
+      | pqNode k1 v1 c1 rest => λ (f : AllGe A k1 c1 × (ForestInv A c1 × ForestInv A rest)) →
+          let (g1, fr) = f in
+          let (fc1, frest) = fr in
+          (match rest motive (λ (r : PQ A) → Π (_ : ForestInv A r) →
+             Perm (Entry A) (toList A (mergePairs A (pqNode k1 v1 c1 r))) (toList A (pqNode k1 v1 c1 r)))
+            | pqEmpty => λ (_ : Unit) → perm-refl (Entry A) (toList A (pqNode k1 v1 c1 pqEmpty))
+            | pqNode k2 v2 c2 rest2 => λ (fr2 : AllGe A k2 c2 × (ForestInv A c2 × ForestInv A rest2)) →
+                let (g2, fc2r) = fr2 in
+                let (fc2, frest2) = fc2r in
+                rewrite (sym (List (Entry A))
+                  (pq-append A
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                    (toList A rest2))
+                  (cons (entry k1 v1) (pq-append A (toList A c1)
+                    (cons (entry k2 v2) (pq-append A (toList A c2) (toList A rest2)))))
+                  (pq-append-assoc A (cons (entry k1 v1) (toList A c1))
+                    (cons (entry k2 v2) (toList A c2)) (toList A rest2)))
+                  motive (λ w → Perm (Entry A) (toList A (merge A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2))) w) in
+                perm-trans (Entry A)
+                  (toList A (merge A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2)))
+                  (pq-append A (toList A (linkNodes A k1 v1 c1 k2 v2 c2)) (toList A (mergePairs A rest2)))
+                  (pq-append A
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                    (toList A rest2))
+                  (merge-perm A (linkNodes A k1 v1 c1 k2 v2 c2) (mergePairs A rest2)
+                    (linkNodes-inv A k1 v1 c1 k2 v2 c2 g1 fc1 g2 fc2)
+                    (mergePairs-inv A rest2 frest2))
+                  (perm-append A
+                    (toList A (linkNodes A k1 v1 c1 k2 v2 c2))
+                    (pq-append A (cons (entry k1 v1) (toList A c1)) (cons (entry k2 v2) (toList A c2)))
+                    (toList A (mergePairs A rest2))
+                    (toList A rest2)
+                    (linkNodes-perm A k1 v1 c1 k2 v2 c2)
+                    (mergePairs-perm A rest2 frest2))) frest
+
+def deleteMin-perm : evidence Π (-A : Type) → Π (q : PQ A) →
+                              Π (_ : PQInv A q) → DeleteMinPerm A q (findMin A q) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → Π (_ : PQInv A t) → DeleteMinPerm A t (findMin A t))
+      | pqEmpty => λ (_ : Unit) → (refl, refl)
+      | pqNode k v c s => λ (iq : {s ≡ pqEmpty : PQ A} × (AllGe A k c × ForestInv A c)) →
+          let (se, gf) = iq in
+          let (_, fc) = gf in
+          rewrite se motive (λ u →
+            Perm (Entry A)
+              (cons (entry k v) (toList A (mergePairs A c)))
+              (cons (entry k v) (pq-append A (toList A c) (toList A u)))) in
+          rewrite (pq-append-nil A (toList A c)) motive (λ w →
+            Perm (Entry A) (cons (entry k v) (toList A (mergePairs A c))) (cons (entry k v) w)) in
+          perm-skip (Entry A) (entry k v) (toList A (mergePairs A c)) (toList A c)
+            (mergePairs-perm A c fc)
+
+def insert-deleteMin-perm : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                                     Π (_ : PQInv A q) →
+                                     InsertDeleteMinPerm A k v q (findMin A (insert A k v q)) :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A (insert A k v q)) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : DeleteMinPerm A (insert A k v q) m) →
+       InsertDeleteMinPerm A k v q m)
+      | nothing => λ (dm : {deleteMin A (insert A k v q) ≡ empty A : PQ A} × {toList A (insert A k v q) ≡ nil : List (Entry A)}) →
+          let (_, isNil) = dm in
+          pq-zero-not-suc (length (Entry A) (toList A q))
+            (rewrite (sym (List (Entry A)) (toList A (insert A k v q)) nil isNil)
+               motive (λ w → {length (Entry A) w ≡ suc (length (Entry A) (toList A q)) : Nat}) in
+             perm-length (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q))
+               (insert-perm A k v q iq))
+      | just minE => λ (dm : Perm (Entry A) (cons minE (toList A (deleteMin A (insert A k v q)))) (toList A (insert A k v q))) →
+          perm-trans (Entry A)
+            (cons minE (toList A (deleteMin A (insert A k v q))))
+            (toList A (insert A k v q))
+            (cons (entry k v) (toList A q))
+            dm
+            (insert-perm A k v q iq))
+      (deleteMin-perm A (insert A k v q) (insert-inv A k v q iq))
+
+-- Count-based multiset corollary of insert-deleteMin-perm for any probed key x.
+def InsertDeleteMinCount : spec Π (-A : Type) → Π (+x : Nat) → Π (+k : Nat) → Π (v : A) →
+                                Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) → λ (+x : Nat) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => Empty
+      | just minE =>
+          {countKey A x (cons minE (toList A (deleteMin A (insert A k v q))))
+           ≡ countKey A x (cons (entry k v) (toList A q)) : Nat}
+
+def insert-deleteMin-countKey : evidence Π (-A : Type) → Π (+x : Nat) → Π (+k : Nat) → Π (v : A) →
+                                         Π (q : PQ A) → Π (_ : PQInv A q) →
+                                         InsertDeleteMinCount A x k v q (findMin A (insert A k v q)) :=
+  λ (-A : Type) → λ (+x : Nat) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A (insert A k v q)) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : InsertDeleteMinPerm A k v q m) → InsertDeleteMinCount A x k v q m)
+      | nothing => λ (e : Empty) → e
+      | just minE => λ (p : Perm (Entry A) (cons minE (toList A (deleteMin A (insert A k v q)))) (cons (entry k v) (toList A q))) →
+          perm-countKey A x
+            (cons minE (toList A (deleteMin A (insert A k v q))))
+            (cons (entry k v) (toList A q))
+            p)
+      (insert-deleteMin-perm A k v q iq)
+
+-- Combined specification for popMin.
+def popMin-spec : evidence Π (-A : Type) → Π (q : PQ A) →
+                           Π (_ : PQInv A q) → PopMinSpec A q (popMin A q) :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → Π (_ : PQInv A t) → PopMinSpec A t (popMin A t))
+      | pqEmpty => λ (_ : Unit) → refl
+      | pqNode k v c s => λ (iq : {s ≡ pqEmpty : PQ A} × (AllGe A k c × ForestInv A c)) →
+          let (_, gf) = iq in
+          let (_, fc) = gf in
+          (mergePairs-inv A c fc,
+           (deleteMin-perm A (pqNode k v c s) iq,
+            findMin-min A (pqNode k v c s) iq))
+
+def findMin-insert-le : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                                 Π (_ : PQInv A q) →
+                                 FindMinInsertLe A k v q (findMin A (insert A k v q)) :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A (insert A k v q)) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : {findMin A (insert A k v q) ≡ m : Maybe (Entry A)}) →
+       Π (_ : FindMinMin A (insert A k v q) m) →
+       FindMinInsertLe A k v q m)
+      | nothing => λ (_ : {findMin A (insert A k v q) ≡ nothing : Maybe (Entry A)}) →
+          λ (isNil : {toList A (insert A k v q) ≡ nil : List (Entry A)}) →
+          pq-zero-not-suc (length (Entry A) (toList A q))
+            (rewrite (sym (List (Entry A)) (toList A (insert A k v q)) nil isNil)
+               motive (λ w → {length (Entry A) w ≡ suc (length (Entry A) (toList A q)) : Nat}) in
+             perm-length (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q))
+               (insert-perm A k v q iq))
+      | just minE => λ (eq : {findMin A (insert A k v q) ≡ just minE : Maybe (Entry A)}) →
+          λ (_ : Elem (Entry A) minE (toList A (insert A k v q)) ×
+                 (Π (e : Entry A) → Π (_ : Elem (Entry A) e (toList A (insert A k v q))) →
+                   Le (entryKey A minE) (entryKey A e))) →
+          (findMin-le A (insert A k v q) minE (entry k v) (insert-inv A k v q iq) eq
+             (perm-elem (Entry A) (entry k v)
+               (cons (entry k v) (toList A q)) (toList A (insert A k v q))
+               (perm-sym (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q))
+                 (insert-perm A k v q iq))
+               (yes refl)),
+           λ (e : Entry A) → λ (el : Elem (Entry A) e (toList A q)) →
+             findMin-le A (insert A k v q) minE e (insert-inv A k v q iq) eq
+               (perm-elem (Entry A) e
+                 (cons (entry k v) (toList A q)) (toList A (insert A k v q))
+                 (perm-sym (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q))
+                   (insert-perm A k v q iq))
+                 (no el))))
+      refl (findMin-min A (insert A k v q) (insert-inv A k v q iq))
+
+-- Every entry remaining after deleteMin has key ≥ the removed minimum's key.
+def findMin-le-deleteMin : evidence Π (-A : Type) → Π (q : PQ A) → Π (minE : Entry A) → Π (e : Entry A) →
+                                    Π (_ : PQInv A q) →
+                                    Π (_ : {findMin A q ≡ just minE : Maybe (Entry A)}) →
+                                    Π (_ : Elem (Entry A) e (toList A (deleteMin A q))) →
+                                    Le (entryKey A minE) (entryKey A e) :=
+  λ (-A : Type) → λ (q : PQ A) → λ (minE : Entry A) → λ (e : Entry A) →
+  λ (iq : PQInv A q) → λ (eq : {findMin A q ≡ just minE : Maybe (Entry A)}) →
+  λ (el : Elem (Entry A) e (toList A (deleteMin A q))) →
+    (match (findMin A q) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : DeleteMinPerm A q m) → Π (_ : {m ≡ just minE : Maybe (Entry A)}) →
+       Le (entryKey A minE) (entryKey A e))
+      | nothing => λ (_ : {deleteMin A q ≡ empty A : PQ A} × {toList A q ≡ nil : List (Entry A)}) →
+          λ (h : {nothing ≡ just minE : Maybe (Entry A)}) →
+            matchEmpty (pq-nothing-not-just (Entry A) minE h) motive (λ _ → Le (entryKey A minE) (entryKey A e))
+      | just x => λ (p : Perm (Entry A) (cons x (toList A (deleteMin A q))) (toList A q)) →
+          λ (h : {just x ≡ just minE : Maybe (Entry A)}) →
+            findMin-le A q minE e iq eq
+              (perm-elem (Entry A) e (cons x (toList A (deleteMin A q))) (toList A q) p (no el)))
+      (deleteMin-perm A q iq) eq
+
+-- ---------------------------------------------------------------------------
+-- Size lemmas
+-- ---------------------------------------------------------------------------
+
+def size-toList : evidence Π (-A : Type) → Π (q : PQ A) →
+                           {size A q ≡ length (Entry A) (toList A q) : Nat} :=
+  λ (-A : Type) → λ (q : PQ A) →
+    match q motive (λ (t : PQ A) → {size A t ≡ length (Entry A) (toList A t) : Nat})
+      | pqEmpty => refl
+      | pqNode _ _ c s =>
+          rewrite (size-toList A c)
+            motive (λ n → {suc (plus n (size A s)) ≡ suc (length (Entry A) (pq-append A (toList A c) (toList A s))) : Nat}) in
+          rewrite (size-toList A s)
+            motive (λ m → {suc (plus (length (Entry A) (toList A c)) m) ≡ suc (length (Entry A) (pq-append A (toList A c) (toList A s))) : Nat}) in
+          rewrite (pq-length-append A (toList A c) (toList A s))
+            motive (λ w → {suc (plus (length (Entry A) (toList A c)) (length (Entry A) (toList A s))) ≡ suc w : Nat}) in
+          refl
+
+def insert-size : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                           Π (_ : PQInv A q) →
+                           {size A (insert A k v q) ≡ suc (size A q) : Nat} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    rewrite (size-toList A (insert A k v q)) motive (λ n → {n ≡ suc (size A q) : Nat}) in
+    rewrite (size-toList A q) motive (λ m → {length (Entry A) (toList A (insert A k v q)) ≡ suc m : Nat}) in
+    perm-length (Entry A) (toList A (insert A k v q)) (cons (entry k v) (toList A q))
+      (insert-perm A k v q iq)
+
+def merge-size : evidence Π (-A : Type) → Π (q1 : PQ A) → Π (q2 : PQ A) →
+                          Π (_ : PQInv A q1) → Π (_ : PQInv A q2) →
+                          {size A (merge A q1 q2) ≡ plus (size A q1) (size A q2) : Nat} :=
+  λ (-A : Type) → λ (q1 : PQ A) → λ (q2 : PQ A) → λ (i1 : PQInv A q1) → λ (i2 : PQInv A q2) →
+    rewrite (size-toList A (merge A q1 q2)) motive (λ n → {n ≡ plus (size A q1) (size A q2) : Nat}) in
+    rewrite (size-toList A q1) motive (λ a → {length (Entry A) (toList A (merge A q1 q2)) ≡ plus a (size A q2) : Nat}) in
+    rewrite (size-toList A q2) motive (λ b → {length (Entry A) (toList A (merge A q1 q2)) ≡ plus (length (Entry A) (toList A q1)) b : Nat}) in
+    rewrite (sym Nat (length (Entry A) (pq-append A (toList A q1) (toList A q2)))
+               (plus (length (Entry A) (toList A q1)) (length (Entry A) (toList A q2)))
+               (pq-length-append A (toList A q1) (toList A q2)))
+      motive (λ w → {length (Entry A) (toList A (merge A q1 q2)) ≡ w : Nat}) in
+    perm-length (Entry A) (toList A (merge A q1 q2)) (pq-append A (toList A q1) (toList A q2))
+      (merge-perm A q1 q2 i1 i2)
+
+def deleteMin-size : evidence Π (-A : Type) → Π (q : PQ A) →
+                              Π (_ : PQInv A q) → DeleteMinSize A q (findMin A q) :=
+  λ (-A : Type) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A q) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : DeleteMinPerm A q m) → DeleteMinSize A q m)
+      | nothing => λ (dm : {deleteMin A q ≡ empty A : PQ A} × {toList A q ≡ nil : List (Entry A)}) →
+          let (_, isNil) = dm in
+          rewrite (size-toList A q) motive (λ n → {n ≡ 0 : Nat}) in
+          rewrite isNil motive (λ w → {length (Entry A) w ≡ 0 : Nat}) in
+          refl
+      | just minE => λ (p : Perm (Entry A) (cons minE (toList A (deleteMin A q))) (toList A q)) →
+          rewrite (size-toList A (deleteMin A q)) motive (λ a → {suc a ≡ size A q : Nat}) in
+          rewrite (size-toList A q) motive (λ b → {suc (length (Entry A) (toList A (deleteMin A q))) ≡ b : Nat}) in
+          perm-length (Entry A) (cons minE (toList A (deleteMin A q))) (toList A q) p)
+      (deleteMin-perm A q iq)
+
+def insert-deleteMin-size : evidence Π (-A : Type) → Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                                     Π (_ : PQInv A q) →
+                                     {size A (deleteMin A (insert A k v q)) ≡ size A q : Nat} :=
+  λ (-A : Type) → λ (+k : Nat) → λ (v : A) → λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A (insert A k v q)) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : InsertDeleteMinPerm A k v q m) →
+       {size A (deleteMin A (insert A k v q)) ≡ size A q : Nat})
+      | nothing => λ (e : Empty) →
+          matchEmpty e motive (λ _ → {size A (deleteMin A (insert A k v q)) ≡ size A q : Nat})
+      | just minE => λ (p : Perm (Entry A) (cons minE (toList A (deleteMin A (insert A k v q)))) (cons (entry k v) (toList A q))) →
+          rewrite (size-toList A (deleteMin A (insert A k v q))) motive (λ a → {a ≡ size A q : Nat}) in
+          rewrite (size-toList A q) motive (λ b → {length (Entry A) (toList A (deleteMin A (insert A k v q))) ≡ b : Nat}) in
+          inj-suc (length (Entry A) (toList A (deleteMin A (insert A k v q)))) (length (Entry A) (toList A q))
+            (perm-length (Entry A)
+              (cons minE (toList A (deleteMin A (insert A k v q))))
+              (cons (entry k v) (toList A q))
+              p))
+      (insert-deleteMin-perm A k v q iq)
+
+-- ---------------------------------------------------------------------------
+-- Closed computational equations
+-- ---------------------------------------------------------------------------
+
+def pq-sample : evidence PQ Nat :=
+  insert Nat 2 20 (insert Nat 1 10 (insert Nat 3 30 (insert Nat 1 11 (empty Nat))))
+
+def pq-empty-findMin : evidence {findMin Nat (empty Nat) ≡ nothing : Maybe (Entry Nat)} :=
+  refl
+
+def pq-empty-deleteMin : evidence {deleteMin Nat (empty Nat) ≡ empty Nat : PQ Nat} :=
+  refl
+
+def pq-sample-size : evidence {size Nat pq-sample ≡ 4 : Nat} :=
+  refl
+
+def pq-sample-countKey1 : evidence {countKey Nat 1 (toList Nat pq-sample) ≡ 2 : Nat} :=
+  refl
+
+def pq-sample-min1 : evidence {findMin Nat pq-sample ≡ just (entry 1 10) : Maybe (Entry Nat)} :=
+  refl
+
+def pq-sample-min2 : evidence {findMin Nat (deleteMin Nat pq-sample) ≡ just (entry 1 11) : Maybe (Entry Nat)} :=
+  refl
+
+def pq-sample-min3 : evidence {findMin Nat (deleteMin Nat (deleteMin Nat pq-sample)) ≡ just (entry 2 20) : Maybe (Entry Nat)} :=
+  refl
+
+def pq-sample-min4 : evidence {findMin Nat (deleteMin Nat (deleteMin Nat (deleteMin Nat pq-sample))) ≡ just (entry 3 30) : Maybe (Entry Nat)} :=
+  refl
+
+def pq-sample-done : evidence {findMin Nat (deleteMin Nat (deleteMin Nat (deleteMin Nat (deleteMin Nat pq-sample)))) ≡ nothing : Maybe (Entry Nat)} :=
+  refl
+
+def pq-sample-isEmpty-false : evidence {isEmpty Nat pq-sample ≡ false : Bool} :=
+  refl
+
+def pq-sample-isEmpty-true : evidence {isEmpty Nat (empty Nat) ≡ true : Bool} :=
+  refl
+
+def pq-sample-merge : evidence
+  {findMin Nat (merge Nat (insert Nat 5 50 (empty Nat)) (insert Nat 2 20 (empty Nat)))
+   ≡ just (entry 2 20) : Maybe (Entry Nat)} :=
+  refl

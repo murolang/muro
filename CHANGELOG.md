@@ -4,6 +4,19 @@
 
 `--backend v` emits recursive and mutually recursive `data` types in a form V accepts (fixing #499). Any constructor field that can reach its enclosing `data` type directly, mutually through other `data` types, or through a pair, `Opt`, stream, or generic type argument is stored as a single-element slice `[]T` boxed through a generated `muro__box[T]` helper and read at `[0]` on match, preserving V's structural equality (`==`) and string formatting (`str()`) for both monomorphic and generic recursive types. Single-constructor recursive types stay `struct` declarations (avoiding invalid V single-variant type-alias matches), sum-type constructor expressions are cast to their declared sum type so `match` and `if` branches type-check consistently across V 0.5.2 and V 0.5.3, and `emit_args`, `emit_let`, `emit_match`, `emit_bunc`, and `Opt` of data preserve expected type arguments. Non-recursive `data` declarations and non-recursive fields keep their unboxed emission. Non-regular generic recursion with growing type arguments along a cycle is refused with `v: non-regular recursive data in <name>`. The page is [V](manual/v.md).
 
+## 0.28.14
+
+`std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
+
+Checked evidence in `std:pq.muro` proves:
+
+- Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, `findMin` after `insert` is `just minE` with key `Le` the inserted key and every key already in the queue, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+
+The page is [Library](manual/library.md#pqmuro).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
