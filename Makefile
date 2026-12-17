@@ -24,6 +24,11 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
 # `Muro.DerivRec` imports `Muro.Rec`: the derivative of a guarded
 # recursive protocol, whose residuals lie in the finite node table.
+# `Muro.Prefix` and `Muro.Deriv` cover every finite constructor,
+# including a dependent payload, an evidence bound, an indexed bit,
+# and pcase. `prefix⇔∞` is that identification on end, send, recv,
+# choose, and branch. Guarded rec together with the other heads
+# stays an inert slot on the recursive table.
 # `Muro.DerivAdeq` imports that table: a node denotes an infinite
 # protocol, and legality on the table is legality on that denotation
 # when every edge stays inside the table. A variable restores the
@@ -31,7 +36,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # The old jump kept the caller's environment. A process variable
 # restores the same frame. `compiled` is that bisimulation for every
 # successful closed elaboration of the derivative fragment. An inert
-# slot is not that unfolding.
+# slot on that table is not that unfolding.
 # `Muro.RecStep` imports `Muro.Rec`. `_⇄∞_` is the rendezvous step of a
 # `Meets∞` meeting, and `rec-progress` recurses on the finite chain.
 # `Muro.FailDirect` imports `Muro.AsyncFail`. `MeetsF` is the rendezvous

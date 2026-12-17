@@ -14,10 +14,14 @@
 -- `δ*` is the node `walk∞` reaches, so that node is the residual.
 -- `accept⇔∞` is the same test read off `accept`.
 --
--- `embed` sends a finite `Proto` to an `∞Proto`. Forms this fragment
--- does not step embed as `vacant`. `prefix⇔∞` says `Muro.Prefix.Leg`
--- is `Leg∞` of that embedding, including the empty prefix of a
--- dependent, evidence, indexed, or case protocol.
+-- `embed` sends a finite `Proto` to an `∞Proto`. A dependent payload,
+-- an evidence bound, an indexed bit, and a case embed as `vacant`.
+-- `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that embedding on
+-- the plain fragment (`Plain`: `end`, `send`, `recv`, `choose`,
+-- `branch`). A non-empty word on one of the other heads is a
+-- `Muro.Prefix.Leg` and is not a `Leg∞` of `vacant`. The empty word
+-- is `halt` at every protocol. Extending `embed` to those heads is
+-- open, together with guarded `rec` over the same heads.
 --
 -- An inert slot denotes `vacant`. `inert-not-unfold` says that
 -- observation is not the unfolding of one of those heads.
@@ -680,9 +684,11 @@ accept⇔∞ bok ib =
   mk⇔ (λ eq → accept-sound∞ _ _ _ eq) (accept-complete∞ _ _ _ bok ib)
 
 ------------------------------------------------------------------------
--- Finite protocols. `vacant` is the image of a head this fragment
--- does not step. `Prefix.Leg` allows only the empty word there, and
--- so does `Leg∞`.
+-- Finite protocols. `vacant` is the image of a dependent payload, an
+-- evidence bound, an indexed bit, and a case. `Leg∞` of that image
+-- allows only the empty word. `Muro.Prefix.Leg` allows more, so
+-- `prefix⇔∞` is the plain fragment: `end`, `send`, `recv`, `choose`,
+-- and `branch`, including their continuations.
 ------------------------------------------------------------------------
 
 embed : Proto → ∞Proto
@@ -699,14 +705,31 @@ observe (embed (Pisend _ _ _)) = R.s-end
 observe (embed (Pirecv _ _ _)) = R.s-end
 observe (embed (Ppcase _ _)) = R.s-end
 
-prefix→∞ : ∀ {ms S} → P.Leg ms S → Leg∞ ms (embed S)
-prefix→∞ P.halt = halt∞
-prefix→∞ (P.go-send fv l) = send∞ refl fv (prefix→∞ l)
-prefix→∞ (P.go-recv fv l) = recv∞ refl fv (prefix→∞ l)
-prefix→∞ (P.go-c0 l) = c0∞ refl (prefix→∞ l)
-prefix→∞ (P.go-c1 l) = c1∞ refl (prefix→∞ l)
-prefix→∞ (P.go-b0 l) = b0∞ refl (prefix→∞ l)
-prefix→∞ (P.go-b1 l) = b1∞ refl (prefix→∞ l)
+-- The plain fragment. The new heads are not in it, so a derivation
+-- that steps one of them is not a `Leg∞` of `embed`.
+data Plain : Proto → Set where
+  plain-end : Plain Pend
+  plain-send : ∀ {A S} → Plain S → Plain (Psend A S)
+  plain-recv : ∀ {A S} → Plain S → Plain (Precv A S)
+  plain-choose : ∀ {S T} → Plain S → Plain T → Plain (Pchoose S T)
+  plain-branch : ∀ {S T} → Plain S → Plain T → Plain (Pbranch S T)
+
+prefix→∞ : ∀ {ms S} → Plain S → P.Leg ms S → Leg∞ ms (embed S)
+prefix→∞ _ P.halt = halt∞
+prefix→∞ (plain-send p) (P.go-send fv l) = send∞ refl fv (prefix→∞ p l)
+prefix→∞ (plain-recv p) (P.go-recv fv l) = recv∞ refl fv (prefix→∞ p l)
+prefix→∞ (plain-choose p _) (P.go-c0 l) = c0∞ refl (prefix→∞ p l)
+prefix→∞ (plain-choose _ p) (P.go-c1 l) = c1∞ refl (prefix→∞ p l)
+prefix→∞ (plain-branch p _) (P.go-b0 l) = b0∞ refl (prefix→∞ p l)
+prefix→∞ (plain-branch _ p) (P.go-b1 l) = b1∞ refl (prefix→∞ p l)
+prefix→∞ () (P.go-dsend _ _ _)
+prefix→∞ () (P.go-drecv _ _ _)
+prefix→∞ () (P.go-esend _ _ _)
+prefix→∞ () (P.go-erecv _ _ _)
+prefix→∞ () (P.go-i0-out _)
+prefix→∞ () (P.go-i1-out _)
+prefix→∞ () (P.go-i0-inn _)
+prefix→∞ () (P.go-i1-inn _)
 
 ∞→prefix : ∀ {ms S} → Leg∞ ms (embed S) → P.Leg ms S
 ∞→prefix halt∞ = P.halt
@@ -783,8 +806,8 @@ prefix→∞ (P.go-b1 l) = b1∞ refl (prefix→∞ l)
 ∞→prefix {S = Pirecv _ _ _} (b1∞ () _)
 ∞→prefix {S = Ppcase _ _} (b1∞ () _)
 
-prefix⇔∞ : ∀ {ms S} → P.Leg ms S ⇔ Leg∞ ms (embed S)
-prefix⇔∞ = mk⇔ prefix→∞ ∞→prefix
+prefix⇔∞ : ∀ {ms S} → Plain S → P.Leg ms S ⇔ Leg∞ ms (embed S)
+prefix⇔∞ p = mk⇔ (prefix→∞ p) ∞→prefix
 
 ------------------------------------------------------------------------
 -- Inert slots and indices past the end of the table. Both observe

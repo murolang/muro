@@ -380,7 +380,7 @@ prefix at-reply : conn at 5 :=
   send pick b0
 ```
 
-`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite Prefix fragment (`end`, `send`, `recv`, `choose`, and `branch`) is proved in Agda. The recursion, the named continuation `ack`, the `case` on `Piece`, and state `5` are the Elixir checker (`lib/muro/prefix.ex`). There is no `lib/muro/deriv.ex`. The C program is not proved.
+`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite non-recursive forms `end`, `send`, `recv`, `choose`, `branch`, a dependent payload, an evidence bound, an indexed bit, and a `case` on the value just exchanged are proved in Agda (`Muro.Prefix`, `Muro.Deriv`). This example is a guarded `rec` with the named continuation `ack`, a `case` on `Piece`, and state `5`. Those stay the Elixir checker (`lib/muro/prefix.ex`). There is no `lib/muro/deriv.ex`. The C program is not proved.
 
 See [Sessions](sessions.md#a-legal-prefix).
 
