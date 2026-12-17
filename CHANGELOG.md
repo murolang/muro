@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`--backend v` emits recursive and mutually recursive `data` types in a form V accepts (fixing #499). Any constructor field that can reach its enclosing `data` type directly, mutually through other `data` types, or through a pair, `Opt`, stream, or generic type argument is stored as a single-element slice `[]T` boxed through a generated `muro__box[T]` helper and read at `[0]` on match, preserving V's structural equality (`==`) and string formatting (`str()`) for both monomorphic and generic recursive types. Single-constructor recursive types stay `struct` declarations (avoiding invalid V single-variant type-alias matches), sum-type constructor expressions are cast to their declared sum type so `match` and `if` branches type-check consistently across V 0.5.2 and V 0.5.3, and `emit_args`, `emit_let`, `emit_match`, `emit_bunc`, and `Opt` of data preserve expected type arguments. Non-recursive `data` declarations and non-recursive fields keep their unboxed emission. Non-regular generic recursion with growing type arguments along a cycle is refused with `v: non-regular recursive data in <name>`. The page is [V](manual/v.md).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
