@@ -25,7 +25,7 @@ The server runs Muro's real parser (`Muro.Parser`), import loader (`Muro.Load`),
 
 - **Diagnostics (`textDocument/publishDiagnostics`)**:
   - Published immediately on `textDocument/didOpen` and `textDocument/didSave`, and after the debounce window on `textDocument/didChange`. Cleared on `textDocument/didClose`.
-  - Unsaved buffers are checked directly from their in-memory text. Relative imports, `std:*` library books, and `pkg:*` package imports resolve the same way as `muro check`. When an imported file is also open in the editor, its unsaved buffer is used and dependent open buffers re-check when it changes.
+  - Unsaved buffers are checked directly from their in-memory text. Unsaved overlays apply to relative file imports: when an imported file is also open, its unsaved buffer is used, and dependent open buffers re-check when it changes. A `std:` import uses the embedded standard-library book. A `pkg:` import uses the locked file under `muro_deps/`. Other name resolution matches `muro check`.
   - Reports every failing declaration (matching `Muro.Load.diagnose/2` and `muro check`) plus parse errors, duplicate names, import errors, and unsupplied params.
   - `out of fuel` is reported as a warning (`severity: 2`, `code: "out-of-fuel"`) rather than a type error, matching `muro check`.
   - Unsolved holes (`?`) point directly to the `?` token (`code: "unsolved-hole"`) with the expected type and local context from `Muro.Print.hole_message/4`.

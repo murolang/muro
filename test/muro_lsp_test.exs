@@ -234,6 +234,45 @@ defmodule Muro.LspTest do
     end
   end
 
+  defp write_locked_pkg(dir, name, files) when is_map(files) do
+    File.write!(Path.join(dir, "muro.exs"), """
+    [
+      muro_deps: [
+        #{name}: {:git, "https://example.com/#{name}.git", tag: "v1.0.0"}
+      ]
+    ]
+    """)
+
+    Enum.each(files, fn {rel, bytes} ->
+      path = Path.join(dir, rel)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, bytes)
+    end)
+
+    {:ok, deps} = Muro.Manifest.load_deps(dir)
+    prefix = "muro_deps/" <> name <> "/"
+
+    hashed =
+      files
+      |> Enum.filter(fn {rel, _bytes} -> String.starts_with?(rel, prefix) end)
+      |> Map.new(fn {rel, bytes} ->
+        {String.replace_prefix(rel, prefix, ""), Muro.Hash.sha256(bytes)}
+      end)
+
+    packages =
+      Map.new(deps, fn dep ->
+        {dep.name,
+         %{
+           files: hashed,
+           resolved: {:git, String.duplicate("ab", 20)},
+           source: dep.source,
+           version: "1.0.0"
+         }}
+      end)
+
+    File.write!(Path.join(dir, "muro.lock"), Muro.Lock.encode(packages))
+  end
+
   # -- End-to-end stdio tests ------------------------------------------------
 
   test "stdio LSP server handles initialize, half_ok.muro diagnostics, symbols, hover, definition, and clean shutdown" do
@@ -1322,5 +1361,31 @@ defmodule Muro.LspTest do
     assert len_err["error"]["code"] == -32600
     assert len_err["error"]["message"] =~ "Content-Length"
     assert await_exit(bad_len) == 1
+  end
+
+  test "a pkg: import error is pinned to that import, not the first import" do
+    dir = tmp_dir()
+
+    write_locked_pkg(dir, "shared", %{
+      "muro_deps/shared/ok.muro" => "def ok : run Nat := 0\n",
+      "muro_deps/shared/broken.muro" => "def bad : run Nat := suc\n"
+    })
+
+    main_path = Path.join(dir, "main.muro")
+
+    main_src = """
+    import "std:bool.muro"
+    import "pkg:shared/ok.muro"
+    import "pkg:shared/broken.muro"
+    def use : run Nat := bad
+    """
+
+    analysis = Analyze.analyze(main_path, main_src, workspace_root: dir)
+    pinned = Enum.filter(analysis.diagnostics, &String.contains?(&1["message"], "broken.muro"))
+    assert pinned != []
+
+    assert Enum.all?(pinned, fn diag ->
+             diag["range"]["start"]["line"] == 2
+           end)
   end
 end

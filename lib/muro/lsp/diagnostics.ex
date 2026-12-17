@@ -621,27 +621,38 @@ defmodule Muro.Lsp.Diagnostics do
   end
 
   defp import_range_for(foreign_file, ctx) do
-    expanded =
-      if is_binary(foreign_file) and not String.starts_with?(foreign_file, "std:") do
-        Path.expand(foreign_file)
-      else
-        foreign_file
-      end
-
     matched =
-      Enum.find(ctx.imports, fn imp ->
-        imp.path == foreign_file or
-          (is_binary(expanded) and
-             not String.starts_with?(imp.path, "std:") and
-             not String.starts_with?(imp.path, "pkg:") and
-             Path.expand(imp.path, Path.dirname(ctx.survey.path)) == expanded)
-      end) || List.first(ctx.imports)
+      Enum.find(ctx.imports, &import_matches_file?(&1, foreign_file, ctx)) ||
+        List.first(ctx.imports)
 
     case matched do
       nil -> zero_range()
       imp -> decl_lsp_range(imp, ctx.src, ctx.encoding) || zero_range()
     end
   end
+
+  defp import_matches_file?(%{path: path}, foreign_file, _ctx) when path == foreign_file, do: true
+
+  defp import_matches_file?(%{path: "pkg:" <> _ = path}, foreign_file, _ctx)
+       when is_binary(foreign_file) do
+    case Muro.Load.classify_import(path) do
+      {:pkg, name, rel} ->
+        display = "muro_deps/" <> name <> "/" <> rel
+        foreign_file == display or String.ends_with?(foreign_file, "/" <> display)
+
+      _ ->
+        false
+    end
+  end
+
+  defp import_matches_file?(%{path: "std:" <> _}, _foreign_file, _ctx), do: false
+  defp import_matches_file?(%{path: "pkg:" <> _}, _foreign_file, _ctx), do: false
+
+  defp import_matches_file?(%{path: path}, foreign_file, ctx) when is_binary(foreign_file) do
+    Path.expand(path, Path.dirname(ctx.survey.path)) == Path.expand(foreign_file)
+  end
+
+  defp import_matches_file?(_imp, _foreign_file, _ctx), do: false
 
   # -- classification --------------------------------------------------------
 
