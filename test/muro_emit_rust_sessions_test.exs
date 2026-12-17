@@ -447,6 +447,9 @@ defmodule Muro.EmitRustSessionsTest do
       assert run_host!(dir, @calls_host) == "OK\n"
     end
 
+    # rustc of every session example exceeds the default 60s budget when the
+    # suite runs in parallel.
+    @tag timeout: 300_000
     test "every session example compiles with -D warnings and -F unsafe_code" do
       dir = tmp_dir()
 
