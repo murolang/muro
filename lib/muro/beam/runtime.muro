@@ -794,6 +794,8 @@ def b_is_tuple : run Π (+ v : BVal) → BVal :=
       | b_kv _ _ _ => b_atom "false"
       | b_err e => b_err e
 
+-- erlang:is_list/1 is a tag test: [] and every cons, including an improper
+-- tail such as [1 | 2]. length/1 is the walk that requires a [] tail.
 def b_is_list : run Π (+ v : BVal) → BVal :=
   λ (+ v : BVal) →
     match v motive (λ _ → BVal)

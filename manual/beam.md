@@ -102,7 +102,7 @@ Any construct outside the subset below is refused before lowering or exploration
 - Signed 64-bit integers (`-9223372036854775808` through `9223372036854775807`). Integer literals outside this range are refused.
 - Atoms (including `true`, `false`, `nil`, and Elixir module atoms).
 - Tuples of arbitrary arity.
-- Proper and improper lists (`[]`, `[H | T]`; note that Erlang charlists compile to integer lists in Core Erlang).
+- Proper and improper lists (`[]`, `[H | T]`; note that Erlang charlists compile to integer lists in Core Erlang). `is_list/1` is true for `[]` and for any cons cell, including an improper list such as `[1 | 2]`, matching BEAM. `length/1` yields `b_err "badarg"` when a tail is not `[]`.
 - Maps with literal keys (atoms, integers, `[]`, and tuples, lists, or maps of literals) in map literals, map updates (`=>` and `:=`), and map patterns (`:=`).
 - Plain Elixir structs (`defstruct`), which compile to maps carrying the `:__struct__` atom key.
 

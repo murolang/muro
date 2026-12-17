@@ -1301,6 +1301,68 @@ defmodule Muro.BeamTest do
     assert msg =~ "outside signed 64-bit range"
   end
 
+  test "is_list on improper lists agrees with live BEAM in guards and bodies", %{tmp: tmp} do
+    erl_path = Path.join(tmp, "list_kind.erl")
+
+    File.write!(erl_path, """
+    -module(list_kind).
+    -export([init/1, handle_call/3, handle_cast/2]).
+    init(S) -> {ok, S}.
+    handle_call({guard, X}, _From, S) when is_list(X) -> {reply, yes, S};
+    handle_call({guard, _X}, _From, S) -> {reply, no, S};
+    handle_call({body, X}, _From, S) -> {reply, is_list(X), S}.
+    handle_cast(noop, S) -> {noreply, S}.
+    """)
+
+    {:ok, _} =
+      :compile.file(String.to_charlist(erl_path), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "list_kind.beam")
+
+    {:module, :list_kind} =
+      :code.load_binary(:list_kind, String.to_charlist(beam), File.read!(beam))
+
+    on_exit(fn ->
+      :code.purge(:list_kind)
+      :code.delete(:list_kind)
+    end)
+
+    {:ok, spec} =
+      Spec.parse_string("""
+      %{
+        module: :list_kind,
+        init: 0,
+        clients: [
+          c1: [
+            {:call, {:guard, [1, 2]}, expect: :yes},
+            {:call, {:guard, []}, expect: :yes},
+            {:call, {:guard, [1 | 2]}, expect: :yes},
+            {:call, {:guard, [1 | [2 | 3]]}, expect: :yes},
+            {:call, {:guard, 1}, expect: :no},
+            {:call, {:guard, :atom}, expect: :no},
+            {:call, {:body, [1, 2, 3]}, expect: true},
+            {:call, {:body, []}, expect: true},
+            {:call, {:body, [1 | 2]}, expect: true},
+            {:call, {:body, [1, 2 | 3]}, expect: true},
+            {:call, {:body, 0}, expect: false},
+            {:call, {:body, {1, 2}}, expect: false}
+          ]
+        ]
+      }
+      """)
+
+    assert {:ok, report} = Beam.check_spec([beam], spec)
+
+    for {key, res} <- report.evaluated do
+      assert res.value == run_on_beam(:list_kind, key),
+             "disagreement on #{inspect(key)}:\n  lowered: #{inspect(res.value)}\n  BEAM: #{inspect(run_on_beam(:list_kind, key))}"
+    end
+  end
+
   test "a user file ending in lib/gen_server.ex keeps handle_call, handle_cast, and handle_info",
        %{tmp: tmp} do
     kept_path = Path.expand(Path.join(tmp, "lib/gen_server.ex"))
