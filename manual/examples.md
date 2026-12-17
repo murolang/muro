@@ -702,6 +702,19 @@ Checked evidence proves, for any graph `g : List Edge` and source `src : Nat`:
 
 Running time is not proved, and lists are rebuilt cell by cell, so large graphs are slow. See [Library](library.md#pqmuro).
 
+## bmssp.muro
+
+Proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from [`dijkstra.muro`](#dijkstramuro). The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). This book does not contain the BMSSP recursion, a top-level shortest-path run, or a complexity bound.
+
+Checked evidence, with no axioms and no holes:
+
+- Path labels (`mkLabel` of distance, hop count, endpoint, and the reversed ancestor list), bounds (`bFin` and `bInf`), and backward paths (`BPath`).
+- The partial-sorting block structure. `dsInit`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys` preserve `PartDSInv`. Public runs: `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, `dsRemoveKeys`.
+- The ghost optimal label table `optTable` and `optLabel`. A recorded label is realized by a backward path from the source, and it is `LabelLe` every backward path to that vertex. Forward paths are covered through `pathToBPath`. The source entry is `initLabel`. `optLabel-unreachable` says an absent vertex has no path. `optDist` is the distance component, and `optDist-agrees-dijkstra` says it equals `distOf v (dijkstra g src)`. `EstInv` packages the table. `OptChain` says each one-edge extension of a backward path is strictly greater in the label order, including a zero-weight edge.
+- Closed equations for `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. Those cover a sparse path, a denser four-vertex graph, zero-weight edges and a zero-weight cycle, and unreachable vertices.
+
+`optTable`, `optLabel`, and `optDist` are evidence. Elixir emit writes the runs and omits that evidence. The C and Rust backends refuse the book with `c:unsupported: run kvLookup`. The Bend backend refuses it because `chunkBlocksFuel` is not structural recursion.
+
 ## dominance.muro
 
 A declared ν family, `Dom f g`: every element of `f` is at most the element of `g` at the same position. `dom-refl` proves `Dom s s`, `zeros-below` proves `Dom zeros (natsFrom n)` with the tail obligation at `natsFrom (suc n)`, and `dom-head` reads the head obligation back with `head`. Evidence only; `zeros` and `natsFrom` are emitted.

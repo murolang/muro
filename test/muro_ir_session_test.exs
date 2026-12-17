@@ -1,6 +1,10 @@
 defmodule Muro.IRSessionTest do
   use ExUnit.Case, async: true
 
+  # Loading every session example exceeds the default 60s budget when the
+  # suite runs in parallel.
+  @moduletag timeout: 300_000
+
   alias Muro.{Load, Parser, Prelude}
   alias Muro.IR.Session
   alias Muro.IR.Session.{Check, Machine}

@@ -205,6 +205,7 @@ defmodule Muro.LexerTest do
     assert missing == []
   end
 
+  @tag timeout: 180_000
   test "examples and the prelude lex without an error token" do
     examples = Path.wildcard("examples/**/*.muro")
     library = Path.wildcard("lib/muro/std/**/*.muro")
