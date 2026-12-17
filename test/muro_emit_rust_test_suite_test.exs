@@ -137,6 +137,8 @@ defmodule Muro.EmitRustTestSuiteTest do
         | go _ => 0
   def keep : run Π (xs : NatList) → NatList :=
     λ (xs : NatList) → xs
+  def dupShare : run Π (+ s : Share) → Share :=
+    λ (+ s : Share) → both s s
   """
 
   @skips_book """
@@ -568,13 +570,16 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert {:ok, [rs]} = Muro.emit_rust(path)
     image = File.read!(rs)
 
-    assert image =~ "#[derive(::std::clone::Clone)]\npub struct NatList("
+    assert image =~
+             "pub struct NatList(::std::option::Option<::std::boxed::Box<muro__node_NatList>>);"
+
     refute image =~ "fmt::Debug)]\npub struct NatList("
+    assert image =~ "impl ::std::clone::Clone for NatList"
     assert image =~ "impl ::std::cmp::PartialEq for NatList"
     assert image =~ "impl ::std::fmt::Debug for NatList"
     assert image =~ "impl ::std::ops::Drop for NatList"
-    assert image =~ "fn muro__eq_NatList("
-    assert image =~ "fn muro__fmt_NatList("
+    assert image =~ "fn muro__eq_NatList<"
+    assert image =~ "fn muro__fmt_NatList<"
     assert image =~ "fn muro__drop_NatList("
     assert image =~ "out.push_str(\"...\")"
     assert image =~ "1024usize.saturating_sub(out.len())"
@@ -587,22 +592,20 @@ defmodule Muro.EmitRustTestSuiteTest do
     assert image =~ "impl ::std::cmp::PartialEq for Nest"
     assert image =~ "impl ::std::fmt::Debug for Nest"
     assert image =~ "impl ::std::ops::Drop for Nest"
-    assert image =~ "muro__try_reveal::<Nest>"
+    assert image =~ "downcast_ref::<Nest>"
     assert image =~ "downcast::<Nest>"
     assert image =~ "impl ::std::fmt::Debug for Spine"
 
     assert image =~
-             "enum muro__node_NatList {\n    nil,\n    cons(muro__Nat, NatList),\n}"
+             "enum muro__node_NatList {\n    cons(muro__Nat, NatList),\n}"
 
     assert image =~
              "#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::fmt::Debug)]\npub struct Color("
 
     refute image =~ "impl ::std::ops::Drop for Color"
 
-    assert image =~ "enum muro__node_Knot {\n    go(Knot),\n    muro__hole,\n}"
+    assert image =~ "enum muro__node_Knot {\n    go(Knot),\n}"
     assert image =~ "impl ::std::ops::Drop for Knot"
-    assert image =~ "_ => ::std::process::abort()"
-    assert length(String.split(image, "_ => ::std::process::abort()")) == 2
 
     assert image =~ "impl ::std::cmp::PartialEq for A {"
     assert image =~ "impl ::std::cmp::PartialEq for B {"
@@ -634,6 +637,9 @@ defmodule Muro.EmitRustTestSuiteTest do
     refute image =~ "fn muro__eq_S("
     refute image =~ "fn muro__drop_R("
     refute image =~ "fn muro__drop_S("
+
+    assert image =~
+             "#[derive(::std::clone::Clone)]\npub struct Share(::std::sync::Arc<muro__node_Share>);"
 
     assert image =~ "impl ::std::cmp::PartialEq for Share {"
     refute image =~ "fmt::Debug)]\npub struct Share("
@@ -702,7 +708,7 @@ defmodule Muro.EmitRustTestSuiteTest do
                     xs
                 };
                 let a = natlist(100000);
-                let b = natlist(100000);
+                let b = a.clone();
                 assert!(a == b);
                 drop(b);
                 let shown = ::std::format!("{:?}", a);
