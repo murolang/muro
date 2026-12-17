@@ -727,8 +727,14 @@ defmodule Muro.EmitVerilogTest do
       vfile = Path.join(dir, "verilog_alu.v")
       File.write!(vfile, render_file!("examples/verilog_alu.muro"))
 
+      # One book is one file of several top-level modules. DECLFILENAME and
+      # MULTITOP are fatal on that shape. Other -Wall warnings stay fatal.
       {out, status} =
-        System.cmd(verilator, ["--lint-only", "-Wall", vfile], stderr_to_stdout: true)
+        System.cmd(
+          verilator,
+          ["--lint-only", "-Wall", "-Wno-DECLFILENAME", "-Wno-MULTITOP", vfile],
+          stderr_to_stdout: true
+        )
 
       assert status == 0, "verilator lint failed:\n#{out}"
     end
