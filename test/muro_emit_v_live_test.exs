@@ -837,6 +837,73 @@ defmodule Muro.EmitVLiveTest do
     vtest!(rdir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "a shadowed binder in a one-constructor struct match keeps the outer value" do
+    text = """
+    data Box : Type where
+      box : Tree → Box
+
+    data Tree : Type where
+      leaf : Tree
+      node : Box → Tree
+
+    def depth : run Π (+ k : Nat) → Π (t : Tree) → Nat :=
+      λ (+ k : Nat) → λ (t : Tree) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match t motive (λ _ → Nat)
+                | leaf => 0
+                | node b => suc (depthBox k1 b))
+
+    def depthBox : run Π (+ k : Nat) → Π (b : Box) → Nat :=
+      λ (+ k : Nat) → λ (b : Box) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc k1 =>
+              (match b motive (λ _ → Nat)
+                | box t => depth k1 t)
+
+    def f : run Π (t : Nat) → Π (b : Box) → Nat :=
+      λ (t : Nat) → λ (b : Box) →
+        (λ (n : Nat) → plus n t) (match b motive (λ _ → Nat) | box t => depth 8 t)
+
+    def sample : run Box := box (node (box leaf))
+    def got : run Nat := f 7 sample
+
+    def addLet : run Π (t : Nat) → Nat :=
+      λ (t : Nat) →
+        (λ (n : Nat) → plus n t) ((λ (t : Nat) → t) 3)
+
+    def addPair : run Π (t : Nat) → Π (p : Nat × Nat) → Nat :=
+      λ (t : Nat) → λ (p : Nat × Nat) →
+        (λ (n : Nat) → plus n t) (let (t, r) = p in plus t r)
+
+    def gotLet : run Nat := addLet 7
+    def gotPair : run Nat := addPair 7 (4, 5)
+    """
+
+    funs = open_text!("shadow_box.muro", text)
+    {:nat, got} = ev!(funs, "got", [])
+    {:nat, got_let} = ev!(funs, "gotLet", [])
+    {:nat, got_pair} = ev!(funs, "gotPair", [])
+    dir = emit_text!("shadow_box.muro", text)
+
+    File.write!(Path.join(dir, "shadow_box_test.v"), """
+    module shadow_box
+
+    fn test_shadow_keeps_outer() {
+    \tassert got() == u64(#{got})
+    \tassert got_let() == u64(#{got_let})
+    \tassert got_pair() == u64(#{got_pair})
+    \tassert f(u64(7), sample()) == u64(#{got})
+    \tassert add_let(u64(7)) == u64(#{got_let})
+    \tassert add_pair(u64(7), MuroPair[u64, u64]{fst: u64(4), snd: u64(5)}) == u64(#{got_pair})
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   defp word_shapes do
     binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
     binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]

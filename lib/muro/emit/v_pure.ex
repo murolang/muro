@@ -1296,12 +1296,13 @@ defmodule Muro.Emit.V.Pure do
       if p.expr == :halt do
         {:ok, p, st}
       else
+        saved = st.locals
         {v, st} = if free?(name, body), do: claim_local(st, name), else: unused_local(st)
         st = if free?(name, body), do: put_local(st, name, v, better_lay(p.lay, lay)), else: st
         line = {ind, "#{v} := #{p.expr}"}
 
         with {:ok, b, st} <- emit_tm(body, st, ind) do
-          {:ok, %{b | lines: p.lines ++ [line | b.lines]}, st}
+          {:ok, %{b | lines: p.lines ++ [line | b.lines]}, %{st | locals: saved}}
         end
       end
     end
@@ -1322,6 +1323,7 @@ defmodule Muro.Emit.V.Pure do
       if p.expr == :halt do
         {:ok, p, st}
       else
+        saved = st.locals
         {pv, st} = fresh(st, "p")
         {la, lb} = pair_halves(p.lay)
         {va, st} = if free?(a, body), do: claim_local(st, a), else: unused_local(st)
@@ -1336,7 +1338,7 @@ defmodule Muro.Emit.V.Pure do
         ]
 
         with {:ok, body_p, st} <- emit_tm(body, st, ind) do
-          {:ok, %{body_p | lines: p.lines ++ lines ++ body_p.lines}, st}
+          {:ok, %{body_p | lines: p.lines ++ lines ++ body_p.lines}, %{st | locals: saved}}
         end
       end
     end
@@ -1563,10 +1565,11 @@ defmodule Muro.Emit.V.Pure do
   defp emit_data_match(sv, lines, dname, slay, {:struct, _v, fields}, arms, st, ind) do
     case arms do
       [{:arm, _cname, binders, body}] ->
+        saved = st.locals
         {binds, st} = bind_fields(sv, binders, fields, slay, dname, body, st, ind)
 
         with {:ok, part, st} <- emit_tm(body, st, ind) do
-          {:ok, %{part | lines: lines ++ binds ++ part.lines}, st}
+          {:ok, %{part | lines: lines ++ binds ++ part.lines}, %{st | locals: saved}}
         end
 
       _ ->

@@ -739,6 +739,58 @@ defmodule Muro.EmitVTest do
     assert void_src =~ "pub struct Void {}"
   end
 
+  test "a shadowed binder in a struct match, let, or pair open does not escape" do
+    src =
+      render_text!("shadow_box.muro", """
+      data Box : Type where
+        box : Tree → Box
+
+      data Tree : Type where
+        leaf : Tree
+        node : Box → Tree
+
+      def depth : run Π (+ k : Nat) → Π (t : Tree) → Nat :=
+        λ (+ k : Nat) → λ (t : Tree) →
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc k1 =>
+                (match t motive (λ _ → Nat)
+                  | leaf => 0
+                  | node b => suc (depthBox k1 b))
+
+      def depthBox : run Π (+ k : Nat) → Π (b : Box) → Nat :=
+        λ (+ k : Nat) → λ (b : Box) →
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc k1 =>
+                (match b motive (λ _ → Nat)
+                  | box t => depth k1 t)
+
+      def f : run Π (t : Nat) → Π (b : Box) → Nat :=
+        λ (t : Nat) → λ (b : Box) →
+          (λ (n : Nat) → plus n t) (match b motive (λ _ → Nat) | box t => depth 8 t)
+
+      def addLet : run Π (t : Nat) → Nat :=
+        λ (t : Nat) →
+          (λ (n : Nat) → plus n t) ((λ (t : Nat) → t) 3)
+
+      def addPair : run Π (t : Nat) → Π (p : Nat × Nat) → Nat :=
+        λ (t : Nat) → λ (p : Nat × Nat) →
+          (λ (n : Nat) → plus n t) (let (t, r) = p in plus t r)
+      """)
+
+    assert src =~
+             "pub fn f(t u64, b Box) u64 {\n\tt_2 := b.muro__f_0[0]\n\tn := depth(u64(8), t_2)\n\treturn plus(n, t)\n}"
+
+    assert src =~
+             "pub fn add_let(t u64) u64 {\n\tt_2 := u64(3)\n\tn := t_2\n\treturn plus(n, t)\n}"
+
+    assert src =~
+             "pub fn add_pair(t u64, p MuroPair[u64, u64]) u64 {\n\tmuro__p_2 := p\n\tt_2 := muro__p_2.fst\n\tr := muro__p_2.snd\n\tn := plus(t_2, r)\n\treturn plus(n, t)\n}"
+
+    refute src =~ "plus(n, t_2)"
+  end
+
   defp render!(path) do
     case render_path(path) do
       {:ok, src} -> src
