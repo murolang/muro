@@ -125,6 +125,11 @@ defmodule Muro.Emit.JS.Repr do
     muro_repr_fixed_text
     muro_repr_host_int
     muro_repr_signed_text
+    muro_repr_decode_rounded
+    muro_repr_decode_signed_rounded
+    muro_repr_round_float
+    muro_repr_half_even
+    muro_repr_float_ratio
   )
 
   @doc false
@@ -373,6 +378,14 @@ defmodule Muro.Emit.JS.Repr do
   defp dec_expr({:integer_string}, v, p, t, _plans),
     do: "muro_repr_decode_integer_string(#{v}, #{p}, #{t})"
 
+  defp dec_expr({:num, :dec_round, scale, max}, v, p, t, _plans) do
+    "muro_repr_decode_rounded(#{v}, #{p}, #{t}, #{scale}, #{max_js(max)}, false)"
+  end
+
+  defp dec_expr({:signed_num, neg, pos, {:num, :dec_round, scale, max}}, v, p, t, _plans) do
+    "muro_repr_decode_signed_rounded(#{v}, #{p}, #{t}, \"#{tag(neg)}\", \"#{tag(pos)}\", #{scale}, #{max_js(max)})"
+  end
+
   defp dec_expr({:num, wire, scale, max}, v, p, t, _plans) do
     "muro_repr_decode_num(#{v}, #{p}, #{t}, \"#{wire}\", #{scale}, #{max_js(max)}, false)"
   end
@@ -581,11 +594,11 @@ defmodule Muro.Emit.JS.Repr do
     do: "muro_repr_encode_integer_string(#{v})"
 
   defp enc_expr({:num, wire, scale, _max}, v, _t, _pub, _plans) do
-    "muro_repr_encode_num(\"pos\", #{v}, \"#{wire}\", #{scale})"
+    "muro_repr_encode_num(\"pos\", #{v}, \"#{encode_wire(wire)}\", #{scale})"
   end
 
   defp enc_expr({:signed_num, neg, pos, {:num, wire, scale, _max}}, v, _t, _pub, _plans) do
-    "muro_repr_encode_signed_value(#{v}, \"#{tag(neg)}\", \"#{tag(pos)}\", \"#{wire}\", #{scale})"
+    "muro_repr_encode_signed_value(#{v}, \"#{tag(neg)}\", \"#{tag(pos)}\", \"#{encode_wire(wire)}\", #{scale})"
   end
 
   defp enc_expr({:bool}, v, _t, _pub, _plans), do: "muro_repr_encode_bool(#{v})"
@@ -1025,7 +1038,7 @@ defmodule Muro.Emit.JS.Repr do
           {:num, :str, _, _}, a ->
             MapSet.put(a, :not_integer_string)
 
-          {:num, :dec, _, _}, a ->
+          {:num, wire, _, _}, a when wire in [:dec, :dec_round] ->
             a
             |> MapSet.put(:not_decimal)
             |> MapSet.put(:too_many_decimal_places)
@@ -1315,8 +1328,11 @@ defmodule Muro.Emit.JS.Repr do
 
   defp num_guard(:int), do: "muro_repr_is_exact_int(value)"
   defp num_guard(:str), do: "typeof value === \"string\""
-  defp num_guard(:dec), do: "muro_repr_is_decimal(value)"
+  defp num_guard(wire) when wire in [:dec, :dec_round], do: "muro_repr_is_decimal(value)"
   defp num_guard(:dec_str), do: "typeof value === \"string\""
+
+  defp encode_wire(:dec_round), do: "dec"
+  defp encode_wire(wire), do: Atom.to_string(wire)
 
   defp number_helper_sources do
     %{
@@ -1572,6 +1588,59 @@ defmodule Muro.Emit.JS.Repr do
       function muro_repr_signed_text(sign, text) {
         if (sign === "neg") return "-" + text;
         return text;
+      }
+      """,
+      "muro_repr_decode_rounded" => """
+      function muro_repr_decode_rounded(value, path, table, scale, maxn, signed) {
+        if (typeof value === "number" && !Number.isSafeInteger(value)) {
+          const got = muro_repr_round_float(value, scale);
+          if (got.error) return { error: { path, reason: { k: got.error, value } } };
+          if (got.sign === "neg" && !signed) return { error: { path, reason: { k: "negative_integer", value } } };
+          if (maxn !== null && got.mag > maxn) return { error: { path, reason: { k: "nat_too_large", value } } };
+          if (signed) return { ok: { sign: got.sign, mag: got.mag, table } };
+          return { ok: { value: got.mag, table } };
+        }
+        return muro_repr_decode_num(value, path, table, "dec", scale, maxn, signed);
+      }
+      """,
+      "muro_repr_decode_signed_rounded" => """
+      function muro_repr_decode_signed_rounded(value, path, table, neg, pos, scale, maxn) {
+        const step = muro_repr_decode_rounded(value, path, table, scale, maxn, true);
+        if (step.error) return step;
+        const tag = step.ok.sign === "neg" ? neg : pos;
+        return { ok: { value: { tag, fields: [step.ok.mag] }, table: step.ok.table } };
+      }
+      """,
+      "muro_repr_round_float" => """
+      function muro_repr_round_float(f, scale) {
+        if (typeof f !== "number" || !Number.isFinite(f)) return { error: "not_decimal" };
+        const bits = new BigUint64Array(new Float64Array([f]).buffer)[0];
+        const sign = bits >> 63n;
+        const exp = Number((bits >> 52n) & 0x7ffn);
+        const frac = bits & ((1n << 52n) - 1n);
+        if (exp === 0 && frac === 0n) return { sign: "pos", mag: 0n };
+        const ratio = muro_repr_float_ratio(exp, frac);
+        const mag = muro_repr_half_even(ratio.numer * muro_repr_pow10(scale), ratio.denom);
+        return { sign: sign === 1n && mag !== 0n ? "neg" : "pos", mag };
+      }
+      """,
+      "muro_repr_float_ratio" => """
+      function muro_repr_float_ratio(exp, frac) {
+        if (exp === 0) return { numer: frac, denom: 1n << 1074n };
+        const mant = (1n << 52n) + frac;
+        const e = exp - 1075;
+        if (e >= 0) return { numer: mant << BigInt(e), denom: 1n };
+        return { numer: mant, denom: 1n << BigInt(-e) };
+      }
+      """,
+      "muro_repr_half_even" => """
+      function muro_repr_half_even(numer, denom) {
+        const q = numer / denom;
+        const twice = (numer % denom) * 2n;
+        if (twice < denom) return q;
+        if (twice > denom) return q + 1n;
+        if ((q & 1n) === 0n) return q;
+        return q + 1n;
       }
       """
     }
