@@ -66,12 +66,16 @@ defmodule Mix.Tasks.Muro.Emit do
   `--backend verilog` writes `<name>.v` next to the file and prints that
   path: one combinational Verilog-2001 module per exported `run` in the
   Slice 1 fragment (`WBool`, `U8`, `U32`, `U64`, `I64`, all-nullary data,
-  `Opt` of those, pairs, non-recursive single-constructor records and
-  `unboxed data`, and unrolled structural folds over statically sized
-  vectors). Everything else (`F32`, `String`, dynamic `Slice` or `Bytes`,
-  heap allocation, closures, unbounded or data-dependent recursion, and
-  variable division or remainder) is refused by name
-  (`verilog:scope: run <name>: <reason>`) and nothing is written.
+  `Opt` of any fragment type, pairs, non-recursive single-constructor
+  records and `unboxed data`, and unrolled structural folds over
+  statically sized vectors). `divi` and `remi` fold to an `Opt` constant
+  when both operands are closed word literals of the same kind (`wnone`
+  for a zero divisor and for `I64` minimum divided by `-1`). Everything
+  else (`F32`, `String`, dynamic `Slice` or `Bytes`, heap allocation,
+  closures, unbounded or data-dependent recursion, and any other division
+  or remainder, including a variable dividend with a literal divisor) is
+  refused by name (`verilog:scope: run <name>: <reason>`) and nothing is
+  written.
   `--explain` lists every refused exported run in book order and writes
   no file. The Verilog backend is trusted generated code, covered by
   emit tests. There is no verified compilation.

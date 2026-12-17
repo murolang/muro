@@ -988,6 +988,45 @@ defmodule Muro.EmitVerilogTest do
     assert msg == "verilog:scope: run r: U8 remainder (remi) is outside the Verilog fragment"
   end
 
+  test "closed divi and remi fold to Opt constants, and INT64_MIN / -1 is wnone" do
+    src = """
+    def q32 : run Opt U32 := divi (toU32 10) (toU32 3)
+    def r32 : run Opt U32 := remi (toU32 10) (toU32 3)
+    def qz : run Opt U8 := divi (toU8 7) (toU8 0)
+    def rz : run Opt U8 := remi (toU8 7) (toU8 0)
+    def qmin : run Opt I64 := divi (toI64 9223372036854775808) (toI64 18446744073709551615)
+    def rmin : run Opt I64 := remi (toI64 9223372036854775808) (toI64 18446744073709551615)
+    def qok : run Opt I64 := divi (toI64 10) (toI64 3)
+    def rok : run Opt I64 := remi (toI64 10) (toI64 3)
+    def qneg : run Opt I64 := divi (toI64 18446744073709551613) (toI64 2)
+    def rneg : run Opt I64 := remi (toI64 18446744073709551613) (toI64 2)
+    """
+
+    {verilog, ir_funs} = compile_for_oracle!("closed_div", src)
+
+    for name <- ~w(q32 r32 qz rz qmin rmin qok rok qneg rneg) do
+      assert_oracle(verilog, ir_funs, name, [[]])
+      refute module_text!(verilog, name) =~ ~r{[/%]}
+    end
+
+    # 10 / 3 = 3 and 10 rem 3 = 1, each a wsome constant. No divider is emitted.
+    assert module_text!(verilog, "q32") =~ "assign muro__w0 = {1'b1, 32'h00000003};"
+    assert module_text!(verilog, "r32") =~ "assign muro__w0 = {1'b1, 32'h00000001};"
+    assert module_text!(verilog, "qz") =~ "assign muro_out = 9'h000;"
+    assert module_text!(verilog, "rz") =~ "assign muro_out = 9'h000;"
+    # INT64_MIN / -1 and the matching remainder are wnone (all zeros).
+    assert module_text!(verilog, "qmin") =~ "assign muro_out = 65'h00000000000000000;"
+    assert module_text!(verilog, "rmin") =~ "assign muro_out = 65'h00000000000000000;"
+    assert module_text!(verilog, "qok") =~ "assign muro__w0 = {1'b1, 64'h0000000000000003};"
+    assert module_text!(verilog, "rok") =~ "assign muro__w0 = {1'b1, 64'h0000000000000001};"
+    # -3 / 2 truncates toward zero to -1, and the remainder is -1.
+    assert module_text!(verilog, "qneg") =~ "assign muro__w0 = {1'b1, 64'hffffffffffffffff};"
+    assert module_text!(verilog, "rneg") =~ "assign muro__w0 = {1'b1, 64'hffffffffffffffff};"
+
+    assert {:ok, :none} = IR.Eval.call(ir_funs, "qmin", [])
+    assert {:ok, :none} = IR.Eval.call(ir_funs, "rmin", [])
+  end
+
   test "books with no exported runs or with may fail are refused" do
     assert {:error, msg} =
              render_src(
@@ -1092,6 +1131,13 @@ defmodule Muro.EmitVerilogTest do
       erased = book |> Prelude.for_emit() |> Grade.erase_book()
       stem = Path.basename(path, ".muro")
       Verilog.render(erased, stem, Keyword.put(opts, :entry, path))
+    end
+  end
+
+  defp module_text!(src, mod) do
+    case Regex.run(~r/module #{mod} \(.*?endmodule/s, src) do
+      [text] -> text
+      _ -> flunk("missing module #{mod}")
     end
   end
 

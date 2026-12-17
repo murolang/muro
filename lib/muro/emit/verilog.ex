@@ -20,6 +20,10 @@ defmodule Muro.Emit.Verilog do
       guarded `shli` and `shri` (both closed `Nat` and `toNat` of a word,
       using Muro's out-of-range guards and signed arithmetic right shift on
       `I64`).
+    * `divi` and `remi` only when both operands are closed word literals of
+      the same kind. Those fold through `Muro.Word` to an `Opt` constant
+      (`wnone` for a zero divisor and for `I64` minimum divided by -1).
+      No divider is emitted.
     * `match` on `WBool`, `Opt`, all-nullary data, single-constructor
       records, and statically sized vectors lowered as combinational
       multiplexers and wire slices using `wire` and `assign` only.
@@ -31,7 +35,9 @@ defmodule Muro.Emit.Verilog do
   (`verilog:scope: run NAME: REASON`), never approximated: `F32`, `Tensor`,
   `String`, `Bytes`, `Slice`, `Nat`, `Unit`, `Atom`, `Empty`, streams,
   recursive or multi-constructor payload data (heap allocation), closures,
-  unbounded or data-dependent recursion, and variable division or remainder.
+  and unbounded or data-dependent recursion. Every other `divi` or `remi`
+  is refused the same way, including a variable dividend with a literal
+  divisor, and two variables.
 
   The Verilog backend is trusted generated code, covered by emit tests.
   There is no verified compilation.

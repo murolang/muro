@@ -608,10 +608,13 @@ defmodule Muro do
   exported `run` in the Slice 1 closed fragment.
 
   Supported port and value types are `WBool`, `U8`, `U32`, `U64`, `I64`,
-  all-nullary `data`, `Opt` of those, pairs, non-recursive single-constructor
-  records and `unboxed data`, and statically sized inductive vectors folded
-  by unrolled structural recursion. Everything else is refused by name
-  (`verilog:scope: run <name>: <reason>`), and nothing is written.
+  all-nullary `data`, `Opt` of any fragment type, pairs, non-recursive
+  single-constructor records and `unboxed data`, and statically sized
+  inductive vectors folded by unrolled structural recursion. `divi` and
+  `remi` of two closed word literals of the same kind fold to an `Opt`
+  constant. Every other division or remainder is refused by name, as is
+  everything else (`verilog:scope: run <name>: <reason>`), and nothing is
+  written.
   `explain: true` lists every refused exported run in book order.
 
   The Verilog backend is trusted generated code, covered by emit tests.

@@ -51,6 +51,7 @@ All compound types flatten into one packed bit vector, MSB-first:
 - **Literals and casts.** Word literals (`toU8`, `toU32`, `toU64`, `toI64` of a closed `Nat`), `wtrue`, `wfalse`, `wsome`, `wnone`, and casts (`asU8`, `asU32`, `asU64`, `asI64`, zero-extending on widening and taking low bits on narrowing).
 - **Wrapping arithmetic and bitwise ops.** `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, and `noti` on `U8`, `U32`, `U64`, and `I64`.
 - **Checked arithmetic.** `addc`, `subc`, and `mulc` returning `Opt`, using unsigned overflow checks on `U8`/`U32`/`U64` and two's-complement range checks on `I64`.
+- **Closed division and remainder.** `divi` and `remi` fold to an `Opt` constant when both operands are closed word literals of the same kind. The quotient truncates toward zero and the remainder takes the sign of the dividend. A zero divisor is `wnone`, and so is `I64` minimum divided by `-1`. No divider is emitted.
 - **Comparisons.** `eqi`, `lti`, and `lei`, unsigned on `U8`/`U32`/`U64` and signed (`$signed`) on `I64`.
 - **Total guarded shifts.** `shli` and `shri` by a closed `Nat` or by `toNat` of a word. Constant shifts lower to direct bit slices and concatenations. Dynamic shifts guard against out-of-range shift amounts instead of inheriting Verilog's shift behavior: when the shift amount is at least the operand width, `shli` and unsigned `shri` yield zero, and signed `I64` `shri` yields the replicated sign bit (`0` for non-negative, all ones for negative). Signed dynamic `shri` computes the arithmetic shift on a dedicated `wire signed [63:0]` before selecting on the range guard.
 - **Pattern matching and bindings.** `let` bindings, pair destructuring, and `match` over `WBool`, `Opt`, all-nullary data, single-constructor records, and statically sized vectors lower to combinational multiplexers and wire slices.
@@ -67,7 +68,7 @@ Everything outside Slice 1 is refused by name (`verilog:scope: run <name>: <reas
 - Heap-allocating data types: recursive data (such as `List`) and multi-constructor data with fields
 - Closures: higher-order parameters, function-valued compounds, partial constructor applications, or branching over functions
 - Unbounded, mutual, or data-dependent recursion, and non-static vector lengths
-- Division and remainder (`divi`, `remi`), variable or constant
+- `divi` and `remi` unless both operands are closed word literals of the same kind. A variable dividend with a literal divisor, and two variables, are refused and never approximated
 - Books with no exported `run` (`verilog:scope: <stem>.muro has no exported run to emit`)
 - `may fail` (`c:mayfail`)
 
@@ -75,4 +76,4 @@ Everything outside Slice 1 is refused by name (`verilog:scope: run <name>: <reas
 
 `examples/verilog_alu.muro` exercises an all-nullary opcode enum (`AluOp`), a 32-bit combinational ALU with guarded shifts (`alu32`), an `unboxed data` record (`TaggedWord`) returned by a caller that instantiates `alu32` (`aluTagged`), a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector reduction (`sum4`), alongside checked `evidence` equations that are omitted from the `.v` output.
 
-`test/muro_emit_verilog_test.exs` covers golden fixtures, refusals, `--explain`, and bit-for-bit differential checks against `Muro.IR.Eval` (and the Elixir evaluator for polymorphic `std:gpu.muro` folds) across boundary values (`0`, `2^w - 1`, `INT64_MIN`, `INT64_MAX`, and shift amounts at and past the operand width). When `iverilog` and `vvp`, `verilator`, or `yosys` are on `PATH`, the test suite also runs external simulation and lint checks automatically.
+`test/muro_emit_verilog_test.exs` covers golden fixtures, refusals, `--explain`, and bit-for-bit differential checks against `Muro.IR.Eval` (and the Elixir evaluator for polymorphic `std:gpu.muro` folds) across boundary values (`0`, `2^w - 1`, `INT64_MIN`, `INT64_MAX`, and shift amounts at and past the operand width). Closed `divi` and `remi` are checked the same way, including `INT64_MIN / -1` as `wnone`. When `iverilog` and `vvp`, `verilator`, or `yosys` are on `PATH`, the test suite also runs external simulation and lint checks automatically.
