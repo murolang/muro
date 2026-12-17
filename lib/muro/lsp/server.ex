@@ -11,6 +11,7 @@ defmodule Muro.Lsp.Server do
   # JSON-RPC 2.0 / LSP error codes
   @err_parse -32700
   @err_invalid_request -32600
+  @err_invalid_params -32602
   @err_method_not_found -32601
   @err_server_not_initialized -32002
 
@@ -21,7 +22,8 @@ defmodule Muro.Lsp.Server do
   Run the LSP server over standard input and output until `exit` or EOF.
 
   Returns the process exit code (`0` after `shutdown` + `exit` or EOF;
-  `1` on `exit` without a preceding `shutdown`).
+  `1` on `exit` without a preceding `shutdown`, or when standard input
+  framing is invalid).
   """
   def run_stdio(opts \\ []) when is_list(opts) do
     device = Keyword.get(opts, :device, :standard_io)
@@ -37,20 +39,13 @@ defmodule Muro.Lsp.Server do
         )
 
       server_ref = Process.monitor(server)
-      reader = spawn(fn -> reader_loop(handle, server) end)
+      {reader, reader_ref} = spawn_monitor(fn -> reader_loop(handle, server) end)
 
       try do
-        receive do
-          {:lsp_exit, ^server, code} ->
-            Process.demonitor(server_ref, [:flush])
-            code
-
-          {:DOWN, ^server_ref, :process, ^server, _reason} ->
-            0
-        end
+        wait_stdio(server, server_ref, reader, reader_ref)
       after
         if Process.alive?(reader), do: Process.exit(reader, :kill)
-        if Process.alive?(server), do: GenServer.stop(server, :normal)
+        stop_quietly(server)
       end
     after
       Transport.restore(handle)
@@ -81,7 +76,11 @@ defmodule Muro.Lsp.Server do
       initialized?: false,
       shutdown?: false,
       docs: %{},
-      tasks: %{}
+      tasks: %{},
+      # Monotonic per URI, including across didClose, so an in-flight check
+      # cannot publish onto a document that was closed and opened again.
+      generations: %{},
+      analyzer: analyzer_fun(opts)
     }
 
     {:ok, state}
@@ -99,7 +98,22 @@ defmodule Muro.Lsp.Server do
 
   def handle_cast({:reader_error, :missing_content_length}, state) do
     send_error(state, nil, @err_invalid_request, "Missing Content-Length header")
-    {:noreply, state}
+    finish(state, 1)
+  end
+
+  def handle_cast({:reader_error, :invalid_content_length}, state) do
+    send_error(state, nil, @err_invalid_request, "Invalid Content-Length header")
+    finish(state, 1)
+  end
+
+  def handle_cast({:reader_error, :malformed_header}, state) do
+    send_error(state, nil, @err_parse, "Malformed header")
+    finish(state, 1)
+  end
+
+  def handle_cast({:reader_error, {:malformed_header, reason}}, state) do
+    send_error(state, nil, @err_parse, "Malformed header: #{reason}")
+    finish(state, 1)
   end
 
   def handle_cast({:reader_error, _io_error}, state) do
@@ -123,6 +137,10 @@ defmodule Muro.Lsp.Server do
     end
   end
 
+  def handle_info({:analysis_done, _uri, _seq, _analysis}, %{shutdown?: true} = state) do
+    {:noreply, state}
+  end
+
   def handle_info({:analysis_done, uri, seq, analysis}, state) do
     case Map.get(state.docs, uri) do
       %{seq: ^seq} = doc ->
@@ -142,10 +160,10 @@ defmodule Muro.Lsp.Server do
       {nil, _tasks} ->
         {:noreply, state}
 
-      {{uri, seq}, tasks} ->
+      {{_pid, uri, seq}, tasks} ->
         state = %{state | tasks: tasks}
 
-        if reason != :normal do
+        if reason != :normal and not state.shutdown? do
           case Map.get(state.docs, uri) do
             %{seq: ^seq} = doc ->
               diag = %{
@@ -216,37 +234,50 @@ defmodule Muro.Lsp.Server do
 
   # -- Requests --------------------------------------------------------------
 
-  defp handle_request("initialize", id, params, state) do
-    encoding = negotiate_encoding(params)
-    root = workspace_root(params, state.root)
+  defp handle_request("initialize", id, params, state) when is_map(params) do
+    try do
+      encoding = negotiate_encoding(params)
+      root = workspace_root(params, state.root)
 
-    enc_str = if encoding == :utf8, do: "utf-8", else: "utf-16"
+      enc_str = if encoding == :utf8, do: "utf-8", else: "utf-16"
 
-    result = %{
-      "capabilities" => %{
-        "positionEncoding" => enc_str,
-        "textDocumentSync" => %{
-          "openClose" => true,
-          "change" => 1,
-          "save" => %{"includeText" => true}
+      result = %{
+        "capabilities" => %{
+          "positionEncoding" => enc_str,
+          "textDocumentSync" => %{
+            "openClose" => true,
+            "change" => 2,
+            "save" => %{"includeText" => true}
+          },
+          "hoverProvider" => true,
+          "documentSymbolProvider" => true,
+          "definitionProvider" => true
         },
-        "hoverProvider" => true,
-        "documentSymbolProvider" => true,
-        "definitionProvider" => true
-      },
-      "serverInfo" => %{
-        "name" => "muro",
-        "version" => server_version()
+        "serverInfo" => %{
+          "name" => "muro",
+          "version" => server_version()
+        }
       }
-    }
 
-    state = %{state | initialized?: true, encoding: encoding, root: root}
-    send_result(state, id, result)
+      state = %{state | initialized?: true, encoding: encoding, root: root}
+      send_result(state, id, result)
+      {:noreply, state}
+    rescue
+      _ ->
+        send_error(state, id, @err_invalid_params, "invalid initialize params")
+        {:noreply, state}
+    end
+  end
+
+  defp handle_request("initialize", id, _params, state) do
+    send_error(state, id, @err_invalid_params, "initialize params must be an object")
     {:noreply, state}
   end
 
   defp handle_request("shutdown", id, _params, state) do
     state = cancel_all_timers(state)
+    state = invalidate_all_tasks(state)
+    state = bump_open_docs(state)
     state = %{state | shutdown?: true}
     send_result(state, id, nil)
     {:noreply, state}
@@ -333,12 +364,20 @@ defmodule Muro.Lsp.Server do
         path = Uri.uri_to_path(uri, state.root)
         version = Map.get(td, "version")
 
+        case Map.get(state.docs, uri) do
+          %{timer_ref: timer_ref} -> cancel_timer(timer_ref)
+          _ -> :ok
+        end
+
+        state = invalidate_tasks(state, uri)
+        {seq, state} = bump_generation(state, uri)
+
         doc = %{
           uri: uri,
           path: path,
           text: text,
           version: version,
-          seq: 1,
+          seq: seq,
           analysis: nil,
           analysis_seq: 0,
           timer_ref: nil
@@ -353,25 +392,11 @@ defmodule Muro.Lsp.Server do
   end
 
   defp handle_notification("textDocument/didChange", params, state) do
-    case params do
-      %{"textDocument" => %{"uri" => uri} = td, "contentChanges" => changes}
-      when is_binary(uri) and is_list(changes) ->
-        case Map.get(state.docs, uri) do
-          nil ->
-            {:noreply, state}
-
-          doc ->
-            cancel_timer(doc.timer_ref)
-            new_text = Position.apply_content_changes(doc.text, changes, state.encoding)
-            version = Map.get(td, "version", doc.version)
-            seq = doc.seq + 1
-
-            doc = %{doc | text: new_text, version: version, seq: seq, timer_ref: nil}
-            state = put_in(state, [:docs, uri], doc)
-            {:noreply, schedule_check(uri, seq, state)}
-        end
-
+    try do
+      handle_did_change(params, state)
+    rescue
       _ ->
+        send_error(state, nil, @err_invalid_params, "invalid textDocument/didChange")
         {:noreply, state}
     end
   end
@@ -386,12 +411,13 @@ defmodule Muro.Lsp.Server do
           doc ->
             cancel_timer(doc.timer_ref)
 
-            {text, seq} =
+            text =
               case Map.get(params, "text") do
-                t when is_binary(t) and t != doc.text -> {t, doc.seq + 1}
-                _ -> {doc.text, doc.seq + 1}
+                t when is_binary(t) and t != doc.text -> t
+                _ -> doc.text
               end
 
+            {seq, state} = bump_generation(state, uri)
             doc = %{doc | text: text, seq: seq, timer_ref: nil}
             state = put_in(state, [:docs, uri], doc)
             {:noreply, start_check(uri, state)}
@@ -408,6 +434,8 @@ defmodule Muro.Lsp.Server do
         {doc, docs} = Map.pop(state.docs, uri)
         if doc, do: cancel_timer(doc.timer_ref)
         state = %{state | docs: docs}
+        state = invalidate_tasks(state, uri)
+        {_seq, state} = bump_generation(state, uri)
         publish_diagnostics(state, uri, nil, [])
         {:noreply, state}
 
@@ -418,6 +446,36 @@ defmodule Muro.Lsp.Server do
 
   defp handle_notification(_method, _params, state) do
     {:noreply, state}
+  end
+
+  defp handle_did_change(params, state) do
+    case params do
+      %{"textDocument" => %{"uri" => uri} = td, "contentChanges" => changes}
+      when is_binary(uri) and is_list(changes) ->
+        case Map.get(state.docs, uri) do
+          nil ->
+            {:noreply, state}
+
+          doc ->
+            cancel_timer(doc.timer_ref)
+
+            case Position.apply_content_changes(doc.text, changes, state.encoding) do
+              {:ok, new_text} ->
+                version = Map.get(td, "version", doc.version)
+                {seq, state} = bump_generation(state, uri)
+                doc = %{doc | text: new_text, version: version, seq: seq, timer_ref: nil}
+                state = put_in(state, [:docs, uri], doc)
+                {:noreply, schedule_check(uri, seq, state)}
+
+              {:error, _reason} ->
+                send_error(state, nil, @err_invalid_params, "invalid textDocument/didChange")
+                {:noreply, state}
+            end
+        end
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   # -- Scheduling & analysis -------------------------------------------------
@@ -443,11 +501,12 @@ defmodule Muro.Lsp.Server do
         root = state.root
         server = self()
         seq = doc.seq
+        analyzer = state.analyzer
 
-        {_pid, ref} =
+        {pid, ref} =
           spawn_monitor(fn ->
             analysis =
-              Analyze.analyze(doc.path, doc.text,
+              analyzer.(doc.path, doc.text,
                 uri: uri,
                 encoding: encoding,
                 fuel: fuel,
@@ -458,7 +517,7 @@ defmodule Muro.Lsp.Server do
             send(server, {:analysis_done, uri, seq, analysis})
           end)
 
-        put_in(state, [:tasks, ref], {uri, seq})
+        put_in(state, [:tasks, ref], {pid, uri, seq})
     end
   end
 
@@ -515,7 +574,7 @@ defmodule Muro.Lsp.Server do
         if MapSet.member?(imported, expanded) do
           doc = Map.fetch!(acc.docs, uri)
           cancel_timer(doc.timer_ref)
-          seq = doc.seq + 1
+          {seq, acc} = bump_generation(acc, uri)
           acc = put_in(acc, [:docs, uri], %{doc | seq: seq, timer_ref: nil})
           start_check(uri, acc)
         else
@@ -534,24 +593,33 @@ defmodule Muro.Lsp.Server do
   # -- Transport & framing ---------------------------------------------------
 
   defp reader_loop(handle, server) do
-    case Transport.read_message(handle) do
-      {:ok, msg} ->
-        GenServer.cast(server, {:message, msg})
-        reader_loop(handle, server)
+    try do
+      case Transport.read_message(handle) do
+        {:ok, msg} ->
+          GenServer.cast(server, {:message, msg})
+          reader_loop(handle, server)
 
-      :eof ->
-        GenServer.cast(server, :reader_eof)
+        :eof ->
+          GenServer.cast(server, :reader_eof)
 
-      {:error, {:parse_error, _} = err} ->
-        GenServer.cast(server, {:reader_error, err})
-        reader_loop(handle, server)
+        {:error, {:parse_error, _} = err} ->
+          GenServer.cast(server, {:reader_error, err})
+          reader_loop(handle, server)
 
-      {:error, :missing_content_length} ->
-        GenServer.cast(server, {:reader_error, :missing_content_length})
-        reader_loop(handle, server)
-
-      {:error, reason} ->
-        GenServer.cast(server, {:reader_error, reason})
+        {:error, reason} ->
+          # Missing, invalid, or non-UTF-8 headers have no body boundary.
+          # Stop instead of reading the rest of the stream as the next header.
+          GenServer.cast(server, {:reader_error, reason})
+      end
+    rescue
+      e ->
+        GenServer.cast(server, {:reader_error, {:malformed_header, Exception.message(e)}})
+    catch
+      kind, reason ->
+        GenServer.cast(
+          server,
+          {:reader_error, {:malformed_header, Exception.format(kind, reason, [])}}
+        )
     end
   end
 
@@ -601,7 +669,7 @@ defmodule Muro.Lsp.Server do
 
   defp negotiate_encoding(_), do: :utf16
 
-  defp workspace_root(params, default) do
+  defp workspace_root(params, default) when is_map(params) do
     cond do
       is_binary(params["rootUri"]) and params["rootUri"] != "" ->
         Uri.uri_to_path(params["rootUri"], default)
@@ -633,6 +701,87 @@ defmodule Muro.Lsp.Server do
 
   defp cancel_timer(nil), do: :ok
   defp cancel_timer(ref) when is_reference(ref), do: Process.cancel_timer(ref)
+
+  defp analyzer_fun(opts) do
+    case Keyword.get(opts, :analyzer) do
+      fun when is_function(fun, 3) -> fun
+      _ -> &Analyze.analyze/3
+    end
+  end
+
+  defp bump_generation(state, uri) do
+    gen = Map.get(state.generations, uri, 0) + 1
+    {gen, %{state | generations: Map.put(state.generations, uri, gen)}}
+  end
+
+  defp bump_open_docs(state) do
+    Enum.reduce(Map.keys(state.docs), state, fn uri, acc ->
+      {seq, acc} = bump_generation(acc, uri)
+      put_in(acc, [:docs, uri], %{Map.fetch!(acc.docs, uri) | seq: seq})
+    end)
+  end
+
+  defp invalidate_tasks(state, uri) do
+    tasks =
+      Enum.reduce(state.tasks, %{}, fn
+        {ref, {_pid, ^uri, _seq}}, acc ->
+          Process.demonitor(ref, [:flush])
+          acc
+
+        {ref, task}, acc ->
+          Map.put(acc, ref, task)
+      end)
+
+    %{state | tasks: tasks}
+  end
+
+  defp invalidate_all_tasks(state) do
+    Enum.each(state.tasks, fn {ref, _task} ->
+      Process.demonitor(ref, [:flush])
+    end)
+
+    %{state | tasks: %{}}
+  end
+
+  defp wait_stdio(server, server_ref, reader, reader_ref) do
+    receive do
+      {:lsp_exit, ^server, code} ->
+        Process.demonitor(server_ref, [:flush])
+        code
+
+      {:DOWN, ^server_ref, :process, ^server, _reason} ->
+        0
+
+      {:DOWN, ^reader_ref, :process, ^reader, :normal} ->
+        wait_server(server, server_ref)
+
+      {:DOWN, ^reader_ref, :process, ^reader, _reason} ->
+        stop_quietly(server)
+        1
+    end
+  end
+
+  defp wait_server(server, server_ref) do
+    receive do
+      {:lsp_exit, ^server, code} ->
+        Process.demonitor(server_ref, [:flush])
+        code
+
+      {:DOWN, ^server_ref, :process, ^server, _reason} ->
+        0
+    end
+  end
+
+  defp stop_quietly(server) do
+    if is_pid(server) and Process.alive?(server) do
+      try do
+        GenServer.stop(server, :normal, 1_000)
+      catch
+        :exit, _ ->
+          if Process.alive?(server), do: Process.exit(server, :kill)
+      end
+    end
+  end
 
   defp finish(state, code) do
     state = cancel_all_timers(state)

@@ -29,7 +29,9 @@ defmodule Muro.Lsp.Position do
   end
 
   @doc "Convert a 0-based LSP Position map to a UTF-8 byte offset in `src`."
-  def lsp_to_byte(src, %{"line" => line0, "character" => char0}, encoding \\ :utf16)
+  def lsp_to_byte(src, pos, encoding \\ :utf16)
+
+  def lsp_to_byte(src, %{"line" => line0, "character" => char0}, encoding)
       when is_binary(src) and is_integer(line0) and is_integer(char0) do
     lines = String.split(src, "\n")
     line_count = length(lines)
@@ -48,6 +50,8 @@ defmodule Muro.Lsp.Position do
         clamp(line_start + byte_col, 0, byte_size(src))
     end
   end
+
+  def lsp_to_byte(_src, _pos, _encoding), do: :error
 
   @doc "Convert a half-open UTF-8 byte range `[a, b)` in `src` to an LSP Range map."
   def byte_range_to_lsp(src, a, b, encoding \\ :utf16)
@@ -146,24 +150,56 @@ defmodule Muro.Lsp.Position do
     end
   end
 
-  @doc "Apply LSP `contentChanges` (full or incremental) to `text`."
+  @doc """
+  Apply LSP `contentChanges` (full or incremental) to `text`.
+
+  Returns `{:ok, binary}` or `{:error, :invalid_range | :invalid_content_change}`
+  when a change is not a full-document replacement or a range whose
+  `line` and `character` are non-negative integers.
+  """
   def apply_content_changes(text, changes, encoding \\ :utf16)
       when is_binary(text) and is_list(changes) do
-    Enum.reduce(changes, text, fn
-      %{"range" => %{"start" => s, "end" => e}, "text" => replacement}, acc
-      when is_map(s) and is_map(e) and is_binary(replacement) ->
-        a = lsp_to_byte(acc, s, encoding)
-        b = lsp_to_byte(acc, e, encoding)
-        b = max(a, b)
-        binary_part(acc, 0, a) <> replacement <> binary_part(acc, b, byte_size(acc) - b)
-
-      %{"text" => full}, _acc when is_binary(full) ->
-        full
-
-      _other, acc ->
-        acc
+    Enum.reduce_while(changes, {:ok, text}, fn change, {:ok, acc} ->
+      case apply_one_change(acc, change, encoding) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        {:error, _} = err -> {:halt, err}
+      end
     end)
   end
+
+  defp apply_one_change(text, %{"range" => range, "text" => replacement}, encoding)
+       when is_binary(replacement) do
+    case range do
+      %{"start" => start_pos, "end" => end_pos} when is_map(start_pos) and is_map(end_pos) ->
+        with {:ok, a} <- position_byte(text, start_pos, encoding),
+             {:ok, b} <- position_byte(text, end_pos, encoding) do
+          b = max(a, b)
+
+          {:ok,
+           binary_part(text, 0, a) <> replacement <> binary_part(text, b, byte_size(text) - b)}
+        end
+
+      _ ->
+        {:error, :invalid_range}
+    end
+  end
+
+  defp apply_one_change(_text, %{"text" => full} = change, _encoding)
+       when is_binary(full) and not is_map_key(change, "range") do
+    {:ok, full}
+  end
+
+  defp apply_one_change(_text, _change, _encoding), do: {:error, :invalid_content_change}
+
+  defp position_byte(text, %{"line" => line, "character" => char}, encoding)
+       when is_integer(line) and is_integer(char) and line >= 0 and char >= 0 do
+    case lsp_to_byte(text, %{"line" => line, "character" => char}, encoding) do
+      off when is_integer(off) -> {:ok, off}
+      :error -> {:error, :invalid_range}
+    end
+  end
+
+  defp position_byte(_text, _pos, _encoding), do: {:error, :invalid_range}
 
   @doc "True when `inner` range is completely contained in `outer` range."
   def range_contains?(

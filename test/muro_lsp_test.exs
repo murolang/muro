@@ -204,6 +204,36 @@ defmodule Muro.LspTest do
     dir
   end
 
+  defp initialize_inproc(server, id \\ 1) do
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "method" => "initialize",
+      "params" => %{"capabilities" => %{}}
+    })
+
+    assert %{"id" => ^id} = recv_inproc()
+    :ok
+  end
+
+  defp recv_inproc_all_until(pred, acc \\ [], timeout \\ 5_000) do
+    msg = recv_inproc(timeout)
+    acc = [msg | acc]
+    if pred.(msg), do: Enum.reverse(acc), else: recv_inproc_all_until(pred, acc, timeout)
+  end
+
+  defp blocking_analyzer do
+    parent = self()
+
+    fn path, text, opts ->
+      send(parent, {:analysis_started, self(), text})
+
+      receive do
+        :release -> Analyze.analyze(path, text, opts)
+      end
+    end
+  end
+
   # -- End-to-end stdio tests ------------------------------------------------
 
   test "stdio LSP server handles initialize, half_ok.muro diagnostics, symbols, hover, definition, and clean shutdown" do
@@ -212,6 +242,8 @@ defmodule Muro.LspTest do
 
     caps = init_resp["result"]["capabilities"]
     assert caps["positionEncoding"] == "utf-16"
+    assert caps["textDocumentSync"]["openClose"] == true
+    assert caps["textDocumentSync"]["change"] == 2
     assert caps["hoverProvider"] == true
     assert caps["documentSymbolProvider"] == true
     assert caps["definitionProvider"] == true
@@ -803,22 +835,72 @@ defmodule Muro.LspTest do
     assert Position.lsp_to_byte(line, pos_x_utf8, :utf8) == 12
 
     # Incremental edit on Unicode text
-    updated =
-      Position.apply_content_changes(
-        line,
-        [
-          %{
-            "range" => %{
-              "start" => %{"line" => 0, "character" => 7},
-              "end" => %{"line" => 0, "character" => 8}
-            },
-            "text" => "Nat"
-          }
-        ],
-        :utf16
-      )
+    assert {:ok, "Π ≡ 😀 Nat"} =
+             Position.apply_content_changes(
+               line,
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => 0, "character" => 7},
+                     "end" => %{"line" => 0, "character" => 8}
+                   },
+                   "text" => "Nat"
+                 }
+               ],
+               :utf16
+             )
+  end
 
-    assert updated == "Π ≡ 😀 Nat"
+  test "incremental edits keep CRLF line endings and reject a malformed range" do
+    crlf = "ab\r\ncd\r\n"
+
+    assert {:ok, "ZZ\r\ncd\r\n"} =
+             Position.apply_content_changes(
+               crlf,
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => 0, "character" => 0},
+                     "end" => %{"line" => 0, "character" => 2}
+                   },
+                   "text" => "ZZ"
+                 }
+               ],
+               :utf16
+             )
+
+    # End of line 0 is before the CRLF, so this deletes the break and joins the lines.
+    assert {:ok, "abcd\r\n"} =
+             Position.apply_content_changes(
+               crlf,
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => 0, "character" => 2},
+                     "end" => %{"line" => 1, "character" => 0}
+                   },
+                   "text" => ""
+                 }
+               ],
+               :utf16
+             )
+
+    assert {:error, :invalid_range} =
+             Position.apply_content_changes(
+               crlf,
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => "0", "character" => 0},
+                     "end" => %{"line" => 0, "character" => 1}
+                   },
+                   "text" => "X"
+                 }
+               ],
+               :utf16
+             )
+
+    assert :error = Position.lsp_to_byte(crlf, %{"line" => "0", "character" => 0}, :utf16)
   end
 
   test "transport framing decodes chunked and multi-message UTF-8 streams" do
@@ -928,5 +1010,290 @@ defmodule Muro.LspTest do
     doc_name_pos = Position.byte_to_lsp(src, doc_off + byte_size("doc "), :utf16)
     doc_def = Analyze.definition(analysis, doc_name_pos)
     assert doc_def["range"]["start"]["line"] == 2
+  end
+
+  test "incremental didChange applies a ranged CRLF edit and still accepts a full change" do
+    server = start_inproc_server(debounce_ms: 0)
+    initialize_inproc(server)
+
+    dir = tmp_dir()
+    uri = Uri.path_to_uri(Path.join(dir, "crlf.muro"))
+    text = "def a : run Nat := tt\r\n"
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => uri,
+          "languageId" => "muro",
+          "version" => 1,
+          "text" => text
+        }
+      }
+    })
+
+    open_diag = recv_inproc_until(&(&1["method"] == "textDocument/publishDiagnostics"))
+    assert open_diag["params"]["diagnostics"] != []
+
+    # "tt" is characters 19..21. The following character is the CR of CRLF, which stays.
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didChange",
+      "params" => %{
+        "textDocument" => %{"uri" => uri, "version" => 2},
+        "contentChanges" => [
+          %{
+            "range" => %{
+              "start" => %{"line" => 0, "character" => 19},
+              "end" => %{"line" => 0, "character" => 21}
+            },
+            "text" => "0"
+          }
+        ]
+      }
+    })
+
+    fixed = recv_inproc_until(&(&1["method"] == "textDocument/publishDiagnostics"))
+    assert fixed["params"]["version"] == 2
+    assert fixed["params"]["diagnostics"] == []
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 2,
+      "method" => "textDocument/hover",
+      "params" => %{
+        "textDocument" => %{"uri" => uri},
+        "position" => %{"line" => 0, "character" => 4}
+      }
+    })
+
+    hover = recv_inproc_until(&(&1["id"] == 2))
+    assert hover["result"]["contents"]["value"] =~ "run Nat"
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didChange",
+      "params" => %{
+        "textDocument" => %{"uri" => uri, "version" => 3},
+        "contentChanges" => [%{"text" => "def a : run Nat := tt\n"}]
+      }
+    })
+
+    again = recv_inproc_until(&(&1["method"] == "textDocument/publishDiagnostics"))
+    assert again["params"]["version"] == 3
+    assert again["params"]["diagnostics"] != []
+
+    GenServer.stop(server)
+  end
+
+  test "reopening during an in-flight check ignores the stale analysis" do
+    server = start_inproc_server(debounce_ms: 0, analyzer: blocking_analyzer())
+    initialize_inproc(server)
+
+    dir = tmp_dir()
+    uri = Uri.path_to_uri(Path.join(dir, "reopen.muro"))
+    bad = "def a : run Nat := tt\n"
+    good = "def a : run Nat := 0\n"
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => uri,
+          "languageId" => "muro",
+          "version" => 1,
+          "text" => bad
+        }
+      }
+    })
+
+    assert_receive {:analysis_started, bad_pid, ^bad}
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didClose",
+      "params" => %{"textDocument" => %{"uri" => uri}}
+    })
+
+    close_diag = recv_inproc_until(&(&1["method"] == "textDocument/publishDiagnostics"))
+    assert close_diag["params"]["diagnostics"] == []
+    refute Map.has_key?(close_diag["params"], "version")
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => uri,
+          "languageId" => "muro",
+          "version" => 2,
+          "text" => good
+        }
+      }
+    })
+
+    assert_receive {:analysis_started, good_pid, ^good}
+    send(good_pid, :release)
+
+    good_diag = recv_inproc_until(&(&1["method"] == "textDocument/publishDiagnostics"))
+    assert good_diag["params"]["version"] == 2
+    assert good_diag["params"]["diagnostics"] == []
+
+    bad_ref = Process.monitor(bad_pid)
+    send(bad_pid, :release)
+    assert_receive {:DOWN, ^bad_ref, :process, ^bad_pid, _reason}, 5_000
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 4,
+      "method" => "textDocument/hover",
+      "params" => %{
+        "textDocument" => %{"uri" => uri},
+        "position" => %{"line" => 0, "character" => 4}
+      }
+    })
+
+    msgs = recv_inproc_all_until(&(&1["id"] == 4))
+    refute Enum.any?(msgs, &(&1["method"] == "textDocument/publishDiagnostics"))
+    hover = Enum.find(msgs, &(&1["id"] == 4))
+    assert hover["result"]["contents"]["value"] =~ "def a : run Nat"
+    refute hover["result"]["contents"]["value"] =~ "cannot convert"
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 5,
+      "method" => "textDocument/definition",
+      "params" => %{
+        "textDocument" => %{"uri" => uri},
+        "position" => %{"line" => 0, "character" => 4}
+      }
+    })
+
+    defn = recv_inproc_until(&(&1["id"] == 5))
+    assert defn["result"]["uri"] == uri
+    assert defn["result"]["range"]["start"]["line"] == 0
+
+    GenServer.stop(server)
+  end
+
+  test "analysis that finishes after shutdown is not published" do
+    server = start_inproc_server(debounce_ms: 0, analyzer: blocking_analyzer())
+    initialize_inproc(server)
+
+    dir = tmp_dir()
+    uri = Uri.path_to_uri(Path.join(dir, "shutdown.muro"))
+    text = "def a : run Nat := tt\n"
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => uri,
+          "languageId" => "muro",
+          "version" => 1,
+          "text" => text
+        }
+      }
+    })
+
+    assert_receive {:analysis_started, pid, ^text}
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 2,
+      "method" => "shutdown",
+      "params" => nil
+    })
+
+    shutdown = recv_inproc_until(&(&1["id"] == 2))
+    assert shutdown["result"] == nil
+
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
+
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 3,
+      "method" => "textDocument/hover",
+      "params" => %{
+        "textDocument" => %{"uri" => uri},
+        "position" => %{"line" => 0, "character" => 4}
+      }
+    })
+
+    msgs = recv_inproc_all_until(&(&1["id"] == 3))
+    refute Enum.any?(msgs, &(&1["method"] == "textDocument/publishDiagnostics"))
+    hover = Enum.find(msgs, &(&1["id"] == 3))
+    assert hover["error"]["code"] == -32600
+
+    GenServer.stop(server)
+  end
+
+  test "malformed didChange and non-map initialize params keep the server up" do
+    client = start_stdio_server(["--debounce", "0"])
+
+    client =
+      send_msg(client, %{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "initialize",
+        "params" => ["not", "an", "object"]
+      })
+
+    {bad_init, client} = recv_response(client, 1)
+    assert bad_init["error"]["code"] == -32602
+    assert bad_init["error"]["message"] =~ "initialize params"
+
+    {_init, client} = initialize(client, 2)
+
+    dir = tmp_dir()
+    path = Path.join(dir, "edit.muro")
+    uri = Uri.path_to_uri(path)
+    text = "def a : run Nat := 0\n"
+    client = did_open(client, uri, text)
+    {open_diag, client} = recv_diagnostics(client, uri)
+    assert open_diag["params"]["diagnostics"] == []
+
+    client =
+      send_msg(client, %{
+        "jsonrpc" => "2.0",
+        "method" => "textDocument/didChange",
+        "params" => %{
+          "textDocument" => %{"uri" => uri, "version" => 2},
+          "contentChanges" => [
+            %{
+              "range" => %{
+                "start" => %{"line" => "0", "character" => 0},
+                "end" => %{"line" => 0, "character" => 1}
+              },
+              "text" => "X"
+            }
+          ]
+        }
+      })
+
+    {bad_change, client} = recv_msg(client, 5_000)
+    assert bad_change["error"]["code"] == -32602
+    assert bad_change["error"]["message"] =~ "invalid textDocument/didChange"
+
+    client =
+      send_msg(client, %{
+        "jsonrpc" => "2.0",
+        "id" => 3,
+        "method" => "textDocument/hover",
+        "params" => %{
+          "textDocument" => %{"uri" => uri},
+          "position" => %{"line" => 0, "character" => 4}
+        }
+      })
+
+    {hover, client} = recv_response(client, 3)
+    assert hover["result"]["contents"]["value"] =~ "run Nat"
+
+    assert shutdown_and_exit(client, 4) == 0
   end
 end

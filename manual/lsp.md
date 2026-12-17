@@ -43,7 +43,7 @@ The server runs Muro's real parser (`Muro.Parser`), import loader (`Muro.Load`),
 ## Position encoding and robustness
 
 - Negotiates UTF-16 code units by default (or UTF-8 if the client advertises only `"utf-8"`), converting Muro's UTF-8 byte offsets accurately on lines containing Unicode symbols such as `Π`, `λ`, `→`, and `≡`.
-- Supports both full-document and incremental `textDocument/didChange` updates.
+- Advertises incremental synchronization (`textDocumentSync.change` is 2, `TextDocumentSyncKind.Incremental`). Ranged `textDocument/didChange` edits and a full-document change are both accepted.
 - Documents that fail to parse do not crash the server; parse errors are published as diagnostics and recovery happens automatically on the next valid edit.
 
 ## Exit codes
