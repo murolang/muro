@@ -226,7 +226,28 @@ defmodule Muro.IR.Rep do
   def type_layout(_book, {:word, {:optk, :u64}, []}), do: {:opt, :u64}
   def type_layout(_book, {:word, {:optk, :i64}, []}), do: {:opt, :i64}
   def type_layout(book, {:word, :opt, [a]}), do: {:opt, type_layout(book, a)}
+  def type_layout(book, {:bufty, e}), do: buf_elem_layout(book, e, MapSet.new())
   def type_layout(_book, _), do: :opaque
+
+  defp buf_elem_layout(_book, :i64, _seen), do: {:buf, :i64}
+
+  defp buf_elem_layout(_book, {:word, {:ty, k}, []}, _seen) when k in [:u8, :u32, :u64],
+    do: {:buf, k}
+
+  defp buf_elem_layout(book, {:ann, e, _}, seen), do: buf_elem_layout(book, e, seen)
+
+  defp buf_elem_layout(book, {tag, name}, seen) when tag in [:var, :def] and is_binary(name) do
+    if MapSet.member?(seen, name) do
+      :opaque
+    else
+      case Enum.find(book, &(Map.get(&1, :mode) == :spec and Map.get(&1, :name) == name)) do
+        %{body: body} -> buf_elem_layout(book, body, MapSet.put(seen, name))
+        _ -> :opaque
+      end
+    end
+  end
+
+  defp buf_elem_layout(_book, _, _seen), do: :opaque
 
   # -- c:unboxed ------------------------------------------------------------
 
@@ -265,9 +286,17 @@ defmodule Muro.IR.Rep do
 
   defp opt_fault(book, funs) do
     Enum.find_value(funs, fn fun ->
-      if contains_unboxed_opt?(book, fun.ret) or contains_unboxed_opt?(book, fun.params) or
-           contains_unboxed_opt?(book, fun.body) do
-        IR.attach_run("c:unboxed: Opt of unboxed data", fun.name)
+      cond do
+        contains_unboxed_opt?(book, fun.ret) or contains_unboxed_opt?(book, fun.params) or
+            contains_unboxed_opt?(book, fun.body) ->
+          IR.attach_run("c:unboxed: Opt of unboxed data", fun.name)
+
+        contains_buf_opt?(fun.ret) or contains_buf_opt?(fun.params) or
+            contains_buf_opt?(fun.body) ->
+          IR.attach_run("c:unboxed: Opt of buffer", fun.name)
+
+        true ->
+          nil
       end
     end) || data_opt_fault(book)
   end
@@ -275,7 +304,11 @@ defmodule Muro.IR.Rep do
   defp data_opt_fault(book) do
     Enum.find_value(book, fn
       %{kind: :data, name: name} = decl ->
-        if unboxed_opt_fields?(book, decl), do: "c:unboxed: type #{name}: Opt of unboxed data"
+        cond do
+          unboxed_opt_fields?(book, decl) -> "c:unboxed: type #{name}: Opt of unboxed data"
+          buf_opt_fields?(decl) -> "c:unboxed: type #{name}: Opt of buffer"
+          true -> nil
+        end
 
       _ ->
         nil
@@ -294,18 +327,34 @@ defmodule Muro.IR.Rep do
   end
 
   defp fun_fault(fun, book, ctx) do
-    env =
-      Map.new(fun.params, fn p ->
-        {IR.param_name(p), %{grade: IR.param_grade(p), lay: IR.param_lay(p)}}
-      end)
+    sig_lays = [fun.ret | Enum.map(fun.params, &IR.param_lay/1)]
 
-    fault(fun.body, env, book, ctx)
+    cond do
+      Enum.any?(sig_lays, &pair_with_buf?/1) ->
+        "buffer in a pair"
+
+      Enum.any?(sig_lays, &stream_with_buf?(&1, ctx)) ->
+        "buffer in a stream"
+
+      true ->
+        env =
+          Map.new(fun.params, fn p ->
+            {IR.param_name(p), %{grade: IR.param_grade(p), lay: IR.param_lay(p)}}
+          end)
+
+        fault(fun.body, env, book, ctx)
+    end
   end
 
   defp fault({:pair, a, b} = t, env, book, ctx) do
+    la = Check.infer_layout(a, env, ctx)
+    lb = Check.infer_layout(b, env, ctx)
+
     cond do
-      value_lay?(book, Check.infer_layout(a, env, ctx)) or
-          value_lay?(book, Check.infer_layout(b, env, ctx)) ->
+      buf_lay?(la) or buf_lay?(lb) ->
+        "buffer in a pair"
+
+      value_lay?(book, la) or value_lay?(book, lb) ->
         "unboxed value in a pair"
 
       true ->
@@ -320,26 +369,117 @@ defmodule Muro.IR.Rep do
         :error -> []
       end
 
-    if Enum.any?([Check.infer_layout(seed, env, ctx) | cap_lays], &value_lay?(book, &1)) do
-      "unboxed value in a stream"
-    else
-      children_fault(t, env, book, ctx)
+    lays = [Check.infer_layout(seed, env, ctx) | cap_lays]
+
+    cond do
+      Enum.any?(lays, &(buf_lay?(&1) or Check.contains_buf_lay?(&1, ctx))) ->
+        "buffer in a stream"
+
+      Enum.any?(lays, &value_lay?(book, &1)) ->
+        "unboxed value in a stream"
+
+      true ->
+        children_fault(t, env, book, ctx)
     end
   end
 
   defp fault({:let, x, lay, g, v, b}, env, book, ctx) do
-    fault(v, env, book, ctx) || fault(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+    if pair_with_buf?(lay) do
+      "buffer in a pair"
+    else
+      fault(v, env, book, ctx) || fault(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+    end
+  end
+
+  defp fault({:letp, a, b, {:buf_len, buf}, body}, env, book, ctx) do
+    blay = Check.infer_layout(buf, env, ctx)
+
+    env1 =
+      env |> Map.put(a, %{grade: :affine, lay: :u64}) |> Map.put(b, %{grade: :affine, lay: blay})
+
+    fault(buf, env, book, ctx) || fault(body, env1, book, ctx)
+  end
+
+  defp fault({:letp, a, b, {:buf_get, buf, idx}, body}, env, book, ctx) do
+    blay = Check.infer_layout(buf, env, ctx)
+
+    olay =
+      case blay do
+        {:buf, ek} -> {:opt, ek}
+        _ -> {:opt, :unknown}
+      end
+
+    env1 =
+      env |> Map.put(a, %{grade: :affine, lay: olay}) |> Map.put(b, %{grade: :affine, lay: blay})
+
+    fault(buf, env, book, ctx) || fault(idx, env, book, ctx) || fault(body, env1, book, ctx)
+  end
+
+  defp fault({:letp, a, b, {:buf_swap, buf, idx, val}, body}, env, book, ctx) do
+    blay = Check.infer_layout(buf, env, ctx)
+
+    olay =
+      case blay do
+        {:buf, ek} -> {:opt, ek}
+        _ -> {:opt, :unknown}
+      end
+
+    env1 =
+      env |> Map.put(a, %{grade: :affine, lay: olay}) |> Map.put(b, %{grade: :affine, lay: blay})
+
+    fault(buf, env, book, ctx) || fault(idx, env, book, ctx) || fault(val, env, book, ctx) ||
+      fault(body, env1, book, ctx)
   end
 
   defp fault({:letp, a, b, e, body}, env, book, ctx) do
-    {la, lb} =
-      case Check.infer_layout(e, env, ctx) do
-        {:pair, x, y} -> {x, y}
-        _ -> {:unknown, :unknown}
+    elay = Check.infer_layout(e, env, ctx)
+
+    if pair_with_buf?(elay) do
+      "buffer in a pair"
+    else
+      {la, lb} =
+        case elay do
+          {:pair, x, y} -> {x, y}
+          _ -> {:unknown, :unknown}
+        end
+
+      env1 =
+        env |> Map.put(a, %{grade: :affine, lay: la}) |> Map.put(b, %{grade: :affine, lay: lb})
+
+      fault(e, env, book, ctx) || fault(body, env1, book, ctx)
+    end
+  end
+
+  defp fault({:buf_len, _}, _env, _book, _ctx), do: "buffer in a pair"
+  defp fault({:buf_get, _, _}, _env, _book, _ctx), do: "buffer in a pair"
+  defp fault({:buf_swap, _, _, _}, _env, _book, _ctx), do: "buffer in a pair"
+
+  defp fault({:with_buf, elem, len, init, bname, bgrade, body}, env, book, ctx)
+       when is_binary(bname) do
+    fault(len, env, book, ctx) || fault(init, env, book, ctx) ||
+      fault(body, Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}), book, ctx)
+  end
+
+  defp fault({:loop, caps, octet, rest, acc, z, s, stop, body}, env, book, ctx) do
+    benv =
+      (Enum.map(caps, fn {n, lay, g, _tm} -> {n, lay, g} end) ++ [octet, rest, acc])
+      |> Map.new(fn {n, lay, g} -> {n, %{grade: g, lay: lay}} end)
+
+    stop_fault =
+      case stop do
+        {v, test} ->
+          {_an, alay, _ag} = acc
+          fault(test, %{v => %{grade: :reuse, lay: alay}}, book, ctx)
+
+        _ ->
+          nil
       end
 
-    env1 = env |> Map.put(a, %{grade: :affine, lay: la}) |> Map.put(b, %{grade: :affine, lay: lb})
-    fault(e, env, book, ctx) || fault(body, env1, book, ctx)
+    Enum.find_value(caps, fn {_, _, _, tm} -> fault(tm, env, book, ctx) end) ||
+      fault(z, env, book, ctx) ||
+      fault(s, env, book, ctx) ||
+      stop_fault ||
+      fault(body, benv, book, ctx)
   end
 
   defp fault({:lam, x, lay, g, body}, env, book, ctx) when is_binary(x),
@@ -418,6 +558,53 @@ defmodule Muro.IR.Rep do
   defp unboxed_payload?(book, {:data, name}) when is_binary(name), do: unboxed_decl?(book, name)
   defp unboxed_payload?(book, {:opt, pay}), do: unboxed_payload?(book, pay)
   defp unboxed_payload?(_book, _pay), do: false
+
+  defp buf_lay?({:buf, _}), do: true
+  defp buf_lay?(_), do: false
+
+  defp pair_with_buf?({:pair, a, b}),
+    do: buf_lay?(a) or buf_lay?(b) or pair_with_buf?(a) or pair_with_buf?(b)
+
+  defp pair_with_buf?({:opt, a}), do: pair_with_buf?(a)
+  defp pair_with_buf?({:stream, a}), do: pair_with_buf?(a)
+  defp pair_with_buf?({:fn, a, b}), do: pair_with_buf?(a) or pair_with_buf?(b)
+  defp pair_with_buf?(_), do: false
+
+  defp stream_with_buf?({:stream, a}, ctx), do: buf_lay?(a) or Check.contains_buf_lay?(a, ctx)
+
+  defp stream_with_buf?({:pair, a, b}, ctx),
+    do: stream_with_buf?(a, ctx) or stream_with_buf?(b, ctx)
+
+  defp stream_with_buf?({:opt, a}, ctx), do: stream_with_buf?(a, ctx)
+
+  defp stream_with_buf?({:fn, a, b}, ctx),
+    do: stream_with_buf?(a, ctx) or stream_with_buf?(b, ctx)
+
+  defp stream_with_buf?(_, _ctx), do: false
+
+  defp buf_opt_fields?(%{kind: :data, ctors: ctors}) do
+    Enum.any?(ctors, fn ctor -> buf_opt_type?(ctor.type) end)
+  end
+
+  defp buf_opt_fields?(_), do: false
+
+  defp buf_opt_type?({:pi, :erased, _, _, b}), do: buf_opt_type?(b)
+  defp buf_opt_type?({:pi, _, a, _, b}), do: type_is_buf_opt?(a) or buf_opt_type?(b)
+  defp buf_opt_type?(_), do: false
+
+  defp type_is_buf_opt?({:word, :opt, [{:bufty, _}]}), do: true
+  defp type_is_buf_opt?({:word, :opt, [a]}), do: type_is_buf_opt?(a)
+  defp type_is_buf_opt?({:ann, e, _}), do: type_is_buf_opt?(e)
+  defp type_is_buf_opt?(_), do: false
+
+  defp contains_buf_opt?({:opt, {:buf, _}}), do: true
+  defp contains_buf_opt?({:opt, pay}), do: contains_buf_opt?(pay)
+
+  defp contains_buf_opt?(t) when is_tuple(t),
+    do: Enum.any?(Tuple.to_list(t), &contains_buf_opt?/1)
+
+  defp contains_buf_opt?(t) when is_list(t), do: Enum.any?(t, &contains_buf_opt?/1)
+  defp contains_buf_opt?(_), do: false
 
   defp nullary_ctor?(ctor) do
     ctor.type |> telescope() |> Enum.all?(fn {q, _, _} -> q == :erased end)

@@ -12,7 +12,8 @@ defmodule Muro.IR do
 
   Layouts: `:nat`, `:unit`, `:opaque`, `:erased`, `{:pair, a, b}`,
   `{:stream, a}`, `{:data, name}`, `:u8`, `:u32`, `:u64`, `:i64`, `:wbool`,
-  `{:opt, payload}`, `:string`, `:slice`. `{:data, name}` is `dataL`. `:erased` marks the let of
+  `{:opt, payload}`, `:string`, `:slice`, `{:buf, :u8 | :u32 | :u64 | :i64}`.
+  `{:data, name}` is `dataL`. `:erased` marks the let of
   an erased constructor field (`{:let, x, :erased, :affine, :ze, body}`).
   Emitters match that layout and ignore the payload and the grade. The
   field stays live at `:opaque`, so a use is `Var`. A live parameter is
@@ -1227,11 +1228,141 @@ defmodule Muro.IR do
     end
   end
 
+  defp elab_form(st, {:withbuf, elem_ty, len, init, res_ty, f}, ctx, k) do
+    st_ctx = st_for_ctx(st, ctx)
+
+    with {:ok, ek} <- buf_elem_kind(st_ctx, elem_ty, MapSet.new()),
+         {:ok, elen} <- elab(st, len, ctx, k),
+         {:ok, einit} <- elab(st, init, ctx, elen.k),
+         {:ok, rlay} <- layout_of(st_ctx, res_ty),
+         {:ok, {bname, bgrade, ebody}} <-
+           elab_withbuf_cb(st, strip_wraps(f), ek, elem_ty, ctx, einit.k) do
+      ok(
+        {:with_buf, ek, elen.tm, einit.tm, bname, bgrade, ebody.tm},
+        bind_layout(rlay, ebody.lay),
+        elen.steps ++ einit.steps ++ ebody.steps,
+        ebody.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:buflen, b}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok({:buf_len, eb.tm}, {:pair, :u64, {:buf, ek}}, eb.steps, eb.k)
+    end
+  end
+
+  defp elab_form(st, {:bufget, b, i}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_get, eb.tm, ei.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps,
+        ei.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufset, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_set, eb.tm, ei.tm, ev.tm},
+        {:buf, ek},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufswap, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_swap, eb.tm, ei.tm, ev.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
   defp elab_form(_st, t, _ctx, _k) do
     case bad_head(t) do
       nil -> {:error, "c:unsupported"}
       reason -> {:error, reason}
     end
+  end
+
+  defp strip_wraps({:ann, t, _}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps(t), do: t
+
+  defp elab_withbuf_cb(st, {:lam, q, _dom, name, body}, ek, elem_ty, ctx, k) do
+    if erased_qty?(q) do
+      {:error, "c:unsupported"}
+    else
+      bctx = [live(st, name, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+      with {:ok, ebody} <- elab(st, body, bctx, k) do
+        {:ok, {name, live_grade(q), ebody}}
+      end
+    end
+  end
+
+  defp elab_withbuf_cb(st, f, ek, elem_ty, ctx, k) do
+    bname = fresh("buf", ctx)
+    bctx = [live(st, bname, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+    with {:ok, ebody} <- elab(st, {:app, f, {:var, bname}}, bctx, k) do
+      {:ok, {bname, :affine, ebody}}
+    end
+  end
+
+  defp buf_lay_elem({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: {:ok, k}
+  defp buf_lay_elem(_), do: {:error, "c:unsupported"}
+
+  defp buf_elem_kind(_st, :i64, _seen), do: {:ok, :i64}
+
+  defp buf_elem_kind(_st, {:word, {:ty, k}, []}, _seen) when k in [:u8, :u32, :u64],
+    do: {:ok, k}
+
+  defp buf_elem_kind(st, {:ann, t, _}, seen), do: buf_elem_kind(st, t, seen)
+  defp buf_elem_kind(st, {:rwt, _, _, _, t}, seen), do: buf_elem_kind(st, t, seen)
+  defp buf_elem_kind(st, {:rwt, _, _, t}, seen), do: buf_elem_kind(st, t, seen)
+
+  defp buf_elem_kind(st, {tag, name}, seen) when tag in [:var, :def] and is_binary(name) do
+    case Map.get(Map.get(st, :subst, %{}), name) do
+      k when k in [:u8, :u32, :u64, :i64] ->
+        {:ok, k}
+
+      _ ->
+        if MapSet.member?(seen, name) do
+          {:error, "c:unsupported"}
+        else
+          case find_spec_def(st.book, name) do
+            %{body: body} -> buf_elem_kind(st, body, MapSet.put(seen, name))
+            _ -> {:error, "c:unsupported"}
+          end
+        end
+    end
+  end
+
+  defp buf_elem_kind(_st, _, _seen), do: {:error, "c:unsupported"}
+
+  defp find_spec_def(book, name) do
+    Enum.find(book, fn
+      %{mode: :spec, name: ^name} -> true
+      _ -> false
+    end)
   end
 
   defp elab_arms(_st, [], [], _ctx, k, _subst), do: {:ok, {[], [], k}}
@@ -1457,6 +1588,12 @@ defmodule Muro.IR do
   defp layout_of(st, {:word, :opt, [a]}) do
     with {:ok, lay} <- layout_of(st, a) do
       {:ok, {:opt, lay}}
+    end
+  end
+
+  defp layout_of(st, {:bufty, e}) do
+    with {:ok, ek} <- buf_elem_kind(st, e, MapSet.new()) do
+      {:ok, {:buf, ek}}
     end
   end
 
@@ -1990,6 +2127,11 @@ defmodule Muro.IR do
 
   defp normalize_tm({:letp, a, b, e, body}),
     do: {:letp, a, b, normalize_tm(e), normalize_tm(body)}
+
+  defp normalize_tm({:with_buf, elem, len, init, bname, bgrade, body})
+       when is_binary(bname) and bgrade in @live_grades do
+    {:with_buf, elem, normalize_tm(len), normalize_tm(init), bname, bgrade, normalize_tm(body)}
+  end
 
   defp normalize_tm({:match, s, arms}) when is_list(arms) do
     {:match, normalize_tm(s), Enum.map(arms, &normalize_arm/1)}

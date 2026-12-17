@@ -138,6 +138,10 @@ defmodule Muro.IR.Anf do
     do: {[a, b], fn [a, b] -> {tag, a, b} end}
 
   def split({:bsub, s, o, n}), do: {[s, o, n], fn [s, o, n] -> {:bsub, s, o, n} end}
+  def split({:buf_len, b}), do: {[b], fn [b] -> {:buf_len, b} end}
+  def split({:buf_get, b, i}), do: {[b, i], fn [b, i] -> {:buf_get, b, i} end}
+  def split({:buf_set, b, i, v}), do: {[b, i, v], fn [b, i, v] -> {:buf_set, b, i, v} end}
+  def split({:buf_swap, b, i, v}), do: {[b, i, v], fn [b, i, v] -> {:buf_swap, b, i, v} end}
   def split(_), do: nil
 
   @doc "The operands of `t` (`split/1`), or `[]`."
@@ -215,6 +219,16 @@ defmodule Muro.IR.Anf do
     k.({:lam, x2, lay, g, body2}, env.chk, st)
   end
 
+  defp norm({:with_buf, elem, len, init, bname, bgrade, body}, env, st, k)
+       when is_binary(bname) do
+    atomize_list([len, init], env, st, fn [alen, ainit], chk, st ->
+      {b2, st} = bind(bname, st)
+      env1 = scope(env, chk, [{bname, b2, %{grade: bgrade, lay: {:buf, elem}}}])
+      {body2, st} = tail(body, env1, st)
+      k.({:with_buf, elem, alen, ainit, b2, bgrade, body2}, chk, st)
+    end)
+  end
+
   defp norm(t, env, st, k) do
     cond do
       atom?(t) ->
@@ -271,7 +285,7 @@ defmodule Muro.IR.Anf do
         else
           {x, st} = fresh(st)
           lay = known(Check.infer_layout(c, chk, env.ctx))
-          g = grade(kind, c, chk)
+          g = grade(kind, c, lay, chk, env.ctx)
           meta = %{grade: g, lay: lay, arg_grade: Check.arg_grade_of(c)}
           {body, st} = k.({:var, x}, Map.put(chk, x, meta), st)
           {{:let, x, lay, g, c, body}, st}
@@ -280,10 +294,14 @@ defmodule Muro.IR.Anf do
     end
   end
 
-  defp grade(:scrut, _c, _chk), do: :affine
+  defp grade(:scrut, _c, _lay, _chk, _ctx), do: :affine
 
-  defp grade(:op, c, chk) do
-    if Check.restricted_vars(c, chk) == [], do: :reuse, else: :linear
+  defp grade(:op, c, lay, chk, ctx) do
+    cond do
+      Check.contains_buf_lay?(lay, ctx) -> :affine
+      Check.restricted_vars(c, chk) == [] -> :reuse
+      true -> :linear
+    end
   end
 
   defp known(:unknown), do: :opaque
@@ -347,6 +365,10 @@ defmodule Muro.IR.Anf do
   defp binders({:letp, a, b, e, body}), do: [a, b | binders(e) ++ binders(body)]
   defp binders({:lam, x, _lay, _g, body}) when is_binary(x), do: [x | binders(body)]
 
+  defp binders({:with_buf, _elem, len, init, bname, _g, body}) when is_binary(bname) do
+    [bname | binders(len) ++ binders(init) ++ binders(body)]
+  end
+
   defp binders({:match, s, arms}) when is_list(arms), do: binders(s) ++ arm_binders(arms)
 
   defp binders({:match, s, _lay, arms}) when is_list(arms),
@@ -379,6 +401,10 @@ defmodule Muro.IR.Anf do
   defp comp_bad(:abort), do: []
 
   defp comp_bad({:lam, x, _lay, _g, body}) when is_binary(x), do: tail_bad(body)
+
+  defp comp_bad({:with_buf, _elem, len, init, bname, _g, body} = t) when is_binary(bname) do
+    if(atom?(len) and atom?(init), do: [], else: [t]) ++ tail_bad(body)
+  end
 
   defp comp_bad({:match, s, arms} = t) when is_list(arms), do: match_bad(t, s, arms)
   defp comp_bad({:match, s, _lay, arms} = t) when is_list(arms), do: match_bad(t, s, arms)
