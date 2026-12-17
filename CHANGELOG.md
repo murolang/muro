@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`muro run` (and `mix muro.run`) scopes the `F32` operator refusal and in-process Elixir emit to the requested `run` definition and its transitive `run` dependencies. Evaluating a non-`F32` definition now succeeds when unrelated `F32` operator runs or callers exist elsewhere in the book or its imports, while requesting an `F32` operator run or any definition that directly or transitively calls one is still refused naming the offending definition and operator.
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.

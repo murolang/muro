@@ -586,7 +586,7 @@ defmodule Muro.RunTest do
       {out, err, code} = cli(["run", book, "addf"])
       assert code == 1
       assert out == ""
-      assert err =~ "c:machine in addf"
+      assert err =~ "c:machine in addf (fadd)"
 
       caller_book =
         write_book(dir, "f32caller.muro", """
@@ -597,7 +597,112 @@ defmodule Muro.RunTest do
       {out, err, code} = cli(["run", caller_book, "usef"])
       assert code == 1
       assert out == ""
-      assert err =~ "c:machine in usef"
+      assert err =~ "c:machine in usef (fadd)"
+    end
+
+    test "limits F32 refusal to the requested run and its transitive dependencies" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "f32_scoped.muro", """
+        import "std:bool.muro"
+
+        data Tag : Type where
+          ok : Tag
+          err : Tag
+
+        def checkTag : run Π (b : Bool) → Tag :=
+          λ (b : Bool) →
+            match b motive (λ _ → Tag)
+              | true => ok
+              | false => err
+
+        session proto :=
+          recv (b : Bool) (case (checkTag b)
+            | ok => end
+            | err => end)
+
+        def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+        def useAddf : run F32 := addf
+        def deepUse : run F32 := useAddf
+        def directAndCaller : run F32 := fmul useAddf (f32 3.0)
+        def intF32 : run internal F32 := fadd (f32 1.0) (f32 2.0)
+        def intWrap : run internal F32 := intF32
+        def pubViaInt : run F32 := intWrap
+        def otherCaller : run F32 := addf
+        def targetCaller : run F32 := addf
+        def dropf : run Π (x : F32) → Nat := λ (x : F32) → 42
+        def natViaF32 : run Nat := dropf addf
+        def cmpf : run WBool := flt (f32 1.0) (f32 2.0)
+        def natViaCmp : run Nat :=
+          match cmpf motive (λ _ → Nat)
+            | wtrue => 1
+            | wfalse => 0
+        def plain : run Nat := 5
+        def plainPlus : run Π (n : Nat) → Nat := λ (n : Nat) → plus n plain
+        """)
+
+      # Unrelated F32 operator runs, callers, and session-referenced runs do not block plain runs.
+      assert {"5\n", "", 0} == cli(["run", book, "plain"])
+      assert {"12\n", "", 0} == cli(["run", book, "plainPlus", "7"])
+
+      # Direct F32 operator run names itself, not an unrelated caller in the book.
+      assert {"", err, 1} = cli(["run", book, "addf"])
+      assert err == "c:machine in addf (fadd)\n"
+
+      # Direct F32 operator that also calls an F32 caller names its own operator.
+      assert {"", err, 1} = cli(["run", book, "directAndCaller"])
+      assert err == "c:machine in directAndCaller (fmul)\n"
+
+      # Direct and multi-hop transitive callers (including via run internal) are still refused.
+      assert {"", err, 1} = cli(["run", book, "useAddf"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "deepUse"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "pubViaInt"])
+      assert err == "c:machine in intWrap (fadd)\n"
+
+      # An earlier unrelated caller does not hijack the refusal for another caller.
+      assert {"", err, 1} = cli(["run", book, "targetCaller"])
+      assert err == "c:machine in targetCaller (fadd)\n"
+
+      # Non-F32-returning runs that reach an F32 operator are still refused.
+      assert {"", err, 1} = cli(["run", book, "natViaF32"])
+      assert err == "c:machine in natViaF32 (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "natViaCmp"])
+      assert err == "c:machine in natViaCmp (flt)\n"
+    end
+
+    test "allows non-F32 runs when an imported file contains F32 operators and callers" do
+      dir = tmp_dir()
+
+      write_book(dir, "f32_lib.muro", """
+      def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+      def useAddf : run F32 := addf
+      def helper : run Nat := 10
+      """)
+
+      entry =
+        write_book(dir, "f32_main.muro", """
+        import "f32_lib.muro"
+
+        def plain : run Nat := plus helper 5
+        """)
+
+      assert {"15\n", "", 0} == cli(["run", entry, "plain"])
+
+      assert {"", err, 1} = cli(["run", entry, "useAddf"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      # Real GPU F32 kernel book: non-F32 imported run succeeds, F32 kernel run is refused.
+      assert {"vcons 1 (fzero 1) (vcons 0 (fsuc 1 (fzero 0)) vnil)\n", "", 0} ==
+               cli(["run", "examples/gpu_f32_kernels.muro", "fins", "2"])
+
+      assert {"", err, 1} = cli(["run", "examples/gpu_f32_kernels.muro", "halves", "2"])
+      assert err == "c:machine in halves (f32)\n"
     end
 
     test "out of fuel from checker is refused" do
