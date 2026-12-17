@@ -1,28 +1,42 @@
 ------------------------------------------------------------------------
--- The derivative of a protocol by one move.
+-- The derivative of a finite protocol by one move.
 --
 -- `δ m S` is the protocol that remains after the move `m`, or nothing
--- when `S` does not allow `m`. It is Brzozowski's derivative, read on
--- the session fragment `Muro.Prefix` covers: end, send, recv, choose,
--- and branch. The derivative by a word is `δ*`.
+-- when `S` does not allow `m`. It is Brzozowski's derivative on every
+-- constructor of `Muro.Session.Proto`: `end`, `send`, `recv`,
+-- `choose`, `branch`, a dependent payload, an evidence bound, an
+-- indexed bit, and `pcase`. The derivative by a word is `δ*`.
 --
--- `Leg` (Muro.Prefix) is the specification: a list of moves is a
--- legal prefix. A move is legal exactly when its derivative exists
--- and the rest of the word is legal at that derivative (`δ-sound`,
--- `δ-complete`). `legal⇔residual` packages the word form: `Leg ms S`
--- if and only if `Is-just (δ* ms S)`. `accept` is the derivative
--- test (`accept-δ*`), so `accept` is complete as well as sound
--- (`accept-complete`). The derivative commutes with `dual` when the
--- move changes direction (`δ-dual`). Each derivative is a strictly
--- smaller protocol (`δ-smaller`). The reachable residuals of `S`
--- are the list `residuals S`, of length at most `size S`
--- (`residual-len`, `δ*-closed`).
+-- A dependent `Nat` instantiates later vector lengths and evidence
+-- bounds that name it. An evidence step requires a closed numeral
+-- bound and a value at most that bound. An indexed bit steps on `b0`
+-- to the left arm and on `b1` to the right arm. An immediate
+-- `pcase (byVal _)` resolves as part of the exchange that bound the
+-- scrutinee. A bare `pcase`, and a `byRun` or `bySplit` continuation,
+-- allow no move.
 --
--- Recursion, a named continuation, a dependent payload, an evidence
--- bound, an indexed bit, and a case have no derivative here: those
--- protocols allow no move in this fragment, as in Muro.Prefix.
--- A guarded `rec` is `Muro.DerivRec`. `δ-smaller` stays in this
--- module: a jump back to `rec` is not a strictly smaller protocol.
+-- `Leg` (Muro.Prefix) is the specification. A move is legal exactly
+-- when its derivative exists and the rest of the word is legal at
+-- that derivative (`δ-sound`, `δ-complete`). `legal⇔residual`
+-- packages the word form: `Leg ms S` if and only if
+-- `Is-just (δ* ms S)`. `accept` is the derivative test (`accept-δ*`),
+-- so `accept` is complete as well as sound (`accept-complete`). The
+-- derivative commutes with `dual` when the move changes direction
+-- (`δ-dual`).
+--
+-- Each one-step residual is strictly smaller (`δ-smaller`): it is an
+-- index instantiation of a strict syntactic position. `positions S`
+-- lists those positions, including `S`, and `residual-len` says that
+-- list has length at most `size S`. `δ*-closed` says a derivative by
+-- a word is an index instantiation of one position. A dependent `Nat`
+-- has one syntactic continuation and one residual per numeral, so the
+-- closure is not a finite list of concrete protocols.
+--
+-- Guarded recursion stays in `Muro.DerivRec`. A jump back to `rec` is
+-- not a strictly smaller protocol. `embed` in `Muro.DerivAdeq` sends
+-- these heads to `vacant`, and `prefix⇔∞` is stated for the plain
+-- fragment. The Elixir checker does not compute this derivative, and
+-- it does not instantiate a received name into a later evidence bound.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -39,21 +53,41 @@ open import Data.List.Relation.Unary.Any using (here; there)
 open import Data.Maybe using (Maybe; just; nothing; is-just; Is-just; _>>=_)
   renaming (map to mapMaybe)
 open import Data.Maybe.Relation.Unary.Any as MaybeAny using ()
-open import Data.Nat.Base using (ℕ; _<_; _+_; _≤_; s≤s; z≤n) renaming (suc to nsuc)
-open import Data.Nat.Properties using (m≤m+n; m≤n+m; ≤-refl; +-mono-≤)
-open import Data.Product using (_×_; _,_; ∃)
+open import Data.Nat.Base using (ℕ; _<_; _+_; _≤_; s≤s; z≤n)
+  renaming (zero to nzero; suc to nsuc)
+open import Data.Nat.Properties using (
+  m≤m+n; m≤n+m; ≤-refl; ≤-trans; +-mono-≤; n≤1+n)
+  renaming (_≤?_ to _≤?ℕ_)
+open import Data.Nat.Show using (show)
+open import Data.Product using (_×_; _,_; ∃; proj₁; proj₂)
+open import Data.String.Base using (String)
+open import Data.String.Properties using () renaming (_≟_ to _≟s_)
 open import Data.Unit.Base using (tt)
 open import Function.Bundles using (_⇔_; mk⇔)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; trans)
+open import Relation.Binary.PropositionalEquality.Core
+  using (_≡_; refl; sym; trans; cong; cong₂; subst)
 open import Relation.Nullary.Decidable.Core using () renaming (yes to yes′; no to no′)
+open import Relation.Nullary.Negation using (¬_)
 
 open import Muro.Session using (
-  Proto; Val; fits; end; send; recv; dsend; drecv; esend; erecv;
-  isend; irecv; choose; branch; pcase; bit; b0; b1; ty≟)
+  Proto; Ty; Val; NExp; nlit; nvar; fits; toℕ; valCtor;
+  end; send; recv; dsend; drecv; esend; erecv;
+  Scrut; byVal; byRun; bySplit;
+  isend; irecv; choose; branch; pcase;
+  nat; bit; unit; pair; vec; dat; b0; b1; ty≟;
+  zero; suc; tt; con; Spine; snil)
+  renaming (rec to trec)
 open import Muro.Prefix using (
-  out; inn; Mv; say; sel; Leg; halt; go-send; go-recv;
-  go-c0; go-c1; go-b0; go-b1; accept; accept-sound)
-open import Muro.Dual using (dual)
+  out; inn; Mv; say; sel; Leg; halt;
+  go-send; go-recv; go-dsend; go-drecv; go-esend; go-erecv;
+  go-i0-out; go-i1-out; go-i0-inn; go-i1-inn;
+  go-c0; go-c1; go-b0; go-b1; accept; accept-sound;
+  CIdx; subProto; subProto-id; subProto-comp; subTy; subN; subArms; dropC;
+  stepDep; stepDep-sub; afterLabel; afterNat; labelByVal;
+  findArm; ArmAt; arm-here; arm-there;
+  Landed; landed-same; landed-arm; afterLabel-landed; resolves-det;
+  sizedProto; windowProto; caseProto; pieceTy; evCaseProto)
+open import Muro.Dual using (dual; dualArms)
 
 ------------------------------------------------------------------------
 -- The derivative. A payload must have the declared type and fit it.
@@ -77,6 +111,28 @@ pick b1 _ T = just T
 ... | no′ _ = nothing
 δ (sel out b) (choose S T) = pick b S T
 δ (sel inn b) (branch S T) = pick b S T
+δ (say out A v) (dsend x B S) with ty≟ A B
+... | yes′ _ = keep (fits v) (stepDep x A v S)
+... | no′ _ = nothing
+δ (say inn A v) (drecv x B S) with ty≟ A B
+... | yes′ _ = keep (fits v) (stepDep x A v S)
+... | no′ _ = nothing
+δ (say out A v) (esend x (nlit w) S) with ty≟ A nat
+... | no′ _ = nothing
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = nothing
+...   | yes′ _ = just (afterNat x v S)
+δ (say inn A v) (erecv x (nlit w) S) with ty≟ A nat
+... | no′ _ = nothing
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = nothing
+...   | yes′ _ = just (afterNat x v S)
+δ (say out A v) (isend _ S T) with ty≟ A bit
+... | yes′ refl = pick v S T
+... | no′ _ = nothing
+δ (say inn A v) (irecv _ S T) with ty≟ A bit
+... | yes′ refl = pick v S T
+... | no′ _ = nothing
 δ _ _ = nothing
 
 δ* : List Mv → Proto → Maybe Proto
@@ -105,13 +161,38 @@ accept-δ* (sel out b0 ∷ ms) (choose S T) = accept-δ* ms S
 accept-δ* (sel out b1 ∷ ms) (choose S T) = accept-δ* ms T
 accept-δ* (sel inn b0 ∷ ms) (branch S T) = accept-δ* ms S
 accept-δ* (sel inn b1 ∷ ms) (branch S T) = accept-δ* ms T
+accept-δ* (say out A v ∷ ms) (dsend x B S) with ty≟ A B
+... | yes′ refl = keep-acc (fits v) ms (stepDep x A v S) (accept-δ* ms (stepDep x A v S))
+... | no′ _ = refl
+accept-δ* (say inn A v ∷ ms) (drecv x B S) with ty≟ A B
+... | yes′ refl = keep-acc (fits v) ms (stepDep x A v S) (accept-δ* ms (stepDep x A v S))
+... | no′ _ = refl
+accept-δ* (say out A v ∷ ms) (esend x (nlit w) S) with ty≟ A nat
+... | no′ _ = refl
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = refl
+...   | yes′ _ = accept-δ* ms (afterNat x v S)
+accept-δ* (say inn A v ∷ ms) (erecv x (nlit w) S) with ty≟ A nat
+... | no′ _ = refl
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = refl
+...   | yes′ _ = accept-δ* ms (afterNat x v S)
+accept-δ* (say out A v ∷ ms) (isend _ S T) with ty≟ A bit
+... | no′ _ = refl
+... | yes′ refl with v
+... | b0 = accept-δ* ms S
+... | b1 = accept-δ* ms T
+accept-δ* (say inn A v ∷ ms) (irecv _ S T) with ty≟ A bit
+... | no′ _ = refl
+... | yes′ refl with v
+... | b0 = accept-δ* ms S
+... | b1 = accept-δ* ms T
+accept-δ* (say out _ _ ∷ _) (esend _ (nvar _) _) = refl
+accept-δ* (say inn _ _ ∷ _) (erecv _ (nvar _) _) = refl
 accept-δ* (say out A v ∷ ms) end = refl
 accept-δ* (say out A v ∷ ms) (recv _ _) = refl
-accept-δ* (say out A v ∷ ms) (dsend _ _ _) = refl
 accept-δ* (say out A v ∷ ms) (drecv _ _ _) = refl
-accept-δ* (say out A v ∷ ms) (esend _ _ _) = refl
 accept-δ* (say out A v ∷ ms) (erecv _ _ _) = refl
-accept-δ* (say out A v ∷ ms) (isend _ _ _) = refl
 accept-δ* (say out A v ∷ ms) (irecv _ _ _) = refl
 accept-δ* (say out A v ∷ ms) (choose _ _) = refl
 accept-δ* (say out A v ∷ ms) (branch _ _) = refl
@@ -119,11 +200,8 @@ accept-δ* (say out A v ∷ ms) (pcase _ _) = refl
 accept-δ* (say inn A v ∷ ms) end = refl
 accept-δ* (say inn A v ∷ ms) (send _ _) = refl
 accept-δ* (say inn A v ∷ ms) (dsend _ _ _) = refl
-accept-δ* (say inn A v ∷ ms) (drecv _ _ _) = refl
 accept-δ* (say inn A v ∷ ms) (esend _ _ _) = refl
-accept-δ* (say inn A v ∷ ms) (erecv _ _ _) = refl
 accept-δ* (say inn A v ∷ ms) (isend _ _ _) = refl
-accept-δ* (say inn A v ∷ ms) (irecv _ _ _) = refl
 accept-δ* (say inn A v ∷ ms) (choose _ _) = refl
 accept-δ* (say inn A v ∷ ms) (branch _ _) = refl
 accept-δ* (say inn A v ∷ ms) (pcase _ _) = refl
@@ -172,6 +250,34 @@ keep-true _ refl = refl
 δ-complete (go-c1 {_} {_} {T} l) = T , refl , l
 δ-complete (go-b0 {_} {S} l) = S , refl , l
 δ-complete (go-b1 {_} {_} {T} l) = T , refl , l
+δ-complete (go-dsend {A = A} {S′ = R} fv r l) with ty≟ A A
+... | yes′ _ rewrite resolves-det r = R , keep-true R fv , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+δ-complete (go-drecv {A = A} {S′ = R} fv r l) with ty≟ A A
+... | yes′ _ rewrite resolves-det r = R , keep-true R fv , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+δ-complete (go-esend {w = w} {v = v} {S′ = R} le r l) with ty≟ nat nat
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ ¬le = ⊥-elim (¬le le)
+...   | yes′ _ rewrite resolves-det r = R , refl , l
+δ-complete (go-erecv {w = w} {v = v} {S′ = R} le r l) with ty≟ nat nat
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ ¬le = ⊥-elim (¬le le)
+...   | yes′ _ rewrite resolves-det r = R , refl , l
+δ-complete (go-i0-out {S = S} l) with ty≟ bit bit
+... | yes′ refl = S , refl , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+δ-complete (go-i1-out {T = T} l) with ty≟ bit bit
+... | yes′ refl = T , refl , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+δ-complete (go-i0-inn {S = S} l) with ty≟ bit bit
+... | yes′ refl = S , refl , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
+δ-complete (go-i1-inn {T = T} l) with ty≟ bit bit
+... | yes′ refl = T , refl , l
+... | no′ ¬eq = ⊥-elim (¬eq refl)
 
 -- Every legal prefix has a derivative.
 leg-δ* : ∀ {ms S} → Leg ms S → ∃ λ T → δ* ms S ≡ just T
@@ -235,6 +341,81 @@ pick-dual : ∀ b S T → pick b (dual S) (dual T) ≡ mapMaybe dual (pick b S T
 pick-dual b0 _ _ = refl
 pick-dual b1 _ _ = refl
 
+-- `dual` commutes with index instantiation and with the label step.
+-- The payload type is not dualised, so a closed `Nat` binding is the
+-- same environment at both ends.
+
+mutual
+  dual-sub : ∀ ρ S → dual (subProto ρ S) ≡ subProto ρ (dual S)
+  dual-sub _ end = refl
+  dual-sub ρ (send A S) = cong (λ T → recv (subTy ρ A) T) (dual-sub ρ S)
+  dual-sub ρ (recv A S) = cong (λ T → send (subTy ρ A) T) (dual-sub ρ S)
+  dual-sub ρ (dsend y A S) = cong (λ T → drecv y (subTy ρ A) T) (dual-sub (dropC y ρ) S)
+  dual-sub ρ (drecv y A S) = cong (λ T → dsend y (subTy ρ A) T) (dual-sub (dropC y ρ) S)
+  dual-sub ρ (esend y e S) = cong (λ T → erecv y (subN ρ e) T) (dual-sub ρ S)
+  dual-sub ρ (erecv y e S) = cong (λ T → esend y (subN ρ e) T) (dual-sub ρ S)
+  dual-sub ρ (isend y S T) =
+    cong₂ (irecv y) (dual-sub (dropC y ρ) S) (dual-sub (dropC y ρ) T)
+  dual-sub ρ (irecv y S T) =
+    cong₂ (isend y) (dual-sub (dropC y ρ) S) (dual-sub (dropC y ρ) T)
+  dual-sub ρ (choose S T) = cong₂ branch (dual-sub ρ S) (dual-sub ρ T)
+  dual-sub ρ (branch S T) = cong₂ choose (dual-sub ρ S) (dual-sub ρ T)
+  dual-sub ρ (pcase scrut as) = cong (pcase scrut) (arms-comm ρ as)
+
+  arms-comm : ∀ ρ as → dualArms (subArms ρ as) ≡ subArms ρ (dualArms as)
+  arms-comm _ [] = refl
+  arms-comm ρ ((c , S) ∷ as) =
+    cong₂ (λ S′ as′ → (c , S′) ∷ as′) (dual-sub ρ S) (arms-comm ρ as)
+
+mapDual : Maybe Proto → Maybe Proto
+mapDual nothing = nothing
+mapDual (just T) = just (dual T)
+
+findArm-dual : ∀ c as → findArm c (dualArms as) ≡ mapDual (findArm c as)
+findArm-dual _ [] = refl
+findArm-dual c ((d , _) ∷ as) with c ≟s d
+... | yes′ _ = refl
+... | no′ _ = findArm-dual c as
+
+dual-label : ∀ x mc y as →
+  dual (labelByVal x mc y as) ≡ labelByVal x mc y (dualArms as)
+dual-label _ nothing _ _ = refl
+dual-label x (just c) y as with x ≟s y
+... | no′ _ = refl
+... | yes′ _ rewrite findArm-dual c as with findArm c as
+... | just _ = refl
+... | nothing = refl
+
+dual-after : ∀ x mc S → dual (afterLabel x mc S) ≡ afterLabel x mc (dual S)
+dual-after _ _ end = refl
+dual-after _ _ (send _ _) = refl
+dual-after _ _ (recv _ _) = refl
+dual-after _ _ (dsend _ _ _) = refl
+dual-after _ _ (drecv _ _ _) = refl
+dual-after _ _ (esend _ _ _) = refl
+dual-after _ _ (erecv _ _ _) = refl
+dual-after _ _ (isend _ _ _) = refl
+dual-after _ _ (irecv _ _ _) = refl
+dual-after _ _ (choose _ _) = refl
+dual-after _ _ (branch _ _) = refl
+dual-after x mc (pcase (byVal y) as) = dual-label x mc y as
+dual-after _ _ (pcase (byRun _ _ _) _) = refl
+dual-after _ _ (pcase (bySplit _ _ _) _) = refl
+
+dual-step : ∀ x A v S → dual (stepDep x A v S) ≡ stepDep x A v (dual S)
+dual-step x nat v S =
+  trans (dual-after x (valCtor v) (subProto ((x , toℕ v) ∷ []) S))
+        (cong (afterLabel x (valCtor v)) (dual-sub ((x , toℕ v) ∷ []) S))
+dual-step x bit v S = dual-after x (valCtor v) S
+dual-step x unit v S = dual-after x (valCtor v) S
+dual-step x (pair _ _) v S = dual-after x (valCtor v) S
+dual-step x (trec _) v S = dual-after x (valCtor v) S
+dual-step x (vec _ _) v S = dual-after x (valCtor v) S
+dual-step x (dat _ _) v S = dual-after x (valCtor v) S
+
+dual-afterNat : ∀ x v S → dual (afterNat x v S) ≡ afterNat x v (dual S)
+dual-afterNat x v S = dual-after x (just (show (toℕ v))) S
+
 δ-dual : ∀ m S → δ (flip m) (dual S) ≡ mapMaybe dual (δ m S)
 δ-dual (say out A v) (send B S) with ty≟ A B
 ... | yes′ refl = keep-dual (fits v) S
@@ -246,11 +427,20 @@ pick-dual b1 _ _ = refl
 δ-dual (sel inn b) (branch S T) = pick-dual b S T
 δ-dual (say out A v) end = refl
 δ-dual (say out A v) (recv _ _) = refl
-δ-dual (say out A v) (dsend _ _ _) = refl
+δ-dual (say out A v) (dsend x B S) with ty≟ A B
+... | yes′ refl rewrite sym (dual-step x A v S) = keep-dual (fits v) (stepDep x A v S)
+... | no′ _ = refl
 δ-dual (say out A v) (drecv _ _ _) = refl
-δ-dual (say out A v) (esend _ _ _) = refl
+δ-dual (say out A v) (esend x (nlit w) S) with ty≟ A nat
+... | no′ _ = refl
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = refl
+...   | yes′ _ rewrite sym (dual-afterNat x v S) = refl
+δ-dual (say out _ _) (esend _ (nvar _) _) = refl
 δ-dual (say out A v) (erecv _ _ _) = refl
-δ-dual (say out A v) (isend _ _ _) = refl
+δ-dual (say out A v) (isend _ S T) with ty≟ A bit
+... | yes′ refl = pick-dual v S T
+... | no′ _ = refl
 δ-dual (say out A v) (irecv _ _ _) = refl
 δ-dual (say out A v) (choose _ _) = refl
 δ-dual (say out A v) (branch _ _) = refl
@@ -258,11 +448,20 @@ pick-dual b1 _ _ = refl
 δ-dual (say inn A v) end = refl
 δ-dual (say inn A v) (send _ _) = refl
 δ-dual (say inn A v) (dsend _ _ _) = refl
-δ-dual (say inn A v) (drecv _ _ _) = refl
+δ-dual (say inn A v) (drecv x B S) with ty≟ A B
+... | yes′ refl rewrite sym (dual-step x A v S) = keep-dual (fits v) (stepDep x A v S)
+... | no′ _ = refl
 δ-dual (say inn A v) (esend _ _ _) = refl
-δ-dual (say inn A v) (erecv _ _ _) = refl
+δ-dual (say inn A v) (erecv x (nlit w) S) with ty≟ A nat
+... | no′ _ = refl
+... | yes′ refl with toℕ v ≤?ℕ w
+...   | no′ _ = refl
+...   | yes′ _ rewrite sym (dual-afterNat x v S) = refl
+δ-dual (say inn _ _) (erecv _ (nvar _) _) = refl
 δ-dual (say inn A v) (isend _ _ _) = refl
-δ-dual (say inn A v) (irecv _ _ _) = refl
+δ-dual (say inn A v) (irecv _ S T) with ty≟ A bit
+... | yes′ refl = pick-dual v S T
+... | no′ _ = refl
 δ-dual (say inn A v) (choose _ _) = refl
 δ-dual (say inn A v) (branch _ _) = refl
 δ-dual (say inn A v) (pcase _ _) = refl
@@ -291,90 +490,77 @@ pick-dual b1 _ _ = refl
 
 
 ------------------------------------------------------------------------
--- Finitely many derivatives. Each one-move residual is strictly
--- smaller (`δ-smaller`). `residuals S` lists every protocol reachable
--- from `S` by `δ*`, including `S` itself, and `residual-len` says
--- that list has length at most `size S`. A case, and every form this
--- fragment does not step, counts as one: it has no derivative here.
+-- Syntactic positions. A one-step residual is an index instantiation
+-- of a strict position (`δ-pos`), so it is strictly smaller
+-- (`δ-smaller`). `positions S` lists every position, including `S`.
+-- `residual-len` says that list has length at most `size S`.
+-- `δ*-closed` says a derivative by a word is an instantiation of one
+-- position. The environment is part of the residual: a dependent
+-- `Nat` does not yield a finite list of concrete protocols.
 ------------------------------------------------------------------------
 
-size : Proto → ℕ
-size end = 1
-size (send _ S) = nsuc (size S)
-size (recv _ S) = nsuc (size S)
-size (dsend _ _ S) = nsuc (size S)
-size (drecv _ _ S) = nsuc (size S)
-size (esend _ _ S) = nsuc (size S)
-size (erecv _ _ S) = nsuc (size S)
-size (isend _ S T) = nsuc (size S + size T)
-size (irecv _ S T) = nsuc (size S + size T)
-size (choose S T) = nsuc (size S + size T)
-size (branch S T) = nsuc (size S + size T)
-size (pcase _ _) = 1
+mutual
+  sizeArms : List (String × Proto) → ℕ
+  sizeArms [] = 0
+  sizeArms ((_ , S) ∷ as) = size S + sizeArms as
 
-keep-just : ∀ {b S T} → keep b S ≡ just T → S ≡ T
-keep-just {true} refl = refl
-keep-just {false} ()
+  size : Proto → ℕ
+  size end = 1
+  size (send _ S) = nsuc (size S)
+  size (recv _ S) = nsuc (size S)
+  size (dsend _ _ S) = nsuc (size S)
+  size (drecv _ _ S) = nsuc (size S)
+  size (esend _ _ S) = nsuc (size S)
+  size (erecv _ _ S) = nsuc (size S)
+  size (isend _ S T) = nsuc (size S + size T)
+  size (irecv _ S T) = nsuc (size S + size T)
+  size (choose S T) = nsuc (size S + size T)
+  size (branch S T) = nsuc (size S + size T)
+  size (pcase _ as) = nsuc (sizeArms as)
 
-pick-smaller : ∀ b S T {U} → pick b S T ≡ just U → size U < nsuc (size S + size T)
-pick-smaller b0 S T refl = s≤s (m≤m+n (size S) (size T))
-pick-smaller b1 S T refl = s≤s (m≤n+m (size T) (size S))
+mutual
+  size-sub : ∀ ρ S → size (subProto ρ S) ≡ size S
+  size-sub _ end = refl
+  size-sub ρ (send _ S) = cong nsuc (size-sub ρ S)
+  size-sub ρ (recv _ S) = cong nsuc (size-sub ρ S)
+  size-sub ρ (dsend y _ S) = cong nsuc (size-sub (dropC y ρ) S)
+  size-sub ρ (drecv y _ S) = cong nsuc (size-sub (dropC y ρ) S)
+  size-sub ρ (esend _ _ S) = cong nsuc (size-sub ρ S)
+  size-sub ρ (erecv _ _ S) = cong nsuc (size-sub ρ S)
+  size-sub ρ (isend y S T) = cong₂ (λ m n → nsuc (m + n)) (size-sub (dropC y ρ) S) (size-sub (dropC y ρ) T)
+  size-sub ρ (irecv y S T) = cong₂ (λ m n → nsuc (m + n)) (size-sub (dropC y ρ) S) (size-sub (dropC y ρ) T)
+  size-sub ρ (choose S T) = cong₂ (λ m n → nsuc (m + n)) (size-sub ρ S) (size-sub ρ T)
+  size-sub ρ (branch S T) = cong₂ (λ m n → nsuc (m + n)) (size-sub ρ S) (size-sub ρ T)
+  size-sub ρ (pcase _ as) = cong nsuc (size-arms-sub ρ as)
 
-δ-smaller : ∀ m S {T} → δ m S ≡ just T → size T < size S
-δ-smaller (say out A v) (send B S) eq with ty≟ A B
-δ-smaller (say out A v) (send B S) eq | yes′ refl with keep-just {fits v} eq
-... | refl = ≤-refl
-δ-smaller (say out A v) (send B S) () | no′ _
-δ-smaller (say inn A v) (recv B S) eq with ty≟ A B
-δ-smaller (say inn A v) (recv B S) eq | yes′ refl with keep-just {fits v} eq
-... | refl = ≤-refl
-δ-smaller (say inn A v) (recv B S) () | no′ _
-δ-smaller (sel out b) (choose S T) eq = pick-smaller b S T eq
-δ-smaller (sel inn b) (branch S T) eq = pick-smaller b S T eq
-δ-smaller (say out A v) end ()
-δ-smaller (say out A v) (recv _ _) ()
-δ-smaller (say out A v) (dsend _ _ _) ()
-δ-smaller (say out A v) (drecv _ _ _) ()
-δ-smaller (say out A v) (esend _ _ _) ()
-δ-smaller (say out A v) (erecv _ _ _) ()
-δ-smaller (say out A v) (isend _ _ _) ()
-δ-smaller (say out A v) (irecv _ _ _) ()
-δ-smaller (say out A v) (choose _ _) ()
-δ-smaller (say out A v) (branch _ _) ()
-δ-smaller (say out A v) (pcase _ _) ()
-δ-smaller (say inn A v) end ()
-δ-smaller (say inn A v) (send _ _) ()
-δ-smaller (say inn A v) (dsend _ _ _) ()
-δ-smaller (say inn A v) (drecv _ _ _) ()
-δ-smaller (say inn A v) (esend _ _ _) ()
-δ-smaller (say inn A v) (erecv _ _ _) ()
-δ-smaller (say inn A v) (isend _ _ _) ()
-δ-smaller (say inn A v) (irecv _ _ _) ()
-δ-smaller (say inn A v) (choose _ _) ()
-δ-smaller (say inn A v) (branch _ _) ()
-δ-smaller (say inn A v) (pcase _ _) ()
-δ-smaller (sel out b) end ()
-δ-smaller (sel out b) (send _ _) ()
-δ-smaller (sel out b) (recv _ _) ()
-δ-smaller (sel out b) (dsend _ _ _) ()
-δ-smaller (sel out b) (drecv _ _ _) ()
-δ-smaller (sel out b) (esend _ _ _) ()
-δ-smaller (sel out b) (erecv _ _ _) ()
-δ-smaller (sel out b) (isend _ _ _) ()
-δ-smaller (sel out b) (irecv _ _ _) ()
-δ-smaller (sel out b) (branch _ _) ()
-δ-smaller (sel out b) (pcase _ _) ()
-δ-smaller (sel inn b) end ()
-δ-smaller (sel inn b) (send _ _) ()
-δ-smaller (sel inn b) (recv _ _) ()
-δ-smaller (sel inn b) (dsend _ _ _) ()
-δ-smaller (sel inn b) (drecv _ _ _) ()
-δ-smaller (sel inn b) (esend _ _ _) ()
-δ-smaller (sel inn b) (erecv _ _ _) ()
-δ-smaller (sel inn b) (isend _ _ _) ()
-δ-smaller (sel inn b) (irecv _ _ _) ()
-δ-smaller (sel inn b) (choose _ _) ()
-δ-smaller (sel inn b) (pcase _ _) ()
+  size-arms-sub : ∀ ρ as → sizeArms (subArms ρ as) ≡ sizeArms as
+  size-arms-sub _ [] = refl
+  size-arms-sub ρ ((_ , S) ∷ as) = cong₂ _+_ (size-sub ρ S) (size-arms-sub ρ as)
+
+mutual
+  below : Proto → List Proto
+  below end = []
+  below (send _ S) = positions S
+  below (recv _ S) = positions S
+  below (dsend _ _ S) = positions S
+  below (drecv _ _ S) = positions S
+  below (esend _ _ S) = positions S
+  below (erecv _ _ S) = positions S
+  below (isend _ S T) = positions S ++ positions T
+  below (irecv _ S T) = positions S ++ positions T
+  below (choose S T) = positions S ++ positions T
+  below (branch S T) = positions S ++ positions T
+  below (pcase _ as) = posArms as
+
+  positions : Proto → List Proto
+  positions S = S ∷ below S
+
+  posArms : List (String × Proto) → List Proto
+  posArms [] = []
+  posArms ((_ , S) ∷ as) = positions S ++ posArms as
+
+∈-self : ∀ S → S ∈ positions S
+∈-self _ = here refl
 
 ∈-++ˡ : ∀ {x : Proto} {xs ys} → x ∈ xs → x ∈ (xs ++ ys)
 ∈-++ˡ (here e) = here e
@@ -395,142 +581,341 @@ len-++-mono : ∀ {xs ys : List Proto} {m n} →
   length xs ≤ m → length ys ≤ n → length (xs ++ ys) ≤ m + n
 len-++-mono {xs} {ys} le₁ le₂ rewrite length-++ xs {ys} = +-mono-≤ le₁ le₂
 
-residuals : Proto → List Proto
-residuals end = end ∷ []
-residuals (send A S) = send A S ∷ residuals S
-residuals (recv A S) = recv A S ∷ residuals S
-residuals (dsend x A S) = dsend x A S ∷ []
-residuals (drecv x A S) = drecv x A S ∷ []
-residuals (esend x e S) = esend x e S ∷ []
-residuals (erecv x e S) = erecv x e S ∷ []
-residuals (isend x S T) = isend x S T ∷ []
-residuals (irecv x S T) = irecv x S T ∷ []
-residuals (choose S T) = choose S T ∷ residuals S ++ residuals T
-residuals (branch S T) = branch S T ∷ residuals S ++ residuals T
-residuals (pcase scrut arms) = pcase scrut arms ∷ []
+mutual
+  residual-len : ∀ S → length (positions S) ≤ size S
+  residual-len end = s≤s z≤n
+  residual-len (send _ S) = s≤s (residual-len S)
+  residual-len (recv _ S) = s≤s (residual-len S)
+  residual-len (dsend _ _ S) = s≤s (residual-len S)
+  residual-len (drecv _ _ S) = s≤s (residual-len S)
+  residual-len (esend _ _ S) = s≤s (residual-len S)
+  residual-len (erecv _ _ S) = s≤s (residual-len S)
+  residual-len (isend _ S T) =
+    s≤s (len-++-mono {xs = positions S} {ys = positions T} (residual-len S) (residual-len T))
+  residual-len (irecv _ S T) =
+    s≤s (len-++-mono {xs = positions S} {ys = positions T} (residual-len S) (residual-len T))
+  residual-len (choose S T) =
+    s≤s (len-++-mono {xs = positions S} {ys = positions T} (residual-len S) (residual-len T))
+  residual-len (branch S T) =
+    s≤s (len-++-mono {xs = positions S} {ys = positions T} (residual-len S) (residual-len T))
+  residual-len (pcase _ as) = s≤s (len-arms as)
 
-∈-residuals-self : ∀ S → S ∈ residuals S
-∈-residuals-self end = here refl
-∈-residuals-self (send _ _) = here refl
-∈-residuals-self (recv _ _) = here refl
-∈-residuals-self (dsend _ _ _) = here refl
-∈-residuals-self (drecv _ _ _) = here refl
-∈-residuals-self (esend _ _ _) = here refl
-∈-residuals-self (erecv _ _ _) = here refl
-∈-residuals-self (isend _ _ _) = here refl
-∈-residuals-self (irecv _ _ _) = here refl
-∈-residuals-self (choose _ _) = here refl
-∈-residuals-self (branch _ _) = here refl
-∈-residuals-self (pcase _ _) = here refl
+  len-arms : ∀ as → length (posArms as) ≤ sizeArms as
+  len-arms [] = z≤n
+  len-arms ((_ , S) ∷ as) =
+    len-++-mono {xs = positions S} {ys = posArms as} (residual-len S) (len-arms as)
 
-residual-len : ∀ S → length (residuals S) ≤ size S
-residual-len end = ≤-refl
-residual-len (send _ S) = s≤s (residual-len S)
-residual-len (recv _ S) = s≤s (residual-len S)
-residual-len (dsend _ _ _) = s≤s z≤n
-residual-len (drecv _ _ _) = s≤s z≤n
-residual-len (esend _ _ _) = s≤s z≤n
-residual-len (erecv _ _ _) = s≤s z≤n
-residual-len (isend _ _ _) = s≤s z≤n
-residual-len (irecv _ _ _) = s≤s z≤n
-residual-len (choose S T) = s≤s (len-++-mono {xs = residuals S} {ys = residuals T} (residual-len S) (residual-len T))
-residual-len (branch S T) = s≤s (len-++-mono {xs = residuals S} {ys = residuals T} (residual-len S) (residual-len T))
-residual-len (pcase _ _) = ≤-refl
+arm-∈ : ∀ {c as T} → ArmAt c as T → T ∈ posArms as
+arm-∈ (arm-here _) = here refl
+arm-∈ (arm-there {y = P} _ h) = ∈-++ʳ (positions P) (arm-∈ h)
 
-∈-residuals-trans : ∀ S {S′ T} → S′ ∈ residuals S → T ∈ residuals S′ → T ∈ residuals S
-∈-residuals-trans end (here refl) q = q
-∈-residuals-trans end (there ())
-∈-residuals-trans (send A S) (here refl) q = q
-∈-residuals-trans (send A S) (there p) q = there (∈-residuals-trans S p q)
-∈-residuals-trans (recv A S) (here refl) q = q
-∈-residuals-trans (recv A S) (there p) q = there (∈-residuals-trans S p q)
-∈-residuals-trans (dsend x A S) (here refl) q = q
-∈-residuals-trans (dsend x A S) (there ())
-∈-residuals-trans (drecv x A S) (here refl) q = q
-∈-residuals-trans (drecv x A S) (there ())
-∈-residuals-trans (esend x e S) (here refl) q = q
-∈-residuals-trans (esend x e S) (there ())
-∈-residuals-trans (erecv x e S) (here refl) q = q
-∈-residuals-trans (erecv x e S) (there ())
-∈-residuals-trans (isend x S T) (here refl) q = q
-∈-residuals-trans (isend x S T) (there ())
-∈-residuals-trans (irecv x S T) (here refl) q = q
-∈-residuals-trans (irecv x S T) (there ())
-∈-residuals-trans (choose S T) (here refl) q = q
-∈-residuals-trans (choose S T) (there p) q with ∈-++⁻′ (residuals S) p
-... | inj₁ pS = there (∈-++ˡ (∈-residuals-trans S pS q))
-... | inj₂ pT = there (∈-++ʳ (residuals S) (∈-residuals-trans T pT q))
-∈-residuals-trans (branch S T) (here refl) q = q
-∈-residuals-trans (branch S T) (there p) q with ∈-++⁻′ (residuals S) p
-... | inj₁ pS = there (∈-++ˡ (∈-residuals-trans S pS q))
-... | inj₂ pT = there (∈-++ʳ (residuals S) (∈-residuals-trans T pT q))
-∈-residuals-trans (pcase scrut arms) (here refl) q = q
-∈-residuals-trans (pcase scrut arms) (there ())
+landed-∈ : ∀ {S T} → Landed S T → T ∈ positions S
+landed-∈ landed-same = here refl
+landed-∈ (landed-arm refl h) = there (arm-∈ h)
 
-pick-closed : ∀ b S T {U} → pick b S T ≡ just U → U ∈ residuals S ++ residuals T
-pick-closed b0 S T refl = ∈-++ˡ (∈-residuals-self S)
-pick-closed b1 S T refl = ∈-++ʳ (residuals S) (∈-residuals-self T)
+keep-just : ∀ {b S T} → keep b S ≡ just T → S ≡ T
+keep-just {true} refl = refl
+keep-just {false} ()
 
-δ-closed : ∀ m S {T} → δ m S ≡ just T → T ∈ residuals S
-δ-closed (say out A v) (send B S) eq with ty≟ A B
-δ-closed (say out A v) (send B S) eq | yes′ refl with keep-just {fits v} eq
-... | refl = there (∈-residuals-self S)
-δ-closed (say out A v) (send B S) () | no′ _
-δ-closed (say inn A v) (recv B S) eq with ty≟ A B
-δ-closed (say inn A v) (recv B S) eq | yes′ refl with keep-just {fits v} eq
-... | refl = there (∈-residuals-self S)
-δ-closed (say inn A v) (recv B S) () | no′ _
-δ-closed (sel out b) (choose S T) eq = there (pick-closed b S T eq)
-δ-closed (sel inn b) (branch S T) eq = there (pick-closed b S T eq)
-δ-closed (say out A v) end ()
-δ-closed (say out A v) (recv _ _) ()
-δ-closed (say out A v) (dsend _ _ _) ()
-δ-closed (say out A v) (drecv _ _ _) ()
-δ-closed (say out A v) (esend _ _ _) ()
-δ-closed (say out A v) (erecv _ _ _) ()
-δ-closed (say out A v) (isend _ _ _) ()
-δ-closed (say out A v) (irecv _ _ _) ()
-δ-closed (say out A v) (choose _ _) ()
-δ-closed (say out A v) (branch _ _) ()
-δ-closed (say out A v) (pcase _ _) ()
-δ-closed (say inn A v) end ()
-δ-closed (say inn A v) (send _ _) ()
-δ-closed (say inn A v) (dsend _ _ _) ()
-δ-closed (say inn A v) (drecv _ _ _) ()
-δ-closed (say inn A v) (esend _ _ _) ()
-δ-closed (say inn A v) (erecv _ _ _) ()
-δ-closed (say inn A v) (isend _ _ _) ()
-δ-closed (say inn A v) (irecv _ _ _) ()
-δ-closed (say inn A v) (choose _ _) ()
-δ-closed (say inn A v) (branch _ _) ()
-δ-closed (say inn A v) (pcase _ _) ()
-δ-closed (sel out b) end ()
-δ-closed (sel out b) (send _ _) ()
-δ-closed (sel out b) (recv _ _) ()
-δ-closed (sel out b) (dsend _ _ _) ()
-δ-closed (sel out b) (drecv _ _ _) ()
-δ-closed (sel out b) (esend _ _ _) ()
-δ-closed (sel out b) (erecv _ _ _) ()
-δ-closed (sel out b) (isend _ _ _) ()
-δ-closed (sel out b) (irecv _ _ _) ()
-δ-closed (sel out b) (branch _ _) ()
-δ-closed (sel out b) (pcase _ _) ()
-δ-closed (sel inn b) end ()
-δ-closed (sel inn b) (send _ _) ()
-δ-closed (sel inn b) (recv _ _) ()
-δ-closed (sel inn b) (dsend _ _ _) ()
-δ-closed (sel inn b) (drecv _ _ _) ()
-δ-closed (sel inn b) (esend _ _ _) ()
-δ-closed (sel inn b) (erecv _ _ _) ()
-δ-closed (sel inn b) (isend _ _ _) ()
-δ-closed (sel inn b) (irecv _ _ _) ()
-δ-closed (sel inn b) (choose _ _) ()
-δ-closed (sel inn b) (pcase _ _) ()
+-- One derivative is an instantiation of a strict position.
+δ-pos : ∀ m S {T} → δ m S ≡ just T →
+  ∃ λ P → P ∈ below S × ∃ λ ρ → T ≡ subProto ρ P
+δ-pos (say out A v) (send B S) eq with ty≟ A B
+δ-pos (say out A v) (send B S) eq | yes′ refl with keep-just {fits v} eq
+... | refl = S , ∈-self S , [] , sym (subProto-id S)
+δ-pos (say out A v) (send B S) () | no′ _
+δ-pos (say inn A v) (recv B S) eq with ty≟ A B
+δ-pos (say inn A v) (recv B S) eq | yes′ refl with keep-just {fits v} eq
+... | refl = S , ∈-self S , [] , sym (subProto-id S)
+δ-pos (say inn A v) (recv B S) () | no′ _
+δ-pos (say out A v) (dsend x B S) eq with ty≟ A B
+δ-pos (say out A v) (dsend x B S) eq | yes′ refl with keep-just {fits v} eq
+... | refl with stepDep-sub x A v S
+... | ρ , seq =
+  afterLabel x (valCtor v) S , landed-∈ (afterLabel-landed x (valCtor v) S) , ρ , seq
+δ-pos (say out A v) (dsend x B S) () | no′ _
+δ-pos (say inn A v) (drecv x B S) eq with ty≟ A B
+δ-pos (say inn A v) (drecv x B S) eq | yes′ refl with keep-just {fits v} eq
+... | refl with stepDep-sub x A v S
+... | ρ , seq =
+  afterLabel x (valCtor v) S , landed-∈ (afterLabel-landed x (valCtor v) S) , ρ , seq
+δ-pos (say inn A v) (drecv x B S) () | no′ _
+δ-pos (say out A v) (esend x (nlit w) S) eq with ty≟ A nat
+δ-pos (say out A v) (esend x (nlit w) S) () | no′ _
+δ-pos (say out A v) (esend x (nlit w) S) eq | yes′ refl with toℕ v ≤?ℕ w
+δ-pos (say out A v) (esend x (nlit w) S) refl | yes′ refl | yes′ _ =
+  afterNat x v S , landed-∈ (afterLabel-landed x (just (show (toℕ v))) S) , [] , sym (subProto-id (afterNat x v S))
+δ-pos (say out A v) (esend x (nlit w) S) () | yes′ refl | no′ _
+δ-pos (say inn A v) (erecv x (nlit w) S) eq with ty≟ A nat
+δ-pos (say inn A v) (erecv x (nlit w) S) () | no′ _
+δ-pos (say inn A v) (erecv x (nlit w) S) eq | yes′ refl with toℕ v ≤?ℕ w
+δ-pos (say inn A v) (erecv x (nlit w) S) refl | yes′ refl | yes′ _ =
+  afterNat x v S , landed-∈ (afterLabel-landed x (just (show (toℕ v))) S) , [] , sym (subProto-id (afterNat x v S))
+δ-pos (say inn A v) (erecv x (nlit w) S) () | yes′ refl | no′ _
+δ-pos (say out _ _) (esend _ (nvar _) _) ()
+δ-pos (say inn _ _) (erecv _ (nvar _) _) ()
+δ-pos (say out A v) (isend _ S T) eq with ty≟ A bit
+δ-pos (say out A v) (isend _ S T) () | no′ _
+δ-pos (say out A v) (isend _ S T) eq | yes′ refl with v
+δ-pos (say out A v) (isend _ S T) refl | yes′ refl | b0 =
+  S , ∈-++ˡ (∈-self S) , [] , sym (subProto-id S)
+δ-pos (say out A v) (isend _ S T) refl | yes′ refl | b1 =
+  T , ∈-++ʳ (positions S) (∈-self T) , [] , sym (subProto-id T)
+δ-pos (say inn A v) (irecv _ S T) eq with ty≟ A bit
+δ-pos (say inn A v) (irecv _ S T) () | no′ _
+δ-pos (say inn A v) (irecv _ S T) eq | yes′ refl with v
+δ-pos (say inn A v) (irecv _ S T) refl | yes′ refl | b0 =
+  S , ∈-++ˡ (∈-self S) , [] , sym (subProto-id S)
+δ-pos (say inn A v) (irecv _ S T) refl | yes′ refl | b1 =
+  T , ∈-++ʳ (positions S) (∈-self T) , [] , sym (subProto-id T)
+δ-pos (sel out b) (choose S T) eq with b
+δ-pos (sel out _) (choose S _) refl | b0 =
+  S , ∈-++ˡ (∈-self S) , [] , sym (subProto-id S)
+δ-pos (sel out _) (choose _ T) refl | b1 =
+  T , ∈-++ʳ (positions _) (∈-self T) , [] , sym (subProto-id T)
+δ-pos (sel inn b) (branch S T) eq with b
+δ-pos (sel inn _) (branch S _) refl | b0 =
+  S , ∈-++ˡ (∈-self S) , [] , sym (subProto-id S)
+δ-pos (sel inn _) (branch _ T) refl | b1 =
+  T , ∈-++ʳ (positions _) (∈-self T) , [] , sym (subProto-id T)
+δ-pos (say out _ _) end ()
+δ-pos (say out _ _) (recv _ _) ()
+δ-pos (say out _ _) (drecv _ _ _) ()
+δ-pos (say out _ _) (erecv _ (nlit _) _) ()
+δ-pos (say out _ _) (erecv _ (nvar _) _) ()
+δ-pos (say out _ _) (irecv _ _ _) ()
+δ-pos (say out _ _) (choose _ _) ()
+δ-pos (say out _ _) (branch _ _) ()
+δ-pos (say out _ _) (pcase _ _) ()
+δ-pos (say inn _ _) end ()
+δ-pos (say inn _ _) (send _ _) ()
+δ-pos (say inn _ _) (dsend _ _ _) ()
+δ-pos (say inn _ _) (esend _ (nlit _) _) ()
+δ-pos (say inn _ _) (esend _ (nvar _) _) ()
+δ-pos (say inn _ _) (isend _ _ _) ()
+δ-pos (say inn _ _) (choose _ _) ()
+δ-pos (say inn _ _) (branch _ _) ()
+δ-pos (say inn _ _) (pcase _ _) ()
+δ-pos (sel out _) end ()
+δ-pos (sel out _) (send _ _) ()
+δ-pos (sel out _) (recv _ _) ()
+δ-pos (sel out _) (dsend _ _ _) ()
+δ-pos (sel out _) (drecv _ _ _) ()
+δ-pos (sel out _) (esend _ _ _) ()
+δ-pos (sel out _) (erecv _ _ _) ()
+δ-pos (sel out _) (isend _ _ _) ()
+δ-pos (sel out _) (irecv _ _ _) ()
+δ-pos (sel out _) (branch _ _) ()
+δ-pos (sel out _) (pcase _ _) ()
+δ-pos (sel inn _) end ()
+δ-pos (sel inn _) (send _ _) ()
+δ-pos (sel inn _) (recv _ _) ()
+δ-pos (sel inn _) (dsend _ _ _) ()
+δ-pos (sel inn _) (drecv _ _ _) ()
+δ-pos (sel inn _) (esend _ _ _) ()
+δ-pos (sel inn _) (erecv _ _ _) ()
+δ-pos (sel inn _) (isend _ _ _) ()
+δ-pos (sel inn _) (irecv _ _ _) ()
+δ-pos (sel inn _) (choose _ _) ()
+δ-pos (sel inn _) (pcase _ _) ()
 
-δ*-closed : ∀ ms S {T} → δ* ms S ≡ just T → T ∈ residuals S
-δ*-closed [] S refl = ∈-residuals-self S
+mutual
+  pos-size : ∀ S {P} → P ∈ positions S → size P ≤ size S
+  pos-size S (here refl) = ≤-refl
+  pos-size end (there ())
+  pos-size (send _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (recv _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (dsend _ _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (drecv _ _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (esend _ _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (erecv _ _ S) (there p) = ≤-trans (pos-size S p) (n≤1+n (size S))
+  pos-size (isend _ S T) (there p) with ∈-++⁻′ (positions S) p
+  ... | inj₁ q = ≤-trans (pos-size S q) (≤-trans (m≤m+n (size S) (size T)) (n≤1+n _))
+  ... | inj₂ q = ≤-trans (pos-size T q) (≤-trans (m≤n+m (size T) (size S)) (n≤1+n _))
+  pos-size (irecv _ S T) (there p) with ∈-++⁻′ (positions S) p
+  ... | inj₁ q = ≤-trans (pos-size S q) (≤-trans (m≤m+n (size S) (size T)) (n≤1+n _))
+  ... | inj₂ q = ≤-trans (pos-size T q) (≤-trans (m≤n+m (size T) (size S)) (n≤1+n _))
+  pos-size (choose S T) (there p) with ∈-++⁻′ (positions S) p
+  ... | inj₁ q = ≤-trans (pos-size S q) (≤-trans (m≤m+n (size S) (size T)) (n≤1+n _))
+  ... | inj₂ q = ≤-trans (pos-size T q) (≤-trans (m≤n+m (size T) (size S)) (n≤1+n _))
+  pos-size (branch S T) (there p) with ∈-++⁻′ (positions S) p
+  ... | inj₁ q = ≤-trans (pos-size S q) (≤-trans (m≤m+n (size S) (size T)) (n≤1+n _))
+  ... | inj₂ q = ≤-trans (pos-size T q) (≤-trans (m≤n+m (size T) (size S)) (n≤1+n _))
+  pos-size (pcase _ as) (there p) = ≤-trans (arms-size as p) (n≤1+n (sizeArms as))
+
+  arms-size : ∀ as {P} → P ∈ posArms as → size P ≤ sizeArms as
+  arms-size [] ()
+  arms-size ((_ , S) ∷ as) p with ∈-++⁻′ (positions S) p
+  ... | inj₁ q = ≤-trans (pos-size S q) (m≤m+n (size S) (sizeArms as))
+  ... | inj₂ q = ≤-trans (arms-size as q) (m≤n+m (sizeArms as) (size S))
+
+below-strict : ∀ {S P} → P ∈ below S → size P < size S
+below-strict {end} ()
+below-strict {send _ S} p = s≤s (pos-size S p)
+below-strict {recv _ S} p = s≤s (pos-size S p)
+below-strict {dsend _ _ S} p = s≤s (pos-size S p)
+below-strict {drecv _ _ S} p = s≤s (pos-size S p)
+below-strict {esend _ _ S} p = s≤s (pos-size S p)
+below-strict {erecv _ _ S} p = s≤s (pos-size S p)
+below-strict {isend _ S T} p with ∈-++⁻′ (positions S) p
+... | inj₁ q = s≤s (≤-trans (pos-size S q) (m≤m+n (size S) (size T)))
+... | inj₂ q = s≤s (≤-trans (pos-size T q) (m≤n+m (size T) (size S)))
+below-strict {irecv _ S T} p with ∈-++⁻′ (positions S) p
+... | inj₁ q = s≤s (≤-trans (pos-size S q) (m≤m+n (size S) (size T)))
+... | inj₂ q = s≤s (≤-trans (pos-size T q) (m≤n+m (size T) (size S)))
+below-strict {choose S T} p with ∈-++⁻′ (positions S) p
+... | inj₁ q = s≤s (≤-trans (pos-size S q) (m≤m+n (size S) (size T)))
+... | inj₂ q = s≤s (≤-trans (pos-size T q) (m≤n+m (size T) (size S)))
+below-strict {branch S T} p with ∈-++⁻′ (positions S) p
+... | inj₁ q = s≤s (≤-trans (pos-size S q) (m≤m+n (size S) (size T)))
+... | inj₂ q = s≤s (≤-trans (pos-size T q) (m≤n+m (size T) (size S)))
+below-strict {pcase _ as} p = s≤s (arms-size as p)
+
+δ-smaller : ∀ m S {T} → δ m S ≡ just T → size T < size S
+δ-smaller m S eq with δ-pos m S eq
+... | P , bel , ρ , teq rewrite teq | size-sub ρ P = below-strict bel
+
+mutual
+  pos-trans : ∀ S {P Q} → P ∈ positions S → Q ∈ positions P → Q ∈ positions S
+  pos-trans _ (here refl) q = q
+  pos-trans end (there ())
+  pos-trans (send _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (recv _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (dsend _ _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (drecv _ _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (esend _ _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (erecv _ _ S) (there p) q = there (pos-trans S p q)
+  pos-trans (isend _ S T) (there p) q with ∈-++⁻′ (positions S) p
+  ... | inj₁ pS = there (∈-++ˡ (pos-trans S pS q))
+  ... | inj₂ pT = there (∈-++ʳ (positions S) (pos-trans T pT q))
+  pos-trans (irecv _ S T) (there p) q with ∈-++⁻′ (positions S) p
+  ... | inj₁ pS = there (∈-++ˡ (pos-trans S pS q))
+  ... | inj₂ pT = there (∈-++ʳ (positions S) (pos-trans T pT q))
+  pos-trans (choose S T) (there p) q with ∈-++⁻′ (positions S) p
+  ... | inj₁ pS = there (∈-++ˡ (pos-trans S pS q))
+  ... | inj₂ pT = there (∈-++ʳ (positions S) (pos-trans T pT q))
+  pos-trans (branch S T) (there p) q with ∈-++⁻′ (positions S) p
+  ... | inj₁ pS = there (∈-++ˡ (pos-trans S pS q))
+  ... | inj₂ pT = there (∈-++ʳ (positions S) (pos-trans T pT q))
+  pos-trans (pcase _ as) (there p) q = there (arms-trans as p q)
+
+  arms-trans : ∀ as {P Q} → P ∈ posArms as → Q ∈ positions P → Q ∈ posArms as
+  arms-trans [] ()
+  arms-trans ((_ , S) ∷ as) p q with ∈-++⁻′ (positions S) p
+  ... | inj₁ pS = ∈-++ˡ (pos-trans S pS q)
+  ... | inj₂ pA = ∈-++ʳ (positions S) (arms-trans as pA q)
+
+mutual
+  positions-sub : ∀ ρ S {R} → R ∈ positions (subProto ρ S) →
+    ∃ λ Q → Q ∈ positions S × ∃ λ ρ′ → R ≡ subProto ρ′ Q
+  positions-sub ρ S (here eq) = S , here refl , ρ , eq
+  positions-sub ρ end (there ())
+  positions-sub ρ (send _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub ρ S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (recv _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub ρ S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (dsend y _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (drecv y _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (esend _ _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub ρ S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (erecv _ _ S) (there p) =
+    let Q , mem , ρ′ , eq = positions-sub ρ S p
+    in Q , there mem , ρ′ , eq
+  positions-sub ρ (isend y S T) (there p) with ∈-++⁻′ (positions (subProto (dropC y ρ) S)) p
+  ... | inj₁ q =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) S q
+    in Q , there (∈-++ˡ mem) , ρ′ , eq
+  ... | inj₂ q =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) T q
+    in Q , there (∈-++ʳ (positions S) mem) , ρ′ , eq
+  positions-sub ρ (irecv y S T) (there p) with ∈-++⁻′ (positions (subProto (dropC y ρ) S)) p
+  ... | inj₁ q =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) S q
+    in Q , there (∈-++ˡ mem) , ρ′ , eq
+  ... | inj₂ q =
+    let Q , mem , ρ′ , eq = positions-sub (dropC y ρ) T q
+    in Q , there (∈-++ʳ (positions S) mem) , ρ′ , eq
+  positions-sub ρ (choose S T) (there p) with ∈-++⁻′ (positions (subProto ρ S)) p
+  ... | inj₁ q =
+    let Q , mem , ρ′ , eq = positions-sub ρ S q
+    in Q , there (∈-++ˡ mem) , ρ′ , eq
+  ... | inj₂ q =
+    let Q , mem , ρ′ , eq = positions-sub ρ T q
+    in Q , there (∈-++ʳ (positions S) mem) , ρ′ , eq
+  positions-sub ρ (branch S T) (there p) with ∈-++⁻′ (positions (subProto ρ S)) p
+  ... | inj₁ q =
+    let Q , mem , ρ′ , eq = positions-sub ρ S q
+    in Q , there (∈-++ˡ mem) , ρ′ , eq
+  ... | inj₂ q =
+    let Q , mem , ρ′ , eq = positions-sub ρ T q
+    in Q , there (∈-++ʳ (positions S) mem) , ρ′ , eq
+  positions-sub ρ (pcase _ as) (there p) =
+    let Q , mem , ρ′ , eq = posArms-sub ρ as p
+    in Q , there mem , ρ′ , eq
+
+  posArms-sub : ∀ ρ as {R} → R ∈ posArms (subArms ρ as) →
+    ∃ λ Q → Q ∈ posArms as × ∃ λ ρ′ → R ≡ subProto ρ′ Q
+  posArms-sub _ [] ()
+  posArms-sub ρ ((_ , S) ∷ as) p with ∈-++⁻′ (positions (subProto ρ S)) p
+  ... | inj₁ q =
+    let Q , mem , ρ′ , eq = positions-sub ρ S q
+    in Q , ∈-++ˡ mem , ρ′ , eq
+  ... | inj₂ q =
+    let Q , mem , ρ′ , eq = posArms-sub ρ as q
+    in Q , ∈-++ʳ (positions S) mem , ρ′ , eq
+
+δ*-closed : ∀ ms S {T} → δ* ms S ≡ just T →
+  ∃ λ P → P ∈ positions S × ∃ λ ρ → T ≡ subProto ρ P
+δ*-closed [] S refl = S , here refl , [] , sym (subProto-id S)
 δ*-closed (m ∷ ms) S eq with δ m S in e
 δ*-closed (m ∷ ms) S () | nothing
 δ*-closed (m ∷ ms) S eq | just S′ =
-  ∈-residuals-trans S (δ-closed m S e) (δ*-closed ms S′ eq)
+  Q0 , pos-trans S (there pmem) q0 , (ρ′ ++ σ) , goal
+  where
+  step = δ-pos m S e
+  P = proj₁ step
+  pmem = proj₁ (proj₂ step)
+  ρ = proj₁ (proj₂ (proj₂ step))
+  s≡ = proj₂ (proj₂ (proj₂ step))
+  rest = δ*-closed ms S′ eq
+  Q = proj₁ rest
+  qmem = proj₁ (proj₂ rest)
+  σ = proj₁ (proj₂ (proj₂ rest))
+  t≡ = proj₂ (proj₂ (proj₂ rest))
+  moved = positions-sub ρ P (subst (λ Z → Q ∈ positions Z) s≡ qmem)
+  Q0 = proj₁ moved
+  q0 = proj₁ (proj₂ moved)
+  ρ′ = proj₁ (proj₂ (proj₂ moved))
+  q≡ = proj₂ (proj₂ (proj₂ moved))
+  goal = trans t≡ (trans (cong (subProto σ) q≡) (subProto-comp σ ρ′ Q0))
 
+------------------------------------------------------------------------
+-- The same words the specification accepts, read off `δ`.
+------------------------------------------------------------------------
+
+sized-δ :
+  δ (say inn nat (suc (suc zero))) sizedProto
+    ≡ just (send (vec nat (nlit (nsuc (nsuc nzero)))) end)
+sized-δ = refl
+
+window-δ :
+  δ* (say inn nat (suc (suc zero)) ∷ say out nat (suc zero) ∷ []) windowProto
+    ≡ just end
+window-δ = refl
+
+case-δ :
+  δ (say inn pieceTy (con "req" snil)) caseProto
+    ≡ just (send bit end)
+case-δ = refl
+
+ev-δ :
+  δ (say inn nat (suc zero)) evCaseProto
+    ≡ just (send unit end)
+ev-δ = refl
