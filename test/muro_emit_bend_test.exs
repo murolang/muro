@@ -445,6 +445,60 @@ defmodule Muro.EmitBendTest do
     refute src =~ "@unsafe"
   end
 
+  test "pair-open of a computed match propagates checked types to polymorphic arms" do
+    src = render_text!("letp_match_poly.muro", letp_match_poly_src())
+
+    bad_fn = fun_text(src, "bad")
+    assert bad_fn =~ "def bad(-A: Type, -B: Data) -> Nat:\n  muro__bad_m1(B, 0n)\n"
+
+    bad_m1 = fun_text(src, "muro__bad_m1")
+    assert bad_m1 =~ "def muro__bad_m1(-B_2: Data, s: Nat) -> Nat:"
+    assert bad_m1 =~ "f: (Nat -> List_k<B_2>) ="
+    refute bad_m1 =~ "List_k<A"
+
+    assert src =~
+             ~r/def muro__bad_m\d+(?:_\d+)?\(-B_\d+: Data, \w+: Nat\) -> List_k<B_\d+>:\n  List_k_nil\{\}/
+
+    call_fn = fun_text(src, "letpMatchNilCall")
+    assert call_fn =~ "def letpMatchNilCall(-A: Type, -B: Data, n: Nat) -> List_k<B>:"
+
+    direct_fn = fun_text(src, "letpMatchDirectNil")
+    assert direct_fn =~ "def letpMatchDirectNil(-A: Type, -B: Data) -> Nat:"
+
+    direct_m1 = fun_text(src, "muro__letpMatchDirectNil_m1")
+    assert direct_m1 =~ "xs: List_k<B_2> = List_k_nil{}"
+
+    fst_fn = fun_text(src, "fstMatchLamNil")
+    assert fst_fn =~ "def fstMatchLamNil(-A: Type, -B: Data) -> Nat:"
+
+    wbool_fn = fun_text(src, "letpWboolLamNil")
+    assert wbool_fn =~ "def letpWboolLamNil(-B: Data, b: Bool) -> List_k<B>:"
+
+    data_fn = fun_text(src, "letpDataLamNil")
+    assert data_fn =~ "def letpDataLamNil(-B: Data, xs: List_k<B>) -> List_k<B>:"
+
+    nested_fn = fun_text(src, "letpNestedMatchLamNil")
+    assert nested_fn =~ "def letpNestedMatchLamNil(-A: Type, -B: Data) -> Nat:"
+
+    let_match_fn = fun_text(src, "letpLetMatchLamNil")
+    assert let_match_fn =~ "def letpLetMatchLamNil(-A: Type, -B: Data) -> Nat:"
+
+    of_letp_fn = fun_text(src, "letpOfLetpMatch")
+    assert of_letp_fn =~ "def letpOfLetpMatch(-A: Type, -B: Data, p: (Nat & Nat)) -> Nat:"
+
+    then_match_fn = fun_text(src, "letpMatchThenMatch")
+    assert then_match_fn =~ "def letpMatchThenMatch(-B: Data, n: Nat) -> Nat:"
+
+    poly_arg_fn = fun_text(src, "letpMatchPolyArgLam")
+    assert poly_arg_fn =~ "def letpMatchPolyArgLam(-A: Type, -B: Data) -> Nat:"
+
+    shadow_fn = fun_text(src, "letpShadowOuter")
+    assert shadow_fn =~ "def letpShadowOuter(-B: Data, x: Nat) -> Nat:"
+
+    refute src =~ "in a type"
+    refute src =~ "@unsafe"
+  end
+
   test "unsupported polymorphic shapes are refused cleanly" do
     assert render_text("opaque.muro", opaque_src()) ==
              {:error, "bend: unsupported opaque in f"}
@@ -458,8 +512,14 @@ defmodule Muro.EmitBendTest do
     assert render_text("opaque_ctor_in_scope.muro", opaque_ctor_in_scope_src()) ==
              {:error, "bend: unsupported opaque in bad"}
 
-    assert render_text("opaque_letp_lam.muro", opaque_letp_lam_src()) ==
+    assert render_text("opaque_letp_spec_motive.muro", opaque_letp_spec_motive_src()) ==
              {:error, "bend: unsupported opaque in bad"}
+
+    assert render_text("non_data_letp_motive.muro", non_data_letp_motive_src()) ==
+             {:error, "bend: unsupported non-Data type argument in bad"}
+
+    assert render_text("u8_letp_motive.muro", u8_letp_motive_src()) ==
+             {:error, "bend: unsupported U8 in bad"}
 
     assert render_text("higher_rank.muro", higher_rank_src()) ==
              {:error, "bend: unsupported higher-rank polymorphism in bad"}
@@ -941,7 +1001,7 @@ defmodule Muro.EmitBendTest do
     """
   end
 
-  defp opaque_letp_lam_src do
+  defp letp_match_poly_src do
     """
     import "std:list.muro"
 
@@ -952,6 +1012,142 @@ defmodule Muro.EmitBendTest do
             | 0 => (0, λ (_ : Nat) → nil)
             | suc _ => (1, λ (_ : Nat) → nil))
         in a
+
+    def letpMatchNilCall : run Π (-A : Type) → Π (-B : Type) → Π (n : Nat) → List B :=
+      λ (-A : Type) → λ (-B : Type) → λ (n : Nat) →
+        let (a, f) =
+          (match (pred n) motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in f a
+
+    def letpMatchDirectNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, xs) =
+          (match 0 motive (λ _ → Nat × List B)
+            | 0 => (0, nil)
+            | suc _ => (1, nil))
+        in a
+
+    def fstMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        fst
+          (match 0 motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+
+    def letpWboolLamNil : run Π (-B : Type) → Π (b : WBool) → List B :=
+      λ (-B : Type) → λ (b : WBool) →
+        let (a, f) =
+          (match b motive (λ _ → Nat × (Nat → List B))
+            | wtrue => (0, λ (_ : Nat) → nil)
+            | wfalse => (1, λ (_ : Nat) → nil))
+        in f a
+
+    def letpDataLamNil : run Π (-B : Type) → Π (xs : List B) → List B :=
+      λ (-B : Type) → λ (xs : List B) →
+        let (a, f) =
+          (match xs motive (λ _ → Nat × (Nat → List B))
+            | nil => (0, λ (_ : Nat) → nil)
+            | cons a rest => (1, λ (_ : Nat) → cons a rest))
+        in f a
+
+    def letpNestedMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, p) =
+          (match 0 motive (λ _ → Nat × (Nat × (Nat → List B)))
+            | 0 => (0, (1, λ (_ : Nat) → nil))
+            | suc _ => (2, (3, λ (_ : Nat) → nil)))
+        in
+          let (b, f) = p in plus a b
+
+    def letpLetMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          ((λ (x : Nat) →
+            match x motive (λ _ → Nat × (Nat → List B))
+              | 0 => (0, λ (_ : Nat) → nil)
+              | suc _ => (1, λ (_ : Nat) → nil)) (pred 1))
+        in a
+
+    def letpOfLetpMatch : run Π (-A : Type) → Π (-B : Type) → Π (p : Nat × Nat) → Nat :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : Nat × Nat) →
+        let (a, f) =
+          (let (x, y) = p in
+            match x motive (λ _ → Nat × (Nat → List B))
+              | 0 => (y, λ (_ : Nat) → nil)
+              | suc _ => (1, λ (_ : Nat) → nil))
+        in a
+
+    def letpMatchThenMatch : run Π (-B : Type) → Π (n : Nat) → Nat :=
+      λ (-B : Type) → λ (n : Nat) →
+        let (a, f) =
+          (match n motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc p => (suc p, λ (_ : Nat) → nil))
+        in
+          match a motive (λ _ → Nat)
+            | 0 => 0
+            | suc q => q
+
+    def letpMatchPolyArgLam : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (A → List B))
+            | 0 => (0, λ (_ : A) → nil)
+            | suc _ => (1, λ (_ : A) → nil))
+        in a
+
+    def letpShadowOuter : run Π (-B : Type) → Π (x : Nat) → Nat :=
+      λ (-B : Type) → λ (x : Nat) →
+        let (x, y) =
+          (match 0 motive (λ _ → Nat × (Nat × (Nat → List B)))
+            | 0 => (1, (x, λ (_ : Nat) → nil))
+            | suc _ => (2, (x, λ (_ : Nat) → nil)))
+        in
+          let (z, f) = y in plus x z
+    """
+  end
+
+  defp opaque_letp_spec_motive_src do
+    """
+    import "std:list.muro"
+
+    def MyList : spec Type := List Nat
+
+    def bad : run Π (-A : Type) → Nat :=
+      λ (-A : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (Nat → MyList))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in a
+    """
+  end
+
+  defp non_data_letp_motive_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Nat :=
+      let (a, f) =
+        (match 0 motive (λ _ → Nat × (Nat → List (Nat × Nat)))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil))
+      in a
+    """
+  end
+
+  defp u8_letp_motive_src do
+    """
+    import "std:list.muro"
+
+    def bad : run Nat :=
+      let (a, f) =
+        (match 0 motive (λ _ → Nat × (Nat → List U8))
+          | 0 => (0, λ (_ : Nat) → nil)
+          | suc _ => (1, λ (_ : Nat) → nil))
+      in a
     """
   end
 

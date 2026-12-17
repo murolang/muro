@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`--backend bend` emits pair-opens of computed `match` expressions whose arms hold value lambdas or polymorphic constructors (for example `nil` inside `Nat × (Nat → List B)`). Under `type_params: true`, `Muro.IR.elaborate/2` now records the scrutinee pair layout on `:letp` (and preserves the motive layout on `:munit`), leaving the default and `closures: true` IR images unchanged. `Muro.Emit.Bend` propagates that pair layout through type-parameter kind inference, `Data` argument checks, match/let floating, pair reduction into typed `let` bindings, and lifted pair-open helpers, while keeping `spec` aliases and invalid type arguments refused. The page is [Bend](manual/bend.md).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
