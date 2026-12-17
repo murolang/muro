@@ -944,6 +944,14 @@ A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and 
 mix muro.check examples/string.muro
 ```
 
+## lower-rust-verified/
+
+[Verified Rust lowering core](lower-rust-verified.md). `rust-core.muro` defines the first-slice integer and `Option` Rust syntax, fuel-free big-step evaluators for both the Rust subset (`eval-rust`) and a deep embedding of target Muro terms (`eval-target`), the syntax-tree translator (`translate-expr`, `translate-fn`, `lower-pprog`), and the semantic preservation theorems (`preserve-expr`, `rust-lowering-preserves-semantics`, `preserve-fn`, `lower-pexpr-preserves-semantics`).
+
+```
+mix muro.check examples/lower-rust-verified/rust-core.muro
+```
+
 ## Adding a file
 
 1. Put it in `examples/`. Use only `run` / `run internal` / `spec` / `evidence`.

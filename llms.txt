@@ -96,6 +96,7 @@ Current release: 0.28.13.
 - [The executable](https://muro-lang.dev/docs/binary): The self-contained `muro` binary, `muro.toml`, init, and `muro skills add`.
 - [Packages](https://muro-lang.dev/docs/packages): Import a book from a git or Hex package at the version `muro.lock` records.
 - [CSHRL](https://muro-lang.dev/docs/cshrl): Coinductive symmetric homomorphisms for RL, as a library on params.
+- [Verified Rust lowering core](https://muro-lang.dev/docs/lower-rust-verified): Syntax-tree to Muro-term translation for the integer and Option Rust subset, written in Muro, proved semantics-preserving against written big-step models, and emitted to Elixir.
 
 ## What is proved
 
