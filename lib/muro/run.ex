@@ -784,35 +784,80 @@ defmodule Muro.Run do
 
     try do
       src = Emit.emit_module(module, emitted_book)
-
-      {compiled, _diagnostics} =
-        Code.with_diagnostics(fn ->
-          Code.compile_string(src)
-        end)
-
-      case List.keyfind(compiled, module, 0) do
-        {^module, _bytecode} ->
-          fun = String.to_atom(Map.fetch!(names, name))
-          {direct_args, extra_args} = Enum.split(plan.host_args, plan.syntactic_arity)
-          raw_val = apply(module, fun, direct_args)
-          val = Enum.reduce(extra_args, raw_val, fn arg, f -> f.(arg) end)
-          env = %{env | atoms: MapSet.union(env.atoms, MapSet.new(plan.extra_atoms))}
-          format_result(val, plan.ret_ty, env, decimal)
-
-        _ ->
-          {:error, "failed to compile emitted module for #{name}"}
-      end
+      compile_and_eval(module, src, names, name, plan, env, decimal)
     rescue
       e in [Emit.WordKindError] ->
         {:error, Exception.message(e)}
 
       e ->
         {:error, "evaluation failed: #{Exception.message(e)}"}
-    after
-      :code.purge(module)
-      :code.delete(module)
-      :code.purge(module)
     end
+  end
+
+  defp compile_and_eval(module, src, names, name, plan, env, decimal) do
+    try do
+      {compiled, _diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.compile_string(src)
+        end)
+
+      eval_compiled(module, compiled, names, name, plan, env, decimal)
+    after
+      unload_loaded_under(module)
+      Code.purge_compiler_modules()
+    end
+  end
+
+  defp eval_compiled(module, compiled, names, name, plan, env, decimal) do
+    try do
+      case List.keyfind(compiled, module, 0) do
+        {^module, _bytecode} ->
+          invoke_and_format(module, names, name, plan, env, decimal)
+
+        _ ->
+          {:error, "failed to compile emitted module for #{name}"}
+      end
+    after
+      unload_compiled(compiled, module)
+    end
+  end
+
+  defp invoke_and_format(module, names, name, plan, env, decimal) do
+    fun = String.to_atom(Map.fetch!(names, name))
+    {direct_args, extra_args} = Enum.split(plan.host_args, plan.syntactic_arity)
+    raw_val = apply(module, fun, direct_args)
+    val = Enum.reduce(extra_args, raw_val, fn arg, f -> f.(arg) end)
+    env = %{env | atoms: MapSet.union(env.atoms, MapSet.new(plan.extra_atoms))}
+    format_result(val, plan.ret_ty, env, decimal)
+  end
+
+  defp unload_compiled(compiled, parent) do
+    compiled
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> then(fn mods -> List.delete(mods, parent) ++ [parent] end)
+    |> Enum.each(&unload_module/1)
+  end
+
+  defp unload_loaded_under(parent) do
+    prefix = Atom.to_string(parent) <> "."
+
+    for {mod, _file} <- :code.all_loaded(),
+        mod == parent or String.starts_with?(Atom.to_string(mod), prefix) do
+      mod
+    end
+    |> Enum.sort_by(fn mod ->
+      name = Atom.to_string(mod)
+      {mod == parent, -byte_size(name), name}
+    end)
+    |> Enum.each(&unload_module/1)
+  end
+
+  defp unload_module(mod) do
+    :code.purge(mod)
+    :code.delete(mod)
+    :code.purge(mod)
+    :ok
   end
 
   # -- value formatting -------------------------------------------------------
