@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.28.14
+
+`std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
+
+Checked evidence in `std:pq.muro` proves:
+
+- Heap invariant preservation (`PQInv`): `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min`, `findMin-le`, `findMin-insert-le`, and `findMin-le-deleteMin` (the key returned by `findMin` is `Le` every entry key in the queue, `findMin` returns `nothing` only when empty, `findMin` after `insert` is `just minE` with key `Le` the inserted key and every key already in the queue, and every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation (`Perm` and `countKey`): `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm`, `insert-deleteMin-countKey`, and `popMin-spec`.
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+
+The page is [Library](manual/library.md#pqmuro).
+
 ## 0.28.13
 
 `--backend asm` lowers byte concatenation (`bytesCat`, `:bcat` in `Muro.IR`) into a caller-provided output buffer in the zero-heap Cortex-M0 protocol image (both the register-allocating `AsmSel` and slot-based `AsmProto` lowerings). The image stays free of heap allocation, libc, and semihosting, and runs that do not reach `bytesCat` keep their existing ABI unchanged.
