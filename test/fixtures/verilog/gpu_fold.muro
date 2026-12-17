@@ -1,0 +1,17 @@
+-- gpu_fold.muro: static 4-lane vector folds via std:gpu.muro for --backend verilog.
+
+import "std:gpu.muro"
+
+def sum4 : run Π (xs : Vec U32 4) → U32 :=
+  λ (xs : Vec U32 4) → greduce U32 4 add32 xs
+
+def scale4 : run Π (+ k : U32) → Π (xs : Vec U32 4) → Vec U32 4 :=
+  λ (+ k : U32) → λ (xs : Vec U32 4) →
+    gmap U32 U32 4 (λ (x : U32) → muli x k) xs
+
+def dot4 : run Π (xs : Vec U32 4) → Π (ys : Vec U32 4) → U32 :=
+  λ (xs : Vec U32 4) → λ (ys : Vec U32 4) →
+    greduce U32 4 add32 (gzip U32 U32 U32 4 xs (λ (x : U32) → λ (y : U32) → muli x y) ys)
+
+def scan4 : run Π (xs : Vec U8 4) → Vec U8 4 :=
+  λ (xs : Vec U8 4) → gscan8 4 add8 xs
