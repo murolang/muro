@@ -240,22 +240,25 @@ defmodule Mix.Tasks.Muro.Emit do
   backend is not a `muro gen` kind.
 
   `--backend asm` writes `<name>.s` next to the file and prints that
-  path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
-  zero-heap protocol run. In the protocol image, an exported `Bytes` or
-  `Slice` run that reaches `bytesCat` takes a caller-provided output
-  slice `(out_p, out_cap)` as a hidden leading argument in `r0`/`r1`,
-  writes pieces left to right through `muro_bytes_put` (trapping via
-  `muro_trap` when capacity is exceeded), and returns the resulting
-  slice in `r0`/`r1`. Runs that do not reach `bytesCat` keep their
-  existing ABI unchanged, and exported runs with another result type
-  that reach `bytesCat` are refused (`bytesCat requires a Bytes or Slice
-  result`). Static buffer bounds are emitted as `@ buffer <name>: ...`
-  comments in `<name>.s` and printed as `asm: buffer <name>: ...` on
-  standard error. Each session in the stepper fragment is a
-  zero-heap step function the host calls with a state word and an
-  event. A session outside that fragment is omitted with a comment
-  that names the reason, and the runs are still written. The assembler
-  translates it.
+  path. The text is Thumb for Cortex-M0, for a closed `Nat` run, a
+  zero-heap protocol run, or an arena-backed protocol run using
+  multi-constructor or recursive boxed `data`, pairs, or polymorphic
+  64-bit slots (`muro_alloc`, `muro_reset`, `muro_arena_init`, trapping
+  via `muro_trap` on exhaustion; zero-heap books emit no arena). In
+  the protocol image, an exported `Bytes` or `Slice` run that reaches
+  `bytesCat` takes a caller-provided output slice `(out_p, out_cap)` as
+  a hidden leading argument in `r0`/`r1`, writes pieces left to right
+  through `muro_bytes_put` (trapping via `muro_trap` when capacity is
+  exceeded), and returns the resulting slice in `r0`/`r1`. Runs that do
+  not reach `bytesCat` keep their existing ABI unchanged, and exported
+  runs with another result type that reach `bytesCat` are refused
+  (`bytesCat requires a Bytes or Slice result`). Static buffer bounds
+  are emitted as `@ buffer <name>: ...` comments in `<name>.s` and
+  printed as `asm: buffer <name>: ...` on standard error. Each session
+  in the stepper fragment is a zero-heap step function the host calls
+  with a state word and an event. A session outside that fragment is
+  omitted with a comment that names the reason, and the runs are still
+  written. The assembler translates it.
 
   `--asm-skip-unsupported` emits the runs that fit that fragment and
   skips each run that does not. A skipped run is a comment,
