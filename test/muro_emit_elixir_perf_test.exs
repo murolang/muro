@@ -32,8 +32,12 @@ defmodule Muro.EmitElixirPerfTest do
   test "wrap-around is kept where the value can leave the range" do
     src = emit!("wraps", wraps_book(), ProbeWraps)
 
-    # a parameter, an underflow, an overflow, and a left shift stay masked
-    for name <- ["ident", "under", "bump", "wide", "shifted", "negated"] do
+    # closed constant underflow and overflow fold with exact U64 wrap-around
+    assert fun_src(src, "under") =~ ~r/\A do\s+18446744073709551615\s+end/
+    assert fun_src(src, "wide") =~ ~r/\A do\s+7\s+end/
+
+    # a parameter, dynamic underflow/overflow, and a variable left shift stay masked
+    for name <- ["ident", "underParam", "bump", "wideParam", "shifted", "negated", "bandBoth"] do
       body = fun_src(src, name)
 
       assert body =~ "muro_u64(" or body =~ "18_446_744_073_709_551_615" or
@@ -53,12 +57,15 @@ defmodule Muro.EmitElixirPerfTest do
 
     # 0 - 1 and 2^64 - 1 + 1
     assert call(ProbeWraps, :under, []) == @max
+    assert call(ProbeWraps, :underParam, [0]) == @max
+    assert call(ProbeWraps, :underParam, [5]) == 4
     assert call(ProbeWraps, :bump, [@max]) == 0
     assert call(ProbeWraps, :bump, [0]) == 1
     assert call(ProbeWraps, :bump, [-1]) == 0
 
     # in-range operands whose product leaves the range
     assert call(ProbeWraps, :wide, []) == rem(4_294_967_296 * 4_294_967_296 + 7, @max + 1)
+    assert call(ProbeWraps, :wideParam, [4_294_967_296]) == 7
 
     # large shifts: past the width the answer is 0, below it the mask applies
     assert call(ProbeWraps, :shifted, [1, 63]) == 1 <<< 63
@@ -70,6 +77,9 @@ defmodule Muro.EmitElixirPerfTest do
     assert call(ProbeWraps, :negated, [0]) == @max
     assert call(ProbeWraps, :negated, [@max]) == 0
     assert call(ProbeWraps, :negated, [-1]) == 0
+
+    assert call(ProbeWraps, :bandBoth, [-1, -1]) == @max
+    assert call(ProbeWraps, :bandBoth, [-(1 <<< 70) - 1, -(1 <<< 70) - 1]) == @max
   end
 
   test "emitted words agree with Muro.Word on a grid of edge values" do
@@ -139,13 +149,189 @@ defmodule Muro.EmitElixirPerfTest do
   end
 
   test "the module helpers are reserved against a run of the same name" do
-    for name <- ["muro_hot_pat_0", "muro_hot_pat_12", "muro_fold_0", "muro_fold_7", "muro_cls_3"] do
+    for name <- [
+          "muro_hot_pat_0",
+          "muro_hot_pat_12",
+          "muro_needle_pat_0",
+          "muro_needle_pat_4",
+          "muro_fold_0",
+          "muro_fold_7",
+          "muro_cls_3"
+        ] do
       assert Muro.Emit.Helpers.class_span?(name), name
     end
 
-    for name <- ["muro_hot_pat", "muro_fold", "muro_fold_x", "my_fold_0"] do
+    assert "muro_init_pats" in Muro.Emit.Helpers.runs()
+    assert "muro_needle_pat_0" in Muro.Emit.Helpers.runs()
+
+    for name <- ["muro_hot_pat", "muro_needle_pat", "muro_fold", "muro_fold_x", "my_fold_0"] do
       refute Muro.Emit.Helpers.class_span?(name), name
     end
+  end
+
+  # ---- constant folding and precompiled patterns --------------------------
+
+  test "constant unsigned word ops fold at emit time with exact width semantics" do
+    src = emit!("const_fold", const_fold_book(), ProbeConstFold)
+
+    # noti of bit 63 (literal, public def, and internal def) folds to 2^63 - 1
+    for name <- ["notStopLit", "notStopPub", "notStopPriv", "notShiftStop", "xorStop"] do
+      body = fun_src(src, name)
+      assert body =~ ~r/\A do\s+9223372036854775807\s+end/, "#{name} did not fold:\n#{body}"
+      refute body =~ "Bitwise.bxor"
+    end
+
+    # spanAll-style masking folds noti stop and omits muro_u64
+    span_body = fun_src(src, "spanMask")
+    assert span_body =~ "Bitwise.band(x0, 9223372036854775807)"
+    refute span_body =~ "Bitwise.bxor"
+    refute span_body =~ "muro_u64("
+
+    # unused run internal constant folded away is omitted (no unused defp warning)
+    refute src =~ "defp privStop"
+    assert src =~ "def pubStop do"
+
+    # width-specific folds across U8, U32, U64
+    assert fun_src(src, "u8Wrap") =~ ~r/\A do\s+255\s+end/
+    assert fun_src(src, "u32Wrap") =~ ~r/\A do\s+4294967295\s+end/
+    assert fun_src(src, "u64AndOr") =~ ~r/\A do\s+15\s+end/
+    assert fun_src(src, "u64ShiftOut") =~ ~r/\A do\s+0\s+end/
+    assert fun_src(src, "u8Cast") =~ ~r/\A do\s+1\s+end/
+    assert fun_src(src, "u64DivZero") =~ ~r/\A do\s+:none\s+end/
+    assert fun_src(src, "u64DivOk") =~ ~r/\A do\s+\{:some, 5\}\s+end/
+    assert fun_src(src, "u64LtTrue") =~ ~r/\A do\s+true\s+end/
+
+    # compiles cleanly under elixirc --warnings-as-errors
+    assert_elixirc_clean!(src)
+
+    [{ProbeConstFold, _}] = Code.compile_string(src)
+    mask63 = (1 <<< 63) - 1
+    assert call(ProbeConstFold, :notStopLit, []) == mask63
+    assert call(ProbeConstFold, :notStopPub, []) == mask63
+    assert call(ProbeConstFold, :notStopPriv, []) == mask63
+    assert call(ProbeConstFold, :notShiftStop, []) == mask63
+    assert call(ProbeConstFold, :xorStop, []) == mask63
+    assert call(ProbeConstFold, :u8Wrap, []) == 255
+    assert call(ProbeConstFold, :u32Wrap, []) == 4_294_967_295
+    assert call(ProbeConstFold, :u64AndOr, []) == 15
+    assert call(ProbeConstFold, :u64ShiftOut, []) == 0
+    assert call(ProbeConstFold, :u8Cast, []) == 1
+    assert call(ProbeConstFold, :u64DivZero, []) == :none
+    assert call(ProbeConstFold, :u64DivOk, []) == {:some, 5}
+    assert call(ProbeConstFold, :u64LtTrue, []) == true
+
+    # behavioral equivalence of spanMask across negative, boundary, and > 2^64 inputs
+    edges = [
+      -(1 <<< 70) - 3,
+      -1,
+      0,
+      1,
+      7,
+      1 <<< 59,
+      (1 <<< 63) - 1,
+      1 <<< 63,
+      (1 <<< 63) + 42,
+      @max,
+      @max + 1,
+      (1 <<< 70) + 9
+    ]
+
+    for x <- edges do
+      assert call(ProbeConstFold, :spanMask, [x]) == Muro.Word.band(:u64, x, mask63)
+      assert call(ProbeConstFold, :low3, [x]) == Muro.Word.band(:u64, x, 7)
+
+      assert call(ProbeConstFold, :shr3Plus1, [x]) ==
+               Muro.Word.add(:u64, Muro.Word.shr(:u64, x, 3), 1)
+    end
+  end
+
+  test "reduced bignum masks on band, shifts, lifted folds, and FoldFast callers" do
+    src = emit!("masks", masks_book(), ProbeMasks)
+
+    # band with known in-range right operand drops muro_u64 on left operand
+    refute fun_src(src, "low3") =~ "muro_u64("
+    # shri by constant 3 + 1 fits in U64 without an outer muro_u64
+    shr_body = fun_src(src, "shr3Plus1")
+    assert shr_body =~ "Bitwise.bsr("
+    refute shr_body =~ "Muro.Word.shr"
+    assert length(Regex.scan(~r/muro_u64\(/, shr_body)) == 1
+
+    # lifted fold with constant z and xor step drops muro_u64 completely
+    refute fun_src(src, "xorBytes") =~ "muro_u64("
+    refute fun_src(src, "xorBytesPlus1") =~ "muro_u64("
+    assert src =~ ~r/defp muro_fold_0\([^)]*\)/
+    refute Regex.run(~r/defp muro_fold_0\(.*?\n  end/s, src) |> hd() =~ "muro_u64("
+
+    # FoldFast class caller drops muro_u64 and bxor
+    span_all = fun_src(src, "spanAll")
+    refute span_all =~ "muro_u64("
+    refute span_all =~ "Bitwise.bxor"
+    assert span_all =~ "9223372036854775807"
+
+    # needle scan uses precompiled pattern and drops all 0xFFFFFFFFFFFFFFFF masks
+    crlf = fun_src(src, "crlfFold")
+    assert crlf =~ ":binary.match(muro__s, muro_needle_pat_0())"
+    refute crlf =~ "0xFFFFFFFFFFFFFFFF"
+    assert fun_src(src, "crlfClone") =~ "muro_needle_pat_0()"
+    # identical needle patterns are deduplicated into one compile_pattern call
+    assert length(Regex.scan(~r/:binary\.compile_pattern\(<<13, 10, 13, 10>>\)/, src)) == 1
+    # single @on_load initializes both class and needle patterns
+    assert length(Regex.scan(~r/@on_load :muro_init_pats/, src)) == 1
+    refute src =~ ":muro_miss"
+
+    # compiles to .beam with --warnings-as-errors and runs cleanly in a fresh VM
+    assert_elixirc_beam_runs!(
+      src,
+      ProbeMasks,
+      "IO.inspect({ProbeMasks.spanAll(\"abc\"), ProbeMasks.spanAll(\"ab\\nc\"), ProbeMasks.crlfFold(\"GET / HTTP/1.1\\r\\n\\r\\n\"), ProbeMasks.xorBytes(<<1, 2, 4>>)})"
+    )
+
+    [{ProbeMasks, _}] = Code.compile_string(src)
+    assert call(ProbeMasks, :spanAll, ["abc"]) == 3
+    assert call(ProbeMasks, :spanAll, ["ab\nc"]) == 2
+
+    assert call(ProbeMasks, :crlfFold, ["GET / HTTP/1.1\r\n\r\n"]) ==
+             Bitwise.bor(4, Bitwise.bsl(18, 3))
+
+    assert call(ProbeMasks, :crlfClone, ["GET / HTTP/1.1\r\n\r\n"]) ==
+             Bitwise.bor(4, Bitwise.bsl(18, 3))
+
+    assert call(ProbeMasks, :xorBytes, [<<1, 2, 4>>]) == 7
+    assert call(ProbeMasks, :xorBytesPlus1, [<<1, 2, 4>>]) == 8
+  end
+
+  test "reloading a module with @on_load updates cached binary patterns" do
+    src1 = emit!("reload1", single_class_book(10), ProbeReloadPat)
+    [{ProbeReloadPat, _}] = Code.compile_string(src1)
+    assert call(ProbeReloadPat, :scan, ["ab\nc"]) == Bitwise.bor(2, 1 <<< 63)
+    assert call(ProbeReloadPat, :scan, ["ab:c"]) == 4
+
+    :code.purge(ProbeReloadPat)
+    :code.delete(ProbeReloadPat)
+
+    src2 = emit!("reload2", single_class_book(58), ProbeReloadPat)
+    [{ProbeReloadPat, _}] = Code.compile_string(src2)
+    assert call(ProbeReloadPat, :scan, ["ab:c"]) == Bitwise.bor(2, 1 <<< 63)
+    assert call(ProbeReloadPat, :scan, ["ab\nc"]) == 4
+  end
+
+  test "runs named muro_init_pats and muro_needle_pat_0 take _2 alongside needle scans" do
+    book =
+      masks_book() <>
+        """
+
+        def muro_init_pats : run U64 := toU64 11
+        def muro_needle_pat_0 : run U64 := toU64 22
+        """
+
+    src = emit!("clash_pat", book, ProbeClashPat)
+    assert src =~ "def muro_init_pats_2 do"
+    assert src =~ "def muro_needle_pat_0_2 do"
+    assert_elixirc_clean!(src)
+    [{ProbeClashPat, _}] = Code.compile_string(src)
+    assert call(ProbeClashPat, :muro_init_pats_2, []) == 11
+    assert call(ProbeClashPat, :muro_needle_pat_0_2, []) == 22
+    assert call(ProbeClashPat, :crlfFold, ["a\r\n\r\nb"]) == Bitwise.bor(4, Bitwise.bsl(5, 3))
   end
 
   test "a run named like a helper takes the _2 form and the module compiles" do
@@ -231,17 +417,238 @@ defmodule Muro.EmitElixirPerfTest do
 
     def under : run U64 := subi (toU64 0) (toU64 1)
 
+    def underParam : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → subi x (toU64 1)
+
     def bump : run Π (+ x : U64) → U64 :=
       λ (+ x : U64) → addi x (toU64 1)
 
     def wide : run U64 :=
       addi (muli (toU64 4294967296) (toU64 4294967296)) (toU64 7)
 
+    def wideParam : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (muli x (toU64 4294967296)) (toU64 7)
+
     def shifted : run Π (+ x : U64) → Π (n : Nat) → U64 :=
       λ (+ x : U64) → λ (n : Nat) → shli x n
 
     def negated : run Π (+ x : U64) → U64 :=
       λ (+ x : U64) → noti x
+
+    def bandBoth : run Π (+ x : U64) → Π (+ y : U64) → U64 :=
+      λ (+ x : U64) → λ (+ y : U64) → andi x y
+    """
+  end
+
+  defp assert_elixirc_clean!(src) do
+    dir = Path.join(System.tmp_dir!(), "muro-elixirc-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      path = Path.join(dir, "mod.ex")
+      File.write!(path, src)
+
+      {out, status} =
+        System.cmd("elixirc", ["--warnings-as-errors", "-o", dir, path], stderr_to_stdout: true)
+
+      assert status == 0, "elixirc failed:\n#{out}\n\n#{src}"
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp assert_elixirc_beam_runs!(src, _mod, expr) do
+    dir = Path.join(System.tmp_dir!(), "muro-beam-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      path = Path.join(dir, "mod.ex")
+      File.write!(path, src)
+
+      {out, status} =
+        System.cmd("elixirc", ["--warnings-as-errors", "-o", dir, path], stderr_to_stdout: true)
+
+      assert status == 0, "elixirc failed:\n#{out}\n\n#{src}"
+
+      {out2, status2} = System.cmd("elixir", ["-pa", dir, "-e", expr], stderr_to_stdout: true)
+      assert status2 == 0, "fresh VM failed:\n#{out2}"
+      assert out2 =~ "{3, 2, 148, 7}"
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp const_fold_book do
+    """
+    def pubStop : run U64 := toU64 9223372036854775808
+
+    def privStop : run internal U64 := toU64 9223372036854775808
+
+    def notStopLit : run U64 := noti (toU64 9223372036854775808)
+
+    def notStopPub : run U64 := noti pubStop
+
+    def notStopPriv : run U64 := noti privStop
+
+    def notShiftStop : run U64 := noti (shli (toU64 1) 63)
+
+    def xorStop : run U64 := xori (toU64 9223372036854775808) (toU64 18446744073709551615)
+
+    def spanMask : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → andi x (noti privStop)
+
+    def low3 : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → andi x (toU64 7)
+
+    def shr3Plus1 : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (shri x 3) (toU64 1)
+
+    def u8Wrap : run U8 := subi (toU8 0) (toU8 1)
+
+    def u32Wrap : run U32 := subi (toU32 0) (toU32 1)
+
+    def u64AndOr : run U64 := andi (ori (toU64 15) (toU64 240)) (toU64 15)
+
+    def u64ShiftOut : run U64 := shli (toU64 1) 64
+
+    def u8Cast : run U8 := asU8 (toU32 257)
+
+    def u64DivZero : run Opt U64 := divi (toU64 10) (toU64 0)
+
+    def u64DivOk : run Opt U64 := divi (toU64 10) (toU64 2)
+
+    def u64LtTrue : run WBool := lti (toU64 1) (toU64 2)
+    """
+  end
+
+  defp masks_book do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64eq : run Π (x : U64) → Π (y : U64) → Bool :=
+      λ (x : U64) → λ (y : U64) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (x : U64) → Bool :=
+      λ (x : U64) → u64eq x (toU64 0)
+
+    def stopBit : run U64 := toU64 9223372036854775808
+
+    def low3 : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → andi x (toU64 7)
+
+    def shr3Plus1 : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (shri x 3) (toU64 1)
+
+    def xorBytes : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0) (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → xori a (asU64 b)) s
+
+    def xorBytesPlus1 : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → addi (andi (xorBytes s) (toU64 255)) (toU64 1)
+
+    def skipStep : run Π (b : U8) → Π (+ a : U64) → U64 :=
+      λ (b : U8) → λ (+ a : U64) →
+        match (u64nil (andi a stopBit)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                | true => ori a stopBit
+                | false => addi a (toU64 1))
+          | false => a
+
+    def skipLine : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0) (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → skipStep b a) s
+
+    def spanAll : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → andi (skipLine s) (noti stopBit)
+
+    def packEnd : run Π (st : U64) → Π (i : U64) → U64 :=
+      λ (st : U64) → λ (i : U64) →
+        ori (andi st (toU64 7)) (muli i (toU64 8))
+
+    def endSt : run Π (a : U64) → U64 :=
+      λ (a : U64) → andi a (toU64 7)
+
+    def endIx : run Π (a : U64) → U64 :=
+      λ (a : U64) →
+        match (divi a (toU64 8)) motive (λ _ → U64)
+          | wsome q => q
+          | wnone => toU64 0
+
+    def crlfByte : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+      λ (+ b : U8) → λ (+ a : U64) →
+        match (u64eq (endSt a) (toU64 4)) motive (λ _ → U64)
+          | true => a
+          | false =>
+              (match (u8eq b (toU8 13)) motive (λ _ → U64)
+                | true =>
+                    (match (u64eq (endSt a) (toU64 2)) motive (λ _ → U64)
+                      | true => packEnd (toU64 3) (addi (endIx a) (toU64 1))
+                      | false => packEnd (toU64 1) (addi (endIx a) (toU64 1)))
+                | false =>
+                    (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                      | true =>
+                          (match (u64eq (endSt a) (toU64 1)) motive (λ _ → U64)
+                            | true => packEnd (toU64 2) (addi (endIx a) (toU64 1))
+                            | false =>
+                                (match (u64eq (endSt a) (toU64 3)) motive (λ _ → U64)
+                                  | true => packEnd (toU64 4) (addi (endIx a) (toU64 1))
+                                  | false => packEnd (toU64 0) (addi (endIx a) (toU64 1))))
+                      | false => packEnd (toU64 0) (addi (endIx a) (toU64 1))))
+
+    def crlfFold : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (packEnd (toU64 0) (toU64 0))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → crlfByte b a)
+          s
+
+    def crlfClone : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (packEnd (toU64 0) (toU64 0))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → crlfByte b a)
+          s
+    """
+  end
+
+  defp single_class_book(stop_byte) do
+    """
+    import "std:bool.muro"
+
+    def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+      λ (x : U8) → λ (y : U8) →
+        match (eqi x y) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def u64nil : run Π (x : U64) → Bool :=
+      λ (x : U64) →
+        match (eqi x (toU64 0)) motive (λ _ → Bool)
+          | wtrue => true
+          | wfalse => false
+
+    def stopBit : run U64 := toU64 9223372036854775808
+
+    def step : run Π (b : U8) → Π (+ a : U64) → U64 :=
+      λ (b : U8) → λ (+ a : U64) →
+        match (u64nil (andi a stopBit)) motive (λ _ → U64)
+          | true =>
+              (match (u8eq b (toU8 #{stop_byte})) motive (λ _ → U64)
+                | true => ori a stopBit
+                | false => addi a (toU64 1))
+          | false => a
+
+    def scan : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0) (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → step b a) s
     """
   end
 
