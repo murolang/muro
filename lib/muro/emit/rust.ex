@@ -30,7 +30,14 @@ defmodule Muro.Emit.Rust do
   `suc` and a library `plus` panic with `muro Nat overflow` when the
   value is already 2^64−1. A numeral that does not fit is refused.
   Boxed data, a pair, a stream, and an erased value are held in `Arc`,
-  and they are `Send` and `Sync`. A `Nat` stored in a pair is the
+  and they are `Send` and `Sync`. A recursive boxed data type whose
+  SCC is never cloned or shared in the book is instead held in
+  `Option<Box<...>>` (with a unique fieldless constructor collapsed to
+  `None` and zero heap allocation), keeping `Send`, `Sync`, and
+  iterative `Drop`, `Clone`, `PartialEq`, and `Debug`. When a match on
+  such an unshared recursive value consumes a boxed node and an arm
+  rebuilds a node of the same type, the emitter reuses the `Box`
+  allocation in place. A `Nat` stored in a pair is the
   integer inside that `Arc`. Session states are also `Send` and `Sync`.
 
   A binder the run reads at most once on every path is moved, so a
@@ -100,7 +107,7 @@ defmodule Muro.Emit.Rust do
       erase_opaque erased_eq erased_id erased_same erased_debug erased_hidden erased_fmt
       try_reveal f
       field_seed field_step tag_zero tag_suc
-      seed n p k s t c x e rc v
+      seed n p k s t c x e rc v box hole
     )
 
     Enum.map(tags, &Name.gen/1) ++ [Name.gen("step", 0), Name.gen("a", 0), Name.gen("node_List")]
@@ -318,6 +325,13 @@ defmodule Muro.Emit.Rust do
       borrows = borrow_sets(user_funs)
       {ref_names, taken} = name_refs(user_funs, borrows, gloss.names, taken)
       file_scope = Name.open(taken)
+      fold_steps = fold_only_steps(funs)
+      step_ids = MapSet.new(steps)
+      cyclic_sccs = all_cyclic_sccs(book)
+      scc_map = scc_map_of(cyclic_sccs)
+      owned_cyclic = owned_cyclic_types(book, funs, cyclic_sccs, borrows, fold_steps, step_ids)
+      collapsed_nil = collapsed_nil_map(book, owned_cyclic)
+      reused_types = find_reused_types(funs, book, owned_cyclic, collapsed_nil, step_ids)
 
       st0 = %{
         book: book,
@@ -325,15 +339,20 @@ defmodule Muro.Emit.Rust do
         step_names: step_names,
         funs: Map.new(user_funs, &{&1.name, &1}),
         steps: step_map,
-        step_ids: MapSet.new(steps),
-        fold_steps: fold_only_steps(funs),
+        step_ids: step_ids,
+        fold_steps: fold_steps,
         borrows: borrows,
         ref_names: ref_names,
         types: gloss.types,
         ctor_fns: gloss.ctor_fns,
         variants: gloss.variants,
         atoms: gloss.atoms,
-        file_scope: file_scope
+        file_scope: file_scope,
+        cyclic_sccs: cyclic_sccs,
+        scc_map: scc_map,
+        owned_cyclic: owned_cyclic,
+        collapsed_nil: collapsed_nil,
+        reused_types: reused_types
       }
 
       {:ok, st0, groups}
@@ -341,11 +360,7 @@ defmodule Muro.Emit.Rust do
   end
 
   defp compile_book(book, funs, st0, stem, runtime) do
-    types = st0.types
-    variants = st0.variants
-    ctor_fns = st0.ctor_fns
     atoms = st0.atoms
-    file_scope = st0.file_scope
 
     with {:ok, fns} <- emit_funs(funs, st0) do
       parts = [
@@ -353,7 +368,7 @@ defmodule Muro.Emit.Rust do
         "#![allow(dead_code, unused_variables, non_snake_case, non_camel_case_types, unused_parens)]",
         runtime_items(runtime, book, funs),
         atom_enum(atoms),
-        data_items(book, types, variants, ctor_fns, file_scope),
+        data_items(st0),
         Enum.join(fns, "\n\n"),
         Muro.Emit.Rust.Session.render(book, stem),
         Muro.Emit.Rust.Choreo.render(book, stem)
@@ -736,6 +751,40 @@ defmodule Muro.Emit.Rust do
             end)
 
           {:ok, {lines, "#{fn_name}(#{Enum.join(coerced, ", ")})", {:data, dname}, st}}
+      end
+    end
+  end
+
+  defp emit_tm({:reuse_con, box_var, dname, cname, args}, env, st) do
+    with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, st) do
+      fields = ctor_fields(st.book, cname)
+      variant = Map.get(st.variants, {dname, cname})
+      type = Map.fetch!(st.types, dname)
+      node = node_name(dname, st)
+
+      cond do
+        variant == nil ->
+          {:error, "c:unsupported: constructor is not of the data type"}
+
+        length(fields) != length(exprs) ->
+          {:error, "c:unsupported: constructor has the wrong number of arguments"}
+
+        true ->
+          coerced =
+            Enum.map(Enum.zip([exprs, lays, fields]), fn {ex, from, to} ->
+              coerce(ex, from, to, st)
+            end)
+
+          build =
+            if fields == [] do
+              "#{node}::#{variant}"
+            else
+              "#{node}::#{variant}(#{Enum.join(coerced, ", ")})"
+            end
+
+          assign = "*#{box_var} = #{build};"
+          out = "#{type}(::std::option::Option::Some(#{box_var}))"
+          {:ok, {[], nest(lines ++ [assign], out), {:data, dname}, st}}
       end
     end
   end
@@ -1360,37 +1409,10 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_match({:data, dname}, ex, arms, env, st) do
-    by_value = unboxed_name?(st.book, dname)
-    node = if by_value, do: Map.fetch!(st.types, dname), else: node_name(dname, st)
-    scrut = if by_value, do: "(#{ex})", else: owned_data_node(ex, dname, st)
-
-    with {:ok, rendered, st} <-
-           reduce_arms(arms, st, fn {:arm, cname, binders, body}, st ->
-             fields = ctor_fields(st.book, cname)
-             variant = Map.get(st.variants, {dname, cname})
-
-             cond do
-               variant == nil or length(fields) != length(binders) ->
-                 {:error, "c:unsupported: match arm does not bind the constructor"}
-
-               true ->
-                 {pats, env1, st} = bind_owned(binders, fields, env, st)
-
-                 with {:ok, arm, lay, st} <- arm_expr(body, env1, st) do
-                   pat =
-                     if pats == [] do
-                       "#{node}::#{variant}"
-                     else
-                       "#{node}::#{variant}(#{Enum.join(pats, ", ")})"
-                     end
-
-                   {:ok, {pat, arm, lay}, st}
-                 end
-             end
-           end) do
-      extra = if needs_hole?(st.book, dname), do: ["_ => ::std::process::abort()"], else: []
-      {expr, lay} = finish_match(scrut, rendered, st, extra)
-      {:ok, expr, lay, st}
+    if MapSet.member?(Map.get(st, :owned_cyclic, MapSet.new()), dname) do
+      emit_owned_match(dname, ex, arms, env, st)
+    else
+      emit_standard_match(dname, ex, arms, env, st)
     end
   end
 
@@ -1430,6 +1452,260 @@ defmodule Muro.Emit.Rust do
 
   defp emit_match(_lay, _ex, _arms, _env, _st),
     do: {:error, "c:unsupported: match has no Rust lowering"}
+
+  defp emit_standard_match(dname, ex, arms, env, st) do
+    by_value = unboxed_name?(st.book, dname)
+    node = if by_value, do: Map.fetch!(st.types, dname), else: node_name(dname, st)
+    scrut = if by_value, do: "(#{ex})", else: owned_data_node(ex, dname, st)
+
+    with {:ok, rendered, st} <-
+           reduce_arms(arms, st, fn {:arm, cname, binders, body}, st ->
+             fields = ctor_fields(st.book, cname)
+             variant = Map.get(st.variants, {dname, cname})
+
+             cond do
+               variant == nil or length(fields) != length(binders) ->
+                 {:error, "c:unsupported: match arm does not bind the constructor"}
+
+               true ->
+                 {pats, env1, st} = bind_owned(binders, fields, env, st)
+
+                 with {:ok, arm, lay, st} <- arm_expr(body, env1, st) do
+                   pat =
+                     if pats == [] do
+                       "#{node}::#{variant}"
+                     else
+                       "#{node}::#{variant}(#{Enum.join(pats, ", ")})"
+                     end
+
+                   {:ok, {pat, arm, lay}, st}
+                 end
+             end
+           end) do
+      extra = if needs_hole?(st.book, dname), do: ["_ => ::std::process::abort()"], else: []
+      {expr, lay} = finish_match(scrut, rendered, st, extra)
+      {:ok, expr, lay, st}
+    end
+  end
+
+  # Match on an unshared cyclic type held in `Option<Box<muro__node_T>>`.
+  # A collapsed fieldless constructor sits in `None`. When any boxed arm
+  # rebuilds a boxed constructor of `dname`, the `Box` allocation is
+  # reused in place through `std::mem::replace` with `muro__hole`.
+  defp emit_owned_match(dname, ex, arms, env, st) do
+    nil_cname = Map.get(st.collapsed_nil, dname)
+    node = node_name(dname, st)
+    take = g("take_" <> Map.fetch!(st.types, dname))
+
+    {nil_arms, box_arms} =
+      if nil_cname == nil do
+        {[], arms}
+      else
+        Enum.split_with(arms, fn
+          {:arm, ^nil_cname, [], _body} -> true
+          _ -> false
+        end)
+      end
+
+    {box_var, st} = local(st, g("box"))
+
+    {planned_box_arms, any_reuse?} =
+      Enum.map_reduce(box_arms, false, fn {:arm, cname, binders, body}, acc ->
+        {body2, used?} = place_reuse(body, dname, box_var, nil_cname)
+        {{:arm, cname, binders, body2}, acc or used?}
+      end)
+
+    with {:ok, nil_res, st} <- emit_owned_nil_arm(nil_arms, env, st),
+         {:ok, rendered_box, st} <-
+           reduce_arms(planned_box_arms, st, fn {:arm, cname, binders, body}, st ->
+             fields = ctor_fields(st.book, cname)
+             variant = Map.get(st.variants, {dname, cname})
+
+             cond do
+               variant == nil or length(fields) != length(binders) ->
+                 {:error, "c:unsupported: match arm does not bind the constructor"}
+
+               true ->
+                 {pats, env1, st} = bind_owned(binders, fields, env, st)
+
+                 with {:ok, arm, lay, st} <- arm_expr(body, env1, st) do
+                   pat =
+                     if pats == [] do
+                       "#{node}::#{variant}"
+                     else
+                       "#{node}::#{variant}(#{Enum.join(pats, ", ")})"
+                     end
+
+                   {:ok, {pat, arm, lay}, st}
+                 end
+             end
+           end) do
+      nil_lays =
+        case nil_res do
+          nil -> []
+          {_arm, lay} -> [lay]
+        end
+
+      all_lays = nil_lays ++ Enum.map(rendered_box, fn {_, _, lay} -> lay end)
+      target = join_lay(all_lays)
+
+      none_rhs =
+        case nil_res do
+          nil -> "::std::process::abort()"
+          {arm, lay} -> coerce(arm, lay, target, st)
+        end
+
+      some_arm =
+        if rendered_box == [] do
+          "::std::option::Option::Some(_) => ::std::process::abort()"
+        else
+          hole? = MapSet.member?(st.reused_types, dname)
+
+          {some_pat, inner_scrut} =
+            if any_reuse? do
+              {"::std::option::Option::Some(mut #{box_var})",
+               "::std::mem::replace(&mut *#{box_var}, #{node}::#{g("hole")})"}
+            else
+              {"::std::option::Option::Some(#{box_var})", "*#{box_var}"}
+            end
+
+          box_lines =
+            Enum.map(rendered_box, fn {pat, body, lay} ->
+              "#{pat} => #{coerce(body, lay, target, st)}"
+            end) ++
+              if(hole?, do: ["#{node}::#{g("hole")} => ::std::process::abort()"], else: [])
+
+          inner_body = Enum.join(box_lines, ",\n")
+
+          """
+          #{some_pat} => match #{inner_scrut} {
+          #{indent(inner_body, 4)},
+          }
+          """
+          |> String.trim()
+        end
+
+      outer =
+        """
+        match #{take}(#{ex}) {
+            ::std::option::Option::None => #{none_rhs},
+        #{indent(some_arm, 4)},
+        }
+        """
+        |> String.trim()
+
+      {:ok, outer, target, st}
+    end
+  end
+
+  defp emit_owned_nil_arm([], _env, st), do: {:ok, nil, st}
+
+  defp emit_owned_nil_arm([{:arm, _cname, [], body} | _], env, st) do
+    with {:ok, arm, lay, st} <- arm_expr(body, env, st) do
+      {:ok, {arm, lay}, st}
+    end
+  end
+
+  # Rewrite at most one eligible constructor of `dname` on each path of
+  # `tm` to reuse `box_var` in place. Never moves `box_var` into a stream
+  # closure or a `sliceFold` loop.
+  defp place_reuse({:con, dname, cname, args}, dname, box_var, nil_cname)
+       when cname != nil_cname do
+    {{:reuse_con, box_var, dname, cname, args}, true}
+  end
+
+  defp place_reuse({:con, other_d, cname, args}, dname, box_var, nil_cname) do
+    {args2, used?} = place_reuse_one(args, dname, box_var, nil_cname)
+    {{:con, other_d, cname, args2}, used?}
+  end
+
+  defp place_reuse({:reuse_con, other_box, other_d, cname, args}, dname, box_var, nil_cname) do
+    {args2, used?} = place_reuse_one(args, dname, box_var, nil_cname)
+    {{:reuse_con, other_box, other_d, cname, args2}, used?}
+  end
+
+  defp place_reuse({:call, f, args}, dname, box_var, nil_cname) do
+    {args2, used?} = place_reuse_one(args, dname, box_var, nil_cname)
+    {{:call, f, args2}, used?}
+  end
+
+  defp place_reuse({:pair, a, b}, dname, box_var, nil_cname) do
+    case place_reuse(a, dname, box_var, nil_cname) do
+      {a2, true} ->
+        {{:pair, a2, b}, true}
+
+      {_, false} ->
+        {b2, used?} = place_reuse(b, dname, box_var, nil_cname)
+        {{:pair, a, b2}, used?}
+    end
+  end
+
+  defp place_reuse({:let, x, :erased, g, val, body}, dname, box_var, nil_cname) do
+    {body2, used?} = place_reuse(body, dname, box_var, nil_cname)
+    {{:let, x, :erased, g, val, body2}, used?}
+  end
+
+  defp place_reuse({:let, _x, _lay, _g, _val, :abort} = tm, _dname, _box_var, _nil_cname) do
+    {tm, false}
+  end
+
+  defp place_reuse({:let, x, lay, g, val, body}, dname, box_var, nil_cname) do
+    case place_reuse(val, dname, box_var, nil_cname) do
+      {val2, true} ->
+        {{:let, x, lay, g, val2, body}, true}
+
+      {_, false} ->
+        {body2, used?} = place_reuse(body, dname, box_var, nil_cname)
+        {{:let, x, lay, g, val, body2}, used?}
+    end
+  end
+
+  defp place_reuse({:letp, a, b, e, body}, dname, box_var, nil_cname) do
+    case place_reuse(e, dname, box_var, nil_cname) do
+      {e2, true} ->
+        {{:letp, a, b, e2, body}, true}
+
+      {_, false} ->
+        {body2, used?} = place_reuse(body, dname, box_var, nil_cname)
+        {{:letp, a, b, e, body2}, used?}
+    end
+  end
+
+  defp place_reuse({:match, scrut, arms}, dname, box_var, nil_cname) when is_list(arms) do
+    case place_reuse(scrut, dname, box_var, nil_cname) do
+      {scrut2, true} ->
+        {{:match, scrut2, arms}, true}
+
+      {_, false} ->
+        {arms2, used?} =
+          Enum.map_reduce(arms, false, fn {:arm, c, bs, b}, acc ->
+            {b2, u} = place_reuse(b, dname, box_var, nil_cname)
+            {{:arm, c, bs, b2}, acc or u}
+          end)
+
+        {{:match, scrut, arms2}, used?}
+    end
+  end
+
+  defp place_reuse({:wrd, k, :some, [x]}, dname, box_var, nil_cname) do
+    {x2, used?} = place_reuse(x, dname, box_var, nil_cname)
+    {{:wrd, k, :some, [x2]}, used?}
+  end
+
+  defp place_reuse(other, _dname, _box_var, _nil_cname), do: {other, false}
+
+  defp place_reuse_one([], _dname, _box_var, _nil_cname), do: {[], false}
+
+  defp place_reuse_one([h | t], dname, box_var, nil_cname) do
+    case place_reuse(h, dname, box_var, nil_cname) do
+      {h2, true} ->
+        {[h2 | t], true}
+
+      {_, false} ->
+        {t2, used?} = place_reuse_one(t, dname, box_var, nil_cname)
+        {[h | t2], used?}
+    end
+  end
 
   defp rust_used?(tm, name), do: rust_used?(tm, name, MapSet.new())
   defp rust_used?({:var, n}, name, bound), do: n == name and not MapSet.member?(bound, name)
@@ -1620,10 +1896,10 @@ defmodule Muro.Emit.Rust do
     "#{g("Stream")} { #{g("field_seed")}: #{seed_ex}, #{g("field_step")}: ::std::sync::Arc::new(move |#{g("seed")}: #{g("Erased")}| -> #{g("Pair")} { #{call} }) }"
   end
 
-  defp bind_half(rn, slot, :opaque, _st), do: "let #{rn} = #{slot}.clone();"
+  defp bind_half(rn, slot, :opaque, _st), do: "let #{rn} = #{slot};"
 
   defp bind_half(rn, slot, lay, st),
-    do: "let #{rn} = #{g("reveal")}::<#{rty(lay, st)}>(#{slot}.clone());"
+    do: "let #{rn} = #{g("reveal")}::<#{rty(lay, st)}>(#{slot});"
 
   defp coerce(ex, :never, _to, _st), do: ex
   defp coerce(ex, from, to, _st) when from == to, do: ex
@@ -2091,14 +2367,1636 @@ defmodule Muro.Emit.Rust do
 
   defp node_name(dname, st), do: g("node_" <> Map.fetch!(st.types, dname))
 
-  defp data_items(book, types, variants, ctor_fns, file_scope) do
-    Enum.map_join(data_decls(book), "\n\n", fn d ->
-      if by_value_decl?(d) do
-        unboxed_data_item(d, book, types, variants, ctor_fns, file_scope)
-      else
-        boxed_data_item(d, book, types, variants, ctor_fns, file_scope)
+  defp data_items(st) do
+    Enum.map_join(data_decls(st.book), "\n\n", fn d ->
+      cond do
+        by_value_decl?(d) ->
+          unboxed_data_item(d, st.book, st.types, st.variants, st.ctor_fns, st.file_scope)
+
+        MapSet.member?(st.owned_cyclic, d.name) ->
+          owned_boxed_data_item(d, st)
+
+        true ->
+          boxed_data_item(d, st.book, st.types, st.variants, st.ctor_fns, st.file_scope)
       end
     end)
+  end
+
+  # An unshared recursive boxed type: `Option<Box<muro__node_T>>`.
+  # A unique fieldless constructor collapses to `None` with zero heap
+  # allocation. `Drop`, `Clone`, and (when comparable) `PartialEq` and
+  # `Debug` walk the SCC iteratively on a heap stack, with no `Arc`.
+  defp owned_boxed_data_item(d, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    ctor_fns = st.ctor_fns
+    file_scope = st.file_scope
+    type = Map.fetch!(types, d.name)
+    node = g("node_" <> type)
+    take = g("take_" <> type)
+    nil_cname = Map.get(st.collapsed_nil, d.name)
+    node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+    variants_txt =
+      Enum.map_join(node_ctors, "\n", fn c ->
+        v = Map.fetch!(variants, {d.name, c.name})
+        fields = ctor_fields(book, c.name)
+
+        if fields == [] do
+          "    #{v},"
+        else
+          tys = Enum.map_join(fields, ", ", &rty(&1, %{types: types}))
+          "    #{v}(#{tys}),"
+        end
+      end)
+
+    ctors =
+      Enum.map_join(d.ctors, "\n\n", fn c ->
+        fn_name = Map.fetch!(ctor_fns, {d.name, c.name})
+        v = Map.fetch!(variants, {d.name, c.name})
+        fields = ctor_fields(book, c.name)
+
+        if c.name == nil_cname do
+          "pub fn #{fn_name}() -> #{type} {\n    #{type}(::std::option::Option::None)\n}"
+        else
+          {bound, _} =
+            fields
+            |> Enum.with_index()
+            |> Enum.map_reduce(file_scope, fn {lay, i}, scope ->
+              {rn, scope} = Name.bind(g("a", i), scope)
+              {{rn, lay}, scope}
+            end)
+
+          args =
+            Enum.map_join(bound, ", ", fn {rn, lay} -> "#{rn}: #{rty(lay, %{types: types})}" end)
+
+          build =
+            if fields == [] do
+              "#{node}::#{v}"
+            else
+              inner = Enum.map_join(bound, ", ", fn {rn, _lay} -> rn end)
+              "#{node}::#{v}(#{inner})"
+            end
+
+          "pub fn #{fn_name}(#{args}) -> #{type} {\n    #{type}(::std::option::Option::Some(::std::boxed::Box::new(#{build})))\n}"
+        end
+      end)
+
+    hole = if MapSet.member?(st.reused_types, d.name), do: "\n    #{g("hole")},", else: ""
+
+    dname = d.name
+
+    walks =
+      case Map.get(st.scc_map, dname) do
+        [^dname | _] -> owned_cycle_walks(dname, st)
+        _ -> ""
+      end
+
+    """
+    pub struct #{type}(::std::option::Option<::std::boxed::Box<#{node}>>);
+    enum #{node} {
+    #{variants_txt}#{hole}
+    }
+
+    fn #{take}(mut #{g("x")}: #{type}) -> ::std::option::Option<::std::boxed::Box<#{node}>> {
+        #{g("x")}.0.take()
+    }
+
+    #{ctors}
+    #{walks}
+    """
+    |> String.trim()
+  end
+
+  defp all_cyclic_sccs(book) do
+    graph = boxed_graph(book)
+
+    graph
+    |> sccs()
+    |> Enum.filter(&nontrivial_scc?(&1, graph))
+    |> Enum.map(&in_book_order(book, &1))
+  end
+
+  defp scc_map_of(cyclic_sccs) do
+    Enum.reduce(cyclic_sccs, %{}, fn scc, acc ->
+      Enum.reduce(scc, acc, &Map.put(&2, &1, scc))
+    end)
+  end
+
+  # Determine which cyclic boxed SCCs are never cloned or shared by any run
+  # in `funs`. An SCC stays `Arc` if any layout that transitively reaches it
+  # is cloned (a binder read more than once, a stream seed or capture, or a
+  # non-Copy, non-borrowed `sliceFold` capture), or if the SCC is erased to
+  # `:opaque` while any `:opaque`-carrying value is cloned.
+  defp owned_cyclic_types(_book, _funs, [], _borrows, _fold_steps, _step_ids), do: MapSet.new()
+
+  defp owned_cyclic_types(book, funs, cyclic_sccs, borrows, fold_steps, step_ids) do
+    fun_map = Map.new(funs, fn f -> {f.name, f} end)
+
+    {cloned, erased} =
+      Enum.reduce(funs, {MapSet.new(), MapSet.new()}, fn fun, {cloned, erased} ->
+        if Muro.Emit.NatPrim.op_of(fun.name, book) != :error and
+             not MapSet.member?(step_ids, fun) and Map.get(fun, :fold) != true do
+          {cloned, erased}
+        else
+          uses = use_counts(fun.body)
+          borrowed = fun_borrowed_names(fun, borrows, fold_steps, step_ids)
+          env = Map.new(fun.params, fn p -> {IR.param_name(p), IR.param_lay(p)} end)
+
+          ctx = %{
+            book: book,
+            funs: fun_map,
+            uses: uses,
+            borrowed: borrowed,
+            fold_steps: fold_steps,
+            step_ids: step_ids
+          }
+
+          {body_lay, cloned, erased} = collect_sharing(fun.body, env, ctx, cloned, erased)
+          erased = note_coercion(body_lay, fun.ret, erased)
+          {cloned, erased}
+        end
+      end)
+
+    opaque_cloned? = Enum.any?(cloned, &contains_opaque?(book, &1, MapSet.new()))
+
+    Enum.reduce(cyclic_sccs, MapSet.new(), fn scc, acc ->
+      shared? =
+        Enum.any?(cloned, &contains_scc?(book, &1, scc, MapSet.new())) or
+          (opaque_cloned? and Enum.any?(erased, &contains_scc?(book, &1, scc, MapSet.new())))
+
+      if shared? do
+        acc
+      else
+        Enum.reduce(scc, acc, &MapSet.put(&2, &1))
+      end
+    end)
+  end
+
+  defp fun_borrowed_names(fun, borrows, fold_steps, step_ids) do
+    flags =
+      if MapSet.member?(step_ids, fun) do
+        borrowed_params(fun, %{step_ids: step_ids, fold_steps: fold_steps})
+      else
+        Map.get(borrows, fun.name, List.duplicate(false, length(fun.params)))
+      end
+
+    fun.params
+    |> Enum.zip(flags)
+    |> Enum.flat_map(fn {p, by_ref} -> if by_ref, do: [IR.param_name(p)], else: [] end)
+    |> MapSet.new()
+  end
+
+  defp collect_sharing({:var, name}, env, ctx, cloned, erased) do
+    lay = Map.get(env, name, :opaque)
+
+    cloned =
+      if not copy_value?(lay, %{book: ctx.book}) and
+           (MapSet.member?(ctx.borrowed, name) or Map.get(ctx.uses, name, 2) > 1) do
+        MapSet.put(cloned, lay)
+      else
+        cloned
+      end
+
+    {lay, cloned, erased}
+  end
+
+  defp collect_sharing(:ze, _env, _ctx, cloned, erased), do: {:nat, cloned, erased}
+  defp collect_sharing({:nat, _}, _env, _ctx, cloned, erased), do: {:nat, cloned, erased}
+  defp collect_sharing(:tt, _env, _ctx, cloned, erased), do: {:unit, cloned, erased}
+  defp collect_sharing(:abort, _env, _ctx, cloned, erased), do: {:never, cloned, erased}
+  defp collect_sharing({:byt, _}, _env, _ctx, cloned, erased), do: {:slice, cloned, erased}
+  defp collect_sharing({:str, _}, _env, _ctx, cloned, erased), do: {:string, cloned, erased}
+
+  defp collect_sharing({:con, "Atom", _name, []}, _env, _ctx, cloned, erased),
+    do: {{:data, "Atom"}, cloned, erased}
+
+  defp collect_sharing({:su, u}, env, ctx, cloned, erased) do
+    {ulay, cloned, erased} = collect_sharing(u, env, ctx, cloned, erased)
+    {:nat, cloned, note_coercion(ulay, :nat, erased)}
+  end
+
+  defp collect_sharing({:call, name, args}, env, ctx, cloned, erased) do
+    {arg_lays, cloned, erased} = collect_sharing_list(args, env, ctx, cloned, erased)
+
+    case Map.get(ctx.funs, name) do
+      nil ->
+        {:opaque, cloned, erased}
+
+      callee ->
+        param_lays = Enum.map(callee.params, &IR.param_lay/1)
+
+        erased =
+          Enum.zip(arg_lays, param_lays)
+          |> Enum.reduce(erased, fn {from, to}, acc -> note_coercion(from, to, acc) end)
+
+        {callee.ret, cloned, erased}
+    end
+  end
+
+  defp collect_sharing({:con, dname, cname, args}, env, ctx, cloned, erased) do
+    {arg_lays, cloned, erased} = collect_sharing_list(args, env, ctx, cloned, erased)
+    fields = ctor_fields(ctx.book, cname)
+
+    erased =
+      Enum.zip(arg_lays, fields)
+      |> Enum.reduce(erased, fn {from, to}, acc -> note_coercion(from, to, acc) end)
+
+    {{:data, dname}, cloned, erased}
+  end
+
+  defp collect_sharing({:let, name, :erased, _g, _val, body}, env, ctx, cloned, erased) do
+    collect_sharing(body, Map.put(env, name, :opaque), ctx, cloned, erased)
+  end
+
+  defp collect_sharing({:let, _name, _lay, _g, val, :abort}, env, ctx, cloned, erased) do
+    {_vlay, cloned, erased} = collect_sharing(val, env, ctx, cloned, erased)
+    {:never, cloned, erased}
+  end
+
+  defp collect_sharing({:let, name, lay, _g, val, body}, env, ctx, cloned, erased) do
+    {vlay, cloned, erased} = collect_sharing(val, env, ctx, cloned, erased)
+    erased = note_coercion(vlay, lay, erased)
+    collect_sharing(body, Map.put(env, name, lay), ctx, cloned, erased)
+  end
+
+  defp collect_sharing({:pair, a, b}, env, ctx, cloned, erased) do
+    {alay, cloned, erased} = collect_sharing(a, env, ctx, cloned, erased)
+    {blay, cloned, erased} = collect_sharing(b, env, ctx, cloned, erased)
+    erased = erased |> MapSet.put(alay) |> MapSet.put(blay)
+    {{:pair, alay, blay}, cloned, erased}
+  end
+
+  defp collect_sharing({:letp, a, b, e, body}, env, ctx, cloned, erased) do
+    {elay, cloned, erased} = collect_sharing(e, env, ctx, cloned, erased)
+    {la, lb} = pair_halves(elay)
+    env1 = env |> Map.put(a, la) |> Map.put(b, lb)
+    collect_sharing(body, env1, ctx, cloned, erased)
+  end
+
+  defp collect_sharing({:uncons, e}, env, ctx, cloned, erased) do
+    {elay, cloned, erased} = collect_sharing(e, env, ctx, cloned, erased)
+
+    cloned =
+      case elay do
+        {:stream, s} -> cloned |> MapSet.put(s) |> MapSet.put(:opaque)
+        other -> cloned |> MapSet.put(other) |> MapSet.put(:opaque)
+      end
+
+    {uncons_lay(elay), cloned, erased}
+  end
+
+  defp collect_sharing({:stream, seed, caps, step_name}, env, ctx, cloned, erased) do
+    {slay, cloned, erased} = collect_sharing(seed, env, ctx, cloned, erased)
+    cap_terms = Enum.map(caps, fn {_n, tm} -> tm end)
+    {clays, cloned, erased} = collect_sharing_list(cap_terms, env, ctx, cloned, erased)
+    cloned = MapSet.put(cloned, slay)
+    erased = MapSet.put(erased, slay)
+
+    {cap_lays, seed_lays} =
+      case Map.get(ctx.funs, step_name) do
+        nil -> {[], []}
+        step -> Enum.split(Enum.map(step.params, &IR.param_lay/1), length(caps))
+      end
+
+    cloned =
+      Enum.reduce(clays ++ cap_lays, cloned, fn lay, acc ->
+        if copy_value?(lay, %{book: ctx.book}), do: acc, else: MapSet.put(acc, lay)
+      end)
+
+    erased =
+      Enum.zip(clays, cap_lays)
+      |> Enum.reduce(erased, fn {from, to}, acc -> note_coercion(from, to, acc) end)
+
+    lay =
+      case seed_lays do
+        [dlay] -> {:stream, dlay}
+        _ -> {:stream, slay}
+      end
+
+    {lay, cloned, erased}
+  end
+
+  defp collect_sharing({:match, scrut, arms}, env, ctx, cloned, erased) when is_list(arms) do
+    {slay, cloned, erased} = collect_sharing(scrut, env, ctx, cloned, erased)
+    kind = match_kind(slay, arms, ctx.book)
+    erased = note_coercion(slay, scrut_lay(kind), erased)
+
+    {arm_lays, cloned, erased} =
+      Enum.reduce(arms, {[], cloned, erased}, fn {:arm, cname, binders, body},
+                                                 {lays, cloned, erased} ->
+        env1 = bind_arm_lays(env, kind, cname, binders, ctx.book)
+        {alay, cloned, erased} = collect_sharing(body, env1, ctx, cloned, erased)
+        {lays ++ [alay], cloned, erased}
+      end)
+
+    target = join_lay(arm_lays)
+
+    erased =
+      Enum.reduce(arm_lays, erased, fn alay, acc -> note_coercion(alay, target, acc) end)
+
+    {target, cloned, erased}
+  end
+
+  defp collect_sharing({:bfold, step, caps, z, s}, env, ctx, cloned, erased) do
+    cap_terms = Enum.map(caps, fn {_n, tm} -> tm end)
+    {clays, cloned, erased} = collect_sharing_list(cap_terms, env, ctx, cloned, erased)
+    {zlay, cloned, erased} = collect_sharing(z, env, ctx, cloned, erased)
+    {_slay, cloned, erased} = collect_sharing(s, env, ctx, cloned, erased)
+
+    borrowed =
+      case Map.get(ctx.funs, step) do
+        nil ->
+          List.duplicate(false, length(clays))
+
+        fun ->
+          borrowed_params(fun, %{step_ids: ctx.step_ids, fold_steps: ctx.fold_steps})
+          |> Enum.take(length(clays))
+      end
+
+    cloned =
+      Enum.zip(clays, borrowed)
+      |> Enum.reduce(cloned, fn {clay, by_ref}, acc ->
+        if by_ref or copy_value?(clay, %{book: ctx.book}), do: acc, else: MapSet.put(acc, clay)
+      end)
+
+    {zlay, cloned, erased}
+  end
+
+  defp collect_sharing({:wrd, k, op, args}, env, ctx, cloned, erased) do
+    {arg_lays, cloned, erased} = collect_sharing_list(args, env, ctx, cloned, erased)
+    {word_result_lay(k, op, arg_lays), cloned, erased}
+  end
+
+  defp collect_sharing({op, a}, env, ctx, cloned, erased)
+       when op in [:blen, :sbytes, :bunc, :slen] do
+    {_lay, cloned, erased} = collect_sharing(a, env, ctx, cloned, erased)
+
+    out =
+      case op do
+        :blen -> :u64
+        :sbytes -> :slice
+        :bunc -> {:data, "Maybe"}
+        :slen -> :nat
+      end
+
+    {out, cloned, erased}
+  end
+
+  defp collect_sharing({op, a, b}, env, ctx, cloned, erased)
+       when op in [:bcat, :beq, :bget, :btil, :baft, :scat, :seq] do
+    {_, cloned, erased} = collect_sharing_list([a, b], env, ctx, cloned, erased)
+
+    out =
+      case op do
+        :bcat -> :slice
+        :beq -> :wbool
+        :bget -> {:opt, :u8}
+        :btil -> :slice
+        :baft -> :slice
+        :scat -> :string
+        :seq -> :wbool
+      end
+
+    {out, cloned, erased}
+  end
+
+  defp collect_sharing({:bsub, s, off, len}, env, ctx, cloned, erased) do
+    {_, cloned, erased} = collect_sharing_list([s, off, len], env, ctx, cloned, erased)
+    {:slice, cloned, erased}
+  end
+
+  defp collect_sharing(_other, _env, _ctx, cloned, erased), do: {:opaque, cloned, erased}
+
+  defp collect_sharing_list(ts, env, ctx, cloned, erased) do
+    Enum.reduce(ts, {[], cloned, erased}, fn t, {lays, cloned, erased} ->
+      {lay, cloned, erased} = collect_sharing(t, env, ctx, cloned, erased)
+      {lays ++ [lay], cloned, erased}
+    end)
+  end
+
+  defp word_result_lay(k, {:lit, k, _}, _), do: k
+  defp word_result_lay(_k, b, _) when is_boolean(b), do: :wbool
+  defp word_result_lay(_k, :none, _), do: {:opt, :opaque}
+  defp word_result_lay(k, {:of, k}, _), do: k
+  defp word_result_lay(_k, :ton, _), do: :nat
+
+  defp word_result_lay(k, op, _) when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+    do: k
+
+  defp word_result_lay(_k, op, _) when op in [:eq, :lt, :le], do: :wbool
+  defp word_result_lay(k, op, _) when op in [:cadd, :csub, :cmul, :div, :rem], do: {:opt, k}
+  defp word_result_lay(k, {:cast, k}, _), do: k
+  defp word_result_lay(k, :some, _), do: {:opt, k}
+  defp word_result_lay(_k, _op, _), do: :opaque
+
+  defp bind_arm_lays(env, :nat, "suc", [y], _book), do: Map.put(env, y, :nat)
+  defp bind_arm_lays(env, {:opt, pay}, "wsome", [y], _book), do: Map.put(env, y, pay)
+
+  defp bind_arm_lays(env, {:data, _dname}, cname, binders, book) do
+    fields = ctor_fields(book, cname)
+
+    if length(fields) == length(binders) do
+      Enum.zip(binders, fields)
+      |> Enum.reduce(env, fn {b, lay}, acc -> Map.put(acc, b, lay) end)
+    else
+      env
+    end
+  end
+
+  defp bind_arm_lays(env, _kind, _cname, _binders, _book), do: env
+
+  defp note_coercion(:never, _to, erased), do: erased
+  defp note_coercion(same, same, erased), do: erased
+  defp note_coercion(:opaque, _to, erased), do: erased
+  defp note_coercion(from, _to, erased), do: MapSet.put(erased, from)
+
+  defp contains_scc?(book, {:opt, inner}, scc, seen), do: contains_scc?(book, inner, scc, seen)
+
+  defp contains_scc?(book, {:pair, a, b}, scc, seen),
+    do: contains_scc?(book, a, scc, seen) or contains_scc?(book, b, scc, seen)
+
+  defp contains_scc?(book, {:stream, a}, scc, seen), do: contains_scc?(book, a, scc, seen)
+
+  defp contains_scc?(book, {:data, name}, scc, seen) do
+    cond do
+      name in scc ->
+        true
+
+      MapSet.member?(seen, name) ->
+        false
+
+      true ->
+        seen = MapSet.put(seen, name)
+
+        case data_by(book, name) do
+          nil ->
+            false
+
+          d ->
+            Enum.any?(d.ctors, fn c ->
+              Enum.any?(ctor_fields(book, c.name), &contains_scc?(book, &1, scc, seen))
+            end)
+        end
+    end
+  end
+
+  defp contains_scc?(_book, _lay, _scc, _seen), do: false
+
+  defp contains_opaque?(_book, :opaque, _seen), do: true
+  defp contains_opaque?(_book, {:stream, _}, _seen), do: true
+  defp contains_opaque?(book, {:opt, a}, seen), do: contains_opaque?(book, a, seen)
+
+  defp contains_opaque?(book, {:pair, a, b}, seen),
+    do: contains_opaque?(book, a, seen) or contains_opaque?(book, b, seen)
+
+  defp contains_opaque?(book, {:data, name}, seen) do
+    if MapSet.member?(seen, name) do
+      false
+    else
+      seen = MapSet.put(seen, name)
+
+      case data_by(book, name) do
+        nil ->
+          false
+
+        d ->
+          Enum.any?(d.ctors, fn c ->
+            Enum.any?(ctor_fields(book, c.name), &contains_opaque?(book, &1, seen))
+          end)
+      end
+    end
+  end
+
+  defp contains_opaque?(_book, _lay, _seen), do: false
+
+  defp collapsed_nil_map(book, owned_cyclic) do
+    Enum.reduce(owned_cyclic, %{}, fn name, acc ->
+      case Enum.filter(data_by(book, name).ctors, fn c -> ctor_fields(book, c.name) == [] end) do
+        [only] -> Map.put(acc, name, only.name)
+        _ -> acc
+      end
+    end)
+  end
+
+  defp find_reused_types(funs, book, owned_cyclic, collapsed_nil, step_ids) do
+    if MapSet.size(owned_cyclic) == 0 do
+      MapSet.new()
+    else
+      Enum.reduce(funs, MapSet.new(), fn fun, acc ->
+        if Muro.Emit.NatPrim.op_of(fun.name, book) != :error and
+             not MapSet.member?(step_ids, fun) and Map.get(fun, :fold) != true do
+          acc
+        else
+          scan_reuse(fun.body, book, owned_cyclic, collapsed_nil, acc)
+        end
+      end)
+    end
+  end
+
+  defp scan_reuse({:match, scrut, arms}, book, owned, nil_map, acc) when is_list(arms) do
+    acc = scan_reuse(scrut, book, owned, nil_map, acc)
+
+    {arms, acc} =
+      case ctor_data(arms, book) do
+        nil ->
+          {arms, acc}
+
+        dname ->
+          if MapSet.member?(owned, dname) do
+            nil_cname = Map.get(nil_map, dname)
+
+            {arms2, reused?} =
+              Enum.map_reduce(arms, false, fn {:arm, cname, binders, body}, hit ->
+                if cname == nil_cname do
+                  {{:arm, cname, binders, body}, hit}
+                else
+                  {body2, u} = place_reuse(body, dname, :box, nil_cname)
+                  {{:arm, cname, binders, body2}, hit or u}
+                end
+              end)
+
+            {arms2, if(reused?, do: MapSet.put(acc, dname), else: acc)}
+          else
+            {arms, acc}
+          end
+      end
+
+    Enum.reduce(arms, acc, fn {:arm, _c, _bs, body}, acc ->
+      scan_reuse(body, book, owned, nil_map, acc)
+    end)
+  end
+
+  defp scan_reuse(t, book, owned, nil_map, acc) when is_tuple(t),
+    do: scan_reuse(Tuple.to_list(t), book, owned, nil_map, acc)
+
+  defp scan_reuse(t, book, owned, nil_map, acc) when is_list(t),
+    do: Enum.reduce(t, acc, &scan_reuse(&1, book, owned, nil_map, &2))
+
+  defp scan_reuse(_t, _book, _owned, _nil_map, acc), do: acc
+
+  defp owned_cycle_walks(leader, st) do
+    scc = Map.fetch!(st.scc_map, leader)
+    eq? = Enum.all?(scc, &comparable?(st.book, {:data, &1}))
+
+    [
+      owned_drop_walk(scc, st),
+      owned_clone_walk(scc, st),
+      if(eq?, do: owned_eq_walk(scc, st), else: ""),
+      if(eq?, do: owned_fmt_walk(scc, st), else: "")
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+  end
+
+  defp owned_drop_walk(scc, st) do
+    types = st.types
+    leader = hd(scc)
+    frame = g("drop_frame_" <> rust_type(types, leader))
+    fun = g("drop_" <> rust_type(types, leader))
+
+    enum_vars =
+      Enum.map_join(scc, "\n", fn name ->
+        "    #{rust_type(types, name)}(::std::boxed::Box<#{node_of(types, name)}>),"
+      end)
+
+    arms = Enum.map_join(scc, "\n", &owned_drop_frame_arm(&1, scc, frame, st))
+    has_stack? = String.contains?(arms, "stack.push(")
+
+    impls =
+      Enum.map_join(scc, "\n\n", fn name ->
+        type = rust_type(types, name)
+
+        """
+        impl ::std::ops::Drop for #{type} {
+            fn drop(&mut self) {
+                if let ::std::option::Option::Some(n) = self.0.take() {
+                    #{fun}(#{frame}::#{type}(n));
+                }
+            }
+        }
+        """
+        |> String.trim()
+      end)
+
+    loop_fn =
+      if has_stack? do
+        """
+        fn #{fun}(start: #{frame}) {
+            let mut stack = ::std::vec::Vec::<#{frame}>::new();
+            let mut cur = start;
+            loop {
+                match cur {
+        #{indent(arms, 12)}
+                }
+                match stack.pop() {
+                    ::std::option::Option::Some(next) => cur = next,
+                    ::std::option::Option::None => return,
+                }
+            }
+        }
+        """
+        |> String.trim()
+      else
+        """
+        fn #{fun}(start: #{frame}) {
+            let mut cur = start;
+            loop {
+                match cur {
+        #{indent(arms, 12)}
+                }
+                return;
+            }
+        }
+        """
+        |> String.trim()
+      end
+
+    """
+    // This cycle is walked on a heap stack. A derived impl would take one call per node.
+    enum #{frame} {
+    #{enum_vars}
+    }
+
+    #{loop_fn}
+
+    #{impls}
+    """
+    |> String.trim()
+  end
+
+  defp owned_drop_frame_arm(name, scc, frame, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    type = rust_type(types, name)
+    node = node_of(types, name)
+    d = data_by(book, name)
+    nil_cname = Map.get(st.collapsed_nil, name)
+    node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+    ctor_arms =
+      Enum.map(node_ctors, fn c ->
+        fields = ctor_fields(book, c.name)
+        variant = Map.fetch!(variants, {name, c.name})
+        pat = drop_pat(node, variant, fields, scc)
+        body = owned_drop_body(fields, scc, types, frame)
+        "    #{pat} => {\n#{body}    }"
+      end)
+
+    hole_arm =
+      if MapSet.member?(st.reused_types, name) do
+        ["    #{node}::#{g("hole")} => {}"]
+      else
+        []
+      end
+
+    inner = Enum.join(ctor_arms ++ hole_arm, "\n")
+
+    """
+    #{frame}::#{type}(n) => {
+        match *n {
+    #{inner}
+        }
+    }
+    """
+    |> String.trim()
+  end
+
+  defp owned_drop_body(fields, scc, types, frame) do
+    scc_fields =
+      fields
+      |> Enum.with_index()
+      |> Enum.filter(fn {lay, _i} -> reaches_scc?(lay, scc) end)
+
+    {push_fields, tail_field} =
+      case List.last(scc_fields) do
+        {{:data, target}, idx} ->
+          if target in scc do
+            {Enum.drop(scc_fields, -1), {target, idx}}
+          else
+            {scc_fields, nil}
+          end
+
+        _ ->
+          {scc_fields, nil}
+      end
+
+    push_lines =
+      Enum.map(push_fields, fn {lay, i} ->
+        owned_drop_known(lay, g("a", i), scc, types, frame)
+      end)
+
+    tail_lines =
+      case tail_field do
+        nil ->
+          []
+
+        {target, idx} ->
+          var = g("a", idx)
+          rust = rust_type(types, target)
+
+          [
+            """
+            if let ::std::option::Option::Some(next) = #{var}.0.take() {
+                cur = #{frame}::#{rust}(next);
+                continue;
+            }
+            """
+            |> String.trim()
+          ]
+      end
+
+    lines = push_lines ++ tail_lines
+
+    case lines do
+      [] -> ""
+      _ -> Enum.map_join(lines, "\n", &indent(&1, 8)) <> "\n"
+    end
+  end
+
+  defp owned_drop_known(lay, var, scc, types, frame) do
+    {opts, core} = peel_opts(lay)
+    inner = owned_drop_core(core, var, scc, types, frame)
+    wrap_opts_drop(opts, var, inner)
+  end
+
+  defp owned_drop_core({:data, name}, var, scc, types, frame) do
+    if name in scc do
+      rust = rust_type(types, name)
+
+      """
+      if let ::std::option::Option::Some(next) = #{var}.0.take() {
+          stack.push(#{frame}::#{rust}(next));
+      }
+      """
+      |> String.trim()
+    else
+      ""
+    end
+  end
+
+  defp owned_drop_core({:pair, x, y}, var, scc, types, frame) do
+    [x, y]
+    |> Enum.with_index()
+    |> Enum.map(fn {lay, i} ->
+      slot = if i == 0, do: "l", else: "r"
+      owned_drop_component(lay, "#{var}.#{i}", "#{var}#{slot}", scc, types, frame)
+    end)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+  end
+
+  defp owned_drop_core(_core, _var, _scc, _types, _frame), do: ""
+
+  defp owned_drop_component(lay, expr, bind, scc, types, frame) do
+    if reaches_scc?(lay, scc) do
+      rust = rty(lay, %{types: types})
+      {opts, _} = peel_opts(lay)
+      owned = if opts == 0, do: "mut #{bind}", else: bind
+      inner = owned_drop_known(lay, bind, scc, types, frame)
+
+      """
+      {
+          let #{bind}_slot: ::std::sync::Arc<dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync> = ::std::sync::Arc::new(());
+          let #{bind}_payload = ::std::mem::replace(&mut #{expr}.0, #{bind}_slot);
+          match ::std::sync::Arc::downcast::<#{rust}>(#{bind}_payload) {
+              ::std::result::Result::Ok(#{bind}_rc) => {
+                  if ::std::sync::Arc::strong_count(&#{bind}_rc) == 1 {
+                      match ::std::sync::Arc::try_unwrap(#{bind}_rc) {
+                          ::std::result::Result::Ok(#{owned}) => {
+                              #{inner}
+                          }
+                          ::std::result::Result::Err(_) => {}
+                      }
+                  }
+              }
+              ::std::result::Result::Err(#{bind}_payload) => {
+                  ::std::mem::drop(#{bind}_payload);
+              }
+          }
+      }
+      """
+      |> String.trim()
+    else
+      ""
+    end
+  end
+
+  # Iterative deep clone for an unshared cyclic SCC so cloning deep values
+  # stays stack-safe even on a small thread stack.
+  defp owned_clone_walk(scc, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    leader = hd(scc)
+    val_enum = g("clone_val_" <> rust_type(types, leader))
+    task_enum = g("clone_task_" <> rust_type(types, leader))
+    fun = g("clone_" <> rust_type(types, leader))
+    scc_idx = scc |> Enum.with_index() |> Map.new()
+
+    val_vars =
+      scc
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {name, i} -> "    V#{i}(#{rust_type(types, name)})," end)
+
+    visit_vars =
+      scc
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {name, i} -> "    V#{i}(&'a #{rust_type(types, name)})," end)
+
+    {builds, _next_bi} =
+      Enum.reduce(scc, {[], 0}, fn name, {acc, bi} ->
+        d = data_by(book, name)
+        nil_cname = Map.get(st.collapsed_nil, name)
+        node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+        Enum.reduce(node_ctors, {acc, bi}, fn c, {acc, bi} ->
+          fields = ctor_fields(book, c.name)
+
+          classified =
+            Enum.with_index(fields)
+            |> Enum.map(fn {lay, i} -> {i, lay, classify_clone_field(lay, scc_idx)} end)
+
+          has_child? = Enum.any?(classified, fn {_, _, kind} -> kind != :leaf end)
+
+          if has_child? do
+            {acc ++ [%{bi: bi, name: name, cname: c.name, fields: classified}], bi + 1}
+          else
+            {acc, bi}
+          end
+        end)
+      end)
+
+    build_map = Map.new(builds, fn b -> {{b.name, b.cname}, b} end)
+
+    build_vars =
+      Enum.map_join(builds, "\n", fn b ->
+        payload_tys =
+          Enum.flat_map(b.fields, fn
+            {_i, lay, :leaf} -> [rty(lay, %{types: types})]
+            {_i, _lay, {:opt_child, _opts, _ti}} -> ["::std::primitive::u8"]
+            {_i, _lay, {:direct, _ti}} -> []
+          end)
+
+        if payload_tys == [] do
+          "    B#{b.bi},"
+        else
+          "    B#{b.bi}(#{Enum.join(payload_tys, ", ")}),"
+        end
+      end)
+
+    visit_arms =
+      scc
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {name, ti} ->
+        owned_clone_visit_arm(name, ti, build_map, val_enum, task_enum, st)
+      end)
+
+    build_arms =
+      Enum.map_join(builds, "\n", fn b ->
+        ti = Map.fetch!(scc_idx, b.name)
+        owned_clone_build_arm(b, ti, val_enum, task_enum, types, variants)
+      end)
+
+    all_vars =
+      [visit_vars, build_vars]
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+
+    all_arms =
+      [visit_arms, build_arms]
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+
+    impls =
+      scc
+      |> Enum.with_index()
+      |> Enum.map_join("\n\n", fn {name, ti} ->
+        type = rust_type(types, name)
+
+        extract =
+          if length(scc) == 1 do
+            "let #{val_enum}::V#{ti}(v) = #{fun}(#{task_enum}::V#{ti}(self));\n        v"
+          else
+            """
+            match #{fun}(#{task_enum}::V#{ti}(self)) {
+                #{val_enum}::V#{ti}(v) => v,
+                _ => ::std::process::abort(),
+            }
+            """
+            |> String.trim()
+            |> indent(8)
+            |> String.trim_leading()
+          end
+
+        """
+        impl ::std::clone::Clone for #{type} {
+            fn clone(&self) -> Self {
+                #{extract}
+            }
+        }
+        """
+        |> String.trim()
+      end)
+
+    """
+    enum #{val_enum} {
+    #{val_vars}
+    }
+
+    enum #{task_enum}<'a> {
+    #{all_vars}
+    }
+
+    fn #{fun}<'a>(start: #{task_enum}<'a>) -> #{val_enum} {
+        let mut tasks = ::std::vec::Vec::<#{task_enum}<'a>>::new();
+        let mut vals = ::std::vec::Vec::<#{val_enum}>::new();
+        tasks.push(start);
+        while let ::std::option::Option::Some(task) = tasks.pop() {
+            match task {
+    #{indent(all_arms, 12)}
+            }
+        }
+        match vals.pop() {
+            ::std::option::Option::Some(v) => v,
+            ::std::option::Option::None => ::std::process::abort(),
+        }
+    }
+
+    #{impls}
+    """
+    |> String.trim()
+  end
+
+  defp classify_clone_field(lay, scc_idx) do
+    {opts, core} = peel_opts(lay)
+
+    case core do
+      {:data, target} ->
+        case Map.fetch(scc_idx, target) do
+          {:ok, ti} -> if opts == 0, do: {:direct, ti}, else: {:opt_child, opts, ti}
+          :error -> :leaf
+        end
+
+      _ ->
+        :leaf
+    end
+  end
+
+  defp owned_clone_visit_arm(name, ti, build_map, val_enum, task_enum, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    type = rust_type(types, name)
+    node = node_of(types, name)
+    d = data_by(book, name)
+    nil_cname = Map.get(st.collapsed_nil, name)
+    node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+    none_rhs =
+      if nil_cname != nil do
+        "vals.push(#{val_enum}::V#{ti}(#{type}(::std::option::Option::None)));"
+      else
+        "::std::process::abort()"
+      end
+
+    ctor_arms =
+      Enum.map(node_ctors, fn c ->
+        fields = ctor_fields(book, c.name)
+        variant = Map.fetch!(variants, {name, c.name})
+        pat = fmt_pat(node, variant, fields)
+
+        case Map.get(build_map, {name, c.name}) do
+          nil ->
+            build =
+              if fields == [] do
+                "#{node}::#{variant}"
+              else
+                cloned_args =
+                  Enum.map_join(0..(length(fields) - 1), ", ", &"#{g("a", &1)}.clone()")
+
+                "#{node}::#{variant}(#{cloned_args})"
+              end
+
+            "    #{pat} => {\n        vals.push(#{val_enum}::V#{ti}(#{type}(::std::option::Option::Some(::std::boxed::Box::new(#{build})))));\n    }"
+
+          b ->
+            peel_lines =
+              Enum.flat_map(b.fields, fn
+                {i, _lay, {:opt_child, opts, _child_ti}} ->
+                  var = g("a", i)
+                  ["let (d_#{i}, opt_#{i}) = #{peel_opt_clone(opts, var, 0)};"]
+
+                _ ->
+                  []
+              end)
+
+            payload_exprs =
+              Enum.flat_map(b.fields, fn
+                {i, _lay, :leaf} -> ["#{g("a", i)}.clone()"]
+                {i, _lay, {:opt_child, _opts, _child_ti}} -> ["d_#{i}"]
+                {_i, _lay, {:direct, _child_ti}} -> []
+              end)
+
+            build_task =
+              if payload_exprs == [] do
+                "#{task_enum}::B#{b.bi}"
+              else
+                "#{task_enum}::B#{b.bi}(#{Enum.join(payload_exprs, ", ")})"
+              end
+
+            push_children =
+              Enum.flat_map(b.fields, fn
+                {i, _lay, {:direct, child_ti}} ->
+                  ["tasks.push(#{task_enum}::V#{child_ti}(#{g("a", i)}));"]
+
+                {i, _lay, {:opt_child, _opts, child_ti}} ->
+                  [
+                    "if let ::std::option::Option::Some(inner) = opt_#{i} { tasks.push(#{task_enum}::V#{child_ti}(inner)); }"
+                  ]
+
+                _ ->
+                  []
+              end)
+
+            lines = peel_lines ++ ["tasks.push(#{build_task});"] ++ push_children
+            body = Enum.map_join(lines, "\n", &indent(&1, 8)) <> "\n"
+            "    #{pat} => {\n#{body}    }"
+        end
+      end)
+
+    hole_arm =
+      if MapSet.member?(st.reused_types, name) do
+        ["    #{node}::#{g("hole")} => ::std::process::abort(),"]
+      else
+        []
+      end
+
+    inner = Enum.join(ctor_arms ++ hole_arm, "\n")
+
+    """
+    #{task_enum}::V#{ti}(n) => {
+        match &n.0 {
+            ::std::option::Option::None => { #{none_rhs} }
+            ::std::option::Option::Some(b) => match &**b {
+    #{indent(inner, 8)}
+            }
+        }
+    }
+    """
+    |> String.trim()
+  end
+
+  defp owned_clone_build_arm(b, ti, val_enum, task_enum, types, variants) do
+    type = rust_type(types, b.name)
+    node = node_of(types, b.name)
+    variant = Map.fetch!(variants, {b.name, b.cname})
+
+    pat_binders =
+      Enum.flat_map(b.fields, fn
+        {i, _lay, :leaf} -> [g("a", i)]
+        {i, _lay, {:opt_child, _opts, _child_ti}} -> ["d_#{i}"]
+        {_i, _lay, {:direct, _child_ti}} -> []
+      end)
+
+    pat =
+      if pat_binders == [] do
+        "#{task_enum}::B#{b.bi}"
+      else
+        "#{task_enum}::B#{b.bi}(#{Enum.join(pat_binders, ", ")})"
+      end
+
+    pop_lines =
+      Enum.flat_map(b.fields, fn
+        {i, _lay, {:direct, child_ti}} ->
+          [
+            "let #{g("a", i)} = match vals.pop() { ::std::option::Option::Some(#{val_enum}::V#{child_ti}(v)) => v, _ => ::std::process::abort() };"
+          ]
+
+        {i, _lay, {:opt_child, opts, child_ti}} ->
+          pop_val =
+            "match vals.pop() { ::std::option::Option::Some(#{val_enum}::V#{child_ti}(v)) => v, _ => ::std::process::abort() }"
+
+          ["let #{g("a", i)} = #{rebuild_opt_clone(opts, "d_#{i}", pop_val)};"]
+
+        _ ->
+          []
+      end)
+
+    args = Enum.map_join(b.fields, ", ", fn {i, _lay, _kind} -> g("a", i) end)
+
+    push_val =
+      "vals.push(#{val_enum}::V#{ti}(#{type}(::std::option::Option::Some(::std::boxed::Box::new(#{node}::#{variant}(#{args}))))));"
+
+    body = Enum.map_join(pop_lines ++ [push_val], "\n", &indent(&1, 4))
+
+    """
+    #{pat} => {
+    #{body}
+    }
+    """
+    |> String.trim()
+  end
+
+  defp peel_opt_clone(0, var, depth), do: "(#{depth}u8, ::std::option::Option::Some(#{var}))"
+
+  defp peel_opt_clone(n, var, depth) do
+    inner = peel_opt_clone(n - 1, "v", depth + 1)
+
+    "match #{var} { ::std::option::Option::Some(v) => #{inner}, ::std::option::Option::None => (#{depth}u8, ::std::option::Option::None) }"
+  end
+
+  defp rebuild_opt_clone(1, d_var, pop_val) do
+    "if #{d_var} == 1u8 { ::std::option::Option::Some(#{pop_val}) } else { ::std::option::Option::None }"
+  end
+
+  defp rebuild_opt_clone(opts, d_var, pop_val) when opts > 1 do
+    full = wrap_some_expr(opts, pop_val)
+
+    arms =
+      ["#{opts}u8 => #{full}"] ++
+        Enum.map((opts - 1)..1//-1, fn d ->
+          "#{d}u8 => #{wrap_some_expr(d, "::std::option::Option::None")}"
+        end) ++ ["_ => ::std::option::Option::None"]
+
+    "match #{d_var} { #{Enum.join(arms, ", ")} }"
+  end
+
+  defp wrap_some_expr(0, expr), do: expr
+  defp wrap_some_expr(n, expr), do: "::std::option::Option::Some(#{wrap_some_expr(n - 1, expr)})"
+
+  defp owned_eq_walk(scc, st) do
+    types = st.types
+    leader = hd(scc)
+    frame = g("eq_frame_" <> rust_type(types, leader))
+    fun = g("eq_" <> rust_type(types, leader))
+
+    enum_vars =
+      Enum.map_join(scc, "\n", fn name ->
+        t = rust_type(types, name)
+        "    #{t}(&'a #{t}, &'a #{t}),"
+      end)
+
+    arms = Enum.map_join(scc, "\n", &owned_eq_frame_arm(&1, scc, frame, st))
+    has_stack? = String.contains?(arms, "stack.push(")
+
+    impls =
+      Enum.map_join(scc, "\n\n", fn name ->
+        type = rust_type(types, name)
+
+        """
+        impl ::std::cmp::PartialEq for #{type} {
+            fn eq(&self, other: &Self) -> bool {
+                #{fun}(#{frame}::#{type}(self, other))
+            }
+        }
+        """
+        |> String.trim()
+      end)
+
+    loop_fn =
+      if has_stack? do
+        """
+        fn #{fun}<'a>(start: #{frame}<'a>) -> bool {
+            let mut stack = ::std::vec::Vec::<#{frame}<'a>>::new();
+            let mut cur = start;
+            loop {
+                match cur {
+        #{indent(arms, 12)}
+                }
+                match stack.pop() {
+                    ::std::option::Option::Some(next) => cur = next,
+                    ::std::option::Option::None => return true,
+                }
+            }
+        }
+        """
+        |> String.trim()
+      else
+        """
+        fn #{fun}<'a>(start: #{frame}<'a>) -> bool {
+            let mut cur = start;
+            loop {
+                match cur {
+        #{indent(arms, 12)}
+                }
+                return true;
+            }
+        }
+        """
+        |> String.trim()
+      end
+
+    """
+    // Unshared recursive data is compared iteratively by reference.
+    enum #{frame}<'a> {
+    #{enum_vars}
+    }
+
+    #{loop_fn}
+
+    #{impls}
+    """
+    |> String.trim()
+  end
+
+  defp owned_eq_frame_arm(name, scc, frame, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    type = rust_type(types, name)
+    node = node_of(types, name)
+    d = data_by(book, name)
+    nil_cname = Map.get(st.collapsed_nil, name)
+    node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+    total_variants =
+      length(node_ctors) + if(MapSet.member?(st.reused_types, name), do: 1, else: 0)
+
+    ctor_arms =
+      Enum.map(node_ctors, fn c ->
+        fields = ctor_fields(book, c.name)
+        variant = Map.fetch!(variants, {name, c.name})
+        left = eq_pat(node, variant, fields, "a")
+        right = eq_pat(node, variant, fields, "b")
+        body = owned_eq_body(fields, scc, types, frame)
+        "    (#{left}, #{right}) => {\n#{body}    }"
+      end)
+
+    fallback = if total_variants > 1, do: ["    _ => return false,"], else: []
+    inner = Enum.join(ctor_arms ++ fallback, "\n")
+
+    """
+    #{frame}::#{type}(a, b) => {
+        match (&a.0, &b.0) {
+            (::std::option::Option::None, ::std::option::Option::None) => {}
+            (::std::option::Option::Some(a), ::std::option::Option::Some(b)) => {
+                match (&**a, &**b) {
+    #{indent(inner, 8)}
+                }
+            }
+            _ => return false,
+        }
+    }
+    """
+    |> String.trim()
+  end
+
+  defp owned_eq_body(fields, scc, types, frame) do
+    indexed = Enum.with_index(fields)
+
+    {scc_fields, non_scc_fields} =
+      Enum.split_with(indexed, fn {lay, _i} -> reaches_scc?(lay, scc) end)
+
+    non_scc_lines =
+      Enum.map(non_scc_fields, fn {_lay, i} ->
+        "if #{g("a", i)} != #{g("b", i)} { return false; }"
+      end)
+
+    {push_fields, tail_field} =
+      case List.last(scc_fields) do
+        {{:data, target}, idx} ->
+          if target in scc do
+            {Enum.drop(scc_fields, -1), {target, idx}}
+          else
+            {scc_fields, nil}
+          end
+
+        _ ->
+          {scc_fields, nil}
+      end
+
+    push_lines =
+      Enum.map(push_fields, fn {lay, i} ->
+        owned_eq_known(lay, g("a", i), g("b", i), scc, types, frame)
+      end)
+
+    tail_lines =
+      case tail_field do
+        nil ->
+          []
+
+        {target, idx} ->
+          [
+            "cur = #{frame}::#{rust_type(types, target)}(#{g("a", idx)}, #{g("b", idx)});\ncontinue;"
+          ]
+      end
+
+    lines = non_scc_lines ++ push_lines ++ tail_lines
+
+    case lines do
+      [] -> ""
+      _ -> Enum.map_join(lines, "\n", &indent(&1, 8)) <> "\n"
+    end
+  end
+
+  defp owned_eq_known(lay, an, bn, scc, types, frame) do
+    {opts, core} = peel_opts(lay)
+
+    inner =
+      case core do
+        {:data, name} ->
+          if name in scc do
+            "stack.push(#{frame}::#{rust_type(types, name)}(#{an}, #{bn}));"
+          else
+            "if #{an} != #{bn} { return false; }"
+          end
+
+        {:pair, x, y} ->
+          owned_eq_pair(x, y, an, bn, scc, types, frame)
+
+        _ ->
+          "if #{an} != #{bn} { return false; }"
+      end
+
+    wrap_opts_eq(opts, an, bn, inner)
+  end
+
+  defp owned_eq_pair(x, y, an, bn, scc, types, frame) do
+    left = owned_eq_component(x, "#{an}.0", "#{bn}.0", "#{an}l", "#{bn}l", scc, types, frame)
+    right = owned_eq_component(y, "#{an}.1", "#{bn}.1", "#{an}r", "#{bn}r", scc, types, frame)
+    left <> "\n" <> right
+  end
+
+  defp owned_eq_component(lay, a_expr, b_expr, an, bn, scc, types, frame) do
+    if reaches_scc?(lay, scc) do
+      rust = rty(lay, %{types: types})
+      inner = owned_eq_known(lay, an, bn, scc, types, frame)
+
+      """
+      match (
+          #{a_expr}.0.downcast_ref::<#{rust}>(),
+          #{b_expr}.0.downcast_ref::<#{rust}>(),
+      ) {
+          (::std::option::Option::Some(#{an}), ::std::option::Option::Some(#{bn})) => {
+              #{inner}
+          }
+          _ => {
+              if !#{g("erased_same")}(&#{a_expr}, &#{b_expr}) { return false; }
+          }
+      }
+      """
+      |> String.trim()
+    else
+      "if !#{g("erased_same")}(&#{a_expr}, &#{b_expr}) { return false; }"
+    end
+  end
+
+  defp owned_fmt_walk(scc, st) do
+    types = st.types
+    leader = hd(scc)
+    frame = g("fmt_frame_" <> rust_type(types, leader))
+    job = g("fmt_job_" <> rust_type(types, leader))
+    fun = g("fmt_" <> rust_type(types, leader))
+    keep = g("fmt_keep_" <> rust_type(types, leader))
+
+    enum_vars =
+      Enum.map_join(scc, "\n", fn name ->
+        t = rust_type(types, name)
+        "    #{t}(&'a #{t}),"
+      end)
+
+    arms = Enum.map_join(scc, "\n", &owned_fmt_frame_arm(&1, scc, frame, job, st))
+
+    impls =
+      Enum.map_join(scc, "\n\n", fn name ->
+        type = rust_type(types, name)
+
+        """
+        impl ::std::fmt::Debug for #{type} {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                let mut body = ::std::string::String::new();
+                let k = #{fun}(#{frame}::#{type}(self), &mut body);
+                ::std::write!(f, "#{type}({}: {})", k, body)
+            }
+        }
+        """
+        |> String.trim()
+      end)
+
+    """
+    // The cycle is walked on a heap stack by reference.
+    enum #{frame}<'a> {
+    #{enum_vars}
+    }
+
+    enum #{job}<'a> {
+        Node(#{frame}<'a>),
+        Text(&'static str),
+        Owned(::std::boxed::Box<dyn ::std::ops::FnOnce() -> ::std::string::String + 'a>),
+    }
+
+    fn #{keep}(out: &mut ::std::string::String, stopped: &mut bool, s: &str) {
+        if *stopped {
+            return;
+        }
+        let room = 1024usize.saturating_sub(out.len());
+        if s.len() <= room {
+            out.push_str(s);
+        } else {
+            let mut end = room;
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end > 0 {
+                out.push_str(&s[..end]);
+            }
+            out.push_str("...");
+            *stopped = true;
+        }
+    }
+
+    fn #{fun}<'a>(start: #{frame}<'a>, out: &mut ::std::string::String) -> ::std::primitive::u64 {
+        let mut stack = ::std::vec::Vec::<#{job}<'a>>::new();
+        stack.push(#{job}::Node(start));
+        let mut stopped = false;
+        let mut k: ::std::primitive::u64 = 0;
+        loop {
+            let job = match stack.pop() {
+                ::std::option::Option::Some(job) => job,
+                ::std::option::Option::None => return k,
+            };
+            match job {
+                #{job}::Text(s) => #{keep}(out, &mut stopped, s),
+                #{job}::Owned(render) => {
+                    if !stopped {
+                        let rendered = render();
+                        #{keep}(out, &mut stopped, &rendered);
+                    }
+                }
+                #{job}::Node(kept) => {
+                    match kept {
+    #{indent(arms, 20)}
+                    }
+                }
+            }
+        }
+    }
+
+    #{impls}
+    """
+    |> String.trim()
+  end
+
+  defp owned_fmt_frame_arm(name, scc, frame, job, st) do
+    book = st.book
+    types = st.types
+    variants = st.variants
+    type = rust_type(types, name)
+    node = node_of(types, name)
+    d = data_by(book, name)
+    nil_cname = Map.get(st.collapsed_nil, name)
+    node_ctors = Enum.reject(d.ctors, &(&1.name == nil_cname))
+
+    none_text =
+      if nil_cname != nil do
+        "#{type}::#{Map.fetch!(variants, {name, nil_cname})}"
+      else
+        "#{type}::#{g("hole")}"
+      end
+
+    ctor_arms =
+      Enum.map(node_ctors, fn c ->
+        fields = ctor_fields(book, c.name)
+        variant = Map.fetch!(variants, {name, c.name})
+        pat = fmt_pat(node, variant, fields)
+        body = owned_fmt_ctor_push(type, variant, fields, scc, types, frame, job)
+        "    #{pat} => {\n#{body}    }"
+      end)
+
+    hole_arm =
+      if MapSet.member?(st.reused_types, name) do
+        hole = g("hole")
+
+        [
+          "    #{node}::#{hole} => {\n        stack.push(#{job}::Text(\"#{type}::#{hole}\"));\n    }"
+        ]
+      else
+        []
+      end
+
+    inner = Enum.join(ctor_arms ++ hole_arm, "\n")
+
+    """
+    #{frame}::#{type}(n) => {
+        if k == ::std::primitive::u64::MAX {
+            return k;
+        }
+        k += 1;
+        match &n.0 {
+            ::std::option::Option::None => {
+                stack.push(#{job}::Text("#{none_text}"));
+            }
+            ::std::option::Option::Some(b) => match &**b {
+    #{indent(inner, 8)}
+            }
+        }
+    }
+    """
+    |> String.trim()
+  end
+
+  defp owned_fmt_ctor_push(type, variant, [], _scc, _types, _frame, job) do
+    "        stack.push(#{job}::Text(\"#{type}::#{variant}\"));\n"
+  end
+
+  defp owned_fmt_ctor_push(type, variant, fields, scc, types, frame, job) do
+    field_lines =
+      fields
+      |> Enum.with_index()
+      |> Enum.reverse()
+      |> Enum.map(fn {lay, i} -> owned_fmt_field_push(lay, g("a", i), scc, types, frame, job) end)
+      |> Enum.intersperse("stack.push(#{job}::Text(\", \"));")
+
+    lines =
+      ["stack.push(#{job}::Text(\")\"));"] ++
+        field_lines ++
+        ["stack.push(#{job}::Text(\"#{type}::#{variant}(\"));"]
+
+    Enum.map_join(lines, "\n", &indent(&1, 8)) <> "\n"
+  end
+
+  defp owned_fmt_field_push(lay, var, scc, types, frame, job) do
+    if reaches_scc?(lay, scc) do
+      owned_fmt_scc(lay, var, scc, types, frame, job)
+    else
+      owned_fmt_leaf_push(var, job)
+    end
+  end
+
+  defp owned_fmt_scc(lay, var, scc, types, frame, job) do
+    {opts, core} = peel_opts(lay)
+
+    inner =
+      case core do
+        {:data, name} ->
+          "stack.push(#{job}::Node(#{frame}::#{rust_type(types, name)}(#{var})));"
+
+        {:pair, x, y} ->
+          owned_fmt_pair(x, y, var, scc, types, frame, job)
+      end
+
+    wrap_opts_push(opts, var, inner, job)
+  end
+
+  defp owned_fmt_pair(x, y, var, scc, types, frame, job) do
+    pair = g("Pair")
+    right = owned_fmt_erased(y, "#{var}.1", "#{var}r", scc, types, frame, job)
+    left = owned_fmt_erased(x, "#{var}.0", "#{var}l", scc, types, frame, job)
+
+    [
+      "stack.push(#{job}::Text(\")\"));",
+      right,
+      "stack.push(#{job}::Text(\", \"));",
+      left,
+      "stack.push(#{job}::Text(\"#{pair}(\"));"
+    ]
+    |> Enum.join("\n")
+  end
+
+  defp owned_fmt_erased(lay, expr, bind, scc, types, frame, job) do
+    rust = rty(lay, %{types: types})
+
+    if reaches_scc?(lay, scc) do
+      inner = owned_fmt_scc(lay, bind, scc, types, frame, job)
+
+      """
+      match #{expr}.0.downcast_ref::<#{rust}>() {
+          ::std::option::Option::Some(#{bind}) => {
+              #{inner}
+          }
+          ::std::option::Option::None => {
+              stack.push(#{job}::Text(".."));
+          }
+      }
+      """
+      |> String.trim()
+    else
+      """
+      if !stopped {
+          match #{expr}.0.downcast_ref::<#{rust}>() {
+              ::std::option::Option::Some(#{bind}) => {
+                  stack.push(#{job}::Owned(::std::boxed::Box::new(move || ::std::format!("{:?}", #{bind}))));
+              }
+              ::std::option::Option::None => {
+                  stack.push(#{job}::Text(".."));
+              }
+          }
+      }
+      """
+      |> String.trim()
+    end
+  end
+
+  defp owned_fmt_leaf_push(var, job) do
+    """
+    if !stopped {
+        stack.push(#{job}::Owned(::std::boxed::Box::new(move || ::std::format!("{:?}", #{var}))));
+    }
+    """
+    |> String.trim()
   end
 
   defp boxed_data_item(d, book, types, variants, ctor_fns, file_scope) do
