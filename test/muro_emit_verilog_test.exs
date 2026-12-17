@@ -255,6 +255,10 @@ defmodule Muro.EmitVerilogTest do
     def caddI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → addc a b
     def csubI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → subc a b
     def cmulI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → mulc a b
+
+    def cadd64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → addc a b
+    def csub64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → subc a b
+    def cmul64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → mulc a b
     """
 
     {verilog, ir_funs} = compile_for_oracle!("casts_checked", src)
@@ -326,6 +330,21 @@ defmodule Muro.EmitVerilogTest do
 
     i64_pairs = for a <- i64_edge, b <- i64_edge, do: [{:word, :i64, a}, {:word, :i64, b}]
     for name <- ~w(caddI csubI cmulI), do: assert_oracle(verilog, ir_funs, name, i64_pairs)
+
+    u64_edge = [0, 1, 2, @i64_min, @i64_max, @u64_max - 1, @u64_max]
+    u64_pairs = for a <- u64_edge, b <- u64_edge, do: [{:word, :u64, a}, {:word, :u64, b}]
+
+    # Overflow is wnone: max+1, 0-1, and max*2.
+    assert {:ok, :none} =
+             IR.Eval.call(ir_funs, "cadd64", [{:word, :u64, @u64_max}, {:word, :u64, 1}])
+
+    assert {:ok, :none} =
+             IR.Eval.call(ir_funs, "csub64", [{:word, :u64, 0}, {:word, :u64, 1}])
+
+    assert {:ok, :none} =
+             IR.Eval.call(ir_funs, "cmul64", [{:word, :u64, @u64_max}, {:word, :u64, 2}])
+
+    for name <- ~w(cadd64 csub64 cmul64), do: assert_oracle(verilog, ir_funs, name, u64_pairs)
   end
 
   test "all-nullary data, Opt, pairs, records, unboxed data, erased proof fields, and calls agree bit for bit" do
