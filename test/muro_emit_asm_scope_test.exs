@@ -111,10 +111,13 @@ defmodule Muro.EmitAsmScopeTest do
   test "each layout refusal names the parameter or the result" do
     assert_both(
       """
-      def fst8 : run Π (p : U8 × U8) → U8 :=
-        λ (p : U8 × U8) → let (a, b) = p in addi a b
+      unboxed data Two : Type where
+        two : Π (+ a : U8) → Π (+ b : U8) → Two
+
+      def fstTwo : run Π (p : Two × U8) → U8 :=
+        λ (p : Two × U8) → let (_, b) = p in b
       """,
-      "asm:scope: run fst8: parameter p has layout pair"
+      "asm:scope: run fstTwo: parameter p unboxed value Two does not fit in a 64-bit slot"
     )
 
     assert_both(
@@ -126,7 +129,7 @@ defmodule Muro.EmitAsmScopeTest do
   test "each data refusal names the type and the field that failed" do
     assert_both(
       """
-      data Cell : Type where
+      unboxed data Cell : Type where
         one : Π (n : U64) → Cell
         two : Π (n : U64) → Cell
 
@@ -141,26 +144,13 @@ defmodule Muro.EmitAsmScopeTest do
 
     assert_both(
       """
-      data Cell : Type where
+      unboxed data Cell : Type where
         one : Π (n : U64) → Cell
         two : Π (n : U64) → Cell
 
       def mk : run Cell := one (toU64 1)
       """,
       "asm:scope: run mk: result type Cell has 2 constructors"
-    )
-
-    assert_both(
-      """
-      data Loop : Type where
-        loop : Π (n : U64) → Π (xs : Loop) → Loop
-
-      def stop : run Π (x : Loop) → U64 :=
-        λ (x : Loop) →
-          match x motive (λ _ → U64)
-            | loop n _ => n
-      """,
-      "asm:scope: run stop: parameter x type Loop is recursive"
     )
 
     assert_both(
@@ -226,14 +216,6 @@ defmodule Muro.EmitAsmScopeTest do
 
     assert_both(
       """
-      def p : run U8 :=
-        let (a, b) = (toU8 1, toU8 2) in addi a b
-      """,
-      "asm:scope: run p: a let of a pair has no Cortex-M0 lowering"
-    )
-
-    assert_both(
-      """
       def bitI : run Π (n : I64) → U8 :=
         λ (n : I64) →
           match (toNat n) motive (λ _ → U8)
@@ -275,7 +257,7 @@ defmodule Muro.EmitAsmScopeTest do
     end
   end
 
-  test "sliceUncons names that run, and --explain also names the imported Maybe runs" do
+  test "sliceUncons names that run, while imported Maybe runs lower in heap mode" do
     book =
       book!("""
       import "std:maybe.muro"
@@ -285,25 +267,18 @@ defmodule Muro.EmitAsmScopeTest do
           match (sliceUncons s) motive (λ _ → U8)
             | nothing => toU8 0
             | just _ => toU8 1
+
+      def u : run Unit := tt
       """)
 
     peel = "asm:scope: run peel: sliceUncons has no Cortex-M0 lowering"
-
-    rest =
-      Enum.join(
-        [
-          "asm:scope: run fromMaybe: parameter d has layout opaque",
-          "asm:scope: run isJust: parameter m type Maybe has 2 constructors",
-          "asm:scope: run isNothing: parameter m type Maybe has 2 constructors"
-        ],
-        "\n"
-      )
+    unit = "asm:scope: run u: result has layout Unit"
 
     for mode <- [:alloc, :slots] do
       assert Muro.Emit.Asm.render(book, "p", lowering: mode) == {:error, peel}
 
       assert Muro.Emit.Asm.render(book, "p", lowering: mode, explain: true) ==
-               {:error, peel <> "\n" <> rest}
+               {:error, peel <> "\n" <> unit}
     end
   end
 
