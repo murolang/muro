@@ -331,9 +331,11 @@ defmodule Muro.BytesTest do
 
     File.cp!("examples/bytes.muro", Path.join(dir, "bytes.muro"))
 
-    assert_raise Mix.Error, ~r/\Aasm:scope: run parts: bytesCat allocates\z/, fn ->
-      Mix.Tasks.Muro.Emit.run([Path.join(dir, "bytes.muro"), "--backend", "asm"])
-    end
+    assert_raise Mix.Error,
+                 ~r/\Aasm:scope: run n_cat: bytesCat requires a Bytes or Slice result\z/,
+                 fn ->
+                   Mix.Tasks.Muro.Emit.run([Path.join(dir, "bytes.muro"), "--backend", "asm"])
+                 end
   end
 
   defp hash_of(text) do
