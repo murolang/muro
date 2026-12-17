@@ -1459,6 +1459,134 @@ defmodule Muro.BeamTest do
     assert info_msg =~ "gen_server.ex"
   end
 
+  test "signed overflow in a guard or a body surfaces b_err overflow", %{tmp: tmp} do
+    max_i64 = 9_223_372_036_854_775_807
+    erl_path = Path.join(tmp, "overflow_ops.erl")
+
+    File.write!(erl_path, """
+    -module(overflow_ops).
+    -export([init/1, handle_call/3, handle_cast/2]).
+    init(S) -> {ok, S}.
+    handle_call({cmp, N}, _From, S) when N + 1 > N -> {reply, grew, S};
+    handle_call({cmp, _N}, _From, S) -> {reply, no, S};
+    handle_call({lim, N}, _From, S) when N + 1 > 100 -> {reply, big, S};
+    handle_call({lim, _N}, _From, S) -> {reply, small, S};
+    handle_call({add, N}, _From, S) -> {reply, N + 1, S}.
+    handle_cast(noop, S) -> {noreply, S}.
+    """)
+
+    {:ok, _} =
+      :compile.file(String.to_charlist(erl_path), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    erl_beam = Path.join(tmp, "overflow_ops.beam")
+
+    {:module, :overflow_ops} =
+      :code.load_binary(:overflow_ops, String.to_charlist(erl_beam), File.read!(erl_beam))
+
+    ex_path = Path.join(tmp, "overflow_ops_ex.ex")
+
+    File.write!(ex_path, ~S"""
+    defmodule Muro.BeamFixtures.OverflowOps do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call({:cmp, n}, _from, s) when n + 1 > n, do: {:reply, :grew, s}
+      def handle_call({:cmp, _n}, _from, s), do: {:reply, :no, s}
+
+      def handle_call({:lim, n}, _from, s) when n + 1 > 100, do: {:reply, :big, s}
+      def handle_call({:lim, _n}, _from, s), do: {:reply, :small, s}
+
+      def handle_call({:add, n}, _from, s), do: {:reply, n + 1, s}
+
+      @impl true
+      def handle_cast(_msg, s), do: {:noreply, s}
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, [ex_mod], _} =
+      try do
+        Kernel.ParallelCompiler.compile_to_path([ex_path], tmp, return_diagnostics: true)
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    ex_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.OverflowOps.beam")
+
+    on_exit(fn ->
+      for mod <- [:overflow_ops, ex_mod] do
+        :code.purge(mod)
+        :code.delete(mod)
+      end
+    end)
+
+    in_range = fn mod ->
+      """
+      %{
+        module: #{inspect(mod)},
+        init: 0,
+        clients: [
+          c1: [
+            {:call, {:cmp, 5}, expect: :grew},
+            {:call, {:lim, 1}, expect: :small},
+            {:call, {:lim, 100}, expect: :big},
+            {:call, {:add, 5}, expect: 6}
+          ]
+        ]
+      }
+      """
+    end
+
+    for {mod, beam} <- [{:overflow_ops, erl_beam}, {ex_mod, ex_beam}] do
+      {:ok, spec} = Spec.parse_string(in_range.(mod))
+      assert {:ok, report} = Beam.check_spec([beam], spec)
+
+      for {key, res} <- report.evaluated do
+        assert res.value == run_on_beam(mod, key),
+               "in-range disagreement for #{inspect(mod)} on #{inspect(key)}"
+      end
+
+      {:ok, guard_spec} =
+        Spec.parse_string("""
+        %{
+          module: #{inspect(mod)},
+          init: 0,
+          clients: [c1: [{:call, {:cmp, #{max_i64}}}]]
+        }
+        """)
+
+      assert {:violation, guard_report} = Beam.check_spec([beam], guard_spec)
+      assert guard_report.reason =~ "overflow"
+      assert guard_report.reason =~ "handle_call/3"
+
+      guard_val = guard_report.evaluated[{:call, {:cmp, max_i64}, 0}].value
+      assert guard_val == {:beam_error, "overflow"}
+
+      {:ok, body_spec} =
+        Spec.parse_string("""
+        %{
+          module: #{inspect(mod)},
+          init: 0,
+          clients: [c1: [{:call, {:add, #{max_i64}}}]]
+        }
+        """)
+
+      assert {:violation, body_report} = Beam.check_spec([beam], body_spec)
+      assert body_report.reason =~ "overflow"
+      assert body_report.reason =~ "handle_call/3"
+      assert body_report.evaluated[{:call, {:add, max_i64}, 0}].value == {:beam_error, "overflow"}
+    end
+  end
+
   test "map update in a spec is a line-numbered refusal" do
     predicate = """
     %{

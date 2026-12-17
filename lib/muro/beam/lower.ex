@@ -436,14 +436,27 @@ defmodule Muro.Beam.Lower do
           ret_ty,
           ctr,
           fn env1, ctr1 ->
-            compile_guard(clause.guard, env1, next_var, ret_ty, ctr1, fn ctr2 ->
-              {body_tm, ctr3} = lower_expr(clause.body, env1, ctr2)
+            compile_guard(
+              clause.guard,
+              env1,
+              next_var,
+              ret_ty,
+              ctr1,
+              fn ctr2 ->
+                {body_tm, ctr3} = lower_expr(clause.body, env1, ctr2)
 
-              case kind do
-                :callback -> {step_term(clause.index, body_tm), ctr3}
-                _ -> {body_tm, ctr3}
+                case kind do
+                  :callback -> {step_term(clause.index, body_tm), ctr3}
+                  _ -> {body_tm, ctr3}
+                end
+              end,
+              fn err_tm ->
+                case kind do
+                  :callback -> step_term(clause.index, err_tm)
+                  _ -> err_tm
+                end
               end
-            end)
+            )
           end
         )
 
@@ -592,15 +605,29 @@ defmodule Muro.Beam.Lower do
     {term, ctr}
   end
 
-  defp compile_guard({:atom, _, true}, _env, _next_var, _ret_ty, ctr, on_ok) do
+  defp compile_guard({:atom, _, true}, _env, _next_var, _ret_ty, ctr, on_ok, _on_err) do
     on_ok.(ctr)
   end
 
-  defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok) do
+  # `b_is_true` yields `b_pass`, `b_fail`, or `b_abort` of an overflow message.
+  # The match result has `ret_ty` (BVal or BStep). It is not wrapped in `b_bind`,
+  # which can only return BVal.
+  defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok, on_err) do
     {guard_val, ctr} = lower_expr(guard, env, ctr)
-    guard_wbool = app1({:def, "b_is_true"}, guard_val)
+    classified = app1({:def, "b_is_true"}, guard_val)
+    {e_var, ctr} = fresh("ge", ctr)
     {ok_tm, ctr} = on_ok.(ctr)
-    {match_wbool(guard_wbool, ret_ty, ok_tm, call_next(next_var)), ctr}
+    err_val = app1({:def, "b_err"}, {:var, e_var})
+
+    decision =
+      {:mdata, classified, "_", ret_ty,
+       [
+         {"b_pass", [], ok_tm},
+         {"b_fail", [], call_next(next_var)},
+         {"b_abort", [e_var], on_err.(err_val)}
+       ]}
+
+    {decision, ctr}
   end
 
   # -- Private: Core Erlang expressions ---------------------------------------

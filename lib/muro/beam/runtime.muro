@@ -17,6 +17,11 @@ data BOpt : Type where
 data BStep : Type where
   b_step : Π (+ clause : Nat) → Π (+ val : BVal) → BStep
 
+data BGuard : Type where
+  b_pass  : BGuard
+  b_fail  : BGuard
+  b_abort : Π (+ msg : String) → BGuard
+
 data StrCmpSt : Type where
   sc_st : Π (+ idx : U64) → Π (+ ord : I64) → StrCmpSt
 
@@ -53,17 +58,31 @@ def b_bool : run Π (+ b : WBool) → BVal :=
       | wtrue => b_atom "true"
       | wfalse => b_atom "false"
 
-def b_is_true : run Π (+ v : BVal) → WBool :=
+-- A guard exception fails that clause. Signed overflow does not: it propagates,
+-- so a later clause cannot answer in place of the overflow.
+def b_guard_err : run Π (+ e : String) → BVal :=
+  λ (+ e : String) →
+    match strEq e "overflow" motive (λ _ → BVal)
+      | wtrue => b_err e
+      | wfalse => b_atom "false"
+
+def b_is_true : run Π (+ v : BVal) → BGuard :=
   λ (+ v : BVal) →
-    match v motive (λ _ → WBool)
-      | b_int _ => wfalse
-      | b_atom s => strEq s "true"
-      | b_nil => wfalse
-      | b_cons _ _ => wfalse
-      | b_tuple _ => wfalse
-      | b_map _ => wfalse
-      | b_kv _ _ _ => wfalse
-      | b_err _ => wfalse
+    match v motive (λ _ → BGuard)
+      | b_int _ => b_fail
+      | b_atom s =>
+        (match strEq s "true" motive (λ _ → BGuard)
+          | wtrue => b_pass
+          | wfalse => b_fail)
+      | b_nil => b_fail
+      | b_cons _ _ => b_fail
+      | b_tuple _ => b_fail
+      | b_map _ => b_fail
+      | b_kv _ _ _ => b_fail
+      | b_err e =>
+        (match strEq e "overflow" motive (λ _ → BGuard)
+          | wtrue => b_abort e
+          | wfalse => b_fail)
 
 def b_catch_false : run Π (+ v : BVal) → BVal :=
   λ (+ v : BVal) →
@@ -75,7 +94,7 @@ def b_catch_false : run Π (+ v : BVal) → BVal :=
       | b_tuple _ => v
       | b_map _ => v
       | b_kv _ _ _ => v
-      | b_err _ => b_atom "false"
+      | b_err e => b_guard_err e
 
 def b_neg1 : run I64 :=
   subi (toI64 0) (toI64 1)
