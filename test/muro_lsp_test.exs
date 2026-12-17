@@ -84,6 +84,39 @@ defmodule Muro.LspTest do
     )
   end
 
+  # The error and the debounced diagnostics can arrive in either order.
+  defp recv_error_and_diagnostics(client, code, version, timeout \\ 10_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    do_recv_error_and_diagnostics(client, code, version, deadline, nil, nil)
+  end
+
+  defp do_recv_error_and_diagnostics(client, _code, _version, _deadline, error, diag)
+       when not is_nil(error) and not is_nil(diag) do
+    {error, diag, client}
+  end
+
+  defp do_recv_error_and_diagnostics(client, code, version, deadline, error, diag) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      flunk("Timed out waiting for error #{code} and publishDiagnostics version #{version}")
+    end
+
+    {msg, client} = recv_msg(client, remaining)
+
+    cond do
+      get_in(msg, ["error", "code"]) == code ->
+        do_recv_error_and_diagnostics(client, code, version, deadline, msg, diag)
+
+      Map.get(msg, "method") == "textDocument/publishDiagnostics" and
+          get_in(msg, ["params", "version"]) == version ->
+        do_recv_error_and_diagnostics(client, code, version, deadline, error, msg)
+
+      true ->
+        do_recv_error_and_diagnostics(client, code, version, deadline, error, diag)
+    end
+  end
+
   defp await_exit(%{port: port}, timeout \\ 10_000) do
     receive do
       {^port, {:exit_status, code}} -> code
@@ -1341,6 +1374,48 @@ defmodule Muro.LspTest do
 
     {hover, client} = recv_response(client, 3)
     assert hover["result"]["contents"]["value"] =~ "run Nat"
+
+    assert shutdown_and_exit(client, 4) == 0
+  end
+
+  test "an invalid didChange leaves the pending debounce check running" do
+    client = start_stdio_server(["--debounce", "50"])
+    {_init, client} = initialize(client, 1)
+
+    dir = tmp_dir()
+    uri = Uri.path_to_uri(Path.join(dir, "pending.muro"))
+    client = did_open(client, uri, "def a : run Nat := tt\n")
+    {open_diag, client} = recv_diagnostics(client, uri)
+    assert open_diag["params"]["version"] == 1
+    assert open_diag["params"]["diagnostics"] != []
+
+    client = did_change(client, uri, "def a : run Nat := 0\n", 2)
+
+    client =
+      send_msg(client, %{
+        "jsonrpc" => "2.0",
+        "method" => "textDocument/didChange",
+        "params" => %{
+          "textDocument" => %{"uri" => uri, "version" => 3},
+          "contentChanges" => [
+            %{
+              "range" => %{
+                "start" => %{"line" => "0", "character" => 0},
+                "end" => %{"line" => 0, "character" => 1}
+              },
+              "text" => "X"
+            }
+          ]
+        }
+      })
+
+    # No further edit. The version 2 check must still be published.
+    {bad_change, diag, client} = recv_error_and_diagnostics(client, -32602, 2)
+    assert bad_change["error"]["code"] == -32602
+    assert bad_change["error"]["message"] =~ "invalid textDocument/didChange"
+    assert diag["params"]["uri"] == uri
+    assert diag["params"]["version"] == 2
+    assert diag["params"]["diagnostics"] == []
 
     assert shutdown_and_exit(client, 4) == 0
   end

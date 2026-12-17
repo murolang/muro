@@ -457,10 +457,10 @@ defmodule Muro.Lsp.Server do
             {:noreply, state}
 
           doc ->
-            cancel_timer(doc.timer_ref)
-
             case Position.apply_content_changes(doc.text, changes, state.encoding) do
               {:ok, new_text} ->
+                # A rejected change must leave the previous edit's timer running.
+                cancel_timer(doc.timer_ref)
                 version = Map.get(td, "version", doc.version)
                 {seq, state} = bump_generation(state, uri)
                 doc = %{doc | text: new_text, version: version, seq: seq, timer_ref: nil}
