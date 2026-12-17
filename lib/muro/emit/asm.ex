@@ -150,6 +150,11 @@ defmodule Muro.Emit.Asm do
             sessions_only? = funs == [] and Enum.any?(book, &(Map.get(&1, :kind) == :session))
 
             cond do
+              # Name `Buf` before a string refusal or another scope
+              # failure. `--asm-skip-unsupported` does not take this path.
+              buf_fun = Enum.find(funs, &buf_image?/1) ->
+                {:error, AsmScope.line(buf_fun.name, "Buf")}
+
               string_image?(funs) ->
                 {:error, string_refusal(funs)}
 
@@ -500,6 +505,26 @@ defmodule Muro.Emit.Asm do
   defp string_tm?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &string_tm?/1)
   defp string_tm?(tm) when is_list(tm), do: Enum.any?(tm, &string_tm?/1)
   defp string_tm?(_), do: false
+
+  defp buf_image?(fun) do
+    buf_lay?(fun.ret) or Enum.any?(fun.params, fn p -> buf_lay?(Muro.IR.param_lay(p)) end) or
+      buf_tm?(fun.body)
+  end
+
+  defp buf_lay?({:buf, _}), do: true
+  defp buf_lay?({:pair, a, b}), do: buf_lay?(a) or buf_lay?(b)
+  defp buf_lay?({:opt, a}), do: buf_lay?(a)
+  defp buf_lay?({:stream, a}), do: buf_lay?(a)
+  defp buf_lay?(_), do: false
+
+  defp buf_tm?({:with_buf, _, _, _, _, _, _}), do: true
+  defp buf_tm?({:buf_len, _}), do: true
+  defp buf_tm?({:buf_get, _, _}), do: true
+  defp buf_tm?({:buf_set, _, _, _}), do: true
+  defp buf_tm?({:buf_swap, _, _, _}), do: true
+  defp buf_tm?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &buf_tm?/1)
+  defp buf_tm?(tm) when is_list(tm), do: Enum.any?(tm, &buf_tm?/1)
+  defp buf_tm?(_), do: false
 
   defp scope_ok?(funs) do
     Enum.all?(funs, fn fun ->

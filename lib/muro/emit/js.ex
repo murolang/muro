@@ -115,6 +115,16 @@ defmodule Muro.Emit.JS do
   `:book` uses the file name. The default path is `stem` plus `.muro`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :js) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :js) do
       {:error, msg} ->
         {:error, msg}

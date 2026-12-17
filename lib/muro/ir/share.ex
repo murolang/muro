@@ -134,6 +134,9 @@ defmodule Muro.IR.Share do
       # A generated fold or stream step is never called by name, and its
       # name (`stepN`) may also be a source run's name.
       by_name = for f <- funs, not Map.get(f, :generated, false), into: %{}, do: {f.name, f}
+      buf_datas = buf_data_set(funs, Keyword.get(opts, :book))
+      buf_sig_funs = buf_sig_fun_set(funs, buf_datas)
+      buf_funs = buf_fun_set(funs, buf_datas)
       {scc_of, scc_members} = components(by_name)
       known = for f <- funs, known?(f.body), do: f
 
@@ -144,6 +147,9 @@ defmodule Muro.IR.Share do
 
       fixed = %{
         by_name: by_name,
+        buf_datas: buf_datas,
+        buf_sig_funs: buf_sig_funs,
+        buf_funs: buf_funs,
         scc_of: scc_of,
         scc_members: scc_members,
         taken: taken_names(funs),
@@ -375,7 +381,9 @@ defmodule Muro.IR.Share do
   # lowers that work against the callee after this same pass.
   defp optimize_all(funs, ctx, inline?) do
     plans =
-      for {fun, i} <- Enum.with_index(funs), known?(fun.body) do
+      for {fun, i} <- Enum.with_index(funs),
+          known?(fun.body),
+          not MapSet.member?(ctx.buf_funs, fun.name) do
         # A generated fold or stream step is never inlined into: it runs
         # once per octet or element, so it keeps calling its run, and it
         # draws nothing on the budget. It is still shared. It is not
@@ -1005,7 +1013,7 @@ defmodule Muro.IR.Share do
     with %{} = callee <- Map.get(ctx.by_name, name),
          true <- MapSet.member?(ctx.heavy, name),
          true <- Enum.any?(args, &(MapSet.size(free_vars(&1)) > 0)),
-         true <- inlinable_sig?(callee, args),
+         true <- inlinable_sig?(callee, args, ctx),
          false <- MapSet.member?(seen, name),
          true <- known?(callee.body),
          body = inlined_body(callee, ctx, seen),
@@ -1160,20 +1168,35 @@ defmodule Muro.IR.Share do
     end
   end
 
-  defp inlinable_sig?(callee, args) do
+  defp inlinable_sig?(callee, args, ctx) do
     not Map.get(callee, :generated, false) and length(callee.params) == length(args) and
-      Enum.all?([callee.ret | Enum.map(callee.params, &elem(&1, 1))], &plain_lay?/1)
+      not MapSet.member?(ctx.buf_funs, callee.name) and
+      Enum.all?(
+        [callee.ret | Enum.map(callee.params, &elem(&1, 1))],
+        &plain_lay?(&1, ctx.buf_datas)
+      )
   end
 
   # A layout the emitters bind and return without a conversion.
-  defp plain_lay?(:opaque), do: false
-  defp plain_lay?(:erased), do: false
-  defp plain_lay?(:string), do: false
-  defp plain_lay?({:opt, a}), do: plain_lay?(a)
-  defp plain_lay?({:pair, a, b}), do: plain_lay?(a) and plain_lay?(b)
-  defp plain_lay?({:stream, _}), do: false
-  defp plain_lay?({:fn, _, _}), do: false
-  defp plain_lay?(_), do: true
+  defp plain_lay?(:opaque, _buf_datas), do: false
+  defp plain_lay?(:erased, _buf_datas), do: false
+  defp plain_lay?(:string, _buf_datas), do: false
+  defp plain_lay?({:buf, _}, _buf_datas), do: false
+  defp plain_lay?({:opt, a}, buf_datas), do: plain_lay?(a, buf_datas)
+
+  defp plain_lay?({:pair, a, b}, buf_datas),
+    do: plain_lay?(a, buf_datas) and plain_lay?(b, buf_datas)
+
+  defp plain_lay?({:stream, _}, _buf_datas), do: false
+  defp plain_lay?({:fn, _, _}, _buf_datas), do: false
+
+  defp plain_lay?({:data, name}, buf_datas), do: not MapSet.member?(buf_datas, name)
+
+  defp plain_lay?({:data, name, args}, buf_datas) when is_list(args) do
+    not MapSet.member?(buf_datas, name) and Enum.all?(args, &plain_lay?(&1, buf_datas))
+  end
+
+  defp plain_lay?(_, _buf_datas), do: true
 
   # An erased let keeps the run out of the small-inline set. It is not
   # a fold, and the large-copy count does not charge it. A slice scan
@@ -1185,6 +1208,11 @@ defmodule Muro.IR.Share do
       {:stream, _, _, _} -> true
       {:uncons, _} -> true
       {:let, _, :erased, _, _, _} -> true
+      {:with_buf, _, _, _, _, _, _} -> true
+      {:buf_len, _} -> true
+      {:buf_get, _, _} -> true
+      {:buf_set, _, _, _} -> true
+      {:buf_swap, _, _, _} -> true
       _ -> false
     end)
   end
@@ -1455,7 +1483,7 @@ defmodule Muro.IR.Share do
   end
 
   defp light?(callee, args, ctx, seen) do
-    not MapSet.member?(seen, callee.name) and inlinable_sig?(callee, args) and
+    not MapSet.member?(seen, callee.name) and inlinable_sig?(callee, args, ctx) and
       known?(callee.body) and inlinable_body?(callee.body) and size(callee.body) <= ctx.max
   end
 
@@ -2326,9 +2354,13 @@ defmodule Muro.IR.Share do
   end
 
   defp ret_lay({:call, name, _}, ctx) do
-    case Map.get(ctx.by_name, name) do
-      %{ret: lay} -> if plain_lay?(lay), do: lay, else: nil
-      _ -> nil
+    if MapSet.member?(ctx.buf_sig_funs, name) do
+      nil
+    else
+      case Map.get(ctx.by_name, name) do
+        %{ret: lay} -> if plain_lay?(lay, ctx.buf_datas), do: lay, else: nil
+        _ -> nil
+      end
     end
   end
 
@@ -2421,7 +2453,9 @@ defmodule Muro.IR.Share do
 
   # A `:linear` binder unused after pruning or inlining is `:affine`,
   # including a parameter whose only use was a dropped fresh let.
-  # Check then agrees with a valid Share rewrite.
+  # Check then agrees with a valid Share rewrite. A body Share does not
+  # fully know is still walked: `map_children/2` leaves an unknown node
+  # as it is, which is the same walk a book without buffers took.
   defp relax_fun(fun) do
     body = relax_tm(fun.body)
 
@@ -2458,6 +2492,13 @@ defmodule Muro.IR.Share do
        when is_binary(name) and g in [:linear, :affine, :reuse] do
     body = relax_tm(body)
     {:lam, name, lay, relax_grade(g, name, body), body}
+  end
+
+  defp relax_tm({:with_buf, elem, len, init, bname, g, body}) when is_binary(bname) do
+    len = relax_tm(len)
+    init = relax_tm(init)
+    body = relax_tm(body)
+    {:with_buf, elem, len, init, bname, relax_grade(g, bname, body), body}
   end
 
   defp relax_tm(t), do: map_children(t, &relax_tm/1)
@@ -2600,6 +2641,21 @@ defmodule Muro.IR.Share do
       when is_binary(name) and g in [:linear, :affine, :reuse] ->
         [body]
 
+      {:with_buf, _, len, init, bname, _, body} when is_binary(bname) ->
+        [len, init, body]
+
+      {:buf_len, b} ->
+        [b]
+
+      {:buf_get, b, i} ->
+        [b, i]
+
+      {:buf_set, b, i, v} ->
+        [b, i, v]
+
+      {:buf_swap, b, i, v} ->
+        [b, i, v]
+
       {:appv, f, a} ->
         [f, a]
 
@@ -2691,6 +2747,21 @@ defmodule Muro.IR.Share do
       {:lam, name, lay, g, body} when is_binary(name) ->
         {:lam, name, lay, g, f.(body)}
 
+      {:with_buf, elem, len, init, bname, g, body} when is_binary(bname) ->
+        {:with_buf, elem, f.(len), f.(init), bname, g, f.(body)}
+
+      {:buf_len, b} ->
+        {:buf_len, f.(b)}
+
+      {:buf_get, b, i} ->
+        {:buf_get, f.(b), f.(i)}
+
+      {:buf_set, b, i, v} ->
+        {:buf_set, f.(b), f.(i), f.(v)}
+
+      {:buf_swap, b, i, v} ->
+        {:buf_swap, f.(b), f.(i), f.(v)}
+
       {:appv, fun, a} ->
         {:appv, f.(fun), f.(a)}
 
@@ -2731,6 +2802,11 @@ defmodule Muro.IR.Share do
       {:lam, name, _, _, body} when is_binary(name) ->
         f.(body, MapSet.put(bound, name), acc)
 
+      {:with_buf, _, len, init, bname, _, body} when is_binary(bname) ->
+        acc = f.(len, bound, acc)
+        acc = f.(init, bound, acc)
+        f.(body, MapSet.put(bound, bname), acc)
+
       _ ->
         Enum.reduce(children(t), acc, fn c, acc -> f.(c, bound, acc) end)
     end
@@ -2762,6 +2838,12 @@ defmodule Muro.IR.Share do
   defp fv({:lam, name, _, _, body}, bound) when is_binary(name),
     do: fv(body, MapSet.put(bound, name))
 
+  defp fv({:with_buf, _, len, init, bname, _, body}, bound) when is_binary(bname) do
+    fv(len, bound)
+    |> MapSet.union(fv(init, bound))
+    |> MapSet.union(fv(body, MapSet.put(bound, bname)))
+  end
+
   defp fv(t, bound), do: Enum.reduce(children(t), MapSet.new(), &MapSet.union(&2, fv(&1, bound)))
 
   defp binders(t) do
@@ -2781,6 +2863,9 @@ defmodule Muro.IR.Share do
 
         {:lam, name, _, _, _} when is_binary(name) ->
           [name]
+
+        {:with_buf, _, _, _, bname, _, _} when is_binary(bname) ->
+          [bname]
 
         _ ->
           []
@@ -2807,4 +2892,170 @@ defmodule Muro.IR.Share do
         else: acc
     end)
   end
+
+  # -- buffer safety guards -----------------------------------------------
+
+  defp buf_data_set(funs, book) do
+    from_book =
+      if is_list(book) do
+        ctx = %{book: book}
+
+        for %{kind: :data, name: name} <- book,
+            Muro.IR.Check.contains_buf_lay?({:data, name}, ctx),
+            into: MapSet.new(),
+            do: name
+      else
+        MapSet.new()
+      end
+
+    grow_buf_datas(funs, from_book)
+  end
+
+  defp grow_buf_datas(funs, datas) do
+    next =
+      Enum.reduce(funs, datas, fn fun, acc ->
+        env =
+          Map.new(fun.params, fn p ->
+            {Muro.IR.param_name(p), Muro.IR.param_lay(p)}
+          end)
+
+        scan_buf_ctors(fun.body, env, acc)
+      end)
+
+    if MapSet.size(next) == MapSet.size(datas), do: datas, else: grow_buf_datas(funs, next)
+  end
+
+  defp scan_buf_ctors({:con, d, _c, args}, env, datas) when is_binary(d) and is_list(args) do
+    datas =
+      if Enum.any?(args, &term_has_buf?(&1, env, datas)) do
+        MapSet.put(datas, d)
+      else
+        datas
+      end
+
+    Enum.reduce(args, datas, &scan_buf_ctors(&1, env, &2))
+  end
+
+  defp scan_buf_ctors({:let, x, lay, _g, v, b}, env, datas) do
+    datas = scan_buf_ctors(v, env, datas)
+    scan_buf_ctors(b, Map.put(env, x, lay), datas)
+  end
+
+  defp scan_buf_ctors({:letp, a, b, e, body}, env, datas) do
+    datas = scan_buf_ctors(e, env, datas)
+
+    {la, lb} =
+      case e do
+        {:buf_len, buf} -> {:u64, var_or_buf_lay(buf, env)}
+        {:buf_get, buf, _} -> {:opaque, var_or_buf_lay(buf, env)}
+        {:buf_swap, buf, _, _} -> {:opaque, var_or_buf_lay(buf, env)}
+        _ -> {:opaque, :opaque}
+      end
+
+    scan_buf_ctors(body, env |> Map.put(a, la) |> Map.put(b, lb), datas)
+  end
+
+  defp scan_buf_ctors({:with_buf, elem, len, init, bname, _g, body}, env, datas) do
+    datas = datas |> then(&scan_buf_ctors(len, env, &1)) |> then(&scan_buf_ctors(init, env, &1))
+    scan_buf_ctors(body, Map.put(env, bname, {:buf, elem}), datas)
+  end
+
+  defp scan_buf_ctors({:lam, x, lay, _g, body}, env, datas) when is_binary(x) do
+    scan_buf_ctors(body, Map.put(env, x, lay), datas)
+  end
+
+  defp scan_buf_ctors({:match, s, arms}, env, datas) when is_list(arms) do
+    datas = scan_buf_ctors(s, env, datas)
+
+    Enum.reduce(arms, datas, fn {:arm, _c, ns, tm}, acc ->
+      scan_buf_ctors(tm, Map.drop(env, ns), acc)
+    end)
+  end
+
+  defp scan_buf_ctors({:match, s, _lay, arms}, env, datas) when is_list(arms) do
+    datas = scan_buf_ctors(s, env, datas)
+
+    Enum.reduce(arms, datas, fn {:arm, _c, ns, tm}, acc ->
+      scan_buf_ctors(tm, Map.drop(env, ns), acc)
+    end)
+  end
+
+  defp scan_buf_ctors(t, env, datas) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(datas, &scan_buf_ctors(&1, env, &2))
+  end
+
+  defp scan_buf_ctors(t, env, datas) when is_list(t) do
+    Enum.reduce(t, datas, &scan_buf_ctors(&1, env, &2))
+  end
+
+  defp scan_buf_ctors(_t, _env, datas), do: datas
+
+  defp var_or_buf_lay({:var, x}, env), do: Map.get(env, x, {:buf, :u8})
+  defp var_or_buf_lay(_, _env), do: {:buf, :u8}
+
+  defp term_has_buf?({:var, x}, env, datas), do: buf_lay?(Map.get(env, x), datas)
+  defp term_has_buf?({:buf_set, _, _, _}, _env, _datas), do: true
+  defp term_has_buf?({:buf_get, _, _}, _env, _datas), do: true
+  defp term_has_buf?({:buf_len, _}, _env, _datas), do: true
+  defp term_has_buf?({:buf_swap, _, _, _}, _env, _datas), do: true
+  defp term_has_buf?({:con, d, _, _}, _env, datas), do: MapSet.member?(datas, d)
+
+  defp term_has_buf?({:pair, a, b}, env, datas),
+    do: term_has_buf?(a, env, datas) or term_has_buf?(b, env, datas)
+
+  defp term_has_buf?({:let, x, lay, _g, _v, b}, env, datas),
+    do: term_has_buf?(b, Map.put(env, x, lay), datas)
+
+  defp term_has_buf?(_, _env, _datas), do: false
+
+  defp buf_lay?({:buf, _}, _datas), do: true
+  defp buf_lay?({:pair, a, b}, datas), do: buf_lay?(a, datas) or buf_lay?(b, datas)
+  defp buf_lay?({:opt, a}, datas), do: buf_lay?(a, datas)
+  defp buf_lay?({:stream, a}, datas), do: buf_lay?(a, datas)
+  defp buf_lay?({:fn, a, b}, datas), do: buf_lay?(a, datas) or buf_lay?(b, datas)
+  defp buf_lay?({:data, name}, datas), do: MapSet.member?(datas, name)
+
+  defp buf_lay?({:data, name, args}, datas) when is_list(args) do
+    MapSet.member?(datas, name) or Enum.any?(args, &buf_lay?(&1, datas))
+  end
+
+  defp buf_lay?(_, _datas), do: false
+
+  defp buf_sig_fun_set(funs, buf_datas) do
+    for f <- funs,
+        buf_lay?(f.ret, buf_datas) or
+          Enum.any?(f.params, &buf_lay?(Muro.IR.param_lay(&1), buf_datas)),
+        into: MapSet.new(),
+        do: f.name
+  end
+
+  defp buf_fun_set(funs, buf_datas) do
+    for f <- funs,
+        buf_lay?(f.ret, buf_datas) or
+          Enum.any?(f.params, &buf_lay?(Muro.IR.param_lay(&1), buf_datas)) or
+          has_buf_node?(f.body, buf_datas),
+        into: MapSet.new(),
+        do: f.name
+  end
+
+  defp has_buf_node?({:with_buf, _, _, _, _, _, _}, _datas), do: true
+  defp has_buf_node?({:buf_len, _}, _datas), do: true
+  defp has_buf_node?({:buf_get, _, _}, _datas), do: true
+  defp has_buf_node?({:buf_set, _, _, _}, _datas), do: true
+  defp has_buf_node?({:buf_swap, _, _, _}, _datas), do: true
+
+  defp has_buf_node?({:let, _x, lay, _g, v, b}, datas) do
+    buf_lay?(lay, datas) or has_buf_node?(v, datas) or has_buf_node?(b, datas)
+  end
+
+  defp has_buf_node?({:lam, _x, lay, _g, b}, datas) do
+    buf_lay?(lay, datas) or has_buf_node?(b, datas)
+  end
+
+  defp has_buf_node?(t, datas) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&has_buf_node?(&1, datas))
+  end
+
+  defp has_buf_node?(t, datas) when is_list(t), do: Enum.any?(t, &has_buf_node?(&1, datas))
+  defp has_buf_node?(_, _datas), do: false
 end

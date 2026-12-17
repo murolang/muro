@@ -63,7 +63,8 @@ defmodule Muro do
   def emit_file(path, module, opts \\ []) when is_atom(module) do
     with {:ok, book} <- checked_book(path, opts),
          :ok <- Emit.refuse_elixir_may_fail(book, path, opts),
-         :ok <- refuse_elixir_f32(book) do
+         :ok <- refuse_elixir_f32(book),
+         :ok <- refuse_elixir_buf(book) do
       try do
         {:ok, Emit.emit_module(module, book, Keyword.put(opts, :path, path))}
       rescue
@@ -78,6 +79,13 @@ defmodule Muro do
     case Emit.F32Refuse.prepare(Muro.Grade.erase_book(book), :elixir) do
       {:error, msg} -> {:error, msg}
       {:ok, _, _} -> :ok
+    end
+  end
+
+  defp refuse_elixir_buf(book) do
+    case Emit.BufRefuse.prepare(book, :elixir) do
+      {:error, msg} -> {:error, msg}
+      :ok -> :ok
     end
   end
 

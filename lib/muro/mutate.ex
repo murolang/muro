@@ -1373,6 +1373,12 @@ defmodule Muro.Mutate do
   defp rebuild({:sbytes, _}, [a]), do: {:sbytes, a}
   defp rebuild({:btil, _, _}, [a, b]), do: {:btil, a, b}
   defp rebuild({:baft, _, _}, [a, b]), do: {:baft, a, b}
+  defp rebuild({:bufty, _}, [e]), do: {:bufty, e}
+  defp rebuild({:withbuf, _, _, _, _, _}, [e, n, init, r, f]), do: {:withbuf, e, n, init, r, f}
+  defp rebuild({:buflen, _}, [b]), do: {:buflen, b}
+  defp rebuild({:bufget, _, _}, [b, i]), do: {:bufget, b, i}
+  defp rebuild({:bufset, _, _, _}, [b, i, v]), do: {:bufset, b, i, v}
+  defp rebuild({:bufswap, _, _, _}, [b, i, v]), do: {:bufswap, b, i, v}
 
   # -- classify ---------------------------------------------------------------
 

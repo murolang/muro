@@ -235,7 +235,7 @@ The mark sits immediately before the name, inside the parentheses. `(-A : Type)`
 
 A binder may also carry a grade pair, `(n : (c, t) Nat)`. `c` is how many times run and evidence use the variable. `t` is how many times a type uses it. The grades are `0`, `1`, `ω` (or `omega`), an exact natural, and an interval `[lo, hi]`. An unmarked binder stays affine, which is at most one use. `1` is exactly once, the same obligation as `%1`. `0` is no computational use. `ω` is any number of uses, on a copyable type, the same as `+`. The pair is evidence. It refines the run use. The emitters ignore it, so a graded book emits the same code as the book with the pairs removed. `--backend mbi` keeps the pair. See [MBI images](mbi.md). The λ grade and the Π grade must agree. `examples/grades.muro` is the worked book.
 
-**Data** (after WHNF): `Nat`, `Unit`, `Empty`, `String`, `Bytes`, `Slice`, `U8`, `U32`, `U64`, `I64`, `WBool`, `Opt` of a Data type, `F32`, `Tensor`, a pair of two Data types, or a user `data` type whose *parameters* are Data. Indices do not have to be Data. `List A` is Data iff `A` is. `List (Nat → Nat)` is not, so you cannot write `+xs : List (Nat → Nat)`.
+**Data** (after WHNF): `Nat`, `Unit`, `Empty`, `String`, `Bytes`, `Slice`, `U8`, `U32`, `U64`, `I64`, `WBool`, `Opt` of a Data type, `F32`, `Tensor`, a pair of two Data types, or a user `data` type whose parameters are Data and whose every live constructor field is Data. An erased field is not required to be Data. Indices do not have to be Data. `List A` is Data iff `A` is. `List (Nat → Nat)` is not, so you cannot write `+xs : List (Nat → Nat)`. A parameterless wrapper of a `Stream` or of a function is not Data, so `+` on that wrapper is refused.
 
 **Copyable** (after WHNF), the types `+` accepts: a Data type, a Π type, or a pair of two copyable types. A Data value copies by value, so a Data argument at a `+` position keeps its uses. A function copies by closure: copying it copies what it captured, so an argument at a `+` position whose type is a Π, or a pair holding one, has every use inside it counted as many. `twice (addn n) 1` with `twice : Π (+ f : Nat → Nat) → …` checks when `n` is reusable and is refused with `affine variable used as reusable` when `n` is affine. The domain and codomain of a `+` function are not asked to be copyable: `Π (+ f : Π (s : Stream Nat) → Nat) → …` is fine, the closure is what is copied, not the stream it will be given.
 
@@ -396,6 +396,26 @@ The escapes are `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is exactly two 
 `Bytes` and `Slice` are Data, so `+` applies. The type formers themselves are erased: writing `Bytes` as a value is `no promotion: Bytes is an erased term`. A bytes value does not inhabit `String` or `Atom`, and neither inhabits `Bytes`. A `Bytes` literal does inhabit `Slice`. A session payload of `Bytes` or `Slice` is refused (`ill-formed payload`).
 
 Closed literals reduce. `bytesCat b"hel" b"lo" ≡ b"hello"`, `bytesLen b"\xFF" ≡ toU64 1`, `slice b"hello" (toU64 1) (toU64 3) ≡ b"ell"`, and `sliceGet b"ab" (toU64 0) ≡ wsome (toU8 97)` are `refl`. `examples/bytes.muro` is the worked book. `examples/request-line.muro` takes a request line as a `Slice` and returns the method and the path as views of that same buffer. `examples/fnv_slice.muro` is FNV-1a over a `Slice`. `examples/fnv.muro` is the same hash over a cons list, named `ByteList`, one cell per octet.
+
+## Buffers
+
+`Buf E` is a fixed-length buffer of machine words. `E` is `U8`, `U32`, `U64`, or `I64`. The index is a `U64`. The type is not indexed by its length.
+
+```
+withBuf E n init R (λ (b : Buf E) → body)
+```
+
+`withBuf` allocates `n` elements, each set to `init`, passes `b` to the callback, and frees the buffer when the callback returns. `n` of zero allocates nothing. `R` is the result type. It must be plain `Data`, so the buffer cannot be the result, a field of the result, or a function result. There is no `bufNew`, no `bufFree`, and no `bufToBytes`.
+
+`bufLen b` is `U64 × Buf E`, the length and the same buffer. `bufGet b i` is `Opt E × Buf E`: `wsome` of the element at `i`, or `wnone` when `i` is past the end. `bufSet b i v` is `Buf E`. An index past the end does not write. `bufSwap b i v` is `Opt E × Buf E`: the element that was there, then the write. An index past the end is `wnone` and does not write. Open each of those pairs with `let (a, b) = ... in`.
+
+The buffer is affine. `+ (b : Buf E)` is refused, and so is `+` on a data type whose live constructor field holds a buffer. A `sliceFold`, `bytesFold`, or `unfold` step that captures a buffer is refused. Thread the buffer through the accumulator.
+
+A data type is `Data` only when every live constructor field is `Data`. A field whose type is a function is copyable, and `+` on a wrapper of that field is still refused. A `data` declaration that stores a `Stream` is accepted. Using that type where `Data` is required (`+`, a `:reuse` binder, or the payload of `Opt`) is refused.
+
+`Buf` written as a value is `no promotion: Buf is an erased term`. An element type other than those four words is `Buf element type must be U8, U32, U64, or I64`. A session payload of `Buf` is `ill-formed payload`. A `repr` of `Buf` is `repr: unsupported type Buf`.
+
+C lowers the buffer to a two-word value `{ T *p; size_t n; }` and frees it when `withBuf` returns. The other execution backends refuse a buffer term by name. The page is [Emit](emit.md). `examples/levenshtein_buf.muro` is Wagner-Fischer edit distance on one `Buf U32` row.
 
 ## Products
 

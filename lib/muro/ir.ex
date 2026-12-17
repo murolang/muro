@@ -12,7 +12,8 @@ defmodule Muro.IR do
 
   Layouts: `:nat`, `:unit`, `:opaque`, `:erased`, `{:pair, a, b}`,
   `{:stream, a}`, `{:data, name}`, `:u8`, `:u32`, `:u64`, `:i64`, `:wbool`,
-  `{:opt, payload}`, `:string`, `:slice`. `{:data, name}` is `dataL`. `:erased` marks the let of
+  `{:opt, payload}`, `:string`, `:slice`, `{:buf, :u8 | :u32 | :u64 | :i64}`.
+  `{:data, name}` is `dataL`. `:erased` marks the let of
   an erased constructor field (`{:let, x, :erased, :affine, :ze, body}`).
   Emitters match that layout and ignore the payload and the grade. The
   field stays live at `:opaque`, so a use is `Var`. A live parameter is
@@ -33,7 +34,9 @@ defmodule Muro.IR do
   A word operation stores its kind there. `wsome` of ordinary data stores
   `{:data, name}`. A pair does not: that image is `c:unsupported`.
   `closures: true` also uses `{:fn, arg, ret}`, `{:lam, name, lay, grade, body}`,
-  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image does not.
+  `{:appv, fun, arg}`, and `{:data, name, args}`. The default image uses
+  `{:data, name, args}` only when an argument layout mentions a buffer.
+  Any other application stays `{:data, name}`.
 
   On `closures: true` a function layout has no slot for an erased Π, so a
   value is applied along its type as well as its layout. An argument at
@@ -507,6 +510,12 @@ defmodule Muro.IR do
   end
 
   defp bind_layout(:opaque, lay), do: lay
+
+  # The domain of a polymorphic constructor is the uninstantiated
+  # `{:data, name}` (`Box A`). The argument may know the instantiation
+  # (`Box (Buf U32)`). Keep that layout so the buffer is not dropped.
+  defp bind_layout({:data, name}, {:data, name, args} = lay) when is_list(args), do: lay
+
   defp bind_layout(lay, _arg), do: lay
 
   defp apply_name(st, name, [], ctx, k) do
@@ -553,7 +562,7 @@ defmodule Muro.IR do
   end
 
   defp finish_def(st, %{mode: :run, name: name, type: ty}, args, k) do
-    with {:ok, {ts, steps, k1, lay}} <- zip_live(st, ty, args, k) do
+    with {:ok, {ts, _lays, steps, k1, lay}} <- zip_live(st, ty, args, k) do
       ok({:call, name, ts}, lay, steps, k1)
     end
   end
@@ -572,8 +581,9 @@ defmodule Muro.IR do
   end
 
   defp finish_ctor(st, data, ctor, args, k) do
-    with {:ok, {ts, steps, k1, _lay}} <- zip_live(st, ctor.type, args, k) do
-      ok({:con, data.name, ctor.name, ts}, {:data, data.name}, steps, k1)
+    with {:ok, {ts, lays, steps, k1, _lay}} <- zip_live(st, ctor.type, args, k) do
+      lay = Muro.IR.Check.con_result_lay(st.book, data.name, ctor.name, lays)
+      ok({:con, data.name, ctor.name, ts}, lay, steps, k1)
     end
   end
 
@@ -874,8 +884,8 @@ defmodule Muro.IR do
       zip_live(st, b, rest, k)
     else
       with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, {ts, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
-        {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
+           {:ok, {ts, lays, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
+        {:ok, {[e.tm | ts], [e.lay | lays], e.steps ++ steps, k1, lay}}
       end
     end
   end
@@ -884,7 +894,7 @@ defmodule Muro.IR do
 
   defp zip_live(st, ty, [], k) do
     with {:ok, lay} <- layout_of(st, ty) do
-      {:ok, {[], [], k, lay}}
+      {:ok, {[], [], [], k, lay}}
     end
   end
 
@@ -1227,11 +1237,141 @@ defmodule Muro.IR do
     end
   end
 
+  defp elab_form(st, {:withbuf, elem_ty, len, init, res_ty, f}, ctx, k) do
+    st_ctx = st_for_ctx(st, ctx)
+
+    with {:ok, ek} <- buf_elem_kind(st_ctx, elem_ty, MapSet.new()),
+         {:ok, elen} <- elab(st, len, ctx, k),
+         {:ok, einit} <- elab(st, init, ctx, elen.k),
+         {:ok, rlay} <- layout_of(st_ctx, res_ty),
+         {:ok, {bname, bgrade, ebody}} <-
+           elab_withbuf_cb(st, strip_wraps(f), ek, elem_ty, ctx, einit.k) do
+      ok(
+        {:with_buf, ek, elen.tm, einit.tm, bname, bgrade, ebody.tm},
+        bind_layout(rlay, ebody.lay),
+        elen.steps ++ einit.steps ++ ebody.steps,
+        ebody.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:buflen, b}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok({:buf_len, eb.tm}, {:pair, :u64, {:buf, ek}}, eb.steps, eb.k)
+    end
+  end
+
+  defp elab_form(st, {:bufget, b, i}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_get, eb.tm, ei.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps,
+        ei.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufset, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_set, eb.tm, ei.tm, ev.tm},
+        {:buf, ek},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
+  defp elab_form(st, {:bufswap, b, i, v}, ctx, k) do
+    with {:ok, eb} <- elab(st, b, ctx, k),
+         {:ok, ei} <- elab(st, i, ctx, eb.k),
+         {:ok, ev} <- elab(st, v, ctx, ei.k),
+         {:ok, ek} <- buf_lay_elem(eb.lay) do
+      ok(
+        {:buf_swap, eb.tm, ei.tm, ev.tm},
+        {:pair, {:opt, ek}, {:buf, ek}},
+        eb.steps ++ ei.steps ++ ev.steps,
+        ev.k
+      )
+    end
+  end
+
   defp elab_form(_st, t, _ctx, _k) do
     case bad_head(t) do
       nil -> {:error, "c:unsupported"}
       reason -> {:error, reason}
     end
+  end
+
+  defp strip_wraps({:ann, t, _}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps({:rwt, _, _, t}), do: strip_wraps(t)
+  defp strip_wraps(t), do: t
+
+  defp elab_withbuf_cb(st, {:lam, q, _dom, name, body}, ek, elem_ty, ctx, k) do
+    if erased_qty?(q) do
+      {:error, "c:unsupported"}
+    else
+      bctx = [live(st, name, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+      with {:ok, ebody} <- elab(st, body, bctx, k) do
+        {:ok, {name, live_grade(q), ebody}}
+      end
+    end
+  end
+
+  defp elab_withbuf_cb(st, f, ek, elem_ty, ctx, k) do
+    bname = fresh("buf", ctx)
+    bctx = [live(st, bname, {:buf, ek}, {:bufty, elem_ty}) | ctx]
+
+    with {:ok, ebody} <- elab(st, {:app, f, {:var, bname}}, bctx, k) do
+      {:ok, {bname, :affine, ebody}}
+    end
+  end
+
+  defp buf_lay_elem({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: {:ok, k}
+  defp buf_lay_elem(_), do: {:error, "c:unsupported"}
+
+  defp buf_elem_kind(_st, :i64, _seen), do: {:ok, :i64}
+
+  defp buf_elem_kind(_st, {:word, {:ty, k}, []}, _seen) when k in [:u8, :u32, :u64],
+    do: {:ok, k}
+
+  defp buf_elem_kind(st, {:ann, t, _}, seen), do: buf_elem_kind(st, t, seen)
+  defp buf_elem_kind(st, {:rwt, _, _, _, t}, seen), do: buf_elem_kind(st, t, seen)
+  defp buf_elem_kind(st, {:rwt, _, _, t}, seen), do: buf_elem_kind(st, t, seen)
+
+  defp buf_elem_kind(st, {tag, name}, seen) when tag in [:var, :def] and is_binary(name) do
+    case Map.get(Map.get(st, :subst, %{}), name) do
+      k when k in [:u8, :u32, :u64, :i64] ->
+        {:ok, k}
+
+      _ ->
+        if MapSet.member?(seen, name) do
+          {:error, "c:unsupported"}
+        else
+          case find_spec_def(st.book, name) do
+            %{body: body} -> buf_elem_kind(st, body, MapSet.put(seen, name))
+            _ -> {:error, "c:unsupported"}
+          end
+        end
+    end
+  end
+
+  defp buf_elem_kind(_st, _, _seen), do: {:error, "c:unsupported"}
+
+  defp find_spec_def(book, name) do
+    Enum.find(book, fn
+      %{mode: :spec, name: ^name} -> true
+      _ -> false
+    end)
   end
 
   defp elab_arms(_st, [], [], _ctx, k, _subst), do: {:ok, {[], [], k}}
@@ -1300,8 +1440,11 @@ defmodule Muro.IR do
   end
 
   # Indices are not parameters. `Enum.zip` drops a trailing index, so a
-  # field that shares an index's name stays the field.
-  defp field_subst(%{closures: true}, data, {:data, _, arg_lays}) when is_list(arg_lays) do
+  # field that shares an index's name stays the field. The closure image
+  # passes every instantiation. The default image passes arguments only
+  # when one mentions a buffer, so a match on `Box (Buf U32)` sees that
+  # buffer and a match on `List Nat` does not.
+  defp field_subst(_st, data, {:data, _, arg_lays}) when is_list(arg_lays) do
     data
     |> Map.get(:params, [])
     |> Enum.flat_map(fn
@@ -1403,7 +1546,9 @@ defmodule Muro.IR do
   # scrutinee was built at (`Bool2`). The closure image substitutes that
   # parameter so a match on the element is a data match. An argument
   # with no layout (`suc m`) stays opaque and does not refuse the
-  # application. The default image still drops the arguments.
+  # application. The default image keeps those arguments only when one
+  # of them mentions a buffer (`Box (Buf U32)`). `List Nat` stays
+  # `{:data, "List"}`.
   defp layout_of(%{closures: true} = st, {:app, _, _} = t) do
     {head, args} = app_spine(t, [])
 
@@ -1418,7 +1563,26 @@ defmodule Muro.IR do
     end
   end
 
-  defp layout_of(st, {:app, f, _}), do: layout_of(st, f)
+  defp layout_of(st, {:app, _, _} = t) do
+    {head, args} = app_spine(t, [])
+
+    with {:ok, hl} <- layout_of(st, head) do
+      case hl do
+        {:data, name} when is_binary(name) ->
+          arg_lays = Enum.map(args, &arg_lay(st, &1))
+
+          if Enum.any?(arg_lays, &Muro.IR.Check.contains_buf_lay?(&1, %{book: st.book})) do
+            {:ok, {:data, name, arg_lays}}
+          else
+            {:ok, {:data, name}}
+          end
+
+        other ->
+          {:ok, other}
+      end
+    end
+  end
+
   defp layout_of(st, {:ann, e, _}), do: layout_of(st, e)
   defp layout_of(st, {:rwt, _, _, _, t}), do: layout_of(st, t)
   defp layout_of(st, {:rwt, _, _, t}), do: layout_of(st, t)
@@ -1457,6 +1621,12 @@ defmodule Muro.IR do
   defp layout_of(st, {:word, :opt, [a]}) do
     with {:ok, lay} <- layout_of(st, a) do
       {:ok, {:opt, lay}}
+    end
+  end
+
+  defp layout_of(st, {:bufty, e}) do
+    with {:ok, ek} <- buf_elem_kind(st, e, MapSet.new()) do
+      {:ok, {:buf, ek}}
     end
   end
 
@@ -1990,6 +2160,11 @@ defmodule Muro.IR do
 
   defp normalize_tm({:letp, a, b, e, body}),
     do: {:letp, a, b, normalize_tm(e), normalize_tm(body)}
+
+  defp normalize_tm({:with_buf, elem, len, init, bname, bgrade, body})
+       when is_binary(bname) and bgrade in @live_grades do
+    {:with_buf, elem, normalize_tm(len), normalize_tm(init), bname, bgrade, normalize_tm(body)}
+  end
 
   defp normalize_tm({:match, s, arms}) when is_list(arms) do
     {:match, normalize_tm(s), Enum.map(arms, &normalize_arm/1)}

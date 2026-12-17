@@ -63,6 +63,16 @@ defmodule Muro.Emit.V do
 
   @doc false
   def render(book, path, opts \\ []) when is_list(book) and is_binary(path) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :v) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, path, opts)
+    end
+  end
+
+  defp render_f32(book, path, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :v) do
       {:error, msg} ->
         {:error, msg}

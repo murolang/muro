@@ -29,6 +29,8 @@ defmodule Muro.IR.Eval do
     * `{:stream, step, caps, seed}`, a stream: the generated step's
       name, the captured values in parameter order, and the seed.
     * `{:clo, env, name, body}`, a `{:lam, ...}` closure.
+    * `{:buf, elem, tuple}`, a flat word buffer (tuple of integer word
+      residues).
     * `:erased`, the value an erased constructor field binds
       (`{:let, x, :erased, _, :ze, body}`).
 
@@ -390,6 +392,75 @@ defmodule Muro.IR.Eval do
 
   defp ev(prog, {:inout, name, ts}, env, fuel), do: ev(prog, {:call, name, ts}, env, fuel)
 
+  # -- buffers -------------------------------------------------------------
+
+  defp ev(prog, {:with_buf, elem, len, init, bname, _g, body}, env, fuel)
+       when elem in [:u8, :u32, :u64, :i64] and is_binary(bname) do
+    {lv, fuel} = ev(prog, len, env, fuel)
+    {iv, fuel} = ev(prog, init, env, fuel)
+    n = word!(lv, :u64)
+    v = word!(iv, elem)
+    cost = 1 + n
+
+    if fuel < cost do
+      throw({:ir_eval, :out_of_fuel})
+    end
+
+    buf = {:buf, elem, Tuple.duplicate(v, n)}
+    ev(prog, body, Map.put(env, bname, buf), fuel - cost)
+  end
+
+  defp ev(prog, {:buf_len, b}, env, fuel) do
+    {bv, fuel} = ev(prog, b, env, fuel)
+    {:buf, _elem, tuple} = buf!(bv)
+    {{:pair, {:word, :u64, tuple_size(tuple)}, bv}, fuel}
+  end
+
+  defp ev(prog, {:buf_get, b, i}, env, fuel) do
+    {[bv, iv], fuel} = ev_list(prog, [b, i], env, fuel)
+    {:buf, elem, tuple} = buf!(bv)
+    idx = word!(iv, :u64)
+
+    opt =
+      if idx < tuple_size(tuple) do
+        {:some, {:word, elem, elem(tuple, idx)}}
+      else
+        :none
+      end
+
+    {{:pair, opt, bv}, fuel}
+  end
+
+  defp ev(prog, {:buf_set, b, i, v}, env, fuel) do
+    {[bv, iv, vv], fuel} = ev_list(prog, [b, i, v], env, fuel)
+    {:buf, elem, tuple} = buf!(bv)
+    idx = word!(iv, :u64)
+    val = word!(vv, elem)
+
+    tuple1 =
+      if idx < tuple_size(tuple) do
+        put_elem(tuple, idx, val)
+      else
+        tuple
+      end
+
+    {{:buf, elem, tuple1}, fuel}
+  end
+
+  defp ev(prog, {:buf_swap, b, i, v}, env, fuel) do
+    {[bv, iv, vv], fuel} = ev_list(prog, [b, i, v], env, fuel)
+    {:buf, elem, tuple} = buf!(bv)
+    idx = word!(iv, :u64)
+    val = word!(vv, elem)
+
+    if idx < tuple_size(tuple) do
+      old = elem(tuple, idx)
+      {{:pair, {:some, {:word, elem, old}}, {:buf, elem, put_elem(tuple, idx, val)}}, fuel}
+    else
+      {{:pair, :none, bv}, fuel}
+    end
+  end
+
   defp ev(_prog, t, _env, _fuel), do: throw({:ir_eval, {:unknown_term, t}})
 
   defp ev_list(prog, ts, env, fuel) do
@@ -531,6 +602,12 @@ defmodule Muro.IR.Eval do
 
   defp word!({:word, k, n}, k), do: n
   defp word!(v, k), do: throw({:ir_eval, {:type, k, v}})
+
+  defp buf!({:buf, elem, tuple} = b)
+       when elem in [:u8, :u32, :u64, :i64] and is_tuple(tuple),
+       do: b
+
+  defp buf!(v), do: throw({:ir_eval, {:type, :buf, v}})
 
   defp f32_apply({:flit, bits}, []) when is_integer(bits), do: {:f32, bits}
   defp f32_apply(:fneg, [{:f32, a}]), do: {:f32, F32.neg(a)}

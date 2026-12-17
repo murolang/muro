@@ -1809,6 +1809,7 @@ defmodule Muro.Repr do
   defp norm_db({:app, f, a}, env), do: {:app, norm_db(f, env), norm_db(a, env)}
   defp norm_db({:prod, a, b}, env), do: {:prod, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:stream, a}, env), do: {:stream, norm_db(a, env)}
+  defp norm_db({:bufty, a}, env), do: {:bufty, norm_db(a, env)}
   defp norm_db({:tensor, a, b}, env), do: {:tensor, norm_db(a, env), norm_db(b, env)}
 
   defp norm_db({:pi, q, a, x, b}, env),
@@ -1833,6 +1834,7 @@ defmodule Muro.Repr do
     do: {:prod, norm_named(a, pnames, binders), norm_named(b, pnames, binders)}
 
   defp norm_named({:stream, a}, pnames, binders), do: {:stream, norm_named(a, pnames, binders)}
+  defp norm_named({:bufty, a}, pnames, binders), do: {:bufty, norm_named(a, pnames, binders)}
 
   defp norm_named({:tensor, a, b}, pnames, binders),
     do: {:tensor, norm_named(a, pnames, binders), norm_named(b, pnames, binders)}
@@ -1856,6 +1858,9 @@ defmodule Muro.Repr do
   defp show_ty(:unit), do: "Unit"
   defp show_ty(:empty), do: "Empty"
   defp show_ty(:i64), do: "I64"
+  defp show_ty({:word, {:ty, :u8}, []}), do: "U8"
+  defp show_ty({:word, {:ty, :u32}, []}), do: "U32"
+  defp show_ty({:word, {:ty, :u64}, []}), do: "U64"
   defp show_ty(:f32ty), do: "F32"
   defp show_ty(:typ), do: "Type"
   defp show_ty({:param, n}), do: n
@@ -1863,6 +1868,7 @@ defmodule Muro.Repr do
   defp show_ty({:binder, n}), do: n
   defp show_ty({:prod, a, b}), do: "(#{show_ty(a)} × #{show_ty(b)})"
   defp show_ty({:stream, a}), do: "Stream #{show_ty(a)}"
+  defp show_ty({:bufty, a}), do: "Buf #{show_ty(a)}"
   defp show_ty({:tensor, _, _}), do: "Tensor"
   defp show_ty({:pi, _, a, _, b}), do: "(#{show_ty(a)} → #{show_ty(b)})"
 

@@ -258,6 +258,22 @@ defmodule Muro.Print do
     "bytesFold #{fmt(ty, names, :app)} #{fmt(z, names, :app)} #{fmt(f, names, :app)} #{fmt(s, names, :app)}"
   end
 
+  defp fmt({:bufty, e}, names, _), do: "Buf #{fmt(e, names, :app)}"
+  defp fmt({:buflit, k, vs}, _, _), do: "Buf<#{word_kind(k)}>[#{tuple_size(vs)}]"
+
+  defp fmt({:withbuf, e, n, init, r, f}, names, _) do
+    "withBuf #{fmt(e, names, :app)} #{fmt(n, names, :app)} #{fmt(init, names, :app)} #{fmt(r, names, :app)} #{fmt(f, names, :app)}"
+  end
+
+  defp fmt({:buflen, b}, names, _), do: "bufLen #{fmt(b, names, :app)}"
+  defp fmt({:bufget, b, i}, names, _), do: "bufGet #{fmt(b, names, :app)} #{fmt(i, names, :app)}"
+
+  defp fmt({:bufset, b, i, v}, names, _),
+    do: "bufSet #{fmt(b, names, :app)} #{fmt(i, names, :app)} #{fmt(v, names, :app)}"
+
+  defp fmt({:bufswap, b, i, v}, names, _),
+    do: "bufSwap #{fmt(b, names, :app)} #{fmt(i, names, :app)} #{fmt(v, names, :app)}"
+
   defp fmt(:rfl, _, _), do: "refl"
   defp fmt(:i64, _, _), do: "I64"
   defp fmt(:f32ty, _, _), do: "F32"

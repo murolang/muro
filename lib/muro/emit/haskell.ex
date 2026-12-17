@@ -72,6 +72,18 @@ defmodule Muro.Emit.Haskell do
   def render(book, path, opts \\ [])
 
   def render(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :haskell) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, path, opts)
+    end
+  end
+
+  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
+
+  defp render_f32(book, path, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :haskell) do
       {:error, msg} ->
         {:error, msg}
@@ -83,8 +95,6 @@ defmodule Muro.Emit.Haskell do
         end
     end
   end
-
-  def render(_book, path, _opts) when is_binary(path), do: {:error, "#{path} has no run to emit"}
 
   defp render_image(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
     linear = Keyword.get(opts, :linear, false) == true

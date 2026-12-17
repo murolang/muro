@@ -807,6 +807,10 @@ The method and the path of one request line, as `Slice` views. `method` is the p
 
 32-bit FNV-1a over a `Slice`. The basis and the prime are the same numbers as `fnv.muro`, written as closed `U32` literals. `hash b""` is the basis. `hash b"a"` is the next step. `fnv-empty` and `fnv-a` are `refl`. The book does not import `fnv.muro`.
 
+## levenshtein_buf.muro
+
+Wagner-Fischer edit distance of two `Slice` values on one `Buf U32` row. `withBuf` allocates the row, `init-row` writes `j + 1` through `sliceFold`, and each later row updates that buffer in place. The distance is `bufGet` of the last cell. `put-init`, `cell-write`, `cell-up`, and `step-row-go` keep each lambda in `Data`. C lowers the book. The other execution backends refuse a buffer term. The page is [Emit](emit.md).
+
 ## nx_add.muro
 
 `addI` is wrapping `I64` addition. `addt` and `packI` are still Nx, and `doubled` is `[2, 4]` after `Nx.to_flat_list/1`.

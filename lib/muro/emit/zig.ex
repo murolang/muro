@@ -116,6 +116,16 @@ defmodule Muro.Emit.Zig do
   `inline_small:`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :zig) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :zig) do
       {:error, msg} ->
         {:error, msg}
