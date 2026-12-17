@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`cup`, `lid`, `coffee`, `tip`, `tax`, and `subtotal` in `std:word.muro` are `run internal`. The closed fit checks (`cup-sum`, `line`, `bill`, and the Nat citations) still see them. `line` and `bill` are evidence. A book that imports `std:word.muro` to call `rem` or `quot` does not export those amounts from its generated module. Elixir emits them as `defp`. A backend that elaborates the run image drops a `run internal` closed word that no run calls, so the JavaScript module and its `.d.ts` omit them, including the `__js` wrappers. Public runs of an imported book stay in the module: `examples/list.muro` is only `import "std:list.muro"`, and `length` and `ones2` stay exports. A prelude `run` is still emitted only when a run calls it, as `defp`. `ones2` in `std:list.muro`, and `bits11`, `bits12`, and `eleven` in `std:suc_bin.muro`, stay public runs: the list example and the binary-successor emit test call them. The pages are [Library](manual/library.md#wordmuro) and [Import](manual/language.md#import).
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
