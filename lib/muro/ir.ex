@@ -82,7 +82,11 @@ defmodule Muro.IR do
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      # `wsome` of an `Opt` (including `wnone`) stores `{:opt, :opaque}`.
+      # The V emitter fills the payload from the expected type. Other
+      # images keep refusing that payload.
+      opt_payload: Keyword.get(opts, :opt_payload, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -105,7 +109,8 @@ defmodule Muro.IR do
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      opt_payload: Keyword.get(opts, :opt_payload, false)
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -1605,6 +1610,19 @@ defmodule Muro.IR do
       k ->
         {:ok, {{:wrd, k, :some, [t]}, {:opt, word_lay(k)}}}
     end
+  end
+
+  # `wnone` elaborates as `{:opt, :opaque}`. V turns `opt_payload` on
+  # and reads the real payload from the expected `Opt` type. A pair
+  # payload stays `c:unsupported` on every image. `wsome` of a payload
+  # that is still opaque (the arm binder of that `wnone`) stays open
+  # the same way, and V fills it from the expected `Opt` type.
+  defp word_some_image(%{opt_payload: true}, [t], [{:opt, _} = lay]) do
+    {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+  end
+
+  defp word_some_image(%{opt_payload: true}, [t], [:opaque]) do
+    {:ok, {{:wrd, :opaque, :some, [t]}, {:opt, :opaque}}}
   end
 
   defp word_some_image(_st, ts, ls), do: word_image(:some, ts, ls)

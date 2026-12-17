@@ -20,7 +20,8 @@ defmodule Muro.Emit.V.Pure do
     with :ok <- params_ok(data) do
       case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
              closures: true,
-             refuse_f32: true
+             refuse_f32: true,
+             opt_payload: true
            ) do
         {:ok, funs} ->
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
@@ -82,53 +83,57 @@ defmodule Muro.Emit.V.Pure do
     used0 = reserved()
     {types, used} = claim_types(data, book, used0)
     {ctors, used} = claim_ctors(data, book, types, used)
-    {names, used} = claim_funs(funs, used)
-    shapes = shapes(book, data, ctors)
     tparams = Map.new(data, fn d -> {d.name, letters(type_param_names(d))} end)
-    fun_by = Map.new(funs, &{fun_key(&1), &1})
-    builders = builders_of(funs)
 
-    st = %{
-      book: book,
-      funs: funs,
-      fun_by: fun_by,
-      types: types,
-      ctors: ctors,
-      shapes: shapes,
-      tparams: tparams,
-      names: names,
-      builders: builders,
-      used: used,
-      local_used: used,
-      locals: %{},
-      erased: MapSet.new(),
-      n: 0,
-      needs: MapSet.new(),
-      lits: %{},
-      lit_order: [],
-      boxed: MapSet.new(),
-      fun: nil,
-      mode: :value,
-      expect: nil,
-      out: "muro__out",
-      ret: nil,
-      contracts: contracts,
-      contracted: false
-    }
+    with :ok <- check_recursion(data, ctors, tparams) do
+      ctors = mark_boxed_fields(ctors)
+      {names, used} = claim_funs(funs, used)
+      shapes = shapes(book, data, ctors)
+      fun_by = Map.new(funs, &{fun_key(&1), &1})
+      builders = builders_of(funs)
 
-    with {:ok, data_src, st} <- emit_data(data, st),
-         {:ok, fun_src, st} <- emit_funs(funs, st) do
-      {:ok,
-       %{
-         empty: data == [] and funs == [],
-         used: st.used,
-         consts: consts_src(st),
-         runtime: runtime_src(st.needs),
-         data: data_src,
-         helpers: helpers_src(st.needs),
-         funs: fun_src,
-         contracted: st.contracted
-       }}
+      st = %{
+        book: book,
+        funs: funs,
+        fun_by: fun_by,
+        types: types,
+        ctors: ctors,
+        shapes: shapes,
+        tparams: tparams,
+        names: names,
+        builders: builders,
+        used: used,
+        local_used: used,
+        locals: %{},
+        erased: MapSet.new(),
+        n: 0,
+        needs: MapSet.new(),
+        lits: %{},
+        lit_order: [],
+        boxed: MapSet.new(),
+        fun: nil,
+        mode: :value,
+        expect: nil,
+        out: "muro__out",
+        ret: nil,
+        contracts: contracts,
+        contracted: false
+      }
+
+      with {:ok, data_src, st} <- emit_data(data, st),
+           {:ok, fun_src, st} <- emit_funs(funs, st) do
+        {:ok,
+         %{
+           empty: data == [] and funs == [],
+           used: st.used,
+           consts: consts_src(st),
+           runtime: runtime_src(st.needs),
+           data: data_src,
+           helpers: helpers_src(st.needs),
+           funs: fun_src,
+           contracted: st.contracted
+         }}
+      end
     end
   end
 
@@ -139,6 +144,7 @@ defmodule Muro.Emit.V.Pure do
       "MuroPair",
       "MuroStream",
       "muro__out",
+      "muro__box",
       "muro__nat_add",
       "muro__nat_mul",
       "muro__wadd",
@@ -238,26 +244,101 @@ defmodule Muro.Emit.V.Pure do
     {:enum, Enum.map(cnames, &Map.fetch!(ctors, {name, &1}).v)}
   end
 
-  defp shape_of(book, name, {_, [{cname, _} | _] = listed}, ctors) do
-    fields = Map.fetch!(ctors, {name, cname}).fields
-    recursive = recursive?(book, name, ctors)
+  defp shape_of(_book, _name, {_, []}, _ctors), do: :empty
 
-    cond do
-      length(listed) == 1 and not recursive ->
-        {:struct, Map.fetch!(ctors, {name, cname}).v, fields}
+  defp shape_of(_book, name, {_, [{cname, _}]}, ctors) do
+    info = Map.fetch!(ctors, {name, cname})
+    {:struct, info.v, info.fields}
+  end
 
-      true ->
-        {:sum,
-         Enum.map(listed, fn {cn, _} ->
-           info = Map.fetch!(ctors, {name, cn})
-           {info.v, info.fields}
-         end)}
+  defp shape_of(_book, name, {_, listed}, ctors) do
+    {:sum,
+     Enum.map(listed, fn {cn, _} ->
+       info = Map.fetch!(ctors, {name, cn})
+       {info.v, info.fields}
+     end)}
+  end
+
+  # A field that can reach its own enclosing data type closes an inline
+  # value cycle in V. Holding that field as a single-element slice `[]T`
+  # breaks both direct and mutual cycles (including through pairs,
+  # options, streams, and generic type arguments) while keeping V's
+  # structural `==` and `str()` intact.
+  defp mark_boxed_fields(ctors) do
+    Map.new(ctors, fn {{dname, _cname} = key, info} ->
+      fields =
+        Enum.map(info.fields, fn field ->
+          boxed = lay_reaches?(dname, field.lay, ctors, MapSet.new([dname]))
+          %{field | boxed: boxed}
+        end)
+
+      {key, %{info | fields: fields}}
+    end)
+  end
+
+  # V monomorphizes generic types eagerly. A recursive type whose cycle
+  # instantiates a cycle member with a compound argument that mentions a
+  # type parameter (such as `Nest (A × A)`) grows without bound.
+  defp check_recursion(data, ctors, tparams) do
+    case Enum.find(data, &non_regular_data?(&1, ctors, tparams)) do
+      nil -> :ok
+      d -> {:error, "v: non-regular recursive data in #{d.name}"}
     end
   end
 
-  defp recursive?(book, name, ctors), do: reaches?(book, name, name, ctors, MapSet.new())
+  defp non_regular_data?(d, ctors, tparams) do
+    if Map.get(tparams, d.name, []) == [] do
+      false
+    else
+      ctors
+      |> Enum.filter(fn {{n, _}, _} -> n == d.name end)
+      |> Enum.any?(fn {_, info} ->
+        Enum.any?(info.fields, fn field ->
+          non_regular_lay?(d.name, field.lay, ctors, tparams)
+        end)
+      end)
+    end
+  end
 
-  defp reaches?(book, origin, name, ctors, seen) do
+  defp non_regular_lay?(origin, {:data, target, args}, ctors, tparams) do
+    target_params = Map.get(tparams, target, [])
+    type_args = Enum.take(args, length(target_params))
+
+    bad_here =
+      in_cycle?(origin, target, ctors) and Enum.any?(type_args, &growing_arg?/1)
+
+    bad_here or Enum.any?(args, &non_regular_lay?(origin, &1, ctors, tparams))
+  end
+
+  defp non_regular_lay?(origin, {:pair, a, b}, ctors, tparams),
+    do: non_regular_lay?(origin, a, ctors, tparams) or non_regular_lay?(origin, b, ctors, tparams)
+
+  defp non_regular_lay?(origin, {:opt, p}, ctors, tparams),
+    do: non_regular_lay?(origin, p, ctors, tparams)
+
+  defp non_regular_lay?(origin, {:stream, s}, ctors, tparams),
+    do: non_regular_lay?(origin, s, ctors, tparams)
+
+  defp non_regular_lay?(origin, {:stream, s, e}, ctors, tparams),
+    do: non_regular_lay?(origin, s, ctors, tparams) or non_regular_lay?(origin, e, ctors, tparams)
+
+  defp non_regular_lay?(_origin, _lay, _ctors, _tparams), do: false
+
+  defp in_cycle?(origin, target, ctors),
+    do: target == origin or data_reaches?(origin, target, ctors, MapSet.new([origin]))
+
+  defp growing_arg?({:tparam, _}), do: false
+  defp growing_arg?(lay), do: has_tparam?(lay)
+
+  defp has_tparam?({:tparam, _}), do: true
+  defp has_tparam?({:data, _n, args}), do: Enum.any?(args, &has_tparam?/1)
+  defp has_tparam?({:pair, a, b}), do: has_tparam?(a) or has_tparam?(b)
+  defp has_tparam?({:opt, p}), do: has_tparam?(p)
+  defp has_tparam?({:stream, s}), do: has_tparam?(s)
+  defp has_tparam?({:stream, s, e}), do: has_tparam?(s) or has_tparam?(e)
+  defp has_tparam?(_), do: false
+
+  defp data_reaches?(origin, name, ctors, seen) do
     if MapSet.member?(seen, name) do
       false
     else
@@ -266,29 +347,35 @@ defmodule Muro.Emit.V.Pure do
       ctors
       |> Enum.filter(fn {{n, _}, _} -> n == name end)
       |> Enum.any?(fn {_, info} ->
-        Enum.any?(info.fields, fn {_src, _v, lay} ->
-          lay_reaches?(book, origin, lay, ctors, seen)
+        Enum.any?(info.fields, fn field ->
+          lay_reaches?(origin, field.lay, ctors, seen)
         end)
       end)
     end
   end
 
-  defp lay_reaches?(book, origin, {:data, name}, ctors, seen),
-    do: name == origin or reaches?(book, origin, name, ctors, seen)
+  defp lay_reaches?(origin, {:data, name}, ctors, seen),
+    do: name == origin or data_reaches?(origin, name, ctors, seen)
 
-  defp lay_reaches?(book, origin, {:data, name, _}, ctors, seen),
-    do: name == origin or reaches?(book, origin, name, ctors, seen)
+  defp lay_reaches?(origin, {:data, name, args}, ctors, seen),
+    do:
+      name == origin or
+        Enum.any?(args, &lay_reaches?(origin, &1, ctors, seen)) or
+        data_reaches?(origin, name, ctors, seen)
 
-  defp lay_reaches?(book, origin, {:pair, a, b}, ctors, seen),
-    do: lay_reaches?(book, origin, a, ctors, seen) or lay_reaches?(book, origin, b, ctors, seen)
+  defp lay_reaches?(origin, {:pair, a, b}, ctors, seen),
+    do: lay_reaches?(origin, a, ctors, seen) or lay_reaches?(origin, b, ctors, seen)
 
-  defp lay_reaches?(book, origin, {:opt, p}, ctors, seen),
-    do: lay_reaches?(book, origin, p, ctors, seen)
+  defp lay_reaches?(origin, {:opt, p}, ctors, seen),
+    do: lay_reaches?(origin, p, ctors, seen)
 
-  defp lay_reaches?(book, origin, {:stream, s}, ctors, seen),
-    do: lay_reaches?(book, origin, s, ctors, seen)
+  defp lay_reaches?(origin, {:stream, s}, ctors, seen),
+    do: lay_reaches?(origin, s, ctors, seen)
 
-  defp lay_reaches?(_book, _origin, _lay, _ctors, _seen), do: false
+  defp lay_reaches?(origin, {:stream, s, e}, ctors, seen),
+    do: lay_reaches?(origin, s, ctors, seen) or lay_reaches?(origin, e, ctors, seen)
+
+  defp lay_reaches?(_origin, _lay, _ctors, _seen), do: false
 
   defp live_fields(book, dname, cname) do
     d = Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == dname))
@@ -307,7 +394,7 @@ defmodule Muro.Emit.V.Pure do
           []
 
         {{_q, a, x}, i} ->
-          [{x, lay_of(book, a, params), i}]
+          [%{src: x, lay: lay_of(book, a, params), idx: i, v: nil, boxed: false}]
       end)
     end
   end
@@ -323,15 +410,25 @@ defmodule Muro.Emit.V.Pure do
     end
   end
 
+  defp lay_of(book, {:def, name}, params), do: lay_of(book, {:var, name}, params)
+
   defp lay_of(book, {:app, _, _} = t, params) do
     {head, args} = spine(t, [])
 
     case head do
-      {:var, name} ->
-        if Enum.any?(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
-          {:data, name, Enum.map(args, &lay_of(book, &1, params))}
-        else
-          Rep.type_layout(book, t)
+      {tag, name} when tag in [:var, :def] ->
+        case Enum.find(book, &(Map.get(&1, :kind) == :data and &1.name == name)) do
+          nil ->
+            Rep.type_layout(book, t)
+
+          d ->
+            n_params = length(type_param_names(d))
+
+            if n_params == 0 do
+              {:data, name}
+            else
+              {:data, name, args |> Enum.take(n_params) |> Enum.map(&lay_of(book, &1, params))}
+            end
         end
 
       _ ->
@@ -342,6 +439,8 @@ defmodule Muro.Emit.V.Pure do
   defp lay_of(book, {:prod, a, b}, params),
     do: {:pair, lay_of(book, a, params), lay_of(book, b, params)}
 
+  defp lay_of(book, {:word, :opt, [a]}, params), do: {:opt, lay_of(book, a, params)}
+  defp lay_of(book, {:stream, a}, params), do: {:stream, lay_of(book, a, params)}
   defp lay_of(book, {:ann, e, _}, params), do: lay_of(book, e, params)
   defp lay_of(book, other, _params), do: Rep.type_layout(book, other)
 
@@ -405,6 +504,9 @@ defmodule Muro.Emit.V.Pure do
     shape = Map.fetch!(st.shapes, d.name)
 
     case shape do
+      :empty ->
+        {:ok, "pub struct #{type}#{param_s} {}", st}
+
       {:enum, fields} ->
         body = Enum.map_join(fields, "\n", &"\t#{&1}")
         {:ok, "pub enum #{type}#{param_s} {\n#{body}\n}", st}
@@ -444,9 +546,10 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp name_fields(fields, ctor, st) do
-    Enum.map_reduce(fields, st, fn {src, lay, i}, st ->
+    Enum.map_reduce(fields, st, fn %{src: src, lay: lay, idx: i, boxed: boxed}, st ->
       {fname, used} = field_name_claim(src, i, st.used)
       {ty, st} = typ(lay, %{st | used: used})
+      ty = if boxed, do: "[]" <> ty, else: ty
       {{fname, ty, src, i}, st}
     end)
     |> then(fn {named, st} ->
@@ -459,9 +562,9 @@ defmodule Muro.Emit.V.Pure do
       Map.new(st.ctors, fn {key, info} ->
         if info.v == ctor do
           fields =
-            Enum.map(info.fields, fn {src, lay, i} = field ->
+            Enum.map(info.fields, fn %{src: src, idx: i} = field ->
               case Enum.find(named, fn {_, _, s, n} -> s == src and n == i end) do
-                {fname, _, _, _} -> {src, fname, lay}
+                {fname, _, _, _} -> %{field | v: fname}
                 nil -> field
               end
             end)
@@ -833,8 +936,13 @@ defmodule Muro.Emit.V.Pure do
     do: emit_con(dname, cname, args, st, ind)
 
   defp emit_value({:pair, a, b}, st, ind) do
-    with {:ok, pa, st} <- emit_value(a, st, ind),
-         {:ok, pb, st} <- emit_value(b, st, ind) do
+    saved_expect = st.expect
+    {ea, eb} = pair_expect(saved_expect)
+
+    with {:ok, pa, st} <- emit_value(a, %{st | expect: ea}, ind),
+         {:ok, pb, st} <- emit_value(b, %{st | expect: eb}, ind) do
+      st = %{st | expect: saved_expect}
+
       if pa.expr == :halt or pb.expr == :halt do
         {:ok, %{lines: pa.lines ++ pb.lines, expr: :halt, lay: :never}, st}
       else
@@ -957,6 +1065,9 @@ defmodule Muro.Emit.V.Pure do
   defp emit_value({:fn, _, _}, st, _ind), do: {:error, refuse(st, "lambda")}
   defp emit_value(_tm, st, _ind), do: {:error, refuse(st, "unsupported")}
 
+  defp pair_expect({:pair, a, b}), do: {a, b}
+  defp pair_expect(_), do: {nil, nil}
+
   defp emit_call(name, args, st, ind) do
     case Map.get(st.fun_by, name) do
       nil ->
@@ -1016,11 +1127,17 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp emit_args(args, lays, st, ind) do
+    saved_mode = st.mode
+    saved_expect = st.expect
+
     Enum.zip(args, lays)
     |> Enum.reduce_while({:ok, [], st}, fn {tm, lay}, {:ok, acc, st} ->
       case emit_value(tm, %{st | mode: :value, expect: lay}, ind) do
-        {:ok, p, st} -> {:cont, {:ok, acc ++ [p], st}}
-        {:error, _} = err -> {:halt, err}
+        {:ok, p, st} ->
+          {:cont, {:ok, acc ++ [p], %{st | mode: saved_mode, expect: saved_expect}}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
   end
@@ -1034,73 +1151,125 @@ defmodule Muro.Emit.V.Pure do
         if length(fields) != length(args) do
           {:error, refuse(st, "unsupported")}
         else
-          lays =
-            Enum.map(fields, fn {_s, _fv, lay} -> subst(lay, expect_args(st.expect, dname)) end)
+          eargs = expect_args(st.expect, dname)
+          lays = Enum.map(fields, fn %{lay: lay} -> subst(lay, eargs) end)
 
           with {:ok, parts, st} <- emit_args(args, lays, st, ind) do
             if Enum.any?(parts, &(&1.expr == :halt)) do
               {:ok, %{lines: Enum.flat_map(parts, & &1.lines), expr: :halt, lay: :never}, st}
             else
               shape = Map.fetch!(st.shapes, dname)
+              targs = resolve_targs(st, dname, fields, parts)
               lines = Enum.flat_map(parts, & &1.lines)
-              {expr, st} = con_expr(st, dname, v, fields, parts, shape)
+              {expr, st} = con_expr(st, dname, v, fields, parts, shape, targs)
 
               st =
-                if match?({:sum, _}, shape),
+                if match?({:sum, _}, shape) or Enum.any?(fields, & &1.boxed),
                   do: mark_box(st, Map.fetch!(st.types, dname)),
                   else: st
 
-              {:ok, %{lines: lines, expr: expr, lay: data_lay(dname, st.expect)}, st}
+              {:ok, %{lines: lines, expr: expr, lay: data_lay(dname, targs)}, st}
             end
           end
         end
     end
   end
 
-  defp con_expr(st, dname, v, _fields, _parts, {:enum, _}) do
+  defp con_expr(st, dname, v, _fields, _parts, {:enum, _}, _targs) do
     {"#{Map.fetch!(st.types, dname)}.#{v}", st}
   end
 
-  defp con_expr(st, dname, _v, fields, parts, {:struct, _, _}) do
-    struct_lit(st, Map.fetch!(st.types, dname), dname, fields, parts)
+  defp con_expr(st, dname, _v, fields, parts, {:struct, _, _}, targs) do
+    struct_lit(st, Map.fetch!(st.types, dname), dname, fields, parts, targs)
   end
 
-  defp con_expr(st, dname, v, fields, parts, {:sum, _}) do
-    struct_lit(st, v, dname, fields, parts)
+  defp con_expr(st, dname, v, fields, parts, {:sum, _}, targs) do
+    {lit, st} = struct_lit(st, v, dname, fields, parts, targs)
+    {thead, st} = generic_head(st, Map.fetch!(st.types, dname), dname, targs)
+    {"#{thead}(#{lit})", st}
   end
 
-  defp struct_lit(st, head, dname, fields, parts) do
-    {head, st} = generic_head(st, head, dname)
+  defp struct_lit(st, head, dname, fields, parts, targs) do
+    {head, st} = generic_head(st, head, dname, targs)
 
-    inits =
+    {inits, st} =
       fields
       |> Enum.zip(parts)
-      |> Enum.map_join(", ", fn {{_s, fv, _lay}, p} -> "#{fv}: #{p.expr}" end)
+      |> Enum.map_reduce(st, fn {%{v: fv, boxed: boxed}, p}, st ->
+        if boxed do
+          {"#{fv}: muro__box(#{p.expr})", need(st, :box)}
+        else
+          {"#{fv}: #{p.expr}", st}
+        end
+      end)
 
-    {"#{head}{#{inits}}", st}
+    {"#{head}{#{Enum.join(inits, ", ")}}", st}
   end
 
-  defp generic_head(st, head, dname) do
+  defp resolve_targs(st, dname, fields, parts) do
     params = Map.get(st.tparams, dname, [])
+    k = length(params)
 
-    case {params, st.expect} do
-      {[], _} ->
-        {head, st}
+    cond do
+      k == 0 ->
+        []
 
-      {ps, {:data, ^dname, args}} when length(ps) == length(args) ->
-        {rendered, st} =
-          Enum.map_reduce(args, st, fn lay, st ->
-            typ(lay, st)
+      match?({:data, ^dname, args} when length(args) >= k, st.expect) ->
+        {:data, ^dname, args} = st.expect
+        Enum.take(args, k)
+
+      true ->
+        inferred =
+          fields
+          |> Enum.zip(parts)
+          |> Enum.reduce(%{}, fn {%{lay: flay}, p}, acc ->
+            match_tparam(flay, p.lay, acc)
           end)
 
-        {"#{head}[#{Enum.join(rendered, ", ")}]", st}
-
-      _ ->
-        {head, st}
+        if map_size(inferred) == k do
+          Enum.map(0..(k - 1), &Map.fetch!(inferred, &1))
+        else
+          []
+        end
     end
   end
 
-  defp data_lay(dname, {:data, dname, args}), do: {:data, dname, args}
+  defp match_tparam({:tparam, i}, lay, acc) when lay not in [nil, :never],
+    do: Map.put_new(acc, i, lay)
+
+  defp match_tparam({:pair, a, b}, {:pair, la, lb}, acc),
+    do: acc |> match_tparam(a, la) |> match_tparam(b, lb)
+
+  defp match_tparam({:opt, p}, {:opt, lp}, acc), do: match_tparam(p, lp, acc)
+
+  defp match_tparam({:data, n, as}, {:data, n, las}, acc) when length(as) <= length(las) do
+    Enum.zip(as, las)
+    |> Enum.reduce(acc, fn {a, la}, acc -> match_tparam(a, la, acc) end)
+  end
+
+  defp match_tparam({:stream, s}, {:stream, ls}, acc), do: match_tparam(s, ls, acc)
+
+  defp match_tparam({:stream, s, e}, {:stream, ls, le}, acc),
+    do: acc |> match_tparam(s, ls) |> match_tparam(e, le)
+
+  defp match_tparam(_, _, acc), do: acc
+
+  defp generic_head(st, head, dname, targs) do
+    params = Map.get(st.tparams, dname, [])
+
+    if params != [] and length(targs) >= length(params) do
+      {rendered, st} =
+        targs
+        |> Enum.take(length(params))
+        |> Enum.map_reduce(st, fn lay, st -> typ(lay, st) end)
+
+      {"#{head}[#{Enum.join(rendered, ", ")}]", st}
+    else
+      {head, st}
+    end
+  end
+
+  defp data_lay(dname, [_ | _] = targs), do: {:data, dname, targs}
   defp data_lay(dname, _), do: {:data, dname}
 
   defp expect_args({:data, dname, args}, dname), do: args
@@ -1111,6 +1280,7 @@ defmodule Muro.Emit.V.Pure do
   defp subst({:opt, p}, args), do: {:opt, subst(p, args)}
   defp subst({:data, n, as}, args), do: {:data, n, Enum.map(as, &subst(&1, args))}
   defp subst({:stream, s}, args), do: {:stream, subst(s, args)}
+  defp subst({:stream, s, e}, args), do: {:stream, subst(s, args), subst(e, args)}
   defp subst(other, _), do: other
 
   defp emit_let(name, :erased, _grade, _val, body, st, ind) do
@@ -1118,26 +1288,49 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp emit_let(name, lay, _grade, val, body, st, ind) do
+    saved_mode = st.mode
+    saved_expect = st.expect
+
     with {:ok, p, st} <- emit_value(val, %{st | mode: :value, expect: lay}, ind) do
+      st = %{st | mode: saved_mode, expect: saved_expect}
+
       if p.expr == :halt do
         {:ok, p, st}
       else
+        saved = st.locals
         {v, st} = if free?(name, body), do: claim_local(st, name), else: unused_local(st)
-        st = if free?(name, body), do: put_local(st, name, v, p.lay || lay), else: st
+        st = if free?(name, body), do: put_local(st, name, v, better_lay(p.lay, lay)), else: st
         line = {ind, "#{v} := #{p.expr}"}
 
         with {:ok, b, st} <- emit_tm(body, st, ind) do
-          {:ok, %{b | lines: p.lines ++ [line | b.lines]}, st}
+          {:ok, %{b | lines: p.lines ++ [line | b.lines]}, %{st | locals: saved}}
         end
       end
     end
   end
 
+  defp better_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp better_lay(:opaque, lay) when lay not in [nil, :opaque], do: lay
+  defp better_lay(nil, lay), do: lay
+  defp better_lay(play, _lay), do: play
+
+  # `letp` does not store the scrutinee's type. The scrutinee is
+  # inferred, so `wnone` and a nullary generic constructor in it have
+  # no payload of their own. Uses of the two binders under the body's
+  # expected type are that type, and the scrutinee is emitted at the
+  # pair of those uses.
   defp emit_letp(a, b, e, body, st, ind) do
-    with {:ok, p, st} <- emit_value(e, %{st | mode: :value}, ind) do
+    saved_mode = st.mode
+    saved_expect = st.expect
+    scrut_expect = letp_scrut_expect(a, b, body, saved_expect, st)
+
+    with {:ok, p, st} <- emit_value(e, %{st | mode: :value, expect: scrut_expect}, ind) do
+      st = %{st | mode: saved_mode, expect: saved_expect}
+
       if p.expr == :halt do
         {:ok, p, st}
       else
+        saved = st.locals
         {pv, st} = fresh(st, "p")
         {la, lb} = pair_halves(p.lay)
         {va, st} = if free?(a, body), do: claim_local(st, a), else: unused_local(st)
@@ -1152,7 +1345,7 @@ defmodule Muro.Emit.V.Pure do
         ]
 
         with {:ok, body_p, st} <- emit_tm(body, st, ind) do
-          {:ok, %{body_p | lines: p.lines ++ lines ++ body_p.lines}, st}
+          {:ok, %{body_p | lines: p.lines ++ lines ++ body_p.lines}, %{st | locals: saved}}
         end
       end
     end
@@ -1161,8 +1354,318 @@ defmodule Muro.Emit.V.Pure do
   defp pair_halves({:pair, a, b}), do: {a, b}
   defp pair_halves(_), do: {:opaque, :opaque}
 
+  defp letp_scrut_expect(a, b, body, expect, st) do
+    found = demand_lays(body, expect, %{}, MapSet.new(), st)
+    pair_or_nil(Map.get(found, a), Map.get(found, b))
+  end
+
+  defp pair_or_nil(nil, nil), do: nil
+  defp pair_or_nil(a, b), do: {:pair, a, b}
+
+  defp demand_lays({:var, name}, lay, acc, shadowed, st) do
+    note_lay(acc, name, lay, shadowed, st)
+  end
+
+  defp demand_lays({:pair, x, y}, {:pair, ex, ey}, acc, shadowed, st) do
+    acc = demand_lays(x, ex, acc, shadowed, st)
+    demand_lays(y, ey, acc, shadowed, st)
+  end
+
+  defp demand_lays({:pair, x, y}, _expect, acc, shadowed, st) do
+    acc = demand_lays(x, nil, acc, shadowed, st)
+    demand_lays(y, nil, acc, shadowed, st)
+  end
+
+  defp demand_lays({:let, name, lay, _grade, val, body}, expect, acc, shadowed, st) do
+    acc = demand_lays(val, lay, acc, shadowed, st)
+    demand_lays(body, expect, acc, MapSet.put(shadowed, name), st)
+  end
+
+  # A nested pair open's binders hide an outer name of the same
+  # spelling. Uses in its body type this scrutinee. The scrutinee
+  # itself is still outside those binders.
+  defp demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st) do
+    open = shadowed |> MapSet.delete(a) |> MapSet.delete(b)
+    found = demand_lays(body, expect, %{}, open, st)
+    acc = demand_lays(e, pair_or_nil(Map.get(found, a), Map.get(found, b)), acc, shadowed, st)
+    found = Map.drop(found, [a, b])
+    Map.merge(found, acc, fn _name, inner, outer -> prefer_lay(outer, inner, st) end)
+  end
+
+  defp demand_lays({:lam, name, _lay, _grade, body}, expect, acc, shadowed, st) do
+    ret =
+      case expect do
+        {:fn, _, r} -> r
+        _ -> nil
+      end
+
+    demand_lays(body, ret, acc, MapSet.put(shadowed, name), st)
+  end
+
+  defp demand_lays({:wrd, _k, :some, [arg]}, {:opt, inner}, acc, shadowed, st) do
+    demand_lays(arg, inner, acc, shadowed, st)
+  end
+
+  defp demand_lays({:wrd, _k, _op, args}, _expect, acc, shadowed, st) when is_list(args) do
+    Enum.reduce(args, acc, &demand_lays(&1, nil, &2, shadowed, st))
+  end
+
+  defp demand_lays({:call, name, args}, _expect, acc, shadowed, st) do
+    lays =
+      case Map.get(st.fun_by, name) do
+        nil -> []
+        fun -> Enum.map(fun.params, &IR.param_lay/1)
+      end
+
+    zip_demand(args, lays, acc, shadowed, st)
+  end
+
+  defp demand_lays({:con, dname, cname, args}, expect, acc, shadowed, st) do
+    lays =
+      case Map.get(st.ctors, {dname, cname}) do
+        %{fields: fields} ->
+          eargs = expect_args(expect, dname)
+          Enum.map(fields, fn %{lay: lay} -> subst(lay, eargs) end)
+
+        _ ->
+          []
+      end
+
+    zip_demand(args, lays, acc, shadowed, st)
+  end
+
+  # A pair-open binder matched here has no payload in the IR kind: a
+  # generic data scrutinee is `{:data, Name}` and an Opt scrutinee is
+  # `{:opt, :opaque}`. Arm binders, read at the motive's result type,
+  # recover `{:data, Name, args}` or `{:opt, payload}`. The motive
+  # result and any other use of the binder still win when they are
+  # more specific than that recovery.
+  defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
+    lay = binder_scrut_lay(scrut, kind, arms, expect, shadowed, st)
+    acc = demand_lays(scrut, lay, acc, shadowed, st)
+    demand_arms(arms, expect, acc, shadowed, st)
+  end
+
+  defp demand_lays({:match, scrut, arms}, expect, acc, shadowed, st) when is_list(arms) do
+    demand_lays({:match, scrut, nil, arms}, expect, acc, shadowed, st)
+  end
+
+  defp demand_lays(_tm, _expect, acc, _shadowed, _st), do: acc
+
+  defp zip_demand(args, lays, acc, shadowed, st) do
+    pad = List.duplicate(nil, max(length(args) - length(lays), 0))
+
+    args
+    |> Enum.zip(lays ++ pad)
+    |> Enum.reduce(acc, fn {arg, lay}, acc -> demand_lays(arg, lay, acc, shadowed, st) end)
+  end
+
+  defp demand_arms(arms, expect, acc, shadowed, st) do
+    Enum.reduce(arms, acc, fn {:arm, _, binders, body}, acc ->
+      sh = Enum.reduce(binders, shadowed, &MapSet.put(&2, &1))
+      demand_lays(body, expect, acc, sh, st)
+    end)
+  end
+
+  defp scrut_lay(lay) when lay in [:nat, :wbool, :string, :slice, :unit], do: lay
+  defp scrut_lay({:opt, _} = lay), do: lay
+  defp scrut_lay({:data, _, _} = lay), do: lay
+  defp scrut_lay({:data, name}) when is_binary(name), do: {:data, name}
+  defp scrut_lay(_), do: nil
+
+  # An argument-less `{:data, Name}` is a finished layout only when
+  # Name has no type parameters. A generic Name stays open so a later
+  # `{:data, Name, args}` with ground arguments can replace it.
+  defp ground_lay?(k, _st)
+       when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
+       do: true
+
+  defp ground_lay?({:opt, p}, st), do: ground_lay?(p, st)
+  defp ground_lay?({:pair, a, b}, st), do: ground_lay?(a, st) and ground_lay?(b, st)
+  defp ground_lay?({:data, n}, st) when is_binary(n), do: not generic?(n, st)
+
+  defp ground_lay?({:data, n, args}, st) when is_binary(n) and is_list(args) do
+    length(args) >= param_count(n, st) and Enum.all?(args, &ground_lay?(&1, st))
+  end
+
+  defp ground_lay?({:stream, a}, st), do: ground_lay?(a, st)
+  defp ground_lay?({:stream, a, b}, st), do: ground_lay?(a, st) and ground_lay?(b, st)
+  defp ground_lay?(_, _st), do: false
+
+  defp generic?(name, st), do: param_count(name, st) > 0
+  defp param_count(name, st), do: length(Map.get(st.tparams, name, []))
+
+  defp note_lay(acc, name, lay, shadowed, st) do
+    cond do
+      MapSet.member?(shadowed, name) ->
+        acc
+
+      not ground_lay?(lay, st) ->
+        acc
+
+      true ->
+        case Map.get(acc, name) do
+          nil -> Map.put(acc, name, lay)
+          old -> Map.put(acc, name, prefer_lay(old, lay, st))
+        end
+    end
+  end
+
+  defp prefer_lay(nil, lay, _st), do: lay
+  defp prefer_lay(lay, nil, _st), do: lay
+  defp prefer_lay(:opaque, lay, st), do: if(ground_lay?(lay, st), do: lay, else: :opaque)
+
+  defp prefer_lay(old, new, st) do
+    if refines_lay?(new, old, st), do: new, else: old
+  end
+
+  defp refines_lay?({:data, n, args}, {:data, n}, st) when is_list(args) do
+    generic?(n, st) and ground_lay?({:data, n, args}, st)
+  end
+
+  defp refines_lay?({:data, n, args}, {:data, n, old}, st)
+       when is_list(args) and is_list(old) and length(args) == length(old) do
+    pairs = Enum.zip(args, old)
+
+    Enum.any?(pairs, fn {n, o} -> refines_lay?(n, o, st) end) and
+      Enum.all?(pairs, fn {n, o} -> n == o or refines_lay?(n, o, st) end)
+  end
+
+  defp refines_lay?({:opt, n}, {:opt, o}, st) do
+    refines_lay?(n, o, st) or (o == :opaque and ground_lay?(n, st))
+  end
+
+  defp refines_lay?({:pair, a, b}, {:pair, c, d}, st) do
+    (a == c or refines_lay?(a, c, st)) and (b == d or refines_lay?(b, d, st)) and
+      (refines_lay?(a, c, st) or refines_lay?(b, d, st))
+  end
+
+  defp refines_lay?({:stream, n}, {:stream, o}, st), do: refines_lay?(n, o, st)
+
+  defp refines_lay?({:stream, a, b}, {:stream, c, d}, st) do
+    (a == c or refines_lay?(a, c, st)) and (b == d or refines_lay?(b, d, st)) and
+      (refines_lay?(a, c, st) or refines_lay?(b, d, st))
+  end
+
+  defp refines_lay?(_new, _old, _st), do: false
+
+  defp binder_scrut_lay({:var, name}, kind, arms, expect, shadowed, st) do
+    if MapSet.member?(shadowed, name) do
+      scrut_lay(kind)
+    else
+      base = scrut_lay(kind)
+
+      base
+      |> prefer_lay(arms_scrut_lay(base, arms, expect, shadowed, st), st)
+      |> prefer_lay(motive_scrut_lay(base, expect, st), st)
+    end
+  end
+
+  defp binder_scrut_lay(_scrut, kind, _arms, _expect, _shadowed, _st), do: scrut_lay(kind)
+
+  defp motive_scrut_lay(base, expect, st) do
+    if refines_lay?(expect, base, st), do: expect, else: nil
+  end
+
+  defp arms_scrut_lay({:opt, pay}, arms, expect, shadowed, st) do
+    if ground_lay?(pay, st) do
+      nil
+    else
+      case find_arm(arms, "wsome") do
+        {:arm, "wsome", [name], body} when is_binary(name) ->
+          lay = demand_lays(body, expect, %{}, shadowed, st) |> Map.get(name)
+          if ground_lay?(lay, st), do: {:opt, lay}, else: nil
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  defp arms_scrut_lay({:data, name}, arms, expect, shadowed, st) do
+    recover_data(name, [], arms, expect, shadowed, st)
+  end
+
+  defp arms_scrut_lay({:data, name, args}, arms, expect, shadowed, st) when is_list(args) do
+    recover_data(name, args, arms, expect, shadowed, st)
+  end
+
+  defp arms_scrut_lay(_kind, _arms, _expect, _shadowed, _st), do: nil
+
+  defp recover_data(name, kind_args, arms, expect, shadowed, st) do
+    k = param_count(name, st)
+
+    cond do
+      k == 0 ->
+        nil
+
+      ground_lay?({:data, name, kind_args}, st) ->
+        nil
+
+      true ->
+        solved = solve_params(name, arms, expect, shadowed, st)
+        args = Enum.map(0..(k - 1), &prefer_lay(Enum.at(kind_args, &1), Map.get(solved, &1), st))
+        if Enum.all?(args, &ground_lay?(&1, st)), do: {:data, name, args}, else: nil
+    end
+  end
+
+  defp solve_params(name, arms, expect, shadowed, st) do
+    Enum.reduce(arms, %{}, fn {:arm, cname, binders, body}, acc ->
+      case Map.get(st.ctors, {name, cname}) do
+        %{fields: fields} ->
+          found = demand_lays(body, expect, %{}, shadowed, st)
+          got = Enum.map(binders, &Map.get(found, &1))
+
+          fields
+          |> Enum.zip(got)
+          |> Enum.reduce(acc, fn
+            {%{lay: flay}, glay}, acc when glay != nil -> unify_field(flay, glay, acc, st)
+            _, acc -> acc
+          end)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp unify_field({:tparam, i}, lay, acc, st) do
+    if ground_lay?(lay, st),
+      do: Map.update(acc, i, lay, &prefer_lay(&1, lay, st)),
+      else: acc
+  end
+
+  defp unify_field({:pair, a, b}, {:pair, la, lb}, acc, st) do
+    acc = unify_field(a, la, acc, st)
+    unify_field(b, lb, acc, st)
+  end
+
+  defp unify_field({:opt, a}, {:opt, la}, acc, st), do: unify_field(a, la, acc, st)
+
+  defp unify_field({:data, n, as}, {:data, n, las}, acc, st)
+       when is_list(as) and is_list(las) do
+    as
+    |> Enum.zip(las)
+    |> Enum.reduce(acc, fn {a, la}, acc -> unify_field(a, la, acc, st) end)
+  end
+
+  defp unify_field({:stream, a}, {:stream, la}, acc, st), do: unify_field(a, la, acc, st)
+
+  defp unify_field({:stream, a, b}, {:stream, la, lb}, acc, st) do
+    acc = unify_field(a, la, acc, st)
+    unify_field(b, lb, acc, st)
+  end
+
+  defp unify_field(_field, _got, acc, _st), do: acc
+
   defp emit_match(scrut, kind, arms, st, ind) do
-    with {:ok, p, st} <- emit_value(scrut, %{st | mode: :value}, ind) do
+    saved_mode = st.mode
+    saved_expect = st.expect
+    scrut_expect = if match?({:data, _, _}, kind), do: kind, else: nil
+
+    with {:ok, p, st} <- emit_value(scrut, %{st | mode: :value, expect: scrut_expect}, ind) do
+      st = %{st | mode: saved_mode, expect: saved_expect}
+
       if p.expr == :halt do
         {:ok, p, st}
       else
@@ -1231,6 +1734,10 @@ defmodule Muro.Emit.V.Pure do
     end
   end
 
+  defp emit_match_kind(sv, lines, {:data, dname, _args}, slay, arms, st, ind) do
+    emit_match_kind(sv, lines, {:data, dname}, slay, arms, st, ind)
+  end
+
   defp emit_match_kind(sv, lines, :atom, _slay, arms, st, ind) do
     emit_data_match(sv, lines, "Atom", {:data, "Atom"}, Map.get(st.shapes, "Atom"), arms, st, ind)
   end
@@ -1243,14 +1750,26 @@ defmodule Muro.Emit.V.Pure do
 
   defp emit_if(sv, lines, cond_s, tarm, farm, st, ind, binds_of) do
     saved = st.locals
+    saved_mode = st.mode
+    saved_expect = st.expect
     {tbinds, st_t} = binds_of.(:t, st, ind + 1)
 
     with {:ok, tpart, st_t} <- arm_body(tarm, st_t, ind + 1) do
-      st_mid = %{st_t | locals: saved}
+      st_mid = %{st_t | locals: saved, mode: saved_mode, expect: saved_expect}
       {fbinds, st_f} = binds_of.(:f, st_mid, ind + 1)
 
       with {:ok, fpart, st_f} <- arm_body(farm, st_f, ind + 1) do
-        join_if(lines, cond_s, tbinds, fbinds, tpart, fpart, %{st_f | locals: saved}, ind, sv)
+        join_if(
+          lines,
+          cond_s,
+          tbinds,
+          fbinds,
+          tpart,
+          fpart,
+          %{st_f | locals: saved, mode: saved_mode, expect: saved_expect},
+          ind,
+          sv
+        )
       end
     end
   end
@@ -1302,21 +1821,38 @@ defmodule Muro.Emit.V.Pure do
     else
       {out, st} = fresh(st, "r")
       lay = arm_lay(tpart, fpart, st)
-      {ty, st} = typ(lay, st)
+      {prefix, suffix, st} = generic_sum_cast(lay, st)
 
       opened =
-        [{ind, "#{out} := if #{cond_s} {"}] ++
+        [{ind, "#{out} := #{prefix}if #{cond_s} {"}] ++
           tbinds ++
           arm_value(tpart, ind + 1) ++
           [{ind, "} else {"}] ++
           fbinds ++
           arm_value(fpart, ind + 1) ++
-          [{ind, "}"}]
+          [{ind, "}#{suffix}"}]
 
-      _ = ty
       {:ok, %{lines: lines ++ opened, expr: out, lay: lay}, st}
     end
   end
+
+  # V 0.5.3 drops the module prefix on a nested module-local type
+  # argument when `:=` infers a generic sum type from `if` or `match`.
+  # Casting the expression explicitly preserves the full type on both
+  # V 0.5.2 and V 0.5.3.
+  defp generic_sum_cast({:data, dname, args} = lay, st) when is_list(args) do
+    params = Map.get(st.tparams, dname, [])
+
+    if params != [] and length(args) >= length(params) and
+         match?({:sum, _}, Map.get(st.shapes, dname)) do
+      {ty, st} = typ(lay, st)
+      {"#{ty}(", ")", st}
+    else
+      {"", "", st}
+    end
+  end
+
+  defp generic_sum_cast(_lay, st), do: {"", "", st}
 
   defp arm_lay(%{expr: :halt}, %{lay: lay}, _st), do: lay
   defp arm_lay(%{lay: lay}, %{expr: :halt}, _st), do: lay
@@ -1333,13 +1869,18 @@ defmodule Muro.Emit.V.Pure do
 
   defp arm_body({:arm, _, _, body}, st, ind), do: emit_tm(body, st, ind)
 
+  defp emit_data_match(_sv, lines, _dname, _slay, :empty, [], st, ind) do
+    {:ok, %{lines: lines ++ [{ind, "panic('muro abort')"}], expr: :halt, lay: :never}, st}
+  end
+
   defp emit_data_match(sv, lines, dname, slay, {:struct, _v, fields}, arms, st, ind) do
     case arms do
       [{:arm, _cname, binders, body}] ->
+        saved = st.locals
         {binds, st} = bind_fields(sv, binders, fields, slay, dname, body, st, ind)
 
         with {:ok, part, st} <- emit_tm(body, st, ind) do
-          {:ok, %{part | lines: lines ++ binds ++ part.lines}, st}
+          {:ok, %{part | lines: lines ++ binds ++ part.lines}, %{st | locals: saved}}
         end
 
       _ ->
@@ -1409,7 +1950,11 @@ defmodule Muro.Emit.V.Pure do
       {:ok, %{lines: lines ++ opened, expr: :appended, lay: :slice}, %{st | locals: saved}}
     else
       {out, st} = fresh(%{st | locals: saved}, "r")
-      opened = [{ind, "#{out} := match #{sv} {"}] ++ arm_lines ++ extra ++ [{ind, "}"}]
+      {prefix, suffix, st} = generic_sum_cast(lay, st)
+
+      opened =
+        [{ind, "#{out} := #{prefix}match #{sv} {"}] ++ arm_lines ++ extra ++ [{ind, "}#{suffix}"}]
+
       {:ok, %{lines: lines ++ opened, expr: out, lay: lay}, st}
     end
   catch
@@ -1432,8 +1977,12 @@ defmodule Muro.Emit.V.Pure do
   defp pattern(st, dname, v, {:data, dname, args}, :sum) do
     params = Map.get(st.tparams, dname, [])
 
-    if params != [] and length(params) == length(args) do
-      {rendered, st} = Enum.map_reduce(args, st, fn lay, st -> typ(lay, st) end)
+    if params != [] and length(args) >= length(params) do
+      {rendered, st} =
+        args
+        |> Enum.take(length(params))
+        |> Enum.map_reduce(st, fn lay, st -> typ(lay, st) end)
+
       {"#{v}[#{Enum.join(rendered, ", ")}]", st}
     else
       {v, st}
@@ -1463,16 +2012,38 @@ defmodule Muro.Emit.V.Pure do
       end
 
     Enum.zip(binders, fields)
-    |> Enum.reduce({[], st}, fn {src, {_field, fv, lay}}, {lines, st} ->
+    |> Enum.reduce({[], st}, fn {src, %{v: fv, lay: lay, boxed: boxed}}, {lines, st} ->
       if is_binary(src) and src != "_" and free?(src, body) do
         lay = subst(lay, args)
         {v, st} = claim_local(st, src)
         st = put_local(st, src, v, lay)
-        {lines ++ [{ind, "#{v} := #{sv}.#{fv}"}], st}
+        access = if boxed, do: "#{sv}.#{fv}[0]", else: "#{sv}.#{fv}"
+        {lines ++ [{ind, "#{v} := #{access}"}], st}
       else
         {lines, st}
       end
     end)
+  end
+
+  defp emit_wrd(k, :some, [arg], st, ind) do
+    inner = opt_inner_lay(k, st.expect)
+    saved_mode = st.mode
+    saved_expect = st.expect
+
+    with {:ok, p, st} <- emit_value(arg, %{st | mode: :value, expect: inner}, ind) do
+      st = %{st | mode: saved_mode, expect: saved_expect}
+
+      if p.expr == :halt do
+        {:ok, p, st}
+      else
+        inner = better_lay(p.lay, inner)
+        {ty, st} = typ(inner, need(st, :opt))
+
+        {:ok,
+         %{lines: p.lines, expr: "MuroOpt[#{ty}]{ok: true, val: #{p.expr}}", lay: {:opt, inner}},
+         st}
+      end
+    end
   end
 
   defp emit_wrd(k, op, args, st, ind) do
@@ -1489,10 +2060,16 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp emit_list(tms, st, ind) do
+    saved_mode = st.mode
+    saved_expect = st.expect
+
     Enum.reduce_while(tms, {:ok, [], st}, fn tm, {:ok, acc, st} ->
-      case emit_value(tm, %{st | mode: :value}, ind) do
-        {:ok, p, st} -> {:cont, {:ok, acc ++ [p], st}}
-        {:error, _} = err -> {:halt, err}
+      case emit_value(tm, %{st | mode: :value, expect: nil}, ind) do
+        {:ok, p, st} ->
+          {:cont, {:ok, acc ++ [p], %{st | mode: saved_mode, expect: saved_expect}}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
   end
@@ -1501,14 +2078,13 @@ defmodule Muro.Emit.V.Pure do
   defp wrd_expr(_k, true, [], st, _ind), do: {"true", :wbool, [], st}
   defp wrd_expr(_k, false, [], st, _ind), do: {"false", :wbool, [], st}
 
+  # wnone is elaborated as {:wrd, :u8, :none, []}. That :u8 is a
+  # placeholder, not the payload kind, so the expected Opt type names
+  # the payload. A real Opt U8 still names u8 from that expected type.
   defp wrd_expr(k, :none, [], st, _ind) do
-    st = need(st, :opt)
-    {"MuroOpt[#{word_ty(k)}]{}", {:opt, word_lay(k)}, [], st}
-  end
-
-  defp wrd_expr(k, :some, [x], st, _ind) do
-    st = need(st, :opt)
-    {"MuroOpt[#{word_ty(k)}]{ok: true, val: #{x}}", {:opt, word_lay(k)}, [], st}
+    inner = none_inner(k, st.expect)
+    {ty, st} = typ(inner, need(st, :opt))
+    {"MuroOpt[#{ty}]{}", {:opt, inner}, [], st}
   end
 
   defp wrd_expr(k, {:of, _}, [n], st, _ind), do: {"#{word_ty(k)}(#{n})", word_lay(k), [], st}
@@ -1579,6 +2155,45 @@ defmodule Muro.Emit.V.Pure do
 
   defp wrd_expr(k, {:cast, _}, [x], st, _ind), do: {"#{word_ty(k)}(#{x})", word_lay(k), [], st}
   defp wrd_expr(_k, _op, _args, st, _ind), do: {"panic('muro abort')", :never, [], st}
+
+  defp none_inner(_k, {:opt, inner}), do: inner
+  defp none_inner(k, expect), do: opt_inner_lay(k, expect)
+
+  # `k` is the payload layout elaboration stored. `wnone` inside
+  # `wsome` is `{:opt, :opaque}`, which is a tuple, so the expected
+  # `Opt` has to fill every opaque spot. A concrete word kind stays
+  # that kind: the `:u8` on a bare `wnone` is handled by `none_inner`.
+  defp opt_inner_lay(k, {:opt, inner}), do: refine_lay(k, inner)
+  defp opt_inner_lay(k, _expect) when k in [:wbool, :u8, :u32, :u64, :i64], do: k
+  defp opt_inner_lay(k, _expect) when is_tuple(k) or k in [:nat, :unit, :slice, :string], do: k
+  defp opt_inner_lay(k, _expect), do: word_lay(k)
+
+  defp refine_lay(k, _) when k in [:wbool, :u8, :u32, :u64, :i64, :nat, :unit, :slice, :string],
+    do: k
+
+  defp refine_lay(:opaque, expect) when expect not in [nil, :opaque], do: expect
+  defp refine_lay({:opt, k}, {:opt, e}), do: {:opt, refine_lay(k, e)}
+
+  defp refine_lay({:pair, a, b}, {:pair, ea, eb}),
+    do: {:pair, refine_lay(a, ea), refine_lay(b, eb)}
+
+  defp refine_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+
+  defp refine_lay({:data, n, args}, {:data, n, eargs}) when is_list(args) and is_list(eargs),
+    do: {:data, n, refine_args(args, eargs)}
+
+  defp refine_lay({:stream, a}, {:stream, e}), do: {:stream, refine_lay(a, e)}
+
+  defp refine_lay({:stream, a, b}, {:stream, ea, eb}),
+    do: {:stream, refine_lay(a, ea), refine_lay(b, eb)}
+
+  defp refine_lay(k, _expect) when is_tuple(k), do: k
+  defp refine_lay(_k, expect) when expect not in [nil, :opaque], do: expect
+  defp refine_lay(k, _expect), do: k
+
+  defp refine_args([], _eargs), do: []
+  defp refine_args(args, []), do: args
+  defp refine_args([a | as], [e | es]), do: [refine_lay(a, e) | refine_args(as, es)]
 
   defp checked_word(k, op, a, b) when op in [:div, :rem] do
     sym = if op == :div, do: "/", else: "%"
@@ -1689,22 +2304,31 @@ defmodule Muro.Emit.V.Pure do
     if nothing == nil or just == nil do
       {:error, refuse(st, "unsupported")}
     else
-      with {:ok, p, st} <- emit_value(s, st, ind) do
+      saved_mode = st.mode
+      saved_expect = st.expect
+
+      with {:ok, p, st} <- emit_value(s, %{st | mode: :value, expect: :slice}, ind) do
+        st = %{st | mode: saved_mode, expect: saved_expect}
+
         if p.expr == :halt do
           {:ok, p, st}
         else
           {sv, lines, st} = as_name(p, st, ind)
           pay = {:pair, :u8, :slice}
-          forced = %{st | expect: {:data, "Maybe", [pay]}}
-          {nt, st} = generic_head(forced, nothing.v, "Maybe")
-          [{_, fv, _}] = just.fields
-          {jt, st} = generic_head(%{st | expect: {:data, "Maybe", [pay]}}, just.v, "Maybe")
+          {nt, st} = generic_head(st, nothing.v, "Maybe", [pay])
+          [%{v: fv}] = just.fields
+          {jt, st} = generic_head(st, just.v, "Maybe", [pay])
+          {mt, st} = generic_head(st, Map.fetch!(st.types, "Maybe"), "Maybe", [pay])
           {out, st} = fresh(st, "r")
 
-          expr =
-            "if #{sv}.len == 0 { #{nt}{} } else { #{jt}{#{fv}: MuroPair[u8, []u8]{fst: #{sv}[0], snd: unsafe { #{sv}[1..] }}} }"
+          more = [
+            {ind, "mut #{out} := #{mt}(#{nt}{})"},
+            {ind, "if #{sv}.len != 0 {"},
+            {ind + 1,
+             "#{out} = #{mt}(#{jt}{#{fv}: MuroPair[u8, []u8]{fst: #{sv}[0], snd: unsafe { #{sv}[1..] }}})"},
+            {ind, "}"}
+          ]
 
-          more = [{ind, "#{out} := #{expr}"}]
           {:ok, %{lines: lines ++ more, expr: out, lay: {:data, "Maybe", [pay]}}, need(st, :pair)}
         end
       end
@@ -1713,10 +2337,14 @@ defmodule Muro.Emit.V.Pure do
 
   defp emit_bfold(step, caps, z, s, st, ind) do
     cap_tms = Enum.map(caps, fn {_n, tm} -> tm end)
+    saved_mode = st.mode
+    saved_expect = st.expect
 
     with {:ok, cparts, st} <- emit_list(cap_tms, st, ind),
-         {:ok, zp, st} <- emit_value(z, %{st | mode: :value}, ind),
-         {:ok, sp, st} <- emit_value(s, %{st | mode: :value}, ind) do
+         {:ok, zp, st} <- emit_value(z, %{st | mode: :value, expect: saved_expect}, ind),
+         {:ok, sp, st} <- emit_value(s, %{st | mode: :value, expect: :slice}, ind) do
+      st = %{st | mode: saved_mode, expect: saved_expect}
+
       if Enum.any?(cparts, &(&1.expr == :halt)) or zp.expr == :halt or sp.expr == :halt do
         lines = Enum.flat_map(cparts, & &1.lines) ++ zp.lines ++ sp.lines
         {:ok, %{lines: lines, expr: :halt, lay: :never}, st}
@@ -1921,6 +2549,7 @@ defmodule Muro.Emit.V.Pure do
 
   defp helpers_src(needs) do
     parts = []
+    parts = if MapSet.member?(needs, :box), do: parts ++ [box_src()], else: parts
     parts = if MapSet.member?(needs, :nat_add), do: parts ++ [nat_add_src()], else: parts
     parts = if MapSet.member?(needs, :nat_mul), do: parts ++ [nat_mul_src()], else: parts
     parts = if MapSet.member?(needs, :str_len), do: parts ++ [str_len_src()], else: parts
@@ -1941,6 +2570,15 @@ defmodule Muro.Emit.V.Pure do
       |> Enum.map(&shift_src/1)
 
     Enum.join(parts ++ shifts, "\n\n")
+  end
+
+  defp box_src do
+    """
+    fn muro__box[T](v T) []T {
+    \treturn [v]
+    }
+    """
+    |> String.trim()
   end
 
   defp nat_add_src do
@@ -2164,8 +2802,12 @@ defmodule Muro.Emit.V.Pure do
     base = Map.fetch!(st.types, name)
     params = Map.get(st.tparams, name, [])
 
-    if params != [] and length(params) == length(args) do
-      {rendered, st} = Enum.map_reduce(args, st, fn lay, st -> typ(lay, st) end)
+    if params != [] and length(args) >= length(params) do
+      {rendered, st} =
+        args
+        |> Enum.take(length(params))
+        |> Enum.map_reduce(st, fn lay, st -> typ(lay, st) end)
+
       {"#{base}[#{Enum.join(rendered, ", ")}]", st}
     else
       {base, st}
