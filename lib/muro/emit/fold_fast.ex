@@ -444,22 +444,26 @@ defmodule Muro.Emit.FoldFast do
 
   defp stop_ex(_, _, _), do: :no
 
+  # The needle pattern is compiled once per module (`Muro.Emit.needle_pattern/1`),
+  # not on every call. `muro__st` and `accept` are in `0..7`, and every index
+  # is at most `byte_size(muro__s)`, so `bor(st, bsl(ix, 3))` fits in U64
+  # without a heap bignum mask.
   defp needle_src(arg, %{bytes: bytes, delta: delta, accept: accept}) do
-    lit = Enum.join(bytes, ", ")
+    pat = Muro.Emit.needle_pattern(bytes)
     len = length(bytes)
     tail = len - 1
 
     """
     (fn muro__s ->
       muro__n = byte_size(muro__s)
-      case :binary.match(muro__s, <<#{lit}>>) do
+      case :binary.match(muro__s, #{pat}) do
         {muro__pos, #{len}} ->
-          Bitwise.band(Bitwise.bor(#{accept}, Bitwise.bsl(muro__pos + #{len}, 3)), 0xFFFFFFFFFFFFFFFF)
+          Bitwise.bor(#{accept}, Bitwise.bsl(muro__pos + #{len}, 3))
         :nomatch ->
           muro__start = if muro__n > #{tail}, do: muro__n - #{tail}, else: 0
           muro__go = fn muro__go, muro__st, muro__i ->
             if muro__i >= muro__n do
-              Bitwise.band(Bitwise.bor(muro__st, Bitwise.bsl(muro__n, 3)), 0xFFFFFFFFFFFFFFFF)
+              Bitwise.bor(muro__st, Bitwise.bsl(muro__n, 3))
             else
               muro__b = :binary.at(muro__s, muro__i)
               muro__nx = case muro__st do
@@ -467,7 +471,7 @@ defmodule Muro.Emit.FoldFast do
                 _ -> muro__st
               end
               if muro__nx == #{accept} do
-                Bitwise.band(Bitwise.bor(#{accept}, Bitwise.bsl(muro__i + 1, 3)), 0xFFFFFFFFFFFFFFFF)
+                Bitwise.bor(#{accept}, Bitwise.bsl(muro__i + 1, 3))
               else
                 muro__go.(muro__go, muro__nx, muro__i + 1)
               end

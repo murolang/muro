@@ -5,8 +5,12 @@ defmodule Muro.EmitFoldFastTest do
 
   test "a border automaton becomes :binary.match and agrees with the byte loop" do
     src = emit!("crlf", crlf_book(), ProbeCrlfFast)
-    assert src =~ ":binary.match"
-    refute fun_src(src, "crlfFold") =~ "recur.("
+    body = fun_src(src, "crlfFold")
+    assert body =~ ":binary.match(muro__s, muro_needle_pat_0())"
+    assert src =~ "@on_load :muro_init_pats"
+    assert src =~ ":binary.compile_pattern(<<13, 10, 13, 10>>)"
+    refute body =~ "0xFFFFFFFFFFFFFFFF"
+    refute body =~ "recur.("
     [{ProbeCrlfFast, _}] = Code.compile_string(src)
 
     samples = [
@@ -147,8 +151,9 @@ defmodule Muro.EmitFoldFastTest do
     book = nn_book()
     src = emit!("nn", book, ProbeNnFast)
     body = fun_src(src, "nnFold")
-    assert body =~ ":binary.match"
-    assert body =~ "<<10, 10>>"
+    assert body =~ ":binary.match(muro__s, muro_needle_pat_0())"
+    assert src =~ ":binary.compile_pattern(<<10, 10>>)"
+    refute body =~ "0xFFFFFFFFFFFFFFFF"
     refute body =~ "recur.("
     [{ProbeNnFast, _}] = Code.compile_string(src)
 
@@ -193,8 +198,11 @@ defmodule Muro.EmitFoldFastTest do
     book = class_book()
     src = emit!("class", book, ProbeClassFast)
     assert src =~ "@muro_cls_1 [<<0>>]"
+    assert src =~ "@on_load :muro_init_pats"
+    assert src =~ "@compile {:inline, muro_cls_pat_0: 0}"
     assert src =~ "defp muro_cls_pat_0"
     assert src =~ ":binary.compile_pattern(@muro_cls_0)"
+    refute src =~ ":muro_miss"
     body = fun_src(src, "wsFold")
     assert body =~ ":binary.match(muro__bin, muro_cls_pat_0())"
     assert body =~ "Bitwise.bor"
