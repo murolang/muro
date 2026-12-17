@@ -1,0 +1,1669 @@
+-- dijkstra.muro: proved Dijkstra shortest paths on directed graphs with Nat
+-- weights, using the pairing-heap priority queue in std:pq.muro.
+--
+-- A graph is a List Edge of directed weighted edges (from, to, weight : Nat).
+-- Runs: dijkstra, shortestDist, distOf, pathWeight, edgeFrom, edgeTo,
+-- edgeWeight, and sampleGraph (keep, distEntryPair, partitionStep,
+-- partitionOut, relaxEdge, relaxOut, settleNode, stepEntry, stepPopped,
+-- dijkstraStep, and dijkstraLoop are run internal).
+--
+-- Proved theorems (checked evidence, zero axioms or holes):
+--   1. Reachability (dijkstra-reach, dijkstra-reach-spec): every node with a
+--      finite computed distance d is reachable from src via a valid path p in g
+--      whose pathWeight equals d.
+--   2. Optimality (dijkstra-optimal, dijkstra-optimal-le): for every valid path
+--      p from src to t in g, the computed distance of t is finite (just d) and
+--      satisfies Le d (pathWeight p).
+--   3. Corollaries: dijkstra-unreachable (computed distance nothing rules out
+--      every path from src to t) and dijkstra-src-zero (the source always has
+--      computed distance just 0).
+--   4. Closed computational equations on small graphs with ties, unreachable
+--      nodes, zero-weight edges, zero-weight cycles, self-loops, and parallel
+--      edges.
+
+import "std:pq.muro"
+
+-- ---------------------------------------------------------------------------
+-- Graph and result data types
+-- ---------------------------------------------------------------------------
+
+data Edge : Type where
+  edge : Π (+from : Nat) → Π (+to : Nat) → Π (+weight : Nat) → Edge
+
+data DistEntry : Type where
+  distEntry : Π (+node : Nat) → Π (+dist : Nat) → DistEntry
+
+data EdgeSplit : Type where
+  edgeSplit : List Edge → List Edge → EdgeSplit
+
+data StepRes : Type where
+  stepDone : List DistEntry → StepRes
+  stepNext : List Edge → List DistEntry → PQ Nat → StepRes
+
+-- ---------------------------------------------------------------------------
+-- Run operations (first-order and structurally recursive)
+-- ---------------------------------------------------------------------------
+
+-- Identity used to align concrete and polymorphic container layouts under the
+-- closures IR image. Reduction removes it, so proofs stay unchanged.
+def keep : run internal Π (-A : Type) → Π (x : A) → A :=
+  λ (-A : Type) → λ (x : A) → x
+
+def edgeFrom : run Π (e : Edge) → Nat :=
+  λ (e : Edge) →
+    match e motive (λ _ → Nat)
+      | edge u _ _ => u
+
+def edgeTo : run Π (e : Edge) → Nat :=
+  λ (e : Edge) →
+    match e motive (λ _ → Nat)
+      | edge _ v _ => v
+
+def edgeWeight : run Π (e : Edge) → Nat :=
+  λ (e : Edge) →
+    match e motive (λ _ → Nat)
+      | edge _ _ w => w
+
+def distEntryPair : run internal Π (e : DistEntry) → (Nat × Nat) :=
+  λ (e : DistEntry) →
+    match e motive (λ _ → (Nat × Nat))
+      | distEntry u d => (u, d)
+
+def pathWeight : run Π (p : List Edge) → Nat :=
+  λ (p : List Edge) →
+    match p motive (λ _ → Nat)
+      | nil => 0
+      | cons e rest => plus (edgeWeight e) (pathWeight rest)
+
+def distOf : run Π (+v : Nat) → Π (ds : List DistEntry) → Maybe Nat :=
+  λ (+v : Nat) → λ (ds : List DistEntry) →
+    match ds motive (λ _ → Maybe Nat)
+      | nil => nothing
+      | cons entryItem rest =>
+          let (u, d) = distEntryPair entryItem in
+          (match (compare v u) motive (λ _ → Maybe Nat)
+            | lt => distOf v rest
+            | eq => just d
+            | gt => distOf v rest)
+
+def partitionStep : run internal Π (+u : Nat) → Π (e : Edge) → Π (sp : EdgeSplit) → EdgeSplit :=
+  λ (+u : Nat) → λ (e : Edge) → λ (sp : EdgeSplit) →
+    match sp motive (λ _ → EdgeSplit)
+      | edgeSplit out keep =>
+          (match e motive (λ _ → EdgeSplit)
+            | edge a b w =>
+                (match (compare a u) motive (λ _ → EdgeSplit)
+                  | lt => edgeSplit out (cons (edge a b w) keep)
+                  | eq => edgeSplit (cons (edge a b w) out) keep
+                  | gt => edgeSplit out (cons (edge a b w) keep)))
+
+-- Partition remaining unrelaxed edges into those leaving u and all others.
+def partitionOut : run internal Π (+u : Nat) → Π (es : List Edge) → EdgeSplit :=
+  λ (+u : Nat) → λ (es : List Edge) →
+    match es motive (λ _ → EdgeSplit)
+      | nil => edgeSplit nil nil
+      | cons e rest => partitionStep u e (partitionOut u rest)
+
+def relaxEdge : run internal Π (+d : Nat) → Π (e : Edge) → Π (q : PQ Nat) → PQ Nat :=
+  λ (+d : Nat) → λ (e : Edge) → λ (q : PQ Nat) →
+    match e motive (λ _ → PQ Nat)
+      | edge _ to w => keep (PQ Nat) (insert Nat (plus d w) to (keep (PQ Nat) q))
+
+-- Push candidate distances (d + w, to) for every outgoing edge of a newly
+-- settled node into the pairing-heap frontier.
+def relaxOut : run internal Π (+d : Nat) → Π (out : List Edge) → Π (q : PQ Nat) → PQ Nat :=
+  λ (+d : Nat) → λ (out : List Edge) → λ (q : PQ Nat) →
+    match out motive (λ _ → PQ Nat)
+      | nil => q
+      | cons e rest => relaxOut d rest (relaxEdge d e q)
+
+-- Process one popped frontier entry (d, u): skip if already settled, otherwise
+-- settle u at distance d and relax all outgoing edges of u from rem.
+def settleNode : run internal Π (+d : Nat) → Π (+u : Nat) →
+                              Π (rem : List Edge) → Π (+settled : List DistEntry) →
+                              Π (q1 : PQ Nat) → StepRes :=
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (rem : List Edge) → λ (+settled : List DistEntry) → λ (q1 : PQ Nat) →
+    match (distOf u settled) motive (λ _ → StepRes)
+      | nothing =>
+          (match (partitionOut u rem) motive (λ _ → StepRes)
+            | edgeSplit out rem1 =>
+                stepNext rem1 (cons (distEntry u d) settled) (relaxOut d out q1))
+      | just _ => stepNext rem settled q1
+
+def stepEntry : run internal Π (e : Entry Nat) → Π (rem : List Edge) →
+                             Π (+settled : List DistEntry) → Π (q1 : PQ Nat) → StepRes :=
+  λ (e : Entry Nat) → λ (rem : List Edge) → λ (+settled : List DistEntry) → λ (q1 : PQ Nat) →
+    match e motive (λ _ → StepRes)
+      | entry d u => settleNode d u rem settled q1
+
+def stepPopped : run internal Π (p : Entry Nat × PQ Nat) → Π (rem : List Edge) →
+                              Π (+settled : List DistEntry) → StepRes :=
+  λ (p : Entry Nat × PQ Nat) → λ (rem : List Edge) → λ (+settled : List DistEntry) →
+    let (e, q1) = p in
+    stepEntry e rem settled q1
+
+def dijkstraStep : run internal Π (rem : List Edge) → Π (+settled : List DistEntry) →
+                                Π (q : PQ Nat) → StepRes :=
+  λ (rem : List Edge) → λ (+settled : List DistEntry) → λ (q : PQ Nat) →
+    match (popMin Nat (keep (PQ Nat) q)) motive (λ _ → StepRes)
+      | nothing => stepDone settled
+      | just p => stepPopped p rem settled
+
+-- Structurally recursive Dijkstra loop. The potential (size q + length rem)
+-- drops by 1 on every popMin step, so fuel = suc (length g) always drains q.
+def dijkstraLoop : run internal Π (fuel : Nat) → Π (rem : List Edge) →
+                                Π (+settled : List DistEntry) → Π (q : PQ Nat) →
+                                List DistEntry :=
+  λ (fuel : Nat) → λ (rem : List Edge) → λ (+settled : List DistEntry) → λ (q : PQ Nat) →
+    match fuel motive (λ _ → List DistEntry)
+      | 0 => settled
+      | suc fuel1 =>
+          (match (dijkstraStep rem settled q) motive (λ _ → List DistEntry)
+            | stepDone res => res
+            | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1)
+
+def dijkstra : run Π (+g : List Edge) → Π (+src : Nat) → List DistEntry :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    dijkstraLoop (suc (length Edge (keep (List Edge) g))) g nil
+      (keep (PQ Nat) (insert Nat 0 src (empty Nat)))
+
+def shortestDist : run Π (+g : List Edge) → Π (+src : Nat) → Π (+target : Nat) → Maybe Nat :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+target : Nat) →
+    distOf target (dijkstra g src)
+
+-- ---------------------------------------------------------------------------
+-- Specifications
+-- ---------------------------------------------------------------------------
+
+-- p is a valid directed path in graph g from u to v.
+def IsPath : spec Π (g : List Edge) → Π (u : Nat) → Π (v : Nat) → Π (p : List Edge) → Type :=
+  λ (g : List Edge) → λ (u : Nat) → λ (v : Nat) → λ (p : List Edge) →
+    match p motive (λ _ → Type)
+      | nil => {u ≡ v : Nat}
+      | cons e rest =>
+          (match e motive (λ _ → Type)
+            | edge a b w =>
+                {u ≡ a : Nat} × (Elem Edge (edge a b w) g × IsPath g b v rest))
+
+-- Impredicative constructive witness that some valid path in g runs from u to v
+-- with total pathWeight equal to d.
+def HasPath : spec Π (g : List Edge) → Π (u : Nat) → Π (v : Nat) → Π (d : Nat) → Type :=
+  λ (g : List Edge) → λ (u : Nat) → λ (v : Nat) → λ (d : Nat) →
+    Π (-R : Type) →
+    (Π (p : List Edge) → Π (_ : IsPath g u v p) → Π (_ : {pathWeight p ≡ d : Nat}) → R) →
+    R
+
+-- Extended-Nat inequality: m (where nothing is infinity) is at most finite w.
+def DistLe : spec Π (m : Maybe Nat) → Π (w : Nat) → Type :=
+  λ (m : Maybe Nat) → λ (w : Nat) →
+    match m motive (λ _ → Type)
+      | nothing => Empty
+      | just d => Le d w
+
+-- Reachability specification for a computed distance.
+def ReachSpec : spec Π (g : List Edge) → Π (src : Nat) → Π (v : Nat) → Π (m : Maybe Nat) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (v : Nat) → λ (m : Maybe Nat) →
+    match m motive (λ _ → Type)
+      | nothing => Unit
+      | just d => HasPath g src v d
+
+-- Every edge in rem belongs to g.
+def RemSub : spec Π (g : List Edge) → Π (rem : List Edge) → Type :=
+  λ (g : List Edge) → λ (rem : List Edge) →
+    Π (+e : Edge) → Π (_ : Elem Edge e rem) → Elem Edge e g
+
+-- Every edge in g leaving an unsettled node is still in rem.
+def RemCovers : spec Π (g : List Edge) → Π (settled : List DistEntry) → Π (rem : List Edge) → Type :=
+  λ (g : List Edge) → λ (settled : List DistEntry) → λ (rem : List Edge) →
+    Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+    Π (_ : Elem Edge (edge a b w) g) →
+    Π (_ : {distOf a settled ≡ nothing : Maybe Nat}) →
+    Elem Edge (edge a b w) rem
+
+-- Every settled node has a valid path from src of its computed distance.
+def ReachSettled : spec Π (g : List Edge) → Π (src : Nat) → Π (settled : List DistEntry) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (settled : List DistEntry) →
+    Π (+v : Nat) → Π (+d : Nat) →
+    Π (_ : {distOf v settled ≡ just d : Maybe Nat}) →
+    HasPath g src v d
+
+-- Every queued entry (k, v) has a valid path from src to v of weight k.
+def ReachQueue : spec Π (g : List Edge) → Π (src : Nat) → Π (q : PQ Nat) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (q : PQ Nat) →
+    Π (+e : Entry Nat) →
+    Π (_ : Elem (Entry Nat) e (toList Nat q)) →
+    HasPath g src (entryVal Nat e) (entryKey Nat e)
+
+-- Every settled distance is at most every key remaining in the priority queue.
+def SettledLeQueue : spec Π (settled : List DistEntry) → Π (q : PQ Nat) → Type :=
+  λ (settled : List DistEntry) → λ (q : PQ Nat) →
+    Π (+v : Nat) → Π (+dv : Nat) →
+    Π (_ : {distOf v settled ≡ just dv : Maybe Nat}) →
+    Π (+e : Entry Nat) →
+    Π (_ : Elem (Entry Nat) e (toList Nat q)) →
+    Le dv (entryKey Nat e)
+
+-- There is an entry for node b in q with priority at most bound.
+def QueueHasLe : spec Π (q : PQ Nat) → Π (b : Nat) → Π (bound : Nat) → Type :=
+  λ (q : PQ Nat) → λ (b : Nat) → λ (bound : Nat) →
+    Π (-R : Type) →
+    (Π (+e : Entry Nat) →
+     Π (_ : Elem (Entry Nat) e (toList Nat q)) →
+     Π (_ : {entryVal Nat e ≡ b : Nat}) →
+     Π (_ : Le (entryKey Nat e) bound) → R) →
+    R
+
+-- Either b is settled with distance at most bound, or q has an entry for b
+-- with key at most bound.
+def CoveredBy : spec Π (settled : List DistEntry) → Π (q : PQ Nat) →
+                     Π (b : Nat) → Π (bound : Nat) → Type :=
+  λ (settled : List DistEntry) → λ (q : PQ Nat) → λ (b : Nat) → λ (bound : Nat) →
+    Or (DistLe (distOf b settled) bound) (QueueHasLe q b bound)
+
+-- Every edge leaving a settled node has its target covered at dist(a) + w.
+def FrontierInv : spec Π (g : List Edge) → Π (settled : List DistEntry) → Π (q : PQ Nat) → Type :=
+  λ (g : List Edge) → λ (settled : List DistEntry) → λ (q : PQ Nat) →
+    Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) → Π (+da : Nat) →
+    Π (_ : Elem Edge (edge a b w) g) →
+    Π (_ : {distOf a settled ≡ just da : Maybe Nat}) →
+    CoveredBy settled q b (plus da w)
+
+-- Full Dijkstra loop invariant.
+def DijkstraInv : spec Π (g : List Edge) → Π (src : Nat) →
+                       Π (settled : List DistEntry) → Π (rem : List Edge) →
+                       Π (q : PQ Nat) → Type :=
+  λ (g : List Edge) → λ (src : Nat) →
+  λ (settled : List DistEntry) → λ (rem : List Edge) → λ (q : PQ Nat) →
+    PQInv Nat q ×
+    (RemSub g rem ×
+     (RemCovers g settled rem ×
+      (ReachSettled g src settled ×
+       (ReachQueue g src q ×
+        (SettledLeQueue settled q ×
+         (CoveredBy settled q src 0 ×
+          FrontierInv g settled q))))))
+
+-- Triangle inequality on the final distance table.
+def TriangleInv : spec Π (g : List Edge) → Π (settled : List DistEntry) → Type :=
+  λ (g : List Edge) → λ (settled : List DistEntry) →
+    Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) → Π (+da : Nat) →
+    Π (_ : Elem Edge (edge a b w) g) →
+    Π (_ : {distOf a settled ≡ just da : Maybe Nat}) →
+    DistLe (distOf b settled) (plus da w)
+
+-- Final postcondition once the priority queue is empty.
+def FinalInv : spec Π (g : List Edge) → Π (src : Nat) → Π (settled : List DistEntry) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (settled : List DistEntry) →
+    ReachSettled g src settled × (DistLe (distOf src settled) 0 × TriangleInv g settled)
+
+-- Specification of partitionOut u es.
+def PartitionSpec : spec Π (+u : Nat) → Π (es : List Edge) → Π (sp : EdgeSplit) → Type :=
+  λ (+u : Nat) → λ (es : List Edge) → λ (sp : EdgeSplit) →
+    match sp motive (λ _ → Type)
+      | edgeSplit out rem1 =>
+          {plus (length Edge out) (length Edge rem1) ≡ length Edge es : Nat} ×
+          ((Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+            Π (_ : Elem Edge (edge a b w) out) →
+            Elem Edge (edge a b w) es × {a ≡ u : Nat}) ×
+           ((Π (e : Edge) → Π (_ : Elem Edge e rem1) → Elem Edge e es) ×
+            ((Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+              Π (_ : Elem Edge (edge a b w) es) → Π (_ : {a ≡ u : Nat}) →
+              Elem Edge (edge a b w) out) ×
+             (Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+              Π (_ : Elem Edge (edge a b w) es) → Π (_ : {a ≡ u : Nat} → Empty) →
+              Elem Edge (edge a b w) rem1))))
+
+-- Witness that an entry e was inserted by relaxOut d out.
+def FromOut : spec Π (+d : Nat) → Π (out : List Edge) → Π (e : Entry Nat) → Type :=
+  λ (+d : Nat) → λ (out : List Edge) → λ (e : Entry Nat) →
+    Π (-R : Type) →
+    (Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+     Π (_ : Elem Edge (edge a b w) out) →
+     Π (_ : {e ≡ entry (plus d w) b : Entry Nat}) → R) →
+    R
+
+-- What one step of dijkstraStep preserves for remaining budget k.
+def StepResOk : spec Π (g : List Edge) → Π (src : Nat) → Π (k : Nat) → Π (res : StepRes) → Type :=
+  λ (g : List Edge) → λ (src : Nat) → λ (k : Nat) → λ (res : StepRes) →
+    match res motive (λ _ → Type)
+      | stepDone settled => FinalInv g src settled
+      | stepNext rem1 settled1 q1 =>
+          DijkstraInv g src settled1 rem1 q1 ×
+          Le (plus (size Nat q1) (length Edge rem1)) k
+
+-- ---------------------------------------------------------------------------
+-- Basic Nat, Ordering, Edge, Entry, and DistLe helpers
+-- ---------------------------------------------------------------------------
+
+def plus-zero : evidence Π (n : Nat) → {plus n 0 ≡ n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {plus x 0 ≡ x : Nat})
+      | 0 => refl
+      | suc n1 =>
+          rewrite (plus-zero n1) motive (λ z → {suc z ≡ suc n1 : Nat}) in
+          refl
+
+def plus-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          {plus (plus a b) c ≡ plus a (plus b c) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    match a motive (λ (x : Nat) → {plus (plus x b) c ≡ plus x (plus b c) : Nat})
+      | 0 => refl
+      | suc a1 =>
+          rewrite (plus-assoc a1 b c) motive (λ z → {suc z ≡ suc (plus a1 (plus b c)) : Nat}) in
+          refl
+
+def le-irrefl : evidence Π (n : Nat) → Π (_ : Le (suc n) n) → Empty :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Π (_ : Le (suc x) x) → Empty)
+      | 0 => λ (h : Empty) → h
+      | suc n1 => λ (h : Le (suc n1) n1) → le-irrefl n1 h
+
+def le-zero-eq : evidence Π (n : Nat) → Π (_ : Le n 0) → {n ≡ 0 : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Π (_ : Le x 0) → {x ≡ 0 : Nat})
+      | 0 => λ (_ : Unit) → refl
+      | suc n1 => λ (h : Empty) → matchEmpty h motive (λ _ → {suc n1 ≡ 0 : Nat})
+
+def le-plus-zero-left : evidence Π (a : Nat) → Π (b : Nat) →
+                                 Π (_ : Le (plus a b) 0) → {a ≡ 0 : Nat} :=
+  λ (a : Nat) → λ (b : Nat) →
+    match a motive (λ (x : Nat) → Π (_ : Le (plus x b) 0) → {x ≡ 0 : Nat})
+      | 0 => λ (_ : Le b 0) → refl
+      | suc a1 => λ (h : Empty) → matchEmpty h motive (λ _ → {suc a1 ≡ 0 : Nat})
+
+def eq-trans : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) → Π (-z : A) →
+                        Π (_ : {x ≡ y : A}) → Π (_ : {y ≡ z : A}) → {x ≡ z : A} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) → λ (-z : A) →
+  λ (xy : {x ≡ y : A}) → λ (yz : {y ≡ z : A}) →
+    rewrite xy motive (λ w → {w ≡ z : A}) in yz
+
+def compare-refl : evidence Π (n : Nat) → {compare n n ≡ eq : Ordering} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {compare x x ≡ eq : Ordering})
+      | 0 => refl
+      | suc n1 => compare-refl n1
+
+def edge-inj-from : evidence Π (+a1 : Nat) → Π (+b1 : Nat) → Π (+w1 : Nat) →
+                             Π (+a2 : Nat) → Π (+b2 : Nat) → Π (+w2 : Nat) →
+                             Π (_ : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+                             {a1 ≡ a2 : Nat} :=
+  λ (+a1 : Nat) → λ (+b1 : Nat) → λ (+w1 : Nat) →
+  λ (+a2 : Nat) → λ (+b2 : Nat) → λ (+w2 : Nat) →
+  λ (eq : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+    cong Edge Nat edgeFrom (edge a1 b1 w1) (edge a2 b2 w2) eq
+
+def edge-inj-to : evidence Π (+a1 : Nat) → Π (+b1 : Nat) → Π (+w1 : Nat) →
+                           Π (+a2 : Nat) → Π (+b2 : Nat) → Π (+w2 : Nat) →
+                           Π (_ : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+                           {b1 ≡ b2 : Nat} :=
+  λ (+a1 : Nat) → λ (+b1 : Nat) → λ (+w1 : Nat) →
+  λ (+a2 : Nat) → λ (+b2 : Nat) → λ (+w2 : Nat) →
+  λ (eq : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+    cong Edge Nat edgeTo (edge a1 b1 w1) (edge a2 b2 w2) eq
+
+def edge-inj-weight : evidence Π (+a1 : Nat) → Π (+b1 : Nat) → Π (+w1 : Nat) →
+                               Π (+a2 : Nat) → Π (+b2 : Nat) → Π (+w2 : Nat) →
+                               Π (_ : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+                               {w1 ≡ w2 : Nat} :=
+  λ (+a1 : Nat) → λ (+b1 : Nat) → λ (+w1 : Nat) →
+  λ (+a2 : Nat) → λ (+b2 : Nat) → λ (+w2 : Nat) →
+  λ (eq : {edge a1 b1 w1 ≡ edge a2 b2 w2 : Edge}) →
+    cong Edge Nat edgeWeight (edge a1 b1 w1) (edge a2 b2 w2) eq
+
+def distOf-cons-eq : evidence Π (+u : Nat) → Π (+d : Nat) → Π (ds : List DistEntry) →
+                              {distOf u (cons (distEntry u d) ds) ≡ just d : Maybe Nat} :=
+  λ (+u : Nat) → λ (+d : Nat) → λ (ds : List DistEntry) →
+    rewrite (compare-refl u)
+      motive (λ o → {(match o motive (λ _ → Maybe Nat)
+                        | lt => distOf u ds
+                        | eq => just d
+                        | gt => distOf u ds) ≡ just d : Maybe Nat}) in
+    refl
+
+def distOf-cons-neq : evidence Π (+v : Nat) → Π (+u : Nat) → Π (+d : Nat) → Π (ds : List DistEntry) →
+                               Π (_ : {v ≡ u : Nat} → Empty) →
+                               {distOf v (cons (distEntry u d) ds) ≡ distOf v ds : Maybe Nat} :=
+  λ (+v : Nat) → λ (+u : Nat) → λ (+d : Nat) → λ (ds : List DistEntry) →
+  λ (neq : {v ≡ u : Nat} → Empty) →
+    (match (compare v u) motive (λ (o : Ordering) →
+       Π (_ : CompareAt v u o) →
+       {(match o motive (λ _ → Maybe Nat)
+           | lt => distOf v ds
+           | eq => just d
+           | gt => distOf v ds) ≡ distOf v ds : Maybe Nat})
+      | lt => λ (_ : Le (suc v) u) → refl
+      | eq => λ (h : {v ≡ u : Nat}) →
+          matchEmpty (neq h) motive (λ _ → {just d ≡ distOf v ds : Maybe Nat})
+      | gt => λ (_ : Le (suc u) v) → refl)
+      (compare-sound v u)
+
+def distOf-cons-keep : evidence Π (+v : Nat) → Π (+dv : Nat) → Π (+u : Nat) → Π (+d : Nat) →
+                                Π (+ds : List DistEntry) →
+                                Π (_ : {distOf u ds ≡ nothing : Maybe Nat}) →
+                                Π (_ : {distOf v ds ≡ just dv : Maybe Nat}) →
+                                {distOf v (cons (distEntry u d) ds) ≡ just dv : Maybe Nat} :=
+  λ (+v : Nat) → λ (+dv : Nat) → λ (+u : Nat) → λ (+d : Nat) →
+  λ (+ds : List DistEntry) →
+  λ (un : {distOf u ds ≡ nothing : Maybe Nat}) →
+  λ (vj : {distOf v ds ≡ just dv : Maybe Nat}) →
+    rewrite (distOf-cons-neq v u d ds
+              (λ (vu : {v ≡ u : Nat}) →
+                pq-nothing-not-just Nat dv
+                  (rewrite (sym (Maybe Nat) (distOf u ds) nothing un)
+                     motive (λ m → {m ≡ just dv : Maybe Nat}) in
+                   rewrite (sym Nat v u vu)
+                     motive (λ z → {distOf z ds ≡ just dv : Maybe Nat}) in
+                   vj)))
+      motive (λ m → {m ≡ just dv : Maybe Nat}) in
+    vj
+
+def distLe-mono : evidence Π (m : Maybe Nat) → Π (+a : Nat) → Π (+b : Nat) →
+                           Π (_ : Le a b) → Π (_ : DistLe m a) → DistLe m b :=
+  λ (m : Maybe Nat) → λ (+a : Nat) → λ (+b : Nat) → λ (ab : Le a b) →
+    match m motive (λ (x : Maybe Nat) → Π (_ : DistLe x a) → DistLe x b)
+      | nothing => λ (e : Empty) → e
+      | just d => λ (da : Le d a) → le-trans d a b da ab
+
+def distLe-extract : evidence Π (+m : Maybe Nat) → Π (+bound : Nat) →
+                              Π (_ : DistLe m bound) →
+                              Π (-R : Type) →
+                              (Π (+d : Nat) → Π (_ : {m ≡ just d : Maybe Nat}) → Π (_ : Le d bound) → R) →
+                              R :=
+  λ (+m : Maybe Nat) → λ (+bound : Nat) →
+    match m motive (λ (x : Maybe Nat) →
+      Π (_ : DistLe x bound) →
+      Π (-R : Type) →
+      (Π (+d : Nat) → Π (_ : {x ≡ just d : Maybe Nat}) → Π (_ : Le d bound) → R) → R)
+      | nothing => λ (e : Empty) → λ (-R : Type) →
+          λ (_ : Π (+d : Nat) → Π (_ : {nothing ≡ just d : Maybe Nat}) → Π (_ : Le d bound) → R) →
+            matchEmpty e motive (λ _ → R)
+      | just d => λ (db : Le d bound) → λ (-R : Type) →
+          λ (k : Π (+x : Nat) → Π (_ : {just d ≡ just x : Maybe Nat}) → Π (_ : Le x bound) → R) →
+            k d refl db
+
+def distLe-cons-keep : evidence Π (+v : Nat) → Π (+u : Nat) → Π (+d : Nat) →
+                                Π (+ds : List DistEntry) → Π (+bound : Nat) →
+                                Π (_ : {distOf u ds ≡ nothing : Maybe Nat}) →
+                                Π (_ : DistLe (distOf v ds) bound) →
+                                DistLe (distOf v (cons (distEntry u d) ds)) bound :=
+  λ (+v : Nat) → λ (+u : Nat) → λ (+d : Nat) →
+  λ (+ds : List DistEntry) → λ (+bound : Nat) →
+  λ (un : {distOf u ds ≡ nothing : Maybe Nat}) →
+  λ (dl : DistLe (distOf v ds) bound) →
+    distLe-extract (distOf v ds) bound dl
+      (DistLe (distOf v (cons (distEntry u d) ds)) bound)
+      (λ (+dv : Nat) → λ (eq : {distOf v ds ≡ just dv : Maybe Nat}) → λ (le : Le dv bound) →
+        rewrite (distOf-cons-keep v dv u d ds un eq)
+          motive (λ m → DistLe m bound) in
+        le)
+
+def size-zero-toList-nil : evidence Π (+q : PQ Nat) →
+                                    Π (_ : {size Nat q ≡ 0 : Nat}) →
+                                    {toList Nat q ≡ nil : List (Entry Nat)} :=
+  λ (+q : PQ Nat) →
+    match q motive (λ (t : PQ Nat) → Π (_ : {size Nat t ≡ 0 : Nat}) → {toList Nat t ≡ nil : List (Entry Nat)})
+      | pqEmpty => λ (_ : {0 ≡ 0 : Nat}) → refl
+      | pqNode k v c s => λ (eq : {suc (plus (size Nat c) (size Nat s)) ≡ 0 : Nat}) →
+          matchEmpty
+            (pq-zero-not-suc (plus (size Nat c) (size Nat s))
+              (sym Nat (suc (plus (size Nat c) (size Nat s))) 0 eq))
+            motive (λ _ → {toList Nat (pqNode k v c s) ≡ nil : List (Entry Nat)})
+
+-- ---------------------------------------------------------------------------
+-- Path construction and HasPath lemmas (proof-only)
+-- ---------------------------------------------------------------------------
+
+def snocEdge : evidence Π (p : List Edge) → Π (+e : Edge) → List Edge :=
+  λ (p : List Edge) → λ (+e : Edge) →
+    match p motive (λ _ → List Edge)
+      | nil => cons e nil
+      | cons x rest => cons x (snocEdge rest e)
+
+def pathWeight-snoc : evidence Π (p : List Edge) → Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                               {pathWeight (snocEdge p (edge a b w)) ≡ plus (pathWeight p) w : Nat} :=
+  λ (p : List Edge) → λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+    match p motive (λ (xs : List Edge) →
+      {pathWeight (snocEdge xs (edge a b w)) ≡ plus (pathWeight xs) w : Nat})
+      | nil => plus-zero w
+      | cons e rest =>
+          (match e motive (λ (hd : Edge) →
+             {pathWeight (snocEdge (cons hd rest) (edge a b w)) ≡ plus (pathWeight (cons hd rest)) w : Nat})
+            | edge u1 v1 w1 =>
+                rewrite (pathWeight-snoc rest a b w)
+                  motive (λ z → {plus w1 z ≡ plus (plus w1 (pathWeight rest)) w : Nat}) in
+                sym Nat (plus (plus w1 (pathWeight rest)) w) (plus w1 (plus (pathWeight rest) w))
+                  (plus-assoc w1 (pathWeight rest) w))
+
+def isPath-snoc : evidence Π (+g : List Edge) → Π (+u : Nat) → Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                           Π (p : List Edge) →
+                           Π (_ : IsPath g u a p) →
+                           Π (_ : Elem Edge (edge a b w) g) →
+                           IsPath g u b (snocEdge p (edge a b w)) :=
+  λ (+g : List Edge) → λ (+u : Nat) → λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+  λ (p : List Edge) →
+    (match p motive (λ (xs : List Edge) →
+       Π (+st : Nat) → Π (_ : IsPath g st a xs) →
+       Π (_ : Elem Edge (edge a b w) g) →
+       IsPath g st b (snocEdge xs (edge a b w)))
+      | nil => λ (+st : Nat) → λ (eq : {st ≡ a : Nat}) → λ (inG : Elem Edge (edge a b w) g) →
+          (eq, (inG, refl))
+      | cons e rest => λ (+st : Nat) →
+          (match e motive (λ (hd : Edge) →
+             Π (_ : IsPath g st a (cons hd rest)) →
+             Π (_ : Elem Edge (edge a b w) g) →
+             IsPath g st b (cons hd (snocEdge rest (edge a b w))))
+            | edge u1 v1 w1 =>
+                λ (hp : {st ≡ u1 : Nat} × (Elem Edge (edge u1 v1 w1) g × IsPath g v1 a rest)) →
+                λ (inG : Elem Edge (edge a b w) g) →
+                  let (eqSt, tailPair) = hp in
+                  let (inG1, restPath) = tailPair in
+                  (eqSt, (inG1, isPath-snoc g v1 a b w rest restPath inG))))
+      u
+
+def hasPath-nil : evidence Π (+g : List Edge) → Π (+v : Nat) → HasPath g v v 0 :=
+  λ (+g : List Edge) → λ (+v : Nat) →
+  λ (-R : Type) →
+  λ (k : Π (p : List Edge) → Π (_ : IsPath g v v p) → Π (_ : {pathWeight p ≡ 0 : Nat}) → R) →
+    k nil refl refl
+
+def hasPath-snoc : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+u : Nat) → Π (+v : Nat) →
+                            Π (+d : Nat) → Π (+w : Nat) →
+                            Π (_ : HasPath g src u d) →
+                            Π (_ : Elem Edge (edge u v w) g) →
+                            HasPath g src v (plus d w) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+u : Nat) → λ (+v : Nat) →
+  λ (+d : Nat) → λ (+w : Nat) →
+  λ (hp : HasPath g src u d) → λ (inG : Elem Edge (edge u v w) g) →
+  λ (-R : Type) →
+  λ (k : Π (q : List Edge) → Π (_ : IsPath g src v q) → Π (_ : {pathWeight q ≡ plus d w : Nat}) → R) →
+    hp R (λ (p : List Edge) → λ (ip : IsPath g src u p) → λ (wp : {pathWeight p ≡ d : Nat}) →
+      k (snocEdge p (edge u v w))
+        (isPath-snoc g src u v w p ip inG)
+        (rewrite (pathWeight-snoc p u v w)
+           motive (λ z → {z ≡ plus d w : Nat}) in
+         rewrite wp motive (λ z → {plus z w ≡ plus d w : Nat}) in
+         refl))
+
+-- ---------------------------------------------------------------------------
+-- partitionOut proofs
+-- ---------------------------------------------------------------------------
+
+def partitionOut-spec : evidence Π (+u : Nat) → Π (es : List Edge) →
+                                 PartitionSpec u es (partitionOut u es) :=
+  λ (+u : Nat) → λ (es : List Edge) →
+    match es motive (λ (xs : List Edge) → PartitionSpec u xs (partitionOut u xs))
+      | nil =>
+          (refl,
+           ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (el : Empty) →
+               matchEmpty el motive (λ _ → Elem Edge (edge a b w) nil × {a ≡ u : Nat})),
+            ((λ (e : Edge) → λ (el : Empty) → el),
+             ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (el : Empty) → λ (_ : {a ≡ u : Nat}) → el),
+              (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (el : Empty) → λ (_ : {a ≡ u : Nat} → Empty) → el)))))
+      | cons e rest =>
+          (match (partitionOut u rest) motive (λ (sp : EdgeSplit) →
+             Π (_ : PartitionSpec u rest sp) →
+             PartitionSpec u (cons e rest)
+               (match sp motive (λ _ → EdgeSplit)
+                 | edgeSplit out keep =>
+                     (match e motive (λ _ → EdgeSplit)
+                       | edge a b w =>
+                           (match (compare a u) motive (λ _ → EdgeSplit)
+                             | lt => edgeSplit out (cons (edge a b w) keep)
+                             | eq => edgeSplit (cons (edge a b w) out) keep
+                             | gt => edgeSplit out (cons (edge a b w) keep)))))
+            | edgeSplit out keep =>
+                λ (ih : {plus (length Edge out) (length Edge keep) ≡ length Edge rest : Nat} ×
+                        ((Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                          Π (_ : Elem Edge (edge a b w) out) →
+                          Elem Edge (edge a b w) rest × {a ≡ u : Nat}) ×
+                         ((Π (x : Edge) → Π (_ : Elem Edge x keep) → Elem Edge x rest) ×
+                          ((Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                            Π (_ : Elem Edge (edge a b w) rest) → Π (_ : {a ≡ u : Nat}) →
+                            Elem Edge (edge a b w) out) ×
+                           (Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                            Π (_ : Elem Edge (edge a b w) rest) → Π (_ : {a ≡ u : Nat} → Empty) →
+                            Elem Edge (edge a b w) keep))))) →
+                  let (ihLen, ih1) = ih in
+                  let (ihOut, ih2) = ih1 in
+                  let (ihKeep, ih3) = ih2 in
+                  let (ihToOut, ihToKeep) = ih3 in
+                  (match e motive (λ (hd : Edge) →
+                     PartitionSpec u (cons hd rest)
+                       (match hd motive (λ _ → EdgeSplit)
+                         | edge a b w =>
+                             (match (compare a u) motive (λ _ → EdgeSplit)
+                               | lt => edgeSplit out (cons (edge a b w) keep)
+                               | eq => edgeSplit (cons (edge a b w) out) keep
+                               | gt => edgeSplit out (cons (edge a b w) keep))))
+                    | edge a0 b0 w0 =>
+                        (match (compare a0 u) motive (λ (o : Ordering) →
+                           Π (_ : CompareAt a0 u o) →
+                           PartitionSpec u (cons (edge a0 b0 w0) rest)
+                             (match o motive (λ _ → EdgeSplit)
+                               | lt => edgeSplit out (cons (edge a0 b0 w0) keep)
+                               | eq => edgeSplit (cons (edge a0 b0 w0) out) keep
+                               | gt => edgeSplit out (cons (edge a0 b0 w0) keep)))
+                          | lt => λ (hlt : Le (suc a0) u) →
+                              ((rewrite (plus_suc (length Edge out) (length Edge keep))
+                                  motive (λ z → {z ≡ suc (length Edge rest) : Nat}) in
+                                cong Nat Nat (λ (n : Nat) → suc n)
+                                  (plus (length Edge out) (length Edge keep)) (length Edge rest) ihLen),
+                               ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                 λ (el : Elem Edge (edge a b w) out) →
+                                   let (inR, au) = ihOut a b w el in
+                                   (no inR, au)),
+                                ((λ (x : Edge) → λ (el : Or {x ≡ edge a0 b0 w0 : Edge} (Elem Edge x keep)) →
+                                    match el motive (λ _ → Elem Edge x (cons (edge a0 b0 w0) rest))
+                                      | yes eq => yes eq
+                                      | no tl => no (ihKeep x tl)),
+                                 ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (au : {a ≡ u : Nat}) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) out)
+                                       | yes eq =>
+                                           matchEmpty
+                                             (le-irrefl u
+                                               (rewrite (sym Nat a u au)
+                                                  motive (λ z → Le (suc z) u) in
+                                                rewrite (edge-inj-from a b w a0 b0 w0 eq)
+                                                  motive (λ z → Le (suc z) u) in
+                                                hlt))
+                                             motive (λ _ → Elem Edge (edge a b w) out)
+                                       | no tl => ihToOut a b w tl au),
+                                  (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (neq : {a ≡ u : Nat} → Empty) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) (cons (edge a0 b0 w0) keep))
+                                       | yes eq => yes eq
+                                       | no tl => no (ihToKeep a b w tl neq))))))
+                          | eq => λ (heq : {a0 ≡ u : Nat}) →
+                              ((cong Nat Nat (λ (n : Nat) → suc n)
+                                  (plus (length Edge out) (length Edge keep)) (length Edge rest) ihLen),
+                               ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                 λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) out)) →
+                                   match el motive (λ _ → Elem Edge (edge a b w) (cons (edge a0 b0 w0) rest) × {a ≡ u : Nat})
+                                     | yes eq =>
+                                         (yes eq,
+                                          eq-trans Nat a a0 u (edge-inj-from a b w a0 b0 w0 eq) heq)
+                                     | no tl =>
+                                         let (inR, au) = ihOut a b w tl in
+                                         (no inR, au)),
+                                ((λ (x : Edge) → λ (el : Elem Edge x keep) → no (ihKeep x el)),
+                                 ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (au : {a ≡ u : Nat}) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) (cons (edge a0 b0 w0) out))
+                                       | yes eq => yes eq
+                                       | no tl => no (ihToOut a b w tl au)),
+                                  (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (neq : {a ≡ u : Nat} → Empty) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) keep)
+                                       | yes eq =>
+                                           matchEmpty
+                                             (neq (eq-trans Nat a a0 u (edge-inj-from a b w a0 b0 w0 eq) heq))
+                                             motive (λ _ → Elem Edge (edge a b w) keep)
+                                       | no tl => ihToKeep a b w tl neq)))))
+                          | gt => λ (hgt : Le (suc u) a0) →
+                              ((rewrite (plus_suc (length Edge out) (length Edge keep))
+                                  motive (λ z → {z ≡ suc (length Edge rest) : Nat}) in
+                                cong Nat Nat (λ (n : Nat) → suc n)
+                                  (plus (length Edge out) (length Edge keep)) (length Edge rest) ihLen),
+                               ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                 λ (el : Elem Edge (edge a b w) out) →
+                                   let (inR, au) = ihOut a b w el in
+                                   (no inR, au)),
+                                ((λ (x : Edge) → λ (el : Or {x ≡ edge a0 b0 w0 : Edge} (Elem Edge x keep)) →
+                                    match el motive (λ _ → Elem Edge x (cons (edge a0 b0 w0) rest))
+                                      | yes eq => yes eq
+                                      | no tl => no (ihKeep x tl)),
+                                 ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (au : {a ≡ u : Nat}) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) out)
+                                       | yes eq =>
+                                           matchEmpty
+                                             (le-irrefl u
+                                               (rewrite (sym Nat a0 u
+                                                  (rewrite (sym Nat a a0 (edge-inj-from a b w a0 b0 w0 eq))
+                                                     motive (λ z → {z ≡ u : Nat}) in au))
+                                                  motive (λ z → Le (suc u) z) in
+                                                hgt))
+                                             motive (λ _ → Elem Edge (edge a b w) out)
+                                       | no tl => ihToOut a b w tl au),
+                                  (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                   λ (el : Or {edge a b w ≡ edge a0 b0 w0 : Edge} (Elem Edge (edge a b w) rest)) →
+                                   λ (neq : {a ≡ u : Nat} → Empty) →
+                                     match el motive (λ _ → Elem Edge (edge a b w) (cons (edge a0 b0 w0) keep))
+                                       | yes eq => yes eq
+                                       | no tl => no (ihToKeep a b w tl neq)))))))
+                          (compare-sound a0 u)))
+            (partitionOut-spec u rest)
+
+-- ---------------------------------------------------------------------------
+-- relaxOut proofs
+-- ---------------------------------------------------------------------------
+
+def relaxOut-inv : evidence Π (+d : Nat) → Π (out : List Edge) → Π (q : PQ Nat) →
+                            Π (_ : PQInv Nat q) → PQInv Nat (relaxOut d out q) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) → Π (q : PQ Nat) → Π (_ : PQInv Nat q) → PQInv Nat (relaxOut d xs q))
+      | nil => λ (q : PQ Nat) → λ (iq : PQInv Nat q) → iq
+      | cons e rest => λ (q : PQ Nat) → λ (iq : PQInv Nat q) →
+          (match e motive (λ (hd : Edge) → PQInv Nat (relaxOut d (cons hd rest) q))
+            | edge _ to w =>
+                relaxOut-inv d rest (insert Nat (plus d w) to q)
+                  (insert-inv Nat (plus d w) to q iq))
+
+def relaxOut-size : evidence Π (+d : Nat) → Π (out : List Edge) → Π (+q : PQ Nat) →
+                             Π (_ : PQInv Nat q) →
+                             {size Nat (relaxOut d out q) ≡ plus (size Nat q) (length Edge out) : Nat} :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) → Π (+q : PQ Nat) → Π (_ : PQInv Nat q) →
+      {size Nat (relaxOut d xs q) ≡ plus (size Nat q) (length Edge xs) : Nat})
+      | nil => λ (+q : PQ Nat) → λ (_ : PQInv Nat q) →
+          sym Nat (plus (size Nat q) 0) (size Nat q) (plus-zero (size Nat q))
+      | cons e rest => λ (+q : PQ Nat) → λ (iq : PQInv Nat q) →
+          (match e motive (λ (hd : Edge) →
+             {size Nat (relaxOut d (cons hd rest) q) ≡ plus (size Nat q) (suc (length Edge rest)) : Nat})
+            | edge _ to w =>
+                rewrite (relaxOut-size d rest (insert Nat (plus d w) to q)
+                           (insert-inv Nat (plus d w) to q iq))
+                  motive (λ z → {z ≡ plus (size Nat q) (suc (length Edge rest)) : Nat}) in
+                rewrite (insert-size Nat (plus d w) to q iq)
+                  motive (λ z → {plus z (length Edge rest) ≡ plus (size Nat q) (suc (length Edge rest)) : Nat}) in
+                sym Nat (plus (size Nat q) (suc (length Edge rest))) (suc (plus (size Nat q) (length Edge rest)))
+                  (plus_suc (size Nat q) (length Edge rest)))
+
+def relaxOut-old : evidence Π (+d : Nat) → Π (out : List Edge) → Π (+q : PQ Nat) →
+                            Π (_ : PQInv Nat q) → Π (+x : Entry Nat) →
+                            Π (_ : Elem (Entry Nat) x (toList Nat q)) →
+                            Elem (Entry Nat) x (toList Nat (relaxOut d out q)) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) → Π (+q : PQ Nat) → Π (_ : PQInv Nat q) →
+      Π (+x : Entry Nat) → Π (_ : Elem (Entry Nat) x (toList Nat q)) →
+      Elem (Entry Nat) x (toList Nat (relaxOut d xs q)))
+      | nil => λ (+q : PQ Nat) → λ (_ : PQInv Nat q) → λ (+x : Entry Nat) →
+          λ (el : Elem (Entry Nat) x (toList Nat q)) → el
+      | cons e rest => λ (+q : PQ Nat) → λ (iq : PQInv Nat q) → λ (+x : Entry Nat) →
+          λ (el : Elem (Entry Nat) x (toList Nat q)) →
+          (match e motive (λ (hd : Edge) → Elem (Entry Nat) x (toList Nat (relaxOut d (cons hd rest) q)))
+            | edge _ to w =>
+                relaxOut-old d rest (insert Nat (plus d w) to q)
+                  (insert-inv Nat (plus d w) to q iq) x
+                  (perm-elem (Entry Nat) x
+                    (cons (entry (plus d w) to) (toList Nat q))
+                    (toList Nat (insert Nat (plus d w) to q))
+                    (perm-sym (Entry Nat)
+                      (toList Nat (insert Nat (plus d w) to q))
+                      (cons (entry (plus d w) to) (toList Nat q))
+                      (insert-perm Nat (plus d w) to q iq))
+                    (no el)))
+
+def relaxOut-new : evidence Π (+d : Nat) → Π (out : List Edge) → Π (+q : PQ Nat) →
+                            Π (_ : PQInv Nat q) → Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                            Π (_ : Elem Edge (edge a b w) out) →
+                            Elem (Entry Nat) (entry (plus d w) b) (toList Nat (relaxOut d out q)) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) → Π (+q : PQ Nat) → Π (_ : PQInv Nat q) →
+      Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+      Π (_ : Elem Edge (edge a b w) xs) →
+      Elem (Entry Nat) (entry (plus d w) b) (toList Nat (relaxOut d xs q)))
+      | nil => λ (+q : PQ Nat) → λ (_ : PQInv Nat q) →
+          λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (el : Empty) →
+            matchEmpty el motive (λ _ → Elem (Entry Nat) (entry (plus d w) b) (toList Nat q))
+      | cons e rest => λ (+q : PQ Nat) → λ (iq : PQInv Nat q) →
+          λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+          (match e motive (λ (hd : Edge) →
+             Π (_ : Elem Edge (edge a b w) (cons hd rest)) →
+             Elem (Entry Nat) (entry (plus d w) b) (toList Nat (relaxOut d (cons hd rest) q)))
+            | edge a1 b1 w1 =>
+                λ (el : Or {edge a b w ≡ edge a1 b1 w1 : Edge} (Elem Edge (edge a b w) rest)) →
+                  match el motive (λ _ → Elem (Entry Nat) (entry (plus d w) b) (toList Nat (relaxOut d rest (insert Nat (plus d w1) b1 q))))
+                    | yes eq =>
+                        rewrite (edge-inj-to a b w a1 b1 w1 eq)
+                          motive (λ nb → Elem (Entry Nat) (entry (plus d w) nb) (toList Nat (relaxOut d rest (insert Nat (plus d w1) b1 q)))) in
+                        rewrite (edge-inj-weight a b w a1 b1 w1 eq)
+                          motive (λ nw → Elem (Entry Nat) (entry (plus d nw) b1) (toList Nat (relaxOut d rest (insert Nat (plus d w1) b1 q)))) in
+                        relaxOut-old d rest (insert Nat (plus d w1) b1 q)
+                          (insert-inv Nat (plus d w1) b1 q iq)
+                          (entry (plus d w1) b1)
+                          (perm-elem (Entry Nat) (entry (plus d w1) b1)
+                            (cons (entry (plus d w1) b1) (toList Nat q))
+                            (toList Nat (insert Nat (plus d w1) b1 q))
+                            (perm-sym (Entry Nat)
+                              (toList Nat (insert Nat (plus d w1) b1 q))
+                              (cons (entry (plus d w1) b1) (toList Nat q))
+                              (insert-perm Nat (plus d w1) b1 q iq))
+                            (yes refl))
+                    | no tl =>
+                        relaxOut-new d rest (insert Nat (plus d w1) b1 q)
+                          (insert-inv Nat (plus d w1) b1 q iq) a b w tl)
+
+def relaxOut-mem-cases : evidence Π (+d : Nat) → Π (out : List Edge) → Π (+q : PQ Nat) →
+                                  Π (_ : PQInv Nat q) → Π (+x : Entry Nat) →
+                                  Π (_ : Elem (Entry Nat) x (toList Nat (relaxOut d out q))) →
+                                  Or (Elem (Entry Nat) x (toList Nat q)) (FromOut d out x) :=
+  λ (+d : Nat) → λ (out : List Edge) →
+    match out motive (λ (xs : List Edge) → Π (+q : PQ Nat) → Π (_ : PQInv Nat q) →
+      Π (+x : Entry Nat) → Π (_ : Elem (Entry Nat) x (toList Nat (relaxOut d xs q))) →
+      Or (Elem (Entry Nat) x (toList Nat q)) (FromOut d xs x))
+      | nil => λ (+q : PQ Nat) → λ (_ : PQInv Nat q) → λ (+x : Entry Nat) →
+          λ (el : Elem (Entry Nat) x (toList Nat q)) → yes el
+      | cons e rest => λ (+q : PQ Nat) → λ (iq : PQInv Nat q) → λ (+x : Entry Nat) →
+          (match e motive (λ (hd : Edge) →
+             Π (_ : Elem (Entry Nat) x (toList Nat (relaxOut d (cons hd rest) q))) →
+             Or (Elem (Entry Nat) x (toList Nat q)) (FromOut d (cons hd rest) x))
+            | edge a1 b1 w1 =>
+                λ (el : Elem (Entry Nat) x (toList Nat (relaxOut d rest (insert Nat (plus d w1) b1 q)))) →
+                  match (relaxOut-mem-cases d rest (insert Nat (plus d w1) b1 q)
+                           (insert-inv Nat (plus d w1) b1 q iq) x el)
+                    motive (λ _ → Or (Elem (Entry Nat) x (toList Nat q)) (FromOut d (cons (edge a1 b1 w1) rest) x))
+                    | yes inQ1 =>
+                        (match (perm-elem (Entry Nat) x
+                                  (toList Nat (insert Nat (plus d w1) b1 q))
+                                  (cons (entry (plus d w1) b1) (toList Nat q))
+                                  (insert-perm Nat (plus d w1) b1 q iq)
+                                  inQ1)
+                           motive (λ _ → Or (Elem (Entry Nat) x (toList Nat q)) (FromOut d (cons (edge a1 b1 w1) rest) x))
+                          | yes eqHead =>
+                              no (λ (-R : Type) →
+                                  λ (k : Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                                         Π (_ : Elem Edge (edge a b w) (cons (edge a1 b1 w1) rest)) →
+                                         Π (_ : {x ≡ entry (plus d w) b : Entry Nat}) → R) →
+                                    k a1 b1 w1 (yes refl) eqHead)
+                          | no inQ => yes inQ)
+                    | no fromRest =>
+                        no (λ (-R : Type) →
+                            λ (k : Π (+a : Nat) → Π (+b : Nat) → Π (+w : Nat) →
+                                   Π (_ : Elem Edge (edge a b w) (cons (edge a1 b1 w1) rest)) →
+                                   Π (_ : {x ≡ entry (plus d w) b : Entry Nat}) → R) →
+                              fromRest R (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                                          λ (inR : Elem Edge (edge a b w) rest) →
+                                          λ (eqX : {x ≡ entry (plus d w) b : Entry Nat}) →
+                                            k a b w (no inR) eqX)))
+
+-- ---------------------------------------------------------------------------
+-- CoveredBy and empty-queue lemmas
+-- ---------------------------------------------------------------------------
+
+def empty-queue-covered : evidence Π (+settled : List DistEntry) → Π (+q : PQ Nat) →
+                                   Π (+b : Nat) → Π (+bound : Nat) →
+                                   Π (_ : {toList Nat q ≡ nil : List (Entry Nat)}) →
+                                   Π (_ : CoveredBy settled q b bound) →
+                                   DistLe (distOf b settled) bound :=
+  λ (+settled : List DistEntry) → λ (+q : PQ Nat) → λ (+b : Nat) → λ (+bound : Nat) →
+  λ (isNil : {toList Nat q ≡ nil : List (Entry Nat)}) →
+  λ (cov : CoveredBy settled q b bound) →
+    match cov motive (λ _ → DistLe (distOf b settled) bound)
+      | yes dl => dl
+      | no qhl =>
+          qhl (DistLe (distOf b settled) bound)
+            (λ (+e : Entry Nat) → λ (el : Elem (Entry Nat) e (toList Nat q)) →
+             λ (_ : {entryVal Nat e ≡ b : Nat}) → λ (_ : Le (entryKey Nat e) bound) →
+               matchEmpty
+                 (rewrite (sym (List (Entry Nat)) (toList Nat q) nil isNil)
+                    motive (λ xs → Elem (Entry Nat) e xs) in el)
+                 motive (λ _ → DistLe (distOf b settled) bound))
+
+def empty-queue-final : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                 Π (+settled : List DistEntry) → Π (+rem : List Edge) →
+                                 Π (+q : PQ Nat) →
+                                 Π (_ : DijkstraInv g src settled rem q) →
+                                 Π (_ : {toList Nat q ≡ nil : List (Entry Nat)}) →
+                                 FinalInv g src settled :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+settled : List DistEntry) → λ (+rem : List Edge) → λ (+q : PQ Nat) →
+  λ (inv : DijkstraInv g src settled rem q) →
+  λ (isNil : {toList Nat q ≡ nil : List (Entry Nat)}) →
+    let (_, i1) = inv in
+    let (_, i2) = i1 in
+    let (_, i3) = i2 in
+    let (reachS, i4) = i3 in
+    let (_, i5) = i4 in
+    let (_, i6) = i5 in
+    let (srcCov, front) = i6 in
+    (reachS,
+     (empty-queue-covered settled q src 0 isNil srcCov,
+      λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (+da : Nat) →
+      λ (inG : Elem Edge (edge a b w) g) →
+      λ (eqA : {distOf a settled ≡ just da : Maybe Nat}) →
+        empty-queue-covered settled q b (plus da w) isNil (front a b w da inG eqA)))
+
+-- CoveredBy preservation when popping a stale (already-settled) entry (d, u).
+def coveredBy-step-stale : evidence Π (+settled : List DistEntry) →
+                                    Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                    Π (+d : Nat) → Π (+u : Nat) → Π (+du : Nat) →
+                                    Π (_ : {distOf u settled ≡ just du : Maybe Nat}) →
+                                    Π (_ : SettledLeQueue settled q) →
+                                    Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                    Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                    Π (+b : Nat) → Π (+bound : Nat) →
+                                    Π (_ : CoveredBy settled q b bound) →
+                                    CoveredBy settled q1 b bound :=
+  λ (+settled : List DistEntry) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) → λ (+du : Nat) →
+  λ (uSet : {distOf u settled ≡ just du : Maybe Nat}) →
+  λ (slq : SettledLeQueue settled q) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (+b : Nat) → λ (+bound : Nat) →
+  λ (cov : CoveredBy settled q b bound) →
+    match cov motive (λ _ → CoveredBy settled q1 b bound)
+      | yes dl => yes dl
+      | no qhl =>
+          qhl (CoveredBy settled q1 b bound)
+            (λ (+e : Entry Nat) → λ (inQ : Elem (Entry Nat) e (toList Nat q)) →
+             λ (valEq : {entryVal Nat e ≡ b : Nat}) → λ (keyLe : Le (entryKey Nat e) bound) →
+               match (perm-elem (Entry Nat) e (toList Nat q) (cons (entry d u) (toList Nat q1))
+                        (perm-sym (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ)
+                        inQ)
+                 motive (λ _ → CoveredBy settled q1 b bound)
+                 | yes eqMin =>
+                     yes
+                       (rewrite (sym Nat u b
+                          (rewrite (sym (Entry Nat) e (entry d u) eqMin)
+                             motive (λ z → {entryVal Nat z ≡ b : Nat}) in valEq))
+                          motive (λ z → DistLe (distOf z settled) bound) in
+                        rewrite uSet motive (λ m → DistLe m bound) in
+                        le-trans du d bound
+                          (slq u du uSet (entry d u) minInQ)
+                          (rewrite (sym (Entry Nat) e (entry d u) eqMin)
+                             motive (λ z → Le (entryKey Nat z) bound) in keyLe))
+                 | no inQ1 =>
+                     no (λ (-R : Type) →
+                         λ (k : Π (+x : Entry Nat) → Π (_ : Elem (Entry Nat) x (toList Nat q1)) →
+                                Π (_ : {entryVal Nat x ≡ b : Nat}) → Π (_ : Le (entryKey Nat x) bound) → R) →
+                           k e inQ1 valEq keyLe))
+
+-- CoveredBy preservation when popping and settling a fresh entry (d, u) and
+-- relaxing out into q1.
+def coveredBy-step-fresh : evidence Π (+settled : List DistEntry) →
+                                    Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                    Π (+out : List Edge) →
+                                    Π (+d : Nat) → Π (+u : Nat) →
+                                    Π (_ : PQInv Nat q1) →
+                                    Π (_ : {distOf u settled ≡ nothing : Maybe Nat}) →
+                                    Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                    Π (+b : Nat) → Π (+bound : Nat) →
+                                    Π (_ : CoveredBy settled q b bound) →
+                                    CoveredBy (cons (distEntry u d) settled) (relaxOut d out q1) b bound :=
+  λ (+settled : List DistEntry) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) → λ (+out : List Edge) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (uNone : {distOf u settled ≡ nothing : Maybe Nat}) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (+b : Nat) → λ (+bound : Nat) →
+  λ (cov : CoveredBy settled q b bound) →
+    match cov motive (λ _ → CoveredBy (cons (distEntry u d) settled) (relaxOut d out q1) b bound)
+      | yes dl => yes (distLe-cons-keep b u d settled bound uNone dl)
+      | no qhl =>
+          qhl (CoveredBy (cons (distEntry u d) settled) (relaxOut d out q1) b bound)
+            (λ (+e : Entry Nat) → λ (inQ : Elem (Entry Nat) e (toList Nat q)) →
+             λ (valEq : {entryVal Nat e ≡ b : Nat}) → λ (keyLe : Le (entryKey Nat e) bound) →
+               match (perm-elem (Entry Nat) e (toList Nat q) (cons (entry d u) (toList Nat q1))
+                        (perm-sym (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ)
+                        inQ)
+                 motive (λ _ → CoveredBy (cons (distEntry u d) settled) (relaxOut d out q1) b bound)
+                 | yes eqMin =>
+                     yes
+                       (rewrite (sym Nat u b
+                          (rewrite (sym (Entry Nat) e (entry d u) eqMin)
+                             motive (λ z → {entryVal Nat z ≡ b : Nat}) in valEq))
+                          motive (λ z → DistLe (distOf z (cons (distEntry u d) settled)) bound) in
+                        rewrite (distOf-cons-eq u d settled)
+                          motive (λ m → DistLe m bound) in
+                        rewrite (sym (Entry Nat) e (entry d u) eqMin)
+                          motive (λ z → Le (entryKey Nat z) bound) in keyLe)
+                 | no inQ1 =>
+                     no (λ (-R : Type) →
+                         λ (k : Π (+x : Entry Nat) →
+                                Π (_ : Elem (Entry Nat) x (toList Nat (relaxOut d out q1))) →
+                                Π (_ : {entryVal Nat x ≡ b : Nat}) →
+                                Π (_ : Le (entryKey Nat x) bound) → R) →
+                           k e (relaxOut-old d out q1 iq1 e inQ1) valEq keyLe))
+
+-- ---------------------------------------------------------------------------
+-- Single-step preservation (settleNode and dijkstraStep)
+-- ---------------------------------------------------------------------------
+
+def stale-reachQueue : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                Π (+d : Nat) → Π (+u : Nat) →
+                                Π (_ : ReachQueue g src q) →
+                                Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                ReachQueue g src q1 :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) → λ (+d : Nat) → λ (+u : Nat) →
+  λ (reachQ : ReachQueue g src q) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (+e : Entry Nat) → λ (inQ1 : Elem (Entry Nat) e (toList Nat q1)) →
+    reachQ e (perm-elem (Entry Nat) e (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ (no inQ1))
+
+def stale-settledLeQueue : evidence Π (+settled : List DistEntry) →
+                                    Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                    Π (+d : Nat) → Π (+u : Nat) →
+                                    Π (_ : SettledLeQueue settled q) →
+                                    Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                    SettledLeQueue settled q1 :=
+  λ (+settled : List DistEntry) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) → λ (+d : Nat) → λ (+u : Nat) →
+  λ (slq : SettledLeQueue settled q) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (+v : Nat) → λ (+dv : Nat) → λ (vSet : {distOf v settled ≡ just dv : Maybe Nat}) →
+  λ (+e : Entry Nat) → λ (inQ1 : Elem (Entry Nat) e (toList Nat q1)) →
+    slq v dv vSet e (perm-elem (Entry Nat) e (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ (no inQ1))
+
+def stale-frontierInv : evidence Π (+g : List Edge) → Π (+settled : List DistEntry) →
+                                 Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                 Π (+d : Nat) → Π (+u : Nat) → Π (+du : Nat) →
+                                 Π (_ : {distOf u settled ≡ just du : Maybe Nat}) →
+                                 Π (_ : SettledLeQueue settled q) →
+                                 Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                 Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                 Π (_ : FrontierInv g settled q) →
+                                 FrontierInv g settled q1 :=
+  λ (+g : List Edge) → λ (+settled : List DistEntry) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) → λ (+du : Nat) →
+  λ (uSet : {distOf u settled ≡ just du : Maybe Nat}) →
+  λ (slq : SettledLeQueue settled q) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (front : FrontierInv g settled q) →
+  λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (+da : Nat) →
+  λ (inG : Elem Edge (edge a b w) g) →
+  λ (aSet : {distOf a settled ≡ just da : Maybe Nat}) →
+    coveredBy-step-stale settled q q1 d u du uSet slq minInQ permQ b (plus da w)
+      (front a b w da inG aSet)
+
+def fresh-remSub : evidence Π (+g : List Edge) → Π (+rem : List Edge) →
+                            Π (+out : List Edge) → Π (+rem1 : List Edge) → Π (+u : Nat) →
+                            Π (_ : RemSub g rem) →
+                            Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                            RemSub g rem1 :=
+  λ (+g : List Edge) → λ (+rem : List Edge) →
+  λ (+out : List Edge) → λ (+rem1 : List Edge) → λ (+u : Nat) →
+  λ (remSub : RemSub g rem) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+    let (_, p1) = ps in
+    let (_, p2) = p1 in
+    let (pRem, _) = p2 in
+    λ (+e : Edge) → λ (inR1 : Elem Edge e rem1) → remSub e (pRem e inR1)
+
+def fresh-remCov : evidence Π (+g : List Edge) → Π (+settled : List DistEntry) →
+                            Π (+rem : List Edge) → Π (+out : List Edge) → Π (+rem1 : List Edge) →
+                            Π (+d : Nat) → Π (+u : Nat) →
+                            Π (_ : RemCovers g settled rem) →
+                            Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                            RemCovers g (cons (distEntry u d) settled) rem1 :=
+  λ (+g : List Edge) → λ (+settled : List DistEntry) →
+  λ (+rem : List Edge) → λ (+out : List Edge) → λ (+rem1 : List Edge) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (remCov : RemCovers g settled rem) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+    let (_, p1) = ps in
+    let (_, p2) = p1 in
+    let (_, p3) = p2 in
+    let (_, pToRem) = p3 in
+    λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+    λ (inG : Elem Edge (edge a b w) g) →
+    λ (aNone1 : {distOf a (cons (distEntry u d) settled) ≡ nothing : Maybe Nat}) →
+      (match (compare a u) motive (λ (o : Ordering) →
+         Π (_ : CompareAt a u o) →
+         Π (_ : {(match o motive (λ _ → Maybe Nat)
+                   | lt => distOf a settled
+                   | eq => just d
+                   | gt => distOf a settled) ≡ nothing : Maybe Nat}) →
+         Elem Edge (edge a b w) rem1)
+        | lt => λ (hlt : Le (suc a) u) → λ (aNone : {distOf a settled ≡ nothing : Maybe Nat}) →
+            pToRem a b w (remCov a b w inG aNone)
+              (λ (au : {a ≡ u : Nat}) →
+                le-irrefl u (rewrite (sym Nat a u au) motive (λ z → Le (suc z) u) in hlt))
+        | eq => λ (_ : {a ≡ u : Nat}) → λ (bad : {just d ≡ nothing : Maybe Nat}) →
+            matchEmpty
+              (pq-nothing-not-just Nat d (sym (Maybe Nat) (just d) nothing bad))
+              motive (λ _ → Elem Edge (edge a b w) rem1)
+        | gt => λ (hgt : Le (suc u) a) → λ (aNone : {distOf a settled ≡ nothing : Maybe Nat}) →
+            pToRem a b w (remCov a b w inG aNone)
+              (λ (au : {a ≡ u : Nat}) →
+                le-irrefl u (rewrite (sym Nat a u au) motive (λ z → Le (suc u) z) in hgt)))
+        (compare-sound a u) aNone1
+
+def fresh-reachSettled : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                  Π (+settled : List DistEntry) → Π (+q : PQ Nat) →
+                                  Π (+d : Nat) → Π (+u : Nat) →
+                                  Π (_ : ReachSettled g src settled) →
+                                  Π (_ : ReachQueue g src q) →
+                                  Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                  ReachSettled g src (cons (distEntry u d) settled) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+settled : List DistEntry) → λ (+q : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (reachS : ReachSettled g src settled) →
+  λ (reachQ : ReachQueue g src q) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (+v : Nat) → λ (+dv : Nat) →
+  λ (vSet1 : {distOf v (cons (distEntry u d) settled) ≡ just dv : Maybe Nat}) →
+    (match (compare v u) motive (λ (o : Ordering) →
+       Π (_ : CompareAt v u o) →
+       Π (_ : {(match o motive (λ _ → Maybe Nat)
+                 | lt => distOf v settled
+                 | eq => just d
+                 | gt => distOf v settled) ≡ just dv : Maybe Nat}) →
+       HasPath g src v dv)
+      | lt => λ (_ : Le (suc v) u) → λ (vSet : {distOf v settled ≡ just dv : Maybe Nat}) →
+          reachS v dv vSet
+      | eq => λ (vu : {v ≡ u : Nat}) → λ (ddv : {just d ≡ just dv : Maybe Nat}) →
+          rewrite vu motive (λ z → HasPath g src z dv) in
+          rewrite (sym Nat d dv (pq-just-inj Nat d dv ddv))
+            motive (λ z → HasPath g src u z) in
+          reachQ (entry d u) minInQ
+      | gt => λ (_ : Le (suc u) v) → λ (vSet : {distOf v settled ≡ just dv : Maybe Nat}) →
+          reachS v dv vSet)
+      (compare-sound v u) vSet1
+
+def fresh-reachQueue : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                Π (+rem : List Edge) → Π (+out : List Edge) → Π (+rem1 : List Edge) →
+                                Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                Π (+d : Nat) → Π (+u : Nat) →
+                                Π (_ : RemSub g rem) →
+                                Π (_ : ReachQueue g src q) →
+                                Π (_ : PQInv Nat q1) →
+                                Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                                ReachQueue g src (relaxOut d out q1) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+rem : List Edge) → λ (+out : List Edge) → λ (+rem1 : List Edge) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (remSub : RemSub g rem) →
+  λ (reachQ : ReachQueue g src q) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+    let (_, p1) = ps in
+    let (pOut, _) = p1 in
+    λ (+e : Entry Nat) → λ (inQ2 : Elem (Entry Nat) e (toList Nat (relaxOut d out q1))) →
+      match (relaxOut-mem-cases d out q1 iq1 e inQ2)
+        motive (λ _ → HasPath g src (entryVal Nat e) (entryKey Nat e))
+        | yes inQ1 =>
+            reachQ e
+              (perm-elem (Entry Nat) e (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ (no inQ1))
+        | no fromO =>
+            fromO (HasPath g src (entryVal Nat e) (entryKey Nat e))
+              (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+               λ (inOut : Elem Edge (edge a b w) out) →
+               λ (eqE : {e ≡ entry (plus d w) b : Entry Nat}) →
+                 let (inRem, au) = pOut a b w inOut in
+                 rewrite eqE motive (λ z → HasPath g src (entryVal Nat z) (entryKey Nat z)) in
+                 hasPath-snoc g src u b d w
+                   (reachQ (entry d u) minInQ)
+                   (rewrite (sym Nat a u au) motive (λ z → Elem Edge (edge z b w) g) in
+                    remSub (edge a b w) inRem))
+
+def fresh-settledLeQueue : evidence Π (+settled : List DistEntry) →
+                                    Π (+out : List Edge) →
+                                    Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                    Π (+d : Nat) → Π (+u : Nat) →
+                                    Π (_ : SettledLeQueue settled q) →
+                                    Π (_ : PQInv Nat q1) →
+                                    Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                    Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                    Π (_ : Π (e : Entry Nat) → Π (_ : Elem (Entry Nat) e (toList Nat q)) → Le d (entryKey Nat e)) →
+                                    SettledLeQueue (cons (distEntry u d) settled) (relaxOut d out q1) :=
+  λ (+settled : List DistEntry) → λ (+out : List Edge) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (slq : SettledLeQueue settled q) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (minLe : Π (e : Entry Nat) → Π (_ : Elem (Entry Nat) e (toList Nat q)) → Le d (entryKey Nat e)) →
+  λ (+v : Nat) → λ (+dv : Nat) →
+  λ (vSet1 : {distOf v (cons (distEntry u d) settled) ≡ just dv : Maybe Nat}) →
+  λ (+e : Entry Nat) → λ (inQ2 : Elem (Entry Nat) e (toList Nat (relaxOut d out q1))) →
+    le-trans dv d (entryKey Nat e)
+      ((match (compare v u) motive (λ (o : Ordering) →
+          Π (_ : CompareAt v u o) →
+          Π (_ : {(match o motive (λ _ → Maybe Nat)
+                    | lt => distOf v settled
+                    | eq => just d
+                    | gt => distOf v settled) ≡ just dv : Maybe Nat}) →
+          Le dv d)
+         | lt => λ (_ : Le (suc v) u) → λ (vSet : {distOf v settled ≡ just dv : Maybe Nat}) →
+             slq v dv vSet (entry d u) minInQ
+         | eq => λ (_ : {v ≡ u : Nat}) → λ (ddv : {just d ≡ just dv : Maybe Nat}) →
+             rewrite (sym Nat d dv (pq-just-inj Nat d dv ddv))
+               motive (λ z → Le z d) in
+             le-refl d
+         | gt => λ (_ : Le (suc u) v) → λ (vSet : {distOf v settled ≡ just dv : Maybe Nat}) →
+             slq v dv vSet (entry d u) minInQ)
+         (compare-sound v u) vSet1)
+      (match (relaxOut-mem-cases d out q1 iq1 e inQ2)
+         motive (λ _ → Le d (entryKey Nat e))
+         | yes inQ1 =>
+             minLe e
+               (perm-elem (Entry Nat) e (cons (entry d u) (toList Nat q1)) (toList Nat q) permQ (no inQ1))
+         | no fromO =>
+             fromO (Le d (entryKey Nat e))
+               (λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+                λ (_ : Elem Edge (edge a b w) out) →
+                λ (eqE : {e ≡ entry (plus d w) b : Entry Nat}) →
+                  rewrite eqE motive (λ z → Le d (entryKey Nat z)) in
+                  le-plus-left d w))
+
+def fresh-frontierInv : evidence Π (+g : List Edge) → Π (+settled : List DistEntry) →
+                                 Π (+rem : List Edge) → Π (+out : List Edge) → Π (+rem1 : List Edge) →
+                                 Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                 Π (+d : Nat) → Π (+u : Nat) →
+                                 Π (_ : RemCovers g settled rem) →
+                                 Π (_ : FrontierInv g settled q) →
+                                 Π (_ : PQInv Nat q1) →
+                                 Π (_ : {distOf u settled ≡ nothing : Maybe Nat}) →
+                                 Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                 Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                                 FrontierInv g (cons (distEntry u d) settled) (relaxOut d out q1) :=
+  λ (+g : List Edge) → λ (+settled : List DistEntry) →
+  λ (+rem : List Edge) → λ (+out : List Edge) → λ (+rem1 : List Edge) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (+d : Nat) → λ (+u : Nat) →
+  λ (remCov : RemCovers g settled rem) →
+  λ (front : FrontierInv g settled q) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (uNone : {distOf u settled ≡ nothing : Maybe Nat}) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+    let (_, p1) = ps in
+    let (_, p2) = p1 in
+    let (_, p3) = p2 in
+    let (pToOut, _) = p3 in
+    λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (+da : Nat) →
+    λ (inG : Elem Edge (edge a b w) g) →
+    λ (aSet1 : {distOf a (cons (distEntry u d) settled) ≡ just da : Maybe Nat}) →
+      (match (compare a u) motive (λ (o : Ordering) →
+         Π (_ : CompareAt a u o) →
+         Π (_ : {(match o motive (λ _ → Maybe Nat)
+                   | lt => distOf a settled
+                   | eq => just d
+                   | gt => distOf a settled) ≡ just da : Maybe Nat}) →
+         CoveredBy (cons (distEntry u d) settled) (relaxOut d out q1) b (plus da w))
+        | lt => λ (_ : Le (suc a) u) → λ (aSet : {distOf a settled ≡ just da : Maybe Nat}) →
+            coveredBy-step-fresh settled q q1 out d u iq1 uNone permQ b (plus da w)
+              (front a b w da inG aSet)
+        | eq => λ (au : {a ≡ u : Nat}) → λ (dda : {just d ≡ just da : Maybe Nat}) →
+            no (λ (-R : Type) →
+                λ (kFn : Π (+x : Entry Nat) →
+                         Π (_ : Elem (Entry Nat) x (toList Nat (relaxOut d out q1))) →
+                         Π (_ : {entryVal Nat x ≡ b : Nat}) →
+                         Π (_ : Le (entryKey Nat x) (plus da w)) → R) →
+                  kFn (entry (plus d w) b)
+                    (relaxOut-new d out q1 iq1 a b w
+                      (pToOut a b w
+                        (remCov a b w inG
+                          (rewrite au motive (λ z → {distOf z settled ≡ nothing : Maybe Nat}) in uNone))
+                        au))
+                    refl
+                    (rewrite (pq-just-inj Nat d da dda)
+                       motive (λ z → Le (plus z w) (plus da w)) in
+                     le-refl (plus da w)))
+        | gt => λ (_ : Le (suc u) a) → λ (aSet : {distOf a settled ≡ just da : Maybe Nat}) →
+            coveredBy-step-fresh settled q q1 out d u iq1 uNone permQ b (plus da w)
+              (front a b w da inG aSet))
+        (compare-sound a u) aSet1
+
+def fresh-bound : evidence Π (+k : Nat) → Π (+d : Nat) → Π (+u : Nat) →
+                           Π (+rem : List Edge) → Π (+out : List Edge) → Π (+rem1 : List Edge) →
+                           Π (+q1 : PQ Nat) →
+                           Π (_ : PQInv Nat q1) →
+                           Π (_ : PartitionSpec u rem (edgeSplit out rem1)) →
+                           Π (_ : Le (plus (size Nat q1) (length Edge rem)) k) →
+                           Le (plus (size Nat (relaxOut d out q1)) (length Edge rem1)) k :=
+  λ (+k : Nat) → λ (+d : Nat) → λ (+u : Nat) →
+  λ (+rem : List Edge) → λ (+out : List Edge) → λ (+rem1 : List Edge) →
+  λ (+q1 : PQ Nat) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+  λ (bound1 : Le (plus (size Nat q1) (length Edge rem)) k) →
+    let (pLen, _) = ps in
+    rewrite (relaxOut-size d out q1 iq1)
+      motive (λ z → Le (plus z (length Edge rem1)) k) in
+    rewrite (plus-assoc (size Nat q1) (length Edge out) (length Edge rem1))
+      motive (λ z → Le z k) in
+    rewrite pLen
+      motive (λ z → Le (plus (size Nat q1) z) k) in
+    bound1
+
+def settleNode-preserves : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                    Π (+k : Nat) → Π (+d : Nat) → Π (+u : Nat) →
+                                    Π (+rem : List Edge) → Π (+settled : List DistEntry) →
+                                    Π (+q : PQ Nat) → Π (+q1 : PQ Nat) →
+                                    Π (_ : DijkstraInv g src settled rem q) →
+                                    Π (_ : PQInv Nat q1) →
+                                    Π (_ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+                                    Π (_ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+                                    Π (_ : Π (e : Entry Nat) → Π (_ : Elem (Entry Nat) e (toList Nat q)) → Le d (entryKey Nat e)) →
+                                    Π (_ : Le (plus (size Nat q1) (length Edge rem)) k) →
+                                    StepResOk g src k (settleNode d u rem settled q1) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+  λ (+k : Nat) → λ (+d : Nat) → λ (+u : Nat) →
+  λ (+rem : List Edge) → λ (+settled : List DistEntry) →
+  λ (+q : PQ Nat) → λ (+q1 : PQ Nat) →
+  λ (inv : DijkstraInv g src settled rem q) →
+  λ (iq1 : PQInv Nat q1) →
+  λ (permQ : Perm (Entry Nat) (cons (entry d u) (toList Nat q1)) (toList Nat q)) →
+  λ (minInQ : Elem (Entry Nat) (entry d u) (toList Nat q)) →
+  λ (minLe : Π (e : Entry Nat) → Π (_ : Elem (Entry Nat) e (toList Nat q)) → Le d (entryKey Nat e)) →
+  λ (bound1 : Le (plus (size Nat q1) (length Edge rem)) k) →
+    let (_, i1) = inv in
+    let (remSub, i2) = i1 in
+    let (remCov, i3) = i2 in
+    let (reachS, i4) = i3 in
+    let (reachQ, i5) = i4 in
+    let (slq, i6) = i5 in
+    let (srcCov, front) = i6 in
+    (match (distOf u settled) motive (λ (m : Maybe Nat) →
+       Π (_ : {distOf u settled ≡ m : Maybe Nat}) →
+       StepResOk g src k
+         (match m motive (λ _ → StepRes)
+           | nothing =>
+               (match (partitionOut u rem) motive (λ _ → StepRes)
+                 | edgeSplit out rem1 =>
+                     stepNext rem1 (cons (distEntry u d) settled) (relaxOut d out q1))
+           | just _ => stepNext rem settled q1))
+      | nothing => λ (uNone : {distOf u settled ≡ nothing : Maybe Nat}) →
+          (match (partitionOut u rem) motive (λ (sp : EdgeSplit) →
+             Π (_ : PartitionSpec u rem sp) →
+             StepResOk g src k
+               (match sp motive (λ _ → StepRes)
+                 | edgeSplit out rem1 =>
+                     stepNext rem1 (cons (distEntry u d) settled) (relaxOut d out q1)))
+            | edgeSplit out rem1 =>
+                λ (ps : PartitionSpec u rem (edgeSplit out rem1)) →
+                  ((relaxOut-inv d out q1 iq1,
+                    (fresh-remSub g rem out rem1 u remSub ps,
+                     (fresh-remCov g settled rem out rem1 d u remCov ps,
+                      (fresh-reachSettled g src settled q d u reachS reachQ minInQ,
+                       (fresh-reachQueue g src rem out rem1 q q1 d u remSub reachQ iq1 permQ minInQ ps,
+                        (fresh-settledLeQueue settled out q q1 d u slq iq1 permQ minInQ minLe,
+                         (coveredBy-step-fresh settled q q1 out d u iq1 uNone permQ src 0 srcCov,
+                          fresh-frontierInv g settled rem out rem1 q q1 d u remCov front iq1 uNone permQ ps))))))),
+                   fresh-bound k d u rem out rem1 q1 iq1 ps bound1))
+            (partitionOut-spec u rem)
+      | just du => λ (uSet : {distOf u settled ≡ just du : Maybe Nat}) →
+          ((iq1,
+            (remSub,
+             (remCov,
+              (reachS,
+               (stale-reachQueue g src q q1 d u reachQ permQ,
+                (stale-settledLeQueue settled q q1 d u slq permQ,
+                 (coveredBy-step-stale settled q q1 d u du uSet slq minInQ permQ src 0 srcCov,
+                  stale-frontierInv g settled q q1 d u du uSet slq minInQ permQ front))))))),
+           bound1))
+      refl
+
+def dijkstraStep-preserves : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+k : Nat) →
+                                      Π (+rem : List Edge) → Π (+settled : List DistEntry) →
+                                      Π (+q : PQ Nat) →
+                                      Π (_ : DijkstraInv g src settled rem q) →
+                                      Π (_ : Le (plus (size Nat q) (length Edge rem)) (suc k)) →
+                                      StepResOk g src k (dijkstraStep rem settled q) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+k : Nat) →
+  λ (+rem : List Edge) → λ (+settled : List DistEntry) → λ (+q : PQ Nat) →
+    match q motive (λ (t : PQ Nat) →
+      Π (_ : DijkstraInv g src settled rem t) →
+      Π (_ : Le (plus (size Nat t) (length Edge rem)) (suc k)) →
+      StepResOk g src k (dijkstraStep rem settled t))
+      | pqEmpty =>
+          λ (inv : DijkstraInv g src settled rem pqEmpty) →
+          λ (_ : Le (length Edge rem) (suc k)) →
+            empty-queue-final g src settled rem pqEmpty inv refl
+      | pqNode d u c s =>
+          λ (inv : DijkstraInv g src settled rem (pqNode d u c s)) →
+          λ (bound : Le (plus (size Nat (pqNode d u c s)) (length Edge rem)) (suc k)) →
+            let (iq, _) = inv in
+            let (iq1, restSpec) = popMin-spec Nat (pqNode d u c s) iq in
+            let (permQ, minSpec) = restSpec in
+            let (minInQ, minLe) = minSpec in
+            settleNode-preserves g src k d u rem settled (pqNode d u c s) (mergePairs Nat c)
+              inv iq1 permQ minInQ minLe
+              (rewrite (deleteMin-size Nat (pqNode d u c s) iq)
+                 motive (λ z → Le (plus z (length Edge rem)) (suc k)) in
+               bound)
+
+-- ---------------------------------------------------------------------------
+-- Loop soundness and initialization
+-- ---------------------------------------------------------------------------
+
+def dijkstraLoop-sound : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (fuel : Nat) →
+                                  Π (+rem : List Edge) → Π (+settled : List DistEntry) →
+                                  Π (+q : PQ Nat) →
+                                  Π (_ : DijkstraInv g src settled rem q) →
+                                  Π (_ : Le (plus (size Nat q) (length Edge rem)) fuel) →
+                                  FinalInv g src (dijkstraLoop fuel rem settled q) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (fuel : Nat) →
+    match fuel motive (λ (f : Nat) →
+      Π (+rem : List Edge) → Π (+settled : List DistEntry) → Π (+q : PQ Nat) →
+      Π (_ : DijkstraInv g src settled rem q) →
+      Π (_ : Le (plus (size Nat q) (length Edge rem)) f) →
+      FinalInv g src (dijkstraLoop f rem settled q))
+      | 0 =>
+          λ (+rem : List Edge) → λ (+settled : List DistEntry) → λ (+q : PQ Nat) →
+          λ (inv : DijkstraInv g src settled rem q) →
+          λ (bound0 : Le (plus (size Nat q) (length Edge rem)) 0) →
+            empty-queue-final g src settled rem q inv
+              (size-zero-toList-nil q (le-plus-zero-left (size Nat q) (length Edge rem) bound0))
+      | suc fuel1 =>
+          λ (+rem : List Edge) → λ (+settled : List DistEntry) → λ (+q : PQ Nat) →
+          λ (inv : DijkstraInv g src settled rem q) →
+          λ (bound : Le (plus (size Nat q) (length Edge rem)) (suc fuel1)) →
+            (match (dijkstraStep rem settled q) motive (λ (res : StepRes) →
+               Π (_ : StepResOk g src fuel1 res) →
+               FinalInv g src
+                 (match res motive (λ _ → List DistEntry)
+                   | stepDone doneRes => doneRes
+                   | stepNext rem1 settled1 q1 => dijkstraLoop fuel1 rem1 settled1 q1))
+              | stepDone doneRes => λ (fin : FinalInv g src doneRes) → fin
+              | stepNext rem1 settled1 q1 =>
+                  λ (nextOk : DijkstraInv g src settled1 rem1 q1 ×
+                              Le (plus (size Nat q1) (length Edge rem1)) fuel1) →
+                    let (inv1, bound1) = nextOk in
+                    dijkstraLoop-sound g src fuel1 rem1 settled1 q1 inv1 bound1)
+              (dijkstraStep-preserves g src fuel1 rem settled q inv bound)
+
+def dijkstra-init-inv : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                 DijkstraInv g src nil g (insert Nat 0 src (empty Nat)) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    (insert-inv Nat 0 src (empty Nat) (empty-inv Nat),
+     ((λ (+e : Edge) → λ (inG : Elem Edge e g) → inG),
+      ((λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) →
+        λ (inG : Elem Edge (edge a b w) g) → λ (_ : {nothing ≡ nothing : Maybe Nat}) → inG),
+       ((λ (+v : Nat) → λ (+d : Nat) → λ (bad : {nothing ≡ just d : Maybe Nat}) →
+           matchEmpty (pq-nothing-not-just Nat d bad) motive (λ _ → HasPath g src v d)),
+        ((λ (+e : Entry Nat) → λ (el : Or {e ≡ entry 0 src : Entry Nat} Empty) →
+            match el motive (λ _ → HasPath g src (entryVal Nat e) (entryKey Nat e))
+              | yes eq =>
+                  rewrite eq motive (λ z → HasPath g src (entryVal Nat z) (entryKey Nat z)) in
+                  hasPath-nil g src
+              | no emp =>
+                  matchEmpty emp motive (λ _ → HasPath g src (entryVal Nat e) (entryKey Nat e))),
+         ((λ (+v : Nat) → λ (+dv : Nat) → λ (bad : {nothing ≡ just dv : Maybe Nat}) →
+           λ (+e : Entry Nat) → λ (_ : Elem (Entry Nat) e (toList Nat (insert Nat 0 src (empty Nat)))) →
+             matchEmpty (pq-nothing-not-just Nat dv bad) motive (λ _ → Le dv (entryKey Nat e))),
+          (no (λ (-R : Type) →
+               λ (k : Π (+x : Entry Nat) →
+                      Π (_ : Elem (Entry Nat) x (toList Nat (insert Nat 0 src (empty Nat)))) →
+                      Π (_ : {entryVal Nat x ≡ src : Nat}) →
+                      Π (_ : Le (entryKey Nat x) 0) → R) →
+                 k (entry 0 src) (yes refl) refl tt),
+           λ (+a : Nat) → λ (+b : Nat) → λ (+w : Nat) → λ (+da : Nat) →
+           λ (_ : Elem Edge (edge a b w) g) → λ (bad : {nothing ≡ just da : Maybe Nat}) →
+             matchEmpty (pq-nothing-not-just Nat da bad)
+               motive (λ _ → CoveredBy nil (insert Nat 0 src (empty Nat)) b (plus da w)))))))))
+
+def dijkstra-final : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                              FinalInv g src (dijkstra g src) :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    dijkstraLoop-sound g src (suc (length Edge g)) g nil (insert Nat 0 src (empty Nat))
+      (dijkstra-init-inv g src)
+      (le-refl (suc (length Edge g)))
+
+-- ---------------------------------------------------------------------------
+-- Main theorems: Reachability, Optimality, Unreachability, and Source = 0
+-- ---------------------------------------------------------------------------
+
+-- Theorem 1 (Reachability): every node with a finite computed distance d is
+-- reachable from src via some valid path in g of weight d.
+def dijkstra-reach : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+v : Nat) → Π (+d : Nat) →
+                              Π (_ : {distOf v (dijkstra g src) ≡ just d : Maybe Nat}) →
+                              HasPath g src v d :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+v : Nat) → λ (+d : Nat) →
+  λ (eq : {distOf v (dijkstra g src) ≡ just d : Maybe Nat}) →
+    let (reachS, _) = dijkstra-final g src in
+    reachS v d eq
+
+def dijkstra-reach-spec : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+v : Nat) →
+                                   ReachSpec g src v (distOf v (dijkstra g src)) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+v : Nat) →
+    (match (distOf v (dijkstra g src)) motive (λ (m : Maybe Nat) →
+       Π (_ : {distOf v (dijkstra g src) ≡ m : Maybe Nat}) → ReachSpec g src v m)
+      | nothing => λ (_ : {distOf v (dijkstra g src) ≡ nothing : Maybe Nat}) → tt
+      | just d => λ (eq : {distOf v (dijkstra g src) ≡ just d : Maybe Nat}) →
+          dijkstra-reach g src v d eq)
+      refl
+
+-- Triangle inequality on a distance table implies optimality along every path.
+def triangle-opt : evidence Π (+g : List Edge) → Π (+settled : List DistEntry) →
+                            Π (_ : TriangleInv g settled) →
+                            Π (+u : Nat) → Π (+v : Nat) → Π (p : List Edge) →
+                            Π (_ : IsPath g u v p) →
+                            Π (+du : Nat) → Π (_ : DistLe (distOf u settled) du) →
+                            DistLe (distOf v settled) (plus du (pathWeight p)) :=
+  λ (+g : List Edge) → λ (+settled : List DistEntry) →
+  λ (tri : TriangleInv g settled) →
+  λ (+u : Nat) → λ (+v : Nat) → λ (p : List Edge) →
+    (match p motive (λ (xs : List Edge) →
+       Π (+st : Nat) → Π (_ : IsPath g st v xs) →
+       Π (+du : Nat) → Π (_ : DistLe (distOf st settled) du) →
+       DistLe (distOf v settled) (plus du (pathWeight xs)))
+      | nil => λ (+st : Nat) → λ (eq : {st ≡ v : Nat}) →
+          λ (+du : Nat) → λ (dl : DistLe (distOf st settled) du) →
+            rewrite (sym Nat st v eq) motive (λ z → DistLe (distOf z settled) (plus du 0)) in
+            rewrite (plus-zero du) motive (λ z → DistLe (distOf st settled) z) in
+            dl
+      | cons e rest => λ (+st : Nat) →
+          (match e motive (λ (hd : Edge) →
+             Π (_ : IsPath g st v (cons hd rest)) →
+             Π (+du : Nat) → Π (_ : DistLe (distOf st settled) du) →
+             DistLe (distOf v settled) (plus du (pathWeight (cons hd rest))))
+            | edge a b w =>
+                λ (hp : {st ≡ a : Nat} × (Elem Edge (edge a b w) g × IsPath g b v rest)) →
+                λ (+du : Nat) → λ (dl : DistLe (distOf st settled) du) →
+                  let (eqSt, tailPair) = hp in
+                  let (inG, restPath) = tailPair in
+                  distLe-extract (distOf a settled) du
+                    (rewrite (sym Nat st a eqSt) motive (λ z → DistLe (distOf z settled) du) in dl)
+                    (DistLe (distOf v settled) (plus du (plus w (pathWeight rest))))
+                    (λ (+da : Nat) → λ (eqA : {distOf a settled ≡ just da : Maybe Nat}) → λ (daLe : Le da du) →
+                      rewrite (sym Nat (plus (plus du w) (pathWeight rest)) (plus du (plus w (pathWeight rest)))
+                                 (plus-assoc du w (pathWeight rest)))
+                        motive (λ z → DistLe (distOf v settled) z) in
+                      triangle-opt g settled tri b v rest restPath (plus du w)
+                        (distLe-mono (distOf b settled) (plus da w) (plus du w)
+                          (plus-mono-left da du w daLe)
+                          (tri a b w da inG eqA)))))
+      u
+
+-- Theorem 2 (Optimality): for every valid path p from src to t in g, the
+-- computed distance of t is finite (just d) and satisfies Le d (pathWeight p).
+def dijkstra-optimal : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+t : Nat) →
+                                Π (p : List Edge) → Π (_ : IsPath g src t p) →
+                                DistLe (distOf t (dijkstra g src)) (pathWeight p) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+t : Nat) →
+  λ (p : List Edge) → λ (ip : IsPath g src t p) →
+    let (_, finRest) = dijkstra-final g src in
+    let (src0, tri) = finRest in
+    triangle-opt g (dijkstra g src) tri src t p ip 0 src0
+
+def dijkstra-optimal-le : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+t : Nat) → Π (+d : Nat) →
+                                   Π (_ : {distOf t (dijkstra g src) ≡ just d : Maybe Nat}) →
+                                   Π (p : List Edge) → Π (_ : IsPath g src t p) →
+                                   Le d (pathWeight p) :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+t : Nat) → λ (+d : Nat) →
+  λ (eq : {distOf t (dijkstra g src) ≡ just d : Maybe Nat}) →
+  λ (p : List Edge) → λ (ip : IsPath g src t p) →
+    rewrite (sym (Maybe Nat) (distOf t (dijkstra g src)) (just d) eq)
+      motive (λ m → DistLe m (pathWeight p)) in
+    dijkstra-optimal g src t p ip
+
+-- Unreachability corollary: if the computed distance is nothing, no path exists.
+def dijkstra-unreachable : evidence Π (+g : List Edge) → Π (+src : Nat) → Π (+t : Nat) →
+                                    Π (_ : {distOf t (dijkstra g src) ≡ nothing : Maybe Nat}) →
+                                    Π (p : List Edge) → Π (_ : IsPath g src t p) → Empty :=
+  λ (+g : List Edge) → λ (+src : Nat) → λ (+t : Nat) →
+  λ (eq : {distOf t (dijkstra g src) ≡ nothing : Maybe Nat}) →
+  λ (p : List Edge) → λ (ip : IsPath g src t p) →
+    rewrite (sym (Maybe Nat) (distOf t (dijkstra g src)) nothing eq)
+      motive (λ m → DistLe m (pathWeight p)) in
+    dijkstra-optimal g src t p ip
+
+-- The source always has computed distance just 0.
+def dijkstra-src-zero : evidence Π (+g : List Edge) → Π (+src : Nat) →
+                                 {distOf src (dijkstra g src) ≡ just 0 : Maybe Nat} :=
+  λ (+g : List Edge) → λ (+src : Nat) →
+    let (_, finRest) = dijkstra-final g src in
+    let (src0, _) = finRest in
+    distLe-extract (distOf src (dijkstra g src)) 0 src0
+      {distOf src (dijkstra g src) ≡ just 0 : Maybe Nat}
+      (λ (+d : Nat) → λ (eq : {distOf src (dijkstra g src) ≡ just d : Maybe Nat}) → λ (le0 : Le d 0) →
+        rewrite eq motive (λ m → {m ≡ just 0 : Maybe Nat}) in
+        cong Nat (Maybe Nat) (λ (n : Nat) → just n) d 0 (le-zero-eq d le0))
+
+-- ---------------------------------------------------------------------------
+-- Closed computational equations on small graphs
+-- ---------------------------------------------------------------------------
+
+-- Diamond with ties (0->1->3 has weight 4, 0->2->3 has weight 4, direct 0->3 is 9),
+-- self-loop at 0 (weight 0) and at 1 (weight 5), parallel edges 1->3 (3 and 7),
+-- zero-weight edge 3->4 and zero-weight cycle 4->3, and unreachable node 5.
+def sampleGraph : run List Edge :=
+  cons (edge 0 0 0)
+    (cons (edge 0 1 1)
+      (cons (edge 0 2 2)
+        (cons (edge 0 3 9)
+          (cons (edge 1 1 5)
+            (cons (edge 1 3 7)
+              (cons (edge 1 3 3)
+                (cons (edge 2 3 2)
+                  (cons (edge 3 4 0)
+                    (cons (edge 4 3 0)
+                      (cons (edge 5 3 1) nil))))))))))
+
+def sample-dist-0 : evidence {shortestDist sampleGraph 0 0 ≡ just 0 : Maybe Nat} :=
+  refl
+
+def sample-dist-1 : evidence {shortestDist sampleGraph 0 1 ≡ just 1 : Maybe Nat} :=
+  refl
+
+def sample-dist-2 : evidence {shortestDist sampleGraph 0 2 ≡ just 2 : Maybe Nat} :=
+  refl
+
+def sample-dist-3 : evidence {shortestDist sampleGraph 0 3 ≡ just 4 : Maybe Nat} :=
+  refl
+
+def sample-dist-4 : evidence {shortestDist sampleGraph 0 4 ≡ just 4 : Maybe Nat} :=
+  refl
+
+def sample-dist-5-unreach : evidence {shortestDist sampleGraph 0 5 ≡ nothing : Maybe Nat} :=
+  refl
+
+def emptyGraph-dist-src : evidence {shortestDist nil 7 7 ≡ just 0 : Maybe Nat} :=
+  refl
+
+def emptyGraph-dist-other : evidence {shortestDist nil 7 0 ≡ nothing : Maybe Nat} :=
+  refl
