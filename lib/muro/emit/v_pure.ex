@@ -20,7 +20,8 @@ defmodule Muro.Emit.V.Pure do
     with :ok <- params_ok(data) do
       case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
              closures: true,
-             refuse_f32: true
+             refuse_f32: true,
+             opt_payload: true
            ) do
         {:ok, funs} ->
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
@@ -1313,11 +1314,17 @@ defmodule Muro.Emit.V.Pure do
   defp better_lay(nil, lay), do: lay
   defp better_lay(play, _lay), do: play
 
+  # `letp` does not store the scrutinee's type. The scrutinee is
+  # inferred, so `wnone` and a nullary generic constructor in it have
+  # no payload of their own. Uses of the two binders under the body's
+  # expected type are that type, and the scrutinee is emitted at the
+  # pair of those uses.
   defp emit_letp(a, b, e, body, st, ind) do
     saved_mode = st.mode
     saved_expect = st.expect
+    scrut_expect = letp_scrut_expect(a, b, body, saved_expect, st)
 
-    with {:ok, p, st} <- emit_value(e, %{st | mode: :value, expect: nil}, ind) do
+    with {:ok, p, st} <- emit_value(e, %{st | mode: :value, expect: scrut_expect}, ind) do
       st = %{st | mode: saved_mode, expect: saved_expect}
 
       if p.expr == :halt do
@@ -1346,6 +1353,136 @@ defmodule Muro.Emit.V.Pure do
 
   defp pair_halves({:pair, a, b}), do: {a, b}
   defp pair_halves(_), do: {:opaque, :opaque}
+
+  defp letp_scrut_expect(a, b, body, expect, st) do
+    found = demand_lays(body, expect, %{}, MapSet.new(), st)
+    pair_or_nil(Map.get(found, a), Map.get(found, b))
+  end
+
+  defp pair_or_nil(nil, nil), do: nil
+  defp pair_or_nil(a, b), do: {:pair, a, b}
+
+  defp demand_lays({:var, name}, lay, acc, shadowed, _st) do
+    if ground_lay?(lay) and not MapSet.member?(shadowed, name) and not Map.has_key?(acc, name) do
+      Map.put(acc, name, lay)
+    else
+      acc
+    end
+  end
+
+  defp demand_lays({:pair, x, y}, {:pair, ex, ey}, acc, shadowed, st) do
+    acc = demand_lays(x, ex, acc, shadowed, st)
+    demand_lays(y, ey, acc, shadowed, st)
+  end
+
+  defp demand_lays({:pair, x, y}, _expect, acc, shadowed, st) do
+    acc = demand_lays(x, nil, acc, shadowed, st)
+    demand_lays(y, nil, acc, shadowed, st)
+  end
+
+  defp demand_lays({:let, name, lay, _grade, val, body}, expect, acc, shadowed, st) do
+    acc = demand_lays(val, lay, acc, shadowed, st)
+    demand_lays(body, expect, acc, MapSet.put(shadowed, name), st)
+  end
+
+  # A nested pair open's binders hide an outer name of the same
+  # spelling. Uses in its body type this scrutinee. The scrutinee
+  # itself is still outside those binders.
+  defp demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st) do
+    open = shadowed |> MapSet.delete(a) |> MapSet.delete(b)
+    found = demand_lays(body, expect, %{}, open, st)
+    acc = demand_lays(e, pair_or_nil(Map.get(found, a), Map.get(found, b)), acc, shadowed, st)
+    found = Map.drop(found, [a, b])
+    Map.merge(found, acc, fn _name, _inner, outer -> outer end)
+  end
+
+  defp demand_lays({:lam, name, _lay, _grade, body}, expect, acc, shadowed, st) do
+    ret =
+      case expect do
+        {:fn, _, r} -> r
+        _ -> nil
+      end
+
+    demand_lays(body, ret, acc, MapSet.put(shadowed, name), st)
+  end
+
+  defp demand_lays({:wrd, _k, :some, [arg]}, {:opt, inner}, acc, shadowed, st) do
+    demand_lays(arg, inner, acc, shadowed, st)
+  end
+
+  defp demand_lays({:wrd, _k, _op, args}, _expect, acc, shadowed, st) when is_list(args) do
+    Enum.reduce(args, acc, &demand_lays(&1, nil, &2, shadowed, st))
+  end
+
+  defp demand_lays({:call, name, args}, _expect, acc, shadowed, st) do
+    lays =
+      case Map.get(st.fun_by, name) do
+        nil -> []
+        fun -> Enum.map(fun.params, &IR.param_lay/1)
+      end
+
+    zip_demand(args, lays, acc, shadowed, st)
+  end
+
+  defp demand_lays({:con, dname, cname, args}, expect, acc, shadowed, st) do
+    lays =
+      case Map.get(st.ctors, {dname, cname}) do
+        %{fields: fields} ->
+          eargs = expect_args(expect, dname)
+          Enum.map(fields, fn %{lay: lay} -> subst(lay, eargs) end)
+
+        _ ->
+          []
+      end
+
+    zip_demand(args, lays, acc, shadowed, st)
+  end
+
+  defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
+    acc = demand_lays(scrut, scrut_lay(kind), acc, shadowed, st)
+    demand_arms(arms, expect, acc, shadowed, st)
+  end
+
+  defp demand_lays({:match, scrut, arms}, expect, acc, shadowed, st) when is_list(arms) do
+    demand_lays({:match, scrut, nil, arms}, expect, acc, shadowed, st)
+  end
+
+  defp demand_lays(_tm, _expect, acc, _shadowed, _st), do: acc
+
+  defp zip_demand(args, lays, acc, shadowed, st) do
+    pad = List.duplicate(nil, max(length(args) - length(lays), 0))
+
+    args
+    |> Enum.zip(lays ++ pad)
+    |> Enum.reduce(acc, fn {arg, lay}, acc -> demand_lays(arg, lay, acc, shadowed, st) end)
+  end
+
+  defp demand_arms(arms, expect, acc, shadowed, st) do
+    Enum.reduce(arms, acc, fn {:arm, _, binders, body}, acc ->
+      sh = Enum.reduce(binders, shadowed, &MapSet.put(&2, &1))
+      demand_lays(body, expect, acc, sh, st)
+    end)
+  end
+
+  defp scrut_lay(lay) when lay in [:nat, :wbool, :string, :slice, :unit], do: lay
+  defp scrut_lay({:opt, _} = lay), do: lay
+  defp scrut_lay({:data, _, _} = lay), do: lay
+  defp scrut_lay({:data, name}) when is_binary(name), do: {:data, name}
+  defp scrut_lay(_), do: nil
+
+  defp ground_lay?(k) when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
+    do: true
+
+  defp ground_lay?({:opt, p}), do: ground_lay?(p)
+  defp ground_lay?({:pair, a, b}), do: ground_lay?(a) and ground_lay?(b)
+  defp ground_lay?({:data, n}) when is_binary(n), do: true
+
+  defp ground_lay?({:data, n, args}) when is_binary(n) and is_list(args),
+    do: Enum.all?(args, &ground_lay?/1)
+
+  defp ground_lay?({:stream, a}), do: ground_lay?(a)
+  defp ground_lay?({:stream, a, b}), do: ground_lay?(a) and ground_lay?(b)
+  defp ground_lay?(_), do: false
 
   defp emit_match(scrut, kind, arms, st, ind) do
     saved_mode = st.mode
@@ -1848,12 +1985,41 @@ defmodule Muro.Emit.V.Pure do
   defp none_inner(_k, {:opt, inner}), do: inner
   defp none_inner(k, expect), do: opt_inner_lay(k, expect)
 
-  defp opt_inner_lay({:data, n}, {:opt, {:data, n, args}}), do: {:data, n, args}
-  defp opt_inner_lay(:opaque, {:opt, inner}), do: inner
+  # `k` is the payload layout elaboration stored. `wnone` inside
+  # `wsome` is `{:opt, :opaque}`, which is a tuple, so the expected
+  # `Opt` has to fill every opaque spot. A concrete word kind stays
+  # that kind: the `:u8` on a bare `wnone` is handled by `none_inner`.
+  defp opt_inner_lay(k, {:opt, inner}), do: refine_lay(k, inner)
   defp opt_inner_lay(k, _expect) when k in [:wbool, :u8, :u32, :u64, :i64], do: k
   defp opt_inner_lay(k, _expect) when is_tuple(k) or k in [:nat, :unit, :slice, :string], do: k
-  defp opt_inner_lay(_k, {:opt, inner}), do: inner
   defp opt_inner_lay(k, _expect), do: word_lay(k)
+
+  defp refine_lay(k, _) when k in [:wbool, :u8, :u32, :u64, :i64, :nat, :unit, :slice, :string],
+    do: k
+
+  defp refine_lay(:opaque, expect) when expect not in [nil, :opaque], do: expect
+  defp refine_lay({:opt, k}, {:opt, e}), do: {:opt, refine_lay(k, e)}
+
+  defp refine_lay({:pair, a, b}, {:pair, ea, eb}),
+    do: {:pair, refine_lay(a, ea), refine_lay(b, eb)}
+
+  defp refine_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+
+  defp refine_lay({:data, n, args}, {:data, n, eargs}) when is_list(args) and is_list(eargs),
+    do: {:data, n, refine_args(args, eargs)}
+
+  defp refine_lay({:stream, a}, {:stream, e}), do: {:stream, refine_lay(a, e)}
+
+  defp refine_lay({:stream, a, b}, {:stream, ea, eb}),
+    do: {:stream, refine_lay(a, ea), refine_lay(b, eb)}
+
+  defp refine_lay(k, _expect) when is_tuple(k), do: k
+  defp refine_lay(_k, expect) when expect not in [nil, :opaque], do: expect
+  defp refine_lay(k, _expect), do: k
+
+  defp refine_args([], _eargs), do: []
+  defp refine_args(args, []), do: args
+  defp refine_args([a | as], [e | es]), do: [refine_lay(a, e) | refine_args(as, es)]
 
   defp checked_word(k, op, a, b) when op in [:div, :rem] do
     sym = if op == :div, do: "/", else: "%"

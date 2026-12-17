@@ -791,6 +791,165 @@ defmodule Muro.EmitVTest do
     refute src =~ "plus(n, t_2)"
   end
 
+  @tag timeout: 180_000
+  test "wsome of wnone keeps the inner Opt payload" do
+    src =
+      render_text!("opt_nest.muro", """
+      data Row : Type where
+        rnil : Row
+        rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+      def nest : run Opt (Opt Row) := wsome wnone
+      def nestNat : run Opt (Opt Nat) := wsome wnone
+      def nest3 : run Opt (Opt (Opt Row)) := wsome (wsome wnone)
+      def nestPair : run Opt (Opt (Row × Nat)) := wsome wnone
+      """)
+
+    assert src =~
+             "pub fn nest() MuroOpt[MuroOpt[Row]] {\n\treturn MuroOpt[MuroOpt[Row]]{ok: true, val: MuroOpt[Row]{}}\n}"
+
+    assert src =~
+             "pub fn nest_nat() MuroOpt[MuroOpt[u64]] {\n\treturn MuroOpt[MuroOpt[u64]]{ok: true, val: MuroOpt[u64]{}}\n}"
+
+    assert src =~
+             "return MuroOpt[MuroOpt[MuroOpt[Row]]]{ok: true, val: MuroOpt[MuroOpt[Row]]{ok: true, val: MuroOpt[Row]{}}}"
+
+    assert src =~
+             "return MuroOpt[MuroOpt[MuroPair[Row, u64]]]{ok: true, val: MuroOpt[MuroPair[Row, u64]]{}}"
+
+    refute src =~ "MuroUnit"
+    refute src =~ "MuroOpt[u8]"
+
+    v_run!(src, "opt_nest.muro", """
+    \tassert nest().ok
+    \tassert nest().val.ok == false
+    \tassert nest_nat().ok
+    \tassert nest_nat().val.ok == false
+    \tassert nest3().ok
+    \tassert nest3().val.ok
+    \tassert nest3().val.val.ok == false
+    \tassert nest_pair().ok
+    \tassert nest_pair().val.ok == false
+    """)
+
+    # A pair payload is still outside the V word image.
+    assert {:error, "v: unsupported in wrapped"} =
+             render_text("wrapped_pair.muro", """
+             data Cell : Type where
+               cell : Π (n : U64) → Cell
+
+             def wrapped : run Opt (Cell × U64) := wsome (cell (toU64 7), toU64 1)
+             """)
+  end
+
+  @tag timeout: 180_000
+  test "a pair open gives wnone and lnil the type the body uses" do
+    # `letp` infers its scrutinee, so these two books are refused by the
+    # checker. Emission still has the result type, and the body says
+    # which payload each binder needs.
+    raw = """
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def pack : run Opt Row × Nat :=
+      let (o, n) = (wnone, 0) in
+        (o, n)
+
+    def packList : run List Nat × Nat :=
+      let (xs, n) = (lnil, 0) in
+        (xs, n)
+    """
+
+    assert {:error, refused} = load_text("opt_pack.muro", raw)
+    assert refused =~ "wnone requires an expected Opt type"
+    assert refused =~ "constructor requires an expected data type"
+
+    src = render_parsed!("opt_pack.muro", raw)
+
+    assert src =~
+             "pub fn pack() MuroPair[MuroOpt[Row], u64] {\n\tmuro__p_0 := MuroPair[MuroOpt[Row], u64]{fst: MuroOpt[Row]{}, snd: u64(0)}"
+
+    assert src =~
+             "pub fn pack_list() MuroPair[List[u64], u64] {\n\tmuro__p_0 := MuroPair[List[u64], u64]{fst: List[u64](Lnil[u64]{}), snd: u64(0)}"
+
+    refute src =~ "MuroOpt[u8]"
+    refute src =~ "MuroOpt[MuroUnit]"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+
+    v_run!(src, "opt_pack.muro", """
+    \tassert pack().fst.ok == false
+    \tassert pack().snd == u64(0)
+    \tassert pack_list().fst == List[u64](Lnil[u64]{})
+    \tassert pack_list().snd == u64(0)
+    """)
+
+    opened =
+      render_text!("opt_open.muro", """
+      data Row : Type where
+        rnil : Row
+        rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+      data List (A : Type) : Type where
+        lnil : List A
+        lcons : A → List A → List A
+
+      def opened : run Opt Row × Nat :=
+        let (o, n) = (match wtrue motive (λ _ → Opt Row × Nat)
+                        | wtrue => (wnone, 0)
+                        | wfalse => (wsome rnil, 1)) in
+          (o, n)
+
+      def openedList : run List Nat × Nat :=
+        let (xs, n) = (match wtrue motive (λ _ → List Nat × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lcons 1 lnil, 1)) in
+          (xs, n)
+      """)
+
+    assert opened =~ "MuroPair[MuroOpt[Row], u64]{fst: MuroOpt[Row]{}, snd: u64(0)}"
+    assert opened =~ "MuroOpt[Row]{ok: true, val: Row(Rnil{})}"
+    assert opened =~ "List[u64](Lnil[u64]{})"
+    assert opened =~ "Lcons[u64]{muro__f_0: u64(1), muro__f_1: muro__box(List[u64](Lnil[u64]{}))}"
+    refute opened =~ "MuroOpt[u8]"
+    refute opened =~ "List(Lnil{})"
+
+    v_run!(opened, "opt_open.muro", """
+    \tassert opened().fst.ok == false
+    \tassert opened().snd == u64(0)
+    \tassert opened_list().fst == List[u64](Lnil[u64]{})
+    \tassert opened_list().snd == u64(0)
+    """)
+
+    # The scrutinee's own motive wins when the body does not use that
+    # half. The result type would otherwise paint wnone as Opt Row.
+    kept =
+      render_text!("opt_keep.muro", """
+      data Row : Type where
+        rnil : Row
+        rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+      def miss : run Opt Row := wnone
+
+      def pack : run Opt Row × Nat :=
+        let (o, n) = ((match wtrue motive (λ _ → Opt U8)
+                         | wtrue => wnone
+                         | wfalse => wsome (toU8 1)), 0) in
+          (miss, n)
+      """)
+
+    assert kept =~ "MuroOpt[u8]{}"
+    assert kept =~ "MuroOpt[u8]{ok: true, val: u8(1)}"
+    assert kept =~ "return MuroPair[MuroOpt[Row], u64]{fst: miss(), snd: n}"
+    assert kept =~ "pub fn miss() MuroOpt[Row] {\n\treturn MuroOpt[Row]{}\n}"
+    refute kept =~ "val: Row("
+  end
+
   defp render!(path) do
     case render_path(path) do
       {:ok, src} -> src
@@ -840,5 +999,36 @@ defmodule Muro.EmitVTest do
     dir = Path.join(System.tmp_dir!(), "muro-v-emit-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     dir
+  end
+
+  # Same skip rule as the live V suite: a missing compiler does not
+  # fail this file unless MURO_REQUIRE_V=1.
+  defp v_run!(src, name, body) do
+    v = System.find_executable("v")
+
+    cond do
+      v == nil and System.get_env("MURO_REQUIRE_V") == "1" ->
+        flunk("MURO_REQUIRE_V=1 but v was not found on PATH")
+
+      v == nil ->
+        :ok
+
+      true ->
+        dir = fresh!()
+        mod = V.module_of(name)
+        File.write!(Path.join(dir, "#{mod}.v"), src)
+
+        File.write!(Path.join(dir, "#{mod}_test.v"), """
+        module #{mod}
+        fn test_emitted() {
+        #{body}
+        }
+        """)
+
+        {out, code} =
+          System.cmd(v, ["-cc", "gcc", "-prod", "test", "."], cd: dir, stderr_to_stdout: true)
+
+        assert code == 0, out
+    end
   end
 end
