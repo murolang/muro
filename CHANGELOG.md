@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+A shift by a closed numeral strictly below the width is the host operator in C, Rust, and Zig, and that arm does not test the width. A constant `I64` `shri` in C is an arithmetic shift written with unsigned shifts and a sign mask. An open amount, or an amount at or above the width, still takes the width test. Assembly already lowered a closed shift with no conditional branch. A constant `I64` `divi` or `remi` binds both operands before `/` or `%`, so a guarded `INT64_MIN / -1` is not an integer constant expression.
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
