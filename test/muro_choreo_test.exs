@@ -197,8 +197,9 @@ defmodule Muro.ChoreoTest do
 
     assert {:ok, out} = Muro.emit_file(path, ChoreoRun)
     assert out =~ ~r/\bdef kept\b/
-    refute out =~ "coordinator"
-    refute out =~ "choreography"
+    assert out =~ "defmodule TwoPhaseCommit do"
+    assert out =~ "def g_trace("
+    refute out =~ "muro_fsm_"
     refute out =~ "GenServer"
 
     assert {:ok, funs} = IR.elaborate_file(path)

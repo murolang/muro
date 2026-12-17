@@ -1368,11 +1368,17 @@ defmodule Muro.EmitGoReprTest do
     if warnings != [],
       do: flunk("generated #{inspect(mod)} warned:\n" <> Enum.join(warnings, "\n"))
 
-    assert [{^mod, _bin}] = compiled
+    # A book with sessions also compiles the order-check child modules.
+    names = Enum.map(compiled, &elem(&1, 0))
+    assert mod in names
+    prefix = Atom.to_string(mod) <> "."
+    assert Enum.all?(names, &(&1 == mod or String.starts_with?(Atom.to_string(&1), prefix)))
 
     on_exit(fn ->
-      :code.purge(mod)
-      :code.delete(mod)
+      for name <- names do
+        :code.purge(name)
+        :code.delete(name)
+      end
     end)
   end
 

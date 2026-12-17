@@ -295,7 +295,7 @@ defmodule Muro.MeetTest do
     refute msg =~ "diverged"
   end
 
-  test "meet.muro checks, and emit keeps the run" do
+  test "meet.muro checks, and emit keeps the run and session order checks" do
     path = "examples/meet.muro"
     src = File.read!(path)
     assert {:ok, book} = Parser.parse(src)
@@ -304,7 +304,10 @@ defmodule Muro.MeetTest do
 
     assert {:ok, out} = Muro.emit_file(path, MeetRun)
     assert out =~ ~r/\bdef kept\b/
-    refute out =~ "wire"
+    assert out =~ "defmodule Ping do"
+    assert out =~ "defmodule Back do"
+    refute out =~ "pong"
+    refute out =~ "peer"
     refute out =~ "GenServer"
 
     assert {:ok, funs} = IR.elaborate_file(path)

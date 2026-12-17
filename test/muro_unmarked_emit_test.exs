@@ -19,7 +19,7 @@ defmodule Muro.UnmarkedEmitTest do
       assert {:ok, fsm} = Muro.Emit.Fsm.render(book, path, fsm_mod)
       assert File.read!("test/fixtures/unmarked/#{stem}.fsm.ex.golden") == fsm
 
-      elixir = Muro.Emit.emit_module(Module.concat([Macro.camelize(stem)]), book)
+      elixir = Muro.Emit.emit_module(Module.concat([Macro.camelize(stem)]), book, path: path)
       assert File.read!("test/fixtures/unmarked/#{stem}.ex.golden") == elixir
     end
   end
