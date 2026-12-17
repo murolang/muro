@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, Cortex-M assembly, or combinational Verilog, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -36,6 +36,8 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend mbi
       mix muro.emit path.muro --backend wgsl
       mix muro.emit path.muro --backend wgsl --out DIR
+      mix muro.emit path.muro --backend verilog
+      mix muro.emit path.muro --backend verilog --explain
       mix muro.emit path.muro --node a
       mix muro.emit path.muro --fuel 5000000
       mix muro.emit path.muro --backend rust --runtime-module crate::muro_rt --emit-runtime
@@ -60,6 +62,23 @@ defmodule Mix.Tasks.Muro.Emit do
   The WGSL backend is trusted generated code, covered by emit tests.
   There is no verified compilation.
   `--out` with any other backend is refused.
+
+  `--backend verilog` writes `<name>.v` next to the file and prints that
+  path: one combinational Verilog-2001 module per exported `run` in the
+  Slice 1 fragment (`WBool`, `U8`, `U32`, `U64`, `I64`, all-nullary data,
+  `Opt` of any fragment type, pairs, non-recursive single-constructor
+  records and `unboxed data`, and unrolled structural folds over
+  statically sized vectors). `divi` and `remi` fold to an `Opt` constant
+  when both operands are closed word literals of the same kind (`wnone`
+  for a zero divisor and for `I64` minimum divided by `-1`). Everything
+  else (`F32`, `String`, dynamic `Slice` or `Bytes`, heap allocation,
+  closures, unbounded or data-dependent recursion, and any other division
+  or remainder, including a variable dividend with a literal divisor) is
+  refused by name (`verilog:scope: run <name>: <reason>`) and nothing is
+  written.
+  `--explain` lists every refused exported run in book order and writes
+  no file. The Verilog backend is trusted generated code, covered by
+  emit tests. There is no verified compilation.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is
@@ -274,11 +293,12 @@ defmodule Mix.Tasks.Muro.Emit do
   run in book order, and the reason is the check that failed.
   Spec and evidence stay omitted. Proofs are unchanged.
 
-  `--explain` prints one such line per run outside the fragment, in
-  book order, and writes no file. Absent, only the first line is
-  printed. A book inside the fragment emits the same file either way.
-  With `--asm-skip-unsupported` each skipped run is already named,
-  and `--explain` does not change that file.
+  `--explain` (with `--backend asm` or `--backend verilog`) prints one
+  refusal line per run outside the fragment, in book order, and writes
+  no file. Absent, only the first line is printed. A book inside the
+  fragment emits the same file either way. With `--backend asm` and
+  `--asm-skip-unsupported`, each skipped run is already named, and
+  `--explain` does not change that file.
 
   `--asm-prefix TEXT` prepends TEXT to every symbol the file defines,
   including the Nat runtime, protocol helpers, and session labels.

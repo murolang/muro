@@ -1,0 +1,70 @@
+-- verilog_alu.muro: combinational ALU, guarded shifts, records, and an unrolled
+-- 4-lane vector fold for `--backend verilog` (Slice 1).
+
+data AluOp : Type where
+  opAdd : AluOp
+  opSub : AluOp
+  opAnd : AluOp
+  opXor : AluOp
+  opShl : AluOp
+  opShr : AluOp
+
+unboxed data TaggedWord : Type where
+  taggedWord : Π (+ tag : U8) → Π (+ val : U32) → TaggedWord
+
+data Vec (A : Type) : Nat → Type where
+  vnil  : Vec A 0
+  vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+def alu32 : run Π (op : AluOp) → Π (+ a : U32) → Π (+ b : U32) → U32 :=
+  λ (op : AluOp) → λ (+ a : U32) → λ (+ b : U32) →
+    match op motive (λ _ → U32)
+      | opAdd => addi a b
+      | opSub => subi a b
+      | opAnd => andi a b
+      | opXor => xori a b
+      | opShl => shli a (toNat b)
+      | opShr => shri a (toNat b)
+
+def aluTagged : run Π (op : AluOp) → Π (+ a : U32) → Π (+ b : U32) → TaggedWord :=
+  λ (op : AluOp) → λ (+ a : U32) → λ (+ b : U32) →
+    taggedWord (asU8 a) (alu32 op a b)
+
+def signedShift : run Π (+ x : I64) → Π (+ amt : U8) → I64 :=
+  λ (+ x : I64) → λ (+ amt : U8) → shri x (toNat amt)
+
+def safeAdd32 : run Π (+ a : U32) → Π (+ b : U32) → Opt U32 :=
+  λ (+ a : U32) → λ (+ b : U32) → addc a b
+
+def unwrapOr : run Π (o : Opt U32) → Π (fallback : U32) → U32 :=
+  λ (o : Opt U32) → λ (fallback : U32) →
+    match o motive (λ _ → U32)
+      | wsome x => x
+      | wnone => fallback
+
+def swapPair : run Π (p : U8 × U32) → (U32 × U8) :=
+  λ (p : U8 × U32) →
+    let (a, b) = p in (b, a)
+
+def sumVec : run internal Π (- n : Nat) → Π (xs : Vec U32 n) → U32 :=
+  λ (- n : Nat) → λ (xs : Vec U32 n) →
+    match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → U32)
+      | vnil => toU32 0
+      | vcons m x xs1 => addi x (sumVec m xs1)
+
+def sum4 : run Π (xs : Vec U32 4) → U32 :=
+  λ (xs : Vec U32 4) → sumVec 4 xs
+
+def alu-add-wraps : evidence {alu32 opAdd (toU32 4294967295) (toU32 1) ≡ toU32 0 : U32} := refl
+
+def alu-shl-guarded : evidence {alu32 opShl (toU32 1) (toU32 32) ≡ toU32 0 : U32} := refl
+
+def alu-shr-guarded : evidence {alu32 opShr (toU32 4294967295) (toU32 40) ≡ toU32 0 : U32} := refl
+
+def signed-shift-min : evidence
+    {signedShift (toI64 9223372036854775808) (toU8 64) ≡ toI64 18446744073709551615 : I64} := refl
+
+def safe-add-overflow : evidence {safeAdd32 (toU32 4294967295) (toU32 1) ≡ wnone : Opt U32} := refl
+
+def sum4-example : evidence
+    {sum4 (vcons 3 (toU32 10) (vcons 2 (toU32 20) (vcons 1 (toU32 30) (vcons 0 (toU32 40) vnil)))) ≡ toU32 100 : U32} := refl

@@ -343,13 +343,17 @@ defmodule Muro.EmitAsmScopeTest do
 
     refute File.exists?(Path.join(dir, "order.s"))
 
-    assert_raise Mix.Error, "--explain is only valid with --backend asm", fn ->
-      Mix.Tasks.Muro.Emit.run([path, "--explain"])
-    end
+    assert_raise Mix.Error,
+                 "--explain is only valid with --backend asm or --backend verilog",
+                 fn ->
+                   Mix.Tasks.Muro.Emit.run([path, "--explain"])
+                 end
 
-    assert_raise Mix.Error, "--explain is only valid with --backend asm", fn ->
-      Mix.Tasks.Muro.Emit.run([path, "--backend", "c", "--explain"])
-    end
+    assert_raise Mix.Error,
+                 "--explain is only valid with --backend asm or --backend verilog",
+                 fn ->
+                   Mix.Tasks.Muro.Emit.run([path, "--backend", "c", "--explain"])
+                 end
   end
 
   defp assert_both(src, reason) do

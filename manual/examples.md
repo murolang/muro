@@ -944,6 +944,15 @@ A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and 
 mix muro.check examples/string.muro
 ```
 
+### verilog_alu.muro
+
+A combinational Slice 1 book for `--backend verilog`: an all-nullary `AluOp` enum, a 32-bit ALU (`alu32`) with wrapping arithmetic and guarded shifts, an `unboxed data` record (`TaggedWord`) returned by `aluTagged` via submodule instantiation of `alu32`, a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector fold (`sum4`), alongside checked `evidence` equations that are omitted from `verilog_alu.v`. See [Verilog](verilog.md).
+
+```
+mix muro.check examples/verilog_alu.muro
+mix muro.emit examples/verilog_alu.muro --backend verilog
+```
+
 ## Adding a file
 
 1. Put it in `examples/`. Use only `run` / `run internal` / `spec` / `evidence`.
