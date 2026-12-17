@@ -4,9 +4,10 @@
 ------------------------------------------------------------------------
 
 -- `Muro.Rec` and `Muro.Temporal` are coinductive. `--guardedness`
--- is infective, and it is allowed under `--safe`. `Muro.Linear`
--- imports `Muro.Rec`. `Muro.DerivAdeq` imports `Muro.Rec` through
--- `Muro.DerivRec`. The temporal modules import `Muro.Temporal`.
+-- is infective, and it is allowed under `--safe`. `Muro.RecStep`,
+-- `Muro.ChoreoRecLive`, and `Muro.Linear` import `Muro.Rec`.
+-- `Muro.DerivAdeq` imports `Muro.Rec` through `Muro.DerivRec`.
+-- The temporal modules import `Muro.Temporal`.
 {-# OPTIONS --safe --guardedness #-}
 module Muro where
 
@@ -73,6 +74,7 @@ import Muro.Async
 import Muro.AsyncStep
 import Muro.AsyncFail
 import Muro.FailDirect
+import Muro.AsyncFailDirect
 import Muro.AsyncSync
 import Muro.AsyncRec
 import Muro.AsyncRecStep
@@ -107,6 +109,8 @@ import Muro.Talk
 import Muro.Choreo
 import Muro.ChoreoPrefix
 import Muro.ChoreoLive
+import Muro.ChoreoRec
+import Muro.ChoreoRecLive
 import Muro.Seated
 import Muro.Held
 import Muro.Arrow

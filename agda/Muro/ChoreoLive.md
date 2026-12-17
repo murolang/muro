@@ -54,4 +54,4 @@ The prefix judgment and the monitor stay on the written order. They are not this
 
 ## Not in Phase A
 
-Recursion in a global type. A crash mark. The runtime running the roles as a multiparty system. Fairness between keys. Placement of one choreography at more than one place.
+Surface recursion in a `.muro` choreography declaration (guarded recursive global types `RGType` and coinductive `ChoreoProgress∞` / `choreo-progress∞` are proved separately in `agda/Muro/ChoreoRec.agda` and `agda/Muro/ChoreoRecLive.agda`). A crash mark. The runtime running the roles as a multiparty system. Fairness between keys. Placement of one choreography at more than one place.
