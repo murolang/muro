@@ -1440,8 +1440,11 @@ defmodule Muro.IR do
   end
 
   # Indices are not parameters. `Enum.zip` drops a trailing index, so a
-  # field that shares an index's name stays the field.
-  defp field_subst(%{closures: true}, data, {:data, _, arg_lays}) when is_list(arg_lays) do
+  # field that shares an index's name stays the field. The closure image
+  # passes every instantiation. The default image passes arguments only
+  # when one mentions a buffer, so a match on `Box (Buf U32)` sees that
+  # buffer and a match on `List Nat` does not.
+  defp field_subst(_st, data, {:data, _, arg_lays}) when is_list(arg_lays) do
     data
     |> Map.get(:params, [])
     |> Enum.flat_map(fn

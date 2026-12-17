@@ -1048,6 +1048,111 @@ defmodule Muro.BufTest do
       if status == 0, do: out, else: flunk(out)
     end
 
+    test "a Buf in a polymorphic slot is c:unboxed, and a monomorphic Buf field still runs" do
+      dir = tmp_dir("slot")
+
+      pack =
+        write_muro!(dir, "pack.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        def mk : run Π (b : Buf U32) → Box (Buf U32) :=
+          λ (b : Buf U32) → box b
+        """)
+
+      assert {:error, "c:unboxed: run mk: buffer in a polymorphic slot"} =
+               Muro.emit_c(pack, nif: false)
+
+      via =
+        write_muro!(dir, "via.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        def via : run Π (b : Buf U32) → Box (Buf U32) :=
+          λ (b : Buf U32) →
+            box (match 0 motive (λ _ → Buf U32)
+              | 0 => b
+              | suc _ => b)
+        """)
+
+      assert {:error, "c:unboxed: run via: buffer in a polymorphic slot"} =
+               Muro.emit_c(via, nif: false)
+
+      unpack =
+        write_muro!(dir, "unpack.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        def unmk : run Π (x : Box (Buf U32)) → U64 :=
+          λ (x : Box (Buf U32)) →
+            match x motive (λ _ → U64)
+              | box b => let (n, _b) = bufLen b in n
+        """)
+
+      assert {:error, "c:unboxed: run unmk: buffer in a polymorphic slot"} =
+               Muro.emit_c(unpack, nif: false)
+
+      called =
+        write_muro!(dir, "called.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        def idb : run Π (x : Box (Buf U32)) → Box (Buf U32) :=
+          λ (x : Box (Buf U32)) → x
+
+        def unmk : run Π (x : Box (Buf U32)) → U64 :=
+          λ (x : Box (Buf U32)) →
+            match (idb x) motive (λ _ → U64)
+              | box b => let (n, _b) = bufLen b in n
+        """)
+
+      assert {:error, "c:unboxed: run unmk: buffer in a polymorphic slot"} =
+               Muro.emit_c(called, nif: false)
+
+      keep =
+        write_muro!(dir, "keep.muro", """
+        data Box (A : Type) : Type where
+          box : A → Box A
+
+        unboxed data Row : Type where
+          row : Buf U32 → Row
+
+        def idb : run Π (x : Box (Buf U32)) → Box (Buf U32) :=
+          λ (x : Box (Buf U32)) → x
+
+        def skip : run Π (x : Box (Buf U32)) → U64 :=
+          λ (x : Box (Buf U32)) →
+            match x motive (λ _ → U64)
+              | box b => toU64 0
+
+        def packRow : run Π (b : Buf U32) → Row :=
+          λ (b : Buf U32) → row b
+
+        def len0 : run U64 :=
+          withBuf U32 (toU64 4) (toU32 1) U64 (λ (b : Buf U32) →
+            match (packRow b) motive (λ _ → U64)
+              | row b2 => let (n, _b3) = bufLen b2 in n)
+        """)
+
+      assert {:ok, [kh, kc]} = Muro.emit_c(keep, nif: false)
+      header = File.read!(kh)
+      assert header =~ "muro__buf_u32"
+      assert header =~ "len0"
+      assert header =~ "idb"
+
+      File.write!(Path.join(dir, "keep_main.c"), """
+      #include <stdint.h>
+      #include "keep.h"
+      int main(void) {
+        if (len0() != 4) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(kc), "keep_main.c"], "keep_bin")
+      assert run_bin!(dir, "keep_bin") == ""
+    end
+
     test "compiled C matches the four element kinds and the Levenshtein cases" do
       dir = tmp_dir("c")
       kinds = write_muro!(dir, "kinds.muro", @kinds_src)

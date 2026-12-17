@@ -1156,7 +1156,12 @@ defmodule Muro.IR.Check do
     end
   end
 
-  defp ctor_field_lays_at(book, dname, cname, args) when is_list(book) and is_list(args) do
+  @doc false
+  # Live field layouts of `cname`, with the data parameters instantiated
+  # at `args`. Erased fields are skipped. `:unknown` when `book` has no
+  # such constructor. The C emitter uses this to see a `Buf` that a
+  # polymorphic field was instantiated at.
+  def ctor_field_lays_at(book, dname, cname, args) when is_list(book) and is_list(args) do
     with d when d != nil <- find_data(book, dname),
          ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
       env =
@@ -1175,7 +1180,7 @@ defmodule Muro.IR.Check do
     end
   end
 
-  defp ctor_field_lays_at(_book, _d, _c, _args), do: :unknown
+  def ctor_field_lays_at(_book, _d, _c, _args), do: :unknown
 
   defp inst_field_lays(book, {:pi, q, a, _x, b}, env) do
     if Muro.Grade.kernel_qty(q) == :erased do

@@ -284,7 +284,7 @@ Two C representations are viable for `{:buf, elem}`:
    - `b.p[i]` and `b.n` stay in registers across a tight inner loop (`RowState` has `b.p` and `b.n` inline in registers, zero extra pointer hop to read `n`).
    - Empty buffer (`n == 0`) uses a static dummy pointer with `n = 0` and performs zero allocation (just like `muro__empty_bytes`).
    - Can sit directly in an `unboxed data` struct (`RowState`) by value.
-   - Trade-off: 16 bytes (2 words) does not fit in a single 64-bit `muro__slot`, so a bare `Buf` stored in a polymorphic field or an unfused `muro__pair` requires either boxing into a `muro__slot` (like `muro__box_str` on line 1614 of `lib/muro/emit/c.ex`) or refusing with `c:unboxed` (like `unboxed data` in a pair). With `letp` fusion (below), normal `let (v, b1) = bufGet b i in ...` never creates a `muro__pair` at all.
+   - Trade-off: 16 bytes (2 words) does not fit in a single 64-bit `muro__slot`, so a bare `Buf` stored in a polymorphic field or an unfused `muro__pair` requires either boxing into a `muro__slot` (like `muro__box_str` on line 1614 of `lib/muro/emit/c.ex`) or refusing with `c:unboxed` (like `unboxed data` in a pair). Phase 1 refuses the slot case: `c:unboxed: run <name>: buffer in a polymorphic slot`, both when a `Buf` is stored into that slot and when a match loads one out of it. A monomorphic `Buf` field stays the struct, passed by value. With `letp` fusion (below), normal `let (v, b1) = bufGet b i in ...` never creates a `muro__pair` at all.
 
 2. **Alternative: Single header pointer `typedef struct { size_t n; uint32_t data[]; } muro__buf_u32;` passed as `muro__buf_u32 *`:**
    - Fits in one 64-bit register and directly in `muro__slot` / `void *` without boxing; one `muro__ALLOC(sizeof(muro__buf_u32) + n * sizeof(uint32_t))` allocation.
@@ -461,6 +461,7 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | --- | --- | --- |
 | `Muro.IR` (`closures: false`) | `withBuf` callback is neither a syntactic `λ` nor a named `run` def | `c:lambda: run <name>` |
 | `Muro.IR.Rep` / C | `Buf` in a stream, `Opt` of a buffer, or a buffer pair that is not fused with `let` | `c:unboxed: run <name>: buffer in a stream` / `c:unboxed: run <name>: Opt of buffer` / `c:unboxed: run <name>: buffer in a pair` |
+| C | a `Buf` stored in a polymorphic `muro__slot`, or loaded from a match on that slot | `c:unboxed: run <name>: buffer in a polymorphic slot` |
 | Rust, Zig, JavaScript | Any buffer term in v1, before that backend lowers the book | `c:unsupported: run <name>: Buf` |
 | Go, Python, Lean, V, Elixir | Any buffer term in v1 | `<backend>: unsupported Buf in <name>` |
 | `Muro.Emit.Asm` | Any run touching `Buf` in v1 | `asm:scope: run <name>: Buf` |
