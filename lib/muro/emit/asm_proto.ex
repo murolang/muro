@@ -77,7 +77,7 @@ defmodule Muro.Emit.AsmProto do
   alias Muro.Emit.{AsmBcat, AsmScope, NatPrim}
   alias Muro.IR.Rep
 
-  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_empty_bytes)
+  @helpers ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64 muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init muro_empty_bytes)
 
   @doc "Labels this image may define. `Muro.Emit.Asm` reserves them."
   def helpers, do: @helpers
@@ -100,16 +100,19 @@ defmodule Muro.Emit.AsmProto do
   end
 
   @doc false
-  def fragment(used, rod) when is_struct(used, MapSet) and is_list(rod) do
-    helper_texts(used) ++ rodata_text(%{used: used, rod: rod})
+  def fragment(used, rod, nullary \\ [])
+      when is_struct(used, MapSet) and is_list(rod) and is_list(nullary) do
+    helper_texts(used) ++ rodata_text(%{used: used, rod: rod, nullary: nullary}) ++ bss_text(used)
   end
 
   @doc """
   The text blocks of the protocol image of `funs`, or
   `{:error, "asm:scope: run NAME: REASON"}`. `names` maps each run to its label.
   """
-  def compile(book, funs, names) do
-    ctx = %{reps: Rep.of_book(book), names: names, sigs: %{}, faults: %{}, book: book}
+  def compile(book, funs, names, opts \\ []) do
+    reps = Rep.of_book(book)
+    heap? = Keyword.get_lazy(opts, :heap?, fn -> needs_heap?(funs, reps) end)
+    ctx = %{reps: reps, names: names, sigs: %{}, faults: %{}, book: book, heap?: heap?}
     {ctx, first} = bind_sigs(funs, ctx)
 
     if first do
@@ -120,6 +123,7 @@ defmodule Muro.Emit.AsmProto do
           ctx: ctx,
           l: 0,
           rod: [],
+          nullary: [],
           used: MapSet.new(),
           env: %{},
           n: 0,
@@ -141,7 +145,7 @@ defmodule Muro.Emit.AsmProto do
             end
           end)
 
-        {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st)}
+        {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st) ++ bss_text(st.used)}
       catch
         {:asm_named, name, thrown} ->
           {:error, AsmScope.line(name, AsmScope.reason(thrown))}
@@ -153,12 +157,81 @@ defmodule Muro.Emit.AsmProto do
   end
 
   @doc false
+  # True when `funs` requires the arena-backed heap mode (pairs, opaque
+  # polymorphic slots, multi-constructor boxed data, or recursive boxed
+  # data). Zero-heap protocol books return false and emit no arena.
+  def needs_heap?(funs, reps) when is_list(funs) and is_map(reps) do
+    Enum.any?(funs, fn fun ->
+      lay_needs_heap?(fun.ret, reps, MapSet.new()) or
+        Enum.any?(fun.params, fn p ->
+          lay_needs_heap?(Muro.IR.param_lay(p), reps, MapSet.new())
+        end) or
+        tm_needs_heap?(fun.body, reps)
+    end)
+  end
+
+  defp lay_needs_heap?({:pair, _, _}, _reps, _seen), do: true
+  defp lay_needs_heap?(:opaque, _reps, _seen), do: true
+  defp lay_needs_heap?({:opt, _}, _reps, _seen), do: false
+
+  defp lay_needs_heap?({:data, name}, reps, seen) do
+    if MapSet.member?(seen, name) do
+      true
+    else
+      case Map.get(reps, name) do
+        {:boxed, [{_ctor, fields}]} ->
+          seen = MapSet.put(seen, name)
+
+          Enum.any?(fields, fn
+            {_f, lay, :live} -> lay_needs_heap?(lay, reps, seen)
+            _ -> false
+          end)
+
+        {:boxed, _ctors} ->
+          true
+
+        _ ->
+          false
+      end
+    end
+  end
+
+  defp lay_needs_heap?(_, _reps, _seen), do: false
+
+  defp tm_needs_heap?({:pair, _, _}, _reps), do: true
+  defp tm_needs_heap?({:letp, _, _, _, _}, _reps), do: true
+
+  defp tm_needs_heap?({:con, data, _ctor, args}, reps) do
+    lay_needs_heap?({:data, data}, reps, MapSet.new()) or
+      Enum.any?(args, &tm_needs_heap?(&1, reps))
+  end
+
+  defp tm_needs_heap?({:let, _x, lay, _g, val, body}, reps) do
+    lay_needs_heap?(lay, reps, MapSet.new()) or tm_needs_heap?(val, reps) or
+      tm_needs_heap?(body, reps)
+  end
+
+  defp tm_needs_heap?(tm, reps) when is_tuple(tm) do
+    tm |> Tuple.to_list() |> Enum.any?(&tm_needs_heap?(&1, reps))
+  end
+
+  defp tm_needs_heap?(tm, reps) when is_list(tm), do: Enum.any?(tm, &tm_needs_heap?(&1, reps))
+  defp tm_needs_heap?(_, _reps), do: false
+
+  @doc false
   # `{ctx, nil}` when every signature fits. `{ctx, line}` names the first
   # signature that does not, in book order, and `ctx.faults` keeps every
   # such reason. A later signature is still recorded.
   def bind_sigs(funs, ctx) when is_list(funs) and is_map(ctx) do
     bcat = AsmBcat.plan(funs, ctx.names, @helpers, ctx.reps)
-    ctx = Map.merge(%{sigs: %{}, faults: %{}}, ctx) |> Map.put(:bcat, bcat)
+    heap? = Map.get_lazy(ctx, :heap?, fn -> needs_heap?(funs, ctx.reps) end)
+    ctor_syms = if heap?, do: build_ctor_syms(ctx.reps, ctx.names, bcat), else: %{}
+
+    ctx =
+      Map.merge(%{sigs: %{}, faults: %{}}, ctx)
+      |> Map.put(:bcat, bcat)
+      |> Map.put(:heap?, heap?)
+      |> Map.put(:ctor_syms, ctor_syms)
 
     Enum.reduce(funs, {ctx, nil}, fn fun, {ctx, first} ->
       try do
@@ -178,6 +251,58 @@ defmodule Muro.Emit.AsmProto do
     end)
   end
 
+  defp build_ctor_syms(reps, names, bcat) do
+    used =
+      MapSet.new(
+        @helpers ++
+          ~w(muro_zero_obj muro_suc muro_from_u64 muro_to_u64 arena arena_at arena_lim arena_end main Reset_Handler) ++
+          Map.values(names) ++
+          case bcat do
+            %{buf_labels: bl} -> Map.values(bl)
+            _ -> []
+          end
+      )
+
+    reps
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce({%{}, used}, fn
+      {dname, {:boxed, ctors}}, {acc, used} ->
+        Enum.reduce(ctors, {acc, used}, fn
+          {cname, []}, {acc, used} ->
+            base = "muro_ctor_" <> safe_sym(dname) <> "_" <> safe_sym(cname)
+            {sym, used} = claim_sym(base, used)
+            {Map.put(acc, {dname, cname}, sym), used}
+
+          _, state ->
+            state
+        end)
+
+      _, state ->
+        state
+    end)
+    |> elem(0)
+  end
+
+  defp safe_sym(name) do
+    s = name |> to_string() |> String.replace(~r/[^A-Za-z0-9_]/, "_")
+    if s == "", do: "x", else: s
+  end
+
+  defp claim_sym(base, used) do
+    name = if MapSet.member?(used, base), do: bump_sym(base, 2, used), else: base
+    {name, MapSet.put(used, name)}
+  end
+
+  defp bump_sym(base, i, used) do
+    cand = "#{base}_#{i}"
+    if MapSet.member?(used, cand), do: bump_sym(base, i + 1, used), else: cand
+  end
+
+  @doc false
+  def boxed_ctor_sym(data, ctor, ctx) do
+    Map.fetch!(ctx.ctor_syms, {data, ctor})
+  end
+
   @doc false
   # `:ok` when `fun` is in this image. `{:error, line}` when it is not.
   # The line is `asm:scope: run NAME: REASON`. `{:ref, name}` when the
@@ -190,6 +315,7 @@ defmodule Muro.Emit.AsmProto do
           ctx: ctx,
           l: 0,
           rod: [],
+          nullary: [],
           used: MapSet.new(),
           env: %{},
           n: 0,
@@ -220,10 +346,10 @@ defmodule Muro.Emit.AsmProto do
   end
 
   @doc false
-  # The body this image emits. The library `plus` and the standard
-  # `times` (the body in `std:word.muro`, under any name) become one
-  # checked machine operation. A different body stays the term, and so
-  # does `times` when a global it reaches is no longer pinned.
+  # The body this image emits. The library `plus`, `times`, `max`, `min`,
+  # `minus`, and `compare` (plus a copy of `times` under another name)
+  # become one checked machine operation. A different body stays the term,
+  # and so does a pinned run when a global it reaches is no longer pinned.
   def machine_term(fun, ctx) when is_map(fun) and is_map(ctx) do
     case machine_op(fun, ctx) do
       {:ok, op} ->
@@ -241,11 +367,8 @@ defmodule Muro.Emit.AsmProto do
     book = Map.get(ctx, :book, [])
 
     case NatPrim.op_of(fun.name, book) do
-      {:ok, :plus} ->
-        {:ok, :plus}
-
-      {:ok, :times} ->
-        {:ok, :times}
+      {:ok, op} when op in [:plus, :times, :max, :min, :minus, :compare] ->
+        {:ok, op}
 
       _ ->
         case Enum.find(book, fn d ->
@@ -271,9 +394,18 @@ defmodule Muro.Emit.AsmProto do
   def shape(k, _ctx) when k in [:u64, :i64, :nat], do: {2, 8, :r2}
   def shape(:slice, _ctx), do: {2, 4, :r2}
   def shape({:opt, :opaque}, _ctx), do: {2, 4, :r2}
+  def shape(:opaque, %{heap?: true}), do: {2, 8, :r2}
+
+  def shape({:pair, a, b}, %{heap?: true} = ctx) do
+    slot_ok!(a, ctx, MapSet.new())
+    slot_ok!(b, ctx, MapSet.new())
+    {1, 4, :r1}
+  end
 
   def shape({:opt, p}, ctx) do
     try do
+      if opt_bad_payload?(p, ctx), do: throw(:asm_opt_bad)
+
       case shape(p, ctx) do
         {1, _, :r1} ->
           {2, 4, :r2}
@@ -295,12 +427,18 @@ defmodule Muro.Emit.AsmProto do
   end
 
   def shape({:data, name}, ctx) do
+    heap? = Map.get(ctx, :heap?, false)
+
     case Map.get(ctx.reps, name) do
       {:enum, ctors} when length(ctors) <= 256 ->
         {1, 4, :r1}
 
       {:enum, ctors} ->
         throw({:scope, "type #{name} has #{length(ctors)} constructors"})
+
+      {:boxed, _ctors} when heap? ->
+        validate_boxed!(name, ctx, MapSet.new())
+        {1, 4, :r1}
 
       {kind, [{_ctor, _fields}]} when kind in [:value, :boxed] ->
         case struct_of(name, ctx) do
@@ -319,6 +457,257 @@ defmodule Muro.Emit.AsmProto do
   end
 
   def shape(lay, _ctx), do: throw({:scope, AsmScope.layout(lay)})
+
+  defp opt_bad_payload?({:pair, _, _}, _ctx), do: true
+
+  defp opt_bad_payload?({:data, name}, %{heap?: true, reps: reps}) do
+    match?({:boxed, _}, Map.get(reps, name))
+  end
+
+  defp opt_bad_payload?(_, _ctx), do: false
+
+  @doc false
+  def heap_boxed?({:data, name}, %{heap?: true, reps: reps}) do
+    match?({:boxed, _}, Map.get(reps, name))
+  end
+
+  def heap_boxed?(_, _), do: false
+
+  @doc false
+  def slot_ok!(lay, ctx), do: slot_ok!(lay, ctx, MapSet.new())
+
+  defp slot_ok!(:opaque, %{heap?: true}, _seen), do: :ok
+
+  defp slot_ok!({:pair, a, b}, %{heap?: true} = ctx, seen) do
+    slot_ok!(a, ctx, seen)
+    slot_ok!(b, ctx, seen)
+  end
+
+  defp slot_ok!({:data, name}, ctx, seen) do
+    case Map.get(ctx.reps, name) do
+      {:enum, ctors} when length(ctors) <= 256 ->
+        :ok
+
+      {:enum, ctors} ->
+        throw({:scope, "type #{name} has #{length(ctors)} constructors"})
+
+      {:boxed, _} ->
+        if Map.get(ctx, :heap?, false) do
+          validate_boxed!(name, ctx, seen)
+        else
+          throw({:scope, "type #{name} has no protocol layout"})
+        end
+
+      {:value, _} ->
+        throw({:scope, "unboxed value #{name} does not fit in a 64-bit slot"})
+
+      _ ->
+        throw({:scope, "type #{name} has no protocol layout"})
+    end
+  end
+
+  defp slot_ok!(lay, ctx, _seen) do
+    case shape(lay, ctx) do
+      {w, _, cls} when w in [1, 2] and cls in [:r1, :r2] ->
+        :ok
+
+      _ ->
+        throw({:scope, "#{AsmScope.layout_name(lay)} does not fit in a 64-bit slot"})
+    end
+  end
+
+  defp validate_boxed!(name, ctx, seen) do
+    if MapSet.member?(seen, name) do
+      :ok
+    else
+      case Map.get(ctx.reps, name) do
+        {:boxed, ctors} when ctors != [] and length(ctors) <= 256 ->
+          seen = MapSet.put(seen, name)
+
+          Enum.each(ctors, fn {_ctor, fields} ->
+            Enum.each(fields, fn
+              {fname, flay, :live} ->
+                validate_boxed_field!(name, fname, flay, ctx, seen)
+
+              {fname, _flay, :erased} ->
+                throw({:scope, "type #{name} has an erased field #{fname}"})
+            end)
+          end)
+
+          :ok
+
+        {:boxed, ctors} ->
+          throw({:scope, "type #{name} has #{length(ctors)} constructors"})
+
+        _ ->
+          throw({:scope, "type #{name} has no boxed layout"})
+      end
+    end
+  end
+
+  defp validate_boxed_field!(name, fname, flay, ctx, seen) do
+    try do
+      case flay do
+        {:data, d} ->
+          case Map.get(ctx.reps, d) do
+            {:boxed, _} -> validate_boxed!(d, ctx, seen)
+            _ -> _ = shape(flay, ctx)
+          end
+
+        {:pair, a, b} ->
+          slot_ok!(a, ctx, seen)
+          slot_ok!(b, ctx, seen)
+
+        :opaque ->
+          :ok
+
+        _ ->
+          _ = shape(flay, ctx)
+      end
+
+      :ok
+    catch
+      :scope ->
+        throw({:scope, "field #{fname} of #{name} is outside the Cortex-M0 fragment"})
+
+      {:scope, reason} ->
+        throw({:scope, "field #{fname} of #{name} #{AsmScope.clause(reason)}"})
+    end
+  end
+
+  @doc false
+  # Layout of a boxed constructor in heap mode: `{tag, placed, total_words}`.
+  # Word 0 is the constructor tag; live fields follow in sequential 32-bit
+  # words starting at word 1. Each entry in `placed` is `{fname, lay, word_off, words}`.
+  def boxed_ctor_layout(data, ctor, ctx) do
+    case Map.get(ctx.reps, data) do
+      {:boxed, ctors} ->
+        case Enum.with_index(ctors) |> Enum.find(fn {{c, _}, _i} -> c == ctor end) do
+          nil ->
+            throw({:scope, "constructor #{ctor} is not of #{data}"})
+
+          {{^ctor, fields}, tag} ->
+            {placed, total_words} =
+              Enum.map_reduce(fields, 1, fn
+                {fname, flay, :live}, off ->
+                  w = words(flay, ctx)
+                  {{fname, flay, off, w}, off + w}
+
+                {fname, _flay, :erased}, _off ->
+                  throw({:scope, "type #{data} has an erased field #{fname}"})
+              end)
+
+            {tag, placed, total_words}
+        end
+
+      _ ->
+        throw({:scope, "type #{data} is not boxed data"})
+    end
+  end
+
+  @doc false
+  def boxed_ctor_index(ctx, data, ctor) do
+    case Map.get(ctx.reps, data) do
+      {:boxed, ctors} ->
+        case Enum.find_index(ctors, fn {c, _} -> c == ctor end) do
+          nil -> throw({:scope, "constructor #{ctor} is not of #{data}"})
+          i -> i
+        end
+
+      _ ->
+        throw({:scope, "type #{data} is not boxed data"})
+    end
+  end
+
+  @doc false
+  def resolve_scrut_lay(:opaque, arms, ctx) when is_list(arms) and arms != [] do
+    tags = Enum.map(arms, fn {:arm, c, _, _} -> c end)
+
+    cond do
+      Enum.all?(tags, &(&1 in ["zero", "suc"])) ->
+        :nat
+
+      Enum.all?(tags, &(&1 in ["wfalse", "wtrue"])) ->
+        :wbool
+
+      Enum.all?(tags, &(&1 in ["wnone", "wsome"])) ->
+        {:opt, :opaque}
+
+      true ->
+        case find_data_for_arms(tags, ctx.reps) do
+          {:ok, name} -> {:data, name}
+          :error -> throw({:scope, "match on opaque has no Cortex-M0 lowering"})
+        end
+    end
+  end
+
+  def resolve_scrut_lay(slay, _arms, _ctx), do: slay
+
+  defp find_data_for_arms(tags, reps) do
+    tset = MapSet.new(tags)
+
+    matches =
+      Enum.flat_map(reps, fn {name, rep} ->
+        ctors =
+          case rep do
+            {:enum, cs} -> cs
+            {:boxed, cs} -> Enum.map(cs, &elem(&1, 0))
+            _ -> nil
+          end
+
+        if ctors != nil and MapSet.subset?(tset, MapSet.new(ctors)), do: [name], else: []
+      end)
+
+    case matches do
+      [name] -> {:ok, name}
+      _ -> :error
+    end
+  end
+
+  @doc false
+  def join_lays(lays) do
+    Enum.reduce(lays, {:opt, :opaque}, &join_lay/2)
+  end
+
+  defp join_lay(a, {:opt, :opaque}), do: a
+  defp join_lay({:opt, :opaque}, b), do: b
+  defp join_lay(a, :opaque), do: a
+  defp join_lay(:opaque, b), do: b
+  defp join_lay({:pair, a1, b1}, {:pair, a2, b2}), do: {:pair, join_lay(a1, a2), join_lay(b1, b2)}
+  defp join_lay(a, _b), do: a
+
+  @doc false
+  def uses_var?({:var, x}, x), do: true
+  def uses_var?({:var, _}, _), do: false
+
+  def uses_var?({:let, y, _lay, _g, val, body}, x) do
+    uses_var?(val, x) or (y != x and uses_var?(body, x))
+  end
+
+  def uses_var?({:letp, a, b, e, body}, x) do
+    uses_var?(e, x) or (a != x and b != x and uses_var?(body, x))
+  end
+
+  def uses_var?({:match, s, arms}, x) do
+    uses_var?(s, x) or
+      Enum.any?(arms, fn {:arm, _c, bs, body} ->
+        x not in bs and uses_var?(body, x)
+      end)
+  end
+
+  def uses_var?({:bfold, _step, caps, z, s}, x) do
+    Enum.any?(caps, fn
+      {_n, tm} -> uses_var?(tm, x)
+      tm -> uses_var?(tm, x)
+    end) or uses_var?(z, x) or uses_var?(s, x)
+  end
+
+  def uses_var?(tm, x) when is_tuple(tm) do
+    tm |> Tuple.to_list() |> Enum.any?(&uses_var?(&1, x))
+  end
+
+  def uses_var?(tm, x) when is_list(tm), do: Enum.any?(tm, &uses_var?(&1, x))
+  def uses_var?(_, _), do: false
 
   defp opt_sentence(p),
     do: "has Opt of #{AsmScope.layout_name(p)}, which has no protocol layout"
@@ -676,7 +1065,7 @@ defmodule Muro.Emit.AsmProto do
           emit_stream_body(body_tm, st)
 
         true ->
-          emit(body_tm, st)
+          emit_as(body_tm, sig.ret, st)
       end
 
     frame = frame_bytes(st)
@@ -833,6 +1222,30 @@ defmodule Muro.Emit.AsmProto do
 
   defp need(st, helper), do: %{st | used: MapSet.put(st.used, helper)}
 
+  defp nullary_put(st, sym, tag) do
+    if Enum.any?(st.nullary, fn {s, _} -> s == sym end) do
+      st
+    else
+      %{st | nullary: [{sym, tag} | st.nullary]}
+    end
+  end
+
+  defp store_ptr_word(rval, rptr, byte_off) when byte_off <= 124 do
+    ["  str #{rval}, [#{rptr}, ##{byte_off}]"]
+  end
+
+  defp store_ptr_word(rval, rptr, byte_off) do
+    load32("r2", byte_off) ++ ["  adds r2, #{rptr}, r2", "  str #{rval}, [r2]"]
+  end
+
+  defp load_ptr_word(rdst, rptr, byte_off) when byte_off <= 124 do
+    ["  ldr #{rdst}, [#{rptr}, ##{byte_off}]"]
+  end
+
+  defp load_ptr_word(rdst, rptr, byte_off) do
+    load32("r2", byte_off) ++ ["  adds r2, #{rptr}, r2", "  ldr #{rdst}, [r2]"]
+  end
+
   defp lookup!(st, x) do
     case Map.fetch(st.env, x) do
       {:ok, v} -> v
@@ -851,6 +1264,50 @@ defmodule Muro.Emit.AsmProto do
     {lines, st} = emit0(tm, st)
     {lines, %{st | n: n, env: env}}
   end
+
+  # Like `emit/2`, coerced to `want_lay` (packing into or unpacking from
+  # a 64-bit `:opaque` slot when needed).
+  defp emit_as(tm, want_lay, st) do
+    {n, env} = {st.n, st.env}
+    {lines, st} = emit_as0(tm, want_lay, st)
+    {lines, %{st | n: n, env: env}}
+  end
+
+  defp emit_as0({:match, s, arms}, want_lay, st), do: match(s, arms, {:reg, want_lay}, st)
+
+  defp emit_as0({:let, x, lay, _g, val, body}, want_lay, st) do
+    {lv, slot, st} = bind_let(val, lay, st)
+    {lb, st} = emit_as(body, want_lay, bind(st, x, slot, lay))
+    {lv ++ lb, st}
+  end
+
+  defp emit_as0({:letp, a, b, e, body}, want_lay, %{ctx: %{heap?: true}} = st) do
+    letp_emit(a, b, e, body, {:reg, want_lay}, st)
+  end
+
+  defp emit_as0(tm, want_lay, st) do
+    have_lay = lay_of(tm, st)
+    {lines, st} = emit0(tm, st)
+    {coerce_regs(lines, have_lay, want_lay, st.ctx), st}
+  end
+
+  defp coerce_regs(lines, lay, lay, _ctx), do: lines
+
+  defp coerce_regs(lines, have_lay, :opaque, ctx) do
+    slot_ok!(have_lay, ctx)
+
+    case words(have_lay, ctx) do
+      1 -> lines ++ ["  movs r1, #0"]
+      2 -> lines
+    end
+  end
+
+  defp coerce_regs(lines, :opaque, want_lay, ctx) do
+    slot_ok!(want_lay, ctx)
+    lines
+  end
+
+  defp coerce_regs(lines, _have_lay, _want_lay, _ctx), do: lines
 
   # A struct value into the frame region at `base`.
   defp emit_into(tm, lay, base, st) do
@@ -883,6 +1340,56 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
+  defp to_slots_as({:var, x}, want_lay, st) do
+    {slot, have_lay} = lookup!(st, x)
+
+    cond do
+      have_lay == want_lay ->
+        {[], slot, want_lay, st}
+
+      have_lay == :opaque ->
+        slot_ok!(want_lay, st.ctx)
+        {[], slot, want_lay, st}
+
+      want_lay == :opaque ->
+        slot_ok!(have_lay, st.ctx)
+
+        case words(have_lay, st.ctx) do
+          2 ->
+            {[], slot, :opaque, st}
+
+          1 ->
+            {base, st} = alloc(st, 2)
+            lines = ldr("r0", off(st, slot)) ++ ["  movs r1, #0"] ++ store_regs(st, base, 2)
+            {lines, base, :opaque, st}
+        end
+
+      words(have_lay, st.ctx) == words(want_lay, st.ctx) ->
+        {[], slot, want_lay, st}
+
+      true ->
+        to_slots_as_eval({:var, x}, want_lay, st)
+    end
+  end
+
+  defp to_slots_as(tm, want_lay, st), do: to_slots_as_eval(tm, want_lay, st)
+
+  defp to_slots_as_eval(tm, want_lay, st) do
+    {w, _a, cls} = shape(want_lay, st.ctx)
+
+    case cls do
+      :mem ->
+        {base, st} = alloc(st, w)
+        {lines, st} = emit_into(tm, want_lay, base, st)
+        {lines, base, want_lay, st}
+
+      _ ->
+        {lines, st} = emit_as(tm, want_lay, st)
+        {base, st} = alloc(st, w)
+        {lines ++ store_regs(st, base, w), base, want_lay, st}
+    end
+  end
+
   defp emit0({:var, x}, st) do
     {slot, lay} = lookup!(st, x)
 
@@ -905,8 +1412,8 @@ defmodule Muro.Emit.AsmProto do
   # a zero-extended 64-bit pair, so the high halves are zero.
   defp emit0({:wrd, k, op, [a, b]}, st) when k in [:u8, :u32] and op in [:div, :rem] do
     helper = div_helper(op)
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _, st} = to_slots_as(a, k, st)
+    {lb, st} = emit_as(b, k, st)
     narrow = if k == :u8, do: ["  uxtb r1, r1"], else: []
 
     lines =
@@ -924,8 +1431,8 @@ defmodule Muro.Emit.AsmProto do
   # fall through to an unsigned compare of the low words.
   defp emit0({:wrd, :i64, op, [a, b]}, st) when op in [:lt, :le] do
     helper = if op == :lt, do: "muro_slt64", else: "muro_sle64"
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _, st} = to_slots_as(a, :i64, st)
+    {lb, st} = emit_as(b, :i64, st)
 
     lines =
       la ++
@@ -939,8 +1446,8 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit0({:wrd, :i64, op, [a, b]}, st)
        when op in [:add, :sub, :mul, :and, :or, :xor, :eq] do
-    {la, sa, _lay, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _lay, st} = to_slots_as(a, :i64, st)
+    {lb, st} = emit_as(b, :i64, st)
     {lop, st} = word_op(:i64, op, st)
 
     {la ++ lb ++ ["  movs r2, r0", "  movs r3, r1"] ++ load_regs(st, sa, 2) ++ lop, st}
@@ -950,15 +1457,15 @@ defmodule Muro.Emit.AsmProto do
        when k in [:u8, :u32, :u64] and
               op in [:add, :sub, :mul, :and, :or, :xor, :eq, :lt, :le] do
     w = if k == :u64, do: 2, else: 1
-    {la, sa, _lay, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _lay, st} = to_slots_as(a, k, st)
+    {lb, st} = emit_as(b, k, st)
     move = if w == 2, do: ["  movs r2, r0", "  movs r3, r1"], else: ["  movs r2, r0"]
     {lop, st} = word_op(k, op, st)
     {la ++ lb ++ move ++ load_regs(st, sa, w) ++ lop, st}
   end
 
   defp emit0({:wrd, k, :not, [a]}, st) when k in [:u8, :u32, :u64, :i64] do
-    {la, st} = emit(a, st)
+    {la, st} = emit_as(a, k, st)
 
     lop =
       case k do
@@ -978,9 +1485,12 @@ defmodule Muro.Emit.AsmProto do
       case {src, k} do
         {s, :u8} when s in [:u8] -> []
         {s, :u8} when s in [:u32, :u64, :i64] -> ["  uxtb r0, r0"]
+        {:opaque, :u8} when st.ctx.heap? -> ["  uxtb r0, r0"]
         {s, :u32} when s in [:u8, :u32, :u64, :i64] -> []
+        {:opaque, :u32} when st.ctx.heap? -> []
         {s, dest} when s in [:u8, :u32] and dest in [:u64, :i64] -> ["  movs r1, #0"]
         {s, dest} when s in [:u64, :i64] and dest in [:u64, :i64] -> []
+        {:opaque, dest} when st.ctx.heap? and dest in [:u64, :i64] -> []
         _ -> throw({:scope, AsmScope.cast_reason(src, k)})
       end
 
@@ -997,7 +1507,9 @@ defmodule Muro.Emit.AsmProto do
         emit0({:wrd, k, {:lit, k, Muro.Word.residue(k, n)}, []}, st)
 
       :error ->
-        if k != :i64 and lay_of(t, st) == :nat do
+        tlay = lay_of(t, st)
+
+        if k != :i64 and (tlay == :nat or (st.ctx.heap? and tlay == :opaque)) do
           nat_to_word(k, t, st)
         else
           throw({:scope, AsmScope.open_nat(k)})
@@ -1006,7 +1518,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:wrd, k, :ton, [t]}, st) when k in [:u8, :u32, :u64] do
-    {lt, st} = emit(t, st)
+    {lt, st} = emit_as(t, k, st)
 
     case k do
       :u64 ->
@@ -1024,7 +1536,7 @@ defmodule Muro.Emit.AsmProto do
        when k in [:u8, :u32, :u64, :i64] and op in [:shl, :shr] do
     case Muro.Word.nat_closed(amt) do
       {:ok, s} ->
-        {la, st} = emit(a, st)
+        {la, st} = emit_as(a, k, st)
         {la ++ shift(k, op, s), st}
 
       :error ->
@@ -1032,10 +1544,13 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
-  defp emit0({:wrd, _k, :some, [t]}, st) do
-    case class(lay_of(t, st), st.ctx) do
+  defp emit0({:wrd, k, :some, [t]}, st) do
+    play = if k == :opaque, do: lay_of(t, st), else: k
+    _ = shape({:opt, play}, st.ctx)
+
+    case class(play, st.ctx) do
       :r1 ->
-        {lt, st} = emit(t, st)
+        {lt, st} = emit_as(t, play, st)
         {lt ++ ["  movs r1, r0", "  movs r0, #1"], st}
 
       _ ->
@@ -1045,16 +1560,59 @@ defmodule Muro.Emit.AsmProto do
 
   defp emit0({:wrd, _k, :none, []}, st), do: {["  movs r0, #0", "  movs r1, #0"], st}
 
-  defp emit0({:con, data, ctor, []}, st) do
-    {load32("r0", ctor_index(st.ctx, data, ctor)), st}
+  defp emit0({:con, data, ctor, args}, st) do
+    cond do
+      heap_boxed?({:data, data}, st.ctx) ->
+        emit_boxed_con(data, ctor, args, st)
+
+      args == [] ->
+        {load32("r0", ctor_index(st.ctx, data, ctor)), st}
+
+      length(args) == 1 ->
+        [arg] = args
+
+        case shape({:data, data}, st.ctx) do
+          {1, 4, :r1} ->
+            {[{_f, flay, 0}], 1, 4} = struct_of(data, st.ctx)
+            emit_as(arg, flay, st)
+
+          _ ->
+            throw({:scope, "constructor of #{data} is not a one-word value"})
+        end
+
+      true ->
+        throw({:scope, "constructor of #{data} is not a one-word value"})
+    end
   end
 
-  # A struct of one one-word field is that word.
-  defp emit0({:con, data, _ctor, [arg]}, st) do
-    case shape({:data, data}, st.ctx) do
-      {1, 4, :r1} -> emit(arg, st)
-      _ -> throw({:scope, "constructor of #{data} is not a one-word value"})
-    end
+  defp emit0({:pair, a, b}, %{ctx: %{heap?: true}} = st) do
+    slot_ok!(lay_of(a, st), st.ctx)
+    slot_ok!(lay_of(b, st), st.ctx)
+    {la, sa, _, st} = to_slots_as(a, :opaque, st)
+    {lb, sb, _, st} = to_slots_as(b, :opaque, st)
+    {pslot, st} = alloc(st, 1)
+
+    alloc_lines =
+      ["  movs r0, #16", "  bl muro_alloc"] ++
+        str("r0", off(st, pslot))
+
+    stores =
+      ldr("r1", off(st, pslot)) ++
+        ldr("r0", off(st, sa)) ++
+        ["  str r0, [r1, #0]"] ++
+        ldr("r0", off(st, sa + 1)) ++
+        ["  str r0, [r1, #4]"] ++
+        ldr("r0", off(st, sb)) ++
+        ["  str r0, [r1, #8]"] ++
+        ldr("r0", off(st, sb + 1)) ++
+        ["  str r0, [r1, #12]"] ++
+        ["  movs r0, r1"]
+
+    {la ++ lb ++ alloc_lines ++ stores, need(st, "muro_alloc")}
+  end
+
+  defp emit0({:letp, a, b, e, body}, %{ctx: %{heap?: true}} = st) do
+    letp_emit(a, b, e, body, :reg, st)
   end
 
   defp emit0({:call, f, args}, st) do
@@ -1147,13 +1705,13 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:blen, s}, st) do
-    {ls, st} = emit(s, st)
+    {ls, st} = emit_as(s, :slice, st)
     {ls ++ ["  movs r0, r1", "  movs r1, #0"], st}
   end
 
   defp emit0({:bget, s, i}, st) do
-    {ls, ss, _lay, st} = to_slots(s, st)
-    {li, st} = emit(i, st)
+    {ls, ss, _lay, st} = to_slots_as(s, :slice, st)
+    {li, st} = emit_as(i, :u64, st)
     {lnone, st} = fresh(st)
     {ldone, st} = fresh(st)
 
@@ -1180,9 +1738,9 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:bsub, s, o, n}, st) do
-    {ls, ss, _, st} = to_slots(s, st)
-    {lo, so, _, st} = to_slots(o, st)
-    {ln, st} = emit(n, st)
+    {ls, ss, _, st} = to_slots_as(s, :slice, st)
+    {lo, so, _, st} = to_slots_as(o, :u64, st)
+    {ln, st} = emit_as(n, :u64, st)
     {lempty, st} = fresh(st)
     {ldone, st} = fresh(st)
     {le, st} = load_addr("r0", "muro_empty_bytes", need(st, "muro_empty_bytes"))
@@ -1219,8 +1777,8 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:beq, a, b}, st) do
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _, st} = to_slots_as(a, :slice, st)
+    {lb, st} = emit_as(b, :slice, st)
 
     {la ++
        lb ++
@@ -1231,8 +1789,8 @@ defmodule Muro.Emit.AsmProto do
   defp emit0({tag, s, b}, st) when tag in [:btil, :baft] do
     helper = if tag == :btil, do: "muro_slice_until", else: "muro_slice_after"
     st = if tag == :baft, do: need(st, "muro_empty_bytes"), else: st
-    {ls, ss, _, st} = to_slots(s, st)
-    {lb, st} = emit(b, st)
+    {ls, ss, _, st} = to_slots_as(s, :slice, st)
+    {lb, st} = emit_as(b, :u8, st)
 
     {ls ++ lb ++ ["  movs r2, r0"] ++ load_regs(st, ss, 2) ++ ["  bl #{helper}"],
      need(st, helper)}
@@ -1263,7 +1821,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:su, t}, st) do
-    {lt, st} = emit(t, st)
+    {lt, st} = emit_as(t, :nat, st)
     {lok, st} = fresh(st)
 
     lines =
@@ -1282,8 +1840,8 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:nchk, :plus, a, b}, st) do
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
     {lok, st} = fresh(st)
 
     lines =
@@ -1303,8 +1861,8 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp emit0({:nchk, :times, a, b}, st) do
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, st} = emit(b, st)
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
 
     lines =
       la ++
@@ -1316,17 +1874,223 @@ defmodule Muro.Emit.AsmProto do
     {lines, st |> need("muro_nmul64") |> need("muro_nmul_wide") |> need("muro_trap")}
   end
 
+  defp emit0({:nchk, :max, a, b}, st) do
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
+    {ltake, st} = fresh(st)
+    {ldone, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  cmp r1, r3",
+          "  bhi #{ldone}",
+          "  blo #{ltake}",
+          "  cmp r0, r2",
+          "  bhs #{ldone}",
+          "#{ltake}:",
+          "  movs r0, r2",
+          "  movs r1, r3",
+          "#{ldone}:"
+        ]
+
+    {lines, st}
+  end
+
+  defp emit0({:nchk, :min, a, b}, st) do
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
+    {ltake, st} = fresh(st)
+    {ldone, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  cmp r1, r3",
+          "  blo #{ldone}",
+          "  bhi #{ltake}",
+          "  cmp r0, r2",
+          "  bls #{ldone}",
+          "#{ltake}:",
+          "  movs r0, r2",
+          "  movs r1, r3",
+          "#{ldone}:"
+        ]
+
+    {lines, st}
+  end
+
+  defp emit0({:nchk, :minus, a, b}, st) do
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
+    {ldone, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  subs r0, r0, r2",
+          "  sbcs r1, r1, r3",
+          "  bcs #{ldone}",
+          "  movs r0, #0",
+          "  movs r1, #0",
+          "#{ldone}:"
+        ]
+
+    {lines, st}
+  end
+
+  defp emit0({:nchk, :compare, a, b}, st) do
+    {la, sa, _, st} = to_slots_as(a, :nat, st)
+    {lb, st} = emit_as(b, :nat, st)
+    lt = ctor_index(st.ctx, "Ordering", "lt")
+    eq = ctor_index(st.ctx, "Ordering", "eq")
+    gt = ctor_index(st.ctx, "Ordering", "gt")
+    {llt, st} = fresh(st)
+    {lgt, st} = fresh(st)
+    {ldone, st} = fresh(st)
+
+    lines =
+      la ++
+        lb ++
+        ["  movs r2, r0", "  movs r3, r1"] ++
+        load_regs(st, sa, 2) ++
+        [
+          "  cmp r1, r3",
+          "  blo #{llt}",
+          "  bhi #{lgt}",
+          "  cmp r0, r2",
+          "  blo #{llt}",
+          "  bhi #{lgt}",
+          "  movs r0, ##{eq}",
+          "  b #{ldone}",
+          "#{llt}:",
+          "  movs r0, ##{lt}",
+          "  b #{ldone}",
+          "#{lgt}:",
+          "  movs r0, ##{gt}",
+          "#{ldone}:"
+        ]
+
+    {lines, st}
+  end
+
   defp emit0(tm, _st), do: throw({:scope, AsmScope.term(tm)})
 
-  defp nat_to_word(:u64, t, st), do: emit(t, st)
+  defp emit_boxed_con(data, ctor, [], st) do
+    {tag, [], 1} = boxed_ctor_layout(data, ctor, st.ctx)
+    sym = boxed_ctor_sym(data, ctor, st.ctx)
+    load_addr("r0", sym, nullary_put(st, sym, tag))
+  end
+
+  defp emit_boxed_con(data, ctor, args, st) do
+    {tag, placed, total_words} = boxed_ctor_layout(data, ctor, st.ctx)
+
+    if length(args) != length(placed) do
+      throw({:scope, "constructor of #{data} has #{length(args)} arguments"})
+    end
+
+    {largs, fslots, st} =
+      Enum.zip(args, placed)
+      |> Enum.reduce({[], [], st}, fn {arg, {_fname, flay, foff, fw}}, {acc, fs, st} ->
+        {la, slot, _lay, st} = to_slots_as(arg, flay, st)
+        {acc ++ la, fs ++ [{slot, foff, fw}], st}
+      end)
+
+    {pslot, st} = alloc(st, 1)
+
+    alloc_lines =
+      load32("r0", 4 * total_words) ++
+        ["  bl muro_alloc"] ++
+        str("r0", off(st, pslot))
+
+    tag_lines =
+      load32("r0", tag) ++
+        ldr("r1", off(st, pslot)) ++
+        ["  str r0, [r1, #0]"]
+
+    field_stores =
+      Enum.flat_map(fslots, fn {fslot, foff, fw} ->
+        Enum.flat_map(0..(fw - 1), fn i ->
+          ldr("r0", off(st, fslot + i)) ++
+            ldr("r1", off(st, pslot)) ++
+            store_ptr_word("r0", "r1", 4 * (foff + i))
+        end)
+      end)
+
+    {largs ++ alloc_lines ++ tag_lines ++ field_stores ++ ldr("r0", off(st, pslot)),
+     need(st, "muro_alloc")}
+  end
+
+  defp letp_emit(a, b, e, body, mode, st) do
+    {la, lb} =
+      case lay_of(e, st) do
+        {:pair, x, y} -> {x, y}
+        :opaque -> {:opaque, :opaque}
+        _ -> throw({:scope, "let of a non-pair"})
+      end
+
+    {le, st} = emit_as(e, {:pair, la, lb}, st)
+    {pslot, st} = alloc(st, 1)
+    save_ptr = str("r0", off(st, pslot))
+    need_a? = a != b and uses_var?(body, a)
+    need_b? = uses_var?(body, b)
+
+    {load_a, st} =
+      if need_a? do
+        wa = words(la, st.ctx)
+        {sa, st} = alloc(st, wa)
+
+        ls =
+          Enum.flat_map(0..(wa - 1), fn i ->
+            ldr("r1", off(st, pslot)) ++
+              load_ptr_word("r0", "r1", 4 * i) ++
+              str("r0", off(st, sa + i))
+          end)
+
+        {ls, bind(st, a, sa, la)}
+      else
+        {[], st}
+      end
+
+    {load_b, st} =
+      if need_b? do
+        wb = words(lb, st.ctx)
+        {sb, st} = alloc(st, wb)
+
+        ls =
+          Enum.flat_map(0..(wb - 1), fn i ->
+            ldr("r1", off(st, pslot)) ++
+              load_ptr_word("r0", "r1", 8 + 4 * i) ++
+              str("r0", off(st, sb + i))
+          end)
+
+        {ls, bind(st, b, sb, lb)}
+      else
+        {[], st}
+      end
+
+    {lb_lines, st} = arm_body(body, mode, st)
+    {le ++ save_ptr ++ load_a ++ load_b ++ lb_lines, st}
+  end
+
+  defp nat_to_word(:u64, t, st), do: emit_as(t, :nat, st)
 
   defp nat_to_word(:u32, t, st) do
-    {lt, st} = emit(t, st)
+    {lt, st} = emit_as(t, :nat, st)
     {lt, st}
   end
 
   defp nat_to_word(:u8, t, st) do
-    {lt, st} = emit(t, st)
+    {lt, st} = emit_as(t, :nat, st)
     {lt ++ ["  uxtb r0, r0"], st}
   end
 
@@ -1338,8 +2102,9 @@ defmodule Muro.Emit.AsmProto do
     {aw, _, cls} = shape(lay, st.ctx)
 
     {lcaps, cslots, st} =
-      Enum.reduce(caps, {[], [], st}, fn c, {ls, cs, st} ->
-        {lc, sc, _, st} = to_slots(cap_term(c), st)
+      Enum.zip(caps, sig.params)
+      |> Enum.reduce({[], [], st}, fn {c, {_name, clay}}, {ls, cs, st} ->
+        {lc, sc, st} = bind_let(cap_term(c), clay, st)
         {ls ++ lc, cs ++ [sc], st}
       end)
 
@@ -1347,11 +2112,11 @@ defmodule Muro.Emit.AsmProto do
       if cls == :mem do
         emit_into(z, lay, acc, st)
       else
-        {lz, st} = emit(z, st)
+        {lz, st} = emit_as(z, lay, st)
         {lz ++ store_regs(st, acc, aw), st}
       end
 
-    {ls, st} = emit(s, st)
+    {ls, st} = emit_as(s, :slice, st)
     {cur, st} = alloc(st, 2)
     {bslot, st} = alloc(st, 1)
     {lloop, st} = fresh(st)
@@ -1432,8 +2197,8 @@ defmodule Muro.Emit.AsmProto do
        when (k == :u64 and op in [:div, :rem]) or
               (k == :i64 and op in [:div, :rem, :cadd, :csub, :cmul]) do
     helper = opt_helper(k, op)
-    {la, sa, _, st} = to_slots(a, st)
-    {lb, sb, _, st} = to_slots(b, st)
+    {la, sa, _, st} = to_slots_as(a, k, st)
+    {lb, sb, _, st} = to_slots_as(b, k, st)
 
     lines =
       la ++
@@ -1452,7 +2217,7 @@ defmodule Muro.Emit.AsmProto do
   end
 
   defp into0({:wrd, _, :some, [t]}, {:opt, k}, base, st) when k in [:u64, :i64] do
-    {lt, st} = emit(t, st)
+    {lt, st} = emit_as(t, k, st)
 
     lines =
       lt ++
@@ -1474,6 +2239,10 @@ defmodule Muro.Emit.AsmProto do
     {lv, slot, st} = bind_let(val, lay, st)
     {lb, st} = emit_into(body, rlay, base, bind(st, x, slot, lay))
     {lv ++ lb, st}
+  end
+
+  defp into0({:letp, a, b, e, body}, rlay, base, %{ctx: %{heap?: true}} = st) do
+    letp_emit(a, b, e, body, {:into, rlay, base}, st)
   end
 
   defp into0({:match, s, arms}, lay, base, st), do: match(s, arms, {:into, lay, base}, st)
@@ -1499,7 +2268,7 @@ defmodule Muro.Emit.AsmProto do
       {lines, st} = emit_into(val, lay, base, st)
       {lines, base, st}
     else
-      {lines, slot, _, st} = to_slots(val, st)
+      {lines, slot, _, st} = to_slots_as(val, lay, st)
       {lines, slot, st}
     end
   end
@@ -1513,7 +2282,7 @@ defmodule Muro.Emit.AsmProto do
         {lines, st} = emit_into(arg, flay, base + foff, st)
         {acc ++ lines, st}
       else
-        {lines, st} = emit(arg, st)
+        {lines, st} = emit_as(arg, flay, st)
         {acc ++ lines ++ store_regs(st, base + foff, fw), st}
       end
     end)
@@ -1576,6 +2345,15 @@ defmodule Muro.Emit.AsmProto do
       {lv, slot, st} = bind_let(val, lay, st)
       {lb, st} = emit_append(body, bind(st, x, slot, lay))
       {lv ++ lb, st}
+    else
+      append_slice(tm, st)
+    end
+  end
+
+  defp append0({:letp, a, b, e, body} = tm, %{ctx: %{heap?: true}} = st) do
+    if not AsmBcat.term_uses_bcat?(e, st.ctx.bcat.funs) and
+         AsmBcat.pure_stream_tm?(body, st.ctx.bcat) do
+      letp_emit(a, b, e, body, :append, st)
     else
       append_slice(tm, st)
     end
@@ -1658,13 +2436,24 @@ defmodule Muro.Emit.AsmProto do
   # -- match --------------------------------------------------------------
 
   defp arm_body(tm, :reg, st), do: emit(tm, st)
+  defp arm_body(tm, {:reg, want_lay}, st), do: emit_as(tm, want_lay, st)
   defp arm_body(tm, {:into, lay, base}, st), do: emit_into(tm, lay, base, st)
   defp arm_body(tm, :append, st), do: emit_append(tm, st)
 
   defp match(s, arms, mode, st) do
-    case lay_of(s, st) do
+    if arms == [], do: throw({:scope, "match has no arms"})
+    slay = resolve_scrut_lay(lay_of(s, st), arms, st.ctx)
+
+    mode =
+      if mode == :reg and st.ctx.heap? do
+        {:reg, lay_of({:match, s, arms}, st)}
+      else
+        mode
+      end
+
+    case slay do
       :wbool ->
-        {ls, st} = emit(s, st)
+        {ls, st} = emit_as(s, :wbool, st)
         idx = fn {:arm, c, [], _} -> Map.get(%{"wfalse" => 0, "wtrue" => 1}, c) end
         dispatch(ls, arms, idx, mode, st)
 
@@ -1673,7 +2462,7 @@ defmodule Muro.Emit.AsmProto do
 
         case shape(olay, st.ctx) do
           {2, _, :r2} ->
-            {ls, st} = emit(s, st)
+            {ls, st} = emit_as(s, olay, st)
             payload = opt_payload(olay)
 
             {bind_lines, st} =
@@ -1705,9 +2494,12 @@ defmodule Muro.Emit.AsmProto do
       {:data, name} ->
         case Map.get(st.ctx.reps, name) do
           {:enum, _} ->
-            {ls, st} = emit(s, st)
+            {ls, st} = emit_as(s, {:data, name}, st)
             idx = fn {:arm, c, [], _} -> ctor_index(st.ctx, name, c) end
             dispatch(ls, arms, idx, mode, st)
+
+          {:boxed, ctors} when st.ctx.heap? ->
+            boxed_match(s, arms, name, ctors, mode, st)
 
           {kind, [{ctor, _}]} when kind in [:value, :boxed] ->
             {fields, _w, _a} = struct_of(name, st.ctx)
@@ -1741,10 +2533,94 @@ defmodule Muro.Emit.AsmProto do
     end
   end
 
+  defp boxed_match(s, arms, name, [{ctor, _}], mode, st) do
+    case arms do
+      [{:arm, ^ctor, bs, body}] ->
+        {ls, st} = emit_as(s, {:data, name}, st)
+        {pslot, st} = alloc(st, 1)
+        save_ptr = str("r0", off(st, pslot))
+        {lb, st} = boxed_arm_body(name, ctor, bs, body, pslot, mode, st)
+        {ls ++ save_ptr ++ lb, st}
+
+      _ ->
+        throw({:scope, "match on #{name} is not one constructor arm"})
+    end
+  end
+
+  defp boxed_match(s, arms, name, _ctors, mode, st) do
+    {ls, st} = emit_as(s, {:data, name}, st)
+    {pslot, st} = alloc(st, 1)
+    pre = ls ++ str("r0", off(st, pslot)) ++ ["  ldr r0, [r0, #0]"]
+    idx = fn {:arm, c, _bs, _} -> boxed_ctor_index(st.ctx, name, c) end
+
+    Enum.each(arms, fn arm ->
+      if idx.(arm) == nil, do: throw({:scope, "match arm is not a constructor of the scrutinee"})
+    end)
+
+    {join, st} = fresh(st)
+    {init, [last]} = Enum.split(arms, -1)
+
+    {tests, labelled, st} =
+      Enum.reduce(init, {[], [], st}, fn arm, {ts, lb, st} ->
+        {lab, st} = fresh(st)
+        {skip, st} = fresh(st)
+        i = idx.(arm)
+        t = ["  cmp r0, ##{i}", "  bne #{skip}", join_to(lab), "#{skip}:"]
+        {ts ++ t, lb ++ [{lab, arm}], st}
+      end)
+
+    {:arm, lctor, lbs, lbody} = last
+    {llast, st} = boxed_arm_body(name, lctor, lbs, lbody, pslot, mode, st)
+
+    {rest, st} =
+      Enum.reduce(labelled, {[], st}, fn {lab, {:arm, ctor, bs, body}}, {acc, st} ->
+        {lines, st} = boxed_arm_body(name, ctor, bs, body, pslot, mode, st)
+        {acc ++ ["#{lab}:"] ++ lines ++ [join_to(join)], st}
+      end)
+
+    {pre ++ tests ++ llast ++ [join_to(join)] ++ rest ++ ["#{join}:"], st}
+  end
+
+  defp boxed_arm_body(name, ctor, bs, body, pslot, mode, st) do
+    {_tag, placed, _total} = boxed_ctor_layout(name, ctor, st.ctx)
+
+    if length(bs) != length(placed) do
+      throw({:scope, "match on #{name} does not bind every field"})
+    end
+
+    {outer_n, outer_env} = {st.n, st.env}
+    pairs = Enum.zip(bs, placed)
+
+    {loads, st} =
+      pairs
+      |> Enum.with_index()
+      |> Enum.reduce({[], st}, fn {{b, {_f, flay, foff, fw}}, idx}, {acc, st} ->
+        later = pairs |> Enum.drop(idx + 1) |> Enum.map(&elem(&1, 0))
+
+        if b not in later and uses_var?(body, b) do
+          {fslot, st} = alloc(st, fw)
+
+          ls =
+            Enum.flat_map(0..(fw - 1), fn i ->
+              ldr("r1", off(st, pslot)) ++
+                load_ptr_word("r0", "r1", 4 * (foff + i)) ++
+                str("r0", off(st, fslot + i))
+            end)
+
+          {acc ++ ls, bind(st, b, fslot, flay)}
+        else
+          {acc, st}
+        end
+      end)
+
+    {lb, st} = arm_body(body, mode, st)
+    {loads ++ lb, %{st | n: outer_n, env: outer_env}}
+  end
+
   # zero, then suc. The nonzero arm decrements with a 64-bit borrow.
   # `beq` only reaches a nearby label, so the zero arm is a join.
   defp nat_match(scrut, [{:arm, "zero", [], zbody}, {:arm, "suc", [pred], sbody}], mode, st) do
-    {ls, st} = emit(scrut, st)
+    {ls, st} = emit_as(scrut, :nat, st)
     {pslot, st} = alloc(st, 2)
     {lzero, st} = fresh(st)
     {lsuc, st} = fresh(st)
@@ -1979,7 +2855,8 @@ defmodule Muro.Emit.AsmProto do
   defp lay_of(:ze, _st), do: :nat
   defp lay_of({:nat, n}, _st) when is_integer(n) and n >= 0, do: :nat
   defp lay_of({:su, _}, _st), do: :nat
-  defp lay_of({:nchk, op, _, _}, _st) when op in [:plus, :times], do: :nat
+  defp lay_of({:nchk, :compare, _, _}, _st), do: {:data, "Ordering"}
+  defp lay_of({:nchk, op, _, _}, _st) when op in [:plus, :times, :max, :min, :minus], do: :nat
   defp lay_of({:wrd, _, :ton, _}, _st), do: :nat
   defp lay_of({:var, x}, st), do: elem(lookup!(st, x), 1)
   defp lay_of({:wrd, _, op, _}, _st) when op in [true, false, :eq, :lt, :le], do: :wbool
@@ -2002,6 +2879,21 @@ defmodule Muro.Emit.AsmProto do
        do: k
 
   defp lay_of({:con, d, _c, _}, _st), do: {:data, d}
+
+  defp lay_of({:pair, a, b}, %{ctx: %{heap?: true}} = st),
+    do: {:pair, lay_of(a, st), lay_of(b, st)}
+
+  defp lay_of({:letp, a, b, e, body}, %{ctx: %{heap?: true}} = st) do
+    {la, lb} =
+      case lay_of(e, st) do
+        {:pair, x, y} -> {x, y}
+        :opaque -> {:opaque, :opaque}
+        _ -> throw({:scope, "let of a non-pair"})
+      end
+
+    lay_of(body, st |> bind(a, -1, la) |> bind(b, -1, lb))
+  end
+
   defp lay_of({:call, f, _}, st), do: sig!(st, f).ret
   defp lay_of({:bfold, step, _, _, _}, st), do: sig!(st, step).ret
   defp lay_of({:let, x, l, _g, _v, b}, st), do: lay_of(b, bind(st, x, -1, l))
@@ -2013,14 +2905,11 @@ defmodule Muro.Emit.AsmProto do
   defp lay_of({:bsub, _, _, _}, _st), do: :slice
 
   defp lay_of({:match, s, arms}, st) do
-    slay = lay_of(s, st)
+    slay = resolve_scrut_lay(lay_of(s, st), arms, st.ctx)
 
-    Enum.find_value(arms, {:opt, :opaque}, fn {:arm, c, bs, body} ->
-      case lay_of(body, bind_arm(st, slay, c, bs)) do
-        {:opt, :opaque} -> nil
-        l -> l
-      end
-    end)
+    arms
+    |> Enum.map(fn {:arm, c, bs, body} -> lay_of(body, bind_arm(st, slay, c, bs)) end)
+    |> join_lays()
   end
 
   defp lay_of(tm, _st), do: throw({:scope, AsmScope.term(tm)})
@@ -2028,11 +2917,18 @@ defmodule Muro.Emit.AsmProto do
   defp bind_arm(st, :nat, "suc", [b]), do: bind(st, b, -1, :nat)
   defp bind_arm(st, {:opt, _} = olay, "wsome", [b]), do: bind(st, b, -1, opt_payload(olay))
 
-  defp bind_arm(st, {:data, name}, _c, bs) when bs != [] do
-    {fields, _, _} = struct_of(name, st.ctx)
+  defp bind_arm(st, {:data, name}, c, bs) when bs != [] do
+    if heap_boxed?({:data, name}, st.ctx) do
+      {_tag, placed, _total} = boxed_ctor_layout(name, c, st.ctx)
 
-    Enum.zip(bs, fields)
-    |> Enum.reduce(st, fn {b, {_f, flay, _}}, st -> bind(st, b, -1, flay) end)
+      Enum.zip(bs, placed)
+      |> Enum.reduce(st, fn {b, {_f, flay, _off, _w}}, st -> bind(st, b, -1, flay) end)
+    else
+      {fields, _, _} = struct_of(name, st.ctx)
+
+      Enum.zip(bs, fields)
+      |> Enum.reduce(st, fn {b, {_f, flay, _}}, st -> bind(st, b, -1, flay) end)
+    end
   end
 
   defp bind_arm(st, _lay, _c, _bs), do: st
@@ -2047,7 +2943,9 @@ defmodule Muro.Emit.AsmProto do
     head =
       ~w(muro_umul64 muro_nmul64 muro_nmul_wide muro_trap muro_udiv64 muro_urem64 muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64 muro_scadd64 muro_scsub64 muro_scmul64)
 
-    tail = ~w(muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put)
+    tail =
+      ~w(muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put muro_alloc muro_reset muro_arena_init)
+
     take = fn names -> for h <- names, MapSet.member?(used, h), do: String.trim(helper(h)) end
 
     div =
@@ -2067,6 +2965,7 @@ defmodule Muro.Emit.AsmProto do
     |> pull("muro_sdiv64", ~w(muro_udiv64 muro_neg64))
     |> pull("muro_srem64", ~w(muro_urem64 muro_neg64))
     |> pull("muro_bytes_put", ~w(muro_trap))
+    |> pull("muro_alloc", ~w(muro_reset muro_arena_init muro_trap))
   end
 
   defp pull(used, name, deps) do
@@ -2091,7 +2990,45 @@ defmodule Muro.Emit.AsmProto do
         do: [rodata_piece("muro_empty_bytes", "  .byte 0", 1)],
         else: []
 
-    lits ++ empty
+    nullary =
+      st
+      |> Map.get(:nullary, [])
+      |> Enum.reverse()
+      |> Enum.map(fn {sym, tag} ->
+        Enum.join(
+          [
+            ".section .rodata",
+            ".align 2",
+            "#{sym}:",
+            "  .word #{tag}",
+            ".size #{sym}, 4"
+          ],
+          "\n"
+        )
+      end)
+
+    lits ++ empty ++ nullary
+  end
+
+  defp bss_text(used) do
+    if MapSet.member?(used, "muro_alloc") do
+      [
+        """
+        .section .bss
+        .align 2
+        arena_at:
+          .space 4
+        arena_lim:
+          .space 4
+        arena:
+          .space 8192
+        arena_end:
+        """
+        |> String.trim()
+      ]
+    else
+      []
+    end
   end
 
   # A group per literal. `--gc-sections` drops a group nobody calls,
@@ -2444,6 +3381,99 @@ defmodule Muro.Emit.AsmProto do
     .Lbput_done:
       pop {r4, pc}
     .size muro_bytes_put, .-muro_bytes_put
+    """
+  end
+
+  # Bump-allocate `r0` bytes (rounded up to 4-byte alignment) from the
+  # arena. Initializes the arena lazily to the built-in 8 KiB `.bss`
+  # block on first use and traps via `muro_trap` on overflow or when
+  # space is exhausted.
+  defp helper("muro_alloc") do
+    """
+    .text
+    .align 1
+    .global muro_alloc
+    .type muro_alloc, %function
+    .thumb_func
+    muro_alloc:
+      adds r0, #3
+      bcs .Lalloc_trap
+      movs r3, #3
+      bics r0, r3
+      ldr r1, =arena_at
+      ldr r2, [r1]
+      cmp r2, #0
+      bne .Lalloc_ready
+      ldr r2, =arena
+      str r2, [r1]
+      ldr r3, =arena_end
+      ldr r1, =arena_lim
+      str r3, [r1]
+      ldr r1, =arena_at
+    .Lalloc_ready:
+      ldr r3, =arena_lim
+      ldr r3, [r3]
+      subs r3, r3, r2
+      cmp r3, r0
+      bhs .Lalloc_ok
+    .Lalloc_trap:
+      bl muro_trap
+    .Lalloc_ok:
+      adds r0, r2, r0
+      str r0, [r1]
+      movs r0, r2
+      bx lr
+      .ltorg
+    .size muro_alloc, .-muro_alloc
+    """
+  end
+
+  # Reset the arena cursor back to the built-in `.bss` block.
+  defp helper("muro_reset") do
+    """
+    .text
+    .align 1
+    .global muro_reset
+    .type muro_reset, %function
+    .thumb_func
+    muro_reset:
+      ldr r0, =arena
+      ldr r1, =arena_at
+      str r0, [r1]
+      ldr r0, =arena_end
+      ldr r1, =arena_lim
+      str r0, [r1]
+      bx lr
+      .ltorg
+    .size muro_reset, .-muro_reset
+    """
+  end
+
+  # Point the arena at a host-supplied 4-byte-aligned buffer
+  # `(r0 = ptr, r1 = size)`. Traps on null, misaligned ptr, or wrap.
+  defp helper("muro_arena_init") do
+    """
+    .text
+    .align 1
+    .global muro_arena_init
+    .type muro_arena_init, %function
+    .thumb_func
+    muro_arena_init:
+      cmp r0, #0
+      beq .Laini_trap
+      lsls r2, r0, #30
+      bne .Laini_trap
+      adds r1, r0, r1
+      bcs .Laini_trap
+      ldr r2, =arena_at
+      str r0, [r2]
+      ldr r2, =arena_lim
+      str r1, [r2]
+      bx lr
+    .Laini_trap:
+      bl muro_trap
+      .ltorg
+    .size muro_arena_init, .-muro_arena_init
     """
   end
 

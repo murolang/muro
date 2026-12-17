@@ -67,6 +67,7 @@ defmodule Muro.Emit.AsmAlloc do
   #   muro_scadd64, muro_scsub64, and muro_scmul64 do not write r7.
   #   muro_slice_eq, muro_slice_until, muro_slice_after, and
   #   muro_bytes_put do not write r7.
+  #   muro_alloc and muro_arena_init do not write r7.
   #   muro_suc, muro_from_u64, muro_to_u64, muro_reset, and muro_trap
   #   do not write r7.
   #
@@ -78,6 +79,7 @@ defmodule Muro.Emit.AsmAlloc do
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
     muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put
+    muro_alloc muro_arena_init
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
   ))
 
@@ -105,6 +107,8 @@ defmodule Muro.Emit.AsmAlloc do
   #   cursor (a local frame region above the outgoing area) and copies
   #   into the caller-provided output buffer. It never stores at or
   #   above the outgoing stack slots.
+  #   muro_alloc and muro_arena_init update the arena cursors through
+  #   literal addresses and do not store to the stack.
   #   muro_suc stores into the arena, not the stack.
   #   muro_from_u64 pushes and calls muro_suc.
   #   muro_to_u64 loads through its pointer and does not store.
@@ -119,6 +123,7 @@ defmodule Muro.Emit.AsmAlloc do
     muro_neg64 muro_slt64 muro_sle64 muro_sdiv64 muro_srem64
     muro_scadd64 muro_scsub64 muro_scmul64
     muro_slice_eq muro_slice_until muro_slice_after muro_bytes_put
+    muro_alloc muro_arena_init
     muro_suc muro_from_u64 muro_to_u64 muro_reset muro_trap
   ))
 

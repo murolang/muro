@@ -140,15 +140,17 @@ defmodule Muro.EmitAsmTest do
     assert out == "4 5\n"
   end
 
-  test "a stream and a list are refused, and a five-argument Nat is a checked word" do
+  test "a stream and an Atom book are refused, a list emits, and a five-argument Nat is a checked word" do
     dir = tmp_dir()
 
-    for name <- ~w(nats list) do
-      File.cp!("examples/#{name}.muro", Path.join(dir, "#{name}.muro"))
-      refute_scope(dir, name)
-    end
+    File.cp!("examples/nats.muro", Path.join(dir, "nats.muro"))
+    refute_scope(dir, "nats")
 
     File.cp!("examples/list.muro", Path.join(dir, "list.muro"))
+    list_src = lower!(dir, "list", :alloc)
+    assert list_src =~ ".global muro_alloc\n"
+    assemble!(dir, "list.s")
+
     File.cp!("examples/sort.muro", Path.join(dir, "sort.muro"))
     refute_scope(dir, "sort")
 
@@ -595,7 +597,7 @@ defmodule Muro.EmitAsmTest do
     agree_proto!(dir, "farcall", funs, reps, cases)
   end
 
-  test "an allocating slice op and a recursive or multi-constructor box stay asm:scope" do
+  test "an allocating slice op and multi-constructor unboxed data stay asm:scope while boxed data lowers" do
     dir = tmp_dir()
 
     File.write!(Path.join(dir, "cat.muro"), """
@@ -615,6 +617,17 @@ defmodule Muro.EmitAsmTest do
     refute source =~ "arena"
     refute source =~ "muro_suc"
 
+    File.write!(Path.join(dir, "unboxed_choice.muro"), """
+    unboxed data Choice : Type where
+      no : Choice
+      yes : Π (+ n : U64) → Choice
+
+    def takeC : run Π (+ c : Choice) → U64 :=
+      λ (+ c : Choice) → match c motive (λ _ → U64) | no => toU64 0 | yes n => n
+    """)
+
+    refute_scope(dir, "unboxed_choice")
+
     File.write!(Path.join(dir, "rec.muro"), """
     data Rec : Type where
       rec : Π (+ n : U64) → Π (+ r : Rec) → Rec
@@ -623,7 +636,8 @@ defmodule Muro.EmitAsmTest do
       λ (+ r : Rec) → match r motive (λ _ → U64) | rec n _ => n
     """)
 
-    refute_scope(dir, "rec")
+    lower!(dir, "rec", :alloc)
+    assemble!(dir, "rec.s")
 
     File.write!(Path.join(dir, "mutual.muro"), """
     data BoxA : Type where
@@ -636,7 +650,8 @@ defmodule Muro.EmitAsmTest do
       λ (+ a : BoxA) → match a motive (λ _ → U8) | aa _ => toU8 1
     """)
 
-    refute_scope(dir, "mutual")
+    lower!(dir, "mutual", :alloc)
+    assemble!(dir, "mutual.s")
 
     File.write!(Path.join(dir, "choice.muro"), """
     data Choice : Type where
@@ -647,7 +662,8 @@ defmodule Muro.EmitAsmTest do
       λ (+ c : Choice) → match c motive (λ _ → U64) | no => toU64 0 | yes n => n
     """)
 
-    refute_scope(dir, "choice")
+    lower!(dir, "choice", :alloc)
+    assemble!(dir, "choice.s")
   end
 
   test "a string and may fail are refused with their own reasons before a file is written" do

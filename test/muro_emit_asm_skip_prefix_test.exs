@@ -181,7 +181,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     book =
       book!("""
       data Frame : Type where
-        bytes : Π (p : Nat × Nat) → Frame
+        bytes : Π (u : Unit) → Frame
         headers : Frame
 
       data Bool : Type where
@@ -206,7 +206,7 @@ defmodule Muro.EmitAsmSkipPrefixTest do
     {{:error, message}, err} = render_io(book, "sess", skip_unsupported: true)
 
     assert message ==
-             "asm: s uses late, skipped: asm:scope: run late: parameter f type Frame has 2 constructors"
+             "asm: s uses late, skipped: asm:scope: run late: parameter f field u of Frame has layout Unit"
 
     assert err == ""
   end
