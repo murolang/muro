@@ -24,7 +24,7 @@ defmodule Muro.Emit.Asm do
   """
 
   alias Muro.{Emit, IR}
-  alias Muro.Emit.{AsmNat, AsmProto, AsmScope, AsmSel, AsmSession}
+  alias Muro.Emit.{AsmBcat, AsmNat, AsmProto, AsmScope, AsmSel, AsmSession}
   alias Muro.IR.Rep
   alias Muro.IR.Session, as: IRSession
 
@@ -108,6 +108,9 @@ defmodule Muro.Emit.Asm do
         end
     end
   end
+
+  @doc false
+  def buffer_notes(source) when is_binary(source), do: AsmBcat.buffer_notes(source)
 
   @doc false
   # `nil` is the absent prefix. Anything else must be an identifier.
