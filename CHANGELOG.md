@@ -13,6 +13,17 @@ Checked evidence in `examples/dijkstra.muro` proves, for any graph `g` and sourc
 
 `test/fixtures/emit-examples.digest` adds the entry for `examples/dijkstra.muro`. The page is [Examples](manual/examples.md#dijkstramuro).
 
+`examples/bmssp.muro` adds proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from `examples/dijkstra.muro`. The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). The BMSSP recursion, a top-level shortest-path run, and a complexity bound are not in this book.
+
+Checked evidence in `examples/bmssp.muro`, with no axioms and no holes:
+
+- Path labels, bounds, and backward paths.
+- The partial-sorting block structure. `dsInit`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys` preserve `PartDSInv`. The public runs are `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys`.
+- The ghost table `optTable` and `optLabel`. A recorded label is the label of a real path from the source, and it is `LabelLe` the label of every path to that vertex. The source label is `initLabel`. An absent vertex has no path. `optDist`, the distance component, agrees with `distOf v (dijkstra g src)`. `EstInv` packages that table. `OptChain` says each backward-path label is strictly above the label of its prefix.
+- Closed equations on `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph, including zero-weight edges and unreachable vertices, and closed equations for the partial-sorting runs.
+
+`optDist` and `optLabel` are evidence, so they are not emitted. `test/muro_bmssp_test.exs` checks the book, the emitted partial-sorting runs, and the Dijkstra distances of those graphs. `test/fixtures/emit-examples.digest` adds the entry for `examples/bmssp.muro`. The Bend backend refuses the book because `chunkBlocksFuel` is not structural recursion. The page is [Examples](manual/examples.md#bmsspmuro).
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
