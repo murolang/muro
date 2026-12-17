@@ -692,7 +692,10 @@ defmodule Muro.EmitVerilogTest do
   end
 
   # ---------------------------------------------------------------------
-  # External simulator oracle (runs automatically when iverilog/verilator/yosys exist)
+  # External simulator oracle.
+  # CI sets MURO_REQUIRE_VERILOG and installs iverilog, vvp, verilator,
+  # and yosys, so a missing tool fails this test. Without that variable
+  # each tool runs only when it is on PATH.
   # ---------------------------------------------------------------------
 
   test "external Verilog simulator and Yosys synthesis check when installed" do
@@ -700,6 +703,17 @@ defmodule Muro.EmitVerilogTest do
     vvp = System.find_executable("vvp")
     verilator = System.find_executable("verilator")
     yosys = System.find_executable("yosys")
+
+    if System.get_env("MURO_REQUIRE_VERILOG") == "1" do
+      missing =
+        [{"iverilog", iverilog}, {"vvp", vvp}, {"verilator", verilator}, {"yosys", yosys}]
+        |> Enum.filter(fn {_name, bin} -> is_nil(bin) end)
+        |> Enum.map_join(", ", &elem(&1, 0))
+
+      if missing != "" do
+        flunk("MURO_REQUIRE_VERILOG=1 but missing on PATH: #{missing}")
+      end
+    end
 
     if iverilog && vvp do
       {alu_v, alu_ir} =
