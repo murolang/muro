@@ -809,6 +809,13 @@ defmodule Muro.Beam.Lower do
   defp lower_erlang_bif(:is_atom, [a], env, ctr), do: lower_unop("b_is_atom", a, env, ctr)
   defp lower_erlang_bif(:is_boolean, [a], env, ctr), do: lower_unop("b_is_bool", a, env, ctr)
   defp lower_erlang_bif(:is_tuple, [a], env, ctr), do: lower_unop("b_is_tuple", a, env, ctr)
+
+  defp lower_erlang_bif(:is_record, [t, tag], env, ctr),
+    do: lower_binop("b_is_record2", t, tag, env, ctr)
+
+  defp lower_erlang_bif(:is_record, [t, tag, size], env, ctr),
+    do: lower_triop("b_is_record3", t, tag, size, env, ctr)
+
   defp lower_erlang_bif(:is_list, [a], env, ctr), do: lower_unop("b_is_list", a, env, ctr)
   defp lower_erlang_bif(:is_map, [a], env, ctr), do: lower_unop("b_is_map", a, env, ctr)
   defp lower_erlang_bif(:tuple_size, [a], env, ctr), do: lower_unop("b_tuple_size", a, env, ctr)
