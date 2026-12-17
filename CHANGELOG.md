@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+`examples/dijkstra.muro` adds a proved implementation of Dijkstra's shortest-path algorithm on directed graphs with `Nat` edge weights (`List Edge`), using the pairing-heap priority queue in `std:pq.muro`. The public `run` operations are `dijkstra`, `shortestDist`, `distOf`, `pathWeight`, `edgeFrom`, `edgeTo`, `edgeWeight`, and `sampleGraph`, all first-order and structurally recursive with no axioms.
+
+Checked evidence in `examples/dijkstra.muro` proves, for any graph `g` and source `src`:
+
+- Reachability (`dijkstra-reach`, `dijkstra-reach-spec`): every node with a finite computed distance `just d` has a valid path `p` from `src` in `g` (`IsPath g src v p`) with `pathWeight p ≡ d` (`HasPath g src v d`).
+- Optimality (`dijkstra-optimal`, `dijkstra-optimal-le`): for every valid path `p` from `src` to `t` in `g`, the computed distance of `t` is finite (`just d`) and satisfies `Le d (pathWeight p)` (`DistLe`).
+- Corollaries: `dijkstra-unreachable` (computed distance `nothing` rules out any valid path from `src` to `t`) and `dijkstra-src-zero` (`distOf src (dijkstra g src) ≡ just 0`).
+- Closed equations (`sample-dist-0` through `sample-dist-4`, `sample-dist-5-unreach`, `emptyGraph-dist-src`, and `emptyGraph-dist-other`) and ExUnit tests in `test/muro_dijkstra_test.exs` covering ties, unreachable nodes, zero-weight edges and cycles, self-loops, parallel edges, large weights, and randomized small graphs.
+
+`test/fixtures/emit-examples.digest` adds the entry for `examples/dijkstra.muro`. The page is [Examples](manual/examples.md#dijkstramuro).
+
 ## 0.28.14
 
 `std:pq.muro` adds a shared proved min-priority queue to the standard library, represented as a left-child right-sibling pairing heap (`PQ A`) over `Entry A` values pairing reusable `Nat` keys (ordered by `Le` and `compare` from `std:ord.muro`) with a polymorphic payload `A`. The `run` operations are `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` (`pq-append`, `linkNodes`, and `mergePairs` are `run internal`), all first-order and structurally recursive with no axioms.
