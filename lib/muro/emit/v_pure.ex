@@ -1362,12 +1362,8 @@ defmodule Muro.Emit.V.Pure do
   defp pair_or_nil(nil, nil), do: nil
   defp pair_or_nil(a, b), do: {:pair, a, b}
 
-  defp demand_lays({:var, name}, lay, acc, shadowed, _st) do
-    if ground_lay?(lay) and not MapSet.member?(shadowed, name) and not Map.has_key?(acc, name) do
-      Map.put(acc, name, lay)
-    else
-      acc
-    end
+  defp demand_lays({:var, name}, lay, acc, shadowed, st) do
+    note_lay(acc, name, lay, shadowed, st)
   end
 
   defp demand_lays({:pair, x, y}, {:pair, ex, ey}, acc, shadowed, st) do
@@ -1393,7 +1389,7 @@ defmodule Muro.Emit.V.Pure do
     found = demand_lays(body, expect, %{}, open, st)
     acc = demand_lays(e, pair_or_nil(Map.get(found, a), Map.get(found, b)), acc, shadowed, st)
     found = Map.drop(found, [a, b])
-    Map.merge(found, acc, fn _name, _inner, outer -> outer end)
+    Map.merge(found, acc, fn _name, inner, outer -> prefer_lay(outer, inner, st) end)
   end
 
   defp demand_lays({:lam, name, _lay, _grade, body}, expect, acc, shadowed, st) do
@@ -1438,8 +1434,15 @@ defmodule Muro.Emit.V.Pure do
     zip_demand(args, lays, acc, shadowed, st)
   end
 
+  # A pair-open binder matched here has no payload in the IR kind: a
+  # generic data scrutinee is `{:data, Name}` and an Opt scrutinee is
+  # `{:opt, :opaque}`. Arm binders, read at the motive's result type,
+  # recover `{:data, Name, args}` or `{:opt, payload}`. The motive
+  # result and any other use of the binder still win when they are
+  # more specific than that recovery.
   defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
-    acc = demand_lays(scrut, scrut_lay(kind), acc, shadowed, st)
+    lay = binder_scrut_lay(scrut, kind, arms, expect, shadowed, st)
+    acc = demand_lays(scrut, lay, acc, shadowed, st)
     demand_arms(arms, expect, acc, shadowed, st)
   end
 
@@ -1470,19 +1473,190 @@ defmodule Muro.Emit.V.Pure do
   defp scrut_lay({:data, name}) when is_binary(name), do: {:data, name}
   defp scrut_lay(_), do: nil
 
-  defp ground_lay?(k) when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
-    do: true
+  # An argument-less `{:data, Name}` is a finished layout only when
+  # Name has no type parameters. A generic Name stays open so a later
+  # `{:data, Name, args}` with ground arguments can replace it.
+  defp ground_lay?(k, _st)
+       when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
+       do: true
 
-  defp ground_lay?({:opt, p}), do: ground_lay?(p)
-  defp ground_lay?({:pair, a, b}), do: ground_lay?(a) and ground_lay?(b)
-  defp ground_lay?({:data, n}) when is_binary(n), do: true
+  defp ground_lay?({:opt, p}, st), do: ground_lay?(p, st)
+  defp ground_lay?({:pair, a, b}, st), do: ground_lay?(a, st) and ground_lay?(b, st)
+  defp ground_lay?({:data, n}, st) when is_binary(n), do: not generic?(n, st)
 
-  defp ground_lay?({:data, n, args}) when is_binary(n) and is_list(args),
-    do: Enum.all?(args, &ground_lay?/1)
+  defp ground_lay?({:data, n, args}, st) when is_binary(n) and is_list(args) do
+    length(args) >= param_count(n, st) and Enum.all?(args, &ground_lay?(&1, st))
+  end
 
-  defp ground_lay?({:stream, a}), do: ground_lay?(a)
-  defp ground_lay?({:stream, a, b}), do: ground_lay?(a) and ground_lay?(b)
-  defp ground_lay?(_), do: false
+  defp ground_lay?({:stream, a}, st), do: ground_lay?(a, st)
+  defp ground_lay?({:stream, a, b}, st), do: ground_lay?(a, st) and ground_lay?(b, st)
+  defp ground_lay?(_, _st), do: false
+
+  defp generic?(name, st), do: param_count(name, st) > 0
+  defp param_count(name, st), do: length(Map.get(st.tparams, name, []))
+
+  defp note_lay(acc, name, lay, shadowed, st) do
+    cond do
+      MapSet.member?(shadowed, name) ->
+        acc
+
+      not ground_lay?(lay, st) ->
+        acc
+
+      true ->
+        case Map.get(acc, name) do
+          nil -> Map.put(acc, name, lay)
+          old -> Map.put(acc, name, prefer_lay(old, lay, st))
+        end
+    end
+  end
+
+  defp prefer_lay(nil, lay, _st), do: lay
+  defp prefer_lay(lay, nil, _st), do: lay
+  defp prefer_lay(:opaque, lay, st), do: if(ground_lay?(lay, st), do: lay, else: :opaque)
+
+  defp prefer_lay(old, new, st) do
+    if refines_lay?(new, old, st), do: new, else: old
+  end
+
+  defp refines_lay?({:data, n, args}, {:data, n}, st) when is_list(args) do
+    generic?(n, st) and ground_lay?({:data, n, args}, st)
+  end
+
+  defp refines_lay?({:data, n, args}, {:data, n, old}, st)
+       when is_list(args) and is_list(old) and length(args) == length(old) do
+    pairs = Enum.zip(args, old)
+
+    Enum.any?(pairs, fn {n, o} -> refines_lay?(n, o, st) end) and
+      Enum.all?(pairs, fn {n, o} -> n == o or refines_lay?(n, o, st) end)
+  end
+
+  defp refines_lay?({:opt, n}, {:opt, o}, st) do
+    refines_lay?(n, o, st) or (o == :opaque and ground_lay?(n, st))
+  end
+
+  defp refines_lay?({:pair, a, b}, {:pair, c, d}, st) do
+    (a == c or refines_lay?(a, c, st)) and (b == d or refines_lay?(b, d, st)) and
+      (refines_lay?(a, c, st) or refines_lay?(b, d, st))
+  end
+
+  defp refines_lay?({:stream, n}, {:stream, o}, st), do: refines_lay?(n, o, st)
+
+  defp refines_lay?({:stream, a, b}, {:stream, c, d}, st) do
+    (a == c or refines_lay?(a, c, st)) and (b == d or refines_lay?(b, d, st)) and
+      (refines_lay?(a, c, st) or refines_lay?(b, d, st))
+  end
+
+  defp refines_lay?(_new, _old, _st), do: false
+
+  defp binder_scrut_lay({:var, name}, kind, arms, expect, shadowed, st) do
+    if MapSet.member?(shadowed, name) do
+      scrut_lay(kind)
+    else
+      base = scrut_lay(kind)
+
+      base
+      |> prefer_lay(arms_scrut_lay(base, arms, expect, shadowed, st), st)
+      |> prefer_lay(motive_scrut_lay(base, expect, st), st)
+    end
+  end
+
+  defp binder_scrut_lay(_scrut, kind, _arms, _expect, _shadowed, _st), do: scrut_lay(kind)
+
+  defp motive_scrut_lay(base, expect, st) do
+    if refines_lay?(expect, base, st), do: expect, else: nil
+  end
+
+  defp arms_scrut_lay({:opt, pay}, arms, expect, shadowed, st) do
+    if ground_lay?(pay, st) do
+      nil
+    else
+      case find_arm(arms, "wsome") do
+        {:arm, "wsome", [name], body} when is_binary(name) ->
+          lay = demand_lays(body, expect, %{}, shadowed, st) |> Map.get(name)
+          if ground_lay?(lay, st), do: {:opt, lay}, else: nil
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  defp arms_scrut_lay({:data, name}, arms, expect, shadowed, st) do
+    recover_data(name, [], arms, expect, shadowed, st)
+  end
+
+  defp arms_scrut_lay({:data, name, args}, arms, expect, shadowed, st) when is_list(args) do
+    recover_data(name, args, arms, expect, shadowed, st)
+  end
+
+  defp arms_scrut_lay(_kind, _arms, _expect, _shadowed, _st), do: nil
+
+  defp recover_data(name, kind_args, arms, expect, shadowed, st) do
+    k = param_count(name, st)
+
+    cond do
+      k == 0 ->
+        nil
+
+      ground_lay?({:data, name, kind_args}, st) ->
+        nil
+
+      true ->
+        solved = solve_params(name, arms, expect, shadowed, st)
+        args = Enum.map(0..(k - 1), &prefer_lay(Enum.at(kind_args, &1), Map.get(solved, &1), st))
+        if Enum.all?(args, &ground_lay?(&1, st)), do: {:data, name, args}, else: nil
+    end
+  end
+
+  defp solve_params(name, arms, expect, shadowed, st) do
+    Enum.reduce(arms, %{}, fn {:arm, cname, binders, body}, acc ->
+      case Map.get(st.ctors, {name, cname}) do
+        %{fields: fields} ->
+          found = demand_lays(body, expect, %{}, shadowed, st)
+          got = Enum.map(binders, &Map.get(found, &1))
+
+          fields
+          |> Enum.zip(got)
+          |> Enum.reduce(acc, fn
+            {%{lay: flay}, glay}, acc when glay != nil -> unify_field(flay, glay, acc, st)
+            _, acc -> acc
+          end)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp unify_field({:tparam, i}, lay, acc, st) do
+    if ground_lay?(lay, st),
+      do: Map.update(acc, i, lay, &prefer_lay(&1, lay, st)),
+      else: acc
+  end
+
+  defp unify_field({:pair, a, b}, {:pair, la, lb}, acc, st) do
+    acc = unify_field(a, la, acc, st)
+    unify_field(b, lb, acc, st)
+  end
+
+  defp unify_field({:opt, a}, {:opt, la}, acc, st), do: unify_field(a, la, acc, st)
+
+  defp unify_field({:data, n, as}, {:data, n, las}, acc, st)
+       when is_list(as) and is_list(las) do
+    as
+    |> Enum.zip(las)
+    |> Enum.reduce(acc, fn {a, la}, acc -> unify_field(a, la, acc, st) end)
+  end
+
+  defp unify_field({:stream, a}, {:stream, la}, acc, st), do: unify_field(a, la, acc, st)
+
+  defp unify_field({:stream, a, b}, {:stream, la, lb}, acc, st) do
+    acc = unify_field(a, la, acc, st)
+    unify_field(b, lb, acc, st)
+  end
+
+  defp unify_field(_field, _got, acc, _st), do: acc
 
   defp emit_match(scrut, kind, arms, st, ind) do
     saved_mode = st.mode

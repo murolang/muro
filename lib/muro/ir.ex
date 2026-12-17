@@ -1614,9 +1614,15 @@ defmodule Muro.IR do
 
   # `wnone` elaborates as `{:opt, :opaque}`. V turns `opt_payload` on
   # and reads the real payload from the expected `Opt` type. A pair
-  # payload stays `c:unsupported` on every image.
+  # payload stays `c:unsupported` on every image. `wsome` of a payload
+  # that is still opaque (the arm binder of that `wnone`) stays open
+  # the same way, and V fills it from the expected `Opt` type.
   defp word_some_image(%{opt_payload: true}, [t], [{:opt, _} = lay]) do
     {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+  end
+
+  defp word_some_image(%{opt_payload: true}, [t], [:opaque]) do
+    {:ok, {{:wrd, :opaque, :some, [t]}, {:opt, :opaque}}}
   end
 
   defp word_some_image(_st, ts, ls), do: word_image(:some, ts, ls)

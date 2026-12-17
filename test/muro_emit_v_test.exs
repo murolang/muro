@@ -950,6 +950,61 @@ defmodule Muro.EmitVTest do
     refute kept =~ "val: Row("
   end
 
+  @tag timeout: 180_000
+  test "a pair open matched as Opt or a generic list keeps that payload" do
+    # The scrutinee is still inferred, so the checker refuses both
+    # books. The match is the only use of each binder. Its IR kind is
+    # `{:data, "List"}` or `{:opt, :opaque}`; the arm binders recover
+    # List Nat and Opt Row.
+    raw = """
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def pack : run Opt Row × Nat :=
+      let (o, n) = (wnone, 0) in
+        match o motive (λ _ → Opt Row × Nat)
+          | wsome r => (wsome r, n)
+          | wnone => (wnone, n)
+
+    def packList : run List Nat × Nat :=
+      let (xs, n) = (lnil, 0) in
+        match xs motive (λ _ → List Nat × Nat)
+          | lnil => (lnil, n)
+          | lcons h t => (lcons h t, n)
+    """
+
+    assert {:error, refused} = load_text("opt_match.muro", raw)
+    assert refused =~ "wnone requires an expected Opt type"
+    assert refused =~ "constructor requires an expected data type"
+
+    src = render_parsed!("opt_match.muro", raw)
+
+    assert src =~
+             "pub fn pack() MuroPair[MuroOpt[Row], u64] {\n\tmuro__p_0 := MuroPair[MuroOpt[Row], u64]{fst: MuroOpt[Row]{}, snd: u64(0)}"
+
+    assert src =~
+             "pub fn pack_list() MuroPair[List[u64], u64] {\n\tmuro__p_0 := MuroPair[List[u64], u64]{fst: List[u64](Lnil[u64]{}), snd: u64(0)}"
+
+    assert src =~ "Lcons[u64]"
+    assert src =~ "MuroOpt[Row]{ok: true, val:"
+    refute src =~ "MuroOpt[u8]"
+    refute src =~ "MuroOpt[MuroUnit]"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+
+    v_run!(src, "opt_match.muro", """
+    \tassert pack().fst.ok == false
+    \tassert pack().snd == u64(0)
+    \tassert pack_list().fst == List[u64](Lnil[u64]{})
+    \tassert pack_list().snd == u64(0)
+    """)
+  end
+
   defp render!(path) do
     case render_path(path) do
       {:ok, src} -> src
