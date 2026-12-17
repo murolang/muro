@@ -248,7 +248,7 @@ defmodule Muro.MayFailTest do
            """) == :ok
   end
 
-  test "pytest emits down for may fail, and the other backends refuse it" do
+  test "elixir and pytest emit down for may fail, and the other backends refuse it" do
     assert {:ok, src} = Muro.emit_file("examples/may-fail-control.muro", MayFailControl)
     refute src =~ "c:mayfail"
 
@@ -261,7 +261,14 @@ defmodule Muro.MayFailTest do
     File.cp!("examples/may-fail-free.muro", path)
     on_exit(fn -> File.rm_rf(dir) end)
 
-    assert {:error, @refuse} = Muro.emit_file(path, MayFail)
+    assert {:ok, elixir} = Muro.emit_file(path, MayFail)
+    assert elixir =~ "def down(state)"
+    assert elixir =~ "def down(state, reason)"
+    assert elixir =~ "def down(key, state, reason)"
+    refute elixir =~ "c:mayfail"
+    refute elixir =~ "muro_fsm_"
+    refute elixir =~ "GenServer"
+    refute elixir =~ "Process."
     assert {:error, @refuse} = Muro.emit_exunit(path, MayFailEmitTest)
     assert {:ok, %{source: py, order: :emitted}} = Muro.emit_pytest(path, [])
     assert py =~ "def down("

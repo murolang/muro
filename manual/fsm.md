@@ -7,7 +7,9 @@ summary: Each session endpoint is a pure state machine, a keyed family is one di
 
 # State machines
 
-`--backend fsm` prints one module for the book's sessions. A host that already has a transport (an RPC, an HTTP exchange, a queue, a websocket, a call between nodes made by other means) steps that module around the messages it sends and receives. The module does not start a process, and it does not talk to a peer. A keyed family that checks is one more child of that module. The session children are unchanged. See [A keyed family](#a-keyed-family). A choreography that checks is one more child too, the monitor of the whole global type. See [A choreography](#a-choreography).
+The default Elixir emit (`mix muro.emit path.muro` / `muro emit path.muro`) writes a book's order checks into the same module as its `run` functions and `repr` codecs: one pure state machine child per session, one dispatcher child per keyed family that checks, one monitor child per choreography that checks, and one per-key dispatcher child per family of a choreography that checks. A host that already has a transport (an RPC, an HTTP exchange, a queue, a websocket, a call between nodes made by other means) steps those child modules around the messages it sends and receives. The module does not start a process, and it does not talk to a peer. See [A keyed family](#a-keyed-family) and [A choreography](#a-choreography).
+
+`--backend fsm` stays for this release as a deprecated alias: it prints a deprecation notice on standard error and prints the legacy standalone `<Stem>Fsm` module (with `muro_fsm_*` parent names) on standard output, and will be removed in the next release.
 
 This is not a replacement for `--backend otp`. The OTP image is a GenServer that owns a mailbox and monitors a marked peer. The state machine is the check that the messages a host already exchanges follow the protocol. Crash-stop progress of a finite meeting is `fail-nostuck` for a buffer and `meet-fail-nostuck` at the rendezvous, each taking `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and acceptance of the erased pair (`kind (check (init k (erase P) (erase Q))) ≡ is-yes` for a buffer, `Sync.decide (erase P) (erase Q) ≡ Sync.yes m` at the rendezvous). `meet-fail-direct` takes `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and `MeetsF none none P Q`, and says every configuration reachable by `_↣_` from `initS mL₀ mR₀ P Q` is `FinalS` or takes a step. `MeetsF` carries each failure arm on the receive, and the continuation is the success continuation. `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if `Meetsρ σ τ (erase P) (erase Q)`. `from-decide` reads `Sync.decide (erase P) (erase Q) ≡ Sync.yes m` as `MeetsF`. The buffered theorem stays `fail-nostuck`. `lib/muro/meet.ex` steps the success continuation of a receive and is a mirror, tested, not proved equal to `MeetsF`. `rec` is outside this fragment. A reason payload is outside `ArmsOk`. The state machine still accepts that meeting by the Elixir checker. `always`, `eventually`, `leads_to`, and `role dead` on the crash graph stay Elixir model checking. `down` takes the failure arm. A meeting that does not mark a party emits no `down`. The module still starts no process.
 
@@ -16,18 +18,18 @@ This is not a replacement for `--backend otp`. The OTP image is a GenServer that
 `meet.muro` declares `session back := dual ping`. `back` sends a nat and then receives one. That is the client's end of an RPC.
 
 ```
-mix muro.emit examples/meet.muro --backend fsm
+mix muro.emit examples/meet.muro
 ```
 
-The module is `MeetFsm`. The child is `MeetFsm.Back`. One session is one end, so the module is named for the session, not for a client/server pair the book did not declare.
+The module is `Meet` (containing the book's runs and its order checks). The child is `Meet.Back`. One session is one end, so the module is named for the session, not for a client/server pair the book did not declare.
 
 ```elixir
-state = MeetFsm.Back.init()
+state = Meet.Back.init()
 # expected: {:send, :nat}
-{:ok, state} = MeetFsm.Back.send(state, 1)
+{:ok, state} = Meet.Back.send(state, 1)
 # reply = MyTransport.call(peer, 1)
-{:ok, state} = MeetFsm.Back.recv(state, 0)
-true = MeetFsm.Back.done?(state)
+{:ok, state} = Meet.Back.recv(state, 0)
+true = Meet.Back.done?(state)
 ```
 
 That walk prints `done: true`. Calling `recv` before the send is the error:
@@ -40,7 +42,11 @@ That walk prints `done: true`. Calling `recv` before the send is the error:
 
 `send/2` and `recv/2` return `{:ok, state}` or `{:error, {:unexpected, step, expected, value}}`. `value` is the value the host passed, unchanged. A bad value, a value after `end`, and a call in the wrong direction are that error. They do not raise.
 
-`Muro.emit_fsm(path, module, opts \\ [])` returns `{:ok, source}` or `{:error, message}`. It does not write a file. `mix muro.gen` writes the file when the manifest says `kind: :fsm`. The default module is `Muro.Emit.fsm_module/1`: the stem plus `Fsm` (`meet.muro` is `MeetFsm`).
+`Muro.emit_file(path, module, opts \\ [])` returns `{:ok, source}` or `{:error, message}`. It does not write a file. `mix muro.gen` writes the file with the default `:elixir` manifest entry (`{book, module, target}`).
+
+In the combined Elixir module, the parent module's order-check functions drop the legacy `muro_fsm_` prefix while keeping the same events, results, and refusals: `init/2`, `step/4`, `down/3` (only when a meeting marks a party `may fail`), `done?/2`, `expected/2`, `trace/4`, `g_init/1`, `g_step/3`, `g_done?/2`, `g_expected/2`, `g_trace/3` (when choreographies are present), and `cf_init/1`, `cf_shared/3`, `cf_step/4`, `cf_expected_shared/2`, `cf_expected/3`, `cf_done?/3`, `cf_keys/2`, `cf_trace/3` (when choreography families are present). User `run` definitions keep their names (`Muro.Emit.elixir_names/1`); each active order-check function is claimed in that fixed order against emitted runs, `repr` codecs, and module helpers, taking `_2`, `_3`, … deterministically on a clash (`step` becomes `step_2`, `done?` becomes `done_2?`). Child modules keep their exact API and call the claimed parent function names. Private order-check helpers use the `muro_order_` prefix.
+
+For this release, `--backend fsm`, `Muro.emit_fsm(path, module, opts \\ [])`, and manifest entries with `kind: :fsm` remain as a deprecated alias: `--backend fsm` prints a deprecation notice on standard error and prints the legacy standalone `<Stem>Fsm` module (`MeetFsm`, with `muro_fsm_*` names) on standard output. The alias will be removed in the next release.
 
 ## The step
 
@@ -83,11 +89,11 @@ The same book emits the same text on every run, including from two working direc
 A prefix is a valid trace of the emitted machine. A log may be cut short, and a `rec` protocol never reaches `end`. That test is the machine. The book judgment is `prefix`: a list of directed moves is a legal prefix of the declared session from a position. The page is [Sessions](sessions.md#a-legal-prefix). `check_trace(trace, complete: true)` also requires `done?` and otherwise returns `{:error, {length, {:incomplete, step, expected}}}`.
 
 ```elixir
-:ok = MeetFsm.Ping.check_trace([{:recv, 0}, {:send, 1}], complete: true)
+:ok = Meet.Ping.check_trace([{:recv, 0}, {:send, 1}], complete: true)
 {:error,
  {1,
   {:incomplete, "examples/meet.muro:4 session ping: first send Nat",
-   {:send, :nat}}}} = MeetFsm.Ping.check_trace([{:recv, 0}], complete: true)
+   {:send, :nat}}}} = Meet.Ping.check_trace([{:recv, 0}], complete: true)
 ```
 
 A session with parameters has `init/n`, one nat per parameter, and `check_trace/2` with `args: [..]`. `check_trace/1` is not defined for it. A missing `args:` raises `ArgumentError`. An argument that is not a nat raises `ArgumentError` from `init/n`.
@@ -136,13 +142,13 @@ State is opaque. Store it, thread it, and compare it with `==`. Do not depend on
 
 ## A keyed family
 
-A family that checks is one child, named for the family. `examples/keyed-slots.muro` is `KeyedSlotsFsm.Slots`. The child does not run the meeting. The host calls `resolved` when that instance should stop blocking, including when the instance gives up. Giving up counts as resolved for the rule, and it is not delivered.
+A family that checks is one child, named for the family. `examples/keyed-slots.muro` is `KeyedSlots.Slots`. The child does not run the meeting. The host calls `resolved` when that instance should stop blocking, including when the instance gives up. Giving up counts as resolved for the rule, and it is not delivered.
 
 ```elixir
-state = KeyedSlotsFsm.Slots.new()
-{:open, id, state} = KeyedSlotsFsm.Slots.arrive(state, "a", :init, 0)
-{:held, sig, state} = KeyedSlotsFsm.Slots.arrive(state, "a", :signal, 1)
-{:ok, [{sig, "a", :signal}], state} = KeyedSlotsFsm.Slots.resolved(state, id)
+state = KeyedSlots.Slots.new()
+{:open, id, state} = KeyedSlots.Slots.arrive(state, "a", :init, 0)
+{:held, sig, state} = KeyedSlots.Slots.arrive(state, "a", :signal, 1)
+{:ok, [{sig, "a", :signal}], state} = KeyedSlots.Slots.resolved(state, id)
 ```
 
 `new/0` returns the empty state.
@@ -207,9 +213,9 @@ State is opaque. Thread it and compare it with `==`. A value that is not a state
 The family child has `finish`. The module is the family. `examples/keyed-slots.muro` puts it on `Slots`.
 
 ```elixir
-{:ok, [], state} = KeyedSlotsFsm.Slots.finish(state, id, session, :down, :rerun)
-{:ok, released, state} = KeyedSlotsFsm.Slots.finish(state, id, session, :down)
-{:ok, released, state} = KeyedSlotsFsm.Slots.finish(state, id, session)
+{:ok, [], state} = KeyedSlots.Slots.finish(state, id, session, :down, :rerun)
+{:ok, released, state} = KeyedSlots.Slots.finish(state, id, session, :down)
+{:ok, released, state} = KeyedSlots.Slots.finish(state, id, session)
 ```
 
 `finish/5` takes the family state, the id, the session state, one step, and the outcome. The step is `{:send, value}`, `{:recv, value}`, `:down`, or `{:down, reason}`. It has to land on `done`. The outcome is `:resolve` or `:rerun`. `finish/4` takes the family state, the id, the session state, and the step, and the outcome is `:resolve`. `finish/4` with `:resolve` or `:rerun` in place of the step, and `finish/3`, take a session state that is already at `done`.
@@ -221,9 +227,9 @@ Two families can name one meeting, and so one session. Each family's `finish` re
 Each end of the family's meeting has `finish` on the session child as well. `examples/keyed-slots.muro` puts it on `ServerWait` and `TaskWork`. When one family uses that end, the call is the one above, with the arguments in the session child's order, and the outcome defaults to `:resolve`.
 
 ```elixir
-{:ok, [], state} = KeyedSlotsFsm.ServerWait.finish(session, :down, state, id, :rerun)
-{:ok, released, state} = KeyedSlotsFsm.ServerWait.finish(session, :down, state, id)
-{:ok, released, state} = KeyedSlotsFsm.ServerWait.finish(session, state, id)
+{:ok, [], state} = KeyedSlots.ServerWait.finish(session, :down, state, id, :rerun)
+{:ok, released, state} = KeyedSlots.ServerWait.finish(session, :down, state, id)
+{:ok, released, state} = KeyedSlots.ServerWait.finish(session, state, id)
 ```
 
 `finish/4` takes the session state, one step, the dispatcher state, and the id. `finish/5` takes the outcome after the id. `finish/3` takes a session state that is already at `done`. `finish(session, state, id, :rerun)` is that same end with the outcome. `:rerun` leaves the instance unresolved, as on the family child. `:resolve` drops it, and on a family marked `may revert` it keeps the row.
@@ -232,7 +238,7 @@ A session that is not at an end this call can reach is `{:error, …}`. The call
 
 This child is generated code. The hold rule `held while earlier unresolved` is proved in `agda/Muro/Family.agda` for any number of keys. `Muro.Family.Step` is that step, and the tests drive the generated `Events` and `Commands` modules against it, including `check_trace`. The family graph remains Elixir model checking of the fixed script: the tests on `examples/keyed-slots.muro` replay one trace, refuse an unknown id, and check that every accepted sequence of `arrive` and `resolved` over that script is a run of the family graph. A sequence on some other key is outside that script. That search checks the generated dispatcher. It is not the proof. The program that writes this child is not proved. The counts stay 171649 reachable states, 729184 transitions. The departed guard and the floor only refuse arrivals, so each removes runs and never adds one, which is why `no-overtake` and the hold rules still hold and these counts do not change. Withdrawing a held instance is a host step and is not one of those runs, so a held signal is still opened by the script. `skip`, `drop_key`, and `skip_below` are host steps in the same way. `held while any unresolved`, `earlier_resolved`, and `withdraw` are the same proof, for any number of keys. The counts are not that proof. The generator, the meeting steps, one retry then give-up, `fail stop`, and `resolved k init` stay outside it.
 
-A family that does not check is not emitted. A book with no family emits the same module as before. OTP, Elixir, C, Rust, Zig, JavaScript, assembly, `--node`, and ExUnit still omit the family. A meeting marked `may fail` is still refused by those backends with `c:mayfail`. The state machine accepts that meeting, as it did before, and emits this child beside the session children. A contract and the marks `may redeliver` and `may revert` are below. A book that declares none of them emits this child as it did before.
+A family that does not check is not emitted. A book with no family emits no family child. A session book's default Elixir module still gains the session machines. OTP, C, Rust, Zig, JavaScript, assembly, `--node`, and ExUnit still omit the family. A meeting marked `may fail` is still refused by C, Rust, Zig, JavaScript, assembly, `--node`, and ExUnit with `c:mayfail`. The default Elixir emit (and the deprecated `--backend fsm` alias) accepts that meeting when its order checks can be prepared, and emits this child beside the session children. A contract and the marks `may redeliver` and `may revert` are below. A book that declares none of them emits this child as it did before.
 
 ## An external contract
 
@@ -287,17 +293,17 @@ When the formula holds, the checker prints its count and then `ordered: depends 
 
 ## A choreography
 
-A choreography that checks is one child, named for the choreography. `examples/release-plan.muro` is `ReleasePlanFsm.Plan`. The book's `seen` sessions are the children `ReleasePlanFsm.Rf` and `ReleasePlanFsm.Rw`, the projections in the session vocabulary, stepped like any other session child. A book with a choreography and no session emits the monitor alone.
+A choreography that checks is one child, named for the choreography. `examples/release-plan.muro` is `ReleasePlan.Plan`. The book's `seen` sessions are the children `ReleasePlan.Rf` and `ReleasePlan.Rw`, the projections in the session vocabulary, stepped like any other session child. A book with a choreography and no session emits the monitor alone beside any runs.
 
 ```elixir
-state = ReleasePlanFsm.Plan.init()
+state = ReleasePlan.Plan.init()
 # expected: {:message, :release, :front, :deploy, :unit}
-{:ok, state} = ReleasePlanFsm.Plan.step(state, :release, :front, :deploy)
+{:ok, state} = ReleasePlan.Plan.step(state, :release, :front, :deploy)
 {:error,
  {:unexpected,
   "examples/release-plan.muro:6 choreography plan: second front -> release : deployed",
   {:message, :front, :release, :deployed, :unit},
-  {:release, :worker, :deploy}}} = ReleasePlanFsm.Plan.step(state, :release, :worker, :deploy)
+  {:release, :worker, :deploy}}} = ReleasePlan.Plan.step(state, :release, :worker, :deploy)
 ```
 
 The monitor follows the written order. The next legal event is the next interaction written in the global type, or one label of the choice written next. Two interactions that share no role are still taken in the order they are written: `a -> b : x` then `c -> d : y` refuses `c -> d : y` first. That is the order [Choreography](choreography.md#the-written-order) states and `prefix` checks, and it is why `expected/1` names one next interaction.
@@ -338,10 +344,10 @@ The monitor checks a run a host recorded. It does not order the roles, and it do
 
 ## A family of a choreography
 
-A family of a choreography that checks, `family rollout : plan per key`, is one more child, named for the family. `examples/release-rollout.muro` is `ReleaseRolloutFsm.Rollout`, beside the monitor `ReleaseRolloutFsm.Plan`. It is the [monitor](#a-choreography) of `plan`, replicated per key, behind the shared preamble ([Choreography](choreography.md#a-family-of-a-choreography)). Sessions claim a module name first, then keyed families, then choreographies, then families of a choreography.
+A family of a choreography that checks, `family rollout : plan per key`, is one more child, named for the family. `examples/release-rollout.muro` is `ReleaseRollout.Rollout`, beside the monitor `ReleaseRollout.Plan`. It is the [monitor](#a-choreography) of `plan`, replicated per key, behind the shared preamble ([Choreography](choreography.md#a-family-of-a-choreography)). Sessions claim a module name first, then keyed families, then choreographies, then families of a choreography.
 
 ```elixir
-alias ReleaseRolloutFsm.Rollout
+alias ReleaseRollout.Rollout
 state = Rollout.init()
 {:error,
  {:key, "eu",
@@ -378,7 +384,7 @@ The dispatcher checks a run a host recorded. It does not run the roles, and it d
 
 ## What emit refuses
 
-The refusal is the whole module. A book that does not check is refused by the checker, with the checker's message. A book that checks, and that the machine cannot represent, is refused with `<file>:<line> session <name>: <reason>` (a missing session name has no line).
+On the default Elixir backend, a book that checks but whose protocols the order checker cannot prepare omits the order checks and still emits its `run` definitions (unless a meeting also marks `may fail`, which is refused with `c:mayfail`). On the deprecated `--backend fsm` alias, the refusal is the whole module: a book that checks, and that the machine cannot represent, is refused with `<file>:<line> session <name>: <reason>` (a missing session name has no line).
 
 | Reason | When |
 | --- | --- |
@@ -399,14 +405,16 @@ The refusal is the whole module. A book that does not check is refused by the ch
 
 A book with a choreography and no session emits the monitor alone here, and `--backend go` writes that same monitor. `Muro.IR.Session.lower/3`, the checked session IR the C, Rust, and JavaScript session emitters read, still answers `<file> has no session to emit` for that book.
 
-`examples/talk.muro` and `examples/seated.muro` are refused because the protocol is a `seen` of a talk. A `seen` of a choreography is the projected session: `examples/two-phase-commit.muro` and `examples/release-plan.muro` emit completely, with one monitor each. `examples/release-rollout.muro` emits its monitor and the family's dispatcher. `examples/meet.muro`, `examples/indexed.muro`, and `examples/recursive.muro` emit completely, and so do the other session examples whose protocols are the forms above. `--node` with this backend is refused (`--node writes the placement calls`). `--imports` with this backend is refused.
+`examples/talk.muro` and `examples/seated.muro` cannot be prepared as state machines because the protocol is a `seen` of a talk (default Elixir emit omits order checks and keeps their runs; `--backend fsm` refuses them). A `seen` of a choreography is the projected session: `examples/two-phase-commit.muro` and `examples/release-plan.muro` emit completely, with one monitor each. `examples/release-rollout.muro` emits its monitor and the family's dispatcher. `examples/meet.muro`, `examples/indexed.muro`, and `examples/recursive.muro` emit completely, and so do the other session examples whose protocols are the forms above. `--node` with `--backend fsm` is refused (`--node writes the placement calls`). `--imports` with `--backend fsm` is refused.
 
 ## Manifest
 
 ```elixir
-{"priv/muro/meet.muro", Host.MeetFsm, "lib/host/meet_fsm.ex", [kind: :fsm]}
+{"priv/muro/meet.muro", Host.Meet, "lib/host/meet.ex"}
 ```
+
+An `:elixir` entry writes the combined module (runs, `repr` codecs, and order checks). The legacy `kind: :fsm` entry (`{"priv/muro/meet.muro", Host.MeetFsm, "lib/host/meet_fsm.ex", [kind: :fsm]}`) remains for this release alongside the deprecated `--backend fsm` alias.
 
 `impl:` and `imports:` on a `:fsm` entry are errors, and the message names the entry index. They remain valid only for `kind: :exunit` and `kind: :pytest`. The header, the hashes, `written` / `unchanged`, `--check`, a stale book, and a hand edit are the same as for the other kinds.
 
-The child of `session ping` is `Host.MeetFsm.Ping`. Each child has `init`, `send`, `recv`, and `done?`. A book that marks a party also gives each child `down/1` and `down/2`. A book that does not mark a party emits no `down`. A session name whose function spelling is plain snake case (lowercase words of letters and digits joined by single underscores) camelizes: `ping` is `Ping`, `foo_bar` is `FooBar`, and `grant-end` is `GrantEnd`. Any other name is `M` plus the function spelling (`and` is `Mmuro__and`). Two sessions that camelize to the same name are `Ping` and `Ping_2`. A family child, then a choreography child, is named the same way after the sessions: a choreography `go-now` beside a session `go_now` is `GoNow_2`.
+The child of `session ping` is `Host.Meet.Ping` (or `Host.MeetFsm.Ping` with legacy `kind: :fsm`). Each child has `init`, `send`, `recv`, and `done?`. A book that marks a party also gives each child `down/1` and `down/2`. A book that does not mark a party emits no `down`. A session name whose function spelling is plain snake case (lowercase words of letters and digits joined by single underscores) camelizes: `ping` is `Ping`, `foo_bar` is `FooBar`, and `grant-end` is `GrantEnd`. Any other name is `M` plus the function spelling (`and` is `Mmuro__and`). Two sessions that camelize to the same name are `Ping` and `Ping_2`. A family child, then a choreography child, is named the same way after the sessions: a choreography `go-now` beside a session `go_now` is `GoNow_2`.

@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions as Elixir, C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, V, or a state machine, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -42,6 +42,16 @@ defmodule Mix.Tasks.Muro.Emit do
 
   The default backend is Elixir, the same text as `Muro.emit_file/3`.
   The module name is the file stem (`half_ok.muro` becomes `HalfOk`).
+  When the book has a session, a choreography, a choreography family,
+  or a keyed family that the order checker can prepare, the same module
+  carries those order checks beside the runs and `repr` codecs (with
+  `down` for a `may fail` meeting). Public order-check functions drop
+  the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
+  `expected/2`, `trace/4`, `g_*`, `cf_*`). Runs keep their names; a
+  colliding order-check name takes `_2`, `_3`, ... deterministically
+  (`done_2?` for a `?` predicate). Private order-check helpers use the
+  `muro_order_` prefix. Books without emittable protocols keep their
+  run-only output.
 
   `--backend wgsl` prints the U32, U8, and F32 element kernels and the Rust
   session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
@@ -231,7 +241,17 @@ defmodule Mix.Tasks.Muro.Emit do
 
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
-  zero-heap protocol run. Each session in the stepper fragment is a
+  zero-heap protocol run. In the protocol image, an exported `Bytes` or
+  `Slice` run that reaches `bytesCat` takes a caller-provided output
+  slice `(out_p, out_cap)` as a hidden leading argument in `r0`/`r1`,
+  writes pieces left to right through `muro_bytes_put` (trapping via
+  `muro_trap` when capacity is exceeded), and returns the resulting
+  slice in `r0`/`r1`. Runs that do not reach `bytesCat` keep their
+  existing ABI unchanged, and exported runs with another result type
+  that reach `bytesCat` are refused (`bytesCat requires a Bytes or Slice
+  result`). Static buffer bounds are emitted as `@ buffer <name>: ...`
+  comments in `<name>.s` and printed as `asm: buffer <name>: ...` on
+  standard error. Each session in the stepper fragment is a
   zero-heap step function the host calls with a state word and an
   event. A session outside that fragment is omitted with a comment
   that names the reason, and the runs are still written. The assembler
@@ -286,17 +306,20 @@ defmodule Mix.Tasks.Muro.Emit do
   value. The place stays on the reading. The BEAM runs that server.
   The server is trusted generated code, covered by emit tests. There is no verified compilation.
 
-  `--backend fsm` prints one module on standard output. The module
-  name is the stem plus `Fsm` (`meet.muro` is `MeetFsm`). Each session
-  is a child module of pure functions. A keyed family that checks is
-  one more child: `new/0`, `arrive/4`, `resolved/2`, `finish`, and
-  `check_trace/1`. `resolved` drops the instance. `finish` takes
-  `:resolve` or `:rerun`. `:rerun` keeps the row. Each end of the
-  meeting has `finish`. When one family uses that end, the outcome is
-  the same. When two families share it, the call names `finish` on the
-  family child. The host keeps the transport. Nothing is written next
-  to the book. The child also has `waiting_on/2` and `snapshot/1`.
-  `snapshot/1` lists every retained row in creation order.
+  `--backend fsm` is a deprecated alias kept for this release and will
+  be removed in the next release. It prints a deprecation notice to
+  standard error and the legacy module on standard output, with the
+  old `<Stem>Fsm` module name (`meet.muro` is `MeetFsm`) and
+  `muro_fsm_*` names. Each session is a child module of pure functions.
+  A keyed family that checks is one more child: `new/0`, `arrive/4`,
+  `resolved/2`, `finish`, and `check_trace/1`. `resolved` drops the
+  instance. `finish` takes `:resolve` or `:rerun`. `:rerun` keeps the
+  row. Each end of the meeting has `finish`. When one family uses that
+  end, the outcome is the same. When two families share it, the call
+  names `finish` on the family child. The host keeps the transport.
+  Nothing is written next to the book. The child also has `waiting_on/2`
+  and `snapshot/1`. `snapshot/1` lists every retained row in creation
+  order. Use the default Elixir backend instead.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text
