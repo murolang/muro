@@ -1301,6 +1301,42 @@ defmodule Muro.BeamTest do
     assert msg =~ "outside signed 64-bit range"
   end
 
+  test "map update in a spec is a line-numbered refusal" do
+    predicate = """
+    %{
+      init: 0,
+      clients: [c1: [{:call, :get}]],
+      invariant: fn state -> %{state | stock: 1} == state end
+    }
+    """
+
+    assert {:error, pred_msg} = Spec.parse_string(predicate, "upd.exs")
+    assert pred_msg =~ "upd.exs:4:"
+    assert pred_msg =~ "map update is not supported"
+
+    literal = """
+    %{
+      init: %{state | stock: 1},
+      clients: [c1: [{:call, :get}]]
+    }
+    """
+
+    assert {:error, lit_msg} = Spec.parse_string(literal, "lit.exs")
+    assert lit_msg =~ "lit.exs:2:"
+    assert lit_msg =~ "map update is not supported"
+
+    pattern = """
+    %{
+      init: 0,
+      clients: [c1: [{:call, :get, expect: %{state | stock: 1}}]]
+    }
+    """
+
+    assert {:error, pat_msg} = Spec.parse_string(pattern, "pat.exs")
+    assert pat_msg =~ "pat.exs:3:"
+    assert pat_msg =~ "map update is not supported"
+  end
+
   defp replay_on_beam!(mod, trace) do
     Enum.reduce(trace, nil, fn
       %{kind: :init, arg: arg, state: expected_state}, _ ->

@@ -204,6 +204,14 @@ defmodule Muro.Beam.Spec do
     {:error, spec_err(label, k, "spec keys must be atoms")}
   end
 
+  defp collect_top_keys([other | _rest], label, _acc) do
+    if map_update_ast?(other) do
+      {:error, spec_err(label, other, "map update is not supported")}
+    else
+      {:error, spec_err(label, other, "spec keys must be atoms")}
+    end
+  end
+
   defp parse_opt_module(raw_map, label) do
     case Map.fetch(raw_map, :module) do
       :error ->
@@ -437,15 +445,17 @@ defmodule Muro.Beam.Spec do
     parse_literal_list(list, label)
   end
 
-  defp parse_literal({:%{}, _meta, pairs}, label) when is_list(pairs) do
-    Enum.reduce_while(pairs, {:ok, %{}}, fn {k_ast, v_ast}, {:ok, acc} ->
-      with {:ok, k} <- parse_literal(k_ast, label),
-           {:ok, v} <- parse_literal(v_ast, label) do
-        {:cont, {:ok, Map.put(acc, k, v)}}
-      else
-        err -> {:halt, err}
-      end
-    end)
+  defp parse_literal({:%{}, meta, pairs}, label) when is_list(pairs) do
+    with :ok <- map_update_error(meta, pairs, label) do
+      Enum.reduce_while(pairs, {:ok, %{}}, fn {k_ast, v_ast}, {:ok, acc} ->
+        with {:ok, k} <- parse_literal(k_ast, label),
+             {:ok, v} <- parse_literal(v_ast, label) do
+          {:cont, {:ok, Map.put(acc, k, v)}}
+        else
+          err -> {:halt, err}
+        end
+      end)
+    end
   end
 
   defp parse_literal({:%, _meta, [mod_ast, {:%{}, _, pairs}]}, label) do
@@ -563,18 +573,20 @@ defmodule Muro.Beam.Spec do
     end
   end
 
-  defp parse_pattern({:%{}, _meta, pairs}, label) when is_list(pairs) do
-    Enum.reduce_while(pairs, {:ok, []}, fn {k_ast, v_ast}, {:ok, acc} ->
-      with {:ok, k} <- parse_literal(k_ast, label),
-           {:ok, vp} <- parse_pattern(v_ast, label) do
-        {:cont, {:ok, acc ++ [{k, vp}]}}
-      else
-        err -> {:halt, err}
+  defp parse_pattern({:%{}, meta, pairs}, label) when is_list(pairs) do
+    with :ok <- map_update_error(meta, pairs, label) do
+      Enum.reduce_while(pairs, {:ok, []}, fn {k_ast, v_ast}, {:ok, acc} ->
+        with {:ok, k} <- parse_literal(k_ast, label),
+             {:ok, vp} <- parse_pattern(v_ast, label) do
+          {:cont, {:ok, acc ++ [{k, vp}]}}
+        else
+          err -> {:halt, err}
+        end
+      end)
+      |> case do
+        {:ok, ps} -> {:ok, {:map, ps}}
+        err -> err
       end
-    end)
-    |> case do
-      {:ok, ps} -> {:ok, {:map, ps}}
-      err -> err
     end
   end
 
@@ -779,18 +791,20 @@ defmodule Muro.Beam.Spec do
     end
   end
 
-  defp parse_pred_expr({:%{}, _meta, pairs}, label) when is_list(pairs) do
-    Enum.reduce_while(pairs, {:ok, []}, fn {k_ast, v_ast}, {:ok, acc} ->
-      with {:ok, k} <- parse_literal(k_ast, label),
-           {:ok, vp} <- parse_pred_expr(v_ast, label) do
-        {:cont, {:ok, acc ++ [{k, vp}]}}
-      else
-        err -> {:halt, err}
+  defp parse_pred_expr({:%{}, meta, pairs}, label) when is_list(pairs) do
+    with :ok <- map_update_error(meta, pairs, label) do
+      Enum.reduce_while(pairs, {:ok, []}, fn {k_ast, v_ast}, {:ok, acc} ->
+        with {:ok, k} <- parse_literal(k_ast, label),
+             {:ok, vp} <- parse_pred_expr(v_ast, label) do
+          {:cont, {:ok, acc ++ [{k, vp}]}}
+        else
+          err -> {:halt, err}
+        end
+      end)
+      |> case do
+        {:ok, ps} -> {:ok, {:map, ps}}
+        err -> err
       end
-    end)
-    |> case do
-      {:ok, ps} -> {:ok, {:map, ps}}
-      err -> err
     end
   end
 
@@ -1071,6 +1085,22 @@ defmodule Muro.Beam.Spec do
     line = ast_line(ast)
     if line > 0, do: "#{label}:#{line}: #{msg}", else: "#{label}: #{msg}"
   end
+
+  # `%{base | key: value}` quotes as a `%{}` whose sole pair is `{:|, meta, [base, updates]}`.
+  # Treating that triple as a key/value pair raises FunctionClauseError.
+  defp map_update_error(meta, pairs, label) do
+    case Enum.find(pairs, &map_update_ast?/1) do
+      nil ->
+        :ok
+
+      upd ->
+        ast = if ast_line(upd) > 0, do: upd, else: {:%{}, meta, pairs}
+        {:error, spec_err(label, ast, "map update is not supported")}
+    end
+  end
+
+  defp map_update_ast?({:|, _meta, [_, _]}), do: true
+  defp map_update_ast?(_), do: false
 
   defp ast_line({_form, meta, _args}) when is_list(meta), do: extract_line(meta)
   defp ast_line(_), do: 0
