@@ -287,6 +287,25 @@ defmodule Muro.Run do
     unfold_type(body, env, fuel - 1)
   end
 
+  defp unfold_type({:mopt, scrut, _p, arms} = term, env, fuel) do
+    case unfold_type(scrut, env, fuel - 1) do
+      {:word, :some, [a]} ->
+        case Enum.find(arms, fn {c, _, _} -> c == "wsome" end) do
+          {"wsome", 1, body} -> unfold_type(Subst.inst(body, a), env, fuel - 1)
+          _ -> term
+        end
+
+      {:word, :none, []} ->
+        case Enum.find(arms, fn {c, _, _} -> c == "wnone" end) do
+          {"wnone", 0, body} -> unfold_type(body, env, fuel - 1)
+          _ -> term
+        end
+
+      _ ->
+        term
+    end
+  end
+
   defp unfold_type({:prod, a, b}, env, fuel) do
     {:prod, unfold_type(a, env, fuel - 1), unfold_type(b, env, fuel - 1)}
   end
@@ -383,12 +402,7 @@ defmodule Muro.Run do
         dom1 = unfold_type(dom, env)
 
         with {:ok, host_val, db_term} <- parse_literal(raw, dom1, name, idx, env) do
-          atoms =
-            case db_term do
-              {:atom, aname} -> [aname | atoms]
-              _ -> atoms
-            end
-
+          atoms = collect_atoms(db_term, atoms)
           next_ty = Subst.inst(cod, db_term)
           parse_args(next_ty, name, rest, idx + 1, [host_val | acc], atoms, env)
         end
@@ -487,13 +501,12 @@ defmodule Muro.Run do
     end
   end
 
-  defp parse_literal("wnone", {:word, {:optk, _k}, []}, _name, _idx, _env) do
-    {:ok, :none, {:word, :none, []}}
+  defp parse_literal(raw, {:word, {:optk, k}, []} = ty, name, idx, env) do
+    parse_opt_literal(raw, Word.word_ty(k), ty, name, idx, env)
   end
 
-  defp parse_literal(raw, {:word, {:optk, k}, []}, name, idx, _env) do
-    {:error,
-     "argument #{idx} of #{name}: expected Opt #{word_label(k)} literal (wnone), got #{inspect(raw)}"}
+  defp parse_literal(raw, {:word, :opt, [inner]} = ty, name, idx, env) do
+    parse_opt_literal(raw, unfold_type(inner, env), ty, name, idx, env)
   end
 
   defp parse_literal(raw, :unit, name, idx, _env) do
@@ -566,6 +579,121 @@ defmodule Muro.Run do
          "argument #{idx} of #{name}: unsupported literal argument for type #{Print.term(ty)}"}
     end
   end
+
+  defp parse_opt_literal(raw, inner_ty, opt_ty, name, idx, env) do
+    case split_opt_literal(raw, inner_ty) do
+      :wnone ->
+        {:ok, :none, {:word, :none, []}}
+
+      :missing_arg ->
+        {:error,
+         "argument #{idx} of #{name}: expected literal after wsome for #{format_opt_type(opt_ty)}, got #{inspect(raw)}"}
+
+      {:wsome, payload} ->
+        inner_raw = if inner_ty == :string, do: payload, else: unwrap_parens(payload)
+
+        if inner_raw == "" and inner_ty != :string do
+          {:error,
+           "argument #{idx} of #{name}: expected literal after wsome for #{format_opt_type(opt_ty)}, got #{inspect(raw)}"}
+        else
+          with {:ok, host_val, db_term} <- parse_literal(inner_raw, inner_ty, name, idx, env) do
+            {:ok, {:some, host_val}, {:word, :some, [db_term]}}
+          end
+        end
+
+      :invalid ->
+        {:error,
+         "argument #{idx} of #{name}: expected #{format_opt_type(opt_ty)} literal (wnone or wsome <literal>), got #{inspect(raw)}"}
+    end
+  end
+
+  defp split_opt_literal(raw, inner_ty) do
+    trimmed = String.trim(raw)
+
+    cond do
+      trimmed == "wnone" ->
+        :wnone
+
+      trimmed == "wsome" ->
+        :missing_arg
+
+      true ->
+        source = if inner_ty == :string, do: String.trim_leading(raw), else: trimmed
+
+        case Regex.run(~r/\Awsome[ \t\r\n]+(.*)\z/s, source) do
+          [_, payload] -> {:wsome, payload}
+          nil -> :invalid
+        end
+    end
+  end
+
+  defp unwrap_parens(str) do
+    trimmed = String.trim(str)
+
+    if balanced_wrapped?(trimmed) do
+      trimmed
+      |> binary_part(1, byte_size(trimmed) - 2)
+      |> unwrap_parens()
+    else
+      trimmed
+    end
+  end
+
+  defp balanced_wrapped?(<<"(", rest::binary>>) when byte_size(rest) >= 1 do
+    balanced_wrapped_scan(rest, 1, false)
+  end
+
+  defp balanced_wrapped?(_), do: false
+
+  defp balanced_wrapped_scan(<<")">>, 1, false), do: true
+  defp balanced_wrapped_scan(<<")", _::binary>>, 1, false), do: false
+
+  defp balanced_wrapped_scan(<<"\\", _escaped, rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"\"", rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, false)
+  end
+
+  defp balanced_wrapped_scan(<<_, rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"\"", rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"(", rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth + 1, false)
+  end
+
+  defp balanced_wrapped_scan(<<")", rest::binary>>, depth, false) when depth > 1 do
+    balanced_wrapped_scan(rest, depth - 1, false)
+  end
+
+  defp balanced_wrapped_scan(<<_, rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth, false)
+  end
+
+  defp balanced_wrapped_scan(<<>>, _depth, _in_quote), do: false
+
+  defp format_opt_type({:word, {:optk, k}, []}), do: "Opt #{word_label(k)}"
+
+  defp format_opt_type({:word, :opt, [inner]}) do
+    case inner do
+      {:word, :opt, [_]} -> "Opt (#{format_opt_type(inner)})"
+      {:word, {:optk, _}, []} -> "Opt (#{format_opt_type(inner)})"
+      {:app, _, _} -> "Opt (#{Print.term(inner)})"
+      {:pi, _, _, _, _} -> "Opt (#{Print.term(inner)})"
+      {:prod, _, _} -> "Opt (#{Print.term(inner)})"
+      _ -> "Opt #{Print.term(inner)}"
+    end
+  end
+
+  defp collect_atoms({:atom, aname}, acc), do: [aname | acc]
+  defp collect_atoms({:word, :some, [inner]}, acc), do: collect_atoms(inner, acc)
+  defp collect_atoms(_term, acc), do: acc
 
   defp parse_i64_digits(raw, digits, name, idx) do
     if String.match?(digits, ~r/\A[+-]?[0-9]+\z/) do
