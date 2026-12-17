@@ -44,15 +44,15 @@
 -- builds them from an accepting check of a term in InWalk, by
 -- structural recursion on that witness (and InWalkL on match arms),
 -- outside this module and outside Check's mutual infer/check block.
--- InWalk covers every inductive former of Muro.Frag except nullary WBool
--- (f-wbool) and the F32 scalars (f-f32ty, f-f32): variables,
--- Nat/Unit/Empty and their recursors, Type, Π, λ, application,
--- annotation, def, declared data types, constructors and constructor
--- spines, match on declared data (tracking recursive constructor
--- fields in RecSt.smaller), products, pairs, let (letp), identity,
--- rfl, and rewrite. Coinductive forms (ν, unfold, uncons) stay with
--- Muro.Productive, and nullary WBool, other machine words, I64, F32 scalars, and Tensor
--- stay outside InWalk. Fuel is operational around whnf and conv and is
+-- InWalk covers every inductive former of Muro.Frag except the F32
+-- scalars (f-f32ty, f-f32): variables, Nat/Unit/Empty and their
+-- recursors, nullary WBool, Type, Π, λ, application, annotation, def,
+-- declared data types, constructors and constructor spines, match on
+-- declared data (tracking recursive constructor fields in
+-- RecSt.smaller), products, pairs, let (letp), identity, rfl, and
+-- rewrite. Coinductive forms (ν, unfold, uncons) stay with
+-- Muro.Productive, and other machine words, I64, F32 scalars, and
+-- Tensor stay outside InWalk. Fuel is operational around whnf and conv and is
 -- not part of either walk. Fuel exhaustion is not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
@@ -608,6 +608,7 @@ mutual
     d-nat   : Descends σ m hd rs nat
     d-unit  : Descends σ m hd rs unit
     d-empty : Descends σ m hd rs empty
+    d-wbool : Descends σ m hd rs (word wbool [])
     d-typ   : Descends σ m hd rs typ
     d-dty   : ∀ {i} → Descends σ m hd rs (dty i)
     d-ctor  : ∀ {di ci} → Descends σ m hd rs (ctor di ci)
@@ -1040,6 +1041,7 @@ mutual
   dh d-nat = 0
   dh d-unit = 0
   dh d-empty = 0
+  dh d-wbool = 0
   dh d-typ = 0
   dh d-dty = 0
   dh d-ctor = 0
@@ -1129,6 +1131,7 @@ mutual
   CallsD d-nat = ⊤
   CallsD d-unit = ⊤
   CallsD d-empty = ⊤
+  CallsD d-wbool = ⊤
   CallsD d-typ = ⊤
   CallsD d-dty = ⊤
   CallsD d-ctor = ⊤
@@ -1196,6 +1199,7 @@ mutual
   callsD c d-nat = tt
   callsD c d-unit = tt
   callsD c d-empty = tt
+  callsD c d-wbool = tt
   callsD c d-typ = tt
   callsD c d-dty = tt
   callsD c d-ctor = tt
@@ -1338,6 +1342,7 @@ mutual
   CallBelowD d-nat = ⊤
   CallBelowD d-unit = ⊤
   CallBelowD d-empty = ⊤
+  CallBelowD d-wbool = ⊤
   CallBelowD d-typ = ⊤
   CallBelowD d-dty = ⊤
   CallBelowD d-ctor = ⊤
@@ -1402,6 +1407,7 @@ mutual
   callBelowD d-nat = tt
   callBelowD d-unit = tt
   callBelowD d-empty = tt
+  callBelowD d-wbool = tt
   callBelowD d-typ = tt
   callBelowD d-dty = tt
   callBelowD d-ctor = tt
