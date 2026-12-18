@@ -30,7 +30,7 @@ defmodule Muro.Emit.Go.Repr do
   # Functions after `// muro:repr-extra` are spliced only when a book uses
   # them, so a book that does not stays byte-identical. Functions after
   # `// muro:repr-number` are spliced only for `wide`, `to`, `decimal`,
-  # and `signed`.
+  # and `signed`. `// muro:repr-round` is spliced only for `decimal rounded`.
   @runtime_text File.read!(@runtime_path)
 
   @runtime_parts (
@@ -49,18 +49,28 @@ defmodule Muro.Emit.Go.Repr do
                        [only] -> {only, ""}
                      end
 
-                   {base, extra, number}
+                   {number, round} =
+                     case String.split(number, "\n// muro:repr-round\n", parts: 2) do
+                       [head, round] -> {head <> "\n", round}
+                       [only] -> {only, ""}
+                     end
+
+                   {base, extra, number, round}
                  )
 
   @runtime elem(@runtime_parts, 0)
   @runtime_extra elem(@runtime_parts, 1)
   @runtime_number elem(@runtime_parts, 2)
+  @runtime_round elem(@runtime_parts, 3)
 
   @pkgs ~w(encoding/json errors fmt math/big reflect sort strconv strings unicode/utf8)
 
   @doc false
   def runtime_idents do
-    scan_idents(@runtime) ++ scan_idents(@runtime_extra) ++ scan_idents(@runtime_number)
+    scan_idents(@runtime) ++
+      scan_idents(@runtime_extra) ++
+      scan_idents(@runtime_number) ++
+      scan_idents(@runtime_round)
   end
 
   defp scan_idents(text) do
@@ -79,7 +89,8 @@ defmodule Muro.Emit.Go.Repr do
     parts =
       [@runtime] ++
         if(extra_runtime?(plans), do: [@runtime_extra], else: []) ++
-        if(number_runtime?(plans), do: [@runtime_number], else: [])
+        if(number_runtime?(plans), do: [@runtime_number], else: []) ++
+        if(round_runtime?(plans), do: [@runtime_round], else: [])
 
     parts |> Enum.flat_map(&scan_idents/1) |> Enum.uniq()
   end
@@ -102,7 +113,7 @@ defmodule Muro.Emit.Go.Repr do
 
   # `{:num, n}` is the else fallback, a 2-tuple. A number codec is the 4-tuple.
   defp number_codec?({:num, wire, scale, max})
-       when wire in [:int, :str, :dec, :dec_str] and is_integer(scale) and
+       when wire in [:int, :str, :dec, :dec_str, :dec_round] and is_integer(scale) and
               (max == :wide or (is_integer(max) and max >= 1)),
        do: true
 
@@ -110,6 +121,16 @@ defmodule Muro.Emit.Go.Repr do
   defp number_codec?(t) when is_tuple(t), do: number_codec?(Tuple.to_list(t))
   defp number_codec?(t) when is_list(t), do: Enum.any?(t, &number_codec?/1)
   defp number_codec?(_), do: false
+
+  defp round_runtime?(plans) do
+    Enum.any?(plans, fn {_, codec} -> round_codec?(codec) end)
+  end
+
+  defp round_codec?({:num, :dec_round, _, _}), do: true
+  defp round_codec?({:signed_num, _, _, inner}), do: round_codec?(inner)
+  defp round_codec?(t) when is_tuple(t), do: round_codec?(Tuple.to_list(t))
+  defp round_codec?(t) when is_list(t), do: Enum.any?(t, &round_codec?/1)
+  defp round_codec?(_), do: false
 
   @doc false
   def packages, do: @pkgs
@@ -219,7 +240,8 @@ defmodule Muro.Emit.Go.Repr do
       Enum.join(
         [@runtime] ++
           if(extra_runtime?(claims.plans), do: [@runtime_extra], else: []) ++
-          if(number_runtime?(claims.plans), do: [@runtime_number], else: []),
+          if(number_runtime?(claims.plans), do: [@runtime_number], else: []) ++
+          if(round_runtime?(claims.plans), do: [@runtime_round], else: []),
         "\n"
       )
 
@@ -229,7 +251,8 @@ defmodule Muro.Emit.Go.Repr do
       |> Enum.join("\n")
       |> rename(claims.rename)
 
-    {source, @pkgs}
+    pkgs = if round_runtime?(claims.plans), do: @pkgs ++ ["math"], else: @pkgs
+    {source, pkgs}
   end
 
   defp rename(source, map) do
@@ -645,6 +668,36 @@ defmodule Muro.Emit.Go.Repr do
 
   defp dec(_c, {:integer_string}, _lay, src, path, n),
     do: dec_call("muroReprDecIntegerString", src, path, n)
+
+  defp dec(_c, {:num, :dec_round, scale, max}, _lay, src, path, n) do
+    v = "v#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{v}, _, #{e} := muroReprDecRounded(#{src}, #{path}, #{scale}, #{max_go(max)}, false)",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], v, n + 1}
+  end
+
+  defp dec(c, {:signed_num, neg, pos, {:num, :dec_round, scale, max}}, lay, src, path, n) do
+    mag = "mag#{n}"
+    negb = "neg#{n}"
+    e = "e#{n}"
+    v = "v#{n}"
+
+    {[
+       "#{mag}, #{negb}, #{e} := muroReprDecRounded(#{src}, #{path}, #{scale}, #{max_go(max)}, true)",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}",
+       "var #{v} #{go_type(c, lay)} = #{ctor_lit(c, lay, pos, [mag])}",
+       "if #{negb} {",
+       "\t#{v} = #{ctor_lit(c, lay, neg, [mag])}",
+       "}"
+     ], v, n + 1}
+  end
 
   defp dec(_c, {:num, wire, scale, max}, _lay, src, path, n) do
     v = "v#{n}"
@@ -1171,14 +1224,52 @@ defmodule Muro.Emit.Go.Repr do
   defp enc(_c, {:integer_string}, _lay, src, n),
     do: enc_call("muroReprEncIntegerString", src, n)
 
+  defp enc(_c, {:num, :dec_round, scale, _max}, _lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+
+    {[
+       "#{w}, #{e} := muroReprEncRounded(false, #{src}, #{scale})",
+       "if #{e} != nil {",
+       "\treturn nil, #{e}",
+       "}"
+     ], w, n + 1}
+  end
+
   defp enc(_c, {:num, wire, scale, _max}, _lay, src, n) do
     w = "w#{n}"
     e = "e#{n}"
 
     {[
-       "#{w}, #{e} := muroReprEncNum(false, #{src}, #{golit(num_wire(wire))}, #{scale})",
+       "#{w}, #{e} := muroReprEncNum(false, #{src}, #{golit(encode_wire(wire))}, #{scale})",
        "if #{e} != nil {",
        "\treturn nil, #{e}",
+       "}"
+     ], w, n + 1}
+  end
+
+  defp enc(c, {:signed_num, neg, pos, {:num, :dec_round, scale, _max}}, lay, src, n) do
+    w = "w#{n}"
+    e = "e#{n}"
+    [nf] = field_names(c, lay, neg)
+    [pf] = field_names(c, lay, pos)
+
+    {[
+       "var #{w} any",
+       "var #{e} *ReprError",
+       "switch x := #{src}.(type) {",
+       "case #{ctor_ty(c, lay, neg)}:",
+       "\t#{w}, #{e} = muroReprEncRounded(true, x.#{nf}, #{scale})",
+       "\tif #{e} != nil {",
+       "\t\treturn nil, #{e}",
+       "\t}",
+       "case #{ctor_ty(c, lay, pos)}:",
+       "\t#{w}, #{e} = muroReprEncRounded(false, x.#{pf}, #{scale})",
+       "\tif #{e} != nil {",
+       "\t\treturn nil, #{e}",
+       "\t}",
+       "default:",
+       "\treturn nil, muroReprBad()",
        "}"
      ], w, n + 1}
   end
@@ -1194,12 +1285,12 @@ defmodule Muro.Emit.Go.Repr do
        "var #{e} *ReprError",
        "switch x := #{src}.(type) {",
        "case #{ctor_ty(c, lay, neg)}:",
-       "\t#{w}, #{e} = muroReprEncNum(true, x.#{nf}, #{golit(num_wire(wire))}, #{scale})",
+       "\t#{w}, #{e} = muroReprEncNum(true, x.#{nf}, #{golit(encode_wire(wire))}, #{scale})",
        "\tif #{e} != nil {",
        "\t\treturn nil, #{e}",
        "\t}",
        "case #{ctor_ty(c, lay, pos)}:",
-       "\t#{w}, #{e} = muroReprEncNum(false, x.#{pf}, #{golit(num_wire(wire))}, #{scale})",
+       "\t#{w}, #{e} = muroReprEncNum(false, x.#{pf}, #{golit(encode_wire(wire))}, #{scale})",
        "\tif #{e} != nil {",
        "\t\treturn nil, #{e}",
        "\t}",
@@ -1533,9 +1624,11 @@ defmodule Muro.Emit.Go.Repr do
   defp num_wire(:dec), do: "dec"
   defp num_wire(:dec_str), do: "dec_str"
 
+  defp encode_wire(wire), do: num_wire(wire)
+
   defp num_guard(:int), do: "muroReprIsExactInt(value)"
   defp num_guard(:str), do: "muroReprIsStr(value, nil)"
-  defp num_guard(:dec), do: "muroReprIsDecimal(value)"
+  defp num_guard(wire) when wire in [:dec, :dec_round], do: "muroReprIsDecimal(value)"
   defp num_guard(:dec_str), do: "muroReprIsStr(value, nil)"
 
   defp max_go(:wide), do: "nil"

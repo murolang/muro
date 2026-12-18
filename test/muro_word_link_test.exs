@@ -343,22 +343,18 @@ defmodule Muro.WordLinkTest do
     assert {:ok, ex} = Muro.emit_file(path, Muro.WordLeftoverLots)
     assert ex =~ ~r/\bdef leftover\b/
     assert ex =~ ~r/\bdefp rem\b/
-    assert ex =~ ~r/\bdefp quot\b/
 
-    for name <- @word_examples do
-      refute ex =~ ~r/\bdef #{name}\b/
-      assert ex =~ ~r/\bdefp #{name}\b/
+    # leftover calls rem, and rem is a host operation that calls nothing.
+    for name <- @word_examples ++ ~w(quot quotGo remGo times plus line bill) do
+      refute ex =~ ~r/\bdefp? #{name}\b/
     end
 
-    refute ex =~ ~r/\bdef line\b/
-    refute ex =~ ~r/\bdef bill\b/
-    refute ex =~ ~r/\bdefp line\b/
-    refute ex =~ ~r/\bdefp bill\b/
-
-    {_, _diagnostics} =
+    {_, diagnostics} =
       Code.with_diagnostics(fn ->
         Code.eval_string(ex)
       end)
+
+    assert diagnostics == []
 
     assert apply(Muro.WordLeftoverLots, :leftover, [120]) == 20
     assert apply(Muro.WordLeftoverLots, :leftover, [50]) == 0

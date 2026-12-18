@@ -2800,7 +2800,9 @@ defmodule Muro.Parser do
   end
 
   # `decimal 3` counts units of 10^-3. `decimal string 3` is the string form.
-  # The scale is a numeral. The bound is the same one an integer takes.
+  # The scale is a numeral. `rounded` is the host-number reading, and it
+  # comes after the scale and before the bound. The bound is the same one
+  # an integer takes.
   defp parse_repr_decimal(s) do
     rest = after_kw(s, "decimal")
     looked = skip(rest)
@@ -2838,13 +2840,72 @@ defmodule Muro.Parser do
 
   defp parse_repr_scale(rest, tag) do
     with {:ok, scale, tail} <- parse_numeral(rest) do
-      case parse_repr_bound_only(tail) do
-        {:ok, nil, after_b} -> {:ok, {tag, scale, :cap}, after_b}
-        {:ok, bound, after_b} -> {:ok, {tag, scale, bound}, after_b}
-        {:error, _} = err -> err
+      {mode, after_mode} = take_repr_rounded(tail)
+
+      case rounded_on_string(tag, mode, tail) do
+        {:error, _} = err ->
+          err
+
+        :ok ->
+          case parse_repr_bound_only(after_mode) do
+            {:ok, bound, after_b} ->
+              case rounded_after_bound(tag, mode, bound, after_b) do
+                :ok -> {:ok, decimal_ast(tag, scale, bound || :cap, mode), after_b}
+                {:error, _} = err -> err
+              end
+
+            {:error, _} = err ->
+              err
+          end
       end
     end
   end
+
+  # `rounded` is a word of `decimal`, in the same place `wide` is a word of
+  # the bound: after the scale. A second `rounded`, or one after the bound,
+  # is an error here so the message names the word.
+  defp take_repr_rounded(rest) do
+    looked = skip(rest)
+
+    if word_kw?(looked, "rounded") do
+      {:rounded, after_kw(looked, "rounded")}
+    else
+      {:exact, rest}
+    end
+  end
+
+  defp rounded_on_string(:decimal_string, :rounded, tail),
+    do: {:error, err(skip(tail), "rounded is for a host number; a decimal string is exact")}
+
+  defp rounded_on_string(_tag, _mode, _tail), do: :ok
+
+  defp rounded_after_bound(tag, mode, bound, after_b) do
+    looked = skip(after_b)
+
+    cond do
+      not word_kw?(looked, "rounded") ->
+        :ok
+
+      tag == :decimal_string ->
+        {:error, err(looked, "rounded is for a host number; a decimal string is exact")}
+
+      mode == :rounded ->
+        {:error, err(looked, "rounded is written once, after the scale")}
+
+      bound == :wide ->
+        {:error, err(looked, "rounded comes before wide")}
+
+      match?({:to, _}, bound) ->
+        {:error, err(looked, "rounded comes before to")}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp decimal_ast(:decimal, scale, bound, :exact), do: {:decimal, scale, bound}
+  defp decimal_ast(:decimal, scale, bound, :rounded), do: {:decimal_rounded, scale, bound}
+  defp decimal_ast(:decimal_string, scale, bound, :exact), do: {:decimal_string, scale, bound}
 
   # No bound returns the unskipped rest, so `integer else 0` is unchanged.
   defp parse_repr_bound(rest, tag) do
