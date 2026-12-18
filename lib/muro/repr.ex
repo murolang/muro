@@ -3152,11 +3152,14 @@ defmodule Muro.Repr do
     """
   end
 
+  # `Kernel.div` and `Kernel.rem` are written out in every helper: a run
+  # named `div` or `rem` takes the bare name in the emitted module, and a
+  # guard cannot call a run.
   defp timestamp_minutes_helpers do
     """
     defp muro_repr_decode_timestamp_minutes(value, path, table) do
       case muro_repr_decode_timestamp(value, path, table) do
-        {:ok, n, table} when rem(n, 60) == 0 -> {:ok, div(n, 60), table}
+        {:ok, n, table} when Kernel.rem(n, 60) == 0 -> {:ok, Kernel.div(n, 60), table}
         {:ok, _, _} -> {:error, {path, {:not_timestamp, value}}}
         {:error, _} = err -> err
       end
@@ -3170,8 +3173,7 @@ defmodule Muro.Repr do
 
   # Host numbers round half to even. A decimal string stays on the exact
   # reader. Encode writes a float only when that float rounds back to the
-  # same magnitude. `Kernel.div` and `Kernel.rem` are written out: a run
-  # named `div` or `rem` takes the bare name in the emitted module.
+  # same magnitude.
   defp round_helpers do
     """
     defp muro_repr_decode_rounded(value, path, table, scale, maxn, signed) when is_float(value) do
@@ -4056,12 +4058,12 @@ defmodule Muro.Repr do
 
     defp muro_repr_bin_digits(0, acc), do: acc
 
-    defp muro_repr_bin_digits(i, acc) when i > 0 and rem(i, 2) == 1 do
-      muro_repr_bin_digits(div(i - 1, 2), [:d1 | acc])
+    defp muro_repr_bin_digits(i, acc) when i > 0 and Kernel.rem(i, 2) == 1 do
+      muro_repr_bin_digits(Kernel.div(i - 1, 2), [:d1 | acc])
     end
 
     defp muro_repr_bin_digits(i, acc) when i > 0 do
-      muro_repr_bin_digits(div(i - 2, 2), [:d2 | acc])
+      muro_repr_bin_digits(Kernel.div(i - 2, 2), [:d2 | acc])
     end
 
     defp muro_repr_bin_build([], z, _d1, _d2), do: z

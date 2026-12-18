@@ -2697,6 +2697,45 @@ defmodule Muro.ReprTest do
     assert digs.decode_nat("+360") == {:error, {[], {:not_integer_string, "+360"}}}
   end
 
+  test "a run named div or rem does not reach the minutes or the name table" do
+    mod =
+      compile_text(
+        """
+        data Bit : Type where
+          d1 : Bit → Bit
+          z : Bit
+          d2 : Bit → Bit
+        data Token : Type where
+          token : Bit → Token
+        data Slot : Type where
+          slot : Nat → Slot
+        repr Token := interned string
+        repr Slot := timestamp minutes
+
+        def div : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+
+        def rem : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+        """,
+        ReprShadowDivRem
+      )
+
+    assert mod.div(1, 2) == 7
+    assert mod.rem(1, 2) == 7
+
+    assert {:ok, {:slot, 2}, table} = mod.decode_slot("1970-01-01T00:02:00Z")
+    assert mod.encode_slot({:slot, 2}, table) == "1970-01-01T00:02:00Z"
+
+    assert mod.decode_slot("1970-01-01T00:02:30Z") ==
+             {:error, {[], {:not_timestamp, "1970-01-01T00:02:30Z"}}}
+
+    preset = mod.muro_repr_table_new(["a", "b", "c", "d", "e"])
+    assert {:ok, {:token, term}, ^preset} = mod.decode_token("e", preset)
+    assert term == bin_term(4)
+    assert mod.encode_token({:token, term}, preset) == "e"
+  end
+
   defp example do
     compile_file("examples/repr.muro", HostReprEx)
   end
