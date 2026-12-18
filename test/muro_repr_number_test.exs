@@ -267,6 +267,62 @@ defmodule Muro.ReprNumberTest do
     assert {:error, {[], {:nat_too_large, 13}}} = mod.decode_signed_to(13)
   end
 
+  test "a book with only an unsigned rounded shape compiles without a warning" do
+    mod =
+      compile_mod(
+        """
+        data Level : Type where
+          level : Nat → Level
+        repr Level := decimal 2 rounded
+        """,
+        MuroReprRoundUnsigned
+      )
+
+    assert {:ok, {:level, 12}, _} = mod.decode_level(0.125)
+    assert mod.encode_level({:level, 750}, empty()) == 7.5
+  end
+
+  test "a book with only a signed rounded shape compiles without a warning" do
+    mod =
+      compile_mod(
+        """
+        data Drift : Type where
+          below : Nat → Drift
+          above : Nat → Drift
+        repr Drift := signed decimal 2 rounded
+        """,
+        MuroReprRoundSigned
+      )
+
+    assert {:ok, {:below, 12}, _} = mod.decode_drift(-0.125)
+    assert mod.encode_drift({:below, 750}, empty()) == -7.5
+  end
+
+  test "a run named div or rem does not change how a float rounds" do
+    mod =
+      compile_mod(
+        """
+        data Level : Type where
+          level : Nat → Level
+        repr Level := decimal 2 rounded
+
+        def div : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+
+        def rem : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+        """,
+        MuroReprRoundShadow
+      )
+
+    assert mod.div(1, 2) == 7
+    assert mod.rem(1, 2) == 7
+    assert {:ok, {:level, 12}, _} = mod.decode_level(0.125)
+    assert {:ok, {:level, 14}, _} = mod.decode_level(0.135)
+    assert {:ok, {:level, 267}, _} = mod.decode_level(2.675)
+    assert {:ok, {:level, 750}, _} = mod.decode_level(7.5)
+  end
+
   test "decimal rounded parses after the scale and before the bound" do
     assert {:ok, [repr]} =
              Parser.parse("""

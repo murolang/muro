@@ -69,7 +69,8 @@ defmodule Muro.Repr do
     number:
       ~w(muro_repr_decode_num muro_repr_encode_num muro_repr_take muro_repr_take_int muro_repr_take_int_string muro_repr_take_dec muro_repr_take_float muro_repr_split_sign muro_repr_sign_of muro_repr_num_digits? muro_repr_user_dec muro_repr_dec_body muro_repr_take_digits muro_repr_scaled muro_repr_pow10 muro_repr_host_dec muro_repr_parse_host muro_repr_split_exp muro_repr_exp_int muro_repr_shift_point muro_repr_trim_dec muro_repr_exact_dec? muro_repr_norm_text muro_repr_shortest_text muro_repr_fixed_text muro_repr_signed_int muro_repr_signed_text),
     round:
-      ~w(muro_repr_decode_rounded muro_repr_round_float muro_repr_half_even muro_repr_finish_rounded muro_repr_encode_rounded muro_repr_encode_signed_rounded),
+      ~w(muro_repr_decode_rounded muro_repr_round_float muro_repr_float_ratio muro_repr_float_sign muro_repr_half_even muro_repr_finish_rounded muro_repr_encode_rounded),
+    signed_round: ~w(muro_repr_encode_signed_rounded),
     signed_num: ~w(muro_repr_encode_signed_value),
     le: ~w(muro_repr_le)
   }
@@ -1988,7 +1989,7 @@ defmodule Muro.Repr do
         MapSet.put(acc, :number)
 
       {:signed_num, _, _, {:num, :dec_round, _, _} = inner} ->
-        features(inner, acc)
+        features(inner, MapSet.put(acc, :signed_round))
 
       {:signed_num, _, _, inner} ->
         features(inner, MapSet.put(acc, :signed_num))
@@ -3013,6 +3014,7 @@ defmodule Muro.Repr do
       |> maybe(:integer_string, feats, integer_string_helpers())
       |> maybe(:number, feats, number_helpers())
       |> maybe(:round, feats, round_helpers())
+      |> maybe(:signed_round, feats, signed_round_helpers())
       |> maybe(:signed_num, feats, signed_helpers())
       |> maybe(:le, feats, le_helpers())
 
@@ -3168,7 +3170,8 @@ defmodule Muro.Repr do
 
   # Host numbers round half to even. A decimal string stays on the exact
   # reader. Encode writes a float only when that float rounds back to the
-  # same magnitude.
+  # same magnitude. `Kernel.div` and `Kernel.rem` are written out: a run
+  # named `div` or `rem` takes the bare name in the emitted module.
   defp round_helpers do
     """
     defp muro_repr_decode_rounded(value, path, table, scale, maxn, signed) when is_float(value) do
@@ -3249,6 +3252,24 @@ defmodule Muro.Repr do
       end
     end
 
+    defp muro_repr_half_even(numer, denom) when numer >= 0 and denom > 0 do
+      q = Kernel.div(numer, denom)
+      twice = Kernel.rem(numer, denom) * 2
+
+      cond do
+        twice < denom -> q
+        twice > denom -> q + 1
+        Kernel.rem(q, 2) == 0 -> q
+        true -> q + 1
+      end
+    end
+    """
+  end
+
+  # Only a signed rounded shape encodes through this, and Elixir warns on
+  # a private function nothing calls.
+  defp signed_round_helpers do
+    """
     defp muro_repr_encode_signed_rounded({ctor, mag}, neg, _pos, scale)
          when ctor == neg and is_integer(mag) and mag >= 0 do
       muro_repr_encode_rounded(:neg, mag, scale)
@@ -3257,18 +3278,6 @@ defmodule Muro.Repr do
     defp muro_repr_encode_signed_rounded({ctor, mag}, _neg, pos, scale)
          when ctor == pos and is_integer(mag) and mag >= 0 do
       muro_repr_encode_rounded(:pos, mag, scale)
-    end
-
-    defp muro_repr_half_even(numer, denom) when numer >= 0 and denom > 0 do
-      q = div(numer, denom)
-      twice = rem(numer, denom) * 2
-
-      cond do
-        twice < denom -> q
-        twice > denom -> q + 1
-        rem(q, 2) == 0 -> q
-        true -> q + 1
-      end
     end
     """
   end
