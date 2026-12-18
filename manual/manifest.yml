@@ -201,6 +201,11 @@ pages:
     title: Run
     summary: muro run checks a book, evaluates one public run definition on literal arguments, and prints its value.
     section: Tools
+  - file: beam.md
+    slug: beam
+    title: BEAM lowering
+    summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
+    section: Tools
   - file: check-json.md
     slug: check-json
     title: Check JSON
