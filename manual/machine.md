@@ -52,7 +52,7 @@ Closed equations over these types reduce. `{addi (noti (toU8 0)) (toU8 (suc 0)) 
 
 `plus`, `minus`, `times`, and `Le` in those statements are the standard definitions: `plus` from the prelude, `minus` and `Le` from `std:le.muro`, and `times` from `std:word.muro`. A book that binds one of those names to a different definition is refused. The modulus is that closed numeral. `I64` is outside these statements: `toNat` of −1 is 2^64−1, so the Nat equation does not hold. Wrapping `addi`, `subi`, and `muli` are a different operation.
 
-`import "std:word.muro"` states each of those lemmas ([Library](library.md)). A closed equation still reduces on its own. `addc` of `toU64 4294967295` and 1 is `wsome` of `toU64 4294967296`. The same pair at `U32` is `wnone`. `mulc` of `toU64 4294967296` with itself is `wnone`. The book also sums three `U64` amounts under the fit and cites the value lemma for the Nat total.
+`import "std:word.muro"` states each of those lemmas ([Library](library.md)). A closed equation still reduces on its own. `addc` of `toU64 4294967295` and 1 is `wsome` of `toU64 4294967296`. The same pair at `U32` is `wnone`. `mulc` of `toU64 4294967296` with itself is `wnone`. The book also sums three `U64` amounts under the fit and cites the value lemma for the Nat total. `cup`, `lid`, `coffee`, `tip`, `tax`, and `subtotal` are `run internal`, and `line` and `bill` are evidence, so an import for `rem` or `quot` does not export them.
 
 `wlink` is erased before emit. The emitters are unchanged.
 

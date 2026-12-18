@@ -118,7 +118,7 @@ A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295
 
 `wlaw` is the evidence that wrapping `addi`, `muli`, `andi`, `ori`, and `xori` are associative, commutative, and unital at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. `std:gpu.muro` builds the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32`, and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, from it.
 
-`coffee`, `tip`, and `tax` are `U64` amounts, 100, 25, and 10. `line` is the checked sum of coffee and tip, and `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the closed word 125. `bill` adds tax under the fit, and `bill-nat` cites `addc-val-u64` again.
+`cup` and `lid` are `run internal` `U8` amounts, 200 and 50. `cup-bound` is the fit of their sum, and `cup-sum` cites `addc-some-u8`. `coffee`, `tip`, and `tax` are `run internal` `U64` amounts, 100, 25, and 10. `line` is evidence: the checked sum of coffee and tip. `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the `run internal` closed word 125. `bill` is evidence: it adds tax under the fit, and `bill-nat` cites `addc-val-u64` again. A generated module does not export these amounts. `times`, `quot`, and `rem` stay `run internal`.
 
 Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `import "std:word.muro"`. See [Machine numbers](machine.md).
 
