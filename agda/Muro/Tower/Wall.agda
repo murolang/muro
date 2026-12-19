@@ -1,28 +1,39 @@
 ------------------------------------------------------------------------
--- Pillar 2: Turning "The wall" (spec, evidence, and permission erasure)
--- into formal theorems and composable implementation spans.
+-- Pillar 2: `decide ∘ erase` on the live `Muro.Beam` `run` fragment,
+-- spec-field irrelevance of `erase`, and single-step `Muro.Own`
+-- permission/ghost-command erasure packaged as a `Muro.Tower` span.
 --
--- 1. Closes the `decide ∘ erase` gap for `Muro.Beam` (`.mbi` images):
+-- 1. `decide ∘ erase` for `Muro.Beam` (`beam-decide-erase-⇒`,
+--    `beam-decide-erase-⇐`, `beam-decide-erase-closed`):
 --    For every `⊢[ run ]` derivation in the live `Muro.Beam` fragment
 --    (`Beam⇒` / `Beam⇐`: `var`, `ze`, `su`, inferred and checked `lam`,
---    live `app` across affine, reuse-data, and reuse-closure rules,
---    `mNat` with arbitrary dependent `spec` motives, `ann`, and
---    `⇐-conv`), `Muro.Beam.erase` succeeds AND `Muro.Grade.decide run`
---    accepts the erased `GTm` (`beam-decide-erase-⇒`,
---    `beam-decide-erase-⇐`, `beam-decide-erase-closed`).
+--    live `app` across `⇒-app-aff`, `⇒-app-reuse`, and `⇒-app-copy`,
+--    `mNat` with arbitrary `spec`-wf motives, `ann`, and `⇐-conv`),
+--    `Muro.Beam.erase` succeeds and `Muro.Grade.decide run` accepts the
+--    erased `GTm` under `eraseCtx Γ`. Positive closed derivations
+--    (`ex-affine-id`, `ex-drop`, `ex-app`, `ex-match`,
+--    `ex-reuse-match-ann`) exhibit the theorem on kernel terms.
+--    For erased applications (`⇒-app-era`), `decide ∘ erase` is false
+--    under the current `Muro.Beam.erase` (`ex-erased-app-refused` and
+--    `ex-erased-type-app-erase-fails`): `erase` keeps the erased
+--    argument as a computational `gapp`.
 --
--- 2. Proves Wall Non-Interference on `Muro.Beam.erase`
---    (`beam-wall-noninterference` and `beam-wall-showPure`): replacing
---    or stripping any `spec`-mode domain, `mNat` motive, or type
---    annotation produces the exact same erased `GTm` and `.mbi` image.
+-- 2. Spec-field irrelevance of `Muro.Beam.erase` and `showPure`
+--    (`erase-spec-irrelevant`, `showPure-spec-irrelevant`):
+--    Invariance of `erase` under edits to `lam` domains, `mNat`
+--    motives, and `ann` wrappers. Holds by construction because `erase`
+--    drops those fields; says nothing about runtime evaluation or
+--    typing.
 --
--- 3. Proves physical ghost-step deletion on `Muro.Own` (`exec0-erase`
---    and `erase-noGhost`: removing `spl`, `jn`, and `drp` yields a
---    `NoGhost` action list with identical `exec0` behavior) and
---    composes a 2-layer `Muro.Tower` erasure tower:
---      `CheckedOwnSys` ←(authEraseSpan)─ `UncheckedOwnSys`
---                      ←(ghostStripSpan)─ `GhostErasedSys`
---    via `_∘ₛ_`, proving `ForwardSim` and `Complete` end-to-end.
+-- 3. Physical ghost-command deletion on `Muro.Own` (`erase-noGhost`,
+--    `exec0-erase`, `auth-ghost-erasure`) packaged as a 2-layer
+--    single-step `Muro.Tower` span (`ownWallTower = ghostStripSpan ∘ₛ
+--    authEraseSpan`, `ownWall-forwardSim`, `ownWall-complete`). All
+--    three `Own` systems take one big-step transition (`start → Out0`),
+--    `exec0-erase` holds directly because `step0` treats `spl`/`jn`/`drp`
+--    as heap no-ops, and `ownWallTower` restates `ORun.erase-agrees`
+--    and `auth-ghost-erasure` in Tower vocabulary without adding
+--    stepwise simulation content.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -34,42 +45,41 @@ open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin) renaming (zero to fzero; suc to fsuc)
 open import Data.List.Base using (List; []; _∷_; length)
 open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Nat.Base using (ℕ; zero; suc)
-open import Data.Nat.Properties using (+-identityʳ; _≟_)
-open import Data.Product.Base using (Σ; _×_; _,_; proj₁; proj₂)
-open import Data.String.Base using (String)
+open import Data.Maybe.Properties using (just-injective)
+open import Data.Nat.Base using (ℕ)
+open import Data.Nat.Properties using (_≟_)
+open import Data.Product.Base using (Σ; _×_; _,_; proj₁)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Data.Unit.Base using (⊤; tt)
+open import Data.Unit.Base using (tt)
 open import Data.Vec.Base as Vec using (Vec; []; _∷_)
 open import Relation.Binary.PropositionalEquality.Core
   using (_≡_; refl; sym; trans; cong; cong₂; subst)
 open import Relation.Nullary.Decidable.Core using (yes; no)
 
 open import Muro.Base
-  using ( Mode; run; spec; Qty; affine; reuse; erased; eqQty
-        ; Use; U0; U1; Uω; Result; ok; fail )
+  using ( run; spec; Qty; affine; reuse; erased; eqQty
+        ; Use; U0; U1; Uω; Result; ok; fail; _<$>_; _⊛_ )
 open import Muro.Syntax
-  using ( Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty
-        ; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann
-        ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
-        ; addi; muli; addt; toi64; packi; word; f32 )
+  using ( Tm; var; typ; pi; lam; app; nat; ze; su; mNat; ann )
 open import Muro.Subst using (inst; motSuc)
 open import Muro.Env
   using ( Sig; Bind; bind; Ctx; wkBind; ext; qtyOf; predQty
         ; UseVec; u0s; scaleUse; scaleω; oneHot
         ; addUse; addUses; maxUse; maxUses
         ; combine; combineAlt; checkBound; appUses )
-open import Muro.Convert using (_⊢[_]_≈_)
-open import Muro.Data using (IsData; IsCopy; CopyOk)
+open import Muro.Convert using (_⊢[_]_≈_; ≈-refl)
+open import Muro.Data using (IsData; d-nat; IsCopy; c-data; CopyOk)
 open import Muro.Judgement
   using ( _,_⊢[_]_⇒_⊣_; _,_⊢[_]_⇐_⊣_; _,_⊢_wf
-        ; ⇒-var-run; ⇒-ze; ⇒-su; ⇒-lam; ⇒-app-aff; ⇒-app-reuse; ⇒-app-copy
+        ; type-Type; type-el
+        ; ⇒-var-run; ⇒-var-spec; ⇒-nat; ⇒-ze; ⇒-su; ⇒-lam
+        ; ⇒-app-aff; ⇒-app-era; ⇒-app-reuse; ⇒-app-copy
         ; ⇒-mNat; ⇒-ann; ⇐-conv; ⇐-lam )
 open import Muro.Grade
-  using ( Grade; g0; gω; aff
+  using ( gω; aff
         ; Count; finᶜ; many; sat
         ; Pair; gp; pcomp; ptype; Spent; sp; Uses; GCtx
-        ; GTm; gvar; gtyp; glam; gpi; gapp; gze; gsu; gmatch
+        ; GTm; gvar; glam; gapp; gze; gsu; gmatch
         ; zeros; oneS; charge; addᶜ; addU; maxᶜ; maxU
         ; hold; predPair; decide )
 open import Muro.Beam using (type0; compGrade; erase; showPure)
@@ -139,17 +149,17 @@ lookup-gctxSub fzero    (gcs∷ ps _)  = ps
 lookup-gctxSub (fsuc x) (gcs∷ _ gcs) = lookup-gctxSub x gcs
 
 ------------------------------------------------------------------------
--- Relational correspondence between kernel `UseVec` and grade `Uses`.
+-- Tight relational correspondence between kernel `UseVec` and grade
+-- `Uses`: `U0 ↔ 0`, `U1 ↔ 1`, `Uω ↔ any count`.
 ------------------------------------------------------------------------
 
 data CountRel : Use → Count → Set where
-  cr0  : CountRel U0 (finᶜ zero)
-  cr10 : CountRel U1 (finᶜ zero)
-  cr11 : CountRel U1 (finᶜ (suc zero))
+  cr0  : CountRel U0 (finᶜ 0)
+  cr11 : CountRel U1 (finᶜ 1)
   crω  : ∀ {c} → CountRel Uω c
 
 data SpentRel : Use → Spent → Set where
-  sr : ∀ {u c} → CountRel u c → SpentRel u (sp c (finᶜ zero))
+  sr : ∀ {u c} → CountRel u c → SpentRel u (sp c (finᶜ 0))
 
 data UsesRel : ∀ {n} → UseVec n → Uses n → Set where
   ur[] : UsesRel [] []
@@ -157,8 +167,8 @@ data UsesRel : ∀ {n} → UseVec n → Uses n → Set where
          SpentRel u s → UsesRel us ss → UsesRel (u ∷ us) (s ∷ ss)
 
 usesRel-zeros : ∀ {n} → UsesRel (u0s {n}) (zeros {n})
-usesRel-zeros {zero}  = ur[]
-usesRel-zeros {suc _} = ur∷ (sr cr0) usesRel-zeros
+usesRel-zeros {0} = ur[]
+usesRel-zeros {ℕ.suc _} = ur∷ (sr cr0) usesRel-zeros
 
 usesRel-oneHot : ∀ {n} (x : Fin n) (q : Qty) →
                  (q ≡ erased → ⊥) →
@@ -171,7 +181,6 @@ usesRel-oneHot (fsuc x) q      neq = ur∷ (sr cr0)  (usesRel-oneHot x q neq)
 
 countRel-scale : ∀ {u c} → CountRel u c → CountRel (scaleUse u) c
 countRel-scale cr0  = cr0
-countRel-scale cr10 = crω
 countRel-scale cr11 = crω
 countRel-scale crω  = crω
 
@@ -184,17 +193,10 @@ private
   ok-inj : ∀ {A : Set} {x y : A} → ok x ≡ ok y → x ≡ y
   ok-inj refl = refl
 
-  gvar-inj : ∀ {n} {x y : Fin n} → gvar x ≡ gvar y → x ≡ y
-  gvar-inj refl = refl
-
   fail≢ok : ∀ {A : Set} {msg} {v : A} → fail msg ≡ ok v → ⊥
   fail≢ok ()
 
-  addᶜ-zeroʳ : ∀ (c : Count) → addᶜ c (finᶜ zero) ≡ c
-  addᶜ-zeroʳ (finᶜ m) = cong finᶜ (+-identityʳ m)
-  addᶜ-zeroʳ many     = refl
-
-  addᶜ-zeroˡ : ∀ (c : Count) → addᶜ (finᶜ zero) c ≡ c
+  addᶜ-zeroˡ : ∀ (c : Count) → addᶜ (finᶜ 0) c ≡ c
   addᶜ-zeroˡ (finᶜ _) = refl
   addᶜ-zeroˡ many     = refl
 
@@ -203,16 +205,10 @@ countRel-add : ∀ {u₁ u₂ u c₁ c₂} →
                CountRel u₁ c₁ → CountRel u₂ c₂ →
                CountRel u (addᶜ c₁ c₂)
 countRel-add {c₂ = c₂} eq cr0 r₂ rewrite sym (ok-inj eq) | addᶜ-zeroˡ c₂ = r₂
-countRel-add eq cr10 cr0  rewrite sym (ok-inj eq) = cr10
 countRel-add eq cr11 cr0  rewrite sym (ok-inj eq) = cr11
-countRel-add () cr10 cr10
-countRel-add () cr10 cr11
-countRel-add () cr11 cr10
 countRel-add () cr11 cr11
-countRel-add eq cr10 crω  rewrite sym (ok-inj eq) = crω
 countRel-add eq cr11 crω  rewrite sym (ok-inj eq) = crω
 countRel-add eq crω  cr0  rewrite sym (ok-inj eq) = crω
-countRel-add eq crω  cr10 rewrite sym (ok-inj eq) = crω
 countRel-add eq crω  cr11 rewrite sym (ok-inj eq) = crω
 countRel-add eq crω  crω  rewrite sym (ok-inj eq) = crω
 
@@ -232,19 +228,12 @@ countRel-max : ∀ {u₁ u₂ c₁ c₂} →
                CountRel u₁ c₁ → CountRel u₂ c₂ →
                CountRel (maxUse u₁ u₂) (maxᶜ c₁ c₂)
 countRel-max cr0  cr0  = cr0
-countRel-max cr0  cr10 = cr10
 countRel-max cr0  cr11 = cr11
 countRel-max cr0  crω  = crω
-countRel-max cr10 cr0  = cr10
-countRel-max cr10 cr10 = cr10
-countRel-max cr10 cr11 = cr11
-countRel-max cr10 crω  = crω
 countRel-max cr11 cr0  = cr11
-countRel-max cr11 cr10 = cr11
 countRel-max cr11 cr11 = cr11
 countRel-max cr11 crω  = crω
 countRel-max crω  cr0  = crω
-countRel-max crω  cr10 = crω
 countRel-max crω  cr11 = crω
 countRel-max crω  crω  = crω
 
@@ -260,15 +249,12 @@ hold-from-bound : ∀ (q : Qty) {u0 : Use} {s0 : Spent} →
                   SpentRel u0 s0 →
                   hold run (compGrade q) type0 s0 ≡ ok tt
 hold-from-bound erased _  (sr cr0)            = refl
-hold-from-bound erased () (sr cr10)
 hold-from-bound erased () (sr cr11)
 hold-from-bound erased () (sr crω)
 hold-from-bound affine _  (sr cr0)            = refl
-hold-from-bound affine _  (sr cr10)           = refl
 hold-from-bound affine _  (sr cr11)           = refl
 hold-from-bound affine () (sr crω)
 hold-from-bound reuse  _  (sr cr0)            = refl
-hold-from-bound reuse  _  (sr cr10)           = refl
 hold-from-bound reuse  _  (sr cr11)           = refl
 hold-from-bound reuse  _  (sr (crω {finᶜ _})) = refl
 hold-from-bound reuse  _  (sr (crω {many}))   = refl
@@ -280,7 +266,6 @@ hold-pairSub : ∀ {p₁ p₂ : Pair} {u0 : Use} {s0 : Spent} →
                hold run (pcomp p₂) (ptype p₂) s0 ≡ ok tt
 hold-pairSub psRefl    _                  eq = eq
 hold-pairSub psAffToω  (sr cr0)           _  = refl
-hold-pairSub psAffToω  (sr cr10)          _  = refl
 hold-pairSub psAffToω  (sr cr11)          _  = refl
 hold-pairSub psAffToω  (sr (crω {finᶜ _})) _ = refl
 hold-pairSub psAffToω  (sr (crω {many}))   _ = refl
@@ -288,12 +273,10 @@ hold-pairSub psAffTyω  (sr {c = c} _) eq with sat aff c
 ... | true  = refl
 ... | false = ⊥-elim (fail≢ok eq)
 hold-pairSub psAffBoth (sr cr0)           _  = refl
-hold-pairSub psAffBoth (sr cr10)          _  = refl
 hold-pairSub psAffBoth (sr cr11)          _  = refl
 hold-pairSub psAffBoth (sr (crω {finᶜ _})) _ = refl
 hold-pairSub psAffBoth (sr (crω {many}))   _ = refl
 hold-pairSub psωTyω    (sr cr0)           _  = refl
-hold-pairSub psωTyω    (sr cr10)          _  = refl
 hold-pairSub psωTyω    (sr cr11)          _  = refl
 hold-pairSub psωTyω    (sr (crω {finᶜ _})) _ = refl
 hold-pairSub psωTyω    (sr (crω {many}))   _ = refl
@@ -361,140 +344,93 @@ mutual
              {cb : checkBound run q u0 ≡ ok tt} →
              Beam⇐ d → Beam⇐ (⇐-lam wfA eqT eqA cp d cb)
 
-private
-  gsu≢gvar : ∀ {n} {gt : GTm n} {x} → ok (gsu gt) ≡ ok (gvar x) → ⊥
-  gsu≢gvar ()
-
-  glam≢gvar : ∀ {n c ty} {gt : GTm (suc n)} {x} → ok (glam c ty gt) ≡ ok (gvar x) → ⊥
-  glam≢gvar ()
-
-  gapp≢gvar : ∀ {n} {gf ga : GTm n} {x} → ok (gapp gf ga) ≡ ok (gvar x) → ⊥
-  gapp≢gvar ()
-
-  gmatch≢gvar : ∀ {n} {ge gz : GTm n} {gs : GTm (suc n)} {x} → ok (gmatch ge gz gs) ≡ ok (gvar x) → ⊥
-  gmatch≢gvar ()
-
-mutual
-  erase-gvar-live-⇒ : ∀ {σ n} {Γ : Ctx n} {e A : Tm n} {u : UseVec n} {x : Fin n}
-                      {d : σ , Γ ⊢[ run ] e ⇒ A ⊣ u} →
-                      Beam⇒ d → erase e ≡ ok (gvar x) → qtyOf Γ x ≡ erased → ⊥
-  erase-gvar-live-⇒ (b-var {neq = neq}) refl = neq
-  erase-gvar-live-⇒ b-ze ()
-  erase-gvar-live-⇒ (b-su {t = t} _) eq with erase t
-  ... | ok _   = ⊥-elim (gsu≢gvar eq)
-  ... | fail _ = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-lam {t = t} _) eq with erase t
-  ... | ok _   = ⊥-elim (glam≢gvar eq)
-  ... | fail _ = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-app-aff {f = f} {a = a} _ _) eq with erase f | erase a
-  ... | ok _   | ok _   = ⊥-elim (gapp≢gvar eq)
-  ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
-  ... | fail _ | _      = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-app-reuse {f = f} {a = a} _ _) eq with erase f | erase a
-  ... | ok _   | ok _   = ⊥-elim (gapp≢gvar eq)
-  ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
-  ... | fail _ | _      = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-app-copy {f = f} {a = a} _ _) eq with erase f | erase a
-  ... | ok _   | ok _   = ⊥-elim (gapp≢gvar eq)
-  ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
-  ... | fail _ | _      = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-mNat {e = e} {z = z} {s = s} _ _ _) eq with erase e | erase z | erase s
-  ... | ok _   | ok _   | ok _   = ⊥-elim (gmatch≢gvar eq)
-  ... | ok _   | ok _   | fail _ = ⊥-elim (fail≢ok eq)
-  ... | ok _   | fail _ | _      = ⊥-elim (fail≢ok eq)
-  ... | fail _ | _      | _      = ⊥-elim (fail≢ok eq)
-  erase-gvar-live-⇒ (b-ann bd) eq = erase-gvar-live-⇐ bd eq
-
-  erase-gvar-live-⇐ : ∀ {σ n} {Γ : Ctx n} {e A : Tm n} {u : UseVec n} {x : Fin n}
-                      {d : σ , Γ ⊢[ run ] e ⇐ A ⊣ u} →
-                      Beam⇐ d → erase e ≡ ok (gvar x) → qtyOf Γ x ≡ erased → ⊥
-  erase-gvar-live-⇐ (b-conv bd) eq = erase-gvar-live-⇒ bd eq
-  erase-gvar-live-⇐ (b-clam {t = t} _) eq with erase t
-  ... | ok _   = ⊥-elim (glam≢gvar eq)
-  ... | fail _ = ⊥-elim (fail≢ok eq)
+------------------------------------------------------------------------
+-- Predecessor-grade bridge (`predQty` vs. `predPair`), proved directly
+-- by induction on the `Beam⇒`/`Beam⇐` derivation (10 cases, no split
+-- over non-Beam `Tm` or unreachable `gtyp`/`gpi` constructors).
+------------------------------------------------------------------------
 
 private
-  predQty-nonVar : ∀ {n} (Γ : Ctx n) (e : Tm n) →
-                   (∀ y → e ≡ var y → ⊥) →
-                   predQty Γ e ≡ affine
-  predQty-nonVar _ (var y)         ¬v = ⊥-elim (¬v y refl)
-  predQty-nonVar _ typ             _  = refl
-  predQty-nonVar _ (pi _ _ _)      _  = refl
-  predQty-nonVar _ (lam _ _ _)     _  = refl
-  predQty-nonVar _ (app _ _)       _  = refl
-  predQty-nonVar _ nat             _  = refl
-  predQty-nonVar _ ze              _  = refl
-  predQty-nonVar _ (su _)          _  = refl
-  predQty-nonVar _ unit            _  = refl
-  predQty-nonVar _ one             _  = refl
-  predQty-nonVar _ empty           _  = refl
-  predQty-nonVar _ (dty _)         _  = refl
-  predQty-nonVar _ (ctor _ _)      _  = refl
-  predQty-nonVar _ (mData _ _ _ _) _  = refl
-  predQty-nonVar _ (mNat _ _ _ _)  _  = refl
-  predQty-nonVar _ (mEmp _ _)      _  = refl
-  predQty-nonVar _ (mUnit _ _ _)   _  = refl
-  predQty-nonVar _ (idt _ _ _)     _  = refl
-  predQty-nonVar _ rfl             _  = refl
-  predQty-nonVar _ (rwt _ _ _)     _  = refl
-  predQty-nonVar _ (def _)         _  = refl
-  predQty-nonVar _ (ann _ _)       _  = refl
-  predQty-nonVar _ (prod _ _)      _  = refl
-  predQty-nonVar _ (pair _ _)      _  = refl
-  predQty-nonVar _ (letp _ _)      _  = refl
-  predQty-nonVar _ (nu _)          _  = refl
-  predQty-nonVar _ (unf _ _)       _  = refl
-  predQty-nonVar _ (ucons _)       _  = refl
-  predQty-nonVar _ i64             _  = refl
-  predQty-nonVar _ f32ty           _  = refl
-  predQty-nonVar _ (tensor _ _)    _  = refl
-  predQty-nonVar _ (addi _ _)      _  = refl
-  predQty-nonVar _ (muli _ _)      _  = refl
-  predQty-nonVar _ (addt _ _)      _  = refl
-  predQty-nonVar _ (toi64 _)       _  = refl
-  predQty-nonVar _ (packi _ _)     _  = refl
-  predQty-nonVar _ (word _ _)      _  = refl
-  predQty-nonVar _ (f32 _ _)       _  = refl
+  aff≤live : ∀ (q : Qty) → (q ≡ erased → ⊥) → PairSub (gp aff type0) (gp (compGrade q) type0)
+  aff≤live erased neq = ⊥-elim (neq refl)
+  aff≤live affine _   = psRefl
+  aff≤live reuse  _   = psAffToω
 
-  var-or-nonVar : ∀ {n} (e : Tm n) → (Σ (Fin n) (λ y → e ≡ var y)) ⊎ (∀ y → e ≡ var y → ⊥)
-  var-or-nonVar (var y)         = inj₁ (y , refl)
-  var-or-nonVar typ             = inj₂ (λ _ ())
-  var-or-nonVar (pi _ _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (lam _ _ _)     = inj₂ (λ _ ())
-  var-or-nonVar (app _ _)       = inj₂ (λ _ ())
-  var-or-nonVar nat             = inj₂ (λ _ ())
-  var-or-nonVar ze              = inj₂ (λ _ ())
-  var-or-nonVar (su _)          = inj₂ (λ _ ())
-  var-or-nonVar unit            = inj₂ (λ _ ())
-  var-or-nonVar one             = inj₂ (λ _ ())
-  var-or-nonVar empty           = inj₂ (λ _ ())
-  var-or-nonVar (dty _)         = inj₂ (λ _ ())
-  var-or-nonVar (ctor _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (mData _ _ _ _) = inj₂ (λ _ ())
-  var-or-nonVar (mNat _ _ _ _)  = inj₂ (λ _ ())
-  var-or-nonVar (mEmp _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (mUnit _ _ _)   = inj₂ (λ _ ())
-  var-or-nonVar (idt _ _ _)     = inj₂ (λ _ ())
-  var-or-nonVar rfl             = inj₂ (λ _ ())
-  var-or-nonVar (rwt _ _ _)     = inj₂ (λ _ ())
-  var-or-nonVar (def _)         = inj₂ (λ _ ())
-  var-or-nonVar (ann _ _)       = inj₂ (λ _ ())
-  var-or-nonVar (prod _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (pair _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (letp _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (nu _)          = inj₂ (λ _ ())
-  var-or-nonVar (unf _ _)       = inj₂ (λ _ ())
-  var-or-nonVar (ucons _)       = inj₂ (λ _ ())
-  var-or-nonVar i64             = inj₂ (λ _ ())
-  var-or-nonVar f32ty           = inj₂ (λ _ ())
-  var-or-nonVar (tensor _ _)    = inj₂ (λ _ ())
-  var-or-nonVar (addi _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (muli _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (addt _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (toi64 _)       = inj₂ (λ _ ())
-  var-or-nonVar (packi _ _)     = inj₂ (λ _ ())
-  var-or-nonVar (word _ _)      = inj₂ (λ _ ())
-  var-or-nonVar (f32 _ _)       = inj₂ (λ _ ())
+  sameLive : ∀ (q : Qty) → (q ≡ erased → ⊥) →
+             PairSub (gp (compGrade (if eqQty q reuse then reuse else affine)) type0)
+                     (gp (compGrade q) type0)
+  sameLive erased neq = ⊥-elim (neq refl)
+  sameLive affine _   = psRefl
+  sameLive reuse  _   = psRefl
+
+  mutual
+    predPair-aff-⇒ : ∀ {σ n} {Γ : Ctx n} {Δ : GCtx n} {e A : Tm n} {eu}
+                     {de : σ , Γ ⊢[ run ] e ⇒ A ⊣ eu} (ge : GTm n) →
+                     Beam⇒ de →
+                     GCtxSub (eraseCtx Γ) Δ →
+                     erase e ≡ ok ge →
+                     PairSub (gp aff type0) (predPair Δ ge)
+    predPair-aff-⇒ {Γ = Γ} {Δ = Δ} (gvar x) (b-var {neq = neq}) gcs refl =
+      let psΔ = subst (λ p → PairSub p (Vec.lookup Δ x))
+                      (lookup-eraseCtx Γ x)
+                      (lookup-gctxSub x gcs)
+      in pairSub-trans (aff≤live (qtyOf Γ x) neq) psΔ
+    predPair-aff-⇒ _ b-ze _ refl = psAffTyω
+    predPair-aff-⇒ _ (b-su {t = t} _) _ eq with erase t
+    ... | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ _ (b-lam {t = t} _) _ eq with erase t
+    ... | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ _ (b-app-aff {f = f} {a = a} _ _) _ eq with erase f | erase a
+    ... | ok _   | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
+    ... | fail _ | _      = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ _ (b-app-reuse {f = f} {a = a} _ _) _ eq with erase f | erase a
+    ... | ok _   | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
+    ... | fail _ | _      = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ _ (b-app-copy {f = f} {a = a} _ _) _ eq with erase f | erase a
+    ... | ok _   | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | ok _   | fail _ = ⊥-elim (fail≢ok eq)
+    ... | fail _ | _      = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ _ (b-mNat {e = e} {z = z} {s = s} _ _ _) _ eq with erase e | erase z | erase s
+    ... | ok _   | ok _   | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | ok _   | ok _   | fail _ = ⊥-elim (fail≢ok eq)
+    ... | ok _   | fail _ | _      = ⊥-elim (fail≢ok eq)
+    ... | fail _ | _      | _      = ⊥-elim (fail≢ok eq)
+    predPair-aff-⇒ ge (b-ann bd) gcs eq = predPair-aff-⇐ ge bd gcs eq
+
+    predPair-aff-⇐ : ∀ {σ n} {Γ : Ctx n} {Δ : GCtx n} {e A : Tm n} {eu}
+                     {de : σ , Γ ⊢[ run ] e ⇐ A ⊣ eu} (ge : GTm n) →
+                     Beam⇐ de →
+                     GCtxSub (eraseCtx Γ) Δ →
+                     erase e ≡ ok ge →
+                     PairSub (gp aff type0) (predPair Δ ge)
+    predPair-aff-⇐ ge (b-conv bd) gcs eq = predPair-aff-⇒ ge bd gcs eq
+    predPair-aff-⇐ _ (b-clam {t = t} _) _ eq with erase t
+    ... | ok _   rewrite sym (ok-inj eq) = psAffTyω
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+
+  predPair-bridge-⇒ : ∀ {σ n} {Γ : Ctx n} {Δ : GCtx n} {e A : Tm n} {eu}
+                      {de : σ , Γ ⊢[ run ] e ⇒ A ⊣ eu} (ge : GTm n) →
+                      Beam⇒ de →
+                      GCtxSub (eraseCtx Γ) Δ →
+                      erase e ≡ ok ge →
+                      PairSub (gp (compGrade (predQty Γ e)) type0) (predPair Δ ge)
+  predPair-bridge-⇒ {Γ = Γ} {Δ = Δ} (gvar x) (b-var {neq = neq}) gcs refl =
+    let psΔ = subst (λ p → PairSub p (Vec.lookup Δ x))
+                    (lookup-eraseCtx Γ x)
+                    (lookup-gctxSub x gcs)
+    in pairSub-trans (sameLive (qtyOf Γ x) neq) psΔ
+  predPair-bridge-⇒ ge bd@b-ze              gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-su _)          gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-lam _)         gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-app-aff _ _)   gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-app-reuse _ _) gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-app-copy _ _)  gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge bd@(b-mNat _ _ _)    gcs eq = predPair-aff-⇒ ge bd gcs eq
+  predPair-bridge-⇒ ge (b-ann bd)           gcs eq = predPair-aff-⇐ ge bd gcs eq
 
   predPair-bridge : ∀ {σ n} {Γ : Ctx n} {Δ : GCtx n} {e : Tm n} {eu}
                     {de : σ , Γ ⊢[ run ] e ⇐ nat ⊣ eu} (ge : GTm n) →
@@ -502,75 +438,15 @@ private
                     GCtxSub (eraseCtx Γ) Δ →
                     erase e ≡ ok ge →
                     PairSub (gp (compGrade (predQty Γ e)) type0) (predPair Δ ge)
-  predPair-bridge {Γ = Γ} {Δ = Δ} {e = e} (gvar x) bde gcs eqGe =
-    let neq = erase-gvar-live-⇐ bde eqGe
-        psΔ = subst (λ p → PairSub p (Vec.lookup Δ x))
-                    (lookup-eraseCtx Γ x)
-                    (lookup-gctxSub x gcs)
-    in pairSub-trans (step e eqGe neq) psΔ
-    where
-    aff≤live : ∀ (q : Qty) → (q ≡ erased → ⊥) → PairSub (gp aff type0) (gp (compGrade q) type0)
-    aff≤live erased neq = ⊥-elim (neq refl)
-    aff≤live affine _   = psRefl
-    aff≤live reuse  _   = psAffToω
-
-    sameLive : ∀ (q : Qty) → (q ≡ erased → ⊥) →
-               PairSub (gp (compGrade (if eqQty q reuse then reuse else affine)) type0)
-                       (gp (compGrade q) type0)
-    sameLive erased neq = ⊥-elim (neq refl)
-    sameLive affine _   = psRefl
-    sameLive reuse  _   = psRefl
-
-    step : ∀ (tm : Tm _) → erase tm ≡ ok (gvar x) → (qtyOf Γ x ≡ erased → ⊥) →
-           PairSub (gp (compGrade (predQty Γ tm)) type0) (gp (compGrade (qtyOf Γ x)) type0)
-    step tm eq neq with var-or-nonVar tm
-    ... | inj₁ (y , eqY) rewrite eqY with gvar-inj (ok-inj eq)
-    ...   | refl = sameLive (qtyOf Γ x) neq
-    step tm _ neq | inj₂ ¬v rewrite predQty-nonVar Γ tm ¬v = aff≤live (qtyOf Γ x) neq
-  predPair-bridge {Γ = Γ} {e = e} (gtyp _)       _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → noGtyp (trans (sym (cong erase eqY)) eq))))
-          psAffTyω
-    where
-    noGtyp : ∀ {m} {x y : Fin m} → ok (gvar x) ≡ ok (gtyp y) → ⊥
-    noGtyp ()
-  predPair-bridge {Γ = Γ} {e = e} (glam _ _ _)   _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → glam≢gvar (trans (sym eq) (cong erase eqY)))))
-          psAffTyω
-  predPair-bridge {Γ = Γ} {e = e} (gpi _ _ _)    _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → noGpi (trans (sym (cong erase eqY)) eq))))
-          psAffTyω
-    where
-    noGpi : ∀ {m c t} {b : GTm (suc m)} {x : Fin m} → ok (gvar x) ≡ ok (gpi c t b) → ⊥
-    noGpi ()
-  predPair-bridge {Γ = Γ} {e = e} (gapp _ _)     _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → gapp≢gvar (trans (sym eq) (cong erase eqY)))))
-          psAffTyω
-  predPair-bridge {Γ = Γ} {e = e} gze            _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → noGze (trans (sym (cong erase eqY)) eq))))
-          psAffTyω
-    where
-    noGze : ∀ {m} {x : Fin m} → ok (gvar x) ≡ ok gze → ⊥
-    noGze ()
-  predPair-bridge {Γ = Γ} {e = e} (gsu _)        _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → gsu≢gvar (trans (sym eq) (cong erase eqY)))))
-          psAffTyω
-  predPair-bridge {Γ = Γ} {e = e} (gmatch _ _ _) _ _ eq =
-    subst (λ q → PairSub (gp (compGrade q) type0) (gp aff gω))
-          (sym (predQty-nonVar Γ e (λ _ eqY → gmatch≢gvar (trans (sym eq) (cong erase eqY)))))
-          psAffTyω
+  predPair-bridge ge (b-conv bd)   gcs eq = predPair-bridge-⇒ ge bd gcs eq
+  predPair-bridge ge bd@(b-clam _) gcs eq = predPair-aff-⇐ ge bd gcs eq
 
 ------------------------------------------------------------------------
 -- The `decide ∘ erase` theorem for `Muro.Beam` + `Muro.Grade`.
 ------------------------------------------------------------------------
 
 private
-  splitUsesRel : ∀ {n u} {us : UseVec n} {gu : Uses (suc n)} →
+  splitUsesRel : ∀ {n u} {us : UseVec n} {gu : Uses (ℕ.suc n)} →
                  UsesRel (u ∷ us) gu →
                  Σ Spent (λ s0 → Σ (Uses n) (λ gus →
                    gu ≡ (s0 ∷ gus) × SpentRel u s0 × UsesRel us gus))
@@ -578,6 +454,22 @@ private
 
   nilUses : ∀ (gu : Uses 0) → gu ≡ []
   nilUses [] = refl
+
+  stepLam : ∀ {n} (Δ : GCtx n) (q : Qty) gt s0 gus →
+            decide run (gp (compGrade q) type0 ∷ Δ) gt ≡ ok (s0 ∷ gus) →
+            hold run (compGrade q) type0 s0 ≡ ok tt →
+            decide run Δ (glam (compGrade q) type0 gt) ≡ ok gus
+  stepLam _ _ _ _ _ eqD eqH rewrite eqD | eqH = refl
+
+  stepAppErase : ∀ {n} (f a : Tm n) gf ga →
+                 erase f ≡ ok gf → erase a ≡ ok ga →
+                 erase (app f a) ≡ ok (gapp gf ga)
+  stepAppErase _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
+
+  stepAppDec : ∀ {n} (Δ : GCtx n) gf ga gfu gau →
+               decide run Δ gf ≡ ok gfu → decide run Δ ga ≡ ok gau →
+               decide run Δ (gapp gf ga) ≡ ok (addU gfu gau)
+  stepAppDec _ _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
 
 mutual
   beam-erase-widen-⇒ : ∀ {σ n} {Γ : Ctx n} {Δ : GCtx n} {t A : Tm n} {u : UseVec n}
@@ -595,13 +487,11 @@ mutual
   beam-erase-widen-⇒ b-ze _ =
     gze , refl , zeros , refl , usesRel-zeros
 
-  beam-erase-widen-⇒ (b-su {t = t} bd) gcs =
+  beam-erase-widen-⇒ (b-su bd) gcs =
     let gt , eqE , gu , eqD , ur = beam-erase-widen-⇐ bd gcs
     in gsu gt , cong (λ r → gsu <$> r) eqE , gu , eqD , ur
-    where
-    open Muro.Base using (_<$>_)
 
-  beam-erase-widen-⇒ {Δ = Δ} (b-lam {Γ = Γ} {q = q} {A = A} {t = t} {cb = cb} bd) gcs =
+  beam-erase-widen-⇒ {Δ = Δ} (b-lam {Γ = Γ} {q = q} {A = A} {cb = cb} bd) gcs =
     let gcs′ = subst (λ G → GCtxSub G (gp (compGrade q) type0 ∷ Δ))
                      (sym (eraseCtx-ext Γ q A))
                      (gcs∷ psRefl gcs)
@@ -609,61 +499,37 @@ mutual
         s0 , gus , eqGu , sr0 , urs = splitUsesRel ur
         eqH = hold-from-bound q cb sr0
     in glam (compGrade q) type0 gt
-     , cong (λ r → glam (compGrade q) type0 Muro.Base.<$> r) eqE
+     , cong (λ r → glam (compGrade q) type0 <$> r) eqE
      , gus
-     , stepLam gt s0 gus (trans eqD (cong ok eqGu)) eqH
+     , stepLam Δ q gt s0 gus (trans eqD (cong ok eqGu)) eqH
      , urs
-    where
-    stepLam : ∀ gt s0 gus →
-              decide run (gp (compGrade q) type0 ∷ Δ) gt ≡ ok (s0 ∷ gus) →
-              hold run (compGrade q) type0 s0 ≡ ok tt →
-              decide run Δ (glam (compGrade q) type0 gt) ≡ ok gus
-    stepLam _ _ _ eqD eqH rewrite eqD | eqH = refl
 
   beam-erase-widen-⇒ {Δ = Δ} (b-app-aff {f = f} {a = a} {comb = comb} bdf bda) gcs =
     let gf , eqEf , gfu , eqDf , urf = beam-erase-widen-⇒ bdf gcs
         ga , eqEa , gau , eqDa , ura = beam-erase-widen-⇐ bda gcs
     in gapp gf ga
-     , stepErase f a gf ga eqEf eqEa
+     , stepAppErase f a gf ga eqEf eqEa
      , addU gfu gau
-     , stepDec gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ gf ga gfu gau eqDf eqDa
      , usesRel-add comb urf ura
-    where
-    stepErase : ∀ (f′ a′ : Tm _) gf ga → erase f′ ≡ ok gf → erase a′ ≡ ok ga → erase (app f′ a′) ≡ ok (gapp gf ga)
-    stepErase _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
-
-    stepDec : ∀ gf ga gfu gau → decide run Δ gf ≡ ok gfu → decide run Δ ga ≡ ok gau → decide run Δ (gapp gf ga) ≡ ok (addU gfu gau)
-    stepDec _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
 
   beam-erase-widen-⇒ {Δ = Δ} (b-app-reuse {f = f} {a = a} {comb = comb} bdf bda) gcs =
     let gf , eqEf , gfu , eqDf , urf = beam-erase-widen-⇒ bdf gcs
         ga , eqEa , gau , eqDa , ura = beam-erase-widen-⇐ bda gcs
     in gapp gf ga
-     , stepErase f a gf ga eqEf eqEa
+     , stepAppErase f a gf ga eqEf eqEa
      , addU gfu gau
-     , stepDec gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ gf ga gfu gau eqDf eqDa
      , usesRel-add comb urf ura
-    where
-    stepErase : ∀ (f′ a′ : Tm _) gf ga → erase f′ ≡ ok gf → erase a′ ≡ ok ga → erase (app f′ a′) ≡ ok (gapp gf ga)
-    stepErase _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
-
-    stepDec : ∀ gf ga gfu gau → decide run Δ gf ≡ ok gfu → decide run Δ ga ≡ ok gau → decide run Δ (gapp gf ga) ≡ ok (addU gfu gau)
-    stepDec _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
 
   beam-erase-widen-⇒ {Δ = Δ} (b-app-copy {f = f} {a = a} {comb = comb} bdf bda) gcs =
     let gf , eqEf , gfu , eqDf , urf = beam-erase-widen-⇒ bdf gcs
         ga , eqEa , gau , eqDa , ura = beam-erase-widen-⇐ bda gcs
     in gapp gf ga
-     , stepErase f a gf ga eqEf eqEa
+     , stepAppErase f a gf ga eqEf eqEa
      , addU gfu gau
-     , stepDec gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ gf ga gfu gau eqDf eqDa
      , usesRel-add comb urf (usesRel-scaleω ura)
-    where
-    stepErase : ∀ (f′ a′ : Tm _) gf ga → erase f′ ≡ ok gf → erase a′ ≡ ok ga → erase (app f′ a′) ≡ ok (gapp gf ga)
-    stepErase _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
-
-    stepDec : ∀ gf ga gfu gau → decide run Δ gf ≡ ok gfu → decide run Δ ga ≡ ok gau → decide run Δ (gapp gf ga) ≡ ok (addU gfu gau)
-    stepDec _ _ _ _ eq₁ eq₂ rewrite eq₁ | eq₂ = refl
 
   beam-erase-widen-⇒ {Δ = Δ} (b-mNat {Γ = Γ} {e = e} {P = P} {z = z} {s = s} {cb = cb} {comb = comb} bde bdz bds) gcs =
     let ge , eqEe , geu , eqDe , ure = beam-erase-widen-⇐ bde gcs
@@ -715,16 +581,10 @@ mutual
         s0 , gus , eqGu , sr0 , urs = splitUsesRel ur
         eqH = hold-from-bound q cb sr0
     in glam (compGrade q) type0 gt
-     , cong (λ r → glam (compGrade q) type0 Muro.Base.<$> r) eqE
+     , cong (λ r → glam (compGrade q) type0 <$> r) eqE
      , gus
-     , stepLam gt s0 gus (trans eqD (cong ok eqGu)) eqH
+     , stepLam Δ q gt s0 gus (trans eqD (cong ok eqGu)) eqH
      , urs
-    where
-    stepLam : ∀ gt s0 gus →
-              decide run (gp (compGrade q) type0 ∷ Δ) gt ≡ ok (s0 ∷ gus) →
-              hold run (compGrade q) type0 s0 ≡ ok tt →
-              decide run Δ (glam (compGrade q) type0 gt) ≡ ok gus
-    stepLam _ _ _ eqD eqH rewrite eqD | eqH = refl
 
 beam-decide-erase-⇒ : ∀ {σ n} {Γ : Ctx n} {t A : Tm n} {u : UseVec n}
                       {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u} →
@@ -755,10 +615,107 @@ beam-decide-erase-closed bd =
   in gt , eqE , trans eqD (cong ok (nilUses gu))
 
 ------------------------------------------------------------------------
--- Wall Non-Interference on `Muro.Beam.erase` and `.mbi` images:
--- any two terms with the same computational `run` skeleton (differing
--- arbitrarily in `spec` domains, `mNat` motives, and `ann` wrappers)
--- erase to the identical `Result (GTm n)` and `.mbi` text.
+-- Positive closed instances of `beam-decide-erase-closed` and
+-- counterexamples showing `decide ∘ erase` is false for `⇒-app-era`
+-- under the current `Muro.Beam.erase`.
+------------------------------------------------------------------------
+
+module BeamExamples (σ : Sig) where
+
+  private
+    wfNat : ∀ {n} {Γ : Ctx n} → σ , Γ ⊢ nat wf
+    wfNat = type-el ⇒-nat ≈-refl
+
+    aff≢erased : affine ≡ erased → ⊥
+    aff≢erased ()
+
+    reuse≢erased : reuse ≡ erased → ⊥
+    reuse≢erased ()
+
+  -- 1. `λ (x : Nat) → x` (affine identity)
+  d-affine-id : σ , [] ⊢[ run ] lam affine nat (var fzero) ⇒ pi affine nat nat ⊣ []
+  d-affine-id = ⇒-lam wfNat tt (⇒-var-run aff≢erased) refl
+
+  ex-affine-id : Σ (GTm 0) (λ gt → erase (lam affine nat (var fzero)) ≡ ok gt × decide run [] gt ≡ ok [])
+  ex-affine-id = beam-decide-erase-closed {d = d-affine-id} (b-lam b-var)
+
+  -- 2. `λ (- _ : Nat) → 0` (erased binder)
+  d-drop : σ , [] ⊢[ run ] lam erased nat ze ⇒ pi erased nat nat ⊣ []
+  d-drop = ⇒-lam wfNat tt ⇒-ze refl
+
+  ex-drop : Σ (GTm 0) (λ gt → erase (lam erased nat ze) ≡ ok gt × decide run [] gt ≡ ok [])
+  ex-drop = beam-decide-erase-closed {d = d-drop} (b-lam b-ze)
+
+  -- 3. `(λ (x : Nat) → x) 0` (affine application)
+  d-app : σ , [] ⊢[ run ] app (lam affine nat (var fzero)) ze ⇒ nat ⊣ []
+  d-app = ⇒-app-aff d-affine-id ≈-refl (⇐-conv ⇒-ze ≈-refl) refl
+
+  ex-app : Σ (GTm 0) (λ gt → erase (app (lam affine nat (var fzero)) ze) ≡ ok gt × decide run [] gt ≡ ok [])
+  ex-app = beam-decide-erase-closed {d = d-app} (b-app-aff (b-lam b-var) (b-conv b-ze))
+
+  -- 4. `match 0 motive (λ _ → Nat) | 0 => 0 | suc k => k`
+  d-match : σ , [] ⊢[ run ] mNat ze nat ze (var fzero) ⇒ nat ⊣ []
+  d-match = ⇒-mNat (⇐-conv ⇒-ze ≈-refl) wfNat (⇐-conv ⇒-ze ≈-refl)
+                   (⇐-conv (⇒-var-run aff≢erased) ≈-refl) refl refl
+
+  ex-match : Σ (GTm 0) (λ gt → erase (mNat ze nat ze (var fzero)) ≡ ok gt × decide run [] gt ≡ ok [])
+  ex-match = beam-decide-erase-closed {d = d-match} (b-mNat (b-conv b-ze) (b-conv b-ze) (b-conv b-var))
+
+  -- 5. `λ (! x : Nat) → match (x : Nat) motive (λ _ → Nat) | 0 => 0 | suc k => suc k`
+  -- Exercises `reuse`, `ann (var x) nat`, `predPair-bridge` widening, and `b-su`.
+  d-reuse-match-ann :
+    σ , [] ⊢[ run ] lam reuse nat (mNat (ann (var fzero) nat) nat ze (su (var fzero)))
+           ⇒ pi reuse nat nat ⊣ []
+  d-reuse-match-ann =
+    ⇒-lam wfNat (c-data d-nat)
+      (⇒-mNat (⇐-conv (⇒-ann wfNat (⇐-conv (⇒-var-run reuse≢erased) ≈-refl)) ≈-refl)
+              wfNat
+              (⇐-conv ⇒-ze ≈-refl)
+              (⇐-conv (⇒-su (⇐-conv (⇒-var-run aff≢erased) ≈-refl)) ≈-refl)
+              refl refl)
+      refl
+
+  ex-reuse-match-ann :
+    Σ (GTm 0) (λ gt →
+      erase (lam reuse nat (mNat (ann (var fzero) nat) nat ze (su (var fzero)))) ≡ ok gt ×
+      decide run [] gt ≡ ok [])
+  ex-reuse-match-ann =
+    beam-decide-erase-closed {d = d-reuse-match-ann}
+      (b-lam (b-mNat (b-conv (b-ann (b-conv b-var))) (b-conv b-ze) (b-conv (b-su (b-conv b-var)))))
+
+  -- Counterexample 1: `λ (- x : Nat) → (λ (- _ : Nat) → 0) x` checks in `run`
+  -- mode via `⇒-app-era`, but `erase` keeps the erased argument as a
+  -- computational `gapp`, so `decide run` refuses it.
+  d-erased-app :
+    σ , [] ⊢[ run ] lam erased nat (app (lam erased nat ze) (var fzero))
+           ⇒ pi erased nat nat ⊣ []
+  d-erased-app =
+    ⇒-lam wfNat tt
+      (⇒-app-era (⇒-lam wfNat tt ⇒-ze refl) ≈-refl (⇐-conv ⇒-var-spec ≈-refl))
+      refl
+
+  ex-erased-app-refused :
+    erase {0} (lam erased nat (app (lam erased nat ze) (var fzero)))
+      ≡ ok (glam (compGrade erased) type0 (gapp (glam (compGrade erased) type0 gze) (gvar fzero))) ×
+    decide run [] (glam (compGrade erased) type0 (gapp (glam (compGrade erased) type0 gze) (gvar fzero)))
+      ≡ fail "erased variable used computationally"
+  ex-erased-app-refused = refl , refl
+
+  -- Counterexample 2: `(λ (- _ : Type) → 0) Nat` checks in `run` mode via
+  -- `⇒-app-era`, but `erase` itself fails on the type argument with `"nat"`.
+  d-erased-type-app :
+    σ , [] ⊢[ run ] app (lam erased typ ze) nat ⇒ nat ⊣ []
+  d-erased-type-app =
+    ⇒-app-era (⇒-lam type-Type tt ⇒-ze refl) ≈-refl (⇐-conv ⇒-nat ≈-refl)
+
+  ex-erased-type-app-erase-fails :
+    erase {0} (app (lam erased typ ze) nat) ≡ fail "nat"
+  ex-erased-type-app-erase-fails = refl
+
+------------------------------------------------------------------------
+-- Spec-field irrelevance of `Muro.Beam.erase` and `showPure`:
+-- invariance under edits to `lam` domains, `mNat` motives, and `ann`
+-- wrappers. Holds by construction because `erase` drops those fields.
 ------------------------------------------------------------------------
 
 data SameRunSkeleton : ∀ {n} → Tm n → Tm n → Set where
@@ -766,13 +723,13 @@ data SameRunSkeleton : ∀ {n} → Tm n → Tm n → Set where
   srs-ze   : ∀ {n} → SameRunSkeleton (ze {n}) (ze {n})
   srs-su   : ∀ {n} {t₁ t₂ : Tm n} →
              SameRunSkeleton t₁ t₂ → SameRunSkeleton (su t₁) (su t₂)
-  srs-lam  : ∀ {n q} {A₁ A₂ : Tm n} {t₁ t₂ : Tm (suc n)} →
+  srs-lam  : ∀ {n q} {A₁ A₂ : Tm n} {t₁ t₂ : Tm (ℕ.suc n)} →
              SameRunSkeleton t₁ t₂ →
              SameRunSkeleton (lam q A₁ t₁) (lam q A₂ t₂)
   srs-app  : ∀ {n} {f₁ f₂ a₁ a₂ : Tm n} →
              SameRunSkeleton f₁ f₂ → SameRunSkeleton a₁ a₂ →
              SameRunSkeleton (app f₁ a₁) (app f₂ a₂)
-  srs-mNat : ∀ {n} {e₁ e₂ : Tm n} {P₁ P₂ : Tm (suc n)} {z₁ z₂ : Tm n} {s₁ s₂ : Tm (suc n)} →
+  srs-mNat : ∀ {n} {e₁ e₂ : Tm n} {P₁ P₂ : Tm (ℕ.suc n)} {z₁ z₂ : Tm n} {s₁ s₂ : Tm (ℕ.suc n)} →
              SameRunSkeleton e₁ e₂ → SameRunSkeleton z₁ z₂ → SameRunSkeleton s₁ s₂ →
              SameRunSkeleton (mNat e₁ P₁ z₁ s₁) (mNat e₂ P₂ z₂ s₂)
   srs-annL : ∀ {n} {e₁ A₁ e₂ : Tm n} →
@@ -780,33 +737,39 @@ data SameRunSkeleton : ∀ {n} → Tm n → Tm n → Set where
   srs-annR : ∀ {n} {e₁ e₂ A₂ : Tm n} →
              SameRunSkeleton e₁ e₂ → SameRunSkeleton e₁ (ann e₂ A₂)
 
-beam-wall-noninterference : ∀ {n} {t₁ t₂ : Tm n} →
-                            SameRunSkeleton t₁ t₂ →
-                            erase t₁ ≡ erase t₂
-beam-wall-noninterference srs-var             = refl
-beam-wall-noninterference srs-ze              = refl
-beam-wall-noninterference (srs-su s)          = cong (λ r → gsu Muro.Base.<$> r) (beam-wall-noninterference s)
-beam-wall-noninterference (srs-lam {q = q} s) = cong (λ r → glam (compGrade q) type0 Muro.Base.<$> r) (beam-wall-noninterference s)
-beam-wall-noninterference (srs-app sf sa)     = cong₂ (λ rf ra → (gapp Muro.Base.<$> rf) Muro.Base.⊛ ra) (beam-wall-noninterference sf) (beam-wall-noninterference sa)
-beam-wall-noninterference (srs-mNat se sz ss)
-  rewrite beam-wall-noninterference se
-        | beam-wall-noninterference sz
-        | beam-wall-noninterference ss = refl
-beam-wall-noninterference (srs-annL s)        = beam-wall-noninterference s
-beam-wall-noninterference (srs-annR s)        = beam-wall-noninterference s
+erase-spec-irrelevant : ∀ {n} {t₁ t₂ : Tm n} →
+                        SameRunSkeleton t₁ t₂ →
+                        erase t₁ ≡ erase t₂
+erase-spec-irrelevant srs-var             = refl
+erase-spec-irrelevant srs-ze              = refl
+erase-spec-irrelevant (srs-su s)          = cong (λ r → gsu <$> r) (erase-spec-irrelevant s)
+erase-spec-irrelevant (srs-lam {q = q} s) = cong (λ r → glam (compGrade q) type0 <$> r) (erase-spec-irrelevant s)
+erase-spec-irrelevant (srs-app sf sa)     = cong₂ (λ rf ra → (gapp <$> rf) ⊛ ra) (erase-spec-irrelevant sf) (erase-spec-irrelevant sa)
+erase-spec-irrelevant (srs-mNat se sz ss)
+  rewrite erase-spec-irrelevant se
+        | erase-spec-irrelevant sz
+        | erase-spec-irrelevant ss = refl
+erase-spec-irrelevant (srs-annL s)        = erase-spec-irrelevant s
+erase-spec-irrelevant (srs-annR s)        = erase-spec-irrelevant s
 
-beam-wall-showPure : ∀ {t₁ t₂ : Tm 0} {gt₁ gt₂ : GTm 0} →
-                     SameRunSkeleton t₁ t₂ →
-                     erase t₁ ≡ ok gt₁ →
-                     erase t₂ ≡ ok gt₂ →
-                     showPure gt₁ ≡ showPure gt₂
-beam-wall-showPure srs eq₁ eq₂ =
-  cong showPure (ok-inj (trans (sym eq₁) (trans (beam-wall-noninterference srs) eq₂)))
+showPure-spec-irrelevant : ∀ {n} {t₁ t₂ : Tm n} {gt₁ gt₂ : GTm n} →
+                           SameRunSkeleton t₁ t₂ →
+                           erase t₁ ≡ ok gt₁ →
+                           erase t₂ ≡ ok gt₂ →
+                           showPure gt₁ ≡ showPure gt₂
+showPure-spec-irrelevant srs eq₁ eq₂ =
+  cong showPure (ok-inj (trans (sym eq₁) (trans (erase-spec-irrelevant srs) eq₂)))
 
 ------------------------------------------------------------------------
--- 2-Layer Permission & Ghost-Step Erasure Tower on `Muro.Own`:
+-- Single-step permission and ghost-command erasure on `Muro.Own`:
 --   `CheckedOwnSys` ←(authEraseSpan)─ `UncheckedOwnSys`
 --                   ←(ghostStripSpan)─ `GhostErasedSys`
+--
+-- All three systems take a single big-step transition (`start → Out0`).
+-- `exec0-erase` holds directly because `step0` treats `spl`/`jn`/`drp`
+-- as heap no-ops, and `ownWallTower` restates `ORun.erase-agrees` and
+-- `auth-ghost-erasure` in `Muro.Tower` vocabulary without adding
+-- stepwise simulation content.
 ------------------------------------------------------------------------
 
 erase-noGhost : ∀ (acts : List ORun.Act) → ORun.NoGhost (ORun.erase acts)
@@ -847,7 +810,9 @@ auth-ghost-erasure {w} {held} {p} {acts} auth h =
         (sym (exec0-erase acts h))
         (ORun.erase-agrees auth h)
 
--- Projecting `Out` onto `Out0` (dropping permission maps; valid on `Auth` runs).
+-- Total projection from `Out` to `Maybe Out0`: drops permission maps
+-- and maps `refused` to `nothing` (so refused outcomes have no outgoing
+-- `CheckedStep`).
 projOut0 : ORun.Out → Maybe ORun.Out0
 projOut0 (ORun.stop ORun.refused _) = nothing
 projOut0 (ORun.stop ORun.missing h) = just (ORun.stop0 h)
@@ -857,7 +822,6 @@ agree0⇒proj : ∀ {out out0} → ORun.Agree0 out out0 → projOut0 out ≡ jus
 agree0⇒proj ORun.agree-miss = refl
 agree0⇒proj ORun.agree-done = refl
 
--- Systems for the three layers of the `Own` erasure tower.
 CheckedState : Set
 CheckedState = (ℕ × List ORun.Act × OPerm.Perm × OPerm.Perm × OHeap.Heap) ⊎ ORun.Out0
 
@@ -919,13 +883,10 @@ authErase-forwardSim {o₁ = aoStart auth h} unchkRun =
   aoDone _ , oneStep (aoExec auth h) , refl
 
 authErase-complete : Complete authEraseSpan
-authErase-complete {o₁ = aoStart {w} {held} {p} {acts} auth h} (chkRun {out0 = out0} eqP) =
+authErase-complete {o₁ = aoStart {acts = acts} auth h} (chkRun {out0 = out0} eqP) =
   let eqA = agree0⇒proj (ORun.erase-agrees auth h)
-      eq0 = justInj (trans (sym eqA) eqP)
+      eq0 = just-injective (trans (sym eqA) eqP)
   in aoDone (ORun.exec0 acts h) , oneStep (aoExec auth h) , cong inj₂ eq0
-  where
-  justInj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
-  justInj refl = refl
 
 -- Layer 2: Physical ghost-step deletion (`GhostErasedSys ⇀ UncheckedOwnSys`).
 data GhostObs : Set where
@@ -959,7 +920,7 @@ ghostStrip-complete : Complete ghostStripSpan
 ghostStrip-complete {o₁ = goStart acts h} unchkRun =
   goDone (ORun.exec0 acts h) , oneStep (goExec acts h) , refl
 
--- Composed 2-layer `Own` erasure tower (`CheckedOwnSys ← UncheckedOwnSys ← GhostErasedSys`):
+-- Composed 2-layer `Own` erasure tower (`CheckedOwnSys ← UncheckedOwnSys ← GhostErasedSys`).
 ownWallTower : Span GhostErasedSys CheckedOwnSys
 ownWallTower = ghostStripSpan ∘ₛ authEraseSpan
 

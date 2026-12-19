@@ -1,26 +1,46 @@
 ------------------------------------------------------------------------
--- Pillar 1: Compositional verified lowering across `Muro.IR` passes.
+-- Pillar 1: A-normal form lowering on `Muro.IR.Term` and its
+-- composition with `Core 0` elaboration in `Muro.Tower`.
 --
--- 1. Formalizes the A-normal form pass (`anfTerm`, `anfFun`, `anfProg`)
---    on `Muro.IR.Term`, mirroring `lib/muro/ir/anf.ex`:
+-- 1. Formalizes an A-normal form pass (`anfTerm`, `anfFun`, `anfProg`)
+--    over all 14 constructors of `Muro.IR.Term`:
 --      - Every operand of `Su`, `Pair`, `Con`, `Wrd`, `Call`, `Uncons`,
 --        `Stream`, and every scrutinee of `Match` and `Letp` is lowered
 --        to an atom (`Var`, `Ze`, `Tt`, nullary `Con`, nullary `Wrd`).
 --      - Nested `Let` and `Letp` bindings in the right-hand side of a
 --        live `Let` are flattened (`flatLet`).
---      - Binders and lifted temporaries are renamed monotonically to
---        `%0`, `%1`, … (`aName`), matching Elixir's `%`-temp convention.
+--      - Differences from the Elixir pass `lib/muro/ir/anf.ex` (all
+--        invisible to `Muro.IR.Soundness.ev`):
+--          * Agda renames every binder monotonically to `%0`, `%1`, …
+--            (`aName`), whereas `anf.ex` keeps non-clashing source
+--            names and generates `a%n` / `x%n`.
+--          * Fresh temporaries always receive `opaqueL` and `affineG`;
+--            `Muro.IR.Check` layout and grade preservation are not
+--            modelled here.
+--          * Non-atomic operands are bound even when their normal form
+--            is atomic, and an erased `Let`'s RHS is replaced by `Ze`.
 --
--- 2. Proves the structural postcondition (`anf-inTail : InTail (anfTerm t)`)
---    and full big-step evaluator equivalence across all 13 `Term`
---    constructors and function calls (`ev-anf`, `anf-ev-closed`).
+-- 2. Proves structural normalization (`anf-inTail`, `anfFun-inTail`,
+--    `anfProg-inTail`) and unconditional same-fuel big-step `ev`
+--    equivalence across all 14 `Term` constructors and function calls
+--    (`ev-anf`, `anf-ev-closed`). For `Stream`, `Uncons`, and `Abort`,
+--    `ev` returns `nothing` on both sides, so `ev-anf` is vacuous on
+--    those three constructors while `anf-inTail` still covers their
+--    ANF syntax.
 --
--- 3. Packages both `Core 0 → Muro.IR` (`elabSpan`, from
---    `Muro.IR.Soundness.toIR-closed`) and `Muro.IR → Muro.IR (ANF)`
---    (`anfSpan`) as `Muro.Tower.Span`s and composes them vertically
---    (`coreToAnfSpan = anfSpan ∘ₛ elabSpan`), proving `ForwardSim` and
---    `Complete` end-to-end (plus `FullLegC` and `Observable` on the
---    injective subtype span `anfSubSpan`).
+-- 3. Packages `Core 0` elaboration (`elabSpan`, over terminating,
+--    elaboratable `Core 0` terms via `Muro.IR.Soundness.toIR-closed`)
+--    and ANF (`anfSpan`) as single-step big-step `Muro.Tower.Span`s
+--    and composes them vertically (`coreToAnfSpan = anfSpan ∘ₛ elabSpan`,
+--    `coreToAnf-forwardSim`, `coreToAnf-complete`). Note that
+--    `coreToAnfSpan` instantiates `prog = []` (where `toIR-closed`
+--    holds at any `efuel`, including 0) and restates the two directions
+--    of `trans (anf-ev-closed …) (toIR-closed …)` in Tower vocabulary;
+--    multi-function calls are covered by `ev-anf`, `anf-ev-closed`, and
+--    `anfSpan efuel prog`. Neither `elabSpan` nor `anfSpan` satisfies
+--    `ReflectsReach` or `Observable` (elaboration and alpha-renaming
+--    are many-to-one, and non-`%k` terms are outside the image of
+--    `anfTerm`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -30,9 +50,11 @@ module Muro.Tower.IR where
 open import Agda.Builtin.String.Properties using (primStringFromListInjective)
 open import Data.Char.Base using (Char)
 open import Data.Empty using (⊥; ⊥-elim)
-open import Data.List.Base using (List; []; _∷_; map)
-open import Data.Maybe.Base using (Maybe; just; nothing)
-open import Data.Nat.Base using (ℕ; zero; suc; _≤_; _<_; z≤n; s≤s)
+open import Data.List.Base using (List; []; _∷_; _++_; map)
+open import Data.List.Relation.Unary.All using (All) renaming ([] to all[]; _∷_ to _∷ₐ_)
+open import Data.Maybe.Base using (Maybe; just; nothing; _>>=_)
+open import Data.Maybe.Properties using (just-injective)
+open import Data.Nat.Base using (ℕ; zero; suc; _≤_; _<_)
 open import Data.Nat.Properties using (≤-refl; ≤-trans; <⇒≢; m≤n⇒m≤1+n; n<1+n)
 open import Data.Nat.Show using (charsInBase)
 open import Data.Nat.Show.Properties using (charsInBase-injective)
@@ -40,18 +62,17 @@ open import Data.Product.Base using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String; fromList)
 open import Data.String.Properties using (_≟_)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Data.Unit.Base using (⊤; tt)
 import Data.Vec.Base as V
 open import Relation.Binary.PropositionalEquality.Core
-  using (_≡_; _≢_; refl; sym; trans; cong; subst)
+  using (_≡_; _≢_; refl; sym; trans; cong)
 open import Relation.Nullary.Decidable.Core using (Dec; yes; no)
 
-open import Muro.Base using (Result; ok; fail)
+open import Muro.Base using (ok)
 open import Muro.Env using (Sig)
 open import Muro.IR
   using ( Layout; natL; unitL; opaqueL; erasedL; pairL; streamL; dataL
         ; u8L; u32L; u64L; i64L; wboolL; optL
-        ; IRGrade; linearG; affineG; reuseG
+        ; IRGrade; affineG
         ; Term; Var; Let; Call; Con; Match; Ze; Su; Tt; Pair; Letp
         ; Uncons; Abort; Stream; Wrd
         ; Arm; arm; Fun; fn; elaborate; termOf )
@@ -62,10 +83,10 @@ open import Muro.IR.Soundness
         ; ev; evList; evArms; invoke
         ; Core; ⌈_⌉; sev; toIR-closed )
 open import Muro.Tower
-  using ( Sys; mkSys; Path; here; _∷ₚ_; oneStep
-        ; Mor; mkMor; Span; mkSpan; cState; aState
-        ; FullLegC; ForwardSim; Complete; Observable
-        ; _∘ₛ_; full-comp; forwardSim-comp; complete-comp; observable-comp )
+  using ( Sys; mkSys; oneStep
+        ; Mor; mkMor; Span; mkSpan
+        ; ForwardSim; Complete
+        ; _∘ₛ_; forwardSim-comp; complete-comp )
 
 ------------------------------------------------------------------------
 -- ANF fresh names (`%0`, `%1`, …) and unmapped sentinel (`"u"`).
@@ -78,9 +99,11 @@ private
   cons-tail : ∀ {x y : Char} {xs ys} → (x ∷ xs) ≡ (y ∷ ys) → xs ≡ ys
   cons-tail refl = refl
 
-  _++L_ : ∀ {A : Set} → List A → List A → List A
-  []       ++L ys = ys
-  (x ∷ xs) ++L ys = x ∷ (xs ++L ys)
+  nothing≢just : ∀ {A : Set} {x : A} → nothing ≡ just x → ⊥
+  nothing≢just ()
+
+  just≢nothing : ∀ {A : Set} {x : A} → just x ≡ nothing → ⊥
+  just≢nothing ()
 
 abstract
   aName : ℕ → String
@@ -101,7 +124,7 @@ aName-sep : ∀ {m n} → m < n → aName m ≢ aName n
 aName-sep m<n eq = <⇒≢ m<n (aName-inj eq)
 
 ------------------------------------------------------------------------
--- Layout helper: deciding `erasedL` and unfolding live `Let` in `ev`.
+-- Layout helpers and `ev` unfolding lemmas.
 ------------------------------------------------------------------------
 
 isErasedLay : (lay : Layout) → Dec (lay ≡ erasedL)
@@ -119,24 +142,14 @@ isErasedLay i64L        = no (λ ())
 isErasedLay wboolL      = no (λ ())
 isErasedLay (optL _)    = no (λ ())
 
-bindOpt : ∀ {A B : Set} → Maybe A → (A → Maybe B) → Maybe B
-bindOpt nothing  _ = nothing
-bindOpt (just x) f = f x
-
-case_of_ : ∀ {A B : Set} → A → (A → B) → B
-case x of f = f x
-
-bindOpt-nothing : ∀ {A B : Set} (m : Maybe A) → bindOpt {B = B} m (λ _ → nothing) ≡ nothing
-bindOpt-nothing nothing  = refl
-bindOpt-nothing (just _) = refl
-
-just-inj′ : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
-just-inj′ refl = refl
+>>=-nothing : ∀ {A B : Set} (m : Maybe A) → (m >>= λ _ → nothing {A = B}) ≡ nothing
+>>=-nothing nothing  = refl
+>>=-nothing (just _) = refl
 
 ev-let-live : ∀ fuel prog env x lay g v body →
               lay ≢ erasedL →
               ev fuel prog env (Let x lay g v body)
-              ≡ bindOpt (ev fuel prog env v) (λ val → ev fuel prog ((x , val) ∷ env) body)
+              ≡ (ev fuel prog env v >>= λ val → ev fuel prog ((x , val) ∷ env) body)
 ev-let-live _ _ _ _ erasedL     _ _ _ neq = ⊥-elim (neq refl)
 ev-let-live fuel prog env x natL        g v body _ with ev fuel prog env v
 ... | nothing = refl
@@ -175,9 +188,45 @@ ev-let-live fuel prog env x (optL _)    g v body _ with ev fuel prog env v
 ... | nothing = refl
 ... | just _  = refl
 
+letpK : ℕ → List Fun → Env → String → String → Term → Val → Maybe Val
+letpK fuel prog env xa xb body (pairV va vb) = ev fuel prog ((xb , vb) ∷ (xa , va) ∷ env) body
+letpK _    _    _   _  _  _    _             = nothing
+
+ev-letp-unfold : ∀ fuel prog env xa xb e body →
+                 ev fuel prog env (Letp xa xb e body)
+                 ≡ (ev fuel prog env e >>= letpK fuel prog env xa xb body)
+ev-letp-unfold fuel prog env xa xb e body with ev fuel prog env e
+... | nothing            = refl
+... | just (pairV _ _)   = refl
+... | just (natV _)      = refl
+... | just ttV           = refl
+... | just (conV _ _ _)  = refl
+... | just erasedV       = refl
+... | just (wordV _ _)   = refl
+... | just (boolV _)     = refl
+... | just (someV _)     = refl
+... | just noneV         = refl
+
+suK : Val → Maybe Val
+suK (natV m) = just (natV (suc m))
+suK _        = nothing
+
+ev-su-unfold : ∀ fuel prog env t →
+               ev fuel prog env (Su t) ≡ (ev fuel prog env t >>= suK)
+ev-su-unfold fuel prog env t with ev fuel prog env t
+... | nothing            = refl
+... | just (natV _)      = refl
+... | just ttV           = refl
+... | just (pairV _ _)   = refl
+... | just (conV _ _ _)  = refl
+... | just erasedV       = refl
+... | just (wordV _ _)   = refl
+... | just (boolV _)     = refl
+... | just (someV _)     = refl
+... | just noneV         = refl
+
 ------------------------------------------------------------------------
--- Structural A-normal form grammar (`IsAtom`, `InComp`, `InTail`),
--- mirroring `Muro.IR.Anf` (`lib/muro/ir/anf.ex`).
+-- Structural A-normal form grammar (`IsAtom`, `InComp`, `InTail`).
 ------------------------------------------------------------------------
 
 data IsAtom : Term → Set where
@@ -219,7 +268,8 @@ mutual
     aat∷  : ∀ {c ns b as} → InTail b → AllArmTail as → AllArmTail (arm c ns b ∷ as)
 
 ------------------------------------------------------------------------
--- Flattening `Let` over an already-normalized `InTail` RHS.
+-- Flattening `Let` over an already-normalized `InTail` RHS, factored
+-- via `flatLet-live` and `flatLet-base`.
 ------------------------------------------------------------------------
 
 flatLet : String → Layout → IRGrade → Term → Term → Term
@@ -232,45 +282,74 @@ flatLet x lay g (Letp ya yb e v2) body =
 flatLet x lay g comp body =
   Let x lay g comp body
 
+NotLet : Term → Set
+NotLet c =
+  (∀ {x l g v b} → c ≡ Let x l g v b → ⊥) ×
+  (∀ {a b e bd} → c ≡ Letp a b e bd → ⊥)
+
+inComp-notLet : ∀ {c} → InComp c → NotLet c
+inComp-notLet (icAtom atVar)  = (λ ()) , (λ ())
+inComp-notLet (icAtom atZe)   = (λ ()) , (λ ())
+inComp-notLet (icAtom atTt)   = (λ ()) , (λ ())
+inComp-notLet (icAtom atCon)  = (λ ()) , (λ ())
+inComp-notLet (icAtom atWrd)  = (λ ()) , (λ ())
+inComp-notLet icAbort         = (λ ()) , (λ ())
+inComp-notLet (icSu _)        = (λ ()) , (λ ())
+inComp-notLet (icPair _ _)    = (λ ()) , (λ ())
+inComp-notLet (icCon _)       = (λ ()) , (λ ())
+inComp-notLet (icWrd _)       = (λ ()) , (λ ())
+inComp-notLet (icCall _)      = (λ ()) , (λ ())
+inComp-notLet (icUncons _)    = (λ ()) , (λ ())
+inComp-notLet (icStream _ _)  = (λ ()) , (λ ())
+inComp-notLet (icMatch _ _)   = (λ ()) , (λ ())
+
+flatLet-live : ∀ x lay g y {ly} gy vy v2 body →
+               ly ≢ erasedL →
+               flatLet x lay g (Let y ly gy vy v2) body
+               ≡ Let y ly gy vy (flatLet x lay g v2 body)
+flatLet-live _ _ _ _ {erasedL}     _ _ _ _ neq = ⊥-elim (neq refl)
+flatLet-live _ _ _ _ {natL}        _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {unitL}       _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {opaqueL}     _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {pairL _ _}   _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {streamL _}   _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {dataL _}     _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {u8L}         _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {u32L}        _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {u64L}        _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {i64L}        _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {wboolL}      _ _ _ _ _   = refl
+flatLet-live _ _ _ _ {optL _}      _ _ _ _ _   = refl
+
+flatLet-base : ∀ x lay g {c} body →
+               NotLet c →
+               flatLet x lay g c body ≡ Let x lay g c body
+flatLet-base _ _ _ {Let _ _ _ _ _} _ (nl , _)  = ⊥-elim (nl refl)
+flatLet-base _ _ _ {Letp _ _ _ _}  _ (_ , nlp) = ⊥-elim (nlp refl)
+flatLet-base _ _ _ {Var _}         _ _         = refl
+flatLet-base _ _ _ {Ze}            _ _         = refl
+flatLet-base _ _ _ {Tt}            _ _         = refl
+flatLet-base _ _ _ {Abort}         _ _         = refl
+flatLet-base _ _ _ {Su _}          _ _         = refl
+flatLet-base _ _ _ {Pair _ _}      _ _         = refl
+flatLet-base _ _ _ {Con _ _ _}     _ _         = refl
+flatLet-base _ _ _ {Wrd _ _ _}     _ _         = refl
+flatLet-base _ _ _ {Call _ _}      _ _         = refl
+flatLet-base _ _ _ {Uncons _}      _ _         = refl
+flatLet-base _ _ _ {Stream _ _ _}  _ _         = refl
+flatLet-base _ _ _ {Match _ _}     _ _         = refl
+
 flatLet-inTail : ∀ {x lay g rhs body} →
                  lay ≢ erasedL → InTail rhs → InTail body →
                  InTail (flatLet x lay g rhs body)
-flatLet-inTail {x} {lay} {g} {body = body} lay≢ (itComp {c} ic) ib = go c ic
-  where
-  go : ∀ c → InComp c → InTail (flatLet x lay g c body)
-  go (Var _)         ic = itLet lay≢ ic ib
-  go Ze              ic = itLet lay≢ ic ib
-  go Tt              ic = itLet lay≢ ic ib
-  go Abort           ic = itLet lay≢ ic ib
-  go (Su _)          ic = itLet lay≢ ic ib
-  go (Pair _ _)      ic = itLet lay≢ ic ib
-  go (Con _ _ _)     ic = itLet lay≢ ic ib
-  go (Wrd _ _ _)     ic = itLet lay≢ ic ib
-  go (Call _ _)      ic = itLet lay≢ ic ib
-  go (Uncons _)      ic = itLet lay≢ ic ib
-  go (Stream _ _ _)  ic = itLet lay≢ ic ib
-  go (Match _ _)     ic = itLet lay≢ ic ib
-  go (Let _ _ _ _ _) (icAtom ())
-  go (Letp _ _ _ _)  (icAtom ())
+flatLet-inTail {x} {lay} {g} {body = body} lay≢ (itComp ic) ib
+  rewrite flatLet-base x lay g body (inComp-notLet ic) =
+  itLet lay≢ ic ib
 flatLet-inTail lay≢ (itErased ir2) ib =
   itErased (flatLet-inTail lay≢ ir2 ib)
-flatLet-inTail {x} {lay} {g} {body = body} lay≢ (itLet {y} {ly} {gy} {vy} {v2} ly≢ ic ir2) ib =
-  go ly ly≢
-  where
-  go : ∀ ly → (ly≢ : ly ≢ erasedL) → InTail (flatLet x lay g (Let y ly gy vy v2) body)
-  go erasedL     neq = ⊥-elim (neq refl)
-  go natL        neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go unitL       neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go opaqueL     neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go (pairL _ _) neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go (streamL _) neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go (dataL _)   neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go u8L         neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go u32L        neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go u64L        neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go i64L        neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go wboolL      neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
-  go (optL _)    neq = itLet neq ic (flatLet-inTail lay≢ ir2 ib)
+flatLet-inTail {x} {lay} {g} {body = body} lay≢ (itLet {x = y} {g = gy} {c = vy} {b = v2} ly≢ ic ir2) ib
+  rewrite flatLet-live x lay g y gy vy v2 body ly≢ =
+  itLet ly≢ ic (flatLet-inTail lay≢ ir2 ib)
 flatLet-inTail lay≢ (itLetp ia ir2) ib =
   itLetp ia (flatLet-inTail lay≢ ir2 ib)
 
@@ -344,7 +423,7 @@ mutual
   anf ren n (Stream seed caps step) =
     let items , acaps , n₁ = anfCaps ren n caps
         itemS , aseed , n₂ = anfOne ren n₁ seed
-    in wrapOps (items ++L (itemS ∷ [])) (Stream aseed acaps step) , n₂
+    in wrapOps (items ++ (itemS ∷ [])) (Stream aseed acaps step) , n₂
   anf ren n (Match s arms) =
     let item  , as    , n₁ = anfOne ren n s
         arms′ , n₂         = anfArms ren n₁ arms
@@ -401,7 +480,59 @@ anfProg : List Fun → List Fun
 anfProg = map anfFun
 
 ------------------------------------------------------------------------
--- Structural postcondition: `anf` always produces valid `InTail` terms.
+-- Single-point view of `anfOne`: ready source atom vs. bound operand.
+------------------------------------------------------------------------
+
+data RenBelow (bound : ℕ) : Ren → Set where
+  rb[] : RenBelow bound []
+  rb∷  : ∀ {x k r} → k < bound → RenBelow bound r → RenBelow bound ((x , k) ∷ r)
+
+data AtomBounded (lim : ℕ) : Term → Set where
+  abUnbound : AtomBounded lim (Var unboundSym)
+  abAnf     : ∀ {k} → k < lim → AtomBounded lim (Var (aName k))
+  abZe      : AtomBounded lim Ze
+  abTt      : AtomBounded lim Tt
+  abCon     : ∀ {d c} → AtomBounded lim (Con d c [])
+  abWrd     : ∀ {lay op} → AtomBounded lim (Wrd lay op [])
+
+renVar-bounded : ∀ {n ren} → RenBelow n ren → ∀ x → AtomBounded n (Var (renVar ren x))
+renVar-bounded rb[]         _ = abUnbound
+renVar-bounded (rb∷ {x = y} k<n rb) x with x ≟ y
+... | yes _ = abAnf k<n
+... | no  _ = renVar-bounded rb x
+
+data AnfOneView (ren : Ren) (n : ℕ) (t : Term) : Set where
+  aovReady : ∀ {at} →
+             IsAtom at →
+             at ≡ proj₁ (anf ren n t) →
+             (RenBelow n ren → AtomBounded n at) →
+             anfOne ren n t ≡ (opReady at , at , n) →
+             AnfOneView ren n t
+  aovBind  : let t′ , n₁ = anf ren n t
+             in anfOne ren n t ≡ (opBind t′ n₁ , Var (aName n₁) , suc n₁) →
+             AnfOneView ren n t
+
+viewAnfOne : ∀ ren n t → AnfOneView ren n t
+viewAnfOne ren n (Var x)            = aovReady atVar refl (λ rb → renVar-bounded rb x) refl
+viewAnfOne _   _ Ze                 = aovReady atZe  refl (λ _ → abZe)  refl
+viewAnfOne _   _ Tt                 = aovReady atTt  refl (λ _ → abTt)  refl
+viewAnfOne _   _ (Con _ _ [])       = aovReady atCon refl (λ _ → abCon) refl
+viewAnfOne _   _ (Wrd _ _ [])       = aovReady atWrd refl (λ _ → abWrd) refl
+viewAnfOne _   _ (Con _ _ (_ ∷ _))  = aovBind refl
+viewAnfOne _   _ (Wrd _ _ (_ ∷ _))  = aovBind refl
+viewAnfOne _   _ (Let _ _ _ _ _)    = aovBind refl
+viewAnfOne _   _ (Letp _ _ _ _)     = aovBind refl
+viewAnfOne _   _ (Su _)             = aovBind refl
+viewAnfOne _   _ (Pair _ _)         = aovBind refl
+viewAnfOne _   _ (Call _ _)         = aovBind refl
+viewAnfOne _   _ (Uncons _)         = aovBind refl
+viewAnfOne _   _ Abort              = aovBind refl
+viewAnfOne _   _ (Stream _ _ _)     = aovBind refl
+viewAnfOne _   _ (Match _ _)        = aovBind refl
+
+------------------------------------------------------------------------
+-- Structural postcondition: `anf` always produces `InTail` terms
+-- (`anf-inTail`, `anfFun-inTail`, `anfProg-inTail`).
 ------------------------------------------------------------------------
 
 data ValidOps : List OpItem → Set where
@@ -409,7 +540,7 @@ data ValidOps : List OpItem → Set where
   voReady : ∀ {a ops} → ValidOps ops → ValidOps (opReady a ∷ ops)
   voBind  : ∀ {rhs k ops} → InTail rhs → ValidOps ops → ValidOps (opBind rhs k ∷ ops)
 
-validOps-++ : ∀ {xs ys} → ValidOps xs → ValidOps ys → ValidOps (xs ++L ys)
+validOps-++ : ∀ {xs ys} → ValidOps xs → ValidOps ys → ValidOps (xs ++ ys)
 validOps-++ vo[]           vy = vy
 validOps-++ (voReady vx)   vy = voReady (validOps-++ vx vy)
 validOps-++ (voBind ir vx) vy = voBind ir (validOps-++ vx vy)
@@ -460,30 +591,17 @@ mutual
         vos , ias = anfOne-wf ren n₁ seed
     in wrapOps-inTail (validOps-++ voc vos) (itComp (icStream ias acs))
   anf-wf ren n (Match s arms) =
-    let vo  , ias  = anfOne-wf ren n s
+    let vo , ias = anfOne-wf ren n s
         n₁ = proj₂ (proj₂ (anfOne ren n s))
-        aas        = anfArms-wf ren n₁ arms
+        aas = anfArms-wf ren n₁ arms
     in wrapOps-inTail vo (itComp (icMatch ias aas))
 
   anfOne-wf : ∀ ren n t →
               let item , at , _ = anfOne ren n t
               in ValidOps (item ∷ []) × IsAtom at
-  anfOne-wf _   _ (Var _)            = voReady vo[] , atVar
-  anfOne-wf _   _ Ze                 = voReady vo[] , atZe
-  anfOne-wf _   _ Tt                 = voReady vo[] , atTt
-  anfOne-wf _   _ (Con _ _ [])       = voReady vo[] , atCon
-  anfOne-wf _   _ (Wrd _ _ [])       = voReady vo[] , atWrd
-  anfOne-wf ren n (Con d c (a ∷ as)) = voBind (anf-wf ren n (Con d c (a ∷ as))) vo[] , atVar
-  anfOne-wf ren n (Wrd l o (a ∷ as)) = voBind (anf-wf ren n (Wrd l o (a ∷ as))) vo[] , atVar
-  anfOne-wf ren n (Let x l g v b)    = voBind (anf-wf ren n (Let x l g v b)) vo[] , atVar
-  anfOne-wf ren n (Letp a b e bd)    = voBind (anf-wf ren n (Letp a b e bd)) vo[] , atVar
-  anfOne-wf ren n (Su t)             = voBind (anf-wf ren n (Su t)) vo[] , atVar
-  anfOne-wf ren n (Pair a b)         = voBind (anf-wf ren n (Pair a b)) vo[] , atVar
-  anfOne-wf ren n (Call f ts)        = voBind (anf-wf ren n (Call f ts)) vo[] , atVar
-  anfOne-wf ren n (Uncons t)         = voBind (anf-wf ren n (Uncons t)) vo[] , atVar
-  anfOne-wf ren n Abort              = voBind (anf-wf ren n Abort) vo[] , atVar
-  anfOne-wf ren n (Stream s cs st)   = voBind (anf-wf ren n (Stream s cs st)) vo[] , atVar
-  anfOne-wf ren n (Match s arms)     = voBind (anf-wf ren n (Match s arms)) vo[] , atVar
+  anfOne-wf ren n t with viewAnfOne ren n t
+  ... | aovReady ia _ _ eq rewrite eq = voReady vo[] , ia
+  ... | aovBind eq         rewrite eq = voBind (anf-wf ren n t) vo[] , atVar
 
   anfList-wf : ∀ ren n ts →
                let items , ats , _ = anfList ren n ts
@@ -515,6 +633,15 @@ mutual
 anf-inTail : ∀ t → InTail (anfTerm t)
 anf-inTail t = anf-wf [] 0 t
 
+anfFun-inTail : ∀ f → InTail (Fun.body (anfFun f))
+anfFun-inTail (fn _ _ ps _ body) =
+  let ren , _ , n₀ = anfParams [] 0 ps
+  in anf-wf ren n₀ body
+
+anfProg-inTail : ∀ prog → All (λ f → InTail (Fun.body f)) (anfProg prog)
+anfProg-inTail []       = all[]
+anfProg-inTail (f ∷ fs) = anfFun-inTail f ∷ₐ anfProg-inTail fs
+
 ------------------------------------------------------------------------
 -- Counter monotonicity and spine binder bounds (`SpineRange`).
 ------------------------------------------------------------------------
@@ -529,10 +656,7 @@ data SpineRange (lo hi : ℕ) : Term → Set where
   srLetp   : ∀ {ja jb e v2} → lo ≤ ja → ja < hi → lo ≤ jb → jb < hi →
              SpineRange lo hi v2 →
              SpineRange lo hi (Letp (aName ja) (aName jb) e v2)
-  srBase   : ∀ {c} →
-             (∀ {x l g v b} → c ≡ Let x l g v b → ⊥) →
-             (∀ {a b e body} → c ≡ Letp a b e body → ⊥) →
-             SpineRange lo hi c
+  srBase   : ∀ {c} → NotLet c → SpineRange lo hi c
 
 spineRange-weaken : ∀ {lo₁ hi₁ lo₂ hi₂ t} →
                     lo₂ ≤ lo₁ → hi₁ ≤ hi₂ →
@@ -544,7 +668,7 @@ spineRange-weaken wlo whi (srLet ly≢ lo≤j j<hi sr) =
 spineRange-weaken wlo whi (srLetp lo≤a a<hi lo≤b b<hi sr) =
   srLetp (≤-trans wlo lo≤a) (≤-trans a<hi whi) (≤-trans wlo lo≤b) (≤-trans b<hi whi)
          (spineRange-weaken wlo whi sr)
-spineRange-weaken _ _ (srBase nl nlp) = srBase nl nlp
+spineRange-weaken _ _ (srBase nl) = srBase nl
 
 flatLet-range : ∀ {j lo hi lay g rhs body} →
                 lay ≢ erasedL →
@@ -554,47 +678,15 @@ flatLet-range : ∀ {j lo hi lay g rhs body} →
                 SpineRange lo hi (flatLet (aName j) lay g rhs body)
 flatLet-range lay≢ lo≤j j<hi (srErased lo≤k k<hi srR) srB =
   srErased lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-flatLet-range {j} {lo} {hi} {lay} {g} {body = body} lay≢ lo≤j j<hi
-              (srLet {k} {ly} {gy} {vy} {v2} ly≢ lo≤k k<hi srR) srB =
-  go ly ly≢
-  where
-  go : ∀ ly → ly ≢ erasedL → SpineRange lo hi (flatLet (aName j) lay g (Let (aName k) ly gy vy v2) body)
-  go erasedL     neq = ⊥-elim (neq refl)
-  go natL        neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go unitL       neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go opaqueL     neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go (pairL _ _) neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go (streamL _) neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go (dataL _)   neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go u8L         neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go u32L        neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go u64L        neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go i64L        neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go wboolL      neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-  go (optL _)    neq = srLet neq lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
+flatLet-range {j} {lay = lay} {g = g} {body = body} lay≢ lo≤j j<hi
+              (srLet {k} {gy = gy} {vy} {v2} ly≢ lo≤k k<hi srR) srB
+  rewrite flatLet-live (aName j) lay g (aName k) gy vy v2 body ly≢ =
+  srLet ly≢ lo≤k k<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
 flatLet-range lay≢ lo≤j j<hi (srLetp lo≤a a<hi lo≤b b<hi srR) srB =
   srLetp lo≤a a<hi lo≤b b<hi (flatLet-range lay≢ lo≤j j<hi srR srB)
-flatLet-range {j} {lo} {hi} {lay} {g} {body = body} lay≢ lo≤j j<hi (srBase {c} nl nlp) srB =
-  go c nl nlp
-  where
-  go : ∀ c →
-       (∀ {x l g′ v b} → c ≡ Let x l g′ v b → ⊥) →
-       (∀ {a b e bd} → c ≡ Letp a b e bd → ⊥) →
-       SpineRange lo hi (flatLet (aName j) lay g c body)
-  go (Let _ _ _ _ _) nl _   = ⊥-elim (nl refl)
-  go (Letp _ _ _ _)  _  nlp = ⊥-elim (nlp refl)
-  go (Var _)         _  _   = srLet lay≢ lo≤j j<hi srB
-  go Ze              _  _   = srLet lay≢ lo≤j j<hi srB
-  go Tt              _  _   = srLet lay≢ lo≤j j<hi srB
-  go Abort           _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Su _)          _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Pair _ _)      _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Con _ _ _)     _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Wrd _ _ _)     _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Call _ _)      _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Uncons _)      _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Stream _ _ _)  _  _   = srLet lay≢ lo≤j j<hi srB
-  go (Match _ _)     _  _   = srLet lay≢ lo≤j j<hi srB
+flatLet-range {j} {lay = lay} {g = g} {body = body} lay≢ lo≤j j<hi (srBase nl) srB
+  rewrite flatLet-base (aName j) lay g body nl =
+  srLet lay≢ lo≤j j<hi srB
 
 data OpsRange (lo hi : ℕ) : List OpItem → Set where
   or[]    : OpsRange lo hi []
@@ -614,7 +706,7 @@ opsRange-weaken wlo whi (orBind lo≤k k<hi sr r) =
 
 opsRange-++ : ∀ {lo mid hi xs ys} →
               lo ≤ mid → mid ≤ hi →
-              OpsRange lo mid xs → OpsRange mid hi ys → OpsRange lo hi (xs ++L ys)
+              OpsRange lo mid xs → OpsRange mid hi ys → OpsRange lo hi (xs ++ ys)
 opsRange-++ lo≤mid _      or[]                     ry = opsRange-weaken lo≤mid ≤-refl ry
 opsRange-++ lo≤mid mid≤hi (orReady rx)             ry = orReady (opsRange-++ lo≤mid mid≤hi rx ry)
 opsRange-++ _      mid≤hi (orBind lo≤k k<mid sr rx) ry =
@@ -639,10 +731,10 @@ mutual
   anf-range : ∀ ren n t →
               let t′ , n′ = anf ren n t
               in n ≤ n′ × SpineRange n n′ t′
-  anf-range _   _ (Var _) = ≤-refl , srBase (λ ()) (λ ())
-  anf-range _   _ Ze      = ≤-refl , srBase (λ ()) (λ ())
-  anf-range _   _ Tt      = ≤-refl , srBase (λ ()) (λ ())
-  anf-range _   _ Abort   = ≤-refl , srBase (λ ()) (λ ())
+  anf-range _   _ (Var _) = ≤-refl , srBase ((λ ()) , (λ ()))
+  anf-range _   _ Ze      = ≤-refl , srBase ((λ ()) , (λ ()))
+  anf-range _   _ Tt      = ≤-refl , srBase ((λ ()) , (λ ()))
+  anf-range _   _ Abort   = ≤-refl , srBase ((λ ()) , (λ ()))
   anf-range ren n (Let x lay g v body) with isErasedLay lay
   ... | yes _ =
     let n+1≤n′ , srB = anf-range ((x , n) ∷ ren) (suc n) body
@@ -670,78 +762,45 @@ mutual
                  (spineRange-weaken (≤-trans n≤n₁ (m≤n⇒m≤1+n (m≤n⇒m≤1+n ≤-refl))) ≤-refl srB))
   anf-range ren n (Su t) =
     let n≤n₁ , orT = anfOne-range ren n t
-    in n≤n₁ , wrapOps-range orT (srBase (λ ()) (λ ()))
+    in n≤n₁ , wrapOps-range orT (srBase ((λ ()) , (λ ())))
   anf-range ren n (Pair a b) =
     let n≤n₁  , orA = anfOne-range ren n a
         n₁ = proj₂ (proj₂ (anfOne ren n a))
         n₁≤n₂ , orB = anfOne-range ren n₁ b
     in ≤-trans n≤n₁ n₁≤n₂
-     , wrapOps-range (opsRange-++ n≤n₁ n₁≤n₂ orA orB) (srBase (λ ()) (λ ()))
+     , wrapOps-range (opsRange-++ n≤n₁ n₁≤n₂ orA orB) (srBase ((λ ()) , (λ ())))
   anf-range ren n (Con d c ts) =
     let n≤n₁ , orTs = anfList-range ren n ts
-    in n≤n₁ , wrapOps-range orTs (srBase (λ ()) (λ ()))
+    in n≤n₁ , wrapOps-range orTs (srBase ((λ ()) , (λ ())))
   anf-range ren n (Wrd lay op ts) =
     let n≤n₁ , orTs = anfList-range ren n ts
-    in n≤n₁ , wrapOps-range orTs (srBase (λ ()) (λ ()))
+    in n≤n₁ , wrapOps-range orTs (srBase ((λ ()) , (λ ())))
   anf-range ren n (Call fname ts) =
     let n≤n₁ , orTs = anfList-range ren n ts
-    in n≤n₁ , wrapOps-range orTs (srBase (λ ()) (λ ()))
+    in n≤n₁ , wrapOps-range orTs (srBase ((λ ()) , (λ ())))
   anf-range ren n (Uncons t) =
     let n≤n₁ , orT = anfOne-range ren n t
-    in n≤n₁ , wrapOps-range orT (srBase (λ ()) (λ ()))
+    in n≤n₁ , wrapOps-range orT (srBase ((λ ()) , (λ ())))
   anf-range ren n (Stream seed caps step) =
     let n≤n₁  , orC = anfCaps-range ren n caps
         n₁ = proj₂ (proj₂ (anfCaps ren n caps))
         n₁≤n₂ , orS = anfOne-range ren n₁ seed
     in ≤-trans n≤n₁ n₁≤n₂
-     , wrapOps-range (opsRange-++ n≤n₁ n₁≤n₂ orC orS) (srBase (λ ()) (λ ()))
+     , wrapOps-range (opsRange-++ n≤n₁ n₁≤n₂ orC orS) (srBase ((λ ()) , (λ ())))
   anf-range ren n (Match s arms) =
     let n≤n₁  , orS = anfOne-range ren n s
         n₁ = proj₂ (proj₂ (anfOne ren n s))
         n₁≤n₂       = anfArms-≤ ren n₁ arms
     in ≤-trans n≤n₁ n₁≤n₂
-     , wrapOps-range (opsRange-weaken ≤-refl n₁≤n₂ orS) (srBase (λ ()) (λ ()))
+     , wrapOps-range (opsRange-weaken ≤-refl n₁≤n₂ orS) (srBase ((λ ()) , (λ ())))
 
   anfOne-range : ∀ ren n t →
                  let item , _ , n′ = anfOne ren n t
                  in n ≤ n′ × OpsRange n n′ (item ∷ [])
-  anfOne-range _   _ (Var _)            = ≤-refl , orReady or[]
-  anfOne-range _   _ Ze                 = ≤-refl , orReady or[]
-  anfOne-range _   _ Tt                 = ≤-refl , orReady or[]
-  anfOne-range _   _ (Con _ _ [])       = ≤-refl , orReady or[]
-  anfOne-range _   _ (Wrd _ _ [])       = ≤-refl , orReady or[]
-  anfOne-range ren n (Con d c (a ∷ as)) =
-    let n≤n₁ , sr = anf-range ren n (Con d c (a ∷ as))
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Wrd l o (a ∷ as)) =
-    let n≤n₁ , sr = anf-range ren n (Wrd l o (a ∷ as))
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Let x l g v b) =
-    let n≤n₁ , sr = anf-range ren n (Let x l g v b)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Letp a b e bd) =
-    let n≤n₁ , sr = anf-range ren n (Letp a b e bd)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Su t) =
-    let n≤n₁ , sr = anf-range ren n (Su t)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Pair a b) =
-    let n≤n₁ , sr = anf-range ren n (Pair a b)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Call f ts) =
-    let n≤n₁ , sr = anf-range ren n (Call f ts)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Uncons t) =
-    let n≤n₁ , sr = anf-range ren n (Uncons t)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n Abort =
-    let n≤n₁ , sr = anf-range ren n Abort
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Stream s cs st) =
-    let n≤n₁ , sr = anf-range ren n (Stream s cs st)
-    in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
-  anfOne-range ren n (Match s arms) =
-    let n≤n₁ , sr = anf-range ren n (Match s arms)
+  anfOne-range ren n t with viewAnfOne ren n t
+  ... | aovReady _ _ _ eq rewrite eq = ≤-refl , orReady or[]
+  ... | aovBind eq        rewrite eq =
+    let n≤n₁ , sr = anf-range ren n t
     in ≤-trans n≤n₁ (m≤n⇒m≤1+n ≤-refl) , orBind n≤n₁ (n<1+n _) sr or[]
 
   anfList-range : ∀ ren n ts →
@@ -817,10 +876,6 @@ pres-push : ∀ {lim j v e} → lim ≤ j → OnlyAnf e →
 pres-push {j = j} {v = v} {e = e} lim≤j oa = mkPres oa (oa∷ {k = j} oa)
   (λ {k} k<lim → elook-skip {x = aName k} {y = aName j} {v = v} {e = e} (aName-sep {m = k} {n = j} (≤-trans k<lim lim≤j)))
 
-data RenBelow (bound : ℕ) : Ren → Set where
-  rb[] : RenBelow bound []
-  rb∷  : ∀ {x k r} → k < bound → RenBelow bound r → RenBelow bound ((x , k) ∷ r)
-
 renBelow-weaken : ∀ {b₁ b₂ r} → b₁ ≤ b₂ → RenBelow b₁ r → RenBelow b₂ r
 renBelow-weaken _ rb[]         = rb[]
 renBelow-weaken w (rb∷ k<b rb) = rb∷ (≤-trans k<b w) (renBelow-weaken w rb)
@@ -877,15 +932,6 @@ envRel-bind {bound} {j} {ren} {src} {anfE} x v b≤j (mkEnvRel oa rb agr) = mkEn
   ... | yes _ = elook-hit {x = aName j} {v = v} {e = anfE}
   ... | no  _ = trans (elook-skip {x = renVar ren s} {y = aName j} {v = v} {e = anfE} (renVar-lt-neq b≤j rb s)) (agr s)
 
--- Bounded atoms: evaluate identically across any `PreservesBelow` growth.
-data AtomBounded (lim : ℕ) : Term → Set where
-  abUnbound : AtomBounded lim (Var unboundSym)
-  abAnf     : ∀ {k} → k < lim → AtomBounded lim (Var (aName k))
-  abZe      : AtomBounded lim Ze
-  abTt      : AtomBounded lim Tt
-  abCon     : ∀ {d c} → AtomBounded lim (Con d c [])
-  abWrd     : ∀ {lay op} → AtomBounded lim (Wrd lay op [])
-
 atomBounded-weaken : ∀ {m lim at} → m ≤ lim → AtomBounded m at → AtomBounded lim at
 atomBounded-weaken _ abUnbound   = abUnbound
 atomBounded-weaken w (abAnf k<m) = abAnf (≤-trans k<m w)
@@ -894,31 +940,12 @@ atomBounded-weaken _ abTt        = abTt
 atomBounded-weaken _ abCon       = abCon
 atomBounded-weaken _ abWrd       = abWrd
 
-renVar-bounded : ∀ {n ren} → RenBelow n ren → ∀ x → AtomBounded n (Var (renVar ren x))
-renVar-bounded rb[]         _ = abUnbound
-renVar-bounded (rb∷ {x = y} k<n rb) x with x ≟ y
-... | yes _ = abAnf k<n
-... | no  _ = renVar-bounded rb x
-
 anfOne-bounded : ∀ {n ren} (t : Term) → RenBelow n ren →
                  let _ , at , n₁ = anfOne ren n t
                  in AtomBounded n₁ at
-anfOne-bounded (Var x)            rb = renVar-bounded rb x
-anfOne-bounded Ze                 _  = abZe
-anfOne-bounded Tt                 _  = abTt
-anfOne-bounded (Con _ _ [])       _  = abCon
-anfOne-bounded (Wrd _ _ [])       _  = abWrd
-anfOne-bounded (Con _ _ (_ ∷ _))  _  = abAnf (n<1+n _)
-anfOne-bounded (Wrd _ _ (_ ∷ _))  _  = abAnf (n<1+n _)
-anfOne-bounded (Let _ _ _ _ _)    _  = abAnf (n<1+n _)
-anfOne-bounded (Letp _ _ _ _)     _  = abAnf (n<1+n _)
-anfOne-bounded (Su _)             _  = abAnf (n<1+n _)
-anfOne-bounded (Pair _ _)         _  = abAnf (n<1+n _)
-anfOne-bounded (Call _ _)         _  = abAnf (n<1+n _)
-anfOne-bounded (Uncons _)         _  = abAnf (n<1+n _)
-anfOne-bounded Abort              _  = abAnf (n<1+n _)
-anfOne-bounded (Stream _ _ _)     _  = abAnf (n<1+n _)
-anfOne-bounded (Match _ _)        _  = abAnf (n<1+n _)
+anfOne-bounded {n} {ren} t rb with viewAnfOne ren n t
+... | aovReady _ _ bnd eq rewrite eq = bnd rb
+... | aovBind eq          rewrite eq = abAnf (n<1+n _)
 
 ev-atomBounded-pres : ∀ {lim at e₁ e₂} (fuel : ℕ) (prog : List Fun) →
                       AtomBounded lim at →
@@ -945,86 +972,51 @@ ev-flatLet : ∀ {lo hi k lay g rhs body} (fuel : ℕ) (prog : List Fun) (e₀ :
              (∀ val e₁ → PreservesBelow lo e₀ e₁ →
               ev fuel prog ((aName k , val) ∷ e₁) body ≡ K val) →
              ev fuel prog e₀ (flatLet (aName k) lay g rhs body)
-             ≡ bindOpt (ev fuel prog e₀ rhs) K
+             ≡ (ev fuel prog e₀ rhs >>= K)
 ev-flatLet fuel prog e₀ K lay≢ lo≤k (srErased {j} lo≤j _ srR) oa₀ cont =
   ev-flatLet fuel prog (_ ∷ e₀) K lay≢ lo≤k srR (oa∷ {k = j} oa₀)
     (λ val e₁ p → cont val e₁ (pres-trans (pres-push {j = j} lo≤j oa₀) p))
-ev-flatLet {lo} {hi} {k} {lay} {g} {body = body} fuel prog e₀ K lay≢ lo≤k
-           (srLet {j} {ly} {gy} {vy} {v2} ly≢ lo≤j _ srR) oa₀ cont =
-  go ly ly≢
-  where
-  stepBody : ∀ ly → ly ≢ erasedL →
-             ev fuel prog e₀ (Let (aName j) ly gy vy (flatLet (aName k) lay g v2 body))
-             ≡ bindOpt (ev fuel prog e₀ (Let (aName j) ly gy vy v2)) K
-  stepBody ly neq rewrite ev-let-live fuel prog e₀ (aName j) ly gy vy (flatLet (aName k) lay g v2 body) neq
-                        | ev-let-live fuel prog e₀ (aName j) ly gy vy v2 neq with ev fuel prog e₀ vy
-  ... | nothing = refl
-  ... | just vyVal =
-    ev-flatLet fuel prog ((aName j , vyVal) ∷ e₀) K lay≢ lo≤k srR (oa∷ {k = j} oa₀)
-      (λ val e₁ p → cont val e₁ (pres-trans (pres-push {j = j} lo≤j oa₀) p))
-
-  go : ∀ ly → ly ≢ erasedL →
-       ev fuel prog e₀ (flatLet (aName k) lay g (Let (aName j) ly gy vy v2) body)
-       ≡ bindOpt (ev fuel prog e₀ (Let (aName j) ly gy vy v2)) K
-  go erasedL     neq = ⊥-elim (neq refl)
-  go natL        neq = stepBody natL        neq
-  go unitL       neq = stepBody unitL       neq
-  go opaqueL     neq = stepBody opaqueL     neq
-  go (pairL _ _) neq = stepBody (pairL _ _) neq
-  go (streamL _) neq = stepBody (streamL _) neq
-  go (dataL _)   neq = stepBody (dataL _)   neq
-  go u8L         neq = stepBody u8L         neq
-  go u32L        neq = stepBody u32L        neq
-  go u64L        neq = stepBody u64L        neq
-  go i64L        neq = stepBody i64L        neq
-  go wboolL      neq = stepBody wboolL      neq
-  go (optL _)    neq = stepBody (optL _)    neq
-ev-flatLet fuel prog e₀ K lay≢ lo≤k (srLetp {ja} {jb} {e} {v2} lo≤a _ lo≤b _ srR) oa₀ cont
+ev-flatLet {lo} {k = k} {lay = lay} {g = g} {body = body} fuel prog e₀ K lay≢ lo≤k
+           (srLet {j} {ly} {gy} {vy} {v2} ly≢ lo≤j _ srR) oa₀ cont
+  rewrite flatLet-live (aName k) lay g (aName j) gy vy v2 body ly≢
+        | ev-let-live fuel prog e₀ (aName j) ly gy vy (flatLet (aName k) lay g v2 body) ly≢
+        | ev-let-live fuel prog e₀ (aName j) ly gy vy v2 ly≢
+  with ev fuel prog e₀ vy
+... | nothing = refl
+... | just vyVal =
+  ev-flatLet fuel prog ((aName j , vyVal) ∷ e₀) K lay≢ lo≤k srR (oa∷ {k = j} oa₀)
+    (λ val e₁ p → cont val e₁ (pres-trans (pres-push {j = j} lo≤j oa₀) p))
+ev-flatLet {lo} {k = k} {lay = lay} {g = g} {body = body} fuel prog e₀ K lay≢ lo≤k
+           (srLetp {ja} {jb} {e} {v2} lo≤a _ lo≤b _ srR) oa₀ cont
+  rewrite ev-letp-unfold fuel prog e₀ (aName ja) (aName jb) e (flatLet (aName k) lay g v2 body)
+        | ev-letp-unfold fuel prog e₀ (aName ja) (aName jb) e v2
   with ev fuel prog e₀ e
-... | nothing       = refl
-... | just (natV _) = refl
-... | just ttV      = refl
-... | just (conV _ _ _) = refl
-... | just erasedV  = refl
-... | just (wordV _ _) = refl
-... | just (boolV _)   = refl
-... | just (someV _)   = refl
-... | just noneV       = refl
-... | just (pairV va vb) =
-  let p₁ = pres-push {j = ja} {v = va} lo≤a oa₀
-      p₂ = pres-push {j = jb} {v = vb} lo≤b (oa∷ {k = ja} oa₀)
-  in ev-flatLet fuel prog ((aName jb , vb) ∷ (aName ja , va) ∷ e₀) K lay≢ lo≤k srR
-       (oa∷ {k = jb} (oa∷ {k = ja} oa₀))
-       (λ val e₁ p → cont val e₁ (pres-trans (pres-trans p₁ p₂) p))
-ev-flatLet {lo} {hi} {k} {lay} {g} {body = body} fuel prog e₀ K lay≢ lo≤k (srBase {c} nl nlp) oa₀ cont =
-  go c nl nlp
+... | nothing = refl
+... | just val = step val
   where
-  baseStep : ∀ c →
-             ev fuel prog e₀ (Let (aName k) lay g c body)
-             ≡ bindOpt (ev fuel prog e₀ c) K
-  baseStep c rewrite ev-let-live fuel prog e₀ (aName k) lay g c body lay≢ with ev fuel prog e₀ c
-  ... | nothing  = refl
-  ... | just val = cont val e₀ (pres-refl oa₀)
-
-  go : ∀ c →
-       (∀ {x l g′ v b} → c ≡ Let x l g′ v b → ⊥) →
-       (∀ {a b e bd} → c ≡ Letp a b e bd → ⊥) →
-       ev fuel prog e₀ (flatLet (aName k) lay g c body)
-       ≡ bindOpt (ev fuel prog e₀ c) K
-  go (Let _ _ _ _ _) nl _   = ⊥-elim (nl refl)
-  go (Letp _ _ _ _)  _  nlp = ⊥-elim (nlp refl)
-  go (Var _)         _  _   = baseStep _
-  go Ze              _  _   = baseStep _
-  go Tt              _  _   = baseStep _
-  go Abort           _  _   = baseStep _
-  go (Su _)          _  _   = baseStep _
-  go (Pair _ _)      _  _   = baseStep _
-  go (Con _ _ _)     _  _   = baseStep _
-  go (Wrd _ _ _)     _  _   = baseStep _
-  go (Call _ _)      _  _   = baseStep _
-  go (Uncons _)      _  _   = baseStep _
-  go (Stream _ _ _)  _  _   = baseStep _
-  go (Match _ _)     _  _   = baseStep _
+  step : ∀ v →
+         letpK fuel prog e₀ (aName ja) (aName jb) (flatLet (aName k) lay g v2 body) v
+         ≡ (letpK fuel prog e₀ (aName ja) (aName jb) v2 v >>= K)
+  step (pairV va vb) =
+    let p₁ = pres-push {j = ja} {v = va} lo≤a oa₀
+        p₂ = pres-push {j = jb} {v = vb} lo≤b (oa∷ {k = ja} oa₀)
+    in ev-flatLet fuel prog ((aName jb , vb) ∷ (aName ja , va) ∷ e₀) K lay≢ lo≤k srR
+         (oa∷ {k = jb} (oa∷ {k = ja} oa₀))
+         (λ val′ e₁ p → cont val′ e₁ (pres-trans (pres-trans p₁ p₂) p))
+  step (natV _)     = refl
+  step ttV          = refl
+  step (conV _ _ _) = refl
+  step erasedV      = refl
+  step (wordV _ _)  = refl
+  step (boolV _)    = refl
+  step (someV _)    = refl
+  step noneV        = refl
+ev-flatLet {k = k} {lay = lay} {g = g} {body = body} fuel prog e₀ K lay≢ _ (srBase {c} nl) oa₀ cont
+  rewrite flatLet-base (aName k) lay g body nl
+        | ev-let-live fuel prog e₀ (aName k) lay g c body lay≢
+  with ev fuel prog e₀ c
+... | nothing  = refl
+... | just val = cont val e₀ (pres-refl oa₀)
 
 -- Any `wrapOps` wrapping a body that evaluates to `nothing` in every
 -- `PreservesBelow lo` extension also evaluates to `nothing`.
@@ -1045,10 +1037,10 @@ ev-wrapOps-nothing {lo} fuel prog e₀ (orBind {rhs} {k} {ops} lo≤k _ sr ro) o
          in ev-wrapOps-nothing fuel prog ((aName k , val) ∷ e₁) ro (oa∷ {k = k} oa₁)
               (λ e₂ p₂ →
                 failB e₂ (pres-trans p₁ (pres-trans pPush (pres-mono (≤-trans lo≤k (m≤n⇒m≤1+n ≤-refl)) p₂))))))
-    (bindOpt-nothing (ev fuel prog e₀ rhs))
+    (>>=-nothing (ev fuel prog e₀ rhs))
 
 resolve-anf : ∀ prog name →
-              resolve (anfProg prog) name ≡ bindOpt (resolve prog name) (λ f → just (anfFun f))
+              resolve (anfProg prog) name ≡ (resolve prog name >>= λ f → just (anfFun f))
 resolve-anf []       _    = refl
 resolve-anf (f ∷ fs) name with resolve fs name | resolve-anf fs name
 ... | just _  | eq rewrite eq = refl
@@ -1102,59 +1094,26 @@ ev-anfOne : ∀ {ren n src} (t : Term) (fuel : ℕ) (prog : List Fun) (e₀ : En
              ev fuel (anfProg prog) e₁ body ≡ nothing) →
             let item , _ , _ = anfOne ren n t
             in ev fuel (anfProg prog) e₀ (wrapOps (item ∷ []) body)
-               ≡ bindOpt (ev fuel prog src t) K
-ev-anfOne {ren} {n} {src} t fuel prog e₀ body K rel ihT contOk contFail = go t refl
-  where
-  readyStep : ∀ (u : Term) → u ≡ t →
-              let _ , at , _ = anfOne ren n t in
-              at ≡ proj₁ (anf ren n t) →
-              ev fuel (anfProg prog) e₀ body ≡ bindOpt (ev fuel prog src t) K
-  readyStep _ _ eqAt with ev fuel prog src t
-  ... | nothing =
-    contFail e₀ (pres-refl (EnvRel.oaAnf rel))
-      (trans (cong (ev fuel (anfProg prog) e₀) eqAt) (ihT e₀ rel))
-  ... | just val =
-    contOk val e₀ (pres-refl (EnvRel.oaAnf rel))
-      (trans (cong (ev fuel (anfProg prog) e₀) eqAt) (ihT e₀ rel))
-
-  bindStep : let t′ , n₁ = anf ren n t in
-             (∀ val e₁ → PreservesBelow n e₀ e₁ →
-              ev fuel (anfProg prog) e₁ (Var (aName n₁)) ≡ just val →
-              ev fuel (anfProg prog) e₁ body ≡ K val) →
-             ev fuel (anfProg prog) e₀ (flatLet (aName n₁) opaqueL affineG t′ body)
-             ≡ bindOpt (ev fuel prog src t) K
-  bindStep okC =
-    let n≤n₁ , srT = anf-range ren n t
-        n₁ = proj₂ (anf ren n t)
-    in trans
-         (ev-flatLet {lo = n} {hi = n₁} {k = n₁} fuel (anfProg prog) e₀ K (λ ()) n≤n₁ srT
-            (EnvRel.oaAnf rel)
-            (λ val e₁ p →
-              okC val ((aName n₁ , val) ∷ e₁)
-                (pres-trans p (pres-push {j = n₁} n≤n₁ (PreservesBelow.oa2 p)))
-                (elook-hit {x = aName n₁} {v = val} {e = e₁})))
-         (cong (λ m → bindOpt m K) (ihT e₀ rel))
-
-  go : ∀ (u : Term) → u ≡ t →
-       let item , _ , _ = anfOne ren n u
-       in ev fuel (anfProg prog) e₀ (wrapOps (item ∷ []) body)
-          ≡ bindOpt (ev fuel prog src t) K
-  go (Var _)            refl = readyStep _ refl refl
-  go Ze                 refl = readyStep _ refl refl
-  go Tt                 refl = readyStep _ refl refl
-  go (Con _ _ [])       refl = readyStep _ refl refl
-  go (Wrd _ _ [])       refl = readyStep _ refl refl
-  go (Con _ _ (_ ∷ _))  refl = bindStep contOk
-  go (Wrd _ _ (_ ∷ _))  refl = bindStep contOk
-  go (Let _ _ _ _ _)    refl = bindStep contOk
-  go (Letp _ _ _ _)     refl = bindStep contOk
-  go (Su _)             refl = bindStep contOk
-  go (Pair _ _)         refl = bindStep contOk
-  go (Call _ _)         refl = bindStep contOk
-  go (Uncons _)         refl = bindStep contOk
-  go Abort              refl = bindStep contOk
-  go (Stream _ _ _)     refl = bindStep contOk
-  go (Match _ _)        refl = bindStep contOk
+               ≡ (ev fuel prog src t >>= K)
+ev-anfOne {ren} {n} {src} t fuel prog e₀ body K rel ihT contOk contFail with viewAnfOne ren n t
+... | aovReady _ eqAt _ eq rewrite eq with ev fuel prog src t
+...   | nothing =
+        contFail e₀ (pres-refl (EnvRel.oaAnf rel))
+          (trans (cong (ev fuel (anfProg prog) e₀) eqAt) (ihT e₀ rel))
+...   | just val =
+        contOk val e₀ (pres-refl (EnvRel.oaAnf rel))
+          (trans (cong (ev fuel (anfProg prog) e₀) eqAt) (ihT e₀ rel))
+ev-anfOne {ren} {n} {src} t fuel prog e₀ body K rel ihT contOk _ | aovBind eq rewrite eq =
+  let n≤n₁ , srT = anf-range ren n t
+      n₁ = proj₂ (anf ren n t)
+  in trans
+       (ev-flatLet {lo = n} {hi = n₁} {k = n₁} fuel (anfProg prog) e₀ K (λ ()) n≤n₁ srT
+          (EnvRel.oaAnf rel)
+          (λ val e₁ p →
+            contOk val ((aName n₁ , val) ∷ e₁)
+              (pres-trans p (pres-push {j = n₁} n≤n₁ (PreservesBelow.oa2 p)))
+              (elook-hit {x = aName n₁} {v = val} {e = e₁})))
+       (cong (λ m → m >>= K) (ihT e₀ rel))
 
 -- Stepping an entire operand list `anfList` around `body`.
 data AllAnfIH (fuel : ℕ) (prog : List Fun) (src : Env) : List Term → Set where
@@ -1179,7 +1138,7 @@ ev-anfList : ∀ {ren n src} (ts : List Term) (fuel : ℕ) (prog : List Fun)
               ev fuel (anfProg prog) e₁ body ≡ nothing) →
              let items , _ , _ = anfList ren n ts
              in ev fuel (anfProg prog) e₀ (wrapOps items body)
-                ≡ bindOpt (evList fuel prog src ts) K
+                ≡ (evList fuel prog src ts >>= K)
 ev-anfList [] fuel prog e₀ body K rel aih[] contOk _ =
   contOk [] e₀ (pres-refl (EnvRel.oaAnf rel)) refl
 ev-anfList {ren} {n} {src} (t ∷ ts) fuel prog e₀ body K rel (aih∷ ihT ihTs) contOk contFail =
@@ -1192,7 +1151,7 @@ ev-anfList {ren} {n} {src} (t ∷ ts) fuel prog e₀ body K rel (aih∷ ihT ihTs
        (cong (ev fuel (anfProg prog) e₀) (wrapOps-cons item items body))
        (trans
          (ev-anfOne t fuel prog e₀ (wrapOps items body)
-          (λ v → bindOpt (evList fuel prog src ts) (λ vs → K (v ∷ vs)))
+          (λ v → evList fuel prog src ts >>= λ vs → K (v ∷ vs))
           rel
           (ihT ren n)
           (λ v e₁ p₁ eqAt →
@@ -1219,6 +1178,7 @@ ev-anfList {ren} {n} {src} (t ∷ ts) fuel prog e₀ body K rel (aih∷ ihT ihTs
   wrapOps-cons : ∀ it its bd → wrapOps (it ∷ its) bd ≡ wrapOps (it ∷ []) (wrapOps its bd)
   wrapOps-cons (opReady _)  _ _ = refl
   wrapOps-cons (opBind _ _) _ _ = refl
+
   consEvOk : ∀ f pr env x xs v vs →
              ev f pr env x ≡ just v → evList f pr env xs ≡ just vs →
              evList f pr env (x ∷ xs) ≡ just (v ∷ vs)
@@ -1234,9 +1194,9 @@ ev-anfList {ren} {n} {src} (t ∷ ts) fuel prog e₀ body K rel (aih∷ ihT ihTs
                 evList f pr env (x ∷ xs) ≡ nothing
   consEvFailL f pr env x xs eq₁ rewrite eq₁ = refl
 
-  evListUnfold : ∀ f pr env x xs ( fnK : List Val → Maybe Val ) →
-                 bindOpt (evList f pr env (x ∷ xs)) fnK
-                 ≡ bindOpt (ev f pr env x) (λ v → bindOpt (evList f pr env xs) (λ vs → fnK (v ∷ vs)))
+  evListUnfold : ∀ f pr env x xs (fnK : List Val → Maybe Val) →
+                 (evList f pr env (x ∷ xs) >>= fnK)
+                 ≡ (ev f pr env x >>= λ v → evList f pr env xs >>= λ vs → fnK (v ∷ vs))
   evListUnfold f pr env x xs fnK with ev f pr env x
   ... | nothing = refl
   ... | just _ with evList f pr env xs
@@ -1279,7 +1239,7 @@ private
           in ihBody ren n₀ src′ anfE′ body rel′
 
 ------------------------------------------------------------------------
--- Main evaluator equivalence across all 13 `Term` constructors and
+-- Main evaluator equivalence across all 14 `Term` constructors and
 -- function calls, structural on `(fuel , t)`.
 ------------------------------------------------------------------------
 
@@ -1300,9 +1260,9 @@ mutual
     ev-anf fuel prog ((x , n) ∷ ren) (suc n) ((x , erasedV) ∷ src) ((aName n , erasedV) ∷ anfE)
       body (envRel-bind x erasedV ≤-refl rel)
   ... | no lay≢ =
-    let n₁    = proj₂ (anf ren n v)
+    let n₁ = proj₂ (anf ren n v)
         n≤n₁ , srV = anf-range ren n v
-        K     = λ val → ev fuel prog ((x , val) ∷ src) body
+        K = λ val → ev fuel prog ((x , val) ∷ src) body
     in trans
          (ev-flatLet {lo = n} {hi = n₁} {k = n₁} fuel (anfProg prog) anfE K lay≢ n≤n₁ srV
             (EnvRel.oaAnf rel)
@@ -1311,7 +1271,7 @@ mutual
                 ((x , val) ∷ src) ((aName n₁ , val) ∷ e₁) body
                 (envRel-bind x val n≤n₁ (envRel-pres rel p))))
          (trans
-            (cong (λ m → bindOpt m K) (ev-anf fuel prog ren n src anfE v rel))
+            (cong (λ m → m >>= K) (ev-anf fuel prog ren n src anfE v rel))
             (sym (ev-let-live fuel prog src x lay g v body lay≢)))
 
   ev-anf fuel prog ren n src anfE (Letp xa xb e body) rel =
@@ -1319,96 +1279,66 @@ mutual
         n≤n₁ = proj₁ (anfOne-range ren n e)
         body′ = proj₁ (anf ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁)) body)
     in trans
-         (ev-anfOne e fuel prog anfE (Letp (aName n₁) (aName (suc n₁)) ae body′) K rel
+         (ev-anfOne e fuel prog anfE (Letp (aName n₁) (aName (suc n₁)) ae body′)
+            (letpK fuel prog src xa xb body) rel
             (λ e₁ r₁ → ev-anf fuel prog ren n src e₁ e r₁)
             (λ val e₁ p₁ eqAt → stepLetp ae n₁ n≤n₁ val e₁ p₁ eqAt)
             (λ e₁ _ eqFail → failLetp ae n₁ body′ e₁ eqFail))
-         (sym unfoldLetp)
+         (sym (ev-letp-unfold fuel prog src xa xb e body))
     where
-    K : Val → Maybe Val
-    K (pairV va vb) = ev fuel prog ((xb , vb) ∷ (xa , va) ∷ src) body
-    K _             = nothing
-
     stepLetp : ∀ ae n₁ → n ≤ n₁ → ∀ val e₁ → PreservesBelow n anfE e₁ →
                ev fuel (anfProg prog) e₁ ae ≡ just val →
                ev fuel (anfProg prog) e₁
                  (Letp (aName n₁) (aName (suc n₁)) ae
                    (proj₁ (anf ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁)) body)))
-               ≡ K val
-    stepLetp ae n₁ n≤n₁ (pairV va vb) e₁ p₁ eqAt rewrite eqAt =
-      ev-anf fuel prog ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁))
-        ((xb , vb) ∷ (xa , va) ∷ src)
-        ((aName (suc n₁) , vb) ∷ (aName n₁ , va) ∷ e₁)
-        body
-        (envRel-bind xb vb ≤-refl
-           (envRel-bind xa va ≤-refl
-              (envRel-weaken n≤n₁ (envRel-pres rel p₁))))
-    stepLetp _ _ _ (natV _)    e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ ttV         e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ (conV _ _ _) e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ erasedV     e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ (wordV _ _) e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ (boolV _)   e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ (someV _)   e₁ _ eqAt rewrite eqAt = refl
-    stepLetp _ _ _ noneV       e₁ _ eqAt rewrite eqAt = refl
+               ≡ letpK fuel prog src xa xb body val
+    stepLetp ae n₁ n≤n₁ val e₁ p₁ eqAt
+      rewrite ev-letp-unfold fuel (anfProg prog) e₁ (aName n₁) (aName (suc n₁)) ae
+                (proj₁ (anf ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁)) body))
+            | eqAt = step val
+      where
+      step : ∀ v →
+             letpK fuel (anfProg prog) e₁ (aName n₁) (aName (suc n₁))
+               (proj₁ (anf ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁)) body)) v
+             ≡ letpK fuel prog src xa xb body v
+      step (pairV va vb) =
+        ev-anf fuel prog ((xb , suc n₁) ∷ (xa , n₁) ∷ ren) (suc (suc n₁))
+          ((xb , vb) ∷ (xa , va) ∷ src)
+          ((aName (suc n₁) , vb) ∷ (aName n₁ , va) ∷ e₁)
+          body
+          (envRel-bind xb vb ≤-refl
+             (envRel-bind xa va ≤-refl
+                (envRel-weaken n≤n₁ (envRel-pres rel p₁))))
+      step (natV _)     = refl
+      step ttV          = refl
+      step (conV _ _ _) = refl
+      step erasedV      = refl
+      step (wordV _ _)  = refl
+      step (boolV _)    = refl
+      step (someV _)    = refl
+      step noneV        = refl
 
     failLetp : ∀ ae n₁ body′ e₁ → ev fuel (anfProg prog) e₁ ae ≡ nothing →
                ev fuel (anfProg prog) e₁ (Letp (aName n₁) (aName (suc n₁)) ae body′) ≡ nothing
-    failLetp _ _ _ e₁ eqFail rewrite eqFail = refl
-
-    unfoldLetp : ev fuel prog src (Letp xa xb e body) ≡ bindOpt (ev fuel prog src e) K
-    unfoldLetp with ev fuel prog src e
-    ... | nothing          = refl
-    ... | just (pairV _ _) = refl
-    ... | just (natV _)    = refl
-    ... | just ttV         = refl
-    ... | just (conV _ _ _) = refl
-    ... | just erasedV     = refl
-    ... | just (wordV _ _) = refl
-    ... | just (boolV _)   = refl
-    ... | just (someV _)   = refl
-    ... | just noneV       = refl
+    failLetp ae n₁ body′ e₁ eqFail
+      rewrite ev-letp-unfold fuel (anfProg prog) e₁ (aName n₁) (aName (suc n₁)) ae body′
+            | eqFail = refl
 
   ev-anf fuel prog ren n src anfE (Su t) rel =
     let _ , at , _ = anfOne ren n t
     in trans
-         (ev-anfOne t fuel prog anfE (Su at) K rel
+         (ev-anfOne t fuel prog anfE (Su at) suK rel
             (λ e₁ r₁ → ev-anf fuel prog ren n src e₁ t r₁)
             (λ val e₁ _ eqAt → stepSu at val e₁ eqAt)
             (λ e₁ _ eqFail → failSu at e₁ eqFail))
-         (sym unfoldSu)
+         (sym (ev-su-unfold fuel prog src t))
     where
-    K : Val → Maybe Val
-    K (natV m) = just (natV (suc m))
-    K _        = nothing
-
     stepSu : ∀ at val e₁ → ev fuel (anfProg prog) e₁ at ≡ just val →
-             ev fuel (anfProg prog) e₁ (Su at) ≡ K val
-    stepSu _ (natV _)    e₁ eqAt rewrite eqAt = refl
-    stepSu _ ttV         e₁ eqAt rewrite eqAt = refl
-    stepSu _ (pairV _ _) e₁ eqAt rewrite eqAt = refl
-    stepSu _ (conV _ _ _) e₁ eqAt rewrite eqAt = refl
-    stepSu _ erasedV     e₁ eqAt rewrite eqAt = refl
-    stepSu _ (wordV _ _) e₁ eqAt rewrite eqAt = refl
-    stepSu _ (boolV _)   e₁ eqAt rewrite eqAt = refl
-    stepSu _ (someV _)   e₁ eqAt rewrite eqAt = refl
-    stepSu _ noneV       e₁ eqAt rewrite eqAt = refl
+             ev fuel (anfProg prog) e₁ (Su at) ≡ suK val
+    stepSu at val e₁ eqAt rewrite ev-su-unfold fuel (anfProg prog) e₁ at | eqAt = refl
 
     failSu : ∀ at e₁ → ev fuel (anfProg prog) e₁ at ≡ nothing → ev fuel (anfProg prog) e₁ (Su at) ≡ nothing
-    failSu _ e₁ eqFail rewrite eqFail = refl
-
-    unfoldSu : ev fuel prog src (Su t) ≡ bindOpt (ev fuel prog src t) K
-    unfoldSu with ev fuel prog src t
-    ... | nothing          = refl
-    ... | just (natV _)    = refl
-    ... | just ttV         = refl
-    ... | just (pairV _ _) = refl
-    ... | just (conV _ _ _) = refl
-    ... | just erasedV     = refl
-    ... | just (wordV _ _) = refl
-    ... | just (boolV _)   = refl
-    ... | just (someV _)   = refl
-    ... | just noneV       = refl
+    failSu at e₁ eqFail rewrite ev-su-unfold fuel (anfProg prog) e₁ at | eqFail = refl
 
   ev-anf fuel prog ren n src anfE (Pair a b) rel =
     let _ , aa , n₁ = anfOne ren n a
@@ -1428,16 +1358,10 @@ mutual
     stepPair : ∀ aa ab vs e₁ → evList fuel (anfProg prog) e₁ (aa ∷ ab ∷ []) ≡ just vs →
                ev fuel (anfProg prog) e₁ (Pair aa ab) ≡ K vs
     stepPair aa ab vs e₁ eq with ev fuel (anfProg prog) e₁ aa
-    ... | nothing = ⊥-elim (noEq eq)
-      where
-      noEq : ∀ {A : Set} {z : A} → nothing ≡ just z → ⊥
-      noEq ()
+    ... | nothing = ⊥-elim (nothing≢just eq)
     ... | just va with ev fuel (anfProg prog) e₁ ab
-    ...   | nothing = ⊥-elim (noEq eq)
-      where
-      noEq : ∀ {A : Set} {z : A} → nothing ≡ just z → ⊥
-      noEq ()
-    ...   | just vb rewrite sym (just-inj′ eq) = refl
+    ...   | nothing = ⊥-elim (nothing≢just eq)
+    ...   | just vb rewrite sym (just-injective eq) = refl
 
     failPair : ∀ aa ab e₁ → evList fuel (anfProg prog) e₁ (aa ∷ ab ∷ []) ≡ nothing →
                ev fuel (anfProg prog) e₁ (Pair aa ab) ≡ nothing
@@ -1445,12 +1369,9 @@ mutual
     ... | nothing = refl
     ... | just _ with ev fuel (anfProg prog) e₁ ab
     ...   | nothing = refl
-    ...   | just _  = ⊥-elim (noEq eq)
-      where
-      noEq : ∀ {A : Set} {z : A} → just z ≡ nothing → ⊥
-      noEq ()
+    ...   | just _  = ⊥-elim (just≢nothing eq)
 
-    unfoldPair : ev fuel prog src (Pair a b) ≡ bindOpt (evList fuel prog src (a ∷ b ∷ [])) K
+    unfoldPair : ev fuel prog src (Pair a b) ≡ (evList fuel prog src (a ∷ b ∷ []) >>= K)
     unfoldPair with ev fuel prog src a
     ... | nothing = refl
     ... | just _ with ev fuel prog src b
@@ -1475,7 +1396,7 @@ mutual
               ev fuel (anfProg prog) e₁ (Con d c ats) ≡ nothing
     failCon _ _ eq rewrite eq = refl
 
-    unfoldCon : ∀ f pr env xs → ev f pr env (Con d c xs) ≡ bindOpt (evList f pr env xs) (λ vs → just (conV d c vs))
+    unfoldCon : ∀ f pr env xs → ev f pr env (Con d c xs) ≡ (evList f pr env xs >>= λ vs → just (conV d c vs))
     unfoldCon f pr env xs with evList f pr env xs
     ... | nothing = refl
     ... | just _  = refl
@@ -1498,7 +1419,7 @@ mutual
               ev fuel (anfProg prog) e₁ (Wrd lay op ats) ≡ nothing
     failWrd _ _ eq rewrite eq = refl
 
-    unfoldWrd : ∀ f pr env xs → ev f pr env (Wrd lay op xs) ≡ bindOpt (evList f pr env xs) (stepW op)
+    unfoldWrd : ∀ f pr env xs → ev f pr env (Wrd lay op xs) ≡ (evList f pr env xs >>= stepW op)
     unfoldWrd f pr env xs with evList f pr env xs
     ... | nothing = refl
     ... | just _  = refl
@@ -1531,7 +1452,7 @@ mutual
                ev (suc fuel) (anfProg prog) e₁ (Call fname ats) ≡ nothing
     failCall _ _ eq rewrite eq = refl
 
-    unfoldCall : ∀ f pr env xs → ev (suc f) pr env (Call fname xs) ≡ bindOpt (evList (suc f) pr env xs) (invoke f pr fname)
+    unfoldCall : ∀ f pr env xs → ev (suc f) pr env (Call fname xs) ≡ (evList (suc f) pr env xs >>= invoke f pr fname)
     unfoldCall f pr env xs with evList (suc f) pr env xs
     ... | nothing = refl
     ... | just _  = refl
@@ -1560,7 +1481,7 @@ mutual
         n≤n₁  , _          = anfOne-range ren n s
         arms′ , _          = anfArms ren n₁ arms
         K : Val → Maybe Val
-        K v = bindOpt (shape v) (λ tf → evArms fuel prog src arms (proj₁ tf) (proj₂ tf))
+        K v = shape v >>= λ tf → evArms fuel prog src arms (proj₁ tf) (proj₂ tf)
     in trans
          (ev-anfOne s fuel prog anfE (Match as arms′) K rel
             (λ e₁ r₁ → ev-anf fuel prog ren n src e₁ s r₁)
@@ -1571,7 +1492,7 @@ mutual
     stepMatch : ∀ as n₁ → n ≤ n₁ → ∀ v e₁ → PreservesBelow n anfE e₁ →
                 ev fuel (anfProg prog) e₁ as ≡ just v →
                 ev fuel (anfProg prog) e₁ (Match as (proj₁ (anfArms ren n₁ arms)))
-                ≡ bindOpt (shape v) (λ tf → evArms fuel prog src arms (proj₁ tf) (proj₂ tf))
+                ≡ (shape v >>= λ tf → evArms fuel prog src arms (proj₁ tf) (proj₂ tf))
     stepMatch _ n₁ n≤n₁ v e₁ p₁ eqAs rewrite eqAs with shape v
     ... | nothing          = refl
     ... | just (tag , fs)  =
@@ -1584,7 +1505,7 @@ mutual
 
     unfoldMatch : ∀ f pr env tm ars →
                   ev f pr env (Match tm ars)
-                  ≡ bindOpt (ev f pr env tm) (λ v → bindOpt (shape v) (λ tf → evArms f pr env ars (proj₁ tf) (proj₂ tf)))
+                  ≡ (ev f pr env tm >>= λ v → shape v >>= λ tf → evArms f pr env ars (proj₁ tf) (proj₂ tf))
     unfoldMatch f pr env tm ars with ev f pr env tm
     ... | nothing = refl
     ... | just v with shape v
@@ -1624,8 +1545,14 @@ anf-ev-closed fuel prog t =
   ev-anf fuel prog [] 0 [] [] t (mkEnvRel oa[] rb[] (λ _ → refl))
 
 ------------------------------------------------------------------------
--- Compositional multi-pass Tower:
+-- Single-step big-step Tower packaging:
 --   `Core 0`  ←(elabSpan)─  `Muro.IR`  ←(anfSpan)─  `Muro.IR (InTail)`
+--
+-- Each system takes one step (`term → value`). `coreToAnfSpan`
+-- instantiates `prog = []` (where `toIR-closed` holds even at
+-- `efuel = 0`) and packages the two directions of
+-- `trans (anf-ev-closed efuel [] ir) (toIR-closed …)` over terminating,
+-- elaboratable `Core 0` terms.
 ------------------------------------------------------------------------
 
 CoreState : Set
@@ -1660,8 +1587,8 @@ data AnfStep (efuel : ℕ) (prog : List Fun) : AnfState → AnfState → Set whe
 AnfIRSys : ℕ → List Fun → Sys
 AnfIRSys efuel prog = mkSys AnfState (AnfStep efuel prog)
 
--- Layer 1: Elaboration span `IRSys efuel [] ⇀ CoreSys σ` over elaborated
--- value-producing `Core 0` terms and values.
+-- Layer 1: Elaboration span `IRSys efuel [] ⇀ CoreSys σ` over
+-- terminating, elaboratable `Core 0` terms and values.
 data ElabObs (σ : Sig) (k : ℕ) : Set where
   eoTerm : (t : Core 0) (ir : Term) →
            termOf (elaborate σ k [] ⌈ t ⌉) ≡ ok ir →
@@ -1683,12 +1610,10 @@ elabSpan σ k efuel = mkSpan
   (mkMor (λ { (eoTerm t _ _ _) → inj₁ t ; (eoVal v) → inj₂ v })
          (λ { (eoStep eqS _) → oneStep (coreEval eqS) }))
 
--- Many source terms may elaborate to the same erased IR term (`ForwardSim`
--- and `Complete` handle many-to-one spans directly!).
 elabSpan-forwardSim : ∀ {σ k efuel} → ForwardSim (elabSpan σ k efuel)
 elabSpan-forwardSim {σ} {k} {efuel} {o₁ = eoTerm t ir okE (v , eqS)} (irEval {v = v₂} eqIR) =
   let eqIR₀ = toIR-closed σ t k efuel v ir eqS okE
-      v≡v₂  = just-inj′ (trans (sym eqIR₀) eqIR)
+      v≡v₂  = just-injective (trans (sym eqIR₀) eqIR)
   in eoVal v₂ , oneStep (eoStep (trans eqS (cong just v≡v₂)) eqIR) , refl
 
 elabSpan-complete : ∀ {σ k efuel} → Complete (elabSpan σ k efuel)
@@ -1697,6 +1622,9 @@ elabSpan-complete {σ} {k} {efuel} {o₁ = eoTerm t ir okE _} (coreEval {v = v} 
   in eoVal v , oneStep (eoStep eqS eqIR) , refl
 
 -- Layer 2: ANF pass span `AnfIRSys efuel prog ⇀ IRSys efuel prog`.
+-- Neither `ReflectsReach` nor `Observable` holds here: alpha-renaming
+-- is many-to-one, and terms not using `%k` names are not in the image
+-- of `anfTerm`.
 data AnfObs : Set where
   aoTerm : (ir : Term) → AnfObs
   aoVal  : Val → AnfObs
@@ -1722,25 +1650,7 @@ anfSpan-complete : ∀ {efuel prog} → Complete (anfSpan efuel prog)
 anfSpan-complete {o₁ = aoTerm ir} (irEval {v = v} eqIR) =
   aoVal v , oneStep (aoStep eqIR) , refl
 
--- Direct subtype span on closed pure IR (`prog = []`): every ANF state
--- is immediately observable (`FullLegC`, `ForwardSim`, `Complete`, and
--- `Observable` all hold!).
-anfSubSpan : (efuel : ℕ) → Span (AnfIRSys efuel []) (IRSys efuel [])
-anfSubSpan efuel = mkSpan
-  (AnfIRSys efuel [])
-  (mkMor (λ s → s) oneStep)
-  (mkMor (λ { (inj₁ (ir , _)) → inj₁ ir ; (inj₂ v) → inj₂ v })
-         (λ { (anfEval eq) → oneStep (irEval eq) }))
-
-anfSubSpan-full : ∀ {efuel} → FullLegC (anfSubSpan efuel)
-anfSubSpan-full p = p
-
-anfSubSpan-observable : ∀ {efuel} → Observable (anfSubSpan efuel)
-anfSubSpan-observable s = s , here
-
--- Composed 2-pass lowering tower (`Core 0 ⇀ Muro.IR ⇀ Muro.IR (ANF)`):
--- relational forward simulation and completeness follow directly by
--- vertical span composition (`Muro.Tower._∘ₛ_`)!
+-- Composed 2-pass span (`Core 0 ⇀ Muro.IR ⇀ Muro.IR (ANF)` at `prog = []`).
 coreToAnfSpan : (σ : Sig) (k efuel : ℕ) → Span (AnfIRSys efuel []) (CoreSys σ)
 coreToAnfSpan σ k efuel = anfSpan efuel [] ∘ₛ elabSpan σ k efuel
 
@@ -1749,4 +1659,3 @@ coreToAnf-forwardSim = forwardSim-comp anfSpan-forwardSim elabSpan-forwardSim
 
 coreToAnf-complete : ∀ {σ k efuel} → Complete (coreToAnfSpan σ k efuel)
 coreToAnf-complete = complete-comp anfSpan-complete elabSpan-complete
-

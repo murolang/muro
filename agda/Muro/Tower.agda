@@ -1,37 +1,46 @@
 ------------------------------------------------------------------------
--- Towers of implementations as spans of transition categories.
+-- Implementation spans over transition systems (`Sys` / `Path`).
 --
--- Adapted from Rideau's "Towers of Implementations" framework to
--- Muro's `--safe --without-K` transition-path kernel:
+-- Adapted from Rideau's "Towers of Implementations" to a `--safe
+-- --without-K` reachability kernel:
 --
 --   1. A computation layer (`Sys`) is a state space and step relation,
 --      generating the free path category (`Path`).
 --   2. A morphism (`Mor X Y`) maps states and sends steps in `X` to
---      execution paths in `Y`, preserving identity and path composition
---      functorially (`mapPath-++`).
+--      paths in `Y`, preserving path concatenation (`mapPath-++`).
 --   3. An implementation (`Span C A`) of an abstract system `A` by a
---      concrete system `C` is a span `C ← Apex → A` over observable
---      safe points (`Apex`).
+--      concrete system `C` is a span `C ← Apex → A` over safe points
+--      (`Apex`).
 --   4. Vertical composition (`S₂ ∘ₛ S₁ : Span C A` from `S₂ : Span C M`
---      and `S₁ : Span M A`) is the fibered product of safe-point states
---      over coherent middle states (`Sync.coh`). Observable I/O traces
---      or values are carried in `State` so state coherence equates them
---      without needing UIP/K on step proofs.
+--      and `S₁ : Span M A`) takes the fibered product of safe-point
+--      states over coherent middle states (`Sync.coh`). `SyncStep`
+--      imposes no equality between `aPath S₂ pathLo` and
+--      `cPath S₁ pathHi`, so `_∘ₛ_` composes reachability rather than
+--      path-level simulations; trace or value fidelity relies on
+--      carrying observable history or outcomes inside `State`
+--      (domain convention, not enforced by `Tower` itself).
 --
--- Composable properties proved here:
---   - `FullLegC`   (safe-point path soundness): `full-comp`
---   - `ForwardSim` (stepwise relational simulation, allowing stutter):
---                  `forwardSim-comp`
---   - `Complete`   (concrete realization of abstract transitions):
---                  `complete-comp`
---   - `Observable` ("climbing up the tower" from concrete execution to
---                  a safe point): `observable-comp`, requiring
---                  `Complete` of the lower layer
---   - `obs-alone-not-composable`: concrete 3-layer counterexample where
---      two `FullLegC` and `Observable` spans fail to compose into an
---      `Observable` span because the lower span is not `Complete`
---   - `climbUp` and `transfer-always`: generic trace lifting and safety
---      invariant transfer across any tower
+-- Properties and laws proved here:
+--   - `ReflectsReach`  (concrete paths between safe points yield apex
+--                       paths, with no section law `cPath ∘ rr ≡ id`):
+--                       `reflectsReach-comp`
+--   - `ForwardSim`     (one-step relational simulation requiring every
+--                       1-step concrete successor of a safe point to be
+--                       a safe point; rules out unobservable
+--                       intermediate states): `forwardSim-comp`
+--   - `ForwardSimObs`  (one-step simulation up to observable concrete
+--                       recovery, admitting non-safe intermediate
+--                       states): `forwardSim⇒forwardSimObs`,
+--                       `forwardSimObs-comp`
+--   - `Complete`       (abstract steps realize as apex paths):
+--                       `complete-comp`
+--   - `Observable`     (every concrete state reaches a safe point):
+--                       `observable-comp` (requires lower `Complete`),
+--                       with counterexample
+--                       `ObsCounterexample.obs-alone-not-composable`
+--   - `SpanEquiv`      (state-bijective span equivalence): `comp-idˡ`,
+--                       `comp-idʳ`, `comp-assoc`
+--   - `climbUp`, `transfer-always`, and `transfer-always-obs`
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -39,6 +48,7 @@
 module Muro.Tower where
 
 open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Nat.Base using (ℕ; zero; suc)
 open import Data.Product.Base using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.Unit.Base using (⊤; tt)
 open import Relation.Binary.PropositionalEquality.Core
@@ -63,6 +73,10 @@ data Path (S : Sys) : Sys.State S → Sys.State S → Set where
 
 oneStep : ∀ {S : Sys} {a b} → Sys.Step S a b → Path S a b
 oneStep st = st ∷ₚ here
+
+pathLen : ∀ {S : Sys} {a b} → Path S a b → ℕ
+pathLen here       = zero
+pathLen (_ ∷ₚ p)   = suc (pathLen p)
 
 _++ₚ_ : ∀ {S : Sys} {a b c} → Path S a b → Path S b c → Path S a c
 here       ++ₚ q = q
@@ -141,22 +155,43 @@ idSpan S = mkSpan S (idMor S) (idMor S)
 -- Implementation properties.
 ------------------------------------------------------------------------
 
--- Soundness on safe points: every concrete path between observable safe
--- points lifts to the apex (and hence maps functorially to `A` via `aPath`).
-FullLegC : ∀ {C A} → Span C A → Set
-FullLegC {C} S = ∀ {o₁ o₂} → Path C (cState S o₁) (cState S o₂) → Path (Span.Apex S) o₁ o₂
+-- Reachability reflection on safe points: if a concrete path exists
+-- between two safe points, an apex path exists between them (and hence
+-- an abstract path exists via `aPath`). There is no section law
+-- `cPath S (rr pc) ≡ pc`, so this is reachability-level soundness, not
+-- path-level fullness.
+ReflectsReach : ∀ {C A} → Span C A → Set
+ReflectsReach {C} S =
+  ∀ {o₁ o₂} → Path C (cState S o₁) (cState S o₂) → Path (Span.Apex S) o₁ o₂
 
-soundPath : ∀ {C A} (S : Span C A) → FullLegC S →
+soundPath : ∀ {C A} (S : Span C A) → ReflectsReach S →
             ∀ {o₁ o₂} → Path C (cState S o₁) (cState S o₂) →
             Path A (aState S o₁) (aState S o₂)
-soundPath S full pc = aPath S (full pc)
+soundPath S rr pc = aPath S (rr pc)
 
--- Relational forward simulation (covers non-injective simulations with
--- 0-or-more abstract steps, such as cone-of-influence and temporal spans).
+-- One-step relational forward simulation (allowing abstract stutter).
+-- Requires every 1-step concrete successor of a safe point to itself be
+-- a safe point (`cState S o₂ ≡ c₂`), so systems with non-safe
+-- intermediate states (such as two-phase latches) cannot satisfy it.
 ForwardSim : ∀ {C A} → Span C A → Set
 ForwardSim {C} S =
   ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
   Σ (Sys.State (Span.Apex S)) (λ o₂ → Path (Span.Apex S) o₁ o₂ × cState S o₂ ≡ c₂)
+
+-- Forward simulation up to observable recovery: a concrete step from a
+-- safe point lands in some `c₂` that recovers along a concrete path to
+-- a safe point `o₂` reachable from `o₁` in the apex. Admits non-safe
+-- intermediate states.
+ForwardSimObs : ∀ {C A} → Span C A → Set
+ForwardSimObs {C} S =
+  ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
+  Σ (Sys.State (Span.Apex S))
+    (λ o₂ → Path C c₂ (cState S o₂) × Path (Span.Apex S) o₁ o₂)
+
+forwardSim⇒forwardSimObs : ∀ {C A} {S : Span C A} → ForwardSim S → ForwardSimObs S
+forwardSim⇒forwardSimObs {C} fsim st =
+  let o₂ , p , eq = fsim st
+  in o₂ , subst (Path C _) (sym eq) here , p
 
 forwardPathAux : ∀ {C A} (S : Span C A) → ForwardSim S →
                  ∀ {o₁ c₁ c₂} → cState S o₁ ≡ c₁ → Path C c₁ c₂ →
@@ -195,18 +230,17 @@ liftPath : ∀ {C A} (S : Span C A) → Complete S →
            Σ (Sys.State (Span.Apex S)) (λ o₂ → Path (Span.Apex S) o₁ o₂ × aState S o₂ ≡ a₂)
 liftPath S comp = liftPathAux S comp refl
 
--- Observability ("climbing up the semantic tower"): every concrete
--- state can reach an observable safe point.
+-- Observability: every concrete state can reach a safe point.
 Observable : ∀ {C A} → Span C A → Set
 Observable {C} S = ∀ (c : StateC) → Σ (Sys.State (Span.Apex S)) (λ o → Path C c (cState S o))
   where
   StateC = Sys.State C
 
-id-full : ∀ {S} → FullLegC (idSpan S)
-id-full p = p
+id-reflectsReach : ∀ {S} → ReflectsReach (idSpan S)
+id-reflectsReach p = p
 
 id-forwardSim : ∀ {S} → ForwardSim (idSpan S)
-id-forwardSim {b} st = _ , oneStep st , refl
+id-forwardSim st = _ , oneStep st , refl
 
 id-complete : ∀ {S} → Complete (idSpan S)
 id-complete st = _ , oneStep st , refl
@@ -216,8 +250,10 @@ id-observable c = c , here
 
 ------------------------------------------------------------------------
 -- Vertical composition of spans (`S₂ ∘ₛ S₁ : Span C A`).
--- Fibered on safe-point states (`Sync.coh`); step-level trace fidelity
--- is enforced by carrying observable traces/outcomes inside `State`.
+--
+-- Fibered on safe-point states (`Sync.coh`). `SyncStep` does not equate
+-- `aPath S₂ pathLo` with `cPath S₁ pathHi`, so `_∘ₛ_` composes
+-- reachability over coherent safe-point states.
 ------------------------------------------------------------------------
 
 record Sync {C M A : Sys} (S₂ : Span C M) (S₁ : Span M A) : Set where
@@ -254,13 +290,13 @@ transportPath : ∀ {S : Sys} {a₁ a₂ b₁ b₂} →
                 a₁ ≡ b₁ → a₂ ≡ b₂ → Path S a₁ a₂ → Path S b₁ b₂
 transportPath refl refl p = p
 
-full-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
-            FullLegC S₂ → FullLegC S₁ → FullLegC (S₂ ∘ₛ S₁)
-full-comp {S₂ = S₂} {S₁ = S₁} full₂ full₁ {o₁ = sync lo₁ hi₁ coh₁} {o₂ = sync lo₂ hi₂ coh₂} pc =
-  let p₂  = full₂ pc
+reflectsReach-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
+                     ReflectsReach S₂ → ReflectsReach S₁ → ReflectsReach (S₂ ∘ₛ S₁)
+reflectsReach-comp {S₂ = S₂} {S₁ = S₁} rr₂ rr₁ {o₁ = sync lo₁ hi₁ coh₁} {o₂ = sync lo₂ hi₂ coh₂} pc =
+  let p₂  = rr₂ pc
       pm  = aPath S₂ p₂
       pm′ = transportPath coh₁ coh₂ pm
-      p₁  = full₁ pm′
+      p₁  = rr₁ pm′
   in oneStep (syncStep p₂ p₁)
 
 forwardSim-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
@@ -271,6 +307,17 @@ forwardSim-comp {M = M} {S₂ = S₂} {S₁ = S₁} sim₂ sim₁ {o₁ = sync l
       hi₂ , p₁ , eqM = forwardPath S₁ sim₁ pm
   in sync lo₂ hi₂ (sym eqM) , oneStep (syncStep p₂ p₁) , eqC
 
+forwardSimObs-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
+                     ForwardSimObs S₂ → Complete S₂ → ReflectsReach S₁ → Observable S₁ →
+                     ForwardSimObs (S₂ ∘ₛ S₁)
+forwardSimObs-comp {M = M} {S₂ = S₂} {S₁ = S₁} sim₂ comp₂ rr₁ obs₁ {o₁ = sync lo₁ hi₁ coh₁} stC =
+  let lo₂ , prec₂ , p₂ = sim₂ stC
+      pm  = subst (λ z → Path M z (aState S₂ lo₂)) coh₁ (aPath S₂ p₂)
+      hi₂ , pmRec = obs₁ (aState S₂ lo₂)
+      lo₃ , p₂′ , eqM = liftPath S₂ comp₂ pmRec
+      p₁  = rr₁ (pm ++ₚ pmRec)
+  in sync lo₃ hi₂ eqM , (prec₂ ++ₚ cPath S₂ p₂′) , oneStep (syncStep (p₂ ++ₚ p₂′) p₁)
+
 complete-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
                 Complete S₂ → Complete S₁ → Complete (S₂ ∘ₛ S₁)
 complete-comp {M = M} {S₂ = S₂} {S₁ = S₁} comp₂ comp₁ {o₁ = sync lo₁ hi₁ coh₁} stA =
@@ -279,9 +326,8 @@ complete-comp {M = M} {S₂ = S₂} {S₁ = S₁} comp₂ comp₁ {o₁ = sync l
       lo₂ , p₂ , eqM = liftPath S₂ comp₂ pm
   in sync lo₂ hi₂ eqM , oneStep (syncStep p₂ p₁) , eqA
 
--- Rideau's key composition theorem: observability composes vertically
--- across stacked implementations when the lower implementation is
--- complete (so the middle recovery path `pm` can be realized in `C`).
+-- Observability composes vertically across stacked spans when the lower
+-- span is `Complete` (so the upper recovery path `pm` lifts to `C`).
 observable-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
                   Observable S₂ → Complete S₂ → Observable S₁ →
                   Observable (S₂ ∘ₛ S₁)
@@ -293,22 +339,92 @@ observable-comp {S₂ = S₂} {S₁ = S₁} obs₂ comp₂ obs₁ c =
   in sync lo₂ hi eqM , (pc₁ ++ₚ pc₂)
 
 ------------------------------------------------------------------------
+-- Identity and associativity laws for `_∘ₛ_` (up to state-bijective
+-- span equivalence over fixed `C` and `A`).
+------------------------------------------------------------------------
+
+record SpanEquiv {C A : Sys} (S₁ S₂ : Span C A) : Set where
+  constructor mkSpanEquiv
+  field
+    to      : Mor (Span.Apex S₁) (Span.Apex S₂)
+    from    : Mor (Span.Apex S₂) (Span.Apex S₁)
+    to-c    : ∀ o → cState S₂ (Mor.onState to o) ≡ cState S₁ o
+    to-a    : ∀ o → aState S₂ (Mor.onState to o) ≡ aState S₁ o
+    from-c  : ∀ o → cState S₁ (Mor.onState from o) ≡ cState S₂ o
+    from-a  : ∀ o → aState S₁ (Mor.onState from o) ≡ aState S₂ o
+    from-to : ∀ o → Mor.onState from (Mor.onState to o) ≡ o
+    to-from : ∀ o → Mor.onState to (Mor.onState from o) ≡ o
+
+private
+  collapseLo : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} {s s′ : Sync S₂ S₁} →
+               Path (Span.Apex (S₂ ∘ₛ S₁)) s s′ →
+               Path (Span.Apex S₂) (Sync.lo s) (Sync.lo s′)
+  collapseLo here                    = here
+  collapseLo (syncStep pLo _ ∷ₚ rest) = pLo ++ₚ collapseLo rest
+
+  collapseHi : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} {s s′ : Sync S₂ S₁} →
+               Path (Span.Apex (S₂ ∘ₛ S₁)) s s′ →
+               Path (Span.Apex S₁) (Sync.hi s) (Sync.hi s′)
+  collapseHi here                    = here
+  collapseHi (syncStep _ pHi ∷ₚ rest) = pHi ++ₚ collapseHi rest
+
+comp-idˡ : ∀ {C A} (S : Span C A) → SpanEquiv (idSpan C ∘ₛ S) S
+comp-idˡ S = mkSpanEquiv
+  (mkMor Sync.hi SyncStep.pathHi)
+  (mkMor (λ o → sync (cState S o) o refl) (λ st → oneStep (syncStep (cPath S (oneStep st)) (oneStep st))))
+  (λ { (sync _ _ refl) → refl })
+  (λ _ → refl)
+  (λ _ → refl)
+  (λ _ → refl)
+  (λ { (sync _ _ refl) → refl })
+  (λ _ → refl)
+
+comp-idʳ : ∀ {C A} (S : Span C A) → SpanEquiv (S ∘ₛ idSpan A) S
+comp-idʳ S = mkSpanEquiv
+  (mkMor Sync.lo SyncStep.pathLo)
+  (mkMor (λ o → sync o (aState S o) refl) (λ st → oneStep (syncStep (oneStep st) (aPath S (oneStep st)))))
+  (λ _ → refl)
+  (λ { (sync _ _ refl) → refl })
+  (λ _ → refl)
+  (λ _ → refl)
+  (λ { (sync _ _ refl) → refl })
+  (λ _ → refl)
+
+comp-assoc : ∀ {C M₁ M₂ A} (S₃ : Span C M₁) (S₂ : Span M₁ M₂) (S₁ : Span M₂ A) →
+             SpanEquiv ((S₃ ∘ₛ S₂) ∘ₛ S₁) (S₃ ∘ₛ (S₂ ∘ₛ S₁))
+comp-assoc S₃ S₂ S₁ = mkSpanEquiv
+  (mkMor (λ { (sync (sync lo₃ hi₂ coh₃₂) hi₁ coh₂₁) → sync lo₃ (sync hi₂ hi₁ coh₂₁) coh₃₂ })
+         (λ { (syncStep pLo pHi) →
+                oneStep (syncStep (collapseLo pLo) (oneStep (syncStep (collapseHi pLo) pHi))) }))
+  (mkMor (λ { (sync lo₃ (sync hi₂ hi₁ coh₂₁) coh₃₂) → sync (sync lo₃ hi₂ coh₃₂) hi₁ coh₂₁ })
+         (λ { (syncStep pLo pHi) →
+                oneStep (syncStep (oneStep (syncStep pLo (collapseLo pHi))) (collapseHi pHi)) }))
+  (λ { (sync (sync _ _ _) _ _) → refl })
+  (λ { (sync (sync _ _ _) _ _) → refl })
+  (λ { (sync _ (sync _ _ _) _) → refl })
+  (λ { (sync _ (sync _ _ _) _) → refl })
+  (λ { (sync (sync _ _ _) _ _) → refl })
+  (λ { (sync _ (sync _ _ _) _) → refl })
+
+------------------------------------------------------------------------
 -- Generic trace climbing and safety invariant transfer.
 ------------------------------------------------------------------------
 
--- Any reachable concrete state from a safe initial state climbs up to
--- an abstractly reachable state.
+-- Any concrete state reachable from a safe initial state climbs up to
+-- an abstractly reachable safe point.
 climbUp : ∀ {C A} (S : Span C A) →
-          FullLegC S → Observable S →
+          ReflectsReach S → Observable S →
           ∀ {o₀ c} → Path C (cState S o₀) c →
           Σ (Sys.State (Span.Apex S)) (λ o → Path C c (cState S o) × Path A (aState S o₀) (aState S o))
-climbUp S full obs p₀ =
+climbUp S rr obs p₀ =
   let o , prec = obs _
-  in o , prec , soundPath S full (p₀ ++ₚ prec)
+  in o , prec , soundPath S rr (p₀ ++ₚ prec)
 
 Always : ∀ (S : Sys) → Sys.State S → (Sys.State S → Set) → Set
 Always S s₀ P = ∀ {s} → Path S s₀ s → P s
 
+-- Invariant transfer for spans with `ForwardSim` (all reachable states
+-- are safe points).
 transfer-always : ∀ {C A} (S : Span C A) →
                   ForwardSim S →
                   ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
@@ -320,16 +436,31 @@ transfer-always S fsim {o₀} {PC} reflect invA pc =
       pa = invA (aPath S pApex)
   in subst PC eqC (reflect o pa)
 
+-- Invariant transfer up to observable recovery: applies to interruptible
+-- towers with non-safe intermediate states (where `ForwardSim` does not
+-- hold), establishing `PC` at the recovered safe point.
+transfer-always-obs : ∀ {C A} (S : Span C A) →
+                      ReflectsReach S → Observable S →
+                      ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
+                      (∀ o → PA (aState S o) → PC (cState S o)) →
+                      Always A (aState S o₀) PA →
+                      ∀ {c} → Path C (cState S o₀) c →
+                      Σ (Sys.State (Span.Apex S))
+                        (λ o → Path C c (cState S o) × PC (cState S o))
+transfer-always-obs S rr obs reflect invA pc =
+  let o , prec , pA = climbUp S rr obs pc
+  in o , prec , reflect o (invA pA)
+
 ------------------------------------------------------------------------
--- Counterexample: `Observable` + `FullLegC` do NOT compose without
+-- Counterexample: `Observable` + `ReflectsReach` do not compose without
 -- `Complete` of the lower layer.
 --
 -- Middle system `M` has two states (`mUnobs` → `mSafe`).
--- Upper span `S₁ : Span M A` observes ONLY `mSafe` (`mUnobs` must take
--- the `M`-step `mUnobs → mSafe` to reach a safe point).
--- Lower span `S₂ : Span C M` has one concrete state `cOnly` with NO
--- steps, mapped to `mUnobs`. Both `S₂` and `S₁` are `FullLegC` and
--- `Observable`, yet `S₂ ∘ₛ S₁` has no synced safe point at all!
+-- Upper span `S₁ : Span M A` observes only `mSafe` (`mUnobs` must take
+-- `mAdvance` to reach a safe point).
+-- Lower span `S₂ : Span C M` has one concrete state `cOnly` with no
+-- steps, mapped to `mUnobs`. Both `S₂` and `S₁` satisfy `ReflectsReach`
+-- and `Observable`, yet `S₂ ∘ₛ S₁` has no synced safe point.
 ------------------------------------------------------------------------
 
 module ObsCounterexample where
@@ -358,14 +489,14 @@ module ObsCounterexample where
   S₂ : Span CSys MSys
   S₂ = mkSpan CSys (idMor CSys) (mkMor (λ _ → mUnobs) (λ ()))
 
-  S₂-full : FullLegC S₂
-  S₂-full p = p
+  S₂-rr : ReflectsReach S₂
+  S₂-rr p = p
 
   S₂-obs : Observable S₂
   S₂-obs cOnly = cOnly , here
 
   -- Upper span: only `mSafe` is in the apex `O₁`. `mUnobs` reaches it
-  -- via `mAdvance`, so `S₁` is also `FullLegC` and `Observable`.
+  -- via `mAdvance`, so `S₁` also satisfies `ReflectsReach` and `Observable`.
   O₁ : Sys
   O₁ = mkSys ⊤ (λ _ _ → ⊥)
 
@@ -375,9 +506,9 @@ module ObsCounterexample where
   noMStepFromSafe : ∀ {m} → MStep mSafe m → ⊥
   noMStepFromSafe ()
 
-  S₁-full : FullLegC S₁
-  S₁-full here       = here
-  S₁-full (st ∷ₚ _)  = ⊥-elim (noMStepFromSafe st)
+  S₁-rr : ReflectsReach S₁
+  S₁-rr here       = here
+  S₁-rr (st ∷ₚ _)  = ⊥-elim (noMStepFromSafe st)
 
   S₁-obs : Observable S₁
   S₁-obs mUnobs = tt , oneStep mAdvance
@@ -386,17 +517,17 @@ module ObsCounterexample where
   mUnobs≢mSafe : mUnobs ≡ mSafe → ⊥
   mUnobs≢mSafe ()
 
-  -- Lower layer `S₂` is NOT `Complete`: `mAdvance : MStep mUnobs mSafe`
+  -- Lower layer `S₂` is not `Complete`: `mAdvance : MStep mUnobs mSafe`
   -- has no concrete realization in `CSys`.
   S₂-not-complete : ¬ Complete S₂
   S₂-not-complete comp =
     let _ , _ , eq = comp {o₁ = cOnly} mAdvance
     in mUnobs≢mSafe eq
 
-  -- And the composed span `S₂ ∘ₛ S₁` is NOT `Observable`!
+  -- The composed span `S₂ ∘ₛ S₁` is not `Observable`.
   obs-alone-not-composable :
-    FullLegC S₂ × Observable S₂ × FullLegC S₁ × Observable S₁ × ¬ Observable (S₂ ∘ₛ S₁)
+    ReflectsReach S₂ × Observable S₂ × ReflectsReach S₁ × Observable S₁ × ¬ Observable (S₂ ∘ₛ S₁)
   obs-alone-not-composable =
-    S₂-full , S₂-obs , S₁-full , S₁-obs , λ obsComp →
+    S₂-rr , S₂-obs , S₁-rr , S₁-obs , λ obsComp →
       let sync _ _ coh , _ = obsComp cOnly
       in mUnobs≢mSafe coh
