@@ -12,8 +12,12 @@
 --      - Differences from the Elixir pass `lib/muro/ir/anf.ex` (all
 --        invisible to `Muro.IR.Soundness.ev`):
 --          * Agda renames every binder monotonically to `%0`, `%1`, …
---            (`aName`), whereas `anf.ex` keeps non-clashing source
---            names and generates `a%n` / `x%n`.
+--            (`aName`, including positional `%0`, `%1`, … capture keys
+--            on `Stream` to match `anfFun`'s renamed step parameters)
+--            and maps unbound names to `"u"` (`renVar`, so `anfTerm`
+--            targets closed terms), whereas `anf.ex` keeps non-clashing
+--            source and parameter names, preserves free names, and
+--            generates `a%n` / `x%n`.
 --          * Fresh temporaries always receive `opaqueL` and `affineG`;
 --            `Muro.IR.Check` layout and grade preservation are not
 --            modelled here.
@@ -421,7 +425,7 @@ mutual
     let item , at , n₁ = anfOne ren n t
     in wrapOps (item ∷ []) (Uncons at) , n₁
   anf ren n (Stream seed caps step) =
-    let items , acaps , n₁ = anfCaps ren n caps
+    let items , acaps , n₁ = anfCaps ren 0 n caps
         itemS , aseed , n₂ = anfOne ren n₁ seed
     in wrapOps (items ++ (itemS ∷ [])) (Stream aseed acaps step) , n₂
   anf ren n (Match s arms) =
@@ -446,12 +450,12 @@ mutual
         items , ats , n₂ = anfList ren n₁ ts
     in (item ∷ items) , (at ∷ ats) , n₂
 
-  anfCaps : Ren → ℕ → List (String × Term) → List OpItem × List (String × Term) × ℕ
-  anfCaps _   n []            = [] , [] , n
-  anfCaps ren n ((x , t) ∷ cs) =
+  anfCaps : Ren → ℕ → ℕ → List (String × Term) → List OpItem × List (String × Term) × ℕ
+  anfCaps _   _  n []            = [] , [] , n
+  anfCaps ren ix n ((_ , t) ∷ cs) =
     let item  , at  , n₁ = anfOne ren n t
-        items , acs , n₂ = anfCaps ren n₁ cs
-    in (item ∷ items) , ((x , at) ∷ acs) , n₂
+        items , acs , n₂ = anfCaps ren (suc ix) n₁ cs
+    in (item ∷ items) , ((aName ix , at) ∷ acs) , n₂
 
   anfArms : Ren → ℕ → List Arm → List Arm × ℕ
   anfArms _   n [] = [] , n
@@ -586,8 +590,8 @@ mutual
     let vo , ia = anfOne-wf ren n t
     in wrapOps-inTail vo (itComp (icUncons ia))
   anf-wf ren n (Stream seed caps step) =
-    let voc , acs = anfCaps-wf ren n caps
-        n₁ = proj₂ (proj₂ (anfCaps ren n caps))
+    let voc , acs = anfCaps-wf ren 0 n caps
+        n₁ = proj₂ (proj₂ (anfCaps ren 0 n caps))
         vos , ias = anfOne-wf ren n₁ seed
     in wrapOps-inTail (validOps-++ voc vos) (itComp (icStream ias acs))
   anf-wf ren n (Match s arms) =
@@ -613,14 +617,14 @@ mutual
         vo₂ , aas = anfList-wf ren n₁ ts
     in validOps-++ vo₁ vo₂ , aa∷ ia aas
 
-  anfCaps-wf : ∀ ren n cs →
-               let items , acs , _ = anfCaps ren n cs
+  anfCaps-wf : ∀ ren ix n cs →
+               let items , acs , _ = anfCaps ren ix n cs
                in ValidOps items × AllCapAtom acs
-  anfCaps-wf _   _ []            = vo[] , ac[]
-  anfCaps-wf ren n ((_ , t) ∷ cs) =
+  anfCaps-wf _   _  _ []            = vo[] , ac[]
+  anfCaps-wf ren ix n ((_ , t) ∷ cs) =
     let vo₁ , ia  = anfOne-wf ren n t
         n₁ = proj₂ (proj₂ (anfOne ren n t))
-        vo₂ , acs = anfCaps-wf ren n₁ cs
+        vo₂ , acs = anfCaps-wf ren (suc ix) n₁ cs
     in validOps-++ vo₁ vo₂ , ac∷ ia acs
 
   anfArms-wf : ∀ ren n arms → AllArmTail (proj₁ (anfArms ren n arms))
@@ -782,8 +786,8 @@ mutual
     let n≤n₁ , orT = anfOne-range ren n t
     in n≤n₁ , wrapOps-range orT (srBase ((λ ()) , (λ ())))
   anf-range ren n (Stream seed caps step) =
-    let n≤n₁  , orC = anfCaps-range ren n caps
-        n₁ = proj₂ (proj₂ (anfCaps ren n caps))
+    let n≤n₁  , orC = anfCaps-range ren 0 n caps
+        n₁ = proj₂ (proj₂ (anfCaps ren 0 n caps))
         n₁≤n₂ , orS = anfOne-range ren n₁ seed
     in ≤-trans n≤n₁ n₁≤n₂
      , wrapOps-range (opsRange-++ n≤n₁ n₁≤n₂ orC orS) (srBase ((λ ()) , (λ ())))
@@ -813,14 +817,14 @@ mutual
         n₁≤n₂ , or₂ = anfList-range ren n₁ ts
     in ≤-trans n≤n₁ n₁≤n₂ , opsRange-++ n≤n₁ n₁≤n₂ or₁ or₂
 
-  anfCaps-range : ∀ ren n cs →
-                  let items , _ , n′ = anfCaps ren n cs
+  anfCaps-range : ∀ ren ix n cs →
+                  let items , _ , n′ = anfCaps ren ix n cs
                   in n ≤ n′ × OpsRange n n′ items
-  anfCaps-range _   _ []            = ≤-refl , or[]
-  anfCaps-range ren n ((_ , t) ∷ cs) =
+  anfCaps-range _   _  _ []            = ≤-refl , or[]
+  anfCaps-range ren ix n ((_ , t) ∷ cs) =
     let n≤n₁  , or₁ = anfOne-range ren n t
         n₁ = proj₂ (proj₂ (anfOne ren n t))
-        n₁≤n₂ , or₂ = anfCaps-range ren n₁ cs
+        n₁≤n₂ , or₂ = anfCaps-range ren (suc ix) n₁ cs
     in ≤-trans n≤n₁ n₁≤n₂ , opsRange-++ n≤n₁ n₁≤n₂ or₁ or₂
 
   anfArms-≤ : ∀ ren n arms → n ≤ proj₂ (anfArms ren n arms)
@@ -1466,8 +1470,8 @@ mutual
          (sym (ev-uncons-nothing fuel prog src t))
 
   ev-anf fuel prog ren n src anfE (Stream seed caps step) rel =
-    let _ , acs , n₁ = anfCaps ren n caps
-        n≤n₁ , orC   = anfCaps-range ren n caps
+    let _ , acs , n₁ = anfCaps ren 0 n caps
+        n≤n₁ , orC   = anfCaps-range ren 0 n caps
         _ , asd , _  = anfOne ren n₁ seed
         n₁≤n₂ , orS  = anfOne-range ren n₁ seed
     in trans
@@ -1576,16 +1580,22 @@ IRSys efuel prog = mkSys IRState (IRStep efuel prog)
 AnfTerm : Set
 AnfTerm = Σ Term InTail
 
+AnfProg : Set
+AnfProg = Σ (List Fun) (All (λ f → InTail (Fun.body f)))
+
+anfLowerProg : List Fun → AnfProg
+anfLowerProg prog = anfProg prog , anfProg-inTail prog
+
 AnfState : Set
 AnfState = AnfTerm ⊎ Val
 
-data AnfStep (efuel : ℕ) (prog : List Fun) : AnfState → AnfState → Set where
+data AnfStep (efuel : ℕ) (aprog : AnfProg) : AnfState → AnfState → Set where
   anfEval : ∀ {ir pf v} →
-            ev efuel (anfProg prog) [] ir ≡ just v →
-            AnfStep efuel prog (inj₁ (ir , pf)) (inj₂ v)
+            ev efuel (proj₁ aprog) [] ir ≡ just v →
+            AnfStep efuel aprog (inj₁ (ir , pf)) (inj₂ v)
 
-AnfIRSys : ℕ → List Fun → Sys
-AnfIRSys efuel prog = mkSys AnfState (AnfStep efuel prog)
+AnfIRSys : ℕ → AnfProg → Sys
+AnfIRSys efuel aprog = mkSys AnfState (AnfStep efuel aprog)
 
 -- Layer 1: Elaboration span `IRSys efuel [] ⇀ CoreSys σ` over
 -- terminating, elaboratable `Core 0` terms and values.
@@ -1621,7 +1631,7 @@ elabSpan-complete {σ} {k} {efuel} {o₁ = eoTerm t ir okE _} (coreEval {v = v} 
   let eqIR = toIR-closed σ t k efuel v ir eqS okE
   in eoVal v , oneStep (eoStep eqS eqIR) , refl
 
--- Layer 2: ANF pass span `AnfIRSys efuel prog ⇀ IRSys efuel prog`.
+-- Layer 2: ANF pass span `AnfIRSys efuel (anfLowerProg prog) ⇀ IRSys efuel prog`.
 -- Neither `ReflectsReach` nor `Observable` holds here: alpha-renaming
 -- is many-to-one, and terms not using `%k` names are not in the image
 -- of `anfTerm`.
@@ -1634,7 +1644,7 @@ data AnfObsStep (efuel : ℕ) (prog : List Fun) : AnfObs → AnfObs → Set wher
            ev efuel prog [] ir ≡ just v →
            AnfObsStep efuel prog (aoTerm ir) (aoVal v)
 
-anfSpan : (efuel : ℕ) (prog : List Fun) → Span (AnfIRSys efuel prog) (IRSys efuel prog)
+anfSpan : (efuel : ℕ) (prog : List Fun) → Span (AnfIRSys efuel (anfLowerProg prog)) (IRSys efuel prog)
 anfSpan efuel prog = mkSpan
   (mkSys AnfObs (AnfObsStep efuel prog))
   (mkMor (λ { (aoTerm ir) → inj₁ (anfTerm ir , anf-inTail ir) ; (aoVal v) → inj₂ v })
@@ -1651,7 +1661,7 @@ anfSpan-complete {o₁ = aoTerm ir} (irEval {v = v} eqIR) =
   aoVal v , oneStep (aoStep eqIR) , refl
 
 -- Composed 2-pass span (`Core 0 ⇀ Muro.IR ⇀ Muro.IR (ANF)` at `prog = []`).
-coreToAnfSpan : (σ : Sig) (k efuel : ℕ) → Span (AnfIRSys efuel []) (CoreSys σ)
+coreToAnfSpan : (σ : Sig) (k efuel : ℕ) → Span (AnfIRSys efuel (anfLowerProg [])) (CoreSys σ)
 coreToAnfSpan σ k efuel = anfSpan efuel [] ∘ₛ elabSpan σ k efuel
 
 coreToAnf-forwardSim : ∀ {σ k efuel} → ForwardSim (coreToAnfSpan σ k efuel)

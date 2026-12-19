@@ -37,10 +37,11 @@
 --    Proves `ReflectsReach` (`zhProto-reflectsReach`), `Complete`
 --    (`zhProto-complete`, using `zhToVal-valToZH` load-bearingly inside
 --    `zhMicro-complete`), `Observable` (`zhProto-observable`, via
---    `observable-comp`), and `ForwardSimObs` (`zhProto-forwardSimObs`).
---    Because `zhLatch` states are non-safe intermediate states,
---    `zhProtoTower` does not satisfy `ForwardSim` and `transfer-always`
---    does not apply to it (`transfer-always-obs` and `climbUp` do).
+--    `observable-comp`), and unconditional `WeakSim`
+--    (`zhProto-weakSim`, via `weakSim-forwardSim-comp`). Because
+--    `zhLatch` states are non-safe intermediate states, `zhProtoTower`
+--    does not satisfy `ForwardSim` and `transfer-always` does not apply
+--    to it (`transfer-always-weak` and `climbUp` do).
 --    `zhProto-climbUp-Leg` recovers any interrupted state in at most
 --    1 step (`pathLen pRec ≤ 1`) to a safe point whose exact concrete
 --    move list satisfies `Muro.Prefix.Leg`, and `zhProto-complete-Leg`
@@ -80,16 +81,16 @@ open import Muro.Prefix
         ; go-send; go-recv; go-c0; go-c1; go-b0; go-b1 )
 open import Muro.IR.Session.Machine
   using ( Meta; Node; nend; npay; nsplit; eraseN
-        ; Dest; done; at; State; pay; split; _!_
+        ; Dest; at; State; pay; split; _!_
         ; start; table; lowerM
         ; Img; ipay; isplit; img-machine
         ; leg-pay; leg-sel0; leg-sel1 )
 open import Muro.Tower
   using ( Sys; mkSys; Path; _∷ₚ_; oneStep; pathLen; _++ₚ_
         ; Mor; mkMor; Span; mkSpan; cState; aState; cPath
-        ; ReflectsReach; ForwardSim; ForwardSimObs; Complete; Observable; Always; liftPath
+        ; ReflectsReach; ForwardSim; WeakSim; mkWeakSim; Complete; Observable; Always; liftPath
         ; Sync; sync
-        ; _∘ₛ_; reflectsReach-comp; forwardSim-comp; forwardSimObs-comp
+        ; _∘ₛ_; reflectsReach-comp; forwardSim-comp; weakSim-forwardSim-comp
         ; complete-comp; observable-comp
         ; climbUp; transfer-always )
   renaming (here to pHere)
@@ -698,19 +699,36 @@ zhMicro-reflectsReach (zhFetchSel0 p pz ∷ₚ (zhCommit st ∷ₚ rest)) =
 zhMicro-reflectsReach (zhFetchSel1 p pz ∷ₚ (zhCommit st ∷ₚ rest)) =
   zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st)) ∷ₚ zhMicro-reflectsReach rest
 
--- Forward simulation up to observable recovery (0 steps from `zhReady`
--- is not applicable; every `zhFetch` lands in `zhLatch` and recovers
--- in 1 `zhCommit` step). `ForwardSim` itself does not hold here.
-zhMicro-forwardSimObs : ∀ {M ZH} → ForwardSimObs (zhMicroSpan M ZH)
-zhMicro-forwardSimObs (zhFetchPay p pz eqTy w) =
-  let st = misPay p _ _
-  in _ , oneStep (zhCommit st) , oneStep (zrsStep st (zhFetchPay p pz eqTy w ∷ₚ oneStep (zhCommit st)))
-zhMicro-forwardSimObs (zhFetchSel0 p pz) =
-  let st = misSel0 p
-  in _ , oneStep (zhCommit st) , oneStep (zrsStep st (zhFetchSel0 p pz ∷ₚ oneStep (zhCommit st)))
-zhMicro-forwardSimObs (zhFetchSel1 p pz) =
-  let st = misSel1 p
-  in _ , oneStep (zhCommit st) , oneStep (zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st)))
+-- Concrete-state forward simulation (`WeakSim`): relates `zhReady s` to
+-- `s` and `zhLatch src tgt st` to `tgt`, advancing the apex on `zhFetch`
+-- and stuttering on `zhCommit` with 0- or 1-step concrete recovery.
+-- Holds unconditionally (no `lowerZHTable` premise needed), whereas
+-- `ForwardSim` does not hold because `zhLatch` is not a safe point.
+private
+  zhWeakRel : ∀ {M} → ZHMicro M → MachImgState M → Set
+  zhWeakRel (zhReady s)     o = o ≡ s
+  zhWeakRel (zhLatch _ t _) o = o ≡ t
+
+zhMicro-weakSim : ∀ {M ZH} → WeakSim (zhMicroSpan M ZH)
+zhMicro-weakSim {M} {ZH} = mkWeakSim zhWeakRel (λ _ → refl) recPath step
+  where
+  recPath : ∀ {μ o} → zhWeakRel μ o → Path (ZeroHeapMicroSys M ZH) μ (zhReady o)
+  recPath {zhReady _}      refl = pHere
+  recPath {zhLatch _ _ st} refl = oneStep (zhCommit st)
+
+  step : ∀ {μ₁ μ₂ o₁} → zhWeakRel μ₁ o₁ → ZHMicroStep M ZH μ₁ μ₂ →
+         Σ (MachImgState M)
+           (λ o₂ → Path (Span.Apex (zhMicroSpan M ZH)) o₁ o₂ × zhWeakRel μ₂ o₂)
+  step {zhReady _}      refl (zhFetchPay p pz eqTy w) =
+    let st = misPay p _ _
+    in _ , oneStep (zrsStep st (zhFetchPay p pz eqTy w ∷ₚ oneStep (zhCommit st))) , refl
+  step {zhReady _}      refl (zhFetchSel0 p pz) =
+    let st = misSel0 p
+    in _ , oneStep (zrsStep st (zhFetchSel0 p pz ∷ₚ oneStep (zhCommit st))) , refl
+  step {zhReady _}      refl (zhFetchSel1 p pz) =
+    let st = misSel1 p
+    in _ , oneStep (zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st))) , refl
+  step {zhLatch _ _ _}  refl (zhCommit _) = _ , pHere , refl
 
 -- Observability: 0 steps at `zhReady`, 1 `zhCommit` step at `zhLatch`.
 zhMicro-observable : ∀ {M ZH} → Observable (zhMicroSpan M ZH)
@@ -777,9 +795,10 @@ zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit
 --             ←(zhMicroSpan)─ `ZeroHeapMicroSys M ZH`
 --
 -- Satisfies `ReflectsReach`, `Complete`, `Observable`, and
--- `ForwardSimObs`. Does not satisfy `ForwardSim` because `zhLatch`
--- states are non-safe intermediate states, so `Muro.Tower.transfer-always`
--- does not apply (`climbUp` and `transfer-always-obs` do).
+-- unconditional `WeakSim`. Does not satisfy `ForwardSim` because
+-- `zhLatch` states are non-safe intermediate states, so
+-- `Muro.Tower.transfer-always` does not apply (`climbUp` and
+-- `transfer-always-weak` do).
 ------------------------------------------------------------------------
 
 zhProtoTower : ∀ (M : List State) (ZH : List ZHState) →
@@ -796,9 +815,8 @@ zhProto-observable : ∀ {M ZH} → lowerZHTable M ≡ just ZH → Observable (z
 zhProto-observable eqL =
   observable-comp zhMicro-observable (zhMicro-complete eqL) machImg-observable
 
-zhProto-forwardSimObs : ∀ {M ZH} → lowerZHTable M ≡ just ZH → ForwardSimObs (zhProtoTower M ZH)
-zhProto-forwardSimObs eqL =
-  forwardSimObs-comp zhMicro-forwardSimObs (zhMicro-complete eqL) machImg-reflectsReach machImg-observable
+zhProto-weakSim : ∀ {M ZH} → WeakSim (zhProtoTower M ZH)
+zhProto-weakSim = weakSim-forwardSim-comp zhMicro-weakSim machImg-forwardSim
 
 private
   zhProto-obs-le1 : ∀ {M ZH} (eqL : lowerZHTable M ≡ just ZH) (μ : ZHMicro M) →

@@ -12,7 +12,8 @@
 --    `Muro.Beam.erase` succeeds and `Muro.Grade.decide run` accepts the
 --    erased `GTm` under `eraseCtx Γ`. Positive closed derivations
 --    (`ex-affine-id`, `ex-drop`, `ex-app`, `ex-match`,
---    `ex-reuse-match-ann`) exhibit the theorem on kernel terms.
+--    `ex-reuse-match-ann`, `ex-app-reuse`, `ex-app-copy-clam`) cover
+--    all 11 constructors of `Beam⇒` / `Beam⇐` on kernel terms.
 --    For erased applications (`⇒-app-era`), `decide ∘ erase` is false
 --    under the current `Muro.Beam.erase` (`ex-erased-app-refused` and
 --    `ex-erased-type-app-erase-fails`): `erase` keeps the erased
@@ -58,7 +59,7 @@ open import Relation.Nullary.Decidable.Core using (yes; no)
 
 open import Muro.Base
   using ( run; spec; Qty; affine; reuse; erased; eqQty
-        ; Use; U0; U1; Uω; Result; ok; fail; _<$>_; _⊛_ )
+        ; Use; U0; U1; Uω; ok; fail; _<$>_; _⊛_ )
 open import Muro.Syntax
   using ( Tm; var; typ; pi; lam; app; nat; ze; su; mNat; ann )
 open import Muro.Subst using (inst; motSuc)
@@ -68,11 +69,11 @@ open import Muro.Env
         ; addUse; addUses; maxUse; maxUses
         ; combine; combineAlt; checkBound; appUses )
 open import Muro.Convert using (_⊢[_]_≈_; ≈-refl)
-open import Muro.Data using (IsData; d-nat; IsCopy; c-data; CopyOk)
+open import Muro.Data using (IsData; d-nat; IsCopy; c-data; c-pi; CopyOk)
 open import Muro.Judgement
   using ( _,_⊢[_]_⇒_⊣_; _,_⊢[_]_⇐_⊣_; _,_⊢_wf
         ; type-Type; type-el
-        ; ⇒-var-run; ⇒-var-spec; ⇒-nat; ⇒-ze; ⇒-su; ⇒-lam
+        ; ⇒-var-run; ⇒-var-spec; ⇒-nat; ⇒-pi; ⇒-ze; ⇒-su; ⇒-lam
         ; ⇒-app-aff; ⇒-app-era; ⇒-app-reuse; ⇒-app-copy
         ; ⇒-mNat; ⇒-ann; ⇐-conv; ⇐-lam )
 open import Muro.Grade
@@ -661,7 +662,7 @@ module BeamExamples (σ : Sig) where
   ex-match : Σ (GTm 0) (λ gt → erase (mNat ze nat ze (var fzero)) ≡ ok gt × decide run [] gt ≡ ok [])
   ex-match = beam-decide-erase-closed {d = d-match} (b-mNat (b-conv b-ze) (b-conv b-ze) (b-conv b-var))
 
-  -- 5. `λ (! x : Nat) → match (x : Nat) motive (λ _ → Nat) | 0 => 0 | suc k => suc k`
+  -- 5. `λ (+ x : Nat) → match (x : Nat) motive (λ _ → Nat) | 0 => 0 | suc k => suc k`
   -- Exercises `reuse`, `ann (var x) nat`, `predPair-bridge` widening, and `b-su`.
   d-reuse-match-ann :
     σ , [] ⊢[ run ] lam reuse nat (mNat (ann (var fzero) nat) nat ze (su (var fzero)))
@@ -682,6 +683,54 @@ module BeamExamples (σ : Sig) where
   ex-reuse-match-ann =
     beam-decide-erase-closed {d = d-reuse-match-ann}
       (b-lam (b-mNat (b-conv (b-ann (b-conv b-var))) (b-conv b-ze) (b-conv (b-su (b-conv b-var)))))
+
+  -- 6. `(λ (+ x : Nat) → x) 0` (exercises `b-app-reuse` with `d-nat`)
+  d-app-reuse :
+    σ , [] ⊢[ run ] app (lam reuse nat (var fzero)) ze ⇒ nat ⊣ []
+  d-app-reuse =
+    ⇒-app-reuse
+      (⇒-lam wfNat (c-data d-nat) (⇒-var-run reuse≢erased) refl)
+      ≈-refl d-nat (⇐-conv ⇒-ze ≈-refl) refl
+
+  ex-app-reuse :
+    Σ (GTm 0) (λ gt →
+      erase (app (lam reuse nat (var fzero)) ze) ≡ ok gt ×
+      decide run [] gt ≡ ok [])
+  ex-app-reuse =
+    beam-decide-erase-closed {d = d-app-reuse} (b-app-reuse (b-lam b-var) (b-conv b-ze))
+
+  -- 7. `(λ (+ f : Π (y : Nat) → Nat) → f (f 0)) (λ (y : Nat) → y)`
+  -- Exercises `b-app-copy` (with `c-pi` and `usesRel-scaleω`) and `b-clam` (`⇐-lam`).
+  private
+    wfNatArr : ∀ {n} {Γ : Ctx n} → σ , Γ ⊢ pi affine nat nat wf
+    wfNatArr = type-el (⇒-pi wfNat (⇐-conv ⇒-nat ≈-refl)) ≈-refl
+
+  d-app-copy-clam :
+    σ , [] ⊢[ run ]
+      app (lam reuse (pi affine nat nat) (app (var fzero) (app (var fzero) ze)))
+          (lam affine nat (var fzero))
+      ⇒ nat ⊣ []
+  d-app-copy-clam =
+    ⇒-app-copy
+      (⇒-lam wfNatArr c-pi
+        (⇒-app-aff (⇒-var-run reuse≢erased) ≈-refl
+          (⇐-conv (⇒-app-aff (⇒-var-run reuse≢erased) ≈-refl (⇐-conv ⇒-ze ≈-refl) refl) ≈-refl)
+          refl)
+        refl)
+      ≈-refl c-pi
+      (⇐-lam wfNat ≈-refl ≈-refl tt (⇐-conv (⇒-var-run aff≢erased) ≈-refl) refl)
+      refl
+
+  ex-app-copy-clam :
+    Σ (GTm 0) (λ gt →
+      erase (app (lam reuse (pi affine nat nat) (app (var fzero) (app (var fzero) ze)))
+                 (lam affine nat (var fzero))) ≡ ok gt ×
+      decide run [] gt ≡ ok [])
+  ex-app-copy-clam =
+    beam-decide-erase-closed {d = d-app-copy-clam}
+      (b-app-copy
+        (b-lam (b-app-aff b-var (b-conv (b-app-aff b-var (b-conv b-ze)))))
+        (b-clam (b-conv b-var)))
 
   -- Counterexample 1: `λ (- x : Nat) → (λ (- _ : Nat) → 0) x` checks in `run`
   -- mode via `⇒-app-era`, but `erase` keeps the erased argument as a

@@ -26,21 +26,25 @@
 --                       `reflectsReach-comp`
 --   - `ForwardSim`     (one-step relational simulation requiring every
 --                       1-step concrete successor of a safe point to be
---                       a safe point; rules out unobservable
---                       intermediate states): `forwardSim-comp`
---   - `ForwardSimObs`  (one-step simulation up to observable concrete
---                       recovery, admitting non-safe intermediate
---                       states): `forwardSim⇒forwardSimObs`,
---                       `forwardSimObs-comp`
+--                       a safe point; rules out non-safe intermediate
+--                       states): `forwardSim-comp`
+--   - `WeakSim`        (concrete-state forward simulation up to
+--                       concrete recovery `Rel c o → Path C c (cState S o)`,
+--                       admitting non-safe intermediate states such as
+--                       latches without requiring `ReflectsReach` or
+--                       global `Observable`): `forwardSim⇒weakSim`,
+--                       `weakSim-forwardSim-comp`, `weakPath`
 --   - `Complete`       (abstract steps realize as apex paths):
 --                       `complete-comp`
 --   - `Observable`     (every concrete state reaches a safe point):
 --                       `observable-comp` (requires lower `Complete`),
 --                       with counterexample
 --                       `ObsCounterexample.obs-alone-not-composable`
---   - `SpanEquiv`      (state-bijective span equivalence): `comp-idˡ`,
---                       `comp-idʳ`, `comp-assoc`
---   - `climbUp`, `transfer-always`, and `transfer-always-obs`
+--   - `SpanEquiv`      (mutual apex-reachability morphisms + safe-point
+--                       state bijection over `C` and `A`, with no
+--                       path-equality laws): `comp-idˡ`, `comp-idʳ`,
+--                       `comp-assoc`
+--   - `climbUp`, `transfer-always`, and `transfer-always-weak`
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -49,7 +53,7 @@ module Muro.Tower where
 
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Nat.Base using (ℕ; zero; suc)
-open import Data.Product.Base using (Σ; _×_; _,_; proj₁; proj₂)
+open import Data.Product.Base using (Σ; _×_; _,_)
 open import Data.Unit.Base using (⊤; tt)
 open import Relation.Binary.PropositionalEquality.Core
   using (_≡_; refl; sym; trans; subst; cong)
@@ -178,20 +182,45 @@ ForwardSim {C} S =
   ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
   Σ (Sys.State (Span.Apex S)) (λ o₂ → Path (Span.Apex S) o₁ o₂ × cState S o₂ ≡ c₂)
 
--- Forward simulation up to observable recovery: a concrete step from a
--- safe point lands in some `c₂` that recovers along a concrete path to
--- a safe point `o₂` reachable from `o₁` in the apex. Admits non-safe
--- intermediate states.
-ForwardSimObs : ∀ {C A} → Span C A → Set
-ForwardSimObs {C} S =
-  ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
-  Σ (Sys.State (Span.Apex S))
-    (λ o₂ → Path C c₂ (cState S o₂) × Path (Span.Apex S) o₁ o₂)
+-- Concrete-state forward simulation up to recovery: relates reachable
+-- concrete states (including non-safe intermediate states such as
+-- two-phase latches) to apex safe points, preserving the relation
+-- across every concrete step and recovering to `cState S o`. Unlike a
+-- one-step-from-safe-point property, `WeakSim` folds over arbitrary
+-- multi-step concrete paths (`weakPath`) without requiring
+-- `ReflectsReach` or global `Observable`.
+record WeakSim {C A} (S : Span C A) : Set₁ where
+  constructor mkWeakSim
+  field
+    Rel     : Sys.State C → Sys.State (Span.Apex S) → Set
+    relSafe : ∀ o → Rel (cState S o) o
+    relRec  : ∀ {c o} → Rel c o → Path C c (cState S o)
+    relStep : ∀ {c₁ c₂ o₁} → Rel c₁ o₁ → Sys.Step C c₁ c₂ →
+              Σ (Sys.State (Span.Apex S))
+                (λ o₂ → Path (Span.Apex S) o₁ o₂ × Rel c₂ o₂)
 
-forwardSim⇒forwardSimObs : ∀ {C A} {S : Span C A} → ForwardSim S → ForwardSimObs S
-forwardSim⇒forwardSimObs {C} fsim st =
-  let o₂ , p , eq = fsim st
-  in o₂ , subst (Path C _) (sym eq) here , p
+forwardSim⇒weakSim : ∀ {C A} {S : Span C A} → ForwardSim S → WeakSim S
+forwardSim⇒weakSim {C} {S = S} fsim = mkWeakSim
+  (λ c o → cState S o ≡ c)
+  (λ _ → refl)
+  (λ eq → subst (λ z → Path C z _) eq here)
+  (λ { refl st → fsim st })
+
+weakPathAux : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
+              ∀ {o₁ c₁ c₂} → WeakSim.Rel ws c₁ o₁ → Path C c₁ c₂ →
+              Σ (Sys.State (Span.Apex S))
+                (λ o₂ → Path (Span.Apex S) o₁ o₂ × WeakSim.Rel ws c₂ o₂)
+weakPathAux _ _  {o₁} r here       = o₁ , here , r
+weakPathAux S ws      r (st ∷ₚ ps) =
+  let oₘ , p₁ , rₘ = WeakSim.relStep ws r st
+      o₂ , p₂ , r₂ = weakPathAux S ws rₘ ps
+  in o₂ , (p₁ ++ₚ p₂) , r₂
+
+weakPath : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
+           ∀ {o₁ c₂} → Path C (cState S o₁) c₂ →
+           Σ (Sys.State (Span.Apex S))
+             (λ o₂ → Path (Span.Apex S) o₁ o₂ × WeakSim.Rel ws c₂ o₂)
+weakPath S ws {o₁} = weakPathAux S ws (WeakSim.relSafe ws o₁)
 
 forwardPathAux : ∀ {C A} (S : Span C A) → ForwardSim S →
                  ∀ {o₁ c₁ c₂} → cState S o₁ ≡ c₁ → Path C c₁ c₂ →
@@ -307,16 +336,27 @@ forwardSim-comp {M = M} {S₂ = S₂} {S₁ = S₁} sim₂ sim₁ {o₁ = sync l
       hi₂ , p₁ , eqM = forwardPath S₁ sim₁ pm
   in sync lo₂ hi₂ (sym eqM) , oneStep (syncStep p₂ p₁) , eqC
 
-forwardSimObs-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
-                     ForwardSimObs S₂ → Complete S₂ → ReflectsReach S₁ → Observable S₁ →
-                     ForwardSimObs (S₂ ∘ₛ S₁)
-forwardSimObs-comp {M = M} {S₂ = S₂} {S₁ = S₁} sim₂ comp₂ rr₁ obs₁ {o₁ = sync lo₁ hi₁ coh₁} stC =
-  let lo₂ , prec₂ , p₂ = sim₂ stC
-      pm  = subst (λ z → Path M z (aState S₂ lo₂)) coh₁ (aPath S₂ p₂)
-      hi₂ , pmRec = obs₁ (aState S₂ lo₂)
-      lo₃ , p₂′ , eqM = liftPath S₂ comp₂ pmRec
-      p₁  = rr₁ (pm ++ₚ pmRec)
-  in sync lo₃ hi₂ eqM , (prec₂ ++ₚ cPath S₂ p₂′) , oneStep (syncStep (p₂ ++ₚ p₂′) p₁)
+-- Composes a lower `WeakSim` (which may have non-safe intermediate
+-- states) with an upper `ForwardSim` (which may be many-to-one and lack
+-- `ReflectsReach` or `Observable`), without requiring `Complete S₂`.
+weakSim-forwardSim-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
+                          WeakSim S₂ → ForwardSim S₁ → WeakSim (S₂ ∘ₛ S₁)
+weakSim-forwardSim-comp {C} {M} {S₂ = S₂} {S₁ = S₁} ws₂ sim₁ = mkWeakSim
+  (λ c s → WeakSim.Rel ws₂ c (Sync.lo s))
+  (λ s → WeakSim.relSafe ws₂ (Sync.lo s))
+  (λ r → WeakSim.relRec ws₂ r)
+  step
+  where
+  step : ∀ {c₁ c₂} {s₁ : Sync S₂ S₁} →
+         WeakSim.Rel ws₂ c₁ (Sync.lo s₁) →
+         Sys.Step C c₁ c₂ →
+         Σ (Sync S₂ S₁)
+           (λ s₂ → Path (Span.Apex (S₂ ∘ₛ S₁)) s₁ s₂ × WeakSim.Rel ws₂ c₂ (Sync.lo s₂))
+  step {s₁ = sync lo₁ hi₁ coh₁} r₁ stC =
+    let lo₂ , p₂ , r₂ = WeakSim.relStep ws₂ r₁ stC
+        pm = subst (λ z → Path M z (aState S₂ lo₂)) coh₁ (aPath S₂ p₂)
+        hi₂ , p₁ , eqM = forwardPath S₁ sim₁ pm
+    in sync lo₂ hi₂ (sym eqM) , oneStep (syncStep p₂ p₁) , r₂
 
 complete-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
                 Complete S₂ → Complete S₁ → Complete (S₂ ∘ₛ S₁)
@@ -339,8 +379,9 @@ observable-comp {S₂ = S₂} {S₁ = S₁} obs₂ comp₂ obs₁ c =
   in sync lo₂ hi eqM , (pc₁ ++ₚ pc₂)
 
 ------------------------------------------------------------------------
--- Identity and associativity laws for `_∘ₛ_` (up to state-bijective
--- span equivalence over fixed `C` and `A`).
+-- Identity and associativity laws for `_∘ₛ_` (mutual apex-reachability
+-- morphisms `to`/`from` + safe-point state bijection commuting with
+-- `cState` and `aState`; imposes no path-equality laws).
 ------------------------------------------------------------------------
 
 record SpanEquiv {C A : Sys} (S₁ S₂ : Span C A) : Set where
@@ -436,20 +477,21 @@ transfer-always S fsim {o₀} {PC} reflect invA pc =
       pa = invA (aPath S pApex)
   in subst PC eqC (reflect o pa)
 
--- Invariant transfer up to observable recovery: applies to interruptible
--- towers with non-safe intermediate states (where `ForwardSim` does not
--- hold), establishing `PC` at the recovered safe point.
-transfer-always-obs : ∀ {C A} (S : Span C A) →
-                      ReflectsReach S → Observable S →
-                      ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
-                      (∀ o → PA (aState S o) → PC (cState S o)) →
-                      Always A (aState S o₀) PA →
-                      ∀ {c} → Path C (cState S o₀) c →
-                      Σ (Sys.State (Span.Apex S))
-                        (λ o → Path C c (cState S o) × PC (cState S o))
-transfer-always-obs S rr obs reflect invA pc =
-  let o , prec , pA = climbUp S rr obs pc
-  in o , prec , reflect o (invA pA)
+-- Invariant transfer via `WeakSim`: applies to towers with non-safe
+-- intermediate states (where `ForwardSim` does not hold) as well as
+-- many-to-one upper spans (where `ReflectsReach` and `Observable` do
+-- not hold), establishing `PC` at the recovered safe point.
+transfer-always-weak : ∀ {C A} (S : Span C A) →
+                       WeakSim S →
+                       ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
+                       (∀ o → PA (aState S o) → PC (cState S o)) →
+                       Always A (aState S o₀) PA →
+                       ∀ {c} → Path C (cState S o₀) c →
+                       Σ (Sys.State (Span.Apex S))
+                         (λ o → Path C c (cState S o) × PC (cState S o))
+transfer-always-weak S ws reflect invA pc =
+  let o , pApex , r = weakPath S ws pc
+  in o , WeakSim.relRec ws r , reflect o (invA (aPath S pApex))
 
 ------------------------------------------------------------------------
 -- Counterexample: `Observable` + `ReflectsReach` do not compose without
