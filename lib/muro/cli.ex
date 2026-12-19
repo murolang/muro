@@ -60,7 +60,7 @@ defmodule Muro.CLI do
           {"run path.muro DEF [ARGS...] [--decimal N] [--fuel N]",
            "Check a book, evaluate a run definition, and print its value."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
+           "Emit elixir, c, rust, rattle, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
            "Write the modules. --check compares. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",

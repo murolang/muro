@@ -23,7 +23,7 @@ defmodule Muro.Manifest do
       `opts` is a keyword list: `kind: :elixir` (the default),
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
       `kind: :csharp_test`, `kind: :fsharp_test`, `kind: :fsm`,
-      `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
+      `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :rattle`, `kind: :rattle_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
       `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :mbi`,
       `kind: :family_json`,
       or `kind: :mermaid`.
@@ -48,15 +48,17 @@ defmodule Muro.Manifest do
       book imports directly. The default is `false`. `imports:` on an
       `:elixir` entry is an error.
       `kind: :rust_runtime` writes the Rust runtime as one module
-      (`Muro.Emit.Rust.runtime_source/0`). The book is read for the gen
-      header only. `runtime:` is only valid for `kind: :rust`. It is a
-      Rust path such as `"crate::muro_rt"`, and that book is then
+      (`Muro.Emit.Rust.runtime_source/0`), and `kind: :rattle_runtime`
+      writes the Rattle runtime (`Muro.Emit.Rattle.runtime_source/0`).
+      The book is read for the gen header only. `runtime:` is only valid
+      for `kind: :rust` or `kind: :rattle`. It is a
+      path such as `"crate::muro_rt"`, and that book is then
       `use crate::muro_rt::*;` in place of its own copy of the runtime,
       so books that name the same path share `muro__slice` and the other
       runtime types. Omitted, the file is self-contained. In
-      `muro.toml` the entry's `backend` is `rust-runtime`, and the key is
-      `runtime`. The last segment of the path is not `crate`, `self`,
-      `super`, or `Self`.
+      `muro.toml` the entry's `backend` is `rust-runtime` or
+      `rattle-runtime`, and the key is `runtime`. The last segment of
+      the path is not `crate`, `self`, `super`, or `Self`.
       `c_prefix:` is only valid for `kind: :c`. It is a C identifier,
       including the separator (`admit_`), prepended to every run and
       to that book's session entry points. Omitted, those names stay
@@ -75,9 +77,9 @@ defmodule Muro.Manifest do
   `MURO_IMPL_FOO_BAR`.
 
   `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
-  `:c`, `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
+  `:c`, `:rust`, `:rust_runtime`, `:rattle`, `:rattle_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
   `:csharp_test`, `:fsharp_test`, `:family_json`, or `:mermaid`
-  entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
+  entry may omit it. The target then ends with `.c`, `.rs`, `.rt`, `.zig`,
   `.s`, `.mjs`, `.py`, `.go`, `.v`, `.ex`, `.mbi`, `.cs`, `.fs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. A `:python` target and a `:pytest` target both end in `.py`. The kind tells them apart. A `:c` target also reserves the `.h`
   written beside it, a `:js` target reserves the `.d.ts` and the `.d.mts`, and a `:python` target reserves the `.pyi`.
@@ -748,6 +750,8 @@ defmodule Muro.Manifest do
              :c,
              :rust,
              :rust_runtime,
+             :rattle,
+             :rattle_runtime,
              :zig,
              :asm,
              :otp,
@@ -771,7 +775,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, rust-runtime, zig, asm, otp, js, python, go, v, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -1120,6 +1124,8 @@ defmodule Muro.Manifest do
              :c,
              :rust,
              :rust_runtime,
+             :rattle,
+             :rattle_runtime,
              :zig,
              :asm,
              :js,
@@ -1226,8 +1232,8 @@ defmodule Muro.Manifest do
       {:ok, value} ->
         errors =
           cond do
-            kind_ok? and kind != :rust ->
-              ["modules entry #{index}: runtime: is only valid for kind: :rust"]
+            kind_ok? and kind not in [:rust, :rattle] ->
+              ["modules entry #{index}: runtime: is only valid for kind: :rust or kind: :rattle"]
 
             not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
               [
@@ -1418,6 +1424,8 @@ defmodule Muro.Manifest do
               :c,
               :rust,
               :rust_runtime,
+              :rattle,
+              :rattle_runtime,
               :zig,
               :asm,
               :js,
@@ -1448,6 +1456,11 @@ defmodule Muro.Manifest do
 
   defp extension_errors(:rust_runtime, rel, index),
     do: extension_errors(rel, ".rs", :rust_runtime, index)
+
+  defp extension_errors(:rattle, rel, index), do: extension_errors(rel, ".rt", :rattle, index)
+
+  defp extension_errors(:rattle_runtime, rel, index),
+    do: extension_errors(rel, ".rt", :rattle_runtime, index)
 
   defp extension_errors(:zig, rel, index), do: extension_errors(rel, ".zig", :zig, index)
   defp extension_errors(:asm, rel, index), do: extension_errors(rel, ".s", :asm, index)
