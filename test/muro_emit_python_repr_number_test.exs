@@ -93,6 +93,8 @@ defmodule Muro.EmitPythonReprNumberTest do
     assert {:ok, [file, _pyi]} = Muro.emit_python(Path.join(dir, "rows.muro"))
     source = File.read!(file)
     assert source =~ "def muro_repr_decode_num("
+    refute source =~ "muro_repr_decode_rounded"
+    refute source =~ "muro_repr_encode_rounded"
     assert source =~ "_muro_float = float"
     assert source =~ "import json as "
     refute source =~ "import decimal"
@@ -173,6 +175,118 @@ defmodule Muro.EmitPythonReprNumberTest do
              "t" => "t",
              "v" => [box_str("flag"), box_str("false")]
            }
+  end
+
+  @tag skip: @python_skip
+  test "python rounds a host float half to even and keeps a string exact" do
+    dir = tmp("round")
+    File.write!(Path.join(dir, "rows.muro"), round_host_book())
+    assert {:ok, [file, _pyi]} = Muro.emit_python(Path.join(dir, "rows.muro"))
+    source = File.read!(file)
+    assert source =~ "def muro_repr_decode_rounded("
+    assert source =~ "def muro_repr_half_even("
+    assert source =~ "def muro_repr_encode_rounded("
+    refute source =~ "import math"
+    refute source =~ "import decimal"
+
+    assert {:ok, book} = Muro.Parser.parse(round_host_book())
+    assert :ok = Muro.Check.check_sig(book)
+    mod = compile_source(Muro.Emit.emit_module(MuroPyRound, book), MuroPyRound)
+
+    decodes = [
+      {:decode_shift, 7.5},
+      {:decode_shift, 23 / 3},
+      {:decode_shift, 0.1 + 0.2},
+      {:decode_fine, 0.1 + 0.2},
+      {:decode_fine, 1.2345678901234568e-5},
+      {:decode_tie, 1.25},
+      {:decode_cents, 1.375},
+      {:decode_cents, 1.125},
+      {:decode_whole, 2.0},
+      {:decode_shift, 2},
+      {:decode_shift, "2"},
+      {:decode_shift, -0.0},
+      {:decode_dust, 1.2345678901234568e-5},
+      {:decode_loose, 0.3501},
+      {:decode_money, -7.5},
+      {:decode_money, -(23 / 3)},
+      {:decode_sign, -1.25},
+      {:decode_sign_cents, -1.375},
+      {:decode_money, -0.0},
+      {:decode_shift, "7.666"},
+      {:decode_shift, "0.30"},
+      {:decode_shift, "7.50"},
+      {:decode_shift, "1e-7"},
+      {:decode_shift, true},
+      {:decode_shift, false},
+      {:decode_shift, -7.5},
+      {:decode_tight, 7.5},
+      {:decode_room, 7.5},
+      {:decode_room, 23 / 3},
+      {:decode_wide, 10000.5},
+      {:decode_fine, 0.1},
+      {:decode_coarse, 7.67}
+    ]
+
+    encodes = [
+      {:encode_shift, {:shift, 750}},
+      {:encode_shift, {:shift, 767}},
+      {:encode_shift, {:shift, 30}},
+      {:encode_money, {:owe, 750}},
+      {:encode_fine, {:fine, 12_345_678_901_235}},
+      {:encode_fine, {:fine, 300_000_000_000_000_044}},
+      {:encode_fine, {:fine, 100_000_000_000_000_000}},
+      {:encode_coarse, {:coarse, 76_700_000_000_000_000}}
+    ]
+
+    script =
+      probe(
+        Enum.map(decodes, fn {fun, input} ->
+          {"d", fun, py_call(fun, [py_lit(input)]), input}
+        end) ++
+          Enum.map(encodes, fn {fun, value} ->
+            {"e", fun, py_call(fun, [py_lit(value), "m.muro_repr_table_new()"]), value}
+          end)
+      )
+
+    rows = py_rows!(dir, script)
+
+    Enum.each(decodes, fn {fun, input} ->
+      assert_agree(mod, fun, input, :decode, rows[id_of("d", fun, input)])
+    end)
+
+    Enum.each(encodes, fn {fun, value} ->
+      id = id_of("e", fun, value)
+
+      refused =
+        (fun == :encode_fine and value == {:fine, 300_000_000_000_000_044}) or
+          (fun == :encode_fine and value == {:fine, 100_000_000_000_000_000}) or
+          (fun == :encode_coarse and value == {:coarse, 76_700_000_000_000_000})
+
+      if refused do
+        assert_raise ArgumentError, "not_exact_decimal", fn ->
+          apply(mod, fun, [value, empty()])
+        end
+
+        {_, mag} = value
+
+        assert result_same?({:error, [], "not_exact_decimal", mag}, rows[id]),
+               "encode not_exact: #{inspect(rows[id])}"
+      else
+        assert_agree(mod, fun, value, :encode, rows[id])
+      end
+    end)
+
+    out =
+      py!(dir, """
+      import rows as m
+      assert m.decode_shift(float("nan"))["error"]["reason"]["k"] == "not_decimal"
+      assert m.decode_shift(float("inf"))["error"]["reason"]["k"] == "not_decimal"
+      assert m.decode_shift(float("-inf"))["error"]["reason"]["k"] == "not_decimal"
+      assert m.decode_shift(True)["error"]["reason"]["k"] == "not_decimal"
+      """)
+
+    assert out == ""
   end
 
   @tag skip: @python_skip
@@ -705,6 +819,56 @@ defmodule Muro.EmitPythonReprNumberTest do
       end)
 
     "\"" <> body <> "\""
+  end
+
+  defp round_host_book do
+    """
+    data Shift : Type where
+      shift : Nat → Shift
+    data Fine : Type where
+      fine : Nat → Fine
+    data Tie : Type where
+      tie : Nat → Tie
+    data Cents : Type where
+      cents : Nat → Cents
+    data Whole : Type where
+      whole : Nat → Whole
+    data Dust : Type where
+      dust : Nat → Dust
+    data Loose : Type where
+      loose : Nat → Loose
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data Sign : Type where
+      down : Nat → Sign
+      up : Nat → Sign
+    data SignCents : Type where
+      owe_c : Nat → SignCents
+      have_c : Nat → SignCents
+    data Tight : Type where
+      tight : Nat → Tight
+    data Room : Type where
+      room : Nat → Room
+    data Wide : Type where
+      wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
+    repr Shift := decimal 2 rounded
+    repr Fine := decimal 18 rounded wide
+    repr Tie := decimal 1 rounded
+    repr Cents := decimal 2 rounded
+    repr Whole := decimal 3 rounded
+    repr Dust := decimal 2 rounded
+    repr Loose := decimal 3 rounded
+    repr Money := signed decimal 2 rounded
+    repr Sign := signed decimal 1 rounded
+    repr SignCents := signed decimal 2 rounded
+    repr Tight := decimal 2 rounded to 100
+    repr Room := decimal 2 rounded to 760
+    repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
+    """
   end
 
   defp collision_book do

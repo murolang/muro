@@ -39,9 +39,10 @@ defmodule Muro.Words do
   # constructor named `doc`. `doc` is not a declaration word: `send doc end`
   # still sends the name `doc`.
   @family ~w(per key of never held while earlier unresolved any until earlier_resolved opened resolved some_resolved once for every member reverted doc)
-  # `decimal`, `signed`, `wide`, and `to` are keywords only in a number
-  # shape. `def decimal`, `def signed`, `def wide`, and `def to` are names.
-  @repr ~w(else boolean integer nil interned string list optional nullable tuple map_of map open timestamp minutes decimal signed wide to)
+  # `decimal`, `signed`, `wide`, `to`, and `rounded` are keywords only in a
+  # number shape. `def decimal`, `def signed`, `def wide`, `def to`, and
+  # `def rounded` are names.
+  @repr ~w(else boolean integer nil interned string list optional nullable tuple map_of map open timestamp minutes decimal signed wide to rounded)
   # Keywords only inside `prefix name :`. `start` is the position and
   # `pick` selects an arm. Classified here so the highlighter and the
   # parser share the spelling. The parser reserves them only in that form.

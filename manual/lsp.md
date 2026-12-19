@@ -1,7 +1,7 @@
 ---
 title: Language server
 slug: lsp
-order: 39
+order: 40
 summary: muro lsp starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker, providing diagnostics, hover, document symbols, and go to definition.
 ---
 

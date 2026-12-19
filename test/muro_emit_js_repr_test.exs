@@ -1409,10 +1409,97 @@ defmodule Muro.EmitJSReprTest do
       )
 
     assert mjs =~ "function muro_repr_decode_num"
+    refute mjs =~ "muro_repr_decode_rounded"
+    refute mjs =~ "muro_repr_encode_rounded"
     assert dts =~ "not_decimal"
     assert dts =~ "too_many_decimal_places"
     assert dts =~ "not_exact_decimal"
     assert dts =~ "echo__js(q: number | bigint | string): number | bigint | string"
+  end
+
+  @tag skip: @node_skip
+  test "decimal rounded reads a host number half to even in node" do
+    dir = tmp()
+
+    {mjs, dts} =
+      emit_src!(
+        dir,
+        "round",
+        round_book() <>
+          """
+          def echo : run Shift → Shift :=
+            λ (q : Shift) → q
+          """
+      )
+
+    assert mjs =~ "function muro_repr_decode_rounded"
+    assert mjs =~ "function muro_repr_half_even"
+    assert mjs =~ "function muro_repr_encode_rounded"
+    assert dts =~ "echo__js(q: number | bigint | string): number | bigint | string"
+
+    node!(dir, """
+    import * as num from "./round.mjs";
+    #{@harness}
+    const table = num.muro_repr_table_new();
+
+    const shift = decoded(num.decode_shift(7.5));
+    check(same(shift.value, T("shift", 750n)), dump(shift.value));
+    check(took(num.encode_shift(shift.value, shift.table)) === 7.5, dump(shift));
+
+    const third = decoded(num.decode_shift(23 / 3));
+    check(same(third.value, T("shift", 767n)), dump(third.value));
+    check(took(num.encode_shift(third.value, third.table)) === 7.67, dump(third));
+
+    const sum = 0.1 + 0.2;
+    const loose = decoded(num.decode_shift(sum));
+    check(same(loose.value, T("shift", 30n)), dump(loose.value));
+    check(took(num.encode_shift(loose.value, loose.table)) === 0.3, dump(loose));
+
+    const fine = decoded(num.decode_fine(sum));
+    check(same(fine.value, T("fine", 300000000000000044n)), dump(fine.value));
+    reason(num.encode_fine(fine.value, fine.table), [], "not_exact_decimal");
+
+    const tiny = decoded(num.decode_fine(1.2345678901234568e-5));
+    check(same(tiny.value, T("fine", 12345678901235n)), dump(tiny.value));
+    check(took(num.encode_fine(tiny.value, tiny.table)) === 1.2345678901235e-5, dump(tiny));
+
+    reason(num.encode_fine(T("fine", 100000000000000000n), table), [], "not_exact_decimal");
+    check(same(decoded(num.decode_fine(0.1)).value, T("fine", 100000000000000006n)), "0.1 scale 18");
+    reason(num.encode_coarse(T("coarse", 76700000000000000n), table), [], "not_exact_decimal");
+    check(same(decoded(num.decode_coarse(7.67)).value, T("coarse", 76699999999999999n)), "7.67 scale 16");
+
+    check(same(decoded(num.decode_tie(1.25)).value, T("tie", 12n)), "1.25");
+    check(same(decoded(num.decode_cents(1.375)).value, T("cents", 138n)), "1.375");
+    check(same(decoded(num.decode_cents(1.125)).value, T("cents", 112n)), "1.125");
+    check(same(decoded(num.decode_whole(2.0)).value, T("whole", 2000n)), "2.0");
+    check(same(decoded(num.decode_shift(2)).value, T("shift", 200n)), "int 2");
+    check(same(decoded(num.decode_shift(2n)).value, T("shift", 200n)), "bigint 2");
+    check(same(decoded(num.decode_shift("2")).value, T("shift", 200n)), "string 2");
+    check(same(decoded(num.decode_shift(-0)).value, T("shift", 0n)), "-0");
+    check(same(decoded(num.decode_dust(1.2345678901234568e-5)).value, T("dust", 0n)), "dust");
+    check(same(decoded(num.decode_loose(0.3501)).value, T("loose", 350n)), "loose");
+
+    check(same(decoded(num.decode_money(-7.5)).value, T("owe", 750n)), "owe");
+    check(took(num.encode_money(decoded(num.decode_money(-7.5)).value, table)) === -7.5, "owe wire");
+    check(same(decoded(num.decode_money(-(23 / 3))).value, T("owe", 767n)), "owe third");
+    check(same(decoded(num.decode_sign(-1.25)).value, T("down", 12n)), "down");
+    check(same(decoded(num.decode_sign_cents(-1.375)).value, T("owe_c", 138n)), "owe_c");
+    check(same(decoded(num.decode_money(-0)).value, T("have", 0n)), "neg zero");
+
+    reason(num.decode_shift("7.666"), [], "too_many_decimal_places");
+    check(same(decoded(num.decode_shift("0.30")).value, T("shift", 30n)), "0.30");
+    check(same(decoded(num.decode_shift("7.50")).value, T("shift", 750n)), "7.50");
+    reason(num.decode_shift("1e-7"), [], "not_decimal");
+    reason(num.decode_shift(true), [], "not_decimal");
+    reason(num.decode_shift(NaN), [], "not_decimal");
+    reason(num.decode_shift(Infinity), [], "not_decimal");
+    reason(num.decode_shift(-Infinity), [], "not_decimal");
+    reason(num.decode_shift(-7.5), [], "negative_integer");
+    reason(num.decode_tight(7.5), [], "nat_too_large");
+    check(same(decoded(num.decode_room(7.5)).value, T("room", 750n)), "room");
+    reason(num.decode_room(23 / 3), [], "nat_too_large");
+    check(same(decoded(num.decode_wide(10000.5)).value, T("wide", 1000050n)), "wide");
+    """)
   end
 
   @tag skip: @node_skip
@@ -2122,6 +2209,56 @@ defmodule Muro.EmitJSReprTest do
     repr SignedWide := signed wide
     repr SignedTo := signed to 12
     repr CapQty := decimal 3 to 2000
+    """
+  end
+
+  defp round_book do
+    """
+    data Shift : Type where
+      shift : Nat → Shift
+    data Fine : Type where
+      fine : Nat → Fine
+    data Tie : Type where
+      tie : Nat → Tie
+    data Cents : Type where
+      cents : Nat → Cents
+    data Whole : Type where
+      whole : Nat → Whole
+    data Dust : Type where
+      dust : Nat → Dust
+    data Loose : Type where
+      loose : Nat → Loose
+    data Money : Type where
+      owe : Nat → Money
+      have : Nat → Money
+    data Sign : Type where
+      down : Nat → Sign
+      up : Nat → Sign
+    data SignCents : Type where
+      owe_c : Nat → SignCents
+      have_c : Nat → SignCents
+    data Tight : Type where
+      tight : Nat → Tight
+    data Room : Type where
+      room : Nat → Room
+    data Wide : Type where
+      wide : Nat → Wide
+    data Coarse : Type where
+      coarse : Nat → Coarse
+    repr Shift := decimal 2 rounded
+    repr Fine := decimal 18 rounded wide
+    repr Tie := decimal 1 rounded
+    repr Cents := decimal 2 rounded
+    repr Whole := decimal 3 rounded
+    repr Dust := decimal 2 rounded
+    repr Loose := decimal 3 rounded
+    repr Money := signed decimal 2 rounded
+    repr Sign := signed decimal 1 rounded
+    repr SignCents := signed decimal 2 rounded
+    repr Tight := decimal 2 rounded to 100
+    repr Room := decimal 2 rounded to 760
+    repr Wide := decimal 2 rounded wide
+    repr Coarse := decimal 16 rounded wide
     """
   end
 

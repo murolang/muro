@@ -52,6 +52,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/bend",
+    "https://muro-lang.dev/docs/rattle",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -145,6 +146,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -273,6 +275,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -311,7 +314,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:rattle`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"

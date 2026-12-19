@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Rattle, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -10,6 +10,9 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend elixir
       mix muro.emit path.muro --backend c
       mix muro.emit path.muro --backend rust
+      mix muro.emit path.muro --backend rattle
+      mix muro.emit path.muro --backend rattle --contracts
+      mix muro.emit path.muro --backend rattle --out DIR
       mix muro.emit path.muro --backend zig
       mix muro.emit path.muro --backend lean
       mix muro.emit path.muro --backend haskell
@@ -59,7 +62,7 @@ defmodule Mix.Tasks.Muro.Emit do
   is a comment that names the definition. It is not approximated.
   The WGSL backend is trusted generated code, covered by emit tests.
   There is no verified compilation.
-  `--out` with any other backend is refused.
+  `--out` with any backend other than `wgsl` or `rattle` is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is
@@ -145,6 +148,20 @@ defmodule Mix.Tasks.Muro.Emit do
   path. It emits `run` and `run internal`, and a session in the same
   book is a typed step the host drives, in `pub mod muro__sessions`.
   `rustc` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+
+  `--backend rattle` writes `<name>.rt` next to the file and prints that
+  path. By default the file mirrors the Rust image (closed runs, typed
+  sessions in `pub mod muro__sessions`, and typed choreography roles in
+  `pub mod muro__choreographies`, plus `--runtime-module` and
+  `--emit-runtime`), adapted to Rattle's explicit `Drop` / linear
+  ownership rules and overflow-free arithmetic and indexing helpers.
+  `--contracts` adds `#[total]` and AnTT `requires` and `ensures`
+  blocks from proved evidence when preconditions are satisfiable and
+  each body operation stays in range; when no run gains a contract, the
+  bytes match the default output. `--out DIR` writes a Rattle crate at
+  `DIR` (`BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`,
+  `proofs/Lib.antt`, and `proofs/Invariants.antt`). There is no verified
+  compilation. After the proved fragment, tests and trust take over.
 
   `--backend lean` writes `<name>.lean` next to the file and prints that
   path: Lean 4 core only, `data` as `inductive` types, runs as total
