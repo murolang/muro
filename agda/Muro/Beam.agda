@@ -12,9 +12,13 @@
 -- runtime that reads it checks the term again, so this erasure is not
 -- part of that check.
 --
--- There is no lemma that `decide` accepts `erase t`. A binder used
--- only as a type is charged one type use, and type grade 0 refuses it
--- (`type-use-refused`).
+-- In this module alone there is no `decide ∘ erase` lemma; a binder
+-- used only as a type is charged one type use, and type grade 0 refuses
+-- it (`type-use-refused`). `Muro.Tower.Wall` proves `decide ∘ erase` on
+-- the live `Beam⇒`/`Beam⇐` `run` fragment; for erased applications
+-- (`⇒-app-era`), `decide ∘ erase` does not hold in general under this
+-- `erase`, because `erase` keeps the erased argument as a computational
+-- `gapp` (`Muro.Tower.Wall.BeamExamples.ex-erased-app-refused`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
