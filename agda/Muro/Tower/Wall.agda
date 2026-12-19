@@ -1,5 +1,5 @@
 ------------------------------------------------------------------------
--- Pillar 2: `decide ∘ erase` on the live `Muro.Beam` `run` fragment,
+-- `decide ∘ erase` on the live `Muro.Beam` `run` fragment,
 -- spec-field irrelevance of `erase`, and single-step `Muro.Own`
 -- permission/ghost-command erasure packaged as a `Muro.Tower` span.
 --
@@ -14,10 +14,11 @@
 --    (`ex-affine-id`, `ex-drop`, `ex-app`, `ex-match`,
 --    `ex-reuse-match-ann`, `ex-app-reuse`, `ex-app-copy-clam`) cover
 --    all 11 constructors of `Beam⇒` / `Beam⇐` on kernel terms.
---    For erased applications (`⇒-app-era`), `decide ∘ erase` is false
---    under the current `Muro.Beam.erase` (`ex-erased-app-refused` and
---    `ex-erased-type-app-erase-fails`): `erase` keeps the erased
---    argument as a computational `gapp`.
+--    For erased applications (`⇒-app-era`), `decide ∘ erase` does not
+--    hold in general under the current `Muro.Beam.erase`
+--    (`ex-erased-app-refused`, `ex-erased-type-app-erase-fails`,
+--    `ex-erased-app-not-universal`): `erase` keeps the erased argument
+--    as a computational `gapp`.
 --
 -- 2. Spec-field irrelevance of `Muro.Beam.erase` and `showPure`
 --    (`erase-spec-irrelevant`, `showPure-spec-irrelevant`):
@@ -88,7 +89,7 @@ import Muro.Own.Perm as OPerm
 import Muro.Own.Heap as OHeap
 import Muro.Own.Run as ORun
 open import Muro.Tower
-  using ( Sys; mkSys; oneStep
+  using ( Sys; mkSys; Path; oneStep
         ; Mor; mkMor; Span; mkSpan
         ; ForwardSim; Complete; _∘ₛ_; forwardSim-comp; complete-comp )
 
@@ -124,16 +125,13 @@ lookup-eraseCtx : ∀ {n} (Γ : Ctx n) (x : Fin n) →
 lookup-eraseCtx = lookup-eraseVec
 
 data PairSub : Pair → Pair → Set where
-  psRefl    : ∀ {p} → PairSub p p
-  psAffToω  : PairSub (gp aff type0) (gp gω type0)
-  psAffTyω  : PairSub (gp aff type0) (gp aff gω)
-  psAffBoth : PairSub (gp aff type0) (gp gω gω)
-  psωTyω    : PairSub (gp gω type0) (gp gω gω)
+  psRefl   : ∀ {p} → PairSub p p
+  psAffToω : PairSub (gp aff type0) (gp gω type0)
+  psAffTyω : PairSub (gp aff type0) (gp aff gω)
 
 pairSub-trans : ∀ {p₁ p₂ p₃} → PairSub p₁ p₂ → PairSub p₂ p₃ → PairSub p₁ p₃
-pairSub-trans psRefl   q       = q
-pairSub-trans p        psRefl  = p
-pairSub-trans psAffToω psωTyω  = psAffBoth
+pairSub-trans psRefl q      = q
+pairSub-trans p      psRefl = p
 
 data GCtxSub : ∀ {n} → GCtx n → GCtx n → Set where
   gcs[] : GCtxSub [] []
@@ -273,14 +271,6 @@ hold-pairSub psAffToω  (sr (crω {many}))   _ = refl
 hold-pairSub psAffTyω  (sr {c = c} _) eq with sat aff c
 ... | true  = refl
 ... | false = ⊥-elim (fail≢ok eq)
-hold-pairSub psAffBoth (sr cr0)           _  = refl
-hold-pairSub psAffBoth (sr cr11)          _  = refl
-hold-pairSub psAffBoth (sr (crω {finᶜ _})) _ = refl
-hold-pairSub psAffBoth (sr (crω {many}))   _ = refl
-hold-pairSub psωTyω    (sr cr0)           _  = refl
-hold-pairSub psωTyω    (sr cr11)          _  = refl
-hold-pairSub psωTyω    (sr (crω {finᶜ _})) _ = refl
-hold-pairSub psωTyω    (sr (crω {many}))   _ = refl
 
 ------------------------------------------------------------------------
 -- Live `run` derivations of the `Muro.Beam` fragment (`Beam⇒`, `Beam⇐`).
@@ -617,8 +607,8 @@ beam-decide-erase-closed bd =
 
 ------------------------------------------------------------------------
 -- Positive closed instances of `beam-decide-erase-closed` and
--- counterexamples showing `decide ∘ erase` is false for `⇒-app-era`
--- under the current `Muro.Beam.erase`.
+-- counterexamples showing `decide ∘ erase` does not hold in general for
+-- `⇒-app-era` under the current `Muro.Beam.erase`.
 ------------------------------------------------------------------------
 
 module BeamExamples (σ : Sig) where
@@ -760,6 +750,21 @@ module BeamExamples (σ : Sig) where
   ex-erased-type-app-erase-fails :
     erase {0} (app (lam erased typ ze) nat) ≡ fail "nat"
   ex-erased-type-app-erase-fails = refl
+
+  -- Bundled refutation of universal `decide ∘ erase` over closed `⊢[ run ]`
+  -- terms when `⇒-app-era` is permitted.
+  ex-erased-app-not-universal :
+    Σ (Tm 0) (λ t →
+      Σ (Tm 0) (λ A →
+        Σ (UseVec 0) (λ u →
+          (σ , [] ⊢[ run ] t ⇒ A ⊣ u) ×
+          (Σ (GTm 0) (λ gt → erase t ≡ ok gt × decide run [] gt ≡ ok []) → ⊥))))
+  ex-erased-app-not-universal =
+    _ , _ , _ , d-erased-app ,
+    (λ { (_ , eqE , eqD) →
+           fail≢ok (trans (sym (subst (λ g → decide run [] g ≡ fail "erased variable used computationally")
+                                      (ok-inj eqE) refl))
+                          eqD) })
 
 ------------------------------------------------------------------------
 -- Spec-field irrelevance of `Muro.Beam.erase` and `showPure`:
@@ -951,7 +956,7 @@ ghostStripSpan = mkSpan
   (mkMor (λ { (goStart acts h) → inj₁ ((ORun.erase acts , erase-noGhost acts) , h)
             ; (goDone out0) → inj₂ out0 })
          (λ { (goExec acts h) →
-                subst (λ r → Muro.Tower.Path GhostErasedSys
+                subst (λ r → Path GhostErasedSys
                                (inj₁ ((ORun.erase acts , erase-noGhost acts) , h))
                                (inj₂ r))
                       (exec0-erase acts h)

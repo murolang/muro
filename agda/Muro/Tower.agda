@@ -28,12 +28,16 @@
 --                       1-step concrete successor of a safe point to be
 --                       a safe point; rules out non-safe intermediate
 --                       states): `forwardSim-comp`
---   - `WeakSim`        (concrete-state forward simulation up to
---                       concrete recovery `Rel c o → Path C c (cState S o)`,
---                       admitting non-safe intermediate states such as
---                       latches without requiring `ReflectsReach` or
---                       global `Observable`): `forwardSim⇒weakSim`,
---                       `weakSim-forwardSim-comp`, `weakPath`
+--   - `WeakSim`        (stutter- and recovery-ranked concrete-state
+--                       simulation over `Rel c o` with `rank : Rel c o → ℕ`
+--                       bounding both silent stuttering at `o` in
+--                       `Apex S` and concrete recovery length
+--                       `pathLen (relRec r) ≤ rank r`, admitting
+--                       non-safe intermediate states without requiring
+--                       `ReflectsReach`, `Observable`, or `Complete`):
+--                       `forwardSim⁺⇒weakSim`, `id-weakSim`,
+--                       `weakSim-forwardSim-comp`, `weakPath`,
+--                       `RankBound`, `rankBound-comp`, `recLenBound`
 --   - `Complete`       (abstract steps realize as apex paths):
 --                       `complete-comp`
 --   - `Observable`     (every concrete state reaches a safe point):
@@ -44,7 +48,8 @@
 --                       state bijection over `C` and `A`, with no
 --                       path-equality laws): `comp-idˡ`, `comp-idʳ`,
 --                       `comp-assoc`
---   - `climbUp`, `transfer-always`, and `transfer-always-weak`
+--   - `climbUp`, `transfer-always`, `transfer-always-weak`, and
+--     `transfer-always-weak-rec`
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -52,7 +57,8 @@
 module Muro.Tower where
 
 open import Data.Empty using (⊥; ⊥-elim)
-open import Data.Nat.Base using (ℕ; zero; suc)
+open import Data.Nat.Base using (ℕ; zero; suc; _≤_; _<_; z≤n)
+open import Data.Nat.Properties using (≤-trans)
 open import Data.Product.Base using (Σ; _×_; _,_)
 open import Data.Unit.Base using (⊤; tt)
 open import Relation.Binary.PropositionalEquality.Core
@@ -69,14 +75,24 @@ record Sys : Set₁ where
     State : Set
     Step  : State → State → Set
 
-infixr 5 _∷ₚ_ _++ₚ_
+infixr 5 _∷ₚ_ _∷⁺_ _++ₚ_
 
 data Path (S : Sys) : Sys.State S → Sys.State S → Set where
   here : ∀ {s} → Path S s s
   _∷ₚ_ : ∀ {a b c} → Sys.Step S a b → Path S b c → Path S a c
 
+-- Non-empty path (at least one `Step S`).
+data Path⁺ (S : Sys) (a c : Sys.State S) : Set where
+  _∷⁺_ : ∀ {b} → Sys.Step S a b → Path S b c → Path⁺ S a c
+
+path⁺⇒path : ∀ {S : Sys} {a b} → Path⁺ S a b → Path S a b
+path⁺⇒path (st ∷⁺ p) = st ∷ₚ p
+
 oneStep : ∀ {S : Sys} {a b} → Sys.Step S a b → Path S a b
 oneStep st = st ∷ₚ here
+
+oneStep⁺ : ∀ {S : Sys} {a b} → Sys.Step S a b → Path⁺ S a b
+oneStep⁺ st = st ∷⁺ here
 
 pathLen : ∀ {S : Sys} {a b} → Path S a b → ℕ
 pathLen here       = zero
@@ -182,39 +198,87 @@ ForwardSim {C} S =
   ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
   Σ (Sys.State (Span.Apex S)) (λ o₂ → Path (Span.Apex S) o₁ o₂ × cState S o₂ ≡ c₂)
 
--- Concrete-state forward simulation up to recovery: relates reachable
--- concrete states (including non-safe intermediate states such as
--- two-phase latches) to apex safe points, preserving the relation
--- across every concrete step and recovering to `cState S o`. Unlike a
--- one-step-from-safe-point property, `WeakSim` folds over arbitrary
--- multi-step concrete paths (`weakPath`) without requiring
--- `ReflectsReach` or global `Observable`.
+-- Progressive safe-point simulation: every concrete step from a safe
+-- point lands on a safe point and takes at least one `Apex S` step
+-- (`Path⁺`; abstract `A`-stuttering is still permitted via `legA`).
+ForwardSim⁺ : ∀ {C A} → Span C A → Set
+ForwardSim⁺ {C} S =
+  ∀ {o₁ c₂} → Sys.Step C (cState S o₁) c₂ →
+  Σ (Sys.State (Span.Apex S)) (λ o₂ → Path⁺ (Span.Apex S) o₁ o₂ × cState S o₂ ≡ c₂)
+
+forwardSim⁺⇒forwardSim : ∀ {C A} {S : Span C A} → ForwardSim⁺ S → ForwardSim S
+forwardSim⁺⇒forwardSim fsim⁺ st =
+  let o₂ , p⁺ , eq = fsim⁺ st
+  in o₂ , path⁺⇒path p⁺ , eq
+
+-- Step outcome of a stutter-ranked concrete-state simulation: either
+-- non-empty progress in `Span.Apex S` (`wsProg`) or a silent stutter
+-- at `o₁` that strictly decreases `rank` in `(ℕ, <)` (`wsStut`).
+data WeakStep {C A} (S : Span C A)
+              (Rel : Sys.State C → Sys.State (Span.Apex S) → Set)
+              (rank : ∀ {c o} → Rel c o → ℕ)
+              {c₁ : Sys.State C} (o₁ : Sys.State (Span.Apex S))
+              (r₁ : Rel c₁ o₁) (c₂ : Sys.State C) : Set where
+  wsProg : ∀ {o₂} → Path⁺ (Span.Apex S) o₁ o₂ → Rel c₂ o₂ →
+           WeakStep S Rel rank o₁ r₁ c₂
+  wsStut : (r₂ : Rel c₂ o₁) → rank r₂ < rank r₁ →
+           WeakStep S Rel rank o₁ r₁ c₂
+
+-- Stutter- and recovery-ranked concrete-state simulation: relates
+-- reachable concrete states (including non-safe intermediate states
+-- such as two-phase latches) to apex safe points, bounding both
+-- silent stuttering at a fixed apex state (`wsStut`) and concrete
+-- recovery length to `cState S o` (`recBound : pathLen (relRec r) ≤ rank r`).
+-- Note that `wsProg` measures progress in `Span.Apex S` rather than `A`:
+-- abstract `A`-level progress depends on `legA` (and on composed spans
+-- `S₂ ∘ₛ S₁`, `SyncStep` admits empty `(here , here)` apex steps,
+-- though `weakSim-forwardSim-comp` never emits them on `wsStut`).
 record WeakSim {C A} (S : Span C A) : Set₁ where
   constructor mkWeakSim
   field
-    Rel     : Sys.State C → Sys.State (Span.Apex S) → Set
-    relSafe : ∀ o → Rel (cState S o) o
-    relRec  : ∀ {c o} → Rel c o → Path C c (cState S o)
-    relStep : ∀ {c₁ c₂ o₁} → Rel c₁ o₁ → Sys.Step C c₁ c₂ →
-              Σ (Sys.State (Span.Apex S))
-                (λ o₂ → Path (Span.Apex S) o₁ o₂ × Rel c₂ o₂)
+    Rel      : Sys.State C → Sys.State (Span.Apex S) → Set
+    rank     : ∀ {c o} → Rel c o → ℕ
+    relSafe  : ∀ o → Rel (cState S o) o
+    rankSafe : ∀ o → rank (relSafe o) ≡ zero
+    relRec   : ∀ {c o} → Rel c o → Path C c (cState S o)
+    recBound : ∀ {c o} (r : Rel c o) → pathLen (relRec r) ≤ rank r
+    relStep  : ∀ {c₁ c₂ o₁} (r₁ : Rel c₁ o₁) → Sys.Step C c₁ c₂ →
+               WeakStep S Rel rank o₁ r₁ c₂
 
-forwardSim⇒weakSim : ∀ {C A} {S : Span C A} → ForwardSim S → WeakSim S
-forwardSim⇒weakSim {C} {S = S} fsim = mkWeakSim
+record RankBound {C A} {S : Span C A} (ws : WeakSim S) (k : ℕ) : Set where
+  constructor mkRankBound
+  field
+    boundRank : ∀ {c o} (r : WeakSim.Rel ws c o) → WeakSim.rank ws {c} {o} r ≤ k
+
+recLenBound : ∀ {C A} {S : Span C A} {ws : WeakSim S} {k} →
+              RankBound ws k →
+              ∀ {c o} (r : WeakSim.Rel ws c o) →
+              pathLen (WeakSim.relRec ws {c} {o} r) ≤ k
+recLenBound {ws = ws} rb {c} {o} r =
+  ≤-trans (WeakSim.recBound ws {c} {o} r) (RankBound.boundRank rb {c} {o} r)
+
+forwardSim⁺⇒weakSim : ∀ {C A} {S : Span C A} → ForwardSim⁺ S → WeakSim S
+forwardSim⁺⇒weakSim {S = S} fsim⁺ = mkWeakSim
   (λ c o → cState S o ≡ c)
+  (λ _ → zero)
   (λ _ → refl)
-  (λ eq → subst (λ z → Path C z _) eq here)
-  (λ { refl st → fsim st })
+  (λ _ → refl)
+  (λ { refl → here })
+  (λ { refl → z≤n })
+  (λ { refl st →
+         let _ , p⁺ , eq = fsim⁺ st
+         in wsProg p⁺ eq })
 
 weakPathAux : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
               ∀ {o₁ c₁ c₂} → WeakSim.Rel ws c₁ o₁ → Path C c₁ c₂ →
               Σ (Sys.State (Span.Apex S))
                 (λ o₂ → Path (Span.Apex S) o₁ o₂ × WeakSim.Rel ws c₂ o₂)
 weakPathAux _ _  {o₁} r here       = o₁ , here , r
-weakPathAux S ws      r (st ∷ₚ ps) =
-  let oₘ , p₁ , rₘ = WeakSim.relStep ws r st
-      o₂ , p₂ , r₂ = weakPathAux S ws rₘ ps
-  in o₂ , (p₁ ++ₚ p₂) , r₂
+weakPathAux S ws {o₁} r (st ∷ₚ ps) with WeakSim.relStep ws r st
+... | wsProg p₁⁺ rₘ =
+  let o₂ , p₂ , r₂ = weakPathAux S ws rₘ ps
+  in o₂ , (path⁺⇒path p₁⁺ ++ₚ p₂) , r₂
+... | wsStut rₘ _ = weakPathAux S ws rₘ ps
 
 weakPath : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
            ∀ {o₁ c₂} → Path C (cState S o₁) c₂ →
@@ -270,6 +334,9 @@ id-reflectsReach p = p
 
 id-forwardSim : ∀ {S} → ForwardSim (idSpan S)
 id-forwardSim st = _ , oneStep st , refl
+
+id-weakSim : ∀ {S} → WeakSim (idSpan S)
+id-weakSim = forwardSim⁺⇒weakSim (λ st → _ , oneStep⁺ st , refl)
 
 id-complete : ∀ {S} → Complete (idSpan S)
 id-complete st = _ , oneStep st , refl
@@ -338,25 +405,40 @@ forwardSim-comp {M = M} {S₂ = S₂} {S₁ = S₁} sim₂ sim₁ {o₁ = sync l
 
 -- Composes a lower `WeakSim` (which may have non-safe intermediate
 -- states) with an upper `ForwardSim` (which may be many-to-one and lack
--- `ReflectsReach` or `Observable`), without requiring `Complete S₂`.
+-- `ReflectsReach` or `Observable`), without requiring `Complete S₂`,
+-- preserving `rank` and any `RankBound`.
 weakSim-forwardSim-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
                           WeakSim S₂ → ForwardSim S₁ → WeakSim (S₂ ∘ₛ S₁)
 weakSim-forwardSim-comp {C} {M} {S₂ = S₂} {S₁ = S₁} ws₂ sim₁ = mkWeakSim
-  (λ c s → WeakSim.Rel ws₂ c (Sync.lo s))
+  Rel′
+  (λ {c} {s} r → WeakSim.rank ws₂ {c} {Sync.lo s} r)
   (λ s → WeakSim.relSafe ws₂ (Sync.lo s))
-  (λ r → WeakSim.relRec ws₂ r)
+  (λ s → WeakSim.rankSafe ws₂ (Sync.lo s))
+  (λ {c} {s} r → WeakSim.relRec ws₂ {c} {Sync.lo s} r)
+  (λ {c} {s} r → WeakSim.recBound ws₂ {c} {Sync.lo s} r)
   step
   where
-  step : ∀ {c₁ c₂} {s₁ : Sync S₂ S₁} →
-         WeakSim.Rel ws₂ c₁ (Sync.lo s₁) →
+  Rel′ : Sys.State C → Sync S₂ S₁ → Set
+  Rel′ c s = WeakSim.Rel ws₂ c (Sync.lo s)
+
+  step : ∀ {c₁ c₂} {s₁ : Sync S₂ S₁}
+         (r₁ : Rel′ c₁ s₁) →
          Sys.Step C c₁ c₂ →
-         Σ (Sync S₂ S₁)
-           (λ s₂ → Path (Span.Apex (S₂ ∘ₛ S₁)) s₁ s₂ × WeakSim.Rel ws₂ c₂ (Sync.lo s₂))
-  step {s₁ = sync lo₁ hi₁ coh₁} r₁ stC =
-    let lo₂ , p₂ , r₂ = WeakSim.relStep ws₂ r₁ stC
+         WeakStep (S₂ ∘ₛ S₁) Rel′ (λ {c} {s} r → WeakSim.rank ws₂ {c} {Sync.lo s} r) s₁ r₁ c₂
+  step {c₁} {c₂} {s₁ = sync lo₁ hi₁ coh₁} r₁ stC with WeakSim.relStep ws₂ {c₁} {c₂} {lo₁} r₁ stC
+  ... | wsProg {o₂ = lo₂} p₂⁺ r₂ =
+    let p₂ = path⁺⇒path p₂⁺
         pm = subst (λ z → Path M z (aState S₂ lo₂)) coh₁ (aPath S₂ p₂)
         hi₂ , p₁ , eqM = forwardPath S₁ sim₁ pm
-    in sync lo₂ hi₂ (sym eqM) , oneStep (syncStep p₂ p₁) , r₂
+    in wsProg {o₂ = sync lo₂ hi₂ (sym eqM)} (oneStep⁺ (syncStep p₂ p₁)) r₂
+  ... | wsStut r₂ lt = wsStut r₂ lt
+
+rankBound-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A}
+                 {ws₂ : WeakSim S₂} (sim₁ : ForwardSim S₁) {k} →
+                 RankBound ws₂ k →
+                 RankBound (weakSim-forwardSim-comp ws₂ sim₁) k
+rankBound-comp {S₂ = S₂} {S₁ = S₁} _ rb =
+  mkRankBound (λ {c} {s} r → RankBound.boundRank rb {c} {Sync.lo {S₂ = S₂} {S₁ = S₁} s} r)
 
 complete-comp : ∀ {C M A} {S₂ : Span C M} {S₁ : Span M A} →
                 Complete S₂ → Complete S₁ → Complete (S₂ ∘ₛ S₁)
@@ -451,15 +533,18 @@ comp-assoc S₃ S₂ S₁ = mkSpanEquiv
 -- Generic trace climbing and safety invariant transfer.
 ------------------------------------------------------------------------
 
--- Any concrete state reachable from a safe initial state climbs up to
--- an abstractly reachable safe point.
+-- Any concrete state reachable from a safe initial state climbs up via
+-- `obs c` to an abstractly reachable safe point. Carries `(o , prec) ≡ obs c`
+-- explicitly so callers need not unfold `climbUp`'s definition.
 climbUp : ∀ {C A} (S : Span C A) →
-          ReflectsReach S → Observable S →
+          ReflectsReach S → (obs : Observable S) →
           ∀ {o₀ c} → Path C (cState S o₀) c →
-          Σ (Sys.State (Span.Apex S)) (λ o → Path C c (cState S o) × Path A (aState S o₀) (aState S o))
-climbUp S rr obs p₀ =
-  let o , prec = obs _
-  in o , prec , soundPath S rr (p₀ ++ₚ prec)
+          Σ (Sys.State (Span.Apex S))
+            (λ o → Σ (Path C c (cState S o))
+              (λ prec → (o , prec) ≡ obs c × Path A (aState S o₀) (aState S o)))
+climbUp S rr obs {c = c} p₀ =
+  let o , prec = obs c
+  in o , prec , refl , soundPath S rr (p₀ ++ₚ prec)
 
 Always : ∀ (S : Sys) → Sys.State S → (Sys.State S → Set) → Set
 Always S s₀ P = ∀ {s} → Path S s₀ s → P s
@@ -477,21 +562,34 @@ transfer-always S fsim {o₀} {PC} reflect invA pc =
       pa = invA (aPath S pApex)
   in subst PC eqC (reflect o pa)
 
--- Invariant transfer via `WeakSim`: applies to towers with non-safe
--- intermediate states (where `ForwardSim` does not hold) as well as
--- many-to-one upper spans (where `ReflectsReach` and `Observable` do
--- not hold), establishing `PC` at the recovered safe point.
-transfer-always-weak : ∀ {C A} (S : Span C A) →
-                       WeakSim S →
+-- Invariant transfer via `WeakSim`: establishes `PC c` at *every*
+-- reachable concrete state `c` (including non-safe intermediate states
+-- such as latches, where `ForwardSim` does not hold) via a `Rel`-mediated
+-- bridge `Rel c o → PA (aState S o) → PC c`, without requiring
+-- `ReflectsReach`, `Observable`, or `Complete`.
+transfer-always-weak : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
                        ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
-                       (∀ o → PA (aState S o) → PC (cState S o)) →
+                       (∀ {c o} → WeakSim.Rel ws c o → PA (aState S o) → PC c) →
                        Always A (aState S o₀) PA →
-                       ∀ {c} → Path C (cState S o₀) c →
-                       Σ (Sys.State (Span.Apex S))
-                         (λ o → Path C c (cState S o) × PC (cState S o))
+                       Always C (cState S o₀) PC
 transfer-always-weak S ws reflect invA pc =
   let o , pApex , r = weakPath S ws pc
-  in o , WeakSim.relRec ws r , reflect o (invA (aPath S pApex))
+  in reflect r (invA (aPath S pApex))
+
+-- Recovered-safe-point corollary of `transfer-always-weak` for
+-- safe-point-only predicates.
+transfer-always-weak-rec : ∀ {C A} (S : Span C A) (ws : WeakSim S) →
+                           ∀ {o₀} {PC : Sys.State C → Set} {PA : Sys.State A → Set} →
+                           (∀ o → PA (aState S o) → PC (cState S o)) →
+                           Always A (aState S o₀) PA →
+                           ∀ {c} → Path C (cState S o₀) c →
+                           Σ (Sys.State (Span.Apex S))
+                             (λ o → Path C c (cState S o) × PC (cState S o))
+transfer-always-weak-rec {C} S ws {PC = PC} reflect invA =
+  transfer-always-weak S ws
+    {PC = λ c → Σ (Sys.State (Span.Apex S)) (λ o → Path C c (cState S o) × PC (cState S o))}
+    (λ {c} {o} r pa → o , WeakSim.relRec ws {c} {o} r , reflect o pa)
+    invA
 
 ------------------------------------------------------------------------
 -- Counterexample: `Observable` + `ReflectsReach` do not compose without

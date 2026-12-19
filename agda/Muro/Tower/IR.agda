@@ -1,6 +1,6 @@
 ------------------------------------------------------------------------
--- Pillar 1: A-normal form lowering on `Muro.IR.Term` and its
--- composition with `Core 0` elaboration in `Muro.Tower`.
+-- A-normal form lowering on `Muro.IR.Term` and its composition with
+-- `Core 0` elaboration in `Muro.Tower`.
 --
 -- 1. Formalizes an A-normal form pass (`anfTerm`, `anfFun`, `anfProg`)
 --    over all 14 constructors of `Muro.IR.Term`:
@@ -42,9 +42,9 @@
 --    of `trans (anf-ev-closed …) (toIR-closed …)` in Tower vocabulary;
 --    multi-function calls are covered by `ev-anf`, `anf-ev-closed`, and
 --    `anfSpan efuel prog`. Neither `elabSpan` nor `anfSpan` satisfies
---    `ReflectsReach` or `Observable` (elaboration and alpha-renaming
---    are many-to-one, and non-`%k` terms are outside the image of
---    `anfTerm`).
+--    `ReflectsReach` or `Observable` in general (elaboration and
+--    alpha-renaming are many-to-one, and non-`%k` terms sit outside
+--    the image of `anfTerm`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -1632,9 +1632,9 @@ elabSpan-complete {σ} {k} {efuel} {o₁ = eoTerm t ir okE _} (coreEval {v = v} 
   in eoVal v , oneStep (eoStep eqS eqIR) , refl
 
 -- Layer 2: ANF pass span `AnfIRSys efuel (anfLowerProg prog) ⇀ IRSys efuel prog`.
--- Neither `ReflectsReach` nor `Observable` holds here: alpha-renaming
--- is many-to-one, and terms not using `%k` names are not in the image
--- of `anfTerm`.
+-- Neither `ReflectsReach` nor `Observable` holds in general here:
+-- alpha-renaming is many-to-one, and terms not using `%k` names are not
+-- in the image of `anfTerm`.
 data AnfObs : Set where
   aoTerm : (ir : Term) → AnfObs
   aoVal  : Val → AnfObs

@@ -1,7 +1,7 @@
 ------------------------------------------------------------------------
--- Pillar 3: `Muro.Tower` instantiations for keyed-family cone
--- reductions, trace-carrying session state machines, and an abstract
--- two-phase payload-filtered refinement of `MachineImgSys`.
+-- `Muro.Tower` instantiations for keyed-family cone reductions,
+-- trace-carrying session state machines, and an abstract two-phase
+-- payload-filtered refinement of `MachineImgSys`.
 --
 -- 1. Keyed-family cone-of-influence span (`coneSpan`):
 --    Wraps `Muro.Family.Cone` (`FullStep` → 0 or 1 `ConeStep`) as a
@@ -11,14 +11,13 @@
 --    (`sim-init`, `sim-step`, `sim-sat←`).
 --
 -- 2. Trace-carrying session protocol (`NodeSys`) and
---    `Muro.IR.Session.Machine` spans (`machImgSpan`, `machRawToImgSpan`,
---    `machRawToNodeSpan`):
+--    `Muro.IR.Session.Machine` spans (`machImgSpan`, `machRawToImgSpan`):
 --    `nodePath⇒Leg` and `leg⇒nodePath` restate `Machine.run-sound` and
 --    `Machine.run-complete` at the `Node` path level. `ReflectsReach`
---    and `Observable` are proved only for `machImgSpan` (trivially, as
+--    and `Observable` are proved for `machImgSpan` (trivially, as
 --    `MachImgState` embeds `Node` and `Img` with identity `legC`); for
---    `machRawToImgSpan` and `machRawToNodeSpan`, `ForwardSim` and
---    `Complete` hold while `Observable` is false (an out-of-bounds
+--    `machRawToImgSpan`, `ForwardSim` and `Complete` hold while
+--    `Observable` does not hold in general (an out-of-bounds
 --    `(at idx , h)` with `M ! idx ≡ nothing` is stuck).
 --
 -- 3. Abstract two-phase payload-filtered refinement of `MachineImgSys`
@@ -37,15 +36,19 @@
 --    Proves `ReflectsReach` (`zhProto-reflectsReach`), `Complete`
 --    (`zhProto-complete`, using `zhToVal-valToZH` load-bearingly inside
 --    `zhMicro-complete`), `Observable` (`zhProto-observable`, via
---    `observable-comp`), and unconditional `WeakSim`
---    (`zhProto-weakSim`, via `weakSim-forwardSim-comp`). Because
---    `zhLatch` states are non-safe intermediate states, `zhProtoTower`
---    does not satisfy `ForwardSim` and `transfer-always` does not apply
---    to it (`transfer-always-weak` and `climbUp` do).
---    `zhProto-climbUp-Leg` recovers any interrupted state in at most
---    1 step (`pathLen pRec ≤ 1`) to a safe point whose exact concrete
---    move list satisfies `Muro.Prefix.Leg`, and `zhProto-complete-Leg`
---    realizes any `Muro.Prefix.Leg` move-for-move.
+--    `observable-comp`), and unconditional ranked `WeakSim`
+--    (`zhProto-weakSim`, `zhProto-rankBound`, via
+--    `weakSim-forwardSim-comp` and `rankBound-comp`). Because `zhLatch`
+--    states are non-safe intermediate states, `zhProtoTower` does not
+--    satisfy `ForwardSim` and `transfer-always` does not apply to it;
+--    instead `zhProto-transfer-always` instantiates
+--    `transfer-always-weak` across all reachable `zhReady` and
+--    `zhLatch` states, `zhProto-climbUp-Leg` recovers any reachable
+--    micro-state in at most 1 step (`pathLen pRec ≤ 1`, with no
+--    `lowerZHTable` premise) via `weakPath` + `recLenBound`,
+--    `zhProto-obs-climbUp` instantiates `climbUp`, and
+--    `zhProto-complete-Leg` realizes any `Muro.Prefix.Leg`
+--    move-for-move.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -55,6 +58,7 @@ module Muro.Tower.Protocol where
 open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List.Base using (List; []; _∷_; _ʳ++_)
+open import Data.List.Properties using (reverse-injective)
 open import Data.List.Relation.Unary.Any using (Any; here; there)
 open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Maybe.Properties using (just-injective)
@@ -71,7 +75,7 @@ open import Relation.Nullary.Decidable.Core using () renaming (yes to yes′; no
 import Muro.Family.Unified as Unified
 import Muro.Family.Cone as Cone
 open import Muro.Session
-  using ( Ctor; ctor; mkDecl
+  using ( nth; Ctor; ctor; mkDecl
         ; Ty; nat; bit; unit; pair; rec; vec; dat
         ; Spine; snil; scons
         ; Val; b0; b1; con; fits; fitsCtors )
@@ -86,13 +90,15 @@ open import Muro.IR.Session.Machine
         ; Img; ipay; isplit; img-machine
         ; leg-pay; leg-sel0; leg-sel1 )
 open import Muro.Tower
-  using ( Sys; mkSys; Path; _∷ₚ_; oneStep; pathLen; _++ₚ_
-        ; Mor; mkMor; Span; mkSpan; cState; aState; cPath
-        ; ReflectsReach; ForwardSim; WeakSim; mkWeakSim; Complete; Observable; Always; liftPath
+  using ( Sys; mkSys; Path; _∷ₚ_; oneStep; oneStep⁺; pathLen; _++ₚ_
+        ; Mor; mkMor; Span; mkSpan; cState; aState; cPath; aPath
+        ; ReflectsReach; ForwardSim; WeakStep; wsProg; wsStut
+        ; WeakSim; mkWeakSim; RankBound; mkRankBound; recLenBound; weakPath
+        ; Complete; Observable; Always; liftPath
         ; Sync; sync
-        ; _∘ₛ_; reflectsReach-comp; forwardSim-comp; weakSim-forwardSim-comp
+        ; _∘ₛ_; reflectsReach-comp; weakSim-forwardSim-comp; rankBound-comp
         ; complete-comp; observable-comp
-        ; climbUp; transfer-always )
+        ; climbUp; transfer-always; transfer-always-weak )
   renaming (here to pHere)
 
 ------------------------------------------------------------------------
@@ -188,17 +194,6 @@ cone-always-via-tower {fam} {cut} {gk} p coneHolds fullReach =
 ------------------------------------------------------------------------
 
 private
-  ʳ++-invol : ∀ {A : Set} (xs acc : List A) →
-              (xs ʳ++ acc) ʳ++ [] ≡ acc ʳ++ xs
-  ʳ++-invol []       acc = refl
-  ʳ++-invol (x ∷ xs) acc = ʳ++-invol xs (x ∷ acc)
-
-  ʳ++-inj : ∀ {A : Set} {xs ys : List A} →
-            xs ʳ++ [] ≡ ys ʳ++ [] → xs ≡ ys
-  ʳ++-inj {xs = xs} {ys = ys} eq =
-    trans (sym (ʳ++-invol xs []))
-          (trans (cong (_ʳ++ []) eq) (ʳ++-invol ys []))
-
   nothing≢just : ∀ {A : Set} {x : A} → nothing ≡ just x → ⊥
   nothing≢just ()
 
@@ -292,20 +287,6 @@ record MachImgState (M : List State) : Set where
     isImg : Img M node dest
     hist  : List Mv
 
-private
-  pay-inj : ∀ {d₁ d₂ m₁ m₂ A₁ A₂ k₁ k₂} →
-            pay d₁ m₁ A₁ k₁ ≡ pay d₂ m₂ A₂ k₂ →
-            d₁ ≡ d₂ × m₁ ≡ m₂ × A₁ ≡ A₂ × k₁ ≡ k₂
-  pay-inj refl = refl , refl , refl , refl
-
-  split-inj : ∀ {d₁ d₂ m₁ m₂ l₁ l₂ r₁ r₂} →
-              split d₁ m₁ l₁ r₁ ≡ split d₂ m₂ l₂ r₂ →
-              d₁ ≡ d₂ × m₁ ≡ m₂ × l₁ ≡ l₂ × r₁ ≡ r₂
-  split-inj refl = refl , refl , refl , refl
-
-  pay≢split : ∀ {d₁ m₁ A k d₂ m₂ kl kr} → pay d₁ m₁ A k ≡ split d₂ m₂ kl kr → ⊥
-  pay≢split ()
-
 data MachImgStep (M : List State) : MachImgState M → MachImgState M → Set where
   misPay  : ∀ {idx d m A c k hist} {iC : Img M c k} (p : M ! idx ≡ just (pay d m A k))
             (v : Val A) (fv : fits v ≡ true) →
@@ -351,10 +332,9 @@ machImg-complete {o₁ = mkMImg _ _ (isplit p _ _) _} nsSel1       = _ , oneStep
 machImg-observable : ∀ {M} → Observable (machImgSpan M)
 machImg-observable s = s , pHere
 
--- Raw `MachineSys M` to `MachineImgSys M` (`ForwardSim` + `Complete`),
--- composed vertically to `NodeSys` (`machRawToNodeSpan`). Neither span
--- satisfies `Observable`: an out-of-bounds `(at idx , h)` with
--- `M ! idx ≡ nothing` is stuck.
+-- Raw `MachineSys M` to `MachineImgSys M` (`ForwardSim` + `Complete`).
+-- `Observable` does not hold in general: an out-of-bounds `(at idx , h)`
+-- with `M ! idx ≡ nothing` is stuck.
 machRawToImgSpan : ∀ (M : List State) → Span (MachineSys M) (MachineImgSys M)
 machRawToImgSpan M = mkSpan
   (MachineImgSys M)
@@ -365,64 +345,21 @@ machRawToImgSpan M = mkSpan
   (mkMor (λ s → s) oneStep)
 
 machRaw-forwardSim : ∀ {M} → ForwardSim (machRawToImgSpan M)
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(npay _ _ _ _) (ipay p iC) hist} (msPay v q fv) =
-  let eqD , eqM , eqA , eqK = pay-inj (just-injective (trans (sym p) q))
-  in step eqD eqM eqA eqK p q iC v fv
-  where
-  step : ∀ {M idx d₁ d₂ m₁ m₂ A₁ A₂ c k₁ k₂} →
-         d₁ ≡ d₂ → m₁ ≡ m₂ → A₁ ≡ A₂ → k₁ ≡ k₂ →
-         (p₁ : M ! idx ≡ just (pay d₁ m₁ A₁ k₁)) →
-         (q₁ : M ! idx ≡ just (pay d₂ m₂ A₂ k₂)) →
-         (iC₁ : Img M c k₁) (v₁ : Val A₂) (fv₁ : fits v₁ ≡ true) →
-         Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (npay d₁ m₁ A₁ c) (ipay p₁ iC₁) hist) o₂
-                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (k₂ , say d₂ A₂ v₁ ∷ hist))
-  step refl refl refl refl p₁ _ iC₁ v₁ fv₁ =
-    mkMImg _ _ iC₁ (say _ _ v₁ ∷ hist) , oneStep (misPay p₁ v₁ fv₁) , refl
-machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel0 q) =
-  ⊥-elim (pay≢split (just-injective (trans (sym p) q)))
-machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel1 q) =
-  ⊥-elim (pay≢split (just-injective (trans (sym p) q)))
-machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p _ _) _} (msPay _ q _) =
-  ⊥-elim (pay≢split (just-injective (trans (sym q) p)))
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR) hist} (msSel0 q) =
-  let eqD , eqM , eqL , eqR = split-inj (just-injective (trans (sym p) q))
-  in step eqD eqM eqL eqR p iL iR
-  where
-  step : ∀ {M idx d₁ d₂ m₁ m₂ l r kl₁ kl₂ kr₁ kr₂} →
-         d₁ ≡ d₂ → m₁ ≡ m₂ → kl₁ ≡ kl₂ → kr₁ ≡ kr₂ →
-         (p₁ : M ! idx ≡ just (split d₁ m₁ kl₁ kr₁)) →
-         (iL₁ : Img M l kl₁) (iR₁ : Img M r kr₁) →
-         Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁) hist) o₂
-                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (kl₂ , sel d₂ b0 ∷ hist))
-  step refl refl refl refl p₁ iL₁ _ =
-    mkMImg _ _ iL₁ (sel _ b0 ∷ hist) , oneStep (misSel0 p₁) , refl
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR) hist} (msSel1 q) =
-  let eqD , eqM , eqL , eqR = split-inj (just-injective (trans (sym p) q))
-  in step eqD eqM eqL eqR p iL iR
-  where
-  step : ∀ {M idx d₁ d₂ m₁ m₂ l r kl₁ kl₂ kr₁ kr₂} →
-         d₁ ≡ d₂ → m₁ ≡ m₂ → kl₁ ≡ kl₂ → kr₁ ≡ kr₂ →
-         (p₁ : M ! idx ≡ just (split d₁ m₁ kl₁ kr₁)) →
-         (iL₁ : Img M l kl₁) (iR₁ : Img M r kr₁) →
-         Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁) hist) o₂
-                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (kr₂ , sel d₂ b1 ∷ hist))
-  step refl refl refl refl p₁ _ iR₁ =
-    mkMImg _ _ iR₁ (sel _ b1 ∷ hist) , oneStep (misSel1 p₁) , refl
+machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p iC) hist} (msPay v q fv) with trans (sym p) q
+... | refl = mkMImg _ _ iC (say _ _ v ∷ hist) , oneStep (misPay p v fv) , refl
+machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel0 q) with trans (sym p) q
+... | ()
+machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel1 q) with trans (sym p) q
+... | ()
+machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p _ _) _} (msPay _ q _) with trans (sym p) q
+... | ()
+machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p iL _) hist} (msSel0 q) with trans (sym p) q
+... | refl = mkMImg _ _ iL (sel _ b0 ∷ hist) , oneStep (misSel0 p) , refl
+machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p _ iR) hist} (msSel1 q) with trans (sym p) q
+... | refl = mkMImg _ _ iR (sel _ b1 ∷ hist) , oneStep (misSel1 p) , refl
 
 machRaw-complete : ∀ {M} → Complete (machRawToImgSpan M)
 machRaw-complete st = _ , oneStep st , refl
-
-machRawToNodeSpan : ∀ (M : List State) → Span (MachineSys M) NodeSys
-machRawToNodeSpan M = machRawToImgSpan M ∘ₛ machImgSpan M
-
-machRawToNode-forwardSim : ∀ {M} → ForwardSim (machRawToNodeSpan M)
-machRawToNode-forwardSim = forwardSim-comp machRaw-forwardSim machImg-forwardSim
-
-machRawToNode-complete : ∀ {M} → Complete (machRawToNodeSpan M)
-machRawToNode-complete = complete-comp machRaw-complete machImg-complete
 
 ------------------------------------------------------------------------
 -- Part 3: Abstract two-phase refinement of `MachineImgSys`, filtered
@@ -591,17 +528,11 @@ lowerZHTable (s ∷ ss) with lowerZHState s | lowerZHTable ss
 ... | just _  | nothing  = nothing
 ... | nothing | _        = nothing
 
-infixl 9 _!ᶻ_
-_!ᶻ_ : List ZHState → ℕ → Maybe ZHState
-[]       !ᶻ _     = nothing
-(x ∷ _)  !ᶻ zero  = just x
-(_ ∷ xs) !ᶻ suc n = xs !ᶻ n
-
 lookup-lowerZH : ∀ (M : List State) (ZH : List ZHState) (idx : ℕ) →
                  lowerZHTable M ≡ just ZH →
-                 (M ! idx ≡ nothing × ZH !ᶻ idx ≡ nothing)
+                 (M ! idx ≡ nothing × nth ZH idx ≡ nothing)
                ⊎ Σ State (λ s → Σ ZHState (λ zs →
-                   M ! idx ≡ just s × ZH !ᶻ idx ≡ just zs × lowerZHState s ≡ just zs))
+                   M ! idx ≡ just s × nth ZH idx ≡ just zs × lowerZHState s ≡ just zs))
 lookup-lowerZH [] .[] _ refl = inj₁ (refl , refl)
 lookup-lowerZH (s ∷ ss) ZH zero eq with lowerZHState s in eqS | lowerZHTable ss
 ... | just zs | just zss rewrite sym (just-injective eq) =
@@ -617,6 +548,10 @@ data ZHMicro (M : List State) : Set where
   zhReady : MachImgState M → ZHMicro M
   zhLatch : (src tgt : MachImgState M) → MachImgStep M src tgt → ZHMicro M
 
+zhTarget : ∀ {M} → ZHMicro M → MachImgState M
+zhTarget (zhReady s)     = s
+zhTarget (zhLatch _ t _) = t
+
 private
   subst-fits : ∀ {T₁ T₂} (eq : T₁ ≡ T₂) (u : Val T₁) →
                fits u ≡ fits (subst Val eq u)
@@ -625,7 +560,7 @@ private
 data ZHMicroStep (M : List State) (ZH : List ZHState) : ZHMicro M → ZHMicro M → Set where
   zhFetchPay  : ∀ {idx d m A c k hist zp} {iC : Img M c k}
                 (p : M ! idx ≡ just (pay d m A k))
-                (pz : ZH !ᶻ idx ≡ just (zhPay d m zp k))
+                (pz : nth ZH idx ≡ just (zhPay d m zp k))
                 (eqTy : zhPayTy zp ≡ A)
                 (w : ZHWord zp) →
                 let v  = subst Val eqTy (zhToVal zp w)
@@ -638,7 +573,7 @@ data ZHMicroStep (M : List State) (ZH : List ZHState) : ZHMicro M → ZHMicro M 
                               (misPay p v fv))
   zhFetchSel0 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
                 (p : M ! idx ≡ just (split d m kl kr))
-                (pz : ZH !ᶻ idx ≡ just (zhSplit d m kl kr)) →
+                (pz : nth ZH idx ≡ just (zhSplit d m kl kr)) →
                 ZHMicroStep M ZH
                   (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist))
                   (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
@@ -646,7 +581,7 @@ data ZHMicroStep (M : List State) (ZH : List ZHState) : ZHMicro M → ZHMicro M 
                            (misSel0 p))
   zhFetchSel1 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
                 (p : M ! idx ≡ just (split d m kl kr))
-                (pz : ZH !ᶻ idx ≡ just (zhSplit d m kl kr)) →
+                (pz : nth ZH idx ≡ just (zhSplit d m kl kr)) →
                 ZHMicroStep M ZH
                   (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist))
                   (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
@@ -699,36 +634,60 @@ zhMicro-reflectsReach (zhFetchSel0 p pz ∷ₚ (zhCommit st ∷ₚ rest)) =
 zhMicro-reflectsReach (zhFetchSel1 p pz ∷ₚ (zhCommit st ∷ₚ rest)) =
   zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st)) ∷ₚ zhMicro-reflectsReach rest
 
--- Concrete-state forward simulation (`WeakSim`): relates `zhReady s` to
--- `s` and `zhLatch src tgt st` to `tgt`, advancing the apex on `zhFetch`
--- and stuttering on `zhCommit` with 0- or 1-step concrete recovery.
+-- Ranked concrete-state simulation (`WeakSim` with `RankBound 1`):
+-- relates `zhReady s` (`rank = 0`) to `s` and `zhLatch src tgt st`
+-- (`rank = 1`) to `tgt`, advancing the apex via `wsProg` on `zhFetch`
+-- and decreasing `rank` from `1` to `0` via `wsStut` on `zhCommit`.
 -- Holds unconditionally (no `lowerZHTable` premise needed), whereas
 -- `ForwardSim` does not hold because `zhLatch` is not a safe point.
+data ZHWeakRel {M : List State} : ZHMicro M → MachImgState M → Set where
+  zwrReady : ∀ (s : MachImgState M) → ZHWeakRel (zhReady s) s
+  zwrLatch : ∀ {src tgt} (st : MachImgStep M src tgt) → ZHWeakRel (zhLatch src tgt st) tgt
+
 private
-  zhWeakRel : ∀ {M} → ZHMicro M → MachImgState M → Set
-  zhWeakRel (zhReady s)     o = o ≡ s
-  zhWeakRel (zhLatch _ t _) o = o ≡ t
+  zhTargetEq : ∀ {M} {μ : ZHMicro M} {o} → ZHWeakRel μ o → o ≡ zhTarget μ
+  zhTargetEq (zwrReady _) = refl
+  zhTargetEq (zwrLatch _) = refl
+
+  zhRank : ∀ {M} {μ : ZHMicro M} {o} → ZHWeakRel μ o → ℕ
+  zhRank (zwrReady _) = 0
+  zhRank (zwrLatch _) = 1
 
 zhMicro-weakSim : ∀ {M ZH} → WeakSim (zhMicroSpan M ZH)
-zhMicro-weakSim {M} {ZH} = mkWeakSim zhWeakRel (λ _ → refl) recPath step
+zhMicro-weakSim {M} {ZH} =
+  mkWeakSim ZHWeakRel zhRank zwrReady (λ _ → refl) recPath recBnd step
   where
-  recPath : ∀ {μ o} → zhWeakRel μ o → Path (ZeroHeapMicroSys M ZH) μ (zhReady o)
-  recPath {zhReady _}      refl = pHere
-  recPath {zhLatch _ _ st} refl = oneStep (zhCommit st)
+  recPath : ∀ {μ o} → ZHWeakRel μ o → Path (ZeroHeapMicroSys M ZH) μ (zhReady o)
+  recPath (zwrReady _)  = pHere
+  recPath (zwrLatch st) = oneStep (zhCommit st)
 
-  step : ∀ {μ₁ μ₂ o₁} → zhWeakRel μ₁ o₁ → ZHMicroStep M ZH μ₁ μ₂ →
-         Σ (MachImgState M)
-           (λ o₂ → Path (Span.Apex (zhMicroSpan M ZH)) o₁ o₂ × zhWeakRel μ₂ o₂)
-  step {zhReady _}      refl (zhFetchPay p pz eqTy w) =
+  recBnd : ∀ {μ o} (r : ZHWeakRel μ o) → pathLen (recPath r) ≤ zhRank r
+  recBnd (zwrReady _) = z≤n
+  recBnd (zwrLatch _) = s≤s z≤n
+
+  step : ∀ {μ₁ μ₂ o₁} (r₁ : ZHWeakRel μ₁ o₁) → ZHMicroStep M ZH μ₁ μ₂ →
+         WeakStep (zhMicroSpan M ZH) ZHWeakRel zhRank o₁ r₁ μ₂
+  step (zwrReady _) (zhFetchPay p pz eqTy w) =
     let st = misPay p _ _
-    in _ , oneStep (zrsStep st (zhFetchPay p pz eqTy w ∷ₚ oneStep (zhCommit st))) , refl
-  step {zhReady _}      refl (zhFetchSel0 p pz) =
+    in wsProg (oneStep⁺ (zrsStep st (zhFetchPay p pz eqTy w ∷ₚ oneStep (zhCommit st))))
+              (zwrLatch st)
+  step (zwrReady _) (zhFetchSel0 p pz) =
     let st = misSel0 p
-    in _ , oneStep (zrsStep st (zhFetchSel0 p pz ∷ₚ oneStep (zhCommit st))) , refl
-  step {zhReady _}      refl (zhFetchSel1 p pz) =
+    in wsProg (oneStep⁺ (zrsStep st (zhFetchSel0 p pz ∷ₚ oneStep (zhCommit st))))
+              (zwrLatch st)
+  step (zwrReady _) (zhFetchSel1 p pz) =
     let st = misSel1 p
-    in _ , oneStep (zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st))) , refl
-  step {zhLatch _ _ _}  refl (zhCommit _) = _ , pHere , refl
+    in wsProg (oneStep⁺ (zrsStep st (zhFetchSel1 p pz ∷ₚ oneStep (zhCommit st))))
+              (zwrLatch st)
+  step (zwrLatch _) (zhCommit _) =
+    wsStut (zwrReady _) (s≤s z≤n)
+
+zhMicro-rankBound : ∀ {M ZH} → RankBound (zhMicro-weakSim {M} {ZH}) 1
+zhMicro-rankBound = mkRankBound bnd
+  where
+  bnd : ∀ {M} {μ : ZHMicro M} {o} (r : ZHWeakRel μ o) → zhRank r ≤ 1
+  bnd (zwrReady _) = z≤n
+  bnd (zwrLatch _) = s≤s z≤n
 
 -- Observability: 0 steps at `zhReady`, 1 `zhCommit` step at `zhLatch`.
 zhMicro-observable : ∀ {M ZH} → Observable (zhMicroSpan M ZH)
@@ -752,7 +711,7 @@ zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(npay d m A c) (ipay {n 
   where
   step : ∀ {A′} zp (eqZp : zhPayTy zp ≡ A′)
          (p′  : M ! idx ≡ just (pay d m A′ k))
-         (pz′ : ZH !ᶻ idx ≡ just (zhPay d m zp k))
+         (pz′ : nth ZH idx ≡ just (zhPay d m zp k))
          (v′ : Val A′) (fv′ : fits v′ ≡ true) →
          Σ (MachImgState M)
            (λ o₂ → Path (Span.Apex (zhMicroSpan M ZH))
@@ -818,26 +777,39 @@ zhProto-observable eqL =
 zhProto-weakSim : ∀ {M ZH} → WeakSim (zhProtoTower M ZH)
 zhProto-weakSim = weakSim-forwardSim-comp zhMicro-weakSim machImg-forwardSim
 
-private
-  zhProto-obs-le1 : ∀ {M ZH} (eqL : lowerZHTable M ≡ just ZH) (μ : ZHMicro M) →
-                    pathLen (proj₂ (zhProto-observable eqL μ)) ≤ 1
-  zhProto-obs-le1 _ (zhReady _)     = z≤n
-  zhProto-obs-le1 _ (zhLatch _ _ _) = s≤s z≤n
+zhProto-rankBound : ∀ {M ZH} → RankBound (zhProto-weakSim {M} {ZH}) 1
+zhProto-rankBound = rankBound-comp machImg-forwardSim zhMicro-rankBound
 
--- End-to-end trace climbing via `climbUp`: any reachable micro-state
--- `μ` (including mid-latch) recovers in at most 1 step (`pathLen pRec ≤ 1`)
+-- Instantiates `Muro.Tower.transfer-always-weak` on `zhProtoTower`:
+-- any safety invariant `PN` of `NodeSys` holds at `(node , hist)` of
+-- `zhTarget μ` for *every* reachable `ZHMicro M` state `μ` (`zhReady`
+-- safe points and mid-transition `zhLatch` states alike), with no
+-- `lowerZHTable` premise.
+zhProto-transfer-always :
+  ∀ {M ZH} {PN : NodeState → Set} (s₀ : MachImgState M) →
+  Always NodeSys (MachImgState.node s₀ , MachImgState.hist s₀) PN →
+  Always (ZeroHeapMicroSys M ZH) (zhReady s₀)
+    (λ μ → PN (MachImgState.node (zhTarget μ) , MachImgState.hist (zhTarget μ)))
+zhProto-transfer-always {M} {ZH} {PN} s₀ =
+  let o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+  in transfer-always-weak (zhProtoTower M ZH) zhProto-weakSim {o₀ = o₀}
+       (λ { {_} {sync _ _ coh} r pa →
+              subst PN (cong (λ z → MachImgState.node z , MachImgState.hist z)
+                             (trans (sym coh) (zhTargetEq r))) pa })
+
+-- End-to-end bounded recovery and trace legality via `zhProto-weakSim`:
+-- any reachable micro-state `μ` (including mid-latch) recovers in at
+-- most 1 step (`pathLen pRec ≤ 1`, via `recLenBound zhProto-rankBound`)
 -- to a synced safe point `o` whose exact concrete move sequence
 -- `ms = zhPathMoves (runMicro ++ₚ pRec)` satisfies `Muro.Prefix.Leg`
--- and matches the abstract safe point's recorded history. Derived
--- purely from `zhPath-hist`, `Sync.coh`, `nodePath-hist`, and `ʳ++-inj`
--- without inspecting how `reflectsReach-comp` is implemented.
+-- and matches the abstract safe point's recorded history. Requires no
+-- `lowerZHTable` premise and does not depend on how `climbUp` or
+-- `observable-comp` is implemented.
 zhProto-climbUp-Leg :
   ∀ (n₀ : Node) (ZH : List ZHState) →
   let M  = table (lowerM n₀)
       s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
-      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
-  in (eqL : lowerZHTable M ≡ just ZH) →
-     ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
+  in ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
      Σ (Sys.State (Span.Apex (zhProtoTower M ZH)))
        (λ o → Σ (Path (ZeroHeapMicroSys M ZH) μ (cState (zhProtoTower M ZH) o))
          (λ pRec →
@@ -845,17 +817,44 @@ zhProto-climbUp-Leg :
            in pathLen pRec ≤ 1
             × Leg ms (eraseN n₀)
             × proj₂ (aState (zhProtoTower M ZH) o) ≡ ms ʳ++ []))
-zhProto-climbUp-Leg n₀ ZH eqL {μ} runMicro =
+zhProto-climbUp-Leg n₀ ZH {μ} runMicro =
   let M  = table (lowerM n₀)
       s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
       o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
-      o , pRec , pNode = climbUp (zhProtoTower M ZH) zhProto-reflectsReach (zhProto-observable eqL) {o₀ = o₀} runMicro
+      ws = zhProto-weakSim {M = M} {ZH = ZH}
+      o , pApex , r = weakPath (zhProtoTower M ZH) ws {o₁ = o₀} runMicro
+      pRec  = WeakSim.relRec ws {μ} {o} r
+      pNode = aPath (zhProtoTower M ZH) pApex
+      eqH₁  = zhPath-hist (runMicro ++ₚ pRec)
+      eqH₂  = nodePath-hist pNode
+      eqMv  = reverse-injective (trans (sym eqH₂) (trans (sym (cong MachImgState.hist (Sync.coh o))) eqH₁))
+      leg   = subst (λ ms → Leg ms (eraseN n₀)) eqMv (nodePath⇒Leg pNode)
+      eqH   = trans eqH₂ (cong (_ʳ++ []) eqMv)
+  in o , pRec , recLenBound (zhProto-rankBound {M} {ZH}) {μ} {o} r , leg , eqH
+
+-- Companion trace-climbing corollary via `Muro.Tower.climbUp`
+-- (`ReflectsReach` + `Observable`, under `lowerZHTable M ≡ just ZH`).
+zhProto-obs-climbUp :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in (eqL : lowerZHTable M ≡ just ZH) →
+     ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
+     Σ (Sys.State (Span.Apex (zhProtoTower M ZH)))
+       (λ o → Σ (Path (ZeroHeapMicroSys M ZH) μ (cState (zhProtoTower M ZH) o))
+         (λ pRec →
+           (o , pRec) ≡ zhProto-observable eqL μ
+           × Leg (zhPathMoves (runMicro ++ₚ pRec)) (eraseN n₀)))
+zhProto-obs-climbUp n₀ ZH eqL {μ} runMicro =
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+      o , pRec , eqObs , pNode =
+        climbUp (zhProtoTower M ZH) zhProto-reflectsReach (zhProto-observable eqL) {o₀ = o₀} runMicro
       eqH₁ = zhPath-hist (runMicro ++ₚ pRec)
       eqH₂ = nodePath-hist pNode
-      eqMv = ʳ++-inj (trans (sym eqH₂) (trans (sym (cong MachImgState.hist (Sync.coh o))) eqH₁))
-      leg  = subst (λ ms → Leg ms (eraseN n₀)) eqMv (nodePath⇒Leg pNode)
-      eqH  = trans eqH₂ (cong (_ʳ++ []) eqMv)
-  in o , pRec , zhProto-obs-le1 eqL μ , leg , eqH
+      eqMv = reverse-injective (trans (sym eqH₂) (trans (sym (cong MachImgState.hist (Sync.coh o))) eqH₁))
+  in o , pRec , eqObs , subst (λ ms → Leg ms (eraseN n₀)) eqMv (nodePath⇒Leg pNode)
 
 -- End-to-end completeness: every legal `Muro.Prefix.Leg` prefix of a
 -- payload-filtered protocol is realized by a concrete two-phase run
@@ -878,5 +877,5 @@ zhProto-complete-Leg n₀ ZH {ms} eqL leg =
       pc = cPath (zhProtoTower M ZH) pApex
       eqH₁ = zhPath-hist pc
       eqH₂ = trans (cong MachImgState.hist (Sync.coh o₂)) (cong proj₂ eqA)
-      eqMv = ʳ++-inj (trans (sym eqH₁) eqH₂)
+      eqMv = reverse-injective (trans (sym eqH₁) eqH₂)
   in Sync.lo o₂ , pc , eqMv
