@@ -13,8 +13,10 @@
 --      concrete system `C` is a span `C ← Apex → A` over observable
 --      safe points (`Apex`).
 --   4. Vertical composition (`S₂ ∘ₛ S₁ : Span C A` from `S₂ : Span C M`
---      and `S₁ : Span M A`) is the fibered product of safe points over
---      coherent middle states.
+--      and `S₁ : Span M A`) is the fibered product of safe-point states
+--      over coherent middle states (`Sync.coh`). Observable I/O traces
+--      or values are carried in `State` so state coherence equates them
+--      without needing UIP/K on step proofs.
 --
 -- Composable properties proved here:
 --   - `FullLegC`   (safe-point path soundness): `full-comp`
@@ -214,6 +216,8 @@ id-observable c = c , here
 
 ------------------------------------------------------------------------
 -- Vertical composition of spans (`S₂ ∘ₛ S₁ : Span C A`).
+-- Fibered on safe-point states (`Sync.coh`); step-level trace fidelity
+-- is enforced by carrying observable traces/outcomes inside `State`.
 ------------------------------------------------------------------------
 
 record Sync {C M A : Sys} (S₂ : Span C M) (S₁ : Span M A) : Set where

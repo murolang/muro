@@ -201,7 +201,7 @@ agda/Muro/Located.agda  a session at a place; `endpoint` and `read` follow the s
 agda/Muro/Tower.agda    implementation spans of free path categories (`Span`, `_∘ₛ_`), `FullLegC`, `ForwardSim`, `Complete`, `Observable`, `observable-comp` (with lower `Complete`, and `ObsCounterexample.obs-alone-not-composable`), `climbUp`, and `transfer-always`; `--safe --without-K`; not a Tm
 agda/Muro/Tower/IR.agda A-normal form lowering (`anfTerm`, `anfProg`, `anf-inTail`, `anf-ev-closed`) on `Muro.IR.Term` and `ev`, composed vertically (`coreToAnfSpan = anfSpan ∘ₛ elabSpan`) with `Core 0` elaboration; `--safe --without-K`; not a Tm
 agda/Muro/Tower/Wall.agda `decide ∘ erase` and wall non-interference (`beam-decide-erase-⇒`, `beam-decide-erase-⇐`, `beam-decide-erase-closed`, `beam-wall-noninterference`, `beam-wall-showPure`) on the live `Beam⇒`/`Beam⇐` `run` fragment without `pi` or erased applications, and physical ghost-step stripping (`exec0-erase`, `erase-noGhost`) composed as `ownWallTower = ghostStripSpan ∘ₛ authEraseSpan` on `Muro.Own`; `--safe --without-K`; not a Tm
-agda/Muro/Tower/Protocol.agda cone-of-influence span (`coneSpan`, deriving `cone-always-via-tower` from `transfer-always`), session machine span (`machImgSpan`, `machRawToImgSpan`), and partial zero-heap 2-phase session stepper (`lowerZHTy`, `lowerZHTable`, `zhMicroSpan`) composed as `zhProtoTower = zhMicroSpan ∘ₛ machImgSpan` with `zhProto-observable` and `zhProto-climbUp-Leg`; `--safe --without-K`; not imported by Muro.agda
+agda/Muro/Tower/Protocol.agda cone-of-influence span (`coneSpan`, deriving `cone-always-via-tower` from `transfer-always`), trace-carrying session machine spans (`machImgSpan`, `machRawToImgSpan`, `machRawToNodeSpan`), and partial zero-heap 2-phase session stepper (`lowerZHTy`, `lowerZHTable`, `zhMicroSpan`) composed as `zhProtoTower = zhMicroSpan ∘ₛ machImgSpan` with `zhProto-observable`, move-faithful `zhProto-climbUp-Leg`, and `zhProto-complete-Leg`; `--safe --without-K`; not imported by Muro.agda
 agda/Muro/Tag.agda      constructor tags (Check compares tags before structure)
 agda/Muro/Spine.agda    application spines (constructor / dty applications), spine views
 agda/Muro/Frag.agda     the ⊢ fragment as a predicate on terms, signatures, contexts
@@ -224,7 +224,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lsp`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.18`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lsp`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.19`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lsp`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -237,7 +237,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.28.18.ez
+mix archive.install muro-0.28.19.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -337,7 +337,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.28.18
+Muro v0.28.19
 All terms check. Design rule: evidence never becomes a run.
 ```
 

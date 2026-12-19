@@ -8,11 +8,13 @@
 --    transfer (`cone-always-via-tower`) directly from
 --    `Muro.Tower.transfer-always`.
 --
--- 2. Session protocol → `Muro.IR.Session.Machine` span (`machImgSpan`):
---    Connects source protocol transitions (`NodeSys`, proved equivalent
---    to `Muro.Prefix.Leg` via `nodePath⇒Leg` and `leg⇒nodePath`) to
---    lowered state tables (`Machine`), proving `FullLegC`, `ForwardSim`,
---    `Complete`, and `Observable`.
+-- 2. Session protocol → `Muro.IR.Session.Machine` span (`machImgSpan`,
+--    `machRawToImgSpan`, `machRawToNodeSpan`):
+--    Connects trace-carrying source protocol transitions (`NodeSys`,
+--    proved move-for-move equivalent to `Muro.Prefix.Leg` via
+--    `nodePath⇒Leg` and `leg⇒nodePath`) to lowered state tables
+--    (`Machine`), proving `FullLegC`, `ForwardSim`, `Complete`, and
+--    `Observable`.
 --
 -- 3. Partial zero-heap stepper backend (`lowerZHTy`, `lowerZHTable`,
 --    `ZeroHeapMicroSys`):
@@ -20,13 +22,17 @@
 --    and parameter-free all-nullary declared `data`; refusing heap
 --    payloads `pair`, `rec`, `vec`, and field-carrying `data`) with an
 --    interruptible 2-phase register machine (`zhReady` safe points and
---    `zhLatch` mid-transition micro-states).
+--    `zhLatch` mid-transition micro-states) carrying the move history
+--    in state so `zhMicro-complete` enforces exact payload fidelity via
+--    `zhToVal-valToZH`.
 --
 -- 4. Vertical composition (`zhProtoTower = zhMicroSpan ∘ₛ machImgSpan`):
 --    Applies `full-comp`, `forwardSim-comp`, `complete-comp`,
---    `observable-comp`, and `climbUp` so any accepted protocol executes
---    completely on the zero-heap stepper and any interrupted micro-state
---    climbs back up to a valid `Muro.Prefix.Leg` protocol prefix.
+--    `observable-comp`, and `climbUp` so every legal `Muro.Prefix.Leg`
+--    prefix executes move-for-move on the zero-heap stepper
+--    (`zhProto-complete-Leg`) and any interrupted micro-state climbs
+--    back up to a safe point whose exact concrete move sequence is a
+--    certified `Muro.Prefix.Leg` prefix (`zhProto-climbUp-Leg`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -66,9 +72,9 @@ open import Muro.IR.Session.Machine
         ; Img; iend; ipay; isplit; img-machine
         ; leg-pay; leg-sel0; leg-sel1 )
 open import Muro.Tower
-  using ( Sys; mkSys; Path; _∷ₚ_; oneStep; _++ₚ_
-        ; Mor; mkMor; Span; mkSpan; cState; aState
-        ; FullLegC; ForwardSim; Complete; Observable; Always
+  using ( Sys; mkSys; Path; _∷ₚ_; oneStep; _++ₚ_; ++ₚ-idʳ
+        ; Mor; mkMor; Span; mkSpan; cState; aState; cPath; aPath; soundPath
+        ; FullLegC; ForwardSim; Complete; Observable; Always; liftPath
         ; Sync; sync
         ; _∘ₛ_; full-comp; forwardSim-comp; complete-comp; observable-comp
         ; climbUp; transfer-always )
@@ -155,58 +161,112 @@ cone-always-via-tower {fam} {cut} {gk} p coneHolds fullReach =
        (fullReach⇒path fullReach)
 
 ------------------------------------------------------------------------
--- Part 2: Session protocol (`NodeSys`) ↔ `Muro.Prefix.Leg` and
--- `Muro.IR.Session.Machine` lowering span.
+-- Part 2: Trace-carrying session protocol (`NodeSys`) ↔ `Muro.Prefix.Leg`
+-- and `Muro.IR.Session.Machine` lowering spans.
+--
+-- Each state carries the reverse log `hist : List Mv` of moves executed
+-- so far. Carrying the move log in `State` makes `Sync.coh`, `Complete`,
+-- and `ForwardSim` enforce exact payload and branch fidelity across
+-- every layer of the tower without requiring UIP/K on step proofs.
 ------------------------------------------------------------------------
 
-data NodeStep : Node → Node → Set where
-  nsPay  : ∀ {d m A k} (v : Val A) → fits v ≡ true → NodeStep (npay d m A k) k
-  nsSel0 : ∀ {d m l r} → NodeStep (nsplit d m l r) l
-  nsSel1 : ∀ {d m l r} → NodeStep (nsplit d m l r) r
+revAcc : ∀ {A : Set} → List A → List A → List A
+revAcc []       acc = acc
+revAcc (x ∷ xs) acc = revAcc xs (x ∷ acc)
+
+private
+  revAcc-invol : ∀ {A : Set} (xs acc : List A) →
+                 revAcc (revAcc xs acc) [] ≡ revAcc acc xs
+  revAcc-invol []       acc = refl
+  revAcc-invol (x ∷ xs) acc = revAcc-invol xs (x ∷ acc)
+
+  revAcc-inj : ∀ {A : Set} {xs ys : List A} →
+               revAcc xs [] ≡ revAcc ys [] → xs ≡ ys
+  revAcc-inj {xs = xs} {ys = ys} eq =
+    trans (sym (revAcc-invol xs []))
+          (trans (cong (λ zs → revAcc zs []) eq) (revAcc-invol ys []))
+
+NodeState : Set
+NodeState = Node × List Mv
+
+data NodeStep : NodeState → NodeState → Set where
+  nsPay  : ∀ {d m A k hist} (v : Val A) → fits v ≡ true →
+           NodeStep (npay d m A k , hist) (k , say d A v ∷ hist)
+  nsSel0 : ∀ {d m l r hist} →
+           NodeStep (nsplit d m l r , hist) (l , sel d b0 ∷ hist)
+  nsSel1 : ∀ {d m l r hist} →
+           NodeStep (nsplit d m l r , hist) (r , sel d b1 ∷ hist)
 
 NodeSys : Sys
-NodeSys = mkSys Node NodeStep
+NodeSys = mkSys NodeState NodeStep
 
-nodePath⇒Leg : ∀ {n n′} → Path NodeSys n n′ → Σ (List Mv) (λ ms → Leg ms (eraseN n))
-nodePath⇒Leg pHere = [] , halt
-nodePath⇒Leg (nsPay {d = d} v fv ∷ₚ rest) =
-  let ms , leg = nodePath⇒Leg rest
-  in (say d _ v ∷ ms) , leg-pay d fv leg
-nodePath⇒Leg (nsSel0 {d = d} ∷ₚ rest) =
-  let ms , leg = nodePath⇒Leg rest
-  in (sel d b0 ∷ ms) , leg-sel0 d leg
-nodePath⇒Leg (nsSel1 {d = d} ∷ₚ rest) =
-  let ms , leg = nodePath⇒Leg rest
-  in (sel d b1 ∷ ms) , leg-sel1 d leg
+nodePathMoves : ∀ {s₁ s₂} → Path NodeSys s₁ s₂ → List Mv
+nodePathMoves pHere                  = []
+nodePathMoves (nsPay {d = d} v _ ∷ₚ rest) = say d _ v ∷ nodePathMoves rest
+nodePathMoves (nsSel0 {d = d} ∷ₚ rest)    = sel d b0 ∷ nodePathMoves rest
+nodePathMoves (nsSel1 {d = d} ∷ₚ rest)    = sel d b1 ∷ nodePathMoves rest
 
-leg⇒nodePath : ∀ (n : Node) {ms} → Leg ms (eraseN n) → Σ Node (λ n′ → Path NodeSys n n′)
-leg⇒nodePath nend                    halt           = nend , pHere
-leg⇒nodePath (npay out m A k)        halt                  = npay out m A k , pHere
-leg⇒nodePath (npay out _ _ k)        (go-send {v = v} fv l) = let n′ , p = leg⇒nodePath k l in n′ , (nsPay v fv ∷ₚ p)
-leg⇒nodePath (npay inn m A k)        halt                  = npay inn m A k , pHere
-leg⇒nodePath (npay inn _ _ k)        (go-recv {v = v} fv l) = let n′ , p = leg⇒nodePath k l in n′ , (nsPay v fv ∷ₚ p)
-leg⇒nodePath (nsplit out m l r)      halt           = nsplit out m l r , pHere
-leg⇒nodePath (nsplit out _ l _)      (go-c0 lg)     = let n′ , p = leg⇒nodePath l lg in n′ , (nsSel0 ∷ₚ p)
-leg⇒nodePath (nsplit out _ _ r)      (go-c1 lg)     = let n′ , p = leg⇒nodePath r lg in n′ , (nsSel1 ∷ₚ p)
-leg⇒nodePath (nsplit inn m l r)      halt           = nsplit inn m l r , pHere
-leg⇒nodePath (nsplit inn _ l _)      (go-b0 lg)     = let n′ , p = leg⇒nodePath l lg in n′ , (nsSel0 ∷ₚ p)
-leg⇒nodePath (nsplit inn _ _ r)      (go-b1 lg)     = let n′ , p = leg⇒nodePath r lg in n′ , (nsSel1 ∷ₚ p)
+nodePath-hist : ∀ {n₁ h₁ n₂ h₂} (p : Path NodeSys (n₁ , h₁) (n₂ , h₂)) →
+                h₂ ≡ revAcc (nodePathMoves p) h₁
+nodePath-hist pHere               = refl
+nodePath-hist (nsPay _ _ ∷ₚ rest) = nodePath-hist rest
+nodePath-hist (nsSel0 ∷ₚ rest)    = nodePath-hist rest
+nodePath-hist (nsSel1 ∷ₚ rest)    = nodePath-hist rest
 
--- Well-imaged machine configurations (`Σ Dest (λ d → Σ Node (λ n → Img M n d))`)
--- and raw machine configurations (`Dest`).
-data MachStep (M : List State) : Dest → Dest → Set where
-  msPay  : ∀ {idx d m A k} (v : Val A) →
+nodePath⇒Leg : ∀ {n₁ h₁ n₂ h₂} (p : Path NodeSys (n₁ , h₁) (n₂ , h₂)) →
+               Leg (nodePathMoves p) (eraseN n₁)
+nodePath⇒Leg pHere = halt
+nodePath⇒Leg (nsPay {d = d} _ fv ∷ₚ rest) = leg-pay d fv (nodePath⇒Leg rest)
+nodePath⇒Leg (nsSel0 {d = d} ∷ₚ rest)     = leg-sel0 d (nodePath⇒Leg rest)
+nodePath⇒Leg (nsSel1 {d = d} ∷ₚ rest)     = leg-sel1 d (nodePath⇒Leg rest)
+
+leg⇒nodePath : ∀ (n : Node) (h : List Mv) {ms} →
+               Leg ms (eraseN n) →
+               Σ Node (λ n′ →
+                 Σ (Path NodeSys (n , h) (n′ , revAcc ms h))
+                   (λ p → nodePathMoves p ≡ ms))
+leg⇒nodePath nend               h halt = nend , pHere , refl
+leg⇒nodePath (npay out m A k)   h halt = npay out m A k , pHere , refl
+leg⇒nodePath (npay out _ _ k)   h (go-send {v = v} fv l) =
+  let n′ , p , eq = leg⇒nodePath k (say out _ v ∷ h) l
+  in n′ , (nsPay v fv ∷ₚ p) , cong (say out _ v ∷_) eq
+leg⇒nodePath (npay inn m A k)   h halt = npay inn m A k , pHere , refl
+leg⇒nodePath (npay inn _ _ k)   h (go-recv {v = v} fv l) =
+  let n′ , p , eq = leg⇒nodePath k (say inn _ v ∷ h) l
+  in n′ , (nsPay v fv ∷ₚ p) , cong (say inn _ v ∷_) eq
+leg⇒nodePath (nsplit out m l r) h halt = nsplit out m l r , pHere , refl
+leg⇒nodePath (nsplit out _ l _) h (go-c0 lg) =
+  let n′ , p , eq = leg⇒nodePath l (sel out b0 ∷ h) lg
+  in n′ , (nsSel0 ∷ₚ p) , cong (sel out b0 ∷_) eq
+leg⇒nodePath (nsplit out _ _ r) h (go-c1 lg) =
+  let n′ , p , eq = leg⇒nodePath r (sel out b1 ∷ h) lg
+  in n′ , (nsSel1 ∷ₚ p) , cong (sel out b1 ∷_) eq
+leg⇒nodePath (nsplit inn m l r) h halt = nsplit inn m l r , pHere , refl
+leg⇒nodePath (nsplit inn _ l _) h (go-b0 lg) =
+  let n′ , p , eq = leg⇒nodePath l (sel inn b0 ∷ h) lg
+  in n′ , (nsSel0 ∷ₚ p) , cong (sel inn b0 ∷_) eq
+leg⇒nodePath (nsplit inn _ _ r) h (go-b1 lg) =
+  let n′ , p , eq = leg⇒nodePath r (sel inn b1 ∷ h) lg
+  in n′ , (nsSel1 ∷ₚ p) , cong (sel inn b1 ∷_) eq
+
+-- Well-imaged machine configurations (`MachImgState M`) and raw machine
+-- configurations (`Dest × List Mv`).
+MachState : Set
+MachState = Dest × List Mv
+
+data MachStep (M : List State) : MachState → MachState → Set where
+  msPay  : ∀ {idx d m A k hist} (v : Val A) →
            M ! idx ≡ just (pay d m A k) → fits v ≡ true →
-           MachStep M (at idx) k
-  msSel0 : ∀ {idx d m kl kr} →
+           MachStep M (at idx , hist) (k , say d A v ∷ hist)
+  msSel0 : ∀ {idx d m kl kr hist} →
            M ! idx ≡ just (split d m kl kr) →
-           MachStep M (at idx) kl
-  msSel1 : ∀ {idx d m kl kr} →
+           MachStep M (at idx , hist) (kl , sel d b0 ∷ hist)
+  msSel1 : ∀ {idx d m kl kr hist} →
            M ! idx ≡ just (split d m kl kr) →
-           MachStep M (at idx) kr
+           MachStep M (at idx , hist) (kr , sel d b1 ∷ hist)
 
 MachineSys : List State → Sys
-MachineSys M = mkSys Dest (MachStep M)
+MachineSys M = mkSys MachState (MachStep M)
 
 record MachImgState (M : List State) : Set where
   constructor mkMImg
@@ -214,6 +274,7 @@ record MachImgState (M : List State) : Set where
     dest  : Dest
     node  : Node
     isImg : Img M node dest
+    hist  : List Mv
 
 private
   just-inj : ∀ {A : Set} {x y : A} → just x ≡ just y → x ≡ y
@@ -233,24 +294,24 @@ private
   pay≢split ()
 
 data MachImgStep (M : List State) : MachImgState M → MachImgState M → Set where
-  misPay  : ∀ {idx d m A c k} {iC : Img M c k} (p : M ! idx ≡ just (pay d m A k))
+  misPay  : ∀ {idx d m A c k hist} {iC : Img M c k} (p : M ! idx ≡ just (pay d m A k))
             (v : Val A) (fv : fits v ≡ true) →
-            MachImgStep M (mkMImg (at idx) (npay d m A c) (ipay p iC))
-                          (mkMImg k c iC)
-  misSel0 : ∀ {idx d m l r kl kr} {iL : Img M l kl} {iR : Img M r kr}
+            MachImgStep M (mkMImg (at idx) (npay d m A c) (ipay p iC) hist)
+                          (mkMImg k c iC (say d A v ∷ hist))
+  misSel0 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
             (p : M ! idx ≡ just (split d m kl kr)) →
-            MachImgStep M (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR))
-                          (mkMImg kl l iL)
-  misSel1 : ∀ {idx d m l r kl kr} {iL : Img M l kl} {iR : Img M r kr}
+            MachImgStep M (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
+                          (mkMImg kl l iL (sel d b0 ∷ hist))
+  misSel1 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
             (p : M ! idx ≡ just (split d m kl kr)) →
-            MachImgStep M (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR))
-                          (mkMImg kr r iR)
+            MachImgStep M (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
+                          (mkMImg kr r iR (sel d b1 ∷ hist))
 
 MachineImgSys : List State → Sys
 MachineImgSys M = mkSys (MachImgState M) (MachImgStep M)
 
 machImgToNodeMor : ∀ (M : List State) → Mor (MachineImgSys M) NodeSys
-machImgToNodeMor _ = mkMor MachImgState.node
+machImgToNodeMor _ = mkMor (λ s → MachImgState.node s , MachImgState.hist s)
   (λ { (misPay _ v fv) → oneStep (nsPay v fv)
      ; (misSel0 _)     → oneStep nsSel0
      ; (misSel1 _)     → oneStep nsSel1 })
@@ -268,25 +329,26 @@ machImg-forwardSim : ∀ {M} → ForwardSim (machImgSpan M)
 machImg-forwardSim st = _ , oneStep st , refl
 
 machImg-complete : ∀ {M} → Complete (machImgSpan M)
-machImg-complete {o₁ = mkMImg _ _ (ipay p _)}      (nsPay v fv) = _ , oneStep (misPay p v fv) , refl
-machImg-complete {o₁ = mkMImg _ _ (isplit p _ _)}  nsSel0       = _ , oneStep (misSel0 p) , refl
-machImg-complete {o₁ = mkMImg _ _ (isplit p _ _)}  nsSel1       = _ , oneStep (misSel1 p) , refl
+machImg-complete {o₁ = mkMImg _ _ (ipay p _) _}     (nsPay v fv) = _ , oneStep (misPay p v fv) , refl
+machImg-complete {o₁ = mkMImg _ _ (isplit p _ _) _} nsSel0       = _ , oneStep (misSel0 p) , refl
+machImg-complete {o₁ = mkMImg _ _ (isplit p _ _) _} nsSel1       = _ , oneStep (misSel1 p) , refl
 
 machImg-observable : ∀ {M} → Observable (machImgSpan M)
 machImg-observable s = s , pHere
 
--- Also connect raw `MachineSys M` directly to `MachineImgSys M` via `ForwardSim` + `Complete`!
+-- Connect raw `MachineSys M` to `MachineImgSys M` via `ForwardSim` + `Complete`,
+-- and compose vertically to `NodeSys` (`machRawToNodeSpan`).
 machRawToImgSpan : ∀ (M : List State) → Span (MachineSys M) (MachineImgSys M)
 machRawToImgSpan M = mkSpan
   (MachineImgSys M)
-  (mkMor MachImgState.dest
+  (mkMor (λ s → MachImgState.dest s , MachImgState.hist s)
          (λ { (misPay p v fv) → oneStep (msPay v p fv)
             ; (misSel0 p)     → oneStep (msSel0 p)
             ; (misSel1 p)     → oneStep (msSel1 p) }))
   (mkMor (λ s → s) oneStep)
 
 machRaw-forwardSim : ∀ {M} → ForwardSim (machRawToImgSpan M)
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(npay _ _ _ _) (ipay p iC)} (msPay v q fv) =
+machRaw-forwardSim {o₁ = mkMImg .(at _) .(npay _ _ _ _) (ipay p iC) hist} (msPay v q fv) =
   let eqD , eqM , eqA , eqK = pay-inj (just-inj (trans (sym p) q))
   in step eqD eqM eqA eqK p q iC v fv
   where
@@ -296,17 +358,17 @@ machRaw-forwardSim {o₁ = mkMImg .(at _) .(npay _ _ _ _) (ipay p iC)} (msPay v 
          (q₁ : M ! idx ≡ just (pay d₂ m₂ A₂ k₂)) →
          (iC₁ : Img M c k₁) (v₁ : Val A₂) (fv₁ : fits v₁ ≡ true) →
          Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (npay d₁ m₁ A₁ c) (ipay p₁ iC₁)) o₂
-                 × MachImgState.dest o₂ ≡ k₂)
+           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (npay d₁ m₁ A₁ c) (ipay p₁ iC₁) hist) o₂
+                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (k₂ , say d₂ A₂ v₁ ∷ hist))
   step refl refl refl refl p₁ _ iC₁ v₁ fv₁ =
-    mkMImg _ _ iC₁ , oneStep (misPay p₁ v₁ fv₁) , refl
-machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _)} (msSel0 q) =
+    mkMImg _ _ iC₁ (say _ _ v₁ ∷ hist) , oneStep (misPay p₁ v₁ fv₁) , refl
+machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel0 q) =
   ⊥-elim (pay≢split (just-inj (trans (sym p) q)))
-machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _)} (msSel1 q) =
+machRaw-forwardSim {o₁ = mkMImg _ _ (ipay p _) _} (msSel1 q) =
   ⊥-elim (pay≢split (just-inj (trans (sym p) q)))
-machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p _ _)} (msPay _ q _) =
+machRaw-forwardSim {o₁ = mkMImg _ _ (isplit p _ _) _} (msPay _ q _) =
   ⊥-elim (pay≢split (just-inj (trans (sym q) p)))
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR)} (msSel0 q) =
+machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR) hist} (msSel0 q) =
   let eqD , eqM , eqL , eqR = split-inj (just-inj (trans (sym p) q))
   in step eqD eqM eqL eqR p iL iR
   where
@@ -315,11 +377,11 @@ machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR)} (m
          (p₁ : M ! idx ≡ just (split d₁ m₁ kl₁ kr₁)) →
          (iL₁ : Img M l kl₁) (iR₁ : Img M r kr₁) →
          Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁)) o₂
-                 × MachImgState.dest o₂ ≡ kl₂)
+           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁) hist) o₂
+                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (kl₂ , sel d₂ b0 ∷ hist))
   step refl refl refl refl p₁ iL₁ _ =
-    mkMImg _ _ iL₁ , oneStep (misSel0 p₁) , refl
-machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR)} (msSel1 q) =
+    mkMImg _ _ iL₁ (sel _ b0 ∷ hist) , oneStep (misSel0 p₁) , refl
+machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR) hist} (msSel1 q) =
   let eqD , eqM , eqL , eqR = split-inj (just-inj (trans (sym p) q))
   in step eqD eqM eqL eqR p iL iR
   where
@@ -328,13 +390,22 @@ machRaw-forwardSim {o₁ = mkMImg .(at _) .(nsplit _ _ _ _) (isplit p iL iR)} (m
          (p₁ : M ! idx ≡ just (split d₁ m₁ kl₁ kr₁)) →
          (iL₁ : Img M l kl₁) (iR₁ : Img M r kr₁) →
          Σ (MachImgState M)
-           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁)) o₂
-                 × MachImgState.dest o₂ ≡ kr₂)
+           (λ o₂ → Path (MachineImgSys M) (mkMImg (at idx) (nsplit d₁ m₁ l r) (isplit p₁ iL₁ iR₁) hist) o₂
+                 × (MachImgState.dest o₂ , MachImgState.hist o₂) ≡ (kr₂ , sel d₂ b1 ∷ hist))
   step refl refl refl refl p₁ _ iR₁ =
-    mkMImg _ _ iR₁ , oneStep (misSel1 p₁) , refl
+    mkMImg _ _ iR₁ (sel _ b1 ∷ hist) , oneStep (misSel1 p₁) , refl
 
 machRaw-complete : ∀ {M} → Complete (machRawToImgSpan M)
 machRaw-complete st = _ , oneStep st , refl
+
+machRawToNodeSpan : ∀ (M : List State) → Span (MachineSys M) NodeSys
+machRawToNodeSpan M = machRawToImgSpan M ∘ₛ machImgSpan M
+
+machRawToNode-forwardSim : ∀ {M} → ForwardSim (machRawToNodeSpan M)
+machRawToNode-forwardSim = forwardSim-comp machRaw-forwardSim machImg-forwardSim
+
+machRawToNode-complete : ∀ {M} → Complete (machRawToNodeSpan M)
+machRawToNode-complete = complete-comp machRaw-complete machImg-complete
 
 ------------------------------------------------------------------------
 -- Part 3: Partial zero-heap stepper backend (`ZeroHeapMicroSys`),
@@ -528,7 +599,7 @@ private
   subst-fits refl _ = refl
 
 data ZHMicroStep (M : List State) (ZH : List ZHState) : ZHMicro M → ZHMicro M → Set where
-  zhFetchPay  : ∀ {idx d m A c k zp} {iC : Img M c k}
+  zhFetchPay  : ∀ {idx d m A c k hist zp} {iC : Img M c k}
                 (p : M ! idx ≡ just (pay d m A k))
                 (pz : ZH !ᶻ idx ≡ just (zhPay d m zp k))
                 (eqTy : zhPayTy zp ≡ A)
@@ -537,31 +608,49 @@ data ZHMicroStep (M : List State) (ZH : List ZHState) : ZHMicro M → ZHMicro M 
                     fv = trans (sym (subst-fits eqTy (zhToVal zp w)))
                                (zhToVal-fits zp w)
                 in ZHMicroStep M ZH
-                     (zhReady (mkMImg (at idx) (npay d m A c) (ipay p iC)))
-                     (zhLatch (mkMImg (at idx) (npay d m A c) (ipay p iC))
-                              (mkMImg k c iC)
+                     (zhReady (mkMImg (at idx) (npay d m A c) (ipay p iC) hist))
+                     (zhLatch (mkMImg (at idx) (npay d m A c) (ipay p iC) hist)
+                              (mkMImg k c iC (say d A v ∷ hist))
                               (misPay p v fv))
-  zhFetchSel0 : ∀ {idx d m l r kl kr} {iL : Img M l kl} {iR : Img M r kr}
+  zhFetchSel0 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
                 (p : M ! idx ≡ just (split d m kl kr))
                 (pz : ZH !ᶻ idx ≡ just (zhSplit d m kl kr)) →
                 ZHMicroStep M ZH
-                  (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR)))
-                  (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR))
-                           (mkMImg kl l iL)
+                  (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist))
+                  (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
+                           (mkMImg kl l iL (sel d b0 ∷ hist))
                            (misSel0 p))
-  zhFetchSel1 : ∀ {idx d m l r kl kr} {iL : Img M l kl} {iR : Img M r kr}
+  zhFetchSel1 : ∀ {idx d m l r kl kr hist} {iL : Img M l kl} {iR : Img M r kr}
                 (p : M ! idx ≡ just (split d m kl kr))
                 (pz : ZH !ᶻ idx ≡ just (zhSplit d m kl kr)) →
                 ZHMicroStep M ZH
-                  (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR)))
-                  (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR))
-                           (mkMImg kr r iR)
+                  (zhReady (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist))
+                  (zhLatch (mkMImg (at idx) (nsplit d m l r) (isplit p iL iR) hist)
+                           (mkMImg kr r iR (sel d b1 ∷ hist))
                            (misSel1 p))
   zhCommit    : ∀ {src tgt} (st : MachImgStep M src tgt) →
                 ZHMicroStep M ZH (zhLatch src tgt st) (zhReady tgt)
 
 ZeroHeapMicroSys : List State → List ZHState → Sys
 ZeroHeapMicroSys M ZH = mkSys (ZHMicro M) (ZHMicroStep M ZH)
+
+zhPathMoves : ∀ {M ZH s₁ s₂} →
+              Path (ZeroHeapMicroSys M ZH) (zhReady s₁) (zhReady s₂) → List Mv
+zhPathMoves pHere = []
+zhPathMoves (zhFetchPay {d = d} {A = A} {zp = zp} _ _ eqTy w ∷ₚ (zhCommit _ ∷ₚ rest)) =
+  say d A (subst Val eqTy (zhToVal zp w)) ∷ zhPathMoves rest
+zhPathMoves (zhFetchSel0 {d = d} _ _ ∷ₚ (zhCommit _ ∷ₚ rest)) =
+  sel d b0 ∷ zhPathMoves rest
+zhPathMoves (zhFetchSel1 {d = d} _ _ ∷ₚ (zhCommit _ ∷ₚ rest)) =
+  sel d b1 ∷ zhPathMoves rest
+
+zhPath-hist : ∀ {M ZH s₁ s₂}
+              (pc : Path (ZeroHeapMicroSys M ZH) (zhReady s₁) (zhReady s₂)) →
+              MachImgState.hist s₂ ≡ revAcc (zhPathMoves pc) (MachImgState.hist s₁)
+zhPath-hist pHere = refl
+zhPath-hist (zhFetchPay _ _ _ _ ∷ₚ (zhCommit _ ∷ₚ rest)) = zhPath-hist rest
+zhPath-hist (zhFetchSel0 _ _    ∷ₚ (zhCommit _ ∷ₚ rest)) = zhPath-hist rest
+zhPath-hist (zhFetchSel1 _ _    ∷ₚ (zhCommit _ ∷ₚ rest)) = zhPath-hist rest
 
 -- Safe points of `zhMicroSpan` are ONLY the `zhReady` states!
 -- Each apex transition represents a 2-micro-step `zhFetch ; zhCommit` path.
@@ -594,8 +683,11 @@ zhMicro-observable (zhReady s)      = s , pHere
 zhMicro-observable (zhLatch _ t st) = t , oneStep (zhCommit st)
 
 -- Completeness on every zero-heap protocol (`lowerZHTable M ≡ just ZH`).
+-- Because `MachImgState` carries `hist : List Mv`, completeness genuinely
+-- requires `zhToVal-valToZH` so the lowered word decodes back to the
+-- exact abstract payload value `v′`.
 zhMicro-complete : ∀ {M ZH} → lowerZHTable M ≡ just ZH → Complete (zhMicroSpan M ZH)
-zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(npay d m A c) (ipay {n = idx} {d = d} {m = m} {A = A} {c = c} {k = k} p iC)}
+zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(npay d m A c) (ipay {n = idx} {d = d} {m = m} {A = A} {c = c} {k = k} p iC) hist}
                  (misPay .p v fv)
   with lookup-lowerZH M ZH idx eqL
 ... | inj₁ (pNone , _) = ⊥-elim (nothing≢just (trans (sym pNone) p))
@@ -617,16 +709,18 @@ zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(npay d m A c) (ipay {n 
          (v′ : Val A′) (fv′ : fits v′ ≡ true) →
          Σ (MachImgState M)
            (λ o₂ → Path (Span.Apex (zhMicroSpan M ZH))
-                        (mkMImg (at idx) (npay d m A′ c) (ipay p′ iC)) o₂
-                 × o₂ ≡ mkMImg k c iC)
+                        (mkMImg (at idx) (npay d m A′ c) (ipay p′ iC) hist) o₂
+                 × o₂ ≡ mkMImg k c iC (say d A′ v′ ∷ hist))
   step zp refl p′ pz′ v′ fv′ =
     let w   = valToZH zp v′ fv′
         stM = misPay p′ (zhToVal zp w) (zhToVal-fits zp w)
         pc  = zhFetchPay {M = M} {ZH = ZH} {iC = iC} p′ pz′ refl w ∷ₚ
               oneStep (zhCommit stM)
-    in mkMImg k c iC , oneStep (zrsStep stM pc) , refl
+    in mkMImg k c iC (say d (zhPayTy zp) (zhToVal zp w) ∷ hist)
+     , oneStep (zrsStep stM pc)
+     , cong (λ u → mkMImg k c iC (say d (zhPayTy zp) u ∷ hist)) (zhToVal-valToZH zp v′ fv′)
 
-zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit {n = idx} {d = d} {m = m} {l = l} {r = r} {kl = kl} {kr = kr} p iL iR)}
+zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit {n = idx} {d = d} {m = m} {l = l} {r = r} {kl = kl} {kr = kr} p iL iR) hist}
                  (misSel0 .p)
   with lookup-lowerZH M ZH idx eqL
 ... | inj₁ (pNone , _) = ⊥-elim (nothing≢just (trans (sym pNone) p))
@@ -638,9 +732,9 @@ zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit
 ...     | refl =
   let pc = zhFetchSel0 {M = M} {ZH = ZH} {iL = iL} {iR = iR} p pz ∷ₚ
            oneStep (zhCommit (misSel0 p))
-  in mkMImg kl l iL , oneStep (zrsStep (misSel0 p) pc) , refl
+  in mkMImg kl l iL (sel d b0 ∷ hist) , oneStep (zrsStep (misSel0 p) pc) , refl
 
-zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit {n = idx} {d = d} {m = m} {l = l} {r = r} {kl = kl} {kr = kr} p iL iR)}
+zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit {n = idx} {d = d} {m = m} {l = l} {r = r} {kl = kl} {kr = kr} p iL iR) hist}
                  (misSel1 .p)
   with lookup-lowerZH M ZH idx eqL
 ... | inj₁ (pNone , _) = ⊥-elim (nothing≢just (trans (sym pNone) p))
@@ -652,7 +746,7 @@ zhMicro-complete {M} {ZH} eqL {o₁ = mkMImg .(at idx) .(nsplit d m l r) (isplit
 ...     | refl =
   let pc = zhFetchSel1 {M = M} {ZH = ZH} {iL = iL} {iR = iR} p pz ∷ₚ
            oneStep (zhCommit (misSel1 p))
-  in mkMImg kr r iR , oneStep (zrsStep (misSel1 p) pc) , refl
+  in mkMImg kr r iR (sel d b1 ∷ hist) , oneStep (zrsStep (misSel1 p) pc) , refl
 
 ------------------------------------------------------------------------
 -- Composed 2-layer protocol & partial-backend tower:
@@ -677,23 +771,76 @@ zhProto-observable : ∀ {M ZH} → lowerZHTable M ≡ just ZH → Observable (z
 zhProto-observable eqL =
   observable-comp zhMicro-observable (zhMicro-complete eqL) machImg-observable
 
+private
+  zhMicro-full-moves :
+    ∀ {M ZH s₁ s₂}
+    (pc : Path (ZeroHeapMicroSys M ZH) (zhReady s₁) (zhReady s₂)) →
+    nodePathMoves (aPath (machImgSpan M) (aPath (zhMicroSpan M ZH) (zhMicro-full pc)))
+    ≡ zhPathMoves pc
+  zhMicro-full-moves pHere = refl
+  zhMicro-full-moves (zhFetchPay {d = d} {A = A} {zp = zp} _ _ eqTy w ∷ₚ (zhCommit _ ∷ₚ rest)) =
+    cong (say d A (subst Val eqTy (zhToVal zp w)) ∷_) (zhMicro-full-moves rest)
+  zhMicro-full-moves (zhFetchSel0 {d = d} _ _ ∷ₚ (zhCommit _ ∷ₚ rest)) =
+    cong (sel d b0 ∷_) (zhMicro-full-moves rest)
+  zhMicro-full-moves (zhFetchSel1 {d = d} _ _ ∷ₚ (zhCommit _ ∷ₚ rest)) =
+    cong (sel d b1 ∷_) (zhMicro-full-moves rest)
+
+  zhProto-sound-moves :
+    ∀ {M ZH} (o₁ o₂ : Sync (zhMicroSpan M ZH) (machImgSpan M))
+    (pc : Path (ZeroHeapMicroSys M ZH) (cState (zhProtoTower M ZH) o₁) (cState (zhProtoTower M ZH) o₂)) →
+    nodePathMoves (soundPath (zhProtoTower M ZH) zhProto-full {o₁ = o₁} {o₂ = o₂} pc) ≡ zhPathMoves pc
+  zhProto-sound-moves (sync _ _ refl) (sync _ _ refl) pc =
+    trans (cong nodePathMoves (++ₚ-idʳ _)) (zhMicro-full-moves pc)
+
 -- End-to-end runtime trace climbing (`climbUp`): any reachable
 -- micro-state `μ` of the zero-heap stepper (even interrupted mid-latch!)
 -- from lowered protocol `n₀` advances to a synced safe point `o` whose
--- abstract protocol trace is a certified `Muro.Prefix.Leg` prefix!
+-- exact concrete move sequence `ms = zhPathMoves (runMicro ++ₚ pRec)`
+-- is a certified `Muro.Prefix.Leg` prefix of `eraseN n₀` and matches
+-- the abstract safe point's recorded history!
 zhProto-climbUp-Leg :
   ∀ (n₀ : Node) (ZH : List ZHState) →
   let M  = table (lowerM n₀)
-      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
       o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
   in (eqL : lowerZHTable M ≡ just ZH) →
-     ∀ {μ} → Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ →
+     ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
      Σ (Sys.State (Span.Apex (zhProtoTower M ZH)))
-       (λ o → Path (ZeroHeapMicroSys M ZH) μ (cState (zhProtoTower M ZH) o)
-            × Σ (List Mv) (λ ms → Leg ms (eraseN n₀)))
+       (λ o → Σ (Path (ZeroHeapMicroSys M ZH) μ (cState (zhProtoTower M ZH) o))
+         (λ pRec →
+           let ms = zhPathMoves (runMicro ++ₚ pRec)
+           in Leg ms (eraseN n₀)
+            × proj₂ (aState (zhProtoTower M ZH) o) ≡ revAcc ms []))
 zhProto-climbUp-Leg n₀ ZH eqL {μ} runMicro =
   let M  = table (lowerM n₀)
-      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
       o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
       o , pRec , pNode = climbUp (zhProtoTower M ZH) zhProto-full (zhProto-observable eqL) {o₀ = o₀} runMicro
-  in o , pRec , nodePath⇒Leg pNode
+      eqMv = zhProto-sound-moves {M = M} {ZH = ZH} o₀ o (runMicro ++ₚ pRec)
+      leg  = subst (λ ms → Leg ms (eraseN n₀)) eqMv (nodePath⇒Leg pNode)
+      eqH  = trans (nodePath-hist pNode) (cong (λ ms → revAcc ms []) eqMv)
+  in o , pRec , leg , eqH
+
+-- End-to-end completeness: every legal `Muro.Prefix.Leg` prefix of a
+-- zero-heap protocol is realized by a concrete zero-heap micro-machine
+-- execution whose exact concrete move sequence equals `ms`!
+zhProto-complete-Leg :
+  ∀ (n₀ : Node) (ZH : List ZHState) {ms : List Mv} →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in lowerZHTable M ≡ just ZH →
+     Leg ms (eraseN n₀) →
+     Σ (MachImgState M)
+       (λ s′ → Σ (Path (ZeroHeapMicroSys M ZH) (zhReady s₀) (zhReady s′))
+         (λ pc → zhPathMoves pc ≡ ms))
+zhProto-complete-Leg n₀ ZH {ms} eqL leg =
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+      _ , pNode , _ = leg⇒nodePath n₀ [] leg
+      o₂ , pApex , eqA = liftPath (zhProtoTower M ZH) (zhProto-complete eqL) {o₁ = o₀} pNode
+      pc = cPath (zhProtoTower M ZH) pApex
+      eqH₁ = zhPath-hist pc
+      eqH₂ = trans (cong MachImgState.hist (Sync.coh o₂)) (cong proj₂ eqA)
+      eqMv = revAcc-inj (trans (sym eqH₁) eqH₂)
+  in Sync.lo o₂ , pc , eqMv

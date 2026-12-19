@@ -13,13 +13,14 @@
 --
 -- 2. Proves the structural postcondition (`anf-inTail : InTail (anfTerm t)`)
 --    and full big-step evaluator equivalence across all 13 `Term`
---    constructors and function calls (`anf-ev`, `anf-ev-closed`).
+--    constructors and function calls (`ev-anf`, `anf-ev-closed`).
 --
--- 3. Packages both `Core Tm → Muro.IR` (`elabSpan`, from
+-- 3. Packages both `Core 0 → Muro.IR` (`elabSpan`, from
 --    `Muro.IR.Soundness.toIR-closed`) and `Muro.IR → Muro.IR (ANF)`
 --    (`anfSpan`) as `Muro.Tower.Span`s and composes them vertically
---    (`coreToAnfSpan = anfSpan ∘ₛ elabSpan`), proving `FullLegC`,
---    `ForwardSim`, `Complete`, and `Observable` end-to-end.
+--    (`coreToAnfSpan = anfSpan ∘ₛ elabSpan`), proving `ForwardSim` and
+--    `Complete` end-to-end (plus `FullLegC` and `Observable` on the
+--    injective subtype span `anfSubSpan`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -774,7 +775,7 @@ mutual
 
 ------------------------------------------------------------------------
 -- Environment invariants (`OnlyAnf`, `PreservesBelow`, `EnvRel`,
--- `AtomBounded`) and evaluator equivalence (`anf-ev`).
+-- `AtomBounded`) and evaluator equivalence (`ev-anf`).
 ------------------------------------------------------------------------
 
 data OnlyAnf : Env → Set where
