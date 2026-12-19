@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.28.18
+
+`muro lsp [--fuel N] [--debounce MS]` (and `mix muro.lsp`) starts a stdio Language Server Protocol server implemented in Elixir with `Content-Length` framed JSON-RPC 2.0 transport and no new dependencies, backed by `Muro.Parser`, `Muro.Load`, `Muro.Check`, and `Muro.Print`.
+
+- **Diagnostics.** On `textDocument/didOpen`, `textDocument/didSave`, and debounced `textDocument/didChange`, checks in-memory buffers (including unsaved buffers and open imported files via `Muro.Load` `sources:` overlays) using the same path as `muro check`, publishing every failing declaration and parse error with UTF-16 (or negotiated UTF-8) ranges derived from `line:col` prefixes and declaration spans. Reports `out of fuel` as a warning (`severity: 2`, `code: "out-of-fuel"`) rather than a type error, reports unsolved holes (`?`) at the `?` span with expected type and context, and attaches `relatedInformation` for diverging `meet` parties, disagreeing `choreography` roles, duplicate declarations, axioms reached by a `run`, and imported or prelude errors.
+- **Hover, symbols, and navigation.** Answers `textDocument/hover` (declared types of definitions, constructors, and local binders printed with `Muro.Print`, open hole obligations, `doc` strings, axiom dependencies, and refusal explanations), `textDocument/documentSymbol` (hierarchical declarations, data constructors, and family rules), and `textDocument/definition` (local binders, local and imported declarations, `std:*` library books, `prelude`, and `import` targets). Unparseable documents do not crash the server, and `shutdown` / `exit` follow LSP exit codes.
+- **Documentation.** `muro help lsp` documents the command, and the manual adds [Language server](manual/lsp.md).
+
 ## 0.28.17
 
 `--backend rattle` (`Muro.emit_rattle/2`, `muro gen` `kind: :rattle` / `backend = "rattle"`, and `kind: :rattle_runtime` / `backend = "rattle-runtime"`) emits a checked book as one Rattle (`.rt`) module mirroring `--backend rust`: data types, `run` and `run internal` functions, `Nat` as a checked `u64`, fixed-width words, `Bytes`/`Slice` (`muro__slice`), `String` (`muro__str`), pairs, guarded `run` streams, typed session steppers (`pub mod muro__sessions`), typed choreography role machines (`pub mod muro__choreographies`), and shared runtime modules (`--runtime-module PATH` and `--emit-runtime`). Even in default `.rt`, value/runtime/payload types derive or require `Drop`, protocol typestates omit `Drop` (making resting states linear in Rattle) and destructure `self` explicitly on every transition, and runtime and emitted expressions avoid unchecked arithmetic or shift operators, raw slice indexing, raw pointers, and narrowing or reinterpreting `as` casts.
