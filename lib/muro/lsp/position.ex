@@ -213,10 +213,14 @@ defmodule Muro.Lsp.Position do
     l1 < l2 or (l1 == l2 and c1 <= c2)
   end
 
-  defp byte_col_to_char(line, byte_col, :utf8), do: clamp(byte_col, 0, byte_size(line))
+  defp byte_col_to_char(line, byte_col, :utf8) do
+    clean = String.trim_trailing(line, "\r")
+    clamp(byte_col, 0, byte_size(clean))
+  end
 
   defp byte_col_to_char(line, byte_col, :utf16) do
-    prefix = binary_part(line, 0, clamp(byte_col, 0, byte_size(line)))
+    clean = String.trim_trailing(line, "\r")
+    prefix = binary_part(clean, 0, clamp(byte_col, 0, byte_size(clean)))
     count_utf16(prefix, 0)
   end
 
@@ -234,10 +238,26 @@ defmodule Muro.Lsp.Position do
     count_utf16(rest, acc + 1)
   end
 
-  defp char_to_byte_col(line, char0, :utf8), do: clamp(char0, 0, byte_size(line))
+  defp char_to_byte_col(line, char0, :utf8) do
+    clean = String.trim_trailing(line, "\r")
+    snap_utf8_boundary(clean, clamp(char0, 0, byte_size(clean)), 0)
+  end
 
   defp char_to_byte_col(line, char0, :utf16) do
-    take_utf16_bytes(line, char0, 0)
+    clean = String.trim_trailing(line, "\r")
+    take_utf16_bytes(clean, char0, 0)
+  end
+
+  defp snap_utf8_boundary(_bin, target, acc) when acc >= target, do: acc
+  defp snap_utf8_boundary(<<>>, _target, acc), do: acc
+
+  defp snap_utf8_boundary(<<cp::utf8, rest::binary>>, target, acc) do
+    len = byte_size(<<cp::utf8>>)
+    if acc + len <= target, do: snap_utf8_boundary(rest, target, acc + len), else: acc
+  end
+
+  defp snap_utf8_boundary(<<_byte, rest::binary>>, target, acc) do
+    snap_utf8_boundary(rest, target, acc + 1)
   end
 
   defp take_utf16_bytes(_bin, rem, acc) when rem <= 0, do: acc

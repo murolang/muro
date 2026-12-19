@@ -1463,4 +1463,126 @@ defmodule Muro.LspTest do
              diag["range"]["start"]["line"] == 2
            end)
   end
+
+  test "closing an edited imported buffer rechecks open dependents against disk" do
+    server = start_inproc_server(debounce_ms: 0)
+    dir = tmp_dir()
+    dep_path = Path.join(dir, "dep.muro")
+    main_path = Path.join(dir, "main.muro")
+
+    File.write!(dep_path, "def helper : run Nat := 0\n")
+    main_src = "import \"dep.muro\"\ndef use : run Nat := helper\n"
+    File.write!(main_path, main_src)
+
+    dep_uri = Uri.path_to_uri(dep_path)
+    main_uri = Uri.path_to_uri(main_path)
+
+    # Also exercise LSP 3.17 workspaceFolders fallback when rootUri is omitted.
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "initialize",
+      "params" => %{
+        "rootUri" => nil,
+        "workspaceFolders" => [%{"uri" => Uri.path_to_uri(dir), "name" => "tmp"}]
+      }
+    })
+
+    init_resp = recv_inproc_until(&(&1["id"] == 1))
+    assert init_resp["result"]["capabilities"]["hoverProvider"] == true
+
+    # Open dep.muro with an unsaved broken edit.
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => dep_uri,
+          "languageId" => "muro",
+          "version" => 1,
+          "text" => "def other : run Nat := 0\n"
+        }
+      }
+    })
+
+    _dep_diag =
+      recv_inproc_until(
+        &(&1["method"] == "textDocument/publishDiagnostics" and &1["params"]["uri"] == dep_uri)
+      )
+
+    # Open main.muro; it fails because unsaved dep.muro removed `helper`.
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didOpen",
+      "params" => %{
+        "textDocument" => %{
+          "uri" => main_uri,
+          "languageId" => "muro",
+          "version" => 1,
+          "text" => main_src
+        }
+      }
+    })
+
+    main_broken =
+      recv_inproc_until(
+        &(&1["method"] == "textDocument/publishDiagnostics" and &1["params"]["uri"] == main_uri)
+      )
+
+    assert main_broken["params"]["diagnostics"] != []
+
+    # Close dep.muro (discarding the unsaved overlay); main.muro must automatically recheck and pass.
+    Server.handle_message(server, %{
+      "jsonrpc" => "2.0",
+      "method" => "textDocument/didClose",
+      "params" => %{"textDocument" => %{"uri" => dep_uri}}
+    })
+
+    main_fixed =
+      recv_inproc_until(
+        &(&1["method"] == "textDocument/publishDiagnostics" and &1["params"]["uri"] == main_uri)
+      )
+
+    assert main_fixed["params"]["diagnostics"] == []
+    GenServer.stop(server)
+  end
+
+  test "CRLF past-EOL clamp, UTF-8 boundary snapping, and malformed hover/definition positions stay safe" do
+    crlf = "ab\r\ncd\r\n"
+
+    assert {:ok, "ZZ\r\ncd\r\n"} =
+             Position.apply_content_changes(
+               crlf,
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => 0, "character" => 0},
+                     "end" => %{"line" => 0, "character" => 9999}
+                   },
+                   "text" => "ZZ"
+                 }
+               ],
+               :utf16
+             )
+
+    # "→" is 3 UTF-8 bytes; byte column 1 inside it snaps to 0 instead of splitting UTF-8.
+    assert {:ok, "X→"} =
+             Position.apply_content_changes(
+               "→",
+               [
+                 %{
+                   "range" => %{
+                     "start" => %{"line" => 0, "character" => 0},
+                     "end" => %{"line" => 0, "character" => 1}
+                   },
+                   "text" => "X"
+                 }
+               ],
+               :utf8
+             )
+
+    analysis = Analyze.analyze("/tmp/bad_pos.muro", "def a : run Nat := 0\n")
+    assert Analyze.hover(analysis, %{"line" => "bad", "character" => 0}) == nil
+    assert Analyze.definition(analysis, %{"line" => "bad", "character" => 0}) == nil
+  end
 end

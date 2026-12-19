@@ -142,12 +142,23 @@ defmodule Muro.Lsp.Server do
   end
 
   def handle_info({:analysis_done, uri, seq, analysis}, state) do
+    handle_info({:analysis_done, uri, seq, analysis, true}, state)
+  end
+
+  def handle_info(
+        {:analysis_done, _uri, _seq, _analysis, _propagate?},
+        %{shutdown?: true} = state
+      ) do
+    {:noreply, state}
+  end
+
+  def handle_info({:analysis_done, uri, seq, analysis, propagate?}, state) do
     case Map.get(state.docs, uri) do
       %{seq: ^seq} = doc ->
         doc = %{doc | analysis: analysis, analysis_seq: seq}
         state = put_in(state, [:docs, uri], doc)
         publish_diagnostics(state, uri, doc.version, analysis.diagnostics)
-        state = recheck_dependents(doc.path, uri, state)
+        state = if propagate?, do: recheck_dependents(doc.path, uri, state), else: state
         {:noreply, state}
 
       _ ->
@@ -437,6 +448,7 @@ defmodule Muro.Lsp.Server do
         state = invalidate_tasks(state, uri)
         {_seq, state} = bump_generation(state, uri)
         publish_diagnostics(state, uri, nil, [])
+        state = if doc, do: recheck_dependents(doc.path, uri, state), else: state
         {:noreply, state}
 
       _ ->
@@ -489,12 +501,13 @@ defmodule Muro.Lsp.Server do
     update_in(state, [:docs, uri], &%{&1 | timer_ref: timer_ref})
   end
 
-  defp start_check(uri, state) do
+  defp start_check(uri, state, propagate? \\ true) do
     case Map.get(state.docs, uri) do
       nil ->
         state
 
       doc ->
+        state = invalidate_tasks(state, uri)
         sources = open_sources(state)
         fuel = state.fuel
         encoding = state.encoding
@@ -514,7 +527,7 @@ defmodule Muro.Lsp.Server do
                 workspace_root: root
               )
 
-            send(server, {:analysis_done, uri, seq, analysis})
+            send(server, {:analysis_done, uri, seq, analysis, propagate?})
           end)
 
         put_in(state, [:tasks, ref], {pid, uri, seq})
@@ -528,9 +541,10 @@ defmodule Muro.Lsp.Server do
 
       %{} = doc ->
         cancel_timer(doc.timer_ref)
+        state = invalidate_tasks(state, uri)
 
         analysis =
-          Analyze.analyze(doc.path, doc.text,
+          state.analyzer.(doc.path, doc.text,
             uri: uri,
             encoding: state.encoding,
             fuel: state.fuel,
@@ -541,6 +555,7 @@ defmodule Muro.Lsp.Server do
         doc = %{doc | analysis: analysis, analysis_seq: doc.seq, timer_ref: nil}
         state = put_in(state, [:docs, uri], doc)
         publish_diagnostics(state, uri, doc.version, analysis.diagnostics)
+        state = recheck_dependents(doc.path, uri, state)
         {analysis, state}
 
       nil ->
@@ -549,7 +564,7 @@ defmodule Muro.Lsp.Server do
         case File.read(path) do
           {:ok, text} ->
             analysis =
-              Analyze.analyze(path, text,
+              state.analyzer.(path, text,
                 uri: uri,
                 encoding: state.encoding,
                 fuel: state.fuel,
@@ -567,16 +582,17 @@ defmodule Muro.Lsp.Server do
 
   defp recheck_dependents(changed_path, changed_uri, state) do
     expanded = Path.expand(changed_path)
+    canon = Muro.Manifest.canonical(expanded)
 
     Enum.reduce(state.docs, state, fn
       {uri, %{analysis: %{imported_files: imported}}} = _entry, acc
       when uri != changed_uri ->
-        if MapSet.member?(imported, expanded) do
+        if MapSet.member?(imported, expanded) or MapSet.member?(imported, canon) do
           doc = Map.fetch!(acc.docs, uri)
           cancel_timer(doc.timer_ref)
           {seq, acc} = bump_generation(acc, uri)
           acc = put_in(acc, [:docs, uri], %{doc | seq: seq, timer_ref: nil})
-          start_check(uri, acc)
+          start_check(uri, acc, false)
         else
           acc
         end
@@ -587,7 +603,11 @@ defmodule Muro.Lsp.Server do
   end
 
   defp open_sources(state) do
-    Map.new(state.docs, fn {_uri, doc} -> {doc.path, doc.text} end)
+    Enum.reduce(state.docs, %{}, fn {_uri, doc}, acc ->
+      acc
+      |> Map.put(doc.path, doc.text)
+      |> Map.put(Muro.Manifest.canonical(doc.path), doc.text)
+    end)
   end
 
   # -- Transport & framing ---------------------------------------------------
@@ -677,6 +697,10 @@ defmodule Muro.Lsp.Server do
       is_binary(params["rootPath"]) and params["rootPath"] != "" ->
         Path.expand(params["rootPath"])
 
+      match?([%{"uri" => u} | _] when is_binary(u) and u != "", params["workspaceFolders"]) ->
+        [%{"uri" => u} | _] = params["workspaceFolders"]
+        Uri.uri_to_path(u, default)
+
       true ->
         default
     end
@@ -724,8 +748,9 @@ defmodule Muro.Lsp.Server do
   defp invalidate_tasks(state, uri) do
     tasks =
       Enum.reduce(state.tasks, %{}, fn
-        {ref, {_pid, ^uri, _seq}}, acc ->
+        {ref, {pid, ^uri, _seq}}, acc ->
           Process.demonitor(ref, [:flush])
+          kill_quietly(pid)
           acc
 
         {ref, task}, acc ->
@@ -736,12 +761,19 @@ defmodule Muro.Lsp.Server do
   end
 
   defp invalidate_all_tasks(state) do
-    Enum.each(state.tasks, fn {ref, _task} ->
+    Enum.each(state.tasks, fn {ref, {pid, _uri, _seq}} ->
       Process.demonitor(ref, [:flush])
+      kill_quietly(pid)
     end)
 
     %{state | tasks: %{}}
   end
+
+  defp kill_quietly(pid) when is_pid(pid) do
+    if Process.alive?(pid), do: Process.exit(pid, :kill)
+  end
+
+  defp kill_quietly(_), do: :ok
 
   defp wait_stdio(server, server_ref, reader, reader_ref) do
     receive do
@@ -785,6 +817,7 @@ defmodule Muro.Lsp.Server do
 
   defp finish(state, code) do
     state = cancel_all_timers(state)
+    state = invalidate_all_tasks(state)
     if is_pid(state.owner), do: send(state.owner, {:lsp_exit, self(), code})
     {:stop, :normal, state}
   end

@@ -59,7 +59,11 @@ defmodule Muro.Lsp.Analyze do
       survey.decls
       |> Enum.map(&Map.get(&1, :file))
       |> Enum.reject(&(&1 in [nil, survey.path] or Std.std_id?(&1)))
-      |> MapSet.new(&Path.expand/1)
+      |> Enum.flat_map(fn f ->
+        exp = Path.expand(f)
+        [exp, Muro.Manifest.canonical(exp)]
+      end)
+      |> MapSet.new()
 
     axioms_by_name =
       Enum.reduce(survey.axioms, %{}, fn line, acc ->
@@ -259,32 +263,37 @@ defmodule Muro.Lsp.Analyze do
   def hover(analysis, lsp_pos, encoding \\ nil) when is_map(analysis) and is_map(lsp_pos) do
     enc = encoding || analysis.encoding
     src = analysis.src
-    off = Position.lsp_to_byte(src, lsp_pos, enc)
 
-    case hole_at(analysis.holes, off) do
-      %{message: msg, range: range} ->
-        markdown_hover(
-          "```text\n#{msg}\n```\n\n#{Diagnostics.explain_refusal(msg)}",
-          range
-        )
+    case Position.lsp_to_byte(src, lsp_pos, enc) do
+      off when is_integer(off) ->
+        case hole_at(analysis.holes, off) do
+          %{message: msg, range: range} ->
+            markdown_hover(
+              "```text\n#{msg}\n```\n\n#{Diagnostics.explain_refusal(msg)}",
+              range
+            )
 
-      nil ->
-        case resolve_at(analysis, off) do
-          {:binder, binder, tok_span} ->
-            md = format_binder_hover(binder)
-            markdown_hover(md, span_to_lsp(src, tok_span, enc))
+          nil ->
+            case resolve_at(analysis, off) do
+              {:binder, binder, tok_span} ->
+                md = format_binder_hover(binder)
+                markdown_hover(md, span_to_lsp(src, tok_span, enc))
 
-          {:ctor, data_decl, ctor, tok_span} ->
-            md = format_ctor_hover(data_decl, ctor, analysis)
-            markdown_hover(md, span_to_lsp(src, tok_span, enc))
+              {:ctor, data_decl, ctor, tok_span} ->
+                md = format_ctor_hover(data_decl, ctor, analysis)
+                markdown_hover(md, span_to_lsp(src, tok_span, enc))
 
-          {:decl, decl, tok_span} ->
-            md = format_decl_hover(decl, analysis)
-            markdown_hover(md, span_to_lsp(src, tok_span, enc))
+              {:decl, decl, tok_span} ->
+                md = format_decl_hover(decl, analysis)
+                markdown_hover(md, span_to_lsp(src, tok_span, enc))
 
-          _ ->
-            nil
+              _ ->
+                nil
+            end
         end
+
+      _ ->
+        nil
     end
   end
 
@@ -294,20 +303,25 @@ defmodule Muro.Lsp.Analyze do
   def definition(analysis, lsp_pos, encoding \\ nil) when is_map(analysis) and is_map(lsp_pos) do
     enc = encoding || analysis.encoding
     src = analysis.src
-    off = Position.lsp_to_byte(src, lsp_pos, enc)
 
-    case resolve_at(analysis, off) do
-      {:binder, %{def_span: {a, b}}, _tok_span} ->
-        %{"uri" => analysis.uri, "range" => Position.byte_range_to_lsp(src, a, b, enc)}
+    case Position.lsp_to_byte(src, lsp_pos, enc) do
+      off when is_integer(off) ->
+        case resolve_at(analysis, off) do
+          {:binder, %{def_span: {a, b}}, _tok_span} ->
+            %{"uri" => analysis.uri, "range" => Position.byte_range_to_lsp(src, a, b, enc)}
 
-      {:import_target, imp, _tok_span} ->
-        import_target_location(imp, analysis)
+          {:import_target, imp, _tok_span} ->
+            import_target_location(imp, analysis)
 
-      {:ctor, data_decl, ctor, _tok_span} ->
-        ctor_location(data_decl, ctor, analysis, enc)
+          {:ctor, data_decl, ctor, _tok_span} ->
+            ctor_location(data_decl, ctor, analysis, enc)
 
-      {:decl, decl, _tok_span} ->
-        decl_target_location(decl, analysis, enc)
+          {:decl, decl, _tok_span} ->
+            decl_target_location(decl, analysis, enc)
+
+          _ ->
+            nil
+        end
 
       _ ->
         nil

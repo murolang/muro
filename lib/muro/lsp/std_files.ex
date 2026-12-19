@@ -51,9 +51,15 @@ defmodule Muro.Lsp.StdFiles do
         {:ok, text}
 
       :error ->
-        case File.read(expanded) do
-          {:ok, text} -> {:ok, text}
-          _ -> :error
+        case Map.fetch(sources, Muro.Manifest.canonical(expanded)) do
+          {:ok, text} ->
+            {:ok, text}
+
+          :error ->
+            case File.read(expanded) do
+              {:ok, text} -> {:ok, text}
+              _ -> :error
+            end
         end
     end
   end

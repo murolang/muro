@@ -597,7 +597,7 @@ defmodule Muro.Lsp.Diagnostics do
         end
 
       true ->
-        path = Path.expand(file)
+        path = resolve_relative_foreign(file, ctx)
 
         src =
           case StdFiles.source_for(path, ctx.sources) do
@@ -610,6 +610,25 @@ defmodule Muro.Lsp.Diagnostics do
   end
 
   defp resolve_foreign_file(_, _), do: :error
+
+  defp resolve_relative_foreign(file, ctx) do
+    if Path.type(file) == :absolute do
+      Path.expand(file)
+    else
+      bases =
+        [ctx.workspace_root, Path.dirname(ctx.survey.path), File.cwd!()]
+        |> Enum.filter(&(is_binary(&1) and &1 != ""))
+        |> Enum.uniq()
+
+      candidates = Enum.map(bases, &Path.expand(file, &1))
+
+      Enum.find(candidates, fn cand ->
+        Map.has_key?(ctx.sources, cand) or
+          Map.has_key?(ctx.sources, Muro.Manifest.canonical(cand)) or
+          File.regular?(cand)
+      end) || List.first(candidates) || Path.expand(file)
+    end
+  end
 
   defp find_foreign_decl(_file_id, _display, nil, _ctx), do: nil
 
@@ -649,7 +668,9 @@ defmodule Muro.Lsp.Diagnostics do
   defp import_matches_file?(%{path: "pkg:" <> _}, _foreign_file, _ctx), do: false
 
   defp import_matches_file?(%{path: path}, foreign_file, ctx) when is_binary(foreign_file) do
-    Path.expand(path, Path.dirname(ctx.survey.path)) == Path.expand(foreign_file)
+    imp_path = Path.expand(path, Path.dirname(ctx.survey.path))
+    target = resolve_relative_foreign(foreign_file, ctx)
+    Muro.Manifest.canonical(imp_path) == Muro.Manifest.canonical(target)
   end
 
   defp import_matches_file?(_imp, _foreign_file, _ctx), do: false
@@ -801,11 +822,12 @@ defmodule Muro.Lsp.Diagnostics do
 
   defp foreign_piece?(%{file: nil}, _ctx), do: false
 
-  defp foreign_piece?(%{file: file}, %{survey: survey}) do
+  defp foreign_piece?(%{file: file}, %{survey: survey} = ctx) do
     file not in [survey.display, survey.given, survey.path] and
       (String.starts_with?(file, "std:") or
          file == "prelude" or
-         Path.expand(file) != Path.expand(survey.path))
+         Muro.Manifest.canonical(resolve_relative_foreign(file, ctx)) !=
+           Muro.Manifest.canonical(Path.expand(survey.path)))
   end
 
   defp find_local_decl(name, kind, parsed, ctx) do
