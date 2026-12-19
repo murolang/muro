@@ -46,6 +46,7 @@ Two adaptations apply even without extra flags so that plain emitted `.rt` obeys
 
 - **Explicit `Drop` on value types, linear protocol states.** In Rattle every struct and enum is linear unless it implements `Drop` or `Copy`. Runtime types, erased trait bounds (`Send + Sync + Drop + 'static`), `dyn Fn` wrappers, declared data types, and protocol payload types derive or require `Drop` (cyclic boxed data types keep their explicit heap-stack `impl ::std::ops::Drop`, while their inner node and frame enums derive `Drop`). Protocol resting states in `muro__sessions` and `muro__choreographies` (`Ping`, `PingSend1`, `PingDone`, `ShopBuyer`, `Refused<S>`, and their siblings) intentionally omit `Drop`: a live protocol state is linear in Rattle and must be stepped to `Done` and closed with `finish(self)` (or unpacked with `into_state(self)` on `Refused`). Every non-`Err(Refused)` exit path destructures `self` explicitly (`let Self { env: _ } = self;`, `let Self { _end: () } = self;`).
 - **No unchecked operators, raw indexing, raw pointers, or `as` casts.** Runtime helpers and emitted expressions use `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_rem`, `checked_shl`, `checked_shr`, and `saturating_add` / `saturating_sub` in place of `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `+=`, and `-=`. Narrowing and signed/unsigned word conversions use `to_le_bytes` and `from_le_bytes`, widening conversions use `From`, index conversions use `usize::try_from`, slice reads use `.get(...)`, and allocation identity uses `Arc::as_ptr(&n).addr()`.
+- **Minimal inline runtime and sized `Arc`.** Without `--runtime-module`, only the runtime helpers referenced by the book's data types and runs are emitted: a pure word or protocol book emits no `muro__Erased`, `muro__Pair`, `muro__Stream`, `Arc<dyn Any>`, or `std::process::abort` scaffolding. `muro__slice` and `muro__str` back owned buffers with sized `Arc<Vec<u8>>` and `Arc<String>` rather than unsized `Arc<[u8]>` or `Arc<str>`. `--emit-runtime` (and `kind: :rattle_runtime`) emits the full shared runtime module.
 
 Refusals match `--backend rust`: `may fail` is `c:mayfail`, an unapplied lambda or local function call is `c:lambda: run <name>`, a raw `ν`, `Always`, or `~` in a `run` is `c:stream: run <name>`, a numeral above `2^64 - 1` is `nat: numeral does not fit in u64`, `Tensor`, `addt`, and `packI` are `c:machine: run <name>`, and an uncarried `F32` operator run is `c:machine in <def> (<op>)` ([Machine numbers](machine.md#f32-and-tensor)).
 
@@ -67,7 +68,12 @@ ensures {
 }
 ```
 
-Inside `requires` and `ensures`, specifications live in AnTT's mathematical logic and use `≡`, `<`, `≤`, `∧`, `∨`, `¬`, `+`, `-`, `*`, and field projections (`s.n`).
+Inside `requires` and `ensures`, clauses use the symbols exported by Rattle's `RattleGenerated.Prelude`:
+
+- **Unsigned (`u8`, `u32`, `u64`, `Nat`, `usize` → `ℕ`):** `+`, `-`, `*`, propositions `≡`, `≢`, `<`, `≤`, `>`, `≥`, `Bool` comparators `eqb`, `ltb`, `leb`, and field projections (`s.n`).
+- **Signed (`i64` → `ℤ`):** `pos`, negative literals as `pos 0 -ℤ pos n`, arithmetic `+ℤ`, `-ℤ`, `*ℤ`, and propositions `≡`, `≢`, `<ℤ`, `≤ℤ`, `>ℤ`, `≥ℤ`.
+- **Propositions vs `Bool`:** `Bool` is not a proposition in AnTT. `requires` emits `Type 0` propositions (`×` for conjunction, `⊎` for disjunction, `flag ≡ true` / `flag ≡ false` for booleans, and flipped comparisons or `≢` for negation); `ensures` on a `WBool` run emits `Bool` expressions (`true`, `false`, `not`, `&&`, `||`, `ltb`, `leb`, `eqb`).
+- **Identifier hygiene:** evidence parameters are mapped positionally onto the run's lambda binders, duplicate parameter names are rejected, AnTT reserved keywords are quoted as `«name»`, and parameters that shadow a prelude symbol used by the clause (or a crate-root `main`) skip contract attachment.
 
 Before attaching a contract, `Muro.Emit.Rattle.Contracts` checks two guards:
 
@@ -80,10 +86,14 @@ When either guard fails, the run is emitted without `#[total]`, `requires`, or `
 
 Passing `--out DIR` (`out: dir` in `Muro.emit_rattle/2`) scaffolds a Rattle library target and AnTT specification/proof tree under `DIR` instead of writing `<stem>.rt` beside the book:
 
-- `DIR/BUILD.bazel`: loads `rattle_library` from `@rattle//bazel:rules.bzl` and declares a `rattle_library` target named after the book stem depending on `@rattle//library/std`.
-- `DIR/src/lib.rt`: the emitted `.rt` module (with contracts when `--contracts` is also passed). When `--runtime-module crate::<rt> --emit-runtime` is given, `DIR/src/<rt>.rt` is written beside `lib.rt` and `lib.rt` begins with `pub mod <rt>;`.
-- `DIR/specs/Lib.antt`: imports `ThisTarget` from `RattleGenerated.Prelude`, opens `mod specs ⦃this_target : ThisTarget⦄ where`, and lists the book's closed evidence equations in comments.
-- `DIR/proofs/Lib.antt`: exports `Rattle.core.specs.Lemmas.Auto` (`auto as default_tactic`) and `pub mod Invariants`.
-- `DIR/proofs/Invariants.antt`: imports `ThisTarget` from `RattleGenerated.Prelude` and opens `mod invariants ⦃this_target : ThisTarget⦄ where`.
+- `DIR/BUILD.bazel`: loads `rattle_library` from `@rattle//bazel:rules.bzl` and declares a `rattle_library` target named after the book stem (avoiding keywords and reserved Rattle crate names such as `std`, `core`, and `alloc`) depending on `@rattle//library/std`.
+- `DIR/src/lib.rt`: the emitted `.rt` module (with contracts when `--contracts` is also passed). When `--runtime-module crate::<rt> --emit-runtime` is given, `DIR/src/<rt>.rt` is written beside `lib.rt` and `lib.rt` begins with `pub mod <rt>;` (`crate::lib` and nested `crate::a::b` paths are refused with `--out --emit-runtime`).
+- `DIR/specs/Lib.antt`: specification module stub listing the book's closed, axiom-free evidence equations in comments.
+- `DIR/proofs/Lib.antt`: opens `mod proofs ⦃this_target : ThisTarget⦄ where` and re-exports `Rattle.core.specs.Lemmas.Auto` (`auto as default_tactic`).
+- `DIR/proofs/Invariants.antt`: opens `mod invariants ⦃this_target : ThisTarget⦄ where`.
 
 Every written path is printed in order. If the book fails to check or the backend refuses a declaration, nothing is written and `DIR` is not created.
+
+## Verification boundary
+
+Muro checks proofs in Muro's own kernel and erases specs and evidence before emitting `.rt` text; there is no verified compiler from Muro to Rattle. Muro's live test suite differentially compiles and runs emitted `.rt` modules against `Muro.Run` via `rustc --edition 2021 -F unsafe_code -D warnings` (stripping Rattle-only `Drop` derives/bounds, `#[total]`, and `requires`/`ensures` blocks when `rattle` is not on `PATH`), and invokes `rattle` when installed. Books that require erased values or guarded streams (`muro__Erased`, `muro__Stream`) emit Rust-compatible `Arc<dyn ...>` trait objects for that `rustc` harness (Rattle's own `std::sync` separates `ArcDyn` for `dyn` targets); word, data, bytes, string, and protocol books emit only sized `Arc<T>` types. Verifying the emitted `.rt` and `.antt` files end-to-end requires running Rattle's own Bazel/AnTT toolchain (`bazel build`).

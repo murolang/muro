@@ -350,6 +350,102 @@ defmodule Muro.EmitRattleLiveTest do
     assert ran == "42 10 6 77\n"
   end
 
+  test "AnTT contracts (ℤ, Bool/Prop, «reserved») and sized Arc<Vec<u8>>/Arc<String> compile and match Muro.Run" do
+    dir = tmp_dir()
+    book = Path.join(dir, "antt_live.muro")
+
+    File.write!(book, """
+    def signedMinusFive : run Π (x : I64) → I64 :=
+      λ (x : I64) → addi x (toI64 18446744073709551611)
+
+    def signedMinusFive-ok : evidence
+      Π (x : I64) →
+      Π (h : {lei (toI64 0) x ≡ wtrue : WBool}) →
+      {signedMinusFive x ≡ addi x (toI64 18446744073709551611) : I64} :=
+      λ (x : I64) →
+      λ (h : {lei (toI64 0) x ≡ wtrue : WBool}) →
+      refl
+
+    def boolCheck : run Π (flag : WBool) → Π (n : U32) → WBool :=
+      λ (flag : WBool) → λ (n : U32) →
+        match flag motive (λ _ → WBool)
+          | wtrue => lti n (toU32 10)
+          | wfalse => wfalse
+
+    def boolCheck-ok : evidence
+      Π (flag : WBool) →
+      Π (n : U32) →
+      Π (h1 : {flag ≡ wtrue : WBool}) →
+      Π (h2 : {eqi n (toU32 0) ≡ wfalse : WBool}) →
+      {boolCheck flag n ≡ (match flag motive (λ _ → WBool) | wtrue => lti n (toU32 10) | wfalse => wfalse) : WBool} :=
+      λ (flag : WBool) →
+      λ (n : U32) →
+      λ (h1 : {flag ≡ wtrue : WBool}) →
+      λ (h2 : {eqi n (toU32 0) ≡ wfalse : WBool}) →
+      refl
+
+    def boolNot : run Π (n : U32) → WBool :=
+      λ (n : U32) →
+        match lti n (toU32 10) motive (λ _ → WBool)
+          | wtrue => wfalse
+          | wfalse => wtrue
+
+    def boolNot-ok : evidence
+      Π (n : U32) →
+      {boolNot n ≡ (match lti n (toU32 10) motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue) : WBool} :=
+      λ (n : U32) →
+      refl
+
+    def anttReserved : run Π (record : U32) → U32 :=
+      λ (record : U32) → addi record (toU32 1)
+
+    def anttReserved-ok : evidence
+      Π (record : U32) →
+      Π (h : {lti record (toU32 100) ≡ wtrue : WBool}) →
+      {anttReserved record ≡ addi record (toU32 1) : U32} :=
+      λ (record : U32) →
+      λ (h : {lti record (toU32 100) ≡ wtrue : WBool}) →
+      refl
+
+    def dynByteLen : run Π (+ s : String) → U64 :=
+      λ (+ s : String) → sliceLen (strBytes (strCat s "!"))
+    """)
+
+    assert {:ok, [rt_path]} = Muro.emit_rattle(book, contracts: true)
+    rt = File.read!(rt_path)
+    assert rt =~ "result ≡ x +ℤ (pos 0 -ℤ pos 5)"
+    assert rt =~ "result ≡ (flag && ltb n 10)"
+    assert rt =~ "result ≡ not (ltb n 10)"
+    assert rt =~ "«record» < 100"
+    refute rt =~ "Arc<[u8]>"
+    refute rt =~ "Arc<str>"
+
+    maybe_check_rattle_cli!(rt_path)
+    write_shimmed_rs!(rt_path, Path.join(dir, "antt_live.rs"))
+
+    out =
+      run_rust!(
+        dir,
+        """
+        fn main() {
+            let m5 = antt_live::signedMinusFive(2);
+            let bc1 = antt_live::boolCheck(true, 4);
+            let bc2 = antt_live::boolCheck(true, 12);
+            let bn1 = antt_live::boolNot(4);
+            let bn2 = antt_live::boolNot(12);
+            let ar = antt_live::anttReserved(41);
+            let s = antt_live::muro__str_of("rattle");
+            let bl = antt_live::dynByteLen(s);
+            let sl = antt_live::muro__slice_of(b"abc");
+            println!("{m5} {bc1} {bc2} {bn1} {bn2} {ar} {bl} {}", sl.len());
+        }
+        """,
+        ["antt_live"]
+      )
+
+    assert out == "-3 true false false true 42 7 3\n"
+  end
+
   defp maybe_check_rattle_cli!(rt_path) do
     case System.find_executable("rattle") do
       nil ->

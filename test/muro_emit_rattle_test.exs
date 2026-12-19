@@ -18,6 +18,9 @@ defmodule Muro.EmitRattleTest do
     assert src =~ "pub type muro__Nat = ::std::primitive::u64;"
     assert src =~ "pub fn half(n: muro__Nat) -> muro__Nat"
     assert src =~ "pub fn plus(n: muro__Nat, m: muro__Nat) -> muro__Nat"
+    refute src =~ "muro__Erased"
+    refute src =~ "muro__Pair"
+    refute src =~ "muro__Stream"
     refute src =~ "IsEven"
     refute src =~ "half_ok"
     refute src =~ "#[total]"
@@ -118,6 +121,8 @@ defmodule Muro.EmitRattleTest do
       """)
 
     assert_rattle_surface!(src)
+    refute src =~ "Arc<[u8]>"
+    refute src =~ "Arc<str>"
 
     # Non-linear data types derive Drop, except cyclic boxed wrappers which implement Drop on a heap stack.
     assert src =~
@@ -136,6 +141,9 @@ defmodule Muro.EmitRattleTest do
   test "session and choreography states are linear (no Drop) and explicitly destructure self" do
     meet = render_file!("examples/meet.muro")
     assert meet =~ "pub mod muro__sessions {"
+    refute meet =~ "muro__Erased"
+    refute meet =~ "muro__Pair"
+    refute meet =~ "muro__Stream"
     assert_rattle_surface!(meet)
 
     [_, sess_mod] = String.split(meet, "pub mod muro__sessions {", parts: 2)
@@ -156,6 +164,9 @@ defmodule Muro.EmitRattleTest do
 
     tpc = render_file!("examples/two-phase-commit.muro")
     assert tpc =~ "pub mod muro__choreographies {"
+    refute tpc =~ "muro__Erased"
+    refute tpc =~ "muro__Pair"
+    refute tpc =~ "muro__Stream"
     assert_rattle_surface!(tpc)
 
     [_, choreo_mod] = String.split(tpc, "pub mod muro__choreographies {", parts: 2)
@@ -301,20 +312,210 @@ defmodule Muro.EmitRattleTest do
         contracts: true
       )
 
-    # Safe runs gain contracts.
+    # Safe runs gain contracts using genuine RattleGenerated.Prelude AnTT syntax.
     assert src =~
              "#[total]\npub fn safeSub(a: u32, b: u32) -> u32\nrequires {\n    b ≤ a\n}\nensures {\n    result ≡ a - b\n}"
 
     assert src =~
-             "#[total]\npub fn signedInc(x: i64) -> i64\nrequires {\n    x < 1000\n}\nensures {\n    result ≡ x + 1\n}"
+             "#[total]\npub fn signedInc(x: i64) -> i64\nrequires {\n    x <ℤ pos 1000\n}\nensures {\n    result ≡ x +ℤ pos 1\n}"
 
     assert src =~
-             "#[total]\npub fn isSmall(n: u32) -> bool\nrequires {\n    ¬ (n < 1)\n}\nensures {\n    result ≡ (n < 10)\n}"
+             "#[total]\npub fn isSmall(n: u32) -> bool\nrequires {\n    n ≥ 1\n}\nensures {\n    result ≡ ltb n 10\n}"
 
     # Axiom-backed, wrapping, underflowing, vacuous, and unbounded Nat overflow runs stay uncontracted.
     for dropped <- ~w(axRun wrapAdd underSub vacuous natStep) do
       refute src =~ "#[total]\npub fn #{dropped}("
     end
+  end
+
+  test "--contracts uses AnTT ℤ negative literals, Bool vs Prop separation, reserved quoting, and prelude guards" do
+    src =
+      render_text!(
+        "contracts_antt.muro",
+        """
+        def signedMinusFive : run Π (x : I64) → I64 :=
+          λ (x : I64) → addi x (toI64 18446744073709551611)
+
+        def signedMinusFive-ok : evidence
+          Π (x : I64) →
+          Π (h : {lei (toI64 0) x ≡ wtrue : WBool}) →
+          {signedMinusFive x ≡ addi x (toI64 18446744073709551611) : I64} :=
+          λ (x : I64) →
+          λ (h : {lei (toI64 0) x ≡ wtrue : WBool}) →
+          refl
+
+        def boolCheck : run Π (flag : WBool) → Π (n : U32) → WBool :=
+          λ (flag : WBool) → λ (n : U32) →
+            match flag motive (λ _ → WBool)
+              | wtrue => lti n (toU32 10)
+              | wfalse => wfalse
+
+        def boolCheck-ok : evidence
+          Π (flag : WBool) →
+          Π (n : U32) →
+          Π (h1 : {flag ≡ wtrue : WBool}) →
+          Π (h2 : {eqi n (toU32 0) ≡ wfalse : WBool}) →
+          {boolCheck flag n ≡ (match flag motive (λ _ → WBool) | wtrue => lti n (toU32 10) | wfalse => wfalse) : WBool} :=
+          λ (flag : WBool) →
+          λ (n : U32) →
+          λ (h1 : {flag ≡ wtrue : WBool}) →
+          λ (h2 : {eqi n (toU32 0) ≡ wfalse : WBool}) →
+          refl
+
+        def boolNot : run Π (n : U32) → WBool :=
+          λ (n : U32) →
+            match lti n (toU32 10) motive (λ _ → WBool)
+              | wtrue => wfalse
+              | wfalse => wtrue
+
+        def boolNot-ok : evidence
+          Π (n : U32) →
+          {boolNot n ≡ (match lti n (toU32 10) motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue) : WBool} :=
+          λ (n : U32) →
+          refl
+
+        def propAndOr : run Π (a : U32) → Π (b : U32) → U32 :=
+          λ (a : U32) → λ (b : U32) → addi a b
+
+        def propAndOr-ok : evidence
+          Π (a : U32) →
+          Π (b : U32) →
+          Π (h : {(match lti a (toU32 100) motive (λ _ → WBool) | wtrue => lti b (toU32 100) | wfalse => wfalse) ≡ wtrue : WBool}) →
+          {propAndOr a b ≡ addi a b : U32} :=
+          λ (a : U32) →
+          λ (b : U32) →
+          λ (h : {(match lti a (toU32 100) motive (λ _ → WBool) | wtrue => lti b (toU32 100) | wfalse => wfalse) ≡ wtrue : WBool}) →
+          refl
+
+        def propOrDeMorgan : run Π (a : U32) → Π (b : U32) → WBool :=
+          λ (a : U32) → λ (b : U32) → lti a b
+
+        def propOrDeMorgan-ok : evidence
+          Π (a : U32) →
+          Π (b : U32) →
+          Π (h : {(match lti a (toU32 10) motive (λ _ → WBool) | wtrue => lti b (toU32 10) | wfalse => wfalse) ≡ wfalse : WBool}) →
+          {propOrDeMorgan a b ≡ lti a b : WBool} :=
+          λ (a : U32) →
+          λ (b : U32) →
+          λ (h : {(match lti a (toU32 10) motive (λ _ → WBool) | wtrue => lti b (toU32 10) | wfalse => wfalse) ≡ wfalse : WBool}) →
+          refl
+
+        def anttReserved : run Π (record : U32) → U32 := λ (record : U32) → addi record (toU32 1)
+
+        def anttReserved-ok : evidence
+          Π (record : U32) →
+          Π (h : {lti record (toU32 100) ≡ wtrue : WBool}) →
+          {anttReserved record ≡ addi record (toU32 1) : U32} :=
+          λ (record : U32) →
+          λ (h : {lti record (toU32 100) ≡ wtrue : WBool}) →
+          refl
+
+        def shadowPosI64 : run Π (pos : I64) → I64 := λ (pos : I64) → addi pos (toI64 1)
+
+        def shadowPosI64-ok : evidence
+          Π (pos : I64) →
+          Π (h : {lti pos (toI64 100) ≡ wtrue : WBool}) →
+          {shadowPosI64 pos ≡ addi pos (toI64 1) : I64} :=
+          λ (pos : I64) →
+          λ (h : {lti pos (toI64 100) ≡ wtrue : WBool}) →
+          refl
+
+        def okPosU32 : run Π (pos : U32) → U32 := λ (pos : U32) → addi pos (toU32 1)
+
+        def okPosU32-ok : evidence
+          Π (pos : U32) →
+          Π (h : {lti pos (toU32 100) ≡ wtrue : WBool}) →
+          {okPosU32 pos ≡ addi pos (toU32 1) : U32} :=
+          λ (pos : U32) →
+          λ (h : {lti pos (toU32 100) ≡ wtrue : WBool}) →
+          refl
+        """,
+        contracts: true
+      )
+
+    # Signed negative literal uses `pos 0 -ℤ pos 5`, and `ℤ` comparisons use `≤ℤ`.
+    assert src =~ """
+           #[total]
+           pub fn signedMinusFive(x: i64) -> i64
+           requires {
+               pos 0 ≤ℤ x
+           }
+           ensures {
+               result ≡ x +ℤ (pos 0 -ℤ pos 5)
+           }
+           """
+
+    # `Bool` in requires uses `≡ true` / `≢`; `Bool` in ensures uses `&&` and `ltb`.
+    assert src =~ """
+           #[total]
+           pub fn boolCheck(flag: bool, n: u32) -> bool
+           requires {
+               flag ≡ true
+           }
+           requires {
+               n ≢ 0
+           }
+           ensures {
+               result ≡ (flag && ltb n 10)
+           }
+           """
+
+    # `Bool` negation in ensures uses `not (ltb ...)`.
+    assert src =~ """
+           #[total]
+           pub fn boolNot(n: u32) -> bool
+           ensures {
+               result ≡ not (ltb n 10)
+           }
+           """
+
+    # Propositional conjunction in requires uses `×`; negated conjunction uses De Morgan `⊎`.
+    assert src =~ """
+           #[total]
+           pub fn propAndOr(a: u32, b: u32) -> u32
+           requires {
+               (a < 100) × (b < 100)
+           }
+           ensures {
+               result ≡ a + b
+           }
+           """
+
+    assert src =~ """
+           #[total]
+           pub fn propOrDeMorgan(a: u32, b: u32) -> bool
+           requires {
+               (a ≥ 10) ⊎ (b ≥ 10)
+           }
+           ensures {
+               result ≡ ltb a b
+           }
+           """
+
+    # AnTT reserved keywords are guillemet-quoted in clauses.
+    assert src =~ """
+           #[total]
+           pub fn anttReserved(record: u32) -> u32
+           requires {
+               «record» < 100
+           }
+           ensures {
+               result ≡ «record» + 1
+           }
+           """
+
+    # A parameter named `pos` shadows `RattleIntegers.Integer.pos` in an `i64` clause, so the
+    # contract is dropped, whereas an unsigned clause that never mentions `pos` keeps it.
+    refute src =~ "#[total]\npub fn shadowPosI64("
+    assert src =~ "#[total]\npub fn okPosU32(pos: u32) -> u32"
+
+    # Pure word-only books emit zero dead Arc/Erased/Pair/Stream/Nat runtime scaffolding.
+    refute src =~ "muro__Erased"
+    refute src =~ "muro__Pair"
+    refute src =~ "muro__Stream"
+    refute src =~ "muro__Nat"
+    refute src =~ "std::sync::Arc"
+    refute src =~ "std::process::abort"
   end
 
   test "--out DIR scaffolds BUILD.bazel, src/lib.rt, and AnTT specs/proofs, and writes nothing on refusal" do
@@ -352,15 +553,23 @@ defmodule Muro.EmitRattleTest do
     assert lib_rt =~ "#[total]\npub fn inc("
 
     specs_antt = File.read!(Path.join(out_dir, "specs/Lib.antt"))
-    assert specs_antt =~ "from RattleGenerated.Prelude use ThisTarget"
-    assert specs_antt =~ "mod specs ⦃this_target : ThisTarget⦄ where"
+    assert specs_antt =~ "Specification vocabulary for Rattle contracts."
+    refute specs_antt =~ "mod specs"
 
     proofs_antt = File.read!(Path.join(out_dir, "proofs/Lib.antt"))
-    assert proofs_antt =~ "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic."
-    assert proofs_antt =~ "pub mod Invariants"
+    assert proofs_antt =~ "from RattleGenerated.Prelude use ThisTarget"
+    assert proofs_antt =~ "mod proofs ⦃this_target : ThisTarget⦄ where"
+    assert proofs_antt =~ "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n"
+    refute proofs_antt =~ "default_tactic."
+    refute proofs_antt =~ "pub mod Invariants"
 
     inv_antt = File.read!(Path.join(out_dir, "proofs/Invariants.antt"))
     assert inv_antt =~ "mod invariants ⦃this_target : ThisTarget⦄ where"
+
+    # Reserved Rattle crate names (std, core, alloc, ...) are suffixed `_k`.
+    assert Muro.Emit.Rattle.Crate.crate_name("std") == "std_k"
+    assert Muro.Emit.Rattle.Crate.crate_name("alloc") == "alloc_k"
+    assert Muro.Emit.Rattle.Crate.crate_name("core") == "core_k"
 
     # Refusal creates no directory and writes nothing.
     bad_book = Path.join(dir, "bad.muro")
@@ -481,6 +690,213 @@ defmodule Muro.EmitRattleTest do
     refute carried_src =~ "fn scale"
   end
 
+  test "--contracts maps Pi parameters positionally to lambda binders and rejects duplicate parameter names" do
+    src =
+      render_text!(
+        "contracts_params.muro",
+        """
+        def second : run Π (a : U8) → Π (b : U8) → U8 :=
+          λ (b : U8) → λ (a : U8) → a
+
+        def second-ok : evidence Π (a : U8) → Π (b : U8) → {second a b ≡ b : U8} :=
+          λ (a : U8) → λ (b : U8) → refl
+
+        def secondInc : run Π (a : U8) → Π (b : U8) → U8 :=
+          λ (b : U8) → λ (a : U8) → addi a (toU8 1)
+
+        def secondInc-ok : evidence
+          Π (a : U8) →
+          Π (b : U8) →
+          Π (h : {lti b (toU8 255) ≡ wtrue : WBool}) →
+          {secondInc a b ≡ addi b (toU8 1) : U8} :=
+          λ (a : U8) →
+          λ (b : U8) →
+          λ (h : {lti b (toU8 255) ≡ wtrue : WBool}) →
+          refl
+
+        def dupPi : run Π (x : U8) → Π (x : U8) → U8 :=
+          λ (a : U8) → λ (b : U8) → a
+
+        def dupPi-ok : evidence Π (x : U8) → Π (+ x : U8) → {dupPi x x ≡ x : U8} :=
+          λ (x : U8) → λ (+ x : U8) → refl
+
+        def dupLam : run Π (a : U8) → Π (b : U8) → U8 :=
+          λ (x : U8) → λ (x : U8) → x
+
+        def dupLam-ok : evidence Π (a : U8) → Π (b : U8) → {dupLam a b ≡ b : U8} :=
+          λ (a : U8) → λ (b : U8) → refl
+        """,
+        contracts: true
+      )
+
+    # Swapped lambda binders map positionally: `b` in Pi refers to second param `a` in lambda.
+    assert src =~ """
+           #[total]
+           pub fn second(b: u8, a: u8) -> u8
+           ensures {
+               result ≡ a
+           }
+           {
+               a
+           }
+           """
+
+    assert src =~ """
+           #[total]
+           pub fn secondInc(b: u8, a: u8) -> u8
+           requires {
+               a < 255
+           }
+           ensures {
+               result ≡ a + 1
+           }
+           {
+               a.wrapping_add(1u8)
+           }
+           """
+
+    # Duplicate Pi or lambda parameter names must not receive contracts.
+    refute src =~ "#[total]\npub fn dupPi("
+    refute src =~ "#[total]\npub fn dupLam("
+  end
+
+  test "--contracts clears relational facts on let shadowing and ignores untranslatable sibling evidence" do
+    # Direct test for stale relational facts across `let` shadowing in `ir_interval`.
+    spec = %{
+      params: [{"a", :u8}, {"b", :u8}],
+      hyps: [{:yes, {:word, :le, [{:var, "b"}, {:var, "a"}]}}],
+      conclusions: [{:eq, {:word, :sub, [{:var, "a"}, {:var, "b"}]}}]
+    }
+
+    params = [{"a", "a", :u8}, {"b", "b", :u8}]
+    safe_ir = {:wrd, :u8, :sub, [{:var, "a"}, {:var, "b"}]}
+
+    shadowed_ir =
+      {:let, "a", :u8, :affine, {:wrd, :u8, {:lit, :u8, 0}, []},
+       {:wrd, :u8, :sub, [{:var, "a"}, {:var, "b"}]}}
+
+    assert Muro.Emit.Rattle.Contracts.blocks(spec, params, :u8, safe_ir, []) == [
+             "requires {\n    b ≤ a\n}",
+             "ensures {\n    result ≡ a - b\n}"
+           ]
+
+    assert Muro.Emit.Rattle.Contracts.blocks(spec, params, :u8, shadowed_ir, []) == []
+
+    # Untranslatable evidence (using a helper call in conclusion or `xori` in hypothesis)
+    # must not poison or outrank a valid translatable contract for the same run.
+    src =
+      render_text!(
+        "contracts_sibling.muro",
+        """
+        def bumpHelp : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+        def incSafe : run Π (n : U32) → U32 := λ (n : U32) → addi n (toU32 1)
+
+        def incSafe-ok : evidence
+          Π (n : U32) →
+          Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          {incSafe n ≡ addi n (toU32 1) : U32} :=
+          λ (n : U32) →
+          λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          refl
+
+        def incSafe-helper-same : evidence
+          Π (n : U32) →
+          Π (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          {incSafe n ≡ bumpHelp n : U32} :=
+          λ (n : U32) →
+          λ (h : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          refl
+
+        def incSafe-xor-longer : evidence
+          Π (n : U32) →
+          Π (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          Π (h2 : {eqi (xori n (toU32 0)) n ≡ wtrue : WBool}) →
+          {incSafe n ≡ addi n (toU32 1) : U32} :=
+          λ (n : U32) →
+          λ (h1 : {lti n (toU32 4294967295) ≡ wtrue : WBool}) →
+          λ (h2 : {eqi (xori n (toU32 0)) n ≡ wtrue : WBool}) →
+          refl
+        """,
+        contracts: true
+      )
+
+    assert src =~ """
+           #[total]
+           pub fn incSafe(n: u32) -> u32
+           requires {
+               n < 4294967295
+           }
+           ensures {
+               result ≡ n + 1
+           }
+           {
+           """
+  end
+
+  test "runtime Drop bounds, single-eval i64 shift, and --out runtime collision guards" do
+    rt_src = Rattle.runtime_source()
+
+    assert rt_src =~
+             "pub fn muro__try_reveal<T: 'static + ::std::clone::Clone + Drop>("
+
+    assert rt_src =~
+             "pub fn muro__pair_eq<A: ::std::cmp::PartialEq + ::std::clone::Clone + Drop + 'static, B: ::std::cmp::PartialEq + ::std::clone::Clone + Drop + 'static>("
+
+    # `r_shift` must evaluate the shifted operand once, even for `i64` arithmetic right shift.
+    shift_src =
+      render_text!("shift_once.muro", """
+      def bump64 : run Π (x : I64) → I64 := λ (x : I64) → addi x (toI64 1)
+      def shiftCall : run Π (x : I64) → Π (k : Nat) → I64 :=
+        λ (x : I64) → λ (k : Nat) → shri (bump64 x) k
+      """)
+
+    [_, shift_fn] = String.split(shift_src, "pub fn shiftCall(", parts: 2)
+    assert length(String.split(shift_fn, "bump64(")) - 1 == 1
+
+    # `--out DIR --emit-runtime` rejects `crate::lib` and nested `crate::a::b` without touching disk.
+    dir = tmp_dir()
+    book = Path.join(dir, "half_ok.muro")
+    File.cp!("examples/half_ok.muro", book)
+
+    bad_lib = Path.join(dir, "bad_lib_crate")
+
+    assert {:error, msg} =
+             Muro.emit_rattle(book, out: bad_lib, runtime: "crate::lib", emit_runtime: true)
+
+    assert msg =~ "conflicts with src/lib.rt"
+    refute File.exists?(bad_lib)
+
+    bad_nested = Path.join(dir, "bad_nested_crate")
+
+    assert {:error, msg} =
+             Muro.emit_rattle(book,
+               out: bad_nested,
+               runtime: "crate::sub::muro_rt",
+               emit_runtime: true
+             )
+
+    assert msg =~ "top-level crate module"
+    refute File.exists?(bad_nested)
+
+    # `specs/Lib.antt` omits closed equations whose proof reaches an axiom,
+    # and prints clean Muro terms (not raw named `{:var, ...}` tuples).
+    ax_book = Path.join(dir, "ax_specs.muro")
+
+    File.write!(ax_book, """
+    def one : run Nat := 1
+    axiom trustZero : evidence {0 ≡ 0 : Nat}
+    def cleanEq : evidence {one ≡ 1 : Nat} := refl
+    def axEq : evidence {0 ≡ 0 : Nat} := trustZero
+    """)
+
+    ax_out = Path.join(dir, "ax_crate")
+    assert {:ok, _} = Muro.emit_rattle(ax_book, out: ax_out)
+    specs = File.read!(Path.join(ax_out, "specs/Lib.antt"))
+    assert specs =~ "-- equation cleanEq : {one ≡ 1 : Nat}"
+    refute specs =~ "{:var,"
+    refute specs =~ "axEq"
+  end
+
   defp render_file!(rel, opts \\ []) do
     dir = tmp_dir()
     dst = Path.join(dir, Path.basename(rel))
@@ -519,7 +935,7 @@ defmodule Muro.EmitRattleTest do
              ~r/\bas\s+(?:usize|isize|u8|u16|u32|u64|u128|i8|i16|i32|i64|i128)\b/,
            "unexpected `as` cast in emitted Rattle:\n#{src}"
 
-    # Remove attributes #[...] / #![...], slice types &[u8] / Arc<[u8]>, and array types [u8; N];
+    # Remove attributes #[...] / #![...], slice types &[u8], and array types [u8; N];
     # then check that no expression indexing `expr[idx]` remains (array patterns `let [b0, ...]`
     # and array/slice literals `from_le_bytes([b0, ...])` or `&[]` are preceded by whitespace, `(`, or `&`).
     no_brackets =

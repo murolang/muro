@@ -108,7 +108,7 @@ defmodule Muro.Emit.Rattle.Session do
 
   defp compile(sess, ctx) do
     case Muro.IR.Session.machine(sess,
-           prefix: "rust",
+           prefix: "rattle",
            templates: ctx.sessions,
            duals: ctx.duals
          ) do
@@ -213,7 +213,7 @@ defmodule Muro.Emit.Rattle.Session do
   end
 
   defp walk_ty({:vec, e, ix}, ctx, reg) do
-    if ix_ok?(ix), do: walk_ty(e, ctx, reg), else: {:error, "rust: unsupported index"}
+    if ix_ok?(ix), do: walk_ty(e, ctx, reg), else: {:error, "rattle: unsupported index"}
   end
 
   defp walk_ty({:rec, fields} = ty, ctx, reg) when is_list(fields) do
@@ -221,7 +221,7 @@ defmodule Muro.Emit.Rattle.Session do
 
     cond do
       Enum.any?(fields, fn {_, t} -> open_ty?(t) end) ->
-        {:error, "rust: unsupported payload"}
+        {:error, "rattle: unsupported payload"}
 
       key in reg.records ->
         {:ok, reg}
@@ -240,11 +240,11 @@ defmodule Muro.Emit.Rattle.Session do
         end
 
       _ ->
-        {:error, "rust: unsupported payload"}
+        {:error, "rattle: unsupported payload"}
     end
   end
 
-  defp walk_ty(_other, _ctx, _reg), do: {:error, "rust: unsupported payload"}
+  defp walk_ty(_other, _ctx, _reg), do: {:error, "rattle: unsupported payload"}
 
   defp walk_decl(name, ctx, reg) do
     if name in reg.data do
@@ -271,7 +271,7 @@ defmodule Muro.Emit.Rattle.Session do
         end
 
       _ ->
-        {:error, "rust: unsupported payload"}
+        {:error, "rattle: unsupported payload"}
     end
   end
 
@@ -280,7 +280,7 @@ defmodule Muro.Emit.Rattle.Session do
   end
 
   defp walk_field({:vec, e, ix}, ctx, reg) do
-    if ix_ok?(ix), do: walk_field(e, ctx, reg), else: {:error, "rust: unsupported index"}
+    if ix_ok?(ix), do: walk_field(e, ctx, reg), else: {:error, "rattle: unsupported index"}
   end
 
   defp walk_field(ty, ctx, reg), do: walk_ty(ty, ctx, reg)
@@ -315,29 +315,29 @@ defmodule Muro.Emit.Rattle.Session do
   end
 
   defp bound_ok(nil), do: :ok
-  defp bound_ok(ix), do: if(ix_ok?(ix), do: :ok, else: {:error, "rust: unsupported index"})
+  defp bound_ok(ix), do: if(ix_ok?(ix), do: :ok, else: {:error, "rattle: unsupported index"})
 
   defp dest_ok(nil, _st, _ctx), do: :ok
 
   defp dest_ok({:case, scrut, arms, jumps}, st, ctx) do
     cond do
       scrut != st.binder ->
-        {:error, "rust: unsupported case"}
+        {:error, "rattle: unsupported case"}
 
       not jumps_ok?(jumps) ->
-        {:error, "rust: unsupported index"}
+        {:error, "rattle: unsupported index"}
 
       Enum.any?(arms, fn {_, d} -> match?({:case, _, _, _}, d) end) ->
-        {:error, "rust: unsupported case"}
+        {:error, "rattle: unsupported case"}
 
       Enum.any?(arms, fn {_, d} -> not jumps_ok?(jumps_of(d)) end) ->
-        {:error, "rust: unsupported index"}
+        {:error, "rattle: unsupported index"}
 
       case_kind(st.ty, ctx) == :other ->
-        {:error, "rust: unsupported case"}
+        {:error, "rattle: unsupported case"}
 
       not Enum.all?(arms, fn {tag, _} -> tag_ok?(tag, st.ty, ctx) end) ->
-        {:error, "rust: unsupported case"}
+        {:error, "rattle: unsupported case"}
 
       true ->
         :ok
@@ -345,22 +345,22 @@ defmodule Muro.Emit.Rattle.Session do
   end
 
   defp dest_ok(dest, _st, _ctx),
-    do: if(jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rust: unsupported index"})
+    do: if(jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rattle: unsupported index"})
 
   defp side_ok(nil, _st, _tag), do: :ok
 
   defp side_ok({:case, _, _, _} = d, st, tag) do
     case resolve_side(d, st, tag) do
       {:ok, dest} ->
-        if jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rust: unsupported index"}
+        if jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rattle: unsupported index"}
 
       :error ->
-        {:error, "rust: unsupported case"}
+        {:error, "rattle: unsupported case"}
     end
   end
 
   defp side_ok(dest, _st, _tag),
-    do: if(jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rust: unsupported index"})
+    do: if(jumps_ok?(jumps_of(dest)), do: :ok, else: {:error, "rattle: unsupported index"})
 
   defp resolve_side({:case, scrut, arms, jumps}, %{binder: b}, tag)
        when is_binary(b) and scrut == b do

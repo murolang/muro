@@ -12,18 +12,33 @@ defmodule Muro.Emit.Rattle.Contracts do
   #
   # Contracts are attached only when:
   # 1. Every `requires` clause is satisfied by at least one concrete
-  #    parameter assignment (`requires_sat?/2`).
+  #    parameter assignment (`witness?/2`).
   # 2. The run's elaborated IR body is a straight, panic-free, call-free
   #    value whose every arithmetic operation and cast stays strictly
   #    inside its target width under the parameter intervals refined from
   #    `requires`, so Rattle's mathematical integer model (`ℕ` / `ℤ`) in
   #    AnTT agrees with the emitted wrapping/checked runtime operation.
+  #
+  # Emitted clauses strictly use names exported by Anthropic Rattle's
+  # `RattleGenerated.Prelude`:
+  # - Unsigned (`u8`, `u32`, `u64`, `Nat`, `usize` -> `ℕ`): `+`, `-`, `*`,
+  #   propositions `≡`, `≢`, `<`, `≤`, `>`, `≥`, and `Bool` comparators
+  #   `eqb`, `ltb`, `leb`.
+  # - Signed (`i64` -> `ℤ`): `pos`, `+ℤ`, `-ℤ`, `*ℤ`, and propositions
+  #   `≡`, `≢`, `<ℤ`, `≤ℤ`, `>ℤ`, `≥ℤ` (negative literals as `pos 0 -ℤ pos n`).
+  # - Propositions vs `Bool`: `requires` emits `Type 0` propositions
+  #   (`×`, `⊎`, `≡ true`, `≡ false`); `WBool` `ensures` emits `Bool`
+  #   expressions (`true`, `false`, `not`, `&&`, `||`, `ltb`, `leb`, `eqb`).
 
   @value_lays [:u8, :u32, :u64, :i64, :nat]
   @param_lays [:u8, :u32, :u64, :i64, :wbool, :nat, :slice]
   @word_lays [:u8, :u32, :u64, :i64]
   @unsigned [:u8, :u32, :u64]
-  @blocked ["requires", "ensures", "result", "specs", "types", "self", "Self"]
+  @blocked ~w(requires ensures result specs types contracts self Self deriving tt io the)
+  @antt_reserved ~w(
+    data record module package open elim axiom abbrev unfold unfolding
+    unfoldable ruleset mutual infix infixl infixr Type coe fcoe tcoe com hcom
+  ) |> MapSet.new()
   @i64_sign 9_223_372_036_854_775_808
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
@@ -33,30 +48,43 @@ defmodule Muro.Emit.Rattle.Contracts do
 
   @prec_or 1
   @prec_and 2
-  @prec_not 3
-  @prec_cmp 4
-  @prec_sum 5
-  @prec_product 6
+  @prec_cmp 3
+  @prec_sum 4
+  @prec_product 5
+  @prec_app 6
   @prec_atom 7
 
   @op_prec %{
-    "∨" => @prec_or,
-    "∧" => @prec_and,
+    "⊎" => @prec_or,
+    "||" => @prec_or,
+    "×" => @prec_and,
+    "&&" => @prec_and,
     "≡" => @prec_cmp,
+    "≢" => @prec_cmp,
     "<" => @prec_cmp,
     "≤" => @prec_cmp,
+    ">" => @prec_cmp,
+    "≥" => @prec_cmp,
+    "<ℤ" => @prec_cmp,
+    "≤ℤ" => @prec_cmp,
+    ">ℤ" => @prec_cmp,
+    "≥ℤ" => @prec_cmp,
     "+" => @prec_sum,
     "-" => @prec_sum,
-    "*" => @prec_product
+    "+ℤ" => @prec_sum,
+    "-ℤ" => @prec_sum,
+    "*" => @prec_product,
+    "*ℤ" => @prec_product
   }
 
   @doc false
   def collect(book) when is_list(book) do
     reached = axiom_reached(book)
     runs = runs_of(book)
+    nat_book = Muro.Prelude.for_check(book)
 
     book
-    |> Enum.flat_map(&candidate(&1, runs, reached))
+    |> Enum.flat_map(&candidate(&1, runs, reached, nat_book))
     |> Enum.group_by(& &1.run)
     |> Enum.reduce(%{}, fn {name, cands}, acc ->
       case choose(cands) do
@@ -72,11 +100,16 @@ defmodule Muro.Emit.Rattle.Contracts do
   `ir_body` (or `{:nat_prim, op}`). Returns `[]` when the contract must
   be omitted.
   """
-  def blocks(%{hyps: hyps, conclusions: conclusions}, params, ret, ir_body, book)
-      when is_list(params) and is_list(book) do
+  def blocks(
+        %{params: spec_params, hyps: hyps, conclusions: conclusions},
+        params,
+        ret,
+        ir_body,
+        book
+      )
+      when is_list(spec_params) and is_list(params) and is_list(book) do
     rnames = Enum.map(params, fn {_src, rn, _lay} -> rn end)
     lays = Enum.map(params, fn {_src, _rn, lay} -> lay end)
-    env = Map.new(params, fn {src, rn, lay} -> {src, {rn, lay}} end)
 
     cond do
       Enum.any?(rnames, &(&1 in @blocked)) ->
@@ -88,10 +121,17 @@ defmodule Muro.Emit.Rattle.Contracts do
       Enum.any?(lays, &(&1 not in @param_lays)) ->
         []
 
+      not distinct_params?(spec_params) or not distinct_ir_params?(params) ->
+        []
+
       true ->
-        with {:ok, reqs} <- build_reqs(hyps, env, book),
-             {:ok, enss} <- build_enss(conclusions, env, ret, book),
-             true <- provable?(reqs, enss, params, ret, ir_body, book) do
+        nat_book = Muro.Prelude.for_check(book)
+
+        with {:ok, env} <- positional_env(spec_params, params),
+             {:ok, reqs} <- build_reqs(hyps, env, nat_book),
+             {:ok, enss} <- build_enss(conclusions, env, ret, nat_book),
+             false <- shadows_prelude?(rnames, reqs ++ enss),
+             true <- provable?(reqs, enss, params, ret, ir_body, nat_book) do
           Enum.map(reqs, &format_block("requires", &1.text)) ++
             (enss |> Enum.map(& &1.text) |> Enum.uniq() |> Enum.map(&format_block("ensures", &1)))
         else
@@ -101,6 +141,40 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   def blocks(_, _, _, _, _), do: []
+
+  defp positional_env(spec_params, params) when length(spec_params) == length(params) do
+    pairs = Enum.zip(spec_params, params)
+
+    if Enum.all?(pairs, fn {{_spec_name, spec_lay}, {_ir_src, _rn, lay}} -> spec_lay == lay end) do
+      {:ok,
+       Map.new(pairs, fn {{spec_name, _spec_lay}, {ir_src, rn, lay}} ->
+         {spec_name, {rn, ir_src, lay}}
+       end)}
+    else
+      :error
+    end
+  end
+
+  defp positional_env(_, _), do: :error
+
+  defp distinct_params?(params) do
+    names = Enum.map(params, &elem(&1, 0))
+    length(Enum.uniq(names)) == length(names)
+  end
+
+  defp distinct_ir_params?(params) do
+    names = Enum.map(params, fn {src, _rn, _lay} -> src end)
+    length(Enum.uniq(names)) == length(names)
+  end
+
+  defp shadows_prelude?(rnames, entries) do
+    used =
+      Enum.reduce(entries, MapSet.new(), fn entry, acc ->
+        MapSet.union(acc, Map.get(entry, :prelude, MapSet.new()))
+      end)
+
+    Enum.any?(rnames, &MapSet.member?(used, &1))
+  end
 
   defp format_block(kind, expr) do
     "#{kind} {\n    #{expr}\n}"
@@ -116,20 +190,16 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   defp req_entry({:yes, term}, env, book) do
-    case translate(term, env, book) do
-      {:ok, node, :wbool} -> {:ok, %{text: node.text, ast: node.ast}}
-      _ -> :error
+    case translate_prop(term, :pos, env, book) do
+      {:ok, node} -> {:ok, %{text: node.text, ast: node.ast, prelude: node.prelude}}
+      :error -> :error
     end
   end
 
   defp req_entry({:no, term}, env, book) do
-    case translate(term, env, book) do
-      {:ok, node, :wbool} ->
-        neg = prefix_not(node)
-        {:ok, %{text: neg.text, ast: {:un, :not, node.ast}}}
-
-      _ ->
-        :error
+    case translate_prop(term, :neg, env, book) do
+      {:ok, node} -> {:ok, %{text: node.text, ast: node.ast, prelude: node.prelude}}
+      :error -> :error
     end
   end
 
@@ -145,16 +215,16 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   defp ens_entry({:bool, true}, _env, :wbool, _book),
-    do: {:ok, %{text: "result ≡ true", ast: {:bool, true}}}
+    do: {:ok, %{text: "result ≡ true", ast: {:bool, true}, prelude: MapSet.new(["true"])}}
 
   defp ens_entry({:bool, false}, _env, :wbool, _book),
-    do: {:ok, %{text: "result ≡ false", ast: {:bool, false}}}
+    do: {:ok, %{text: "result ≡ false", ast: {:bool, false}, prelude: MapSet.new(["false"])}}
 
   defp ens_entry({:eq, term}, env, ret, book) when ret in [:wbool | @value_lays] do
-    case translate(term, env, book) do
+    case translate_val(term, env, book) do
       {:ok, node, ^ret} ->
         rhs = if node.prec <= @prec_cmp, do: "(" <> node.text <> ")", else: node.text
-        {:ok, %{text: "result ≡ " <> rhs, ast: node.ast}}
+        {:ok, %{text: "result ≡ " <> rhs, ast: node.ast, prelude: node.prelude}}
 
       _ ->
         :error
@@ -172,6 +242,7 @@ defmodule Muro.Emit.Rattle.Contracts do
     case winners do
       [{_, items}] ->
         %{
+          params: hd(items).params,
           hyps: hd(items).hyps,
           conclusions: items |> Enum.flat_map(& &1.conclusions) |> Enum.uniq()
         }
@@ -181,18 +252,20 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp candidate(d, runs, reached) do
+  defp candidate(d, runs, reached, book) do
     with true <- evidence?(d),
          true <- not hole?(Map.get(d, :type)) and not hole?(Map.get(d, :body)),
          true <- empty?(Map.get(reached, d.name)),
          {:ok, params, hyps, ty, lhs, rhs} <- peel(Map.get(d, :type)),
+         true <- distinct_params?(params),
          {:ok, lay} <- lay_of(ty),
          {:ok, fname} <- fname_of(lhs),
          true <- lhs_ok?(lhs, fname, params),
          true <- once?(d.type, fname),
          %{params: ^params, ret: ^lay} <- Map.get(runs, fname),
-         {:ok, concl} <- conclusion(lay, rhs) do
-      [%{run: fname, hyps: hyps, conclusions: [concl]}]
+         true <- hyps_ok?(hyps, params, book),
+         {:ok, concl} <- conclusion(lay, rhs, params, book) do
+      [%{run: fname, params: params, hyps: hyps, conclusions: [concl]}]
     else
       _ -> []
     end
@@ -220,8 +293,9 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   defp run?(d) do
-    is_map(d) and is_binary(Map.get(d, :name)) and Map.get(d, :mode) == :run and
-      Map.get(d, :kind) != :axiom and Map.get(d, :export, true) != false
+    is_map(d) and is_binary(Map.get(d, :name)) and Map.get(d, :name) != "main" and
+      Map.get(d, :mode) == :run and Map.get(d, :kind) != :axiom and
+      Map.get(d, :export, true) != false
   end
 
   defp run_shape(d) do
@@ -308,16 +382,39 @@ defmodule Muro.Emit.Rattle.Contracts do
 
   defp hyp_of(_), do: :error
 
-  defp conclusion(:wbool, rhs) do
+  defp conclusion(:wbool, rhs, params, book) do
     case strip(rhs) do
-      {:word, true, []} -> {:ok, {:bool, true}}
-      {:word, false, []} -> {:ok, {:bool, false}}
-      _ -> {:ok, {:eq, rhs}}
+      {:word, true, []} ->
+        {:ok, {:bool, true}}
+
+      {:word, false, []} ->
+        {:ok, {:bool, false}}
+
+      _ ->
+        case translate_val(rhs, env_of(params), book) do
+          {:ok, _, :wbool} -> {:ok, {:eq, rhs}}
+          _ -> :error
+        end
     end
   end
 
-  defp conclusion(lay, rhs) when lay in @value_lays, do: {:ok, {:eq, rhs}}
-  defp conclusion(_, _), do: :error
+  defp conclusion(lay, rhs, params, book) when lay in @value_lays do
+    case translate_val(rhs, env_of(params), book) do
+      {:ok, _, ^lay} -> {:ok, {:eq, rhs}}
+      _ -> :error
+    end
+  end
+
+  defp conclusion(_, _, _, _), do: :error
+
+  defp hyps_ok?(hyps, params, book) do
+    env = env_of(params)
+    Enum.all?(hyps, &match?({:ok, _}, req_entry(&1, env, book)))
+  end
+
+  defp env_of(params) do
+    Map.new(params, fn {name, lay} -> {name, {name, name, lay}} end)
+  end
 
   defp lhs_ok?(lhs, fname, params) do
     {head, args} = spine(lhs)
@@ -371,7 +468,8 @@ defmodule Muro.Emit.Rattle.Contracts do
   defp hole?(t) when is_list(t), do: Enum.any?(t, &hole?/1)
   defp hole?(_), do: false
 
-  defp axiom_reached(book) do
+  @doc false
+  def axiom_reached(book) do
     axioms =
       for %{kind: :axiom, name: name} <- book, is_binary(name), do: name
 
@@ -426,33 +524,143 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   # ---------------------------------------------------------------------
-  # Term -> AnTT expression translation
+  # Term -> AnTT expression translation (`RattleGenerated.Prelude`)
   # ---------------------------------------------------------------------
 
-  defp translate({:ann, t, _}, env, book), do: translate(t, env, book)
+  # Translate a `WBool` Muro term with polarity (`:pos` for `≡ wtrue`,
+  # `:neg` for `≡ wfalse`) into an AnTT proposition (`Type 0`).
+  defp translate_prop({:ann, t, _}, pol, env, book), do: translate_prop(t, pol, env, book)
 
-  defp translate({:var, name}, env, _book) when is_binary(name) do
-    case Map.get(env, name) do
-      {rn, lay} when lay in [:u8, :u32, :u64, :i64, :wbool, :nat] ->
-        {:ok, atom(rn, {:id, name, lay}), lay}
+  defp translate_prop({:word, op, [a, b]}, pol, env, book) when op in [:eq, :lt, :le] do
+    case same_val(a, b, env, book, @word_lays) do
+      {:ok, na, nb, k} ->
+        {printed_op, ast_op} = prop_cmp_ops(k, op, pol)
+        {:ok, bin_node(na, printed_op, nb, {:cmp, ast_op, na.ast, nb.ast, k})}
+
+      :error ->
+        :error
+    end
+  end
+
+  defp translate_prop({:mwbool, _, _, _, _} = term, pol, env, book) do
+    case mwbool_op(term) do
+      {:not, a} ->
+        translate_prop(a, flip_pol(pol), env, book)
+
+      {:id, a} ->
+        translate_prop(a, pol, env, book)
+
+      {:and, a, b} when pol == :pos ->
+        with {:ok, pa} <- translate_prop(a, :pos, env, book),
+             {:ok, pb} <- translate_prop(b, :pos, env, book) do
+          {:ok, bin_node(pa, "×", pb, {:logic, "∧", pa.ast, pb.ast})}
+        end
+
+      {:and, a, b} when pol == :neg ->
+        with {:ok, pa} <- translate_prop(a, :neg, env, book),
+             {:ok, pb} <- translate_prop(b, :neg, env, book) do
+          {:ok, bin_node(pa, "⊎", pb, {:logic, "∨", pa.ast, pb.ast})}
+        end
+
+      {:or, a, b} when pol == :pos ->
+        with {:ok, pa} <- translate_prop(a, :pos, env, book),
+             {:ok, pb} <- translate_prop(b, :pos, env, book) do
+          {:ok, bin_node(pa, "⊎", pb, {:logic, "∨", pa.ast, pb.ast})}
+        end
+
+      {:or, a, b} when pol == :neg ->
+        with {:ok, pa} <- translate_prop(a, :neg, env, book),
+             {:ok, pb} <- translate_prop(b, :neg, env, book) do
+          {:ok, bin_node(pa, "×", pb, {:logic, "∧", pa.ast, pb.ast})}
+        end
+
+      :other ->
+        :error
+    end
+  end
+
+  defp translate_prop(term, pol, env, book) do
+    case translate_val(term, env, book) do
+      {:ok, node, :wbool} ->
+        case pol do
+          :pos ->
+            rhs = atom("true", {:bool, true}, ["true"])
+            {:ok, bin_node(node, "≡", rhs, node.ast)}
+
+          :neg ->
+            rhs = atom("false", {:bool, false}, ["false"])
+            {:ok, bin_node(node, "≡", rhs, {:un, :not, node.ast})}
+        end
 
       _ ->
         :error
     end
   end
 
-  defp translate({:def, name}, env, book) when is_binary(name) do
-    translate({:var, name}, env, book)
+  defp flip_pol(:pos), do: :neg
+  defp flip_pol(:neg), do: :pos
+
+  defp mwbool_op({:mwbool, e, _x, _p, arms}) when is_list(arms) do
+    case wbool_branches(arms) do
+      {t, f} ->
+        case {strip_ann(t), strip_ann(f)} do
+          {{:word, false, []}, {:word, true, []}} -> {:not, e}
+          {{:word, true, []}, {:word, false, []}} -> {:id, e}
+          {b, {:word, false, []}} -> {:and, e, b}
+          {{:word, true, []}, b} -> {:or, e, b}
+          _ -> :other
+        end
+
+      :other ->
+        :other
+    end
   end
 
-  defp translate(:ze, _env, _book), do: {:ok, atom("0", {:num, 0, :nat}), :nat}
+  defp wbool_branches([{"wtrue", [], t}, {"wfalse", [], f}]), do: {t, f}
+  defp wbool_branches([{"wfalse", [], f}, {"wtrue", [], t}]), do: {t, f}
+  defp wbool_branches(_), do: :other
 
-  defp translate({:nat, n}, _env, _book) when is_integer(n) and n >= 0 and n <= @u64_max do
+  defp strip_ann({:ann, t, _}), do: strip_ann(t)
+  defp strip_ann(t), do: t
+
+  defp prop_cmp_ops(:i64, :eq, :pos), do: {"≡", "≡"}
+  defp prop_cmp_ops(:i64, :eq, :neg), do: {"≢", "≢"}
+  defp prop_cmp_ops(:i64, :lt, :pos), do: {"<ℤ", "<"}
+  defp prop_cmp_ops(:i64, :lt, :neg), do: {"≥ℤ", "≥"}
+  defp prop_cmp_ops(:i64, :le, :pos), do: {"≤ℤ", "≤"}
+  defp prop_cmp_ops(:i64, :le, :neg), do: {">ℤ", ">"}
+  defp prop_cmp_ops(_u, :eq, :pos), do: {"≡", "≡"}
+  defp prop_cmp_ops(_u, :eq, :neg), do: {"≢", "≢"}
+  defp prop_cmp_ops(_u, :lt, :pos), do: {"<", "<"}
+  defp prop_cmp_ops(_u, :lt, :neg), do: {"≥", "≥"}
+  defp prop_cmp_ops(_u, :le, :pos), do: {"≤", "≤"}
+  defp prop_cmp_ops(_u, :le, :neg), do: {">", ">"}
+
+  # Translate a Muro term into an AnTT value expression (`ℕ`, `ℤ`, or `Bool`).
+  defp translate_val({:ann, t, _}, env, book), do: translate_val(t, env, book)
+
+  defp translate_val({:var, name}, env, _book) when is_binary(name) do
+    case Map.get(env, name) do
+      {rn, ir_src, lay} when lay in [:u8, :u32, :u64, :i64, :wbool, :nat] ->
+        {:ok, atom(antt_ident(rn), {:id, ir_src, lay}), lay}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp translate_val({:def, name}, env, book) when is_binary(name) do
+    translate_val({:var, name}, env, book)
+  end
+
+  defp translate_val(:ze, _env, _book), do: {:ok, atom("0", {:num, 0, :nat}), :nat}
+
+  defp translate_val({:nat, n}, _env, _book) when is_integer(n) and n >= 0 and n <= @u64_max do
     {:ok, atom(Integer.to_string(n), {:num, n, :nat}), :nat}
   end
 
-  defp translate({:su, t}, env, book) do
-    case translate(t, env, book) do
+  defp translate_val({:su, t}, env, book) do
+    case translate_val(t, env, book) do
       {:ok, node, :nat} ->
         one = atom("1", {:num, 1, :nat})
         {:ok, bin_node(node, "+", one, {:bin, "+", node.ast, one.ast, :nat}), :nat}
@@ -462,12 +670,12 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp translate({:app, _, _} = tm, env, book) do
+  defp translate_val({:app, _, _} = tm, env, book) do
     case spine(tm) do
       {head, [a, b]} when head in [{:var, "plus"}, {:def, "plus"}] ->
         if Muro.Emit.NatPrim.op_of("plus", book) == {:ok, :plus} do
-          with {:ok, na, :nat} <- translate(a, env, book),
-               {:ok, nb, :nat} <- translate(b, env, book) do
+          with {:ok, na, :nat} <- translate_val(a, env, book),
+               {:ok, nb, :nat} <- translate_val(b, env, book) do
             {:ok, bin_node(na, "+", nb, {:bin, "+", na.ast, nb.ast, :nat}), :nat}
           else
             _ -> :error
@@ -478,8 +686,8 @@ defmodule Muro.Emit.Rattle.Contracts do
 
       {head, [a, b]} when head in [{:var, "times"}, {:def, "times"}] ->
         if Muro.Emit.NatPrim.op_of("times", book) == {:ok, :times} do
-          with {:ok, na, :nat} <- translate(a, env, book),
-               {:ok, nb, :nat} <- translate(b, env, book) do
+          with {:ok, na, :nat} <- translate_val(a, env, book),
+               {:ok, nb, :nat} <- translate_val(b, env, book) do
             {:ok, bin_node(na, "*", nb, {:bin, "*", na.ast, nb.ast, :nat}), :nat}
           else
             _ -> :error
@@ -493,30 +701,44 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp translate({:word, true, []}, _env, _book),
-    do: {:ok, atom("true", {:bool, true}), :wbool}
+  defp translate_val({:word, true, []}, _env, _book),
+    do: {:ok, atom("true", {:bool, true}, ["true"]), :wbool}
 
-  defp translate({:word, false, []}, _env, _book),
-    do: {:ok, atom("false", {:bool, false}), :wbool}
+  defp translate_val({:word, false, []}, _env, _book),
+    do: {:ok, atom("false", {:bool, false}, ["false"]), :wbool}
 
-  defp translate({:word, {:of, k}, args}, _env, _book) when k in @word_lays do
+  defp translate_val({:word, {:of, :i64}, args}, _env, _book) do
     case nat_payload(args) do
       {:ok, n} ->
-        val = signed(k, Muro.Word.residue(k, n))
-        text = if val < 0, do: "(#{val})", else: Integer.to_string(val)
-        {:ok, atom(text, {:num, val, k}), k}
+        val = signed(:i64, Muro.Word.residue(:i64, n))
+        {:ok, i64_lit_node(val), :i64}
 
       :error ->
         :error
     end
   end
 
-  defp translate({:word, op, [a, b]}, env, book) when op in [:add, :sub, :mul] do
-    sym = %{add: "+", sub: "-", mul: "*"}
+  defp translate_val({:word, {:of, k}, args}, _env, _book) when k in @unsigned do
+    case nat_payload(args) do
+      {:ok, n} ->
+        val = Muro.Word.residue(k, n)
+        {:ok, atom(Integer.to_string(val), {:num, val, k}), k}
 
-    case same(a, b, env, book, @word_lays) do
+      :error ->
+        :error
+    end
+  end
+
+  defp translate_val({:word, op, [a, b]}, env, book) when op in [:add, :sub, :mul] do
+    ast_sym = %{add: "+", sub: "-", mul: "*"}
+
+    case same_val(a, b, env, book, @word_lays) do
+      {:ok, na, nb, :i64} ->
+        printed = %{add: "+ℤ", sub: "-ℤ", mul: "*ℤ"}[op]
+        {:ok, bin_node(na, printed, nb, {:bin, ast_sym[op], na.ast, nb.ast, :i64}), :i64}
+
       {:ok, na, nb, k} ->
-        s = sym[op]
+        s = ast_sym[op]
         {:ok, bin_node(na, s, nb, {:bin, s, na.ast, nb.ast, k}), k}
 
       :error ->
@@ -524,45 +746,63 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp translate({:word, op, [a, b]}, env, book) when op in [:eq, :lt, :le] do
-    sym = %{eq: "≡", lt: "<", le: "≤"}
+  # In value position (`Bool`), `RattleGenerated.Prelude` exports `eqb`,
+  # `ltb`, and `leb` over `ℕ` (unsigned words).
+  defp translate_val({:word, op, [a, b]}, env, book) when op in [:eq, :lt, :le] do
+    fn_name = %{eq: "eqb", lt: "ltb", le: "leb"}[op]
+    ast_op = %{eq: "≡", lt: "<", le: "≤"}[op]
 
-    case same(a, b, env, book, @word_lays) do
+    case same_val(a, b, env, book, @unsigned) do
       {:ok, na, nb, k} ->
-        s = sym[op]
-        {:ok, bin_node(na, s, nb, {:cmp, s, na.ast, nb.ast, k}), :wbool}
+        {:ok, app2(fn_name, na, nb, {:cmp, ast_op, na.ast, nb.ast, k}), :wbool}
 
       :error ->
         :error
     end
   end
 
-  defp translate({:word, op, [a, b]}, env, book) when op in [:and, :or] do
-    sym = %{and: "∧", or: "∨"}
+  defp translate_val({:mwbool, _, _, _, _} = term, env, book) do
+    case mwbool_op(term) do
+      {:not, a} ->
+        case translate_val(a, env, book) do
+          {:ok, node, :wbool} ->
+            {:ok, app1("not", node, {:un, :not, node.ast}), :wbool}
 
-    case same(a, b, env, book, [:wbool]) do
-      {:ok, na, nb, :wbool} ->
-        s = sym[op]
-        {:ok, bin_node(na, s, nb, {:logic, s, na.ast, nb.ast}), :wbool}
+          _ ->
+            :error
+        end
 
-      :error ->
+      {:id, a} ->
+        case translate_val(a, env, book) do
+          {:ok, node, :wbool} -> {:ok, node, :wbool}
+          _ -> :error
+        end
+
+      {:and, a, b} ->
+        case same_val(a, b, env, book, [:wbool]) do
+          {:ok, na, nb, :wbool} ->
+            {:ok, bin_node(na, "&&", nb, {:logic, "∧", na.ast, nb.ast}), :wbool}
+
+          :error ->
+            :error
+        end
+
+      {:or, a, b} ->
+        case same_val(a, b, env, book, [:wbool]) do
+          {:ok, na, nb, :wbool} ->
+            {:ok, bin_node(na, "||", nb, {:logic, "∨", na.ast, nb.ast}), :wbool}
+
+          :error ->
+            :error
+        end
+
+      :other ->
         :error
     end
   end
 
-  defp translate({:word, :not, [a]}, env, book) do
-    case translate(a, env, book) do
-      {:ok, node, :wbool} ->
-        neg = prefix_not(node)
-        {:ok, %{neg | ast: {:un, :not, node.ast}}, :wbool}
-
-      _ ->
-        :error
-    end
-  end
-
-  defp translate({:word, {:cast, k}, [a]}, env, book) when k in @unsigned do
-    case translate(a, env, book) do
+  defp translate_val({:word, {:cast, k}, [a]}, env, book) when k in @unsigned do
+    case translate_val(a, env, book) do
       {:ok, node, src} when src in @unsigned ->
         if rank(src) <= rank(k) do
           {:ok, %{node | ast: {:cast, k, node.ast}}, k}
@@ -575,22 +815,22 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp translate({:xlen, {:var, name}}, env, _book) when is_binary(name) do
+  defp translate_val({:xlen, {:var, name}}, env, _book) when is_binary(name) do
     case Map.get(env, name) do
-      {rn, :slice} -> {:ok, atom("#{rn}.n", {:slen, name}), :u64}
+      {rn, ir_src, :slice} -> {:ok, atom("#{antt_ident(rn)}.n", {:slen, ir_src}), :u64}
       _ -> :error
     end
   end
 
-  defp translate({:xlen, {:def, name}}, env, book) when is_binary(name) do
-    translate({:xlen, {:var, name}}, env, book)
+  defp translate_val({:xlen, {:def, name}}, env, book) when is_binary(name) do
+    translate_val({:xlen, {:var, name}}, env, book)
   end
 
-  defp translate(_, _, _), do: :error
+  defp translate_val(_, _, _), do: :error
 
-  defp same(a, b, env, book, kinds) do
-    with {:ok, na, ka} <- translate(a, env, book),
-         {:ok, nb, kb} <- translate(b, env, book),
+  defp same_val(a, b, env, book, kinds) do
+    with {:ok, na, ka} <- translate_val(a, env, book),
+         {:ok, nb, kb} <- translate_val(b, env, book),
          true <- ka == kb and ka in kinds do
       {:ok, na, nb, ka}
     else
@@ -598,27 +838,66 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp atom(text, ast), do: %{text: text, prec: @prec_atom, ast: ast}
-
-  defp prefix_not(%{prec: p, text: text, ast: ast}) when p >= @prec_atom do
-    %{text: "¬ " <> text, prec: @prec_not, ast: ast}
+  defp antt_ident(rn) do
+    if MapSet.member?(@antt_reserved, rn), do: "«#{rn}»", else: rn
   end
 
-  defp prefix_not(%{text: text, ast: ast}) do
-    %{text: "¬ (" <> text <> ")", prec: @prec_not, ast: ast}
+  defp i64_lit_node(val) when val >= 0 do
+    app1("pos", atom(Integer.to_string(val), {:num, val, :i64}), {:num, val, :i64})
+  end
+
+  defp i64_lit_node(val) when val < 0 do
+    zero = app1("pos", atom("0", {:num, 0, :i64}), {:num, 0, :i64})
+    mag = app1("pos", atom(Integer.to_string(-val), {:num, -val, :i64}), {:num, -val, :i64})
+    bin_node(zero, "-ℤ", mag, {:num, val, :i64})
+  end
+
+  defp atom(text, ast, prelude \\ []) do
+    %{text: text, prec: @prec_atom, ast: ast, prelude: MapSet.new(prelude)}
+  end
+
+  defp app1(name, arg, ast) do
+    atxt = if arg.prec < @prec_atom, do: "(" <> arg.text <> ")", else: arg.text
+
+    %{
+      text: name <> " " <> atxt,
+      prec: @prec_app,
+      ast: ast,
+      prelude: MapSet.put(arg.prelude, name)
+    }
+  end
+
+  defp app2(name, a, b, ast) do
+    atxt = if a.prec < @prec_atom, do: "(" <> a.text <> ")", else: a.text
+    btxt = if b.prec < @prec_atom, do: "(" <> b.text <> ")", else: b.text
+
+    %{
+      text: name <> " " <> atxt <> " " <> btxt,
+      prec: @prec_app,
+      ast: ast,
+      prelude: a.prelude |> MapSet.union(b.prelude) |> MapSet.put(name)
+    }
   end
 
   defp bin_node(left, op, right, ast) do
     prec = Map.fetch!(@op_prec, op)
     ltxt = if wrap?(left, op, prec, :left), do: "(" <> left.text <> ")", else: left.text
     rtxt = if wrap?(right, op, prec, :right), do: "(" <> right.text <> ")", else: right.text
-    %{text: ltxt <> " " <> op <> " " <> rtxt, prec: prec, op: op, ast: ast}
+
+    %{
+      text: ltxt <> " " <> op <> " " <> rtxt,
+      prec: prec,
+      op: op,
+      ast: ast,
+      prelude: MapSet.union(left.prelude, right.prelude)
+    }
   end
 
   defp wrap?(%{prec: cp} = node, op, prec, side) do
     cop = Map.get(node, :op)
 
     cond do
+      op in ["×", "⊎"] and cp <= @prec_cmp -> true
       cp < prec -> true
       side == :right and cp == prec -> true
       cp == prec and cop not in [nil, op] -> true
@@ -982,7 +1261,7 @@ defmodule Muro.Emit.Rattle.Contracts do
 
   defp ir_interval({:let, name, _lay, _g, val, body}, env) do
     with {:ok, v} <- ir_interval(val, env) do
-      ir_interval(body, Map.put(env, name, v))
+      ir_interval(body, env |> drop_rel(name) |> Map.put(name, v))
     end
   end
 
@@ -1037,14 +1316,12 @@ defmodule Muro.Emit.Rattle.Contracts do
     end
   end
 
-  defp ir_interval({:wrd, _k, op, [a, b]}, env) when op in [:and, :or] do
-    if ir_interval(a, env) == {:ok, :bool} and ir_interval(b, env) == {:ok, :bool},
-      do: {:ok, :bool},
-      else: :error
+  defp ir_interval({:match, scrut, arms}, env) when is_list(arms) do
+    ir_wbool_match(scrut, arms, env)
   end
 
-  defp ir_interval({:wrd, _k, :not, [a]}, env) do
-    if ir_interval(a, env) == {:ok, :bool}, do: {:ok, :bool}, else: :error
+  defp ir_interval({:match, scrut, :wbool, arms}, env) when is_list(arms) do
+    ir_wbool_match(scrut, arms, env)
   end
 
   defp ir_interval({:wrd, k, {:cast, k}, [a]}, env) when k in @word_lays do
@@ -1058,6 +1335,52 @@ defmodule Muro.Emit.Rattle.Contracts do
   end
 
   defp ir_interval(_, _env), do: :error
+
+  defp ir_wbool_match(scrut, [{:arm, "wtrue", [], t}, {:arm, "wfalse", [], f}], env) do
+    ir_wbool_join(scrut, t, f, env)
+  end
+
+  defp ir_wbool_match(scrut, [{:arm, "wfalse", [], f}, {:arm, "wtrue", [], t}], env) do
+    ir_wbool_join(scrut, t, f, env)
+  end
+
+  defp ir_wbool_match(_, _, _), do: :error
+
+  defp ir_wbool_join(scrut, t, f, env) do
+    with {:ok, :bool} <- ir_interval(scrut, env),
+         {:ok, vt} <- ir_interval(t, env),
+         {:ok, vf} <- ir_interval(f, env) do
+      case {vt, vf} do
+        {:bool, :bool} ->
+          {:ok, :bool}
+
+        {{:int, lo1, hi1, k}, {:int, lo2, hi2, k}} ->
+          lo = min(lo1, lo2)
+          hi = max(hi1, hi2)
+          if fits?(lo, hi, k), do: {:ok, {:int, lo, hi, k}}, else: :error
+
+        _ ->
+          :error
+      end
+    else
+      _ -> :error
+    end
+  end
+
+  defp drop_rel(env, name) do
+    case Map.get(env, :__rel__) do
+      nil ->
+        env
+
+      rels ->
+        kept =
+          rels
+          |> Enum.reject(fn {_kind, l, r} -> l == name or r == name end)
+          |> MapSet.new()
+
+        Map.put(env, :__rel__, kept)
+    end
+  end
 
   # ---------------------------------------------------------------------
   # Bounded satisfiability witness search for `requires`
@@ -1225,6 +1548,7 @@ defmodule Muro.Emit.Rattle.Contracts do
       res =
         case op do
           "≡" -> x == y
+          "≢" -> x != y
           "<" -> x < y
           "≤" -> x <= y
           ">" -> x > y

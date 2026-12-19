@@ -69,7 +69,7 @@ defmodule Muro.Emit.Rattle.Choreo do
 
   defp compile(ir) do
     Enum.reduce_while(ir.participants, {:ok, []}, fn part, {:ok, acc} ->
-      case IRSession.machine(part, prefix: "rust", jumps: :self) do
+      case IRSession.machine(part, prefix: "rattle", jumps: :self) do
         {:ok, m} -> {:cont, {:ok, acc ++ [participant(part.name, m)]}}
         {:error, _} = err -> {:halt, err}
       end
@@ -109,7 +109,7 @@ defmodule Muro.Emit.Rattle.Choreo do
       for p <- c.parts, st <- p.states, st.kind in [:send, :recv], do: st.ty
 
     if Enum.any?(tys, &free_index?/1) do
-      {:error, "rust: unsupported index"}
+      {:error, "rattle: unsupported index"}
     else
       RS.register_payloads(tys, ctx, reg)
     end

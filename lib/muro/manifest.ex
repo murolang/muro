@@ -1235,7 +1235,12 @@ defmodule Muro.Manifest do
             kind_ok? and kind not in [:rust, :rattle] ->
               ["modules entry #{index}: runtime: is only valid for kind: :rust or kind: :rattle"]
 
-            not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
+            kind == :rattle and not (is_binary(value) and Muro.Emit.Rattle.runtime_path?(value)) ->
+              [
+                "modules entry #{index}: runtime: must be a Rattle path such as crate::muro_rt, got: #{inspect(value)}"
+              ]
+
+            kind != :rattle and not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
               [
                 "modules entry #{index}: runtime: must be a Rust path such as crate::muro_rt, got: #{inspect(value)}"
               ]
