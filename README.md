@@ -8,7 +8,7 @@
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
 </p>
 
-muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Rattle, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
 
 Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.28.16. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.28.17. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.28.16
+mise use -g github:murolang/muro@0.28.17
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -138,6 +138,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | State machine | `--backend fsm` | deprecated alias for the legacy `<Stem>Fsm` order-check module on stdout (notice on stderr) |
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
+| Rattle | `--backend rattle` | `.rt` mirroring `--backend rust` (`Drop` on value types, linear protocol states, no unchecked arithmetic, raw slice indexing, or narrowing `as` casts); `--contracts` adds `#[total]` and AnTT `requires` / `ensures` blocks; `--out DIR` writes a Bazel and AnTT crate |
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
@@ -165,7 +166,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.28.16
+mise use -g github:murolang/muro@0.28.17
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -177,14 +178,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.28.16`. From a checkout: `mix archive.build && mix archive.install muro-0.28.16.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.28.17`. From a checkout: `mix archive.build && mix archive.install muro-0.28.17.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.28.16"}
+    {:muro, "~> 0.28.17"}
   ]
 end
 ```
