@@ -1724,8 +1724,8 @@ defmodule Muro.Repr do
   # constructor value this repr can tell apart, but whose arms are not a
   # constraint, is an error that names the field. A `match` on `Nat`,
   # including a nested `match` on a `Nat` payload binder, is refused the same
-  # way. A local definition named `Le` is refused with a message that says it
-  # is not recognised as a constraint.
+  # way. A field typed by a local definition named `Le` is not a constraint,
+  # and keeps the treatment it had before: a host field, or skipped when erased.
   defp field_layout(data, ctor, ctx) do
     ctor_all_slots(data, ctor, ctx)
     |> Enum.reduce_while({:ok, [], [], %{}, 0}, fn {q, name, ty},
@@ -1742,9 +1742,6 @@ defmodule Muro.Repr do
 
         {:unsupported_match} ->
           {:halt, {:error, blame(ctx, match_unsupported_msg(ctor, name))}}
-
-        {:unsupported_local_le} ->
-          {:halt, {:error, blame(ctx, local_le_msg(ctor, name))}}
 
         :no ->
           if erased? do
@@ -1767,12 +1764,6 @@ defmodule Muro.Repr do
   defp match_unsupported_msg(ctor, name) do
     label = if is_binary(name) and name != "_", do: "field #{name}", else: "field"
     "constructor #{ctor.name} #{label}: a match evidence field is not supported"
-  end
-
-  defp local_le_msg(ctor, name) do
-    label = if is_binary(name) and name != "_", do: "field #{name}", else: "field"
-
-    "constructor #{ctor.name} #{label}: a local definition named Le is not recognised as a constraint"
   end
 
   defp clean_name(name) when is_binary(name) and name != "_", do: name
@@ -1898,7 +1889,6 @@ defmodule Muro.Repr do
     case parse_constraint(ty, env, ctx, 64, 0, false) do
       {:ok, constraint, _next_id} -> {:ok, constraint}
       {:unsupported_match} -> {:unsupported_match}
-      {:unsupported_local_le} -> {:unsupported_local_le}
       :no -> :no
     end
   end
@@ -1907,13 +1897,7 @@ defmodule Muro.Repr do
   defp parse_constraint(:empty, _env, _ctx, _fuel, next_id, true), do: {:ok, :empty, next_id}
 
   defp parse_constraint({:app, {:app, {:ty, "Le"}, a}, b}, env, ctx, _fuel, next_id, _allow_const) do
-    if not std_le?(ctx.book) and local_le?(ctx.book) do
-      # A local definition named `Le` is not the `std:le.muro` constraint and
-      # not a `match`, so it gets its own refusal rather than the match one.
-      {:unsupported_local_le}
-    else
-      parse_std_le(a, b, env, ctx, next_id)
-    end
+    parse_std_le(a, b, env, ctx, next_id)
   end
 
   defp parse_constraint({:idt, :string, a, b}, env, _ctx, _fuel, next_id, _allow_const) do
@@ -2315,10 +2299,6 @@ defmodule Muro.Repr do
   end
 
   defp subst_norm(other, _subst), do: other
-
-  defp local_le?(book) when is_list(book) do
-    Enum.any?(book, fn d -> Map.get(d, :name) == "Le" end)
-  end
 
   defp parse_std_le(a, b, env, ctx, next_id) do
     if std_le?(ctx.book) do

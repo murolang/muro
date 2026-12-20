@@ -178,7 +178,7 @@ defmodule Muro.ReprMatchTest do
     refute msg =~ "fields but the shape binds"
   end
 
-  test "a local definition named Le is refused as not a constraint, not as a match" do
+  test "a local definition named Le keeps the field-count error, not the match one" do
     src = """
     data Le : Nat → Nat → Type where
       le : Π (m : Nat) → Π (n : Nat) → Le m n
@@ -194,11 +194,10 @@ defmodule Muro.ReprMatchTest do
 
     assert {:error, msg} = check_src(src)
 
-    assert msg =~
-             "constructor mkRow field ok: a local definition named Le is not recognised as a constraint"
-
+    # A local `Le` is not a constraint. It stays a host field, as on main,
+    # so the error is the field-count mismatch and not the match refusal.
+    assert msg =~ "constructor mkRow has 2 fields but the shape binds 1"
     refute msg =~ "match evidence field is not supported"
-    refute msg =~ "fields but the shape binds"
   end
 
   @node System.find_executable("node") ||
