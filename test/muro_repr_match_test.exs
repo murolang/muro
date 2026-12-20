@@ -178,6 +178,48 @@ defmodule Muro.ReprMatchTest do
     refute msg =~ "fields but the shape binds"
   end
 
+  test "an erased match on a Nat field names the unsupported evidence field" do
+    # An erased evidence field is still a match evidence field (#593), so an
+    # unsupported match on it is refused by name, as for a non-erased one.
+    src = """
+    def Ok : spec Π (x : Nat) → Type :=
+      λ (x : Nat) →
+        match x motive (λ _ → Type)
+          | 0 => Empty
+          | suc n => Unit
+
+    data Row : Type where
+      mkRow : Π (x : Nat) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "an erased nested match on the Nat payload of Maybe Nat names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe Nat) → Type :=
+      λ (x : Maybe Nat) →
+        match x motive (λ _ → Type)
+          | nothing => Unit
+          | just y => (match y motive (λ _ → Type) | 0 => Empty | suc n => Unit)
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Nat) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
   test "a local definition named Le keeps the field-count error, not the match one" do
     src = """
     data Le : Nat → Nat → Type where
