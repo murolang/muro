@@ -883,6 +883,22 @@ defmodule Muro.Emit.Cobol do
     ]
   end
 
+  defp checked_lines(:cadd, k, a, b, dest) when k != :i64 do
+    pay = piece(dest, "P")
+    mod = modulus_lit(k)
+
+    [
+      "COMPUTE MK-D = #{a} + #{b}",
+      "COMPUTE MK-T = FUNCTION MOD(MK-D, #{mod})",
+      "IF MK-T < #{a}",
+      "MOVE 0 TO #{piece(dest, "G")}",
+      "ELSE",
+      "MOVE 1 TO #{piece(dest, "G")}",
+      "MOVE MK-T TO #{pay}",
+      "END-IF"
+    ]
+  end
+
   defp checked_lines(op, k, a, b, dest) when op in [:cadd, :csub, :cmul] do
     pay = piece(dest, "P")
     good = arith_lines(arith_op(op), k, a, b, pay)
@@ -962,14 +978,6 @@ defmodule Muro.Emit.Cobol do
     ]
   end
 
-  defp checked_test(:cadd, _k, a, _b, pay) do
-    [
-      "IF #{pay} < #{a}",
-      "MOVE 0 TO #{piece_parent_tag(pay)}",
-      "ELSE"
-    ]
-  end
-
   defp checked_test(:csub, _k, a, b, _pay) do
     [
       "IF #{b} > #{a}",
@@ -998,28 +1006,6 @@ defmodule Muro.Emit.Cobol do
       "IF MK-F = 1"
     ]
   end
-
-  # cadd writes the sum into pay before the test reads pay. The test above
-  # for unsigned cadd expects pay to already hold the wrapped sum, but the
-  # wrapped sum is emitted after the test. Unsigned cadd is rewritten so the
-  # wrapped sum is computed into MK-T first.
-  defp checked_lines(:cadd, k, a, b, dest) when k != :i64 do
-    pay = piece(dest, "P")
-    mod = modulus_lit(k)
-
-    [
-      "COMPUTE MK-D = #{a} + #{b}",
-      "COMPUTE MK-T = FUNCTION MOD(MK-D, #{mod})",
-      "IF MK-T < #{a}",
-      "MOVE 0 TO #{piece(dest, "G")}",
-      "ELSE",
-      "MOVE 1 TO #{piece(dest, "G")}",
-      "MOVE MK-T TO #{pay}",
-      "END-IF"
-    ]
-  end
-
-  defp piece_parent_tag(_pay), do: "MK-F"
 
   defp not_lines(:i64, src, dest) do
     ["COMPUTE MK-D = 0 - 1 - #{src}", "MOVE MK-D TO #{dest}"]
@@ -1553,8 +1539,8 @@ defmodule Muro.Emit.Cobol do
 
   defp lay_of({:var, name}, st), do: Map.fetch!(st.lays, name)
   defp lay_of({:call, name, _}, st), do: Map.fetch!(st.known, name).ret
-  defp lay_of({:let, _n, lay, _g, _v, body}, st), do: lay_of(body, put_lay(st, _n, lay))
   defp lay_of({:let, _n, :erased, _g, _v, body}, st), do: lay_of(body, st)
+  defp lay_of({:let, n, lay, _g, _v, body}, st), do: lay_of(body, put_lay(st, n, lay))
 
   defp lay_of({:letp, a, b, scrut, body}, st) do
     {la, lb} = pair_halves(lay_of(scrut, st))
@@ -1657,7 +1643,16 @@ defmodule Muro.Emit.Cobol do
   defp candidate(base, 0), do: clip(base, 30)
 
   defp candidate(base, n) do
-    suf = if reserved?(clip(base, 30)) and n < 40, do: k_suffix(n), else: "-#{n}"
+    reserved = reserved?(clip(base, 30))
+
+    suf =
+      cond do
+        reserved and n == 1 -> "-K"
+        reserved and n < 40 -> "-K#{n}"
+        reserved -> "-#{n}"
+        true -> "-#{n + 1}"
+      end
+
     root = clip(base, 30 - byte_size(suf))
     clip(root <> suf, 30)
   end

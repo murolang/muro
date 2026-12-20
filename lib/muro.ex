@@ -542,6 +542,25 @@ defmodule Muro do
   `~` of a `u8` or a `u16` to a signed int. A choreography,
   a keyed family, or a temporal formula is refused.
   """
+  @doc """
+  Write `<name>.cob` next to `path`: one free-format GnuCOBOL file.
+  Each run is a recursive subprogram. `Nat` and machine words are
+  native binary fields. A slice is a length plus a fixed buffer.
+  A session, a choreography, a keyed family, a temporal formula,
+  a stream, a lambda, a fold, or an F32 operator is refused.
+  """
+  def emit_cobol(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Cobol.render(book, path, []) do
+      file = Path.join(dir, stem <> ".cob")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
   def emit_v(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
