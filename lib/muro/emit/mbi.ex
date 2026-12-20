@@ -2,13 +2,16 @@ defmodule Muro.Emit.Mbi do
   @moduledoc """
   Erase one exported run to an .mbi image.
 
-  The rules for one term are `agda/Muro/Beam.agda`. A grade pair and
-  the `%1` mark are not constructors of `Tm`, so this module reads
-  them. A run the entry reaches is a closed definition in the image.
-  `GTm` has no `gref`; the index is written here. Success is exactly
-  one exported run. The image is text. muro-beam loads it and checks
-  the term again. The file is not Erlang BEAM bytecode. Writing the
-  image is not that check. See [MBI images](manual/mbi.md).
+  The inline `Tm`/`Qty` rules for one term are `Muro.Beam.eraseIn` in
+  `agda/Muro/Beam.agda` (`Muro.Tower.Wall`). Beyond that Agda proof,
+  this module reads `(c, t)` grade pairs, the `%1` (`:linear`) mark,
+  and `{:nat, n}` numerals, and resolves each live-reached `run` /
+  `run internal` call to a closed definition `(gref n)` while using its
+  declared type to erase unread erased-`Π` arguments (`GTm` has no
+  `gref`). Success is exactly one exported run. The image is text.
+  muro-beam loads it and checks the term again. The file is not Erlang
+  BEAM bytecode. Writing the image is not that check. See
+  [MBI images](manual/mbi.md).
   """
 
   alias Muro.{Ast, Check, Grade, Subst}
@@ -74,7 +77,8 @@ defmodule Muro.Emit.Mbi do
   A `{:def, name}` is `def`. The book emitter resolves a run before
   this function sees it, and writes `(gref n)` for that index. An
   application whose head synthesizes an erased `Π` type erases its
-  unread argument to `:gze`, mirroring `Muro.Beam.eraseIn`.
+  unread argument to `:gze`, following `Muro.Beam.eraseIn` on inline
+  terms and extending it to numerals, `%1`, and `(c, t)` grade pairs.
   """
   def erase(term), do: erase(term, %{})
 
@@ -85,7 +89,8 @@ defmodule Muro.Emit.Mbi do
   @doc """
   Type-directed erasure of one de Bruijn term under `fuel`, `book`, and
   de Bruijn context `gamma` (`[{qty, db_type}, ...]`, nearest binder
-  first), mirroring `Muro.Beam.eraseIn`.
+  first), following `Muro.Beam.eraseIn` and extending it with `env`-bound
+  top-level definitions, numerals, `%1`, and `(c, t)` grade pairs.
   """
   def erase_in(fuel, book, gamma, term, env \\ %{})
       when is_integer(fuel) and fuel >= 0 and is_list(book) and is_list(gamma) and is_map(env) do
@@ -93,92 +98,107 @@ defmodule Muro.Emit.Mbi do
   end
 
   defp erase_in_db(fuel, defs_db, gamma, term, env) do
-    case erase_typed(fuel, defs_db, gamma, term, env) do
-      {:ok, gtm, _ty} -> {:ok, gtm}
+    on_def = fn name, nil ->
+      with {:ok, gref} <- gref(name, env), do: {:ok, gref, nil}
+    end
+
+    case walk_typed(term, fuel, defs_db, gamma, nil, on_def) do
+      {:ok, gtm, _ty, nil} -> {:ok, gtm}
+      {:error, {:f32, _op}} -> {:error, "machine"}
       {:error, _} = err -> err
     end
   end
 
-  defp erase_typed(_fuel, _defs_db, gamma, {:var, i}, _env) when is_integer(i) and i >= 0 do
-    {:ok, {:gvar, i}, var_ty(gamma, i)}
+  # Single type-synthesizing traversal shared by `probe` and `erase_in_db`,
+  # so reachability probing and `GTm` erasure always enter the same live
+  # subterms and skip the same unread erased-Π arguments.
+  defp walk_typed({:var, i}, _fuel, _defs_db, gamma, acc, _on_def)
+       when is_integer(i) and i >= 0 do
+    {:ok, {:gvar, i}, var_ty(gamma, i), acc}
   end
 
   # The domain is dropped in GTm, and recorded in `gamma` so an erased
   # application inside the body sees the binder's Π type.
-  defp erase_typed(fuel, defs_db, gamma, {:lam, q, dom, name, body}, env) do
+  defp walk_typed({:lam, q, dom, name, body}, fuel, defs_db, gamma, acc, on_def) do
     with {:ok, c, t} <- grades(q),
-         {:ok, gbody, b_ty} <-
-           erase_typed(fuel, defs_db, ext_gamma(gamma, q, dom), body, env) do
+         {:ok, gbody, b_ty, acc} <-
+           walk_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom), acc, on_def) do
       res_ty = if is_nil(dom) or is_nil(b_ty), do: nil, else: {:pi, q, dom, name, b_ty}
-      {:ok, {:glam, c, t, gbody}, res_ty}
+      {:ok, {:glam, c, t, gbody}, res_ty, acc}
     end
   end
 
   # The domain is dropped. `gpi` opens one binder, the same way.
-  defp erase_typed(fuel, defs_db, gamma, {:pi, q, dom, _name, body}, env) do
+  defp walk_typed({:pi, q, dom, _name, body}, fuel, defs_db, gamma, acc, on_def) do
     with {:ok, c, t} <- grades(q),
-         {:ok, gbody, _} <-
-           erase_typed(fuel, defs_db, ext_gamma(gamma, q, dom), body, env) do
-      {:ok, {:gpi, c, t, gbody}, :typ}
+         {:ok, gbody, _, acc} <-
+           walk_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom), acc, on_def) do
+      {:ok, {:gpi, c, t, gbody}, :typ, acc}
     end
   end
 
-  defp erase_typed(fuel, defs_db, gamma, {:app, f, a}, env) do
-    with {:ok, gf, ft} <- erase_typed(fuel, defs_db, gamma, f, env) do
+  defp walk_typed({:app, f, a}, fuel, defs_db, gamma, acc, on_def) do
+    with {:ok, gf, ft, acc} <- walk_typed(f, fuel, defs_db, gamma, acc, on_def) do
       case view_pi_ty(fuel, defs_db, ft) do
         {:just, {q, _dom, b}} ->
           if erased_qty?(q) do
-            {:ok, {:gapp, gf, :gze}, safe_inst(b, a)}
+            {:ok, {:gapp, gf, :gze}, safe_inst(b, a), acc}
           else
-            with {:ok, ga, _} <- erase_typed(fuel, defs_db, gamma, a, env) do
-              {:ok, {:gapp, gf, ga}, safe_inst(b, a)}
+            with {:ok, ga, _, acc} <- walk_typed(a, fuel, defs_db, gamma, acc, on_def) do
+              {:ok, {:gapp, gf, ga}, safe_inst(b, a), acc}
             end
           end
 
+        # Untyped or out-of-fuel callee: visit `a` as a live argument and
+        # return `nil` so no outer application misreads a stale `ft`.
         :nothing ->
-          with {:ok, ga, _} <- erase_typed(fuel, defs_db, gamma, a, env) do
-            {:ok, {:gapp, gf, ga}, ft}
+          with {:ok, ga, _, acc} <- walk_typed(a, fuel, defs_db, gamma, acc, on_def) do
+            {:ok, {:gapp, gf, ga}, nil, acc}
           end
       end
     end
   end
 
-  defp erase_typed(_fuel, _defs_db, _gamma, :ze, _env), do: {:ok, :gze, :nat}
+  defp walk_typed(:ze, _fuel, _defs_db, _gamma, acc, _on_def), do: {:ok, :gze, :nat, acc}
 
-  defp erase_typed(fuel, defs_db, gamma, {:su, t}, env) do
-    with {:ok, gt, _} <- erase_typed(fuel, defs_db, gamma, t, env) do
-      {:ok, {:gsu, gt}, :nat}
+  defp walk_typed({:su, t}, fuel, defs_db, gamma, acc, on_def) do
+    with {:ok, gt, _, acc} <- walk_typed(t, fuel, defs_db, gamma, acc, on_def) do
+      {:ok, {:gsu, gt}, :nat, acc}
     end
   end
 
-  defp erase_typed(_fuel, _defs_db, _gamma, {:nat, n}, _env) when is_integer(n) and n >= 0,
-    do: {:ok, peano(n), :nat}
+  defp walk_typed({:nat, n}, _fuel, _defs_db, _gamma, acc, _on_def)
+       when is_integer(n) and n >= 0,
+       do: {:ok, peano(n), :nat, acc}
 
-  defp erase_typed(_fuel, _defs_db, _gamma, {:nat, _}, _env), do: {:error, "numeral"}
+  defp walk_typed({:nat, _}, _fuel, _defs_db, _gamma, _acc, _on_def), do: {:error, "numeral"}
 
-  defp erase_typed(fuel, defs_db, gamma, {:mnat, e, motive, z, s}, env) do
+  defp walk_typed({:mnat, e, motive, z, s}, fuel, defs_db, gamma, acc, on_def) do
     gamma_s = ext_gamma(gamma, pred_qty(gamma, e), :nat)
 
-    with {:ok, ge, _} <- erase_typed(fuel, defs_db, gamma, e, env),
-         {:ok, gz, _} <- erase_typed(fuel, defs_db, gamma, z, env),
-         {:ok, gs, _} <- erase_typed(fuel, defs_db, gamma_s, s, env) do
-      {:ok, {:gmatch, ge, gz, gs}, safe_inst(motive, e)}
+    with {:ok, ge, _, acc} <- walk_typed(e, fuel, defs_db, gamma, acc, on_def),
+         {:ok, gz, _, acc} <- walk_typed(z, fuel, defs_db, gamma, acc, on_def),
+         {:ok, gs, _, acc} <- walk_typed(s, fuel, defs_db, gamma_s, acc, on_def) do
+      {:ok, {:gmatch, ge, gz, gs}, safe_inst(motive, e), acc}
     end
   end
 
-  defp erase_typed(fuel, defs_db, gamma, {:ann, e, ty}, env) do
-    with {:ok, ge, _} <- erase_typed(fuel, defs_db, gamma, e, env) do
-      {:ok, ge, ty}
+  defp walk_typed({:ann, e, ty}, fuel, defs_db, gamma, acc, on_def) do
+    with {:ok, ge, _, acc} <- walk_typed(e, fuel, defs_db, gamma, acc, on_def) do
+      {:ok, ge, ty, acc}
     end
   end
 
-  defp erase_typed(_fuel, defs_db, _gamma, {:def, name}, env) do
-    with {:ok, gref} <- gref(name, env) do
-      {:ok, gref, def_type(defs_db, name)}
+  defp walk_typed({:def, name}, _fuel, defs_db, _gamma, acc, on_def) do
+    with {:ok, gref, acc} <- on_def.(name, acc) do
+      {:ok, gref, def_type(defs_db, name), acc}
     end
   end
 
-  defp erase_typed(_fuel, _defs_db, _gamma, term, _env), do: erase_refusal(term)
+  defp walk_typed({:f32, op, _}, _fuel, _defs_db, _gamma, _acc, _on_def),
+    do: {:error, {:f32, Muro.Emit.F32Refuse.op_name(op)}}
+
+  defp walk_typed(term, _fuel, _defs_db, _gamma, _acc, _on_def), do: erase_refusal(term)
 
   defp erase_refusal(:typ), do: {:error, "typ"}
   defp erase_refusal(:nat), do: {:error, "nat"}
@@ -308,11 +328,6 @@ defmodule Muro.Emit.Mbi do
       {:ok, defs, gtm} ->
         {:ok, name, defs, gtm}
 
-      # `{:def, name}` is a definition, a data type, or a constructor.
-      # Agda splits those three. A data type and a constructor are `data`.
-      {:error, "def"} ->
-        {:error, name, def_tag(book, defs_db, fuel, db)}
-
       {:error, {:f32, op}} ->
         {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
 
@@ -326,11 +341,11 @@ defmodule Muro.Emit.Mbi do
   # self-call has no such order. That is `forward-def`, not a later
   # index written anyway.
   defp plan(book, defs_db, fuel, entry) do
-    case probe_typed(entry, fuel, defs_db, [], book, empty_reach()) do
+    case probe(entry, fuel, defs_db, book, empty_reach()) do
       {:error, reason} ->
         {:error, reason}
 
-      {:ok, reach, _ty} ->
+      {:ok, reach} ->
         names = Map.keys(reach.defs)
 
         case topo(book, names, reach.edges) do
@@ -396,96 +411,16 @@ defmodule Muro.Emit.Mbi do
 
   defp empty_reach, do: %{current: nil, seen: MapSet.new(), edges: %{}, defs: %{}}
 
-  defp probe_typed({:var, i}, _fuel, _defs_db, gamma, _book, reach)
-       when is_integer(i) and i >= 0 do
-    {:ok, reach, var_ty(gamma, i)}
-  end
+  defp probe(term, fuel, defs_db, book, reach) do
+    on_def = fn name, r ->
+      with {:ok, r} <- probe_def(name, fuel, defs_db, book, r), do: {:ok, :gze, r}
+    end
 
-  defp probe_typed({:lam, q, dom, name, body}, fuel, defs_db, gamma, book, reach) do
-    case grades(q) do
-      {:ok, _, _} ->
-        with {:ok, reach, b_ty} <-
-               probe_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom), book, reach) do
-          res_ty = if is_nil(dom) or is_nil(b_ty), do: nil, else: {:pi, q, dom, name, b_ty}
-          {:ok, reach, res_ty}
-        end
-
-      {:error, _} = err ->
-        err
+    case walk_typed(term, fuel, defs_db, [], reach, on_def) do
+      {:ok, _gtm, _ty, reach} -> {:ok, reach}
+      {:error, _} = err -> err
     end
   end
-
-  defp probe_typed({:pi, q, dom, _name, body}, fuel, defs_db, gamma, book, reach) do
-    case grades(q) do
-      {:ok, _, _} ->
-        with {:ok, reach, _} <-
-               probe_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom), book, reach) do
-          {:ok, reach, :typ}
-        end
-
-      {:error, _} = err ->
-        err
-    end
-  end
-
-  defp probe_typed({:app, f, a}, fuel, defs_db, gamma, book, reach) do
-    with {:ok, reach, ft} <- probe_typed(f, fuel, defs_db, gamma, book, reach) do
-      case view_pi_ty(fuel, defs_db, ft) do
-        {:just, {q, _dom, b}} ->
-          if erased_qty?(q) do
-            {:ok, reach, safe_inst(b, a)}
-          else
-            with {:ok, reach, _} <- probe_typed(a, fuel, defs_db, gamma, book, reach) do
-              {:ok, reach, safe_inst(b, a)}
-            end
-          end
-
-        :nothing ->
-          with {:ok, reach, _} <- probe_typed(a, fuel, defs_db, gamma, book, reach) do
-            {:ok, reach, ft}
-          end
-      end
-    end
-  end
-
-  defp probe_typed(:ze, _fuel, _defs_db, _gamma, _book, reach), do: {:ok, reach, :nat}
-
-  defp probe_typed({:su, t}, fuel, defs_db, gamma, book, reach) do
-    with {:ok, reach, _} <- probe_typed(t, fuel, defs_db, gamma, book, reach) do
-      {:ok, reach, :nat}
-    end
-  end
-
-  defp probe_typed({:nat, n}, _fuel, _defs_db, _gamma, _book, reach)
-       when is_integer(n) and n >= 0,
-       do: {:ok, reach, :nat}
-
-  defp probe_typed({:nat, _}, _fuel, _defs_db, _gamma, _book, _reach), do: {:error, "numeral"}
-
-  defp probe_typed({:mnat, e, motive, z, s}, fuel, defs_db, gamma, book, reach) do
-    gamma_s = ext_gamma(gamma, pred_qty(gamma, e), :nat)
-
-    with {:ok, reach, _} <- probe_typed(e, fuel, defs_db, gamma, book, reach),
-         {:ok, reach, _} <- probe_typed(z, fuel, defs_db, gamma, book, reach),
-         {:ok, reach, _} <- probe_typed(s, fuel, defs_db, gamma_s, book, reach) do
-      {:ok, reach, safe_inst(motive, e)}
-    end
-  end
-
-  defp probe_typed({:ann, e, ty}, fuel, defs_db, gamma, book, reach) do
-    with {:ok, reach, _} <- probe_typed(e, fuel, defs_db, gamma, book, reach) do
-      {:ok, reach, ty}
-    end
-  end
-
-  defp probe_typed({:def, name}, fuel, defs_db, _gamma, book, reach) do
-    probe_def(name, fuel, defs_db, book, reach)
-  end
-
-  defp probe_typed({:f32, op, _}, _fuel, _defs_db, _gamma, _book, _reach),
-    do: {:error, {:f32, Muro.Emit.F32Refuse.op_name(op)}}
-
-  defp probe_typed(term, _fuel, _defs_db, _gamma, _book, _reach), do: erase_refusal(term)
 
   defp probe_def(name, fuel, defs_db, book, reach) do
     cond do
@@ -493,9 +428,7 @@ defmodule Muro.Emit.Mbi do
         {:error, "data"}
 
       defn = run_def(book, name) ->
-        with {:ok, reach} <- follow(name, defn, fuel, defs_db, book, reach) do
-          {:ok, reach, def_type(defs_db, name)}
-        end
+        follow(name, defn, fuel, defs_db, book, reach)
 
       true ->
         {:error, "def"}
@@ -522,8 +455,8 @@ defmodule Muro.Emit.Mbi do
               defs: Map.put(reach.defs, name, db)
           }
 
-          case probe_typed(db, fuel, defs_db, [], book, reach) do
-            {:ok, reach, _ty} -> {:ok, %{reach | current: parent}}
+          case probe(db, fuel, defs_db, book, reach) do
+            {:ok, reach} -> {:ok, %{reach | current: parent}}
             {:error, _} = err -> err
           end
       end
@@ -612,109 +545,6 @@ defmodule Muro.Emit.Mbi do
     end
   end
 
-  defp def_tag(book, defs_db, fuel, term) do
-    case first_def_typed(term, fuel, defs_db, []) do
-      {:hit, name} -> if data_ref?(book, name), do: "data", else: "def"
-      {:none, _} -> "def"
-    end
-  end
-
-  # The first `{:def, _}` `erase_in` would refuse. The walk follows only
-  # the constructors `erase_typed` enters, skipping unread erased-Π
-  # arguments in the same way.
-  defp first_def_typed({:def, name}, _fuel, _defs_db, _gamma), do: {:hit, name}
-
-  defp first_def_typed({:var, i}, _fuel, _defs_db, gamma) when is_integer(i) and i >= 0 do
-    {:none, var_ty(gamma, i)}
-  end
-
-  defp first_def_typed({:lam, q, dom, name, body}, fuel, defs_db, gamma) do
-    case grades(q) do
-      {:ok, _, _} ->
-        case first_def_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom)) do
-          {:hit, _} = hit ->
-            hit
-
-          {:none, b_ty} ->
-            res_ty = if is_nil(dom) or is_nil(b_ty), do: nil, else: {:pi, q, dom, name, b_ty}
-            {:none, res_ty}
-        end
-
-      _ ->
-        {:none, nil}
-    end
-  end
-
-  defp first_def_typed({:pi, q, dom, _name, body}, fuel, defs_db, gamma) do
-    case grades(q) do
-      {:ok, _, _} ->
-        case first_def_typed(body, fuel, defs_db, ext_gamma(gamma, q, dom)) do
-          {:hit, _} = hit -> hit
-          {:none, _} -> {:none, :typ}
-        end
-
-      _ ->
-        {:none, nil}
-    end
-  end
-
-  defp first_def_typed({:app, f, a}, fuel, defs_db, gamma) do
-    case first_def_typed(f, fuel, defs_db, gamma) do
-      {:hit, _} = hit ->
-        hit
-
-      {:none, ft} ->
-        case view_pi_ty(fuel, defs_db, ft) do
-          {:just, {q, _dom, b}} ->
-            if erased_qty?(q) do
-              {:none, safe_inst(b, a)}
-            else
-              case first_def_typed(a, fuel, defs_db, gamma) do
-                {:hit, _} = hit -> hit
-                {:none, _} -> {:none, safe_inst(b, a)}
-              end
-            end
-
-          :nothing ->
-            case first_def_typed(a, fuel, defs_db, gamma) do
-              {:hit, _} = hit -> hit
-              {:none, _} -> {:none, ft}
-            end
-        end
-    end
-  end
-
-  defp first_def_typed(:ze, _fuel, _defs_db, _gamma), do: {:none, :nat}
-
-  defp first_def_typed({:nat, n}, _fuel, _defs_db, _gamma) when is_integer(n) and n >= 0,
-    do: {:none, :nat}
-
-  defp first_def_typed({:su, t}, fuel, defs_db, gamma) do
-    case first_def_typed(t, fuel, defs_db, gamma) do
-      {:hit, _} = hit -> hit
-      {:none, _} -> {:none, :nat}
-    end
-  end
-
-  defp first_def_typed({:mnat, e, motive, z, s}, fuel, defs_db, gamma) do
-    gamma_s = ext_gamma(gamma, pred_qty(gamma, e), :nat)
-
-    with {:none, _} <- first_def_typed(e, fuel, defs_db, gamma),
-         {:none, _} <- first_def_typed(z, fuel, defs_db, gamma),
-         {:none, _} <- first_def_typed(s, fuel, defs_db, gamma_s) do
-      {:none, safe_inst(motive, e)}
-    end
-  end
-
-  defp first_def_typed({:ann, e, ty}, fuel, defs_db, gamma) do
-    case first_def_typed(e, fuel, defs_db, gamma) do
-      {:hit, _} = hit -> hit
-      {:none, _} -> {:none, ty}
-    end
-  end
-
-  defp first_def_typed(_, _fuel, _defs_db, _gamma), do: {:none, nil}
-
   # -- Type weak-head reduction (mirrors `Muro.Beam.stepTy` / `whnfTy` / `viewPiTy`) --
 
   @non_term_kinds [
@@ -743,6 +573,12 @@ defmodule Muro.Emit.Mbi do
     :prefix
   ]
 
+  # Indexes `:run`, `:evidence`, and `:spec` definitions alike: type
+  # reduction runs in `spec` mode (`σ ⊢[ spec ] t ⟶ t′`, where
+  # `allowedDef m spec` holds for every `m`), so a type may unfold a
+  # `run` helper (e.g. computing a `Nat` index of a type family) as well
+  # as a `spec` alias, while `probe_def/5` still refuses non-`run`
+  # definitions in computational position.
   defp build_defs_db(book) do
     Enum.reduce(book, %{}, fn d, acc ->
       name = Map.get(d, :name)
@@ -802,12 +638,15 @@ defmodule Muro.Emit.Mbi do
 
   defp pred_qty(_gamma, _e), do: :affine
 
+  # Direct callers of `erase/1,2` may pass synthetic non-`Ast.db` domain or
+  # motive placeholders; only a `Subst.ren` / `Subst.sub` pattern miss is
+  # downgraded to an unknown (`nil`) type.
   defp safe_wk(nil), do: nil
 
   defp safe_wk(ty) do
     Subst.wk(ty)
   rescue
-    _ -> nil
+    CaseClauseError -> nil
   end
 
   defp safe_inst(nil, _a), do: nil
@@ -815,9 +654,11 @@ defmodule Muro.Emit.Mbi do
   defp safe_inst(b, a) do
     Subst.inst(b, a)
   rescue
-    _ -> nil
+    CaseClauseError -> nil
   end
 
+  # Mirrors `Muro.Beam.stepTy`: unfolds definitions of any mode (`spec`,
+  # `run`, or `evidence`) inside types, matching `spec`-mode `δ`.
   defp step_ty(defs_db, {:def, name}) when is_binary(name) do
     case Map.get(defs_db, name) do
       %{body: body} when not is_nil(body) -> {:just, body}

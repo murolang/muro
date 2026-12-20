@@ -20,8 +20,12 @@
 -- hold in general for `⇒-app-era`. Context- and signature-aware
 -- `eraseIn` (`eraseTyped`, `eraseClosed`) tracks each subterm's
 -- synthesized type, weak-head reduces the callee's type (`whnfTy`), and
--- erases any `⇒-app-era` argument to `gze`, extending `decide ∘ eraseIn`
--- across `⇒-app-era` while keeping `.mbi` boundary 1 unchanged.
+-- erases any `⇒-app-era` argument to `gze` (failing with `"app"` when
+-- `whnfTy` does not expose a `Π`), extending `decide ∘ eraseIn` across
+-- `⇒-app-era` while keeping `.mbi` boundary 1 unchanged. Top-level
+-- `run` / `run internal` calls (`gref` in Format 2 `.mbi`), numerals,
+-- `%1`, and `(c, t)` grade pairs are Elixir extensions in
+-- `lib/muro/emit/mbi.ex`, outside `Tm` / `GTm` and outside `Muro.Tower.Wall`.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -151,6 +155,12 @@ stepTyView (app f a)      = stv-app f a
 stepTyView (mNat e P z s) = stv-mNat e P z s
 stepTyView t              = stv-other t
 
+-- One call-by-name type weak-head reduction step (`σ ⊢[ spec ] t ⟶ t′`).
+-- Because types reduce in `spec` mode, `allowedDef m spec ≡ true` for
+-- every `m` (`run`, `evid`, and `spec`), so `stv-def` unfolds `run` and
+-- `evid` definitions inside types (e.g. a `run` helper computing a `Nat`
+-- type-family argument) as well as `spec` aliases, while computational
+-- `(def i)` terms still fail in `eraseTyped` below.
 stepTy : Sig → ∀ {n} → Tm n → Maybe (Tm n)
 stepTy σ t with stepTyView t
 ... | stv-def i with lookupDef σ i
@@ -206,9 +216,7 @@ eraseTyped k σ Γ (app f a) with eraseTyped k σ Γ f
 ...   | just (_      , _ , B) =
   eraseTyped k σ Γ a >>= λ pa →
   ok (gapp gf (proj₁ pa) , inst B a)
-...   | nothing =
-  eraseTyped k σ Γ a >>= λ pa →
-  ok (gapp gf (proj₁ pa) , ft)
+...   | nothing = fail "app"
 eraseTyped _ _ _ ze = ok (gze , nat)
 eraseTyped k σ Γ (su t) =
   eraseTyped k σ Γ t >>= λ p →

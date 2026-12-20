@@ -514,14 +514,17 @@ defmodule Muro.EmitMbiTest do
     def ErasedFn : spec Type :=
       Π (- _ : Nat) → Nat
 
+    def oneNat : run internal Nat :=
+      suc 0
+
     def Pick : spec Π (k : Nat) → Type :=
       λ (k : Nat) →
         match k motive (λ _ → Type)
           | 0 => ErasedFn
           | suc _ => ErasedFn
 
-    def use_alias : run Π (f : Pick (suc 0)) → Π (- y : Nat) → Nat :=
-      λ (f : Pick (suc 0)) → λ (- y : Nat) → f y
+    def use_alias : run Π (f : Pick oneNat) → Π (- y : Nat) → Nat :=
+      λ (f : Pick oneNat) → λ (- y : Nat) → f y
     """
 
     alias_img = emit_src(alias_src)
@@ -550,6 +553,14 @@ defmodule Muro.EmitMbiTest do
 
     assert Mbi.erase_in(0, alias_book, [{:affine, {:def, "ErasedFn"}}], {:app, {:var, 0}, :nat}) ==
              {:error, "nat"}
+
+    # Out-of-fuel inner application synthesizes `nil`, not a stale callee type.
+    assert Mbi.erase_in(
+             0,
+             alias_book,
+             [{:affine, {:def, "ErasedFn"}}],
+             {:app, {:app, {:var, 0}, :ze}, :nat}
+           ) == {:error, "nat"}
 
     grade_zero_img =
       emit_src("""

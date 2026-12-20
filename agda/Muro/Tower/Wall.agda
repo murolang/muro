@@ -20,12 +20,20 @@
 --    `ex-erased-type-app-erase-fails`, `ex-erased-app-not-universal`),
 --    whereas context- and signature-aware `Muro.Beam.eraseIn`
 --    (`eraseTyped`, `eraseClosed`, replacing unread `⇒-app-era`
---    arguments with `gze` after `whnfTy`) satisfies `decide ∘ eraseIn`
---    across all 12 constructors of `BeamEra⇒` / `BeamEra⇐`
---    (`beam-decide-eraseIn-⇒`, `beam-decide-eraseIn-⇐`,
---    `beam-decide-eraseIn-closed`, `ex-erased-app-in`,
---    `ex-erased-type-app-in`, `ex-poly-erased-in`,
---    `ex-alias-erased-in`, `eraseIn-erased-arg-irrelevant`).
+--    arguments with `gze` after `whnfTy`) produces the exact
+--    derivation-pinned `GTm` (`eraseOf⇒` / `eraseOf⇐`, placing `gze`
+--    at `be-app-era` and keeping `gapp gf ga` at live applications),
+--    satisfies `decide ∘ eraseIn` across all 12 constructors of
+--    `BeamEra⇒` / `BeamEra⇐` (`beam-decide-eraseIn-⇒`,
+--    `beam-decide-eraseIn-⇐`, `beam-decide-eraseIn-closed`,
+--    `ex-erased-app-in`, `ex-erased-type-app-in`, `ex-poly-erased-in`,
+--    `ex-alias-erased-in`, `eraseIn-erased-arg-irrelevant`), and agrees
+--    with context-free `erase` and `showPure` on the live fragment
+--    (`eraseIn-agrees-erase-⇒`, `eraseIn-agrees-erase-⇐`,
+--    `eraseIn-agrees-erase-closed`). Top-level `run` / `run internal`
+--    calls (`gref` in Format 2 `.mbi`), numerals, `%1`, and `(c, t)`
+--    grade pairs are Elixir extensions in `lib/muro/emit/mbi.ex` and
+--    sit outside this Agda proof.
 --
 -- 2. Spec-field irrelevance of `Muro.Beam.erase` and `showPure`
 --    (`erase-spec-irrelevant`, `showPure-spec-irrelevant`):
@@ -59,7 +67,7 @@ open import Data.Nat.Base using (ℕ; zero; suc)
 open import Data.Nat.Properties using (_≟_)
 open import Data.Product.Base using (Σ; _×_; _,_; proj₁)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Data.Unit.Base using (tt)
+open import Data.Unit.Base using (⊤; tt)
 open import Data.Vec.Base as Vec using (Vec; []; _∷_)
 open import Relation.Binary.PropositionalEquality.Core
   using (_≡_; refl; sym; trans; cong; cong₂; subst)
@@ -791,6 +799,53 @@ mutual
               {cb : checkBound run q u0 ≡ ok tt} →
               BeamEra⇐ k (ext Γₑ q A) d → BeamEra⇐ k Γₑ (⇐-lam wfA eqT eqA cp d cb)
 
+-- Structural target `GTm` of a `BeamEra⇒` / `BeamEra⇐` derivation:
+-- live applications keep `gapp (eraseOf⇒ bdf) (eraseOf⇐ bda)` while
+-- erased applications (`be-app-era`) emit `gapp (eraseOf⇒ bdf) gze`.
+mutual
+  eraseOf⇒ : ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+             {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u} →
+             BeamEra⇒ k Γₑ d → GTm n
+  eraseOf⇒ (be-var {x = x})       = gvar x
+  eraseOf⇒ be-ze                  = gze
+  eraseOf⇒ (be-su bd)             = gsu (eraseOf⇐ bd)
+  eraseOf⇒ (be-lam {q = q} bd)    = glam (compGrade q) type0 (eraseOf⇒ bd)
+  eraseOf⇒ (be-app-aff bdf bda)   = gapp (eraseOf⇒ bdf) (eraseOf⇐ bda)
+  eraseOf⇒ (be-app-reuse bdf bda) = gapp (eraseOf⇒ bdf) (eraseOf⇐ bda)
+  eraseOf⇒ (be-app-copy bdf bda)  = gapp (eraseOf⇒ bdf) (eraseOf⇐ bda)
+  eraseOf⇒ (be-app-era bdf)       = gapp (eraseOf⇒ bdf) gze
+  eraseOf⇒ (be-mNat bde bdz bds)  = gmatch (eraseOf⇐ bde) (eraseOf⇐ bdz) (eraseOf⇐ bds)
+  eraseOf⇒ (be-ann bd)            = eraseOf⇐ bd
+
+  eraseOf⇐ : ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+             {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u} →
+             BeamEra⇐ k Γₑ d → GTm n
+  eraseOf⇐ (be-conv bd)           = eraseOf⇒ bd
+  eraseOf⇐ (be-clam {q = q} bd)   = glam (compGrade q) type0 (eraseOf⇐ bd)
+
+-- Live sub-fragment predicate (`be-app-era` excluded), on which
+-- `eraseIn` agrees identically with context-free `erase`.
+mutual
+  IsLive⇒ : ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+            {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u} →
+            BeamEra⇒ k Γₑ d → Set
+  IsLive⇒ be-var                  = ⊤
+  IsLive⇒ be-ze                   = ⊤
+  IsLive⇒ (be-su bd)              = IsLive⇐ bd
+  IsLive⇒ (be-lam bd)             = IsLive⇒ bd
+  IsLive⇒ (be-app-aff bdf bda)    = IsLive⇒ bdf × IsLive⇐ bda
+  IsLive⇒ (be-app-reuse bdf bda)  = IsLive⇒ bdf × IsLive⇐ bda
+  IsLive⇒ (be-app-copy bdf bda)   = IsLive⇒ bdf × IsLive⇐ bda
+  IsLive⇒ (be-app-era _)          = ⊥
+  IsLive⇒ (be-mNat bde bdz bds)   = IsLive⇐ bde × IsLive⇐ bdz × IsLive⇐ bds
+  IsLive⇒ (be-ann bd)             = IsLive⇐ bd
+
+  IsLive⇐ : ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+            {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u} →
+            BeamEra⇐ k Γₑ d → Set
+  IsLive⇐ (be-conv bd) = IsLive⇒ bd
+  IsLive⇐ (be-clam bd) = IsLive⇐ bd
+
 private
   ctxConv-predQty-⇒ :
     ∀ {k σ n} {Γ Γₑ : Ctx n} {e A : Tm n} {u} {d : σ , Γ ⊢[ run ] e ⇒ A ⊣ u} →
@@ -827,9 +882,7 @@ private
   predPair-appTyped k σ Γₑ _ f a eq | ok (_ , ft) | just (reuse , _ , _) with eraseTyped k σ Γₑ a
   ...     | ok _   rewrite sym (cong proj₁ (ok-inj eq)) = psAffTyω
   ...     | fail _ = ⊥-elim (fail≢ok eq)
-  predPair-appTyped k σ Γₑ _ f a eq | ok (_ , ft) | nothing with eraseTyped k σ Γₑ a
-  ...     | ok _   rewrite sym (cong proj₁ (ok-inj eq)) = psAffTyω
-  ...     | fail _ = ⊥-elim (fail≢ok eq)
+  predPair-appTyped _ _ _ _ _ _ eq | ok (_ , _) | nothing = ⊥-elim (fail≢ok eq)
 
   mutual
     predPair-era-aff-⇒ :
@@ -983,118 +1036,112 @@ private
 mutual
   beam-eraseIn-widen-⇒ :
     ∀ {k σ n} {Γ Γₑ : Ctx n} {Δ : GCtx n} {t A : Tm n} {u : UseVec n}
-    {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u} →
-    BeamEra⇒ k Γₑ d →
+    {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u}
+    (bd : BeamEra⇒ k Γₑ d) →
     CtxConv σ Γ Γₑ →
     GCtxSub (eraseCtx Γ) Δ →
-    Σ (GTm n) (λ gt →
-      Σ (Tm n) (λ A′ →
-        eraseTyped k σ Γₑ t ≡ ok (gt , A′) ×
-        σ ⊢[ spec ] A′ ≈ A ×
-        Σ (Uses n) (λ gu →
-          decide run Δ gt ≡ ok gu ×
-          UsesRel u gu)))
+    Σ (Tm n) (λ A′ →
+      eraseTyped k σ Γₑ t ≡ ok (eraseOf⇒ bd , A′) ×
+      σ ⊢[ spec ] A′ ≈ A ×
+      Σ (Uses n) (λ gu →
+        decide run Δ (eraseOf⇒ bd) ≡ ok gu ×
+        UsesRel u gu))
   beam-eraseIn-widen-⇒ (be-var {Γ = Γ} {x = x} {neq = neq}) cc _ =
-    gvar x , _ , refl , Vec.proj₂ (ctxConv-lookup x cc)
+    _ , refl , P.proj₂ (ctxConv-lookup x cc)
     , oneS x (charge run) , refl , usesRel-oneHot x (qtyOf Γ x) neq
-    where open import Data.Product.Base as Vec using (proj₂)
+    where open import Data.Product.Base as P using (proj₂)
 
   beam-eraseIn-widen-⇒ be-ze _ _ =
-    gze , nat , refl , ≈-refl , zeros , refl , usesRel-zeros
+    nat , refl , ≈-refl , zeros , refl , usesRel-zeros
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} (be-su {t = t} bd) cc gcs =
-    let gt , tt′ , eqE , _ , gu , eqD , ur = beam-eraseIn-widen-⇐ bd cc gcs
-    in gsu gt , nat , stepSuTyped k σ Γₑ t gt tt′ eqE , ≈-refl , gu , eqD , ur
+    let tt′ , eqE , _ , gu , eqD , ur = beam-eraseIn-widen-⇐ bd cc gcs
+    in nat , stepSuTyped k σ Γₑ t (eraseOf⇐ bd) tt′ eqE , ≈-refl , gu , eqD , ur
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-lam {Γ = Γ} {q = q} {A = A} {t = t} {cb = cb} bd) cc gcs =
     let gcs′ = subst (λ G → GCtxSub G (gp (compGrade q) type0 ∷ Δ))
                      (sym (eraseCtx-ext Γ q A))
                      (gcs∷ psRefl gcs)
-        gt , B′ , eqE , eqB , gu , eqD , ur =
+        B′ , eqE , eqB , gu , eqD , ur =
           beam-eraseIn-widen-⇒ bd (ctxConv-ext q ≈-refl cc) gcs′
         s0 , gus , eqGu , sr0 , urs = splitUsesRel ur
         eqH = hold-from-bound q cb sr0
-    in glam (compGrade q) type0 gt
-     , pi q A B′
-     , stepLamTyped k σ Γₑ q A t gt B′ eqE
+    in pi q A B′
+     , stepLamTyped k σ Γₑ q A t (eraseOf⇒ bd) B′ eqE
      , ≈-pi ≈-refl eqB
      , gus
-     , stepLam Δ q gt s0 gus (trans eqD (cong ok eqGu)) eqH
+     , stepLam Δ q (eraseOf⇒ bd) s0 gus (trans eqD (cong ok eqGu)) eqH
      , urs
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-app-aff {f = f} {a = a} {eqF = eqF} {comb = comb} {piOk = piOk} bdf bda) cc gcs =
-    let gf , ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
+    let ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
         A′ , B′ , eqVP , eqInst = resolveAppPi k Γₑ f eqEf eqFt eqF piOk
-        ga , ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
-    in gapp gf ga
-     , inst B′ a
-     , stepAppLiveTyped k σ Γₑ f a gf ft ga ta affine A′ B′ (λ ()) eqEf eqVP eqEa
+        ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
+    in inst B′ a
+     , stepAppLiveTyped k σ Γₑ f a (eraseOf⇒ bdf) ft (eraseOf⇐ bda) ta affine A′ B′ (λ ()) eqEf eqVP eqEa
      , eqInst a
      , addU gfu gau
-     , stepAppDec Δ gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ (eraseOf⇒ bdf) (eraseOf⇐ bda) gfu gau eqDf eqDa
      , usesRel-add comb urf ura
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-app-reuse {f = f} {a = a} {eqF = eqF} {comb = comb} {piOk = piOk} bdf bda) cc gcs =
-    let gf , ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
+    let ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
         A′ , B′ , eqVP , eqInst = resolveAppPi k Γₑ f eqEf eqFt eqF piOk
-        ga , ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
-    in gapp gf ga
-     , inst B′ a
-     , stepAppLiveTyped k σ Γₑ f a gf ft ga ta reuse A′ B′ (λ ()) eqEf eqVP eqEa
+        ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
+    in inst B′ a
+     , stepAppLiveTyped k σ Γₑ f a (eraseOf⇒ bdf) ft (eraseOf⇐ bda) ta reuse A′ B′ (λ ()) eqEf eqVP eqEa
      , eqInst a
      , addU gfu gau
-     , stepAppDec Δ gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ (eraseOf⇒ bdf) (eraseOf⇐ bda) gfu gau eqDf eqDa
      , usesRel-add comb urf ura
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-app-copy {f = f} {a = a} {eqF = eqF} {comb = comb} {piOk = piOk} bdf bda) cc gcs =
-    let gf , ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
+    let ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
         A′ , B′ , eqVP , eqInst = resolveAppPi k Γₑ f eqEf eqFt eqF piOk
-        ga , ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
-    in gapp gf ga
-     , inst B′ a
-     , stepAppLiveTyped k σ Γₑ f a gf ft ga ta reuse A′ B′ (λ ()) eqEf eqVP eqEa
+        ta , eqEa , _ , gau , eqDa , ura = beam-eraseIn-widen-⇐ bda cc gcs
+    in inst B′ a
+     , stepAppLiveTyped k σ Γₑ f a (eraseOf⇒ bdf) ft (eraseOf⇐ bda) ta reuse A′ B′ (λ ()) eqEf eqVP eqEa
      , eqInst a
      , addU gfu gau
-     , stepAppDec Δ gf ga gfu gau eqDf eqDa
+     , stepAppDec Δ (eraseOf⇒ bdf) (eraseOf⇐ bda) gfu gau eqDf eqDa
      , usesRel-add comb urf (usesRel-scaleω ura)
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-app-era {f = f} {a = a} {fu = fu} {eqF = eqF} {piOk = piOk} bdf) cc gcs =
-    let gf , ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
+    let ft , eqEf , eqFt , gfu , eqDf , urf = beam-eraseIn-widen-⇒ bdf cc gcs
         A′ , B′ , eqVP , eqInst = resolveAppPi k Γₑ f eqEf eqFt eqF piOk
-    in gapp gf gze
-     , inst B′ a
-     , stepAppEraTyped k σ Γₑ f a gf ft A′ B′ eqEf eqVP
+    in inst B′ a
+     , stepAppEraTyped k σ Γₑ f a (eraseOf⇒ bdf) ft A′ B′ eqEf eqVP
      , eqInst a
      , addU gfu zeros
-     , stepAppDec Δ gf gze gfu zeros eqDf refl
+     , stepAppDec Δ (eraseOf⇒ bdf) gze gfu zeros eqDf refl
      , usesRel-add (addUses-zeroʳ fu) urf usesRel-zeros
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-mNat {Γ = Γ} {e = e} {P = P} {z = z} {s = s} {cb = cb} {comb = comb} bde bdz bds) cc gcs =
-    let ge , te , eqEe , _ , geu , eqDe , ure = beam-eraseIn-widen-⇐ bde cc gcs
-        gz , tz , eqEz , _ , gzu , eqDz , urz = beam-eraseIn-widen-⇐ bdz cc gcs
-        psPred = predPair-era-bridge ge te bde gcs eqEe
-        gcsS = subst (λ G → GCtxSub G (predPair Δ ge ∷ Δ))
+    let te , eqEe , _ , geu , eqDe , ure = beam-eraseIn-widen-⇐ bde cc gcs
+        tz , eqEz , _ , gzu , eqDz , urz = beam-eraseIn-widen-⇐ bdz cc gcs
+        psPred = predPair-era-bridge (eraseOf⇐ bde) te bde gcs eqEe
+        gcsS = subst (λ G → GCtxSub G (predPair Δ (eraseOf⇐ bde) ∷ Δ))
                      (sym (eraseCtx-ext Γ (predQty Γ e) nat))
                      (gcs∷ psPred gcs)
         ccS = subst (λ q → CtxConv σ (ext Γ (predQty Γ e) nat) (ext Γₑ q nat))
                     (sym (ctxConv-predQty-⇐ bde cc))
                     (ctxConv-ext (predQty Γ e) ≈-refl cc)
-        gs , ts , eqEs , _ , gsuAll , eqDs , urAll = beam-eraseIn-widen-⇐ bds ccS gcsS
+        ts , eqEs , _ , gsuAll , eqDs , urAll = beam-eraseIn-widen-⇐ bds ccS gcsS
         s0 , gsus , eqGu , sr0 , urs = splitUsesRel urAll
         eqH₀ = hold-from-bound (predQty Γ e) cb sr0
         eqH  = hold-pairSub psPred sr0 eqH₀
-    in gmatch ge gz gs
-     , inst P e
-     , stepMatchTyped e P z s ge te gz tz gs ts eqEe eqEz eqEs
+    in inst P e
+     , stepMatchTyped e P z s (eraseOf⇐ bde) te (eraseOf⇐ bdz) tz (eraseOf⇐ bds) ts eqEe eqEz eqEs
      , ≈-refl
      , addU geu (maxU gzu gsus)
-     , stepMatchDec ge gz gs geu gzu s0 gsus eqDe eqDz (trans eqDs (cong ok eqGu)) eqH
+     , stepMatchDec (eraseOf⇐ bde) (eraseOf⇐ bdz) (eraseOf⇐ bds) geu gzu s0 gsus
+                    eqDe eqDz (trans eqDs (cong ok eqGu)) eqH
      , usesRel-add comb ure (usesRel-max urz urs)
     where
     stepMatchTyped :
@@ -1115,78 +1162,150 @@ mutual
     stepMatchDec _ _ _ _ _ _ _ eq₁ eq₂ eq₃ eqH rewrite eq₁ | eq₂ | eq₃ | eqH = refl
 
   beam-eraseIn-widen-⇒ {k} {σ} {Γₑ = Γₑ} (be-ann {e = e} {A = A} bd) cc gcs =
-    let ge , te , eqE , _ , gu , eqD , ur = beam-eraseIn-widen-⇐ bd cc gcs
-    in ge , A , stepAnnTyped k σ Γₑ e A ge te eqE , ≈-refl , gu , eqD , ur
+    let te , eqE , _ , gu , eqD , ur = beam-eraseIn-widen-⇐ bd cc gcs
+    in A , stepAnnTyped k σ Γₑ e A (eraseOf⇐ bd) te eqE , ≈-refl , gu , eqD , ur
 
   beam-eraseIn-widen-⇐ :
     ∀ {k σ n} {Γ Γₑ : Ctx n} {Δ : GCtx n} {t A : Tm n} {u : UseVec n}
-    {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u} →
-    BeamEra⇐ k Γₑ d →
+    {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u}
+    (bd : BeamEra⇐ k Γₑ d) →
     CtxConv σ Γ Γₑ →
     GCtxSub (eraseCtx Γ) Δ →
-    Σ (GTm n) (λ gt →
-      Σ (Tm n) (λ A′ →
-        eraseTyped k σ Γₑ t ≡ ok (gt , A′) ×
-        σ ⊢[ spec ] A′ ≈ A ×
-        Σ (Uses n) (λ gu →
-          decide run Δ gt ≡ ok gu ×
-          UsesRel u gu)))
+    Σ (Tm n) (λ A′ →
+      eraseTyped k σ Γₑ t ≡ ok (eraseOf⇐ bd , A′) ×
+      σ ⊢[ spec ] A′ ≈ A ×
+      Σ (Uses n) (λ gu →
+        decide run Δ (eraseOf⇐ bd) ≡ ok gu ×
+        UsesRel u gu))
   beam-eraseIn-widen-⇐ (be-conv {eq = eq} bd) cc gcs =
-    let gt , B′ , eqE , eqB , gu , eqD , ur = beam-eraseIn-widen-⇒ bd cc gcs
-    in gt , B′ , eqE , ≈-trans eqB eq , gu , eqD , ur
+    let B′ , eqE , eqB , gu , eqD , ur = beam-eraseIn-widen-⇒ bd cc gcs
+    in B′ , eqE , ≈-trans eqB eq , gu , eqD , ur
   beam-eraseIn-widen-⇐ {k} {σ} {Γₑ = Γₑ} {Δ = Δ}
     (be-clam {Γ = Γ} {q = q} {A = A} {A′ = A′} {t = t} {eqT = eqT} {eqA = eqA} {cb = cb} bd) cc gcs =
     let gcs′ = subst (λ G → GCtxSub G (gp (compGrade q) type0 ∷ Δ))
                      (sym (eraseCtx-ext Γ q A′))
                      (gcs∷ psRefl gcs)
-        gt , B′ , eqE , eqB , gu , eqD , ur =
+        B′ , eqE , eqB , gu , eqD , ur =
           beam-eraseIn-widen-⇐ bd (ctxConv-ext q eqA cc) gcs′
         s0 , gus , eqGu , sr0 , urs = splitUsesRel ur
         eqH = hold-from-bound q cb sr0
-    in glam (compGrade q) type0 gt
-     , pi q A B′
-     , stepLamTyped k σ Γₑ q A t gt B′ eqE
+    in pi q A B′
+     , stepLamTyped k σ Γₑ q A t (eraseOf⇐ bd) B′ eqE
      , ≈-trans (≈-pi eqA eqB) (≈-sym eqT)
      , gus
-     , stepLam Δ q gt s0 gus (trans eqD (cong ok eqGu)) eqH
+     , stepLam Δ q (eraseOf⇐ bd) s0 gus (trans eqD (cong ok eqGu)) eqH
      , urs
 
 beam-decide-eraseIn-⇒ :
   ∀ {k σ n} {Γ : Ctx n} {t A : Tm n} {u : UseVec n}
-  {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u} →
-  BeamEra⇒ k Γ d →
-  Σ (GTm n) (λ gt →
-    eraseIn k σ Γ t ≡ ok gt ×
-    Σ (Uses n) (λ gu →
-      decide run (eraseCtx Γ) gt ≡ ok gu ×
-      UsesRel u gu))
+  {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u}
+  (bd : BeamEra⇒ k Γ d) →
+  eraseIn k σ Γ t ≡ ok (eraseOf⇒ bd) ×
+  Σ (Uses n) (λ gu →
+    decide run (eraseCtx Γ) (eraseOf⇒ bd) ≡ ok gu ×
+    UsesRel u gu)
 beam-decide-eraseIn-⇒ {Γ = Γ} bd =
-  let gt , _ , eqE , _ , gu , eqD , ur =
+  let _ , eqE , _ , gu , eqD , ur =
         beam-eraseIn-widen-⇒ bd (ctxConv-refl Γ) (gctxSub-refl (eraseCtx Γ))
-  in gt , cong (proj₁ <$>_) eqE , gu , eqD , ur
+  in cong (proj₁ <$>_) eqE , gu , eqD , ur
 
 beam-decide-eraseIn-⇐ :
   ∀ {k σ n} {Γ : Ctx n} {t A : Tm n} {u : UseVec n}
-  {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u} →
-  BeamEra⇐ k Γ d →
-  Σ (GTm n) (λ gt →
-    eraseIn k σ Γ t ≡ ok gt ×
-    Σ (Uses n) (λ gu →
-      decide run (eraseCtx Γ) gt ≡ ok gu ×
-      UsesRel u gu))
+  {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u}
+  (bd : BeamEra⇐ k Γ d) →
+  eraseIn k σ Γ t ≡ ok (eraseOf⇐ bd) ×
+  Σ (Uses n) (λ gu →
+    decide run (eraseCtx Γ) (eraseOf⇐ bd) ≡ ok gu ×
+    UsesRel u gu)
 beam-decide-eraseIn-⇐ {Γ = Γ} bd =
-  let gt , _ , eqE , _ , gu , eqD , ur =
+  let _ , eqE , _ , gu , eqD , ur =
         beam-eraseIn-widen-⇐ bd (ctxConv-refl Γ) (gctxSub-refl (eraseCtx Γ))
-  in gt , cong (proj₁ <$>_) eqE , gu , eqD , ur
+  in cong (proj₁ <$>_) eqE , gu , eqD , ur
 
 beam-decide-eraseIn-closed :
   ∀ {k σ} {t A : Tm 0} {u : UseVec 0}
-  {d : σ , [] ⊢[ run ] t ⇒ A ⊣ u} →
-  BeamEra⇒ k [] d →
-  Σ (GTm 0) (λ gt → eraseClosed k σ t ≡ ok gt × decide run [] gt ≡ ok [])
+  {d : σ , [] ⊢[ run ] t ⇒ A ⊣ u}
+  (bd : BeamEra⇒ k [] d) →
+  eraseClosed k σ t ≡ ok (eraseOf⇒ bd) × decide run [] (eraseOf⇒ bd) ≡ ok []
 beam-decide-eraseIn-closed bd =
-  let gt , eqE , gu , eqD , _ = beam-decide-eraseIn-⇒ bd
-  in gt , eqE , trans eqD (cong ok (nilUses gu))
+  let eqE , gu , eqD , _ = beam-decide-eraseIn-⇒ bd
+  in eqE , trans eqD (cong ok (nilUses gu))
+
+private
+  stepMatchErase : ∀ {n} (e : Tm n) (P : Tm (suc n)) (z : Tm n) (s : Tm (suc n)) ge gz gs →
+                   erase e ≡ ok ge → erase z ≡ ok gz → erase s ≡ ok gs →
+                   erase (mNat e P z s) ≡ ok (gmatch ge gz gs)
+  stepMatchErase _ _ _ _ _ _ _ eq₁ eq₂ eq₃ rewrite eq₁ | eq₂ | eq₃ = refl
+
+  mutual
+    erase-eraseOf-⇒ :
+      ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+      {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u}
+      (bd : BeamEra⇒ k Γₑ d) →
+      IsLive⇒ bd →
+      erase t ≡ ok (eraseOf⇒ bd)
+    erase-eraseOf-⇒ be-var _ = refl
+    erase-eraseOf-⇒ be-ze  _ = refl
+    erase-eraseOf-⇒ (be-su bd) live =
+      cong (λ r → gsu <$> r) (erase-eraseOf-⇐ bd live)
+    erase-eraseOf-⇒ (be-lam {q = q} bd) live =
+      cong (λ r → glam (compGrade q) type0 <$> r) (erase-eraseOf-⇒ bd live)
+    erase-eraseOf-⇒ (be-app-aff {f = f} {a = a} bdf bda) (lf , la) =
+      stepAppErase f a (eraseOf⇒ bdf) (eraseOf⇐ bda)
+                   (erase-eraseOf-⇒ bdf lf) (erase-eraseOf-⇐ bda la)
+    erase-eraseOf-⇒ (be-app-reuse {f = f} {a = a} bdf bda) (lf , la) =
+      stepAppErase f a (eraseOf⇒ bdf) (eraseOf⇐ bda)
+                   (erase-eraseOf-⇒ bdf lf) (erase-eraseOf-⇐ bda la)
+    erase-eraseOf-⇒ (be-app-copy {f = f} {a = a} bdf bda) (lf , la) =
+      stepAppErase f a (eraseOf⇒ bdf) (eraseOf⇐ bda)
+                   (erase-eraseOf-⇒ bdf lf) (erase-eraseOf-⇐ bda la)
+    erase-eraseOf-⇒ (be-app-era _) ()
+    erase-eraseOf-⇒ (be-mNat {e = e} {P = P} {z = z} {s = s} bde bdz bds) (le , lz , ls) =
+      stepMatchErase e P z s (eraseOf⇐ bde) (eraseOf⇐ bdz) (eraseOf⇐ bds)
+                     (erase-eraseOf-⇐ bde le) (erase-eraseOf-⇐ bdz lz) (erase-eraseOf-⇐ bds ls)
+    erase-eraseOf-⇒ (be-ann bd) live = erase-eraseOf-⇐ bd live
+
+    erase-eraseOf-⇐ :
+      ∀ {k σ n} {Γ Γₑ : Ctx n} {t A : Tm n} {u}
+      {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u}
+      (bd : BeamEra⇐ k Γₑ d) →
+      IsLive⇐ bd →
+      erase t ≡ ok (eraseOf⇐ bd)
+    erase-eraseOf-⇐ (be-conv bd) live = erase-eraseOf-⇒ bd live
+    erase-eraseOf-⇐ (be-clam {q = q} bd) live =
+      cong (λ r → glam (compGrade q) type0 <$> r) (erase-eraseOf-⇐ bd live)
+
+-- On the live fragment (`be-app-era` excluded), `eraseIn` agrees
+-- identically with context-free `erase`, so existing live terms keep
+-- byte-identical `.mbi` images (`showPure`).
+eraseIn-agrees-erase-⇒ :
+  ∀ {k σ n} {Γ : Ctx n} {t A : Tm n} {u : UseVec n}
+  {d : σ , Γ ⊢[ run ] t ⇒ A ⊣ u}
+  (bd : BeamEra⇒ k Γ d) →
+  IsLive⇒ bd →
+  eraseIn k σ Γ t ≡ erase t
+eraseIn-agrees-erase-⇒ bd live =
+  trans (proj₁ (beam-decide-eraseIn-⇒ bd)) (sym (erase-eraseOf-⇒ bd live))
+
+eraseIn-agrees-erase-⇐ :
+  ∀ {k σ n} {Γ : Ctx n} {t A : Tm n} {u : UseVec n}
+  {d : σ , Γ ⊢[ run ] t ⇐ A ⊣ u}
+  (bd : BeamEra⇐ k Γ d) →
+  IsLive⇐ bd →
+  eraseIn k σ Γ t ≡ erase t
+eraseIn-agrees-erase-⇐ bd live =
+  trans (proj₁ (beam-decide-eraseIn-⇐ bd)) (sym (erase-eraseOf-⇐ bd live))
+
+eraseIn-agrees-erase-closed :
+  ∀ {k σ} {t A : Tm 0} {u : UseVec 0}
+  {d : σ , [] ⊢[ run ] t ⇒ A ⊣ u}
+  (bd : BeamEra⇒ k [] d) →
+  IsLive⇒ bd →
+  eraseClosed k σ t ≡ erase t ×
+  (showPure <$> eraseClosed k σ t) ≡ (showPure <$> erase t)
+eraseIn-agrees-erase-closed bd live =
+  let eq = eraseIn-agrees-erase-⇒ bd live
+  in eq , cong (showPure <$>_) eq
 
 private
   viewPiTy-pi : ∀ k σ {n} q (A : Tm n) B → viewPiTy k σ (pi q A B) ≡ just (q , A , B)
@@ -1375,19 +1494,35 @@ module BeamExamples (σ : Sig) where
 
   -- Resolution via `eraseIn` / `eraseClosed`: both `d-erased-app` and
   -- `d-erased-type-app` (plus polymorphic instantiation at an erased-Π
-  -- type) satisfy `beam-decide-eraseIn-closed` at fuel 0.
+  -- type) satisfy `beam-decide-eraseIn-closed` at fuel 0 with exact
+  -- pinned `GTm` targets, while live derivations agree byte-for-byte
+  -- with context-free `erase` (`ex-live-agrees`).
+  ex-live-agrees :
+    let t = app (lam reuse (pi affine nat nat) (app (var fzero) (app (var fzero) ze)))
+                (lam affine nat (var fzero))
+    in eraseClosed 0 σ t ≡ erase t ×
+       (showPure <$> eraseClosed 0 σ t) ≡ (showPure <$> erase t)
+  ex-live-agrees =
+    eraseIn-agrees-erase-closed {k = 0} {d = d-app-copy-clam}
+      (be-app-copy
+        (be-lam (be-app-aff be-var (be-conv (be-app-aff be-var (be-conv be-ze)))))
+        (be-clam (be-conv be-var)))
+      ((tt , (tt , tt)) , tt)
+
   ex-erased-app-in :
-    Σ (GTm 0) (λ gt →
-      eraseClosed 0 σ (lam erased nat (app (lam erased nat ze) (var fzero))) ≡ ok gt ×
-      decide run [] gt ≡ ok [])
+    eraseClosed 0 σ (lam erased nat (app (lam erased nat ze) (var fzero)))
+      ≡ ok (glam (compGrade erased) type0 (gapp (glam (compGrade erased) type0 gze) gze)) ×
+    decide run [] (glam (compGrade erased) type0 (gapp (glam (compGrade erased) type0 gze) gze))
+      ≡ ok []
   ex-erased-app-in =
     beam-decide-eraseIn-closed {k = 0} {d = d-erased-app}
       (be-lam (be-app-era (be-lam be-ze)))
 
   ex-erased-type-app-in :
-    Σ (GTm 0) (λ gt →
-      eraseClosed 0 σ (app (lam erased typ ze) nat) ≡ ok gt ×
-      decide run [] gt ≡ ok [])
+    eraseClosed 0 σ (app (lam erased typ ze) nat)
+      ≡ ok (gapp (glam (compGrade erased) type0 gze) gze) ×
+    decide run [] (gapp (glam (compGrade erased) type0 gze) gze)
+      ≡ ok []
   ex-erased-type-app-in =
     beam-decide-eraseIn-closed {k = 0} {d = d-erased-type-app}
       (be-app-era (be-lam be-ze))
@@ -1439,14 +1574,20 @@ module BeamExamples (σ : Sig) where
       refl
 
   ex-poly-erased-in :
-    Σ (GTm 0) (λ gt →
-      eraseClosed 0 σ
-        (app (lam affine IdTy
-                (lam erased nat
-                  (app (app (app (var (fsuc fzero)) EraNatFn) (lam erased nat ze)) (var fzero))))
-             (lam erased typ (lam affine (var fzero) (var fzero))))
-        ≡ ok gt ×
-      decide run [] gt ≡ ok [])
+    let gt = gapp (glam (compGrade affine) type0
+                    (glam (compGrade erased) type0
+                      (gapp (gapp (gapp (gvar (fsuc fzero)) gze)
+                                  (glam (compGrade erased) type0 gze))
+                            gze)))
+                  (glam (compGrade erased) type0
+                    (glam (compGrade affine) type0 (gvar fzero)))
+    in eraseClosed 0 σ
+         (app (lam affine IdTy
+                 (lam erased nat
+                   (app (app (app (var (fsuc fzero)) EraNatFn) (lam erased nat ze)) (var fzero))))
+              (lam erased typ (lam affine (var fzero) (var fzero))))
+         ≡ ok gt ×
+       decide run [] gt ≡ ok []
   ex-poly-erased-in =
     beam-decide-eraseIn-closed {k = 0} {d = d-poly-erased}
       (be-app-aff
@@ -1482,10 +1623,11 @@ module BeamAliasExample where
       refl
 
   ex-alias-erased-in :
-    Σ (GTm 0) (λ gt →
-      eraseClosed 1 σAlias (lam affine (def 0) (lam erased nat (app (var (fsuc fzero)) (var fzero))))
-        ≡ ok gt ×
-      decide run [] gt ≡ ok [])
+    let gt = glam (compGrade affine) type0
+               (glam (compGrade erased) type0 (gapp (gvar (fsuc fzero)) gze))
+    in eraseClosed 1 σAlias (lam affine (def 0) (lam erased nat (app (var (fsuc fzero)) (var fzero))))
+         ≡ ok gt ×
+       decide run [] gt ≡ ok []
   ex-alias-erased-in =
     beam-decide-eraseIn-closed {k = 1} {d = d-alias-erased}
       (be-lam (be-lam (be-app-era be-var)))
