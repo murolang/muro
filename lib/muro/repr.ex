@@ -1722,8 +1722,10 @@ defmodule Muro.Repr do
   # key and are checked after host fields decode. Unchecked erased fields stay
   # skipped and take no slot or index. A `match` whose scrutinee is a
   # constructor value this repr can tell apart, but whose arms are not a
-  # constraint, is an error that names the field. A `match` on `Nat` or
-  # `String` stays a host field.
+  # constraint, is an error that names the field. A `match` on `Nat`,
+  # including a nested `match` on a `Nat` payload binder, is refused the same
+  # way. A local definition named `Le` is refused with a message that says it
+  # is not recognised as a constraint.
   defp field_layout(data, ctor, ctx) do
     ctor_all_slots(data, ctor, ctx)
     |> Enum.reduce_while({:ok, [], [], %{}, 0}, fn {q, name, ty},
@@ -1740,6 +1742,9 @@ defmodule Muro.Repr do
 
         {:unsupported_match} ->
           {:halt, {:error, blame(ctx, match_unsupported_msg(ctor, name))}}
+
+        {:unsupported_local_le} ->
+          {:halt, {:error, blame(ctx, local_le_msg(ctor, name))}}
 
         :no ->
           if erased? do
@@ -1762,6 +1767,12 @@ defmodule Muro.Repr do
   defp match_unsupported_msg(ctor, name) do
     label = if is_binary(name) and name != "_", do: "field #{name}", else: "field"
     "constructor #{ctor.name} #{label}: a match evidence field is not supported"
+  end
+
+  defp local_le_msg(ctor, name) do
+    label = if is_binary(name) and name != "_", do: "field #{name}", else: "field"
+
+    "constructor #{ctor.name} #{label}: a local definition named Le is not recognised as a constraint"
   end
 
   defp clean_name(name) when is_binary(name) and name != "_", do: name
@@ -1887,6 +1898,7 @@ defmodule Muro.Repr do
     case parse_constraint(ty, env, ctx, 64, 0, false) do
       {:ok, constraint, _next_id} -> {:ok, constraint}
       {:unsupported_match} -> {:unsupported_match}
+      {:unsupported_local_le} -> {:unsupported_local_le}
       :no -> :no
     end
   end
@@ -1895,15 +1907,12 @@ defmodule Muro.Repr do
   defp parse_constraint(:empty, _env, _ctx, _fuel, next_id, true), do: {:ok, :empty, next_id}
 
   defp parse_constraint({:app, {:app, {:ty, "Le"}, a}, b}, env, ctx, _fuel, next_id, _allow_const) do
-    if std_le?(ctx.book) do
-      with {:ok, left} <- nat_end(a, env),
-           {:ok, right} <- nat_end(b, env) do
-        {:ok, {:le, left, right}, next_id}
-      else
-        _ -> :no
-      end
+    if not std_le?(ctx.book) and local_le?(ctx.book) do
+      # A local definition named `Le` is not the `std:le.muro` constraint and
+      # not a `match`, so it gets its own refusal rather than the match one.
+      {:unsupported_local_le}
     else
-      :no
+      parse_std_le(a, b, env, ctx, next_id)
     end
   end
 
@@ -1923,6 +1932,16 @@ defmodule Muro.Repr do
       _ -> :no
     end
   end
+
+  # A `match` on `Nat` is `mnat`, not `mdata`. `Nat` has no constructors the
+  # decoder tells apart, so a match on a `Nat` field, or on the `Nat` payload
+  # binder opened by an outer `match`, is a match evidence field the repr
+  # cannot check. It is refused by name instead of counted as a host field.
+  defp parse_constraint({:mnat, _, _, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
+    do: {:unsupported_match}
+
+  defp parse_constraint({:mnat, _, _, _, _, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
+    do: {:unsupported_match}
 
   defp parse_constraint({:mdata, scrut, arms}, env, ctx, fuel, next_id, allow_const)
        when fuel > 0 do
@@ -2296,6 +2315,23 @@ defmodule Muro.Repr do
   end
 
   defp subst_norm(other, _subst), do: other
+
+  defp local_le?(book) when is_list(book) do
+    Enum.any?(book, fn d -> Map.get(d, :name) == "Le" end)
+  end
+
+  defp parse_std_le(a, b, env, ctx, next_id) do
+    if std_le?(ctx.book) do
+      with {:ok, left} <- nat_end(a, env),
+           {:ok, right} <- nat_end(b, env) do
+        {:ok, {:le, left, right}, next_id}
+      else
+        _ -> :no
+      end
+    else
+      :no
+    end
+  end
 
   defp std_le?(book) when is_list(book) do
     file = Std.id("le.muro")

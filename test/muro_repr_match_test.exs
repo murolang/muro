@@ -138,6 +138,69 @@ defmodule Muro.ReprMatchTest do
     refute msg =~ "fields but the shape binds"
   end
 
+  test "a match on a Nat field names the unsupported evidence field" do
+    src = """
+    def Ok : spec Π (x : Nat) → Type :=
+      λ (x : Nat) →
+        match x motive (λ _ → Type)
+          | 0 => Empty
+          | suc n => Unit
+
+    data Row : Type where
+      mkRow : Π (x : Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "a nested match on the Nat payload of Maybe Nat names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe Nat) → Type :=
+      λ (x : Maybe Nat) →
+        match x motive (λ _ → Type)
+          | nothing => Unit
+          | just y => (match y motive (λ _ → Type) | 0 => Empty | suc n => Unit)
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "a local definition named Le is refused as not a constraint, not as a match" do
+    src = """
+    data Le : Nat → Nat → Type where
+      le : Π (m : Nat) → Π (n : Nat) → Le m n
+
+    def Ok : spec Π (x : Nat) → Type :=
+      λ (x : Nat) → Le x 3
+
+    data Row : Type where
+      mkRow : Π (x : Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+
+    assert msg =~
+             "constructor mkRow field ok: a local definition named Le is not recognised as a constraint"
+
+    refute msg =~ "match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
   @node System.find_executable("node") ||
           if(File.regular?("/opt/homebrew/bin/node"), do: "/opt/homebrew/bin/node")
   @python System.find_executable("python3") ||
