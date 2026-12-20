@@ -117,6 +117,7 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp mentions({:def, name}, acc) when is_binary(name), do: MapSet.put(acc, name)
+  defp mentions({:var, name}, acc) when is_binary(name), do: MapSet.put(acc, name)
 
   defp mentions(t, acc) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.reduce(acc, &mentions/2)
@@ -135,7 +136,9 @@ defmodule Muro.Emit.Cobol do
           schema = schema_of(book)
           ids = assign(Enum.map(funs, & &1.name), MapSet.new(@reserved_ids))
           id_of = Map.new(Enum.zip(Enum.map(funs, & &1.name), ids))
-          known = Map.new(funs, fn fun -> {fun.name, %{fun | id: Map.fetch!(id_of, fun.name)}} end)
+
+          known =
+            Map.new(funs, fn fun -> {fun.name, Map.put(fun, :id, Map.fetch!(id_of, fun.name))} end)
 
           {texts, need} =
             Enum.reduce(funs, {[], false}, fn fun, {acc, need} ->
@@ -158,8 +161,8 @@ defmodule Muro.Emit.Cobol do
     end
 
     refuse_term(fun.body, fun.name)
-    Enum.each(fun.params, fn p -> check_lay(Muro.IR.param_lay(p), schema, fun.name) end)
-    check_lay(fun.ret, schema, fun.name)
+    Enum.each(fun.params, fn p -> demand_lay(Muro.IR.param_lay(p), schema, fun.name) end)
+    demand_lay(fun.ret, schema, fun.name)
 
     id = Map.fetch!(known, fun.name).id
     params = Enum.with_index(fun.params, 1)
@@ -219,8 +222,14 @@ defmodule Muro.Emit.Cobol do
 
   defp program_text(id, params, ret, st) do
     args = Enum.map(params, fn {_p, i} -> "P#{i}" end) ++ ["RET"]
-    local_items = scratch_items() ++ Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} -> items(n, lay, 1, st.schema) end)
-    link_items = Enum.flat_map(params, fn {p, i} -> items("P#{i}", Muro.IR.param_lay(p), 1, st.schema) end) ++ items("RET", ret, 1, st.schema)
+
+    local_items =
+      scratch_items() ++
+        Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} -> items(n, lay, 1, st.schema) end)
+
+    link_items =
+      Enum.flat_map(params, fn {p, i} -> items("P#{i}", Muro.IR.param_lay(p), 1, st.schema) end) ++
+        items("RET", ret, 1, st.schema)
 
     init = [
       "COMPUTE MK-HALF = 9223372036854775807 + 1",
@@ -371,28 +380,39 @@ defmodule Muro.Emit.Cobol do
   defp word_lay(:i64), do: :i64
   defp word_lay(k), do: k
 
-  defp check_lay(lay, schema, fun) do
-    case check_lay(lay, schema, []) do
+  defp demand_lay(lay, schema, fun) do
+    case walk_lay(lay, schema, []) do
       :ok -> :ok
-      {:error, "cobol: recursive data " <> _} = err -> boom_err(err)
-      {:error, msg} -> boom(String.replace(msg, " in #{fun}", " in #{fun}"))
+      {:error, msg} -> boom(msg <> mention(fun, msg))
     end
   end
 
-  defp boom_err({:error, msg}), do: boom(msg)
-
-  defp check_lay(:opaque, _schema, _path), do: {:error, "cobol: unsupported"}
-  defp check_lay(:f32, _schema, _path), do: {:error, "cobol: machine"}
-  defp check_lay({:stream, _}, _schema, _path), do: {:error, "cobol: stream"}
-  defp check_lay(lay, _schema, _path) when lay in [:nat, :unit, :u8, :u32, :u64, :i64, :wbool, :slice, :string, :bunc], do: :ok
-
-  defp check_lay({:pair, a, b}, schema, path) do
-    with :ok <- check_lay(a, schema, path), do: check_lay(b, schema, path)
+  defp mention(fun, msg) do
+    cond do
+      String.contains?(msg, " in ") -> ""
+      String.starts_with?(msg, "cobol: recursive data") -> ""
+      String.starts_with?(msg, "cobol: polymorphic data") -> ""
+      String.starts_with?(msg, "cobol: indexed data") -> ""
+      String.contains?(msg, fun) -> ""
+      true -> " in #{fun}"
+    end
   end
 
-  defp check_lay({:opt, a}, schema, path), do: check_lay(a, schema, path)
+  defp walk_lay(:opaque, _schema, _path), do: {:error, "cobol: unsupported"}
+  defp walk_lay(:f32, _schema, _path), do: {:error, "cobol: machine"}
+  defp walk_lay({:stream, _}, _schema, _path), do: {:error, "cobol: stream"}
 
-  defp check_lay({:data, name}, schema, path) do
+  defp walk_lay(lay, _schema, _path)
+       when lay in [:nat, :unit, :u8, :u32, :u64, :i64, :wbool, :slice, :string, :bunc],
+       do: :ok
+
+  defp walk_lay({:pair, a, b}, schema, path) do
+    with :ok <- walk_lay(a, schema, path), do: walk_lay(b, schema, path)
+  end
+
+  defp walk_lay({:opt, a}, schema, path), do: walk_lay(a, schema, path)
+
+  defp walk_lay({:data, name}, schema, path) do
     cond do
       name in path ->
         {:error, "cobol: recursive data #{name}"}
@@ -407,7 +427,7 @@ defmodule Muro.Emit.Cobol do
         schema[name].ctors
         |> Enum.flat_map(& &1.fields)
         |> Enum.reduce_while(:ok, fn lay, :ok ->
-          case check_lay(lay, schema, [name | path]) do
+          case walk_lay(lay, schema, [name | path]) do
             :ok -> {:cont, :ok}
             err -> {:halt, err}
           end
@@ -415,7 +435,7 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp check_lay(_lay, _schema, _path), do: {:error, "cobol: unsupported"}
+  defp walk_lay(_lay, _schema, _path), do: {:error, "cobol: unsupported"}
 
   defp ctor(schema, data, name) do
     case schema[data] do
@@ -439,10 +459,10 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp comp({:let, name, :erased, _g, _val, body}, dest, st), do: comp(body, dest, st)
+  defp comp({:let, _name, :erased, _g, _val, body}, dest, st), do: comp(body, dest, st)
 
   defp comp({:let, name, lay, _g, val, body}, dest, st) do
-    check_lay(lay, st.schema, st.fun)
+    demand_lay(lay, st.schema, st.fun)
     {tmp, st} = alloc(lay, st)
     st = comp!(val, tmp, st)
     outer = st
@@ -516,7 +536,13 @@ defmodule Muro.Emit.Cobol do
     st = comp!(a, ta, st)
     {tb, st} = alloc(lb, st)
     st = comp!(b, tb, st)
-    {:ok, emit(st, move_lines(ta, piece(dest, "A"), la, st.schema) ++ move_lines(tb, piece(dest, "R"), lb, st.schema))}
+
+    {:ok,
+     emit(
+       st,
+       move_lines(ta, piece(dest, "A"), la, st.schema) ++
+         move_lines(tb, piece(dest, "R"), lb, st.schema)
+     )}
   end
 
   defp comp({:con, data, ctor, fields}, dest, st) do
@@ -544,7 +570,9 @@ defmodule Muro.Emit.Cobol do
 
   defp comp(:ze, dest, st), do: {:ok, emit(st, ["MOVE 0 TO #{dest}"])}
   defp comp(:tt, dest, st), do: {:ok, emit(st, ["MOVE 0 TO #{dest}"])}
-  defp comp(:abort, _dest, st), do: {:ok, emit(st, ["DISPLAY \"cobol: abort\" UPON SYSERR", "STOP RUN RETURNING 1"])}
+
+  defp comp(:abort, _dest, st),
+    do: {:ok, emit(st, ["DISPLAY \"cobol: abort\" UPON SYSERR", "STOP RUN RETURNING 1"])}
 
   defp comp({:nat, n}, dest, st) when is_integer(n) and n >= 0 do
     if n >= @u64, do: boom("cobol: nat literal")
@@ -645,12 +673,17 @@ defmodule Muro.Emit.Cobol do
     bound = %{st | env: Map.put(st.env, binder, pred), lays: Map.put(st.lays, binder, :nat)}
     {slines, st} = isolate(st, bound, fn s -> comp!(arm_body(suc), dest, s) end)
 
-    emit(st, [
-      "IF #{tmp} = 0"
-    ] ++ zlines ++ [
-      "ELSE",
-      "COMPUTE #{pred} = #{tmp} - 1"
-    ] ++ slines ++ ["END-IF"])
+    emit(
+      st,
+      [
+        "IF #{tmp} = 0"
+      ] ++
+        zlines ++
+        [
+          "ELSE",
+          "COMPUTE #{pred} = #{tmp} - 1"
+        ] ++ slines ++ ["END-IF"]
+    )
   end
 
   defp match_on(:wbool, tmp, arms, dest, st) do
@@ -679,7 +712,13 @@ defmodule Muro.Emit.Cobol do
     nothing = arm!(arms, "nothing")
     [binder] = suc_binders(just)
     path = piece(tmp, "P")
-    bound = %{st | env: Map.put(st.env, binder, path), lays: Map.put(st.lays, binder, {:pair, :u8, :slice})}
+
+    bound = %{
+      st
+      | env: Map.put(st.env, binder, path),
+        lays: Map.put(st.lays, binder, {:pair, :u8, :slice})
+    }
+
     {jlines, st} = isolate(st, bound, fn s -> comp!(arm_body(just), dest, s) end)
     {nlines, st} = isolate(st, st, fn s -> comp!(arm_body(nothing), dest, s) end)
 
@@ -753,7 +792,11 @@ defmodule Muro.Emit.Cobol do
     {:opt, pay} = Map.fetch!(st.places, dest)
     {tmp, st} = alloc(pay, st)
     st = comp!(t, tmp, st)
-    emit(st, ["MOVE 1 TO #{piece(dest, "G")}"] ++ move_lines(tmp, piece(dest, "P"), pay, st.schema))
+
+    emit(
+      st,
+      ["MOVE 1 TO #{piece(dest, "G")}"] ++ move_lines(tmp, piece(dest, "P"), pay, st.schema)
+    )
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:add, :sub, :mul] do
@@ -778,6 +821,7 @@ defmodule Muro.Emit.Cobol do
     {tb, st} = alloc(word_lay(k), st)
     st = comp!(b, tb, st)
     rel = %{eq: "=", lt: "<", le: "<="}[op]
+
     emit(st, ["IF #{ta} #{rel} #{tb}", "MOVE 1 TO #{dest}", "ELSE", "MOVE 0 TO #{dest}", "END-IF"])
   end
 
@@ -924,8 +968,14 @@ defmodule Muro.Emit.Cobol do
 
     calc =
       case op do
-        :div -> ["COMPUTE #{pay} = FUNCTION INTEGER-PART(#{a} / #{b})"]
-        :rem -> ["COMPUTE MK-D = #{a} - (#{b} * FUNCTION INTEGER-PART(#{a} / #{b}))", "MOVE MK-D TO #{pay}"]
+        :div ->
+          ["COMPUTE #{pay} = FUNCTION INTEGER-PART(#{a} / #{b})"]
+
+        :rem ->
+          [
+            "COMPUTE MK-D = #{a} - (#{b} * FUNCTION INTEGER-PART(#{a} / #{b}))",
+            "MOVE MK-D TO #{pay}"
+          ]
       end
 
     close = List.duplicate("END-IF", 1 + length(if(k == :i64, do: [1], else: [])))
@@ -1012,7 +1062,10 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp not_lines(k, src, dest) do
-    ["COMPUTE MK-D = #{modulus_lit(k)} - 1 - #{src}", "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{modulus_lit(k)})"]
+    [
+      "COMPUTE MK-D = #{modulus_lit(k)} - 1 - #{src}",
+      "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{modulus_lit(k)})"
+    ]
   end
 
   defp bit_lines(op, k, a, b, dest, st) do
@@ -1179,7 +1232,12 @@ defmodule Muro.Emit.Cobol do
       |> Enum.with_index()
       |> Enum.map(fn {chunk, i} ->
         pos = i * 32 + 1
-        hex = Enum.map_join(chunk, fn b -> b |> Integer.to_string(16) |> String.pad_leading(2, "0") end)
+
+        hex =
+          Enum.map_join(chunk, fn b ->
+            b |> Integer.to_string(16) |> String.pad_leading(2, "0")
+          end)
+
         "MOVE X\"#{hex}\" TO #{piece(dest, "B")}(#{pos}:#{length(chunk)})"
       end)
 
@@ -1416,10 +1474,13 @@ defmodule Muro.Emit.Cobol do
           |> Enum.flat_map(fn {c, ci} ->
             c.fields
             |> Enum.with_index()
-            |> Enum.flat_map(fn {lay, fi} -> items(piece(name, "C#{ci}F#{fi}"), lay, sub, schema) end)
+            |> Enum.flat_map(fn {lay, fi} ->
+              items(piece(name, "C#{ci}F#{fi}"), lay, sub, schema)
+            end)
           end)
 
-        ["#{lvl} #{name}.", "#{pad_level(sub)} #{piece(name, "G")} USAGE BINARY-SHORT UNSIGNED."] ++ fields
+        ["#{lvl} #{name}.", "#{pad_level(sub)} #{piece(name, "G")} USAGE BINARY-SHORT UNSIGNED."] ++
+          fields
 
       other ->
         ["#{lvl} #{name} USAGE #{usage(other)}."]
@@ -1657,10 +1718,7 @@ defmodule Muro.Emit.Cobol do
     clip(root <> suf, 30)
   end
 
-  defp k_suffix(1), do: "-K"
-  defp k_suffix(n), do: "-K#{n}"
-
-  defp clip(s, n) when n < 1, do: "M"
+  defp clip(_s, n) when n < 1, do: "M"
 
   defp clip(s, n) do
     s = s |> String.slice(0, n) |> String.trim_trailing("-")

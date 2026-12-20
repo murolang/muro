@@ -256,6 +256,14 @@ defmodule Mix.Tasks.Muro.Emit do
   meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This
   backend is not a `muro gen` kind.
 
+  `--backend cobol` writes `<name>.cob` next to the file and prints
+  that path. The file is free-format GnuCOBOL. Each run is a recursive
+  subprogram. `Nat` and machine words are native binary. A slice or a
+  string is a length plus a fixed buffer. A session, a choreography,
+  a keyed family, a temporal formula, a stream, a lambda, a fold, and
+  an F32 operator are refused. `cobc -free` translates the file.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
+
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
   zero-heap protocol run. In the protocol image, an exported `Bytes` or

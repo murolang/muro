@@ -151,7 +151,7 @@ defmodule Muro.CLI.Init do
   defp backend_value("fsharp-test"), do: {:ok, :fsharp_test}
 
   defp backend_value(name)
-       when name in ~w(elixir c rust rattle zig asm otp js python go v mbi fsm exunit pytest) do
+       when name in ~w(elixir c rust rattle zig asm otp js python go v cobol mbi fsm exunit pytest) do
     {:ok, String.to_atom(name)}
   end
 

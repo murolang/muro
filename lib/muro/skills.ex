@@ -62,7 +62,7 @@ defmodule Muro.Skills do
   @begin "<!-- muro:begin -->"
   @close "<!-- muro:end -->"
 
-  @backends ~w(elixir c rust rattle zig asm otp js python go v haskell bend mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid wgsl)
+  @backends ~w(elixir c rust rattle zig asm otp js python go v haskell bend cobol mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid wgsl)
 
   @skill_order [:book, :check, :emit, :gen, :synth, :contracts]
 
