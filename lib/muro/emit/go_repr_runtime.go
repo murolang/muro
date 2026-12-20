@@ -1216,11 +1216,41 @@ func muroReprEncIntegerString(n *big.Int) (any, *ReprError) {
 	return n.String(), nil
 }
 
-func muroReprLe(path []any, ctor ReprAtom, index int, a, b *big.Int) *ReprError {
+func muroReprLe(path []any, ctor ReprAtom, index int, name any, a, b *big.Int) *ReprError {
 	if a != nil && b != nil && a.Cmp(b) <= 0 {
 		return nil
 	}
-	return muroReprFail(path, "constraint", ctor, index)
+	return muroReprFail(path, "constraint", ctor, index, name)
+}
+
+func muroReprCheckLe(a, b *big.Int) bool {
+	return a != nil && b != nil && a.Cmp(b) <= 0
+}
+
+func muroReprConstraint(path []any, ctor ReprAtom, index int, name any, ok bool) *ReprError {
+	if ok {
+		return nil
+	}
+	return muroReprFail(path, "constraint", ctor, index, name)
+}
+
+func muroReprStrLen(s string) *big.Int {
+	return big.NewInt(int64(utf8.RuneCountInString(s)))
+}
+
+func muroReprDecStr(value any, path []any) (string, *ReprError) {
+	s, ok := value.(string)
+	if !ok || !utf8.ValidString(s) {
+		return "", muroReprFail(path, "not_string", value)
+	}
+	return s, nil
+}
+
+func muroReprEncStr(s string) (any, *ReprError) {
+	if !utf8.ValidString(s) {
+		return nil, muroReprBad()
+	}
+	return s, nil
 }
 
 // muro:repr-number

@@ -62,7 +62,7 @@ defmodule Muro.Words do
   # `f32` introduces a literal when a decimal follows. The parser still
   # accepts a bare `f32` as a name. The other words are the operators.
   @f32_ops ~w(f32 fneg frsqrt fadd fsub fmul fdiv fmin fmax flt fle)
-  @term ~w(matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter) ++
+  @term ~w(match matchEmpty rewrite unfold motive let in uncons packI toI64 toU8 toU32 toU64 toNat asU8 asU32 asU64 asI64 bisim addi subi muli addc subc mulc divi remi eqi lti lei andi ori xori noti shli shri addt head tail refl fst snd suc tt b0 b1 wsome wtrue wfalse wnone wlink wlaw rep dual seen strCat strLen strEq bytesLen sliceLen bytesEq sliceEq bytesCat bytesGet sliceGet slice sliceUncons bytesFold sliceFold strBytes sliceUntil sliceAfter) ++
           @f32_ops
 
   # `omega` is the ASCII spelling of the grade ω. It is an operator word,
@@ -135,6 +135,56 @@ defmodule Muro.Words do
            )
 
   @kind_by Map.new(@lexicon)
+
+  # Context groups for `muro words --json`, built from the same lists the
+  # parser and lexer read. `unboxed` and `init` stay outside `@lexicon` so
+  # the lexer leaves them as ordinary identifiers, while still appearing
+  # here with `lexer: false` for book generators.
+  @context_groups [
+    {"type", @types},
+    {"declaration", @decl ++ @extra_decl ++ @nu},
+    {"book-entry", @book ++ @nu ++ ["unboxed"]},
+    {"operator", @word_ops},
+    {"term", @term},
+    {"payload-stop", @pay_stop},
+    {"session-reserved", @reserved},
+    {"process", @proc},
+    {"talk", @talk},
+    {"choreography", @choreo},
+    {"place", @place},
+    {"may-fail", @may_fail},
+    {"temporal", @temporal},
+    {"family", @family},
+    {"contract", @contract ++ ["init"]},
+    {"repr", @repr},
+    {"session-prefix", @prefix_move}
+  ]
+
+  @entries (
+             by_word =
+               Enum.reduce(@context_groups, %{}, fn {context, words}, acc ->
+                 Enum.reduce(words, acc, fn word, inner ->
+                   Map.update(inner, word, MapSet.new([context]), &MapSet.put(&1, context))
+                 end)
+               end)
+
+             by_word
+             |> Enum.sort_by(&elem(&1, 0))
+             |> Enum.map(fn {word, contexts} ->
+               base = %{
+                 "word" => word,
+                 "contexts" => contexts |> MapSet.to_list() |> Enum.sort(),
+                 "lexer" => Map.has_key?(@kind_by, word)
+               }
+
+               case Map.fetch(@kind_by, word) do
+                 {:ok, kind} -> Map.put(base, "kind", Atom.to_string(kind))
+                 :error -> base
+               end
+             end)
+           )
+
+  @schema "muro.words/v1"
 
   @doc "Declaration words. Membership is exact, as in the parser."
   def decl_words, do: @decl
@@ -217,4 +267,13 @@ defmodule Muro.Words do
   def lexicon, do: @lexicon
 
   def kind(word) when is_binary(word), do: Map.get(@kind_by, word)
+
+  @doc "Schema identifier for `muro words --json`."
+  def schema, do: @schema
+
+  @doc """
+  Every reserved and contextual word with its grammar contexts, sorted
+  by word. Built from the same lists the parser and lexer read.
+  """
+  def entries, do: @entries
 end

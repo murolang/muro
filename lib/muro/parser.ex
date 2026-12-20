@@ -2735,6 +2735,9 @@ defmodule Muro.Parser do
       word_kw?(s, "boolean") ->
         {:ok, {:boolean}, after_kw(s, "boolean")}
 
+      word_kw?(s, "string") ->
+        {:ok, {:text}, after_kw(s, "string")}
+
       word_kw?(s, "integer") ->
         parse_repr_integer(s)
 
