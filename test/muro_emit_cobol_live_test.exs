@@ -1,8 +1,23 @@
 defmodule Muro.Emit.CobolLiveTest do
   use ExUnit.Case, async: false
 
+  # Resolved when this file is compiled. The live tests are skipped when
+  # `cobc` is not on PATH, unless MURO_REQUIRE_COBC=1 (set in CI, which
+  # installs GnuCOBOL), and then a missing `cobc` fails the suite.
   @cobc System.find_executable("cobc")
-  @cobc_skip if(@cobc, do: false, else: "cobc is not on PATH")
+  @require_cobc System.get_env("MURO_REQUIRE_COBC") == "1"
+  @cobc_mode (case {@cobc, @require_cobc} do
+                {nil, true} -> :fail
+                {nil, false} -> :skip
+                {_bin, _} -> :run
+              end)
+  @cobc_skip if(@cobc_mode == :skip, do: "cobc is not on PATH", else: false)
+
+  if @cobc_mode == :fail do
+    setup_all do
+      flunk("MURO_REQUIRE_COBC=1 but cobc was not found on PATH")
+    end
+  end
 
   @tag skip: @cobc_skip
   test "arithmetic, words, data, and recursion match Muro.Run" do
@@ -116,9 +131,11 @@ defmodule Muro.Emit.CobolLiveTest do
 
     {dir, cob} = emit!(src)
     assert_matches(dir, cob, calls)
-    assert compile_status(@cobc, ["-c", "-free", "-O2", "-o", Path.join(dir, "book.o"), cob]) == 0
 
-    assert compile_status(@cobc, ["-m", "-free", "-O2", "-o", Path.join(dir, "book.so"), cob]) ==
+    assert compile_status(cobc!(), ["-c", "-free", "-O2", "-o", Path.join(dir, "book.o"), cob]) ==
+             0
+
+    assert compile_status(cobc!(), ["-m", "-free", "-O2", "-o", Path.join(dir, "book.so"), cob]) ==
              0
   end
 
@@ -417,13 +434,19 @@ defmodule Muro.Emit.CobolLiveTest do
     "MOVE #{ret_name(ret)} TO Z\n    DISPLAY \"#{label} \" FUNCTION TRIM(Z)."
   end
 
+  # `System.cmd/3` needs a binary. `@cobc` is `nil` when `cobc` is not on
+  # PATH, so pass `"cobc"` then. Those tests are skipped; without this
+  # Elixir warns `System.cmd(nil, …)` and `--warnings-as-errors` aborts a
+  # green run, as CI did.
+  defp cobc!, do: @cobc || "cobc"
+
   defp compile_run(dir, cob, driver) do
     drv = Path.join(dir, "drv.cob")
     bin = Path.join(dir, "drv")
     File.write!(drv, driver)
 
     {out, status} =
-      System.cmd(@cobc, ["-x", "-free", "-O2", "-o", bin, drv, cob], stderr_to_stdout: true)
+      System.cmd(cobc!(), ["-x", "-free", "-O2", "-o", bin, drv, cob], stderr_to_stdout: true)
 
     assert status == 0, out
     {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
