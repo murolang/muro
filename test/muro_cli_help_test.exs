@@ -62,6 +62,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
+    "https://muro-lang.dev/docs/beam",
     "https://muro-lang.dev/docs/lower-rust",
     "https://muro-lang.dev/docs/check-json",
     "https://muro-lang.dev/docs/lsp",
@@ -367,6 +368,14 @@ defmodule Muro.CliHelpTest do
     assert run_plain =~ "stream or function that cannot be printed"
     assert run_plain =~ "evaluation failed"
 
+    lower = Muro.CLI.Lower.help()
+    assert lower =~ "Default: #{Muro.Beam.default_fuel()}."
+    assert lower =~ "Default: #{Muro.Beam.default_max_states()}."
+    assert lower =~ "https://muro-lang.dev/docs/beam"
+    assert lower =~ "--from"
+    assert lower =~ "--spec"
+    assert lower =~ "--check"
+    assert lower =~ "--print-muro"
     lsp_help = Muro.CLI.Lsp.help()
     assert lsp_help =~ "Default: #{Muro.Check.default_fuel()}."
     assert lsp_help =~ "Default: #{Muro.Lsp.default_debounce_ms()}."
@@ -641,6 +650,41 @@ defmodule Muro.CliHelpTest do
       dest = Path.join(dir, path)
       File.mkdir_p!(Path.dirname(dest))
       File.write!(dest, "pub fn id(x: u64) -> u64 { x }\n")
+    end
+
+    for path <- rest, String.ends_with?(path, ".beam") do
+      stem = Path.basename(path, ".beam")
+      erl = Path.join(dir, "#{stem}.erl")
+
+      File.write!(erl, """
+      -module(#{stem}).
+      -behaviour(gen_server).
+      -export([init/1, handle_call/3, handle_cast/2]).
+      init(N) -> {ok, N}.
+      handle_call(get, _From, S) -> {reply, S, S}.
+      handle_cast(inc, S) -> {noreply, S + 1}.
+      """)
+
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(Path.dirname(Path.join(dir, path)))},
+          :return_errors
+        ])
+    end
+
+    for path <- rest, String.ends_with?(path, ".exs") do
+      dest = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(dest))
+
+      File.write!(dest, """
+      %{
+        init: 0,
+        clients: [c1: [{:cast, :inc}, {:call, :get}]],
+        invariant: fn s -> is_integer(s) and s >= 0 end,
+        ensures: fn s -> s == 1 end
+      }
+      """)
     end
   end
 

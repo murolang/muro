@@ -21,9 +21,10 @@ defmodule Mix.Tasks.Muro do
   compiled nor started.
 
   `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`,
-  `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`,
-  `mix muro.emit`, `mix muro.gen`, `mix muro.init`, `mix muro.deps.get`,
-  and `mix muro.agree` call `ensure_started/0` before they run.
+  `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`,
+  `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`,
+  `mix muro.deps.get`, and `mix muro.agree` call `ensure_started/0` before
+  they run.
   A task added later calls it too, and follows the same rule.
   The version line is the copy that ran.
 
