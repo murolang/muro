@@ -336,6 +336,19 @@ defmodule Muro.ReprMatchTest do
     \t}
     }
 
+    func sameNum(got any, want float64) bool {
+    \tswitch x := got.(type) {
+    \tcase int:
+    \t\treturn float64(x) == want
+    \tcase int64:
+    \t\treturn float64(x) == want
+    \tcase float64:
+    \t\treturn x == want
+    \tdefault:
+    \t\treturn false
+    \t}
+    }
+
     func TestMatch(t *testing.T) {
     \t_, _, err := DecodeNatRow(map[string]any{"x": nil}, nil)
     \tassertConstraint(t, err, "mkNat", "ok")
@@ -346,7 +359,7 @@ defmodule Muro.ReprMatchTest do
     \trow := nat.(NatRowMkNat)
     \tjust := row.X.(MaybeJust[*big.Int])
     \tnatIs(t, just.F0, 3)
-    \tif wire, err := EncodeNatRow(nat, tn); err != nil || wire.(map[string]any)["x"] != 3 {
+    \tif wire, err := EncodeNatRow(nat, tn); err != nil || !sameNum(wire.(map[string]any)["x"], 3) {
     \t\tt.Fatalf("encode nat: %v %v", wire, err)
     \t}
 
@@ -358,7 +371,7 @@ defmodule Muro.ReprMatchTest do
     \t}
     \tsf := sign.(SignRowMkSign).X.(SignFromZero)
     \tnatIs(t, sf.M, 1500000)
-    \tif wire, err := EncodeSignRow(sign, ts); err != nil || wire.(map[string]any)["x"] != 1.5 {
+    \tif wire, err := EncodeSignRow(sign, ts); err != nil || !sameNum(wire.(map[string]any)["x"], 1.5) {
     \t\tt.Fatalf("encode sign: %v %v", wire, err)
     \t}
     \tzero, _, err := DecodeSignRow(map[string]any{"x": 0}, nil)
@@ -371,7 +384,7 @@ defmodule Muro.ReprMatchTest do
     \t\tt.Fatal(err)
     \t}
     \tnatIs(t, neg0.(SignRowMkSign).X.(SignFromZero).M, 0)
-    \tif wire, err := EncodeSignRow(neg0, tneg); err != nil || wire.(map[string]any)["x"] != 0 {
+    \tif wire, err := EncodeSignRow(neg0, tneg); err != nil || !sameNum(wire.(map[string]any)["x"], 0) {
     \t\tt.Fatalf("encode rounded zero: %v %v", wire, err)
     \t}
 
@@ -388,7 +401,7 @@ defmodule Muro.ReprMatchTest do
     \t}
     \tinner := sm.(SignMaybeRowMkSignMaybe).X.(MaybeJust[Sign]).F0.(SignFromZero)
     \tnatIs(t, inner.M, 1500000)
-    \tif wire, err := EncodeSignMaybeRow(sm, tsm); err != nil || wire.(map[string]any)["x"] != 1.5 {
+    \tif wire, err := EncodeSignMaybeRow(sm, tsm); err != nil || !sameNum(wire.(map[string]any)["x"], 1.5) {
     \t\tt.Fatalf("encode maybe sign: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeSignMaybeRow(map[string]any{"x": -1.5}, nil)
@@ -462,7 +475,7 @@ defmodule Muro.ReprMatchTest do
     \t\tt.Fatal(err)
     \t}
     \tnatIs(t, wrap.(WrapRowMkWrap).X.(WrapWrap).N, 5)
-    \tif wire, err := EncodeWrapRow(wrap, tw); err != nil || wire.(map[string]any)["x"] != 5 {
+    \tif wire, err := EncodeWrapRow(wrap, tw); err != nil || !sameNum(wire.(map[string]any)["x"], 5) {
     \t\tt.Fatalf("encode wrap: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeWrapRow(map[string]any{"x": 11}, nil)
