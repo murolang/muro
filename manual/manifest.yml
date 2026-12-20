@@ -69,7 +69,7 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals
@@ -146,6 +146,11 @@ pages:
     title: Bend
     summary: Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
     section: Backends
+  - file: rattle.md
+    slug: rattle
+    title: Rattle
+    summary: Data, runs, streams, linear session steps, and linear choreography role machines as one Rattle (.rt) module, mirroring the Rust backend without unchecked arithmetic, raw slice indexing, or narrowing as casts. --contracts adds #[total] and AnTT requires/ensures blocks; --out DIR scaffolds a Bazel and AnTT crate.
+    section: Backends
   - file: mbi.md
     slug: mbi
     title: MBI images
@@ -200,11 +205,20 @@ pages:
     slug: lower-rust
     title: Lowering Rust
     summary: Lower a pure total subset of Rust into Muro source so laws about the lowered terms are checked by muro check and optionally emitted as Rust tests.
+  - file: run.md
+    slug: run
+    title: Run
+    summary: muro run checks a book, evaluates one public run definition on literal arguments, and prints its value.
     section: Tools
   - file: check-json.md
     slug: check-json
     title: Check JSON
     summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded. A definition may include doc, equation, and refutes.
+    section: Tools
+  - file: lsp.md
+    slug: lsp
+    title: Language server
+    summary: muro lsp starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker, providing diagnostics, hover, document symbols, and go to definition.
     section: Tools
   - file: mutate.md
     slug: mutate

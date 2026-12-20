@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|ui> ..."
+  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|lsp|words|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -13,7 +13,7 @@ defmodule Muro.CLI do
     previous = unicode_on()
 
     try do
-      args |> dispatch() |> named() |> present() |> notified()
+      args |> dispatch() |> named() |> present() |> notified(args)
     rescue
       error in Mix.Error ->
         IO.write(:stderr, ensure_nl(executable_names(error.message)))
@@ -57,8 +57,10 @@ defmodule Muro.CLI do
         Muro.CLI.Text.stack([
           {"check [path.muro ...] [--fuel N] [--json]",
            "Type-check books, or the built-in book. --json writes muro.check/v1. --expect-refused NAME requires that requirement to fail."},
+          {"run path.muro DEF [ARGS...] [--decimal N] [--fuel N]",
+           "Check a book, evaluate a run definition, and print its value."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
+           "Emit elixir, c, rust, rattle, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
            "Write the modules. --check compares. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",
@@ -78,7 +80,9 @@ defmodule Muro.CLI do
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
           {"lower --from rust FILE.rs [-o out.muro]",
            "Lower pure Rust into a Muro book. Refuses out-of-subset code."},
-          {"ui path.muro", "Print muro_visor install and open steps; does not start it."}
+          {"lsp [--fuel N] [--debounce MS]", "Start the stdio Language Server Protocol server."},
+          {"words [--json]", "List reserved and contextual words. --json writes muro.words/v1."},
+          {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
         ])
       ),
       Muro.CLI.Text.section(
@@ -104,7 +108,7 @@ defmodule Muro.CLI do
       Muro.CLI.Text.section(
         "MANIFEST",
         Muro.CLI.Text.prose("""
-        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, its backend, and its target. A [[refused]] entry names a book whose breaks must fail; nothing is emitted. A pytest entry may set checker to a .py path, and the test file imports it. Mix uses muro.exs. Loading more than one manifest is an error.
+        The manifest is muro.toml at the project root, or [package.metadata.muro] in Cargo.toml. It pins the muro version and lists each book, backend, and target. [[refused]] names a book that must fail breaks and emits nothing. A pytest entry may set checker to a .py order checker that the test file imports. Mix uses muro.exs. More than one manifest is an error.
         """)
       ),
       Muro.CLI.Text.section(
@@ -142,6 +146,7 @@ defmodule Muro.CLI do
     [
       usage_text(),
       Muro.CLI.Check.help(),
+      Muro.CLI.Run.help(),
       Muro.CLI.Emit.help(),
       Muro.CLI.Gen.help(),
       Muro.CLI.Init.help(),
@@ -152,6 +157,8 @@ defmodule Muro.CLI do
       Muro.CLI.Fill.help(),
       Muro.CLI.Trace.help(),
       Muro.CLI.Lower.help(),
+      Muro.CLI.Lsp.help(),
+      Muro.CLI.Words.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -164,6 +171,7 @@ defmodule Muro.CLI do
   defp dispatch(["help" | rest]), do: help_command(rest)
   defp dispatch([]), do: shown(usage_text())
   defp dispatch(["check" | rest]), do: command(rest, Muro.CLI.Check)
+  defp dispatch(["run" | rest]), do: command(rest, Muro.CLI.Run)
   defp dispatch(["emit" | rest]), do: command(rest, Muro.CLI.Emit)
   defp dispatch(["gen" | rest]), do: command(rest, Muro.CLI.Gen)
   defp dispatch(["init" | rest]), do: command(rest, Muro.CLI.Init)
@@ -174,6 +182,8 @@ defmodule Muro.CLI do
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
   defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
   defp dispatch(["lower" | rest]), do: command(rest, Muro.CLI.Lower)
+  defp dispatch(["lsp" | rest]), do: command(rest, Muro.CLI.Lsp)
+  defp dispatch(["words" | rest]), do: command(rest, Muro.CLI.Words)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -193,6 +203,7 @@ defmodule Muro.CLI do
   defp help_command([name])
        when name in [
               "check",
+              "run",
               "emit",
               "gen",
               "init",
@@ -202,6 +213,8 @@ defmodule Muro.CLI do
               "fill",
               "trace",
               "lower",
+              "lsp",
+              "words",
               "ui"
             ] do
     shown(module(name).help())
@@ -212,6 +225,7 @@ defmodule Muro.CLI do
   end
 
   defp module("check"), do: Muro.CLI.Check
+  defp module("run"), do: Muro.CLI.Run
   defp module("emit"), do: Muro.CLI.Emit
   defp module("gen"), do: Muro.CLI.Gen
   defp module("init"), do: Muro.CLI.Init
@@ -221,6 +235,8 @@ defmodule Muro.CLI do
   defp module("fill"), do: Muro.CLI.Fill
   defp module("trace"), do: Muro.CLI.Trace
   defp module("lower"), do: Muro.CLI.Lower
+  defp module("lsp"), do: Muro.CLI.Lsp
+  defp module("words"), do: Muro.CLI.Words
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -269,7 +285,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|emit|mutate|synth|fill|trace|lower)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lower|lsp|words)\b/,
       message,
       "muro \\1"
     )
@@ -280,8 +296,11 @@ defmodule Muro.CLI do
   defp version_result, do: {:ok, "Muro v#{Mix.Tasks.Muro.version()}\n", ""}
 
   # The update notice goes to stderr after the command has finished,
-  # and only in the executable. It never changes the status.
-  defp notified(status) do
+  # and only in the executable. It never changes the status. Skip it for
+  # `lsp` so server shutdown never stalls on a network request.
+  defp notified(status, ["lsp" | _]), do: status
+
+  defp notified(status, _args) do
     Muro.UpdateCheck.notify()
     status
   end

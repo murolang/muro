@@ -57,9 +57,11 @@ defmodule Muro.Emit.Helpers.Scan do
     elixir = scan(mod, Path.expand("../emit.ex", dir))
     repr = scan(mod, Path.expand("../repr.ex", dir))
     {fsm_child, fsm} = fsm(mod, Path.join(dir, "fsm.ex"))
+    order = order_helpers(fsm)
 
     runs =
       fsm
+      |> MapSet.union(order)
       |> MapSet.union(nif)
       |> MapSet.union(elixir)
       |> MapSet.union(repr)
@@ -68,6 +70,7 @@ defmodule Muro.Emit.Helpers.Scan do
       otp: otp,
       fsm: fsm,
       fsm_child: fsm_child,
+      order: order,
       exunit: exunit,
       nif: nif,
       node: node,
@@ -98,6 +101,25 @@ defmodule Muro.Emit.Helpers.Scan do
       |> Enum.split_with(&child_heredoc?/1)
 
     {bodies(child), bodies(parent)}
+  end
+
+  @order_public MapSet.new(~w(
+    init step down done? expected trace
+    g_init g_step g_done? g_expected g_trace
+    cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace
+    host
+  ))
+
+  defp order_helpers(fsm) do
+    fsm
+    |> Enum.flat_map(fn
+      "muro_fsm_" <> rest ->
+        if MapSet.member?(@order_public, rest), do: [], else: ["muro_order_" <> rest]
+
+      _other ->
+        []
+    end)
+    |> MapSet.new()
   end
 
   defp bodies(chunks) do
@@ -143,6 +165,7 @@ defmodule Muro.Emit.Helpers do
   def otp, do: @sets.otp
   def fsm, do: @sets.fsm
   def fsm_child, do: @sets.fsm_child
+  def order, do: @sets.order
   def exunit, do: @sets.exunit
   def nif, do: @sets.nif
   def node, do: @sets.node

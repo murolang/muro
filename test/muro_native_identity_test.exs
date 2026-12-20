@@ -25,7 +25,7 @@ defmodule Muro.NativeIdentityTest do
       assert {:ok, zg} = Muro.Emit.Zig.render(book, stem)
       assert File.read!(Path.join(dir, stem <> ".zig")) == zg
 
-      elixir = Muro.Emit.emit_module(Module.concat([Macro.camelize(stem)]), book)
+      elixir = Muro.Emit.emit_module(Module.concat([Macro.camelize(stem)]), book, path: path)
       assert File.read!(Path.join(dir, stem <> ".ex.golden")) == elixir
 
       assert {:ok, js, dts} = Muro.Emit.JS.render(book, stem, path: path)

@@ -11,7 +11,7 @@ defmodule Muro.Emit.F32Refuse do
   declaration's `:file`. `nil` is not a file, and it does not match
   another `nil`. An imported declaration carries only its own file.
 
-  `c`, `rust`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `nif`
+  `c`, `rust`, `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `nif`
   refuse a run that is not carried. The message is `line/2`. A carried
   run is dropped and `banner/2` keeps the same text as a comment.
   `elixir` and `asm` omit the run in that comment even when it is not
@@ -29,7 +29,7 @@ defmodule Muro.Emit.F32Refuse do
 
   alias Muro.Ast
 
-  @kinds [:c, :rust, :zig, :js, :go, :lean, :haskell, :v, :elixir, :asm, :nif]
+  @kinds [:c, :rust, :rattle, :zig, :js, :go, :lean, :haskell, :v, :elixir, :asm, :nif]
 
   @carried [:session, :choreography, :family, :data, :repr]
 
@@ -156,7 +156,7 @@ defmodule Muro.Emit.F32Refuse do
     Enum.map_join(notes, "\n", &comment(kind, &1)) <> "\n"
   end
 
-  defp prefix(kind) when kind in [:c, :rust, :zig, :js, :elixir, :nif], do: "c:"
+  defp prefix(kind) when kind in [:c, :rust, :rattle, :zig, :js, :elixir, :nif], do: "c:"
   defp prefix(:go), do: "go: "
   defp prefix(:lean), do: "lean: "
   defp prefix(:v), do: "v: "
@@ -166,7 +166,10 @@ defmodule Muro.Emit.F32Refuse do
 
   defp comment(:c, pair), do: "/* #{line(:c, pair)} */"
   defp comment(:nif, pair), do: comment(:c, pair)
-  defp comment(kind, pair) when kind in [:rust, :zig, :js, :go, :v], do: "// #{line(kind, pair)}"
+
+  defp comment(kind, pair) when kind in [:rust, :rattle, :zig, :js, :go, :v],
+    do: "// #{line(kind, pair)}"
+
   defp comment(:elixir, pair), do: "# #{line(:elixir, pair)}"
   defp comment(kind, pair) when kind in [:lean, :haskell], do: "-- #{line(kind, pair)}"
   defp comment(:asm, pair), do: "@ #{line(:asm, pair)}"

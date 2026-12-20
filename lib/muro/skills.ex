@@ -62,7 +62,7 @@ defmodule Muro.Skills do
   @begin "<!-- muro:begin -->"
   @close "<!-- muro:end -->"
 
-  @backends ~w(elixir c rust zig asm otp js python go v haskell bend mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid wgsl)
+  @backends ~w(elixir c rust rattle zig asm otp js python go v haskell bend mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid wgsl)
 
   @skill_order [:book, :check, :emit, :gen, :synth, :contracts]
 
@@ -80,7 +80,7 @@ defmodule Muro.Skills do
     emit: %{
       source: :for_agents,
       description:
-        "Emit a checked Muro book to elixir, c, rust, zig, asm, otp, js, python, go, v, haskell, bend, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
+        "Emit a checked Muro book to elixir, c, rust, rattle, zig, asm, otp, js, python, go, v, haskell, bend, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
     },
     gen: %{
       source: :gen,
@@ -273,6 +273,7 @@ defmodule Muro.Skills do
     muro check
     muro check a.muro b.muro
     muro check --fuel 20000 path.muro
+    muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
     muro emit path.muro
     muro gen
     muro gen --check
@@ -291,6 +292,7 @@ defmodule Muro.Skills do
     muro check
     muro check a.muro b.muro
     muro check --fuel 20000 path.muro
+    muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
     muro emit path.muro --backend #{backend_cli(backend)}
     muro gen
     muro gen --check
@@ -313,6 +315,7 @@ defmodule Muro.Skills do
 
   defp example(:c), do: "nats"
   defp example(:rust), do: "nats"
+  defp example(:rattle), do: "nats"
   defp example(:asm), do: "half_ok"
   defp example(:fsm), do: "meet"
   defp example(:otp), do: "meet"

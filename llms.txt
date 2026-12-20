@@ -4,7 +4,7 @@
 > Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-Current release: 0.28.10.
+Current release: 0.28.22.
 
 ## Use muro when
 
@@ -15,18 +15,21 @@ Current release: 0.28.10.
 ## Core loop
 
 - Copy syntax from the files in `examples/`, not from memory. Every binder and every motive is written out.
-- Install the binary: `mise use -g github:murolang/muro@0.28.10`. It carries its own Erlang runtime.
-- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.28.10`. From a checkout: `mix archive.build && mix archive.install muro-0.28.10.ez`. From GitHub: `mix archive.install github murolang/muro`.
-- Hex: `{:muro, "~> 0.28.10"}`.
+- Install the binary: `mise use -g github:murolang/muro@0.28.22`. It carries its own Erlang runtime.
+- Or install the Mix archive: `mix archive.install hex muro`. Pinned: `mix archive.install hex muro 0.28.22`. From a checkout: `mix archive.build && mix archive.install muro-0.28.22.ez`. From GitHub: `mix archive.install github murolang/muro`.
+- Hex: `{:muro, "~> 0.28.22"}`.
 - `muro check path.muro` exits 0 when the file checks. It exits 1 and names each failing definition at `line:col`, in book order. Several paths are checked in one command and printed in the order given. The exit code is 1 when any file is refused. `--fuel` applies to every file. The self-contained executable runs this check and skips Mix startup. `muro check --expect-refused NAME path.muro` exits 0 when that requirement fails and every other declaration checks. `--against PATH` requires the same formula in both books. `muro check --json` writes one JSON document, schema [`muro.check/v1`](https://muro-lang.dev/docs/check-json). `--json` does not combine with `--expect-refused` or `--against`.
 - `out of fuel` is not acceptance and not a type error. Raise `--fuel` and check again.
+- `muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]` checks the book, evaluates one public `run` definition on literal arguments via the emitted Elixir module, and prints its value. `--decimal N` formats rational and interval results to `N` decimal places on the host with exact integer arithmetic, rounding interval bounds outward.
 - `muro emit path.muro --backend <name>` compiles `run` definitions only. Spec and evidence are left out of that output.
 - `muro synth path.muro` searches a version space; exit 0 is the checked homomorphism.
 - `muro fill path.muro --def name` writes one `?` body by search. The checker decides.
 - `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes valid traces. `--limit` defaults to 16 and `--max-steps` defaults to 32.
 - `muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]` lowers a pure total subset of Rust into Muro source so laws stated about the lowered terms can be checked by `muro check` and optionally emitted as Rust tests. Bare integer arithmetic, shifts, casts, mutation, borrows, loops, closures, generics, traits, macros, and async are refused with `line:col` messages.
+- `muro lsp [--fuel N] [--debounce MS]` starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker.
+- `muro words [--json]` lists every reserved and contextual word the parser recognises from `Muro.Words` (`muro.words/v1` JSON with `--json`).
 - `muro mutate path.muro` reports which evidence fails when a `run` definition changes.
-- The archive tasks are `mix muro.check`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+- The archive tasks are `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 - Inside a project that depends on muro, the project's copy runs after `app.start`. Otherwise the archive's copy runs and the host is neither compiled nor started.
 - `mix muro --version` prints the copy that ran. `mix run --no-start` does not see the archive.
 - `mix muro.gen` writes the modules a manifest names. A `[[refused]]` entry is checked and not emitted. `mix muro.gen --check` fails when a committed file and its book disagree, and prints `refused as expected` for a book that fails the requirements it names.
@@ -57,7 +60,7 @@ Current release: 0.28.10.
 - [Reals](https://muro-lang.dev/docs/reals): A design for a computable Real in run and a classical CReal in evidence. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32. The library books are not written yet.
 - [Grammar](https://muro-lang.dev/docs/grammar): The surface grammar the parser implements.
 - [Examples](https://muro-lang.dev/docs/examples): Every file in `examples/` and what it is for.
-- [Host representations](https://muro-lang.dev/docs/repr): A `repr` states the host shape of a data type. Emit writes strict decode and encode. `timestamp`, `timestamp minutes`, and `integer string` are `Nat` shapes. An evidence field `Le a b` from `std:le.muro`, each end a numeral or an earlier `Nat` field (both ends may be earlier fields), is checked by decode and dropped by encode.
+- [Host representations](https://muro-lang.dev/docs/repr): A `repr` states the host shape of a data type. Emit writes strict decode and encode. `string`, `timestamp`, `timestamp minutes`, and `integer string` are built-in shapes. Non-erased and erased evidence fields (`Le`, nullable `match`, disjunctions, and `String` text constraints) are checked by decode (reporting constructor, field index, and field name) and dropped by encode; mixed numeric scales in `Le` are refused at check time.
 
 ## Protocols
 
@@ -68,13 +71,14 @@ Current release: 0.28.10.
 
 ## Backends
 
-- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, Bend, WGSL, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
+- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Rattle, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, Bend, WGSL, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
 - [GPU](https://muro-lang.dev/docs/gpu): `std:gpu.muro` and `--backend wgsl`. The U32 and U8 fragment, and F32 element kernels, are WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment. `wlaw` supplies the U32 monoids. There is no float monoid.
 - [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), run functions, streams, a jump into another session, a case on a run, and a book of data alone, as one Go file.
 - [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is rfl, which the Lean kernel checks. That check is the host kernel, not a proof that Muro emit is correct. A small finite machine has a decide theorem of the same kind.
 - [Haskell](https://muro-lang.dev/docs/haskell): Data types and run functions as one Safe Haskell module. Nat is Natural. A guarded stream is a lazy tail. Strict bindings elsewhere. Erased arguments are omitted. A session is a phantom channel the host drives. `--haskell-linear` emits a `%1` arrow for a linear binder. A choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused.
 - [V](https://muro-lang.dev/docs/v): Data, runs, and a session step function as one V module. Nat is a checked u64. A slice shares its bytes. A choreography, a keyed family, and a temporal formula are refused.
 - [Bend](https://muro-lang.dev/docs/bend): Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. bend --check-only accepting the file is Bend's checker, not a proof that Muro emit is correct. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
+- [Rattle](https://muro-lang.dev/docs/rattle): Data, runs, streams, linear session steps, and linear choreography role machines as one Rattle (`.rt`) module, mirroring the Rust backend without unchecked arithmetic, raw slice indexing, or narrowing `as` casts. `--contracts` adds `#[total]` and AnTT `requires` / `ensures` blocks; `--out DIR` scaffolds a Bazel and AnTT crate. Rattle and AnTT checking the file is Rattle's checker, not a proof that Muro emit is correct.
 - [MBI images](https://muro-lang.dev/docs/mbi): `muro emit --backend mbi` writes one graded run as a `.mbi` image. muro-beam loads it and checks it again.
 - [Closed equations as tests](https://muro-lang.dev/docs/exunit): A book's closed equations become one ExUnit module. The tests call an implementation the host names.
 - [Python](https://muro-lang.dev/docs/python): Run definitions as one Python module a host can call, plus a `.pyi` stub. Values match the pytest literals. The file name is the stem pytest imports, or `<name>_muro` when that name is a standard-library module or a hard keyword. A self-tail call is a loop, and other named recursion is a trampoline. A repr writes decode and encode. Evidence is `None`. `map_of` is a dict. `interned string`, `timestamp`, `timestamp minutes`, and `integer string` use the same codecs, and the `.pyi` types them.
@@ -89,7 +93,9 @@ Current release: 0.28.10.
 - [Fill](https://muro-lang.dev/docs/fill): `mix muro.fill` writes one definition body by search. The checker decides.
 - [Traces](https://muro-lang.dev/docs/trace): `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces.
 - [Lowering Rust](https://muro-lang.dev/docs/lower-rust): `muro lower --from rust` lowers a pure total subset of Rust into Muro source so laws about the lowered terms are checked by `muro check` and optionally emitted as Rust tests.
+- [Run](https://muro-lang.dev/docs/run): `muro run` checks a book, evaluates one public `run` definition on literal arguments, and prints its value (`--decimal N` rounds interval bounds outward).
 - [Check JSON](https://muro-lang.dev/docs/check-json): `muro check --json` writes one JSON document. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A definition may include `doc`, `equation`, and `refutes`. Each file also has a `docs` list.
+- [Language server](https://muro-lang.dev/docs/lsp): `muro lsp` starts a stdio Language Server Protocol server providing diagnostics, hover, document symbols, and go to definition.
 - [Mutation](https://muro-lang.dev/docs/mutate): `mix muro.mutate` reports which evidence fails when a `run` definition changes.
 - [Visual explorer](https://muro-lang.dev/docs/explorer): `muro_visor` draws a checked book. The compiler does not start the explorer.
 - [Committed modules](https://muro-lang.dev/docs/gen): A manifest names each book and target. `mix muro.gen` writes them. `--check` fails when the file and the book disagree. A `[[refused]]` entry names a book that must fail the requirements in `breaks`. Nothing is emitted for it.
