@@ -102,6 +102,7 @@ defmodule Muro.Emit.Go.Repr do
   defp extra_codec?({:timestamp}), do: true
   defp extra_codec?({:timestamp_minutes}), do: true
   defp extra_codec?({:integer_string}), do: true
+  defp extra_codec?({:str}), do: true
   defp extra_codec?({:with_le, _, _}), do: true
   defp extra_codec?(t) when is_tuple(t), do: extra_codec?(Tuple.to_list(t))
   defp extra_codec?(t) when is_list(t), do: Enum.any?(t, &extra_codec?/1)
@@ -169,7 +170,13 @@ defmodule Muro.Emit.Go.Repr do
         {pub_enc, used} = Name.claim("Encode" <> base, used)
         {dec, used} = Name.claim("muroReprDec" <> base, used)
         {enc, used} = Name.claim("muroReprEnc" <> base, used)
-        lay = if Map.has_key?(data, d.name), do: {:data, d.name, []}, else: :nat
+
+        lay =
+          cond do
+            Map.has_key?(data, d.name) -> {:data, d.name, []}
+            d.name == "String" -> :string
+            true -> :nat
+          end
 
         row = %{
           name: d.name,
@@ -402,15 +409,15 @@ defmodule Muro.Emit.Go.Repr do
       "}"
     ]
 
-    checks = le_checks(c, ctor, layout, [])
-    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [], layout)}, nil"], n}
+    {checks, ev_exprs, n} = le_checks(c, lay, ctor, layout, [], [], n)
+    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [], ev_exprs, layout)}, nil"], n}
   end
 
   defp dec_body(c, {:with_le, {tag, ctor, inner}, layout}, lay, n) when tag in [:wrap, :unwrap] do
     [flay] = host_flays(c, lay, ctor, layout)
     {lines, v, n} = dec(c, inner, flay, "value", "path", n)
-    checks = le_checks(c, ctor, layout, [v])
-    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [v], layout)}, nil"], n}
+    {checks, ev_exprs, n} = le_checks(c, lay, ctor, layout, [v], [flay], n)
+    {lines ++ checks ++ ["return #{ctor_lit_le(c, lay, ctor, [v], ev_exprs, layout)}, nil"], n}
   end
 
   defp dec_body(c, {:with_le, {:tuple, ctor, comps}, layout}, lay, n),
@@ -503,13 +510,12 @@ defmodule Muro.Emit.Go.Repr do
           {lines ++ ["#{p} := muroReprAt(path, #{i})" | l], vars ++ [v], flays, n}
       end)
 
-    checks = if(le == nil, do: [], else: le_checks(c, ctor, le, vars))
-
-    ret =
+    {checks, ret, n} =
       if le == nil do
-        ctor_lit(c, lay, ctor, vars)
+        {[], ctor_lit(c, lay, ctor, vars), n}
       else
-        ctor_lit_le(c, lay, ctor, vars, le)
+        {ch, ev_exprs, n1} = le_checks(c, lay, ctor, le, vars, flays, n)
+        {ch, ctor_lit_le(c, lay, ctor, vars, ev_exprs, le), n1}
       end
 
     {head ++ lines ++ checks ++ ["return #{ret}, nil"], n}
@@ -586,13 +592,12 @@ defmodule Muro.Emit.Go.Repr do
         ]
       end
 
-    checks = if(le == nil, do: [], else: le_checks(c, ctor, le, vars))
-
-    ret =
+    {checks, ret, n} =
       if le == nil do
-        ctor_lit(c, lay, ctor, vars)
+        {[], ctor_lit(c, lay, ctor, vars), n}
       else
-        ctor_lit_le(c, lay, ctor, vars, le)
+        {ch, ev_exprs, n1} = le_checks(c, lay, ctor, le, vars, flays, n)
+        {ch, ctor_lit_le(c, lay, ctor, vars, ev_exprs, le), n1}
       end
 
     {head ++ lines ++ tail ++ checks ++ ["return #{ret}, nil"], n}
@@ -659,6 +664,8 @@ defmodule Muro.Emit.Go.Repr do
        "}"
      ], v, n + 1}
   end
+
+  defp dec(_c, {:str}, _lay, src, path, n), do: dec_call("muroReprDecStr", src, path, n)
 
   defp dec(_c, {:timestamp}, _lay, src, path, n),
     do: dec_call("muroReprDecTimestamp", src, path, n)
@@ -999,6 +1006,9 @@ defmodule Muro.Emit.Go.Repr do
       {:nat} ->
         "muroReprIsInt(value)"
 
+      {:str} ->
+        "muroReprIsStr(value, nil)"
+
       {:timestamp} ->
         "muroReprIsStr(value, nil)"
 
@@ -1088,6 +1098,7 @@ defmodule Muro.Emit.Go.Repr do
   end
 
   defp enc_body(_c, {:nat}, :nat), do: ["return muroReprEncNat(value)"]
+  defp enc_body(_c, {:str}, :string), do: ["return muroReprEncStr(value)"]
 
   defp enc_body(c, {:with_le, _, _} = codec, lay),
     do: type_switch([enc_clause(c, codec, lay)], "value") ++ ["return nil, muroReprBad()"]
@@ -1216,6 +1227,7 @@ defmodule Muro.Emit.Go.Repr do
 
   # Lines that encode `src` into a fresh `any` variable.
   defp enc(_c, {:nat}, _lay, src, n), do: enc_call("muroReprEncNat", src, n)
+  defp enc(_c, {:str}, _lay, src, n), do: enc_call("muroReprEncStr", src, n)
   defp enc(_c, {:timestamp}, _lay, src, n), do: enc_call("muroReprEncTimestamp", src, n)
 
   defp enc(_c, {:timestamp_minutes}, _lay, src, n),
@@ -1512,14 +1524,15 @@ defmodule Muro.Emit.Go.Repr do
     "#{info.struct}#{targs(c, lay)}{#{fields}}"
   end
 
-  # Host expressions are in host-slot order. An evidence field is nil, so a
-  # `Le` in the middle does not take the next host value.
-  #
-  # `layout` has one entry per non-erased field, in declaration order, and
-  # `info.fields` lists the same non-erased fields in the same order. The two
-  # are paired by position. `f.index` counts the whole telescope, erased
-  # binders included, so it is not a position in `layout`.
-  defp ctor_lit_le(c, lay, ctor, exprs, layout) do
+  defp runtime_layout(layout) do
+    Enum.reject(layout, &match?({:check, _, _, true, _}, &1))
+  end
+
+  # Host expressions are in host-slot order. Non-erased evidence fields get
+  # `nil` (for `Le`) or the computed proof expression (e.g. `OrLeft`/`OrRight`).
+  # Erased constraints are omitted from `runtime_layout(layout)` so it pairs
+  # 1-to-1 with Go's `info.fields`.
+  defp ctor_lit_le(c, lay, ctor, exprs, ev_exprs, layout) do
     info = ctor_info(c, lay, ctor)
 
     fields =
@@ -1529,6 +1542,7 @@ defmodule Muro.Emit.Go.Repr do
         expr =
           case slot do
             {:host, i} -> Enum.at(exprs, i)
+            {:check, idx, _, false, _} -> Map.get(ev_exprs, idx, "nil")
             _ -> "nil"
           end
 
@@ -1551,16 +1565,16 @@ defmodule Muro.Emit.Go.Repr do
     |> Enum.map(&elem(&1, 1))
   end
 
-  # Pairs each non-erased field with its `layout` entry. A length mismatch
-  # would mean the two lists disagree about the constructor, so it raises
-  # instead of silently dropping a field.
+  # Pairs each non-erased Go struct field with its non-erased `layout` entry.
   defp slots(fields, layout) do
-    if length(fields) != length(layout) do
+    rt = runtime_layout(layout)
+
+    if length(fields) != length(rt) do
       raise ArgumentError,
-            "go repr: constructor has #{length(fields)} fields but its layout has #{length(layout)} slots"
+            "go repr: constructor has #{length(fields)} fields but its layout has #{length(rt)} slots"
     end
 
-    Enum.zip(fields, layout)
+    Enum.zip(fields, rt)
   end
 
   defp host_flays(c, {:data, name, args} = lay, ctor, layout) do
@@ -1573,32 +1587,176 @@ defmodule Muro.Emit.Go.Repr do
     Enum.map(host_ordered(c, lay, ctor, layout), & &1.go)
   end
 
-  defp le_checks(c, ctor, layout, vars) do
-    Enum.flat_map(layout, fn
-      {:le, idx, left, right} ->
-        [
-          "if e := muroReprLe(path, #{lit_go(c, ctor)}, #{idx}, #{le_go(left, vars)}, #{le_go(right, vars)}); e != nil {",
+  defp check_field_lays(c, {:data, name, args} = lay, ctor, layout) do
+    info = ctor_info(c, lay, ctor)
+
+    info.fields
+    |> slots(layout)
+    |> Enum.reduce(%{}, fn
+      {f, {:check, idx, _, false, _}}, acc ->
+        Map.put(acc, idx, Pure.inst(c.env, name, args, f.lay))
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp le_checks(c, lay, ctor, layout, vars, flays, n) do
+    c_lays = check_field_lays(c, lay, ctor, layout)
+
+    Enum.reduce(layout, {[], %{}, n}, fn
+      {:check, idx, name, _erased?, {:le, left, right}}, {lines, evs, n} ->
+        l = [
+          "if e := muroReprLe(path, #{lit_go(c, ctor)}, #{idx}, #{lit_go(c, name)}, #{go_nat_end(left, vars)}, #{go_nat_end(right, vars)}); e != nil {",
           "\treturn nil, e",
           "}"
         ]
 
-      _ ->
-        []
+        {lines ++ l, evs, n}
+
+      {:check, idx, name, erased?, constraint}, {lines, evs, n} ->
+        flay = if erased?, do: :opaque, else: Map.get(c_lays, idx, :opaque)
+        ret_ty = go_type(c, flay)
+        cv = "c#{n}"
+        cok = "cok#{n}"
+        lhs = if erased?, do: "_, #{cok}", else: "#{cv}, #{cok}"
+        body = go_constraint_body(c, constraint, flay, vars, flays)
+
+        l =
+          ["#{lhs} := func() (#{ret_ty}, bool) {"] ++
+            ["\tvar _z #{ret_ty}"] ++
+            indent(body) ++
+            [
+              "}()",
+              "if e := muroReprConstraint(path, #{lit_go(c, ctor)}, #{idx}, #{lit_go(c, name)}, #{cok}); e != nil {",
+              "\treturn nil, e",
+              "}"
+            ]
+
+        evs1 = if erased?, do: evs, else: Map.put(evs, idx, cv)
+        {lines ++ l, evs1, n + 1}
+
+      _, acc ->
+        acc
     end)
   end
 
-  defp le_go({:n, n}, _vars) when is_integer(n) and n >= 0 and n <= 9_223_372_036_854_775_807,
-    do: "big.NewInt(#{n})"
+  defp go_constraint_body(_c, :unit, _flay, _vars, _flays), do: ["return _z, true"]
+  defp go_constraint_body(_c, :empty, _flay, _vars, _flays), do: ["return _z, false"]
 
-  defp le_go({:n, n}, _vars) when is_integer(n) and n >= 0 do
+  defp go_constraint_body(_c, {:le, left, right}, _flay, vars, _flays) do
+    ["return _z, muroReprCheckLe(#{go_nat_end(left, vars)}, #{go_nat_end(right, vars)})"]
+  end
+
+  defp go_constraint_body(_c, {:str_eq, a, b, true}, _flay, vars, _flays) do
+    ["return _z, #{go_str_end(a, vars)} == #{go_str_end(b, vars)}"]
+  end
+
+  defp go_constraint_body(_c, {:str_eq, a, b, false}, _flay, vars, _flays) do
+    ["return _z, #{go_str_end(a, vars)} != #{go_str_end(b, vars)}"]
+  end
+
+  defp go_constraint_body(_c, {:str_prefix, ref, pfx, true}, _flay, vars, _flays) do
+    ["return _z, strings.HasPrefix(#{go_ref(ref, vars)}, #{golit(pfx)})"]
+  end
+
+  defp go_constraint_body(_c, {:str_prefix, ref, pfx, false}, _flay, vars, _flays) do
+    ["return _z, !strings.HasPrefix(#{go_ref(ref, vars)}, #{golit(pfx)})"]
+  end
+
+  defp go_constraint_body(
+         c,
+         {:maybe, {:host, hi}, nothing_c, just_c, local_id, cn, cj},
+         flay,
+         vars,
+         flays
+       ) do
+    mlay = Enum.at(flays, hi)
+    [jf] = field_names(c, mlay, just_c)
+    bn = go_constraint_body(c, cn, flay, vars, flays)
+    bj = go_constraint_body(c, cj, flay, vars, flays)
+
+    [
+      "switch mv := #{Enum.at(vars, hi)}.(type) {",
+      "case #{ctor_ty(c, mlay, nothing_c)}:"
+    ] ++
+      indent(bn) ++
+      [
+        "case #{ctor_ty(c, mlay, just_c)}:",
+        "\tl#{local_id} := mv.#{jf}",
+        "\t_ = l#{local_id}"
+      ] ++
+      indent(bj) ++
+      [
+        "default:",
+        "\treturn _z, false",
+        "}"
+      ]
+  end
+
+  defp go_constraint_body(c, {:or, lc, rc, ca, cb}, flay, vars, flays) do
+    {la, lb, build_l, build_r} =
+      case flay do
+        {:data, _name, [a, b]} ->
+          {a, b, fn v -> ctor_lit(c, flay, lc, [v]) end, fn v -> ctor_lit(c, flay, rc, [v]) end}
+
+        _ ->
+          {:opaque, :opaque, fn _ -> "_z" end, fn _ -> "_z" end}
+      end
+
+    ty_a = go_type(c, la)
+    ty_b = go_type(c, lb)
+    ba = go_constraint_body(c, ca, la, vars, flays)
+    bb = go_constraint_body(c, cb, lb, vars, flays)
+
+    [
+      "if _va, _oka := func() (#{ty_a}, bool) {",
+      "\tvar _z #{ty_a}"
+    ] ++
+      indent(ba) ++
+      [
+        "}(); _oka {",
+        "\t_ = _va",
+        "\treturn #{build_l.("_va")}, true",
+        "}",
+        "if _vb, _okb := func() (#{ty_b}, bool) {",
+        "\tvar _z #{ty_b}"
+      ] ++
+      indent(bb) ++
+      [
+        "}(); _okb {",
+        "\t_ = _vb",
+        "\treturn #{build_r.("_vb")}, true",
+        "}",
+        "return _z, false"
+      ]
+  end
+
+  defp go_ref({:host, i}, vars), do: Enum.at(vars, i)
+  defp go_ref({:local, id}, _vars), do: "l#{id}"
+
+  defp go_nat_end({:n, n}, _vars)
+       when is_integer(n) and n >= 0 and n <= 9_223_372_036_854_775_807,
+       do: "big.NewInt(#{n})"
+
+  defp go_nat_end({:n, n}, _vars) when is_integer(n) and n >= 0 do
     "func() *big.Int { n, _ := new(big.Int).SetString(\"#{n}\", 10); return n }()"
   end
 
-  defp le_go({:f, i}, vars) when is_integer(i), do: Enum.at(vars, i)
+  defp go_nat_end({:v, ref}, vars), do: go_ref(ref, vars)
 
-  defp le_go({:f, i, k}, vars) when is_integer(i) and is_integer(k) and k > 0 do
-    "new(big.Int).Add(#{Enum.at(vars, i)}, #{le_go({:n, k}, [])})"
+  defp go_nat_end({:v, ref, k}, vars) when is_integer(k) and k > 0 do
+    "new(big.Int).Add(#{go_ref(ref, vars)}, #{go_nat_end({:n, k}, [])})"
   end
+
+  defp go_nat_end({:slen, ref}, vars), do: "muroReprStrLen(#{go_ref(ref, vars)})"
+
+  defp go_nat_end({:slen, ref, k}, vars) when is_integer(k) and k > 0 do
+    "new(big.Int).Add(muroReprStrLen(#{go_ref(ref, vars)}), #{go_nat_end({:n, k}, [])})"
+  end
+
+  defp go_str_end({:lit, bin}, _vars), do: golit(bin)
+  defp go_str_end({:v, ref}, vars), do: go_ref(ref, vars)
 
   defp field_lays(c, {:data, name, args} = lay, ctor) do
     info = ctor_info(c, lay, ctor)

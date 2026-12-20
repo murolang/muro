@@ -193,39 +193,39 @@ defmodule Muro.EmitGoReprTest do
     {src, _} = go_src!("suc.muro", suc_le_book())
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("box"\), 1, big\.NewInt\(1\), v\d+\)/
+             ~r/muroReprLe\(path, ReprAtom\("box"\), 1, "p", big\.NewInt\(1\), v\d+\)/
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("right"\), 1, v\d+, big\.NewInt\(2\)\)/
+             ~r/muroReprLe\(path, ReprAtom\("right"\), 1, "p", v\d+, big\.NewInt\(2\)\)/
 
     assert src =~
-             ~s|muroReprLe(path, ReprAtom("lead"), 0, big.NewInt(2), big.NewInt(1))|
+             ~s|muroReprLe(path, ReprAtom("lead"), 0, "bad", big.NewInt(2), big.NewInt(1))|
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("two"\), 1, big\.NewInt\(1\), v\d+\)/
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 1, "lo", big\.NewInt\(1\), v\d+\)/
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("two"\), 2, v\d+, big\.NewInt\(7\)\)/
+             ~r/muroReprLe\(path, ReprAtom\("two"\), 2, "hi", v\d+, big\.NewInt\(7\)\)/
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("gate"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(4\)\)/
+             ~r/muroReprLe\(path, ReprAtom\("gate"\), 1, "p", new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(4\)\)/
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("both"\), 1, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(6\)\)/
+             ~r/muroReprLe\(path, ReprAtom\("both"\), 1, "p", new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(6\)\)/
 
     assert src =~
-             ~r/muroReprLe\(path, ReprAtom\("lh"\), 2, new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(3\)\)/
+             ~r/muroReprLe\(path, ReprAtom\("lh"\), 2, "p", new\(big\.Int\)\.Add\(v\d+, big\.NewInt\(1\)\), big\.NewInt\(3\)\)/
   end
 
   test "std Le of two earlier Nat fields is evidence in the Go codec" do
     {src, _} = go_src!("span.muro", span_le_book())
-    assert src =~ ~s|muroReprLe(path, ReprAtom("span"), 2, v2, v4)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("rev"), 2, v4, v2)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("same"), 1, v0, v0)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 3, v2, v4)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 4, v4, v6)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 2, v2, v4)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("band"), 2, v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("span"), 2, "ord", v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rev"), 2, "ord", v4, v2)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("same"), 1, "ord", v0, v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 3, "ab", v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("chain"), 4, "bc", v4, v6)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 2, "ord", v2, v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("band"), 2, "ord", v2, v4)|
     assert src =~ "SpanSpan{Lo: v2, Hi: v4, Ord: nil}"
     assert src =~ ~s|map[string]any{"lo": w0, "hi": w1}|
   end
@@ -236,9 +236,9 @@ defmodule Muro.EmitGoReprTest do
     assert src =~ "return BoxMk{N: v0, Ok: nil}, nil"
     assert src =~ "return RecRec{N: v2, M: v4, Ok: nil}, nil"
     assert src =~ "return TupTup{X: v2, Ok: nil, Y: v4}, nil"
-    assert src =~ ~s|muroReprLe(path, ReprAtom("mk"), 1, big.NewInt(1), v0)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("rec"), 2, big.NewInt(1), v4)|
-    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 1, v2, big.NewInt(5))|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("mk"), 1, "ok", big.NewInt(1), v0)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("rec"), 2, "ok", big.NewInt(1), v4)|
+    assert src =~ ~s|muroReprLe(path, ReprAtom("tup"), 1, "ok", v2, big.NewInt(5))|
     assert src =~ "w0, e0 := muroReprEncNat(x.N)"
   end
 

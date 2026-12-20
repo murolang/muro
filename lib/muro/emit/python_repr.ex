@@ -394,6 +394,7 @@ defmodule Muro.Emit.Python.Repr do
   defp arm_dec(other, plans), do: dec_stmts(other, plans)
 
   defp dec_expr({:nat}, v, p, t, _plans), do: "muro_repr_decode_nat(#{v}, #{p}, #{t})"
+  defp dec_expr({:str}, v, p, t, _plans), do: "muro_repr_decode_str(#{v}, #{p}, #{t})"
   defp dec_expr({:bool}, v, p, t, _plans), do: "muro_repr_decode_bool(#{v}, #{p}, #{t})"
   defp dec_expr({:call, fun}, v, p, t, _plans), do: "muro_repr_dec_#{fun}(#{v}, #{p}, #{t})"
 
@@ -607,6 +608,7 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp enc_expr({:nat}, v, _t, _plans), do: "muro_repr_encode_nat(#{v})"
+  defp enc_expr({:str}, v, _t, _plans), do: "muro_repr_encode_str(#{v})"
   defp enc_expr({:bool}, v, _t, _plans), do: "muro_repr_encode_bool(#{v})"
   defp enc_expr({:call, fun}, v, t, _plans), do: "muro_repr_enc_#{fun}(#{v}, #{t})"
   defp enc_expr({:else, inner, _}, v, t, plans), do: enc_expr(inner, v, t, plans)
@@ -670,6 +672,9 @@ defmodule Muro.Emit.Python.Repr do
 
   defp class_guard({:nat}, _plans, _seen),
     do: "(#{ty()}(value) is #{al("int")})"
+
+  defp class_guard({:str}, _plans, _seen),
+    do: "(#{ty()}(value) is #{al("str")})"
 
   defp class_guard({:const, lit, _}, _plans, _seen), do: "(#{lit_guard(lit)})"
   defp class_guard({:else, inner, _}, plans, seen), do: class_guard(inner, plans, seen)
@@ -829,11 +834,15 @@ defmodule Muro.Emit.Python.Repr do
   defp arm_ctor({:with_le, inner, _}), do: arm_ctor(inner)
   defp arm_ctor(_other), do: throw({:py_repr, "repr form"})
 
+  defp runtime_layout(layout) do
+    Enum.reject(layout, &match?({:check, _, _, true, _}, &1))
+  end
+
   # The host decoder is a nested function so its assignments stay local.
   # `value`, `path`, and `table` are parameters: a body that rebinds
   # `table` would otherwise treat the outer name as local and fail on
-  # the first read. Evidence is `None`. The check uses the declaration
-  # index. The first failing bound is the one returned.
+  # the first read. Evidence is `None` (or `(lc, p)`/`(rc, p)` for `Or`).
+  # Erased constraints are checked without adding a tuple slot.
   defp le_dec(inner, layout, plans) do
     ctor = arm_ctor(inner)
     host_n = Enum.count(layout, &match?({:host, _}, &1))
@@ -847,29 +856,38 @@ defmodule Muro.Emit.Python.Repr do
         end)
       end
 
-    checks =
-      layout
-      |> Enum.flat_map(fn
-        {:le, idx, left, right} ->
-          [
+    {checks_list, fields, _ci} =
+      Enum.reduce(layout, {[], [], 0}, fn
+        {:host, i}, {ch, fl, ci} ->
+          {ch, fl ++ ["f#{i}"], ci}
+
+        {:check, idx, name, erased?, {:le, left, right}}, {ch, fl, ci} ->
+          code =
             """
-            denied = muro_repr_le(path, #{tag_lit(ctor)}, #{idx}, #{py_le(left)}, #{py_le(right)})
+            denied = muro_repr_le(path, #{tag_lit(ctor)}, #{idx}, #{py_nat_end(left)}, #{py_nat_end(right)}, #{py_opt_str(name)})
             if denied is not None:
                 return denied
             """
             |> String.trim()
-          ]
 
-        _ ->
-          []
-      end)
-      |> Enum.join("\n")
+          fl1 = if erased?, do: fl, else: fl ++ ["None"]
+          {ch ++ [code], fl1, ci + 1}
 
-    fields =
-      Enum.map(layout, fn
-        {:host, i} -> "f#{i}"
-        {:le, _, _, _} -> "None"
+        {:check, idx, name, erased?, constraint}, {ch, fl, ci} ->
+          code =
+            """
+            c#{ci} = #{py_constraint(constraint)}
+            denied = muro_repr_constraint(path, #{tag_lit(ctor)}, #{idx}, #{py_opt_str(name)}, c#{ci})
+            if denied is not None:
+                return denied
+            """
+            |> String.trim()
+
+          fl1 = if erased?, do: fl, else: fl ++ ["c#{ci}[1]"]
+          {ch ++ [code], fl1, ci + 1}
       end)
+
+    checks = Enum.join(checks_list, "\n")
 
     """
     def muro_repr_host(value, path, table):
@@ -886,11 +904,12 @@ defmodule Muro.Emit.Python.Repr do
 
   defp le_enc(inner, layout, plans) do
     ctor = arm_ctor(inner)
+    rt = runtime_layout(layout)
 
     """
-    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(layout)}):
+    if not muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(rt)}):
         return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
-    #{le_enc_body(inner, layout, plans)}
+    #{le_enc_body(inner, rt, plans)}
     """
     |> String.trim()
   end
@@ -899,19 +918,20 @@ defmodule Muro.Emit.Python.Repr do
   # the host fields, under a fresh `value`. Evidence is not rechecked.
   defp le_enc_arm(inner, layout, plans) do
     ctor = arm_ctor(inner)
+    rt = runtime_layout(layout)
 
     """
-    if muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(layout)}):
-    #{ind(le_enc_body(inner, layout, plans))}
+    if muro_repr_is_ctor(value, #{tag_lit(ctor)}, #{length(rt)}):
+    #{ind(le_enc_body(inner, rt, plans))}
     """
     |> String.trim()
   end
 
-  defp le_enc_body(inner, layout, plans) do
+  defp le_enc_body(inner, rt, plans) do
     ctor = arm_ctor(inner)
 
     host_exprs =
-      layout
+      rt
       |> Enum.with_index()
       |> Enum.flat_map(fn
         {{:host, _}, decl} -> ["muro_repr_field(value, #{decl})"]
@@ -925,13 +945,58 @@ defmodule Muro.Emit.Python.Repr do
     |> String.trim()
   end
 
-  defp py_le({:n, n}) when is_integer(n), do: Integer.to_string(n)
-  defp py_le({:f, i}) when is_integer(i), do: "f#{i}"
+  defp py_opt_str(nil), do: "None"
+  defp py_opt_str(s) when is_binary(s), do: py_str(s)
 
-  defp py_le({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0,
-    do: "(f#{i} + #{k})"
+  defp py_ref({:host, i}), do: "f#{i}"
+  defp py_ref({:local, id}), do: "l#{id}"
 
-  defp py_le(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
+  defp py_nat_end({:n, n}) when is_integer(n), do: Integer.to_string(n)
+  defp py_nat_end({:v, ref}), do: py_ref(ref)
+
+  defp py_nat_end({:v, ref, k}) when is_integer(k) and k > 0,
+    do: "(#{py_ref(ref)} + #{k})"
+
+  defp py_nat_end({:slen, ref}), do: "#{al("len")}(#{py_ref(ref)})"
+
+  defp py_nat_end({:slen, ref, k}) when is_integer(k) and k > 0,
+    do: "(#{al("len")}(#{py_ref(ref)}) + #{k})"
+
+  defp py_nat_end(other), do: throw({:py_repr, "repr form #{inspect(other)}"})
+
+  defp py_str_end({:lit, bin}), do: py_str(bin)
+  defp py_str_end({:v, ref}), do: py_ref(ref)
+
+  defp py_constraint(:unit), do: "(True, None)"
+  defp py_constraint(:empty), do: "None"
+
+  defp py_constraint({:le, left, right}) do
+    "muro_repr_check_le(#{py_nat_end(left)}, #{py_nat_end(right)})"
+  end
+
+  defp py_constraint({:str_eq, a, b, true}) do
+    "((True, None) if #{py_str_end(a)} == #{py_str_end(b)} else None)"
+  end
+
+  defp py_constraint({:str_eq, a, b, false}) do
+    "((True, None) if #{py_str_end(a)} != #{py_str_end(b)} else None)"
+  end
+
+  defp py_constraint({:str_prefix, ref, pfx, true}) do
+    "((True, None) if #{py_ref(ref)}.startswith(#{py_str(pfx)}) else None)"
+  end
+
+  defp py_constraint({:str_prefix, ref, pfx, false}) do
+    "((True, None) if not #{py_ref(ref)}.startswith(#{py_str(pfx)}) else None)"
+  end
+
+  defp py_constraint({:maybe, ref, nothing_c, _just_c, local_id, cn, cj}) do
+    "(#{py_constraint(cn)} if #{py_ref(ref)} == #{tag_lit(nothing_c)} else (lambda l#{local_id}: #{py_constraint(cj)})(#{py_ref(ref)}[1]))"
+  end
+
+  defp py_constraint({:or, lc, rc, ca, cb}) do
+    "muro_repr_check_or(#{tag_lit(lc)}, #{tag_lit(rc)}, lambda: #{py_constraint(ca)}, lambda: #{py_constraint(cb)})"
+  end
 
   defp pack_py({:pair, nil_c, cons}), do: {"lambda k, v: (k, v)", nil_c, cons}
 
@@ -1183,6 +1248,7 @@ defmodule Muro.Emit.Python.Repr do
   defp walk_bad({:interned, _, _}), do: nil
   defp walk_bad({:bool}), do: nil
   defp walk_bad({:nat}), do: nil
+  defp walk_bad({:str}), do: nil
   defp walk_bad({:const, _, _}), do: nil
   defp walk_bad({:call, _}), do: nil
   defp walk_bad({:wrap, _, inner}), do: walk_bad(inner)
@@ -1737,10 +1803,10 @@ defmodule Muro.Emit.Python.Repr do
             i += 1
         return True
 
-    def muro_repr_le(path, ctor, index, a, b):
+    def muro_repr_le(path, ctor, index, a, b, name):
         if #{ty()}(a) is #{al("int")} and #{ty()}(b) is #{al("int")} and a <= b:
             return None
-        return {"error": {"path": path, "reason": {"k": "constraint", "ctor": ctor, "field": index}}}
+        return {"error": {"path": path, "reason": {"k": "constraint", "ctor": ctor, "field": index, "name": name}}}
 
     def muro_repr_term_eq(a, b):
         if #{ty()}(a) is not #{ty()}(b):
@@ -2565,8 +2631,14 @@ defmodule Muro.Emit.Python.Repr do
         ty = Enum.at(hosts, i) || "Any"
         {ts ++ [ty], if(ty == "Any", do: flag_any(acc), else: acc)}
 
-      {:le, _, _, _}, {ts, acc} ->
+      {:check, _, _, true, _}, pair ->
+        pair
+
+      {:check, _, _, false, {:le, _, _}}, {ts, acc} ->
         {ts ++ ["None"], acc}
+
+      {:check, _, _, false, _}, {ts, acc} ->
+        {ts ++ ["Any"], flag_any(acc)}
 
       _, pair ->
         pair
@@ -2619,6 +2691,9 @@ defmodule Muro.Emit.Python.Repr do
     case codec do
       {:nat} ->
         {"int", acc}
+
+      {:str} ->
+        {"str", acc}
 
       {:bool} ->
         {"Literal[\"true\", \"false\"]", flag_literal(acc)}
@@ -2739,6 +2814,9 @@ defmodule Muro.Emit.Python.Repr do
 
       {:nat} ->
         {"int", acc}
+
+      {:str} ->
+        {"str", acc}
 
       {:num, :int, _, _} ->
         {"int", acc}
@@ -2969,6 +3047,7 @@ defmodule Muro.Emit.Python.Repr do
   defp stringish?({:timestamp}, _acc, _seen), do: true
   defp stringish?({:timestamp_minutes}, _acc, _seen), do: true
   defp stringish?({:integer_string}, _acc, _seen), do: true
+  defp stringish?({:str}, _acc, _seen), do: true
   defp stringish?({:interned, _, _}, _acc, _seen), do: true
 
   defp stringish?(_, _acc, _seen), do: false
@@ -3035,6 +3114,7 @@ defmodule Muro.Emit.Python.Repr do
   end
 
   defp shape_walk({:integer_string}, acc), do: MapSet.put(acc, :integer_string)
+  defp shape_walk({:str}, acc), do: MapSet.put(acc, :str)
 
   defp shape_walk({:interned, :nat, _}, acc) do
     acc |> MapSet.put(:interned) |> MapSet.put(:interned_nat)
@@ -3054,7 +3134,22 @@ defmodule Muro.Emit.Python.Repr do
   defp shape_walk({:tuple, _, comps}, acc), do: Enum.reduce(comps, acc, &shape_part/2)
   defp shape_walk({:map, _, _, entries}, acc), do: Enum.reduce(entries, acc, &shape_part/2)
   defp shape_walk({:choice, arms}, acc), do: Enum.reduce(arms, acc, &shape_walk/2)
-  defp shape_walk({:with_le, inner, _}, acc), do: shape_walk(inner, acc)
+
+  defp shape_walk({:with_le, inner, layout}, acc) do
+    acc1 =
+      if Enum.any?(layout, fn
+           {:check, _, _, _, {:le, _, _}} -> false
+           {:check, _, _, _, _} -> true
+           _ -> false
+         end) do
+        MapSet.put(acc, :constraint)
+      else
+        acc
+      end
+
+    shape_walk(inner, acc1)
+  end
+
   defp shape_walk({:map_of, key, val, _}, acc), do: shape_walk(val, shape_walk(key, acc))
   defp shape_walk(_, acc), do: acc
 
@@ -3069,10 +3164,74 @@ defmodule Muro.Emit.Python.Repr do
       if(MapSet.member?(feats, :timestamp), do: timestamp_helpers()),
       if(MapSet.member?(feats, :minutes), do: minutes_helpers()),
       if(MapSet.member?(feats, :integer_string), do: integer_string_helpers()),
-      if(MapSet.member?(feats, :interned), do: interned_helpers(feats))
+      if(MapSet.member?(feats, :str), do: str_helpers(MapSet.member?(feats, :interned))),
+      if(MapSet.member?(feats, :interned), do: interned_helpers(feats)),
+      if(MapSet.member?(feats, :constraint), do: constraint_helpers())
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
+  end
+
+  defp str_helpers(has_interned?) do
+    s = al("str")
+    n = al("len")
+
+    ok_fn =
+      if has_interned? do
+        ""
+      else
+        """
+        def muro_repr_string_ok(value):
+            if #{ty()}(value) is not #{s}:
+                return False
+            i = 0
+            size = #{n}(value)
+            while i < size:
+                c = value[i]
+                if c >= "\\ud800" and c <= "\\udfff":
+                    return False
+                i += 1
+            return True
+
+        """
+      end
+
+    String.trim("""
+    #{ok_fn}def muro_repr_decode_str(value, path, table):
+        if not muro_repr_string_ok(value):
+            return {"error": {"path": path, "reason": {"k": "not_string", "value": value}}}
+        return {"ok": {"value": value, "table": table}}
+
+    def muro_repr_encode_str(value):
+        if not muro_repr_string_ok(value):
+            return {"error": {"path": [], "reason": {"k": "bad_value", "value": value}}}
+        return {"ok": value}
+    """)
+  end
+
+  defp constraint_helpers do
+    i = al("int")
+
+    String.trim("""
+    def muro_repr_constraint(path, ctor, index, name, res):
+        if res is not None:
+            return None
+        return {"error": {"path": path, "reason": {"k": "constraint", "ctor": ctor, "field": index, "name": name}}}
+
+    def muro_repr_check_le(a, b):
+        if #{ty()}(a) is #{i} and #{ty()}(b) is #{i} and a <= b:
+            return (True, None)
+        return None
+
+    def muro_repr_check_or(lc, rc, fa, fb):
+        a = fa()
+        if a is not None:
+            return (True, (lc, a[1]))
+        b = fb()
+        if b is not None:
+            return (True, (rc, b[1]))
+        return None
+    """)
   end
 
   # 253402300799 is 9999-12-31T23:59:59Z. A fraction is kept only when every

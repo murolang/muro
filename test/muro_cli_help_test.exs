@@ -16,6 +16,7 @@ defmodule Muro.CliHelpTest do
     Muro.CLI.Fill,
     Muro.CLI.Trace,
     Muro.CLI.Lsp,
+    Muro.CLI.Words,
     Muro.CLI.Ui
   ]
 
@@ -32,6 +33,7 @@ defmodule Muro.CliHelpTest do
     "fill",
     "trace",
     "lsp",
+    "words",
     "ui"
   ]
 
@@ -389,6 +391,7 @@ defmodule Muro.CliHelpTest do
           {["fill", "--nope"], "--nope"},
           {["trace", "--nope"], "--nope"},
           {["lsp", "--nope"], "--nope"},
+          {["words", "--nope"], "--nope"},
           {["ui", "--nope"], "--nope"},
           {["check", "--fuel"], "--fuel"}
         ] do
@@ -405,7 +408,8 @@ defmodule Muro.CliHelpTest do
            "usage: muro init [--ci github] [--backend NAME] [--cargo-metadata]"},
           {["run"], "usage: muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]"},
           {["gen", "extra"], "usage: muro gen [--check]"},
-          {["deps.get", "extra"], "usage: muro deps.get"}
+          {["deps.get", "extra"], "usage: muro deps.get"},
+          {["words", "extra"], "usage: muro words [--json]"}
         ] do
       {out, err, code} = cli(args)
       assert code == 1

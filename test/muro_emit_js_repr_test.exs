@@ -1127,10 +1127,10 @@ defmodule Muro.EmitJSReprTest do
   test "std Le of two earlier Nat fields is evidence in the JavaScript codec" do
     dir = tmp()
     {mjs, dts} = emit_src!(dir, "span", span_le_book())
-    assert mjs =~ ~s|muro_repr_le(path, "span", 2, f0, f1)|
-    assert mjs =~ ~s|muro_repr_le(path, "rev", 2, f1, f0)|
-    assert mjs =~ ~s|muro_repr_le(path, "chain", 3, f0, f1)|
-    assert mjs =~ ~s|muro_repr_le(path, "chain", 4, f1, f2)|
+    assert mjs =~ ~s|muro_repr_le(path, "span", 2, f0, f1, "ord")|
+    assert mjs =~ ~s|muro_repr_le(path, "rev", 2, f1, f0, "ord")|
+    assert mjs =~ ~s|muro_repr_le(path, "chain", 3, f0, f1, "ab")|
+    assert mjs =~ ~s|muro_repr_le(path, "chain", 4, f1, f2, "bc")|
     assert mjs =~ "null"
     assert dts =~ ~s(k: "constraint")
   end
@@ -1326,14 +1326,14 @@ defmodule Muro.EmitJSReprTest do
   test "suc chains in Le evidence round-trip in node" do
     dir = tmp()
     {mjs, _dts} = emit_src!(dir, "suc", suc_le_book())
-    assert mjs =~ ~s|muro_repr_le(path, "box", 1, 1n, f0)|
-    assert mjs =~ ~s|muro_repr_le(path, "gate", 1, (f0 + 1n), 4n)|
-    assert mjs =~ ~s|muro_repr_le(path, "right", 1, f0, 2n)|
-    assert mjs =~ ~s|muro_repr_le(path, "both", 1, (f0 + 1n), 6n)|
-    assert mjs =~ ~s|muro_repr_le(path, "lead", 0, 2n, 1n)|
-    assert mjs =~ ~s|muro_repr_le(path, "two", 1, 1n, f0)|
-    assert mjs =~ ~s|muro_repr_le(path, "two", 2, f0, 7n)|
-    assert mjs =~ ~s|muro_repr_le(path, "lh", 2, (f1 + 1n), 3n)|
+    assert mjs =~ ~s|muro_repr_le(path, "box", 1, 1n, f0, "p")|
+    assert mjs =~ ~s|muro_repr_le(path, "gate", 1, (f0 + 1n), 4n, "p")|
+    assert mjs =~ ~s|muro_repr_le(path, "right", 1, f0, 2n, "p")|
+    assert mjs =~ ~s|muro_repr_le(path, "both", 1, (f0 + 1n), 6n, "p")|
+    assert mjs =~ ~s|muro_repr_le(path, "lead", 0, 2n, 1n, "bad")|
+    assert mjs =~ ~s|muro_repr_le(path, "two", 1, 1n, f0, "lo")|
+    assert mjs =~ ~s|muro_repr_le(path, "two", 2, f0, 7n, "hi")|
+    assert mjs =~ ~s|muro_repr_le(path, "lh", 2, (f1 + 1n), 3n, "p")|
 
     node!(dir, """
     import * as suc from "./suc.mjs";

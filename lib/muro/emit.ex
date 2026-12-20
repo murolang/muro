@@ -671,7 +671,7 @@ defmodule Muro.Emit do
     |> String.trim()
   end
 
-  defp emit_db({:lam, :erased, _, a, t}, d, book, names) do
+  defp emit_db({:lam, :erased, a, _, t}, d, book, names) do
     with_typed([kind_of_annot(a)], [a], fn -> emit_db(t, d + 1, book, names) end)
   end
 
@@ -817,8 +817,12 @@ defmodule Muro.Emit do
     {h, args} = spine(t, [])
 
     case h do
-      {:def, n} -> emit_ref(n, args, d, book, names)
-      _ -> apply_rest(emit_db(h, d, book, names), args, d, book, names)
+      {:def, n} ->
+        emit_ref(n, args, d, book, names)
+
+      _ ->
+        live_args = drop_erased_head_args(h, args, book)
+        apply_rest(emit_db(h, d, book, names), live_args, d, book, names)
     end
   end
 
@@ -1014,6 +1018,35 @@ defmodule Muro.Emit do
 
   defp apply_rest(head, args, d, book, names) do
     Enum.reduce(args, callable(head), fn a, acc -> "#{acc}.(#{emit_db(a, d, book, names)})" end)
+  end
+
+  defp drop_erased_head_args(h, args, book) do
+    case head_qtys(h, book) do
+      nil -> args
+      qtys -> drop_by_qtys(args, qtys)
+    end
+  end
+
+  defp drop_by_qtys([], _qtys), do: []
+  defp drop_by_qtys(args, []), do: args
+  defp drop_by_qtys([_ | rest], [:erased | qrest]), do: drop_by_qtys(rest, qrest)
+  defp drop_by_qtys([a | rest], [_ | qrest]), do: [a | drop_by_qtys(rest, qrest)]
+
+  defp head_qtys({:mdata, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mnat, _e, p, _z, _s}, _book), do: qty_spine(p)
+  defp head_qtys({:matom, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:memp, _e, p}, _book), do: qty_spine(p)
+  defp head_qtys({:munit, _e, p, _u}, _book), do: qty_spine(p)
+  defp head_qtys({:mwbool, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mopt, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:lam, q, _, _, b}, book), do: [q | head_qtys(b, book) || []]
+  defp head_qtys({:ann, t, _}, book), do: head_qtys(t, book)
+
+  defp head_qtys(h, book) do
+    case synth_type(h, book) do
+      nil -> nil
+      ty -> qty_spine(ty)
+    end
   end
 
   # `case … end.(x)` does not parse; a head that is not a name or a call

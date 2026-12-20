@@ -55,6 +55,8 @@ defmodule Muro.Emit.JS.Repr do
     muro_repr_ambiguous
     muro_repr_decode_nat
     muro_repr_encode_nat
+    muro_repr_decode_str
+    muro_repr_encode_str
     muro_repr_decode_bool
     muro_repr_encode_bool
     muro_repr_decode_optional
@@ -97,6 +99,9 @@ defmodule Muro.Emit.JS.Repr do
     muro_repr_decode_integer_string
     muro_repr_encode_integer_string
     muro_repr_le
+    muro_repr_constraint
+    muro_repr_check_le
+    muro_repr_str_len
     muro_repr_decode_num
     muro_repr_encode_num
     muro_repr_encode_signed_value
@@ -215,6 +220,7 @@ defmodule Muro.Emit.JS.Repr do
 
   defp dec_stmts({:bool}, _plans), do: "return muro_repr_decode_bool(value, path, table);"
   defp dec_stmts({:nat}, _plans), do: "return muro_repr_decode_nat(value, path, table);"
+  defp dec_stmts({:str}, _plans), do: "return muro_repr_decode_str(value, path, table);"
 
   defp dec_stmts({:timestamp}, _plans),
     do: "return muro_repr_decode_timestamp(value, path, table);"
@@ -372,6 +378,7 @@ defmodule Muro.Emit.JS.Repr do
   defp arm_dec({:with_le, inner, layout}, plans), do: le_dec(inner, layout, plans)
 
   defp dec_expr({:nat}, v, p, t, _plans), do: "muro_repr_decode_nat(#{v}, #{p}, #{t})"
+  defp dec_expr({:str}, v, p, t, _plans), do: "muro_repr_decode_str(#{v}, #{p}, #{t})"
   defp dec_expr({:timestamp}, v, p, t, _plans), do: "muro_repr_decode_timestamp(#{v}, #{p}, #{t})"
 
   defp dec_expr({:timestamp_minutes}, v, p, t, _plans),
@@ -431,6 +438,7 @@ defmodule Muro.Emit.JS.Repr do
 
   defp enc_stmts({:bool}, _pub, _plans), do: "return muro_repr_encode_bool(value);"
   defp enc_stmts({:nat}, _pub, _plans), do: "return muro_repr_encode_nat(value);"
+  defp enc_stmts({:str}, _pub, _plans), do: "return muro_repr_encode_str(value);"
   defp enc_stmts({:timestamp}, _pub, _plans), do: "return muro_repr_encode_timestamp(value);"
 
   defp enc_stmts({:timestamp_minutes}, _pub, _plans),
@@ -587,6 +595,7 @@ defmodule Muro.Emit.JS.Repr do
   end
 
   defp enc_expr({:nat}, v, _t, _pub, _plans), do: "muro_repr_encode_nat(#{v})"
+  defp enc_expr({:str}, v, _t, _pub, _plans), do: "muro_repr_encode_str(#{v})"
   defp enc_expr({:timestamp}, v, _t, _pub, _plans), do: "muro_repr_encode_timestamp(#{v})"
 
   defp enc_expr({:timestamp_minutes}, v, _t, _pub, _plans),
@@ -641,6 +650,7 @@ defmodule Muro.Emit.JS.Repr do
 
   defp class_guard({:bool}, _plans, _seen), do: "(value === true || value === false)"
   defp class_guard({:nat}, _plans, _seen), do: "muro_repr_is_int(value)"
+  defp class_guard({:str}, _plans, _seen), do: "typeof value === \"string\""
   defp class_guard({:timestamp}, _plans, _seen), do: "typeof value === \"string\""
   defp class_guard({:timestamp_minutes}, _plans, _seen), do: "typeof value === \"string\""
   defp class_guard({:integer_string}, _plans, _seen), do: "typeof value === \"string\""
@@ -804,6 +814,10 @@ defmodule Muro.Emit.JS.Repr do
 
   defp tag(atom), do: js(Atom.to_string(atom))
 
+  defp runtime_layout(layout) do
+    Enum.reject(layout, &match?({:check, _, _, true, _}, &1))
+  end
+
   defp le_dec(inner, layout, plans) do
     ctor = arm_ctor(inner)
     host_n = Enum.count(layout, &match?({:host, _}, &1))
@@ -817,30 +831,40 @@ defmodule Muro.Emit.JS.Repr do
         end)
       end
 
-    checks =
-      layout
-      |> Enum.flat_map(fn
-        {:le, idx, left, right} ->
-          [
+    {checks_list, fields, _ci} =
+      Enum.reduce(layout, {[], [], 0}, fn
+        {:host, i}, {ch, fl, ci} ->
+          {ch, fl ++ ["f#{i}"], ci}
+
+        {:check, idx, name, erased?, {:le, left, right}}, {ch, fl, ci} ->
+          code =
             """
             {
-              const denied = muro_repr_le(path, "#{tag(ctor)}", #{idx}, #{js_le(left)}, #{js_le(right)});
+              const denied = muro_repr_le(path, "#{tag(ctor)}", #{idx}, #{js_nat_end(left)}, #{js_nat_end(right)}, #{js_opt_str(name)});
               if (denied) return denied;
             }
             """
             |> String.trim()
-          ]
 
-        _ ->
-          []
-      end)
-      |> Enum.join("\n")
+          fl1 = if erased?, do: fl, else: fl ++ ["null"]
+          {ch ++ [code], fl1, ci + 1}
 
-    fields =
-      Enum.map(layout, fn
-        {:host, i} -> "f#{i}"
-        {:le, _, _, _} -> "null"
+        {:check, idx, name, erased?, constraint}, {ch, fl, ci} ->
+          code =
+            """
+            const c#{ci} = #{js_constraint(constraint)};
+            {
+              const denied = muro_repr_constraint(path, "#{tag(ctor)}", #{idx}, #{js_opt_str(name)}, c#{ci});
+              if (denied) return denied;
+            }
+            """
+            |> String.trim()
+
+          fl1 = if erased?, do: fl, else: fl ++ ["c#{ci}.value"]
+          {ch ++ [code], fl1, ci + 1}
       end)
+
+    checks = Enum.join(checks_list, "\n")
 
     """
     const host = (() => {
@@ -856,32 +880,34 @@ defmodule Muro.Emit.JS.Repr do
 
   defp le_enc(inner, layout, pub, plans) do
     ctor = arm_ctor(inner)
+    rt = runtime_layout(layout)
 
     """
-    if (!muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(layout)})) return #{bad()};
-    #{le_enc_body(inner, layout, pub, plans)}
+    if (!muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(rt)})) return #{bad()};
+    #{le_enc_body(inner, rt, pub, plans)}
     """
     |> String.trim()
   end
 
   defp le_enc_arm(inner, layout, pub, plans) do
     ctor = arm_ctor(inner)
+    rt = runtime_layout(layout)
 
     """
-    if (muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(layout)})) {
-    #{ind(le_enc_body(inner, layout, pub, plans))}
+    if (muro_repr_is_ctor(value, "#{tag(ctor)}", #{length(rt)})) {
+    #{ind(le_enc_body(inner, rt, pub, plans))}
     }
     """
     |> String.trim()
   end
 
-  # `value.fields` here is the full constructor. The inner encoder sees only
-  # the host fields, under a fresh `value`.
-  defp le_enc_body(inner, layout, pub, plans) do
+  # `value.fields` here is the runtime constructor (non-erased fields). The
+  # inner encoder sees only the host fields, under a fresh `value`.
+  defp le_enc_body(inner, rt, pub, plans) do
     ctor = arm_ctor(inner)
 
     host_fields =
-      layout
+      rt
       |> Enum.with_index()
       |> Enum.flat_map(fn
         {{:host, _}, decl} -> ["value.fields[#{decl}]"]
@@ -898,11 +924,56 @@ defmodule Muro.Emit.JS.Repr do
     |> String.trim()
   end
 
-  defp js_le({:n, n}) when is_integer(n), do: Integer.to_string(n) <> "n"
-  defp js_le({:f, i}) when is_integer(i), do: "f#{i}"
+  defp js_opt_str(nil), do: "null"
+  defp js_opt_str(s) when is_binary(s), do: "\"#{js(s)}\""
 
-  defp js_le({:f, i, k}) when is_integer(i) and is_integer(k) and k > 0,
-    do: "(f#{i} + #{k}n)"
+  defp js_ref({:host, i}), do: "f#{i}"
+  defp js_ref({:local, id}), do: "l#{id}"
+
+  defp js_nat_end({:n, n}) when is_integer(n), do: Integer.to_string(n) <> "n"
+  defp js_nat_end({:v, ref}), do: js_ref(ref)
+
+  defp js_nat_end({:v, ref, k}) when is_integer(k) and k > 0,
+    do: "(#{js_ref(ref)} + #{k}n)"
+
+  defp js_nat_end({:slen, ref}), do: "muro_repr_str_len(#{js_ref(ref)})"
+
+  defp js_nat_end({:slen, ref, k}) when is_integer(k) and k > 0,
+    do: "(muro_repr_str_len(#{js_ref(ref)}) + #{k}n)"
+
+  defp js_str_end({:lit, bin}), do: "\"#{js(bin)}\""
+  defp js_str_end({:v, ref}), do: js_ref(ref)
+
+  defp js_constraint(:unit), do: "{ ok: true, value: null }"
+  defp js_constraint(:empty), do: "null"
+
+  defp js_constraint({:le, left, right}) do
+    "muro_repr_check_le(#{js_nat_end(left)}, #{js_nat_end(right)})"
+  end
+
+  defp js_constraint({:str_eq, a, b, true}) do
+    "(#{js_str_end(a)} === #{js_str_end(b)} ? { ok: true, value: null } : null)"
+  end
+
+  defp js_constraint({:str_eq, a, b, false}) do
+    "(#{js_str_end(a)} !== #{js_str_end(b)} ? { ok: true, value: null } : null)"
+  end
+
+  defp js_constraint({:str_prefix, ref, pfx, true}) do
+    "(#{js_ref(ref)}.startsWith(\"#{js(pfx)}\") ? { ok: true, value: null } : null)"
+  end
+
+  defp js_constraint({:str_prefix, ref, pfx, false}) do
+    "(!#{js_ref(ref)}.startsWith(\"#{js(pfx)}\") ? { ok: true, value: null } : null)"
+  end
+
+  defp js_constraint({:maybe, ref, nothing_c, _just_c, local_id, cn, cj}) do
+    "(#{js_ref(ref)}.tag === \"#{tag(nothing_c)}\" ? #{js_constraint(cn)} : (() => { const l#{local_id} = #{js_ref(ref)}.fields[0]; return #{js_constraint(cj)}; })())"
+  end
+
+  defp js_constraint({:or, lc, rc, ca, cb}) do
+    "(() => { const _a = #{js_constraint(ca)}; if (_a && _a.ok) return { ok: true, value: { tag: \"#{tag(lc)}\", fields: [_a.value] } }; const _b = #{js_constraint(cb)}; if (_b && _b.ok) return { ok: true, value: { tag: \"#{tag(rc)}\", fields: [_b.value] } }; return null; })()"
+  end
 
   defp bad, do: "{ error: { path: [], reason: { k: \"bad_value\", value } } }"
   defp bad_of(v), do: "{ error: { path: [], reason: { k: \"bad_value\", value: #{v} } } }"
@@ -975,8 +1046,15 @@ defmodule Muro.Emit.JS.Repr do
 
   defp type_spell(name, types) do
     case Map.get(types, name) do
-      %{spell: spell} -> spell
-      _ -> if(name == "Nat", do: "Nat", else: "unknown")
+      %{spell: spell} ->
+        spell
+
+      _ ->
+        case name do
+          "Nat" -> "Nat"
+          "String" -> "string"
+          _ -> "unknown"
+        end
     end
   end
 
@@ -1064,7 +1142,8 @@ defmodule Muro.Emit.JS.Repr do
 
     [
       if(MapSet.member?(used, :constraint),
-        do: ~s(| { readonly k: "constraint"; readonly ctor: string; readonly field: number })
+        do:
+          ~s(| { readonly k: "constraint"; readonly ctor: string; readonly field: number; readonly name: string | null })
       ),
       if(MapSet.member?(used, :not_timestamp),
         do: ~s(| { readonly k: "not_timestamp"; readonly value: unknown })
@@ -1287,6 +1366,8 @@ defmodule Muro.Emit.JS.Repr do
       "muro_repr_ambiguous" => ambiguous_src(),
       "muro_repr_decode_nat" => decode_nat_src(),
       "muro_repr_encode_nat" => encode_nat_src(),
+      "muro_repr_decode_str" => decode_str_src(),
+      "muro_repr_encode_str" => encode_str_src(),
       "muro_repr_decode_bool" => decode_bool_src(),
       "muro_repr_encode_bool" => encode_bool_src(),
       "muro_repr_decode_optional" => optional_src(),
@@ -1328,7 +1409,10 @@ defmodule Muro.Emit.JS.Repr do
       "muro_repr_encode_timestamp_minutes" => encode_minutes_src(),
       "muro_repr_decode_integer_string" => decode_integer_string_src(),
       "muro_repr_encode_integer_string" => encode_integer_string_src(),
-      "muro_repr_le" => le_src()
+      "muro_repr_le" => le_src(),
+      "muro_repr_constraint" => constraint_src(),
+      "muro_repr_check_le" => check_le_src(),
+      "muro_repr_str_len" => str_len_src()
     }
     |> Map.merge(number_helper_sources())
   end
@@ -2754,13 +2838,58 @@ defmodule Muro.Emit.JS.Repr do
     """
   end
 
+  defp decode_str_src do
+    """
+    function muro_repr_decode_str(value, path, table) {
+      if (!muro_repr_string_ok(value)) return { error: { path, reason: { k: "not_string", value } } };
+      return { ok: { value, table } };
+    }
+    """
+  end
+
+  defp encode_str_src do
+    """
+    function muro_repr_encode_str(value) {
+      if (!muro_repr_string_ok(value)) return { error: { path: [], reason: { k: "bad_value", value } } };
+      return { ok: value };
+    }
+    """
+  end
+
   defp le_src do
     """
-    function muro_repr_le(path, ctor, index, a, b) {
+    function muro_repr_le(path, ctor, index, a, b, name) {
       const aa = typeof a === "bigint" ? a : BigInt(a);
       const bb = typeof b === "bigint" ? b : BigInt(b);
       if (aa <= bb) return null;
-      return { error: { path, reason: { k: "constraint", ctor, field: index } } };
+      return { error: { path, reason: { k: "constraint", ctor, field: index, name } } };
+    }
+    """
+  end
+
+  defp constraint_src do
+    """
+    function muro_repr_constraint(path, ctor, index, name, res) {
+      if (res && res.ok) return null;
+      return { error: { path, reason: { k: "constraint", ctor, field: index, name } } };
+    }
+    """
+  end
+
+  defp check_le_src do
+    """
+    function muro_repr_check_le(a, b) {
+      const aa = typeof a === "bigint" ? a : BigInt(a);
+      const bb = typeof b === "bigint" ? b : BigInt(b);
+      return aa <= bb ? { ok: true, value: null } : null;
+    }
+    """
+  end
+
+  defp str_len_src do
+    """
+    function muro_repr_str_len(s) {
+      return BigInt(Array.from(s).length);
     }
     """
   end
