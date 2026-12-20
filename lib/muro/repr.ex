@@ -2009,8 +2009,11 @@ defmodule Muro.Repr do
          {:ok, cj, id2} <- parse_constraint(j_body, env_j, ctx, fuel, local_id + 1, true) do
       {:ok, {:maybe, host_ref, nothing_atom, just_atom, local_id, cn, cj}, id2}
     else
-      {:unsupported_match} = err -> err
-      _ -> :no
+      # The scrutinee is a `Maybe Nat` or `Maybe String` field, so this is a
+      # match evidence field. An arm that is not a constraint, or a missing
+      # arm, makes it a match the repr cannot check, refused by name whether
+      # the evidence field is erased or not, as for the other match paths.
+      _ -> {:unsupported_match}
     end
   end
 

@@ -242,6 +242,90 @@ defmodule Muro.ReprMatchTest do
     refute msg =~ "match evidence field is not supported"
   end
 
+  test "a non-erased Maybe Nat match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe Nat) → Type :=
+      λ (x : Maybe Nat) →
+        match x motive (λ _ → Type)
+          | nothing => Nat
+          | just y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "an erased Maybe Nat match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe Nat) → Type :=
+      λ (x : Maybe Nat) →
+        match x motive (λ _ → Type)
+          | nothing => Nat
+          | just y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Nat) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "a non-erased Maybe String match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe String) → Type :=
+      λ (x : Maybe String) →
+        match x motive (λ _ → Type)
+          | nothing => Nat
+          | just y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Maybe String) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable string }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
+  test "an erased Maybe String match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    import "std:maybe.muro"
+
+    def Ok : spec Π (x : Maybe String) → Type :=
+      λ (x : Maybe String) →
+        match x motive (λ _ → Type)
+          | nothing => Nat
+          | just y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Maybe String) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable string }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+    refute msg =~ "fields but the shape binds"
+  end
+
   @node System.find_executable("node") ||
           if(File.regular?("/opt/homebrew/bin/node"), do: "/opt/homebrew/bin/node")
   @python System.find_executable("python3") ||
