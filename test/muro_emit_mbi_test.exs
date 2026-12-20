@@ -70,6 +70,7 @@ defmodule Muro.EmitMbiTest do
     assert Mbi.erase({:always, :nat, :ze, :ze}) == {:error, agreed["fail-stream"]}
     assert Mbi.erase(:i64) == {:error, agreed["fail-machine"]}
     assert Mbi.erase(:f32ty) == {:error, agreed["fail-machine"]}
+    assert Mbi.erase({:f32, :fadd, [:ze, :ze]}) == {:error, agreed["fail-machine"]}
     assert Mbi.erase({:tensor, :ze, :ze}) == {:error, agreed["fail-machine"]}
     assert Mbi.erase({:addi, :ze, :ze}) == {:error, agreed["fail-machine"]}
     assert Mbi.erase({:muli, :ze, :ze}) == {:error, agreed["fail-machine"]}

@@ -224,7 +224,6 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:always, _, _, _}), do: {:error, "stream"}
   defp erase_refusal(:i64), do: {:error, "machine"}
   defp erase_refusal(:f32ty), do: {:error, "machine"}
-  defp erase_refusal({:f32, _op, _}), do: {:error, "machine"}
   defp erase_refusal({:tensor, _, _}), do: {:error, "machine"}
   defp erase_refusal({:addi, _, _}), do: {:error, "machine"}
   defp erase_refusal({:muli, _, _}), do: {:error, "machine"}
