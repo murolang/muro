@@ -216,6 +216,15 @@ defmodule Muro.ReprConstraintsTest do
   @go System.find_executable("go") ||
         if(File.regular?("/opt/homebrew/bin/go"), do: "/opt/homebrew/bin/go")
 
+  # The attributes above decide the `skip` tags. The tests look the
+  # executable up again when they run: an attribute for a missing one is
+  # `nil`, and the type checker refuses `System.cmd(nil, ...)` even in a
+  # skipped test.
+  defp executable(name) do
+    homebrew = "/opt/homebrew/bin/" <> name
+    System.find_executable(name) || if(File.regular?(homebrew), do: homebrew)
+  end
+
   defp full_parity_book do
     """
     import "std:ord.muro"
@@ -315,7 +324,7 @@ defmodule Muro.ReprConstraintsTest do
     check(m.decode_rec({ code: "sk_1", status: "bad" }).error.reason.name === "valid", "rec valid");
     """)
 
-    {out, status} = System.cmd(@node, [script], cd: dir, stderr_to_stdout: true)
+    {out, status} = System.cmd(executable("node"), [script], cd: dir, stderr_to_stdout: true)
     assert status == 0, out
   end
 
@@ -359,7 +368,7 @@ defmodule Muro.ReprConstraintsTest do
     assert m.decode_rec({"code": "sk_1", "status": "bad"})["error"]["reason"]["name"] == "valid"
     """)
 
-    {out, status} = System.cmd(@python, [script], cd: dir, stderr_to_stdout: true)
+    {out, status} = System.cmd(executable("python3"), [script], cd: dir, stderr_to_stdout: true)
     assert status == 0, out
   end
 
@@ -434,7 +443,7 @@ defmodule Muro.ReprConstraintsTest do
     		t.Fatalf("expected MadeNone, got %#v", m2)
     	}
 
-    	_, _, err := DecodeSpan(map[string]any{"start": 5, "stop": 2}, nil)
+    	_, _, err = DecodeSpan(map[string]any{"start": 5, "stop": 2}, nil)
     	assertConstraint(t, err, "span", 2, "ord")
     	sp, tbl, err := DecodeSpan(map[string]any{"start": 2, "stop": 5}, nil)
     	if err != nil {
@@ -482,7 +491,9 @@ defmodule Muro.ReprConstraintsTest do
     }
     """)
 
-    {out, status} = System.cmd(@go, ["test", "./..."], cd: dir, stderr_to_stdout: true)
+    {out, status} =
+      System.cmd(executable("go"), ["test", "./..."], cd: dir, stderr_to_stdout: true)
+
     assert status == 0, out
   end
 
