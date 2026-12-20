@@ -828,7 +828,7 @@ defmodule Muro do
     file = Path.join(dir, stem <> ".mbi")
 
     with {:ok, book} <- Load.file(path, opts) do
-      case Emit.Mbi.render(Prelude.for_emit(book)) do
+      case Emit.Mbi.render(Prelude.for_emit(book), opts) do
         {:ok, image, ""} ->
           write_image(file, image)
           {:ok, [file]}
