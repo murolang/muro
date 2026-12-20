@@ -345,14 +345,14 @@ defmodule Muro.Emit do
   end
 
   defp emit_module_body(module, book, opts) do
-    runs = run_defs(book)
     names = elixir_names(book)
     plans = Muro.Emit.FoldFast.plans(book, names)
     put_plans(plans)
+    runs = book |> run_defs() |> called_runs(book, names, plans)
     emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans)})
     funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
     inline = inline_attr(emitted, book, names, plans)
-    class_block = class_attr_block(plans)
+    class_block = class_attr_block(Map.take(plans, Enum.map(runs, & &1.name)))
 
     extras =
       case extras_source() do
@@ -428,6 +428,46 @@ defmodule Muro.Emit do
 
   defp has_protocol?(book) do
     Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography]))
+  end
+
+  # Elixir warns on a private function nothing calls, so an internal run
+  # is written only when the text of an exported run, or of an internal
+  # run already kept, names it. The emitted text decides, not the Muro
+  # body: `rem` written as a host operation no longer calls `remGo`. The
+  # order checks of a session or choreography call runs by name, so that
+  # book keeps every run.
+  defp called_runs(runs, book, names, plans) do
+    {exported, internal} = Enum.split_with(runs, &Map.get(&1, :export, true))
+
+    if internal == [] or has_protocol?(book) do
+      runs
+    else
+      texts = Map.new(runs, &{&1.name, run_text(&1, book, names, plans)})
+      reset_extras()
+      called = exported |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
+      Enum.filter(runs, &MapSet.member?(called, &1.name))
+    end
+  end
+
+  # The run and the module helpers it brings, such as a fold loop.
+  defp run_text(d, book, names, plans) do
+    reset_extras()
+    emit_def(d, book, names, plans) <> "\n" <> extras_source()
+  end
+
+  defp grow_called(called, waiting, texts, names) do
+    text = Enum.map_join(called, "\n", &Map.fetch!(texts, &1.name))
+    {more, waiting} = Enum.split_with(waiting, &names_run?(text, Map.fetch!(names, &1.name)))
+
+    case more do
+      [] -> called
+      _ -> called ++ grow_called(more, waiting, texts, names)
+    end
+  end
+
+  # `Kernel.rem(`, `:rem`, and `@rem` do not name the run `rem`.
+  defp names_run?(text, fun) do
+    Regex.match?(~r/(?<![A-Za-z0-9_.:@])#{Regex.escape(fun)}(?![A-Za-z0-9_?!])/, text)
   end
 
   defp default_book_path(module) when is_atom(module) do
@@ -631,7 +671,7 @@ defmodule Muro.Emit do
     |> String.trim()
   end
 
-  defp emit_db({:lam, :erased, _, a, t}, d, book, names) do
+  defp emit_db({:lam, :erased, a, _, t}, d, book, names) do
     with_typed([kind_of_annot(a)], [a], fn -> emit_db(t, d + 1, book, names) end)
   end
 
@@ -777,8 +817,12 @@ defmodule Muro.Emit do
     {h, args} = spine(t, [])
 
     case h do
-      {:def, n} -> emit_ref(n, args, d, book, names)
-      _ -> apply_rest(emit_db(h, d, book, names), args, d, book, names)
+      {:def, n} ->
+        emit_ref(n, args, d, book, names)
+
+      _ ->
+        live_args = drop_erased_head_args(h, args, book)
+        apply_rest(emit_db(h, d, book, names), live_args, d, book, names)
     end
   end
 
@@ -974,6 +1018,35 @@ defmodule Muro.Emit do
 
   defp apply_rest(head, args, d, book, names) do
     Enum.reduce(args, callable(head), fn a, acc -> "#{acc}.(#{emit_db(a, d, book, names)})" end)
+  end
+
+  defp drop_erased_head_args(h, args, book) do
+    case head_qtys(h, book) do
+      nil -> args
+      qtys -> drop_by_qtys(args, qtys)
+    end
+  end
+
+  defp drop_by_qtys([], _qtys), do: []
+  defp drop_by_qtys(args, []), do: args
+  defp drop_by_qtys([_ | rest], [:erased | qrest]), do: drop_by_qtys(rest, qrest)
+  defp drop_by_qtys([a | rest], [_ | qrest]), do: [a | drop_by_qtys(rest, qrest)]
+
+  defp head_qtys({:mdata, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mnat, _e, p, _z, _s}, _book), do: qty_spine(p)
+  defp head_qtys({:matom, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:memp, _e, p}, _book), do: qty_spine(p)
+  defp head_qtys({:munit, _e, p, _u}, _book), do: qty_spine(p)
+  defp head_qtys({:mwbool, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mopt, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:lam, q, _, _, b}, book), do: [q | head_qtys(b, book) || []]
+  defp head_qtys({:ann, t, _}, book), do: head_qtys(t, book)
+
+  defp head_qtys(h, book) do
+    case synth_type(h, book) do
+      nil -> nil
+      ty -> qty_spine(ty)
+    end
   end
 
   # `case … end.(x)` does not parse; a head that is not a name or a call

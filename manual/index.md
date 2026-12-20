@@ -19,7 +19,7 @@ People who want a program today: [Start](start.md), then [Marks](marks.md), [The
 
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
-An editor reads [Check JSON](check-json.md). `muro check --json` writes schema `muro.check/v1`.
+An editor reads [Check JSON](check-json.md) (`muro check --json`, schema `muro.check/v1`) or talks LSP over stdio with [Language server](lsp.md) (`muro lsp`).
 
 Order tests for a session, a choreography, or a keyed family, in the pytest module: [Pytest](pytest.md).
 

@@ -359,6 +359,81 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.rt` next to `path` for its run definitions, or a full
+  Rattle crate at `out:` (`BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`,
+  `proofs/Lib.antt`, `proofs/Invariants.antt`).
+
+  By default, `<name>.rt` is homogeneous with `emit_rust/2`: closed runs,
+  typed session steps in `pub mod muro__sessions`, and typed choreography
+  role machines in `pub mod muro__choreographies`, adapted to Rattle's
+  explicit `Drop` / linear-by-default ownership rules and overflow-free
+  arithmetic and indexing helpers.
+
+  `runtime: "crate::muro_rt"` writes `use crate::muro_rt::*;` in place of
+  the embedded runtime, and `emit_runtime: true` also writes `muro_rt.rt`
+  beside the module (or under `src/` when `out:` is set).
+
+  `contracts: true` (`--contracts`) attaches `#[total]` and AnTT
+  `requires { ... }` / `ensures { ... }` contracts from proved,
+  axiom-free, hole-free evidence when preconditions are satisfiable and
+  the body stays in range. When no run gains a contract, the bytes match
+  the default output.
+  """
+  def emit_rattle(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    runtime = Keyword.get(opts, :runtime)
+    emit_runtime? = Keyword.get(opts, :emit_runtime, false)
+    contracts? = Keyword.get(opts, :contracts, false) == true
+    out = Keyword.get(opts, :out)
+
+    with :ok <- rattle_runtime_opts(runtime, emit_runtime?),
+         {:ok, raw_book} <- Load.file(path, opts) do
+      erased = raw_book |> Prelude.for_emit() |> Grade.erase_book()
+
+      render_opts =
+        [runtime: runtime] ++
+          if(contracts?, do: [contracts: true, raw_book: raw_book], else: [])
+
+      case out do
+        out_dir when is_binary(out_dir) and out_dir != "" ->
+          Emit.Rattle.Crate.write(
+            raw_book,
+            erased,
+            path,
+            out_dir,
+            render_opts ++ [emit_runtime: emit_runtime?]
+          )
+
+        _ ->
+          with {:ok, source} <- Emit.Rattle.render(erased, stem, render_opts) do
+            rt_file = Path.join(dir, stem <> ".rt")
+            File.write!(rt_file, source)
+
+            if emit_runtime? do
+              shared = Path.join(dir, Emit.Rattle.runtime_file(runtime))
+              File.write!(shared, Emit.Rattle.runtime_source())
+              {:ok, [rt_file, shared]}
+            else
+              {:ok, [rt_file]}
+            end
+          end
+      end
+    end
+  end
+
+  defp rattle_runtime_opts(nil, true),
+    do: {:error, "--emit-runtime needs --runtime-module, the path the books use"}
+
+  defp rattle_runtime_opts(nil, _emit?), do: :ok
+
+  defp rattle_runtime_opts(path, _emit?) do
+    if Emit.Rattle.runtime_path?(path),
+      do: :ok,
+      else: {:error, Emit.Rattle.runtime_path_msg(path)}
+  end
+
+  @doc """
   Write `<name>.go` next to `path`.
 
   The file is one package: each session, each choreography monitor,
@@ -753,7 +828,7 @@ defmodule Muro do
     file = Path.join(dir, stem <> ".mbi")
 
     with {:ok, book} <- Load.file(path, opts) do
-      case Emit.Mbi.render(Prelude.for_emit(book)) do
+      case Emit.Mbi.render(Prelude.for_emit(book), opts) do
         {:ok, image, ""} ->
           write_image(file, image)
           {:ok, [file]}

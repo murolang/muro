@@ -99,24 +99,24 @@ defmodule Muro.ReprErasedTest do
   test "an erased field beside Le evidence keeps the non-erased slot positions" do
     mod = elixir!(erased_le(), ReprErasedLe)
 
-    assert mod.decode_box(0) == {:error, {[], {:constraint, :mk, 1}}}
+    assert mod.decode_box(0) == {:error, {[], {:constraint, :mk, 1, "ok"}}}
     assert mod.decode_box("x") == {:error, {[], {:not_integer, "x"}}}
     assert {:ok, {:mk, 3, :tt}, table} = mod.decode_box(3)
     assert mod.encode_box({:mk, 3, :tt}, table) == 3
     assert {:ok, {:mk, 3, :tt}, _} = mod.decode_box(mod.encode_box({:mk, 3, :tt}, table))
 
-    assert mod.decode_rec(%{"n" => 4, "m" => 0}) == {:error, {[], {:constraint, :rec, 2}}}
+    assert mod.decode_rec(%{"n" => 4, "m" => 0}) == {:error, {[], {:constraint, :rec, 2, "ok"}}}
     assert {:ok, {:rec, 4, 2, :tt}, table} = mod.decode_rec(%{"n" => 4, "m" => 2})
     assert mod.encode_rec({:rec, 4, 2, :tt}, table) == %{"n" => 4, "m" => 2}
 
-    assert mod.decode_tup({6, 1}) == {:error, {[], {:constraint, :tup, 1}}}
+    assert mod.decode_tup({6, 1}) == {:error, {[], {:constraint, :tup, 1, "ok"}}}
     assert {:ok, {:tup, 5, :tt, 1}, table} = mod.decode_tup({5, 1})
     assert mod.encode_tup({:tup, 5, :tt, 1}, table) == {5, 1}
 
-    assert mod.decode_pick(0) == {:error, {[], {:constraint, :some, 1}}}
+    assert mod.decode_pick(0) == {:error, {[], {:constraint, :some, 1, "ok"}}}
     assert {:ok, {:some, 2, :tt}, table} = mod.decode_pick(2)
     assert mod.encode_pick({:some, 2, :tt}, table) == 2
-    assert mod.decode_pick({1, 1}) == {:error, {[], {:constraint, :pair, 2}}}
+    assert mod.decode_pick({1, 1}) == {:error, {[], {:constraint, :pair, 2, "ok"}}}
     assert {:ok, {:pair, 1, 2, :tt}, table} = mod.decode_pick({1, 2})
     assert mod.encode_pick({:pair, 1, 2, :tt}, table) == {1, 2}
     assert {:ok, :none, _} = mod.decode_pick(nil)

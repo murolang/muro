@@ -115,6 +115,9 @@ import Muro.Beam
 import Muro.Linear
 import Muro.Place
 import Muro.Located
+import Muro.Tower
+import Muro.Tower.IR
+import Muro.Tower.Wall
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither
