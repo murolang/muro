@@ -975,6 +975,39 @@ defmodule Muro.Emit.JS.Repr do
     "(() => { const _a = #{js_constraint(ca)}; if (_a && _a.ok) return { ok: true, value: { tag: \"#{tag(lc)}\", fields: [_a.value] } }; const _b = #{js_constraint(cb)}; if (_b && _b.ok) return { ok: true, value: { tag: \"#{tag(rc)}\", fields: [_b.value] } }; return null; })()"
   end
 
+  defp js_constraint({:cases, ref, arms}) do
+    checks =
+      Enum.map_join(arms, "\n", fn {ctor, binders, body} ->
+        binds =
+          binders
+          |> Enum.with_index()
+          |> Enum.flat_map(fn {{id, _kind}, i} ->
+            if Repr.uses_local?(body, id),
+              do: ["  const l#{id} = _s.fields[#{i}];"],
+              else: []
+          end)
+          |> Enum.join("\n")
+
+        bind_block = if binds == "", do: "", else: "\n" <> binds
+
+        """
+        if (_s && _s.tag === "#{tag(ctor)}" && _s.fields && _s.fields.length === #{length(binders)}) {#{bind_block}
+          return #{js_constraint(body)};
+        }
+        """
+        |> String.trim()
+      end)
+
+    """
+    (() => {
+      const _s = #{js_ref(ref)};
+      #{checks}
+      return null;
+    })()
+    """
+    |> String.trim()
+  end
+
   defp bad, do: "{ error: { path: [], reason: { k: \"bad_value\", value } } }"
   defp bad_of(v), do: "{ error: { path: [], reason: { k: \"bad_value\", value: #{v} } } }"
 

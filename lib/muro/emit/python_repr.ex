@@ -998,6 +998,34 @@ defmodule Muro.Emit.Python.Repr do
     "muro_repr_check_or(#{tag_lit(lc)}, #{tag_lit(rc)}, lambda: #{py_constraint(ca)}, lambda: #{py_constraint(cb)})"
   end
 
+  defp py_constraint({:cases, ref, arms}) do
+    Enum.reduce(Enum.reverse(arms), "None", fn {ctor, binders, body}, rest ->
+      "(#{py_arm(ref, binders, body)} if muro_repr_is_ctor(#{py_ref(ref)}, #{tag_lit(ctor)}, #{length(binders)}) else #{rest})"
+    end)
+  end
+
+  defp py_arm(ref, binders, body) do
+    expr = py_constraint(body)
+
+    used =
+      binders
+      |> Enum.with_index()
+      |> Enum.filter(fn {{id, _kind}, _i} -> Repr.uses_local?(body, id) end)
+
+    case used do
+      [] ->
+        expr
+
+      _ ->
+        params = Enum.map_join(used, ", ", fn {{id, _kind}, _i} -> "l#{id}" end)
+
+        args =
+          Enum.map_join(used, ", ", fn {_b, i} -> "muro_repr_field(#{py_ref(ref)}, #{i})" end)
+
+        "(lambda #{params}: #{expr})(#{args})"
+    end
+  end
+
   defp pack_py({:pair, nil_c, cons}), do: {"lambda k, v: (k, v)", nil_c, cons}
 
   defp pack_py({:record, ctor, nil_c, cons}) do

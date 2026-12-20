@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`repr` match evidence on constructor-decoded fields (#593).** A `match` evidence field is checked at decode when the scrutinee is an earlier field whose value is a constructor Elixir, JavaScript, Go, and Python can tell apart: a `signed` number (including the `Nat` magnitude binder), `boolean`, an enum `repr`, `nullable` of each of those and of `Nat` or `String`, and a nested `match` on the payload. Decode refuses the value with the constraint error when the selected arm is `Empty` or does not hold. Encode drops the field. A `match` evidence field the repr cannot check is refused with a message that names the field, instead of a field-count mismatch. On `signed decimal s rounded`, a negative host number that rounds to zero decodes as the non-negative constructor over 0, the same rule as negative zero.
+
 ## 0.28.21
 
 - **Erased evidence fields and convoy-match emission (#587).** `Muro.Repr` now checks erased evidence fields (`Π (- ord : Le (suc start) stop)`) in Elixir, JavaScript, Go, and Python decoders while keeping them omitted from runtime constructor slots and wire encodings. `Muro.IR` and `Muro.Emit` now lower convoy `match` expressions whose motive returns an erased `Π` (such as `match (compare a b) motive (λ (o : Ordering) → Π (- h : CompareAt a b o) → R) … (compare-sound a b)`) across Elixir (`Muro.Emit`, `Muro.Run`), Python, JavaScript, Go, C, Rust, Zig, and Rattle, so a `run` can construct an evidence-bearing value using `compare` and `compare-sound` without runtime proof overhead.

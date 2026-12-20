@@ -438,29 +438,33 @@ defmodule Muro.Repr do
   end
 
   defp compile_single(ctor, shape, ctx) do
-    {host, layout} = field_layout(ctx.data, ctor, ctx)
+    case field_layout(ctx.data, ctor, ctx) do
+      {:error, _} = err ->
+        err
 
-    result =
-      cond do
-        match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
-          compile_ctor_shape(ctor, shape, ctx, :single)
+      {:ok, host, layout} ->
+        result =
+          cond do
+            match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
+              compile_ctor_shape(ctor, shape, ctx, :single)
 
-        host == [] ->
-          compile_const_ctor(ctor, shape, ctx)
+            host == [] ->
+              compile_const_ctor(ctor, shape, ctx)
 
-        length(host) == 1 and not const_shape?(shape) ->
-          {ty, idx} = hd(host)
+            length(host) == 1 and not const_shape?(shape) ->
+              {ty, idx} = hd(host)
 
-          case compile_field(shape, ty, idx, %{ctx | in_map: false, ctor: ctor.name}) do
-            {:ok, inner} -> {:ok, {:wrap, ctor_atom(ctor.name), inner}}
-            {:error, _} = err -> err
+              case compile_field(shape, ty, idx, %{ctx | in_map: false, ctor: ctor.name}) do
+                {:ok, inner} -> {:ok, {:wrap, ctor_atom(ctor.name), inner}}
+                {:error, _} = err -> err
+              end
+
+            true ->
+              {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
           end
 
-        true ->
-          {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
-      end
-
-    attach_le(result, layout, ctor, ctx)
+        attach_le(result, layout, ctor, ctx)
+    end
   end
 
   defp compile_ctor_shape(ctor, {:else, _, _}, ctx, _where) do
@@ -472,32 +476,37 @@ defmodule Muro.Repr do
   end
 
   defp compile_ctor_shape(ctor, shape, ctx, where) do
-    {host, layout} = field_layout(ctx.data, ctor, ctx)
-    ctx = %{ctx | ctor: ctor.name, in_map: false}
+    case field_layout(ctx.data, ctor, ctx) do
+      {:error, _} = err ->
+        err
 
-    result =
-      cond do
-        match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
-          compile_wrap(ctor, shape, host, ctx)
+      {:ok, host, layout} ->
+        ctx = %{ctx | ctor: ctor.name, in_map: false}
 
-        host == [] ->
-          compile_const_ctor(ctor, shape, ctx)
+        result =
+          cond do
+            match?({:tuple, _}, shape) or match?({:map, _, _}, shape) ->
+              compile_wrap(ctor, shape, host, ctx)
 
-        length(host) == 1 and not const_shape?(shape) ->
-          {ty, idx} = hd(host)
+            host == [] ->
+              compile_const_ctor(ctor, shape, ctx)
 
-          case compile_field(shape, ty, idx, ctx) do
-            {:ok, inner} -> {:ok, {:unwrap, ctor_atom(ctor.name), inner}}
-            {:error, _} = err -> err
+            length(host) == 1 and not const_shape?(shape) ->
+              {ty, idx} = hd(host)
+
+              case compile_field(shape, ty, idx, ctx) do
+                {:ok, inner} -> {:ok, {:unwrap, ctor_atom(ctor.name), inner}}
+                {:error, _} = err -> err
+              end
+
+            true ->
+              {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
           end
 
-        true ->
-          {:error, count_msg(ctx, ctor.name, length(host), bind_count(components_of(shape)))}
-      end
-
-    # `compile_single` attaches the evidence once. A choice arm attaches
-    # its own. Doing both would wrap the codec twice.
-    if where == :choice, do: attach_le(result, layout, ctor, ctx), else: result
+        # `compile_single` attaches the evidence once. A choice arm attaches
+        # its own. Doing both would wrap the codec twice.
+        if where == :choice, do: attach_le(result, layout, ctor, ctx), else: result
+    end
   end
 
   defp compile_const_ctor(ctor, shape, ctx) do
@@ -1708,36 +1717,51 @@ defmodule Muro.Repr do
   end
 
   # Host fields are what the shape binds. Decidable evidence fields (such as
-  # `Le`, nullable `match`, `Or`/`Either` disjunctions, and string length /
+  # `Le`, constructor `match`, `Or`/`Either` disjunctions, and string length /
   # equality / prefix constraints, whether erased or non-erased) bind no host
   # key and are checked after host fields decode. Unchecked erased fields stay
-  # skipped and take no slot or index.
+  # skipped and take no slot or index. A `match` whose scrutinee is a
+  # constructor value this repr can tell apart, but whose arms are not a
+  # constraint, is an error that names the field. A `match` on `Nat` or
+  # `String` stays a host field.
   defp field_layout(data, ctor, ctx) do
-    {host, layout, _env, _idx} =
-      ctor_all_slots(data, ctor, ctx)
-      |> Enum.reduce({[], [], %{}, 0}, fn {q, name, ty}, {host, layout, env, field_idx} ->
-        erased? = q == :erased
+    ctor_all_slots(data, ctor, ctx)
+    |> Enum.reduce_while({:ok, [], [], %{}, 0}, fn {q, name, ty},
+                                                   {:ok, host, layout, env, field_idx} ->
+      erased? = q == :erased
 
-        case top_constraint_of(ty, env, ctx) do
-          {:ok, constraint} ->
+      case top_constraint_of(ty, env, ctx) do
+        {:ok, constraint} ->
+          env = if is_binary(name), do: Map.delete(env, name), else: env
+
+          {:cont,
+           {:ok, host, layout ++ [{:check, field_idx, clean_name(name), erased?, constraint}],
+            env, field_idx + 1}}
+
+        {:unsupported_match} ->
+          {:halt, {:error, blame(ctx, match_unsupported_msg(ctor, name))}}
+
+        :no ->
+          if erased? do
             env = if is_binary(name), do: Map.delete(env, name), else: env
+            {:cont, {:ok, host, layout, env, field_idx}}
+          else
+            i = length(host)
+            env = put_host_env(env, name, i, ty, ctx)
 
-            {host, layout ++ [{:check, field_idx, clean_name(name), erased?, constraint}], env,
-             field_idx + 1}
+            {:cont, {:ok, host ++ [{ty, field_idx}], layout ++ [{:host, i}], env, field_idx + 1}}
+          end
+      end
+    end)
+    |> case do
+      {:ok, host, layout, _env, _idx} -> {:ok, host, layout}
+      {:error, _} = err -> err
+    end
+  end
 
-          :no ->
-            if erased? do
-              env = if is_binary(name), do: Map.delete(env, name), else: env
-              {host, layout, env, field_idx}
-            else
-              i = length(host)
-              env = put_host_env(env, name, i, ty, ctx)
-              {host ++ [{ty, field_idx}], layout ++ [{:host, i}], env, field_idx + 1}
-            end
-        end
-      end)
-
-    {host, layout}
+  defp match_unsupported_msg(ctor, name) do
+    label = if is_binary(name) and name != "_", do: "field #{name}", else: "field"
+    "constructor #{ctor.name} #{label}: a match evidence field is not supported"
   end
 
   defp clean_name(name) when is_binary(name) and name != "_", do: name
@@ -1749,21 +1773,120 @@ defmodule Muro.Repr do
   defp put_host_env(env, name, i, :string, _ctx), do: Map.put(env, name, {:str, {:host, i}})
 
   defp put_host_env(env, name, i, ty, ctx) do
+    ref = {:host, i}
+
     case maybe_view(ty, ctx) do
       {:ok, :nat, nothing, just} ->
-        Map.put(env, name, {:maybe, {:host, i}, :nat, nothing, just})
+        Map.put(env, name, {:maybe, ref, :nat, nothing, just})
 
       {:ok, :string, nothing, just} ->
-        Map.put(env, name, {:maybe, {:host, i}, :str, nothing, just})
+        Map.put(env, name, {:maybe, ref, :str, nothing, just})
 
-      _ ->
-        Map.delete(env, name)
+      {:ok, elem, nothing, just} ->
+        kind =
+          case payload_kind(elem, ctx, MapSet.new()) do
+            {:ok, k} -> k
+            :undisc -> :opaque
+          end
+
+        Map.put(env, name, {:ctors, ref, [{nothing, []}, {just, [kind]}]})
+
+      :no ->
+        case discr_view(ty, ctx, MapSet.new()) do
+          {:ok, specs} -> Map.put(env, name, {:ctors, ref, specs})
+          :undisc -> Map.put(env, name, {:undisc, ref})
+          :no -> Map.delete(env, name)
+        end
+    end
+  end
+
+  # `{:ok, specs}` is a constructor view: each spec is `{ctor_atom, [kind]}`
+  # and `kind` is `:nat`, `:str`, `{:ctors, specs}`, or `:opaque`. `:undisc`
+  # is a data value whose decoded form this repr will not case on (recursive,
+  # indexed, parameterised and not maybe-like, or carrying an erased field).
+  # `:no` is not a data type.
+  defp discr_view(ty, ctx, seen) do
+    case data_head(ty) do
+      {:ty, name} ->
+        cond do
+          MapSet.member?(seen, name) ->
+            :undisc
+
+          true ->
+            case find_data(ctx.book, name) do
+              nil ->
+                :no
+
+              data ->
+                if data.params != [] or Map.get(data, :indices, []) != [] or
+                     erased_ctor_field?(data, ctx) do
+                  :undisc
+                else
+                  specs_of(data, ctx, MapSet.put(seen, name))
+                end
+            end
+        end
+
+      :no ->
+        :no
+    end
+  end
+
+  defp data_head({:ty, name}), do: {:ty, name}
+  defp data_head({:app, f, _}), do: data_head(f)
+  defp data_head(_), do: :no
+
+  defp erased_ctor_field?(data, ctx) do
+    Enum.any?(data.ctors, fn c ->
+      Enum.any?(ctor_all_slots(data, c, ctx), fn {q, _, _} -> q == :erased end)
+    end)
+  end
+
+  defp specs_of(data, ctx, seen) do
+    Enum.reduce_while(data.ctors, {:ok, []}, fn c, {:ok, acc} ->
+      case field_kinds(ctor_fields(data, c, ctx), ctx, seen) do
+        {:ok, kinds} -> {:cont, {:ok, acc ++ [{ctor_atom(c.name), kinds}]}}
+        :undisc -> {:halt, :undisc}
+      end
+    end)
+  end
+
+  defp field_kinds(types, ctx, seen) do
+    Enum.reduce_while(types, {:ok, []}, fn ty, {:ok, acc} ->
+      case payload_kind(ty, ctx, seen) do
+        {:ok, kind} -> {:cont, {:ok, acc ++ [kind]}}
+        :undisc -> {:halt, :undisc}
+      end
+    end)
+  end
+
+  defp payload_kind(:nat, _ctx, _seen), do: {:ok, :nat}
+  defp payload_kind(:string, _ctx, _seen), do: {:ok, :str}
+
+  defp payload_kind(ty, ctx, seen) do
+    case maybe_view(ty, ctx) do
+      {:ok, elem, nothing, just} ->
+        kind =
+          case payload_kind(elem, ctx, seen) do
+            {:ok, k} -> k
+            :undisc -> :opaque
+          end
+
+        {:ok, {:ctors, [{nothing, []}, {just, [kind]}]}}
+
+      :no ->
+        case discr_view(ty, ctx, seen) do
+          {:ok, specs} -> {:ok, {:ctors, specs}}
+          :undisc -> :undisc
+          :no -> {:ok, :opaque}
+        end
     end
   end
 
   defp top_constraint_of(ty, env, ctx) do
     case parse_constraint(ty, env, ctx, 64, 0, false) do
       {:ok, constraint, _next_id} -> {:ok, constraint}
+      {:unsupported_match} -> {:unsupported_match}
       :no -> :no
     end
   end
@@ -1819,6 +1942,15 @@ defmodule Muro.Repr do
               next_id
             )
 
+          {:ok, {:ctors, ref, specs}} ->
+            parse_ctor_arms(arms, ref, specs, env, ctx, fuel - 1, next_id)
+
+          {:ok, {:undisc, _}} ->
+            {:unsupported_match}
+
+          {:ok, {:opaque, _}} ->
+            {:unsupported_match}
+
           _ ->
             :no
         end
@@ -1838,6 +1970,7 @@ defmodule Muro.Repr do
              {:ok, cb, id2} <- parse_constraint(b, env, ctx, fuel - 1, id1, true) do
           {:ok, {:or, left_ctor, right_ctor, ca, cb}, id2}
         else
+          {:unsupported_match} = err -> err
           _ -> :no
         end
 
@@ -1873,9 +2006,74 @@ defmodule Muro.Repr do
          {:ok, cj, id2} <- parse_constraint(j_body, env_j, ctx, fuel, local_id + 1, true) do
       {:ok, {:maybe, host_ref, nothing_atom, just_atom, local_id, cn, cj}, id2}
     else
+      {:unsupported_match} = err -> err
       _ -> :no
     end
   end
+
+  defp parse_ctor_arms(arms, ref, specs, env, ctx, fuel, next_id) do
+    parse_ctor_specs(specs, arms, ref, env, ctx, fuel, next_id, [])
+  end
+
+  defp parse_ctor_specs([], _arms, ref, _env, _ctx, _fuel, next_id, acc) do
+    {:ok, {:cases, ref, Enum.reverse(acc)}, next_id}
+  end
+
+  defp parse_ctor_specs([{ctor, kinds} | rest], arms, ref, env, ctx, fuel, next_id, acc) do
+    case Enum.find(arms, fn {c, bs, _} ->
+           arm_matches?(c, ctor) and length(bs) == length(kinds)
+         end) do
+      {_, bnames, body} ->
+        {binders, env1, next_id1} = bind_arm(bnames, kinds, env, next_id)
+
+        case parse_constraint(body, env1, ctx, fuel, next_id1, true) do
+          {:ok, parsed, id2} ->
+            parse_ctor_specs(
+              rest,
+              arms,
+              ref,
+              env,
+              ctx,
+              fuel,
+              id2,
+              [{ctor, binders, parsed} | acc]
+            )
+
+          {:unsupported_match} ->
+            {:unsupported_match}
+
+          :no ->
+            {:unsupported_match}
+        end
+
+      nil ->
+        {:unsupported_match}
+    end
+  end
+
+  defp arm_matches?(arm, ctor) when is_binary(arm) and is_atom(ctor) do
+    label = Atom.to_string(ctor)
+    arm == label or Emit.elixir_atom_name(arm) == label
+  end
+
+  defp arm_matches?(_, _), do: false
+
+  defp bind_arm(names, kinds, env, next_id) do
+    Enum.reduce(Enum.zip(names, kinds), {[], env, next_id}, fn {name, kind}, {bs, env, id} ->
+      ref = {:local, id}
+
+      env1 =
+        if is_binary(name) and name != "_", do: Map.put(env, name, kind_env(kind, ref)), else: env
+
+      {bs ++ [{id, kind}], env1, id + 1}
+    end)
+  end
+
+  defp kind_env(:nat, ref), do: {:nat, ref}
+  defp kind_env(:str, ref), do: {:str, ref}
+  defp kind_env({:ctors, specs}, ref), do: {:ctors, ref, specs}
+  defp kind_env(:opaque, ref), do: {:opaque, ref}
+  defp kind_env(:undisc, ref), do: {:undisc, ref}
 
   defp parse_wbool_pred({:seq, a, b}, expect, env, next_id) do
     with {:ok, sa} <- str_end(a, env),
@@ -2210,6 +2408,7 @@ defmodule Muro.Repr do
   defp codec_unit({:integer_string}), do: :integer
   defp codec_unit({:num, _, 0, _}), do: :integer
   defp codec_unit({:nullable, _, _, inner}), do: codec_unit(inner)
+  defp codec_unit({:signed_num, _, _, inner}), do: codec_unit(inner)
   defp codec_unit({:else, inner, _}), do: codec_unit(inner)
   defp codec_unit(_), do: :other
 
@@ -2237,7 +2436,32 @@ defmodule Muro.Repr do
     end
   end
 
+  defp check_scale_in({:cases, ref, arms}, host_units, local_units) do
+    unit = scrut_unit(ref, host_units, local_units)
+
+    Enum.reduce_while(arms, :ok, fn {_ctor, binders, body}, :ok ->
+      locals =
+        Enum.reduce(binders, local_units, fn {id, kind}, acc ->
+          Map.put(acc, id, binder_unit(kind, unit))
+        end)
+
+      case check_scale_in(body, host_units, locals) do
+        :ok -> {:cont, :ok}
+        other -> {:halt, other}
+      end
+    end)
+  end
+
   defp check_scale_in(_, _, _), do: :ok
+
+  defp scrut_unit({:host, i}, host_units, _local_units), do: Map.get(host_units, i, :other)
+  defp scrut_unit({:local, id}, _host_units, local_units), do: Map.get(local_units, id, :other)
+
+  # The magnitude of a signed number, and the payload of a nested constructor,
+  # carry the scrutinee's unit. A string or an opaque payload does not.
+  defp binder_unit(:nat, unit), do: unit
+  defp binder_unit({:ctors, _}, unit), do: unit
+  defp binder_unit(_, _), do: :other
 
   defp end_unit({:v, {:host, i}}, host_units, _local_units), do: Map.get(host_units, i, :none)
   defp end_unit({:v, {:host, i}, _}, host_units, _local_units), do: Map.get(host_units, i, :none)
@@ -3514,6 +3738,10 @@ defmodule Muro.Repr do
   defp has_nested_le?({:le, _, _}), do: true
   defp has_nested_le?({:maybe, _, _, _, _, cn, cj}), do: has_nested_le?(cn) or has_nested_le?(cj)
   defp has_nested_le?({:or, _, _, ca, cb}), do: has_nested_le?(ca) or has_nested_le?(cb)
+
+  defp has_nested_le?({:cases, _, arms}),
+    do: Enum.any?(arms, fn {_, _, body} -> has_nested_le?(body) end)
+
   defp has_nested_le?(_), do: false
 
   defp runtime_layout(layout) do
@@ -3648,16 +3876,48 @@ defmodule Muro.Repr do
     |> String.trim()
   end
 
-  defp uses_local?({:le, a, b}, id), do: end_uses_local?(a, id) or end_uses_local?(b, id)
-  defp uses_local?({:str_eq, a, b, _}, id), do: str_uses_local?(a, id) or str_uses_local?(b, id)
-  defp uses_local?({:str_prefix, {:local, id}, _, _}, id), do: true
-  defp uses_local?({:maybe, {:local, id}, _, _, _, _, _}, id), do: true
+  defp constraint_ex({:cases, ref, arms}) do
+    clauses =
+      Enum.map_join(arms, "\n", fn {ctor, binders, body} ->
+        "#{case_pat(ctor, binders, body)} -> #{constraint_ex(body)}"
+      end)
 
-  defp uses_local?({:maybe, _, _, _, _, cn, cj}, id),
+    """
+    (case #{ref_ex(ref)} do
+    #{clauses}
+    _ -> :error
+    end)
+    """
+    |> String.trim()
+  end
+
+  defp case_pat(ctor, [], _body), do: atom_src(ctor)
+
+  defp case_pat(ctor, binders, body) do
+    slots =
+      Enum.map_join(binders, ", ", fn {id, _kind} ->
+        if uses_local?(body, id), do: "l#{id}", else: "_"
+      end)
+
+    "{#{atom_src(ctor)}, #{slots}}"
+  end
+
+  @doc false
+  def uses_local?({:le, a, b}, id), do: end_uses_local?(a, id) or end_uses_local?(b, id)
+  def uses_local?({:str_eq, a, b, _}, id), do: str_uses_local?(a, id) or str_uses_local?(b, id)
+  def uses_local?({:str_prefix, {:local, id}, _, _}, id), do: true
+  def uses_local?({:maybe, {:local, id}, _, _, _, _, _}, id), do: true
+
+  def uses_local?({:maybe, _, _, _, _, cn, cj}, id),
     do: uses_local?(cn, id) or uses_local?(cj, id)
 
-  defp uses_local?({:or, _, _, ca, cb}, id), do: uses_local?(ca, id) or uses_local?(cb, id)
-  defp uses_local?(_, _), do: false
+  def uses_local?({:or, _, _, ca, cb}, id), do: uses_local?(ca, id) or uses_local?(cb, id)
+  def uses_local?({:cases, {:local, id}, _}, id), do: true
+
+  def uses_local?({:cases, _, arms}, id),
+    do: Enum.any?(arms, fn {_, _, body} -> uses_local?(body, id) end)
+
+  def uses_local?(_, _), do: false
 
   defp end_uses_local?({:v, {:local, id}}, id), do: true
   defp end_uses_local?({:v, {:local, id}, _}, id), do: true
